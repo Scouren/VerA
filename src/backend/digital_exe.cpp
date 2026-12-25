@@ -219,8 +219,8 @@ struct Front {
   elab::Options eo;   // the simulator keeps references to all of these
   std::unique_ptr<Sim> sim;
   int status = 1;     // 0: elaborated; else the exit code, and `err` says why
-  Front(const Options& options, std::string& err, bool stderrIsTerminal, bool library) : c(digitalParseOptions(options)) { status = start(options, err, stderrIsTerminal, library); }
-  int start(const Options& options, std::string& err, bool stderrIsTerminal, bool library) {
+  Front(const Options& options, std::string& err, bool stderrIsTerminal) : c(digitalParseOptions(options)) { status = start(options, err, stderrIsTerminal); }
+  int start(const Options& options, std::string& err, bool stderrIsTerminal) {
     runPipeline(c, nullptr);
     render.format = options.errorFormat;
     render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
@@ -228,11 +228,7 @@ struct Front {
     if (c.diags.hasErrors()) return failed();
     resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
     ro = digitalRunOptions(options, c.options);
-    if (library) ro.vpi.clear();
-    if (!ro.vpi.empty()) {
-      err += "vamsc: a VPI application (--vpi) runs inside `vamsc --run`; a compiled program cannot load one\n";
-      return 2;
-    }
+    if (ro.vpi && !loadVpiApplications(options, err)) return 1;
     ro.elaborateOnly = true;
     eo.top = ro.top;
     if (!dig::loadLibraryMap(ro, eo, c.diags)) return failed();
@@ -246,7 +242,7 @@ struct Front {
 
 // The driver's entry for `--emit=exe` of Verilog sources (src/driver/compilation.cpp).
 int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
-  Front f(options, err, stderrIsTerminal, false);
+  Front f(options, err, stderrIsTerminal);
   if (f.status) return f.status;
   Compilation& c = f.c;
   Sim& sim = *f.sim;
@@ -266,10 +262,26 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
   return 0;
 }
 
+// The code of a program that takes VPI applications (vpi_exe.cpp): the object that defines `vd_vpi_program`,
+// without an image: the program makes the tables again (src/run/program_vpi.h), and `hash` says whether they are these.
+int compileForVpi(const Options& options, uint64_t& hash, std::vector<std::string>& objects, std::string& out, std::string& err, bool stderrIsTerminal) {
+  Front f(options, err, stderrIsTerminal);
+  if (f.status) return f.status;
+  f.sim->allocateStorage();
+  hash = dig::hashTables(*f.sim);
+  TargetInfo target;
+  if (!targetOf(options.codegen, target, err)) return 2;
+  ObjectCode obj = be::compileDigitalProgram(*f.sim, {}, options.codegen, target, options.dump == "llvm" ? IrDump::Emitted : options.dump == "llvm-opt" ? IrDump::Optimized : IrDump::None, "vd_vpi_program");
+  out += obj.ir;
+  std::string error = compileDeferred(obj, options.codegen, objects);
+  if (!error.empty()) err += "vamsc: " + error + "\n";
+  return error.empty() ? 0 : 70;
+}
+
 // ---- the device contract library (`--emit=shared|lib design.v`, vams_digital, ABI 6) ----------------
 // One model per top-level module: the design elaborated under it, its ports the host's.
 int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
-  Front f(options, err, stderrIsTerminal, true);
+  Front f(options, err, stderrIsTerminal);
   if (f.status) return f.status;
   Compilation& c = f.c;
   Sim& first = *f.sim;

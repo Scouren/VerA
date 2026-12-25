@@ -62,6 +62,7 @@ esac
 # 3. the library
 # An object is compiled again when its source, or any header, is newer than it (the
 # headers are not tracked per source: a changed header recompiles the library).
+vpiobjs=""
 newest_header=$(find include src runtime -name '*.h' -newer "$out/stamp" 2>/dev/null | head -1)
 [ -f "$out/stamp" ] || newest_header=all
 for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort); do
@@ -71,7 +72,14 @@ for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort); do
     $CXX $FLAGS -Iruntime $simd_defs -DVAMS_RUNTIME_DIR="\"$(pwd)/$out\"" -c "$src" -o "$obj"
   fi
   objs="$objs $obj"
+  case "$src" in
+    src/backend/*|src/rtlil/*|src/sim/*|src/dig/*|src/driver/compilation.cpp|src/driver/session.cpp) ;;
+    *) vpiobjs="$vpiobjs $obj" ;;
+  esac
 done
+# the compiler without its back end, for programs that take VPI applications
+rm -f "$out/libvamsvpi.a"
+ar rcs "$out/libvamsvpi.a" $vpiobjs
 
 touch "$out/stamp"
 

@@ -67,6 +67,7 @@ struct ExternalHost {
   uint32_t instances = 1;
 };
 ExternalHost bannerExternalHost(const std::string& app, std::string& err);
+std::string externalLibraryPath(const std::string& testbench, const std::string& library);   // beside the application's source, or as it is written
 // One design of an external run: its host (makeAnalogHost) and the analog call sites its
 // compilation added, [firstSite, endSite).
 struct ExternalLibrary {

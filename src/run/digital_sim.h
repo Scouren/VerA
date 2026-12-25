@@ -197,6 +197,8 @@ struct Sim : elab::ParamsetElab, Kernel {
   void vpiStopped() override;                     // $stop: cbEnterInteractive
   void vpiExecute(const Event& ev) override;
   void vpiStatement(uint32_t code, uint32_t pc, uint32_t scope) override;
+  void watchStatements();                         // ... for every statement from now on (cbStmt)
+  vd_program stepped{};                           // ... when a program goes on as this: itself without its bodies
   void vpiOverride(const Instr& in) override;
   void vpiDisabled(const Instr& in) override;
   void vpiTchkViolation(uint32_t id) override;

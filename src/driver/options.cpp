@@ -4,6 +4,14 @@
 
 namespace vams {
 
+namespace {
+constexpr std::string_view kPassNames[] = {   // not kPasses: that has the passes, which a digital program with VPI does without
+#define PASS(name, cli, enabled) cli,
+#include "vams/defs/passes.def"
+};
+}  // namespace
+bool isPassName(std::string_view name) { return std::ranges::contains(kPassNames, name); }
+
 std::string usageText() {
   std::string s =
       "vamsc - a compiler for Verilog, Verilog-A and Verilog-AMS\n\n"
@@ -20,7 +28,7 @@ std::string usageText() {
   s += "\n  --dump=<what>          print an intermediate form and stop after its stage:\n";
   for (const DumpInfo& d : kDumps) s += "                           " + std::string(d.name) + std::string(10 - d.name.size(), ' ') + std::string(d.what) + "\n";
   s += "  --passes=<a,b,..>      run exactly these AMIR passes (none = no passes):";
-  for (const PassInfo& p : kPasses) s += " " + std::string(p.cli);
+  for (std::string_view p : kPassNames) s += " " + std::string(p);
   s +=
       "\n  --dump-after=<pass>    print the AMIR right after a pass\n"
       "  --verify-each          verify the IR after every stage and pass\n"
@@ -49,7 +57,11 @@ std::string usageText() {
       "                         (+libext+.v+.vg: these extensions). Only what the sources do not define comes from there\n"
       "  --std=<standard>       1364-1995, 1364-2001, 1364-2005, VAMS-2.3, VAMS-2.4 or VAMS-2023 (default): the default keyword set\n"
       "                         (IEEE 1364-2005 19.11) and the rules a design is checked against\n"
-      "  --vpi=<lib.so>         with --run: load a VPI application (vlog_startup_routines; repeatable)\n"
+      "  --vpi=<lib.so>         with --run or --emit=exe: load a VPI application (vlog_startup_routines; repeatable). The\n"
+      "                         compiler loads it for its system tasks; the program loads it again, or its own --vpi=<lib.so>\n"
+      "  --vpi-access=full      with --emit=exe: a program that takes --vpi=<lib.so>, compiled without an application\n"
+      "  --vpi-systf=<file>     with --emit=exe: instead of loading an application, its tasks and functions, one a line:\n"
+      "                         `$name task|int|real|time` or `$name sized|sizedsigned <width>`\n"
       "  --vpi-testbench=<file> with --run of an analog design: take the testbench (` *! ` lines) from this\n"
       "                         file, a VPI application's source, instead of the design's `//!` lines\n"
       "  --keep-trivia          keep the positions of comments in the token stream (for tools that print source)\n"
@@ -142,6 +154,21 @@ std::string warningGroups() {
   for (const std::string& g : groups) s += (s.empty() ? "" : ", ") + g;
   return s;
 }
+
+std::expected<GpuTarget, std::string> parseGpuTarget(std::string_view text) {
+  GpuTarget g;
+  const size_t colon = text.find(':');
+  const std::string_view name = text.substr(0, colon);
+  if (name == "nvptx64") g.kind = GpuTarget::Nvptx64, g.cpu = "sm_75";
+  else if (name == "amdgcn") g.kind = GpuTarget::Amdgcn, g.cpu = "gfx906";
+  else if (name == "host") g.kind = GpuTarget::Host;
+  else return std::unexpected("unknown GPU target `" + std::string(name) + "` (expected nvptx64, amdgcn or host, with `:<processor>` after the first two)");
+  if (colon != std::string_view::npos) {
+    if (g.kind == GpuTarget::Host || colon + 1 == text.size()) return std::unexpected("--gpu: no processor name belongs in `" + std::string(text) + "`");
+    g.cpu = text.substr(colon + 1);
+  }
+  return g;
+}
 }  // namespace
 
 std::expected<Options, std::string> parseArgs(std::span<const std::string> args, std::string_view argv0) {
@@ -154,13 +181,16 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
   if (self == "vlogc") {
     o.language = Language::Verilog;
     o.languageSet = true;
+    o.args = {"-xverilog"};
   } else if (self == "vac") {
     o.language = Language::VerilogA;
     o.languageSet = true;
+    o.args = {"-xverilog-a"};
   }
 
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string& a = args[i];
+    const size_t first = i;
     // `-x value`, `-xvalue`, `--name=value` and `--name value` are all accepted.
     auto value = [&](const char* shortFlag, const char* longFlag, std::string& out) {
       std::string lf = longFlag ? std::string(longFlag) : std::string();
@@ -234,6 +264,11 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
         return std::unexpected("unknown standard `" + v + "` (expected 1364-1995, 1364-2001, 1364-2005, VAMS-2.3, VAMS-2.4 or VAMS-2023)");
       o.std = v;
     } else if (value(nullptr, "--vpi", v)) o.vpi.push_back(v);
+    else if (value(nullptr, "--vpi-systf", v)) o.vpiSystf = v;
+    else if (value(nullptr, "--vpi-access", v)) {
+      if (v != "full") return std::unexpected("unknown --vpi-access `" + v + "` (expected full)");
+      o.vpiAccess = true;
+    }
     else if (value(nullptr, "--vpi-testbench", v)) o.vpiTestbench = v;
     else if (value(nullptr, "--param", v)) {
       // The value is a plain number: a scale factor such as `4k` is source syntax (LRM 2.6.2).
@@ -345,7 +380,13 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else {
       o.inputs.push_back(a);
     }
+    static constexpr std::string_view kNotRun[] = {"--protect-", "--vpi=", "--vpi-systf", "--emit", "-o"};
+    if (a != "--vpi" && std::ranges::none_of(kNotRun, [&](std::string_view p) { return a.starts_with(p); })) o.args.insert(o.args.end(), args.begin() + first, args.begin() + i + 1);
   }
+  o.vpiAccess = o.vpiAccess || !o.vpi.empty() || !o.vpiSystf.empty();
+  if (o.vpiAccess) o.args.push_back("--vpi-access=full");
+  if (o.vpiAccess && o.emit != EmitKind::None && o.emit != EmitKind::Executable) return std::unexpected("a VPI application (--vpi) runs in `--run` or in a program (--emit=exe), not in a library or another output");
+  if (!o.vpiSystf.empty() && o.emit != EmitKind::Executable) return std::unexpected("--vpi-systf needs --emit=exe: it names the tasks of an application that only the program loads");
   // --dump=<x> implies stopping after the stage that produces x.
   if (!o.dump.empty() && !o.stopAfterSet)
     for (const DumpInfo& d : kDumps)

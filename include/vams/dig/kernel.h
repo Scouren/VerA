@@ -454,6 +454,7 @@ struct vd_hot {
   double* reals;                     // ... and of the real ones
   uint32_t curScope;                 // the scope of the executing statement (%m, $time)
   uint8_t finished;                  // $finish, or a run-time error that ends the run
+  uint8_t stepping;                  // a program that takes VPI applications: from its next statement on a body is interpreted (Sim::watchStatements); vpiStatement is called
   Kernel* kernel;
   uint32_t xid;                      // the expression whose vd_narrow_fn is called (a function shared by several instances' expressions finds its ids by it)
   uint64_t* dirty;                   // the static schedule: a bit per unit of the sweep, set when something it reads changed
@@ -1282,7 +1283,6 @@ struct Kernel : elab::ExprEval {
   bool vpiOn = false;                             // an application is loaded
   bool errorTaken = false;                        // report(): a VPI application's cbError took the error
   bool vpiWatching = false;                       // some value-change callback is registered
-  bool vpiStmtWatching = false;                   // some cbStmt callback is registered
   virtual Value vpiCallFunction(uint32_t expr);
   virtual void vpiCallTask(const Instr& in);
   virtual void vpiChanged(uint32_t) {}

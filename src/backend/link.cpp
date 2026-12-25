@@ -523,10 +523,12 @@ namespace be {
 // A compiled digital design: its objects, the run time of compiled digital Verilog
 // (libvamsdig.a, which provides `vams_dig_main`; an object has `main`), vamssim, C++.
 std::expected<void, std::string> linkDigitalProgram(std::span<const std::string> objects, const std::string& output, const CodegenOptions& options,
-                                                    const TargetInfo& target) {
+                                                    const TargetInfo& target, bool vpi) {
   LinkPlan plan;
   plan.libraries = {"libvamsdig.a", "libvamssim.a"};
+  if (vpi) plan.libraries.insert(plan.libraries.begin(), "libvamsvpi.a");
   programCxx(plan, options);
+  if (vpi) plan.after.insert(plan.after.end(), {"-Wl,--export-dynamic-symbol=vpi_*", "-ldl"});
   plan.after.push_back("-lm");
 #ifdef VAMS_SANITIZE_LINK
   plan.after.push_back("-fsanitize=address,undefined");   // the runtime's C++ was built with them (./check.sh --sanitize)

@@ -19,6 +19,9 @@
 namespace vams {
 
 struct TokenValues;
+namespace dig {
+extern "C" struct vd_program;
+}
 
 struct DigitalRunOptions {
   bool analogMath = false;   // Verilog-AMS: analog math functions in digital expressions (elab::Options::analogMath)
@@ -32,7 +35,9 @@ struct DigitalRunOptions {
   bool verify = false;                  // --verify-each: the bound design and its static schedule (src/dig/verify.cpp)
   bool elaborateOnly = false;           // stop after elaboration (every compile-time check has run)
   bool vamsRules = true;                // the Verilog-AMS rules for the digital subset (no --std=1364-*): port and net sizes match (LRM 6.5.7.1)
-  std::vector<std::string> vpi;         // --vpi: VPI applications to load (src/vpi)
+  bool vpi = false;                     // --vpi, --vpi-access: bound for VPI applications, which see every event (src/vpi)
+  const dig::vd_program* program = nullptr;   // the code of a program that takes them, for the tables of hash `programHash` (src/run/program_vpi.h)
+  uint64_t programHash = 0;
   uint64_t eventBudget = 50'000'000;    // statements a run may execute in one time step before it is ended as a runaway
   std::string workDir;                  // where relative file names of $fopen / $readmem are looked up ("" = the current directory)
   std::string sourceDir;                // ... and, failing that, beside the source file

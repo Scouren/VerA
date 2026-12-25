@@ -279,7 +279,7 @@ TEST(a_gpu_thread_has_the_limits_sources_and_tasks_of_eval_nodes) {
 }
 
 TEST(a_library_holds_gpu_images_or_says_why_not) {
-  const GpuTarget nvidia = parseGpuTarget("nvptx64").value(), amd = parseGpuTarget("amdgcn:gfx90a").value();
+  const GpuTarget nvidia{GpuTarget::Nvptx64, "sm_75"}, amd{GpuTarget::Amdgcn, "gfx90a"};
   if (!gpuTargetError(nvidia).empty() || !gpuTargetError(amd).empty()) return;   // an LLVM without the targets
   Dir dir("gpu-lib");
   const std::string src = dir / "two.va", lib = dir / "two.so", again = dir / "again.so", cache = dir / "cache";
@@ -327,5 +327,5 @@ TEST(gpu_options_are_checked) {
   CHECK(refused({"--gpu=host", "--emit=shared", "a.va"}));
   CHECK(refused({"--gpu=nvptx64", "--run", "a.va"}));
   CHECK(!refused({"--gpu=nvptx64:sm_90,amdgcn", "--emit=lib", "a.va"}));
-  CHECK(!gpuTargetError(parseGpuTarget("nvptx64:gfx906").value()).empty());
+  CHECK(!gpuTargetError(GpuTarget{GpuTarget::Nvptx64, "gfx906"}).empty());
 }

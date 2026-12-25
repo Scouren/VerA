@@ -67,6 +67,7 @@ struct Systf {
   bool analog = false;
   std::string name;
   Obj* handle = nullptr;
+  int32_t width = 32;   // a sized function's without a sizetf
   bool isFunction() const { return analog ? ad.type == vpiAnalogSysFunc : d.type == vpiSysFunc; }
   int32_t funcType() const { return analog ? ad.sysfunctype : d.sysfunctype; }
 };
@@ -122,6 +123,8 @@ class Vpi {
   // ---- the run ----
   bool load(const std::vector<std::string>& paths, std::string& err);   // dlopen + vlog_startup_routines
   bool active() const { return loaded_; }
+  // The tasks and functions of an application that is not there while a program is compiled for it (--vpi-systf).
+  bool declare(const std::string& path, std::string& err);
   // A host attaches itself once the design is built and detaches at the end. In a
   // mixed-signal run a composite host (src/vpi/mixed_host.cpp) is the host: the halves'
   // attach and detach go to it (adopt, drop), and the simulator actions it fires
@@ -148,7 +151,7 @@ class Vpi {
   Host* host() const { return host_; }
   bool composite() const { return composite_ != nullptr; }
   bool inStartup() const { return startup_; }
-  std::vector<std::string> argv;   // what vpi_get_vlog_info reports
+  std::vector<std::string> argv{"vamsc"};   // what vpi_get_vlog_info reports: the simulator (a program: itself), the sources, the plusargs
   // The stdout channel: the transcript and vpi_printf, in the order they were written.
   void writeStdout(const std::string& text);
   bool endRequested = false;   // vpi_control(vpiFinish / vpiStop)

@@ -6,12 +6,48 @@
 #include <format>
 
 #include "amir_rebuild.h"
+#include "domain.h"
 #include "vams/backend/codegen.h"
 #include "vams/sema/builtins.h"
 
 namespace vams {
 
 using ir::Operand;
+
+bool amirDomainChecks(const AmirModule& m) { return m.domainErrors && std::ranges::any_of(m.body.insts, domainChecked); }
+std::string amirKernelGap(const AmirModule& m) {
+  if (amirDomainChecks(m)) return "operands checked against the domain of their function (--domain-errors)";
+  for (const ir::Inst& inst : m.body.insts) {
+    switch (static_cast<AOp>(inst.op)) {
+      case AOp::SysTask: return "system task `" + std::string(kSysTasks[inst.a].spelling) + "`";
+      case AOp::CallN:
+      case AOp::CallOp: return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
+      case AOp::Load:
+      case AOp::Store: return "a variable that keeps its value from one point to the next";
+      case AOp::ContribIndirect: return "an indirect branch assignment (LRM 5.6.7)";
+      case AOp::FlowUnknown: return "a branch flow that is an unknown (a potential contribution or a current probe)";
+      case AOp::FlowProbe: return "reading the flow of a branch (`I(a,b)` on the right-hand side)";
+      case AOp::ContribKeyed:
+      case AOp::FlowProbeKeyed: return "several branches over one pair of nets (LRM 3.12)";
+      default: break;
+    }
+  }
+  for (const ir::Inst& inst : m.body.insts) {
+    if (inst.type == Type::Long) return "a 64-bit integer value (lang-analog.md, \"For the back end\", Type::Long)";
+    switch (static_cast<AOp>(inst.op)) {
+      case AOp::Cvt:
+      case AOp::Bitcast: return "a 64-bit integer value (lang-analog.md, \"For the back end\", Type::Long)";
+      case AOp::Same: return "a loop that ends when it has settled";
+      case AOp::Arg: return "an argument list";
+      case AOp::Const:
+      case AOp::Param:
+        if (inst.type == Type::String) return "a string value";
+        break;
+      default: break;
+    }
+  }
+  return {};
+}
 
 // ---- if-conversion -------------------------------------------------------------------------
 // Every block gets a mask: the condition under which it runs. Pure instructions are

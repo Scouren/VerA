@@ -168,6 +168,10 @@ int runProgram(const vd_program* program, int argc, char** argv) {
   for (int i = 1; i < argc; ++i)
     if (argv[i][0] == '+') k->plusargs.push_back(argv[i] + 1);
     else if (std::strncmp(argv[i], "--device=", 9) == 0) device = argv[i] + 9;
+    else if (std::strncmp(argv[i], "--vpi", 5) == 0) {
+      std::fprintf(stderr, "%s: %s: this program takes no VPI application: compile it with --vpi=<lib.so> or --vpi-access=full\n", argv[0], argv[i]);
+      return 2;
+    }
   if (!device.empty()) {
     int status = runThroughLibrary(*k, device);
     delete k;

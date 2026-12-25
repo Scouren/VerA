@@ -64,8 +64,10 @@ struct Sim::VpiHost final : vpi::Host {
   std::unordered_map<uint32_t, uint32_t> exprSite; // bound expression -> site
   std::vector<uint32_t> callStack;
   bool inCompiletf = false;   // the call on top of callStack is in its compiletf, not active
-  std::vector<Sim::UserSys> userInfo;              // per registered systf (index into Vpi::systfs)
-  std::vector<bool> userSized;
+  // The application's tasks and functions the design calls, numbered as elaboration meets them: the bound tables
+  // hold these numbers, so a compiled program's do not hang on the order in which an application registers.
+  std::deque<Sim::UserSys> userInfo;
+  std::vector<uint32_t> userSystf;                 // ... their indices in Vpi::systfs
   std::set<std::string> unresolved;                // names cbUnresolvedSystf was called for
 
   // ---- scheduled puts ----
@@ -4025,7 +4027,7 @@ struct Sim::VpiHost final : vpi::Host {
       if (v.isReal) kind = 3;
       else if (v.v.width() == 1) kind = 4;   // 27.14: a scalar
       if (x.op == EOp::SysCall && (x.a & kUserSys)) {
-        const vpi::Systf& f = V().systfs()[x.a & ~kUserSys];
+        const vpi::Systf& f = V().systfs()[userSystf[x.a & ~kUserSys]];
         if (f.funcType() == vpiIntFunc) kind = 1;
         if (f.funcType() == vpiTimeFunc) kind = 2;
       }
@@ -4838,7 +4840,7 @@ struct Sim::VpiHost final : vpi::Host {
           return fail("VPI-ARG", "vpi_register_cb: a value change callback on an automatic variable is illegal (IEEE 1364-2005 26.6.20)");
         if (obj->type == vpiEventStmt) {   // 27.33.1: each execution of the statement
           eventStmtCbs[static_cast<uint32_t>(obj->a)].push_back(cb.id);
-          s.vpiStmtWatching = true;
+          s.watchStatements();
           return true;
         }
         std::vector<uint32_t> over;   // the objects an expression is made of
@@ -4935,7 +4937,7 @@ struct Sim::VpiHost final : vpi::Host {
         else if (obj->type == vpiNamedBegin || obj->type == vpiNamedFork) stmtCbs[s.scopes[obj->a].defNode].push_back(cb.id);
         else if (obj->type == vpiModule) moduleStmtCbs[static_cast<uint32_t>(obj->a)].push_back(cb.id);
         else return fail("VPI-ARG", "vpi_register_cb: cbStmt takes a statement (or a scope of statements), not this object");
-        s.vpiStmtWatching = true;
+        s.watchStatements();
         return true;
       }
       case cbForce:
@@ -5006,7 +5008,7 @@ struct Sim::VpiHost final : vpi::Host {
         int32_t stopValue = va_arg(ap, int32_t), resetValue = va_arg(ap, int32_t), diag = va_arg(ap, int32_t);
         (void)stopValue;   // no interactive mode: an application that asks goes on at once
         if (V().composite() || !s.resetRun(1, resetValue, diag, s.curScope < s.scopes.size() ? s.curScope : 0))
-          return fail("VPI-CONTROL", "vpi_control: vpiReset restarts only a digital `vamsc --run` (not a compiled program or a mixed-signal run)") ? 1 : 0;
+          return fail("VPI-CONTROL", "vpi_control: vpiReset restarts only a digital design run on its own (not a mixed-signal run)") ? 1 : 0;
         s.sched.stop();
         return 1;
       }
@@ -5031,8 +5033,6 @@ void Sim::vpiCreate() {
   vpiOn = true;
   fio.vpiChannels = true;
   fio.toStdout = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); };
-  vpi->userInfo.resize(Vpi::get().systfs().size());
-  vpi->userSized.assign(Vpi::get().systfs().size(), false);
 }
 
 const elab::Elaborator::UserSys* Sim::userSystf(std::string_view name) {
@@ -5041,17 +5041,18 @@ const elab::Elaborator::UserSys* Sim::userSystf(std::string_view name) {
   for (uint32_t i = 0; i < list.size(); ++i) {
     const vpi::Systf& f = list[i];
     if (f.analog || f.name != name) continue;
-    UserSys& u = vpi->userInfo[i];
-    if (!vpi->userSized[i]) {
-      vpi->userSized[i] = true;
-      u.index = i;
+    const size_t number = static_cast<size_t>(std::ranges::find(vpi->userSystf, i) - vpi->userSystf.begin());
+    if (number == vpi->userSystf.size()) {
+      vpi->userSystf.push_back(i);
+      UserSys& u = vpi->userInfo.emplace_back();
+      u.index = static_cast<uint32_t>(number);
       u.isFunction = f.isFunction();
       switch (f.funcType()) {
         case vpiRealFunc: u.width = 64, u.flags = EF_Real | EF_Signed; break;
         case vpiTimeFunc: u.width = 64, u.flags = 0; break;
         case vpiSizedFunc:
         case vpiSizedSignedFunc: {
-          int32_t w = 32;
+          int32_t w = f.width;
           if (f.d.sizetf) {
             std::fflush(stdout);
             w = f.d.sizetf(f.d.user_data);
@@ -5064,14 +5065,11 @@ const elab::Elaborator::UserSys* Sim::userSystf(std::string_view name) {
         default: u.width = 32, u.flags = EF_Signed; break;
       }
     }
-    return &u;
+    return &vpi->userInfo[number];
   }
   // 27.33.3 cbUnresolvedSystf: a name nobody knows; the application may register it now.
-  if (elab::sysTaskId(name) == kNone32 && elab::sysFuncId(name) == kNone32 && vpi->unresolved.insert(std::string(name)).second && Vpi::get().fireUnresolved(std::string(name))) {
-    vpi->userInfo.resize(list.size());
-    vpi->userSized.resize(list.size(), false);
+  if (elab::sysTaskId(name) == kNone32 && elab::sysFuncId(name) == kNone32 && vpi->unresolved.insert(std::string(name)).second && Vpi::get().fireUnresolved(std::string(name)))
     return userSystf(name);
-  }
   return nullptr;
 }
 
@@ -5083,7 +5081,7 @@ void Sim::userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t e
   if (it == vpi->siteOf.end()) {
     site = static_cast<uint32_t>(vpi->sites.size());
     VpiHost::Site st;
-    st.scope = scope, st.node = node, st.systf = index;
+    st.scope = scope, st.node = node, st.systf = vpi->userSystf[index];
     vpi->sites.push_back(st);
     vpi->siteOf[key] = site;
   } else {
@@ -5092,7 +5090,7 @@ void Sim::userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t e
   VpiHost::Site& st = vpi->sites[site];
   st.expr = expr;
   st.args = exprs[expr].b;
-  const vpi::Systf& f = Vpi::get().systfs()[index];
+  const vpi::Systf& f = Vpi::get().systfs()[st.systf];
   st.ret.isReal = f.funcType() == vpiRealFunc;
   st.ret.v = LogicVec(exprs[expr].width);
   vpi->exprSite[expr] = site;
@@ -5107,7 +5105,7 @@ uint32_t Sim::vpiTaskSite(uint32_t scope, uint32_t node, uint32_t index, uint32_
   }
   uint32_t site = static_cast<uint32_t>(vpi->sites.size());
   VpiHost::Site st;
-  st.scope = scope, st.node = node, st.systf = index, st.args = args;
+  st.scope = scope, st.node = node, st.systf = vpi->userSystf[index], st.args = args;
   vpi->sites.push_back(st);
   vpi->siteOf[key] = site;
   return site;
@@ -5181,7 +5179,7 @@ Value Sim::vpiCallFunction(uint32_t expr) {
   if (site == kNone32)
     for (uint32_t i = 0; i < vpi->sites.size(); ++i)
       if (vpi->sites[i].node == e.node && vpi->sites[i].expr != kNone32) site = i;
-  const vpi::Systf& f = Vpi::get().systfs()[idx];
+  const vpi::Systf& f = Vpi::get().systfs()[vpi->userSystf[idx]];
   if (site == kNone32) return Value{LogicVec::filled(e.width, Bit::X), 0.0, f.funcType() == vpiRealFunc};
   auto zero = [&] {   // 27.32: the value of a call whose calltf puts none
     Value z;
@@ -5329,6 +5327,14 @@ void Sim::vpiDisabled(const Instr& in) { vpi->scopeDisabled(in.a, vpi->stmtHandl
 
 // A timing check reported a violation (cbTchkViolation, 27.33.3).
 void Sim::vpiTchkViolation(uint32_t id) { vpi->tchkViolated(id); }
+
+void Sim::watchStatements() {
+  hot.stepping = 1;
+  if (!program || program == &stepped) return;
+  stepped = *program;
+  stepped.numCodes = 0;
+  program = &stepped;
+}
 
 void Sim::vpiStatement(uint32_t code, uint32_t pc, uint32_t scope) {
   const std::vector<std::pair<uint32_t, uint32_t>>& st = codes[code].starts;

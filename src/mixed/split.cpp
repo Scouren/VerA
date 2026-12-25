@@ -1587,7 +1587,7 @@ struct Splitter {
         if (isDigitalBehaviour(kind(it.u)) || isDigitalRoutine(it.u)) linkDigitalItem(rw, m, scopes[it.scope], it.u);
       // Analog variables read by the digital half are made to keep their value (cells).
       for (auto& [name, d] : m.decls)
-        if (d.kind == DeclInfo::Var && d.assignedA && (d.readD || !c.options.vpi.empty())) {   // with a VPI application: any, it may wait for a change
+        if (d.kind == DeclInfo::Var && d.assignedA && (d.readD || c.options.vpiAccess)) {   // with a VPI application: any, it may wait for a change
           keep(rw, scopes[d.scope], name);
           md->outputs[m.name].push_back(name);
         }
@@ -2721,7 +2721,7 @@ bool wantsSplit(Compilation& c, ThreadPool*) {
   po.stopAfterSet = true;
   Compilation probe(po);
   probe.mixedWhole = true;
-  runPipeline(probe, nullptr);
+  runFrontEnd(probe, nullptr);
   return probe.diags.hasErrors();
 }
 

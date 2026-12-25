@@ -1,0 +1,28 @@
+first = 1 at 0
+asked by a task
+statement on line 17 at 0
+first = 2 at 0
+statement on line 18 at 0
+function called after 2 statements
+last = 6 at 0
+statement on line 19 at 0
+first = 3 at 0
+statement on line 20 at 0
+statement on line 21 at 0
+n = 10 at 0
+statement on line 22 at 0
+statement on line 22 at 0
+statement on line 23 at 0
+statement on line 23 at 5
+statement on line 24 at 5
+last = 7 at 5
+statement on line 25 at 5
+statement on line 10 at 5
+n = 11 at 5
+n = 13 at 5
+last = 8 at 15
+n = 14 at 15
+n = 16 at 15
+3 8 16
+27 statements, 11 changes
+late_events: 7 checks, 0 failed

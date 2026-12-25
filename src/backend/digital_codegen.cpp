@@ -1701,6 +1701,15 @@ struct Gen {
         ret(0);
         continue;
       }
+      if (std::ranges::contains(code.starts, i, &std::pair<uint32_t, uint32_t>::first)) {   // with VPI applications: a statement, which a cbStmt may ask for
+        LLVMValueRef told = LLVMBuildLoad2(B(), x.i8, hotField(offsetof(dig::vd_hot, stepping)), "");
+        LLVMBasicBlockRef interpreted = block("interpreted"), go = block("go");
+        LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntNE, told, LLVMConstInt(x.i8, 0, 0), ""), interpreted, go);
+        LLVMPositionBuilderAtEnd(B(), interpreted);
+        storePc(i);
+        ret(1);
+        LLVMPositionBuilderAtEnd(B(), go);
+      }
       if (clockHead(k, i)) {
         comeIn(i);
         storePc(i);

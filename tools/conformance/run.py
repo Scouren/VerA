@@ -58,6 +58,8 @@ runner) and its transcript judged as conform.c's judge_output judges it:
                          run in `vamsc --run --vpi=` (untrusted code: opt-in,
                          in a scratch directory, without a network), and
                          judged as a run fixture; a failed build is a fail.
+                         With --via=exe the design is compiled with the application
+                         into a program (`--emit=exe --vpi=`), which is run.
 
 A Verilog fixture (tests/verilog) is not compiled through sema: `vamsc --run
 --stop-after=elab` elaborates it (the compile step), and `vamsc --run` simulates
@@ -854,7 +856,8 @@ class Runner:
     def run_vpi(self, cpath):
         """A VPI application of the suite (opt-in: --vpi-apps). The `.c` is
         untrusted code: it is built with the system C compiler into a shared
-        object and loaded into `vamsc --run` (docs/notes/digital-vpi.md,
+        object and loaded into `vamsc --run`, or with --via=exe into the
+        program compiled from the design (docs/notes/digital-vpi.md,
         "Running the suite's VPI applications"); both steps run in a scratch
         directory of their own, under the timeout and address-space limit of
         every other run, without a network (unshare -n). Returns
@@ -902,7 +905,13 @@ class Runner:
             argv = ([self.vamsc, "-Werror=lrm", "-x", lang, "-I", self.include, "-I", ddir, "-I", cdir, "-I", self.stdlib,
                      "--color=never", "-j", "1", "--run", "--vpi=" + so, "--vpi-testbench=" + cpath]
                     + std_options(design) + std_options(cpath) + [design])
-        status, out, err = self.spawn(self.isolate + argv, work)
+        if self.via == "exe":   # a program that loads the application itself; keys are not in it
+            program = os.path.join(work, "program")
+            build = [a if a != "--run" else "--emit=exe" for a in argv]
+            status, out, err = self.spawn(self.isolate + build + ["-o", program], work)
+            argv = [program] + [a for a in argv if a.startswith("--protect-")] if status == 0 else build
+        if self.via != "exe" or status == 0:
+            status, out, err = self.spawn(self.isolate + argv, work)
         if self.vpi_log:
             with open(os.path.join(self.vpi_log, stem + ".log"), "w") as f:
                 f.write("argv: %s\nstatus: %s\n--- stdout ---\n%s\n--- stderr ---\n%s" % (" ".join(argv), status, out, err))
@@ -1512,7 +1521,7 @@ def compare_via(args):
     other = args.via if args.via != "run" else "exe"
     args.via = "run"
     rows_run, total_found, _ = run_suite(args)
-    accepted = {r["path"] for r in rows_run if r["got"] == "accepted"}
+    accepted = {r["path"] for r in rows_run if r["got"] in ("accepted", "ran")}   # ran: a VPI application
     args.via = other
     rows_exe, _, runner = run_suite(args, only=accepted)
     if args.tsv:

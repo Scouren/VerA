@@ -1,0 +1,23 @@
+sum = 0
+sum = 1
+sum = 2
+sum = 3
+  line 9
+  line 9
+  line 9
+  line 10
+sum = 5
+  line 11
+sum = 6
+  line 9
+  line 9
+  line 9
+  line 10
+sum = 9
+  line 11
+sum = 10
+  line 9
+  line 9
+  line 13
+10
+late_change: 2 checks, 0 failed

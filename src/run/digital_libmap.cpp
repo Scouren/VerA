@@ -3,14 +3,13 @@
 // whose file path specification matches it best (13.2.1.1), else into `work`. `-y` and `-v`
 // name libraries without a map, as every Verilog tool has them: findLibraryFiles.
 #include <filesystem>
-#include <fstream>
 #include <regex>
-#include <sstream>
 
 #include "digital_sim.h"
 #include "vams/ast/ast.h"
 #include "vams/driver/compilation.h"
 #include "vams/run/digital_run.h"
+#include "vams/source/file_table.h"
 
 namespace vams::dig {
 
@@ -26,9 +25,7 @@ struct Spec {
 };
 
 std::string normal(const fs::path& p) {
-  std::error_code ec;
-  fs::path a = fs::absolute(p, ec);
-  return (ec ? p : a).lexically_normal().string();
+  return absolutePath(p).lexically_normal().string();
 }
 
 // A file_path_spec relative to `dir`: `*` and `?` within one name, `...` any number of
@@ -126,8 +123,8 @@ struct Reader {
   }
 
   void read(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) {
+    const auto text = readSource(path);
+    if (!text) {
       fail(path, "cannot be read");
       return;
     }
@@ -135,9 +132,7 @@ struct Reader {
       fail(path, "includes nest too deeply");
       return;
     }
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::vector<std::string> t = tokens(ss.str());
+    std::vector<std::string> t = tokens(*text);
     fs::path dir = fs::path(path).parent_path();
     for (size_t i = 0; i < t.size() && ok;) {
       if (t[i] == ";") {
@@ -288,7 +283,7 @@ std::vector<std::string> findLibraryFiles(const Options& options, const std::fun
     std::vector<std::string> inputs = options.inputs;
     inputs.insert(inputs.end(), found.begin(), found.end());
     Compilation c(parseOptions(inputs));
-    runPipeline(c, nullptr);
+    parseInput(c, nullptr);
     std::unordered_set<std::string> defined;
     std::vector<std::string> wanted;
     for (uint32_t i = 1; i < c.ast.size(); ++i) {
@@ -303,9 +298,8 @@ std::vector<std::string> findLibraryFiles(const Options& options, const std::fun
       [&] {
         for (const std::string& dir : options.libraryDirs)
           for (const std::string& e : ext) {
-            std::error_code ec;
             fs::path file = fs::path(dir) / (name + e);
-            if (!fs::is_regular_file(file, ec)) continue;
+            if (!sourceExists(file)) continue;
             found.push_back(file.string());
             more = true;
             return;

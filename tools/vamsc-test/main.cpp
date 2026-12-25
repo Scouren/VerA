@@ -1230,7 +1230,8 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
 //   //@ args: --top t            more arguments of `vamsc --run` (`{here}`: the test's directory)
 // The design runs in a scratch directory under the vamsc binary with --vpi=<each library>;
 // its standard output, then its standard error after `--- stderr ---`, must equal
-// <name>.out.golden (paths below the project root are written relative to it).
+// <name>.out.golden (paths below the project root are written relative to it). Then the same of
+// the program of `--emit=exe --vpi=<each library>`, run elsewhere.
 Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
   static int compilerAvailable = -1;
   if (compilerAvailable < 0) compilerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
@@ -1262,20 +1263,28 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
     if (std::system(build.c_str()) != 0) return fail("    cannot build " + app + ":\n" + readFile(dir / "cc.txt"));
     libs += " '--vpi=" + lib.string() + "'";
   }
-  std::string args;
+  std::string args, keys;   // keys: what a program has to be given again
   for (std::string a : t.args) {
     // `{here}` is the test's directory (the run is in a scratch directory): `--vpi-testbench={here}/app.c`.
     for (size_t at; (at = a.find("{here}")) != std::string::npos;) a.replace(at, 6, (root / path.parent_path()).string());
     args += " '" + a + "'";
+    if (a.starts_with("--protect-")) keys += " '" + a + "'";
   }
-  std::string cmd = std::format("cd '{0}' && '{1}' --run --color=never{2}{3} '{4}' > out.txt 2> err.txt", dir.string(), vamsc, args, libs, (root / path).string());
-  int status = exitStatus(std::system(cmd.c_str())), want = t.exitCode >= 0 ? t.exitCode : 0;
-  std::string out = readFile(dir / "out.txt"), err = readFile(dir / "err.txt");
-  if (status != want) return fail(std::format("    exited with status {} (expected {}):\n{}{}", status, want, out, err));
-  std::string text = out + (err.empty() ? "" : "--- stderr ---\n" + err);
-  for (std::string prefix : {dir.string() + "/", root.string() + "/"})
-    for (size_t at; (at = text.find(prefix)) != std::string::npos;) text.erase(at, prefix.size());
-  return compareOrBless(cfg, expectationPath(path, rev, "out.golden"), text, used, blessed);
+  const fs::path away = dir / "away";
+  fs::create_directories(away);
+  const std::string compiler = std::format("cd '{0}' && '{1}' --color=never{2}{3} '{4}'", dir.string(), vamsc, args, libs, (root / path).string());
+  for (const auto& [name, cmd] : {std::pair<std::string, std::string>{"", compiler + " --run"}, {"the compiled program: ", std::format("{} --emit=exe -o '{}/program' 2> cc.txt || {{ s=$?; cat cc.txt >&2; exit $s; }}; cd '{}' && ./program{}", compiler, away.string(), away.string(), keys)}}) {
+    int status = exitStatus(std::system(std::format("({}) > '{}/out.txt' 2> '{}/err.txt'", cmd, dir.string(), dir.string()).c_str())), want = t.exitCode >= 0 ? t.exitCode : 0;
+    std::string out = readFile(dir / "out.txt"), err = readFile(dir / "err.txt");
+    if (status != want) return fail(std::format("    {}exited with status {} (expected {}):\n{}{}", name, status, want, out, err));
+    std::string text = out + (err.empty() ? "" : "--- stderr ---\n" + err);
+    for (std::string prefix : {dir.string() + "/", root.string() + "/"})
+      for (size_t at; (at = text.find(prefix)) != std::string::npos;) text.erase(at, prefix.size());
+    Config judged = cfg;
+    judged.bless = cfg.bless && name.empty();
+    if (Outcome o = compareOrBless(judged, expectationPath(path, rev, "out.golden"), text, used, blessed); o.kind != Outcome::Pass) return fail("    " + name + "\n" + o.detail);
+  }
+  return {};
 }
 
 // ---- incremental scripts ------------------------------------------------------------------------

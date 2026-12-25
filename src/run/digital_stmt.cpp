@@ -777,7 +777,7 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
           errTok(DiagId::DigNotAllowed, nameTok).arg("the timing check `" + std::string(name) + "`").arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
           return;
         }
-      errTok(DiagId::DigUnsupported, nameTok).arg("the system task `" + std::string(name) + "`");
+      errTok(DiagId::DigUnsupported, nameTok).arg("the system task `" + std::string(name) + "`").help("the task of a VPI application is known with --vpi=<lib.so>");
       return;
     }
     std::vector<uint32_t> bound;
@@ -1003,7 +1003,7 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
 // type is not a plain wire, it has a net delay, specify blocks or SDF may delay it, a VPI
 // application may look at it, or $dumpports reports it.
 void Sim::collapseInputPorts() {
-  if (inputCandidates.empty() || vpi || !options.vpi.empty()) return;
+  if (inputCandidates.empty() || vpi) return;
   std::vector<uint8_t> overridden(objects.size(), 0);
   std::vector<uint32_t> stack;
   bool any = false;

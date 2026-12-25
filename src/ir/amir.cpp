@@ -3,6 +3,7 @@
 #include "vams/base/int_semantics.h"
 #include "vams_gm.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -445,6 +446,13 @@ uint64_t fingerprint(const AmirModule& m) {
   for (const AmirModule::MemoryVar& v : m.memory) h = hashCombine(h, (uint64_t(v.name.v) << 32) ^ (uint64_t(v.count) << 8) ^ static_cast<uint64_t>(v.type));
   for (const AmirModule::FlowBranch& f : m.flows) h = hashCombine(h, (uint64_t(f.pos) << 32) ^ (uint64_t(f.neg) << 1) ^ f.probeOnly);
   return hashCombine(h, (uint64_t(m.numStates) << 32) | m.nets.size());
+}
+
+bool hasContributions(const AmirModule& m) {
+  return std::ranges::any_of(m.body.insts, [](const ir::Inst& i) {
+    const AOp op = static_cast<AOp>(i.op);
+    return op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed || op == AOp::ContribIndirect;
+  });
 }
 
 }  // namespace vams

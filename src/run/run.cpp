@@ -3,25 +3,19 @@
 #include <cmath>
 #include <filesystem>
 
+#include "program_vpi.h"
 #include "vams/run/amir_device.h"
 #include "vams/run/runner.h"
 #include "vams/mixed/mixed.h"
 #include "../vpi/analog_host.h"
 #include "../vpi/analog_systf.h"
 #include "vams/driver/compilation.h"
+#include "vams/run/digital_run.h"
 #include "vams/sim/structures.h"
 #include "vams/sim/transcript.h"
+#include "vams/source/file_table.h"
 
 namespace vams {
-
-bool loadVpiApplications(const Options& options, std::string& err) {
-  vpi::Vpi& v = vpi::Vpi::get();
-  if (v.active()) return true;
-  v.argv = {"vamsc"};
-  for (const std::string& i : options.inputs) v.argv.push_back(i);
-  std::fflush(stdout);
-  return v.load(options.vpi, err);
-}
 
 size_t testbenchModule(const Compilation& c, const Testbench* tb) {
   // The testbench module is a root of the elaborated hierarchy. With several roots it is
@@ -83,7 +77,7 @@ std::unique_ptr<Compilation> compileStructure(const Compilation& c, const ShapeV
   Options one = c.options;
   one.runParams = values;
   auto unit = std::make_unique<Compilation>(one);
-  runPipeline(*unit, nullptr);
+  runFrontEnd(*unit, nullptr);
   if (unit->diags.hasErrors()) {
     RenderOptions render;
     render.color = false;
@@ -114,12 +108,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   std::vector<vpi::ExternalPoint> external;   // `*! external` points: no solve, the calls only
   vpi::ExternalHost externalHost;             // ... `*! library`, `*! instances`
   if (!c.options.vpiTestbench.empty()) {
-    std::string app;
-    if (std::FILE* f = std::fopen(c.options.vpiTestbench.c_str(), "rb")) {
-      char buf[4096];
-      for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) app.append(buf, n);
-      std::fclose(f);
-    }
+    const std::string app = readSource(c.options.vpiTestbench).value_or("");
     std::string why;
     std::vector<std::string> all = c.mixed ? std::vector<std::string>{vpi::bannerTestbench(app, why)} : vpi::bannerTestbenches(app, why);
     if (!why.empty()) {
@@ -168,8 +157,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   runTimescale(c, top, ro);
   // VPI applications (Verilog-AMS clause 12): loaded before the run, seen through its observer.
   std::unique_ptr<RunObserver> vpiHost;
-  if (!c.options.vpi.empty()) {
-    if (!loadVpiApplications(c.options, err)) return kRunUsage;
+  if (c.options.vpiAccess) {
     device.machine().trace = true;   // the VPI reads the flows of branches from the contributions
     vpiHost = vpi::makeAnalogHost(c, top, &device, 1 + static_cast<int>(more.size()));
     ro.observer = vpiHost.get();
@@ -210,13 +198,11 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
     std::vector<std::unique_ptr<AmirDevice>> devices;
     std::vector<std::unique_ptr<RunObserver>> hosts;
     for (const std::string& lib : externalHost.libraries) {
-      std::filesystem::path path = std::filesystem::path(c.options.vpiTestbench).parent_path() / lib;
-      if (!std::filesystem::exists(path)) path = lib;
       Options one = c.options;
-      one.inputs = {path.string()};
+      one.inputs = {vpi::externalLibraryPath(c.options.vpiTestbench, lib)};
       uint32_t firstSite = static_cast<uint32_t>(vpi::analogSiteCount());
       auto unit = std::make_unique<Compilation>(one);
-      runPipeline(*unit, nullptr);
+      runFrontEnd(*unit, nullptr);
       RenderOptions render;
       render.color = false;
       renderCompilationDiagnostics(*unit, render, false, err);
@@ -227,7 +213,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
           for (size_t i = 0; i < unit->hir.modules.size(); ++i)
             if (unit->hir.modules[i].name == node.moduleName) libTop = i;
       if (libTop == SIZE_MAX) {
-        err += path.string() + ": error: the library has no module to run\n";
+        err += one.inputs[0] + ": error: the library has no module to run\n";
         return kRunUsage;
       }
       devices.push_back(std::make_unique<AmirDevice>(*unit, libTop));
@@ -257,4 +243,47 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   return status;
 }
 
+int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal) {
+  // A Verilog design runs on the digital reference simulator, which elaborates the syntax tree itself (digital_run.cpp).
+  if (languageFor(options, options.inputs[0]) == Language::Verilog) return runDigital(options, out, err, stderrIsTerminal);
+  // Before semantic analysis: the analog system tasks and functions of the applications are known to it (Verilog-AMS 12.32).
+  if (options.vpiAccess && !loadVpiApplications(options, err)) return 1;
+  std::vector<std::unique_ptr<Compilation>> units;
+  for (const std::string& input : options.inputs) {
+    units.push_back(std::make_unique<Compilation>(options));
+    units.back()->options.inputs = {input};
+  }
+  if (units.size() == 1) {
+    runFrontEnd(*units[0], pool);
+  } else {
+    WorkQueue queue;
+    for (auto& unit : units) queue.add(WorkQueue::kFirst, [&c = *unit] { runFrontEnd(c, nullptr); });
+    queue.run(pool);
+  }
+  // The testbench of the first input; further inputs are compiled (they may be what it instantiates).
+  RenderOptions render;
+  render.format = options.errorFormat;
+  render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
+  bool failed = false;
+  for (auto& unit : units) {
+    renderCompilationDiagnostics(*unit, render, true, err);
+    failed = failed || unit->diags.hasErrors();
+  }
+  if (failed) return 1;
+  if (options.stopAfter != Stage::Lower) {
+    out += units[0]->output;
+    return 0;
+  }
+  RunOptions ro;
+  ro.params = options.runParams;
+  ro.tolerance = options.runTolerance;
+  return runTestbench(*units[0], ro, out, err);
+}
+
 }  // namespace vams
+
+extern "C" int vams_vpi_analog_main(const vams::dig::vd_program*, const char* blob, int argc, char** argv) {
+  return vams::runVpiProgram(blob, argc, argv, [](const vams::Options& o, const vams::VpiProgram&, std::string& out, std::string& err, bool terminal) {
+    return vams::runInputs(o, nullptr, out, err, terminal);
+  });
+}

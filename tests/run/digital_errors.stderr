@@ -45,6 +45,8 @@ error[VA0316]: unknown function `$nosuchfunc`
    |
 23 |   initial $display("%d", $nosuchfunc(1));//~ ERROR VA0316
    |                          ^^^^^^^^^^^ not a system function this simulator knows
+   |
+   = help: the function of a VPI application is known with --vpi=<lib.so>
 
 error[VA0808]: port `nope`: module `leaf` has no port with this name (IEEE 1364-2005 12.3.6)
   --> tests/run/digital_errors.v:24:19

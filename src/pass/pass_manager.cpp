@@ -4,10 +4,6 @@
 
 namespace vams {
 
-bool isPassName(std::string_view name) {
-  return std::ranges::contains(kPasses, name, &PassInfo::cli);
-}
-
 bool runPasses(AmirModule& m, const PassOptions& options, const StringInterner& strings, DiagSink& diags, std::string* dump) {
   PassContext ctx{diags};
   auto verify = [&](std::string_view after) {

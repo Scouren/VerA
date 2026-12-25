@@ -1,0 +1,6 @@
+1100 7
+files.a: files.v:9
+files.here: elsewhere.v:100
+files.u.y: inverter.v:2
+inverter of inverter.v
+files: 3 checks, 0 failed

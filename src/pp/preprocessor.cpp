@@ -1,4 +1,3 @@
-#include <filesystem>
 #include <bitset>
 #include "vams/pp/preprocessor.h"
 #include "vams/pp/protect.h"
@@ -9,6 +8,7 @@
 #include <cstring>
 
 #include "vams/simd/kernels.h"
+#include "vams/source/file_table.h"
 
 #include <algorithm>
 #include <map>
@@ -94,10 +94,8 @@ class Preprocessor {
       }
       processFile(sm_.addVirtualFile("<command line>", text), 0);
     }
-    if (!opts_.fileIncludeDirs.empty()) {
-      std::error_code ec;
-      if (auto it = opts_.fileIncludeDirs.find(std::filesystem::absolute(sm_.path(root), ec).lexically_normal().string()); it != opts_.fileIncludeDirs.end()) fileDirs_ = &it->second;
-    }
+    if (!opts_.fileIncludeDirs.empty())
+      if (auto it = opts_.fileIncludeDirs.find(absolutePath(sm_.path(root)).lexically_normal().string()); it != opts_.fileIncludeDirs.end()) fileDirs_ = &it->second;
     processFile(root, 0);
     // A `begin_keywords still open here held to the end, across files (IEEE 1364-2005 19.11, LRM 10.6).
     for (uint32_t loc : keywordsOpened_)

@@ -155,7 +155,7 @@ namespace vams {
 namespace {
 int emitOnThisStack(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
   Compilation c(digitalParseOptions(options));
-  runPipeline(c, nullptr);
+  parseInput(c, nullptr);
   RenderOptions render;
   render.format = options.errorFormat;
   render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
@@ -166,7 +166,7 @@ int emitOnThisStack(const Options& options, std::string& out, std::string& err, 
   if (c.diags.hasErrors()) return finish(1);
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
   DigitalRunOptions ro = digitalRunOptions(options, c.options);
-  ro.vpi.clear();
+  ro.vpi = false;
   ro.elaborateOnly = true;
   ro.analogMath = c.options.language != Language::Verilog && languageFor(options, options.inputs[0]) != Language::Verilog;
   std::string transcript;

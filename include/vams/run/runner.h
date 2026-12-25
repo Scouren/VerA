@@ -20,9 +20,9 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
 // The `timescale in force where module `module` is declared, into ro.timeUnit and
 // ro.timePrecision (for `vamsc --run` and for the testbench of an executable).
 void runTimescale(const Compilation& c, size_t module, RunOptions& ro);
-// Loads the VPI applications of `--vpi` (once) and runs their startup routines; an analog
-// run does it before semantic analysis (src/vpi/analog_systf.h). False: `err` says why.
-bool loadVpiApplications(const Options& options, std::string& err);
+// The whole of `vamsc --run`: every input compiled up to the IR, the testbench of the first one run; or, of
+// Verilog sources, the digital simulator (digital_run.h). No back end. The exit status.
+int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal);
 // The module the testbench runs (an index into c.hir.modules, SIZE_MAX: none): a root of the
 // elaborated hierarchy; the last one with analog behaviour that has every net the testbench
 // biases, sweeps or waves, else the last one with analog behaviour, else the last one.

@@ -9,8 +9,10 @@
 #include <csignal>
 #include <cstring>
 #include <span>
+#include <sstream>
 
 #include "vams/sim/fileio.h"
+#include "vams/source/file_table.h"
 
 namespace vams::vpi {
 
@@ -72,12 +74,12 @@ bool Vpi::load(const std::vector<std::string>& paths, std::string& err) {
     std::string path = p.find('/') == std::string::npos ? "./" + p : p;
     void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
     if (!lib) {
-      err += "vamsc: --vpi=" + p + ": cannot load it: " + dlerror() + "\n";
+      err += argv[0] + ": --vpi=" + p + ": cannot load it: " + dlerror() + "\n";
       return false;
     }
     auto table = reinterpret_cast<void (**)()>(dlsym(lib, "vlog_startup_routines"));
     if (!table) {
-      err += "vamsc: --vpi=" + p + ": it has no `vlog_startup_routines` array (IEEE 1364-2005 26.2.4)\n";
+      err += argv[0] + ": --vpi=" + p + ": it has no `vlog_startup_routines` array (IEEE 1364-2005 26.2.4)\n";
       return false;
     }
     tables.push_back(table);
@@ -87,6 +89,36 @@ bool Vpi::load(const std::vector<std::string>& paths, std::string& err) {
   for (auto table : tables)
     for (size_t i = 0; table[i]; ++i) table[i]();
   std::fflush(stdout);
+  return true;
+}
+
+bool Vpi::declare(const std::string& path, std::string& err) {
+  auto text = readSource(path);
+  auto fail = [&](const std::string& why) {
+    err += argv[0] + ": --vpi-systf=" + path + ": " + why + "\n";
+    return false;
+  };
+  if (!text) return fail(text.error());
+  loaded_ = startup_ = true;
+  std::istringstream lines(*text);
+  for (std::string line; std::getline(lines, line);) {
+    std::istringstream words(line);
+    std::string name, type;
+    int32_t width = 32;
+    if (!(words >> name) || name[0] == '#') continue;
+    static constexpr std::pair<std::string_view, int32_t> kTypes[] = {
+        {"task", 0}, {"int", vpiIntFunc}, {"real", vpiRealFunc}, {"time", vpiTimeFunc}, {"sized", vpiSizedFunc}, {"sizedsigned", vpiSizedSignedFunc}};
+    words >> type;
+    auto t = std::ranges::find(kTypes, type, &std::pair<std::string_view, int32_t>::first);
+    if (t == std::end(kTypes) || (type.starts_with("sized") && (!(words >> width) || width < 1)))
+      return fail("`" + line + "`: a line is `$name task|int|real|time`, or `$name sized|sizedsigned <width>`");
+    s_vpi_systf_data d{};
+    d.type = type == "task" ? vpiSysTask : vpiSysFunc;
+    d.sysfunctype = t->second;
+    d.tfname = name.data();
+    if (!registerSystf(&d, nullptr)) return fail(errMessage_);
+    systfs_.back().width = width;
+  }
   return true;
 }
 

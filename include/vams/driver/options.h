@@ -79,7 +79,9 @@ struct Options {
   std::vector<std::string> sourceFiles;
   std::unordered_map<std::string, std::vector<std::string>> fileIncludeDirs;
   std::string std;              // --std=1364-1995|1364-2001|1364-2005|VAMS-2023: the default keyword set and the rules of that standard ("" = VAMS-2023)
-  std::vector<std::string> vpi; // --vpi=<lib.so>, repeatable: VPI applications loaded into --run (IEEE 1364-2005 26.2)
+  std::vector<std::string> vpi; // --vpi=<lib.so>, repeatable: VPI applications loaded into --run or into the program (IEEE 1364-2005 26.2)
+  bool vpiAccess = false;       // --vpi-access=full, or implied by the two others: a run or a program that applications can look into
+  std::string vpiSystf;         // --vpi-systf=<file>: with --emit=exe, the tasks and functions of an application that is not loaded now
   std::string vpiTestbench;     // --vpi-testbench=<file>: the `//!` / `*!` testbench lines of an analog run come from this file
   EmitKind emit = EmitKind::None;   // --emit=exe|lib|shared; none = check only, no output file
   CacheOptions cache;           // --cache-dir, --no-cache, --cache-size, --cache-verify, --cache-stats
@@ -93,6 +95,7 @@ struct Options {
   DiagOptions diag;
   std::string explain;          // --explain VA0201
 
+  std::vector<std::string> args;   // the command line that the same `--run` would have, but for keys (28.3) and applications: a program that takes some carries it
   unsigned jobs = 1;            // -j
   bool time = false, stats = false, watch = false, help = false, version = false, keepTrivia = false;
 };

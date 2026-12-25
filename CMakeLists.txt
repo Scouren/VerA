@@ -159,11 +159,20 @@ target_include_directories(vamsdig PUBLIC include runtime)
 target_link_libraries(vamsdig PUBLIC vamssim)
 set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
 
+# --- vamsvpi: everything before the back end, and `--run`: no LLVM ------------------------
+# The compiler has it, and so has a program that takes VPI applications: it elaborates its own source again (src/run/program_vpi.h).
+set(VAMSVPI_SOURCES ${VAMS_SOURCES})
+list(FILTER VAMSVPI_SOURCES EXCLUDE REGEX "/src/(backend|rtlil)/|/src/driver/(compilation|session)\\.cpp$")
+list(REMOVE_ITEM VAMS_SOURCES ${VAMSVPI_SOURCES})
+add_library(vamsvpi STATIC ${VAMSVPI_SOURCES})
+vams_pch(vamsvpi)
+target_include_directories(vamsvpi PUBLIC include ${GEN_DIR} PRIVATE runtime)
+target_link_libraries(vamsvpi PUBLIC Threads::Threads vamsdig vamssim)
+set_target_properties(vamsvpi PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+add_dependencies(vamsvpi vams_gen)
 add_library(vams STATIC ${VAMS_SOURCES})
 vams_pch(vams)
-target_include_directories(vams PUBLIC include ${GEN_DIR})
-target_link_libraries(vams PUBLIC Threads::Threads vamsdig vamssim)
-add_dependencies(vams vams_gen)
+target_link_libraries(vams PUBLIC vamsvpi)
 
 # --- SIMD kernels: one source file, one object per instruction set ----------------------
 # src/simd/kernels.cpp is written against base/simd.h and takes its register width from

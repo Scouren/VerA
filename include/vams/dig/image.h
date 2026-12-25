@@ -58,6 +58,8 @@ struct ProgramInfo {
 
 // The kernel's tables, its design and `info` as bytes.
 std::string writeImage(const Kernel& k, const ProgramInfo& info);
+// The tables alone, as a number: equal for the design a program was compiled from, elaborated again (src/run/program_vpi.h; defined in src/run/digital_run.cpp: no program without VPI has it).
+uint64_t hashTables(Kernel& k);
 // Reads them into `k`, a kernel over an empty design and interner. False: damaged.
 bool readImage(const char* data, size_t size, Kernel& k, ProgramInfo& info);
 

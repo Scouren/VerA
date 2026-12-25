@@ -68,7 +68,6 @@ struct GpuTarget {
   std::string cpu;
   std::string name() const { return kind == Host ? "host" : (kind == Nvptx64 ? "nvptx64:" : "amdgcn:") + cpu; }
 };
-std::expected<GpuTarget, std::string> parseGpuTarget(std::string_view text);
 
 struct CodegenOptions {
   std::string symbolSuffix;      // of the models' symbols: one of several structures of a module in a program (TestbenchEmbed::structures)

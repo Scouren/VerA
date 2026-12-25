@@ -4255,10 +4255,10 @@ void flatten(Compilation& c) {
     }
     // VPI hook: the instances, for the VPI's object model of an analog run.
     c.flatInstances.clear();
-    if (!c.options.vpi.empty()) recordInstances(c, el.design, f);
+    if (c.options.vpiAccess) recordInstances(c, el.design, f);
   }
   c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
-  if (!c.options.vpi.empty()) {   // the VPI's object model reads the design as written (src/vpi/analog_host.cpp)
+  if (c.options.vpiAccess) {   // the VPI's object model reads the design as written (src/vpi/analog_host.cpp)
     c.sourceTokens = std::make_shared<TokenStream>(std::move(c.tokens));
     c.sourceAst = std::make_shared<Ast>(std::move(c.ast));
   }

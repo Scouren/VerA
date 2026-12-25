@@ -18,6 +18,7 @@
 #include "vams/run/runner.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/transcript.h"
+#include "vams/source/file_table.h"
 #include "../vpi/analog_host.h"
 
 namespace vams::mixed {
@@ -97,18 +98,16 @@ class DigitalAdapter final : public dig::KernelHalf {
   DigitalAdapter(const Compilation& c, const MixedDesign& md, std::string& out, DiagSink& diags, const std::vector<std::pair<std::string, std::string>>& sigs,
                  bool vpi = false, MixedLinks* links = nullptr) {
     opts_.top = md.top;
-    if (vpi) opts_.vpi = c.options.vpi;   // the VPI applications see this half (src/vpi/mixed_host.cpp)
+    opts_.vpi = vpi;   // the VPI applications see this half (src/vpi/mixed_host.cpp)
     opts_.plusargs = c.options.plusargs;
     opts_.verify = c.options.passes.verifyEach;
-    {
-      std::error_code ec;
-      std::filesystem::path p = std::filesystem::absolute(c.options.inputs[0], ec);
-      if (!ec) opts_.sourceDir = p.parent_path().string();
-    }
+    opts_.sourceDir = absolutePath(c.options.inputs[0]).parent_path().string();
     eo_.top = opts_.top;
     eo_.analogMath = true;   // a mixed design is Verilog-AMS
     sim_ = std::make_unique<dig::Sim>(md.ast, md.tokens, c.sm, const_cast<StringInterner&>(c.strings), md.values, opts_, diags, out, eo_);
-    ok_ = sim_->elaborate() && !diags.hasErrors();
+    ok_ = sim_->elaborate();
+    if (ok_ && vpi) sim_->vpiEndOfCompile();
+    ok_ = ok_ && !diags.hasErrors();
     if (!ok_) return;
     std::vector<uint32_t> handles;
     std::vector<uint8_t> wreal;
@@ -317,7 +316,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
   }
   if (!md.analogModules || top == SIZE_MAX) {
     // A digital design: the digital half alone.
-    DigitalAdapter d(c, md, out, runDiags, {}, true);   // (with the VPI applications, if any)
+    DigitalAdapter d(c, md, out, runDiags, {}, c.options.vpiAccess);
     if (!d.ok()) {
       flushDiags();
       return 1;
@@ -363,7 +362,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
   }
   // VPI applications (src/vpi/mixed_host.cpp): one host over both halves, fed by the runner.
   std::unique_ptr<RunObserver> vpiHost;
-  bool withVpi = !c.options.vpi.empty();
+  bool withVpi = c.options.vpiAccess;
   if (withVpi) {
     device.machine().trace = true;   // the VPI reads the flows of branches from the contributions
     vpiHost = vpi::makeMixedHost(c, top, &device);

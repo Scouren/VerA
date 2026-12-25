@@ -470,7 +470,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
   const Instr in = codes[th.code].ins[th.pc];   // a copy: compiling a function on demand can move the tables
   curScope = in.scope;
   ++statements;
-  if (vpiStmtWatching) {
+  if (hot.stepping) {
     vpiStatement(th.code, th.pc, in.scope);
     curScope = in.scope;
   }

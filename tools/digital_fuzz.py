@@ -38,6 +38,9 @@ clocks  several clocks, gated and derived ones, asynchronous resets, memories, w
         from outside in mid-cycle: without a race, so the transcript is known
 races   blocks and a bench that write with `=` what others read at the same edge: every printed state
         must be one that some order of 11.4.2 gives
+
+--vpi runs the designs with a VPI application (tests/vpi/inputs/observe.c) that hashes every object now and then
+and is told of value changes and statements: a program compiled for applications against --run.
 Exit status 1 and the seeds when a design differs.
 """
 import argparse, concurrent.futures, os, random, subprocess, sys, tempfile, time
@@ -327,7 +330,7 @@ def run_in(cwd, seconds, cmd, env):
 
 def one(job):
     try:
-        return (modelled if job[4:] and job[4] in MODELLED else compare)(job)
+        return (modelled if job[4:] and job[4] in MODELLED and not APPLICATION else compare)(job)
     except NoResult as r:
         return job[0], *r.args
 
@@ -337,6 +340,9 @@ def compare(job):
     if job[4:] == ("blocks",):   # half of them read the output every cycle
         import digital_rtl
         src = digital_rtl.source(f"{'obs-' if seed % 2 else ''}mix:{seed}:{2 + seed % 15}:{60 + seed % 7 * 20}")[0]
+    elif job[4:] and job[4] in MODELLED:
+        import verilog_model as vm
+        src = vm.program(seed)[0] if job[4] == "exprs" else vm.Clocks(seed).program()[0] if job[4] == "clocks" else vm.Races(seed).source()
     elif job[4:]:
         src = __import__(f"digital_{job[4]}").source(seed)
     else:
@@ -352,9 +358,6 @@ def compare(job):
                 out += open(dump).read().split("$end", 1)[1]
                 os.remove(dump)
             return status, out, err
-        a = run([vamsc, "-w", "--verify-each", "--run", "d.v"])
-        if a[0] == 1:
-            return seed, "refused", a[2]
 
         def differs(what, x, y):
             if keep:
@@ -363,6 +366,21 @@ def compare(job):
             la, lb = x[1].splitlines(), y[1].splitlines()
             at = next((i for i, (p, q) in enumerate(zip(la, lb)) if p != q), min(len(la), len(lb)))
             return f"line {at + 1}: {what[0]} `{la[at] if at < len(la) else ''}` {what[1]} `{lb[at] if at < len(lb) else ''}` (status {x[0]} {y[0]})"
+        if APPLICATION:
+            how = {"STEP": str(1 + seed % 13), "REASON": str(REASONS[seed % len(REASONS)]), "STATEMENTS": str(int(seed % 3 == 0))}
+            a = run([vamsc, "-w", "--run", "--vpi=" + APPLICATION, "d.v"], **how)
+            if a[0] == 1:
+                return seed, "refused", a[2]
+            c = run([vamsc, "-w", "--verify-each", "--emit=exe", "--vpi=" + APPLICATION, "-o", exe, "d.v"])
+            if c[0]:
+                return seed, "build", c[2][-800:]
+            os.remove(v)
+            b = run([exe], **how)
+            return (seed, "same", "") if a[:2] == b[:2] and "it is interpreted" not in b[2] else (seed, "DIFFERS", differs(("--run", f"program {how}"), a, b))
+        a = run([vamsc, "-w", "--verify-each", "--run", "d.v"])
+        if a[0] == 1:
+            return seed, "refused", a[2]
+
         plain = run([vamsc, "-w", "--run", "d.v"], VAMSC_DIG_PLAN="0")   # the event queue alone, without the static schedule
         def alike(x, y):   # the lines of a time step in any order, where several blocks print
             return x[:2] == y[:2] or ("// prints" in src and x[0] == y[0] and sorted(x[1].splitlines()) == sorted(y[1].splitlines()))
@@ -385,6 +403,10 @@ def compare(job):
         if " none:" not in note and "entered 0 times" in ran:
             return seed, "idle", note
         return seed, "none" if " none:" in note else "same", note
+
+
+APPLICATION = None   # --vpi: tests/vpi/inputs/observe.c, built
+REASONS = (7, 5, 6, 9, 30, 31)   # cbReadOnlySynch, cbAtStartOfSimTime, cbReadWriteSynch, cbAfterDelay, cbNBASynch, cbAtEndOfSimTime
 
 
 MODELLED = ("exprs", "clocks", "races")
@@ -435,8 +457,14 @@ def main():
     ap.add_argument("-j", type=int, default=2)
     ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "constructs", "exprs", "clocks", "races"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
+    ap.add_argument("--vpi", action="store_true", help="with a VPI application that looks at everything (needs cc): the program against --run")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
+    if a.vpi:
+        global APPLICATION
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        APPLICATION = os.path.join(tempfile.mkdtemp(), "observe.so")
+        subprocess.run(["cc", "-std=c99", "-O1", "-shared", "-fPIC", "-I", os.path.join(root, "include/vams/vpi"), os.path.join(root, "tests/vpi/inputs/observe.c"), "-o", APPLICATION], check=True)
     lo, hi = (a.seeds.split("..") + [a.seeds])[:2]
     os.environ["VAMSC_DIG_STATS"] = "1"
     count, bad, why = {}, [], {}

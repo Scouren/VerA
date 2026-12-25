@@ -13,11 +13,11 @@
 
 #include "vams/elab/elaborator.h"
 
-#include <filesystem>
 #include <tuple>
 #include "vams/elab/eval.h"
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
+#include "vams/source/file_table.h"
 
 namespace vams::elab {
 
@@ -309,9 +309,7 @@ void Elaborator::collectDefinitions() {
 // ---- libraries (13.2) --------------------------------------------------------------------------------
 std::string Elaborator::fileOf(uint32_t node) const {
   FileId f = sm.fileOf(SourceLoc{ts.loc(ast.mainToken(NodeId(node))).raw});
-  std::error_code ec;
-  std::filesystem::path p = std::filesystem::absolute(sm.path(f), ec);
-  return (ec ? std::filesystem::path(sm.path(f)) : p).lexically_normal().string();
+  return absolutePath(sm.path(f)).lexically_normal().string();
 }
 
 // The library whose file path specification matches the file a cell is in (13.2.3); a file
@@ -324,9 +322,7 @@ Symbol Elaborator::libraryOf(uint32_t node) const {
   auto [it, fresh] = fileLibraries.emplace(f.v, work);
   if (!fresh) return it->second;
   for (FileId at = f; at.valid();) {
-    std::error_code ec;
-    std::filesystem::path p = std::filesystem::absolute(sm.path(at), ec);
-    std::string other, lib = elabOptions.libraryOfFile((ec ? std::filesystem::path(sm.path(at)) : p).lexically_normal().string(), other);
+    std::string other, lib = elabOptions.libraryOfFile(absolutePath(sm.path(at)).lexically_normal().string(), other);
     if (!lib.empty()) return it->second = strings.intern(lib);
     SourceLoc from = sm.includedFrom(at);
     at = from.raw ? sm.fileOf(from) : FileId();

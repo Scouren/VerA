@@ -318,21 +318,6 @@ std::string linkCodeObject(const std::string& object, std::string& error) {
 }  // namespace
 
 // ---- targets and what they refuse --------------------------------------------------------------
-std::expected<GpuTarget, std::string> parseGpuTarget(std::string_view text) {
-  GpuTarget g;
-  const size_t colon = text.find(':');
-  const std::string_view name = text.substr(0, colon);
-  if (name == "nvptx64") g.kind = GpuTarget::Nvptx64, g.cpu = "sm_75";
-  else if (name == "amdgcn") g.kind = GpuTarget::Amdgcn, g.cpu = "gfx906";
-  else if (name == "host") g.kind = GpuTarget::Host;
-  else return std::unexpected("unknown GPU target `" + std::string(name) + "` (expected nvptx64, amdgcn or host, with `:<processor>` after the first two)");
-  if (colon != std::string_view::npos) {
-    if (g.kind == GpuTarget::Host || colon + 1 == text.size()) return std::unexpected("--gpu: no processor name belongs in `" + std::string(text) + "`");
-    g.cpu = text.substr(colon + 1);
-  }
-  return g;
-}
-
 std::string gpuTargetError(const GpuTarget& g) {
   initLlvm();
   initGpuTargets();

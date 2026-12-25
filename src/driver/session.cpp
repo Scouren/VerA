@@ -327,7 +327,7 @@ struct ModuleHirQ {
     r.exists = true;
     r.hasErrors = sink.hasErrors();
     r.diags = sink.take();
-    bool moves = movable(r.diags, r.at) && s.options.vpi.empty();   // a call of a VPI application records its line
+    bool moves = movable(r.diags, r.at) && !s.options.vpiAccess;   // a call of a VPI application records its line
     forEachNode(r.module, [&](NodeId& n) { moves = moves && (!n.valid() || n.v == 0 || (n.v >= r.at.firstNode && n.v <= r.at.node)); });
     if (!moves) db.get<AstQ>(s.root.v), db.get<PreprocessedQ>(s.root.v);
     r.fp = hashCombine(vams::fingerprint(r.module, s.strings, s.pool), hashInModule(r.diags, r.at));

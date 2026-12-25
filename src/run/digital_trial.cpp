@@ -112,7 +112,7 @@ struct Trial final : Sim {
     if (mute) return false;
     closed = true;
     eventBudget = kWork;
-    vpiWatching = vpiStmtWatching = true;
+    vpiWatching = hot.stepping = true;
     run();
     if (seen.moved.empty()) return false;
     seen.slots = std::min(seen.slots, slot + 1);

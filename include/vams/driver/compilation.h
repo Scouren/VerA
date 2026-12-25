@@ -83,10 +83,18 @@ struct Compilation {
 // tasks to it (several inputs share one queue): when the queue has run empty, the caller
 // calls c.finishEmit, if it is set.
 void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue = nullptr);
+// Its stages before the back end, for what has none (`--run`, a program that takes VPI applications): up to the
+// syntax tree (true: options.stopAfter wants more), up to the optimised IR (true: and machine code).
+bool parseInput(Compilation& c, ThreadPool* threads);
+bool runFrontEnd(Compilation& c, ThreadPool* threads);
 
 // The whole command: every input, diagnostics rendered, exit code.
 //   0 success   1 compile errors   2 usage error
 int runCompiler(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal = false);
+
+// The body of a process's main: `command` on a stack of its own, large enough for any nesting; what it
+// leaves in `out` and `err` goes to the standard output as it comes, and to the standard error.
+int runCommand(const std::function<int(std::string& out, std::string& err, bool terminal)>& command);
 
 // Sorted, rendered diagnostics of a finished compilation, plus the summary line.
 void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, bool summary, std::string& err);

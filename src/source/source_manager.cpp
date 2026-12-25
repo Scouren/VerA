@@ -1,14 +1,10 @@
 #include "vams/source/source_manager.h"
 
 #include <algorithm>
-#include <cerrno>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
 
 #include "vams/base/hash.h"
 #include "vams/simd/kernels.h"
+#include "vams/source/file_table.h"
 
 namespace vams {
 
@@ -76,22 +72,9 @@ FileId SourceManager::findFile(const std::string& path) const {
 std::expected<FileId, std::string> SourceManager::loadFile(const std::string& path) {
   FileId existing = findFile(path);
   if (existing.valid()) return existing;
-  std::error_code ec;
-  if (std::filesystem::is_directory(path, ec)) return std::unexpected(std::string("is a directory"));
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return std::unexpected(std::string(std::strerror(errno)));
-  std::string text;
-  uintmax_t size = std::filesystem::file_size(path, ec);
-  if (!ec && size < 0x7FFFFFF0u) {   // a regular file: one read straight into the buffer
-    text.resize(static_cast<size_t>(size));
-    in.read(text.data(), static_cast<std::streamsize>(size));
-    text.resize(static_cast<size_t>(in.gcount()));
-  } else {   // a pipe or another special file: read until the end
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    text = ss.str();
-  }
-  return addVirtualFile(path, std::move(text));
+  auto text = readSource(path);
+  if (!text) return std::unexpected(text.error());
+  return addVirtualFile(path, std::move(*text));
 }
 
 void SourceManager::setText(FileId file, std::string text) {

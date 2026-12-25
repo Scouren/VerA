@@ -15,6 +15,9 @@
 namespace vams {
 int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
 int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
+int compileForVpi(const Options& options, uint64_t& hash, std::vector<std::string>& objects, std::string& out, std::string& err, bool stderrIsTerminal);
+// A program that takes VPI applications, of a design in any of the languages (vpi_exe.cpp).
+int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal);
 }
 
 namespace vams::be {
@@ -74,7 +77,7 @@ struct CycleTables {
   std::vector<uint8_t> idleCode, idleAssign;                    // per code and assignment: only a kernel runs it, but for some first moments (digital_cycle.cpp, idle)
 };
 CycleTables emitCycles(Unit& x, const dig::Kernel& k);
-// Links it with libvamsdig.a and libvamssim.a.
+// Links it with libvamsdig.a and libvamssim.a; `vpi`: with libvamsvpi.a too, and the vpi_* routines visible to applications.
 std::expected<void, std::string> linkDigitalProgram(std::span<const std::string> objects, const std::string& output, const CodegenOptions& options,
-                                                    const TargetInfo& target);
+                                                    const TargetInfo& target, bool vpi = false);
 }  // namespace vams::be

@@ -854,7 +854,7 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
   }
   if (id == kNone32) {
     if (sysTaskId(name) != kNone32) err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression");
-    else errTok(DiagId::SemaUnknownFunction, nameTok).arg(name).label("not a system function this simulator knows");
+    else errTok(DiagId::SemaUnknownFunction, nameTok).arg(name).label("not a system function this simulator knows").help("the function of a VPI application is known with --vpi=<lib.so>");
     return errorExpr(node);
   }
   const SysInfo& si = kSysTable[id];

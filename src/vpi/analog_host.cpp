@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <tuple>
@@ -20,6 +21,7 @@
 #include "vams/ir/amir.h"
 #include "vams/run/amir_device.h"
 #include "vams/sim/testbench.h"
+#include "vams/source/file_table.h"
 
 namespace vams::vpi {
 namespace {
@@ -2620,6 +2622,11 @@ ExternalHost bannerExternalHost(const std::string& app, std::string& err) {
     }
   }
   return r;
+}
+
+std::string externalLibraryPath(const std::string& testbench, const std::string& library) {
+  const std::filesystem::path beside = std::filesystem::path(testbench).parent_path() / library;
+  return sourceExists(beside) ? beside.string() : library;
 }
 
 std::vector<ExternalPoint> bannerExternalPoints(const std::string& app, std::string& err) {

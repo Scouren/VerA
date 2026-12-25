@@ -15,7 +15,11 @@ namespace vams {
 // The transcript goes to `out`, rendered diagnostics to `err`.
 //   0  the run ended normally        1  compile-time errors (nothing ran)
 //   2  usage error                   3  the run ended with a run-time error
-int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal = false);
+// `program`: the compiled code of the design, for a program that takes VPI applications (program_vpi.h).
+int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal = false, const dig::vd_program* program = nullptr, uint64_t programHash = 0);
+// Loads the VPI applications of `--vpi`, once, and runs their startup routines (or declares the tasks --vpi-systf
+// names); an analog run does it before semantic analysis (src/vpi/analog_systf.h). False: `err` says why.
+bool loadVpiApplications(const Options& options, std::string& err);
 
 // The compile half alone, for tools that inspect the diagnostics (vamsc-test's ui mode):
 // `c` has been run up to Stage::Parse without errors; this elaborates the design and

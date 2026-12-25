@@ -18,7 +18,6 @@
 #include <cctype>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -26,6 +25,7 @@
 #include <unistd.h>
 
 #include "vams/driver/compilation.h"
+#include "vams/source/file_table.h"
 
 namespace vams::hier {
 namespace {
@@ -277,14 +277,9 @@ class Reader {
 
   std::string readFile(const std::string& name, uint32_t line) {
     std::string path = std::filesystem::path(name).is_absolute() ? name : (std::filesystem::path(dir_) / name).string();
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
-      net_.errors.push_back(std::format("line {}: cannot read the netlist file \"{}\"", line, name));
-      return {};
-    }
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+    auto text = readSource(path);
+    if (!text) net_.errors.push_back(std::format("line {}: cannot read the netlist file \"{}\"", line, name));
+    return text.value_or("");
   }
   std::vector<std::pair<std::string, uint32_t>> fileLines(const std::string& text, uint32_t line) {
     std::vector<std::pair<std::string, uint32_t>> out;
@@ -397,7 +392,7 @@ std::string primitivesFile(const Compilation& c) {
   }
   for (const std::string& d : dirs) {
     std::filesystem::path p = std::filesystem::path(d) / "spice_primitives.vams";
-    if (std::filesystem::exists(p)) return p.string();
+    if (sourceExists(p)) return p.string();
   }
   return {};
 }
@@ -606,13 +601,7 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
   for (const std::string& e : net.errors) c.diags.report(DiagId::HierRule, DiagSpan()).arg("SPICE netlist: " + e);
 
   std::string primFile = primitivesFile(c);
-  std::string prims;
-  if (!primFile.empty()) {
-    std::ifstream f(primFile, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    prims = ss.str();
-  }
+  std::string prims = primFile.empty() ? std::string() : readSource(primFile).value_or("");
   // Which primitives the design needs: those instantiated by a name no module defines
   // exactly (E.3.3), and those the netlist uses.
   std::set<std::string> needPrims;

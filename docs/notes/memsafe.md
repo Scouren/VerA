@@ -6,8 +6,7 @@
   application they are ordinary vectors: no cost.
 * **force and assign** (`src/dig/force.cpp`): a slot of `overrides` is used again when its override ends. A watch or an event
   carries the serial number of the override it is for. `objOverrides` has an entry only for an object that is held now:
-  `objOverrides.empty()` turns the run-time fast paths on again after the last release. (A design whose source has a `force`,
-  `release`, `assign` or `deassign` statement still gets no static schedule at all: `possible()`, src/dig/plan.cpp.) No two forces hold the same bit of a net: a new
+  `objOverrides.empty()` turns the run-time fast paths on again after the last release. (Until digital2 a design with a `force` in its text had no static schedule at all.) No two forces hold the same bit of a net: a new
   one cuts the older ones (`cutOverrides`), as a release does.
 * **Watchers**: a list is cleaned of ended watches when it is full, also if its object never changes; never while a `notify` walks it.
 * **Recursion** (`include/vams/base/stack_limit.h`): functions, constant functions and the RTLIL writer stop when seven eighths of

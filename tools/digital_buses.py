@@ -23,7 +23,7 @@ class Design:
         self.n = 0
         self.race = False
         self.f = random.Random(seed * 7919 + 11)   # of its own: the design of a seed is the same with and without the forces
-        self.forces = self.f.random() < 0.2   # (such a design has no static schedule: Plan, dig/plan.cpp)
+        self.forces = self.f.random() < 0.2
         self.held = []
 
     def force(self, instances):

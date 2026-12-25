@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """Compiled digital programs against Verilator, the same checksum required of both.
 
-    tools/digital_race.py --vamsc build/vamsc --verilator PATH [--set untuned|tuned|tests] [--bench build/vamsc-bench]
+    tools/digital_race.py --vamsc build/vamsc --verilator PATH [--set untuned|tuned|tests|blocks|benches] [--bench build/vamsc-bench]
                           [--dir DIR] [--target SECONDS] [--json FILE [--before FILE]] [DESIGN...]
 
 DESIGN: what tools/digital_rtl.py takes, without the number of cycles (rv32, mix:1:250, obs-ooo:16, drv-, rnd-, dsp-, log-, vcd-, gate-,
 tb-rv32, ...); with --bench, what `vamsc-bench --source` takes (dig-cpu:128, dig-obs-cpu:1); file:PATH, a source with a module
-`bench`; test:NAME, one of Verilator's own regression tests, read where Verilator is (--verilator) and copied to --dir only. --set names many.
+`bench`; test:NAME, one of Verilator's own regression tests, read where Verilator is (--verilator) and copied to --dir only. --set names many; blocks and benches are the sources of
+tests/bench/blocks: modules as engineers write them, and whole benches (they have a `module top`). Those, and a source with a delay in it, run
+against `verilator --binary --timing`. What Verilator does not take is listed without a ratio.
 
 Verilator's program is built with g++ and with clang++ (--cxx), and the faster one counts. Its clock is a loop in C++, the
 fastest it has. The speed is the difference of a long and a short run (user + system seconds, the best of --rounds; wall time
 with --threads above 1), so that start-up does not count; --lock FILE is held meanwhile. Checksums are compared after 0, 1, 7, 200
 and 3000 cycles and at the length of the shorter long run; a digit that is x or z in ours (Verilator has two states) equals any.
 
-The table has the worst first. The exit status is 1 when a checksum differs, a program could not be made, or a design never entered its
-kernels (`entered 0`: its processes run by events, 5 to 500 times slower): the constructs that do that are the ones to lift.
+The table has the worst first. The exit status is 1 when a checksum differs, a program could not be made, a design never entered its
+kernels, or some of its `always` blocks and assignments run beside them, by events (`beside`), 5 to 500 times slower: the constructs that do
+that are the ones to lift (VAMSC_DIG_STATS=3 when compiling names them).
 """
 import argparse
 import hashlib
@@ -99,6 +102,12 @@ SETS = {
         select_lhs_oob2 select_little select_negative tri_array_bufif tri_eqcase unopt_combo""".split(),
 }
 
+BLOCKS = os.path.join(os.path.dirname(HERE), "tests", "bench", "blocks")
+for name in sorted(os.listdir(BLOCKS)):
+    if name.endswith(".v"):
+        bench = "module top;" in open(os.path.join(BLOCKS, name)).read()
+        SETS.setdefault("benches" if bench else "blocks", []).append("file:" + os.path.join(BLOCKS, name))
+
 
 def verilator_test(root, name):
     """Module t of test_regress/t/t_NAME.v as a design without an end: its state `sum` is the output."""
@@ -144,6 +153,8 @@ class Tool:
         self.a, self.design, self.cxx, self.exes, self.build, self.size, self.notes = a, design, cxx, {}, 0.0, 0, ""
         self.name = f"verilator, {cxx}" if cxx else "vamsc"
         self.style = "obs" if design.startswith(("dig-obs-", "file:", "test:")) else rtl.split_style(design)[0]
+        if design.startswith("file:") and re.search(r"module top;|#\s*[\w(]", re.sub(r"//.*|#\s*\(\s*(?=\.|parameter)|\w+\s*#\s*\(", "", open(design[5:]).read())):
+            self.style = "timed"
 
     def text(self, cycles):
         """The design, the bench, and how many words of output it has."""
@@ -154,7 +165,8 @@ class Tool:
         elif kind in ("file", "test"):
             words = 1
             text = open(rest).read() if kind == "file" else verilator_test(self.a.root, rest)
-            text += rtl.bench("obs", "n", words, True)
+            if "module top;" not in text:
+                text += rtl.bench("obs", "n", words, True)
         else:
             text, words = rtl.source(self.design + ":n")
         at = text.index("module top;")
@@ -170,7 +182,7 @@ class Tool:
             env.pop("LD_LIBRARY_PATH", None)
             env["VERILATOR_ROOT"] = self.a.root
             main = DRIVER % {"threads": self.a.threads, "loop": LOOPS.get(self.style, ""), "words": 0 if self.style == "tb" else words}
-            vcd = self.style == "vcd"
+            vcd = self.style in ("vcd", "timed")
             tag = hashlib.sha1((text + (bench if vcd else main) + self.cxx).encode()).hexdigest()[:12]
         else:
             tag = f"ours-{os.getpid()}"
@@ -178,13 +190,17 @@ class Tool:
         exe = os.path.join(d, "prog")
         if not self.cxx or not os.path.exists(exe) or not os.path.exists(d + "/seconds"):
             os.makedirs(d, exist_ok=True)
+            if self.design.startswith("file:"):   # what it reads
+                for x in os.listdir(os.path.dirname(self.design[5:]) or "."):
+                    if x.endswith(".hex"):
+                        shutil.copy(os.path.join(os.path.dirname(self.design[5:]), x), d)
             with open(d + "/d.v", "w") as f:
                 f.write(text + (bench if not self.cxx or vcd else ""))
             if self.cxx:
                 cmd = [self.a.verilator, "-O3", "--x-assign", "fast", "--x-initial", "fast", "--no-assert", "-Wno-fatal", "-Wno-lint", "-Wno-style", "-CFLAGS", "-march=native",
                        "-MAKEFLAGS", f"OPT_FAST=-O3 OPT_SLOW=-O0 CXX={self.cxx} LINK={self.cxx}", "-j", "1", "--threads", str(self.a.threads), "--Mdir", d + "/obj", "-o", exe]
                 if vcd:
-                    cmd += ["--binary", "--timing", "--trace-vcd", "--top-module", "top", d + "/d.v"]
+                    cmd += ["--binary", "--timing"] + ["--trace-vcd"] * (self.style == "vcd") + (["-CFLAGS", "-std=c++20"] if "clang" in self.cxx else []) + ["--top-module", "top", d + "/d.v"]
                 else:
                     with open(d + "/main.cpp", "w") as f:
                         f.write(main)
@@ -209,7 +225,7 @@ class Tool:
         if stats:
             env["VAMSC_DIG_STATS"] = "1"
         exe = self.exe(cycles)
-        arg = [] if self.design.startswith("dig-") and not self.cxx else [f"+n={cycles}"] if not self.cxx or self.style == "vcd" else [str(cycles)]
+        arg = [] if self.design.startswith("dig-") and not self.cxx else [f"+n={cycles}"] if not self.cxx or self.style in ("vcd", "timed") else [str(cycles)]
         if quiet:
             with open(os.devnull, "w") as null:
                 p, wall, cpu = run([exe] + arg, env, os.path.dirname(exe), null)
@@ -242,15 +258,15 @@ def race(a, design):
         try:
             t.exe(0)
             others.append(t)
-        except RuntimeError as e:   # one of the two compilers is enough
-            if cxx == a.cxx[-1] and not others:
-                raise
+        except RuntimeError as e:   # one of the two compilers is enough; none: there is no ratio
             r.setdefault("no_program", {})[cxx] = str(e)[-200:]
     text = ours.style in ("log", "dsp")
     ours.exe(200)
     r["compile"], r["size"], r["kernel"] = round(ours.build, 2), ours.size, " ".join(x for x in ours.notes.splitlines() if x.startswith("vamsc digital components"))[25:]
     m = re.search(r"entered (\d+) times, (\d+) cycles one by one \((\d+) stopped", ours.run(3000, stats=True)[0].stderr)
     r["entered"], r["stopped"] = (int(m.group(1)), int(m.group(3))) if m else (0, 0)
+    b = re.search(r"beside: (\d+) of \d+ processes, (\d+) of", r["kernel"])
+    r["beside"] = int(b.group(1)) + int(b.group(2)) if b else 0
     alike, unknown = 2, False
     for n in (0, 1, 7, 200, 3000):
         mine = checksum(ours.run(n)[0].stdout)
@@ -288,21 +304,21 @@ def race(a, design):
 
 def show(rows, before):
     old = {r["design"]: r for r in before}
-    print(f"{'design':22} {'ratio':>7}{'  before' if before else ''} {'ours ns':>9} {'theirs ns':>22} {'compile s':>12} {'entered':>7}  checksum")
+    print(f"{'design':22} {'ratio':>7}{'  before' if before else ''} {'ours ns':>9} {'theirs ns':>22} {'compile s':>12} {'entered':>7} {'beside':>6}  checksum")
     for r in sorted(rows, key=lambda r: r.get("ratio", 0)):
         if "error" in r:
-            print(f"{r['design']:22} FAILED  {r['error'][-300:]!r}")
+            print(f"{r['design'].replace('file:' + BLOCKS + '/', ''):22} FAILED  {r['error'][-300:]!r}")
             continue
         was = f"{old[r['design']].get('ratio', 0):8.3f}" if r["design"] in old else " " * 8
         theirs = " / ".join(f"{v:.0f}" for v in r.get("theirs", {}).values())
-        print(f"{r['design']:22} {r.get('ratio', 0):7.3f}{was if before else ''} {r['ns']:9.1f} {theirs:>22} {r['compile']:6.1f} /{max(r.get('their_compile', {'': 0}).values()):4.0f} {r['entered']:7}  " +
+        print(f"{r['design'].replace('file:' + BLOCKS + '/', ''):22} {r.get('ratio', 0):7.3f}{was if before else ''} {r['ns']:9.1f} {theirs:>22} {r['compile']:6.1f} /{max(r.get('their_compile', {'': 0}).values()):4.0f} {r['entered']:7} {r.get('beside', 0):6}  " +
               ("DIFFERS " + str(r["differs"][:2]) if not r["same"] else "x, and digits differ behind it" if r.get("differs") else "x" if r["same"] == 1 else "same"))
     n = [r["ratio"] for r in rows if "ratio" in r]
     if n:
         mean = 1.0
         for x in n:
             mean *= max(x, 1e-6) ** (1 / len(n))
-        print(f"{len(n)} designs: lost {sum(x < 1 for x in n)}, by more than 10x {sum(x < 0.1 for x in n)}, geometric mean {mean:.2f}; entered 0 times: {sum(not r.get('entered') for r in rows)}")
+        print(f"{len(n)} designs: lost {sum(x < 1 for x in n)}, by more than 10x {sum(x < 0.1 for x in n)}, geometric mean {mean:.2f}; entered 0 times: {sum(not r.get('entered') for r in rows)}, partly beside: {sum(bool(r.get('beside')) for r in rows)}")
 
 
 def main():
@@ -343,7 +359,7 @@ def main():
                     f.write(json.dumps(r) + "\n")
         rows.append(r)
     show(rows, list(map(json.loads, open(a.before))) if a.before else [])
-    return int(any("error" in r or not r["same"] or not r["entered"] for r in rows))
+    return int(any("error" in r or not r["same"] or not r["entered"] or r.get("beside") for r in rows))
 
 
 if __name__ == "__main__":

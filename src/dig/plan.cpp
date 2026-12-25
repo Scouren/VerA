@@ -511,8 +511,13 @@ struct Planner {
   }
 
   bool possible() {
-    const char* e = std::getenv("VAMSC_DIG_PLAN");
+    const char *e = std::getenv("VAMSC_DIG_PLAN"), *tell = std::getenv("VAMSC_DIG_STATS");
     if (e && e[0] == '0') return false;
+    const bool is = mayPlan();
+    if (!is && tell && tell[0] == '3') std::fprintf(stderr, "vamsc digital: no static schedule: a VPI application, driver access, SDF annotation or $dumpports\n");
+    return is;
+  }
+  bool mayPlan() {
     if (k.vpiOn || !k.driverUpdates.empty() || !k.segregated.empty() || !k.accessNet.empty()) return false;
     for (uint8_t c : k.connectScope)
       if (c) return false;
@@ -989,6 +994,7 @@ struct Planner {
     for (uint32_t i = 0; i < nProc; ++i) {
       if (!(i < k.processIsAlways.size() && k.processIsAlways[i])) continue;
       const Code& c = k.codes[k.processes[i].first];
+      why[i] = "no event control at its head";
       if (c.ins.size() < 2 || c.ins[0].op != SOp::WaitEvent || c.ins.back().op != SOp::Jump || c.ins.back().a != 0) continue;
       const EventControl& ec = k.eventControls[c.ins[0].a];
       bool whole = !ec.items.empty(), edges = true, levels = true;
@@ -1006,6 +1012,7 @@ struct Planner {
         std::pair<uint32_t, uint8_t> s{o, edge ? it.edge : uint8_t(0)};
         if (std::find(sense[i].begin(), sense[i].end(), s) == sense[i].end()) sense[i].push_back(s);
       }
+      why[i] = !whole ? "it waits for an expression, or for part of a variable" : "it waits in its body, or has a statement of the event queue";
       if (!whole || !runsThrough(c)) continue;
       p.mode[i] = Plan::Mode::Exact;
       why[i] = "neither clocked nor logic";
@@ -1174,7 +1181,10 @@ struct Planner {
     }
     if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
       for (uint32_t i = 0; i < nProc; ++i)
-        if (p.mode[i] == Plan::Mode::Exact) std::fprintf(stderr, "vamsc digital: process %u%s runs by events: %s\n", i, i >= p.made ? " (made)" : "", why[i]);
+        if (p.mode[i] == Plan::Mode::Exact || (p.mode[i] == Plan::Mode::Thread && *why[i])) {
+          const uint32_t at = k.codes[k.processes[i].first].ins[0].node;
+          std::fprintf(stderr, "vamsc digital: process %u%s in `%s` runs by events: %s (syntax node %u)\n", i, i >= p.made ? " (made)" : "", k.scopes[k.processes[i].second].path.c_str(), why[i], at);
+        }
     p.on = true;
     order(sense);
     groups(sense);

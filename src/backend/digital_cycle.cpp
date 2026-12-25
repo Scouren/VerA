@@ -2568,6 +2568,18 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       for (const Plan::Batch& b : k.plan.groups[g].batches)
         for (uint32_t m = b.first; m < b.first + b.count; ++m)
           if (!took.count(m)) out.others.emplace_back(m, g);
+    {   // what runs by events
+      uint32_t beside = 0, all = 0, drives = 0, assigns = 0;
+      for (uint32_t i = 0; i < k.processes.size(); ++i) {
+        if (!(i < k.processIsAlways.size() && k.processIsAlways[i]) || k.plan.mode[i] == Plan::Mode::Never) continue;
+        ++all;
+        beside += k.plan.mode[i] == Plan::Mode::Thread || k.plan.mode[i] == Plan::Mode::Exact || (k.plan.mode[i] == Plan::Mode::Group && !took.count(k.plan.placeOf[i])) || (k.plan.mode[i] == Plan::Mode::Sweep && k.plan.placeOf[i] < k.plan.queuedUnits);
+      }
+      for (uint32_t i = 0; i < k.assigns.size(); ++i)
+        if (!k.assigns[i].collapsed && !k.assigns[i].drivers.empty()) ++assigns, drives += !k.plan.swept[i];
+      drives += static_cast<uint32_t>(k.gates.size()), assigns += static_cast<uint32_t>(k.gates.size());
+      if (beside || drives) out.note += std::format(" beside: {} of {} processes, {} of {} assignments", beside, all, drives, assigns);
+    }
     if (out.numLeads) out.note += std::format(" {} registers lead to watched variables", out.numLeads);
   } catch (const Refuse& r) {   // the trial runs found nothing wrong: the design runs without kernels
     out = CycleTables();

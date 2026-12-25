@@ -1860,17 +1860,16 @@ run and the benchmark. `tests/README.md` describes every suite, how to write eac
 test, `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (229 unit tests, 485 data-driven
-tests, `--exe-vs-run`: 399 programs and libraries print what `--run` prints, 0 differ, 6 known differences, 47 only compile; the RTLIL
+**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (236 unit tests, 546 data-driven
+tests, `--exe-vs-run`: 533 programs and libraries print what `--run` prints, 0 differ, 17 known differences, 47 only compile; the RTLIL
 checker, eight kinds of random digital designs, ngspice against closed forms, the speed gate) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
 `./check.sh --dev`, which adds the programs of `tests/lrm` (589 cases, each with an expected
 value from the standard or a closed form) through every route, the RTLIL checker, the digital fuzzer
 against the model of the standard, a parser fuzz run and the speed gate. LLVM 20 passed the
 unit and data-driven tests on the branch that fixed the masked merge.
 
-**What was not run on this tree**: Clang as the host compiler, `./build.sh`, and a complete
-`./check.sh --sanitize` (a partial one, and 28,000 mutated inputs under it, passed:
-`docs/notes/audit-2026-12.md`).
+Clang 18 as the host compiler and the whole of `./check.sh --sanitize` passed on the branches merged last
+(`docs/notes/memsafe.md`); `--sanitize-quick` is the two-minute form of the latter.
 
 How the parts are tested:
 
@@ -1898,11 +1897,9 @@ How the parts are tested:
   formats against the tables of IEEE 1364-2005 (`test_logic.cpp`, `test_logic_format.cpp`);
   every SIMD kernel variant the machine can run against the scalar reference
   (`test_simd.cpp`).
-* Not checked by anything independent: no simulator or synthesis tool is installed
-  (ngspice, Yosys, Icarus Verilog, Verilator, OpenVAF), so the digital transcripts of
-  `tests/run/` were verified by hand and against the suite, the RTLIL is compared with the
-  cycle model, and the OSDI libraries with this project's own host.
-  `tests/diff/run_external.sh` (a comparison with OpenVAF) skips when the tool is missing.
+* Other tools, where they are installed: Yosys reads and proves the RTLIL (`tools/rtlil_yosys.py`); ngspice runs the OSDI
+  libraries beside openvaf-r's (`tools/real_models.py`: about 45 published models); Verilator runs beside the compiled
+  Verilog (`tools/digital_race.py`, for speed). The digital transcripts of `tests/run/` were verified by hand and against the suite.
   AVX-512 kernels were exercised in the GCC build only, and nothing was run on a non-x86
   machine.
 

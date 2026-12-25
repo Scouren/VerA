@@ -5374,7 +5374,21 @@ class Analyzer {
         arrayError(targetNode, "`" + str(m_.vars[e->index].name) + "` is not an array", "a scalar variable has no elements");
         return err();
       }
-      unimplemented(targetNode);   // EXTEND: bit and part selects of vectors
+      if (e && e->kind == Entity::Var && idx.size() == 1 && !(c.function != kNone32 && m_.vars[e->index].function != c.function)) {
+        // A bit of an integer (LRM A.6.2; 1364 5.2.1: one outside its range is no bit): the variable
+        // with that bit cleared, and set where the value's bit is.
+        const HExprId at = requireInt(expr(idx[0], c));
+        value = toInt(value);
+        if (isError(at) || isError(value)) return err();
+        const uint32_t kept = hiddenVar(Type::Integer, n, c.function);   // the index is evaluated once
+        const HExprId mask = derivedBinary(TK::Shl, intImm(1, n), add(HOp::VarRef, Type::Integer, kept, 0, n), n), old = add(HOp::VarRef, Type::Integer, e->index, 0, n);
+        const HExprId others = add(HOp::BitAnd, Type::Integer, old.v, add(HOp::BitNot, Type::Integer, mask.v, 0, n).v, n);
+        value = add(HOp::BitOr, Type::Integer, others.v, select(add(HOp::BitAnd, Type::Integer, value.v, intImm(1, n).v, n), mask, intImm(0, n), Type::Integer, n).v, n);
+        if (c.mode == Ctx::Analog) noteAssign(kept, at), noteAssign(e->index, value);
+        ScratchVec<uint32_t> both{addStmt(HStmtKind::Assign, kept, at.v, 0, n).v, addStmt(HStmtKind::Assign, e->index, value.v, 0, n).v};
+        return blockOf(both, n);
+      }
+      c_.diags.report(DiagId::SemaAssignTarget, span(targetNode)).arg("expression").arg(text(ast_.mainToken(targetNode))).label("not assignable: a variable, an element of an array or a bit of an integer is (LRM A.6.2)");
       return err();
     }
     if (ast_.kind(targetNode) != NodeKind::Ident) {

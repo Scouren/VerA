@@ -27,18 +27,12 @@ bool parseSpec(std::string_view fmt, size_t& i, Spec& s) {
     else if (c == '0' && !s.hasWidth) s.zero = true;
     else break;
   }
-  while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
-    s.hasWidth = true;
-    s.width = s.width * 10 + static_cast<uint32_t>(fmt[i] - '0');
-    ++i;
-  }
+  const size_t from = i;
+  s.width = fieldWidth(fmt, i);
+  s.hasWidth = i > from;
   if (i < fmt.size() && fmt[i] == '.') {
     s.hasPrecision = true;
-    ++i;
-    while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
-      s.precision = s.precision * 10 + static_cast<uint32_t>(fmt[i] - '0');
-      ++i;
-    }
+    s.precision = fieldWidth(fmt, ++i);
   }
   if (i >= fmt.size()) return false;
   s.conv = fmt[i];

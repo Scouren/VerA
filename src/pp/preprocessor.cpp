@@ -26,6 +26,7 @@ constexpr std::string_view kToolMacro = "__VAMSC__";
 // Table G.3): they are.
 constexpr std::string_view kCompactMacro = "__VAMS_COMPACT_MODELING__";
 bool isPredefinedMacro(std::string_view name) { return name == "__VAMS_ENABLE__" || name == kCompactMacro || name == kToolMacro; }
+constexpr uint64_t kMaxMacroTokens = uint64_t(1) << 24;   // all that macros make of a source: 40 that each use the one before twice would make 2^40
 constexpr uint32_t kMaxMacroDepth = 4096;     // a chain of distinct macros (a macro that uses itself is refused at once)
 
 struct MacroDef {
@@ -236,7 +237,7 @@ class Preprocessor {
     curDepth_ = depth;
     for (uint32_t i = 0; i < s.n; ++i) {
       TokenKind k = s.kinds[i];
-      if (k == TokenKind::Eof) break;
+      if (k == TokenKind::Eof || macroTokens_ > kMaxMacroTokens) break;
       bool active = conds.empty() || conds.back().active;
       if (k == TokenKind::TickIdentifier) {
         uint32_t d = kDirectiveMap.find(textAt(s.loc(i), k).substr(1));
@@ -895,6 +896,7 @@ class Preprocessor {
     }
     const std::shared_ptr<MacroDef> held = it->second;   // a file that its text includes may define it anew
     MacroDef& def = *held;
+    if (macroTokens_ > kMaxMacroTokens) return i;   // reported
     DiagSpan callSpan = spanOf(tick, TokenKind::TickIdentifier);
     DiagSpan defSpan = spanOf(def.nameLoc.raw, TokenKind::Identifier);
     uint32_t last = i;
@@ -979,6 +981,11 @@ class Preprocessor {
         pasted = true;
         continue;
       }
+      macroTokens_ += param < def.params.size() ? args[param].size() : 1;
+      if (macroTokens_ > kMaxMacroTokens) {
+        diags_.report(DiagId::PpMacroTooLarge, callSpan).arg(static_cast<long long>(kMaxMacroTokens)).label("in the expansion of this macro").secondary(defSpan, "macro defined here");
+        return last;
+      }
       if (param < def.params.size()) {
         for (uint32_t a : args[param]) {
           kinds.push_back(s.kinds[a]);
@@ -1006,7 +1013,7 @@ class Preprocessor {
 
     def.expanding = true;
     Seq body{kinds.data(), locs.data(), static_cast<uint32_t>(kinds.size()), 0};
-    for (uint32_t t = 0; t < body.n; ++t) {
+    for (uint32_t t = 0; t < body.n && macroTokens_ <= kMaxMacroTokens; ++t) {
       if (body.kinds[t] == TokenKind::TickIdentifier) {
         std::string_view inName = textAt(body.loc(t), TokenKind::TickIdentifier).substr(1);
         if (inName == "include" && t + 1 < body.n && body.kinds[t + 1] == TokenKind::StringLiteral) {
@@ -1051,6 +1058,7 @@ class Preprocessor {
   TokenStream& out_;
   FileId curFile_;            // the file processFile is reading, and its include depth
   uint32_t curDepth_ = 0;
+  uint64_t macroTokens_ = 0;   // made by macros so far
   std::map<std::string, std::shared_ptr<MacroDef>> macros_;
   protect::KeyRing keys_;                         // --protect-keys, --protect-key, --protect-iv
   std::unique_ptr<protect::Protector> protector_;   // made at the first `pragma protect   // cold: touched only at directives and macro calls

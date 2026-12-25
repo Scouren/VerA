@@ -249,12 +249,11 @@ std::vector<FormatSpec> parseFormat(std::string_view f) {
     }
     if (j < f.size() && isDigit(f[j])) {
       s.hasWidth = true;
-      for (; j < f.size() && isDigit(f[j]); ++j) s.width = s.width > 100000000u ? s.width : s.width * 10 + static_cast<uint32_t>(f[j] - '0');
+      s.width = fieldWidth(f, j);
     }
     if (j < f.size() && f[j] == '.') {
       s.hasPrecision = true;
-      for (++j; j < f.size() && isDigit(f[j]); ++j)
-        s.precision = s.precision > 100000000u ? s.precision : s.precision * 10 + static_cast<uint32_t>(f[j] - '0');
+      s.precision = fieldWidth(f, ++j);
     }
     if (j >= f.size()) {   // a lone `%` at the end
       s.end = f.size();

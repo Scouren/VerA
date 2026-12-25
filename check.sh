@@ -3,6 +3,8 @@
 #
 #   ./check.sh              release build, all suites
 #   ./check.sh --sanitize   the same under AddressSanitizer + UndefinedBehaviorSanitizer
+#   ./check.sh --sanitize-quick   two minutes of it (and the build): for a change to src/dig, src/run,
+#                           src/pp, src/elab, src/vpi or runtime
 #   ./check.sh --dev        a faster-to-build -O1 compiler in build-dev/ (for iterating)
 #   ./check.sh --bless      also rewrite the expectation files from the current output
 #                           (then review `git diff tests/` like any other change)
@@ -15,12 +17,17 @@ cd "$(dirname "$0")"
 dir=${VAMS_BUILD_DIR:-build}
 cmake_args="-DCMAKE_BUILD_TYPE=Release"
 bless=""
+quick=""
+sanitized=""
 for arg in "$@"; do
   case "$arg" in
     --dev) dir=${VAMS_BUILD_DIR:-build-dev}; cmake_args="-DCMAKE_BUILD_TYPE=Dev" ;;
-    --sanitize) dir=${VAMS_BUILD_DIR:-build-sanitize}; cmake_args="-DCMAKE_BUILD_TYPE=Debug -DVAMS_SANITIZE=ON" ;;
+    --sanitize | --sanitize-quick)
+      dir=${VAMS_BUILD_DIR:-build-sanitize}; cmake_args="-DCMAKE_BUILD_TYPE=Debug -DVAMS_SANITIZE=ON"
+      sanitized="--sanitized"
+      [ "$arg" = --sanitize ] || quick=yes ;;
     --bless) bless="--bless" ;;
-    *) echo "usage: ./check.sh [--dev] [--sanitize] [--bless]"; exit 2 ;;
+    *) echo "usage: ./check.sh [--dev] [--sanitize] [--sanitize-quick] [--bless]"; exit 2 ;;
   esac
 done
 # The object cache of the compilers the checks run (docs/notes/objcache.md): in the build
@@ -28,6 +35,7 @@ done
 export VAMSC_CACHE_DIR="${VAMSC_CACHE_DIR:-$PWD/$dir/vamsc-cache}"
 # With --sanitize: undefined behaviour ends the program, so that a check fails on it.
 export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}"
+export ASAN_OPTIONS="${ASAN_OPTIONS:-quarantine_size_mb=32:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1}"
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 
 echo "== build ($dir)"
@@ -53,6 +61,25 @@ t() {
 key=$({ cksum "$dir"/vamsc* "$dir"/lib*.a 2>/dev/null; find tests tools unittests -type f ! -path "*/__pycache__/*" -exec cksum {} + | sort; } | cksum | tr ' ' -)
 if [ -z "$VAMS_RESUME" ]; then rm -f "$dir/check-passed"; fi
 
+if [ -n "$quick" ]; then
+  # The parts that come to the simulator's kernel, the preprocessor and the VPI, and inputs that
+  # nobody writes. The seeds change with every commit.
+  seed=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+  echo "== quick sanitizer run"
+  for part in pool_ arena_ grow_only; do t env VAMS_POOL_JOBS=1000000 "$dir/vamsc-unittests" "$part"; done
+  for part in preproc parser hier incremental vpi/ lexer consteval driver mixed run/digital_ run/ieee1364_ run/force run/stdin; do
+    t "$dir/vamsc-test" --root . --filter "tests/$part"
+  done
+  # (a minute each under the sanitizers: ./check.sh --sanitize has them)
+  t python3 tools/hostile.py --vamsc "$dir/vamsc" --sanitized --skip "macro_doubles|generate_endless"
+  for kind in exprs clocks races benches functions instances designs blocks buses habits; do
+    t python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds "$seed..$seed" --no-programs
+  done
+  t python3 tools/mutate.py --vamsc "$dir/vamsc" --seeds "$((seed * 40))..$((seed * 40 + 39))" -j "$jobs"
+  echo "== all checks passed"
+  exit 0
+fi
+
 echo "== unit tests (unittests/)"
 t "$dir/vamsc-unittests"
 
@@ -73,9 +100,15 @@ if command -v python3 > /dev/null 2>&1; then
   t python3 -I tests/lrm/inputs/grammar_forms.py "$dir/vamsc"
 fi
 
-if command -v python3 > /dev/null 2>&1 && command -v "${NGSPICE:-ngspice}" > /dev/null 2>&1; then
+# (ngspice does not load a sanitized library.)
+if [ -z "$sanitized" ] && command -v python3 > /dev/null 2>&1 && command -v "${NGSPICE:-ngspice}" > /dev/null 2>&1; then
   echo "== OSDI filters and delays in ngspice against closed forms (tools/osdi_ac.py; NGSPICE=... names it)"
   t python3 -I tools/osdi_ac.py --vamsc "$dir/vamsc" --ngspice "${NGSPICE:-ngspice}"
+fi
+
+if command -v python3 > /dev/null 2>&1; then
+  echo "== sources made to break the compiler (tools/hostile.py)"
+  t python3 tools/hostile.py --vamsc "$dir/vamsc" --programs $sanitized
 fi
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
@@ -95,7 +128,7 @@ fi
 echo "== digital designs against the standard's rules (tools/digital_fuzz.py, tools/verilog_model.py)"
 if command -v python3 > /dev/null 2>&1; then
   # designs and blocks: large clocked designs, the ones that reach the kernels of digital_cycle.cpp.
-  for kind in exprs clocks races benches functions instances designs blocks; do
+  for kind in exprs clocks races benches functions instances designs blocks buses; do
     t python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
   done
 else

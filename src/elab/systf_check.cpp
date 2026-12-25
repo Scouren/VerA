@@ -5,6 +5,7 @@
 #include "vams/elab/eval.h"
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
+#include "vams/sim/format.h"
 
 namespace vams::elab {
 
@@ -355,9 +356,17 @@ void Elaborator::checkFormat(uint32_t node, const std::string& name, const std::
         bad(at, "the format ends with an unterminated `%` (IEEE 1364-2005 17.1.1.2)");
         return;
       }
-      bool flags = false, width = false;
+      bool flags = false, width = false, wide = false;
       while (k < f.size() && (f[k] == '-' || f[k] == '+' || f[k] == ' ' || f[k] == '#')) flags = true, ++k;
-      while (k < f.size() && ((f[k] >= '0' && f[k] <= '9') || f[k] == '.')) width = true, ++k;
+      while (k < f.size() && ((f[k] >= '0' && f[k] <= '9') || f[k] == '.')) {
+        width = true;
+        if (f[k] == '.') ++k;
+        else wide |= fieldWidth(f, k) > kMaxFieldWidth;
+      }
+      if (wide) {
+        bad(at, "a field is at most " + std::to_string(kMaxFieldWidth) + " characters wide");
+        return;
+      }
       if (k >= f.size()) {
         bad(at, "the format ends inside a conversion (IEEE 1364-2005 17.1.1.2)");
         return;

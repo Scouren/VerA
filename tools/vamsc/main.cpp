@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include "vams/sim/transcript.h"
 
 int main(int argc, char** argv) {
+  std::set_new_handler(vams::outOfMemory);
   std::vector<std::string> args(argv + 1, argv + argc);
   auto options = vams::parseArgs(args, argc > 0 ? argv[0] : "vamsc");
   if (!options) {

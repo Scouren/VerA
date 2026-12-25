@@ -671,6 +671,7 @@ struct Planner {
       }
     }
     for (uint32_t o = 0; o < nObj; ++o) {
+      if (const std::vector<uint32_t>& one = k.objDrivers[o]; one.empty() || (one.size() == 1 && gateOf[one[0]] == kNone32)) continue;   // nothing shared
       const Object t = k.objects[o];
       const std::vector<uint32_t> ds = k.objDrivers[o];
       const bool plain = t.net == NetType::Wire || t.net == NetType::Tri || t.net == NetType::Uwire || t.net == NetType::None;

@@ -3,6 +3,7 @@
 // and one batch can run them (src/dig/plan.cpp).
 #pragma once
 #include <bit>
+#include <initializer_list>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -66,6 +67,8 @@ struct Canon {
 
   void u32(uint32_t v) { key.append(reinterpret_cast<const char*>(&v), 4); }
   void u64(uint64_t v) { key.append(reinterpret_cast<const char*>(&v), 8); }
+  // Several at once: a key is made for every process and assignment of the design.
+  void put(std::initializer_list<uint32_t> v) { key.append(reinterpret_cast<const char*>(v.begin()), 4 * v.size()); }
   static bool fresh(std::unordered_map<uint32_t, uint32_t>& m, std::vector<uint32_t>& list, uint32_t id, uint32_t& n) {
     auto [it, isNew] = m.try_emplace(id, static_cast<uint32_t>(list.size()));
     if (isNew) list.push_back(id);
@@ -79,16 +82,12 @@ struct Canon {
     o = img.rep(o);
     uint32_t n;
     if (!fresh(objN, objs, o, n)) return u32(n);
-    u32(0xFFFF0001u);
     const elab::Decl& d = img.objects[o];
-    u32(static_cast<uint32_t>(d.kind) | uint32_t(d.isAuto) << 8 | uint32_t(d.isSigned) << 9 | uint32_t(d.net) << 16);
-    u32(d.width);
-    u32(d.count);
-    u32(static_cast<uint32_t>(d.dims.size()));
+    put({0xFFFF0001u, static_cast<uint32_t>(d.kind) | uint32_t(d.isAuto) << 8 | uint32_t(d.isSigned) << 9 | uint32_t(d.net) << 16, d.width, d.count, static_cast<uint32_t>(d.dims.size())});
     for (const elab::Dim& x : d.dims) u64(static_cast<uint64_t>(x.left)), u64(static_cast<uint64_t>(x.right));
-    u64(static_cast<uint64_t>(d.range.left)), u64(static_cast<uint64_t>(d.range.right));
-    u32((img.accessVarWatch.count(o) ? 1 : 0) | (img.plan.quiet(o) ? 2 : 0));
-    u32(slots && o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1 : 0);
+    const uint64_t left = static_cast<uint64_t>(d.range.left), right = static_cast<uint64_t>(d.range.right);
+    put({static_cast<uint32_t>(left), static_cast<uint32_t>(left >> 32), static_cast<uint32_t>(right), static_cast<uint32_t>(right >> 32),
+         (img.accessVarWatch.count(o) ? 1u : 0u) | (img.plan.quiet(o) ? 2u : 0u), slots && o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1u : 0u});
     if (marks && o < marks->size()) u32((*marks)[o]);
   }
   void scope(uint32_t sc) {
@@ -104,10 +103,8 @@ struct Canon {
   void expr(uint32_t id) {
     uint32_t n;
     if (!fresh(exprN, exprs, id, n)) return u32(n);
-    u32(0xFFFF0002u);
     const Expr& e = img.exprs[id];
-    u32(static_cast<uint32_t>(e.op) | uint32_t(e.flags) << 8);
-    u32(e.width);
+    put({0xFFFF0002u, static_cast<uint32_t>(e.op) | uint32_t(e.flags) << 8, e.width});
     switch (e.op) {
       case EOp::Const: {
         const LogicVec& c = img.consts[e.a];
@@ -148,10 +145,8 @@ struct Canon {
   void lval(uint32_t id) {
     uint32_t n;
     if (!fresh(lvalN, lvals, id, n)) return u32(n);
-    u32(0xFFFF0003u);
     const LVal& l = img.lvals[id];
-    u32(static_cast<uint32_t>(l.op) | uint32_t(l.isReal) << 8);
-    u32(l.width);
+    put({0xFFFF0003u, static_cast<uint32_t>(l.op) | uint32_t(l.isReal) << 8, l.width});
     if (l.op == LOp::Concat) {
       uint32_t k = img.extra[l.a];
       u32(k);
@@ -171,8 +166,7 @@ struct Canon {
   }
   void code(uint32_t k) {
     const Code& c = img.codes[k];
-    u32(0xFFFF0006u);
-    u32(static_cast<uint32_t>(c.ins.size()));
+    put({0xFFFF0006u, static_cast<uint32_t>(c.ins.size())});
     for (const Instr& in : c.ins) {
       u32(static_cast<uint32_t>(in.op) | uint32_t(in.flags) << 8);
       scope(in.scope);

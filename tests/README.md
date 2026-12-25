@@ -7,6 +7,7 @@ change to the compiler, run everything with one command from the project root:
                                # RTLIL check, fuzz smoke, benchmark (the gate before every commit)
     ./check.sh                 # the same with the Release build in build/
     ./check.sh --sanitize      # the same under AddressSanitizer + UBSan
+    ./check.sh --sanitize-quick   # two minutes of it: after a change to src/dig, src/run, src/pp, src/elab, src/vpi, runtime
     ./check.sh --bless         # accept the current output as the new expectation (combine with --dev)
 
 Today that is 199 unit tests; 359 data-driven tests in 19 suites (8 of them the `cases` files of `lrm/`, about 590 programs; for the rest: 258 source files and 6

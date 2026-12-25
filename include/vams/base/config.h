@@ -27,6 +27,13 @@ constexpr uint32_t kNone32 = 0xFFFFFFFFu;
   std::abort();
 }
 
+// The std::new_handler of the compiler and of the programs it makes: no fault of the compiler.
+[[noreturn]] inline void outOfMemory() {
+  std::fflush(stdout);
+  std::fputs("vamsc: out of memory\n", stderr);
+  std::_Exit(2);
+}
+
 // An assertion that works in both worlds: during constant evaluation a failure is a
 // compile error (the throw), at run time it is an internal compiler error.
 constexpr void check(bool ok, const char* what, std::source_location where = std::source_location::current()) {

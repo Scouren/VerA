@@ -10,6 +10,17 @@
 
 #include "vams/base/config.h"
 
+#if defined(__SANITIZE_ADDRESS__)
+#define VAMS_ARENA_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define VAMS_ARENA_ASAN 1
+#endif
+#endif
+#ifdef VAMS_ARENA_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
+
 namespace vams {
 
 class Arena {
@@ -36,8 +47,9 @@ class Arena {
 
   void* allocate(size_t n, size_t align = alignof(std::max_align_t)) {
     uintptr_t p = (reinterpret_cast<uintptr_t>(cur_) + (align - 1)) & ~(uintptr_t(align) - 1);
-    if (cur_ == nullptr || p + n > reinterpret_cast<uintptr_t>(end_)) [[unlikely]] return allocateSlow(n, align);
-    cur_ = reinterpret_cast<char*>(p + n);
+    if (cur_ == nullptr || p + n + kGap > reinterpret_cast<uintptr_t>(end_)) [[unlikely]] return allocateSlow(n, align);
+    cur_ = reinterpret_cast<char*>(p + n + kGap);
+    allow(reinterpret_cast<void*>(p), n);
     used_ += n;
     return reinterpret_cast<void*>(p);
   }
@@ -50,15 +62,17 @@ class Arena {
   }
   // Gives back [p, p + n) if it is the last allocation (else it stays until the reset).
   void release(const void* p, size_t n) {
-    if (static_cast<const char*>(p) + n == cur_) {
-      cur_ -= n;
+    if (static_cast<const char*>(p) + n + kGap == cur_) {
+      cur_ -= n + kGap;
+      forbid(cur_, n);
       used_ -= n;
     }
   }
   // Extends the last allocation, which ends at `end`, by n bytes, if it is the last one
   // and there is room.
   bool extend(const void* end, size_t n) {
-    if (end != cur_ || n > static_cast<size_t>(end_ - cur_)) return false;
+    if (static_cast<const char*>(end) + kGap != cur_ || n > static_cast<size_t>(end_ - cur_)) return false;
+    allow(cur_ - kGap, n);
     cur_ += n;
     used_ += n;
     return true;
@@ -89,6 +103,7 @@ class Arena {
       if (chunkSize_ > kKeptBytes) chunkSize_ = kKeptBytes;
     } else if (!chunks_.empty()) {
       cur_ = chunks_[0];
+      forbid(cur_, static_cast<size_t>(end_ - cur_));
       if (size_t(end_ - cur_) > kKeptBytes) {
         release();
         cur_ = end_ = nullptr;
@@ -101,14 +116,25 @@ class Arena {
   size_t chunkCount() const { return chunks_.size(); }
 
  private:
+  // Under AddressSanitizer what the arena has not given out, and 8 bytes behind what it has, may not be touched.
+#ifdef VAMS_ARENA_ASAN
+  static constexpr size_t kGap = 8;
+  static void allow(void* p, size_t n) { ASAN_UNPOISON_MEMORY_REGION(p, n); }
+  static void forbid(void* p, size_t n) { ASAN_POISON_MEMORY_REGION(p, n); }
+#else
+  static constexpr size_t kGap = 0;
+  static void allow(void*, size_t) {}
+  static void forbid(void*, size_t) {}
+#endif
   static constexpr size_t kKeptBytes = 16 * 1024 * 1024;   // reset() does not hold on to more than this
   void* allocateSlow(size_t n, size_t align) {
-    size_t size = n + align > chunkSize_ ? n + align : chunkSize_;
+    size_t size = std::max(n + align + kGap, chunkSize_);
     char* chunk = static_cast<char*>(std::malloc(size));
-    if (!chunk) ice("out of memory");
+    if (!chunk) outOfMemory();
     chunks_.push_back(chunk);
     cur_ = chunk;
     end_ = chunk + size;
+    forbid(chunk, size);
     return allocate(n, align);
   }
   void release() {

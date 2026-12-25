@@ -346,6 +346,7 @@ struct Elaborator {
   uint32_t stringCall(Sys f, const std::vector<uint32_t>& args, uint32_t node);
   uint32_t noString(uint32_t expr, const char* where);   // an operand that cannot be a string
   uint32_t finish(uint32_t expr) { return fixWidth(expr, exprs[expr].width, exprs[expr].isSigned()); }   // a self-determined operand
+  bool integralIndex(uint32_t index, std::string_view name);   // reports a real one (4.8.1)
   uint32_t selectOf(uint32_t scope, uint32_t base, Dim range, bool hasRange, const std::vector<PathComp>& comps, size_t from, uint32_t rangeNode, uint32_t node,
                     std::string_view name, bool constant);
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;   // the declarations an expression reads

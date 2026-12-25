@@ -137,6 +137,7 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
     l.op = LOp::Bit;
     l.width = 1;
     l.a = bindExpr(scope, comps[used + dims].node, 0, net);
+    if (!integralIndex(l.a, nameText)) return bad();
     lvals.push_back(l);
     return static_cast<uint32_t>(lvals.size() - 1);
   }
@@ -167,6 +168,7 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
   l.op = LOp::IdxPart;
   l.width = static_cast<uint32_t>(w);
   l.a = bindExpr(scope, first, 0, net);
+  if (!integralIndex(l.a, nameText)) return bad();
   l.b = op == TK::MinusColon ? 1 : 0;
   lvals.push_back(l);
   return static_cast<uint32_t>(lvals.size() - 1);

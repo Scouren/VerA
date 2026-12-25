@@ -263,7 +263,7 @@ void Kernel::runMembers(uint32_t group) {
   for (const Plan::Batch& b : plan.groups[group].batches) {
     if (!b.alone) queueCycle();
     for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
-      if (!cycleTook(m)) runBody(processes[plan.members[m]].first);
+      if (!cycleTook(m)) cycle.group = group, cycle.turn = m, runBody(processes[plan.members[m]].first), cycle.group = kNone32;
       else if (!cycle.says.empty() && cycle.says[m] != cycle.says[m + 1]) say(m);
   }
   queueCycle();
@@ -328,7 +328,7 @@ void Kernel::planEvent(const Event& ev) {
       else if (cycle.active) loadNets();
       runSweep();
       if (cycle.hide)
-        for (uint32_t woken = ownEdges(2); woken; woken &= woken - 1) fire(static_cast<uint32_t>(std::countr_zero(woken)));
+        fireWoken(ownEdges(2));
       return;
     case Event::EvalUnit:
       r.dirty[ev.a >> 6] &= ~(uint64_t(1) << (ev.a & 63));

@@ -148,7 +148,7 @@ struct Mutator {
     const std::string name = std::format("Expr {}{} ", static_cast<int>(op), role);
     const Args as = argsOf(op);
     // (another operation of the same operands)
-    for (uint32_t o = 0; o <= static_cast<uint32_t>(EOp::Empty); ++o)
+    for (uint32_t o = 0; o <= static_cast<uint32_t>(EOp::Resolve); ++o)
       if (static_cast<EOp>(o) != op && argsOf(static_cast<EOp>(o)) == as) {
         change(name + "op", op, static_cast<EOp>(o));
         break;
@@ -250,6 +250,7 @@ module cell_t(input clk, input rst, input [7:0] d, input signed [7:0] e, output 
   reg [15:0] r; reg [7:0] m [0:15]; reg [1:0] s; reg [0:7] up; reg signed [9:0] t; reg [70:0] wide;
   reg [3:0] fix [2:1]; reg [15:0] c; integer i;
   wire [15:0] n; wire [7:0] lo, hi; wire b;
+  wire [7:0] bus; assign bus = s[0] ? d : 8'bz; assign bus = s[0] ? 8'bz : e;
   assign n = r + d * K;
   assign {hi, lo} = n ^ {2{d}};
   assign b = &d ^ |e ^ ^n ^ ~&lo ^ ~|hi ^ ~^r;
@@ -269,7 +270,7 @@ module cell_t(input clk, input rst, input [7:0] d, input signed [7:0] e, output 
       fix[1] <= fix[2] ^ {fix[1][0], d[6:4]}; fix[2] <= (d <= 4) + (d >= 100) + (d != e) * 2 + (e < -3) + (d === 8'd3) + (d !== e);
     end
   end
-  assign q = c ^ t ^ up ^ s ^ {fix[1], fix[2]} ^ m[2] ^ (d ~^ hi);
+  assign q = c ^ t ^ up ^ s ^ {fix[1], fix[2]} ^ m[2] ^ (d ~^ hi) ^ bus;
 endmodule
 module bench(input [7:0] seed);
   reg clk; reg [7:0] v, w [0:3]; real x; integer j;
@@ -347,7 +348,7 @@ TEST(sharing_key_of_digital_bodies) {
   judge(seen, unread);
   // The design has everything a body can share: every statement but those that the kernel takes whole.
   for (SOp o : {SOp::Assign, SOp::AssignNB, SOp::Jump, SOp::JumpIfNot, SOp::Case, SOp::RepeatBegin, SOp::RepeatTest, SOp::Delay, SOp::WaitEvent, SOp::SysTask}) CHECK(ops.count(static_cast<int>(o)));
-  for (int o = 0; o <= static_cast<int>(EOp::Empty); ++o)
+  for (int o = 0; o <= static_cast<int>(EOp::Resolve); ++o)
     if (o != static_cast<int>(EOp::Scope) && o != static_cast<int>(EOp::Empty) && !eops.count(o)) ut::fail(__FILE__, __LINE__, std::format("no expression of operation {} in the design", o));
 }
 

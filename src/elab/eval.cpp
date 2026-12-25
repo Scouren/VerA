@@ -167,6 +167,33 @@ LogicVec ExprEval::evalVec(uint32_t id) {
       return lv::concat(parts);
     }
     case EOp::Repl: return lv::replicate(evalVec(e.b), e.a);
+    case EOp::Resolve: {
+      // Per bit: somebody drives a strong 0 or 1; and (a bufif with an unknown enable, a driver with x) somebody may drive one or not.
+      LogicVec r(e.width);
+      const uint32_t words = r.words(), n = d_.extra[e.a];
+      std::vector<uint64_t> s0(words, 0), s1(words, 0), p0(words, 0), p1(words, 0);
+      for (uint32_t i = 0; i < n; i += 2) {
+        const LogicVec v = evalVec(d_.extra[e.a + 1 + i]);
+        const uint32_t en = d_.extra[e.a + 2 + i];
+        const LogicVec g = d_.exprs[en].op == EOp::Empty ? LogicVec() : evalVec(en);
+        for (uint32_t w = 0; w < words; ++w) {
+          const uint64_t a = v.a()[w], b = v.b()[w];
+          if (d_.exprs[en].op == EOp::Empty) {
+            s1[w] |= a & ~b, s0[w] |= ~a & ~b, p0[w] |= a & b, p1[w] |= a & b;
+            continue;
+          }
+          const uint64_t on = g.a()[w] & ~g.b()[w], dim = g.b()[w], one = a & ~b, zero = ~a & ~b;   // (an input z counts as x)
+          s1[w] |= on & one, s0[w] |= on & zero;
+          p1[w] |= (on & b) | (dim & ~zero), p0[w] |= (on & b) | (dim & ~one);
+        }
+      }
+      for (uint32_t w = 0; w < words; ++w) {
+        const uint64_t top = w + 1 == words && e.width % 64 ? (uint64_t(1) << e.width % 64) - 1 : ~uint64_t(0);
+        const uint64_t one = s1[w] & ~s0[w] & ~p0[w], zero = s0[w] & ~s1[w] & ~p1[w], none = ~(s0[w] | s1[w] | p0[w] | p1[w]), x = ~(one | zero | none);
+        r.a()[w] = (one | x) & top, r.b()[w] = (none | x) & top;
+      }
+      return r;
+    }
     case EOp::Neg: return lv::neg(evalVec(e.a));
     case EOp::BitNot: return lv::bitNot(evalVec(e.a));
     case EOp::LogNot: return bit(lv::invert(evalCond(e.a)));

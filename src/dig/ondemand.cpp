@@ -11,6 +11,7 @@
 // (`quickCycle`): the queue hears of it when somebody schedules something (`endQuiet`).
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <unordered_set>
 #include <utility>
 
@@ -177,6 +178,14 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   const uint32_t slot = staticSlot_[obj] + elem;
   uint32_t& at = cycle.touched[slot];
   if (at == cycle.epoch) return;
+  if (cycle.dry) {   // Kernel::sayOnly: the logic goes by what was there before the process's writes, and its own stay: it is of this epoch
+    cycle.dry = false;
+    for (size_t i = cycle.dryWrites.size(); i-- > 0;) std::swap(vals[cycle.dryWrites[i].slot], cycle.dryWrites[i].value);
+    touch(obj, elem);
+    for (CycleRun::Written& w : cycle.dryWrites) std::swap(vals[w.slot], w.value);
+    cycle.dry = true;
+    return;
+  }
   at = cycle.epoch;
   if (cycle.before.empty() && !cycle.touching && !cycle.netLater && !cycle.blind) {
     uint32_t& r = cycle.recipeOf[slot];
@@ -215,6 +224,9 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   if (!alone)
     for (const uint32_t *o = cycle.nets.begin(knot), *e = cycle.nets.end(knot); o != e; ++o)
       for (uint32_t i = 0; i < objects[*o].count; ++i) cycle.touched[staticSlot_[*o] + i] = cycle.epoch;
+  if (!alone && !cycle.held.empty())   // latches: what they were, before any of the others looks
+    for (size_t i = cycle.nets.start[knot], e = cycle.nets.start[knot + 1]; i < e; ++i)
+      if (cycle.held.contains(cycle.nets.list[i])) loadHeld(cycle.nets.list[i]);
   if (alone)
     for (const uint32_t *u = cycle.cellUnits.begin(slot), *e = cycle.cellUnits.end(slot); u != e; ++u) touchUnit(*u, obj, elem);
   else
@@ -238,6 +250,11 @@ void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
     Thread& th = *planRun.thread;
     const uint32_t code = th.code, pc = th.pc, tid = th.tid;
     const ThreadState state = th.state;
+    // All that the block writes is made by this run of it: a read of its own variables on the way must not run it once more, in the middle.
+    eachDriven(unit, [&](uint32_t o, uint32_t e) {
+      if (staticSlot_[o] == kNone32 || (e == kNone32 && objects[o].count > 1 && cycle.driven.end(o) - cycle.driven.begin(o) > 1)) return;
+      for (uint32_t i = e == kNone32 ? 0 : e, n = e == kNone32 ? objects[o].count : e + 1; i < n; ++i) cycle.touched[staticSlot_[o] + i] = cycle.epoch;
+    });
     if (!cycle.held.empty())
       for (const Instr& in : codes[processes[u.id].first].ins)
         if (in.op == SOp::Assign && lvals[in.a].obj != kNone32 && cycle.held.contains(rep(lvals[in.a].obj))) loadHeld(rep(lvals[in.a].obj));
@@ -302,7 +319,7 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
         steps.push_back(s);
         return;
       }
-      case EOp::Concat: return list(e.a);
+      case EOp::Concat: case EOp::Resolve: return list(e.a);
       case EOp::Repl: return self(self, e.b, cell);
       case EOp::BitSel:
       case EOp::IdxPartSel: self(self, e.a, cell), self(self, e.b, cell); return;
@@ -376,6 +393,23 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
     if (!alone)
       for (const uint32_t *n = cycle.nets.begin(knot), *e = cycle.nets.end(knot); n != e; ++n)
         for (uint32_t i = 0; i < objects[*n].count; ++i) seen.insert(staticSlot_[*n] + i);
+    auto held = [&](uint32_t net) {
+      auto it = cycle.held.find(net);
+      if (it == cycle.held.end()) return;
+      const auto [comp, field] = it->second[0];
+      const vd_field* f = program->components[comp].fields + field;
+      const uint8_t* at0 = cycle.state + cycle.comps[comp].at;
+      good = good && it->second.size() == 1 && f->width == objects[net].width && objects[net].count == 1;
+      s = Step();
+      s.slot = staticSlot_[net], s.cell = vals[s.slot].a();
+      s.kind = Step::Load;
+      s.from = at0 + f->offset, s.plane = at0 + f[1].offset;
+      s.pos = 0, s.mask = lowBits(f->bytes * 8);
+      good = good && vals[s.slot].isInline();
+      steps.push_back(s);
+    };
+    if (!alone)
+      for (const uint32_t *n = cycle.nets.begin(knot), *e = cycle.nets.end(knot); n != e; ++n) held(*n);
     const Rows<uint32_t>& from = alone ? cycle.cellUnits : cycle.units;
     const uint32_t row = alone ? slot : knot;
     auto cell = [&](uint32_t obj2, uint32_t at2) { self(self, obj2, at2); };
@@ -390,15 +424,9 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
             good = good && objects[rep(r)].count == 1;
             if (good) cell(rep(r), 0);
           }
-        if (auto it = cycle.held.find(o); it != cycle.held.end()) {
-          const vd_field* f = program->components[it->second.first].fields + it->second.second;
-          s = Step();
-          s.slot = slot, s.cell = vals[slot].a();
-          s.kind = Step::Load;
-          s.from = cycle.state + cycle.comps[it->second.first].at + f->offset, s.plane = cycle.state + cycle.comps[it->second.first].at + f[1].offset;
-          s.pos = 0, s.mask = lowBits(f->bytes * 8);
-          steps.push_back(s);
-        }
+        std::set<uint32_t> outs;   // (it may keep more than the one that is asked for)
+        eachDriven(from.list[i], [&](uint32_t out1, uint32_t) { outs.insert(out1); });
+        for (uint32_t net : outs) held(net);
         s = Step();
         s.kind = Step::Run;
         s.id = code;
@@ -526,7 +554,7 @@ void Kernel::runDirect() {
       if (g == kNone32) continue;
     }
     cycleGroup(g, true);
-    if (!cycle.hide || !cycle.says.empty()) runMembers(g);
+    if (!cycle.hide || !cycle.says.empty() || cycle.apart[g]) runMembers(g);   // (a clock that the logic makes may wake processes beside the kernels)
     planRun.queued[g] = 0;
     planRun.serial[g] = ++waiterSerial;
   }
@@ -594,7 +622,7 @@ bool Kernel::quietWait(uint64_t ticks) {
 // The one group that was woken, whose components read outside what they read the last time.
 bool Kernel::quickCycle(uint32_t group) {
   CycleRun& c = cycle;
-  if (c.queued || !(c.fresh >> group & 1)) return false;
+  if (c.queued || (plan.wide() && group >= 31) || !(c.fresh >> group & 1)) return false;
   if (program->numMembers != plan.members.size()) return false;   // a kernel's own clock may wake what is not in one
   const uint32_t fired = 1u << group;
   const uint32_t n = static_cast<uint32_t>(c.comps.size());
@@ -628,7 +656,7 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   bool sweep = false;
   for (uint32_t g : direct_) {
     if (g == kNone32) sweep = true, l.netFirst = l.pending == 0;
-    else if (g < 32) l.pending |= 1u << g;
+    else if (g < (plan.wide() ? 31u : 32u)) l.pending |= 1u << g;
     else good = false;
   }
   good = good && sweep == planRun.sweepQueued;
@@ -704,8 +732,16 @@ void Kernel::loopLeave() {
   }
   if (sweep) planRun.sweepQueued = true;
   if (sweep && l.netFirst) direct_.push_back(kNone32);
-  for (uint32_t g = 0; g < plan.groups.size(); ++g)
-    if (l.pending >> g & 1) planRun.queued[g] = 1, direct_.push_back(g);
+  const uint32_t pending = plan.wide() ? l.pending & ~(1u << 31) : l.pending;
+  for (uint32_t g = 0; g < plan.groups.size() && g < 32; ++g)
+    if (pending >> g & 1) planRun.queued[g] = 1, direct_.push_back(g);
+  if (pending != l.pending) {
+    std::vector<uint32_t> woken;
+    std::vector<uint32_t>* was = std::exchange(woken_, &woken);
+    fireWoken(1u << 31);
+    woken_ = was;
+    direct_.insert(direct_.end(), woken.begin(), woken.end());
+  }
   if (sweep && !l.netFirst) direct_.push_back(kNone32);
 }
 

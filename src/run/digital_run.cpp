@@ -113,6 +113,7 @@ DigitalRunOptions digitalRunOptions(const Options& options, const Options& parse
   ro.top = options.top;
   ro.plusargs = options.plusargs;
   ro.negativeTiming = options.negativeTiming;
+  ro.delayMode = options.delayMode;
   ro.verify = options.passes.verifyEach;
   if (options.eventBudget) ro.eventBudget = options.eventBudget;
   ro.libmap = options.libmap;

@@ -11,6 +11,7 @@ Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInter
     : elab::ParamsetElab(a, t, s, st, tv, eo, d), Kernel(Elaborator::design, st, output), options(o) {
   eventBudget = o.eventBudget;
   if (o.verify) verifier = verifyOrEnd;
+  elabOptions.delayMode = o.delayMode;
   vamsFormats = eo.analogMath;   // Verilog-AMS
   plusargs = o.plusargs;
   fio.workDir = o.workDir;

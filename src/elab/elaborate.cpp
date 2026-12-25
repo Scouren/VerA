@@ -673,6 +673,7 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
       s.unconnectedDrive = 0;
     }
   }
+  if (elabOptions.delayMode != 0) s.delayMode = elabOptions.delayMode;
   if (s.hasTimescale) {
     if (!design.anyTimescale || s.timePrec < design.precision) design.precision = s.timePrec;
     design.anyTimescale = true;

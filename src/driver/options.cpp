@@ -44,6 +44,8 @@ std::string usageText() {
       "  --tolerance=<operands> with --run: control the time step by the error, as `//! tolerance <operands>`\n"
       "                         (reltol= trtol= chgtol= maxstep= minstep= method=trap|gear|euler text=all|grid)\n"
       "  +<name>[=<value>]      with --run of a Verilog design: a plusarg for $test$plusargs / $value$plusargs\n"
+      "  --delay-mode=<mode>    of a Verilog design: path, distributed, unit or zero, in place of its `delay_mode_* directives\n"
+      "                         (IEEE 1364-2005 Annex D); zero drops the delays, paths and timing checks of a cell library\n"
       "  --negative-timing      with --run of a Verilog design: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)\n"
       "  --protect-keys=<file>  keys for protected envelopes (IEEE 1364-2005 clause 28): JSON\n"
       "                         {\"keys\":[{owner,name,key_hex}],\"profile\":{iv_hex}} or lines\n"
@@ -244,6 +246,12 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--eval", v)) o.evalPoint = v;
     else if (a == "--run") o.run = true;
     else if (a == "--negative-timing") o.negativeTiming = true;
+    else if (value(nullptr, "--delay-mode", v)) {
+      static constexpr std::string_view kModes[] = {"path", "distributed", "unit", "zero"};
+      const auto it = std::ranges::find(kModes, v);
+      if (it == std::end(kModes)) return std::unexpected("unknown delay mode `" + v + "` (expected path, distributed, unit or zero)");
+      o.delayMode = static_cast<uint8_t>(it - std::begin(kModes) + 1);
+    }
     else if (value(nullptr, "--protect-keys", v)) o.protectKeyFiles.push_back(v);
     else if (value(nullptr, "--protect-key", v)) o.protectKeys.push_back(v);
     else if (value(nullptr, "--protect-iv", v)) o.protectIv = v;

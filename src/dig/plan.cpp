@@ -1069,9 +1069,11 @@ struct Planner {
       if (!isProcCode[c]) scanWrites(k.codes[c]);
     for (uint32_t i = 0; i < nProc; ++i)
       if (p.mode[i] == Plan::Mode::Thread) scanWrites(k.codes[k.processes[i].first]);
-    for (uint32_t o : written) threadWrites[o] = 1;
     std::vector<uint8_t>& threadReads = p.threadReads;
     threadReads.assign(nObj, 0);
+    for (const TimingCheckRt& t : k.timingChecks)   // a violation toggles its notifier (15.5)
+      if (t.notifier != kNone32) writesOf(t.notifier, writesOf), threadReads[written.back()] = 1;
+    for (uint32_t o : written) threadWrites[o] = 1;
     for (uint32_t c = 0; c < k.codes.size(); ++c) markReads(k.codes[c], threadReads, isProcCode[c]);
     for (uint32_t i = 0; i < nProc; ++i)
       if (p.mode[i] == Plan::Mode::Thread) markReads(k.codes[k.processes[i].first], threadReads, false);
@@ -1217,6 +1219,8 @@ struct Planner {
     for (uint32_t o = 0; o < moves.size() && !routines.empty(); ++o)   // what a routine declares: its calls write the arguments
       for (uint32_t s = k.objects[o].scope; s != kNone32 && !moves[k.rep(o)]; s = k.scopes[s].parent)
         if (routines.contains(s)) move(o);
+    for (const TimingCheckRt& t : k.timingChecks)
+      if (t.notifier != kNone32) target(t.notifier, target);
     std::vector<uint8_t> quiet(p.mode.size(), 0), isProcCode(k.codes.size(), 0);
     for (uint32_t i = 0; i < p.mode.size(); ++i) {
       isProcCode[k.processes[i].first] = 1;

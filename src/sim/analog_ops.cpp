@@ -201,9 +201,9 @@ double vams_op_above(const vams_step* step, const vams_op_state* acc, vams_op_st
 double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double start = arg(args, nargs, 0, 0.0), period = arg(args, nargs, 1, 0.0), enable = arg(args, nargs, 3, 1.0);
+  auto rounding = [&](double t) { return 1e-12 * std::max(std::fabs(start), std::fabs(t)); };   // of a time reached by adding steps
   auto eventsUpTo = [&](double t) -> double {
-    double tol = 1e-12 * std::max(1.0, std::fabs(t));
-    if (t < start - tol) return 0.0;
+    if (t < start - rounding(t)) return 0.0;
     return period > 0.0 ? std::floor((t - start) / period + 1e-9) + 1.0 : 1.0;
   };
   double now = eventsUpTo(step->abstime);
@@ -211,9 +211,8 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
   if (step->has_accepted && step->dt > 0.0) {
     fire = now > eventsUpTo(step->t_accepted);
   } else {   // no step to look back over: an event time must be this very point
-    double tol = 1e-12 * std::max(1.0, std::fabs(step->abstime));
     double last = period > 0.0 && now > 0.0 ? start + (now - 1.0) * period : start;
-    fire = now > 0.0 && std::fabs(step->abstime - last) <= tol;
+    fire = now > 0.0 && std::fabs(step->abstime - last) <= rounding(step->abstime);
   }
   next->valid = 1;
   next->flags = 0;
@@ -221,8 +220,7 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
   // never jumps over a grid time, so an enable turned on later (by the digital half, at
   // a solution again at the same time) does not fire the event it passed (LRM 5.10.3.3).
   {
-    double tol = 1e-12 * std::max(1.0, std::fabs(step->abstime));
-    if (step->abstime < start - tol) requestBreakpoint(next, start);
+    if (step->abstime < start - rounding(step->abstime)) requestBreakpoint(next, start);
     else if (period > 0.0) requestBreakpoint(next, start + now * period);
   }
   return enable != 0.0 && fire ? 1.0 : 0.0;

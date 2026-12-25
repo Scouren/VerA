@@ -1,0 +1,30 @@
+//@ args: --run
+// A crossing located inside a step costs the points at its time and nothing else: the times that were tried and
+// rejected on the way to it are no points of the run.
+//! solve
+//! print none
+//! time 0, 1u, 2u, 3u
+`include "disciplines.vams"
+`timescale 1ns/1ps
+module crossing_points();
+  electrical a;
+  ground g;
+  electrical g;
+  integer n, points;
+  reg s;
+  initial begin
+    s = 0;
+    n = 0;
+    #10 s = 1;
+  end
+  always @(cross(V(a) - 0.7, +1)) begin
+    n = n + 1;
+    $display("up ok=%0d", $realtime > 1000 && $realtime < 2000);
+  end
+  analog begin
+    I(a, g) <+ 1e-9 * ddt(V(a)) + (V(a) - (s ? 1.0 : 0.0)) / 1e3;
+    points = points + 1;
+    // 0, 10 ns, 1 us, the crossing, 2 us, 3 us
+    @(final_step) $strobe("points ok=%0d (%0d)", points == 6 && n == 1, points);
+  end
+endmodule

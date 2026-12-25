@@ -4,6 +4,7 @@
 # The library routes (`./model --device=lib:...` / `--device=osdi:...`, runtime/vams_tb_lib.cpp)
 # are listed with a `lib:` / `osdi:` prefix; the rules of OSDI are in docs/notes/backend-lib.md.
 osdi:tests/run/cross_located.va  OSDI cannot locate an event inside a step (no way to ask the simulator to retry at a time)
+osdi:tests/run/random_state.va   as cross_located.va: no rejected steps, so fewer points
 osdi:tests/run/events.va         OSDI does not say which point is the last: @(final_step) never happens
 osdi:tests/run/ac_sweep.va       OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay and idt keep their large-signal partials, ac_stim is 0
 osdi:tests/run/ac_closed_forms.va as ac_sweep.va: no ac_stim, and a library for a testbench keeps the source's unknowns, so no equations for the filters; what a simulator gets is tested in unittests/test_osdi.cpp

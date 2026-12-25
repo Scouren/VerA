@@ -106,7 +106,7 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   the instance's net that discipline (it decides the net class, over its own declaration;
   two different ones on a net: VA1303); a value is a hierarchical nodeset: the one written
   highest in the hierarchy wins, over the net's own. Such declarations are not copied into
-  the flat module. Not done for connect-module insertion (`src/mixed/connect.cpp`).
+  the flat module. Connect-module insertion reads them too (`src/mixed/connect.cpp`).
 
 ## Indirect branch assignments (LRM 5.6.7)
 
@@ -137,8 +137,8 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   `$analog_port_alias`) and the local net is a scalar; the local net then joins that node
   (the last call for a net wins), and the call is replaced by its value. `I(<p>)` is
   renamed like any name, so a net aliased to a top port reads that port's flow.
-  Not done: a whole local vector joined to a scalar node, re-resolution on a psweep of a
-  parameter the path depends on.
+  A whole local vector joined to a scalar node is an error (9.20:17). A psweep of a parameter the
+  path depends on makes the structure once per value (docs/notes/language.md).
 
 ## Legality rules added in M8
 
@@ -293,8 +293,6 @@ does for a located event: the event happens at its time, and a step rejected aft
   value is item 0 of the scan list (the variable is left alone when nothing matched).
 * Testbench directive `//! breakpoints` (emitted by a VPI banner's `tran`): see
   "Breakpoints in transient grids" — without it a grid's points are the testbench's alone.
-* Not done: `pow` and the other analog math functions in digital expressions (the digital
-  elaborator, src/elab/bind.cpp, does not know the source language).
 
 ## `default_discipline, $limit with a function
 
@@ -303,15 +301,10 @@ does for a located event: the event happens at its time, and a step rejected aft
   qualifier that is no net type or integer/real/reg/wreal is VA1100); sema gives a net
   declared without a discipline (undeclared, or `wire`) the default in force at its
   declaration (`defaultDiscipline`: the `wire`-qualified one for a wire, else the
-  unqualified one); the bare directive and `resetall clear every default. Not done: the
-  flattener's flat module (hierarchies) and the mixed split's discrete/continuous choice
-  do not apply defaults; `wire`/`tri` declarations in .va files stay VA0207.
+  unqualified one); the bare directive and `resetall clear every default. `wire`/`tri` declarations in .va files stay VA0207.
 * `$limit(access, fn, args...)` with an analog function (LRM 9.17.3): checked (an input
   for vnew, vold and each further argument), then the access itself, as for "pnjlim"
   (the reference runner does not limit).
-* Not done: analog event arrays (`-> ev[k]`, `@(ev[k])`): the split counts every
-  trigger of an array in one `ev$mxe` and the mixed runner triggers element 0; per-element
-  triggers need an element index in `MixedLinks` and `DigitalHalf::trigger`.
 
 ## Jump statements, analog `disable`, string functions (LRM 5.11, 5.3, A.6.4, A.2.6)
 
@@ -393,9 +386,6 @@ does for a located event: the event happens at its time, and a step rejected aft
 `AnalogHost::smallSignal` fires acbAcceptedPoint per frequency with vpi_get_analog_freq() the
 frequency and vpi_get_analog_value() real and imaginary parts (tests/vpi/ac.c). EXTEND: the
 flow of a branch that is no unknown reads 0 in a small-signal point.
-
-Open: analog event arrays (`-> ev[k]`, `@(ev[k])`) need a per-element trigger in
-`DigitalHalf::trigger` (src/dig, back end) and in the split's `$mxe` links.
 
 ## `begin_keywords in Verilog-A/AMS files; preprocessor and lexical rules
 
@@ -955,8 +945,6 @@ component a found scope does not declare, e.g. a deselected generate block (VA08
   delivered for every analog event, not only absdelta (a timer whose controls the digital
   half changed). A timer requests its grid times as breakpoints also while disabled, so a
   later enable never fires an event the step passed.
-- Open: explicit D2A region 1b (explicit_d2a_*): the event statement would have to read
-  the digital values after region 1 while a region 3b solve at the same time re-runs it.
 
 ## M61: the last "not implemented" refusals of the AMS and spice suites
 
@@ -1049,6 +1037,5 @@ component a found scope does not declare, e.g. a deselected generate block (VA08
   (amirKernelGap) alone (`--passes=simplify,if-convert` crashed on load/store).
 - `--help` lists `--vpi-testbench` and `--keep-trivia`, says what `--emit=exe` and `--run` do
   with a testbench, and that RTLIL goes to standard output unless `-o`; `--version` drops
-  "(skeleton)"; `VAMS_CONTRACT_VERSION` is `vamsc-contract-0.13.0` with ABI 13 (README.md
-  still names 0.12.0: the main session owns it). An executable's testbench embeds the
+  "(skeleton)"; `VAMS_CONTRACT_VERSION` is `vamsc-contract-0.13.0` with ABI 13. An executable's testbench embeds the
   diagnostics only, not the `--time`/`--stats` report (unit test: the same bytes).

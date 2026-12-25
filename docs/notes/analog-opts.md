@@ -102,9 +102,6 @@ does not overflow where `x * x` does.
 * `--fast-math` still marks every LLVM instruction with all fast-math flags (back end).
   Under it the guards above are not guaranteed: `nnan`/`ninf` make a discarded `0.5 / 0`
   poison.
-* A constant domain error (`ln(-1.0)`) folds silently to NaN. VerA makes it an error.
-  That needs a row in `diagnostics.def` and a diagnostic sink in the builder; neither
-  file is in this branch's scope.
 * Real-to-integer conversion rounds but does not saturate, and NaN stays NaN (VerA:
   saturate, NaN gives 0). Changing it means `evalArith` and `KernelFn::inst` together.
 

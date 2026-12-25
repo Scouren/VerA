@@ -599,3 +599,110 @@ module m; electrical [0:1] a; genvar i; generate for (i=0;i<2;i=i+1) begin : b e
 //! solve
 module m2; electrical a, g; ground g; analog begin I(a,g)<+V(a,g)*1m+1m; `C("a",V(a),-1,1e-9) end endmodule
 module m; electrical a, g; ground g; analog begin I(a,g)<+V(a,g)*1m+2m; `C("a",V(a),-2,1e-9) end endmodule
+
+//= port_tied_together ok -x verilog-a
+// two ports of one instance on one net: the branch between them carries no potential
+//! solve
+module c(a,b); inout a,b; electrical a,b; analog begin I(a,b)<+V(a,b)+1; I(a)<+V(a); I(b)<+V(b); end endmodule
+module m(); electrical x; c u(x,x); analog begin I(x)<+-4; `C("v",V(x),2,1e-9) end endmodule
+
+//= mos_tied ok -x verilog-a
+// a device with two terminals on one net (bulk tied to source)
+//! solve
+module mos(d,g,s,b); inout d,g,s,b; electrical d,g,s,b; parameter real gm=1m, gb=2m, go=1u; branch(d,s) ds; analog begin I(ds)<+gm*V(g,s)+gb*V(b,s)+go*V(ds); I(b,s)<+1e-3*V(b,s); end endmodule
+module m(); electrical d,g; electrical s; ground s; mos q(d,g,s,s); analog begin V(g)<+1; I(d)<+-1m; `C("d",V(d),0,1e-6) I(d)<+V(d)*1u; end endmodule
+
+//= diode_connected ok -x verilog-a
+//! solve
+module mos(d,g,s); inout d,g,s; electrical d,g,s; analog begin I(d,s)<+1m*V(g,s); I(d,g)<+1p*V(d,g); end endmodule
+module m(); electrical d,s; ground s; mos q(d,d,s); analog begin I(d)<+-2m; `C("d",V(d),2,1e-9) end endmodule
+
+//= tied_potential ok -x verilog-a
+// an inductor whose two ends are one net: its flow stays 0 and it gives no contradiction
+//! solve
+module l(a,b); inout a,b; electrical a,b; branch(a,b) l; analog V(l)<+1*I(l); endmodule
+module m(); electrical d; l q(d,d); analog begin I(d)<+V(d)-2; `C("d",V(d),2,1e-9) end endmodule
+
+//= tie_both_ground ok -x verilog-a
+//! solve
+module r(a,b); inout a,b; electrical a,b; analog I(a,b)<+V(a,b)+1; endmodule
+module m(); electrical x,g; ground g; r u(g,g); analog begin V(x)<+1; `C("a",V(x),1,0) end endmodule
+
+//= tie_both_ground2 ok -x verilog-a
+//! solve
+module r(a,b); inout a,b; electrical a,b; analog I(a,b)<+V(a,b)+1; endmodule
+module m(); electrical x,g,h; ground g; ground h; r u(g,h); analog begin V(x)<+1; `C("a",V(x),1,0) end endmodule
+
+//= tie_gnd_port ok -x verilog-a
+//! solve
+module r(a); inout a; electrical a; analog begin I(a)<+V(a)+1; V(a)<+0; end endmodule
+module m(); electrical x,g; ground g; r u(g); analog begin V(x)<+1; `C("a",V(x),1,0) end endmodule
+
+//= tie_mos_tied_array ok -x verilog-a
+//! solve
+module r(a,b,c); inout a,b,c; electrical a,b,c; analog begin I(a,b)<+V(a,b); I(b,c)<+V(b,c); end endmodule
+module m(); electrical x,y; r u[1:0](x,x,y); analog begin V(y)<+0; I(x)<+-2; `C("a",V(x),1,1e-9) end endmodule
+
+//= tie_bus_tied ok -x verilog-a
+//! solve
+module r(a); inout [1:0] a; electrical [1:0] a; analog begin I(a[0],a[1])<+V(a[0],a[1]); I(a[1])<+V(a[1]); end endmodule
+module m(); electrical x; r u({x,x}); analog begin I(x)<+-2; `C("a",V(x),2,1e-9) end endmodule
+
+//= node_alias_psweep ok -x verilog-a
+// README: $analog_node_alias re-resolved when a sweep changes the path parameter (9.20)
+//! solve
+//! psweep k = 0,1
+module c(a); inout a; electrical a; parameter string p="$root.m.x"; electrical n; integer r; analog initial r=$analog_node_alias(n,p); analog begin I(a)<+V(a); V(n)<+0*r+4; end endmodule
+module m(); electrical x,y,z; parameter integer k=0; parameter string path = k ? "$root.m.y" : "$root.m.x"; c #(.p(path)) u(z); analog begin I(x)<+V(x); I(y)<+V(y); `C("x",V(x),k?0:4,1e-9) `C("y",V(y),k?4:0,1e-9) end endmodule
+
+//= sweep_struct_param ok -x verilog-a
+// a generate decided by a swept parameter
+//! solve
+//! psweep n = 1,3
+module m(); parameter integer n=1; electrical x; genvar i; for(i=0;i<n;i=i+1) begin:g analog I(x)<+V(x); end analog begin I(x)<+-6; `C("x",V(x),6.0/n,1e-9) end endmodule
+
+//= struct_param_card ok -x verilog-a
+// 6.6: the structure follows the parameter's value of the run
+//! solve
+//! param sel=1
+module m(); electrical x; parameter integer sel=0; if(sel==1) begin analog I(x)<+100*V(x); end else begin analog I(x)<+V(x); end analog begin I(x)<+-100; `C("x",V(x),sel?1:100,1e-9) end endmodule
+
+//= tie_reversed ok -x verilog-a
+// 5.4.2: V and I of a branch between tied terminals, written either way round; each instance's branch is its own
+//! solve
+module c(a,b); inout a,b; electrical a,b; parameter real i=1; real f,r; analog begin I(b,a)<+i; I(a,b)<+2*i; f=I(a,b); r=I(b,a); `C("f",f,i,1e-12) `C("r",r,-i,1e-12) `C("v",V(b,a),0,0) end endmodule
+module m(); electrical x; ground g; c #(.i(3)) u1(x,x); c #(.i(5)) u2(x,x); c #(.i(7)) u3(g,g); analog I(x)<+V(x)-1; analog `C("x",V(x),1,1e-9) endmodule
+
+//= tie_mfactor ok -x verilog-a
+// 6.3.6 with tied terminals: the probe reads one copy's flow
+//! solve
+module c(a,b); inout a,b; electrical a,b; analog begin I(a,b)<+2; `C("one",I(a,b),2,1e-12) end endmodule
+module m(); electrical x; c #(.$mfactor(4)) u(x,x); analog I(x)<+V(x); endmodule
+
+//= tie_named_branches ok -x verilog-a
+// 3.12: named branches of an instance whose terminals its parent ties together or to ground; a source of 0 V, ddt and noise on them
+//! solve
+//! time 0,1,2
+module c(a,b); inout a,b; electrical a,b; branch(a,b) r,s; analog begin I(r)<+V(r)+ddt(V(r))+white_noise(1); V(s)<+0; `C("s",I(s),0,1e-12) `C("r",V(r),0,0) end endmodule
+module m(); electrical x; ground g; c u1(x,x); c u2(g,g); analog begin I(x)<+V(x)-1; `C("x",V(x),1,1e-9) end endmodule
+
+//= rej_own_tied reject VA0304 -x verilog-a
+// 4.4: a module that writes V(n, n)
+module m(); electrical x; analog I(x)<+V(x,x); endmodule
+
+//= rej_own_ground reject VA0637 -x verilog-a
+module m(); ground g,h; electrical x; analog begin V(x)<+0; I(g,h)<+1; end endmodule
+
+//= shape_by_module ok -x verilog-a
+// 6.6: `n` decides the structure of one module; another module's parameter of that name stays a parameter
+//! solve
+//! psweep n=1,2,3
+module c(a); inout a; electrical a; parameter integer n=2; genvar i; analog for(i=0;i<n;i=i+1) I(a)<+V(a); endmodule
+module m(); electrical x; parameter real n=1; c #(.n(3)) u(x); analog begin I(x)<+-3*n; `C("x",V(x),n,1e-9) end endmodule
+
+//= sweep_nets ok -x verilog-a
+// 3.4, 6.6: the nets, the instances and the branches of each value of the sweep
+//! solve
+//! psweep n=1,4,2
+module r(a,b); inout a,b; electrical a,b; analog I(a,b)<+V(a,b); endmodule
+module m(); parameter integer n=1; localparam integer last=n; electrical [0:last] x; genvar i; generate for(i=0;i<n;i=i+1) begin:s r u(x[i],x[i+1]); end endgenerate analog begin V(x[0])<+n; V(x[last])<+0; `C("i",I(x[0]),-1,1e-9) end endmodule

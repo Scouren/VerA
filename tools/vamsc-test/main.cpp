@@ -18,6 +18,7 @@
 //   //@ check: run         build an executable, run it with `//@ run:`, compare its output (golden)
 //   //@ run: en=1 : clk=1  arguments of the compiled program (digital: steps separated by `:`)
 //   //@ eval: a=1.5 b=0    operating point for numeric / backend checks
+//   //@ stdin: file        the standard input, a path from the project root (golden runs, --exe-vs-run)
 //   //@ exit: 1            expected exit status (default: 1 iff an ERROR is annotated)
 //   //@ revisions: a b     run once per revision; `//@[a] args: ...` and `//[a]~ ERROR ...`
 //                          apply to revision `a` only
@@ -122,7 +123,7 @@ struct Annotation {
   bool matched = false;
 };
 struct TestSpec {
-  std::string check, stage, dump, eval, run;
+  std::string check, stage, dump, eval, run, input;
   std::vector<std::string> args, revisions;
   int exitCode = -1;
   std::vector<Annotation> annotations;
@@ -162,6 +163,7 @@ TestSpec parseSpec(const std::string& source, const std::string& revision) {
       else if (key == "dump") t.dump = value;
       else if (key == "eval") t.eval = value;
       else if (key == "run") t.run = value;
+      else if (key == "stdin") t.input = value;
       else if (key == "exit") t.exitCode = std::atoi(value.c_str());
       else if (key == "args")
         for (std::string& w : splitWords(value)) t.args.push_back(std::move(w));
@@ -1672,14 +1674,15 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       return;
     }
     std::string file = quote((root / path).string());
+    const std::string stdinOf = " < " + (t.input.empty() ? "/dev/null" : quote((root / t.input).string()));
     fs::path runDir = scratch / "run", exeDir = scratch / "exe";
     fs::remove_all(scratch);
     fs::create_directories(runDir);
     fs::create_directories(exeDir);
-    int runStatus = exitStatus(std::system(std::format("cd {} && {}{} --run {} > out.txt 2> err.txt", quote(runDir.string()), common, params, file).c_str()));
+    int runStatus = exitStatus(std::system(std::format("cd {} && {}{} --run {} > out.txt 2> err.txt{}", quote(runDir.string()), common, params, file, stdinOf).c_str()));
     std::string runOut = readFile(runDir / "out.txt"), runErr = readFile(runDir / "err.txt");
     int status = exitStatus(std::system(std::format("cd {} && {} --emit=exe -o model {} > out.txt 2> err.txt", quote(exeDir.string()), common, file).c_str()));
-    if (status == 0) status = exitStatus(std::system(std::format("cd {} && ./model{} > out.txt 2> err.txt", quote(exeDir.string()), params).c_str()));
+    if (status == 0) status = exitStatus(std::system(std::format("cd {} && ./model{} > out.txt 2> err.txt{}", quote(exeDir.string()), params, stdinOf).c_str()));
     std::string exeOut = readFile(exeDir / "out.txt"), exeErr = readFile(exeDir / "err.txt");
     // One comparison: `via` is "" for the program's own model, "lib:" / "osdi:" for the
     // library routes; a known difference is listed under that prefix and the source's name.
@@ -1709,7 +1712,7 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       const std::string e = env, in = quote(exeDir.string());
       int st = 0;
       if (rebuild) st = exitStatus(std::system(std::format("cd {} && {} {} --emit=exe -o model {} > aout.txt 2> aerr.txt", in, e, common, file).c_str()));
-      if (st == 0) st = exitStatus(std::system(std::format("cd {} && {} ./model{} > aout.txt 2> aerr.txt", in, e, params).c_str()));
+      if (st == 0) st = exitStatus(std::system(std::format("cd {} && {} ./model{} > aout.txt 2> aerr.txt{}", in, e, params, stdinOf).c_str()));
       judge(via, st, readFile(exeDir / "aout.txt"), readFile(exeDir / "aerr.txt"), runOut, what);
     };
     if (path.extension() == ".v" && status == 0) {
@@ -1852,7 +1855,8 @@ int main(int argc, char** argv) {
         if (!base.any) break;
         TestSpec t = parseSpec(source, rev);
         Outcome o;
-        if (t.check == "golden") o = runGolden(cfg, path, t, rev, used, blessed);
+        if (!t.input.empty() && !std::freopen(t.input.c_str(), "r", stdin)) o = fail("    cannot read " + t.input + "\n");
+        else if (t.check == "golden") o = runGolden(cfg, path, t, rev, used, blessed);
         else if (t.check == "ui") o = runUi(cfg, path, t, rev, used, blessed);
         else if (t.check == "filecheck") o = runFileCheck(path, t);
         else if (t.check == "numeric") o = runNumeric(path, t);

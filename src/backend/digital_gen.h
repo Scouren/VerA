@@ -60,6 +60,7 @@ struct CycleComponent {
   std::set<uint32_t> clockInputs;   // the variables that its own clocks hang on
   uint32_t groups = 0, tiles = 0, tileBytes = 0;
   uint64_t at = 0;                  // its first tile
+  uint32_t ordered = 0;             // vd_component's
 };
 struct CycleTables {
   LLVMValueRef components = nullptr, uniforms = nullptr, captured = nullptr, leads = nullptr, members = nullptr, evaluated = nullptr, says = nullptr;

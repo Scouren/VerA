@@ -83,6 +83,7 @@ void Kernel::mark(uint32_t unit) {
 void Kernel::markReaders(uint32_t obj, uint32_t elem, uint64_t mask) {
   for (const Plan::Fan *f = plan.objFan.begin(obj), *e = plan.objFan.end(obj); f != e; ++f)
     if (f->mask & mask) mark(f->unit);
+  if (cycle.active && obj < plan.unnamed.size() && plan.unnamed[obj]) requestSweep();
   if (obj < plan.cellBase.size() && plan.cellBase[obj] != kNone32) {
     uint32_t row = plan.cellBase[obj], n = 1;
     if (elem == kNone32) n = objects[obj].count;
@@ -133,6 +134,7 @@ void Kernel::fire(uint32_t target) {
     one.kind = Event::RunMember;
     one.a = m;
     one.b = target;
+    ++r.starting;
     schedule(now, std::move(one), 0);
   }
 }
@@ -321,9 +323,19 @@ void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
     case Event::Sweep:
-      if (cycle.queued && cycle.hide)   // the cycle that waits has older inputs than a clock that hangs on them must have
+      if (plan.late && !finished) {   // groups that were woken go first
+        bool some = r.starting != 0;
+        for (uint32_t g = 0; g < plan.groups.size(); ++g) some = some || (r.queued[g] && !plan.groups[g].derived);
+        if (some && !woken_) {
+          Event again;
+          again.kind = Event::Sweep;
+          return schedule(now, std::move(again), 0);
+        }
+      }
+      // The cycle that waits has older inputs than a clock that hangs on them must have, or than logic that looks now or not at all.
+      if (const bool now1 = cycle.waits && cycle.listed; cycle.queued && (cycle.hide || now1))
         for (uint32_t i = 0; i < cycle.comps.size(); ++i)
-          if (cycle.comps[i].in && (program->components[i].flow & 4) && !loadExternal(i, true, true)) {
+          if (cycle.comps[i].in && ((program->components[i].flow & 4) || now1) && !loadExternal(i, true, true)) {
             leaveCycles(i);   // (all of them: a design with such a clock is one component)
             return runSweep();
           }
@@ -332,6 +344,9 @@ void Kernel::planEvent(const Event& ev) {
       runSweep();
       if (cycle.hide)
         fireWoken(ownEdges(2));
+      if (std::exchange(cycle.afterSweep, false))
+        for (uint32_t i = 0; i < cycle.comps.size(); ++i)
+          if (CycleRun::Component& x = cycle.comps[i]; !x.in && !x.wait && !enterCycles(i) && !cycle.afterSweep) x.wait = x.backoff, x.backoff = std::min<uint64_t>(x.backoff * 2, 1024);
       return;
     case Event::EvalUnit:
       r.dirty[ev.a >> 6] &= ~(uint64_t(1) << (ev.a & 63));
@@ -348,6 +363,7 @@ void Kernel::planEvent(const Event& ev) {
       if (!finished && ev.b == cycle.waits) cycleEvent();   // (else it is one that nobody waits for any more)
       return;
     case Event::RunMember:
+      --r.starting;
       runBody(processes[plan.members[ev.a]].first);
       r.memberArmed[ev.a] = 1;
       ++r.armedMembers[ev.b];

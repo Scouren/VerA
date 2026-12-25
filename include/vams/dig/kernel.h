@@ -518,7 +518,8 @@ struct vd_component {
   enum : uint32_t { kUnknownInputs = 48 };   // of a flow's state: 8 bytes, not 0 while something it reads from outside has unknown bits
   uint32_t flow;               // not 0: a kernel that never stops: its variables may have x and z bits (an Unknown field after each).
                                // + 2: some of its clocks are its own variables, + 4: or nets
-  uint32_t wokenAt, pad;       // Plan::wide: where the state has a bit for each group from the 32nd on that is to run (0: nowhere)
+  uint32_t wokenAt;            // Plan::wide: where the state has a bit for each group from the 32nd on that is to run (0: nowhere)
+  uint32_t ordered;            // its groups that write one memory: a cycle of several does their writes in the order of the groups
   const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop); 0: it is not to be done, 1: it can be; 2 (a `flow`): when
@@ -570,7 +571,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 10;
+  constexpr uint64_t kVersion = 11;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_say)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -726,6 +727,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint32_t> serial;                 // per target: when it last began to wait (as Waiter::serial)
     std::vector<uint8_t> last;                    // per object with a Sense: bit 0 when last looked at
     uint32_t unarmed = 0;                         // processes that have not started
+    uint32_t starting = 0;                        // RunMember events that are queued
     bool sweepQueued = false, inSweep = false, generated = false;
     Thread* thread = nullptr;                     // what a body runs on (none of its own: tid kNone32)
   } planRun;
@@ -748,6 +750,8 @@ struct Kernel : elab::ExprEval {
     };
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
+    bool listed = false;                          // some logic keeps its value until what it names changes (Plan::shortList)
+    bool afterSweep = false;                      // one could not enter for the logic had not settled: when it has
     uint32_t blind = 0;                           // ... and blind
     uint32_t dim = 0;                             // ... and with `unknownInputs`
     uint32_t threads = 1;                         // VAMSC_DIG_THREADS

@@ -160,16 +160,16 @@ struct PlanCheck {
     if (l.op != LOp::Concat) return fn(l);
     for (uint32_t i = 0; i < k.extra[l.a]; ++i) leaves(k.extra[l.a + 1 + i], fn);
   }
-  // What unit `u` writes: fn(object, element, mask).
+  // What unit `u` writes: fn(object, element, mask, first bit, bits).
   template <class Fn>
   void writes(uint32_t u, Fn&& fn) const {
     if (p.units[u].proc) {
       for (const Instr& in : body(p.units[u].id).ins)
-        if (in.op == SOp::Assign) leaves(in.a, [&](const LVal& l) { fn(k.rep(l.obj), kNone32, ~uint64_t(0)); });
+        if (in.op == SOp::Assign) leaves(in.a, [&](const LVal& l) { fn(k.rep(l.obj), kNone32, ~uint64_t(0), int64_t(0), k.objects[k.rep(l.obj)].width); });
     } else {
       for (uint32_t d : k.assigns[p.units[u].id].drivers) {
         const Driver& r = k.drivers[d];
-        fn(k.rep(r.obj), r.elem, mask(k.rep(r.obj), r.lo, r.width));
+        fn(k.rep(r.obj), r.elem, mask(k.rep(r.obj), r.lo, r.width), int64_t(r.lo), r.width);
       }
     }
   }
@@ -178,19 +178,19 @@ struct PlanCheck {
     k.collectReads(id, objs);
     return objs.empty();
   }
-  // What an expression reads when the bits [lo, lo + w) of it matter: fn(object, element or kNone32, mask).
+  // What an expression reads when the bits [lo, lo + w) of it matter: fn(object, element or kNone32, mask, first bit, bits).
   template <class Fn>
   void reads(uint32_t id, int64_t lo, uint32_t w, Fn&& fn) const {
     const Expr& e = k.exprs[id];
     auto all = [&](uint32_t x) { reads(x, 0, k.exprs[x].width, fn); };
     auto direct = [&](uint32_t x) { return k.exprs[x].op == EOp::Read || k.exprs[x].op == EOp::ReadElem; };
-    if (e.op == EOp::Read) return fn(k.rep(e.a), 0u, mask(k.rep(e.a), lo, w));
+    if (e.op == EOp::Read) return fn(k.rep(e.a), 0u, mask(k.rep(e.a), lo, w), lo, w);
     if (e.op == EOp::ReadElem) {
       bool constant = true;
       for (uint32_t i = 0; i < k.extra[e.b]; ++i) constant = constant && readsNothing(k.extra[e.b + 1 + i]);
       uint32_t elem;
-      if (constant) return const_cast<Kernel&>(k).elemIndex(k.objects[k.rep(e.a)], e.b, elem) ? fn(k.rep(e.a), elem, mask(k.rep(e.a), lo, w)) : void();
-      fn(k.rep(e.a), kNone32, mask(k.rep(e.a), lo, w));
+      if (constant) return const_cast<Kernel&>(k).elemIndex(k.objects[k.rep(e.a)], e.b, elem) ? fn(k.rep(e.a), elem, mask(k.rep(e.a), lo, w), lo, w) : void();
+      fn(k.rep(e.a), kNone32, mask(k.rep(e.a), lo, w), lo, w);
       for (uint32_t i = 0; i < k.extra[e.b]; ++i) all(k.extra[e.b + 1 + i]);
       return;
     }
@@ -238,7 +238,7 @@ struct PlanCheck {
         if (b.constant) {
           need(!p.units[u].proc, "a constant process");
           const uint32_t e = k.assigns[p.units[u].id].expr;
-          reads(e, 0, k.exprs[e].width, [&](uint32_t o, uint32_t, uint64_t m) { need(!m, "constant unit {} reads `{}`", u, name(o)); });
+          reads(e, 0, k.exprs[e].width, [&](uint32_t o, uint32_t, uint64_t m, int64_t, uint32_t) { need(!m, "constant unit {} reads `{}`", u, name(o)); });
           continue;
         }
         Canon c(k, false);
@@ -272,6 +272,8 @@ struct PlanCheck {
     struct Writer {
       uint32_t unit, elem;
       uint64_t mask;
+      int64_t lo;
+      uint32_t w;
     };
     std::vector<std::vector<Writer>> writers(nObj);
     std::vector<uint8_t> constant(nUnits, 0);
@@ -279,8 +281,8 @@ struct PlanCheck {
       for (uint32_t u = b.first; u < b.first + b.count; ++u) constant[u] = b.constant;
     for (uint32_t u = 0; u < nUnits; ++u)
       if (p.units[u].id != kNone32)
-        writes(u, [&](uint32_t o, uint32_t elem, uint64_t m) {
-          writers[o].push_back({u, elem, m});
+        writes(u, [&](uint32_t o, uint32_t elem, uint64_t m, int64_t lo, uint32_t w) {
+          writers[o].push_back({u, elem, m, lo, w});
           need(p.observed[o] != 1 || u < p.queuedUnits, "unit {} writes `{}`, which somebody waits for, without an event of its own", u, name(o));
         });
     for (uint32_t o = 0; o < nObj; ++o) {
@@ -292,11 +294,11 @@ struct PlanCheck {
     std::vector<std::vector<uint32_t>> next(nUnits);
     std::vector<uint32_t> before(nUnits, 0);
     uint32_t back = kNone32;
-    auto reader = [&](uint32_t u, uint32_t o, uint32_t elem, uint64_t m) {
+    auto reader = [&](uint32_t u, uint32_t o, uint32_t elem, uint64_t m, int64_t lo, uint32_t bits) {
       const uint64_t direct = fan(p.objFan, o, u), cell = elem != kNone32 && p.cellBase[o] != kNone32 ? fan(p.cellFan, p.cellBase[o] + elem, u) : 0;
       need(!(m & ~(direct | cell)), "unit {} reads `{}`, but not every change marks it", u, name(o));
       for (const Writer& w : writers[o]) {
-        if (w.unit == u || !(w.mask & m) || (w.elem != elem && w.elem != kNone32 && elem != kNone32)) continue;
+        if (w.unit == u || !(w.mask & m) || lo >= w.lo + w.w || w.lo >= lo + bits || (w.elem != elem && w.elem != kNone32 && elem != kNone32)) continue;
         need(u >= p.queuedUnits || constant[w.unit] || w.unit < p.queuedUnits, "unit {} has an event of its own and reads `{}`, which the sweep makes", u, name(o));
         if (constant[w.unit] || (u < p.queuedUnits) != (w.unit < p.queuedUnits)) continue;
         if (u >= p.queuedUnits) next[w.unit].push_back(u), ++before[u];
@@ -307,13 +309,13 @@ struct PlanCheck {
       const Plan::Unit& x = p.units[u];
       if (x.id == kNone32) continue;
       if (!x.proc) {
-        reads(k.assigns[x.id].expr, 0, k.exprs[k.assigns[x.id].expr].width, [&](uint32_t o, uint32_t elem, uint64_t m) {
-          if (m) reader(u, o, elem, m);
+        reads(k.assigns[x.id].expr, 0, k.exprs[k.assigns[x.id].expr].width, [&](uint32_t o, uint32_t elem, uint64_t m, int64_t lo, uint32_t w) {
+          if (m) reader(u, o, elem, m, lo, w);
         });
         continue;
       }
       std::vector<uint32_t> own;
-      writes(u, [&](uint32_t o, uint32_t, uint64_t) { own.push_back(o); });
+      writes(u, [&](uint32_t o, uint32_t, uint64_t, int64_t, uint32_t) { own.push_back(o); });
       auto mine = [&](uint32_t o) { return std::find(own.begin(), own.end(), o) != own.end(); };
       const auto list = waitsFor(x.id);
       for (auto& [o, edge] : list) {
@@ -330,15 +332,27 @@ struct PlanCheck {
           if (as[1] == Arg::Expr) eachRead(k, in.b, element, [](const Expr&) {});
         }
         if (x.id < p.made || elems.empty() || std::find(elems.begin(), elems.end(), kNone32) != elems.end()) elems.assign(1, kNone32);
-        for (uint32_t elem : elems) reader(u, o, elem, ~uint64_t(0));
+        for (uint32_t elem : elems) reader(u, o, elem, ~uint64_t(0), 0, k.objects[o].width);
       }
-      auto named = [&](uint32_t o, uint32_t) { need(mine(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0}), "swept process {} reads `{}`, and does not wait for it", x.id, name(o)); };
+      auto named = [&](uint32_t o, uint32_t) { need(p.shortList[x.id] || mine(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0}), "swept process {} reads `{}`, and does not wait for it", x.id, name(o)); };
       for (const Instr& in : body(x.id).ins) {
         const Args as = argsOf(in.op);
         need(in.op != SOp::AssignNB && as[2] != Arg::Timing, "swept process {} assigns with `<=`", x.id);
         if (in.op == SOp::WaitEvent || in.op == SOp::Show) continue;
         if (as[0] == Arg::Expr) eachRead(k, in.a, named, [](const Expr&) {});
         if (as[1] == Arg::Expr) eachRead(k, in.b, named, [](const Expr&) {});
+      }
+      if (!p.shortList[x.id] || u < p.queuedUnits) continue;   // what it does not wait for comes before it too, if that goes
+      auto also = [&](uint32_t o, uint32_t) {
+        if (mine(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0})) return;
+        for (const Writer& w : writers[o])
+          if (w.unit != u && w.unit >= p.queuedUnits && !constant[w.unit]) next[w.unit].push_back(u), ++before[u];
+      };
+      for (const Instr& in : body(x.id).ins) {
+        const Args as = argsOf(in.op);
+        if (in.op == SOp::WaitEvent || in.op == SOp::Show) continue;
+        if (as[0] == Arg::Expr) eachRead(k, in.a, also, [](const Expr&) {});
+        if (as[1] == Arg::Expr) eachRead(k, in.b, also, [](const Expr&) {});
       }
     }
     if (back == kNone32) return;
@@ -367,7 +381,7 @@ struct PlanCheck {
     for (auto& l : list) std::sort(l.begin(), l.end());
     std::vector<uint8_t> made(nObj, 0);   // by the plan's own processes and logic
     for (uint32_t u = 0; u < nUnits; ++u)
-      if (p.units[u].id != kNone32) writes(u, [&](uint32_t o, uint32_t, uint64_t) { made[o] = 1; });
+      if (p.units[u].id != kNone32) writes(u, [&](uint32_t o, uint32_t, uint64_t, int64_t, uint32_t) { made[o] = 1; });
     std::vector<uint8_t> seen(k.processes.size(), 0);
     auto member = [&](uint32_t proc, Plan::Mode mode, uint32_t place, uint32_t target) {
       need(proc < k.processes.size() && p.mode[proc] == mode && p.placeOf[proc] == place && !seen[proc]++, "process {} at place {}", proc, place);
@@ -391,7 +405,7 @@ struct PlanCheck {
             if (in.op == SOp::Assign || in.op == SOp::AssignNB)
               leaves(in.a, [&](const LVal& l) {
                 made[k.rep(l.obj)] = 1;
-                need(in.op == SOp::AssignNB || !p.observed[k.rep(l.obj)], "process {} writes `{}` with `=`, and somebody waits for it", p.members[m], name(k.rep(l.obj)));
+                need(in.op == SOp::AssignNB || p.observed[k.rep(l.obj)] != 1, "process {} writes `{}` with `=`, and somebody waits for it", p.members[m], name(k.rep(l.obj)));
                 need(b.alone || p.observed[k.rep(l.obj)] != 1, "process {} wakes somebody by `{}`, from a batch", p.members[m], name(k.rep(l.obj)));
               });
         }
@@ -403,7 +417,7 @@ struct PlanCheck {
     // What a process that is never run waits for: nobody who runs writes it, and no logic but such as reads nothing that is written.
     std::vector<uint8_t> moves(nObj, 0);
     std::vector<uint8_t> never(k.codes.size(), 0);
-    for (uint32_t i = 0; i < p.mode.size(); ++i) never[k.processes[i].first] = p.mode[i] == Plan::Mode::Never;
+    for (uint32_t i = 0; i < p.mode.size(); ++i) never[k.processes[i].first] = !Plan::runs(p.mode[i]);
     for (uint32_t i = 0; i < k.codes.size(); ++i) {
       if (never[i]) continue;
       for (const Instr& in : k.codes[i].ins)
@@ -422,7 +436,7 @@ struct PlanCheck {
       }
     }
     for (uint32_t i = 0; i < p.mode.size(); ++i)
-      if (p.mode[i] == Plan::Mode::Never)
+      if (p.mode[i] == Plan::Mode::Never && std::ranges::any_of(k.codes[k.processes[i].first].ins, [](const Instr& in) { return writesTo(in.op) || in.op == SOp::SysTask; }))   // (or it has nothing to do)
         for (auto& [o, edge] : waitsFor(i)) need(!moves[o], "process {} never runs, and waits for `{}`, which changes", i, name(o));
     for (uint32_t g = 0; g < p.groups.size(); ++g) {
       bool derived = false;

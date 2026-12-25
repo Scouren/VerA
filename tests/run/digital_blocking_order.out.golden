@@ -1,0 +1,11 @@
+twice 01 00 0
+twice 01 01 1
+twice 02 01 0
+twice 02 02 0
+twice 02 02 1
+twice 03 03 0
+twice 03 03 1
+twice 03 03 1
+twice 99 99
+--- diagnostics ---
+$finish in twice at time 4122 (time unit 1s)

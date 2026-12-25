@@ -17,6 +17,24 @@
 
 namespace vams::dig {
 
+// The operands of an expression that are expressions.
+template <class Fn>
+void children(const Kernel& k, const Expr& e, Fn&& fn) {
+  auto list = [&](uint32_t at) {
+    for (uint32_t i = 0; i < k.extra[at]; ++i) fn(k.extra[at + 1 + i]);
+  };
+  switch (e.op) {
+    case EOp::Const: case EOp::RealConst: case EOp::Read: case EOp::Scope: case EOp::Empty: return;
+    case EOp::ReadElem: case EOp::Call: case EOp::SysCall: return list(e.b);
+    case EOp::Concat: case EOp::Resolve: return list(e.a);
+    case EOp::Repl: return fn(e.b);
+    case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
+    case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return fn(e.a);
+    case EOp::Cond: fn(e.a), fn(e.b), fn(e.c); return;
+    default: fn(e.a), fn(e.b);
+  }
+}
+
 struct Rewriter {
   Kernel& k;
   // Whether every path through `code` (as `always @(...) code`) writes each variable before it reads
@@ -26,7 +44,6 @@ struct Rewriter {
   struct Routine {
     int state = 0;                     // 0 not looked at, 1 being looked at, 2 good, 3 not
     std::vector<uint32_t> locals;      // everything it declares
-    bool outside = false;              // it reads or writes other variables
     bool writesFirst = false;          // (automatic) every path writes its variables before it reads them: they need no x to begin with
   };
   std::map<uint32_t, Routine> routines;
@@ -78,6 +95,11 @@ struct Rewriter {
     if (l.index != kNone32)
       for (uint32_t i = 0; i < k.extra[l.index]; ++i) k.collectReads(k.extra[l.index + 1 + i], objs);
     if (l.op == LOp::Bit || l.op == LOp::IdxPart) k.collectReads(l.a, objs);
+  }
+  void eachTarget(uint32_t lval, const std::function<void(uint32_t)>& fn) const {   // the places it is made of
+    const LVal& l = k.lvals[lval];
+    if (l.op != LOp::Concat) return fn(lval);
+    for (uint32_t i = 0; i < k.extra[l.a]; ++i) eachTarget(k.extra[l.a + 1 + i], fn);
   }
   bool within(uint32_t scope, uint32_t outer) const {
     for (; scope != kNone32; scope = k.scopes[scope].parent)
@@ -166,7 +188,6 @@ struct Rewriter {
       auto it = localOf.find(o);
       const bool own = it != localOf.end() && it->second == rid;
       if (!own && it != localOf.end()) return false;
-      r.outside = r.outside || !own;
     }
     // Its own text as an `always` body: the arguments, then the statements.
     Code all;
@@ -200,20 +221,6 @@ struct Rewriter {
     children(e, [&](uint32_t c) { good = good && callsGood(c); });
     return good;
   }
-  bool looksOutside(uint32_t id) {   // (after callsGood) a function in it reads what is not its own
-    const Expr e = k.exprs[id];
-    bool some = false;
-    if (e.op == EOp::Call) some = outside(e.a);
-    children(e, [&](uint32_t c) { some = some || looksOutside(c); });
-    return some;
-  }
-  bool outside(uint32_t rid) {
-    if (routines[rid].outside) return true;
-    bool some = false;
-    const Code c = k.codes[k.rrt(rid).code];
-    eachExpr(c, [&](uint32_t e) { some = some || looksOutside(e); }, [](uint32_t) {});
-    return some;
-  }
   bool hasCall(uint32_t id) const {
     const Expr& e = k.exprs[id];
     if (e.op == EOp::Call) return true;
@@ -222,21 +229,7 @@ struct Rewriter {
     return some;
   }
   template <class Fn>
-  void children(const Expr& e, Fn&& fn) const {
-    auto list = [&](uint32_t at) {
-      for (uint32_t i = 0; i < k.extra[at]; ++i) fn(k.extra[at + 1 + i]);
-    };
-    switch (e.op) {
-      case EOp::Const: case EOp::RealConst: case EOp::Read: case EOp::Scope: case EOp::Empty: return;
-      case EOp::ReadElem: case EOp::Call: case EOp::SysCall: return list(e.b);
-      case EOp::Concat: case EOp::Resolve: return list(e.a);
-      case EOp::Repl: return fn(e.b);
-      case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return fn(e.a);
-      case EOp::Cond: fn(e.a), fn(e.b), fn(e.c); return;
-      default: fn(e.a), fn(e.b);
-    }
-  }
+  void children(const Expr& e, Fn&& fn) const { dig::children(k, e, fn); }
 
   // ---- new text ----
   uint32_t add(Expr e) {

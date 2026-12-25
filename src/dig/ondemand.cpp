@@ -255,6 +255,7 @@ void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
       if (staticSlot_[o] == kNone32 || (e == kNone32 && objects[o].count > 1 && cycle.driven.end(o) - cycle.driven.begin(o) > 1)) return;
       for (uint32_t i = e == kNone32 ? 0 : e, n = e == kNone32 ? objects[o].count : e + 1; i < n; ++i) cycle.touched[staticSlot_[o] + i] = cycle.epoch;
     });
+    if (plan.shortUnit(unit)) return eachDriven(unit, [&](uint32_t o, uint32_t) { if (cycle.held.contains(o)) loadHeld(o); });
     if (!cycle.held.empty())
       for (const Instr& in : codes[processes[u.id].first].ins)
         if (in.op == SOp::Assign && lvals[in.a].obj != kNone32 && cycle.held.contains(rep(lvals[in.a].obj))) loadHeld(rep(lvals[in.a].obj));
@@ -545,7 +546,8 @@ void Kernel::flushDirect() {
 void Kernel::runDirect() {
   std::vector<uint32_t> woken;
   woken.swap(direct_);
-  for (size_t i = 0; i < woken.size(); ++i) {   // the logic may wake more: the clocks it makes
+  if (plan.late) std::ranges::stable_partition(woken, [&](uint32_t g) { return g != kNone32 && !plan.groups[g].derived; });   // the sweep last
+  for (size_t i = 0; i < woken.size() && !finished; ++i) {   // the logic may wake more: the clocks it makes
     const uint32_t g = woken[i];
     if (g == kNone32 || (plan.groups[g].derived && planRun.sweepQueued)) {
       woken_ = cycle.hide ? &woken : nullptr;
@@ -656,7 +658,7 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   l.pending = l.unsettled = l.netFirst = 0;
   bool sweep = false;
   for (uint32_t g : direct_) {
-    if (g == kNone32) sweep = true, l.netFirst = l.pending == 0;
+    if (g == kNone32) sweep = true, l.netFirst = l.pending == 0 && !plan.late;
     else if (g < (plan.wide() ? 31u : 32u)) l.pending |= 1u << g;
     else good = false;
   }

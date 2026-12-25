@@ -623,7 +623,7 @@ struct Gen {
       std::set<uint32_t> read;
       for (const auto& u : cycles->uniformList) read.insert(u[1]);
       for (uint32_t o : written)
-        if (img.plan.objFan.begin(o) != img.plan.objFan.end(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
+        if (img.plan.toLogic(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
       for (uint32_t o : written) {
         if (!e.vars.count(o)) e.vars[o], e.objs.push_back(o);
         for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s) e.fires |= 1u << s->target;
@@ -634,6 +634,7 @@ struct Gen {
       for (const CycleComponent& c : cycles->comps)
         for (uint32_t o : c.clockInputs)
           if (auto v = e.vars.find(o); v != e.vars.end() && v->second.input < 32) e.clockInputs |= 1u << v->second.input;
+      for (const CycleComponent& c : cycles->comps) way = way && !(c.ordered & e.fires);   // (`pending` does not say who came first)
       return !way || e.inputs > 32 || !(e.fires || e.clockInputs);
     });
     return all;
@@ -754,9 +755,9 @@ struct Gen {
     if (s != end) unless(eq0(And(v.b, c64(1))), pc, *back);
     LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
     LLVMValueRef changed = ne0(Or(Xor(oa, v.a), Xor(ob, v.b)));
-    if (var.input != kNone32 && img.plan.objFan.begin(o) != img.plan.objFan.end(o)) {
+    if (var.input != kNone32 && img.plan.toLogic(o)) {
       LLVMValueRef first = LLVMBuildAnd(B(), changed, LLVMBuildICmp(B(), LLVMIntEQ, get(x.i32, e.pending), x.ci32(0), ""), "");
-      set(e.netFirst, LLVMBuildOr(B(), get(x.i32, e.netFirst), LLVMBuildZExt(B(), first, x.i32, ""), ""));
+      if (!img.plan.late) set(e.netFirst, LLVMBuildOr(B(), get(x.i32, e.netFirst), LLVMBuildZExt(B(), first, x.i32, ""), ""));
     }
     if (var.input != kNone32) set(e.unsettled, LLVMBuildOr(B(), get(x.i32, e.unsettled), LLVMBuildSelect(B(), changed, x.ci32(1u << var.input), x.ci32(0), ""), ""));
     if (s != end) {
@@ -839,6 +840,10 @@ struct Gen {
         });
       }
     };
+    if (img.plan.apart & e.fires) {   // (Kernel::cycleGroup)
+      LLVMValueRef two = LLVMBuildAnd(B(), p, x.ci32(img.plan.apart), "");
+      unless(LLVMBuildICmp(B(), LLVMIntULE, LLVMBuildAnd(B(), two, LLVMBuildSub(B(), two, x.ci32(1), ""), ""), x.ci32(0), ""), pc, back);
+    }
     when(nonzero(p), [&] {
       each(true);
       when(nonzero(get(x.i32, e.looked)), [&] {
@@ -1350,7 +1355,12 @@ struct Gen {
           s1 = Or(s1, And(on, one)), s0 = Or(s0, And(on, nil));
           p1 = Or(p1, Or(And(on, v.b), And(dim, Not1(nil)))), p0 = Or(p0, Or(And(on, v.b), And(dim, Not1(one))));
         }
-        LLVMValueRef one = And(s1, Not1(Or(s0, p0))), nil = And(s0, Not1(Or(s1, p1))), none = Not1(Or(Or(s0, s1), Or(p0, p1))), x1 = Not1(Or(Or(one, nil), none));
+        LLVMValueRef one = And(s1, Not1(Or(s0, p0))), nil = And(s0, Not1(Or(s1, p1))), none = Not1(Or(Or(s0, s1), Or(p0, p1)));
+        if (e.c == 1) one = Not1(Or(s0, p0)), none = zero;
+        if (e.c == 2) nil = Not1(Or(s1, p1)), none = zero;
+        if (e.c == 3) nil = s0;
+        if (e.c == 4) one = s1;
+        LLVMValueRef x1 = Not1(Or(Or(one, nil), none));
         return Val{Or(one, x1), Or(none, x1)};
       }
       case EOp::Repl: {
@@ -1912,7 +1922,6 @@ struct Gen {
     return fn;
   }
 };
-
 
 #include "digital_fuse.h"
 

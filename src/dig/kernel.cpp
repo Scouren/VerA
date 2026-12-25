@@ -1467,7 +1467,8 @@ void Kernel::execute(Event& ev) {
   // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
   // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
   // So does a group whose clock comes from that logic, or changed together with what it reads.
-  if (reader && planRun.sweepQueued) planEvent(sweepEvent_);
+  // (Not one that begins: `reg a = 0, b = 1; wire c = f(a);` with a function that reads `b` has both.)
+  if (reader && planRun.sweepQueued && !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0)) planEvent(sweepEvent_);
   if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();   // somebody may look (cycle.cpp)
   switch (ev.kind) {
@@ -1655,6 +1656,11 @@ void Kernel::start() {
   bindDriverAccess();   // Verilog-AMS 9.22 (driver_access.cpp): nothing without connect modules
   for (uint32_t i = 0; i < objects.size(); ++i)
     if (!ort(i).ready && !objects[i].isAuto) initObject(i);
+  for (auto [o, bits] : plan.unseen)
+    for (uint32_t e = 0; e < objects[o].count && objRt[o].slot != kNone32; ++e) {
+      LogicVec& v = vals[objRt[o].slot + e];
+      for (uint32_t i = 0; i < v.words(); ++i) v.a()[i] &= ~bits, v.b()[i] &= ~bits;
+    }
   hot.vals = vals.data();
   hot.reals = reals.data();
   staticSlot_.assign(objects.size(), kNone32);

@@ -153,6 +153,7 @@ struct Fuse {
       return false;
     };
     if (img.plan.reach(false)) return no("updates that wait (`<= #d`)");
+    if (img.plan.late) return no("logic that writes with <=");
     uint32_t waits = 0, exact = 0;
     for (uint32_t i = 0; i < img.processes.size(); ++i) {
       const dig::Plan::Mode m = img.plan.mode[i];
@@ -195,7 +196,7 @@ struct Fuse {
       }
     std::set<uint32_t> read, runs;
     for (const auto& u : c->uniformList) read.insert(u[1]), (u[3] ? void() : void(runs.insert(u[1])));
-    auto fan = [&](uint32_t o) { return img.plan.objFan.begin(o) != img.plan.objFan.end(o); };
+    auto fan = [&](uint32_t o) { return img.plan.toLogic(o); };
     for (uint32_t o : written)
       if (fan(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
     for (uint32_t o : written)
@@ -374,7 +375,7 @@ struct Fuse {
     const uint32_t w = img.objects[o].width;
     if (vw > w) v = Val{And(v.a, c64(Gen::maskOf(w))), And(v.b, c64(Gen::maskOf(w)))};
     LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
-    const bool heard = sensed(o), fan = img.plan.objFan.begin(o) != img.plan.objFan.end(o);
+    const bool heard = sensed(o), fan = img.plan.toLogic(o);
     if (heard) unless(eq(And(Or(v.b, ob), c64(1)), c64(0)), leave);
     LLVMValueRef changed = nz(Or(LLVMBuildXor(B(), oa, v.a, ""), LLVMBuildXor(B(), ob, v.b, "")));
     set(var.a, v.a), set(var.b, v.b);
@@ -449,6 +450,9 @@ struct Fuse {
     LLVMValueRef p = Or(get(x.i32, e.pending), i32(1u << k));
     for (const CycleComponent& c : g.cycles->comps)
       if (c.check && (c.groups >> k & 1)) unless(eq(comp(c, c.check, {c64(c.tiles), c64(1), c.step ? i32(1u << k) : And(p, i32(c.groups))}), c64(1)), item);
+    for (const CycleComponent& c : g.cycles->comps)   // (Kernel::cycleGroup)
+      if (const uint32_t after = c.ordered & ~((2u << k) - 1); c.ordered >> k & 1 && after) unless(eq(And(p, i32(after)), i32(0)), item);
+    if (const uint32_t others = img.plan.apart & ~(1u << k); img.plan.apart >> k & 1) unless(eq(And(p, i32(others)), i32(0)), item);
     set(e.pending, p);
     when(eq(get(x.i32, cycleQueued), i32(0)), [&] { set(cycleQueued, i32(1)), pushNba(kCycle, Val{}); });
     for (Task& t : tasks)   // those that no component has, one after the other

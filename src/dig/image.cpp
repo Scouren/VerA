@@ -160,7 +160,7 @@ template <class A, class Fn> void fields(A&, Plan::Clock& c, Fn&& f) { F(c.code,
 template <class A, class Fn, class T> void fields(A&, Rows<T>& r, Fn&& f) { F(r.start, r.list); }
 template <class A, class Fn>
 void fields(A&, Plan& p, Fn&& f) {
-  F(p.on, p.shows, p.made, p.madeObjects, p.units, p.queuedUnits, p.batches, p.objFan, p.cellBase, p.cellFan, p.groups, p.members, p.exact, p.senses, p.clocks, p.placeOf, p.mode, p.swept, p.observed, p.threadReads);
+  F(p.on, p.shows, p.late, p.shorts, p.shortList, p.unnamed, p.unseen, p.apart, p.made, p.madeObjects, p.units, p.queuedUnits, p.batches, p.objFan, p.cellBase, p.cellFan, p.groups, p.members, p.exact, p.senses, p.clocks, p.placeOf, p.mode, p.swept, p.observed, p.threadReads, p.midReads, p.dumped);
 }
 template <class A, class Fn> void fields(A&, DiagSite& d, Fn&& f) { F(d.file, d.offset, d.error, d.warning, d.noProgress); }
 template <class A, class Fn> void fields(A&, CompiledDiag& d, Fn&& f) { F(d.file, d.offset, d.seq, d.severity, d.text); }

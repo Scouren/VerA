@@ -125,20 +125,21 @@ struct Dialect {
 };
 
 // Appends blocks in layout order. With `cse`, structurally identical pure instructions
-// in the same block (or leaf instructions of the entry block) are merged on the fly.
+// are merged on the fly where the first one dominates the second.
 // A merge keeps kTangent only if both the existing instruction and the request have it.
 //
 // Value numbering is one table for the whole body (IdTable: hash of {op, type, a, b, c} ->
-// instruction id; the instruction array is the key storage). Whether an entry may be
-// reused follows from its id: it is in the current block, or it is a leaf of the entry
-// block, which dominates everything. An entry of an earlier block is overwritten in
-// place, so starting a block costs nothing.
+// instruction id; the instruction array is the key storage). An entry may be reused if it
+// is in the current block or in one that dominates it (blocks are laid out so that only a
+// loop's back edge goes backwards: a block's dominators are known when it starts). Any
+// other entry is overwritten in place.
 class Builder {
  public:
   // `expected`: about how many instructions will be emitted (sizes the table).
   Builder(Body& body, const Dialect& dialect, bool cse, size_t expected = 128);
   Builder(const Builder&) = delete;
   Builder& operator=(const Builder&) = delete;
+  ~Builder();
   uint32_t startBlock(uint32_t pred0 = kNone32, uint32_t pred1 = kNone32);
   uint32_t currentBlock() const { return static_cast<uint32_t>(body_.blocks.size() - 1); }
   uint32_t emit(uint8_t op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0,
@@ -150,7 +151,7 @@ class Builder {
       Inst* insts = body_.insts.data();
       uint32_t& slot = table_.probe(hashOf(key), [&](uint32_t i) { return keyOf(insts[i]) == key; });
       const uint32_t found = slot;
-      if (found != IdTable::kEmpty && (found >= blockFirst_ || (found < entryEnd_ && (traits & kLeaf)))) {
+      if (found != IdTable::kEmpty && (found >= blockFirst_ || found < entryEnd_ || dominated(found))) {
         // One instruction now serves both requests: it stays a tangent only if both are.
         insts[found].flags &= static_cast<uint16_t>(flags | static_cast<uint16_t>(~kTangent));
         return found;
@@ -199,7 +200,13 @@ class Builder {
   const uint8_t* traits_;
   uint8_t numbered_;          // kNumbered, or 0 without cse
   uint32_t blockFirst_ = 0;   // first instruction of the current block
-  uint32_t entryEnd_ = 0;     // end of the entry block, once it has ended
+  uint32_t entryEnd_ = 0;     // end of the entry block, which dominates every other, once it has ended
+  // Is the block of instruction `id`, one of an earlier block, a dominator of the current block?
+  bool dominated(uint32_t id) const;
+  static constexpr uint32_t kDominates = 1u << 31;
+  std::vector<uint32_t> above_;   // per block its immediate dominator (the entry: itself), and kDominates if it dominates the current one; empty while there is only the entry
+  static constexpr uint32_t kStride = 16;
+  std::vector<uint32_t> blockAt_;   // the block of every kStride-th instruction
   IdTable table_;
 };
 

@@ -79,7 +79,7 @@ class FileTable {
   struct File {
     uint32_t id = 0;
     std::FILE* f = nullptr;
-    std::string name, type;   // `type` as $fopen takes it
+    std::string name, type = {};   // `type` as $fopen takes it
     bool isMcd = false;
     bool pending = false;     // reserved: opens when it is used
     int lastError = 0;

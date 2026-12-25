@@ -1,0 +1,40 @@
+//@ args: --run
+// A vector wire between modules that each have an analog part (IEEE 1364-2005 3.2, 12.3.3): its bits and slices are
+// connected like any other net's; the analog half has no part in them.
+//! analysis tran
+//! time 0, 1n, 2n, 3n, 4n
+//! wave V(p) = 0.0, 1.0, 2.0, 3.0, 4.0
+//! print none
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module cmp(a, q);              // q rises when V(a) passes `at`
+  inout a; output q; electrical a; reg q;
+  parameter real at = 0.5;
+  initial q = 0;
+  always @(cross(V(a) - at, 1)) q <= 1;
+  analog I(a) <+ V(a) * 1m;
+endmodule
+module pair(a, q);             // a vector port on a slice
+  inout a; output [1:0] q; electrical a; reg [1:0] q;
+  initial q = 0;
+  always @(cross(V(a) - 2.5, 1)) q <= 2'b10;
+  always @(cross(V(a) - 3.5, 1)) q <= 2'b11;
+  analog I(a) <+ V(a) * 1m;
+endmodule
+module top(p);
+  inout p; electrical p;
+  wire [3:0] w;
+  wire signed [1:0] s;
+  cmp #(.at(0.5)) u0(p, w[0]);
+  cmp #(.at(1.5)) u1(p, w[1]);
+  pair u2(p, w[3:2]);
+  cmp #(.at(1.5)) s0(p, s[1]);
+  cmp #(.at(2.5)) s1(p, s[0]);
+  initial begin
+    #0.1 $display("%b %b %0d", w, s, s);    // 0000 00 0
+    #0.9 $display("%b %b %0d", w, s, s);    // 0001 00 0
+    #1   $display("%b %b %0d", w, s, s);    // 0011 10 -2
+    #1   $display("%b %b %0d", w, s, s);    // 1011 11 -1
+    #0.9 $display("%b %b %0d", w, s, s);    // 1111 11 -1
+  end
+endmodule

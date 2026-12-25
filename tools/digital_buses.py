@@ -8,6 +8,8 @@ inout ports, one enable at a time from a decoder, or any (two that disagree give
 reset. Readers: registers, logic, `=== 1'bz`, casez, another bus. Latches: `always @*` and `@(g or d)` without an else, open while the
 clock is high, low, or by a registered enable; chains of both phases. Where an enable goes away in the time step in which the data
 change, 11.4.2 leaves the value open (`// race`: the event queue may then differ from the static schedule); nothing else races.
+In a fifth of the designs the bench forces registers, latches, buses and parts of buses, to constants or to what follows `s`, and
+releases them, all or a part, for good or many times over: 1 time unit after an edge, so that this does not race either.
 """
 import random
 import sys
@@ -19,6 +21,30 @@ class Design:
         self.latches = self.r.random() < 0.6 if latches is None else latches
         self.n = 0
         self.race = False
+        self.f = random.Random(seed * 7919 + 11)   # of its own: the design of a seed is the same with and without the forces
+        self.forces = self.f.random() < 0.2   # (such a design has no static schedule: Plan, dig/plan.cpp)
+        self.held = []
+
+    def force(self, instances):
+        """A statement of the bench that forces something, or releases what is forced."""
+        f = self.f
+        if self.held and f.random() < 0.6:
+            to, w, net = self.held.pop(f.randrange(len(self.held)))
+            if net and w > 1 and f.random() < 0.4:   # the bits beside stay forced
+                hi = f.randrange(w)
+                lo = f.randrange(hi + 1)
+                self.held.append((to, w, net))
+                return f"release {to}[{hi}:{lo}];"
+            return f"release {to};"
+        n, w, net = f.choice(self.targets)
+        to = f"u{f.randrange(instances)}.{n}"
+        self.held.append((to, w, net))
+        at, wide = "", w
+        if net and w > 1 and f.random() < 0.4:
+            hi = f.randrange(w)
+            lo = f.randrange(hi + 1)
+            at, wide = f"[{hi}:{lo}]", hi - lo + 1
+        return f"force {to}{at} = {f.choice([str(wide) + chr(39) + 'h' + format(f.getrandbits(wide), 'x'), f's ^ 32{chr(39)}h{f.getrandbits(32):x}', str(wide) + chr(39) + 'bz' if net else 's'])};"
 
     def name(self, k):
         self.n += 1
@@ -154,6 +180,7 @@ class Design:
             text = f"{n} <= {v};" if c < 0.6 else f"if ({self.bit(seen)}) {n} <= {v};" if c < 0.8 else f"casez ({r.choice(seen)[0]}) 4'b1???: {n} <= {v}; 4'bz0?1: {n} <= {n} + 1; default: {n} <= {self.value(seen, w)}; endcase"
             reset = f"if (rst) {n} <= {r.getrandbits(w)}; else " if r.random() < 0.9 else ""
             body += f"  always @(posedge clk) {reset}{text}\n"
+        self.targets = [(n, w, n.startswith("bus")) for n, w in seen[1:] if not n.startswith("is")]
         q = " ^ ".join(n if w <= 32 else f"({n} ^ ({n} >> 32))" for n, w in seen[2:])
         cells = {
             "drv_out": "module drv_out #(parameter W = 1)(input en, input [W-1:0] d, output [W-1:0] b);\n  assign b = en ? d : {W{1'bz}};\nendmodule\n",
@@ -170,7 +197,10 @@ class Design:
         s += "  initial begin\n    clk = 0; rst = 1; sum = 0;\n    repeat (3) begin #5 clk = 1; #5 clk = 0; end\n    #1 rst = 0; #1 " + every + "\n"
         for _ in range(r.randrange(1, 4)):
             look = r.choice([every, "", "sum = {sum[30:0], sum[31]} ^ q0;", f"if (i % 5 == 2) {every}"])
-            s += f"    for (i = 0; i < {r.choice([7, 40, 150])}; i = i + 1) begin #5 clk = 1; {'#1 ' + every if r.random() < 0.2 else ''} #5 clk = 0; {look and '#1 ' + look} end\n    #1 {every} $display(\"%h\", sum);\n"
+            if self.forces:
+                s += "    " + " ".join(self.force(many) for _ in range(self.f.randrange(1, 4))) + "\n"
+            inside = f"if (i % {self.f.choice([3, 10])} == 1) begin #1 {self.force(many)} {self.force(many)} end " if self.forces and self.f.random() < 0.5 else ""
+            s += f"    for (i = 0; i < {r.choice([7, 40, 150])}; i = i + 1) begin {inside}#5 clk = 1; {'#1 ' + every if r.random() < 0.2 else ''} #5 clk = 0; {look and '#1 ' + look} end\n    #1 {every} $display(\"%h\", sum);\n"
         return s + "    $finish;\n  end\n" + ("  // race: a latch closes when its data change\n" if self.race else "") + "endmodule\n"
 
 

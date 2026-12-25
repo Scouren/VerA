@@ -1,4 +1,4 @@
-40000
+15000
 x
 --- diagnostics ---
 error[VA1200]: run-time error: function `f` recursed until its calls took all the stack there is

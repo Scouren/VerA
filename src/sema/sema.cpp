@@ -1085,6 +1085,25 @@ class Analyzer {
   }
   HExprId longConst(int64_t v, uint32_t shape, NodeId n) { return add(HOp::Const, Type::Long, c_.pool.getLong(v).v, shape, n); }
   HExprId norm(HExprId e, uint32_t shape) { return fold(add(HOp::LongNorm, Type::Long, e.v, shape, m_.nodeOf(e))); }
+  // Whether an Integer is computed otherwise where the context is unsigned (1364 5.5.2: the operands are
+  // unsigned then): by a signed division or modulus in it.
+  bool dividesSigned(HExprId e) const {
+    if (m_.type(e) != Type::Integer || !(shapeOf(e) & kSignedShape)) return false;
+    switch (m_.op(e)) {
+      case HOp::Div:
+      case HOp::Mod: return true;
+      case HOp::Neg:
+      case HOp::BitNot: return dividesSigned(HExprId(m_.a(e)));
+      case HOp::Add:
+      case HOp::Sub:
+      case HOp::Mul:
+      case HOp::BitAnd:
+      case HOp::BitOr:
+      case HOp::BitXor: return dividesSigned(HExprId(m_.a(e))) || dividesSigned(HExprId(m_.b(e)));
+      case HOp::Select: return dividesSigned(HExprId(m_.extra[m_.b(e)])) || dividesSigned(HExprId(m_.extra[m_.b(e) + 1]));
+      default: return false;
+    }
+  }
   // Whether the 32 bits of an Integer, read as unsigned, may not be the number it holds.
   bool mayBeNegative(HExprId e) const {
     if (auto it = m_.exprShape.find(e.v); it != m_.exprShape.end()) return (it->second & 0xffff) >= 32;   // (narrower: zero-extended)
@@ -1127,14 +1146,17 @@ class Analyzer {
     if ((shape & kSignedShape) || (shape & 0xffff) < 64) return op;
     return op == HOp::Div ? HOp::UDiv : op == HOp::Mod ? HOp::UMod : op;
   }
-  // Long -> real: signed, or (an unsigned value of 64 bits or more) with 2^64 added to a negative one.
+  // Long -> real: signed, or (an unsigned value of 64 bits or more whose top bit is set) twice its half, the
+  // bit shifted out kept in the lowest one: rounded once.
   HExprId longToReal(HExprId e) {
     NodeId n = m_.nodeOf(e);
     HExprId r = fold(add(HOp::Cvt, Type::Real, e.v, 0, n));
     uint32_t shape = shapeOf(e);
     if ((shape & kSignedShape) || (shape & 0xffff) < 64) return r;
     HExprId negative = fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpLt, Type::Long, e.v, longConst(0, 64 | kSignedShape, n).v, n).v, 0, n));
-    return fold(select(negative, add(HOp::Add, Type::Real, r.v, realImm(18446744073709551616.0, n).v, n), r, Type::Real, n));
+    const HExprId one = longConst(1, 64 | kSignedShape, n);
+    const HExprId half = fold(add(HOp::BitOr, Type::Long, fold(add(HOp::Shr, Type::Long, e.v, one.v, n)).v, fold(add(HOp::BitAnd, Type::Long, e.v, one.v, n)).v, n));
+    return fold(select(negative, add(HOp::Mul, Type::Real, fold(add(HOp::Cvt, Type::Real, half.v, 0, n)).v, realImm(2.0, n).v, n), r, Type::Real, n));
   }
   // An Integer of at most 32 bits as the unsigned number of its width: 2^w added to a negative value.
   // An operation is evaluated at the comparison's width `context` (1364 5.4.1: its operands
@@ -2406,6 +2428,9 @@ class Analyzer {
     }
     if ((op == HOp::LogAnd || op == HOp::LogOr) && (m_.type(l) == Type::Long || m_.type(r) == Type::Long))
       return longBinary(op, m_.type(l) == Type::Long ? l : l, r, n);
+    if (op != HOp::LogAnd && op != HOp::LogOr && op != HOp::Pow && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !(shapeOf(l) & shapeOf(r) & kSignedShape))
+      for (HExprId* e : {&l, &r})
+        if (dividesSigned(*e)) *e = fold(add(HOp::Cvt, Type::Integer, toLong(*e, 32).v, 0, n));
     if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
       l = requireInt(l);
       r = requireInt(r);

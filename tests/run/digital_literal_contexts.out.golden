@@ -1,0 +1,13 @@
+W=4 xxxx f a a f k=3
+W=5 xxxxx 1f 1a 0a f k=3
+W=8 xxxxxxxx ff fa 0a f k=3
+W=20 xxxxxxxxxxxxxxxxxxxx fffff ffffa 0000a f k=2
+W=68 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx fffffffffffffffff ffffffffffffffffa 0000000000000000a f k=2
+--- diagnostics ---
+warning[VA0815]: the constant `4'h1F` has more digits than its size: the value is truncated to 4 bit(s)
+  --> tests/run/digital_literal_contexts.v:15:12
+   |
+15 |     cut = 4'h1F;
+   |            ^^^^
+
+warning: `tests/run/digital_literal_contexts.v`: 1 warning

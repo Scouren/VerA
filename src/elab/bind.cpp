@@ -59,6 +59,13 @@ EOp binaryOp(TK k) {
 
 // ---- literals (3.5) -----------------------------------------------------------------------------
 uint32_t Elaborator::literal(uint32_t node) {
+  if (literalOf_.empty()) literalOf_.assign(ast.size(), kNone32);
+  if (const uint32_t at = literalOf_[node]; at != kNone32) return addExpr(Expr(literals_[at]));
+  const uint32_t errors = sink().errorCount(), e = readLiteral(node);
+  if (!quiet && sink().errorCount() == errors) literalOf_[node] = static_cast<uint32_t>(literals_.size()), literals_.push_back(exprs[e]);
+  return e;
+}
+uint32_t Elaborator::readLiteral(uint32_t node) {
   uint32_t tok = ast.mainToken(NodeId(node));
   std::string_view text = tokText(tok);
   switch (kind(node)) {
@@ -170,8 +177,16 @@ uint32_t Elaborator::fixWidth(uint32_t id, uint32_t width, bool isSigned) {
       const LogicVec& v = consts[e.a];
       Bit top = v.msb();
       bool unknownTop = (e.flags & EF_Unsized) && (top == Bit::X || top == Bit::Z);
-      LogicVec r = lv::resize(v, width, unknownTop || (isSigned && e.isSigned()));
-      return addConst(std::move(r), isSigned, e.node, static_cast<uint8_t>(e.flags & (EF_Unsized | EF_String)));
+      const bool withTop = unknownTop || (isSigned && e.isSigned());
+      const NodeKind k = kind(e.node);
+      if (k != NodeKind::IntLit && k != NodeKind::BasedLit && k != NodeKind::SizedLit && k != NodeKind::StringLit)
+        return addConst(lv::resize(v, width, withTop), isSigned, e.node, static_cast<uint8_t>(e.flags & (EF_Unsized | EF_String)));
+      const auto [at, fresh] = extended_.try_emplace(uint64_t(e.a) << 32 | uint64_t(width) << 1 | withTop, static_cast<uint32_t>(consts.size()));
+      if (fresh) consts.push_back(lv::resize(v, width, withTop));
+      e.a = at->second;
+      e.width = width;
+      e.flags = static_cast<uint8_t>((e.flags & (EF_Unsized | EF_String)) | (isSigned ? EF_Signed : 0));
+      return addExpr(e);
     }
     case EOp::Neg:
     case EOp::BitNot:

@@ -324,6 +324,12 @@ struct Elaborator {
   bool constInt(uint32_t scope, uint32_t node, int64_t& out, const char* what);
   bool isConstExpr(uint32_t expr, bool (*pure)(uint32_t function) = nullptr) const;   // `pure`: the system functions that count
   uint32_t literal(uint32_t node);
+  uint32_t readLiteral(uint32_t node);
+  // A literal is read once, not per instance: its row, a copy for each use, and one constant for all of them and one
+  // per width a context extends it to. (The constant of a parameter is its own: an SDF file changes it.)
+  std::vector<uint32_t> literalOf_;    // per syntax node: its row of literals_, or kNone32
+  std::vector<Expr> literals_;
+  std::unordered_map<uint64_t, uint32_t> extended_;   // (constant, width, extended with its top bit) -> constant
   uint32_t bindCall(uint32_t scope, uint32_t node, bool constant);
   uint32_t bindSysCall(uint32_t scope, uint32_t node, bool constant, std::string_view as = {});
   // System tasks and functions an application registered through the VPI (IEEE 1364-2005

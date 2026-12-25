@@ -799,9 +799,9 @@ test "every walk holds 20,000 levels on a 1 MiB thread: depth costs heap, not na
             // the carrier. Sized in one pass over the rows: planning each
             // operator over its whole operand was quadratic in the depth.
             const io = testing.io;
-            const start: std.Io.Timestamp = .now(io, .awake);
+            const start: std.Io.Timestamp = .now(io, .cpu_process);
             try expectInt(1, try foldSized(testing.allocator, &t[7].file, t[7].e, TestEnv{ .file = &t[7].file }));
-            const ms = start.durationTo(.now(io, .awake)).toMilliseconds();
+            const ms = start.durationTo(.now(io, .cpu_process)).toMilliseconds();
             try expectInt(n + 1, try fold(testing.allocator, &t[7].file, t[7].e, literal_env));
             try testing.expect(ms < sized_bound_ms);
         }

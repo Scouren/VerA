@@ -90,7 +90,8 @@ test "§9.14 a $clog2 operand 10,000 operators deep lowers in time linear in its
     // its operands, so lowering it is one sizing pass plus one lowering
     // pass; it lowers with no diagnostic. Planning each operator by walking
     // its whole operand again was quadratic in the depth: 65 s in Debug here,
-    // against 0.24 s sized once.
+    // against 0.24 s sized once. The process's own time, which the load of
+    // the machine does not lengthen.
     const n = 10_000;
     const bound_ms = 2_000;
     const gpa = std.testing.allocator;
@@ -103,13 +104,13 @@ test "§9.14 a $clog2 operand 10,000 operators deep lowers in time linear in its
     try h.init(gpa, src.items);
     defer h.deinit();
     const io = std.testing.io;
-    const start: std.Io.Timestamp = .now(io, .awake);
+    const start: std.Io.Timestamp = .now(io, .cpu_process);
     // Lowering recurses once per operator: a stack for the depth, not the walk.
     _ = try h.lowerOnStack(256 << 20) orelse {
         h.dump();
         return error.TestUnexpectedResult;
     };
-    const ms = start.durationTo(.now(io, .awake)).toMilliseconds();
+    const ms = start.durationTo(.now(io, .cpu_process)).toMilliseconds();
     try std.testing.expectEqual(@as(usize, 0), h.bag.count());
     try std.testing.expect(ms < bound_ms);
 }

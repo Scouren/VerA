@@ -567,9 +567,9 @@ test "§7.8.4 a mixed port above a chain of undeclared ports climbs the chain on
     defer f.deinit();
     try fixture.parse(&f, text.items);
     const io = std.testing.io;
-    const start: std.Io.Timestamp = .now(io, .awake);
+    const start: std.Io.Timestamp = .now(io, .cpu_process);
     const d = try @import("elaborate.zig").elaborate(f.ctx());
-    const ms = start.durationTo(.now(io, .awake)).toMilliseconds();
+    const ms = start.durationTo(.now(io, .cpu_process)).toMilliseconds();
     try std.testing.expectEqual(@as(usize, 0), f.bag.count());
     try std.testing.expectEqual(@as(usize, 1), d.inserts.len);
     try std.testing.expectEqualStrings("", d.inserts[0].path);
@@ -598,9 +598,9 @@ test "§7.8.4 without connectrules a mixed port above a chain of undeclared port
     defer f.deinit();
     try fixture.parse(&f, text.items);
     const io = std.testing.io;
-    const start: std.Io.Timestamp = .now(io, .awake);
+    const start: std.Io.Timestamp = .now(io, .cpu_process);
     try std.testing.expectError(error.DiagnosticsReported, @import("elaborate.zig").elaborate(f.ctx()));
-    const ms = start.durationTo(.now(io, .awake)).toMilliseconds();
+    const ms = start.durationTo(.now(io, .cpu_process)).toMilliseconds();
     try std.testing.expectEqual(@as(usize, 1), f.bag.count());
     try std.testing.expect(f.bag.at(0).code == .E0927);
     try std.testing.expect(ms < bound_ms);

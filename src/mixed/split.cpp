@@ -1488,18 +1488,25 @@ struct Splitter {
         if (k == NodeKind::WireDecl && ts.kind(mainTok(u)) != TK::KwReg) {
           // `wire y; ddiscrete y;`: for the analog program the discipline declaration is the net
           // The rest becomes `wire names;`: the analog program needs a net for what it
-          // connects, not its net type, strength, delay or digital vector.
+          // connects and its range, not its net type, strength or delay.
           uint32_t ownDisc = 0;   // `reg logic r;`: for the analog program the net `logic r;`
           for (uint32_t g : list(u))
             if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::Identifier) ownDisc = mainTok(g);
           std::vector<Rewriter::Tok> plain{ownDisc ? rw.orig(ownDisc) : rw.kw(TK::KwWire)};
           for (uint32_t g : list(u))
+            if (kind(g) == NodeKind::Range) {
+              uint32_t open = ast.firstToken(NodeId(g));
+              while (ts.kind(open) != TK::LBracket) --open;
+              copyRange(rw, plain, open, matching(open));
+            }
+          const size_t head = plain.size();
+          for (uint32_t g : list(u))
             if ((kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) && !withDiscipline.count(text(mainTok(g)))) {
-              if (plain.size() > 1) plain.push_back(rw.punct(TK::Comma));
+              if (plain.size() > head) plain.push_back(rw.punct(TK::Comma));
               plain.push_back(rw.orig(mainTok(g)));
             }
           plain.push_back(rw.punct(TK::Semi));
-          rw.replace(a, b, plain.size() > 2 ? plain : std::vector<Rewriter::Tok>{});
+          rw.replace(a, b, plain.size() > head + 1 ? plain : std::vector<Rewriter::Tok>{});
           continue;
         }
         if (k == NodeKind::ParamGroup && ts.kind(mainTok(u)) == TK::KwSpecparam) {

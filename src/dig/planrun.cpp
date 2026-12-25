@@ -345,7 +345,7 @@ void Kernel::planEvent(const Event& ev) {
       return;
     }
     case Event::Cycle:
-      if (!finished) cycleEvent();
+      if (!finished && ev.b == cycle.waits) cycleEvent();   // (else it is one that nobody waits for any more)
       return;
     case Event::RunMember:
       runBody(processes[plan.members[ev.a]].first);

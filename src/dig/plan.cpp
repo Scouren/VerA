@@ -61,6 +61,7 @@ struct Body {
   std::vector<Write> writes;
   std::vector<std::pair<uint32_t, Bits>> reads;   // (pc, what)
   bool says = false;                              // it has a system task (`prints`)
+  uint64_t delay = 0;                             // of every `<=` that it has (`q <= #1 d`)
 };
 
 struct Planner {
@@ -277,6 +278,15 @@ struct Planner {
     b.writes.push_back(w);
     return true;
   }
+  // The ticks that a `<=` waits, if they are a constant.
+  bool delayed(const Instr& in, uint64_t& d) const {
+    d = 0;
+    if (in.c == kNone32) return true;
+    std::vector<uint32_t> objs;
+    if (k.extra[in.c + 1] != 1 || (k.collectReads(k.extra[in.c + 2], objs), !objs.empty()) || k.exprs[k.extra[in.c + 2]].op == EOp::SysCall) return false;
+    d = k.delayOf(k.extra[in.c + 2], in.scope);
+    return true;
+  }
   // The body of `always @(...) body` (unrolled): instructions 1 .. n - 2, forward jumps, values the plan can hold.
   bool body(const Code& c, Body& b) {
     const uint32_t last = static_cast<uint32_t>(c.ins.size() - 1);
@@ -295,7 +305,10 @@ struct Planner {
           if (!read(in.b, pc) || !target(in.a, pc, false, b)) return false;
           break;
         case SOp::AssignNB:
-          if (in.c != kNone32 || !read(in.b, pc) || !target(in.a, pc, true, b)) return false;
+          if (!read(in.b, pc)) return false;
+          if (uint64_t d = 0; !delayed(in, d) || (d != b.delay && std::any_of(b.writes.begin(), b.writes.end(), [](const Write& w) { return w.nba; }))) return false;
+          else b.delay = d;
+          if (!target(in.a, pc, true, b)) return false;
           break;
         case SOp::JumpIfNot:
           if (!forward(in.a) || !read(in.b, pc)) return false;
@@ -1715,17 +1728,18 @@ struct Planner {
   }
 
   void groups(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense) {
-    std::map<std::vector<std::pair<uint32_t, uint8_t>>, uint32_t> byList;
+    using List = std::pair<std::vector<std::pair<uint32_t, uint8_t>>, uint64_t>;   // the edges, and the delay of what they write
+    std::map<List, uint32_t> byList;
     std::vector<std::vector<std::vector<uint32_t>>> members;   // group -> shape -> processes
     std::vector<std::unordered_map<std::string, uint32_t>> shapes;
-    std::vector<const std::vector<std::pair<uint32_t, uint8_t>>*> lists;
-    std::map<std::vector<std::pair<uint32_t, uint8_t>>, std::vector<uint32_t>> alone;
+    std::vector<const List*> lists;
+    std::map<List, std::vector<uint32_t>> alone;
     std::vector<std::vector<uint32_t>> say;                    // group -> the processes that print: after the others, as they stand in the text
     for (uint32_t i = 0; i < p.mode.size(); ++i) {
       if (p.mode[i] == Plan::Mode::Exact) p.placeOf[i] = static_cast<uint32_t>(p.exact.size()), p.exact.push_back(i);
       if (p.mode[i] != Plan::Mode::Group) continue;
-      auto [it, isNew] = byList.try_emplace(sense[i], static_cast<uint32_t>(members.size()));
-      if (isNew) members.emplace_back(), shapes.emplace_back(), lists.push_back(&sense[i]);
+      auto [it, isNew] = byList.try_emplace({sense[i], bodies[i].delay}, static_cast<uint32_t>(members.size()));
+      if (isNew) members.emplace_back(), shapes.emplace_back(), lists.push_back(&it->first);
       bool observed = false;   // its writes wake somebody: in the order of the processes, so not in a batch
       for (const Write& w : bodies[i].writes) observed = observed || p.observed[w.to.obj] == 1;
       if (observed) {
@@ -1753,10 +1767,11 @@ struct Planner {
     std::vector<uint32_t> turn(members.size());
     for (uint32_t g = 0; g < turn.size(); ++g) turn[g] = g;
     if (turn.size() > 32)   // those that only clocks of the design's own wake come last (Plan::bitOf)
-      std::stable_partition(turn.begin(), turn.end(), [&](uint32_t g) { return std::ranges::any_of(*lists[g], [&](const auto& s) { return !byPlan[s.first]; }); });
+      std::stable_partition(turn.begin(), turn.end(), [&](uint32_t g) { return std::ranges::any_of(lists[g]->first, [&](const auto& s) { return !byPlan[s.first]; }); });
     for (uint32_t at = 0; at < turn.size(); ++at) {
       const uint32_t g = turn[at];
       Plan::Group gr;
+      gr.delay = lists[g]->second;
       std::vector<std::vector<uint32_t>> batches;
       for (uint32_t m : alone[*lists[g]]) batches.push_back({m});
       batches.insert(batches.end(), members[g].begin(), members[g].end());
@@ -1769,7 +1784,7 @@ struct Planner {
         for (uint32_t m : ms) p.placeOf[m] = static_cast<uint32_t>(p.members.size()), p.members.push_back(m);
       }
       p.groups.push_back(std::move(gr));
-      for (auto& [o, e] : *lists[g]) {
+      for (auto& [o, e] : lists[g]->first) {
         all.push_back({o, {at, e}});
         p.groups.back().derived = p.groups.back().derived || byPlan[o];
       }

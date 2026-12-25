@@ -26,6 +26,7 @@
 // image), so both run a design in the same order; a program has machine code for groups
 // and sweeps (src/backend/digital_plan_codegen.cpp), the interpreter walks them.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -79,9 +80,17 @@ struct Plan {
   // ---- groups and exact processes ----
   struct Group {
     std::vector<Batch> batches;      // of `members`
+    uint64_t delay = 0;              // ticks: `q <= #1 d`, of all that they write
     bool derived = false;            // the plan's own processes or logic make a clock of it: it runs when the logic has settled
   };
   std::vector<Group> groups;
+  // How long after an edge something is still written: the longest of these delays. `own`: kernels follow clocks that the design makes
+  // itself; what one of them wakes writes later again, and only if all have one delay is the order of all that the kernel's.
+  uint64_t reach(bool own) const {
+    uint64_t least = ~uint64_t(0), most = 0, made = 0;
+    for (const Group& g : groups) least = std::min(least, g.delay), most = std::max(most, g.delay), made += g.derived;
+    return !own || !most ? most : least == most ? most * (1 + made) : ~uint64_t(0);
+  }
   std::vector<uint32_t> members;     // processes, by group and batch
   std::vector<uint32_t> exact;       // processes
   // Who wakes: a change of an object fires `target` (a group, or groups.size() + an index of `exact`).

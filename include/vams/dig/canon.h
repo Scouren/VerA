@@ -179,8 +179,8 @@ struct Canon {
       switch (in.op) {
         case SOp::Assign: case SOp::Show: lval(in.a), expr(in.b); break;
         case SOp::AssignNB:
-          if (in.c != kNone32) u32(1);   // a timing control: the kernel's
-          else u32(0), lval(in.a), expr(in.b);
+          if (in.c != kNone32 && img.extra[in.c + 1] != 1) u32(1);   // an event control: the kernel's
+          else if (u32(0), lval(in.a), expr(in.b); in.c != kNone32) u32(2), expr(img.extra[in.c + 2]);
           break;
         case SOp::Jump:
         case SOp::RepeatTest: u32(in.a); break;

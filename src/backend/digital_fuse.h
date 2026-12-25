@@ -152,6 +152,7 @@ struct Fuse {
       if (tell) std::fprintf(stderr, "vamsc digital: the bench's threads are not one function: %s\n", why);
       return false;
     };
+    if (img.plan.reach(false)) return no("updates that wait (`<= #d`)");
     uint32_t waits = 0, exact = 0;
     for (uint32_t i = 0; i < img.processes.size(); ++i) {
       const dig::Plan::Mode m = img.plan.mode[i];

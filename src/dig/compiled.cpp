@@ -112,7 +112,7 @@ void vd_delay_real(vd_hot* h, Thread* th, double amount, uint32_t scope, uint32_
   k.delayThread(*th, th->tid, k.delayTicks(amount, scope), nextPc);
 }
 // lval <= value (Sim::step, SOp::AssignNB without a timing control).
-static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real) {
+static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real, uint64_t ticks = 0) {
   const LVal& l = rt.lvals[lval];
   if (l.op == LOp::Whole && l.index == kNone32 && l.obj != kNone32) {   // a whole variable: one update, nothing to resolve
     Event ev;
@@ -127,23 +127,23 @@ static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real) {
       ev.kind = Event::Nba;
       ev.value = bits.width() == l.width ? bits : lv::select(bits, 0, l.width);
     }
-    rt.schedule(rt.now, std::move(ev), 2);
+    rt.schedule(rt.now + ticks, std::move(ev), 2);
     return;
   }
   std::vector<Kernel::ResolvedLval> resolved;
   rt.resolveLval(lval, resolved);
   std::vector<Thread::NbaPart> parts;
   for (const Kernel::ResolvedLval& r : resolved) parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
-  rt.scheduleNba(parts, bits, real, rt.now);
+  rt.scheduleNba(parts, bits, real, rt.now + ticks);
 }
-void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn) {
+void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn, uint64_t ticks) {   // `lval <= #ticks value`
   LogicVec v(width);
   v.a()[0] = a;
   v.b()[0] = b;
   Kernel& k = *h->kernel;
   const LVal& l = k.lvals[lval];
   bool real = l.isReal || l.op == LOp::Concat || (l.obj != kNone32 && k.objects[k.rep(l.obj)].kind == elab::ObjKind::Real);
-  nba(k, lval, v, real ? lv::toReal(v, sgn != 0) : 0.0);   // the real value only for a real target
+  nba(k, lval, v, real ? lv::toReal(v, sgn != 0) : 0.0, ticks);   // the real value only for a real target
 }
 void vd_nba_real(vd_hot* h, uint32_t lval, double r) { nba(*h->kernel, lval, lv::fromReal(r, h->kernel->lvals[lval].width), r); }
 

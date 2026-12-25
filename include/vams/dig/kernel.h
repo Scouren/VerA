@@ -736,6 +736,7 @@ struct Kernel : elab::ExprEval {
       size_t at = 0;                              // its first tile in `state`
       bool in = false, pending = false;           // pending: its next cycle waits in the Nba region ...
       uint32_t fired = 0;                         // ... for these groups
+      uint64_t firedAt = 0;                       // the time at which they ran
       bool unknown = false, memories = false;     // a memory has unknown words
       bool unknownInputs[2] = {false, false};     // a `flow`: something it reads from outside has unknown bits (variables, nets)
       bool blind = false;                         // an input that only its views read has unknown bits: they are not to be used
@@ -755,6 +756,10 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
     bool queued = false;                          // the Cycle event is in the queue
     bool due = false;                             // ... or is about to be (Kernel::runMembers)
+    // `q <= #d`: a cycle is done at once if nothing happens until d has passed: nobody can tell. Else it waits.
+    uint64_t delay = 0;                           // Plan::reach
+    bool mayEarly = false;                        // nobody waits for what is written
+    uint32_t waits = 0, waitSerial = 0;           // the Cycle event that a cycle waits for (Event::b), or 0
     bool still = false;                           // the logic is evaluated for a value it had: no edges
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
     // While `hide`: a cell of a component's variable, or of a net the sweep computes, is right if
@@ -917,6 +922,7 @@ struct Kernel : elab::ExprEval {
   }
   void runMembers(uint32_t group);
   void queueCycle();
+  bool cycleWaits();
   void lookForUnknown(uint32_t comp);
   void cycleGroup(uint32_t group, bool direct = false);                // RunGroup: the components take their processes
   bool cycleTook(uint32_t member) const {         // ... this one

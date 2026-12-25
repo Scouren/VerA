@@ -78,6 +78,9 @@ void Kernel::startCycles() {
     for (uint32_t i = 0; i < program->numSays; ++i) ++cycle.says[program->says[i].member + 1];
     for (size_t m = 1; m < cycle.says.size(); ++m) cycle.says[m] += cycle.says[m - 1];
   }
+  bool own = false;
+  for (uint32_t i = 0; i < program->numComponents; ++i) own = own || program->components[i].edges;
+  cycle.delay = plan.reach(own), cycle.mayEarly = !program->numLeads && cycle.delay != ~uint64_t(0);
   cycle.touched.assign(vals.size(), 0);
   cycle.derived.assign(objects.size(), 0);
   cycle.place.assign(objects.size(), {});
@@ -497,6 +500,7 @@ void Kernel::runPendingInCells(uint32_t i) {
   }
   outside(false);
   x.pending = false;
+  const uint64_t savedNow = std::exchange(now, x.firedAt);   // what they write comes so long after that
   std::vector<std::shared_ptr<Frame>>* savedFrames = curFrames;
   const uint32_t savedThread = curThread, savedScope = curScope;
   auto isWoken = [&](uint32_t g) {
@@ -516,7 +520,7 @@ void Kernel::runPendingInCells(uint32_t i) {
         if (before && cycle.member[m] == i + 1) runBody(processes[plan.members[m]].first);
       }
   }
-  cycle.told = false, cycle.group = group;
+  cycle.told = false, cycle.group = group, now = savedNow;
   curFrames = savedFrames, curThread = savedThread, curScope = savedScope;
   restore();
   if (!cycle.netLater) return;
@@ -586,6 +590,12 @@ void Kernel::fireWoken(uint32_t mask) {
 void Kernel::cycleGroup(uint32_t group, bool direct) {
   if (cycle.comps.empty()) return;
   bool any = false;
+  if (cycle.waits) {   // a cycle still waits for its delay, and this one would see its registers as they are, or go together with it
+    for (uint32_t i = 0; i < cycle.comps.size(); ++i)
+      if (cycle.comps[i].pending) leaveCycles(i);
+    cycle.waits = 0, cycle.queued = false;
+    if (std::exchange(cycle.netLater, false) && cycle.active) loadNets();
+  }
   for (uint32_t i = 0; i < cycle.comps.size(); ++i) {
     CycleRun::Component& x = cycle.comps[i];
     if (!(program->components[i].groups >> plan.bitOf(group) & 1)) continue;
@@ -611,6 +621,7 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
       continue;
     }
     x.fired = fired;
+    if (!x.pending) x.firedAt = now;
     x.pending = any = true;
     if (++x.runs % 64 == 0) {
       x.backoff = 1;
@@ -693,8 +704,37 @@ uint32_t Kernel::ownEdges(uint32_t which) {
   return woken;
 }
 
+// Whether the cycle has to wait for the delay of what it writes: something happens before that. (Components whose groups have different
+// delays leave then.)
+bool Kernel::cycleWaits() {
+  CycleRun& c = cycle;
+  uint64_t least = UINT64_MAX, most = 0, next;
+  auto delays = [&](const CycleRun::Component& x, uint64_t& low, uint64_t& high) {
+    for (uint32_t g = 0; g < plan.groups.size(); ++g)
+      if (x.fired >> plan.bitOf(g) & 1) low = std::min(low, plan.groups[g].delay), high = std::max(high, plan.groups[g].delay);
+  };
+  for (const CycleRun::Component& x : c.comps)
+    if (x.pending) delays(x, least, most);
+  if (!most || (c.mayEarly && sched.idleNow() && (!sched.nextAfterNow(next) || next > now + c.delay) && (!sleep_ || sleep_ > c.delay))) return false;   // (sleep_: the thread that has just stopped goes on then)
+  if (least != most) {   // those without a delay go on
+    for (uint32_t i = 0; i < c.comps.size(); ++i) {
+      uint64_t low = UINT64_MAX, high = 0;
+      if (c.comps[i].pending) delays(c.comps[i], low, high);
+      if (high) leaveCycles(i);
+    }
+    return false;
+  }
+  c.waits = ++c.waitSerial ? c.waitSerial : ++c.waitSerial;
+  Event ev;
+  ev.kind = Event::Cycle, ev.b = c.waits;
+  schedule(now + most, std::move(ev), 2);
+  return true;
+}
+
 void Kernel::cycleEvent() {
   CycleRun& c = cycle;
+  if (c.delay && !c.waits && cycleWaits()) return;
+  c.waits = 0;
   c.queued = false;
   bool any = false;
   for (const CycleRun::Component& x : c.comps) any = any || x.pending;
@@ -781,6 +821,9 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
     from = to;
   }
   if (from != start || !some || delayOf(clock->steps[0].delay, clock->scope) == 0) return false;
+  if (c.delay)
+    for (const Plan::Clock::Step& t : clock->steps)
+      if (!c.mayEarly || delayOf(t.delay, clock->scope) <= c.delay) return false;
   if (clock->counted && th.loops.back() < 2) return false;   // (after the last turn it goes on in this same instant)
   if (!direct_.empty()) {   // the thread is about to wait: what it changed on the way here settles, and the groups it woke run
     segment_ = false;

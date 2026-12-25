@@ -558,7 +558,7 @@ void Kernel::runDirect() {
     planRun.queued[g] = 0;
     planRun.serial[g] = ++waiterSerial;
   }
-  if (cycle.queued && !finished) cycleEvent();
+  if (cycle.queued && !cycle.waits && !finished) cycleEvent();
 }
 
 // ---- the quiet stretch ----
@@ -607,6 +607,7 @@ void Kernel::beginQuiet() {
 // `#ticks` in a quiet stretch, all of it: the thread goes on. False: Kernel::delayThread.
 bool Kernel::quietWait(uint64_t ticks) {
   if (!quiet_ || finished || ticks == 0 || ticks >= quietUntil_ - now) return false;
+  if (cycle.delay && (ticks <= cycle.delay || !cycle.mayEarly) && !direct_.empty()) return false;   // (Kernel::cycleWaits: with the thread's next event in the queue)
   if (program->fusion && ++quietWaits_ % 4096 == 0) return false;   // the bench may have come to where it can be one function (fuse)
   if (!direct_.empty() && !(direct_.size() == 1 && direct_[0] != kNone32 && quickCycle(direct_[0]))) {
     segment_ = false;

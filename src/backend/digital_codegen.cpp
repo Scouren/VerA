@@ -105,7 +105,7 @@ struct Gen {
     realtimeFn = decl("vd_realtime", x.f64, {x.ptr}, realtimeTy);
     delayFn = decl("vd_delay", x.voidTy, {x.ptr, x.ptr, x.i64, x.i64, x.i32, x.i32, x.i32, x.i32}, delayTy);
     delayRealFn = decl("vd_delay_real", x.voidTy, {x.ptr, x.ptr, x.f64, x.i32, x.i32}, delayRealTy);
-    nbaBitsFn = decl("vd_nba_bits", x.voidTy, {x.ptr, x.i32, x.i64, x.i64, x.i32, x.i32}, nbaBitsTy);
+    nbaBitsFn = decl("vd_nba_bits", x.voidTy, {x.ptr, x.i32, x.i64, x.i64, x.i32, x.i32, x.i64}, nbaBitsTy);
     nbaRealFn = decl("vd_nba_real", x.voidTy, {x.ptr, x.i32, x.f64}, nbaRealTy);
   }
 
@@ -565,7 +565,7 @@ struct Gen {
   bool canDo(uint32_t code, uint32_t pc) {
     const dig::Instr& in = img.codes[code].ins[pc];
     switch (in.op) {
-      case dig::SOp::Delay: return img.exprs[in.b].op == EOp::Const && const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope) > 0;
+      case dig::SOp::Delay: return img.exprs[in.b].op == EOp::Const && const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope) > reach();   // (what a cycle writes with `<= #d` is written in that time)
       case dig::SOp::Assign: return canWrite(img.lvals[in.a]) && canExpress(in.b);
       case dig::SOp::Show: return true;   // (nobody dumps while the threads are one function, or a loop has the kernels in it)
       case dig::SOp::Jump: return !(in.flags & 1);
@@ -581,6 +581,7 @@ struct Gen {
       default: return false;
     }
   }
+  uint64_t reach() const { return img.plan.reach(cycles && std::ranges::any_of(cycles->comps, [](const CycleComponent& c) { return c.edges != nullptr; })); }
   // The outermost loops of a thread that wait and can be expressed, as [first, last] statements.
   std::vector<Express> findExpress(uint32_t code) {
     std::vector<Express> all;
@@ -1749,8 +1750,13 @@ struct Gen {
           continue;
         }
         case dig::SOp::AssignNB: {
-          if (in.c != kNone32) break;
           const Expr& v = img.exprs[in.b];
+          uint64_t ticks = 0;
+          if (in.c != kNone32) {   // a delay that is known here
+            const uint32_t d = img.extra[in.c + 2];
+            if (img.extra[in.c + 1] != 1 || img.exprs[d].op != EOp::Const || shared || v.isReal()) break;
+            ticks = const_cast<dig::Kernel&>(img).delayOf(d, in.scope);
+          }
           if (v.isReal() ? !realCompiled(in.b) : !(narrow(in.b) && compiled(in.b))) break;
           count();
           setScope(in.scope);
@@ -1759,8 +1765,8 @@ struct Gen {
             LLVMBuildCall2(B(), nbaRealTy, nbaRealFn, args, 3, "");
           } else {
             Val val = ex(in.b);
-            LLVMValueRef args[] = {h, lvalId(in.a), val.a, val.b, x.ci32(v.width), x.ci32(v.isSigned() ? 1 : 0)};
-            LLVMBuildCall2(B(), nbaBitsTy, nbaBitsFn, args, 6, "");
+            LLVMValueRef args[] = {h, lvalId(in.a), val.a, val.b, x.ci32(v.width), x.ci32(v.isSigned() ? 1 : 0), c64(ticks)};
+            LLVMBuildCall2(B(), nbaBitsTy, nbaBitsFn, args, 7, "");
           }
           cont(i + 1, target(i + 1), false, false);
           ++compiledInstrs;

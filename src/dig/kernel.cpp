@@ -1705,6 +1705,7 @@ void Kernel::start() {
   }
   for (uint32_t u = 0; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32 && (!plan.units[u].proc || plan.units[u].id >= plan.made)) mark(u);
+  startMade();
   for (uint32_t i = 0; i < gates.size(); ++i) {
     gates[i].pending = true;
     Event ev;

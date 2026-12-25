@@ -940,6 +940,7 @@ struct Kernel : elab::ExprEval {
   uint64_t runCycles(uint32_t comp, uint64_t cycles, uint32_t fired, bool watched = false);
   bool clockWindow(Thread& th, uint32_t code);    // the clock's thread at the head of its loop: runs cycles without the event queue
   void startPlan();
+  void startMade();
   [[noreturn]] void planMissed(uint32_t obj);   // the plan did not know somebody would watch it: an internal error
   void mark(uint32_t unit);
   void requestSweep();

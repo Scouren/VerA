@@ -42,6 +42,27 @@ void Kernel::startPlan() {
   for (std::vector<Watch>& ws : watchers) std::erase_if(ws, [&](const Watch& w) { return w.kind == Watch::Assign && plan.swept[w.id]; });
 }
 
+// The clocked processes that the plan has made of primitives run once at time 0 (they look at what has changed since before it), then wait.
+void Kernel::startMade() {
+  PlanRun& r = planRun;
+  for (uint32_t i = plan.made; plan.on && i < plan.mode.size(); ++i) {
+    Event ev;
+    const uint32_t place = plan.placeOf[i];
+    if (plan.mode[i] == Plan::Mode::Group) {
+      uint32_t g = 0;
+      while (place >= plan.groups[g].batches.back().first + plan.groups[g].batches.back().count) ++g;
+      ev.kind = Event::RunMember, ev.a = place, ev.b = g;
+      ++r.starting;
+    } else if (plan.mode[i] == Plan::Mode::Exact) {
+      ev.kind = Event::RunExact, ev.a = place;
+      r.queued[plan.groups.size() + place] = 1;
+    } else {
+      continue;
+    }
+    schedule(0, std::move(ev), 0);
+  }
+}
+
 void Kernel::planMissed(uint32_t obj) {
   std::fprintf(stderr, "vamsc: internal error: digital plan: `%s` is watched but not in Plan::observed\n", std::string(symText(objects[obj].name)).c_str());
   std::abort();

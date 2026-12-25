@@ -1481,6 +1481,8 @@ struct Planner {
     known.resize(k.exprs.size(), -1);
     splitVectors(w);
     edgeNets(w);
+    dropGates(lowerUdps(k, w));
+    known.resize(k.exprs.size(), -1);
     const size_t assigns = routines ? k.assigns.size() : 0;
     for (uint32_t i = 0; i < assigns; ++i) {
       const uint32_t old = k.assigns[i].expr, scope = k.assigns[i].scope, node = k.assigns[i].node, width = k.exprs[old].width;

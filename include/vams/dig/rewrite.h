@@ -614,4 +614,7 @@ struct Rewriter {
   }
 };
 
+// Primitives as processes and assignments (udp_plan.cpp); per gate: it is one no more.
+std::vector<uint8_t> lowerUdps(Kernel& k, Rewriter& w);
+
 }  // namespace vams::dig

@@ -67,6 +67,7 @@ struct Options {
   std::string evalPoint;        // --eval=a=1.5,b=0
   bool run = false;             // --run: execute the `//!` testbench on the reference interpreter
   std::vector<std::pair<std::string, double>> runParams;   // --param name=value
+  std::string runTolerance;                                // --tolerance=OPERANDS
   std::vector<std::string> plusargs;   // +name, +name=value: what $test$plusargs and $value$plusargs see (--run of a Verilog design)
   uint64_t eventBudget = 0;     // of --run of a Verilog design: DigitalRunOptions::eventBudget; 0: its default (fuzzing sets less)
   bool negativeTiming = false;  // --negative-timing: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)

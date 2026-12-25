@@ -26,5 +26,5 @@ device vsource
     5 rs  real  model
     6 l  real  model
   collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
-  instance: 912 bytes, model: 256 bytes
+  instance: 928 bytes, model: 256 bytes
 checks: 138 passed, 0 failed

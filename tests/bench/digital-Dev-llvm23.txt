@@ -27,3 +27,11 @@ start obs-rv32:1 10313776
 cycles obs-rv32:1 7902683
 start mix:1:20 7286603
 cycles mix:1:20 4421600
+start tran-rc 598674
+cycles tran-rc 18429597
+start tran-ladder 829151
+cycles tran-ladder 51244554
+start tran-mixed 1115655
+cycles tran-mixed 35349073
+start tran-tol 1425058
+cycles tran-tol 149662793

@@ -1,0 +1,2 @@
+noisesol V(tap) f=1k psd got=1.3260857515200001e-17 want=1.32608575152e-17 ok=1
+noisesol V(tap) f=1k inpsd got=2.0720089867499998e-17 want=2.07200898675e-17 ok=1

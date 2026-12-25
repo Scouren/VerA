@@ -25,6 +25,8 @@
 #include <string_view>
 #include <vector>
 
+#include "vams/sim/charge_site.h"
+
 namespace vams {
 
 // AcOp: the operating point of an ac analysis (analysis("ac") and analysis("static") are
@@ -131,6 +133,11 @@ struct DevicePoint {
   // order. The residual and the text are those of the operating point.
   uint8_t smallSignal = 0;
   double freq = 0.0;
+  // Step control (Device::chargeSites): what ddt and idt integrate over (0: dt), and the time tolerance of an
+  // event function that names none (0: such an event is not located).
+  double dtInt = 0.0;
+  double eventTol = 0.0;
+  bool afresh = false;                // vams_step.afresh
 };
 
 // What one evaluation produced. Rows and columns are the unknowns.
@@ -222,6 +229,13 @@ class Device {
   // nothing done: the device cannot. `holdsWaveforms`: it has something of the kind.
   virtual bool acceptWaveforms() { return false; }
   virtual bool holdsWaveforms() const { return false; }
+  // For a runner that controls its steps (step_control.h): what the device integrates over time, the
+  // same list for its life; the values and slopes the last evaluation gave them (readCharges); and the
+  // values the next evaluations integrate from, in the place of the accepted ones. False with `why`:
+  // the device integrates something it cannot list.
+  virtual bool chargeSites(std::vector<ChargeSite>& out, std::string& why) const { return (void)out, why = "what this device integrates over time", false; }
+  virtual bool charges(std::span<double> q, std::span<double> slope) const { return (void)q, (void)slope, false; }
+  virtual void chargeHistory(std::span<const double> from) { (void)from; }
   // Forget all state: the instance as it is before the first point of an analysis.
   virtual void reset() = 0;
   // The noise generators at the point (no state is committed). False with `why` if the

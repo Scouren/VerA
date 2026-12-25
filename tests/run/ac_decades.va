@@ -1,0 +1,19 @@
+//@ args: --run
+// `//! acsweep`: as SPICE's .ac dec, oct and lin, the last frequency always there; an RC low-pass at its corner.
+//! solve
+//! analysis ac
+//! acsweep dec 2 1k 1M
+//! acsweep oct 1 1 5
+//! acsweep lin 3 0 10
+//! acsol (out) f=159154.94309189534 re=0.5 im=-0.5
+`include "disciplines.vams"
+module ac_decades();
+  electrical in, out;
+  ground g;
+  electrical g;
+  analog begin
+    V(in, g) <+ ac_stim("ac", 1.0);
+    I(in, out) <+ V(in, out) / 1e3;
+    I(out, g) <+ 1e-9 * ddt(V(out, g));
+  end
+endmodule

@@ -1807,12 +1807,18 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
       for (const std::string& s : names3) unknownNames.push_back(cstr(s));
     std::vector<LLVMValueRef> nodesets;
     for (double v : tb->nodeset) nodesets.push_back(LLVMConstReal(x.f64, v));
-    std::array<LLVMValueRef, 22> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
+    std::vector<LLVMValueRef> chargeSites, chargeAbstol;
+    for (const ChargeSite& c : tb->charges) {
+      chargeSites.push_back(x.ci32(c.kind)), chargeSites.push_back(x.ci32(c.state));
+      chargeAbstol.push_back(LLVMConstReal(x.f64, c.abstol));
+    }
+    std::array<LLVMValueRef, 26> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
                                    tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, x.ci32(tb->cards.size()), x.ci32(0),
                                    table(x.i32, counts, ".card_settings"), table(x.ptr, names, ".card_names"), table(x.f64, values, ".card_setting_values"),
                                    table(x.f64, cardValues, ".card_values"), run, mixed, x.ci32(static_cast<uint32_t>(aliasNames.size())), x.ci32(0),
                                    table(x.ptr, aliasNames, ".alias_names"), table(x.ptr, aliasTargets, ".alias_targets"), table(x.ptr, unknownNames, ".unknown_names"),
-                                   table(x.f64, nodesets, ".nodeset"), LLVMConstReal(x.f64, tb->timeUnit), LLVMConstReal(x.f64, tb->timePrecision)};
+                                   table(x.f64, nodesets, ".nodeset"), LLVMConstReal(x.f64, tb->timeUnit), LLVMConstReal(x.f64, tb->timePrecision),
+                                   x.ci32(static_cast<uint32_t>(tb->charges.size())), x.ci32(0), table(x.i32, chargeSites, ".charge_sites"), table(x.f64, chargeAbstol, ".charge_abstol")};
     exported(LLVMConstStructInContext(x.c, v.data(), static_cast<unsigned>(v.size()), 0), "vams_top_testbench");
   }
   return finish(x, IrDump::None, true);

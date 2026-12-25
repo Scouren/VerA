@@ -1,0 +1,39 @@
+//@ args: --run
+// Step control: a ring oscillator of three stages, started at 0.1 V; against a solution of 1e-10 (Radau).
+//! solve
+//! print none
+//! tolerance reltol=1e-4
+//! time 0.0, 5e-09, 1e-08, 1.5e-08, 2e-08, 2.5e-08, 3e-08, 3.5e-08, 4e-08, 4.5e-08, 5e-08
+`include "disciplines.vams"
+module tol_ring();
+  electrical a, b, c;
+  ground g;
+  electrical g;
+  real k0;
+  real worst, exact;
+  integer k, points;
+  analog begin
+    k0 = $abstime > 0 ? 0.0 : 1.0;
+    I(a, g) <+ 1e-12 * ddt(V(a, g)) + 1e-3 * (V(a, g) + (1.0 - k0) * tanh(4.0 * V(c, g)) - k0 * 0.1);
+    I(b, g) <+ 1e-12 * ddt(V(b, g)) + 1e-3 * (V(b, g) + (1.0 - k0) * tanh(4.0 * V(a, g)) - k0 * 0.0);
+    I(c, g) <+ 1e-12 * ddt(V(c, g)) + 1e-3 * (V(c, g) + (1.0 - k0) * tanh(4.0 * V(b, g)) - k0 * 0.0);
+    k = floor($abstime / 5e-09 + 0.5);
+    if (abs($abstime - k * 5e-09) < 1e-9 * $abstime) begin
+      case (k)
+        1: exact = 0.519938213;
+        2: exact = -0.531651337;
+        3: exact = 0.510314617;
+        4: exact = -0.484075274;
+        5: exact = 0.454269962;
+        6: exact = -0.421461809;
+        7: exact = 0.385936739;
+        8: exact = -0.347814361;
+        9: exact = 0.307119179;
+        10: exact = -0.263825262;
+      endcase
+      worst = max(worst, abs(V(a) - exact));
+    end
+    points = points + 1;
+    if ($abstime == 5e-08) $strobe("error ok=%0d points ok=%0d", worst < 0.045, points < 2450);
+  end
+endmodule

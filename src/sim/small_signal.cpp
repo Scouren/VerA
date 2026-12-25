@@ -49,12 +49,12 @@ int SmallSignal::usage(const std::string& what) {
 // ---- small signal -------------------------------------------------------------------------------
 // The device's small-signal admittance at the accepted point x (DevicePoint::smallSignal):
 // n rows of 2 (n + 1) columns, real parts then imaginary parts, column n the stimulus.
-bool SmallSignal::smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac) {
+bool SmallSignal::smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac, AnalysisKind analysis) {
   DevicePoint p;
   p.x = x;
   p.temperature = tb.temperature;
   p.abstime = time;
-  p.analysis = AnalysisKind::Ac;
+  p.analysis = analysis;
   p.analysisName = tb.analysisName;
   p.tangents = true;
   p.smallSignal = mode;
@@ -75,13 +75,42 @@ bool SmallSignal::smallSignalEval(double time, double f, uint8_t mode, std::vect
   return true;
 }
 
+std::vector<size_t> SmallSignal::freeUnknowns() const {
+  std::vector<size_t> freeIdx;
+  for (size_t i = 0; i < x.size() && tb.solve; ++i)
+    if (!held[i]) freeIdx.push_back(i);
+  return freeIdx;
+}
+bool SmallSignal::index(const std::string& name, size_t& k) const {
+  for (k = 0; k < unknowns.size(); ++k)
+    if (unknowns[k].name == name || (unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == name)) return true;
+  return false;
+}
+
+namespace {
+// The complex system Y (or its transpose) of the unknowns `freeIdx` as a real one of twice the size.
+void assemble(const std::vector<double>& jac, const std::vector<size_t>& freeIdx, size_t N, bool transposed, std::vector<double>& a) {
+  const size_t W = N + 1, n = freeIdx.size();
+  a.assign(4 * n * n, 0.0);
+  for (size_t i = 0; i < n; ++i) {
+    const double* row = jac.data() + freeIdx[i] * 2 * W;
+    for (size_t j = 0; j < n; ++j) {
+      const double re = row[freeIdx[j]], im = row[W + freeIdx[j]];
+      const size_t r = transposed ? j : i, c = transposed ? i : j;
+      a[r * 2 * n + c] = re;
+      a[r * 2 * n + n + c] = -im;
+      a[(n + r) * 2 * n + c] = im;
+      a[(n + r) * 2 * n + n + c] = re;
+    }
+  }
+}
+}  // namespace
+
 // An ac analysis at each `//! frequencies` value around the accepted operating point: the
 // free unknowns solve Y(j w) X = -stimulus (a held unknown is a source without ac part).
 bool SmallSignal::acSweep(double time) {
   const size_t N = x.size(), W = N + 1;
-  std::vector<size_t> freeIdx;
-  for (size_t i = 0; i < N && tb.solve; ++i)
-    if (!held[i]) freeIdx.push_back(i);
+  const std::vector<size_t> freeIdx = freeUnknowns();
   const size_t n = freeIdx.size();
   std::vector<uint32_t> all(2 * n);   // of the real system of twice the size
   std::iota(all.begin(), all.end(), 0u);
@@ -90,16 +119,10 @@ bool SmallSignal::acSweep(double time) {
   for (double f : tb.frequencies) {
     std::vector<double> jac;
     if (!smallSignalEval(time, f, 1, jac)) return false;
-    std::vector<double> a(4 * n * n, 0.0), b(2 * n, 0.0);
+    std::vector<double> a, b(2 * n);
+    assemble(jac, freeIdx, N, false, a);
     for (size_t i = 0; i < n; ++i) {
       const double* row = jac.data() + freeIdx[i] * 2 * W;
-      for (size_t j = 0; j < n; ++j) {
-        double re = row[freeIdx[j]], im = row[W + freeIdx[j]];
-        a[i * 2 * n + j] = re;
-        a[i * 2 * n + n + j] = -im;
-        a[(n + i) * 2 * n + j] = im;
-        a[(n + i) * 2 * n + n + j] = re;
-      }
       b[i] = -row[N];
       b[n + i] = -row[W + N];
     }
@@ -116,9 +139,8 @@ bool SmallSignal::acSweep(double time) {
       double got[2] = {0.0, 0.0};
       for (const std::string* name : {&a.row, &a.col}) {
         if (name->empty()) continue;
-        size_t k = 0;
-        while (k < N && unknowns[k].name != *name && !(unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == *name)) ++k;
-        if (k == N) return status = usage("line " + std::to_string(a.line) + ": `acsol " + a.head + "`: module `" + module + "` has no such unknown"), false;
+        size_t k;
+        if (!index(*name, k)) return status = usage("line " + std::to_string(a.line) + ": `acsol " + a.head + "`: module `" + module + "` has no such unknown"), false;
         double sign = name == &a.row ? 1.0 : -1.0;
         got[0] += sign * re[k];
         got[1] += sign * im[k];
@@ -129,6 +151,150 @@ bool SmallSignal::acSweep(double time) {
         out += "acsol " + a.head + " f=" + a.fText + (part ? " im" : " re") + " got=" + formatShortest(got[part]) + " want=" + formatShortest(want[part]) + " ok=" +
                (std::fabs(got[part] - want[part]) <= tol ? "1" : "0") + "\n";
     }
+  }
+  return true;
+}
+
+// The noise at an output: every generator of the device through its transfer to the output, which one
+// solution of the transposed system gives for all of them. The generators of one source add as
+// amplitudes, with their signs, and sources as powers. The integral over the sweep takes the density between
+// two frequencies as a power law.
+bool SmallSignal::noiseSweep(double time) {
+  const size_t N = x.size(), W = N + 1;
+  const std::vector<size_t> freeIdx = freeUnknowns();
+  const size_t n = freeIdx.size();
+  DevicePoint p;
+  p.x = x;
+  p.temperature = tb.temperature;
+  p.abstime = time;
+  p.analysis = AnalysisKind::Noise;
+  p.analysisName = tb.analysisName;
+  p.iteration = 1;
+  std::vector<NoiseGen> gens;
+  std::string why;
+  if (!device.noise(p, gens, why)) return status = runUnsupported(err, why + " of module `" + module + "` (`//! noisesol`)"), false;
+  // A generator's row and column by the names VerA exports them with (vams/ir/noise.h).
+  auto exported = [](const std::string& name) {
+    std::string s;
+    char hex[4];
+    for (char c : name)
+      if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') s += c;
+      else std::snprintf(hex, sizeof hex, "Z%02x", static_cast<unsigned>(static_cast<unsigned char>(c))), s += hex;
+    return s;
+  };
+  struct At {
+    size_t row = SIZE_MAX, col = SIZE_MAX;   // SIZE_MAX: ground
+    double sign = 1.0;                       // -1: the branch's flow unknown counts the other way
+  };
+  std::vector<At> at(gens.size());
+  for (size_t g = 0; g < gens.size(); ++g)
+    for (auto [name, to] : {std::pair(&gens[g].row, &at[g].row), std::pair(&gens[g].col, &at[g].col)}) {
+      for (size_t k = 0; k < N && *to == SIZE_MAX; ++k) {
+        const DeviceUnknown& u = unknowns[k];
+        auto flow = [&](const std::string& from, const std::string& into) { return exported("flow(" + (from.empty() ? "gnd" : from) + (into.empty() ? "" : "," + into) + ")"); };
+        if (u.kind == DeviceUnknown::Potential ? *name == exported(u.pos) : *name == flow(u.pos, u.neg)) *to = k;
+        else if (u.kind == DeviceUnknown::Flow && *name == flow(u.neg, u.pos)) *to = k, at[g].sign = -1.0;
+      }
+      if (*to == SIZE_MAX && *name != "gnd") return status = runUnsupported(err, "the noise generator on `" + *name + "` of module `" + module + "`"), false;
+    }
+  uint32_t sources = 0;
+  for (const NoiseGen& g : gens) sources = std::max(sources, g.source + 1);
+
+  std::vector<uint32_t> all(2 * n);
+  std::iota(all.begin(), all.end(), 0u);
+  LinearSolver solver;
+  solver.select(all, 2 * n);
+  std::vector<double> jac, a, z(2 * n), total(tb.noiseSols.size(), 0.0), before(tb.noiseSols.size(), 0.0);
+  std::vector<double> re(N), im(N);   // the transfers from every equation
+  auto verdict = [&](const TbNoiseSol& s, const std::string& what, double got, double want) {
+    out += "noisesol " + s.head + " " + what + " got=" + formatShortest(got) + " want=" + formatShortest(want) + " ok=" + (std::fabs(got - want) <= (want == 0.0 ? 1e-26 : s.rtol * std::fabs(want)) ? "1" : "0") + "\n";
+  };
+  double fBefore = NAN;
+  for (double f : tb.frequencies) {
+    if (f == fBefore) continue;
+    for (const NoiseGen& g : gens)
+      if (f == 0.0 && g.flicker != 0.0 && g.ef > 0.0) {
+        out += "error: the noise of source `" + (g.name.empty() ? std::to_string(g.source) : g.name) + "` (flicker) has no density at 0 Hz\n";
+        status = kRunFailed;
+        return false;
+      }
+    if (!smallSignalEval(time, f, 1, jac, AnalysisKind::Noise)) return false;
+    assemble(jac, freeIdx, N, true, a);
+    const MatrixScan scan = scanMatrix(a);
+    if (tb.print == TbPrint::Residual) out += "--- noise f = " + formatShortest(f) + " ---\n";
+    for (size_t k = 0; k < tb.noiseSols.size(); ++k) {
+      const TbNoiseSol& s = tb.noiseSols[k];
+      std::ranges::fill(z, 0.0);
+      for (const std::string* name : {&s.p, &s.n}) {
+        size_t u;
+        if (name->empty()) continue;
+        std::string bare = *name;
+        if (bare.starts_with("V(")) bare = bare.substr(2, bare.size() - 3);
+        if (!index(bare, u)) return status = usage("line " + std::to_string(s.line) + ": `noisesol " + s.head + "`: module `" + module + "` has no unknown `" + *name + "`"), false;
+        if (auto it = std::ranges::find(freeIdx, u); it != freeIdx.end()) z[static_cast<size_t>(it - freeIdx.begin())] += name == &s.p ? 1.0 : -1.0;   // (a held one has no noise)
+      }
+      solver.solve(a, scan, z);
+      std::ranges::fill(re, 0.0), std::ranges::fill(im, 0.0);
+      for (size_t j = 0; j < n; ++j) re[freeIdx[j]] = z[j], im[freeIdx[j]] = z[n + j];
+      // A flow leaves its row's node for its column's; a potential is subtracted in its branch's equation.
+      double psd = 0.0;
+      std::string lines;
+      for (uint32_t source = 0; source < sources; ++source) {
+        double hr = 0.0, hi = 0.0, unit = 0.0;
+        const NoiseGen* named = nullptr;
+        for (size_t g = 0; g < gens.size(); ++g) {
+          if (gens[g].source != source || gens[g].coeff == 0.0) continue;
+          named = &gens[g];
+          unit = density(gens[g], f) / (gens[g].coeff * gens[g].coeff);
+          const bool potential = gens[g].row == gens[g].col;
+          auto of = [&](const std::vector<double>& v) { return potential ? -at[g].sign * v[at[g].row] : (at[g].row < N ? v[at[g].row] : 0.0) - (at[g].col < N ? v[at[g].col] : 0.0); };
+          hr += gens[g].coeff * of(re), hi += gens[g].coeff * of(im);
+        }
+        if (!named) continue;
+        const double part = (hr * hr + hi * hi) * unit;
+        psd += part;
+        if (tb.print == TbPrint::Residual) lines += "    " + named->kind + "#" + std::to_string(source) + (named->name.empty() ? "" : " " + named->name) + " = " + sci(part) + "\n";
+      }
+      double referred = NAN;
+      if (!s.input.empty()) {   // the gain from the input: a held unknown moves its column of Y, a free one's equation gets a unit
+        std::string bare = s.input;
+        if (bare.starts_with("V(")) bare = bare.substr(2, bare.size() - 3);
+        size_t u;
+        if (!index(bare, u)) return status = usage("line " + std::to_string(s.line) + ": `noisesol`: module `" + module + "` has no unknown `" + s.input + "`"), false;
+        double hr = re[u], hi = im[u];
+        if (held[u])
+          for (size_t i : freeIdx) {
+            const double yr = jac[i * 2 * W + u], yi = jac[i * 2 * W + W + u];
+            hr -= re[i] * yr - im[i] * yi, hi -= re[i] * yi + im[i] * yr;
+          }
+        referred = psd / (hr * hr + hi * hi);
+      }
+      if (tb.print == TbPrint::Residual) {
+        out += "  " + s.head + " = " + sci(psd) + "\n";
+        if (!s.input.empty()) out += "  " + s.input + " = " + sci(referred) + "\n";
+        out += lines;
+      }
+      if (s.f == f) {
+        if (!std::isnan(s.psd)) verdict(s, "f=" + s.fText + " psd", psd, s.psd);
+        if (!std::isnan(s.inpsd)) verdict(s, "f=" + s.fText + " inpsd", referred, s.inpsd);
+      }
+      if (!std::isnan(fBefore)) {
+        const double S = before[k], span = f / fBefore;
+        if (!(fBefore > 0.0 && S > 0.0 && psd > 0.0)) {
+          total[k] += 0.5 * (S + psd) * (f - fBefore);
+        } else {   // S (f / fBefore)^b
+          const double b = std::log(psd / S) / std::log(span), c = (b + 1.0) * std::log(span);
+          total[k] += S * fBefore * std::log(span) * (std::fabs(c) < 1e-8 ? 1.0 : std::expm1(c) / c);
+        }
+      }
+      before[k] = psd;
+    }
+    fBefore = f;
+  }
+  for (size_t k = 0; k < tb.noiseSols.size(); ++k) {
+    const TbNoiseSol& s = tb.noiseSols[k];
+    if (tb.print == TbPrint::Residual) out += "noise total " + s.head + " = " + sci(std::sqrt(total[k])) + "\n";
+    if (!std::isnan(s.total)) verdict(s, "total", std::sqrt(total[k]), s.total);
   }
   return true;
 }
@@ -254,11 +420,6 @@ bool SmallSignal::noiseChecks(double time) {
 bool SmallSignal::acChecks(double time) {
   if (tb.acdyn.empty() && tb.acstim.empty()) return true;
   const size_t N = x.size(), W = N + 1;
-  auto index = [&](const std::string& name, size_t& k) {
-    for (k = 0; k < N; ++k)
-      if (unknowns[k].name == name || (unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == name)) return true;
-    return false;
-  };
   auto verdict = [](double got, double want, double tol) { return std::fabs(got - want) <= tol || (got == want); };
   for (const TbAcRow& a : tb.acdyn) {
     size_t row, col;

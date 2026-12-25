@@ -391,6 +391,10 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
       accepted = 0;
     }
   }
+  if (step->afresh && moving && next->hist_len >= 2) {   // under step control: the waveform has a corner or a jump at the accepted point
+    histPush(next, next->hist[next->hist_len - 2]);
+    histPush(next, acc->retry_at);
+  }
   histPush(next, step->abstime);
   histPush(next, x);
   histMark(next, {newContent(), accepted});
@@ -401,16 +405,22 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   double tq = step->abstime - td;
   const double* hs = next->hist;   // (time, value) pairs, ascending
   size_t n = next->hist_len / 2;
+  size_t k = 0;   // the first sample not before tq, or the current point
+  for (size_t many = n - 1; many > 0;)
+    if (const size_t half = many / 2; hs[2 * (k + half)] < tq) k += half + 1, many -= half + 1;
+    else many = half;
+  if (step->int_dt > 0.0)   // the corners of the input still ahead (two samples of one time) are breakpoints
+    for (size_t j = std::max<size_t>(k, 1); j < n; ++j)
+      if (hs[2 * j] == hs[2 * (j - 1)] && hs[2 * j] + td > step->abstime * (1 + 1e-12)) {
+        requestBreakpoint(next, hs[2 * j] + td);
+        break;
+      }
   if (tq <= hs[0]) return hs[1];
-  for (size_t k = 1; k < n; ++k) {
-    double t0 = hs[2 * (k - 1)], t1 = hs[2 * k];
-    if (tq > t1 && k + 1 < n) continue;
-    double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
-    if (k + 1 == n) setPartial(partials, nargs, 0, f);   // interpolating towards the current point
-    if (given(args, nargs, 2) && args[1] > 0.0 && args[1] < maxdelay && t1 > t0) setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));   // a delay that varies
-    return hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
-  }
-  return x;
+  const double t0 = hs[2 * (k - 1)], t1 = hs[2 * k];
+  const double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
+  if (k + 1 == n) setPartial(partials, nargs, 0, f);   // interpolating towards the current point
+  if (given(args, nargs, 2) && args[1] > 0.0 && args[1] < maxdelay && t1 > t0) setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));   // a delay that varies
+  return hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
 }
 
 // transition(x, td, rise, fall, ttol): a piecewise-constant input becomes a

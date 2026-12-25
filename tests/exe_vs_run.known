@@ -10,7 +10,14 @@ osdi:tests/run/ac_sweep.va       OSDI has no small-signal sources and no frequen
 osdi:tests/run/ac_closed_forms.va as ac_sweep.va: no ac_stim, and a library for a testbench keeps the source's unknowns, so no equations for the filters; what a simulator gets is tested in unittests/test_osdi.cpp
 osdi:tests/run/branch_arrays.va OSDI does not say which point is the last: @(final_step) never happens
 osdi:tests/run/published.va      OSDI 0.4 publishes no tolerance of a ddt() output and no descriptions of nets or variables (its descriptor has parameter units and descriptions only): `//! abstol ddt$k` and `//! meta` cannot be answered (exit 77)
+osdi:tests/run/ac_decades.va    as ac_sweep.va: no ac_stim
 # Step control (`//! tolerance`) drives a library through what its interface gives: charges by equation.
 osdi:tests/run/tol_pulse.va     OSDI gives one bound for $bound_step and the next event, so an event is met but no restart is made there (error 6e-2 instead of 9e-4)
 lib:tests/run/tol_corner.va     the tolerance step control lends to a cross() without one has no place in vams_sim_state (VerA's layout)
 osdi:tests/run/tol_corner.va    OSDI cannot locate an event inside a step
+lib:tests/run/tol_laplace.va    a library integrates laplace_* inside: no step control (exit 77 with the reason)
+osdi:tests/run/tol_laplace.va   as lib:
+lib:tests/run/tol_absdelay.va   absdelay inside the library: exit 77 with the reason
+osdi:tests/run/tol_absdelay.va  as lib:
+lib:tests/mixed/tol_pll.vams    idtmod inside the library: exit 77 with the reason
+plain:tests/mixed/tol_pll.vams  as lib:

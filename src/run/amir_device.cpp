@@ -214,6 +214,15 @@ void AmirDevice::findChargeSites() {
           else if (static_cast<AOp>(a.op) == AOp::Param) s.abstol = amir_.paramDefaults[a.a];
         }
       sites_.push_back(s);
+    } else if (static_cast<AOp>(in.op) == AOp::CallOp) {
+      switch (static_cast<Builtin>(in.a)) {
+        case Builtin::LaplaceZp:
+        case Builtin::LaplaceZd:
+        case Builtin::LaplaceNp:
+        case Builtin::LaplaceNd: sites_.push_back(ChargeSite{ChargeSite::Output, in.c, tolerance[i]}); break;
+        case Builtin::Absdelay: sites_.push_back(ChargeSite{ChargeSite::Sampled, in.c, tolerance[i]}); break;
+        default: break;
+      }
     }
   }
   std::ranges::sort(sites_, {}, [](const ChargeSite& s) { return std::pair(s.kind, s.state); });

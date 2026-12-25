@@ -29,13 +29,17 @@ class GrowOnly {
   const_iterator end() const { return v_.end(); }
   T& back() { return v_.back(); }
 
-  void push_back(T x) {
-    room(1);
+  void push_back(const T& x) {
+    if (keep_) [[unlikely]] room(1);
+    v_.push_back(x);
+  }
+  void push_back(T&& x) {
+    if (keep_) [[unlikely]] room(1);
     v_.push_back(std::move(x));
   }
   template <class It>
   void append(It first, It last) {
-    room(static_cast<size_t>(last - first));
+    if (keep_) [[unlikely]] room(static_cast<size_t>(last - first));
     v_.insert(v_.end(), first, last);
   }
 
@@ -44,7 +48,7 @@ class GrowOnly {
 
  private:
   void room(size_t n) {
-    if (!keep_ || v_.capacity() - v_.size() >= n) return;
+    if (v_.capacity() - v_.size() >= n) return;
     std::vector<T> bigger;
     bigger.reserve(2 * v_.size() + n);
     bigger.assign(v_.begin(), v_.end());

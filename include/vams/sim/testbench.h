@@ -63,7 +63,6 @@ struct Testbench {
   // or, with the top bit set, into `psweeps`. The last column varies fastest.
   std::vector<uint32_t> sweepOrder;
   bool solve = false;
-  bool breakpoints = false;             // `//! breakpoints`: a step is cut at the breakpoint a point asks for (a timer's time)
   std::vector<double> times;            // empty: one point at t = 0
   // `//! frequencies f1, f2, ...` with `analysis ac`: after each operating point (solved as
   // the ac analysis's operating point, ac_stim 0) the small-signal solution at each frequency.

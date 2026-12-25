@@ -49,7 +49,6 @@ struct vams_files {
   int64_t nextFd = 3, nextChannel = 1;
   int lastError = 0;                                          // of the last $fopen that failed (for $ferror(0, ...))
   std::vector<std::pair<uint32_t, std::string>> monitors;     // $monitor site -> what it reported last (its non-time arguments)
-  uint64_t randomState = 0x2545F4914F6CDD1Dull;               // $random and its relatives
 };
 
 struct vams_ctx {
@@ -86,6 +85,8 @@ struct vams_ctx {
 
   // State: committed by vams_ctx_accept, reverted by vams_ctx_begin.
   vams_files filesAccepted, files;
+  static constexpr uint64_t kRandomSeed = 0x2545F4914F6CDD1Dull;
+  uint64_t randomAccepted = kRandomSeed, random = kRandomSeed;   // $random and its relatives without a seed
   // Paths a "w" open has emptied since the context was made: vams_ctx_reset keeps them,
   // so a later analysis that opens one with "w" again appends to what the run wrote.
   std::vector<std::string> truncatedInRun;

@@ -84,84 +84,85 @@ struct Runner : RunnerCore {
     return true;
   }
 
-  // ---- one accepted point, and the points an event inside its step asks for ---------------------
+  // ---- from one declared point to the next ---------------------------------------------------------
 
-  // Solves the point `pi` (its step starts at `tPrev`, where the held unknowns had the
-  // values `before`), prints it and accepts it. If the device finds an event inside the
-  // step (DeviceResult::retryAt), the point is dropped; a point at that time is solved
-  // and accepted first, the held unknowns on the line between the two points, and then
-  // `pi` is solved again from there. 16 levels at most. Returns false if the run ends in
-  // a failure (status set).
-  // The earliest breakpoint the last accepted point asked for (DeviceResult::breakpoint: a
-  // timer's next event, LRM 5.10.3.3). With `//! breakpoints` (a VPI application's banner
-  // transient) a step over it is cut there, as for an event the step located, so the event
-  // happens at its time and a rejected step backs up between it and the rejected time.
-  // Without, the grid is the testbench's alone.
-  double nextBreak = INFINITY;
   DeviceResult result;     // of the point in work
-  double lastTime = 0.0;   // of the last accepted point
-  PointInfo lastPoint;
+  PointInfo lastPoint;     // the last accepted one
+  double lastTime = 0.0;   // ... its time,
+  double nextBreak = INFINITY, nextBound = INFINITY;   // ... and what it asked for (stepEnd)
+  static constexpr int kMaxCuts = 16;
 
-  bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
-    DeviceResult& r = result;   // not read any more once another point is solved below
-    if (!newton(pi, r)) return false;
-    bool atBreak = false;
-    if (double tol = 1e-12 * std::max(1.0, std::fabs(pi.time)); tb.breakpoints && pi.dt > 0.0 && !std::isfinite(r.retryAt) && nextBreak > tPrev + tol && nextBreak < pi.time - tol)
-      r.retryAt = nextBreak, atBreak = true;
-    // VPI hook: an application may reject the solution (back up) or ask for it again.
-    if (options.observer && !std::isfinite(r.retryAt) && depth < 16) {   // (not at a point that is cut short)
-      int verdict = options.observer->converged(pi.time, pi.dt, pi.analysis, x);
-      if (verdict == 2) return advance(pi, tPrev, before, depth + 1);
-      if (verdict == 1 && pi.dt > 0.0) r.retryAt = tPrev + 0.5 * (pi.time - tPrev);
-    }
-    if (pi.dt > 0.0 && std::isfinite(r.retryAt)) {
-      double at = r.retryAt;
-      if (!(at > tPrev && at < pi.time) || depth == 16) {
-        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(tPrev) + ", " + sci(pi.time) + ")\n";
-        status = kRunFailed;
+  // Solves, prints and accepts the points up to `to`, a point of the grid. If the device finds an
+  // event inside a step (DeviceResult::retryAt), or an observer rejects its solution, the point
+  // is dropped and one at the earlier time comes first. Returns false if the run ends in a
+  // failure (status set).
+  bool advance(const PointInfo& to) {
+    DeviceResult& r = result;
+    double goal[kMaxCuts + 1] = {to.time};   // the dropped points: solved again once the earlier ones are accepted
+    int depth = 0, cuts = 0;                 // cuts: dropped points since the last step that had none
+    for (;;) {
+      PointInfo pi = to;
+      if (to.dt > 0.0) {
+        // Without `//! solve` nothing is simulated: the model is evaluated at the times the testbench lists.
+        pi.time = tb.solve ? stepEnd(lastTime, goal[depth], nextBreak, nextBound) : goal[depth];
+        pi.since(pi.time - lastTime);
+        if (pi.time != to.time) {
+          pi.finalStep = false;
+          if (pi.at.size) pi.at.set(pi.time);
+        }
+        applyWaves(pi.time);
+      }
+      if (!newton(pi, r)) return false;
+      // VPI hook: an application may reject the solution (back up) or ask for it again.
+      if (options.observer && !std::isfinite(r.retryAt) && cuts < kMaxCuts) {   // (not at a point that is cut short)
+        int verdict = options.observer->converged(pi.time, pi.dt, pi.analysis, x);
+        if (verdict == 2) {
+          ++cuts;
+          continue;
+        }
+        if (verdict == 1 && pi.dt > 0.0) r.retryAt = lastTime + 0.5 * (pi.time - lastTime);
+      }
+      if (pi.dt > 0.0 && std::isfinite(r.retryAt)) {
+        const double at = r.retryAt;
+        if (!(at > lastTime && at < pi.time) || cuts == kMaxCuts) {
+          out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(lastTime) + ", " + sci(pi.time) + ")\n";
+          status = kRunFailed;
+          return false;
+        }
+        if (tb.print == TbPrint::Residual) out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(at) + " ---\n";
+        goal[++depth] = at;
+        ++cuts;
+        continue;
+      }
+      // LRM 5.10.2: final_step happens at the end of the simulation $finish makes, too: the
+      // accepted solution is evaluated as the last one.
+      if (r.finish && !r.initialFinish && !pi.finalStep) {
+        pi.finalStep = true;
+        evalAt(pi, r);
+        if (!checkEval(r)) return false;
+      }
+      printValues(pi, x);
+      printResult(r);
+      ++solves;
+      sim::letOut(out);
+      device.accept();
+      lastPoint = pi;
+      lastTime = pi.time;
+      nextBreak = r.breakpoint;
+      nextBound = r.boundStep;
+      if (options.observer) {
+        options.observer->accepted(pi.time, pi.dt, pi.analysis, pi.initialStep, pi.finalStep, x);
+        if (options.observer->stopRequested()) stopRun = true;
+      }
+      if (r.fatal) {
+        status = r.fatalCode;   // $fatal's finish number (LRM 9.7.3: used "in an implementation-specific manner")
         return false;
       }
-      if (tb.print == TbPrint::Residual) out += "--- point " + std::to_string(solves) + (atBreak ? ": breakpoint at " : ": crossing located at ") + sci(at) + " ---\n";
-      std::vector<double> target = x;
-      double f = (at - tPrev) / (pi.time - tPrev);
-      for (size_t i = 0; i < x.size(); ++i)
-        if (fixed[i]) x[i] = before[i] + (target[i] - before[i]) * f;
-      std::vector<double> mid = x;
-      PointInfo early = pi;
-      early.time = at;
-      early.since(at - tPrev);
-      early.initialStep = early.finalStep = false;
-      if (pi.at.size) early.at.set(at);
-      if (!advance(early, tPrev, before, depth + 1)) return false;
+      if (r.finish || r.stop) stopRun = true;
       if (stopRun) return true;
-      for (size_t i = 0; i < x.size(); ++i)
-        if (fixed[i]) x[i] = target[i];
-      pi.since(pi.time - at);
-      return advance(pi, at, mid, atBreak ? depth : depth + 1);   // a breakpoint always moves time on
+      if (pi.time != goal[depth]) cuts = depth;
+      else if (depth-- == 0) return true;
     }
-    // LRM 5.10.2: final_step happens at the end of the simulation $finish makes, too: the
-    // accepted solution is evaluated as the last one.
-    if (r.finish && !r.initialFinish && !pi.finalStep) {
-      pi.finalStep = true;
-      evalAt(pi, r);
-      if (!checkEval(r)) return false;
-    }
-    printValues(pi, x);
-    printResult(r);
-    ++solves;
-    sim::letOut(out);
-    device.accept();
-    nextBreak = r.breakpoint;
-    if (options.observer) {
-      options.observer->accepted(pi.time, pi.dt, pi.analysis, pi.initialStep, pi.finalStep, x);
-      if (options.observer->stopRequested()) stopRun = true;
-    }
-    if (r.fatal) {
-      status = r.fatalCode;   // $fatal's finish number (LRM 9.7.3: used "in an implementation-specific manner")
-      return false;
-    }
-    if (r.finish || r.stop) stopRun = true;
-    return true;
   }
 
   // ---- the run ----------------------------------------------------------------------------------
@@ -171,7 +172,7 @@ struct Runner : RunnerCore {
     publishSimParams();
 
     // `bias` is one value for the whole run; `sweep` and `wave` are filled in per point.
-    std::vector<Held> biases, sweeps, waves;
+    std::vector<Held> sweeps;
     auto holdAll = [&] {
       biases.clear(), sweeps.clear(), waves.clear();
       int s = hold(tb.biases, biases, true);
@@ -191,7 +192,7 @@ struct Runner : RunnerCore {
       points *= count;
       if (points > 4096) return usage("more than 4096 operating points");
     }
-    std::vector<double> times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
+    times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
     const bool grid = times.size() >= 2;
     AnalysisKind analysis = tb.analysisSet ? tb.analysis : grid ? AnalysisKind::Tran : AnalysisKind::Dc;
 
@@ -227,14 +228,7 @@ struct Runner : RunnerCore {
       for (size_t k = 0; k < tb.sweepOrder.size(); ++k)
         if (uint32_t col = tb.sweepOrder[k]; !(col & 0x80000000u)) x[sweeps[col].index] = sweeps[col].sign * tb.sweeps[col].values[digit[k]];
 
-      nextBreak = INFINITY;
-      std::vector<double> before;
       for (size_t ti = 0; ti < times.size() && !stopRun; ++ti) {
-        before = x;   // the held unknowns as the last accepted point had them
-        for (const Held& h : waves) {
-          const std::vector<double>& v = h.binding->values;
-          x[h.index] = h.sign * v[std::min(ti, v.size() - 1)];   // a short list holds its last value
-        }
         PointInfo pi;
         pi.time = times[ti];
         pi.since(ti == 0 ? 0.0 : times[ti] - times[ti - 1]);
@@ -254,9 +248,8 @@ struct Runner : RunnerCore {
           swept = (col & 0x80000000u) ? tb.psweeps[col & 0x7fffffffu].name + " = " + formatShortest(tb.psweeps[col & 0x7fffffffu].values[d])
                                             : tb.sweeps[col].unknown.text + " = " + formatShortest(tb.sweeps[col].values[d]);
         }
-        if (!advance(pi, ti == 0 ? pi.time : times[ti - 1], before, 0)) return status;
-        lastTime = pi.time;
-        lastPoint = pi;
+        applyWaves(pi.time);
+        if (!advance(pi)) return status;
         if (acSweepHere && !stopRun && !smallSignal().acSweep(pi.time)) return status;
       }
     }

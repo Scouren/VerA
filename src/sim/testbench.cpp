@@ -375,7 +375,7 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
     } else if (kw == "noise") {
       tb.noise.push_back(TbNoise{std::string(trim(rest)), lineNo});
     } else if (kw == "breakpoints") {
-      tb.breakpoints = true;
+      // every run stops at the breakpoints of its device: nothing to turn on
     } else if (kw == "solve") {
       if (!rest.empty()) return fail("`solve` takes no operands");
       tb.solve = true;

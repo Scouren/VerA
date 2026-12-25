@@ -1,0 +1,24 @@
+//@ args: --run
+// A thyristor (two transistors of current gain 50) that 0.1 mA into its gate turns on, from 100 V through 1 kohm. ngspice 47
+// finds the same state.
+//! solve
+//! print none
+`include "disciplines.vams"
+module dc_thyristor();
+  electrical v, a, p, n;
+  ground g;
+  electrical g;
+  analog begin
+    V(v, g) <+ 100.0;
+    I(v, a) <+ V(v, a) / 1e3;
+    I(g, p) <+ 1e-4;
+    I(p, g) <+ V(p, g) / 1e5;
+    I(p, g) <+ 1e-14 / 50 * (exp(V(p, g) / 0.02585) - 1);
+    I(p, n) <+ 1e-14 * (exp(V(p, n) / 0.02585) - 1);
+    I(n, g) <+ 1e-14 * (exp(V(p, g) / 0.02585) - exp(V(p, n) / 0.02585));
+    I(a, n) <+ 1e-14 / 50 * (exp(V(a, n) / 0.02585) - 1);
+    I(p, n) <+ 1e-14 * (exp(V(p, n) / 0.02585) - 1);
+    I(a, p) <+ 1e-14 * (exp(V(a, n) / 0.02585) - exp(V(p, n) / 0.02585));
+    $strobe("V(a)=%.3f V(p)=%.3f V(n)=%.3f", V(a), V(p), V(n));
+  end
+endmodule

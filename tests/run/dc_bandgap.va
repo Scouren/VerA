@@ -1,0 +1,20 @@
+//@ args: --run
+// A bandgap loop, which Newton's method does not find from 0. The two currents are equal, so V(b) - V(c) = VT ln 8 over
+// 1 kohm gives them, and V(o) = VT ln(I / 1e-14) + 10 I / 1 mA = 1.117 V (less the error of a gain of 1e4).
+//! solve
+//! print none
+`include "disciplines.vams"
+module dc_bandgap();
+  electrical o, a, b, c;
+  ground g;
+  electrical g;
+  analog begin
+    I(o, a) <+ V(o, a) / 1e4;
+    I(o, b) <+ V(o, b) / 1e4;
+    I(b, c) <+ V(b, c) / 1e3;
+    I(a, g) <+ 1e-14 * (exp(V(a, g) / 0.02585) - 1);
+    I(c, g) <+ 8e-14 * (exp(V(c, g) / 0.02585) - 1);
+    I(o, g) <+ (V(o, g) - 1.65 - 1.65 * tanh(1e4 * (V(a, g) - V(b, g)) / 1.65)) / 100;
+    $strobe("V(o)=%.3f currents ok=%0d", V(o), abs(V(b, c) - 0.02585 * ln(8.0)) < 2e-4);
+  end
+endmodule

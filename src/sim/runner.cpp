@@ -87,7 +87,7 @@ struct Runner : RunnerCore {
   // ---- from one declared point to the next ---------------------------------------------------------
 
   DeviceResult result;     // of the point in work
-  PointInfo lastPoint;     // the last accepted one
+  PointInfo lastPoint;     // the last accepted one, for limitChecks
   double lastTime = 0.0;   // ... its time,
   double nextBreak = INFINITY, nextBound = INFINITY;   // ... and what it asked for (stepEnd)
   static constexpr int kMaxCuts = 16;
@@ -146,7 +146,7 @@ struct Runner : RunnerCore {
       ++solves;
       sim::letOut(out);
       device.accept();
-      lastPoint = pi;
+      if (!tb.limits.empty()) lastPoint = pi;
       lastTime = pi.time;
       nextBreak = r.breakpoint;
       nextBound = r.boundStep;

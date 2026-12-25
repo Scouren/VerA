@@ -81,7 +81,7 @@ Device device(const Dir& dir, const std::string& name, const std::string& text) 
   d.nodes = reinterpret_cast<NodesFn>(symbol("_gpu_eval_nodes"));
   d.resist = reinterpret_cast<ResistFn>(symbol("_gpu_eval_nodes_resist"));
   d.setup = reinterpret_cast<SetupFn>(symbol("_gpu_setup"));
-  CHECK(d.nodes && d.resist && (!d.setup || d.m->setup));   // a control-flow kernel has a set-up on the CPU, none on a GPU
+  CHECK(d.nodes && d.resist && (!d.setup || d.m->setup));   // a long kernel, and one whose set-up reads flags, has none on a GPU
   if (!d.nodes || !d.resist) d.m = nullptr;
   return d;
 }
@@ -152,7 +152,7 @@ TEST(a_gpu_thread_computes_the_bits_of_eval_nodes) {
 TEST(a_gpu_thread_has_a_temperature_of_its_own) {
   Dir dir("gpu-temp");
   constexpr size_t n = 64, stride = 67, cards = 3;
-  for (size_t which : {0u, 1u, 3u}) {   // two planned models, one of the control-flow graph
+  for (size_t which : {0u, 1u, 3u}) {   // two without control flow, one with
     const std::string name = kKernelModels[which][0];
     const Device code = device(dir, name, kKernelModels[which][1]);
     const vams_model* m = code.m;
@@ -233,10 +233,12 @@ TEST(a_gpu_thread_has_the_limits_sources_and_tasks_of_eval_nodes) {
       env.simparam = simparam.data(), env.mfactor = mfactor.data(), env.param_given = round == 5 ? nullptr : given.data(), env.port_connected = round == 6 ? nullptr : ports.data();
       env.lim_prev = limPrev.data(), env.lim_next = limNext.data(), env.lim_rhs = limRhs.data(), env.lim_rhs_q = limRhsQ.data(), env.noise = noise.data(), env.ac = ac.data();
       env.bound_step = bound.data(), env.flow_mode = mode.data();
-      code.nodes(0, n, stride, V.data(), P.data(), nullptr, card.data(), T, 1e-9, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data(), status.data(), &env);
+      std::vector<double> cells(m->num_cache * stride + 1);
+      if (code.setup) code.setup(0, cards, stride, P.data(), nullptr, T, nullptr, cells.data());
+      code.nodes(0, n, stride, V.data(), P.data(), cells.data(), card.data(), T, 1e-9, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data(), status.data(), &env);
       vams_lane_env quiet = env;   // the outputs nobody wants
       quiet.lim_next = quiet.lim_rhs = quiet.lim_rhs_q = quiet.noise = quiet.ac = quiet.bound_step = nullptr, quiet.flow_mode = nullptr;
-      code.resist(0, n, stride, V.data(), P.data(), nullptr, card.data(), T, 1e-9, RES2.data(), JR2.data(), prev.data(), next.data(), status2.data(), &quiet);
+      code.resist(0, n, stride, V.data(), P.data(), cells.data(), card.data(), T, 1e-9, RES2.data(), JR2.data(), prev.data(), next.data(), status2.data(), &quiet);
       for (size_t i = 0; i < n; ++i) {
         std::vector<double> v(nodes), p(params), r(nodes), q(nodes), jr(entries), jq(entries), s(states + 1), t(states + 1), lp(limits + 1), ln(limits + 1), lr(nodes), lq(nodes), no(noises + 1), a(acs + 1);
         std::vector<uint8_t> g(params + 1), pc(m->num_terminals + 1), fm(m->num_flows + 1);

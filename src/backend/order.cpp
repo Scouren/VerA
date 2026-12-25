@@ -13,6 +13,9 @@
 //   * Nothing is put in front of something more urgent that stands behind a later branch. The block ends
 //     instead, with instructions that still wait for operands, as far as the processor looks ahead (window).
 //   * When more numbers are alive than there are registers, first what lets most of them die.
+// A batch keeps the order of the source where ours would move many more numbers to the stack and back (stackMoves): its
+// numbers are whole vectors. tests/bench/ir/mosp60.va with 16 registers: 260 ns per instance, 390 in our order; one instance
+// at a time gains by the order there as elsewhere.
 // Every branch stays, and nothing is computed differently: the results are the same bits.
 //
 // Rules of what may move (classify):
@@ -177,6 +180,7 @@ class Order {
     heights();
     places();
     if (!schedule()) return false;
+    if (lanes() && stackMoves(true) > stackMoves(false) + n_ / 4) return false;
     if (stats) {
       stats->items += items_, stats->blocks += way_.size();
       for (uint32_t i = 0; i < n_; ++i)
@@ -461,6 +465,12 @@ class Order {
     return c;
   }
 
+  bool lanes() const {   // a kernel for a vector of instances (cfg_kernel.cpp)
+    LLVMAttributeRef a = LLVMGetStringAttributeAtIndex(f_, LLVMAttributeFunctionIndex, kWholeFunction.data(), static_cast<unsigned>(kWholeFunction.size()));
+    unsigned len = 0;
+    const char* text = a ? LLVMGetStringAttributeValue(a, &len) : "";
+    return std::string_view(text, len) == "lanes";
+  }
   static bool isReal(LLVMTypeRef t) {
     LLVMTypeKind k = LLVMGetTypeKind(t);
     if (k == LLVMVectorTypeKind) k = LLVMGetTypeKind(LLVMGetElementType(t));
@@ -855,6 +865,54 @@ class Order {
     return total == items_;
   }
 
+  // How many numbers go to the stack and come back in the order found (`ours`), or in the source's: along the blocks as one
+  // line, with the machine's registers, of which the one goes whose next use is furthest.
+  size_t stackMoves(bool ours) const {
+    std::vector<uint32_t> line;
+    line.reserve(n_);
+    for (uint32_t k = 0; k < way_.size(); ++k) {
+      const uint32_t from = first_[way_[k]], to = first_[way_[k] + 1];
+      if (!ours) {
+        for (uint32_t i = from; i < to; ++i) line.push_back(i);
+        continue;
+      }
+      for (uint32_t i = from; i < to && op_[i] == LLVMPHI; ++i) line.push_back(i);
+      line.insert(line.end(), result_[k].begin(), result_[k].end());
+      for (uint32_t i = from; i < to; ++i)
+        if (!item_[i] && op_[i] != LLVMPHI) line.push_back(i);
+    }
+    Lists at;   // per number, where along the line it is used
+    at.build(n_, [&](const auto& add) {
+      for (uint32_t t = 0; t < line.size(); ++t)
+        for (uint32_t u = useFirst_[line[t]]; u < useFirst_[line[t] + 1]; ++u)
+          if (real_[uses_[u].def]) add(uses_[u].def, t);
+    });
+    std::vector<uint32_t> next(n_, 0), held;
+    std::vector<uint8_t> stored(n_, 0), in(n_, 0);
+    size_t moves = 0;
+    auto after = [&](uint32_t d) { return next[d] < at.of(d).size() ? at.of(d)[next[d]] : kNone32; };
+    auto hold = [&](uint32_t d) {
+      if (static_cast<int>(held.size()) >= m_.registers) {
+        const auto out = std::ranges::max_element(held, {}, after);
+        if (after(*out) != kNone32 && !stored[*out]) stored[*out] = 1, moves += !again(*out);
+        in[*out] = 0, *out = held.back(), held.pop_back();
+      }
+      in[d] = 1, held.push_back(d);
+    };
+    for (uint32_t t = 0; t < line.size(); ++t) {
+      const uint32_t i = line[t];
+      for (uint32_t u = useFirst_[i]; u < useFirst_[i + 1]; ++u) {
+        const uint32_t d = uses_[u].def;
+        if (!real_[d]) continue;
+        if (!in[d] && stored[d]) ++moves, hold(d);
+        while (after(d) <= t) ++next[d];
+      }
+      std::erase_if(held, [&](uint32_t d) { return after(d) == kNone32 ? in[d] = 0, true : false; });
+      if (real_[i] && !at.of(i).empty()) hold(i);
+    }
+    return moves;
+  }
+
   // The instructions into their places. And a number loaded from memory that nobody writes is loaded again for a
   // use far from the last one, instead of holding a register, or a place on the stack, all the way (reloads_).
   void apply() {
@@ -978,7 +1036,7 @@ Machine machineOf(const TargetInfo& t) {
   return m;
 }
 
-std::string OrderOptions::text() const { return on ? std::format("order-1 {} {}", live, reload) : "order0"; }
+std::string OrderOptions::text() const { return on ? std::format("order-2 {} {}", live, reload) : "order0"; }
 
 std::string orderModule(LLVMModuleRef mod, const TargetInfo& target, const OrderOptions& options, OrderStats* stats) {
   if (!options.on) return {};

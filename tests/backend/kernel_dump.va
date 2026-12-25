@@ -1,0 +1,21 @@
+//@ dump: kernel
+//@ args: --target-cpu=x86-64-v3
+// What the back end is handed: the blocks of the module, and its node form (the unknowns,
+// and per Jacobian entry when it is first known).
+`include "disciplines.vams"
+module tri3(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real g = 1m from (0:inf);
+  parameter real is = 1e-14 from (0:inf);
+  real v, i;
+  analog begin
+    v = V(a, b) - 0.5 * V(c);
+    if (v > 0.0)
+      i = is * (exp(v / $vt) - 1.0);
+    else
+      i = g * v * v;
+    I(a, b) <+ i + g * 2.0 * v;
+    I(c) <+ tanh(V(c)) * g / 4.0;
+  end
+endmodule

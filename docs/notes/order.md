@@ -28,6 +28,8 @@ memory rules and the check are our own. The rules of what may move are at the to
 * A long compact kernel (`kCompactKernel`) that calls the run-time library used to leave as bitcode for the LTO link and so without this
   pass (BSIM3, BSIM4). The link's inlining was worth less than 1 % there: such a kernel is now machine code before the link.
 
+* A batch keeps the source's order where ours moves over a quarter more numbers to the stack, counted with the machine's registers (`stackMoves`): mosp60.va with AVX2
+  260 ns per instance, 390 in our order. For one instance the count says nothing: there our order wins in spite of more moves.
 * A function with a block of more than 3,000 instructions is left alone: that is set-up code. In a new order LLVM's instruction selection
   took 7 s instead of 1 for BSIM-BULK's parameters (loads between stores, square in the block's length).
 

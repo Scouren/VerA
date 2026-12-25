@@ -229,7 +229,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   }
   if (kernelDump) {
     for (const ModelInput& in : models)
-      if (std::string gap = printKernelDump(*in.analog, codegen, c.target, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
+      if (std::string gap = printKernelDump(*in.analog, codegen, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
         c.diags.report(DiagId::Unimplemented).arg(gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
     return;
   }

@@ -96,7 +96,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 #endif
   o.emit = EmitKind::StaticLib;   // through the LLVM back end to object code (not linked)
   o.codegen.optLevel = selector >> 7;   // -O0 or -O1: fast, and both pipelines get exercised
-  o.codegen.pack = (selector & 0x40) ? PackMode::All : PackMode::Profitable;
+  o.codegen.freezeParams = (selector & 0x40) != 0;
   o.passes.verifyEach = true;
   o.includeDirs = {"stdlib"};
 

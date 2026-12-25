@@ -13,5 +13,6 @@ module frozen(a, b);
 endmodule
 // CHECK: const 60000
 // CHECK-NOT: param
-// CHECK: 0 param, 0 temp
-// CHECK-NOT: computed in setup
+// CHECK: none depends on the bias
+// CHECK: resist:const
+// CHECK-NOT: resist:param

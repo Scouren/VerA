@@ -12,10 +12,10 @@ params 4
   3 rs real default 0 range [0:inf)
 entries 9
   (a, I(a,ai)) G:const
-  (c, c) G:bias C:bias
-  (c, ai) G:bias C:bias
-  (ai, c) G:bias C:bias
-  (ai, ai) G:bias C:bias
+  (c, c) G:bias C:param
+  (c, ai) G:bias C:param
+  (ai, c) G:bias C:param
+  (ai, ai) G:bias C:param
   (ai, I(a,ai)) G:const
   (I(a,ai), a) G:bias
   (I(a,ai), ai) G:bias

@@ -1,10 +1,9 @@
 //@ dump: kernel
-//@ args: --target-cpu=x86-64-v3 --pack=off
-// What the plan has no node form for, and what the module gets instead: a ddt() that is
+//@ args: --target-cpu=x86-64-v3
+// Node forms with unknowns besides the nets: a ddt() that is
 // multiplied by something that depends on the bias cannot be moved to the node as a
 // charge (it gets an implicit unknown of its own, ddt0), and a potential contribution
-// needs a branch-current unknown (the node I(a,b)). Both get their node kernels from the
-// control-flow graph (cfg_kernel.cpp), and are OSDI devices (osdi_nonlinear_ddt.va,
+// needs a branch-current unknown (the node I(a,b)). Both are OSDI devices (osdi_nonlinear_ddt.va,
 // osdi_branch_flows.va).
 `include "disciplines.vams"
 module nonlinear(a, b);

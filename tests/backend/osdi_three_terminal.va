@@ -8,9 +8,10 @@
 // A three-terminal device with conditionals: a square-law transistor with channel-length
 // modulation, a gate-source charge and a gate-drain charge that is only there when the
 // drain is above the source. Each region of operation is one revision; in each, what the
-// OSDI host loads is compared with the AMIR interpreter. `describe` pins the pattern: no
-// current flows into the gate, so the entries of its row are reactive only, and the
-// entries (d, s) and (s, d) are resistive only.
+// OSDI host loads is compared with the AMIR interpreter. `describe` pins the pattern: the
+// ddt() that a bias condition switches is an unknown of its own (ddt0: its charge goes on
+// while its current is off, tests/run/ddt_bias_switch.va), the other one a charge of the
+// nodes, and the entries (d, s) and (s, d) are resistive only.
 `include "disciplines.vams"
 module nmos3(d, g, s);
   inout d, g, s;

@@ -412,7 +412,7 @@ struct Entry {
 #define VAMS_GM_ENTRY1(fn) {#fn, 1, &IrK::fn, nullptr},
 #define VAMS_GM_ENTRY2(fn) {#fn, 2, nullptr, &IrK::fn},
 #define VAMS_GM_ENTRY(fn, args) VAMS_GM_ENTRY##args(fn)
-const Entry kEntries[] = {VAMS_GM_FUNCTIONS(VAMS_GM_ENTRY)};
+const Entry kEntries[] = {VAMS_GM_FUNCTIONS(VAMS_GM_ENTRY){kLogPositive, 1, &IrK::logPositive, nullptr}};
 
 constexpr std::string_view kNative = "vams_gm_", kNativeFma = "vams_gm_fma_";
 
@@ -448,6 +448,7 @@ std::string_view mathName(Builtin b) {
 std::string_view mathCallee(std::string_view symbol) {
   for (std::string_view prefix : {kNativeFma, kNative})
     if (symbol.starts_with(prefix)) return symbol.substr(prefix.size());
+  if (symbol == laneName(kLogPositive, 1)) return kLogPositive;
   return {};
 }
 
@@ -455,7 +456,7 @@ LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes) {
   for (const Entry& e : kEntries) {
     if (e.name != name) continue;
     std::array<LLVMTypeRef, 2> params{x.vec(lanes), x.vec(lanes)};
-    if (lanes == 1 && !x.target.gpu) {
+    if (lanes == 1 && !x.target.gpu && name != kLogPositive) {
       // x86-64 with the instruction: past the library's question which CPU this is
       const std::string native = std::format("{}{}", x.target.fma && x.target.triple.starts_with("x86_64") ? kNativeFma : kNative, name);
       if (LLVMValueRef f = LLVMGetNamedFunction(x.mod, native.c_str())) return f;

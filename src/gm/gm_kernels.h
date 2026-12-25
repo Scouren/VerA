@@ -170,6 +170,7 @@ struct Kernels {
     return l.hi + l.lo;
   }
   static F logFull(F x) { return logSpecials(x, logCore(x, true)); }
+  static F logPositive(F x) { return O::sel(x < F(kInf), logCore(x, false), x); }   // x normal and positive, or infinite or a NaN
   static F log10(F x) {
     return O::branches() ? O::choose(ordinaryLog(x), [&] { return log10Core(x, false); }, [&] { return O::outOfLine("log10_full", &log10Full, x); }) : log10Full(x);
   }

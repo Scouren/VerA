@@ -18,7 +18,7 @@
 //
 // Nodes are the node form's (NodeTable): the module's nets in net order, the ports first
 // (the terminals), then the internal nets; then a flow node (is_flow) per branch whose
-// current is an unknown; then the implicit unknowns of the CFG kernels. Jacobian entries
+// current is an unknown; then the implicit unknowns. Jacobian entries
 // are the node form's. States are the variables that keep their value from one point to
 // the next. EXTEND(osdi): noise sources, collapsible pairs and op-vars are further tables
 // of the same kind.
@@ -714,7 +714,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
     LLVMTypeRef entryTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
     std::vector<LLVMValueRef> e;
     for (uint32_t i = 0; i < entries; ++i) {
-      const NodeForm::Entry& en = t.entries[i];
+      const NodeEntry& en = t.entries[i];
       uint32_t flags = (en.resist ? JACOBIAN_ENTRY_RESIST : 0u) | (en.react ? JACOBIAN_ENTRY_REACT : 0u);
       std::array<LLVMValueRef, 4> v{x.ci32(en.row), x.ci32(en.col), x.ci32(en.react ? l.inst_react_ptr + static_cast<uint32_t>(sizeof(double*)) * t.reactAt(i) : OSDI_NO_OFFSET), x.ci32(flags)};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));

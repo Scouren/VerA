@@ -128,6 +128,7 @@ void LLVMAddCallSiteAttribute(LLVMValueRef C, LLVMAttributeIndex Idx, LLVMAttrib
 LLVMMetadataRef LLVMMDStringInContext2(LLVMContextRef C, const char* Str, size_t SLen);
 LLVMMetadataRef LLVMMDNodeInContext2(LLVMContextRef C, LLVMMetadataRef* MDs, size_t Count);
 LLVMMetadataRef LLVMValueAsMetadata(LLVMValueRef Val);
+void LLVMReplaceMDNodeOperandWith(LLVMValueRef V, unsigned Index, LLVMMetadataRef Replacement);
 LLVMValueRef LLVMMetadataAsValue(LLVMContextRef C, LLVMMetadataRef MD);
 unsigned LLVMGetMDKindIDInContext(LLVMContextRef C, const char* Name, unsigned SLen);
 void LLVMSetMetadata(LLVMValueRef Val, unsigned KindID, LLVMValueRef Node);
@@ -136,6 +137,7 @@ unsigned LLVMGetEnumAttributeKindForName(const char* Name, size_t SLen);
 LLVMAttributeRef LLVMCreateStringAttribute(LLVMContextRef C, const char* K, unsigned KLength, const char* V, unsigned VLength);
 void LLVMRemoveEnumAttributeAtIndex(LLVMValueRef F, LLVMAttributeIndex Idx, unsigned KindID);
 LLVMAttributeRef LLVMGetStringAttributeAtIndex(LLVMValueRef F, LLVMAttributeIndex Idx, const char* K, unsigned KLen);
+const char* LLVMGetStringAttributeValue(LLVMAttributeRef a, unsigned* length);
 LLVMBuilderRef LLVMCreateBuilderInContext(LLVMContextRef C);
 void LLVMDisposeBuilder(LLVMBuilderRef Builder);
 void LLVMPositionBuilderBefore(LLVMBuilderRef Builder, LLVMValueRef Instr);

@@ -144,8 +144,8 @@ instructions wide/elab 206883
 instructions wide/hier 18581
 instructions wide/items 23412
 instructions wide/lex 2959701
-instructions wide/lower 3994572
-instructions wide/opt 10955906
+instructions wide/lower 4288202
+instructions wide/opt 11422829
 instructions wide/parse 3761895
 instructions wide/pp 695646
 instructions wide/sema 11959433

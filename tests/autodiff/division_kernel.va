@@ -1,8 +1,7 @@
 //@ check: backend
-//@ revisions: o2 o0 pack
+//@ revisions: o2 o0
 //@ eval: a=0.8 b=-0.3 c=0.4
 //@[o0] args: -O0
-//@[pack] args: --pack=all
 // The same quotients and remainders through the LLVM back end: scalar and batch
 // kernels against the interpreter.
 `include "disciplines.vams"

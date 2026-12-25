@@ -7,7 +7,7 @@
 //   <name>_setup       parameter- and temperature-only values, computed once, cached
 //   <name>_eval_nodes  one instance in the form a circuit simulator's matrix needs (the
 //                      node form): a residual per node (current, charge) and a sparse
-//                      Jacobian; packed vector math where planPacks() found packs
+//                      Jacobian; the derivatives along the unknowns in vectors
 //   <name>_eval_nodes_resist  the resistive slice of it (what a DC iteration needs)
 //   <name>_eval_nodes_batch   many instances; every operation is a full-width vector, one
 //                      instance per lane (math functions: gm_ir.cpp)
@@ -78,7 +78,6 @@ struct CodegenOptions {
   bool fastMath = false;         // --fast-math
   bool order = true;             // --no-order: a compact model's kernel keeps the order LLVM's passes left (src/backend/order.cpp)
   bool vectorMath = true;        // --no-vector-math: math functions once per lane in vector code (the same results)
-  PackMode pack = PackMode::Profitable;   // --pack=off|profitable|all
   bool freezeParams = false;     // --freeze-params
   unsigned units = 0;            // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)
   std::vector<GpuTarget> gpu;    // --gpu: with --emit=shared|lib, images in the library; alone, the image is the output
@@ -113,50 +112,18 @@ struct TargetInfo {
   bool avx2 = false, avx512 = false, fma = false, gpu = false;
 };
 std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& options);
-// Is a pack of this math built-in at this width worth anything?
-bool hasVectorMath(const TargetInfo& target, Builtin b, unsigned lanes);
-
 // The node form of a module: what a circuit simulator stamps. A contribution
 // `I(p, n) <+ i + ddt(q)` adds +i to the resistive residual of node p and -i to that of
 // node n, and +q / -q to their reactive residuals (charges; the simulator
 // differentiates). The Jacobian is the list of (row node, column node) pairs that can be
-// non-zero, each with a resistive value dI/dV and a reactive value dQ/dV.
-//
-// `ddt` must sit linearly in a flow contribution for this: value = R + d/dt(Q) with a
-// coefficient that does not depend on the bias. `ddt` says how each value depends on
-// ddt(); a contribution whose value is Nonlinear cannot be expressed as a node charge
-// (it needs an extra unknown per operator), and neither can a potential contribution
-// (it needs a branch-current unknown): then `ok` is false and `why` says what is missing.
-struct NodeForm {
-  enum class Ddt : uint8_t { None, Linear, Nonlinear };
-  struct Entry {
-    uint32_t row = 0, col = 0;   // net indices: d(residual of row) / d(potential of col)
-    bool resist = false, react = false;
-    BindingTime resistTime = BindingTime::Const, reactTime = BindingTime::Const;   // latest binding time of the summed terms
-  };
-  bool ok = false;
-  std::string why;                   // when !ok
-  std::vector<Ddt> ddt;              // per instruction
-  std::vector<Entry> entries;        // sorted by (row, col)
-  std::vector<uint8_t> nodeResist, nodeReact;   // per net: does a current / a charge reach it?
-  uint32_t resistEntries = 0, reactEntries = 0;
-  bool constResist = true, constReact = true;   // no entry of that kind depends on the bias
-  uint32_t entry(uint32_t row, uint32_t col) const;   // index into entries, or kNone32
+// non-zero, each with a resistive value dI/dV and a reactive value dQ/dV. What has no such
+// form (a potential contribution, a ddt() that does not enter linearly) gets an unknown of
+// its own (cfg_kernel.cpp).
+struct NodeEntry {
+  uint32_t row = 0, col = 0;   // nodes: d(residual of row) / d(potential or flow of col)
+  bool resist = false, react = false;
+  BindingTime resistTime = BindingTime::Const, reactTime = BindingTime::Const;   // latest binding time of the summed terms
 };
-// `m` must be a single block (if-converted); `bt` its binding times.
-NodeForm planNodeForm(const AmirModule& m, std::span<const BindingTime> bt);
-
-// A module as the back end sees it: if-converted, simplified, annotated.
-struct KernelPlan {
-  AmirModule m;
-  std::vector<BindingTime> bt;
-  PackPlan packs;
-  NodeForm nodes;
-  std::string error;   // verification failure: a compiler bug
-};
-// --dump=kernel: the node form after the plan (printKernelPlan): entries and binding times.
-void printNodeForm(const KernelPlan& k, const StringInterner& strings, std::string& out);
-KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target);
 
 // One module to generate code for.
 struct ModelInput {
@@ -308,7 +275,7 @@ bool hasContributions(const AmirModule& m);        // of any kind
 // operator, a function that depends on the simulator's context, a system task unless
 // `skipSysTasks`), or empty.
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm = false);   // pointForm: what eval_point lacks (it has port and keyed branch flows)
-// Do the CFG kernels of `m` call the run-time library (vams_env, runtime/vams_model.h)?
+// Do the kernels of `m` call the run-time library (vams_env, runtime/vams_model.h)?
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks);
 bool amirDomainChecks(const AmirModule& m);   // compiled with --domain-errors, and it has operations to check
 // The math library's functions as object code for `target`, for tests and measurements
@@ -335,8 +302,8 @@ std::string compileGpuImage(std::span<const ModelInput> models, const StringInte
 // Image number `index` of a module as an object of its library.
 ObjectCode compileGpuBlob(const ModelInput& in, size_t index, const StringInterner& strings, const CodegenOptions& options, const GpuTarget& gpu, const TargetInfo& host);
 
-// --dump=kernel for one analog module: the plan (planned kernels) or the CFG kernels' node
-// table, and which batch kernel the module gets. Returns what cannot be compiled, or empty.
-std::string printKernelDump(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target, const StringInterner& strings, std::string& out);
+// --dump=kernel for one analog module: the body the kernels are made of, how a batch runs, the node form. Returns what
+// the kernels cannot compile, or nothing.
+std::string printKernelDump(const AmirModule& m, const CodegenOptions& options, const StringInterner& strings, std::string& out);
 
 }  // namespace vams

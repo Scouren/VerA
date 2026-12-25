@@ -18,8 +18,7 @@ abi-osdi.md, the math library in mathlib.md.
   (`<m>_setup_env`, `SetupPlan`), phis included where the card decides the branch.
 * **Tangents in vectors.** One instance's derivatives go along the unknowns in vectors of 4 lanes, from the
   probes to the rows, through phis, memory cells and spill slots. Eight lanes were slower: a compact model has 4
-  to 10 unknowns. The planned (straight-line) kernels do the same after the fact: tangent_pack.cpp looks for
-  the families of isomorphic tangent instructions and packs them where the estimated cost falls.
+  to 10 unknowns.
 * **No test for zero tangents except where a slope can be infinite.** The interpreter gives 0 for `slope * 0`
   whatever the slope is. The kernels test only for ln, sqrt, pow and the inverse functions, whose slope can be
   infinite where the value is finite. For products, exp and quotients an infinite slope means an infinite or
@@ -198,7 +197,7 @@ other cards; 19 cells of state). HiSIM2 runs 30 % more instructions than openvaf
 
 A lane kernel ran every path of a model, in parts that passed 512-bit values through memory. Now:
 * regions (wfv.cpp `plan`): what one side of a branch dominates is laid out together and skipped if no lane goes there,
-  from a cost of 100 on; a counter that is the same for all lanes stays one number (both from the audit of Dec 23);
+  from a cost of 50 on; a counter that is the same for all lanes stays one number (both from the audit of Dec 23);
 * the vector kernel stays one function, as the scalar one does (a quarter to a third fewer instructions);
 * what has no lanes (operators with a history, strings) goes through `emitLaneLoop` in groups of a vector: a column's line
   is touched once per group, and the card is gathered again only if a group has another one;
@@ -240,7 +239,7 @@ output in the first-level cache, which a batch does not):
 | Switch | Effect |
 |---|---|
 | `VAMSC_CFG_CACHE=0` | no set-up cache |
-| `VAMSC_TANGENT_LANES=0` | scalar tangents (both kernel families) |
+| `VAMSC_TANGENT_LANES=0` | scalar tangents |
 | `VAMSC_DIRECT_FLOWS=0` | every branch keeps its flow unknown |
 | `VAMSC_OSDI_GENERAL=1` | OSDI callbacks from vams_osdi.c instead of the emitted ones |
 | `VAMSC_KEPT_MATH=0`, `VAMSC_PACKED_CACHE=0` | the library's math; a double per cached value |
@@ -249,7 +248,6 @@ output in the first-level cache, which a batch does not):
 | `VAMSC_OBSERVER_STATS=1` | the variables an instance still carries |
 | `VAMSC_CFG_LANES=0` | batches one instance after the other |
 | `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module of a library |
-| `VAMSC_TANGENT_STATS=1` or `2` | what tangent_pack.cpp found |
 
 * tools/gm/ab_osdi.c: two libraries of one source, bit for bit (`check`) and in turns (`time`).
   tools/osdi_compare.c: libraries of two compilers (values with tolerances).

@@ -77,8 +77,22 @@ struct Sim::VpiHost final : vpi::Host {
     LogicVec value;
     double real = 0.0;
     uint64_t at = 0;
+    uint32_t serial = 0;   // which put this is: a slot is used again (its event keeps it, and its handle: b = object << 32 | serial)
   };
   std::vector<Put> puts;
+  std::vector<uint32_t> freePuts;
+  uint32_t putSerial = 0;
+  std::unordered_map<uint64_t, std::vector<uint32_t>> livePuts;   // (object, element) -> the puts on it still to come
+  static uint64_t putKey(const Put& p) { return (uint64_t(p.obj) << 32) | p.elem; }
+  Put* livePut(uint64_t id, uint32_t serial) { return id < puts.size() && puts[id].live && puts[id].serial == serial ? &puts[id] : nullptr; }
+  void endPut(Put& p) {
+    const uint32_t id = static_cast<uint32_t>(&p - puts.data());
+    p.live = false;
+    freePuts.push_back(id);
+    auto it = livePuts.find(putKey(p));
+    std::erase(it->second, id);
+    if (it->second.empty()) livePuts.erase(it);
+  }
 
   // ---- callbacks ----
   struct Watch {
@@ -1744,16 +1758,14 @@ struct Sim::VpiHost final : vpi::Host {
       return failObj("VPI-REL", "vpi_handle: an event expression has no relationship " + std::to_string(type));
     }
     if (isObjType(ref->type)) {
+      if (isExprHandle(ref)) {   // a vpiVarSelect or vpiMemoryWord of an expression
+        if (type == vpiParent) return objHandle(s.exprs[ref->a].a);
+        if (type == vpiIndex) return exprHandle(s.extra[s.exprs[ref->a].b + s.extra[s.exprs[ref->a].b]], static_cast<uint32_t>(ref->b));   // the rightmost index
+        if (type == vpiModule) return scopeHandle(moduleOf(static_cast<uint32_t>(ref->b)));
+        return failObj("VPI-REL", "vpi_handle: no such relationship from a select");
+      }
       uint32_t id = static_cast<uint32_t>(ref->a);
       const Object& o = s.objects[id];
-      if (ref->type == vpiVarSelect || ref->type == vpiMemoryWord) {
-        if (isExprHandle(ref)) {
-          if (type == vpiParent) return objHandle(s.exprs[ref->a].a);
-          if (type == vpiIndex) return exprHandle(s.extra[s.exprs[ref->a].b + s.extra[s.exprs[ref->a].b]], static_cast<uint32_t>(ref->b));   // the rightmost index
-          if (type == vpiModule) return scopeHandle(moduleOf(static_cast<uint32_t>(ref->b)));
-          return failObj("VPI-REL", "vpi_handle: no such relationship from a select");
-        }
-      }
       switch (type) {
         case vpiModule: return scopeHandle(moduleOf(o.scope));
         case vpiScope: return scopeHandle(o.scope);
@@ -1968,7 +1980,7 @@ struct Sim::VpiHost final : vpi::Host {
         return failObj("VPI-REL", "vpi_handle: a system task or function call has no relationship " + std::to_string(type));
       }
       case vpiSchedEvent:
-        if (type == vpiExpr || type == vpiParent) return objHandle(puts[ref->a].obj);
+        if (type == vpiExpr || type == vpiParent) return objHandle(static_cast<uint32_t>(ref->b >> 32));
         return failObj("VPI-REL", "vpi_handle: a scheduled event has no relationship " + std::to_string(type));
       default: break;
     }
@@ -3388,7 +3400,7 @@ struct Sim::VpiHost final : vpi::Host {
         break;
       }
       case vpiSchedEvent:
-        if (prop == vpiScheduled) return puts[o->a].live && puts[o->a].at >= s.now;
+        if (prop == vpiScheduled) return livePut(o->a, static_cast<uint32_t>(o->b)) != nullptr;
         break;
       case vpiModPath:
         if (prop == vpiPathType) return vpiPathFull;
@@ -4395,7 +4407,7 @@ struct Sim::VpiHost final : vpi::Host {
     bool returnEvent = (flags & vpiReturnEvent) != 0;
     if (mode == vpiCancelEvent) {
       if (o->type != vpiSchedEvent) return failObj("VPI-ARG", "vpi_put_value: vpiCancelEvent takes a vpiSchedEvent handle");
-      puts[o->a].live = false;   // cancelling an event that happened is no error
+      if (Put* p = livePut(o->a, static_cast<uint32_t>(o->b))) endPut(*p);   // cancelling an event that happened is no error
       return nullptr;
     }
     if (o->type == vpiSysFuncCall && o->c == 0) {
@@ -4493,21 +4505,24 @@ struct Sim::VpiHost final : vpi::Host {
     if (t->type != vpiSimTime && t->type != vpiScaledRealTime) return failObj("VPI-ARG", "vpi_put_value: the delay is vpiSimTime or vpiScaledRealTime");
     uint64_t at = s.now + ticksOf(t, ob.scope);
     // Inertial: every event scheduled on the object goes; transport: those later than this one.
-    for (Put& p : puts) {
-      if (!p.live || p.obj != id || p.elem != elem) continue;
-      if (mode == vpiInertialDelay || (mode == vpiTransportDelay && p.at > at)) p.live = false;
-    }
+    if (auto it = livePuts.find((uint64_t(id) << 32) | elem); it != livePuts.end())
+      for (uint32_t other : std::vector<uint32_t>(it->second))
+        if (mode == vpiInertialDelay || (mode == vpiTransportDelay && puts[other].at > at)) endPut(puts[other]);
     Put p;
     p.obj = id, p.elem = elem, p.lo = lo, p.width = width, p.isReal = real, p.at = at, p.event = isEvent;
     if (real) p.real = v.r;
     else p.value = v.v;
+    p.serial = ++putSerial;
     uint32_t pid = static_cast<uint32_t>(puts.size());
-    puts.push_back(std::move(p));
+    if (freePuts.empty()) puts.emplace_back();
+    else pid = freePuts.back(), freePuts.pop_back();
+    puts[pid] = std::move(p);
+    livePuts[putKey(puts[pid])].push_back(pid);
     Event ev;
     ev.kind = Event::VpiPut;
-    ev.a = pid;
+    ev.a = pid, ev.b = putSerial;
     s.schedule(at, std::move(ev), at == s.now ? 1 : 0);
-    return returnEvent ? make(vpiSchedEvent, pid) : nullptr;
+    return returnEvent ? make(vpiSchedEvent, pid, uint64_t(id) << 32 | putSerial) : nullptr;
   }
   void trigger(uint32_t id, uint32_t elem) {
     LogicVec& cur = s.objVal(id, elem);
@@ -5233,6 +5248,8 @@ void Sim::vpiChanged(uint32_t obj) {
     vpi::Callback* cb = v.callback(id);
     if (!cb || cb->removed) continue;
     // What changed: the watched object, or the elements of a watched array.
+    Obj* const on = w->obj;   // (`w` is gone after the first callback: it may register others)
+    const bool elements = !w->elems.empty();
     std::vector<std::pair<Obj*, Value>> fired;
     bool sg = false;
     int32_t k = 0;
@@ -5289,12 +5306,12 @@ void Sim::vpiChanged(uint32_t obj) {
         else v.clearError();
       }
       int32_t index = 0;
-      if (!w->elems.empty() && what->c) {
+      if (elements && what->c) {
         std::string suf = vpi->elemSuffix(obj, static_cast<uint32_t>(what->c - 1));
         index = static_cast<int32_t>(std::strtol(suf.c_str() + suf.rfind('[') + 1, nullptr, 10));   // 27.33.1: of the rightmost range
       }
       // The callback reports the object it was registered on (27.33.1).
-      Obj* reported = !w->elems.empty() ? v.make(w->obj->type, w->obj->a, 0, 0) : what;
+      Obj* reported = elements ? v.make(on->type, on->a, 0, 0) : what;
       v.fire(*cb, reported, tp, vp, index);
     }
   }
@@ -5401,9 +5418,10 @@ void Sim::vpiReadOnly() {
 
 void Sim::vpiExecute(const Event& ev) {
   if (ev.kind != Event::VpiPut) return;
-  VpiHost::Put& p = vpi->puts[ev.a];
-  if (!p.live) return;
-  p.live = false;
+  VpiHost::Put* due = vpi->livePut(ev.a, ev.b);
+  if (!due) return;
+  const VpiHost::Put p = *due;
+  vpi->endPut(*due);
   if (p.event) return vpi->trigger(p.obj, p.elem);
   Value v;
   v.isReal = p.isReal;

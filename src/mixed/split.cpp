@@ -1723,7 +1723,7 @@ struct Splitter {
   // Whether the hierarchical name `n`, read in module m, is a digital object: through
   // instances and generate blocks, from here or from a module above (LRM 6.7). `path` as the
   // digital program spells it.
-  bool hierDigital(ModuleInfo& m, uint32_t n, const DeclInfo*& found, const ModuleInfo*& of, std::string& path) {
+  bool hierDecl(ModuleInfo& m, uint32_t n, const DeclInfo*& found, ModuleInfo*& of, std::string& path, bool& element) {
     std::vector<std::pair<std::string, std::string>> comps;   // name, `[k]`
     for (uint32_t x = n; x;) {
       std::string index;
@@ -1787,13 +1787,21 @@ struct Splitter {
       }
       path += comps[k].first + comps[k].second + ".";
     }
-    if (!comps.back().second.empty()) return false;
     path += comps.back().first;
     auto d = cur->decls.find(comps.back().first);
-    if (d == cur->decls.end() || !discreteRead(d->second)) return false;
+    if (d == cur->decls.end()) return false;
     found = &d->second;
     of = cur;
+    element = !comps.back().second.empty();
     return true;
+  }
+  // ... a discrete one, whole; `event`: or a named event, or one of an array of them.
+  bool hierDigital(ModuleInfo& m, uint32_t n, const DeclInfo*& found, const ModuleInfo*& of, std::string& path, bool event = false) {
+    ModuleInfo* in = nullptr;
+    bool element = false;
+    if (!hierDecl(m, n, found, in, path, element)) return false;
+    of = in;
+    return (event && found->kind == DeclInfo::Event) || (!element && discreteRead(*found));
   }
 
   // ---- reads of discrete objects in the analog program (LRM 7.3.1, 7.3.2) ----
@@ -2207,9 +2215,11 @@ struct Splitter {
     uint32_t ex = lhs(item);
     if (!ex) return false;
     if (kind(ex) == NodeKind::Call) return false;   // cross, above, timer, initial_step, ...
-    uint32_t name = lvalueName(ex);
-    if (name == kNone32) return false;
-    DeclInfo* d = find(m, name);
+    const uint32_t name = lvalueName(ex);
+    const DeclInfo* d = name == kNone32 ? nullptr : find(m, name);
+    const ModuleInfo* of = nullptr;
+    std::string path;
+    if (!d && !hierDigital(m, ex, d, of, path, true)) return false;   // `u.e`, `g[0].u.q`: the digital program resolves the name
     return d && (d->kind == DeclInfo::Event || discreteRead(*d) || d->kind == DeclInfo::Var);
   }
   void rewriteAnalogEvent(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, uint32_t ctl) {

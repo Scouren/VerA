@@ -293,7 +293,7 @@ struct Mixed : RunnerCore {
   }
   // The tentative solution is final.
   bool finish() {
-    if (!acc || newPoint) return true;   // none, or it is final already
+    if (!acc || prev == acc) return true;   // none, or it is final already
     // LRM 5.10.2: final_step happens at the end $finish makes, in either half, too.
     if (!accInfo.finalStep && !result.initialFinish && (result.finish || (dig->finished() && dig->status() == 0 && timeOf(dig->now(), *acc) <= *acc))) {
       finalTime = *acc;

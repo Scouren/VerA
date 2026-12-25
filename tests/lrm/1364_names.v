@@ -14,16 +14,16 @@ module t; integer t; integer v; initial begin v=3; t=1; #1 `C("v",t.v,3) end end
 module c; reg p; integer r; initial begin p=0; #1 r=p.k; `C("r",r,8) end endmodule
 module p; integer k; initial k=8; c u(); endmodule
 
-//= genblk_no_name_for reject --std=1364-2005
+//= genblk_no_name_for reject VA0810 --std=1364-2005
 module t; genvar i; for(i=0;i<1;i=i+1) begin localparam Q=1; end initial $display("ok=1 %d",genblk1[0].Q); endmodule
 
-//= rej_real_index reject --std=1364-2005
+//= rej_real_index reject VA0802 --std=1364-2005
 module t; reg [7:0] a; real r; initial a[r]=1; endmodule
 
-//= rej_real_part reject --std=1364-2005
+//= rej_real_part reject VA0802 --std=1364-2005
 module t; reg [7:0] a; real r; wire [1:0] w=a[r+:2]; endmodule
 
-//= rej_real_bit reject --std=1364-2005
+//= rej_real_bit reject VA0802 --std=1364-2005
 module t; real r; wire w=r[0]; endmodule
 
 //= force_release_bit ok --std=1364-2005

@@ -103,7 +103,7 @@ module m(p); inout p; electrical p; wire n; mid u(n); electrical u.l.a; analog b
 module c; event e[0:1]; event s; initial begin #3 ->e[1]; #2 ->e[0]; #5 ->s; end endmodule
 module m(p); inout p; electrical p; integer k,g,r; c u(); generate if(1) begin:b c v(); end endgenerate analog begin V(p)<+0; @(initial_step) begin k=0; g=0; r=0; end @(u.e[1]) k=k+1; @(b.v.s) g=g+1; @($root.m.u.s) r=r+1; if($abstime>15n) begin `C("k",k,1,0) `C("g",g,1,0) `C("r",r,1,0) end end endmodule
 
-//= rej_analog_variable_event reject
+//= rej_analog_variable_event reject VA1303
 // 6.7.1: an analog variable of an instance is not read from outside
 module c(p); inout p; electrical p; real x; analog begin x=1; V(p)<+x; end endmodule
 module m(p); inout p; electrical p; integer k; c u(p); analog begin @(u.x) k=k+1; end endmodule
@@ -130,7 +130,7 @@ module m(p); inout p; electrical p; integer f,g,c,d1,d2,a1,ca; initial begin g=$
 // 9.5.1: the descriptors the analog block opens are no other's; closed in one half, closed in the other
 //! solve
 //! time 0,1n,5n,9n
-module m(p); inout p; electrical p; integer f,h,k,c,g,ec; reg [23:0] t; analog begin V(p)<+0; @(initial_step) h=$fopen("h.txt","w"); @(timer(3n)) $fwrite(h,"one\n"); @(timer(5n)) $fclose(h); end initial begin f=$fopen("f.txt","w"); #1 k=$fopen("k.txt","w"); `D("differ",(f!=h)&&(h!=k)&&(f!=k)&&(h!=0),1'b1) #3 $fwrite(h,"two\n"); #3 g=$fopen("h.txt","r"); c=$fgets(t,g); `D("one",t,"ne\n") c=$fgets(t,g); `D("two",t,"wo\n") `D("closed",$ftell(h)==-1,1'b1) end endmodule
+module m(p); inout p; electrical p; integer f,h,k,c,g,ec; reg [31:0] t; analog begin V(p)<+0; @(initial_step) h=$fopen("h.txt","w"); @(timer(3n)) $fwrite(h,"one\n"); @(timer(5n)) $fclose(h); end initial begin f=$fopen("f.txt","w"); #1 k=$fopen("k.txt","w"); `D("differ",(f!=h)&&(h!=k)&&(f!=k)&&(h!=0),1'b1) #3 $fwrite(h,"two\n"); #3 g=$fopen("h.txt","r"); c=$fgets(t,g); `D("one",t,"one\n") c=$fgets(t,g); `D("two",t,"two\n") `D("closed",$ftell(h)==-1,1'b1) end endmodule
 
 //= bus_bits_to_mixed ok
 // 6.5: the bits and slices of a digital vector net connect to instances with an analog part

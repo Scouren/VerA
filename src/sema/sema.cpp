@@ -3878,14 +3878,14 @@ class Analyzer {
       return fold(call1(Builtin::Clog2, e, Type::Integer, n));
     }
     // A Long: its low and high halves, one call (Builtin::Clog2 of two integers); or the
-    // width for a value wider than 64 bits whose held bits are negative (its high bits are ones).
+    // width for a signed value wider than 64 bits whose held bits are negative (its high bits are ones).
     HExprId u = toLong(e, w), zero = longConst(0, 64, n);   // zero-extended
     HExprId halves[2] = {fold(add(HOp::Cvt, Type::Integer, u.v, 0, n)),
                          fold(add(HOp::Cvt, Type::Integer, fold(add(HOp::Shr, Type::Long, u.v, longConst(32, 64, n).v, n)).v, 0, n))};
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.insert(m_.extra.end(), {2u, halves[0].v, halves[1].v});
     HExprId bits = fold(add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::Clog2), x, n));
-    if (w <= 64) return bits;
+    if (w <= 64 || !(shape & kSignedShape)) return bits;
     HExprId negative = fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpLt, Type::Long, u.v, zero.v, n).v, 0, n));
     return fold(select(negative, intImm(static_cast<int32_t>(w), n), bits, Type::Integer, n));
   }

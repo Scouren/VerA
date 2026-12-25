@@ -419,20 +419,20 @@ class Preprocessor {
           diags_.report(DiagId::PpMacroRedefined, spanOf(s.loc(nameTok), s.kinds[nameTok]))
               .arg(name)
               .label("redefined here")
-              .secondary(spanOf(prev->second.nameLoc.raw, TokenKind::Identifier), "previous definition")
+              .secondary(spanOf(prev->second->nameLoc.raw, TokenKind::Identifier), "previous definition")
               .help("use `undef " + name + " first if the change is intended");
-        macros_[name] = std::move(def);
+        macros_[name] = std::make_shared<MacroDef>(std::move(def));
         return eol;
       }
       case Directive::Undef:
         if (needName("a macro name")) {
           auto m = macros_.find(std::string(identName(textAt(s.loc(i + 1), s.kinds[i + 1]))));
           const std::string undefined(identName(textAt(s.loc(i + 1), s.kinds[i + 1])));
-          if (vamsEnable_ && (isPredefinedMacro(undefined) || (m != macros_.end() && m->second.predefined))) {   // it stays (LRM 10.4)
+          if (vamsEnable_ && (isPredefinedMacro(undefined) || (m != macros_.end() && m->second->predefined))) {   // it stays (LRM 10.4)
             diags_.report(DiagId::PpPredefinedMacro, spanOf(s.loc(i + 1), s.kinds[i + 1])).arg("`undef`").arg(undefined).label("it stays defined (LRM 10.4)");
           } else if (m == macros_.end()) {
             diags_.report(DiagId::PpUndefUnknown, spanOf(s.loc(i + 1), s.kinds[i + 1])).arg(undefined).label("no `define of it is in force here (IEEE 1364-2005 19.3.2)");
-          } else if (!m->second.predefined) {
+          } else if (!m->second->predefined) {
             macros_.erase(m);
           }
         }
@@ -855,7 +855,7 @@ class Preprocessor {
     uint32_t tick = s.loc(i);
     std::string name(identName(textAt(tick, TokenKind::TickIdentifier).substr(1)));
     auto it = macros_.find(name);
-    if ((name == "__LINE__" || name == "__FILE__") && (it == macros_.end() || it->second.predefined)) {
+    if ((name == "__LINE__" || name == "__FILE__") && (it == macros_.end() || it->second->predefined)) {
       // LRM 10.7: the current line and file of the source (as `line renumbered them; the
       // file as it was opened), defined afresh at each use.
       SourceLoc at{tick};
@@ -875,13 +875,13 @@ class Preprocessor {
       FileId f = sm_.addVirtualFile("<predefined>", "`define " + name + " " + body + "\n");
       processFile(f, 0);
       it = macros_.find(name);
-      if (it != macros_.end()) it->second.predefined = true;
+      if (it != macros_.end()) it->second->predefined = true;
     }
     if (it == macros_.end() && vamsEnable_ && isPredefinedMacro(name)) {   // used as text: 1
       FileId f = sm_.addVirtualFile("<predefined>", "`define " + name + " 1\n");
       processFile(f, 0);
       it = macros_.find(name);
-      it->second.predefined = true;
+      it->second->predefined = true;
     }
     if (it == macros_.end()) {
       auto b = diags_.report(DiagId::PpUndefinedMacro, spanOf(tick, TokenKind::TickIdentifier));
@@ -891,7 +891,8 @@ class Preprocessor {
       else b.help("define it with `define " + name + " ..., or pass `-D " + name + "` on the command line");
       return i;
     }
-    MacroDef& def = it->second;
+    const std::shared_ptr<MacroDef> held = it->second;   // a file that its text includes may define it anew
+    MacroDef& def = *held;
     DiagSpan callSpan = spanOf(tick, TokenKind::TickIdentifier);
     DiagSpan defSpan = spanOf(def.nameLoc.raw, TokenKind::Identifier);
     uint32_t last = i;
@@ -1048,7 +1049,7 @@ class Preprocessor {
   TokenStream& out_;
   FileId curFile_;            // the file processFile is reading, and its include depth
   uint32_t curDepth_ = 0;
-  std::map<std::string, MacroDef> macros_;
+  std::map<std::string, std::shared_ptr<MacroDef>> macros_;
   protect::KeyRing keys_;                         // --protect-keys, --protect-key, --protect-iv
   std::unique_ptr<protect::Protector> protector_;   // made at the first `pragma protect   // cold: touched only at directives and macro calls
   uint8_t activeLangs_;

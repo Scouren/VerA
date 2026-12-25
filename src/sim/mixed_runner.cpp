@@ -238,10 +238,23 @@ struct Mixed : RunnerCore {
       lastProbe[k] = mem[l.cell];
     }
     if (moved) dig->touch(tickAtOrBefore(t));
+    if (prev) return;
+    // 8.4.1: the analog initial blocks and the DC point come before the digital initial blocks
+    for (size_t k = 0; k < links.outputs.size(); ++k)
+      if (const MixedLinks::Link& l = links.outputs[k]; l.cell < mem.size() && outputValue(l, mem, false) != lastOutput[k]) {
+        lastOutput[k] = outputValue(l, mem, false);
+        dig->writeNow(l.sig, lastOutput[k], l.elem);
+      }
   }
 
   // A tentative solution at t, from the last final one.
-  bool solve(double t, int depth = 0) {
+  bool solve(double t) {
+    if (!attempt(t)) return false;
+    publishProbes(t);
+    return true;
+  }
+  // ... of which the digital half knows nothing yet: the step may turn out too long.
+  bool attempt(double t, int depth = 0) {
     PointInfo pi;
     pi.time = t;
     pi.since(prev ? t - *prev : 0.0);
@@ -271,22 +284,13 @@ struct Mixed : RunnerCore {
     if (options.observer && prev && pi.dt > 0 && !std::isfinite(r.retryAt) && depth < 16) {
       int verdict = options.observer->converged(t, pi.dt, pi.analysis, x);
       if (verdict == 1 && restart > 0.0) verdict = 2;   // no step to halve: the left limit stands
-      if (verdict == 1) return solve(*prev + (t - *prev) / 2, depth + 1);
-      if (verdict == 2) return solve(t, depth + 1);
+      if (verdict == 1) return attempt(*prev + (t - *prev) / 2, depth + 1);
+      if (verdict == 2) return attempt(t, depth + 1);
     }
     std::swap(result, trial);
     xAcc = x;
     accInfo = pi;
     acc = t;
-    publishProbes(t);
-    if (first) {   // 8.4.1: the analog initial blocks and the DC point come before the digital initial blocks
-      std::span<const double> mem = cells.evaluated();
-      for (size_t k = 0; k < links.outputs.size(); ++k)
-        if (const MixedLinks::Link& l = links.outputs[k]; l.cell < mem.size() && outputValue(l, mem, false) != lastOutput[k]) {
-          lastOutput[k] = outputValue(l, mem, false);
-          dig->writeNow(l.sig, lastOutput[k], l.elem);
-        }
-    }
     return true;
   }
 
@@ -442,8 +446,9 @@ struct Mixed : RunnerCore {
   // One analog step to t_end (before the next digital event).
   bool step(double tEnd) {
     double base = *acc;
-    if (!accept(tEnd)) return false;
+    if (*acc != tEnd && !finish()) return false;
     if (stopRun) return true;
+    if (!attempt(tEnd)) return false;
     for (int cut = 0; cut < 16 && accInfo.dt > 0; ++cut) {
       double at = result.retryAt;
       if (!std::isfinite(at)) break;
@@ -452,8 +457,9 @@ struct Mixed : RunnerCore {
         status = kRunFailed;
         return false;
       }
-      if (!solve(at)) return false;
+      if (!attempt(at)) return false;
     }
+    publishProbes(*acc);
     deliverEvents();
     return runDigital(tickAtOrBefore(*acc));
   }

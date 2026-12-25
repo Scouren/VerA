@@ -1,0 +1,22 @@
+//@ args: --run
+// Under step control a crossing without tolerances of its own is located too, to reltol of the step; and the corners of
+// the transition are points.
+//! solve
+//! print none
+//! tolerance
+//! time 0, 1u, 2u, 3u
+`include "disciplines.vams"
+module tol_corner();
+  electrical a;
+  ground g;
+  electrical g;
+  integer n, corners;
+  real x;
+  analog begin
+    @(timer(0.3u)) n = 1;
+    @(cross(V(a) - 0.5, +1)) x = $abstime;
+    V(a, g) <+ transition(n ? 1.0 : 0.0, 0, 10n);
+    if (abs($abstime - 0.3u) < 1e-15 || abs($abstime - 0.31u) < 1e-15) corners = corners + 1;
+    if ($abstime == 3u) $strobe("crossing ok=%0d corners=%0d", abs(x - 0.305u) < 1e-3 * 0.305u, corners);
+  end
+endmodule

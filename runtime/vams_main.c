@@ -3,7 +3,7 @@
  *
  *   ./model [name=value]... [--batch N] [--bench N] [--raw] [--list]
  *   ./model [--param NAME=VALUE]...   a program built from a source with `//!` lines runs
- *                that testbench, as `vamsc --run` does (runtime/vams_tb.cpp)
+ *                that testbench, as `vamsc --run` does (runtime/vams_tb.cpp); --tolerance=... as there
  *   ./model --device=lib:LIB.so | --device=osdi:LIB.osdi [--param ...]   the same testbench
  *                through a library built from the same source (runtime/vams_tb_lib.cpp)
  *
@@ -340,12 +340,12 @@ int main(int argc, char** argv) {
     return 2;
   }
   /* The testbench, unless the arguments ask for something else (a point, --nodes, ...):
-   * only --param NAME=VALUE goes with it. */
+   * only --param, --tolerance and --device go with it. */
   if (&vams_top_testbench != NULL && vams_top_testbench.run) {
     int testbench = 1;
     for (int a = 1; a < argc; ++a) {
       if (strcmp(argv[a], "--param") == 0 && a + 1 < argc) ++a;
-      else if (strncmp(argv[a], "--param=", 8) != 0 && strncmp(argv[a], "--device=", 9) != 0) testbench = 0;
+      else if (strncmp(argv[a], "--param=", 8) != 0 && strncmp(argv[a], "--device=", 9) != 0 && strncmp(argv[a], "--tolerance=", 12) != 0) testbench = 0;
     }
     if (testbench) return vams_top_testbench.run(&vams_top_testbench, m, argc, argv);
   }

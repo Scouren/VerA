@@ -34,6 +34,8 @@ void setPartial(double* partials, uint32_t nargs, uint32_t k, double value) {
 
 // A transient step from an accepted point at which this site was evaluated.
 bool stepping(const vams_step* step, const vams_op_state* acc) { return step->dt > 0.0 && acc->valid; }
+// The step an integral is over (vams_step.int_dt).
+double integrationStep(const vams_step* step) { return step->int_dt > 0.0 ? step->int_dt : step->dt; }
 // The step an event function looks back over.
 double eventStep(const vams_step* step) { return step->event_dt > 0.0 ? step->event_dt : step->dt; }
 
@@ -156,7 +158,8 @@ int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nna
 // 5.10.3.2).
 static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, uint32_t at) {
   double x = arg(args, nargs, 0, 0.0), ttol = arg(args, nargs, at, 0.0), etol = arg(args, nargs, at + 1, 0.0);
-  if (step->analysis != VAMS_ANALYSIS_TRAN || !stepping(step, acc) || (!given(args, nargs, at) && !given(args, nargs, at + 1)) || x == acc->a) return;
+  if (!given(args, nargs, at) && !given(args, nargs, at + 1)) ttol = step->event_tol;
+  if (step->analysis != VAMS_ANALYSIS_TRAN || !stepping(step, acc) || !(ttol > 0.0 || etol > 0.0) || x == acc->a) return;
   double dt = eventStep(step), t = step->abstime;
   double tc = (t - dt) + acc->a / (acc->a - x) * dt;
   bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
@@ -309,15 +312,17 @@ double vams_op_idt(const vams_step* step, const vams_op_state* acc, vams_op_stat
   bool reset = arg(args, nargs, 2, 0.0) != 0.0;
   double y;
   if (stepping(step, acc) && !reset) {
-    y = acc->a + step->dt * x;
-    setPartial(partials, nargs, 0, step->dt);
+    const double h = integrationStep(step);
+    y = acc->a + h * x;
+    setPartial(partials, nargs, 0, h);
   } else {
     y = ic;
     if (given(args, nargs, 1)) setPartial(partials, nargs, 1, 1.0);
   }
   next->valid = 1;
-  next->flags |= VAMS_OP_DYNAMIC;
+  next->flags |= VAMS_OP_DYNAMIC | (reset ? VAMS_OP_RESET : 0);
   next->a = y;
+  next->b = x;
   return y;
 }
 
@@ -328,8 +333,9 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
   double x = arg(args, nargs, 0, 0.0), ic = arg(args, nargs, 1, 0.0);
   double y;
   if (stepping(step, acc)) {
-    y = acc->a + step->dt * x;
-    setPartial(partials, nargs, 0, step->dt);
+    const double h = integrationStep(step);
+    y = acc->a + h * x;
+    setPartial(partials, nargs, 0, h);
   } else {
     y = ic;
     if (given(args, nargs, 1)) setPartial(partials, nargs, 1, 1.0);
@@ -347,6 +353,7 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
   next->valid = 1;
   next->flags |= VAMS_OP_DYNAMIC;
   next->a = y;
+  next->b = x;
   return y;
 }
 

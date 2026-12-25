@@ -376,6 +376,8 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
       tb.noise.push_back(TbNoise{std::string(trim(rest)), lineNo});
     } else if (kw == "breakpoints") {
       // every run stops at the breakpoints of its device: nothing to turn on
+    } else if (kw == "tolerance") {
+      if (!parseTolerance(rest, tb.step, why)) return fail("`tolerance`: " + why);
     } else if (kw == "solve") {
       if (!rest.empty()) return fail("`solve` takes no operands");
       tb.solve = true;
@@ -475,6 +477,9 @@ std::vector<SimParam> publishedSimParams(double timeUnit, double timePrecision, 
 }
 
 void applySimParamOverrides(const Testbench& tb, std::vector<SimParam>& table) {
+  if (tb.step.on)
+    for (SimParam& sp : table)
+      if (sp.name == "reltol") sp.value = tb.step.reltol;
   for (const TbParam& p : tb.params) {
     if (p.name.size() <= 2 || !p.name.ends_with("__") || p.values.empty()) continue;
     std::string name = p.name.substr(0, p.name.size() - 2);

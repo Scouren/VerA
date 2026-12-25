@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Instructions that compiled digital programs execute (valgrind), against a baseline.
+"""Instructions that compiled programs execute (valgrind), against a baseline: digital designs, and transients.
 
     tools/digital_speed.py --build build                 # fails when a design needs over 4 % more
     tools/digital_speed.py --build build --write-baseline
@@ -7,7 +7,7 @@
 The program of 2010 cycles must also print what `vamsc --run` prints.
 
 Two counts per design of `vamsc-bench --source dig-...`: `start`, a run of 10 cycles, and `cycles`,
-what 2000 more cost. A count is the same whatever the machine is doing; the target CPU is fixed.
+what 2000 more cost. For the transients below: points of the runner instead of cycles. A count is the same whatever the machine is doing; the target CPU is fixed.
 Another version of LLVM gives other counts, so the baseline is that of the build's type and version:
 tests/bench/digital-<type>-llvm<version>.txt.
 """
@@ -24,13 +24,44 @@ DESIGNS = ["lfsr:512", "cpu:1", "cpu:16", "fifo:16", "gates:16", "small:16", "so
            "rv32:1", "obs-rv32:1", "mix:1:20"]   # tools/digital_rtl.py
 # Designs nobody tuned the compiler for (tools/digital_untuned.py): one of each cause that kept them out of the kernels.
 UNTUNED = ["obs-ooo:8", "obs-noc:2", "obs-xbar:4:64", "obs-func:4", "obs-fir:8", "obs-rom:64", "obs-idle:8", "obs-chk:4", "log-chk:4:1", "obs-tri:8", "obs-latch:8"]
+# Analog and mixed transients (src/sim/runner.cpp, mixed_runner.cpp) of small models: what a point costs beside them. `tran-tol`: under
+# `//! tolerance`, with steps of 1 ns at the most.
+TRANSIENTS = ["tran-rc", "tran-ladder", "tran-mixed", "tran-tol"]
 WRONG = []   # designs whose program printed something else than --run
 
 
+def transient(design, points):
+    grid = lambda n: ", ".join("%dn" % k for k in range(n + 1))
+    head = "//! solve\n//! print none\n%s//! time %s\n`include \"disciplines.vams\"\n`timescale 1ns/1ps\n"
+    if design == "tran-tol":
+        return head % ("//! tolerance maxstep=1n\n", "0, %dn" % points) + """module d();
+  electrical a, b; ground g; electrical g;
+  analog begin
+    V(a, g) <+ sin(1.5707963e9 * $abstime);
+    I(a, b) <+ V(a, b) / 1e3;
+    I(b, g) <+ 1e-12 * ddt(V(b, g)) + 1e-14 * (limexp(V(b, g) / 0.02585) - 1.0);
+    @(final_step) $strobe("%g", V(b));
+  end
+endmodule
+"""
+    sections = 1 if design != "tran-ladder" else 10
+    nets = ["n%d" % k for k in range(sections + 1)]
+    body = ["V(n0, g) <+ %s;" % ("s ? 1.0 : 0.0" if design == "tran-mixed" else "sin(1e8 * $abstime)")]
+    for a, b in zip(nets, nets[1:]):
+        body.append("I(%s, %s) <+ V(%s, %s) / 1e3;" % (a, b, a, b))
+        body.append("I(%s, g) <+ 1e-11 * ddt(V(%s, g)) + 1e-14 * (limexp(V(%s, g) / 0.02585) - 1.0);" % (b, b, b))
+    digital = "  reg s;\n  integer n;\n  initial begin s = 0; n = 0; forever #10 s = ~s; end\n  always @(posedge s) if (V(n1) > 0.2) n = n + 1;\n"
+    return head % ("", grid(points)) + "module d();\n  electrical %s, g;\n  ground g;\n%s  analog begin\n    %s\n    @(final_step) $strobe(\"%%g\", V(%s));\n  end\nendmodule\n" % (
+        ", ".join(nets), digital if design == "tran-mixed" else "", "\n    ".join(body), nets[-1])
+
+
 def count(build, tmp, design, cycles):
-    v, exe = os.path.join(tmp, "d.v"), os.path.join(tmp, "d")
+    v, exe = os.path.join(tmp, "d.vams" if design in TRANSIENTS else "d.v"), os.path.join(tmp, "d")
     with open(v, "w") as f:
-        if design in UNTUNED or design.removeprefix("obs-").startswith(("rv32", "mix")):
+        if design in TRANSIENTS:
+            f.write(transient(design, cycles))
+            source = ["true"]
+        elif design in UNTUNED or design.removeprefix("obs-").startswith(("rv32", "mix")):
             source = [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "digital_rtl.py"), f"{design}:{cycles}"]
         else:
             source = [build + "/vamsc-bench", "--source", f"dig-{design}:{cycles}"]
@@ -69,7 +100,7 @@ def main():
         return 0
     now = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for d in DESIGNS + UNTUNED:
+        for d in DESIGNS + UNTUNED + TRANSIENTS:
             start = count(a.build, tmp, d, 10)
             now[f"start {d}"] = start
             now[f"cycles {d}"] = count(a.build, tmp, d, 2010) - start
@@ -77,7 +108,7 @@ def main():
         return 1
     if a.write_baseline:
         with open(path, "w") as f:
-            f.write("# instructions of compiled digital programs, written by tools/digital_speed.py --write-baseline\n")
+            f.write("# instructions of compiled programs, written by tools/digital_speed.py --write-baseline\n")
             f.writelines(f"{k} {n}\n" for k, n in now.items())
         return 0
     old = {k: int(n) for k, n in (l.rsplit(" ", 1) for l in open(path) if not l.startswith("#"))}

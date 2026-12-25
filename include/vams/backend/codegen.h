@@ -26,6 +26,7 @@
 
 #include "vams/base/work_queue.h"
 #include "vams/ir/amir.h"
+#include "vams/sim/charge_site.h"
 
 namespace vams {
 namespace be {
@@ -239,6 +240,7 @@ struct TestbenchEmbed {
   std::vector<std::array<std::string, 3>> unknownNames;   // per unknown: its name, and its pos and neg as the runner names them
   std::vector<double> nodeset;   // per unknown: its nodeset (LRM 3.6.3.3), NaN: none
   double timeUnit = 1.0, timePrecision = 1.0;   // runTimescale (vams/run/runner.h)
+  std::vector<ChargeSite> charges;              // Device::chargeSites
   struct Card {
     std::vector<std::pair<std::string, double>> settings;
     std::vector<double> values;   // every parameter

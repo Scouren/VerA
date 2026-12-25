@@ -117,6 +117,8 @@ class AmirMachine {
   void accept();
   bool acceptWaveforms();   // Device::acceptWaveforms
   bool holdsWaveforms() const;
+  bool charges(std::span<const ChargeSite> sites, std::span<double> q, std::span<double> slope) const { return readCharges(sites, q_.data(), qAccepted_.data(), opsNext_.data(), ops_.data(), q, slope); }
+  void chargeHistory(std::span<const ChargeSite> sites, std::span<const double> from) { writeHistory(sites, from, qAccepted_.data(), ops_.data()); }
   // Forget all state: the instance as it is before the first point of an analysis.
   void reset();
 

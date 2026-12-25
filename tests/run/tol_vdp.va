@@ -1,0 +1,39 @@
+//@ args: --run
+// Step control: the van der Pol oscillator with mu = 100, whose jumps no fixed grid gets over (the steps that fail are made
+// shorter); against a solution of 1e-10 (Radau).
+//! solve
+//! print none
+//! tolerance 
+//! time 0.0, 3e-05, 6e-05, 9e-05, 0.00012, 0.00015, 0.00018, 0.00021, 0.00024, 0.00027, 0.0003
+`include "disciplines.vams"
+module tol_vdp();
+  electrical a, b;
+  ground g;
+  electrical g;
+  real k0;
+  real worst, exact;
+  integer k, points;
+  analog begin
+    k0 = $abstime > 0 ? 0.0 : 1.0;
+    I(a, g) <+ 1e-6 * ddt(V(a, g)) - (1.0 - k0) * V(b, g) + k0 * (V(a, g) - 2.0);
+    I(b, g) <+ 1e-6 * ddt(V(b, g)) - (1.0 - k0) * (100.0 * (1.0 - V(a, g) * V(a, g)) * V(b, g) - V(a, g)) + k0 * V(b, g);
+    k = floor($abstime / 3e-05 + 0.5);
+    if (abs($abstime - k * 3e-05) < 1e-9 * $abstime) begin
+      case (k)
+        1: exact = 1.77943157;
+        2: exact = 1.4846577;
+        3: exact = -1.94137591;
+        4: exact = -1.70601545;
+        5: exact = -1.36606049;
+        6: exact = 1.87950476;
+        7: exact = 1.62546572;
+        8: exact = 1.19372784;
+        9: exact = -1.81375065;
+        10: exact = -1.5348724;
+      endcase
+      worst = max(worst, abs(V(a) - exact));
+    end
+    points = points + 1;
+    if ($abstime == 0.0003) $strobe("error ok=%0d points ok=%0d", worst < 1.5e-2, points < 735);
+  end
+endmodule

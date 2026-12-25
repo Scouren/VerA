@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "vams/sim/device.h"
+#include "vams/sim/step_control.h"
 
 namespace vams {
 
@@ -91,6 +92,7 @@ struct Testbench {
   std::string analysisName;
   std::vector<std::string> plusargs;
   TbPrint print = TbPrint::Residual;
+  StepOptions step;                     // `//! tolerance`: the time step follows the error (sim/step_control.h)
   // Directives the runner does not implement yet (`noise`, `acdyn`, ...): each asserts
   // something about the model, so a run that skipped one must not count as a pass.
   std::vector<std::string> unsupported;

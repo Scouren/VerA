@@ -130,6 +130,18 @@ struct RunnerCore {
       x[h.index] = h.sign * value;
     }
   }
+  // Does a wave change its slope at this declared time?
+  bool waveCorner(double t) {
+    findSegment(t);
+    const size_t s = segment, n = times.size();
+    if (s >= n || times[s] != t) return false;
+    for (const Held& h : waves) {
+      const std::vector<double>& v = h.binding->values;
+      auto value = [&](size_t k) { return v[std::min(k, v.size() - 1)]; };
+      if (s + 1 == n || (value(s) - value(s - 1)) * (times[s + 1] - t) != (value(s + 1) - value(s)) * (t - times[s - 1])) return true;
+    }
+    return false;
+  }
   // Where the step from the accepted point (at `from`) towards `to` ends: at the breakpoint the
   // point asked for (a timer's time, a corner of `transition`: LRM 5.10.3.3, 4.5.8), and no longer than
   // its $bound_step, or than the shortest step there is where that is longer (LRM 9.17.2).
@@ -186,6 +198,8 @@ struct RunnerCore {
     double time = 0.0;
     double dt = 0.0;     // since the last accepted point
     double step = 0.0;   // what the operators integrate over: `dt`, or the restart from a left limit (mixed_runner.cpp)
+    double integral = 0.0, eventTol = 0.0;   // under step control: DevicePoint::dtInt, eventTol, afresh
+    bool afresh = false;
     AnalysisKind analysis = AnalysisKind::Dc;
     bool initialStep = false, finalStep = false;
     int iteration = 0;   // the Newton iteration, from 1 ($simparam("iteration"))
@@ -201,6 +215,9 @@ struct RunnerCore {
     p.temperature = tb.temperature;
     p.abstime = pi.time;
     p.dt = pi.step;
+    p.dtInt = pi.integral;
+    p.eventTol = pi.eventTol;
+    p.afresh = pi.afresh;
     p.analysis = pi.analysis;
     p.analysisName = tb.analysisName;
     p.initialStep = pi.initialStep;
@@ -301,6 +318,7 @@ struct RunnerCore {
     const Found found = solve(pi, r);
     if (found == Found::No) {
       out += trouble;
+      if (pi.step > 0.0) out += "note: with `//! tolerance` a step that fails is made shorter\n";
       status = kRunFailed;
     }
     return found == Found::Yes;
@@ -482,6 +500,90 @@ struct RunnerCore {
         for (size_t j = 0; j < nU; ++j)
           if (r.jacobian[i * nU + j] != 0.0) out += "    d res[" + unknowns[i].name + "]/d x[" + unknowns[j].name + "] = " + sci(r.jacobian[i * nU + j]) + "\n";
     }
+  }
+
+  // ---- step control ---------------------------------------------------------------------------
+  // The step controller, where the testbench or the command line asks for one. A status other than kRunOk ends the run.
+  StepControl control;
+  StepOptions stepOptions;
+  std::vector<ChargeSite> chargeSites;
+  int controlSteps() {
+    stepOptions = tb.step;
+    std::string why;
+    if (!options.tolerance.empty() && !parseTolerance(options.tolerance, stepOptions, why)) return usage("--tolerance: " + why);
+    if (stepOptions.on && times.size() < 2) stepOptions.on = false;   // no transient
+    if (stepOptions.on && !tb.solve) return usage("`//! tolerance` needs `//! solve`");
+    if (stepOptions.on && !device.chargeSites(chargeSites, why)) return runUnsupported(err, why);
+    return kRunOk;
+  }
+  // The last accepted point: its time, what it asked for (stepEnd), and under step control its unknowns and those of
+  // the point before.
+  double lastTime = 0.0, nextBreak = INFINITY, nextBound = INFINITY;
+  std::vector<double> xLast, xBefore;
+  double timeBefore = 0.0;
+  double event = NAN;   // where the next point must be: an event was located there
+
+  double nextStop(double end) const { return nextBreak > lastTime + 1e-12 * end && nextBreak < end ? nextBreak : end; }
+  // After a discontinuity: the charges and slopes just behind it, from solutions that are no points of
+  // the run (StepControl::startShort). They leave no trace, as every evaluation that is not accepted.
+  bool startAfresh(const PointInfo& to, DeviceResult& r) {
+    control.startShort(lastTime, nextStop(to.time), nextBound);
+    do {
+      PointInfo pi = to;
+      pi.initialStep = pi.finalStep = false;
+      pi.time = lastTime + control.after();
+      pi.since(pi.time - lastTime);
+      if (pi.at.size) pi.at.set(pi.time);
+      pi.integral = control.formShort();
+      pi.afresh = true;
+      device.chargeHistory(control.history());
+      applyWaves(pi.time);
+      const Found found = solve(pi, r);
+      if (found == Found::Failed) return false;
+      if (found == Found::No) {
+        x = xLast;
+        control.settle();
+        return true;
+      }
+      readSolution();
+    } while (!control.settled());
+    return true;
+  }
+  // How the step to `pi` forms its derivatives, and where Newton's method starts.
+  void formStep(PointInfo& pi) {
+    pi.integral = control.form(pi.dt);
+    pi.afresh = control.euler();
+    pi.eventTol = control.reltol() * pi.dt;
+    device.chargeHistory(control.history());
+    if (control.smooth())
+      for (const double ahead = pi.dt / (lastTime - timeBefore); uint32_t i : freeIdx) x[i] = xLast[i] + (xLast[i] - xBefore[i]) * ahead;
+  }
+  void dropPoint() {
+    x = xLast;
+    event = NAN;
+  }
+  bool shorterStep(const PointInfo& pi) {   // where the last one had no solution
+    dropPoint();
+    control.failed();
+    if (!control.tooShort()) return true;
+    out += trouble + "error: at t = " + formatShortest(lastTime) + " no step is short enough (down to " + sci(pi.dt) + ")\n";
+    status = kRunFailed;
+    return false;
+  }
+  void acceptStep(double t, bool restart) {
+    control.accept(t);
+    if (restart) control.restart();
+    event = NAN;
+    std::swap(xBefore, xLast);
+    xLast = x;
+    timeBefore = lastTime;
+  }
+
+  // The charges of the last evaluation, into the controller. True: an integral was reset.
+  bool readSolution() {
+    const bool reset = device.charges(control.charge(), control.slope());
+    control.solved();
+    return reset;
   }
 
   SmallSignal smallSignal() { return SmallSignal{device, tb, options, module, unknowns, x, fixed, out, err, status}; }

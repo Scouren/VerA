@@ -80,6 +80,7 @@
  * (num_signals, digital_init, digital_eval, digital_eval_batch): it showed 0 where the design has x.
  * ABI 18 took out the branch form (eval, eval_batch, num_states: a value per contribution, dense
  * tables), which only tests called.
+ * ABI 19: vams_step and vams_testbench have what step control needs (vams/sim/step_control.h).
  */
 #ifndef VAMS_MODEL_H
 #define VAMS_MODEL_H
@@ -89,10 +90,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 18u
+#define VAMS_ABI_VERSION 19u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.18.0"   /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.19.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -706,6 +707,9 @@ typedef struct vams_testbench {
   const char* const* unknown_names;  /* [3 * (num_nets + num_flows)] per unknown: its name, pos and neg as the runner names them */
   const double* nodeset;             /* [num_nets + num_flows] per unknown: its nodeset, NaN: none */
   double time_unit, time_precision;  /* the module's `timescale in seconds ($simparam "timeUnit", LRM 9.15) */
+  uint32_t num_charges, reserved3;   /* what the model integrates over time (vams/sim/charge_site.h) */
+  const uint32_t* charge_sites;      /* [2 * num_charges] per site: its kind, its state */
+  const double* charge_abstol;       /* [num_charges] ... its tolerance */
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

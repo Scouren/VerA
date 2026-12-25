@@ -145,6 +145,80 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     p.type = al.param != kNone32 ? params_[al.param].type : DeviceParam::Real;
     params_.push_back(std::move(p));
   }
+  findChargeSites();
+}
+
+// What the module integrates over time, and how well each needs to be known: the tolerance of the
+// nature a ddt() is contributed to, by itself, as a term or a choice, or times a factor that the default card gives.
+void AmirDevice::findChargeSites() {
+  const auto& insts = amir_.body.insts;
+  std::vector<double> known(insts.size(), NAN);   // the values that follow from the default card alone
+  for (size_t i = 0; i < insts.size(); ++i) {
+    const ir::Inst& in = insts[i];
+    auto of = [&](uint32_t v) { return v < i ? known[v] : NAN; };
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Const: if (in.type != Type::String && in.type != Type::Long) known[i] = amir_.consts[in.a]; break;
+      case AOp::Param: if (in.type != Type::String && in.type != Type::Long) known[i] = amir_.paramDefaults[in.a]; break;
+      case AOp::Neg: known[i] = -of(in.a); break;
+      case AOp::Add: known[i] = of(in.a) + of(in.b); break;
+      case AOp::Sub: known[i] = of(in.a) - of(in.b); break;
+      case AOp::Mul: known[i] = of(in.a) * of(in.b); break;
+      case AOp::Div: known[i] = of(in.a) / of(in.b); break;
+      case AOp::IntToReal: known[i] = of(in.a); break;
+      default: break;
+    }
+  }
+  std::vector<double> tolerance(insts.size(), 0.0);   // of the value, where it reaches a contribution; 0: it does not
+  for (size_t i = insts.size(); i-- > 0;) {
+    const ir::Inst& in = insts[i];
+    auto reaches = [&](uint32_t v, double tol) {
+      if (v < i && tol > 0.0 && (tolerance[v] == 0.0 || tol < tolerance[v])) tolerance[v] = tol;
+    };
+    auto flowAbstol = [&](uint32_t pos, uint32_t neg, bool potential) {   // of the branch's discipline
+      const uint32_t n = pos != kNone32 ? pos : neg;
+      const InternId d = n < hir_.nets.size() ? hir_.nets[n].discipline : InternId();
+      const InternId nature = !d.valid() ? InternId() : potential ? c_.pool.discipline(d).potential : c_.pool.discipline(d).flow;
+      const InternId a = nature.valid() ? c_.pool.nature(nature).abstol : InternId();
+      return a.valid() ? c_.pool.value(a).asReal() : potential ? 1e-6 : 1e-12;
+    };
+    auto over = [&](double tol, uint32_t factor) { return std::isnan(known[factor]) || known[factor] == 0.0 ? tol : tol / std::fabs(known[factor]); };
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::ContribFlow: reaches(in.c, flowAbstol(in.a, in.b, false)); break;
+      case AOp::ContribPotential: reaches(in.c, flowAbstol(in.a, in.b, true)); break;
+      case AOp::ContribKeyed: reaches(in.c, flowAbstol(amir_.keyed[in.a].pos, amir_.keyed[in.a].neg, in.b == 0)); break;
+      case AOp::Phi:
+      case AOp::Add:
+      case AOp::Sub: reaches(in.a, tolerance[i]), reaches(in.b, tolerance[i]); break;
+      case AOp::Mul: reaches(in.a, over(tolerance[i], in.b)), reaches(in.b, over(tolerance[i], in.a)); break;
+      case AOp::Div: reaches(in.a, tolerance[i] * (std::isnan(known[in.b]) ? 1.0 : std::fabs(known[in.b]))); break;
+      case AOp::Neg: reaches(in.a, tolerance[i]); break;
+      case AOp::Select: reaches(in.b, tolerance[i]), reaches(in.c, tolerance[i]); break;
+      default: break;
+    }
+  }
+  for (size_t i = 0; i < insts.size(); ++i) {
+    const ir::Inst& in = insts[i];
+    if (static_cast<AOp>(in.op) == AOp::Ddt) {
+      ChargeSite s{ChargeSite::Charge, in.b, tolerance[i]};
+      for (const auto& [state, abstol] : amir_.ddtAbstol)
+        if (state == in.b) s.abstol = abstol;
+      sites_.push_back(s);
+    } else if (static_cast<AOp>(in.op) == AOp::CallOp && (static_cast<Builtin>(in.a) == Builtin::Idt || static_cast<Builtin>(in.a) == Builtin::Idtmod)) {
+      ChargeSite s{ChargeSite::Integral, in.c, tolerance[i]};
+      const uint32_t which = static_cast<Builtin>(in.a) == Builtin::Idt ? 3 : 4;   // idt(x, ic, assert, abstol), idtmod(x, ic, modulus, offset, abstol)
+      uint32_t cell = in.b;
+      for (uint32_t k = 0; k < which && cell != kNone32; ++k) cell = insts[cell].b;
+      if (cell != kNone32)
+        if (const ir::Inst& a = insts[insts[cell].a]; !(insts[cell].c & argclass::kNull)) {
+          if (static_cast<AOp>(a.op) == AOp::Const) s.abstol = amir_.consts[a.a];
+          else if (static_cast<AOp>(a.op) == AOp::Param) s.abstol = amir_.paramDefaults[a.a];
+        }
+      sites_.push_back(s);
+    }
+  }
+  std::ranges::sort(sites_, {}, [](const ChargeSite& s) { return std::pair(s.kind, s.state); });
+  // A site inlined twice is one site of the state's number.
+  sites_.erase(std::unique(sites_.begin(), sites_.end(), [](const ChargeSite& a, const ChargeSite& b) { return a.kind == b.kind && a.state == b.state; }), sites_.end());
 }
 
 // Dependent defaults are evaluated again with the overrides in place; ranges are checked.

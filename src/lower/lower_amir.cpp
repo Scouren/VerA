@@ -232,7 +232,14 @@ struct Lowering {
           }
           case BuiltinClass::AnalogOp:
             // ddt(x [, abstol]): the tolerance is advice to the simulator, not part of the value.
-            if (bi == Builtin::Ddt) return b.value(AOp::Ddt, Type::Real, expr(HExprId(h.extra[x + 1])), out.numStates++, kNone32, origin);
+            // (what a runner that controls its steps reads: AmirModule::ddtAbstol)
+            if (bi == Builtin::Ddt) {
+              if (const HExprId t = n > 1 ? HExprId(h.extra[x + 2]) : HExprId(); t.valid()) {
+                const ConstValue v = h.op(t) == HOp::Const ? pool.value(InternId(h.a(t))) : h.op(t) == HOp::ParamRef && h.a(t) < h.params.size() ? h.params[h.a(t)].value : ConstValue();
+                if (v.isNumeric()) out.ddtAbstol.emplace_back(out.numStates, v.asReal());
+              }
+              return b.value(AOp::Ddt, Type::Real, expr(HExprId(h.extra[x + 1])), out.numStates++, kNone32, origin);
+            }
             if (bi == Builtin::Ddx) return ddx(e);
             [[fallthrough]];
           case BuiltinClass::Event: {

@@ -290,9 +290,13 @@ struct Mixed : RunnerCore {
     return true;
   }
 
+  bool acts(const DeviceResult& r) {
+    const vams_ctx* ctx = cells.context();
+    return r.finish || r.stop || r.fatal || !r.text.empty() || !kept.text.empty() || (ctx && !ctx->files.log.empty());
+  }
   // The tentative solution is final.
   bool finish() {
-    if (!acc) return true;
+    if (!acc || newPoint) return true;   // none, or it is final already
     // LRM 5.10.2: final_step happens at the end $finish makes, in either half, too.
     if (!accInfo.finalStep && !result.initialFinish && (result.finish || (dig->finished() && dig->status() == 0))) {
       finalTime = *acc;
@@ -547,9 +551,19 @@ struct Mixed : RunnerCore {
       // analog half solves at every time where what it reads changed.
       uint64_t k;
       while (!stopRun && dig->nextTime(k) && k <= horizon) {
+        // Nothing at a later time changes the solution: what it prints and writes comes first,
+        // and a run it ends is over.
+        if (k > tickAtOrBefore(*acc) && acts(result) && !finish()) return false;
+        if (stopRun) break;
         dig->runUntil(k);
         if (macroFailed) return false;
-        if (dig->finished()) stopRun = true;
+        if (dig->finished()) {
+          stopRun = true;
+          if (newPoint) {   // final_step comes with the $finish (LRM 5.10.2)
+            finalTime = timeOf(k, target);
+            if (!solve(finalTime)) return false;
+          }
+        }
         if (digitalChanged()) {
           double t = timeOf(k, target);
           if (t <= *acc) {

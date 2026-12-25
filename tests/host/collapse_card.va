@@ -1,0 +1,91 @@
+// §5.6.5 Four switch branches that are 0 V in one arm. Two hang on the card, one of them behind a
+// chain of arithmetic deeper than any walk of its operands, which are 2^70 paths; two hang on a
+// voltage and look the same. collapse_card_host.zig asks which of them a host may leave out.
+`include "disciplines.vams"
+module collapse_card(p, n);
+  inout p, n;
+  electrical p, n, a, b, q, w;
+  parameter real r = 0.0 from [0:inf);
+  parameter real slow = 0.0;
+  parameter real limit = 0.5;
+  real x;
+  analog begin
+    x = r;
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    x = 0.5 * (x + x * x);
+    // 0 stays 0 there and 1 stays 1.
+    if (x > 0.0) I(p, a) <+ V(p, a) / x; else V(p, a) <+ 0.0;
+    if (V(p, n) > limit) I(a, b) <+ 1.0e-3 * V(a, b); else V(a, b) <+ 0.0;
+    if (slow > 0.0) I(q) <+ V(q) - V(b, n); else V(q) <+ 0.0;
+    if (V(p, n) > limit) I(w) <+ V(w) - V(b, n); else V(w) <+ 0.0;
+    I(b, n) <+ 1.0e-3 * (V(b, n) + V(q) + V(w));
+  end
+endmodule

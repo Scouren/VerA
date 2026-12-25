@@ -1,7 +1,7 @@
 eval
 status 0
   RES a 0.016  CHG 0
-  RES b -0  CHG -0
+  RES b 0  CHG 0
   RES m -0.016  CHG 0
   J (a, a) G 0.016
   J (a, m) G -0.016

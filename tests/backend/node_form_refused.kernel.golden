@@ -18,10 +18,7 @@ module nonlinear  nets(a, b)  params()  states(1)
     jac_resist @12, b, %10
     jac_react @12, b, %11
     ret
-  binding times: 4 const, 0 param, 0 temp, 8 bias
-  packs: 0 of 0 candidate instructions in 0 packs
-  node form of the plan: none (the node form of a ddt() that does not enter a flow contribution linearly (it needs an unknown of its own)); the node kernels are compiled from the control-flow graph
-  batch: one instance per SIMD lane (eval_nodes_batch: the node form inlined into a vectorised loop over the instances)
+  batch: one instance per SIMD lane
   node form: 3 nodes (2 nets, 0 branch flows, 1 implicit), 9 Jacobian entries (7 resistive, 2 reactive)
     current into: a b ddt0
     charge into: ddt0
@@ -40,10 +37,7 @@ module vsource  nets(a, b)  params()  states(0)
     %1 = const 1.5
     contrib_potential a, b, %1
     ret
-  binding times: 2 const, 0 param, 0 temp, 0 bias
-  packs: 0 of 0 candidate instructions in 0 packs
-  node form of the plan: none (the node form of a potential contribution (`V(a, b) <+ ...` needs a branch-current unknown)); the node kernels are compiled from the control-flow graph
-  batch: one instance after the other (eval_nodes_batch loops over the instances)
+  batch: one instance per SIMD lane
   node form: 3 nodes (2 nets, 1 branch flows, 0 implicit), 5 Jacobian entries (5 resistive, 0 reactive)
     current into: a b I(a,b)
     charge into: -

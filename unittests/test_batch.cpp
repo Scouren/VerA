@@ -162,7 +162,7 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
         ut::fail(__FILE__, __LINE__, name + ": no batch");
         continue;
       }
-      CHECK(((m->node_form_flags & VAMS_NODES_ONE_BY_ONE) != 0) == loop);   // (a planned kernel would have lanes in any case)
+      CHECK(((m->node_form_flags & VAMS_NODES_ONE_BY_ONE) != 0) == loop);
       size_t numbers = 0, back = 0, records = 0, statuses = 0, printed = 0;
       for (int round = 0; round < 6; ++round) {
         const uint64_t n = round == 5 ? 3 : 150;   // two groups and a part of one; less than a vector

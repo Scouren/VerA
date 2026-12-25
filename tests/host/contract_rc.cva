@@ -1,4 +1,4 @@
-// The device contract of a module the planned kernels compile (setup cache, SIMD batch):
+// The device contract of a module without control flow (setup cache, SIMD batch):
 // a resistor with a parameter-dependent capacitor and an integer multiplier.
 //@ host[describe]: describe
 //@ host[threads]: batch-threads 777

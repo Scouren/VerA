@@ -6,9 +6,7 @@
 // (element k of instance i at X[k * stride + i]). In one LLVM module, per analog module:
 //
 //   <m>_eval_nodes_lane, <m>_eval_nodes_resist_lane, <m>_setup_lane
-//                            the kernels the CPU library has, for the instance `lane`: the planned
-//                            ones (llvm_codegen.cpp) or those of the control-flow graph
-//                            (cfg_kernel.cpp)
+//                            the kernels the CPU library has, for the instance `lane` (cfg_kernel.cpp)
 //   <m>_gpu_eval_nodes, <m>_gpu_eval_nodes_resist, <m>_gpu_setup
 //                            the entries (runtime/vams_model.h, vams_gpu_image): thread i of the
 //                            launch, and nothing for i >= n
@@ -90,11 +88,10 @@ TargetInfo targetOf(const GpuTarget& g, const TargetInfo& host) {
   return t;
 }
 
-// The options the kernels of a GPU are made with: no packs (a thread is one lane).
+// The options the kernels of a GPU are made with.
 CodegenOptions optionsOf(const CodegenOptions& options) {
   CodegenOptions o = options;
   o.emit = EmitKind::StaticLib;   // nothing hidden by Unit::exported
-  o.pack = PackMode::Off;
   o.vectorMath = true;
   return o;
 }
@@ -107,11 +104,12 @@ class ImageBuilder {
   // The kernels of one module. Returns an error (a compiler bug), or nothing.
   std::string add(const ModelInput& in, const StringInterner& strings) {
     const std::string name(strings.str(in.name()));
-    auto lanes = emitGpuLaneKernels(x, *in.analog, strings, name);
+    const std::unique_ptr<AmirModule> changed = kernelModule(*in.analog, x.opt);
+    auto lanes = emitGpuLaneKernels(x, changed ? *changed : *in.analog, strings, name);
     if (!lanes) return "module `" + name + "`: " + lanes.error();
-    entry(name + "_gpu_eval_nodes", lanes->nodes, Form::Nodes, lanes->cfg);
-    entry(name + "_gpu_eval_nodes_resist", lanes->resist, Form::Resist, lanes->cfg);
-    if (lanes->setup) entry(name + "_gpu_setup", lanes->setup, Form::Setup, false);
+    entry(name + "_gpu_eval_nodes", lanes->nodes, Form::Nodes);
+    entry(name + "_gpu_eval_nodes_resist", lanes->resist, Form::Resist);
+    if (lanes->setup) entry(name + "_gpu_setup", lanes->setup, Form::Setup);
     return {};
   }
 
@@ -162,8 +160,8 @@ class ImageBuilder {
   }
 
   // The parameters of an entry; `lane` takes (V, P, cache, T, t, RES[, CHG], JR[, JQ], prev, next,
-  // env, lane, stride[, card - lane]), or (P, T, cache, lane, stride) for the set-up.
-  void entry(const std::string& name, LLVMValueRef lane, Form form, bool cfg) {
+  // env, lane, stride, card - lane), or (P, T, cache, env, lane, stride) for the set-up.
+  void entry(const std::string& name, LLVMValueRef lane, Form form) {
     const bool host = kind_ == GpuTarget::Host;
     std::vector<LLVMTypeRef> types;
     if (host) types.push_back(x.i64);   // host: (first, count, ...): what threads first .. first + count - 1 do
@@ -204,7 +202,7 @@ class ImageBuilder {
     if (form == Form::Setup) {
       LLVMValueRef cards = LLVMGetParam(fn, at), T = LLVMGetParam(fn, at + 2), own = LLVMGetParam(fn, at + 3);
       move = cardShift(fn, LLVMGetParam(fn, at + 1), i);
-      args = {moved(cards, move), temperatureOf(fn, own, T, i), LLVMGetParam(fn, at + 4)};
+      args = {moved(cards, move), temperatureOf(fn, own, T, i), LLVMGetParam(fn, at + 4), LLVMConstNull(x.ptr)};
     } else {
       LLVMValueRef V = LLVMGetParam(fn, at++), P = LLVMGetParam(fn, at++), cache = LLVMGetParam(fn, at++), card = LLVMGetParam(fn, at++), T = LLVMGetParam(fn, at++);
       LLVMValueRef env = LLVMGetParam(fn, static_cast<unsigned>(types.size()) - 1);
@@ -233,11 +231,11 @@ class ImageBuilder {
       args = {V, moved(P, move), moved(cache, cacheMove), temperature};
       const unsigned rest = form == Form::Nodes ? 7 : 5;   // t, RES[, CHG], JR[, JQ], prev, next
       for (unsigned k = 0; k < rest; ++k) args.push_back(LLVMGetParam(fn, at++));
-      args.push_back(cfg ? env : LLVMConstNull(x.ptr));
+      args.push_back(env);
     }
     args.push_back(i);
     args.push_back(stride);
-    if (cfg) args.push_back(move);
+    if (form != Form::Setup) args.push_back(move);
     LLVMValueRef result = LLVMBuildCall2(b, LLVMGlobalGetValueType(lane), lane, args.data(), static_cast<unsigned>(args.size()), "");
     if (status) {
       LLVMBasicBlockRef write = block(fn, "status"), on = block(fn, "written");
@@ -513,7 +511,8 @@ ObjectCode compileGpuBlob(const ModelInput& in, size_t index, const StringIntern
   LLVMValueRef bytes = x.privateConstant(LLVMConstStringInContext(x.c, image.data(), static_cast<unsigned>(image.size()), 0), ".gpu_image");   // NUL-terminated: PTX is text
   LLVMSetAlignment(bytes, 4096);
   LLVMValueRef null = LLVMConstNull(x.ptr);
-  const bool setup = gpuHasSetup(*in.analog, optionsOf(options), targetOf(gpu, host));
+  const std::unique_ptr<AmirModule> changed = kernelModule(*in.analog, options);
+  const bool setup = gpuHasSetup(changed ? *changed : *in.analog, optionsOf(options));
   std::vector<LLVMValueRef> f{x.ci32(ptx ? VAMS_GPU_NVPTX64 : VAMS_GPU_AMDGCN), x.ci32(ptx ? VAMS_GPU_PTX : VAMS_GPU_HSACO), x.cstring(gpu.cpu), bytes, x.ci64(image.size()),
                               x.cstring(name + "_gpu_eval_nodes"), x.cstring(name + "_gpu_eval_nodes_resist"), setup ? x.cstring(name + "_gpu_setup") : null, x.ci32(gpuNeedsEnv(*in.analog, options) ? VAMS_GPU_NEEDS_ENV : 0u), x.ci32(0)};
   LLVMValueRef init = LLVMConstStructInContext(x.c, f.data(), static_cast<unsigned>(f.size()), 0);

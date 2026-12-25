@@ -2,12 +2,11 @@
 // runs and that needs no run-time library, with the interpreter's meaning
 // (AmirMachine::Impl::run, src/ir/amir_eval.cpp).
 //
-// The planned kernels (llvm_codegen.cpp: setup, the node form) need a
-// module that if-conversion makes straight-line and whose derivatives the autodiff pass
-// wrote out. This file compiles the module as lowered instead: branch flows as unknowns
+// The one generator of device-model kernels. It compiles the module as lowered: branch flows as unknowns
 // (potential contributions, current probes), variables that keep their value from one
-// point to the next (load/store), loops, pure built-ins of any arity (calln). It takes
-// derivatives itself, in forward mode, the way the interpreter does: a value carries one
+// point to the next (load/store), conditions, loops, pure built-ins of any arity (calln); a
+// straight-line model is a graph of one block. It takes derivatives itself, in forward mode, the
+// way the interpreter does: a value carries one
 // tangent per unknown it can depend on. Which unknowns those are is a static dependence
 // analysis (CfgDeps below), so tangents are sparse and the node form has its pattern.
 //
@@ -18,12 +17,11 @@
 //          difference against the last accepted point (0 in a static solve); dense
 //          residual and Jacobian "for this dt". The same operations in the same order as
 //          the interpreter, for values and derivatives: the results are the same doubles.
-//   nodes  <m>_eval_nodes, _resist, _batch: the node form of runtime/vams_model.h for a
-//          module the planned kernels cannot give one. Unknowns (nodes): the nets, the
+//   nodes  <m>_eval_nodes, _resist, _batch: the node form of runtime/vams_model.h. Unknowns (nodes): the nets, the
 //          branch flows, then one implicit unknown y_s per ddt state s, whose row is
 //              d/dt(x_s) - y_s = 0       (RES[s] = -y_s, CHG[s] = x_s)
-//          so that every ddt() reads an unknown and nothing else in the model is reactive.
-//          The batch kernel calls the scalar one for each instance in turn (no SIMD).
+//          for a ddt() that is no charge of its nodes (CfgDeps::folded).
+//          The batch kernel is the same emitter with one instance per SIMD lane (wfv.cpp).
 //
 // Branch flows. A branch whose flow is an unknown (lowering lists them in
 // AmirModule::flows) puts that flow into the rows of its two nets and has an equation of
@@ -73,6 +71,7 @@
 #include "../../runtime/vams_model.h"
 #include "../../runtime/vams_sim.h"
 #include "llvm_unit.h"
+#include "reroll.h"
 #include "../../runtime/vams_device.h"
 #include "vams/ir/runtime_calls.h"
 #include "vams_gm.h"
@@ -149,7 +148,7 @@ bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
 }  // namespace
 
 // The ops a value of Type::Long (a 64-bit integer, its bits in the double slot) may come
-// from in the CFG kernels: the arithmetic, comparison, logic and bitwise ops (CfgFn::
+// from: the arithmetic, comparison, logic and bitwise ops (CfgFn::
 // longArith), and what only moves the slot.
 bool cfgLongOp(AOp op) {
   switch (op) {
@@ -252,6 +251,11 @@ static_assert(sizeof(vams_arg) == 40 && offsetof(vams_arg, reserved) == 4 && off
               "argCells builds vams_arg templates as {i8, i8, i16, i32, double, i64, ptr, i64}");
 
 namespace be {
+size_t bodySize(const AmirModule& m) {
+  return static_cast<size_t>(std::ranges::count_if(m.body.insts, [](const ir::Inst& in) {
+    return !(in.flags & ir::kTangent) && static_cast<AOp>(in.op) != AOp::JacResist && static_cast<AOp>(in.op) != AOp::JacReact;
+  }));
+}
 namespace {
 
 // A flattened body (below) this large is compiled without LLVM's optimisation passes (see unoptimised).
@@ -271,7 +275,11 @@ bool flattened(const AmirModule& m) {
 bool unwieldy(const AmirModule& m) { return m.body.insts.size() > kLargeBody && flattened(m); }
 // A compact model this long gets no second copy of its computation for the evaluations without charges
 // at the default level: 2 % less work for one iterate of a DC solution costs a quarter of the compile time.
-constexpr size_t kLongModel = 2048;
+// Counted by bodySize.
+constexpr size_t kLongModel = 1250;
+// ... and one this long has more sums in its matrix than a batch has registers for (CfgFn::localOutputs): MEXTRAM (3,000)
+// gains 10 % by them, HICUM (5,500) loses 10 to 30 %.
+constexpr size_t kManySums = 4096;
 constexpr uint32_t kSplitCache = 64;   // cells from which on an OSDI instance's set-up cache is two blocks (SetupPlan::card)
 constexpr uint64_t kStepLimit = 200'000'000;   // AmirMachine::stepLimit
 constexpr double kBoltzmann = 1.380649e-23, kCharge = 1.602176634e-19;
@@ -500,7 +508,7 @@ struct CfgDeps {
   // Linear ddt (node form): a ddt site whose every use is linear and ends in flow
   // contributions to branches without a flow unknown is no unknown: its quantity is a
   // charge of the nets it is contributed to (value = R + sum of k_s * ddt(x_s), each k_s
-  // decided by the card), as the planned kernels do it. The other sites keep an implicit
+  // decided by the card). The other sites keep an implicit
   // unknown, also one whose contribution depends on the bias (`if (Vds > 0) I(d) <+ ddt_q; else
   // I(s) <+ ddt_q;`, EKV 2.6): the derivative is that of the operand, wherever it was contributed at
   // the last point.
@@ -1296,15 +1304,15 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   t.resist.assign(N, 0);
   t.react.assign(N, 0);
   // (row, col) -> entry, found by hash and sorted at the end.
-  std::vector<NodeForm::Entry> entries;
+  std::vector<NodeEntry> entries;
   std::unordered_map<uint64_t, uint32_t> entryAt;
-  auto entry = [&](uint32_t row, uint32_t col) -> NodeForm::Entry& {
+  auto entry = [&](uint32_t row, uint32_t col) -> NodeEntry& {
     auto [it, fresh] = entryAt.try_emplace(uint64_t(row) << 32 | col, static_cast<uint32_t>(entries.size()));
-    if (fresh) entries.push_back(NodeForm::Entry{row, col, false, false, BindingTime::Const, BindingTime::Const});
+    if (fresh) entries.push_back(NodeEntry{row, col, false, false, BindingTime::Const, BindingTime::Const});
     return entries[it->second];
   };
   auto resist = [&](uint32_t row, uint32_t col, BindingTime time) {
-    NodeForm::Entry& e = entry(row, col);
+    NodeEntry& e = entry(row, col);
     e.resist = true;
     e.resistTime = std::max(e.resistTime, time);
   };
@@ -1331,7 +1339,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
       t.react[node] = 1;   // a folded ddt: a charge of the node
       for (uint32_t u : D.qdep[in.c])
         if (!D.isAux(u)) {
-          NodeForm::Entry& e = entry(node, u);
+          NodeEntry& e = entry(node, u);
           e.react = true;
           e.reactTime = BindingTime::Bias;
         }
@@ -1351,7 +1359,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
         t.react[node] = 1;
         for (uint32_t u : D.branchQ[k])
           if (!D.isAux(u)) {
-            NodeForm::Entry& e = entry(node, u);
+            NodeEntry& e = entry(node, u);
             e.react = true;
             e.reactTime = BindingTime::Bias;
           }
@@ -1372,7 +1380,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
     t.react[row] = 1;   // folded ddt values in its contributions
     for (uint32_t u : D.branchQ[k])
       if (!D.isAux(u)) {
-        NodeForm::Entry& e = entry(row, u);
+        NodeEntry& e = entry(row, u);
         e.react = true;
         e.reactTime = BindingTime::Bias;
       }
@@ -1383,7 +1391,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
     resist(row, row, BindingTime::Const);   // -y_s
     for (uint32_t u : D.chargeDep[s]) {
       if (D.isAux(u)) continue;
-      NodeForm::Entry& e = entry(row, u);
+      NodeEntry& e = entry(row, u);
       e.react = true;
       e.reactTime = BindingTime::Bias;
     }
@@ -1396,20 +1404,20 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
     const uint32_t row = D.nets + k;
     t.resist[row] = 1;
     t.react[row] = t.react[f.pos];
-    std::vector<NodeForm::Entry> of;
-    for (const NodeForm::Entry& e : entries)
+    std::vector<NodeEntry> of;
+    for (const NodeEntry& e : entries)
       if (e.row == f.pos) of.push_back(e);
     resist(row, row, BindingTime::Const);
-    for (const NodeForm::Entry& e : of) {
+    for (const NodeEntry& e : of) {
       if (e.resist) resist(row, e.col, e.resistTime);
       if (e.react) {
-        NodeForm::Entry& r = entry(row, e.col);
+        NodeEntry& r = entry(row, e.col);
         r.react = true;
         r.reactTime = std::max(r.reactTime, e.reactTime);
       }
     }
   }
-  std::ranges::sort(entries, [](const NodeForm::Entry& a, const NodeForm::Entry& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
+  std::ranges::sort(entries, [](const NodeEntry& a, const NodeEntry& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
   t.entries = std::move(entries);
   t.dynSites = D.numDyn;
   // The contract's tables: $limit sites, noise and AC sources, collapsible branches,
@@ -1499,7 +1507,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
       t.collapsible.push_back(c);
     }
   }
-  for (const NodeForm::Entry& e : t.entries) {
+  for (const NodeEntry& e : t.entries) {
     t.resistEntries += e.resist;
     t.reactEntries += e.react;
     t.constResist = t.constResist && !(e.resist && e.resistTime == BindingTime::Bias);
@@ -1514,7 +1522,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
 enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup, SmallSignal, Cache, Warm };
 
 // What the card and the temperature determine of a module's body: `<m>_setup` computes it once per
-// instance and the node kernels read it from `cache`, as the planned kernels do (KernelFn). An
+// instance and the node kernels read it from `cache`. An
 // instruction is set-up time when all it reads is and it does nothing but compute; a phi, when the branch
 // that decides between its inputs is too (it becomes a select). Everything set-up time is computed whether
 // or not its block would have run: it has no effect, and what the block guards is still guarded.
@@ -1557,12 +1565,32 @@ struct SetupPlan {
   std::vector<uint32_t> slope;         // per value with a cell: the cell of its derivative, or kNone32
   uint32_t zeros = kNone32;            // the cell with the bits V(pivot) must not have for the numbers in the cache to be its: all, or all but the sign
   bool isWarm(uint32_t i) const { return i < warm.size() && warm[i]; }
+  // Per value the card decides and something of the bias is divided by: the cell of its reciprocal, or kNone32. d(a / c) is
+  // da * (1 / c): the slope is the card's where the quotient is not.
+  std::vector<uint32_t> reciprocal;
+  uint32_t reciprocalOf(uint32_t i) const { return i < reciprocal.size() ? reciprocal[i] : kNone32; }
+  // Entries of the matrix that the card decides (a conductance, a fixed capacitance): the whole sum is a number of the
+  // set-up, and nothing of it is left in the kernels. Sorted: resistive ones first, then by row and column.
+  struct Entry {
+    bool react;
+    uint32_t row, col, cell;
+    uint32_t same;     // the first entry with the same sum, whose cell it is
+    uint32_t turned;   // an earlier entry whose sum has every sign turned, or kNone32: 0 less that one has the bits of this one (a sum starts from 0, and
+                       // rounding knows no sign). A batch takes that: a column less to read. One instance has a cell for each: neighbours are one vector.
+    auto key() const { return std::tuple(react, row, col); }
+  };
+  std::vector<Entry> entries;
+  std::vector<uint8_t> linear;     // per value: the set-up computes its derivatives for them
+  const Entry* entry(bool react, uint32_t row, uint32_t col) const {
+    const auto e = std::ranges::lower_bound(entries, std::tuple(react, row, col), {}, &Entry::key);
+    return e != entries.end() && e->key() == std::tuple(react, row, col) ? &*e : nullptr;
+  }
   // The numbers of the slots. `first`: per instruction, whether its cell belongs to the ones that come first (null: all
   // do); `own`: whether it depends on a parameter of the instance (null: one array).
   void number(const std::vector<uint8_t>* first, const std::vector<uint8_t>* own = nullptr) {
     std::array<std::vector<uint32_t>, 2> cells, flags;
     for (uint32_t i = 0; i < slot.size(); ++i)
-      if (slot[i] != kNone32) (bit[i] ? flags : cells)[own && (*own)[i]].push_back(i);
+      if (slot[i] != kNone32 || reciprocalOf(i) != kNone32) (slot[i] != kNone32 && bit[i] ? flags : cells)[own && (*own)[i]].push_back(i);
     if (wantsNarrow) flags[own != nullptr].insert(flags[own != nullptr].begin(), kNone32);
     auto later = [&](uint32_t i) { return i == kNone32 ? 0 : (first && !(*first)[i] ? 2 : 0) + (!usual.empty() && !usual[i]); };
     bits = count = 0;
@@ -1574,8 +1602,11 @@ struct SetupPlan {
         if (k % 64 == 0) wordCells.push_back(count++);
         (flags[part][k] == kNone32 ? narrow : slot[flags[part][k]]) = 64 * wordCells.back() + k % 64;
       }
+      if (part == (own ? 1 : 0))
+        for (uint32_t k = 0; k < entries.size(); ++k) entries[k].cell = entries[k].same == k ? count++ : entries[entries[k].same].cell;
       for (uint32_t i : cells[part]) {
-        slot[i] = count++;
+        if (slot[i] != kNone32) slot[i] = count++;
+        if (reciprocalOf(i) != kNone32) reciprocal[i] = count++;
         if (i < slope.size() && slope[i] != kNone32) slope[i] = count++;
       }
       bits += static_cast<uint32_t>(flags[part].size());
@@ -1629,11 +1660,11 @@ class CardPattern {
     }
     for (uint32_t s = 0; s < D.implicit; ++s) whole[D.nets + D.flows + s] = 1;
     const std::vector<uint64_t> usual = evaluate();
-    auto first = [&](const NodeForm::Entry& e) { return whole[e.row] || (usual[rows_[e.row]] >> e.col & 1) != 0; };
+    auto first = [&](const NodeEntry& e) { return whole[e.row] || (usual[rows_[e.row]] >> e.col & 1) != 0; };
     const uint32_t dense = static_cast<uint32_t>(std::ranges::count_if(t.entries, first)), rest = static_cast<uint32_t>(t.entries.size()) - dense;
     if (rest < worth) return false;
     std::vector<uint64_t> behind(U, 0);
-    for (const NodeForm::Entry& e : t.entries)
+    for (const NodeEntry& e : t.entries)
       if (!first(e)) behind[e.row] |= uint64_t(1) << e.col;
     std::ranges::stable_partition(t.entries, first);
     t.dense = dense;
@@ -1989,6 +2020,7 @@ class CfgFn {
   enum class Part : uint8_t { Whole, Lean, Observer };
   Part part = Part::Whole;
   uint32_t carried = kNone32;
+  bool classKernel = false;   // of repeated components (reroll.h): only the rows that something is added to are written
   uint32_t carriedCells() const { return std::min(M, carried); }
   // <m>_setup_env(P, temperature, cache, env): the plan's values, straight through.
   void emitCache() {
@@ -2019,7 +2051,10 @@ class CfgFn {
       LLVMBuildMemSet(b, bytes, LLVMConstInt(x.i8, 0, 0), x.ci64(64ull * plan->words), 1);
     }
     for (uint32_t i = 0; i < n; ++i) {
-      if (!plan->needed[i]) continue;
+      if (!plan->needed[i]) {
+        if (!plan->linear.empty() && plan->linear[i]) linearTangents(i);
+        continue;
+      }
       const ir::Inst& in = body.insts[i];
       if (in.op == ir::kOpPhi) {
         const uint32_t cond = plan->decides[i];
@@ -2040,7 +2075,10 @@ class CfgFn {
       } else if (plan->cached(i)) {
         storeAt(value(i, i), cache, plan->slot[i]);
       }
+      if (const uint32_t cell = plan->reciprocalOf(i); cell != kNone32) storeAt(fdiv(one, value(i, i)), cache, cell);
     }
+    for (uint32_t k = 0; k < plan->entries.size(); ++k)
+      if (plan->entries[k].same == k) storeAt(cardEntry(plan->entries[k]), cache, plan->entries[k].cell);
     for (uint32_t w = 0; w < plan->words; ++w) {
       LLVMValueRef k = x.ci64(w), v = LLVMBuildLoad2(b, byteWord, LLVMBuildGEP2(b, byteWord, bytes, &k, 1, ""), "");
       LLVMSetAlignment(v, 1);
@@ -2075,6 +2113,54 @@ class CfgFn {
       store(LLVMBuildBitCast(b, LLVMBuildOr(b, old, bit, ""), x.f64, ""), cell);
     }
     LLVMBuildRet(b, x.ci32(0));
+  }
+  void potentialTangents(uint32_t i, const ir::Inst& in) {
+    tangents(i, [&](uint32_t u) { return c((u == in.a ? 1.0 : 0.0) - (u == in.b ? 1.0 : 0.0)); });
+  }
+  // The derivatives of a value of SetupPlan::linear, as inst() has them (the value itself is not known here).
+  void linearTangents(uint32_t i) {
+    const ir::Inst& in = body.insts[i];
+    tanNeeded_[i] = 1;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Potential: return potentialTangents(i, in);
+      case AOp::Neg: return tangents(i, [&](uint32_t u) { return fmul(c(-1.0), tangent(in.a, u)); });
+      case AOp::Add: return sum(i, in.a, in.b, false);
+      case AOp::Sub: return sum(i, in.a, in.b, true);
+      case AOp::Mul: {
+        const bool left = !D.dep[in.a].empty();
+        return tangents(i, [&](uint32_t u) { return scaled(val_[left ? in.b : in.a], tangent(left ? in.a : in.b, u), true); });
+      }
+      case AOp::Div: {
+        LLVMValueRef r = fdiv(one, val_[in.b]);
+        return tangents(i, [&](uint32_t u) { return scaled(r, tangent(in.a, u), true); });
+      }
+      default: return;   // a folded ddt: 0
+    }
+  }
+  LLVMValueRef linearCharge(uint32_t i, uint32_t u) {   // charge(), its derivative along u
+    if (!D.lin[i] || !std::ranges::binary_search(D.qdep[i], u)) return zero;
+    const ir::Inst& in = body.insts[i];
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Ddt: return tangent(in.a, u);
+      case AOp::Neg: return fneg(linearCharge(in.a, u));
+      case AOp::Add: return plus(linearCharge(in.a, u), linearCharge(in.b, u));
+      case AOp::Sub: return plus(linearCharge(in.a, u), linearCharge(in.b, u), true);
+      case AOp::Mul: return D.lin[in.a] ? fmul(linearCharge(in.a, u), val_[in.b]) : fmul(linearCharge(in.b, u), val_[in.a]);
+      default: return fdiv(linearCharge(in.a, u), val_[in.b]);
+    }
+  }
+  LLVMValueRef cardEntry(const SetupPlan::Entry& e) {   // as stamp() adds it up
+    LLVMValueRef total = zero;
+    bool reversed = false;
+    for (const ir::Inst& in : body.insts) {
+      if (static_cast<AOp>(in.op) != AOp::ContribFlow || (in.a != e.row && in.b != e.row) || D.flowOf(in.a, in.b, &reversed) != kNone32) continue;
+      const Set& own = e.react ? D.qdep[in.c] : D.dep[in.c];
+      if ((e.react && !D.lin[in.c]) || !std::ranges::binary_search(own, e.col)) continue;
+      LLVMValueRef t = e.react ? linearCharge(in.c, e.col) : tangent(in.c, e.col);
+      if (in.a == e.row) total = fadd(total, t);
+      if (in.b == e.row) total = fsub(total, t);
+    }
+    return total;
   }
   // <m>_warm(card, own, temperature, V(pivot), P, to): SetupPlan::warm, straight through, into the cells `to` as the whole cache is numbered.
   void emitWarm() {
@@ -2267,6 +2353,7 @@ class CfgFn {
     chooseTangentLanes();
     allocate();
     allocateRows();
+    localOutputs();
     if (needsEnv_) {   // the fields of vams_env, read once; a null env: libvamsdev's scratch one
       LLVMValueRef given0 = env;
       LLVMValueRef scratch = nullptr;
@@ -2360,6 +2447,7 @@ class CfgFn {
     finish_ = block("finish");
     last_.assign(body.blocks.size(), nullptr);
     LLVMBuildBr(b, first[0]);
+    findTurned();
 
     for (uint32_t k = 0; k < body.blocks.size(); ++k) {
       const ir::Block& blk = body.blocks[k];
@@ -2370,7 +2458,11 @@ class CfgFn {
       for (uint32_t i = blk.first; i < blk.first + blk.count && !terminated; ++i) {
         const ir::Inst& in = body.insts[i];
         if (i == phiEnd)
-          for (uint32_t p = blk.first; p < phiEnd; ++p) readCached(p), spillStore(p);   // after the group of phis
+          for (uint32_t p = blk.first; p < phiEnd; ++p) {   // after the group of phis
+            for (size_t u = 0; u < tan_[p].size(); ++u)
+              if (isTurned(p, u)) tan_[p][u] = opposite(tan_[p][turned_[p][u]]);
+            readCached(p), spillStore(p);
+          }
         if (i >= phiEnd && readCached(i)) {
           if (domainChecks_ && domainChecked(in)) checkDomain(i, in);
           spillStore(i);
@@ -2382,7 +2474,7 @@ class CfgFn {
             val_[i] = LLVMBuildPhi(b, in.type == Type::String ? strTy : x.f64, "");
             if (W_) vectors(i, [&](uint32_t) { return LLVMBuildPhi(b, x.vec(W_), ""); });
             else if (tanNeeded_[i])
-              for (size_t u = 0; u < D.dep[i].size(); ++u) tan_[i].push_back(LLVMBuildPhi(b, x.f64, ""));
+              for (size_t u = 0; u < D.dep[i].size(); ++u) tan_[i].push_back(isTurned(i, u) ? nullptr : LLVMBuildPhi(b, x.f64, ""));
             break;
           case AOp::Br:
             if (in.a <= k) backEdge(k, in.a);
@@ -2448,6 +2540,7 @@ class CfgFn {
             LLVMAddIncoming(vec_[i][g], &t, &from, 1);
           }
           for (size_t u = 0; u < tan_[i].size(); ++u) {
+            if (isTurned(i, u)) continue;
             LLVMValueRef t = pre != phiIn_.end() ? pre->second[1 + u] : tangent(source, D.dep[i][u]);
             LLVMAddIncoming(tan_[i][u], &t, &from, 1);
           }
@@ -2476,6 +2569,10 @@ class CfgFn {
 
   // ---- memory -----------------------------------------------------------------------------------
   LLVMValueRef at(LLVMValueRef base, uint64_t element) {
+    if (auto o = local_.find(base); o != local_.end() && o->second.at(element)) return o->second[element];
+    return address(base, element);
+  }
+  LLVMValueRef address(LLVMValueRef base, uint64_t element) {
     if (element == 0 && !soa(base)) return base;   // `gep base, 0` is base
     LLVMValueRef index = x.ci64(element);
     if (soa(base)) index = LLVMBuildAdd(b, LLVMBuildMul(b, index, stride_, ""), lane_, "");
@@ -2523,6 +2620,10 @@ class CfgFn {
     else if (count != 0) LLVMBuildMemCpy(b, at(to, toAt), 8, at(from, fromAt), 8, x.ci64(8 * count));
   }
   void clear(LLVMValueRef base, uint64_t first, uint64_t count) {
+    if (local_.contains(base)) {
+      for (uint64_t k = first; k < first + count; ++k) store(zero, at(base, k));
+      return;
+    }
     if (count != 0 && soa(base)) elements(count, [&](LLVMValueRef k) { store(zero, element(base, first, k)); });
     else if (count != 0) LLVMBuildMemSet(b, at(base, first), LLVMConstInt(x.i8, 0, 0), x.ci64(8 * count), 8);
   }
@@ -2611,7 +2712,7 @@ class CfgFn {
         dynDx_ = array(T_->dyn.size(), "dyn_dx");
       }
       acBuf_ = array(3 * T_->ac.size(), "ac");
-      flowBuf_ = array(D.flows, "flow_mode");
+      if (!classKernel) flowBuf_ = array(D.flows, "flow_mode");
     }
     if (M != 0) memory = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, M), "memory");
     if (!setup()) {
@@ -2621,7 +2722,7 @@ class CfgFn {
       if (lenCells_) memLen_ = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, lenCells_), "memory_lengths");
     }
     for (uint32_t v = 0; v < m.memory.size(); ++v) {
-      MemVar mv{m.memory[v].first, m.memory[v].count, static_cast<uint32_t>(D.memDep[v].size()), nullptr};
+      MemVar mv{m.memory[v].first, m.memory[v].count, static_cast<uint32_t>(D.memDep[v].size()), nullptr, {}};
       if (W_) {
         for (uint32_t g = 0; g < groups_; ++g)
           if (inGroup(D.memDep[v], g)) mv.groups.push_back(g);
@@ -2690,6 +2791,38 @@ class CfgFn {
       if (reactive() && T_->entries[k].react) storeAt(zero, JQ, T_->reactAt(k));
     }
   }
+  // What a lane kernel adds up stays in locals until the end: LLVM does not know that two columns of a batch are
+  // different memory (the stride is a parameter), so every term of a sum in an array would be loaded and stored. Not in a
+  // long model (kManySums).
+  std::unordered_map<LLVMValueRef, std::vector<LLVMValueRef>> local_;   // per output array: an alloca per element, null: there is none
+  void localOutputs() {
+    if (!lanes_ || (bodySize(m) > kManySums && !classKernel)) return;
+    for (LLVMValueRef base : {RES, CHG})
+      for (uint32_t k = 0; base && k < U; ++k) local_[base].push_back(slot());
+    for (LLVMValueRef base : {JR, JQ})
+      if (base) local_[base].assign(T_->entries.size(), nullptr);
+    for (uint32_t k = 0; k < T_->entries.size(); ++k) {
+      if (T_->entries[k].resist) local_[JR][k] = slot();
+      if (JQ && T_->entries[k].react) local_[JQ][T_->reactAt(k)] = slot();
+    }
+  }
+  void writeOutputs() {
+    for (LLVMValueRef base : {RES, CHG, JR, JQ}) {
+      auto o = local_.find(base);
+      if (!base || o == local_.end()) continue;
+      for (uint64_t k = 0; k < o->second.size(); ++k)
+        if (o->second[k] && !(classKernel && ((base == RES && !T_->resist[k]) || (base == CHG && !T_->react[k])))) store(load(o->second[k]), address(base, k));
+    }
+    if (point() || W_ || !plan) return;
+    for (uint32_t e = 0; e < T_->entries.size() && !plan->entries.empty(); ++e)   // what the set-up knows of the matrix
+      for (bool react : {false, true})
+        if (const SetupPlan::Entry* known = cardEntryOf(react, T_->entries[e]); known && (!react || JQ)) {
+          const bool turned = known->turned != kNone32;
+          const auto [base, element] = cellOf(turned ? plan->entries[known->turned].cell : known->cell);
+          LLVMValueRef v = loadAt(base, element);
+          store(turned ? fsub(zero, v) : v, address(react ? JQ : JR, react ? T_->reactAt(e) : e));
+        }
+  }
   LLVMValueRef jacobian(uint32_t row, uint32_t col) {
     if (point()) return at(JR, uint64_t(row) * cols() + col);
     uint32_t k = entryOf(row, col);
@@ -2702,7 +2835,7 @@ class CfgFn {
   uint32_t entryOf(uint32_t row, uint32_t col) const {
     const auto begin = T_->entries.begin(), middle = T_->split() ? begin + T_->dense : T_->entries.end();
     for (const auto& [from, to] : {std::pair(begin, middle), std::pair(middle, T_->entries.end())})   // each sorted
-      if (auto it = std::lower_bound(from, to, std::pair{row, col}, [](const NodeForm::Entry& e, const std::pair<uint32_t, uint32_t>& at) { return std::pair{e.row, e.col} < at; });
+      if (auto it = std::lower_bound(from, to, std::pair{row, col}, [](const NodeEntry& e, const std::pair<uint32_t, uint32_t>& at) { return std::pair{e.row, e.col} < at; });
           it != to && it->row == row && it->col == col)
         return static_cast<uint32_t>(it - begin);
     return kNone32;
@@ -2936,9 +3069,19 @@ class CfgFn {
     rowsWritten_ = true;
     auto write = [&](uint32_t from, uint32_t end, std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted, auto&& place) {
       for (uint32_t e = from; e < end;) {
-        const NodeForm::Entry& first = T_->entries[e];
+        const NodeEntry& first = T_->entries[e];
         if (!wanted(first)) {
           ++e;
+          continue;
+        }
+        if (const SetupPlan::Entry* known = cardEntryOf(to == JQ, first)) {   // numbers of the set-up: neighbours together
+          uint32_t n = 1;
+          for (; n < W_ && e + n < end && wanted(T_->entries[e + n]); ++n)
+            if (const SetupPlan::Entry* next = cardEntryOf(to == JQ, T_->entries[e + n]); !next || next->cell != known->cell + n) break;
+          n = std::bit_floor(n);
+          const auto [base, element] = cellOf(known->cell);
+          LLVMSetAlignment(LLVMBuildStore(b, aligned(LLVMBuildLoad2(b, x.vec(n), at(base, element), "")), at(to, place(e))), 8);
+          e += n;
           continue;
         }
         const bool known = first.col < place_.size() && usesPlace(first.col);
@@ -2949,7 +3092,7 @@ class CfgFn {
         const uint32_t g = place_[first.col] / W_;
         uint32_t n = 1;
         while (n < W_ && e + n < end) {
-          const NodeForm::Entry& next = T_->entries[e + n];
+          const NodeEntry& next = T_->entries[e + n];
           if (next.row != first.row || !wanted(next) || !usesPlace(next.col) || place_[next.col] / W_ != g) break;
           ++n;
         }
@@ -2966,8 +3109,8 @@ class CfgFn {
       }
     };
     auto group = [&](uint32_t from, uint32_t end) {
-      write(from, end, rowJ_, JR, [](const NodeForm::Entry& e) { return e.resist; }, [](uint32_t e) { return e; });
-      if (reactive()) write(from, end, rowQ_, JQ, [](const NodeForm::Entry& e) { return e.react; }, [&](uint32_t e) { return T_->reactAt(e); });
+      write(from, end, rowJ_, JR, [](const NodeEntry& e) { return e.resist; }, [](uint32_t e) { return e; });
+      if (reactive()) write(from, end, rowQ_, JQ, [](const NodeEntry& e) { return e.react; }, [&](uint32_t e) { return T_->reactAt(e); });
     };
     const uint32_t all = static_cast<uint32_t>(T_->entries.size());
     if (!T_->split()) return group(0, all);
@@ -2979,6 +3122,7 @@ class CfgFn {
     LLVMBuildBr(b, written);
     LLVMPositionBuilderAtEnd(b, written);
   }
+  const SetupPlan::Entry* cardEntryOf(bool react, const NodeEntry& e) const { return plan ? plan->entry(react, e.row, e.col) : nullptr; }
   bool usesPlace(uint32_t u) const { return u < used_.size() && used_[u]; }
   LLVMTypeRef valueType(uint32_t id) const { return body.insts[id].type == Type::String ? strTy : x.f64; }
 
@@ -3041,11 +3185,61 @@ class CfgFn {
   }
   const Set& deps(uint32_t i) const { return D.dep[i]; }
   // Sets the tangents of `i`, one per unknown of its dependence set.
+  // A value that reads the nets a and c through V(a, c) alone has d/dV(c) = -d/dV(a): per value and unknown it depends on, the
+  // earlier one whose derivative this one's is with its sign turned, or kNone32. Rounding knows no sign, so the bits are those of the
+  // derivative computed apart; but for a zero's sign, which the sums of the outputs lose (they start at +0): not with equations, whose
+  // rows need not. For lanes: one instance has its derivatives in vectors, where a turned one costs nothing.
+  std::vector<Set> turned_;
+  bool isTurned(uint32_t i, size_t k) const { return !turned_.empty() && k < turned_[i].size() && turned_[i][k] != kNone32; }
+  LLVMValueRef opposite(LLVMValueRef t) { return !t || isZero(t) ? t : fneg(t); }
+  void findTurned() {
+    if (!lanes_ || W_ || point() || D.flows || D.implicit) return;
+    const uint32_t n = static_cast<uint32_t>(body.insts.size());
+    turned_.assign(n, {});
+    const auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = body.insts[i];
+      const Set& d = D.dep[i];
+      if (d.size() < 2) continue;
+      if (static_cast<AOp>(in.op) == AOp::Potential) {
+        turned_[i] = {kNone32, 0};
+        continue;
+      }
+      std::array<uint32_t, 3> from{};
+      size_t count = 0;
+      switch (static_cast<AOp>(in.op)) {
+        case AOp::Phi: case AOp::Neg: case AOp::IntToReal: case AOp::Add: case AOp::Sub: case AOp::Mul: case AOp::Div: case AOp::Mod: case AOp::Pow:
+        case AOp::Select: case AOp::Call: {
+          const ir::OpInfo& oi = kAmirOps[in.op];
+          for (const auto& [kind, v] : {std::pair(oi.a, in.a), std::pair(oi.b, in.b), std::pair(oi.c, in.c)})
+            if (isValue(kind) && v < n && !(static_cast<AOp>(in.op) == AOp::Select && v == in.a && v != in.b && v != in.c)) from[count++] = v;
+          break;
+        }
+        default: continue;
+      }
+      if (std::any_of(from.begin(), from.begin() + count, [&](uint32_t v) { return v >= i; })) continue;   // a loop
+      const auto at = [&](uint32_t v, uint32_t u) { return std::ranges::lower_bound(D.dep[v], u); };
+      turned_[i].assign(d.size(), kNone32);
+      for (size_t k = 1; k < d.size(); ++k)
+        for (size_t to = 0; to < k && turned_[i][k] == kNone32; ++to) {
+          if (turned_[i][to] != kNone32) continue;
+          bool all = true;
+          for (size_t f = 0; f < count && all; ++f) {
+            const Set& o = D.dep[from[f]];
+            const auto a = at(from[f], d[to]), c = at(from[f], d[k]);
+            const bool hasA = a != o.end() && *a == d[to], hasC = c != o.end() && *c == d[k];
+            all = hasA == hasC && (!hasA || (!turned_[from[f]].empty() && turned_[from[f]][static_cast<size_t>(c - o.begin())] == static_cast<uint32_t>(a - o.begin())));
+          }
+          if (all) turned_[i][k] = static_cast<uint32_t>(to);
+        }
+    }
+  }
   template <class F>
   void tangents(uint32_t i, F&& make) {
     tan_[i].clear();
     if (!tanNeeded_[i]) return;   // nothing reads a tangent of this value
-    for (uint32_t u : D.dep[i]) tan_[i].push_back(make(u));
+    const Set& d = D.dep[i];
+    for (size_t k = 0; k < d.size(); ++k) tan_[i].push_back(isTurned(i, k) ? opposite(tan_[i][turned_[i][k]]) : make(d[k]));
     seal(i);
   }
   LLVMValueRef truth(uint32_t user, uint32_t id) {   // C's `v != 0.0`; a 64-bit integer's bits not all 0
@@ -3060,6 +3254,16 @@ class CfgFn {
   LLVMValueRef longSlot(LLVMValueRef v) { return LLVMBuildBitCast(b, v, x.f64, ""); }
   LLVMValueRef longFlag(LLVMValueRef flag) { return longSlot(LLVMBuildZExt(b, flag, x.i64, "")); }
   LLVMValueRef number(LLVMValueRef flag) { return LLVMBuildUIToFP(b, flag, x.f64, ""); }                                // a C comparison as 0.0 / 1.0
+  bool isZero(LLVMValueRef v) const { return LLVMIsAConstantFP(v) && LLVMIsNull(v); }
+  // a + c or a - c of two tangents (or charges' tangents), one of which may be the constant 0. The sign of a zero is not
+  // the interpreter's then; no output of the node form keeps it (every sum of the outputs starts at +0).
+  LLVMValueRef plus(LLVMValueRef a, LLVMValueRef c, bool minus = false) {
+    if (!point()) {
+      if (isZero(c)) return a;
+      if (isZero(a)) return minus ? fneg(c) : c;
+    }
+    return minus ? fsub(a, c) : fadd(a, c);
+  }
   // d(out)/dx = ka * d(a)/dx [+ kb * d(c)/dx]: the interpreter's `lin`. fa, fb: ka (kb) is finite whenever
   // the value itself is (scaled()).
   void lin(uint32_t i, uint32_t a, LLVMValueRef ka, bool fa, uint32_t c = kNone32, LLVMValueRef kb = nullptr, bool fb = false) {
@@ -3069,8 +3273,7 @@ class CfgFn {
     });
     tangents(i, [&](uint32_t u) {
       LLVMValueRef t = scaled(ka, tangent(a, u), fa);
-      if (c != kNone32) t = fadd(t, scaled(kb, tangent(c, u), fb));
-      return t;
+      return c == kNone32 ? t : plus(t, scaled(kb, tangent(c, u), fb));
     });
   }
   // k * t, but 0 where t is 0 whatever k is: the interpreter keeps an infinite or NaN slope
@@ -3095,7 +3298,14 @@ class CfgFn {
   // d(a / c) = (da - dc * v) * (1 / c), as autodiff.cpp has it: one division however many unknowns there are.
   // No test for a zero tangent: where 1 / c or v is infinite the value is lost anyway.
   void quotient(uint32_t i, uint32_t a, uint32_t c, LLVMValueRef v, LLVMValueRef y) {
-    LLVMValueRef r = fdiv(one, y);
+    const uint32_t cell = plan && v_ != Variant::Cache ? plan->reciprocalOf(c) : kNone32;
+    LLVMValueRef r = nullptr;
+    if (cell == kNone32) {
+      r = fdiv(one, y);
+    } else {
+      const auto [base, element] = cellOf(cell);
+      r = loadAt(base, element);
+    }
     if (W_) return vectors(i, [&](uint32_t g) -> LLVMValueRef {
       LLVMValueRef t = addVector(vectorOf(a, g), scaledVector(v, vectorOf(c, g), true), true);
       return t ? scaledVector(r, t, true) : nullptr;
@@ -3321,7 +3531,55 @@ class CfgFn {
       default: return false;
     }
   }
-  Math math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives) {
+  // What the structure of a value says at every bias, a few levels deep (a NaN aside: then the evaluation is lost).
+  // NotNegative: >= 0 (or -0). Positive: at least kLeast.
+  enum class Range : uint8_t { Any, NotNegative, Positive };
+  static constexpr double kLeast = 1e-100;
+  Range range(uint32_t id, int depth = 6) const {
+    if (depth == 0 || id >= body.insts.size() || body.insts[id].type != Type::Real) return Range::Any;
+    const ir::Inst& in = body.insts[id];
+    const auto of = [&](uint32_t v) { return range(v, depth - 1); };
+    const auto least = [&](uint32_t a, uint32_t c) { return std::min(of(a), of(c)); };
+    const auto notNegative = [&](uint32_t a) { return std::min(of(a), Range::NotNegative); };
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Const: return m.consts[in.a] >= kLeast ? Range::Positive : m.consts[in.a] >= 0.0 ? Range::NotNegative : Range::Any;
+      case AOp::Add: {
+        const Range a = of(in.a), c = of(in.b);
+        return std::min(a, c) == Range::Any ? Range::Any : std::max(a, c);
+      }
+      case AOp::Mul: return in.a == in.b ? Range::NotNegative : std::min(notNegative(in.a), notNegative(in.b));
+      case AOp::Div: return std::min(notNegative(in.a), notNegative(in.b));
+      case AOp::Select: return least(in.b, in.c);
+      case AOp::Phi: return in.a == kNone32 ? of(in.b) : in.b == kNone32 ? of(in.a) : in.a >= id || in.b >= id ? Range::Any : least(in.a, in.b);
+      case AOp::Call:
+        switch (static_cast<Builtin>(in.a)) {
+          case Builtin::Exp: case Builtin::Limexp: case Builtin::Abs: case Builtin::Hypot: return Range::NotNegative;
+          case Builtin::Sqrt: return of(in.b) == Range::Positive ? Range::Positive : Range::NotNegative;   // sqrt(1e-100) = 1e-50
+          case Builtin::Cosh: return Range::Positive;
+          case Builtin::Max: return std::max(of(in.b), of(in.c));
+          case Builtin::Min: return least(in.b, in.c);
+          default: return Range::Any;
+        }
+      default: return Range::Any;
+    }
+  }
+  // The same for one call: the argument stays away from where the slope is infinite, as in the logarithms and roots of the smoothing functions.
+  bool finiteSlope(Builtin bi, uint32_t a, uint32_t y = kNone32) const {
+    if (finiteSlope(bi)) return true;
+    if (point()) return false;
+    switch (bi) {
+      case Builtin::Ln: case Builtin::Log: case Builtin::Sqrt: return range(a) == Range::Positive;
+      case Builtin::Pow: {   // a power above 1 overflows, and its slope with it: the zeros of the other columns must stay
+        const bool root = y < body.insts.size() && static_cast<AOp>(body.insts[y].op) == AOp::Const && m.consts[body.insts[y].a] >= 0.0 && m.consts[body.insts[y].a] <= 1.0;
+        return root && range(a) == Range::Positive;
+      }
+      case Builtin::Ln1p: return range(a) != Range::Any;
+      default: return false;
+    }
+  }
+  // `second`: the second argument has a derivative; else its partial is not wanted (a call of log for a power).
+  // `positive`: the first is at least kLeast (range).
+  Math math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second = true, bool positive = false) {
     Math r;
     auto d = [&](auto&& make) {
       if (derivatives) make();
@@ -3334,7 +3592,7 @@ class CfgFn {
       case Builtin::Atan: r.v = libm("atan", a); d([&] { r.dx = fdiv(one, fadd(one, fmul(a, a))); }); break;
       case Builtin::Exp:
       case Builtin::Limexp: r.v = libm("exp", a); r.dx = r.v; break;
-      case Builtin::Ln: r.v = libm("log", a); d([&] { r.dx = fdiv(one, a); }); break;
+      case Builtin::Ln: r.v = positive && lanes_ && x.target.fma ? callMath(x, kLogPositive, a, nullptr, 1) : libm("log", a); d([&] { r.dx = fdiv(one, a); }); break;
       case Builtin::Log: r.v = libm("log10", a); d([&] { r.dx = fdiv(one, fmul(a, c(vams_gm_log(10.0)))); }); break;
       case Builtin::Sqrt: r.v = intrinsic("llvm.sqrt", a); d([&] { r.dx = fdiv(c(0.5), r.v); }); break;
       case Builtin::Abs: r.v = intrinsic("llvm.fabs", a); d([&] { r.dx = select(greater(a, zero), one, c(-1.0)); }); break;
@@ -3342,7 +3600,7 @@ class CfgFn {
         r.v = libm("pow", a, y);
         d([&] {
           r.dx = powSlope(a, y, r.v);
-          r.dy = select(greater(a, zero), fmul(r.v, libm("log", a)), zero);
+          if (second) r.dy = select(greater(a, zero), fmul(r.v, libm("log", a)), zero);
         });
         break;
       case Builtin::Min:
@@ -3499,8 +3757,7 @@ class CfgFn {
       case AOp::Potential: {   // V(pos) - V(neg); ground is 0
         LLVMValueRef pos = in.a == kNone32 ? zero : loadAt(X, in.a), neg = in.b == kNone32 ? zero : loadAt(X, in.b);
         val_[i] = fsub(pos, neg);
-        tangents(i, [&](uint32_t u) { return c((u == in.a ? 1.0 : 0.0) - (u == in.b ? 1.0 : 0.0)); });
-        return;
+        return potentialTangents(i, in);
       }
       case AOp::SysQuery:
         switch (static_cast<Builtin>(in.a)) {
@@ -3524,10 +3781,10 @@ class CfgFn {
       }
       case AOp::Call: {
         if (!(in.flags & ir::kTangent)) domain(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c));
-        Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c), real && tanNeeded_[i]);
+        Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c), real && tanNeeded_[i], in.c != kNone32 && !deps(in.c).empty(), range(in.b) == Range::Positive);
         val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
         if (!real || !tanNeeded_[i]) return;
-        const bool finite = finiteSlope(static_cast<Builtin>(in.a));
+        const bool finite = finiteSlope(static_cast<Builtin>(in.a), in.b, in.c);
         if (in.c == kNone32) lin(i, in.b, r.dx ? r.dx : zero, finite);
         else lin(i, in.b, r.dx ? r.dx : zero, finite, in.c, r.dy ? r.dy : zero, finite);
         return;
@@ -3657,6 +3914,10 @@ class CfgFn {
           case AOp::Mod: v = integer && LLVMIsAConstantFP(y) ? intModulus(a, y) : libm("fmod", a, y); break;
           default: v = !integer ? libm("pow", a, y) : x.target.gpu ? powInt32(a, y) : runtime("vams_dev_pow_int32", x.f64, {a, y}); break;
         }
+        if (op == AOp::Div && real && x.opt.fastMath && plan && v_ != Variant::Cache && plan->reciprocalOf(in.b) != kNone32) {   // --fast-math: the last bit may differ
+          const auto [base, element] = cellOf(plan->reciprocalOf(in.b));
+          v = fmul(a, loadAt(base, element));
+        }
         val_[i] = v;
         if (!real || !tanNeeded_[i]) return;
         switch (op) {
@@ -3665,7 +3926,7 @@ class CfgFn {
           case AOp::Mul: lin(i, in.a, y, true, in.b, a, true); break;
           case AOp::Div: quotient(i, in.a, in.b, v, y); break;
           case AOp::Mod: lin(i, in.a, one, true, in.b, fneg(intrinsic("llvm.trunc", fdiv(a, y))), true); break;
-          default: lin(i, in.a, powSlope(a, y, v), false, in.b, select(greater(a, zero), fmul(v, libm("log", a)), zero)); break;
+          default: lin(i, in.a, powSlope(a, y, v), finiteSlope(Builtin::Pow, in.a, in.b), in.b, deps(in.b).empty() ? zero : select(greater(a, zero), fmul(v, libm("log", a)), zero)); break;
         }
         return;
       }
@@ -4785,7 +5046,7 @@ class CfgFn {
         Charge a = charge(in.a), c = charge(in.b);
         bool sub = static_cast<AOp>(in.op) == AOp::Sub;
         q.v = sub ? fsub(a.v, c.v) : fadd(a.v, c.v);
-        for (uint32_t u : qd) q.t.push_back(sub ? fsub(part(a, in.a, u), part(c, in.b, u)) : fadd(part(a, in.a, u), part(c, in.b, u)));
+        for (uint32_t u : qd) q.t.push_back(plus(part(a, in.a, u), part(c, in.b, u), sub));
         return q;
       }
       case AOp::Neg: {
@@ -5088,7 +5349,7 @@ class CfgFn {
       }
       // The node form: the entries of p's row, negated (cfgNodeTable gave the port row the same columns).
       for (uint32_t e = 0; e < T_->entries.size(); ++e) {
-        const NodeForm::Entry& en = T_->entries[e];
+        const NodeEntry& en = T_->entries[e];
         if (en.row != f.pos) continue;
         uint32_t own = entryOf(row, en.col);
         if (own == kNone32) {
@@ -5142,6 +5403,7 @@ class CfgFn {
       LLVMBuildCondBr(b, LLVMBuildAnd(b, again, LLVMBuildNot(b, exhausted, ""), ""), pass, done);
       LLVMPositionBuilderAtEnd(b, done);
     }
+    writeOutputs();
     if (!point()) copyOut();
     LLVMBuildRet(b, finalStatus());
   }
@@ -5602,47 +5864,6 @@ std::vector<LLVMValueRef> laneArguments(Unit& x, LLVMValueRef fn, size_t params,
   return a;
 }
 
-// <m>_eval_nodes_batch through the masked vector kernel (wfv.cpp): a group of W instances
-// per call, the last group with the lanes that are instances.
-LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name, bool group = false) {
-  LLVMBuilderRef b = x.b;
-  const uint64_t W = std::max(1u, x.target.vectorWidth);
-  std::vector<LLVMTypeRef> params = batchParams(x, group);
-  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-  if (group) LLVMSetLinkage(fn, LLVMInternalLinkage);
-  else x.exported(fn);
-  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-  LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1);
-  LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), head = LLVMAppendBasicBlockInContext(x.c, fn, "group"), body = LLVMAppendBasicBlockInContext(x.c, fn, "kernel"),
-                    done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
-  LLVMPositionBuilderAtEnd(b, entry);
-  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, x.ci64(0), ""), done, head);
-  LLVMPositionBuilderAtEnd(b, head);
-  LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
-  LLVMPositionBuilderAtEnd(b, body);
-  LLVMValueRef left = LLVMBuildSub(b, n, i, "");
-  LLVMValueRef count = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, left, x.ci64(W), ""), left, x.ci64(W), "");
-  std::vector<LLVMValueRef> args = laneArguments(x, fn, params.size(), group);
-  args.insert(args.end(), {i, stride, count});
-  LLVMValueRef one = LLVMBuildCall2(b, LLVMGlobalGetValueType(simt), simt, args.data(), static_cast<unsigned>(args.size()), "");
-  LLVMValueRef nextI = LLVMBuildAdd(b, i, x.ci64(W), ""), nextStatus = LLVMBuildOr(b, status, one, "");
-  LLVMValueRef zero64 = x.ci64(0), zero32 = x.ci32(0);
-  LLVMAddIncoming(i, &zero64, &entry, 1);
-  LLVMAddIncoming(i, &nextI, &body, 1);
-  LLVMAddIncoming(status, &zero32, &entry, 1);
-  LLVMAddIncoming(status, &nextStatus, &body, 1);
-  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, nextI, n, ""), head, done);
-  const unsigned np = LLVMCountParams(simt);   // (..., first lane, stride, lanes)
-  prefetchColumns(x, simt, LLVMGetParam(simt, np - 3), LLVMGetParam(simt, np - 2),
-                  {head, body, group ? LLVMGetParam(fn, 14) : n, i, stride, [&](unsigned p) { return LLVMIsConstant(args[p]) ? nullptr : args[p]; }});
-  LLVMPositionBuilderAtEnd(b, done);
-  LLVMValueRef result = LLVMBuildPhi(b, x.i32, "result");
-  LLVMAddIncoming(result, &zero32, &entry, 1);
-  LLVMAddIncoming(result, &nextStatus, &body, 1);
-  LLVMBuildRet(b, result);
-  return fn;
-}
-
 }  // namespace
 
 // A module whose node form runs one instance per SIMD lane (eval_nodes_batch through the
@@ -5684,7 +5905,7 @@ LLVMValueRef emitGroupBatch(Unit& x, const AmirModule& m, const CfgDeps& D, cons
     return e.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".given");
   };
   std::vector<LLVMValueRef> parts, names;
-  for (const NodeForm::Entry& e : t.entries) parts.push_back(LLVMConstInt(x.i8, (e.resist ? VAMS_JAC_RESIST : 0) | (e.react ? VAMS_JAC_REACT : 0), 0));
+  for (const NodeEntry& e : t.entries) parts.push_back(LLVMConstInt(x.i8, (e.resist ? VAMS_JAC_RESIST : 0) | (e.react ? VAMS_JAC_REACT : 0), 0));
   for (const std::string& s : cfgSimparams(m)) names.push_back(x.cstring(s));
   const std::vector<uint32_t> given = cfgGiven(m).value_or(std::vector<uint32_t>());
   uint32_t ports = 0;
@@ -5729,13 +5950,14 @@ void unoptimised(Unit& x, LLVMValueRef fn) {
 // A kernel of a compact model stays one function, however long: it is a graph of short blocks, which
 // LLVM compiles in about linear time, and its parts would pass their values through memory (a third of
 // the speed of HICUM). A module flattened from a hierarchy is long runs of code: cut, or not optimised.
-void finishKernel(Unit& x, const AmirModule& m, LLVMValueRef fn) {
+void finishKernel(Unit& x, const AmirModule& m, LLVMValueRef fn, bool nodes = false) {
   if (unwieldy(m)) unoptimised(x, fn);
   else if (!flattened(m)) x.attr(fn, kWholeFunction, "");
-  // No SLP vectoriser (it leaves functions with this attribute alone, in every LLVM): the tangents are vectors
-  // already, what it finds besides made no model faster, and it took up to 40 % of the compile time, more in
-  // a set-up kernel's one long block. The attribute is gone again before code generation (compileFresh).
-  if (m.body.insts.size() > kLongModel) x.attr(fn, LLVMAttributeFunctionIndex, "noimplicitfloat");
+  // No SLP vectoriser (it leaves functions with this attribute alone, in every LLVM). The tangents are vectors already;
+  // what it finds besides made no model faster and took up to 40 % of a long one's compile time. In a small one it
+  // packs the loads of the unknowns, which the host has just written one by one: each then waits for the store buffer
+  // (the ideal VCCS: 5 -> 15 ns). The attribute is gone again before code generation (compileFresh).
+  if (nodes || bodySize(m) > kLongModel) x.attr(fn, LLVMAttributeFunctionIndex, "noimplicitfloat");
 }
 // <m>_eval_nodes_resist of a large module: eval_nodes with buffers for the charges.
 LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes, const std::string& name) {
@@ -5772,7 +5994,6 @@ LLVMValueRef observeThrough(Unit& x, const NodeTable& t, LLVMValueRef kernel, co
   return fn;
 }
 
-bool hugeBody(const AmirModule& m) { return flattened(m); }
 
 // Where the branches of a compact model go with every parameter at its default, 27 C: most of them are decided by the
 // card and never change, and what they cost is the layout of the code.
@@ -5901,13 +6122,229 @@ static std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, c
   return is;
 }
 
-static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysTasks, bool packed, bool cardCells, const std::vector<uint8_t>& settled = {}, uint32_t warmth = 0) {
+static std::vector<uint32_t> blocksOf(const ir::Body& body) {
+  std::vector<uint32_t> of(body.insts.size(), 0);
+  for (uint32_t k = 0; k < body.blocks.size(); ++k)
+    for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) of[i] = k;
+  return of;
+}
+// Per value: it is read where its definition may not have run, and reads as 0 there (CfgFn::computeSpills).
+static std::vector<uint8_t> looseValues(const AmirModule& m, const std::vector<uint32_t>& blockOf, const DomTree& dom) {
+  const ir::Body& body = m.body;
+  const uint32_t n = static_cast<uint32_t>(body.insts.size());
+  std::vector<uint8_t> loose(n, 0);
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& in = body.insts[i];
+    if (in.op == ir::kOpPhi) {
+      const ir::Block& blk = body.blocks[blockOf[i]];
+      if (blk.pred[0] != kNone32 && in.a < n && !dom.dominates(blockOf[in.a], blk.pred[0])) loose[in.a] = 1;
+      if (blk.pred[1] != kNone32 && in.b < n && !dom.dominates(blockOf[in.b], blk.pred[1])) loose[in.b] = 1;
+      continue;
+    }
+    auto read = [&](uint32_t v) {
+      if (v < n && (!dom.dominates(blockOf[v], blockOf[i]) || (blockOf[v] == blockOf[i] && v >= i))) loose[v] = 1;
+    };
+    const ir::OpInfo& oi = kAmirOps[in.op];
+    auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+    if (isValue(oi.a)) read(in.a);
+    if (isValue(oi.b)) read(in.b);
+    if (isValue(oi.c)) read(in.c);
+  }
+  return loose;
+}
+
+// When the entries of the matrix are known, for a sum of flows that no condition guards, each a potential times and over
+// what the card decides. `is(v)`: v is known at set-up. Everything else: with the bias.
+struct EntryTimes {
+  // Per value: the latest time of what its derivatives (its charge's) are made of. Const also where it has none.
+  std::vector<BindingTime> slope, capacitance;
+  std::map<std::tuple<bool, uint32_t, uint32_t>, BindingTime> of;   // (react, row, column)
+  // `loose`: per value: it is read where it may not have been computed (planSetup).
+  template <class Is>
+  EntryTimes(const AmirModule& m, const CfgDeps& D, const std::vector<uint8_t>& loose, Is&& is) {
+    const ir::Body& body = m.body;
+    const uint32_t n = static_cast<uint32_t>(body.insts.size());
+    if (D.settles()) return;
+    std::vector<uint8_t> warm(n, 0);   // depends on the temperature (or, to be safe, on a choice)
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = body.insts[i];
+      const uint32_t traits = kAmirTraits[in.op];
+      warm[i] = static_cast<AOp>(in.op) == AOp::SysQuery || static_cast<AOp>(in.op) == AOp::Phi || static_cast<AOp>(in.op) == AOp::CallN || (traits & ir::kRefA && in.a < n && warm[in.a]) ||
+                (traits & ir::kRefB && in.b < n && warm[in.b]) || (traits & ir::kRefC && in.c < n && warm[in.c]);
+    }
+    auto card = [&](uint32_t v) {
+      if (static_cast<AOp>(body.insts[v].op) == AOp::Const) return BindingTime::Const;
+      return !is(v) || body.insts[v].type != Type::Real || !D.dep[v].empty() ? BindingTime::Bias : warm[v] ? BindingTime::Temp : BindingTime::Param;
+    };
+    slope.assign(n, BindingTime::Const), capacitance.assign(n, BindingTime::Const);
+    for (uint32_t i = 0; i < n; ++i) {   // operands come first, but for what goes round a loop: phis
+      const ir::Inst& in = body.insts[i];
+      const AOp op = static_cast<AOp>(in.op);
+      if (!D.dep[i].empty()) {
+        const bool left = op != AOp::Mul || D.dep[in.b].empty();
+        switch (op) {
+          case AOp::Potential: break;
+          case AOp::Neg: slope[i] = slope[in.a]; break;
+          case AOp::Add: case AOp::Sub: slope[i] = std::max(slope[in.a], slope[in.b]); break;
+          case AOp::Mul: case AOp::Div: slope[i] = std::max(slope[left ? in.a : in.b], card(left ? in.b : in.a)); break;
+          default: slope[i] = BindingTime::Bias; break;
+        }
+        if (in.type != Type::Real || loose[i]) slope[i] = BindingTime::Bias;
+      }
+      if (D.lin[i]) switch (op) {
+        case AOp::Ddt: capacitance[i] = slope[in.a]; break;
+        case AOp::Neg: capacitance[i] = capacitance[in.a]; break;
+        case AOp::Add: case AOp::Sub: capacitance[i] = std::max(capacitance[in.a], capacitance[in.b]); break;
+        case AOp::Mul: capacitance[i] = D.lin[in.a] ? std::max(capacitance[in.a], card(in.b)) : std::max(capacitance[in.b], card(in.a)); break;
+        case AOp::Div: capacitance[i] = std::max(capacitance[in.a], card(in.b)); break;
+        default: capacitance[i] = BindingTime::Bias; break;
+      }
+    }
+    std::vector<uint8_t> spoilt(D.nets, 0), again(body.blocks.size(), 0);   // rows something else adds to; blocks of a loop
+    auto spoil = [&](uint32_t net) { if (net < D.nets) spoilt[net] = 1; };
+    for (uint32_t k = 0; k < D.flows; ++k)
+      if (m.flows[k].port || D.isDirect(k)) spoil(m.flows[k].pos), spoil(m.flows[k].neg);   // (another flow has a column of its own)
+    for (const AmirModule::KeyedBranch& k : m.keyed) spoil(k.pos), spoil(k.neg);
+    for (uint32_t k = 0; k < body.blocks.size(); ++k)
+      for (uint32_t before : body.blocks[k].pred)
+        if (before != kNone32 && before >= k) std::fill(again.begin() + k, again.begin() + before + 1, uint8_t(1));
+    const DomTree after(body, true);
+    bool reversed = false;
+    for (uint32_t k = 0; k < body.blocks.size(); ++k) {
+      const bool always = after.dominates(k, 0) && !again[k];
+      for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) {
+        const ir::Inst& in = body.insts[i];
+        if (static_cast<AOp>(in.op) != AOp::ContribFlow || D.flowOf(in.a, in.b, &reversed) != kNone32) continue;
+        for (uint32_t row : {in.a, in.b}) {
+          if (row >= D.nets) continue;
+          for (bool react : {false, true}) {
+            if (react && !D.lin[in.c]) continue;
+            for (uint32_t u : react ? D.qdep[in.c] : D.dep[in.c]) {
+              BindingTime& t = of[{react, row, u}];
+              t = std::max(t, spoilt[row] || !always || D.isAux(u) ? BindingTime::Bias : react ? capacitance[in.c] : slope[in.c]);
+            }
+          }
+        }
+      }
+    }
+  }
+  void tell(NodeTable& t) const {
+    t.constResist = t.constReact = true;
+    for (NodeEntry& e : t.entries) {
+      if (const auto k = of.find({false, e.row, e.col}); e.resist && k != of.end()) e.resistTime = k->second;
+      if (const auto k = of.find({true, e.row, e.col}); e.react && k != of.end()) e.reactTime = k->second;
+      t.constResist = t.constResist && !(e.resist && e.resistTime == BindingTime::Bias);
+      t.constReact = t.constReact && !(e.react && e.reactTime == BindingTime::Bias);
+    }
+  }
+};
+// The entries that become numbers of the set-up (SetupPlan::entries); returns the set-up values they are made of.
+static std::vector<uint32_t> cardEntries(const AmirModule& m, const CfgDeps& D, SetupPlan& p, const EntryTimes& times) {
+  const ir::Body& body = m.body;
+  const uint32_t n = static_cast<uint32_t>(body.insts.size());
+  std::vector<uint32_t> from;
+  for (const auto& [key, time] : times.of)
+    if (time == BindingTime::Param || time == BindingTime::Temp) p.entries.push_back({std::get<0>(key), std::get<1>(key), std::get<2>(key), 0, 0, kNone32});
+  if (p.entries.empty()) return from;
+  // Which of them are one number (the four of a resistor are two): each term of a sum as a sign and an expression, the
+  // signs moved out of products and sums, which is exact.
+  struct Term {
+    uint32_t id = 0;   // 0: zero, 1: one, else an expression
+    bool minus = false;
+    auto operator<=>(const Term&) const = default;
+  };
+  enum : uint32_t { kProduct, kReciprocal, kQuotient, kSum, kDifference };
+  std::map<std::array<uint32_t, 3>, uint32_t> expressions;
+  auto expression = [&](uint32_t what, uint32_t a, uint32_t c) { return expressions.emplace(std::array{what, a, c}, static_cast<uint32_t>(expressions.size()) + 2).first->second; };
+  auto scaledBy = [&](uint32_t how, uint32_t value, Term t) { return t.id == 0 ? t : Term{expression(how, value, t.id), t.minus}; };
+  auto plus = [&](Term a, Term c) {
+    if (c.id == 0) return a;
+    return a.id == 0 ? c : Term{expression(a.minus == c.minus ? kSum : kDifference, a.id, c.id), a.minus};
+  };
+  auto less = [](Term t) { return Term{t.id, !t.minus}; };
+  std::map<std::pair<uint32_t, uint32_t>, Term> known;
+  std::function<Term(uint32_t, uint32_t)> slope = [&](uint32_t i, uint32_t u) -> Term {
+    if (!std::ranges::binary_search(D.dep[i], u)) return {};
+    if (const auto k = known.find({i, u}); k != known.end()) return k->second;
+    const ir::Inst& in = body.insts[i];
+    const bool left = !D.dep[in.a < n ? in.a : i].empty();
+    Term t;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Potential: t = in.a == in.b ? Term{} : Term{1, u == in.b}; break;
+      case AOp::Neg: t = less(slope(in.a, u)); break;
+      case AOp::Add: t = plus(slope(in.a, u), slope(in.b, u)); break;
+      case AOp::Sub: t = plus(slope(in.a, u), less(slope(in.b, u))); break;
+      case AOp::Mul: t = left ? scaledBy(kProduct, in.b, slope(in.a, u)) : scaledBy(kProduct, in.a, slope(in.b, u)); break;
+      default: t = scaledBy(kReciprocal, in.b, slope(in.a, u)); break;   // Div
+    }
+    return known[{i, u}] = t;
+  };
+  std::function<Term(uint32_t, uint32_t)> capacitance = [&](uint32_t i, uint32_t u) -> Term {
+    if (!D.lin[i] || !std::ranges::binary_search(D.qdep[i], u)) return {};
+    const ir::Inst& in = body.insts[i];
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Ddt: return slope(in.a, u);
+      case AOp::Neg: return less(capacitance(in.a, u));
+      case AOp::Add: return plus(capacitance(in.a, u), capacitance(in.b, u));
+      case AOp::Sub: return plus(capacitance(in.a, u), less(capacitance(in.b, u)));
+      case AOp::Mul: return D.lin[in.a] ? scaledBy(kProduct, in.b, capacitance(in.a, u)) : scaledBy(kProduct, in.a, capacitance(in.b, u));
+      default: return scaledBy(kQuotient, in.b, capacitance(in.a, u));   // Div
+    }
+  };
+  std::map<std::vector<Term>, uint32_t> sums;
+  std::vector<std::vector<uint32_t>> into(D.nets);   // per row: the contributions
+  bool reversed = false;
+  for (uint32_t i = 0; i < n; ++i)
+    if (const ir::Inst& in = body.insts[i]; static_cast<AOp>(in.op) == AOp::ContribFlow && D.flowOf(in.a, in.b, &reversed) == kNone32)
+      for (uint32_t row : {in.a, in.b})
+        if (row < D.nets && (into[row].empty() || into[row].back() != i)) into[row].push_back(i);
+  for (uint32_t k = 0; k < p.entries.size(); ++k) {
+    SetupPlan::Entry& e = p.entries[k];
+    std::vector<Term> terms;
+    for (uint32_t i : into[e.row]) {
+      const ir::Inst& in = body.insts[i];
+      const Term t = e.react ? capacitance(in.c, e.col) : slope(in.c, e.col);
+      if (t.id != 0 && in.a == e.row) terms.push_back(t);
+      if (t.id != 0 && in.b == e.row) terms.push_back(less(t));
+    }
+    std::vector<Term> turned = terms;
+    for (Term& t : turned) t = less(t);
+    if (const auto other = sums.find(turned); other != sums.end() && !terms.empty()) e.turned = other->second;
+    e.same = sums.emplace(std::move(terms), k).first->second;
+    if (e.turned != kNone32 && p.entries[e.same].turned == kNone32 && e.same != k) e.turned = kNone32;   // (the turned one is the later of the two)
+  }
+  p.linear.assign(n, 0);
+  std::vector<uint32_t> work;
+  std::vector<uint8_t> seen(n, 0);
+  auto operand = [&](uint32_t v) {
+    if (v == kNone32) return;
+    if (p.is[v]) from.push_back(v);
+    else work.push_back(v);
+  };
+  auto early = [&](const std::vector<BindingTime>& t, uint32_t v) { return t[v] != BindingTime::Bias; };
+  for (const SetupPlan::Entry& e : p.entries)
+    for (uint32_t i : into[e.row])
+      if (const uint32_t v = body.insts[i].c; (!D.dep[v].empty() && early(times.slope, v)) || (D.lin[v] && early(times.capacitance, v))) work.push_back(v);
+  while (!work.empty()) {
+    const uint32_t i = work.back();
+    work.pop_back();
+    if (seen[i]) continue;
+    seen[i] = 1;
+    const ir::Inst& in = body.insts[i];
+    if (!D.dep[i].empty() && early(times.slope, i)) p.linear[i] = 1;
+    if (static_cast<AOp>(in.op) == AOp::Potential) continue;
+    if (p.linear[i] || (D.lin[i] && early(times.capacitance, i))) operand(in.a), operand(static_cast<AOp>(in.op) == AOp::Neg || static_cast<AOp>(in.op) == AOp::Ddt ? kNone32 : in.b);
+  }
+  return from;
+}
+
+static SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks, bool skipSysTasks, bool packed, bool cardCells, const std::vector<uint8_t>& settled = {}, uint32_t warmth = 0) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), nb = static_cast<uint32_t>(body.blocks.size());
   SetupPlan p;
   p.settled = settled;
   p.atStart.assign(n, 0);
-  p.is.assign(n, 0), p.slot.assign(n, kNone32), p.bit.assign(n, packed), p.decides.assign(n, kNone32), p.whenTrue.assign(n, 0), p.needed.assign(n, 0);
+  p.is.assign(n, 0), p.slot.assign(n, kNone32), p.bit.assign(n, packed), p.decides.assign(n, kNone32), p.whenTrue.assign(n, 0), p.needed.assign(n, 0), p.likely.assign(n, 0);
   std::vector<uint32_t> blockOf(n, 0);
   for (uint32_t k = 0; k < nb; ++k)
     for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) blockOf[i] = k;
@@ -5919,20 +6356,7 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
     if (isValue(oi.b) && in.b < n) each(in.b);
     if (isValue(oi.c) && in.c < n) each(in.c);
   };
-  // A value that is read where its definition may not have run reads as 0 there (computeSpills): not one of these.
-  std::vector<uint8_t> loose(n, 0);
-  for (uint32_t i = 0; i < n; ++i) {
-    const ir::Inst& in = body.insts[i];
-    if (in.op == ir::kOpPhi) {
-      const ir::Block& blk = body.blocks[blockOf[i]];
-      if (blk.pred[0] != kNone32 && in.a < n && !dom.dominates(blockOf[in.a], blk.pred[0])) loose[in.a] = 1;
-      if (blk.pred[1] != kNone32 && in.b < n && !dom.dominates(blockOf[in.b], blk.pred[1])) loose[in.b] = 1;
-      continue;
-    }
-    operands(in, [&](uint32_t v) {
-      if (!dom.dominates(blockOf[v], blockOf[i]) || (blockOf[v] == blockOf[i] && v >= i)) loose[v] = 1;
-    });
-  }
+  const std::vector<uint8_t> loose = looseValues(m, blockOf, dom);   // not one of these
   // The side of the branch at the end of block d that leads to B through its predecessor `from`: 1 true, 0 false, -1 unknown.
   auto side = [&](const ir::Inst& branch, uint32_t d, uint32_t B, uint32_t from) {
     if (from == d) return branch.b == B ? 1 : 0;
@@ -6096,19 +6520,28 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
       if (p.warmed[i]) saved += workOf(i);
       if (p.isWarm(i) && p.slot[i] != kNone32) ++cells;
     }
-    if (saved < kWarmPerCell * cells) return planSetup(m, domainChecks, skipSysTasks, packed, cardCells, settled, 0);
+    if (saved < kWarmPerCell * cells) return planSetup(m, deps, domainChecks, skipSysTasks, packed, cardCells, settled, 0);
   }
   p.read = seen;
+  for (uint32_t i = 0; i < n; ++i) {   // (i is computed if anything reads it)
+    const ir::Inst& in = body.insts[i];
+    if (static_cast<AOp>(in.op) != AOp::Div || in.type != Type::Real || !seen[i] || p.is[i] || p.atStart[i] || p.isWarm(i) || deps.dep[in.a].empty()) continue;
+    if (!p.is[in.b] || static_cast<AOp>(body.insts[in.b].op) == AOp::Const) continue;
+    if (p.reciprocal.empty()) p.reciprocal.assign(n, kNone32);
+    p.reciprocal[in.b] = 0;
+  }
   constexpr long kFewBits = 16;   // they are two lines at most as numbers, and nothing to pack
   if (std::ranges::count_if(std::views::iota(0u, n), [&](uint32_t i) { return p.slot[i] != kNone32 && p.bit[i]; }) <= kFewBits) p.bit.assign(n, 0);
   for (uint32_t i = 0; i < n; ++i) {
     if (p.slot[i] == kNone32) p.bit[i] = 0;
-    else if (!p.isWarm(i)) work.push_back(i);
+    if ((p.slot[i] != kNone32 && !p.isWarm(i)) || p.reciprocalOf(i) != kNone32) work.push_back(i);
   }
-  if (!work.empty() && std::ranges::all_of(work, [&](uint32_t i) { return static_cast<AOp>(body.insts[i].op) == AOp::Param; })) {
+  const std::vector<uint32_t> forEntries = cardEntries(m, deps, p, EntryTimes(m, deps, loose, [&](uint32_t v) { return p.is[v] && !loose[v]; }));
+  if (!work.empty() && p.reciprocal.empty() && p.entries.empty() && std::ranges::all_of(work, [&](uint32_t i) { return static_cast<AOp>(body.insts[i].op) == AOp::Param; })) {
     for (uint32_t i : work) p.slot[i] = kNone32, p.bit[i] = 0;   // nothing but the card: no set-up for that
     return p;
   }
+  work.insert(work.end(), forEntries.begin(), forEntries.end());
   p.depth = std::move(blockDepth);
   p.number(nullptr);
   while (!work.empty()) {   // what the set-up computes for them
@@ -6143,6 +6576,88 @@ static std::vector<uint32_t> cardReads(const AmirModule& m, const SetupPlan* pla
   return card;
 }
 
+// Which entries of the table the card decides.
+static void tellTimes(const AmirModule& m, const CfgDeps& D, NodeTable& t) {
+  CardOnly cardOnly(m);
+  EntryTimes(m, D, looseValues(m, blocksOf(m.body), DomTree(m.body, false)), [&](uint32_t v) { return cardOnly(v); }).tell(t);
+}
+
+// The vector kernel of `lane` as the body of `fn`, whose parameters are those of a
+// batch: (n, stride, what the lane kernel takes but its environment ...).
+static bool intoBatch(Unit& x, LLVMValueRef lane, LLVMValueRef fn, std::vector<LLVMValueRef> arguments, LLVMValueRef total, std::string& why) {
+  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+  x.attr(fn, kWholeFunction, "lanes");   // as the scalar kernel (finishKernel): in parts it moves a third more
+  for (unsigned k = 0; k < LLVMCountParams(fn); ++k)
+    if (LLVMTypeOf(LLVMGetParam(fn, k)) == x.ptr) x.attr(fn, k + 1, "noalias");   // the arrays of a batch do not overlap
+  LaneBatch to{fn, std::move(arguments), LLVMGetParam(fn, 0), total};
+  to.arguments.insert(to.arguments.end(), {nullptr, LLVMGetParam(fn, 1)});
+  if (vectorizeLaneKernel(x, lane, std::max(1u, x.target.vectorWidth), to, why)) return true;
+  LLVMDeleteFunction(fn);
+  return false;
+}
+
+// The set-up of one instance of a struct of arrays: (P, temperature, cache, env, instance, stride).
+static LLVMValueRef emitLaneSetup(Unit& x, const AmirModule& m, const CfgDeps& deps, const NodeTable& table, const SetupPlan& plan, const std::string& name) {
+  CfgFn compute(x, m, deps, &table, Variant::Cache, name, true);
+  compute.plan = &plan;
+  compute.emitCache();
+  return compute.error.empty() ? compute.fn : nullptr;
+}
+
+std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name) {
+  const CfgDeps deps(m, true);
+  NodeTable table = cfgNodeTable(m, deps, strings);
+  for (uint32_t row = 0; row < deps.nets; ++row) table.resist[row] = 0;
+  bool reversed = false;
+  for (const ir::Inst& in : m.body.insts)   // a contribution that is nothing but a charge has no current; a flow is added by the big module
+    if (static_cast<AOp>(in.op) == AOp::ContribFlow && deps.flowOf(in.a, in.b, &reversed) == kNone32 && !(static_cast<AOp>(m.body.insts[in.c].op) == AOp::Ddt && deps.lin[in.c])) table.resist[in.a] = 1;
+  const SetupPlan plan = planSetup(m, deps, false, x.opt.skipSysTasks, false, false);
+  ClassKernels out;
+  if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup"))) return std::nullopt;
+  for (const bool resist : {false, true}) {
+    const std::string suffix = resist ? "_resist" : "_nodes";
+    CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name + suffix + "_lane", true);
+    lane.classKernel = true;
+    lane.plan = plan.count ? &plan : nullptr;
+    lane.textDefaults.resize(m.params.size());
+    lane.strings_ = &strings;
+    lane.emit();
+    if (!lane.error.empty()) return std::nullopt;
+    std::vector<LLVMTypeRef> params = batchParams(x, false);
+    if (resist) params.erase(params.end() - 2, params.end());   // (n, stride, V, P, cache, temperature, abstime, RES, JR, prev, next, env)
+    LLVMValueRef fn = LLVMAddFunction(x.mod, (name + suffix).c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
+    LLVMSetLinkage(fn, LLVMInternalLinkage);
+    std::vector<LLVMValueRef> arguments;
+    for (unsigned k = 2; k + 1 < params.size(); ++k) arguments.push_back(LLVMGetParam(fn, k));
+    arguments.push_back(LLVMConstNull(x.ptr));
+    std::string why;
+    if (!intoBatch(x, lane.fn, fn, std::move(arguments), x.ci64(0), why)) return std::nullopt;   // (0 in all: its arrays are a tile of the first-level cache's size, nothing to prefetch)
+    if (!LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
+    (resist ? out.resist : out.nodes) = fn;
+  }
+  out.numCache = plan.count;
+  out.rows = table.size();
+  out.implicit = table.implicit;
+  out.entries = std::move(table.entries);
+  out.hasResist = std::move(table.resist), out.hasReact = std::move(table.react);
+  return out;
+}
+
+std::optional<ClassValues> emitClassValues(Unit& x, const AmirModule& m, const std::string& name) {
+  const CfgDeps deps(m, true);
+  const SetupPlan plan = planSetup(m, deps, false, x.opt.skipSysTasks, false, false);
+  ClassValues out;
+  out.count = plan.count;
+  for (const ir::Inst& in : m.body.insts) {
+    if (static_cast<AOp>(in.op) != AOp::ContribFlow) continue;
+    const uint32_t slot = plan.count ? plan.slot[in.c] : kNone32;
+    if (const ir::Inst& v = m.body.insts[in.c]; slot == kNone32 && (static_cast<AOp>(v.op) != AOp::Const || m.consts[v.a] != 1.0 || out.slot.empty())) return std::nullopt;
+    out.slot.push_back(slot);
+  }
+  if (!(out.setup = emitLaneSetup(x, m, deps, NodeTable(), plan, name))) return std::nullopt;
+  return out;
+}
+
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& given, const StringInterner& strings, const std::string& name, bool batch,
                                                               const std::vector<std::string>& textDefaults, bool cacheSetup, const std::vector<uint8_t>& ownParams) {
   const bool osdi = x.opt.emit == EmitKind::Osdi;
@@ -6156,8 +6671,9 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   if (x.terminals != kNone32 && !(flowsOff && flowsOff[0] == '0')) deps.direct = directBranches(m, deps, x.terminals);
   CfgNodeKernels out;
   out.table = cfgNodeTable(m, deps, strings);
+  tellTimes(m, deps, out.table);
   if (osdi && !flattened(m) && out.table.entries.size() <= 128)
-    for (uint32_t place = 0; const NodeForm::Entry& e : out.table.entries) out.table.reactPlace.push_back(place), place += e.react;
+    for (uint32_t place = 0; const NodeEntry& e : out.table.entries) out.table.reactPlace.push_back(place), place += e.react;
   SetupPlan plan;
   if (const char* off = std::getenv("VAMSC_CFG_CACHE"); off && off[0] == '0') cacheSetup = false;   // measurement switch
   static const bool weights = [] {   // measurement switch
@@ -6171,7 +6687,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   const char* warms = std::getenv("VAMSC_WARM");   // measurement switch: 0: no values of a potential in the cache; 1: also in small models, however few
   const uint32_t warmth = !osdi || batch || x.target.gpu || packs == 0 || (warms && warms[0] == '0') ? 0 : warms && warms[0] == '1' ? 1 : 100;
   auto planFor = [&](const std::vector<uint8_t>& settled) {
-    return planSetup(m, !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packs != 0 && !x.target.gpu, packs != 0 && !x.target.gpu && !x.opt.freezeParams && m.body.insts.size() > kLongModel, settled, warmth);
+    return planSetup(m, deps, !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packs != 0 && x.opt.gpu.empty(), packs != 0 && x.opt.gpu.empty() && !x.opt.freezeParams && bodySize(m) > kLongModel, settled, warmth);
   };
   // An OSDI library evaluates what only observers read when they do (runtime/vams_osdi.c): op-vars, noise.
   const bool lazy = osdi && !batch && !eager && !flattened(m) && !deps.settles();
@@ -6199,7 +6715,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   plan.likely.assign(m.body.insts.size(), 0);
   const char* patterns = std::getenv("VAMSC_CARD_PATTERN");   // measurement switch: 0: every entry at every evaluation; 1: also in small models
   const bool everyPattern = patterns && patterns[0] == '1';
-  if (plan.count != 0 && weights && (m.body.insts.size() > kLongModel || everyPattern)) {
+  if (plan.count != 0 && weights && (bodySize(m) > kLongModel || everyPattern)) {
     defaultCard(m, plan);
     if (osdi && !batch) usualCells(m, plan);
     plan.wantsNarrow = osdi && !batch && split && packs != 0 && !x.target.gpu && !(patterns && patterns[0] == '0');
@@ -6222,7 +6738,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
       out.table.narrowBit = plan.narrow;
       if (!out.table.reactPlace.empty()) {
         out.table.reactPlace.clear();
-        for (uint32_t place = 0; const NodeForm::Entry& e : out.table.entries) out.table.reactPlace.push_back(place), place += e.react;
+        for (uint32_t place = 0; const NodeEntry& e : out.table.entries) out.table.reactPlace.push_back(place), place += e.react;
       }
     } else {
       pattern.reset();
@@ -6240,6 +6756,10 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
       if (cell < plan.card) out.table.earlyCard = std::max(out.table.earlyCard, cell + 1);
       else out.table.early = std::max(out.table.early, cell - plan.card + (plan.card ? 2 : 1));
     }
+  for (const SetupPlan::Entry& e : plan.entries) {
+    if (e.cell < plan.card) out.table.earlyCard = std::max(out.table.earlyCard, e.cell + 1);
+    else out.table.early = std::max(out.table.early, e.cell - plan.card + (plan.card ? 2 : 1));
+  }
   LLVMValueRef warm = nullptr;
   if (planned && std::ranges::contains(plan.warmed, 1)) {
     CfgFn compute(x, m, deps, &out.table, Variant::Warm, name + "_warm");
@@ -6263,7 +6783,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     compute.emitCache();
     if (!compute.error.empty()) return std::unexpected(compute.error);
     x.attr(compute.fn, kSetupFunction, "");
-    x.attr(compute.fn, LLVMAttributeFunctionIndex, "noimplicitfloat");   // no SLP vectoriser (finishKernel)
+    if (bodySize(m) > kLongModel) x.attr(compute.fn, LLVMAttributeFunctionIndex, "noimplicitfloat");   // no SLP vectoriser (finishKernel)
     // <m>_setup(P, temperature, cache): the same without an environment
     std::array<LLVMTypeRef, 3> types{x.ptr, x.f64, x.ptr};
     out.setup = LLVMAddFunction(x.mod, (name + "_setup").c_str(), LLVMFunctionType(x.voidTy, types.data(), 3, 0));
@@ -6292,8 +6812,8 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   nodes.emit();
   if (!nodes.error.empty()) return std::unexpected(nodes.error);
   out.nodes = nodes.fn;
-  if (flattened(m) || (x.opt.optLevel < 3 && m.body.insts.size() > kLongModel)) {
-    finishKernel(x, m, nodes.fn);
+  if (flattened(m) || (x.opt.optLevel < 3 && bodySize(m) > kLongModel)) {
+    finishKernel(x, m, nodes.fn, true);
     out.resist = resistThroughNodes(x, out.table, nodes.fn, name + "_eval_nodes_resist");
   } else {
     CfgFn resist(x, body, bodyDeps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
@@ -6304,8 +6824,8 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     resist.emit();
     if (!resist.error.empty()) return std::unexpected(resist.error);
     out.resist = resist.fn;
-    finishKernel(x, m, nodes.fn);
-    finishKernel(x, m, resist.fn);
+    finishKernel(x, m, nodes.fn, true);
+    finishKernel(x, m, resist.fn, true);
   }
   if (split) {
     const CfgDeps seen(deps, *split, split->observer, !split->derivatives);
@@ -6317,7 +6837,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     observer.emit();
     if (!observer.error.empty()) return std::unexpected(observer.error);
     finishKernel(x, m, observer.fn);
-    if (m.body.insts.size() > kLongModel) x.attr(observer.fn, kColdFunction, "");   // for the few points something looks at
+    if (bodySize(m) > kLongModel) x.attr(observer.fn, kColdFunction, "");   // for the few points something looks at
     out.observe = observeThrough(x, out.table, observer.fn, name + "_observe");
     out.table.state = split->carried, out.table.observed = split->whole.memoryCells();
     out.whole = std::make_unique<AmirModule>(std::move(split->whole));
@@ -6353,12 +6873,14 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     // of a flow probe and calls of the run-time library too, at any size, and no scalar copy for
     // the last instances. What it does not know runs one instance after the other.
     std::string why;
-    LLVMValueRef simt = vectorizeLaneKernel(x, lane.fn, std::max(1u, x.target.vectorWidth), name + "_eval_nodes_simt", why);
+    std::vector<LLVMTypeRef> params = batchParams(x, group);
+    LLVMValueRef fn = LLVMAddFunction(x.mod, (name + (group ? "_eval_nodes_group" : "_eval_nodes_batch")).c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
+    if (group) LLVMSetLinkage(fn, LLVMInternalLinkage);
+    else x.exported(fn);
+    if (intoBatch(x, lane.fn, fn, laneArguments(x, fn, params.size(), group), LLVMGetParam(fn, group ? 14 : 0), why)) out.batch = fn;   // (vams_group_fn: the instances of the whole batch)
     if (!LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
-    if (std::getenv("VAMSC_BATCH_STATS")) std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(), simt ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
-    if (simt) {
-      x.attr(simt, kWholeFunction, "");   // as the scalar kernel (finishKernel): in parts it moves a third more
-      out.batch = emitSimtLoop(x, simt, name + (group ? "_eval_nodes_group" : "_eval_nodes_batch"), group);
+    if (std::getenv("VAMSC_BATCH_STATS")) std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(), out.batch ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
+    if (out.batch) {
       if (group) out.batch = emitGroupBatch(x, m, deps, out.table, out.batch, nodes, name + "_eval_nodes_batch");
       out.table.oneByOne = false;
     }
@@ -6445,15 +6967,31 @@ std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv
   }
 }
 
-std::expected<LLVMValueRef, std::string> emitCfgLaneKernel(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool resist) {
-  CfgDeps deps(m, true);
-  NodeTable table = cfgNodeTable(m, deps, strings);
-  CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name, true, nullptr, CfgFn::Device::Gpu);
-  lane.textDefaults.resize(m.params.size());
-  lane.strings_ = &strings;
-  lane.emit();
-  if (!lane.error.empty()) return std::unexpected(lane.error);
-  return lane.fn;
+// What a GPU's kernels take from a set-up cache: that of the library's kernels (vams_model.num_cache), where it needs no
+// environment. Not in a long model: hundreds of numbers for every instance.
+static SetupPlan gpuPlan(const AmirModule& m, const CfgDeps& deps, const CodegenOptions& options) {
+  if (bodySize(m) > kLongModel || flattened(m)) return {};
+  SetupPlan plan = planSetup(m, deps, cfgNeedsEnv(m, options.skipSysTasks), options.skipSysTasks, false, false);
+  return plan.env ? SetupPlan() : plan;
+}
+bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options) { return gpuPlan(m, CfgDeps(m, true), options).count != 0; }
+
+std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name) {
+  const CfgDeps deps(m, true);
+  const NodeTable table = cfgNodeTable(m, deps, strings);
+  const SetupPlan plan = gpuPlan(m, deps, x.opt);
+  GpuLaneKernels out;
+  if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup_lane"))) return std::unexpected("the set-up of a GPU's kernels");
+  for (const bool resist : {false, true}) {
+    CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), true, nullptr, CfgFn::Device::Gpu);
+    lane.plan = plan.count ? &plan : nullptr;
+    lane.textDefaults.resize(m.params.size());
+    lane.strings_ = &strings;
+    lane.emit();
+    if (!lane.error.empty()) return std::unexpected(lane.error);
+    (resist ? out.resist : out.nodes) = lane.fn;
+  }
+  return out;
 }
 
 std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
@@ -6498,7 +7036,7 @@ std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirM
   if (!fn.error.empty()) return std::unexpected(fn.error);
   // Run a few times per operating point, never in an iteration: compile time matters more.
   finishKernel(x, m, fn.fn);
-  if (m.body.insts.size() > kLongModel && !unwieldy(m)) x.attr(fn.fn, kColdFunction, "");
+  if (bodySize(m) > kLongModel && !unwieldy(m)) x.attr(fn.fn, kColdFunction, "");
   return fn.fn;
 }
 
@@ -6537,16 +7075,19 @@ uint32_t cfgPointState(const AmirModule& m) { return m.memoryCells() + (m.numSta
 std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks) {
   CfgDeps deps(m, true);
   NodeTable t = cfgNodeTable(m, deps, strings);
-  return cfgLanes(m, deps, t, skipSysTasks) ? "  batch: one instance per SIMD lane (eval_nodes_batch: the node form inlined into a vectorised loop over the instances)\n"
+  return cfgLanes(m, deps, t, skipSysTasks) || cfgGroups(m, deps, skipSysTasks) ? "  batch: one instance per SIMD lane\n"
                                             : "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
 }
 
-NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings) { return cfgNodeTable(m, CfgDeps(m, true), strings); }
+NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings) {
+  const CfgDeps deps(m, true);
+  NodeTable t = cfgNodeTable(m, deps, strings);
+  tellTimes(m, deps, t);
+  return t;
+}
 
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings) {
-  CfgDeps deps(m, true);
-  NodeTable t = cfgNodeTable(m, deps, strings);
-  return describeNodeTable(t);
+  return describeNodeTable(cfgNodeTableOf(m, strings));
 }
 
 }  // namespace be

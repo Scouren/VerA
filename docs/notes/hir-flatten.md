@@ -21,8 +21,8 @@ A flattened design is one straight-line body. `planRoll` cuts it into components
 depends on an unknown, or that belong to one branch equation, stay together; parameters, temperature, constants and
 potential differences are computed again for each. Components with the same structure form a class, whatever their nets,
 parameters and constants (a constant that differs goes into a table). A class becomes a small module with one net per
-contribution and is compiled by the existing kernels at the target's width: the planned ones where they can, those of the
-control-flow graph for a branch flow or a `ddt()` that is an unknown (voltage source, inductor, current probe).
+contribution (and one per branch flow or `ddt()` that is an unknown: voltage source, inductor, current probe) and is
+compiled by the generator every kernel comes from (cfg_kernel.cpp, `emitClassKernels`) at the target's width.
 
 `eval_nodes` is then: per tile (at most 4,096 results), gather the unknowns, call each class for its components, add the
 results up row by row. The rows of a kind (same number and signs of terms) are one loop; neighbours are loaded and stored

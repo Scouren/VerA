@@ -8,8 +8,7 @@
 // Branch flows as OSDI nodes (is_flow, units A, residual units V): a potential source
 // with a series resistance and an inductance (`V(a, b) <+ vdc + rs * I(a, b) + l *
 // ddt(I(a, b))`) and a probe that reads the current of a short circuit (`I(c)` with no
-// contribution to it). Such a module has no node form in the plan; the CFG kernels give
-// it one: nodes a, b, c, then the flows I(a,b) and I(c); the ddt is a charge of I(a,b)'s row.
+// contribution to it). Its nodes: a, b, c, then the flows I(a,b) and I(c); the ddt is a charge of I(a,b)'s row.
 // A variable that keeps its value (`held`) stays in the instance. What the OSDI host loads is compared with the node
 // form of a shared library of the same file (which `check: backend` compares with the
 // interpreter); `describe` pins the tables, `transcript` the numbers.

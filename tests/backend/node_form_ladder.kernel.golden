@@ -32,10 +32,8 @@ module ladder  nets(a, b, n1, n2)  params(r=1000, c=1e-09)  states(2)
     contrib_flow n2, gnd, %28
     jac_react @29, n2, %20
     ret
-  binding times: 2 const, 4 param, 0 temp, 12 bias
-  computed in setup: %5:param %6:param
-  packs: 0 of 5 candidate instructions in 0 packs
-  node form: 10 Jacobian entries (10 resistive, none depends on the bias, 2 reactive, none depends on the bias)
+  batch: one instance per SIMD lane
+  node form: 4 nodes (4 nets, 0 branch flows, 0 implicit), 10 Jacobian entries (10 resistive, none depends on the bias, 2 reactive, none depends on the bias)
     current into: a b n1 n2
     charge into: n1 n2
     (a, a)  resist:param

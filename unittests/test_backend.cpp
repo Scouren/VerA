@@ -1,4 +1,4 @@
-// Code-generation preparation (if-conversion, binding times, packing) and the LLVM back
+// Code-generation preparation (if-conversion, the node form) and the LLVM back
 // end: objects, a shared library loaded and called through the published ABI.
 #include <dlfcn.h>
 #include <unistd.h>
@@ -162,76 +162,6 @@ TEST(if_conversion_gives_one_block_with_the_same_values) {
     CHECK_EQ(got.size(), want.size());
     for (size_t i = 0; i < want.size(); ++i) CHECK(close(got[i], want[i], 1e-14));
   }
-}
-
-TEST(binding_times_separate_setup_from_per_iteration_work) {
-  auto c = compileText(model(), {"--stop-after=opt"}, "t.va");
-  CodegenOptions o;
-  o.cpu = "x86-64-v3";
-  TargetInfo t = resolveTarget(o).value();
-  KernelPlan k = prepareKernel(c->amir.modules.at(0), o, t);
-  CHECK(k.error.empty());
-  CHECK_EQ(k.bt.size(), k.m.body.insts.size());
-  size_t setup = 0;
-  for (uint32_t i = 0; i < k.m.body.insts.size(); ++i) {
-    const ir::Inst& in = k.m.body.insts[i];
-    AOp op = static_cast<AOp>(in.op);
-    if (op == AOp::Potential || op == AOp::Ddt) CHECK(k.bt[i] == BindingTime::Bias);
-    if (op == AOp::Param) CHECK(k.bt[i] == BindingTime::Param);
-    if (op == AOp::Const) CHECK(k.bt[i] == BindingTime::Const);
-    if (op == AOp::Mul && k.bt[i] == BindingTime::Param) ++setup;   // r * 10.0
-    // No value is earlier than what it is computed from.
-    if (kAmirOps[in.op].flags & ir::Pure)
-      for (auto [kind, v] : {std::pair{kAmirOps[in.op].a, in.a}, std::pair{kAmirOps[in.op].b, in.b}, std::pair{kAmirOps[in.op].c, in.c}})
-        if ((kind == ir::Operand::V || kind == ir::Operand::O) && v != kNone32) CHECK(k.bt[i] >= k.bt[v]);
-  }
-  CHECK(setup >= 1);
-
-  // --freeze-params: no parameter survives, so nothing is left for setup but temperature.
-  o.freezeParams = true;
-  KernelPlan frozen = prepareKernel(c->amir.modules.at(0), o, t);
-  for (uint32_t i = 0; i < frozen.m.body.insts.size(); ++i) {
-    CHECK(static_cast<AOp>(frozen.m.body.insts[i].op) != AOp::Param);
-    CHECK(frozen.bt[i] != BindingTime::Param);
-  }
-  CHECK(frozen.m.body.insts.size() < k.m.body.insts.size());   // r * 10.0 and friends were folded
-}
-
-TEST(pack_plans_are_valid_and_respect_the_mode) {
-  auto c = compileText(model(), {"--stop-after=opt"}, "t.va");
-  CodegenOptions o;
-  o.cpu = "x86-64-v3";
-  TargetInfo t = resolveTarget(o).value();
-  CHECK_EQ(t.vectorWidth, 4u);
-  size_t packed[3] = {};
-  for (PackMode mode : {PackMode::Off, PackMode::Profitable, PackMode::All}) {
-    o.pack = mode;
-    KernelPlan k = prepareKernel(c->amir.modules.at(0), o, t);
-    CHECK(k.error.empty());
-    CHECK(verifyPackPlan(k.m, k.packs).has_value());
-    for (const PackPlan::Pack& p : k.packs.packs) {
-      CHECK(p.lanes == 2 || p.lanes == 4);
-      for (uint32_t l = 0; l < p.lanes; ++l) CHECK(k.bt[k.packs.members[p.first + l]] == BindingTime::Bias);   // only per-iteration math
-    }
-    packed[idx(mode)] = k.packs.packedInsts;
-  }
-  CHECK_EQ(packed[idx(PackMode::Off)], size_t(0));
-  CHECK(packed[idx(PackMode::All)] >= packed[idx(PackMode::Profitable)]);
-  CHECK(packed[idx(PackMode::All)] > 0);
-
-  // The verifier rejects a plan whose lanes are on different levels (they could depend on each other).
-  o.pack = PackMode::All;
-  KernelPlan k = prepareKernel(c->amir.modules.at(0), o, t);
-  PackPlan broken = k.packs;
-  uint32_t shallow = broken.members[broken.packs.at(0).first];
-  for (uint32_t i = 0; i < k.m.body.insts.size(); ++i)
-    if (broken.depth[i] > broken.depth[shallow] && broken.packOf[i] == kNone32 && k.m.body.insts[i].op == k.m.body.insts[shallow].op) {
-      broken.members[broken.packs[0].first + 1] = i;
-      broken.packOf[i] = 0;
-      broken.laneOf[i] = 1;
-      CHECK(!verifyPackPlan(k.m, broken).has_value());
-      break;
-    }
 }
 
 TEST(llvm_objects_do_not_depend_on_the_thread_count) {
@@ -522,13 +452,12 @@ TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) 
 }
 
 TEST(emit_options_parse_and_reject_other_kinds) {
-  auto ok = parseArgs(std::vector<std::string>{"--emit=shared", "-O3", "--pack=all", "--vector-width=4", "--freeze-params", "--fast-math", "x.va"});
+  auto ok = parseArgs(std::vector<std::string>{"--emit=shared", "-O3", "--vector-width=4", "--freeze-params", "--fast-math", "x.va"});
   CHECK(ok.has_value());
-  CHECK(ok->emit == EmitKind::SharedLib && ok->codegen.optLevel == 3 && ok->codegen.pack == PackMode::All && ok->codegen.vectorWidth == 4);
+  CHECK(ok->emit == EmitKind::SharedLib && ok->codegen.optLevel == 3 && ok->codegen.vectorWidth == 4);
   CHECK(ok->codegen.freezeParams && ok->codegen.fastMath);
   auto c = parseArgs(std::vector<std::string>{"--emit=c", "x.va"});
   CHECK(!c.has_value() && c.error().find("exe, lib, shared, osdi or rtlil") != std::string::npos);
-  CHECK(!parseArgs(std::vector<std::string>{"--pack=some", "x.va"}).has_value());
   auto osdi = parseArgs(std::vector<std::string>{"--emit=osdi", "--osdi-calc=all", "x.va"});
   CHECK(osdi.has_value() && osdi->emit == EmitKind::Osdi && osdi->codegen.osdiCalcAll);
   CHECK(!parseArgs(std::vector<std::string>{"--osdi-calc=some", "x.va"}).has_value());
@@ -541,43 +470,38 @@ TEST(emit_options_parse_and_reject_other_kinds) {
   CHECK_EQ(defaultOutputName(EmitKind::Osdi, "dir/rc.va"), std::string("rc.osdi"));
 }
 
-TEST(the_node_form_plan_classifies_ddt_and_binding_times) {
-  CodegenOptions o;
-  o.cpu = "x86-64-v3";
-  TargetInfo t = resolveTarget(o).value();
-  auto plan = [&](const std::string& body, const char* decls = "") {
+TEST(the_node_form_classifies_ddt_and_binding_times) {
+  auto form = [&](const std::string& body, const char* decls = "") {   // --dump=kernel, from the node form on
     std::string text = std::string(kPrelude) + "module m(a, b);\n  inout a, b;\n  electrical a, b, i;\n  parameter real g = 1m;\n  parameter real c = 1p;\n" +
                        decls + "  analog begin\n" + body + "  end\nendmodule\n";
     auto comp = compileText(text, {"--stop-after=opt"}, "t.va");
     CHECK(!comp->diags.hasErrors());
-    return prepareKernel(comp->amir.modules.at(0), o, t).nodes;
+    std::string out;
+    CHECK_EQ(printKernelDump(comp->amir.modules.at(0), CodegenOptions(), comp->strings, out), std::string());
+    const size_t at = out.find("  node form:");
+    return at == std::string::npos ? std::string() : out.substr(at);
   };
+  auto has = [](const std::string& text, const char* part) { return text.find(part) != std::string::npos; };
   // A linear RC: every entry is known at setup time; the pattern leaves the untouched pairs out.
-  NodeForm rc = plan("I(a, i) <+ g * V(a, i);\n I(i, b) <+ ddt(c * V(i, b));\n");
-  CHECK(rc.ok && rc.constResist && rc.constReact);
-  CHECK_EQ(rc.entries.size(), size_t(7));   // (a,a) (a,i) (b,b) (b,i) (i,a) (i,b) (i,i): no (a,b), no (b,a)
-  CHECK(rc.entry(0, 1) == kNone32 && rc.entry(1, 0) == kNone32 && rc.entry(0, 0) == 0);
-  for (const NodeForm::Entry& e : rc.entries) {
-    if (e.resist) CHECK(e.resistTime == BindingTime::Param);
-    if (e.react) CHECK(e.reactTime == BindingTime::Param);
-  }
-  CHECK(rc.entries[rc.entry(2, 2)].resist && rc.entries[rc.entry(2, 2)].react && !rc.entries[rc.entry(0, 0)].react);
-  CHECK(rc.nodeReact[1] && rc.nodeReact[2] && !rc.nodeReact[0]);
+  const std::string rc = form("I(a, i) <+ g * V(a, i);\n I(i, b) <+ ddt(c * V(i, b));\n");
+  CHECK(has(rc, "3 nodes (3 nets, 0 branch flows, 0 implicit), 7 Jacobian entries (4 resistive, none depends on the bias, 4 reactive, none depends on the bias)"));
+  CHECK(!has(rc, "(a, b)") && !has(rc, "(b, a)") && has(rc, "charge into: b i\n"));
+  CHECK(has(rc, "(i, i)  resist:param  react:param\n") && has(rc, "(a, a)  resist:param\n") && !has(rc, "bias\n"));
   // A constant conductance is a compile-time entry; an exponential one depends on the bias.
-  NodeForm mixed = plan("I(a, b) <+ 2.0 * V(a, b) + exp(V(a));\n");
-  CHECK(mixed.ok && !mixed.constResist);
-  CHECK(mixed.entries[mixed.entry(0, 1)].resistTime == BindingTime::Const && mixed.entries[mixed.entry(0, 0)].resistTime == BindingTime::Bias);
+  const std::string mixed = form("I(a, b) <+ 2.0 * V(a, b);\n I(a, b) <+ exp(V(a));\n");
+  CHECK(has(mixed, "(a, b)  resist:const\n") && has(mixed, "(a, a)  resist:bias\n") && !has(mixed, "none depends"));
+  // What a condition guards is not known before it is decided; what the temperature enters, at the set-up.
+  CHECK(has(form("if (g > 0.5) I(a, b) <+ g * V(a, b);\n"), "(a, a)  resist:bias\n"));
+  CHECK(has(form("I(a, b) <+ g * V(a, b) / $vt;\n"), "(a, a)  resist:temp\n"));
   // Linear uses of ddt: scaled by a parameter, negated, under a parameter condition.
-  CHECK(plan("I(a, b) <+ g * V(a, b) - 2.0 * g * ddt(c * V(a, b)) / (c + 1.0);\n").ok);
-  CHECK(plan("if (g > 0.5) I(a, b) <+ ddt(c * V(a, b)); else I(a, b) <+ -ddt(V(a, b));\n").ok);
-  // Not linear: a bias-dependent factor, a function of the derivative, a derivative of a derivative, a potential contribution.
-  for (const char* body : {"I(a, b) <+ V(a, b) * ddt(c * V(a, b));\n", "I(a, b) <+ tanh(ddt(c * V(a, b)));\n", "I(a, b) <+ ddt(ddt(c * V(a, b)));\n",
-                           "I(a, b) <+ ddt(c * V(a, b)) / V(a);\n"}) {
-    NodeForm bad = plan(body);
-    CHECK(!bad.ok && bad.why.find("ddt()") != std::string::npos);
-  }
-  NodeForm source = plan("V(a, b) <+ 1.0;\n");
-  CHECK(!source.ok && source.why.find("potential contribution") != std::string::npos);
+  for (const char* body : {"I(a, b) <+ g * V(a, b) - 2.0 * g * ddt(c * V(a, b)) / (c + 1.0);\n", "if (g > 0.5) I(a, b) <+ ddt(c * V(a, b)); else I(a, b) <+ -ddt(V(a, b));\n"})
+    CHECK(has(form(body), " 0 implicit)"));
+  // Not linear: a bias-dependent factor, a function of the derivative, a derivative of a derivative, a condition of the bias: an unknown of its own.
+  for (const char* body : {"I(a, b) <+ V(a, b) * ddt(c * V(a, b));\n", "I(a, b) <+ tanh(ddt(c * V(a, b)));\n", "I(a, b) <+ ddt(ddt(c * V(a, b)));\n", "I(a, b) <+ ddt(c * V(a, b)) / V(a);\n",
+                           "x = ddt(c * V(a, b));\n if (V(a) > 0.5) I(a, b) <+ x;\n"})
+    CHECK(!has(form(body, "  real x;\n"), " 0 implicit)"));
+  // A potential contribution makes the branch's flow an unknown.
+  CHECK(has(form("V(a, b) <+ g * V(i);\n"), "1 branch flows"));
 }
 
 // A Verilog-AMS library, as a user builds it (no --testbench-device): the digital behaviour of

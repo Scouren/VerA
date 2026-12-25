@@ -10,7 +10,7 @@ params 6
   4 mode string default "slow"
   5 label string default "slow"
 entries 1
-  (p, p) G:bias
+  (p, p) G:param
 charge sites 0
 limits 0
 collapsible 0

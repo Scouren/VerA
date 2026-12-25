@@ -101,10 +101,10 @@ struct Elaborator {
   std::vector<Decl>& objects = design.objects;
   std::vector<Param>& params = design.params;
   std::vector<Routine>& routines = design.routines;
-  std::vector<Expr>& exprs = design.exprs;
-  std::vector<uint32_t>& extra = design.extra;
-  std::vector<LogicVec>& consts = design.consts;
-  std::vector<double>& realConsts = design.realConsts;
+  GrowOnly<Expr>& exprs = design.exprs;
+  GrowOnly<uint32_t>& extra = design.extra;
+  GrowOnly<LogicVec>& consts = design.consts;
+  GrowOnly<double>& realConsts = design.realConsts;
   std::vector<Udp>& udps = design.udps;
   std::unordered_map<uint32_t, uint32_t>& moduleDefs = design.moduleDefs;
   std::unordered_map<uint32_t, uint32_t>& udpDefs = design.udpDefs;

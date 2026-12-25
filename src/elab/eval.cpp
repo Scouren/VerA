@@ -42,7 +42,7 @@ bool ExprEval::evalInt(uint32_t expr, int64_t& out) {
 }
 
 bool ExprEval::evalIndex(uint32_t expr, I128& out) {
-  const Expr& e = d_.exprs[expr];
+  const Expr e = d_.exprs[expr];   // a copy: a constant function binds more expressions while it runs
   if (e.isReal()) {
     int64_t v = 0;
     evalInt(expr, v);
@@ -118,7 +118,7 @@ double ExprEval::evalReal(uint32_t id) {
       return v.isReal ? v.r : lv::toReal(v.v, true);
     }
     case EOp::SysCall: {
-      Value v = callSystem(e);
+      Value v = callSystem(id);
       return v.isReal ? v.r : lv::toReal(v.v, true);
     }
     default:
@@ -247,7 +247,7 @@ LogicVec ExprEval::evalVec(uint32_t id) {
       return v.isReal ? lv::fromReal(v.r, e.width) : lv::resize(v.v, e.width, e.isSigned());
     }
     case EOp::SysCall: {
-      Value v = callSystem(e);
+      Value v = callSystem(id);
       return v.isReal ? lv::fromReal(v.r, e.width) : lv::resize(v.v, e.width, e.isSigned());
     }
     case EOp::Scope:

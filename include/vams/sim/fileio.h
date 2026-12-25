@@ -87,7 +87,9 @@ class FileTable {
   bool opened(File& f);       // opens it if it is reserved
   File* find(uint32_t fd);
   const File* find(uint32_t fd) const;   // open, or reserved
+  File* input(uint32_t fd) { return fd == kFdBit ? &stdin_ : find(fd); }   // to read and to position
   std::vector<File> files_;
+  File stdin_{kFdBit, stdin, "stdin"};   // pre-opened (17.2.1); $fclose leaves it open
   uint32_t nextFd_ = 3;
   std::FILE* log_ = nullptr;
 };

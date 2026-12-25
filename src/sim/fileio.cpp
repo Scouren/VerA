@@ -223,8 +223,7 @@ void FileTable::flush(uint32_t fd) {
 }
 
 int FileTable::getc(uint32_t fd) {
-  if (fd == (kFdBit | 0)) return std::getchar();
-  File* f = find(fd);
+  File* f = input(fd);
   if (!f) return kEof;
   int c = std::fgetc(f->f);
   f->lastError = c == EOF && std::ferror(f->f) ? errno : 0;
@@ -232,14 +231,14 @@ int FileTable::getc(uint32_t fd) {
 }
 
 int FileTable::ungetc(int c, uint32_t fd) {
-  File* f = find(fd);
+  File* f = input(fd);
   if (!f) return kEof;
   int r = std::ungetc(c, f->f);
   return r == EOF ? kEof : r;
 }
 
 std::string FileTable::gets(uint32_t fd, size_t max) {
-  File* f = find(fd);
+  File* f = input(fd);
   std::string s;
   if (!f) return s;
   while (s.size() < max) {
@@ -252,14 +251,14 @@ std::string FileTable::gets(uint32_t fd, size_t max) {
 }
 
 int64_t FileTable::tell(uint32_t fd) {
-  File* f = find(fd);
+  File* f = input(fd);
   if (!f) return -1;
   long p = std::ftell(f->f);
   return p;
 }
 
 int FileTable::seek(uint32_t fd, int64_t offset, int whence) {
-  File* f = find(fd);
+  File* f = input(fd);
   if (!f || whence < 0 || whence > 2) return -1;
   int r = std::fseek(f->f, static_cast<long>(offset), whence == 0 ? SEEK_SET : whence == 1 ? SEEK_CUR : SEEK_END);
   f->lastError = r ? errno : 0;
@@ -267,7 +266,7 @@ int FileTable::seek(uint32_t fd, int64_t offset, int whence) {
 }
 
 bool FileTable::eof(uint32_t fd) {
-  File* f = find(fd);
+  File* f = input(fd);
   if (!f) return true;
   int c = std::fgetc(f->f);
   if (c == EOF) return true;
@@ -276,14 +275,14 @@ bool FileTable::eof(uint32_t fd) {
 }
 
 int FileTable::error(uint32_t fd, std::string& message) {
-  File* f = find(fd);
+  File* f = input(fd);
   int code = f ? f->lastError : (isOpen(fd) ? 0 : EBADF);
   message = code ? std::strerror(code) : "";
   return code;
 }
 
 size_t FileTable::read(uint32_t fd, uint8_t* dst, size_t n) {
-  File* f = find(fd);
+  File* f = input(fd);
   if (!f) return 0;
   return std::fread(dst, 1, n, f->f);
 }

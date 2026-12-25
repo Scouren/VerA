@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "vams/base/config.h"
+#include "vams/base/grow_only.h"
 #include "vams/base/interner.h"
 #include "vams/base/logic.h"
 #include "vams/sim/udp.h"
@@ -64,13 +65,13 @@ struct Dim {
   }
 };
 // A range in a list of uint32 (Design::extra): four words.
-inline void pushDim(std::vector<uint32_t>& v, Dim d) {
+inline void pushDim(GrowOnly<uint32_t>& v, Dim d) {
   v.push_back(static_cast<uint32_t>(uint64_t(d.left)));
   v.push_back(static_cast<uint32_t>(uint64_t(d.left) >> 32));
   v.push_back(static_cast<uint32_t>(uint64_t(d.right)));
   v.push_back(static_cast<uint32_t>(uint64_t(d.right) >> 32));
 }
-inline Dim dimAt(const std::vector<uint32_t>& v, uint32_t at) {
+inline Dim dimAt(const GrowOnly<uint32_t>& v, uint32_t at) {
   return Dim{static_cast<int64_t>(uint64_t(v[at]) | uint64_t(v[at + 1]) << 32), static_cast<int64_t>(uint64_t(v[at + 2]) | uint64_t(v[at + 3]) << 32)};
 }
 
@@ -372,10 +373,10 @@ struct Design {
   bool anyTimescale = false;
 
   // Bound expressions: sized and signed (1364-2005 5.4, 5.5).
-  std::vector<Expr> exprs;
-  std::vector<uint32_t> extra;           // lists: [n, items...]
-  std::vector<LogicVec> consts;
-  std::vector<double> realConsts;
+  GrowOnly<Expr> exprs;
+  GrowOnly<uint32_t> extra;           // lists: [n, items...]
+  GrowOnly<LogicVec> consts;
+  GrowOnly<double> realConsts;
 
   // ---- name lookup ----
   // A simple name, from `scope` outward (12.7): a net, variable or parameter only up to the

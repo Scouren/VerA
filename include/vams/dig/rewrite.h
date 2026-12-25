@@ -273,7 +273,7 @@ struct Rewriter {
       same = same && n == v[i], v[i] = n;
     }
     if (same) return at;
-    k.extra.insert(k.extra.end(), v.begin(), v.end());
+    k.extra.append(v.begin(), v.end());
     return static_cast<uint32_t>(k.extra.size() - v.size());
   }
   // The expression with each part replaced by what `each` says of it (kNone32: look inside).
@@ -337,7 +337,7 @@ struct Rewriter {
           std::vector<uint32_t> t(k.extra.begin() + in.b, k.extra.begin() + in.b + 1 + k.extra[in.b]);
           for (uint32_t i = 0; i < t[0]; i += 2) t[1 + i] = expr(t[1 + i]), t[2 + i] += base;
           n.b = static_cast<uint32_t>(k.extra.size());
-          k.extra.insert(k.extra.end(), t.begin(), t.end());
+          k.extra.append(t.begin(), t.end());
           break;
         }
         case SOp::ScopeEnter: n = Instr(), n.op = SOp::Jump, n.a = static_cast<uint32_t>(out.ins.size()) + 1, n.node = in.node, n.scope = in.scope; break;   // nobody leaves it by `disable`
@@ -348,7 +348,7 @@ struct Rewriter {
           for (uint32_t i = 0; i < nIn; ++i) t[2 + 2 * i] = expr(t[2 + 2 * i]);
           for (uint32_t i = 0; i < t[1 + 2 * nIn]; ++i) t[3 + 2 * nIn + 2 * i] = copyLval(t[3 + 2 * nIn + 2 * i], obj, expr);
           n.b = static_cast<uint32_t>(k.extra.size());
-          k.extra.insert(k.extra.end(), t.begin(), t.end());
+          k.extra.append(t.begin(), t.end());
           break;
         }
         default: break;
@@ -416,7 +416,7 @@ struct Rewriter {
             std::vector<uint32_t> t(k.extra.begin() + in.b, k.extra.begin() + in.b + 1 + k.extra[in.b]);
             for (uint32_t i = 0; i < t[0]; i += 2) t[1 + i] = written(t[1 + i], out, in.scope);
             in.b = static_cast<uint32_t>(k.extra.size());
-            k.extra.insert(k.extra.end(), t.begin(), t.end());
+            k.extra.append(t.begin(), t.end());
             break;
           }
           case SOp::SysTask: in.b = copyList(in.b, [&](uint32_t e) { return written(e, out, in.scope); }); break;
@@ -459,7 +459,7 @@ struct Rewriter {
         std::vector<uint32_t> t(k.extra.begin() + in.b, k.extra.begin() + in.b + 1 + k.extra[in.b]);
         for (uint32_t i = 0; i < t[0]; i += 2) t[2 + i] = at[t[2 + i]];
         in.b = static_cast<uint32_t>(k.extra.size());
-        k.extra.insert(k.extra.end(), t.begin(), t.end());
+        k.extra.append(t.begin(), t.end());
       }
       c = std::move(out);
     }
@@ -473,7 +473,7 @@ struct Rewriter {
       if (in.op == SOp::Case) {   // as in a code: its table in Design::extra
         const std::vector<uint32_t> t = flat.caseTables[in.b];
         in.b = static_cast<uint32_t>(k.extra.size());
-        k.extra.insert(k.extra.end(), t.begin(), t.end());
+        k.extra.append(t.begin(), t.end());
       }
     flat.caseTables.clear();
     c = std::move(flat);

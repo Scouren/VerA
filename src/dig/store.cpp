@@ -3,6 +3,7 @@
 #include <cmath>
 #include <unordered_map>
 
+#include "vams/base/stack_limit.h"
 #include "vams/dig/kernel.h"
 
 namespace vams::dig {
@@ -199,7 +200,8 @@ void Kernel::assign(uint32_t lval, const Value& v) {
 void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool) {
   const Object& o = objects[obj];
   // A variable held by assign or force ignores procedural writes (9.3).
-  if (!overrideWriting && !objOverrides.empty() && o.kind != ObjKind::Net && variableHeld(obj, elem)) return;
+  if (overrideWriting) [[unlikely]] overrideWriting = false;
+  else if (!objOverrides.empty() && o.kind != ObjKind::Net && variableHeld(obj, elem)) return;
   if (!accessVarWatch.empty()) [[unlikely]]   // Verilog-AMS 9.22.5: an assignment is a driver update, a new value or not
     if (auto it = accessVarWatch.find(obj); it != accessVarWatch.end()) bumpDriverUpdates(it->second);
   LogicVec& cur = objVal(obj, elem);
@@ -221,7 +223,8 @@ void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& 
 }
 
 void Kernel::writeReal(uint32_t obj, uint32_t elem, double r) {
-  if (!overrideWriting && !objOverrides.empty() && variableHeld(obj, elem)) return;
+  if (overrideWriting) [[unlikely]] overrideWriting = false;
+  else if (!objOverrides.empty() && variableHeld(obj, elem)) return;
   double& cur = objReal(obj, elem);
   // A change is a different value; the bits are stored either way (-0.0 and 0.0 differ in bits only).
   bool differs = cur != r && !(std::isnan(cur) && std::isnan(r));
@@ -260,9 +263,9 @@ Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
   const Routine& r = routines[rid];
   const RoutineRt& rt = rrt(rid);
   const Object& result = objects[r.result];
-  if (++callDepth > kMaxCallDepth) {
-    --callDepth;
-    runTimeError(node, "function `" + std::string(symText(r.name)) + "` recursed more than " + std::to_string(kMaxCallDepth) + " levels deep");
+  if (++callDepth > kMaxCallDepth || stackNearlyGone()) {
+    --callDepth;   // (how deep the stack allows depends on the build: the text does not say)
+    runTimeError(node, "function `" + std::string(symText(r.name)) + "` recursed " + (callDepth == kMaxCallDepth ? "more than " + std::to_string(kMaxCallDepth) + " levels deep" : "until its calls took all the stack there is"));
     finished = true;
     return Value{LogicVec::filled(result.width, Bit::X), 0.0, result.kind == ObjKind::Real};
   }

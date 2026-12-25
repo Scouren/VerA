@@ -366,7 +366,7 @@ struct Gen {
     s = sel(LLVMBuildICmp(B(), LLVMIntEQ, s, x.ci32(0), ""), x.ci32(259341593), s);
     s = LLVMBuildAdd(B(), LLVMBuildMul(B(), s, x.ci32(69069), ""), x.ci32(1), "");
     if (hidden) set(hidden, s);
-    else writeExpress(seedObj, Val{LLVMBuildZExt(B(), s, x.i64, ""), c64(0)}, 32, xp->at, *xpBack);
+    else writeExpress(seedObj, Val{LLVMBuildZExt(B(), s, x.i64, ""), c64(0)}, 32, xp->at, xpBack ? *xpBack : std::vector<LLVMBasicBlockRef>{});
     auto f = [&](double v) { return LLVMConstReal(x.f64, v); };
     LLVMValueRef bits = LLVMBuildOr(B(), LLVMBuildLShr(B(), s, x.ci32(9), ""), x.ci32(0x3f800000u), "");
     LLVMValueRef c = LLVMBuildFPExt(B(), LLVMBuildBitCast(B(), bits, LLVMFloatTypeInContext(x.c), ""), x.f64, "");

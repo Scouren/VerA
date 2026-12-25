@@ -21,9 +21,9 @@ struct Known final : elab::ExprEval {   // evaluates over the known variables
   LogicVec readObject(uint32_t obj, uint32_t) override { return vars.at(k.rep(obj)); }
   double readReal(uint32_t, uint32_t) override { return 0.0; }
   Value callFunction(const Expr&) override { return Value{}; }
-  Value callSystem(const Expr& e) override {
+  Value callSystem(uint32_t expr) override {
     Value v;
-    pureSysCall(e, v);
+    pureSysCall(k.exprs[expr], v);
     return v;
   }
   bool can(uint32_t e) const {

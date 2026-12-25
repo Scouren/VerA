@@ -250,8 +250,10 @@ struct OverrideRt {      // an active assign or force (9.3), one part of its tar
   uint32_t obj = 0, elem = 0;
   int64_t lo = 0;
   uint32_t width = 1;
-  uint32_t expr = 0, offset = 0, scope = 0;   // offset: where the part's bits are in the expression's value
-  bool force = false, net = false, isReal = false, live = false, pending = false;
+  uint32_t expr = kNone32;       // kNone32: a constant (of an application), already in value or real
+  uint32_t offset = 0, scope = 0;   // offset: where the part's bits are in the expression's value
+  uint32_t serial = 0;           // which override this is; 0: a free slot
+  bool force = false, isReal = false, pending = false;
   LogicVec value;
   double real = 0.0;
 };
@@ -383,7 +385,7 @@ struct alignas(64) Waiter {
 struct Watch {   // who to tell when an object changes
   enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla, Override, PathSource } kind;
   uint32_t id;
-  uint32_t serial = 0;   // Waiter: the registration it belongs to (a slot is reused)
+  uint32_t serial = 0;   // Waiter, Override: the registration it belongs to (a slot is reused)
 };
 
 struct Event {
@@ -401,7 +403,7 @@ struct Event {
     TimingTimer,  // a = timing check; gen
     SwitchState,  // a = switch; b = its new conduction state; gen
     PlaEval,      // a = asynchronous logic array
-    OverrideEval, // a = procedural continuous assignment or force
+    OverrideEval, // a = procedural continuous assignment or force; b = its serial
     NetUpdate,    // a = net; b = element; gen; value: the net's value after its net delay
     NetDecay,     // a = trireg net; b = element; gen: its stored charge decays to x (7.14.2)
     TimingDelayed,// a = timing check; b = 0 reference, 1 data; lo = from * 4 + to; width = condition: a delayed signal's transition (15.5.1)
@@ -598,10 +600,10 @@ struct Kernel : elab::ExprEval {
   std::vector<Object>& objects = design.objects;
   std::vector<Param>& params = design.params;
   std::vector<Routine>& routines = design.routines;
-  std::vector<Expr>& exprs = design.exprs;
-  std::vector<uint32_t>& extra = design.extra;
-  std::vector<LogicVec>& consts = design.consts;
-  std::vector<double>& realConsts = design.realConsts;
+  GrowOnly<Expr>& exprs = design.exprs;
+  GrowOnly<uint32_t>& extra = design.extra;
+  GrowOnly<LogicVec>& consts = design.consts;
+  GrowOnly<double>& realConsts = design.realConsts;
   std::vector<elab::Udp>& udps = design.udps;
   std::unordered_map<uint32_t, std::vector<PortInfo>>& modulePorts = design.modulePorts;
   std::vector<uint32_t>& topScopes = design.topScopes;
@@ -618,7 +620,7 @@ struct Kernel : elab::ExprEval {
   // ---- what the binder (src/run) adds to the design ----
   std::vector<ObjRt> objRt;            // per declaration
   std::vector<RoutineRt> routineRt;    // per routine
-  std::vector<LVal> lvals;
+  GrowOnly<LVal> lvals;
   std::vector<Code> codes;
   std::vector<EventControl> eventControls;
   std::vector<ContAssign> assigns;
@@ -660,11 +662,22 @@ struct Kernel : elab::ExprEval {
     while (obj < objRt.size() && objRt[obj].alias != kNone32) obj = objRt[obj].alias;
     return obj;
   }
+  uint32_t notifyDepth_ = 0;   // notify() is walking a list of watchers: they stay where they are
+  void dropStale(uint32_t obj) {   // the watches of waiters and overrides that have ended
+    std::erase_if(watchers[obj], [&](const Watch& w) {
+      return (w.kind == Watch::Waiter && (!waiters[w.id].live || waiters[w.id].serial != w.serial)) || (w.kind == Watch::Override && overrides[w.id].serial != w.serial);
+    });
+  }
   void watch(uint32_t obj, Watch w) {
     obj = rep(obj);
     if (watchers.size() <= obj) watchers.resize(objects.size());
     if (plan.on && !elaborating && !plan.observed[obj]) [[unlikely]] planMissed(obj);
-    watchers[obj].push_back(w);
+    std::vector<Watch>& list = watchers[obj];
+    if (list.size() == list.capacity() && list.size() >= 64 && !notifyDepth_) [[unlikely]] {   // full: of watches that have ended?
+      dropStale(obj);
+      if (list.size() > list.capacity() / 2) list.reserve(2 * list.capacity());
+    }
+    list.push_back(w);
   }
 
   // ---- state ----
@@ -962,7 +975,7 @@ struct Kernel : elab::ExprEval {
   LogicVec readObject(uint32_t obj, uint32_t elem) override { return objVal(rep(obj), elem); }
   double readReal(uint32_t obj, uint32_t elem) override { return objReal(rep(obj), elem); }
   Value callFunction(const Expr& e) override { return callFunction(e.a, e.b, e.node); }
-  Value callSystem(const Expr& e) override { return evalSysCall(e); }
+  Value callSystem(uint32_t expr) override { return exprs[expr].a & elab::kUserSys ? vpiCallFunction(expr) : evalSysCall(exprs[expr]); }
   void modulusByZero(const Expr& e) override { runTimeError(e.node, "the second operand of `%` is 0 (Verilog-AMS LRM 4.2.4)"); }
   // The cell of element elem of a declaration (inline: a static vector declaration's slot
   // from staticSlot_, which start() fills once every such declaration has its storage).
@@ -1160,12 +1173,19 @@ struct Kernel : elab::ExprEval {
 
   // ---- force.cpp ----
   std::vector<OverrideRt> overrides;
-  std::unordered_map<uint32_t, std::vector<uint32_t>> objOverrides;   // object -> its overrides
-  bool overrideWriting = false;
+  std::vector<uint32_t> freeOverrides;
+  uint32_t overrideSerial = 0;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> objOverrides;   // object -> its overrides, the newest last; none: no entry
+  bool overrideWriting = false;   // the next writeBits or writeReal is an override's
   bool variableHeld(uint32_t obj, uint32_t elem) const;
   void startOverride(const Instr& in, bool force);
-  void applyOverride(uint32_t id);
+  void startOverride(OverrideRt ov);
   void endOverride(const Instr& in, bool force);
+  void endOverride(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, bool force);
+  uint32_t addOverride(OverrideRt ov, size_t at);
+  bool cutOverrides(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, bool force);
+  void scheduleOverride(uint32_t id, uint32_t serial);
+  void applyOverride(uint32_t id, uint32_t serial);
   void applyNetForces(uint32_t obj, uint32_t elem, LogicVec& value);
 
   // ---- pla.cpp ----
@@ -1243,7 +1263,7 @@ struct Kernel : elab::ExprEval {
   bool errorTaken = false;                        // report(): a VPI application's cbError took the error
   bool vpiWatching = false;                       // some value-change callback is registered
   bool vpiStmtWatching = false;                   // some cbStmt callback is registered
-  virtual Value vpiCallFunction(const Expr& e);
+  virtual Value vpiCallFunction(uint32_t expr);
   virtual void vpiCallTask(const Instr& in);
   virtual void vpiChanged(uint32_t) {}
   virtual void vpiBeginSlot() {}

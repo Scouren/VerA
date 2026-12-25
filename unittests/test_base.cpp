@@ -129,3 +129,20 @@ TEST(scope_names_behave_as_a_map) {
   CHECK_EQ(names.find(7000)->second.id, 1u);
   CHECK(names.find(7001) == names.end());
 }
+
+TEST(grow_only_keeps_references_readable) {
+  GrowOnly<LogicVec> t;
+  t.push_back(LogicVec(100, 7));   // wide: its words are on the heap
+  t.push_back(LogicVec(8, 5));
+  t.keepOld();
+  const LogicVec& wide = t[0];
+  const LogicVec& narrow = t[1];
+  const LogicVec* first = t.data();
+  for (uint64_t i = 0; i < 5000; ++i) t.push_back(LogicVec(100, i));
+  const std::vector<LogicVec> more(3000, LogicVec(9, 1));
+  t.append(more.begin(), more.end());
+  CHECK(t.data() != first);
+  CHECK(wide == LogicVec(100, 7) && narrow == LogicVec(8, 5));
+  CHECK_EQ(t.size(), size_t(8002));
+  CHECK(t[0] == wide && t[1] == narrow && t[5001] == LogicVec(100, 4999) && t[8001] == LogicVec(9, 1));
+}

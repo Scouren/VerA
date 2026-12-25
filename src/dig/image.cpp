@@ -36,6 +36,8 @@ struct Reader {
 
 template <class T> struct IsVector : std::false_type {};
 template <class T> struct IsVector<std::vector<T>> : std::true_type {};
+template <class T> struct IsGrowOnly : std::false_type {};
+template <class T> struct IsGrowOnly<GrowOnly<T>> : std::true_type {};
 template <class T> struct IsMap : std::false_type {};
 template <class K, class V> struct IsMap<std::map<K, V>> : std::true_type {};
 template <class K, class V> struct IsMap<std::unordered_map<K, V>> : std::true_type {};
@@ -201,6 +203,8 @@ void io(A& a, T& v) {
     }
     for (uint32_t i = 0; i < v.words(); ++i) a.raw(v.a()[i]);
     for (uint32_t i = 0; i < v.words(); ++i) a.raw(v.b()[i]);
+  } else if constexpr (IsGrowOnly<T>::value) {
+    io(a, v.vec());
   } else if constexpr (IsVector<T>::value) {
     uint64_t n = v.size();
     if (!count(a, n)) return;

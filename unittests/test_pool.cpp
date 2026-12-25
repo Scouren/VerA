@@ -1,5 +1,6 @@
 // The thread pool of the run-time libraries (runtime/vams_pool.h).
 #include <atomic>
+#include <cstdlib>
 #include <thread>
 #include <vector>
 
@@ -54,4 +55,25 @@ TEST(pool_is_shared_without_waiting) {
     });
   for (std::thread& t : hosts) t.join();
   CHECK_EQ(bad.load(), 0);
+}
+
+// A helper that has just finished one job must not take a chunk of the next before that one is
+// set up: the number of chunks grows and shrinks from job to job. (A race: a short run does not
+// find every such mistake. VAMS_POOL_JOBS=3000000 makes it a long one.)
+TEST(pool_chunks_change_from_job_to_job) {
+  const char* env = std::getenv("VAMS_POOL_JOBS");
+  const long jobs = env ? std::atol(env) : 200000;
+  long bad = 0;
+  Marks m(40);
+  for (long job = 0; job < jobs; ++job) {
+    const uint64_t chunks = job & 1 ? 40 : 3;
+    for (auto& d : m.done) d.store(0, std::memory_order_relaxed);
+    vams_pool_run(2, chunks, 1e9, Marks::one, &m);
+    for (uint64_t c = 0; c < 40; ++c)
+      if (m.done[c].load(std::memory_order_relaxed) != (c < chunks ? 1 : 0)) {
+        ++bad;
+        break;
+      }
+  }
+  CHECK_EQ(bad, 0L);
 }

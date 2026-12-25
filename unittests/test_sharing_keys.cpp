@@ -280,7 +280,7 @@ module bench(input [7:0] seed);
     x = 1.5; v = seed; j = 0;
     #(x * 2.0) v = f(v);
     #3 v <= v + 1;
-    repeat (v) begin #1 w[v[1:0]] = v; v = v ** 2; end
+    repeat (v) begin #1 w[v[1:0]] = v; v = v ** v[1:0]; end
     if (x > 1.0) j = j + $time;
     while (j < 9) begin j = j + 1; {v[0], v[7:4]} = v; x = j; w[1] = x; @(posedge clk); end
     v <= #1 8'd3;

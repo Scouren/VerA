@@ -900,7 +900,33 @@ struct FlowBody {
         return r;
       }
       case EOp::Resize: return extended(ex(e.a), w, e.isSigned());
-      case EOp::SysCall: return extended(ex(k.extra[e.b + 1]), w, e.isSigned());   // $signed, $unsigned
+      case EOp::SysCall: {   // $signed, $unsigned; $clog2 (17.11): the place above the top bit of v - 1
+        V v = ex(k.extra[e.b + 1]);
+        if (static_cast<Sys>(e.a) != Sys::Clog2) return extended(v, w, e.isSigned());
+        LLVMValueRef unk = unknownIn(v);
+        if (v.w == 1) return orX(num(w, 0), unk, w);
+        LLVMTypeRef t = LLVMTypeOf(v.a);
+        LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctlz", 9), &t, 1), args[] = {LLVMBuildSub(B(), v.a, LLVMConstInt(t, 1, 0), ""), LLVMConstInt(x.i1, 0, 0)};
+        LLVMTypeRef params[] = {t, x.i1};
+        const uint32_t bits = LLVMGetIntTypeWidth(t);
+        LLVMValueRef n = LLVMBuildSub(B(), LLVMConstInt(t, bits, 0), LLVMBuildCall2(B(), LLVMFunctionType(t, params, 2, 0), f, args, 2, ""), "");
+        n = sel(nonzero(v.a), n, LLVMConstNull(t));
+        return orX(fit(n, bits, w), unk, w);
+      }
+      case EOp::Pow: {   // lv::pow; Table 5-6 for an exponent below zero
+        if (w > 128) throw Refuse{"a power of more than 128 bits"};
+        V p = ex(e.a), q = ex(e.b);
+        const uint32_t we = q.w;
+        LLVMValueRef unk = unknownIn(p, q), r = cut(power(p.a, q.a), w);
+        if (e.c == 1) {
+          LLVMValueRef below = nonzero(down(q.a, we - 1)), one = cmp(LLVMIntEQ, p.a, num(w, 1));
+          LLVMValueRef v = sel(one, num(w, 1), num(w, 0));
+          if (e.isSigned()) v = sel(cmp(LLVMIntEQ, p.a, onesOf(w)), sel(fit(q.a, we, 1), onesOf(w), num(w, 1)), v);
+          r = sel(below, v, r);
+          unk = Or(unk, And(below, Not(nonzero(p.a), 1)));
+        }
+        return orX(r, unk, w);
+      }
       case EOp::BitNot: {
         V v = ex(e.a);
         LLVMValueRef r = Not(v.a, w);
@@ -1024,6 +1050,33 @@ struct FlowBody {
       case EOp::Resolve: return plain(resolve(id));
       default: throw Refuse{"an operator the kernels do not have"};
     }
+  }
+  // b ** e by squaring, in a function of its own: as many turns as the exponent has bits.
+  LLVMValueRef power(LLVMValueRef b, LLVMValueRef e) {
+    LLVMTypeRef params[] = {LLVMTypeOf(b), LLVMTypeOf(e)}, type = LLVMFunctionType(params[0], params, 2, 0);
+    const std::string name = std::format("vd.pow.{}.{}", LLVMGetIntTypeWidth(params[0]), LLVMGetIntTypeWidth(params[1]));
+    LLVMValueRef f = LLVMGetNamedFunction(x.mod, name.c_str());
+    if (!f) {
+      f = LLVMAddFunction(x.mod, name.c_str(), type);
+      LLVMSetLinkage(f, LLVMInternalLinkage);
+      LLVMBasicBlockRef from = LLVMGetInsertBlock(B()), start = LLVMAppendBasicBlockInContext(x.c, f, ""), turn = LLVMAppendBasicBlockInContext(x.c, f, ""), done = LLVMAppendBasicBlockInContext(x.c, f, "");
+      LLVMPositionBuilderAtEnd(B(), start);
+      LLVMBuildBr(B(), turn);
+      LLVMPositionBuilderAtEnd(B(), turn);
+      LLVMValueRef r = LLVMBuildPhi(B(), params[0], ""), base = LLVMBuildPhi(B(), params[0], ""), left = LLVMBuildPhi(B(), params[1], "");
+      const bool bit = params[1] == x.i1;
+      LLVMValueRef odd = bit ? left : LLVMBuildTrunc(B(), left, x.i1, "");
+      LLVMValueRef r1 = LLVMBuildSelect(B(), odd, LLVMBuildMul(B(), r, base, ""), r, ""), base1 = LLVMBuildMul(B(), base, base, ""), left1 = bit ? LLVMConstNull(x.i1) : LLVMBuildLShr(B(), left, LLVMConstInt(params[1], 1, 0), "");
+      LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, left1, LLVMConstNull(params[1]), ""), done, turn);
+      LLVMValueRef in[][2] = {{LLVMConstInt(params[0], 1, 0), r1}, {LLVMGetParam(f, 0), base1}, {LLVMGetParam(f, 1), left1}};
+      LLVMBasicBlockRef blocks[] = {start, turn};
+      LLVMAddIncoming(r, in[0], blocks, 2), LLVMAddIncoming(base, in[1], blocks, 2), LLVMAddIncoming(left, in[2], blocks, 2);
+      LLVMPositionBuilderAtEnd(B(), done);
+      LLVMBuildRet(B(), r1);
+      LLVMPositionBuilderAtEnd(B(), from);
+    }
+    LLVMValueRef args[] = {b, e};
+    return LLVMBuildCall2(B(), type, f, args, 2, "");
   }
   void sameWidth(const Expr& e) const {
     if (k.exprs[e.a].width != k.exprs[e.b].width) throw Refuse{"a comparison of different widths"};

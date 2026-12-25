@@ -39,6 +39,7 @@ constexpr uint32_t kWidest = 4096;   // bits of a value the plan takes
 struct Bits {   // bits of one element (or of any: kAny) of an object
   uint32_t obj, elem;
   uint64_t mask;   // of an object of more than 64 bits: a bit for every `grain` of them
+  uint32_t lo = 0, w = 0;   // ... which are exactly [lo, lo + w); w 0: not known, those of the mask
 };
 uint64_t maskOf(uint32_t w) { return w >= 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1; }
 uint64_t grain(uint32_t width) { return (uint64_t(width) + 63) / 64; }
@@ -48,14 +49,13 @@ uint64_t touches(uint32_t width, uint64_t lo, uint32_t w) {
   return maskOf(static_cast<uint32_t>(to - from + 1)) << from;
 }
 uint64_t whole(uint32_t width) { return touches(width, 0, width); }
-bool overlap(const Bits& x, const Bits& y) { return x.obj == y.obj && (x.elem == y.elem || x.elem == kAny || y.elem == kAny) && (x.mask & y.mask); }
+bool overlap(const Bits& x, const Bits& y) { return x.obj == y.obj && (x.elem == y.elem || x.elem == kAny || y.elem == kAny) && (x.w && y.w ? x.lo < y.lo + y.w && y.lo < x.lo + x.w : (x.mask & y.mask) != 0); }
 
 struct Write {
   Bits to;
   uint32_t pc;
   bool nba;
   bool exactBits;     // a constant place: these bits are written, not some of them
-  uint32_t lo = 0, w = 0;   // ... [lo, lo + w)
 };
 struct Body {
   std::vector<Write> writes;
@@ -119,6 +119,7 @@ struct Planner {
         for (uint32_t i = 0; i < k.extra[e.a]; ++i)
           if (!fusable(k.extra[e.a + 1 + i])) return false;
         return true;
+      case EOp::Pow: return !k.exprs[e.a].isReal() && k.exprs[e.b].width <= 64 && fusable(e.a) && fusable(e.b);
       case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::Div: case EOp::Mod:
       case EOp::BitAnd: case EOp::BitOr: case EOp::BitXor: case EOp::BitXnor: case EOp::LogAnd: case EOp::LogOr:
       case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr: return fusable(e.a) && fusable(e.b);
@@ -127,7 +128,7 @@ struct Planner {
       case EOp::Cond: return fusable(e.a) && fusable(e.b) && fusable(e.c);
       case EOp::SysCall: {
         auto s = static_cast<Sys>(e.a);
-        return (s == Sys::Signed || s == Sys::Unsigned) && k.extra[e.b] == 1 && k.exprs[k.extra[e.b + 1]].op != EOp::Empty && fusable(k.extra[e.b + 1]);
+        return (s == Sys::Signed || s == Sys::Unsigned || s == Sys::Clog2) && k.extra[e.b] == 1 && k.exprs[k.extra[e.b + 1]].op != EOp::Empty && fusable(k.extra[e.b + 1]);
       }
       default: return false;
     }
@@ -148,9 +149,10 @@ struct Planner {
     }
     return constant && k.elemIndex(k.objects[o], indexList, elem);
   }
-  // The bits of storage `id` reads, when only `mask` of its value matters.
-  void reads(uint32_t id, uint64_t mask, std::vector<Bits>& out) {
+  // The bits of storage `id` reads, when only `mask` of its value matters (exactly [lo, lo + w), if w is given).
+  void reads(uint32_t id, uint64_t mask, std::vector<Bits>& out, uint32_t lo1 = 0, uint32_t w1 = 0) {
     const Expr e = k.exprs[id];
+    if (!w1 && mask == whole(e.width)) w1 = e.width;
     auto all = [&](uint32_t c) { reads(c, whole(k.exprs[c].width), out); };
     auto direct = [&](uint32_t c) { return k.exprs[c].op == EOp::Read || k.exprs[c].op == EOp::ReadElem; };
     switch (e.op) {
@@ -159,7 +161,7 @@ struct Planner {
       case EOp::Empty: return;
       case EOp::Read: {
         uint32_t o = k.rep(e.a);
-        if (mask) out.push_back(Bits{o, 0, mask});
+        if (mask) out.push_back(Bits{o, 0, mask, lo1, w1});
         return;
       }
       case EOp::ReadElem: {
@@ -167,7 +169,7 @@ struct Planner {
         bool constant = false;
         bool good = constElem(o, e.b, elem, constant);
         if (constant && !good) return;   // always x
-        if (mask) out.push_back(Bits{o, good ? elem : kAny, mask});
+        if (mask) out.push_back(Bits{o, good ? elem : kAny, mask, lo1, w1});
         if (!constant)
           for (uint32_t i = 0; i < k.extra[e.b]; ++i) all(k.extra[e.b + 1 + i]);
         return;
@@ -177,11 +179,13 @@ struct Planner {
         if (!direct(e.a)) return all(e.a);
         if (const uint32_t of = k.exprs[e.a].width; of > 64) {
           const int64_t from = std::max<int64_t>(lo, 0), to = std::min<int64_t>(lo + int64_t(e.width), of);
-          return to > from ? reads(e.a, touches(of, static_cast<uint64_t>(from), static_cast<uint32_t>(to - from)), out) : void();
+          return to > from ? reads(e.a, touches(of, static_cast<uint64_t>(from), static_cast<uint32_t>(to - from)), out, static_cast<uint32_t>(from), static_cast<uint32_t>(to - from)) : void();
         }
         uint64_t m = mask & maskOf(e.width);
         m = lo >= 64 || lo <= -64 ? 0 : lo >= 0 ? m << lo : m >> -lo;
-        return reads(e.a, m & maskOf(k.exprs[e.a].width), out);
+        m &= maskOf(k.exprs[e.a].width);
+        const uint32_t first = m ? static_cast<uint32_t>(std::countr_zero(m)) : 0, bits = static_cast<uint32_t>(std::popcount(m));   // (one run of bits, or not known)
+        return reads(e.a, m, out, first, m == maskOf(bits) << first ? bits : 0);
       }
       case EOp::BitSel: {
         elab::I128 v = 0;
@@ -190,7 +194,7 @@ struct Planner {
         if (!constant || !direct(e.a)) return all(e.a), all(e.b);
         if (!good) return;
         int64_t at = elab::dimAt(k.extra, e.c).offset(v);
-        if (at >= 0 && at < int64_t(k.exprs[e.a].width)) reads(e.a, touches(k.exprs[e.a].width, static_cast<uint64_t>(at), 1), out);
+        if (at >= 0 && at < int64_t(k.exprs[e.a].width)) reads(e.a, touches(k.exprs[e.a].width, static_cast<uint64_t>(at), 1), out, static_cast<uint32_t>(at), 1);
         return;
       }
       case EOp::Concat:
@@ -202,7 +206,7 @@ struct Planner {
         return;
       case EOp::Repl: return all(e.b);
       case EOp::Cond: all(e.c); [[fallthrough]];
-      case EOp::IdxPartSel: case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::Div: case EOp::Mod: case EOp::BitAnd: case EOp::BitOr:
+      case EOp::IdxPartSel: case EOp::Pow: case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::Div: case EOp::Mod: case EOp::BitAnd: case EOp::BitOr:
       case EOp::BitXor: case EOp::BitXnor: case EOp::LogAnd: case EOp::LogOr: case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr:
       case EOp::Lt: case EOp::Le: case EOp::Gt: case EOp::Ge: case EOp::Eq: case EOp::Ne: case EOp::CaseEq: case EOp::CaseNe:
         all(e.a), all(e.b);
@@ -248,12 +252,12 @@ struct Planner {
       case LOp::Whole:
       case LOp::Elem:
         if (l.width != d.width) return false;
-        w.to.mask = whole(d.width), w.w = d.width;
+        w.to.mask = whole(d.width), w.to.w = d.width;
         break;
       case LOp::Part: {
         int64_t lo = static_cast<int32_t>(l.a);
         if (lo < 0 || lo + l.width > d.width) return false;
-        w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.lo = static_cast<uint32_t>(lo), w.w = l.width;
+        w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.to.lo = static_cast<uint32_t>(lo), w.to.w = l.width;
         break;
       }
       case LOp::Bit:
@@ -265,7 +269,7 @@ struct Planner {
         if (constant) {
           int64_t lo = !good ? -1 : l.op == LOp::Bit ? d.range.offset(v) : d.range.indexedLow(v, l.width, l.b != 0);
           if (lo < 0 || lo + l.width > d.width) return false;
-          w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.lo = static_cast<uint32_t>(lo), w.w = l.width;
+          w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.to.lo = static_cast<uint32_t>(lo), w.to.w = l.width;
         } else {
           w.to.mask = whole(d.width);
           w.exactBits = false;
@@ -447,8 +451,8 @@ struct Planner {
             continue;
           }
           for (uint32_t n = 0; n < o.words; ++n) {
-            uint64_t need = g == 1 ? x.mask & maskOf(o.width) : 0;
-            if (g > 1)
+            uint64_t need = x.w ? bitsOf(x.lo, x.w, n) : g == 1 ? x.mask & maskOf(o.width) : 0;
+            if (g > 1 && !x.w)
               for (uint64_t m = x.mask; m; m &= m - 1) {
                 const uint64_t from = static_cast<uint64_t>(std::countr_zero(m)) * g;
                 if (from < o.width) need |= bitsOf(static_cast<uint32_t>(from), static_cast<uint32_t>(std::min<uint64_t>(g, o.width - from)), n);
@@ -460,7 +464,7 @@ struct Planner {
       for (size_t i = w0; i < w; ++i) {
         const Write& x = b.writes[i];
         if (auto it = own.find(x.to.obj); it != own.end() && x.exactBits)
-          for (uint32_t n = 0; n < it->second.words; ++n) def[it->second.at + x.to.elem * it->second.words + n] |= bitsOf(x.lo, x.w, n);
+          for (uint32_t n = 0; n < it->second.words; ++n) def[it->second.at + x.to.elem * it->second.words + n] |= bitsOf(x.to.lo, x.to.w, n);
       }
       size_t left = 0;
       std::vector<uint32_t> to;
@@ -962,10 +966,55 @@ struct Planner {
       }
   }
 
+  // Expressions that have a simpler form: `{{0{a}}, b}` (5.1.14), and powers of 2 or of a small constant exponent (5.1.5).
+  void simplify() {
+    const uint32_t n = static_cast<uint32_t>(k.exprs.size());
+    Rewriter w(k);
+    auto wide = [&](uint32_t e) { return k.exprs[e].width < 64 ? uint64_t(1) << k.exprs[e].width : ~uint64_t(0); };
+    for (uint32_t id = 0; id < n; ++id) {
+      const Expr e = k.exprs[id];
+      if (e.op == EOp::Concat) {
+        std::vector<uint32_t> parts(k.extra.begin() + e.a + 1, k.extra.begin() + e.a + 1 + k.extra[e.a]);
+        if (!std::erase_if(parts, [&](uint32_t x) { return !k.exprs[x].width && !w.hasCall(x); })) continue;
+        k.exprs[id].a = static_cast<uint32_t>(k.extra.size());
+        k.extra.push_back(static_cast<uint32_t>(parts.size()));
+        k.extra.append(parts.begin(), parts.end());
+      } else if (e.op == EOp::Pow && !e.isReal() && !k.exprs[e.a].isReal() && !k.exprs[e.b].isReal()) {
+        const Expr x = k.exprs[e.a], y = k.exprs[e.b];   // (copies: the table grows)
+        if (uint64_t v = 0; x.op == EOp::Const && known1(e.a, v) && v == 2 && e.width > 2 && (!e.c || wide(e.b) / 2 >= e.width)) {   // (a negative exponent shifts everything out: 0)
+          const uint32_t one = w.constant(LogicVec(e.width, 1));
+          k.exprs[one].flags = x.flags, k.exprs[one].node = x.node;
+          k.exprs[id].op = EOp::Shl, k.exprs[id].a = one, k.exprs[id].c = 0;
+        } else if (uint64_t by = 0; y.op == EOp::Const && known1(e.b, by) && by >= 2 && by <= 16 && x.op == EOp::Read && (!e.c || by < wide(e.b) / 2)) {
+          auto times = [&](uint32_t a, uint32_t b) {
+            Expr m = e;
+            m.op = EOp::Mul, m.a = a, m.b = b, m.c = 0;
+            return m;
+          };
+          uint32_t base = e.a, all = kNone32;
+          for (uint64_t left = by; left; left >>= 1) {
+            if (left & 1) all = all == kNone32 ? base : w.add(times(all, base));
+            if (left > 1) base = w.add(times(base, base));
+          }
+          k.exprs[id] = k.exprs[all];
+        }
+      }
+    }
+    known.assign(k.exprs.size(), -1);
+  }
+  bool known1(uint32_t id, uint64_t& v) const {   // the value of a constant without x or z that fits
+    const LogicVec& c = k.consts[k.exprs[id].a];
+    v = c.a()[0];
+    for (uint32_t i = 1; i < c.words(); ++i)
+      if (c.a()[i]) return false;
+    return !c.hasUnknown();
+  }
+
   void build() {
     p = Plan();
     if (!possible()) return;
     k.watchers.resize(k.objects.size());
+    simplify();
     rewrite();
     const uint32_t nProc = static_cast<uint32_t>(k.processes.size());
     k.watchers.resize(k.objects.size());
@@ -1022,7 +1071,7 @@ struct Planner {
       reads(a.expr, whole(k.exprs[a.expr].width), assignReads[i]);
       for (uint32_t d : a.drivers) {
         const Driver& dr = k.drivers[d];
-        assignWrites[i].push_back(Bits{k.rep(dr.obj), dr.elem, touches(k.objects[k.rep(dr.obj)].width, static_cast<uint64_t>(dr.lo), dr.width)});
+        assignWrites[i].push_back(Bits{k.rep(dr.obj), dr.elem, touches(k.objects[k.rep(dr.obj)].width, static_cast<uint64_t>(dr.lo), dr.width), static_cast<uint32_t>(dr.lo), dr.width});
       }
     }
 

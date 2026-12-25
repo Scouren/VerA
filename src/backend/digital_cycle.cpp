@@ -630,6 +630,16 @@ struct Emitter {
       }
       case EOp::SysCall: {   // $signed, $unsigned
         const uint32_t a = k.extra[e.b + 1], from = k.exprs[a].width;
+        if (static_cast<Sys>(e.a) == Sys::Clog2) {   // (17.11) the place above the top bit of v - 1
+          note(std::max(from, 8u));
+          const V v = ex(a, from);
+          LLVMValueRef unk = v.b ? nonzero(v.b, from) : nullptr;
+          if (from == 1) return resized(arith(lane(0), unk, w), need);
+          LLVMTypeRef params[] = {laneTy, x.i1};
+          LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctlz", 9), params, 1), args[] = {LLVMBuildSub(B(), v.a, lane(1), ""), LLVMConstInt(x.i1, 0, 0)};
+          LLVMValueRef n = LLVMBuildSub(B(), lane(T), LLVMBuildCall2(B(), LLVMFunctionType(laneTy, params, 2, 0), f, args, 2, ""), "");
+          return resized(arith(selPlane(nonzero(v.a, from), n, lane(0), T), unk, w), need);
+        }
         if (need <= from) return ex(a, need);
         return extended(ex(a, from), need, e.isSigned());
       }

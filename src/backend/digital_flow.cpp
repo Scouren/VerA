@@ -95,7 +95,7 @@ struct Flow : FlowBody {
       case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
       case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::PartSel: return cost(e.a) + own;
       case EOp::Cond: return cost(e.a) + cost(e.b) + cost(e.c) + own;
-      case EOp::Div: case EOp::Mod: return cost(e.a) + cost(e.b) + 25 * own;
+      case EOp::Div: case EOp::Mod: case EOp::Pow: return cost(e.a) + cost(e.b) + 25 * own;
       default: return cost(e.a) + cost(e.b) + own;
     }
   }
@@ -617,7 +617,7 @@ struct Flow : FlowBody {
           good = good && Design::constant(k, e.b, at) && at != INT64_MIN;
           return self(e.a, self);
         }
-        case EOp::Div: case EOp::Mod: case EOp::Resolve: good = false; return;
+        case EOp::Div: case EOp::Mod: case EOp::Pow: case EOp::Resolve: good = false; return;
         case EOp::Concat: return list(e.a);
         case EOp::SysCall: return list(e.b);
         case EOp::Repl: return self(e.b, self);
@@ -1384,13 +1384,13 @@ struct Flow : FlowBody {
         case EOp::IdxPartSel: return e.width <= k.exprs[e.a].width && self(e.a, self) && index(e.b);
         case EOp::Concat: return list(e.a, false);
         case EOp::Repl: return self(e.b, self);
-        case EOp::SysCall: return !(e.a & kUserSys) && (static_cast<Sys>(e.a) == Sys::Signed || static_cast<Sys>(e.a) == Sys::Unsigned) && k.extra[e.b] == 1 && self(k.extra[e.b + 1], self);
+        case EOp::SysCall: return !(e.a & kUserSys) && (static_cast<Sys>(e.a) == Sys::Signed || static_cast<Sys>(e.a) == Sys::Unsigned || static_cast<Sys>(e.a) == Sys::Clog2) && k.extra[e.b] == 1 && self(k.extra[e.b + 1], self);
         case EOp::Cond: return self(e.a, self) && self(e.b, self) && self(e.c, self);
         case EOp::Lt: case EOp::Le: case EOp::Gt: case EOp::Ge: case EOp::Eq: case EOp::Ne: case EOp::CaseEq: case EOp::CaseNe:
           return e.c != 2 && k.exprs[e.a].width == k.exprs[e.b].width && self(e.a, self) && self(e.b, self);
         case EOp::Div: case EOp::Mod: return e.width <= 128 && self(e.a, self) && self(e.b, self);
         case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::BitAnd: case EOp::BitOr: case EOp::BitXor: case EOp::BitXnor: case EOp::LogAnd: case EOp::LogOr:
-        case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr: return self(e.a, self) && self(e.b, self);
+        case EOp::Pow: case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr: return self(e.a, self) && self(e.b, self);
         default: return false;
       }
     };

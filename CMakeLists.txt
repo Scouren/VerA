@@ -18,10 +18,14 @@ add_compile_options(-Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type)
 # block (src/sim/sys_tasks.cpp) is not an error.
 add_compile_options($<$<CXX_COMPILER_ID:Clang>:-Wno-return-type-c-linkage>)
 if(VAMS_SANITIZE)
-  # C++ only: the C runtime libraries stay plain. The C++ ones (vamssim, vamsdig, vamstb)
-  # are sanitized, so the compiler links generated programs and libraries with the
-  # sanitizers too (src/backend/link.cpp, VAMS_SANITIZE_LINK): they are checked as well.
-  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address,undefined> -fno-omit-frame-pointer -g)
+  # The run-time libraries are sanitized too, so the compiler links generated programs and
+  # libraries with the sanitizers (src/backend/link.cpp, VAMS_SANITIZE_LINK): what the libraries
+  # do in them is checked as well. -O1 -g1: three times as fast as -O0 -g, and a smaller link.
+  # The annotations of std::vector find a use of what lies between its size and its capacity.
+  set(CMAKE_CXX_FLAGS_DEBUG "-O1 -g1")
+  set(CMAKE_C_FLAGS_DEBUG "-O1 -g1")
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_compile_definitions(_GLIBCXX_ASSERTIONS _GLIBCXX_SANITIZE_VECTOR=1)
   add_link_options(-fsanitize=address,undefined)
   set_source_files_properties(src/backend/link.cpp PROPERTIES COMPILE_DEFINITIONS VAMS_SANITIZE_LINK)
 endif()
@@ -55,7 +59,9 @@ option(VAMS_PCH "Precompile the standard library headers the compiler uses" OFF)
 # (sema.cpp 11.5 s against 17.4 s) and the compiler it makes is fast enough for the tests.
 # `./check.sh --dev` uses it; releases and benchmarks use the default Release build.
 if(CMAKE_BUILD_TYPE STREQUAL "Dev")
-  set(CMAKE_CXX_FLAGS_DEV "-O1 -DNDEBUG")
+  # The standard library checks its own preconditions: an index past the end of a vector, back()
+  # of an empty one, an optional or expected without a value end the program.
+  set(CMAKE_CXX_FLAGS_DEV "-O1 -DNDEBUG -D_GLIBCXX_ASSERTIONS")
   set(CMAKE_C_FLAGS_DEV "-O1 -DNDEBUG")
 endif()
 set(VAMS_PCH_HEADERS <algorithm> <array> <bit> <cmath> <cstdint> <cstdio> <cstdlib> <cstring>
@@ -281,7 +287,7 @@ else()
   target_compile_definitions(vams PUBLIC VAMS_LLVM_FORCE_DECLS)
 endif()
 
-# --- the runtime linked into generated executables (plain C, no sanitizers) -----------------
+# --- the runtime linked into generated executables (plain C) -----------------
 add_library(vamsrt STATIC runtime/vams_main.c)
 set_target_properties(vamsrt PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 target_compile_definitions(vamsrt PRIVATE _POSIX_C_SOURCE=200809L)

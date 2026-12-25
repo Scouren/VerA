@@ -2001,7 +2001,7 @@ UI tests, OpenVAF-shaped analog pipeline). Checked item by item:
 | Report recommendation | Status |
 |---|---|
 | Pipeline: source manager → lexer → preprocessor → parser → SoA AST → item tree → elaboration with a constant evaluator → sema/HIR → AMIR → autodiff → Jacobian; C back end; a printer for every layer | **As recommended**, except the back end: machine code through LLVM instead of C text, at your request. Added since: hierarchy flattening and the mixed-signal split right after parsing, and a language-neutral elaborator shared by the digital simulator, the flattener and connect-module insertion. **Differs** for digital: Verilog is simulated and compiled from the elaborated design by an event-driven kernel, not through DMIR (DMIR remains for the two-state cycle model and RTLIL). |
-| Two mid-level IRs sharing ids, verifier and dataflow framework | **As recommended** (`ir/ir_core.h`, `ir/dataflow.h`). |
+| Two mid-level IRs sharing ids, verifier and dataflow framework | **As recommended** (`ir/ir_core.h`; a dataflow framework has no client left). |
 | IRs share the InternPool | **Differs.** AMIR keeps its constants in a per-module table so that modules lower in parallel without a lock. |
 | `SourceLoc` = one u32 over all files, top bit = expansion entry, lazy line/column | **As recommended.** |
 | Tokens as SoA `{kind, offset}`, 5 bytes, lengths recomputed; trivia in a side table | **As recommended** for comments. Directive records are not kept. |

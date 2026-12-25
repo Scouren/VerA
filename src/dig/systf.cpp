@@ -194,11 +194,11 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
       continue;
     }
     if (e.op == EOp::Const && (e.flags & EF_String) && e.node && isStringLiteral(e.node)) {   // a literal, not a parameter holding a string (17.1.1)
-      std::string all = lv::toChars(consts[e.a]), s;
-      for (char c : all)
-        if (c != '\0') s += c;
-      texts.push_back(std::move(s));
-      args.push_back(LogicArg::literal(texts.back()));
+      auto [it, isNew] = literals_.try_emplace(e.a);   // (its characters, once)
+      if (isNew)
+        for (char c : lv::toChars(consts[e.a]))
+          if (c != '\0') it->second += c;
+      args.push_back(LogicArg::literal(it->second));
       continue;
     }
     if (e.flags & EF_StrId) {
@@ -222,7 +222,14 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
   ctx.radix = dk.radix;
   ctx.hierName = scopes[scope].path;
   uint32_t ms = scopes[scope].module;
-  std::string libCell = ms < scopes.size() ? std::string(symText(scopes[ms].library)) + "." + std::string(symText(scopes[ms].moduleName)) : std::string();
+  std::string libCell;
+  auto asks = [](std::string_view text) {   // for %l
+    for (size_t at = text.find('%'); at != std::string_view::npos; at = text.find('%', at + 1))
+      if (text.find_first_of("lL", at) != std::string_view::npos) return true;
+    return false;
+  };
+  if (ms < scopes.size() && (asks(format) || std::ranges::any_of(args, [&](const LogicArg& a) { return a.kind == LogicArg::Literal && asks(a.text); })))
+    libCell = std::string(symText(scopes[ms].library)) + "." + std::string(symText(scopes[ms].moduleName));
   ctx.libraryCell = libCell;
   ctx.engineering = vamsFormats;
   ctx.timeUnit = scopes[scope].timeUnit;
@@ -341,7 +348,11 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
     }
     switch (dk.mode) {
       case 0:
-        display(fd, formatArgs(in.a, in.b, first, in.scope, in.node) + "\n");
+        {
+          std::string text = formatArgs(in.a, in.b, first, in.scope, in.node);
+          text += '\n';
+          display(fd, text);
+        }
         return;
       case 1:
         display(fd, formatArgs(in.a, in.b, first, in.scope, in.node));

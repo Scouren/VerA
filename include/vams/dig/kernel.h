@@ -1084,6 +1084,7 @@ struct Kernel : elab::ExprEval {
   // ---- systf.cpp, files.cpp ----
   void execSysTask(const Instr& in, Thread* th);
   // The text the display-family task `sysId` prints for the arguments from `first` on.
+  std::unordered_map<uint32_t, std::string> literals_;   // of constants that are texts in a format: their characters (the entries stay where they are)
   std::string formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node, bool sformat = false);
   double scaledTime(uint32_t scope) const;            // $realtime in the scope's unit
   void display(uint32_t fd, const std::string& text);

@@ -2,6 +2,8 @@
 #include "vams/sim/logic_format.h"
 #include "vams/sim/format.h"
 
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 
@@ -83,6 +85,30 @@ struct Formatter {
     if (issues) issues->push_back(std::move(text));
   }
 
+  // The common value: at most 64 bits, none of them x or z, in its own width or (`%0d`) in as many digits as it has.
+  bool known(const LogicVec& v, char conv, bool isSigned, const Spec& s) {
+    if (s.hasWidth || s.minus || v.width() > 64 || v.width() == 0 || v.b()[0]) return false;
+    uint64_t bits = v.a()[0];
+    char text[88];
+    if (conv == 'd') {
+      const bool below = isSigned && bits >> (v.width() - 1) & 1;
+      if (below) bits = (0 - bits) & (v.width() == 64 ? ~uint64_t(0) : (uint64_t(1) << v.width()) - 1);
+      char* p = text;
+      if (below) *p++ = '-';
+      p = std::to_chars(p, text + sizeof text, bits).ptr;
+      const size_t n = static_cast<size_t>(p - text), w = s.zero ? 0 : decimalFieldWidth(v.width(), isSigned);
+      if (n < w) out.append(w - n, ' ');
+      out.append(text, n);
+      return true;
+    }
+    const uint32_t each = conv == 'b' ? 1 : conv == 'o' ? 3 : 4, n = (v.width() + each - 1) / each;
+    for (uint32_t i = 0; i < n; ++i) text[n - 1 - i] = "0123456789abcdef"[bits >> (i * each) & ((1u << each) - 1)];
+    uint32_t from = 0;
+    while (s.zero && from + 1 < n && text[from] == '0') ++from;
+    out.append(text + from, n - from);
+    return true;
+  }
+
   void radix(const LogicArg& a, char conv, const Spec& s) {
     LogicVec tmp;
     const LogicVec* v = a.vec;
@@ -99,6 +125,7 @@ struct Formatter {
       return;
     }
     bool isSigned = a.isSigned || a.kind == LogicArg::Real;
+    if (known(*v, conv, isSigned, s)) return;
     if (conv == 'd') {
       std::string digits = lv::toDecimal(*v, isSigned);
       if (s.hasWidth) {
@@ -234,9 +261,10 @@ struct Formatter {
   // One format string; `next` walks the operands it consumes.
   void run(std::string_view fmt, std::span<const LogicArg> args, size_t& next) {
     for (size_t i = 0; i < fmt.size(); ++i) {
-      char c = fmt[i];
-      if (c != '%') {
-        out += c;
+      if (fmt[i] != '%') {
+        const size_t to = std::min(fmt.find('%', i), fmt.size());
+        out.append(fmt, i, to - i);
+        i = to - 1;
         continue;
       }
       size_t start = i;
@@ -368,8 +396,16 @@ std::string strengthText(int lo, int hi) {
 std::string formatTime(double value, const LogicFormatContext& ctx, bool hasWidth, uint32_t width) {
   int unit = ctx.timeFormatSet ? ctx.tfUnit : ctx.precision;
   int decimals = ctx.timeFormatSet ? ctx.tfPrecision : 0;
-  double scaled = value * std::pow(10.0, ctx.timeUnit - unit);
+  double scaled = ctx.timeUnit == unit ? value : value * std::pow(10.0, ctx.timeUnit - unit);
   int prec = std::max(0, std::min(decimals, 1 << 20));
+  if (prec == 0 && scaled >= 0 && scaled < 9007199254740992.0 && scaled == std::floor(scaled)) {   // a whole number: its digits
+    char text[24];
+    std::string all(text, std::to_chars(text, text + sizeof text, static_cast<uint64_t>(scaled)).ptr);
+    if (ctx.timeFormatSet) all += ctx.tfSuffix;
+    std::string out;
+    pad(out, all, hasWidth ? width : static_cast<uint32_t>(std::max(0, ctx.timeFormatSet ? ctx.tfWidth : 20)), false);
+    return out;
+  }
   int len = std::snprintf(nullptr, 0, "%.*f", prec, scaled);
   std::string text;
   if (len > 0) {

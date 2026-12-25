@@ -4,6 +4,7 @@
 // controls, no non-blocking assignments and calls no tasks.
 #include <cmath>
 
+#include "vams/base/stack_limit.h"
 #include "vams/elab/elaborator.h"
 #include "vams/elab/eval.h"
 #include "vams/lex/lexer.h"
@@ -93,8 +94,8 @@ Value ConstEval::callFunction(const Expr& e) {
   if (failed) return out;
   uint32_t savedCall = callNode_;
   callNode_ = e.node;
-  if (frames_.size() >= kMaxDepth) {
-    fail(e.node, "the constant function recursed more than " + std::to_string(kMaxDepth) + " levels deep");
+  if (frames_.size() >= kMaxDepth || stackNearlyGone()) {
+    fail(e.node, "the constant function recursed " + (frames_.size() >= kMaxDepth ? "more than " + std::to_string(kMaxDepth) + " levels deep" : "until its calls took all the stack there is"));
     callNode_ = savedCall;
     return out;
   }

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <unordered_map>
 
+#include "vams/base/stack_limit.h"
 #include "vams/dig/kernel.h"
 
 namespace vams::dig {
@@ -260,9 +261,9 @@ Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
   const Routine& r = routines[rid];
   const RoutineRt& rt = rrt(rid);
   const Object& result = objects[r.result];
-  if (++callDepth > kMaxCallDepth) {
-    --callDepth;
-    runTimeError(node, "function `" + std::string(symText(r.name)) + "` recursed more than " + std::to_string(kMaxCallDepth) + " levels deep");
+  if (++callDepth > kMaxCallDepth || stackNearlyGone()) {
+    --callDepth;   // (how deep the stack allows depends on the build: the text does not say)
+    runTimeError(node, "function `" + std::string(symText(r.name)) + "` recursed " + (callDepth == kMaxCallDepth ? "more than " + std::to_string(kMaxCallDepth) + " levels deep" : "until its calls took all the stack there is"));
     finished = true;
     return Value{LogicVec::filled(result.width, Bit::X), 0.0, result.kind == ObjKind::Real};
   }

@@ -4,6 +4,7 @@
 #include <sstream>
 
 #include "gen.h"
+#include "vams/base/stack_limit.h"
 
 namespace vams::rtlil {
 
@@ -538,7 +539,7 @@ void ModuleGen::exec(uint32_t id) {
 
 void ModuleGen::callBody(uint32_t r, std::span<const uint32_t> ins, const std::vector<Sig>& args, std::vector<Sig>& outs, std::span<const uint32_t> outPorts) {
   const uint32_t node = net.node;
-  if (++callDepth > kMaxCallDepth) {
+  if (++callDepth > kMaxCallDepth || stackNearlyGone()) {
     refuse(sim.routines[r].node, "`" + std::string(sim.symText(sim.routines[r].name)) + "`, which calls itself without an end that is known at compile time,");
     live = false;
     --callDepth;

@@ -210,6 +210,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
   planRun.sweepQueued = f.sweepQueued;
   if (f.running == kNone32) return kNone32;
   if (const uint32_t target = p.tasks[4 * f.running + 1]; target != kNone32) {   // what is left of its body
+    planRun.queued[target >= vd_fuse::kMember ? target - vd_fuse::kMember : target] = 1;   // its own writes do not wake it
     runBody(processes[p.tasks[4 * f.running]].first, false, f.tasks[f.running].pc);
     if (target >= vd_fuse::kMember) {   // ... and the rest of its group
       const uint32_t group = target - vd_fuse::kMember;

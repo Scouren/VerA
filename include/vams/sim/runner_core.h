@@ -198,6 +198,37 @@ struct RunnerCore {
   // Newton's method on the unknowns that no directive holds. Returns false (with the
   // message printed) if it fails. `r` is the evaluation at the solution.
   // $fatal at an iterate ends the run, a solution or not (LRM 9.7.3).
+  // The equations hold, not only the last step was small (LRM 8.3.3): what a free row is off by is
+  // explained by errors of the unknowns within their tolerances. Where the Jacobian vanishes (a
+  // saturated tanh) the step is 0 or endless and says nothing. The equation of an unknown
+  // without a potential is no equation.
+  size_t unsatisfied = 0;   // the row that is not
+  bool satisfied(const DeviceResult& r) {
+    const size_t nU = unknowns.size();
+    auto slack = [&](const double* row, size_t j) { return std::fabs(row[j]) * (unknowns[j].abstol + 1e-6 * std::fabs(x[j])); };
+    for (uint32_t i : freeIdx) {
+      if (std::isinf(unknowns[i].abstol)) continue;
+      const double* row = r.jacobian.data() + i * nU;
+      const double off = std::fabs(r.residual[i]);
+      if (off <= slack(row, i)) continue;   // the usual case: its own unknown explains it
+      double sum = 0.0;
+      for (size_t j = 0; j < nU; ++j)
+        if (row[j] != 0.0 && !std::isinf(unknowns[j].abstol)) sum += slack(row, j);
+      if (!(off <= sum)) return unsatisfied = i, false;
+    }
+    return true;
+  }
+  // The device is linear: its derivatives elsewhere are those of `r`. Only then does an equation that
+  // contradicts the others at an iterate do so everywhere.
+  bool linear(PointInfo& pi, const DeviceResult& r) {
+    const std::vector<double> at = x;
+    for (size_t i : freeIdx) x[i] += 1.0 + 0.5 * std::fabs(x[i]);
+    DeviceResult there;
+    evalAt(pi, there);
+    x = at;
+    return there.jacobian == r.jacobian;
+  }
+
   int iterations = 0;              // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
   std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
   std::vector<double> b;           // the Newton step
@@ -265,11 +296,12 @@ struct RunnerCore {
         if (!(std::fabs(b[j]) <= tol)) converged = false;
         if (ratio > worstRatio || !std::isfinite(b[j])) worstRatio = ratio, worst = i;
       }
+      bool still = true;   // the iterate still moves
       for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];   // the update is always taken
       if (converged && !r.limited && !r.vetoed) {
         double size = 0.0;
         for (double v : x) size = std::max(size, std::fabs(v));
-        if (left.significant(size)) {
+        if (left.significant(size) && linear(pi, r)) {
           out += "error: the equations of module `" + module + "` have no solution at this point: the one of `" + unknowns[freeIdx[left.equation]].name +
                  "` contradicts the others (a loop of potential sources, or a flow that has nowhere to go)\n";
           status = kRunFailed;
@@ -280,10 +312,12 @@ struct RunnerCore {
         // the point ($discontinuity(-1)), the iteration goes on.
         evalAt(pi, r);
         if (!checkEval(r)) return false;
-        if (!r.vetoed) return true;
+        if (!r.vetoed && satisfied(r)) return true;
+        still = false;
       }
       if (iteration + 1 == kMaxIterations) {
-        out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: x[" + unknowns[worst].name + "] still moving\n";
+        out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: " +
+               (still ? "x[" + unknowns[worst].name + "] still moving\n" : "the equation of `" + unknowns[unsatisfied].name + "` is off by " + sci(r.residual[unsatisfied]) + "\n");
         status = kRunFailed;
         return false;
       }

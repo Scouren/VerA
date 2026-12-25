@@ -10,6 +10,7 @@ import argparse
 import cmath
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,9 +67,10 @@ def transfer(kind, s, order):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--vamsc", default="build/vamsc")
-    ap.add_argument("--ngspice", default="/home/claude/ext/ngspice/bin/ngspice")
+    ap.add_argument("--ngspice", default="ngspice")
     a = ap.parse_args()
-    if not os.path.exists(a.ngspice):
+    a.ngspice = shutil.which(a.ngspice)
+    if not a.ngspice:
         print("no ngspice: nothing checked")
         return 0
     bad = 0

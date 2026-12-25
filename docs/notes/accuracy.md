@@ -64,6 +64,20 @@ ngspice 47 gives the same bandgap (1.1173 V, ours 1.1174) and thyristor (0.8119,
 * `tools/analog_fuzz.py`: random ladders; the program prints what `--run` prints, with and without control, and 1e-3 agrees with 1e-6. 160 seeds.
 * Not done: an improper `laplace_*` (more zeros than poles) still answers a jump of its input with a finite spike over the first step.
 
+## Step control in mixed runs
+The analog half solves towards the next digital event, may refuse its solution, and tells the digital half only of one it keeps (LRM 8.4.4). No digital state is
+ever taken back. Where nothing digital reads the analog half it goes to the time of a digital change with the values of before, then restarts.
+`relax3.vams` (an RC between two thresholds that a digital process switches; the acceptance case, `tests/mixed/tol_relax.vams`), largest relative
+error of the crossing times in 10 time constants, on a grid of one:
+
+| | points | crossings (11 are right) | error |
+|---|---|---|---|
+| before `crossing_points` was fixed (points nobody asked for refined the grid) | 103 | 8 | 0.38 (first 1.675, eighth 9.24 us) |
+| now, without control | 23 | 8 | 0.38 (first 1.675 for 1.214 us, eighth 9.43 for 7.15) |
+| reltol 1e-3 | 180 | 11 | 1.6e-3 |
+| reltol 1e-4 | 302 | 11 | 4.9e-4 |
+| reltol 1e-5 | 404 | 11 | 1.2e-4 |
+
 ## What a point costs (`tools/digital_speed.py`, rows `tran-*`)
 Instructions of three programs (-O3, x86-64-v3), before the first milestone, after it, now: RC, 4,000 points 23.15 / 23.59 / 22.10 M; ladder of 20
 diodes, 1,000 points 52.00 / 52.68 / 52.10 M; mixed, 4,000 points 43.75 / 44.23 / 42.95 M.

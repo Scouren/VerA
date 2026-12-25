@@ -751,7 +751,7 @@ directive is worth what it unlocks there.
 ### A VPI routine or object
 
 A VPI application is C code built as a shared library and loaded into `vamsc --run`
-([VPI](#vpi)).
+or a program made for it ([VPI](#vpi)).
 
 * A constant, a structure, a routine's prototype: `include/vams/vpi/vpi_user.h` (IEEE
   1364-2005 Annex G plus the Verilog-AMS additions; the numbers match the suite's tables).
@@ -1136,9 +1136,7 @@ What exists.
 * **A split Verilog-AMS design** builds a program that runs vamssim's mixed-signal runner
   over the compiled analog device and the compiled digital half.
 
-What does not. A compiled program cannot load a VPI application (`--vpi` with `--emit=exe`
-is refused: both object-model hosts answer from compiler structures the program does not
-have; `docs/notes/backend-lib.md` M3 says what it would take). Beyond that, the
+A program that a VPI application may be loaded into is made with `--vpi=app.so` ([VPI](#vpi)). The
 differences from `--run` are listed with their reason: `tests/exe_vs_run.known` has no
 executable entry, and `tools/conformance/known_via_exe.txt` has none.
 
@@ -1395,9 +1393,17 @@ standard error.
 
 Protected objects follow their envelope's `viewport` ([protected envelopes](#protected-envelopes)).
 
-What does not exist: a compiled program cannot load an application (`--vpi` with
-`--emit=exe` is refused; `docs/notes/backend-lib.md` M3 says what it would take);
-`vpiReset` is refused in a compiled or a mixed-signal run; save/restart never happens
+**In a compiled program** (`docs/notes/vpi-exe.md`):
+
+    vamsc --emit=exe -o t design.v --vpi=./app.so     # or --vpi-access=full: takes any application later
+    ./t [--vpi=./other.so] [+plusargs]                # prints what the same --run prints
+
+Such a program **carries the text of its source files** (readable by who has the program; protected envelopes stay
+encrypted and need their key again) and elaborates them at every start. A digital design runs its compiled bodies but
+without the static schedule; an analog or mixed design is interpreted, no faster than `--run`. A program made without
+these options contains none of this and refuses `--vpi`, as every library does.
+
+What does not exist: `vpiReset` is refused in a compiled or a mixed-signal run; save/restart never happens
 (`vpi_put_data` / `vpi_get_data` refuse outside its callbacks); `vpi_get_vlog_info`
 names the product `vamsc`, where one suite application wants `VerA`. Details:
 `docs/notes/digital-vpi.md`, `docs/notes/vpi-suite.md`.

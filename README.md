@@ -2100,8 +2100,8 @@ behind each):
   mixed-signal design is refused (run it once per value with `--param`).
 * Analog integers of more than 64 bits, except as the operand of a comparison, of `&&` and
   `||` or of an operation with a real, and where an integer variable takes them (`VA0902`).
-* A net that an out-of-context declaration makes continuous (`electrical u.l.a;`) and that the
-  instance's own digital behaviour uses.
+* An out-of-context declaration (`electrical u.a;`) that asks for a connect module inside one
+  instance of a module and not inside another (`VA1402`).
 * Protected envelopes: no asymmetric methods and no optional ciphers (`VA1503`); vamsc
   does not encrypt.
 

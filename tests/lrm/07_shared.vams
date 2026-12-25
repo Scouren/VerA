@@ -96,6 +96,52 @@ module leaf(a); inout a; initial #0.5 ; endmodule
 module mid(w); inout w; leaf l(w); endmodule
 module m(p); inout p; electrical p; wire n; mid u(n); electrical u.l.a; analog begin V(p)<+0; V(n)<+2; `C("n",V(n),2,1e-9) end endmodule
 
+//= rej_ooc_event reject VA1400
+// 3.10: as if `electrical a;` stood in leaf: an event control does not wait on it (7.3.5)
+module leaf(a); input a; reg q; initial q=0; always @(posedge a) q=1; endmodule
+module m(p); inout p; electrical p; wire n; leaf u(n); electrical u.a; analog begin V(p)<+0; V(n)<+2; end endmodule
+
+//= rej_ooc_assign reject VA1400
+// 3.10: as if `electrical a;` stood in leaf: a continuous assignment does not drive it (7.3)
+module leaf(a); output a; assign a=1; endmodule
+module m(p); inout p; electrical p; wire n; leaf u(n); electrical u.a; analog begin V(p)<+0; V(n)<+2; end endmodule
+
+//= rej_ooc_gate reject VA1400
+// 3.10: as if `electrical a;` stood in leaf: it is no terminal of a primitive (7.8)
+module leaf(a); input a; wire w; not g(w,a); endmodule
+module m(p); inout p; electrical p; wire n; leaf u(n); electrical u.a; analog begin V(p)<+0; V(n)<+2; end endmodule
+
+//= rej_ooc_read reject VA1400
+// 3.10: as if `electrical a;` stood in leaf: its value is no digital one (7.3.2)
+module leaf(a); input a; reg q; initial #1 q=a; endmodule
+module m(p); inout p; electrical p; wire n; leaf u(n); electrical u.a; analog begin V(p)<+0; V(n)<+2; end endmodule
+
+//= ooc_access ok
+// 3.10, 7.3.2: a digital block reads it through its access function
+//! solve
+//! time 0,1n,3n
+module leaf(a); input a; initial #1 `D("v",V(a)>1,1'b1) endmodule
+module m(p); inout p; electrical p; wire n; leaf u(n); electrical u.a; analog begin V(p)<+0; V(n)<+2; end endmodule
+
+//= ooc_to_inner ok
+// 3.10, 7.8: passed on to a digital instance, it gets its connect module at that port
+//! solve
+//! time 0,1n,3n,5n
+connectmodule a2d(d,a); output d; input a; ddiscrete d; electrical a; reg d; initial d=0; always @(cross(V(a)-0.5,1)) d=1; endmodule
+connectrules cr; connect a2d; endconnectrules
+module inner(a); input a; reg q; initial q=0; always @(posedge a) q=1; initial begin #0.5 `D("before",q,1'b0) #3.5 `D("after",q,1'b1) end endmodule
+module leaf(a); input a; inner i(a); endmodule
+module m(p); inout p; electrical p; wire n; electrical n; leaf u(n); electrical u.a; analog begin V(p)<+0; V(n)<+$abstime/2n; end endmodule
+
+//= rej_ooc_one_instance reject VA1402
+// 3.10, 7.8: legal, but the connect module would stand in one instance of leaf only
+connectmodule a2d(d,a); output d; input a; ddiscrete d; electrical a; reg d; initial d=0; always @(cross(V(a)-0.5,1)) d=1; endmodule
+connectmodule d2a(d,a); input d; output a; ddiscrete d; electrical a; analog V(a)<+(d===1'b1)?1:0; endmodule
+connectrules cr; connect a2d; connect d2a; endconnectrules
+module inner(a); input a; reg q; initial q=0; always @(posedge a) q=1; endmodule
+module leaf(a); input a; inner i(a); endmodule
+module m(p); inout p; electrical p; wire n,k; electrical n; reg g; assign k=g; initial g=0; leaf u(n); leaf v(k); electrical u.a; analog begin V(p)<+0; V(n)<+$abstime/2n; end endmodule
+
 //= event_child_array ok
 // 6.7, 5.10: an element of an event array of an instance; an instance in a generate block; the whole path from the root
 //! solve

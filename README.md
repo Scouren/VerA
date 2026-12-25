@@ -2092,8 +2092,7 @@ Stated first, because everything else is read in their light:
   small-signal source where `--run` evaluates a value.
 * **A compiled program cannot load a VPI application.**
 
-Language (each is refused with a diagnostic; `docs/conformance/README.md` names the fixture
-behind each):
+Language (each is refused with a diagnostic):
 
 * A parameter that the structure depends on is fixed when a library is built: a card that
   changes it is refused, with the `--param` that builds the other one. A sweep of one in a
@@ -2102,6 +2101,9 @@ behind each):
   `||` or of an operation with a real, and where an integer variable takes them (`VA0902`).
 * An out-of-context declaration (`electrical u.a;`) that asks for a connect module inside one
   instance of a module and not inside another (`VA1402`).
+* In an analog block of a mixed-signal design: a hierarchical name for a word or for run-time bits of a digital
+  variable whose range depends on a parameter, and a select of a variable whose range changes its direction with
+  a parameter (`VA1400`, `VA1402`). `wreal` and other nets in one port declaration (`VA1402`).
 * Protected envelopes: no asymmetric methods and no optional ciphers (`VA1503`); vamsc
   does not encrypt.
 

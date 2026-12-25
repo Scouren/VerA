@@ -279,6 +279,7 @@ struct Runner : RunnerCore {
         applyWaves(pi.time);
         if (!advance(pi)) return status;
         if (acSweepHere && !stopRun && !smallSignal().acSweep(pi.time)) return status;
+        if (!tb.noiseSols.empty() && !stopRun && !smallSignal().noiseSweep(pi.time)) return status;
       }
     }
     if (!smallSignal().acChecks(lastTime) || !smallSignal().noiseChecks(lastTime)) return status;

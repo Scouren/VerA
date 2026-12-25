@@ -78,6 +78,13 @@ error of the crossing times in 10 time constants, on a grid of one:
 | reltol 1e-4 | 302 | 11 | 4.9e-4 |
 | reltol 1e-5 | 404 | 11 | 1.2e-4 |
 
+## Frequency sweeps and noise
+    //! acsweep dec|oct|lin N F1 F2
+    //! noisesol V(p[,n]) [input=UNKNOWN] [f=F psd=S [inpsd=S]] [total=V] [rtol=R]        (with `analysis noise`, `solve` and frequencies)
+The noise at an output from all generators by one solution of the transposed system a frequency; generators of one source add as amplitudes with
+their signs. Printed per frequency (V^2/Hz) with the part of each source, referred to an input, and integrated over the sweep (a power law between two
+frequencies). The runs are of one instance: `$mfactor` scales nothing in them, as in every other analysis here.
+
 ## What a point costs (`tools/digital_speed.py`, rows `tran-*`)
 Instructions of three programs (-O3, x86-64-v3), before the first milestone, after it, now: RC, 4,000 points 23.15 / 23.59 / 22.10 M; ladder of 20
 diodes, 1,000 points 52.00 / 52.68 / 52.10 M; mixed, 4,000 points 43.75 / 44.23 / 42.95 M.

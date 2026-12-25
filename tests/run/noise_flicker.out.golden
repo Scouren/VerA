@@ -1,0 +1,3 @@
+noisesol V(a) f=10 psd got=1.0000000000000002e-13 want=1e-13 ok=1
+noisesol V(a) total got=2.6282608848784662e-06 want=2.62826e-06 ok=1
+noisesol V(b) total got=9.994998749374608e-07 want=9.9949987e-07 ok=1

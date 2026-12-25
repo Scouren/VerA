@@ -280,6 +280,55 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
       if (!parseList(rest, tb.frequencies, why)) return fail("`frequencies`: " + why);
       for (double f : tb.frequencies)
         if (!std::isfinite(f) || f < 0) return fail("`frequencies`: a frequency is finite and not negative");
+    } else if (kw == "acsweep") {
+      std::vector<std::string_view> words;
+      for (std::string_view w : splitTopLevel(rest, ' '))
+        if (!w.empty()) words.push_back(w);
+      double n = 0, f1 = 0, f2 = 0;
+      if (words.size() != 4 || (words[0] != "dec" && words[0] != "oct" && words[0] != "lin") || !parseTbNumber(words[1], n) || !parseTbNumber(words[2], f1) || !parseTbNumber(words[3], f2) ||
+          n != std::floor(n) || !(n >= 1 && n <= 1e6) || !(f2 >= f1) || !std::isfinite(f2) || !(words[0] == "lin" ? f1 >= 0 : f1 > 0))
+        return fail("`acsweep`: expected dec|oct|lin N F1 F2, N points a decade, an octave or in all, F1 <= F2");
+      if (words[0] == "lin") {
+        for (double k = 0; k + 1 < n; ++k) tb.frequencies.push_back(f1 + (f2 - f1) * k / (n - 1));
+      } else {
+        const double base = words[0] == "dec" ? 10.0 : 2.0;
+        for (double k = 0, f = f1; f < f2 * (1 - 1e-9); f = f1 * std::pow(base, ++k / n)) {
+          if (k > 1e6) return fail("`acsweep`: more than a million frequencies");
+          tb.frequencies.push_back(f);
+        }
+      }
+      tb.frequencies.push_back(f2);
+    } else if (kw == "noisesol") {
+      TbNoiseSol s;
+      s.line = lineNo;
+      std::vector<std::string_view> words;
+      for (std::string_view w : splitTopLevel(rest, ' '))
+        if (!w.empty()) words.push_back(w);
+      if (words.empty()) return fail("`noisesol`: expected V(p) or V(p,n)");
+      s.head = std::string(words[0]);
+      auto unknown = [&](std::string_view text, std::string& name) {
+        TbUnknown u;
+        if (!parseUnknown(text, u, why)) return false;
+        return name = std::string(text), true;
+      };
+      std::vector<std::string_view> nets;
+      if (words[0].starts_with("V(") && words[0].ends_with(")")) nets = splitTopLevel(words[0].substr(2, words[0].size() - 3));
+      const bool good = nets.size() == 2 ? unknown(nets[0], s.p) && unknown(nets[1], s.n) : unknown(words[0], s.p);
+      if (!good) return fail("`noisesol`: " + why);
+      for (size_t k = 1; k < words.size(); ++k) {
+        const size_t eq = words[k].find('=');
+        const std::string_view key = words[k].substr(0, eq), value = eq == std::string_view::npos ? std::string_view() : words[k].substr(eq + 1);
+        if (key == "input") {
+          if (!unknown(value, s.input)) return fail("`noisesol`: " + why);
+          continue;
+        }
+        double* to = key == "f" ? &s.f : key == "psd" ? &s.psd : key == "inpsd" ? &s.inpsd : key == "total" ? &s.total : key == "rtol" ? &s.rtol : nullptr;
+        if (!to || !parseTbNumber(value, *to)) return fail("`noisesol`: `" + std::string(words[k]) + "`: expected input=, f=, psd=, inpsd=, total= or rtol=");
+        if (key == "f") s.fText = std::string(value);
+      }
+      if (std::isnan(s.f) != (std::isnan(s.psd) && std::isnan(s.inpsd))) return fail("`noisesol`: f= goes with psd= or inpsd=");
+      if (!std::isnan(s.inpsd) && s.input.empty()) return fail("`noisesol`: inpsd= needs input=");
+      tb.noiseSols.push_back(std::move(s));
     } else if (kw == "acdyn" || kw == "acstim" || kw == "acsol") {
       // acsol (x[,y]) f=F re=R im=I [tol=T];  acdyn (row,col) f=F re=R im=I [tol=T];  acstim (row,col) [name=N] [mag=M] [phase=P]
       TbAcRow a;
@@ -419,6 +468,12 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
   for (const TbAcRow& a : tb.acsol)
     if (std::ranges::find(tb.frequencies, a.f) == tb.frequencies.end()) tb.frequencies.push_back(a.f);
   if (!tb.acsol.empty() && !(tb.analysisSet && tb.analysis == AnalysisKind::Ac && tb.solve)) return fail("`acsol` needs `analysis ac` and `solve`");
+  for (const TbNoiseSol& s : tb.noiseSols)
+    if (!std::isnan(s.f) && std::ranges::find(tb.frequencies, s.f) == tb.frequencies.end()) tb.frequencies.push_back(s.f);
+  if (!tb.noiseSols.empty()) {
+    if (!(tb.analysisSet && tb.analysis == AnalysisKind::Noise && tb.solve) || tb.frequencies.empty()) return fail("`noisesol` needs `analysis noise`, `solve` and frequencies");
+    std::ranges::sort(tb.frequencies);
+  }
   return tb;
 }
 

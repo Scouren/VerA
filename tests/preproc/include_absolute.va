@@ -1,0 +1,5 @@
+//@ dump: pp
+// An absolute path is that file, not one below the including file's directory.
+`include "/dev/null"
+module include_absolute;
+endmodule

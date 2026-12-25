@@ -453,6 +453,8 @@ class KernelFn {
       case AOp::Shl:       // Type::Long (analog3): refused by amirKernelGap
       case AOp::LShr:
       case AOp::AShr:
+      case AOp::UDiv:
+      case AOp::UMod:
       case AOp::Cvt:
       case AOp::Same:
       case AOp::Bitcast: ice("codegen: an AMIR op that is not implemented in the back end");
@@ -946,7 +948,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       for (uint32_t i = 0; i < am->params.size(); ++i) {
         ParamInfo pi = paramInfo_(a.hir, i);
         const HParam* declared = a.hir && i < a.hir->params.size() ? &a.hir->params[i] : nullptr;
-        if ((declared && declared->shape) || (!read[i] && (!declared || declared->compileTime))) pi.flags |= VAMS_PARAM_SHAPE;
+        if (declared && declared->shape) pi.flags |= VAMS_PARAM_STRUCTURE;
+        if ((pi.flags & VAMS_PARAM_STRUCTURE) || (!read[i] && (!declared || declared->compileTime))) pi.flags |= VAMS_PARAM_SHAPE;
         std::array<LLVMValueRef, 4> v{LLVMConstReal(x.f64, pi.lo), LLVMConstReal(x.f64, pi.hi), x.ci32(pi.flags), x.ci32(0)};
         e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
       }
@@ -1106,7 +1109,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   std::vector<LLVMValueRef> fields{
       x.ci32(VAMS_ABI_VERSION),
       x.ci32(x.target.vectorWidth),
-      x.cstring(name),
+      x.cstring(name.substr(0, name.size() - x.opt.symbolSuffix.size())),
       x.ci32(numNets),
       x.ci32(am ? am->params.size() : 0),
       x.ci32(numContribs),
@@ -1574,11 +1577,11 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
                          IrDump dump, bool wantObject) {
   initLlvm();
   Unit x(o, t);
-  if (!models.empty()) x.tag = std::string(strings.str(models[0].name()));
+  if (!models.empty()) x.tag = std::string(strings.str(models[0].name())) + o.symbolSuffix;
   std::vector<OsdiModel> osdiModels;
   for (const ModelInput& given : models) {
     ModelInput in = given;
-    std::string name(strings.str(in.name()));
+    const std::string name = std::string(strings.str(in.name())) + o.symbolSuffix;
     auto failed = [&](const std::string& why) { 
       ObjectCode code;
       code.error = "module `" + name + "`: " + why;
@@ -1780,7 +1783,8 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
     return LLVMConstStructInContext(x.c, mv.data(), static_cast<unsigned>(mv.size()), 0);
   };
   if (libraryMixed && libraryMixed->present) exported(mixedOf(*libraryMixed), "vams_library_mixed");
-  if (topModel && tb) {   // vams_testbench, member by member; `run` refers to libvamstb.a, so the linker takes it
+  // vams_testbench, member by member; `run` refers to libvamstb.a, so the linker takes it
+  auto testbench = [&](auto& self, const TestbenchEmbed* tb) -> LLVMValueRef {
     LLVMValueRef null = LLVMConstNull(x.ptr);
     LLVMValueRef abstol = null;
     if (!tb->abstol.empty()) {
@@ -1790,7 +1794,8 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
     }
     auto cstr = [&](const std::string& s) { return x.cstring(s); };   // NUL-terminated
     std::array<LLVMTypeRef, 4> runParams{x.ptr, x.ptr, x.i32, x.ptr};
-    LLVMValueRef run = LLVMAddFunction(x.mod, "vams_run_testbench", LLVMFunctionType(x.i32, runParams.data(), 4, 0));
+    LLVMValueRef run = LLVMGetNamedFunction(x.mod, "vams_run_testbench");
+    if (!run) run = LLVMAddFunction(x.mod, "vams_run_testbench", LLVMFunctionType(x.i32, runParams.data(), 4, 0));
     std::vector<LLVMValueRef> counts, names, values, cardValues;
     for (const TestbenchEmbed::Card& card : tb->cards) {
       counts.push_back(x.ci32(card.settings.size()));
@@ -1812,15 +1817,25 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
       chargeSites.push_back(x.ci32(c.kind)), chargeSites.push_back(x.ci32(c.state));
       chargeAbstol.push_back(LLVMConstReal(x.f64, c.abstol));
     }
-    std::array<LLVMValueRef, 26> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
-                                   tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, x.ci32(tb->cards.size()), x.ci32(0),
+    std::vector<LLVMValueRef> givenNames, givenValues, models, others;
+    for (const auto* list : {&tb->given, &tb->set})
+      for (const auto& [name, value] : *list) givenNames.push_back(cstr(name)), givenValues.push_back(LLVMConstReal(x.f64, value));
+    for (const TestbenchEmbed& s : tb->structures) {
+      models.push_back(LLVMAddGlobal(x.mod, x.i8, ("vams_model_" + top + s.suffix).c_str()));
+      others.push_back(x.privateConstant(self(self, &s), ".structure"));
+    }
+    std::array<LLVMValueRef, 32> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
+                                   tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, x.ci32(tb->cards.size()), x.ci32(static_cast<uint32_t>(tb->structures.size())),
                                    table(x.i32, counts, ".card_settings"), table(x.ptr, names, ".card_names"), table(x.f64, values, ".card_setting_values"),
-                                   table(x.f64, cardValues, ".card_values"), run, mixed, x.ci32(static_cast<uint32_t>(aliasNames.size())), x.ci32(0),
+                                   table(x.f64, cardValues, ".card_values"), run, mixed, x.ci32(static_cast<uint32_t>(aliasNames.size())), x.ci32(static_cast<uint32_t>(tb->given.size())),
                                    table(x.ptr, aliasNames, ".alias_names"), table(x.ptr, aliasTargets, ".alias_targets"), table(x.ptr, unknownNames, ".unknown_names"),
                                    table(x.f64, nodesets, ".nodeset"), LLVMConstReal(x.f64, tb->timeUnit), LLVMConstReal(x.f64, tb->timePrecision),
+                                   table(x.ptr, givenNames, ".given_names"), table(x.f64, givenValues, ".given_values"), table(x.ptr, models, ".structure_models"),
+                                   table(x.ptr, others, ".structures"), x.ci32(static_cast<uint32_t>(tb->set.size())), x.ci32(0),
                                    x.ci32(static_cast<uint32_t>(tb->charges.size())), x.ci32(0), table(x.i32, chargeSites, ".charge_sites"), table(x.f64, chargeAbstol, ".charge_abstol")};
-    exported(LLVMConstStructInContext(x.c, v.data(), static_cast<unsigned>(v.size()), 0), "vams_top_testbench");
-  }
+    return LLVMConstStructInContext(x.c, v.data(), static_cast<unsigned>(v.size()), 0);
+  };
+  if (topModel && tb) exported(testbench(testbench, tb), "vams_top_testbench");
   return finish(x, IrDump::None, true);
 }
 

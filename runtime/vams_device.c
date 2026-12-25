@@ -155,8 +155,8 @@ static uint32_t check_value(const vams_model* m, uint32_t i, double v, int given
   if (is_string(m, i)) return VAMS_CARD_OK;
   if (is_long(m, i) && !given) v = long_number(v); /* the default card's bits */
   if (given && m->param_info && (m->param_info[i].flags & VAMS_PARAM_SHAPE) && !(v == m->param_defaults[i])) {
-    snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g: the compiled model does not read it (its value %.17g was used at compile time)\n", m->name, m->param_names[i], v,
-             m->param_defaults[i]);
+    snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g: its value %.17g was used at compile time (`vamsc --param %s=%.17g` builds the model with this one)\n", m->name, m->param_names[i], v,
+             m->param_defaults[i], m->param_names[i], v);
     say(report, size, text);
     return VAMS_CARD_SHAPE;
   }
@@ -1266,7 +1266,7 @@ static const char* eval_text(const void* inst, uint32_t what, uint32_t index, ui
 static double retry_at(const void* inst) { return ((const vams_dev_instance*)inst)->retry_at; }
 static double* state(void* inst, uint32_t which) {
   vams_dev_layout l = inst_layout((vams_dev_instance*)inst);
-  return which == 0 ? AT(double, inst, l.inst_prev) : which == 1 ? AT(double, inst, l.inst_next) : NULL;
+  return which == 0 ? AT(double, inst, l.inst_prev) : which == 1 ? AT(double, inst, l.inst_next) : which == 2 ? (double*)(void*)((vams_dev_instance*)inst)->ctx : NULL;
 }
 
 /* ---- eval_nodes_batch over a pool of threads --------------------------------------------------- */

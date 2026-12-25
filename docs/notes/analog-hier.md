@@ -174,12 +174,9 @@ switch branch across instances); 3.11/7.4.3 (port disciplines).
   lowering: key branches by declaration; then flattening gives every instance's
   unnamed branches named branches of their own (the access rewrite is in
   `Flattener::accessCall`).
-* `$mfactor` divides flow probes and scales noise power (LRM 6.3.6): not done.
 * The parser does not read `inst.branch(<p>)`, `'{...}` array values (vpwl, ipwl), vector
   discipline nets (`electrical [0:3] b`), or `cell`/`small`/`large` as names (keywords).
 * `` `default_nettype none `` is found by reading the files' text (the preprocessor skips
   the directive); paramset output variables read by `$simprobe` and `.module_output` reads
   in paramset statements are not done; SPICE `.PARAM`, PWL sources and device cards
   outside a subcircuit are not read.
-* Port expressions, part-selects and concatenations as connections, vector ports bound
-  to vectors of another range: `VA1300`.

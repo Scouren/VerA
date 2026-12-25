@@ -286,6 +286,8 @@ struct Tangents {
       case AOp::Shl:       // Type::Long: integers, no tangent
       case AOp::LShr:
       case AOp::AShr:
+      case AOp::UDiv:
+      case AOp::UMod:
       case AOp::Cvt:       // an integer on one side
       case AOp::Same:
       case AOp::Bitcast:   // the bits of a real are no differentiable function of it

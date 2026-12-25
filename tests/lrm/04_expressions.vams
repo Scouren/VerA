@@ -405,3 +405,52 @@ r = {j,1'b0}; `C("over", r, 8589934590.0, 0) `C("cst", {32'd1,32'd0} + 0.0, 4294
 //! time 0,1n,2n
 module m(p); inout p; electrical p; real x, y; analog begin y = $bitstoreal({32'h3ff00000, 32'd0}); `C("one", y, 1, 0)
 if ($abstime > 1.5n) `C("kept", $bitstoreal($realtobits(x)), 2.5, 0) x = 2.5; end endmodule
+
+//= long63 ok -x verilog-a
+//! solve
+module m(); electrical x; parameter p=64'hffff_ffff_ffff_ffff; analog begin V(x)<+0; `C("p",p/1.8446744073709551615e19,1,1e-12) `C("d",p/2,9223372036854775807.0,1) `C("gt",p>1,1,0) `C("m",p%10,5,0) end endmodule
+
+//= unsigned32 ok -x verilog-a
+// 1364 5.5: arithmetic with an unsigned operand is unsigned; 4.2.1: its conversion to real is not negative
+//! solve
+module m(); electrical x; integer i; analog begin V(x)<+0; i=-1; `C("d",32'hffffffff/2,2147483647.0,0) `C("m",32'hffffffff%10,5,0) `C("r",32'hffffffff*1.0,4294967295.0,0) `C("mix",(i+32'd0)/2,2147483647.0,0) `C("sh",32'h80000000>>31,1,0) `C("real",1.0*(8'hff),255,0) `C("neg",(-8'd1)/2,2147483647.0,0) `C("sg",8'shff/2,0,0) `C("cmp",i<32'd1,0,0) end endmodule
+
+//= unsigned_to_real ok -x verilog-a
+//! solve
+module m(); electrical x; integer i; analog begin V(x)<+0; i=-1; `C("s",1.0*(i+32'd0),4294967295.0,0) end endmodule
+
+//= int_bits_target ok -x verilog-a
+//! solve
+module m(); electrical x; integer a; analog begin V(x)<+0; a=0; a[3]=1; `C("a",a,8,0) a[3]=0; a[31]=3; `C("top",a,-2147483648.0,0) a[32]=1; a[-1]=1; `C("out",a,-2147483648.0,0) a=5; a[a[0]]=1; `C("self",a,7,0) end endmodule
+
+//= rej_int_part_target reject VA0307 -x verilog-a
+module m(); electrical x; integer a; analog begin V(x)<+0; a[1:0]=2; end endmodule
+
+//= long_unsigned64 ok -x verilog-a
+// README: an unsigned value wider than 64 bits whose bit 63 is set
+//! solve
+module m(); electrical x; parameter p=65'h0_8000_0000_0000_0000; analog begin V(x)<+0; `C("c",$clog2(p),63,0) `C("r",1.0*p,9223372036854775808.0,1) end endmodule
+
+//= concat_over_64 ok -x verilog-a
+// 4.2.13; vams-audit: more than 64 bits is refused unless an integer takes it
+//! solve
+module m(); electrical x; integer a,b,c; analog begin a=1;b=2;c=3; V(x)<+0; `C("cat",{a,b,c}>0,1,0) `C("low",{a,b,c}/18446744073709551616.0,1,1e-6) end endmodule
+
+//= concat_over_64_compare ok -x verilog-a
+// 1364 5.1.14, 5.5: every bit counts in a comparison, whichever operand is wider; the value is unsigned
+//! solve
+module m(); electrical x; integer a,b,c; real r; analog begin V(x)<+0; a=1; b=-1; c=0; `C("ne",{a,b,c}!={a,b,32'd1},1,0) `C("eq",{a,b,c}=={a,b,c},1,0) `C("lt",{a,b,c}<{a,b,32'd1},1,0) `C("ge",{a,b,c}>={a,b,32'd1},0,0) `C("hi",{b,c,c}>{a,b,b},1,0) `C("small",a<{c,c,8'd2},1,0) `C("neg",b=={c,c,b},1,0) `C("lit",{a,c,c}==96'h1_0000_0000_0000_0000,1,0) `C("and",{c,c,c}&&1,0,0) `C("or",{c,c,c,a}||0,1,0) r=1.0*{8'hff,b,b}; `C("real",r/4722366482869645213695.0,1,1e-15) `C("rep",{3{a}}/18446744078004518913.0,1,1e-15) end endmodule
+
+//= rej_concat_over_64 reject VA0902 -x verilog-a
+module m(); electrical x; integer a,b,c; analog begin V(x)<+0; if ({a,b,c}+1 > 0) a=1; end endmodule
+
+//= bit_target_forms ok -x verilog-a
+// A.6.2: the index is any expression, evaluated once; in a function and under an event
+//! solve
+//! time 0,1,2
+module m(); electrical x; integer a,i,n; analog function integer rev; input v; integer v,k; begin rev=0; for(k=0;k<8;k=k+1) rev[7-k]=(v>>k)&1; end endfunction analog begin V(x)<+0; @(initial_step) begin a=0; n=0; end i=2; a[i+1]=1; @(timer(1)) n[4]=1; `C("a",a,8,0) `C("rev",rev(8'h13),200,0) if($abstime>1.5) `C("n",n,16,0) end endmodule
+
+//= unsigned_context ok -x verilog-a
+// 1364 5.4.1, 5.5.2: the operands take the width and the signedness of the whole expression; 4.2.1: into a real, the expression's own
+//! solve
+module m(); electrical x; integer i,j,q; real r; analog begin V(x)<+0; i=-1; j=-7; q=(j/i)+32'd0; `C("div",q,0,0) q=(j/2)+32'd0; `C("half",q,2147483644.0,0) q=32'd0+-(j%4); `C("mod",q,-1,0) `C("cmp",(j/2)<32'd9,0,0) `C("eq",~4'b0101==-6,1,0) r=~4'b0101; `C("own",r,10,0) r=1.0*64'haf970edea81bbb51; `C("once",r-12652598027586616145.0,0,0) end endmodule

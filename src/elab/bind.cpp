@@ -308,6 +308,10 @@ uint32_t Elaborator::bindCondition(uint32_t scope, uint32_t node) {
 }
 
 // ---- names, selects (5.2) ------------------------------------------------------------------------------
+bool Elaborator::integralIndex(uint32_t index, std::string_view name) {
+  if (exprs[index].isReal()) err(DiagId::DigBadSelect, exprs[index].node).arg(name).arg("an index cannot be a real");
+  return !exprs[index].isReal();
+}
 // Applies the selects comps[from..] and `rangeNode` to `base`, a vector with `range`.
 uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool hasRange, const std::vector<PathComp>& comps, size_t from, uint32_t rangeNode,
                        uint32_t node, std::string_view name, bool constant) {
@@ -331,10 +335,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
     e.width = 1;
     e.a = base;
     e.b = bindExpr(scope, comps[from].node, 0, constant);
-    if (exprs[e.b].isReal()) {
-      err(DiagId::DigBadSelect, comps[from].node).arg(name).arg("an index cannot be a real");
-      return errorExpr(node);
-    }
+    if (!integralIndex(e.b, name)) return errorExpr(node);
     e.c = static_cast<uint32_t>(extra.size());
     pushDim(extra, range);
     e.node = node;
@@ -396,6 +397,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
   e.width = static_cast<uint32_t>(w);
   e.a = base;
   e.b = bindExpr(scope, first, 0, constant);
+  if (!integralIndex(e.b, name)) return errorExpr(node);
   e.c = static_cast<uint32_t>(extra.size());
   pushDim(extra, range);
   extra.push_back(op == TK::MinusColon ? 1 : 0);

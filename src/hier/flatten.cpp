@@ -107,6 +107,11 @@ class Flattener {
   struct Alias {
     uint32_t obj = kNone32;   // kNone32: the object is a net of its own
     int64_t index = kWhole;   // an element of a vector net (declared index), or kWhole for all of it
+    auto operator<=>(const Alias&) const = default;
+  };
+  struct NetRef {   // a flat net, or an element of one
+    Symbol net;
+    int64_t index = kWhole;
   };
   std::vector<Alias> alias_;
   std::unordered_map<uint32_t, Symbol> classDisc_;   // representative net -> discipline of the class
@@ -123,6 +128,7 @@ class Flattener {
     bool potential = false, hier = false, named = false;
     uint32_t owner = 0, node = 0;
     bool resolved = false;      // accessCall knew its nets
+    bool tied = false, reversed = false;   // to a tied branch (TiedBranch), written against its direction
   };
   std::vector<Source> sources_;
   bool recordSources_ = false;
@@ -149,6 +155,18 @@ class Flattener {
   std::vector<const Iso*> isoOrder_;                   // ... in order of the instance and the names of the nets
   // A branch to a `ground` net is the branch to the reference: (out, gnd) is (out).
   std::unordered_set<uint32_t> groundNets_;   // flat names of ground nets
+  std::unordered_set<uint32_t> groundObjs_;   // the declarations that say `ground`
+  // A branch between two terminals of an instance that its parent connects to one net (a
+  // diode-connected transistor) or to ground: a named branch of the flat module from the node to
+  // itself. Its potential is 0 and its flow the instance's own. (LRM 4.4 refuses V(n, n) as a
+  // module writes it, not what a connection makes of V(d, g).)
+  struct TiedBranch {
+    Symbol name;
+    NetRef a, b;
+    bool two;
+    uint32_t loc;
+  };
+  std::map<std::pair<uint32_t, std::array<Alias, 2>>, TiedBranch> tied_;   // by the instance and the terminals
   // The nets of a branch as a pair without direction: ground second, else in order of the names.
   std::pair<Symbol, Symbol> pairOf(Symbol a, Symbol b) const {
     if (!groundNets_.empty()) {
@@ -163,6 +181,7 @@ class Flattener {
   std::vector<std::pair<Symbol, uint32_t>> groundsBelow_;   // those a scope below the top declares ground (LRM 3.6.4), and where
   void readGroundNets() {
     groundNets_.clear();
+    groundObjs_.clear();
     groundsBelow_.clear();
     if (!std::ranges::contains(ts.toks.column<TokenStream::Kind>(), TK::KwGround)) return;
     auto read = [&](uint32_t s) {
@@ -184,6 +203,7 @@ class Flattener {
             if (groundNets_.insert(flat.v).second && s != top_) groundsBelow_.emplace_back(flat, tok);
           };
           const elab::Decl& o = d.objects[e.id];
+          groundObjs_.insert(e.id);
           if (!o.hasRange) add(netTarget(e.id));
           else
             for (int64_t b = o.range.left;; b += o.range.left >= o.range.right ? -1 : 1) {
@@ -280,10 +300,6 @@ class Flattener {
 
   // Replacements of token ranges while one item is copied (outermost first per token).
   // Most are a name, a bit of a net or a number: plain data. `call` does the others.
-  struct NetRef {
-    Symbol net;
-    int64_t index = kWhole;
-  };
   struct Emit {
     enum Kind : uint8_t { None, Name, NetBit, Int } kind = None;
     Symbol name;
@@ -1192,10 +1208,20 @@ class Flattener {
                                 push(TK::RParen, a);
                               });
     }
-    collectTarget(target, scope);
+    if (collectTarget(target, scope)) {
+      auto [a, b] = exprExtent(value);
+      replace(a, b, [this, a, b](size_t level) {
+        push(TK::LParen, a);
+        push(TK::Minus, a);
+        push(TK::LParen, a);
+        emitRange(a, b, level + 1);
+        push(TK::RParen, a);
+        push(TK::RParen, a);
+      });
+    }
     collect(value, scope);
   }
-  void collectTarget(uint32_t target, uint32_t scope) {
+  bool collectTarget(uint32_t target, uint32_t scope) {   // true: the flat target runs the other way
     NodeId t(target);
     if (ast.kind(t) == NodeKind::Call && (isPotentialName(ast.mainToken(t)) || isFlowName(ast.mainToken(t)) || ts.kind(ast.mainToken(t)) == TK::Identifier)) {   // the access function itself is not a probe
       const uint32_t callee = ast.mainToken(t);
@@ -1207,16 +1233,17 @@ class Flattener {
       if (potential || isFlowName(callee)) {
         bool done = accessCall(target, scope, &src);
         if (recordSources_ && src.resolved) {
-          if (hierAccesses_) sources_.push_back(src);
+          if (hierAccesses_ && !src.tied) sources_.push_back(src);
         } else if (recordSources_) {
           recordPlain(target, scope, src);
         }
-        if (done) return;
+        if (done) return src.reversed;
       }
       for (uint32_t a : ast.list(t)) collect(a, scope);
-      return;
+      return false;
     }
     collect(target, scope);
+    return false;
   }
   // A contribution to a named branch or to an unnamed branch of the top's own nets.
   void recordPlain(uint32_t target, uint32_t scope, Source src) {
@@ -1305,8 +1332,8 @@ class Flattener {
   struct AccessRepl {   // an access function and the flat nets of its call
     uint32_t callee;
     Symbol access;
-    NetRef a, b;
-    bool two;
+    NetRef a, b;      // (a tied branch: its name)
+    bool two, minus;
   };
   std::vector<AccessRepl> accessCalls_;   // of the item being copied (a callback holds an index: no allocation)
   // `F(a, b)` / `F(a)` on nets, or `F(inst.branch(a, b))`: in an instance other than the
@@ -1337,6 +1364,7 @@ class Flattener {
     }
     NetRef refs[2];
     Symbol flat[2];
+    std::array<Alias, 2> written;   // the nets as the module names them
     elab::Entity firstNet;
     uint32_t firstRep = kNone32, hierTarget = kNone32;
     for (size_t side = 0; side < netNodes.size(); ++side) {
@@ -1387,6 +1415,7 @@ class Flattener {
             return true;
           }
       if (index == kWhole && elems_.count(e.id)) return false;
+      written[side] = Alias{e.id, index};
       Alias t = netTarget(e.id);
       if (index != kWhole) {
         if (t.index != kWhole && !elems_.count(e.id)) return false;
@@ -1403,12 +1432,16 @@ class Flattener {
     const Symbol fa = flat[0], fb = flat[1];
     uint32_t writer = d.scopes[scope].module;
     uint32_t branchOwner = writer;
+    auto reference = [&](Symbol net) { return !net.valid() || groundNets_.count(net.v) != 0; };
+    const bool tied = two ? (fa == fb || (reference(fa) && reference(fb))) && written[0] != written[1] && !(groundObjs_.count(written[0].obj) && groundObjs_.count(written[1].obj))
+                          : reference(fa) && !groundObjs_.count(written[0].obj) && (src || !isPotentialName(ast.mainToken(n)));
+    const uint64_t pair = tied ? keyOf({netSym(written[0].obj), two ? netSym(written[1].obj) : Symbol()}) : pairKey(fa, fb);
     if (args.size() == 1 && ast.kind(NodeId(args[0])) == NodeKind::HierCall) branchOwner = owner;
     else if (hier) {
-      if (src) writerContributes_.insert({writer, pairKey(fa, fb)});
-      branchOwner = writerContributes_.count({writer, pairKey(fa, fb)}) ? writer : hierTarget;
+      if (src) writerContributes_.insert({writer, pair});
+      branchOwner = writerContributes_.count({writer, pair}) ? writer : hierTarget;
     }
-    if (recordSources_) {
+    if (recordSources_ && !tied) {
       Symbol disc;
       if (auto cd = classDisc_.find(firstRep); cd != classDisc_.end()) disc = cd->second;
       accesses_.push_back(Access{fa, fb, branchOwner, isPotentialName(ast.mainToken(n)), src != nullptr, disc, hier && !src, writer, hierTarget});
@@ -1418,8 +1451,26 @@ class Flattener {
     // EXTEND(hierarchy): a branch of its own per instance once lowering keys branches by
     // declaration (see docs/notes/analog-hier.md).
     NetRef ea = refs[0], eb = refs[1];
-    bool second = two;
-    if (src) {
+    bool second = two, minus = false;
+    if (tied) {
+      const bool reversed = two && written[1] < written[0];
+      if (reversed) std::swap(written[0], written[1]), std::swap(ea, eb);
+      TiedBranch& branch = tied_[{branchOwner, written}];
+      if (!branch.name.valid()) {
+        std::string spelled;
+        for (const Alias& w : std::span(written).first(two ? 2 : 1)) {
+          const elab::Decl& o = d.objects[w.obj];
+          spelled += (spelled.empty() ? "" : ",") + (d.scopes[o.scope].module == branchOwner ? std::string(c.strings.str(o.name)) : netName(w.obj)) +
+                     (w.index == kWhole ? "" : "[" + std::to_string(w.index) + "]");
+        }
+        const std::string_view path = relPath(branchOwner);
+        branch = TiedBranch{c.strings.intern(std::string(path.empty() ? c.strings.str(d.scopes[branchOwner].name) : path) + ".tied(" + spelled + ")"), ea, eb, two, ast.mainToken(NodeId(d.scopes[branchOwner].defNode))};
+      }
+      ea = NetRef{branch.name, kWhole};
+      second = false;
+      minus = reversed && !src && !isPotentialName(ast.mainToken(n));   // (the potential is 0)
+      if (src) src->resolved = src->tied = true, src->reversed = reversed;
+    } else if (src) {
       src->resolved = true;
       if (hierAccesses_) {   // the branch by name, for the rules across instances
         const bool named = args.size() == 1 && ast.kind(NodeId(args[0])) == NodeKind::HierCall;
@@ -1441,14 +1492,14 @@ class Flattener {
     // A branch of an instance whose two nets another instance uses too gets a net of its own
     // (see isolateBranches).
     bool isolated = false;
-    if (auto it = iso_.empty() ? iso_.end() : iso_.find({branchOwner, pairKey(fa, fb)}); it != iso_.end()) {
+    if (auto it = iso_.empty() || tied ? iso_.end() : iso_.find({branchOwner, pairKey(fa, fb)}); it != iso_.end()) {
       const NetRef own{it->second.net, kWhole};
       const Symbol replaced = it->second.replaced;
       if (fb.valid() && replaced != fb && (replaced.valid() || !groundNets_.count(fb.v))) ea = own;
       else eb = own, second = true;   // the ground side of (out) or (out, gnd), or the net replaced
       isolated = true;
     }
-    if (owner == top_ && !hier && !isolated) return false;
+    if (owner == top_ && !hier && !isolated && !tied) return false;
     uint32_t callee = ast.mainToken(n);
     // A primitive's V and I are the potential and flow of whatever discipline its nets have (E.3.2).
     Symbol access;
@@ -1475,9 +1526,10 @@ class Flattener {
           }
     }
     auto [a, b] = exprExtent(node);
-    accessCalls_.push_back(AccessRepl{callee, access.valid() ? access : el.tokSym(callee), ea, eb, second});
+    accessCalls_.push_back(AccessRepl{callee, access.valid() ? access : el.tokSym(callee), ea, eb, second, minus});
     replace(a, b, [this, at = accessCalls_.size() - 1](size_t) {
       const AccessRepl& r = accessCalls_[at];
+      if (r.minus) push(TK::LParen, r.callee), push(TK::Minus, r.callee);
       if (r.access == el.tokSym(r.callee)) copy(r.callee);
       else name(r.access, r.callee);
       push(TK::LParen, r.callee);
@@ -1487,6 +1539,7 @@ class Flattener {
         net(r.b, r.callee);
       }
       push(TK::RParen, r.callee);
+      if (r.minus) push(TK::RParen, r.callee);
     });
     return true;
   }
@@ -2309,7 +2362,6 @@ void Flattener::isolateBranches() {
   auto add = [](std::vector<uint32_t>& to, uint32_t owner) {
     if (!std::ranges::contains(to, owner)) to.push_back(owner);
   };
-  readGroundNets();   // flat names: top_ is the top being flattened
   for (Access& acc : accesses_)
     if (acc.hierProbe) acc.owner = writerContributes_.count({acc.writer, pairKey(acc.a, acc.b)}) ? acc.writer : acc.target;
   // The accesses grouped by pair, in their own order within a pair.
@@ -3426,7 +3478,9 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       sources_.clear();
       accesses_.clear();
       iso_.clear();
+      tied_.clear();
       writerContributes_.clear();
+      readGroundNets();   // flat names: top_ is the top being flattened
       recordSources_ = true;
       walkModule(top, Pass::Behaviour);
       for (uint32_t t : joined_) walkModule(t, Pass::Behaviour);
@@ -3447,6 +3501,15 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
         else name("electrical", iso.loc);
         name(iso.net, iso.loc);
         push(TK::Semi, iso.loc);
+      }
+      for (const auto& [at, branch] : tied_) {
+        push(TK::KwBranch, branch.loc);
+        push(TK::LParen, branch.loc);
+        net(branch.a, branch.loc);
+        if (branch.two) push(TK::Comma, branch.loc), net(branch.b, branch.loc);
+        push(TK::RParen, branch.loc);
+        name(branch.name, branch.loc);
+        push(TK::Semi, branch.loc);
       }
       for (auto [net, loc] : groundsBelow_) {
         push(TK::KwGround, loc);
@@ -3772,12 +3835,13 @@ namespace {
 // An executable built from a testbench (`--emit=exe`, runtime/vams_tb.cpp) runs the same
 // testbench, so it is elaborated with the same values (backend-digital hook).
 void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>* only = nullptr) {
-  if (!runsDesign(c)) return;
+  const bool runs = runsDesign(c);   // a library has no testbench: `--param` sets the defaults of its top modules
+  if (!runs && c.options.runParams.empty()) return;
   std::vector<std::pair<std::string, double>> values;
-  if (auto tb = parseTestbench(c.sm.text(c.root)))
+  if (auto tb = parseTestbench(c.sm.text(c.root)); runs && tb)
     for (const TbParam& p : tb->params)
       if (!p.values.empty()) values.emplace_back(p.name, p.values[0]);
-  if (only)   // a psweep value with a fraction decides an untyped parameter's type
+  if (only && runs)   // a psweep value with a fraction decides an untyped parameter's type
     if (auto tb = parseTestbench(c.sm.text(c.root)))
       for (const TbParam& p : tb->psweeps)
         for (double v : p.values)
@@ -3787,8 +3851,9 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
   if (values.empty()) return;
   const Ast& ast = c.ast;
   auto text = [&](uint32_t tok) { return identName(tokenText(c.tokens, c.sm, tok)); };
-  const uint32_t top = testbenchTop(c);
-  if (!top) return;
+  std::unordered_set<uint32_t> tops;
+  if (!runs) tops = designTops(c);
+  else if (const uint32_t top = testbenchTop(c)) tops.insert(top);
   // The default of each parameter the testbench sets: replaced by the value (a token
   // range of the root stream -> a literal lexed from a file of its own).
   std::map<uint32_t, std::pair<uint32_t, std::string>> replace;   // first token -> (last token, text)
@@ -3816,7 +3881,8 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
         }
     }
   };
-  for (uint32_t item : ast.list(NodeId(top))) scan(NodeId(el_unwrap(ast, item)));
+  for (uint32_t top : tops)
+    for (uint32_t item : ast.list(NodeId(top))) scan(NodeId(el_unwrap(ast, item)));
   if (replace.empty()) return;
   std::string src;
   for (auto& [first, r] : replace) src += r.second + "\n";
@@ -3910,6 +3976,7 @@ static void realValuedParams(Compilation& c, std::unordered_set<std::string>& ou
 
 void applyTestbenchOverrides(Compilation& c) {
   if (c.language == Language::Verilog || !c.root.valid()) return;
+  if (!c.options.run && c.options.emit != EmitKind::None && !c.options.runParams.empty()) return addTestbenchOverrides(c);
   if (c.options.run || c.options.emit == EmitKind::Executable || c.options.codegen.testbenchDevice)
     if (!c.options.runParams.empty() || c.sm.text(c.root).find("//! p") != std::string_view::npos) {
       std::unordered_set<std::string> fractions;
@@ -3967,48 +4034,66 @@ void recordInstances(Compilation& c, const elab::Design& d, const Flattener& f) 
 }
 }  // namespace
 
-// The names of the parameters the structure of a design depends on: those in a generate construct, the
-// range of an array, a bus or an instance array and the head of a genvar loop, and those the values of
-// these are computed from: through defaults, overrides, defparam, paramsets and aliases. By name, over the
-// whole source: a card that changes one is refused, so a name in two modules may refuse too much, never
-// compute with the structure of another value.
+// The parameters the structure of a design depends on: those in a generate construct, the
+// range of an array, a bus or an instance array, the head of a genvar loop and the path of an
+// `$analog_node_alias`, and those the values of
+// these are computed from: through defaults, overrides, defparam, paramsets and aliases. By module and
+// name (`module.name`). A card that changes one is refused; where an expression names something of
+// another module, every parameter of that name counts.
 void collectShapeNames(Compilation& c) {
   const Ast& ast = c.ast;
+  if (std::ranges::none_of(std::array{NodeKind::Range, NodeKind::GenIf, NodeKind::GenCase, NodeKind::GenFor, NodeKind::GenvarDecl, NodeKind::Call}, [&](NodeKind k) { return ast.mayHave(k); })) return;
   const auto kinds = ast.nodes.column<Ast::Kind>();
   auto nameAt = [&](uint32_t tok) { return std::string(identName(tokenText(c.tokens, c.sm, tok))); };
-  std::vector<std::string> work;
-  auto shaped = [&](std::string name) {
-    if (c.shapeNames.insert(name).second) work.push_back(std::move(name));
-  };
-  auto shapedBy = [&](NodeId n) {
-    if (!n.valid()) return;
-    for (uint32_t t = ast.firstToken(n), last = ast.lastToken(n); t <= last; ++t)
-      if (c.tokens.kind(t) == TK::Identifier) shaped(nameAt(t));
-  };
+  std::map<uint32_t, std::pair<uint32_t, std::string>> homes;   // first token -> last token, name: the modules and paramsets
   std::unordered_set<std::string> genvars;
   std::unordered_map<std::string, std::vector<std::string>> ordered;   // module -> its parameters in order
+  std::unordered_multimap<std::string, std::string> declared;          // parameter -> the modules that declare it
+  auto homeOf = [&](NodeId n) {
+    const uint32_t tok = ast.mainToken(n);
+    auto at = homes.upper_bound(tok);
+    return at == homes.begin() || std::prev(at)->second.first < tok ? std::string() : std::prev(at)->second.second;
+  };
   for (uint32_t i = 1; i < kinds.size(); ++i) {
     const NodeId n(i);
+    if (kinds[i] == NodeKind::Module || kinds[i] == NodeKind::Paramset) homes[ast.mainToken(n)] = {ast.lastToken(n), nameAt(ast.mainToken(n))};
     if (kinds[i] == NodeKind::GenvarDecl) ast.forEachChild(n, [&](NodeId g) { genvars.insert(nameAt(ast.mainToken(g))); });
-    if (kinds[i] != NodeKind::Module) continue;
-    std::vector<std::string>& names = ordered[nameAt(ast.mainToken(n))];
-    auto group = [&](NodeId g) {
-      if (ast.kind(g) != NodeKind::ParamGroup || c.tokens.kind(ast.mainToken(g)) != TK::KwParameter) return;
-      ast.forEachChild(g, [&](NodeId p) {
-        if (ast.kind(p) == NodeKind::ParamDecl) names.push_back(nameAt(ast.mainToken(p)));
-      });
-    };
-    ast.forEachChild(n, [&](NodeId item) {
-      if (ast.kind(item) == NodeKind::ParamPortList) ast.forEachChild(item, group);
-      else group(item);
-    });
   }
-  // What the structure reads, and `values`: a name -> the expressions it takes its value from.
-  std::unordered_multimap<std::string, NodeId> values;
+  auto readParams = [&] {   // once something asks for them
+    if (!declared.empty()) return;
+    for (uint32_t i = 1; i < kinds.size(); ++i) {
+      const NodeId n(i);
+      if (kinds[i] == NodeKind::ParamDecl || kinds[i] == NodeKind::AliasParam) declared.emplace(nameAt(ast.mainToken(n)), homeOf(n));
+      if (kinds[i] == NodeKind::ParamGroup && c.tokens.kind(ast.mainToken(n)) == TK::KwParameter)
+        ast.forEachChild(n, [&](NodeId p) {
+          if (ast.kind(p) == NodeKind::ParamDecl) ordered[homeOf(n)].push_back(nameAt(ast.mainToken(p)));
+        });
+    }
+  };
+  std::vector<std::string> work;
+  auto shaped = [&](const std::string& home, const std::string& name) {
+    if (c.shapeNames.insert(home + "." + name).second) work.push_back(home + "." + name);
+  };
+  auto shapedBy = [&](NodeId n) {   // `n` decides the structure, or the value of a parameter that does
+    if (!n.valid()) return;
+    const std::string home = homeOf(n);
+    for (uint32_t t = ast.firstToken(n), last = ast.lastToken(n); t <= last; ++t) {
+      if (c.tokens.kind(t) != TK::Identifier) continue;
+      const std::string name = nameAt(t);
+      if (t > 0 && c.tokens.kind(t - 1) == TK::Dot)
+        for (auto [it, end] = (readParams(), declared).equal_range(name); it != end; ++it) shaped(it->second, name);
+      else shaped(home, name);
+    }
+  };
+  // What the structure reads.
   for (uint32_t i = 1; i < kinds.size(); ++i) {
     const NodeId n(i);
     switch (kinds[i]) {
       case NodeKind::Range: shapedBy(n); break;
+      case NodeKind::Call:   // the net a path names (LRM 9.20)
+        if (c.tokens.kind(ast.mainToken(n)) == TK::SystemIdentifier && ast.list(n).size() == 2)
+          if (const std::string_view f = tokenText(c.tokens, c.sm, ast.mainToken(n)); f == "$analog_node_alias" || f == "$analog_port_alias") shapedBy(NodeId(ast.list(n)[1]));
+        break;
       case NodeKind::GenIf: shapedBy(NodeId(ast.lhs(n))); break;
       case NodeKind::GenCase: {
         bool selector = true;
@@ -4031,21 +4116,42 @@ void collectShapeNames(Compilation& c) {
         for (size_t k = 0; k < 3; ++k) shapedBy(NodeId(parts[k]));
         break;
       }
+      default: break;
+    }
+  }
+  if (work.empty()) return;
+  // A parameter -> the expressions it takes its value from.
+  readParams();
+  std::unordered_multimap<std::string, NodeId> values;
+  for (uint32_t i = 1; i < kinds.size(); ++i) {
+    const NodeId n(i);
+    switch (kinds[i]) {
       case NodeKind::ParamDecl:
-      case NodeKind::ParamAssign:
       case NodeKind::AliasParam:
-        if (ast.lhs(n)) values.emplace(nameAt(ast.mainToken(n)), NodeId(ast.lhs(n)));
+        if (ast.lhs(n)) values.emplace(homeOf(n) + "." + nameAt(ast.mainToken(n)), NodeId(ast.lhs(n)));
         break;
-      case NodeKind::DefparamAssign: values.emplace(nameAt(ast.lastToken(NodeId(ast.lhs(n)))), NodeId(ast.rhs(n))); break;
+      case NodeKind::DefparamAssign: {
+        const std::string name = nameAt(ast.lastToken(NodeId(ast.lhs(n))));
+        for (auto [it, end] = declared.equal_range(name); it != end; ++it) values.emplace(it->second + "." + name, NodeId(ast.rhs(n)));
+        break;
+      }
+      case NodeKind::Paramset:   // `.name = value;` sets the module's (or the next paramset's) parameter
+        if (ast.list(n).size() > 1)
+          ast.forEachChild(NodeId(ast.list(n)[1]), [&](NodeId v) {
+            if (ast.kind(v) == NodeKind::ParamAssign && ast.lhs(v)) values.emplace(nameAt(ast.mainToken(NodeId(ast.list(n)[0]))) + "." + nameAt(ast.mainToken(v)), NodeId(ast.lhs(v)));
+          });
+        break;
       case NodeKind::Instance: {
         const NodeId given(ast.lhs(n));
         if (!given.valid() || ast.kind(given) != NodeKind::ParamAssigns) break;
-        auto it = ordered.find(nameAt(ast.mainToken(n)));
+        const std::string module = nameAt(ast.mainToken(n));
+        const std::vector<std::string>& names = ordered[module];
         size_t k = 0;
         ast.forEachChild(given, [&](NodeId v) {
-          if (ast.kind(v) == NodeKind::ParamAssign) return;   // by name: above
-          if (it != ordered.end() && k < it->second.size()) values.emplace(it->second[k], v);
-          ++k;
+          const bool named = ast.kind(v) == NodeKind::ParamAssign;
+          const NodeId value = named ? NodeId(ast.lhs(v)) : v;
+          if (value.valid() && (named || k < names.size())) values.emplace(module + "." + (named ? nameAt(ast.mainToken(v)) : names[k]), value);
+          k += !named;
         });
         break;
       }

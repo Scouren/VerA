@@ -1322,6 +1322,18 @@ struct Splitter {
       if (m.analog) m.relevantA = true;
       for (auto& [name, d] : m.decls)
         if (d.kind == DeclInfo::Net && netDomain(d) == Domain::Continuous) m.relevantA = true;
+      for (uint32_t it : m.items) {   // `electrical u.l.a;` (LRM 3.10): a continuous net of that instance's module
+        const uint32_t u = unwrap(it);
+        if (kind(u) != NodeKind::NetDecl || domainOf(text(mainTok(u))) != Domain::Continuous) continue;
+        for (uint32_t ch : list(u)) {
+          const uint32_t name = kind(ch) == NodeKind::Declarator && !list(ch).empty() ? list(ch)[0] : ch;
+          const DeclInfo* d = nullptr;
+          ModuleInfo* of = nullptr;
+          std::string path;
+          bool element = false;
+          if (kind(name) == NodeKind::Member && hierDecl(m, name, d, of, path, element)) of->relevantA = true;
+        }
+      }
     }
     for (bool changed = true; changed;) {
       changed = false;
@@ -1488,18 +1500,25 @@ struct Splitter {
         if (k == NodeKind::WireDecl && ts.kind(mainTok(u)) != TK::KwReg) {
           // `wire y; ddiscrete y;`: for the analog program the discipline declaration is the net
           // The rest becomes `wire names;`: the analog program needs a net for what it
-          // connects, not its net type, strength, delay or digital vector.
+          // connects and its range, not its net type, strength or delay.
           uint32_t ownDisc = 0;   // `reg logic r;`: for the analog program the net `logic r;`
           for (uint32_t g : list(u))
             if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::Identifier) ownDisc = mainTok(g);
           std::vector<Rewriter::Tok> plain{ownDisc ? rw.orig(ownDisc) : rw.kw(TK::KwWire)};
           for (uint32_t g : list(u))
+            if (kind(g) == NodeKind::Range) {
+              uint32_t open = ast.firstToken(NodeId(g));
+              while (ts.kind(open) != TK::LBracket) --open;
+              copyRange(rw, plain, open, matching(open));
+            }
+          const size_t head = plain.size();
+          for (uint32_t g : list(u))
             if ((kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) && !withDiscipline.count(text(mainTok(g)))) {
-              if (plain.size() > 1) plain.push_back(rw.punct(TK::Comma));
+              if (plain.size() > head) plain.push_back(rw.punct(TK::Comma));
               plain.push_back(rw.orig(mainTok(g)));
             }
           plain.push_back(rw.punct(TK::Semi));
-          rw.replace(a, b, plain.size() > 2 ? plain : std::vector<Rewriter::Tok>{});
+          rw.replace(a, b, plain.size() > head + 1 ? plain : std::vector<Rewriter::Tok>{});
           continue;
         }
         if (k == NodeKind::ParamGroup && ts.kind(mainTok(u)) == TK::KwSpecparam) {
@@ -1704,7 +1723,7 @@ struct Splitter {
   // Whether the hierarchical name `n`, read in module m, is a digital object: through
   // instances and generate blocks, from here or from a module above (LRM 6.7). `path` as the
   // digital program spells it.
-  bool hierDigital(ModuleInfo& m, uint32_t n, const DeclInfo*& found, const ModuleInfo*& of, std::string& path) {
+  bool hierDecl(ModuleInfo& m, uint32_t n, const DeclInfo*& found, ModuleInfo*& of, std::string& path, bool& element) {
     std::vector<std::pair<std::string, std::string>> comps;   // name, `[k]`
     for (uint32_t x = n; x;) {
       std::string index;
@@ -1768,13 +1787,21 @@ struct Splitter {
       }
       path += comps[k].first + comps[k].second + ".";
     }
-    if (!comps.back().second.empty()) return false;
     path += comps.back().first;
     auto d = cur->decls.find(comps.back().first);
-    if (d == cur->decls.end() || !discreteRead(d->second)) return false;
+    if (d == cur->decls.end()) return false;
     found = &d->second;
     of = cur;
+    element = !comps.back().second.empty();
     return true;
+  }
+  // ... a discrete one, whole; `event`: or a named event, or one of an array of them.
+  bool hierDigital(ModuleInfo& m, uint32_t n, const DeclInfo*& found, const ModuleInfo*& of, std::string& path, bool event = false) {
+    ModuleInfo* in = nullptr;
+    bool element = false;
+    if (!hierDecl(m, n, found, in, path, element)) return false;
+    of = in;
+    return (event && found->kind == DeclInfo::Event) || (!element && discreteRead(*found));
   }
 
   // ---- reads of discrete objects in the analog program (LRM 7.3.1, 7.3.2) ----
@@ -2188,9 +2215,11 @@ struct Splitter {
     uint32_t ex = lhs(item);
     if (!ex) return false;
     if (kind(ex) == NodeKind::Call) return false;   // cross, above, timer, initial_step, ...
-    uint32_t name = lvalueName(ex);
-    if (name == kNone32) return false;
-    DeclInfo* d = find(m, name);
+    const uint32_t name = lvalueName(ex);
+    const DeclInfo* d = name == kNone32 ? nullptr : find(m, name);
+    const ModuleInfo* of = nullptr;
+    std::string path;
+    if (!d && !hierDigital(m, ex, d, of, path, true)) return false;   // `u.e`, `g[0].u.q`: the digital program resolves the name
     return d && (d->kind == DeclInfo::Event || discreteRead(*d) || d->kind == DeclInfo::Var);
   }
   void rewriteAnalogEvent(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, uint32_t ctl) {
@@ -2331,24 +2360,28 @@ struct Splitter {
     else walkDigitalItem(m, item, &visit);
   }
 
-  std::string paramsetModule(std::string name) const {
-    for (int depth = 0; depth < 16; ++depth) {
-      if (moduleIndex.count(name)) return name;
-      bool found = false;
-      for (uint32_t it : rootItems) {
-        uint32_t n = unwrap(it);
-        if (kind(n) != NodeKind::Paramset || text(mainTok(n)) != name) continue;
-        for (uint32_t ch : list(n))
-          if (kind(ch) == NodeKind::Ident) {
-            name = text(mainTok(ch));
-            found = true;
-            break;
-          }
-        break;
-      }
-      if (!found) return std::string();
+  // Of a paramset the digital half needs what selects it and what it gives the module: its
+  // parameters, their aliases and the `.name = value;` statements (LRM 6.4).
+  void keepSelection(Rewriter& rw, uint32_t paramset) {
+    const std::span<const uint32_t> parts = list(paramset);
+    std::vector<uint32_t> starts;
+    for (uint32_t assign : list(parts[1])) starts.push_back(ast.firstToken(NodeId(unwrap(assign))));
+    for (uint32_t it : parts.subspan(2))
+      if (const uint32_t u = unwrap(it); kind(u) == NodeKind::ParamGroup || kind(u) == NodeKind::AliasParam) starts.push_back(mainTok(u));
+    std::ranges::sort(starts);
+    auto semi = [&](uint32_t t) {
+      while (ts.kind(t) != TK::Semi) ++t;
+      return t;
+    };
+    uint32_t from = semi(mainTok(paramset)) + 1;
+    for (uint32_t t : starts) {
+      while (ts.kind(t) != TK::Dot && ts.kind(t) != TK::KwParameter && ts.kind(t) != TK::KwLocalparam && ts.kind(t) != TK::KwAliasparam) --t;
+      if (from < t) rw.drop(from, t - 1);
+      from = semi(t) + 1;
     }
-    return std::string();
+    uint32_t end = from;
+    while (ts.kind(end) != TK::KwEndparamset) ++end;
+    if (from < end) rw.drop(from, end - 1);
   }
   // The 64 bits of a real, or of each element of a vector [L:R] of them: `[63:0]`, `[(L-R)*64+63:0]`.
   std::vector<Rewriter::Tok> wrealBits(Rewriter& rw, uint32_t range) {
@@ -2441,7 +2474,8 @@ struct Splitter {
   void buildDigital(Rewriter& rw) {
     for (uint32_t it : rootItems) {
       NodeKind k = kind(unwrap(it));
-      if (k == NodeKind::NatureDecl || k == NodeKind::DisciplineDecl || k == NodeKind::ConnectRules || k == NodeKind::Paramset) drop(rw, it);
+      if (k == NodeKind::NatureDecl || k == NodeKind::DisciplineDecl || k == NodeKind::ConnectRules) drop(rw, it);
+      if (k == NodeKind::Paramset) keepSelection(rw, unwrap(it));
     }
     std::unordered_map<uint32_t, int> probe(probeIds.begin(), probeIds.end()), event(eventIds.begin(), eventIds.end());
     for (ModuleInfo& m : modules) {
@@ -2487,18 +2521,6 @@ struct Splitter {
                 report(DiagId::SemaUnknownName, g).arg("discipline").arg(text(mainTok(g))).label("no discipline with this name");
               rw.drop(mainTok(g), mainTok(g));
             }
-        // An instance of a paramset is, for the digital half, an instance of the module
-        // the paramset leads to (its parameters only matter to the analog half).
-        if (kind(u) == NodeKind::Instance && paramsets.count(text(mainTok(u)))) {
-          std::string target = paramsetModule(text(mainTok(u)));
-          if (!target.empty()) {
-            rw.replace(mainTok(u), mainTok(u), {rw.ident(target)});
-            if (lhs(u) && kind(lhs(u)) == NodeKind::ParamAssigns) {
-              uint32_t h = mainTok(u) + 1;
-              if (ts.kind(h) == TK::Hash) rw.drop(h, matching(h + 1));
-            }
-          }
-        }
         // `ddiscrete q; reg q;`: the discipline of a variable is no second declaration for the digital elaborator
         if (kind(u) == NodeKind::NetDecl) dropNames(rw, u, a, b, [&](const std::string& name) { return signals.count(name) != 0; });
       }

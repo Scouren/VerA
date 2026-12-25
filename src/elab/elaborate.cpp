@@ -159,11 +159,29 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
   } else {
     cur = lookupLexical(scope, first, &fs);
     if (hidden(cur) && comps.size() > 1) cur = Entity{};
+    // 12.6: the first of several names is a scope's; an object of that name does not end the
+    // search. (`net.potential.abstol` stays the net's: only a scope that holds the next name counts.)
+    if (comps.size() > 1 && !comps[1].isIndex && cur.kind != Entity::None && cur.kind != Entity::Scope && cur.kind != Entity::Task && cur.kind != Entity::Function) {
+      auto holds = [&](Entity e) {
+        if (e.kind == Entity::Task || e.kind == Entity::Function) e = Entity{Entity::Scope, routines[e.id].scope};
+        Symbol withIndex;
+        return e.kind == Entity::Scope && e.id && !hidden(e) && (scopes[e.id].names.count(tokSym(comps[1].tok).v) || (indexed(1, withIndex) && scopes[e.id].names.count(withIndex.v)));
+      };
+      Entity outer;
+      for (uint32_t s = fs; s != kNone32 && outer.kind == Entity::None && scopes[s].kind != ScopeKind::Module;) {
+        s = scopes[s].parent;
+        if (auto it = scopes[s].names.find(first.v); it != scopes[s].names.end() && holds(it->second)) outer = it->second, fs = s;
+      }
+      if (outer.kind == Entity::None)
+        if (const Entity up{Entity::Scope, design.upwardScope(scope, first)}; up.id != kNone32 && holds(up)) outer = up, fs = kNone32;
+      if (outer.kind != Entity::None) cur = outer;
+    }
   }
   if (cur.kind == Entity::None) {
     Symbol withIndex;
     if (indexed(0, withIndex)) {
       cur = lookupLexical(scope, withIndex, &fs);
+      if (hidden(cur) && comps.size() > 2) cur = Entity{};
       if (cur.kind != Entity::None) i = 2;
     }
   }
@@ -1984,6 +2002,54 @@ uint32_t Elaborator::elabGenBlock(uint32_t scope, uint32_t node, Symbol name, bo
   return inner;
 }
 
+// The names a module or a generate block declares, before or after its generate constructs
+// (12.4.3), that an unnamed block could take.
+const std::vector<uint32_t>& Elaborator::declaredGenblks(uint32_t defNode) {
+  auto [at, fresh] = genblkNames.try_emplace(defNode);
+  if (!fresh || defNode == 0) return at->second;
+  std::vector<uint32_t>& names = at->second;
+  auto collect = [&](auto& self, uint32_t written) -> void {
+    const uint32_t n = unwrap(written);
+    if (n == 0) return;
+    switch (kind(n)) {
+      case NodeKind::GenIf:   // the names of the blocks, not what is in them
+      case NodeKind::GenCase:
+      case NodeKind::CaseItem:
+      case NodeKind::CaseDefault:
+      case NodeKind::GenerateRegion:
+      case NodeKind::NetDecl:
+      case NodeKind::WireDecl:
+      case NodeKind::VarDecl:
+      case NodeKind::PortDecl:
+      case NodeKind::EventDecl:
+      case NodeKind::GenvarDecl:
+      case NodeKind::ParamGroup:
+      case NodeKind::ParamPortList:
+      case NodeKind::PortList:
+      case NodeKind::Instance:
+      case NodeKind::InstanceBodies: ast.forEachChild(NodeId(n), [&](NodeId ch) { self(self, ch.v); }); break;
+      case NodeKind::GenFor:
+        if (!ast.list(NodeId(n)).empty()) self(self, ast.list(NodeId(n)).back());
+        break;
+      case NodeKind::GenBlock:
+        if (!ast.list(NodeId(n)).empty() && kind(ast.list(NodeId(n))[0]) == NodeKind::Label) self(self, ast.list(NodeId(n))[0]);
+        break;
+      case NodeKind::Ident:
+      case NodeKind::Declarator:
+      case NodeKind::ParamDecl:
+      case NodeKind::Label:
+      case NodeKind::InstanceBody:
+      case NodeKind::FunctionDecl:
+      case NodeKind::TaskDecl:
+        if (const uint32_t tok = ast.mainToken(NodeId(n)); tokKind(tok) == TokenKind::Identifier && identName(tokText(tok)).starts_with("genblk")) names.push_back(tokSym(tok).v);
+        break;
+      default: break;
+    }
+  };
+  ast.forEachChild(NodeId(defNode), [&](NodeId ch) { collect(collect, ch.v); });
+  return names;
+}
+
 void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
   // Every generate construct of a scope has a number; an unnamed block is `genblk<n>` (12.4.3).
   uint32_t number = ++genblkCounter[scope];
@@ -1994,7 +2060,8 @@ void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
       if (!items.empty() && kind(items[0]) == NodeKind::Label) return tokSym(ast.mainToken(NodeId(items[0])));
     }
     std::string base = "genblk" + std::to_string(number);
-    while (scopes[scope].names.count(strings.intern(base).v)) base = "genblk0" + base.substr(6);   // 12.4.3: add leading zeros until unique
+    const std::vector<uint32_t>& declared = declaredGenblks(scopes[scope].defNode);
+    while (scopes[scope].names.count(strings.intern(base).v) || std::ranges::contains(declared, strings.intern(base).v)) base = "genblk0" + base.substr(6);   // 12.4.3: add leading zeros until unique
     return strings.intern(base);
   };
   // A conditional construct nested directly in another one (`else if`) does not open a

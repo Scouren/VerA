@@ -39,6 +39,9 @@
 #include "vams/sim/testbench.h"
 
 struct vams_ctx;   // sim/context.h
+namespace vams::sim {
+class FileTable;   // sim/fileio.h
+}
 
 namespace vams {
 
@@ -78,10 +81,8 @@ class DigitalHalf {
   // A time slot at `at` (>= now()) with nothing in it: its monitor events see what the
   // analog half published (LRM 8.4.3.2: $monitor at an analog-only solution).
   virtual void touch(uint64_t at) { (void)at; }
-  // Its open files, shared with the analog half (shareFiles): the file a descriptor or
-  // channel has open and whether it writes (false: none); $fclose.
-  virtual bool file(int64_t fd, std::string& path, bool& write) const { return (void)fd, (void)path, (void)write, false; }
-  virtual void closeFile(int64_t fd) { (void)fd; }
+  // Its files: the one table of a mixed design (LRM 9.5.1, 9.5.1.2; vams_ctx::shared). Null: it has none.
+  virtual sim::FileTable* files() { return nullptr; }
 };
 
 struct MixedLinks {
@@ -110,6 +111,7 @@ class AnalogCells {
   virtual std::span<const double> evaluated() = 0;    // what the last evaluation left
   virtual std::string text(const MixedLinks::Link& l, bool accepted) = 0;     // the string of a `text` link's cell
   virtual void setText(const MixedLinks::Link& l, std::string_view text) = 0; // ... for the next evaluation
+  virtual vams_ctx* context() = 0;   // what the analog half's system tasks act on; null: it has none
 };
 // Cells of compiled code: the bits of a pointer, and the length in a cell of its own.
 std::string compiledText(std::span<const double> cells, const MixedLinks::Link& l);
@@ -119,11 +121,6 @@ struct MixedOptions : RunOptions {
   // A fresh digital half for each analysis (a sweep point is an analysis of its own).
   std::function<std::unique_ptr<DigitalHalf>()> makeDigital;
 };
-
-// One table of file descriptors in a mixed design (LRM 9.5.1, 9.5.1.2): the analog half,
-// whose context is `ctx`, writes, reads and closes what the digital half opened. For
-// makeDigital: `half` must outlive the analysis.
-void shareFiles(vams_ctx& ctx, DigitalHalf& half);
 
 // Runs `tb` on the two halves; the transcript (both halves' output, in the order it was
 // produced) goes to `out`. Returns the exit status (kRunOk, kRunFailed, ...).

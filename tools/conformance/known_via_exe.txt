@@ -1,3 +1,1 @@
-# run.py --compare-via --via=exe --known tools/conformance/known_via_exe.txt: fixtures whose verdict
-# differs between `vamsc --run` and the compiled program running its testbench.
-verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va  a mixed design: the compiled program has no digital half (VA0902, "compiled code for the digital half of a mixed-signal design"), so the descriptor the digital `initial` opens does not exist there (analog3 M64)
+

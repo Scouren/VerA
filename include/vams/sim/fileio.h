@@ -18,6 +18,8 @@
 
 namespace vams::sim {
 
+// (Virtual: what the analog half of a mixed design calls, through a pointer: its run-time library,
+// which may be in a library of its own, does not need this one.)
 class FileTable {
  public:
   static constexpr uint32_t kFdBit = 0x8000'0000u;
@@ -26,14 +28,26 @@ class FileTable {
   std::function<void(std::string_view)> toStdout;   // channel 0 / descriptor 1
   std::string workDir, sourceDir;                    // where relative names are looked up (reads also beside the source)
 
-  ~FileTable() { closeAll(); }
+  virtual ~FileTable() { closeAll(); }
   // $fopen(name): a new mcd channel, 0 when none is free or the file cannot be opened.
   uint32_t openMcd(const std::string& name);
   // $fopen(name, type): "r", "w", "a", "rb", "r+", ...: a file descriptor, 0 on failure.
   uint32_t open(const std::string& name, const std::string& type);
-  void close(uint32_t fd);
+  // A descriptor (or a channel) for a file that opens when it is first used, or by ready(): the
+  // analog half of a mixed design opens files at points that may be evaluated again. `again`, one
+  // reserved before, is given back for the same file, or for another one if it was not opened.
+  virtual uint32_t reserve(const std::string& name, const std::string& type, bool channel, uint32_t again = 0);
+  virtual bool ready(uint32_t fd) { return find(fd) != nullptr; }
+  virtual void sync();                   // what was written is on the disk
+  struct View {
+    std::string path;
+    size_t pos = 0;
+    bool read = false, write = false, append = false, empties = false;   // empties: opening it will empty the file
+  };
+  virtual bool view(uint32_t fd, View& out);   // the file of one descriptor or channel (not stdout); after sync()
+  virtual void close(uint32_t fd);
   void closeAll();
-  void write(uint32_t fd, std::string_view text);
+  virtual void write(uint32_t fd, std::string_view text);
   void flush(uint32_t fd);       // fd 0: every file
   bool isOpen(uint32_t fd) const;
 
@@ -41,11 +55,11 @@ class FileTable {
   int ungetc(int c, uint32_t fd);        // c, or kEof
   std::string gets(uint32_t fd, size_t max);   // up to and including a newline; "" at the end or on an error
   int64_t tell(uint32_t fd);             // -1 on an error
-  int seek(uint32_t fd, int64_t offset, int whence);   // 0, or -1 on an error
+  virtual int seek(uint32_t fd, int64_t offset, int whence);   // 0, or -1 on an error
   bool eof(uint32_t fd);
   int error(uint32_t fd, std::string& message);   // 0 when the last operation succeeded
   size_t read(uint32_t fd, uint8_t* dst, size_t n);
-  std::string resolve(const std::string& name, bool forRead) const;
+  virtual std::string resolve(const std::string& name, bool forRead) const;
 
   // The VPI view of the mcds (IEEE 1364-2005 27.22-27.26, Verilog-AMS 12.24): with
   // `vpiChannels` set, mcd 2 is the standard error and mcd 4 the log file, and $fopen
@@ -59,19 +73,20 @@ class FileTable {
   void takeLog(FileTable& other);                    // the log goes on in another table (a run after $reset)
   uint32_t findMcd(const std::string& name) const;   // the open mcd channel of that file, 0 if none
   bool name(uint32_t fd, std::string& out) const;    // the file of one channel or descriptor
-  bool file(uint32_t fd, std::string& path, bool& write) const;   // the file a descriptor or channel has open (not stdout), and whether it writes
   uint32_t closeMcd(uint32_t mcd);                   // the channels it could not close (0: all closed)
 
  private:
   struct File {
     uint32_t id = 0;
     std::FILE* f = nullptr;
-    std::string name;
-    bool isMcd = false, write = false;
+    std::string name, type = {};   // `type` as $fopen takes it
+    bool isMcd = false;
+    bool pending = false;     // reserved: opens when it is used
     int lastError = 0;
   };
+  bool opened(File& f);       // opens it if it is reserved
   File* find(uint32_t fd);
-  const File* find(uint32_t fd) const;
+  const File* find(uint32_t fd) const;   // open, or reserved
   File* input(uint32_t fd) { return fd == kFdBit ? &stdin_ : find(fd); }   // to read and to position
   std::vector<File> files_;
   File stdin_{kFdBit, stdin, "stdin"};   // pre-opened (17.2.1); $fclose leaves it open

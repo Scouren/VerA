@@ -631,6 +631,8 @@ struct AmirMachine::Impl {
           case AOp::Shl:
           case AOp::LShr:
           case AOp::AShr:
+          case AOp::UDiv:
+          case AOp::UMod:
             val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]);
             break;
           case AOp::Cvt: val[i] = evalConvert(body.insts[inst.a].type, inst.type, val[inst.a]); break;   // no derivative: an integer on one side

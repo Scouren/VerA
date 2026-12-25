@@ -140,9 +140,6 @@ then carries the vectors flattened: `x, n1, v1..., n2, v2..., rest`.
   lists each alias as a `DeviceParam` with `aliasOf` set; the runner's card maps it to its
   parameter and refuses the parameter given twice under two names; `$mfactor` given
   through an alias sets `AmirMachine::mfactor`, which `$mfactor` returns.
-  Not done (other owners): an instance override through an alias (`#(.alias(v))`) needs
-  the elaborator; the flattener drops the `aliasparam` keyword when it re-emits a module
-  (any module that uses `$mfactor` is flattened); paramset bodies refuse `aliasparam`.
 * Attributes kept in HIR (LRM 3.2.1, 3.4.1): `HParam::desc/units/instance`
   (`type = "instance"`), `HVar::desc/units/output`. A module-level variable with desc or
   units is an output variable: lowering keeps it in memory and lists it in

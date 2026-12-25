@@ -8,9 +8,7 @@
 * `runTimescale` (src/run/run.cpp): the module's `` `timescale `` for `$simparam("timeUnit" | "timePrecision")`, called by
   `--run` and by the driver for an executable's testbench (`vams_testbench.time_unit`, `time_precision`: appended
   members, the program and its runtime are always built together).
-* `shareFiles(ctx, DigitalHalf&)` (vams/sim/mixed.h; `DigitalHalf::file`, `closeFile`): the analog half uses the
-  descriptors the digital half opened, interpreted and compiled. Behind the interface and not over `FileTable`, so
-  that an analog program does not link the digital file code.
+* The files of a mixed design are in one table, the digital half's: docs/notes/language.md.
 * `$clog2` of a value wider than 32 bits is one built-in call of two integers, the low and the high half (it was a
   binary search written in HIR whose shared operands lowering copied: 838,210 lines of AMIR for
   `clog2_nested_contexts.va`, which then did not compile in 100 s; it now compiles and runs in 0.2 s).
@@ -26,8 +24,7 @@
 * A second event of the same time slot (the same flag again, or other values): the earlier event is evaluated there,
   and the variables its statement assigns (`MixedLinks::latched`) start the next evaluation of that time
   (`keepEventState`, sim/mixed_runner.cpp). What the statement printed is recovered as the lines an evaluation
-  without the event does not print. Limits: a file write or a `$finish` of such an earlier event is lost, and so is
-  its text when the other lines of the evaluation differ too.
+  without the event does not print; what it did to files, and whether it ends the run, likewise (docs/notes/language.md).
 
 ## Connect modules of arrays (LRM 7.8.4, 6.9.3)
 

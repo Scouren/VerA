@@ -29,7 +29,7 @@
 #include "vams/base/logic.h"
 #include "vams/diag/diagnostic.h"
 #include "vams/run/digital.h"
-#include "vams/elab/elaborator.h"
+#include "vams/elab/paramset_elab.h"
 #include "vams/elab/eval.h"
 #include "vams/elab/systf.h"
 #include "vams/sim/fileio.h"
@@ -56,7 +56,7 @@ bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& dia
 // The elaborator and binder of `vamsc --run` (and of `vamsc --emit=exe`, which writes what it
 // bound as a program's image): an elab::Elaborator that binds the design's Items into the
 // tables of the Kernel it also is, and answers the Kernel's questions about the syntax.
-struct Sim : elab::Elaborator, Kernel {
+struct Sim : elab::ParamsetElab, Kernel {
   Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
       std::string& output, const elab::Options& eo);
   ~Sim() override;

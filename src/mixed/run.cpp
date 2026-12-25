@@ -137,6 +137,7 @@ class Cells final : public AnalogCells {
   std::span<const double> evaluated() override { return m_.evaluatedMemory(); }
   std::string text(const MixedLinks::Link& l, bool accepted) override { return std::string(m_.stringValue(accepted ? m_.acceptedMemory()[l.cell] : m_.evaluatedMemory()[l.cell])); }
   void setText(const MixedLinks::Link& l, std::string_view text) override { m_.acceptedMemory()[l.cell] = m_.stringHandle(text); }
+  vams_ctx* context() override { return &m_.context(); }
 
  private:
   AmirMachine& m_;
@@ -331,6 +332,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     err += "vamsc: internal compiler error: AMIR of module `" + std::string(c.strings.str(c.hir.modules[top].name)) + "` failed verification after `lower`: " + ok.error() + "\n";
     return 70;
   }
+  if (const std::string refused = mixedSweepRefused(c, top, *tb); !refused.empty()) return runUnsupported(err, refused);
   AmirDevice device(c, top);
   device.machine().domainErrors = true;
   Cells cells(device.machine());
@@ -370,9 +372,6 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
   mo.makeDigital = [&]() -> std::unique_ptr<DigitalHalf> {
     auto d = std::make_unique<DigitalAdapter>(c, md, out, runDiags, sigs, withVpi);
     if (!d->ok()) failed = true;
-    // One table of file descriptors (LRM 9.5.1): the analog half writes, reads and closes
-    // what the digital half opened.
-    else shareFiles(device.machine().context(), *d);
     return d;
   };
   // With an application the standard output is the application's: the analog transcript

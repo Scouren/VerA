@@ -196,7 +196,7 @@ so there is no rule to check, and the refusal is a limit of vamsc.
 
 | fixture | |
 |---|---|
-| `reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va` | analog integers of more than 64 bits are not held (`VA0902`); IEEE 1364 17.11.1 requires 63 |
+| `reject_clog2_wide_widening.va` | operations on analog integers of more than 64 bits are refused (`VA0902`); IEEE 1364 17.11.1 requires 63 |
 | `rng_fractional_count_rejected.va`, `rng_paramset_fractional_rejected.va`, `rng_count_range_rejected.va` | a degree of freedom or `k_stage` that is fractional or above 2^31-1: the reference algorithm (IEEE 1364 17.9.3) takes a 32-bit integer and the LRM does not say what a real one means |
 | `rng_paramset_nonfinite_integer_rejected.va` | vamsc refuses the call for its fourth argument; the fixture is about a result that is not finite |
 
@@ -427,7 +427,8 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so vamsc refuses it as out of range (VA0622) instead of drawing with another count |
 | `verilog-ams/ch11_vpi/vlog_info.c` | it checks that `vpi_get_vlog_info` names the product "VerA" (LRM 12.17: `product` is the tool's own name); vamsc says `vamsc`, and the application stops at its first failed check |
 | `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` | its header calls the refusal an engine limit of VerA, "not a rule of the LRM": vamsc evaluates `assign hi = V(a) > 0.5` again at every solution that moves `V(a)` (LRM 7.3.6.3, IEEE 1364 6.1) |
-| `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va` | vamsc's own limit too: an unsigned value wider than 64 bits whose bit 63 is set is not held yet (VA0902) |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va` | the fixture asks for a refusal because its own compiler cannot hold 128'h8000000000000000; vamsc holds it and gives 63, the value the fixture says IEEE 1364 17.11.1 requires (counted as a failure) |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_widening.va` | vamsc's own limit too: an operation on an integer of more than 64 bits (VA0902) |
 
 ## Fixtures that contradict the LRM or another fixture (not mirrored)
 
@@ -458,6 +459,6 @@ the runner's own Newton iteration does, whether the model lets the previous iter
 ## Legal fixtures still open in vamsc
 
 None: every legal fixture that fails is in one of the two "not mirrored" lists above.
-Two reject fixtures stay `rejected-unverified` because the refusal is a limit of vamsc and no rule of the LRM
-(`reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va`, above): the source is legal, so VA0902 is the
-right name for the refusal until values of more than 64 bits are held.
+One reject fixture stays `rejected-unverified` because the refusal is a limit of vamsc and no rule of the LRM
+(`reject_clog2_wide_widening.va`, above): the source is legal, so VA0902 is the right name for the refusal until
+operations on values of more than 64 bits are held.

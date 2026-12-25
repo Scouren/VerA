@@ -15,3 +15,9 @@ osdi:10_directives/ac_lap OSDI has no frequency response but a charge's (G + j o
 osdi:05_behaviour/sw_event OSDI cannot locate an event inside a step (no way to ask the simulator to retry at a time)
 osdi:04_expressions/ac_ops OSDI has no frequency response but a charge's (G + j omega C)
 osdi:04_expressions/dom_solution the same
+lib:06_hierarchy/node_alias_psweep a library holds one structure of its module: it refuses the cards of the others (docs/notes/language.md)
+lib:06_hierarchy/sweep_struct_param the same
+lib:06_hierarchy/sweep_nets the same
+osdi:06_hierarchy/node_alias_psweep a library holds one structure of its module: it refuses the cards of the others (docs/notes/language.md)
+osdi:06_hierarchy/sweep_struct_param the same
+osdi:06_hierarchy/sweep_nets the same

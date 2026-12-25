@@ -63,6 +63,7 @@ Contents:
     build/vamsc model.va                    # check only (language from the extension)
     build/vamsc model.va --run              # run the `//!` testbench of the file, print the transcript
     build/vamsc model.va --run --param r=2000   # ... with a parameter of the top module overridden
+    build/vamsc model.va --emit=osdi --param n=4 # ... its default (and the structure that depends on it) in the output
     build/vamsc design.v --run +seed=3      # a Verilog design on the digital reference simulator
     build/vamsc model.va --emit=exe -o model && ./model     # the same transcript from machine code
     build/vamsc model.va --emit=shared --testbench-device -o libmodel.so
@@ -1127,8 +1128,11 @@ What exists.
   plus the small-signal and noise kernels when the testbench asks for them. The compiler
   binds every card the testbench will ask for and embeds them with the testbench text
   (`TestbenchEmbed`); a `--param` card the compiler did not see is bound at run time by
-  the compiled set-up code. Structural parameters (one a generate construct depends on)
-  are fixed when the program is built (`addTestbenchOverrides`).
+  the compiled set-up code. A parameter the structure depends on (a generate condition, a
+  genvar loop, an array bound, the path of `$analog_node_alias`: `collectShapeNames`) is
+  fixed when the program is built: the program holds the module once per value a
+  `//! psweep` asks for (`StructuredDevice`, at most 64), and `--param` of another value is
+  refused (exit 2) with the command that builds it.
 * **The same program over a library**: `./model --device=lib:./libmodel.so` or
   `--device=osdi:./model.osdi` (`runtime/vams_tb_lib.cpp`: `ContractDevice` through the
   contract's function table only, `OsdiDevice` through the OSDI descriptor and callbacks
@@ -1148,9 +1152,7 @@ What does not. A compiled program cannot load a VPI application (`--vpi` with `-
 is refused: both object-model hosts answer from compiler structures the program does not
 have; `docs/notes/backend-lib.md` M3 says what it would take). Beyond that, the
 differences from `--run` are listed with their reason: `tests/exe_vs_run.known` has no
-executable entry, and `tools/conformance/known_via_exe.txt` one suite fixture (a 64-bit
-integer case; the entry predates the compiled `Type::Long` of `backend-perf` M0 and was
-not re-checked for this README).
+executable entry, and `tools/conformance/known_via_exe.txt` has none.
 
 ### Contract library (`--emit=shared`, `--emit=lib`)
 
@@ -2090,18 +2092,16 @@ Stated first, because everything else is read in their light:
   small-signal source where `--run` evaluates a value.
 * **A compiled program cannot load a VPI application.**
 
-Language (each is refused with a diagnostic or listed as a known difference, never
-miscompiled; `docs/conformance/README.md` names the fixture behind each):
+Language (each is refused with a diagnostic; `docs/conformance/README.md` names the fixture
+behind each):
 
-* The geometry system parameters (`$xposition`, `$angle`, `$hflip`, `$vflip`) as defparam
-  and paramset targets and through aliases; `$analog_node_alias` re-resolved when a sweep
-  changes the path parameter; connect-module insertion per element of an array of
-  paramset instances or of gates; an out-of-context declaration below a port changing the
-  discipline above it; a vector port whose bits connect to different nets used whole in an
-  analog hierarchy (`VA1300`).
-* Mixed signal: explicit D2A events in region 1b (LRM 8.5.3.6); one file-descriptor table
-  shared by the analog and the digital half; analog event arrays per element.
-* An unsigned value wider than 64 bits whose bit 63 is set (`VA0902`).
+* A parameter that the structure depends on is fixed when a library is built: a card that
+  changes it is refused, with the `--param` that builds the other one. A sweep of one in a
+  mixed-signal design is refused (run it once per value with `--param`).
+* Analog integers of more than 64 bits, except as the operand of a comparison, of `&&` and
+  `||` or of an operation with a real, and where an integer variable takes them (`VA0902`).
+* A net that an out-of-context declaration makes continuous (`electrical u.l.a;`) and that the
+  instance's own digital behaviour uses.
 * Protected envelopes: no asymmetric methods and no optional ciphers (`VA1503`); vamsc
   does not encrypt.
 
@@ -2119,29 +2119,12 @@ Run time:
 
 Compiler:
 
-* `--eval` prints the Jacobian of the autodiff pass, which emits no derivative through a
-  `calln` or `callop`: for `I(a,b) <+ sinh(V(a,b)) + 2 * V(a,b)` it prints `d/dV(a) = 2`
-  (checked for this README). `--run`, the interpreter, and the CFG kernels differentiate
-  on their own and are right.
-* `--passes=...,if-convert` on a module with memory variables crashes (checked for this
-  README on `tests/run/retained_variable.va`): `runIfConvert` builds its module by hand and
-  does not copy the whole header. The back end never runs if-conversion on such a module
-  (it goes to the CFG kernels), so only an explicit `--passes` reaches this.
 * The planned packer's cost model is a per-op constant with every lane assumed extracted,
   and it does not pack comparisons or `select`.
-* What is still not exact: `--fast-math` gives up exactness by design; a constant domain error (`ln(-1.0)`) folds to NaN instead of being diagnosed.
+* What is still not exact: `--fast-math` gives up exactness by design.
 * Every instance is still flattened by copying its tokens and parsing them again
   (`docs/notes/hir-flatten.md` has the design of templates).
 * Only the host CPU and the two GPU targets can be compiled for.
-* Loose ends the documentation cannot fix: `vamsc --version` still says "(skeleton)";
-  `--help` describes `--emit=exe` as "an executable that evaluates the top module" and
-  `--run` as running "on the reference interpreter" (both now do more), does not list
-  `--vpi-testbench` or `--keep-trivia`, and says RTLIL goes to `<name>.il` (it goes to
-  standard output without `-o`); the header comment of `defs/digital_systf.def` points to
-  `Sim::execSysTask` in `src/run/digital_systf.cpp` (now `Kernel::execSysTask`,
-  `src/dig/systf.cpp`); the comment of the `MathN` class in `defs/builtins.def` says the
-  class is the interpreter's only (the CFG kernels compile it); `VAMS_CONTRACT_VERSION`
-  stayed `0.12.0` when `VAMS_ABI_VERSION` became 13.
 
 Suggested order of work:
 

@@ -476,12 +476,11 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       for (HParam& p : m.params) p.compileTime = true;
   if (!c.shapeNames.empty())
     for (HModule& m : c.hir.modules)
-      for (HParam& p : m.params) p.shape = c.shapeNames.contains(std::string(c.strings.str(p.name)));
+      for (HParam& p : m.params) p.shape = c.shapeNames.contains(std::string(c.strings.str(m.name)) + "." + std::string(c.strings.str(p.name)));
   size_t n = c.hir.modules.size();
   if (c.language == Language::Verilog) {   // no analog IR: `--run`, programs and libraries come from the digital simulator's elaboration
     if (!wants(Stage::Emit)) return;
-    if (o.emit == EmitKind::Osdi) c.diags.report(DiagId::Unimplemented).arg("an OSDI device from a Verilog design");
-    else if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
+    if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
     return;
   }
   c.amir.modules.resize(n);
@@ -609,6 +608,7 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   tb.input = options.inputs[0];
   tb.title = std::filesystem::path(options.inputs[0]).stem().string();
   tb.diagnostics = diagnostics;
+  tb.set = options.runParams;
   RunOptions ro;
   runTimescale(c, module, ro);
   tb.timeUnit = ro.timeUnit, tb.timePrecision = ro.timePrecision;
@@ -626,6 +626,7 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   // The cards the runner will ask for without --param (`//! param`, then each combination
   // of the `//! psweep` values), bound here where dependent defaults can be evaluated.
   if (auto parsed = parseTestbench(text)) {
+    if (mixedWithDigital(c) && tb.unsupported.empty()) tb.unsupported = mixedSweepRefused(c, module, *parsed);
     // An alias sets its parameter (LRM 3.4.7): the runner names the parameter in the card.
     auto paramName = [&](const std::string& name) -> std::string {
       for (const DeviceParam& p : device.params())
@@ -665,6 +666,58 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
     }
   }
   return tb;
+}
+// `//! psweep` of parameters the structure of the top module depends on: the module once more
+// for each combination of their values, as `vamsc --run` does it (src/run/run.cpp).
+bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& top, const Options& options, ThreadPool* pool, std::vector<std::string>& objects, std::string& err) {
+  size_t module = 0;
+  while (c.strings.str(c.hir.modules[module].name) != top) ++module;
+  const std::vector<std::string> names = structuralParams(c, module);
+  if (names.empty()) return true;
+  auto shapeOf = [&](const std::vector<std::pair<std::string, double>>& settings) {
+    ShapeValues shape;
+    for (const std::string& name : names)
+      for (const auto& [set, value] : settings)
+        if (set == name && (shape.empty() || shape.back().first != name)) shape.emplace_back(name, value);
+        else if (set == name) shape.back().second = value;
+    return shape;
+  };
+  std::vector<std::pair<std::string, double>> first;   // what the module is compiled with already
+  if (auto parsed = parseTestbench(tb.text))
+    for (const TbParam& p : parsed->params)
+      if (!p.values.empty()) first.emplace_back(p.name, p.values[0]);
+  first.insert(first.end(), tb.set.begin(), tb.set.end());
+  tb.given = shapeOf(first);
+  std::vector<ShapeValues> made{tb.given};
+  for (const TestbenchEmbed::Card& card : tb.cards) {
+    auto settings = card.settings;
+    settings.insert(settings.end(), tb.set.begin(), tb.set.end());
+    const ShapeValues shape = shapeOf(settings);
+    if (std::ranges::contains(made, shape)) continue;
+    if (made.size() == StructuredDevice::kMost) {
+      err += "vamsc: `//! psweep` asks for more than " + std::to_string(StructuredDevice::kMost) + " structures of module `" + top + "`\n";
+      return false;
+    }
+    made.push_back(shape);
+    Options one = options;
+    one.inputs = {options.inputs[0]};
+    one.runParams.insert(one.runParams.end(), shape.begin(), shape.end());
+    one.codegen.symbolSuffix = "$s" + std::to_string(made.size());
+    std::vector<std::unique_ptr<Compilation>> unit;
+    unit.push_back(std::make_unique<Compilation>(one));
+    runPipeline(*unit[0], pool);
+    if (unit[0]->diags.hasErrors()) {
+      renderCompilationDiagnostics(*unit[0], RenderOptions{}, false, err);
+      return false;
+    }
+    std::optional<TestbenchEmbed> s = testbenchEmbed(unit, top, options, std::string());
+    if (!s) continue;
+    s->given = shape;
+    s->suffix = one.codegen.symbolSuffix;
+    objects.insert(objects.end(), std::make_move_iterator(unit[0]->objects.begin()), std::make_move_iterator(unit[0]->objects.end()));
+    tb.structures.push_back(std::move(*s));
+  }
+  return true;
 }
 }  // namespace
 
@@ -746,6 +799,23 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   RenderOptions render;
   render.format = options.errorFormat;
   render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
+  // A check of Verilog is its elaboration by the digital simulator, which knows all of the
+  // language; its files are one compilation unit. The analog forms are not made for it.
+  if (options.emit == EmitKind::None && !options.run && options.codegen.gpu.empty() && static_cast<int>(options.stopAfter) > static_cast<int>(Stage::Parse)) {
+    Options verilog = options, others = options;
+    std::erase_if(verilog.inputs, [&](const std::string& input) { return languageFor(options, input) != Language::Verilog; });
+    std::erase_if(others.inputs, [&](const std::string& input) { return languageFor(options, input) == Language::Verilog; });
+    if (!verilog.inputs.empty()) {
+      if (const std::string form = !options.dump.empty() ? "--dump=" + options.dump : !options.evalPoint.empty() ? "--eval" : ""; !form.empty()) {
+        err += "vamsc: " + form + ": this form exists for analog modules, `" + verilog.inputs[0] + "` is Verilog\n";
+        return 2;
+      }
+      verilog.stopAfter = Stage::Elab;
+      verilog.stopAfterSet = true;
+      const int status = runDigital(verilog, out, err, stderrIsTerminal);
+      return others.inputs.empty() ? status : std::max(status, compileInputs(others, pool, out, err, stderrIsTerminal));
+    }
+  }
   // Every input is its own compilation unit with its own tables, so units share nothing
   // and can be compiled on separate threads: one queue takes every input's front end, and
   // from it their codegen units and LLVM modules (base/work_queue.h), so all threads are
@@ -768,6 +838,10 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) && !options.run &&
       languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalLibrary(options, out, err, stderrIsTerminal);
+  if (options.emit == EmitKind::Osdi && !options.run && languageFor(options, options.inputs[0]) == Language::Verilog) {
+    err += "error[VA0902]: an OSDI device from a Verilog design is not implemented yet: OSDI has no digital half\n";
+    return 1;
+  }
   bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;
   // VPI hook: an analog run's applications are loaded before semantic analysis, so the
   // analog system tasks and functions they register are known (Verilog-AMS 12.32).
@@ -892,6 +966,7 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       // as the interpreter's device has them, and what the compiler printed.
       std::optional<TestbenchEmbed> tb;
       if (options.emit == EmitKind::Executable) tb = testbenchEmbed(units, top, options, diagnosticsOnly);
+      if (tb && !mixedWithDigital(*units[0]) && !addStructures(*tb, *units[0], top, options, pool, objects, err)) return 1;
       // The digital half of a split mixed-signal design (src/backend/digital_exe.cpp, backend-digital hook).
       if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, tb->mixed, objects, err)) return 1;
       TestbenchEmbed::Mixed half;   // a shared library's (vams_library_mixed)

@@ -281,10 +281,12 @@ class Preprocessor {
     std::vector<std::string> candidates;
     const std::string& self = sm_.path(from);
     size_t slash = self.find_last_of('/');
-    candidates.push_back((slash == std::string::npos ? std::string() : self.substr(0, slash + 1)) + name);
-    if (fileDirs_)
+    const bool absolute = name.starts_with('/');
+    candidates.push_back((absolute || slash == std::string::npos ? std::string() : self.substr(0, slash + 1)) + name);
+    if (fileDirs_ && !absolute)
       for (const std::string& dir : *fileDirs_) candidates.push_back(dir + "/" + name);
-    for (const std::string& dir : opts_.includeDirs) candidates.push_back(dir + "/" + name);
+    if (!absolute)
+      for (const std::string& dir : opts_.includeDirs) candidates.push_back(dir + "/" + name);
     // The other spellings models use for the two standard files (LRM Annex D): a file of the
     // written name comes first, wherever it is; then the standard file.
     if (std::string_view standard = standardFile(name); !standard.empty() && standard != name)

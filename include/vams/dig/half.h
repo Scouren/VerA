@@ -44,8 +44,7 @@ class KernelHalf : public DigitalHalf {
     ev.kind = Event::VpiMarker;
     k_->schedule(std::max(at, k_->now), std::move(ev), 0);
   }
-  bool file(int64_t fd, std::string& path, bool& write) const override { return k_->fio.file(static_cast<uint32_t>(fd), path, write); }
-  void closeFile(int64_t fd) override { k_->fio.close(static_cast<uint32_t>(fd)); }
+  sim::FileTable* files() override { return &k_->fio; }
 
  protected:
   uint32_t handle(uint32_t sig) const { return sig < handles_.size() ? handles_[sig] : kNone32; }

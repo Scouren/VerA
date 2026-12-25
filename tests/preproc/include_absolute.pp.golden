@@ -1,0 +1,5 @@
+KwModule `module`
+Identifier `include_absolute`
+Semi `;`
+KwEndmodule `endmodule`
+Eof

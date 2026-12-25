@@ -299,6 +299,8 @@ struct Elaborator {
   bool strictTop = false;        // no top-level module is an error (a simulation needs one), not a warning
   bool hideUnnamedGen = false;   // resolvePath does not enter an unnamed generate block from outside (12.4.2); a client that reports this itself leaves it off
   std::unordered_set<uint32_t> pendingTops;                 // the names of the top-level modules (12.2.1 defparam paths)                           // instantiateModule of an element of an array of instances                           // elabGenerate of an `else if` / directly nested case
+  std::unordered_map<uint32_t, std::vector<uint32_t>> genblkNames;                  // module or block node -> the names it declares that look like `genblk<n>`
+  const std::vector<uint32_t>& declaredGenblks(uint32_t defNode);
   std::unordered_map<uint32_t, uint32_t> genblkCounter;                            // scope -> generate constructs seen (12.4.3 numbering)
   std::unordered_map<uint64_t, uint32_t> blockScopes;                              // (parent scope, node) -> scope
 
@@ -346,6 +348,7 @@ struct Elaborator {
   uint32_t stringCall(Sys f, const std::vector<uint32_t>& args, uint32_t node);
   uint32_t noString(uint32_t expr, const char* where);   // an operand that cannot be a string
   uint32_t finish(uint32_t expr) { return fixWidth(expr, exprs[expr].width, exprs[expr].isSigned()); }   // a self-determined operand
+  bool integralIndex(uint32_t index, std::string_view name);   // reports a real one (4.8.1)
   uint32_t selectOf(uint32_t scope, uint32_t base, Dim range, bool hasRange, const std::vector<PathComp>& comps, size_t from, uint32_t rangeNode, uint32_t node,
                     std::string_view name, bool constant);
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;   // the declarations an expression reads

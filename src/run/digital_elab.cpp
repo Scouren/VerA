@@ -8,7 +8,7 @@ namespace vams::dig {
 
 Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
          std::string& output, const elab::Options& eo)
-    : elab::Elaborator(a, t, s, st, tv, eo, d), Kernel(Elaborator::design, st, output), options(o) {
+    : elab::ParamsetElab(a, t, s, st, tv, eo, d), Kernel(Elaborator::design, st, output), options(o) {
   eventBudget = o.eventBudget;
   if (o.verify) verifier = verifyOrEnd;
   vamsFormats = eo.analogMath;   // Verilog-AMS

@@ -52,6 +52,8 @@ int64_t evalLong(AOp op, int64_t x, int64_t y) {
     case AOp::Shl: return shlInt64(x, y);
     case AOp::LShr: return lshrInt64(x, y);
     case AOp::AShr: return ashrInt64(x, y);
+    case AOp::UDiv: return udivInt64(x, y);
+    case AOp::UMod: return umodInt64(x, y);
     default: ice("evalArith: this op has no 64-bit integer value");
   }
 }

@@ -1,7 +1,13 @@
 # Designs with many copies of a module (branch hierarchy, December 25)
 
-The specification is `swarm/specs/hierarchy.md`. Done: H1 (quadratic steps), H2 (the state table), H6 (digital literals). The unit of the front end is still the
-flat module (H3), and a body with control flow or memory is still compiled once per instance (H4).
+The specification is `swarm/specs/hierarchy.md`. Done: H1 (quadratic steps), H2 (the state table), H6 (digital literals), and instead of H3 to H5 a re-roller that takes
+variables in memory, and the tables of a design as bytes.
+
+## Why there is no body per class (H3 to H5), measured on December 25
+1,000 MOS-like cells take 4,820 M instructions: LLVM 53 %, our back end 30 %, the front end 16 %. One body per class with instances as rows would save about 700 M (15 %)
+for some 1,500 lines and a way to be silently wrong (a word missing in the key of a class); its rows in the back end perhaps 800 M more. When it was designed the quadratic steps
+still hid that: they were most of what it seemed to save. In mixed designs the split is 0.09 s of 10.5 s. What compiled once per instance did so because the re-roller refused
+the body, and that needs no new representation: 1,000 comparators with their digital half went from 7.7 to 0.5 s with stores in it. What would speak for H3 again is memory (10,000 cells: 0.9 GB).
 
 ## Rules that keep it linear
 * **Dominators** are a tree (`ir::Dominators`, ir_core.h), of the graph or, with `reverse`, of its exits; the one implementation for all bodies of AMIR. "On every path" is
@@ -14,6 +20,17 @@ flat module (H3), and a body with control flow or memory is still compiled once 
 * **`AmirModule::ddts`** says of a ddt() what a runner and OSDI ask (tolerance, whether it is an unknown for the host). Nothing behind lowering reads HIR expressions.
 * **A digital literal** is read once per syntax node (`Elaborator::literal`); every use has a row of its own, as `fixWidth` changes rows in place, but one constant, and one more per
   width it is extended to. The constant of a parameter stays its own: an SDF file changes it. So "more digits than its size" is said once, not per instance.
+
+## Variables in memory in the re-roller (src/backend/reroll.h)
+* A variable that the body stores belongs to one component: its store and all that reads it are tied together. The class has a variable of its own, gathered before the call and scattered after it.
+* Refused: a store under a condition, a second store, a load after the store, arrays, strings, 64-bit integers. What is left reads the last accepted point and writes the next one, so no order matters.
+* An OSDI device with such variables is not re-rolled: its observer (`splitObservers`) leaves out of an iterate what no equation reads.
+* Bits: `rerolled_instances_have_their_own_variables`. Run time against straight-line code, one circuit, AVX-512: 30 cells with three variables 504 -> 251 ns; 300 comparators and RC cells 4.35 -> 3.65 us;
+  30 of them 270 -> 315 ns (linear cells: the tables cost more than they save there).
+
+## Tables (Unit::table, Texts in llvm_unit.h)
+A table without addresses is one constant of bytes, laid out as the C structure that reads it; names are one constant, and tables of addresses in it. LLVM still reads and writes a byte in about 150
+instructions each (bitcode), 8 % of the 1,000 cells; constants of 64-bit words are no better.
 
 `vamsc-bench --check` holds four shapes of design ("scale.*") to it: four times the parts, at most five times the instructions and allocations. No baseline: the two counts are compared
 with each other. `vamsc-bench --source scale-SHAPE:N` prints one.

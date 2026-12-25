@@ -103,33 +103,34 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
                             LLVMValueRef eventModel = nullptr) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
-  auto stringTable = [&](const std::vector<Symbol>& names, const char* label) -> LLVMValueRef {
-    if (names.empty()) return null;
-    std::vector<LLVMValueRef> e;
-    for (Symbol s : names) e.push_back(x.cstring(strings.str(s)));
-    return x.privateConstant(LLVMConstArray2(x.ptr, e.data(), e.size()), label);
-  };
   // The names, counts and defaults come from the module as lowered (`am`): a module that
   // only has the point form has no kernel plan.
   const AmirModule* am = a.source;
+  Texts texts(x);
+  std::vector<uint32_t> nodeAt, paramAt, metaAt;
+  std::vector<std::array<uint32_t, 3>> opvarAt;   // name, desc, units
+  const std::vector<Opvars::Var> outputs = am && a.nodeTable ? opvarsOf(*am, *a.nodeTable).vars : std::vector<Opvars::Var>();
+  if (am) {
+    const size_t nets = am->nets.size(), nodes = a.nodeTable ? a.nodeTable->size() : nets + am->flows.size();
+    for (size_t i = 0; i < nodes; ++i) nodeAt.push_back(texts.put(a.nodeTable ? std::string_view(a.nodeTable->names[i]) : i < nets ? strings.str(am->nets[i]) : std::string_view("flow" + std::to_string(i - nets))));
+    for (Symbol s : am->params) paramAt.push_back(texts.put(strings.str(s)));
+    auto written = [&](Symbol s) { return texts.put(s.valid() ? strings.str(s) : std::string_view()); };
+    for (const Opvars::Var& v : outputs) opvarAt.push_back({written(v.memory->name), written(v.desc), written(v.units)});
+    if (a.input)
+      for (const ModelInput::Meta& r : a.input->meta)
+        metaAt.insert(metaAt.end(), {texts.put(r.kind), texts.put(r.name), r.hasDesc ? texts.put(r.desc) : kNone32, r.hasUnits ? texts.put(r.units) : kNone32});
+  }
   const uint32_t numNets = am ? static_cast<uint32_t>(am->nets.size()) : 0, numContribs = am ? contributionCount(*am) : 0;
   LLVMValueRef defaults = null, contribs = null;
-  if (am && !am->paramDefaults.empty()) {
-    std::vector<LLVMValueRef> e;
-    for (double v : am->paramDefaults) e.push_back(LLVMConstReal(x.f64, v));
-    defaults = x.privateConstant(LLVMConstArray2(x.f64, e.data(), e.size()), ".defaults");
-  }
+  if (am) defaults = x.table(am->paramDefaults, ".defaults", 8);
   if (numContribs != 0) {
-    std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
-    LLVMTypeRef contribTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
-    std::vector<LLVMValueRef> e;
+    std::vector<vams_contribution> e;
     for (const ir::Inst& in : am->body.insts) {
       AOp op = static_cast<AOp>(in.op);
       if (op != AOp::ContribFlow && op != AOp::ContribPotential) continue;
-      std::array<LLVMValueRef, 3> v{x.ci32(op == AOp::ContribFlow), x.ci32(in.a), x.ci32(in.b)};   // kNone32 is -1: ground
-      e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
+      e.push_back({op == AOp::ContribFlow, static_cast<int32_t>(in.a), static_cast<int32_t>(in.b)});   // kNone32 is -1: ground
     }
-    contribs = x.privateConstant(LLVMConstArray2(contribTy, e.data(), e.size()), ".contribs");
+    contribs = x.table(e, ".contribs", 4);
   }
   // Node form: which nets are ports, the Jacobian pattern, parameter types and ranges.
   LLVMValueRef nodeFlags = null, entries = null, paramInfo = null, missing = null, nodeNames = null, flows = null, pointMissing = null, stateInit = null;
@@ -147,45 +148,32 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       numFlows = static_cast<uint32_t>(am->flows.size());   // the point form's unknowns: nets, then the flows
       numNodes = numNets + numFlows;
     }
-    if (numNodes != 0) {
-      std::vector<LLVMValueRef> e, names;
+    {
+      std::vector<uint8_t> e;
       for (uint32_t i = 0; i < numNodes; ++i) {
         uint32_t flags = i < terminals ? 1u : 0u;   // VAMS_NODE_*
         if (t) flags |= (t->resist[i] ? 2u : 0u) | (t->react[i] ? 4u : 0u) | (i >= t->nets && i < t->nets + t->flows ? 8u : 0u) | (i >= t->nets + t->flows ? 16u : 0u);
-        e.push_back(LLVMConstInt(x.i8, flags, 0));
-        names.push_back(x.cstring(t ? std::string(t->names[i]) : i < numNets ? std::string(strings.str(am->nets[i])) : "flow" + std::to_string(i - numNets)));
+        e.push_back(static_cast<uint8_t>(flags));
       }
-      nodeFlags = x.privateConstant(LLVMConstArray2(x.i8, e.data(), e.size()), ".node_flags");
-      nodeNames = x.privateConstant(LLVMConstArray2(x.ptr, names.data(), names.size()), ".node_names");
+      nodeFlags = x.table(e, ".node_flags", 1);
+      nodeNames = texts.addresses(nodeAt, ".node_names");
     }
     if (t && !t->entries.empty()) {
-      std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
-      LLVMTypeRef entryTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
-      std::vector<LLVMValueRef> e;
+      std::vector<vams_jacobian_entry> e;
       for (const NodeEntry& en : t->entries) {
         uint32_t flags = (en.resist ? 1u : 0u) | (en.react ? 2u : 0u) | (en.resist ? uint32_t(idx(en.resistTime)) << 4 : 0u) | (en.react ? uint32_t(idx(en.reactTime)) << 6 : 0u);   // VAMS_JAC_*
-        std::array<LLVMValueRef, 3> v{x.ci32(en.row), x.ci32(en.col), x.ci32(flags)};
-        e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
+        e.push_back({en.row, en.col, flags});
       }
-      entries = x.privateConstant(LLVMConstArray2(entryTy, e.data(), e.size()), ".jac_entries");
+      entries = x.table(e, ".jac_entries", 4);
       numEntries = static_cast<uint32_t>(t->entries.size());
     }
     if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->oneByOne ? 4u : 0u);   // VAMS_NODES_*
     const std::vector<AmirModule::FlowBranch>& flowBranches = t ? t->flowBranches : am->flows;
-    if (!flowBranches.empty()) {
-      std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
-      LLVMTypeRef flowTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
-      std::vector<LLVMValueRef> e;
-      for (const AmirModule::FlowBranch& f : flowBranches) {
-        std::array<LLVMValueRef, 3> v{x.ci32(f.pos), x.ci32(f.neg), x.ci32(f.probeOnly ? 1u : 0u)};   // kNone32 is -1: ground; VAMS_FLOW_PROBE_ONLY
-        e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
-      }
-      flows = x.privateConstant(LLVMConstArray2(flowTy, e.data(), e.size()), ".flows");
-    }
+    std::vector<vams_flow> branches;
+    for (const AmirModule::FlowBranch& f : flowBranches) branches.push_back({static_cast<int32_t>(f.pos), static_cast<int32_t>(f.neg), f.probeOnly ? VAMS_FLOW_PROBE_ONLY : 0u});   // kNone32 is -1: ground
+    flows = x.table(branches, ".flows", 4);
     if (!am->params.empty()) {
-      std::array<LLVMTypeRef, 4> fields{x.f64, x.f64, x.i32, x.i32};
-      LLVMTypeRef infoTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
-      std::vector<LLVMValueRef> e;
+      std::vector<vams_param_info> e;
       // A parameter the structure depends on (a generate condition, an array bound), and one whose
       // value was used at compile time and that the code does not read: a card may not change it.
       std::vector<uint8_t> read(am->params.size(), 0);
@@ -199,10 +187,9 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
         const HParam* declared = a.hir && i < a.hir->params.size() ? &a.hir->params[i] : nullptr;
         if (declared && declared->shape) pi.flags |= VAMS_PARAM_STRUCTURE;
         if ((pi.flags & VAMS_PARAM_STRUCTURE) || (!read[i] && (!declared || declared->compileTime))) pi.flags |= VAMS_PARAM_SHAPE;
-        std::array<LLVMValueRef, 4> v{LLVMConstReal(x.f64, pi.lo), LLVMConstReal(x.f64, pi.hi), x.ci32(pi.flags), x.ci32(0)};
-        e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
+        e.push_back({pi.lo, pi.hi, pi.flags, 0});
       }
-      paramInfo = x.privateConstant(LLVMConstArray2(infoTy, e.data(), e.size()), ".param_info");
+      paramInfo = x.table(e, ".param_info", 8);
     }
     if (!a.point && !a.pointMissing.empty()) pointMissing = x.cstring(a.pointMissing);
     // The state after a reset: the memory variables' initial values, then the lengths of
@@ -253,33 +240,33 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       return LLVMConstStructInContext(x.c, f.data(), static_cast<unsigned>(f.size()), 0);
     };
     auto array = [&](std::vector<LLVMValueRef>& e, const char* label) { return e.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(e[0]), e.data(), e.size()), label); };
-    if (numNodes != 0) {
-      std::vector<LLVMValueRef> tol, set;
+    {
+      std::vector<double> tol, set;
       for (uint32_t i = 0; i < numNodes; ++i) {
         bool flow = t && i >= t->nets && i < t->nets + t->flows, implicit = t && i >= t->nets + t->flows;
         double v = a.abstol && i < a.abstol->size() && !implicit ? (*a.abstol)[i] : implicit ? 0.0 : flow ? 1e-12 : 1e-6;
         double n = a.nodeset && i < a.nodeset->size() && !implicit ? (*a.nodeset)[i] : std::nan("");
-        tol.push_back(LLVMConstReal(x.f64, v));
-        set.push_back(LLVMConstReal(x.f64, n));
+        tol.push_back(v);
+        set.push_back(n);
       }
-      abstolTable = array(tol, ".node_abstol");
-      nodesetTable = array(set, ".node_nodeset");
+      abstolTable = x.table(tol, ".node_abstol", 8);
+      nodesetTable = x.table(set, ".node_nodeset", 8);
     }
     if (t) {
-      std::vector<LLVMValueRef> e;
+      std::vector<vams_charge_site> charges;
       for (uint32_t i = 0; i < t->size(); ++i)
-        if (t->react[i]) e.push_back(i32s({x.ci32(i), x.ci32(1), x.ci32(VAMS_SITE_LTE), x.ci32(0)}));
-      numChargeSites = static_cast<uint32_t>(e.size());
-      chargeSites = array(e, ".charge_sites");
-      e.clear();
+        if (t->react[i]) charges.push_back({i, 1, VAMS_SITE_LTE, 0});
+      numChargeSites = static_cast<uint32_t>(charges.size());
+      chargeSites = x.table(charges, ".charge_sites", 4);
+      std::vector<LLVMValueRef> e;
       for (const NodeTable::Limit& l : t->limits) e.push_back(i32s({x.cstring(l.function), x.ci32(l.kind), x.ci32(l.nargs)}));
       numLimits = static_cast<uint32_t>(e.size());
       limits = array(e, ".limits");
       e.clear();
-      for (const NodeTable::Collapsible& c : t->collapsible) e.push_back(i32s({x.ci32(c.node), x.ci32(node(c.into)), x.ci32(c.flow), x.ci32(c.direct ? VAMS_COLLAPSE_FLOW : 0)}));
-      numCollapsible = static_cast<uint32_t>(e.size());
-      collapsible = array(e, ".collapsible");
-      e.clear();
+      std::vector<vams_collapsible> shorts;
+      for (const NodeTable::Collapsible& c : t->collapsible) shorts.push_back({c.node, node(c.into), c.flow, c.direct ? uint32_t(VAMS_COLLAPSE_FLOW) : 0u});
+      numCollapsible = static_cast<uint32_t>(shorts.size());
+      collapsible = x.table(shorts, ".collapsible", 4);
       for (const NodeTable::Source& n : t->noise) e.push_back(i32s({x.cstring(n.name), x.ci32(node(n.pos)), x.ci32(node(n.neg)), x.ci32(n.kind), x.ci32(n.site)}));
       numNoise = static_cast<uint32_t>(e.size());
       noise = array(e, ".noise");
@@ -287,20 +274,19 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       for (const NodeTable::Source& n : t->ac) e.push_back(i32s({x.cstring(n.name), x.ci32(node(n.pos)), x.ci32(node(n.neg))}));
       numAc = static_cast<uint32_t>(e.size());
       ac = array(e, ".ac");
-      e.clear();
-      for (const NodeTable::Dyn& dy : t->dyn) e.push_back(i32s({x.ci32(dy.row), x.ci32(dy.col), x.ci32(dy.site), x.ci32(0)}));
-      numAcDyn = static_cast<uint32_t>(e.size());
+      std::vector<vams_ac_dyn> delays;
+      for (const NodeTable::Dyn& dy : t->dyn) delays.push_back({dy.row, dy.col, dy.site, 0});
+      numAcDyn = static_cast<uint32_t>(delays.size());
       numAcDynSites = t->dynSites;
-      acDyn = array(e, ".ac_dyn");
+      acDyn = x.table(delays, ".ac_dyn", 4);
       if (!t->oneByOne && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
     }
     // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
     if (t) {
       std::vector<LLVMValueRef> e;
-      for (const Opvars::Var& v : opvarsOf(*am, *t).vars) {
-        const AmirModule::MemoryVar& mv = *v.memory;
-        auto text = [&](Symbol s) { return x.cstring(s.valid() ? strings.str(s) : std::string_view()); };
-        e.push_back(i32s({x.cstring(strings.str(mv.name)), text(v.desc), text(v.units), x.ci32(mv.first), x.ci32(mv.type == Type::Integer ? VAMS_PARAM_INTEGER : 0u)}));
+      for (size_t k = 0; k < outputs.size(); ++k) {
+        const AmirModule::MemoryVar& mv = *outputs[k].memory;
+        e.push_back(i32s({texts.at(opvarAt[k][0]), texts.at(opvarAt[k][1]), texts.at(opvarAt[k][2]), x.ci32(mv.first), x.ci32(mv.type == Type::Integer ? VAMS_PARAM_INTEGER : 0u)}));
       }
       numOpvars = static_cast<uint32_t>(e.size());
       opvars = array(e, ".opvars");
@@ -354,7 +340,6 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     LLVMSetVisibility(contract, LLVMHiddenVisibility);
   }
 
-  static const std::vector<Symbol> kNoNames;
   std::vector<LLVMValueRef> fields{
       x.ci32(VAMS_ABI_VERSION),
       x.ci32(x.target.vectorWidth),
@@ -365,8 +350,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       x.ci32(a.cache),
       x.ci32((x.opt.freezeParams ? 1u : 0u) | (a.needsEnv ? 2u : 0u) | contractFlags),   // VAMS_FLAG_*
       x.ci32(0),
-      stringTable(am ? am->nets : kNoNames, ".nets"),
-      stringTable(am ? am->params : kNoNames, ".params"),
+      numNets ? nodeNames : null,   // the first of the nodes
+      texts.addresses(paramAt, ".params"),
       defaults,
       contribs,
       fnOrNull(a.setup),
@@ -448,20 +433,11 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     fields.push_back(fnOrNull(a.noise));
   }
   {   // ABI 13: ddt$k's tolerances and the desc/units rows
-    std::vector<LLVMValueRef> tol, meta;
-    if (a.input && am) {
-      for (double v : a.input->ddtAbstol) tol.push_back(LLVMConstReal(x.f64, v));
-      for (const ModelInput::Meta& r : a.input->meta) {
-        meta.push_back(x.cstring(r.kind));
-        meta.push_back(x.cstring(r.name));
-        meta.push_back(r.hasDesc ? x.cstring(r.desc) : LLVMConstNull(x.ptr));
-        meta.push_back(r.hasUnits ? x.cstring(r.units) : LLVMConstNull(x.ptr));
-      }
-    }
+    const std::vector<double> tol = a.input && am ? a.input->ddtAbstol : std::vector<double>();
     fields.push_back(x.ci32(static_cast<uint32_t>(tol.size())));
-    fields.push_back(x.ci32(static_cast<uint32_t>(meta.size() / 4)));
-    fields.push_back(tol.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.f64, tol.data(), tol.size()), ".ddt_abstol"));
-    fields.push_back(meta.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, meta.data(), meta.size()), ".meta"));
+    fields.push_back(x.ci32(static_cast<uint32_t>(metaAt.size() / 4)));
+    fields.push_back(x.table(tol, ".ddt_abstol", 8));
+    fields.push_back(texts.addresses(metaAt, ".meta"));
   }
   {   // ABI 14: the GPU images are objects of their own (compileGpuBlob); here, their addresses
     std::vector<LLVMValueRef> images;

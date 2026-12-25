@@ -158,9 +158,7 @@ struct Direct {
     LLVMPositionBuilderAtEnd(b, done);
   }
   LLVMValueRef numbers(const std::vector<uint32_t>& v) {   // a constant table
-    std::vector<LLVMValueRef> e;
-    for (uint32_t n : v) e.push_back(x.ci32(n));
-    return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".osdi_index");
+    return x.table(v, ".osdi_index", 4);
   }
   LLVMValueRef entryOf(LLVMValueRef table, LLVMValueRef k) { return LLVMBuildZExt(b, load(x.i32, LLVMBuildGEP2(b, x.i32, table, &k, 1, "")), x.i64, ""); }
   // body(k) for the elements 0 .. n-1 that are wanted, in order: a loop for a long run, straight code for a short
@@ -665,8 +663,14 @@ struct Direct {
 LLVMValueRef table(Unit& x, LLVMValueRef init, const std::string& name) {
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), name.c_str());
   LLVMSetInitializer(g, init);
+  LLVMSetAlignment(g, 8);
   x.exported(g);
   return g;
+}
+
+template <class T>
+LLVMValueRef bytes(Unit& x, const std::vector<T>& v) {   // a table without addresses (Unit::table)
+  return LLVMConstStringInContext(x.c, reinterpret_cast<const char*>(v.data()), static_cast<unsigned>(v.size() * sizeof(T)), 1);
 }
 
 }  // namespace
@@ -689,6 +693,35 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   LLVMValueRef null = LLVMConstNull(x.ptr);
   LLVMValueRef empty = x.cstring(""), volt = x.cstring("V"), ampere = x.cstring("A");
   auto node = [](uint32_t n) { return n == kNone32 ? OSDI_NO_OFFSET : n; };
+  // The names of the nodes; of the parameters, $mfactor and the op-vars, each with its aliases (`aliasparam`) behind it;
+  // and what the parameters and op-vars say of themselves.
+  const Opvars opvars = opvarsOf(m, t);
+  Texts texts(x);
+  struct Named {
+    uint32_t first, aliases;   // of `names`
+    uint32_t description, units;
+  };
+  std::vector<uint32_t> nodeNames, names;
+  std::vector<Named> named;
+  for (const std::string& s : t.names) nodeNames.push_back(texts.put(s));
+  {
+    std::vector<std::vector<Symbol>> aliases(params + 1);   // the last: of $mfactor
+    for (size_t k = 0; hir && k < hir->aliases.size(); ++k)
+      if (const HAlias& a = hir->aliases[k]; a.param < params) aliases[a.param].push_back(a.name);
+      else if (a.param == kNone32 && a.system.valid() && strings.str(a.system) == "$mfactor") aliases[params].push_back(a.name);
+    auto add = [&](std::string_view text, Symbol description, Symbol units, std::span<const Symbol> others) {
+      auto written = [&](Symbol s) { return s.valid() ? texts.put(strings.str(s)) : kNone32; };
+      named.push_back({static_cast<uint32_t>(names.size()), static_cast<uint32_t>(others.size()), written(description), written(units)});
+      names.push_back(texts.put(text));
+      for (Symbol s : others) names.push_back(texts.put(strings.str(s)));
+    };
+    for (uint32_t i = 0; i < params; ++i) {
+      const HParam* p = hir && i < hir->params.size() ? &hir->params[i] : nullptr;
+      add(strings.str(m.params[i]), p ? p->desc : Symbol(), p ? p->units : Symbol(), aliases[i]);
+    }
+    add("$mfactor", Symbol(), Symbol(), aliases[params]);
+    for (uint32_t k = 0; k < opvars.outputs; ++k) add(strings.str(opvars.vars[k].memory->name), opvars.vars[k].desc, opvars.vars[k].units, {});
+  }
 
   // OsdiNode { name, units, residual_units, resist_residual_off, react_residual_off, resist_limit_rhs_off, react_limit_rhs_off, is_flow }
   // A net: its potential, its row a flow. A branch flow: its flow, its row a branch equation
@@ -702,7 +735,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       bool flow = i >= nets && i < nets + t.flows, implicit = i >= nets + t.flows;
       auto unitsOf = [&](const std::vector<ModelInput::Nature>& of, LLVMValueRef otherwise) { return i < of.size() && !of[i].units.empty() ? x.cstring(of[i].units) : otherwise; };
       LLVMValueRef units = implicit ? empty : unitsOf(in.unknownNature, flow ? ampere : volt), residual = implicit ? empty : unitsOf(in.residualNature, flow ? volt : ampere);
-      std::array<LLVMValueRef, 8> v{x.cstring(t.names[i]), units, residual, x.ci32(l.inst_res + 8 * i), x.ci32(charge ? l.inst_q + 8 * i : OSDI_NO_OFFSET),
+      std::array<LLVMValueRef, 8> v{texts.at(nodeNames[i]), units, residual, x.ci32(l.inst_res + 8 * i), x.ci32(charge ? l.inst_q + 8 * i : OSDI_NO_OFFSET),
                                     x.ci32(limits ? l.inst_lim_res + 8 * i : OSDI_NO_OFFSET), x.ci32(limits && charge ? l.inst_lim_q + 8 * i : OSDI_NO_OFFSET), LLVMConstInt(x.i8, flow ? 1 : 0, 0)};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 8, 0));
     }
@@ -710,28 +743,19 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   }
   // OsdiJacobianEntry { {node_1 = row, node_2 = column}, react_ptr_off, flags }
   {
-    std::array<LLVMTypeRef, 4> fields{x.i32, x.i32, x.i32, x.i32};
-    LLVMTypeRef entryTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
-    std::vector<LLVMValueRef> e;
+    std::vector<OsdiJacobianEntry> e;
     for (uint32_t i = 0; i < entries; ++i) {
       const NodeEntry& en = t.entries[i];
       uint32_t flags = (en.resist ? JACOBIAN_ENTRY_RESIST : 0u) | (en.react ? JACOBIAN_ENTRY_REACT : 0u);
-      std::array<LLVMValueRef, 4> v{x.ci32(en.row), x.ci32(en.col), x.ci32(en.react ? l.inst_react_ptr + static_cast<uint32_t>(sizeof(double*)) * t.reactAt(i) : OSDI_NO_OFFSET), x.ci32(flags)};
-      e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
+      e.push_back({{en.row, en.col}, en.react ? l.inst_react_ptr + static_cast<uint32_t>(sizeof(double*)) * t.reactAt(i) : OSDI_NO_OFFSET, flags});
     }
-    table(x, LLVMConstArray2(entryTy, e.data(), e.size()), name + "_osdi_entries");
+    table(x, bytes(x, e), name + "_osdi_entries");
   }
   // OsdiNodePair[]: two per collapsible branch: (node, into) and (flow, ground)
   if (collapsible) {
-    std::array<LLVMTypeRef, 2> fields{x.i32, x.i32};
-    LLVMTypeRef pairTy = LLVMStructTypeInContext(x.c, fields.data(), 2, 0);
-    std::vector<LLVMValueRef> e;
-    for (const NodeTable::Collapsible& c : t.collapsible) {
-      std::array<LLVMValueRef, 2> a{x.ci32(c.node), x.ci32(node(c.into))}, b{x.ci32(c.flow), x.ci32(OSDI_NO_OFFSET)};
-      e.push_back(LLVMConstStructInContext(x.c, a.data(), 2, 0));
-      e.push_back(LLVMConstStructInContext(x.c, b.data(), 2, 0));
-    }
-    table(x, LLVMConstArray2(pairTy, e.data(), e.size()), name + "_osdi_collapsible");
+    std::vector<OsdiNodePair> e;
+    for (const NodeTable::Collapsible& c : t.collapsible) e.push_back({c.node, node(c.into)}), e.push_back({c.flow, OSDI_NO_OFFSET});
+    table(x, bytes(x, e), name + "_osdi_collapsible");
   }
   // OsdiNoiseSource { name, {node_1, node_2} }
   if (!t.noise.empty()) {
@@ -745,43 +769,30 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
     table(x, LLVMConstArray2(noiseTy, e.data(), e.size()), name + "_osdi_noise");
   }
   // OsdiParamOpvar { name (array of 1 + num_alias strings), num_alias, description, units, flags, len }
-  // Aliases (`aliasparam`): further names of the parameter, or of $mfactor.
-  const Opvars opvars = opvarsOf(m, t);
   {
     std::array<LLVMTypeRef, 6> fields{x.ptr, x.i32, x.ptr, x.ptr, x.i32, x.i32};
     LLVMTypeRef paramTy = LLVMStructTypeInContext(x.c, fields.data(), 6, 0);
-    struct Names {
-      LLVMValueRef array;
-      uint32_t aliases;
-    };
-    auto names = [&](std::string_view text, uint32_t param = kNone32, bool system = false) {
-      std::vector<LLVMValueRef> e{x.cstring(text)};
-      if (hir)
-        for (const HAlias& a : hir->aliases)
-          if (system ? a.param == kNone32 && a.system.valid() && strings.str(a.system) == text : param != kNone32 && a.param == param) e.push_back(x.cstring(strings.str(a.name)));
-      LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMArrayType2(x.ptr, e.size()), ".osdi_names");
-      LLVMSetInitializer(g, LLVMConstArray2(x.ptr, e.data(), e.size()));
-      LLVMSetLinkage(g, LLVMPrivateLinkage);
-      return Names{g, static_cast<uint32_t>(e.size() - 1)};
-    };
-    auto text = [&](Symbol s) { return s.valid() ? x.cstring(strings.str(s)) : empty; };
-    auto record = [&](const Names& n, LLVMValueRef description, LLVMValueRef units, uint32_t flags) {
-      std::array<LLVMValueRef, 6> v{n.array, x.ci32(n.aliases), description, units, x.ci32(flags), x.ci32(0)};
-      return LLVMConstStructInContext(x.c, v.data(), 6, 0);
-    };
-    std::vector<Names> nameOf;
-    for (uint32_t i = 0; i < params; ++i) nameOf.push_back(names(strings.str(m.params[i]), i));
+    LLVMValueRef all = texts.addresses(names, ".osdi_names");
     std::vector<LLVMValueRef> e;
-    auto parameter = [&](uint32_t i, uint32_t kind) {
-      const HParam* p = hir && i < hir->params.size() ? &hir->params[i] : nullptr;
-      const uint32_t type = !p ? PARA_TY_REAL : p->type == Type::Integer ? PARA_TY_INT : p->type == Type::String ? PARA_TY_STR : PARA_TY_REAL;   // a 64-bit integer: real (OSDI's integers have 32 bits)
-      e.push_back(record(nameOf[i], p ? text(p->desc) : empty, p ? text(p->units) : empty, type | kind));
+    auto record = [&](uint32_t k, uint32_t flags) {
+      const Named& n = named[k];
+      auto text = [&](uint32_t at) { return at == kNone32 ? empty : texts.at(at); };
+      LLVMValueRef first = x.ci64(n.first);
+      std::array<LLVMValueRef, 6> v{LLVMConstInBoundsGEP2(x.ptr, all, &first, 1), x.ci32(n.aliases), k == params ? x.cstring("multiplicity") : text(n.description), text(n.units), x.ci32(flags), x.ci32(0)};
+      e.push_back(LLVMConstStructInContext(x.c, v.data(), 6, 0));
     };
-    for (uint32_t i = 0; i < params; ++i) parameter(i, PARA_KIND_INST);
-    e.push_back(record(names("$mfactor", kNone32, true), x.cstring("multiplicity"), empty, PARA_TY_REAL | PARA_KIND_INST));
-    for (uint32_t i = 0; i < params; ++i) parameter(i, PARA_KIND_MODEL);
+    auto parameters = [&](uint32_t kind) {
+      for (uint32_t i = 0; i < params; ++i) {
+        const HParam* p = hir && i < hir->params.size() ? &hir->params[i] : nullptr;
+        const uint32_t type = !p ? PARA_TY_REAL : p->type == Type::Integer ? PARA_TY_INT : p->type == Type::String ? PARA_TY_STR : PARA_TY_REAL;   // a 64-bit integer: real (OSDI's integers have 32 bits)
+        record(i, type | kind);
+      }
+    };
+    parameters(PARA_KIND_INST);
+    record(params, PARA_TY_REAL | PARA_KIND_INST);
+    parameters(PARA_KIND_MODEL);
     // Op-vars: a double each, read through access(): what the last evaluation left there
-    for (uint32_t k = 0; k < opvars.outputs; ++k) e.push_back(record(names(strings.str(opvars.vars[k].memory->name)), text(opvars.vars[k].desc), text(opvars.vars[k].units), PARA_TY_REAL | PARA_KIND_OPVAR));
+    for (uint32_t k = 0; k < opvars.outputs; ++k) record(params + 1 + k, PARA_TY_REAL | PARA_KIND_OPVAR);
     table(x, LLVMConstArray2(paramTy, e.data(), e.size()), name + "_osdi_params");
   }
   // What 0.4 and 0.5 add: the unknowns the model reads, each against ground (a host may keep
@@ -789,9 +800,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   // the instance keeps each Jacobian value.
   if (x.opt.osdiVersion >= 4) {
     auto words = [&](const std::vector<uint32_t>& v, const char* suffix) {
-      std::vector<LLVMValueRef> e;
-      for (uint32_t w : v) e.push_back(x.ci32(w));
-      if (!e.empty()) table(x, LLVMConstArray2(x.i32, e.data(), e.size()), name + suffix);
+      if (!v.empty()) table(x, bytes(x, v), name + suffix);
     };
     std::vector<uint32_t> inputs, kinds, values;
     for (uint32_t i = 0; i < nets + t.flows; ++i) inputs.push_back(i), inputs.push_back(OSDI_NO_OFFSET);

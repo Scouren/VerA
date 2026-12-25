@@ -100,6 +100,48 @@ struct RunnerCore {
     return kRunOk;
   }
 
+  // The held unknowns at time t: `bias` one value, `wave` piecewise linear between the declared
+  // points (a short list holds its last value). At a declared time the value is that of the
+  // segment that ends there, exactly.
+  std::vector<Held> biases, waves;
+  std::vector<double> times;   // the declared points
+  size_t segment = 1;          // the first of them, from the second on, that is not before the last t (times.size(): none)
+  void findSegment(double t) {
+    const size_t n = times.size();
+    if (segment > 1 && t <= times[segment - 1])   // back: a rejected step, a new analysis
+      segment = static_cast<size_t>(std::lower_bound(times.begin() + 1, times.begin() + static_cast<std::ptrdiff_t>(segment), t) - times.begin());
+    while (segment < n && times[segment] < t) ++segment;
+  }
+  void applyWaves(double t) {
+    findSegment(t);
+    for (const Held& h : waves) {
+      const std::vector<double>& v = h.binding->values;
+      const size_t n = std::min(v.size(), times.size()), k = segment - 1;
+      double value = v.back();
+      if (n > 0 && t <= times[0]) {
+        value = v[0];
+      } else if (segment < n && t == times[segment]) {
+        value = v[segment];
+      } else if (segment < n) {
+        const double span = times[segment] - times[k];
+        value = v[k] + (v[segment] - v[k]) * (t - times[k]) / span;
+      }
+      x[h.index] = h.sign * value;
+    }
+  }
+  // Where the step from the accepted point (at `from`) towards `to` ends: at the breakpoint the
+  // point asked for (a timer's time, a corner of `transition`: LRM 5.10.3.3, 4.5.8), and no longer than
+  // its $bound_step, or than the shortest step there is where that is longer (LRM 9.17.2).
+  double stepEnd(double from, double to, double breakpoint, double bound) const {
+    const double tol = 1e-12 * std::fabs(to);
+    if (breakpoint > from + tol && breakpoint < to - tol) to = breakpoint;
+    if (bound < to - from) {
+      const double h = std::max(bound, 1e-9 * (times.back() - times.front()));
+      if (h < (to - from) * (1 - 1e-9)) to = from + h;
+    }
+    return to;
+  }
+
   // Parameter values: defaults, then `//! param`, then the current psweep values, then --param.
   bool card(const std::vector<std::pair<std::string, double>>& psweep) {
     std::vector<ParamSetting> settings;
@@ -198,6 +240,37 @@ struct RunnerCore {
   // Newton's method on the unknowns that no directive holds. Returns false (with the
   // message printed) if it fails. `r` is the evaluation at the solution.
   // $fatal at an iterate ends the run, a solution or not (LRM 9.7.3).
+  // The equations hold, not only the last step was small (LRM 8.3.3): what a free row is off by is
+  // explained by errors of the unknowns within their tolerances. Where the Jacobian vanishes (a
+  // saturated tanh) the step is 0 or endless and says nothing. The equation of an unknown
+  // without a potential is no equation.
+  size_t unsatisfied = 0;   // the row that is not
+  bool satisfied(const DeviceResult& r) {
+    const size_t nU = unknowns.size();
+    auto slack = [&](const double* row, size_t j) { return std::fabs(row[j]) * (unknowns[j].abstol + 1e-6 * std::fabs(x[j])); };
+    for (uint32_t i : freeIdx) {
+      if (std::isinf(unknowns[i].abstol)) continue;
+      const double* row = r.jacobian.data() + i * nU;
+      const double off = std::fabs(r.residual[i]);
+      if (off <= slack(row, i)) continue;   // the usual case: its own unknown explains it
+      double sum = 0.0;
+      for (size_t j = 0; j < nU; ++j)
+        if (row[j] != 0.0 && !std::isinf(unknowns[j].abstol)) sum += slack(row, j);
+      if (!(off <= sum)) return unsatisfied = i, false;
+    }
+    return true;
+  }
+  // The device is linear: its derivatives elsewhere are those of `r`. Only then does an equation that
+  // contradicts the others at an iterate do so everywhere.
+  bool linear(PointInfo& pi, const DeviceResult& r) {
+    const std::vector<double> at = x;
+    for (size_t i : freeIdx) x[i] += 1.0 + 0.5 * std::fabs(x[i]);
+    DeviceResult there;
+    evalAt(pi, there);
+    x = at;
+    return there.jacobian == r.jacobian;
+  }
+
   int iterations = 0;              // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
   std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
   std::vector<double> b;           // the Newton step
@@ -265,11 +338,12 @@ struct RunnerCore {
         if (!(std::fabs(b[j]) <= tol)) converged = false;
         if (ratio > worstRatio || !std::isfinite(b[j])) worstRatio = ratio, worst = i;
       }
+      bool still = true;   // the iterate still moves
       for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];   // the update is always taken
       if (converged && !r.limited && !r.vetoed) {
         double size = 0.0;
         for (double v : x) size = std::max(size, std::fabs(v));
-        if (left.significant(size)) {
+        if (left.significant(size) && linear(pi, r)) {
           out += "error: the equations of module `" + module + "` have no solution at this point: the one of `" + unknowns[freeIdx[left.equation]].name +
                  "` contradicts the others (a loop of potential sources, or a flow that has nowhere to go)\n";
           status = kRunFailed;
@@ -280,10 +354,12 @@ struct RunnerCore {
         // the point ($discontinuity(-1)), the iteration goes on.
         evalAt(pi, r);
         if (!checkEval(r)) return false;
-        if (!r.vetoed) return true;
+        if (!r.vetoed && satisfied(r)) return true;
+        still = false;
       }
       if (iteration + 1 == kMaxIterations) {
-        out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: x[" + unknowns[worst].name + "] still moving\n";
+        out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: " +
+               (still ? "x[" + unknowns[worst].name + "] still moving\n" : "the equation of `" + unknowns[unsatisfied].name + "` is off by " + sci(r.residual[unsatisfied]) + "\n");
         status = kRunFailed;
         return false;
       }

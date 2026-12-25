@@ -1,0 +1,17 @@
+//@ args: --run
+//@ exit: 1
+// A point is a solution when the unknowns have settled and the flows balance (LRM 8.3.3). Here nothing balances: 1 uA
+// into a junction that takes 1e-14 A at the most.
+//! solve
+//! print none
+`include "disciplines.vams"
+module dc_no_solution();
+  electrical a;
+  ground g;
+  electrical g;
+  analog begin
+    I(g, a) <+ 1e-6;
+    I(a, g) <+ 1e-14 * (1.0 - exp(-V(a) / 0.02585));
+    $strobe("V(a) = %g", V(a));
+  end
+endmodule

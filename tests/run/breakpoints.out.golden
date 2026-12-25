@@ -1,0 +1,5 @@
+area of the pulse ok=1 got=50 want=50
+crossing ok=1 got=310 want=310
+longest step in 0.1u ok=1 got=100 want=100
+first step after a bound of 0 ok=1 got=1 want=1
+end ok=1 got=3000 want=3000

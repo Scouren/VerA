@@ -1,0 +1,27 @@
+//@ args: --run
+// A number drawn at an iterate that is no solution, or in a step that is rejected, is given back: the draws of the
+// accepted points are the first 14 numbers of the sequence (an evaluation that is not accepted leaves no trace,
+// sim/device.h). The junction takes several iterations, `cross` with a tolerance rejects two steps.
+//! solve
+//! print none
+//! time 0, 1n, 2n, 3n, 4n
+//! wave V(p) = 0.2, 0.9, 0.1, 0.9, 0.3
+`include "disciplines.vams"
+module random_state(p);
+  inout p;
+  electrical p;
+  electrical a;
+  ground g;
+  electrical g;
+  integer hits, draws, once, twice, last;
+  analog begin
+    @(cross(V(p) - 0.5, +1, 1p)) hits = hits + 1;
+    I(a, g) <+ 1e-14 * (limexp(V(a) / 0.0258) - 1.0) - 1e-3 * V(p);
+    once = $random;
+    twice = $random;
+    draws = draws + 1;
+    $strobe("draws=%0d differ=%0d repeated=%0d", draws, once != twice, once == last || twice == last);
+    last = twice;
+    @(final_step) $strobe("hits=%0d draws=%0d twice=%0d", hits, draws, twice);
+  end
+endmodule

@@ -700,7 +700,7 @@ struct Planner {
         Expr r;
         r.op = EOp::Resolve, r.width = width, r.a = static_cast<uint32_t>(k.extra.size()), r.node = node;
         k.extra.push_back(static_cast<uint32_t>(list.size()));
-        k.extra.insert(k.extra.end(), list.begin(), list.end());
+        k.extra.append(list.begin(), list.end());
         ContAssign a;
         a.expr = w.add(r), a.scope = scope, a.node = node;
         LVal l;

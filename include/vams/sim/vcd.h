@@ -7,6 +7,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,7 +38,11 @@ class DumpFile {
   void put(std::string_view s);
   void line(const std::string& s);
   void stamp();
+  void write();                                   // what `buffer_` holds, to the file
   std::FILE* f_ = nullptr;
+  static constexpr size_t kBuffer = 1 << 16;
+  std::unique_ptr<char[]> buffer_;                // of an open file
+  size_t used_ = 0;                               // ... of it
   uint64_t size_ = 0, limit_ = 0, pendingTime_ = 0, lastTime_ = 0;
   bool timePending_ = false, inSection_ = false, stopped_ = false, anyTime_ = false;
 };
@@ -52,7 +57,12 @@ class VcdWriter : public DumpFile {
   uint32_t var(std::string_view type, uint32_t width, std::string_view name, std::string_view range, Kind kind);
 
   // ---- value changes (18.2.1) ----
-  void value(uint32_t var, const LogicVec& v);    // vector or scalar
+  void value(uint32_t var, const LogicVec& v) {   // vector or scalar
+    if (inSection_ || !vars_[var].written || !(vars_[var].last == v)) change(vars_[var], v);
+  }
+  void bits(uint32_t var, uint64_t a, uint64_t b) {   // ... of at most 64 bits
+    if (Var& v = vars_[var]; inSection_ || !v.written || ((v.last.a()[0] ^ a) | (v.last.b()[0] ^ b))) changeBits(v, a, b);
+  }
   void real(uint32_t var, double r);
   void event(uint32_t var);
   void unknown(uint32_t var);                      // x (in a $dumpoff section)
@@ -64,8 +74,13 @@ class VcdWriter : public DumpFile {
   static std::string realText(double r);
 
  private:
+  struct Var;
+  void change(Var& var, const LogicVec& v);
+  void changeBits(Var& var, uint64_t a, uint64_t b);
   struct Var {
     std::string code;
+    char tail[8] = {};   // the code and the end of the line
+    uint8_t tailSize = 0;
     uint32_t width = 1;
     Kind kind = Kind::Vector;
     bool written = false;

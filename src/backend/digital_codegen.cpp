@@ -31,6 +31,7 @@
 #include "llvm_unit.h"
 #include "vams/dig/canon.h"
 #include "vams/dig/fuse.h"
+#include "vams/dig/operands.h"
 
 namespace vams::be {
 namespace {
@@ -623,7 +624,7 @@ struct Gen {
       std::set<uint32_t> read;
       for (const auto& u : cycles->uniformList) read.insert(u[1]);
       for (uint32_t o : written)
-        if (img.plan.objFan.begin(o) != img.plan.objFan.end(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
+        if (img.plan.toLogic(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
       for (uint32_t o : written) {
         if (!e.vars.count(o)) e.vars[o], e.objs.push_back(o);
         for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s) e.fires |= 1u << s->target;
@@ -634,6 +635,7 @@ struct Gen {
       for (const CycleComponent& c : cycles->comps)
         for (uint32_t o : c.clockInputs)
           if (auto v = e.vars.find(o); v != e.vars.end() && v->second.input < 32) e.clockInputs |= 1u << v->second.input;
+      for (const CycleComponent& c : cycles->comps) way = way && !(c.ordered & e.fires);   // (`pending` does not say who came first)
       return !way || e.inputs > 32 || !(e.fires || e.clockInputs);
     });
     return all;
@@ -650,6 +652,27 @@ struct Gen {
   }
   LLVMValueRef get(LLVMTypeRef ty, LLVMValueRef p) { return LLVMBuildLoad2(B(), ty, p, ""); }
   void set(LLVMValueRef p, LLVMValueRef v) { LLVMBuildStore(B(), v, p); }
+  // The element that a list of index expressions names, 0 if there is none, and whether there is one.
+  std::pair<LLVMValueRef, LLVMValueRef> element(uint32_t o, uint32_t list) {
+    const elab::Decl& d = img.objects[o];
+    LLVMValueRef elem = c64(0), good = LLVMConstInt(x.i1, 1, 0);
+    for (uint32_t k = 0; k < img.extra[list]; ++k) {
+      LLVMValueRef known;
+      LLVMValueRef i = index(img.extra[list + 1 + k], known);
+      const elab::Dim& dim = d.dims[k];
+      const int64_t lo = std::min(dim.left, dim.right), hi = std::max(dim.left, dim.right);
+      LLVMValueRef in = LLVMBuildAnd(B(), LLVMBuildICmp(B(), LLVMIntSGE, i, c64(static_cast<uint64_t>(lo)), ""), LLVMBuildICmp(B(), LLVMIntSLE, i, c64(static_cast<uint64_t>(hi)), ""), "");
+      good = LLVMBuildAnd(B(), good, LLVMBuildAnd(B(), known, in, ""), "");
+      // Elements in declaration order: the left bound first (ExprEval::elemIndex).
+      LLVMValueRef pos = dim.left >= dim.right ? LLVMBuildSub(B(), c64(static_cast<uint64_t>(dim.left)), i, "") : LLVMBuildSub(B(), i, c64(static_cast<uint64_t>(dim.left)), "");
+      elem = LLVMBuildAdd(B(), LLVMBuildMul(B(), elem, c64(dim.size()), ""), pos, "");
+    }
+    return {LLVMBuildSelect(B(), good, elem, c64(0), ""), good};
+  }
+  LLVMValueRef elementCell(uint32_t o, LLVMValueRef elem) {
+    LLVMValueRef byte = LLVMBuildMul(B(), elem, c64(sizeof(LogicVec)), ""), base = cellOf(o);
+    return LLVMBuildGEP2(B(), x.i8, base, &byte, 1, "");
+  }
   LLVMValueRef cellOf(uint32_t o) {
     LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
     return cellAt(vals, o, sizeof(LogicVec), planeOffset());
@@ -754,9 +777,9 @@ struct Gen {
     if (s != end) unless(eq0(And(v.b, c64(1))), pc, *back);
     LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
     LLVMValueRef changed = ne0(Or(Xor(oa, v.a), Xor(ob, v.b)));
-    if (var.input != kNone32 && img.plan.objFan.begin(o) != img.plan.objFan.end(o)) {
+    if (var.input != kNone32 && img.plan.toLogic(o)) {
       LLVMValueRef first = LLVMBuildAnd(B(), changed, LLVMBuildICmp(B(), LLVMIntEQ, get(x.i32, e.pending), x.ci32(0), ""), "");
-      set(e.netFirst, LLVMBuildOr(B(), get(x.i32, e.netFirst), LLVMBuildZExt(B(), first, x.i32, ""), ""));
+      if (!img.plan.late) set(e.netFirst, LLVMBuildOr(B(), get(x.i32, e.netFirst), LLVMBuildZExt(B(), first, x.i32, ""), ""));
     }
     if (var.input != kNone32) set(e.unsettled, LLVMBuildOr(B(), get(x.i32, e.unsettled), LLVMBuildSelect(B(), changed, x.ci32(1u << var.input), x.ci32(0), ""), ""));
     if (s != end) {
@@ -839,6 +862,10 @@ struct Gen {
         });
       }
     };
+    if (img.plan.apart & e.fires) {   // (Kernel::cycleGroup)
+      LLVMValueRef two = LLVMBuildAnd(B(), p, x.ci32(img.plan.apart), "");
+      unless(LLVMBuildICmp(B(), LLVMIntULE, LLVMBuildAnd(B(), two, LLVMBuildSub(B(), two, x.ci32(1), ""), ""), x.ci32(0), ""), pc, back);
+    }
     when(nonzero(p), [&] {
       each(true);
       when(nonzero(get(x.i32, e.looked)), [&] {
@@ -1249,30 +1276,14 @@ struct Gen {
       case EOp::ReadElem: {
         uint32_t o = rep(e.a);
         const elab::Decl& d = img.objects[o];
-        uint32_t n = img.extra[e.b];
-        LLVMValueRef elem = cv(0), good = LLVMConstInt(x.i1, 1, 0);
-        for (uint32_t k = 0; k < n; ++k) {
-          LLVMValueRef known;
-          LLVMValueRef i = index(img.extra[e.b + 1 + k], known);
-          const elab::Dim& dim = d.dims[k];
-          int64_t lo = std::min(dim.left, dim.right), hi = std::max(dim.left, dim.right);
-          LLVMValueRef in = And(LLVMBuildICmp(B(), LLVMIntSGE, i, cv(static_cast<uint64_t>(lo)), ""), LLVMBuildICmp(B(), LLVMIntSLE, i, cv(static_cast<uint64_t>(hi)), ""));
-          good = And(good, And(known, in));
-          // Elements in declaration order: the left bound first (ExprEval::elemIndex).
-          LLVMValueRef pos = dim.left >= dim.right ? LLVMBuildSub(B(), cv(static_cast<uint64_t>(dim.left)), i, "") : LLVMBuildSub(B(), i, cv(static_cast<uint64_t>(dim.left)), "");
-          elem = LLVMBuildAdd(B(), LLVMBuildMul(B(), elem, cv(dim.size()), ""), pos, "");
-        }
-        elem = sel(good, elem, cv(0));
+        auto [elem, good] = element(o, e.b);
         if (xp && isDerived(o)) {
           if (uint32_t fixed; dig::constantElement(img, o, e.b, fixed)) return fixed < d.count ? readExpress(o, fixed) : Val{m, m};
           Val v = readExpress(o, elem);
           return Val{sel(good, v.a, m), sel(good, v.b, m)};
         }
         if (!lanes) touch(o, elem);
-        LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
-        LLVMValueRef base = cellAt(vals, o, sizeof(LogicVec), planeOffset());
-        LLVMValueRef byte = LLVMBuildMul(B(), elem, cv(sizeof(LogicVec)), "");
-        LLVMValueRef cell = LLVMBuildGEP2(B(), x.i8, base, &byte, 1, "");
+        LLVMValueRef cell = elementCell(o, elem);
         LLVMValueRef ca = LLVMBuildLoad2(B(), x.i64, cell, ""), cb = LLVMBuildLoad2(B(), x.i64, at(cell, 8), "");
         return Val{sel(good, ca, m), sel(good, cb, m)};
       }
@@ -1350,7 +1361,12 @@ struct Gen {
           s1 = Or(s1, And(on, one)), s0 = Or(s0, And(on, nil));
           p1 = Or(p1, Or(And(on, v.b), And(dim, Not1(nil)))), p0 = Or(p0, Or(And(on, v.b), And(dim, Not1(one))));
         }
-        LLVMValueRef one = And(s1, Not1(Or(s0, p0))), nil = And(s0, Not1(Or(s1, p1))), none = Not1(Or(Or(s0, s1), Or(p0, p1))), x1 = Not1(Or(Or(one, nil), none));
+        LLVMValueRef one = And(s1, Not1(Or(s0, p0))), nil = And(s0, Not1(Or(s1, p1))), none = Not1(Or(Or(s0, s1), Or(p0, p1)));
+        if (e.c == 1) one = Not1(Or(s0, p0)), none = zero;
+        if (e.c == 2) nil = Not1(Or(s1, p1)), none = zero;
+        if (e.c == 3) nil = s0;
+        if (e.c == 4) one = s1;
+        LLVMValueRef x1 = Not1(Or(Or(one, nil), none));
         return Val{Or(one, x1), Or(none, x1)};
       }
       case EOp::Repl: {
@@ -1913,8 +1929,9 @@ struct Gen {
   }
 };
 
-
 #include "digital_fuse.h"
+
+static constexpr size_t kMostBody = 12000;   // instructions of a function with many branches that is compiled as well as LLVM can
 
 // ---- the two-state batch: N copies of the design, one per SIMD lane -----------------------------------
 // vams_digital.batch_init / batch_eval (runtime/vams_model.h): word k of copy i at
@@ -2637,6 +2654,16 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     if (!groupFn[gi]) groupFn[gi] = g.exprFn(id, groups[gi].canon.get());
     else ++sharedExprs;
     exprs[id] = groupFn[gi];
+  }
+
+  // LLVM's work on a function grows with its instructions times its blocks (the ranges in which values live): one with the text of many calls,
+  // branches and all, is compiled quickly rather than well. (Long runs without branches are cut: llvm_split.cpp.)
+  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
+    const bool hot = LLVMGetStringAttributeAtIndex(f, LLVMAttributeFunctionIndex, kCycleFunction.data(), static_cast<unsigned>(kCycleFunction.size()));
+    if (const size_t size = instructionCount(f); !coldFunction(f) && size > kMostBody && size * LLVMCountBasicBlocks(f) > (hot ? 300'000'000 : 40'000'000)) x.attr(f, kColdFunction, "");
+    // The nets of a value change dump are as many as the design has: beside what it costs to write their changes, how they are computed is little.
+    size_t length;
+    if (!image.plan.dumped.empty() && !coldFunction(f) && std::string_view(LLVMGetValueName2(f, &length)).find("_view_") != std::string_view::npos && instructionCount(f) > kMostBody / 8) x.attr(f, kColdFunction, "");
   }
 
   LLVMValueRef blob = x.privateConstant(LLVMConstStringInContext(x.c, bytes.data(), static_cast<unsigned>(bytes.size()), 1), "vd_image");

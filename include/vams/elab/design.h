@@ -337,7 +337,8 @@ enum class EOp : uint8_t {
   SysCall,     // a = system function id (elab/systf.h); b = extra -> [n, argument expr or Empty...]; c = syntax node
   Scope,       // a = scope id: only as an argument of a system task ($dumpvars(1, top.u))
   Empty,       // a blank argument of a system task
-  Resolve,     // a = extra -> [2n, (value, enable)...]: what a wire with n strong drivers has (7.9): the plan's own (dig/plan.h), of `assign` (enable: Empty) and bufif1
+  Resolve,     // a = extra -> [2n, (value, enable)...]: what a wire with n strong drivers has (7.9): the plan's own (dig/plan.h), of `assign` (enable: Empty) and bufif1;
+               // c = 1 where nobody drives something weaker pulls the net to 1, 2 to 0; 3 a `wand`, 4 a `wor` (4.6.2)
 };
 enum : uint8_t { EF_Signed = 1, EF_Real = 2, EF_String = 4, EF_Unsized = 8, EF_Lvalue = 16, EF_StrId = 32 };   // EF_StrId: the value is of type string (VarType::String)
 struct Expr {

@@ -860,7 +860,7 @@ void Kernel::runThread(uint32_t tid) {
     segment_ = !vpiOn;
     const int status = runCode(th);
     segment_ = false;
-    if (!direct_.empty()) runDirect();
+    if (!direct_.empty() && !finished) runDirect();   // ($finish: nothing else runs)
     if (status == 2) {
       Thread& t = threads[tid];
       reportNoProgress(codes[t.code].ins[std::min<size_t>(t.pc, codes[t.code].ins.size() - 1)].node);
@@ -1467,7 +1467,8 @@ void Kernel::execute(Event& ev) {
   // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
   // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
   // So does a group whose clock comes from that logic, or changed together with what it reads.
-  if (reader && planRun.sweepQueued) planEvent(sweepEvent_);
+  // (Not one that begins: `reg a = 0, b = 1; wire c = f(a);` with a function that reads `b` has both.)
+  if (reader && planRun.sweepQueued && !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0)) planEvent(sweepEvent_);
   if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();   // somebody may look (cycle.cpp)
   switch (ev.kind) {
@@ -1567,7 +1568,7 @@ void Kernel::execute(Event& ev) {
 // The running thread is all there is: time goes on to where it wakes up, in the same call.
 bool Kernel::skipAhead(uint64_t ticks) {
   uint64_t next;
-  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dump.requested || dump.started || !dumpPorts.empty()) return false;
+  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dumping() || !dumpPorts.empty()) return false;
   if (sched.nextAfterNow(next) && next <= now + ticks) return false;
   if (cycle.stale && !cycle.hide) settleForReaders();   // the thread goes on without an event: it may look (Kernel::execute)
   quiet_ = false;
@@ -1655,6 +1656,11 @@ void Kernel::start() {
   bindDriverAccess();   // Verilog-AMS 9.22 (driver_access.cpp): nothing without connect modules
   for (uint32_t i = 0; i < objects.size(); ++i)
     if (!ort(i).ready && !objects[i].isAuto) initObject(i);
+  for (auto [o, bits] : plan.unseen)
+    for (uint32_t e = 0; e < objects[o].count && objRt[o].slot != kNone32; ++e) {
+      LogicVec& v = vals[objRt[o].slot + e];
+      for (uint32_t i = 0; i < v.words(); ++i) v.a()[i] &= ~bits, v.b()[i] &= ~bits;
+    }
   hot.vals = vals.data();
   hot.reals = reals.data();
   staticSlot_.assign(objects.size(), kNone32);
@@ -1699,6 +1705,7 @@ void Kernel::start() {
   }
   for (uint32_t u = 0; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32 && (!plan.units[u].proc || plan.units[u].id >= plan.made)) mark(u);
+  startMade();
   for (uint32_t i = 0; i < gates.size(); ++i) {
     gates[i].pending = true;
     Event ev;

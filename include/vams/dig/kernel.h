@@ -518,7 +518,8 @@ struct vd_component {
   enum : uint32_t { kUnknownInputs = 48 };   // of a flow's state: 8 bytes, not 0 while something it reads from outside has unknown bits
   uint32_t flow;               // not 0: a kernel that never stops: its variables may have x and z bits (an Unknown field after each).
                                // + 2: some of its clocks are its own variables, + 4: or nets
-  uint32_t wokenAt, pad;       // Plan::wide: where the state has a bit for each group from the 32nd on that is to run (0: nowhere)
+  uint32_t wokenAt;            // Plan::wide: where the state has a bit for each group from the 32nd on that is to run (0: nowhere)
+  uint32_t ordered;            // its groups that write one memory: a cycle of several does their writes in the order of the groups
   const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop); 0: it is not to be done, 1: it can be; 2 (a `flow`): when
@@ -570,7 +571,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 10;
+  constexpr uint64_t kVersion = 11;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_say)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -726,6 +727,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint32_t> serial;                 // per target: when it last began to wait (as Waiter::serial)
     std::vector<uint8_t> last;                    // per object with a Sense: bit 0 when last looked at
     uint32_t unarmed = 0;                         // processes that have not started
+    uint32_t starting = 0;                        // RunMember events that are queued
     bool sweepQueued = false, inSweep = false, generated = false;
     Thread* thread = nullptr;                     // what a body runs on (none of its own: tid kNone32)
   } planRun;
@@ -748,6 +750,8 @@ struct Kernel : elab::ExprEval {
     };
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
+    bool listed = false;                          // some logic keeps its value until what it names changes (Plan::shortList)
+    bool afterSweep = false;                      // one could not enter for the logic had not settled: when it has
     uint32_t blind = 0;                           // ... and blind
     uint32_t dim = 0;                             // ... and with `unknownInputs`
     uint32_t threads = 1;                         // VAMSC_DIG_THREADS
@@ -907,8 +911,8 @@ struct Kernel : elab::ExprEval {
   void fireWoken(uint32_t mask);                      // the groups that ownEdges names
   void settleCycles();
   void settleForReaders();
-  void settleLeads();
-  void settleLane(uint32_t comp, uint32_t field, uint32_t lane);
+  void settleLeads(bool tell = true);
+  void settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell = true);
   void runPendingInCells(uint32_t comp);
   void capturedWrite(uint32_t obj, uint32_t elem);
   uint64_t cycleAllowed(uint32_t comp, uint32_t fired);
@@ -936,6 +940,7 @@ struct Kernel : elab::ExprEval {
   uint64_t runCycles(uint32_t comp, uint64_t cycles, uint32_t fired, bool watched = false);
   bool clockWindow(Thread& th, uint32_t code);    // the clock's thread at the head of its loop: runs cycles without the event queue
   void startPlan();
+  void startMade();
   [[noreturn]] void planMissed(uint32_t obj);   // the plan did not know somebody would watch it: an internal error
   void mark(uint32_t unit);
   void requestSweep();
@@ -1084,6 +1089,7 @@ struct Kernel : elab::ExprEval {
   // ---- systf.cpp, files.cpp ----
   void execSysTask(const Instr& in, Thread* th);
   // The text the display-family task `sysId` prints for the arguments from `first` on.
+  std::unordered_map<uint32_t, std::string> literals_;   // of constants that are texts in a format: their characters (the entries stay where they are)
   std::string formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node, bool sformat = false);
   double scaledTime(uint32_t scope) const;            // $realtime in the scope's unit
   void display(uint32_t fd, const std::string& text);
@@ -1138,6 +1144,8 @@ struct Kernel : elab::ExprEval {
     std::vector<uint32_t> objs;
     std::vector<DumpVar> vars;
   } dump;
+  // The end of every time step matters: something is written there, or a dump goes on later that shows what the kernels pass over.
+  bool dumping() const { return dump.requested && (!dump.started || !dump.off || plan.shows); }
   sim::VcdWriter vcd;
   // $dumpports (18.3): one extended VCD file per call.
   struct DumpPorts {
@@ -1163,7 +1171,24 @@ struct Kernel : elab::ExprEval {
   void dumpStart();
   void dumpStep();
   void dumpValues(bool all, bool resume = false);
+  void dumpValue(DumpVar& v, bool all, bool resume);
+  // While every component is in (CycleRun::hide): which variables may have changed, by the places of the tiles that differ from
+  // what they were at the last step. The bytes of the state by eights: the variables of each that has some.
+  struct DumpWatch {
+    std::vector<uint64_t> before;            // the state then, of `words`
+    std::vector<const uint8_t*> words;       // the eights of bytes, of the state or of vals, that have a variable
+    std::vector<uint32_t> views;             // CycleRun::outs, one of each view that has a net of the dump
+    Rows<uint32_t> at;                       // per place in `words`: places in dump.vars
+    std::vector<CycleRun::Cell> cells;       // per variable: where it lies, if at most 64 bits wide
+    std::vector<uint32_t> always;            // those that no tile has
+    std::vector<uint64_t> look;              // a bit per variable
+    bool made = false, good = false;         // good: `before` is of the last step
+  } dumpWatch;
+  void watchDump();
+  bool dumpFromTiles();
   void dumpSection(const char* keyword);
+  // The variables that `$dumpvars` with these scopes, each with its levels below, and objects selects (18.1.2); `want`: per scope.
+  std::vector<uint8_t> dumpSelects(const std::vector<std::pair<uint32_t, int64_t>>& from, const std::vector<uint32_t>& objs) const;
 
   // Net delays (7.14): a net's resolved value reaches the net after its delay.
   struct NetDelayRt {

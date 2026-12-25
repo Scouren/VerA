@@ -81,6 +81,7 @@ void Kernel::startCycles() {
   bool own = false;
   for (uint32_t i = 0; i < program->numComponents; ++i) own = own || program->components[i].edges;
   cycle.delay = plan.reach(own), cycle.mayEarly = !program->numLeads && cycle.delay != ~uint64_t(0);
+  cycle.listed = std::ranges::contains(plan.shortList, uint8_t(1));
   cycle.touched.assign(vals.size(), 0);
   cycle.derived.assign(objects.size(), 0);
   cycle.place.assign(objects.size(), {});
@@ -265,11 +266,12 @@ static void copyBits(uint8_t* dst, uint32_t to, const uint8_t* src, uint32_t fro
 // Component i's variables from vals into its tiles: only while nothing waits to change them, and
 // only if none has an x or z bit.
 bool Kernel::enterCycles(uint32_t i) {
-  if (planRun.unarmed || hot.sweepDirty || planRun.sweepQueued || !mayEnter()) return false;
-  if ((dump.requested && (!dump.off || plan.shows)) || !objOverrides.empty() || !afterForce_.empty()) return false;
+  if (planRun.unarmed || !mayEnter()) return false;
+  if (hot.sweepDirty || planRun.sweepQueued) return cycle.afterSweep = true, false;   // (planEvent: a bench that writes the inputs right after the clock)
+  if ((dump.requested && plan.shows) || !objOverrides.empty() || !afterForce_.empty()) return false;
   // A write of one of their variables that is still to come would make it leave at once, and what its
   // groups write too late: after that write, not beside it.
-  if (sched.anyNba([&](const Event& ev) { return ev.kind == Event::Nba && cycle.captured[rep(ev.a)]; })) return false;
+  if (sched.anyNba([&](const Event& ev) { return ev.kind == Event::Nba && cycle.captured[rep(ev.a)]; })) return cycle.afterSweep = true, false;
   if (!loadExternal(i, true, false)) return false;
   const vd_component& c = program->components[i];
   CycleRun::Component& x = cycle.comps[i];
@@ -316,6 +318,7 @@ bool Kernel::enterCycles(uint32_t i) {
       copyBits(cycle.state + x.at + c.fields[k + 1].offset, 0, reinterpret_cast<const uint8_t*>(vals[f.slots[0]].b()), f.depth, f.width);
     }
   if (c.wokenAt) std::memset(cycle.state + x.at + c.wokenAt, 0, 8 * ((plan.groups.size() - 31 + 63) / 64));
+  if (cycle.listed && c.edges) c.edges(cycle.state + x.at, cycle.uniforms, 1, 2, 0);   // what the lists name now: the next value is a change
   x.in = true;
   x.pending = false;
   ++cycle.entered;
@@ -328,7 +331,7 @@ bool Kernel::enterCycles(uint32_t i) {
 }
 
 // One lane of a register or a memory into vals; what reads it is marked.
-void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
+void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell) {
   const vd_component& c = program->components[comp];
   const vd_field& f = c.fields[field];
   const vd_field* unknown = (f.kind == vd_field::Memory && cycle.comps[comp].unknown) || (f.kind == vd_field::Reg && c.flow) ? &f + 1 : nullptr;
@@ -340,7 +343,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
       if (cell.a()[0] == (v >> b & 1) && !cell.b()[0]) continue;
       cell.a()[0] = v >> b & 1;
       cell.b()[0] = 0;
-      markReaders(f.objs[size_t(lane) * f.depth + b], 0, 1);
+      if (tell) markReaders(f.objs[size_t(lane) * f.depth + b], 0, 1);
     }
     return;
   }
@@ -350,7 +353,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
     if (!std::memcmp(cell.a(), a, f.bytes) && !std::memcmp(cell.b(), b, f.bytes)) continue;
     std::memcpy(cell.a(), a, f.bytes);
     std::memcpy(cell.b(), b, f.bytes);
-    markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], ~uint64_t(0));
+    if (tell) markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], ~uint64_t(0));
   }
   for (uint32_t r = 0; !wide(f) && r < f.depth; ++r) {
     uint64_t a = readElem(tile, f, c.tileLanes, r, lane % c.tileLanes), b = unknown ? readElem(tile, *unknown, c.tileLanes, r, lane % c.tileLanes) : 0;
@@ -359,16 +362,16 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
     if (!diff) continue;
     cell.a()[0] = a;
     cell.b()[0] = b;
-    markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], diff);
+    if (tell) markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], diff);
   }
 }
 
 // The registers that lead to a variable somebody waits for, in the order their processes' non-
 // blocking writes would have been made.
-void Kernel::settleLeads() {
+void Kernel::settleLeads(bool tell) {
   for (uint32_t i = 0; i < program->numLeads; ++i) {
     const uint32_t* l = program->leads + 3 * size_t(i);
-    if (cycle.comps[l[0]].in) settleLane(l[0], l[1], l[2]);
+    if (cycle.comps[l[0]].in) settleLane(l[0], l[1], l[2], tell);
   }
 }
 
@@ -413,7 +416,7 @@ void Kernel::unhide() {
   for (auto& [o, at] : cycle.held) loadHeld(o);
   cycle.stale = false;
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
-    if (plan.units[u].id != kNone32 && planRun.ran[u]) mark(u);
+    if (plan.units[u].id != kNone32 && planRun.ran[u] && !plan.shortUnit(u)) mark(u);
   if (hot.sweepDirty) runSweep();
   planRun.sweepQueued = queued;
   for (CycleRun::Before& b : before) {   // ... and what was written since is still to come
@@ -488,12 +491,17 @@ void Kernel::runPendingInCells(uint32_t i) {
     const bool still = std::exchange(cycle.still, true);
     const bool queued = std::exchange(planRun.sweepQueued, true);
     for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
-      if (plan.units[u].id != kNone32 && planRun.ran[u]) mark(u);
+      if (plan.units[u].id != kNone32 && planRun.ran[u] && !plan.shortUnit(u)) mark(u);
     runSweep();
     planRun.sweepQueued = queued;
     cycle.still = still;
   };
+  std::vector<std::pair<uint32_t, LogicVec>> later;   // (what does not follow from the inputs alone: Plan::shortList)
   if (cycle.netLater) {   // the logic has settled on newer inputs since they ran: back to theirs for a moment
+    for (auto& [o, at] : cycle.held) {
+      for (uint32_t e = 0; e < objects[o].count; ++e) later.emplace_back(staticSlot_[o] + e, vals[staticSlot_[o] + e]);
+      loadHeld(o);
+    }
     outside(true);
     sweepAll();
     restore();
@@ -524,6 +532,7 @@ void Kernel::runPendingInCells(uint32_t i) {
   curFrames = savedFrames, curThread = savedThread, curScope = savedScope;
   restore();
   if (!cycle.netLater) return;
+  for (auto& [slot, v] : later) vals[slot] = std::move(v);
   sweepAll();
   for (uint32_t o = 0; o < objects.size(); ++o)   // a clock that a change still to be told of moved: the sweeps here were silent
     if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 && planRun.last[o] != static_cast<uint8_t>(vals[staticSlot_[o]].bit(0))) notify(o, 0, 0);
@@ -606,15 +615,18 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
         continue;
       }
       if (!enterCycles(i)) {
+        if (cycle.afterSweep) continue;
         x.wait = x.backoff;
         x.backoff = std::min<uint64_t>(x.backoff * 2, 1024);
         continue;
       }
     }
-    const uint32_t bit = groupBit(i, group), fired = (x.pending ? x.fired : 0) | bit;
+    const uint32_t bit = groupBit(i, group), before = x.pending ? x.fired : 0, fired = before | bit, ordered = program->components[i].ordered;
+    const bool late = ((bit & ordered) && (before & ordered) > bit) ||   // the memory that they write takes the writes as the clocks came
+                      ((bit & plan.apart) && (before & plan.apart & ~bit));
     // The logic has settled anew while the cycle of a group that ran before waits: this one goes by it.
     const bool loaded = (!cycle.netLater || loadExternal(i, true, x.pending)) && loadExternal(i, false, x.pending);
-    if (!loaded || !cycleAllowed(i, asks(i) ? bit : fired)) {   // an x, or other values than the groups that already ran have seen: vals is right for those that still run
+    if (late || !loaded || !cycleAllowed(i, asks(i) ? bit : fired)) {   // an x, or other values than the groups that already ran have seen: vals is right for those that still run
       cycle.stopped += loaded;
       dropBit(i, group);
       leaveCycles(i);
@@ -793,7 +805,7 @@ void Kernel::capturedWrite(uint32_t obj, uint32_t elem) {
 bool Kernel::clockWindow(Thread& th, uint32_t code) {
   const CycleRun& c = cycle;
   if (c.active != c.comps.size() || c.queued || program->numMembers != plan.members.size() || program->numLeads || !segment_ || !sched.idleNow() || monitor.active || !fmonitors.empty() || finished ||
-      th.tid == kNone32)
+      th.tid == kNone32 || dumping())
     return false;
   const Plan::Clock* clock = nullptr;
   for (const Plan::Clock& x : plan.clocks)
@@ -817,7 +829,7 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
     fired.push_back(mask);
     values.push_back(to == Bit::One);
     some = some || mask;
-    lastFires = mask != 0 || (from != to && plan.objFan.begin(clock->obj) != plan.objFan.end(clock->obj));
+    lastFires = mask != 0 || (from != to && plan.toLogic(clock->obj));
     from = to;
   }
   if (from != start || !some || delayOf(clock->steps[0].delay, clock->scope) == 0) return false;
@@ -840,7 +852,7 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
   if (n < 2) return false;
   // A component with one active edge runs its cycles in one call; else edge by edge.
   std::vector<uint32_t> once(c.comps.size(), 0);
-  if (plan.objFan.begin(clock->obj) != plan.objFan.end(clock->obj) && (c.comps.size() != 1 || !program->components[0].flow)) return false;   // logic that reads the clock
+  if (plan.toLogic(clock->obj) && (c.comps.size() != 1 || !program->components[0].flow)) return false;   // logic that reads the clock
   for (uint32_t i = 0; i < c.comps.size(); ++i) {
     for (uint32_t f : fired)
       if (uint32_t mine = f & program->components[i].groups) {

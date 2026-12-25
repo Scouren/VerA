@@ -496,6 +496,12 @@ struct FlowBody {
       });
     } else {
       bodyOf[u] = needText(d.codeOf(un.id), u);
+      if (k.plan.shortUnit(u))   // it looks at what it waits for (Flow::listed), before all else
+        for (const EventItem& i : d.itemsOf(un.id))
+          demand(i.expr, [&](uint32_t v, uint32_t o, uint32_t elem) {
+            if (collecting) readOut.insert(Ref{o, elem});
+            needUnit(v, Reader{{0, 0}, kNone32});
+          });
     }
     inputsFirst.push_back(u);
   }
@@ -818,11 +824,17 @@ struct FlowBody {
       p1 = Or(p1, Or(And(on, b), And(dim1, Not(zero1, w)))), p0 = Or(p0, Or(And(on, b), And(dim1, Not(one, w))));
     }
     if (!slow) {
-      V r{s1, nullptr, w, Or(u, nonzero(And(s1, s0)))};
-      r.z = Not(Or(s1, s0), w);
+      if (e.c == 3) return V{And(s1, Not(s0, w)), nullptr, w, u, nullptr, Not(Or(s1, s0), w)};
+      V r{e.c == 1 ? Not(s0, w) : s1, nullptr, w, e.c == 4 ? u : Or(u, nonzero(And(s1, s0)))};
+      if (e.c != 1 && e.c != 2) r.z = Not(Or(s1, s0), w);
       return r;
     }
-    LLVMValueRef one = And(s1, Not(Or(s0, p0), w)), zero1 = And(s0, Not(Or(s1, p1), w)), none = Not(Or(Or(s0, s1), Or(p0, p1)), w), x1 = Not(Or(Or(one, zero1), none), w);
+    LLVMValueRef one = And(s1, Not(Or(s0, p0), w)), zero1 = And(s0, Not(Or(s1, p1), w)), none = Not(Or(Or(s0, s1), Or(p0, p1)), w);
+    if (e.c == 1) one = Not(Or(s0, p0), w), none = num(w, 0);
+    if (e.c == 2) zero1 = Not(Or(s1, p1), w), none = num(w, 0);
+    if (e.c == 3) zero1 = s0;
+    if (e.c == 4) one = s1;
+    LLVMValueRef x1 = Not(Or(Or(one, zero1), none), w);
     return V{Or(one, x1), Or(none, x1), w};
   }
   V ex(uint32_t id) {

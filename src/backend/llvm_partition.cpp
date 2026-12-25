@@ -274,11 +274,13 @@ class Side {
   unsigned copies_ = 0;
 };
 
+constexpr size_t kHugeFunction = 40000;
+
 ModuleImage imageOf(LLVMModuleRef mod, const Unit& x) {
   ModuleImage im;
   const std::unordered_set<std::string>* runtime = x.opt.services ? &x.opt.services->ltoSymbols : nullptr;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
-    if (isDefined(f)) im.code = true, im.cold = im.cold || coldFunction(f), im.compact = im.compact || (wholeFunction(f) && instructionCount(f) > kCompactKernel);
+    if (isDefined(f)) im.code = true, im.cold = im.cold || coldFunction(f), im.huge = im.huge || (coldFunction(f) && instructionCount(f) > kHugeFunction), im.compact = im.compact || (wholeFunction(f) && instructionCount(f) > kCompactKernel);
     else if (runtime && !im.callsRuntime && runtime->contains(std::string(nameOf(f))))
       for (LLVMUseRef u = LLVMGetFirstUse(f); u && !im.callsRuntime; u = LLVMGetNextUse(u)) im.callsRuntime = LLVMIsACallInst(LLVMGetUser(u)) != nullptr;
   }
@@ -351,7 +353,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
   };
   for (size_t i = 0; i < fns.size(); ++i)
     for (size_t j : calls[i]) {
-      if (helpers.count(fns[j]) || x.parts.count(fns[j])) continue;
+      if (helpers.count(fns[j]) || x.parts.count(fns[j]) || coldFunction(fns[i]) != coldFunction(fns[j])) continue;   // (a module with a cold one is compiled quickly, all of it)
       size_t a = find(i), b = find(j);
       if (a != b) parent[std::max(a, b)] = std::min(a, b);
     }

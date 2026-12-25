@@ -27,6 +27,7 @@ struct DigitalRunOptions {
   bool analogMath = false;   // Verilog-AMS: analog math functions in digital expressions (elab::Options::analogMath)
   std::string top;                      // --top: the module to simulate (default: every module nobody instantiates)
   std::vector<std::string> plusargs;    // +name, +name=value (for $test$plusargs / $value$plusargs)
+  uint8_t delayMode = 0;                // --delay-mode
   bool negativeTiming = false;          // --negative-timing: negative $setuphold / $recrem limits delay the checked signals (15.5)
   std::string libmap;                   // --libmap: the library map (13.2); "" = every cell in `work`
   std::vector<std::string> liblist;     // --liblist: the search order without a configuration (13.7.1)

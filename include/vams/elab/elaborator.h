@@ -56,6 +56,7 @@ struct Options {
   // Verilog-AMS: the analog math functions (`pow`, `sqrt`, `ln`, ...) are also functions of
   // digital expressions (LRM 4.3), as the 1364 system functions of the same meaning.
   bool analogMath = false;
+  uint8_t delayMode = 0;   // --delay-mode: Scope::delayMode of every module, before the directives of the source; 0: these
 };
 
 class ConstEval;

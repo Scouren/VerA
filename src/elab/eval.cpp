@@ -189,7 +189,11 @@ LogicVec ExprEval::evalVec(uint32_t id) {
       }
       for (uint32_t w = 0; w < words; ++w) {
         const uint64_t top = w + 1 == words && e.width % 64 ? (uint64_t(1) << e.width % 64) - 1 : ~uint64_t(0);
-        const uint64_t one = s1[w] & ~s0[w] & ~p0[w], zero = s0[w] & ~s1[w] & ~p1[w], none = ~(s0[w] | s1[w] | p0[w] | p1[w]), x = ~(one | zero | none);
+        uint64_t one = s1[w] & ~s0[w] & ~p0[w], zero = s0[w] & ~s1[w] & ~p1[w], none = ~(s0[w] | s1[w] | p0[w] | p1[w]);
+        if (e.c == 1 || e.c == 2) (e.c == 1 ? one : zero) = ~(e.c == 1 ? s0[w] | p0[w] : s1[w] | p1[w]), none = 0;   // strong or nothing, over a pull
+        if (e.c == 3) zero = s0[w];
+        if (e.c == 4) one = s1[w];
+        const uint64_t x = ~(one | zero | none);
         r.a()[w] = (one | x) & top, r.b()[w] = (none | x) & top;
       }
       return r;

@@ -47,6 +47,8 @@ struct Plan {
   bool on = false;   // false: every table is empty and the kernel runs threads and events only
   uint32_t made = 0xFFFFFFFFu;   // processes from this one on are the plan's own (src/dig/rewrite.h): logic that is evaluated at time 0, as an assignment is
   bool shows = false;            // some process has an SOp::Show: what a dump shows of routines is right only if no kernel runs from its $dumpvars on
+  bool late = false;             // some logic of the sweep is written with `<=` in the text: groups that are woken go before a sweep (Planner::staysLate)
+  bool shorts = false;           // the function of some assignment reads variables that are none of its arguments: it is not looked at while the processes begin
   uint32_t madeObjects = 0xFFFFFFFFu;   // ... and variables: in a clocked process nothing of them is left when it ends
 
   // ---- the sweep ----
@@ -114,14 +116,24 @@ struct Plan {
   std::vector<Clock> clocks;
 
   std::vector<uint32_t> placeOf;     // per process: its index in `members`, `units` or `exact` ...
-  enum class Mode : uint8_t { Thread, Group, Sweep, Exact, Never /* nothing it waits for ever changes: it does not run, and what it would write stays as it is */ };
+  enum class Mode : uint8_t { Thread, Group, Sweep, Exact, Never /* nothing it waits for ever changes: it does not run, and what it would write stays as it is */, Joined /* its statements stand in another process (Planner::join) */ };
+  static bool runs(Mode m) { return m != Mode::Never && m != Mode::Joined; }
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
   // While compiling. Per process: 1: logic of the clocked processes' variables alone that keeps its value only while a selector has
   // unknown bits; 2: a latch. Per unit: it is in a loop of the logic (through latches, mostly).
   std::vector<uint8_t> holds, loops;
+  std::vector<uint8_t> shortList;    // per process: logic whose event control does not name all that it reads: a latch that opens when what it names changes
+  bool shortUnit(uint32_t u) const { return units[u].proc && units[u].id < shortList.size() && shortList[units[u].id]; }   // it is not to be evaluated for any other reason
+  std::vector<uint8_t> unnamed;      // per object: such logic reads it, and does not name it: a change runs nothing, but the kernels have to have it
+  // A change of the variable is one for the logic, or for what the kernels know of it.
+  bool toLogic(uint32_t o) const { return objFan.begin(o) != objFan.end(o) || (o < unnamed.size() && unnamed[o]); }
+  std::vector<std::pair<uint32_t, uint64_t>> unseen;   // variables, or bits of them, that nobody can see (Planner::dropDead): 0 from the start
+  uint32_t apart = 0;                // groups (bitOf) of which one writes with `=` what another reads: right in the kernels only if they come at different times
   std::vector<uint8_t> threadReads;  // per object: a thread, a task or a function may read it
+  std::vector<uint8_t> midReads;     // ... or write it, after a clocked process has run, in the same time step (not one that waits for nothing but time)
+  std::vector<uint8_t> dumped;       // ... a value change dump may show it (empty: there is none)
   // The group's bit in the masks of the component kernels. With more than 32 groups the last bit stands for all from the 32nd on:
   // those that only clocks of the design's own wake (Planner::groups); which of them, says the state (vd_component::wokenAt).
   bool wide() const { return groups.size() > 32; }

@@ -412,7 +412,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     ModuleConfig cfg{x.target, level, modules[i].code ? pipeline : std::string("globaldce"), false, orderOptions(x.opt)};
     if (modules[i].cold && opt > 0) {
       cfg.level = LLVMCodeGenLevelNone;
-      cfg.pipeline = "default<O1>";
+      cfg.pipeline = modules[i].huge ? "function(sroa,early-cse,simplifycfg)" : "default<O1>";   // (even that takes more than its size)
       cfg.order.on = false;
     } else if (modules[i].code && lto && (services->lto == LtoMode::All || (modules[i].callsRuntime && !modules[i].compact))) {
       cfg.bitcode = true;

@@ -7,7 +7,8 @@ The benches are full of races on purpose: a compiled program must take them in t
 `vamsc --run` does. They aim at src/backend/digital_fuse.h (the threads of a bench as one function)
 and at the loops with the kernels in them: clocks from `always`, `forever` and loops, two of them that
 meet; stimulus with = and <=, from $random with and without a seed, x now and then; checkers at either edge; event controls
-with several items; waits; loops in loops; $display every so often, a watchdog.
+with several items; waits, for outputs of the design too; tasks with delays and events in them, from several threads at once;
+memories of the bench; loops in loops; $display every so often, a watchdog.
 """
 import random
 import sys
@@ -22,6 +23,7 @@ class Bench:
         self.divide = r.random() < 0.3         # ... or divides it
         self.x = r.random() < 0.25             # x and z on the inputs, and a memory without first values
         self.vars = [("a", 32), ("b", 8), ("en", 1), ("rst", 1)]
+        self.tasks = r.random() < 0.5
         self.own = [("sum", 32), ("n", 32), ("t", 16), ("flag", 1)]
 
     def pick(self, *a):
@@ -59,6 +61,8 @@ class Bench:
         return f"{n} {op} {self.expr(w)};"
 
     def note(self):
+        if self.tasks and self.r.random() < 0.3:
+            return self.pick("ref[n[3:0]] = q;", "ref[t[4:0]] = ref[n[3:0]] + p;", "sum = sum ^ ref[n[3:0] - 4'd1];", "if (ref[p[3:0]] !== q) t = t + 1;", "ref[n[3:0]] = q; n = n + 1;", "ref[q] = 1;")
         return self.pick("sum = {sum[30:0], sum[31]} ^ q;", "sum = sum + q;", "if (q !== 32'bx) sum = sum ^ {p, q[23:0]};", "n = n + 1;", "t = t + {15'd0, z};", "flag = ~flag;", "flag = n[1];",
                          "case (n[1:0]) 0: sum = sum + 1; 1: t = t ^ 16'h55; 2: ; default: flag = z; endcase", "if (^q === 1'bx) t = t + 1; else sum = sum + p;")
 
@@ -91,6 +95,8 @@ class Bench:
                 out.append(self.show())
             elif k < 0.9:
                 out.append(f"if ({self.expr(1)}) begin {self.drive()} {self.note()} end")
+            elif inside and self.tasks and r.random() < 0.5:
+                out.append(self.pick("send(a, n[2:0]);", "send($random(seed), 2);", "tick;", "tick; tick;", "get(t);", "get(sum[15:0]);", "@(posedge z);", "wait (p[1:0] != 0);", "@(q);", "add(sum, b, sum);"))
             elif inside:
                 out.append(self.pick(f"#{r.randrange(1, 9)};", self.edge() + ";"))
             else:
@@ -125,6 +131,13 @@ class Bench:
         t.append(f"  dut u(.clk({self.clocks[-1] if r.random() < 0.3 else 'clk'}), .rst(rst), .en(en), .a(a), .b(b), .q(q), .p(p), .z(z));")
         if r.random() < 0.3:
             t.append("  wire [31:0] q2; wire [7:0] p2; wire z2; dut v(.clk(clk), .rst(rst), .en(1'b1), .a(~a), .b(b), .q(q2), .p(p2), .z(z2));")
+        if self.tasks:
+            c = self.clocks[-1]
+            t.append("  reg [31:0] ref [0:15]; initial for (j = 0; j < 16; j = j + 1) ref[j] = j;")
+            t.append(f"  task tick; {self.pick('@(posedge clk);', '#3;', 'begin @(negedge clk); #1; end', f'@({c}) flag = ~flag;')} endtask")
+            t.append(f"  task send(input [31:0] v, input [3:0] k); reg [3:0] i; begin a {self.pick('=', '<=')} v; for (i = 0; i < k; i = i + 1) begin tick; b = b + {self.pick('i', 'v[7:0]', '1')}; end {self.pick('', 'en = ~en;', 'if (v[0]) tick;')} end endtask")
+            t.append(f"  task get(output [15:0] v); begin : body v = q[15:0]; {self.pick('#2', '@(negedge clk)', 'tick')}; {self.pick('', 'if (v[1]) disable body;')} v = v ^ q[31:16]; end endtask")
+            t.append("  task add(input [31:0] x, input [7:0] y, output [31:0] z1); z1 = x + y; endtask")
         cycles, single = r.randrange(40, 160), r.random() < 0.3
         init = "clk = 0; clk2 = 0; rst = 1; en = 1; a = 0; b = 0; sum = 0; n = 0; t = 0; flag = 0; seed = " + str(r.randrange(1, 1000)) + ";"
         end = '$display("end %0t %h %h %h %b", $time, sum, q, p, t); $finish;'

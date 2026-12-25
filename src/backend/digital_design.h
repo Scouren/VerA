@@ -60,6 +60,9 @@ struct Design {
     }
     return it->second;
   }
+  const std::vector<EventItem>& itemsOf(uint32_t proc) const { return k.eventControls[k.codes[k.processes[proc].first].ins[0].a].items; }
+  bool isDumped(uint32_t o) const { return o < p.dumped.size() && p.dumped[o]; }
+  bool isRead(uint32_t o) const { return p.threadReads[o] || isDumped(o); }   // by others than the kernels
   bool holds(uint32_t u) const {   // Plan::holds
     const Plan::Unit& un = p.units[u];
     return un.proc && un.id < p.holds.size() && p.holds[un.id];
@@ -289,7 +292,7 @@ struct Design {
     std::sort(procs.begin(), procs.end());
     noisy.assign(n, 0);
     for (uint32_t i = 0; i < k.processes.size(); ++i) {
-      if (p.mode[i] == Plan::Mode::Thread || p.mode[i] == Plan::Mode::Sweep || p.mode[i] == Plan::Mode::Never || place[i] != kNone32) continue;
+      if (p.mode[i] == Plan::Mode::Thread || p.mode[i] == Plan::Mode::Sweep || !Plan::runs(p.mode[i]) || place[i] != kNone32) continue;
       for (const Instr& in : k.codes[k.processes[i].first].ins)
         if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger)
           leaves(in.a, [&](const LVal& l) {
@@ -394,6 +397,8 @@ struct Shape {
       const Plan::Unit& unit = k.plan.units[u];
       if (unit.proc) {
         code(d.codeOf(unit.id));
+        for (const EventItem& i : d.itemsOf(unit.id))
+          if (k.plan.shortUnit(u)) expr(i.expr);
         continue;
       }
       const ContAssign& a = k.assigns[unit.id];
@@ -401,6 +406,21 @@ struct Shape {
       for (uint32_t x : a.drivers) ref(k.rep(k.drivers[x].obj), k.drivers[x].elem), u32(static_cast<uint32_t>(k.drivers[x].lo)), u32(k.drivers[x].width);
       expr(a.expr);
     }
+  }
+  // The groups that write a memory which others of them write too.
+  uint32_t ordered() const {
+    std::map<uint32_t, uint32_t> by;
+    uint32_t all = 0;
+    if (std::popcount(groups) > 1)
+      for (auto& [pi, g] : procs)
+        for (const Instr& in : d.codeOf(pi).ins)
+          if (in.op == SOp::AssignNB)
+            d.leaves(in.a, [&](const LVal& l) {
+              if (d.memory[k.rep(l.obj)]) by[k.rep(l.obj)] |= 1u << k.plan.bitOf(g);
+            });
+    for (auto& [o, mask] : by)
+      if (std::popcount(mask) > 1) all |= mask;
+    return all;
   }
   bool drives(uint32_t u, uint32_t o, uint32_t elem, int64_t lo, uint32_t w) const {
     const Plan::Unit& unit = k.plan.units[u];
@@ -479,7 +499,8 @@ struct Shape {
         return expr(e.a), expr(e.b);
       }
       case EOp::IdxPartSel: return dim(e.c), u32(k.extra[e.c + 4]), expr(e.a), expr(e.b);
-      case EOp::Concat: case EOp::Resolve: return list(e.a);
+      case EOp::Resolve: u32(e.c); [[fallthrough]];
+      case EOp::Concat: return list(e.a);
       case EOp::SysCall: return u32(e.a), list(e.b);
       case EOp::Repl: return u32(e.a), expr(e.b);
       case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:

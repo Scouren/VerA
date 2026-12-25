@@ -141,6 +141,10 @@ struct Rewriter {
     const Object& x = k.objects[o];
     return x.kind == ObjKind::Var && x.var != elab::VarType::String && x.width >= 1 && x.width <= 4096 && x.count == 1 && x.dims.empty();
   }
+  bool smallArray(uint32_t o) const {   // (every element is a variable of its own to who asks whether it is written first)
+    const Object& x = k.objects[o];
+    return !shows && x.kind == ObjKind::Var && x.var != elab::VarType::String && x.width >= 1 && x.width <= 4096 && !x.dims.empty() && x.count <= 64;
+  }
   const Routine* accept(uint32_t rid, uint32_t node) {
     Routine& r = routines[rid];
     if (r.state) return r.state == 2 ? &r : nullptr;
@@ -156,7 +160,7 @@ struct Rewriter {
     const uint32_t code = k.rrt(rid).code;
     const Code c = k.codes[code];
     for (uint32_t o : r.locals) {
-      if (!plainObject(o)) return false;
+      if (!plainObject(o) && !smallArray(o)) return false;
       for (uint32_t who : usersOf[o])
         if (who != code) return false;
     }
@@ -530,19 +534,98 @@ struct Rewriter {
         out.ins.push_back(in);
       }
       at[c.ins.size()] = static_cast<uint32_t>(out.ins.size());
-      for (auto& [n, pc] : own) {
-        Instr& in = out.ins[n];
-        if (in.op == SOp::Jump || in.op == SOp::JumpIfNot || in.op == SOp::RepeatTest) in.a = at[in.a];
-        if (in.op != SOp::Case) continue;
-        in.c = at[in.c];
-        std::vector<uint32_t> t(k.extra.begin() + in.b, k.extra.begin() + in.b + 1 + k.extra[in.b]);
-        for (uint32_t i = 0; i < t[0]; i += 2) t[2 + i] = at[t[2 + i]];
-        in.b = static_cast<uint32_t>(k.extra.size());
-        k.extra.append(t.begin(), t.end());
-      }
+      relocate(out, own, at);
       c = std::move(out);
     }
     return false;
+  }
+  // The static tasks that a thread enables, delays and all, in place of the calls: with the variables of the task itself, so that
+  // threads which are in one at the same time share them as before (10.2.3). A call that cannot be written out stays.
+  static constexpr size_t kMostThread = 4096;   // statements, after all
+  bool isOpen(uint32_t rid, uint32_t node) {    // its body can stand elsewhere
+    const elab::Routine& x = k.routines[rid];
+    if (auto it = openTasks.find(rid); it != openTasks.end()) return it->second;
+    openTasks[rid] = false;   // (also while it is looked at)
+    if (x.kind == elab::RoutineKind::Function || x.automatic || x.analog || (!k.rrt(rid).compiled && (k.rrt(rid).compiling || !k.ensureCompiled(rid, node)))) return false;
+    for (uint32_t o : x.ports)
+      if (!plainObject(o)) return false;
+    const uint32_t code = k.rrt(rid).code;
+    for (uint32_t i = 0; i < k.codes.size(); ++i)
+      for (uint32_t pc = 0; pc < k.codes[i].ins.size(); ++pc) {
+        const Instr& in = k.codes[i].ins[pc];
+        if (in.op == SOp::Disable && within(in.a, x.scope) && (i != code || (in.a != x.scope && exitOf(k.codes[i], pc) == kNone32))) return false;
+        if (i == code && (in.op == SOp::Fork || (in.op == SOp::Disable && counts(k.codes[i])))) return false;
+        if (i == code && in.op == SOp::Disable && !within(in.a, x.scope)) return false;
+      }
+    return openTasks[rid] = true;
+  }
+  std::map<uint32_t, bool> openTasks;
+  void inlineTasks(Code& c) {
+    for (int round = 0; round < 32; ++round) {   // (a task may enable another, or itself: the length ends that)
+      Code out;
+      std::vector<uint32_t> at(c.ins.size() + 1);
+      std::vector<std::pair<uint32_t, uint32_t>> own;   // (new place, old): its jumps are still the old ones
+      size_t length = c.ins.size();
+      for (uint32_t pc = 0; pc < c.ins.size(); ++pc) {
+        at[pc] = static_cast<uint32_t>(out.ins.size());
+        const Instr in = c.ins[pc];
+        auto open = [&] {
+          if (in.op != SOp::CallTask || !isOpen(in.a, in.node)) return false;
+          const Code& body = k.codes[k.rrt(in.a).code];
+          if (&body == &c || length + body.ins.size() + 8 > kMostThread) return false;
+          const elab::Routine& x = k.routines[in.a];
+          const uint32_t nIn = k.extra[in.b], outs = in.b + 1 + 2 * nIn;
+          std::vector<uint32_t> objs;
+          for (uint32_t i = 0; i < nIn; ++i) {
+            const uint32_t e = k.extra[in.b + 2 + 2 * i];
+            if (k.exprs[e].isReal()) return false;
+            k.collectReads(e, objs);
+          }
+          for (uint32_t i = 0; i < k.extra[outs]; ++i)
+            if (k.lvals[k.extra[outs + 2 + 2 * i]].isReal) return false;
+          return std::ranges::none_of(objs, [&](uint32_t o) { return std::ranges::contains(x.ports, o); });   // (all are evaluated before the first is written)
+        };
+        if (!open()) {
+          own.emplace_back(static_cast<uint32_t>(out.ins.size()), pc);
+          out.ins.push_back(in);
+          continue;
+        }
+        const uint32_t nIn = k.extra[in.b], outs = in.b + 1 + 2 * nIn;
+        for (uint32_t i = 0; i < nIn; ++i) out.ins.push_back(assign(k.extra[in.b + 1 + 2 * i], k.extra[in.b + 2 + 2 * i], in.scope, in.node));
+        const Code body = k.codes[k.rrt(in.a).code];
+        length += body.ins.size();
+        splice(out, body, {});
+        for (uint32_t i = 0; i < k.extra[outs]; ++i) {
+          Instr give;
+          give.op = SOp::Assign, give.a = k.extra[outs + 2 + 2 * i], give.b = read(k.extra[outs + 1 + 2 * i], 0, in.node), give.scope = in.scope, give.node = in.node;
+          out.ins.push_back(give);
+        }
+        Instr on;   // (a place to go on at, for the jumps to its end)
+        on.op = SOp::Jump, on.a = static_cast<uint32_t>(out.ins.size()) + 1, on.scope = in.scope, on.node = in.node;
+        out.ins.push_back(on);
+      }
+      if (own.size() == c.ins.size()) return;
+      at[c.ins.size()] = static_cast<uint32_t>(out.ins.size());
+      relocate(out, own, at);
+      c = std::move(out);
+    }
+  }
+  void relocate(Code& out, const std::vector<std::pair<uint32_t, uint32_t>>& own, const std::vector<uint32_t>& at) {
+    for (auto& [n, pc] : own) {
+      Instr& in = out.ins[n];
+      if (in.op == SOp::Jump || in.op == SOp::JumpIfNot || in.op == SOp::RepeatTest) in.a = at[in.a];
+      if (in.op == SOp::ScopeEnter || in.op == SOp::Fork) in.b = at[in.b];
+      if (in.op == SOp::Fork) {
+        in.a = copyList(in.a, [&](uint32_t to) { return at[to]; });
+        continue;
+      }
+      if (in.op != SOp::Case) continue;
+      in.c = at[in.c];
+      std::vector<uint32_t> t(k.extra.begin() + in.b, k.extra.begin() + in.b + 1 + k.extra[in.b]);
+      for (uint32_t i = 0; i < t[0]; i += 2) t[2 + i] = at[t[2 + i]];
+      in.b = static_cast<uint32_t>(k.extra.size());
+      k.extra.append(t.begin(), t.end());
+    }
   }
   // Loops written out, their variables' values in place of them. False: some loop has no constant length.
   bool expand(Code& c) {

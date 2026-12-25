@@ -67,6 +67,7 @@ struct CycleTables {
   uint32_t numComponents = 0, numUniforms = 0, numCaptured = 0, numLeads = 0, numMembers = 0, numEvaluated = 0, numSays = 0;
   std::vector<uint8_t> derived;   // per object: 1 the components or the sweep compute it; + 2 the sweep reads it
   std::string note;
+  std::vector<std::pair<uint32_t, uint32_t>> leadList;   // (object, element) of `leads`, once each
   // For the loops of a bench that run with the kernels inlined (digital_codegen.cpp, Express).
   bool closed = false;              // every clocked process is in a component, and nobody waits for what they compute
   bool nearly = false;              // ... but for these (index in Plan::members, group): digital_fuse.h

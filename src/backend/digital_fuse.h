@@ -21,7 +21,7 @@ struct Fuse {
   Gen::Express e;
   using SOp = dig::SOp;
   static constexpr uint32_t kMember = dig::vd_fuse::kMember, kTasks = 16, kLoops = 8, kRing = dig::vd_fuse::kRing;
-  enum Code : uint32_t { kSweep = 32, kCycle = 33, kNba = 64, kGroup = 128 };   // of a ring's entries; below 32: a task
+  enum Code : uint32_t { kSweep = 32, kCycle = 33, kLook = 34, kNba = 64, kGroup = 128 };   // of a ring's entries; below 32: a task
 
   struct Task {
     uint32_t process = 0, code = 0;
@@ -31,7 +31,7 @@ struct Fuse {
     LLVMBasicBlockRef after = nullptr;          // (a member) when it is done
     std::vector<int> depth;                     // per statement: the `repeat` loops around it; -1: not reached
     int most = 0;
-    std::vector<uint32_t> points;               // the statements it can go on at
+    std::vector<uint32_t> points;               // the statements it can go on at; + kCond: a `wait` that it stands at
     std::vector<LLVMBasicBlockRef> bb, out;
     LLVMBasicBlockRef start = nullptr;
     LLVMValueRef pc = nullptr, waits = nullptr, time = nullptr, seq = nullptr, serial = nullptr, queued = nullptr;   // allocas
@@ -39,6 +39,13 @@ struct Fuse {
     bool delays = false;
   };
   std::vector<Task> tasks;
+  static constexpr uint32_t kCond = dig::vd_fuse::kCond;
+  // Nets of the design that somebody waits for: each hangs on one register of a component. Their values are those of the kernel's cells;
+  // an item of the ring, where the kernel would have an event for each, looks at them after a cycle that changed such a register.
+  struct Look {
+    uint32_t obj, unit;
+  };
+  std::vector<Look> looks;
   LLVMValueRef f = nullptr;                     // vd_fuse
   LLVMValueRef act = nullptr, nba = nullptr, head = nullptr, tail = nullptr, nbaTail = nullptr;                       // allocas
   LLVMValueRef sweepQueued = nullptr, cycleQueued = nullptr, netLater = nullptr, runDirty = nullptr, groupQueued = nullptr;
@@ -86,19 +93,106 @@ struct Fuse {
     if (ec.items.empty() || ec.items.size() > 8) return false;
     for (const dig::EventItem& i : ec.items) {
       const Expr& r = img.exprs[i.expr];
-      if (i.edge > 2 || r.op != EOp::Read || r.isReal() || !isTaskVar(g.rep(r.a)) || r.width != img.objects[g.rep(r.a)].width) return false;
+      if (i.edge > 2 || r.op != EOp::Read || r.isReal() || !(isTaskVar(g.rep(r.a)) || lookedAt(g.rep(r.a))) || r.width != img.objects[g.rep(r.a)].width) return false;
     }
+    return true;
+  }
+  bool lookedAt(uint32_t o) const {
+    return std::ranges::any_of(looks, [&](const Look& l) { return l.obj == o; });
+  }
+  std::vector<uint32_t> readsOf(uint32_t expr) const {
+    std::vector<uint32_t> objs;
+    img.collectReads(expr, objs);
+    for (uint32_t& o : objs) o = g.rep(o);
+    return objs;
+  }
+  bool condition(uint32_t expr) {   // of a `wait`: over such variables and nets
+    bool draws = false;
+    g.eachSeed(expr, [&](uint32_t) { draws = true; });
+    const std::vector<uint32_t> objs = readsOf(expr);
+    return !draws && !objs.empty() && g.canExpress(expr) && std::ranges::all_of(objs, [&](uint32_t o) { return isTaskVar(o) || lookedAt(o); });
+  }
+  bool findLooks() {   // false: something else waits for what the components compute
+    const std::vector<std::pair<uint32_t, uint32_t>>& leads = g.cycles->leadList;
+    std::vector<std::pair<size_t, Look>> found;
+    std::vector<uint8_t> constant(img.plan.queuedUnits, 0);
+    for (const dig::Plan::Batch& b : img.plan.batches)
+      for (uint32_t u = b.first; u < b.first + b.count && u < constant.size(); ++u) constant[u] = b.constant;
+    for (uint32_t u = 0; u < img.plan.queuedUnits && u < img.plan.units.size(); ++u) {
+      const dig::Plan::Unit& un = img.plan.units[u];
+      if (un.id == kNone32 || constant[u]) continue;
+      if (un.proc) return false;
+      const dig::ContAssign& a = img.assigns[un.id];
+      if (a.drivers.size() != 1 || a.collapsed) return false;
+      const dig::Driver& r = img.drivers[a.drivers[0]];
+      const uint32_t o = g.rep(r.obj);
+      const elab::Decl& d = img.objects[o];
+      const std::vector<uint32_t> objs = readsOf(a.expr);
+      if (d.count != 1 || d.width > 64 || r.lo != 0 || r.width != d.width || img.exprs[a.expr].width != d.width || img.objRt[o].slot == kNone32 || objs.size() != 1 || !g.canExpress(a.expr) ||
+          img.plan.objFan.begin(o) != img.plan.objFan.end(o) || img.plan.cellBase[o] != kNone32 || img.plan.senses.begin(o) != img.plan.senses.end(o))
+        return false;
+      const auto lead = std::ranges::find(leads, std::pair<uint32_t, uint32_t>{objs[0], 0});
+      if (lead == leads.end()) return false;
+      found.push_back({static_cast<size_t>(lead - leads.begin()), Look{o, u}});
+    }
+    std::ranges::stable_sort(found, {}, [](const auto& x1) { return x1.first; });
+    for (auto& [at, l] : found) looks.push_back(l);
     return true;
   }
   bool can(const Task& t, uint32_t pc) {
     const dig::Instr& in = img.codes[t.code].ins[pc];
     switch (in.op) {
       case SOp::WaitEvent: return t.target == kNone32 && controlled(in.a);
+      case SOp::WaitCond: return t.target == kNone32 && condition(in.b);
       case SOp::AssignNB: return in.c == kNone32 && g.canWrite(img.lvals[in.a]) && !img.exprs[in.b].isReal() && g.canExpress(in.b) && nbaIndex(g.rep(img.lvals[in.a].obj)) < 64;
       case SOp::RepeatTest: return true;
       case SOp::Delay: return t.target == kNone32 && g.canDo(t.code, pc);
+      case SOp::Assign: return g.canDo(t.code, pc) || (stores(img.lvals[in.a]) && g.canExpress(in.b));
       default: return g.canDo(t.code, pc);
     }
+  }
+  // An element of a memory that only these processes know: written where it is.
+  bool stores(const dig::LVal& l) {
+    if (l.op != dig::LOp::Elem || l.isReal || l.obj == kNone32 || l.index == kNone32) return false;
+    const uint32_t o = g.rep(l.obj);
+    const elab::Decl& d = img.objects[o];
+    if (d.isAuto || d.kind != elab::ObjKind::Var || d.width > 64 || l.width != d.width || img.extra[l.index] != d.dims.size() || img.objRt[o].slot == kNone32 || g.isDerived(o) || g.cycles->perLane[o] || img.plan.observed[o] || shared().contains(o)) return false;
+    for (uint32_t i = 0; i < img.extra[l.index]; ++i) {
+      bool draws = false;
+      g.eachSeed(img.extra[l.index + 1 + i], [&](uint32_t) { draws = true; });
+      if (draws || !g.canExpress(img.extra[l.index + 1 + i])) return false;
+    }
+    return true;
+  }
+  std::set<uint32_t> named;   // what assignments and the processes that are not in this function read
+  const std::set<uint32_t>& shared() {
+    if (!named.empty()) return named;
+    named.insert(kNone32);
+    std::vector<uint32_t> objs;
+    for (const dig::ContAssign& a : img.assigns) img.collectReads(a.expr, objs);
+    for (uint32_t i = 0; i < img.processes.size(); ++i) {
+      if (img.plan.mode[i] == dig::Plan::Mode::Thread || std::ranges::any_of(tasks, [&](const Task& t) { return t.process == i; })) continue;
+      for (const dig::Instr& in : img.codes[img.processes[i].first].ins) {
+        const dig::Args kinds = dig::argsOf(in.op);
+        const uint32_t ids[] = {in.a, in.b, in.c};
+        for (int j = 0; j < 3; ++j) {
+          if (kinds[j] == dig::Arg::Expr) img.collectReads(ids[j], objs);
+          if (kinds[j] == dig::Arg::Exprs || kinds[j] == dig::Arg::Items)
+            for (uint32_t n = 0; n < img.extra[ids[j]]; n += kinds[j] == dig::Arg::Items ? 2 : 1) img.collectReads(img.extra[ids[j] + 1 + n], objs);
+          if (kinds[j] == dig::Arg::LVal) places(ids[j], objs);
+        }
+      }
+    }
+    for (uint32_t o : objs) named.insert(g.rep(o));
+    return named;
+  }
+  void places(uint32_t lval, std::vector<uint32_t>& objs) const {
+    const dig::LVal& l = img.lvals[lval];
+    for (uint32_t i = 0; l.op == dig::LOp::Concat && i < img.extra[l.a]; ++i) places(img.extra[l.a + 1 + i], objs);
+    if (l.op == dig::LOp::Concat || l.obj == kNone32) return;
+    objs.push_back(l.obj);
+    for (uint32_t i = 0; l.index != kNone32 && i < img.extra[l.index]; ++i) img.collectReads(img.extra[l.index + 1 + i], objs);
+    if (l.op == dig::LOp::Bit || l.op == dig::LOp::IdxPart) img.collectReads(l.a, objs);
   }
   std::vector<uint32_t> nbaVars;
   uint32_t nbaIndex(uint32_t o) {
@@ -154,6 +248,7 @@ struct Fuse {
     };
     if (img.plan.reach(false)) return no("updates that wait (`<= #d`)");
     if (img.plan.late) return no("logic that writes with <=");
+    if (c->numLeads && !findLooks()) return no("somebody waits for more of the design than a register behind a port");
     uint32_t waits = 0, exact = 0;
     for (uint32_t i = 0; i < img.processes.size(); ++i) {
       const dig::Plan::Mode m = img.plan.mode[i];
@@ -191,8 +286,10 @@ struct Fuse {
         }
         ++done;
         if (in.op == SOp::Delay || in.op == SOp::WaitEvent) t.points.push_back(pc + 1);
+        if (in.op == SOp::WaitCond) t.points.push_back(pc | kCond);
         t.delays = t.delays || in.op == SOp::Delay;
-        if (in.op == SOp::Assign || in.op == SOp::AssignNB) written.insert(g.rep(img.lvals[in.a].obj)), g.eachSeed(in.b, [&](uint32_t o) { written.insert(o); });
+        if ((in.op == SOp::Assign || in.op == SOp::AssignNB) && img.lvals[in.a].index == kNone32) written.insert(g.rep(img.lvals[in.a].obj));
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB) g.eachSeed(in.b, [&](uint32_t o) { written.insert(o); });
       }
     std::set<uint32_t> read, runs;
     for (const auto& u : c->uniformList) read.insert(u[1]), (u[3] ? void() : void(runs.insert(u[1])));
@@ -263,7 +360,9 @@ struct Fuse {
     if (img.plan.senses.begin(o) != img.plan.senses.end(o)) return true;
     for (const Task& t : tasks)
       for (uint32_t pc : t.points)
-        if (const dig::Instr& in = img.codes[t.code].ins[pc - 1]; in.op == SOp::WaitEvent)
+        if (pc & kCond) {
+          if (std::ranges::contains(readsOf(img.codes[t.code].ins[pc & ~kCond].b), o)) return true;
+        } else if (const dig::Instr& in = img.codes[t.code].ins[pc - 1]; in.op == SOp::WaitEvent)
           for (const dig::EventItem& i : img.eventControls[in.a].items)
             if (g.rep(img.exprs[i.expr].a) == o) return true;
     return false;
@@ -288,11 +387,15 @@ struct Fuse {
       Listener l;
       LLVMValueRef at = nullptr;
       for (uint32_t pc : tasks[t].points) {
-        const dig::Instr& in = img.codes[tasks[t].code].ins[pc - 1];
-        if (in.op != SOp::WaitEvent) continue;
+        const dig::Instr& in = img.codes[tasks[t].code].ins[pc & kCond ? pc & ~kCond : pc - 1];
+        if (in.op != SOp::WaitEvent && !(pc & kCond)) continue;
         LLVMValueRef mine = nullptr;
-        for (const dig::EventItem& i : img.eventControls[in.a].items)
-          if (g.rep(img.exprs[i.expr].a) == o) mine = mine ? Or(mine, edge[i.edge]) : edge[i.edge];
+        if (pc & kCond) {   // (Kernel::notify: when it holds)
+          if (std::ranges::contains(readsOf(in.b), o)) mine = And(any, g.cond(in.b));
+        } else {
+          for (const dig::EventItem& i : img.eventControls[in.a].items)
+            if (g.rep(img.exprs[i.expr].a) == o) mine = mine ? Or(mine, edge[i.edge]) : edge[i.edge];
+        }
         if (!mine) continue;
         if (!at) at = get(x.i32, tasks[t].waits);
         LLVMValueRef here = eq(at, i32(pc));
@@ -434,6 +537,31 @@ struct Fuse {
     set(e.unsettled, i32(0)), set(sweepQueued, i32(0));
     g.forgetViews(e);
   }
+  struct Moved {
+    Val was, is;
+    LLVMValueRef changed;
+  };
+  Moved moved(const Look& l) {
+    LLVMValueRef cell = g.cellOf(l.obj);
+    g.xp = &e;
+    Moved m{Val{get(x.i64, cell), get(x.i64, g.at(cell, 8))}, g.ex(img.assigns[img.plan.units[l.unit].id].expr), nullptr};
+    m.changed = nz(Or(LLVMBuildXor(B(), m.was.a, m.is.a, ""), LLVMBuildXor(B(), m.was.b, m.is.b, "")));
+    return m;
+  }
+  void look() {
+    for (const Look& l : looks) {
+      const Moved m = moved(l);
+      when(m.changed, [&] {
+        LLVMValueRef cell = g.cellOf(l.obj);
+        set(cell, m.is.a), set(g.at(cell, 8), m.is.b);
+        auto known1 = [&](const Val& v, bool one) { return And(eq(And(v.b, c64(1)), c64(0)), eq(And(v.a, c64(1)), c64(one))); };   // (Table 9-2: from or to x is half an edge)
+        LLVMValueRef up = Or(And(known1(m.was, false), Not(known1(m.is, false))), And(Not(known1(m.was, true)), known1(m.is, true)));
+        LLVMValueRef down = Or(And(known1(m.was, true), Not(known1(m.is, true))), And(Not(known1(m.was, false)), known1(m.is, false)));
+        std::vector<Listener> all = listeners(l.obj, LLVMConstInt(x.i1, 1, 0), up, down);
+        wakeAll(all);
+      });
+    }
+  }
   void beforeReader() {   // Kernel::execute: a thread finds the logic settled
     if (e.inputs || netClocks) when(nz(get(x.i32, sweepQueued)), [&] { sweep(item); });
   }
@@ -509,6 +637,11 @@ struct Fuse {
     set(e.count, add(get(x.i64, e.count), c64(1)));
     g.forgetViews(e);
     if (e.inputs) when(nz(get(x.i32, netLater)), [&] { set(netLater, i32(0)), inputs(true, true); });
+    if (!looks.empty()) {
+      LLVMValueRef some = nullptr;
+      for (const Look& l : looks) some = some ? Or(some, moved(l).changed) : moved(l).changed;
+      when(some, [&] { push(i32(kLook)); });
+    }
     if (own)
       when(Not(idle), [&] {
         for (const CycleComponent& c : g.cycles->comps)
@@ -632,6 +765,11 @@ struct Fuse {
     on(kCycle, "cycle");
     cycle();
     br(next);
+    if (!looks.empty()) {
+      on(kLook, "look");
+      look();
+      br(next);
+    }
     for (uint32_t i = 0; i < nbaVars.size(); ++i) {
       if (!e.vars.count(nbaVars[i])) continue;
       on(kNba + i, "nba");
@@ -746,7 +884,9 @@ struct Fuse {
     } else {
       LLVMBasicBlockRef lost = block("lost");
       LLVMValueRef sw = LLVMBuildSwitch(B(), get(x.i32, t.pc), lost, static_cast<unsigned>(t.points.size()));
-      for (uint32_t pc : t.points) LLVMAddCase(sw, i32(pc), target(t, pc));
+      std::set<uint32_t> at;
+      for (uint32_t pc : t.points) at.insert(pc & ~kCond);
+      for (uint32_t pc : at) LLVMAddCase(sw, i32(pc), target(t, pc));
       to(lost);
       LLVMBuildUnreachable(B());
     }
@@ -794,10 +934,30 @@ struct Fuse {
           set(t.serial, bump(serial, 1));
           br(next);
           break;
+        case SOp::WaitCond: {
+          LLVMBasicBlockRef wait = block("wait");
+          LLVMBuildCondBr(B(), g.cond(in.b), target(t, i + 1), wait);
+          to(wait);
+          set(t.waits, i32(i | kCond)), set(t.pc, i32(i));
+          set(t.serial, bump(serial, 1));
+          br(next);
+          break;
+        }
         case SOp::Assign: {
           const uint32_t o = g.rep(img.lvals[in.a].obj);
           unless(LLVMBuildICmp(B(), LLVMIntULT, get(x.i32, tail), i32(kRing / 2), ""), leave);
           look(in.b);
+          if (const uint32_t list = img.lvals[in.a].index; list != kNone32) {
+            for (uint32_t k = 0; k < img.extra[list]; ++k) look(img.extra[list + 1 + k]);
+            auto [elem, good] = g.element(o, list);
+            unless(good, leave);   // (nothing is written then: the body does nothing, too)
+            g.eachSeed(in.b, [&](uint32_t s) { unless(eq(get(x.i64, e.vars.at(s).b), c64(0)), leave); });
+            Val v = g.ex(in.b);
+            LLVMValueRef cell = g.elementCell(o, elem), m = c64(Gen::maskOf(img.objects[o].width));
+            set(cell, And(v.a, m)), set(g.at(cell, 8), And(v.b, m));
+            br(target(t, i + 1));
+            break;
+          }
           if (sensed(o)) unless(eq(And(get(x.i64, e.vars.at(o).b), c64(1)), c64(0)), leave);   // before a number is drawn
           g.eachSeed(in.b, [&](uint32_t s) { unless(eq(get(x.i64, e.vars.at(s).b), c64(0)), leave); });
           write(o, g.ex(in.b), img.exprs[in.b].width, leave);
@@ -874,14 +1034,18 @@ struct Fuse {
       for (uint32_t i : v) c.push_back(i32(i));
       return v.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.i32, c.data(), c.size()), name);
     };
-    std::vector<uint32_t> ts, points, vars;
+    std::vector<uint32_t> ts, points, units;
+    for (const Look& l : looks) units.push_back(l.unit);
     for (const Task& t : tasks) {
       const uint32_t from = static_cast<uint32_t>(points.size() / 3);
-      for (uint32_t pc : t.points) points.push_back(pc), points.push_back(static_cast<uint32_t>(t.depth[pc])), points.push_back(img.codes[t.code].ins[pc - 1].op == SOp::WaitEvent ? img.codes[t.code].ins[pc - 1].a : kNone32);
+      for (uint32_t pc : t.points) {
+        const std::vector<dig::Instr>& ins = img.codes[t.code].ins;
+        points.push_back(pc & ~kCond), points.push_back(static_cast<uint32_t>(t.depth[pc & ~kCond])), points.push_back(pc & kCond ? ins[pc & ~kCond].b | kCond : ins[pc - 1].op == SOp::WaitEvent ? ins[pc - 1].a : kNone32);
+      }
       ts.insert(ts.end(), {t.process, t.target, from, static_cast<uint32_t>(points.size() / 3)});
     }
     LLVMValueRef v[] = {fn, i32(static_cast<uint32_t>(tasks.size())), i32(static_cast<uint32_t>(e.objs.size())), i32(e.inputs), i32(static_cast<uint32_t>(nbaVars.size())),
-                        u32s(ts, ".tasks"), u32s(points, ".points"), u32s(e.objs, ".written"), u32s(nbaVars, ".nba")};
-    return x.privateConstant(LLVMConstStructInContext(x.c, v, 9, 0), "vd_fusion");
+                        u32s(ts, ".tasks"), u32s(points, ".points"), u32s(e.objs, ".written"), u32s(nbaVars, ".nba"), u32s(units, ".looks"), i32(static_cast<uint32_t>(units.size())), i32(0)};
+    return x.privateConstant(LLVMConstStructInContext(x.c, v, 12, 0), "vd_fusion");
   }
 };

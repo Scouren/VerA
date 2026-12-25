@@ -331,7 +331,7 @@ bool Kernel::enterCycles(uint32_t i) {
 }
 
 // One lane of a register or a memory into vals; what reads it is marked.
-void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
+void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell) {
   const vd_component& c = program->components[comp];
   const vd_field& f = c.fields[field];
   const vd_field* unknown = (f.kind == vd_field::Memory && cycle.comps[comp].unknown) || (f.kind == vd_field::Reg && c.flow) ? &f + 1 : nullptr;
@@ -343,7 +343,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
       if (cell.a()[0] == (v >> b & 1) && !cell.b()[0]) continue;
       cell.a()[0] = v >> b & 1;
       cell.b()[0] = 0;
-      markReaders(f.objs[size_t(lane) * f.depth + b], 0, 1);
+      if (tell) markReaders(f.objs[size_t(lane) * f.depth + b], 0, 1);
     }
     return;
   }
@@ -353,7 +353,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
     if (!std::memcmp(cell.a(), a, f.bytes) && !std::memcmp(cell.b(), b, f.bytes)) continue;
     std::memcpy(cell.a(), a, f.bytes);
     std::memcpy(cell.b(), b, f.bytes);
-    markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], ~uint64_t(0));
+    if (tell) markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], ~uint64_t(0));
   }
   for (uint32_t r = 0; !wide(f) && r < f.depth; ++r) {
     uint64_t a = readElem(tile, f, c.tileLanes, r, lane % c.tileLanes), b = unknown ? readElem(tile, *unknown, c.tileLanes, r, lane % c.tileLanes) : 0;
@@ -362,16 +362,16 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
     if (!diff) continue;
     cell.a()[0] = a;
     cell.b()[0] = b;
-    markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], diff);
+    if (tell) markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], diff);
   }
 }
 
 // The registers that lead to a variable somebody waits for, in the order their processes' non-
 // blocking writes would have been made.
-void Kernel::settleLeads() {
+void Kernel::settleLeads(bool tell) {
   for (uint32_t i = 0; i < program->numLeads; ++i) {
     const uint32_t* l = program->leads + 3 * size_t(i);
-    if (cycle.comps[l[0]].in) settleLane(l[0], l[1], l[2]);
+    if (cycle.comps[l[0]].in) settleLane(l[0], l[1], l[2], tell);
   }
 }
 

@@ -2514,7 +2514,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     std::vector<uint32_t> leadTable;
     for (auto& [at, i] : order)
       for (const Ref& r : leads[i])
-        if (auto it = where.find(r); it != where.end()) leadTable.insert(leadTable.end(), it->second.begin(), it->second.end());
+        if (auto it = where.find(r); it != where.end()) leadTable.insert(leadTable.end(), it->second.begin(), it->second.end()), out.leadList.emplace_back(r.obj, r.elem);
     out.derived.assign(k.objects.size(), 0);   // what the program's other code reads through the kernel (Kernel::touch)
     for (auto& [o, comp] : captured) out.derived[o] = !d.rom[o];
     for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size(); ++u) {

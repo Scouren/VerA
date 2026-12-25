@@ -1478,6 +1478,10 @@ struct Planner {
       if (leaves && Rewriter::counts(c)) continue;
       if (some) k.codes[at] = std::move(c);
     }
+    for (uint32_t i = 0; i < p.made && routines && k.closed; ++i) {
+      Code& c = k.codes[k.processes[i].first];
+      if (std::ranges::any_of(c.ins, [](const Instr& in) { return in.op == SOp::CallTask; })) w.inlineTasks(c);
+    }
     known.resize(k.exprs.size(), -1);
     splitVectors(w);
     edgeNets(w);

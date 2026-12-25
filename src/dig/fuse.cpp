@@ -43,8 +43,9 @@ uint32_t Kernel::fuse(uint32_t tid) {
     const uint32_t t = th.code < fuseTask_.size() ? fuseTask_[th.code] - 1 : kNone32;
     if (t == kNone32 || threadOf[t] != kNone32 || th.detached || th.parent != kNone32 || th.waitingJoin || !th.calls.empty() || !th.frames.empty() || !th.temps.empty()) return refuse();
     const uint32_t* point = nullptr;
+    const bool cond = !th.waiters.empty() && waiters[th.waiters.back()].edge == 3;   // it stands at a `wait`
     for (uint32_t k = p.tasks[4 * t + 2]; k < p.tasks[4 * t + 3]; ++k)
-      if (p.points[3 * k] == th.pc) point = p.points + 3 * size_t(k);
+      if (const uint32_t at = p.points[3 * k + 2]; p.points[3 * k] == th.pc && (th.waiters.empty() || cond == (at != kNone32 && at & vd_fuse::kCond))) point = p.points + 3 * size_t(k);
     if (!point || th.loops.size() != point[1]) return refuse();
     threadOf[t] = i;
     f.tasks[t].pc = th.pc;
@@ -55,7 +56,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
       continue;
     }
     if (point[2] == kNone32) return refuse();
-    f.tasks[t].waits = th.pc;
+    f.tasks[t].waits = th.pc | (cond ? vd_fuse::kCond : 0);
     f.tasks[t].serial = waiters[th.waiters.back()].serial;
   }
   // The queue: threads whose time comes, and nothing else.
@@ -152,7 +153,11 @@ uint32_t Kernel::fuse(uint32_t tid) {
       continue;
     }
     for (uint32_t k = p.tasks[4 * w.task + 2]; k < p.tasks[4 * w.task + 3]; ++k)
-      if (p.points[3 * k] == f.tasks[w.task].waits) registerWait(threadOf[w.task], p.points[3 * k + 2]);
+      if (const uint32_t pc = f.tasks[w.task].waits, at = p.points[3 * k + 2]; pc & vd_fuse::kCond) {
+        if (p.points[3 * k] == (pc & ~vd_fuse::kCond) && at != kNone32 && at & vd_fuse::kCond) registerCondWait(threadOf[w.task], at & ~vd_fuse::kCond);
+      } else if (p.points[3 * k] == pc && at != kNone32 && !(at & vd_fuse::kCond)) {
+        registerWait(threadOf[w.task], at);
+      }
   }
   auto resume = [&](uint32_t t, uint64_t time, int region) {
     Event ev;
@@ -169,6 +174,10 @@ uint32_t Kernel::fuse(uint32_t tid) {
   };
   auto put = [&](const vd_fuse::Item& i, int region) {
     if (i.code < 32) return resume(i.code, now, region);
+    if (i.code == 34) {   // each of them has an event of its own here
+      for (uint32_t n = 0; n < p.numLooks; ++n) mark(p.looks[n]);
+      return;
+    }
     Event ev;
     if (i.code == 32) {
       ev.kind = Event::Sweep;
@@ -189,6 +198,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
     }
     schedule(now, std::move(ev), region);
   };
+  settleLeads(false);   // (nobody is to be told: the function has done that)
   for (uint32_t i = f.head; i < f.tail; ++i) put(f.active[i], 0);
   for (uint32_t i = 0; i < f.nbaTail; ++i) put(f.nba[i], 2);
   std::vector<uint32_t> later;

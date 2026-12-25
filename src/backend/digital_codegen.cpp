@@ -31,6 +31,7 @@
 #include "llvm_unit.h"
 #include "vams/dig/canon.h"
 #include "vams/dig/fuse.h"
+#include "vams/dig/operands.h"
 
 namespace vams::be {
 namespace {
@@ -651,6 +652,27 @@ struct Gen {
   }
   LLVMValueRef get(LLVMTypeRef ty, LLVMValueRef p) { return LLVMBuildLoad2(B(), ty, p, ""); }
   void set(LLVMValueRef p, LLVMValueRef v) { LLVMBuildStore(B(), v, p); }
+  // The element that a list of index expressions names, 0 if there is none, and whether there is one.
+  std::pair<LLVMValueRef, LLVMValueRef> element(uint32_t o, uint32_t list) {
+    const elab::Decl& d = img.objects[o];
+    LLVMValueRef elem = c64(0), good = LLVMConstInt(x.i1, 1, 0);
+    for (uint32_t k = 0; k < img.extra[list]; ++k) {
+      LLVMValueRef known;
+      LLVMValueRef i = index(img.extra[list + 1 + k], known);
+      const elab::Dim& dim = d.dims[k];
+      const int64_t lo = std::min(dim.left, dim.right), hi = std::max(dim.left, dim.right);
+      LLVMValueRef in = LLVMBuildAnd(B(), LLVMBuildICmp(B(), LLVMIntSGE, i, c64(static_cast<uint64_t>(lo)), ""), LLVMBuildICmp(B(), LLVMIntSLE, i, c64(static_cast<uint64_t>(hi)), ""), "");
+      good = LLVMBuildAnd(B(), good, LLVMBuildAnd(B(), known, in, ""), "");
+      // Elements in declaration order: the left bound first (ExprEval::elemIndex).
+      LLVMValueRef pos = dim.left >= dim.right ? LLVMBuildSub(B(), c64(static_cast<uint64_t>(dim.left)), i, "") : LLVMBuildSub(B(), i, c64(static_cast<uint64_t>(dim.left)), "");
+      elem = LLVMBuildAdd(B(), LLVMBuildMul(B(), elem, c64(dim.size()), ""), pos, "");
+    }
+    return {LLVMBuildSelect(B(), good, elem, c64(0), ""), good};
+  }
+  LLVMValueRef elementCell(uint32_t o, LLVMValueRef elem) {
+    LLVMValueRef byte = LLVMBuildMul(B(), elem, c64(sizeof(LogicVec)), ""), base = cellOf(o);
+    return LLVMBuildGEP2(B(), x.i8, base, &byte, 1, "");
+  }
   LLVMValueRef cellOf(uint32_t o) {
     LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
     return cellAt(vals, o, sizeof(LogicVec), planeOffset());
@@ -1254,30 +1276,14 @@ struct Gen {
       case EOp::ReadElem: {
         uint32_t o = rep(e.a);
         const elab::Decl& d = img.objects[o];
-        uint32_t n = img.extra[e.b];
-        LLVMValueRef elem = cv(0), good = LLVMConstInt(x.i1, 1, 0);
-        for (uint32_t k = 0; k < n; ++k) {
-          LLVMValueRef known;
-          LLVMValueRef i = index(img.extra[e.b + 1 + k], known);
-          const elab::Dim& dim = d.dims[k];
-          int64_t lo = std::min(dim.left, dim.right), hi = std::max(dim.left, dim.right);
-          LLVMValueRef in = And(LLVMBuildICmp(B(), LLVMIntSGE, i, cv(static_cast<uint64_t>(lo)), ""), LLVMBuildICmp(B(), LLVMIntSLE, i, cv(static_cast<uint64_t>(hi)), ""));
-          good = And(good, And(known, in));
-          // Elements in declaration order: the left bound first (ExprEval::elemIndex).
-          LLVMValueRef pos = dim.left >= dim.right ? LLVMBuildSub(B(), cv(static_cast<uint64_t>(dim.left)), i, "") : LLVMBuildSub(B(), i, cv(static_cast<uint64_t>(dim.left)), "");
-          elem = LLVMBuildAdd(B(), LLVMBuildMul(B(), elem, cv(dim.size()), ""), pos, "");
-        }
-        elem = sel(good, elem, cv(0));
+        auto [elem, good] = element(o, e.b);
         if (xp && isDerived(o)) {
           if (uint32_t fixed; dig::constantElement(img, o, e.b, fixed)) return fixed < d.count ? readExpress(o, fixed) : Val{m, m};
           Val v = readExpress(o, elem);
           return Val{sel(good, v.a, m), sel(good, v.b, m)};
         }
         if (!lanes) touch(o, elem);
-        LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
-        LLVMValueRef base = cellAt(vals, o, sizeof(LogicVec), planeOffset());
-        LLVMValueRef byte = LLVMBuildMul(B(), elem, cv(sizeof(LogicVec)), "");
-        LLVMValueRef cell = LLVMBuildGEP2(B(), x.i8, base, &byte, 1, "");
+        LLVMValueRef cell = elementCell(o, elem);
         LLVMValueRef ca = LLVMBuildLoad2(B(), x.i64, cell, ""), cb = LLVMBuildLoad2(B(), x.i64, at(cell, 8), "");
         return Val{sel(good, ca, m), sel(good, cb, m)};
       }

@@ -141,6 +141,9 @@ struct Rewriter {
     for (const Instr& in : c.ins)
       switch (in.op) {
         case SOp::Assign: case SOp::JumpIfNot: case SOp::Case: case SOp::RepeatBegin: case SOp::RepeatTest: case SOp::ScopeEnter: case SOp::ScopeLeave: case SOp::Return: break;
+        case SOp::Disable:
+          if (in.a != x.scope && exitOf(c, static_cast<uint32_t>(&in - c.ins.data())) == kNone32) return false;
+          break;
         case SOp::Jump:
           if (in.flags & 1) return false;
           break;
@@ -313,6 +316,31 @@ struct Rewriter {
     k.lvals.push_back(n);
     return static_cast<uint32_t>(k.lvals.size() - 1);
   }
+  // Where a `disable` at `pc` goes on, if the block that it names is one it stands in; else kNone32. In a body that never waits
+  // nobody else can be in that block: ending it (10.3) is a jump.
+  static uint32_t exitOf(const Code& c, uint32_t pc) {
+    for (uint32_t i = pc; i-- > 0;)
+      if (c.ins[i].op == SOp::ScopeEnter && c.ins[i].a == c.ins[pc].a && c.ins[i].b > pc) return c.ins[i].b;
+    return kNone32;
+  }
+  // Every `disable` of a block it stands in becomes that jump; the blocks themselves are then no matter. False: it has another one.
+  static bool leaveBlocks(Code& c) {
+    std::vector<Instr>& ins = c.ins;
+    if (std::ranges::none_of(ins, [](const Instr& in) { return in.op == SOp::Disable; })) return true;
+    Code to = c;
+    for (uint32_t pc = 0; pc < ins.size(); ++pc) {
+      Instr& in = to.ins[pc];
+      if (in.op != SOp::Disable && in.op != SOp::ScopeEnter && in.op != SOp::ScopeLeave) continue;
+      const uint32_t at = in.op == SOp::Disable ? exitOf(c, pc) : pc + 1;
+      if (at == kNone32) return false;
+      in.op = SOp::Jump, in.a = at, in.b = 0;
+    }
+    c = std::move(to);
+    return true;
+  }
+  static bool counts(const Code& c) {   // a `repeat` that is not written out: its counter is lost where a jump leaves it
+    return std::ranges::any_of(c.ins, [](const Instr& in) { return in.op == SOp::RepeatTest; });
+  }
   // The statements of a routine at the end of `out`, with `map`'s variables in place of its own.
   void splice(Code& out, const Code& c, const Map& map) {
     const uint32_t base = static_cast<uint32_t>(out.ins.size()), end = base + static_cast<uint32_t>(c.ins.size());
@@ -332,6 +360,11 @@ struct Rewriter {
       Instr n = in;
       switch (in.op) {
         case SOp::Return: n = Instr(), n.op = SOp::Jump, n.a = end, n.node = in.node, n.scope = in.scope; break;
+        case SOp::Disable: {   // (decide: a block it stands in, or the task itself)
+          const uint32_t at = exitOf(c, static_cast<uint32_t>(&in - c.ins.data()));
+          n = Instr(), n.op = SOp::Jump, n.a = at == kNone32 ? end : base + at, n.node = in.node, n.scope = in.scope;
+          break;
+        }
         case SOp::Jump: case SOp::RepeatTest: n.a = base + in.a; break;
         case SOp::JumpIfNot: n.a = base + in.a, n.b = expr(in.b); break;
         case SOp::RepeatBegin: n.b = expr(in.b); break;

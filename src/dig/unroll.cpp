@@ -60,6 +60,7 @@ struct Unroller {
   Rewriter* edit = nullptr;                    // the values known take the place of the variables
   uint32_t depth = 0;                          // loops written out around this place ...
   size_t made = 0;                             // ... and the instructions copied there
+  std::vector<std::pair<size_t, uint32_t>> leaving;   // jumps that leave the loops they stand in: a place in `out`, their target in `c`
 
   // The statement as it is where `env` stands.
   Instr now(Instr in) {
@@ -128,24 +129,26 @@ struct Unroller {
       const Instr in = c.ins[pc];
       if (back[pc]) {   // a loop: [pc] is its test, [back] its jump back
         const uint32_t end = back[pc];
-        const size_t insWere = out.ins.size(), tablesWere = out.caseTables.size(), madeWas = made;
+        const size_t insWere = out.ins.size(), tablesWere = out.caseTables.size(), madeWas = made, leavingWere = leaving.size();
         const std::map<uint32_t, LogicVec> varsWere = env.vars;
         ++depth;
         const bool all = turns(pc, end);
         --depth;
         if (!all) {
           if (in.op != SOp::JumpIfNot || in.a != end + 1 || madeWas > kMaxInstrs) return false;
-          out.ins.resize(insWere), out.caseTables.resize(tablesWere), made = madeWas, env.vars = varsWere;
+          out.ins.resize(insWere), out.caseTables.resize(tablesWere), made = madeWas, env.vars = varsWere, leaving.resize(leavingWere);
           forget(pc, end);   // what it writes is not known at its head
           const Instr head = now(in);
           out.ins.push_back(head);
-          if (!range(pc + 1, end)) return false;
+          if (!range(pc + 1, end) || leaving.size() != leavingWere) return false;
           Instr again = c.ins[end];
           again.a = static_cast<uint32_t>(insWere);
           out.ins.push_back(again);
           out.ins[insWere].a = static_cast<uint32_t>(out.ins.size());
           forget(pc, end);
         }
+        for (size_t i = leavingWere; i < leaving.size(); ++i)
+          if (leaving[i].second <= to) forward.emplace_back(pc, leaving[i].second);
         pc = end + 1;
         continue;
       }
@@ -158,6 +161,11 @@ struct Unroller {
           break;
         case SOp::Jump:
         case SOp::JumpIfNot:
+          if (in.op == SOp::Jump && in.a > to && depth) {
+            leaving.emplace_back(out.ins.size(), in.a);
+            out.ins.push_back(in);
+            break;
+          }
           if (in.a <= pc || in.a > to) return false;
           forward.emplace_back(pc, in.a);
           out.ins.push_back(now(in));
@@ -202,9 +210,14 @@ struct Unroller {
       const uint32_t n = at[pc - from];
       if (n == kNone32 || n < begin || back[pc]) continue;
       const Instr& in = c.ins[pc];
-      if (in.op == SOp::Jump || in.op == SOp::JumpIfNot) out.ins[n].a = at[in.a - from];
+      if ((in.op == SOp::Jump || in.op == SOp::JumpIfNot) && in.a <= to) out.ins[n].a = at[in.a - from];
       if (in.op == SOp::ScopeEnter && in.b >= from && in.b <= to) out.ins[n].b = at[in.b - from];
     }
+    std::erase_if(leaving, [&](const std::pair<size_t, uint32_t>& x) {
+      if (x.second < from || x.second > to || x.first < begin) return false;
+      out.ins[x.first].a = at[x.second - from];
+      return true;
+    });
     for (auto& [n, pc] : cases) {
       const Instr& in = c.ins[pc];
       std::vector<uint32_t> table(k.extra.begin() + in.b, k.extra.begin() + in.b + 1 + k.extra[in.b]);

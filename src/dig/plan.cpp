@@ -883,6 +883,7 @@ struct Planner {
       bool latch = false;
       known.resize(k.exprs.size(), -1);
       if (!unrollLoops(k, c, f) || !body(f, b)) return false;
+      std::erase_if(b.writes, [&](const Write& x) { return !w.localOf.contains(x.to.obj); });   // (of the module: judged where the caller's body is)
       if (result == kNone32) return writesFirst(f, b);
       return std::any_of(b.writes.begin(), b.writes.end(), [&](const Write& x) { return x.to.obj == result; }) && writesFirst(f, b, result, &latch) && !latch;
     };
@@ -892,13 +893,19 @@ struct Planner {
       const uint32_t at = k.processes[i].first;
       Code c = k.codes[at];
       if (c.ins.size() < 2 || c.ins[0].op != SOp::WaitEvent || c.ins.back().op != SOp::Jump || c.ins.back().a != 0) continue;
-      bool some = false;
-      if (routines && !w.inlineCalls(c, some)) c = k.codes[at], some = false;
+      bool some = std::ranges::any_of(c.ins, [](const Instr& in) { return in.op == SOp::Disable; });
+      const bool leaves = some;
+      if (!Rewriter::leaveBlocks(c)) continue;
+      if (routines && !w.inlineCalls(c, some)) {
+        if (leaves) continue;
+        c = k.codes[at], some = false;
+      }
       bool jumps = false;
       for (uint32_t pc = 1; pc < c.ins.size(); ++pc) jumps = jumps || c.ins[pc].op == SOp::WaitEvent || c.ins[pc].op == SOp::Delay || c.ins[pc].op == SOp::WaitCond;
       if (jumps || !runsThrough(c)) continue;   // a thread, whatever is written out (and a `disable` or `fork` keeps its targets)
       if (Rewriter::loops(c))
         if (Code e = c; w.expand(e)) c = std::move(e), some = true;
+      if (leaves && Rewriter::counts(c)) continue;
       if (some) k.codes[at] = std::move(c);
     }
     const size_t assigns = routines ? k.assigns.size() : 0;

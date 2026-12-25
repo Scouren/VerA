@@ -8,6 +8,8 @@
 #                           (then review `git diff tests/` like any other change)
 #   VAMS_BUILD_DIR=build-clang CC=clang CXX=clang++ ./check.sh
 #                           another compiler, in a build directory of its own
+#   VAMS_RESUME=1 ./check.sh   leave out what passed already with these binaries, tests and
+#                           tools (after an interruption)
 set -e
 cd "$(dirname "$0")"
 dir=${VAMS_BUILD_DIR:-build}
@@ -42,29 +44,38 @@ if ! cmake --build "$dir" -j "${VAMS_JOBS:-$jobs}" > "$dir/check-build.log" 2>&1
 fi
 grep -E "warning" "$dir/check-build.log" || true
 
+# `t command...` runs one check and, when it passed, notes it in $dir/check-passed.
+t() {
+  if [ -n "$VAMS_RESUME" ] && grep -qxF "$key $*" "$dir/check-passed" 2>/dev/null; then echo "passed before: $*"; return 0; fi
+  "$@"
+  echo "$key $*" >> "$dir/check-passed"
+}
+key=$({ cksum "$dir"/vamsc* "$dir"/lib*.a 2>/dev/null; find tests tools unittests -type f ! -path "*/__pycache__/*" -exec cksum {} + | sort; } | cksum | tr ' ' -)
+if [ -z "$VAMS_RESUME" ]; then rm -f "$dir/check-passed"; fi
+
 echo "== unit tests (unittests/)"
-"$dir/vamsc-unittests"
+t "$dir/vamsc-unittests"
 
 echo "== test suites (tests/)"
-"$dir/vamsc-test" --root . $bless
+t "$dir/vamsc-test" --root . $bless
 
 echo "== compiled programs and libraries against the interpreter (vamsc-test --exe-vs-run)"
 # One digital kernel, one set of analog operators: every source that runs prints the same
 # through `vamsc --emit=exe` as through `vamsc --run`; an analog testbench also through the
 # contract library and the OSDI library of the same source (`./model --device=lib|osdi:...`).
-"$dir/vamsc-test" --exe-vs-run --root .
+t "$dir/vamsc-test" --exe-vs-run --root .
 # The programs of tests/lrm/ (each checks itself) through the same routes.
-for route in exe lib osdi; do "$dir/vamsc-test" --cases $route --root .; done
-"$dir/vamsc-test" --cases static --filter lrm/03_strings --root .   # archives, of mixed designs too
+for route in exe lib osdi; do t "$dir/vamsc-test" --cases $route --root .; done
+t "$dir/vamsc-test" --cases static --filter lrm/03_strings --root .   # archives, of mixed designs too
 
 if command -v python3 > /dev/null 2>&1; then
   echo "== legal and illegal forms of the grammar (tests/lrm/inputs/grammar_forms.py)"
-  python3 -I tests/lrm/inputs/grammar_forms.py "$dir/vamsc"
+  t python3 -I tests/lrm/inputs/grammar_forms.py "$dir/vamsc"
 fi
 
-if command -v python3 > /dev/null 2>&1 && command -v "${NGSPICE:-/home/claude/ext/ngspice/bin/ngspice}" > /dev/null 2>&1; then
+if command -v python3 > /dev/null 2>&1 && command -v "${NGSPICE:-ngspice}" > /dev/null 2>&1; then
   echo "== OSDI filters and delays in ngspice against closed forms (tools/osdi_ac.py; NGSPICE=... names it)"
-  python3 -I tools/osdi_ac.py --vamsc "$dir/vamsc" --ngspice "${NGSPICE:-/home/claude/ext/ngspice/bin/ngspice}"
+  t python3 -I tools/osdi_ac.py --vamsc "$dir/vamsc" --ngspice "${NGSPICE:-ngspice}"
 fi
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
@@ -72,10 +83,10 @@ echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # designs, beside `vamsc --run`. Where Yosys is installed (YOSYS=... names it) it has the
 # last word: synthesis, and a proof that our netlist is the one its own front end reads.
 if command -v python3 > /dev/null 2>&1; then
-  python3 -I tools/rtlil_check.py --suite tests/rtlil --vamsc "$dir/vamsc" --fuzz 60
-  python3 -I tools/rtlil_check.py --vamsc "$dir/vamsc" --cosim --steps 1500 tests/bench/rtl/rv32_soc.v
+  t python3 -I tools/rtlil_check.py --suite tests/rtlil --vamsc "$dir/vamsc" --fuzz 60
+  t python3 -I tools/rtlil_check.py --vamsc "$dir/vamsc" --cosim --steps 1500 tests/bench/rtl/rv32_soc.v
   if command -v "${YOSYS:-yosys}" > /dev/null 2>&1; then
-    python3 -I tools/rtlil_yosys.py --yosys "${YOSYS:-yosys}" --suite tests/rtlil --vamsc "$dir/vamsc"
+    t python3 -I tools/rtlil_yosys.py --yosys "${YOSYS:-yosys}" --suite tests/rtlil --vamsc "$dir/vamsc"
   fi
 else
   echo "skipped: no python3"
@@ -85,21 +96,21 @@ echo "== digital designs against the standard's rules (tools/digital_fuzz.py, to
 if command -v python3 > /dev/null 2>&1; then
   # designs and blocks: large clocked designs, the ones that reach the kernels of digital_cycle.cpp.
   for kind in exprs clocks races benches functions instances designs blocks; do
-    python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
+    t python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
   done
 else
   echo "skipped: no python3"
 fi
 
 echo "== fuzz smoke (tests/fuzz/)"
-"$dir/vamsc-fuzz-smoke" --root . --iterations 3000
+t "$dir/vamsc-fuzz-smoke" --root . --iterations 3000
 
 echo "== speed gate (tests/bench/, tools/vamsc-bench/gate.h)"
 # Instructions and allocations per pipeline stage, LLVM instructions per kernel: counts, so
 # neither the machine nor its load matters. After a change that is meant to cost something:
 # "$dir/vamsc-bench" --write-baseline tests/bench
-"$dir/vamsc-bench" --check tests/bench
+t "$dir/vamsc-bench" --check tests/bench
 # Compiled digital programs: tools/digital_speed.py --build "$dir" --write-baseline
-if command -v python3 > /dev/null 2>&1; then python3 -I tools/digital_speed.py --build "$dir"; fi
+if command -v python3 > /dev/null 2>&1; then t python3 -I tools/digital_speed.py --build "$dir"; fi
 
 echo "== all checks passed"

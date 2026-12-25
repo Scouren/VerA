@@ -1,0 +1,43 @@
+//@ args: --run
+// Step control in a mixed run: a phase-locked loop: a phase and frequency detector in Verilog, a charge pump with an RC
+// filter, an oscillator (idtmod) of 10 MHz + 5 MHz/V. It locks to the reference of 11 MHz: its frequency over the last
+// 10 of 100 us, to 0.1 %.
+//! solve
+//! print none
+//! tolerance
+//! time 0, 100u
+`include "disciplines.vams"
+`timescale 1ns/1ps
+module tol_pll();
+  electrical c, m, ph;
+  ground g;
+  electrical g;
+  reg ref, up, dn;
+  integer cycles;
+  real first, last;
+  initial begin
+    ref = 0;
+    up = 0;
+    dn = 0;
+    cycles = 0;
+    forever #45.4545454545 ref = ~ref;
+  end
+  always @(posedge ref) if (dn) #1 dn = 0; else up = 1;
+  always @(cross(V(ph) - 0.5, +1)) begin
+    if ($realtime > 90000.0) begin
+      if (cycles == 0) first = $realtime;
+      last = $realtime;
+      cycles = cycles + 1;
+    end
+    if (up) up = 0; else dn = 1;
+  end
+  analog begin
+    I(c, g) <+ -(up ? 20e-6 : 0.0) + (dn ? 20e-6 : 0.0);
+    I(c, m) <+ V(c, m) / 2e3;
+    I(m, g) <+ 1e-9 * ddt(V(m, g));
+    I(c, g) <+ 5e-11 * ddt(V(c, g));
+    V(ph, g) <+ idtmod(10e6 + 5e6 * V(c), 0.0, 1.0);
+    $bound_step(0.3 / (10e6 + 5e6 * V(c)));   // no cycle is stepped over (as in the LRM's oscillator, 4.5.5)
+    @(final_step) $strobe("frequency ok=%0d", abs((cycles - 1) / (last - first) * 1e3 - 11.0) < 0.011);
+  end
+endmodule

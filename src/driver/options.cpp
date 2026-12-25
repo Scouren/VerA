@@ -33,6 +33,8 @@ std::string usageText() {
       "                         its assertions; --emit=exe builds the same testbench into the executable\n"
       "  --param <name>=<v>     with --run: override a parameter of the top module (a plain number);\n"
       "                         with --emit: its default, and the structure that depends on it\n"
+      "  --tolerance=<operands> with --run: control the time step by the error, as `//! tolerance <operands>`\n"
+      "                         (reltol= trtol= chgtol= maxstep= minstep= method=trap|gear|euler text=all|grid)\n"
       "  +<name>[=<value>]      with --run of a Verilog design: a plusarg for $test$plusargs / $value$plusargs\n"
       "  --negative-timing      with --run of a Verilog design: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)\n"
       "  --protect-keys=<file>  keys for protected envelopes (IEEE 1364-2005 clause 28): JSON\n"
@@ -243,6 +245,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
         return std::unexpected("--param expects <name>=<number>, got `" + v + "`");
       o.runParams.emplace_back(v.substr(0, eq), number);
     }
+    else if (a.starts_with("--tolerance=")) o.runTolerance = a.substr(12);
     else if (value(nullptr, "--explain", v)) o.explain = v;
     else if (value(nullptr, "--error-limit", v)) o.diag.errorLimit = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
     else if (a == "--freeze-params") o.codegen.freezeParams = true;
@@ -371,6 +374,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     if (o.emit == EmitKind::None && o.codegen.gpu[0].kind != GpuTarget::Nvptx64 && o.output.empty() && o.dump.empty()) return std::unexpected("--gpu=amdgcn writes a binary file: name it with -o");
   }
   if (!o.runParams.empty() && !o.run && o.emit == EmitKind::None) return std::unexpected("--param needs --run or --emit");
+  if (!o.runTolerance.empty() && !o.run) return std::unexpected("--tolerance needs --run");
   return o;
 }
 

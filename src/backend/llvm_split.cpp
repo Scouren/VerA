@@ -224,7 +224,7 @@ static constexpr size_t kChunk = 128, kSetupLimit = 3000, kSetupChunk = 1000;
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td) {
   std::vector<LLVMValueRef> big;
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
-    if (LLVMGetFirstBasicBlock(f) && !wholeFunction(f) && instructionCount(f) > (marked(f, kSetupFunction) ? kSetupLimit : kSplitLimit)) big.push_back(f);
+    if (LLVMGetFirstBasicBlock(f) && !wholeFunction(f) && instructionCount(f) > (marked(f, kSetupFunction) ? kSetupLimit : marked(f, kCycleFunction) ? kCycleLimit : marked(f, kSlowCycleFunction) ? kSlowCycleLimit : kSplitLimit)) big.push_back(f);
   size_t parts = 0;
   for (LLVMValueRef f : big) {
     Splitter s(x, td);
@@ -232,7 +232,7 @@ size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td) {
     size_t len = 0;
     const char* n = LLVMGetValueName2(f, &len);
     s.name = std::string(n ? n : "", len);
-    s.run(marked(f, kSetupFunction) ? kSetupChunk : kChunk);
+    s.run(marked(f, kSetupFunction) ? kSetupChunk : marked(f, kCycleFunction) || marked(f, kSlowCycleFunction) ? kCycleChunk : kChunk);
     parts += s.parts;
   }
   return parts;

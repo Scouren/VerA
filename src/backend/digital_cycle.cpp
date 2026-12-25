@@ -18,6 +18,7 @@
 // does, and a cycle that would write an unknown bit stops before it writes anything.
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -62,7 +63,7 @@ struct Emitter {
   static constexpr uint32_t kRows = 16;   // a memory of at most this many words is as many registers
 
   std::vector<Field> fields;
-  std::vector<uint32_t> regField, memField, extField[2];   // per ref: its field, or kNone32
+  std::vector<uint32_t> memField, extField[2];   // per ref: its field, or kNone32
   std::map<std::array<uint32_t, 3>, V> constants;          // (constant, low bit, width) that differ between the lanes: found by the trial run, loaded per tile
   // The nets others read (Shape::outs), computed when somebody looks: a function per `part` of
   // them, from the state as it is. Their values may be wider than the cycle's: `wide` bits.
@@ -306,38 +307,13 @@ struct Emitter {
       if (auto it = assumed.find(r); it != assumed.end()) v = lit(it->second, 0, 1);
     return bitsOf(v, lo, w);
   }
-  V bitsOf(V v, int64_t lo, uint32_t w) {   // bits outside are x
-    if (lo >= 0 && lo + int64_t(w) <= int64_t(v.w)) return part(v, static_cast<uint32_t>(lo), w);
-    if (lo >= int64_t(v.w) || lo + int64_t(w) <= 0) return unknown(w);
-    V r;
-    bool have = false;
-    auto push = [&](V piece) { r = have ? concat(piece, r) : piece, have = true; };
-    if (lo < 0) push(unknown(static_cast<uint32_t>(-lo)));
-    int64_t from = std::max<int64_t>(lo, 0), to = std::min<int64_t>(lo + w, v.w);
-    push(part(v, static_cast<uint32_t>(from), static_cast<uint32_t>(to - from)));
-    if (lo + int64_t(w) > int64_t(v.w)) push(unknown(static_cast<uint32_t>(lo + w - v.w)));
-    return r;
-  }
+  V zed(uint32_t w) { return lit(0, ~uint64_t(0), w); }
+  V bitsOf(V v, int64_t lo, uint32_t w) { return bitsWithin(*this, v, lo, w); }
   V netBits(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);
     for (uint32_t u : d.drivers[o])
       if (c.drives(u, o, elem, lo, w)) unit(u);
-    std::vector<Seg> parts;
-    for (const Seg& s : nets[Ref{o, elem}])
-      if (s.lo < lo + w && lo < int64_t(s.lo) + s.v.w) parts.push_back(s);
-    std::sort(parts.begin(), parts.end(), [](const Seg& p, const Seg& q) { return p.lo < q.lo; });
-    V r;
-    bool have = false;
-    uint32_t at = static_cast<uint32_t>(lo);
-    const uint32_t end = at + w;
-    auto push = [&](V piece) { r = have ? concat(piece, r) : piece, have = true, at += piece.w; };
-    for (const Seg& s : parts) {
-      if (s.lo > at) push(lit(0, ~uint64_t(0), s.lo - at));   // undriven: z
-      const uint32_t to = std::min(end, s.lo + s.v.w);
-      if (to > at) push(part(s.v, at - s.lo, to - at));
-    }
-    if (at < end) push(lit(0, ~uint64_t(0), end - at));
-    return r;
+    return joined(*this, piecesWithin(nets[Ref{o, elem}], lo, w), lo, w);
   }
   void unit(uint32_t u) {
     if (evaluated.count(u)) return;
@@ -1554,7 +1530,7 @@ struct Emitter {
       return static_cast<uint32_t>(fields.size() - 1);
     };
     const size_t nr = c.refs.size();
-    regField.assign(nr, kNone32), memField.assign(nr, kNone32), extField[0].assign(nr, kNone32), extField[1].assign(nr, kNone32);
+    memField.assign(nr, kNone32), extField[0].assign(nr, kNone32), extField[1].assign(nr, kNone32);
     laneRegs = 0;
     for (uint32_t r = 0; r < nr; ++r) {
       const Ref& ref = c.refs[r];
@@ -1562,7 +1538,7 @@ struct Emitter {
       const Object& o = k.objects[ref.obj];
       if ((ref.elem == kNone32 && !small(ref.obj)) || packOf[r].first != kNone32) continue;
       const uint32_t rowsN = ref.elem == kNone32 ? o.count : 1;
-      regField[r] = add(vd_field::Reg, o.width, 1, r, 0);
+      add(vd_field::Reg, o.width, 1, r, 0);
       for (uint32_t i = 1; i < rowsN; ++i) add(vd_field::Reg, o.width, 1, r, i);
       laneRegs += o.width > 1 ? rowsN : 0;
     }
@@ -1636,6 +1612,7 @@ struct Emitter {
     making = fn;
     LLVMSetLinkage(fn, LLVMInternalLinkage);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+    x.attr(fn, kCycleFunction, "");
     unknownWords = unknownPlanes;
     LLVMValueRef tiles = LLVMGetParam(fn, 0), uni = LLVMGetParam(fn, 1);
     LLVMPositionBuilderAtEnd(B(), LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
@@ -1691,6 +1668,7 @@ struct Emitter {
     making = fn;
     LLVMSetLinkage(fn, LLVMInternalLinkage);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+    x.attr(fn, kCycleFunction, "");
     unknownWords = unknownPlanes;
     std::swap(constants, viewConstants);
     struct Back {
@@ -1912,6 +1890,30 @@ struct Emitter {
     setLanes(n == 1 ? 1 : w, elem);
     layout();
   }
+  // What a cycle of all lanes costs, in instructions of the processor, roughly: every instruction is executed.
+  double price() {
+    const double bits = std::max(1u, x.target.vectorWidth) * 64;
+    double sum = 0;
+    auto one = [&](LLVMValueRef i) {
+      const LLVMOpcode op = LLVMGetInstructionOpcode(i);
+      LLVMTypeRef t = op == LLVMStore ? LLVMTypeOf(LLVMGetOperand(i, 0)) : LLVMTypeOf(i);
+      if (op == LLVMCall && LLVMGetNumArgOperands(i) > 1 && LLVMGetTypeKind(t) == LLVMVoidTypeKind) t = LLVMTypeOf(LLVMGetOperand(i, 0));   // a scatter
+      if (LLVMGetTypeKind(t) != LLVMVectorTypeKind) return void(sum += 1);
+      const unsigned many = LLVMGetVectorSize(t);
+      LLVMTypeRef e = LLVMGetElementType(t);
+      const unsigned size = LLVMGetTypeKind(e) == LLVMIntegerTypeKind ? LLVMGetIntTypeWidth(e) : 64;
+      size_t len = 0;
+      const char* callee = op == LLVMCall ? LLVMGetValueName2(LLVMGetCalledValue(i), &len) : nullptr;
+      const bool apart = callee && std::string_view(callee, len).find("ter.") != std::string_view::npos;   // llvm.masked.gather, .scatter: each element by itself
+      sum += apart ? 6.0 * many : std::max(1.0, many * size / bits);
+    };
+    for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(function("vd_measure", Run, false, kNone32)); b; b = LLVMGetNextBasicBlock(b))
+      for (LLVMValueRef i = LLVMGetFirstInstruction(b); i; i = LLVMGetNextInstruction(i)) one(i);
+    LLVMDeleteFunction(making);
+    sum *= (n + W - 1) / W * (mayStop ? 1.5 : 1);   // (looked at first whether it may run)
+    mayStop = false;
+    return sum;
+  }
 };
 
 // The nets that somebody other than the kernels reads (Kernel::touch), as far as one lane has all
@@ -1924,7 +1926,7 @@ bool keptNowhere(Design& d, const std::vector<std::unique_ptr<FlowKernel>>& flow
   std::set<uint32_t> kept, seen;
   bool some = false;
   for (const auto& f : flows) {
-    some = some || f;
+    some = some || f || d.settles;
     if (f) kept.insert(f->kept.begin(), f->kept.end());
   }
   std::vector<uint32_t> todo;
@@ -1937,7 +1939,7 @@ bool keptNowhere(Design& d, const std::vector<std::unique_ptr<FlowKernel>>& flow
     const uint32_t o = todo.back();
     todo.pop_back();
     for (uint32_t u : d.drivers[o]) {
-      if (d.holds(u) && !kept.count(u)) return true;
+      if ((d.holds(u) || d.sticks(u)) && !kept.count(u)) return true;
       d.eachInput(u, read);
     }
   }
@@ -2043,7 +2045,9 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
   }
 }
 
-constexpr size_t kCompact = 900;   // expressions of a component that is not worth a program of its own (`dig-soc` has 726, `rv32` 1001)
+constexpr size_t kCompact = 900;   // expressions of a component that is not worth a program of its own, where no trial run tells (Kernel::seen)
+
+constexpr double kFlowCall = 60;   // to come to a component and to leave it
 
 LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name) {
   if (v.empty()) return LLVMConstNull(x.ptr);
@@ -2161,6 +2165,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
   // other: every round starts over with those of the last one out.
   std::map<uint32_t, std::string> refused;
   std::string none;
+  bool loops = false;                                    // some logic goes round in a circle
   std::unique_ptr<Design> design;
   std::vector<std::vector<Ref>> leads;                   // per process of the design
   std::vector<std::unique_ptr<Shape>> shapes;
@@ -2191,6 +2196,8 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       break;
     }
     Design& d = *design;
+    d.settles = loops;
+    for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size(); ++u) d.settles = d.settles || (k.plan.units[u].id != kNone32 && d.latch(u));
     const uint32_t n = static_cast<uint32_t>(d.procs.size());
     // Processes that share a variable are one component.
     std::vector<uint32_t> root(n);
@@ -2235,10 +2242,15 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       if (!leads[i].empty()) drop(d.procs[i].first, "another process's order of assignments to what leads to a watched variable");
     if (again) continue;
     // A clock that the design makes itself: what it wakes and what makes it run in one program.
-    bool ownClocks = false;
+    bool ownClocks = d.settles;   // (and latches: every change of what they read is looked at, as for such a clock)
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
         ownClocks = ownClocks || (s->target < k.plan.groups.size() && (d.cls[o] == Class::State || d.cls[o] == Class::Net));
+    for (uint32_t o = 0; o < k.objects.size() && k.plan.wide(); ++o)
+      for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
+        if (s->target >= 31 && s->target < k.plan.groups.size() && d.cls[o] != Class::State && d.cls[o] != Class::Net) none = "more than 32 edge lists, not all of clocks that the kernels make";
+    if (k.plan.wide() && !ownClocks) none = "more than 32 edge lists";
+    if (!none.empty()) break;
     if (ownClocks && !mayFlow) {
       none = "clocks that the design makes itself";
       break;
@@ -2251,7 +2263,12 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     std::vector<std::vector<Shape*>> alike;
     for (auto& [first, procs] : parts) {
       shapes.push_back(std::make_unique<Shape>(d, procs));
-      if (ownClocks) shapes.back()->clocks();
+      try {
+        if (ownClocks) shapes.back()->clocks();
+      } catch (const Refuse& r) {   // (then there is one component)
+        none = r.why;
+        break;
+      }
       auto [it, isNew] = byKey.try_emplace(shapes.back()->key, static_cast<uint32_t>(alike.size()));
       if (onlyFlow) it->second = static_cast<uint32_t>(alike.size());
       if (isNew || onlyFlow) alike.emplace_back();
@@ -2267,18 +2284,30 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         return true;
       } catch (const Refuse& r) {
         if (tell) std::fprintf(stderr, "vamsc digital: no program of its own: %s\n", r.why.c_str());
+        if (r.loop && !loops && mayFlow) {   // once more, with a component that can have loops
+          loops = again = true;
+          kinds.pop_back(), emitters.pop_back();
+          return true;
+        }
         if (last && r.process != kNone32) drop(r.process, r.why);
-        else if (last)
+        else if (last || r.large)
           for (auto& [process, g] : s->procs) drop(process, r.why);
         kinds.pop_back(), emitters.pop_back();
-        return false;
+        return r.large;   // (once more, without them)
       }
     };
     for (std::vector<Shape*>& lanes : alike) {
       if (tell && lanes.size() == 1) std::fprintf(stderr, "vamsc digital: a component of %zu expressions\n", lanes[0]->exprN.size());
       // A small one fits in the processor's registers: the lanes' code, with one lane, keeps them there.
       // (Not with system tasks: for the lanes every one is a cycle by events.)
-      const bool compact = lanes.size() == 1 && !ownClocks && !onlyFlow && lanes[0]->exprN.size() < kCompact && !lanes[0]->says();
+      bool compact = lanes.size() == 1 && !ownClocks && !onlyFlow && !lanes[0]->says();
+      if (compact && k.seen) {
+        const auto [program, chosen] = flowCosts(x, d, *lanes[0], uniforms);
+        compact = chosen < program;
+        if (tell) std::fprintf(stderr, "vamsc digital: a cycle costs about %.0f, %.0f as a lane\n", program, chosen);
+      } else {
+        compact = compact && lanes[0]->exprN.size() < kCompact;
+      }
       if (mayFlow && lanes.size() == 1 && !compact && asFlow(lanes[0], ownClocks)) continue;
       if (again && ownClocks) continue;
       kinds.push_back(lanes);
@@ -2286,6 +2315,23 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       flows.emplace_back();
       try {
         emitters.back()->measure();
+        if (k.seen && mayFlow && !ownClocks) {
+          const double together = emitters.back()->price();
+          double apart = 0;
+          for (Shape* s : lanes) apart += kFlowCall + flowCosts(x, d, *s, uniforms).first;
+          if (tell) std::fprintf(stderr, "vamsc digital: %zu lanes cost about %.0f, %.0f as programs\n", lanes.size(), together, apart);
+          if (apart < together) {
+            kinds.pop_back(), emitters.pop_back(), flows.pop_back();
+            if (asFlow(lanes[0], false)) {   // (what one of them can be they all can: they are alike)
+              for (size_t i = 1; i < lanes.size() && !again; ++i) asFlow(lanes[i], true);
+              continue;
+            }
+            kinds.push_back(lanes);
+            emitters.push_back(std::make_unique<Emitter>(x, d, kinds.back(), uniforms));
+            flows.emplace_back();
+            emitters.back()->measure();
+          }
+        }
       } catch (const Refuse& r) {
         if (LLVMValueRef f = emitters.back()->making) LLVMDeleteFunction(f);
         kinds.pop_back(), emitters.pop_back(), flows.pop_back();
@@ -2403,12 +2449,12 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         for (const Ref& r : s->refs)
           if (d.cls[r.obj] == Class::State) captured.emplace(r.obj, d.rom[r.obj] ? kNone32 - 1 : number);   // a memory all may read: of every component
       }
-      LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(check != null), x.ci32(static_cast<uint32_t>(e.reads.size())), x.ci32(!flows[i] ? 0 : 1 + (flows[i]->edges ? 2 : 0) + (flows[i]->clockNets ? 4 : 0)),
+      LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(check != null), x.ci32(static_cast<uint32_t>(e.reads.size())), x.ci32(!flows[i] ? 0 : 1 + (flows[i]->edges ? 2 : 0) + (flows[i]->clockNets ? 4 : 0)), x.ci32(flows[i] ? flows[i]->wokenAt : 0), x.ci32(0),
                           u32Table(x, std::vector<uint32_t>(e.reads.begin(), e.reads.end()), ".uniforms"),
                           x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU, x.ci64(views.size()),
                           views.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(views[0]), views.data(), views.size()), ".views"),
                           flows[i] ? flows[i]->single : null, flows[i] && flows[i]->edges ? flows[i]->edges : null, flows[i] ? flows[i]->window : null};
-      comps.push_back(LLVMConstStructInContext(x.c, v, 19, 0));
+      comps.push_back(LLVMConstStructInContext(x.c, v, 21, 0));
       const uint32_t tiles = (e.n + e.W - 1) / e.W;
       out.comps.push_back(CycleComponent{run, check != null ? check : nullptr, byView, nullptr, nullptr, nullptr, nullptr, false, {}, kinds[i][0]->groups, tiles, e.tileBytes, bytes});
       if (const FlowKernel* f = flows[i].get()) out.comps.back().step = f->step, out.comps.back().tick = f->tick, out.comps.back().clockNets = f->clockNets, out.comps.back().wake = f->wake, out.comps.back().edges = f->edges, out.comps.back().clockInputs = f->clockInputs;
@@ -2498,6 +2544,10 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     out.numEvaluated = static_cast<uint32_t>(evaluated.size());
     out.evaluated = u32Table(x, std::vector<uint32_t>(evaluated.begin(), evaluated.end()), "vd_evaluated");
     out.uniformList = uniforms.list;
+    if (d.settles)   // whatever its logic reads
+      for (CycleComponent& c : out.comps)
+        for (const auto& u : out.uniformList)
+          if (u[3]) c.clockInputs.insert(u[1]);
     std::stable_sort(says.begin(), says.end(), [](const auto& p, const auto& q) { return std::get<0>(p) < std::get<0>(q); });
     std::vector<LLVMValueRef> tasks;
     for (auto& [m, comp, s] : says) {
@@ -2508,7 +2558,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     }
     out.numSays = static_cast<uint32_t>(tasks.size());
     if (!tasks.empty()) out.says = x.privateConstant(LLVMConstArray2(LLVMTypeOf(tasks[0]), tasks.data(), tasks.size()), "vd_says");
-    const bool chained = std::ranges::any_of(flows, [](const auto& f) { return f && f->check && f->edges; });   // its own clocks may wake a process that prints
+    const bool chained = std::ranges::any_of(flows, [](const auto& f) { return f && f->asksLate; });
     out.closed = !out.numLeads && members.size() / 2 == k.plan.members.size() && !chained;
     out.nearly = !out.numLeads && !chained;
     if (out.closed && std::ranges::all_of(flows, [](const auto& f) { return f != nullptr; })) idle(d, captured, kinds, out);

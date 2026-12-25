@@ -1,0 +1,15 @@
+//@ args: --run
+// Flat far from the solution: a step of Newton's method ends where the derivative is 0 to the last bit.
+//! solve
+//! print none
+`include "disciplines.vams"
+module dc_flat();
+  electrical a, b;
+  ground g;
+  electrical g;
+  analog begin
+    I(a, g) <+ 1e-3 * tanh(5 * (V(a) - 3));
+    I(b, g) <+ 1e-3 * atan(5 * (V(b) - 3));
+    $strobe("V(a)=%.6g V(b)=%.6g", V(a), V(b));
+  end
+endmodule

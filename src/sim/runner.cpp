@@ -87,32 +87,46 @@ struct Runner : RunnerCore {
   // ---- from one declared point to the next ---------------------------------------------------------
 
   DeviceResult result;     // of the point in work
-  PointInfo lastPoint;     // the last accepted one
-  double lastTime = 0.0;   // ... its time,
-  double nextBreak = INFINITY, nextBound = INFINITY;   // ... and what it asked for (stepEnd)
+  PointInfo lastPoint;     // the last accepted one, for limitChecks
   static constexpr int kMaxCuts = 16;
 
   // Solves, prints and accepts the points up to `to`, a point of the grid. If the device finds an
-  // event inside a step (DeviceResult::retryAt), or an observer rejects its solution, the point
-  // is dropped and one at the earlier time comes first. Returns false if the run ends in a
-  // failure (status set).
+  // event inside a step (DeviceResult::retryAt), or an observer rejects its solution, or its error
+  // is too large (StepControl::judge), the point is dropped and one at an earlier time comes first.
+  // Returns false if the run ends in a failure (status set).
   bool advance(const PointInfo& to) {
     DeviceResult& r = result;
+    const bool grid = to.dt > 0.0, controlled = grid && control.on();
+    stepTol = controlled ? 1e-3 * control.reltol() : 1e-12;
     double goal[kMaxCuts + 1] = {to.time};   // the dropped points: solved again once the earlier ones are accepted
     int depth = 0, cuts = 0;                 // cuts: dropped points since the last step that had none
     for (;;) {
+      if (controlled && control.fresh() && !startAfresh(to, result)) return false;
       PointInfo pi = to;
-      if (to.dt > 0.0) {
+      if (grid) {
         // Without `//! solve` nothing is simulated: the model is evaluated at the times the testbench lists.
-        pi.time = tb.solve ? stepEnd(lastTime, goal[depth], nextBreak, nextBound) : goal[depth];
+        pi.time = !tb.solve ? goal[depth] : !controlled ? stepEnd(lastTime, goal[depth], nextBreak, nextBound)
+                  : std::isfinite(event) ? event : control.propose(lastTime, nextStop(to.time), nextBound);
         pi.since(pi.time - lastTime);
         if (pi.time != to.time) {
           pi.finalStep = false;
           if (pi.at.size) pi.at.set(pi.time);
         }
-        applyWaves(pi.time);
       }
-      if (!newton(pi, r)) return false;
+      if (controlled) {
+        formStep(pi);
+      }
+      if (grid) applyWaves(pi.time);
+      if (controlled) {
+        const Found found = solve(pi, r);
+        if (found == Found::Failed) return false;
+        if (found == Found::No) {
+          if (!shorterStep(pi)) return false;
+          continue;
+        }
+      } else if (!newton(pi, r)) {
+        return false;
+      }
       // VPI hook: an application may reject the solution (back up) or ask for it again.
       if (options.observer && !std::isfinite(r.retryAt) && cuts < kMaxCuts) {   // (not at a point that is cut short)
         int verdict = options.observer->converged(pi.time, pi.dt, pi.analysis, x);
@@ -122,17 +136,27 @@ struct Runner : RunnerCore {
         }
         if (verdict == 1 && pi.dt > 0.0) r.retryAt = lastTime + 0.5 * (pi.time - lastTime);
       }
-      if (pi.dt > 0.0 && std::isfinite(r.retryAt)) {
-        const double at = r.retryAt;
+      // (Under step control a point that cannot be told from the last one any more is where the event is.)
+      if (const double at = r.retryAt; pi.dt > 0.0 && std::isfinite(at) && !(controlled && (!(at > lastTime && at < pi.time) || cuts == kMaxCuts))) {
         if (!(at > lastTime && at < pi.time) || cuts == kMaxCuts) {
           out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(lastTime) + ", " + sci(pi.time) + ")\n";
           status = kRunFailed;
           return false;
         }
         if (tb.print == TbPrint::Residual) out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(at) + " ---\n";
-        goal[++depth] = at;
         ++cuts;
+        if (controlled) event = at;
+        else goal[++depth] = at;
         continue;
+      }
+      bool restart = false;
+      if (control.on()) {
+        restart = readSolution();
+        if (controlled && !control.judge()) {
+          dropPoint();
+          cuts = 0;
+          continue;
+        }
       }
       // LRM 5.10.2: final_step happens at the end of the simulation $finish makes, too: the
       // accepted solution is evaluated as the last one.
@@ -141,12 +165,18 @@ struct Runner : RunnerCore {
         evalAt(pi, r);
         if (!checkEval(r)) return false;
       }
-      printValues(pi, x);
-      printResult(r);
-      ++solves;
-      sim::letOut(out);
+      if (!stepOptions.gridText || !controlled || pi.time == to.time || std::isfinite(event)) {
+        printValues(pi, x);
+        printResult(r);
+        ++solves;
+        sim::letOut(out);
+      }
       device.accept();
-      lastPoint = pi;
+      if (control.on()) {
+        restart = restart || !controlled || pi.time == nextBreak || std::isfinite(event) || r.discontinuity || (pi.time == to.time && waveCorner(to.time));
+        acceptStep(pi.time, restart);
+      }
+      if (!tb.limits.empty()) lastPoint = pi;
       lastTime = pi.time;
       nextBreak = r.breakpoint;
       nextBound = r.boundStep;
@@ -160,8 +190,14 @@ struct Runner : RunnerCore {
       }
       if (r.finish || r.stop) stopRun = true;
       if (stopRun) return true;
-      if (pi.time != goal[depth]) cuts = depth;
-      else if (depth-- == 0) return true;
+      if (controlled) {
+        if (pi.time == to.time) return true;
+        cuts = 0;
+      } else if (pi.time != goal[depth]) {
+        cuts = depth;
+      } else if (depth-- == 0) {
+        return true;
+      }
     }
   }
 
@@ -173,13 +209,14 @@ struct Runner : RunnerCore {
 
     // `bias` is one value for the whole run; `sweep` and `wave` are filled in per point.
     std::vector<Held> sweeps;
+    times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
     auto holdAll = [&] {
       biases.clear(), sweeps.clear(), waves.clear();
       int s = hold(tb.biases, biases, true);
       if (s == kRunOk) s = hold(tb.sweeps, sweeps, true);
       if (s == kRunOk) s = hold(tb.waves, waves, true);
       if (s == kRunOk) allHeld();
-      return s;
+      return s == kRunOk ? controlSteps() : s;
     };
     if (int s = holdAll(); s != kRunOk) return s;
 
@@ -192,7 +229,6 @@ struct Runner : RunnerCore {
       points *= count;
       if (points > 4096) return usage("more than 4096 operating points");
     }
-    times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
     const bool grid = times.size() >= 2;
     AnalysisKind analysis = tb.analysisSet ? tb.analysis : grid ? AnalysisKind::Tran : AnalysisKind::Dc;
 
@@ -222,6 +258,7 @@ struct Runner : RunnerCore {
       // otherwise the sweep points are the steps of one analysis.
       if (grid || point == 0 || changed) {
         device.reset();
+        control.begin(stepOptions, chargeSites, times.front(), times.back());
         for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
       }
       for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
@@ -251,6 +288,7 @@ struct Runner : RunnerCore {
         applyWaves(pi.time);
         if (!advance(pi)) return status;
         if (acSweepHere && !stopRun && !smallSignal().acSweep(pi.time)) return status;
+        if (!tb.noiseSols.empty() && !stopRun && !smallSignal().noiseSweep(pi.time)) return status;
       }
     }
     if (!smallSignal().acChecks(lastTime) || !smallSignal().noiseChecks(lastTime)) return status;

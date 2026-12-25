@@ -44,6 +44,9 @@ class StructuredDevice final : public Device {
   bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) override { return now_->noise(point, out, why); }
   bool abstolOf(std::string_view name, double& out) const override { return now_->abstolOf(name, out); }
   bool callsLimit() const override { return now_->callsLimit(); }
+  bool chargeSites(std::vector<ChargeSite>& out, std::string& why) const override { return now_->chargeSites(out, why); }
+  bool charges(std::span<double> q, std::span<double> slope) const override { return now_->charges(q, slope); }
+  void chargeHistory(std::span<const double> from) override { now_->chargeHistory(from); }
   bool declMeta(std::vector<DeclMeta>& out, std::string& why) const override { return now_->declMeta(out, why); }
 
  private:

@@ -108,8 +108,14 @@ struct Plan {
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
-  std::vector<uint8_t> holds;        // per process: logic of the clocked processes' variables alone that keeps its value only while a selector has unknown bits (while compiling)
+  // While compiling. Per process: 1: logic of the clocked processes' variables alone that keeps its value only while a selector has
+  // unknown bits; 2: a latch. Per unit: it is in a loop of the logic (through latches, mostly).
+  std::vector<uint8_t> holds, loops;
   std::vector<uint8_t> threadReads;  // per object: a thread, a task or a function may read it
+  // The group's bit in the masks of the component kernels. With more than 32 groups the last bit stands for all from the 32nd on:
+  // those that only clocks of the design's own wake (Planner::groups); which of them, says the state (vd_component::wokenAt).
+  bool wide() const { return groups.size() > 32; }
+  uint32_t bitOf(uint32_t group) const { return group < 31 || !wide() ? group : 31; }
   // A variable that the plan has made (rewrite.h) and nobody waits for: written without a word to anyone.
   bool quiet(uint32_t o) const {
     return on && madeObjects && o >= madeObjects && !(o < observed.size() && observed[o]) && objFan.begin(o) == objFan.end(o) && senses.begin(o) == senses.end(o) && !(o < cellBase.size() && cellBase[o] != kNone32);

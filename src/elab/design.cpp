@@ -57,6 +57,7 @@ void Design::collectReads(uint32_t expr, std::vector<uint32_t>& objs) const {
       list(e.b);
       return;
     case EOp::Concat:
+    case EOp::Resolve:
       list(e.a);
       return;
     case EOp::Repl:

@@ -39,7 +39,7 @@ void eachRead(const Kernel& k, uint32_t id, Read&& read, Call&& call) {
       else if (elem != kNone32 - 1) read(k.rep(e.a), elem);
       return list(e.b);
     }
-    case EOp::Concat: return list(e.a);
+    case EOp::Concat: case EOp::Resolve: return list(e.a);
     case EOp::Call: case EOp::SysCall: call(e); return list(e.b);
     case EOp::Repl: return eachRead(k, e.b, read, call);
     case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
@@ -121,7 +121,7 @@ struct Canon {
       case EOp::BitSel: expr(e.a), expr(e.b), dim(e.c); break;
       case EOp::PartSel: expr(e.a), u32(e.b); break;
       case EOp::IdxPartSel: expr(e.a), expr(e.b), dim(e.c), u32(img.extra[e.c + 4]); break;
-      case EOp::Concat: list(e.a); break;
+      case EOp::Concat: case EOp::Resolve: list(e.a); break;
       case EOp::Repl: u32(e.a), expr(e.b); break;
       case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
       case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: expr(e.a); break;

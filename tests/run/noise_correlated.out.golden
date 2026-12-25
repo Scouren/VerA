@@ -1,0 +1,5 @@
+noisesol V(a) f=1k psd got=4e-12 want=4e-12 ok=1
+noisesol V(b) f=1k psd got=0 want=0 ok=1
+noisesol V(c) f=1k psd got=2e-12 want=2e-12 ok=1
+noisesol V(d) f=1k psd got=0 want=0 ok=1
+noisesol V(d,e) f=1k psd got=1e-12 want=1e-12 ok=1

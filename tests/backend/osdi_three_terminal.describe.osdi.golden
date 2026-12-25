@@ -29,5 +29,5 @@ device nmos3
     11 cgd  real  model
     12 nf  integer  model
   collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
-  instance: 944 bytes, model: 368 bytes
+  instance: 960 bytes, model: 368 bytes
 checks: 127 passed, 0 failed

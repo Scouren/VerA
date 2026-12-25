@@ -1,0 +1,20 @@
+//@ args: --run
+// 4 k T (R1 || R2) at the tap of a divider, 4 k T R1 (1 + R1 / R2) at its input.
+//! solve
+//! print none
+//! analysis noise
+//! bias V(in) = 1
+//! frequencies 1k
+//! noisesol V(tap) input=V(in) f=1k psd=1.32608575152e-17 inpsd=2.07200898675e-17 rtol=1e-9
+`include "disciplines.vams"
+module noise_divider(in);
+  inout in;
+  electrical in, tap;
+  ground g;
+  electrical g;
+  parameter real R1 = 1e3, R2 = 4e3;
+  analog begin
+    I(in, tap) <+ V(in, tap) / R1 + white_noise(4.0 * 1.380649e-23 * $temperature / R1, "r1");
+    I(tap, g) <+ V(tap, g) / R2 + white_noise(4.0 * 1.380649e-23 * $temperature / R2, "r2");
+  end
+endmodule

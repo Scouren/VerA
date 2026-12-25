@@ -349,7 +349,6 @@ struct Thread {
   std::vector<Value> temps;
   std::vector<std::shared_ptr<Frame>> frames;
   std::vector<uint32_t> waiters;    // registrations to drop on wake-up
-  uint32_t homeScope = 0;
   // A detached thread carries a non-blocking assignment that waits for its event control (9.2.2).
   struct NbaPart {
     uint32_t obj, elem;
@@ -484,7 +483,7 @@ typedef void (*vd_plan_fn)(vd_hot* h);
 // A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
 // `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
 struct vd_field {
-  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the field before it (a Memory or Rom, or a Reg of a `flow`): the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */, Last /* of a `flow`: what a clock of the design's own was when its edges were last looked for */, Held /* of a `flow`: a net that keeps its value while a selector has unknown bits, as it was last evaluated */, HeldX /* its x and z bits */ };
+  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the field before it (a Memory or Rom, or a Reg of a `flow`): the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */, Last /* of a `flow`: what a clock of the design's own was when its edges were last looked for */, Held /* of a `flow`: what one driver gives a net that keeps its value (a latch, a loop, a selector with unknown bits), as it was last evaluated: its bits from `depth` on */, HeldX /* its x and z bits */ };
   uint32_t kind, offset, bytes, width, depth;
   const uint32_t* slots;     // per lane: its cell in vals (Const: null)
   const uint32_t* objs;      // per lane: its object
@@ -517,6 +516,7 @@ struct vd_component {
   enum : uint32_t { kUnknownInputs = 48 };   // of a flow's state: 8 bytes, not 0 while something it reads from outside has unknown bits
   uint32_t flow;               // not 0: a kernel that never stops: its variables may have x and z bits (an Unknown field after each).
                                // + 2: some of its clocks are its own variables, + 4: or nets
+  uint32_t wokenAt, pad;       // Plan::wide: where the state has a bit for each group from the 32nd on that is to run (0: nowhere)
   const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop); 0: it is not to be done, 1: it can be; 2 (a `flow`): when
@@ -568,7 +568,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 9;
+  constexpr uint64_t kVersion = 10;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_say)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -739,6 +739,7 @@ struct Kernel : elab::ExprEval {
       bool unknownInputs[2] = {false, false};     // a `flow`: something it reads from outside has unknown bits (variables, nets)
       bool blind = false;                         // an input that only its views read has unknown bits: they are not to be used
       bool leads = false;                         // it has registers whose every change is an event
+      uint64_t tried = 0;                         // the time at which it was last asked to enter, + 1
       bool asksLate = false;                      // clocks of the design's own wake one of its processes that has a system task
       uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
     };
@@ -820,10 +821,12 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> store, saved;
     std::vector<uint64_t> uniformStore;           // the unknown bits of all, backwards, then their values
     uint64_t* uniforms = nullptr;                 // (vd_cycle_fn)
-    std::map<uint32_t, std::pair<uint32_t, uint32_t>> held;   // object -> component and field (vd_field::Held)
+    std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> held;   // object -> components and fields (vd_field::Held)
     std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
     std::vector<uint32_t> says;                   // per index in Plan::members: its first in vd_program::says, and one more; empty: none has any
     bool dry = false;                             // Kernel::sayOnly
+    uint32_t group = kNone32, turn = kNone32;     // while Kernel::runMembers runs a process on vals: its group, its index in Plan::members
+    bool told = false;                            // what the processes print has been printed (Kernel::runPendingInCells)
     struct Written {
       uint32_t slot;
       LogicVec value;
@@ -890,6 +893,9 @@ struct Kernel : elab::ExprEval {
   void settleAll(uint32_t comp);
   bool loadExternal(uint32_t comp, bool net, bool compare);
   void loadNets();
+  uint32_t groupBit(uint32_t comp, uint32_t group);   // for the masks of a kernel (Plan::bitOf); beyond them: notes it in the state
+  bool dropBit(uint32_t comp, uint32_t group);        // ... no longer; false: nor any other
+  void fireWoken(uint32_t mask);                      // the groups that ownEdges names
   void settleCycles();
   void settleForReaders();
   void settleLeads();
@@ -1279,6 +1285,8 @@ struct Kernel : elab::ExprEval {
   virtual void vpiTchkViolation(uint32_t) {}      // a timing violation (cbTchkViolation)
   virtual void vpiStartOfSimulation() {}
   virtual void vpiEndOfSimulation() {}
+
+  const struct TrialRun* seen = nullptr;              // the compiler's: what a trial run has shown (trial.h)
 };
 
 using elab::kSysTable;

@@ -79,7 +79,23 @@ class LibraryDevice : public Device {
   LibraryDevice(const vams_model* top, const Device& like, double temperature)
       : top_(top), unknowns_(like.unknowns().begin(), like.unknowns().end()), params_(like.params().begin(), like.params().end()), T_(temperature) {
     U_ = static_cast<uint32_t>(unknowns_.size());
+    std::vector<ChargeSite> own;
+    std::string why;
+    chargesOnly_ = like.chargeSites(own, why) && std::ranges::all_of(own, [](const ChargeSite& s) { return s.kind == ChargeSite::Charge; });
   }
+  // The charges by equation, as the library returns them. An idt or a filter has its state inside the library.
+  bool chargeSites(std::vector<ChargeSite>& out, std::string& why) const override {
+    if (!chargesOnly_) return why = "step control (`//! tolerance`) of a library whose model has idt, laplace_* or absdelay", false;
+    out.clear();
+    for (uint32_t i = 0; i < N_; ++i) out.push_back(ChargeSite{ChargeSite::Charge, i, i < U_ && unknowns_[i].kind == DeviceUnknown::Flow ? 1e-6 : 1e-12});
+    return true;
+  }
+  bool charges(std::span<double> q, std::span<double> slope) const override {
+    std::ranges::copy(chg_, q.begin());
+    std::ranges::fill(slope, NAN);
+    return false;
+  }
+  void chargeHistory(std::span<const double> from) override { std::ranges::copy(from, qAcc_.begin()); }
   std::string_view moduleName() const override { return top_->name; }
   std::span<const DeviceUnknown> unknowns() const override { return unknowns_; }
   std::span<const DeviceParam> params() const override { return params_; }
@@ -89,6 +105,7 @@ class LibraryDevice : public Device {
     if (p.smallSignal && p.tangents) return smallSignal(p, r);
     const uint32_t N = N_, U = U_;
     const bool stepping = p.dt > 0.0 && hasAccepted_;
+    const double h = p.dtInt > 0.0 ? p.dtInt : p.dt;
     std::vector<double> x(N, 0.0);
     std::copy_n(p.x.begin(), std::min<size_t>(p.x.size(), U), x.begin());
     y_.resize(N - U, 0.0);
@@ -98,17 +115,17 @@ class LibraryDevice : public Device {
       if (!r.failure.empty() || N == U || pass == 16) break;
       bool same = true;
       for (uint32_t s = 0; s < N - U; ++s) {
-        double y = stepping ? (chg_[U + s] - qAcc_[U + s]) / p.dt : 0.0;
+        double y = stepping ? (chg_[U + s] - qAcc_[U + s]) / h : 0.0;
         if (!(y == y_[s] || (std::isnan(y) && std::isnan(y_[s])))) same = false;
         y_[s] = y;
       }
       if (same) break;
     }
     r.residual.assign(U, 0.0);
-    for (uint32_t i = 0; i < U; ++i) r.residual[i] = res_[i] + (stepping ? (chg_[i] - qAcc_[i]) / p.dt : 0.0);
+    for (uint32_t i = 0; i < U; ++i) r.residual[i] = res_[i] + (stepping ? (chg_[i] - qAcc_[i]) / h : 0.0);
     r.jacobian.clear();
     if (!p.tangents) return;
-    auto J = [&](uint32_t i, uint32_t j) { return jr_[size_t(i) * N + j] + (stepping ? jq_[size_t(i) * N + j] / p.dt : 0.0); };
+    auto J = [&](uint32_t i, uint32_t j) { return jr_[size_t(i) * N + j] + (stepping ? jq_[size_t(i) * N + j] / h : 0.0); };
     r.jacobian.assign(size_t(U) * U, 0.0);
     for (uint32_t i = 0; i < U; ++i)
       for (uint32_t j = 0; j < U; ++j) r.jacobian[size_t(i) * U + j] = J(i, j);
@@ -255,7 +272,7 @@ class LibraryDevice : public Device {
   double T_;
   uint32_t U_ = 0, N_ = 0;
   std::vector<double> res_, chg_, qAcc_, jr_, jq_, y_;
-  bool hasAccepted_ = false;
+  bool hasAccepted_ = false, chargesOnly_ = false;
   std::vector<SimParam> simParams_;
 };
 

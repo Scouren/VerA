@@ -251,10 +251,11 @@ struct Mixed : RunnerCore {
     if (times.size() >= 2) pi.at.set(t);
     if (!acc || *acc != t) {
       // Start Newton from the last solution, the waves at t.
-      if (!xAcc.empty()) x = xAcc;
+      if (!xAcc.empty()) x = controlled() ? xLast : xAcc;   // (under step control xAcc may be a solution that was dropped)
     }
     for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
     applyWaves(t);
+    stepTol = controlled() ? 1e-3 * control.reltol() : 1e-12;
     if (early) {
       std::ranges::fill(fired, uint8_t(0));
       clearFlags();
@@ -267,7 +268,21 @@ struct Mixed : RunnerCore {
       setInputs();
     }
     DeviceResult& r = trial;
-    if (!solution(pi, r)) return false;
+    if (controlled()) {
+      if (restart > 0.0) {   // at the time of the change: from the left limit
+        pi.integral = control.formEuler(restart);
+        pi.afresh = true;
+        device.chargeHistory(control.history());
+      } else {
+        formStep(pi);
+      }
+      iterations = 0;
+      const Found found = RunnerCore::solve(pi, r);
+      if (found == Found::Failed) return false;
+      if (found == Found::No) return tooLong = shorterStep(pi), false;
+    } else if (!solution(pi, r)) {
+      return false;
+    }
     // An observer may reject the solution (Verilog-AMS 12.31.3 acbConvergenceTest, 12.36):
     // it leaves no trace, and the runner backs up halfway into the step (or, for 2, solves
     // the same point again), as the reference runner does.
@@ -284,8 +299,12 @@ struct Mixed : RunnerCore {
     xAcc = x;
     accInfo = pi;
     acc = t;
+    if (control.on()) reset = readSolution();
     return true;
   }
+  // Under step control: the last attempt had no solution, and a shorter step may have one.
+  bool tooLong = false, reset = false;
+  bool controlled() const { return control.on() && prev; }
 
   bool acts(const DeviceResult& r) {
     const vams_ctx* ctx = cells.context();
@@ -304,13 +323,24 @@ struct Mixed : RunnerCore {
       status = kRunFailed;
       return false;
     }
-    printValues(accInfo, xAcc);
-    out += std::exchange(kept, Kept{}).text;
-    printResult(result);
-    ++solves;
-    sim::letOut(out);
+    const bool stop = !prev || restart > 0.0 || std::isfinite(event) || *acc == nextBreak || result.discontinuity || reset || (control.on() && waveCorner(*acc));
+    const std::string eventText = std::exchange(kept, Kept{}).text;
+    if (!stepOptions.gridText || stop || std::ranges::binary_search(times, *acc)) {
+      printValues(accInfo, xAcc);
+      out += eventText;
+      printResult(result);
+      ++solves;
+      sim::letOut(out);
+    }
+    if (control.on()) {
+      x = xAcc;
+      acceptStep(*acc, stop);
+    }
     device.accept();
     restart = 0.0;
+    lastTime = *acc;
+    nextBreak = result.breakpoint;
+    nextBound = result.boundStep;
     if (options.observer) {
       options.observer->accepted(accInfo.time, accInfo.dt, accInfo.analysis, accInfo.initialStep, accInfo.finalStep, xAcc);
       if (options.observer->stopRequested()) stopRun = true;
@@ -342,6 +372,7 @@ struct Mixed : RunnerCore {
   bool accept(double t) {
     if (*acc != t && !finish()) return false;
     if (stopRun) return true;
+    if (controlled()) return acceptControlled(t);
     const double base = prev ? *prev : t;
     if (!attempt(t)) return false;
     for (int cut = 0; cut < 16 && accInfo.dt > 0; ++cut) {
@@ -357,6 +388,37 @@ struct Mixed : RunnerCore {
     publishProbes(*acc);
     return true;
   }
+  // The same under step control: to t, or as far as the error allows (LRM 8.4.4: the analog half may reject its own
+  // solution; the digital half has not seen it yet).
+  bool acceptControlled(double t) {
+    if (control.fresh()) {
+      PointInfo to;
+      to.time = t;
+      to.analysis = analysis;
+      if (times.size() >= 2) to.at.set(t);
+      x = xAcc;
+      clearFlags();
+      if (!startAfresh(to, trial)) return false;
+    }
+    for (int cuts = 0;;) {
+      const double end = std::isfinite(event) ? event : control.propose(lastTime, nextStop(t), nextBound);
+      tooLong = false;
+      if (!attempt(end)) {
+        if (!tooLong) return false;
+        continue;
+      }
+      // (A point that cannot be told from the last one any more is where the event is.)
+      if (const double at = result.retryAt; at > lastTime && at < *acc && ++cuts <= 16) {
+        event = at;
+        continue;
+      }
+      if (control.judge()) break;
+      dropPoint();
+      cuts = 0;
+    }
+    publishProbes(*acc);
+    return true;
+  }
   // Nothing digital reads the analog half: it goes on alone up to `t`, where the digital half may
   // be already (`early`: with the values it had before, which the cells still hold). The
   // solution at t itself is the caller's.
@@ -364,7 +426,9 @@ struct Mixed : RunnerCore {
   bool walk(double t, bool digitalAhead) {
     early = digitalAhead;
     bool ok = true;
-    while (ok && !stopRun)
+    if (control.on())   // ... and one at t with the values before
+      while (ok && !stopRun && *acc < t) ok = accept(t);
+    while (!control.on() && ok && !stopRun)
       if (double end = stepEnd(*acc, t, result.breakpoint, result.boundStep); end < t) ok = accept(end);
       else break;
     early = false;
@@ -389,15 +453,20 @@ struct Mixed : RunnerCore {
     applyWaves(pi.time);
     clearFlags();
     DeviceResult& r = trial;
+    if (controlled()) formStep(pi);
     if (!solution(pi, r)) return false;
-    if (device.acceptWaveforms()) restart = t - pi.time;
+    if (controlled()) readSolution();
+    if (!device.acceptWaveforms()) return true;
+    restart = t - pi.time;
+    if (controlled()) control.accept(pi.time);
     return true;
   }
   // The point of the tentative solution again: digital values have changed.
   bool solveAgain() { return leftLimit(*acc) && solve(*acc); }
   // accept(t) where the digital half has already gone to t and changed values there.
   bool acceptChanged(double t) {
-    if (acc && *acc != t && (!walk(t, true) || !finish())) return false;
+    if (acc && *acc != t && !walk(t, true)) return false;
+    if (acc && *acc != t && !finish()) return false;
     return stopRun || (leftLimit(t) && solve(t));
   }
   // A2D events of the tentative solution: an analog counter above what the last final
@@ -489,8 +558,6 @@ struct Mixed : RunnerCore {
     return true;
   }
 
-  double lastTime = 0.0;   // of the last accepted point
-
   bool analysisRun() {
     dig = mixed.makeDigital();
     if (vams_ctx* ctx = cells.context()) ctx->shared = dig->files();
@@ -518,6 +585,10 @@ struct Mixed : RunnerCore {
     device.reset();
     for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
     const Observed observed(*this, analysis, times);
+    control.begin(stepOptions, chargeSites, times.front(), times.back());
+    event = NAN;
+    reset = false;
+    lastTime = times.front(), nextBreak = nextBound = INFINITY;
     bool sync = !links.outputs.empty() || !links.probes.empty() || !links.events.empty();
     for (size_t i = 0; i < times.size() && !stopRun; ++i) {
       target = times[i];
@@ -554,7 +625,7 @@ struct Mixed : RunnerCore {
             tEnd = target;
             if (dig->nextTime(k2) && k2 <= horizon) tEnd = std::min(tEnd, timeOf(k2, target));
           }
-          if (!step(stepEnd(*acc, tEnd, result.breakpoint, result.boundStep))) return false;
+          if (!step(control.on() ? tEnd : stepEnd(*acc, tEnd, result.breakpoint, result.boundStep))) return false;
         }
         continue;
       }
@@ -581,7 +652,7 @@ struct Mixed : RunnerCore {
       }
       if (stopRun) break;
       while (!stopRun && *acc != target)
-        if (!walk(target, false) || (!stopRun && !accept(target))) return false;
+        if (!walk(target, false) || (!stopRun && *acc != target && !accept(target))) return false;
     }
     if (acc && !finish()) return false;
     if (acc) {   // a small-signal analysis around the operating point, with the digital values it has
@@ -604,6 +675,7 @@ struct Mixed : RunnerCore {
     if (!tb.sweeps.empty()) return runUnsupported(err, "a `//! sweep` of a mixed-signal design");
     times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
     finalTime = times.back();
+    if (int s = controlSteps(); s != kRunOk) return s;
     analysis = tb.analysisSet ? tb.analysis : times.size() >= 2 ? AnalysisKind::Tran : AnalysisKind::Dc;
     if (analysis == AnalysisKind::Ac && !tb.frequencies.empty()) analysis = AnalysisKind::AcOp;   // the operating point, then the sweep
 

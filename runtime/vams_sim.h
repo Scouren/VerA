@@ -78,6 +78,12 @@ typedef struct vams_step {
    * (VAMS_OP_DYNAMIC) hold the state just before it, and `dt` is the short step from there. The event
    * functions still look back over the whole step from t_accepted: this is it. */
   double event_dt;
+  /* A simulator with step control (vams/sim/step_control.h). int_dt: what idt and idtmod integrate over, from the
+   * value `a` it has put into their accepted state (0: dt). event_tol: the time tolerance of an event function that
+   * has none of its own (0: such an event happens at the point that finds it). afresh: the step is backward Euler's,
+   * after a discontinuity at the accepted point or by choice: what an operand was there does not count. */
+  double int_dt, event_tol;
+  uint32_t afresh, reserved;
 } vams_step;
 
 /* ---- analog operators and event functions (LRM 4.5, 5.10) --------------------------------- */
@@ -97,6 +103,7 @@ typedef struct vams_op_state {
 enum {
   VAMS_OP_RETRY = 1,      /* cross() with its own tolerances found its event outside them (LRM 5.10.3.1) */
   VAMS_OP_BREAKPOINT = 2, /* timer() event or transition() corner ahead (LRM 5.10.3.3, 4.5.8) */
+  VAMS_OP_RESET = 8,      /* idt: held at its initial condition by its assert */
   VAMS_OP_DYNAMIC = 4     /* the site's state is of a waveform (idt, idtmod, absdelay, transition, slew, laplace_*), not of events */
 };
 void vams_op_state_copy(vams_op_state* to, const vams_op_state* from);
@@ -115,9 +122,9 @@ void vams_op_state_free(vams_op_state* state);
  * only: the caller collects them over all sites after the evaluation (the earliest wins). */
 typedef double vams_op_fn(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials);
 
-vams_op_fn vams_op_idt;           /* idt(x [, ic [, assert [, abstol]]])                state: a = the integral */
-vams_op_fn vams_op_idtmod;        /* idtmod(x [, ic [, modulus [, offset [, abstol]]]]) state: a = the integral, wrapped */
-vams_op_fn vams_op_absdelay;      /* absdelay(x, td [, maxdelay])                       state: hist = (time, x) of every accepted point, b = td frozen at the first evaluation */
+vams_op_fn vams_op_idt;           /* idt(x [, ic [, assert [, abstol]]])                state: a = the integral, b = x */
+vams_op_fn vams_op_idtmod;        /* idtmod(x [, ic [, modulus [, offset [, abstol]]]]) state: a = the integral, wrapped, b = x */
+vams_op_fn vams_op_absdelay;      /* absdelay(x, td [, maxdelay])                       state: hist = (time, x) of every accepted point, b = td frozen at the first evaluation; under step control retry_at of the accepted state = x just after it */
 vams_op_fn vams_op_transition;    /* transition(x [, td [, rise [, fall [, ttol]]]])    state: a = input last seen, b = output before the first ramp, hist = ramps */
 vams_op_fn vams_op_slew;          /* slew(x [, max_pos_rate [, max_neg_rate]])          state: a = the output */
 vams_op_fn vams_op_last_crossing; /* last_crossing(x [, dir])                           state: a = x, b = time of the last crossing (-1: none yet) */

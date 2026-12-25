@@ -2,8 +2,8 @@
 // (sim/device.h) and prints the transcript: the model's own display output and, unless
 // `//! print none`, the unknowns, the residual and the Jacobian of every point.
 //
-// It is the oracle, not the product: one instance, dense linear algebra, a fixed time
-// grid with backward Euler and no error control. `vamsc --run` drives the AMIR
+// It is the oracle, not the product: one instance, and the declared time grid with backward
+// Euler unless `//! tolerance` asks for control of the error (step_control.h). `vamsc --run` drives the AMIR
 // interpreter through it; an emitted executable can drive its compiled model through
 // the very same code, so the two transcripts are comparable byte for byte.
 //
@@ -29,6 +29,7 @@ namespace vams {
 
 struct RunOptions {
   std::vector<std::pair<std::string, double>> params;   // --param NAME=VALUE: wins over `//! param`
+  std::string tolerance;                                // --tolerance=OPERANDS: wins over `//! tolerance` (step_control.h)
   std::string title;                                    // heads the transcript (`=== title ===`): the file stem
   RunObserver* observer = nullptr;                      // sees the run as it happens (the VPI, src/vpi/analog_host.cpp)
   double timeUnit = 1.0, timePrecision = 1.0;           // the module's `timescale, in seconds ($simparam, LRM 9.15)

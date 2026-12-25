@@ -306,7 +306,6 @@ Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
   th.code = rt.code;
   th.pc = 0;
   th.tid = kNone32;
-  th.homeScope = r.scope;
   // The body runs to its Return; a function cannot suspend (10.4.4). A body that runs more
   // statements than a time slot may is a runaway.
   uint64_t savedBudget = stepBudget;

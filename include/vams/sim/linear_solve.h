@@ -34,6 +34,7 @@ class LinearSolver {
   // The system: rows and columns `index` of a row-major matrix with `width` columns. The
   // same system as before keeps its analysis.
   void select(std::span<const uint32_t> index, size_t width);
+  void forget() { known_ = ordered_ = false, from_.clear(), other_.clear(); }   // the pattern
   // Solves matrix[index, index] dx = b in place. `scan` is scanMatrix(matrix); a matrix that is
   // not finite goes to the dense solve.
   Contradiction solve(std::span<const double> matrix, const MatrixScan& scan, std::span<double> b);

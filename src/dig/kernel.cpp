@@ -92,7 +92,6 @@ uint32_t Kernel::spawnThread(uint32_t code, uint32_t pc, uint32_t scope) {
   Thread& t = threads[id];
   t.code = code;
   t.pc = pc;
-  t.homeScope = scope;
   t.state = ThreadState::Waiting;
   return id;
 }
@@ -691,7 +690,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       return true;
     }
     case SOp::SysTask:
-      execSysTask(in, &th);
+      if (!cycle.told) execSysTask(in, &th);
       ++th.pc;
       return !finished;
     case SOp::Fork: {
@@ -1576,86 +1575,58 @@ bool Kernel::skipAhead(uint64_t ticks) {
   return true;
 }
 
+// What the scheduler asks in each time slot (event_queue.h). The two hooks of a mixed-signal run are empty in any other.
+struct SlotClient {
+  Kernel& s;
+  void beginSlot(uint64_t t) {
+    s.now = t;
+    s.statements = 0;
+    s.stepBudget = s.eventBudget;
+    if (s.vpiOn) s.vpiBeginSlot();   // the VPI of a mixed-signal run (as run()'s)
+    if (s.finished) s.sched.stop();
+  }
+  void execute(Event& ev) {
+    s.execute(ev);
+    if (s.finished) s.sched.stop();
+  }
+  bool readWrite() {
+    bool ran = s.vpiOn && s.vpiReadWrite();
+    if (s.finished) s.sched.stop();
+    return ran;
+  }
+  bool explicitEvents() {   // Verilog-AMS 8.5.1 region 1b: the explicit D2A events of this cycle
+    return s.explicitEvents && !s.finished && s.explicitEvents();
+  }
+  bool macroProcess() {   // Verilog-AMS 8.5.1 region 3b: the analog solve of a mixed-signal run
+    bool ran = s.macroProcess && !s.finished && s.macroProcess();
+    if (s.finished) s.sched.stop();
+    return ran;
+  }
+  bool beforeNba() { return synch(false); }
+  bool beforeReadOnly() { return synch(true); }
+  bool synch(bool atEnd) {
+    bool ran = s.vpiOn && s.vpiSynch(atEnd);
+    if (s.finished) s.sched.stop();
+    return ran;
+  }
+  void endOfSlot() {
+    if (s.cycle.stale && !s.cycle.hide && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
+    s.checkMonitors();
+    if (s.vpiOn) s.vpiReadOnly();
+    if (s.finished) s.sched.stop();
+  }
+};
+
 // Every time slot up to `horizon`, without the VPI: a host steps the run (a mixed-signal
 // run's digital half, a model of the device contract library).
 void Kernel::runUntil(uint64_t horizon) {
-  struct Client {
-    Kernel& s;
-    void beginSlot(uint64_t t) {
-      s.now = t;
-      s.statements = 0;
-      s.stepBudget = s.eventBudget;
-      if (s.vpiOn) s.vpiBeginSlot();   // the VPI of a mixed-signal run (as run()'s)
-      if (s.finished) s.sched.stop();
-    }
-    void execute(Event& ev) {
-      s.execute(ev);
-      if (s.finished) s.sched.stop();
-    }
-    bool readWrite() {
-      bool ran = s.vpiOn && s.vpiReadWrite();
-      if (s.finished) s.sched.stop();
-      return ran;
-    }
-    bool explicitEvents() {   // Verilog-AMS 8.5.1 region 1b: the explicit D2A events of this cycle
-      return s.explicitEvents && !s.finished && s.explicitEvents();
-    }
-    bool macroProcess() {   // Verilog-AMS 8.5.1 region 3b: the analog solve of a mixed-signal run
-      bool ran = s.macroProcess && !s.finished && s.macroProcess();
-      if (s.finished) s.sched.stop();
-      return ran;
-    }
-    bool beforeNba() { return synch(false); }
-    bool beforeReadOnly() { return synch(true); }
-    bool synch(bool atEnd) {
-      bool ran = s.vpiOn && s.vpiSynch(atEnd);
-      if (s.finished) s.sched.stop();
-      return ran;
-    }
-    void endOfSlot() {
-      if (s.cycle.stale && !s.cycle.hide && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
-      s.checkMonitors();
-      if (s.vpiOn) s.vpiReadOnly();
-      if (s.finished) s.sched.stop();
-    }
-  } client{*this};
+  SlotClient client{*this};
   if (!finished) sched.runUntil(client, horizon);
 }
 
 int Kernel::run() {
   start();
-  struct Client {
-    Kernel& s;
-    void beginSlot(uint64_t t) {
-      s.now = t;
-      s.statements = 0;
-      s.stepBudget = s.eventBudget;
-      if (s.vpiOn) s.vpiBeginSlot();
-      if (s.finished) s.sched.stop();
-    }
-    void execute(Event& ev) {
-      s.execute(ev);
-      if (s.finished) s.sched.stop();
-    }
-    bool readWrite() {
-      bool ran = s.vpiOn && s.vpiReadWrite();
-      if (s.finished) s.sched.stop();
-      return ran;
-    }
-    bool beforeNba() { return synch(false); }
-    bool beforeReadOnly() { return synch(true); }
-    bool synch(bool atEnd) {
-      bool ran = s.vpiOn && s.vpiSynch(atEnd);
-      if (s.finished) s.sched.stop();
-      return ran;
-    }
-    void endOfSlot() {
-      if (s.cycle.stale && !s.cycle.hide && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
-      s.checkMonitors();
-      if (s.vpiOn) s.vpiReadOnly();
-      if (s.finished) s.sched.stop();
-    }
-  } client{*this};
+  SlotClient client{*this};
   free_ = !vpiOn;
   if (!finished) sched.run(client);
   free_ = false;

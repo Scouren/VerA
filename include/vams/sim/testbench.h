@@ -9,12 +9,14 @@
 // Part of `vamssim`: the standard library only. The parsed Testbench is plain data, so a
 // program that carries its testbench in another form can fill one in directly.
 #pragma once
+#include <cmath>
 #include <expected>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "vams/sim/device.h"
+#include "vams/sim/step_control.h"
 
 namespace vams {
 
@@ -48,6 +50,16 @@ struct TbAcRow {
   uint32_t line = 0;
 };
 
+// `noisesol V(p[,n]) [input=UNKNOWN] [f=F psd=S [inpsd=S]] [total=V] [rtol=R]`: the noise at an output, solved
+// from all generators at each frequency (`analysis noise`), referred to an input, and integrated over the sweep.
+struct TbNoiseSol {
+  std::string head;             // as written, up to the first blank
+  std::string p, n, input;      // unknowns; n empty: against ground
+  double f = NAN, psd = NAN, inpsd = NAN, total = NAN, rtol = 1e-6;
+  std::string fText;
+  uint32_t line = 0;
+};
+
 // `noise kind(row,col)#source [name=] [white=] [flicker=] [ef=] [corr=k:v]... [rtol=]`: one
 // noise generator the device exports at the operating point (VerA's form, in its order); `noise
 // none`: there is none. The runner checks each one against Device::noise.
@@ -66,9 +78,10 @@ struct Testbench {
   std::vector<double> times;            // empty: one point at t = 0
   // `//! frequencies f1, f2, ...` with `analysis ac`: after each operating point (solved as
   // the ac analysis's operating point, ac_stim 0) the small-signal solution at each frequency.
-  std::vector<double> frequencies;
+  std::vector<double> frequencies;      // (also `//! acsweep dec|oct|lin N F1 F2`, as SPICE's .ac)
   std::vector<TbAcRow> acdyn, acstim, acsol;
   std::vector<TbNoise> noise;
+  std::vector<TbNoiseSol> noiseSols;
   // `//! abstol NAME = v, ...`: the tolerance the device publishes for an unknown (LRM
   // 3.6.1.2) or a ddt() output `ddt$k` (4.5.3); one `abstol[NAME]` verdict each.
   std::vector<std::pair<std::string, double>> abstols;
@@ -91,6 +104,7 @@ struct Testbench {
   std::string analysisName;
   std::vector<std::string> plusargs;
   TbPrint print = TbPrint::Residual;
+  StepOptions step;                     // `//! tolerance`: the time step follows the error (sim/step_control.h)
   // Directives the runner does not implement yet (`noise`, `acdyn`, ...): each asserts
   // something about the model, so a run that skipped one must not count as a pass.
   std::vector<std::string> unsupported;

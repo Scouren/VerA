@@ -202,6 +202,8 @@ class CompiledDevice final : public Device {
     next_ = prev_;
     acc_.assign(m->num_op_sites, vams_op_state{});
     nextOps_.assign(m->num_op_sites, vams_op_state{});
+    for (uint32_t k = 0; k < tb->num_charges; ++k)
+      sites_.push_back(ChargeSite{static_cast<ChargeSite::Kind>(tb->charge_sites[2 * k]), tb->charge_sites[2 * k + 1], tb->charge_abstol[k]});
     ctx_ = vams_ctx_new();
     std::string cell = std::string("work.") + m->name;
     vams_ctx_set_names(ctx_, vams_str{m->name, std::strlen(m->name)}, view(cell));
@@ -336,6 +338,9 @@ class CompiledDevice final : public Device {
     step_.analysis = static_cast<uint8_t>(p.analysis);
     step_.iteration = p.iteration;
     step_.event_dt = restart_ ? p.abstime - tAccepted_ : 0.0;
+    step_.int_dt = p.dtInt;
+    step_.event_tol = p.eventTol;
+    step_.afresh = p.afresh;
   }
 
   void eval(const DevicePoint& p, DeviceResult& r) override {
@@ -362,7 +367,7 @@ class CompiledDevice final : public Device {
         vams_op_state_free(&keep[k]);
       }
     } else {
-      status = m_->eval_point(x_.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
+      status = m_->eval_point(x_.data(), P_.data(), p.temperature, p.abstime, p.dtInt > 0.0 ? p.dtInt : p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
     }
     if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();   // no small-signal evaluation: the runner says so
     r.messages.clear();
@@ -424,6 +429,13 @@ class CompiledDevice final : public Device {
     return true;
   }
 
+  bool chargeSites(std::vector<ChargeSite>& out, std::string&) const override { return out = sites_, true; }
+  // (the history of ddt: holdsWaveforms)
+  bool charges(std::span<double> q, std::span<double> slope) const override {
+    return readCharges(sites_, next_.data() + m_->num_state, prev_.data() + m_->num_state, nextOps_.data(), acc_.data(), q, slope);
+  }
+  void chargeHistory(std::span<const double> from) override { writeHistory(sites_, from, prev_.data() + m_->num_state, acc_.data()); }
+
   // The memory cells of the point form (cfg_kernel.cpp: the state's first cells): what the
   // next evaluation starts from, and what the last one left (AmirMachine's two memories).
   std::span<double> accepted(uint32_t n) { return std::span<double>(prev_.data(), std::min<size_t>(n, prev_.size())); }
@@ -456,6 +468,7 @@ class CompiledDevice final : public Device {
   std::vector<std::string> text_;      // string parameters of the card
   std::vector<const char*> textPtr_;   // vams_env.param_text
   std::vector<vams_op_state> acc_, nextOps_;
+  std::vector<ChargeSite> sites_;
   vams_ctx* ctx_ = nullptr;
   vams_env env_{};
   vams_step step_{};
@@ -563,10 +576,14 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
       deviceSpec = arg.substr(9);
       continue;
     }
+    if (arg.starts_with("--tolerance=")) {
+      ro.tolerance = arg.substr(12);
+      continue;
+    }
     if (arg == "--param" && a + 1 < argc) arg = "--param=" + std::string(argv[++a]);
     size_t eq = arg.find('=', 8);
     if (!arg.starts_with("--param=") || eq == std::string::npos) {
-      std::fprintf(stderr, "usage: %s [--param NAME=VALUE]... [--device=lib:LIBRARY.so | --device=osdi:LIBRARY.osdi]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s [--param NAME=VALUE]... [--tolerance=OPERANDS] [--device=lib:LIBRARY.so | --device=osdi:LIBRARY.osdi]\n", argv[0]);
       return kRunUsage;
     }
     ro.params.emplace_back(arg.substr(8, eq - 8), std::strtod(arg.c_str() + eq + 1, nullptr));

@@ -290,3 +290,21 @@ module m(a); inout a; electrical a; real t[0:2][0:1],y[0:2]; analog I(a)<+$table
 //! sweep V(a) = 0.5, 2
 module m(a); inout a; electrical a; real t[0:2][0:2]; integer i; analog begin @(initial_step) begin for(i=0;i<3;i=i+1) begin t[i][0]=i; t[i][1]=i*i; t[i][2]=5*i; end end
  `C("t",$table_model(V(a),t,"1L;2"),5*V(a),1e-12) end endmodule
+
+//= refused_steps ok -x verilog-a
+//! solve
+//! tolerance
+//! time 0, 1u
+// What a step that is refused for its error printed, wrote or assigned has not happened (8.4.4, 9.5.1): one line a point, in the order of time. The source jumps where nobody says so.
+module m(); electrical a; ground g; electrical g; integer points, wrong, fd, lines, code; real before, at;
+analog begin
+  @(initial_step) begin before = -1.0; fd = $fopen("t_refused.txt", "w"); end
+  I(a, g) <+ 1e-10 * ddt(V(a, g)) + (V(a, g) - ($abstime > 0.31u ? 1.0 : 0.0)) / 1e3;
+  points = points + 1; if ($abstime <= before) wrong = wrong + 1; before = $abstime; $fdisplay(fd, "%.17g", $abstime);
+  if ($abstime == 1u) begin
+    $fclose(fd); fd = $fopen("t_refused.txt", "r"); code = 1;
+    while (code == 1) begin code = $fscanf(fd, "%f", at); if (code == 1) lines = lines + 1; end
+    $fclose(fd);
+    `C("order", wrong, 0, 0) `C("lines", lines, points, 0) `C("v", V(a), 1.0 - exp(-6.9), 2e-3)
+  end
+end endmodule

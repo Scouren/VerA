@@ -252,9 +252,10 @@ struct Laplace {
     *gain = g;
     return q > 0 ? r[0] * x[0] + c[0] * uin : c[0] * uin;
   }
-  // One trapezoidal step of length h to input uin. Returns y; *gain = dy/du.
-  double step(double h, double uin, double* gain) {
-    double hh = 0.5 * h;
+  // One trapezoidal step of length h to input uin, or backward Euler's (`afresh`: what the input
+  // was before does not count). Returns y; *gain = dy/du.
+  double step(double h, double uin, bool afresh, double* gain) {
+    const double hh = afresh ? h : 0.5 * h;
     double g = 0.0, y = 0.0;
     if (q > 0) {
       // (I - hh A) x = (I + hh A) x_prev + hh B (u_prev + u); A x = shift(x) + e_q (-a.x)
@@ -270,9 +271,9 @@ struct Laplace {
         if (i + 1 < q) m[i * q + i + 1] -= hh;
         else
           for (size_t j = 0; j < q; ++j) m[i * q + j] += hh * a[j];
-        rhs[i] = x[i] + hh * ax(i);
+        rhs[i] = afresh ? x[i] : x[i] + hh * ax(i);
       }
-      rhs[q - 1] += hh * (u + uin);
+      rhs[q - 1] += hh * (afresh ? uin : u + uin);
       b[q - 1] = hh;
       if (!solve(m, rhs, q) || !solve(m, b, q)) return 0.0;
       x = rhs;
@@ -286,8 +287,8 @@ struct Laplace {
     y += c[0] * uin;
     g += c[0];
     for (size_t k = 0; k < K; ++k) {
-      double wk = 2.0 / h * (cur - prev) - w[k];
-      dcur *= 2.0 / h;
+      double wk = afresh ? (cur - prev) / h : 2.0 / h * (cur - prev) - w[k];
+      dcur *= afresh ? 1.0 / h : 2.0 / h;
       prev = w[k];
       w[k] = wk;
       cur = wk;
@@ -314,10 +315,11 @@ double laplace(const vams_step* step, const vams_op_state* acc, vams_op_state* n
     f = Laplace::build(num, den);
   }
   double gain = 0.0, y = 0.0;
-  if (f.valid) y = have && step->dt > 0.0 ? f.step(step->dt, c.x, &gain) : f.steady(c.x, &gain);
+  if (f.valid) y = have && step->dt > 0.0 ? f.step(step->dt, c.x, step->afresh != 0, &gain) : f.steady(c.x, &gain);
   if (partials && nargs > 0) partials[0] = gain;
   next->valid = 1;
   next->flags |= VAMS_OP_DYNAMIC;
+  next->a = y;
   histSet(next, f.save());
   return y;
 }

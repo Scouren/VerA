@@ -2290,10 +2290,10 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
           return true;
         }
         if (last && r.process != kNone32) drop(r.process, r.why);
-        else if (last)
+        else if (last || r.large)
           for (auto& [process, g] : s->procs) drop(process, r.why);
         kinds.pop_back(), emitters.pop_back();
-        return false;
+        return r.large;   // (once more, without them)
       }
     };
     for (std::vector<Shape*>& lanes : alike) {

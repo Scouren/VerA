@@ -284,6 +284,8 @@ struct Flow : FlowBody {
   // A part of its own is worth its price if it rests in enough of the cycles: what is marked and asked when it runs
   // costs about as much as kPart instructions, a branch taken the wrong way kMissed. The others are one; and all are,
   // if what they save does not pay for the turns of a component in parts (kSplit).
+  static constexpr size_t kMostCode = 100000;   // instructions of one part: LLVM's time grows faster than that
+  static constexpr uint32_t kMostJoined = 12000;   // the text of the busy processes that are one part: some 50,000 instructions
   static constexpr double kPart = 50, kMissed = 80, kChosen = 1.5, kSplit = 200, kMemory = 160;
   void joinBusy(std::vector<Part>& ps, bool must) {
     std::map<uint32_t, uint32_t> into;   // group -> its busy part
@@ -307,7 +309,8 @@ struct Flow : FlowBody {
         continue;
       }
       auto [it, isNew] = into.try_emplace(p.group, static_cast<uint32_t>(left.size()));
-      if (isNew) {
+      if (isNew || left[it->second].cost + p.cost > kMostJoined) {
+        it->second = static_cast<uint32_t>(left.size());
         left.push_back(std::move(p));
         continue;
       }
@@ -2039,7 +2042,11 @@ struct Flow : FlowBody {
       late.assign(regs.size(), 0);
       if (!isTrial && i >= numLogic) late = p.again[isSlow];
       LLVMValueRef f = i < numLogic ? logicFunction(p, i, isSlow, isTrial) : partFunction(p, i, isSlow, isTrial);
-      if (isTrial) LLVMDeleteFunction(f), out.made.pop_back();
+      if (isTrial) {
+        const bool large = !isSlow && instructionCount(f) > kMostCode;
+        LLVMDeleteFunction(f), out.made.pop_back();
+        if (large) throw Refuse{"a body of more than 100,000 instructions", kNone32, false, true};
+      }
       return f;
     };
     if (const char* e = std::getenv("VAMSC_DIG_STATS"); e && e[0] == '4') tellLayout();

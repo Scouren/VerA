@@ -25,6 +25,7 @@ struct Refuse {   // thrown: the design keeps running event by event
   std::string why;
   uint32_t process = kNone32;   // it is this one that cannot be in a kernel
   bool loop = false;            // the logic goes round: a flow that settles it as the sweep does can have it (Design::settles)
+  bool large = false;           // LLVM would take minutes for it, in any form
 };
 
 struct Ref {

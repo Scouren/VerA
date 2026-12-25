@@ -94,6 +94,10 @@ the regular one that a `$readmem` names with a constant, `$finish` ends it, and 
 
 `VAMSC_DIG_STATS=1` prints the prices, 4 those of the parts.
 
+A body of more than 100,000 instructions stays on the event queue (`Flow::kMostCode`): LLVM takes minutes for one. Functions written out at every
+call make them (functions 13080: with a latch in the design all logic that keeps a value is the kernel's, 10 -> 86 s to compile; 10 s again).
+Busy parts are joined up to 12,000 operations of text.
+
 The second cause weighed more: a kernel of more than 8,000 instructions was cut into functions of 128 (`llvm_split.cpp`, made for the
 straight code of analog models), and every value that crossed a cut went through memory: 7,862 instructions a cycle for
 `ooo:16`, 2,875 as lanes. A kernel is many short blocks, and LLVM's time hardly grows with it: the fast versions are cut from

@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <utility>
 
 namespace vams::sim {
@@ -22,29 +23,42 @@ std::string FileTable::resolve(const std::string& name, bool forRead) const {
   return path;
 }
 
+bool FileTable::opened(File& f) {
+  if (std::exchange(f.pending, false)) f.f = std::fopen(resolve(f.name, f.type[0] == 'r').c_str(), f.type.c_str());
+  return f.f != nullptr;
+}
 FileTable::File* FileTable::find(uint32_t fd) {
   for (File& f : files_)
-    if (f.id == fd && f.f) return &f;
+    if (f.id == fd && opened(f)) return &f;
   return nullptr;
 }
 const FileTable::File* FileTable::find(uint32_t fd) const {
   for (const File& f : files_)
-    if (f.id == fd && f.f) return &f;
+    if (f.id == fd && (f.f || f.pending)) return &f;
   return nullptr;
 }
 
 uint32_t FileTable::findMcd(const std::string& name) const {
   for (const File& o : files_)
-    if (o.isMcd && o.f && o.name == name) return o.id;
+    if (o.isMcd && (o.f || o.pending) && o.name == name) return o.id;
   return 0;
 }
 
-bool FileTable::file(uint32_t fd, std::string& path, bool& write) const {
-  if (!(fd & kFdBit) && (fd == 0 || (fd & (fd - 1)) != 0)) return false;   // not one channel
-  const File* f = find(fd);
-  if (!f || !f->f || (vpiChannels && fd == 4)) return false;
-  path = resolve(f->name, !f->write);
-  write = f->write;
+void FileTable::sync() {
+  for (File& f : files_)
+    if (f.f) std::fflush(f.f);
+}
+
+bool FileTable::view(uint32_t fd, View& out) {
+  if (vpiChannels && fd == 4) return false;
+  const File* f = std::as_const(*this).find(fd);
+  if (!f) return false;
+  const bool plus = f->type.find('+') != std::string::npos;
+  out = View{resolve(f->name, f->type[0] == 'r'), 0, f->type[0] == 'r' || plus, f->type[0] != 'r' || plus, f->type[0] == 'a', f->pending && f->type[0] == 'w'};
+  std::error_code none;
+  if (out.append) out.pos = static_cast<size_t>(std::filesystem::file_size(out.path, none));   // where it writes
+  else if (f->f) out.pos = static_cast<size_t>(std::max(0L, std::ftell(f->f)));
+  if (none) out.pos = 0;
   return true;
 }
 
@@ -79,22 +93,38 @@ uint32_t FileTable::closeMcd(uint32_t mcd) {
   return left;
 }
 
-uint32_t FileTable::openMcd(const std::string& name) {
-  uint32_t used = vpiChannels ? 7 : 1;
-  for (const File& o : files_)
-    if (o.isMcd && o.f) used |= o.id;
-  uint32_t bit = 1;
-  while (bit < 31 && (used & (1u << bit))) ++bit;
-  if (bit >= 31) return 0;
+uint32_t FileTable::reserve(const std::string& name, const std::string& type, bool channel, uint32_t again) {
+  for (File& f : files_)
+    if (f.id == again && f.isMcd == channel && (f.pending || (f.f && f.name == name && f.type == type))) {
+      f.name = name;
+      f.type = type;
+      return again;
+    }
   File f;
   f.name = name;
-  f.isMcd = true;
-  f.write = true;
-  f.id = 1u << bit;
-  f.f = std::fopen(resolve(name, false).c_str(), "w");
-  if (!f.f) return 0;
+  f.type = type;
+  f.isMcd = channel;
+  f.pending = true;
+  if (channel) {
+    uint32_t used = vpiChannels ? 7 : 1;
+    for (const File& o : files_)
+      if (o.isMcd && (o.f || o.pending)) used |= o.id;
+    uint32_t bit = 1;
+    while (bit < 31 && (used & (1u << bit))) ++bit;
+    if (bit >= 31) return 0;
+    f.id = 1u << bit;
+  } else {
+    f.id = kFdBit | nextFd_++;
+  }
   files_.push_back(std::move(f));
-  return 1u << bit;
+  return files_.back().id;
+}
+
+uint32_t FileTable::openMcd(const std::string& name) {
+  const uint32_t channel = reserve(name, "w", true);
+  if (!channel || find(channel)) return channel;
+  files_.pop_back();
+  return 0;
 }
 
 uint32_t FileTable::open(const std::string& name, const std::string& type) {
@@ -102,15 +132,11 @@ uint32_t FileTable::open(const std::string& name, const std::string& type) {
   bool known = false;
   for (const char* t : kTypes) known = known || type == t;
   if (!known) return 0;
-  File f;
-  f.name = name;
-  f.id = kFdBit | nextFd_;
-  f.f = std::fopen(resolve(name, type[0] == 'r').c_str(), type.c_str());
-  if (!f.f) return 0;
-  f.write = type[0] != 'r' || type.find('+') != std::string::npos;
-  ++nextFd_;
-  files_.push_back(std::move(f));
-  return files_.back().id;
+  const uint32_t fd = reserve(name, type, false);
+  if (find(fd)) return fd;
+  files_.pop_back();
+  --nextFd_;
+  return 0;
 }
 
 bool FileTable::isOpen(uint32_t fd) const {
@@ -123,9 +149,10 @@ bool FileTable::isOpen(uint32_t fd) const {
 
 void FileTable::close(uint32_t fd) {
   for (File& f : files_)
-    if (f.f && (f.id == fd || (f.isMcd && !(fd & kFdBit) && (f.id & fd)))) {
-      std::fclose(f.f);
+    if (f.id == fd || (f.isMcd && !(fd & kFdBit) && (f.id & fd))) {
+      if (f.f) std::fclose(f.f);
       f.f = nullptr;
+      f.pending = false;
     }
 }
 
@@ -185,7 +212,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
     if (log_) std::fwrite(text.data(), 1, text.size(), log_);
   }
   for (File& f : files_)
-    if (f.isMcd && f.f && (f.id & fd)) std::fwrite(text.data(), 1, text.size(), f.f);
+    if (f.isMcd && (f.id & fd) && opened(f)) std::fwrite(text.data(), 1, text.size(), f.f);
 }
 
 void FileTable::flush(uint32_t fd) {

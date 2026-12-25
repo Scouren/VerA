@@ -469,6 +469,7 @@ class CompiledCells final : public AnalogCells {
   std::span<const double> evaluated() override { return d_.evaluated(n_); }
   std::string text(const MixedLinks::Link& l, bool accepted) override { return compiledText(accepted ? d_.accepted(UINT32_MAX) : d_.evaluated(UINT32_MAX), l); }
   void setText(const MixedLinks::Link& l, std::string_view text) override { setCompiledText(d_.accepted(UINT32_MAX), l, text); }
+  vams_ctx* context() override { return &d_.context(); }
 
  private:
   CompiledDevice& d_;
@@ -517,7 +518,6 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
   mo.makeDigital = [&]() -> std::unique_ptr<DigitalHalf> {
     auto* h = static_cast<DigitalHalf*>(mx->half_new(session, &out));
     if (!h) failed = true;
-    else shareFiles(own.context(), *h);
     return std::unique_ptr<DigitalHalf>(h);
   };
   int status = runMixed(*device, cells, links, parsed, mo, out, err);

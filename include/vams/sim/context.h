@@ -6,12 +6,13 @@
 #pragma once
 #include <cmath>
 #include <deque>
-#include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "vams/sim/fileio.h"
 #include "vams/sim/format.h"
 #include "vams_sim.h"
 
@@ -19,20 +20,34 @@
 // what the model does to files is state like everything else: the content of every file
 // it touched and its open descriptors, as of the last accepted point and as of the
 // evaluation in progress. vams_ctx_accept writes what changed to disk.
+//
+// In a mixed design the digital half's table owns every file (vams_ctx::shared; LRM 9.5.1,
+// 9.5.1.2: one set of descriptors, with one position each). The state here is then a view of
+// it, taken anew by each evaluation, and `log`: what vams_ctx_accept does there.
 struct vams_files {
   struct Open {
     std::string path;
     size_t pos = 0;
     bool read = false, write = false, eof = false, append = false;
+    bool stale = false;   // a view of the shared table's file that this evaluation has not looked at
     int error = 0;
   };
+  struct Op {   // on the shared table
+    enum Kind : uint8_t { Open, Write, Seek, Close } kind;
+    int64_t fd;
+    size_t pos = 0;         // Seek: to there; Write: from there
+    std::string path = {}, bytes = {};
+    bool append = false;    // Write: at the end
+    bool empties = false;   // Open: the file is empty then
+    bool operator==(const Op&) const = default;
+  };
+  std::vector<Op> log;
   std::vector<std::pair<std::string, std::string>> content;   // path -> bytes
   std::vector<std::pair<int64_t, Open>> open;                 // descriptor -> state
   std::vector<std::string> dirty;                             // paths to write on accept
   std::vector<std::string> truncated;                         // paths a "w" open emptied in this evaluation
   int64_t nextFd = 3, nextChannel = 1;
   int lastError = 0;                                          // of the last $fopen that failed (for $ferror(0, ...))
-  std::vector<int64_t> foreignClosing;                        // descriptors of the other half closed in this evaluation (closed there on accept)
   std::vector<std::pair<uint32_t, std::string>> monitors;     // $monitor site -> what it reported last (its non-time arguments)
   uint64_t randomState = 0x2545F4914F6CDD1Dull;               // $random and its relatives
 };
@@ -75,13 +90,12 @@ struct vams_ctx {
   // so a later analysis that opens one with "w" again appends to what the run wrote.
   std::vector<std::string> truncatedInRun;
   std::vector<vams::ScanItem> scanned;   // what the last scan read (vams_sys_scan_*)
-  // A mixed design (LRM 9.5.1, 9.5.1.2): the descriptors the digital half opened are the
-  // analog half's too. foreignFile(fd, path, write) names the file of one it has open;
-  // foreignClose(fd) closes it there (when the $fclose is accepted). foreignSeen: the
-  // ones taken over so far (a rejected iterate takes them over again).
-  std::function<bool(int64_t, std::string&, bool&)> foreignFile;
-  std::function<void(int64_t)> foreignClose;
-  std::vector<std::pair<int64_t, std::pair<std::string, bool>>> foreignSeen;
+  // A mixed design: the digital half's files (see vams_files). `reserved`: the descriptors its
+  // table has given to this point's $fopen calls, in their order (an evaluation again gets the
+  // same ones), and how many of them the last evaluation used.
+  vams::sim::FileTable* shared = nullptr;
+  std::vector<uint32_t> reserved;
+  size_t opens = 0;
 
   // Strings handed out through the C interface: each distinct text once, at a stable address.
   std::deque<std::string> strings;
@@ -89,6 +103,19 @@ struct vams_ctx {
 };
 
 namespace vams {
+// What the statements of an event did to the shared files and an evaluation without them did not
+// (`with`: the log of the one with them): the next evaluations of the point start with it done.
+void keepFileOps(vams_ctx& ctx, std::span<const vams_files::Op> with);
+// The entries of `all` beyond those of `common`, if `common` is `all` with entries left out; else none.
+template <class T>
+std::vector<T> entriesBeyond(std::span<const T> all, std::span<const T> common) {
+  std::vector<T> extra;
+  for (const T& x : all)
+    if (!common.empty() && common.front() == x) common = common.subspan(1);
+    else extra.push_back(x);
+  return common.empty() ? extra : std::vector<T>();
+}
+
 inline std::string_view view(vams_str s) { return std::string_view(s.ptr ? s.ptr : "", s.ptr ? s.len : 0); }
 inline vams_str str(std::string_view s) { return vams_str{s.data(), s.size()}; }
 

@@ -1266,7 +1266,7 @@ static const char* eval_text(const void* inst, uint32_t what, uint32_t index, ui
 static double retry_at(const void* inst) { return ((const vams_dev_instance*)inst)->retry_at; }
 static double* state(void* inst, uint32_t which) {
   vams_dev_layout l = inst_layout((vams_dev_instance*)inst);
-  return which == 0 ? AT(double, inst, l.inst_prev) : which == 1 ? AT(double, inst, l.inst_next) : NULL;
+  return which == 0 ? AT(double, inst, l.inst_prev) : which == 1 ? AT(double, inst, l.inst_next) : which == 2 ? (double*)(void*)((vams_dev_instance*)inst)->ctx : NULL;
 }
 
 /* ---- eval_nodes_batch over a pool of threads --------------------------------------------------- */

@@ -13,8 +13,8 @@
 #include <bit>
 #include <charconv>
 #include <cmath>
-#include <filesystem>
 #include <optional>
+#include <utility>
 
 #include "vams/sim/context.h"
 #include "vams/sim/mixed.h"
@@ -179,7 +179,9 @@ struct Mixed : RunnerCore {
   // the next evaluation of this time starts from, and what they printed comes before it.
   void keepEventState() {
     with.assign(cells.evaluated().begin(), cells.evaluated().end());
-    std::string text = result.text;
+    const std::vector<std::string_view> text = linesOf(result.text);
+    vams_ctx* ctx = cells.context();
+    const std::vector<vams_files::Op> files = ctx ? ctx->files.log : std::vector<vams_files::Op>();
     std::ranges::fill(fired, uint8_t(0));
     DeviceResult& r = trial;
     x = xAcc;
@@ -189,26 +191,32 @@ struct Mixed : RunnerCore {
     std::span<double> base = cells.accepted();
     for (uint32_t c : links.latched)
       if (c < with.size() && c < without.size() && !same(with[c], without[c])) base[c] = with[c];
-    evalAt(accInfo, r);   // the same values as with the events, without their statements: the rest of `text` is theirs
-    eventText += extraLines(text, r.text);
+    evalAt(accInfo, r);   // the same values as with the events, without their statements: the rest is theirs
+    const std::vector<std::string_view> common = linesOf(r.text);
+    for (std::string_view line : entriesBeyond<std::string_view>(text, common)) kept.text += line;
+    if (ctx) keepFileOps(*ctx, files);
+    kept.ends(result, r);
   }
   std::vector<double> with;
-  std::string eventText;   // what the statements of those events printed
-  // The lines of `text` beyond those of `common`, if `common` is `text` with lines left out; else none.
-  static std::string extraLines(std::string_view text, std::string_view common) {
-    std::string extra;
-    auto take = [](std::string_view& s) {
-      size_t n = s.find('\n');
-      std::string_view line = s.substr(0, n == std::string_view::npos ? s.size() : n + 1);
-      s.remove_prefix(line.size());
-      return line;
-    };
-    while (!text.empty()) {
-      std::string_view line = take(text), rest = common;
-      if (!common.empty() && take(rest) == line) common = rest;
-      else extra += line;
+  // What the statements of those events did: what they printed, and whether they end the run.
+  struct Kept {
+    std::string text;
+    bool finish = false, stop = false, fatal = false;
+    uint8_t fatalCode = 1;
+    void ends(const DeviceResult& with, const DeviceResult& without) {
+      finish |= with.finish && !without.finish;
+      stop |= with.stop && !without.stop;
+      if (with.fatal && !without.fatal) fatal = true, fatalCode = with.fatalCode;
     }
-    return common.empty() ? extra : std::string();
+  } kept;
+  static std::vector<std::string_view> linesOf(std::string_view text) {
+    std::vector<std::string_view> lines;
+    while (!text.empty()) {
+      lines.push_back(text.substr(0, text.find('\n') + 1));   // (no newline: npos + 1 is 0)
+      if (lines.back().empty()) lines.back() = text;
+      text.remove_prefix(lines.back().size());
+    }
+    return lines;
   }
 
   uint64_t tickAtOrBefore(double t) const {
@@ -275,6 +283,9 @@ struct Mixed : RunnerCore {
       if (verdict == 2) return solve(t, depth + 1);
     }
     std::swap(result, trial);
+    result.finish |= kept.finish;
+    result.stop |= kept.stop;
+    if (kept.fatal && !result.fatal) result.fatal = true, result.fatalCode = kept.fatalCode;
     xAcc = x;
     accInfo = pi;
     acc = t;
@@ -308,7 +319,7 @@ struct Mixed : RunnerCore {
       return false;
     }
     printValues(accInfo, xAcc);
-    if (!eventText.empty()) out += eventText, eventText.clear();
+    out += std::exchange(kept, Kept{}).text;
     printResult(result);
     ++solves;
     sim::letOut(out);
@@ -482,6 +493,7 @@ struct Mixed : RunnerCore {
 
   bool analysisRun() {
     dig = mixed.makeDigital();
+    if (vams_ctx* ctx = cells.context()) ctx->shared = dig->files();
     macroFailed = false;
     lastProbe.clear();
     dig->setMacroProcess([this] { return macroProcess(); });
@@ -499,7 +511,7 @@ struct Mixed : RunnerCore {
     lastCount.assign(links.flags.size(), 0.0);
     lastInput.assign(links.inputs.size(), NAN);
     atEvent.assign(links.inputs.size(), NAN);
-    eventText.clear();
+    kept = {};
     lastOutput.assign(links.outputs.size(), NAN);
     delivered.assign(links.events.size(), 0.0);
     for (size_t k = 0; k < links.flags.size(); ++k) lastCount[k] = dig->read(links.flags[k].sig);
@@ -627,12 +639,6 @@ struct Mixed : RunnerCore {
 };
 
 }  // namespace
-
-void shareFiles(vams_ctx& ctx, DigitalHalf& half) {
-  ctx.foreignSeen.clear();
-  ctx.foreignFile = [&half](int64_t fd, std::string& path, bool& write) { return half.file(fd, path, write); };
-  ctx.foreignClose = [&half](int64_t fd) { half.closeFile(fd); };
-}
 
 int runMixed(Device& device, AnalogCells& cells, const MixedLinks& links, const Testbench& tb, const MixedOptions& options, std::string& out,
              std::string& err) {

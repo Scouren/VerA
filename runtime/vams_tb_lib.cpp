@@ -440,13 +440,14 @@ class ContractDevice final : public LibraryDevice {
   }
 
  public:
+  double* state(uint32_t which) { return C_->state(inst_->p, which); }
   // The instance state's first n cells (the memory variables): 0 accepted, 1 evaluated.
   std::span<double> cells(uint32_t which, uint32_t n) {
     if (!inst_) {   // before the first card: an instance to hold them (the runner binds before it evaluates)
       inst_ = std::make_unique<Blob>(m_->instance_size);
       C_->instance_create(m_, inst_->p);
     }
-    double* p = C_->state(inst_->p, which);
+    double* p = state(which);
     return p ? std::span<double>(p, std::min(n, m_->num_state)) : std::span<double>();
   }
 
@@ -756,6 +757,7 @@ class ContractCells final : public AnalogCells {
   std::span<const double> evaluated() override { return d_.cells(1, n_); }
   std::string text(const MixedLinks::Link& l, bool accepted) override { return compiledText(d_.cells(accepted ? 0 : 1, UINT32_MAX), l); }
   void setText(const MixedLinks::Link& l, std::string_view text) override { setCompiledText(d_.cells(0, UINT32_MAX), l, text); }
+  vams_ctx* context() override { return d_.cells(0, 0), reinterpret_cast<vams_ctx*>(d_.state(2)); }
 
  private:
   ContractDevice& d_;

@@ -411,7 +411,8 @@ typedef struct vams_contract {
   /* ABI 9: the instance state (num_state cells; the memory variables first, in declaration
    * order): 0 what the next evaluation starts from (the accepted point's), 1 what the last
    * evaluation left. A host may write cells of 0 between evaluations: the digital half of a
-   * split mixed-signal design drives the analog half through them (vams_mixed). */
+   * split mixed-signal design drives the analog half through them (vams_mixed), whose files
+   * are its files too: 2 is no cells but the instance's vams_ctx. */
   double* (*state)(void* inst, uint32_t which);
   /* ABI 10: an ac analysis around x (num_nets + num_flows unknowns: the node form's nets and
    * branch flows, no implicit ones) at frequency freq (hertz): residual[U] and jac[U][2 (U + 1)]

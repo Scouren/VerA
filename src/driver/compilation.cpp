@@ -745,6 +745,23 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   RenderOptions render;
   render.format = options.errorFormat;
   render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
+  // A check of Verilog is its elaboration by the digital simulator, which knows all of the
+  // language; its files are one compilation unit. The analog forms are not made for it.
+  if (options.emit == EmitKind::None && !options.run && options.codegen.gpu.empty() && static_cast<int>(options.stopAfter) > static_cast<int>(Stage::Parse)) {
+    Options verilog = options, others = options;
+    std::erase_if(verilog.inputs, [&](const std::string& input) { return languageFor(options, input) != Language::Verilog; });
+    std::erase_if(others.inputs, [&](const std::string& input) { return languageFor(options, input) == Language::Verilog; });
+    if (!verilog.inputs.empty()) {
+      if (const std::string form = !options.dump.empty() ? "--dump=" + options.dump : !options.evalPoint.empty() ? "--eval" : ""; !form.empty()) {
+        err += "vamsc: " + form + ": this form exists for analog modules, `" + verilog.inputs[0] + "` is Verilog\n";
+        return 2;
+      }
+      verilog.stopAfter = Stage::Elab;
+      verilog.stopAfterSet = true;
+      const int status = runDigital(verilog, out, err, stderrIsTerminal);
+      return others.inputs.empty() ? status : std::max(status, compileInputs(others, pool, out, err, stderrIsTerminal));
+    }
+  }
   // Every input is its own compilation unit with its own tables, so units share nothing
   // and can be compiled on separate threads: one queue takes every input's front end, and
   // from it their codegen units and LLVM modules (base/work_queue.h), so all threads are

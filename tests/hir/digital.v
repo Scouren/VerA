@@ -1,4 +1,5 @@
 //@ dump: hir
+//@ args: -x verilog-ams
 module flop(clk, rst, d, q, busy);
   input clk, rst, d;
   output q, busy;

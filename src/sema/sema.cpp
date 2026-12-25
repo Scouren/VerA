@@ -4225,6 +4225,12 @@ class Analyzer {
     return errorExpr(n);
   }
 
+  // The branch of an access is one of an instance whose terminals its parent connects to ground
+  // (the flattener names those with the instance's path): the instance does not write I(gnd, gnd).
+  bool tiedToGround(HExprId access) const {
+    return std::ranges::any_of(m_.accessBranch, [&](const auto& on) { return on.first == access.v && c_.strings.str(m_.branches[on.second].name).contains('.'); });
+  }
+
   // ---- statements -------------------------------------------------------------------------
   // EXTEND(syntax): checking rules for a new statement node go here.
   HStmtId stmt(NodeId n, Ctx& c) {   // with the statements its expressions need before it (pendingStmts_)
@@ -4361,7 +4367,7 @@ class Analyzer {
                 .note("a signal-flow input only reads its value; contribute to an output instead");
             return addStmt(HStmtKind::Error, 0, 0, 0, n);
           }
-        if (!isError(target) && (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) && m_.a(target) == kNone32 && m_.b(target) == kNone32) {   // I(gnd, gnd)
+        if (!isError(target) && (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) && m_.a(target) == kNone32 && m_.b(target) == kNone32 && !tiedToGround(target)) {   // I(gnd, gnd)
           c_.diags.report(DiagId::SemaContribRule, span(targetNode)).arg("both of its ends are the reference node (LRM 1.3.1.1)").note("every ground net is the one reference node, so this branch connects it to itself");
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }

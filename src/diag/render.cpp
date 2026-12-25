@@ -142,6 +142,25 @@ struct SnippetLabel {
   bool primary;
 };
 
+// The part of a line that is shown: all of it, or of a long one (a generated netlist may be one
+// line) 200 bytes around a label. A character of several bytes is not cut.
+struct Window {
+  size_t from = 0, to = 0;
+  bool cut = false;
+  bool shows(size_t col) const { return !cut || (col >= from && col < to); }
+  static Window around(std::string_view line, size_t col) {
+    constexpr size_t kLong = 240, kShown = 200;
+    Window w{0, line.size(), line.size() > kLong};
+    if (!w.cut) return w;
+    w.from = std::min(col - std::min(col, kShown / 2), line.size() - kShown);
+    w.to = w.from + kShown;
+    auto inside = [&](size_t at) { return at < line.size() && (static_cast<unsigned char>(line[at]) & 0xC0) == 0x80; };
+    while (w.from > 0 && inside(w.from)) --w.from;
+    while (inside(w.to)) ++w.to;
+    return w;
+  }
+};
+
 // Prints "  --> file:line:col" and the labelled source lines.
 void renderSnippet(std::vector<SnippetLabel> labels, const DiagContext& ctx, const Paint& paint, const char* primaryColor, std::string& out) {
   if (labels.empty()) return;
@@ -164,6 +183,7 @@ void renderSnippet(std::vector<SnippetLabel> labels, const DiagContext& ctx, con
   out += pad + " " + bar + "\n";
   FileId curFile = head.at.file;
   uint32_t curLine = 0;
+  Window window;
   for (const SnippetLabel& l : labels) {
     if (l.at.file != curFile) {
       out += pad + paint(kBlue, ":::") + " " + position(l.at, sm) + "\n";
@@ -171,17 +191,21 @@ void renderSnippet(std::vector<SnippetLabel> labels, const DiagContext& ctx, con
       curFile = l.at.file;
       curLine = 0;
     }
-    if (l.at.begin.line != curLine) {
+    const size_t col = l.at.begin.col - 1;
+    if (l.at.begin.line != curLine || !window.shows(col)) {
       if (curLine != 0 && l.at.begin.line > curLine + 1) out += pad + paint(kBlue, "...") + "\n";
       std::string num = std::to_string(l.at.begin.line);
-      std::string text(sm.lineText(l.lineLoc));
+      const std::string_view line = sm.lineText(l.lineLoc);
+      window = Window::around(line, col);
+      std::string text(line.substr(window.from, window.to - window.from));
       std::replace(text.begin(), text.end(), '\t', ' ');   // keep columns aligned
-      out += std::string(w - num.size(), ' ') + paint(kBlue, num) + " " + bar + " " + text + "\n";
+      out += std::string(w - num.size(), ' ') + paint(kBlue, num) + " " + bar + " " + (window.from ? "..." : "") + text + (window.to < line.size() ? "..." : "") + "\n";
       curLine = l.at.begin.line;
     }
-    uint32_t width = (l.at.end.line == l.at.begin.line && l.at.end.col > l.at.begin.col) ? l.at.end.col - l.at.begin.col : 1;
+    size_t width = (l.at.end.line == l.at.begin.line && l.at.end.col > l.at.begin.col) ? l.at.end.col - l.at.begin.col : 1;
+    if (window.cut) width = std::max<size_t>(1, std::min(width, window.to - std::min(window.to, col)));
     std::string marks(width, l.primary ? '^' : '-');
-    out += pad + " " + bar + " " + std::string(l.at.begin.col - 1, ' ') + paint(l.primary ? primaryColor : kBlue, marks);
+    out += pad + " " + bar + " " + std::string(col - window.from + (window.from ? 3 : 0), ' ') + paint(l.primary ? primaryColor : kBlue, marks);
     if (!l.text.empty()) out += " " + paint(l.primary ? primaryColor : kBlue, l.text);
     out += "\n";
   }

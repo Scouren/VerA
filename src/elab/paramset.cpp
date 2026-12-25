@@ -1,5 +1,5 @@
 // Paramsets (Verilog-AMS LRM 6.4): selection and elaboration, as instances of the
-// language-neutral elaborator's design (see hier_elab.h).
+// language-neutral elaborator's design (see elab/paramset_elab.h).
 #include <span>
 #include <algorithm>
 #include <cmath>
@@ -8,14 +8,14 @@
 #include <optional>
 #include <unordered_set>
 
-#include "hier_elab.h"
 #include "vams/ast/ast_views.h"
+#include "vams/elab/paramset_elab.h"
 
-namespace vams::hier {
+namespace vams::elab {
 
 using TK = TokenKind;
 
-void HierElab::collectParamsets() {
+void ParamsetElab::collectParamsets(bool rules) {
   // Access functions: what a paramset statement must not call (LRM 6.4.1).
   std::unordered_set<uint32_t> access;
   for (uint32_t child : ast.list(NodeId(0))) {
@@ -55,6 +55,7 @@ void HierElab::collectParamsets() {
     uint32_t n = unwrap(child);
     if (kind(n) != NodeKind::Paramset) continue;
     paramsets[tokSym(ast.mainToken(NodeId(n))).v].push_back(n);
+    if (!rules) continue;
     std::span<const uint32_t> items = ast.list(NodeId(n));
     bool anyDecl = false;
     for (size_t i = 2; i < items.size(); ++i) {
@@ -92,7 +93,7 @@ void HierElab::collectParamsets() {
   }
 }
 
-bool HierElab::boundValue(uint32_t scope, uint32_t node, double& out) {
+bool ParamsetElab::boundValue(uint32_t scope, uint32_t node, double& out) {
   node = unwrap(node);
   if (kind(node) == NodeKind::InfLit) {
     out = std::numeric_limits<double>::infinity();
@@ -102,13 +103,13 @@ bool HierElab::boundValue(uint32_t scope, uint32_t node, double& out) {
     out = tokKind(ast.mainToken(NodeId(node))) == TK::Minus ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
     return true;
   }
-  elab::Value v;
+  Value v;
   if (!constValue(scope, node, v, true)) return false;
   out = v.isReal ? v.r : lv::toReal(v.v, true);
   return true;
 }
 
-bool HierElab::inRange(uint32_t scope, const elab::Param& p) {
+bool ParamsetElab::inRange(uint32_t scope, const Param& p) {
   // The value-range clauses (LRM 3.4.2): inside one `from` (interval or string set), if
   // any, and inside no `exclude`.
   uint32_t spec = ast.rhs(NodeId(p.node));
@@ -140,7 +141,7 @@ bool HierElab::inRange(uint32_t scope, const elab::Param& p) {
     else values.push_back(what);
     bool in = false;
     for (uint32_t e : values) {
-      elab::Value ev;
+      Value ev;
       if (!constValue(scope, unwrap(e), ev, true)) continue;
       if (p.isString) in = in || (!ev.isReal && strip(lv::toChars(ev.v)) == strip(lv::toChars(p.value)));
       else in = in || (ev.isReal ? ev.r : lv::toReal(ev.v, true)) == v;
@@ -151,7 +152,7 @@ bool HierElab::inRange(uint32_t scope, const elab::Param& p) {
   return (!anyFrom || inFrom) && !excluded;
 }
 
-uint32_t HierElab::moduleOf(Symbol name, int depth) {
+uint32_t ParamsetElab::moduleOf(Symbol name, int depth) {
   if (auto it = moduleDefs.find(name.v); it != moduleDefs.end()) return it->second;
   if (depth > 32) return 0;
   if (auto it = paramsets.find(name.v); it != paramsets.end())
@@ -162,7 +163,7 @@ uint32_t HierElab::moduleOf(Symbol name, int depth) {
 
 namespace {
 // The names of a module's ports, as its header lists them.
-std::vector<Symbol> portNames(const HierElab& el, uint32_t moduleNode) {
+std::vector<Symbol> portNames(const ParamsetElab& el, uint32_t moduleNode) {
   std::vector<Symbol> out;
   ModuleView mv{el.ast, NodeId(moduleNode)};
   if (!mv.portList().valid()) return out;
@@ -182,7 +183,7 @@ std::vector<Symbol> portNames(const HierElab& el, uint32_t moduleNode) {
 }
 }  // namespace
 
-uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>& candidates, uint32_t ovNode, uint32_t ovScope, uint32_t parent, Symbol instName,
+uint32_t ParamsetElab::instantiateParamset(Symbol name, const std::vector<uint32_t>& candidates, uint32_t ovNode, uint32_t ovScope, uint32_t parent, Symbol instName,
                                        uint32_t body, uint32_t instanceNode, std::vector<uint32_t>& chain, int depth) {
   uint32_t where = depth == 0 ? instanceNode : ovNode;
   if (depth > 32) {
@@ -279,7 +280,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     if (!fits) continue;
     // Rule 2: the values, overridden or not, are in the paramset's ranges.
     ++quiet;
-    uint32_t scope = newScope(elab::ScopeKind::Module, instName, parent, ps);
+    uint32_t scope = newScope(ScopeKind::Module, instName, parent, ps);
     applyTimescale(scope, ps);   // 19.8 holds for it as for a module: every scope has one, or none
     scopes[scope].unconnectedDrive = 0;
     scopes[parent].children.pop_back();   // not an instance of the parent: only its module is
@@ -342,7 +343,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
         rangedLocals += ast.rhs(NodeId(params[p].node)) != 0;
         continue;
       }
-      if (params[p].source != elab::Param::Default) ++given;   // `.a()` keeps the default: not given
+      if (params[p].source != Param::Default) ++given;   // `.a()` keeps the default: not given
     }
     // Ports of the module the instance leaves open: fewer is better (a tie-break, 6.4.2).
     uint32_t connectedCount = 0;
@@ -395,7 +396,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     a->second.second = 0;
   }
   for (size_t k = c.firstParam; k < c.endParam; ++k) {
-    const elab::Param& p = params[k];
+    const Param& p = params[k];
     if (p.scope != c.scope) continue;
     auto d = paramOverrides.find(instPath + "." + std::string(symText(p.name)));
     if (d == paramOverrides.end() || d->second.second == 0) continue;
@@ -404,7 +405,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
   }
   // The range of a paramset parameter is written low bound first (LRM 3.4.2).
   for (size_t k = c.firstParam; k < c.endParam; ++k) {
-    const elab::Param& p = params[k];
+    const Param& p = params[k];
     if (p.scope != c.scope) continue;
     uint32_t range = ast.rhs(NodeId(p.node));
     if (range == 0 || kind(range) != NodeKind::ParamRange) continue;
@@ -426,8 +427,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     // The `.name = value;` statements, without the system parameters, override the module.
     const size_t before = params.size();
     uint32_t child = instantiateModule(md->second, instName, parent, body, assigns && !ast.list(NodeId(assigns)).empty() ? assigns : 0, c.scope);
-    for (const elab::Param& p : std::span(params).subspan(before))
-      if (p.scope == child && p.source == elab::Param::Defparam)
+    for (const Param& p : std::span(params).subspan(before))
+      if (p.scope == child && p.source == Param::Defparam)
         err(DiagId::HierRule, p.valueNode).arg("`" + std::string(symText(p.name)) + "` is a parameter of the module behind a paramset, which only the paramset sets (LRM 6.4.3)");
     // No defparam in the hierarchy a paramset instantiates (LRM 6.4.3).
     std::function<void(uint32_t)> noDefparam = [&](uint32_t node) {
@@ -438,7 +439,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
       ast.forEachChild(NodeId(node), [&](NodeId ch) { noDefparam(ch.v); });
     };
     std::function<void(uint32_t)> walk = [&](uint32_t s) {
-      if (scopes[s].kind == elab::ScopeKind::Module) noDefparam(scopes[s].defNode);
+      if (scopes[s].kind == ScopeKind::Module) noDefparam(scopes[s].defNode);
       for (uint32_t ch : scopes[s].children)
         walk(ch);
     };
@@ -450,7 +451,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
   return instantiateParamset(target, next->second, assigns, c.scope, parent, instName, body, instanceNode, chain, depth + 1);
 }
 
-bool HierElab::externalInstance(uint32_t scope, uint32_t node) {
+bool ParamsetElab::externalInstance(uint32_t scope, uint32_t node) {
+  if (paramsets.empty() && ast.mayHave(NodeKind::Paramset)) collectParamsets(false);
   Symbol name = tokSym(ast.mainToken(NodeId(node)));
   auto it = paramsets.find(name.v);
   if (it == paramsets.end()) return false;
@@ -472,18 +474,18 @@ bool HierElab::externalInstance(uint32_t scope, uint32_t node) {
     auto made = [&](uint32_t child, const std::vector<uint32_t>& chain) {
       scopes[child].instNode = b;
       scopes[child].instanceOf = node;
-      addItem(elab::Item::ModuleInstance, scope, b, child);
+      addItem(Item::ModuleInstance, scope, b, child);
       paramsetChain[child] = chain;
       // A paramset's variables are output variables of the instance, and hide the module's
       // of the same name (LRM 6.4.1).
       for (uint32_t ps : chain)
         for (const auto& [sym, ent] : scopes[ps].names)
-          if (ent.kind == elab::Entity::Object) scopes[child].names[sym] = ent;
+          if (ent.kind == Entity::Object) scopes[child].names[sym] = ent;
     };
     if (!conns.empty() && kind(conns[0]) == NodeKind::Range) {
       // An array of instances (IEEE 1364 7.1.5, 12.1.2): name[i] for every index, each one
       // selecting its own paramset (LRM 6.4.2) under its own defparams.
-      elab::Dim range;
+      Dim range;
       if (!evalRange(scope, conns[0], range)) continue;
       uint32_t n = range.size();
       for (uint32_t k = 0; k < n; ++k) {
@@ -518,4 +520,4 @@ bool HierElab::externalInstance(uint32_t scope, uint32_t node) {
   return true;
 }
 
-}  // namespace vams::hier
+}  // namespace vams::elab

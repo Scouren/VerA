@@ -2331,24 +2331,28 @@ struct Splitter {
     else walkDigitalItem(m, item, &visit);
   }
 
-  std::string paramsetModule(std::string name) const {
-    for (int depth = 0; depth < 16; ++depth) {
-      if (moduleIndex.count(name)) return name;
-      bool found = false;
-      for (uint32_t it : rootItems) {
-        uint32_t n = unwrap(it);
-        if (kind(n) != NodeKind::Paramset || text(mainTok(n)) != name) continue;
-        for (uint32_t ch : list(n))
-          if (kind(ch) == NodeKind::Ident) {
-            name = text(mainTok(ch));
-            found = true;
-            break;
-          }
-        break;
-      }
-      if (!found) return std::string();
+  // Of a paramset the digital half needs what selects it and what it gives the module: its
+  // parameters, their aliases and the `.name = value;` statements (LRM 6.4).
+  void keepSelection(Rewriter& rw, uint32_t paramset) {
+    const std::span<const uint32_t> parts = list(paramset);
+    std::vector<uint32_t> starts;
+    for (uint32_t assign : list(parts[1])) starts.push_back(ast.firstToken(NodeId(unwrap(assign))));
+    for (uint32_t it : parts.subspan(2))
+      if (const uint32_t u = unwrap(it); kind(u) == NodeKind::ParamGroup || kind(u) == NodeKind::AliasParam) starts.push_back(mainTok(u));
+    std::ranges::sort(starts);
+    auto semi = [&](uint32_t t) {
+      while (ts.kind(t) != TK::Semi) ++t;
+      return t;
+    };
+    uint32_t from = semi(mainTok(paramset)) + 1;
+    for (uint32_t t : starts) {
+      while (ts.kind(t) != TK::Dot && ts.kind(t) != TK::KwParameter && ts.kind(t) != TK::KwLocalparam && ts.kind(t) != TK::KwAliasparam) --t;
+      if (from < t) rw.drop(from, t - 1);
+      from = semi(t) + 1;
     }
-    return std::string();
+    uint32_t end = from;
+    while (ts.kind(end) != TK::KwEndparamset) ++end;
+    if (from < end) rw.drop(from, end - 1);
   }
   // The 64 bits of a real, or of each element of a vector [L:R] of them: `[63:0]`, `[(L-R)*64+63:0]`.
   std::vector<Rewriter::Tok> wrealBits(Rewriter& rw, uint32_t range) {
@@ -2441,7 +2445,8 @@ struct Splitter {
   void buildDigital(Rewriter& rw) {
     for (uint32_t it : rootItems) {
       NodeKind k = kind(unwrap(it));
-      if (k == NodeKind::NatureDecl || k == NodeKind::DisciplineDecl || k == NodeKind::ConnectRules || k == NodeKind::Paramset) drop(rw, it);
+      if (k == NodeKind::NatureDecl || k == NodeKind::DisciplineDecl || k == NodeKind::ConnectRules) drop(rw, it);
+      if (k == NodeKind::Paramset) keepSelection(rw, unwrap(it));
     }
     std::unordered_map<uint32_t, int> probe(probeIds.begin(), probeIds.end()), event(eventIds.begin(), eventIds.end());
     for (ModuleInfo& m : modules) {
@@ -2487,18 +2492,6 @@ struct Splitter {
                 report(DiagId::SemaUnknownName, g).arg("discipline").arg(text(mainTok(g))).label("no discipline with this name");
               rw.drop(mainTok(g), mainTok(g));
             }
-        // An instance of a paramset is, for the digital half, an instance of the module
-        // the paramset leads to (its parameters only matter to the analog half).
-        if (kind(u) == NodeKind::Instance && paramsets.count(text(mainTok(u)))) {
-          std::string target = paramsetModule(text(mainTok(u)));
-          if (!target.empty()) {
-            rw.replace(mainTok(u), mainTok(u), {rw.ident(target)});
-            if (lhs(u) && kind(lhs(u)) == NodeKind::ParamAssigns) {
-              uint32_t h = mainTok(u) + 1;
-              if (ts.kind(h) == TK::Hash) rw.drop(h, matching(h + 1));
-            }
-          }
-        }
         // `ddiscrete q; reg q;`: the discipline of a variable is no second declaration for the digital elaborator
         if (kind(u) == NodeKind::NetDecl) dropNames(rw, u, a, b, [&](const std::string& name) { return signals.count(name) != 0; });
       }

@@ -694,7 +694,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       std::optional<RolledKernels> rolled;
       RollTarget target;
       // (An OSDI device leaves to an observer what no equation reads: splitObservers.)
-      if (cfgGap.empty() && !analog.needsEnv && o.gpu.empty() && !(osdi && !in.analog->memory.empty()) && rerolling() != Reroll::Off && (bodySize(*in.analog) >= kLeastToRoll || rerolling() == Reroll::All))
+      if (cfgGap.empty() && !analog.needsEnv && o.gpu.empty() && !(osdi && !in.analog->memory.empty()) && rerolling() != Reroll::Off && (bodySize(*in.analog) >= leastToRoll(x.target.vectorWidth) || rerolling() == Reroll::All))
         if (auto open = bodyToRoll(*in.analog)) {
           nodeTable = cfgNodeTableOf(*in.analog, strings);
           const RollInput body{*open, in.analog->flows, static_cast<uint32_t>(in.analog->nets.size()), in.analog->memory, static_cast<uint32_t>(in.analog->params.size())};

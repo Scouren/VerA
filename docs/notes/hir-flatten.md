@@ -44,8 +44,8 @@ Same Dev binary, `VAMSC_REROLL=0` / default, -j1, AVX-512, load 4 to 7, least of
 | | 2,000 | 27.0 / 1.1 | 2,911 / 1,432 | 22 / 11 | 22 / 8.4 |
 | | 10,000 | 87.5 / 2.9 | 15,609 / 5,852 | not measured | not measured |
 
-* **Small designs** keep the straight-line code: below 640 instructions, or where more than a third of the body is
-  not repeated. A ladder breaks even at 32 cells (736 instructions), in time to compile and to run.
+* **Small designs** keep the straight-line code: below `leastToRoll` (hierarchy.md), or where more than a third of the body is
+  not repeated.
 * **Tiles**: 1,024 to 4,096 results measure the same at 10,000 cells; one tile for everything is 20 % slower.
 * **Cache misses** (cachegrind, 2 MB second level, x86-64-v3): none beyond the second level at 10,000 cells once warm, 2.4
   lines per cell at 40,000, all in sequential streams. The time per cell goes from 4.2 to 7.5 ns. Prefetching the cached

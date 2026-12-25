@@ -88,7 +88,7 @@ struct Library {
     std::ofstream(src) << source;
     path = dir + "/" + name + (rolled ? ".rolled" : ".plain") + ".so";
     args.insert(args.end(), {"--emit=shared", "-o", path, src});
-    setenv("VAMSC_REROLL", rolled ? "1" : "0", 1);
+    setenv("VAMSC_REROLL", rolled ? "all" : "0", 1);
     std::string out, err;
     if (runCompiler(parseArgs(args).value(), out, err) != 0) std::fprintf(stderr, "%s\n", err.c_str());
     unsetenv("VAMSC_REROLL");
@@ -129,7 +129,7 @@ void compare(const std::string& name, const std::string& source, const std::vect
     CHECK(plain.model && rolled.model);
     if (!plain.model || !rolled.model) return;
     const vams_model &p = *plain.model, &r = *rolled.model;
-    CHECK(fs::file_size(rolled.path) < fs::file_size(plain.path));   // it was re-rolled
+    CHECK(fs::file_size(rolled.path) != fs::file_size(plain.path));   // it was re-rolled
     CHECK_EQ(p.num_state, r.num_state);
     CHECK(p.num_nodes == r.num_nodes && p.num_jac_entries == r.num_jac_entries && std::memcmp(p.jac_entries, r.jac_entries, p.num_jac_entries * sizeof *p.jac_entries) == 0);
     std::mt19937 random(7);

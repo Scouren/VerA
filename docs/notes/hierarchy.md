@@ -25,8 +25,17 @@ the body, and that needs no new representation: 1,000 comparators with their dig
 * A variable that the body stores belongs to one component: its store and all that reads it are tied together. The class has a variable of its own, gathered before the call and scattered after it.
 * Refused: a store under a condition, a second store, a load after the store, arrays, strings, 64-bit integers. What is left reads the last accepted point and writes the next one, so no order matters.
 * An OSDI device with such variables is not re-rolled: its observer (`splitObservers`) leaves out of an iterate what no equation reads.
-* Bits: `rerolled_instances_have_their_own_variables`. Run time against straight-line code, one circuit, AVX-512: 30 cells with three variables 504 -> 251 ns; 300 comparators and RC cells 4.35 -> 3.65 us;
-  30 of them 270 -> 315 ns (linear cells: the tables cost more than they save there).
+* Bits: `rerolled_instances_have_their_own_variables`. Run time against straight-line code, one circuit, AVX-512: 30 cells with three variables 504 -> 251 ns; 300 comparators and RC cells 4.35 -> 3.65 us.
+
+## When a body is re-rolled, and what its loops cost (December 25)
+* From 2,000 / lanes instructions on (`leastToRoll`; `bodySize`, without derivatives): 250 with AVX-512, 500 with AVX2, 1,000 with SSE. Below, straight-line code compiles in about a second at
+  most and is as fast or faster. eval_nodes, straight-line against re-rolled at 8 lanes: 20 comparators with an RC cell 170 / 138 ns, 30: 264 / 188, 100: 746 / 703, 10 MOS-like cells 307 / 278,
+  20: 629 / 447, 50 voltage sources 150 / 130, 40 cells with an `if` 263 / 227. At 4 lanes 0.8 to 1.45 at the threshold and 1 from twice its size on; at 2 lanes up to 1.9, and 0.9 at three times its size, for a tenth of the compile time.
+* What made small bodies slow was never the class kernels but the sums. Rows with sums of one shape were added in vectors from 16 rows on only; the scalar loop for the others mispredicts a branch per
+  row. It is two rows now (12 MOS-like cells 634 -> 235 ns).
+* **What the card decides of JR and JQ stands in the cache** (`carded`; `<m>_card`, which the set-up calls), an evaluation copies it by vectors under a mask: linear cells have hardly anything else.
+  A flow's +1 and -1 are among it. One such entry alone in a vector stays a sum.
+* **Flows of voltage sources** are added to their rows by vectors, in rounds of different rows (`rounds`), so that a row still gets them in the order of the body.
 
 ## Tables (Unit::table, Texts in llvm_unit.h)
 A table without addresses is one constant of bytes, laid out as the C structure that reads it; names are one constant, and tables of addresses in it. LLVM still reads and writes a byte in about 150

@@ -54,9 +54,9 @@ struct RollInput {
   uint32_t params = kNone32;                       // without those of the variables
   uint32_t storeNet() const { return nets + static_cast<uint32_t>(flows.size()); }
 };
-// A smaller body is as fast as straight-line code, whose tables and loops cost nothing (an
-// RC-diode ladder breaks even, in time to compile and to run, at 18 cells of 14 instructions, derivatives aside: bodySize).
-constexpr uint32_t kLeastToRoll = 250;
+// A smaller body (bodySize) stays straight-line code: tables and loops cost more than so few lanes gain, and its compilation
+// takes a second at most. 250 instructions at 8 lanes, 500 at 4, 1,000 at 2.
+constexpr uint32_t leastToRoll(uint32_t lanes) { return 2000 / lanes; }
 // Null when the body is no repetition: then the straight-line code is the smaller one.
 // `always`: a plan whatever its worth (tests).
 std::optional<RollPlan> planRoll(const RollInput& in, bool always = false);

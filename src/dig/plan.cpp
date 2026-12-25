@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <ranges>
 
 #include "vams/dig/canon.h"
 #include "vams/dig/rewrite.h"
@@ -603,8 +604,19 @@ struct Planner {
   // together (EOp::Resolve). All must be strong and without delay, and drive the same bits; and nobody may see strengths: a bufif
   // with an unknown enable drives 0 or nothing (7.10.2), which the value x does not say.
   std::vector<uint8_t> ranged;   // per object: such a net
+  // Whether some net may have two drivers of the same bits, or a bufif gate. (Most designs have none: two comparisons a driver.)
+  bool sharesNets() const {
+    if (std::ranges::any_of(k.gates, [](const Gate& g) { return g.kind >= GateKind::Bufif0 && g.kind <= GateKind::Notif1; })) return true;
+    for (const std::vector<uint32_t>& ds : k.objDrivers)
+      for (size_t i = 1; i < ds.size(); ++i) {
+        const Driver &p = k.drivers[ds[i - 1]], &q = k.drivers[ds[i]];
+        if (p.elem > q.elem || (p.elem == q.elem && p.lo >= q.lo)) return true;   // (in rising order no two are of the same bits)
+      }
+    return false;
+  }
   void lowerTristates() {
     ranged.assign(k.objects.size(), 0);
+    if (!sharesNets()) return;
     for (const Code& c : k.codes)
       for (const Instr& in : c.ins)
         if (in.op == SOp::SysTask && !(in.a & kUserSys)) {
@@ -859,6 +871,7 @@ struct Planner {
   // Whether something dumps the variables, those of functions and tasks too (18.1.2): 1 from before the first call on, that is with
   // a $dumpvars that an `initial` comes to before it waits; 2 perhaps later: what the last call left has to be there.
   uint8_t dumped() const {
+    if (std::ranges::none_of(k.codes, [](const Code& c) { return std::ranges::any_of(c.ins, dumps); })) return 0;
     std::vector<uint8_t> starts(k.codes.size(), 0);
     for (uint32_t i = 0; i < k.processes.size(); ++i) starts[k.processes[i].first] = !(i < k.processIsAlways.size() && k.processIsAlways[i]);
     uint8_t is = 0;
@@ -899,7 +912,7 @@ struct Planner {
       if (c.ins.size() < 2 || c.ins[0].op != SOp::WaitEvent || c.ins.back().op != SOp::Jump || c.ins.back().a != 0) continue;
       bool some = std::ranges::any_of(c.ins, [](const Instr& in) { return in.op == SOp::Disable; });
       const bool leaves = some;
-      if (!Rewriter::leaveBlocks(c)) continue;
+      if (leaves && !Rewriter::leaveBlocks(c)) continue;
       if (routines && !w.inlineCalls(c, some)) {
         if (leaves) continue;
         c = k.codes[at], some = false;
@@ -957,7 +970,7 @@ struct Planner {
       k.watch(made, Watch{Watch::Assign, i});
     }
     if (routines) w.dropUnused();
-    p.shows = std::ranges::any_of(k.codes, [](const Code& c) { return std::ranges::any_of(c.ins, [](const Instr& in) { return in.op == SOp::Show; }); });
+    p.shows = w.shows && std::ranges::any_of(k.codes, [](const Code& c) { return std::ranges::any_of(c.ins, [](const Instr& in) { return in.op == SOp::Show; }); });
     if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')   // what became of the processes
       for (uint32_t i = 0; i < k.processes.size(); ++i) {
         std::fprintf(stderr, "vamsc digital: process %u%s:", i, i >= p.made ? " (made)" : "");
@@ -972,8 +985,10 @@ struct Planner {
     Rewriter w(k);
     auto wide = [&](uint32_t e) { return k.exprs[e].width < 64 ? uint64_t(1) << k.exprs[e].width : ~uint64_t(0); };
     for (uint32_t id = 0; id < n; ++id) {
+      if (k.exprs[id].op != EOp::Concat && k.exprs[id].op != EOp::Pow) continue;
       const Expr e = k.exprs[id];
       if (e.op == EOp::Concat) {
+        if (std::ranges::none_of(std::views::iota(0u, k.extra[e.a]), [&](uint32_t i) { return !k.exprs[k.extra[e.a + 1 + i]].width; })) continue;
         std::vector<uint32_t> parts(k.extra.begin() + e.a + 1, k.extra.begin() + e.a + 1 + k.extra[e.a]);
         if (!std::erase_if(parts, [&](uint32_t x) { return !k.exprs[x].width && !w.hasCall(x); })) continue;
         k.exprs[id].a = static_cast<uint32_t>(k.extra.size());

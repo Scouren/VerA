@@ -21,7 +21,7 @@ bool isLeafOp(AOp op) { return op == AOp::Const || op == AOp::Param || op == AOp
 
 // What a parameter slot of a class reads: the parameter's value; in set-up code
 // (AmirModule::setup) also what the card gives it, and whether it gives anything.
-enum CardKind : uint32_t { CardValue = 0, CardIn = 1, CardGiven = 2 };
+enum CardKind : uint32_t { CardValue = 0, CardIn = 1, CardGiven = 2, CardMemory = 3 };   // CardMemory: no parameter, a variable in memory (RollInput)
 constexpr uint32_t kCardKindShift = 30;
 
 // ---- components ------------------------------------------------------------------------------
@@ -42,19 +42,23 @@ struct Sets {   // union-find; the smallest member names the set
 // components with the same words compute the same.
 class Canon {
  public:
-  Canon(const AmirModule& module) : m(module), body(module.body), at_(body.insts.size(), 0), seen_(body.insts.size(), 0) {}
+  // `params`, `storeNet`: see RollInput.
+  Canon(const AmirModule& module, uint32_t params, uint32_t storeNet) : m(module), body(module.body), params_(params), storeNet_(storeNet), at_(body.insts.size(), 0), seen_(body.insts.size(), 0) {}
 
   std::vector<uint32_t> words;     // the structure
   std::vector<uint32_t> order;     // the body's instructions, operands first (leaves are not listed)
   std::vector<uint32_t> nets, cards, consts;   // what each slot is: a net, a parameter, a `const` instruction
   std::vector<uint32_t> states, flows;         // ... the state of each ddt(); the component's own branch flows
+  std::vector<uint32_t> memory;                // ... its variables,
+  std::vector<uint8_t> loads, stores;          // ... and whether it loads (1 + the Type) and stores each
 
   void start() {
     words.clear(), order.clear(), nets.clear(), cards.clear(), consts.clear(), states.clear(), flows.clear();
+    memory.clear(), loads.clear(), stores.clear();
     ++epoch_;
   }
   // What an instruction's word says besides its op and type.
-  enum : uint32_t { kConst = 0x10000, kCard = 0x20000, kEffect = 0x40000, kOnBranch = 0x80000, kFlow = 0x1000000, kAnyReal = 0xffffffffu };
+  enum : uint32_t { kConst = 0x10000, kCard = 0x20000, kEffect = 0x40000, kOnBranch = 0x80000, kFlow = 0x1000000, kStore = 0x2000000, kAnyReal = 0xffffffffu };
   uint32_t contribs = 0;
   // The effects of one component, in the order of the body; `slot`: RollPlan::slot.
   // An id past the body is a branch flow; `flowOf`: see classify().
@@ -82,6 +86,14 @@ class Canon {
         words.push_back(netSlot(in.b));
         continue;
       }
+      if (op == AOp::ContribFlow && in.a != kNone32 && in.a >= storeNet_) {
+        words.push_back(kEffect | kStore);
+        words.push_back(operand(v));
+        const uint32_t k = memorySlot(in.a - storeNet_);
+        words.push_back(k);
+        stores[k] = 1;
+        continue;
+      }
       words.push_back(in.op | kEffect);
       words.push_back(operand(v));
       slot[id] = contribs++;
@@ -89,7 +101,7 @@ class Canon {
   }
   // The operand as the class names it (after value()).
   enum Tag : uint32_t { Local = 0, ConstSlot = 1, CardSlot = 2, Sys = 3 };
-  static constexpr uint32_t kTagShift = 30;
+  static constexpr uint32_t kTagShift = 30, kVariable = 1u << 29;   // kVariable: of a CardSlot: the slot is one of `memory`
   uint32_t operand(uint32_t v) {
     const ir::Inst& in = body.insts[v];
     switch (static_cast<AOp>(in.op)) {
@@ -107,6 +119,11 @@ class Canon {
       if (nets[i] == net) return i;
     nets.push_back(net);
     return static_cast<uint32_t>(nets.size() - 1);
+  }
+  uint32_t memorySlot(uint32_t v) {
+    const size_t at = std::ranges::find(memory, v) - memory.begin();
+    if (at == memory.size()) memory.push_back(v), loads.push_back(0), stores.push_back(0);
+    return static_cast<uint32_t>(at);
   }
 
  private:
@@ -132,6 +149,12 @@ class Canon {
       } else {
         words.push_back(kAnyReal);
       }
+    } else if (static_cast<AOp>(in.op) == AOp::Param && in.a >= params_) {
+      const uint32_t k = memorySlot(in.a - params_);
+      loads[k] = static_cast<uint8_t>(1 + idx(in.type));
+      at_[v] = kVariable | k;
+      words.push_back(uint32_t(in.type) << 8 | kCard | CardMemory << 20);
+      words.push_back(k);
     } else if (static_cast<AOp>(in.op) != AOp::SysQuery) {
       at_[v] = static_cast<uint32_t>(cards.size());
       uint32_t card = in.a, kind = CardValue;
@@ -179,6 +202,7 @@ class Canon {
 
   const AmirModule& m;
   const ir::Body& body;
+  uint32_t params_, storeNet_;
   std::vector<uint32_t> at_, seen_;   // per instruction: its number in the component; the component that numbered it last
   uint32_t epoch_ = 0;
   std::vector<Frame> stack_;
@@ -208,6 +232,7 @@ void buildSub(const AmirModule& m, Class& c) {
   sub.nets.assign(r.inputs + r.contribs, m.name);
   sub.params.assign(r.cards + r.tables, m.name);
   sub.paramDefaults.assign(r.cards + r.tables, 0.0);
+  for (uint32_t k = 0; k < r.loads.size(); ++k) sub.memory.push_back(AmirModule::MemoryVar{m.name, r.loads[k] ? static_cast<Type>(r.loads[k] - 1) : Type::Real, k, 1, {}});
   AmirBuilder b(sub, false, FpModel::Exact, c.order.size() + slots + 8);
   std::vector<uint32_t> idOf(c.order.size()), constOf(slots);
   uint32_t contribs = 0;
@@ -218,12 +243,15 @@ void buildSub(const AmirModule& m, Class& c) {
   // The words, read back: they name every operand as the class does.
   size_t w = 0;
   std::vector<Type> cardType;
+  std::vector<uint32_t> loaded(r.loads.size(), kNone32);   // first of all: before any store
+  for (uint32_t k = 0; k < r.loads.size(); ++k)
+    if (r.loads[k]) loaded[k] = b.value(AOp::Load, static_cast<Type>(r.loads[k] - 1), k);
   auto operandOf = [&](uint32_t code) {
     if (code == kNone32) return kNone32;
     const uint32_t at = code & ((1u << Canon::kTagShift) - 1);
     switch (code >> Canon::kTagShift) {
       case Canon::ConstSlot: return constOf[at];
-      case Canon::CardSlot: return b.value(AOp::Param, cardType[at], at);
+      case Canon::CardSlot: return at & Canon::kVariable ? loaded[at & ~Canon::kVariable] : b.value(AOp::Param, cardType[at], at);
       case Canon::Sys: return b.value(AOp::SysQuery, Type::Real, at);
       default: return idOf[at];
     }
@@ -242,12 +270,20 @@ void buildSub(const AmirModule& m, Class& c) {
       w += c.words[w] == Canon::kAnyReal ? 1 : 2;
       continue;
     }
+    if ((head & Canon::kCard) && (head >> 20 & 3) == CardMemory) {
+      ++w;
+      continue;
+    }
     if (head & Canon::kCard) {
       cardType.push_back(type);
       continue;
     }
     if (head & Canon::kEffect) {
       const uint32_t value = operandOf(c.words[w++]);
+      if (head & Canon::kStore) {
+        b.effect(AOp::Store, c.words[w++], kNone32, value);
+        continue;
+      }
       if (head & Canon::kOnBranch) {
         const uint32_t pos = c.words[w++], neg = c.words[w++];
         b.effect(op, pos, neg, value);
@@ -276,10 +312,10 @@ void buildSub(const AmirModule& m, Class& c) {
 // repeated.
 template <class FlowOf>
 bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<const uint32_t> effects, std::span<const AmirModule::FlowBranch> branches,
-              const FlowOf& flowOf, bool always, RollPlan& plan) {
+              const FlowOf& flowOf, bool always, RollPlan& plan, uint32_t params = kNone32, uint32_t storeNet = kNone32) {
   const size_t n = bodySize(m);
   const uint32_t comps = static_cast<uint32_t>(first.size() - 1);
-  Canon canon(m);
+  Canon canon(m, params, storeNet);
   std::vector<Class> classes;
   std::unordered_map<uint64_t, std::vector<uint32_t>> byHash;
   plan.classOf.resize(comps);
@@ -307,6 +343,7 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
       k.out.inputs = static_cast<uint32_t>(canon.nets.size());
       k.out.cards = static_cast<uint32_t>(canon.cards.size());
       k.out.contribs = canon.contribs;
+      k.out.loads = canon.loads, k.out.stores = canon.stores;
     }
     Class& k = classes[cls];
     plan.classOf[c] = cls;
@@ -315,6 +352,7 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
     k.out.card.insert(k.out.card.end(), canon.cards.begin(), canon.cards.end());
     k.out.flow.insert(k.out.flow.end(), canon.flows.begin(), canon.flows.end());
     k.out.state.insert(k.out.state.end(), canon.states.begin(), canon.states.end());
+    k.out.memory.insert(k.out.memory.end(), canon.memory.begin(), canon.memory.end());
     k.constIds.insert(k.constIds.end(), canon.consts.begin(), canon.consts.end());
   }
   for (Class& c : classes) {
@@ -343,14 +381,20 @@ std::optional<RollPlan> planRoll(const RollInput& input, bool always) {
   // What depends on an unknown ties the contributions that use it together; what does not
   // (parameters, temperature, time, constants) is computed for each component again, as is
   // the difference of two potentials. Contributions to a branch whose flow is an unknown make
-  // one equation. The flows stand behind the instructions.
-  std::vector<uint8_t> moving(n, 0);
-  Sets sets(n + F);
+  // one equation, and a variable that is stored ties its store and all that reads it. The flows stand behind the
+  // instructions, and the variables behind them.
+  const uint32_t M = static_cast<uint32_t>(input.memory.size()), firstStore = M ? input.storeNet() : kNone32, firstLoad = M ? input.params : kNone32;
+  std::vector<uint8_t> moving(n, 0), stored(M, 0);
+  Sets sets(n + F + M);
+  auto storeOf = [&](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::ContribFlow && in.a != kNone32 && in.a >= firstStore ? in.a - firstStore : kNone32; };
+  for (uint32_t i = 0; i < n; ++i)
+    if (const uint32_t v = storeOf(body.insts[i]); v != kNone32) stored[v] = 1, sets.join(i, n + F + v);
   for (uint32_t i = 0; i < n; ++i) {
     const ir::Inst& in = body.insts[i];
     const ir::OpInfo& oi = kAmirOps[in.op];
     const AOp op = static_cast<AOp>(in.op);
     if (op == AOp::FlowUnknown) return std::nullopt;   // the body reads flows as nets (RollInput): the key does not name one
+    if (op == AOp::Param && in.a >= firstLoad && in.a != kNone32 && stored[in.a - firstLoad]) moving[i] = 1, sets.join(i, n + F + in.a - firstLoad);
     if (op == AOp::Potential || op == AOp::JacResist || op == AOp::JacReact) continue;   // the kernels make their own derivatives
     auto use = [&](ir::Operand kind, uint32_t v) {
       if (!isValue(kind) || v == kNone32) return;
@@ -395,7 +439,7 @@ std::optional<RollPlan> planRoll(const RollInput& input, bool always) {
     for (uint32_t i = 0; i < n + F; ++i)
       if (isEffect(i)) effects[at[component(i)]++] = i;
   }
-  if (!classify(m, first, effects, input.flows, flowOf, always, plan)) return std::nullopt;
+  if (!classify(m, first, effects, input.flows, flowOf, always, plan, firstLoad, firstStore)) return std::nullopt;
   return plan;
 }
 
@@ -444,13 +488,6 @@ struct Writer {
   }
 };
 
-template <class T>
-LLVMValueRef rawTable(Unit& x, const std::vector<T>& v, const char* name) {   // the bytes: a constant per element would be slow to make
-  LLVMValueRef g = x.privateConstant(LLVMConstStringInContext(x.c, reinterpret_cast<const char*>(v.data()), static_cast<unsigned>(v.size() * sizeof(T)), 1), name);
-  LLVMSetAlignment(g, 64);
-  return g;
-}
-
 enum Target : uint32_t { ToRes, ToChg, ToJr, ToJq, kTargets };
 constexpr uint32_t kLongestRun = 8;        // terms of a sum that is written out; a longer one is a loop
 constexpr uint32_t kNegative = 1u << 31;   // of a term's position; of a row: it goes on from an earlier tile
@@ -474,7 +511,7 @@ struct LongRows {   // the others, one after the other
 };
 
 // What each tile holds of each class.
-enum Field : uint32_t { Count, Inputs, Card, Cache, Res, Chg, Jr, Jq, CardFrom, TableFrom, kFields };
+enum Field : uint32_t { Count, Inputs, Card, Cache, Res, Chg, Jr, Jq, CardFrom, TableFrom, Memory, MemoryFrom, Whole, kFields };   // Whole: the components in full vectors
 
 }  // namespace
 
@@ -532,20 +569,21 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   const uint32_t tile = asked ? std::max(static_cast<uint32_t>(std::strtoul(asked, nullptr, 10)), 1u) : 4096;
   std::vector<uint32_t> tileOf(comps), lane(comps);   // lane: a component's place among its class's in the tile
   uint32_t tiles = 0;
+  auto fills = [&](uint32_t cls) { return outSlots[cls] + static_cast<uint32_t>(plan.classes[cls].loads.size()); };
   auto cut = [&](uint32_t limit) {
     std::vector<uint32_t> n(C, 0);
     uint32_t filled = 0;
     tiles = 0;
     for (uint32_t c = 0; c < comps; ++c) {
       const uint32_t cls = plan.classOf[c];
-      if (filled != 0 && filled + outSlots[cls] > limit) {
+      if (filled != 0 && filled + fills(cls) > limit) {
         ++tiles;
         filled = 0;
         std::ranges::fill(n, 0);
       }
       tileOf[c] = tiles;
       lane[c] = n[cls]++;
-      filled += outSlots[cls];
+      filled += fills(cls);
     }
     ++tiles;
   };
@@ -637,14 +675,18 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   if (!inOrder) cut(UINT32_MAX);
 
   // ---- the layout of every tile ----
-  std::vector<uint32_t> layout(size_t(tiles) * C * kFields, 0), inputsFrom{0}, inputIndex, slicesFrom{0}, inputSlices, tileInputs, cardIndex;
+  std::vector<uint32_t> layout(size_t(tiles) * C * kFields, 0), inputsFrom{0}, inputIndex, slicesFrom{0}, inputSlices, tileInputs, cardIndex, memoryIndex;
   std::vector<double> constants;
   auto f = [&](uint32_t t, uint32_t c, Field k) -> uint32_t& { return layout[(size_t(t) * C + c) * kFields + k]; };
   std::vector<std::vector<uint32_t>> members(size_t(tiles) * C);
   for (uint32_t c = 0; c < comps; ++c) members[size_t(tileOf[c]) * C + plan.classOf[c]].push_back(plan.indexOf[c]);
-  uint32_t numCache = 0, mostInputs = 0, mostOut = 0;
+  // Per class and variable: its cells are neighbours in every full vector. And whether every cell is stored.
+  std::vector<std::vector<uint8_t>> adjacent(C);
+  for (uint32_t c = 0; c < C; ++c) adjacent[c].assign(plan.classes[c].loads.size(), 1);
+  std::vector<uint8_t> written(target.state, 0);
+  uint32_t numCache = 0, mostInputs = 0, mostOut = 0, mostMemory = 0;
   for (uint32_t t = 0; t < tiles; ++t) {
-    uint32_t v = 0, out = 0;
+    uint32_t v = 0, out = 0, cells = 0;
     for (uint32_t c = 0; c < C; ++c) {
       const std::vector<uint32_t>& own = members[size_t(t) * C + c];
       if (own.empty()) continue;
@@ -664,6 +706,16 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
       for (uint32_t k = 0; k < r.tables; ++k)
         for (uint32_t i = 0; i < s; ++i) constants.push_back(r.constant[size_t(member(i)) * r.tables + k]);
       numCache += (r.cards + r.tables) * s;
+      f(t, c, Memory) = cells;
+      f(t, c, MemoryFrom) = static_cast<uint32_t>(memoryIndex.size());
+      f(t, c, Whole) = static_cast<uint32_t>(own.size()) / W * W;
+      for (size_t k = 0; k < r.loads.size(); ++k)
+        for (uint32_t i = 0; i < s; ++i) {
+          memoryIndex.push_back(input.memory[r.memory[member(i) * r.loads.size() + k]].first);
+          if (i % W && i < own.size() / W * W) adjacent[c][k] &= memoryIndex.back() == memoryIndex[memoryIndex.size() - 2] + 1;
+          if (r.stores[k]) written[memoryIndex.back()] = 1;
+        }
+      cells += static_cast<uint32_t>(r.loads.size()) * s;
       f(t, c, Cache) = numCache;
       numCache += kernels[c].numCache * s;
       const uint32_t entries = static_cast<uint32_t>(kernels[c].entries.size());
@@ -695,8 +747,9 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     inputsFrom.push_back(static_cast<uint32_t>(inputIndex.size()));
     mostInputs = std::max(mostInputs, v);
     mostOut = std::max(mostOut, out);
+    mostMemory = std::max(mostMemory, cells);
   }
-  if (size_t(mostInputs) + mostOut > (size_t(1) << 17)) return std::nullopt;   // a megabyte of stack
+  if (size_t(mostInputs) + mostOut + 2 * size_t(mostMemory) > (size_t(1) << 17)) return std::nullopt;   // a megabyte of stack
 
   // ---- the sums ----
   std::vector<Group> groups;
@@ -825,8 +878,9 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   for (uint32_t t = 0; t < tiles; ++t)
     for (uint32_t c = 0; c < C; ++c)
       for (Field k : {Res, Chg}) f(t, c, k) -= plan.classes[c].inputs * f(t, c, Count);
-  LLVMValueRef fields = rawTable(x, layout, ".tiles"), inputTable = rawTable(x, inputIndex, ".inputs"), inputStart = rawTable(x, inputsFrom, ".inputs.tile"),
-               sliceTable = rawTable(x, inputSlices, ".inputs.slices"), sliceStart = rawTable(x, slicesFrom, ".inputs.slices.tile");
+  LLVMValueRef fields = x.table(layout, ".tiles"), inputTable = x.table(inputIndex, ".inputs"), inputStart = x.table(inputsFrom, ".inputs.tile"),
+               sliceTable = x.table(inputSlices, ".inputs.slices"), sliceStart = x.table(slicesFrom, ".inputs.slices.tile"),
+               memoryTable = memoryIndex.empty() ? nullptr : x.table(memoryIndex, ".variables");
   LLVMValueRef zero = x.ci64(0), perTile = x.ci64(size_t(C) * kFields);
   auto function = [&](const std::string& suffix, LLVMTypeRef result, std::vector<LLVMTypeRef> params) {
     LLVMValueRef fn = LLVMAddFunction(x.mod, (name + suffix).c_str(), LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0));
@@ -848,7 +902,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   {   // setup(P, temperature, cache)
     Writer w = function("_setup", x.voidTy, {x.ptr, x.f64, x.ptr});
     LLVMValueRef P = LLVMGetParam(w.fn, 0), temperature = LLVMGetParam(w.fn, 1), cache = LLVMGetParam(w.fn, 2);
-    LLVMValueRef cards = cardIndex.empty() ? nullptr : rawTable(x, cardIndex, ".cards"), consts = constants.empty() ? nullptr : rawTable(x, constants, ".constants");
+    LLVMValueRef cards = cardIndex.empty() ? nullptr : x.table(cardIndex, ".cards"), consts = constants.empty() ? nullptr : x.table(constants, ".constants");
     for (uint32_t c = 0; c < C; ++c) {
       const RollClass& r = plan.classes[c];
       if (r.cards + r.tables == 0 && kernels[c].numCache == 0) continue;
@@ -877,7 +931,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     out.setup = w.fn;
   }
 
-  LLVMValueRef flowTable = flowRows.empty() ? nullptr : rawTable(x, flowRows, ".flows"), flowEntryTable = flowEntries.empty() ? nullptr : rawTable(x, flowEntries, ".flows.entries");
+  LLVMValueRef flowTable = flowRows.empty() ? nullptr : x.table(flowRows, ".flows"), flowEntryTable = flowEntries.empty() ? nullptr : x.table(flowEntries, ".flows.entries");
   // What the module contributes to each branch whose flow is an unknown (vams_env.flow_mode):
   // the kind of the last contribution. They all run at every evaluation.
   std::vector<uint8_t> modes(input.flows.size(), 0);
@@ -894,11 +948,11 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
           mode = static_cast<AOp>(in.op) != AOp::ContribPotential ? 1 : nought && (mode < 2 || mode == 4) ? 4 : 2;
         }
   }
-  LLVMValueRef modeTable = modes.empty() ? nullptr : rawTable(x, modes, ".flows.mode");
+  LLVMValueRef modeTable = modes.empty() ? nullptr : x.table(modes, ".flows.mode");
   std::vector<LLVMValueRef> groupRange, groupColumns;
   for (const Group& g : groups) {
-    groupRange.push_back(rawTable(x, g.range, ".sums.tile"));
-    groupColumns.push_back(rawTable(x, g.index, ".sums"));
+    groupRange.push_back(x.table(g.range, ".sums.tile"));
+    groupColumns.push_back(x.table(g.index, ".sums"));
   }
   struct LongTables {
     LLVMValueRef range, row, begin, terms;
@@ -907,7 +961,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   for (uint32_t t = 0; t < kTargets; ++t)
     if (!longRows[t].row.empty()) {
       longRows[t].terms.push_back(0);   // read, not used, when the last row has no term
-      longTables[t] = {rawTable(x, longRows[t].range, ".rows.tile"), rawTable(x, longRows[t].row, ".rows"), rawTable(x, longRows[t].begin, ".rows.begin"), rawTable(x, longRows[t].terms, ".rows.terms")};
+      longTables[t] = {x.table(longRows[t].range, ".rows.tile"), x.table(longRows[t].row, ".rows"), x.table(longRows[t].begin, ".rows.begin"), x.table(longRows[t].terms, ".rows.terms")};
     }
   for (bool resistOnly : {false, true}) {
     // (V, P, cache, temperature, abstime, RES, [CHG,] JR, [JQ,] prev, next, env)
@@ -919,6 +973,10 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     LLVMValueRef in = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(mostInputs, 1u)), "inputs"), results = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(mostOut, 1u)), "results");
     LLVMSetAlignment(in, 64);
     LLVMSetAlignment(results, 64);
+    // The variables a tile has, before and after: every other keeps its value.
+    LLVMValueRef accepted = LLVMGetParam(w.fn, resistOnly ? 7 : 9), coming = LLVMGetParam(w.fn, resistOnly ? 8 : 10), before = nullptr, after = nullptr;
+    if (std::ranges::contains(written, 0)) LLVMBuildMemCpy(b, coming, 8, accepted, 8, x.ci64(8ull * target.state));
+    if (mostMemory) before = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, mostMemory), "before"), after = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, mostMemory), "after");
     w.loop(zero, x.ci64(tiles), 1, "tile", [&](LLVMValueRef t) {
       LLVMValueRef next = w.add(t, x.ci64(1));
       w.loop(w.word(sliceStart, t), w.word(sliceStart, next), 2, "slices", [&](LLVMValueRef i) {
@@ -941,10 +999,30 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
         if (!resistOnly) args.push_back(w.at(x.f64, results, get(Chg)));
         args.push_back(w.at(x.f64, results, get(Jr)));
         if (!resistOnly) args.push_back(w.at(x.f64, results, get(Jq)));
-        args.insert(args.end(), {null, null, null});
+        const RollClass& r = plan.classes[c];
+        LLVMValueRef cells = nullptr, own[2] = {null, null};
+        // Each variable of the class in `which`, a vector at a time: whole(place in the tile's arrays, the first cell) where
+        // the cells are neighbours, each(place, the cells) for the rest.
+        auto variables = [&](const std::vector<uint8_t>& which, auto&& whole, auto&& each) {
+          for (size_t k = 0; k < which.size(); ++k) {
+            if (!which[k]) continue;
+            LLVMValueRef first = LLVMBuildMul(b, count, x.ci64(k), ""), split = adjacent[c][k] ? get(Whole) : zero;
+            if (adjacent[c][k]) w.loop(zero, split, W, "variables", [&](LLVMValueRef i) { whole(w.add(first, i), w.word(cells, w.add(first, i))); });
+            w.loop(split, count, W, "variable", [&](LLVMValueRef i) { each(w.add(first, i), w.load(w.ints(), w.at(x.i32, cells, w.add(first, i)), 4)); });
+          }
+        };
+        if (!r.loads.empty()) {
+          cells = w.at(x.i32, memoryTable, get(MemoryFrom));
+          own[0] = w.at(x.f64, before, get(Memory)), own[1] = w.at(x.f64, after, get(Memory));
+          variables(r.loads, [&](LLVMValueRef at, LLVMValueRef cell) { w.store(w.load(x.vec(W), w.at(x.f64, accepted, cell), 8), w.at(x.f64, own[0], at), 8); },
+                    [&](LLVMValueRef at, LLVMValueRef index) { w.store(w.gather(accepted, index), w.at(x.f64, own[0], at), 8); });
+        }
+        args.insert(args.end(), {own[0], own[1], null});
         std::vector<LLVMTypeRef> types;
         for (LLVMValueRef a : args) types.push_back(LLVMTypeOf(a));
         LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), static_cast<unsigned>(types.size()), 0), resistOnly ? kernels[c].resist : kernels[c].nodes, args.data(), static_cast<unsigned>(args.size()), "");
+        variables(r.stores, [&](LLVMValueRef at, LLVMValueRef cell) { w.store(w.load(x.vec(W), w.at(x.f64, own[1], at), 8), w.at(x.f64, coming, cell), 8); },
+                  [&](LLVMValueRef at, LLVMValueRef index) { w.scatter(w.load(x.vec(W), w.at(x.f64, own[1], at), 8), coming, index); });
         LLVMBuildBr(b, skip);
         LLVMPositionBuilderAtEnd(b, skip);
       }
@@ -1050,14 +1128,14 @@ LLVMValueRef emitRolledBatch(Unit& x, const RollTarget& target, const RolledKern
   Writer w{x, b, fn, 1};
   const uint32_t E = static_cast<uint32_t>(target.entries.size());
   auto buffer = [&](uint32_t n, const char* label) { return LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(n, 1u)), label); };
-  LLVMValueRef v = buffer(N, "v"), cache = buffer(kernels.numCache, "cache"), res = buffer(N, "res"), chg = buffer(N, "chg"), jr = buffer(E, "jr"), jq = buffer(E, "jq");
+  LLVMValueRef v = buffer(N, "v"), cache = buffer(kernels.numCache, "cache"), res = buffer(N, "res"), chg = buffer(N, "chg"), jr = buffer(E, "jr"), jq = buffer(E, "jq"), before = buffer(target.state, "before"), after = buffer(target.state, "after");
   LLVMValueRef stride = LLVMGetParam(fn, 1), zero = x.ci64(0);
   std::vector<uint32_t> resist, react;   // the entries that have each part: the others are not touched
   for (uint32_t e = 0; e < E; ++e) {
     if (target.entries[e].resist) resist.push_back(e);
     if (target.entries[e].react) react.push_back(e);
   }
-  LLVMValueRef resistTable = resist.empty() ? nullptr : rawTable(x, resist, ".entries.resist"), reactTable = react.empty() ? nullptr : rawTable(x, react, ".entries.react");
+  LLVMValueRef resistTable = resist.empty() ? nullptr : x.table(resist, ".entries.resist"), reactTable = react.empty() ? nullptr : x.table(react, ".entries.react");
   w.loop(zero, LLVMGetParam(fn, 0), 1, "instance", [&](LLVMValueRef i) {
     auto columns = [&](size_t n, LLVMValueRef own, unsigned param, bool out, LLVMValueRef which) {
       w.loop(zero, x.ci64(n), 1, "columns", [&](LLVMValueRef k) {
@@ -1068,14 +1146,16 @@ LLVMValueRef emitRolledBatch(Unit& x, const RollTarget& target, const RolledKern
     };
     columns(N, v, 2, false, nullptr);
     columns(kernels.numCache, cache, 4, false, nullptr);
+    if (target.state) columns(target.state, before, 11, false, nullptr);
     LLVMValueRef null = LLVMConstNull(x.ptr);
-    LLVMValueRef args[12] = {v, null, cache, LLVMGetParam(fn, 5), LLVMGetParam(fn, 6), res, chg, jr, jq, null, null, null};
+    LLVMValueRef args[12] = {v, null, cache, LLVMGetParam(fn, 5), LLVMGetParam(fn, 6), res, chg, jr, jq, target.state ? before : null, target.state ? after : null, null};
     LLVMTypeRef types[12] = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     LLVMBuildCall2(b, LLVMFunctionType(x.i32, types, 12, 0), kernels.nodes, args, 12, "");
     columns(N, res, 7, true, nullptr);
     columns(N, chg, 8, true, nullptr);
     columns(resist.size(), jr, 9, true, resistTable);
     columns(react.size(), jq, 10, true, reactTable);
+    if (target.state) columns(target.state, after, 12, true, nullptr);
   });
   LLVMBuildRet(b, x.ci32(0));
   return fn;
@@ -1173,9 +1253,9 @@ LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::s
       }
     }
     range.push_back(static_cast<uint32_t>(row.size() / (1 + r.cards)));
-    ranges.push_back(rawTable(x, range, ".params.level"));
-    words.push_back(rawTable(x, row, ".params"));
-    constants.push_back(constant.empty() ? nullptr : rawTable(x, constant, ".params.constants"));
+    ranges.push_back(x.table(range, ".params.level"));
+    words.push_back(x.table(row, ".params"));
+    constants.push_back(constant.empty() ? nullptr : x.table(constant, ".params.constants"));
     slots.push_back(LLVMBuildAlloca(b, LLVMArrayType2(x.f64, r.cards + r.tables + 1), "slots"));
     results.push_back(LLVMBuildAlloca(b, LLVMArrayType2(x.f64, values[c].count + 1), "values"));
   }

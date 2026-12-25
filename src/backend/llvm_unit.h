@@ -153,9 +153,46 @@ struct Unit {
     LLVMTypeRef arg = ptr, ty = LLVMFunctionType(ptr, &arg, 1, 0);
     return LLVMBuildCall2(at, ty, LLVMGetInlineAsm(ty, "", 0, kept.data(), kept.size(), 0, 0, LLVMInlineAsmDialectATT, 0), &pointer, 1, "");
   }
+  // A table without addresses, laid out as the C structure that reads it (runtime/*.h): one constant of bytes. With an
+  // LLVM constant per element LLVM takes twice as long over a design's tables; words of 64 bits are no better than bytes.
+  template <class T>
+  LLVMValueRef table(const std::vector<T>& v, const char* name, unsigned align = 64) const {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if (v.empty()) return LLVMConstNull(ptr);
+    LLVMValueRef g = privateConstant(LLVMConstStringInContext(c, reinterpret_cast<const char*>(v.data()), static_cast<unsigned>(v.size() * sizeof(T)), 1), name);
+    LLVMSetAlignment(g, align);
+    return g;
+  }
   LLVMValueRef cstring(std::string_view s) const {
     return privateConstant(LLVMConstStringInContext(c, s.data(), static_cast<unsigned>(s.size()), 0), ".str");
   }
+};
+
+// The names of a design's nets and parameters, by the ten thousand: one constant of bytes, and addresses in it.
+class Texts {
+ public:
+  explicit Texts(Unit& unit) : x_(unit) {}
+  uint32_t put(std::string_view s) {   // where it will stand; before the first at()
+    const uint32_t at = static_cast<uint32_t>(bytes_.size());
+    bytes_.append(s).push_back('\0');
+    return at;
+  }
+  LLVMValueRef at(uint32_t text) {   // kNone32: null
+    if (text == kNone32) return LLVMConstNull(x_.ptr);
+    if (!all_) all_ = x_.privateConstant(LLVMConstStringInContext(x_.c, bytes_.data(), static_cast<unsigned>(bytes_.size()), 1), ".names");
+    LLVMValueRef offset = x_.ci64(text);
+    return LLVMConstInBoundsGEP2(x_.i8, all_, &offset, 1);
+  }
+  LLVMValueRef addresses(const std::vector<uint32_t>& texts, const char* name) {   // char* []
+    std::vector<LLVMValueRef> e;
+    for (uint32_t t : texts) e.push_back(at(t));
+    return e.empty() ? LLVMConstNull(x_.ptr) : x_.privateConstant(LLVMConstArray2(x_.ptr, e.data(), e.size()), name);
+  }
+
+ private:
+  Unit& x_;
+  std::string bytes_;
+  LLVMValueRef all_ = nullptr;
 };
 
 // The digital part of a module whose descriptor is made with its analog one.

@@ -590,12 +590,31 @@ Reroll rerolling() {
   return !v ? Reroll::WhereItPays : *v == '0' ? Reroll::Off : *v == 'a' ? Reroll::All : Reroll::WhereItPays;
 }
 // A module made ready to be cut up (reroll.h): one block, a branch flow that is an unknown read like the potential of a
-// net behind the nets, so that conditions can become selections. Null: something in it does not allow that.
+// net behind the nets, so that conditions can become selections, and a variable in memory as RollInput::memory says.
+// Null: something in it does not allow that.
 std::optional<AmirModule> bodyToRoll(const AmirModule& m) {
-  if (!m.keyed.empty() || !m.memory.empty() || std::ranges::any_of(m.flows, &AmirModule::FlowBranch::port)) return std::nullopt;
+  if (!m.keyed.empty() || std::ranges::any_of(m.flows, &AmirModule::FlowBranch::port)) return std::nullopt;
+  if (std::ranges::any_of(m.memory, [](const AmirModule::MemoryVar& v) { return v.count != 1 || v.type == Type::String || v.type == Type::Long; })) return std::nullopt;
   AmirModule open = m;
   open.setup.clear();
-  open.nets.resize(m.nets.size() + m.flows.size(), m.name);
+  const uint32_t firstStore = static_cast<uint32_t>(m.nets.size() + m.flows.size()), firstLoad = static_cast<uint32_t>(m.params.size());
+  open.nets.resize(firstStore + m.memory.size(), m.name);
+  if (!m.memory.empty()) {
+    open.params.resize(firstLoad + m.memory.size(), m.name), open.paramDefaults.resize(firstLoad + m.memory.size(), 0.0);
+    // Every evaluation stores a variable once, after its last load, or never: a load sees the last accepted point.
+    std::vector<uint8_t> stored(m.memory.size(), 0);
+    const ir::Dominators after(m.body, true);
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
+      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) {
+        ir::Inst& in = open.body.insts[i];
+        const AOp op = static_cast<AOp>(in.op);
+        if (op != AOp::Load && op != AOp::Store) continue;
+        if (stored[in.a] || (op == AOp::Store && !after.dominates(k, 0))) return std::nullopt;
+        if (op == AOp::Load) in = ir::Inst{static_cast<uint8_t>(AOp::Param), in.type, in.flags, firstLoad + in.a, kNone32, kNone32};
+        else stored[in.a] = 1, in = ir::Inst{static_cast<uint8_t>(AOp::ContribFlow), in.type, in.flags, firstStore + in.a, kNone32, in.c};
+      }
+    open.memory.clear(), open.outputs.clear();
+  }
   for (ir::Inst& in : open.body.insts)
     if (static_cast<AOp>(in.op) == AOp::FlowUnknown) in = ir::Inst{static_cast<uint8_t>(AOp::Potential), in.type, in.flags, static_cast<uint32_t>(m.nets.size()) + in.a, kNone32, kNone32};
   if (!amirKernelGap(open).empty()) return std::nullopt;
@@ -698,11 +717,12 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       }
       std::optional<RolledKernels> rolled;
       RollTarget target;
-      if (cfgGap.empty() && !analog.needsEnv && o.gpu.empty() && rerolling() != Reroll::Off && (bodySize(*in.analog) >= kLeastToRoll || rerolling() == Reroll::All))
+      // (An OSDI device leaves to an observer what no equation reads: splitObservers.)
+      if (cfgGap.empty() && !analog.needsEnv && o.gpu.empty() && !(osdi && !in.analog->memory.empty()) && rerolling() != Reroll::Off && (bodySize(*in.analog) >= kLeastToRoll || rerolling() == Reroll::All))
         if (auto open = bodyToRoll(*in.analog)) {
           nodeTable = cfgNodeTableOf(*in.analog, strings);
-          const RollInput body{*open, in.analog->flows, static_cast<uint32_t>(in.analog->nets.size())};
-          target = RollTarget{nodeTable.entries, nodeTable.nets, nodeTable.flows, nodeTable.implicit};
+          const RollInput body{*open, in.analog->flows, static_cast<uint32_t>(in.analog->nets.size()), in.analog->memory, static_cast<uint32_t>(in.analog->params.size())};
+          target = RollTarget{nodeTable.entries, nodeTable.nets, nodeTable.flows, nodeTable.implicit, nodeTable.state};
           if (auto plan = planRoll(body, rerolling() == Reroll::All)) rolled = emitRolled(x, body, target, *plan, strings, name);
         }
       if (rolled) {

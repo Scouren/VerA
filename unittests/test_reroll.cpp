@@ -67,6 +67,18 @@ std::string sources(int n) {
   return s;
 }
 
+// Variables that keep their value: each cell reads its own from the last accepted point and leaves another there;
+// one is stored and never read, one of the ladder's own is read by no cell; every fifth cell stores under a condition.
+std::string counters(int n) {
+  std::string s = kHead + kRes +
+                  "module count(p, n);\n  inout p, n; electrical p, n;\n  parameter real r = 1k, k = 0.5;\n  (* desc = \"last\" *) real last;\n  (* desc = \"seen\" *) real seen;\n"
+                  "  (* desc = \"turns\" *) integer turns;\n  analog begin\n    I(p, n) <+ V(p, n) / r + 1u * tanh(last) * V(n) + 1n * turns;\n    if (last > 0.3) I(p) <+ 1u * last * V(p) * V(n);\n"
+                  "    last = k * last + V(p) * V(p, n);\n    seen = V(p, n);\n    turns = turns + 1;\n  end\nendmodule\n"
+                  "module top(in, com);\n  inout in, com; electrical in, com;\n  electrical [0:" + num(n) + "] w;\n  genvar i;\n  (* desc = \"x\" *) real x;\n  analog x = 3 * V(in);\n"
+                  "  generate for (i = 0; i < " + num(n) + "; i = i + 1) begin : g\n    count #(.r(900 + i), .k(0.1 + i / 100.0)) u(w[i], w[i + 1]);\n    res q(w[i], com);\n  end endgenerate\nendmodule\n";
+  return s;
+}
+
 struct Library {
   std::string path;
   void* handle = nullptr;
@@ -118,9 +130,12 @@ void compare(const std::string& name, const std::string& source, const std::vect
     if (!plain.model || !rolled.model) return;
     const vams_model &p = *plain.model, &r = *rolled.model;
     CHECK(fs::file_size(rolled.path) < fs::file_size(plain.path));   // it was re-rolled
+    CHECK_EQ(p.num_state, r.num_state);
     CHECK(p.num_nodes == r.num_nodes && p.num_jac_entries == r.num_jac_entries && std::memcmp(p.jac_entries, r.jac_entries, p.num_jac_entries * sizeof *p.jac_entries) == 0);
     std::mt19937 random(7);
     auto uniform = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(random); };
+    Vec accepted(p.num_state + 1);
+    for (double& v : accepted) v = uniform(-1, 1);
     for (int point = 0; point < 12; ++point) {
       const double t = point == 0 ? 300.15 : uniform(220, 420), now = point * 1e-9;
       Vec V(p.num_nodes), P(p.param_defaults, p.param_defaults + p.num_params), pc(p.num_cache + 1), rc(r.num_cache + 1);
@@ -142,34 +157,42 @@ void compare(const std::string& name, const std::string& source, const std::vect
       if (p.setup) p.setup(P.data(), t, pc.data());
       if (r.setup) r.setup(P.data(), t, rc.data());
       Outputs a(p), b(p), a2(p), b2(p);
+      Vec pn(accepted.size(), 9.0), rn(pn), pn2(pn), rn2(pn);
       vams_env pe{}, re{};
       std::vector<uint8_t> pm(p.num_flows + 1, 7), rm(p.num_flows + 1, 7);
       pe.flow_mode = pm.data(), re.flow_mode = rm.data();
-      p.eval_nodes(V.data(), P.data(), pc.data(), t, now, a.RES.data(), a.CHG.data(), a.JR.data(), a.JQ.data(), nullptr, nullptr, &pe);
-      r.eval_nodes(V.data(), P.data(), rc.data(), t, now, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), nullptr, nullptr, &re);
+      p.eval_nodes(V.data(), P.data(), pc.data(), t, now, a.RES.data(), a.CHG.data(), a.JR.data(), a.JQ.data(), accepted.data(), pn.data(), &pe);
+      r.eval_nodes(V.data(), P.data(), rc.data(), t, now, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), accepted.data(), rn.data(), &re);
       CHECK(a == b);
+      CHECK(sameBits(pn, rn));
       CHECK(pm == rm);
-      p.eval_nodes_resist(V.data(), P.data(), pc.data(), t, now, a2.RES.data(), a2.JR.data(), nullptr, nullptr, nullptr);
-      r.eval_nodes_resist(V.data(), P.data(), rc.data(), t, now, b2.RES.data(), b2.JR.data(), nullptr, nullptr, nullptr);
+      p.eval_nodes_resist(V.data(), P.data(), pc.data(), t, now, a2.RES.data(), a2.JR.data(), accepted.data(), pn2.data(), nullptr);
+      r.eval_nodes_resist(V.data(), P.data(), rc.data(), t, now, b2.RES.data(), b2.JR.data(), accepted.data(), rn2.data(), nullptr);
       CHECK(a2 == b2);
+      CHECK(sameBits(pn2, rn2) && sameBits(pn, pn2));
+      std::copy_n(pn.begin(), p.num_state, accepted.begin());
       if (point % 4 != 1) continue;
       const size_t W = r.vector_width, n = 3, stride = (n + W - 1) / W * W;
-      Vec bV(V.size() * stride), bP(P.size() * stride), bC(rc.size() * stride);
+      Vec bV(V.size() * stride), bP(P.size() * stride), bC(rc.size() * stride), bS(accepted.size() * stride), bN(bS);
       for (size_t i = 0; i < stride; ++i) {
         for (size_t k = 0; k < V.size(); ++k) bV[k * stride + i] = V[k] * (1.0 + 0.1 * double(i));
         for (size_t k = 0; k < P.size(); ++k) bP[k * stride + i] = P[k];
         for (size_t k = 0; k < rc.size(); ++k) bC[k * stride + i] = rc[k];
+        for (size_t k = 0; k < accepted.size(); ++k) bS[k * stride + i] = accepted[k] + 0.1 * double(i);
       }
       Outputs all(r, stride);
-      r.eval_nodes_batch(n, stride, bV.data(), bP.data(), bC.data(), t, now, all.RES.data(), all.CHG.data(), all.JR.data(), all.JQ.data(), nullptr, nullptr, nullptr);
+      r.eval_nodes_batch(n, stride, bV.data(), bP.data(), bC.data(), t, now, all.RES.data(), all.CHG.data(), all.JR.data(), all.JQ.data(), bS.data(), bN.data(), nullptr);
       for (size_t i = 0; i < n; ++i) {
         Vec one(V.size());
         for (size_t k = 0; k < V.size(); ++k) one[k] = bV[k * stride + i];
         Outputs want(r), got(r);
-        r.eval_nodes(one.data(), P.data(), rc.data(), t, now, want.RES.data(), want.CHG.data(), want.JR.data(), want.JQ.data(), nullptr, nullptr, nullptr);
+        Vec state(accepted), next(accepted), left(accepted);
+        for (size_t k = 0; k < r.num_state; ++k) state[k] = bS[k * stride + i], left[k] = bN[k * stride + i];
+        r.eval_nodes(one.data(), P.data(), rc.data(), t, now, want.RES.data(), want.CHG.data(), want.JR.data(), want.JQ.data(), state.data(), next.data(), nullptr);
         for (size_t k = 0; k < got.RES.size(); ++k) got.RES[k] = all.RES[k * stride + i], got.CHG[k] = all.CHG[k * stride + i];
         for (size_t k = 0; k < got.JR.size(); ++k) got.JR[k] = all.JR[k * stride + i], got.JQ[k] = all.JQ[k * stride + i];
         CHECK(want == got);
+        CHECK(sameBits(next, left));
       }
     }
   }
@@ -186,11 +209,25 @@ TEST(rerolled_kernels_have_the_bits_of_the_straight_line_ones) {
   for (const char* width : {"2", "4"}) compare("sources", sources(20), {std::string("--vector-width=") + width, "-O1"});
   compare("frozen", chain(20), {"--freeze-params", "-O1"});
 }
+TEST(rerolled_instances_have_their_own_variables) {
+  compare("counters", counters(30), {});
+  for (const char* width : {"2", "4", "8"}) compare("counters", counters(21), {std::string("--vector-width=") + width, "-O1"});
+  // One module that writes the cells out, on a variable each, and reads two of the variables before they are assigned.
+  std::string s = kHead + "module top(in, com);\n  inout in, com; electrical in, com;\n  electrical [0:30] w;\n  (* desc = \"state\" *) real s0";
+  for (int i = 1; i < 30; ++i) s += ", s" + num(i);
+  s += ";\n  analog begin\n    I(in, w[0]) <+ V(in, w[0]);\n    I(com) <+ 1u * s3 * s7 * V(in);\n";
+  for (int i = 0; i < 30; ++i) {
+    const std::string v = "V(w[" + num(i) + "], w[" + num(i + 1) + "])";
+    s += "    I(w[" + num(i) + "], w[" + num(i + 1) + "]) <+ 1m * " + v + " + " + num(i + 1) + "u * s" + num(i) + " * " + v + ";\n    s" + num(i) + " = tanh(" + v + ") + 0." + num(10 + i) + " * s" + num(i) + ";\n";
+  }
+  compare("reader", s + "  end\nendmodule\n", {"-O1"});
+}
 TEST(rerolling_does_not_depend_on_where_a_tile_ends) {
   for (const char* tile : {"1", "40", "100000"}) {
     setenv("VAMSC_ROLL_TILE", tile, 1);
     compare("chain", chain(24), {"-O1"});
     compare("sources", sources(20), {"-O1"});
+    compare("counters", counters(24), {"-O1"});
     unsetenv("VAMSC_ROLL_TILE");
   }
 }

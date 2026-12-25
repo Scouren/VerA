@@ -8,6 +8,11 @@
 // module's kernels are then loops over tables: gather the unknowns, call each class for its
 // components (one per SIMD lane), add the results up row by row, in the order of the body,
 // so that every sum has the bits of the straight-line code.
+//
+// A variable in memory (AmirModule::memory) that the body stores belongs to one component, which makes the store and
+// all that reads it: the class has a variable of its own for it, gathered before the call and scattered after it. That
+// is right in any order of the components: a load reads what the last accepted point left, a store writes what the next
+// one finds (bodyToRoll refuses anything else).
 #pragma once
 #include <optional>
 #include <string>
@@ -24,10 +29,11 @@ struct RollClass {
   // then the constants that differ between its components (`tables`). Its branch flows that are
   // unknowns are sub.flows, whose contributions stand on the nets of the branch.
   AmirModule sub;
+  std::vector<uint8_t> loads, stores;   // per variable of sub.memory
   uint32_t inputs = 0, cards = 0, tables = 0, contribs = 0, count = 0;
   // Per component, one after the other: what stands in the place of each. An unknown is a
   // net, or behind the nets a branch flow.
-  std::vector<uint32_t> net, card, flow, state;
+  std::vector<uint32_t> net, card, flow, state, memory;   // memory: sub.memory.size() variables each
   std::vector<double> constant;
 };
 struct RollPlan {
@@ -42,6 +48,11 @@ struct RollInput {
   const AmirModule& m;                             // nets: those of the module, then one for each of `flows`, by which the body reads it
   std::span<const AmirModule::FlowBranch> flows;   // the branch flows that are unknowns
   uint32_t nets = 0;                               // without those of the flows
+  // The variables. The body has none: behind the flows' nets stands one per variable, a contribution to which is the
+  // store; behind the parameters one per variable, which is its value at the last accepted point.
+  std::span<const AmirModule::MemoryVar> memory = {};
+  uint32_t params = kNone32;                       // without those of the variables
+  uint32_t storeNet() const { return nets + static_cast<uint32_t>(flows.size()); }
 };
 // A smaller body is as fast as straight-line code, whose tables and loops cost nothing (an
 // RC-diode ladder breaks even, in time to compile and to run, at 18 cells of 14 instructions, derivatives aside: bodySize).
@@ -65,7 +76,7 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& sub, con
 // What the kernels of the whole module fill.
 struct RollTarget {
   std::span<const NodeEntry> entries;   // sorted by row, then column
-  uint32_t nets = 0, flows = 0, implicit = 0;
+  uint32_t nets = 0, flows = 0, implicit = 0, state = 0;   // state: cells of memory
   uint32_t size() const { return nets + flows + implicit; }
 };
 struct RolledKernels {

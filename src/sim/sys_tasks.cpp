@@ -175,7 +175,7 @@ void fileWrite(vams_ctx* ctx, int64_t fd, const std::string& line, bool atEnd) {
 }
 
 uint32_t nextRandom(vams_ctx* ctx) {
-  uint64_t& x = ctx->files.randomState;
+  uint64_t& x = ctx->random;
   x ^= x << 13;
   x ^= x >> 7;
   x ^= x << 17;
@@ -229,6 +229,7 @@ void vams_ctx_reset(vams_ctx* ctx) {
   for (const std::string& path : ctx->filesAccepted.dirty) std::erase(ctx->truncatedInRun, path);
   ctx->filesAccepted = vams_files{};
   ctx->files = vams_files{};
+  ctx->random = ctx->randomAccepted = vams_ctx::kRandomSeed;
   ctx->scanned.clear();
   clearOutcome(ctx);
 }
@@ -239,6 +240,7 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->step = *step;
   ctx->initialStop = ctx->initialError = ctx->unknownRead = ctx->outsideDomain = false;
   if (!untouched(ctx->files) || !untouched(ctx->filesAccepted)) ctx->files = ctx->filesAccepted;   // (a model that prints rarely has files)
+  ctx->random = ctx->randomAccepted;
   ctx->shownCount = 0;
   clearOutcome(ctx);
 }
@@ -250,6 +252,7 @@ void vams_ctx_quiet(vams_ctx* ctx, const vams_step* step, double bound) {
     vams_ctx_begin(ctx, step);
   } else {   // the same without a look at anything that owns memory
     ctx->step = *step;
+    ctx->random = ctx->randomAccepted;
     ctx->shownCount = 0;
     ctx->initialStop = ctx->initialError = false;
     ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
@@ -287,6 +290,7 @@ void vams_ctx_accept(vams_ctx* ctx) {
     if (std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) == ctx->truncatedInRun.end()) ctx->truncatedInRun.push_back(path);
   ctx->files.truncated.clear();
   if (!untouched(ctx->files) || !untouched(ctx->filesAccepted)) ctx->filesAccepted = ctx->files;
+  ctx->randomAccepted = ctx->random;
 }
 
 void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell) {

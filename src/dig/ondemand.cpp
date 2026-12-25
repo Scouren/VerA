@@ -602,7 +602,7 @@ bool Kernel::notifyPlain(uint32_t obj) {
 
 // Until when nothing is scheduled, now that the running thread goes on at `now`.
 void Kernel::beginQuiet() {
-  quiet_ = cycle.hide && !vpiOn && free_;
+  quiet_ = cycle.hide && !vpiOn && free_ && !dumping();
   if (quiet_ && !sched.nextAfterNow(quietUntil_)) quietUntil_ = UINT64_MAX;
 }
 

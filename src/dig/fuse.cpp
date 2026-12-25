@@ -25,7 +25,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
     for (uint32_t t = 0; t < p.numTasks; ++t) fuseTask_[processes[p.tasks[4 * t]].first] = t + 1;
   }
   endQuiet();
-  if (!free_ || finished || vpiOn || monitor.active || !fmonitors.empty() || dump.requested || dump.started || !dumpPorts.empty() || !objOverrides.empty() || !direct_.empty() || !c.before.empty() ||
+  if (!free_ || finished || vpiOn || monitor.active || !fmonitors.empty() || dumping() || !dumpPorts.empty() || !objOverrides.empty() || !direct_.empty() || !c.before.empty() ||
       c.queued || c.netLater || planRun.sweepQueued || c.active != c.comps.size())
     return refuse();
   for (uint8_t q : planRun.queued)

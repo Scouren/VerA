@@ -955,6 +955,29 @@ struct Planner {
     return is;
   }
 
+  // What a dump may show: everything that some $dumpvars selects.
+  void findDumped() {
+    std::vector<std::pair<uint32_t, int64_t>> from;
+    std::vector<uint32_t> objs;
+    for (const Code& c : k.codes)
+      for (const Instr& in : c.ins) {
+        if (!dumps(in) || static_cast<Sys>(in.a) != Sys::Dumpvars) continue;
+        const uint32_t n = k.extra[in.b], *args = &k.extra[in.b + 1];
+        int64_t levels = 0;
+        if (n && k.exprs[args[0]].op == EOp::Const && !lv::toInt64(k.consts[k.exprs[args[0]].a], false, levels)) levels = 0;
+        if (n <= 1)
+          for (uint32_t t : k.topScopes) from.emplace_back(t, levels);
+        for (uint32_t i = 1; i < n; ++i)
+          if (const Expr& e = k.exprs[args[i]]; e.op == EOp::Scope) from.emplace_back(e.a, levels);
+          else if (e.op == EOp::Read) objs.push_back(e.a);
+      }
+    if (from.empty() && objs.empty()) return;
+    p.dumped.assign(k.objects.size(), 0);
+    const std::vector<uint8_t> selected = k.dumpSelects(from, objs);
+    for (uint32_t o = 0; o < selected.size() && o < p.madeObjects; ++o)
+      if (selected[o] && k.objects[o].dims.empty()) p.dumped[k.rep(o)] = 1;
+  }
+
   void spell(const Rewriter& w, uint32_t id, std::vector<uint32_t>& to) const {   // an expression as numbers: equal ones have equal values
     const Expr& e = k.exprs[id];
     to.insert(to.end(), {static_cast<uint32_t>(e.op), e.width, e.flags});
@@ -2007,6 +2030,7 @@ struct Planner {
             for (uint32_t j = 0; j < k.extra[in.b]; ++j) k.collectReads(k.extra[in.b + 1 + j], objs);
             for (uint32_t o : objs) threadReads[k.rep(o)] = 1;
           }
+    findDumped();
 
     // A variable that only such threads write as go on when time does: they do before anything that is scheduled in the time step itself.
     earlyClock.assign(nObj, 1);

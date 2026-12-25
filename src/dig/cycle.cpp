@@ -805,7 +805,7 @@ void Kernel::capturedWrite(uint32_t obj, uint32_t elem) {
 bool Kernel::clockWindow(Thread& th, uint32_t code) {
   const CycleRun& c = cycle;
   if (c.active != c.comps.size() || c.queued || program->numMembers != plan.members.size() || program->numLeads || !segment_ || !sched.idleNow() || monitor.active || !fmonitors.empty() || finished ||
-      th.tid == kNone32)
+      th.tid == kNone32 || dumping())
     return false;
   const Plan::Clock* clock = nullptr;
   for (const Plan::Clock& x : plan.clocks)

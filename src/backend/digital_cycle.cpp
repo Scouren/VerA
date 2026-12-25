@@ -2085,10 +2085,11 @@ void idle(const Design& d, const std::map<uint32_t, uint32_t>& captured, const s
   auto written = [&](uint32_t lval) {
     d.leaves(lval, [&](const LVal& l) { alone = alone && (l.obj == kNone32 || !captured.count(k.rep(l.obj))); });
   };
+  const auto leaves = [&](const Instr& in) { return dumps(in) && (k.plan.shows || static_cast<Sys>(in.a) >= Sys::Dumpports); };   // a dump that the kernels do not go on under (Kernel::enterCycles)
   for (uint32_t c = 0; c < k.codes.size() && alone; ++c) {
     if (mine[c]) continue;
     const std::vector<Instr>& ins = k.codes[c].ins;
-    if (std::ranges::any_of(ins, [](const Instr& in) { return in.op == SOp::Force || in.op == SOp::ProcAssign || in.op == SOp::Deassign || in.op == SOp::Release || dumps(in); })) alone = false;
+    if (std::ranges::any_of(ins, [&](const Instr& in) { return in.op == SOp::Force || in.op == SOp::ProcAssign || in.op == SOp::Deassign || in.op == SOp::Release || leaves(in); })) alone = false;
     const bool waits = std::ranges::any_of(ins, [](const Instr& in) {
       return in.op == SOp::Delay || in.op == SOp::WaitEvent || in.op == SOp::WaitCond || in.op == SOp::CallTask || in.op == SOp::Fork || (in.op == SOp::AssignNB && in.c != kNone32);
     });

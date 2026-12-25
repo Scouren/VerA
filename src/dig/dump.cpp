@@ -2,6 +2,8 @@
 // is sim/vcd.h; this selects the variables, writes the header at the end of the time step
 // of the first $dumpvars (18.1.3), and the changes at the end of every later step.
 #include <algorithm>
+#include <bit>
+#include <cstring>
 #include <ctime>
 #include <span>
 
@@ -58,7 +60,8 @@ void Kernel::dumpTask(const Instr& in) {
         finished = true;
         return;
       }
-      leaveAll();
+      if (plan.shows) leaveAll();
+      endQuiet();   // from here on the end of every time step counts
       dump.requested = true;
       dump.time = now;
       int64_t levels = 0;
@@ -83,7 +86,8 @@ void Kernel::dumpTask(const Instr& in) {
       mayReturn();
       return;
     case Sys::Dumpon:
-      leaveAll();
+      if (plan.shows) leaveAll();
+      endQuiet();
       if (dump.started && dump.off) dumpSection("$dumpon");
       dump.off = false;
       return;
@@ -119,31 +123,102 @@ void Kernel::dumpSection(const char* keyword) {
 // `all`: inside a checkpoint. An event has no value to show there; what triggered it in this
 // time step is still to be marked at its end, unless dumping starts here (`resume`).
 void Kernel::dumpValues(bool all, bool resume) {
-  for (DumpVar& v : dump.vars) {
-    const Object& o = objects[v.obj];
-    if (o.kind == ObjKind::Event) {
-      if (all && !resume) continue;
-      uint64_t c = 0;
-      lv::toUint64(objVal(v.obj, 0), c);
-      if (c != v.events && !all) vcd.event(v.vcd);
-      v.events = c;
-    } else if (o.kind == ObjKind::Real) {
-      vcd.real(v.vcd, objReal(v.obj, 0));
-    } else {
-      vcd.value(v.vcd, objVal(v.obj, 0));
-    }
+  if (cycle.stale && !cycle.hide) settleForReaders();
+  if (all) dumpWatch.good = false;
+  else if (dumpFromTiles()) return;
+  for (DumpVar& v : dump.vars) dumpValue(v, all, resume);
+}
+void Kernel::dumpValue(DumpVar& v, bool all, bool resume) {
+  const Object& o = objects[v.obj];
+  if (o.kind == ObjKind::Event) {
+    if (all && !resume) return;
+    uint64_t c = 0;
+    lv::toUint64(objVal(v.obj, 0), c);
+    if (c != v.events && !all) vcd.event(v.vcd);
+    v.events = c;
+  } else if (o.kind == ObjKind::Real) {
+    vcd.real(v.vcd, objReal(v.obj, 0));
+  } else {
+    vcd.value(v.vcd, objVal(v.obj, 0));
   }
 }
 
-// The header: the selected scopes from the top, each with its variables, then its
-// selected child scopes.
-void Kernel::dumpStart() {
-  dump.started = true;
-  if (!vcd.open(fio.resolve(dump.file, false))) {
-    runTimeWarning(0, "cannot open the dump file `" + dump.file + "`");
-    return;
+// Where the variables of the dump lie in the components' state.
+void Kernel::watchDump() {
+  DumpWatch& w = dumpWatch;
+  w.made = true;
+  w.look.assign((dump.vars.size() + 63) / 64, 0);
+  w.cells.assign(dump.vars.size(), {});
+  std::vector<std::pair<const uint8_t*, uint32_t>> at;   // (eight bytes, variable)
+  std::vector<uint8_t> seen(cycle.viewed.size(), 0);
+  for (uint32_t i = 0; i < dump.vars.size(); ++i) {
+    const uint32_t obj = dump.vars[i].obj, slot = staticSlot_[obj], out = slot == kNone32 ? 0 : cycle.outOf[slot];
+    CycleRun::Cell c;
+    if (out) {
+      const CycleRun::Net& n = cycle.outs[out - 1];
+      if (!std::exchange(seen[n.viewed], 1)) w.views.push_back(out - 1);
+      c = outPlace(n);
+    } else if (cycle.derived[obj] == 1) {
+      c = cellPlace(obj, 0);
+    } else if (slot != kNone32 && !cycle.derived[obj] && objects[obj].kind != ObjKind::Event) {
+      c = {reinterpret_cast<const uint8_t*>(vals[slot].a()), reinterpret_cast<const uint8_t*>(vals[slot].b()), 0, ~uint64_t(0)};
+    }
+    if (!c.at) {
+      w.always.push_back(i);
+      continue;
+    }
+    const uint32_t width = objects[obj].width;
+    if (width <= 64) w.cells[i] = c;
+    for (const uint8_t* p : {c.at, c.unknown}) {
+      if (!p) continue;
+      const size_t off = reinterpret_cast<uintptr_t>(p) % 8;
+      for (size_t k = 0; k <= (off + (c.shift + width - 1) / 8) / 8; ++k) at.emplace_back(p - off + 8 * k, i);
+    }
   }
-  if (dump.limit) vcd.limit(dump.limit);
+  std::sort(at.begin(), at.end());
+  for (auto& [k, i] : at) {
+    if (w.words.empty() || w.words.back() != k) w.words.push_back(k), w.at.start.push_back(static_cast<uint32_t>(w.at.list.size()));
+    w.at.list.push_back(i);
+  }
+  w.at.start.push_back(static_cast<uint32_t>(w.at.list.size()));
+  w.before.assign(w.words.size(), 0);
+}
+
+// The changes of this time step while vals is behind: only what the state shows to be another is looked at, in the order of the
+// file. False: that does not tell (then every variable is).
+bool Kernel::dumpFromTiles() {
+  DumpWatch& w = dumpWatch;
+  if (!cycle.hide || cycle.blind || cycle.netLater || !cycle.before.empty()) return w.good = false;
+  if (!w.made) watchDump();
+  for (uint32_t n : w.views) view(cycle.outs[n]);
+  const size_t n = w.words.size();
+  const uint8_t* const* words = w.words.data();
+  for (size_t i = 0; i < n; ++i) {
+    uint64_t is;
+    std::memcpy(&is, words[i], 8);
+    if (is == w.before[i]) [[likely]] continue;
+    w.before[i] = is;
+    for (const uint32_t *v = w.at.begin(static_cast<uint32_t>(i)), *e = w.at.end(static_cast<uint32_t>(i)); v != e; ++v) w.look[*v / 64] |= uint64_t(1) << *v % 64;
+  }
+  if (!std::exchange(w.good, true)) return false;   // (the state is that of now: from the next step on)
+  for (uint32_t i : w.always) w.look[i / 64] |= uint64_t(1) << i % 64;
+  for (size_t k = 0; k < w.look.size(); ++k)
+    for (uint64_t bits = std::exchange(w.look[k], 0); bits; bits &= bits - 1) {
+      const size_t i = 64 * k + static_cast<size_t>(std::countr_zero(bits));
+      const CycleRun::Cell& c = w.cells[i];
+      uint64_t a, b = 0;
+      if (!c.at) {
+        dumpValue(dump.vars[i], false, false);
+        continue;
+      }
+      std::memcpy(&a, c.at, 8);
+      if (c.unknown) std::memcpy(&b, c.unknown, 8);
+      vcd.bits(dump.vars[i].vcd, a >> c.shift & c.mask, b >> c.shift & c.mask);
+    }
+  return true;
+}
+
+std::vector<uint8_t> Kernel::dumpSelects(const std::vector<std::pair<uint32_t, int64_t>>& from, const std::vector<uint32_t>& objs) const {
   // What is selected: scope -> levels below it still dumped (0: all).
   std::vector<int64_t> want(scopes.size(), -1);   // -1 not selected
   std::vector<uint8_t> wanted(objects.size(), 0);
@@ -157,10 +232,23 @@ void Kernel::dumpStart() {
       else if (levels > 1) self(self, c, levels - 1);
     }
   };
-  for (auto& [s, levels] : dump.scopes) mark(mark, s, levels);
+  for (auto& [s, levels] : from) mark(mark, s, levels);
   for (uint32_t i = 0; i < objects.size(); ++i)
     if (objects[i].scope < want.size() && want[objects[i].scope] != -1) wanted[i] = 1;
-  for (uint32_t o : dump.objs) wanted[o] = 1;
+  for (uint32_t o : objs) wanted[o] = 1;
+  return wanted;
+}
+
+// The header: the selected scopes from the top, each with its variables, then its
+// selected child scopes.
+void Kernel::dumpStart() {
+  dump.started = true;
+  if (!vcd.open(fio.resolve(dump.file, false))) {
+    runTimeWarning(0, "cannot open the dump file `" + dump.file + "`");
+    return;
+  }
+  if (dump.limit) vcd.limit(dump.limit);
+  const std::vector<uint8_t> wanted = dumpSelects(dump.scopes, dump.objs);
   std::vector<uint8_t> show(scopes.size(), 0);   // a scope with something selected in it or below
   std::vector<std::vector<uint32_t>> vars(scopes.size());
   for (uint32_t i = 0; i < objects.size() && i < plan.madeObjects; ++i) {   // (what the plan has made is not of the source)

@@ -860,7 +860,7 @@ void Kernel::runThread(uint32_t tid) {
     segment_ = !vpiOn;
     const int status = runCode(th);
     segment_ = false;
-    if (!direct_.empty()) runDirect();
+    if (!direct_.empty() && !finished) runDirect();   // ($finish: nothing else runs)
     if (status == 2) {
       Thread& t = threads[tid];
       reportNoProgress(codes[t.code].ins[std::min<size_t>(t.pc, codes[t.code].ins.size() - 1)].node);
@@ -1568,7 +1568,7 @@ void Kernel::execute(Event& ev) {
 // The running thread is all there is: time goes on to where it wakes up, in the same call.
 bool Kernel::skipAhead(uint64_t ticks) {
   uint64_t next;
-  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dump.requested || dump.started || !dumpPorts.empty()) return false;
+  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dumping() || !dumpPorts.empty()) return false;
   if (sched.nextAfterNow(next) && next <= now + ticks) return false;
   if (cycle.stale && !cycle.hide) settleForReaders();   // the thread goes on without an event: it may look (Kernel::execute)
   quiet_ = false;

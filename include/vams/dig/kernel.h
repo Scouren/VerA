@@ -1144,6 +1144,8 @@ struct Kernel : elab::ExprEval {
     std::vector<uint32_t> objs;
     std::vector<DumpVar> vars;
   } dump;
+  // The end of every time step matters: something is written there, or a dump goes on later that shows what the kernels pass over.
+  bool dumping() const { return dump.requested && (!dump.started || !dump.off || plan.shows); }
   sim::VcdWriter vcd;
   // $dumpports (18.3): one extended VCD file per call.
   struct DumpPorts {
@@ -1169,7 +1171,24 @@ struct Kernel : elab::ExprEval {
   void dumpStart();
   void dumpStep();
   void dumpValues(bool all, bool resume = false);
+  void dumpValue(DumpVar& v, bool all, bool resume);
+  // While every component is in (CycleRun::hide): which variables may have changed, by the places of the tiles that differ from
+  // what they were at the last step. The bytes of the state by eights: the variables of each that has some.
+  struct DumpWatch {
+    std::vector<uint64_t> before;            // the state then, of `words`
+    std::vector<const uint8_t*> words;       // the eights of bytes, of the state or of vals, that have a variable
+    std::vector<uint32_t> views;             // CycleRun::outs, one of each view that has a net of the dump
+    Rows<uint32_t> at;                       // per place in `words`: places in dump.vars
+    std::vector<CycleRun::Cell> cells;       // per variable: where it lies, if at most 64 bits wide
+    std::vector<uint32_t> always;            // those that no tile has
+    std::vector<uint64_t> look;              // a bit per variable
+    bool made = false, good = false;         // good: `before` is of the last step
+  } dumpWatch;
+  void watchDump();
+  bool dumpFromTiles();
   void dumpSection(const char* keyword);
+  // The variables that `$dumpvars` with these scopes, each with its levels below, and objects selects (18.1.2); `want`: per scope.
+  std::vector<uint8_t> dumpSelects(const std::vector<std::pair<uint32_t, int64_t>>& from, const std::vector<uint32_t>& objs) const;
 
   // Net delays (7.14): a net's resolved value reaches the net after its delay.
   struct NetDelayRt {

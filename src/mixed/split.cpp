@@ -1322,6 +1322,18 @@ struct Splitter {
       if (m.analog) m.relevantA = true;
       for (auto& [name, d] : m.decls)
         if (d.kind == DeclInfo::Net && netDomain(d) == Domain::Continuous) m.relevantA = true;
+      for (uint32_t it : m.items) {   // `electrical u.l.a;` (LRM 3.10): a continuous net of that instance's module
+        const uint32_t u = unwrap(it);
+        if (kind(u) != NodeKind::NetDecl || domainOf(text(mainTok(u))) != Domain::Continuous) continue;
+        for (uint32_t ch : list(u)) {
+          const uint32_t name = kind(ch) == NodeKind::Declarator && !list(ch).empty() ? list(ch)[0] : ch;
+          const DeclInfo* d = nullptr;
+          ModuleInfo* of = nullptr;
+          std::string path;
+          bool element = false;
+          if (kind(name) == NodeKind::Member && hierDecl(m, name, d, of, path, element)) of->relevantA = true;
+        }
+      }
     }
     for (bool changed = true; changed;) {
       changed = false;

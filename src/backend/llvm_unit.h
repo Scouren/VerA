@@ -246,6 +246,7 @@ struct ModuleImage {
   bool code = false;          // has functions (else: tables only)
   bool callsRuntime = false;  // calls a function of services->ltoSymbols
   bool cold = false;          // a kColdFunction
+  bool huge = false;          // ... of more than 40,000 instructions
   bool compact = false;       // has the kernel of a compact model, longer than kCompactKernel
 };
 std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td);

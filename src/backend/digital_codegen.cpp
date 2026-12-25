@@ -1931,6 +1931,8 @@ struct Gen {
 
 #include "digital_fuse.h"
 
+static constexpr size_t kMostBody = 12000;   // instructions of a function with many branches that is compiled as well as LLVM can
+
 // ---- the two-state batch: N copies of the design, one per SIMD lane -----------------------------------
 // vams_digital.batch_init / batch_eval (runtime/vams_model.h): word k of copy i at
 // state[k * stride + i], one uint64 per signal. The design is run the way a cycle-based
@@ -2652,6 +2654,16 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     if (!groupFn[gi]) groupFn[gi] = g.exprFn(id, groups[gi].canon.get());
     else ++sharedExprs;
     exprs[id] = groupFn[gi];
+  }
+
+  // LLVM's work on a function grows with its instructions times its blocks (the ranges in which values live): one with the text of many calls,
+  // branches and all, is compiled quickly rather than well. (Long runs without branches are cut: llvm_split.cpp.)
+  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
+    const bool hot = LLVMGetStringAttributeAtIndex(f, LLVMAttributeFunctionIndex, kCycleFunction.data(), static_cast<unsigned>(kCycleFunction.size()));
+    if (const size_t size = instructionCount(f); !coldFunction(f) && size > kMostBody && size * LLVMCountBasicBlocks(f) > (hot ? 300'000'000 : 40'000'000)) x.attr(f, kColdFunction, "");
+    // The nets of a value change dump are as many as the design has: beside what it costs to write their changes, how they are computed is little.
+    size_t length;
+    if (!image.plan.dumped.empty() && !coldFunction(f) && std::string_view(LLVMGetValueName2(f, &length)).find("_view_") != std::string_view::npos && instructionCount(f) > kMostBody / 8) x.attr(f, kColdFunction, "");
   }
 
   LLVMValueRef blob = x.privateConstant(LLVMConstStringInContext(x.c, bytes.data(), static_cast<unsigned>(bytes.size()), 1), "vd_image");

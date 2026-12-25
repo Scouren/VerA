@@ -974,7 +974,7 @@ class Analyzer {
     e = literalAsInt(e);
     if (isError(e)) return e;
     if (!numeric(e)) return errorExpr(m_.nodeOf(e));
-    if (m_.type(e) == Type::Long || (!(shapeOf(e) & kSignedShape) && mayBeNegative(e))) return longToReal(toLong(e, shapeOf(e)));
+    if (m_.type(e) == Type::Long || (m_.op(e) != HOp::IntImm && m_.op(e) != HOp::VarRef && !(shapeOf(e) & kSignedShape) && mayBeNegative(e))) return longToReal(toLong(e, shapeOf(e)));
     return add(HOp::IntToReal, Type::Real, e.v, 0, m_.nodeOf(e));
   }
   HExprId toInt(HExprId e) {
@@ -1244,12 +1244,6 @@ class Analyzer {
   // EXTEND(syntax): typing rules for a new expression node go here.
   HExprId expr(NodeId n, Ctx& c) {
     n = unwrap(n);
-    if (c.wide)   // for this node, not for those below it
-      if (const NodeKind k = ast_.kind(n); k != NodeKind::Concat && k != NodeKind::Replicate && k != NodeKind::SizedLit) {
-        Ctx plain = c;
-        plain.wide = false;
-        return expr(n, plain);
-      }
     switch (ast_.kind(n)) {
       // Literal values were interned by resolveTokens; here they are a table read.
       case NodeKind::IntLit: {   // beyond 32 bits: a 64-bit signed integer (1364 3.5.1: an unsized number has at least 32)
@@ -1993,6 +1987,13 @@ class Analyzer {
     if (op == HOp::CmpNe) so = bin(HOp::BitXor, so, longConst(1, 64 | kSignedShape, n));
     return ofWidth(fold(add(HOp::Cvt, Type::Integer, so.v, 0, n)), 1);
   }
+  HExprId operand(NodeId n, Ctx& c) {   // of a binary operator: one of more than 64 bits is held in pieces
+    n = unwrap(n);
+    if (const NodeKind k = ast_.kind(n); (k != NodeKind::Concat && k != NodeKind::Replicate && k != NodeKind::SizedLit) || c.mode == Ctx::Digital) return expr(n, c);
+    Ctx wide = c;
+    wide.wide = true;
+    return expr(n, wide);
+  }
   HExprId tooManyBits(NodeId n, uint64_t bits) {   // never cut silently
     c_.diags.report(DiagId::Unimplemented, span(n)).arg("a concatenation of " + std::to_string(bits) + " bits in an analog expression").label("at most 64 are held here (all of them where it is assigned to an integer variable, which takes the low 32)");
     return errorExpr(n);
@@ -2389,13 +2390,11 @@ class Analyzer {
       unimplemented(n);
       return errorExpr(n);
     }
-    Ctx lc = c;
-    lc.wide = c.mode != Ctx::Digital;
-    HExprId l = expr(ast_.lhsNode(n), lc);
-    Ctx rc = lc;   // `0 && x`, `1 || x`: x is never evaluated
+    HExprId l = operand(ast_.lhsNode(n), c);
+    Ctx rc = c;   // `0 && x`, `1 || x`: x is never evaluated
     if (op == HOp::LogAnd || op == HOp::LogOr)
       if (auto v = quietConst(l); v && v->isNumeric() && ((op == HOp::LogAnd) == (v->asReal() == 0.0))) rc.dead = true;
-    HExprId r = expr(ast_.rhsNode(n), rc);
+    HExprId r = operand(ast_.rhsNode(n), rc);
     if (!wide_.empty() && !isError(l) && !isError(r))
       if (const HExprId e = wideBinary(op, l, r, n); e.valid()) return e;
     if (op <= HOp::Div && m_.type(l) == Type::Real && m_.type(r) == Type::Real) return add(op, Type::Real, l.v, r.v, n);   // + - * / of two reals: most operations

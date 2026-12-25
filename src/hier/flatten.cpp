@@ -4042,6 +4042,7 @@ void recordInstances(Compilation& c, const elab::Design& d, const Flattener& f) 
 // another module, every parameter of that name counts.
 void collectShapeNames(Compilation& c) {
   const Ast& ast = c.ast;
+  if (std::ranges::none_of(std::array{NodeKind::Range, NodeKind::GenIf, NodeKind::GenCase, NodeKind::GenFor, NodeKind::GenvarDecl, NodeKind::Call}, [&](NodeKind k) { return ast.mayHave(k); })) return;
   const auto kinds = ast.nodes.column<Ast::Kind>();
   auto nameAt = [&](uint32_t tok) { return std::string(identName(tokenText(c.tokens, c.sm, tok))); };
   std::map<uint32_t, std::pair<uint32_t, std::string>> homes;   // first token -> last token, name: the modules and paramsets
@@ -4058,14 +4059,17 @@ void collectShapeNames(Compilation& c) {
     if (kinds[i] == NodeKind::Module || kinds[i] == NodeKind::Paramset) homes[ast.mainToken(n)] = {ast.lastToken(n), nameAt(ast.mainToken(n))};
     if (kinds[i] == NodeKind::GenvarDecl) ast.forEachChild(n, [&](NodeId g) { genvars.insert(nameAt(ast.mainToken(g))); });
   }
-  for (uint32_t i = 1; i < kinds.size(); ++i) {
-    const NodeId n(i);
-    if (kinds[i] == NodeKind::ParamDecl || kinds[i] == NodeKind::AliasParam) declared.emplace(nameAt(ast.mainToken(n)), homeOf(n));
-    if (kinds[i] == NodeKind::ParamGroup && c.tokens.kind(ast.mainToken(n)) == TK::KwParameter)
-      ast.forEachChild(n, [&](NodeId p) {
-        if (ast.kind(p) == NodeKind::ParamDecl) ordered[homeOf(n)].push_back(nameAt(ast.mainToken(p)));
-      });
-  }
+  auto readParams = [&] {   // once something asks for them
+    if (!declared.empty()) return;
+    for (uint32_t i = 1; i < kinds.size(); ++i) {
+      const NodeId n(i);
+      if (kinds[i] == NodeKind::ParamDecl || kinds[i] == NodeKind::AliasParam) declared.emplace(nameAt(ast.mainToken(n)), homeOf(n));
+      if (kinds[i] == NodeKind::ParamGroup && c.tokens.kind(ast.mainToken(n)) == TK::KwParameter)
+        ast.forEachChild(n, [&](NodeId p) {
+          if (ast.kind(p) == NodeKind::ParamDecl) ordered[homeOf(n)].push_back(nameAt(ast.mainToken(p)));
+        });
+    }
+  };
   std::vector<std::string> work;
   auto shaped = [&](const std::string& home, const std::string& name) {
     if (c.shapeNames.insert(home + "." + name).second) work.push_back(home + "." + name);
@@ -4077,12 +4081,11 @@ void collectShapeNames(Compilation& c) {
       if (c.tokens.kind(t) != TK::Identifier) continue;
       const std::string name = nameAt(t);
       if (t > 0 && c.tokens.kind(t - 1) == TK::Dot)
-        for (auto [it, end] = declared.equal_range(name); it != end; ++it) shaped(it->second, name);
+        for (auto [it, end] = (readParams(), declared).equal_range(name); it != end; ++it) shaped(it->second, name);
       else shaped(home, name);
     }
   };
-  // What the structure reads, and `values`: a parameter -> the expressions it takes its value from.
-  std::unordered_multimap<std::string, NodeId> values;
+  // What the structure reads.
   for (uint32_t i = 1; i < kinds.size(); ++i) {
     const NodeId n(i);
     switch (kinds[i]) {
@@ -4113,6 +4116,16 @@ void collectShapeNames(Compilation& c) {
         for (size_t k = 0; k < 3; ++k) shapedBy(NodeId(parts[k]));
         break;
       }
+      default: break;
+    }
+  }
+  if (work.empty()) return;
+  // A parameter -> the expressions it takes its value from.
+  readParams();
+  std::unordered_multimap<std::string, NodeId> values;
+  for (uint32_t i = 1; i < kinds.size(); ++i) {
+    const NodeId n(i);
+    switch (kinds[i]) {
       case NodeKind::ParamDecl:
       case NodeKind::AliasParam:
         if (ast.lhs(n)) values.emplace(homeOf(n) + "." + nameAt(ast.mainToken(n)), NodeId(ast.lhs(n)));

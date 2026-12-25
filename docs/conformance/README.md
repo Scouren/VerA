@@ -191,7 +191,7 @@ variable driven by `assign`) is compiled as Verilog-A, where any `assign` is ref
 `verilog/28_protected_envelopes/protected_{decrypt,runtime}_license_unlicensed_rejected.v` have the source without its
 envelope as their twin, because no license can be granted here.
 
-**No row, with the reason** (6 fixtures, all still `rejected-unverified`): nothing in the standards forbids the source,
+**No row, with the reason** (5 fixtures, all still `rejected-unverified`): nothing in the standards forbids the source,
 so there is no rule to check, and the refusal is a limit of vamsc.
 
 | fixture | |
@@ -246,7 +246,7 @@ One row per language as the suite's own report files a fixture (`tools/report.py
 
 | language | total | pass | of them by our table | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Verilog-A | 2065 | 2043 | 185 | 0 | 6 | 16 | 0 | 0 | 0 |
+| Verilog-A | 2065 | 2043 | 185 | 0 | 5 | 17 | 0 | 0 | 0 |
 | Verilog | 1274 | 1273 | 79 | 0 | 0 | 1 | 0 | 0 | 0 |
 | Verilog-AMS | 739 | 729 | 52 | 7 | 0 | 3 | 0 | 0 | 0 |
 | SPICE | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
@@ -258,7 +258,7 @@ By the directory a fixture is filed under, with VPI applications (`.c`) and SPIC
 | netlist | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 | spice | 91 | 84 | 5 | 7 | 0 | 0 | 0 | 0 | 0 |
 | verilog | 1232 | 1231 | 79 | 0 | 0 | 1 | 0 | 0 | 0 |
-| verilog-a | 2065 | 2043 | 185 | 0 | 6 | 16 | 0 | 0 | 0 |
+| verilog-a | 2065 | 2043 | 185 | 0 | 5 | 17 | 0 | 0 | 0 |
 | verilog-ams | 570 | 568 | 47 | 0 | 0 | 2 | 0 | 0 | 0 |
 | vpi | 120 | 119 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 
@@ -268,7 +268,7 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 |---|---:|---:|---:|---:|---:|
 | accept | 0 | 0 | 0 | 0 | 0 |
 | run | 2580 | 2579 | 1 | 0 | 0 |
-| reject | 1365 | 20 | 1345 | 0 | 0 |
+| reject | 1365 | 21 | 1344 | 0 | 0 |
 | reject-run | 13 | 13 | 0 | 0 | 0 |
 
 ### By chapter
@@ -289,7 +289,7 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | verilog-a/ch05_analog_behavior | 263 | 258 | 5 | 0 | 0 | 5 | 0 | 0 | 0 |
 | verilog-a/ch06_hierarchy | 288 | 288 | 24 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/ch08_scheduling | 18 | 18 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-a/ch09_system_tasks | 364 | 351 | 23 | 0 | 6 | 7 | 0 | 0 | 0 |
+| verilog-a/ch09_system_tasks | 364 | 351 | 23 | 0 | 5 | 8 | 0 | 0 | 0 |
 | verilog-a/ch10_directives | 112 | 111 | 30 | 0 | 0 | 1 | 0 | 0 | 0 |
 | verilog-a/combined | 22 | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/exhaustive | 45 | 44 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
@@ -351,7 +351,7 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 ### Verilog-A
 
-1 legal fixtures refused, in 1 groups; 0 reject fixtures refused at one of the same gaps, 6 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+1 legal fixtures refused, in 1 groups; 0 reject fixtures refused at one of the same gaps, 5 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
@@ -359,11 +359,11 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 1 more group(s) with fewer than 3 fixtures each (1 legal fixtures in all): see `gaps.tsv`.
 
 
-**Illegal input accepted (15 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (16 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
-| verilog-a/ch09_system_tasks | 7 | LRM 9.4 (2), LRM 9.14 (2), LRM 9.5 (1) | `verilog-a/ch09_system_tasks/display_argument_runs.va`<br>`verilog-a/ch09_system_tasks/numeric_string_negation_width_rejected.va` |
+| verilog-a/ch09_system_tasks | 8 | LRM 9.14 (3), LRM 9.4 (2), LRM 9.5 (1) | `verilog-a/ch09_system_tasks/display_argument_runs.va`<br>`verilog-a/ch09_system_tasks/numeric_string_width_rejected.va` |
 | verilog-a/ch05_analog_behavior | 5 | - | `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va`<br>`verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` |
 | verilog-a/ch03_data_types | 1 | LRM 4.2 (1), LRM 3.4 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
 | verilog-a/ch10_directives | 1 | LRM 10.5 (1) | `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` |
@@ -399,7 +399,7 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 ## Fixtures that pin a VerA implementation limit (not mirrored)
 
-The 19 `fail`s in this table and the next were judged again on 2026-12-22 against the sentences of `spec/vams.tsv`; every
+19 of the `fail`s in this table and the next were judged again on 2026-12-22 against the sentences of `spec/vams.tsv`; every
 earlier decision held. (`spec/ieee1364.tsv` has headings only, so for IEEE 1364 the judgement rests on the clause as
 known, not on its text.)
 
@@ -427,7 +427,7 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so vamsc refuses it as out of range (VA0622) instead of drawing with another count |
 | `verilog-ams/ch11_vpi/vlog_info.c` | it checks that `vpi_get_vlog_info` names the product "VerA" (LRM 12.17: `product` is the tool's own name); vamsc says `vamsc`, and the application stops at its first failed check |
 | `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` | its header calls the refusal an engine limit of VerA, "not a rule of the LRM": vamsc evaluates `assign hi = V(a) > 0.5` again at every solution that moves `V(a)` (LRM 7.3.6.3, IEEE 1364 6.1) |
-| `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va` | the fixture asks for a refusal because its own compiler cannot hold 128'h8000000000000000; vamsc holds it and gives 63, the value the fixture says IEEE 1364 17.11.1 requires (counted as a failure) |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va` | the fixture asks for a refusal because its own compiler cannot hold 128'h8000000000000000; vamsc holds it and gives 63, the value the fixture says IEEE 1364 17.11.1 requires; its row in `baseline.tsv` is therefore `fail` |
 | `verilog-a/ch09_system_tasks/reject_clog2_wide_widening.va` | vamsc's own limit too: an operation on an integer of more than 64 bits (VA0902) |
 
 ## Fixtures that contradict the LRM or another fixture (not mirrored)

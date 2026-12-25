@@ -46,6 +46,7 @@ const AllowedPubDecl = enum {
     seed_writes,
     collapse,
     collapse_full,
+    collapse_ground,
     initState,
     updateState,
     advanceIteration,

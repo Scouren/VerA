@@ -46,7 +46,7 @@ const stamp_lin = @import("stamp_lin.zig");
 ///
 /// A collapsible branch (`collapsePairs`) is the exception: `collapse`
 /// deletes I_b from the host's maps, so the row is split on the retention
-/// flag, a `buildFree` value fixed for the whole simulation (a real `if`):
+/// flag, a value fixed for the whole simulation (a real `if`):
 ///
 ///   flag set (0 V arm, dead short): the host aliased hi, lo and I_b onto
 ///     one unknown, so ±I_b and `V(hi) − V(lo)` would add and subtract the

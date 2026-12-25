@@ -6,9 +6,12 @@
 //!
 //! Contents:
 //! - `pub fn emitCollapse(self: *Gen, pairs: []const CollapsePair) Error!void`
+//! - `pub fn emitCollapseGround(self: *Gen, pairs: []const GroundPair) Error!void`
 
 const std = @import("std");
+const Mir = @import("ir").Mir;
 const CollapsePair = @import("plan/topology.zig").CollapsePair;
+const GroundPair = @import("plan/topology.zig").GroundPair;
 const codegen = @import("../codegen.zig");
 const Gen = codegen.Gen;
 const assert = std.debug.assert;
@@ -19,7 +22,7 @@ const none_u32 = codegen.none_u32;
 /// at x = 0 and reads the §5.6.1.3 retention flags `eval` selects branch rows
 /// on; a set flag is a dead short whose internal node and branch-flow unknown
 /// the host aliases onto the far node. The host calls it once, at build, so
-/// only `buildFree` flags are admitted.
+/// only flags fixed at build time are admitted (`fixedValues`).
 pub fn emitCollapse(self: *Gen, pairs: []const CollapsePair) Error!void {
     for (pairs) |p| assert(p.flow_u < self.names.n_u);
     for (pairs) |p| assert(p.victim < self.names.n_u);
@@ -49,31 +52,16 @@ pub fn emitCollapse(self: *Gen, pairs: []const CollapsePair) Error!void {
         \\    // on garbage. `setup` is a pure function of the model, so
         \\    // computing it here is the answer the batch will compute later,
         \\    // and the copies keep the caller's Model and Instance untouched.
-        \\{s}    const m = core(S, xr, {s}, {s}, .{{}}{s});
+        \\
+    , .{});
+    try emitCoreAtZero(self);
+    try self.w(
         \\    var parent: [n_u]u8 = undefined;
         \\    for (&parent, 0..) |*p, i| p.* = @intCast(i);
         \\
-    , .{
-        if (self.su.vals.len != 0 and self.lowered.table_samples.items.len != 0)
-            "    var mpin = model.*;\n    setup(S, &mpin);\n    var pin = inst.*;\n"
-        else if (self.su.vals.len != 0)
-            "    var mpin = model.*;\n    setup(S, &mpin);\n"
-        else if (self.lowered.table_samples.items.len != 0)
-            "    var pin = inst.*;\n"
-        else
-            "",
-        if (self.su.vals.len != 0) "&mpin" else "model",
-        if (self.lowered.table_samples.items.len != 0) "&pin" else "inst",
-        self.heldArg(true),
-    });
+    , .{});
     for (pairs, 0..) |p, pi| {
-        const fi = @backingInt(self.an.rv(p.flag));
-        const k = self.core.lo_idx[fi];
-        assert(k != none_u32); // `buildJobs` queues every runtime retention flag
-        if (self.an.vty[fi] == .int)
-            try self.w("    const a{d} = (m.f{d} != 0);", .{ pi, k })
-        else
-            try self.w("    const a{d} = (m.f{d}.val() != 0.0);", .{ pi, k });
+        try emitFlag(self, "a", pi, p.flag);
         try self.w(" // 0 V arm retained: dead short\n", .{});
         try self.w("    if (a{d}) zCollapseUnion(&parent, @intFromEnum(U.{s}), @intFromEnum(U.{s}));\n", .{
             pi, self.names.u_names[p.victim], self.names.u_names[p.target],
@@ -103,7 +91,60 @@ pub fn emitCollapse(self: *Gen, pairs: []const CollapsePair) Error!void {
     try emitCollapseFull(self, pairs);
 }
 
+/// Writes `collapse_ground`: per unknown whether the card holds it at ground,
+/// a node by a 0 V branch from it and that branch's current with it. The rows
+/// stay in the residual, so a host may leave the table unread; one that takes
+/// a node of it for ground leaves the node's row and the current's out.
+pub fn emitCollapseGround(self: *Gen, pairs: []const GroundPair) Error!void {
+    for (pairs) |p| assert(p.flow_u < self.names.n_u and p.node < self.names.n_u);
+    if (pairs.len == 0) return;
+    try self.w(
+        \\/// Per unknown, whether the card holds it at ground: a node by a 0 V
+        \\/// branch (§5.6.5), and that branch's current. Asked once, at build,
+        \\/// like `collapse`. Reading it is optional: the rows are still there.
+        \\pub fn collapse_ground(comptime S: type, model: *const Model, inst: *const Instance) [n_u]bool {{
+        \\    const xr: [n_u]zOf(S, 0) = @splat(S.con(0.0));
+        \\
+    , .{});
+    try emitCoreAtZero(self);
+    try self.w("    var out: [n_u]bool = @splat(false);\n", .{});
+    for (pairs, 0..) |p, pi| {
+        try emitFlag(self, "g", pi, p.flag);
+        try self.w("\n    if (g{d}) {{\n        out[@intFromEnum(U.{s})] = true;\n        out[@intFromEnum(U.{s})] = true;\n    }}\n", .{ pi, self.names.u_names[p.node], self.names.u_names[p.flow_u] });
+    }
+    try self.w("    return out;\n}}\n\n", .{});
+}
+
 // ---- private ----
+
+/// Writes the statement that runs the core at x = 0 on a prepared copy of the
+/// card, as `m`.
+fn emitCoreAtZero(self: *Gen) Error!void {
+    try self.w("{s}    const m = core(S, xr, {s}, {s}, .{{}}{s});\n", .{
+        if (self.su.vals.len != 0 and self.lowered.table_samples.items.len != 0)
+            "    var mpin = model.*;\n    setup(S, &mpin);\n    var pin = inst.*;\n"
+        else if (self.su.vals.len != 0)
+            "    var mpin = model.*;\n    setup(S, &mpin);\n"
+        else if (self.lowered.table_samples.items.len != 0)
+            "    var pin = inst.*;\n"
+        else
+            "",
+        if (self.su.vals.len != 0) "&mpin" else "model",
+        if (self.lowered.table_samples.items.len != 0) "&pin" else "inst",
+        self.heldArg(true),
+    });
+}
+
+/// Writes `const <name><at> = ...`, whether the retention flag `flag` is set.
+fn emitFlag(self: *Gen, name: []const u8, at: usize, flag: Mir.Value) Error!void {
+    const fi = @backingInt(self.an.rv(flag));
+    const k = self.core.lo_idx[fi];
+    assert(k != none_u32); // `buildJobs` queues every runtime retention flag
+    if (self.an.vty[fi] == .int)
+        try self.w("    const {s}{d} = (m.f{d} != 0);", .{ name, at, k })
+    else
+        try self.w("    const {s}{d} = (m.f{d}.val() != 0.0);", .{ name, at, k });
+}
 
 /// Writes `collapse_full`: `collapse` with every retention flag set, as a
 /// comptime const. A host sizes a reduced derivative basis from it (a type,

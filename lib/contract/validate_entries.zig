@@ -181,6 +181,8 @@ pub fn seedCollapseError(comptime D: type) ?[]const u8 {
     // separating parasitic resistance is 0, or null.
     if (@hasDecl(D, "collapse"))
         if (shape.genericError(D, "collapse", 3, "fn (comptime S: type, *const Model, *const Instance) [n_u]?u8")) |m| return m;
+    if (@hasDecl(D, "collapse_ground"))
+        if (shape.genericError(D, "collapse_ground", 3, "fn (comptime S: type, *const Model, *const Instance) [n_u]bool")) |m| return m;
     if (@hasDecl(D, "collapse_full")) {
         if (!@hasDecl(D, "collapse"))
             return name ++ ": collapse_full without a `collapse`";

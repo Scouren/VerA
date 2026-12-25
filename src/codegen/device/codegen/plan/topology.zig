@@ -10,6 +10,7 @@
 //! - `pub const Topology = struct`
 //! - `pub const Retention = union(enum)`
 //! - `pub const CollapsePair = struct`
+//! - `pub const GroundPair = struct`
 //! - `pub fn plan(in: Input, branch_u: []const u32) Error!Topology`
 //! - `pub fn retention(self: Input, c: Lower.Contribution) Retention`
 //! - `pub fn switchFlowOf(self: Input, pi: usize) ?usize`
@@ -37,6 +38,10 @@ pub const Topology = struct {
     /// Built once, before any residual is emitted, because `emitSwitchRow`
     /// needs the membership test.
     cpairs: []const CollapsePair = &.{},
+    /// The §5.6.5 switch branches from a node to ground that a build-time
+    /// flag holds at 0 V (`groundPairs`). Their rows stay as they are, for a
+    /// host that does not ground the node.
+    gpairs: []const GroundPair = &.{},
 
     /// The `FreeFlow` for the pair `(hi, lo)`, if that branch has one. The
     /// pair is ordered: `(lo, hi)` is another branch. O(free flows).
@@ -75,9 +80,13 @@ pub const Retention = union(enum) {
 /// retention flag, carried as a core field) is nonzero at build time,
 /// the host aliases unknown `victim` and the branch-flow unknown
 /// `flow_u` onto unknown `target`. Indices are `nodes`/U-enum space.
-/// `card`: the flag is a function of the model card alone (`cardOnly`), so
+/// `card`: the flag is a function of the model card alone, so
 /// `derive` can publish it as a `Model` field (the `jac_const` guard).
 pub const CollapsePair = struct { victim: u32, target: u32, flow_u: u32, flag: Mir.Value, card: bool = false };
+
+/// One §5.6.5 switch branch between `node` and ground: when `flag` is nonzero
+/// at build time the node is at 0 V and `flow_u` is what flows into ground.
+pub const GroundPair = struct { node: u32, flow_u: u32, flag: Mir.Value };
 
 const none_u32 = std.math.maxInt(u32);
 
@@ -102,20 +111,16 @@ const none_u32 = std.math.maxInt(u32);
 ///   current enters KCL at both ends.
 const FreeFlow = struct { u: u32, hi: u32, lo: u32, sourced: bool };
 
-/// The most operand visits one `constFree` walk makes before it answers
-/// false (the safe side: no collapse, or no guard). The walk does not
-/// memoize, so a DAG that shares its operands (`x = x*x + x` repeated) is
-/// exponential in its depth, and the depth cap alone still allows 2^64.
-const max_visits = 1 << 16;
-
 /// Returns the branch facts for the branch currents `branch_u` (per
 /// contribution, `none_u32` where none); slices are owned by `in.arena`.
 /// Asserts that `branch_u` has one entry per contribution.
 pub fn plan(in: Input, branch_u: []const u32) Error!Topology {
     assert(branch_u.len == in.lowered.contributions.items.len);
+    const fixed = try fixedValues(in, true);
     const t: Topology = .{
         .free_flows = try freeFlows(in, branch_u),
-        .cpairs = try collapsePairs(in, branch_u),
+        .cpairs = try collapsePairs(in, branch_u, fixed),
+        .gpairs = try groundPairs(in, branch_u, fixed),
     };
     assert(t.free_flows.len <= in.lowered.flow_unknowns.count());
     assert(t.cpairs.len <= branch_u.len);
@@ -269,44 +274,49 @@ fn freeFlows(self: Input, branch_u: []const u32) Error![]const FreeFlow {
     return out.items;
 }
 
-/// Is `v` a constant of the whole simulation, a function of Model and
-/// Instance-at-build and nothing else? Stricter than `Analysis.dFree`,
-/// which admits x-steered selects between constants (its ternary/phi
-/// rule ignores the condition), and than `Analysis.xDep`, which asks only
-/// whether x moves the value; a collapse decision taken once at build
-/// must not move at all. Calls are allowlisted for that reason: `$abstime`, rng
-/// draws, `$held_*` seeds and `analysis()` all change between
-/// evaluations, so a new operator is unsound here until shown otherwise.
+/// Per value whether it is fixed before the first evaluation (§5.6.5, what a
+/// host can decide a topology by): a function of the model card and, with
+/// `env`, of the instance's own constants, §9.10 `$temperature`/`$vt` and
+/// §6.3.6 `$mfactor`. Without `env` `derive`, which has no Instance, can
+/// compute it. Stricter than `Analysis.dFree`, which admits x-steered selects
+/// between constants (its ternary/phi rule ignores the condition), and than
+/// `Analysis.xDep`, which asks only whether x moves the value; a collapse
+/// decided once at build must not move at all. Calls are allowlisted for that
+/// reason: `$abstime`, rng draws, `$held_*` seeds and `analysis()` all change
+/// between evaluations, so a new operator is unsound here until shown otherwise.
 ///
-/// The phi rule leans on lowering's structured CFGs: the branch at the
-/// join's immediate dominator is what steers a diamond's phi, and any
-/// NESTED x-dependent steering surfaces as an inner phi in the incoming
-/// values, which recursion refuses. Loop-carried phis are refused
-/// outright.
-fn buildFree(self: Input, v0: Mir.Value, depth: u32) bool {
+/// Every value is taken for fixed until an operand shows otherwise, and a pass
+/// only takes away, so the passes end. The phi rule leans on lowering's
+/// structured CFGs: the branch at the join's immediate dominator is what steers
+/// a diamond's phi, and any NESTED x-dependent steering surfaces as an inner
+/// phi in the incoming values, which is not fixed. A phi in a loop never is, so
+/// no value holds itself up.
+fn fixedValues(self: Input, env: bool) Error![]const bool {
     assert(self.an.vty.len == self.an.nv);
-    assert(depth == 0); // a walk starts at its root
-    var budget: u32 = max_visits;
-    return constFree(self, v0, depth, true, &budget);
+    const fixed = try self.arena.alloc(bool, self.an.nv);
+    @memset(fixed, true);
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (fixed, 0..) |*is, v| {
+            if (!is.* or isFixed(self, @fromBackingInt(@intCast(v)), env, fixed)) continue;
+            is.* = false;
+            changed = true;
+        }
+    }
+    return fixed;
 }
 
-/// `buildFree` without the Instance: no §9.10 `$temperature`/`$vt`, no
-/// §6.3.6 `$mfactor`. What is left is a function of the model card, which
-/// `derive` (it has no Instance) can compute.
-fn cardOnly(self: Input, v0: Mir.Value) bool {
-    assert(self.an.vty.len == self.an.nv);
-    assert(@backingInt(self.an.rv(v0)) < self.an.nv);
-    var budget: u32 = max_visits;
-    return constFree(self, v0, 0, false, &budget);
-}
-
-fn constFree(self: Input, v0: Mir.Value, depth: u32, env: bool, budget: *u32) bool {
-    // The caps below stop the recursion one level past them.
-    assert(depth <= 65);
-    assert(budget.* <= max_visits);
-    if (depth > 64 or budget.* == 0) return false;
-    budget.* -= 1;
+/// Whether `v0` is fixed where the values of `fixed` are.
+fn isFixed(self: Input, v0: Mir.Value, env: bool, fixed: []const bool) bool {
+    const Of = struct {
+        fn all(in: Input, known: []const bool, operands: []const Mir.Value) bool {
+            for (operands) |operand| if (!known[@backingInt(in.an.rv(operand))]) return false;
+            return true;
+        }
+    };
     const v = self.an.rv(v0);
+    if (v != v0) return fixed[@backingInt(v)];
     switch (self.mir.valueDef(v)) {
         .undef, .float_const, .int_const, .str_const, .param_ref => return true,
         .block_param => return false, // §4.4 probe: x by definition
@@ -317,14 +327,11 @@ fn constFree(self: Input, v0: Mir.Value, depth: u32, env: bool, budget: *u32) bo
                 // one carries the last accepted point): refused, like a call
                 // off the allowlist.
                 .branch, .jump, .anew, .load, .store => return false,
-                .unary => return constFree(self, @fromBackingInt(@intCast(row.a)), depth + 1, env, budget),
-                .binary => return constFree(self, @fromBackingInt(@intCast(row.a)), depth + 1, env, budget) and
-                    constFree(self, @fromBackingInt(@intCast(row.b)), depth + 1, env, budget),
+                .unary => return Of.all(self, fixed, &.{@fromBackingInt(@intCast(row.a))}),
+                .binary => return Of.all(self, fixed, &.{ @fromBackingInt(@intCast(row.a)), @fromBackingInt(@intCast(row.b)) }),
                 .ternary => {
                     const d = self.mir.instData(inst).ternary;
-                    return constFree(self, d.cond, depth + 1, env, budget) and
-                        constFree(self, d.then_val, depth + 1, env, budget) and
-                        constFree(self, d.else_val, depth + 1, env, budget);
+                    return Of.all(self, fixed, &.{ d.cond, d.then_val, d.else_val });
                 },
                 .call => {
                     const d = self.mir.instData(inst).call;
@@ -333,10 +340,7 @@ fn constFree(self: Input, v0: Mir.Value, depth: u32, env: bool, budget: *u32) bo
                         .@"$temperature", .@"$vt", .@"$mfactor" => if (!env) return false,
                         else => return false, // else: ALLOWLISTED (above) — a new callee is unsound here until shown otherwise
                     }
-                    for (d.args) |arg| {
-                        if (!constFree(self, arg, depth + 1, env, budget)) return false;
-                    }
-                    return true;
+                    return Of.all(self, fixed, d.args);
                 },
                 .phi => {
                     const blk = self.an.def_block[@backingInt(v)];
@@ -346,11 +350,10 @@ fn constFree(self: Input, v0: Mir.Value, depth: u32, env: bool, budget: *u32) bo
                     const ti = self.an.term[id];
                     if (ti == .none) return false;
                     const t = self.mir.instData(ti);
-                    if (t != .branch) return false;
-                    if (!constFree(self, t.branch.cond, depth + 1, env, budget)) return false;
+                    if (t != .branch or !Of.all(self, fixed, &.{t.branch.cond})) return false;
                     const d = self.mir.instData(inst).phi;
                     for (0..d.count) |k| {
-                        if (!constFree(self, self.mir.phiPair(inst, @intCast(k)).value, depth + 1, env, budget)) return false;
+                        if (!Of.all(self, fixed, &.{self.mir.phiPair(inst, @intCast(k)).value})) return false;
                     }
                     return true;
                 },
@@ -407,20 +410,21 @@ fn unknownProbed(self: Input, u: u32) bool {
 /// The §5.6.5 switch branches this model can collapse: runtime-selected
 /// potential rows whose retained value is the constant 0 V and 0 flux (a
 /// selected nonzero source is a real source, not a short) and whose retention
-/// flag is fixed at build time (`buildFree`). ngspice does the same in its
+/// flag is fixed at build time (`fixedValues`). ngspice does the same in its
 /// setup routines (DIOsetup: `posPrimeNode = posNode` when RS == 0); keeping
 /// the pair apart behind a selected 0 V short costs the host an unknown, a
 /// branch row, and catastrophic cancellation when its LU eliminates the short.
 /// Asserts that `branch_u` has one entry per contribution.
-fn collapsePairs(self: Input, branch_u: []const u32) Error![]CollapsePair {
+fn collapsePairs(self: Input, branch_u: []const u32, fixed: []const bool) Error![]CollapsePair {
     assert(branch_u.len == self.lowered.contributions.items.len);
+    const of_card = try fixedValues(self, false);
     var out: std.ArrayList(CollapsePair) = .empty;
     const np: u32 = @intCast(self.lowered.num_ports);
     for (self.lowered.contributions.items, 0..) |c, i| {
         if (c.kind != .direct or c.access != .potential) continue;
         const ret = retention(self, c);
         if (ret != .runtime) continue;
-        if (!buildFree(self, ret.runtime, 0)) continue;
+        if (!fixed[@backingInt(ret.runtime)]) continue;
         if (!zeroOnEveryPath(self, c.resist_val, 0)) continue;
         if (!zeroOnEveryPath(self, c.react_val, 0)) continue;
         const fu = branch_u[i];
@@ -449,7 +453,30 @@ fn collapsePairs(self: Input, branch_u: []const u32) Error![]CollapsePair {
         assert(target < fu);
         assert(victim >= np);
         assert(victim != gnd); // a free end is never the ground
-        try out.append(self.arena, .{ .victim = victim, .target = target, .flow_u = fu, .flag = ret.runtime, .card = cardOnly(self, ret.runtime) });
+        try out.append(self.arena, .{ .victim = victim, .target = target, .flow_u = fu, .flag = ret.runtime, .card = of_card[@backingInt(ret.runtime)] });
+    }
+    assert(out.items.len <= self.lowered.contributions.items.len);
+    return out.items;
+}
+
+/// The switch branches to ground that a build-time flag holds at 0 V, under
+/// the conditions of `collapsePairs`: the retained value is zero on every path
+/// and the model does not read the branch's current. A port counts too: a host
+/// that ties it to ground outside has both ends of the branch there.
+fn groundPairs(self: Input, branch_u: []const u32, fixed: []const bool) Error![]GroundPair {
+    assert(branch_u.len == self.lowered.contributions.items.len);
+    var out: std.ArrayList(GroundPair) = .empty;
+    const gnd = @backingInt(Lower.ground);
+    for (self.lowered.contributions.items, branch_u) |c, fu| {
+        if (c.kind != .direct or c.access != .potential or fu == none_u32) continue;
+        const ret = retention(self, c);
+        if (ret != .runtime or !fixed[@backingInt(ret.runtime)]) continue;
+        if (!zeroOnEveryPath(self, c.resist_val, 0) or !zeroOnEveryPath(self, c.react_val, 0)) continue;
+        if (unknownProbed(self, fu)) continue;
+        const hi = @backingInt(c.hi);
+        const lo = @backingInt(c.lo);
+        if ((hi == gnd) == (lo == gnd)) continue;
+        try out.append(self.arena, .{ .node = if (lo == gnd) hi else lo, .flow_u = fu, .flag = ret.runtime });
     }
     assert(out.items.len <= self.lowered.contributions.items.len);
     return out.items;
@@ -470,7 +497,8 @@ fn switchPairs(f: *Fixture, flag_of: enum { param, temperature, probe }, probe_f
     if (probe_flow) _ = try f.probe(3);
     try f.lowered.contributions.append(a, .{ .access = .potential, .hi = @fromBackingInt(1), .lo = @fromBackingInt(2), .wrote_val = flag });
     const an = try f.analysis();
-    return collapsePairs(.{ .arena = a, .mir = &f.mir, .an = &an, .lowered = &f.lowered }, &.{3});
+    const in: Input = .{ .arena = a, .mir = &f.mir, .an = &an, .lowered = &f.lowered };
+    return collapsePairs(in, &.{3}, try fixedValues(in, true));
 }
 
 test "a probed flow no source defines is free; one a potential source drives is not" {
@@ -632,22 +660,48 @@ test "collapsePairs: a build-time 0 V switch collapses the higher internal net o
     }
 }
 
-test "buildFree refuses a call off the allowlist and an operand chain deeper than 64" {
+test "fixedValues: not a call off the allowlist, but an operand chain of any depth" {
     var f: Fixture = .{ .arena = .init(std.testing.allocator) };
     try f.init(&.{"a"});
     defer f.deinit();
     const a = f.alloc();
     const t = try f.call("$abstime", &.{});
-    var chain = try f.mir.addFloatConst(a, 0.5);
-    for (0..10) |_| chain = try f.mir.emit(a, .entry, .fneg, &.{chain});
-    const short = chain;
-    for (0..60) |_| chain = try f.mir.emit(a, .entry, .fneg, &.{chain});
+    const warm = try f.call("$temperature", &.{});
+    try f.lowered.params.append(a, .{ .name = "r", .ty = .real, .default = .f_zero });
+    // A chain that doubles its operand: 2^200 paths, 200 values.
+    var chain = try f.mir.addParamRef(a, 0);
+    for (0..200) |_| chain = try f.mir.emit(a, .entry, .fadd, &.{ chain, chain });
+    const moved = try f.mir.emit(a, .entry, .fadd, &.{ chain, try f.probe(0) });
     const an = try f.analysis();
     const in: Input = .{ .arena = a, .mir = &f.mir, .an = &an, .lowered = &f.lowered };
+    const built = try fixedValues(in, true);
+    const card = try fixedValues(in, false);
     // §9.15 time moves between evaluations.
-    try std.testing.expect(!buildFree(in, t, 0));
-    // Ten negations of a literal are a build-time constant; seventy are past
-    // the depth the walk follows, and unknown is not constant.
-    try std.testing.expect(buildFree(in, short, 0));
-    try std.testing.expect(!buildFree(in, chain, 0));
+    try std.testing.expect(!built[@backingInt(t)]);
+    try std.testing.expect(built[@backingInt(chain)] and card[@backingInt(chain)]);
+    try std.testing.expect(!built[@backingInt(moved)]);
+    // The instance's temperature is fixed, and not the card's.
+    try std.testing.expect(built[@backingInt(warm)] and !card[@backingInt(warm)]);
+}
+
+test "groundPairs: a node a build-time flag holds at ground, a port too, and none whose current is read" {
+    inline for (.{ .{ 1, false }, .{ 0, false }, .{ 1, true } }) |case| {
+        var f: Fixture = .{ .arena = .init(std.testing.allocator) };
+        try f.init(&.{ "p", "q", "flow(q)" });
+        defer f.deinit();
+        const a = f.alloc();
+        f.lowered.num_ports = 1;
+        try f.lowered.params.append(a, .{ .name = "nqs", .ty = .real, .default = .f_zero });
+        const flag = try f.mir.emit(a, .entry, .select, &.{ try f.mir.emit(a, .entry, .fgt, &.{ try f.mir.addParamRef(a, 0), .f_zero }), .f_zero, .f_one });
+        if (case[1]) _ = try f.probe(2);
+        try f.lowered.contributions.append(a, .{ .access = .potential, .hi = @fromBackingInt(case[0]), .lo = Lower.ground, .wrote_val = flag });
+        const an = try f.analysis();
+        const in: Input = .{ .arena = a, .mir = &f.mir, .an = &an, .lowered = &f.lowered };
+        const fixed = try fixedValues(in, true);
+        // Ground is no unknown, so `collapse` has no word for it.
+        try std.testing.expectEqual(@as(usize, 0), (try collapsePairs(in, &.{2}, fixed)).len);
+        const found = try groundPairs(in, &.{2}, fixed);
+        try std.testing.expectEqual(@as(usize, if (case[1]) 0 else 1), found.len);
+        if (found.len == 1) try std.testing.expectEqual(GroundPair{ .node = case[0], .flow_u = 2, .flag = flag }, found[0]);
+    }
 }

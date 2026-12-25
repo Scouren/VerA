@@ -224,6 +224,7 @@ pub fn emitFile(self: *Gen) Error!void {
     try cg_limit.emit(self);
     try cg_limit_seed.emitNone(self);
     try gen_collapse.emitCollapse(self, cpairs);
+    try gen_collapse.emitCollapseGround(self, self.topo.gpairs);
     try gen_breakpoints.emitNextBreakpoint(self);
     try gen_breakpoints.emitDelays(self);
     try jac_tables.emitDerivReads(self, if (self.limits.calls.len != 0) (try cg_limit.liveSets(self)).writes else self.zero_mask);

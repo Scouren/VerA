@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`collapse` finds every 0 V branch the card fixes** (§5.6.5): the proof that
+  a switch does not move with x walked at most 64 levels and 65536 operands
+  and gave up on a switch behind a long chain of card arithmetic (BSIM-CMG's
+  drain and source, whose resistance comes out of its geometry). It is one
+  pass over the values now.
+- **`collapse_ground`** (§5.6.5), an optional declaration: the unknowns the
+  card holds at ground, a node by a 0 V branch from it and that branch's
+  current. A host may leave them out; the rows are still in `eval`.
 - **`--kernel`: a value read under more than four conditions keeps the ones
   they share** (§5.8): the guard of a dead arm's root or logarithm was lost
   there, and its NaN came out in the partials (psp103, some 5% of points

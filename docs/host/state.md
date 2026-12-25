@@ -180,6 +180,13 @@ scatter maps; the device then omits the collapsed branches' cancelling
 stamps. Applying none is exact too: the uncollapsed system keeps a 0 V
 branch's flow as an unknown.
 
+`collapse_ground(S, &model, &inst) [n_u]bool` marks the unknowns the card
+holds at ground: a node by a 0 V branch from it (a charge node no card option
+uses, a temperature without self-heating) and that branch's current. A host
+may take both for ground and leave their rows out; a port only where the
+circuit has it at ground too. Its rows stay in `eval`, so not reading the
+table is exact.
+
 `advanceIteration(S, &model, &inst, x_prev, sim)` and
 `checkConvergence(S, &model, &inst, x, sim) bool` are the per-iterate hooks
 for limiter history and a device's own convergence veto. A device with them

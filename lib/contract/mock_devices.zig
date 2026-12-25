@@ -16,7 +16,7 @@
 //! - Each declares the contract members `validate` knows, among them:
 //!   `U`, `num_ports`, `vera_version`, `Model`, `Instance`, `State`, `Setup`,
 //!   `eval`, `q`, `evalQ`, `limit`, `limit_reads`, `limit_writes`, `seed`, `seed_writes`,
-//!   `collapse`, `collapse_full`, `initState`, `updateState`, `stateCtl`,
+//!   `collapse`, `collapse_full`, `collapse_ground`, `initState`, `updateState`, `stateCtl`,
 //!   `state_class`, `acceptQ`, `advanceIteration`, `checkConvergence`,
 //!   `attempt`, `setup`, `setupInstance`, `setup_simparams`, `setup_chunks`
 //!   (with `n` and `exportChunk`), `jac_f32`, `jac_f32_host`, `batch_lead`,
@@ -354,6 +354,10 @@ pub const MockAll = struct {
         return .{ null, null };
     }
     pub const collapse_full: [n_u]?u8 = .{ null, 0 };
+    pub fn collapse_ground(comptime S: type, model: *const Model, inst: *const Instance) [n_u]bool {
+        _ = .{ S, model, inst };
+        return @splat(false);
+    }
     pub fn initState(_: *const Model, _: *Instance) State {
         return .{};
     }

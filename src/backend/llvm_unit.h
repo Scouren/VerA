@@ -391,6 +391,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
 bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options);
 // The instructions of a body without the derivatives of the autodiff pass, which no kernel reads.
 size_t bodySize(const AmirModule& m);
+bool flattened(const AmirModule& m);   // a circuit of hundreds of instances, not a compact model
 // The module as the kernels compile it: with its parameters as constants (--freeze-params) or the simplifier's inexact
 // folds (--fast-math). Null: as it is.
 std::unique_ptr<AmirModule> kernelModule(const AmirModule& m, const CodegenOptions& options);

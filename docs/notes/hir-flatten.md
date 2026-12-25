@@ -50,7 +50,7 @@ Same Dev binary, `VAMSC_REROLL=0` / default, -j1, AVX-512, load 4 to 7, least of
 * **Cache misses** (cachegrind, 2 MB second level, x86-64-v3): none beyond the second level at 10,000 cells once warm, 2.4
   lines per cell at 40,000, all in sequential streams. The time per cell goes from 4.2 to 7.5 ns. Prefetching the cached
   values one or two tiles ahead made it 13 to 25 % slower at 40,000 cells, so there is none.
-* **Not re-rolled**: modules with a `vams_env` (the SPICE capacitor's `idt`), memory variables, keyed or port branches,
+* **Not re-rolled**: modules with a `vams_env` (the SPICE capacitor's `idt`; noise alone is no reason), port branches,
   contributions to a branch equation under a condition; `eval_point` and the small-signal and noise kernels; with
   `--branch-form` or `--gpu` nothing.
 * **Switches**: `VAMSC_REROLL=0` off, `all` whatever the size (tests); `VAMSC_ROLL_TILE=<results>`.

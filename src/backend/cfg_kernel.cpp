@@ -239,9 +239,11 @@ constexpr size_t kLargeBody = 16384;
 // flattened circuit: 100 and more), or one of more blocks than any compact model has (HiSIMHV: 8,200):
 // thousands of instances with an `if` each.
 constexpr size_t kFlatBody = 4096, kFlatUnknowns = 64, kHugeBody = 65536, kLongRuns = 32, kFlatBlocks = 16384;
+}  // namespace
 bool flattened(const AmirModule& m) {
   return m.body.blocks.size() > kFlatBlocks || (m.body.insts.size() > kHugeBody && m.body.insts.size() > kLongRuns * m.body.blocks.size()) || (m.body.insts.size() > kFlatBody && m.nets.size() + m.flows.size() > kFlatUnknowns);
 }
+namespace {
 bool unwieldy(const AmirModule& m) { return m.body.insts.size() > kLargeBody && flattened(m); }
 // A compact model this long gets no second copy of its computation for the evaluations without charges
 // at the default level: 2 % less work for one iterate of a DC solution costs a quarter of the compile time.
@@ -6519,7 +6521,9 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const
   }
   out.numCache = plan.count;
   out.rows = table.size();
-  out.implicit = table.implicit;
+  out.implicit.resize(deps.implicit);
+  for (uint32_t s = 0; s < m.numStates; ++s)
+    if (deps.implicitOf[s] != kNone32) out.implicit[deps.implicitOf[s]] = s;
   out.entries = std::move(table.entries);
   out.hasResist = std::move(table.resist), out.hasReact = std::move(table.react);
   return out;

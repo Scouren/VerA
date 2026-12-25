@@ -68,7 +68,7 @@ struct ClassKernels {
   LLVMValueRef resist = nullptr;  // as eval_nodes_batch without CHG and JQ
   uint32_t numCache = 0;
   uint32_t rows = 0;                          // nodes of the class: nets, flows, ddt()s that are unknowns
-  uint32_t implicit = 0;                      // ... how many ddt()s
+  std::vector<uint32_t> implicit;             // ... the ddt()s: their states
   std::vector<NodeEntry> entries;
   std::vector<uint8_t> hasResist, hasReact;   // per node: is there a current, a charge (the others are not written)
 };

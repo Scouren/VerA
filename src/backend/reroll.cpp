@@ -532,10 +532,8 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   {
     std::vector<uint8_t> isUnknown(m.numStates, 0);
     for (uint32_t c = 0; c < C; ++c)
-      if (kernels[c].implicit) {
-        if (kernels[c].implicit != plan.classes[c].sub.numStates) return std::nullopt;   // which of them are, only its kernels know
-        for (uint32_t s : plan.classes[c].state) isUnknown[s] = 1;
-      }
+      for (uint32_t i = 0; i < plan.classes[c].count; ++i)
+        for (uint32_t s : kernels[c].implicit) isUnknown[plan.classes[c].state[size_t(i) * plan.classes[c].sub.numStates + s]] = 1;
     uint32_t n = 0;
     for (uint32_t s = 0; s < m.numStates; ++s)
       if (isUnknown[s]) implicitOf[s] = n++;
@@ -555,7 +553,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     j -= r.contribs;
     if (j < r.sub.flows.size()) return target.nets + r.flow[i * r.sub.flows.size() + j];
     j -= static_cast<uint32_t>(r.sub.flows.size());
-    return target.nets + target.flows + implicitOf[r.state[size_t(i) * r.sub.numStates + j]];
+    return target.nets + target.flows + implicitOf[r.state[size_t(i) * r.sub.numStates + kernels[c].implicit[j]]];
   };
   // A class has `rows` nodes; what it computes begins at row `inputs`.
   auto rows = [&](uint32_t c) { return kernels[c].rows - plan.classes[c].inputs; };

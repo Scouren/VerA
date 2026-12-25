@@ -296,6 +296,9 @@ struct Lowering {
           case BuiltinClass::SysFunc:
             if (n == 0 && (bi == Builtin::Temperature || bi == Builtin::Vt || bi == Builtin::Abstime))
               return b.value(AOp::SysQuery, Type::Real, static_cast<uint32_t>(bi), kNone32, kNone32, origin);
+            if (bi == Builtin::Vt && h.type(HExprId(h.extra[x + 1])) == Type::Real)   // as vams_sys_vt; no call, so that a class of repeated instances can hold it
+              return b.value(AOp::Div, Type::Real, b.value(AOp::Mul, Type::Real, b.constant(1.380649e-23, Type::Real), expr(HExprId(h.extra[x + 1])), kNone32, origin),
+                             b.constant(1.602176634e-19, Type::Real), kNone32, origin);
             [[fallthrough]];
           case BuiltinClass::MathN:
           case BuiltinClass::Noise:

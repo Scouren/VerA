@@ -222,6 +222,34 @@ TEST(rerolled_instances_have_their_own_variables) {
   }
   compare("reader", s + "  end\nendmodule\n", {"-O1"});
 }
+// As compact models are written: noise, two named branches over one pair of nets that swap places, $vt of a temperature, a charge that a
+// parameter scales (folded) and one that a voltage does (an unknown).
+std::string transistors(int n) {
+  std::string s = kHead + R"(module tr(d, g, s);
+  inout d, g, s; electrical d, g, s;
+  parameter real kf = 1e-12;
+  parameter integer noisy = 1;
+  branch (d, s) fwd, rev;
+  real vt, i, q, iq;
+  analog begin
+    vt = $vt($temperature + 3.0);
+    if (V(d, s) >= 0) i = 1u * ln(1 + limexp((V(g, s) - 0.4) / vt)) * tanh(V(d, s)); else i = -1u * ln(1 + exp(V(g, d) / (2 * vt))) * V(s, d);
+    q = 1f * V(g, s) * (1 + V(g, d));
+    iq = 0.4 * ddt(q);
+    if (V(d, s) >= 0) begin I(fwd) <+ i; I(rev) <+ iq; end else begin I(rev) <+ i; I(fwd) <+ iq; end
+    I(g, s) <+ ddt(q);
+    I(g, d) <+ V(g) * ddt(1f * V(g, d) * V(g, d));
+    if (noisy) I(d, s) <+ white_noise(4 * 1.38e-23 * $temperature * abs(i), "thermal") + flicker_noise(kf * i * i, 1.0, "flicker");
+  end
+endmodule
+module top(in); inout in; electrical in; electrical [0:)" + num(n) + "] w;\n  analog I(in, w[0]) <+ V(in, w[0]);\n";
+  for (int i = 0; i < n; ++i) s += "  tr #(.noisy(" + num(i % 3 != 0) + ")) t" + num(i) + "(w[" + num(i) + "], in, w[" + num(i + 1) + "]);\n";
+  return s + "endmodule\n";
+}
+TEST(rerolled_compact_models) {
+  compare("transistors", transistors(20), {});
+  for (const char* width : {"2", "4"}) compare("transistors", transistors(20), {std::string("--vector-width=") + width, "-O1"});
+}
 TEST(rerolling_does_not_depend_on_where_a_tile_ends) {
   for (const char* tile : {"1", "40", "100000"}) {
     setenv("VAMSC_ROLL_TILE", tile, 1);

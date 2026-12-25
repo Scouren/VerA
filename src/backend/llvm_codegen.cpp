@@ -569,7 +569,7 @@ Reroll rerolling() {
 // net behind the nets, so that conditions can become selections, and a variable in memory as RollInput::memory says.
 // Null: something in it does not allow that.
 std::optional<AmirModule> bodyToRoll(const AmirModule& m) {
-  if (!m.keyed.empty() || std::ranges::any_of(m.flows, &AmirModule::FlowBranch::port)) return std::nullopt;
+  if (std::ranges::any_of(m.flows, &AmirModule::FlowBranch::port)) return std::nullopt;
   if (std::ranges::any_of(m.memory, [](const AmirModule::MemoryVar& v) { return v.count != 1 || v.type == Type::String || v.type == Type::Long; })) return std::nullopt;
   AmirModule open = m;
   open.setup.clear();
@@ -591,8 +591,15 @@ std::optional<AmirModule> bodyToRoll(const AmirModule& m) {
       }
     open.memory.clear(), open.outputs.clear();
   }
-  for (ir::Inst& in : open.body.insts)
-    if (static_cast<AOp>(in.op) == AOp::FlowUnknown) in = ir::Inst{static_cast<uint8_t>(AOp::Potential), in.type, in.flags, static_cast<uint32_t>(m.nets.size()) + in.a, kNone32, kNone32};
+  DiagSink scratch(nullptr);
+  PassContext ctx{scratch};
+  for (ir::Inst& in : open.body.insts) {
+    const AOp op = static_cast<AOp>(in.op);
+    if (op == AOp::FlowUnknown) in = ir::Inst{static_cast<uint8_t>(AOp::Potential), in.type, in.flags, static_cast<uint32_t>(m.nets.size()) + in.a, kNone32, kNone32};
+    else if (op == AOp::ContribKeyed && in.b == 1 && m.keyed[in.a].flow == kNone32) in = ir::Inst{static_cast<uint8_t>(AOp::ContribFlow), in.type, in.flags, m.keyed[in.a].pos, m.keyed[in.a].neg, in.c};
+    else if (op == AOp::CallN && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Noise) in = open.body.insts[0];   // 0 but in eval_noise
+  }
+  runDce(open, ctx);   // the arguments of the noise calls
   if (!amirKernelGap(open).empty()) return std::nullopt;
   if (open.body.blocks.size() > 1) {   // what goes to a branch equation must do so at every evaluation
     const ir::Dominators after(open.body, true);
@@ -604,8 +611,6 @@ std::optional<AmirModule> bodyToRoll(const AmirModule& m) {
         if (static_cast<AOp>(in.op) == AOp::ContribPotential || (static_cast<AOp>(in.op) == AOp::ContribFlow && flows.find(in.a, in.b) != PairTable::kNone)) return std::nullopt;
       }
   }
-  DiagSink scratch(nullptr);
-  PassContext ctx{scratch};
   runIfConvert(open, ctx);
   runSimplify(open, ctx);
   runDce(open, ctx);
@@ -693,8 +698,10 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       }
       std::optional<RolledKernels> rolled;
       RollTarget target;
-      // (An OSDI device leaves to an observer what no equation reads: splitObservers.)
-      if (cfgGap.empty() && !analog.needsEnv && o.gpu.empty() && !(osdi && !in.analog->memory.empty()) && rerolling() != Reroll::Off && (bodySize(*in.analog) >= leastToRoll(x.target.vectorWidth) || rerolling() == Reroll::All))
+      // (An OSDI device leaves to an observer what no equation reads: splitObservers. What holds compact models, by their noise or their
+      // branches side by side, is re-rolled as a large circuit only: a batch of small ones takes a circuit per lane, which is faster.)
+      if (cfgGap.empty() && o.gpu.empty() && !(osdi && !in.analog->memory.empty()) && rerolling() != Reroll::Off &&
+          (rerolling() == Reroll::All || (bodySize(*in.analog) >= leastToRoll(x.target.vectorWidth) && ((!analog.needsEnv && in.analog->keyed.empty()) || flattened(*in.analog)))))
         if (auto open = bodyToRoll(*in.analog)) {
           nodeTable = cfgNodeTableOf(*in.analog, strings);
           const RollInput body{*open, in.analog->flows, static_cast<uint32_t>(in.analog->nets.size()), in.analog->memory, static_cast<uint32_t>(in.analog->params.size())};

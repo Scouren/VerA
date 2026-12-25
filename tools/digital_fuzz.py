@@ -23,6 +23,9 @@ the program must take in the order of --run; components enter and leave their ke
 --kind habits: what hand-written RTL has beside clocked logic: system tasks, unused modules, `=` to arrays, `while` (tools/digital_habits.py).
 --kind buses: nets with several drivers that let go of them (`en ? d : 'bz`, bufif1), and latches (tools/digital_buses.py).
 
+--kind constructs: one of each construct that once sent a design to the event queue, forces and value change dumps that begin
+and end anywhere, dumps compared too (tools/digital_constructs.py).
+
 --kind instances: instances that differ in one constant of a kind (tools/digital_instances.py).
 
 VAMSC_DIG_FLOW (when compiling) says which kernels are tried: 0 lanes alone, 2 none of them (every component
@@ -343,7 +346,12 @@ def compare(job):
         open(v, "w").write(src)
 
         def run(cmd, **env):
-            return run_in(t, 120, cmd, env)
+            status, out, err = run_in(t, 120, cmd, env)
+            dump = os.path.join(t, "d.vcd")
+            if os.path.exists(dump):   # (all but its date)
+                out += open(dump).read().split("$end", 1)[1]
+                os.remove(dump)
+            return status, out, err
         a = run([vamsc, "-w", "--verify-each", "--run", "d.v"])
         if a[0] == 1:
             return seed, "refused", a[2]
@@ -425,7 +433,7 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "exprs", "clocks", "races"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "constructs", "exprs", "clocks", "races"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()

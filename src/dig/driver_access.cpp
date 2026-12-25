@@ -24,7 +24,7 @@ constexpr uint32_t kDelayed = 1, kGate = 2, kUdp = 4, kAssign = 8, kBehavioral =
 }  // namespace
 
 // The object an expression reads as a whole, through width changes; kNone32 otherwise.
-static uint32_t plainRead(const std::vector<Expr>& exprs, uint32_t e) {
+static uint32_t plainRead(const GrowOnly<Expr>& exprs, uint32_t e) {
   while (e < exprs.size() && exprs[e].op == EOp::Resize) e = exprs[e].a;
   return e < exprs.size() && exprs[e].op == EOp::Read ? exprs[e].a : kNone32;
 }

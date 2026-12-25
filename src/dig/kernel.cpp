@@ -31,7 +31,7 @@ void Kernel::runTimeError(uint32_t node, const std::string& what) {
 
 void Kernel::runTimeWarning(uint32_t node, const std::string& what) { report(Severity::Warning, node, what); }
 
-Value Kernel::vpiCallFunction(const Expr&) { return Value{}; }
+Value Kernel::vpiCallFunction(uint32_t) { return Value{}; }
 void Kernel::vpiCallTask(const Instr&) {}
 
 
@@ -327,6 +327,7 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
   };
   uint32_t fired = 0;
   bool stale = false;
+  ++notifyDepth_;
   size_t n = watchers[obj].size();
   for (size_t i = 0; i < n; ++i) {
     Watch w = watchers[obj][i];
@@ -369,13 +370,8 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
         switchControl(w.id);
         break;
       case Watch::Override:
-        if (overrides[w.id].live && !overrides[w.id].pending) {
-          overrides[w.id].pending = true;
-          Event ev;
-          ev.kind = Event::OverrideEval;
-          ev.a = w.id;
-          schedule(now, std::move(ev), 0);
-        }
+        if (overrides[w.id].serial != w.serial) stale = true;
+        else if (!std::exchange(overrides[w.id].pending, true)) scheduleOverride(w.id, w.serial);
         break;
       case Watch::PathSource:
         pathSourceChanged(w.id);
@@ -392,12 +388,8 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
     }
   }
   if (sense != senseEnd) fireBefore(UINT32_MAX);
-  if (stale) {
-    std::vector<Watch>& list = watchers[obj];
-    list.erase(std::remove_if(list.begin(), list.end(),
-                              [&](const Watch& w) { return w.kind == Watch::Waiter && (!waiters[w.id].live || waiters[w.id].serial != w.serial); }),
-               list.end());
-  }
+  // (Not under another notify: it may be in the middle of this list.)
+  if (--notifyDepth_ == 0 && stale) dropStale(obj);
 }
 
 // disable <task or named block> (9.6.2): every thread executing inside it leaves it.
@@ -1546,7 +1538,7 @@ void Kernel::execute(Event& ev) {
       return;
     }
     case Event::OverrideEval:
-      applyOverride(ev.a);
+      applyOverride(ev.a, ev.b);
       return;
     case Event::PlaEval:
       plaEvaluate(plas[ev.a]);

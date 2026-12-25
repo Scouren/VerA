@@ -101,7 +101,7 @@ Value Kernel::countDrivers(const Expr& e) {
     if (auto it = objOverrides.find(net); it != objOverrides.end())
       for (uint32_t id : it->second) {
         const OverrideRt& ov = overrides[id];
-        if (ov.live && ov.force && ov.elem == 0 && bit >= ov.lo && bit < int64_t(ov.lo) + ov.width) counts[0] = 1;
+        if (ov.force && ov.elem == 0 && bit >= ov.lo && bit < int64_t(ov.lo) + ov.width) counts[0] = 1;
       }
     if (net < objDrivers.size())
       for (uint32_t di : objDrivers[net]) {

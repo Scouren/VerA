@@ -4468,29 +4468,13 @@ struct Sim::VpiHost final : vpi::Host {
     // A release gives value_p the value after it (27.32): what it holds before is not read.
     if (!isEvent && mode != vpiReleaseFlag && !convert(in, width, real, ob.isSigned, v, vectorTarget)) return nullptr;
     if (mode == vpiForceFlag || mode == vpiReleaseFlag) {
-      LVal l;
-      l.op = o->b ? LOp::Part : LOp::Whole;
-      l.obj = id;
-      l.width = width;
-      l.a = static_cast<uint32_t>(lo);
-      l.isReal = real;
-      if (o->c) {
-        // An element: an index list of constants.
-        std::vector<uint32_t> idx;
-        std::string suf = elemSuffix(id, elem);
-        for (size_t p = 0; (p = suf.find('[', p)) != std::string::npos; ++p)
-          idx.push_back(s.addConst(LogicVec::fromInt(64, std::strtoll(suf.c_str() + p + 1, nullptr, 10)), true, 0));
-        l.index = s.addExtra(idx);
-      }
-      s.lvals.push_back(l);
-      Instr in2;
-      in2.a = static_cast<uint32_t>(s.lvals.size() - 1);
-      in2.scope = ob.scope;
       if (mode == vpiForceFlag) {
-        in2.b = real ? s.addRealConst(v.r, 0) : s.addConst(v.v, ob.isSigned, 0);
-        s.startOverride(in2, true);
+        OverrideRt ov;
+        ov.obj = id, ov.elem = elem, ov.lo = lo, ov.width = width, ov.scope = ob.scope, ov.force = true, ov.isReal = real;
+        ov.value = std::move(v.v), ov.real = v.r;
+        s.startOverride(std::move(ov));
       } else {
-        s.endOverride(in2, true);
+        s.endOverride(id, elem, lo, width, true);
       }
       overrideDone(mode == vpiForceFlag ? cbForce : cbRelease, nullptr, id);
       if (mode == vpiReleaseFlag && in) getValue(o, in);   // 27.32: value_p holds the value after the release
@@ -5117,6 +5101,8 @@ uint32_t Sim::vpiTaskSite(uint32_t scope, uint32_t node, uint32_t index, uint32_
 void Sim::vpiEndOfCompile() {
   Vpi& v = Vpi::get();
   v.attach(vpi);
+  // From here on applications bind expressions while others are evaluated.
+  exprs.keepOld(), extra.keepOld(), consts.keepOld(), realConsts.keepOld(), lvals.keepOld();
   if (v.restarting) {   // after vpiReset: the callbacks on objects again, on this run's design
     v.restarting = false;
     for (size_t i = 0; i < v.callbackCount(); ++i) {
@@ -5172,13 +5158,11 @@ void Sim::vpiEndOfSimulation() {
   std::fflush(stdout);
 }
 
-Value Sim::vpiCallFunction(const Expr& e) {
+Value Sim::vpiCallFunction(uint32_t expr) {
+  const Expr e = exprs[expr];
   uint32_t idx = e.a & ~kUserSys;
-  uint32_t self = static_cast<uint32_t>(&e - exprs.data());
   uint32_t site = kNone32;
-  if (self < exprs.size()) {
-    if (auto it = vpi->exprSite.find(self); it != vpi->exprSite.end()) site = it->second;
-  }
+  if (auto it = vpi->exprSite.find(expr); it != vpi->exprSite.end()) site = it->second;
   if (site == kNone32)
     for (uint32_t i = 0; i < vpi->sites.size(); ++i)
       if (vpi->sites[i].node == e.node && vpi->sites[i].expr != kNone32) site = i;

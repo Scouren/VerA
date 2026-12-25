@@ -366,7 +366,7 @@ uint32_t Elaborator::addRealConst(double r, uint32_t node) {
 uint32_t Elaborator::addExtra(const std::vector<uint32_t>& list) {
   uint32_t at = static_cast<uint32_t>(extra.size());
   extra.push_back(static_cast<uint32_t>(list.size()));
-  extra.insert(extra.end(), list.begin(), list.end());
+  extra.append(list.begin(), list.end());
   return at;
 }
 

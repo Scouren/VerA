@@ -496,7 +496,6 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
 
 // ---- system functions ----------------------------------------------------------------------------------
 Value Kernel::evalSysCall(const Expr& e) {
-  if (e.a & kUserSys) return vpiCallFunction(e);
   Sys id = static_cast<Sys>(e.a);
   uint32_t n = extra[e.b];
   auto arg = [&](uint32_t i) { return extra[e.b + 1 + i]; };

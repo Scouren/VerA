@@ -185,7 +185,7 @@ struct Sim : elab::Elaborator, Kernel {
   void vpiRunError(uint32_t node, const std::string& what);   // a run-time error: vpi_chk_error's status, cbError
   void vpiStartOfSimulation() override;
   void vpiEndOfSimulation() override;
-  Value vpiCallFunction(const Expr& e) override;
+  Value vpiCallFunction(uint32_t expr) override;
   void vpiCallTask(const Instr& in) override;
   void vpiChanged(uint32_t obj) override;
   void vpiBeginSlot() override;

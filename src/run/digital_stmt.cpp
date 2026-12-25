@@ -857,7 +857,7 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
   list.push_back(static_cast<uint32_t>(outs.size() / 2));
   list.insert(list.end(), outs.begin(), outs.end());
   uint32_t at = static_cast<uint32_t>(extra.size());
-  extra.insert(extra.end(), list.begin(), list.end());
+  extra.append(list.begin(), list.end());
   emit(code, SOp::CallTask, scope, node, ent.id, at);
 }
 
@@ -1070,7 +1070,7 @@ uint32_t Sim::sliceLval(uint32_t l, uint32_t lo, uint32_t width) {
     if (parts.size() == 1) return parts[0];
     v.a = static_cast<uint32_t>(extra.size());
     extra.push_back(static_cast<uint32_t>(parts.size()));
-    extra.insert(extra.end(), parts.begin(), parts.end());
+    extra.append(parts.begin(), parts.end());
   } else if (v.op == LOp::Whole || v.op == LOp::Elem || v.op == LOp::Part) {
     v.a = v.op == LOp::Part ? v.a + lo : lo;   // a Part's offset is signed: the sum wraps right
     v.op = LOp::Part;

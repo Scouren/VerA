@@ -376,7 +376,7 @@ char Kernel::portState(const DumpPorts::Port& p, uint32_t k, sim::SRange& all) {
     for (uint32_t id : it->second) {   // a force stands for every driver
       const OverrideRt& ov = overrides[id];
       const int64_t at = int64_t(k) - ov.lo;
-      if (!ov.live || !ov.force || ov.elem != 0 || at < 0 || at >= int64_t(ov.width)) continue;
+      if (!ov.force || ov.elem != 0 || at < 0 || at >= int64_t(ov.width)) continue;
       forced = true;
       (inside(ov.scope) ? out : in).add(sim::rangeOf(ov.value.bit(static_cast<uint32_t>(at)), 6, 6));
     }

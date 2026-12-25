@@ -74,7 +74,8 @@ double ConstEval::readReal(uint32_t obj, uint32_t elem) {
   return s->reals[elem];
 }
 
-Value ConstEval::callSystem(const Expr& e) {
+Value ConstEval::callSystem(uint32_t expr) {
+  const Expr e = d_.exprs[expr];
   Value v;
   if (pureSysCall(e, v)) return v;
   if (!failed) {

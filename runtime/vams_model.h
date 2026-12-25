@@ -132,6 +132,7 @@ typedef struct vams_contribution {
 #define VAMS_PARAM_HI_INCLUSIVE 8u
 #define VAMS_PARAM_STRING 16u       /* a string parameter: P[i] is unused, its text is vams_env.param_text[i] */
 #define VAMS_PARAM_SHAPE 32u        /* the compiled code does not read it (its value was used at compile time: an array bound, a generate construct): a card may not change it */
+#define VAMS_PARAM_STRUCTURE 128u   /* with VAMS_PARAM_SHAPE: the module's structure depends on it (its nets, branches, statements), whether the code reads it or not */
 #define VAMS_PARAM_LONG 64u         /* a 64-bit integer (Type::Long): P[i] and param_defaults[i] hold the bits of its two's complement value
                                        (memcpy of an int64_t); a card is given, and card_get reports, the number. */
 
@@ -694,19 +695,28 @@ typedef struct vams_testbench {
    * `//! param` and `//! psweep` settings. Card k: card_settings[k] settings (names and
    * values, in the runner's order, flattened over the cards) and the resulting values of
    * every parameter (card_values[k * num_params ...]). */
-  uint32_t num_cards, reserved;
+  uint32_t num_cards, num_structures;
   const uint32_t* card_settings;
   const char* const* card_setting_names;
   const double* card_setting_values;
   const double* card_values;
   int (*run)(const struct vams_testbench* tb, const vams_model* m, int argc, char** argv);
   const vams_mixed* mixed;  /* null, or the digital half of a split mixed-signal design */
-  uint32_t num_aliases, reserved2;
+  uint32_t num_aliases, num_given;
   const char* const* alias_names;    /* [num_aliases] `aliasparam` names (LRM 3.4.7) ... */
   const char* const* alias_targets;  /* ... and the parameter (or `$mfactor`) each sets */
   const char* const* unknown_names;  /* [3 * (num_nets + num_flows)] per unknown: its name, pos and neg as the runner names them */
   const double* nodeset;             /* [num_nets + num_flows] per unknown: its nodeset, NaN: none */
   double time_unit, time_precision;  /* the module's `timescale in seconds ($simparam "timeUnit", LRM 9.15) */
+  /* The values the model was compiled with: num_given for the parameters its structure depends on
+   * (VAMS_PARAM_STRUCTURE; the rest have their defaults), then num_set the command line gave (`--param`),
+   * which a run starts from. */
+  const char* const* given_names;
+  const double* given_values;
+  /* The same module with other values of those parameters, for a `//! psweep` of them. */
+  const vams_model* const* structure_models;
+  const struct vams_testbench* const* structures;
+  uint32_t num_set, reserved;
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

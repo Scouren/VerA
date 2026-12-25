@@ -70,6 +70,7 @@ struct GpuTarget {
 std::expected<GpuTarget, std::string> parseGpuTarget(std::string_view text);
 
 struct CodegenOptions {
+  std::string symbolSuffix;      // of the models' symbols: one of several structures of a module in a program (TestbenchEmbed::structures)
   int optLevel = 2;              // -O0 .. -O3: LLVM's pipeline on top of the AMIR passes
   std::string cpu = "native";    // --target-cpu: native, x86-64, x86-64-v2/-v3/-v4, or an LLVM CPU name
   unsigned vectorWidth = 0;      // --vector-width: doubles per vector; 0 = the widest the CPU has
@@ -252,6 +253,11 @@ struct TestbenchEmbed {
     uint32_t memoryCells = 0;   // the links themselves are in the digital half's image
     std::string model;          // the analog model whose memory cells they name
   } mixed;
+  // What the model was compiled with (vams_testbench.given_names), and the same module with other
+  // values of the parameters its structure depends on: its symbols end with `suffix`.
+  std::vector<std::pair<std::string, double>> given, set;
+  std::string suffix;
+  std::vector<TestbenchEmbed> structures;
 };
 // The table of all models (vams_models, vams_model_count) and, for executables, vams_top
 // and, with a testbench, vams_top_testbench.

@@ -1,4 +1,5 @@
 // `vamsc --run` (see run/runner.h): from a compilation to a device, then the reference runner.
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 
@@ -8,6 +9,7 @@
 #include "../vpi/analog_host.h"
 #include "../vpi/analog_systf.h"
 #include "vams/driver/compilation.h"
+#include "vams/sim/structures.h"
 #include "vams/sim/transcript.h"
 
 namespace vams {
@@ -58,6 +60,37 @@ size_t testbenchModule(const Compilation& c, const Testbench* tb) {
   if (topFit != SIZE_MAX) top = topFit;
   else if (topAnalog != SIZE_MAX) top = topAnalog;
   return top;
+}
+
+std::vector<std::string> structuralParams(const Compilation& c, size_t module) {
+  std::vector<std::string> names;
+  for (const HParam& p : c.hir.modules[module].params)
+    if (p.shape && p.type != Type::String) names.emplace_back(c.strings.str(p.name));
+  return names;
+}
+
+std::string mixedSweepRefused(const Compilation& c, size_t module, const Testbench& tb) {
+  const std::vector<std::string> names = structuralParams(c, module);
+  const AmirDevice device(c, module);
+  for (const TbParam& swept : tb.psweeps)
+    for (const DeviceParam& p : device.params())
+      if (p.name == swept.name && std::ranges::contains(names, p.aliasOf.empty() ? p.name : p.aliasOf))
+        return "a `//! psweep` of `" + swept.name + "`, which the structure of this mixed-signal design depends on (run it once per value with --param)";
+  return {};
+}
+
+std::unique_ptr<Compilation> compileStructure(const Compilation& c, const ShapeValues& values, std::string& why) {
+  Options one = c.options;
+  one.runParams = values;
+  auto unit = std::make_unique<Compilation>(one);
+  runPipeline(*unit, nullptr);
+  if (unit->diags.hasErrors()) {
+    RenderOptions render;
+    render.color = false;
+    renderCompilationDiagnostics(*unit, render, false, why);
+    why = "\n" + why;
+  }
+  return unit;
 }
 
 // $simparam("timeUnit") / ("timePrecision") (LRM 9.15): the `timescale in force where the
@@ -142,7 +175,28 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
     ro.observer = vpiHost.get();
   }
   if (ro.title.empty()) ro.title = std::filesystem::path(c.options.inputs[0]).stem().string();
-  if (!vpiHost) return runDevice(device, *tb, ro, out, err);
+  if (!vpiHost) {
+    const std::vector<std::string> names = structuralParams(c, top);
+    auto structural = [&](const std::string& written) {   // the parameter a testbench names, or its alias
+      return std::ranges::any_of(device.params(), [&](const DeviceParam& p) { return p.name == written && std::ranges::contains(names, p.aliasOf.empty() ? p.name : p.aliasOf); });
+    };
+    if (std::ranges::none_of(tb->psweeps, [&](const TbParam& p) { return structural(p.name); })) return runDevice(device, *tb, ro, out, err);
+    std::vector<std::unique_ptr<Compilation>> units;   // a structure per value of the sweep
+    std::vector<std::unique_ptr<AmirDevice>> devices;
+    ShapeValues given;
+    for (const TbParam& p : tb->params)
+      if (structural(p.name)) given.emplace_back(p.name, p.values[0]);
+    for (const auto& [name, v] : ro.params)
+      if (structural(name)) given.emplace_back(name, v);
+    StructuredDevice each(names, device, given, [&](const ShapeValues& values, std::string& why) -> Device* {
+      units.push_back(compileStructure(c, values, why));
+      if (!why.empty()) return nullptr;
+      devices.push_back(std::make_unique<AmirDevice>(*units.back(), testbenchModule(*units.back(), &*tb)));
+      devices.back()->machine().domainErrors = true;
+      return devices.back().get();
+    });
+    return runDevice(each, *tb, ro, out, err);
+  }
   // With an application the standard output is the application's: the transcript goes to
   // the standard error (as the suite's VPI harness expects of an analog run).
   std::string transcript;

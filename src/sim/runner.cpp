@@ -172,10 +172,15 @@ struct Runner : RunnerCore {
 
     // `bias` is one value for the whole run; `sweep` and `wave` are filled in per point.
     std::vector<Held> biases, sweeps, waves;
-    if (int s = hold(tb.biases, biases, true); s != kRunOk) return s;
-    if (int s = hold(tb.sweeps, sweeps, true); s != kRunOk) return s;
-    if (int s = hold(tb.waves, waves, true); s != kRunOk) return s;
-    allHeld();
+    auto holdAll = [&] {
+      biases.clear(), sweeps.clear(), waves.clear();
+      int s = hold(tb.biases, biases, true);
+      if (s == kRunOk) s = hold(tb.sweeps, sweeps, true);
+      if (s == kRunOk) s = hold(tb.waves, waves, true);
+      if (s == kRunOk) allHeld();
+      return s;
+    };
+    if (int s = holdAll(); s != kRunOk) return s;
 
     // Operating points: the cartesian product of the sweep columns, last one fastest.
     std::vector<size_t> radix;
@@ -207,9 +212,14 @@ struct Runner : RunnerCore {
         }
       if (point == 0 || !psweep.empty())
         if (!card(psweep)) return status;
+      const bool changed = unknowns.data() != device.unknowns().data();   // another structure (StructuredDevice)
+      if (changed) {
+        start();
+        if (int s = holdAll(); s != kRunOk) return s;
+      }
       // With a time grid every sweep point is an analysis of its own, with fresh state;
       // otherwise the sweep points are the steps of one analysis.
-      if (grid || point == 0) {
+      if (grid || point == 0 || changed) {
         device.reset();
         for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
       }

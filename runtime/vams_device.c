@@ -155,8 +155,8 @@ static uint32_t check_value(const vams_model* m, uint32_t i, double v, int given
   if (is_string(m, i)) return VAMS_CARD_OK;
   if (is_long(m, i) && !given) v = long_number(v); /* the default card's bits */
   if (given && m->param_info && (m->param_info[i].flags & VAMS_PARAM_SHAPE) && !(v == m->param_defaults[i])) {
-    snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g: the compiled model does not read it (its value %.17g was used at compile time)\n", m->name, m->param_names[i], v,
-             m->param_defaults[i]);
+    snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g: its value %.17g was used at compile time (`vamsc --param %s=%.17g` builds the model with this one)\n", m->name, m->param_names[i], v,
+             m->param_defaults[i], m->param_names[i], v);
     say(report, size, text);
     return VAMS_CARD_SHAPE;
   }

@@ -1,1 +1,1 @@
-card refused (1): `st`: parameter `sel` = 1: the compiled model does not read it (its value 0 was used at compile time)
+card refused (1): `st`: parameter `sel` = 1: its value 0 was used at compile time (`vamsc --param sel=1` builds the model with this one)

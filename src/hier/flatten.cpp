@@ -3835,12 +3835,13 @@ namespace {
 // An executable built from a testbench (`--emit=exe`, runtime/vams_tb.cpp) runs the same
 // testbench, so it is elaborated with the same values (backend-digital hook).
 void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>* only = nullptr) {
-  if (!runsDesign(c)) return;
+  const bool runs = runsDesign(c);   // a library has no testbench: `--param` sets the defaults of its top modules
+  if (!runs && c.options.runParams.empty()) return;
   std::vector<std::pair<std::string, double>> values;
-  if (auto tb = parseTestbench(c.sm.text(c.root)))
+  if (auto tb = parseTestbench(c.sm.text(c.root)); runs && tb)
     for (const TbParam& p : tb->params)
       if (!p.values.empty()) values.emplace_back(p.name, p.values[0]);
-  if (only)   // a psweep value with a fraction decides an untyped parameter's type
+  if (only && runs)   // a psweep value with a fraction decides an untyped parameter's type
     if (auto tb = parseTestbench(c.sm.text(c.root)))
       for (const TbParam& p : tb->psweeps)
         for (double v : p.values)
@@ -3850,8 +3851,9 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
   if (values.empty()) return;
   const Ast& ast = c.ast;
   auto text = [&](uint32_t tok) { return identName(tokenText(c.tokens, c.sm, tok)); };
-  const uint32_t top = testbenchTop(c);
-  if (!top) return;
+  std::unordered_set<uint32_t> tops;
+  if (!runs) tops = designTops(c);
+  else if (const uint32_t top = testbenchTop(c)) tops.insert(top);
   // The default of each parameter the testbench sets: replaced by the value (a token
   // range of the root stream -> a literal lexed from a file of its own).
   std::map<uint32_t, std::pair<uint32_t, std::string>> replace;   // first token -> (last token, text)
@@ -3879,7 +3881,8 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
         }
     }
   };
-  for (uint32_t item : ast.list(NodeId(top))) scan(NodeId(el_unwrap(ast, item)));
+  for (uint32_t top : tops)
+    for (uint32_t item : ast.list(NodeId(top))) scan(NodeId(el_unwrap(ast, item)));
   if (replace.empty()) return;
   std::string src;
   for (auto& [first, r] : replace) src += r.second + "\n";
@@ -3973,6 +3976,7 @@ static void realValuedParams(Compilation& c, std::unordered_set<std::string>& ou
 
 void applyTestbenchOverrides(Compilation& c) {
   if (c.language == Language::Verilog || !c.root.valid()) return;
+  if (!c.options.run && c.options.emit != EmitKind::None && !c.options.runParams.empty()) return addTestbenchOverrides(c);
   if (c.options.run || c.options.emit == EmitKind::Executable || c.options.codegen.testbenchDevice)
     if (!c.options.runParams.empty() || c.sm.text(c.root).find("//! p") != std::string_view::npos) {
       std::unordered_set<std::string> fractions;
@@ -4030,48 +4034,63 @@ void recordInstances(Compilation& c, const elab::Design& d, const Flattener& f) 
 }
 }  // namespace
 
-// The names of the parameters the structure of a design depends on: those in a generate construct, the
-// range of an array, a bus or an instance array and the head of a genvar loop, and those the values of
-// these are computed from: through defaults, overrides, defparam, paramsets and aliases. By name, over the
-// whole source: a card that changes one is refused, so a name in two modules may refuse too much, never
-// compute with the structure of another value.
+// The parameters the structure of a design depends on: those in a generate construct, the
+// range of an array, a bus or an instance array, the head of a genvar loop and the path of an
+// `$analog_node_alias`, and those the values of
+// these are computed from: through defaults, overrides, defparam, paramsets and aliases. By module and
+// name (`module.name`). A card that changes one is refused; where an expression names something of
+// another module, every parameter of that name counts.
 void collectShapeNames(Compilation& c) {
   const Ast& ast = c.ast;
   const auto kinds = ast.nodes.column<Ast::Kind>();
   auto nameAt = [&](uint32_t tok) { return std::string(identName(tokenText(c.tokens, c.sm, tok))); };
-  std::vector<std::string> work;
-  auto shaped = [&](std::string name) {
-    if (c.shapeNames.insert(name).second) work.push_back(std::move(name));
-  };
-  auto shapedBy = [&](NodeId n) {
-    if (!n.valid()) return;
-    for (uint32_t t = ast.firstToken(n), last = ast.lastToken(n); t <= last; ++t)
-      if (c.tokens.kind(t) == TK::Identifier) shaped(nameAt(t));
-  };
+  std::map<uint32_t, std::pair<uint32_t, std::string>> homes;   // first token -> last token, name: the modules and paramsets
   std::unordered_set<std::string> genvars;
   std::unordered_map<std::string, std::vector<std::string>> ordered;   // module -> its parameters in order
+  std::unordered_multimap<std::string, std::string> declared;          // parameter -> the modules that declare it
+  auto homeOf = [&](NodeId n) {
+    const uint32_t tok = ast.mainToken(n);
+    auto at = homes.upper_bound(tok);
+    return at == homes.begin() || std::prev(at)->second.first < tok ? std::string() : std::prev(at)->second.second;
+  };
   for (uint32_t i = 1; i < kinds.size(); ++i) {
     const NodeId n(i);
+    if (kinds[i] == NodeKind::Module || kinds[i] == NodeKind::Paramset) homes[ast.mainToken(n)] = {ast.lastToken(n), nameAt(ast.mainToken(n))};
     if (kinds[i] == NodeKind::GenvarDecl) ast.forEachChild(n, [&](NodeId g) { genvars.insert(nameAt(ast.mainToken(g))); });
-    if (kinds[i] != NodeKind::Module) continue;
-    std::vector<std::string>& names = ordered[nameAt(ast.mainToken(n))];
-    auto group = [&](NodeId g) {
-      if (ast.kind(g) != NodeKind::ParamGroup || c.tokens.kind(ast.mainToken(g)) != TK::KwParameter) return;
-      ast.forEachChild(g, [&](NodeId p) {
-        if (ast.kind(p) == NodeKind::ParamDecl) names.push_back(nameAt(ast.mainToken(p)));
-      });
-    };
-    ast.forEachChild(n, [&](NodeId item) {
-      if (ast.kind(item) == NodeKind::ParamPortList) ast.forEachChild(item, group);
-      else group(item);
-    });
   }
-  // What the structure reads, and `values`: a name -> the expressions it takes its value from.
+  for (uint32_t i = 1; i < kinds.size(); ++i) {
+    const NodeId n(i);
+    if (kinds[i] == NodeKind::ParamDecl || kinds[i] == NodeKind::AliasParam) declared.emplace(nameAt(ast.mainToken(n)), homeOf(n));
+    if (kinds[i] == NodeKind::ParamGroup && c.tokens.kind(ast.mainToken(n)) == TK::KwParameter)
+      ast.forEachChild(n, [&](NodeId p) {
+        if (ast.kind(p) == NodeKind::ParamDecl) ordered[homeOf(n)].push_back(nameAt(ast.mainToken(p)));
+      });
+  }
+  std::vector<std::string> work;
+  auto shaped = [&](const std::string& home, const std::string& name) {
+    if (c.shapeNames.insert(home + "." + name).second) work.push_back(home + "." + name);
+  };
+  auto shapedBy = [&](NodeId n) {   // `n` decides the structure, or the value of a parameter that does
+    if (!n.valid()) return;
+    const std::string home = homeOf(n);
+    for (uint32_t t = ast.firstToken(n), last = ast.lastToken(n); t <= last; ++t) {
+      if (c.tokens.kind(t) != TK::Identifier) continue;
+      const std::string name = nameAt(t);
+      if (t > 0 && c.tokens.kind(t - 1) == TK::Dot)
+        for (auto [it, end] = declared.equal_range(name); it != end; ++it) shaped(it->second, name);
+      else shaped(home, name);
+    }
+  };
+  // What the structure reads, and `values`: a parameter -> the expressions it takes its value from.
   std::unordered_multimap<std::string, NodeId> values;
   for (uint32_t i = 1; i < kinds.size(); ++i) {
     const NodeId n(i);
     switch (kinds[i]) {
       case NodeKind::Range: shapedBy(n); break;
+      case NodeKind::Call:   // the net a path names (LRM 9.20)
+        if (c.tokens.kind(ast.mainToken(n)) == TK::SystemIdentifier && ast.list(n).size() == 2)
+          if (const std::string_view f = tokenText(c.tokens, c.sm, ast.mainToken(n)); f == "$analog_node_alias" || f == "$analog_port_alias") shapedBy(NodeId(ast.list(n)[1]));
+        break;
       case NodeKind::GenIf: shapedBy(NodeId(ast.lhs(n))); break;
       case NodeKind::GenCase: {
         bool selector = true;
@@ -4095,20 +4114,31 @@ void collectShapeNames(Compilation& c) {
         break;
       }
       case NodeKind::ParamDecl:
-      case NodeKind::ParamAssign:
       case NodeKind::AliasParam:
-        if (ast.lhs(n)) values.emplace(nameAt(ast.mainToken(n)), NodeId(ast.lhs(n)));
+        if (ast.lhs(n)) values.emplace(homeOf(n) + "." + nameAt(ast.mainToken(n)), NodeId(ast.lhs(n)));
         break;
-      case NodeKind::DefparamAssign: values.emplace(nameAt(ast.lastToken(NodeId(ast.lhs(n)))), NodeId(ast.rhs(n))); break;
+      case NodeKind::DefparamAssign: {
+        const std::string name = nameAt(ast.lastToken(NodeId(ast.lhs(n))));
+        for (auto [it, end] = declared.equal_range(name); it != end; ++it) values.emplace(it->second + "." + name, NodeId(ast.rhs(n)));
+        break;
+      }
+      case NodeKind::Paramset:   // `.name = value;` sets the module's (or the next paramset's) parameter
+        if (ast.list(n).size() > 1)
+          ast.forEachChild(NodeId(ast.list(n)[1]), [&](NodeId v) {
+            if (ast.kind(v) == NodeKind::ParamAssign && ast.lhs(v)) values.emplace(nameAt(ast.mainToken(NodeId(ast.list(n)[0]))) + "." + nameAt(ast.mainToken(v)), NodeId(ast.lhs(v)));
+          });
+        break;
       case NodeKind::Instance: {
         const NodeId given(ast.lhs(n));
         if (!given.valid() || ast.kind(given) != NodeKind::ParamAssigns) break;
-        auto it = ordered.find(nameAt(ast.mainToken(n)));
+        const std::string module = nameAt(ast.mainToken(n));
+        const std::vector<std::string>& names = ordered[module];
         size_t k = 0;
         ast.forEachChild(given, [&](NodeId v) {
-          if (ast.kind(v) == NodeKind::ParamAssign) return;   // by name: above
-          if (it != ordered.end() && k < it->second.size()) values.emplace(it->second[k], v);
-          ++k;
+          const bool named = ast.kind(v) == NodeKind::ParamAssign;
+          const NodeId value = named ? NodeId(ast.lhs(v)) : v;
+          if (value.valid() && (named || k < names.size())) values.emplace(module + "." + (named ? nameAt(ast.mainToken(v)) : names[k]), value);
+          k += !named;
         });
         break;
       }

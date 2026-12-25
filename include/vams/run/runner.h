@@ -9,6 +9,7 @@
 
 #include "vams/driver/compilation.h"
 #include "vams/sim/runner.h"
+#include "vams/sim/structures.h"
 
 namespace vams {
 
@@ -26,5 +27,11 @@ bool loadVpiApplications(const Options& options, std::string& err);
 // elaborated hierarchy; the last one with analog behaviour that has every net the testbench
 // biases, sweeps or waves, else the last one with analog behaviour, else the last one.
 size_t testbenchModule(const Compilation& c, const Testbench* tb);
+// The parameters the structure of a module depends on (HParam::shape), and the design compiled
+// again with values for some of them; `why`: what went wrong.
+std::vector<std::string> structuralParams(const Compilation& c, size_t module);
+// A `//! psweep` of one in a mixed-signal design, whose halves are made once: what the run refuses, or "".
+std::string mixedSweepRefused(const Compilation& c, size_t module, const Testbench& tb);
+std::unique_ptr<Compilation> compileStructure(const Compilation& c, const ShapeValues& values, std::string& why);
 
 }  // namespace vams

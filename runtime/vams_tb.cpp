@@ -25,6 +25,7 @@
 #include "vams/sim/device.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
+#include "vams/sim/structures.h"
 #include "vams/sim/testbench.h"
 #include "vams/sim/transcript.h"
 #include "vams_model.h"
@@ -527,9 +528,27 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
   return failed ? 1 : status;
 }
 
+// Whether the program holds the structure of the first card of the run.
+bool holdsFirstCard(StructuredDevice& device, const Testbench& tb, const RunOptions& ro, std::string& why) {
+  std::vector<ParamSetting> card;
+  auto set = [&](const std::string& name, double v) {
+    ParamSetting s;
+    for (const DeviceParam& p : device.params())
+      if (p.name == name) s.name = p.aliasOf.empty() ? name : p.aliasOf;
+    s.value = v;
+    card.push_back(std::move(s));
+  };
+  for (const auto* list : {&tb.params, &tb.psweeps})
+    for (const TbParam& p : *list)
+      if (!p.values.empty()) set(p.name, p.values[0]);
+  for (const auto& [name, v] : ro.params) set(name, v);
+  return device.serves(card) || device.bind(card, why);
+}
+
 }  // namespace
 
 // `./model [--param NAME=VALUE]...`: the run of `vamsc --run model.va [--param ...]`.
+// (`--param` of a parameter the structure depends on, to a value it was not built with: refused before the run.)
 extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
   std::string out, err;
   int status = 0;
@@ -552,12 +571,34 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
     }
     ro.params.emplace_back(arg.substr(8, eq - 8), std::strtod(arg.c_str() + eq + 1, nullptr));
   }
+  for (uint32_t k = tb->num_set; k-- > 0;) ro.params.insert(ro.params.begin(), {tb->given_names[tb->num_given + k], tb->given_values[tb->num_given + k]});
   auto parsed = parseTestbench(tb->text);
   if (parsed && tb->mixed) std::erase(parsed->unsupported, std::string("discipline-resolution"));   // src/mixed/run.cpp
+  CompiledDevice own(m, tb);
+  // The structures of the module this program holds (`//! psweep` of parameters it depends on).
+  std::vector<std::unique_ptr<CompiledDevice>> others;
+  auto given = [](const vams_testbench* of) {
+    ShapeValues values;
+    for (uint32_t k = 0; k < of->num_given; ++k) values.emplace_back(of->given_names[k], of->given_values[k]);
+    return values;
+  };
+  std::vector<std::string> names;
+  for (uint32_t i = 0; m->param_info && i < m->num_params; ++i)
+    if (m->param_info[i].flags & VAMS_PARAM_STRUCTURE) names.emplace_back(m->param_names[i]);
+  StructuredDevice device(names, own, given(tb), [&](const ShapeValues&, std::string& why) -> Device* {
+    return why = "this program does not hold it: the structure is made when the program is built (`vamsc --emit=exe --param NAME=VALUE`, or a `//! psweep` of the values)", nullptr;
+  });
+  for (uint32_t k = 0; k < tb->num_structures; ++k) {
+    others.push_back(std::make_unique<CompiledDevice>(tb->structure_models[k], tb->structures[k]));
+    device.add(given(tb->structures[k]), *others.back());
+  }
   if (!parsed) {
     err += std::string(tb->input) + ":" + std::to_string(parsed.error().line) + ": error: " + parsed.error().message + "\n";
     status = kRunUsage;
-  } else if (tb->mixed) {   // runMixed refuses unsupported directives itself
+  } else if (std::string why; !holdsFirstCard(device, *parsed, ro, why)) {
+    err += why;
+    status = kRunUsage;
+  } else if (tb->mixed && !tb->unsupported) {   // runMixed refuses unsupported directives itself
     status = runMixedDesign(tb, m, *parsed, ro, deviceSpec, argv[0], out, err);
   } else if (!parsed->unsupported.empty()) {
     status = runUnsupported(err, "directive `//! " + parsed->unsupported[0] + "`");
@@ -566,9 +607,8 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   } else if (!deviceSpec.empty()) {
     // The same runner over a library built from the same source: the program's own model
     // names the unknowns and parameters; the library computes (vams_tb_lib.cpp).
-    CompiledDevice like(m, tb);
     std::string why;
-    std::unique_ptr<Device> device = tb::openLibraryDevice(deviceSpec, m, like, parsed->temperature, &out, why);
+    std::unique_ptr<Device> device = tb::openLibraryDevice(deviceSpec, m, own, parsed->temperature, &out, why);
     if (!device) {
       err += std::string(argv[0]) + ": --device=" + deviceSpec + ": " + why + "\n";
       status = 70;
@@ -576,8 +616,7 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
       status = runDevice(*device, *parsed, ro, out, err);
     }
   } else {
-    CompiledDevice device(m, tb);
-    status = runDevice(device, *parsed, ro, out, err);
+    status = names.empty() ? runDevice(own, *parsed, ro, out, err) : runDevice(device, *parsed, ro, out, err);
   }
   // As vamsc prints: the transcript to stdout, then (diagnostics + messages) to stderr, with
   // stdio's buffering, so a merged stream interleaves the two as it does for `vamsc --run`.

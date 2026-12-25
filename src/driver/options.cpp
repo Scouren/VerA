@@ -31,7 +31,8 @@ std::string usageText() {
       "                         reference simulator instead (docs/notes/lang-digital.md)\n"
       "                         a source with `//!` lines is a testbench: --run solves its points and checks\n"
       "                         its assertions; --emit=exe builds the same testbench into the executable\n"
-      "  --param <name>=<v>     with --run: override a parameter of the top module (a plain number)\n"
+      "  --param <name>=<v>     with --run: override a parameter of the top module (a plain number);\n"
+      "                         with --emit: its default, and the structure that depends on it\n"
       "  +<name>[=<value>]      with --run of a Verilog design: a plusarg for $test$plusargs / $value$plusargs\n"
       "  --negative-timing      with --run of a Verilog design: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)\n"
       "  --protect-keys=<file>  keys for protected envelopes (IEEE 1364-2005 clause 28): JSON\n"
@@ -369,7 +370,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     if (o.emit == EmitKind::None && o.codegen.gpu.size() != 1) return std::unexpected("--gpu with several targets needs --emit=shared or --emit=lib");
     if (o.emit == EmitKind::None && o.codegen.gpu[0].kind != GpuTarget::Nvptx64 && o.output.empty() && o.dump.empty()) return std::unexpected("--gpu=amdgcn writes a binary file: name it with -o");
   }
-  if (!o.runParams.empty() && !o.run) return std::unexpected("--param needs --run");
+  if (!o.runParams.empty() && !o.run && o.emit == EmitKind::None) return std::unexpected("--param needs --run or --emit");
   return o;
 }
 

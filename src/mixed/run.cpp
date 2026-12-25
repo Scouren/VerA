@@ -332,6 +332,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     err += "vamsc: internal compiler error: AMIR of module `" + std::string(c.strings.str(c.hir.modules[top].name)) + "` failed verification after `lower`: " + ok.error() + "\n";
     return 70;
   }
+  if (const std::string refused = mixedSweepRefused(c, top, *tb); !refused.empty()) return runUnsupported(err, refused);
   AmirDevice device(c, top);
   device.machine().domainErrors = true;
   Cells cells(device.machine());

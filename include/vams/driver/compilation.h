@@ -51,7 +51,7 @@ struct Compilation {
   std::vector<hier::NetSegments> netSegments;      // ... and the disciplines each flat net joins (LRM 7.2.4)
   std::shared_ptr<const TokenStream> sourceTokens;   // ... and, with --vpi, the design before it (for the VPI)
   std::shared_ptr<const Ast> sourceAst;
-  std::unordered_set<std::string> shapeNames;      // ... the names of parameters its structure depends on, before flattening (hier/flatten.cpp shapeNames)
+  std::unordered_set<std::string> shapeNames;      // ... the parameters its structure depends on (`module.name`), before flattening (hier/flatten.cpp collectShapeNames)
   bool shapedByParams = false;     // ... whose generate constructs, instances or ranges parameters decided: a card may not change one the code does not read
   Hir hir;
   Elaboration elab;

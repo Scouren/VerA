@@ -80,6 +80,9 @@ if [ -n "$quick" ]; then
   exit 0
 fi
 
+# A build without LLVM's headers takes the declarations from our own (include/vams/backend/llvm_c.h).
+if command -v python3 > /dev/null 2>&1; then t python3 -I tools/llvm_decls.py; fi
+
 echo "== unit tests (unittests/)"
 t "$dir/vamsc-unittests"
 

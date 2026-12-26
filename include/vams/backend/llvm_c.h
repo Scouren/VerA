@@ -292,6 +292,7 @@ LLVMPassBuilderOptionsRef LLVMCreatePassBuilderOptions(void);
 void LLVMDisposePassBuilderOptions(LLVMPassBuilderOptionsRef Options);
 LLVMValueRef LLVMGetFirstFunction(LLVMModuleRef M);
 LLVMValueRef LLVMGetNextFunction(LLVMValueRef Fn);
+unsigned LLVMCountBasicBlocks(LLVMValueRef Fn);
 LLVMBasicBlockRef LLVMGetFirstBasicBlock(LLVMValueRef Fn);
 LLVMBasicBlockRef LLVMGetNextBasicBlock(LLVMBasicBlockRef BB);
 LLVMValueRef LLVMGetNextInstruction(LLVMValueRef Inst);

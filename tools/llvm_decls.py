@@ -3,6 +3,7 @@
 headers of one version: every function's type and every enumerator's number.
 
     python3 tools/llvm_decls.py INCLUDE_DIR [INCLUDE_DIR...]     (the directories llvm-c/ and llvm/ are in)
+    python3 tools/llvm_decls.py                                  only: is every function that src/ calls declared there?
 
 Writes one translation unit that has both, and compiles it (CXX, default c++). Exit status 1: they differ."""
 import os
@@ -15,11 +16,20 @@ HEADERS = ["Analysis", "BitReader", "BitWriter", "Core", "DebugInfo", "Error", "
 
 
 def main():
-    if len(sys.argv) < 2:
-        print(__doc__)
-        return 2
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     text = open(os.path.join(root, "include/vams/backend/llvm_c.h")).read()
+    calls = lambda s: set(re.findall(r"\bLLVM[A-Z]\w*(?=\()", re.sub(r"//[^\n]*", "", s)))
+    missing = set()
+    for dir, _, files in os.walk(os.path.join(root, "src")):
+        for f in files:
+            if f.endswith((".cpp", ".h")):
+                missing |= calls(open(os.path.join(dir, f)).read())
+    missing = {n for n in missing if not re.search(r"\b%s\b" % n, text) and not n.startswith("LLVMInitialize")}   # those: declared by a macro
+    if missing:   # a build without LLVM's headers fails
+        print("not declared in include/vams/backend/llvm_c.h: " + ", ".join(sorted(missing)))
+        return 1
+    if len(sys.argv) < 2:
+        return 0
     block = text[text.index('extern "C" {') + 12:text.rindex("}\n#endif")]
     block = re.sub(r"//[^\n]*", "", block)
     block = re.sub(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*$", "", block, flags=re.M)   # macros

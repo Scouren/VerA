@@ -315,7 +315,10 @@ const Kernel = struct {
     /// Adds what every contribution's noise densities are computed from (§4.6.4).
     fn densities(k: *Kernel, trace: *Trace, outputs: *std.ArrayList(Node)) Failure!void {
         for (k.g.lowered.contributions.items) |c| for (c.noise_srcs) |source| {
-            for ([_]Mir.Value{ source.pwr, source.exp, source.coeff }) |value| try outputs.append(k.g.arena, try trace.node(value));
+            for ([_]Mir.Value{ source.pwr, source.exp }) |value| try outputs.append(k.g.arena, try trace.node(value));
+            // A coefficient the card fixes reads no latch, and followed it would be one more condition on
+            // the cards the kernel admits.
+            if (!k.g.sinv.invariant[@backingInt(k.g.an.rv(source.coeff))]) try outputs.append(k.g.arena, try trace.node(source.coeff));
             for (source.table) |value| try outputs.append(k.g.arena, try trace.node(value));
         };
     }

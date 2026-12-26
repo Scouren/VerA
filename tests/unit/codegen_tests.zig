@@ -5298,6 +5298,33 @@ test "--kernel: what the cards decide is gone, a node at ground, a shorted one a
     }
 }
 
+test "--kernel: the coefficient of a source is no condition on the cards a kernel takes" {
+    // Oracle: the source by hand. The current's sum has two arms, so whether
+    // `loud > 0` is the one condition; the source's coefficient, which the
+    // card fixes too, is read by no body and no latch.
+    var h: Harness = undefined;
+    try Harness.run(std.testing.allocator,
+        \\module quiet(d, s);
+        \\  inout d, s;
+        \\  electrical d, s;
+        \\  parameter real loud = 0.0;
+        \\  real pw;
+        \\  analog begin
+        \\    pw = 1.0e-24;
+        \\    I(d, s) <+ 1.0e-3 * V(d, s);
+        \\    if (loud > 0.0) I(d, s) <+ white_noise(pw);
+        \\  end
+        \\endmodule
+    , &h);
+    defer h.deinit();
+    // What `setup` keeps: the source's coefficient, and whether `loud > 0`.
+    const shape = try std.mem.concat(h.arena_state.allocator(), u8, &.{ try plainShape(h.arena_state.allocator(), 2), "r 0 0\nb 0 0\n" });
+    const out = try h.genWith(.{ .kernel = shape });
+    try expectAstGen(out.text);
+    try std.testing.expectEqual(1, std.mem.count(u8, out.text, "admitted = admitted and"));
+    try std.testing.expect(std.mem.find(u8, out.text, "model.su.r[") == null);
+}
+
 test "--kernel: what has no straight line is refused by name, never approximated" {
     // Oracle: E0541's own list: a potential source, a function with no
     // table-free form, a loop the solution steers, an operator with state,

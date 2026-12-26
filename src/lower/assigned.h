@@ -319,7 +319,7 @@ class ReadBeforeAssigned {
         break;
       case HStmtKind::If: {
         reads(HExprId(a), assigned, true);
-        VarSet arms[2] = {assigned.copy(), assigned.copy()};
+        VarSet arms[2] = {VarSet(arena_, &assigned), VarSet(arena_, &assigned)};   // what each changes: a copy can be as large as the design
         // The literals of both arms before either changes a variable they name.
         ArenaVec<Literal> held[2] = {ArenaVec<Literal>(arena_), ArenaVec<Literal>(arena_)};
         bool said[2];
@@ -350,7 +350,7 @@ class ReadBeforeAssigned {
           forget(entries);
         }
         arms[0].meet(arms[1], std::bit_and<uint64_t>());
-        assigned = std::move(arms[0]);
+        assigned.take(arms[0]);
         for (const Kept& e : kept)
           if (!assigned.has(e.var)) remember(e.var, keptLiterals.data() + e.first, e.count);
         break;
@@ -359,7 +359,7 @@ class ReadBeforeAssigned {
   }
   void skippable(HStmtId body, VarSet& assigned) {
     const uint32_t entries = entries_.size();
-    VarSet inside = assigned.copy();
+    VarSet inside(arena_, &assigned);
     statement(body, inside);
     forget(entries);
   }

@@ -96,7 +96,7 @@ class LiveInLoops {
         for (uint32_t i = 0; i < h_.extra[b]; ++i) reads(HExprId(h_.extra[b + 1 + i]), live);
         break;
       case HStmtKind::Event: {
-        VarSet inside = live.copy();
+        VarSet inside(arena_, &live);
         statement(HStmtId(b), inside);
         join(live, inside);
         reads(HExprId(a), live);
@@ -109,10 +109,11 @@ class LiveInLoops {
           else if (c != kNone32) statement(HStmtId(c), live);
           break;
         }
-        VarSet other = live.copy();
-        statement(HStmtId(b), live);
-        if (c != kNone32) statement(HStmtId(c), other);
-        join(live, other);
+        VarSet arms[2] = {VarSet(arena_, &live), VarSet(arena_, &live)};
+        statement(HStmtId(b), arms[0]);
+        if (c != kNone32) statement(HStmtId(c), arms[1]);
+        join(arms[0], arms[1]);
+        live.take(arms[0]);
         reads(HExprId(a), live);
         break;
       }
@@ -121,7 +122,7 @@ class LiveInLoops {
         // reads, so one round reaches the fixed point; the second one shows it to the loops inside.
         reads(HExprId(a), live);
         for (int round = 0; round < 2; ++round) {
-          VarSet body = live.copy();
+          VarSet body(arena_, &live);
           statement(HStmtId(b), body);
           join(live, body);
         }

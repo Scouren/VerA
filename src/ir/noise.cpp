@@ -1,11 +1,13 @@
 // The structure of the noise generators (noise.h).
 #include "vams/ir/noise.h"
 
-#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <optional>
+#include <set>
+#include <tuple>
 
 namespace vams {
 
@@ -27,25 +29,25 @@ NoiseStructure noiseStructure(const AmirModule& m, const StringInterner& strings
       default: return std::nullopt;
     }
   };
-  struct Pair {
-    NoiseStructure::Key key;
-    uint32_t site;
-  };
-  std::vector<Pair> pairs;
+  std::map<std::tuple<bool, uint32_t, uint32_t>, uint32_t> keyAt;   // in plan.keys
+  auto named = [](const NoiseStructure::Key& k) { return std::tuple(k.flow, k.pos, k.neg); };
+  std::vector<uint32_t> sourceAt(n, kNone32);   // in plan.sources
+  std::set<std::pair<uint32_t, uint32_t>> pairs;   // (key, source)
   std::vector<std::vector<uint32_t>> storesOf(m.memory.size());
   for (uint32_t i = 0; i < n; ++i)
     if (static_cast<AOp>(insts[i].op) == AOp::Store && insts[i].a < storesOf.size()) storesOf[insts[i].a].push_back(i);
-  std::vector<uint8_t> seen(n, 0);
+  std::vector<uint32_t> seen(n, kNone32);   // the contribution that came by last
   for (uint32_t i = 0; i < n; ++i) {
     std::optional<NoiseStructure::Key> key = keyOf(insts[i]);
     if (!key) continue;
-    std::fill(seen.begin(), seen.end(), 0);
     std::function<void(uint32_t)> walk = [&](uint32_t v) {
-      if (v == kNone32 || v >= n || seen[v]) return;
-      seen[v] = 1;
+      if (v == kNone32 || v >= n || seen[v] == i) return;
+      seen[v] = i;
       if (isNoise(v)) {
-        if (!std::ranges::contains(plan.sources, v)) plan.sources.push_back(v);
-        if (!std::ranges::any_of(pairs, [&](const Pair& p) { return p.key == *key && p.site == v; })) pairs.push_back(Pair{*key, v});
+        if (sourceAt[v] == kNone32) sourceAt[v] = static_cast<uint32_t>(plan.sources.size()), plan.sources.push_back(v);
+        const auto [at, fresh] = keyAt.try_emplace(named(*key), static_cast<uint32_t>(plan.keys.size()));
+        if (fresh) plan.keys.push_back(*key);
+        if (pairs.emplace(at->second, sourceAt[v]).second) plan.gens.push_back({at->second, sourceAt[v], {}, {}});
         return;
       }
       const ir::Inst& in = insts[v];
@@ -80,24 +82,18 @@ NoiseStructure noiseStructure(const AmirModule& m, const StringInterner& strings
     return r;
   };
   auto netName = [&](uint32_t net) { return net == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[net])); };
-  for (const Pair& pr : pairs) {
-    auto it = std::ranges::find(plan.keys, pr.key);
-    uint32_t k = static_cast<uint32_t>(it - plan.keys.begin());
-    if (it == plan.keys.end()) plan.keys.push_back(pr.key);
-    NoiseStructure::Gen g;
-    g.key = k;
-    g.source = static_cast<uint32_t>(std::ranges::find(plan.sources, pr.site) - plan.sources.begin());
-    if (pr.key.flow) {
-      g.row = escape(netName(pr.key.pos));
-      g.col = escape(netName(pr.key.neg));
+  for (NoiseStructure::Gen& g : plan.gens) {
+    const NoiseStructure::Key& key = plan.keys[g.key];
+    if (key.flow) {
+      g.row = escape(netName(key.pos));
+      g.col = escape(netName(key.neg));
     } else {
-      g.row = g.col = escape("flow(" + netName(pr.key.pos) + (pr.key.neg == kNone32 ? std::string() : "," + netName(pr.key.neg)) + ")");
+      g.row = g.col = escape("flow(" + netName(key.pos) + (key.neg == kNone32 ? std::string() : "," + netName(key.neg)) + ")");
     }
-    plan.gens.push_back(std::move(g));
   }
   for (uint32_t i = 0; i < n; ++i)
     if (std::optional<NoiseStructure::Key> key = keyOf(insts[i]))
-      if (auto it = std::ranges::find(plan.keys, *key); it != plan.keys.end()) plan.keyOf[i] = static_cast<uint32_t>(it - plan.keys.begin());
+      if (auto it = keyAt.find(named(*key)); it != keyAt.end()) plan.keyOf[i] = it->second;
   return plan;
 }
 

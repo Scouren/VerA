@@ -296,6 +296,11 @@ struct NodeTable {
   };
   std::vector<Limit> limits;
   std::vector<Source> noise, ac;
+  struct NoiseTerm {   // what a contribution adds to the coefficient of a source of `noise`: its slope by the call
+    uint32_t contribution, call, source;
+    bool reversed;
+  };
+  std::vector<NoiseTerm> noiseTerms;
   std::vector<Collapsible> collapsible;
   std::vector<uint32_t> stringCells;  // per string memory variable: its first length cell in the node form's state
   struct Dyn {                        // a frequency-dependent term: absdelay call `site` from column col into row

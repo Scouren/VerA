@@ -1336,7 +1336,9 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
       const CfgDeps::AuxCol& a = D.auxCol(u);
       auto& list = a.kind == CfgDeps::Aux::Noise ? t.noise : t.ac;
       bool reversed = false;
-      if (findSource(list, a.index, pos, neg, &reversed) != kNone32) continue;
+      const uint32_t known = findSource(list, a.index, pos, neg, &reversed);
+      if (a.kind == CfgDeps::Aux::Noise) t.noiseTerms.push_back({i, a.inst, known != kNone32 ? known : static_cast<uint32_t>(list.size()), (known != kNone32 && reversed) != (pos != kNone32 && pos >= D.nets)});   // (an equation is the branch's quantity minus its contributions)
+      if (known != kNone32) continue;
       const ir::Inst& call = m.body.insts[a.inst];
       std::vector<uint32_t> cells = argCellsOf(m, call);
       NodeTable::Source src;
@@ -1899,6 +1901,7 @@ class CfgFn {
   Part part = Part::Whole;
   uint32_t carried = kNone32;
   bool classKernel = false;   // of repeated components (reroll.h): only the rows that something is added to are written
+  bool matrix = true;         // ... and the entries of the matrix
   uint32_t carriedCells() const { return std::min(M, carried); }
   // <m>_setup_env(P, temperature, cache, env): the plan's values, straight through.
   void emitCache() {
@@ -2649,7 +2652,7 @@ class CfgFn {
   // Point: residual[U], jacobian[U * U] dense. Nodes: RES and CHG of every node, JR / JQ
   // of the entries that have the part.
   void clearOutputs() {
-    if (setup()) return;
+    if (setup() || (noise_ && D.probes.empty())) return;   // (eval_noise answers with its sums alone)
     clear(RES, 0, U);
     if (limRhs_) clear(limRhs_, 0, U);
     if (limQ_) clear(limQ_, 0, U);
@@ -2693,11 +2696,11 @@ class CfgFn {
   void writeOutputs() {
     for (LLVMValueRef base : {RES, CHG, JR, JQ}) {
       auto o = local_.find(base);
-      if (!base || o == local_.end()) continue;
+      if (!base || o == local_.end() || (!matrix && (base == JR || base == JQ))) continue;
       for (uint64_t k = 0; k < o->second.size(); ++k)
         if (o->second[k] && !(classKernel && ((base == RES && !T_->resist[k]) || (base == CHG && !T_->react[k])))) store(load(o->second[k]), address(base, k));
     }
-    if (point() || W_ || !plan) return;
+    if (point() || W_ || !plan || !matrix) return;
     for (uint32_t e = 0; e < T_->entries.size() && !plan->entries.empty(); ++e)   // what the set-up knows of the matrix
       for (bool react : {false, true})
         if (const SetupPlan::Entry* known = cardEntryOf(react, T_->entries[e]); known && (!react || JQ)) {
@@ -6043,6 +6046,7 @@ struct EntryTimes {
   // Per value: the latest time of what its derivatives (its charge's) are made of. Const also where it has none.
   std::vector<BindingTime> slope, capacitance;
   std::map<std::tuple<bool, uint32_t, uint32_t>, BindingTime> of;   // (react, row, column)
+  std::vector<BindingTime> equation[2];   // [react], per branch flow that is an unknown: of its row (empty: with the bias)
   // `loose`: per value: it is read where it may not have been computed (planSetup).
   template <class Is>
   EntryTimes(const AmirModule& m, const CfgDeps& D, const std::vector<uint8_t>& loose, Is&& is) {
@@ -6092,13 +6096,21 @@ struct EntryTimes {
     for (uint32_t k = 0; k < body.blocks.size(); ++k)
       for (uint32_t before : body.blocks[k].pred)
         if (before != kNone32 && before >= k) std::fill(again.begin() + k, again.begin() + before + 1, uint8_t(1));
+    for (auto& rows : equation) rows.assign(D.flows, BindingTime::Const);
     const ir::Dominators after(body, true);
     bool reversed = false;
     for (uint32_t k = 0; k < body.blocks.size(); ++k) {
       const bool always = after.dominates(k, 0) && !again[k];
       for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) {
         const ir::Inst& in = body.insts[i];
-        if (static_cast<AOp>(in.op) != AOp::ContribFlow || D.flowOf(in.a, in.b, &reversed) != kNone32) continue;
+        if (!isContribution(static_cast<AOp>(in.op))) continue;
+        const uint32_t flow = static_cast<AOp>(in.op) == AOp::ContribKeyed ? m.keyed[in.a].flow : D.flowOf(in.a, in.b, &reversed);
+        if (flow != kNone32) {   // V(pos) - V(neg) - what is contributed, unless a flow can be, too
+          const bool potential = static_cast<AOp>(in.op) == AOp::ContribPotential && always;
+          if (!potential || !D.dep[in.c].empty()) equation[0][flow] = std::max(equation[0][flow], potential ? slope[in.c] : BindingTime::Bias);
+          if (!potential || D.lin[in.c]) equation[1][flow] = std::max(equation[1][flow], potential ? capacitance[in.c] : BindingTime::Bias);
+        }
+        if (static_cast<AOp>(in.op) != AOp::ContribFlow || flow != kNone32) continue;
         for (uint32_t row : {in.a, in.b}) {
           if (row >= D.nets) continue;
           for (bool react : {false, true}) {
@@ -6488,9 +6500,13 @@ static LLVMValueRef emitLaneSetup(Unit& x, const AmirModule& m, const CfgDeps& d
   return compute.error.empty() ? compute.fn : nullptr;
 }
 
-std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name) {
+std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool matrix) {
   const CfgDeps deps(m, true);
   NodeTable table = cfgNodeTable(m, deps, strings);
+  CardOnly cardOnly(m);
+  const EntryTimes times(m, deps, looseValues(m, blocksOf(m.body), ir::Dominators(m.body, false)), [&](uint32_t v) { return cardOnly(v); });
+  for (NodeEntry& e : table.entries)
+    if (const uint32_t k = e.row - deps.nets; k < times.equation[0].size()) e.resistTime = times.equation[0][k], e.reactTime = times.equation[1][k];
   for (uint32_t row = 0; row < deps.nets; ++row) table.resist[row] = 0;
   bool reversed = false;
   for (const ir::Inst& in : m.body.insts)   // a contribution that is nothing but a charge has no current; a flow is added by the big module
@@ -6501,7 +6517,7 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const
   for (const bool resist : {false, true}) {
     const std::string suffix = resist ? "_resist" : "_nodes";
     CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name + suffix + "_lane", true);
-    lane.classKernel = true;
+    lane.classKernel = true, lane.matrix = matrix;
     lane.plan = plan.count ? &plan : nullptr;
     lane.textDefaults.resize(m.params.size());
     lane.strings_ = &strings;

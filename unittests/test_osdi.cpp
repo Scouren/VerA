@@ -544,6 +544,17 @@ TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
   fs::remove_all(dir);
 }
 
+// A circuit whose instances share kernels (src/backend/reroll.h) tells its noise when it is asked for it, as straight-line code does.
+TEST(an_osdi_circuit_of_repeated_instances_has_its_noise) {
+  std::string text = "module ncell(a, b, c); inout a, b, c; electrical a, b, c; parameter real r = 10, kf = 1e-12; real i; analog begin\n"
+                     "  i = 1e-3 * ln(1 + limexp((V(a, b) - 0.4) / 0.05)); I(a, b) <+ i + V(a, b) / r + ddt(1p * V(a, b));\n"
+                     "  if (V(b, c) > 0) I(b, c) <+ white_noise(1e-20 * abs(i), \"shot\") - 2 * flicker_noise(kf * i * i, 1.2, \"flicker\"); I(c, b) <+ V(c, b) * white_noise(1e-20 / r); end endmodule\n"
+                     "module ncircuit(p, n); inout p, n; electrical p, n; electrical [0:12] w; analog begin I(p, w[0]) <+ V(p, w[0]); I(w[12], n) <+ V(w[12], n); end\n";
+  for (int k = 0; k < 12; ++k) text += std::format("  ncell #(.r({})) c{}(w[{}], w[{}], n);\n", 100 + k, k, k, k + 1);
+  setenv("VAMSC_REROLL", "all", 1);
+  sameLives({{"ncircuit", text + "endmodule\n"}}, "VAMSC_REROLL", "0");
+}
+
 // A simulator evaluates the instances of a model on several threads: each instance is its own.
 TEST(instances_of_one_model_are_evaluated_on_several_threads) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-threads-" + std::to_string(getpid()));

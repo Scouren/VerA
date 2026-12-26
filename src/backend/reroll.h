@@ -54,9 +54,13 @@ struct RollInput {
   uint32_t params = kNone32;                       // without those of the variables
   uint32_t storeNet() const { return nets + static_cast<uint32_t>(flows.size()); }
 };
-// A smaller body (bodySize) stays straight-line code: tables and loops cost more than so few lanes gain, and its compilation
-// takes a second at most. 250 instructions at 8 lanes, 500 at 4, 1,000 at 2.
-constexpr uint32_t leastToRoll(uint32_t lanes) { return 2000 / lanes; }
+// A body smaller than 2,000 / lanes instructions stays straight-line code, whose compilation takes a second at most. A branch flow
+// that is an unknown counts 8: LLVM's time for straight-line code grows with the square of their number.
+size_t rollSize(const AmirModule& m);   // bodySize and the flows
+// Whether the kernels over tables of `lanes` components at a time are as fast as the straight-line ones: the size times the
+// lanes filled is 2,000, and filled are two thirds of the lanes, or from 4,096 instructions on, where straight-line code is
+// slow, one half (docs/notes/hierarchy.md has the measurements).
+bool worthRolling(const RollPlan& plan, size_t size, uint32_t lanes);
 // Null when the body is no repetition: then the straight-line code is the smaller one.
 // `always`: a plan whatever its worth (tests).
 std::optional<RollPlan> planRoll(const RollInput& in, bool always = false);
@@ -72,7 +76,8 @@ struct ClassKernels {
   std::vector<NodeEntry> entries;
   std::vector<uint8_t> hasResist, hasReact;   // per node: is there a current, a charge (the others are not written)
 };
-std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& sub, const StringInterner& strings, const std::string& name);
+// `matrix`: false: `nodes` and `resist` leave JR and JQ alone.
+std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& sub, const StringInterner& strings, const std::string& name, bool matrix = true);
 // What the kernels of the whole module fill.
 struct RollTarget {
   std::span<const NodeEntry> entries;   // sorted by row, then column
@@ -80,13 +85,28 @@ struct RollTarget {
   uint32_t size() const { return nets + flows + implicit; }
 };
 struct RolledKernels {
-  LLVMValueRef setup = nullptr, nodes = nullptr, resist = nullptr;
+  LLVMValueRef setup = nullptr, nodes = nullptr, resist = nullptr, batch = nullptr;
   uint32_t numCache = 0;
 };
-// The kernels of `m` over the tables of `plan`, with the interface of the straight-line ones.
+// The kernels of `m` over the tables of `plan`, with the interface of the straight-line ones. `noiseSources`: RolledNoise, or null.
 // Null when the sums cannot be made in the order of the body within a bounded buffer.
-std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& in, const RollTarget& target, const RollPlan& plan, const StringInterner& strings, const std::string& name);
-LLVMValueRef emitRolledBatch(Unit& x, const RollTarget& target, const RolledKernels& kernels, const std::string& name);
+std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& in, const RollTarget& target, const RollPlan& plan, const StringInterner& strings, const std::string& name, LLVMValueRef noiseSources, bool batch);
+
+// The noise of the module the same way, one component after the other, as it is asked for a few times per operating point.
+// In the body to be cut up a noise call is read like the potential of a net behind the unknowns, one per source of the
+// NoisePlan. Its effects are flows into the nets behind these: what each argument cell receives (a string, whose text is in the
+// module: 1 where the call runs, else 0), the value of every contribution that has a key, and its slopes.
+struct NoiseBody {
+  std::vector<uint32_t> contributions;                  // instructions of the module
+  std::vector<std::pair<uint32_t, uint32_t>> slopes;    // (which of `contributions`, by which source)
+};
+struct RolledNoise {
+  LLVMValueRef eval = nullptr;      // <m>_eval_noise
+  LLVMValueRef sources = nullptr;   // (V, P, temperature, abstime, prev, noise): vams_env.noise at V
+  LLVMValueRef observe = nullptr;   // OSDI: the same as CfgNodeKernels::observe
+};
+// Null: a text that is not known here, or too many values for the stack.
+std::optional<RolledNoise> emitRolledNoise(Unit& x, const RollInput& in, const RollPlan& plan, const NoiseBody& own, const AmirModule& m, const NoisePlan& noise, const NodeTable& table, const StringInterner& strings, const std::string& name);
 
 // Parameter set-up code (AmirModule::setup) the same way: a class computes, from parameters
 // alone, the value of each contribution of `sub` into values[slot[contribution]].

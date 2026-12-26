@@ -23,8 +23,7 @@ Such a `ddt` needs an unknown of its own (`osdi_three_terminal.va`: 4 nodes inst
 * **Sizes** (`bodySize`) do not count the autodiff pass's instructions, which no kernel reads.
 * **order.cpp** keeps the source's order of a batch where ours would move over a quarter more numbers to the stack (`stackMoves`): mosp60.va with
   AVX2 390 -> 260 ns per instance. One instance at a time gains by the order all the same.
-* **Re-roller**: from 250 instructions without derivatives on (`leastToRoll`: at 8 lanes; an RC-diode ladder of 18 cells; was 32 cells), because the straight-line code
-  of a small circuit is slower than the planned one was.
+* **Re-roller**: when a body is re-rolled says hierarchy.md (`worthRolling`).
 
 ## What a user can see
 * `--pack` is an unknown option. `--dump=kernel` lists per entry when it is known; no packs, no "computed in setup".

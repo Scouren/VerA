@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <numeric>
 #include <unordered_map>
 
@@ -364,6 +365,15 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
 
 }  // namespace
 
+size_t rollSize(const AmirModule& m) { return bodySize(m) + 8 * m.flows.size(); }
+bool worthRolling(const RollPlan& plan, size_t size, uint32_t lanes) {
+  size_t filled = 0, vectors = 0;   // of components, each as often as its class has instructions
+  for (const RollClass& r : plan.classes) {
+    const size_t weight = r.sub.body.insts.size();
+    filled += r.count * weight, vectors += (r.count + lanes - 1) / lanes * weight;
+  }
+  return filled * 20 >= vectors * lanes * (size < 4096 ? 13 : 9) && size * filled >= 2000 * vectors;
+}
 std::optional<RollPlan> planRoll(const RollInput& input, bool always) {
   const AmirModule& m = input.m;
   const ir::Body& body = m.body;
@@ -463,12 +473,23 @@ struct Writer {
   }
   void store(LLVMValueRef v, LLVMValueRef ptr, unsigned align) const { LLVMSetAlignment(LLVMBuildStore(b, v, ptr), align); }
   LLVMValueRef word(LLVMValueRef table, LLVMValueRef index) const { return LLVMBuildSExt(b, load(x.i32, at(x.i32, table, index), 4), x.i64, ""); }
-  LLVMValueRef gather(LLVMValueRef base, LLVMValueRef index) const {   // base[index[lane]]
+  // base[index[lane]]. Fewer than 8 lanes one by one: AVX2's gather is no faster, and slow on some processors; SSE has none.
+  LLVMValueRef gather(LLVMValueRef base, LLVMValueRef index) const {
     const LLVMTypeRef ty = x.vec(W);
-    return maskedGather(x, b, ty, LLVMBuildGEP2(b, x.f64, base, &index, 1, ""), 8, LLVMConstAllOnes(LLVMVectorType(x.i1, W)), LLVMGetPoison(ty));
+    if (W >= 8) {
+      LLVMValueRef lanes = load(ints(), index, 4);
+      return maskedGather(x, b, ty, LLVMBuildGEP2(b, x.f64, base, &lanes, 1, ""), 8, LLVMConstAllOnes(LLVMVectorType(x.i1, W)), LLVMGetPoison(ty));
+    }
+    LLVMValueRef v = LLVMGetPoison(ty);
+    for (unsigned l = 0; l < W; ++l) v = LLVMBuildInsertElement(b, v, load(x.f64, at(x.f64, base, word(index, x.ci64(l))), 8), x.ci32(l), "");
+    return v;
   }
   void scatter(LLVMValueRef v, LLVMValueRef base, LLVMValueRef index) const {
-    maskedScatter(x, b, v, LLVMBuildGEP2(b, x.f64, base, &index, 1, ""), 8, LLVMConstAllOnes(LLVMVectorType(x.i1, W)));
+    if (W >= 8) {
+      LLVMValueRef lanes = load(ints(), index, 4);
+      return maskedScatter(x, b, v, LLVMBuildGEP2(b, x.f64, base, &lanes, 1, ""), 8, LLVMConstAllOnes(LLVMVectorType(x.i1, W)));
+    }
+    for (unsigned l = 0; l < W; ++l) store(LLVMBuildExtractElement(b, v, x.ci32(l), ""), at(x.f64, base, word(index, x.ci64(l))), 8);
   }
   LLVMBasicBlockRef block(const char* label) const { return LLVMAppendBasicBlockInContext(x.c, fn, label); }
   // for (i = from; i < to; i += step) body(i)
@@ -513,11 +534,11 @@ struct LongRows {   // the others, one after the other
 };
 
 // What each tile holds of each class.
-enum Field : uint32_t { Count, Inputs, Card, Cache, Res, Chg, Jr, Jq, CardFrom, TableFrom, Memory, MemoryFrom, Whole, kFields };   // Whole: the components in full vectors
+enum Field : uint32_t { Count, Inputs, Card, Cache, Res, Chg, Jr, Jq, CardFrom, TableFrom, Memory, MemoryFrom, Whole, Own, kFields };   // Count: with those that fill the last vector; Whole: the components in full vectors; Own: all
 
 }  // namespace
 
-std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const RollTarget& target, const RollPlan& plan, const StringInterner& strings, const std::string& name) {
+std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const RollTarget& target, const RollPlan& plan, const StringInterner& strings, const std::string& name, LLVMValueRef noiseSources, bool batch) {
   const AmirModule& m = input.m;
   const unsigned W = std::max(x.target.vectorWidth, 1u);
   const uint32_t C = static_cast<uint32_t>(plan.classes.size()), comps = static_cast<uint32_t>(plan.classOf.size());
@@ -554,6 +575,14 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     if (j < r.sub.flows.size()) return target.nets + r.flow[i * r.sub.flows.size() + j];
     j -= static_cast<uint32_t>(r.sub.flows.size());
     return target.nets + target.flows + implicitOf[r.state[size_t(i) * r.sub.numStates + kernels[c].implicit[j]]];
+  };
+  // The flow of a branch that is a source of potential only: nothing in the class reads it.
+  auto unread = [&](uint32_t c, uint32_t j) {
+    const RollClass& r = plan.classes[c];
+    const uint32_t f = j - r.inputs - r.contribs;
+    return f < r.sub.flows.size() && std::ranges::none_of(r.sub.body.insts, [&](const ir::Inst& in) {
+      return static_cast<AOp>(in.op) == AOp::ContribFlow && std::minmax(in.a, in.b) == std::minmax(r.sub.flows[f].pos, r.sub.flows[f].neg);
+    });
   };
   // A class has `rows` nodes; what it computes begins at row `inputs`.
   auto rows = [&](uint32_t c) { return kernels[c].rows - plan.classes[c].inputs; };
@@ -623,7 +652,9 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
       }
     }
   }
-  // The equations of the flows and ddt()s that are unknowns: whole rows, each of one component.
+  // The equations of the flows and ddt()s that are unknowns: whole rows, each of one component, which knows when its entries are known.
+  const uint32_t E = static_cast<uint32_t>(target.entries.size());
+  std::vector<uint8_t> carded[2] = {std::vector<uint8_t>(E, 0), std::vector<uint8_t>(E, 0)};   // per entry of JR, of JQ: it stands in the cache
   for (uint32_t comp = 0; comp < comps; ++comp) {
     const uint32_t cls = plan.classOf[comp];
     const RollClass& r = plan.classes[cls];
@@ -637,43 +668,46 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     for (size_t e = 0; e < k.entries.size(); ++e) {
       if (k.entries[e].row < own) continue;   // (a flow in the rows of its nets: below)
       const uint32_t row = unknown(cls, plan.indexOf[comp], k.entries[e].row), col = unknown(cls, plan.indexOf[comp], k.entries[e].col);
+      if (const uint32_t at = entryOf(row, col); at != kNone32) {
+        carded[0][at] |= k.entries[e].resist && k.entries[e].resistTime != BindingTime::Bias;
+        carded[1][at] |= k.entries[e].react && k.entries[e].reactTime != BindingTime::Bias;
+      }
       if (k.entries[e].resist) entryTerm(ToJr, row, col, comp, e, false);
       if (k.entries[e].react) entryTerm(ToJq, row, col, comp, e, false);
     }
   }
-  const uint32_t E = static_cast<uint32_t>(target.entries.size());
-  std::vector<uint8_t> carded[2];   // per entry of JR, of JQ: it stands in the cache. (One alone in a vector is no less work to copy than to add up.)
-  for (int q = 0; q < 2; ++q) {
-    for (const NodeEntry& e : target.entries) carded[q].push_back((q ? e.react : e.resist) && (q ? e.reactTime : e.resistTime) != BindingTime::Bias);
+  for (int q = 0; q < 2; ++q) {   // (one alone in a vector is no less work to copy than to add up)
+    for (uint32_t e = 0; e < E; ++e)
+      if (const NodeEntry& n = target.entries[e]; n.row < target.nets) carded[q][e] = (q ? n.react : n.resist) && (q ? n.reactTime : n.resistTime) != BindingTime::Bias;
     for (uint32_t e = 0; e < E; e += W) {
       const auto block = std::span(carded[q]).subspan(e, std::min<size_t>(W, E - e));
       if (std::ranges::count(block, 1) <= W / 8) std::ranges::fill(block, uint8_t(0));
     }
   }
-  // Last, every flow that is an unknown leaves its first net and enters its second.
-  std::vector<uint32_t> flowRows, flowEntries[2];   // (W rows, W unknowns), (entry): negative ones marked. [1]: in the cache
-  std::vector<std::vector<std::pair<uint32_t, uint32_t>>> rounds;   // each with other rows
-  std::vector<uint32_t> roundOf(target.nets, 0);
-  for (uint32_t f = 0; f < input.flows.size(); ++f)
-    for (int side = 0; side < 2; ++side) {
-      const uint32_t row = side == 0 ? input.flows[f].pos : input.flows[f].neg, sign = side == 0 ? 0 : kNegative;
-      if (row == kNone32) continue;
-      if (roundOf[row] == rounds.size()) rounds.emplace_back();
-      rounds[roundOf[row]++].emplace_back(row, (target.nets + f) | sign);
-      const uint32_t e = entryOf(row, target.nets + f);
-      if (e == kNone32) complete = false;
-      else flowEntries[carded[0][e]].push_back(e | sign);
-    }
-  for (const auto& round : rounds)
-    for (size_t at = 0; at < round.size(); at += W)
-      for (auto side : {&std::pair<uint32_t, uint32_t>::first, &std::pair<uint32_t, uint32_t>::second})
-        for (size_t l = 0; l < W; ++l) flowRows.push_back(round[std::min(at + l, round.size() - 1)].*side);
+  // Last, every flow that is an unknown leaves its first net and enters its second. The flows and a 1, their slope, stand
+  // behind the results (`flowsAt`), as those of a component `comps` of the last tile.
+  const uint32_t F = static_cast<uint32_t>(input.flows.size());
+  for (uint32_t f = 0; f < F; ++f)
+    for (int side = 0; side < 2; ++side)
+      if (const uint32_t row = side == 0 ? input.flows[f].pos : input.flows[f].neg; row != kNone32) {
+        terms[ToRes].push_back({row, comps, f, side == 1});
+        entryTerm(ToJr, row, target.nets + f, comps, F, side == 1);
+      }
   if (!complete) return std::nullopt;
   for (uint32_t q = 0; q < 2; ++q) {
     std::vector<Term> biased;
     for (const Term& s : terms[ToJr + q]) (carded[q][s.row] ? terms[ToCardR + q] : biased).push_back(s);
     terms[ToJr + q] = std::move(biased);
   }
+  // A class whose part of the matrix stands in the cache: only the set-up lets it compute that.
+  std::vector<uint8_t> moves(C, 0);
+  for (uint32_t t : {ToJr, ToJq})
+    for (const Term& q : terms[t])
+      if (q.component != comps) moves[plan.classOf[q.component]] = 1;
+  std::vector<ClassKernels> evaluated = kernels;
+  for (uint32_t c = 0; c < C; ++c)
+    if (!moves[c] && !kernels[c].entries.empty())
+      if (auto k = emitClassKernels(x, plan.classes[c].sub, strings, name + "_class" + std::to_string(c) + "_flows", false)) evaluated[c] = std::move(*k);
   const bool hasCards[2] = {std::ranges::contains(carded[0], 1), std::ranges::contains(carded[1], 1)};
   const uint32_t rowsOf[kTargets] = {target.size(), target.size(), E, E, E, E};
   // A sum starts from 0, as in every kernel, but for the rows that are equations.
@@ -693,8 +727,9 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   bool inOrder = true;
   for (uint32_t t = 0; t < kTargets; ++t)
     for (uint32_t r = 0; r < rowsOf[t] && inOrder; ++r)
-      for (uint32_t q = rowBegin[t][r] + 1; q < rowBegin[t][r + 1]; ++q) inOrder &= tileOf[terms[t][q - 1].component] <= tileOf[terms[t][q].component];
+      for (uint32_t q = rowBegin[t][r] + 1; q < rowBegin[t][r + 1]; ++q) inOrder &= terms[t][q].component == comps || tileOf[terms[t][q - 1].component] <= tileOf[terms[t][q].component];
   if (!inOrder) cut(UINT32_MAX);
+  tileOf.push_back(tiles - 1);
 
   // ---- the layout of every tile ----
   std::vector<uint32_t> layout(size_t(tiles) * C * kFields, 0), inputsFrom{0}, inputIndex, slicesFrom{0}, inputSlices, tileInputs, cardIndex, memoryIndex;
@@ -706,7 +741,8 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   std::vector<std::vector<uint8_t>> adjacent(C);
   for (uint32_t c = 0; c < C; ++c) adjacent[c].assign(plan.classes[c].loads.size(), 1);
   std::vector<uint8_t> written(target.state, 0);
-  uint32_t numCache = 0, mostInputs = 0, mostOut = 0, mostMemory = 0;
+  uint32_t numCache = 0, mostInputs = 0, mostOut = 0, mostMemory = 0, mostCache = 0;
+  std::vector<uint32_t> cacheFrom{0};   // per tile
   for (uint32_t t = 0; t < tiles; ++t) {
     uint32_t v = 0, out = 0, cells = 0;
     for (uint32_t c = 0; c < C; ++c) {
@@ -719,7 +755,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
       f(t, c, Inputs) = v;
       v += read * s;
       for (uint32_t k = 0; k < read; ++k)
-        for (uint32_t i = 0; i < s; ++i) tileInputs.push_back(unknown(c, member(i), k));
+        for (uint32_t i = 0; i < s; ++i) tileInputs.push_back(unread(c, k) ? kNone32 : unknown(c, member(i), k));
       f(t, c, Card) = numCache;
       f(t, c, CardFrom) = static_cast<uint32_t>(cardIndex.size());
       f(t, c, TableFrom) = static_cast<uint32_t>(constants.size());
@@ -731,6 +767,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
       f(t, c, Memory) = cells;
       f(t, c, MemoryFrom) = static_cast<uint32_t>(memoryIndex.size());
       f(t, c, Whole) = static_cast<uint32_t>(own.size()) / W * W;
+      f(t, c, Own) = static_cast<uint32_t>(own.size());
       for (size_t k = 0; k < r.loads.size(); ++k)
         for (uint32_t i = 0; i < s; ++i) {
           memoryIndex.push_back(input.memory[r.memory[member(i) * r.loads.size() + k]].first);
@@ -770,7 +807,11 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     mostInputs = std::max(mostInputs, v);
     mostOut = std::max(mostOut, out);
     mostMemory = std::max(mostMemory, cells);
+    mostCache = std::max(mostCache, numCache - cacheFrom.back());
+    cacheFrom.push_back(numCache);
   }
+  const uint32_t flowsAt = mostOut;
+  mostOut += F + 1;
   if (size_t(mostInputs) + mostOut + 2 * size_t(mostMemory) > (size_t(1) << 17)) return std::nullopt;   // a megabyte of stack
 
   // ---- the sums ----
@@ -799,6 +840,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
       }
     std::ranges::stable_sort(pieces, [](const Piece& p, const Piece& q) { return std::pair(p.key, p.tile) < std::pair(q.key, q.tile); });
     auto position = [&](Target t, const Term& q) {
+      if (q.component == comps) return flowsAt + q.at;
       const uint32_t tile = tileOf[q.component], c = plan.classOf[q.component];
       static constexpr Field kWhere[] = {Res, Chg, Jr, Jq, Jr, Jq};
       return f(tile, c, kWhere[t]) + q.at * f(tile, c, Count) + lane[q.component];
@@ -936,7 +978,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
         LLVMValueRef count = get(Count), card = w.at(x.f64, cache, get(Card));
         if (r.cards) {
           LLVMValueRef from = w.at(x.i32, cards, get(CardFrom));
-          w.loop(zero, LLVMBuildMul(b, count, x.ci64(r.cards), ""), W, "cards", [&](LLVMValueRef i) { w.store(w.gather(P, w.load(w.ints(), w.at(x.i32, from, i), 4)), w.at(x.f64, card, i), 8); });
+          w.loop(zero, LLVMBuildMul(b, count, x.ci64(r.cards), ""), W, "cards", [&](LLVMValueRef i) { w.store(w.gather(P, w.at(x.i32, from, i)), w.at(x.f64, card, i), 8); });
         }
         if (r.tables) {
           LLVMValueRef from = w.at(x.f64, consts, get(TableFrom)), to = w.at(x.f64, card, LLVMBuildMul(b, count, x.ci64(r.cards), ""));
@@ -955,9 +997,6 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     out.setup = w.fn;
   }
 
-  LLVMValueRef flowTable = flowRows.empty() ? nullptr : x.table(flowRows, ".flows"), flowEntryTable[2] = {};
-  for (int k = 0; k < 2; ++k)
-    if (!flowEntries[k].empty()) flowEntryTable[k] = x.table(flowEntries[k], ".flows.entries");
   // What the module contributes to each branch whose flow is an unknown (vams_env.flow_mode):
   // the kind of the last contribution. They all run at every evaluation.
   std::vector<uint8_t> modes(input.flows.size(), 0);
@@ -989,22 +1028,81 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
       longRows[t].terms.push_back(0);   // read, not used, when the last row has no term
       longTables[t] = {x.table(longRows[t].range, ".rows.tile"), x.table(longRows[t].row, ".rows"), x.table(longRows[t].begin, ".rows.begin"), x.table(longRows[t].terms, ".rows.terms")};
     }
-  // From the cache into JR or JQ: (first entry, which of the W) of the vectors that have any, then the last few one by one.
-  LLVMValueRef vectorTable[2] = {nullptr, nullptr}, singleTable[2] = {nullptr, nullptr};
-  size_t vectors[2] = {0, 0}, singles[2] = {0, 0};
+  // From the cache into JR or JQ: (first entry, end) of whole vectors, (first entry, which of the W) of those that have some, then one by one.
+  std::vector<uint32_t> copies[2][3];
+  LLVMValueRef copyTable[2][3] = {};
   for (int q = 0; q < 2; ++q) {
-    std::vector<uint32_t> vector, single;
+    auto& [runs, some, single] = copies[q];
     for (uint32_t e = 0; e < E; e += W) {
       uint32_t which = 0;
       for (uint32_t k = 0; k < W && e + k < E; ++k) which |= uint32_t(carded[q][e + k]) << k;
-      if (which && e + W <= E) vector.insert(vector.end(), {e, which});
-      for (uint32_t k = 0; e + W > E && k < W; ++k)
-        if (which >> k & 1) single.push_back(e + k);
+      if (which == (1u << W) - 1 && !runs.empty() && runs.back() == e) runs.back() += W;
+      else if (which == (1u << W) - 1) runs.insert(runs.end(), {e, e + W});
+      else if (which && e + W <= E && W > 2) some.insert(some.end(), {e, which});
+      else
+        for (uint32_t k = 0; k < W; ++k)
+          if (which >> k & 1) single.push_back(e + k);
     }
-    vectors[q] = vector.size(), singles[q] = single.size();
-    if (!vector.empty()) vectorTable[q] = x.table(vector, ".card.vectors");
-    if (!single.empty()) singleTable[q] = x.table(single, ".card.entries");
+    for (int k = 0; k < 3; ++k)
+      if (!copies[q][k].empty()) copyTable[q][k] = x.table(copies[q][k], ".card.entries");
   }
+  // The sums of a tile that are made one by one, of numbers or of vectors `ty`: where a result stands, where a row of a target.
+  auto addLongRows = [&](const Writer& w, LLVMValueRef t2, LLVMValueRef t21, std::span<const LLVMValueRef> to, LLVMTypeRef ty, auto&& result, auto&& place) {
+    for (uint32_t k = 0; k < kTargets; ++k) {
+      if (!to[k] || longRows[k].row.empty()) continue;
+      const LongTables& l = longTables[k];
+      LLVMValueRef mask = x.ci64(kFromZero - 1);
+      auto term = [&](LLVMValueRef at) {
+        LLVMValueRef p = w.word(l.terms, at), v = w.load(ty, result(LLVMBuildAnd(b, p, mask, "")), 8);
+        return LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntSLT, p, zero, ""), x.fp(LLVMBuildFNeg(b, v, "")), v, "");
+      };
+      w.loop(w.word(l.range, t2), w.word(l.range, t21), 1, "row", [&](LLVMValueRef i) {
+        LLVMValueRef r = w.word(l.row, i), where = place(to[k], LLVMBuildAnd(b, r, mask, "")), begin = w.word(l.begin, i), end = w.word(l.begin, w.add(i, x.ci64(1)));
+        LLVMValueRef goesOn = LLVMBuildICmp(b, LLVMIntSLT, r, zero, "");
+        LLVMValueRef empty = LLVMBuildOr(b, LLVMBuildICmp(b, LLVMIntEQ, begin, end, ""), LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, r, x.ci64(kFromZero), ""), zero, ""), "");   // starts from 0
+        LLVMValueRef first = LLVMBuildSelect(b, goesOn, w.load(ty, where, 8), LLVMBuildSelect(b, empty, LLVMConstNull(ty), term(begin), ""), "");
+        LLVMValueRef from = LLVMBuildSelect(b, LLVMBuildOr(b, goesOn, empty, ""), begin, w.add(begin, x.ci64(1)), "");
+        LLVMBasicBlockRef before = LLVMGetInsertBlock(b), run = w.block("term"), done = w.block("row.done");
+        LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, from, end, ""), run, done);
+        LLVMPositionBuilderAtEnd(b, run);
+        LLVMValueRef q = LLVMBuildPhi(b, x.i64, "k"), sum = LLVMBuildPhi(b, ty, "sum");
+        LLVMValueRef sum1 = x.fp(LLVMBuildFAdd(b, sum, term(q), "")), q1 = w.add(q, x.ci64(1));
+        LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, q1, end, ""), run, done);
+        LLVMAddIncoming(q, &from, &before, 1);
+        LLVMAddIncoming(q, &q1, &run, 1);
+        LLVMAddIncoming(sum, &first, &before, 1);
+        LLVMAddIncoming(sum, &sum1, &run, 1);
+        LLVMPositionBuilderAtEnd(b, done);
+        LLVMValueRef total = LLVMBuildPhi(b, ty, "total");
+        LLVMAddIncoming(total, &first, &before, 1);
+        LLVMAddIncoming(total, &sum1, &run, 1);
+        w.store(total, where, 8);
+      });
+    }
+  };
+  // What a host asks for by vams_env: flow_mode, and the noise at the point.
+  auto tellHost = [&](const Writer& w, LLVMValueRef env, LLVMValueRef V, LLVMValueRef P, LLVMValueRef temperature, LLVMValueRef abstime, LLVMValueRef prev) {
+    if (modes.empty() && !noiseSources) return;
+    auto when = [&](LLVMValueRef ptr, auto&& body) {
+      LLVMBasicBlockRef yes = w.block("asked"), done = w.block("done");
+      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, ptr, LLVMConstNull(x.ptr), ""), yes, done);
+      LLVMPositionBuilderAtEnd(b, yes);
+      body();
+      LLVMBuildBr(b, done);
+      LLVMPositionBuilderAtEnd(b, done);
+    };
+    when(env, [&] {
+      auto field = [&](size_t at) { return w.load(x.ptr, w.at(x.i8, env, x.ci64(at)), 8); };
+      if (!modes.empty()) {
+        LLVMValueRef mode = field(offsetof(vams_env, flow_mode));
+        when(mode, [&] { LLVMBuildMemCpy(b, mode, 1, modeTable, 1, x.ci64(modes.size())); });
+      }
+      if (noiseSources) {
+        LLVMValueRef to = field(offsetof(vams_env, noise)), args[] = {V, P, temperature, abstime, prev, to};
+        when(to, [&] { LLVMBuildCall2(b, LLVMGlobalGetValueType(noiseSources), noiseSources, args, 6, ""); });
+      }
+    });
+  };
   enum class Pass : uint8_t { All, Resist, Card };   // Card: <m>_card(cache, temperature), which the set-up calls
   for (const Pass pass : {Pass::All, Pass::Resist, Pass::Card}) {
     const bool resistOnly = pass == Pass::Resist, card = pass == Pass::Card;
@@ -1030,6 +1128,11 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     LLVMValueRef accepted = card ? nullptr : LLVMGetParam(w.fn, resistOnly ? 7 : 9), coming = card ? nullptr : LLVMGetParam(w.fn, resistOnly ? 8 : 10), before = nullptr, after = nullptr;
     if (!card && std::ranges::contains(written, 0)) LLVMBuildMemCpy(b, coming, 8, accepted, 8, x.ci64(8ull * target.state));
     if (mostMemory) before = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, mostMemory), "before"), after = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, mostMemory), "after");
+    if (F) {
+      LLVMValueRef own = w.at(x.f64, results, x.ci64(flowsAt));
+      if (!card) LLVMBuildMemCpy(b, own, 8, w.at(x.f64, V, x.ci64(target.nets)), 8, x.ci64(8ull * F));
+      w.store(LLVMConstReal(x.f64, 1.0), w.at(x.f64, own, x.ci64(F)), 8);
+    }
     if (card) {   // (what the card decides is the same whatever is read here)
       LLVMBuildMemSet(b, in, LLVMConstNull(x.i8), x.ci64(8ull * std::max(mostInputs, 1u)), 8);
       if (before) LLVMBuildMemSet(b, before, LLVMConstNull(x.i8), x.ci64(8ull * mostMemory), 8);
@@ -1041,8 +1144,8 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
         w.store(w.load(x.vec(W), from, 8), into, 8);
       });
       if (!card) w.loop(w.word(inputStart, t), w.word(inputStart, next), W + 1, "inputs", [&](LLVMValueRef i) {
-        LLVMValueRef into = w.at(x.f64, in, w.word(inputTable, i)), index = w.load(w.ints(), w.at(x.i32, inputTable, w.add(i, x.ci64(1))), 4);
-        w.store(w.gather(V, index), into, 8);
+        LLVMValueRef into = w.at(x.f64, in, w.word(inputTable, i));
+        w.store(w.gather(V, w.at(x.i32, inputTable, w.add(i, x.ci64(1)))), into, 8);
       });
       for (uint32_t c = 0; c < C; ++c) {
         LLVMValueRef base = w.add(LLVMBuildMul(b, t, perTile, ""), x.ci64(size_t(c) * kFields));
@@ -1065,7 +1168,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
             if (!which[k]) continue;
             LLVMValueRef first = LLVMBuildMul(b, count, x.ci64(k), ""), split = adjacent[c][k] ? get(Whole) : zero;
             if (adjacent[c][k]) w.loop(zero, split, W, "variables", [&](LLVMValueRef i) { whole(w.add(first, i), w.word(cells, w.add(first, i))); });
-            w.loop(split, count, W, "variable", [&](LLVMValueRef i) { each(w.add(first, i), w.load(w.ints(), w.at(x.i32, cells, w.add(first, i)), 4)); });
+            w.loop(split, count, W, "variable", [&](LLVMValueRef i) { each(w.add(first, i), w.at(x.i32, cells, w.add(first, i))); });
           }
         };
         if (!r.loads.empty()) {
@@ -1077,7 +1180,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
         args.insert(args.end(), {own[0], own[1], null});
         std::vector<LLVMTypeRef> types;
         for (LLVMValueRef a : args) types.push_back(LLVMTypeOf(a));
-        LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), static_cast<unsigned>(types.size()), 0), resistOnly ? kernels[c].resist : kernels[c].nodes, args.data(), static_cast<unsigned>(args.size()), "");
+        LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), static_cast<unsigned>(types.size()), 0), card ? kernels[c].nodes : resistOnly ? evaluated[c].resist : evaluated[c].nodes, args.data(), static_cast<unsigned>(args.size()), "");
         if (!card) variables(r.stores, [&](LLVMValueRef at, LLVMValueRef cell) { w.store(w.load(x.vec(W), w.at(x.f64, own[1], at), 8), w.at(x.f64, coming, cell), 8); },
                   [&](LLVMValueRef at, LLVMValueRef index) { w.scatter(w.load(x.vec(W), w.at(x.f64, own[1], at), 8), coming, index); });
         LLVMBuildBr(b, skip);
@@ -1091,10 +1194,10 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
           LLVMValueRef line = w.at(x.i32, groupColumns[k], LLVMBuildMul(b, i, x.ci64(g.words), ""));
           uint32_t word = 0;
           auto slice = [&](uint32_t c) { return (g.slices >> c & 1) != 0; };
-          auto column = [&](uint32_t c) {   // in turn: an index, or a vector of them
+          auto column = [&](uint32_t c) {   // in turn: an index, or where W of them stand
             LLVMValueRef p = w.at(x.i32, line, x.ci64(word));
             word += slice(c) ? 1 : W;
-            return slice(c) ? LLVMBuildSExt(b, w.load(x.i32, p, 4), x.i64, "") : w.load(w.ints(), p, 4);
+            return slice(c) ? w.word(p, zero) : p;
           };
           auto read = [&](LLVMValueRef base, uint32_t c, LLVMValueRef index) { return slice(c) ? w.load(x.vec(W), w.at(x.f64, base, index), 8) : w.gather(base, index); };
           LLVMValueRef row = column(0), sum = g.goesOn ? read(to[g.target], 0, row) : g.fromZero ? x.constF(0.0, W) : nullptr;
@@ -1109,48 +1212,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
           else w.scatter(sum, to[g.target], row);
         });
       }
-      for (uint32_t k = 0; k < kTargets; ++k) {
-        if (!to[k] || longRows[k].row.empty()) continue;
-        const LongTables& l = longTables[k];
-        LLVMValueRef mask = x.ci64(kFromZero - 1);
-        auto term = [&](LLVMValueRef at) {
-          LLVMValueRef p = w.word(l.terms, at), v = w.load(x.f64, w.at(x.f64, results, LLVMBuildAnd(b, p, mask, "")), 8);
-          return LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntSLT, p, zero, ""), x.fp(LLVMBuildFNeg(b, v, "")), v, "");
-        };
-        w.loop(w.word(l.range, t2), w.word(l.range, t21), 1, "row", [&](LLVMValueRef i) {
-          LLVMValueRef r = w.word(l.row, i), where = w.at(x.f64, to[k], LLVMBuildAnd(b, r, mask, "")), begin = w.word(l.begin, i), end = w.word(l.begin, w.add(i, x.ci64(1)));
-          LLVMValueRef goesOn = LLVMBuildICmp(b, LLVMIntSLT, r, zero, "");
-          LLVMValueRef empty = LLVMBuildOr(b, LLVMBuildICmp(b, LLVMIntEQ, begin, end, ""), LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, r, x.ci64(kFromZero), ""), zero, ""), "");   // starts from 0
-          LLVMValueRef first = LLVMBuildSelect(b, goesOn, w.load(x.f64, where, 8), LLVMBuildSelect(b, empty, LLVMConstReal(x.f64, 0.0), term(begin), ""), "");
-          LLVMValueRef from = LLVMBuildSelect(b, LLVMBuildOr(b, goesOn, empty, ""), begin, w.add(begin, x.ci64(1)), "");
-          LLVMBasicBlockRef before = LLVMGetInsertBlock(b), run = w.block("term"), done = w.block("row.done");
-          LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, from, end, ""), run, done);
-          LLVMPositionBuilderAtEnd(b, run);
-          LLVMValueRef q = LLVMBuildPhi(b, x.i64, "k"), sum = LLVMBuildPhi(b, x.f64, "sum");
-          LLVMValueRef sum1 = x.fp(LLVMBuildFAdd(b, sum, term(q), "")), q1 = w.add(q, x.ci64(1));
-          LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, q1, end, ""), run, done);
-          LLVMAddIncoming(q, &from, &before, 1);
-          LLVMAddIncoming(q, &q1, &run, 1);
-          LLVMAddIncoming(sum, &first, &before, 1);
-          LLVMAddIncoming(sum, &sum1, &run, 1);
-          LLVMPositionBuilderAtEnd(b, done);
-          LLVMValueRef total = LLVMBuildPhi(b, x.f64, "total");
-          LLVMAddIncoming(total, &first, &before, 1);
-          LLVMAddIncoming(total, &sum1, &run, 1);
-          w.store(total, where, 8);
-        });
-      }
-    });
-    if (LLVMValueRef table = flowEntryTable[card]) w.loop(zero, x.ci64(flowEntries[card].size()), 1, "flow.entry", [&](LLVMValueRef i) {
-      LLVMValueRef e = w.word(table, i), where = w.at(x.f64, to[card ? ToCardR : ToJr], LLVMBuildAnd(b, e, x.ci64(kNegative - 1), ""));
-      LLVMValueRef one = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntSLT, e, zero, ""), x.constF(-1.0, 1), x.constF(1.0, 1), "");
-      w.store(x.fp(LLVMBuildFAdd(b, w.load(x.f64, where, 8), one, "")), where, 8);
-    });
-    if (flowTable && !card) w.loop(zero, x.ci64(flowRows.size()), 2 * W, "flow", [&](LLVMValueRef i) {
-      LLVMValueRef rows = w.load(w.ints(), w.at(x.i32, flowTable, i), 4), from = w.load(w.ints(), w.at(x.i32, flowTable, w.add(i, x.ci64(W))), 4);
-      LLVMValueRef v = w.gather(V, LLVMBuildAnd(b, from, x.splat(LLVMConstInt(x.i32, kNegative - 1, 0), W), ""));
-      LLVMValueRef way = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntSLT, from, LLVMConstNull(w.ints()), ""), x.fp(LLVMBuildFNeg(b, v, "")), v, "");
-      w.scatter(x.fp(LLVMBuildFAdd(b, w.gather(to[ToRes], rows), way, "")), to[ToRes], rows);
+      addLongRows(w, t2, t21, to, x.f64, [&](LLVMValueRef p) { return w.at(x.f64, results, p); }, [&](LLVMValueRef base, LLVMValueRef row) { return w.at(x.f64, base, row); });
     });
     if (card) {
       LLVMBuildRetVoid(b);
@@ -1163,77 +1225,309 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     for (int q = 0; q < 2; ++q)
       if (LLVMValueRef into = to[ToJr + q]) {
         LLVMValueRef cells = w.at(x.f64, cache, x.ci64(cardCells[q]));
-        if (vectors[q]) w.loop(zero, x.ci64(vectors[q]), 2, "card.vector", [&](LLVMValueRef i) {
-          LLVMValueRef e = w.word(vectorTable[q], i), at = w.at(x.f64, into, e), which = LLVMBuildTrunc(b, w.load(x.i32, w.at(x.i32, vectorTable[q], w.add(i, x.ci64(1))), 4), LLVMIntTypeInContext(x.c, W), "");
+        const auto [runs, some, single] = copyTable[q];
+        auto each = [&](int k, unsigned step, auto&& body) {
+          if (copyTable[q][k]) w.loop(zero, x.ci64(copies[q][k].size()), step, "card", body);
+        };
+        each(0, 2, [&, runs](LLVMValueRef i) {
+          w.loop(w.word(runs, i), w.word(runs, w.add(i, x.ci64(1))), W, "card.run", [&](LLVMValueRef e) { w.store(w.load(x.vec(W), w.at(x.f64, cells, e), 8), w.at(x.f64, into, e), 8); });
+        });
+        each(1, 2, [&, some](LLVMValueRef i) {
+          LLVMValueRef e = w.word(some, i), at = w.at(x.f64, into, e), which = LLVMBuildTrunc(b, w.load(x.i32, w.at(x.i32, some, w.add(i, x.ci64(1))), 4), LLVMIntTypeInContext(x.c, W), "");
           w.store(LLVMBuildSelect(b, LLVMBuildBitCast(b, which, LLVMVectorType(x.i1, W), ""), w.load(x.vec(W), w.at(x.f64, cells, e), 8), w.load(x.vec(W), at, 8), ""), at, 8);
         });
-        if (singles[q]) w.loop(zero, x.ci64(singles[q]), 1, "card.entry", [&](LLVMValueRef i) {
-          LLVMValueRef e = w.word(singleTable[q], i);
+        each(2, 1, [&, single](LLVMValueRef i) {
+          LLVMValueRef e = w.word(single, i);
           w.store(w.load(x.f64, w.at(x.f64, cells, e), 8), w.at(x.f64, into, e), 8);
         });
       }
-    if (!modes.empty()) {   // vams_env.flow_mode, if the host asks for it
-      LLVMValueRef env = LLVMGetParam(w.fn, resistOnly ? 9 : 11);
-      LLVMBasicBlockRef has = w.block("env"), copy = w.block("flow_mode"), done = w.block("return");
-      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, env, LLVMConstNull(x.ptr), ""), has, done);
-      LLVMPositionBuilderAtEnd(b, has);
-      LLVMValueRef mode = w.load(x.ptr, w.at(x.i8, env, x.ci64(offsetof(vams_env, flow_mode))), 8);
-      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, mode, LLVMConstNull(x.ptr), ""), copy, done);
-      LLVMPositionBuilderAtEnd(b, copy);
-      LLVMBuildMemCpy(b, mode, 1, modeTable, 1, x.ci64(modes.size()));
-      LLVMBuildBr(b, done);
-      LLVMPositionBuilderAtEnd(b, done);
-    }
+    tellHost(w, LLVMGetParam(w.fn, resistOnly ? 9 : 11), V, LLVMGetParam(w.fn, 1), temperature, abstime, accepted);
     LLVMBuildRet(b, x.ci32(0));
     (resistOnly ? out.resist : out.nodes) = w.fn;
+  }
+  if (batch) {   // (n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs): a circuit per lane, so that every table names whole vectors
+    Writer w = function("_eval_nodes_batch", x.i32, {x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr});
+    const LLVMTypeRef vec = x.vec(W);
+    LLVMValueRef stride = LLVMGetParam(w.fn, 1), V = LLVMGetParam(w.fn, 2), cache = LLVMGetParam(w.fn, 4), accepted = LLVMGetParam(w.fn, 11), coming = LLVMGetParam(w.fn, 12);
+    LLVMValueRef to[kTargets] = {LLVMGetParam(w.fn, 7), LLVMGetParam(w.fn, 8), LLVMGetParam(w.fn, 9), LLVMGetParam(w.fn, 10)};
+    auto wide = [&](LLVMValueRef k) { return LLVMBuildMul(b, k, x.ci64(W), ""); };
+    auto buffer = [&](uint64_t n, const char* label) {
+      LLVMValueRef a = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<uint64_t>(n, 1) * W), label);
+      LLVMSetAlignment(a, 64);
+      return a;
+    };
+    auto own = [&](LLVMValueRef base, LLVMValueRef k) { return w.at(x.f64, base, wide(k)); };
+    LLVMValueRef in = buffer(mostInputs, "inputs"), results = buffer(mostOut, "results"), cells = buffer(mostCache, "cells"), before = buffer(mostMemory, "before"), after = buffer(mostMemory, "after"), held = buffer(W, "held");
+    LLVMValueRef cacheStart = x.table(cacheFrom, ".cache.tile");
+    std::vector<uint32_t> cards[2];
+    for (int q = 0; q < 2; ++q)
+      for (uint32_t e = 0; e < E; ++e)
+        if (carded[q][e]) cards[q].push_back(e);
+    w.loop(zero, LLVMGetParam(w.fn, 0), W, "circuits", [&](LLVMValueRef i) {
+      auto column = [&](LLVMValueRef base, LLVMValueRef k) { return w.at(x.f64, base, w.add(LLVMBuildMul(b, k, stride, ""), i)); };
+      auto copy = [&](LLVMValueRef from, LLVMValueRef into) { w.store(w.load(vec, from, 8), into, 8); };
+      if (std::ranges::contains(written, 0)) w.loop(zero, x.ci64(target.state), 1, "state", [&](LLVMValueRef k) { copy(column(accepted, k), column(coming, k)); });
+      if (F) {
+        w.loop(zero, x.ci64(F), 1, "flow", [&](LLVMValueRef f) { copy(column(V, w.add(f, x.ci64(target.nets))), own(results, w.add(f, x.ci64(flowsAt)))); });
+        w.store(x.constF(1.0, W), own(results, x.ci64(flowsAt + F)), 8);
+      }
+      w.loop(zero, x.ci64(tiles), 1, "tile", [&](LLVMValueRef t) {
+        LLVMValueRef next = w.add(t, x.ci64(1)), firstCell = w.word(cacheStart, t);
+        auto lanes = [&](auto&& body) { w.loop(zero, x.ci64(W), 1, "lane", body); };
+        w.loop(w.word(sliceStart, t), w.word(sliceStart, next), 2, "slices", [&](LLVMValueRef k) {
+          LLVMValueRef into = w.word(sliceTable, k), from = w.word(sliceTable, w.add(k, x.ci64(1)));
+          lanes([&](LLVMValueRef l) { copy(column(V, w.add(from, l)), own(in, w.add(into, l))); });
+        });
+        w.loop(w.word(inputStart, t), w.word(inputStart, next), W + 1, "inputs", [&](LLVMValueRef k) {
+          LLVMValueRef into = w.word(inputTable, k);
+          lanes([&](LLVMValueRef l) { copy(column(V, w.word(inputTable, w.add(w.add(k, l), x.ci64(1)))), own(in, w.add(into, l))); });
+        });
+        for (uint32_t c = 0; c < C; ++c) {
+          const RollClass& r = plan.classes[c];
+          LLVMValueRef base = w.add(LLVMBuildMul(b, t, perTile, ""), x.ci64(size_t(c) * kFields));
+          auto get = [&](Field k) { return w.word(fields, w.add(base, x.ci64(k))); };
+          LLVMValueRef count = get(Count);
+          LLVMBasicBlockRef run = w.block("class"), skip = w.block("next");
+          LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, count, zero, ""), run, skip);
+          LLVMPositionBuilderAtEnd(b, run);
+          // What the class reads of the cache: what its set-up computed, seldom the card itself.
+          const bool readsCard = LLVMGetFirstUse(LLVMGetParam(evaluated[c].nodes, 3)) != nullptr;
+          w.loop(get(readsCard ? Card : Cache), w.add(get(Cache), LLVMBuildMul(b, count, x.ci64(evaluated[c].numCache), "")), 1, "cell",
+                 [&](LLVMValueRef k) { copy(column(cache, k), own(cells, LLVMBuildSub(b, k, firstCell, ""))); });
+          LLVMValueRef variables[2] = {own(before, get(Memory)), own(after, get(Memory))};
+          auto memory = [&](const std::vector<uint8_t>& which, auto&& body) {   // (place in the tile's arrays, cell)
+            for (size_t k = 0; k < which.size(); ++k)
+              if (which[k]) w.loop(zero, get(Own), 1, "variable", [&](LLVMValueRef j) {
+                j = w.add(LLVMBuildMul(b, count, x.ci64(k), ""), j);
+                body(j, w.word(memoryTable, w.add(get(MemoryFrom), j)));
+              });
+          };
+          memory(r.loads, [&](LLVMValueRef j, LLVMValueRef cell) { copy(column(accepted, cell), own(variables[0], j)); });
+          auto cell = [&](Field k) { return own(cells, LLVMBuildSub(b, get(k), firstCell, "")); };
+          LLVMValueRef args[] = {wide(get(Own)), wide(count), own(in, get(Inputs)), cell(Card), cell(Cache), LLVMGetParam(w.fn, 5), LLVMGetParam(w.fn, 6),
+                                 own(results, get(Res)), own(results, get(Chg)), own(results, get(Jr)), own(results, get(Jq)), variables[0], variables[1], LLVMConstNull(x.ptr)};
+          LLVMBuildCall2(b, LLVMGlobalGetValueType(evaluated[c].nodes), evaluated[c].nodes, args, 14, "");
+          memory(r.stores, [&](LLVMValueRef j, LLVMValueRef cell) { copy(own(variables[1], j), column(coming, cell)); });
+          LLVMBuildBr(b, skip);
+          LLVMPositionBuilderAtEnd(b, skip);
+        }
+        LLVMValueRef t2 = LLVMBuildMul(b, t, x.ci64(2), ""), t21 = w.add(t2, x.ci64(1));
+        for (size_t k = 0; k < groups.size(); ++k) {
+          const Group& g = groups[k];
+          if (!to[g.target]) continue;
+          w.loop(w.word(groupRange[k], t2), w.word(groupRange[k], t21), 1, "sum", [&](LLVMValueRef v) {
+            LLVMValueRef line = w.at(x.i32, groupColumns[k], LLVMBuildMul(b, v, x.ci64(g.words), ""));
+            // A row can stand in several lanes, and is added to once: what it held first.
+            if (g.goesOn) lanes([&](LLVMValueRef l) { copy(column(to[g.target], g.slices & 1 ? w.add(w.word(line, zero), l) : w.word(line, l)), own(held, l)); });
+            lanes([&](LLVMValueRef l) {
+              uint32_t word = 0;
+              auto number = [&](uint32_t c) {
+                const bool slice = g.slices >> c & 1;
+                LLVMValueRef p = w.word(line, slice ? x.ci64(word) : w.add(l, x.ci64(word)));
+                word += slice ? 1 : W;
+                return slice ? w.add(p, l) : p;
+              };
+              LLVMValueRef row = number(0), sum = g.goesOn ? w.load(vec, own(held, l), 8) : g.fromZero ? x.constF(0.0, W) : nullptr;
+              for (uint32_t c = 0; c < g.terms; ++c) {
+                LLVMValueRef q = w.load(vec, own(results, number(c + 1)), 8);
+                const bool negative = g.signs >> c & 1;
+                if (!sum) sum = negative ? x.fp(LLVMBuildFNeg(b, q, "")) : q;
+                else sum = x.fp((negative ? LLVMBuildFSub : LLVMBuildFAdd)(b, sum, q, ""));
+              }
+              w.store(sum ? sum : x.constF(0.0, W), column(to[g.target], row), 8);
+            });
+          });
+        }
+        addLongRows(w, t2, t21, to, vec, [&](LLVMValueRef p) { return own(results, p); }, column);
+      });
+      for (int q = 0; q < 2; ++q)
+        if (!cards[q].empty()) {
+          LLVMValueRef which = x.table(cards[q], ".card.batch");
+          w.loop(zero, x.ci64(cards[q].size()), 1, "card", [&](LLVMValueRef k) {
+            LLVMValueRef e = w.word(which, k);
+            copy(column(cache, w.add(e, x.ci64(cardCells[q]))), column(to[ToJr + q], e));
+          });
+        }
+    });
+    if (!modes.empty() || noiseSources) {   // each circuit's own environment, if there are any
+      LLVMValueRef envs = LLVMGetParam(w.fn, 13), some = LLVMBuildICmp(b, LLVMIntNE, envs, LLVMConstNull(x.ptr), "");
+      auto one = [&](size_t n, const char* label) { return LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<size_t>(n, 1)), label); };
+      LLVMValueRef v = one(target.nets + target.flows, "v"), P = one(m.params.size(), "P"), state = one(target.state, "state");
+      w.loop(zero, LLVMBuildSelect(b, some, LLVMGetParam(w.fn, 0), zero, ""), 1, "environment", [&](LLVMValueRef i) {
+        auto fetch = [&](size_t n, LLVMValueRef from, LLVMValueRef into) {
+          w.loop(zero, x.ci64(noiseSources ? n : 0), 1, "fetch", [&](LLVMValueRef k) { w.store(w.load(x.f64, w.at(x.f64, from, w.add(LLVMBuildMul(b, k, stride, ""), i)), 8), w.at(x.f64, into, k), 8); });
+        };
+        fetch(target.nets + target.flows, V, v);
+        fetch(input.params == kNone32 ? m.params.size() : input.params, LLVMGetParam(w.fn, 3), P);
+        fetch(target.state, accepted, state);
+        tellHost(w, w.at(x.i8, envs, LLVMBuildMul(b, i, x.ci64(sizeof(vams_env)), "")), v, P, LLVMGetParam(w.fn, 5), LLVMGetParam(w.fn, 6), state);
+      });
+    }
+    LLVMBuildRet(b, x.ci32(0));
+    out.batch = w.fn;
   }
   return out;
 }
 
-// eval_nodes_batch: instance after instance through eval_nodes, whose components fill the
-// lanes. (The kernels read the parameters from the cache.)
-LLVMValueRef emitRolledBatch(Unit& x, const RollTarget& target, const RolledKernels& kernels, const std::string& name) {
-  const uint32_t N = target.size();
-  LLVMTypeRef params[14] = {x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
-  LLVMValueRef fn = LLVMAddFunction(x.mod, (name + "_eval_nodes_batch").c_str(), LLVMFunctionType(x.i32, params, 14, 0));
-  x.exported(fn);
-  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-  LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
-  LLVMBuilderRef b = x.b;
-  Writer w{x, b, fn, 1};
-  const uint32_t E = static_cast<uint32_t>(target.entries.size());
-  auto buffer = [&](uint32_t n, const char* label) { return LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(n, 1u)), label); };
-  LLVMValueRef v = buffer(N, "v"), cache = buffer(kernels.numCache, "cache"), res = buffer(N, "res"), chg = buffer(N, "chg"), jr = buffer(E, "jr"), jq = buffer(E, "jq"), before = buffer(target.state, "before"), after = buffer(target.state, "after");
-  LLVMValueRef stride = LLVMGetParam(fn, 1), zero = x.ci64(0);
-  std::vector<uint32_t> resist, react;   // the entries that have each part: the others are not touched
-  for (uint32_t e = 0; e < E; ++e) {
-    if (target.entries[e].resist) resist.push_back(e);
-    if (target.entries[e].react) react.push_back(e);
+std::optional<RolledNoise> emitRolledNoise(Unit& x, const RollInput& input, const RollPlan& plan, const NoiseBody& own, const AmirModule& m, const NoisePlan& noise, const NodeTable& table, const StringInterner& strings, const std::string& name) {
+  const uint32_t C = static_cast<uint32_t>(plan.classes.size()), S = static_cast<uint32_t>(noise.sources.size());
+  const uint32_t U = static_cast<uint32_t>(m.nets.size() + m.flows.size()), contribs = static_cast<uint32_t>(own.contributions.size());
+  // The values of the effects, class after class, then a 0 and a 1: where a class begins, and where the value of each effect is.
+  std::vector<uint32_t> from(C + 1, 0), valueOf(noise.cells + contribs + own.slopes.size());
+  for (uint32_t c = 0; c < C; ++c) from[c + 1] = from[c] + plan.classes[c].count * plan.classes[c].contribs;
+  for (uint32_t i = 0; i < plan.component.size(); ++i)
+    if (const uint32_t comp = plan.component[i]; comp != kNone32) {
+      const uint32_t c = plan.classOf[comp];
+      valueOf[input.m.body.insts[i].a - (U + S)] = from[c] + plan.indexOf[comp] * plan.classes[c].contribs + plan.slot[i];
+    }
+  std::vector<uint32_t> sums, args, texts, sources, terms;
+  for (uint32_t k = 0; k < contribs; ++k) sums.insert(sums.end(), {noise.keyOf[own.contributions[k]], valueOf[noise.cells + k]});
+  std::string chars;
+  std::unordered_map<std::string_view, uint32_t> charsOf;
+  for (uint32_t k = 0; k < S; ++k)
+    for (uint32_t j = 0, cell = m.body.insts[noise.sources[k]].b; j < noise.sites[k].isString.size(); ++j, cell = m.body.insts[cell].b) {
+      const uint32_t to = noise.sites[k].firstCell + j;
+      if (!noise.sites[k].isString[j]) {
+        args.insert(args.end(), {to, valueOf[to]});
+        continue;
+      }
+      const ir::Inst& v = m.body.insts[m.body.insts[cell].a];
+      if (static_cast<AOp>(v.op) != AOp::Const) return std::nullopt;
+      const std::string& text = m.strings[static_cast<size_t>(m.consts[v.a])];
+      const auto [at, fresh] = charsOf.try_emplace(text, static_cast<uint32_t>(chars.size()));
+      if (fresh) chars.append(text.c_str(), text.size() + 1);
+      texts.insert(texts.end(), {to, valueOf[to], at->second, static_cast<uint32_t>(text.size())});
+    }
+  {   // vams_env.noise: the coefficient, a sum of slopes; the power and the exponent
+    std::vector<std::array<uint32_t, 2>> of(table.noise.size(), {from[C], from[C]});
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> slopeAt;   // (contribution, call)
+    for (uint32_t k = 0; k < own.slopes.size(); ++k) slopeAt[{own.contributions[own.slopes[k].first], noise.sources[own.slopes[k].second]}] = valueOf[noise.cells + contribs + k];
+    for (const NodeTable::NoiseTerm& t : table.noiseTerms) {
+      const NoisePlan::Site& site = noise.sites[noise.sourceOf[t.call]];
+      of[t.source][0] = valueOf[site.firstCell];
+      if (site.kind == VAMS_NOISE_SITE_FLICKER) of[t.source][1] = site.isString.size() > 1 ? valueOf[site.firstCell + 1] : from[C] + 1;
+      if (const auto slope = slopeAt.find({t.contribution, t.call}); slope != slopeAt.end()) terms.insert(terms.end(), {t.source | (t.reversed ? kNegative : 0), slope->second});
+    }
+    for (const auto& [power, exponent] : of) sources.insert(sources.end(), {power, exponent});
   }
-  LLVMValueRef resistTable = resist.empty() ? nullptr : x.table(resist, ".entries.resist"), reactTable = react.empty() ? nullptr : x.table(react, ".entries.react");
-  w.loop(zero, LLVMGetParam(fn, 0), 1, "instance", [&](LLVMValueRef i) {
-    auto columns = [&](size_t n, LLVMValueRef own, unsigned param, bool out, LLVMValueRef which) {
-      w.loop(zero, x.ci64(n), 1, "columns", [&](LLVMValueRef k) {
-        if (which) k = w.word(which, k);
-        LLVMValueRef here = w.at(x.f64, own, k), there = w.at(x.f64, LLVMGetParam(fn, param), w.add(LLVMBuildMul(b, k, stride, ""), i));
-        w.store(w.load(x.f64, out ? here : there, 8), out ? there : here, 8);
+  const uint64_t room = uint64_t(U) + S + 1 + from[C] + 2;
+  if (room > (1u << 18)) return std::nullopt;   // two megabytes of stack
+
+  std::vector<LLVMValueRef> kernels;
+  for (uint32_t c = 0; c < C; ++c) {
+    const RollClass& r = plan.classes[c];
+    NoisePlan values;   // no source: every contribution is a key
+    values.keyOf.assign(r.sub.body.insts.size(), kNone32), values.sourceOf = values.keyOf;
+    for (uint32_t i = 0; i < values.keyOf.size(); ++i)
+      if (static_cast<AOp>(r.sub.body.insts[i].op) == AOp::ContribFlow) values.keyOf[i] = r.sub.body.insts[i].a - r.inputs;
+    auto k = emitCfgNoiseKernel(x, r.sub, name + "_class" + std::to_string(c), std::vector<std::string>(r.sub.params.size()), strings, values);
+    if (!k) return std::nullopt;
+    LLVMSetVisibility(*k, LLVMDefaultVisibility);
+    LLVMSetLinkage(*k, LLVMInternalLinkage);
+    kernels.push_back(*k);
+  }
+  LLVMBuilderRef b = x.b;
+  auto function = [&](const char* suffix, LLVMTypeRef result, std::vector<LLVMTypeRef> params, bool exported) {
+    LLVMValueRef fn = LLVMAddFunction(x.mod, (name + suffix).c_str(), LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0));
+    if (exported) x.exported(fn);
+    else LLVMSetLinkage(fn, LLVMInternalLinkage), x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
+    x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+    LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
+    return Writer{x, b, fn, 1};
+  };
+  auto array = [&](uint64_t n, const char* label) { return LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<uint64_t>(n, 1)), label); };
+  LLVMValueRef zero = x.ci64(0), null = LLVMConstNull(x.ptr);
+
+  // (x, P, temperature, abstime, prev, probe, X): the unknowns, the sources (the probed one 1; behind the last one when there is none), the values.
+  LLVMValueRef compute;
+  {
+    Writer w = function("_noise_values", x.voidTy, {x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.i32, x.ptr}, false);
+    compute = w.fn;
+    LLVMValueRef P = LLVMGetParam(w.fn, 1), prev = LLVMGetParam(w.fn, 4), probe = LLVMGetParam(w.fn, 5), X = LLVMGetParam(w.fn, 6), values = w.at(x.f64, X, x.ci64(U + S + 1));
+    LLVMBuildMemCpy(b, X, 8, LLVMGetParam(w.fn, 0), 8, x.ci64(8ull * U));
+    LLVMBuildMemSet(b, w.at(x.f64, X, x.ci64(U)), LLVMConstNull(x.i8), x.ci64(8ull * (S + 1)), 8);
+    LLVMValueRef source = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, probe, x.ci32(S), ""), probe, x.ci32(S), "");
+    w.store(LLVMConstReal(x.f64, 1.0), w.at(x.f64, X, w.add(LLVMBuildZExt(b, source, x.i64, ""), x.ci64(U))), 8);
+    w.loop(zero, x.ci64(from[C]), 1, "clear", [&](LLVMValueRef i) { w.store(LLVMConstReal(x.f64, -0.0), w.at(x.f64, values, i), 8); });   // -0 + v is v, whatever v is
+    w.store(LLVMConstReal(x.f64, 0.0), w.at(x.f64, values, x.ci64(from[C])), 8);
+    w.store(LLVMConstReal(x.f64, 1.0), w.at(x.f64, values, x.ci64(from[C] + 1)), 8);
+    for (uint32_t c = 0; c < C; ++c) {
+      const RollClass& r = plan.classes[c];
+      std::vector<uint32_t> cells;
+      for (uint32_t v : r.memory) cells.push_back(input.memory[v].first);
+      LLVMValueRef in = array(r.inputs, "inputs"), card = array(r.cards + r.tables, "card"), before = array(r.loads.size(), "before"), after = array(r.loads.size(), "after");
+      LLVMValueRef net = x.table(r.net, ".noise.nets"), cards = x.table(r.card, ".noise.cards"), constants = x.table(r.constant, ".noise.constants"), memory = x.table(cells, ".noise.variables");
+      w.loop(zero, x.ci64(r.count), 1, "component", [&](LLVMValueRef i) {
+        auto fetch = [&](size_t n, LLVMValueRef which, LLVMValueRef base, LLVMValueRef to) {   // to[k] = base[which[i n + k]]
+          LLVMValueRef row = LLVMBuildMul(b, i, x.ci64(n), "");
+          w.loop(zero, x.ci64(n), 1, "fetch", [&](LLVMValueRef k) { w.store(w.load(x.f64, w.at(x.f64, base, w.word(which, w.add(row, k))), 8), w.at(x.f64, to, k), 8); });
+        };
+        fetch(r.inputs, net, X, in);
+        fetch(r.cards, cards, P, card);
+        fetch(r.loads.size(), memory, prev, before);
+        if (r.tables) LLVMBuildMemCpy(b, w.at(x.f64, card, x.ci64(r.cards)), 8, w.at(x.f64, constants, LLVMBuildMul(b, i, x.ci64(r.tables), "")), 8, x.ci64(8ull * r.tables));
+        LLVMValueRef to = w.at(x.f64, values, w.add(LLVMBuildMul(b, i, x.ci64(r.contribs), ""), x.ci64(from[c])));
+        LLVMValueRef a[14] = {in, card, LLVMGetParam(w.fn, 2), LLVMGetParam(w.fn, 3), LLVMConstReal(x.f64, 0.0), x.ci32(0), before, after, null, null, null, x.ci32(~0u), to, null};
+        LLVMBuildCall2(b, LLVMGlobalGetValueType(kernels[c]), kernels[c], a, 14, "");
       });
-    };
-    columns(N, v, 2, false, nullptr);
-    columns(kernels.numCache, cache, 4, false, nullptr);
-    if (target.state) columns(target.state, before, 11, false, nullptr);
-    LLVMValueRef null = LLVMConstNull(x.ptr);
-    LLVMValueRef args[12] = {v, null, cache, LLVMGetParam(fn, 5), LLVMGetParam(fn, 6), res, chg, jr, jq, target.state ? before : null, target.state ? after : null, null};
-    LLVMTypeRef types[12] = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
-    LLVMBuildCall2(b, LLVMFunctionType(x.i32, types, 12, 0), kernels.nodes, args, 12, "");
-    columns(N, res, 7, true, nullptr);
-    columns(N, chg, 8, true, nullptr);
-    columns(resist.size(), jr, 9, true, resistTable);
-    columns(react.size(), jq, 10, true, reactTable);
-    if (target.state) columns(target.state, after, 12, true, nullptr);
-  });
-  LLVMBuildRet(b, x.ci32(0));
-  return fn;
+    }
+    LLVMBuildRetVoid(b);
+  }
+  RolledNoise out;
+  auto value = [&](const Writer& w, LLVMValueRef values, LLVMValueRef which, LLVMValueRef i) { return w.load(x.f64, w.at(x.f64, values, w.word(which, i)), 8); };
+  {
+    Writer w = function("_eval_noise", x.i32, {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.i32, x.ptr, x.ptr}, true);   // (x, P, temperature, abstime, dt, flags, prev, next, residual, jacobian, env, probe, sums, args)
+    out.eval = w.fn;
+    LLVMValueRef X = array(room, "x"), values = w.at(x.f64, X, x.ci64(U + S + 1));
+    LLVMValueRef a[7] = {LLVMGetParam(w.fn, 0), LLVMGetParam(w.fn, 1), LLVMGetParam(w.fn, 2), LLVMGetParam(w.fn, 3), LLVMGetParam(w.fn, 6), LLVMGetParam(w.fn, 11), X};
+    LLVMBuildCall2(b, LLVMGlobalGetValueType(compute), compute, a, 7, "");
+    auto cell = [&](LLVMValueRef which, LLVMValueRef i) { return w.at(x.f64, LLVMGetParam(w.fn, 13), LLVMBuildMul(b, w.word(which, i), x.ci64(2), "")); };
+    LLVMValueRef sumTable = x.table(sums, ".noise.sums"), argTable = x.table(args, ".noise.args"), one = x.ci64(1);
+    w.loop(zero, x.ci64(sums.size()), 2, "sum", [&](LLVMValueRef i) {
+      LLVMValueRef to = w.at(x.f64, LLVMGetParam(w.fn, 12), w.word(sumTable, i));
+      w.store(x.fp(LLVMBuildFAdd(b, w.load(x.f64, to, 8), value(w, values, sumTable, w.add(i, one)), "")), to, 8);
+    });
+    w.loop(zero, x.ci64(args.size()), 2, "arg", [&](LLVMValueRef i) { w.store(value(w, values, argTable, w.add(i, one)), cell(argTable, i), 8); });
+    if (!texts.empty()) {   // a text: the bits of its address, then its length; nothing of a call that does not run
+      LLVMValueRef textTable = x.table(texts, ".noise.texts"), all = x.cstring(chars);
+      w.loop(zero, x.ci64(texts.size()), 4, "text", [&](LLVMValueRef i) {
+        LLVMValueRef to = cell(textTable, i), runs = LLVMBuildFCmp(b, LLVMRealUNE, value(w, values, textTable, w.add(i, one)), LLVMConstReal(x.f64, 0.0), "");
+        LLVMValueRef at = LLVMBuildPtrToInt(b, w.at(x.i8, all, w.word(textTable, w.add(i, x.ci64(2)))), x.i64, ""), size = LLVMBuildUIToFP(b, w.word(textTable, w.add(i, x.ci64(3))), x.f64, "");
+        w.store(LLVMBuildSelect(b, runs, at, zero, ""), to, 8);
+        w.store(LLVMBuildSelect(b, runs, size, LLVMConstReal(x.f64, 0.0), ""), w.at(x.f64, to, one), 8);
+      });
+    }
+    LLVMBuildRet(b, x.ci32(0));
+  }
+  {
+    Writer w = function("_noise_sources", x.voidTy, {x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr}, false);
+    out.sources = w.fn;
+    LLVMValueRef X = array(room, "x"), values = w.at(x.f64, X, x.ci64(U + S + 1)), to = LLVMGetParam(w.fn, 5), one = x.ci64(1), three = x.ci64(3);
+    LLVMValueRef a[7] = {LLVMGetParam(w.fn, 0), LLVMGetParam(w.fn, 1), LLVMGetParam(w.fn, 2), LLVMGetParam(w.fn, 3), LLVMGetParam(w.fn, 4), x.ci32(~0u), X};
+    LLVMBuildCall2(b, LLVMGlobalGetValueType(compute), compute, a, 7, "");
+    LLVMValueRef sourceTable = x.table(sources, ".noise.sources"), termTable = x.table(terms, ".noise.slopes");
+    w.loop(zero, x.ci64(sources.size() / 2), 1, "source", [&](LLVMValueRef k) {
+      LLVMValueRef own = w.at(x.f64, to, LLVMBuildMul(b, k, three, "")), row = LLVMBuildMul(b, k, x.ci64(2), "");
+      w.store(LLVMConstReal(x.f64, 0.0), own, 8);
+      w.store(value(w, values, sourceTable, row), w.at(x.f64, own, one), 8);
+      w.store(value(w, values, sourceTable, w.add(row, one)), w.at(x.f64, own, x.ci64(2)), 8);
+    });
+    w.loop(zero, x.ci64(terms.size()), 2, "slope", [&](LLVMValueRef i) {
+      LLVMValueRef k = w.word(termTable, i), own = w.at(x.f64, to, LLVMBuildMul(b, LLVMBuildAnd(b, k, x.ci64(kNegative - 1), ""), three, "")), v = value(w, values, termTable, w.add(i, one));
+      LLVMValueRef sum = w.load(x.f64, own, 8);
+      w.store(LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntSLT, k, zero, ""), x.fp(LLVMBuildFSub(b, sum, v, "")), x.fp(LLVMBuildFAdd(b, sum, v, "")), ""), own, 8);
+    });
+    LLVMBuildRetVoid(b);
+  }
+  if (x.opt.emit == EmitKind::Osdi) {   // (V, P, cache, temperature, abstime, prev, next, env)
+    Writer w = function("_observe", x.voidTy, {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr}, true);
+    out.observe = w.fn;
+    LLVMValueRef to = w.load(x.ptr, w.at(x.i8, LLVMGetParam(w.fn, 7), x.ci64(offsetof(vams_env, noise))), 8);
+    LLVMValueRef a[6] = {LLVMGetParam(w.fn, 0), LLVMGetParam(w.fn, 1), LLVMGetParam(w.fn, 3), LLVMGetParam(w.fn, 4), LLVMGetParam(w.fn, 5), to};
+    LLVMBuildCall2(b, LLVMGlobalGetValueType(out.sources), out.sources, a, 6, "");
+    LLVMBuildRetVoid(b);
+  }
+  return out;
 }
 
 // <m>_param_setup (vams_model.param_setup) of a module whose parameters repeat.

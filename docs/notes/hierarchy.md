@@ -28,30 +28,44 @@ the body, and that needs no new representation: 1,000 comparators with their dig
 * Bits: `rerolled_instances_have_their_own_variables`. Run time against straight-line code, one circuit, AVX-512: 30 cells with three variables 504 -> 251 ns; 300 comparators and RC cells 4.35 -> 3.65 us.
 
 ## When a body is re-rolled, and what its loops cost (December 25)
-* From 2,000 / lanes instructions on (`leastToRoll`; `bodySize`, without derivatives): 250 with AVX-512, 500 with AVX2, 1,000 with SSE. Below, straight-line code compiles in about a second at
-  most and is as fast or faster. eval_nodes, straight-line against re-rolled at 8 lanes: 20 comparators with an RC cell 170 / 138 ns, 30: 264 / 188, 100: 746 / 703, 10 MOS-like cells 307 / 278,
-  20: 629 / 447, 50 voltage sources 150 / 130, 40 cells with an `if` 263 / 227. At 4 lanes 0.8 to 1.45 at the threshold and 1 from twice its size on; at 2 lanes up to 1.9, and 0.9 at three times its size, for a tenth of the compile time.
-* What made small bodies slow was never the class kernels but the sums. Rows with sums of one shape were added in vectors from 16 rows on only; the scalar loop for the others mispredicts a branch per
-  row. It is two rows now (12 MOS-like cells 634 -> 235 ns).
-* **What the card decides of JR and JQ stands in the cache** (`carded`; `<m>_card`, which the set-up calls), an evaluation copies it by vectors under a mask: linear cells have hardly anything else.
-  A flow's +1 and -1 are among it. One such entry alone in a vector stays a sum.
-* **Flows of voltage sources** are added to their rows by vectors, in rounds of different rows (`rounds`), so that a row still gets them in the order of the body.
+* **The rule** (`worthRolling`): size times lanes filled is 2,000 (`rollSize`: `bodySize` without derivatives, 8 per branch flow that is an unknown), and at least 13 of 20 lanes are filled, counted by
+  instructions, or from 4,096 instructions on 9 of 20. So 250 instructions at 8 lanes if all are filled, 500 at 4, 1,000 at 2. Measured on 65 circuits (ladders, MOS-like, bipolar and
+  mixed cells, `if` cells, comparators, sources, grids, 4 to 64 kinds of cell with 1 to 12 of each) at 8, 4 and 2 lanes, `eval_nodes` and `_resist`, load 3 to 5: nothing re-rolled is slower than 1.05 but a chain
+  of 500 ideal voltage sources (1.08 to 1.16; its straight-line code takes 19 s to compile). What is re-rolled takes 0.28 to 0.96 of the time at 8 lanes, 0.27 to 0.97 at 4, 0.25 to 1.05 at 2.
+* **What made small bodies slow**, each found by counting instructions per loop (callgrind, 100 voltage sources at 2 lanes: 9,700 instructions an evaluation, now 2,100; straight-line 1,800):
+  * lanes that are not filled: 3 of 8 cost 1.1 to 1.4, 2 of 8 1.5 to 2.6. No code cures that, only the rule;
+  * flows of sources were added to their rows afterwards, with a second gather and scatter. They are terms of the sums now (`flowsAt`);
+  * the equations of sources were taken for unknown until the evaluation. `EntryTimes::equation` says when they are known; they stand in the set-up cache like the other entries the card decides;
+  * a class that is linear computed its part of the matrix, which nobody read (`emitClassKernels(..., matrix = false)`);
+  * whole vectors of the cached matrix are copied in runs, not under masks; gathers of fewer than 8 lanes are loads one by one (AVX2's own were slower).
+* Rows with sums of one shape are added in vectors from two rows on: the scalar loop for the others mispredicts a branch per row.
+* **What the card decides of JR and JQ stands in the cache** (`carded`; `<m>_card`, which the set-up calls), an evaluation copies it: linear cells have hardly anything else. One such entry alone in a
+  vector stays a sum.
+* **Batches** take one circuit per lane over the same tables, so every table entry names a whole vector and nothing is gathered. Before, circuit after circuit was copied out of the batch and back:
+  4 to 12 times the time of straight-line lanes. Now, 64 circuits, AVX-512: 0.64 to 1.2 from 48 MOS-like cells, 200 RC cells or 100 sources on, 1.3 to 1.7 for the smallest and the linear ones (24 to 48 RC-diode cells, 80 to
+  200 resistors); AVX2 0.66 to 1.45.
+* Refused still: a source of potential beside another branch over the same two nets (LRM 3.12, `keyed` with a flow), a store under a condition.
 
 ## Compact models in a circuit (December 25)
-Circuits of EKV 2.6 transistors, straight-line against re-rolled, AVX-512, one circuit; the bits are the same (24 of them, 200 operating points):
+Circuits of EKV 2.6 transistors, straight-line against re-rolled, AVX-512; the bits are the same:
 
-| transistors | compile, s | tran, us | dc, us |
+| transistors | compile, s | one circuit, us | 64 at once, us each |
 |---|---|---|---|
-| 24 | 10.2 / 2.4 | 97 / 6.6 | 105 / 4.7 |
-| 64 | 27.1 / 4.4 | 574 / 44 | |
+| 8 | 6.9 / 2.0 | 8.4 / 4.2 | 2.5 / 3.1 |
+| 16 | 7.5 / 2.2 | 40 / 6.6 | 58 / 9.4 |
+| 24 | 12.9 / 2.2 | 185 / 7.1 | 200 / 14 |
+| 64 | 29 / 3.0 | | |
+| 1,024 | 199 / 10.6 (2.5 GB / 1.46 GB) | | |
 
 * What stood in the way: a noise call (0 but in eval_noise), a contribution to one of several branches over a pair of nets without a flow of its own (the same as one to its nets), `$vt(T)` as a call
   (it is lowered to its formula now), and which ddt() of a class are unknowns (`ClassKernels::implicit` lists them).
-* **Large circuits only** (`flattened`: 65 unknowns and 4,096 instructions, some 22 transistors). A batch of small circuits takes one circuit per lane; re-rolled it takes them one after the other and has to copy
-  each out of the batch: 8 transistors, 64 circuits at once, 2.1 -> 5.4 us per circuit, 1,024 at once 5.2 -> 20 us, though one alone goes from 6.0 to 1.8 us. A large circuit had no lanes in a batch
-  either (24 transistors, 64 at once: 133 -> 54 us).
-* What is left: `eval_noise` is straight-line code for all instances. In a circuit of 1,024 transistors (200 s, 2.5 GB; tran 0.61 ms, dc 0.57 ms) it is 9 MB of code, whose register allocation takes two
-  thirds of the time (`LiveRange::isLiveAtIndexes`: quadratic in the calls a value lives across). A class of noise kernels would end that.
+* **Noise** (`NoiseBody`, `emitRolledNoise`): a noise call is read like the potential of a further net, and what is asked for are effects: the arguments of the calls, the contributions, and their slopes by each
+  call (`addNoiseSlopes`: products, sums, quotients and selections; anything else, and the circuit stays straight-line code). One scalar kernel per class, `emitCfgNoiseKernel` with every contribution as a key, one component after the
+  other. `eval_noise` adds the contributions to their keys in the order of the body; `<m>_noise_sources` fills `vams_env.noise` (coefficient, power, exponent). The node kernels call that if a host has the array; an OSDI
+  library asks for it when the simulator does (`observe`). **Commit 10a8ab44 had left that out: a re-rolled circuit with noise reported none** by `load_noise` and the contract's `noise_psd`.
+* The structure of the generators (`noiseStructure`) is linear in the contributions, and the sets of `ReadBeforeAssigned` and `LiveInLoops` lie over each other instead of being copied: the variables of named blocks stand
+  behind all others, so that a window reached over the whole design (0.8 GB for 1,024 transistors).
+* The point form of an executable and the small-signal kernel are still straight-line code.
 
 ## Tables (Unit::table, Texts in llvm_unit.h)
 A table without addresses is one constant of bytes, laid out as the C structure that reads it; names are one constant, and tables of addresses in it. LLVM still reads and writes a byte in about 150
@@ -61,5 +75,5 @@ instructions each (bitcode), 8 % of the 1,000 cells; constants of 64-bit words a
 with each other. `vamsc-bench --source scale-SHAPE:N` prints one.
 
 ## README
-* Compile and run time: circuits of compact models with noise (EKV 2.6) are re-rolled from some 22 transistors on: 64 of them compile in 4.4 s instead of 27 and evaluate 12 times as fast (AVX-512).
+* Compile and run time: circuits of compact models with noise (EKV 2.6) are re-rolled from some 8 transistors on: 64 of them compile in 3.0 s instead of 29, 1,024 in 11 s instead of 199.
 * The table of recommendations: `ir/dataflow.h` is gone, its last client was the bit matrix of dominators.

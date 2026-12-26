@@ -73,7 +73,7 @@ std::string scaleSource(const std::string& shape, size_t n) {
   std::string s = kDisciplines + "module r(a, b);\n  inout a, b; electrical a, b;\n  parameter real g = 1m;\n";
   if (shape == "conditions")
     s += "  real x, y, q;\n  analog begin\n    x = V(a, b);\n    if (x > 1) x = 1;\n    if (x < 0) y = x; else y = g * x;\n    q = ddt(1p * y);\n    I(a, b) <+ y + q * q;\n  end\nendmodule\n";
-  else if (shape == "sources") s += "  electrical m;\n  analog begin V(a, m) <+ 0; I(m, b) <+ g * V(m, b); end\nendmodule\n";
+  else if (shape == "sources") s += "  electrical m;\n  analog begin V(a, m) <+ 0; I(m, b) <+ g * V(m, b) + white_noise(1e-20 * g, \"r\"); end\nendmodule\n";
   else s += "  analog I(a, b) <+ g * V(a, b);\nendmodule\n";
   const std::string last = num(n), end = num(n - 1);
   if (shape == "tops") {

@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "../../runtime/vams_device.h"
+#include "../ir/amir_rebuild.h"
 #include "vams/base/pair_table.h"
 #include "llvm_unit.h"
 #include "reroll.h"
@@ -565,10 +566,64 @@ Reroll rerolling() {
   const char* v = std::getenv("VAMSC_REROLL");
   return !v ? Reroll::WhereItPays : *v == '0' ? Reroll::Off : *v == 'a' ? Reroll::All : Reroll::WhereItPays;
 }
+// The slopes of the contributions of a NoiseBody by the noise calls, as further effects. False: one is not linear in a call.
+bool addNoiseSlopes(AmirModule& open, NoiseBody& own, uint32_t firstSource, uint32_t firstCell, uint32_t firstContribution) {
+  using Slopes = std::vector<std::pair<uint32_t, uint32_t>>;   // (source, value), sorted
+  std::vector<Slopes> slope(open.body.insts.size());
+  const uint32_t firstSlope = firstContribution + static_cast<uint32_t>(own.contributions.size());
+  bool linear = true;
+  rebuildAmir(
+      open,
+      [&](AmirBuilder& b, const AmirModule& old, uint32_t i, uint32_t, const uint32_t* now) {
+        const ir::Inst& in = old.body.insts[i];
+        const ir::OpInfo& oi = kAmirOps[in.op];
+        static const Slopes kNoSlopes;
+        auto of = [&](ir::Operand kind, uint32_t v) -> const Slopes& { return (kind == ir::Operand::V || kind == ir::Operand::O) && v != kNone32 ? slope[v] : kNoSlopes; };
+        const Slopes &p = of(oi.a, in.a), &q = of(oi.b, in.b), &r = of(oi.c, in.c);
+        auto real = [&](AOp op, uint32_t x, uint32_t y = kNone32, uint32_t z = kNone32) { return b.value(op, Type::Real, x, y, z); };
+        auto merge = [&](const Slopes& x, const Slopes& y, auto&& made) {   // made(value or kNone32, value or kNone32)
+          Slopes out;
+          for (size_t j = 0, k = 0; j < x.size() || k < y.size();) {
+            const uint32_t s = std::min(j < x.size() ? x[j].first : kNone32, k < y.size() ? y[k].first : kNone32);
+            const uint32_t a = j < x.size() && x[j].first == s ? x[j++].second : kNone32, c = k < y.size() && y[k].first == s ? y[k++].second : kNone32;
+            out.emplace_back(s, made(a, c));
+          }
+          return out;
+        };
+        const AOp op = static_cast<AOp>(in.op);
+        if (op == AOp::Potential && in.a != kNone32 && in.a >= firstSource && in.a < firstCell) slope[i] = {{in.a - firstSource, b.constant(1.0)}};
+        if (p.empty() && q.empty() && r.empty()) return;
+        switch (op) {
+          case AOp::Neg: slope[i] = merge(p, {}, [&](uint32_t t, uint32_t) { return real(AOp::Neg, t); }); break;
+          case AOp::Add: slope[i] = merge(p, q, [&](uint32_t t, uint32_t u) { return t == kNone32 ? u : u == kNone32 ? t : real(AOp::Add, t, u); }); break;
+          case AOp::Sub: slope[i] = merge(p, q, [&](uint32_t t, uint32_t u) { return t == kNone32 ? real(AOp::Neg, u) : u == kNone32 ? t : real(AOp::Sub, t, u); }); break;
+          case AOp::Mul:
+            linear &= p.empty() || q.empty();
+            slope[i] = merge(p, q, [&](uint32_t t, uint32_t u) { return t != kNone32 ? real(AOp::Mul, t, now[in.b]) : real(AOp::Mul, now[in.a], u); });
+            break;
+          case AOp::Div:
+            linear &= q.empty();
+            slope[i] = merge(p, {}, [&](uint32_t t, uint32_t) { return real(AOp::Mul, t, real(AOp::Div, b.constant(1.0), now[in.b])); });
+            break;
+          case AOp::Select: slope[i] = merge(q, r, [&](uint32_t t, uint32_t u) { return real(AOp::Select, now[in.a], t == kNone32 ? b.zero() : t, u == kNone32 ? b.zero() : u); }); break;
+          case AOp::ContribFlow:
+            for (const auto& [s, t] : r)
+              if (in.a >= firstContribution) {
+                b.effect(AOp::ContribFlow, firstSlope + static_cast<uint32_t>(own.slopes.size()), kNone32, t);
+                own.slopes.emplace_back(in.a - firstContribution, s);
+              }
+            break;
+          default: linear &= in.type != Type::Real; break;
+        }
+      },
+      kNoReplacement);
+  open.nets.resize(firstSlope + own.slopes.size(), open.name);
+  return linear;
+}
 // A module made ready to be cut up (reroll.h): one block, a branch flow that is an unknown read like the potential of a
 // net behind the nets, so that conditions can become selections, and a variable in memory as RollInput::memory says.
-// Null: something in it does not allow that.
-std::optional<AmirModule> bodyToRoll(const AmirModule& m) {
+// Null: something in it does not allow that. With `noise`: NoiseBody.
+std::optional<AmirModule> bodyToRoll(const AmirModule& m, const NoisePlan* noise = nullptr, NoiseBody* own = nullptr) {
   if (std::ranges::any_of(m.flows, &AmirModule::FlowBranch::port)) return std::nullopt;
   if (std::ranges::any_of(m.memory, [](const AmirModule::MemoryVar& v) { return v.count != 1 || v.type == Type::String || v.type == Type::Long; })) return std::nullopt;
   AmirModule open = m;
@@ -585,11 +640,31 @@ std::optional<AmirModule> bodyToRoll(const AmirModule& m) {
         ir::Inst& in = open.body.insts[i];
         const AOp op = static_cast<AOp>(in.op);
         if (op != AOp::Load && op != AOp::Store) continue;
-        if (stored[in.a] || (op == AOp::Store && !after.dominates(k, 0))) return std::nullopt;
+        if (stored[in.a] || (op == AOp::Store && !noise && !after.dominates(k, 0))) return std::nullopt;
         if (op == AOp::Load) in = ir::Inst{static_cast<uint8_t>(AOp::Param), in.type, in.flags, firstLoad + in.a, kNone32, kNone32};
-        else stored[in.a] = 1, in = ir::Inst{static_cast<uint8_t>(AOp::ContribFlow), in.type, in.flags, firstStore + in.a, kNone32, in.c};
+        else if (stored[in.a] = 1; noise) in = open.body.insts[0];
+        else in = ir::Inst{static_cast<uint8_t>(AOp::ContribFlow), in.type, in.flags, firstStore + in.a, kNone32, in.c};
       }
     open.memory.clear(), open.outputs.clear();
+  }
+  const uint32_t firstCell = noise ? firstStore + static_cast<uint32_t>(noise->sources.size()) : 0, firstContribution = noise ? firstCell + noise->cells : 0;
+  if (noise) {
+    rebuildAmir(
+        open,
+        [&](AmirBuilder& b, const AmirModule& old, uint32_t i, uint32_t, const uint32_t* now) {
+          if (noise->sourceOf[i] == kNone32) return;
+          const NoisePlan::Site& site = noise->sites[noise->sourceOf[i]];
+          for (uint32_t j = 0, cell = old.body.insts[i].b; j < site.isString.size(); ++j, cell = old.body.insts[cell].b)
+            b.effect(AOp::ContribFlow, firstCell + site.firstCell + j, kNone32, site.isString[j] ? b.constant(1.0) : now[old.body.insts[cell].a]);
+        },
+        [&](AmirBuilder& b, const AmirModule& old, uint32_t i, uint32_t, uint32_t, uint32_t c) {
+          const AOp op = static_cast<AOp>(old.body.insts[i].op);
+          if (noise->keyOf[i] != kNone32) return own->contributions.push_back(i), b.effect(AOp::ContribFlow, firstContribution + static_cast<uint32_t>(own->contributions.size()) - 1, kNone32, c);
+          if (noise->sourceOf[i] != kNone32) return b.value(AOp::Potential, Type::Real, firstStore + noise->sourceOf[i]);
+          const bool unasked = op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed || op == AOp::JacResist || op == AOp::JacReact;
+          return op == AOp::Ddt || unasked ? b.zero() : kNone32;   // (ddt: 0 at an operating point)
+        });
+    open.nets.resize(firstContribution + own->contributions.size(), m.name);
   }
   DiagSink scratch(nullptr);
   PassContext ctx{scratch};
@@ -615,6 +690,7 @@ std::optional<AmirModule> bodyToRoll(const AmirModule& m) {
   runSimplify(open, ctx);
   runDce(open, ctx);
   if (open.body.blocks.size() != 1 || !verifyAmir(open)) return std::nullopt;
+  if (noise && !addNoiseSlopes(open, *own, firstStore, firstCell, firstContribution)) return std::nullopt;
   return open;
 }
 }  // namespace
@@ -698,15 +774,35 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       }
       std::optional<RolledKernels> rolled;
       RollTarget target;
-      // (An OSDI device leaves to an observer what no equation reads: splitObservers. What holds compact models, by their noise or their
-      // branches side by side, is re-rolled as a large circuit only: a batch of small ones takes a circuit per lane, which is faster.)
-      if (cfgGap.empty() && o.gpu.empty() && !(osdi && !in.analog->memory.empty()) && rerolling() != Reroll::Off &&
-          (rerolling() == Reroll::All || (bodySize(*in.analog) >= leastToRoll(x.target.vectorWidth) && ((!analog.needsEnv && in.analog->keyed.empty()) || flattened(*in.analog)))))
+      const bool all = rerolling() == Reroll::All;
+      const uint32_t lanes = std::max(x.target.vectorWidth, 1u);
+      const size_t size = rollSize(*in.analog);
+      const bool noisy = std::ranges::any_of(in.analog->body.insts, [](const ir::Inst& i) { return static_cast<AOp>(i.op) == AOp::CallN && info(static_cast<Builtin>(i.a)).cls == BuiltinClass::Noise; });
+      RolledNoise rolledNoise;
+      auto rollInput = [&](const AmirModule& open, std::span<const AmirModule::FlowBranch> flows, size_t nets) {
+        return RollInput{open, flows, static_cast<uint32_t>(nets), in.analog->memory, static_cast<uint32_t>(in.analog->params.size())};
+      };
+      // (An OSDI device leaves to an observer what no equation reads: splitObservers.)
+      if (cfgGap.empty() && o.gpu.empty() && !(osdi && !in.analog->memory.empty()) && rerolling() != Reroll::Off && (all || size * lanes >= 2000))
         if (auto open = bodyToRoll(*in.analog)) {
-          nodeTable = cfgNodeTableOf(*in.analog, strings);
-          const RollInput body{*open, in.analog->flows, static_cast<uint32_t>(in.analog->nets.size()), in.analog->memory, static_cast<uint32_t>(in.analog->params.size())};
-          target = RollTarget{nodeTable.entries, nodeTable.nets, nodeTable.flows, nodeTable.implicit, nodeTable.state};
-          if (auto plan = planRoll(body, rerolling() == Reroll::All)) rolled = emitRolled(x, body, target, *plan, strings, name);
+          const RollInput body = rollInput(*open, in.analog->flows, in.analog->nets.size());
+          auto plan = planRoll(body, all);
+          if (plan && !all && !worthRolling(*plan, size, lanes)) plan.reset();
+          if (plan) {
+            nodeTable = cfgNodeTableOf(*in.analog, strings);
+            target = RollTarget{nodeTable.entries, nodeTable.nets, nodeTable.flows, nodeTable.implicit, nodeTable.state};
+          }
+          if (NoisePlan np; plan && noisy && !(np = cfgNoisePlan(*in.analog, strings)).empty()) {   // the kernels have to tell it, or they are of no use
+            NoiseBody own;
+            if (auto noise = bodyToRoll(*in.analog, &np, &own)) {
+              const RollInput noiseBody = rollInput(*noise, {}, noise->nets.size());
+              if (auto noisePlan = planRoll(noiseBody, true))
+                if (auto r = emitRolledNoise(x, noiseBody, *noisePlan, own, *in.analog, np, nodeTable, strings, name)) rolledNoise = *r, analog.noisePlan = std::move(np);
+            }
+            if (!rolledNoise.sources) plan.reset();
+          }
+          if (plan) rolled = emitRolled(x, body, target, *plan, strings, name, osdi ? nullptr : rolledNoise.sources, !osdi);
+          if (!rolled) rolledNoise = {};
         }
       if (rolled) {
         analog.cache = rolled->numCache;
@@ -714,7 +810,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.setup = rolled->setup;
         analog.nodes = rolled->nodes;
         analog.nodesResist = rolled->resist;
-        if (!osdi) analog.nodesBatch = emitRolledBatch(x, target, *rolled, name);
+        analog.nodesBatch = rolled->batch;
+        if ((observe = rolledNoise.observe)) nodeTable.observed = 1;   // (it writes no variable: the modules with any are not re-rolled here)
       } else if (cfgGap.empty()) {
         auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults, true, instanceParams(*in.analog, in.hir, strings));
         if (!cfg) return failed("the node kernels: " + cfg.error());
@@ -746,8 +843,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.smallSignal = *ss;
       }
       // The noise generators (Device::noise): eval_noise, in every kind of output.
-      const bool noisy = std::ranges::any_of(in.analog->body.insts, [](const ir::Inst& i) { return static_cast<AOp>(i.op) == AOp::CallN && info(static_cast<Builtin>(i.a)).cls == BuiltinClass::Noise; });
-      if (pointGap.empty() && noisy) {
+      if (rolledNoise.eval) {
+        analog.noise = rolledNoise.eval;
+      } else if (pointGap.empty() && noisy) {
         NoisePlan np = cfgNoisePlan(*analog.source, strings);
         if (!np.empty()) {
           auto nf = emitCfgNoiseKernel(x, *analog.source, name, textDefaults, strings, np, whole ? nodeTable.state : kNone32);

@@ -4,6 +4,7 @@
 module noise_condition(p, a, b, c, d);
   inout p, a, b, c, d;
   electrical p, a, b, c, d, u, w;
+  branch (d) hum;
   parameter integer sel = 0;
   parameter integer mode = 0;
   parameter real level = 2e-18;
@@ -42,6 +43,8 @@ module noise_condition(p, a, b, c, d);
     over = 0.0;
     I(a, c) <+ over;
     I(c) <+ -0.0 * white_noise(pw, "minus zero");
+    I(hum) <+ white_noise(pw, "read back");
+    if (sel == 1) I(b, c) <+ -4.0 * I(hum);
     if (sel == 1) I(a) <+ s;
     if (V(p) > 0.5) I(b) <+ 2.0 * s;
   end

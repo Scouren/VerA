@@ -455,6 +455,9 @@ noise_val: std.AutoHashMapUnmanaged(u32, Mir.Value) = .empty,
 /// carries the generator, read back into `NoiseSrc.coeff` at the end of the
 /// block. A source under a condition (§5.8) is 0 on every path past it.
 noise_places: std.AutoHashMapUnmanaged(struct { row: u32, id: u32 }, Ssa.Place) = .empty,
+/// §5.4.2.2 the contribution whose retained flow a branch access read, by
+/// `Ast.ExprId`: its noise is in the value read, so `noiseSrcsOf` collects it.
+flow_reads: std.AutoHashMapUnmanaged(u32, u32) = .empty,
 /// `contrib.scanFinite`'s per-value answers for the `<+` being checked;
 /// cleared per statement, since a later alias can change a fold.
 finite_scan: std.AutoHashMapUnmanaged(Mir.Value, lower_finite.FiniteScan) = .empty,

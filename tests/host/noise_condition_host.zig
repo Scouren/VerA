@@ -128,6 +128,16 @@ test "a factor of minus zero is a literal Zig takes" {
     try expectAll("minus zero", &.{.{ .at = .{}, .want = 0 }});
 }
 
+test "§5.4.2.2 the noise of a branch whose flow another reads is on both" {
+    // Row 0 is the pair b, c, which the module met first; row 1 the branch itself.
+    try expectAll("read back", &.{
+        .{ .at = .{}, .want = 0 },            .{ .at = .{}, .want = 1, .nth = 1 },
+        .{ .at = .{ .sel = 1 }, .want = -4 }, .{ .at = .{ .sel = 1 }, .want = 1, .nth = 1 },
+    });
+    const gens = D.noise_gens;
+    try std.testing.expectEqual(gens[Heard.row("read back", 0)].source, gens[Heard.row("read back", 1)].source);
+}
+
 test "§4.6.3 a stimulus" {
     const rows = [_]struct { at: Point, a: f64, b: f64 }{
         .{ .at = .{}, .a = 0, .b = 0 },

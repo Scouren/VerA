@@ -91,6 +91,19 @@ pub fn noiseSrcsOf(self: *const Lower, e: Ast.ExprId, out: *std.ArrayList(NoiseS
             const srcs = self.var_noise.get(self.file.str(ex.strOf(e))) orelse return;
             for (srcs) |s| try addNoiseSrc(self.arena, out, s);
         },
+        // §5.4.2.2 the flow of a source branch, read back: what was contributed
+        // to it is in the value, its noise too (PSP's `g * I(noise_branch)`).
+        // ponytail: not the §5.6.6 implicit form, `I(b) <+ .. I(b)`, whose flow is
+        // a solver unknown: noise on `b` is missing from that unknown's own row
+        // (codegen's `FreeFlow`). A `noise_gens` row there closes it.
+        .branch_access => {
+            const row = self.flow_reads.get(@backingInt(e)) orelse return;
+            for (self.out.contributions.items[row].noise_srcs) |s| {
+                var used = s;
+                used.nonlinear = false; // that branch's use, not this one's
+                try addNoiseSrc(self.arena, out, used);
+            }
+        },
         // Both arms of a ?: count: the walk collects the set of declared
         // generators, whichever arm the solve takes.
         else => { // else: every other tag holds generators only through its children

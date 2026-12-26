@@ -112,6 +112,8 @@ pub fn lowerBranchAccess(self: *Lower, e: Ast.ExprId) Oom!TypedValue {
                 // conditional-operator rule.
                 const r = try self.builder.readVariable(acc.resist, self.cur);
                 const q = try self.builder.readVariable(acc.react, self.cur);
+                const row = lower_contrib.directRow(self, .{ .access = .flow, .hi = t.hi, .lo = t.lo, .br = t.br }).?;
+                try self.flow_reads.put(self.arena, @backingInt(e), row);
                 const v = if (q == .f_zero) r else blk: {
                     // The charge's own sites already carry its truncation check.
                     const dq = try lower_analog_op.opDdt(self, self.file.exprs.mainTok(e), q, flowAbstol(self, t.hi), false);

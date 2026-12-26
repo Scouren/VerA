@@ -14,6 +14,11 @@
   given another value carries no source. Hosts: `PsdTerm.coeff` may be 0 at a
   row whose `white` or `flicker` is not. Currents, charges and their partials
   are unchanged.
+- **The noise of a branch whose flow another contribution reads is on both**
+  (§5.4.2.2, §4.6.4.6): `I(d, s) <+ g * I(hum)` after `I(hum) <+
+  white_noise(p)` had no row on `(d, s)`. PSP103, PSP104 and L-UTSOI lost the
+  part of the channel's noise that the gate's follows so, some 15% of its
+  power. The two rows share one `source`.
 - **`--kernel` takes what a FinFET's card leaves open** (§5.6.5, §9.7.3): a
   node the cards hold at ground is no unknown (`roots` says 255), a branch of
   0 V is any the cards decide, `tanh` has a form without a table, a `$fatal`

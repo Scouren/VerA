@@ -9,12 +9,14 @@
 //! - `pub fn noteVarNoise(self: *Lower, name: []const u8, value: Ast.ExprId) Oom!void`
 //! - `pub fn noiseSrcsOf(self: *const Lower, e: Ast.ExprId, out: *std.ArrayList(NoiseSrc)) error`
 //! - `pub fn addNoiseSrc(arena: std.mem.Allocator, out: *std.ArrayList(NoiseSrc), s: NoiseSrc) error`
+//! - `pub fn addUse(self: *Lower, row: u32, s: *NoiseSrc, resist: ?Mir.Value, react: ?Mir.Value, neg: bool) Oom!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Ast = @import("frontend").Ast;
 const Mir = @import("ir").Mir;
 const Lower = @import("Lower.zig");
+const lower_noise_op = @import("noise_op.zig");
 const Oom = Lower.Oom;
 const NoiseKind = Lower.NoiseKind;
 const NoiseSrc = Lower.NoiseSrc;
@@ -104,6 +106,45 @@ pub fn addNoiseSrc(arena: std.mem.Allocator, out: *std.ArrayList(NoiseSrc), s: N
     const len = out.items.len;
     try out.append(arena, s);
     assert(out.items.len == len + 1);
+}
+
+/// §4.6.4.6 adds the factor that one `<+` (its two halves, `neg` for a
+/// reversed pair, §1.3.1.2) applies to generator `s` to the coefficient of `s`
+/// on contribution `row`, in the current block, so a condition the statement
+/// stands under is the coefficient's too. Two `<+` lines on one branch sum:
+/// `V(a,b) <+ c1*n` and then `<+ c2*n` drive it with (c1+c2)·n. The sign is
+/// what separates correlation from anti-correlation.
+///
+/// Where no factor describes a use, the coefficient is 1 there and at every
+/// later use: a row never claims more than is known.
+pub fn addUse(self: *Lower, row: u32, s: *NoiseSrc, resist: ?Mir.Value, react: ?Mir.Value, neg: bool) Oom!void {
+    assert(row < self.out.contributions.items.len);
+    assert(self.blockValid(self.cur));
+    const place = try self.noise_places.getOrPut(self.arena, .{ .row = row, .id = s.id });
+    if (!place.found_existing) {
+        place.value_ptr.* = self.builder.newPlace();
+        try self.builder.writeVariable(place.value_ptr.*, .entry, .f_zero);
+    }
+    // No value: the call stands in an arm that a constant condition left out.
+    const generator = self.noise_val.get(s.id) orelse return;
+    const factor: Mir.Value = switch (if (resist) |v| try lower_noise_op.noiseCoeff(self, v, generator) else .absent) {
+        .value => |d| if (neg) try lower_noise_op.coeffNeg(self, d) else d,
+        .nonlinear => none: {
+            s.nonlinear = true;
+            break :none .f_one;
+        },
+        .absent => none: {
+            // A noise function is an amplitude, so its factor is read off the
+            // resistive half. Under a `ddt` it has none that is a number.
+            const v = react orelse return;
+            if (try lower_noise_op.noiseCoeff(self, v, generator) == .absent) return;
+            s.nonlinear = true;
+            break :none .f_one;
+        },
+    };
+    const old: Mir.Value = if (place.found_existing and !s.nonlinear) try self.builder.readVariable(place.value_ptr.*, self.cur) else .f_zero;
+    const sum = if (s.nonlinear) .f_one else if (old == .f_zero) factor else try self.emit(.fadd, &.{ old, factor });
+    try self.builder.writeVariable(place.value_ptr.*, self.cur, sum);
 }
 
 // ---- private ----

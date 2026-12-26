@@ -450,6 +450,11 @@ noise_tab: std.AutoHashMapUnmanaged(u32, []const Mir.Value) = .empty,
 /// §4.6.4 the result value of every lowered noise call, by `Ast.ExprId`: the
 /// variable `noiseCoeff` differentiates a contribution with respect to.
 noise_val: std.AutoHashMapUnmanaged(u32, Mir.Value) = .empty,
+/// §4.6.4.6 the running coefficient of generator `id` (`NoiseSrc.id`) on
+/// contribution `row`: seeded 0 in the entry block, added to where a `<+`
+/// carries the generator, read back into `NoiseSrc.coeff` at the end of the
+/// block. A source under a condition (§5.8) is 0 on every path past it.
+noise_places: std.AutoHashMapUnmanaged(struct { row: u32, id: u32 }, Ssa.Place) = .empty,
 /// `contrib.scanFinite`'s per-value answers for the `<+` being checked;
 /// cleared per statement, since a later alias can change a fold.
 finite_scan: std.AutoHashMapUnmanaged(Mir.Value, lower_finite.FiniteScan) = .empty,

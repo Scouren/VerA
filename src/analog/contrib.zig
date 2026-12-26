@@ -34,7 +34,6 @@ const lower_accum = @import("accum.zig");
 const lower_reactive = @import("reactive.zig");
 const lower_noise_src = @import("noise_src.zig");
 const lower_node_discipline = @import("node_discipline.zig");
-const lower_noise_op = @import("noise_op.zig");
 const Target = lower_branch.Target;
 const Oom = Lower.Oom;
 const unnamed_branch = Lower.unnamed_branch;
@@ -208,37 +207,7 @@ pub fn lowerContribute(self: *Lower, lhs: Ast.ExprId, rhs: Ast.ExprId) Oom!void 
         var srcs: std.ArrayList(NoiseSrc) = .empty;
         try srcs.appendSlice(self.arena, self.out.contributions.items[idx].noise_srcs);
         try lower_noise_src.noiseSrcsOf(self, rhs, &srcs);
-        // §4.6.4.6 the per-use coefficient. It ADDS across statements, because
-        // two `<+` lines on one branch sum into one source: `V(a,b) <+ c1*n`
-        // followed by `V(a,b) <+ c2*n` drives the branch with (c1+c2)·n, and
-        // `addNoiseSrc` has already collapsed them onto one row.
-        //
-        // Read off `split.resist`: a noise function is an amplitude, not a
-        // reactive quantity, so the generator only ever appears in the
-        // resistive half. The §1.3.1.2 sign flip is applied for the same
-        // reason it is applied above — `I(n,p) <+ c*n` drives the branch
-        // with −c, and the sign is what separates correlation from
-        // anti-correlation.
-        if (split.resist) |v0| {
-            for (srcs.items) |*s| {
-                if (s.nonlinear) continue;
-                const g = self.noise_val.get(s.id) orelse continue;
-                switch (try lower_noise_op.noiseCoeff(self, v0, g)) {
-                    .absent => {},
-                    // No factor describes this use. Fall back to 1 and stop
-                    // accumulating, so a later statement cannot make the row
-                    // claim more than it knows.
-                    .nonlinear => {
-                        s.nonlinear = true;
-                        s.coeff = .f_one;
-                    },
-                    .value => |d| {
-                        const signed = if (target.neg) try lower_noise_op.coeffNeg(self, d) else d;
-                        s.coeff = if (s.coeff == .f_zero) signed else try self.emit(.fadd, &.{ s.coeff, signed });
-                    },
-                }
-            }
-        }
+        for (srcs.items) |*src| try lower_noise_src.addUse(self, idx, src, split.resist, split.react, target.neg);
         self.out.contributions.items[idx].noise_srcs = srcs.items;
     }
 }

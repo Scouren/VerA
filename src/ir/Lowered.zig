@@ -639,13 +639,12 @@ pub const NoiseSrc = struct {
     /// the `c1` of `V(a,b) <+ c1*n`; the branch carries `coeff²·pwr`. Per
     /// (contribution, generator), because one shared `white_noise` reaching two
     /// branches is one source with two coefficients, whose product is the
-    /// cross-spectrum. Signed: opposite signs are anti-correlation.
-    /// `.f_zero` means no contribution has claimed the row yet; the first use
-    /// replaces it and later ones add. A row still at zero in codegen is read
-    /// as 1 (`plan/noise.zig` `plan`).
-    coeff: Mir.Value = .f_zero,
+    /// cross-spectrum. Signed: opposite signs are anti-correlation. Its value
+    /// at the end of the analog block: 0 on every path that ran no `<+` with
+    /// this generator, or on which §5.6.1.3 discarded it, whatever `pwr` is.
+    coeff: Mir.Value = .f_one,
     /// The generator appears in a shape no single factor describes. `coeff` is
-    /// then 1 and stays there.
+    /// then 1 where it runs.
     nonlinear: bool = false,
     /// §4.6.4.1/.2/.3 the optional trailing `name` argument, verbatim; empty
     /// when the call did not supply one. A label only: same-name combination is

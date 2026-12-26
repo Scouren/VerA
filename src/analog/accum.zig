@@ -138,6 +138,10 @@ pub fn discardOpposite(self: *Lower, t: Target) Oom!void {
         try self.builder.writeVariable(pa.resist, self.cur, .f_zero);
         try self.builder.writeVariable(pa.react, self.cur, .f_zero);
     }
+    // Its noise is discarded with it.
+    for (self.out.contributions.items[ci].noise_srcs) |s| {
+        try self.builder.writeVariable(self.noise_places.get(.{ .row = ci, .id = s.id }).?, self.cur, .f_zero);
+    }
     // The discarded charge goes with its sites.
     for (self.out.charge_sites.items, self.site_places.items) |s, p| {
         if (@backingInt(s.contrib) == ci) try self.builder.writeVariable(p, self.cur, .f_zero);

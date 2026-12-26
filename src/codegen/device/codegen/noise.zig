@@ -406,7 +406,8 @@ fn unread(self: *Gen, len: usize) Error![]u32 {
 /// take (see `buildJobs`).
 fn psdRef(self: *Gen, v: Mir.Value, is_exp: bool) Error![]const u8 {
     if (v == .f_zero) return "0";
-    if (is_exp) if (plan_noise.psdConst(self.mir, v)) |c| return try self.arena.print("{d}", .{c});
+    // `+ 0.0`: a minus zero would print as `-0`, which Zig refuses.
+    if (is_exp) if (plan_noise.psdConst(self.mir, v)) |c| return try self.arena.print("{d}", .{c + 0.0});
     assert(@backingInt(v) < self.core.lo_idx.len);
     const k = self.core.lo_idx[@backingInt(v)];
     // A live-out the planner dropped cannot happen (`buildJobs` queued it),

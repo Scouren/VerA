@@ -44,7 +44,10 @@ or `coeff² · noiseTableAt(noise_tables[...], f)` for a table row (whose
 `white` and `flicker` are zero, so adding both shapes is right for every
 row). You must apply `coeff`: it is the signed factor the contribution
 applies (the `c1` of `V(a,b) <+ c1*n`), may depend on the bias, and its sign
-is what distinguishes correlation from anti-correlation between two rows.
+is what distinguishes correlation from anti-correlation between two rows. It
+is 0 where the contribution did not run, under a false condition: skip such a
+row, for its `white` and `flicker` may be of a card that has no such source,
+infinite too.
 
 Correlation (LRM §4.6.4.6): rows with the same non-null `source` are one
 generator contributed to several branches, fully correlated; their cross

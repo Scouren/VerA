@@ -329,6 +329,7 @@ fn lowerModule(self: *Lower, module: *const Ast.ModuleDecl) Oom!void {
     try lower_source_check.checkProbeBranches(self);
     // Last, so no value numbered above moves.
     try readShareFinals(self);
+    try readNoiseFinals(self);
     assert(self.accum.items.len == self.out.contributions.items.len);
     assert(self.held_places.items.len == self.out.held_vars.items.len);
 }
@@ -464,6 +465,17 @@ fn readShareFinals(self: *Lower) Oom!void {
         sh.react_val = try self.builder.readVariable(pa.react, self.cur);
     }
     assert(out.items.len == self.unit_accum.count());
+}
+
+/// §4.6.4.6 each generator's coefficient on each contribution (`noise_places`)
+/// at the end of the block, into `NoiseSrc.coeff`.
+fn readNoiseFinals(self: *Lower) Oom!void {
+    for (self.out.contributions.items, 0..) |*c, row| {
+        const srcs = try self.arena.dupe(Lowered.NoiseSrc, c.noise_srcs);
+        for (srcs) |*s| s.coeff = try self.builder.readVariable(self.noise_places.get(.{ .row = @intCast(row), .id = s.id }).?, self.cur);
+        c.noise_srcs = srcs;
+    }
+    assert(self.blockValid(self.cur));
 }
 
 /// `out`, plus the inputs lowering read that a later stage still needs. Every

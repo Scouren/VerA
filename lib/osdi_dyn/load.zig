@@ -164,7 +164,7 @@ pub fn Load(comptime D: type) type {
             inline for (T.gens, 0..) |g, k| {
                 const t = psd[k];
                 const shape = if (t.flicker == 0 or freq <= 0) t.white else t.white + t.flicker / std.math.pow(f64, freq, t.ef);
-                dens[k] = m * t.coeff * t.coeff * (shape + tableAt(&self.row, g.table, freq));
+                dens[k] = if (t.coeff == 0) 0 else m * t.coeff * t.coeff * (shape + tableAt(&self.row, g.table, freq));
             }
         }
 

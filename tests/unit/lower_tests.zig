@@ -288,6 +288,14 @@ test "§4.6.4.6 noise coefficient: the factor, its §1.3.1.2 sign, and the shape
         .{ .body = "n = white_noise(1); I(p) <+ n * n;", .want = .nonlinear },
         // A diamond: the coefficient is the phi of the arms' factors.
         .{ .body = "n = white_noise(1); if (V(q) > 0) x = 2.0 * n; else x = 5.0 * n; I(p) <+ x;", .want = .runtime },
+        // §5.8: under a condition the factor is the condition's, 0 past it.
+        .{ .body = "n = white_noise(1); if (V(q) > 0) I(p) <+ n;", .want = .runtime },
+        // Each arm's own factor: their sum was a value of neither arm, and the MIR verifier refused it.
+        .{ .body = "n = white_noise(1); if (V(q) > 0) I(p) <+ (1.0 + V(p)) * n; else I(p) <+ (2.0 + V(q)) * n;", .want = .runtime },
+        // The variable names a source it no longer carries.
+        .{ .body = "n = white_noise(1); n = 0.0; I(p) <+ n;", .want = .{ .factor = 0.0 } },
+        // Under a `ddt` the factor would be the frequency, which is no number here.
+        .{ .body = "n = white_noise(1); I(p) <+ ddt(n);", .want = .nonlinear },
     };
     for (cases) |c| {
         var h: Lower.Harness = undefined;

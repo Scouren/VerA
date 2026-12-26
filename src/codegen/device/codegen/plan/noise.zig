@@ -83,8 +83,7 @@ pub const NoiseRow = struct {
     /// `Lower.NoiseSrc.name` for why it never merges rows.
     name: []const u8 = "",
     /// §4.6.4.6 the factor this branch applies to the generator, rv-resolved
-    /// like `pwr`. `.f_zero` means the source never reached a contributed
-    /// value, which cannot happen through `plan` and is read as 1.
+    /// like `pwr`: 0 where no `<+` with it ran.
     coeff: Mir.Value,
 };
 
@@ -150,7 +149,7 @@ pub fn plan(self: Input, branch_u: []const u32) Error!Noise {
                     .pwr = self.an.rv(s.pwr), // mag
                     .exp = self.an.rv(s.exp), // phase, radians
                     .name = s.name, // analysis_name
-                    .coeff = if (s.coeff == .f_zero) .f_one else self.an.rv(s.coeff),
+                    .coeff = self.an.rv(s.coeff),
                 });
                 continue;
             }
@@ -191,7 +190,7 @@ pub fn plan(self: Input, branch_u: []const u32) Error!Noise {
                 .exp = self.an.rv(s.exp),
                 .table = table,
                 .name = s.name,
-                .coeff = if (s.coeff == .f_zero) .f_one else self.an.rv(s.coeff),
+                .coeff = self.an.rv(s.coeff),
             });
         }
     }
@@ -409,7 +408,7 @@ test "rows: to-ground is row == col, ground-ground is E0520, a stimulus goes to 
     try std.testing.expectEqual(@as(u32, 1), n.rows[0].row);
     try std.testing.expectEqual(@as(u32, 1), n.rows[0].col);
     try std.testing.expectEqual(@as(u32, 0), n.rows[0].source);
-    // An unclaimed coefficient reads as 1; a claimed one is kept.
+    // Each row keeps its own coefficient.
     try std.testing.expectEqual(Mir.Value.f_one, n.rows[0].coeff);
     try std.testing.expectEqual(@as(u32, 0), n.rows[1].row);
     try std.testing.expectEqual(@as(u32, 0), n.rows[1].col);

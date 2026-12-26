@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A noise source or `ac_stim` under a condition is silent where its `<+` does
+  not run** (§4.6.4, §4.6.3, §5.8). A source kept its density and lost its
+  condition when the density was worked out before the `if`, so both arms of
+  HICUM's `cfbe` and of BSIM-CMG's `tnoimod` were heard at once. The §4.6.4.6
+  coefficient is a value of the analog block now, like the contributed current:
+  0 on entry, added to where the statement runs, read at the end. With it: one
+  source used in both arms of an `if` has the factor of the arm that ran, not
+  their sum (which panicked in the MIR verifier when it was no constant); a
+  flow that a potential discards (§5.6.1.3) takes its noise with it; a variable
+  given another value carries no source. Hosts: `PsdTerm.coeff` may be 0 at a
+  row whose `white` or `flicker` is not. Currents, charges and their partials
+  are unchanged.
 - **`--kernel` takes what a FinFET's card leaves open** (§5.6.5, §9.7.3): a
   node the cards hold at ground is no unknown (`roots` says 255), a branch of
   0 V is any the cards decide, `tanh` has a form without a table, a `$fatal`

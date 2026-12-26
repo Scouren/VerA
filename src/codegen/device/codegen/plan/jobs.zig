@@ -268,15 +268,15 @@ pub fn plan(self: Input, from: From, dyn: anytype) PlanError(@TypeOf(dyn))!Jobs 
     // the model's own expression out of the core's `__noise` slice; the core
     // itself does not return them (`Core.noise_vals`).
     //
+    // Whether the generator's statement ran is its §4.6.4.6 coefficient's to
+    // say, 0 past a false condition; a constant one renders inline, any other
+    // (`I(a,b) <+ V(a,b)*white_noise(p)`, or one under an `if`) is a live-out.
+    //
     // The power always goes through the slice, even when it folds to a model
-    // constant, because generators are conditional: `if (r > 0) I(a,b) <+
-    // white_noise(4kT/r)` must read back zero when the statement did not run.
-    // A live-out is seeded `S.con(0)` and assigned only inside the
-    // branch; rendered outside the slice, `4kT/0` would be an infinity that
-    // reaches the host as NaN. The exponent and a constant §4.6.4.6
-    // coefficient render inline, since they are read only on a row whose
-    // power is nonzero. A bias-dependent coefficient
-    // (`I(a,b) <+ V(a,b)*white_noise(p)`) is a live-out like the power.
+    // constant: a live-out is seeded `S.con(0)` and assigned only where it is
+    // computed. Under `if (r > 0) I(a,b) <+ white_noise(4kT/r)`, rendered
+    // outside the slice, `4kT/0` would be an infinity that times the
+    // coefficient's 0 reaches the host as NaN.
     for (from.noise.rows) |nr| {
         for ([_]Mir.Value{ nr.pwr, nr.exp, nr.coeff }, 0..) |v, k| {
             if (v == .f_zero) continue;

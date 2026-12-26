@@ -1,0 +1,48 @@
+// §4.6.4, §5.8 Sources that stand under a condition, their densities worked out before it.
+// noise_condition_host.zig asks at which cards and biases each of them is heard.
+`include "disciplines.vams"
+module noise_condition(p, a, b, c, d);
+  inout p, a, b, c, d;
+  electrical p, a, b, c, d, u, w;
+  parameter integer sel = 0;
+  parameter integer mode = 0;
+  parameter real level = 2e-18;
+  real pw, n, m, s, over;
+  genvar k;
+  analog begin
+    pw = 3.0 * level;
+    n = white_noise(pw, "shared");
+    m = white_noise(pw, "both");
+    s = ac_stim("ac", 4.0, 0.5);
+    I(a) <+ 1e-3 * V(a);
+    I(b) <+ 1e-3 * V(b);
+    V(w) : V(p, u) == 0.0;
+    I(u) <+ 1e-3 * V(u);
+    if (sel == 1) I(a) <+ white_noise(pw, "then");
+    else I(b) <+ white_noise(pw, "else");
+    if (sel == 2) I(a) <+ flicker_noise(pw, 1.5, "alone");
+    if (V(p) > 0.5) I(b) <+ white_noise(pw, "bias");
+    if (sel == 1) begin
+      I(a) <+ 2.0 * n;
+      I(c, b) <+ -3.0 * n;
+    end else if (sel == 2) I(b, c) <+ 5.0 * n;
+    if (sel >= 1) case (mode)
+      1: I(a) <+ white_noise(pw, "case one");
+      2, 3: if (V(p) > 0.5) I(b) <+ flicker_noise(pw, 1.0, "case two");
+      default: I(c) <+ white_noise(pw, "case other");
+    endcase
+    if (sel == 2) I(c) <+ noise_table('{1.0, 1e-18, 1e6, 1e-24}, "table");
+    if (sel == 1) I(d) <+ m;
+    else I(d) <+ 4.0 * m;
+    if (sel == 1) I(d) <+ n * n;
+    for (k = 0; k < 2; k = k + 1) if (mode == k) I(c, d) <+ (k + 1) * white_noise(pw, "loop");
+    I(a, d) <+ white_noise(pw, "discarded");
+    if (sel == 2) V(a, d) <+ 0.0;
+    over = white_noise(pw, "overwritten");
+    over = 0.0;
+    I(a, c) <+ over;
+    I(c) <+ -0.0 * white_noise(pw, "minus zero");
+    if (sel == 1) I(a) <+ s;
+    if (V(p) > 0.5) I(b) <+ 2.0 * s;
+  end
+endmodule

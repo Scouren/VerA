@@ -16,12 +16,7 @@ using TK = TokenKind;
 uint32_t Parser::parseParamset() {
   uint32_t kw = advance();
   requireLang(NodeKind::Paramset, kw, "a paramset declaration");
-  if (!at(TK::Identifier)) {
-    expect(TK::Identifier);
-    skipUntil(TokenSet{TK::KwEndparamset, TK::KwModule, TK::KwNature, TK::KwDiscipline});
-    eat(TK::KwEndparamset);
-    return addNode(NodeKind::Error, kw);
-  }
+  if (!at(TK::Identifier)) return nameless(kw, TK::KwEndparamset);
   uint32_t name = advance();
   uint32_t target = identNode();
   expectSemi();
@@ -33,7 +28,7 @@ uint32_t Parser::parseParamset() {
       advance();
       continue;
     }
-    uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+    uint32_t attrs = parseAttributes();
     if (at(TK::Dot) && (peek(1) == TK::Identifier || peek(1) == TK::SystemIdentifier)) {
       advance();
       uint32_t param = advance();
@@ -45,12 +40,7 @@ uint32_t Parser::parseParamset() {
     }
     switch (peek()) {
       case TK::KwParameter:
-      case TK::KwLocalparam: {
-        uint32_t g = parseParamGroup(false);
-        if (ast_.kind(NodeId(g)) != NodeKind::Error) expectSemi();
-        rest.push_back(withAttributes(attrs, g));
-        break;
-      }
+      case TK::KwLocalparam: rest.push_back(withAttributes(attrs, parseParamDecl())); break;
       case TK::KwReal:
       case TK::KwInteger: rest.push_back(withAttributes(attrs, parseVarDecl())); break;
       case TK::KwAliasparam:  // a paramset's own parameter alias (LRM 6.4.1, 3.4.7)
@@ -130,7 +120,7 @@ uint32_t Parser::parseInstanceBody(bool nameOptional) {
   expect(TK::LParen);
   if (!at(TK::RParen)) {
     do {
-      uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+      uint32_t attrs = parseAttributes();
       if (at(TK::Dot)) {  // .port([expression])
         advance();
         if (!at(TK::Identifier)) {
@@ -269,8 +259,7 @@ uint32_t Parser::parseGenerateRegion() {
   if (!enter(kw)) return addNode(NodeKind::Error, kw);
   size_t m = mark();
   while (!at(TK::KwEndgenerate) && !at(TK::KwEndmodule) && !at(TK::Eof) && !kItemStart.has(peek())) {
-    if (at(TK::KwSpecify) || at(TK::KwSpecparam) || at(TK::KwInput) || at(TK::KwOutput) ||
-        at(TK::KwInout))  // A.1.4, A.4.2
+    if (at(TK::KwSpecify) || at(TK::KwSpecparam) || atDirection())  // A.1.4, A.4.2
       error(DiagId::ParseExpectedToken, pos_)
           .arg("a module_or_generate_item")
           .arg(describe(pos_))
@@ -289,7 +278,13 @@ uint32_t Parser::parseGenerateBlock() {
     advance();
     return addList(NodeKind::GenBlock, t, mark());
   }
-  if (!at(TK::KwBegin)) return parseModuleItem();
+  if (!at(TK::KwBegin)) {
+    size_t m = mark();
+    uint32_t item = parseModuleItem();
+    if (mark() == m) return item;
+    push(item);  // `branch (a, b) c, d;` is one node per name: they belong to this block, not to the list around it
+    return addList(NodeKind::GenBlock, t, m);
+  }
   if (!enter(t)) return addNode(NodeKind::Error, t);
   advance();
   size_t m = mark();
@@ -341,12 +336,7 @@ uint32_t Parser::parseGenCase() {
 uint32_t Parser::parsePrimitive() {
   uint32_t kw = advance();
   requireLang(NodeKind::Primitive, kw, "a user-defined primitive");
-  if (!at(TK::Identifier)) {
-    expect(TK::Identifier);
-    while (!at(TK::Eof) && !at(TK::KwEndprimitive) && !kItemStart.has(peek())) advance();
-    eat(TK::KwEndprimitive);
-    return addNode(NodeKind::Error, kw);
-  }
+  if (!at(TK::Identifier)) return nameless(kw, TK::KwEndprimitive);
   uint32_t name = advance();
   size_t m = mark();
   if (at(TK::LParen)) {
@@ -359,8 +349,8 @@ uint32_t Parser::parsePrimitive() {
   }
   expectSemi();
   for (;;) {
-    if (at(TK::AttrOpen)) skipAttributes();
-    if (at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))
+    parseAttributes();  // (the tree of a primitive has no place for them)
+    if (atDirection())
       push(parsePortDecl(false));
     else if (at(TK::KwReg))
       push(parseNetOrRegDecl());
@@ -393,7 +383,7 @@ uint32_t Parser::parsePrimitive() {
     push(addList(NodeKind::UdpTable, table, tm));
   } else {
     expected("`table`");
-    while (!at(TK::Eof) && !at(TK::KwEndprimitive) && !kItemStart.has(peek())) advance();
+    skipItem(TK::KwEndprimitive);
   }
   expect(TK::KwEndprimitive, kw);
   return addList(NodeKind::Primitive, name, m);
@@ -411,11 +401,7 @@ uint32_t Parser::parseSpecify() {
 uint32_t Parser::parseSpecifyItem() {
   uint32_t t = pos_;
   switch (peek()) {
-    case TK::KwSpecparam: {
-      uint32_t g = parseParamGroup(false);
-      if (ast_.kind(NodeId(g)) != NodeKind::Error) expectSemi();
-      return g;
-    }
+    case TK::KwSpecparam: return parseParamDecl();
     case TK::KwPulsestyleOnevent:
     case TK::KwPulsestyleOndetect:
     case TK::KwShowcancelled:
@@ -572,12 +558,7 @@ uint32_t Parser::parseTimingCheck() {
 uint32_t Parser::parseConfig() {
   uint32_t kw = advance();
   requireLang(NodeKind::Config, kw, "a configuration");
-  if (!at(TK::Identifier)) {
-    expect(TK::Identifier);
-    while (!at(TK::Eof) && !at(TK::KwEndconfig) && !kItemStart.has(peek())) advance();
-    eat(TK::KwEndconfig);
-    return addNode(NodeKind::Error, kw);
-  }
+  if (!at(TK::Identifier)) return nameless(kw, TK::KwEndconfig);
   uint32_t name = advance();
   expectSemi();
   size_t m = mark();

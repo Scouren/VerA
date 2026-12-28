@@ -45,10 +45,6 @@ uint32_t Parser::parseAttributes() {
   return addList(NodeKind::Attributes, first, m);
 }
 
-void Parser::skipAttributes() {
-  if (at(TK::AttrOpen)) (void)parseAttributes();
-}
-
 // ---- pieces of a declaration ---------------------------------------------------------------------
 uint32_t Parser::parseRange() {
   uint32_t open = advance();  // [
@@ -271,6 +267,12 @@ uint32_t Parser::parseGenvarDecl() {
 }
 
 // ---- parameters ----------------------------------------------------------------------------------
+uint32_t Parser::parseParamDecl() {
+  uint32_t group = parseParamGroup(false);
+  if (ast_.kind(NodeId(group)) != NodeKind::Error) expectSemi();
+  return group;
+}
+
 // parameter | localparam | specparam  [type | [signed] [range]]  name = value {, name = value}
 // The caller consumes the `;` (a module_parameter_port_list has none).
 uint32_t Parser::parseParamGroup(bool inPortList) {
@@ -398,7 +400,7 @@ bool Parser::startsBlockItemDecl(TK k) {
 
 // [attributes] reg | integer | real | time | realtime | event | parameter | localparam ...
 uint32_t Parser::parseBlockItemDecl() {
-  uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+  uint32_t attrs = parseAttributes();
   uint32_t t = pos_;
   switch (peek()) {
     case TK::KwReg:
@@ -408,22 +410,17 @@ uint32_t Parser::parseBlockItemDecl() {
       requireLang(NodeKind::EventDecl, t, "an `event` declaration");
       return withAttributes(attrs, parseEventDecl());
     case TK::KwParameter:
-    case TK::KwLocalparam: {
-      uint32_t g = parseParamGroup(false);
-      if (ast_.kind(NodeId(g)) != NodeKind::Error) expectSemi();
-      return withAttributes(attrs, g);
-    }
+    case TK::KwLocalparam: return withAttributes(attrs, parseParamDecl());
     default: return withAttributes(attrs, parseVarDecl());
   }
 }
 
-// name [(ports)] ; declarations: what a task and a function have in common. False: no name, skipped to `end`.
-bool Parser::parseRoutineHead(TK end, const char* directions, size_t m, uint32_t& name) {
+// name [(ports)] ; declarations: what a task and a function have in common. False: no name; `name` is then
+// the Error node of the item.
+bool Parser::parseRoutineHead(uint32_t kw, TK end, const char* directions, size_t m, uint32_t& name) {
   if (!at(TK::Identifier)) {
-    expect(TK::Identifier);
     scratch_.resize(m);
-    while (!at(TK::Eof) && !at(end) && !at(TK::KwEndmodule) && !kItemStart.has(peek())) advance();
-    eat(end);
+    name = nameless(kw, end);
     return false;
   }
   name = advance();
@@ -431,8 +428,8 @@ bool Parser::parseRoutineHead(TK end, const char* directions, size_t m, uint32_t
     uint32_t open = advance();
     if (!at(TK::RParen)) {
       do {
-        uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
-        if (!(at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))) {
+        uint32_t attrs = parseAttributes();
+        if (!atDirection()) {
           expected(directions);
           break;
         }
@@ -445,7 +442,7 @@ bool Parser::parseRoutineHead(TK end, const char* directions, size_t m, uint32_t
   for (;;) {
     TK k = peekPastAttributes();
     if (k == TK::KwInput || k == TK::KwOutput || k == TK::KwInout) {
-      uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+      uint32_t attrs = parseAttributes();
       push(withAttributes(attrs, parsePortDecl(false)));
     } else if (startsBlockItemDecl(k)) {
       push(parseBlockItemDecl());
@@ -473,7 +470,7 @@ uint32_t Parser::parseFunction(uint32_t analogTok) {
            (analogTok != kNone32 && at(TK::KwString)))
     push(modifier());
   uint32_t name = 0;
-  if (!parseRoutineHead(TK::KwEndfunction, "`input`", m, name)) return addNode(NodeKind::Error, kw);
+  if (!parseRoutineHead(kw, TK::KwEndfunction, "`input`", m, name)) return name;
   push(parseStatement());
   expect(TK::KwEndfunction, kw);
   return addList(NodeKind::FunctionDecl, name, m);
@@ -485,7 +482,7 @@ uint32_t Parser::parseTask() {
   size_t m = mark();
   if (at(TK::KwAutomatic)) push(modifier());
   uint32_t name = 0;
-  if (!parseRoutineHead(TK::KwEndtask, "`input`, `output` or `inout`", m, name)) return addNode(NodeKind::Error, kw);
+  if (!parseRoutineHead(kw, TK::KwEndtask, "`input`, `output` or `inout`", m, name)) return name;
   if (at(TK::KwEndtask))
     push(emptyBlock(pos_));  // a task may have no statement at all... see statement_or_null
   else

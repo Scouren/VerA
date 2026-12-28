@@ -196,6 +196,11 @@ struct TokenSet {
   consteval TokenSet(std::initializer_list<TokenKind> kinds) {
     for (TokenKind k : kinds) w[static_cast<size_t>(k) >> 6] |= uint64_t(1) << (static_cast<size_t>(k) & 63);
   }
+  consteval TokenSet without(TokenKind k) const {
+    TokenSet s = *this;
+    s.w[static_cast<size_t>(k) >> 6] &= ~(uint64_t(1) << (static_cast<size_t>(k) & 63));
+    return s;
+  }
   constexpr bool has(TokenKind k) const {
     return (w[static_cast<size_t>(k) >> 6] >> (static_cast<size_t>(k) & 63)) & 1;
   }

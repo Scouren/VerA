@@ -11,7 +11,7 @@ using TK = TokenKind;
 uint32_t Parser::parseStatement() {
   uint32_t t = pos_;
   if (!enter(t)) return addNode(NodeKind::Error, t);
-  uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+  uint32_t attrs = parseAttributes();
   uint32_t result = withAttributes(attrs, parseStatementNoAttrs());
   leave();
   return result;
@@ -108,65 +108,67 @@ uint32_t Parser::parseStatementNoAttrs() {
       expectSemi();
       return addNode(NodeKind::TaskEnable, t, call);
     }
-    case TK::Identifier: {
-      // LRM 5.11 jump statements: `break`, `continue` and `return` are reserved (Annex B) but
-      // lexed as names (they are not keywords of IEEE 1364).
-      const TK next = peek(1);
-      const bool assigned =
-          next == TK::Assign || next == TK::Le || next == TK::Contrib || next == TK::LBracket || next == TK::Dot;
-      if (!assigned && (info(NodeKind::Jump).langs & langBit(lang_))) {
-        std::string_view w = text(t);
-        if ((w == "break" || w == "continue") && next == TK::Semi) {
-          advance();
-          advance();
-          return addNode(NodeKind::Jump, t);
-        }
-        if (w == "return") {
-          advance();
-          uint32_t value = at(TK::Semi) ? 0 : parseExpr();
-          expectSemi();
-          return addNode(NodeKind::Jump, t, value);
-        }
-      }
-      // A keyword of another language mode is an ordinary name here (`branch = 1;` is fine
-      // in Verilog). Only when what follows cannot continue a statement that starts with a
-      // name is it reported as that keyword.
-      if (!assigned && next != TK::LParen && next != TK::Semi && otherLanguageKeyword(t)) {
-        advance();
-        return errorNodeAndSync(t);
-      }
-      return parseAssignOrCall();
-    }
+    case TK::Identifier: return parseNamedStatement();
     case TK::LBrace: return parseAssignOrCall();
     case TK::KwPotential:
     case TK::KwFlow:  // `potential(b) <+ ...` (LRM 5.4.1)
-      if (analogLang() && peek(1) == TK::LParen) return parseAssignOrCall();
-      [[fallthrough]];
-    default: {
-      if (peek() == TK::KwGenerate)  // Verilog-A 1.0's analog `generate i (a, b) stmt` (LRM Annex G.2.3): obsolete
-        error(DiagId::ParseExpectedStatement, t)
-            .arg(describe(t))
-            .label("the analog `generate` statement of Verilog-A 1.0 is obsolete (LRM G.1, G.2.3)")
-            .help("write a genvar loop: `for (i = 0; i <= 3; i = i + 1) ...` with `genvar i;`");
-      else if (peek() == TK::KwBranch)
-        error(DiagId::ParseExpectedStatement, t)
-            .arg(describe(t))
-            .label("a branch is declared at module level (LRM 3.12, A.2.1.3), not in a block");
-      else if (isKeyword(peek()) && !kStmtStop.has(peek()))
-        // Every statement of the three languages is handled above, so another keyword starts none.
-        error(DiagId::ParseExpectedStatement, t)
-            .arg(describe(t))
-            .label(kNetTypeKw.has(peek()) ? "a net declaration is a module item (A.2.1.3), not a block item (A.2.8)"
-                                          : "this keyword starts neither a statement nor a block item (A.2.8, A.6.4)");
-      else
-        error(DiagId::ParseExpectedStatement, t).arg(describe(t)).label("a statement was expected here");
-      if (!at(TK::Eof) && !kBlockClosers.has(peek())) {  // never consume a closer: the caller needs it
-        advance();
-        syncStatement();
-      }
-      return addNode(NodeKind::Error, t);
-    }
+      return analogLang() && peek(1) == TK::LParen ? parseAssignOrCall() : notAStatement();
+    default: return notAStatement();
   }
+}
+
+// A statement that starts with a name: a jump, an assignment, a contribution or a task enable.
+uint32_t Parser::parseNamedStatement() {
+  const TK next = peek(1);
+  const bool assigned =
+      next == TK::Assign || next == TK::Le || next == TK::Contrib || next == TK::LBracket || next == TK::Dot;
+  if (assigned) return parseAssignOrCall();
+  if (info(NodeKind::Jump).langs & langBit(lang_))
+    if (uint32_t jump = parseJump()) return jump;
+  // A keyword of another language mode is an ordinary name here (`branch = 1;` is fine
+  // in Verilog). Only when what follows cannot continue a statement that starts with a
+  // name is it reported as that keyword.
+  if (next != TK::LParen && next != TK::Semi && otherLanguageKeyword(pos_)) return errorNodeAndSync(advance());
+  return parseAssignOrCall();
+}
+
+// break; continue; return [expression];        (LRM 5.11) They are reserved (Annex B) but lexed
+// as names, because they are no keywords of IEEE 1364. 0: another statement.
+uint32_t Parser::parseJump() {
+  const std::string_view word = text(pos_);
+  if (word == "return") {
+    uint32_t t = advance();
+    uint32_t value = at(TK::Semi) ? 0 : parseExpr();
+    expectSemi();
+    return addNode(NodeKind::Jump, t, value);
+  }
+  if ((word != "break" && word != "continue") || peek(1) != TK::Semi) return 0;
+  uint32_t t = advance();
+  advance();
+  return addNode(NodeKind::Jump, t);
+}
+
+// Every statement of the three languages is handled above, so this token starts none.
+uint32_t Parser::notAStatement() {
+  uint32_t t = pos_;
+  if (at(TK::KwGenerate))  // Verilog-A 1.0's analog `generate i (a, b) stmt` (LRM Annex G.2.3): obsolete
+    error(DiagId::ParseExpectedStatement, t)
+        .arg(describe(t))
+        .label("the analog `generate` statement of Verilog-A 1.0 is obsolete (LRM G.1, G.2.3)")
+        .help("write a genvar loop: `for (i = 0; i <= 3; i = i + 1) ...` with `genvar i;`");
+  else
+    error(DiagId::ParseExpectedStatement, t)
+        .arg(describe(t))
+        .label(at(TK::KwBranch)         ? "a branch is declared at module level (LRM 3.12, A.2.1.3), not in a block"
+               : kNetTypeKw.has(peek()) ? "a net declaration is a module item (A.2.1.3), not a block item (A.2.8)"
+               : !isKeyword(peek()) || kStmtStop.has(peek())
+                   ? "a statement was expected here"
+                   : "this keyword starts neither a statement nor a block item (A.2.8, A.6.4)");
+  if (!at(TK::Eof) && !kBlockClosers.has(peek())) {  // never consume a closer: the caller needs it
+    advance();
+    syncStatement();
+  }
+  return addNode(NodeKind::Error, t);
 }
 
 // begin [: name] [declarations] statements end      fork ... join

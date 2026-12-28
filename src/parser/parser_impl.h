@@ -3,13 +3,16 @@
 // its node kind with requireLang() where it starts (VA0207).
 //
 // The productions are split by area:
-//   parser.cpp        compilation unit, natures and disciplines, module header, module items
+//   parser.cpp        the cursor, error recovery, the compilation unit, natures and disciplines
+//   parser_module.cpp module header, ports, the module items (parseModuleItemNoAttrs), branches,
+//                     nets with a discipline
 //   parser_decl.cpp   declarations: ports, nets, variables, parameters, functions and tasks,
 //                     ranges, strengths, delays, attributes
 //   parser_inst.cpp   instances, gates, continuous assignments, generate, defparam,
 //                     UDPs, specify blocks, configurations
 //   parser_stmt.cpp   statements and timing controls
 //   parser_expr.cpp   expressions
+//   parse.cpp         parse(): runs parsers, in parts when that pays
 // This header is private to src/parser/. It holds the token cursor, tree building and
 // error recovery, which every production uses.
 #pragma once
@@ -55,10 +58,17 @@ class Parser {
     if (k != TK::Eof) ++pos_;
     return true;
   }
+  bool atDirection() const { return at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout); }
+  bool atRootName() const {  // `$root.top.x` (Verilog-AMS 6.7, A.9.3): a name from the root
+    return analogLang() && at(TK::SystemIdentifier) && peek(1) == TK::Dot && peek(2) == TK::Identifier &&
+           text(pos_) == "$root";
+  }
   void skipUntil(const TokenSet& stop) {
     while (!at(TK::Eof) && !stop.has(peek())) advance();
   }
   std::string_view text(uint32_t tok) const { return tokenText(ts_, sm_, tok); }
+  // Skip to `closer`, or to the end of the module or the start of another item if that comes first.
+  void skipItem(TK closer);
   // Skip the rest of a broken statement: through the next `;`, or up to a block closer.
   void syncStatement();
   // After a syntax error inside `for ( ... )`: resume behind the `)` that closes the header, if there is one.
@@ -139,18 +149,30 @@ class Parser {
 
   // ---- shared pieces ------------------------------------------------------------------------
   uint32_t identNode();
+  // The name after the keyword `kw` is missing: skips the item, which `closer` ends.
+  uint32_t nameless(uint32_t kw, TK closer);
   uint32_t errorNodeAndSync(uint32_t tok) {
     syncStatement();
     return addNode(NodeKind::Error, tok);
   }
 
-  // ---- parser.cpp: compilation unit, natures, disciplines, modules ---------------------------
+  // ---- parser.cpp ----------------------------------------------------------------------------
   uint32_t parseNature();
+  void parseNatureAttr(const char* what);
   uint32_t parseDiscipline();
+  void parseDisciplineItem();
+
+  // ---- parser_module.cpp -----------------------------------------------------------------------
   uint32_t parseModule();
+  uint32_t parseParamPortList();  // at `#`
   void parsePortList(uint32_t open);
+  uint32_t parsePort();
   uint32_t parseModuleItem();  // EXTEND(syntax): a new module-level construct gets a `case` there
   uint32_t parseModuleItemNoAttrs();
+  uint32_t parseAliasParam();
+  uint32_t parseAnalog();
+  uint32_t parseNamedItem();
+  uint32_t notAModuleItem();
   uint32_t parseBranchDecl();
   uint32_t parseDisciplineNetDecl();
 
@@ -159,7 +181,6 @@ class Parser {
   uint32_t withAttributes(uint32_t attrs, uint32_t node) {
     return attrs ? addNode(NodeKind::Attributed, ast_.nodes.at<Ast::MainToken>(attrs), attrs, node) : node;
   }
-  void skipAttributes();                                    // attributes where the tree has no place for them
   uint32_t sideAttributes(uint32_t attrs, uint32_t node) {  // ... kept beside the tree (Ast::sideAttributes)
     if (attrs && node) ast_.sideAttributes.emplace_back(node, attrs);
     return node;
@@ -177,10 +198,11 @@ class Parser {
   uint32_t parseVarDecl();                // integer, real, time, realtime
   uint32_t parseEventDecl();
   uint32_t parseGenvarDecl();
+  uint32_t parseParamDecl();                  // ... ;
   uint32_t parseParamGroup(bool inPortList);  // parameter | localparam | specparam
   uint32_t parseParamAssignment(bool specparam);
   uint32_t parseFunction(uint32_t analogTok = kNone32);
-  bool parseRoutineHead(TK end, const char* directions, size_t m, uint32_t& name);
+  bool parseRoutineHead(uint32_t kw, TK end, const char* directions, size_t m, uint32_t& name);
   uint32_t parseTask();
   static bool startsBlockItemDecl(TK k);  // a declaration that may open a block, a function or a task
   bool atBlockItemDecl() const { return startsBlockItemDecl(peekPastAttributes()); }
@@ -212,6 +234,9 @@ class Parser {
   // ---- parser_stmt.cpp ----------------------------------------------------------------------
   uint32_t parseStatement();  // EXTEND(syntax): a new statement gets a `case` there
   uint32_t parseStatementNoAttrs();
+  uint32_t parseNamedStatement();
+  uint32_t parseJump();
+  uint32_t notAStatement();
   uint32_t parseLoopBody();
   uint32_t parseBlock(bool parallel);
   uint32_t parseCaseItems(NodeKind kind, uint32_t kw, uint32_t (Parser::*body)(), const char* none);
@@ -267,6 +292,8 @@ using TK = TokenKind;
 inline constexpr TokenSet kPostfixStart{TK::Dot, TK::LBracket, TK::LParen, TK::AttrOpen};
 inline constexpr TokenSet kItemStart{TK::KwModule,    TK::KwMacromodule, TK::KwNature,   TK::KwDiscipline,
                                      TK::KwPrimitive, TK::KwConfig,      TK::KwParamset, TK::KwConnectmodule};
+// The attributes of a nature that are keywords (LRM 3.6.1).
+inline constexpr TokenSet kNatureAttrKw{TK::KwUnits, TK::KwAccess, TK::KwAbstol, TK::KwDdtNature, TK::KwIdtNature};
 inline constexpr TokenSet kModuleItemStart{
     TK::KwEndmodule, TK::KwModule,    TK::KwMacromodule, TK::KwNature,   TK::KwDiscipline,  TK::KwPrimitive,
     TK::KwConfig,    TK::KwInput,     TK::KwOutput,      TK::KwInout,    TK::KwParameter,   TK::KwLocalparam,
@@ -278,11 +305,9 @@ inline constexpr TokenSet kStmtStop{
     TK::KwEnd,        TK::KwEndmodule,    TK::KwElse,     TK::KwModule,      TK::KwMacromodule, TK::KwNature,
     TK::KwDiscipline, TK::KwJoin,         TK::KwEndcase,  TK::KwEndfunction, TK::KwEndtask,     TK::KwEndgenerate,
     TK::KwEndspecify, TK::KwEndprimitive, TK::KwEndtable, TK::KwEndconfig,   TK::KwPrimitive,   TK::KwConfig};
-// Tokens a failed statement must leave for its caller (they end the enclosing construct).
-inline constexpr TokenSet kBlockClosers{
-    TK::KwEnd,          TK::KwEndmodule, TK::KwModule,      TK::KwMacromodule, TK::KwNature,      TK::KwDiscipline,
-    TK::KwJoin,         TK::KwEndcase,   TK::KwEndfunction, TK::KwEndtask,     TK::KwEndgenerate, TK::KwEndspecify,
-    TK::KwEndprimitive, TK::KwEndtable,  TK::KwEndconfig,   TK::KwPrimitive,   TK::KwConfig};
+// Tokens a failed statement must leave for its caller (they end the enclosing construct): all of
+// those but `else`.
+inline constexpr TokenSet kBlockClosers = kStmtStop.without(TK::KwElse);
 // Drive and charge strengths (IEEE 1364-2005 A.2.2.2).
 inline constexpr TokenSet kStrengthKw{TK::KwSupply0, TK::KwSupply1, TK::KwStrong0, TK::KwStrong1, TK::KwPull0,
                                       TK::KwPull1,   TK::KwWeak0,   TK::KwWeak1,   TK::KwHighz0,  TK::KwHighz1,

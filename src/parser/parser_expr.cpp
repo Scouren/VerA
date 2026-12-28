@@ -13,7 +13,7 @@ uint32_t Parser::parseExpr() {
   uint32_t cond = parseBinary(1);
   if (at(TK::Question)) {
     uint32_t q = advance();
-    uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+    uint32_t attrs = parseAttributes();
     uint32_t a = parseExpr();
     uint32_t b = expect(TK::Colon) ? parseExpr() : addNode(NodeKind::Error, pos_);
     cond = sideAttributes(attrs, addNode(NodeKind::Ternary, q, cond, addPair(a, b)));
@@ -62,7 +62,7 @@ uint32_t Parser::parseBinaryFrom(uint32_t lhs, uint8_t minPrec) {
     if (!enter(pos_)) break;                          // a chain a+b+c+... is a left-deep tree: each link counts
     ++entered;
     uint32_t opTok = advance();
-    uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+    uint32_t attrs = parseAttributes();
     uint8_t next = static_cast<uint8_t>(op.rightAssoc ? op.precedence : op.precedence + 1);
     uint32_t rhs;
     if (k == TK::AndAndAnd) {
@@ -83,7 +83,7 @@ uint32_t Parser::parseUnary() {
   if (!kPrefixOps[idx(peek())]) return parsePrimary();
   uint32_t op = advance();
   if (!enter(op)) return addNode(NodeKind::Error, op);
-  uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+  uint32_t attrs = parseAttributes();
   // 1364 A.8.3: a unary operator's operand is a primary, so `~ &a` and `- -a` need parentheses.
   if (kPrefixOps[idx(peek())]) {  // also Verilog-A/AMS A.8.3: unary_operator analog_primary
     // A sign on a signed number (`-`NOT_GIVEN` of a macro `-1.0e21`): every tool takes it.
@@ -279,9 +279,7 @@ uint32_t Parser::parsePostfix(uint32_t base) {
 // The target of an assignment or a name: an identifier with selects, or a concatenation.
 uint32_t Parser::parseLvalue() {
   if (at(TK::LBrace)) return parseConcat();
-  if (analogLang() && at(TK::SystemIdentifier) && peek(1) == TK::Dot && peek(2) == TK::Identifier &&
-      text(pos_) == "$root")
-    return parsePostfix(addNode(NodeKind::Ident, advance()));  // `defparam $root.top.u.p = v;`
+  if (atRootName()) return parsePostfix(addNode(NodeKind::Ident, advance()));  // `defparam $root.top.u.p = v;`
   if (!at(TK::Identifier)) {
     expect(TK::Identifier);
     return addNode(NodeKind::Error, pos_);
@@ -316,9 +314,7 @@ uint32_t Parser::parsePrimary() {
       error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
       return addNode(NodeKind::Error, pos_);
     case TK::SystemIdentifier: {
-      // `$root.top.x` (Verilog-AMS 6.7, A.9.3 hierarchical_identifier): a name from the root
-      if (analogLang() && peek(1) == TK::Dot && peek(2) == TK::Identifier && text(pos_) == "$root")
-        return parsePostfix(addNode(NodeKind::Ident, advance()));
+      if (atRootName()) return parsePostfix(addNode(NodeKind::Ident, advance()));
       uint32_t name = advance();
       size_t m = mark();
       if (at(TK::LParen)) parseCallArgs(advance());

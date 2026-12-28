@@ -1024,6 +1024,25 @@ class Analyzer {
     if (width < 32) m_.exprShape[e.v] = width;
     return e;
   }
+  // The 0 or 1 of a comparison or a logical operation, or of several joined by & | ^ ?:.
+  bool isTruth(HExprId e) const {
+    if (m_.type(e) != Type::Integer) return false;
+    const HExprId a(m_.a(e));
+    switch (m_.op(e)) {
+      case HOp::LogAnd:
+      case HOp::LogOr: return true;
+      case HOp::Cvt: return m_.type(a) == Type::Long && shapeOf(e) == 1;
+      case HOp::BitAnd:
+      case HOp::BitOr:
+      case HOp::BitXor: return isTruth(HExprId(m_.b(e))) && isTruth(a);
+      case HOp::Select: return isTruth(HExprId(m_.extra[m_.b(e) + 1])) && isTruth(HExprId(m_.extra[m_.b(e)]));
+      default: return isComparison(m_.op(e));
+    }
+  }
+  // The shape of an operand of `op`. In arithmetic the result of a comparison or a logical operation is an integer
+  // value, 0 or 1 (LRM 4.2.1, 4.2.5), so `-5 * (a > b)` is -5. Compared itself it is one unsigned bit and makes the
+  // comparison unsigned (IEEE 1364-2005 5.5.1), as it is one bit in a concatenation and in a display field (shapeOf).
+  uint32_t operandShape(HExprId e, HOp op = HOp::Add) const { return isTruth(e) && !isComparison(op) ? 32 | kSignedShape : shapeOf(e); }
   uint32_t shapeOf(HExprId e) const {
     if (!m_.exprShape.empty())
       if (auto it = m_.exprShape.find(e.v); it != m_.exprShape.end()) return it->second;
@@ -1031,6 +1050,7 @@ class Analyzer {
     auto combine = [](uint32_t x, uint32_t y) { return std::max(x & 0xffff, y & 0xffff) | (x & y & (kSignedShape | kUnsizedShape)); };
     switch (m_.type(e)) {
       case Type::Integer:
+        if ((m_.op(e) == HOp::BitAnd || m_.op(e) == HOp::BitOr || m_.op(e) == HOp::BitXor || m_.op(e) == HOp::Select) && isTruth(e)) return 1;
         switch (m_.op(e)) {
           case HOp::IntImm: return m_.b(e) ? (m_.b(e) & 0xff) | ((m_.b(e) & 0x100) ? kSignedShape : 0) : 32 | kSignedShape;
           case HOp::CmpLt:
@@ -1043,7 +1063,7 @@ class Analyzer {
           case HOp::LogOr:
           case HOp::LogNot: return 1;
           case HOp::Cvt: return m_.type(HExprId(m_.a(e))) == Type::Long && isComparison(m_.op(HExprId(m_.a(e)))) ? 1 : 32 | kSignedShape;
-          case HOp::Select: return combine(shapeOf(HExprId(m_.extra[m_.b(e)])), shapeOf(HExprId(m_.extra[m_.b(e) + 1])));
+          case HOp::Select: return combine(operandShape(HExprId(m_.extra[m_.b(e)])), operandShape(HExprId(m_.extra[m_.b(e) + 1])));
           case HOp::Add:
           case HOp::Sub:
           case HOp::Mul:
@@ -1051,9 +1071,9 @@ class Analyzer {
           case HOp::Mod:
           case HOp::BitAnd:
           case HOp::BitOr:
-          case HOp::BitXor: return combine(shapeOf(HExprId(m_.a(e))), shapeOf(HExprId(m_.b(e))));
+          case HOp::BitXor: return combine(operandShape(HExprId(m_.a(e))), operandShape(HExprId(m_.b(e))));
           case HOp::Neg:
-          case HOp::BitNot: return shapeOf(HExprId(m_.a(e)));
+          case HOp::BitNot: return operandShape(HExprId(m_.a(e)));
           case HOp::Const: return 32 | kSignedShape | kUnsizedShape;
           case HOp::ParamRef: return m_.params[m_.a(e)].longShape ? m_.params[m_.a(e)].longShape : 32 | kSignedShape;
           default: return 32 | kSignedShape;
@@ -1063,7 +1083,7 @@ class Analyzer {
           case HOp::LongNorm:
           case HOp::Const: return m_.b(e) ? m_.b(e) & (0xffff | kSignedShape) : 64 | kSignedShape;
           case HOp::ParamRef: return m_.params[m_.a(e)].longShape ? m_.params[m_.a(e)].longShape : 64 | kSignedShape;
-          case HOp::Select: return combine(shapeOf(HExprId(m_.extra[m_.b(e)])), shapeOf(HExprId(m_.extra[m_.b(e) + 1])));
+          case HOp::Select: return combine(operandShape(HExprId(m_.extra[m_.b(e)])), operandShape(HExprId(m_.extra[m_.b(e) + 1])));
           case HOp::Bitcast: return 64;
           default: return 64 | kSignedShape;
         }
@@ -1137,7 +1157,7 @@ class Analyzer {
       }
       default: break;
     }
-    uint32_t from = shapeOf(e), w = from & 0xffff;
+    uint32_t from = operandShape(e), w = from & 0xffff;
     HExprId x = m_.type(e) == Type::Long ? e : fold(add(HOp::Cvt, Type::Long, e.v, 0, m_.nodeOf(e)));
     const bool number = m_.op(e) == HOp::IntImm || m_.exprShape.contains(e.v);
     if (!(to & kSignedShape) && ((from & kSignedShape) || number) && !(from & kUnsizedShape) && w < 64) return norm(x, w);   // zero-extended
@@ -1182,7 +1202,7 @@ class Analyzer {
       r = m_.type(r) == Type::Long ? longTruth(r) : r;
       return add(op, Type::Integer, l.v, r.v, n);
     }
-    uint32_t sl = shapeOf(l), sr = shapeOf(r);
+    uint32_t sl = operandShape(l, op), sr = operandShape(r, op);
     uint32_t shape = std::max(sl & 0xffff, sr & 0xffff) | (sl & sr & kSignedShape);   // a result is sized
     HExprId x = toLong(l, shape), y = toLong(r, shape);
     if (isError(x) || isError(y)) return errorExpr(n);
@@ -1198,7 +1218,7 @@ class Analyzer {
   }
   // A shift whose shifted operand is Long (the result has its shape) or whose count is.
   HExprId longShift(TK tok, HExprId l, HExprId r, NodeId n) {
-    if (m_.type(l) != Type::Long) l = toLong(l, shapeOf(l));
+    if (m_.type(l) != Type::Long) l = toLong(l, operandShape(l));
     uint32_t shape = shapeOf(l), w = shape & 0xffff;
     HExprId count = toLong(r, 64);   // the count is unsigned
     HOp op = tok == TK::Shl || tok == TK::AShl ? HOp::Shl : tok == TK::AShr && (shape & kSignedShape) ? HOp::AShr : HOp::Shr;
@@ -1299,7 +1319,7 @@ class Analyzer {
         if (m_.type(cond) == Type::Long) cond = longTruth(cond);
         Type t = m_.type(a);
         if ((m_.type(a) == Type::Long || m_.type(b) == Type::Long) && integral(a) && integral(b)) {   // the wider shape (1364 5.4.1)
-          uint32_t sa = shapeOf(a), sb = shapeOf(b);
+          uint32_t sa = operandShape(a), sb = operandShape(b);
           uint32_t shape = std::max(sa & 0xffff, sb & 0xffff) | (sa & sb & kSignedShape);
           a = toLong(a, shape);
           b = toLong(b, shape);
@@ -2428,7 +2448,7 @@ class Analyzer {
     }
     if ((op == HOp::LogAnd || op == HOp::LogOr) && (m_.type(l) == Type::Long || m_.type(r) == Type::Long))
       return longBinary(op, m_.type(l) == Type::Long ? l : l, r, n);
-    if (op != HOp::LogAnd && op != HOp::LogOr && op != HOp::Pow && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !(shapeOf(l) & shapeOf(r) & kSignedShape))
+    if (op != HOp::LogAnd && op != HOp::LogOr && op != HOp::Pow && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !(operandShape(l, op) & operandShape(r, op) & kSignedShape))
       for (HExprId* e : {&l, &r})
         if (dividesSigned(*e)) *e = fold(add(HOp::Cvt, Type::Integer, toLong(*e, 32).v, 0, n));
     if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
@@ -2454,15 +2474,15 @@ class Analyzer {
         return errorExpr(n);
       }
     if (op == HOp::Pow && !c.dead && !powDomainOk(l, r, n, "**")) return errorExpr(n);
-    if (!real && c.mode != Ctx::Digital && isComparison(op) && op != HOp::LogNot && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !((shapeOf(l) & shapeOf(r)) & kSignedShape)) {
+    if (!real && c.mode != Ctx::Digital && isComparison(op) && op != HOp::LogNot && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !(operandShape(l, op) & operandShape(r, op) & kSignedShape)) {
       // An unsigned comparison (1364 5.5.1: one operand is unsigned): each operand as the
       // unsigned number of its own width, compared as reals (exact up to 32 bits).
       uint32_t w = std::max(shapeOf(l) & 0xffff, shapeOf(r) & 0xffff);
       l = unsignedReal(l, w);
       r = unsignedReal(r, w);
     }
-    if (!real && (op == HOp::Div || op == HOp::Mod) && !(shapeOf(l) & shapeOf(r) & kSignedShape) && (mayBeNegative(l) || mayBeNegative(r))) {   // of unsigned numbers (1364 5.1.5)
-      const uint32_t w = std::max(shapeOf(l) & 0xffff, shapeOf(r) & 0xffff);
+    if (!real && (op == HOp::Div || op == HOp::Mod) && !(operandShape(l) & operandShape(r) & kSignedShape) && (mayBeNegative(l) || mayBeNegative(r))) {   // of unsigned numbers (1364 5.1.5)
+      const uint32_t w = std::max(operandShape(l) & 0xffff, operandShape(r) & 0xffff);
       HExprId q = fold(add(op, Type::Long, toLong(l, 32).v, toLong(r, 32).v, n));
       q = fold(add(HOp::Cvt, Type::Integer, q.v, 0, n));
       if (m_.op(q) == HOp::IntImm) return add(HOp::IntImm, Type::Integer, m_.a(q), w, n);
@@ -6311,7 +6331,7 @@ class Analyzer {
       // 12.2): `parameter p = 4'shf;` is 4 bits, so a self-determined use ($clog2, `%s`)
       // sees 4'hf, not a 32-bit -1.
       if (typeTok == TK::Eof && !rangeWidth_ && p.type == Type::Integer && !isError(init) && m_.type(init) == Type::Integer)
-        if (uint32_t sh = shapeOf(init); (sh & 0xffff) < 32 && !(sh & kUnsizedShape)) p.longShape = sh;
+        if (uint32_t sh = operandShape(init); (sh & 0xffff) < 32 && !(sh & kUnsizedShape)) p.longShape = sh;
       if (p.type == Type::Long && !p.longShape) p.longShape = shapeOf(init);
       p.local = localGroup_;
       // A default that divides by zero only through a parameter: an error only if the default

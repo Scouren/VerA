@@ -111,6 +111,7 @@ struct HParam {
   Type type = Type::Real;
   uint32_t longShape = 0;  // an integer parameter's shape (HModule::shapeOf); 0: that of its type, signed
   bool local = false;      // a localparam (no instance or card overrides it)
+  bool ranged = false;     // `parameter [msb:lsb] p`: a value given to it is cut to that shape (IEEE 1364-2005 12.2)
   HExprId init;            // invalid for an array parameter (see elems)
   HRange range;            // the first `from` interval (what the OSDI table can express)
   ConstValue value;        // default value, evaluated by sema (an array: its first element)

@@ -1193,9 +1193,10 @@ class Analyzer {
   // An operation is first computed at the width and signedness of its own operands. Inside a wider
   // or unsigned expression, or assigned to an integer variable, it is made again from its operands
   // in that context (5.4.1, 5.5.2; `inContext`). Two rules of the analog language differ from 1364:
-  //   - the result of a comparison or a logical operation is an integer value, 0 or 1 (LRM 4.2.1),
-  //     not one unsigned bit: `-5 * (a > b)` is -5 or 0. (A concatenation and a display field take
-  //     it as one bit.) A discrete value read in an analog block is an integer too (LRM 7.3.1);
+  //   - in arithmetic the result of a comparison or a logical operation is an integer value, 0 or 1
+  //     (LRM 4.2.1, 4.2.5): `-5 * (a > b)` is -5 or 0. (Compared itself, in a concatenation and in a
+  //     display field it is one unsigned bit.) A discrete value read in an analog block is an integer
+  //     too (LRM 7.3.1);
   //   - a 32-bit operation is that of `integer` operands (LRM 3.2): beyond 32 bits its value is
   //     extended (LRM 4.2.9), the operation is not widened.
   static constexpr uint32_t kSignedShape = HModule::kSignedShape;
@@ -1252,9 +1253,11 @@ class Analyzer {
     return e;
   }
   HExprId paramRef(uint32_t index, NodeId n) {
-    const HExprId e = add(HOp::ParamRef, m_.params[index].type, index, 0, n);
-    if (const uint32_t shape = m_.params[index].longShape; shape != 0 && shape != kIntegerShape) facts_[e.v] |= kSized;
-    return e;
+    const HParam& p = m_.params[index];
+    const HExprId e = add(HOp::ParamRef, p.type, index, 0, n);
+    if (p.longShape == 0 || p.longShape == kIntegerShape) return e;
+    facts_[e.v] |= kSized;
+    return p.ranged && !p.local ? sizedResult(e, p.longShape, true) : e;  // (a card may give more bits)
   }
   HExprId longConst(int64_t v, uint32_t shape, NodeId n) {
     return add(HOp::Const, Type::Long, c_.pool.getLong(v).v, shape, n);
@@ -1443,9 +1446,13 @@ class Analyzer {
     return e;
   }
   // A comparison of two integers: at their common shape, unsigned unless both are signed (LRM 4.2.9).
+  // The result of another comparison is one unsigned bit here (1364 5.5.1).
   HExprId compared(HOp op, HExprId l, HExprId r, NodeId n) {
-    if (!isSized(l) && !isSized(r)) return add(op, Type::Integer, l.v, r.v, n);
-    const uint32_t shape = commonShape(operandShape(l), operandShape(r));
+    if (!isSized(l) && !isSized(r) && !isTruth(l) && !isTruth(r)) return add(op, Type::Integer, l.v, r.v, n);
+    auto own = [&](HExprId e) {
+      return isKnownBits(e) ? kIntegerShape : shapeOf(e);
+    };
+    const uint32_t shape = commonShape(own(l), own(r));
     HExprId x = inContext(l, shape), y = inContext(r, shape);
     const bool byOrder =
         !isSignedShape(shape) && op != HOp::CmpEq && op != HOp::CmpNe;  // unsigned: the sign bits flipped
@@ -3631,7 +3638,8 @@ class Analyzer {
       case ArgKind::Port: {
         bool wantParam = builtinArgKind(b, index) == ArgKind::Param;
         const Entity* e = ast_.kind(an) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(an))) : nullptr;
-        if (e && wantParam && e->kind == Entity::Param) return paramRef(e->index, an);
+        if (e && wantParam && e->kind == Entity::Param)
+          return add(HOp::ParamRef, m_.params[e->index].type, e->index, 0, an);
         if (e && !wantParam && e->kind == Entity::Net && m_.nets[e->index].isPort)
           return add(HOp::NetRef, Type::Integer, e->index, 0, an);
         if (ast_.kind(an) != NodeKind::Error)  // LRM 9.19
@@ -4418,8 +4426,11 @@ class Analyzer {
       return errorExpr(n);
     }
     const uint32_t shape = shapeOf(e), width = widthOf(shape);
-    if (m_.type(e) == Type::Integer)
-      return call1(Builtin::Clog2, inContext(e, isTruth(e) ? kIntegerShape : width), Type::Integer, n);
+    if (m_.type(e) == Type::Integer) {
+      const HExprId mask = intImm(static_cast<int32_t>(lowMask(width)), n);
+      const bool narrow = isSignedShape(shape) && width < 32;
+      return call1(Builtin::Clog2, narrow ? add(HOp::BitAnd, Type::Integer, e.v, mask.v, n) : e, Type::Integer, n);
+    }
     // A Long: its low and high halves, one call (Builtin::Clog2 of two integers); or the
     // width for a signed value wider than 64 bits whose held bits are negative (its high bits are ones).
     const HExprId u = unsignedBits(e);
@@ -7255,6 +7266,7 @@ class Analyzer {
           init = fold(add(HOp::Cvt, Type::Integer, wide.v, 0, m_.nodeOf(init)));
         }
         p.longShape = shape;
+        p.ranged = true;
       }
       p.init = toType(init, p.type);
       // A parameter without a type or a range takes the width of its value (IEEE 1364

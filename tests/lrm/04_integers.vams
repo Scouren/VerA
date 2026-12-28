@@ -17,7 +17,7 @@ analog begin a = 3; b = 2; r = 1.5;
   `R("negated", -(a > b), -1.0)
   `R("difference", (a > b) - (a > 1) - 1, -1.0)
   `R("sum", (a > b) + (a >= b) + !(a == b), 3.0)
-  `T("signed comparison", (a || b) <= -2147483647, 0)
+  `T("compared itself, unsigned (1364 5.5.1)", (a < 0) < -2, 1)
   `R("arms", r > 1.0 ? -3 : (a > b), -3.0)
   `I("concatenated, one bit each", {a > b, a < b, 1'b1}, 5)
   V(p) <+ 0.0;
@@ -125,3 +125,17 @@ end endmodule
 
 //= rej_replication_count reject VA0633 -x verilog-a
 module m(p); inout p; electrical p; integer i; analog begin i = {1e300{1'b1}}; V(p) <+ i; end endmodule
+
+//= ranged_parameter_cuts_the_card ok -x verilog-a
+//! solve
+//! param narrow = 255
+//! param signs = 9
+// IEEE 1364-2005 12.2: a parameter with a range converts every value it is given to that range.
+module m(p); inout p; electrical p; parameter [3:0] narrow = 1; parameter signed [3:0] signs = 1; integer i; real x;
+analog begin `I("four bits", narrow + 0, 15) `R("alone", narrow, 15.0) `I("signed", signs + 0, -7) `I("bits", $clog2(narrow), 4) V(p) <+ 0.0; end endmodule
+
+//= clog2_reads_the_bits ok -x verilog-a
+//! solve
+// IEEE 1364-2005 17.11.1: the argument is an expression of its own; its bits are the number.
+module m(p); inout p; electrical p; integer i;
+analog begin `I("a signed quotient", $clog2((4'sh7 + 4'sh1) / 4'sh2), 4) `I("an unsigned one", $clog2((4'sh7 + 4'sh1) / 4'h2), 2) V(p) <+ 0.0; end endmodule

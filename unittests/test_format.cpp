@@ -69,6 +69,13 @@ TEST(format_engineering_notation_uses_scale_factors) {
   CHECK_EQ(sformat("%r", {FormatArg::real(4.0)}), std::string("4"));
   CHECK_EQ(sformat("%r", {FormatArg::real(0.0)}), std::string("0"));
   CHECK_EQ(sformat("%r", {FormatArg::real(-3e-9)}), std::string("-3n"));
+  // A precision is that of %g, and never writes an exponent beside the scale factor; a width pads.
+  CHECK_EQ(sformat("%.3r", {FormatArg::real(1234.5)}), std::string("1.23K"));
+  CHECK_EQ(sformat("%10.4r|", {FormatArg::real(1.23456e-9)}), std::string("    1.235n|"));
+  CHECK_EQ(sformat("%.2r", {FormatArg::real(470e6)}), std::string("470M"));
+  CHECK_EQ(sformat("%.3r", {FormatArg::real(999.9e3)}), std::string("1M"));
+  CHECK_EQ(sformat("%r", {FormatArg::real(0.9999999999)}), std::string("1"));
+  CHECK_EQ(sformat("%.3r", {FormatArg::real(999.9e12)}), std::string("1e+03T"));   // there is no larger one
 }
 
 TEST(format_conversions_without_an_argument) {

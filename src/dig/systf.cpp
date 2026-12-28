@@ -675,12 +675,10 @@ Value Kernel::evalSysCall(const Expr& e) {
           v.r = std::strtod(rest.c_str(), nullptr);
         } else {
           unsigned base = conv == 'b' ? 2 : conv == 'o' ? 8 : conv == 'h' || conv == 'x' ? 16 : 10;
-          bool negative = base == 10 && !rest.empty() && rest[0] == '-';
-          LogicVec digits;
+          const bool negative = base == 10 && rest.starts_with('-');
           char bad = 0;
-          if (!lv::parseDigits(negative ? std::string_view(rest).substr(1) : std::string_view(rest), base, digits, bad)) digits = LogicVec::filled(32, Bit::X);
-          v.v = negative ? lv::neg(lv::resize(digits, std::max<uint32_t>(digits.width() + 1, 32), false)) : digits;
-          if (negative) v.v = lv::resize(v.v, std::max<uint32_t>(v.v.width(), exprs[arg(1)].width), true);
+          if (base == 10) v.v = sim::signedDecimal(std::string_view(rest).substr(negative), negative, exprs[arg(1)].width);
+          else if (!lv::parseDigits(rest, base, v.v, bad)) v.v = LogicVec::filled(32, Bit::X);
         }
         assignToArg(arg(1), v);
         return integer(1);

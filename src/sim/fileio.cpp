@@ -2,6 +2,7 @@
 #include "vams/sim/fileio.h"
 #include "vams/sim/transcript.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -128,10 +129,7 @@ uint32_t FileTable::openMcd(const std::string& name) {
 }
 
 uint32_t FileTable::open(const std::string& name, const std::string& type) {
-  static const char* const kTypes[] = {"r", "rb", "w", "wb", "a", "ab", "r+", "r+b", "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
-  bool known = false;
-  for (const char* t : kTypes) known = known || type == t;
-  if (!known) return 0;
+  if (!isType(type)) return 0;
   const uint32_t fd = reserve(name, type, false);
   if (find(fd)) return fd;
   files_.pop_back();
@@ -268,10 +266,7 @@ int FileTable::seek(uint32_t fd, int64_t offset, int whence) {
 bool FileTable::eof(uint32_t fd) {
   File* f = input(fd);
   if (!f) return true;
-  int c = std::fgetc(f->f);
-  if (c == EOF) return true;
-  std::ungetc(c, f->f);
-  return false;
+  return std::feof(f->f) != 0;
 }
 
 int FileTable::error(uint32_t fd, std::string& message) {
@@ -304,6 +299,15 @@ int digitValue(int c, unsigned base) {
   return d >= 0 && d < static_cast<int>(base) ? d : -1;
 }
 }  // namespace
+
+LogicVec signedDecimal(std::string_view digits, bool negative, uint32_t width) {
+  LogicVec v;
+  char bad = 0;
+  if (!lv::parseDigits(digits, 10, v, bad)) return LogicVec::filled(std::max<uint32_t>(width, 32), Bit::X);
+  if (v.hasUnknown()) return LogicVec::filled(std::max<uint32_t>(width, 1), v.bit(0));   // a decimal x or z is every bit (3.5.1)
+  v = lv::resize(v, std::max({v.width() + 1, width, 32u}), false);   // as wide as the target, and with a sign bit
+  return negative ? lv::neg(v) : v;
+}
 
 int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& widths, std::vector<ScanItem>& items) {
   int converted = 0;
@@ -410,16 +414,15 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
       if (c == '+' || c == '-') text += static_cast<char>(c), c = src.get();
       accept([](int ch) { return ch >= '0' && ch <= '9'; });
       if (c == '.' && text.size() < limit) text += '.', c = src.get(), accept([](int ch) { return ch >= '0' && ch <= '9'; });
-      if ((c == 'e' || c == 'E') && text.size() < limit) {
+      const bool mantissa = std::ranges::any_of(text, [](char ch) { return ch >= '0' && ch <= '9'; });
+      if (mantissa && (c == 'e' || c == 'E') && text.size() < limit) {
         text += 'e';
         c = src.get();
         if (c == '+' || c == '-') text += static_cast<char>(c), c = src.get();
         accept([](int ch) { return ch >= '0' && ch <= '9'; });
       }
       if (c >= 0) src.unget(c);
-      bool digits = false;
-      for (char ch : text) digits = digits || (ch >= '0' && ch <= '9');
-      if (!digits) return converted;
+      if (!mantissa) return converted;
       it.isReal = true;
       it.real = std::strtod(text.c_str(), nullptr);
       if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
@@ -438,29 +441,30 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
       src.unget(c);
       return converted;
     }
+    size_t used = 0;   // characters of the field: a sign and `_` count (17.2.4.3, maximum field width)
     bool negative = false;
     if (base == 10 && (c == '-' || c == '+')) {
       negative = c == '-';
-      text += static_cast<char>(c);
+      ++used;
       c = src.get();
     }
+    auto isUnknown = [](int ch) { return ch == 'x' || ch == 'X' || ch == 'z' || ch == 'Z' || ch == '?'; };
     std::string digits;
-    while (c >= 0 && text.size() + digits.size() < limit) {
-      bool unknown = c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?';
-      if (digitValue(c, base) < 0 && !unknown && c != '_') break;
-      if (c != '_') digits += static_cast<char>(c);
-      c = src.get();
+    for (; c >= 0 && used < limit; c = src.get(), ++used) {
+      if (c == '_') continue;
+      const bool unknown = isUnknown(c);
+      if (digitValue(c, base) < 0 && !unknown) break;
+      if (base == 10 && !digits.empty() && (unknown || isUnknown(digits[0]))) break;   // digits, or a single x or z
+      digits += static_cast<char>(c);
     }
     if (c >= 0) src.unget(c);
     if (digits.empty()) return converted;
-    LogicVec v;
-    char bad = 0;
-    bool anyX = false, anyZ = false;
-    for (char ch : digits) anyX = anyX || ch == 'x' || ch == 'X', anyZ = anyZ || ch == 'z' || ch == 'Z' || ch == '?';
-    if (base == 10 && (anyX || anyZ)) v = LogicVec::filled(std::max<uint32_t>(destWidth, 1), anyX ? Bit::X : Bit::Z);   // a decimal x or z is every bit (3.5.1)
-    else if (!lv::parseDigits(digits, base, v, bad)) v = LogicVec::filled(32, Bit::X);
-    if (negative) v = lv::neg(lv::resize(v, std::max<uint32_t>(v.width() + 1, 32), false));
-    it.value = std::move(v);
+    if (base == 10) {
+      it.value = signedDecimal(digits, negative, destWidth);
+    } else {
+      char bad = 0;
+      lv::parseDigits(digits, base, it.value, bad);
+    }
     if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
   }
   return converted;

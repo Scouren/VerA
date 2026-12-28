@@ -100,7 +100,9 @@ std::string displayName(uint32_t what, bool file) {
 std::string where(const vams_ctx* ctx) { return ctx->reportAt.empty() ? std::string() : " (at " + ctx->reportAt + ")"; }
 
 // ---- files ---------------------------------------------------------------------------------------
-size_t put(std::string& bytes, size_t pos, std::string_view text) {   // the position after it
+// The position after it. A write behind the end leaves a gap of zeros (LRM 9.5.5, C's fseek).
+size_t put(std::string& bytes, size_t pos, std::string_view text) {
+  if (pos > bytes.size() && !text.empty()) bytes.resize(pos, '\0');
   pos = std::min(pos, bytes.size());
   bytes.replace(pos, std::min(text.size(), bytes.size() - pos), text);
   return pos + text.size();

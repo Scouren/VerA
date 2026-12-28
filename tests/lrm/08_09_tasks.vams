@@ -320,3 +320,11 @@ module m(a); inout a; electrical a; integer n, i, s1, s2; real r; string mode; a
  mode = "wx"; n = $fopen("t_mode.txt", mode); `C("type", n, 0, 0) mode = "r+"; n = $fopen("t_mode.txt", mode); `C("absent", n, 0, 0)
  s1 = 3; s2 = 3; for (i = 0; i < 20; i = i + 1) `C("half", $dist_uniform(s1, 0.5, 2.5), $dist_uniform(s2, 1, 3), 0)
 end end endmodule
+
+//= seek_beyond_the_end ok -x verilog-a
+//! sweep V(a) = 1
+// 9.5.5: the position may lie beyond the end of the file, and what is written there leaves a gap of zeros.
+module m(a); inout a; electrical a; integer fd, code; string s; analog @(initial_step) begin
+ fd = $fopen("t_gap.txt", "w+"); $fwrite(fd, "ab"); code = $fseek(fd, 4, 0); `C("seek", code, 0, 0) $fwrite(fd, "c\n");
+ code = $fseek(fd, 0, 2); `C("size", $ftell(fd), 6, 0) code = $fseek(fd, 4, 0); code = $fgets(s, fd); `C("behind the gap", s == "c\n", 1, 0) $fclose(fd);
+end endmodule

@@ -100,6 +100,8 @@ analog begin a = -1;
   `S("signed", "%0d", a, "-1")
   `S("four bits", "%d", 4'd9 + 4'd1, "10")
   `S("a comparison", "%d", a < 0, "1")
+  `S("one signed bit", "%d", 1'sb0, " 0")
+  `S("one signed bit set", "%d", 1'sb1, "-1")
   V(p) <+ 0.0;
 end endmodule
 

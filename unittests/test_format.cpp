@@ -23,6 +23,7 @@ TEST(format_decimal_field_is_sized_by_the_operand) {
   CHECK_EQ(sformat("[%d]", {FormatArg::integer(5)}), std::string("[          5]"));          // 32 bits signed: 11 columns
   CHECK_EQ(sformat("[%d]", {FormatArg::integer(-42)}), std::string("[        -42]"));
   CHECK_EQ(sformat("[%d]", {FormatArg::integer(7, 12, false)}), std::string("[   7]"));    // 12 bits: 4095
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(0, 1, true)}), std::string("[ 0]"));         // 1 bit signed: -1
   CHECK_EQ(sformat("[%d]", {FormatArg::integer(1, 1, false)}), std::string("[1]"));        // a comparison
   CHECK_EQ(sformat("[%0d]", {FormatArg::integer(10, 12, false)}), std::string("[10]"));    // %0d overrides the sizing
 }

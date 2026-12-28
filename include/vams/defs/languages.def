@@ -3,11 +3,11 @@
 // subsets. One front end serves all three: every keyword in tokens.def and every syntax
 // node in ast_nodes.def carries a mask saying which languages have it.
 //
-// LANGUAGE(EnumName, "-x name", "extensions", "`begin_keywords version string")
+// LANGUAGE(EnumName, "-x name", "name in messages", "extensions", "`begin_keywords version strings")
 #ifndef LANGUAGE
-#define LANGUAGE(name, cli, exts, version)
+#define LANGUAGE(name, cli, display, exts, versions)
 #endif
-LANGUAGE(Verilog,    "verilog",     ".v .vh",   "1364-2005")
-LANGUAGE(VerilogA,   "verilog-a",   ".va",      "VAMS-2.4-analog")
-LANGUAGE(VerilogAMS, "verilog-ams", ".vams",    "VAMS-2.4")
+LANGUAGE(Verilog,    "verilog",     "Verilog",     ".v .vh", "1364-1995 1364-2001 1364-2001-noconfig 1364-2005")
+LANGUAGE(VerilogA,   "verilog-a",   "Verilog-A",   ".va",    "VAMS-2.4-analog")
+LANGUAGE(VerilogAMS, "verilog-ams", "Verilog-AMS", ".vams",  "VAMS-2.3 VAMS-2.4 VAMS-2023")
 #undef LANGUAGE

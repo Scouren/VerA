@@ -287,7 +287,7 @@ include/vams/base/    arena, MultiArray (SoA), FlatIndex (SIMD hash table), inte
                       logic.h (four-state vectors: the digital simulator's values)
 include/vams/simd/    the SIMD kernels' interface; src/simd/ is compiled once per instruction set
 include/vams/…        one directory per stage or layer, mirrored by src/…
-src/pp/               preprocessor; protect.cpp, protect_crypto.cpp: protected envelopes (clause 28)
+src/pp/               preprocessor (preprocessor_impl.h: where what is); protect*.cpp: protected envelopes (clause 28)
 src/parser/           one Parser class (parser_impl.h), its productions in five files by area
 src/elab/             the language-neutral elaborator and expression evaluator (IEEE 1364 rules)
 src/hier/             hierarchy flattening, paramsets, SPICE (Annex E)
@@ -490,13 +490,14 @@ Tests: `tests/preproc/` (golden `--dump=pp`; errors in a UI test).
 
 `src/parser/` is one class, `Parser` (`parser_impl.h`: token cursor, tree building,
 error recovery, the synchronisation sets in `namespace parser_sets`), with its
-productions split over five files:
+productions split over six files; `parse.cpp` runs it, on several threads for a large source:
 
 | File | Productions |
 |---|---|
-| `parser.cpp` | compilation unit, natures, disciplines, module header, the module-item dispatch (`parseModuleItemNoAttrs`), branch and discipline net declarations, `paramset` (`parseParamset`) |
+| `parser.cpp` | the cursor and error recovery, the compilation unit, natures, disciplines |
+| `parser_module.cpp` | module header and ports, the module items (`parseModuleItemNoAttrs`), branches, nets with a discipline |
 | `parser_decl.cpp` | attributes, ranges, declarators, strengths, delays, ports, nets and `reg`, variables, events, genvars, parameters (`parseParamAssignment`: dimensions, value ranges), functions, tasks |
-| `parser_inst.cpp` | module and UDP instances, gates, continuous assignments, `defparam`, generate, UDP definitions, specify blocks and timing checks, configurations |
+| `parser_inst.cpp` | `paramset`, module and UDP instances, gates, continuous assignments, `defparam`, generate, UDP definitions, specify blocks and timing checks, configurations |
 | `parser_stmt.cpp` | statements (`parseStatementNoAttrs`), blocks, `case`, loops, event and delay controls, assignments, task enables, jumps, indirect branch assignments |
 | `parser_expr.cpp` | expressions, numbers, concatenations, assignment patterns (`'{...}`), selects, hierarchical names, calls, min:typ:max |
 
@@ -785,7 +786,7 @@ applications: `run.py --vpi-apps` ([Conformance](#conformance-suite)).
 
 `include/vams/pp/protect.h`; `src/pp/protect.cpp` (the `` `pragma protect `` expressions,
 the key provider and its JSON reader, the envelope interpreter `protect::Protector`);
-`src/pp/protect_crypto.cpp` (encodings, DES/3DES-CBC, MD5, SHA-1). A new keyword: the
+`src/pp/protect_keys.cpp` (the key provider), `src/pp/protect_crypto.cpp` (encodings, DES/3DES-CBC, MD5, SHA-1). A new keyword: the
 interpreter in `protect.cpp`. A new method or encoding: `protect_crypto.cpp` and its
 dispatch (unknown ones are `VA1503`). Never put decrypted text into a `protect::Problem`
 message. Where the cleartext is hidden: `protect::encodedDataEnd` (lexer),
@@ -1797,7 +1798,7 @@ event-driven model on 300 copies x 200 cycles and on 233 random designs (0 diffe
 | Long explanations | `--explain VA0310` | `docs/diag/`, embedded at build time |
 | Warning control | `-Wno-<group>`, `-Werror`, `-Werror=<group>`, `-w`, `--error-limit=N` | `DiagOptions`; groups: `unused`, `macro-redefined`, `portability`, `no-top`, `digital`, `run`, `hierarchy`, `mixed`, `unregistered-systf` |
 | Error recovery | automatic: one run reports all errors | lexer, `parser_impl.h` (`syncStatement`, `parser_sets`), poisoning in sema |
-| Macros | `` `define `` (object- and function-like, the 1800 text forms), `-D` | `src/pp/preprocessor.cpp` |
+| Macros | `` `define `` (object- and function-like, the 1800 text forms), `-D` | `src/pp/macros.cpp` |
 | Language selection | extension, `-x`, aliases, `` `begin_keywords ``, `--std` | `base/language.h`, masks in the tables |
 | Automatic differentiation | default pass; `--eval=…` shows its Jacobian; the interpreter and the kernels differentiate on their own | `src/ir/autodiff.cpp`, `AmirMachine`, `CfgDeps` |
 | IR verification | `--verify-each` (always on in tests) | `ir::verify`, `verifyAst` |

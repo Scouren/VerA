@@ -1,6 +1,8 @@
 // Language modes. See defs/languages.def for the reasoning; in short: one front end, and
 // a per-keyword / per-construct bit mask decides what each language accepts.
 #pragma once
+#include <algorithm>
+#include <iterator>
 #include <string_view>
 
 #include "vams/base/config.h"
@@ -8,7 +10,7 @@
 namespace vams {
 
 enum class Language : uint8_t {
-#define LANGUAGE(name, cli, exts, version) name,
+#define LANGUAGE(name, cli, display, exts, versions) name,
 #include "vams/defs/languages.def"
   Count_
 };
@@ -28,66 +30,53 @@ static_assert(langBit(Language::Verilog) == lang::V && langBit(Language::Verilog
               "lang:: masks must match the order of languages.def");
 
 struct LanguageInfo {
-  std::string_view name, cliName, extensions, keywordsVersion, display;
+  std::string_view cliName;
+  const char* display;
+  std::string_view extensions, keywordVersions;  // lists, separated by blanks
 };
 inline constexpr LanguageInfo kLanguages[] = {
-#define LANGUAGE(name, cli, exts, version) {#name, cli, exts, version, ""},
+#define LANGUAGE(name, cli, display, exts, versions) {cli, display, exts, versions},
 #include "vams/defs/languages.def"
 };
-constexpr const LanguageInfo& info(Language l) {
-  return kLanguages[idx(l)];
-}
 constexpr const char* displayName(Language l) {
-  return l == Language::Verilog ? "Verilog" : l == Language::VerilogA ? "Verilog-A" : "Verilog-AMS";
+  return kLanguages[idx(l)].display;
 }
+
+namespace detail {
+constexpr bool listed(std::string_view list, std::string_view word) {
+  for (size_t at = 0; at <= list.size();) {
+    const size_t end = std::min(list.find(' ', at), list.size());
+    if (list.substr(at, end - at) == word) return !word.empty();
+    at = end + 1;
+  }
+  return false;
+}
+// The language whose row `matches`; false if there is none.
+template <class Matches>
+bool findLanguage(Matches matches, Language& out) {
+  for (size_t i = 0; i < std::size(kLanguages); ++i)
+    if (matches(kLanguages[i])) {
+      out = static_cast<Language>(i);
+      return true;
+    }
+  return false;
+}
+}  // namespace detail
 
 // -x <name>
-inline bool languageFromName(std::string_view s, Language& out) {
-  for (size_t i = 0; i < static_cast<size_t>(Language::Count_); ++i)
-    if (kLanguages[i].cliName == s) {
-      out = static_cast<Language>(i);
-      return true;
-    }
-  return false;
+inline bool languageFromName(std::string_view name, Language& out) {
+  return detail::findLanguage([&](const LanguageInfo& l) { return l.cliName == name; }, out);
 }
-
 // Default language from the file extension (like gcc: .c vs .cpp).
 inline bool languageFromPath(std::string_view path, Language& out) {
-  size_t dot = path.rfind('.');
-  if (dot == std::string_view::npos) return false;
-  std::string_view ext = path.substr(dot);
-  for (size_t i = 0; i < static_cast<size_t>(Language::Count_); ++i) {
-    std::string_view list = kLanguages[i].extensions;
-    while (!list.empty()) {
-      size_t sp = list.find(' ');
-      std::string_view one = list.substr(0, sp);
-      if (one == ext) {
-        out = static_cast<Language>(i);
-        return true;
-      }
-      if (sp == std::string_view::npos) break;
-      list.remove_prefix(sp + 1);
-    }
-  }
-  return false;
+  const size_t dot = path.rfind('.');
+  return dot != std::string_view::npos &&
+         detail::findLanguage([&](const LanguageInfo& l) { return detail::listed(l.extensions, path.substr(dot)); },
+                              out);
 }
-
 // `begin_keywords "<version>" -> the language whose reserved words apply.
-inline bool languageFromKeywordsVersion(std::string_view v, Language& out) {
-  for (size_t i = 0; i < static_cast<size_t>(Language::Count_); ++i)
-    if (kLanguages[i].keywordsVersion == v) {
-      out = static_cast<Language>(i);
-      return true;
-    }
-  if (v == "1364-1995" || v == "1364-2001" || v == "1364-2001-noconfig") {
-    out = Language::Verilog;
-    return true;
-  }
-  if (v == "VAMS-2.3" || v == "VAMS-2023") {
-    out = Language::VerilogAMS;
-    return true;
-  }
-  return false;
+inline bool languageFromKeywordsVersion(std::string_view version, Language& out) {
+  return detail::findLanguage([&](const LanguageInfo& l) { return detail::listed(l.keywordVersions, version); }, out);
 }
 
 // The keyword sets that reserve Verilog-AMS words (LRM 10.6, Annex B), as numbers: 0 an IEEE

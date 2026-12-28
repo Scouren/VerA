@@ -20,8 +20,7 @@ struct StrEntry {
 
 // String -> u32 map built at compile time: the entries sorted and checked for
 // duplicates, plus an open-addressing index over them (load <= 1/2), so a lookup hashes
-// the key once and compares it with, nearly always, one entry. (The binary search it
-// replaced did about seven string comparisons per lookup; sema looks up every call.)
+// the key once and compares it with, nearly always, one entry.
 template <size_t N>
 struct StaticStringMap {
   static constexpr size_t kSlots = std::bit_ceil(2 * N + 2);

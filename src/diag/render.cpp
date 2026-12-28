@@ -1,7 +1,6 @@
 #include "vams/diag/render.h"
 
 #include <algorithm>
-#include <optional>
 
 namespace vams {
 
@@ -116,13 +115,16 @@ const char* severityColor(Severity s) {
 struct Place {  // a resolved, printable position
   FileId file;
   LineCol begin, end;
+  SourceLoc loc;     // of `begin`
+  SourceLoc origin;  // as recorded: in a macro's text, an expansion location
   bool valid = false;
 };
-Place place(const DiagSpan& span, const DiagContext& ctx, SourceLoc* origin = nullptr) {
+Place place(const DiagSpan& span, const DiagContext& ctx) {
   Place p;
-  ResolvedSpan r = resolveSpan(span, ctx);
+  const ResolvedSpan r = resolveSpan(span, ctx);
   if (!r.valid) return p;
-  if (origin) *origin = r.origin;
+  p.loc = r.range.begin;
+  p.origin = r.origin;
   p.file = ctx.sm.fileOf(r.range.begin);
   p.begin = ctx.sm.lineCol(r.range.begin);
   p.end = r.range.end.valid() ? ctx.sm.lineCol(r.range.end) : p.begin;
@@ -136,7 +138,6 @@ std::string position(const Place& p, const SourceManager& sm) {
 
 struct SnippetLabel {
   Place at;
-  SourceLoc lineLoc;  // any location on the line, to fetch its text
   std::string text;
   bool primary;
 };
@@ -197,7 +198,7 @@ void renderSnippet(std::vector<SnippetLabel> labels, const DiagContext& ctx, con
     if (l.at.begin.line != curLine || !window.shows(col)) {
       if (curLine != 0 && l.at.begin.line > curLine + 1) out += pad + paint(kBlue, "...") + "\n";
       std::string num = std::to_string(l.at.begin.line);
-      const std::string_view line = sm.lineText(l.lineLoc);
+      const std::string_view line = sm.lineText(l.at.loc);
       window = Window::around(line, col);
       std::string text(line.substr(window.from, window.to - window.from));
       std::replace(text.begin(), text.end(), '\t', ' ');  // keep columns aligned
@@ -216,9 +217,17 @@ void renderSnippet(std::vector<SnippetLabel> labels, const DiagContext& ctx, con
   }
 }
 
-std::string macroNameAt(const SourceManager& sm, SourceLoc nameLoc) {
-  const char* p = sm.ptr(nameLoc);
-  return std::string(p, static_cast<size_t>(scanIdent(p) - p));
+// Calls f(name, place of the call) for the macro calls that made the token at `origin`, innermost first.
+template <class F>
+void forEachMacroCall(SourceLoc origin, const DiagContext& ctx, F f) {
+  constexpr int kShown = 8;
+  for (int depth = 0; depth < kShown; ++depth) {
+    const ExpansionInfo* e = ctx.sm.expansion(origin);
+    if (!e) return;
+    const char* const name = ctx.sm.ptr(e->macroName);
+    f(std::string(name, scanIdent(name)), place(DiagSpan::source(SourceRange{e->callBegin, e->callEnd}), ctx));
+    origin = e->callBegin;
+  }
 }
 
 void renderHuman(const Diagnostic& d, const DiagContext& ctx, const RenderOptions& opts, std::string& out) {
@@ -228,18 +237,16 @@ void renderHuman(const Diagnostic& d, const DiagContext& ctx, const RenderOption
   out += paint(color, std::string(severityName(d.severity)) + "[" + std::string(info(d.id).code) + "]") +
          paint(kBold, ": " + d.message) + "\n";
 
-  SourceLoc origin;
-  Place primary = place(d.primary.span, ctx, &origin);
+  const Place primary = place(d.primary.span, ctx);
   size_t gutter = 1;
   if (primary.valid) {
     std::vector<SnippetLabel> labels;
-    ResolvedSpan r = resolveSpan(d.primary.span, ctx);
-    labels.push_back(SnippetLabel{primary, r.range.begin, d.primary.text, true});
+    labels.push_back(SnippetLabel{primary, d.primary.text, true});
     uint32_t maxLine = primary.begin.line;
     for (const Label& l : d.secondary) {
       Place p = place(l.span, ctx);
       if (!p.valid) continue;
-      labels.push_back(SnippetLabel{p, resolveSpan(l.span, ctx).range.begin, l.text, false});
+      labels.push_back(SnippetLabel{p, l.text, false});
       maxLine = std::max(maxLine, p.begin.line);
     }
     gutter = std::to_string(maxLine).size();
@@ -269,20 +276,13 @@ void renderHuman(const Diagnostic& d, const DiagContext& ctx, const RenderOption
     Place p = place(s.span, ctx);
     if (!s.span.valid() || !p.valid) continue;
     out += paint(severityColor(s.severity), severityName(s.severity)) + paint(kBold, ": " + s.text) + "\n";
-    renderSnippet({SnippetLabel{p, resolveSpan(s.span, ctx).range.begin, "", true}}, ctx, paint,
-                  severityColor(s.severity), out);
+    renderSnippet({SnippetLabel{p, "", true}}, ctx, paint, severityColor(s.severity), out);
   }
   // Macro back-trace: attached automatically from the expansion location, any depth.
-  for (int depth = 0; depth < 8; ++depth) {
-    const ExpansionInfo* e = sm.expansion(origin);
-    if (!e) break;
-    Place p = place(DiagSpan::source(SourceRange{e->callBegin, e->callEnd}), ctx);
-    out +=
-        paint(kGreen, "note") + paint(kBold, ": in expansion of macro `" + macroNameAt(sm, e->macroName) + "`") + "\n";
-    if (p.valid)
-      renderSnippet({SnippetLabel{p, sm.spelling(e->callBegin), "expanded here", true}}, ctx, paint, kGreen, out);
-    origin = e->callBegin;
-  }
+  forEachMacroCall(primary.origin, ctx, [&](const std::string& macro, const Place& call) {
+    out += paint(kGreen, "note") + paint(kBold, ": in expansion of macro `" + macro + "`") + "\n";
+    if (call.valid) renderSnippet({SnippetLabel{call, "expanded here", true}}, ctx, paint, kGreen, out);
+  });
   // Include back-trace.
   if (primary.valid) {
     FileId f = primary.file;
@@ -341,20 +341,20 @@ void renderJson(const Diagnostic& d, const DiagContext& ctx, std::string& out) {
   out += ",\"message\":";
   jsonString(out, d.message);
   out += ",\"spans\":[";
-  SourceLoc origin;
   bool first = true;
-  auto span = [&](const Label& l, bool primary, SourceLoc* o) {
-    Place p = place(l.span, ctx, o);
-    if (!p.valid) return;
+  auto span = [&](const Label& l, bool primary) {
+    const Place p = place(l.span, ctx);
+    if (!p.valid) return p.origin;
     out += first ? "{" : ",{";
     first = false;
     jsonPlace(out, p, sm);
     out += std::string(",\"primary\":") + (primary ? "true" : "false") + ",\"label\":";
     jsonString(out, l.text);
     out += "}";
+    return p.origin;
   };
-  span(d.primary, true, &origin);
-  for (const Label& l : d.secondary) span(l, false, nullptr);
+  const SourceLoc origin = span(d.primary, true);
+  for (const Label& l : d.secondary) span(l, false);
   out += "],\"notes\":[";
   first = true;
   for (const SubDiag& s : d.subs) {
@@ -386,21 +386,17 @@ void renderJson(const Diagnostic& d, const DiagContext& ctx, std::string& out) {
   }
   out += "],\"expansion\":[";
   first = true;
-  for (int depth = 0; depth < 8; ++depth) {
-    const ExpansionInfo* e = sm.expansion(origin);
-    if (!e) break;
-    Place p = place(DiagSpan::source(SourceRange{e->callBegin, e->callEnd}), ctx);
+  forEachMacroCall(origin, ctx, [&](const std::string& macro, const Place& call) {
     out += first ? "{" : ",{";
     first = false;
     out += "\"macro\":";
-    jsonString(out, macroNameAt(sm, e->macroName));
-    if (p.valid) {
+    jsonString(out, macro);
+    if (call.valid) {
       out += ",";
-      jsonPlace(out, p, sm);
+      jsonPlace(out, call, sm);
     }
     out += "}";
-    origin = e->callBegin;
-  }
+  });
   out += "]}\n";
 }
 
@@ -410,9 +406,6 @@ void renderShort(const Diagnostic& d, const DiagContext& ctx, std::string& out) 
   out += std::string(severityName(d.severity)) + "[" + std::string(info(d.id).code) + "]: " + d.message + "\n";
 }
 
-}  // namespace
-
-namespace {
 // Text decrypted from a protected envelope is not shown (IEEE 1364-2005 clause 28): a
 // diagnostic located there keeps its code and severity, but its message, labels and notes
 // are withheld, and it points at the envelope. Elsewhere, labels and notes located in
@@ -425,37 +418,42 @@ bool inProtected(const DiagSpan& span, const DiagContext& ctx, SourceLoc* envelo
   if (envelope) *envelope = e;
   return e.valid();
 }
-std::optional<Diagnostic> redactProtected(const Diagnostic& d, const DiagContext& ctx) {
-  SourceLoc env;
-  Diagnostic r;
-  r.id = d.id;
-  r.severity = d.severity;
-  r.seq = d.seq;
-  if (inProtected(d.primary.span, ctx, &env)) {
+Diagnostic withoutProtected(const Diagnostic& d, const DiagContext& ctx) {
+  SourceLoc envelope;
+  if (inProtected(d.primary.span, ctx, &envelope)) {
+    Diagnostic r;
+    r.id = d.id;
+    r.severity = d.severity;
+    r.seq = d.seq;
     r.message = "in protected text (the details are withheld: IEEE 1364-2005 clause 28)";
-    r.primary.span = DiagSpan::source(SourceRange{env, SourceLoc{env.raw + 15}});  // `begin_protected`
+    r.primary.span = DiagSpan::source(SourceRange{envelope, SourceLoc{envelope.raw + 15}});  // `begin_protected`
     r.primary.text = "in the cleartext of this envelope";
     return r;
   }
-  bool changed = false;
-  r.message = d.message;
-  r.primary = d.primary;
-  for (const Label& l : d.secondary) inProtected(l.span, ctx) ? (void)(changed = true) : r.secondary.push_back(l);
-  for (const SubDiag& sd : d.subs) inProtected(sd.span, ctx) ? (void)(changed = true) : r.subs.push_back(sd);
-  for (const FixIt& f : d.fixits) inProtected(f.span, ctx) ? (void)(changed = true) : r.fixits.push_back(f);
-  if (!changed) return std::nullopt;
+  Diagnostic r = d;
+  auto hidden = [&](const auto& part) {
+    return inProtected(part.span, ctx);
+  };
+  std::erase_if(r.secondary, hidden);
+  std::erase_if(r.subs, hidden);
+  std::erase_if(r.fixits, hidden);
   return r;
+}
+
+void renderAs(const Diagnostic& d, const DiagContext& ctx, const RenderOptions& options, std::string& out) {
+  switch (options.format) {
+    case ErrorFormat::Human: return renderHuman(d, ctx, options, out);
+    case ErrorFormat::Json: return renderJson(d, ctx, out);
+    case ErrorFormat::Short: return renderShort(d, ctx, out);
+  }
 }
 }  // namespace
 
 void renderDiagnostic(const Diagnostic& d, const DiagContext& ctx, const RenderOptions& options, std::string& out) {
   if (ctx.sm.hasProtectedText())
-    if (std::optional<Diagnostic> r = redactProtected(d, ctx)) return renderDiagnostic(*r, ctx, options, out);
-  switch (options.format) {
-    case ErrorFormat::Human: renderHuman(d, ctx, options, out); break;
-    case ErrorFormat::Json: renderJson(d, ctx, out); break;
-    case ErrorFormat::Short: renderShort(d, ctx, out); break;
-  }
+    renderAs(withoutProtected(d, ctx), ctx, options, out);
+  else
+    renderAs(d, ctx, options, out);
 }
 
 void renderDiagnostics(const std::vector<Diagnostic>& ds, const DiagContext& ctx, const RenderOptions& options,

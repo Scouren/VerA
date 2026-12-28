@@ -125,23 +125,19 @@ DiagSink::Builder& DiagSink::Builder::fixit(DiagSpan where, std::string replacem
 // ---- DiagSink ---------------------------------------------------------------------------
 bool DiagSink::asks(DiagId id) const {
   const std::string_view group = info(id).group;
-  auto has = [&](const std::vector<std::string>& v) {
-    return std::find(v.begin(), v.end(), group) != v.end();
-  };
-  return options_ && (has(options_->enabledGroups) || has(options_->errorGroups));
+  return options_ &&
+         (std::ranges::contains(options_->enabledGroups, group) || std::ranges::contains(options_->errorGroups, group));
 }
 
 void DiagSink::commit(Diagnostic&& d, bool applyOptions) {
-  if (applyOptions && d.severity == Severity::Warning &&
-      std::ranges::find(kQuietGroups, info(d.id).group) != std::ranges::end(kQuietGroups) && !asks(d.id))
-    return;
-  if (applyOptions && options_ && d.severity == Severity::Warning) {
-    std::string_view group = info(d.id).group;
-    auto has = [&](const std::vector<std::string>& v) {
-      return std::find(v.begin(), v.end(), group) != v.end();
-    };
-    if ((options_->noWarnings && !has(options_->errorGroups)) || has(options_->disabledGroups)) return;
-    if (options_->warningsAsErrors || has(options_->errorGroups)) d.severity = Severity::Error;
+  if (applyOptions && d.severity == Severity::Warning) {
+    const std::string_view group = info(d.id).group;
+    if (std::ranges::contains(kQuietGroups, group) && !asks(d.id)) return;
+    if (options_) {
+      const bool asError = std::ranges::contains(options_->errorGroups, group);
+      if ((options_->noWarnings && !asError) || std::ranges::contains(options_->disabledGroups, group)) return;
+      if (options_->warningsAsErrors || asError) d.severity = Severity::Error;
+    }
   }
   if (d.severity == Severity::Error) {
     ++errors_;

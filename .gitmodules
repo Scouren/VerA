@@ -1,4 +1,4 @@
 [submodule "tests/conformance"]
 	path = tests/conformance
-	url = https://github.com/OpenFAT/VAMS-Conformance-Suite
+	url = https://github.com/Scouren/Conformance-Suite
 	shallow = true

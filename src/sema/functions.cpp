@@ -129,6 +129,18 @@ void Analyzer::functionDecl(NodeId n) {
   declare(m_.functions[fi].name, Entity{Entity::Function, fi, nameTok}, "function");
 }
 
+bool Analyzer::outsideFunction(uint32_t var, uint32_t tok, const Ctx& c) {
+  if (c.function == kNone32 || m_.vars[var].function == c.function) return false;
+  c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok))
+      .arg("variable")
+      .arg(text(tok))
+      .label("declared in the module, outside the function")
+      .help(
+          "an analog function sees its own arguments and variables, and the module's parameters; pass the value in as "
+          "an argument");
+  return true;
+}
+
 // A call of an analog function. An argument for an `output` or `inout` formal is a variable.
 HExprId Analyzer::userCall(NodeId n, uint32_t fi, Ctx& c) {
   const HFunction f = m_.functions[fi];
@@ -209,10 +221,7 @@ HExprId Analyzer::userCall(NodeId n, uint32_t fi, Ctx& c) {
     ids.push_back(e.v);
   }
   if (bad) return errorExpr(n);
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(static_cast<uint32_t>(ids.size()));
-  m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
-  return add(HOp::UserCall, f.type, fi, x, n);
+  return add(HOp::UserCall, f.type, fi, listOf(ids), n);
 }
 
 // The items of a module in the order they are analysed: as written, except that an analog
@@ -220,19 +229,19 @@ HExprId Analyzer::userCall(NodeId n, uint32_t fi, Ctx& c) {
 // LRM 4.7 asks for no order, and a call is resolved while the body around it is analysed.
 // A function that calls itself through others is refused here (4.7.3). `order` stays empty
 // when the written order will do, which is nearly always.
-void Analyzer::itemOrder(std::span<const uint32_t> items, ScratchVec<uint32_t>& order) {
+void Analyzer::itemOrder(ScratchVec<uint32_t>& order) {
   auto kindOf = [&](uint32_t i) {
-    return ast_.kind(unwrap(NodeId(items[i])));
+    return ast_.kind(unwrap(NodeId(items_[i])));
   };
   auto nameOf = [&](uint32_t i) {
-    return sym(ast_.mainToken(unwrap(NodeId(items[i]))));
+    return sym(ast_.mainToken(unwrap(NodeId(items_[i]))));
   };
-  std::unordered_map<uint32_t, uint32_t> functions;  // name -> position in `items`
+  std::unordered_map<uint32_t, uint32_t> functions;  // name -> position in `items_`
   uint32_t lastFunction = 0;
-  for (uint32_t i = 0; i < items.size(); ++i)
+  for (uint32_t i = 0; i < items_.size(); ++i)
     if (kindOf(i) == NodeKind::FunctionDecl) functions[nameOf(i).v] = lastFunction = i;
   auto eachCall = [&](uint32_t i, auto&& found) {  // the calls of other functions of the module: (position, token)
-    NodeId n = unwrap(NodeId(items[i]));
+    NodeId n = unwrap(NodeId(items_[i]));
     for (uint32_t t = ast_.firstToken(n), end = ast_.lastToken(n); t < end; ++t)
       if (c_.ts.kind(t) == TK::Identifier && c_.ts.kind(t + 1) == TK::LParen)
         if (auto f = functions.find(sym(t).v); f != functions.end() && f->second != i) found(f->second, t);
@@ -248,9 +257,9 @@ void Analyzer::itemOrder(std::span<const uint32_t> items, ScratchVec<uint32_t>& 
   // Up to `last`: the declarations, the functions with every callee before its caller,
   // then the analog blocks. Behind it: as written.
   for (uint32_t i = 0; i <= last; ++i)
-    if (kindOf(i) != NodeKind::FunctionDecl && kindOf(i) != NodeKind::AnalogBlock) order.push_back(items[i]);
+    if (kindOf(i) != NodeKind::FunctionDecl && kindOf(i) != NodeKind::AnalogBlock) order.push_back(items_[i]);
   enum : uint8_t { New, Open, Done };
-  ScratchVec<uint8_t> state(items.size(), New);
+  ScratchVec<uint8_t> state(items_.size(), New);
   ScratchVec<uint32_t> path;
   auto place = [&](auto&& self, uint32_t i) -> void {
     state[i] = Open;
@@ -269,13 +278,13 @@ void Analyzer::itemOrder(std::span<const uint32_t> items, ScratchVec<uint32_t>& 
     });
     path.pop_back();
     state[i] = Done;
-    order.push_back(items[i]);
+    order.push_back(items_[i]);
   };
   for (uint32_t i = 0; i <= last; ++i)
     if (kindOf(i) == NodeKind::FunctionDecl && state[i] == New) place(place, i);
   for (uint32_t i = 0; i <= last; ++i)
-    if (kindOf(i) == NodeKind::AnalogBlock) order.push_back(items[i]);
-  for (uint32_t i = last + 1; i < items.size(); ++i) order.push_back(items[i]);
+    if (kindOf(i) == NodeKind::AnalogBlock) order.push_back(items_[i]);
+  for (uint32_t i = last + 1; i < items_.size(); ++i) order.push_back(items_[i]);
 }
 
 }  // namespace vams::sema

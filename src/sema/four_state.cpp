@@ -321,10 +321,10 @@ HStmtId Analyzer::planesCase(NodeId n, TK caseKind, Ctx& c) {
       const HExprId eq = planeOp(TK::EqEq, differ, zero, at);
       cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, eq.v, at) : eq;
     }
-    const HStmtId body = labels.empty() ? addStmt(HStmtKind::Error, 0, 0, 0, n) : stmt(NodeId(labels.back()), inner);
+    const HStmtId body = labels.empty() ? errorStmt(n) : stmt(NodeId(labels.back()), inner);
     if (cond.valid()) arms.push_back(Arm{cond, body});
   }
-  if (bad) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+  if (bad) return errorStmt(n);
   for (size_t i = arms.size(); i-- > 0;) chain = addStmt(HStmtKind::If, arms[i].cond.v, arms[i].body.v, chain, n).v;
   if (chain != kNone32) before.push_back(chain);
   return blockOf(before, n);
@@ -339,11 +339,7 @@ HExprId Analyzer::selectWidth(NodeId n) {  // never a silent error: the statemen
 
 HExprId Analyzer::knownBits(HExprId a, HExprId b, uint32_t width, NodeId n) {
   if (isError(a) || isError(b)) return errorExpr(n);
-  const uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(2);
-  m_.extra.push_back(a.v);
-  m_.extra.push_back(b.v);
-  const HExprId e = add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::KnownBits), x, n);
+  const HExprId e = callOf(Builtin::KnownBits, Type::Integer, {a.v, b.v}, n);
   if (width != 32) mixedWidth_[e.v] = width;
   return e;
 }

@@ -91,306 +91,232 @@ std::string Analyzer::accessHelp(const HNet& net) const {
          ")` for its flow";
 }
 
-// The port net of a port branch `<p>` (kNone32 after a diagnostic).
+// The port net of a port branch `<p>`, or `<p[i]>` of one bit of a vector port (kNone32 after a diagnostic).
 uint32_t Analyzer::portBranchNet(NodeId pb) {
-  uint32_t tok = ast_.mainToken(pb);
-  if (ast_.lhs(pb) != 0) {  // `<p[i]>`: the port branch of one bit of a vector port
-    uint32_t net = netElementAt(tok, ast_.lhsNode(pb), pb);
-    if (net == kNone32) return kNone32;
-    if (!m_.nets[net].isPort) {
-      c_.diags.report(DiagId::SemaPortBranch, span(pb))
-          .arg(text(tok))
-          .arg("`" + std::string(text(tok)) + "` is not a port of this module")
-          .label("a port branch names a port");
-      return kNone32;
-    }
-    return net;
-  }
+  const uint32_t tok = ast_.mainToken(pb);
   const Entity* e = scope_.find(sym(tok));
-  if (!e) {
+  uint32_t net = e && e->kind == Entity::Net ? e->index : kNone32;
+  if (ast_.lhs(pb) != 0) {
+    net = netElementAt(tok, ast_.lhsNode(pb), pb);
+    if (net == kNone32) return kNone32;
+  } else if (!e) {
     unknownName("port", tok);
     return kNone32;
   }
-  if (e->kind != Entity::Net || !m_.nets[e->index].isPort) {
-    c_.diags.report(DiagId::SemaPortBranch, span(pb))
-        .arg(text(tok))
-        .arg("`" + std::string(text(tok)) + "` is not a port of this module")
-        .label("a port branch names a port")
-        .note("`<p>` is the branch through which flow enters the module at port p (LRM 5.4.3)");
-    return kNone32;
-  }
-  return e->index;
+  if (net != kNone32 && m_.nets[net].isPort) return net;
+  c_.diags.report(DiagId::SemaPortBranch, span(pb))
+      .arg(text(tok))
+      .arg("`" + std::string(text(tok)) + "` is not a port of this module")
+      .label("a port branch names a port")
+      .note("`<p>` is the branch through which flow enters the module at port p (LRM 5.4.3)");
+  return kNone32;
 }
 
-// An element `b[i]` of a vector net, with a constant index (kNone32 after a diagnostic).
-// Element `index` of the vector net named by token `tok` (kNone32 after a diagnostic).
-uint32_t Analyzer::netElementAt(uint32_t tok, NodeId in, NodeId where) {
-  auto it = findBus(sym(tok).v);
-  if (it == buses_.end()) {
+// Element `index` of the vector net named by token `tok`, a constant (kNone32 after a diagnostic).
+uint32_t Analyzer::netElementAt(uint32_t tok, NodeId index, NodeId where) {
+  const auto bus = findBus(sym(tok).v);
+  if (bus == buses_.end()) {
     if (!scope_.find(sym(tok)))
       unknownName("net", tok);
     else
       c_.diags.report(DiagId::SemaBadAccessArgs, span(where)).arg(text(tok)).label("only a vector net has elements");
     return kNone32;
   }
-  Ctx cc;
-  cc.mode = Ctx::Constant;
-  HExprId e = toInt(expr(in, cc));
-  ConstValue v;
-  if (!constValue(e, v)) return kNone32;
-  int64_t cell = it->second.dim.cell(v.i);
-  if (cell < 0) {
-    c_.diags.report(DiagId::SemaArrayValue, span(in))
-        .arg("index " + std::to_string(v.i) + " is outside vector net `" + std::string(text(tok)) + "` [" +
-             std::to_string(it->second.dim.left) + ":" + std::to_string(it->second.dim.right) + "]")
-        .label("outside the vector");
-    return kNone32;
-  }
-  return it->second.nets[static_cast<size_t>(cell)];
+  int64_t i = 0;
+  if (!genvarValue(index, i)) return kNone32;
+  const HDim& dim = bus->second.dim;
+  if (const int64_t cell = dim.cell(i); cell >= 0) return bus->second.nets[static_cast<size_t>(cell)];
+  c_.diags.report(DiagId::SemaArrayValue, span(index))
+      .arg("index " + std::to_string(i) + " is outside vector net `" + std::string(text(tok)) + "` [" +
+           std::to_string(dim.left) + ":" + std::to_string(dim.right) + "]")
+      .label("outside the vector");
+  return kNone32;
 }
 
+// An element `b[i]` of a vector net (kNone32 after a diagnostic).
 uint32_t Analyzer::netElement(NodeId ix) {
-  NodeId base = unwrap(ast_.lhsNode(ix));
-  auto it = ast_.kind(base) == NodeKind::Ident ? findBus(sym(ast_.mainToken(base)).v) : buses_.end();
-  if (it == buses_.end()) {
-    if (ast_.kind(base) == NodeKind::Ident && !scope_.find(sym(ast_.mainToken(base))))
-      unknownName("net", ast_.mainToken(base));
-    else
-      c_.diags.report(DiagId::SemaBadAccessArgs, span(ix))
-          .arg(text(ast_.mainToken(base)))
-          .label("only a vector net has elements");
-    return kNone32;
-  }
-  Ctx cc;
-  cc.mode = Ctx::Constant;
-  NodeId in = ast_.rhsNode(ix);
-  if (ast_.kind(unwrap(ast_.lhsNode(ix))) == NodeKind::Index) {
-    c_.diags.report(DiagId::SemaBadAccessArgs, span(ix))
-        .arg(text(ast_.mainToken(base)))
-        .label("a vector net has one dimension");
-    return kNone32;
-  }
-  HExprId e = toInt(expr(in, cc));
-  ConstValue v;
-  if (!constValue(e, v)) return kNone32;
-  const Bus& bus = it->second;
-  int64_t cell = bus.dim.cell(v.i);
-  if (cell < 0) {
-    c_.diags.report(DiagId::SemaArrayValue, span(in))
-        .arg("index " + std::to_string(v.i) + " is outside vector net `" + std::string(text(ast_.mainToken(base))) +
-             "` [" + std::to_string(bus.dim.left) + ":" + std::to_string(bus.dim.right) + "]")
-        .label("outside the vector");
-    return kNone32;
-  }
-  return bus.nets[static_cast<size_t>(cell)];
+  const NodeId base = unwrap(ast_.lhsNode(ix));
+  if (ast_.kind(base) == NodeKind::Ident) return netElementAt(ast_.mainToken(base), ast_.rhsNode(ix), ix);
+  c_.diags.report(DiagId::SemaBadAccessArgs, span(ix))
+      .arg(text(ast_.firstToken(base)))
+      .label(ast_.kind(base) == NodeKind::Index ? "a vector net has one dimension" : "only a vector net has elements");
+  return kNone32;
 }
 
-// The nets a vector terminal names, in declaration order; false: not a vector terminal.
-bool Analyzer::vectorTerminal(NodeId end, ScratchVec<uint32_t>& out, bool& bad) {
-  if (end.v == 0) return false;
-  if (ast_.kind(end) == NodeKind::Ident && findBus(sym(ast_.mainToken(end)).v) != buses_.end()) {
-    out = buses_[sym(ast_.mainToken(end)).v].nets;
-    return true;
-  }
-  if (ast_.kind(end) != NodeKind::RangeSelect) return false;
-  NodeId base = unwrap(ast_.lhsNode(end));
-  auto bus = ast_.kind(base) == NodeKind::Ident ? findBus(sym(ast_.mainToken(base)).v) : buses_.end();
+// The part `b[l:r]`, `b[base +: w]` or `b[base -: w]` (IEEE 1364 5.2.1) of a vector net, in declaration order.
+Analyzer::BranchEnd Analyzer::vectorPart(NodeId part) {
+  BranchEnd out;
+  out.isVector = true;
+  out.ok = false;
+  const NodeId base = unwrap(ast_.lhsNode(part));
+  const auto bus = ast_.kind(base) == NodeKind::Ident ? findBus(sym(ast_.mainToken(base)).v) : buses_.end();
   if (bus == buses_.end()) {
-    c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("only a vector net has a part");
-    bad = true;
-    return true;
+    c_.diags.report(DiagId::SemaBadAccessArgs, span(part)).arg("branch").label("only a vector net has a part");
+    return out;
   }
   const HDim& d = bus->second.dim;
-  TK how = c_.ts.kind(ast_.mainToken(end));
-  int64_t a, b;
-  if (!genvarValue(ast_.pairFirst(ast_.rhs(end)), a) || !genvarValue(ast_.pairSecond(ast_.rhs(end)), b)) {
-    bad = true;
-    return true;
-  }
-  int64_t l = a, r = b;                                 // the part's left and right indices, in the vector's direction
-  if (how == TK::PlusColon || how == TK::MinusColon) {  // IEEE 1364 5.2.1: [base +: w], [base -: w]
-    if (b <= 0) {
-      c_.diags.report(DiagId::SemaArrayValue, span(end))
+  HDim p;  // the left and right indices of the part, in the vector's direction
+  if (!genvarValue(ast_.pairFirst(ast_.rhs(part)), p.left) || !genvarValue(ast_.pairSecond(ast_.rhs(part)), p.right))
+    return out;
+  if (const TK how = c_.ts.kind(ast_.mainToken(part)); how == TK::PlusColon || how == TK::MinusColon) {
+    const int64_t from = p.left, width = p.right;
+    if (width <= 0) {
+      c_.diags.report(DiagId::SemaArrayValue, span(part))
           .arg("the width of an indexed part-select is positive")
           .label("not a width");
-      bad = true;
-      return true;
+      return out;
     }
-    int64_t lo = how == TK::PlusColon ? a : a - b + 1, hi = how == TK::PlusColon ? a + b - 1 : a;
-    l = d.descending() ? hi : lo;
-    r = d.descending() ? lo : hi;
+    p = how == TK::PlusColon ? HDim{from, from + width - 1} : HDim{from - width + 1, from};
+    if (d.descending()) std::swap(p.left, p.right);
   }
-  if (d.cell(l) < 0 || d.cell(r) < 0 || (l != r && (l > r) != d.descending())) {
-    c_.diags.report(DiagId::SemaArrayValue, span(end))
-        .arg("[" + std::to_string(l) + ":" + std::to_string(r) + "] is not a part of vector net `" +
+  const int64_t first = d.cell(p.left), last = d.cell(p.right);
+  if (first < 0 || last < first) {
+    c_.diags.report(DiagId::SemaArrayValue, span(part))
+        .arg("[" + std::to_string(p.left) + ":" + std::to_string(p.right) + "] is not a part of vector net `" +
              str(sym(ast_.mainToken(base))) + "` [" + std::to_string(d.left) + ":" + std::to_string(d.right) + "]")
         .label("not a part of the vector");
-    bad = true;
-    return true;
+    return out;
   }
-  for (int64_t k = d.cell(l); k <= d.cell(r); ++k) out.push_back(bus->second.nets[static_cast<size_t>(k)]);
-  return true;
+  const auto nets = std::span(bus->second.nets).subspan(static_cast<size_t>(first), p.size());
+  out.nets.assign(nets.begin(), nets.end());
+  out.ok = true;
+  return out;
 }
 
-void Analyzer::branchDecl(NodeId n, NodeId range) {
-  uint32_t mainTok = ast_.mainToken(n);
-  HBranch b;
-  b.name = sym(mainTok);
-  b.node = n;
-  bool ok = true;
-  ScratchVec<uint32_t> vec[2];
-  bool isVec[2] = {false, false};
-  for (int side = 0; side < 2; ++side) {
-    NodeId end = side ? ast_.rhsNode(n) : ast_.lhsNode(n);
-    if (end.v != 0 && ast_.kind(end) == NodeKind::PortBranch) {  // branch (<p>) b;  (LRM 5.4.3)
-      uint32_t net = portBranchNet(end);
-      if (net == kNone32 || side) {
-        if (net != kNone32)
-          c_.diags.report(DiagId::SemaPortBranch, span(end))
-              .arg(text(ast_.mainToken(end)))
-              .arg("a port branch is the only terminal of its branch")
-              .label("not allowed here");
-        ok = false;
-        continue;
+// One terminal of a branch declaration.
+Analyzer::BranchEnd Analyzer::branchEnd(NodeId end) {
+  BranchEnd out;
+  if (end.v == 0) return out;
+  const uint32_t tok = ast_.mainToken(end);
+  uint32_t net = kNone32;
+  switch (ast_.kind(end)) {
+    case NodeKind::RangeSelect: return vectorPart(end);
+    case NodeKind::PortBranch:  // branch (<p>) b;  (LRM 5.4.3)
+      out.port = true;
+      net = portBranchNet(end);
+      break;
+    case NodeKind::Index: net = netElement(end); break;
+    case NodeKind::Ident:
+      if (const auto bus = findBus(sym(tok).v); bus != buses_.end()) {
+        out.isVector = true;
+        out.nets = bus->second.nets;
+        return out;
       }
-      b.pos = NetId(net);
-      b.port = true;
-      continue;
-    }
-    bool bad = false;
-    if (vectorTerminal(end, vec[side], bad)) {
-      isVec[side] = true;
-      if (bad) ok = false;
-      continue;
-    }
-    if (end.v != 0 && ast_.kind(end) != NodeKind::Ident && ast_.kind(end) != NodeKind::Index &&
-        ast_.kind(end) != NodeKind::Error) {
-      c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("a branch connects nets");
-      ok = false;
-      continue;
-    }
-    if (end.v != 0 && ast_.kind(end) == NodeKind::Index) {
-      uint32_t net = netElement(end);
-      if (net == kNone32) {
-        ok = false;
-        continue;
-      }
-      (side ? b.neg : b.pos) = NetId(net);
-      continue;
-    }
-    if (end.v == 0 || ast_.kind(end) != NodeKind::Ident) continue;
-    const Entity* e = scope_.find(sym(ast_.mainToken(end)));
-    if (!e || e->kind != Entity::Net) {
-      if (!e)
-        unknownName("net", ast_.mainToken(end));
-      else
+      if (const Entity* e = scope_.find(sym(tok)); !e)
+        unknownName("net", tok);
+      else if (e->kind != Entity::Net)
         c_.diags.report(DiagId::SemaNotAValue, span(end))
             .arg(kindName(e->kind))
-            .arg(text(ast_.mainToken(end)))
+            .arg(text(tok))
             .label("a branch connects nets");
-      ok = false;
-      continue;
-    }
-    (side ? b.neg : b.pos) = NetId(e->index);
+      else
+        net = e->index;
+      break;
+    case NodeKind::Error: break;
+    default: c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("a branch connects nets"); break;
   }
-  if (ok && isVec[0] && isVec[1] && vec[0].size() != vec[1].size()) {  // 3.12: a vector of the same size
+  out.ok = net != kNone32;
+  out.nets.push_back(net);
+  return out;
+}
+
+// branch (a, b) name;  `range`: of a branch array, or none
+void Analyzer::branchDecl(NodeId n, NodeId range) {
+  const uint32_t nameTok = ast_.mainToken(n);
+  const Symbol name = sym(nameTok);
+  const BranchEnd pos = branchEnd(ast_.lhsNode(n)), neg = branchEnd(ast_.rhsNode(n));
+  if (neg.port && neg.ok) {
+    c_.diags.report(DiagId::SemaPortBranch, span(ast_.rhsNode(n)))
+        .arg(text(ast_.mainToken(ast_.rhsNode(n))))
+        .arg("a port branch is the only terminal of its branch")
+        .label("not allowed here");
+    return;
+  }
+  if (!pos.ok || !neg.ok || pos.nets.empty()) return;
+  if (pos.isVector && neg.isVector && pos.nets.size() != neg.nets.size()) {  // 3.12: a vector of the same size
     c_.diags.report(DiagId::SemaArrayValue, span(n))
-        .arg("the vector nets of branch `" + str(b.name) + "` have different sizes")
+        .arg("the vector nets of branch `" + str(name) + "` have different sizes")
         .label("one element of each per branch");
-    ok = false;
-  }
-  if (!ok) return;
-  size_t count = isVec[0] ? vec[0].size() : isVec[1] ? vec[1].size() : 1;
-  auto posAt = [&](size_t k) {
-    return isVec[0] ? vec[0][k] : b.pos.v;
-  };
-  auto negAt = [&](size_t k) {
-    return isVec[1] ? vec[1][k] : b.neg.valid() ? b.neg.v : kNone32;
-  };
-  // LRM 3.11.1: the two nets of each element have one discipline.
-  for (size_t k = 0; k < count; ++k) {
-    uint32_t p = posAt(k), q = negAt(k);
-    if (p == kNone32 || q == kNone32) continue;
-    const HNet &a = m_.nets[p], &z = m_.nets[q];
-    if (a.discipline.valid() && z.discipline.valid() && !compatibleDisciplines(a.discipline, z.discipline)) {
-      c_.diags.report(DiagId::SemaDisciplineMismatch, span(n))
-          .arg(str(a.name))
-          .arg(str(z.name))
-          .arg(str(c_.pool.discipline(a.discipline).name))
-          .arg(str(c_.pool.discipline(z.discipline).name))
-          .label("a branch connects nets of one discipline");
-      return;
-    }
-    if (!isVec[0] && !isVec[1]) break;
-  }
-  if (posAt(0) == kNone32) return;
-  if (range.v == 0 && !isVec[0] && !isVec[1]) {
-    if (declare(b.name, Entity{Entity::Branch, static_cast<uint32_t>(m_.branches.size()), mainTok}, "branch"))
-      m_.branches.push_back(b);
     return;
   }
   BranchArr arr;
-  arr.name = b.name;
-  arr.port = b.port;
+  arr.name = name;
+  arr.port = pos.port;
   arr.node = n;
-  arr.left = 0;
-  arr.right = static_cast<int64_t>(count) - 1;
+  const bool isVector = pos.isVector || neg.isVector;
+  const size_t count = std::max(pos.nets.size(), neg.nets.size());
+  for (size_t k = 0; k < count; ++k) {
+    arr.pos.push_back(pos.nets[pos.isVector ? k : 0]);
+    arr.neg.push_back(neg.nets.empty() ? kNone32 : neg.nets[neg.isVector ? k : 0]);
+    if (!sameDiscipline(arr.pos[k], arr.neg[k], n)) return;
+  }
+  if (range.v == 0 && !isVector) {
+    HBranch b;
+    b.name = name;
+    b.node = n;
+    b.pos = NetId(arr.pos[0]);
+    b.neg = NetId(arr.neg[0]);
+    b.port = pos.port;
+    if (declare(name, Entity{Entity::Branch, static_cast<uint32_t>(m_.branches.size()), nameTok}, "branch"))
+      m_.branches.push_back(b);
+    return;
+  }
+  arr.dim = HDim{0, static_cast<int64_t>(count) - 1};
   if (range.v != 0) {
-    if (!genvarValue(ast_.lhsNode(range), arr.left) || !genvarValue(ast_.rhsNode(range), arr.right)) return;
-    uint64_t size = static_cast<uint64_t>(arr.left > arr.right ? arr.left - arr.right : arr.right - arr.left) + 1;
-    if ((isVec[0] || isVec[1]) && size != count) {
+    if (!genvarValue(ast_.lhsNode(range), arr.dim.left) || !genvarValue(ast_.rhsNode(range), arr.dim.right)) return;
+    if (isVector && arr.dim.size() != count) {
       c_.diags.report(DiagId::SemaArrayValue, span(range))
-          .arg("the range of branch `" + str(b.name) + "` has " + std::to_string(size) +
+          .arg("the range of branch `" + str(name) + "` has " + std::to_string(arr.dim.size()) +
                " elements, its vector terminals " + std::to_string(count))
           .label("one element per terminal element");
       return;
     }
-    count = static_cast<size_t>(size);
   }
-  if (isVec[0] || isVec[1])
-    for (size_t k = 0; k < count; ++k) {
-      arr.pos.push_back(posAt(k));
-      arr.neg.push_back(negAt(k));
-    }
-  else
-    arr.pos.push_back(posAt(0)), arr.neg.push_back(negAt(0));  // one pair for every element
-  if (declare(b.name, Entity{Entity::Branch, kBranchArrayBit | static_cast<uint32_t>(branchArrays_.size()), mainTok},
+  if (declare(name, Entity{Entity::Branch, kBranchArrayBit | static_cast<uint32_t>(branchArrays_.size()), nameTok},
               "branch"))
     branchArrays_.push_back(std::move(arr));
 }
 
+// LRM 3.11.1: the two nets of a branch have one discipline. A net without one is no fault here.
+bool Analyzer::sameDiscipline(uint32_t pos, uint32_t neg, NodeId branch) {
+  if (neg == kNone32) return true;
+  const HNet &a = m_.nets[pos], &b = m_.nets[neg];
+  if (!a.discipline.valid() || !b.discipline.valid() || compatibleDisciplines(a.discipline, b.discipline)) return true;
+  c_.diags.report(DiagId::SemaDisciplineMismatch, span(branch))
+      .arg(str(a.name))
+      .arg(str(b.name))
+      .arg(str(c_.pool.discipline(a.discipline).name))
+      .arg(str(c_.pool.discipline(b.discipline).name))
+      .label("a branch connects nets of one discipline");
+  return false;
+}
+
 // Element `ix` (an Index node) of a branch array: its branch, made on first use; kNone32
 // after an error.
-uint32_t Analyzer::branchElement(NodeId ix, uint32_t arrIdx) {
-  BranchArr& arr = branchArrays_[arrIdx];
-  Ctx cc;
-  cc.mode = Ctx::Constant;
-  if (ast_.kind(unwrap(ast_.lhsNode(ix))) != NodeKind::Ident) {
-    c_.diags.report(DiagId::SemaBadAccessArgs, span(ix)).arg(str(arr.name)).label("a branch array has one dimension");
-    return kNone32;
-  }
-  HExprId e = toInt(expr(ast_.rhsNode(ix), cc));
-  ConstValue v;
-  if (!constValue(e, v)) return kNone32;
-  int64_t k = arr.left <= arr.right ? v.i - arr.left : arr.left - v.i;
-  int64_t size = (arr.left > arr.right ? arr.left - arr.right : arr.right - arr.left) + 1;
-  if (k < 0 || k >= size) {
-    c_.diags.report(DiagId::SemaArrayValue, span(ast_.rhsNode(ix)))
-        .arg("index " + std::to_string(v.i) + " is outside branch array `" + str(arr.name) + "` [" +
-             std::to_string(arr.left) + ":" + std::to_string(arr.right) + "]")
+uint32_t Analyzer::branchElement(NodeId ix, uint32_t array) {
+  const NodeId index = ast_.rhsNode(ix);
+  int64_t i = 0;
+  if (!genvarValue(index, i)) return kNone32;
+  BranchArr& arr = branchArrays_[array];
+  const int64_t cell = arr.dim.cell(i);
+  if (cell < 0) {
+    c_.diags.report(DiagId::SemaArrayValue, span(index))
+        .arg("index " + std::to_string(i) + " is outside branch array `" + str(arr.name) + "` [" +
+             std::to_string(arr.dim.left) + ":" + std::to_string(arr.dim.right) + "]")
         .label("outside the array");
     return kNone32;
   }
-  if (auto it = arr.made.find(v.i); it != arr.made.end()) return it->second;
-  size_t at = arr.pos.size() == 1 ? 0 : static_cast<size_t>(k);
+  const auto [made, isNew] = arr.made.try_emplace(i, static_cast<uint32_t>(m_.branches.size()));
+  if (!isNew) return made->second;
+  const size_t at = arr.pos.size() == 1 ? 0 : static_cast<size_t>(cell);
   HBranch b;
-  b.name = c_.strings.intern(str(arr.name) + "[" + std::to_string(v.i) + "]");
+  b.name = c_.strings.intern(str(arr.name) + "[" + std::to_string(i) + "]");
   b.pos = NetId(arr.pos[at]);
-  if (arr.neg[at] != kNone32) b.neg = NetId(arr.neg[at]);
+  b.neg = NetId(arr.neg[at]);
   b.port = arr.port;
   b.node = arr.node;
   m_.branches.push_back(b);
-  return arr.made[v.i] = static_cast<uint32_t>(m_.branches.size() - 1);
+  return made->second;
 }
 
 // The vector net of that name: a declared one, or an instance's vector port whose bits are
@@ -415,10 +341,9 @@ Analyzer::Buses::iterator Analyzer::findBus(uint32_t name) {
   return buses_.end();
 }
 
-// Makes net `net` (named `name`) a vector: it becomes element `left`, the others are new.
 // Whether a net declaration of a continuous discipline names `port`.
-bool Analyzer::disciplineFollows(std::span<const uint32_t> items, Symbol port) {
-  for (uint32_t item : items) {
+bool Analyzer::disciplineFollows(Symbol port) {
+  for (uint32_t item : items_) {
     const NodeId n = unwrap(NodeId(item));
     if (ast_.kind(n) != NodeKind::NetDecl) continue;
     const HGlobals::Decl* d = g_.findDiscipline(sym(ast_.mainToken(n)));
@@ -431,6 +356,7 @@ bool Analyzer::disciplineFollows(std::span<const uint32_t> items, Symbol port) {
   return false;
 }
 
+// Makes net `net` a vector: it becomes element `left`, the others are new.
 void Analyzer::busify(uint32_t net, HDim dim) {
   Symbol name = m_.nets[net].name;
   if (tooManyElements(dim.size(), kMaxVectorNet, name, m_.nets[net].node)) dim.right = dim.left;
@@ -486,7 +412,311 @@ void Analyzer::busify(uint32_t net, HDim dim) {
   buses_[name.v] = bus;
 }
 
-// ---- declarations -------------------------------------------------------------------------
+// ---- the declarations of ports and nets ----------------------------------------------------------
+
+void Analyzer::redeclared(NodeId where, Symbol name, const char* why, const HNet* first) {
+  auto d = c_.diags.report(DiagId::SemaRedefinition, span(where));
+  d.arg("net").arg(str(name)).label(why);
+  if (first) d.secondary(span(first->node), "first declared here");
+}
+
+// `inout [3:0] a, b;`, `inout electrical p;` (LRM A.2.1.2), `output integer o;`.
+void Analyzer::portDecl(NodeId n) {
+  const TK k = c_.ts.kind(ast_.mainToken(n));
+  PortForm form;
+  form.dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+  for (uint32_t id : ast_.list(n)) {
+    const NodeId child(id);
+    const uint32_t tok = ast_.mainToken(child);
+    if (ast_.kind(child) == NodeKind::Range) {
+      HDim dim;
+      if (constDim(child, dim)) form.range = dim;
+      continue;
+    }
+    if (ast_.kind(child) == NodeKind::Modifier) {
+      const TK m = c_.ts.kind(tok);
+      if (const HGlobals::Decl* d = m == TK::Identifier ? g_.findDiscipline(sym(tok)) : nullptr) {
+        form.discipline = d;
+        continue;
+      }
+      // A.2.1.2 output_variable_type, IEEE 1364 12.3.3: a port that is a variable of the
+      // digital world; analog code neither reads nor assigns it.
+      if (form.dir == PortDir::Output && (m == TK::KwInteger || m == TK::KwTime || m == TK::KwReg)) {
+        form.variable = true;
+        continue;
+      }
+    }
+    if (plainName(child)) directPort(child, form);
+  }
+}
+
+// One name of a port declaration.
+void Analyzer::directPort(NodeId name, const PortForm& form) {
+  const uint32_t tok = ast_.mainToken(name);
+  const Symbol s = sym(tok);
+  const Entity* e = scope_.find(s);
+  if (!e || e->kind != Entity::Net || !m_.nets[e->index].isPort) {
+    if (form.discipline) unimplemented(name);
+    c_.diags.report(DiagId::SemaNotAPort, DiagSpan::token(tok))
+        .arg(text(tok))
+        .arg(str(m_.name))
+        .label("not in the port list")
+        .secondary(DiagSpan::token(ModuleView{ast_, m_.node}.nameToken()), "ports are listed after the module name")
+        .help("add `" + std::string(text(tok)) + "` to the port list, or remove this direction");
+    if (!e)
+      if (uint32_t net = declareNet(tok, name, false); net != kNone32)
+        m_.nets[net].reported = true;  // avoid follow-up errors
+    return;
+  }
+  const uint32_t port = e->index;
+  auto bus = buses_.find(s.v);
+  if (m_.nets[bus != buses_.end() ? bus->second.nets[0] : port].dir != PortDir::None) {  // IEEE 1364-2005 12.3.3
+    c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(tok))
+        .arg("port")
+        .arg(text(tok))
+        .label("its direction is declared already");
+    return;
+  }
+  if (form.discipline && bus != buses_.end()) {
+    unimplemented(name);  // EXTEND: a vector port with a discipline in its declaration
+  } else if (form.discipline) {
+    HNet& hn = m_.nets[port];
+    if (hn.kind != NetKind::Unknown && !form.range) redeclared(name, hn.name, "already has a discipline or type", &hn);
+    hn.kind = NetKind::Analog;
+    hn.discipline = form.discipline->id;
+    if (form.range) busify(port, *form.range);
+  }
+  if (form.variable) {
+    m_.nets[port].kind = NetKind::Reg;
+    m_.nets[port].dir = form.dir;
+    return;
+  }
+  if (form.range && !buses_.contains(s.v)) {
+    portRanges_.push_back(PortRange{s, *form.range, name, false});
+    // `inout [1:0] b; electrical g; electrical b;`: the bits of a port come before the
+    // module's own nets, as the ports of an OSDI device must.
+    if (m_.nets[port].kind == NetKind::Unknown && disciplineFollows(s)) busify(port, *form.range);
+  }
+  if (auto b = buses_.find(s.v); b != buses_.end())
+    for (uint32_t net : b->second.nets) m_.nets[net].dir = form.dir;
+  else
+    m_.nets[port].dir = form.dir;
+}
+
+bool Analyzer::isModuleName(std::string_view name) const {
+  for (uint32_t item : ast_.list(NodeId(0)))
+    if ((ast_.kind(NodeId(item)) == NodeKind::Module || ast_.kind(NodeId(item)) == NodeKind::Paramset) &&
+        text(ast_.mainToken(NodeId(item))) == name)
+      return true;
+  return false;
+}
+
+// The discipline a net declaration names; null after a diagnostic.
+const HGlobals::Decl* Analyzer::declaredDiscipline(uint32_t tok) {
+  const HGlobals::Decl* d = g_.findDiscipline(sym(tok));
+  if (!d) {
+    auto b = c_.diags.report(DiagId::SemaUnknownName, DiagSpan::token(tok));
+    b.arg("discipline").arg(text(tok)).label("no discipline with this name");
+    std::vector<std::string_view> names;
+    for (const HGlobals::Decl& x : g_.disciplines) names.push_back(c_.strings.str(x.name));
+    std::string guess = closest(text(tok), names);
+    if (!guess.empty())
+      b.help("a similar name exists: `" + guess + "`");
+    else
+      b.help("the standard disciplines (`electrical`, ...) come from `include \"disciplines.vams\"");
+  } else if (c_.language == Language::VerilogA && !c_.pool.discipline(d->id).continuous) {  // LRM C.4, C.17
+    c_.diags.report(DiagId::ParseNotInLanguage, DiagSpan::token(tok))
+        .arg("a net of a discrete discipline (`" + std::string(text(tok)) + "`)")
+        .arg("Verilog-A")
+        .label("Verilog-A has continuous disciplines only (LRM C.4)");
+  }
+  return d;
+}
+
+// A.2.1.3: names with nodesets and bare names are two kinds of list, not one.
+void Analyzer::checkNodesetList(NodeId n, const HGlobals::Decl* d) {
+  bool assigned = false, bare = false;
+  for (uint32_t id : ast_.list(n)) {
+    const NodeKind k = ast_.kind(NodeId(id));
+    assigned = assigned || k == NodeKind::Declarator;
+    bare = bare || k == NodeKind::Ident || k == NodeKind::Member;
+  }
+  if (assigned && bare)
+    c_.diags.report(DiagId::SemaWrongContext, span(n))
+        .arg("a net declaration that mixes names with nodesets and bare names")
+        .arg("one list (LRM A.2.1.3)")
+        .help("declare the nets with nodesets in a declaration of their own");
+  if (assigned && d && !c_.pool.discipline(d->id).continuous)
+    c_.diags.report(DiagId::SemaWrongContext, span(n))
+        .arg("a nodeset")
+        .arg("a net of the discrete discipline `" + str(d->name) + "` (LRM 3.6.3.2)");
+}
+
+// `electrical [3:0] a, b;`, `electrical n = 1.5;`
+void Analyzer::netDecl(NodeId n) {
+  const uint32_t tok = ast_.mainToken(n);
+  std::span<const uint32_t> list = ast_.list(n);
+  if (!g_.findDiscipline(sym(tok)) && !list.empty() && isModuleName(text(tok))) {  // `child c1;` (A.4.1)
+    const uint32_t instTok = ast_.mainToken(NodeId(list[0]));
+    c_.diags.report(DiagId::DigInstanceRule, DiagSpan::token(instTok))
+        .arg(text(instTok))
+        .arg("the port connections are missing: `" + std::string(text(tok)) +
+             "` is a module, and an instance needs `()` even when it connects nothing (LRM A.4.1)")
+        .label("no `(` after this name");
+    return;
+  }
+  const HGlobals::Decl* d = declaredDiscipline(tok);
+  checkNodesetList(n, d);
+  std::optional<HDim> range;
+  for (uint32_t id : list) {
+    const NodeId child(id);
+    if (ast_.kind(child) == NodeKind::Range) {
+      HDim dim;
+      if (constDim(child, dim)) range = dim;
+      continue;
+    }
+    std::span<const uint32_t> parts =
+        ast_.kind(child) == NodeKind::Declarator ? ast_.list(child) : std::span<const uint32_t>();
+    if (ast_.kind(child) == NodeKind::Member ||
+        (parts.size() == 2 && ast_.kind(NodeId(parts[0])) == NodeKind::Member)) {
+      c_.diags.report(DiagId::SemaUnknownName, span(child))
+          .arg("instance net")
+          .arg(std::string(text(ast_.firstToken(child))) + "...")
+          .label("an out-of-context declaration names a net of an instance of this module (LRM 3.10)");
+      continue;
+    }
+    if (parts.empty() && !plainName(child)) continue;
+    const uint32_t net = netForDecl(child, "net");
+    if (net == kNone32) continue;
+    if (!parts.empty()) pendingNodesets_.push_back({sym(ast_.mainToken(child)), NodeId(parts.back())});
+    disciplineNet(child, net, d, range);
+  }
+}
+
+// One name of a net declaration: net `net` gets the discipline `d` (null: reported), and `range`, which
+// also applies to the names after it.
+void Analyzer::disciplineNet(NodeId name, uint32_t net, const HGlobals::Decl* d, std::optional<HDim>& range) {
+  const Symbol s = sym(ast_.mainToken(name));
+  bool sameRange = true;
+  for (PortRange& pr : portRanges_) {  // `inout [3:0] b; electrical b;`
+    if (pr.name != s) continue;
+    if (!pr.used && !range)
+      range = pr.dim;
+    else if (!pr.used)
+      sameRange = sameRange && range->left == pr.dim.left && range->right == pr.dim.right;
+    pr.used = true;
+  }
+  if (!sameRange) return redeclared(name, s, "declared with another range in its port declaration");  // LRM 3.6.3
+  auto bus = buses_.find(s.v);
+  if (range && bus == buses_.end()) {
+    if (m_.nets[net].kind != NetKind::Unknown) return redeclared(name, s, "already declared as a scalar net");
+    busify(net, *range);
+    bus = buses_.find(s.v);
+  } else if (range && bus->second.dim.count() != range->count()) {
+    return redeclared(name, s, "declared before with another range");
+  }
+  auto give = [&](HNet& hn) {
+    hn.kind = NetKind::Analog;
+    hn.discipline = d ? d->id : InternId();
+    hn.reported = d == nullptr;
+  };
+  if (bus != buses_.end()) {
+    for (uint32_t bit : bus->second.nets)
+      if (m_.nets[bit].kind == NetKind::Unknown) give(m_.nets[bit]);
+    return;
+  }
+  HNet& hn = m_.nets[net];
+  if (hn.kind != NetKind::Unknown) return redeclared(name, hn.name, "already has a discipline or type", &hn);
+  give(hn);
+}
+
+// `wire w;`, `reg r;`: a digital net. `tri`, `wand`, `supply0`, ... only with a `default_discipline for them.
+void Analyzer::wireDecl(NodeId n) {
+  const uint32_t tok = ast_.mainToken(n);
+  const TK k = c_.ts.kind(tok);
+  if (k != TK::KwReg && k != TK::KwWire &&
+      (c_.language != Language::VerilogAMS || !isKeyword(k) ||
+       defaultDisciplineAt(c_.ts, tok, kTokenInfo[idx(k)].spelling).empty()))
+    return unimplemented(n);
+  for (uint32_t id : ast_.list(n)) {
+    const NodeId child(id);
+    const NodeKind part = ast_.kind(child);
+    // In a module with analog behaviour and no digital process (one with processes is split,
+    // src/mixed): the digital side's range, `signed`, strength or delay. Analog code cannot
+    // read the net, so its width does not matter here.
+    const bool ofDigital =
+        part == NodeKind::Range || part == NodeKind::Modifier || part == NodeKind::Strength || part == NodeKind::Delay;
+    if (ofDigital && analogOnly()) continue;
+    if (!plainName(child)) continue;
+    const uint32_t net = netForDecl(child, "signal");
+    if (net == kNone32) continue;
+    HNet& hn = m_.nets[net];
+    if (hn.kind != NetKind::Unknown)
+      redeclared(child, hn.name, "already has a discipline or type", &hn);
+    else
+      hn.kind = k == TK::KwReg ? NetKind::Reg : NetKind::Wire;
+  }
+}
+
+bool Analyzer::analogOnly() const {
+  bool analog = c_.language == Language::VerilogAMS;
+  for (uint32_t item : items_) {
+    const NodeKind k = ast_.kind(unwrap(NodeId(item)));
+    if (k == NodeKind::AlwaysBlock || k == NodeKind::InitialBlock || k == NodeKind::ContinuousAssign ||
+        k == NodeKind::AssignGroup || k == NodeKind::GateInst)
+      return false;
+    analog = analog || k == NodeKind::AnalogBlock;
+  }
+  return analog;
+}
+
+// At the end of the module: what every net has become.
+void Analyzer::finishNets() {
+  for (HNet& net : m_.nets) {
+    if (net.isPort) checkPort(net);
+    defaultDiscipline(net);
+    if (net.kind != NetKind::Unknown) continue;
+    if (c_.language != Language::VerilogA) {
+      net.kind = NetKind::Wire;  // Verilog rule: an undeclared port is a wire
+    } else if (!net.reported) {
+      c_.diags.report(DiagId::SemaNetNoDiscipline, span(net.node))
+          .arg(str(net.name))
+          .label("declared without a discipline")
+          .help("declare it with a discipline, e.g. `electrical " + str(net.name) +
+                ";` after `include \"disciplines.vams\"");
+    }
+  }
+  for (const PortRange& pr : portRanges_)
+    if (!pr.used) unimplemented(pr.node);     // EXTEND: digital vector ports
+  for (const auto& [port, bits] : portBits_)  // never declared as a vector
+    c_.diags.report(DiagId::SemaWrongContext, span(m_.nets[bits[0].second].node))
+        .arg("a bit of `" + str(Symbol(port)) + "`, which is not declared as a vector,")
+        .arg("the port list")
+        .label("selected in the port list");
+  for (const HNet& net : m_.nets)  // LRM 3.6.4: the reference node of a continuous discipline
+    if (net.ground && net.discipline.valid() && !c_.pool.discipline(net.discipline).continuous)
+      c_.diags.report(DiagId::SemaWrongContext, span(net.node))
+          .arg("a ground declaration")
+          .arg("a net of discrete discipline `" + str(c_.pool.discipline(net.discipline).name) + "`")
+          .label("ground is the reference of a continuous discipline");
+}
+
+void Analyzer::checkPort(const HNet& net) {
+  if (net.dir == PortDir::None)
+    c_.diags.report(DiagId::SemaPortMissingDirection, span(net.node))
+        .arg(str(net.name))
+        .label("listed as a port here")
+        .help("add `inout " + str(net.name) + ";` (or `input` / `output`) inside the module");
+  if (net.dir != PortDir::Inout || net.kind != NetKind::Analog || !net.discipline.valid()) return;
+  const InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);
+  if (dk.continuous && dk.potential.valid() != dk.flow.valid())  // LRM 1.3.4.1
+    c_.diags.report(DiagId::SemaWrongContext, directionOf(net))
+        .arg("a net of signal-flow discipline `" + str(dk.name) + "`")
+        .arg("an `inout` port")
+        .label("signal-flow ports have a direction")
+        .help("declare `" + str(net.name) + "` as `input` or `output`");
+}
+
 // `ground [discipline] a, b;` (LRM 3.6.4): the nets are the global reference node. A
 // discipline given here declares them with it, as `discipline a, b;` would.
 void Analyzer::groundDecl(NodeId n) {
@@ -608,8 +838,7 @@ void Analyzer::applyNodesets() {
     }
     for (size_t k = 0; k < nets.size(); ++k) {
       if (!values[k].valid() || ast_.kind(values[k]) == NodeKind::EmptyArg) continue;
-      Ctx cc;
-      cc.mode = Ctx::Constant;
+      Ctx cc = constantCtx();
       HExprId x = expr(values[k], cc);
       if (isError(x)) continue;
       auto cv = quietConst(x);

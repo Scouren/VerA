@@ -111,7 +111,7 @@ bool Analyzer::numeric(HExprId e) {
 // low 32 bits.
 HExprId Analyzer::literalAsInt(HExprId e) {
   if (!isStringLiteral(e)) return e;
-  std::string_view text = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s);
+  std::string_view text = literalText(e);
   uint32_t v = 0;
   for (unsigned char ch : text) v = (v << 8) | ch;
   return add(HOp::Const, Type::Integer, c_.pool.getInt(static_cast<int32_t>(v)).v, 0, m_.nodeOf(e));
@@ -292,7 +292,7 @@ HExprId Analyzer::expr(NodeId n, Ctx& c) {
     case NodeKind::Index: {  // an element of an array variable or an array parameter
       ScratchVec<NodeId> idx;
       NodeId base = indexChain(n, idx);
-      const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+      const Entity* e = entityOf(base);
       if (e && e->kind == Entity::Param && m_.params[e->index].isArray()) return paramElement(n, e->index, idx, c);
       if (e && e->kind == Entity::Var && !m_.vars[e->index].isArray && m_.vars[e->index].type != Type::Integer) {
         arrayError(n, "`" + str(m_.vars[e->index].name) + "` is not an array",
@@ -321,13 +321,7 @@ HExprId Analyzer::expr(NodeId n, Ctx& c) {
             .label("its value is only known during simulation");
         return errorExpr(n);
       }
-      if (c.function != kNone32 && m_.vars[e->index].function != c.function) {  // LRM 4.7.1
-        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base)))
-            .arg("variable")
-            .arg(text(ast_.mainToken(base)))
-            .label("declared in the module, outside the function");
-        return errorExpr(n);
-      }
+      if (outsideFunction(e->index, ast_.mainToken(base), c)) return errorExpr(n);
       HExprId index = varElement(n, e->index, idx, c);
       if (isError(index)) return errorExpr(n);
       m_.vars[e->index].read = true;
@@ -335,12 +329,11 @@ HExprId Analyzer::expr(NodeId n, Ctx& c) {
     }
     case NodeKind::RangeSelect: {  // the bits `i[7:4]`, `i[k +: 4]` of an integer (IEEE 1364-2005 5.2.1)
       NodeId base = unwrap(ast_.lhsNode(n));
-      const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+      const Entity* e = entityOf(base);
       if (!e || !integralObject(*e)) break;
       const uint32_t bounds = ast_.rhs(n);
       const TK how = c_.ts.kind(ast_.mainToken(n));
-      Ctx cc;
-      cc.mode = Ctx::Constant;
+      Ctx cc = constantCtx();
       HExprId a = toInt(expr(ast_.pairFirst(bounds), how == TK::Colon ? cc : c)),
               b = toInt(expr(ast_.pairSecond(bounds), cc));
       ConstValue av, bv;
@@ -447,11 +440,11 @@ HExprId Analyzer::select(HExprId cond, HExprId a, HExprId b, Type t, NodeId n) {
   return add(HOp::Select, t, cond.v, x, n);
 }
 
-HExprId Analyzer::call1(Builtin b, HExprId arg, Type t, NodeId n) {
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(1);
-  m_.extra.push_back(arg.v);
-  return add(HOp::Call, t, static_cast<uint32_t>(b), x, n);
+uint32_t Analyzer::listOf(std::span<const uint32_t> ids) {
+  const uint32_t at = static_cast<uint32_t>(m_.extra.size());
+  m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+  m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+  return at;
 }
 
 // The operators operators.def has no HIR operation for: shifts, xnor, and case equality (no x
@@ -526,7 +519,7 @@ HExprId Analyzer::binaryExpr(NodeId n, Ctx& c) {
     // Two literals are numbers of 8 bits per character, of their full width (IEEE 1364
     // 3.6): equal when the texts are, up to leading NUL characters.
     auto digits = [&](HExprId e) {
-      std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s);
+      std::string_view t = literalText(e);
       while (!t.empty() && t.front() == '\0') t.remove_prefix(1);
       return t;
     };
@@ -618,9 +611,7 @@ HExprId Analyzer::identExpr(NodeId n, Ctx& c, const Entity* named) {
     if (uint32_t b = findBuiltin(text(tok)); b != kNone32 && kBuiltins[b].cls == BuiltinClass::Event &&
                                              kBuiltins[b].minArgs == 0 && (kBuiltins[b].langs & langBit(c_.language))) {
       if (c.inEvent) {
-        uint32_t x = static_cast<uint32_t>(m_.extra.size());
-        m_.extra.push_back(0);
-        return add(HOp::Call, Type::Integer, b, x, n);
+        return callOf(static_cast<Builtin>(b), Type::Integer, {}, n);
       }
       c_.diags.report(DiagId::SemaEventContext, DiagSpan::token(tok))
           .arg(text(tok))
@@ -666,16 +657,7 @@ HExprId Analyzer::identExpr(NodeId n, Ctx& c, const Entity* named) {
             .help("write `" + std::string(text(tok)) + "[i]`");
         return errorExpr(n);
       }
-      if (c.function != kNone32 && m_.vars[e->index].function != c.function) {  // LRM 4.7.1
-        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok))
-            .arg("variable")
-            .arg(text(tok))
-            .label("declared in the module, outside the function")
-            .help(
-                "an analog function sees its own arguments and variables, and the module's parameters; pass the "
-                "value in as an argument");
-        return errorExpr(n);
-      }
+      if (outsideFunction(e->index, tok, c)) return errorExpr(n);
       m_.vars[e->index].read = true;
       return add(HOp::VarRef, m_.vars[e->index].type, e->index, 0, n);
     case Entity::Net: {

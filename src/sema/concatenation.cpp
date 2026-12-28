@@ -115,11 +115,7 @@ bool Analyzer::catItems(NodeId n, Ctx& c, ScratchVec<CatItem>& out) {
           HExprId s = stringCat(inner, n);
           if (isError(s)) return false;
           HExprId none = add(HOp::Const, Type::Integer, c_.pool.getInt(0).v, 0, n);
-          uint32_t x = static_cast<uint32_t>(m_.extra.size());
-          m_.extra.push_back(2);
-          m_.extra.push_back(s.v);
-          m_.extra.push_back(none.v);
-          out.push_back(CatItem{add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::StrRepeat), x, n), n});
+          out.push_back(CatItem{callOf(Builtin::StrRepeat, Type::String, {s.v, none.v}, n), n});
           return true;
         }
       out.push_back(CatItem{HExprId(), n});
@@ -141,11 +137,7 @@ bool Analyzer::catItems(NodeId n, Ctx& c, ScratchVec<CatItem>& out) {
     }
   HExprId s = stringCat(inner, n);
   if (isError(s)) return false;
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(2);
-  m_.extra.push_back(s.v);
-  m_.extra.push_back(count.v);
-  out.push_back(CatItem{add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::StrRepeat), x, n), n});
+  out.push_back(CatItem{callOf(Builtin::StrRepeat, Type::String, {s.v, count.v}, n), n});
   return true;
 }
 
@@ -164,16 +156,14 @@ HExprId Analyzer::stringCat(const ScratchVec<CatItem>& items, NodeId n) {
   }
   if (constant) {
     std::string text;
-    for (HExprId p : parts) text += c_.strings.str(c_.pool.value(InternId(m_.a(p))).s);
-    return add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern(text)).v, 0, n);
+    for (HExprId p : parts) text += literalText(p);
+    return stringImm(text, n);
   }
   std::string fmt;
   for (size_t k = 0; k < parts.size(); ++k) fmt += "%s";
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(static_cast<uint32_t>(parts.size() + 1));
-  m_.extra.push_back(add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern(fmt)).v, 0, n).v);
-  for (HExprId p : parts) m_.extra.push_back(p.v);
-  return add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::SFormat), x, n);
+  ScratchVec<uint32_t> ids{stringImm(fmt, n).v};
+  for (HExprId p : parts) ids.push_back(p.v);
+  return callOf(Builtin::SFormat, Type::String, ids, n);
 }
 
 HExprId Analyzer::joinBits(const ScratchVec<Bits>& parts, uint64_t total, NodeId n) {
@@ -246,10 +236,10 @@ HExprId Analyzer::joinItems(const ScratchVec<CatItem>& items, NodeId n, bool low
         if (it.e.valid() && !it.noBits) ++count;
       for (const CatItem& it : items) {
         if (!it.e.valid() || it.noBits) continue;
-        std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(it.e))).s);
+        std::string_view t = literalText(it.e);
         text += t.empty() && count > 1 ? std::string_view("\0", 1) : t;
       }
-      return add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern(text)).v, 0, n);
+      return stringImm(text, n);
     }
     return stringCat(items, n);
   }
@@ -284,7 +274,7 @@ HExprId Analyzer::joinItems(const ScratchVec<CatItem>& items, NodeId n, bool low
         concatError(it.node, "a string variable is not an operand of an integer concatenation", "a string");
         return errorExpr(n);
       }
-      size_t len = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s).size();
+      size_t len = literalText(e).size();
       bits.push_back(Bits{literalAsInt(e), static_cast<uint32_t>(8 * std::max<size_t>(len, 1))});
       unknown.push_back(Bits{intImm(0, n), bits.back().width});
       continue;

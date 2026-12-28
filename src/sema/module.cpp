@@ -84,8 +84,7 @@ uint32_t Analyzer::hiddenVar(Type type, NodeId n,
 // The dimensions and the initial value of one declared name (a Declarator's children).
 void Analyzer::declarator(NodeId d, HVar& v) {
   if (ast_.kind(d) != NodeKind::Declarator) return;
-  Ctx cc;
-  cc.mode = Ctx::Constant;
+  Ctx cc = constantCtx();
   for (uint32_t ch : ast_.list(d)) {
     NodeId cn(ch);
     if (ast_.kind(cn) == NodeKind::Range) {
@@ -273,8 +272,7 @@ void Analyzer::instanceDecl(NodeId n) {
   inst.node = n;
   inst.module = sym(v.moduleToken());
   inst.name = sym(v.nameToken());
-  Ctx c;
-  c.mode = Ctx::Constant;
+  Ctx c = constantCtx();
   if (v.hasOverrides())
     for (uint32_t o : v.overrides()) {
       NodeId on(o);
@@ -315,445 +313,25 @@ void Analyzer::instanceDecl(NodeId n) {
   m_.instances.push_back(std::move(inst));
 }
 
-bool Analyzer::isModuleName(std::string_view name) const {
-  for (uint32_t item : ast_.list(NodeId(0)))
-    if ((ast_.kind(NodeId(item)) == NodeKind::Module || ast_.kind(NodeId(item)) == NodeKind::Paramset) &&
-        text(ast_.mainToken(NodeId(item))) == name)
-      return true;
-  return false;
-}
-
-// EXTEND(syntax): a new module-level declaration gets a `case` here.
 void Analyzer::runModule(NodeId node, uint64_t stableId) {
-  ModuleView mv{ast_, node};
+  const ModuleView mv{ast_, node};
   const uint32_t errorsBefore = c_.diags.errorCount();
-  for (const TokenStream::Mark& m : c_.ts.marks)  // LRM 10.3: `default_transition stands outside modules
-    if (m.kind == TokenStream::Mark::DefaultTransition && m.token > ast_.firstToken(node) &&
-        m.token <= ast_.lastToken(node))
-      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(m.token))
-          .arg("the `default_transition directive")
-          .arg("a module")
-          .label("the directive before this token is inside module `" + std::string(text(mv.nameToken())) + "`");
   m_.name = sym(mv.nameToken());
   m_.node = node;
   m_.stableId = stableId;
-  if (mv.portList().valid()) {
-    // A port is a name, or a port expression: `{a, b}`, `.ext(inner)`, `.ext()`, or blank
-    // (LRM 6.5.1, A.1.3): the nets it names are ports.
+  checkDirectives(mv);
+  // A port is a name, or a port expression: `{a, b}`, `.ext(inner)`, `.ext()`, or blank
+  // (LRM 6.5.1, A.1.3): the nets it names are ports.
+  if (mv.portList().valid())
     for (uint32_t p : ast_.list(mv.portList())) portExpr(NodeId(p));
-  }
 
-  bool hasFunction = false;
-  bool analogOnly = c_.language == Language::VerilogAMS, digital = false;  // no digital process
-  for (uint32_t child : mv.children()) {
-    NodeKind k = ast_.kind(unwrap(NodeId(child)));
-    if (k == NodeKind::AnalogBlock) analogOnly = true;
-    if (k == NodeKind::FunctionDecl) hasFunction = true;
-    if (k == NodeKind::AlwaysBlock || k == NodeKind::InitialBlock || k == NodeKind::ContinuousAssign ||
-        k == NodeKind::AssignGroup || k == NodeKind::GateInst)
-      digital = true;
-  }
-  analogOnly = analogOnly && !digital;
+  items_ = mv.children();
   ScratchVec<uint32_t> reordered;
-  if (hasFunction) itemOrder(mv.children(), reordered);
-  for (uint32_t child : reordered.empty() ? mv.children() : std::span<const uint32_t>(reordered)) {
-    NodeId n = unwrap(NodeId(child));
-    size_t paramsBefore = m_.params.size(), varsBefore = m_.vars.size();
-    struct AttrsAfter {  // desc / units / type of the declarations of this item
-      Analyzer& a;
-      NodeId item;
-      size_t params, vars;
-      ~AttrsAfter() { a.keepAttributes(item, params, vars); }
-    } attrsAfter{*this, NodeId(child), paramsBefore, varsBefore};
-    uint32_t mainTok = ast_.mainToken(n);
-    switch (ast_.kind(n)) {
-      case NodeKind::PortList: break;  // handled above
-      case NodeKind::PortDecl: {
-        TK k = c_.ts.kind(mainTok);
-        PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
-        std::optional<HDim> range;
-        const HGlobals::Decl* portDisc =
-            nullptr;  // `inout electrical p;` (LRM A.2.1.2: a discipline in the port declaration)
-        bool varPort = false;
-        for (uint32_t id : ast_.list(n)) {
-          if (ast_.kind(NodeId(id)) == NodeKind::Range) {  // inout [3:0] b;
-            HDim dim;
-            if (constDim(NodeId(id), dim)) range = dim;
-            continue;
-          }
-          if (ast_.kind(NodeId(id)) == NodeKind::Modifier && c_.ts.kind(ast_.mainToken(NodeId(id))) == TK::Identifier)
-            if (const HGlobals::Decl* d = g_.findDiscipline(sym(ast_.mainToken(NodeId(id))))) {
-              portDisc = d;
-              continue;
-            }
-          // `output integer o;` (A.2.1.2 output_variable_type, IEEE 1364 12.3.3): a port that
-          // is a variable of the digital world; analog code neither reads nor assigns it.
-          if (TK mk = c_.ts.kind(ast_.mainToken(NodeId(id)));
-              ast_.kind(NodeId(id)) == NodeKind::Modifier && dir == PortDir::Output &&
-              (mk == TK::KwInteger || mk == TK::KwTime || mk == TK::KwReg)) {
-            varPort = true;
-            continue;
-          }
-          if (!plainName(NodeId(id))) continue;
-          uint32_t tok = ast_.mainToken(NodeId(id));
-          const Entity* e = scope_.find(sym(tok));
-          if (e && e->kind == Entity::Net &&
-              m_.nets[e->index].isPort) {  // IEEE 1364-2005 12.3.3: a port is declared once
-            auto b = buses_.find(sym(tok).v);
-            if (m_.nets[b != buses_.end() && !b->second.nets.empty() ? b->second.nets[0] : e->index].dir !=
-                PortDir::None) {
-              c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(tok))
-                  .arg("port")
-                  .arg(text(tok))
-                  .label("its direction is declared already");
-              continue;
-            }
-          }
-          if (e && e->kind == Entity::Net && m_.nets[e->index].isPort && portDisc && !range &&
-              !buses_.count(sym(tok).v)) {
-            HNet& hn = m_.nets[e->index];
-            if (hn.kind != NetKind::Unknown)
-              c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id)))
-                  .arg("net")
-                  .arg(str(hn.name))
-                  .label("already has a discipline or type")
-                  .secondary(span(hn.node), "first declared here");
-            hn.kind = NetKind::Analog;
-            hn.discipline = portDisc->id;
-          } else if (e && e->kind == Entity::Net && m_.nets[e->index].isPort && portDisc && range &&
-                     !buses_.count(sym(tok).v)) {  // `inout electrical [0:2] p;`
-            HNet& hn = m_.nets[e->index];
-            hn.kind = NetKind::Analog;
-            hn.discipline = portDisc->id;
-            busify(e->index, *range);
-          } else if (portDisc) {
-            unimplemented(NodeId(id));  // EXTEND: a vector port with a discipline in its declaration
-          }
-          if (e && e->kind == Entity::Net && m_.nets[e->index].isPort && varPort) {
-            m_.nets[e->index].kind = NetKind::Reg;
-            m_.nets[e->index].dir = dir;
-            continue;
-          }
-          if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {
-            if (range && !buses_.count(sym(tok).v)) {
-              portRanges_.push_back(PortRange{sym(tok), *range, NodeId(id), false});
-              // `inout [1:0] b; electrical g; electrical b;`: the bits of a port come before
-              // the module's own nets, as the ports of an OSDI device must.
-              if (const HNet& hn = m_.nets[e->index];
-                  hn.kind == NetKind::Unknown && disciplineFollows(mv.children(), sym(tok)))
-                busify(e->index, *range);
-            }
-            if (auto b = buses_.find(sym(tok).v); b != buses_.end())
-              for (uint32_t net : b->second.nets) m_.nets[net].dir = dir;
-            else
-              m_.nets[e->index].dir = dir;
-            continue;
-          }
-          c_.diags.report(DiagId::SemaNotAPort, DiagSpan::token(tok))
-              .arg(text(tok))
-              .arg(str(m_.name))
-              .label("not in the port list")
-              .secondary(DiagSpan::token(mv.nameToken()), "ports are listed after the module name")
-              .help("add `" + std::string(text(tok)) + "` to the port list, or remove this direction");
-          if (!e)
-            if (uint32_t net = declareNet(tok, NodeId(id), false); net != kNone32)
-              m_.nets[net].reported = true;  // avoid follow-up errors
-        }
-        break;
-      }
-      case NodeKind::NetDecl: {
-        if (c_.ts.kind(mainTok) == TK::KwGround) {  // ground [discipline] a, b;
-          groundDecl(n);
-          break;
-        }
-        const HGlobals::Decl* d = g_.findDiscipline(sym(mainTok));
-        if (!d && !ast_.list(n).empty() &&
-            isModuleName(text(mainTok))) {  // `child c1;`: an instance needs its parentheses (A.4.1)
-          uint32_t instTok = ast_.mainToken(NodeId(ast_.list(n)[0]));
-          c_.diags.report(DiagId::DigInstanceRule, DiagSpan::token(instTok))
-              .arg(text(instTok))
-              .arg("the port connections are missing: `" + std::string(text(mainTok)) +
-                   "` is a module, and an instance needs `()` even when it connects nothing (LRM A.4.1)")
-              .label("no `(` after this name");
-          break;
-        }
-        if (!d) {
-          auto b = c_.diags.report(DiagId::SemaUnknownName, DiagSpan::token(mainTok));
-          b.arg("discipline").arg(text(mainTok)).label("no discipline with this name");
-          std::vector<std::string_view> names;
-          for (const HGlobals::Decl& x : g_.disciplines) names.push_back(c_.strings.str(x.name));
-          std::string guess = closest(text(mainTok), names);
-          if (!guess.empty())
-            b.help("a similar name exists: `" + guess + "`");
-          else
-            b.help("the standard disciplines (`electrical`, ...) come from `include \"disciplines.vams\"");
-        }
-        if (d && c_.language == Language::VerilogA && !c_.pool.discipline(d->id).continuous)  // LRM C.4, C.17
-          c_.diags.report(DiagId::ParseNotInLanguage, DiagSpan::token(mainTok))
-              .arg("a net of a discrete discipline (`" + std::string(text(mainTok)) + "`)")
-              .arg("Verilog-A")
-              .label("Verilog-A has continuous disciplines only (LRM C.4)");
-        std::optional<HDim> range;
-        {  // A.2.1.3: names with nodesets and bare names are two kinds of list, not one
-          bool assigned = false, bare = false;
-          for (uint32_t id : ast_.list(n)) {
-            NodeKind k = ast_.kind(NodeId(id));
-            if (k == NodeKind::Declarator) assigned = true;
-            if (k == NodeKind::Ident || k == NodeKind::Member) bare = true;
-          }
-          if (assigned && bare)
-            c_.diags.report(DiagId::SemaWrongContext, span(n))
-                .arg("a net declaration that mixes names with nodesets and bare names")
-                .arg("one list (LRM A.2.1.3)")
-                .help("declare the nets with nodesets in a declaration of their own");
-          if (assigned && d && !c_.pool.discipline(d->id).continuous)
-            c_.diags.report(DiagId::SemaWrongContext, span(n))
-                .arg("a nodeset")
-                .arg("a net of the discrete discipline `" + std::string(text(mainTok)) + "` (LRM 3.6.3.2)");
-        }
-        for (uint32_t id : ast_.list(n)) {
-          if (ast_.kind(NodeId(id)) == NodeKind::Range) {  // electrical [3:0] b;
-            HDim dim;
-            if (constDim(NodeId(id), dim)) range = dim;
-            continue;
-          }
-          if (ast_.kind(NodeId(id)) == NodeKind::Member ||
-              (ast_.kind(NodeId(id)) == NodeKind::Declarator && ast_.list(NodeId(id)).size() == 2 &&
-               ast_.kind(NodeId(ast_.list(NodeId(id))[0])) == NodeKind::Member)) {
-            c_.diags.report(DiagId::SemaUnknownName, span(NodeId(id)))
-                .arg("instance net")
-                .arg(std::string(text(ast_.firstToken(NodeId(id)))) + "...")
-                .label("an out-of-context declaration names a net of an instance of this module (LRM 3.10)");
-            continue;
-          }
-          NodeId nodesetValue;
-          if (ast_.kind(NodeId(id)) == NodeKind::Declarator && !ast_.list(NodeId(id)).empty())
-            nodesetValue = NodeId(ast_.list(NodeId(id)).back());
-          else if (!plainName(NodeId(id)))
-            continue;
-          uint32_t net = netForDecl(NodeId(id), "net");
-          if (net == kNone32) continue;
-          Symbol nm = sym(ast_.mainToken(NodeId(id)));
-          if (nodesetValue.valid()) pendingNodesets_.push_back({nm, nodesetValue});
-          bool rangeBad = false;
-          for (PortRange& pr : portRanges_)  // `inout [3:0] b; electrical b;`
-            if (pr.name == nm && !pr.used) {
-              if (!range)
-                range = pr.dim;
-              else if (range->left != pr.dim.left || range->right != pr.dim.right)
-                rangeBad = true;
-            }
-          if (rangeBad) {  // LRM 3.6.3: the port and its net declaration give one range
-            c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id)))
-                .arg("net")
-                .arg(str(nm))
-                .label("declared with another range in its port declaration");
-            for (PortRange& pr : portRanges_)
-              if (pr.name == nm) pr.used = true;
-            continue;
-          }
-          for (PortRange& pr : portRanges_)
-            if (pr.name == nm) pr.used = true;
-          if (range && !buses_.count(nm.v)) {
-            if (m_.nets[net].kind != NetKind::Unknown) {
-              c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id)))
-                  .arg("net")
-                  .arg(str(nm))
-                  .label("already declared as a scalar net");
-              continue;
-            }
-            busify(net, *range);
-          } else if (range && shapeOf({buses_[nm.v].dim}) != shapeOf({*range})) {
-            c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id)))
-                .arg("net")
-                .arg(str(nm))
-                .label("declared before with another range");
-            continue;
-          }
-          if (auto bus = buses_.find(nm.v); bus != buses_.end()) {
-            for (uint32_t elem : bus->second.nets) {
-              HNet& hn = m_.nets[elem];
-              if (hn.kind != NetKind::Unknown) continue;
-              hn.kind = NetKind::Analog;
-              hn.discipline = d ? d->id : InternId();
-              hn.reported = d == nullptr;
-            }
-            continue;
-          }
-          HNet& hn = m_.nets[net];
-          if (hn.kind != NetKind::Unknown) {
-            c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id)))
-                .arg("net")
-                .arg(str(hn.name))
-                .label("already has a discipline or type")
-                .secondary(span(hn.node), "first declared here");
-            continue;
-          }
-          hn.kind = NetKind::Analog;
-          hn.discipline = d ? d->id : InternId();
-          hn.reported = d == nullptr;
-        }
-        break;
-      }
-      case NodeKind::WireDecl:
-        if (c_.ts.kind(mainTok) != TK::KwReg && c_.ts.kind(mainTok) != TK::KwWire &&
-            (c_.language != Language::VerilogAMS || !isKeyword(c_.ts.kind(mainTok)) ||
-             defaultDisciplineAt(c_.ts, mainTok, kTokenInfo[idx(c_.ts.kind(mainTok))].spelling)
-                 .empty())) {  // tri, wand, supply0, ... without a `default_discipline for them
-          unimplemented(n);
-          break;
-        }
-        for (uint32_t id : ast_.list(n)) {
-          // In a module with analog behaviour and no digital process (one with processes
-          // is split, src/mixed): the digital side's range, `signed`, strength or delay.
-          // Analog code cannot read the net, so its width does not matter here.
-          if (NodeKind k = ast_.kind(NodeId(id)); analogOnly && (k == NodeKind::Range || k == NodeKind::Modifier ||
-                                                                 k == NodeKind::Strength || k == NodeKind::Delay))
-            continue;
-          if (!plainName(NodeId(id))) continue;
-          uint32_t net = netForDecl(NodeId(id), "signal");
-          if (net == kNone32) continue;
-          HNet& hn = m_.nets[net];
-          if (hn.kind != NetKind::Unknown) {
-            c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id)))
-                .arg("net")
-                .arg(str(hn.name))
-                .label("already has a discipline or type")
-                .secondary(span(hn.node), "first declared here");
-            continue;
-          }
-          hn.kind = c_.ts.kind(mainTok) == TK::KwReg ? NetKind::Reg : NetKind::Wire;
-        }
-        break;
-      case NodeKind::ParamGroup: {
-        // parameter and localparam alike; a type qualifier applies to every name of the group.
-        if (c_.ts.kind(mainTok) == TK::KwSpecparam && c_.language != Language::VerilogAMS) {
-          unimplemented(n);
-          break;
-        }
-        TK typeTok = TK::Eof;
-        rangeWidth_ = 0;
-        rangeSigned_ = false;
-        for (uint32_t pc : ast_.list(n)) {
-          NodeId pn(pc);
-          if (ast_.kind(pn) == NodeKind::ParamDecl) {
-            localGroup_ =
-                c_.ts.kind(mainTok) == TK::KwLocalparam ||
-                c_.ts.kind(mainTok) == TK::KwSpecparam;  // a specparam is a constant of the module (IEEE 1364 4.10.3)
-            paramInit_ = true;
-            paramDecl(pn, typeTok);
-            localGroup_ = paramInit_ = false;
-          } else if (ast_.kind(pn) == NodeKind::Modifier &&
-                     (c_.ts.kind(ast_.mainToken(pn)) == TK::KwReal || c_.ts.kind(ast_.mainToken(pn)) == TK::KwInteger ||
-                      c_.ts.kind(ast_.mainToken(pn)) == TK::KwString ||
-                      (c_.language != Language::Verilog && (c_.ts.kind(ast_.mainToken(pn)) == TK::KwTime ||
-                                                            c_.ts.kind(ast_.mainToken(pn)) == TK::KwRealtime)))) {
-            // `time` is an integer, `realtime` a real (1364 4.10.1, 12.2)
-            TK k = c_.ts.kind(ast_.mainToken(pn));
-            typeTok = k == TK::KwTime ? TK::KwInteger : k == TK::KwRealtime ? TK::KwReal : k;
-          } else if (ast_.kind(pn) == NodeKind::Modifier && c_.ts.kind(ast_.mainToken(pn)) == TK::KwSigned &&
-                     typeTok == TK::Eof && c_.language != Language::Verilog) {
-            typeTok = TK::KwInteger;  // `parameter signed p = 5`: a signed integer
-            rangeSigned_ = true;
-          } else if (ast_.kind(pn) == NodeKind::Range && (typeTok == TK::Eof || typeTok == TK::KwInteger) &&
-                     c_.language != Language::Verilog) {
-            // `parameter [7:0] p` (1364 12.2): an integer of the range's width, unsigned
-            // unless `signed`; its value is reduced to that width.
-            int64_t l = 0, r = 0;
-            if (genvarValue(ast_.lhsNode(pn), l) && genvarValue(ast_.rhsNode(pn), r)) {
-              uint64_t w = static_cast<uint64_t>(l > r ? l - r : r - l) + 1;
-              if (w > 64)
-                unimplemented(pn);  // EXTEND: integers of more than 64 bits
-              else
-                rangeWidth_ = static_cast<uint32_t>(w), typeTok = TK::KwInteger;
-            }
-          } else {
-            unimplemented(pn);  // signed, a range, time, realtime
-          }
-        }
-        break;
-      }
-      case NodeKind::VarDecl: varDecl(n, SIZE_MAX, kNone32); break;
-      case NodeKind::FunctionDecl: functionDecl(n); break;
-      case NodeKind::
-          TaskDecl:  // a digital task (A.2.7): nothing of the analog program; an analog enable of it is refused
-        break;
-      case NodeKind::AliasParam: aliasDecl(n); break;
-      case NodeKind::GenvarDecl:
-        for (uint32_t id : ast_.list(n)) {
-          if (ast_.kind(NodeId(id)) != NodeKind::Ident) continue;
-          uint32_t tok = ast_.mainToken(NodeId(id));
-          if (declare(sym(tok), Entity{Entity::Genvar, static_cast<uint32_t>(genvars_.size()), tok}, "genvar"))
-            genvars_.push_back(Genvar{sym(tok), false, 0});
-        }
-        break;
-      case NodeKind::
-          EventDecl:  // Verilog-A only: a Verilog-AMS design's named events belong to its digital half (src/mixed/split.cpp)
-        if (c_.language != Language::VerilogA) {
-          unimplemented(n);
-          break;
-        }
-        for (uint32_t id : ast_.list(n)) {
-          if (ast_.kind(NodeId(id)) != NodeKind::Ident && ast_.kind(NodeId(id)) != NodeKind::Declarator) continue;
-          uint32_t tok = ast_.mainToken(NodeId(id));
-          if (ast_.kind(NodeId(id)) == NodeKind::Declarator &&
-              !ast_.list(NodeId(id)).empty()) {  // EXTEND: arrays of events
-            unimplemented(NodeId(id));
-            continue;
-          }
-          if (!declare(sym(tok), Entity{Entity::Event, static_cast<uint32_t>(namedEvents_.size()), tok}, "event"))
-            continue;
-          namedEvents_.push_back(hiddenVar(Type::Integer, NodeId(id), kNone32));
-          newEvents_.push_back(namedEvents_.back());
-        }
-        break;
-      case NodeKind::BranchDecl: branchDecl(n, NodeId(0)); break;
-      case NodeKind::BranchArray:  // branch (p, n) b[l:r];  (A.2.3)
-        branchDecl(ast_.lhsNode(n), ast_.rhsNode(n));
-        break;
-      case NodeKind::Instance: instanceDecl(n); break;
-      case NodeKind::AnalogBlock:
-        if (c_.ts.kind(ast_.mainToken(n) + 1) == TK::KwInitial)
-          analogInitial(n);
-        else
-          process(ProcessKind::Analog, n, ast_.lhsNode(n), NodeId());
-        break;
-      case NodeKind::InitialBlock: process(ProcessKind::Initial, n, ast_.lhsNode(n), NodeId()); break;
-      case NodeKind::AlwaysBlock: process(ProcessKind::Always, n, ast_.rhsNode(n), ast_.lhsNode(n)); break;
-      case NodeKind::ContinuousAssign: {
-        // `assign w = e;` is a process whose body is one blocking drive of a wire.
-        NodeId targetNode = ast_.lhsNode(n);
-        if (ast_.kind(targetNode) != NodeKind::Ident) unimplemented(targetNode);  // selects, concatenations
-        Ctx c;
-        c.mode = Ctx::Digital;
-        HExprId value = toInt(expr(ast_.rhsNode(n), c));
-        HProcess p;
-        p.kind = ProcessKind::Assign;
-        p.node = n;
-        p.body = addStmt(HStmtKind::Error, 0, 0, 0, n);
-        if (ast_.kind(targetNode) == NodeKind::Ident) {
-          uint32_t tok = ast_.mainToken(targetNode);
-          const Entity* e = scope_.find(sym(tok));
-          if (!e)
-            unknownName("signal", tok);
-          else if (e->kind != Entity::Net || m_.nets[e->index].kind == NetKind::Reg ||
-                   m_.nets[e->index].kind == NetKind::Analog)
-            c_.diags.report(DiagId::SemaDigitalTarget, DiagSpan::token(tok))
-                .arg("continuous")
-                .arg(text(tok))
-                .arg(e->kind != Entity::Net                   ? kindName(e->kind)
-                     : m_.nets[e->index].kind == NetKind::Reg ? "reg"
-                                                              : "analog net")
-                .label("`assign` drives wires")
-                .secondary(DiagSpan::token(e->tok), "declared here");
-          else if (!isError(value))
-            p.body = addStmt(HStmtKind::SignalAssign, e->index, value.v, 0, n);
-        }
-        m_.processes.push_back(std::move(p));
-        break;
-      }
-      default: unimplemented(n); break;
-    }
+  itemOrder(reordered);
+  for (uint32_t item : reordered.empty() ? items_ : std::span<const uint32_t>(reordered)) {
+    const size_t params = m_.params.size(), vars = m_.vars.size();
+    moduleItem(unwrap(NodeId(item)));
+    keepAttributes(NodeId(item), params, vars);
   }
 
   checkProvisional();
@@ -762,69 +340,84 @@ void Analyzer::runModule(NodeId node, uint64_t stableId) {
   insertSeedInits();
   checkIndirect();
   if (c_.diags.errorCount() == errorsBefore) checkProbeBranches();  // a refused contribution would look like a read
-  // An erroneous statement is left out of the program: without a diagnostic it would vanish.
-  if (!c_.diags.hasErrors())
-    for (uint32_t k = 0; k < m_.stmts.size(); ++k)
-      if (m_.stmts.at<HModule::SKind>(k) == HStmtKind::Error &&
-          ast_.kind(NodeId(m_.stmts.at<HModule::SNode>(k))) !=
-              NodeKind::ContinuousAssign) {  // (one stands for a digital assignment until it is bound)
-        const NodeId bad(m_.stmts.at<HModule::SNode>(k));
-        c_.diags.report(DiagId::Unimplemented, span(bad))
-            .arg("this construct (`" + std::string(info(ast_.kind(bad)).dumpName) + "`)");
-        break;
-      }
-  // End-of-module checks. Attribute instances start with a `(*` token: without one in
-  // the token stream there is nothing to check, and the walk over the module is skipped.
+  checkErrorStatements();
+  // Attribute instances start with a `(*` token: without one in the token stream there is
+  // nothing to check, and the walk over the module is skipped.
   if (c_.values.attributes) checkAttributes(node);
-  for (HNet& net : m_.nets) {
-    if (net.isPort && net.dir == PortDir::Inout && net.kind == NetKind::Analog &&
-        net.discipline.valid()) {  // LRM 1.3.4.1
-      InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);
-      if (dk.continuous && (dk.potential.valid() != dk.flow.valid()))
-        c_.diags.report(DiagId::SemaWrongContext, directionOf(net))
-            .arg("a net of signal-flow discipline `" + str(dk.name) + "`")
-            .arg("an `inout` port")
-            .label("signal-flow ports have a direction")
-            .help("declare `" + str(net.name) + "` as `input` or `output`");
-    }
-    if (net.isPort && net.dir == PortDir::None)
-      c_.diags.report(DiagId::SemaPortMissingDirection, span(net.node))
-          .arg(str(net.name))
-          .label("listed as a port here")
-          .help("add `inout " + str(net.name) + ";` (or `input` / `output`) inside the module");
-    defaultDiscipline(net);
-    if (net.kind != NetKind::Unknown) continue;
-    if (c_.language == Language::VerilogA) {
-      if (!net.reported)
-        c_.diags.report(DiagId::SemaNetNoDiscipline, span(net.node))
-            .arg(str(net.name))
-            .label("declared without a discipline")
-            .help("declare it with a discipline, e.g. `electrical " + str(net.name) +
-                  ";` after `include \"disciplines.vams\"");
-    } else {
-      net.kind = NetKind::Wire;  // Verilog rule: an undeclared port is a wire
-    }
+  finishNets();
+  checkUnusedVariables();
+}
+
+// EXTEND(syntax): a new module-level declaration gets a `case` here.
+void Analyzer::moduleItem(NodeId n) {
+  switch (ast_.kind(n)) {
+    case NodeKind::PortList:  // runModule has read it
+    case NodeKind::
+        TaskDecl:  // a digital task (A.2.7): nothing of the analog program; an analog enable of it is refused
+      break;
+    case NodeKind::PortDecl: portDecl(n); break;
+    case NodeKind::NetDecl:
+      if (c_.ts.kind(ast_.mainToken(n)) == TK::KwGround)
+        groundDecl(n);
+      else
+        netDecl(n);
+      break;
+    case NodeKind::WireDecl: wireDecl(n); break;
+    case NodeKind::ParamGroup: paramGroup(n); break;
+    case NodeKind::AliasParam: aliasDecl(n); break;
+    case NodeKind::VarDecl: varDecl(n, SIZE_MAX, kNone32); break;
+    case NodeKind::FunctionDecl: functionDecl(n); break;
+    case NodeKind::GenvarDecl: genvarDecl(n); break;
+    case NodeKind::EventDecl: eventDecl(n); break;
+    case NodeKind::BranchDecl: branchDecl(n, NodeId(0)); break;
+    case NodeKind::BranchArray: branchDecl(ast_.lhsNode(n), ast_.rhsNode(n)); break;  // branch (p, n) b[l:r];  (A.2.3)
+    case NodeKind::Instance: instanceDecl(n); break;
+    case NodeKind::AnalogBlock:
+      if (c_.ts.kind(ast_.mainToken(n) + 1) == TK::KwInitial)
+        analogInitial(n);
+      else
+        process(ProcessKind::Analog, n, ast_.lhsNode(n), NodeId());
+      break;
+    case NodeKind::InitialBlock: process(ProcessKind::Initial, n, ast_.lhsNode(n), NodeId()); break;
+    case NodeKind::AlwaysBlock: process(ProcessKind::Always, n, ast_.rhsNode(n), ast_.lhsNode(n)); break;
+    case NodeKind::ContinuousAssign: continuousAssign(n); break;
+    default: unimplemented(n); break;
   }
-  for (const PortRange& pr : portRanges_)
-    if (!pr.used) unimplemented(pr.node);     // EXTEND: digital vector ports
-  for (const auto& [port, bits] : portBits_)  // never declared as a vector
-    c_.diags.report(DiagId::SemaWrongContext, span(m_.nets[bits[0].second].node))
-        .arg("a bit of `" + str(Symbol(port)) + "`, which is not declared as a vector,")
-        .arg("the port list")
-        .label("selected in the port list");
-  for (const HNet& net : m_.nets)  // LRM 3.6.4: the reference node of a continuous discipline
-    if (net.ground && net.discipline.valid() && !c_.pool.discipline(net.discipline).continuous)
-      c_.diags.report(DiagId::SemaWrongContext, span(net.node))
-          .arg("a ground declaration")
-          .arg("a net of discrete discipline `" + str(c_.pool.discipline(net.discipline).name) + "`")
-          .label("ground is the reference of a continuous discipline");
-  for (const HVar& v : m_.vars)
-    if (!v.read && !v.output && v.function == kNone32 &&
-        str(v.name).find("$mx") == std::string::npos)  // (not a cell the mixed-signal split declares)
-      c_.diags.report(DiagId::SemaUnusedVariable, span(v.node))
-          .arg(str(v.name))
-          .label("declared here")
-          .help("remove it, or check for a misspelled use");
+}
+
+// LRM 10.3: `default_transition stands outside modules.
+void Analyzer::checkDirectives(const ModuleView& mv) {
+  for (const TokenStream::Mark& m : c_.ts.marks)
+    if (m.kind == TokenStream::Mark::DefaultTransition && m.token > ast_.firstToken(m_.node) &&
+        m.token <= ast_.lastToken(m_.node))
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(m.token))
+          .arg("the `default_transition directive")
+          .arg("a module")
+          .label("the directive before this token is inside module `" + std::string(text(mv.nameToken())) + "`");
+}
+
+// An erroneous statement is left out of the program: without a diagnostic it would vanish.
+void Analyzer::checkErrorStatements() {
+  if (c_.diags.hasErrors()) return;
+  for (uint32_t k = 0; k < m_.stmts.size(); ++k) {
+    if (m_.stmts.at<HModule::SKind>(k) != HStmtKind::Error) continue;
+    const NodeId bad(m_.stmts.at<HModule::SNode>(k));
+    if (ast_.kind(bad) == NodeKind::ContinuousAssign) continue;  // it stands for a digital assignment until it is bound
+    c_.diags.report(DiagId::Unimplemented, span(bad))
+        .arg("this construct (`" + std::string(info(ast_.kind(bad)).dumpName) + "`)");
+    return;
+  }
+}
+
+void Analyzer::checkUnusedVariables() {
+  for (const HVar& v : m_.vars) {
+    if (v.read || v.output || v.function != kNone32) continue;
+    if (c_.strings.str(v.name).find("$mx") != std::string_view::npos) continue;  // a cell of the mixed-signal split
+    c_.diags.report(DiagId::SemaUnusedVariable, span(v.node))
+        .arg(str(v.name))
+        .label("declared here")
+        .help("remove it, or check for a misspelled use");
+  }
 }
 
 // ---- attribute instances (LRM 2.9) -----------------------------------------------------------

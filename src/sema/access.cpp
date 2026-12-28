@@ -13,120 +13,114 @@ namespace vams::sema {
 // of the nature the net's discipline binds, as the discipline overrides it (3.6.2.5,
 // 3.6.2.7), else as the nature (or the nature it derives from) declares it.
 bool Analyzer::natureAttribute(NodeId n, HExprId& out) {
-  NodeId mid = ast_.lhsNode(n);
+  const NodeId mid = ast_.lhsNode(n);
   if (ast_.kind(mid) != NodeKind::Member) return false;
-  TK which = c_.ts.kind(ast_.mainToken(mid));
+  const TK which = c_.ts.kind(ast_.mainToken(mid));
   if (which != TK::KwPotential && which != TK::KwFlow) return false;
-  NodeId base = ast_.lhsNode(mid);
-  uint32_t attrTok = ast_.mainToken(n);
-  std::string attr(text(attrTok));
   out = errorExpr(n);
-  const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
-  InternId segment;  // the flattener's mark of a segment's own discipline (hier::kSegmentDisciplinePrefix)
-  if (!e && ast_.kind(base) == NodeKind::Ident)
-    if (std::string t = str(sym(ast_.mainToken(base))); !t.empty() && t[0] == hier::kSegmentDisciplinePrefix)
-      if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern(t.substr(1)))) segment = d->id;
-  if (!segment.valid() && e && e->kind == Entity::Branch && !(e->index & kBranchArrayBit)) {
-    // A named branch's attribute (LRM 3.6.1.3 via 5.4.2): the nature its discipline binds.
-    const HBranch& br = m_.branches[e->index];
-    for (NetId nt : {br.pos, br.neg})
-      if (!segment.valid() && nt.v != kNone32 && nt.v < m_.nets.size()) {
-        defaultDiscipline(m_.nets[nt.v]);
-        segment = m_.nets[nt.v].discipline;
-      }
-    if (!segment.valid()) {
-      c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(br.name));
-      return true;
-    }
-  }
-  if (segment.valid()) {
-  } else if (!e || e->kind != Entity::Net) {
-    if (ast_.kind(base) == NodeKind::Ident && !e)
-      unknownName("net", ast_.mainToken(base));
-    else
-      c_.diags.report(DiagId::SemaBadNatureAttribute, span(n))
-          .arg(attr)
-          .arg("the nature attribute of a net: `net.potential." + attr + "`");
-    return true;
-  }
-  InternId discipline = segment;
-  if (!segment.valid()) {
-    HNet& net = m_.nets[e->index];
-    defaultDiscipline(net);
-    if (!net.discipline.valid()) {
-      c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(net.name));
-      return true;
-    }
-    discipline = net.discipline;
-  }
-  InternPool::DisciplineKey dk = c_.pool.discipline(discipline);
-  InternId nat = which == TK::KwPotential ? dk.potential : dk.flow;
-  if (!nat.valid()) {
+  const uint32_t attrTok = ast_.mainToken(n);
+  const std::string attr(text(attrTok));
+  const InternId discipline = attributedDiscipline(n, ast_.lhsNode(mid), attr);
+  if (!discipline.valid()) return true;
+  const InternPool::DisciplineKey dk = c_.pool.discipline(discipline);
+  const InternId bound = which == TK::KwPotential ? dk.potential : dk.flow;
+  if (!bound.valid()) {
     c_.diags.report(DiagId::SemaBadNatureAttribute, span(mid))
         .arg(std::string(text(ast_.mainToken(mid))))
         .arg("a nature the discipline `" + str(dk.name) + "` binds");
     return true;
   }
-  InternPool::NatureKey nk = c_.pool.nature(nat);
+  const InternPool::NatureKey nk = c_.pool.nature(bound);
   if (attr == "access" || attr == "ddt_nature" || attr == "idt_nature") {  // names, not values
     c_.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(attrTok))
         .arg(attr)
         .arg("a value: `" + attr + "` names a function or a nature");
-    return true;
-  }
-  if (attr == "abstol" && nk.abstol.valid()) {
+  } else if (attr == "abstol" && nk.abstol.valid()) {
     out = add(HOp::Const, Type::Real, nk.abstol.v, 0, n);
-    return true;
-  }
-  if (attr == "units") {
+  } else if (attr == "units") {
     out = add(HOp::Const, Type::String, c_.pool.getString(nk.units).v, 0, n);
-    return true;
+  } else if (const NodeId value = declaredAttribute(dk.name, which, nk.name, attr); value.valid()) {
+    Ctx cc = constantCtx();
+    out = expr(value, cc);
+  } else {
+    c_.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(attrTok))
+        .arg(attr)
+        .arg("an attribute of nature `" + str(nk.name) + "`");
   }
-  // A user-defined attribute: the discipline's override, else the nature's chain.
-  Ctx cc;
-  cc.mode = Ctx::Constant;
-  if (const HGlobals::Decl* d = g_.findDiscipline(dk.name))
-    for (uint32_t ch : ast_.list(d->node)) {
-      NodeId a(ch);
-      uint32_t t = ast_.mainToken(a);
-      if (ast_.kind(a) == NodeKind::NatureAttr && text(t) == attr && t >= 2 && c_.ts.kind(t - 2) == which) {
-        out = expr(ast_.lhsNode(a), cc);
-        return true;
-      }
-    }
-  Symbol name = nk.name;
-  for (int depth = 0; depth < 64; ++depth) {
-    const HGlobals::Decl* nd = g_.findNature(name);
-    if (!nd) break;
-    Symbol parent;
-    for (uint32_t ch : ast_.list(nd->node)) {
-      NodeId a(ch);
-      if (ast_.kind(a) != NodeKind::NatureAttr) continue;
-      uint32_t t = ast_.mainToken(a);
-      if (c_.ts.kind(t) == TK::Colon) {  // derived: `nature N : parent;` (a nature, or discipline.potential / .flow)
-        NodeId p = ast_.lhsNode(a);
-        if (ast_.kind(p) == NodeKind::Ident)
-          parent = sym(ast_.mainToken(p));
-        else if (ast_.kind(p) == NodeKind::Member)
-          if (const HGlobals::Decl* pd = g_.findDiscipline(sym(ast_.mainToken(ast_.lhsNode(p))))) {
-            InternPool::DisciplineKey pk = c_.pool.discipline(pd->id);
-            InternId pn = c_.ts.kind(ast_.mainToken(p)) == TK::KwFlow ? pk.flow : pk.potential;
-            if (pn.valid()) parent = c_.pool.nature(pn).name;
-          }
-        continue;
-      }
-      if (text(t) == attr) {
-        out = expr(ast_.lhsNode(a), cc);
-        return true;
-      }
-    }
-    if (!parent.valid()) break;
-    name = parent;
-  }
-  c_.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(attrTok))
-      .arg(attr)
-      .arg("an attribute of nature `" + str(nk.name) + "`");
   return true;
+}
+
+// The discipline of `base` in the attribute reference `n`: of a net, or of the nets of a named branch (LRM 3.6.1.3
+// via 5.4.2). Invalid after a diagnostic.
+InternId Analyzer::attributedDiscipline(NodeId n, NodeId base, const std::string& attr) {
+  const bool isName = ast_.kind(base) == NodeKind::Ident;
+  const Entity* e = entityOf(base);
+  if (isName && !e) {
+    // The flattener's mark of a segment's own discipline (hier::kSegmentDisciplinePrefix).
+    const std::string name = str(sym(ast_.mainToken(base)));
+    if (!name.empty() && name[0] == hier::kSegmentDisciplinePrefix)
+      if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern(name.substr(1)))) return d->id;
+    unknownName("net", ast_.mainToken(base));
+    return {};
+  }
+  ScratchVec<NetId> nets;
+  Symbol name;
+  if (e && e->kind == Entity::Net) {
+    nets = {NetId(e->index)};
+    name = m_.nets[e->index].name;
+  } else if (e && e->kind == Entity::Branch && !(e->index & kBranchArrayBit)) {
+    const HBranch& branch = m_.branches[e->index];
+    nets = {branch.pos, branch.neg};
+    name = branch.name;
+  } else {
+    c_.diags.report(DiagId::SemaBadNatureAttribute, span(n))
+        .arg(attr)
+        .arg("the nature attribute of a net: `net.potential." + attr + "`");
+    return {};
+  }
+  for (NetId net : nets) {
+    if (net.v >= m_.nets.size()) continue;  // ground
+    defaultDiscipline(m_.nets[net.v]);
+    if (m_.nets[net.v].discipline.valid()) return m_.nets[net.v].discipline;
+  }
+  c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(name));
+  return {};
+}
+
+// The value a user-defined attribute is declared with: the discipline's override, else that of the nature or of the
+// nearest nature it derives from. Invalid: none.
+NodeId Analyzer::declaredAttribute(Symbol discipline, TK which, Symbol nature, std::string_view attr) const {
+  if (const HGlobals::Decl* d = g_.findDiscipline(discipline))
+    for (uint32_t child : ast_.list(d->node)) {
+      const uint32_t t = ast_.mainToken(NodeId(child));
+      if (ast_.kind(NodeId(child)) == NodeKind::NatureAttr && text(t) == attr && t >= 2 && c_.ts.kind(t - 2) == which)
+        return ast_.lhsNode(NodeId(child));
+    }
+  for (int depth = 0; depth < 64 && nature.valid(); ++depth) {
+    const HGlobals::Decl* d = g_.findNature(nature);
+    if (!d) break;
+    nature = Symbol();
+    for (uint32_t child : ast_.list(d->node)) {
+      if (ast_.kind(NodeId(child)) != NodeKind::NatureAttr) continue;
+      const uint32_t t = ast_.mainToken(NodeId(child));
+      if (c_.ts.kind(t) == TK::Colon)
+        nature = parentNature(ast_.lhsNode(NodeId(child)));
+      else if (text(t) == attr)
+        return ast_.lhsNode(NodeId(child));
+    }
+  }
+  return {};
+}
+
+// What follows the colon of `nature N : parent;`: a nature, or `discipline.potential`, `discipline.flow`.
+Symbol Analyzer::parentNature(NodeId parent) const {
+  if (ast_.kind(parent) == NodeKind::Ident) return sym(ast_.mainToken(parent));
+  if (ast_.kind(parent) != NodeKind::Member) return {};
+  const HGlobals::Decl* d = g_.findDiscipline(sym(ast_.mainToken(ast_.lhsNode(parent))));
+  if (!d) return {};
+  const InternPool::DisciplineKey dk = c_.pool.discipline(d->id);
+  const InternId bound = c_.ts.kind(ast_.mainToken(parent)) == TK::KwFlow ? dk.flow : dk.potential;
+  return bound.valid() ? c_.pool.nature(bound).name : Symbol();
 }
 
 // A call is an access-function candidate if its arguments are net/branch names, or if
@@ -145,158 +139,25 @@ bool Analyzer::looksLikeAccess(NodeId n, Symbol callee) {
 }
 
 HExprId Analyzer::accessExpr(NodeId n, Ctx& c) {
-  uint32_t tok = ast_.mainToken(n);
-  Symbol callee = sym(tok);
+  if (!accessAllowed(n, c)) return errorExpr(n);
   std::span<const uint32_t> args = ast_.list(n);
-  if (c.function != kNone32) {  // LRM 4.7.1: no access functions in an analog function
-    c_.diags.report(DiagId::SemaFunctionScope, span(n))
-        .arg("branch access")
-        .arg(text(tok))
-        .label("an analog function cannot read or drive the module's nets")
-        .help("read the signal in the analog block and pass its value in as an argument");
-    return errorExpr(n);
-  }
-  if (c.initialTok != 0 && inAnalogInitial(c, span(n), "the access function `" + std::string(text(tok)) + "`"))
-    return errorExpr(n);
-  if (c.mode != Ctx::Analog) {
-    if (c.mode == Ctx::Constant)
-      c_.diags.report(DiagId::ConstNotConstant, span(n))
-          .arg("a branch access")
-          .label("its value is only known during simulation");
-    else
-      c_.diags.report(DiagId::SemaWrongContext, span(n))
-          .arg("a branch access")
-          .arg("a digital process")
-          .label("only meaningful in an `analog` block");
-    return errorExpr(n);
-  }
-  uint32_t pos = kNone32, neg = kNone32, namedBranch = kNone32;
-  bool ok = args.size() == 1 || args.size() == 2;
-  bool portFlow = false;
-  for (size_t i = 0; ok && i < args.size(); ++i) {
-    NodeId a(args[i]);
-    if (ast_.kind(a) == NodeKind::PortBranch) {  // I(<p>)  (LRM 5.4.3)
-      if (args.size() != 1) {
-        ok = false;
-        break;
-      }
-      pos = portBranchNet(a);
-      if (pos == kNone32) return errorExpr(n);
-      portFlow = true;
-      continue;
-    }
-    if (ast_.kind(a) == NodeKind::Index && args.size() == 1 &&
-        ast_.kind(unwrap(ast_.lhsNode(a))) != NodeKind::Index) {  // V(br[i]): an element of a branch array
-      NodeId base = unwrap(ast_.lhsNode(a));
-      const Entity* be = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
-      if (be && be->kind == Entity::Branch && (be->index & kBranchArrayBit)) {
-        uint32_t br = branchElement(a, be->index & ~kBranchArrayBit);
-        if (br == kNone32) return errorExpr(n);
-        pos = m_.branches[br].pos.v;
-        neg = m_.branches[br].neg.v;
-        namedBranch = br;
-        portFlow = m_.branches[br].port;
-        continue;
-      }
-    }
-    if (ast_.kind(a) == NodeKind::Index) {  // V(b[i]): an element of a vector net
-      uint32_t net = netElement(a);
-      if (net == kNone32) return errorExpr(n);
-      (i == 0 ? pos : neg) = net;
-      continue;
-    }
-    // `$root.m.x` in top-level module m (a design without hierarchy): its own net x.
-    if (ast_.kind(a) == NodeKind::Member && ast_.kind(ast_.lhsNode(a)) == NodeKind::Member) {
-      NodeId mid = ast_.lhsNode(a), root = ast_.lhsNode(mid);
-      if (ast_.kind(root) == NodeKind::Ident && c_.ts.kind(ast_.mainToken(root)) == TK::SystemIdentifier &&
-          text(ast_.mainToken(root)) == "$root" && sym(ast_.mainToken(mid)) == m_.name) {
-        const Entity* e = scope_.find(sym(ast_.mainToken(a)));
-        if (e && e->kind == Entity::Net && !buses_.count(sym(ast_.mainToken(a)).v)) {
-          (i == 0 ? pos : neg) = e->index;
-          continue;
-        }
-      }
-    }
-    // A hierarchical name in a connect module no rule inserted (LRM 7.6): the module is no
-    // part of the elaborated design, so the name names nothing and the access is never
-    // evaluated (0).
-    if (ast_.kind(a) == NodeKind::Member && m_.node.valid() && ast_.mainToken(m_.node) > 0 &&
-        c_.ts.kind(ast_.mainToken(m_.node) - 1) == TK::KwConnectmodule) {
-      return add(HOp::Const, Type::Real, c_.pool.getReal(0.0).v, 0, n);
-    }
-    if (ast_.kind(a) != NodeKind::Ident) {
-      ok = false;
-      break;
-    }
-    uint32_t atok = ast_.mainToken(a);
-    if (findBus(sym(atok).v) != buses_.end()) {
-      c_.diags.report(DiagId::SemaBadAccessArgs, span(a))
-          .arg(text(tok))
-          .label("a vector net: name one element, `" + std::string(text(atok)) + "[i]`");
-      return errorExpr(n);
-    }
-    const Entity* e = scope_.find(sym(atok));
-    if (!e) {
-      unknownName("net or branch", atok);
-      return errorExpr(n);
-    }
-    if (e->kind == Entity::Branch && (e->index & kBranchArrayBit)) {
-      c_.diags.report(DiagId::SemaBadAccessArgs, span(a))
-          .arg(text(tok))
-          .label("a branch array: name one element, `" + std::string(text(atok)) + "[i]`");
-      return errorExpr(n);
-    }
-    if (e->kind == Entity::Branch && args.size() == 1) {
-      pos = m_.branches[e->index].pos.v;
-      neg = m_.branches[e->index].neg.v;
-      namedBranch = e->index;
-      portFlow = m_.branches[e->index].port;
-    } else if (e->kind == Entity::Net) {
-      (i == 0 ? pos : neg) = e->index;
-    } else {
-      ok = false;
-    }
-  }
-  if (!ok) {
-    c_.diags.report(DiagId::SemaBadAccessArgs, span(n)).arg(text(tok)).label("expected a branch, or one or two nets");
-    return errorExpr(n);
-  }
-  // Both ends must be analog nets of one discipline.
-  for (uint32_t net : {pos, neg}) {
-    if (net == kNone32) continue;
-    HNet& hn = m_.nets[net];
-    if (hn.kind == NetKind::Analog && hn.discipline.valid()) continue;
-    if (defaultDiscipline(hn) && hn.kind == NetKind::Analog && c_.pool.discipline(hn.discipline).continuous) continue;
-    if (!hn.reported) {
-      auto d = c_.diags.report(DiagId::SemaNetNoDiscipline, span(n));
-      d.arg(str(hn.name))
-          .label("an access function needs a net with a discipline")
-          .secondary(span(hn.node), "net declared here");
-      if (hn.kind == NetKind::Wire || hn.kind == NetKind::Reg)
-        d.note("it is a digital net; reading it from analog code needs a connect module, which is not implemented");
-      else
-        d.help("declare it with a discipline, e.g. `electrical " + str(hn.name) +
-               ";` after `include \"disciplines.vams\"");
-      hn.reported = true;
-    }
-    return errorExpr(n);
-  }
-  InternId disc = m_.nets[pos].discipline;
-  if (neg != kNone32 && !compatibleDisciplines(m_.nets[neg].discipline, disc)) {
-    c_.diags.report(DiagId::SemaDisciplineMismatch, span(n))
-        .arg(str(m_.nets[pos].name))
-        .arg(str(m_.nets[neg].name))
-        .arg(str(c_.pool.discipline(disc).name))
-        .arg(str(c_.pool.discipline(m_.nets[neg].discipline).name))
-        .label("no single potential or flow exists between these nets");
-    return errorExpr(n);
-  }
-  InternPool::DisciplineKey dk = c_.pool.discipline(disc);
-  Symbol potAccess = dk.potential.valid() ? c_.pool.nature(dk.potential).access : Symbol();
-  Symbol flowAccess = dk.flow.valid() ? c_.pool.nature(dk.flow).access : Symbol();
-  if (c_.ts.kind(tok) == TK::KwPotential ||
-      c_.ts.kind(tok) == TK::KwFlow) {  // potential(b), flow(a, b): the discipline's own (LRM 5.4.1)
-    callee = c_.ts.kind(tok) == TK::KwPotential ? potAccess : flowAccess;
+  // A hierarchical name in a connect module no rule inserted (LRM 7.6): the module is no part of the elaborated
+  // design, so the name names nothing and the access is never evaluated.
+  const uint32_t moduleTok = m_.node.valid() ? ast_.mainToken(m_.node) : 0;
+  if (moduleTok > 0 && c_.ts.kind(moduleTok - 1) == TK::KwConnectmodule &&
+      std::ranges::any_of(args, [&](uint32_t a) { return ast_.kind(NodeId(a)) == NodeKind::Member; }))
+    return realImm(0.0, n);
+  Terminals t;
+  if (!terminalsOf(n, t) || !terminalsOk(n, t)) return errorExpr(n);
+
+  const uint32_t tok = ast_.mainToken(n);
+  const TK keyword = c_.ts.kind(tok);
+  const InternPool::DisciplineKey dk = c_.pool.discipline(m_.nets[t.pos].discipline);
+  const Symbol potential = dk.potential.valid() ? c_.pool.nature(dk.potential).access : Symbol();
+  const Symbol flow = dk.flow.valid() ? c_.pool.nature(dk.flow).access : Symbol();
+  Symbol callee = sym(tok);
+  if (keyword == TK::KwPotential || keyword == TK::KwFlow) {  // the discipline's own (LRM 5.4.1)
+    callee = keyword == TK::KwPotential ? potential : flow;
     if (!callee.valid()) {
       c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok))
           .arg(text(tok))
@@ -305,40 +166,174 @@ HExprId Analyzer::accessExpr(NodeId n, Ctx& c) {
       return errorExpr(n);
     }
   }
-  if (portFlow) {
-    if (callee != flowAccess) {
-      c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok))
-          .arg(text(tok))
-          .arg(str(dk.name))
-          .label("a port branch is read with the flow access function")
-          .help("write `" + str(flowAccess) + "(<" + str(m_.nets[pos].name) + ">)`");
-      return errorExpr(n);
-    }
-    return add(HOp::PortFlow, Type::Real, pos, kNone32, n);
+  if (t.port) {
+    if (callee == flow) return add(HOp::PortFlow, Type::Real, t.pos, kNone32, n);
+    c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok))
+        .arg(text(tok))
+        .arg(str(dk.name))
+        .label("a port branch is read with the flow access function")
+        .help("write `" + str(flow) + "(<" + str(m_.nets[t.pos].name) + ">)`");
+    return errorExpr(n);
   }
-  if (callee == potAccess || callee == flowAccess) {
-    if (pos == neg && namedBranch == kNone32) {  // V(n1, n1): an error (LRM 4.4, Table 4-16)
-      c_.diags.report(DiagId::SemaBadAccessArgs, span(n))
-          .arg(text(tok))
-          .label("both arguments are the net `" + str(m_.nets[pos].name) + "`")
-          .note("the two nets of a branch are different ones (LRM 4.4)");
-      return errorExpr(n);
-    }
-    if (pos != kNone32 && m_.nets[pos].ground) pos = kNone32;  // the reference node (LRM 3.6.4)
-    if (neg != kNone32 && m_.nets[neg].ground) neg = kNone32;
-    HExprId access = add(callee == potAccess ? HOp::Potential : HOp::Flow, Type::Real, pos, neg, n);
-    if (namedBranch != kNone32) m_.accessBranch.emplace_back(access.v, namedBranch);
-    return access;
+  if (callee != potential && callee != flow) {
+    std::string has = dk.potential.valid() ? "`" + str(potential) + "` (potential)" : "";
+    if (dk.flow.valid()) has += (has.empty() ? "`" : " and `") + str(flow) + "` (flow)";
+    auto d = c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok));
+    d.arg(text(tok)).arg(str(dk.name)).label("not defined by this discipline");
+    if (has.empty())
+      d.note("discipline `" + str(dk.name) + "` binds no nature, so a net of it has no access function (LRM 3.6.3)");
+    else
+      d.help("discipline `" + str(dk.name) + "` provides " + has);
+    return errorExpr(n);
   }
-  std::string has = dk.potential.valid() ? "`" + str(potAccess) + "` (potential)" : "";
-  if (dk.flow.valid()) has += (has.empty() ? "`" : " and `") + str(flowAccess) + "` (flow)";
-  auto d = c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok));
-  d.arg(text(tok)).arg(str(dk.name)).label("not defined by this discipline");
-  if (has.empty())
-    d.note("discipline `" + str(dk.name) + "` binds no nature, so a net of it has no access function (LRM 3.6.3)");
+  if (t.pos == t.neg && t.branch == kNone32) {  // V(n1, n1): an error (LRM 4.4, Table 4-16)
+    c_.diags.report(DiagId::SemaBadAccessArgs, span(n))
+        .arg(text(tok))
+        .label("both arguments are the net `" + str(m_.nets[t.pos].name) + "`")
+        .note("the two nets of a branch are different ones (LRM 4.4)");
+    return errorExpr(n);
+  }
+  auto node = [&](uint32_t net) {  // the reference node (LRM 3.6.4) is none
+    return net != kNone32 && m_.nets[net].ground ? kNone32 : net;
+  };
+  const HExprId access = add(callee == potential ? HOp::Potential : HOp::Flow, Type::Real, node(t.pos), node(t.neg), n);
+  if (t.branch != kNone32) m_.accessBranch.emplace_back(access.v, t.branch);
+  return access;
+}
+
+// Where a branch may be accessed: in an analog block, not in an analog function, an analog initial block or a constant
+// expression. Reports it otherwise.
+bool Analyzer::accessAllowed(NodeId n, const Ctx& c) {
+  const std::string_view name = text(ast_.mainToken(n));
+  if (c.function != kNone32) {  // LRM 4.7.1
+    c_.diags.report(DiagId::SemaFunctionScope, span(n))
+        .arg("branch access")
+        .arg(name)
+        .label("an analog function cannot read or drive the module's nets")
+        .help("read the signal in the analog block and pass its value in as an argument");
+    return false;
+  }
+  if (c.initialTok != 0 && inAnalogInitial(c, span(n), "the access function `" + std::string(name) + "`")) return false;
+  if (c.mode == Ctx::Constant)
+    c_.diags.report(DiagId::ConstNotConstant, span(n))
+        .arg("a branch access")
+        .label("its value is only known during simulation");
+  else if (c.mode == Ctx::Digital)
+    c_.diags.report(DiagId::SemaWrongContext, span(n))
+        .arg("a branch access")
+        .arg("a digital process")
+        .label("only meaningful in an `analog` block");
+  return c.mode == Ctx::Analog;
+}
+
+// What the arguments of an access name: one branch, or one or two nets. False after a diagnostic.
+bool Analyzer::terminalsOf(NodeId call, Terminals& t) {
+  std::span<const uint32_t> args = ast_.list(call);
+  bool understood = args.size() == 1 || args.size() == 2;
+  for (size_t i = 0; understood && i < args.size(); ++i) {
+    const NodeId arg(args[i]);
+    uint32_t& end = i == 0 ? t.pos : t.neg;
+    switch (ast_.kind(arg)) {
+      case NodeKind::PortBranch:  // I(<p>)  (LRM 5.4.3)
+        understood = args.size() == 1;
+        if (!understood) break;
+        t.port = true;
+        end = portBranchNet(arg);
+        if (end == kNone32) return false;
+        break;
+      case NodeKind::Index: {
+        const NodeId base = unwrap(ast_.lhsNode(arg));
+        const Entity* e = entityOf(base);
+        if (args.size() == 1 && e && e->kind == Entity::Branch && (e->index & kBranchArrayBit)) {  // V(br[i])
+          const uint32_t branch = branchElement(arg, e->index & ~kBranchArrayBit);
+          if (branch == kNone32) return false;
+          t.ofBranch(m_.branches[branch], branch);
+          break;
+        }
+        end = netElement(arg);  // V(b[i]): an element of a vector net
+        if (end == kNone32) return false;
+        break;
+      }
+      case NodeKind::Member: end = rootedNet(arg), understood = end != kNone32; break;
+      case NodeKind::Ident:
+        if (!namedTerminal(arg, call, args.size() == 1, end, t, understood)) return false;
+        break;
+      default: understood = false; break;
+    }
+  }
+  if (!understood)
+    c_.diags.report(DiagId::SemaBadAccessArgs, span(call))
+        .arg(text(ast_.mainToken(call)))
+        .label("expected a branch, or one or two nets");
+  return understood;
+}
+
+// A plain name as an argument: a net, or the only argument a branch. False after a diagnostic.
+bool Analyzer::namedTerminal(NodeId arg, NodeId call, bool only, uint32_t& end, Terminals& t, bool& understood) {
+  const uint32_t tok = ast_.mainToken(arg);
+  auto oneElement = [&](const char* what) {
+    c_.diags.report(DiagId::SemaBadAccessArgs, span(arg))
+        .arg(text(ast_.mainToken(call)))
+        .label(std::string(what) + ": name one element, `" + std::string(text(tok)) + "[i]`");
+    return false;
+  };
+  if (findBus(sym(tok).v) != buses_.end()) return oneElement("a vector net");
+  const Entity* e = scope_.find(sym(tok));
+  if (!e) {
+    unknownName("net or branch", tok);
+    return false;
+  }
+  if (e->kind == Entity::Branch && (e->index & kBranchArrayBit)) return oneElement("a branch array");
+  if (e->kind == Entity::Branch && only)
+    t.ofBranch(m_.branches[e->index], e->index);
+  else if (e->kind == Entity::Net)
+    end = e->index;
   else
-    d.help("discipline `" + str(dk.name) + "` provides " + has);
-  return errorExpr(n);
+    understood = false;
+  return true;
+}
+
+// `$root.m.x` in top-level module m (a design without hierarchy): its own net x; else kNone32.
+uint32_t Analyzer::rootedNet(NodeId member) const {
+  const NodeId mid = ast_.lhsNode(member);
+  if (ast_.kind(mid) != NodeKind::Member) return kNone32;
+  const NodeId root = ast_.lhsNode(mid);
+  if (ast_.kind(root) != NodeKind::Ident || text(ast_.mainToken(root)) != "$root" ||
+      sym(ast_.mainToken(mid)) != m_.name)
+    return kNone32;
+  const Symbol name = sym(ast_.mainToken(member));
+  const Entity* e = scope_.find(name);
+  return e && e->kind == Entity::Net && !buses_.contains(name.v) ? e->index : kNone32;
+}
+
+// Both ends are analog nets, and of compatible disciplines (LRM 3.11).
+bool Analyzer::terminalsOk(NodeId n, const Terminals& t) {
+  for (uint32_t net : {t.pos, t.neg}) {
+    if (net == kNone32) continue;
+    HNet& hn = m_.nets[net];
+    if (hn.kind == NetKind::Analog && hn.discipline.valid()) continue;
+    if (defaultDiscipline(hn) && hn.kind == NetKind::Analog && c_.pool.discipline(hn.discipline).continuous) continue;
+    if (std::exchange(hn.reported, true)) return false;
+    auto d = c_.diags.report(DiagId::SemaNetNoDiscipline, span(n));
+    d.arg(str(hn.name))
+        .label("an access function needs a net with a discipline")
+        .secondary(span(hn.node), "net declared here");
+    if (hn.kind == NetKind::Wire || hn.kind == NetKind::Reg)
+      d.note("it is a digital net; reading it from analog code needs a connect module, which is not implemented");
+    else
+      d.help("declare it with a discipline, e.g. `electrical " + str(hn.name) +
+             ";` after `include \"disciplines.vams\"");
+    return false;
+  }
+  const HNet& pos = m_.nets[t.pos];
+  if (t.neg == kNone32 || compatibleDisciplines(m_.nets[t.neg].discipline, pos.discipline)) return true;
+  c_.diags.report(DiagId::SemaDisciplineMismatch, span(n))
+      .arg(str(pos.name))
+      .arg(str(m_.nets[t.neg].name))
+      .arg(str(c_.pool.discipline(pos.discipline).name))
+      .arg(str(c_.pool.discipline(m_.nets[t.neg].discipline).name))
+      .label("no single potential or flow exists between these nets");
+  return false;
 }
 
 // The branch of an access is one of an instance whose terminals its parent connects to ground

@@ -202,8 +202,7 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
             bad("an identifier such as `V`");
           break;
         case TK::KwAbstol: {
-          Ctx c;
-          c.mode = Ctx::Constant;
+          Ctx c = constantCtx();
           HExprId e = an.expr(value, c);
           ConstValue v;
           hasAbstol = true;  // a wrong value is reported as such, not as a missing one
@@ -216,8 +215,7 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
         case TK::KwDdtNature: natureRef(ni.ddt, ni.ddtTok); break;
         case TK::KwIdtNature: natureRef(ni.idt, ni.idtTok); break;
         default: {  // a user-defined attribute: any constant expression (LRM 3.6.1.3)
-          Ctx c;
-          c.mode = Ctx::Constant;
+          Ctx c = constantCtx();
           HExprId e = an.expr(value, c);
           if (!an.isError(e) && scratch.type(e) != Type::String) {
             ConstValue v;
@@ -357,8 +355,7 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
       }
       InternPool::NatureKey nk = ctx.pool.nature(nat);
       if (ctx.ts.kind(o.attrTok) == TK::KwAbstol) {
-        Ctx c;
-        c.mode = Ctx::Constant;
+        Ctx c = constantCtx();
         HExprId e = an.expr(o.value, c);
         ConstValue v;
         if (an.constValue(e, v) && v.isNumeric()) nk.abstol = ctx.pool.getReal(v.asReal());

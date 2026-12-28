@@ -60,6 +60,10 @@ struct KeyRing {
   const Key* find(std::string_view owner, std::string_view name) const;
 };
 
+// ---- shared by the interpreter and the key provider ---------------------------------------------
+std::string lower(std::string_view s);
+bool symmetricMethod(std::string_view method);  // one vamsc has: des-cbc, 3des-cbc
+
 // ---- the lexer's question ---------------------------------------------------------------------
 // `afterPragma` is the offset just past a `pragma token. If its line is a `pragma protect
 // directive whose last keyword is followed by encoded lines (data_block, key_block,
@@ -101,6 +105,8 @@ using LicenseCheck = std::function<std::expected<long long, std::string>(const L
 // runtime license. The exit functions run when vamsc exits.
 LicenseCheck licenseLibraries(std::vector<std::string> libraries, bool runs);
 
+struct PExpr;  // a pragma expression (protect.cpp)
+
 class Protector {
  public:
   explicit Protector(const KeyRing* keys, LicenseCheck license = {});
@@ -123,12 +129,14 @@ class Protector {
   // go out of scope (28.3), and the rest of the end_protected line applies. If another
   // envelope begins on that line: the offset of its keyword, to call directive() with; else npos.
   size_t leave(std::string_view text, std::vector<Problem>& problems);
-  void reset();  // `pragma reset protect, `pragma resetall (19.10.1)
-  uint32_t depth() const;
+  uint32_t depth() const;  // of the envelope it is in
+  void reset();            // `pragma reset protect, `pragma resetall (19.10.1)
 
   struct State;
 
  private:
+  void readEnvelope(std::string_view text, const PExpr& begin, const std::vector<PExpr>& rest, size_t lineEnd,
+                    Action& act, std::vector<Problem>& problems);
   const KeyRing* keys_;
   LicenseCheck license_;
   std::vector<std::unique_ptr<State>> stack_;        // [0]: outside any envelope

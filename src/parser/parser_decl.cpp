@@ -9,8 +9,7 @@ using namespace parser_sets;
 using TK = TokenKind;
 
 // ---- attribute instances (A.9.1): (* name [= constant] {, name [= constant]} *) -------------------
-uint32_t Parser::parseAttributes() {
-  if (!at(TK::AttrOpen)) return 0;
+uint32_t Parser::attributeInstances() {
   uint32_t first = pos_;
   if (attrDepth_)
     error(DiagId::ParseExpectedExpr, pos_)

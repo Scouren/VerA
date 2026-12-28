@@ -66,6 +66,7 @@ class Parser {
   void skipUntil(const TokenSet& stop) {
     while (!at(TK::Eof) && !stop.has(peek())) advance();
   }
+  char firstChar(uint32_t tok) const { return *sm_.ptr(ts_.loc(tok)); }
   std::string_view text(uint32_t tok) const { return tokenText(ts_, sm_, tok); }
   // Skip to `closer`, or to the end of the module or the start of another item if that comes first.
   void skipItem(TK closer);
@@ -177,7 +178,8 @@ class Parser {
   uint32_t parseDisciplineNetDecl();
 
   // ---- parser_decl.cpp ----------------------------------------------------------------------
-  uint32_t parseAttributes();  // at `(*`; 0 if there is none
+  uint32_t parseAttributes() { return at(TK::AttrOpen) ? attributeInstances() : 0; }
+  uint32_t attributeInstances();  // at `(*`
   uint32_t withAttributes(uint32_t attrs, uint32_t node) {
     return attrs ? addNode(NodeKind::Attributed, ast_.nodes.at<Ast::MainToken>(attrs), attrs, node) : node;
   }
@@ -256,6 +258,9 @@ class Parser {
   uint32_t parsePrimary();
   uint32_t parsePostfix(uint32_t base);  // selects, members and calls after a name
   uint32_t parseNumber();
+  uint32_t baseWithoutDigits(uint32_t tok);
+  void badSize(uint32_t tok);
+  void checkNoScaleFactor(uint32_t tok);
   uint32_t parseConcat();
   uint32_t parseAssignPattern();      // '{a, b} or '{n{a, b}}
   uint32_t parseMinTypMax();          // expr [: expr : expr]

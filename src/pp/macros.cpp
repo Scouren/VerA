@@ -20,63 +20,97 @@ uint32_t Preprocessor::define(const Seq& s, uint32_t i) {
     expected(s, i, "a macro name", "define").label("name missing after this directive");
     return last;
   }
-  const std::string name(identName(text(s, nameAt)));  // `define \n is `define n (3.7.1)
+  const std::string_view name = identName(text(s, nameAt));  // `define \n is `define n (3.7.1)
   if (kDirectiveMap.find(name) != kNone32)
-    return broken(s, i, nameAt,
-                  "`" + name + "` is a compiler directive; it cannot be a macro name (IEEE 1364-2005 19.3.1)", last);
-  auto def = std::make_shared<MacroDef>();
-  def->nameLoc = SourceLoc{s.loc(nameAt)};
-  uint32_t t = nameAt + 1;
+    return broken(
+        s, i, nameAt,
+        "`" + std::string(name) + "` is a compiler directive; it cannot be a macro name (IEEE 1364-2005 19.3.1)", last);
   // With formals only if `(` touches the name: `define F(x) against `define F (x)
-  if (kindAt(s, t) == TK::LParen && s.loc(t) == s.loc(nameAt) + text(s, nameAt).size() &&
-      !readFormals(s, t, last, *def))
-    return last;
+  uint32_t t = nameAt + 1;
+  std::vector<std::string_view> formals;
+  const bool functionLike = kindAt(s, t) == TK::LParen && s.loc(t) == s.loc(nameAt) + text(s, nameAt).size();
+  if (functionLike && !readFormals(s, t, last, formals)) return last;
   if (t <= last && isName(s.kinds[t]) && text(s, t).starts_with("__VAMS_") && opts_.language != Language::Verilog)
     return broken(
         s, i, t,
         "the macro text cannot begin with `__VAMS_`: those names are the predefined Verilog-AMS macros (LRM 10.4)",
         last);
-  bool forms = false;  // of IEEE 1800
-  for (; t <= last; ++t) {
-    const TK kind = s.kinds[t];
-    const char* const before = sm_.ptr(SourceLoc{s.loc(t - 1)});
-    const bool startsLine = !s.inMacro() && std::memchr(before, '\n', s.loc(t) - s.loc(t - 1)) != nullptr;
-    forms = forms || kind == TK::MacroQuote || kind == TK::MacroEscQuote || kind == TK::MacroPaste;
-    def->kinds.push_back(kind);
-    def->locs.push_back(s.loc(t));
-    def->flags.push_back(startsLine ? Seq::StartsLine : 0);
-    const auto formal = isName(kind) ? std::ranges::find(def->params, text(s, t)) : def->params.end();
-    def->param.push_back(formal == def->params.end() ? kNone32 : static_cast<uint32_t>(formal - def->params.begin()));
-  }
-  def->plain = def->params.empty() && !forms;
+
+  const uint32_t n = last + 1 - t;
+  TK* const kinds = macroMemory_.array<TK>(n);
+  uint32_t* const locs = macroMemory_.array<uint32_t>(n);
+  uint8_t* const flags = macroMemory_.array<uint8_t>(n);
+  std::copy_n(s.kinds + t, n, kinds);
+  for (uint32_t k = 0; k < n; ++k) locs[k] = s.loc(t + k);
+  markLineStarts(s, t, n, flags);
+  static constexpr TokenSet k1800Forms{TK::MacroQuote, TK::MacroEscQuote, TK::MacroPaste};  // (22.5.1)
+  const bool forms = std::ranges::any_of(kinds, kinds + n, [](TK k) { return k1800Forms.has(k); });
   if (forms && opts_.std.starts_with("1364-"))
     diags_.report(DiagId::PpNotPortable, span(s, nameAt))
         .arg("the macro text form `\"`, `\\`\"` or ``` `` ``` (IEEE 1800-2017 22.5.1)")
         .arg("IEEE " + opts_.std)
         .label("this macro uses it");
-  std::shared_ptr<MacroDef>& slot = macros_[name];
+
+  MacroDef* const def = macroMemory_.make<MacroDef>();
+  *def = MacroDef{.nameLoc = SourceLoc{s.loc(nameAt)},
+                  .functionLike = functionLike,
+                  .plain = formals.empty() && !forms,
+                  .n = n,
+                  .kinds = kinds,
+                  .locs = locs,
+                  .flags = flags};
+  if (!def->plain) {
+    std::string_view* const names = macroMemory_.array<std::string_view>(formals.size());
+    std::ranges::copy(formals, names);
+    def->formals = {names, formals.size()};
+    uint32_t* const formal = macroMemory_.array<uint32_t>(n);
+    for (uint32_t k = 0; k < n; ++k) {
+      const auto f = isName(kinds[k]) ? std::ranges::find(formals, textAt(locs[k], kinds[k])) : formals.end();
+      formal[k] = f == formals.end() ? kNone32 : static_cast<uint32_t>(f - formals.begin());
+    }
+    def->formal = formal;
+  }
+  MacroDef*& slot = macros_[name];
   if (slot)
     diags_.report(DiagId::PpMacroRedefined, span(s, nameAt))
         .arg(name)
         .label("redefined here")
         .secondary(spanAt(slot->nameLoc.raw, TK::Identifier), "previous definition")
-        .help("use `undef " + name + " first if the change is intended");
-  slot = std::move(def);
+        .help("use `undef " + std::string(name) + " first if the change is intended");
+  slot = def;
   return last;
+}
+
+// Which of the n tokens from `t` on start a line of a macro's text. (In the text of another macro:
+// none, since a `define there ends with its line.)
+void Preprocessor::markLineStarts(const Seq& s, uint32_t t, uint32_t n, uint8_t* flags) const {
+  std::fill_n(flags, n, uint8_t{0});
+  if (s.inMacro() || n == 0) return;
+  const char* const source = sm_.text(file_).data();
+  const char* const end = source + s.locs[t + n - 1];
+  auto nextLine = [&](const char* from) {
+    return static_cast<const char*>(std::memchr(from, '\n', static_cast<size_t>(end - from)));
+  };
+  const char* line = nextLine(source + s.locs[t - 1]);
+  for (uint32_t k = 0; line != nullptr; ++k) {
+    const char* const token = source + s.locs[t + k];
+    if (token < line) continue;
+    flags[k] = Seq::StartsLine;
+    line = nextLine(token);
+  }
 }
 
 // (formal {, formal}): simple identifiers (19.3.1, A.9.3). `t`: the `(`, then the first token
 // after the `)`. False if there is none on the line.
-bool Preprocessor::readFormals(const Seq& s, uint32_t& t, uint32_t last, MacroDef& def) {
+bool Preprocessor::readFormals(const Seq& s, uint32_t& t, uint32_t last, std::vector<std::string_view>& formals) {
   const uint32_t nameAt = t - 1;
-  def.functionLike = true;
   bool wantName = true;
   for (++t; t <= last && s.kinds[t] != TK::RParen; ++t) {
     const std::string_view word = text(s, t);
     if (wantName && isName(s.kinds[t]) && word[0] != '\\') {
-      if (std::ranges::contains(def.params, word))
+      if (std::ranges::contains(formals, word))
         expected(s, t, "parameter names that differ", "define").label("this name is taken");
-      def.params.emplace_back(word);
+      formals.push_back(word);
       wantName = false;
     } else if (!wantName && s.kinds[t] == TK::Comma) {
       wantName = true;
@@ -89,7 +123,7 @@ bool Preprocessor::readFormals(const Seq& s, uint32_t& t, uint32_t last, MacroDe
     expected(s, nameAt, "`)` to close the parameter list", "define");
     return false;
   }
-  if (wantName && !def.params.empty())
+  if (wantName && !formals.empty())
     expected(s, t, "a parameter name (a simple identifier)", "define").label("a name is missing before this");
   ++t;
   return true;
@@ -134,7 +168,7 @@ bool Preprocessor::isDefined(std::string_view name) const {
 }
 
 // The definition of a predefined macro for its use at token i.
-std::shared_ptr<Preprocessor::MacroDef> Preprocessor::predefined(std::string_view name, const Seq& s, uint32_t i) {
+Preprocessor::MacroDef* Preprocessor::predefined(std::string_view name, const Seq& s, uint32_t i) {
   std::string value = "1";
   if (name == "__LINE__" || name == "__FILE__") {
     // "The current input line": in a macro's text, that of the call. As `line renumbered it.
@@ -149,30 +183,34 @@ std::shared_ptr<Preprocessor::MacroDef> Preprocessor::predefined(std::string_vie
   }
   const FileId file = sm_.addVirtualFile("<predefined>", std::string(name) + " " + value);
   const RawTokens& raw = host_.tokens(file);
-  auto def = std::make_shared<MacroDef>();
-  def->nameLoc = sm_.loc(file, 0);
-  def->kinds.push_back(raw.toks.at<RawTokens::Kind>(1));
-  def->locs.push_back(sm_.loc(file, raw.toks.at<RawTokens::Offset>(1)).raw);
-  def->flags.push_back(0);
+  const auto valueLoc = sm_.loc(file, raw.toks.at<RawTokens::Offset>(1)).raw;
+  MacroDef* const def = macroMemory_.make<MacroDef>();
+  *def = MacroDef{.nameLoc = sm_.loc(file, 0),
+                  .n = 1,
+                  .kinds = macroMemory_.make<TK>(raw.toks.at<RawTokens::Kind>(1)),
+                  .locs = macroMemory_.make<uint32_t>(valueLoc),
+                  .flags = macroMemory_.make<uint8_t>(uint8_t{0})};
   return def;
 }
 
 // ---- expansion -----------------------------------------------------------------------------------
 // Replaces the macro call at token i; returns its last token.
 uint32_t Preprocessor::expandCall(const Seq& s, uint32_t i) {
-  const std::string name(identName(directiveName(s, i)));
-  std::shared_ptr<MacroDef> def;  // held here: a file that its text includes may define it anew
+  const std::string_view name = identName(directiveName(s, i));
+  MacroDef* def = nullptr;
   if (const auto m = macros_.find(name); m != macros_.end())
     def = m->second;
   else if (isPredefined(name))
     def = predefined(name, s, i);
   if (!def) {
     const std::string guess = suggestion(name);
+    const std::string unknown(name);
     diags_.report(DiagId::PpUndefinedMacro, span(s, i))
         .arg(name)
         .label("not defined at this point")
-        .help(guess.empty() ? "define it with `define " + name + " ..., or pass `-D " + name + "` on the command line"
-                            : "did you mean `" + guess + "`?");
+        .help(guess.empty()
+                  ? "define it with `define " + unknown + " ..., or pass `-D " + unknown + "` on the command line"
+                  : "did you mean `" + guess + "`?");
     return i;
   }
   Arguments args{.of = {}, .last = i};
@@ -188,7 +226,7 @@ uint32_t Preprocessor::expandCall(const Seq& s, uint32_t i) {
   if (expanding_ == texts_.size()) texts_.emplace_back();
   Text& substituted = texts_[expanding_];
   if (def->plain)
-    macroTokens_ += def->kinds.size();
+    macroTokens_ += def->n;
   else
     substitute(s, *def, args, substituted);
   if (tooManyTokens()) {
@@ -198,17 +236,14 @@ uint32_t Preprocessor::expandCall(const Seq& s, uint32_t i) {
         .secondary(spanAt(def->nameLoc.raw, TK::Identifier), "macro defined here");
     return args.last;
   }
-  Expansion from{.macro = def.get(), .call = {}, .depth = s.from.depth + 1};
+  Expansion from{.macro = def, .call = {}, .depth = s.from.depth + 1};
   from.call.begin = mapLoc(s, i);
   from.call.end = SourceLoc{s.loc(args.last) + static_cast<uint32_t>(text(s, args.last).size())};
-  const auto& [kinds, locs, flags] = substituted;
   ++expanding_;
   def->expanding = true;
-  if (def->plain)
-    scan(
-        Seq{def->kinds.data(), def->locs.data(), static_cast<uint32_t>(def->kinds.size()), 0, def->flags.data(), from});
-  else
-    scan(Seq{kinds.data(), locs.data(), static_cast<uint32_t>(kinds.size()), 0, flags.data(), from});
+  scan(def->plain ? Seq{def->kinds, def->locs, def->n, 0, def->flags, from}
+                  : Seq{substituted.kinds.data(), substituted.locs.data(),
+                        static_cast<uint32_t>(substituted.kinds.size()), 0, substituted.flags.data(), from});
   def->expanding = false;
   --expanding_;
   return args.last;
@@ -217,12 +252,12 @@ uint32_t Preprocessor::expandCall(const Seq& s, uint32_t i) {
 // ( actual {, actual} ) after the macro name at i. A comma inside parentheses, braces or brackets
 // of an actual does not separate actuals: `F({a, b}, c[1:0]) has two (IEEE 1800-2017 22.5.1 states
 // it; 1364 19.3.1 names parentheses, and a concatenation is no less one expression).
-bool Preprocessor::readArguments(const Seq& s, uint32_t i, const std::string& name, const MacroDef& def,
+bool Preprocessor::readArguments(const Seq& s, uint32_t i, std::string_view name, const MacroDef& def,
                                  Arguments& args) {
   auto wrongCount = [&](size_t given, const char* label, const char* where) {
     diags_.report(DiagId::PpMacroArgs, span(s, i))
         .arg(name)
-        .arg(static_cast<long long>(def.params.size()))
+        .arg(static_cast<long long>(def.formals.size()))
         .arg(static_cast<long long>(given))
         .label(label)
         .secondary(spanAt(def.nameLoc.raw, TK::Identifier), where);
@@ -254,8 +289,8 @@ bool Preprocessor::readArguments(const Seq& s, uint32_t i, const std::string& na
     return false;
   }
   args.last = t;
-  if (t > i + 2 || !def.params.empty()) args.of.emplace_back(first, t);  // `F() of a macro without formals has none
-  return args.of.size() == def.params.size() ||
+  if (t > i + 2 || !def.formals.empty()) args.of.emplace_back(first, t);  // `F() of a macro without formals has none
+  return args.of.size() == def.formals.size() ||
          wrongCount(args.of.size(), "wrong number of arguments", "macro defined here");
 }
 
@@ -263,15 +298,15 @@ bool Preprocessor::readArguments(const Seq& s, uint32_t i, const std::string& na
 void Preprocessor::substitute(const Seq& s, const MacroDef& def, const Arguments& args, Text& out) {
   out.clear();
   bool joins = false;
-  for (size_t t = 0; t < def.kinds.size() && !tooManyTokens(); ++t) {
+  for (size_t t = 0; t < def.n && !tooManyTokens(); ++t) {
     if (def.kinds[t] == TK::MacroQuote) {
       t = quoted(s, def, args, t, out);
-    } else if (def.param[t] == kNone32) {
+    } else if (def.formal[t] == kNone32) {
       out.add(def.kinds[t], def.locs[t], def.flags[t]);
       joins = joins || def.kinds[t] == TK::MacroPaste;
       ++macroTokens_;
     } else {
-      const auto [first, last] = args.of[def.param[t]];
+      const auto [first, last] = args.of[def.formal[t]];
       for (uint32_t a = first; a < last; ++a)
         out.add(s.kinds[a], s.loc(a), Seq::FromArgument | (a == first ? def.flags[t] : 0));
       macroTokens_ += last - first;
@@ -291,18 +326,18 @@ size_t Preprocessor::quoted(const Seq& s, const MacroDef& def, const Arguments& 
     end = loc + static_cast<uint32_t>(token.size());
   };
   uint32_t end = 0;
-  for (++t; t < def.kinds.size() && def.kinds[t] != TK::MacroQuote; ++t) {
-    if (def.param[t] == kNone32 && def.kinds[t] != TK::MacroEscQuote) {
+  for (++t; t < def.n && def.kinds[t] != TK::MacroQuote; ++t) {
+    if (def.formal[t] == kNone32 && def.kinds[t] != TK::MacroEscQuote) {
       append(def.locs[t], def.kinds[t], end);
       continue;
     }
     if (end != 0 && def.locs[t] > end) string += ' ';
     end = def.locs[t] + static_cast<uint32_t>(textAt(def.locs[t], def.kinds[t]).size());
-    if (def.param[t] == kNone32) {
+    if (def.formal[t] == kNone32) {
       string += "\\\"";
       continue;
     }
-    const auto [first, last] = args.of[def.param[t]];
+    const auto [first, last] = args.of[def.formal[t]];
     uint32_t actualEnd = 0;
     for (uint32_t a = first; a < last; ++a) append(s.loc(a), s.kinds[a], actualEnd);
   }
@@ -337,19 +372,18 @@ void Preprocessor::lexText(const std::string& text, Text& out) {
     out.add(raw.toks.at<RawTokens::Kind>(t), base + raw.toks.at<RawTokens::Offset>(t), 0);
 }
 
-// The name closest to `name`, for "did you mean"; "" if none is close.
+// The name closest to `name`, for "did you mean"; "" if none is close. (Among equals the last in
+// the alphabet: the order of the hash table must not show.)
 std::string Preprocessor::suggestion(std::string_view name) const {
-  std::string best;
-  size_t bestDistance = name.size() < 6 ? 1 : 2;
+  std::pair<size_t, std::string_view> best{name.size() < 6 ? 1 : 2, ""};
   auto consider = [&](std::string_view candidate) {
-    const size_t d = editDistance(name, candidate);
-    if (d > bestDistance || d == 0) return;
-    bestDistance = d;
-    best = candidate;
+    const size_t distance = editDistance(name, candidate);
+    if (distance != 0 && (distance < best.first || (distance == best.first && candidate > best.second)))
+      best = {distance, candidate};
   };
   for (const auto& [macro, def] : macros_) consider(macro);
   for (const std::string_view directive : kDirectives) consider(directive);
-  return best;
+  return std::string(best.second);
 }
 
 }  // namespace vams

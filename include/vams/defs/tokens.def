@@ -29,7 +29,7 @@ TOKEN(IntLiteral,       "integer literal")
 TOKEN(RealLiteral,      "real literal")      // includes SI scale factors: 1k, 2.5u, 10f
 TOKEN(StringLiteral,    "string literal")
 TOKEN(BasedLiteral,     "based literal")     // 'b1010, 'sd9, 'h x_F: base and digits; a size is the IntLiteral before it
-TOKEN(NumberBase,       "number base")       // 'h whose digits are not beside it: the preprocessor makes it a BasedLiteral
+TOKEN(NumberBase,       "number base")       // 'h whose digits are not beside it: the preprocessor joins them to a BasedLiteral
 TOKEN(UdpSymbol,        "UDP table symbol")  // one character of a `table` ... `endtable` row (1364-2005 8.1.6)
 
 PUNCT(LParen,   "(")
@@ -215,7 +215,7 @@ KEYWORD(Vectored,            "vectored",            lang::All)
 KEYWORD(Wait,                "wait",                lang::All)
 KEYWORD(Wand,                "wand",                lang::All)
 KEYWORD(Weak0,               "weak0",               lang::All)
-KEYWORD(Wor,               "wor",                 lang::All)
+KEYWORD(Wor,                 "wor",                 lang::All)
 KEYWORD(Weak1,               "weak1",               lang::All)
 KEYWORD(Xnor,                "xnor",                lang::All)
 KEYWORD(Xor,                 "xor",                 lang::All)
@@ -247,7 +247,7 @@ KEYWORD(Endparamset,     "endparamset",     lang::Analog)
 KEYWORD(Connectmodule,   "connectmodule",   lang::Analog)
 KEYWORD(Connectrules,    "connectrules",    lang::Analog)
 KEYWORD(Endconnectrules, "endconnectrules", lang::Analog)
-// Connect rules (LRM 7.7; owned by the mixed-signal track, docs/notes/mixed.md).
+// Connect rules (LRM 7.7).
 KEYWORD(Connect,         "connect",         lang::Analog)
 KEYWORD(Resolveto,       "resolveto",       lang::Analog)
 KEYWORD(Merged,          "merged",          lang::Analog)

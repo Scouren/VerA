@@ -9,11 +9,12 @@
 #pragma once
 #include <array>
 #include <deque>
-#include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
+#include "vams/base/arena.h"
 #include "vams/pp/preprocessor.h"
 #include "vams/pp/protect.h"
 
@@ -35,17 +36,19 @@ class Preprocessor {
   using TK = TokenKind;
   using Mark = TokenStream::Mark;
 
-  // The text of a `define: its tokens, as columns.
+  // The text of a `define: its tokens, as columns. All of it lives in macroMemory_, so a macro
+  // whose text is being read stays readable when that text undefines it.
   struct MacroDef {
     SourceLoc nameLoc;
     bool functionLike = false;
     bool plain = true;  // no formal, no `" and no ``: the text is used as it stands
     bool expanding = false;
-    std::vector<std::string> params;
-    std::vector<TK> kinds;
-    std::vector<uint32_t> locs;   // where each token is written (a file location)
-    std::vector<uint8_t> flags;   // Seq::Flag
-    std::vector<uint32_t> param;  // the formal a token names, or kNone32
+    std::span<const std::string_view> formals = {};
+    uint32_t n = 0;  // tokens
+    const TK* kinds = nullptr;
+    const uint32_t* locs = nullptr;    // where each token is written (a file location)
+    const uint8_t* flags = nullptr;    // Seq::Flag
+    const uint32_t* formal = nullptr;  // the formal a token names, or kNone32; not of a plain one
   };
   // The macro whose text is being read; for the text of a file, `macro` is null.
   struct Expansion {
@@ -119,17 +122,18 @@ class Preprocessor {
 
   // ---- macros.cpp ------------------------------------------------------------------------
   uint32_t define(const Seq& s, uint32_t i);
-  bool readFormals(const Seq& s, uint32_t& t, uint32_t last, MacroDef& def);
+  bool readFormals(const Seq& s, uint32_t& t, uint32_t last, std::vector<std::string_view>& formals);
+  void markLineStarts(const Seq& s, uint32_t t, uint32_t n, uint8_t* flags) const;
   uint32_t undef(const Seq& s, uint32_t i);
   bool isDefined(std::string_view name) const;
   bool isPredefined(std::string_view name) const;
-  std::shared_ptr<MacroDef> predefined(std::string_view name, const Seq& s, uint32_t i);
+  MacroDef* predefined(std::string_view name, const Seq& s, uint32_t i);
   uint32_t expandCall(const Seq& s, uint32_t i);
   struct Arguments {
     std::vector<std::pair<uint32_t, uint32_t>> of;  // per actual argument: its tokens [first, last) of the calling text
     uint32_t last = 0;                              // the `)`
   };
-  bool readArguments(const Seq& s, uint32_t i, const std::string& name, const MacroDef& def, Arguments& args);
+  bool readArguments(const Seq& s, uint32_t i, std::string_view name, const MacroDef& def, Arguments& args);
   struct Text {  // the tokens a macro call is replaced by
     std::vector<TK> kinds;
     std::vector<uint32_t> locs;
@@ -201,7 +205,11 @@ class Preprocessor {
   std::vector<Conditional>* conditionals_ = nullptr;  // open in it; a macro's text can open and close them too (19.3.1)
   const std::vector<std::string>* fileDirs_ = nullptr;  // PpOptions::fileIncludeDirs of the source file
 
-  std::map<std::string, std::shared_ptr<MacroDef>, std::less<>> macros_;
+  struct NameHash {
+    size_t operator()(std::string_view name) const { return hashString(name); }
+  };
+  std::unordered_map<std::string_view, MacroDef*, NameHash> macros_;  // (the names stand in the source texts)
+  Arena macroMemory_;
   std::deque<Text> texts_;    // of the calls being expanded, innermost last; kept for reuse
   size_t expanding_ = 0;      // how many of them
   uint64_t macroTokens_ = 0;  // made by macros so far

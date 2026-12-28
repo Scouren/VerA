@@ -109,52 +109,49 @@ uint32_t Parser::parseUnary() {
 // A number: 12, 1.5e3, 'hFF, 8'sd3 (a size is the integer literal before the based one).
 uint32_t Parser::parseNumber() {
   uint32_t t = advance();
-  auto checkBased = [&](uint32_t tok) {
-    std::string_view s = text(tok);  // ' [s] base digits
-    size_t baseEnd = (s.size() > 1 && (s[1] == 's' || s[1] == 'S')) ? 3 : 2;
-    if (s.size() <= baseEnd)
-      error(DiagId::LexBadNumber, tok)
-          .arg(s)
-          .label("the base is not followed by digits")
-          .help("write the digits after the base, e.g. `4'b1010` or `'hFF`");
-  };
   switch (k_[t]) {
-    case TK::BasedLiteral: checkBased(t); return addNode(NodeKind::BasedLit, t);
-    case TK::RealLiteral: {
-      if (lang_ != Language::Verilog) return addNode(NodeKind::RealLit, t);
-      std::string_view s = text(t);
-      char last = s.empty() ? '0' : s.back();
-      if (!(last >= '0' && last <= '9') && last != '.')
-        error(DiagId::ParseNotInLanguage, t)
-            .arg("a scale factor (`" + std::string(1, last) + "`) on a number")
-            .arg(displayName(lang_))
-            .label("scale factors belong to Verilog-A and Verilog-AMS")
-            .help("write the value out, e.g. `1e3` for `1k`");
+    case TK::NumberBase: return baseWithoutDigits(t);
+    case TK::BasedLiteral: return addNode(NodeKind::BasedLit, t);
+    case TK::RealLiteral:
+      if (lang_ == Language::Verilog) checkNoScaleFactor(t);
       return addNode(NodeKind::RealLit, t);
-    }
-    default:
-      if (at(TK::BasedLiteral)) {
-        uint32_t based = advance();
-        checkBased(based);
-        if (std::string_view size = text(t);
-            size.find_first_not_of("0_") == std::string_view::npos)  // size ::= non_zero_unsigned_number (1364 A.8.7)
-          error(DiagId::LexBadNumber, t)
-              .arg(std::string(size) + std::string(text(based)))
-              .label("the size of a sized number is not zero (IEEE 1364-2005 3.5.1, A.8.7)");
-        else if (std::string_view size = text(t);
-                 size.size() > 1 && size[0] == '0')  // size ::= non_zero_unsigned_number (1364 A.8.7)
-          error(DiagId::LexBadNumber, t)
-              .arg(std::string(size) + std::string(text(based)))
-              .label("the size of a sized number starts with a non-zero digit")
-              .help("write `" +
-                    std::string(size.substr(size.find_first_not_of("0_") == std::string_view::npos
-                                                ? size.size() - 1
-                                                : size.find_first_not_of("0_"))) +
-                    std::string(text(based)) + "`");
-        return addNode(NodeKind::SizedLit, based, t);
-      }
-      return addNode(NodeKind::IntLit, t);
+    default: break;
   }
+  if (!at(TK::BasedLiteral) && !at(TK::NumberBase)) return addNode(NodeKind::IntLit, t);
+  if (firstChar(t) == '0') badSize(t);
+  uint32_t based = advance();
+  return k_[based] == TK::NumberBase ? baseWithoutDigits(based) : addNode(NodeKind::SizedLit, based, t);
+}
+
+uint32_t Parser::baseWithoutDigits(uint32_t tok) {
+  error(DiagId::LexBadNumber, tok)
+      .arg(text(tok))
+      .label("the base is not followed by digits")
+      .help("write the digits after the base, e.g. `4'b1010` or `'hFF`");
+  return addNode(NodeKind::Error, tok);
+}
+
+// size ::= non_zero_unsigned_number (IEEE 1364-2005 3.5.1, A.8.7), and this one starts with a 0.
+void Parser::badSize(uint32_t tok) {
+  const std::string size(text(tok)), digits(text(tok + 1));
+  const size_t first = size.find_first_not_of("0_");
+  auto b = error(DiagId::LexBadNumber, tok);
+  b.arg(size + digits);
+  if (first == std::string::npos)
+    b.label("the size of a sized number is not zero (IEEE 1364-2005 3.5.1, A.8.7)");
+  else
+    b.label("the size of a sized number starts with a non-zero digit")
+        .help("write `" + size.substr(first) + digits + "`");
+}
+
+void Parser::checkNoScaleFactor(uint32_t tok) {
+  const char last = text(tok).back();
+  if ((last >= '0' && last <= '9') || last == '.') return;
+  error(DiagId::ParseNotInLanguage, tok)
+      .arg("a scale factor (`" + std::string(1, last) + "`) on a number")
+      .arg(displayName(lang_))
+      .label("scale factors belong to Verilog-A and Verilog-AMS")
+      .help("write the value out, e.g. `1e3` for `1k`");
 }
 
 // {a, b, ...} or {count{a, b, ...}}
@@ -291,7 +288,8 @@ uint32_t Parser::parsePrimary() {
   switch (peek()) {
     case TK::IntLiteral:
     case TK::RealLiteral:
-    case TK::BasedLiteral: return parseNumber();
+    case TK::BasedLiteral:
+    case TK::NumberBase: return parseNumber();
     case TK::StringLiteral: return addNode(NodeKind::StringLit, advance());
     case TK::KwInf:
       if (!inValueRange_)  // A.2.5: `inf` is a value_range_expression, no constant_primary

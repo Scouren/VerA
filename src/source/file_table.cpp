@@ -5,6 +5,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "vams/source/source_manager.h"
+
 namespace vams {
 namespace fs = std::filesystem;
 
@@ -24,10 +26,12 @@ static std::expected<std::string, std::string> readDisk(const std::string& path)
   if (!in) return std::unexpected(std::string(std::strerror(errno)));
   std::string text;
   uintmax_t size = fs::file_size(path, ec);
-  if (!ec && size < 0x7FFFFFF0u) {  // a regular file: one read straight into the buffer
-    text.resize(static_cast<size_t>(size));
-    in.read(text.data(), static_cast<std::streamsize>(size));
-    text.resize(static_cast<size_t>(in.gcount()));
+  if (!ec && size < 0x7FFFFFF0u) {                             // a regular file: one read straight into the buffer
+    text.reserve(static_cast<size_t>(size) + kSourcePadding);  // (newSegment appends it: no second copy)
+    text.resize_and_overwrite(static_cast<size_t>(size), [&](char* p, size_t n) {
+      in.read(p, static_cast<std::streamsize>(n));
+      return in.gcount();
+    });
   } else {  // a pipe or another special file: read until the end
     std::ostringstream ss;
     ss << in.rdbuf();

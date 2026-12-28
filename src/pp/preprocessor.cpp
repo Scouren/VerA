@@ -233,16 +233,11 @@ uint32_t Preprocessor::lastOnLine(const Seq& s, uint32_t i) const {
     while (i + 1 < s.n && !(s.flags[i + 1] & Seq::StartsLine)) ++i;
     return i;
   }
-  auto sameLine = [&](const char* p, const char* to) {
-    for (; p < to; ++p)
-      if (*p == '\n' && p[-1] != '\\' && !(p[-1] == '\r' && p[-2] == '\\')) return false;
-    return true;
-  };
-  while (i + 1 < s.n && s.kinds[i + 1] != TK::Eof) {
-    const std::string_view token = text(s, i);
-    if (!sameLine(token.data() + token.size(), sm_.ptr(SourceLoc{s.loc(i + 1)}))) break;
-    ++i;
-  }
+  const std::string_view source = sm_.text(file_);
+  size_t end = source.find('\n', s.locs[i]);
+  while (end != std::string_view::npos && (source[end - 1] == '\\' || source.substr(end - 2, 2) == "\\\r"))
+    end = source.find('\n', end + 1);
+  while (kindAt(s, i + 1) != TK::Eof && s.locs[i + 1] < end) ++i;
   return i;
 }
 
@@ -336,7 +331,7 @@ void Preprocessor::joinNumbers() {
     uint32_t taken = 1;
     SourceLoc loc{locs[t]};
     if (kinds[t] == TK::NumberBase) std::tie(taken, loc) = joinedNumber(t);
-    kinds[to] = kinds[t] == TK::NumberBase ? TK::BasedLiteral : kinds[t];
+    kinds[to] = taken > 1 ? TK::BasedLiteral : kinds[t];
     locs[to] = loc.raw;
     t += taken;
   }
@@ -346,7 +341,7 @@ void Preprocessor::joinNumbers() {
 }
 
 // How many output tokens from the NumberBase at t on make one number, and where it is written:
-// the base alone if no digits follow (the parser reports it).
+// the base alone if no digits follow (it stays a NumberBase, which the parser reports).
 std::pair<uint32_t, SourceLoc> Preprocessor::joinedNumber(uint32_t t) {
   const SourceLoc base{out_.toks.at<TokenStream::Loc>(t)};
   const std::pair<uint32_t, SourceLoc> alone{1, base};

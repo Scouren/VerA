@@ -1,8 +1,7 @@
 // Parser core: the cursor's out-of-line helpers, the compilation unit, natures and
 // disciplines. See parser_impl.h for how the productions are split over files.
-#include <pthread.h>
-
 #include "parser_impl.h"
+#include "vams/base/stack_limit.h"
 
 namespace vams {
 
@@ -104,15 +103,7 @@ bool Parser::otherLanguageKeyword(uint32_t tok) {
 }
 
 uint32_t Parser::maxDepth() {
-  static thread_local uint32_t limit = [] {
-    size_t size = 0;
-    pthread_attr_t attr;
-    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-      pthread_attr_getstacksize(&attr, &size);
-      pthread_attr_destroy(&attr);
-    }
-    return size >= (size_t(256) << 20) ? 16000u : 1000u;
-  }();
+  static thread_local const uint32_t limit = threadStack().size >= (size_t(256) << 20) ? 16000 : 1000;
   return limit;
 }
 

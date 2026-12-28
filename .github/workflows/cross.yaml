@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           f=tests/beh_verilog/rc_charge.va
-          nix shell nixpkgs#wasmtime -c wasmtime --dir . out/wasm/bin/vera.wasm --allow=W0650 --emit-zig "$f" -o wasm.zig
+          nix shell --inputs-from . nixpkgs#wasmtime -c wasmtime --dir . out/wasm/bin/vera.wasm --allow=W0650 --emit-zig "$f" -o wasm.zig
           out/native/bin/vera --allow=W0650 --emit-zig "$f" -o native.zig
           cmp wasm.zig native.zig
 

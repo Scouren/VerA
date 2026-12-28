@@ -48,6 +48,7 @@ struct RollInput {
   const AmirModule& m;                             // nets: those of the module, then one for each of `flows`, by which the body reads it
   std::span<const AmirModule::FlowBranch> flows;   // the branch flows that are unknowns
   uint32_t nets = 0;                               // without those of the flows
+  std::span<const uint8_t> beside = {};            // per flow (or empty): another branch lies beside it (LRM 3.12), and what is contributed to it goes to its net
   // The variables. The body has none: behind the flows' nets stands one per variable, a contribution to which is the
   // store; behind the parameters one per variable, which is its value at the last accepted point.
   std::span<const AmirModule::MemoryVar> memory = {};

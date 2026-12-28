@@ -54,18 +54,19 @@ std::string tree() {
 }
 
 // Branch flows and ddt()s that are unknowns: voltage sources, inductors, a branch whose
-// current another instance and its own contribution read, beside cells that have none. (Each has a node of its own: a source
-// beside another branch over its two nets is not re-rolled.)
+// current another instance and its own contribution read, beside cells that have none. Some lie beside another
+// branch over their two nets (LRM 3.12), two of them beside each other.
 std::string sources(int n) {
   std::string s = kHead + kCell + kRes +
                   "module vsrc(p, n);\n  inout p, n; electrical p, n, x;\n  parameter real dc = 1;\n  analog begin V(p, x) <+ dc + 0.1 * tanh(V(p)); I(x, n) <+ V(x, n) / 50; end\nendmodule\n"
+                  "module plain(p, n);\n  inout p, n; electrical p, n;\n  parameter real dc = 1;\n  analog V(p, n) <+ dc;\nendmodule\n"
                   "module coil(p, n);\n  inout p, n; electrical p, n, x;\n  parameter real l = 1u, r = 1;\n  analog begin V(p, x) <+ l * ddt(I(p, x)) + r * I(p, x); I(x, n) <+ V(x, n) / 50; end\nendmodule\n"
                   "module mirror(p, n, o);\n  inout p, n, o; electrical p, n, o, x;\n  parameter real g = 3;\n  branch (p, x) s;\n  real i;\n"
                   "  analog begin\n    V(s) <+ 0;\n    I(x, n) <+ V(x, n) / 50;\n    if (I(s) > 0) i = g * I(s);\n    else i = 0.5 * I(s) * I(s);\n    I(o) <+ i + V(o) * 1u;\n  end\nendmodule\n"
                   "module self(p, n);\n  inout p, n; electrical p, n, x;\n  parameter real g = 2m;\n  analog begin I(p, x) <+ g * (V(p, x) - 10 * I(p, x)) + ddt(1p * V(p, x)); I(x, n) <+ V(x, n) / 50; end\nendmodule\n"
                   "module top(in, com);\n  inout in, com; electrical in, com;\n  electrical [0:" + num(n) + "] w;\n  genvar i;\n  generate for (i = 0; i < " + num(n) +
                   "; i = i + 1) begin : g\n    stage #(.r(900 + i)) u(w[i], w[i + 1], com);\n    if (i % 5 == 0) vsrc #(.dc(0.1 * i)) v(w[i], com);\n    if (i % 3 == 0) coil l(w[i + 1], in);\n"
-                  "    if (i % 4 == 0) mirror m(in, w[i], com);\n    if (i % 4 == 1) self f(w[i], com);\n    res q(w[i], in);\n  end endgenerate\n  analog V(in, com) <+ 0;\nendmodule\n";
+                  "    if (i % 4 == 0) mirror m(in, w[i], com);\n    if (i % 4 == 1) self f(w[i], com);\n    res q(w[i], in);\n    if (i % 5 == 2) plain #(.dc(0.1 * i)) y(w[i], in);\n    if (i % 10 == 2) plain #(.dc(0.1 * i)) z(in, w[i]);\n  end endgenerate\n  analog V(in, com) <+ 0;\nendmodule\n";
   return s;
 }
 

@@ -81,6 +81,7 @@
  * ABI 18 took out the branch form (eval, eval_batch, num_states: a value per contribution, dense
  * tables), which only tests called.
  * ABI 19: vams_step and vams_testbench have what step control needs (vams/sim/step_control.h).
+ * ABI 20: vams_env has its fields in another order.
  */
 #ifndef VAMS_MODEL_H
 #define VAMS_MODEL_H
@@ -90,10 +91,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 19u
+#define VAMS_ABI_VERSION 20u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.19.0"   /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.20.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -165,8 +166,6 @@ struct vams_ctx;
 struct vams_op_state;
 struct vams_step;
 typedef struct vams_env {
-  const struct vams_step* step;          /* where the evaluation is (time, dt, analysis, initial/final step) */
-  struct vams_ctx* ctx;                  /* text, files, random sequence, $simparam; the kernel calls vams_ctx_begin / _end */
   const struct vams_op_state* op_acc;    /* [num_op_sites] each operator call site at the last accepted point */
   struct vams_op_state* op_next;         /* [num_op_sites] what this evaluation leaves */
   const uint8_t* param_given;            /* [num_params] $param_given; null: none was given */
@@ -186,7 +185,6 @@ typedef struct vams_env {
   double* lim_rhs_q;                     /* out: [num_nodes] the same for the charges */
   double* noise;                         /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker) */
   double* ac;                            /* out: [3 * num_ac] per AC source: coefficient, magnitude, phase (radians) */
-  uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source, 3 indirect, 4 a potential source of a constant 0 V: a short */
   double* ac_dyn;                        /* out: [num_ac_dyn] per ac_dyn entry: dRES[row]/d(delayed value) * d(operand)/dx[col] */
   double* ac_dyn_site;                   /* out: [2 * num_ac_dyn_sites] per absdelay: its delay, the large-signal partial */
   const char* index_name;                /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
@@ -196,7 +194,10 @@ typedef struct vams_env {
                                           * until the first accepted point; the hosts of libvamsdev and libvamstb keep it */
   uint32_t domain_errors;                /* in: 1 for a runner's evaluation (libvamstb): a math function outside its domain or a
                                           * modulus by zero fails it (vams_sys_domain_error; LRM 4.2.4, 4.3.2) */
-  /* ABI 16 */
+  /* What most evaluations look at (ABI 20), side by side. */
+  const struct vams_step* step;          /* where the evaluation is (time, dt, analysis, initial/final step) */
+  struct vams_ctx* ctx;                  /* text, files, random sequence, $simparam; the kernel calls vams_ctx_begin / _end */
+  uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source, 3 indirect, 4 a potential source of a constant 0 V: a short */
   const double* simparam;                /* in: [vams_model.num_simparams] the value of each vams_model.simparams, or the bits
                                           * VAMS_SIMPARAM_ABSENT for one the simulator does not have; null: ctx is asked by name */
   uint32_t ctx_used;                     /* in, out: ctx holds what an evaluation did (text, outcome, files). A kernel begins the context

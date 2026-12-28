@@ -1039,9 +1039,10 @@ class Analyzer {
       default: return isComparison(m_.op(e));
     }
   }
-  // The shape of an operand. LRM 4.2.1: the result of a comparison or a logical operation is an integer value, 0 or
-  // 1, so `-5 * (a > b)` is -5. (It is one unsigned bit, shapeOf, in a concatenation and in a display field.)
-  uint32_t operandShape(HExprId e) const { return isTruth(e) ? 32 | kSignedShape : shapeOf(e); }
+  // The shape of an operand of `op`. In arithmetic the result of a comparison or a logical operation is an integer
+  // value, 0 or 1 (LRM 4.2.1, 4.2.5), so `-5 * (a > b)` is -5. Compared itself it is one unsigned bit and makes the
+  // comparison unsigned (IEEE 1364-2005 5.5.1), as it is one bit in a concatenation and in a display field (shapeOf).
+  uint32_t operandShape(HExprId e, HOp op = HOp::Add) const { return isTruth(e) && !isComparison(op) ? 32 | kSignedShape : shapeOf(e); }
   uint32_t shapeOf(HExprId e) const {
     if (!m_.exprShape.empty())
       if (auto it = m_.exprShape.find(e.v); it != m_.exprShape.end()) return it->second;
@@ -1201,7 +1202,7 @@ class Analyzer {
       r = m_.type(r) == Type::Long ? longTruth(r) : r;
       return add(op, Type::Integer, l.v, r.v, n);
     }
-    uint32_t sl = operandShape(l), sr = operandShape(r);
+    uint32_t sl = operandShape(l, op), sr = operandShape(r, op);
     uint32_t shape = std::max(sl & 0xffff, sr & 0xffff) | (sl & sr & kSignedShape);   // a result is sized
     HExprId x = toLong(l, shape), y = toLong(r, shape);
     if (isError(x) || isError(y)) return errorExpr(n);
@@ -2447,7 +2448,7 @@ class Analyzer {
     }
     if ((op == HOp::LogAnd || op == HOp::LogOr) && (m_.type(l) == Type::Long || m_.type(r) == Type::Long))
       return longBinary(op, m_.type(l) == Type::Long ? l : l, r, n);
-    if (op != HOp::LogAnd && op != HOp::LogOr && op != HOp::Pow && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !(operandShape(l) & operandShape(r) & kSignedShape))
+    if (op != HOp::LogAnd && op != HOp::LogOr && op != HOp::Pow && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !(operandShape(l, op) & operandShape(r, op) & kSignedShape))
       for (HExprId* e : {&l, &r})
         if (dividesSigned(*e)) *e = fold(add(HOp::Cvt, Type::Integer, toLong(*e, 32).v, 0, n));
     if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
@@ -2473,10 +2474,10 @@ class Analyzer {
         return errorExpr(n);
       }
     if (op == HOp::Pow && !c.dead && !powDomainOk(l, r, n, "**")) return errorExpr(n);
-    if (!real && c.mode != Ctx::Digital && isComparison(op) && op != HOp::LogNot && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !((operandShape(l) & operandShape(r)) & kSignedShape)) {
+    if (!real && c.mode != Ctx::Digital && isComparison(op) && op != HOp::LogNot && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !(operandShape(l, op) & operandShape(r, op) & kSignedShape)) {
       // An unsigned comparison (1364 5.5.1: one operand is unsigned): each operand as the
       // unsigned number of its own width, compared as reals (exact up to 32 bits).
-      uint32_t w = std::max(operandShape(l) & 0xffff, operandShape(r) & 0xffff);
+      uint32_t w = std::max(shapeOf(l) & 0xffff, shapeOf(r) & 0xffff);
       l = unsignedReal(l, w);
       r = unsignedReal(r, w);
     }

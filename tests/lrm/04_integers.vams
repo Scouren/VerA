@@ -8,7 +8,8 @@
 
 //= comparison_is_an_integer ok -x verilog-a
 //! solve
-// LRM 4.2.1: the result of a relational or logical operator is an integer value, 0 or 1.
+// LRM 4.2.1, 4.2.5: the result of a relational or logical operator is an integer value, 0 or 1 (`foo - (1 < a)`
+// subtracts zero or one from foo).
 module m(p); inout p; electrical p; integer i, a, b; real x, r;
 analog begin a = 3; b = 2; r = 1.5;
   `R("negative factor", -5 * (a > b), -5.0)
@@ -32,7 +33,7 @@ analog begin a = 3; b = 2; r = 1.5;
   `R("of 64 bits", -5 * (64'h100000000 > 64'h1), -5.0)
   `R("with a real", -5.0 * (a > b), -5.0)
   `R("integer to real", 0.5 + -5 * (a > b), -4.5)
-  `T("signed comparison", (a || b) <= -2147483647, 0)
+  `T("compared itself, unsigned (1364 5.5.1)", (a < 0) < -2, 1)
   `T("signed sum compared", -5 + (a > b) < 0, 1)
   `I("assigned to an integer", -5 * (a > b), -5)
   `I("concatenated, one bit each", {a > b, a < b, 1'b1}, 5)

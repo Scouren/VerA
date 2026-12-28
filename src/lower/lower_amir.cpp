@@ -379,6 +379,11 @@ struct Lowering {
         break;
     }
   }
+  bool assigns(HStmtId s, uint32_t var) {
+    VarSet assigned(arena);
+    if (s.valid()) loopAssignments(s, true, assigned);
+    return assigned.has(var);
+  }
   // A call inside a loop assigns its `output` arguments there: those of an analog
   // function, the variables a system function fills ($fgets, $sscanf, ...) and the seed
   // of a random function. Calls anywhere in the expression count.
@@ -547,6 +552,13 @@ struct Lowering {
     else assign(var, value);
   }
 
+  // An integer or real value as a variable of type `to` takes it.
+  uint32_t converted(uint32_t value, Type from, Type to, uint32_t origin) {
+    if (from == Type::Real && to == Type::Integer) return b.value(AOp::RealToInt, to, value, kNone32, kNone32, origin);
+    if (from == Type::Integer && to == Type::Real) return b.value(AOp::IntToReal, to, value, kNone32, kNone32, origin);
+    return value;
+  }
+
   struct FunctionPlace {
     bool known = false;
     uint32_t active = 0;           // calls being inlined
@@ -575,7 +587,7 @@ struct Lowering {
       PortDir dir = f.args[cells[j].formal].dir;
       if (dir != PortDir::Input && h.op(a) == HOp::VarIndex) actualIndex[j] = cellIndex(h.a(a), expr(HExprId(h.b(a))), origin);
       if (dir == PortDir::Input) actual[j] = expr(a);
-      else if (dir == PortDir::Inout) actual[j] = readVar(h.a(a), actualIndex[j], origin);
+      else if (dir == PortDir::Inout) actual[j] = converted(readVar(h.a(a), actualIndex[j], origin), h.type(a), h.vars[f.args[cells[j].formal].var].type, origin);
     }
     auto formalCell = [&](uint32_t j) { return h.vars[f.args[cells[j].formal].var].isArray ? b.constant(static_cast<double>(cells[j].k), Type::Integer) : kNone32; };
     // Storage of the function's variables: SSA values like the module's, but memory for arrays
@@ -626,8 +638,13 @@ struct Lowering {
     --inlineDepth;
     uint32_t result = readVar(f.result, kNone32, origin);
     ArenaVec<uint32_t> outputs(arena, cells.size(), kNone32);
-    for (uint32_t j = 0; j < cells.size(); ++j)
-      if (f.args[cells[j].formal].dir != PortDir::Input) outputs[j] = readVar(f.args[cells[j].formal].var, formalCell(j), origin);
+    for (uint32_t j = 0; j < cells.size(); ++j) {
+      const HFunction::Arg& arg = f.args[cells[j].formal];
+      if (arg.dir == PortDir::Input) continue;
+      const Type from = h.vars[arg.var].type, to = h.type(HExprId(h.extra[x + 1 + j]));
+      if (arg.dir == PortDir::Inout && from != to && !assigns(f.body, arg.var)) continue;   // left untouched (LRM 4.7.2.4), not rounded
+      outputs[j] = converted(readVar(arg.var, formalCell(j), origin), from, to, origin);
+    }
     for (uint32_t k = 0; k < f.numVars; ++k) {
       memoryOf[f.firstVar + k] = savedSlot[k];
       inMemory[f.firstVar + k] = static_cast<uint8_t>(savedMem[k]);

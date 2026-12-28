@@ -454,3 +454,29 @@ module m(); electrical x; integer a,i,n; analog function integer rev; input v; i
 // 1364 5.4.1, 5.5.2: the operands take the width and the signedness of the whole expression; 4.2.1: into a real, the expression's own
 //! solve
 module m(); electrical x; integer i,j,q; real r; analog begin V(x)<+0; i=-1; j=-7; q=(j/i)+32'd0; `C("div",q,0,0) q=(j/2)+32'd0; `C("half",q,2147483644.0,0) q=32'd0+-(j%4); `C("mod",q,-1,0) `C("cmp",(j/2)<32'd9,0,0) `C("eq",~4'b0101==-6,1,0) r=~4'b0101; `C("own",r,10,0) r=1.0*64'haf970edea81bbb51; `C("once",r-12652598027586616145.0,0,0) end endmodule
+
+//= inout_of_another_type ok -x verilog-a
+//! solve
+// 4.7.2.4: the value is copied in and out, converted as by an assignment (4.2.1.1); a formal that is never
+// assigned leaves the variable untouched.
+module m(p); inout p; electrical p; real x, r; integer i;
+analog function real up; inout b; integer b; begin b = b + 1; up = b; end endfunction
+analog function real half; inout b; real b; begin b = b / 2; half = b; end endfunction
+analog function real look; inout b; integer b; look = b; endfunction
+analog begin
+  x = 2.6; r = up(x); `C("rounded in", r, 4, 0) `C("and back", x, 4, 0)
+  i = 5; r = half(i); `C("a real inside", r, 2.5, 0) `C("rounded out", i * 1.0, 3, 0) `C("an integer now", i / 2, 1, 0)
+  x = 2.6; r = look(x); `C("rounded in", r, 3, 0) `C("untouched", x, 2.6, 0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= output_of_another_type ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; real x, r; integer i;
+analog function real f; input a; output b; real a, b; begin b = a; f = a; end endfunction
+analog function real g; input a; output b; real a; integer b; begin b = a; g = a; end endfunction
+analog begin
+  r = f(2.5, i); `C("rounded", i * 1.0, 3, 0) `C("an integer", i / 2, 1, 0)
+  r = g(2.5, x); `C("rounded inside", x / 2, 1.5, 0)
+  V(p) <+ 0.0;
+end endmodule

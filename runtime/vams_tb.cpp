@@ -586,7 +586,14 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
       std::fprintf(stderr, "usage: %s [--param NAME=VALUE]... [--tolerance=OPERANDS] [--device=lib:LIBRARY.so | --device=osdi:LIBRARY.osdi]\n", argv[0]);
       return kRunUsage;
     }
-    ro.params.emplace_back(arg.substr(8, eq - 8), std::strtod(arg.c_str() + eq + 1, nullptr));
+    const char* text = arg.c_str() + eq + 1;
+    char* end = nullptr;
+    const double value = std::strtod(text, &end);
+    if (eq == 8 || end == text || *end != '\0') {   // in the words of vamsc
+      std::fprintf(stderr, "%s: --param expects <name>=<number>, got `%s`\n", argv[0], arg.c_str() + 8);
+      return kRunUsage;
+    }
+    ro.params.emplace_back(arg.substr(8, eq - 8), value);
   }
   for (uint32_t k = tb->num_set; k-- > 0;) ro.params.insert(ro.params.begin(), {tb->given_names[tb->num_given + k], tb->given_values[tb->num_given + k]});
   auto parsed = parseTestbench(tb->text);

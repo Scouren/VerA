@@ -12,7 +12,7 @@ On Suite VAMS-CONFORMANCE, we score Verilog-A 2452/2452, Verilog 3611/3611, Veri
   walked once first, as one with `connectrules` already was, so these
   children count as child segments at any depth. The E0927 then names the
   port joining the two domains, not a port further down
-  (OpenFAT/VAMS-Conformance-Suite#5).
+  (Scouren/Conformance-Suite#5).
 - **A `$clog2` operand folds in time linear in its depth** (IEEE
   §§5.4–5.5): `foldSized` sizes each row once, bottom-up, instead of
   re-walking every operator's whole operand, so a 100,000-level sized chain
@@ -51,7 +51,7 @@ On Suite VAMS-CONFORMANCE, we score Verilog-A 2452/2452, Verilog 3611/3611, Veri
   byte-identical.
 - **No expected conformance failures again**: the twelve fixtures v0.21.0
   listed in `tools/vera.xfail` now expect what the LRM says
-  (OpenFAT/VAMS-Conformance-Suite#2). An instance's own port flow and a
+  (Scouren/Conformance-Suite#2). An instance's own port flow and a
   run-time `$simprobe` name are run tests with hand-derived values (§5.4.3,
   §9.16). An analog assignment to a `reg` is a refusal (§5.7, §7.3), and the
   fixtures that set a `reg` that way now set it from a declaration or an
@@ -130,7 +130,7 @@ On Suite VAMS-CONFORMANCE, we score Verilog-A 2448/2452, Verilog 3611/3611, Veri
   a `desc` or `units` (LRM §3.2.1's output variables) declares
   `op_vars`, their names, and `opVars(S, x, ...)`, their values when the
   analog block runs at `x`, read off a slice of the core as `noisePsd` is
-  (OpenFAT/EGSpice#236). Not yet in `--emit-osdi`.
+  (Scouren/ESpice#236). Not yet in `--emit-osdi`.
 - **`--run` accepts the conformance harness's `//! stdout`, `//! expect`,
   `//! diagnostic` and `//! exit any` lines** instead of refusing them as an
   unknown directive; the harness reads them, `--run` drops them. Seven ch09
@@ -287,7 +287,7 @@ On Suite VAMS-CONFORMANCE, we score Verilog-A 2448/2452, Verilog 3611/3611, Veri
   they still expect what this release's own changes above revise (an analog
   assignment to a `reg` is E0316, an instance port's flow is read exactly, a
   run-time `$simprobe` name is accepted). The suite's fixtures follow in
-  OpenFAT/VAMS-Conformance-Suite.
+  Scouren/Conformance-Suite.
 
 ## v0.20.0 — 2026-10-25
 
@@ -297,7 +297,7 @@ On Suite VAMS-CONFORMANCE, we score Verilog-A 2452/2452, Verilog 3611/3611, Veri
   the VAMS Conformance Suite passes: `tools/vera.xfail` and the suite's
   `vera/xfail` are empty. Where a test expected what the LRM forbids, the
   suite now expects a refusal citing the clause
-  (OpenFAT/VAMS-Conformance-Suite#1); VerA accepts nothing the LRM forbids.
+  (Scouren/Conformance-Suite#1); VerA accepts nothing the LRM forbids.
 - **Output to a file is no longer overwritten.** `vera`, the `.v` runtime and
   the VPI host wrote stdout and stderr at fixed offsets, so a warning printed
   after a testbench ran overwrote its output when both went to one file.

@@ -51,7 +51,7 @@ tarball() { local f="vera-v$v-$1.tar.gz"; [ -f "$f" ] || { echo "package.sh: $f 
 # Before the tag is pushed (a pull request's cross.yaml run) the archive does
 # not exist yet: the recipes then carry an all-zero hash, which no download
 # matches, and say so. publish.yaml runs on the pushed tag and hashes the real one.
-if body=$(curl -fsSL "https://github.com/OpenFAT/VerA/archive/refs/tags/v$v.tar.gz" | sha256sum); then
+if body=$(curl -fsSL "https://github.com/Scouren/VerA/archive/refs/tags/v$v.tar.gz" | sha256sum); then
   archive=${body%% *}
 else
   archive=0000000000000000000000000000000000000000000000000000000000000000

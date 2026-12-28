@@ -56,7 +56,7 @@ directories hold VerA's own test inputs, and `conformance/` is the suite.
 | `rtlil/`, `beh_verilog/`, `osdi/` | The `--emit-rtlil`, `--emit-verilog` and `--emit-osdi` inputs |
 | `vpi_negative/` | The VPI negative-input table (`test`, `test-vpi-negative`): a C application handing every exported `vpi_*` entry point each invalid argument it takes, and the design it probes |
 | `suite.xfail` | The fixture runner's known failures: one suite path a line, then `# reason` |
-| `conformance/` | The [VAMS Conformance Suite](https://github.com/OpenFAT/VAMS-Conformance-Suite), a submodule: the fixtures (below) and its own `conform` harness, tool configs and external suites |
+| `conformance/` | The [VAMS Conformance Suite](https://github.com/Scouren/Conformance-Suite), a submodule: the fixtures (below) and its own `conform` harness, tool configs and external suites |
 
 The suite's corpus is `conformance/tests/`, split by language and then by
 specification chapter. The suite is tool-neutral: VerA keeps nothing in it.

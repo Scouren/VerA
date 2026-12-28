@@ -12,14 +12,14 @@
       "locked": {
         "lastModified": 1792934738,
         "narHash": "sha256-oHaL3MM8huTJdBZeZnbfk9zdgXxG397IMknUw0Q5Jtk=",
-        "owner": "OpenFAT",
-        "repo": "VAMS-Conformance-Suite",
+        "owner": "Scouren",
+        "repo": "Conformance-Suite",
         "rev": "044c6cced380ad62bfd43c5ef76400b0f964697a",
         "type": "github"
       },
       "original": {
-        "owner": "OpenFAT",
-        "repo": "VAMS-Conformance-Suite",
+        "owner": "Scouren",
+        "repo": "Conformance-Suite",
         "type": "github"
       }
     },

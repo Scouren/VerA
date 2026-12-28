@@ -98,7 +98,7 @@ struct Options {
 
   std::vector<std::string> args;   // the command line that the same `--run` would have, but for keys (28.3) and applications: a program that takes some carries it
   unsigned jobs = 1;            // -j
-  bool time = false, stats = false, watch = false, help = false, version = false, keepTrivia = false;
+  bool time = false, stats = false, watch = false, help = false, version = false;
 };
 
 // Parses arguments (without argv[0]). `argv0` selects a default language when the

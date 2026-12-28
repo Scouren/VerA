@@ -2,7 +2,7 @@
 //   kind u8 | main_token u32 | lhs u32 | rhs u32      = 13 bytes, no padding,
 // plus one flat `extra` array for child lists and pairs. There are no pointers and no
 // per-node allocations: a node is a 4-byte NodeId, children are found through the
-// schema in defs/ast_nodes.def, and the whole tree hashes and serialises as flat arrays.
+// schema in defs/ast_nodes.def, and the whole tree hashes as flat arrays.
 #pragma once
 #include <expected>
 #include <string>
@@ -107,8 +107,6 @@ struct Ast {
 
   uint64_t fingerprint() const { return hashBytes(extra.data(), extra.size() * 4, nodes.hash()); }
   size_t bytesUsed() const { return nodes.bytesUsed() + extra.size() * 4; }
-  void serialize(std::string& out) const;
-  bool deserialize(std::string_view in);
 
  private:
   std::array<uint8_t, kNumNodeKinds> kinds_{};
@@ -124,24 +122,5 @@ inline DiagSpan tokenSpan(const Ast& ast, NodeId n) {
 void dumpAst(const Ast& ast, const TokenStream& ts, const SourceManager& sm, std::string& out);
 // Structural invariants (indices in range, tree-shaped). The error says what is broken.
 std::expected<void, std::string> verifyAst(const Ast& ast, uint32_t tokenCount);
-
-// Visiting. Any object is a visitor: for a node of kind K the walker calls
-// `visitor.visitK(NodeId)` if that member exists (checked with `requires`, no base class
-// needed) and otherwise descends into the children. The dispatch is generated from
-// ast_nodes.def, so a new node kind is visitable without touching this file.
-template <class Visitor>
-void visitAst(const Ast& ast, NodeId n, Visitor& visitor) {
-  switch (ast.kind(n)) {
-#define NODE(name, dump, lhs, rhs, showTok, langs)                       \
-  case NodeKind::name:                                                   \
-    if constexpr (requires { visitor.visit##name(n); })                  \
-      visitor.visit##name(n);                                            \
-    else                                                                 \
-      ast.forEachChild(n, [&](NodeId c) { visitAst(ast, c, visitor); }); \
-    break;
-#include "vams/defs/ast_nodes.def"
-    case NodeKind::Count_: break;
-  }
-}
 
 }  // namespace vams

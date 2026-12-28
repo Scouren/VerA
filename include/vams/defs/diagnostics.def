@@ -135,16 +135,16 @@ DIAG(DigLibraryMap,             "VA0817", Error,   "elab",  "", "library map `{0
 DIAG(DigConfigRule,             "VA0818", Error,   "elab",  "", "configuration: `{0}`: {1}")
 DIAG(DigTruncation,             "VA0819", Warning, "elab",  "truncation", "a value of {0} bits is assigned to {1} bits")
 
-DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
+DIAG(IrVerifyFailed,            "VA0901", Error,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
 DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")
 
-DIAG(BackendFailed,             "VA0903", Fatal,   "emit",  "", "code generation failed: {0}")
+DIAG(BackendFailed,             "VA0903", Error,   "emit",  "", "code generation failed: {0}")
 DIAG(EmitNothing,               "VA0904", Error,   "emit",  "", "nothing to generate code for: the input has no analog contributions and no digital processes")
 DIAG(GpuRefused,                "VA0905", Error,   "emit",  "", "module `{0}` cannot be a GPU kernel: it uses {1}")
 DIAG(GpuMissing,                "VA0906", Warning, "emit",  "gpu", "the library has no GPU kernel for module `{0}`: it uses {1}")
 DIAG(OsdiSmallSignal,           "VA0907", Warning, "emit",  "osdi-ac", "an OSDI simulator gets no small signal of `{0}`: {1}")
 
-DIAG(DriverCannotOpen,          "VA1001", Fatal,   "driver","", "cannot open `{0}`: {1}")
+DIAG(DriverCannotOpen,          "VA1001", Error,   "driver","", "cannot open `{0}`: {1}")
 
 // 12xx: what the digital reference simulator reports while a design runs (vamsc --run).
 DIAG(PpDirectiveRule,           "VA1100", Error,   "pp",    "", "`{0}`: {1}")

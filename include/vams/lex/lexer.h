@@ -90,6 +90,9 @@ inline const char* scanEscaped(const char* p) {
   while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != '\f' && *p != '\v') ++p;
   return p;
 }
+inline bool startsEscapedName(const char* p) {  // the backslash is followed by a printable character
+  return static_cast<uint8_t>(p[1]) > ' ' && static_cast<uint8_t>(p[1]) < 0x7F;
+}
 // The name an identifier token denotes: an escaped identifier without its backslash
 // (`\cpu3` and `cpu3` are the same name, 3.7.1).
 inline std::string_view identName(std::string_view tokenText) {
@@ -120,18 +123,12 @@ struct RawTokens {
   enum : size_t { Kind, Offset };
   FileId file;
   MultiArray<TokenKind, uint32_t> toks;  // always ends with Eof
-  std::vector<uint32_t> trivia;          // side table: [begin, end) offsets of comments (only with keepTrivia)
   uint32_t size() const { return toks.size(); }
 };
 static_assert(decltype(RawTokens::toks)::kBytesPerRow == 5, "a token is 5 bytes");
 
-struct LexOptions {
-  bool keepTrivia = false;  // record comments for formatters / language servers
-};
-
 class ThreadPool;
-void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out,
-         ThreadPool* threads = nullptr);
+void lex(const SourceManager& sm, FileId file, DiagSink& diags, RawTokens& out, ThreadPool* threads = nullptr);
 uint64_t fingerprint(const RawTokens& toks, std::string_view text);
 void dumpRawTokens(const RawTokens& toks, const SourceManager& sm, std::string& out);
 

@@ -48,8 +48,6 @@ class IncrementalSession {
   // `stopAtHierarchy`: a unit that is more than flat analog modules is only parsed, and the
   // result says so (BuildResult::hierarchy). The queries analyse each module as written.
   BuildResult build(const RenderOptions& render, bool stopAtHierarchy = false);
-  // Serialises the cached syntax tree of the unit (the on-disk-cache hook in action).
-  bool serializeAst(std::string& out);
 
   struct Impl;
 

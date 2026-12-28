@@ -1,4 +1,4 @@
-4:1 Identifier `a`
-4:13 Identifier `b`
-5:1 Identifier `c`
-6:1 Eof
+3:1 Identifier `a`
+3:13 Identifier `b`
+4:1 Identifier `c`
+5:1 Eof

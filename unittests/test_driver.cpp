@@ -164,15 +164,6 @@ TEST(session_diagnostics_follow_the_text_when_lines_move) {
   CHECK(after.diagnostics.starts_with("unit.va:4:8:"));
 }
 
-TEST(session_exposes_the_cache_serialisation_hook) {
-  IncrementalSession s = makeSession(kTwoModules);
-  s.build({});
-  std::string bytes;
-  CHECK(s.serializeAst(bytes));
-  Ast ast;
-  CHECK(ast.deserialize(bytes) && ast.size() > 10);
-}
-
 // Whatever is edited, a session says what a compile from scratch says: modules that move,
 // change, appear and go; warnings and errors in and around them; directives between them.
 TEST(session_agrees_with_the_batch_compiler_after_random_edits) {

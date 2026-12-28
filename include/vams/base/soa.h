@@ -2,7 +2,7 @@
 // MultiArrayList). One allocation holds one contiguous column per field, so:
 //   * there is no per-row padding (a {u8, u32, u32, u32} row costs 13 bytes, not 16);
 //   * a loop that reads only the `kind` column touches 1 byte per row;
-//   * every column is a flat POD array, so hashing and serialising are memcpy-shaped.
+//   * every column is a flat POD array, so hashing and copying are memcpy-shaped.
 // Columns are addressed by index; containers name them with an enum (see Ast, TokenStream).
 #pragma once
 #include <algorithm>
@@ -105,30 +105,6 @@ class MultiArray {
     uint64_t h = hashCombine(seed, size_);
     for (size_t i = 0; i < kColumns; ++i) h = hashBytes(cols_[i], kSizes[i] * size_, h);
     return h;
-  }
-
-  // Flat binary form: [u32 rows][column 0 bytes][column 1 bytes]... This is the hook the
-  // on-disk incremental cache builds on; a SoA table round-trips without any per-row work.
-  void serialize(std::string& out) const {
-    out.append(reinterpret_cast<const char*>(&size_), sizeof(size_));
-    for (size_t i = 0; i < kColumns; ++i) out.append(reinterpret_cast<const char*>(cols_[i]), kSizes[i] * size_);
-  }
-  // Returns bytes consumed, or 0 if `in` is too short.
-  size_t deserialize(std::string_view in) {
-    uint32_t n = 0;
-    if (in.size() < sizeof(n)) return 0;
-    std::memcpy(&n, in.data(), sizeof(n));
-    size_t need = sizeof(n) + size_t(n) * kBytesPerRow;
-    if (in.size() < need) return 0;
-    clear();
-    reserve(n);
-    size_t off = sizeof(n);
-    for (size_t i = 0; i < kColumns; ++i) {
-      if (n) std::memcpy(cols_[i], in.data() + off, kSizes[i] * n);
-      off += kSizes[i] * n;
-    }
-    size_ = n;
-    return need;
   }
 
  private:

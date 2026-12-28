@@ -83,12 +83,12 @@ TEST(simd_lexer_is_identical_under_every_kernel_variant) {
     DiagSink d0;
     RawTokens want;
     CHECK(simd::selectKernels("scalar"));
-    lex(sm, file, LexOptions{}, d0, want);
+    lex(sm, file, d0, want);
     for (const simd::Kernels* k : simd::usableKernels()) {
       CHECK(simd::selectKernels(k->name));
       DiagSink d;
       RawTokens got;
-      lex(sm, file, LexOptions{}, d, got);
+      lex(sm, file, d, got);
       CHECK_EQ(got.size(), want.size());
       CHECK_EQ(d.all().size(), d0.all().size());
       CHECK(std::memcmp(got.toks.col<RawTokens::Kind>(), want.toks.col<RawTokens::Kind>(), want.size()) == 0);

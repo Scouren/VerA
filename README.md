@@ -339,7 +339,7 @@ to by 32-bit ids, never by pointer.
 | source location | one `u32` across all files; top bit marks a macro-expansion entry | 4 |
 
 `MultiArray<Ts...>` (`base/soa.h`) is struct-of-arrays in one allocation: no padding,
-one contiguous column per field, and every table hashes and serialises as flat bytes.
+one contiguous column per field, and every table hashes as flat bytes.
 Cold data (diagnostics, the macro table, scopes being built) uses ordinary `std::`
 containers; nothing on the hot path does.
 
@@ -414,7 +414,7 @@ Where goals conflict:
 | Conflict | Choice |
 |---|---|
 | incremental reuse vs raw batch speed | same functions; memoisation only in `--watch` sessions |
-| lossless syntax tree vs compact tree | compact SoA tree; comments kept in a side table on request (`--keep-trivia`) |
+| lossless syntax tree vs compact tree | compact SoA tree |
 | rich diagnostics vs speed | store ids, render lazily |
 | declarative tables vs plain tooling | X-macros and `consteval`; one small C++ generator (`tools/gen/`) for embedding the docs |
 | parallelism vs determinism | per-task diagnostic sinks, merged in input order, then sorted by position |
@@ -1038,7 +1038,7 @@ Tests: a script in `tests/incremental/` asserting which queries `ran:` and which
 
 To add a column to a table (say, a flags byte per syntax node): change the
 `MultiArray<…>` type and its column enum in the owning struct. Every `push` site stops
-compiling until it supplies the new column; hashing and serialisation follow
+compiling until it supplies the new column; hashing follows
 automatically. Update the `static_assert` on bytes per row next to the struct: it is
 there so that a size change is a decision, not an accident. Then run `vamsc-bench`.
 
@@ -2018,7 +2018,7 @@ UI tests, OpenVAF-shaped analog pipeline). Checked item by item:
 | Preprocessor as a pull-based layer | **Differs.** It materialises the token stream: that keeps the SoA arrays, lets raw tokens be cached per file, and makes `--dump=pp` trivial. Macro bodies as token arrays, expansion records, include locations: as recommended. |
 | Hand-written recursive descent + precedence table from `operators.def`; recovery on follow sets with Error nodes and "missing" tokens | **As recommended**, except a missing token is reported with a fix-it rather than inserted into the tree. |
 | Content hash per file; stable ids from (file, item path); item tree as firewall | **As recommended.** |
-| Query engine: memo of value, fingerprint, dependencies, revision; early cut-off; in memory; `serialize()` hook | **As recommended.** |
+| Query engine: memo of value, fingerprint, dependencies, revision; early cut-off; in memory | **As recommended.** |
 | Queries `source, tokens, ast, item_tree, module_sig, const_value, module_hir, module_amir, elaborate` | **As recommended**, plus `preprocessed`, `globals`. `const_value` is keyed by (module, parameter environment) and returns all of the module's parameters; `elaborate` is keyed by unit. |
 | Batch mode as a straight line over the same functions | **As recommended.** |
 | Threading: parallel per file, sequential elaboration, parallel per module; work-stealing pool; diagnostics sorted | **As recommended** in effect. Units compile in parallel; within a unit, semantic analysis, lowering, passes and code generation run per module. Names and literals are resolved in one serial pass first, so the interners are read-only while modules are analysed and ids never depend on scheduling. The pool hands out index chunks from one atomic counter rather than stealing. |
@@ -2045,7 +2045,7 @@ Built with `-std=c++23`. What is used, and for what:
 | Feature | Where |
 |---|---|
 | `consteval` | every table builder; a `throw` inside is the build error |
-| concepts, `requires` | `SoaColumn`, `Query`, `DataflowAnalysis`; the AST visitor needs no base class |
+| concepts, `requires` | `SoaColumn`, `Query`, `DataflowAnalysis` |
 | `std::span`, `std::bit_cast`, `std::source_location`, `[[likely]]`, `<=>`, designated initializers, `constexpr` `std::ranges::sort` | throughout; no hand-written equivalents remain |
 | `std::expected` (C++23) | file loading, option parsing, verifiers, the constant evaluator |
 | `if consteval` (C++23) | `check()`: a failed assertion is a compile error in constant evaluation and an ICE at run time |
@@ -2055,8 +2055,7 @@ Built with `-std=c++23`. What is used, and for what:
 | `std::format` | reports |
 
 C++23 features left out because GCC 13 does not have them, with where they would go:
-explicit object parameters ("deducing `this`") for the visitor; `std::print` instead of
-`fputs(std::format(...))`; `std::ranges::to`; `std::flat_map` for the macro table;
+`std::print` instead of `fputs(std::format(...))`; `std::ranges::to`; `std::flat_map` for the macro table;
 `import std`. C++26 `#embed` would replace `tools/gen/embed_docs.cpp`.
 
 Toolchains: see [Build](#build).

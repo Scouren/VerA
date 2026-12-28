@@ -143,7 +143,7 @@ void DiagSink::commit(Diagnostic&& d, bool applyOptions) {
     if ((options_->noWarnings && !has(options_->errorGroups)) || has(options_->disabledGroups)) return;
     if (options_->warningsAsErrors || has(options_->errorGroups)) d.severity = Severity::Error;
   }
-  if (d.severity >= Severity::Error) {
+  if (d.severity == Severity::Error) {
     ++errors_;
     if (options_ && errors_ > options_->errorLimit) return;  // counted, not stored
   } else if (d.severity == Severity::Warning) {
@@ -161,7 +161,7 @@ std::vector<Diagnostic> DiagSink::take() {
 
 void DiagSink::truncate(size_t n) {
   for (; diags_.size() > n; diags_.pop_back()) {
-    if (diags_.back().severity >= Severity::Error)
+    if (diags_.back().severity == Severity::Error)
       --errors_;
     else if (diags_.back().severity == Severity::Warning)
       --warnings_;

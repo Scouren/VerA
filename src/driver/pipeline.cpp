@@ -23,13 +23,11 @@ bool parseInput(Compilation& c, ThreadPool* threads) {
     }
     c.root = *loaded;
   }
-  LexOptions lexOptions;
-  lexOptions.keepTrivia = o.keepTrivia;
   auto rawFor = [&](FileId f) -> const RawTokens& {
     std::unique_ptr<RawTokens>& slot = c.rawTokens[f.v];
     if (!slot) {
       slot = std::make_unique<RawTokens>();
-      lex(c.sm, f, lexOptions, c.diags, *slot, threads);
+      lex(c.sm, f, c.diags, *slot, threads);
     }
     return *slot;
   };
@@ -96,7 +94,7 @@ void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, b
     err += paint("\x1b[1;31m", "error") + ": `" + name + "`: " + plural(errors, "error") + (warnings ? ", " + plural(warnings, "warning") : "") + "\n";
     if (c.options.diag.errorLimit < errors) err += "note: only the first " + std::to_string(c.options.diag.errorLimit) + " errors are shown (--error-limit)\n";
     for (const Diagnostic& d : ds)
-      if (d.severity >= Severity::Error) {
+      if (d.severity == Severity::Error) {
         err += "note: run `vamsc --explain " + std::string(info(d.id).code) + "` for a detailed explanation of the first error\n";
         break;
       }

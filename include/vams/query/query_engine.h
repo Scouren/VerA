@@ -50,11 +50,6 @@ concept Query = requires(QueryDb& db, void* context, const QueryKey& key, const 
   { Q::compute(db, context, key) } -> std::convertible_to<typename Q::Value>;
   { Q::fingerprint(value) } -> std::same_as<uint64_t>;
 };
-// A query whose value can be written to a byte buffer (the on-disk cache hook).
-template <class Q>
-concept SerializableQuery =
-    Query<Q> && requires(const typename Q::Value& value, std::string& out) { Q::serialize(value, out); };
-
 class QueryDb {
  public:
   using Revision = uint64_t;
@@ -111,16 +106,6 @@ class QueryDb {
       ~Pop() { frames.pop_back(); }
     } pop{frames_};
     return f();
-  }
-
-  // Hook for an on-disk cache: serialises one memo of a query type that supports it.
-  // Persisting the dependency graph across runs builds on this.
-  template <SerializableQuery Q>
-  bool serialize(uint64_t a, uint64_t b, std::string& out) const {
-    auto it = memos_.find(QueryKey{Q::kind, a, b});
-    if (it == memos_.end() || !it->second.value) return false;
-    Q::serialize(*static_cast<const typename Q::Value*>(it->second.value.get()), out);
-    return true;
   }
 
  private:

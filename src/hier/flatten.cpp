@@ -3917,7 +3917,7 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
   for (auto& [first, r] : replace) src += r.second + "\n";
   FileId f = c.sm.addVirtualFile("<testbench parameters>", src);
   RawTokens raw;
-  lex(c.sm, f, LexOptions{}, c.diags, raw);
+  lex(c.sm, f, c.diags, raw);
   PpOptions pp;
   pp.language = c.language;
   PpHost host;

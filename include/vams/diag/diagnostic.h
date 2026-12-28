@@ -15,7 +15,7 @@
 
 namespace vams {
 
-enum class Severity : uint8_t { Note, Help, Warning, Error, Fatal };
+enum class Severity : uint8_t { Note, Help, Warning, Error };
 
 enum class DiagId : uint16_t {
 #define DIAG(name, code, severity, stage, group, format) name,

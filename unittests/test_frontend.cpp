@@ -57,32 +57,6 @@ TEST(parser_reports_every_error_in_one_run) {
   CHECK_EQ(c->ast.list(NodeId(0)).size(), size_t(3));
 }
 
-TEST(ast_serialises_as_flat_arrays) {
-  auto c = compileText(kResistor, {"--stop-after=parse"});
-  std::string bytes;
-  c->ast.serialize(bytes);
-  Ast copy;
-  CHECK(copy.deserialize(bytes));
-  CHECK_EQ(copy.fingerprint(), c->ast.fingerprint());
-  CHECK_EQ(bytes.size(), size_t(4 + c->ast.size() * 13 + 4 + c->ast.extra.size() * 4));
-}
-
-TEST(visitor_needs_no_base_class) {
-  auto c = compileText(kResistor, {"--stop-after=parse"});
-  struct Counter {  // a visitor is any object with visit<Kind> members
-    const Ast& ast;
-    int idents = 0, contributions = 0;
-    void visitIdent(NodeId) { ++idents; }
-    void visitContribution(NodeId n) {
-      ++contributions;
-      ast.forEachChild(n, [&](NodeId child) { visitAst(ast, child, *this); });
-    }
-  } counter{c->ast};
-  visitAst(c->ast, NodeId(0), counter);
-  CHECK_EQ(counter.contributions, 1);
-  CHECK(counter.idents >= 8);
-}
-
 TEST(item_ids_do_not_depend_on_position) {
   auto a = compileText("module x; endmodule\nmodule y; endmodule\n", {"--stop-after=items"});
   auto b = compileText("module y; endmodule\n\n\nmodule x; real pad; endmodule\n", {"--stop-after=items"});

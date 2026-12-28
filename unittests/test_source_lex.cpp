@@ -75,7 +75,7 @@ static std::vector<TokenKind> lexKinds(const std::string& text, uint32_t* errors
   FileId f = sm.addVirtualFile("t.va", text);
   DiagSink diags;
   RawTokens toks;
-  lex(sm, f, LexOptions{}, diags, toks);
+  lex(sm, f, diags, toks);
   if (errors) *errors = diags.errorCount();
   std::vector<TokenKind> kinds(toks.toks.col<RawTokens::Kind>(), toks.toks.col<RawTokens::Kind>() + toks.size());
   // Invariant: re-scanning every token from its offset reproduces a token that ends
@@ -138,16 +138,4 @@ TEST(lexer_reports_and_recovers) {
   CHECK_EQ(errors, 3u);  // control character, unterminated string, unterminated comment
   CHECK(k.back() == TokenKind::Eof);
   CHECK(std::ranges::count(k, TokenKind::Identifier) == 2);  // a and b still lexed
-}
-
-TEST(comments_are_trivia_only_when_asked) {
-  SourceManager sm;
-  FileId f = sm.addVirtualFile("t.va", "a // one\n/* two */ b\n");
-  DiagSink diags;
-  RawTokens plain, withTrivia;
-  lex(sm, f, LexOptions{}, diags, plain);
-  lex(sm, f, LexOptions{.keepTrivia = true}, diags, withTrivia);
-  CHECK(plain.trivia.empty());
-  CHECK_EQ(withTrivia.trivia.size(), size_t(4));  // two [begin, end) pairs
-  CHECK_EQ(plain.size(), withTrivia.size());
 }

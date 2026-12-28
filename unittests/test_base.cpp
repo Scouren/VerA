@@ -31,17 +31,6 @@ TEST(multi_array_is_struct_of_arrays) {
   CHECK_EQ(t.bytesUsed(), size_t(13000));
 }
 
-TEST(multi_array_round_trips_as_flat_bytes) {
-  MultiArray<uint8_t, uint32_t> a, b;
-  for (uint32_t i = 0; i < 300; ++i) a.push(static_cast<uint8_t>(i), i * 7);
-  std::string bytes;
-  a.serialize(bytes);
-  CHECK_EQ(bytes.size(), size_t(4 + 300 * 5));
-  CHECK(b.deserialize(bytes) != 0);
-  CHECK_EQ(a.hash(), b.hash());
-  CHECK_EQ(b.deserialize(std::string_view(bytes).substr(0, 10)), size_t(0));  // truncated input is rejected
-}
-
 TEST(string_interner_gives_equal_ids_for_equal_text) {
   StringInterner in;
   Symbol a = in.intern("resistor"), b = in.intern("capacitor"), c = in.intern(std::string("resi") + "stor");

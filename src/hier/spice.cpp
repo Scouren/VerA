@@ -514,7 +514,7 @@ void prepend(Compilation& c, const std::string& name, const std::string& text) {
     std::unique_ptr<RawTokens>& slot = raws[id.v];
     if (!slot) {
       slot = std::make_unique<RawTokens>();
-      lex(c.sm, id, LexOptions{}, c.diags, *slot);
+      lex(c.sm, id, c.diags, *slot);
     }
     return *slot;
   };

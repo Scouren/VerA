@@ -21,25 +21,6 @@ uint32_t Ast::lastToken(NodeId n) const {
   return best;
 }
 
-void Ast::serialize(std::string& out) const {
-  nodes.serialize(out);
-  uint32_t n = static_cast<uint32_t>(extra.size());
-  out.append(reinterpret_cast<const char*>(&n), 4);
-  out.append(reinterpret_cast<const char*>(extra.data()), size_t(n) * 4);
-}
-
-bool Ast::deserialize(std::string_view in) {
-  size_t used = nodes.deserialize(in);
-  if (used == 0 || in.size() < used + 4) return false;
-  uint32_t n = 0;
-  std::memcpy(&n, in.data() + used, 4);
-  if (in.size() < used + 4 + size_t(n) * 4) return false;
-  extra.resize(n);
-  if (n) std::memcpy(extra.data(), in.data() + used + 4, size_t(n) * 4);
-  noteKinds();
-  return true;
-}
-
 namespace {
 void dumpNode(const Ast& ast, const TokenStream& ts, const SourceManager& sm, NodeId n, int depth, std::string& out) {
   const NodeInfo& ni = info(ast.kind(n));

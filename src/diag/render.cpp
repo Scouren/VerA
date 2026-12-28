@@ -100,8 +100,7 @@ const char* severityName(Severity s) {
     case Severity::Note: return "note";
     case Severity::Help: return "help";
     case Severity::Warning: return "warning";
-    case Severity::Error:
-    case Severity::Fatal: return "error";
+    case Severity::Error: return "error";
   }
   return "error";
 }

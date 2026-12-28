@@ -18,7 +18,7 @@ using TK = TokenKind;
 
 struct PortRanges {
   Compilation& c;
-  std::unordered_map<std::string, NodeId> params;   // of the module: name -> its default
+  std::unordered_map<std::string, NodeId> params;  // of the module: name -> its default
 
   TK tokKind(NodeId n) const { return c.tokens.kind(c.ast.mainToken(n)); }
   std::string text(uint32_t tok) const { return std::string(tokenText(c.tokens, c.sm, tok)); }
@@ -60,11 +60,10 @@ struct PortRanges {
           default: return std::nullopt;
         }
       }
-      default:
-        return std::nullopt;
+      default: return std::nullopt;
     }
   }
-  std::string spelled(NodeId range) const {   // `[W-1:0]`
+  std::string spelled(NodeId range) const {  // `[W-1:0]`
     uint32_t from = c.ast.firstToken(range), to = c.ast.lastToken(range);
     while (from > 0 && c.tokens.kind(from) != TK::LBracket) --from;
     int depth = 0;
@@ -81,25 +80,36 @@ struct PortRanges {
   }
 
   struct Declared {
-    uint32_t tok = 0;   // the port's name
-    NodeId range;       // invalid: none
+    uint32_t tok = 0;  // the port's name
+    NodeId range;      // invalid: none
   };
   void compare(const std::string& name, const Declared& direction, const Declared& net) {
     if (!direction.range.valid() && !net.range.valid()) return;
-    const Declared &first = direction.tok < net.tok ? direction : net, &second = direction.tok < net.tok ? net : direction;
+    const Declared &first = direction.tok < net.tok ? direction : net,
+                   &second = direction.tok < net.tok ? net : direction;
     const char* which = direction.tok < net.tok ? "its direction is declared here" : "its discipline is declared here";
     if (!direction.range.valid() || !net.range.valid()) {
       const std::string range = spelled(direction.range.valid() ? direction.range : net.range);
-      c.diags.report(DiagId::PortRangeOnce, DiagSpan::token(second.tok)).arg(name).arg(range).arg(direction.range.valid() ? "direction" : "discipline")
-          .label(second.range.valid() ? "with the range here" : "without the range here").secondary(DiagSpan::token(first.tok), which)
+      c.diags.report(DiagId::PortRangeOnce, DiagSpan::token(second.tok))
+          .arg(name)
+          .arg(range)
+          .arg(direction.range.valid() ? "direction" : "discipline")
+          .label(second.range.valid() ? "with the range here" : "without the range here")
+          .secondary(DiagSpan::token(first.tok), which)
           .help("write `" + range + "` in both declarations (LRM 6.5.2.2)");
       return;
     }
     const std::string a = spelled(first.range), b = spelled(second.range);
     if (a == b) return;
-    const auto al = value(c.ast.lhsNode(first.range)), ar = value(c.ast.rhsNode(first.range)), bl = value(c.ast.lhsNode(second.range)), br = value(c.ast.rhsNode(second.range));
+    const auto al = value(c.ast.lhsNode(first.range)), ar = value(c.ast.rhsNode(first.range)),
+               bl = value(c.ast.lhsNode(second.range)), br = value(c.ast.rhsNode(second.range));
     if (!al || !ar || !bl || !br || (*al == *bl && *ar == *br)) return;
-    c.diags.report(DiagId::PortRangesDiffer, DiagSpan::token(second.tok)).arg(name).arg(a).arg(b).label("`" + b + "` here").secondary(DiagSpan::token(first.tok), "`" + a + "` here")
+    c.diags.report(DiagId::PortRangesDiffer, DiagSpan::token(second.tok))
+        .arg(name)
+        .arg(a)
+        .arg(b)
+        .label("`" + b + "` here")
+        .secondary(DiagSpan::token(first.tok), "`" + a + "` here")
         .note("the ranges of the two declarations of a port shall be identical (LRM 6.5.2.2)");
   }
 
@@ -111,7 +121,8 @@ struct PortRanges {
       const NodeKind k = c.ast.kind(n);
       if (k != NodeKind::PortDecl && k != NodeKind::NetDecl) continue;
       port = port || k == NodeKind::PortDecl;
-      range = range || std::ranges::any_of(c.ast.list(n), [&](uint32_t ch) { return c.ast.kind(NodeId(ch)) == NodeKind::Range; });
+      range = range || std::ranges::any_of(c.ast.list(n),
+                                           [&](uint32_t ch) { return c.ast.kind(NodeId(ch)) == NodeKind::Range; });
     }
     if (!port || !range) return;
     params.clear();
@@ -122,23 +133,25 @@ struct PortRanges {
       for (uint32_t ch : c.ast.list(decl))
         if (c.ast.kind(NodeId(ch)) == NodeKind::Range && !range.valid()) range = NodeId(ch);
       for (uint32_t ch : c.ast.list(decl))
-        if (const NodeKind k = c.ast.kind(NodeId(ch)); k == NodeKind::Ident || k == NodeKind::Declarator) each(text(c.ast.mainToken(NodeId(ch))), Declared{c.ast.mainToken(NodeId(ch)), range});
+        if (const NodeKind k = c.ast.kind(NodeId(ch)); k == NodeKind::Ident || k == NodeKind::Declarator)
+          each(text(c.ast.mainToken(NodeId(ch))), Declared{c.ast.mainToken(NodeId(ch)), range});
     };
     for (uint32_t it : c.ast.list(m)) {
       const NodeId n = unwrap(NodeId(it));
       switch (c.ast.kind(n)) {
         case NodeKind::ParamGroup:
           for (uint32_t ch : c.ast.list(n))
-            if (c.ast.kind(NodeId(ch)) == NodeKind::ParamDecl) params[text(c.ast.mainToken(NodeId(ch)))] = c.ast.lhsNode(NodeId(ch));
+            if (c.ast.kind(NodeId(ch)) == NodeKind::ParamDecl)
+              params[text(c.ast.mainToken(NodeId(ch)))] = c.ast.lhsNode(NodeId(ch));
           break;
         case NodeKind::PortDecl:
           names(n, [&](const std::string& name, Declared d) { directions.try_emplace(name, d); });
           break;
         case NodeKind::NetDecl:
-          if (tokKind(n) != TK::KwGround) names(n, [&](const std::string& name, Declared d) { nets.emplace_back(name, d); });
+          if (tokKind(n) != TK::KwGround)
+            names(n, [&](const std::string& name, Declared d) { nets.emplace_back(name, d); });
           break;
-        default:
-          break;
+        default: break;
       }
     }
     for (const auto& [name, net] : nets)
@@ -149,7 +162,7 @@ struct PortRanges {
 }  // namespace
 
 void checkPortRanges(Compilation& c) {
-  if (c.language == Language::Verilog) return;   // IEEE 1364-2005 12.3.3: src/elab
+  if (c.language == Language::Verilog) return;  // IEEE 1364-2005 12.3.3: src/elab
   PortRanges check{c, {}};
   for (uint32_t it : c.ast.list(NodeId(0)))
     if (const NodeId n = check.unwrap(NodeId(it)); c.ast.kind(n) == NodeKind::Module) check.module(n);

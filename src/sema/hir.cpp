@@ -28,7 +28,8 @@ std::string formatConst(const ConstValue& v, const StringInterner& strings) {
 
 std::string formatRange(const HRange& r) {
   if (!r.present) return "(-inf:inf)";
-  return std::string(r.loInclusive ? "[" : "(") + formatReal(r.lo) + ":" + formatReal(r.hi) + (r.hiInclusive ? "]" : ")");
+  return std::string(r.loInclusive ? "[" : "(") + formatReal(r.lo) + ":" + formatReal(r.hi) +
+         (r.hiInclusive ? "]" : ")");
 }
 
 bool HModule::isTruth(HExprId e) const {
@@ -54,7 +55,9 @@ bool HModule::isTruth(HExprId e) const {
 uint32_t HModule::shapeOf(HExprId e) const {
   if (auto it = exprShape.find(e.v); it != exprShape.end()) return it->second;
   const uint32_t ofType = (type(e) == Type::Long ? 64 : 32) | kSignedShape;
-  auto operand = [&](uint32_t x) { return isTruth(HExprId(x)) ? 32 | kSignedShape : shapeOf(HExprId(x)); };   // in arithmetic a truth is an integer value
+  auto operand = [&](uint32_t x) {
+    return isTruth(HExprId(x)) ? 32 | kSignedShape : shapeOf(HExprId(x));
+  };  // in arithmetic a truth is an integer value
   if (type(e) == Type::Integer && isTruth(e)) return 1;
   switch (op(e)) {
     case HOp::IntImm: return b(e) == 0 ? ofType : (b(e) & (kSignedImm - 1)) | (b(e) & kSignedImm ? kSignedShape : 0);
@@ -73,14 +76,18 @@ uint32_t HModule::shapeOf(HExprId e) const {
     case HOp::BitOr:
     case HOp::BitXor: return commonShape(operand(a(e)), operand(b(e)));
     case HOp::Select: return commonShape(operand(extra[b(e)]), operand(extra[b(e) + 1]));
-    case HOp::Call: return static_cast<Builtin>(a(e)) == Builtin::KnownBits ? shapeOf(HExprId(extra[b(e) + 1])) : ofType;   // the plane of its values
+    case HOp::Call:
+      return static_cast<Builtin>(a(e)) == Builtin::KnownBits ? shapeOf(HExprId(extra[b(e) + 1]))
+                                                              : ofType;  // the plane of its values
     default: return ofType;
   }
 }
 
 bool HParam::allows(const ConstValue& v) const {
   if (v.type == Type::String) {
-    auto in = [&](const std::vector<Symbol>& set) { return std::find(set.begin(), set.end(), v.s) != set.end(); };
+    auto in = [&](const std::vector<Symbol>& set) {
+      return std::find(set.begin(), set.end(), v.s) != set.end();
+    };
     return (!fromStringSet || in(fromStrings)) && !in(excludeStrings);
   }
   if (!v.isNumeric()) return true;
@@ -98,7 +105,8 @@ bool HParam::allows(const ConstValue& v) const {
 }
 
 std::string formatRanges(const HParam& p, const StringInterner& strings) {
-  if (p.ranges.size() == 1 && !p.ranges[0].exclude && !p.fromStringSet && p.excludeStrings.empty()) return formatRange(p.ranges[0].r);   // `from (0:inf)`
+  if (p.ranges.size() == 1 && !p.ranges[0].exclude && !p.fromStringSet && p.excludeStrings.empty())
+    return formatRange(p.ranges[0].r);  // `from (0:inf)`
   std::string out;
   auto set = [&](const char* kw, const std::vector<Symbol>& syms) {
     out += std::string(out.empty() ? "" : " ") + kw + " '{";
@@ -107,8 +115,10 @@ std::string formatRanges(const HParam& p, const StringInterner& strings) {
   };
   for (const HValueRange& vr : p.ranges) {
     out += std::string(out.empty() ? "" : " ") + (vr.exclude ? "exclude " : "from ");
-    if (vr.exclude && vr.r.lo == vr.r.hi && vr.r.loInclusive && vr.r.hiInclusive) out += formatReal(vr.r.lo);
-    else out += formatRange(vr.r);
+    if (vr.exclude && vr.r.lo == vr.r.hi && vr.r.loInclusive && vr.r.hiInclusive)
+      out += formatReal(vr.r.lo);
+    else
+      out += formatRange(vr.r);
   }
   if (p.fromStringSet) set("from", p.fromStrings);
   if (!p.excludeStrings.empty()) set("exclude", p.excludeStrings);
@@ -123,7 +133,9 @@ std::string netName(const HModule& m, uint32_t net, const StringInterner& string
 
 void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const InternPool& pool, std::string& out) {
   HOp op = m.op(e);
-  auto sub = [&](uint32_t id) { dumpExpr(m, HExprId(id), strings, pool, out); };
+  auto sub = [&](uint32_t id) {
+    dumpExpr(m, HExprId(id), strings, pool, out);
+  };
   switch (op) {
     case HOp::Error: out += "<error>"; return;
     case HOp::Const: out += formatConst(pool.value(InternId(m.a(e))), strings); return;
@@ -147,12 +159,11 @@ void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const 
       out += ")";
       return;
     }
-    case HOp::PortFlow:
-      out += "port-flow(<" + netName(m, m.a(e), strings) + ">)";
-      return;
+    case HOp::PortFlow: out += "port-flow(<" + netName(m, m.a(e), strings) + ">)"; return;
     case HOp::Potential:
     case HOp::Flow:
-      out += std::string(info(op).mnemonic) + "(" + netName(m, m.a(e), strings) + ", " + netName(m, m.b(e), strings) + ")";
+      out +=
+          std::string(info(op).mnemonic) + "(" + netName(m, m.a(e), strings) + ", " + netName(m, m.b(e), strings) + ")";
       return;
     case HOp::Select:
       out += "select(";
@@ -173,8 +184,7 @@ void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const 
       out += ")";
       return;
     }
-    default:
-      break;
+    default: break;
   }
   out += std::string(info(op).mnemonic) + "(";
   sub(m.a(e));
@@ -186,13 +196,12 @@ void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const 
 }
 
 namespace {
-void dumpStmt(const HModule& m, HStmtId s, int depth, const StringInterner& strings, const InternPool& pool, std::string& out) {
+void dumpStmt(const HModule& m, HStmtId s, int depth, const StringInterner& strings, const InternPool& pool,
+              std::string& out) {
   std::string ind(static_cast<size_t>(depth) * 2, ' ');
   uint32_t a = m.stmts.at<HModule::SA>(s.v), b = m.stmts.at<HModule::SB>(s.v), c = m.stmts.at<HModule::SC>(s.v);
   switch (m.stmts.at<HModule::SKind>(s.v)) {
-    case HStmtKind::Error:
-      out += ind + "<error>\n";
-      break;
+    case HStmtKind::Error: out += ind + "<error>\n"; break;
     case HStmtKind::Block:
       for (uint32_t i = 0; i < m.extra[a]; ++i) dumpStmt(m, HStmtId(m.extra[a + 1 + i]), depth, strings, pool, out);
       break;
@@ -247,7 +256,8 @@ void dumpStmt(const HModule& m, HStmtId s, int depth, const StringInterner& stri
       break;
     case HStmtKind::SignalAssign:
     case HStmtKind::SignalAssignNB:
-      out += ind + "drive " + netName(m, a, strings) + (m.stmts.at<HModule::SKind>(s.v) == HStmtKind::SignalAssign ? " = " : " <= ");
+      out += ind + "drive " + netName(m, a, strings) +
+             (m.stmts.at<HModule::SKind>(s.v) == HStmtKind::SignalAssign ? " = " : " <= ");
       dumpExpr(m, HExprId(b), strings, pool, out);
       out += "\n";
       break;
@@ -256,26 +266,39 @@ void dumpStmt(const HModule& m, HStmtId s, int depth, const StringInterner& stri
 }  // namespace
 
 void dumpGlobals(const HGlobals& g, const StringInterner& strings, const InternPool& pool, std::string& out) {
-  auto str = [&](Symbol s) { return std::string(strings.str(s)); };
+  auto str = [&](Symbol s) {
+    return std::string(strings.str(s));
+  };
   for (const HGlobals::Decl& d : g.natures) {
     InternPool::NatureKey k = pool.nature(d.id);
-    out += "nature " + str(d.name) + " access=" + (k.access.valid() ? str(k.access) : "-") + " units=\"" + (k.units.valid() ? str(k.units) : "") +
+    out += "nature " + str(d.name) + " access=" + (k.access.valid() ? str(k.access) : "-") + " units=\"" +
+           (k.units.valid() ? str(k.units) : "") +
            "\" abstol=" + (k.abstol.valid() ? formatConst(pool.value(k.abstol), strings) : "-") + "\n";
   }
   for (const HGlobals::Decl& d : g.disciplines) {
     InternPool::DisciplineKey k = pool.discipline(d.id);
-    auto nat = [&](InternId id) { return id.valid() ? str(pool.nature(id).name) : std::string("-"); };
-    out += "discipline " + str(d.name) + " potential=" + nat(k.potential) + " flow=" + nat(k.flow) + " domain=" + (k.continuous ? "continuous" : "discrete") + "\n";
+    auto nat = [&](InternId id) {
+      return id.valid() ? str(pool.nature(id).name) : std::string("-");
+    };
+    out += "discipline " + str(d.name) + " potential=" + nat(k.potential) + " flow=" + nat(k.flow) +
+           " domain=" + (k.continuous ? "continuous" : "discrete") + "\n";
   }
 }
 
 void dumpModule(const HModule& m, const StringInterner& strings, const InternPool& pool, std::string& out) {
-  auto str = [&](Symbol s) { return std::string(strings.str(s)); };
+  auto str = [&](Symbol s) {
+    return std::string(strings.str(s));
+  };
   out += "module " + str(m.name) + "\n";
   for (const HNet& n : m.nets) {
     static const char* const dirs[] = {"", " input", " output", " inout"};
-    const char* kind = n.kind == NetKind::Wire ? "wire" : n.kind == NetKind::Reg ? "reg" : n.kind == NetKind::Analog ? "" : "?";
-    out += "  net " + str(n.name) + ": " + (n.kind == NetKind::Analog && n.discipline.valid() ? str(pool.discipline(n.discipline).name) : std::string(kind)) +
+    const char* kind = n.kind == NetKind::Wire     ? "wire"
+                       : n.kind == NetKind::Reg    ? "reg"
+                       : n.kind == NetKind::Analog ? ""
+                                                   : "?";
+    out += "  net " + str(n.name) + ": " +
+           (n.kind == NetKind::Analog && n.discipline.valid() ? str(pool.discipline(n.discipline).name)
+                                                              : std::string(kind)) +
            dirs[idx(n.dir)] + "\n";
   }
   for (const HParam& p : m.params) {
@@ -297,7 +320,9 @@ void dumpModule(const HModule& m, const StringInterner& strings, const InternPoo
     for (const HDim& d : v.dims) out += "[" + std::to_string(d.left) + ":" + std::to_string(d.right) + "]";
     out += "\n";
   }
-  for (const HBranch& b : m.branches) out += "  branch " + str(b.name) + " (" + netName(m, b.pos.v, strings) + ", " + netName(m, b.neg.v, strings) + ")\n";
+  for (const HBranch& b : m.branches)
+    out +=
+        "  branch " + str(b.name) + " (" + netName(m, b.pos.v, strings) + ", " + netName(m, b.neg.v, strings) + ")\n";
   for (const HInstance& i : m.instances) {
     out += "  instance " + str(i.name) + ": " + str(i.module) + " (";
     for (size_t c = 0; c < i.connections.size(); ++c) out += (c ? ", " : "") + netName(m, i.connections[c].v, strings);
@@ -315,7 +340,11 @@ void dumpModule(const HModule& m, const StringInterner& strings, const InternPoo
       out += " @(";
       if (p.events.empty()) out += "*";
       for (size_t i = 0; i < p.events.size(); ++i)
-        out += std::string(i ? ", " : "") + (p.events[i].edge == Edge::Pos ? "posedge " : p.events[i].edge == Edge::Neg ? "negedge " : "") + netName(m, p.events[i].net.v, strings);
+        out += std::string(i ? ", " : "") +
+               (p.events[i].edge == Edge::Pos   ? "posedge "
+                : p.events[i].edge == Edge::Neg ? "negedge "
+                                                : "") +
+               netName(m, p.events[i].net.v, strings);
       out += ")";
     }
     out += "\n";
@@ -325,15 +354,17 @@ void dumpModule(const HModule& m, const StringInterner& strings, const InternPoo
 
 void dumpParamValues(const HModule& m, const StringInterner& strings, std::string& out) {
   for (const HParam& p : m.params)
-    out += std::string(strings.str(m.name)) + "." + std::string(strings.str(p.name)) + " = " + formatConst(p.value, strings) +
-           (p.hasConstraints() ? "  in " + formatRanges(p, strings) : "") + "\n";
+    out += std::string(strings.str(m.name)) + "." + std::string(strings.str(p.name)) + " = " +
+           formatConst(p.value, strings) + (p.hasConstraints() ? "  in " + formatRanges(p, strings) : "") + "\n";
 }
 
 uint64_t fingerprint(const HModule& m, const StringInterner& strings, const InternPool& pool) {
   std::string text;
   dumpModule(m, strings, pool, text);
   uint64_t h = hashCombine(hashString(text), (uint64_t(m.exprs.size()) << 32) | m.stmts.size());
-  auto column = [&](const auto* data, size_t n) { h = hashBytes(data, n * sizeof(*data), h); };
+  auto column = [&](const auto* data, size_t n) {
+    h = hashBytes(data, n * sizeof(*data), h);
+  };
   column(m.exprs.col<HModule::EOp>(), m.exprs.size());
   column(m.exprs.col<HModule::EType>(), m.exprs.size());
   column(m.exprs.col<HModule::EA>(), m.exprs.size());
@@ -343,23 +374,30 @@ uint64_t fingerprint(const HModule& m, const StringInterner& strings, const Inte
   column(m.stmts.col<HModule::SB>(), m.stmts.size());
   column(m.stmts.col<HModule::SC>(), m.stmts.size());
   column(m.extra.data(), m.extra.size());
-  for (const HParam& p : m.params) h = hashCombine(h, std::bit_cast<uint64_t>(p.value.r) ^ static_cast<uint64_t>(p.value.i));
-  forEachNode(const_cast<HModule&>(m), [&](NodeId& n) { h = hashCombine(h, n.valid() && n.v != 0 ? m.node.v - n.v : 0xFFFFFFFFull); });   // read only
+  for (const HParam& p : m.params)
+    h = hashCombine(h, std::bit_cast<uint64_t>(p.value.r) ^ static_cast<uint64_t>(p.value.i));
+  forEachNode(const_cast<HModule&>(m), [&](NodeId& n) {
+    h = hashCombine(h, n.valid() && n.v != 0 ? m.node.v - n.v : 0xFFFFFFFFull);
+  });  // read only
   return h;
 }
 
 uint64_t interfaceFingerprint(const HModule& m, const StringInterner& strings, const InternPool& pool) {
   std::string text(strings.str(m.name));
   uint64_t positions = 0;
-  auto node = [&](NodeId n) { positions = hashCombine(positions, n.valid() && n.v != 0 ? m.node.v - n.v : 0xFFFFFFFFull); };
+  auto node = [&](NodeId n) {
+    positions = hashCombine(positions, n.valid() && n.v != 0 ? m.node.v - n.v : 0xFFFFFFFFull);
+  };
   for (const HNet& n : m.nets) text += n.isPort ? " port " + std::string(strings.str(n.name)) : std::string();
   for (const HParam& p : m.params) {
-    text += " param " + std::string(strings.str(p.name)) + ":" + typeName(p.type) + "=" + formatConst(p.value, strings) + formatRanges(p, strings) + "=";
+    text += " param " + std::string(strings.str(p.name)) + ":" + typeName(p.type) + "=" +
+            formatConst(p.value, strings) + formatRanges(p, strings) + "=";
     for (const HDim& d : p.dims) text += "[" + std::to_string(d.left) + ":" + std::to_string(d.right) + "]";
     if (p.init.valid()) dumpExpr(m, p.init, strings, pool, text);
   }
   for (const HInstance& i : m.instances) {
-    text += " inst " + std::string(strings.str(i.name)) + ":" + std::string(strings.str(i.module)) + "/" + std::to_string(i.connections.size());
+    text += " inst " + std::string(strings.str(i.name)) + ":" + std::string(strings.str(i.module)) + "/" +
+            std::to_string(i.connections.size());
     for (const HOverride& o : i.overrides) {
       text += "." + std::string(strings.str(o.param)) + "=";
       dumpExpr(m, o.value, strings, pool, text);

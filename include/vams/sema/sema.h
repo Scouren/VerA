@@ -17,35 +17,40 @@ namespace vams {
 // analysis, which is what lets modules be analysed on separate threads with ids that do
 // not depend on scheduling.
 struct TokenValues {
-  std::vector<uint32_t> value;   // per token: Symbol (names, keywords) or InternId (literals); 0 otherwise
-  InternId inf;                  // the constant of the `inf` keyword
-  bool attributes = false;       // some token is `(*`: the tree may hold attribute instances
-  bool escaped = false;          // some name is an escaped identifier (its Symbol has no backslash)
+  std::vector<uint32_t> value;  // per token: Symbol (names, keywords) or InternId (literals); 0 otherwise
+  InternId inf;                 // the constant of the `inf` keyword
+  bool attributes = false;      // some token is `(*`: the tree may hold attribute instances
+  bool escaped = false;         // some name is an escaped identifier (its Symbol has no backslash)
   // What the compiler itself knows about a name, by Symbol: looked up once per unit for
   // the few names it knows, instead of hashing the spelling at every call and declaration.
   struct NameInfo {
     static constexpr uint8_t kNoBuiltin = 0xFF;
-    uint8_t builtin = kNoBuiltin;     // the built-in with this spelling (sema/builtins.h)
-    uint8_t mathAlias = kNoBuiltin;   // `$sin`, ...: the function it is another spelling of (findMathAlias)
-    bool reserved = false;            // a word no declaration takes (LRM Annex B)
-    bool newKeyword = false;          // `expm1`, `ln1p`: ... but a function may still be named so (LRM 10.6)
+    uint8_t builtin = kNoBuiltin;    // the built-in with this spelling (sema/builtins.h)
+    uint8_t mathAlias = kNoBuiltin;  // `$sin`, ...: the function it is another spelling of (findMathAlias)
+    bool reserved = false;           // a word no declaration takes (LRM Annex B)
+    bool newKeyword = false;         // `expm1`, `ln1p`: ... but a function may still be named so (LRM 10.6)
   };
   std::vector<NameInfo> names;
   // By the Symbol, or by the spelling for one that was interned after resolveTokens.
-  NameInfo name(Symbol s, const StringInterner& strings) const { return s.v < names.size() ? names[s.v] : nameInfo(strings.str(s)); }
+  NameInfo name(Symbol s, const StringInterner& strings) const {
+    return s.v < names.size() ? names[s.v] : nameInfo(strings.str(s));
+  }
   static NameInfo nameInfo(std::string_view spelling);
 };
 class ThreadPool;
-void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterner& strings, InternPool& pool, TokenValues& out, ThreadPool* threads = nullptr);
+void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterner& strings, InternPool& pool,
+                   TokenValues& out, ThreadPool* threads = nullptr);
 
-namespace hier { struct FlatBus; }
+namespace hier {
+struct FlatBus;
+}
 
 struct SemaContext {
   const Ast& ast;
   const TokenStream& ts;
   const SourceManager& sm;
-  StringInterner& strings;   // written by analyzeGlobals only
-  InternPool& pool;          // written by analyzeGlobals only
+  StringInterner& strings;  // written by analyzeGlobals only
+  InternPool& pool;         // written by analyzeGlobals only
   DiagSink& diags;
   Language language;
   const TokenValues& values;

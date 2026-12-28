@@ -32,7 +32,9 @@ inline constexpr HOpInfo kHOpInfo[] = {
 #define HOP(name, mnemonic, shape, aop) {#name, mnemonic, HShape::shape},
 #include "vams/defs/hir_ops.def"
 };
-constexpr const HOpInfo& info(HOp op) { return kHOpInfo[idx(op)]; }
+constexpr const HOpInfo& info(HOp op) {
+  return kHOpInfo[idx(op)];
+}
 
 // Operator token -> HIR op (from operators.def).
 consteval std::array<HOp, kNumTokens> makeBinaryHops() {
@@ -53,7 +55,7 @@ inline constexpr auto kUnaryHops = makeUnaryHops();
 struct HGlobals {
   struct Decl {
     Symbol name;
-    InternId id;   // interned nature / discipline
+    InternId id;  // interned nature / discipline
     NodeId node;
   };
   std::vector<Decl> natures, disciplines;
@@ -65,22 +67,23 @@ enum class NetKind : uint8_t { Unknown, Analog, Wire, Reg };
 enum class PortDir : uint8_t { None, Input, Output, Inout };
 struct HNet {
   Symbol name;
-  InternId discipline;   // valid for analog nets
+  InternId discipline;  // valid for analog nets
   NetKind kind = NetKind::Unknown;
   PortDir dir = PortDir::None;
   bool isPort = false;
-  bool reported = false;   // a "no discipline" error was already issued
-  bool ground = false;     // `ground n;` (LRM 3.6.4): the global reference node; accesses read it as ground
-  bool hasNodeset = false; // `electrical n = 1.5;` (LRM 3.6.3.2): where Newton's method starts for this net
+  bool reported = false;    // a "no discipline" error was already issued
+  bool ground = false;      // `ground n;` (LRM 3.6.4): the global reference node; accesses read it as ground
+  bool hasNodeset = false;  // `electrical n = 1.5;` (LRM 3.6.3.2): where Newton's method starts for this net
   double nodeset = 0.0;
-  Symbol desc;             // (* desc = "..." *) on its port or net declaration (LRM 3.6.3.1; the last one wins)
+  Symbol desc;  // (* desc = "..." *) on its port or net declaration (LRM 3.6.3.1; the last one wins)
   NodeId node;
 };
 struct HRange {
   bool present = false;
   double lo = 0, hi = 0;
   bool loInclusive = false, hiInclusive = false;
-  HExprId loExpr{}, hiExpr{};   // a bound that reads a parameter: its expression (lo and hi are its value with every default)
+  HExprId loExpr{},
+      hiExpr{};  // a bound that reads a parameter: its expression (lo and hi are its value with every default)
   bool contains(double v) const {
     if (!present) return true;
     return (loInclusive ? v >= lo : v > lo) && (hiInclusive ? v <= hi : v < hi);
@@ -90,7 +93,7 @@ struct HRange {
 struct HDim {
   int64_t left = 0, right = 0;
   uint64_t size() const { return static_cast<uint64_t>(left > right ? left - right : right - left) + 1; }
-  uint32_t count() const { return static_cast<uint32_t>(size()); }   // of a dimension sema has accepted
+  uint32_t count() const { return static_cast<uint32_t>(size()); }  // of a dimension sema has accepted
   bool descending() const { return left > right; }
   // The position of index i in this dimension (0 = the left bound), or -1 if i is outside it.
   int64_t cell(int64_t i) const {
@@ -106,11 +109,11 @@ struct HValueRange {
 struct HParam {
   Symbol name;
   Type type = Type::Real;
-  uint32_t longShape = 0;   // an integer parameter's shape (HModule::shapeOf); 0: that of its type, signed
-  bool local = false;       // a localparam (no instance or card overrides it)
-  HExprId init;       // invalid for an array parameter (see elems)
-  HRange range;       // the first `from` interval (what the OSDI table can express)
-  ConstValue value;   // default value, evaluated by sema (an array: its first element)
+  uint32_t longShape = 0;  // an integer parameter's shape (HModule::shapeOf); 0: that of its type, signed
+  bool local = false;      // a localparam (no instance or card overrides it)
+  HExprId init;            // invalid for an array parameter (see elems)
+  HRange range;            // the first `from` interval (what the OSDI table can express)
+  ConstValue value;        // default value, evaluated by sema (an array: its first element)
   NodeId node, rangeNode;
   // Every value-range clause in source order, and the string sets of `from '{...}` /
   // `exclude '{...}` (a string parameter).
@@ -126,8 +129,9 @@ struct HParam {
   // parameter; else a model parameter).
   Symbol desc, units;
   bool instance = false;
-  bool shape = false;         // the structure of the design depends on it, read by the code or not (Compilation::shapeNames)
-  bool compileTime = false;   // its value shaped the module (an array bound, a loop count, a generate construct): a card cannot change it
+  bool shape = false;  // the structure of the design depends on it, read by the code or not (Compilation::shapeNames)
+  bool compileTime =
+      false;  // its value shaped the module (an array bound, a loop count, a generate construct): a card cannot change it
   bool isArray() const { return !dims.empty(); }
   bool hasConstraints() const { return !ranges.empty() || fromStringSet || !excludeStrings.empty(); }
   // True if v satisfies every value-range clause: inside one `from` (if there is any) and
@@ -146,27 +150,27 @@ struct HVar {
   bool isArray = false, descending = false;
   int64_t left = 0;
   uint32_t count = 1;
-  std::vector<HDim> dims;           // the declared dimensions of an array (one or more)
-  ConstValue init;                  // `real x = 1.0;`: the value before the first assignment (type Error = none)
+  std::vector<HDim> dims;  // the declared dimensions of an array (one or more)
+  ConstValue init;         // `real x = 1.0;`: the value before the first assignment (type Error = none)
   // (* desc = "...", units = "..." *) on a module-level variable makes it an output
   // variable (LRM 3.2.1): its value after an evaluation is observable (AmirModule::outputs).
   Symbol desc, units;
   bool output = false;
-  std::vector<ConstValue> inits;    // `real x[0:1] = '{1, 2};`: per cell (empty: `init` for every cell)
-  uint32_t function = kNone32;      // the analog function that owns it (formals, locals, the result), else kNone32
+  std::vector<ConstValue> inits;  // `real x[0:1] = '{1, 2};`: per cell (empty: `init` for every cell)
+  uint32_t function = kNone32;    // the analog function that owns it (formals, locals, the result), else kNone32
 };
 // An analog function (LRM 4.7). Its variables are entries of HModule::vars; a call is
 // inlined by the lowering, with fresh storage for each call.
 struct HFunction {
   Symbol name;
   Type type = Type::Real;
-  uint32_t result = kNone32;        // VarId of the variable named like the function
+  uint32_t result = kNone32;  // VarId of the variable named like the function
   struct Arg {
     uint32_t var;
     PortDir dir;
   };
-  std::vector<Arg> args;            // in declaration order
-  uint32_t firstVar = 0, numVars = 0;   // its entries of HModule::vars
+  std::vector<Arg> args;               // in declaration order
+  uint32_t firstVar = 0, numVars = 0;  // its entries of HModule::vars
   HStmtId body;
   NodeId node;
 };
@@ -174,14 +178,14 @@ struct HFunction {
 // system parameter such as $mfactor), by which the card or an instance sets it.
 struct HAlias {
   Symbol name;
-  uint32_t param = kNone32;   // index into params, or kNone32 for a system parameter
-  Symbol system;              // the system parameter (`$mfactor`) when param is kNone32
+  uint32_t param = kNone32;  // index into params, or kNone32 for a system parameter
+  Symbol system;             // the system parameter (`$mfactor`) when param is kNone32
   NodeId node;
 };
 struct HBranch {
   Symbol name;
   NetId pos, neg;
-  bool port = false;   // `branch (<p>) b;`: the port branch of pos
+  bool port = false;  // `branch (<p>) b;`: the port branch of pos
   NodeId node;
 };
 struct HOverride {
@@ -204,7 +208,7 @@ struct HEvent {
 struct HProcess {
   ProcessKind kind;
   HStmtId body;
-  std::vector<HEvent> events;   // empty for @(*) and for analog/assign/initial
+  std::vector<HEvent> events;  // empty for @(*) and for analog/assign/initial
   NodeId node;
 };
 enum class HStmtKind : uint8_t {
@@ -217,8 +221,8 @@ enum class HStmtKind : uint8_t {
   SignalAssignNB,  // a = NetId, b = value            (non-blocking `<=`)
   AssignIndex,     // a = VarId (an array), b = value, c = index expr
   While,           // a = condition, b = body          (for, while and repeat all become this)
-  SysTask,         // a = SysTask, b = extra index of [n, argument exprs...] (kNone32 = an omitted argument); c = 1 in an analog initial block, 2 the end-of-evaluation check of an armed $monitor
-  Event,           // a = condition (event functions joined by `or`), b = the controlled statement
+  SysTask,  // a = SysTask, b = extra index of [n, argument exprs...] (kNone32 = an omitted argument); c = 1 in an analog initial block, 2 the end-of-evaluation check of an armed $monitor
+  Event,    // a = condition (event functions joined by `or`), b = the controlled statement
 };
 
 struct HModule {
@@ -289,11 +293,13 @@ struct HModule {
   // comparison and a logical operation, | kSignedShape. It sizes a display field, a
   // concatenation, and in sema the operations on it.
   static constexpr uint32_t kSignedShape = 0x10000;
-  static constexpr uint32_t kSignedImm = 0x100;   // IntImm: b = the width | this
+  static constexpr uint32_t kSignedImm = 0x100;  // IntImm: b = the width | this
   static constexpr uint32_t widthOf(uint32_t shape) { return shape & 0xffff; }
-  static constexpr uint32_t commonShape(uint32_t x, uint32_t y) { return std::max(widthOf(x), widthOf(y)) | (x & y & kSignedShape); }
+  static constexpr uint32_t commonShape(uint32_t x, uint32_t y) {
+    return std::max(widthOf(x), widthOf(y)) | (x & y & kSignedShape);
+  }
   uint32_t shapeOf(HExprId e) const;
-  bool isTruth(HExprId e) const;   // the 0 or 1 of comparisons and logical operations, combined by & | ^ ?:
+  bool isTruth(HExprId e) const;  // the 0 or 1 of comparisons and logical operations, combined by & | ^ ?:
   NodeId nodeOf(HExprId e) const { return NodeId(exprs.at<ENode>(e.v)); }
   uint32_t portCount() const {
     uint32_t n = 0;
@@ -315,10 +321,10 @@ struct Hir {
 void dumpGlobals(const HGlobals& g, const StringInterner& strings, const InternPool& pool, std::string& out);
 void dumpModule(const HModule& m, const StringInterner& strings, const InternPool& pool, std::string& out);
 void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const InternPool& pool, std::string& out);
-void dumpParamValues(const HModule& m, const StringInterner& strings, std::string& out);   // --dump=consts
+void dumpParamValues(const HModule& m, const StringInterner& strings, std::string& out);  // --dump=consts
 std::string formatConst(const ConstValue& v, const StringInterner& strings);
 std::string formatRange(const HRange& r);
-std::string formatRanges(const HParam& p, const StringInterner& strings);   // every value-range clause of p, as written
+std::string formatRanges(const HParam& p, const StringInterner& strings);  // every value-range clause of p, as written
 // Every syntax node of `m`, by reference: for moving a module with its text.
 template <class F>
 void forEachNode(HModule& m, F&& f);

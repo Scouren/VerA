@@ -5,6 +5,7 @@
 // One HModule is self-contained: analysing or lowering module A never reads module B.
 // That is what makes modules the unit of incremental and parallel compilation.
 #pragma once
+#include <algorithm>
 #include <iterator>
 #include <string>
 #include <unordered_map>
@@ -105,7 +106,7 @@ struct HValueRange {
 struct HParam {
   Symbol name;
   Type type = Type::Real;
-  uint32_t longShape = 0;   // type Long: its width | 0x10000 if signed (0: 64 bits, signed)
+  uint32_t longShape = 0;   // an integer parameter's shape (HModule::shapeOf); 0: that of its type, signed
   bool local = false;       // a localparam (no instance or card overrides it)
   HExprId init;       // invalid for an array parameter (see elems)
   HRange range;       // the first `from` interval (what the OSDI table can express)
@@ -235,7 +236,9 @@ struct HModule {
   // Potential and Flow expressions written on a named branch (`I(br)`): expression id ->
   // index into branches. An access on nets (`I(a, b)`) is the unnamed branch of the pair.
   std::vector<std::pair<uint32_t, uint32_t>> accessBranch;
-  std::unordered_map<uint32_t, uint32_t> exprShape;   // integer expressions of fewer than 32 bits (a select, a concatenation) and unsigned quotients: expression id -> width, unsigned
+  // The shape (see shapeOf) of an Integer expression where its operation does not tell it: a
+  // select, a concatenation, an operation on operands of fewer than 32 bits. By expression id.
+  std::unordered_map<uint32_t, uint32_t> exprShape;
   uint32_t branchOf(HExprId e) const {
     for (const auto& [x, br] : accessBranch)
       if (x == e.v) return br;
@@ -282,6 +285,15 @@ struct HModule {
   Type type(HExprId e) const { return exprs.at<EType>(e.v); }
   uint32_t a(HExprId e) const { return exprs.at<EA>(e.v); }
   uint32_t b(HExprId e) const { return exprs.at<EB>(e.v); }
+  // The shape of an integer expression (IEEE 1364-2005 5.4.1, 5.5.1): its width in bits, 1 for a
+  // comparison and a logical operation, | kSignedShape. It sizes a display field, a
+  // concatenation, and in sema the operations on it.
+  static constexpr uint32_t kSignedShape = 0x10000;
+  static constexpr uint32_t kSignedImm = 0x100;   // IntImm: b = the width | this
+  static constexpr uint32_t widthOf(uint32_t shape) { return shape & 0xffff; }
+  static constexpr uint32_t commonShape(uint32_t x, uint32_t y) { return std::max(widthOf(x), widthOf(y)) | (x & y & kSignedShape); }
+  uint32_t shapeOf(HExprId e) const;
+  bool isTruth(HExprId e) const;   // the 0 or 1 of comparisons and logical operations, combined by & | ^ ?:
   NodeId nodeOf(HExprId e) const { return NodeId(exprs.at<ENode>(e.v)); }
   uint32_t portCount() const {
     uint32_t n = 0;

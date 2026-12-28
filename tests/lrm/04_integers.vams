@@ -1,0 +1,127 @@
+//@ check: cases
+// Integer expressions of analog code: width, signedness and value (LRM 3.2, 4.2; IEEE 1364-2005
+// 3.5.1, 5.4, 5.5). Every expected value follows from the rule, not from a run.
+`include "disciplines.vams"
+`define I(n,g,w) begin i = (g); $strobe("%s ok=%0d got=%0d want=%0d", n, i == (w), i, w); end
+`define R(n,g,w) begin x = (g); $strobe("%s ok=%0d got=%.17g want=%.17g", n, x == (w), x, w); end
+`define T(n,g,w) $strobe("%s ok=%0d want=%0d", n, ((g) ? 1 : 0) == (w), w);
+`define S(n,f,g,w) begin $sformat(s, f, g); $strobe("%s ok=%0d got=[%s] want=[%s]", n, s == (w), s, w); end
+
+//= comparison_is_an_integer ok -x verilog-a
+//! solve
+// LRM 4.2.1: the result of a relational or logical operator is an integer value, 0 or 1.
+module m(p); inout p; electrical p; integer i, a, b; real x, r;
+analog begin a = 3; b = 2; r = 1.5;
+  `R("negative factor", -5 * (a > b), -5.0)
+  `R("of reals", -5 * (r > 1.0), -5.0)
+  `R("negated", -(a > b), -1.0)
+  `R("difference", (a > b) - (a > 1) - 1, -1.0)
+  `R("sum", (a > b) + (a >= b) + !(a == b), 3.0)
+  `T("signed comparison", (a || b) <= -2147483647, 0)
+  `R("arms", r > 1.0 ? -3 : (a > b), -3.0)
+  `I("concatenated, one bit each", {a > b, a < b, 1'b1}, 5)
+  V(p) <+ 0.0;
+end endmodule
+
+//= integer_is_32_bits ok -x verilog-a
+//! solve
+// LRM 3.2: -2^31 to 2^31-1; what is beyond keeps its low 32 bits.
+module m(p); inout p; electrical p; parameter integer big = 3000000000; parameter integer least = -2147483648;
+integer i, a; real x; string s;
+analog begin
+  a = 3000000000;
+  `R("a literal beyond 31 bits", a, -1294967296.0)
+  `T("is negative", a > 0, 0)
+  `R("in a parameter", big, -1294967296.0)
+  `R("least integer", least, -2147483648.0)
+  `R("least integer, literal", -2147483648, -2147483648.0)
+  a = 32'hffffffff;
+  `R("all ones", a, -1.0)
+  `S("shown", "%0d", a, "-1")
+  a = -7;
+  a = (a & 32'hffffffff) ^ 1'b0;
+  `R("through unsigned operators", a, -7.0)
+  `R("the literal itself", 3000000000, 3000000000.0)
+  `R("complement", ~32'hffffffff, 0.0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= operand_context ok -x verilog-a
+//! solve
+// 1364 5.4.1, 5.5.2: an expression assigned to an integer has 32 bits; on its own it has the
+// width of its operands. One unsigned operand makes every operand unsigned.
+module m(p); inout p; electrical p; integer i, a; real x;
+analog begin a = -7;
+  `I("carry kept", 8'd200 + 8'd100, 300)
+  `R("carry lost", 8'd200 + 8'd100, 44.0)
+  `T("carry lost in a comparison", 8'd200 + 8'd100 > 8'd50, 0)
+  `I("signed operand zero-extended", 4'h8 * 8'shff, 2040)
+  `I("the same, negated", -(8'hff * 1'sh1), -255)
+  `I("signed only", 8'shff + 4'sh1, 0)
+  `I("complement, 32 bits", ~8'hff, -256)
+  `T("complement, 8 bits", ~8'hff, 0)
+  `R("8 bits shifted", 8'hff << 4, 240.0)
+  `I("32 bits shifted", 8'hff << 4, 4080)
+  `I("arms", a < 0 ? 16'shffff : 16'h0, 65535)
+  `I("unsigned quotient", (a / 2 + 32'h0) >> 28, 7)
+  `R("unsigned remainder", 32'hffffffff % 10, 5.0)
+  `T("unsigned order", a > 32'h1, 1)
+  `T("signed order", a > 32'sh1, 0)
+  `R("unsigned difference", 32'h1 - 4'sh8, 4294967289.0)
+  `I("power of the left operand's width", (8'd2 ** 8'd8) + 1, 257)
+  `R("power on its own", 8'd2 ** 8'd8, 0.0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= constants_and_run_time_agree ok -x verilog-a
+//! solve
+// The same expressions as parameter values and computed from variables.
+module m(p); inout p; electrical p;
+parameter integer c1 = 4'h8 * 8'shff, c2 = (-3 >> 31) ? 16'shffff : 16'h8000, c3 = -8 >>> 1, c4 = (-8 >>> 1) | 32'h0;
+parameter real r1 = -5 * (3 > 2), r2 = 8'd200 + 8'd100, r3 = 32'hffffffff, r4 = (-33 + 0) / 3;
+parameter u = 32'hffffffff;
+integer i, a, b, c; real x;
+analog begin a = -3; b = 2; c = 3;
+  `I("product", 4'h8 * 8'shff, c1) `I("arms", (a >> 31) ? 16'shffff : 16'h8000, c2)
+  `I("c1", c1, 2040) `I("c2", c2, 65535) `I("signed >>>", c3, -4) `I("unsigned >>>", c4, 1073741824 - 4 + 1073741824)
+  `R("comparison", -5 * (c > b), r1) `R("sum", 8'd200 + 8'd100, r2) `R("unsigned", 32'hffffffff, r3) `R("r3", r3, 4294967295.0)
+  `R("an untyped parameter keeps the signedness of its value", u, 4294967295.0)
+  `R("r4", r4, -11.0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= shown_as_written ok -x verilog-a
+//! solve
+// 1364 17.1.1.2: a decimal field is as wide as the largest value of the expression, an unsigned one shows no sign.
+module m(p); inout p; electrical p; integer a; string s;
+analog begin a = -1;
+  `S("unsigned literal", "%0d", 32'hffffffff, "4294967295")
+  `S("unsigned expression", "%0d", a & 32'hffffffff, "4294967295")
+  `S("signed", "%0d", a, "-1")
+  `S("four bits", "%d", 4'd9 + 4'd1, "10")
+  `S("a comparison", "%d", a < 0, "1")
+  V(p) <+ 0.0;
+end endmodule
+
+//= short_circuit_constant ok -x verilog-a
+//! solve
+// LRM 4.2.3: the operand that && and || do not need is not evaluated, nor are its errors.
+module m(p); inout p; electrical p; parameter integer z = 0 && (1 / 0), y = 1 || (1 % 0), w = 1 ? 3 : 1 / 0; integer i;
+analog begin `I("and", z, 0) `I("or", y, 1) `I("arm", w, 3) V(p) <+ 0.0; end endmodule
+
+//= rej_constant_division reject VA0402 -x verilog-a
+module m(p); inout p; electrical p; parameter integer z = 1 && (1 / 0); analog V(p) <+ z; endmodule
+
+//= index_adds_variables ok -x verilog-a
+//! solve
+// An index whose call keeps a hidden seed variable.
+module m(p); inout p; electrical p; integer a[0:2], i, k;
+analog begin
+  for (k = 0; k < 3; k = k + 1) a[k] = 4;
+  a[abs($random(9)) % 3] = 4;
+  `I("element", a[abs($random(7)) % 3], 4)
+  V(p) <+ 0.0;
+end endmodule
+
+//= rej_replication_count reject VA0633 -x verilog-a
+module m(p); inout p; electrical p; integer i; analog begin i = {1e300{1'b1}}; V(p) <+ i; end endmodule

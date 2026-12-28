@@ -10,12 +10,12 @@ namespace {
 
 using Result = std::expected<ConstValue, ConstEvalError>;
 
-// LongNorm: the low `width` bits of v, extended by the signedness (b = width | 0x10000 if signed).
-int64_t normLong(int64_t v, uint32_t b) {
-  uint32_t w = b & 0xffff;
+// LongNorm: the low bits of v that `shape` has, extended by its signedness.
+int64_t normLong(int64_t v, uint32_t shape) {
+  const uint32_t w = HModule::widthOf(shape);
   if (w >= 64 || w == 0) return v;
   uint64_t mask = (uint64_t(1) << w) - 1, u = static_cast<uint64_t>(v) & mask;
-  if ((b & 0x10000) && (u >> (w - 1)) & 1) u |= ~mask;
+  if ((shape & HModule::kSignedShape) && (u >> (w - 1)) & 1) u |= ~mask;
   return static_cast<int64_t>(u);
 }
 
@@ -42,8 +42,7 @@ struct Evaluator {
       case HOp::ParamRef:
         if (m.a(e) >= params.size() || params[m.a(e)].type == Type::Error) return poisoned();
         return params[m.a(e)];
-      case HOp::IntImm:   // b = 0: a plain integer; else its width in bits and 0x100 if signed
-        if (m.b(e) != 0 && !(m.b(e) & 0x100)) return ConstValue::integer(static_cast<int64_t>(m.a(e)));
+      case HOp::IntImm:
         return ConstValue::integer(static_cast<int32_t>(m.a(e)));
       case HOp::VarIndex:
       case HOp::UserCall:
@@ -87,6 +86,15 @@ struct Evaluator {
           default: return ConstValue::integer(x->type == Type::Integer ? x->i : realToInt32(x->r));
         }
       }
+      case HOp::LogAnd:
+      case HOp::LogOr: {   // the second operand is not evaluated if the first decides (LRM 4.2.3)
+        for (uint32_t operand : {m.a(e), m.b(e)}) {
+          Result x = eval(HExprId(operand));
+          if (!x) return x;
+          if ((x->asReal() != 0.0) == (op == HOp::LogOr)) return ConstValue::integer(op == HOp::LogOr);
+        }
+        return ConstValue::integer(op == HOp::LogAnd);
+      }
       case HOp::Add:
       case HOp::Sub:
       case HOp::Mul:
@@ -99,8 +107,6 @@ struct Evaluator {
       case HOp::CmpGe:
       case HOp::CmpEq:
       case HOp::CmpNe:
-      case HOp::LogAnd:
-      case HOp::LogOr:
       case HOp::BitAnd:
       case HOp::BitOr:
       case HOp::BitXor:
@@ -136,8 +142,6 @@ struct Evaluator {
             case HOp::CmpGe: return ConstValue::wide(a >= b);
             case HOp::CmpEq: return ConstValue::wide(a == b);
             case HOp::CmpNe: return ConstValue::wide(a != b);
-            case HOp::LogAnd: return ConstValue::wide(a != 0 && b != 0);
-            case HOp::LogOr: return ConstValue::wide(a != 0 || b != 0);
             case HOp::BitAnd: return ConstValue::wide(a & b);
             case HOp::BitOr: return ConstValue::wide(a | b);
             case HOp::BitXor: return ConstValue::wide(a ^ b);
@@ -173,11 +177,10 @@ struct Evaluator {
           case HOp::CmpGe: out = ConstValue::integer(a >= b); break;
           case HOp::CmpEq: out = ConstValue::integer(a == b); break;
           case HOp::CmpNe: out = ConstValue::integer(a != b); break;
-          case HOp::LogAnd: out = ConstValue::integer(a != 0.0 && b != 0.0); break;
-          case HOp::LogOr: out = ConstValue::integer(a != 0.0 || b != 0.0); break;
           case HOp::BitAnd: out = ConstValue::integer(x->i & y->i); break;
           case HOp::BitOr: out = ConstValue::integer(x->i | y->i); break;
-          default: out = ConstValue::integer(x->i ^ y->i); break;
+          case HOp::BitXor: out = ConstValue::integer(x->i ^ y->i); break;
+          default: std::unreachable();   // the shifts and the unsigned division are of type Long
         }
         return convertConst(out, type);
       }

@@ -31,6 +31,53 @@ std::string formatRange(const HRange& r) {
   return std::string(r.loInclusive ? "[" : "(") + formatReal(r.lo) + ":" + formatReal(r.hi) + (r.hiInclusive ? "]" : ")");
 }
 
+bool HModule::isTruth(HExprId e) const {
+  switch (op(e)) {
+    case HOp::CmpLt:
+    case HOp::CmpLe:
+    case HOp::CmpGt:
+    case HOp::CmpGe:
+    case HOp::CmpEq:
+    case HOp::CmpNe:
+    case HOp::LogAnd:
+    case HOp::LogOr:
+    case HOp::LogNot: return true;
+    case HOp::Cvt: return type(HExprId(a(e))) != Type::Real && isTruth(HExprId(a(e)));
+    case HOp::BitAnd:
+    case HOp::BitOr:
+    case HOp::BitXor: return isTruth(HExprId(b(e))) && isTruth(HExprId(a(e)));
+    case HOp::Select: return isTruth(HExprId(extra[b(e) + 1])) && isTruth(HExprId(extra[b(e)]));
+    default: return false;
+  }
+}
+
+uint32_t HModule::shapeOf(HExprId e) const {
+  if (auto it = exprShape.find(e.v); it != exprShape.end()) return it->second;
+  const uint32_t ofType = (type(e) == Type::Long ? 64 : 32) | kSignedShape;
+  auto operand = [&](uint32_t x) { return isTruth(HExprId(x)) ? 32 | kSignedShape : shapeOf(HExprId(x)); };   // in arithmetic a truth is an integer value
+  if (type(e) == Type::Integer && isTruth(e)) return 1;
+  switch (op(e)) {
+    case HOp::IntImm: return b(e) == 0 ? ofType : (b(e) & (kSignedImm - 1)) | (b(e) & kSignedImm ? kSignedShape : 0);
+    case HOp::LongNorm: return b(e);
+    case HOp::Const: return type(e) == Type::Long && b(e) != 0 ? b(e) : ofType;
+    case HOp::ParamRef: return params[a(e)].longShape != 0 ? params[a(e)].longShape : ofType;
+    case HOp::Bitcast: return 64;
+    case HOp::Neg:
+    case HOp::BitNot: return operand(a(e));
+    case HOp::Add:
+    case HOp::Sub:
+    case HOp::Mul:
+    case HOp::Div:
+    case HOp::Mod:
+    case HOp::BitAnd:
+    case HOp::BitOr:
+    case HOp::BitXor: return commonShape(operand(a(e)), operand(b(e)));
+    case HOp::Select: return commonShape(operand(extra[b(e)]), operand(extra[b(e) + 1]));
+    case HOp::Call: return static_cast<Builtin>(a(e)) == Builtin::KnownBits ? shapeOf(HExprId(extra[b(e) + 1])) : ofType;   // the plane of its values
+    default: return ofType;
+  }
+}
+
 bool HParam::allows(const ConstValue& v) const {
   if (v.type == Type::String) {
     auto in = [&](const std::vector<Symbol>& set) { return std::find(set.begin(), set.end(), v.s) != set.end(); };

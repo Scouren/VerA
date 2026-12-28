@@ -44,100 +44,98 @@ void Analyzer::concatError(NodeId n, const std::string& what, const char* label)
 
 bool Analyzer::catItems(NodeId n, Ctx& c, ScratchVec<CatItem>& out) {
   n = unwrap(n);
+  if (ast_.kind(n) == NodeKind::Replicate) return replicated(n, c, out);
   if (ast_.kind(n) == NodeKind::Concat) {
     bool ok = true;
-    for (uint32_t ch : ast_.list(n)) {
-      NodeId cn = unwrap(NodeId(ch));
-      if (ast_.kind(cn) == NodeKind::Concat || ast_.kind(cn) == NodeKind::Replicate) {
-        ok = catItems(cn, c, out) && ok;
-        continue;
-      }
-      if (c.fourState && fourStateOperand(cn)) {
-        Planes p = planes(cn, c);
-        if (!p.ok)
-          ok = false;
-        else
-          out.push_back(CatItem{p.a, cn, false, p.b, p.width});
-        continue;
-      }
-      Ctx plain = c;
-      plain.fourState = plain.lowBits = plain.wide = false;
-      HExprId e = expr(cn, plain);
-      if (isError(e))
-        ok = false;
-      else
-        out.push_back(CatItem{e, cn});
-    }
+    for (uint32_t item : ast_.list(n)) ok = catItems(NodeId(item), c, out) && ok;
     return ok;
   }
-  // Replicate: lhs = count, rhs = Concat
+  if (c.fourState && fourStateOperand(n)) {
+    const Planes p = planes(n, c);
+    if (p.ok) out.push_back(CatItem{p.a, n, false, p.b, p.width});
+    return p.ok;
+  }
   Ctx plain = c;
   plain.fourState = plain.lowBits = plain.wide = false;
-  HExprId count = expr(ast_.lhsNode(n), plain);
+  const HExprId e = expr(n, plain);
+  if (!isError(e)) out.push_back(CatItem{e, n});
+  return !isError(e);
+}
+
+// {count{a, b}}
+bool Analyzer::replicated(NodeId n, Ctx& c, ScratchVec<CatItem>& out) {
+  const NodeId countNode = ast_.lhsNode(n);
+  Ctx plain = c;
+  plain.fourState = plain.lowBits = plain.wide = false;
+  const HExprId count = expr(countNode, plain);
   ScratchVec<CatItem> inner;
-  bool ok = catItems(ast_.rhsNode(n), c, inner);
-  if (isError(count) || !ok) return false;
-  if (!numeric(count)) return false;
-  if (auto v = quietConst(count); v && v->isNumeric() && !usesParam(count)) {
-    const int64_t k = v->type == Type::Real ? realToInt64(v->r) : v->i;  // LRM 4.2.1.1
-    if (k < 0) {
-      concatError(ast_.lhsNode(n), "a replication count is not negative (it is " + std::to_string(k) + ")",
-                  "the count");
+  if (!catItems(ast_.rhsNode(n), c, inner) || isError(count) || !numeric(count)) return false;
+  auto isString = [&](const CatItem& it) {
+    return it.e.valid() && m_.type(it.e) == Type::String;
+  };
+  const auto known = usesParam(count) ? std::nullopt : quietConst(count);
+  if (!known || !known->isNumeric()) {  // strings only
+    if (m_.type(count) != Type::Integer) {
+      concatError(countNode, "a replication count known only during simulation is an integer", "a real count here");
       return false;
     }
-    if (k > 1'000'000 || static_cast<size_t>(k) * inner.size() > 1'000'000) {
-      concatError(ast_.lhsNode(n), "a replication of more than 1000000 operands", "the count");
-      return false;
-    }
-    if (k > 1 && !c.fourState && std::ranges::any_of(inner, [&](const CatItem& it) {
-          return it.e.valid() && !it.noBits && m_.type(it.e) != Type::String && actsWhenEvaluated(it.e);
-        })) {
-      // The operands are evaluated once (IEEE 1364-2005 5.1.14): side by side, times the number with a 1 where each copy starts.
-      uint32_t w = 0;
-      const HExprId once = joinItems(inner, n, true, nullptr, &w);
-      if (isError(once)) return false;
-      const uint64_t total = static_cast<uint64_t>(w) * static_cast<uint64_t>(k);
-      if (total > 64 && !c.lowBits) return tooManyBits(n, total), false;
-      uint64_t copies = 0;
-      for (uint64_t at = 0, j = 0; j < static_cast<uint64_t>(k) && at < 64; ++j, at += w) copies |= uint64_t(1) << at;
-      const uint32_t shape = total > 32 ? 64 : 32;
-      const HExprId value =
-          shape == 64 ? longOp(HOp::Mul, unsignedBits(once), longConst(static_cast<int64_t>(copies), 64, n), n)
-                      : add(HOp::Mul, Type::Integer, once.v, intImm(static_cast<int32_t>(copies), n).v, n);
-      out.push_back(CatItem{value, n, false, {}, static_cast<uint32_t>(std::min<uint64_t>(total, 0xffff))});
-      return true;
-    }
-    for (int64_t j = 0; j < k; ++j) out.insert(out.end(), inner.begin(), inner.end());
-    if (k == 0) {  // a zero replication: no bits, but it was written, and its operands are evaluated once
-      // Of a string that is no literal: the empty string (LRM 3.3, Table 3-3).
-      for (const CatItem& it : inner)
-        if (it.e.valid() && m_.type(it.e) == Type::String && !isStringLiteral(it.e)) {
-          HExprId s = stringCat(inner, n);
-          if (isError(s)) return false;
-          HExprId none = add(HOp::Const, Type::Integer, c_.pool.getInt(0).v, 0, n);
-          out.push_back(CatItem{callOf(Builtin::StrRepeat, Type::String, {s.v, none.v}, n), n});
-          return true;
-        }
-      out.push_back(CatItem{HExprId(), n});
-      for (const CatItem& it : inner)
-        if (it.e.valid() && m_.type(it.e) != Type::String && !isConstant(it.e))
-          out.push_back(CatItem{it.e, it.node, true});
-    }
-    return true;
-  }
-  // A count known only at run time (or set by a parameter): strings only.
-  if (m_.type(count) != Type::Integer) {
-    concatError(ast_.lhsNode(n), "a replication count known only during simulation is an integer", "a real count here");
-    return false;
-  }
-  for (const CatItem& it : inner)
-    if (it.e.valid() && m_.type(it.e) != Type::String) {
+    if (std::ranges::any_of(inner, [&](const CatItem& it) { return it.e.valid() && !isString(it); })) {
       concatError(n, "the count of an integer replication is a constant", "known only during simulation");
       return false;
     }
-  HExprId s = stringCat(inner, n);
+    return repeatedString(inner, count, n, out);
+  }
+  const int64_t k = known->type == Type::Real ? realToInt64(known->r) : known->i;  // LRM 4.2.1.1
+  if (k < 0) {
+    concatError(countNode, "a replication count is not negative (it is " + std::to_string(k) + ")", "the count");
+    return false;
+  }
+  if (k > 1'000'000 || static_cast<size_t>(k) * inner.size() > 1'000'000) {
+    concatError(countNode, "a replication of more than 1000000 operands", "the count");
+    return false;
+  }
+  if (k == 0) {  // no bits, but it was written, and its operands are evaluated once
+    // Of a string that is no literal: the empty string (LRM 3.3, Table 3-3).
+    if (std::ranges::any_of(inner, [&](const CatItem& it) { return isString(it) && !isStringLiteral(it.e); }))
+      return repeatedString(inner, add(HOp::Const, Type::Integer, c_.pool.getInt(0).v, 0, n), n, out);
+    out.push_back(CatItem{HExprId(), n});
+    for (const CatItem& it : inner)
+      if (it.e.valid() && !isString(it) && !isConstant(it.e)) out.push_back(CatItem{it.e, it.node, true});
+    return true;
+  }
+  if (k > 1 && !c.fourState && std::ranges::any_of(inner, [&](const CatItem& it) {
+        return it.e.valid() && !it.noBits && !isString(it) && actsWhenEvaluated(it.e);
+      }))
+    return copiedOnce(inner, static_cast<uint64_t>(k), n, c, out);
+  for (int64_t j = 0; j < k; ++j) out.insert(out.end(), inner.begin(), inner.end());
+  return true;
+}
+
+bool Analyzer::repeatedString(const ScratchVec<CatItem>& items, HExprId count, NodeId n, ScratchVec<CatItem>& out) {
+  const HExprId s = stringCat(items, n);
   if (isError(s)) return false;
   out.push_back(CatItem{callOf(Builtin::StrRepeat, Type::String, {s.v, count.v}, n), n});
+  return true;
+}
+
+// k copies of operands that are evaluated once (IEEE 1364-2005 5.1.14): side by side, times the number with a 1 where
+// each copy starts.
+bool Analyzer::copiedOnce(const ScratchVec<CatItem>& items, uint64_t k, NodeId n, const Ctx& c,
+                          ScratchVec<CatItem>& out) {
+  uint32_t width = 0;
+  const HExprId once = joinItems(items, n, true, nullptr, &width);
+  if (isError(once)) return false;
+  const uint64_t total = width * k;
+  if (total > 64 && !c.lowBits) {
+    tooManyBits(n, total);
+    return false;
+  }
+  uint64_t copies = 0;
+  for (uint64_t at = 0, j = 0; j < k && at < 64; ++j, at += width) copies |= uint64_t(1) << at;
+  const HExprId value = total > 32
+                            ? longOp(HOp::Mul, unsignedBits(once), longConst(static_cast<int64_t>(copies), 64, n), n)
+                            : add(HOp::Mul, Type::Integer, once.v, intImm(static_cast<int32_t>(copies), n).v, n);
+  out.push_back(CatItem{value, n, false, {}, static_cast<uint32_t>(std::min<uint64_t>(total, 0xffff))});
   return true;
 }
 

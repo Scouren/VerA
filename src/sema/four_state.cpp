@@ -393,12 +393,11 @@ HExprId Analyzer::mixedBits(NodeId n, bool isWord, Ctx& c0) {
   auto next = [&] {
     return at < args.size() ? toInt(expr(NodeId(args[at++]), c)) : errorExpr(n);
   };
-  auto op = [&](HOp o, HExprId x, HExprId y) {
-    return add(o, Type::Integer, x.v, y.v, n);
-  };
-  auto imm = [&](int64_t v) {
+  auto imm = [&](uint32_t v) {
     return intImm(static_cast<int32_t>(v), n);
   };
+  MixedCells m;
+  m.node = n;
   HExprId low = isWord ? HExprId() : next();
   const HExprId countExpr = next();
   ConstValue count;
@@ -410,87 +409,119 @@ HExprId Analyzer::mixedBits(NodeId n, bool isWord, Ctx& c0) {
     return errorExpr(n);
   }
   const bool wholeWord = isWord && count.i == 0;
-  const HExprId width = wholeWord ? HExprId() : next();
-  if (!wholeWord && isError(width)) return errorExpr(n);
-  ScratchVec<uint32_t> cells;
+  if (!wholeWord) m.width = next();
+  if (!wholeWord && isError(m.width)) return errorExpr(n);
   for (; at < args.size() && ast_.kind(NodeId(args[at])) == NodeKind::Ident; ++at) {
-    const Entity* v = scope_.find(sym(ast_.mainToken(NodeId(args[at]))));
-    if (!v || v->kind != Entity::Var || str(m_.vars[v->index].name).find("$mx") == std::string::npos)
+    const Entity* e = scope_.find(sym(ast_.mainToken(NodeId(args[at]))));
+    if (!e || e->kind != Entity::Var || str(m_.vars[e->index].name).find("$mx") == std::string::npos)
       break;  // an index
-    m_.vars[v->index].read = true;
-    cells.push_back(v->index);
+    m_.vars[e->index].read = true;
+    m.cells.push_back(e->index);
   }
-  if (cells.size() < 2 || cells.size() % 2) return selectWidth(n);
-  const std::vector<HDim> dims = m_.vars[cells[0]].dims;
-  const bool pieces = !wholeWord && cells.size() == 2 && isPieces(cells[0]);  // a dimension for the pieces of 31 bits
-  ScratchVec<HExprId> idx;
+  if (m.cells.size() < 2 || m.cells.size() % 2 != 0) return selectWidth(n);
+  m.pieces = !wholeWord && m.cells.size() == 2 && isPieces(m.cells[0]);
   HExprId inArray;  // the word is one of the array's
   if (isWord) {
-    const size_t rank = dims.size() - pieces;
+    const size_t rank = m_.vars[m.cells[0]].dims.size() - m.pieces;
     for (size_t k = 0; k < rank; ++k) {
-      idx.push_back(next());
-      if (isError(idx.back())) return errorExpr(n);
+      m.word.push_back(next());
+      if (isError(m.word.back())) return errorExpr(n);
     }
-    ScratchVec<HExprId> safe;
-    for (size_t k = 0; k < rank; ++k) {
-      const int64_t lo = std::min(dims[k].left, dims[k].right), hi = std::max(dims[k].left, dims[k].right);
-      const HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, idx[k], imm(lo)), op(HOp::CmpLe, idx[k], imm(hi)));
-      inArray = k ? op(HOp::LogAnd, inArray, in) : in;
-      safe.push_back(select(in, idx[k], imm(lo), Type::Integer, n));
-    }
-    idx = safe;
+    inArray = guardWord(m);
   }
-  auto cellAt = [&](uint32_t var, HExprId piece) {  // piece: which 31 bits, of an array of them
-    if (piece.valid()) idx.push_back(piece);
-    const std::vector<HDim>& d = m_.vars[var].dims;
-    const HExprId e =
-        d.empty() ? add(HOp::VarRef, Type::Integer, var, 0, n)
-                  : add(HOp::VarIndex, Type::Integer, var, (d.size() == 1 ? idx[0] : flatIndex(d, idx, n)).v, n);
-    if (piece.valid()) idx.pop_back();
-    return e;
+  auto inWord = [&](HExprId value, uint32_t bits) {  // x, all ones in both planes, for a word outside the array
+    return inArray.valid() ? select(inArray, value, imm(lowMask(bits)), Type::Integer, n) : value;
   };
   if (wholeWord) {
     const uint32_t w = at + 1 < args.size() ? mixedWidthArg(args.subspan(at), c) : 0;
-    const int32_t all = w >= 1 && w < 32 ? static_cast<int32_t>((uint32_t(1) << w) - 1) : -1;
-    return knownBits(select(inArray, cellAt(cells[0], HExprId()), imm(all), Type::Integer, n),
-                     select(inArray, cellAt(cells[1], HExprId()), imm(all), Type::Integer, n), w, n);
+    const uint32_t bits = w == 0 ? 32 : w;
+    const HExprId a = inWord(mixedCell(m, 0, {}), bits);
+    return knownBits(a, inWord(mixedCell(m, 1, {}), bits), w, n);
   }
   if (isWord) low = next();
   if (isError(low)) return errorExpr(n);
   const uint32_t bits = static_cast<uint32_t>(count.i);
-  const int32_t all = static_cast<int32_t>((uint32_t(1) << bits) - 1);
+  const bool onePair = m.cells.size() == 2 && !m.pieces && !c0.fourState;
+  const auto [a, b] = onePair ? cellBits(m, low, bits) : gatheredBits(m, low, bits);
+  const HExprId ones = inWord(a, bits), unknown = inWord(b, bits);
+  return knownBits(sizedResult(ones, bits, false), unknown, bits, n);
+}
+
+// Makes the indices of a word safe to read with; the condition that they are inside the array.
+HExprId Analyzer::guardWord(MixedCells& m) {
+  const NodeId n = m.node;
+  const std::vector<HDim> dims = m_.vars[m.cells[0]].dims;
+  auto op = [&](HOp o, HExprId x, HExprId y) {
+    return add(o, Type::Integer, x.v, y.v, n);
+  };
+  HExprId inArray;
+  ScratchVec<HExprId> safe;
+  for (size_t k = 0; k < m.word.size(); ++k) {
+    const int32_t first = static_cast<int32_t>(std::min(dims[k].left, dims[k].right));
+    const int32_t last = static_cast<int32_t>(std::max(dims[k].left, dims[k].right));
+    const HExprId above = op(HOp::CmpGe, m.word[k], intImm(first, n));
+    const HExprId in = op(HOp::LogAnd, above, op(HOp::CmpLe, m.word[k], intImm(last, n)));
+    inArray = k ? op(HOp::LogAnd, inArray, in) : in;
+    safe.push_back(select(in, m.word[k], intImm(first, n), Type::Integer, n));
+  }
+  m.word = safe;
+  return inArray;
+}
+
+// The value of cell `k`; `piece`: which 31 bits, of an array of them.
+HExprId Analyzer::mixedCell(const MixedCells& m, size_t k, HExprId piece) {
+  const uint32_t var = m.cells[k];
+  const std::vector<HDim> dims = m_.vars[var].dims;
+  if (dims.empty()) return add(HOp::VarRef, Type::Integer, var, 0, m.node);
+  ScratchVec<HExprId> index = m.word;
+  if (piece.valid()) index.push_back(piece);
+  const HExprId at = dims.size() == 1 ? index[0] : flatIndex(dims, index, m.node);
+  return add(HOp::VarIndex, Type::Integer, var, at.v, m.node);
+}
+
+// `bits` bits from `low` on of one pair of cells: at once.
+std::pair<HExprId, HExprId> Analyzer::cellBits(const MixedCells& m, HExprId low, uint32_t bits) {
+  const NodeId n = m.node;
+  auto op = [&](HOp o, HExprId x, HExprId y) {
+    return add(o, Type::Integer, x.v, y.v, n);
+  };
+  const HExprId start = op(HOp::CmpGe, low, intImm(0, n));
+  const HExprId end = op(HOp::Add, low, intImm(static_cast<int32_t>(bits), n));
+  const HExprId inside = op(HOp::LogAnd, start, op(HOp::CmpLe, end, m.width));
+  const HExprId a = selectBits(n, mixedCell(m, 0, {}), low, bits);
+  const HExprId b = selectBits(n, mixedCell(m, 1, {}), low, bits);
+  return {a, select(inside, b, intImm(static_cast<int32_t>(lowMask(bits)), n), Type::Integer, n)};
+}
+
+// The same bit by bit, each from the pair of cells or the piece that holds it; x outside the vector.
+std::pair<HExprId, HExprId> Analyzer::gatheredBits(const MixedCells& m, HExprId low, uint32_t bits) {
+  const NodeId n = m.node;
+  auto op = [&](HOp o, HExprId x, HExprId y) {
+    return add(o, Type::Integer, x.v, y.v, n);
+  };
+  auto imm = [&](int32_t v) {
+    return intImm(v, n);
+  };
+  const int32_t per = m.cells.size() == 2 && !m.pieces ? 32 : 31;  // bits of a cell
   HExprId plane[2];
-  if (cells.size() == 2 && !pieces && !c0.fourState) {  // one pair: the bits at once
-    const HExprId inside =
-        op(HOp::LogAnd, op(HOp::CmpGe, low, imm(0)), op(HOp::CmpLe, op(HOp::Add, low, imm(bits)), width));
-    plane[0] = selectBits(n, cellAt(cells[0], HExprId()), low, bits);
-    plane[1] = select(inside, selectBits(n, cellAt(cells[1], HExprId()), low, bits), imm(all), Type::Integer, n);
-  } else {
-    const int32_t per = cells.size() == 2 && !pieces ? 32 : 31;
-    for (uint32_t k = 0; k < bits; ++k) {
-      const HExprId where = k ? op(HOp::Add, low, imm(k)) : low;
-      const HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, where, imm(0)), op(HOp::CmpLt, where, width)),
-                    safe = select(inside, where, imm(0), Type::Integer, n);
-      const HExprId offset = pieces ? op(HOp::Mod, safe, imm(per)) : safe,
-                    piece = pieces ? op(HOp::Div, op(HOp::Sub, safe, offset), imm(per)) : HExprId();
-      for (int side = 0; side < 2; ++side) {
-        HExprId bit = selectBits(n, cellAt(cells[static_cast<size_t>(side)], piece), offset, 1);
-        for (size_t j = 2; j < cells.size(); j += 2) {
-          const int32_t from = static_cast<int32_t>(j / 2) * per;
-          bit = select(
-              op(HOp::CmpGe, safe, imm(from)),
-              selectBits(n, cellAt(cells[j + static_cast<size_t>(side)], HExprId()), op(HOp::Sub, safe, imm(from)), 1),
-              bit, Type::Integer, n);
-        }
-        bit = select(inside, bit, imm(1), Type::Integer, n);
-        plane[side] = k ? op(HOp::BitOr, plane[side], op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
+  for (uint32_t k = 0; k < bits; ++k) {
+    const HExprId where = k ? op(HOp::Add, low, imm(static_cast<int32_t>(k))) : low;
+    const HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, where, imm(0)), op(HOp::CmpLt, where, m.width));
+    const HExprId safe = select(inside, where, imm(0), Type::Integer, n);
+    const HExprId offset = m.pieces ? op(HOp::Mod, safe, imm(per)) : safe;
+    const HExprId piece = m.pieces ? op(HOp::Div, op(HOp::Sub, safe, offset), imm(per)) : HExprId();
+    for (size_t side = 0; side < 2; ++side) {
+      HExprId bit = selectBits(n, mixedCell(m, side, piece), offset, 1);
+      for (size_t j = 2; j < m.cells.size(); j += 2) {
+        const HExprId from = imm(static_cast<int32_t>(j / 2) * per);
+        const HExprId higher = selectBits(n, mixedCell(m, j + side, {}), op(HOp::Sub, safe, from), 1);
+        bit = select(op(HOp::CmpGe, safe, from), higher, bit, Type::Integer, n);
       }
+      bit = select(inside, bit, imm(1), Type::Integer, n);
+      plane[side] = k ? op(HOp::BitOr, plane[side], op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
     }
   }
-  if (isWord)
-    for (HExprId& p : plane) p = select(inArray, p, imm(all), Type::Integer, n);
-  plane[0] = sizedResult(plane[0], bits, false);
-  return knownBits(plane[0], plane[1], bits, n);
+  return {plane[0], plane[1]};
 }
 
 // The digits of a `casez` (z, ?) or `casex` (also x) label that match anything: `care` has the

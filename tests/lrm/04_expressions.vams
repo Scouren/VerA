@@ -480,3 +480,15 @@ analog begin
   r = g(2.5, x); `C("rounded inside", x / 2, 1.5, 0)
   V(p) <+ 0.0;
 end endmodule
+
+//= rej_function_part_of_module_array reject VA0614 -x verilog-a
+// LRM 4.7.1: a function sees no variable of the module, in part either.
+module m(p); inout p; electrical p; real x[0:3];
+analog function real f; input a; real a; real y[0:1]; begin y = x[0:1]; f = y[0] + a; end endfunction
+analog begin x[0] = 1; V(p) <+ f(1.0) + x[0]; end endmodule
+
+//= simparam_default_is_real ok -x verilog-a
+//! solve
+// LRM 9.15: $simparam returns a real, its default too: no division of integers.
+module m(p); inout p; electrical p; parameter real q = $simparam("no_such_parameter", 1) / 2; real r;
+analog begin r = $simparam("no_such_parameter", 1) / 2; `C("parameter", q, 0.5, 0) `C("analog", r, 0.5, 0) V(p) <+ 0.0; end endmodule

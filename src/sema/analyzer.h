@@ -359,6 +359,12 @@ class Analyzer {
   // ---- functions.cpp ----
   IdSet recursiveCalls_;  // calls (their tokens) refused by itemOrder
   void functionDecl(NodeId n);
+  void digitalFunction(std::span<const uint32_t> parts);
+  void formals(NodeId decl, uint32_t fi, size_t mark);
+  void functionItem(NodeId n, uint32_t fi, size_t mark);
+  void checkFormals(uint32_t fi);
+  bool isVariable(HExprId e, const char* rule, const HFunction& f);
+  HExprId scalarActual(NodeId an, const HVar& formal, bool input, const std::string& what, const HFunction& f, Ctx& c);
   HExprId userCall(NodeId n, uint32_t fi, Ctx& c);
   void itemOrder(ScratchVec<uint32_t>& order);
 
@@ -372,14 +378,23 @@ class Analyzer {
   HExprId toReal(HExprId e);
   HExprId toInt(HExprId e);
   HExprId toType(HExprId e, Type t);
+  HExprId unaryExpr(NodeId n, Ctx& c);
+  HExprId ternaryExpr(NodeId n, Ctx& c);
+  HExprId basedNumber(NodeId n, Ctx& c);
+  HExprId elementExpr(NodeId n, Ctx& c);
+  HExprId partExpr(NodeId n, Ctx& c);
   HExprId reductionExpr(NodeId n, Ctx& c);
   HExprId operand(NodeId n, Ctx& c);
   HExprId requireInt(HExprId e);
   HExprId select(HExprId cond, HExprId a, HExprId b, Type t, NodeId n);
   HExprId derivedBinary(TK tok, HExprId l, HExprId r, NodeId n);
   HExprId binaryExpr(NodeId n, Ctx& c);
+  HExprId stringComparison(HOp op, HExprId l, HExprId r, NodeId n);
+  HExprId shiftOrCaseEquality(NodeId n, TK tok, Ctx& c);
   bool powDomainOk(HExprId l, HExprId r, NodeId n, const char* name);
   bool mathDomainOk(Builtin b, const ScratchVec<uint32_t>& ids, NodeId n);
+  HExprId notAValue(NodeId n, const char* kind, const char* label, const std::string& help = {});
+  HExprId undeclaredName(NodeId n, const Ctx& c);
   HExprId identExpr(NodeId n, Ctx& c, const Entity* named = nullptr);
   std::optional<ConstValue> quietConst(HExprId e);
 
@@ -460,6 +475,9 @@ class Analyzer {
   bool actsWhenEvaluated(HExprId e) const;
   void concatError(NodeId n, const std::string& what, const char* label);
   bool catItems(NodeId n, Ctx& c, ScratchVec<CatItem>& out);
+  bool replicated(NodeId n, Ctx& c, ScratchVec<CatItem>& out);
+  bool repeatedString(const ScratchVec<CatItem>& items, HExprId count, NodeId n, ScratchVec<CatItem>& out);
+  bool copiedOnce(const ScratchVec<CatItem>& items, uint64_t k, NodeId n, const Ctx& c, ScratchVec<CatItem>& out);
   HExprId stringCat(const ScratchVec<CatItem>& items, NodeId n);
   HExprId joinBits(const ScratchVec<Bits>& parts, uint64_t total, NodeId n);
   HExprId concatExpr(NodeId n, Ctx& c, Planes* four = nullptr);
@@ -494,7 +512,18 @@ class Analyzer {
   uint32_t mixedWidthArg(std::span<const uint32_t> args, Ctx& c);
   HExprId mixedValue(NodeId n, Ctx& c);
   HExprId cellElement(uint32_t var, HExprId index, NodeId n);
+  struct MixedCells {  // the variables that hold a discrete vector for analog code: pairs of planes, 31 bits each
+    NodeId node;
+    HExprId width;  // of the vector
+    ScratchVec<uint32_t> cells;
+    ScratchVec<HExprId> word;  // the indices of a word of an array
+    bool pieces = false;       // one pair of arrays, with a dimension for the pieces of 31 bits
+  };
   HExprId mixedBits(NodeId n, bool isWord, Ctx& c0);
+  HExprId guardWord(MixedCells& m);
+  HExprId mixedCell(const MixedCells& m, size_t k, HExprId piece);
+  std::pair<HExprId, HExprId> cellBits(const MixedCells& m, HExprId low, uint32_t bits);
+  std::pair<HExprId, HExprId> gatheredBits(const MixedCells& m, HExprId low, uint32_t bits);
   bool wildcardLabel(NodeId n, bool casex, uint64_t& care, uint64_t& value);
   HExprId maskConst(uint64_t bits, HExprId like, NodeId n);
 
@@ -562,6 +591,7 @@ class Analyzer {
       return k < ids.size() && !HExprId(ids[k]).valid() && !(k - 1 < 2 && vectors[k - 1].ok);
     }
   };
+  void wrongCount(NodeId call, std::string_view name, size_t least, size_t most, size_t got);
   HExprId wrongType(NodeId at, std::string_view wanted, HExprId got, const std::string& label = {});
   HExprId builtinArg(Builtin b, size_t index, NodeId an, Ctx& c);
   HExprId seedArg(Builtin b, NodeId an, Ctx& c);
@@ -763,6 +793,11 @@ class Analyzer {
   };
   ScratchVec<SeedInit> seedInits_;
   HStmtId taskEnable(NodeId n, Ctx& c);
+  bool displayArgs(std::span<const uint32_t> args, ScratchVec<uint32_t>& ids, Ctx& c);
+  HStmtId stringTask(NodeId n, Builtin b, Ctx& c);
+  HStmtId systemTask(NodeId n, SysTask task, Ctx& c);
+  bool taskArgsOk(SysTask task, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> args);
+  bool controlValueOk(SysTask task, HExprId e, NodeId at);
   void insertSeedInits();
   void appendMonitorChecks();
   HExprId displayed(HExprId e);

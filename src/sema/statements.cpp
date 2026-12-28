@@ -194,7 +194,7 @@ HExprId Analyzer::branchTarget(NodeId n, Ctx& c) {
     c_.diags.report(DiagId::SemaPortBranch, span(n))
         .arg(str(m_.nets[m_.a(target)].name))
         .arg("the flow through a port is only read, never contributed to")
-        .label("a port branch on the left of `" + std::string(text(ast_.lastToken(n) + 1)) + "`");
+        .label("a port branch is no target");
     return errorExpr(n);
   }
   if (m_.op(target) != HOp::Potential && m_.op(target) != HOp::Flow) return errorExpr(n);

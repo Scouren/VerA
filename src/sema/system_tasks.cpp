@@ -9,217 +9,185 @@
 namespace vams::sema {
 
 // ---- system tasks (language-neutral: analog blocks and digital processes alike) --------
-// EXTEND(systask): checks of a new system task's arguments go here.
 HStmtId Analyzer::taskEnable(NodeId n, Ctx& c) {
-  NodeId call = ast_.lhsNode(n);
-  auto err = [&] {
-    return errorStmt(n);
-  };
+  const NodeId call = ast_.lhsNode(n);
   if (ast_.kind(call) != NodeKind::Call) return errorStmt(n);
-  uint32_t tok = ast_.mainToken(call);
-  std::string_view name = text(tok);
-  std::span<const uint32_t> argNodes = ast_.list(call);
-  uint32_t found = c_.ts.kind(tok) == TK::SystemIdentifier ? findSysTask(name) : kNone32;
-  if (uint32_t fn = found == kNone32 ? findBuiltin(name) : kNone32;
-      fn != kNone32 && kBuiltins[fn].cls == BuiltinClass::Impure && (kBuiltins[fn].langs & langBit(c_.language))) {
-    Builtin b = static_cast<Builtin>(fn);
-    if (b != Builtin::SFormat && b != Builtin::SWrite) {  // a function called for its effect: the result is dropped
-      HExprId value = builtinCall(call, b, c);
-      if (isError(value)) return errorStmt(n);
-      return addStmt(HStmtKind::Assign, hiddenVar(m_.type(value), n, c.function), value.v, 0, n);
-    }
-    // $sformat(target, format, args...) / $swrite(target, args...): the text a display
-    // task would print is assigned to the string variable `target` (LRM 9.5.3).
-    if (argNodes.empty()) {
-      c_.diags.report(DiagId::SemaArgCount, span(call))
-          .arg(name)
-          .arg("at least 1")
-          .arg(0LL)
-          .label("the string variable to write is missing");
-      return errorStmt(n);
-    }
-    NodeId targetNode = unwrap(NodeId(argNodes[0]));
-    HExprId target = expr(targetNode, c);
-    if (!isError(target) && m_.op(target) != HOp::VarRef) {
-      c_.diags.report(DiagId::SemaAssignTarget, span(targetNode))
-          .arg("expression")
-          .arg(text(ast_.mainToken(targetNode)))
-          .label(std::string("`") + std::string(name) + "` writes into a string variable");
-      target = errorExpr(targetNode);
-    } else if (!isError(target) && m_.type(target) != Type::String) {
-      c_.diags.report(DiagId::SemaTypeMismatch, span(targetNode))
-          .arg("a string variable")
-          .arg(aType(m_.type(target)) + " variable")
-          .label(std::string("`") + std::string(name) + "` writes text here");
-      target = errorExpr(targetNode);
-    }
-    ScratchVec<uint32_t> ids;
-    bool bad = isError(target);
-    for (size_t i = 1; i < argNodes.size(); ++i) {
-      NodeId an = unwrap(NodeId(argNodes[i]));
-      HExprId e = ast_.kind(an) == NodeKind::EmptyArg ? HExprId() : displayed(expr(an, c));
-      bad = bad || (e.valid() && isError(e));
-      ids.push_back(e.v);
-    }
-    if (b == Builtin::SFormat &&
-        (ids.empty() || !HExprId(ids[0]).valid() || (!bad && m_.type(HExprId(ids[0])) != Type::String))) {
-      if (!bad)
-        c_.diags.report(DiagId::SemaTypeMismatch, span(call))
-            .arg("a format string")
-            .arg("something else")
-            .label("the second argument of `$sformat` is its format string");
-      bad = true;
-    }
-    if (bad || !checkDisplayArgs(ids, b == Builtin::SFormat)) return errorStmt(n);
-    HExprId text = callOf(b, Type::String, ids, n);
-    return addStmt(HStmtKind::Assign, m_.a(target), text.v, 0, n);
+  const uint32_t tok = ast_.mainToken(call);
+  const std::string_view name = text(tok);
+  const bool system = c_.ts.kind(tok) == TK::SystemIdentifier;
+  const uint32_t task = system ? findSysTask(name) : kNone32;
+  const uint32_t function = task == kNone32 ? findBuiltin(name) : kNone32;
+  if (function != kNone32 && kBuiltins[function].cls == BuiltinClass::Impure &&
+      (kBuiltins[function].langs & langBit(c_.language))) {
+    const Builtin b = static_cast<Builtin>(function);
+    if (b == Builtin::SFormat || b == Builtin::SWrite) return stringTask(n, b, c);
+    const HExprId value = builtinCall(call, b, c);  // a function called for its effect: the result is dropped
+    if (isError(value)) return errorStmt(n);
+    return addStmt(HStmtKind::Assign, hiddenVar(m_.type(value), n, c.function), value.v, 0, n);
   }
-  if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog)  // VPI hook: Verilog-AMS 12.32
-    if (auto u = vpi::findAnalogSystf(name)) {
+  if (system && c.mode == Ctx::Analog) {
+    if (const auto u = vpi::findAnalogSystf(name)) {  // VPI hook: Verilog-AMS 12.32
       ScratchVec<uint32_t> outs;
-      HExprId value = userSystf(call, *u, c, true, &outs);
+      const HExprId value = userSystf(call, *u, c, true, &outs);
       if (isError(value)) return errorStmt(n);
-      ScratchVec<uint32_t> ids{addStmt(HStmtKind::Assign, hiddenVar(Type::Real, n, c.function), value.v, 0, n).v};
-      ids.insert(ids.end(), outs.begin(), outs.end());
-      return blockOf(ids, n);
+      const uint32_t unused = hiddenVar(Type::Real, n, c.function);
+      outs.insert(outs.begin(), addStmt(HStmtKind::Assign, unused, value.v, 0, n).v);
+      return blockOf(outs, n);
     }
-  if (found == kNone32 && c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog &&
-      !standardSystfName(name)) {
-    if (isError(unregisteredSystf(call, c, true))) return errorStmt(n);
-    return blockOf({}, n);  // nothing runs
+    if (task == kNone32 && !standardSystfName(name))  // nothing runs
+      return isError(unregisteredSystf(call, c, true)) ? errorStmt(n) : blockOf({}, n);
   }
-  if (found == kNone32 && c_.ts.kind(tok) == TK::Identifier &&
-      c.mode == Ctx::Analog) {  // A.6.4: analog statements enable system tasks only
+  if (task != kNone32) return systemTask(n, static_cast<SysTask>(task), c);
+  if (!system && c.mode == Ctx::Analog) {
     c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok))
         .arg("an enable of the user task `" + std::string(name) + "`")
         .arg("an analog block")
         .label("an analog statement enables only system tasks (LRM A.6.4, A.6.9)");
-    for (uint32_t a : argNodes) expr(NodeId(a), c);
-    return errorStmt(n);
-  }
-  if (found == kNone32) {
+  } else {
     auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
     d.arg(name).label("not a system task this compiler knows");
     std::vector<std::string_view> names;
     for (const SysTaskInfo& ti : kSysTasks) names.push_back(ti.spelling);
-    std::string guess = closest(name, names);
-    if (!guess.empty()) d.help("did you mean `" + guess + "`?");
-    for (uint32_t a : argNodes) expr(NodeId(a), c);  // still check the arguments
+    if (const std::string guess = closest(name, names); !guess.empty()) d.help("did you mean `" + guess + "`?");
+  }
+  for (uint32_t a : ast_.list(call)) expr(NodeId(a), c);
+  return errorStmt(n);
+}
+
+// The arguments of a task; an invalid expression: a null argument (`,,`). False if one is wrong.
+bool Analyzer::displayArgs(std::span<const uint32_t> args, ScratchVec<uint32_t>& ids, Ctx& c) {
+  bool ok = true;
+  for (uint32_t a : args) {
+    const NodeId an = unwrap(NodeId(a));
+    const HExprId e = ast_.kind(an) == NodeKind::EmptyArg ? HExprId() : displayed(expr(an, c));
+    ok = ok && !(e.valid() && isError(e));
+    ids.push_back(e.v);
+  }
+  return ok;
+}
+
+// $sformat(target, format, args...), $swrite(target, args...): the text a display task would print is assigned to the
+// string variable `target` (LRM 9.5.3).
+HStmtId Analyzer::stringTask(NodeId n, Builtin b, Ctx& c) {
+  const NodeId call = ast_.lhsNode(n);
+  const std::string name(text(ast_.mainToken(call)));
+  std::span<const uint32_t> args = ast_.list(call);
+  if (args.empty()) {
+    c_.diags.report(DiagId::SemaArgCount, span(call))
+        .arg(name)
+        .arg("at least 1")
+        .arg(0LL)
+        .label("the string variable to write is missing");
     return errorStmt(n);
   }
-  if (static_cast<SysTask>(found) == SysTask::Stop && c.initialTok != 0 &&
-      inAnalogInitial(c, DiagSpan::token(tok), "`$stop`"))
-    return errorStmt(n);  // LRM 9.7.2
-  SysTask task = static_cast<SysTask>(found);
+  const NodeId targetNode = unwrap(NodeId(args[0]));
+  const HExprId target = expr(targetNode, c);
+  bool ok = !isError(target);
+  if (ok && m_.op(target) != HOp::VarRef) {
+    c_.diags.report(DiagId::SemaAssignTarget, span(targetNode))
+        .arg("expression")
+        .arg(text(ast_.mainToken(targetNode)))
+        .label("`" + name + "` writes into a string variable");
+    ok = false;
+  } else if (ok && m_.type(target) != Type::String) {
+    c_.diags.report(DiagId::SemaTypeMismatch, span(targetNode))
+        .arg("a string variable")
+        .arg(aType(m_.type(target)) + " variable")
+        .label("`" + name + "` writes text here");
+    ok = false;
+  }
+  ScratchVec<uint32_t> ids;
+  ok = displayArgs(args.subspan(1), ids, c) && ok;
+  if (!ok) return errorStmt(n);
+  const bool format = b == Builtin::SFormat;
+  if (format && (ids.empty() || !HExprId(ids[0]).valid() || m_.type(HExprId(ids[0])) != Type::String)) {
+    c_.diags.report(DiagId::SemaTypeMismatch, span(call))
+        .arg("a format string")
+        .arg("something else")
+        .label("the second argument of `$sformat` is its format string");
+    return errorStmt(n);
+  }
+  if (!checkDisplayArgs(ids, format)) return errorStmt(n);
+  return addStmt(HStmtKind::Assign, m_.a(target), callOf(b, Type::String, ids, n).v, 0, n);
+}
+
+HStmtId Analyzer::systemTask(NodeId n, SysTask task, Ctx& c) {
+  const NodeId call = ast_.lhsNode(n);
+  const uint32_t tok = ast_.mainToken(call);
+  const std::string_view name = text(tok);
+  std::span<const uint32_t> args = ast_.list(call);
   const SysTaskInfo& ti = info(task);
+  if (task == SysTask::Stop && c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(tok), "`$stop`"))  // LRM 9.7.2
+    return errorStmt(n);
   // LRM 9.2: the tables say which tasks exist in the analog and in the digital context.
-  bool analogContext = c.mode == Ctx::Analog;
-  if ((ti.context == SysTaskContext::Digital && analogContext) ||
-      (ti.context == SysTaskContext::Analog && !analogContext)) {
+  const bool analog = c.mode == Ctx::Analog;
+  if (ti.context == (analog ? SysTaskContext::Digital : SysTaskContext::Analog)) {
     auto d = c_.diags.report(DiagId::SemaSysTaskContext, DiagSpan::token(tok));
     d.arg(name)
-        .arg(analogContext ? "the analog context" : "the digital context")
-        .label(analogContext ? "this task exists only in digital processes" : "this task exists only in analog blocks");
+        .arg(analog ? "the analog context" : "the digital context")
+        .label(analog ? "this task exists only in digital processes" : "this task exists only in analog blocks");
     if (ti.kind == SysTaskKind::Display && ti.radix != 'd')
       d.help(std::string("print the value with a `%") + ti.radix + "` conversion of `" +
              std::string(name.substr(0, name.size() - 1)) + "` instead");
-    for (uint32_t a : argNodes) expr(NodeId(a), c);
+    for (uint32_t a : args) expr(NodeId(a), c);
     return errorStmt(n);
   }
   ScratchVec<uint32_t> ids;
-  bool bad = false;
-  for (uint32_t a : argNodes) {
-    NodeId an = unwrap(NodeId(a));
-    HExprId e = ast_.kind(an) == NodeKind::EmptyArg ? HExprId() : displayed(expr(an, c));  // `,,`: a null argument
-    bad = bad || (e.valid() && isError(e));
-    ids.push_back(e.v);
-  }
-  if (argNodes.size() < ti.minArgs || argNodes.size() > ti.maxArgs) {
-    std::string want = ti.minArgs == ti.maxArgs ? std::to_string(ti.minArgs)
-                       : ti.maxArgs == 255      ? "at least " + std::to_string(ti.minArgs)
-                                                : std::to_string(ti.minArgs) + " to " + std::to_string(ti.maxArgs);
-    c_.diags.report(DiagId::SemaArgCount, span(call))
-        .arg(name)
-        .arg(want)
-        .arg(static_cast<long long>(argNodes.size()))
-        .label("wrong number of arguments");
+  const bool ok = displayArgs(args, ids, c);
+  if (args.size() < ti.minArgs || args.size() > ti.maxArgs) {
+    wrongCount(call, name, ti.minArgs, ti.maxArgs, args.size());
     return errorStmt(n);
   }
-  if (bad) return errorStmt(n);
-  if (ti.kind == SysTaskKind::Display || ti.kind == SysTaskKind::Severity || ti.kind == SysTaskKind::FileDisplay) {
-    // $fatal's first argument is its finish number and a file task's its descriptor: not something printed.
-    size_t first = (task == SysTask::Fatal && !ids.empty() && HExprId(ids[0]).valid() &&
-                    m_.type(HExprId(ids[0])) != Type::String) ||
-                           ti.kind == SysTaskKind::FileDisplay
-                       ? 1
-                       : 0;
-    if (ti.kind == SysTaskKind::FileDisplay && (!HExprId(ids[0]).valid() || !numeric(HExprId(ids[0]))))
-      return errorStmt(n);
-    if (ti.kind == SysTaskKind::FileDisplay &&
-        m_.type(HExprId(ids[0])) == Type::Real) {  // LRM 9.5.2: a descriptor is an integer
-      c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(argNodes[0])))
-          .arg("an integer file descriptor")
-          .arg("a real")
-          .label("a real is not a descriptor");
-      return errorStmt(n);
-    }
-    if (task == SysTask::Fatal && first == 1)  // LRM 9.7.3, Syntax 9-7: finish_number ::= 0 | 1 | 2
-      if (auto v = quietConst(HExprId(ids[0]));
-          v && v->isNumeric() && v->asReal() != 0.0 && v->asReal() != 1.0 && v->asReal() != 2.0) {
-        c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(argNodes[0])))
-            .arg(name)
-            .arg("finish_number")
-            .arg("must be 0, 1 or 2");
-        return errorStmt(n);
-      }
-    if (!checkDisplayArgs(std::span<const uint32_t>(ids).subspan(first), false)) return errorStmt(n);
-  } else {
-    for (uint32_t id : ids)
-      if (!HExprId(id).valid() || !numeric(HExprId(id))) return errorStmt(n);
-    if (ti.kind == SysTaskKind::FileControl && !ids.empty() && m_.type(HExprId(ids[0])) == Type::Real) {
-      c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(argNodes[0])))
-          .arg("an integer file descriptor")
-          .arg("a real")
-          .label("a real is not a descriptor");
-      return errorStmt(n);
-    }
-    // LRM 9.17.1, 9.17.2: $discontinuity(degree) takes a constant integer degree >= 0
-    // (-1 for a discontinuity of the step); $bound_step a non-negative step.
-    if ((task == SysTask::Discontinuity || task == SysTask::BoundStep) && !ids.empty()) {
-      HExprId a(ids[0]);
-      auto v = quietConst(a);
-      if (task == SysTask::Discontinuity && (!isConstant(a) || !v)) {
-        c_.diags.report(DiagId::SemaOperatorArgConstant, span(NodeId(argNodes[0]))).arg(name).arg("degree");
-        return errorStmt(n);
-      }
-      if (v && v->isNumeric()) {
-        double d = v->asReal();
-        if (task == SysTask::Discontinuity && (d < -1.0 || d != std::trunc(d) || d > 2147483647.0)) {
-          c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(argNodes[0])))
-              .arg(name)
-              .arg("degree")
-              .arg("must be an integer from -1 up");
-          return errorStmt(n);
-        }
-        if (task == SysTask::BoundStep && d < 0.0) {
-          c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(argNodes[0])))
-              .arg(name)
-              .arg("max_step")
-              .arg("must be non-negative");
-          return errorStmt(n);
-        }
-      }
-    }
-  }
-  const uint32_t x = listOf(ids);
-  if ((task == SysTask::Monitor || task == SysTask::Fmonitor) && c.mode == Ctx::Analog && c.function == kNone32) {
+  if (!ok || !taskArgsOk(task, ids, args)) return errorStmt(n);
+  const uint32_t list = listOf(ids);
+  if ((task == SysTask::Monitor || task == SysTask::Fmonitor) && analog && c.function == kNone32) {
     // LRM 9.4.1: the statement arms the monitor; its check runs at the end of every
-    // evaluation from then on (appended to the analog block, see runModule).
-    uint32_t flag = hiddenVar(Type::Integer, n, kNone32);
-    monitors_.push_back(Monitor{task, x, flag, n});
+    // evaluation from then on (appendMonitorChecks).
+    const uint32_t flag = hiddenVar(Type::Integer, n, kNone32);
+    monitors_.push_back(Monitor{task, list, flag, n});
     return addStmt(HStmtKind::Assign, flag, intImm(1, n).v, 0, n);
   }
-  return addStmt(HStmtKind::SysTask, static_cast<uint32_t>(task), x, c.initialTok != 0 ? 1 : 0, n);
+  return addStmt(HStmtKind::SysTask, static_cast<uint32_t>(task), list, c.initialTok != 0 ? 1 : 0, n);
+}
+
+// EXTEND(systask): checks of a new system task's arguments go here.
+bool Analyzer::taskArgsOk(SysTask task, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> args) {
+  const SysTaskKind kind = info(task).kind;
+  const HExprId first = ids.empty() ? HExprId() : HExprId(ids[0]);
+  const bool print = kind == SysTaskKind::Display || kind == SysTaskKind::Severity || kind == SysTaskKind::FileDisplay;
+  const bool descriptor = kind == SysTaskKind::FileDisplay || (kind == SysTaskKind::FileControl && !ids.empty());
+  // $fatal's first argument is its finish number and a file task's its descriptor: not something printed.
+  const bool finish = task == SysTask::Fatal && first.valid() && m_.type(first) != Type::String;
+  const size_t numbers = !print ? ids.size() : descriptor || finish ? 1 : 0;
+  for (size_t k = 0; k < numbers; ++k)
+    if (!HExprId(ids[k]).valid() || !numeric(HExprId(ids[k]))) return false;
+  if (descriptor && m_.type(first) == Type::Real) {  // LRM 9.5.2
+    wrongType(NodeId(args[0]), "an integer file descriptor", first, "a real is not a descriptor");
+    return false;
+  }
+  if (print && !checkDisplayArgs(std::span<const uint32_t>(ids).subspan(numbers), false)) return false;
+  return !first.valid() || controlValueOk(task, first, NodeId(args[0]));
+}
+
+// The number that is the first argument of $fatal (LRM 9.7.3), $discontinuity (9.17.1) or $bound_step (9.17.2).
+bool Analyzer::controlValueOk(SysTask task, HExprId e, NodeId at) {
+  auto bad = [&](const char* arg, const char* rule) {
+    c_.diags.report(DiagId::SemaOperatorArgValue, span(at)).arg(info(task).spelling).arg(arg).arg(rule);
+    return false;
+  };
+  if (task != SysTask::Fatal && task != SysTask::Discontinuity && task != SysTask::BoundStep) return true;
+  const auto known = quietConst(e);
+  if (task == SysTask::Discontinuity && (!isConstant(e) || !known)) {
+    c_.diags.report(DiagId::SemaOperatorArgConstant, span(at)).arg(info(task).spelling).arg("degree");
+    return false;
+  }
+  if (!known || !known->isNumeric()) return true;
+  const double v = known->asReal();
+  if (task == SysTask::Fatal)  // Syntax 9-7: finish_number ::= 0 | 1 | 2
+    return v == 0.0 || v == 1.0 || v == 2.0 || bad("finish_number", "must be 0, 1 or 2");
+  if (task == SysTask::BoundStep) return v >= 0.0 || bad("max_step", "must be non-negative");
+  // -1: a discontinuity of the step.
+  return (v >= -1.0 && v == std::trunc(v) && v <= 2147483647.0) || bad("degree", "must be an integer from -1 up");
 }
 
 // The hidden seed variables of calls whose seed is a parameter expression: assigned in an `analog initial` of their

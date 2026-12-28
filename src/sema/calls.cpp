@@ -267,6 +267,20 @@ HExprId Analyzer::unknownFunction(NodeId n, std::string_view name, bool otherLan
   return errorExpr(n);
 }
 
+// A call with `got` arguments that takes `least` to `most` (255: any number).
+void Analyzer::wrongCount(NodeId call, std::string_view name, size_t least, size_t most, size_t got) {
+  std::string want = std::to_string(least);
+  if (most == 255)
+    want = "at least " + want;
+  else if (most != least)
+    want += " to " + std::to_string(most);
+  c_.diags.report(DiagId::SemaArgCount, span(call))
+      .arg(name)
+      .arg(want)
+      .arg(static_cast<long long>(got))
+      .label("wrong number of arguments");
+}
+
 // An argument, `at`, that is no `wanted`: reported.
 HExprId Analyzer::wrongType(NodeId at, std::string_view wanted, HExprId got, const std::string& label) {
   auto d = c_.diags.report(DiagId::SemaTypeMismatch, span(at));
@@ -778,14 +792,7 @@ HExprId Analyzer::builtinCall(NodeId n, Builtin b, Ctx& c) {
   BuiltinCall call{n, b, args};
   const bool ok = callArguments(call, c);
   if (args.size() < bi.minArgs || args.size() > bi.maxArgs) {
-    const std::string least = std::to_string(bi.minArgs);
-    c_.diags.report(DiagId::SemaArgCount, span(n))
-        .arg(bi.spelling)
-        .arg(bi.minArgs == bi.maxArgs ? least
-             : bi.maxArgs == 255      ? "at least " + least
-                                      : least + " to " + std::to_string(bi.maxArgs))
-        .arg(static_cast<long long>(args.size()))
-        .label("wrong number of arguments");
+    wrongCount(n, bi.spelling, bi.minArgs, bi.maxArgs, args.size());
     return errorExpr(n);
   }
   if (ok && !argumentsOk(call, c)) return errorExpr(n);

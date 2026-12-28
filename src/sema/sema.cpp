@@ -312,13 +312,21 @@ class Analyzer {
     out = HDim{l.i, r.i};
     return true;
   }
+  // The LRM sets no bound on the size of an array or a vector net; the compiler does.
+  static constexpr uint64_t kMaxArrayElements = uint64_t(1) << 24;   // 128 MiB per copy of the storage
+  static constexpr uint64_t kMaxVectorNet = uint64_t(1) << 20;
+  bool tooManyElements(uint64_t n, uint64_t most, Symbol name, NodeId where) {
+    if (n <= most) return false;
+    c_.diags.report(DiagId::SemaArrayBounds, span(where)).arg(str(name)).arg("it would have " + std::to_string(n) + " elements").label("too large: at most " + std::to_string(most));
+    return true;
+  }
   // After a dimension was added: the flat storage of the array (one dimension keeps its
   // bounds; several are stored row-major from 0).
   void setArrayShape(HVar& v, NodeId where) {
-    uint64_t n = 1;
-    for (const HDim& d : v.dims) n *= d.count();
-    if (n > (1u << 24)) {   // the LRM sets no bound; 16M elements (128 MiB per copy of the storage)
-      c_.diags.report(DiagId::SemaArrayBounds, span(where)).arg(str(v.name)).arg("it would have " + std::to_string(n) + " elements").label("too large: at most 16777216");
+    uint64_t before = 1;   // the elements without this dimension
+    for (size_t k = 0; k + 1 < v.dims.size(); ++k) before *= v.dims[k].size();
+    uint64_t n = before * v.dims.back().size();
+    if (tooManyElements(n, kMaxArrayElements, v.name, where)) {
       v.dims.back() = HDim{};
       n = 1;
       for (const HDim& d : v.dims) n *= d.count();
@@ -583,15 +591,15 @@ class Analyzer {
   }
   // An element of an array variable: one index per dimension.
   HExprId varElement(NodeId n, uint32_t var, const ScratchVec<NodeId>& idxNodes, Ctx& c) {
-    HVar& v = m_.vars[var];
-    if (!rankOk(v.dims.size(), idxNodes.size(), n, v.name, "array")) return errorExpr(n);
+    const Symbol name = m_.vars[var].name;   // (an index may add hidden variables: no reference into the table)
+    if (!rankOk(m_.vars[var].dims.size(), idxNodes.size(), n, name, "array")) return errorExpr(n);
     ScratchVec<HExprId> idx;
     bool bad = false;
     for (NodeId in : idxNodes) {
       HExprId raw = expr(in, c);
       ConstValue cv;
       if (!isError(raw) && isConstant(raw) && m_.type(raw) == Type::Real && (!constValue(raw, cv) || !std::isfinite(cv.r))) {
-        if (!isError(raw) && cv.type == Type::Real) arrayError(in, "the index of array `" + str(v.name) + "` is not a finite number", "an index must be finite");
+        if (!isError(raw) && cv.type == Type::Real) arrayError(in, "the index of array `" + str(name) + "` is not a finite number", "an index must be finite");
         return errorExpr(n);
       }
       HExprId e = toInt(raw);
@@ -599,7 +607,7 @@ class Analyzer {
       idx.push_back(e);
     }
     if (bad) return errorExpr(n);
-    return v.dims.size() == 1 ? idx[0] : flatIndex(v.dims, idx, n);
+    return idx.size() == 1 ? idx[0] : flatIndex(m_.vars[var].dims, idx, n);
   }
   // The flat cells of the slice `v[i]...` (fewer indices than dimensions, LRM 5.7): one per
   // element of the remaining dimensions, row-major; -1 (no cell) when a leading index is
@@ -888,6 +896,9 @@ class Analyzer {
         if (!isError(e) && m_.op(e) != HOp::VarRef && m_.op(e) != HOp::VarIndex) {   // LRM 4.7.2
           c_.diags.report(DiagId::SemaAssignTarget, span(an)).arg("expression").arg(text(ast_.mainToken(an))).label("an `output` or `inout` argument must be a variable")
               .secondary(DiagSpan::token(ast_.mainToken(f.node)), "function declared here");
+          e = errorExpr(an);
+        } else if (!isError(e) && (m_.type(e) == Type::String) != (formal.type == Type::String) && formal.type != Type::Error) {   // it is assigned the formal's value
+          c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg(aType(formal.type) + " variable").arg(aType(m_.type(e)) + " variable").label("argument `" + str(formal.name) + "` of `" + str(f.name) + "` is assigned to it");
           e = errorExpr(an);
         }
       }
@@ -1671,8 +1682,7 @@ class Analyzer {
     if (isError(count) || !ok) return false;
     if (!numeric(count)) return false;
     if (auto v = quietConst(count); v && v->isNumeric() && !usesParam(count)) {
-      double r = v->asReal();
-      int64_t k = static_cast<int64_t>(r < 0 ? -std::floor(-r + 0.5) : std::floor(r + 0.5));   // rounds half away from zero
+      const int64_t k = v->type == Type::Real ? realToInt64(v->r) : v->i;   // LRM 4.2.1.1
       if (k < 0) {
         concatError(ast_.lhsNode(n), "a replication count is not negative (it is " + std::to_string(k) + ")", "the count");
         return false;
@@ -4746,7 +4756,7 @@ class Analyzer {
     uint32_t flag = kNone32;   // Block: of `disable`; Function: of `return`
   };
   ScratchVec<JumpTarget> jumps_;
-  IdSet jumpSets_, resolvedFlags_, genLoopJumpReported_;
+  IdSet jumpSets_, resolvedFlags_;
   void pendingJumps(uint32_t s, ScratchVec<uint32_t>& out) const {
     switch (m_.stmts.at<HModule::SKind>(s)) {
       case HStmtKind::Block: {
@@ -4862,7 +4872,6 @@ class Analyzer {
       return err();
     }
     if (loop->kind == JumpTarget::GenLoop) {
-      if (!genLoopJumpReported_.insert(tok)) return err();   // once, not per unrolled iteration
       c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("a `" + std::string(w) + "` statement").arg("an analog for loop (a loop over a genvar)")
           .note("the continue and break statements cannot be used inside an analog for loop (LRM 5.11)");
       return err();
@@ -5862,6 +5871,7 @@ class Analyzer {
   }
   void busify(uint32_t net, const HDim& dim) {
     Symbol name = m_.nets[net].name;
+    if (tooManyElements(dim.size(), kMaxVectorNet, name, m_.nets[net].node)) dim.right = dim.left;
     Bus bus;
     bus.dim = dim;
     for (const auto& [port, bits] : portBits_) {
@@ -6070,6 +6080,7 @@ class Analyzer {
     Genvar& gv = genvars_[g];
     gv.bound = true;
     bool ok = true;
+    const uint32_t errorsBefore = c_.diags.errorCount();
     jumps_.push_back(JumpTarget{JumpTarget::GenLoop, Symbol()});
     for (int iterations = 0;; ++iterations) {
       gv.value = value;
@@ -6085,6 +6096,10 @@ class Analyzer {
         break;
       }
       ids.push_back(stmt(body, c).v);
+      if (c_.diags.errorCount() != errorsBefore) {   // the next round would report them again
+        ok = false;
+        break;
+      }
       int64_t next;
       if (!genvarValue(ast_.rhsNode(step), next)) {
         ok = false;
@@ -6260,6 +6275,7 @@ class Analyzer {
         c_.diags.report(DiagId::SemaArrayValue, DiagSpan::token(nameTok)).arg("parameter array `" + str(p.name) + "` has no type")
             .label("an array parameter needs a type").help("write `parameter real " + str(p.name) + "[...] = '{...};`");
         p.dims.clear();
+        p.type = Type::Error;
       } else {
         p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : Type::String;
         ArrayVal a = arrayValue(v.init(), c);
@@ -6369,6 +6385,10 @@ class Analyzer {
         ConstValue lov, hiv;
         if (!constValue(lo, lov) || !constValue(hi, hiv)) continue;
         HRange r{true, lov.asReal(), hiv.asReal(), rv.loInclusive(), rv.hiInclusive()};
+        if (!usesParam(lo) && !usesParam(hi) && !(r.lo < r.hi)) {
+          c_.diags.report(DiagId::SemaValueRange, span(cn)).arg(str(p.name)).arg("its first bound shall be smaller than the second (LRM 3.4.2)").label("no interval");
+          continue;
+        }
         if (usesParam(lo)) r.loExpr = lo;
         if (usesParam(hi)) r.hiExpr = hi;
         if (!exclude && !p.range.present) p.range = r;

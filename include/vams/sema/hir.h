@@ -88,7 +88,8 @@ struct HRange {
 // One dimension of an array: `[left:right]`.
 struct HDim {
   int64_t left = 0, right = 0;
-  uint32_t count() const { return static_cast<uint32_t>((left > right ? left - right : right - left) + 1); }
+  uint64_t size() const { return static_cast<uint64_t>(left > right ? left - right : right - left) + 1; }
+  uint32_t count() const { return static_cast<uint32_t>(size()); }   // of a dimension sema has accepted
   bool descending() const { return left > right; }
   // The position of index i in this dimension (0 = the left bound), or -1 if i is outside it.
   int64_t cell(int64_t i) const {

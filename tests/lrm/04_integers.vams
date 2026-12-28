@@ -139,3 +139,19 @@ analog begin `I("four bits", narrow + 0, 15) `R("alone", narrow, 15.0) `I("signe
 // IEEE 1364-2005 17.11.1: the argument is an expression of its own; its bits are the number.
 module m(p); inout p; electrical p; integer i;
 analog begin `I("a signed quotient", $clog2((4'sh7 + 4'sh1) / 4'sh2), 4) `I("an unsigned one", $clog2((4'sh7 + 4'sh1) / 4'h2), 2) V(p) <+ 0.0; end endmodule
+
+//= remainder_has_no_negative_zero ok -x verilog-a
+//! solve
+// LRM 3.2: an integer is a two's complement number, which has one zero.
+module m(p); inout p; electrical p, q; parameter real c = -33 % 3; integer i, j; real x; string s;
+analog begin V(q) <+ 3; j = V(q); i = -11 * j;
+  x = i % 3; `T("by a literal", 1.0 / x > 0, 1)
+  x = i % j; `T("by a variable", 1.0 / x > 0, 1)
+  x = i % -2147483648; x = x + 33; `T("by the least integer", x == 0, 1)
+  x = c; `T("in a parameter", 1.0 / x > 0, 1)
+  x = -(i - i); `T("negated zero", 1.0 / x > 0, 1)
+  x = i * 0; `T("product", 1.0 / x > 0, 1)
+  x = -1 / j; `T("quotient", 1.0 / x > 0, 1)
+  `S("shown", "%g", (i % 3) * 1.0, "0")
+  V(p) <+ 0.0;
+end endmodule

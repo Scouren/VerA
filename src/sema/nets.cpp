@@ -884,8 +884,8 @@ void Analyzer::portExpr(NodeId p) {
       return;
     case NodeKind::EmptyArg: return;
     case NodeKind::Index:
-    case NodeKind::
-        RangeSelect: {  // bits of a vector net (IEEE 1364-2005 12.3.1): each is a port, in the order named; the flattener gives numbers
+    case NodeKind::RangeSelect: {
+      // Bits of a vector net (IEEE 1364-2005 12.3.1): each is a port, in the order named; the flattener gives numbers.
       const bool part = ast_.kind(p) == NodeKind::RangeSelect;
       int64_t left = 0, right = 0;
       const NodeId base = unwrap(ast_.lhsNode(p));

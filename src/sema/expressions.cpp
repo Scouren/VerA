@@ -77,7 +77,8 @@ uint8_t Analyzer::listFacts(HOp op, uint32_t a, uint32_t b) const {
   // built from them may guard an analog operator); $mfactor by the card (LRM 6.3.6).
   if (callee == Builtin::ParamGiven || callee == Builtin::PortConnected || callee == Builtin::Mfactor)
     return args & static_cast<uint8_t>(~(kVarying | kReadsMore));
-  if (!isPureMath(callee) && callee != Builtin::Analysis) return args | kVarying | kReadsMore;
+  const bool ofStrings = callee == Builtin::StrRepeat || callee == Builtin::SFormat;  // (LRM Table 3-3)
+  if (!isPureMath(callee) && callee != Builtin::Analysis && !ofStrings) return args | kVarying | kReadsMore;
   return args & kVarying ? args | kReadsMore : args;  // a call is a constant or unknown: never "a variable's value"
 }
 
@@ -527,7 +528,7 @@ HExprId Analyzer::binaryExpr(NodeId n, Ctx& c) {
   return logical ? add(op, Type::Integer, l.v, r.v, n) : integerExpr({tok, l, r}, n);
 }
 
-// Strings compare for equality and in lexicographic order (LRM 3.3, 4.2.14). Invalid: the operands are numbers, as a
+// Strings compare for equality and in lexicographic order (LRM Table 3-3). Invalid: the operands are numbers, as a
 // string literal is next to a number or another literal.
 HExprId Analyzer::stringComparison(HOp op, HExprId l, HExprId r, NodeId n) {
   if (isStringLiteral(l) && isStringLiteral(r)) {
@@ -699,7 +700,7 @@ HExprId Analyzer::undeclaredName(NodeId n, const Ctx& c) {
 // The value of a constant expression, without diagnostics (nullopt: not constant).
 std::optional<ConstValue> Analyzer::quietConst(HExprId e) {
   if (!e.valid() || isError(e) || !isConstant(e)) return std::nullopt;
-  auto r = evalConst(m_, e, paramValues_, c_.pool);
+  auto r = evalConst(m_, e, paramValues_, c_.pool, c_.strings);
   if (!r) return std::nullopt;
   return *r;
 }

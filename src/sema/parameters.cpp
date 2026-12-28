@@ -297,7 +297,7 @@ void Analyzer::scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm&
   // or an override may prevent (LRM 4.2.4, 6.3.4); the set-up computes it then.
   bool deferred = false;
   if (!isError(p.init) && usesParam(p.init)) {
-    const auto r = evalConst(m_, p.init, paramValues_, c_.pool);
+    const auto r = evalConst(m_, p.init, paramValues_, c_.pool, c_.strings);
     deferred = !r && r.error().kind == ConstEvalError::DivByZero;
   }
   if (!deferred && constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
@@ -443,7 +443,7 @@ void Analyzer::shapedBy(HExprId e) {
 // Evaluates a constant expression, reporting evaluation errors.
 bool Analyzer::constValue(HExprId e, ConstValue& out) {
   if (!e.valid() || isError(e)) return false;
-  auto result = evalConst(m_, e, paramValues_, c_.pool);
+  auto result = evalConst(m_, e, paramValues_, c_.pool, c_.strings);
   if (result) {
     out = *result;
     if (!paramDecl_ && usesParam(e)) shapedBy(e);

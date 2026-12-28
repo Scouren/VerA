@@ -110,7 +110,7 @@ TEST(const_eval_follows_parameter_dependencies) {
   ParamOverride o[] = {{s.intern("a"), ConstValue::real(10)}};
   std::vector<ConstValue> values;
   std::vector<ParamIssue> issues;
-  evalModuleParams(m, c->pool, o, values, issues);
+  evalModuleParams(m, c->pool, c->strings, o, values, issues);
   CHECK_EQ(values[1].r, 31.0);   // b re-evaluated under the override
   CHECK(issues.empty());
 }

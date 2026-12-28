@@ -389,7 +389,7 @@ struct ConstValueQ {
     std::span<const uint32_t> env = s.pool.words(InternId(static_cast<uint32_t>(key.b)));
     for (size_t i = 0; i + 1 < env.size(); i += 2) overrides.push_back(ParamOverride{Symbol(env[i]), s.pool.value(InternId(env[i + 1]))});
     ConstValueResult r;
-    if (h.exists) evalModuleParams(h.module, s.pool, overrides, r.values, r.issues);
+    if (h.exists) evalModuleParams(h.module, s.pool, s.strings, overrides, r.values, r.issues);
     r.fp = r.issues.size();
     for (const ConstValue& v : r.values) r.fp = hashCombine(r.fp, std::bit_cast<uint64_t>(v.r) ^ static_cast<uint64_t>(v.i) ^ (uint64_t(v.type) << 56) ^ v.s.v);
     return r;

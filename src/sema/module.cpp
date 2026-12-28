@@ -9,7 +9,7 @@
 namespace vams::sema {
 
 std::string aType(Type t) {
-  std::string_view name = typeName(t);
+  std::string_view name = typeName(t == Type::Long ? Type::Integer : t);  // (Long: a width, not a type of the language)
   bool vowel = !name.empty() && std::string_view("aeiou").find(name[0]) != std::string_view::npos;
   return std::string(vowel ? "an " : "a ") + std::string(name);
 }
@@ -351,10 +351,10 @@ void Analyzer::runModule(NodeId node, uint64_t stableId) {
 // EXTEND(syntax): a new module-level declaration gets a `case` here.
 void Analyzer::moduleItem(NodeId n) {
   switch (ast_.kind(n)) {
-    case NodeKind::PortList:  // runModule has read it
-    case NodeKind::
-        TaskDecl:  // a digital task (A.2.7): nothing of the analog program; an analog enable of it is refused
-      break;
+    // The port list has been read (runModule). A digital task (A.2.7) is nothing of the analog program; an analog
+    // enable of it is refused.
+    case NodeKind::PortList:
+    case NodeKind::TaskDecl: break;
     case NodeKind::PortDecl: portDecl(n); break;
     case NodeKind::NetDecl:
       if (c_.ts.kind(ast_.mainToken(n)) == TK::KwGround)

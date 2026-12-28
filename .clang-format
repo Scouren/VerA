@@ -1,0 +1,16 @@
+# The style of the C++ and C sources. `clang-format -i FILE` before a commit; tables and generated text sit between `// clang-format off` and `on`.
+BasedOnStyle: Google
+Standard: c++20
+ColumnLimit: 120
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortLambdasOnASingleLine: Inline
+AccessModifierOffset: -1
+DerivePointerAlignment: false
+PointerAlignment: Left
+IncludeBlocks: Preserve
+SortIncludes: Never
+ReflowComments: false
+CommentPragmas: '^!'

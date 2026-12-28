@@ -472,9 +472,12 @@ and re-bless. A word that becomes reserved may be an identifier in an existing t
 
 ### A compiler directive, a `` `pragma ``
 
-1. `defs/tokens.def`: `DIRECTIVE(Name, "spelling", true)`.
-2. `src/pp/preprocessor.cpp`, `Preprocessor::directive`: a `case`. What the directive
-   leaves for later stages is a mark in the token stream (`TokenStream::Mark`:
+`src/pp/` is one class, `Preprocessor` (`preprocessor_impl.h` says which file has what). A
+file and the text of a macro go through the same loop, so a directive works in both.
+
+1. `defs/tokens.def`: `DIRECTIVE(Name, "spelling")`.
+2. `src/pp/preprocessor.cpp`, `Preprocessor::directive`: a `case`, and its function in
+   `src/pp/directives.cpp`. What the directive leaves for later stages is a mark in the token stream (`TokenStream::Mark`:
    `` `default_nettype ``, `` `default_discipline ``, ...; read back with
    `TokenStream::defaultNettype` and the like). A directive that must reach the digital
    elaborator through the flattener: `EXTEND(directive)` in `src/hier/flatten.cpp`.
@@ -506,7 +509,9 @@ productions split over five files:
 * Two properties make error recovery terminate, and the fuzzer checks them: loops over
   statements stop at every block closer (`parser_sets::kBlockClosers`) and
   `parseStatement` never consumes one; `parseModuleItem` always consumes at least one
-  token. Keep both.
+  token, except at `endmodule` or the start of another top-level item, where every loop
+  over module items stops. Keep both. A token that an error is reported at gets no second
+  one (`Parser::reported`).
 * Node shapes worth knowing before reading or writing a consumer:
   * a declaration is a list: qualifiers first (`Modifier` = one keyword, `Range`,
     `Strength`, `Delay`), then one `Ident` (plain name) or `Declarator` (name with
@@ -1790,7 +1795,7 @@ event-driven model on 300 copies x 200 cycles and on 233 random designs (0 diffe
 | Conformance measurement | `python3 tools/conformance/run.py --vamsc build/vamsc --suite <checkout>` | `tools/conformance/`, `docs/conformance/` |
 | Diagnostics | human (coloured: `--color`, `NO_COLOR`), `--error-format=json\|short`; labels, notes, help, fix-its; macro back-traces, include chains, instantiation traces; "did you mean" | `src/diag/render.cpp`, `diag/diagnostic.h` |
 | Long explanations | `--explain VA0310` | `docs/diag/`, embedded at build time |
-| Warning control | `-Wno-<group>`, `-Werror`, `-Werror=<group>`, `-w`, `--error-limit=N` | `DiagOptions`; groups: `unused`, `macro-redefined`, `unsupported-directive`, `portability`, `no-top`, `digital`, `run`, `hierarchy`, `mixed`, `unregistered-systf` |
+| Warning control | `-Wno-<group>`, `-Werror`, `-Werror=<group>`, `-w`, `--error-limit=N` | `DiagOptions`; groups: `unused`, `macro-redefined`, `portability`, `no-top`, `digital`, `run`, `hierarchy`, `mixed`, `unregistered-systf` |
 | Error recovery | automatic: one run reports all errors | lexer, `parser_impl.h` (`syncStatement`, `parser_sets`), poisoning in sema |
 | Macros | `` `define `` (object- and function-like, the 1800 text forms), `-D` | `src/pp/preprocessor.cpp` |
 | Language selection | extension, `-x`, aliases, `` `begin_keywords ``, `--std` | `base/language.h`, masks in the tables |

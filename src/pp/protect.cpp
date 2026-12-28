@@ -172,12 +172,14 @@ class ExprParser {
       return true;
     }
     if (c == '(') {
+      if (++depth_ > 1000) return fail(error, at, "the lists are nested too deeply");
       ++p_;
       e.kind = PExpr::List;
       for (;;) {
         skip();
         if (p_ < end_ && t_[p_] == ')') {
           ++p_;
+          --depth_;
           return true;
         }
         PExpr item;
@@ -196,6 +198,7 @@ class ExprParser {
   }
   std::string_view t_;
   size_t p_, end_;
+  int depth_ = 0;   // of lists
 };
 
 // What the keywords take (28.4).

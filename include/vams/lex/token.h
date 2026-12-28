@@ -97,7 +97,6 @@ consteval std::array<ShortKey, kNumKeywords> keywordKeys() {
 }
 }  // namespace detail
 inline constexpr auto kKeywordKeys = detail::keywordKeys();
-static_assert(kMaxKeywordLen <= 16 || true, "longer keywords take the memcmp path below");
 inline TokenKind keywordAt(const char* p, size_t len) {
   if (len < kMinKeywordLen || len > kMaxKeywordLen) return TokenKind::Identifier;
   ShortKey key = shortKeyAt(p, len);
@@ -166,23 +165,19 @@ inline constexpr auto kPrefixOps = makePrefixOps();
 
 // ---- compiler directives -----------------------------------------------------------------------
 enum class Directive : uint8_t {
-#define DIRECTIVE(name, spelling, implemented) name,
+#define DIRECTIVE(name, spelling) name,
 #include "vams/defs/tokens.def"
   Count_
 };
-struct DirectiveInfo {
-  std::string_view spelling;
-  bool implemented;
-};
-inline constexpr DirectiveInfo kDirectives[] = {
-#define DIRECTIVE(name, spelling, implemented) {spelling, implemented},
+inline constexpr std::string_view kDirectives[] = {
+#define DIRECTIVE(name, spelling) spelling,
 #include "vams/defs/tokens.def"
 };
 constexpr size_t kNumDirectives = static_cast<size_t>(Directive::Count_);
 namespace detail {
 consteval std::array<StrEntry, kNumDirectives> directiveEntries() {
   std::array<StrEntry, kNumDirectives> a{};
-  for (size_t i = 0; i < kNumDirectives; ++i) a[i] = StrEntry{kDirectives[i].spelling, static_cast<uint32_t>(i)};
+  for (size_t i = 0; i < kNumDirectives; ++i) a[i] = StrEntry{kDirectives[i], static_cast<uint32_t>(i)};
   return a;
 }
 }  // namespace detail

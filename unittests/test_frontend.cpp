@@ -21,6 +21,15 @@ TEST(macro_tokens_carry_their_call_site) {
   CHECK(!c->diags.hasErrors());
 }
 
+TEST(marks_stay_at_their_token_when_numbers_are_joined) {
+  auto c = compileText("8'h\nff `resetall 4'b/**/1 `celldefine x\n", {"--stop-after=pp"});
+  const TokenStream& ts = c->tokens;
+  CHECK_EQ(ts.size(), 6u);   // 8 'hff 4 'b1 x, and the end
+  CHECK_EQ(tokenText(ts, c->sm, 1), std::string_view("'hff"));
+  CHECK_EQ(tokenText(ts, c->sm, 3), std::string_view("'b1"));
+  CHECK(ts.marks.size() == 2 && ts.marks[0].token == 2 && ts.marks[1].token == 4);
+}
+
 TEST(conditionals_and_command_line_defines) {
   const char* src = "`ifdef FAST\nmodule fast; endmodule\n`else\nmodule slow; endmodule\n`endif\n";
   auto slow = compileText(src, {"--stop-after=items"});

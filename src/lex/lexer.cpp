@@ -66,14 +66,14 @@ StringScan scanString(const char* p) {
   return StringScan{p, false, continued};
 }
 
-const char* scanBased(const char* p) {
+BasedScan scanBased(const char* p) {
   const char* q = p + 1;
   if (*q == 's' || *q == 'S') ++q;
-  if (*q == '\0' || !std::strchr("bBoOdDhH", *q)) return nullptr;
-  char base = static_cast<char>(*q | 0x20);
+  if (*q == '\0' || !std::strchr("bBoOdDhH", *q)) return {};
+  const char base = static_cast<char>(*q | 0x20);
   ++q;
   const char* digits = q;
-  while (*digits == ' ' || *digits == '\t' || *digits == '\n' || *digits == '\r' || *digits == '\f') ++digits;
+  while (*digits == ' ' || *digits == '\t') ++digits;
   // Only the digits of the base belong to the number: `1'b1?a:b` is `1'b1?` then `a`.
   auto unknown = [](char c) { return c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?'; };
   auto digit = [&](char c) {
@@ -81,18 +81,62 @@ const char* scanBased(const char* p) {
     switch (base) {
       case 'b': return c == '0' || c == '1' || unknown(c);
       case 'o': return (c >= '0' && c <= '7') || unknown(c);
-      case 'd': return c >= '0' && c <= '9';
-      default: return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || unknown(c);
+      case 'd': return isDigit(c);
+      default: return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || unknown(c);
     }
   };
   const char* end = digits;
   if (base == 'd' && unknown(*end)) {   // decimal: one x or z digit, then underscores only
     ++end;
     while (*end == '_') ++end;
-  } else if (*end != '_') {             // a number does not start with an underscore
+  } else if (*end != '_') {   // a number does not start with an underscore
     while (digit(*end)) ++end;
   }
-  return end == digits ? q : end;   // no digits: the token is the base alone, and the parser reports it
+  if (end == digits) return {q, false};
+  return {end, true};
+}
+
+// Past white space and comments; at the text's end when a comment is not closed.
+static const char* skipBlanks(const char* p) {
+  for (;;) {
+    while (kCharClass[static_cast<uint8_t>(*p)] == CC_Space) ++p;
+    if (p[0] == '/' && p[1] == '/') {
+      while (*p != '\0' && *p != '\n') ++p;
+    } else if (p[0] == '/' && p[1] == '*') {
+      for (p += 2; *p != '\0' && !(p[0] == '*' && p[1] == '/');) ++p;
+      if (*p != '\0') p += 2;
+    } else {
+      return p;
+    }
+  }
+}
+
+TimescaleScan scanTimescale(const char* p) {
+  static constexpr std::pair<std::string_view, int32_t> kUnits[] = {{"s", 0}, {"ms", -3}, {"us", -6}, {"ns", -9}, {"ps", -12}, {"fs", -15}};
+  const char* const start = p;
+  auto quantity = [&](int32_t& exponent) {   // 1, 10 or 100, and a unit
+    p = skipBlanks(p);
+    if (*p != '1') return false;
+    exponent = 0;
+    for (++p; *p == '0' && exponent < 2; ++p) ++exponent;
+    p = skipBlanks(p);
+    const std::string_view name(p, static_cast<size_t>(scanIdent(p) - p));
+    for (const auto& [unit, power] : kUnits)
+      if (name == unit) {
+        exponent += power;
+        p += name.size();
+        return true;
+      }
+    return false;
+  };
+  TimescaleScan r{.end = p};
+  if (quantity(r.unit)) {
+    p = skipBlanks(p);
+    r.ok = *p == '/' && quantity((++p, r.precision));
+  }
+  if (r.ok) r.end = p;
+  else r.end = start + std::strcspn(start, "\n");
+  return r;
 }
 
 uint32_t tokenLength(TokenKind k, const char* p) {
@@ -100,10 +144,8 @@ uint32_t tokenLength(TokenKind k, const char* p) {
   if (!ti.spelling.empty()) return static_cast<uint32_t>(ti.spelling.size());
   switch (k) {
     case TokenKind::Identifier: return static_cast<uint32_t>((*p == '\\' ? scanEscaped(p) : scanIdent(p)) - p);
-    case TokenKind::BasedLiteral: {
-      const char* e = scanBased(p);
-      return e ? static_cast<uint32_t>(e - p) : 1;
-    }
+    case TokenKind::BasedLiteral: return static_cast<uint32_t>(scanBased(p).end - p);
+    case TokenKind::NumberBase: return p[1] == 's' || p[1] == 'S' ? 3 : 2;
     case TokenKind::UdpSymbol: return 1;
     case TokenKind::SystemIdentifier: return static_cast<uint32_t>(scanIdent(p + 1) - p);
     case TokenKind::TickIdentifier: return static_cast<uint32_t>((p[1] == '\\' ? scanEscaped(p + 1) : scanIdent(p + 1)) - p);
@@ -239,6 +281,16 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
   auto range = [&](const char* b, const char* e) {
     return DiagSpan::source(SourceRange{sm.loc(file, static_cast<uint32_t>(b - base)), sm.loc(file, static_cast<uint32_t>(e - base))});
   };
+  // The text of a `define or `pragma goes on in the next line after a backslash (19.3.1), any other
+  // does not. `macroText`: a place in the last such text; `at`: the backslash.
+  const char* macroText = nullptr;
+  auto inMacroText = [&](const char* at) {
+    if (macroText == nullptr) return false;
+    for (const char* line = lineEnd(macroText); line < at; line = lineEnd(line + 1))
+      if (line[-1] != '\\' && !(line[-1] == '\r' && line[-2] == '\\')) return false;
+    macroText = at;
+    return true;
+  };
   std::vector<uint32_t> noTrivia;
   std::vector<uint32_t>& trivia = whole ? whole->trivia : noTrivia;
 
@@ -346,11 +398,17 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
       }
       case CC_Tick:
       case CC_Dollar:
+        if (*start == '$' && isIdentChar(p[1])) {   // $1st too (A.9.3)
+          p = identEnd(p + 1);
+          add(TokenKind::SystemIdentifier, start);
+          continue;
+        }
         if (kCharClass[static_cast<uint8_t>(p[1])] == CC_Alpha) {
           p = identEnd(p + 1);
-          add(*start == '`' ? TokenKind::TickIdentifier : TokenKind::SystemIdentifier, start);
-          // The operands of `timescale (1ns/1ps) are not expression syntax: skip its line.
-          if (std::string_view(start, static_cast<size_t>(p - start)) == "`timescale") p = lineEnd(p);
+          add(TokenKind::TickIdentifier, start);
+          if (const std::string_view name(start, static_cast<size_t>(p - start)); name == "`define" || name == "`pragma") macroText = p;
+          // The operand of `timescale (1ns/1ps) is no expression: the preprocessor reads it from the text.
+          if (std::string_view(start, static_cast<size_t>(p - start)) == "`timescale") p = scanTimescale(p).end;
           // The encoded lines after `pragma protect data_block (key_block, ...) are not source
           // text (IEEE 1364-2005 28.4.15): the preprocessor reads that line and them as text.
           else if (std::string_view(start, static_cast<size_t>(p - start)) == "`pragma")
@@ -383,7 +441,7 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         }
         break;   // lone ` or $: invalid character
       case CC_Backslash:
-        if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {   // line continuation (macro bodies)
+        if ((p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) && inMacroText(p)) {
           p += p[1] == '\n' ? 2 : 3;
           continue;
         }
@@ -394,9 +452,9 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         }
         break;
       case CC_Apos:
-        if (const char* e = scanBased(p)) {
-          p = e;
-          add(TokenKind::BasedLiteral, start);
+        if (const BasedScan based = scanBased(p); based.end) {
+          p = based.end;
+          add(based.digits ? TokenKind::BasedLiteral : TokenKind::NumberBase, start);
           // The digits can end inside a run of identifier characters (`'b12`, `'hFG`). The
           // rest of that run has no bit in the index, so it is lexed here.
           if (isIdentChar(*p) && isIdentChar(p[-1])) {
@@ -563,13 +621,6 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
   out.file = file;
   out.toks.clear();
   out.trivia.clear();
-  // A vertical tab is no white space (IEEE 1364 3.2, LRM A.9.4), but the classifier
-  // skips it as one: it is reported here (memchr: nothing to pay when there is none).
-  for (const void* v = std::memchr(base, '\v', n); v; v = std::memchr(static_cast<const char*>(v) + 1, '\v', static_cast<size_t>(base + n - static_cast<const char*>(v) - 1))) {
-    const uint32_t at = static_cast<uint32_t>(static_cast<const char*>(v) - base);
-    diags.report(DiagId::LexInvalidChar, DiagSpan::source(SourceRange{sm.loc(file, at), sm.loc(file, at + 1)}))
-        .arg("U+000B (a vertical tab)").label("a vertical tab is not white space (LRM A.9.4)");
-  }
   constexpr size_t kParallelBytes = 128 * 1024;
   if (threads != nullptr && threads->size() > 1 && n >= kParallelBytes && !options.keepTrivia && lexInParts(sm, file, text, bm, *threads, out)) return;
 

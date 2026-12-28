@@ -18,7 +18,7 @@ enum CharClass : uint8_t { CC_Invalid, CC_Space, CC_Alpha, CC_Digit, CC_Punct, C
 consteval std::array<uint8_t, 256> makeCharTable() {
   std::array<uint8_t, 256> t{};
   for (size_t i = 0; i < 256; ++i) t[i] = CC_Invalid;
-  for (char c : {' ', '\t', '\r', '\n', '\f', '\v'}) t[static_cast<uint8_t>(c)] = CC_Space;
+  for (char c : {' ', '\t', '\r', '\n', '\f'}) t[static_cast<uint8_t>(c)] = CC_Space;   // (3.2, A.9.4: not a vertical tab)
   for (size_t c = 'a'; c <= 'z'; ++c) t[c] = CC_Alpha;
   for (size_t c = 'A'; c <= 'Z'; ++c) t[c] = CC_Alpha;
   t['_'] = CC_Alpha;
@@ -55,11 +55,22 @@ struct StringScan {
   const char* continued = nullptr;   // the first backslash that is followed by a line end
 };
 StringScan scanString(const char* p);   // p points at the opening quote
-// A based literal without its size: `'` [s|S] base-letter, optional white space, digits
-// (IEEE 1364-2005 3.5.1). p points at the apostrophe; returns nullptr when no base letter
-// follows. The digits are every letter, digit, `_` and `?` that follows; which of them
-// the base allows is checked where the value is needed.
-const char* scanBased(const char* p);
+// A based literal without its size: `'` [s|S] base-letter, optional blanks, digits of that base
+// (IEEE 1364-2005 3.5.1). p points at the apostrophe; `digits` is false when none follow on the
+// line: they may still come after a line end or a comment, or from a macro (NumberBase).
+struct BasedScan {
+  const char* end = nullptr;   // nullptr: no base letter follows
+  bool digits = false;
+};
+BasedScan scanBased(const char* p);
+// The operand of `timescale (19.8), 1ns / 100ps, with any white space and comments between its
+// parts. p points past the directive's name. If it is malformed, `end` is the end of the line.
+struct TimescaleScan {
+  const char* end;
+  bool ok = false;
+  int32_t unit = 0, precision = 0;   // powers of ten of a second
+};
+TimescaleScan scanTimescale(const char* p);
 // An escaped identifier (3.7.1): a backslash, then everything up to white space.
 inline const char* scanEscaped(const char* p) {
   ++p;

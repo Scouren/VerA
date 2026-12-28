@@ -29,7 +29,6 @@ DIAG(PpIncludeDepth,            "VA0106", Error,   "pp",    "", "includes are ne
 DIAG(PpRecursiveMacro,          "VA0107", Error,   "pp",    "", "macro `{0}` expands to itself")
 DIAG(PpMacroArgs,               "VA0108", Error,   "pp",    "", "macro `{0}` takes {1} argument(s), but {2} were given")
 DIAG(PpMacroRedefined,          "VA0109", Warning, "pp",    "macro-redefined", "macro `{0}` is redefined")
-DIAG(PpUnsupportedDirective,    "VA0110", Warning, "pp",    "unsupported-directive", "directive `{0}` is recognised but not implemented; the rest of its line is ignored")
 DIAG(PpUnknownKeywordVersion,   "VA0111", Error,   "pp",    "", "unknown keyword set \"{0}\" in `begin_keywords`")
 DIAG(PpKeywordRegionOpen,       "VA0112", Warning, "pp",    "keyword-region", "`begin_keywords` without a matching `end_keywords`: it holds to the end of the compilation")
 DIAG(PpUndefUnknown,            "VA0113", Warning, "pp",    "undef", "`undef` of `{0}`, which is not defined")

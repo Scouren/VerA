@@ -1821,7 +1821,7 @@ struct Splitter {
   }
 
   // ---- reads of discrete objects in the analog program (LRM 7.3.1, 7.3.2) ----
-  // A read becomes a call that sema.cpp knows, of the value's two planes (a: 1 or x, b: x or z),
+  // A read becomes a call that sema knows (src/sema/four_state.cpp), of the value's two planes (a: 1 or x, b: x or z),
   // cells the runner fills: `d` is `$mx$known(d$mxa, d$mxb, <left>, <right>)`, `r[i]` of an array
   // `$mx$word(0, r$mxa, r$mxb, i, <left>, <right>)`, and bits at a run-time place are `$mx$bit(<lowest>,
   // <how many>, <width>, <cells>...)` and `$mx$word(<how many>, <width>, <cells>..., i, <lowest>)`. x or z
@@ -1934,7 +1934,7 @@ struct Splitter {
     const bool array = !dimensionsOf(d).empty();
     if (type != TK::KwInteger || (array && r.index.empty())) {   // a real, a string, a whole array or a part of one: the cells under the selects written
       out = {rw.ident(cell(rw, r, type == TK::KwInteger ? "$mxa" : "$mxd", type))};
-      if (type == TK::KwInteger) cell(rw, r, "$mxb", type);   // sema.cpp finds it by its name (cellElement)
+      if (type == TK::KwInteger) cell(rw, r, "$mxb", type);   // sema finds it by its name (cellElement)
       for (uint32_t s : r.chain) {
         out.push_back(rw.punct(TK::LBracket));
         copyReads(rw, m, kind(s) == NodeKind::RangeSelect ? ast.pairFirst(rhs(s)).v : rhs(s), out);

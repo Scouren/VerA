@@ -214,7 +214,7 @@ are located inside a step. The rules of the two contexts are `VA14xx`
 
 ### Sema, HIR, AMIR
 
-Sema (`src/sema/sema.cpp`, `Analyzer`) resolves and types one module into HIR
+Sema (`src/sema/analyzer.h`, `Analyzer`: which file has which subject) resolves and types one module into HIR
 (`include/vams/sema/hir.h`) and checks the analog language's rules (`VA03xx`, `VA06xx`).
 Lowering (`src/lower/lower_amir.cpp`) makes AMIR: SSA, a control-flow graph with loops,
 one instruction set (`defs/amir_ops.def`) for arithmetic, contributions, probes and branch
@@ -450,13 +450,13 @@ Three rules run through all of it:
    Nothing else for the lexer: the enum, the perfect hash and the longest-match table are
    regenerated. (Punctuation longer than 4 characters: raise the bound in
    `makePunctTable`, `lex/token.h`.) A token whose meaning sema needs as a symbol or a
-   constant: `EXTEND(token)` in `src/sema/sema.cpp`.
+   constant: `EXTEND(token)` in `src/sema/tokens.cpp`.
 2. An operator also needs one line in `defs/operators.def`: precedence, associativity and
    the HIR operation it means. The Pratt parser picks it up from the table. The digital
    path maps tokens itself (`bindSelf` in `src/elab/bind.cpp`); the analog path takes the
    HIR column, and the operators with `Error` there (shifts, case equality, xnor, the
    reduction operators) are typed by hand in `binaryExpr` and the unary case of `expr`
-   (`src/sema/sema.cpp`).
+   (`src/sema/expressions.cpp`).
 3. If the HIR operation is new, add it (see [an HIR operation](#an-hir-operation)), and
    give it a typing rule in `binaryExpr` / `expr`.
 
@@ -570,7 +570,7 @@ Worked order for a statement, a declaration or an expression form:
    keyword has a parser `case`, it is reported as starting neither (`VA0204`, `VA0205`).
 2. `include/vams/sema/hir.h`: how it is represented once resolved (an `HStmtKind`, a field
    of `HModule`, an `HOp`). `src/sema/hir.cpp`: print it in `dumpStmt` / `dumpModule`.
-3. `src/sema/sema.cpp` (`EXTEND(syntax)`): a `case` in `expr`, `stmt` or `runModule`
+3. `src/sema/` (`EXTEND(syntax)`): a `case` in `expr` (expressions.cpp), `stmt` (statements.cpp) or `runModule` (module.cpp)
    with its checks (`VA03xx`, `VA06xx`, each with its LRM clause in `docs/diag/`). What
    sema has no rule for reaches `Analyzer::unimplemented` (`VA0902`). Many constructs
    need no new IR at all: sema lowers jumps, `disable`, `$monitor` and analog initial
@@ -667,7 +667,7 @@ module is a `hier::TokenPatch`, never a new source location. Tests: `tests/hier/
    `builtinReturnsInteger` (`src/sema/builtins.cpp`). The context rules (an event function
    only in an event expression, only `Math`/`MathN` in constants, nothing analog in
    digital processes, no analog operator under a run-time condition) come from the class,
-   in `builtinCall` (`src/sema/sema.cpp`).
+   in `builtinCall` (`src/sema/calls.cpp`).
 6. The same function in digital code (a Verilog-AMS design's digital half, paramset
    values): the digital elaborator's `elab::Options::analogMath` (`src/elab/bind.cpp`: `pow(x, y)` is
    `$pow(x, y)`, the analog random functions).
@@ -687,7 +687,7 @@ function (`$simparam(...)`) is a row of `builtins.def` (above).
 1. `defs/systasks.def`: one `SYSTASK(Name, "$spelling", minArgs, maxArgs, Kind, Radix,
    Context)` row: name lookup (`findSysTask`), arity, context (`Analog`, `Digital`, `Both`:
    `VA0601`) and "did you mean".
-2. `src/sema/sema.cpp`, `taskEnable` (`EXTEND(systask)`): checks of its arguments; the
+2. `src/sema/system_tasks.cpp`, `taskEnable` (`EXTEND(systask)`): checks of its arguments; the
    `Display` and `Severity` kinds get theirs from `checkDisplayArgs` (`VA0602`-`VA0604`).
 3. What it does: a function of vamssim (`vams_sys_display`, `vams_sys_file`, ...,
    `src/sim/sys_tasks.cpp`) and its row in `runtimeTask` (`runtime_calls.h`). The
@@ -818,10 +818,10 @@ rendered text is pinned by the `.stderr` file next to the test.
 
 * A value type: `base/types.h` (`Type` stays one byte; `Type::Long` is the 64-bit
   integer), `ConstValue`, `InternPool::get` / `value`, the conversions `toReal` / `toInt` /
-  `toType` in `src/sema/sema.cpp`, and its slot representation in
+  `toType` in `src/sema/expressions.cpp`, and its slot representation in
   `include/vams/base/int_semantics.h`.
 * A nature or discipline attribute: the key structs in `base/intern_pool.h`, and
-  `analyzeGlobals` in `src/sema/sema.cpp`.
+  `analyzeGlobals` in `src/sema/disciplines.cpp`.
 
 ### An HIR operation
 

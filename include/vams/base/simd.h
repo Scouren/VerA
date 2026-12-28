@@ -42,7 +42,7 @@ template <class V>
 template <class M>
 [[gnu::always_inline]] inline uint64_t bits(const M& mask) {
 #ifdef __GLIBCXX__
-  return mask.__to_bitset().to_ullong();   // one movemask / kmov
+  return mask.__to_bitset().to_ullong();  // one movemask / kmov
 #else
   uint64_t r = 0;
   for (size_t i = 0; i < M::size(); ++i) r |= static_cast<uint64_t>(mask[i]) << i;

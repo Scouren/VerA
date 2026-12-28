@@ -41,7 +41,8 @@ class IdTable {
   // After filling an empty slot. hashOf(id): the hash an entry was inserted with.
   template <class HashOf>
   void added(HashOf&& hashOf) {
-    if (++used_ * 2 > cap_) [[unlikely]] grow(hashOf);
+    if (++used_ * 2 > cap_) [[unlikely]]
+      grow(hashOf);
   }
   size_t size() const { return used_; }
 
@@ -66,7 +67,7 @@ class IdTable {
       alloc_ = p.back().cap;
       p.pop_back();
     } else {
-      if (!p.empty()) p.pop_back();   // too small: replaced, so the pool converges on what the thread needs
+      if (!p.empty()) p.pop_back();  // too small: replaced, so the pool converges on what the thread needs
       slots_ = new uint32_t[cap];
       alloc_ = cap;
     }

@@ -13,12 +13,16 @@ uint32_t Parser::parseAttributes() {
   if (!at(TK::AttrOpen)) return 0;
   uint32_t first = pos_;
   if (attrDepth_)
-    error(DiagId::ParseExpectedExpr, pos_).arg("an attribute instance").label("attribute instances do not nest: an attribute value cannot hold one (IEEE 1364-2005 3.8)");
+    error(DiagId::ParseExpectedExpr, pos_)
+        .arg("an attribute instance")
+        .label("attribute instances do not nest: an attribute value cannot hold one (IEEE 1364-2005 3.8)");
   size_t m = mark();
-  while (at(TK::AttrOpen)) {   // several instances in a row: (* a *) (* b *)
+  while (at(TK::AttrOpen)) {  // several instances in a row: (* a *) (* b *)
     uint32_t open = advance();
     do {
-      if (!at(TK::Identifier) && !(analogLang() && at(TK::KwUnits))) {   // `units` is a keyword of nature declarations and an attribute name (LRM 3.2.1)
+      if (!at(TK::Identifier) &&
+          !(analogLang() &&
+            at(TK::KwUnits))) {  // `units` is a keyword of nature declarations and an attribute name (LRM 3.2.1)
         expected("an attribute name");
         break;
       }
@@ -30,7 +34,10 @@ uint32_t Parser::parseAttributes() {
     } while (eat(TK::Comma));
     if (!eat(TK::AttrClose)) {
       auto b = error(DiagId::ParseExpectedToken, pos_);
-      b.arg("`*)`").arg(describe(pos_)).label("the attribute instance is not closed").secondary(DiagSpan::token(open), "it starts here");
+      b.arg("`*)`")
+          .arg(describe(pos_))
+          .label("the attribute instance is not closed")
+          .secondary(DiagSpan::token(open), "it starts here");
       while (!at(TK::Eof) && !at(TK::AttrClose) && !at(TK::Semi) && !kStmtStop.has(peek())) advance();
       eat(TK::AttrClose);
     }
@@ -44,7 +51,7 @@ void Parser::skipAttributes() {
 
 // ---- pieces of a declaration ---------------------------------------------------------------------
 uint32_t Parser::parseRange() {
-  uint32_t open = advance();   // [
+  uint32_t open = advance();  // [
   uint32_t msb = parseExpr();
   expect(TK::Colon);
   uint32_t lsb = parseExpr();
@@ -75,15 +82,19 @@ bool Parser::parseDeclarators(bool allowInit) {
   return true;
 }
 
-bool Parser::isStrengthAhead() const { return at(TK::LParen) && kStrengthKw.has(peek(1)); }
+bool Parser::isStrengthAhead() const {
+  return at(TK::LParen) && kStrengthKw.has(peek(1));
+}
 
 // (strength0, strength1) | (strength1, strength0) | (strength) for pull gates and trireg
 uint32_t Parser::parseStrength() {
   uint32_t open = advance();
   uint32_t first = advance(), second = first;
   if (eat(TK::Comma)) {
-    if (kStrengthKw.has(peek())) second = advance();
-    else expected("a drive strength such as `strong1` or `weak0`");
+    if (kStrengthKw.has(peek()))
+      second = advance();
+    else
+      expected("a drive strength such as `strong1` or `weak0`");
   }
   expect(TK::RParen, open);
   return addNode(NodeKind::Strength, open, first, second);
@@ -97,9 +108,12 @@ uint32_t Parser::parseDelayValue() {
     case TK::IntLiteral: {
       // `#64'd5 x = 1;`: a sized number as the delay (IEEE 1364 A.2.2.3). A statement cannot
       // start with `'d5`, but the value after an intra-assignment delay can: `x = #1 'h3;`.
-      if (TK after = peek(1) == TK::BasedLiteral ? peek(2) : TK::Eof; after == TK::Identifier || after == TK::SystemIdentifier || isKeyword(after)) {
+      if (TK after = peek(1) == TK::BasedLiteral ? peek(2) : TK::Eof;
+          after == TK::Identifier || after == TK::SystemIdentifier || isKeyword(after)) {
         uint32_t size = pos_;
-        error(DiagId::ParseExpectedToken, size).arg("an unsigned number, a real number, a name or `(` after `#`").arg("the sized number `" + std::string(text(size)) + std::string(text(size + 1)) + "`")
+        error(DiagId::ParseExpectedToken, size)
+            .arg("an unsigned number, a real number, a name or `(` after `#`")
+            .arg("the sized number `" + std::string(text(size)) + std::string(text(size + 1)) + "`")
             .label("write a sized delay in parentheses: `#(...)` (IEEE 1364-2005 A.2.2.3)");
         advance();
         return addNode(NodeKind::IntLit, advance());
@@ -121,9 +135,7 @@ uint32_t Parser::parseDelayValue() {
       expect(TK::RParen, open);
       return e;
     }
-    default:
-      expected("a delay: a number, a name or a parenthesised expression");
-      return addNode(NodeKind::Error, pos_);
+    default: expected("a delay: a number, a name or a parenthesised expression"); return addNode(NodeKind::Error, pos_);
   }
 }
 
@@ -151,15 +163,25 @@ uint32_t Parser::parsePortDecl(bool inHeader) {
   size_t m = mark();
   // A.2.1.2: [discipline] [net type | wreal | reg]; `wreal` is an identifier to the parser.
   const TK next = peek(1);
-  if (analogLang() && at(TK::Identifier) && (next == TK::Identifier || next == TK::LBracket || next == TK::KwSigned || next == TK::KwReg || kNetTypeKw.has(next))) push(modifier());
-  if (lang_ == Language::VerilogA && (kNetTypeKw.has(peek()) || at(TK::KwReg))) requireLang(NodeKind::WireDecl, pos_, "a net type or `reg` in a port declaration");
-  if (kNetTypeKw.has(peek()) || at(TK::KwReg) || at(TK::KwInteger) || at(TK::KwTime) || at(TK::KwReal) || at(TK::KwRealtime)) push(modifier());
-  else if (analogLang() && at(TK::Identifier) && text(pos_) == "wreal" && (peek(1) == TK::Identifier || peek(1) == TK::LBracket)) push(modifier());   // `input logic wreal x`
+  if (analogLang() && at(TK::Identifier) &&
+      (next == TK::Identifier || next == TK::LBracket || next == TK::KwSigned || next == TK::KwReg ||
+       kNetTypeKw.has(next)))
+    push(modifier());
+  if (lang_ == Language::VerilogA && (kNetTypeKw.has(peek()) || at(TK::KwReg)))
+    requireLang(NodeKind::WireDecl, pos_, "a net type or `reg` in a port declaration");
+  if (kNetTypeKw.has(peek()) || at(TK::KwReg) || at(TK::KwInteger) || at(TK::KwTime) || at(TK::KwReal) ||
+      at(TK::KwRealtime))
+    push(modifier());
+  else if (analogLang() && at(TK::Identifier) && text(pos_) == "wreal" &&
+           (peek(1) == TK::Identifier || peek(1) == TK::LBracket))
+    push(modifier());  // `input logic wreal x`
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
   if (at(TK::LBracket)) push(parseRange());
   if (!inHeader) {
-    if (parseDeclarators(true)) expectSemi();
-    else syncStatement();   // one error for one mistake
+    if (parseDeclarators(true))
+      expectSemi();
+    else
+      syncStatement();  // one error for one mistake
     return addList(NodeKind::PortDecl, dir, m);
   }
   for (;;) {
@@ -175,7 +197,7 @@ uint32_t Parser::parsePortDecl(bool inHeader) {
     } else {
       push(addNode(NodeKind::Ident, name));
     }
-    if (!(at(TK::Comma) && peek(1) == TK::Identifier)) break;   // the next entry starts a new declaration
+    if (!(at(TK::Comma) && peek(1) == TK::Identifier)) break;  // the next entry starts a new declaration
     advance();
   }
   return addList(NodeKind::PortDecl, dir, m);
@@ -191,7 +213,7 @@ uint32_t Parser::parseNetOrRegDecl() {
   // keyword: a Modifier, as in a port declaration (`input electrical p`).
   if (analogLang() && at(TK::Identifier)) {
     uint32_t i = pos_ + 1;
-    if (k_[i] == TK::LParen) i = behind(i);   // a strength
+    if (k_[i] == TK::LParen) i = behind(i);  // a strength
     if (k_[i] == TK::KwVectored || k_[i] == TK::KwScalared) ++i;
     if (k_[i] == TK::KwSigned || k_[i] == TK::KwUnsigned || k_[i] == TK::KwVectored || k_[i] == TK::KwScalared) ++i;
     while (k_[i] == TK::LBracket) i = behind(i);
@@ -202,8 +224,10 @@ uint32_t Parser::parseNetOrRegDecl() {
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
   if (at(TK::LBracket)) push(parseRange());
   if (at(TK::Hash)) push(parseDelay());
-  if (parseDeclarators(true)) expectSemi();
-  else syncStatement();
+  if (parseDeclarators(true))
+    expectSemi();
+  else
+    syncStatement();
   return addList(NodeKind::WireDecl, kw, m);
 }
 
@@ -211,16 +235,20 @@ uint32_t Parser::parseNetOrRegDecl() {
 uint32_t Parser::parseVarDecl() {
   uint32_t kw = advance();
   size_t m = mark();
-  if (parseDeclarators(true)) expectSemi();
-  else syncStatement();
+  if (parseDeclarators(true))
+    expectSemi();
+  else
+    syncStatement();
   return addList(NodeKind::VarDecl, kw, m);
 }
 
 uint32_t Parser::parseEventDecl() {
   uint32_t kw = advance();
   size_t m = mark();
-  if (parseDeclarators(false)) expectSemi();
-  else syncStatement();
+  if (parseDeclarators(false))
+    expectSemi();
+  else
+    syncStatement();
   return addList(NodeKind::EventDecl, kw, m);
 }
 
@@ -235,8 +263,10 @@ uint32_t Parser::parseGenvarDecl() {
     }
     push(addNode(NodeKind::Ident, advance()));
   } while (eat(TK::Comma));
-  if (ok) expectSemi();
-  else syncStatement();
+  if (ok)
+    expectSemi();
+  else
+    syncStatement();
   return addList(NodeKind::GenvarDecl, kw, m);
 }
 
@@ -262,7 +292,8 @@ uint32_t Parser::parseParamGroup(bool inPortList) {
     }
     push(p);
     if (!at(TK::Comma)) break;
-    if (inPortList && (peek(1) == TK::KwParameter || peek(1) == TK::KwLocalparam)) break;   // the next declaration of the list
+    if (inPortList && (peek(1) == TK::KwParameter || peek(1) == TK::KwLocalparam))
+      break;  // the next declaration of the list
     advance();
   }
   return addList(NodeKind::ParamGroup, kw, m);
@@ -279,7 +310,7 @@ uint32_t Parser::parseParamAssignment(bool specparam) {
   uint32_t name = advance();
   size_t m = mark();
   bool spec = false;
-  while (at(TK::LBracket)) {   // a parameter array: parameter real p[0:3] = '{...}
+  while (at(TK::LBracket)) {  // a parameter array: parameter real p[0:3] = '{...}
     requireLang(NodeKind::ParamSpec, pos_, "a parameter array");
     push(parseRange());
     spec = true;
@@ -302,7 +333,7 @@ uint32_t Parser::parseParamAssignment(bool specparam) {
     uint32_t kw = advance();
     bool exclude = k_[kw] == TK::KwExclude;
     requireLang(NodeKind::ParamRange, kw, exclude ? "a parameter range (`exclude`)" : "a parameter range (`from`)");
-    if (at(TK::AposBrace)) {   // from '{"a", "b"}
+    if (at(TK::AposBrace)) {  // from '{"a", "b"}
       push(addNode(NodeKind::ParamValueSet, kw, parseAssignPattern()));
       spec = true;
       continue;
@@ -310,10 +341,12 @@ uint32_t Parser::parseParamAssignment(bool specparam) {
     if (at(TK::LBracket) || at(TK::LParen)) {
       uint32_t open = pos_;
       uint32_t flags = exclude ? 4 : 0;
-      if (eat(TK::LBracket)) flags |= 1;
-      else advance();
+      if (eat(TK::LBracket))
+        flags |= 1;
+      else
+        advance();
       uint32_t lo = parseExpr();
-      if (exclude && k_[open] == TK::LParen && at(TK::RParen)) {   // exclude (value): a parenthesised value
+      if (exclude && k_[open] == TK::LParen && at(TK::RParen)) {  // exclude (value): a parenthesised value
         advance();
         push(addNode(NodeKind::ParamValueSet, kw, lo));
         spec = true;
@@ -321,24 +354,28 @@ uint32_t Parser::parseParamAssignment(bool specparam) {
       }
       expect(TK::Colon);
       uint32_t hi = parseExpr();
-      if (eat(TK::RBracket)) flags |= 2;
-      else expect(TK::RParen);
+      if (eat(TK::RBracket))
+        flags |= 2;
+      else
+        expect(TK::RParen);
       push(addNode(NodeKind::ParamRange, kw, addPair(lo, hi), flags));
       if (exclude || scratch_.size() - m > 1) spec = true;
       continue;
     }
-    if (exclude) {   // exclude value
+    if (exclude) {  // exclude value
       push(addNode(NodeKind::ParamValueSet, kw, parseExpr()));
       spec = true;
       continue;
     }
-    expect(TK::LBracket);   // `from` needs an interval or a list
+    expect(TK::LBracket);  // `from` needs an interval or a list
     break;
   }
   inValueRange_ = outer;
   uint32_t range = 0;
-  if (spec) range = addList(NodeKind::ParamSpec, name, m);
-  else if (scratch_.size() > m) range = scratch_.back();
+  if (spec)
+    range = addList(NodeKind::ParamSpec, name, m);
+  else if (scratch_.size() > m)
+    range = scratch_.back();
   if (!spec) scratch_.resize(m);
   return addNode(NodeKind::ParamDecl, name, init, range);
 }
@@ -424,12 +461,17 @@ bool Parser::parseRoutineHead(TK end, const char* directions, size_t m, uint32_t
 uint32_t Parser::parseFunction(uint32_t analogTok) {
   uint32_t kw = advance();
   size_t m = mark();
-  if (analogTok != kNone32) push(addNode(NodeKind::Modifier, analogTok));
-  else if (lang_ == Language::VerilogA) requireLang(NodeKind::TaskDecl, kw, "a function declared without `analog`");
+  if (analogTok != kNone32)
+    push(addNode(NodeKind::Modifier, analogTok));
+  else if (lang_ == Language::VerilogA)
+    requireLang(NodeKind::TaskDecl, kw, "a function declared without `analog`");
   if (at(TK::KwAutomatic)) push(modifier());
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
-  if (at(TK::LBracket)) push(parseRange());
-  else if (at(TK::KwInteger) || at(TK::KwReal) || at(TK::KwRealtime) || at(TK::KwTime) || (analogTok != kNone32 && at(TK::KwString))) push(modifier());
+  if (at(TK::LBracket))
+    push(parseRange());
+  else if (at(TK::KwInteger) || at(TK::KwReal) || at(TK::KwRealtime) || at(TK::KwTime) ||
+           (analogTok != kNone32 && at(TK::KwString)))
+    push(modifier());
   uint32_t name = 0;
   if (!parseRoutineHead(TK::KwEndfunction, "`input`", m, name)) return addNode(NodeKind::Error, kw);
   push(parseStatement());
@@ -444,8 +486,10 @@ uint32_t Parser::parseTask() {
   if (at(TK::KwAutomatic)) push(modifier());
   uint32_t name = 0;
   if (!parseRoutineHead(TK::KwEndtask, "`input`, `output` or `inout`", m, name)) return addNode(NodeKind::Error, kw);
-  if (at(TK::KwEndtask)) push(emptyBlock(pos_));   // a task may have no statement at all... see statement_or_null
-  else push(parseStatement());
+  if (at(TK::KwEndtask))
+    push(emptyBlock(pos_));  // a task may have no statement at all... see statement_or_null
+  else
+    push(parseStatement());
   expect(TK::KwEndtask, kw);
   return addList(NodeKind::TaskDecl, name, m);
 }

@@ -38,7 +38,8 @@ uint32_t Parser::behind(uint32_t open) const {
   uint32_t depth = 0;
   for (uint32_t i = open; i < n_; ++i) {
     TK k = k_[i];
-    if (k == TK::LParen || k == TK::LBracket || k == TK::LBrace || k == TK::AttrOpen) ++depth;
+    if (k == TK::LParen || k == TK::LBracket || k == TK::LBrace || k == TK::AttrOpen)
+      ++depth;
     else if (k == TK::RParen || k == TK::RBracket || k == TK::RBrace || k == TK::AttrClose) {
       if (--depth == 0) return i + 1;
     } else if (k == TK::Semi || k == TK::Eof) {
@@ -88,7 +89,8 @@ void Parser::requireLang(NodeKind nk, uint32_t tok, const char* what) {
   if ((langs & langBit(lang_)) || languageReported_) return;
   std::string where;
   for (size_t i = 0; i < static_cast<size_t>(Language::Count_); ++i)
-    if (langs & langBit(static_cast<Language>(i))) where += (where.empty() ? "`-x " : " or `-x ") + std::string(kLanguages[i].cliName) + "`";
+    if (langs & langBit(static_cast<Language>(i)))
+      where += (where.empty() ? "`-x " : " or `-x ") + std::string(kLanguages[i].cliName) + "`";
   error(DiagId::ParseNotInLanguage, tok)
       .arg(what)
       .arg(displayName(lang_))
@@ -124,7 +126,7 @@ uint32_t Parser::maxDepth() {
 bool Parser::tooDeep(uint32_t tok) {
   if (!muted_) {
     error(DiagId::ParseTooDeep, tok).arg(static_cast<long long>(maxDepth())).label("nesting limit reached here");
-    muted_ = true;   // everything after this point would be noise
+    muted_ = true;  // everything after this point would be noise
     pos_ = n_ - 1;
   }
   return false;
@@ -150,7 +152,7 @@ void Parser::runItems(uint32_t begin, uint32_t end) {
   ast_.nodes.clear();
   ast_.extra.clear();
   ast_.sideAttributes.clear();
-  ast_.nodes.reserve((end - begin) / 4 * 3 + 8);   // compact models have 0.65 to 0.72 nodes per token
+  ast_.nodes.reserve((end - begin) / 4 * 3 + 8);  // compact models have 0.65 to 0.72 nodes per token
   ast_.extra.reserve((end - begin) / 4 + 8);
   ast_.nodes.push(NodeKind::Root, 0u, 0u, 0u);
   pos_ = begin;
@@ -164,11 +166,12 @@ void Parser::runItems(uint32_t begin, uint32_t end) {
       case TK::KwPrimitive: push(withAttributes(attrs, parsePrimitive())); break;
       case TK::KwConfig: push(withAttributes(attrs, parseConfig())); break;
       case TK::KwParamset: push(withAttributes(attrs, parseParamset())); break;
-      case TK::KwConnectmodule: push(withAttributes(attrs, parseModule())); break;   // LRM 7.6: a module_declaration
-      case TK::KwConnectrules: push(withAttributes(attrs, parseConnectRules())); break;   // src/mixed/parse_connect.cpp
+      case TK::KwConnectmodule: push(withAttributes(attrs, parseModule())); break;  // LRM 7.6: a module_declaration
+      case TK::KwConnectrules: push(withAttributes(attrs, parseConnectRules())); break;  // src/mixed/parse_connect.cpp
       default: {
         uint32_t t = pos_;
-        if (!otherLanguageKeyword(t)) error(DiagId::ParseExpectedItem, t).arg(describe(t)).label("not the start of a declaration");
+        if (!otherLanguageKeyword(t))
+          error(DiagId::ParseExpectedItem, t).arg(describe(t)).label("not the start of a declaration");
         advance();
         push(addNode(NodeKind::Error, t));
         skipUntil(kItemStart);
@@ -209,14 +212,17 @@ uint32_t Parser::parseNature() {
   eat(TK::Semi);
   while (!at(TK::KwEndnature) && !at(TK::Eof) && !kItemStart.has(peek())) {
     TK k = peek();
-    if (k == TK::Identifier || k == TK::KwUnits || k == TK::KwAccess || k == TK::KwAbstol || k == TK::KwDdtNature || k == TK::KwIdtNature) {
+    if (k == TK::Identifier || k == TK::KwUnits || k == TK::KwAccess || k == TK::KwAbstol || k == TK::KwDdtNature ||
+        k == TK::KwIdtNature) {
       uint32_t attr = advance();
       expect(TK::Assign);
       uint32_t value = parseExpr();
       expectSemi();
       push(addNode(NodeKind::NatureAttr, attr, value));
     } else {
-      error(DiagId::ParseExpectedToken, pos_).arg("a nature attribute such as `units`, `access` or `abstol`").arg(describe(pos_));
+      error(DiagId::ParseExpectedToken, pos_)
+          .arg("a nature attribute such as `units`, `access` or `abstol`")
+          .arg(describe(pos_));
       advance();
       syncStatement();
     }
@@ -244,7 +250,8 @@ uint32_t Parser::parseDiscipline() {
       // main token is the attribute name; the token two before it says which nature.
       advance();
       advance();
-      if (!(at(TK::Identifier) || at(TK::KwUnits) || at(TK::KwAccess) || at(TK::KwAbstol) || at(TK::KwDdtNature) || at(TK::KwIdtNature))) {
+      if (!(at(TK::Identifier) || at(TK::KwUnits) || at(TK::KwAccess) || at(TK::KwAbstol) || at(TK::KwDdtNature) ||
+            at(TK::KwIdtNature))) {
         error(DiagId::ParseExpectedToken, pos_).arg("a nature attribute such as `abstol`").arg(describe(pos_));
         syncStatement();
         continue;
@@ -254,7 +261,7 @@ uint32_t Parser::parseDiscipline() {
       uint32_t value = parseExpr();
       expectSemi();
       push(addNode(NodeKind::NatureAttr, attr, value));
-    } else if (k == TK::Identifier && peek(1) == TK::Assign) {   // a user-defined attribute (LRM 3.6.2.7)
+    } else if (k == TK::Identifier && peek(1) == TK::Assign) {  // a user-defined attribute (LRM 3.6.2.7)
       uint32_t attr = advance();
       advance();
       uint32_t value = parseExpr();
@@ -264,7 +271,9 @@ uint32_t Parser::parseDiscipline() {
       uint32_t item = advance();
       bool ok = k == TK::KwDomain ? (at(TK::KwContinuous) || at(TK::KwDiscrete)) : at(TK::Identifier);
       if (!ok) {
-        error(DiagId::ParseExpectedToken, pos_).arg(k == TK::KwDomain ? "`continuous` or `discrete`" : "a nature name").arg(describe(pos_));
+        error(DiagId::ParseExpectedToken, pos_)
+            .arg(k == TK::KwDomain ? "`continuous` or `discrete`" : "a nature name")
+            .arg(describe(pos_));
         syncStatement();
         continue;
       }
@@ -284,7 +293,7 @@ uint32_t Parser::parseDiscipline() {
 // ---- modules ------------------------------------------------------------------------------------
 // module name [#(parameter ...)] [(ports)] ; items endmodule       (IEEE 1364-2005 A.1.2)
 uint32_t Parser::parseModule() {
-  uint32_t kw = advance();   // module | macromodule | connectmodule
+  uint32_t kw = advance();  // module | macromodule | connectmodule
   if (!at(TK::Identifier)) {
     expect(TK::Identifier);
     skipUntil(TokenSet{TK::KwEndmodule, TK::KwNature, TK::KwDiscipline});
@@ -293,15 +302,21 @@ uint32_t Parser::parseModule() {
   }
   uint32_t name = advance();
   size_t m = mark();
-  if (at(TK::Hash)) {   // module_parameter_port_list
+  if (at(TK::Hash)) {  // module_parameter_port_list
     uint32_t hash = advance();
     uint32_t open = pos_;
     expect(TK::LParen);
     size_t pm = mark();
-    if (lang_ == Language::Verilog && at(TK::RParen))   // A.1.3: # ( parameter_declaration { , parameter_declaration } )
-      error(DiagId::ParseExpectedToken, pos_).arg("`parameter`").arg(describe(pos_)).label("a module parameter port list declares at least one parameter (IEEE 1364-2005 A.1.3)");
+    if (lang_ == Language::Verilog && at(TK::RParen))  // A.1.3: # ( parameter_declaration { , parameter_declaration } )
+      error(DiagId::ParseExpectedToken, pos_)
+          .arg("`parameter`")
+          .arg(describe(pos_))
+          .label("a module parameter port list declares at least one parameter (IEEE 1364-2005 A.1.3)");
     if (lang_ == Language::Verilog && at(TK::KwLocalparam))
-      error(DiagId::ParseExpectedToken, pos_).arg("`parameter`").arg(describe(pos_)).label("a module parameter port list holds parameter declarations, not localparams (IEEE 1364-2005 A.1.3)");
+      error(DiagId::ParseExpectedToken, pos_)
+          .arg("`parameter`")
+          .arg(describe(pos_))
+          .label("a module parameter port list holds parameter declarations, not localparams (IEEE 1364-2005 A.1.3)");
     if (!at(TK::RParen)) {
       do {
         if (!at(TK::KwParameter) && !at(TK::KwLocalparam)) {
@@ -336,7 +351,10 @@ void Parser::parsePortList(uint32_t open) {
     if (at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout)) {
       if (plain && !mixed && lang_ == Language::Verilog) {
         mixed = true;
-        error(DiagId::ParseExpectedToken, pos_).arg("a port name").arg(describe(pos_)).label("a port list is all port names or all port declarations, not both (IEEE 1364-2005 A.1.3)");
+        error(DiagId::ParseExpectedToken, pos_)
+            .arg("a port name")
+            .arg(describe(pos_))
+            .label("a port list is all port names or all port declarations, not both (IEEE 1364-2005 A.1.3)");
       }
       decls = true;
       push(sideAttributes(attrs, parsePortDecl(true)));
@@ -346,9 +364,12 @@ void Parser::parsePortList(uint32_t open) {
     plain = true;
     if (decls && !mixed && lang_ == Language::Verilog) {
       mixed = true;
-      error(DiagId::ParseExpectedToken, pos_).arg("`input`, `output` or `inout`").arg(describe(pos_)).label("a port list is all port names or all port declarations, not both (IEEE 1364-2005 A.1.3)");
+      error(DiagId::ParseExpectedToken, pos_)
+          .arg("`input`, `output` or `inout`")
+          .arg(describe(pos_))
+          .label("a port list is all port names or all port declarations, not both (IEEE 1364-2005 A.1.3)");
     }
-    if (at(TK::Dot)) {   // .name([expression])
+    if (at(TK::Dot)) {  // .name([expression])
       advance();
       if (!at(TK::Identifier)) {
         expect(TK::Identifier);
@@ -361,11 +382,11 @@ void Parser::parsePortList(uint32_t open) {
       expect(TK::RParen, popen);
       push(addNode(NodeKind::NamedPort, name, e));
     } else if (at(TK::Comma) || at(TK::RParen)) {
-      push(addNode(NodeKind::EmptyArg, pos_));   // a port position left blank: (a, , b)
+      push(addNode(NodeKind::EmptyArg, pos_));  // a port position left blank: (a, , b)
     } else if (at(TK::Identifier) && (peek(1) == TK::Comma || peek(1) == TK::RParen)) {
       push(addNode(NodeKind::Ident, advance()));
     } else if (at(TK::Identifier) || at(TK::LBrace)) {
-      push(parsePrimary());   // a port expression: a[3:0], {a, b}
+      push(parsePrimary());  // a port expression: a[3:0], {a, b}
     } else {
       expect(TK::Identifier);
       break;
@@ -399,7 +420,9 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     }
   }
   if (kNetTypeKw.has(kind) || kind == TK::KwReg) {
-    requireLang(NodeKind::WireDecl, t, kind == TK::KwWire || kind == TK::KwReg ? "a `wire`/`reg` declaration" : "a net declaration with a net type");
+    requireLang(
+        NodeKind::WireDecl, t,
+        kind == TK::KwWire || kind == TK::KwReg ? "a `wire`/`reg` declaration" : "a net declaration with a net type");
     return parseNetOrRegDecl();
   }
   if (kGateKw.has(kind)) {
@@ -429,14 +452,11 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     case TK::KwInteger:
     case TK::KwTime:
     case TK::KwRealtime:
-    case TK::KwString:   // a string variable (LRM 3.3): analog only; its language is the keyword's
+    case TK::KwString:  // a string variable (LRM 3.3): analog only; its language is the keyword's
       return parseVarDecl();
-    case TK::KwEvent:
-      requireLang(NodeKind::EventDecl, t, "an `event` declaration");
-      return parseEventDecl();
-    case TK::KwGenvar:
-      return parseGenvarDecl();
-    case TK::KwAliasparam: {   // aliasparam name = parameter;  (LRM 3.4.7)
+    case TK::KwEvent: requireLang(NodeKind::EventDecl, t, "an `event` declaration"); return parseEventDecl();
+    case TK::KwGenvar: return parseGenvarDecl();
+    case TK::KwAliasparam: {  // aliasparam name = parameter;  (LRM 3.4.7)
       uint32_t kw = advance();
       requireLang(NodeKind::AliasParam, kw, "a parameter alias (`aliasparam`)");
       if (!at(TK::Identifier)) {
@@ -449,17 +469,18 @@ uint32_t Parser::parseModuleItemNoAttrs() {
       expectSemi();
       return addNode(NodeKind::AliasParam, name, target);
     }
-    case TK::KwGround:   // ground [discipline] a, b;  (LRM 3.6.4): a NetDecl whose main token is `ground`
+    case TK::KwGround:  // ground [discipline] a, b;  (LRM 3.6.4): a NetDecl whose main token is `ground`
       return parseDisciplineNetDecl();
-    case TK::KwBranch:
-      return parseBranchDecl();
+    case TK::KwBranch: return parseBranchDecl();
     case TK::KwAnalog: {
       advance();
       requireLang(NodeKind::AnalogBlock, t, "an `analog` block");
-      if (at(TK::KwFunction)) return parseFunction(t);   // analog function (LRM 4.7.1)
-      if (at(TK::KwInitial)) advance();   // `analog initial` (LRM 5.2.1): the token after the main token says so
-      if (at(TK::Semi))   // A.6.2: analog_statement, not analog_statement_or_null
-        error(DiagId::ParseExpectedStatement, pos_).arg(describe(pos_)).label("an `analog` construct needs a statement, not a null statement (LRM A.6.2)");
+      if (at(TK::KwFunction)) return parseFunction(t);  // analog function (LRM 4.7.1)
+      if (at(TK::KwInitial)) advance();  // `analog initial` (LRM 5.2.1): the token after the main token says so
+      if (at(TK::Semi))                  // A.6.2: analog_statement, not analog_statement_or_null
+        error(DiagId::ParseExpectedStatement, pos_)
+            .arg(describe(pos_))
+            .label("an `analog` construct needs a statement, not a null statement (LRM A.6.2)");
       return addNode(NodeKind::AnalogBlock, t, parseStatement());
     }
     case TK::KwAssign:
@@ -475,31 +496,25 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     case TK::KwInitial: {
       advance();
       requireLang(NodeKind::InitialBlock, t, "an `initial` block");
-      if (lang_ == Language::Verilog && at(TK::Semi))   // 9.9.1: initial statement, not statement_or_null
-        error(DiagId::ParseExpectedStatement, pos_).arg(describe(pos_)).label("an `initial` construct needs a statement, not a null statement (IEEE 1364-2005 9.9.1)");
+      if (lang_ == Language::Verilog && at(TK::Semi))  // 9.9.1: initial statement, not statement_or_null
+        error(DiagId::ParseExpectedStatement, pos_)
+            .arg(describe(pos_))
+            .label("an `initial` construct needs a statement, not a null statement (IEEE 1364-2005 9.9.1)");
       return addNode(NodeKind::InitialBlock, t, parseStatement());
     }
-    case TK::KwFunction:
-      return parseFunction();
-    case TK::KwTask:
-      requireLang(NodeKind::TaskDecl, t, "a task declaration");
-      return parseTask();
-    case TK::KwGenerate:
-      return parseGenerateRegion();
-    case TK::KwIf:
-      return parseGenIf();
-    case TK::KwFor:
-      return parseGenFor();
-    case TK::KwCase:
-      return parseGenCase();
+    case TK::KwFunction: return parseFunction();
+    case TK::KwTask: requireLang(NodeKind::TaskDecl, t, "a task declaration"); return parseTask();
+    case TK::KwGenerate: return parseGenerateRegion();
+    case TK::KwIf: return parseGenIf();
+    case TK::KwFor: return parseGenFor();
+    case TK::KwCase: return parseGenCase();
     case TK::KwBegin:
-      warn(DiagId::ParseNotInLrm, t).arg("a `begin` ... `end` that belongs to no generate construct").label("only `if`, `case` and `for` have a generate block (IEEE 1364-2005 A.4.2; 1364-2001 had it alone)");
+      warn(DiagId::ParseNotInLrm, t)
+          .arg("a `begin` ... `end` that belongs to no generate construct")
+          .label("only `if`, `case` and `for` have a generate block (IEEE 1364-2005 A.4.2; 1364-2001 had it alone)");
       return parseGenerateBlock();
-    case TK::KwDefparam:
-      return parseDefparam();
-    case TK::KwSpecify:
-      requireLang(NodeKind::SpecifyBlock, t, "a `specify` block");
-      return parseSpecify();
+    case TK::KwDefparam: return parseDefparam();
+    case TK::KwSpecify: requireLang(NodeKind::SpecifyBlock, t, "a `specify` block"); return parseSpecify();
     case TK::Identifier: {
       // `mod #(...) inst (...)`, `mod inst (...)`, `mod inst [3:0] (...)` and `udp (...)` are
       // instances; `disc a, b;` declares nets with a discipline.
@@ -516,8 +531,10 @@ uint32_t Parser::parseModuleItemNoAttrs() {
         TK after = k_[behind(pos_ + 1)];
         if (after != TK::Assign && after != TK::Contrib && after != TK::Le) return parseInstance();
       }
-      if (next == TK::Assign || next == TK::Contrib || next == TK::LParen) {   // a statement outside any block
-        error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("a statement cannot appear directly in a module")
+      if (next == TK::Assign || next == TK::Contrib || next == TK::LParen) {  // a statement outside any block
+        error(DiagId::ParseExpectedModuleItem, t)
+            .arg(describe(t))
+            .label("a statement cannot appear directly in a module")
             .help("put it inside `analog begin ... end` (or an `always` / `initial` block for digital code)");
         advance();
         return errorNodeAndSync(t);
@@ -527,18 +544,22 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     default:
       if (languageReported_) {
         // already diagnosed as belonging to another language mode
-      } else if (at(TK::KwCell) || at(TK::KwConfig) || at(TK::KwDesign) || at(TK::KwEndconfig) || at(TK::KwIncdir) || at(TK::KwInclude) || at(TK::KwInstance) ||
-                 at(TK::KwLiblist) || at(TK::KwLibrary) || at(TK::KwUse)) {
+      } else if (at(TK::KwCell) || at(TK::KwConfig) || at(TK::KwDesign) || at(TK::KwEndconfig) || at(TK::KwIncdir) ||
+                 at(TK::KwInclude) || at(TK::KwInstance) || at(TK::KwLiblist) || at(TK::KwLibrary) || at(TK::KwUse)) {
         // A configuration keyword (IEEE 1364 13, LRM Annex B) is no module item, and as a
         // keyword it names no module to instantiate.
-        error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("a configuration keyword (Annex B): not a module item, and not a module name");
+        error(DiagId::ParseExpectedModuleItem, t)
+            .arg(describe(t))
+            .label("a configuration keyword (Annex B): not a module item, and not a module name");
       } else if (isKeyword(peek()) && !kStmtStop.has(peek()))
         // Every module item of the three languages is handled above, so another keyword starts none.
-        error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("this keyword does not start a module item (A.1.4)");
+        error(DiagId::ParseExpectedModuleItem, t)
+            .arg(describe(t))
+            .label("this keyword does not start a module item (A.1.4)");
       else
         error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("not the start of a module item");
-      if (at(TK::KwEndmodule) || kItemStart.has(peek())) return addNode(NodeKind::Error, t);   // the module ends here
-      if (kBlockClosers.has(peek())) {   // a stray `end`, `endcase`, ...: drop it alone, what follows may be fine
+      if (at(TK::KwEndmodule) || kItemStart.has(peek())) return addNode(NodeKind::Error, t);  // the module ends here
+      if (kBlockClosers.has(peek())) {  // a stray `end`, `endcase`, ...: drop it alone, what follows may be fine
         advance();
         return addNode(NodeKind::Error, t);
       }
@@ -553,14 +574,15 @@ uint32_t Parser::parseBranchDecl() {
   uint32_t t = advance();
   uint32_t open = pos_;
   expect(TK::LParen);
-  auto terminal = [&]() -> uint32_t {   // a net, an element of a vector net, or a port branch `<p>`
+  auto terminal = [&]() -> uint32_t {  // a net, an element of a vector net, or a port branch `<p>`
     if (at(TK::Lt) && peek(1) == TK::Identifier && peek(2) == TK::Gt) {
       advance();
       uint32_t name = advance();
       advance();
       return addNode(NodeKind::PortBranch, name);
     }
-    if (at(TK::Identifier) && (peek(1) == TK::LBracket || peek(1) == TK::Dot)) return parsePostfix(addNode(NodeKind::Ident, advance()));   // `u1.n`: a net of an instance (A.2.1.3)
+    if (at(TK::Identifier) && (peek(1) == TK::LBracket || peek(1) == TK::Dot))
+      return parsePostfix(addNode(NodeKind::Ident, advance()));  // `u1.n`: a net of an instance (A.2.1.3)
     return identNode();
   };
   uint32_t first = pos_;
@@ -591,7 +613,7 @@ uint32_t Parser::parseBranchDecl() {
     push(d);
     advance();
     name = advance();
-    uint32_t resume = pos_;   // the next name's terminals: the same tokens, nodes of its own
+    uint32_t resume = pos_;  // the next name's terminals: the same tokens, nodes of its own
     pos_ = first;
     p = terminal(), n = 0;
     if (eat(TK::Comma)) n = terminal();
@@ -605,11 +627,14 @@ uint32_t Parser::parseDisciplineNetDecl() {
   requireLang(NodeKind::NetDecl, t, "a net declaration with a discipline");
   size_t m = mark();
   bool ok = true;
-  if (k_[t] == TK::KwGround && at(TK::Identifier) && (peek(1) == TK::Identifier || (peek(1) == TK::LBracket && k_[behind(pos_ + 1)] == TK::Identifier))) push(addNode(NodeKind::Modifier, advance()));   // ground electrical gnd;
-  if (at(TK::LBracket)) push(parseRange());   // a vector net: electrical [3:0] b;
+  if (k_[t] == TK::KwGround && at(TK::Identifier) &&
+      (peek(1) == TK::Identifier || (peek(1) == TK::LBracket && k_[behind(pos_ + 1)] == TK::Identifier)))
+    push(addNode(NodeKind::Modifier, advance()));  // ground electrical gnd;
+  if (at(TK::LBracket)) push(parseRange());        // a vector net: electrical [3:0] b;
   do {
     // `electrical $root.top.inst.net;`: an out-of-context name anchored at the root (A.9.3).
-    bool rooted = analogLang() && at(TK::SystemIdentifier) && text(pos_) == "$root" && peek(1) == TK::Dot && peek(2) == TK::Identifier;
+    bool rooted = analogLang() && at(TK::SystemIdentifier) && text(pos_) == "$root" && peek(1) == TK::Dot &&
+                  peek(2) == TK::Identifier;
     if (!rooted && !at(TK::Identifier)) {
       ok = expect(TK::Identifier);
       break;
@@ -628,7 +653,7 @@ uint32_t Parser::parseDisciplineNetDecl() {
       size_t dm = mark();
       push(parseExpr());
       name = addList(NodeKind::Declarator, nameTok, dm);
-    } else if (analogLang() && at(TK::Assign)) {   // inst.net = value
+    } else if (analogLang() && at(TK::Assign)) {  // inst.net = value
       advance();
       size_t dm = mark();
       push(name);
@@ -637,8 +662,10 @@ uint32_t Parser::parseDisciplineNetDecl() {
     }
     push(name);
   } while (eat(TK::Comma));
-  if (ok) expectSemi();
-  else syncStatement();   // one error for one mistake
+  if (ok)
+    expectSemi();
+  else
+    syncStatement();  // one error for one mistake
   return addList(NodeKind::NetDecl, t, m);
 }
 
@@ -659,7 +686,7 @@ struct ParsePart {
   Ast ast;
   std::vector<uint32_t> items;
   bool ok = false;
-  uint32_t firstNode = 0, firstExtra = 0;   // where the part's own nodes and lists go
+  uint32_t firstNode = 0, firstExtra = 0;  // where the part's own nodes and lists go
 };
 
 // How the two operand columns of a node move with its part: 0xFFFFFFFF where the column
@@ -669,19 +696,27 @@ struct Relocation {
 };
 constexpr auto kRelocation = [] {
   std::array<Relocation, kNumNodeKinds> t{};
-  auto node = [](Slot s) { return s == Slot::N ? ~0u : 0u; };
-  auto extra = [](Slot s) { return s == Slot::P || s == Slot::RB || s == Slot::RE ? ~0u : 0u; };
-  for (size_t i = 0; i < kNumNodeKinds; ++i) t[i] = {node(kNodeInfo[i].lhs), node(kNodeInfo[i].rhs), extra(kNodeInfo[i].lhs), extra(kNodeInfo[i].rhs)};
+  auto node = [](Slot s) {
+    return s == Slot::N ? ~0u : 0u;
+  };
+  auto extra = [](Slot s) {
+    return s == Slot::P || s == Slot::RB || s == Slot::RE ? ~0u : 0u;
+  };
+  for (size_t i = 0; i < kNumNodeKinds; ++i)
+    t[i] = {node(kNodeInfo[i].lhs), node(kNodeInfo[i].rhs), extra(kNodeInfo[i].lhs), extra(kNodeInfo[i].rhs)};
   return t;
 }();
 // A node id of the part: 0 stays "none".
-uint32_t moved(uint32_t node, uint32_t by) { return node + (by & (0u - static_cast<uint32_t>(node != 0))); }
+uint32_t moved(uint32_t node, uint32_t by) {
+  return node + (by & (0u - static_cast<uint32_t>(node != 0)));
+}
 
 void place(const ParsePart& p, Ast& out) {
-  const uint32_t n = p.ast.size() - 1;   // without the part's Root
+  const uint32_t n = p.ast.size() - 1;  // without the part's Root
   const uint32_t byNode = p.firstNode - 1, byExtra = p.firstExtra;
   std::memcpy(out.nodes.col<Ast::Kind>() + p.firstNode, p.ast.nodes.col<Ast::Kind>() + 1, n * sizeof(NodeKind));
-  std::memcpy(out.nodes.col<Ast::MainToken>() + p.firstNode, p.ast.nodes.col<Ast::MainToken>() + 1, n * sizeof(uint32_t));
+  std::memcpy(out.nodes.col<Ast::MainToken>() + p.firstNode, p.ast.nodes.col<Ast::MainToken>() + 1,
+              n * sizeof(uint32_t));
   const NodeKind* kind = p.ast.nodes.col<Ast::Kind>() + 1;
   const uint32_t *lhs = p.ast.nodes.col<Ast::Lhs>() + 1, *rhs = p.ast.nodes.col<Ast::Rhs>() + 1;
   uint32_t *toLhs = out.nodes.col<Ast::Lhs>() + p.firstNode, *toRhs = out.nodes.col<Ast::Rhs>() + p.firstNode;
@@ -705,7 +740,8 @@ std::vector<ParsePart> cut(const TokenStream& ts, uint32_t target) {
     uint32_t at = n;
     if (n - begin > target + target / 2)
       for (const TokenKind *p = k + begin + target, *last = k + n - 1;;) {
-        p = static_cast<const TokenKind*>(std::memchr(p, static_cast<int>(TokenKind::KwEndmodule), static_cast<size_t>(last - p)));
+        p = static_cast<const TokenKind*>(
+            std::memchr(p, static_cast<int>(TokenKind::KwEndmodule), static_cast<size_t>(last - p)));
         if (p == nullptr) break;
         ++p;
         if (*p == TokenKind::KwModule) {
@@ -723,15 +759,18 @@ std::vector<ParsePart> cut(const TokenStream& ts, uint32_t target) {
 }
 
 bool parseInParts(const TokenStream& ts, const SourceManager& sm, Language language, ThreadPool& threads, Ast& out) {
-  constexpr uint32_t kMinPart = 4096;   // tokens: some 100 us of work
+  constexpr uint32_t kMinPart = 4096;  // tokens: some 100 us of work
   if (ts.size() < 2 * kMinPart) return false;
   std::vector<ParsePart> parts = cut(ts, std::max(kMinPart, ts.size() / (threads.size() * 4)));
   if (parts.size() < 2) return false;
-  threads.parallelFor(parts.size(), [&](size_t i) {
-    DiagSink sink;
-    ParsePart& p = parts[i];
-    p.ok = Parser(ts, sm, language, sink, p.ast).runPart(p.begin, p.end, p.items) && sink.all().empty();
-  }, 1);
+  threads.parallelFor(
+      parts.size(),
+      [&](size_t i) {
+        DiagSink sink;
+        ParsePart& p = parts[i];
+        p.ok = Parser(ts, sm, language, sink, p.ast).runPart(p.begin, p.end, p.items) && sink.all().empty();
+      },
+      1);
   uint32_t nodes = 1, extra = 0;
   size_t items = 0;
   for (ParsePart& p : parts) {
@@ -750,7 +789,8 @@ bool parseInParts(const TokenStream& ts, const SourceManager& sm, Language langu
   uint32_t at = extra;
   for (const ParsePart& p : parts) {
     for (uint32_t item : p.items) out.extra[at++] = moved(item, p.firstNode - 1);
-    for (auto [node, attrs] : p.ast.sideAttributes) out.sideAttributes.emplace_back(moved(node, p.firstNode - 1), moved(attrs, p.firstNode - 1));
+    for (auto [node, attrs] : p.ast.sideAttributes)
+      out.sideAttributes.emplace_back(moved(node, p.firstNode - 1), moved(attrs, p.firstNode - 1));
   }
   out.nodes.at<Ast::Kind>(0) = NodeKind::Root;
   out.nodes.at<Ast::MainToken>(0) = 0;
@@ -777,16 +817,20 @@ static void reservedVariables(const TokenStream& ts, const SourceManager& sm, Di
       if (ast.kind(NodeId(c)) != NodeKind::Ident && ast.kind(NodeId(c)) != NodeKind::Declarator) continue;
       uint32_t tok = ast.mainToken(NodeId(c));
       std::string_view name = tokenText(ts, sm, tok);
-      if (ts.kind(tok) != TK::Identifier || name.starts_with('\\') || (!TokenValues::nameInfo(name).reserved && name != "net_resolution")) continue;
-      int keywordSet = 1;   // the Verilog-AMS words are names in a `begin_keywords region of an IEEE 1364 set (LRM 10.6)
+      if (ts.kind(tok) != TK::Identifier || name.starts_with('\\') ||
+          (!TokenValues::nameInfo(name).reserved && name != "net_resolution"))
+        continue;
+      int keywordSet = 1;  // the Verilog-AMS words are names in a `begin_keywords region of an IEEE 1364 set (LRM 10.6)
       for (const TokenStream::Mark& mk : ts.marks)
         if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
-      if (inKeywordSet(name, TokenValues::nameInfo(name).reserved, keywordSet)) diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(name).label("a reserved word");
+      if (inKeywordSet(name, TokenValues::nameInfo(name).reserved, keywordSet))
+        diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(name).label("a reserved word");
     }
   }
 }
 
-void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out, ThreadPool* threads) {
+void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out,
+           ThreadPool* threads) {
   // The parser reads the token at its cursor without a bound check: the cursor starts inside the
   // stream and advance() stops at an Eof, so all it needs is that the stream ends with one.
   check(ts.size() != 0 && ts.kind(ts.size() - 1) == TK::Eof, "parse: the token stream does not end with Eof");

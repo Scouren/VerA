@@ -19,8 +19,10 @@
 
 namespace vams {
 
-constexpr uint64_t kMaxMacroTokens = uint64_t(1) << 24;   // all that macros make of a source: 40 that each use the one before twice would make 2^40
-constexpr uint32_t kMaxIncludeDepth = 1024;   // "finite" (IEEE 1364 19.5); bounded by the stack of the thread that preprocesses
+constexpr uint64_t kMaxMacroTokens =
+    uint64_t(1) << 24;  // all that macros make of a source: 40 that each use the one before twice would make 2^40
+constexpr uint32_t kMaxIncludeDepth =
+    1024;  // "finite" (IEEE 1364 19.5); bounded by the stack of the thread that preprocesses
 
 class Preprocessor {
  public:
@@ -37,48 +39,51 @@ class Preprocessor {
   struct MacroDef {
     SourceLoc nameLoc;
     bool functionLike = false;
-    bool plain = true;       // no formal, no `" and no ``: the text is used as it stands
+    bool plain = true;  // no formal, no `" and no ``: the text is used as it stands
     bool expanding = false;
     std::vector<std::string> params;
     std::vector<TK> kinds;
-    std::vector<uint32_t> locs;       // where each token is written (a file location)
-    std::vector<uint8_t> flags;       // Seq::Flag
-    std::vector<uint32_t> param;      // the formal a token names, or kNone32
+    std::vector<uint32_t> locs;   // where each token is written (a file location)
+    std::vector<uint8_t> flags;   // Seq::Flag
+    std::vector<uint32_t> param;  // the formal a token names, or kNone32
   };
   // The macro whose text is being read; for the text of a file, `macro` is null.
   struct Expansion {
     MacroDef* macro = nullptr;
-    SourceRange call;       // begin may be an expansion location (nested calls); end is a file location
+    SourceRange call;  // begin may be an expansion location (nested calls); end is a file location
     uint32_t depth = 0;
   };
   // The tokens being read: a file's (loc = base + offset) or a macro's (base = 0).
   struct Seq {
-    enum Flag : uint8_t { FromArgument = 1, StartsLine = 2 };   // came from an actual argument; first token of a line of the macro's text
+    enum Flag : uint8_t {
+      FromArgument = 1,
+      StartsLine = 2
+    };  // came from an actual argument; first token of a line of the macro's text
     const TK* kinds;
     const uint32_t* locs;
     uint32_t n;
     uint32_t base = 0;
-    const uint8_t* flags = nullptr;   // a macro's text only
+    const uint8_t* flags = nullptr;  // a macro's text only
     Expansion from = {};
     uint32_t loc(uint32_t i) const { return base + locs[i]; }
     bool inMacro() const { return from.macro != nullptr; }
   };
-  struct Conditional {   // an open `ifdef or `ifndef
+  struct Conditional {  // an open `ifdef or `ifndef
     uint32_t loc;
     bool parentActive, taken, active, sawElse;
   };
   // The words that are reserved: `as` maps every token kind to itself, or a keyword to Identifier.
   struct KeywordSet {
     std::array<TK, kNumTokens> as;
-    bool all;           // nothing is mapped: columns can be copied
-    uint8_t number;     // keywordSetNumber (base/language.h)
-    uint32_t opened;    // where the `begin_keywords is
+    bool all;         // nothing is mapped: columns can be copied
+    uint8_t number;   // keywordSetNumber (base/language.h)
+    uint32_t opened;  // where the `begin_keywords is
   };
 
   // ---- preprocessor.cpp ---------------------------------------------------------------
   void processFile(FileId file, uint32_t depth);
   void scan(const Seq& s);
-  uint32_t directive(Directive d, const Seq& s, uint32_t i);   // these return the index of the last token consumed
+  uint32_t directive(Directive d, const Seq& s, uint32_t i);  // these return the index of the last token consumed
   uint32_t openConditional(Directive d, const Seq& s, uint32_t i);
   uint32_t nextGroup(Directive d, const Seq& s, uint32_t i);
   uint32_t endConditional(const Seq& s, uint32_t i);
@@ -121,11 +126,11 @@ class Preprocessor {
   std::shared_ptr<MacroDef> predefined(std::string_view name, const Seq& s, uint32_t i);
   uint32_t expandCall(const Seq& s, uint32_t i);
   struct Arguments {
-    std::vector<std::pair<uint32_t, uint32_t>> of;   // per actual argument: its tokens [first, last) of the calling text
-    uint32_t last = 0;                               // the `)`
+    std::vector<std::pair<uint32_t, uint32_t>> of;  // per actual argument: its tokens [first, last) of the calling text
+    uint32_t last = 0;                              // the `)`
   };
   bool readArguments(const Seq& s, uint32_t i, const std::string& name, const MacroDef& def, Arguments& args);
-  struct Text {   // the tokens a macro call is replaced by
+  struct Text {  // the tokens a macro call is replaced by
     std::vector<TK> kinds;
     std::vector<uint32_t> locs;
     std::vector<uint8_t> flags;
@@ -137,7 +142,7 @@ class Preprocessor {
   void joinPasted(Text& text);
   void lexText(const std::string& text, Text& out);
   std::string suggestion(std::string_view name) const;
-  bool tooManyTokens() const { return macroTokens_ > kMaxMacroTokens; }   // reported; what follows is not read
+  bool tooManyTokens() const { return macroTokens_ > kMaxMacroTokens; }  // reported; what follows is not read
 
   // ---- small helpers -----------------------------------------------------------------------
   std::string_view textAt(uint32_t loc, TK k) const {
@@ -146,7 +151,8 @@ class Preprocessor {
   }
   std::string_view text(const Seq& s, uint32_t i) const { return textAt(s.loc(i), s.kinds[i]); }
   std::string_view directiveName(const Seq& s, uint32_t i) const { return text(s, i).substr(1); }
-  static std::string_view unquoted(std::string_view string) {   // without its quotes (the second is missing in an unterminated one)
+  static std::string_view unquoted(
+      std::string_view string) {  // without its quotes (the second is missing in an unterminated one)
     string.remove_prefix(1);
     if (string.ends_with('"')) string.remove_suffix(1);
     return string;
@@ -164,7 +170,9 @@ class Preprocessor {
     while (const ExpansionInfo* e = sm_.expansion(at)) at = e->callBegin;
     return at;
   }
-  DiagSpan spanAt(uint32_t loc, TK k) const { return DiagSpan::source(SourceRange{SourceLoc{loc}, SourceLoc{loc + tokenLength(k, sm_.ptr(SourceLoc{loc}))}}); }
+  DiagSpan spanAt(uint32_t loc, TK k) const {
+    return DiagSpan::source(SourceRange{SourceLoc{loc}, SourceLoc{loc + tokenLength(k, sm_.ptr(SourceLoc{loc}))}});
+  }
   DiagSpan span(const Seq& s, uint32_t i) {
     return DiagSpan::source(SourceRange{mapLoc(s, i), SourceLoc{s.loc(i) + static_cast<uint32_t>(text(s, i).size())}});
   }
@@ -190,19 +198,19 @@ class Preprocessor {
   // The file being read.
   FileId file_;
   uint32_t depth_ = 0;
-  std::vector<Conditional>* conditionals_ = nullptr;             // open in it; a macro's text can open and close them too (19.3.1)
-  const std::vector<std::string>* fileDirs_ = nullptr;   // PpOptions::fileIncludeDirs of the source file
+  std::vector<Conditional>* conditionals_ = nullptr;  // open in it; a macro's text can open and close them too (19.3.1)
+  const std::vector<std::string>* fileDirs_ = nullptr;  // PpOptions::fileIncludeDirs of the source file
 
   std::map<std::string, std::shared_ptr<MacroDef>, std::less<>> macros_;
-  std::deque<Text> texts_;      // of the calls being expanded, innermost last; kept for reuse
-  size_t expanding_ = 0;        // how many of them
-  uint64_t macroTokens_ = 0;    // made by macros so far
+  std::deque<Text> texts_;    // of the calls being expanded, innermost last; kept for reuse
+  size_t expanding_ = 0;      // how many of them
+  uint64_t macroTokens_ = 0;  // made by macros so far
 
-  std::vector<KeywordSet> keywords_;   // the default, then one per open `begin_keywords
-  uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
+  std::vector<KeywordSet> keywords_;        // the default, then one per open `begin_keywords
+  uint32_t scanned_ = 0, moduleDepth_ = 0;  // insideModule()
 
-  protect::KeyRing keys_;                           // --protect-keys, --protect-key, --protect-iv
-  std::unique_ptr<protect::Protector> protector_;   // made at the first `pragma protect
+  protect::KeyRing keys_;                          // --protect-keys, --protect-key, --protect-iv
+  std::unique_ptr<protect::Protector> protector_;  // made at the first `pragma protect
 };
 
 }  // namespace vams

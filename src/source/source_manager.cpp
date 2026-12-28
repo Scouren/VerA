@@ -8,7 +8,7 @@
 
 namespace vams {
 
-constexpr uint32_t kAddressSpace = 0x7FFFFFF0u;   // the locations below the bit that marks an expansion
+constexpr uint32_t kAddressSpace = 0x7FFFFFF0u;  // the locations below the bit that marks an expansion
 
 uint32_t SourceManager::newSegment(FileId file, std::string text) {
   if (text.size() >= kAddressSpace - nextBase_) ice("source address space (2 GiB) exhausted");
@@ -18,7 +18,7 @@ uint32_t SourceManager::newSegment(FileId file, std::string text) {
   seg.file = file;
   seg.text = std::move(text);
   seg.text.append(kSourcePadding, '\0');
-  nextBase_ += seg.size + 1;   // +1: the end-of-file position is addressable
+  nextBase_ += seg.size + 1;  // +1: the end-of-file position is addressable
   segments_.push_back(std::move(seg));
   return static_cast<uint32_t>(segments_.size() - 1);
 }
@@ -76,7 +76,8 @@ std::expected<FileId, std::string> SourceManager::loadFile(const std::string& pa
   if (existing.valid()) return existing;
   auto text = readSource(path);
   if (!text) return std::unexpected(text.error());
-  if (text->size() >= kAddressSpace - nextBase_) return std::unexpected(std::string("the source texts take more than 2 GiB"));
+  if (text->size() >= kAddressSpace - nextBase_)
+    return std::unexpected(std::string("the source texts take more than 2 GiB"));
   return addVirtualFile(path, std::move(*text));
 }
 
@@ -85,7 +86,7 @@ void SourceManager::setText(FileId file, std::string text) {
   f.hash = hashString(text);
   f.lines.clear();
   Segment& seg = segments_[f.segment];
-  if (text.size() == seg.size) {   // same length: reuse the address range
+  if (text.size() == seg.size) {  // same length: reuse the address range
     seg.text = std::move(text);
     seg.text.append(kSourcePadding, '\0');
     seg.lineStarts.clear();
@@ -127,8 +128,10 @@ const SourceManager::Segment& SourceManager::segmentOf(uint32_t raw) const {
   size_t lo = 0, hi = segments_.size();
   while (hi - lo > 1) {
     size_t mid = (lo + hi) / 2;
-    if (segments_[mid].base <= raw) lo = mid;
-    else hi = mid;
+    if (segments_[mid].base <= raw)
+      lo = mid;
+    else
+      hi = mid;
   }
   lastSegment_.store(static_cast<uint32_t>(lo), std::memory_order_relaxed);
   return segments_[lo];
@@ -193,7 +196,8 @@ std::string_view SourceManager::lineText(SourceLoc loc) const {
 
 void SourceManager::addLineDirective(FileId file, uint32_t at, uint64_t number, std::string name) {
   std::vector<File::LineDirective>& lines = files_[file.v].lines;
-  while (!lines.empty() && lines.back().at >= at) lines.pop_back();   // the file is read again: included twice, or in a session
+  while (!lines.empty() && lines.back().at >= at)
+    lines.pop_back();  // the file is read again: included twice, or in a session
   lines.push_back({at, number, std::move(name)});
 }
 

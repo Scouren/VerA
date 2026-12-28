@@ -57,6 +57,8 @@ inline uint64_t hashBytes(const void* data, size_t n, uint64_t seed = 0) {
   return mix64(h ^ tail ^ (static_cast<uint64_t>(n) << 56));
 }
 
-inline uint64_t hashString(std::string_view s, uint64_t seed = 0) { return hashBytes(s.data(), s.size(), seed); }
+inline uint64_t hashString(std::string_view s, uint64_t seed = 0) {
+  return hashBytes(s.data(), s.size(), seed);
+}
 
 }  // namespace vams

@@ -20,19 +20,38 @@ static int keywordSetRank(std::string_view version) {
   if (version == "1364-1995") return 1;
   if (version == "1364-2001" || version == "1364-2001-noconfig") return 2;
   if (version == "1364-2005") return 3;
-  return 4;   // the Verilog-AMS sets
+  return 4;  // the Verilog-AMS sets
 }
 
 // The words `version` reserves in a language that has the keywords of `langs`. An empty version: all of those.
 Preprocessor::KeywordSet Preprocessor::keywordSet(std::string_view version, uint8_t langs) const {
   // What the versions before 1364-2005 did not have (19.11, Tables 19-2 to 19-4).
-  static constexpr std::string_view kNew2001[] = {"automatic", "cell", "config", "design", "endconfig", "endgenerate", "generate", "genvar", "incdir", "include", "instance",
-                                                  "liblist", "library", "localparam", "noshowcancelled", "pulsestyle_ondetect", "pulsestyle_onevent", "showcancelled",
-                                                  "signed", "unsigned", "use"};
-  static constexpr std::string_view kConfigurations[] = {"cell", "config", "design", "endconfig", "incdir", "include", "instance", "liblist", "library", "use"};
+  static constexpr std::string_view kNew2001[] = {"automatic",
+                                                  "cell",
+                                                  "config",
+                                                  "design",
+                                                  "endconfig",
+                                                  "endgenerate",
+                                                  "generate",
+                                                  "genvar",
+                                                  "incdir",
+                                                  "include",
+                                                  "instance",
+                                                  "liblist",
+                                                  "library",
+                                                  "localparam",
+                                                  "noshowcancelled",
+                                                  "pulsestyle_ondetect",
+                                                  "pulsestyle_onevent",
+                                                  "showcancelled",
+                                                  "signed",
+                                                  "unsigned",
+                                                  "use"};
+  static constexpr std::string_view kConfigurations[] = {"cell",    "config",   "design",  "endconfig", "incdir",
+                                                         "include", "instance", "liblist", "library",   "use"};
   const int number = keywordSetNumber(version);
   auto reserved = [&](std::string_view word) {
-    if (number > 1 && !inKeywordSet(word, true, number)) return false;   // an earlier Verilog-AMS set
+    if (number > 1 && !inKeywordSet(word, true, number)) return false;  // an earlier Verilog-AMS set
     if (version == "1364-1995") return word != "uwire" && !std::ranges::contains(kNew2001, word);
     if (version == "1364-2001") return word != "uwire";
     if (version == "1364-2001-noconfig") return word != "uwire" && !std::ranges::contains(kConfigurations, word);
@@ -53,7 +72,8 @@ uint32_t Preprocessor::beginKeywords(const Seq& s, uint32_t i) {
   keywords_.push_back(keywords_.back());
   keywords_.back().opened = s.loc(i);
   const uint32_t last = lastOnLine(s, i);
-  if (insideModule()) return broken(s, i, i, "it is written outside a module (IEEE 1364-2005 19.11)", std::min(i + 1, last));
+  if (insideModule())
+    return broken(s, i, i, "it is written outside a module (IEEE 1364-2005 19.11)", std::min(i + 1, last));
   if (last == i || s.kinds[i + 1] != TK::StringLiteral) {
     expected(s, i, "a version string such as \"VAMS-2.4\"", "begin_keywords");
     return last;
@@ -82,8 +102,10 @@ uint32_t Preprocessor::beginKeywords(const Seq& s, uint32_t i) {
     // their meaning ("the directives do not affect the semantics, tokens, and other
     // aspects of the language"). The function names are known to sema by their
     // spelling, so a call of `sin` that nothing declares is still the function.
-    static constexpr TokenSet kKept{TK::KwAnalog, TK::KwNature, TK::KwEndnature, TK::KwDiscipline, TK::KwEnddiscipline, TK::KwPotential, TK::KwFlow, TK::KwDomain,
-                                    TK::KwDiscrete, TK::KwContinuous, TK::KwAbstol, TK::KwAccess, TK::KwUnits, TK::KwIdtNature, TK::KwDdtNature};
+    static constexpr TokenSet kKept{TK::KwAnalog,        TK::KwNature,     TK::KwEndnature, TK::KwDiscipline,
+                                    TK::KwEnddiscipline, TK::KwPotential,  TK::KwFlow,      TK::KwDomain,
+                                    TK::KwDiscrete,      TK::KwContinuous, TK::KwAbstol,    TK::KwAccess,
+                                    TK::KwUnits,         TK::KwIdtNature,  TK::KwDdtNature};
     set = keywordSet(version, langBit(language));
     for (size_t k = kFirstKeyword; k < kNumTokens; ++k)
       if (kKept.has(static_cast<TK>(k))) set.as[k] = static_cast<TK>(k);
@@ -111,7 +133,10 @@ uint32_t Preprocessor::timescale(const Seq& s, uint32_t i) {
     mark(Mark::Timescale, scale.unit, scale.precision);
     return i;
   }
-  expected(s, i, scale.ok ? "a precision that is not coarser than the time unit" : "a time unit and a precision such as `1ns / 10ps`", "timescale")
+  expected(s, i,
+           scale.ok ? "a precision that is not coarser than the time unit"
+                    : "a time unit and a precision such as `1ns / 10ps`",
+           "timescale")
       .label("1, 10 or 100 of s, ms, us, ns, ps or fs, the precision at most the unit");
   return i;
 }
@@ -121,7 +146,8 @@ uint32_t Preprocessor::timescale(const Seq& s, uint32_t i) {
 uint32_t Preprocessor::defaultTransition(const Seq& s, uint32_t i) {
   const uint32_t last = lastOnLine(s, i);
   if (last == i || (s.kinds[i + 1] != TK::IntLiteral && s.kinds[i + 1] != TK::RealLiteral)) {
-    expected(s, i, "a non-negative transition time such as `1n`", "default_transition").label("the default rise and fall time of transition()");
+    expected(s, i, "a non-negative transition time such as `1n`", "default_transition")
+        .label("the default rise and fall time of transition()");
     return last;
   }
   markReal(Mark::DefaultTransition, parseNumber(text(s, i + 1)));
@@ -132,8 +158,9 @@ uint32_t Preprocessor::defaultTransition(const Seq& s, uint32_t i) {
 // declared without one from here on (with a qualifier, only those of that net type); the
 // bare directive clears every default. Sema applies the defaults.
 uint32_t Preprocessor::defaultDiscipline(const Seq& s, uint32_t i) {
-  static constexpr std::string_view kQualifiers[] = {"integer", "real", "reg", "wreal", "wire", "tri", "tri0", "tri1", "supply0", "supply1",
-                                                     "wand", "triand", "wor", "trior", "trireg", "uwire"};
+  static constexpr std::string_view kQualifiers[] = {"integer", "real",  "reg",     "wreal",   "wire", "tri",
+                                                     "tri0",    "tri1",  "supply0", "supply1", "wand", "triand",
+                                                     "wor",     "trior", "trireg",  "uwire"};
   uint32_t last = i;
   for (const uint32_t end = lastOnLine(s, i); last < end && s.kinds[last + 1] != TK::TickIdentifier;) ++last;
   const uint32_t words = last - i;
@@ -145,25 +172,37 @@ uint32_t Preprocessor::defaultDiscipline(const Seq& s, uint32_t i) {
   }
   if (words > 1) {
     const std::string word(text(s, i + 2));
-    if (!std::ranges::contains(kQualifiers, word)) return broken(s, i, i, "the qualifier `" + word + "` is not a net type or `integer`, `real`, `reg`, `wreal` (Verilog-AMS 10.2)", last);
+    if (!std::ranges::contains(kQualifiers, word))
+      return broken(
+          s, i, i,
+          "the qualifier `" + word + "` is not a net type or `integer`, `real`, `reg`, `wreal` (Verilog-AMS 10.2)",
+          last);
     qualifier = static_cast<int32_t>(out_.markTexts.size());
     out_.markTexts.push_back(word);
   }
-  if (words > 0 && opts_.language == Language::VerilogA)   // LRM C.4: every net of Verilog-A has a discipline of its own
-    diags_.report(DiagId::PpNotPortable, span(s, i)).arg("the directive `default_discipline").arg("Verilog-A (LRM C.4)").label("declare the discipline of each net");
+  if (words > 0 && opts_.language == Language::VerilogA)  // LRM C.4: every net of Verilog-A has a discipline of its own
+    diags_.report(DiagId::PpNotPortable, span(s, i))
+        .arg("the directive `default_discipline")
+        .arg("Verilog-A (LRM C.4)")
+        .label("declare the discipline of each net");
   mark(Mark::DefaultDiscipline, discipline, qualifier);
   return last;
 }
 
 // `default_nettype net_type | none (19.2). The operand may be on the next line, as that of the directives below.
 uint32_t Preprocessor::defaultNettype(const Seq& s, uint32_t i) {
-  static constexpr TokenSet kNetTypes{TK::KwWire, TK::KwTri, TK::KwTri0, TK::KwTri1, TK::KwWand, TK::KwTriand, TK::KwWor, TK::KwTrior, TK::KwTrireg, TK::KwUwire};
+  static constexpr TokenSet kNetTypes{TK::KwWire,   TK::KwTri, TK::KwTri0,  TK::KwTri1,   TK::KwWand,
+                                      TK::KwTriand, TK::KwWor, TK::KwTrior, TK::KwTrireg, TK::KwUwire};
   const uint32_t op = i + 1;
   const TK k = kindAt(s, op);
   if (k == TK::Eof) return broken(s, i, i, "a net type or `none` follows (IEEE 1364-2005 19.2)", i);
   const std::string word(text(s, op));
   if (!kNetTypes.has(k) && word != "none")
-    return broken(s, i, op, "`" + word + "` is not a net type: wire, tri, tri0, tri1, wand, triand, wor, trior, trireg, uwire or none (IEEE 1364-2005 19.2)", op);
+    return broken(s, i, op,
+                  "`" + word +
+                      "` is not a net type: wire, tri, tri0, tri1, wand, triand, wor, trior, trireg, uwire or none "
+                      "(IEEE 1364-2005 19.2)",
+                  op);
   if (insideModule()) return broken(s, i, i, "it is written outside a module (IEEE 1364-2005 19.2)", op);
   mark(Mark::DefaultNettype, static_cast<int32_t>(k));
   return op;
@@ -172,21 +211,26 @@ uint32_t Preprocessor::defaultNettype(const Seq& s, uint32_t i) {
 uint32_t Preprocessor::unconnectedDrive(const Seq& s, uint32_t i) {
   const uint32_t op = i + 1;
   const TK k = kindAt(s, op);
-  if (k != TK::KwPull0 && k != TK::KwPull1) return broken(s, i, i, "`pull0` or `pull1` follows (IEEE 1364-2005 19.9)", k == TK::Eof ? i : op);
+  if (k != TK::KwPull0 && k != TK::KwPull1)
+    return broken(s, i, i, "`pull0` or `pull1` follows (IEEE 1364-2005 19.9)", k == TK::Eof ? i : op);
   if (insideModule()) return broken(s, i, i, "it is written outside a module (IEEE 1364-2005 19.9)", op);
   mark(Mark::UnconnectedDrive, static_cast<int32_t>(k));
   return op;
 }
 
-static constexpr const char* kAnnexDOutside = "it is written outside a module: it holds for the modules that follow it (IEEE 1364-2005 Annex D)";
+static constexpr const char* kAnnexDOutside =
+    "it is written outside a module: it holds for the modules that follow it (IEEE 1364-2005 Annex D)";
 
 // `default_decay_time integer | real | infinite (Annex D.1)
 uint32_t Preprocessor::defaultDecayTime(const Seq& s, uint32_t i) {
   const uint32_t op = i + 1;
   const TK k = kindAt(s, op);
   const std::string_view word = k == TK::Eof ? std::string_view() : text(s, op);
-  const bool number = (k == TK::IntLiteral || k == TK::RealLiteral) && word.back() >= '0' && word.back() <= '9';   // no scale factor
-  if (!number && word != "infinite") return broken(s, i, k == TK::Eof ? i : op, "a time or `infinite` follows (IEEE 1364-2005 Annex D.1)", k == TK::Eof ? i : op);
+  const bool number =
+      (k == TK::IntLiteral || k == TK::RealLiteral) && word.back() >= '0' && word.back() <= '9';  // no scale factor
+  if (!number && word != "infinite")
+    return broken(s, i, k == TK::Eof ? i : op, "a time or `infinite` follows (IEEE 1364-2005 Annex D.1)",
+                  k == TK::Eof ? i : op);
   if (insideModule()) return broken(s, i, i, kAnnexDOutside, op);
   markReal(Mark::DecayTime, number ? parseNumber(word) : -1.0);
   return op;
@@ -209,10 +253,13 @@ uint32_t Preprocessor::defaultTriregStrength(const Seq& s, uint32_t i) {
 // ---- `line number "filename" level, alone on its line (19.7) ------------------------------------------------
 uint32_t Preprocessor::line(const Seq& s, uint32_t i) {
   const uint32_t last = lastOnLine(s, i);
-  auto fail = [&](const char* why) { return broken(s, i, i, why, last); };
+  auto fail = [&](const char* why) {
+    return broken(s, i, i, why, last);
+  };
   if (last < i + 3) return fail("it takes a line number, a file name in quotes and a level (IEEE 1364-2005 19.7)");
   const std::string_view number = text(s, i + 1), level = text(s, i + 3);
-  if (number.find_first_not_of("0123456789") != std::string_view::npos || number.find_first_not_of('0') == std::string_view::npos)
+  if (number.find_first_not_of("0123456789") != std::string_view::npos ||
+      number.find_first_not_of('0') == std::string_view::npos)
     return fail("the line number is a positive integer (IEEE 1364-2005 19.7)");
   if (s.kinds[i + 2] != TK::StringLiteral) return fail("the file name is a string in quotes (IEEE 1364-2005 19.7)");
   if (level != "0" && level != "1" && level != "2") return fail("the level is 0, 1 or 2 (IEEE 1364-2005 19.7)");
@@ -221,7 +268,8 @@ uint32_t Preprocessor::line(const Seq& s, uint32_t i) {
   while (*rest == ' ' || *rest == '\t' || *rest == '\r') ++rest;
   if (*rest == '/') return fail("nothing follows the level on the line, not even a comment (IEEE 1364-2005 19.7)");
   // The lines after it are numbered from `number`, in the file named (`__LINE__, `__FILE__).
-  sm_.addLineDirective(file_, sm_.lineCol(useOf(s, i)).line, std::strtoull(std::string(number).c_str(), nullptr, 10), std::string(unquoted(text(s, i + 2))));
+  sm_.addLineDirective(file_, sm_.lineCol(useOf(s, i)).line, std::strtoull(std::string(number).c_str(), nullptr, 10),
+                       std::string(unquoted(text(s, i + 2))));
   return last;
 }
 
@@ -235,7 +283,11 @@ uint32_t Preprocessor::pragma(const Seq& s, uint32_t i) {
   const char* p = name.data() + name.size();
   while (*p == ' ' || *p == '\t') ++p;
   if (const char* const end = scanIdent(p); std::string_view(p, static_cast<size_t>(end - p)) == "protect") {
-    if (s.inMacro()) return broken(s, i, i, "`pragma protect` is written in the source text itself: its encoded lines follow it (IEEE 1364-2005 28.1)", last);
+    if (s.inMacro())
+      return broken(
+          s, i, i,
+          "`pragma protect` is written in the source text itself: its encoded lines follow it (IEEE 1364-2005 28.1)",
+          last);
     return protectPragma(s, i, static_cast<size_t>(end - sm_.text(file_).data()));
   }
   if (last == i) return broken(s, i, i, "a pragma name follows (IEEE 1364-2005 19.10)", i);
@@ -253,7 +305,9 @@ uint32_t Preprocessor::pragma(const Seq& s, uint32_t i) {
 // protected in the SourceManager (diagnostics, dumps and VPI keep it hidden).
 uint32_t Preprocessor::protectPragma(const Seq& s, uint32_t i, size_t args) {
   const std::string_view source = sm_.text(file_);
-  if (!protector_) protector_ = std::make_unique<protect::Protector>(&keys_, protect::licenseLibraries(opts_.licenseLibraries, opts_.runs));
+  if (!protector_)
+    protector_ =
+        std::make_unique<protect::Protector>(&keys_, protect::licenseLibraries(opts_.licenseLibraries, opts_.runs));
   uint32_t last = i;
   while (args != std::string_view::npos) {
     std::vector<protect::Problem> problems;
@@ -264,7 +318,8 @@ uint32_t Preprocessor::protectPragma(const Seq& s, uint32_t i, size_t args) {
     const SourceLoc envelope{s.base + static_cast<uint32_t>(act.envelopeBegin)};
     if (act.decrypted && !act.cleartext.empty()) {
       if (depth_ + 1 > kMaxIncludeDepth) {
-        diags_.report(DiagId::ProtectStructure, DiagSpan::source(SourceRange{envelope, SourceLoc{envelope.raw + 15}})).arg("envelopes are nested more than " + std::to_string(kMaxIncludeDepth) + " deep");
+        diags_.report(DiagId::ProtectStructure, DiagSpan::source(SourceRange{envelope, SourceLoc{envelope.raw + 15}}))
+            .arg("envelopes are nested more than " + std::to_string(kMaxIncludeDepth) + " deep");
       } else {
         const FileId clear = sm_.addVirtualFile("<protected>", std::move(act.cleartext));
         sm_.markProtected(clear, envelope);
@@ -280,11 +335,17 @@ uint32_t Preprocessor::protectPragma(const Seq& s, uint32_t i, size_t args) {
 }
 
 void Preprocessor::report(const std::vector<protect::Problem>& problems, uint32_t base) {
-  static constexpr DiagId kIds[] = {DiagId::ProtectSyntax, DiagId::ProtectNoKey, DiagId::ProtectDecrypt, DiagId::ProtectMethod, DiagId::ProtectEncoding,
-                                    DiagId::ProtectDigest, DiagId::ProtectStructure, DiagId::ProtectNotLicensed, DiagId::ProtectViewport, DiagId::ProtectEncryption};
+  static constexpr DiagId kIds[] = {DiagId::ProtectSyntax,    DiagId::ProtectNoKey,       DiagId::ProtectDecrypt,
+                                    DiagId::ProtectMethod,    DiagId::ProtectEncoding,    DiagId::ProtectDigest,
+                                    DiagId::ProtectStructure, DiagId::ProtectNotLicensed, DiagId::ProtectViewport,
+                                    DiagId::ProtectEncryption};
   for (const protect::Problem& p : problems) {
     const uint32_t b = base + static_cast<uint32_t>(p.offset);
-    diags_.report(kIds[static_cast<size_t>(p.kind)], DiagSpan::source(SourceRange{SourceLoc{b}, SourceLoc{b + static_cast<uint32_t>(std::max<size_t>(p.length, 1))}})).arg(p.message);
+    diags_
+        .report(kIds[static_cast<size_t>(p.kind)],
+                DiagSpan::source(
+                    SourceRange{SourceLoc{b}, SourceLoc{b + static_cast<uint32_t>(std::max<size_t>(p.length, 1))}}))
+        .arg(p.message);
   }
 }
 

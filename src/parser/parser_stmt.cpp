@@ -21,11 +21,8 @@ uint32_t Parser::parseStatement() {
 uint32_t Parser::parseStatementNoAttrs() {
   uint32_t t = pos_;
   switch (peek()) {
-    case TK::KwBegin:
-      return parseBlock(false);
-    case TK::KwFork:
-      requireLang(NodeKind::ParBlock, t, "a `fork` ... `join` block");
-      return parseBlock(true);
+    case TK::KwBegin: return parseBlock(false);
+    case TK::KwFork: requireLang(NodeKind::ParBlock, t, "a `fork` ... `join` block"); return parseBlock(true);
     case TK::KwIf: {
       advance();
       uint32_t cond = parseCondition();
@@ -38,10 +35,8 @@ uint32_t Parser::parseStatementNoAttrs() {
     }
     case TK::KwCase:
     case TK::KwCasex:
-    case TK::KwCasez:
-      return parseCase();
-    case TK::KwFor:
-      return parseFor();
+    case TK::KwCasez: return parseCase();
+    case TK::KwFor: return parseFor();
     case TK::KwWhile:
     case TK::KwRepeat: {
       bool isWhile = at(TK::KwWhile);
@@ -53,13 +48,13 @@ uint32_t Parser::parseStatementNoAttrs() {
       advance();
       requireLang(NodeKind::Forever, t, "a `forever` loop");
       return addNode(NodeKind::Forever, t, parseLoopBody());
-    case TK::Hash: {   // #delay statement
+    case TK::Hash: {  // #delay statement
       advance();
       requireLang(NodeKind::DelayStmt, t, "a delay control (`#`)");
       uint32_t delay = parseDelayValue();
       return addNode(NodeKind::DelayStmt, t, delay, parseStatement());
     }
-    case TK::At: {   // @(...) statement
+    case TK::At: {  // @(...) statement
       uint32_t events = parseEventControl();
       return addNode(NodeKind::EventStmt, t, events, parseStatement());
     }
@@ -69,7 +64,7 @@ uint32_t Parser::parseStatementNoAttrs() {
       uint32_t cond = parseCondition();
       return addNode(NodeKind::Wait, t, cond, parseStatement());
     }
-    case TK::Arrow: {   // -> event ;
+    case TK::Arrow: {  // -> event ;
       advance();
       requireLang(NodeKind::EventTrigger, t, "an event trigger (`->`)");
       uint32_t target = parseLvalue();
@@ -84,10 +79,11 @@ uint32_t Parser::parseStatementNoAttrs() {
       return addNode(NodeKind::Disable, t, target);
     }
     case TK::KwAssign:
-    case TK::KwForce: {   // procedural continuous assignments (9.3)
+    case TK::KwForce: {  // procedural continuous assignments (9.3)
       bool force = at(TK::KwForce);
       advance();
-      requireLang(force ? NodeKind::Force : NodeKind::ProcAssign, t, force ? "a `force` statement" : "a procedural `assign`");
+      requireLang(force ? NodeKind::Force : NodeKind::ProcAssign, t,
+                  force ? "a `force` statement" : "a procedural `assign`");
       uint32_t target = parseLvalue();
       expect(TK::Assign);
       uint32_t value = parseExpr();
@@ -98,15 +94,16 @@ uint32_t Parser::parseStatementNoAttrs() {
     case TK::KwRelease: {
       bool release = at(TK::KwRelease);
       advance();
-      requireLang(release ? NodeKind::Release : NodeKind::Deassign, t, release ? "a `release` statement" : "a `deassign` statement");
+      requireLang(release ? NodeKind::Release : NodeKind::Deassign, t,
+                  release ? "a `release` statement" : "a `deassign` statement");
       uint32_t target = parseLvalue();
       expectSemi();
       return addNode(release ? NodeKind::Release : NodeKind::Deassign, t, target);
     }
-    case TK::Semi:   // the null statement
+    case TK::Semi:  // the null statement
       advance();
       return emptyBlock(t);
-    case TK::SystemIdentifier: {   // $display(...);  $finish;
+    case TK::SystemIdentifier: {  // $display(...);  $finish;
       uint32_t call = parsePrimary();
       expectSemi();
       return addNode(NodeKind::TaskEnable, t, call);
@@ -115,7 +112,8 @@ uint32_t Parser::parseStatementNoAttrs() {
       // LRM 5.11 jump statements: `break`, `continue` and `return` are reserved (Annex B) but
       // lexed as names (they are not keywords of IEEE 1364).
       const TK next = peek(1);
-      const bool assigned = next == TK::Assign || next == TK::Le || next == TK::Contrib || next == TK::LBracket || next == TK::Dot;
+      const bool assigned =
+          next == TK::Assign || next == TK::Le || next == TK::Contrib || next == TK::LBracket || next == TK::Dot;
       if (!assigned && (info(NodeKind::Jump).langs & langBit(lang_))) {
         std::string_view w = text(t);
         if ((w == "break" || w == "continue") && next == TK::Semi) {
@@ -139,25 +137,30 @@ uint32_t Parser::parseStatementNoAttrs() {
       }
       return parseAssignOrCall();
     }
-    case TK::LBrace:
-      return parseAssignOrCall();
+    case TK::LBrace: return parseAssignOrCall();
     case TK::KwPotential:
-    case TK::KwFlow:   // `potential(b) <+ ...` (LRM 5.4.1)
+    case TK::KwFlow:  // `potential(b) <+ ...` (LRM 5.4.1)
       if (analogLang() && peek(1) == TK::LParen) return parseAssignOrCall();
       [[fallthrough]];
     default: {
-      if (peek() == TK::KwGenerate)   // Verilog-A 1.0's analog `generate i (a, b) stmt` (LRM Annex G.2.3): obsolete
-        error(DiagId::ParseExpectedStatement, t).arg(describe(t)).label("the analog `generate` statement of Verilog-A 1.0 is obsolete (LRM G.1, G.2.3)")
+      if (peek() == TK::KwGenerate)  // Verilog-A 1.0's analog `generate i (a, b) stmt` (LRM Annex G.2.3): obsolete
+        error(DiagId::ParseExpectedStatement, t)
+            .arg(describe(t))
+            .label("the analog `generate` statement of Verilog-A 1.0 is obsolete (LRM G.1, G.2.3)")
             .help("write a genvar loop: `for (i = 0; i <= 3; i = i + 1) ...` with `genvar i;`");
       else if (peek() == TK::KwBranch)
-        error(DiagId::ParseExpectedStatement, t).arg(describe(t)).label("a branch is declared at module level (LRM 3.12, A.2.1.3), not in a block");
+        error(DiagId::ParseExpectedStatement, t)
+            .arg(describe(t))
+            .label("a branch is declared at module level (LRM 3.12, A.2.1.3), not in a block");
       else if (isKeyword(peek()) && !kStmtStop.has(peek()))
         // Every statement of the three languages is handled above, so another keyword starts none.
-        error(DiagId::ParseExpectedStatement, t).arg(describe(t))
-            .label(kNetTypeKw.has(peek()) ? "a net declaration is a module item (A.2.1.3), not a block item (A.2.8)" : "this keyword starts neither a statement nor a block item (A.2.8, A.6.4)");
+        error(DiagId::ParseExpectedStatement, t)
+            .arg(describe(t))
+            .label(kNetTypeKw.has(peek()) ? "a net declaration is a module item (A.2.1.3), not a block item (A.2.8)"
+                                          : "this keyword starts neither a statement nor a block item (A.2.8, A.6.4)");
       else
         error(DiagId::ParseExpectedStatement, t).arg(describe(t)).label("a statement was expected here");
-      if (!at(TK::Eof) && !kBlockClosers.has(peek())) {   // never consume a closer: the caller needs it
+      if (!at(TK::Eof) && !kBlockClosers.has(peek())) {  // never consume a closer: the caller needs it
         advance();
         syncStatement();
       }
@@ -171,8 +174,10 @@ uint32_t Parser::parseBlock(bool parallel) {
   uint32_t t = advance();
   size_t m = mark();
   if (eat(TK::Colon)) {
-    if (at(TK::Identifier)) push(addNode(NodeKind::Label, advance()));
-    else expect(TK::Identifier);
+    if (at(TK::Identifier))
+      push(addNode(NodeKind::Label, advance()));
+    else
+      expect(TK::Identifier);
   }
   while (atBlockItemDecl()) push(parseBlockItemDecl());
   TK closer = parallel ? TK::KwJoin : TK::KwEnd;
@@ -207,13 +212,18 @@ uint32_t Parser::parseCaseItems(NodeKind kind, uint32_t kw, uint32_t (Parser::*b
 // case|casex|casez (selector) item... endcase;   item: e {, e} : statement | default [:] statement
 uint32_t Parser::parseCase() {
   uint32_t kw = advance();
-  return parseCaseItems(NodeKind::Case, kw, &Parser::parseStatement, "a case statement needs at least one case item (A.6.7)");
+  return parseCaseItems(NodeKind::Case, kw, &Parser::parseStatement,
+                        "a case statement needs at least one case item (A.6.7)");
 }
 
 // for (lvalue = e; condition; lvalue = e) statement
 // A.6.8: a loop's body is a statement, not statement_or_null.
 uint32_t Parser::parseLoopBody() {
-  if (at(TK::Semi)) error(DiagId::ParseExpectedStatement, pos_).arg(describe(pos_)).label("a loop needs a statement, not a null statement (A.6.8)").help("write `begin end`");
+  if (at(TK::Semi))
+    error(DiagId::ParseExpectedStatement, pos_)
+        .arg(describe(pos_))
+        .label("a loop needs a statement, not a null statement (A.6.8)")
+        .help("write `begin end`");
   return parseStatement();
 }
 
@@ -223,7 +233,7 @@ bool Parser::parseForHeader() {
   expect(TK::LParen);
   push(parseVariableAssignment());
   bool ok = expect(TK::Semi);
-  push(ok ? parseExpr() : addNode(NodeKind::Error, pos_));   // after a missing `;`: one error, not three
+  push(ok ? parseExpr() : addNode(NodeKind::Error, pos_));  // after a missing `;`: one error, not three
   ok = ok && expect(TK::Semi);
   push(ok ? parseVariableAssignment() : addNode(NodeKind::Error, pos_));
   ok = ok && expect(TK::RParen, open);
@@ -252,18 +262,21 @@ uint32_t Parser::parseEventControl() {
   uint32_t atTok = advance();
   size_t m = mark();
   if (eat(TK::Star)) return addList(NodeKind::EventControl, atTok, m);
-  if (at(TK::AttrOpen) && peek(1) == TK::RParen) {   // `(*)` lexes as `(*` `)`
+  if (at(TK::AttrOpen) && peek(1) == TK::RParen) {  // `(*)` lexes as `(*` `)`
     advance();
     advance();
     return addList(NodeKind::EventControl, atTok, m);
   }
-  if (at(TK::Identifier)) {   // @event_name, possibly hierarchical or indexed
+  if (at(TK::Identifier)) {  // @event_name, possibly hierarchical or indexed
     uint32_t first = pos_;
     uint32_t e = parseLvalue();
-    if (lang_ == Language::Verilog)   // A.6.5: `@ hierarchical_event_identifier` has no select
+    if (lang_ == Language::Verilog)  // A.6.5: `@ hierarchical_event_identifier` has no select
       for (uint32_t i = first; i < pos_; ++i)
         if (k_[i] == TK::LBracket) {
-          error(DiagId::ParseExpectedToken, i).arg("`(` around an event expression with a select").arg(describe(i)).label("`@name` takes a plain event name: write `@(name[i])` (IEEE 1364-2005 A.6.5)");
+          error(DiagId::ParseExpectedToken, i)
+              .arg("`(` around an event expression with a select")
+              .arg(describe(i))
+              .label("`@name` takes a plain event name: write `@(name[i])` (IEEE 1364-2005 A.6.5)");
           break;
         }
     push(addNode(NodeKind::EventExpr, first, e));
@@ -273,7 +286,7 @@ uint32_t Parser::parseEventControl() {
   expect(TK::LParen);
   if (at(TK::Star) && peek(1) == TK::RParen) {
     advance();
-  } else if (at(TK::AttrClose)) {   // `( *)` lexes as `(` `*)`
+  } else if (at(TK::AttrClose)) {  // `( *)` lexes as `(` `*)`
     advance();
     return addList(NodeKind::EventControl, atTok, m);
   } else {
@@ -302,7 +315,8 @@ uint32_t Parser::parseAssignRhs() {
   } else if (at(TK::KwRepeat)) {
     advance();
     uint32_t count = parseCondition();
-    uint32_t events = at(TK::At) ? parseEventControl() : (expected("an event control: `@`"), addNode(NodeKind::Error, pos_));
+    uint32_t events =
+        at(TK::At) ? parseEventControl() : (expected("an event control: `@`"), addNode(NodeKind::Error, pos_));
     timing = addNode(NodeKind::RepeatEvent, t, count, events);
   }
   uint32_t value = parseExpr();
@@ -321,10 +335,14 @@ uint32_t Parser::parseAssignOrCall() {
   if (at(TK::Contrib)) kind = NodeKind::Contribution;
   // An indirect branch assignment (LRM 5.6.7): `V(out) : V(in) == 0;` is a Contribution
   // whose main token is the `:` and whose value is the `==` expression.
-  else if (analogLang() && at(TK::Colon) && (ast_.kind(NodeId(target)) == NodeKind::Call || ast_.kind(NodeId(target)) == NodeKind::HierCall)) kind = NodeKind::Contribution;
-  else if (at(TK::Assign)) kind = NodeKind::Assign;
-  else if (at(TK::Le)) kind = NodeKind::NonBlockingAssign;
-  else if (at(TK::Semi) && ast_.kind(NodeId(target)) != NodeKind::Concat) {   // task_name; or task_name(arguments);
+  else if (analogLang() && at(TK::Colon) &&
+           (ast_.kind(NodeId(target)) == NodeKind::Call || ast_.kind(NodeId(target)) == NodeKind::HierCall))
+    kind = NodeKind::Contribution;
+  else if (at(TK::Assign))
+    kind = NodeKind::Assign;
+  else if (at(TK::Le))
+    kind = NodeKind::NonBlockingAssign;
+  else if (at(TK::Semi) && ast_.kind(NodeId(target)) != NodeKind::Concat) {  // task_name; or task_name(arguments);
     NodeKind tk = ast_.kind(NodeId(target));
     uint32_t call = target;
     if (tk == NodeKind::Ident) {
@@ -334,14 +352,20 @@ uint32_t Parser::parseAssignOrCall() {
       push(target);
       call = addList(NodeKind::HierCall, ast_.mainToken(NodeId(target)), m);
     } else if (tk != NodeKind::Call && tk != NodeKind::HierCall) {
-      error(DiagId::ParseExpectedToken, op).arg("`<+`, `=` or `<=`").arg(describe(op)).label("a statement needs an operator here")
+      error(DiagId::ParseExpectedToken, op)
+          .arg("`<+`, `=` or `<=`")
+          .arg(describe(op))
+          .label("a statement needs an operator here")
           .secondary(tokenSpan(ast_, NodeId(target)), "this is the target");
       return errorNodeAndSync(t);
     }
     advance();
     return addNode(NodeKind::TaskEnable, t, call);
   } else {
-    error(DiagId::ParseExpectedToken, op).arg("`<+`, `=` or `<=`").arg(describe(op)).label("a statement needs an operator here")
+    error(DiagId::ParseExpectedToken, op)
+        .arg("`<+`, `=` or `<=`")
+        .arg(describe(op))
+        .label("a statement needs an operator here")
         .secondary(tokenSpan(ast_, NodeId(target)), "this is the target");
     return errorNodeAndSync(t);
   }

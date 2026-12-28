@@ -16,13 +16,15 @@ enum class Language : uint8_t {
 namespace lang {
 constexpr uint8_t V = 1, A = 2, AMS = 4;
 constexpr uint8_t All = V | A | AMS;
-constexpr uint8_t Analog = A | AMS;    // constructs of the analog subset
-constexpr uint8_t Digital = V | AMS;   // constructs of the digital subset
+constexpr uint8_t Analog = A | AMS;   // constructs of the analog subset
+constexpr uint8_t Digital = V | AMS;  // constructs of the digital subset
 }  // namespace lang
 
-constexpr uint8_t langBit(Language l) { return static_cast<uint8_t>(1u << static_cast<unsigned>(l)); }
+constexpr uint8_t langBit(Language l) {
+  return static_cast<uint8_t>(1u << static_cast<unsigned>(l));
+}
 static_assert(langBit(Language::Verilog) == lang::V && langBit(Language::VerilogA) == lang::A &&
-              langBit(Language::VerilogAMS) == lang::AMS,
+                  langBit(Language::VerilogAMS) == lang::AMS,
               "lang:: masks must match the order of languages.def");
 
 struct LanguageInfo {
@@ -32,7 +34,9 @@ inline constexpr LanguageInfo kLanguages[] = {
 #define LANGUAGE(name, cli, exts, version) {#name, cli, exts, version, ""},
 #include "vams/defs/languages.def"
 };
-constexpr const LanguageInfo& info(Language l) { return kLanguages[idx(l)]; }
+constexpr const LanguageInfo& info(Language l) {
+  return kLanguages[idx(l)];
+}
 constexpr const char* displayName(Language l) {
   return l == Language::Verilog ? "Verilog" : l == Language::VerilogA ? "Verilog-A" : "Verilog-AMS";
 }
@@ -88,14 +92,17 @@ inline bool languageFromKeywordsVersion(std::string_view v, Language& out) {
 
 // The keyword sets that reserve Verilog-AMS words (LRM 10.6, Annex B), as numbers: 0 an IEEE
 // 1364 set (none of them), 1 "VAMS-2023", 2 "VAMS-2.4", 3 "VAMS-2.3".
-inline int keywordSetNumber(std::string_view version) { return version == "VAMS-2.4" ? 2 : version == "VAMS-2.3" ? 3 : version.starts_with("1364-") ? 0 : 1; }
+inline int keywordSetNumber(std::string_view version) {
+  return version == "VAMS-2.4" ? 2 : version == "VAMS-2.3" ? 3 : version.starts_with("1364-") ? 0 : 1;
+}
 // Whether set `set` reserves `name`; `reserved`: Table B.1 has it. Annex G says what changed:
 // 2023 added the jump statements, expm1 and ln1p and removed net_resolution (Table G.7),
 // 2.4 added absdelta and noise_table_log (Table G.6).
 inline bool inKeywordSet(std::string_view name, bool reserved, int set) {
   if (set == 0) return false;
   if (set > 1 && name == "net_resolution") return true;
-  if (set > 1 && (name == "break" || name == "continue" || name == "return" || name == "expm1" || name == "ln1p")) return false;
+  if (set > 1 && (name == "break" || name == "continue" || name == "return" || name == "expm1" || name == "ln1p"))
+    return false;
   if (set > 2 && (name == "absdelta" || name == "noise_table_log")) return false;
   return reserved;
 }

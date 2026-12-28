@@ -30,21 +30,24 @@ class GrowOnly {
   T& back() { return v_.back(); }
 
   void push_back(const T& x) {
-    if (keep_) [[unlikely]] room(1);
+    if (keep_) [[unlikely]]
+      room(1);
     v_.push_back(x);
   }
   void push_back(T&& x) {
-    if (keep_) [[unlikely]] room(1);
+    if (keep_) [[unlikely]]
+      room(1);
     v_.push_back(std::move(x));
   }
   template <class It>
   void append(It first, It last) {
-    if (keep_) [[unlikely]] room(static_cast<size_t>(last - first));
+    if (keep_) [[unlikely]]
+      room(static_cast<size_t>(last - first));
     v_.insert(v_.end(), first, last);
   }
 
   void keepOld() { keep_ = true; }
-  std::vector<T>& vec() { return v_; }   // to read or write the whole table (dig/image.cpp)
+  std::vector<T>& vec() { return v_; }  // to read or write the whole table (dig/image.cpp)
 
  private:
   void room(size_t n) {

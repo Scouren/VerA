@@ -62,7 +62,7 @@ class ThreadPool {
     wake_.notify_all();
     drain(job);
     std::unique_lock<std::mutex> lock(m_);
-    job_ = nullptr;   // late wakers see no job
+    job_ = nullptr;  // late wakers see no job
     done_.wait(lock, [&] { return job.running == 0; });
   }
 
@@ -72,7 +72,7 @@ class ThreadPool {
     void* context = nullptr;
     void (*run)(void*, size_t, size_t) = nullptr;
     std::atomic<size_t> next{0};
-    unsigned running = 0;   // workers inside drain(); guarded by m_
+    unsigned running = 0;  // workers inside drain(); guarded by m_
   };
 
   static void drain(Job& job) {

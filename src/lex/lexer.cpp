@@ -15,16 +15,18 @@
 namespace vams {
 
 // ---- scanners ---------------------------------------------------------------------------
-static bool isDigit(char c) { return c >= '0' && c <= '9'; }
+static bool isDigit(char c) {
+  return c >= '0' && c <= '9';
+}
 
 NumberScan scanNumber(const char* p) {
-  NumberScan r{p, false, *p != '.'};   // `.5` has no digit before its point
+  NumberScan r{p, false, *p != '.'};  // `.5` has no digit before its point
   while (isDigit(*p) || *p == '_') ++p;
   if (*p == '.' && isDigit(p[1])) {
     r.isReal = true;
     ++p;
     while (isDigit(*p) || *p == '_') ++p;
-  } else if (*p == '.') {   // 9.  4.E3  34.M: a digit on each side of the point (LRM 2.6.2, IEEE 1364 3.5.2)
+  } else if (*p == '.') {  // 9.  4.E3  34.M: a digit on each side of the point (LRM 2.6.2, IEEE 1364 3.5.2)
     r.isReal = true;
     r.ok = false;
     ++p;
@@ -35,12 +37,12 @@ NumberScan scanNumber(const char* p) {
   if ((*p == 'e' || *p == 'E') && (isDigit(p[1]) || ((p[1] == '+' || p[1] == '-') && isDigit(p[2])))) {
     r.isReal = true;
     p += 2;
-    while (isDigit(*p) || *p == '_') ++p;   // an unsigned_number, as the other two parts (A.8.7)
+    while (isDigit(*p) || *p == '_') ++p;  // an unsigned_number, as the other two parts (A.8.7)
   } else if (*p != '\0' && std::strchr("TGMKkmunpfa", *p) && !isIdentChar(p[1])) {
-    r.isReal = true;   // SI scale factor: 1k, 4.7u, 10f
+    r.isReal = true;  // SI scale factor: 1k, 4.7u, 10f
     ++p;
   }
-  if (isIdentChar(*p)) {   // 12abc, 1e, 3.x ...
+  if (isIdentChar(*p)) {  // 12abc, 1e, 3.x ...
     r.ok = false;
     while (isIdentChar(*p)) ++p;
   }
@@ -49,11 +51,11 @@ NumberScan scanNumber(const char* p) {
 }
 
 StringScan scanString(const char* p) {
-  ++p;   // opening quote
+  ++p;  // opening quote
   const char* continued = nullptr;
   while (*p != '\0' && *p != '"' && *p != '\n') {
     if (*p == '\\') {
-      if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {   // continued on the next line (IEEE 1800 5.9; not LRM 2.6)
+      if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {  // continued on the next line (IEEE 1800 5.9; not LRM 2.6)
         if (!continued) continued = p;
         p += p[1] == '\n' ? 2 : 3;
         continue;
@@ -75,7 +77,9 @@ BasedScan scanBased(const char* p) {
   const char* digits = q;
   while (*digits == ' ' || *digits == '\t') ++digits;
   // Only the digits of the base belong to the number: `1'b1?a:b` is `1'b1?` then `a`.
-  auto unknown = [](char c) { return c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?'; };
+  auto unknown = [](char c) {
+    return c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?';
+  };
   auto digit = [&](char c) {
     if (c == '_') return true;
     switch (base) {
@@ -86,10 +90,10 @@ BasedScan scanBased(const char* p) {
     }
   };
   const char* end = digits;
-  if (base == 'd' && unknown(*end)) {   // decimal: one x or z digit, then underscores only
+  if (base == 'd' && unknown(*end)) {  // decimal: one x or z digit, then underscores only
     ++end;
     while (*end == '_') ++end;
-  } else if (*end != '_') {   // a number does not start with an underscore
+  } else if (*end != '_') {  // a number does not start with an underscore
     while (digit(*end)) ++end;
   }
   if (end == digits) return {q, false};
@@ -112,9 +116,10 @@ static const char* skipBlanks(const char* p) {
 }
 
 TimescaleScan scanTimescale(const char* p) {
-  static constexpr std::pair<std::string_view, int32_t> kUnits[] = {{"s", 0}, {"ms", -3}, {"us", -6}, {"ns", -9}, {"ps", -12}, {"fs", -15}};
+  static constexpr std::pair<std::string_view, int32_t> kUnits[] = {{"s", 0},   {"ms", -3},  {"us", -6},
+                                                                    {"ns", -9}, {"ps", -12}, {"fs", -15}};
   const char* const start = p;
-  auto quantity = [&](int32_t& exponent) {   // 1, 10 or 100, and a unit
+  auto quantity = [&](int32_t& exponent) {  // 1, 10 or 100, and a unit
     p = skipBlanks(p);
     if (*p != '1') return false;
     exponent = 0;
@@ -134,8 +139,10 @@ TimescaleScan scanTimescale(const char* p) {
     p = skipBlanks(p);
     r.ok = *p == '/' && quantity((++p, r.precision));
   }
-  if (r.ok) r.end = p;
-  else r.end = start + std::strcspn(start, "\n");
+  if (r.ok)
+    r.end = p;
+  else
+    r.end = start + std::strcspn(start, "\n");
   return r;
 }
 
@@ -148,7 +155,8 @@ uint32_t tokenLength(TokenKind k, const char* p) {
     case TokenKind::NumberBase: return p[1] == 's' || p[1] == 'S' ? 3 : 2;
     case TokenKind::UdpSymbol: return 1;
     case TokenKind::SystemIdentifier: return static_cast<uint32_t>(scanIdent(p + 1) - p);
-    case TokenKind::TickIdentifier: return static_cast<uint32_t>((p[1] == '\\' ? scanEscaped(p + 1) : scanIdent(p + 1)) - p);
+    case TokenKind::TickIdentifier:
+      return static_cast<uint32_t>((p[1] == '\\' ? scanEscaped(p + 1) : scanIdent(p + 1)) - p);
     case TokenKind::IntLiteral:
     case TokenKind::RealLiteral: return static_cast<uint32_t>(scanNumber(p).end - p);
     case TokenKind::StringLiteral: return static_cast<uint32_t>(scanString(p).end - p);
@@ -165,7 +173,7 @@ double parseNumber(std::string_view text) {
   if (ec == std::errc() && ptr == text.data() + text.size()) return fast;
   // Slow path: digit separators (1_000) and SI scale factors (4.7k).
   std::string digits;
-  const char* exponent = "";   // an SI scale factor is applied as a decimal exponent, so 10f is exactly 10e-15
+  const char* exponent = "";  // an SI scale factor is applied as a decimal exponent, so 10f is exactly 10e-15
   for (size_t i = 0; i < text.size(); ++i) {
     char c = text[i];
     if (c == '_') continue;
@@ -201,7 +209,8 @@ constexpr auto kSingle = [] {
   t.fill(TokenKind::Eof);
   for (size_t c = 1; c < 256; ++c) {
     const uint32_t i = kPunctTable.first[c];
-    if (kCharClass[c] == CC_Punct && kPunctTable.count[c] == 1 && kPunctTable.length[i] == 1 && c != '/') t[c] = kPunctTable.kinds[i];
+    if (kCharClass[c] == CC_Punct && kPunctTable.count[c] == 1 && kPunctTable.length[i] == 1 && c != '/')
+      t[c] = kPunctTable.kinds[i];
   }
   return t;
 }();
@@ -224,7 +233,9 @@ constexpr auto kSymbolClass = [] {
 bool allDigits(const char* p, size_t len) {
   uint64_t w;
   std::memcpy(&w, p, 8);
-  const uint64_t used = len >= 8 ? ~0ull : std::endian::native == std::endian::little ? (1ull << (8 * len)) - 1 : ~(~0ull >> (8 * len));
+  const uint64_t used = len >= 8                                     ? ~0ull
+                        : std::endian::native == std::endian::little ? (1ull << (8 * len)) - 1
+                                                                     : ~(~0ull >> (8 * len));
   constexpr uint64_t kHigh = 0xF0F0F0F0F0F0F0F0ull, kThrees = 0x3030303030303030ull;
   // 0x30..0x3F by the high half, and still so after adding 6: 0x30..0x39.
   return ((((w & kHigh) ^ kThrees) | (((w + 0x0606060606060606ull) & kHigh) ^ kThrees)) & used) == 0;
@@ -237,18 +248,22 @@ struct LexState {
   uint32_t* offsets = nullptr;
   uint32_t count = 0;    // tokens written
   size_t tokenEnd = 0;   // offset just past the previous token (or comment)
-  bool givenUp = false;   // a part met something only the whole text can be lexed with
+  bool givenUp = false;  // a part met something only the whole text can be lexed with
 };
 
 // Lexes the tokens that start in [from, to). `whole`: the output of a lexer that has the
 // text to itself (nullptr: a part, which gives up where it would need more than its share).
-void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const simd::CharBitmaps& bm, const LexOptions& options, DiagSink& diags,
-             RawTokens* whole, size_t from, size_t to, LexState& st) {
+void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const simd::CharBitmaps& bm,
+             const LexOptions& options, DiagSink& diags, RawTokens* whole, size_t from, size_t to, LexState& st) {
   const char* const base = text.data();
   const size_t n = text.size();
   const char* const end = base + n;
-  auto identEnd = [&](const char* q) { return base + simd::nextZero(bm.ident, static_cast<size_t>(q - base)); };
-  auto lineEnd = [&](const char* q) { return base + simd::nextOne(bm.newline, static_cast<size_t>(q - base), n); };
+  auto identEnd = [&](const char* q) {
+    return base + simd::nextZero(bm.ident, static_cast<size_t>(q - base));
+  };
+  auto lineEnd = [&](const char* q) {
+    return base + simd::nextOne(bm.newline, static_cast<size_t>(q - base), n);
+  };
   TokenKind* kinds = st.kinds;
   uint32_t* offsets = st.offsets;
   uint32_t count = st.count;
@@ -271,7 +286,7 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
     edgeList = list;
     if (perCharacterBound) return true;
     perCharacterBound = true;
-    whole->toks.grow(count);   // keep the rows written so far across the reallocation
+    whole->toks.grow(count);  // keep the rows written so far across the reallocation
     whole->toks.reserve(static_cast<uint32_t>(count + static_cast<size_t>(end - at) + 2));
     whole->toks.clear();
     kinds = whole->toks.col<RawTokens::Kind>();
@@ -279,7 +294,8 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
     return true;
   };
   auto range = [&](const char* b, const char* e) {
-    return DiagSpan::source(SourceRange{sm.loc(file, static_cast<uint32_t>(b - base)), sm.loc(file, static_cast<uint32_t>(e - base))});
+    return DiagSpan::source(
+        SourceRange{sm.loc(file, static_cast<uint32_t>(b - base)), sm.loc(file, static_cast<uint32_t>(e - base))});
   };
   // The text of a `define or `pragma goes on in the next line after a backslash (19.3.1), any other
   // does not. `macroText`: a place in the last such text; `at`: the backslash.
@@ -296,7 +312,9 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
 
   const char* p = base;
   const size_t lastWord = to >> 6;
-  auto startsOf = [&](size_t i) { return i < lastWord ? bm.starts[i] : bm.starts[i] & ((1ull << (to & 63)) - 1); };   // of the word, those before `to`
+  auto startsOf = [&](size_t i) {
+    return i < lastWord ? bm.starts[i] : bm.starts[i] & ((1ull << (to & 63)) - 1);
+  };  // of the word, those before `to`
   size_t w = from >> 6;
   uint64_t m = startsOf(w) & (~0ull << (from & 63));
   for (;;) {
@@ -304,8 +322,8 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
     if (m == 0) break;
     size_t off = (w << 6) + static_cast<size_t>(__builtin_ctzll(m));
     m &= m - 1;
-    if (off < tokenEnd) {   // inside the previous token: `<+`, 1.5e-3, "a string", a comment
-      if (tokenEnd - off >= 64) {   // a long one: jump instead of visiting every bit
+    if (off < tokenEnd) {          // inside the previous token: `<+`, 1.5e-3, "a string", a comment
+      if (tokenEnd - off >= 64) {  // a long one: jump instead of visiting every bit
         w = tokenEnd >> 6;
         m = w <= lastWord ? startsOf(w) & (~0ull << (tokenEnd & 63)) : 0;
       }
@@ -318,7 +336,7 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
     }
     p = base + off;
     const char* start = p;
-    struct AtExit {   // every path below leaves p at the end of what it consumed
+    struct AtExit {  // every path below leaves p at the end of what it consumed
       const char*& p;
       const char* base;
       size_t& tokenEnd;
@@ -328,22 +346,24 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
       case CC_Symbols: {
         while (edgeList < count && kinds[edgeList] != TokenKind::RBracket) ++edgeList;
         const char* last = identEnd(p);
-        if (edgeList < count || (edgeList == kNone32 && keywordAt(start, static_cast<size_t>(last - start)) == TokenKind::KwEndtable)) {
-          classes = &kCharClass;   // the end: this is an ordinary token again
+        if (edgeList < count ||
+            (edgeList == kNone32 && keywordAt(start, static_cast<size_t>(last - start)) == TokenKind::KwEndtable)) {
+          classes = &kCharClass;  // the end: this is an ordinary token again
           m |= 1ull << (off & 63);
           continue;
         }
         for (; p < last; ++p) add(TokenKind::UdpSymbol, p);
         continue;
       }
-      case CC_Space:   // never a token start; kept so the switch stays exhaustive
+      case CC_Space:  // never a token start; kept so the switch stays exhaustive
         ++p;
         continue;
       case CC_Alpha: {
         p = identEnd(p);
         TokenKind kw = keywordAt(start, static_cast<size_t>(p - start));
         add(kw, start);
-        if (kw == TokenKind::KwTable) [[unlikely]] {   // `real table;` is a misused keyword: a state table does not start with `;`
+        if (kw == TokenKind::KwTable)
+            [[unlikely]] {  // `real table;` is a misused keyword: a state table does not start with `;`
           const char* q = p;
           while (q < end && (*q == ' ' || *q == '\t')) ++q;
           if (*q != ';' && !symbolsFrom(p, kNone32)) return;
@@ -355,13 +375,16 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         continue;
       }
       case CC_Digit: {
-        if (count > 0 && start > base && start[-1] == '.' && offsets[count - 1] + 1 == static_cast<size_t>(start - base)) [[unlikely]] {
+        if (count > 0 && start > base && start[-1] == '.' &&
+            offsets[count - 1] + 1 == static_cast<size_t>(start - base)) [[unlikely]] {
           // `.2e-7`: one malformed number, not a point and a number (LRM 2.6.2)
           --start;
           --count;
           p = scanNumber(start).end;
-          diags.report(DiagId::LexBadNumber, range(start, p)).arg(std::string_view(start, static_cast<size_t>(p - start)))
-              .label("no digit before the decimal point").help("write `0" + std::string(start, static_cast<size_t>(p - start)) + "`");
+          diags.report(DiagId::LexBadNumber, range(start, p))
+              .arg(std::string_view(start, static_cast<size_t>(p - start)))
+              .label("no digit before the decimal point")
+              .help("write `0" + std::string(start, static_cast<size_t>(p - start)) + "`");
           add(TokenKind::RealLiteral, start);
           continue;
         }
@@ -376,9 +399,13 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         if (!n.ok) [[unlikely]]
           diags.report(DiagId::LexBadNumber, range(start, p))
               .arg(std::string_view(start, static_cast<size_t>(p - start)))
-              .label(n.isReal && std::string_view(start, static_cast<size_t>(p - start)).find('.') != std::string_view::npos ? "a decimal point needs a digit on each side" : "not a valid number")
-              .help("a number is digits, an optional fraction and exponent, and an optional scale factor "
-                    "(T G M K k m u n p f a), e.g. `4.7k` or `1e-12`");
+              .label(n.isReal &&
+                             std::string_view(start, static_cast<size_t>(p - start)).find('.') != std::string_view::npos
+                         ? "a decimal point needs a digit on each side"
+                         : "not a valid number")
+              .help(
+                  "a number is digits, an optional fraction and exponent, and an optional scale factor "
+                  "(T G M K k m u n p f a), e.g. `4.7k` or `1e-12`");
         add(n.isReal ? TokenKind::RealLiteral : TokenKind::IntLiteral, start);
         continue;
       }
@@ -392,13 +419,15 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         else if (s.continued) [[unlikely]]
           diags.report(DiagId::LexContinuedString, range(s.continued, s.continued + 1))
               .label("the string goes on in the next line")
-              .note("a string is contained on a single line (LRM 2.6, IEEE 1364-2005 3.6); the backslash and the line end are left out, as in IEEE 1800");
+              .note(
+                  "a string is contained on a single line (LRM 2.6, IEEE 1364-2005 3.6); the backslash and the line "
+                  "end are left out, as in IEEE 1800");
         add(TokenKind::StringLiteral, start);
         continue;
       }
       case CC_Tick:
       case CC_Dollar:
-        if (*start == '$' && isIdentChar(p[1])) {   // $1st too (A.9.3)
+        if (*start == '$' && isIdentChar(p[1])) {  // $1st too (A.9.3)
           p = identEnd(p + 1);
           add(TokenKind::SystemIdentifier, start);
           continue;
@@ -406,7 +435,9 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         if (kCharClass[static_cast<uint8_t>(p[1])] == CC_Alpha) {
           p = identEnd(p + 1);
           add(TokenKind::TickIdentifier, start);
-          if (const std::string_view name(start, static_cast<size_t>(p - start)); name == "`define" || name == "`pragma") macroText = p;
+          if (const std::string_view name(start, static_cast<size_t>(p - start));
+              name == "`define" || name == "`pragma")
+            macroText = p;
           // The operand of `timescale (1ns/1ps) is no expression: the preprocessor reads it from the text.
           if (std::string_view(start, static_cast<size_t>(p - start)) == "`timescale") p = scanTimescale(p).end;
           // The encoded lines after `pragma protect data_block (key_block, ...) are not source
@@ -415,7 +446,7 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
             if (size_t e = protect::encodedDataEnd(text, static_cast<size_t>(p - base))) p = base + e;
           continue;
         }
-        if (*start == '`') {   // the macro text forms `" `\`" `` (IEEE 1800-2017 22.5.1; src/pp)
+        if (*start == '`') {  // the macro text forms `" `\`" `` (IEEE 1800-2017 22.5.1; src/pp)
           if (p[1] == '"') {
             p += 2;
             add(TokenKind::MacroQuote, start);
@@ -439,13 +470,13 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
             continue;
           }
         }
-        break;   // lone ` or $: invalid character
+        break;  // lone ` or $: invalid character
       case CC_Backslash:
         if ((p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) && inMacroText(p)) {
           p += p[1] == '\n' ? 2 : 3;
           continue;
         }
-        if (static_cast<uint8_t>(p[1]) > ' ' && static_cast<uint8_t>(p[1]) < 0x7F) {   // escaped identifier: \bus+index
+        if (static_cast<uint8_t>(p[1]) > ' ' && static_cast<uint8_t>(p[1]) < 0x7F) {  // escaped identifier: \bus+index
           p = scanEscaped(p);
           add(TokenKind::Identifier, start);
           continue;
@@ -463,8 +494,11 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
               NumberScan tail = scanNumber(p);
               p = tail.end;
               // `'dz1`, `'b12`: no digit follows a number but its own (IEEE 1364 3.5.1).
-              diags.report(DiagId::LexBadNumber, range(start, p)).arg(std::string_view(start, static_cast<size_t>(p - start)))
-                  .label(start[1] == 'd' || start[1] == 'D' || start[2] == 'd' || start[2] == 'D' ? "a decimal number is digits, or one x or z digit" : "a digit that the base does not have");
+              diags.report(DiagId::LexBadNumber, range(start, p))
+                  .arg(std::string_view(start, static_cast<size_t>(p - start)))
+                  .label(start[1] == 'd' || start[1] == 'D' || start[2] == 'd' || start[2] == 'D'
+                             ? "a decimal number is digits, or one x or z digit"
+                             : "a digit that the base does not have");
               continue;
             } else {
               p = identEnd(p);
@@ -473,7 +507,7 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
           }
           continue;
         }
-        [[fallthrough]];   // e.g. the `'{` of an assignment pattern, if tokens.def has it
+        [[fallthrough]];  // e.g. the `'{` of an assignment pattern, if tokens.def has it
       case CC_Punct: {
         if (*p == '/' && p[1] == '/') {
           p = lineEnd(p);
@@ -504,7 +538,8 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         // matches when its bytes do, so each try is a mask and a compare.
         uint8_t c = static_cast<uint8_t>(*p);
         uint32_t word = static_cast<uint8_t>(p[0]) | (static_cast<uint32_t>(static_cast<uint8_t>(p[1])) << 8) |
-                        (static_cast<uint32_t>(static_cast<uint8_t>(p[2])) << 16) | (static_cast<uint32_t>(static_cast<uint8_t>(p[3])) << 24);
+                        (static_cast<uint32_t>(static_cast<uint8_t>(p[2])) << 16) |
+                        (static_cast<uint32_t>(static_cast<uint8_t>(p[3])) << 24);
         bool matched = false;
         for (uint32_t i = kPunctTable.first[c], last = i + kPunctTable.count[c]; i < last; ++i)
           if ((word & kPunctTable.mask[i]) == kPunctTable.value[i]) {
@@ -513,13 +548,11 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
             matched = true;
             break;
           }
-        if (!matched) break;   // e.g. a lone character that only starts a longer operator
+        if (!matched) break;  // e.g. a lone character that only starts a longer operator
         continue;
       }
-      case CC_Nul:
-        break;   // NUL inside the text (the index has no bits at or beyond the end)
-      default:
-        break;
+      case CC_Nul: break;  // NUL inside the text (the index has no bits at or beyond the end)
+      default: break;
     }
     // Invalid character: report once per run of bytes (keeps UTF-8 sequences in one diagnostic).
     ++p;
@@ -541,12 +574,13 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
 // The parts before it tell whether that was so; if it was not, or if anything is to be
 // reported, the answer is no, and the text is lexed in one go. So the tokens are the
 // same for any number of threads.
-bool lexInParts(const SourceManager& sm, FileId file, std::string_view text, const simd::CharBitmaps& bm, ThreadPool& threads, RawTokens& out) {
-  constexpr size_t kMinPart = 64 * 1024;   // bytes: some 100 us of work
+bool lexInParts(const SourceManager& sm, FileId file, std::string_view text, const simd::CharBitmaps& bm,
+                ThreadPool& threads, RawTokens& out) {
+  constexpr size_t kMinPart = 64 * 1024;  // bytes: some 100 us of work
   const size_t n = text.size(), target = std::max(kMinPart, n / (threads.size() * 4));
   struct Part {
     size_t from = 0, to = 0;
-    uint32_t first = 0, bound = 0;   // its rows of the table: at most one token per set bit
+    uint32_t first = 0, bound = 0;  // its rows of the table: at most one token per set bit
     LexState state;
     bool clean = false;
   };
@@ -559,14 +593,18 @@ bool lexInParts(const SourceManager& sm, FileId file, std::string_view text, con
     from = to;
   }
   if (parts.size() < 2) return false;
-  threads.parallelFor(parts.size(), [&](size_t k) {
-    Part& p = parts[k];
-    const size_t a = p.from >> 6, z = p.to >> 6;
-    size_t bits = 0;
-    for (size_t i = a; i <= z; ++i) bits += static_cast<size_t>(__builtin_popcountll(bm.starts[i]));   // the shared words at both ends count twice
-    p.bound = static_cast<uint32_t>(bits);
-  }, 1);
-  uint32_t rows = 1;   // + Eof
+  threads.parallelFor(
+      parts.size(),
+      [&](size_t k) {
+        Part& p = parts[k];
+        const size_t a = p.from >> 6, z = p.to >> 6;
+        size_t bits = 0;
+        for (size_t i = a; i <= z; ++i)
+          bits += static_cast<size_t>(__builtin_popcountll(bm.starts[i]));  // the shared words at both ends count twice
+        p.bound = static_cast<uint32_t>(bits);
+      },
+      1);
+  uint32_t rows = 1;  // + Eof
   for (Part& p : parts) {
     p.first = rows - 1;
     rows += p.bound;
@@ -574,19 +612,22 @@ bool lexInParts(const SourceManager& sm, FileId file, std::string_view text, con
   out.toks.reserve(rows);
   TokenKind* kinds = out.toks.col<RawTokens::Kind>();
   uint32_t* offsets = out.toks.col<RawTokens::Offset>();
-  threads.parallelFor(parts.size(), [&](size_t k) {
-    Part& p = parts[k];
-    DiagSink sink;
-    p.state.kinds = kinds + p.first;
-    p.state.offsets = offsets + p.first;
-    p.state.tokenEnd = p.from;
-    lexSpan(sm, file, text, bm, LexOptions{}, sink, nullptr, p.from, p.to, p.state);
-    p.clean = !p.state.givenUp && sink.all().empty() && p.state.tokenEnd <= p.to;
-  }, 1);
+  threads.parallelFor(
+      parts.size(),
+      [&](size_t k) {
+        Part& p = parts[k];
+        DiagSink sink;
+        p.state.kinds = kinds + p.first;
+        p.state.offsets = offsets + p.first;
+        p.state.tokenEnd = p.from;
+        lexSpan(sm, file, text, bm, LexOptions{}, sink, nullptr, p.from, p.to, p.state);
+        p.clean = !p.state.givenUp && sink.all().empty() && p.state.tokenEnd <= p.to;
+      },
+      1);
   for (const Part& p : parts)
     if (!p.clean) return false;
   uint32_t count = 0;
-  for (const Part& p : parts) {   // close the gaps between the parts
+  for (const Part& p : parts) {  // close the gaps between the parts
     if (count != p.first) {
       std::memmove(kinds + count, kinds + p.first, p.state.count * sizeof(TokenKind));
       std::memmove(offsets + count, offsets + p.first, p.state.count * sizeof(uint32_t));
@@ -600,9 +641,10 @@ bool lexInParts(const SourceManager& sm, FileId file, std::string_view text, con
 }
 }  // namespace
 
-void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out, ThreadPool* threads) {
+void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out,
+         ThreadPool* threads) {
   std::string_view text = sm.text(file);
-  const char* const base = text.data();   // followed by kSourcePadding NUL bytes
+  const char* const base = text.data();  // followed by kSourcePadding NUL bytes
   const size_t n = text.size();
 
   // Stage 1 (SIMD, simd/kernels.h): one pass turns the text into a structural index, a
@@ -615,18 +657,21 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
   static thread_local std::vector<uint64_t> scratch;
   const size_t words = simd::bitmapWords(n);
   if (scratch.size() < 4 * words) scratch.resize(4 * words);
-  const simd::CharBitmaps bm{scratch.data(), scratch.data() + words, scratch.data() + 2 * words, scratch.data() + 3 * words};
+  const simd::CharBitmaps bm{scratch.data(), scratch.data() + words, scratch.data() + 2 * words,
+                             scratch.data() + 3 * words};
   simd::kernels().classify(base, n, bm);
 
   out.file = file;
   out.toks.clear();
   out.trivia.clear();
   constexpr size_t kParallelBytes = 128 * 1024;
-  if (threads != nullptr && threads->size() > 1 && n >= kParallelBytes && !options.keepTrivia && lexInParts(sm, file, text, bm, *threads, out)) return;
+  if (threads != nullptr && threads->size() > 1 && n >= kParallelBytes && !options.keepTrivia &&
+      lexInParts(sm, file, text, bm, *threads, out))
+    return;
 
   // Every token starts at a set bit of the index, so the bit count bounds the token
   // count: reserve once and write the two columns directly, with no capacity check.
-  size_t candidates = 1;   // + Eof
+  size_t candidates = 1;  // + Eof
   for (size_t i = 0; i <= n / 64; ++i) candidates += static_cast<size_t>(__builtin_popcountll(bm.starts[i]));
   out.toks.reserve(static_cast<uint32_t>(candidates));
   LexState st;
@@ -643,16 +688,20 @@ uint64_t fingerprint(const RawTokens& toks, std::string_view text) {
   uint64_t h = toks.toks.hash(toks.file.v);
   const TokenKind* kinds = toks.toks.col<RawTokens::Kind>();
   const uint32_t* offs = toks.toks.col<RawTokens::Offset>();
-  for (uint32_t i = 0; i < toks.size(); ++i)   // spelling of variable tokens is part of the identity
-    if (info(kinds[i]).spelling.empty()) h = hashBytes(text.data() + offs[i], tokenLength(kinds[i], text.data() + offs[i]), h);
+  for (uint32_t i = 0; i < toks.size(); ++i)  // spelling of variable tokens is part of the identity
+    if (info(kinds[i]).spelling.empty())
+      h = hashBytes(text.data() + offs[i], tokenLength(kinds[i], text.data() + offs[i]), h);
   return h;
 }
 
 static void appendEscaped(std::string& out, std::string_view s) {
   for (char c : s) {
-    if (c == '\n') out += "\\n";
-    else if (c == '\t') out += "\\t";
-    else out += c;
+    if (c == '\n')
+      out += "\\n";
+    else if (c == '\t')
+      out += "\\t";
+    else
+      out += c;
   }
 }
 
@@ -682,8 +731,9 @@ std::string_view tokenText(const TokenStream& ts, const SourceManager& sm, uint3
 uint64_t fingerprint(const TokenStream& ts, const SourceManager& sm, std::vector<uint32_t>* content) {
   if (content) content->resize(ts.size());
   uint64_t h = hashBytes(ts.toks.col<TokenStream::Kind>(), ts.size(), ts.size());
-  for (const TokenStream::Mark& m : ts.marks)   // directives are part of what later stages see
-    h = hashCombine(hashCombine(h, (uint64_t(m.kind) << 32) | m.token), (uint64_t(static_cast<uint32_t>(m.a)) << 32) | static_cast<uint32_t>(m.b));
+  for (const TokenStream::Mark& m : ts.marks)  // directives are part of what later stages see
+    h = hashCombine(hashCombine(h, (uint64_t(m.kind) << 32) | m.token),
+                    (uint64_t(static_cast<uint32_t>(m.a)) << 32) | static_cast<uint32_t>(m.b));
   for (uint32_t i = 0; i < ts.size(); ++i) {
     // Positions are hashed relative to their file so that the fingerprint survives a
     // file being moved to a new address range; text is hashed for variable tokens.

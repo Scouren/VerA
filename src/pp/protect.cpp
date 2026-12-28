@@ -29,13 +29,19 @@ size_t lineEndOf(std::string_view t, size_t pos) {
   }
   return t.size();
 }
-size_t nextLine(std::string_view t, size_t lineEnd) { return lineEnd < t.size() ? lineEnd + 1 : t.size(); }
+size_t nextLine(std::string_view t, size_t lineEnd) {
+  return lineEnd < t.size() ? lineEnd + 1 : t.size();
+}
 size_t skipBlanks(std::string_view t, size_t p, size_t end) {
   while (p < end && (t[p] == ' ' || t[p] == '\t' || t[p] == '\r')) ++p;
   return p;
 }
-bool identStart(char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; }
-bool identChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$'; }
+bool identStart(char c) {
+  return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+}
+bool identChar(char c) {
+  return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+}
 // Whether the line that starts at `p` begins (after blanks) with the directive `pragma.
 bool startsWithPragma(std::string_view t, size_t p, size_t end, size_t* after = nullptr) {
   p = skipBlanks(t, p, end);
@@ -70,9 +76,9 @@ std::string lower(std::string_view s) {
 //   pragma_value ::= ( pragma_expression { , pragma_expression } ) | number | string | identifier
 struct PExpr {
   enum Kind : uint8_t { Bare, Str, Num, Id, List } kind = Bare;
-  std::string key;     // the keyword (empty for a value in a list)
-  std::string text;    // Str / Id
-  long long num = 0;   // Num
+  std::string key;    // the keyword (empty for a value in a list)
+  std::string text;   // Str / Id
+  long long num = 0;  // Num
   std::vector<PExpr> list;
   size_t offset = 0, length = 0;
 };
@@ -97,7 +103,9 @@ class ExprParser {
  private:
   void skip() {
     for (;;) {
-      while (p_ < end_ && (t_[p_] == ' ' || t_[p_] == '\t' || t_[p_] == '\r' || t_[p_] == '\n' || (t_[p_] == '\\' && p_ + 1 < end_ && (t_[p_ + 1] == '\n' || t_[p_ + 1] == '\r')))) ++p_;
+      while (p_ < end_ && (t_[p_] == ' ' || t_[p_] == '\t' || t_[p_] == '\r' || t_[p_] == '\n' ||
+                           (t_[p_] == '\\' && p_ + 1 < end_ && (t_[p_ + 1] == '\n' || t_[p_ + 1] == '\r'))))
+        ++p_;
       if (t_.substr(p_, 2) == "//") {
         p_ = end_;
         return;
@@ -133,7 +141,7 @@ class ExprParser {
       e.length = p_ - e.offset;
       return true;
     }
-    if (!value(e, error, at)) return false;   // a value alone (inside a list)
+    if (!value(e, error, at)) return false;  // a value alone (inside a list)
     e.length = p_ - e.offset;
     return true;
   }
@@ -198,7 +206,7 @@ class ExprParser {
   }
   std::string_view t_;
   size_t p_, end_;
-  int depth_ = 0;   // of lists
+  int depth_ = 0;  // of lists
 };
 
 // What the keywords take (28.4).
@@ -208,22 +216,38 @@ struct KwInfo {
   KwKind kind;
 };
 constexpr KwInfo kKeywords[] = {
-    {"begin", KwKind::Bare},           {"end", KwKind::Bare},
-    {"begin_protected", KwKind::Bare}, {"end_protected", KwKind::Bare},
-    {"author", KwKind::String},        {"author_info", KwKind::String},
-    {"encrypt_agent", KwKind::String}, {"encrypt_agent_info", KwKind::String},
-    {"encoding", KwKind::Encoding},    {"data_keyowner", KwKind::String},
-    {"data_method", KwKind::String},   {"data_keyname", KwKind::String},
-    {"data_public_key", KwKind::NextLine}, {"data_decrypt_key", KwKind::NextLine},
-    {"data_block", KwKind::Block},     {"digest_keyowner", KwKind::String},
-    {"digest_key_method", KwKind::String}, {"digest_keyname", KwKind::String},
-    {"digest_public_key", KwKind::NextLine}, {"digest_decrypt_key", KwKind::NextLine},
-    {"digest_method", KwKind::String}, {"digest_block", KwKind::Block},
-    {"key_keyowner", KwKind::String},  {"key_method", KwKind::String},
-    {"key_keyname", KwKind::String},   {"key_public_key", KwKind::NextLine},
-    {"key_block", KwKind::Block},      {"decrypt_license", KwKind::License},
-    {"runtime_license", KwKind::License}, {"comment", KwKind::String},
-    {"reset", KwKind::Bare},           {"viewport", KwKind::Viewport},
+    {"begin", KwKind::Bare},
+    {"end", KwKind::Bare},
+    {"begin_protected", KwKind::Bare},
+    {"end_protected", KwKind::Bare},
+    {"author", KwKind::String},
+    {"author_info", KwKind::String},
+    {"encrypt_agent", KwKind::String},
+    {"encrypt_agent_info", KwKind::String},
+    {"encoding", KwKind::Encoding},
+    {"data_keyowner", KwKind::String},
+    {"data_method", KwKind::String},
+    {"data_keyname", KwKind::String},
+    {"data_public_key", KwKind::NextLine},
+    {"data_decrypt_key", KwKind::NextLine},
+    {"data_block", KwKind::Block},
+    {"digest_keyowner", KwKind::String},
+    {"digest_key_method", KwKind::String},
+    {"digest_keyname", KwKind::String},
+    {"digest_public_key", KwKind::NextLine},
+    {"digest_decrypt_key", KwKind::NextLine},
+    {"digest_method", KwKind::String},
+    {"digest_block", KwKind::Block},
+    {"key_keyowner", KwKind::String},
+    {"key_method", KwKind::String},
+    {"key_keyname", KwKind::String},
+    {"key_public_key", KwKind::NextLine},
+    {"key_block", KwKind::Block},
+    {"decrypt_license", KwKind::License},
+    {"runtime_license", KwKind::License},
+    {"comment", KwKind::String},
+    {"reset", KwKind::Bare},
+    {"viewport", KwKind::Viewport},
 };
 const KwInfo* keyword(std::string_view name) {
   for (const KwInfo& k : kKeywords)
@@ -231,9 +255,12 @@ const KwInfo* keyword(std::string_view name) {
   return nullptr;
 }
 
-bool symmetricMethod(std::string_view m) { return m == "des-cbc" || m == "3des-cbc"; }
-constexpr std::string_view kKnownMethods[] = {"des-cbc", "3des-cbc", "aes128-cbc", "aes256-cbc", "blowfish-cbc", "twofish128-cbc", "twofish256-cbc",
-                                              "serpent128-cbc", "serpent256-cbc", "cast128-cbc", "rsa", "elgamal", "pgp-rsa"};
+bool symmetricMethod(std::string_view m) {
+  return m == "des-cbc" || m == "3des-cbc";
+}
+constexpr std::string_view kKnownMethods[] = {
+    "des-cbc",        "3des-cbc",       "aes128-cbc",  "aes256-cbc", "blowfish-cbc", "twofish128-cbc", "twofish256-cbc",
+    "serpent128-cbc", "serpent256-cbc", "cast128-cbc", "rsa",        "elgamal",      "pgp-rsa"};
 
 }  // namespace
 
@@ -257,7 +284,8 @@ size_t encodedDataEnd(std::string_view text, size_t afterPragma) {
     if (identStart(c)) {
       size_t b = q;
       while (q < le && identChar(text[q])) ++q;
-      if (const KwInfo* k = keyword(text.substr(b, q - b)); k && (k->kind == KwKind::Block || k->kind == KwKind::NextLine)) {
+      if (const KwInfo* k = keyword(text.substr(b, q - b));
+          k && (k->kind == KwKind::Block || k->kind == KwKind::NextLine)) {
         found = k->kind;
         any = true;
       }
@@ -278,7 +306,7 @@ struct Json {
   enum Kind : uint8_t { Null, Bool, Number, String, Array, Object } kind = Null;
   std::string str;
   std::vector<Json> items;
-  std::vector<std::string> names;   // of an object's members; their values are in `items`
+  std::vector<std::string> names;  // of an object's members; their values are in `items`
   const Json* get(std::string_view k) const {
     const auto at = std::ranges::find(names, k);
     return at == names.end() ? nullptr : &items[static_cast<size_t>(at - names.begin())];
@@ -321,9 +349,13 @@ class JsonReader {
           const char* digits = t_.data() + p_;
           if (std::from_chars(digits, digits + 4, v, 16).ptr != digits + 4) return false;
           p_ += 4;
-          if (v < 0x80) s += static_cast<char>(v);
-          else if (v < 0x800) s += static_cast<char>(0xC0 | v >> 6), s += static_cast<char>(0x80 | (v & 63));
-          else s += static_cast<char>(0xE0 | v >> 12), s += static_cast<char>(0x80 | (v >> 6 & 63)), s += static_cast<char>(0x80 | (v & 63));
+          if (v < 0x80)
+            s += static_cast<char>(v);
+          else if (v < 0x800)
+            s += static_cast<char>(0xC0 | v >> 6), s += static_cast<char>(0x80 | (v & 63));
+          else
+            s += static_cast<char>(0xE0 | v >> 12), s += static_cast<char>(0x80 | (v >> 6 & 63)),
+                s += static_cast<char>(0x80 | (v & 63));
           break;
         }
         default: s += e;
@@ -405,14 +437,16 @@ class JsonReader {
 
 std::expected<void, std::string> KeyRing::setIv(std::string_view hex) {
   auto iv = hexDecode(hex);
-  if (!iv || iv->size() != 8) return std::unexpected("the IV is 16 hexadecimal digits (8 bytes), got `" + std::string(hex) + "`");
+  if (!iv || iv->size() != 8)
+    return std::unexpected("the IV is 16 hexadecimal digits (8 bytes), got `" + std::string(hex) + "`");
   this->iv = *iv;
   return {};
 }
 
 std::expected<void, std::string> KeyRing::addOption(std::string_view spec) {
   size_t eq = spec.rfind('=');
-  if (eq == std::string_view::npos || eq == 0) return std::unexpected("expected [owner:]name=<hex key>, got `" + std::string(spec) + "`");
+  if (eq == std::string_view::npos || eq == 0)
+    return std::unexpected("expected [owner:]name=<hex key>, got `" + std::string(spec) + "`");
   std::string_view who = spec.substr(0, eq);
   Key k;
   if (size_t colon = who.find(':'); colon != std::string_view::npos) {
@@ -423,7 +457,8 @@ std::expected<void, std::string> KeyRing::addOption(std::string_view spec) {
   }
   auto bytes = hexDecode(spec.substr(eq + 1));
   if (k.name.empty() || !bytes || bytes->empty() || bytes->size() % 8 != 0 || bytes->size() > 24)
-    return std::unexpected("key `" + std::string(who) + "`: a key is 8 bytes (des-cbc) or 16 or 24 bytes (3des-cbc), written in hexadecimal");
+    return std::unexpected("key `" + std::string(who) +
+                           "`: a key is 8 bytes (des-cbc) or 16 or 24 bytes (3des-cbc), written in hexadecimal");
   k.bytes = std::move(*bytes);
   keys.push_back(std::move(k));
   return {};
@@ -434,7 +469,8 @@ std::expected<void, std::string> KeyRing::loadText(std::string_view text) {
   if (first != std::string_view::npos && text[first] == '{') {
     Json doc;
     JsonReader r(text);
-    if (!r.document(doc) || doc.kind != Json::Object) return std::unexpected("not valid JSON (near byte " + std::to_string(r.where()) + ")");
+    if (!r.document(doc) || doc.kind != Json::Object)
+      return std::unexpected("not valid JSON (near byte " + std::to_string(r.where()) + ")");
     const Json* profile = doc.get("profile");
     const Json* iv = profile ? profile->get("iv_hex") : doc.get("iv_hex");
     if (iv && iv->kind == Json::String)
@@ -442,7 +478,8 @@ std::expected<void, std::string> KeyRing::loadText(std::string_view text) {
     if (profile) {
       if (const Json* m = profile->get("data_method"); m && m->kind == Json::String && !symmetricMethod(lower(m->str)))
         return std::unexpected("the profile's data_method `" + m->str + "` is not one vamsc has (des-cbc, 3des-cbc)");
-      if (const Json* pad = profile->get("padding"); pad && pad->kind == Json::String && lower(pad->str).find("pkcs") == std::string::npos)
+      if (const Json* pad = profile->get("padding");
+          pad && pad->kind == Json::String && lower(pad->str).find("pkcs") == std::string::npos)
         return std::unexpected("the profile's padding `" + pad->str + "` is not PKCS#7, the only padding vamsc has");
     }
     const Json* list = doc.get("keys");
@@ -451,8 +488,10 @@ std::expected<void, std::string> KeyRing::loadText(std::string_view text) {
       const Json* name = k.get("name");
       const Json* hex = k.get("key_hex");
       const Json* owner = k.get("owner");
-      if (!name || !hex || name->kind != Json::String || hex->kind != Json::String) return std::unexpected("a key without \"name\" and \"key_hex\"");
-      std::string spec = (owner && owner->kind == Json::String ? owner->str + ":" : std::string()) + name->str + "=" + hex->str;
+      if (!name || !hex || name->kind != Json::String || hex->kind != Json::String)
+        return std::unexpected("a key without \"name\" and \"key_hex\"");
+      std::string spec =
+          (owner && owner->kind == Json::String ? owner->str + ":" : std::string()) + name->str + "=" + hex->str;
       if (auto ok = addOption(spec); !ok) return ok;
     }
     return {};
@@ -466,10 +505,14 @@ std::expected<void, std::string> KeyRing::loadText(std::string_view text) {
     for (std::string x; words >> x;) w.push_back(x);
     if (w.empty()) continue;
     std::expected<void, std::string> ok;
-    if (w[0] == "iv" && w.size() == 2) ok = setIv(w[1]);
-    else if (w[0] == "key" && w.size() == 4) ok = addOption(w[1] + ":" + w[2] + "=" + w[3]);
-    else if (w[0] == "key" && w.size() == 3) ok = addOption(w[1] + "=" + w[2]);
-    else ok = std::unexpected(std::string("expected `key <owner> <name> <hex>` or `iv <hex>`"));
+    if (w[0] == "iv" && w.size() == 2)
+      ok = setIv(w[1]);
+    else if (w[0] == "key" && w.size() == 4)
+      ok = addOption(w[1] + ":" + w[2] + "=" + w[3]);
+    else if (w[0] == "key" && w.size() == 3)
+      ok = addOption(w[1] + "=" + w[2]);
+    else
+      ok = std::unexpected(std::string("expected `key <owner> <name> <hex>` or `iv <hex>`"));
     if (!ok) return std::unexpected("line " + std::to_string(n) + ": " + ok.error());
   }
   return {};
@@ -488,7 +531,7 @@ const Key* KeyRing::find(std::string_view owner, std::string_view name) const {
   const Key* found = nullptr;
   for (const Key& k : keys) {
     if (k.name != name || (!owner.empty() && k.owner != owner)) continue;
-    if (found && found->bytes != k.bytes) return nullptr;   // ambiguous without an owner
+    if (found && found->bytes != k.bytes) return nullptr;  // ambiguous without an owner
     if (!found) found = &k;
   }
   return found;
@@ -499,7 +542,8 @@ const Key* KeyRing::find(std::string_view owner, std::string_view name) const {
 struct Protector::State {
   std::string enctype = "uuencode";
   long long bytes = -1, lineLength = -1;
-  std::string dataKeyowner, dataMethod, dataKeyname, digestKeyowner, digestKeyMethod, digestKeyname, digestMethod, keyKeyowner, keyMethod, keyKeyname;
+  std::string dataKeyowner, dataMethod, dataKeyname, digestKeyowner, digestKeyMethod, digestKeyname, digestMethod,
+      keyKeyowner, keyMethod, keyKeyname;
   std::optional<std::string> dataDecryptKey, digestDecryptKey;
   struct View {
     Viewport v;
@@ -511,7 +555,8 @@ struct Protector::State {
 namespace {
 // One envelope being read, or a key_block's cleartext being read.
 struct Reader {
-  Reader(Protector::State& s, const KeyRing* k, std::vector<Problem>& p, std::string_view t, const LicenseCheck* l = nullptr)
+  Reader(Protector::State& s, const KeyRing* k, std::vector<Problem>& p, std::string_view t,
+         const LicenseCheck* l = nullptr)
       : st(s), keys(k), problems(p), text(t), license(l) {}
   Protector::State& st;
   const KeyRing* keys;
@@ -522,7 +567,7 @@ struct Reader {
   // a key was provided for is enough. What the others lack is reported only if none has one.
   std::vector<Problem> missingKeys;
   bool haveSessionKey = false, skipDigest = false, decrypted = false;
-  bool keyBlock = false;   // reading a key_block's cleartext: problems go to `anchor`, without quoting it
+  bool keyBlock = false;  // reading a key_block's cleartext: problems go to `anchor`, without quoting it
   size_t anchor = 0, anchorLen = 0;
   bool failed = false;
   std::string cleartext;
@@ -534,8 +579,10 @@ struct Reader {
   void problem(ProblemKind k, size_t off, size_t len, std::string msg) {
     failed = true;
     if (keyBlock) {
-      (void)msg;   // it could quote the cleartext
-      problems.push_back(Problem{k, anchor, anchorLen, "the cleartext of the key_block is not valid: the details are withheld (IEEE 1364-2005 28.4.27)"});
+      (void)msg;  // it could quote the cleartext
+      problems.push_back(
+          Problem{k, anchor, anchorLen,
+                  "the cleartext of the key_block is not valid: the details are withheld (IEEE 1364-2005 28.4.27)"});
       return;
     }
     problems.push_back(Problem{k, off, len, std::move(msg)});
@@ -545,7 +592,9 @@ struct Reader {
   bool setValue(const PExpr& e) {
     const KwInfo* kw = keyword(e.key);
     if (!kw) {
-      problem(ProblemKind::Syntax, e.offset, e.key.size(), keyBlock ? "a keyword that is not a protect pragma keyword" : "`" + e.key + "` is not a protect pragma keyword (IEEE 1364-2005 28.4)");
+      problem(ProblemKind::Syntax, e.offset, e.key.size(),
+              keyBlock ? "a keyword that is not a protect pragma keyword"
+                       : "`" + e.key + "` is not a protect pragma keyword (IEEE 1364-2005 28.4)");
       return true;
     }
     auto needKind = [&](PExpr::Kind want, const char* what) {
@@ -559,16 +608,26 @@ struct Reader {
         std::string v = e.text;
         std::string_view k = e.key;
         if (k.ends_with("method")) v = lower(v);
-        if (k == "data_keyowner") st.dataKeyowner = v;
-        else if (k == "data_method") st.dataMethod = v;
-        else if (k == "data_keyname") st.dataKeyname = v;
-        else if (k == "digest_keyowner") st.digestKeyowner = v;
-        else if (k == "digest_key_method") st.digestKeyMethod = v;
-        else if (k == "digest_keyname") st.digestKeyname = v;
-        else if (k == "digest_method") st.digestMethod = v;
-        else if (k == "key_keyowner") st.keyKeyowner = v;
-        else if (k == "key_method") st.keyMethod = v;
-        else if (k == "key_keyname") st.keyKeyname = v;
+        if (k == "data_keyowner")
+          st.dataKeyowner = v;
+        else if (k == "data_method")
+          st.dataMethod = v;
+        else if (k == "data_keyname")
+          st.dataKeyname = v;
+        else if (k == "digest_keyowner")
+          st.digestKeyowner = v;
+        else if (k == "digest_key_method")
+          st.digestKeyMethod = v;
+        else if (k == "digest_keyname")
+          st.digestKeyname = v;
+        else if (k == "digest_method")
+          st.digestMethod = v;
+        else if (k == "key_keyowner")
+          st.keyKeyowner = v;
+        else if (k == "key_method")
+          st.keyMethod = v;
+        else if (k == "key_keyname")
+          st.keyKeyname = v;
         // author, author_info, encrypt_agent, encrypt_agent_info, comment: cleartext
         // metadata, "DECRYPTION INPUT: none" (28.4.5-28.4.8, 28.4.30).
         return true;
@@ -579,16 +638,23 @@ struct Reader {
         std::string enctype = fresh.enctype;
         long long bytes = -1, lineLength = -1;
         for (const PExpr& item : e.list) {
-          if (item.key == "enctype" && item.kind == PExpr::Str) enctype = lower(item.text);
-          else if (item.key == "bytes" && item.kind == PExpr::Num) bytes = item.num;
-          else if (item.key == "line_length" && item.kind == PExpr::Num) lineLength = item.num;
+          if (item.key == "enctype" && item.kind == PExpr::Str)
+            enctype = lower(item.text);
+          else if (item.key == "bytes" && item.kind == PExpr::Num)
+            bytes = item.num;
+          else if (item.key == "line_length" && item.kind == PExpr::Num)
+            lineLength = item.num;
           else {
-            problem(ProblemKind::Syntax, item.offset, item.length, "an encoding is `enctype = \"<name>\"`, `line_length = <number>` and `bytes = <number>` (IEEE 1364-2005 28.4.9)");
+            problem(ProblemKind::Syntax, item.offset, item.length,
+                    "an encoding is `enctype = \"<name>\"`, `line_length = <number>` and `bytes = <number>` (IEEE "
+                    "1364-2005 28.4.9)");
             return true;
           }
         }
         if (enctype != "uuencode" && enctype != "base64" && enctype != "quoted-printable" && enctype != "raw") {
-          problem(ProblemKind::Method, e.offset, e.length, "the encoding `" + enctype + "` is not one of uuencode, base64, quoted-printable and raw (IEEE 1364-2005 28.4.9)");
+          problem(ProblemKind::Method, e.offset, e.length,
+                  "the encoding `" + enctype +
+                      "` is not one of uuencode, base64, quoted-printable and raw (IEEE 1364-2005 28.4.9)");
           return true;
         }
         st.enctype = enctype;
@@ -600,19 +666,26 @@ struct Reader {
         if (!needKind(PExpr::List, "a list `(object = \"<name>\", access = \"<access>\")`")) return true;
         Viewport v;
         for (const PExpr& item : e.list) {
-          if (item.key == "object" && item.kind == PExpr::Str) v.object = item.text;
-          else if (item.key == "access" && item.kind == PExpr::Str) v.access = lower(item.text);
+          if (item.key == "object" && item.kind == PExpr::Str)
+            v.object = item.text;
+          else if (item.key == "access" && item.kind == PExpr::Str)
+            v.access = lower(item.text);
           else {
-            problem(ProblemKind::Syntax, item.offset, item.length, "a viewport is `(object = \"<name>\", access = \"<access>\")` (IEEE 1364-2005 28.4.32)");
+            problem(ProblemKind::Syntax, item.offset, item.length,
+                    "a viewport is `(object = \"<name>\", access = \"<access>\")` (IEEE 1364-2005 28.4.32)");
             return true;
           }
         }
         if (v.object.empty() || v.access.empty()) {
-          problem(ProblemKind::Syntax, e.offset, e.length, "a viewport names its object and its access (IEEE 1364-2005 28.4.32)");
+          problem(ProblemKind::Syntax, e.offset, e.length,
+                  "a viewport names its object and its access (IEEE 1364-2005 28.4.32)");
           return true;
         }
-        if (v.access != "read" && v.access != "write" && v.access != "readwrite" && v.access != "read_write" && v.access != "none") {
-          problem(ProblemKind::Viewport, e.offset, e.length, "the access `" + v.access + "` is not one vamsc relaxes: none, read, write or readwrite (IEEE 1364-2005 28.4.32)");
+        if (v.access != "read" && v.access != "write" && v.access != "readwrite" && v.access != "read_write" &&
+            v.access != "none") {
+          problem(ProblemKind::Viewport, e.offset, e.length,
+                  "the access `" + v.access +
+                      "` is not one vamsc relaxes: none, read, write or readwrite (IEEE 1364-2005 28.4.32)");
           return true;
         }
         if (v.access == "read_write") v.access = "readwrite";
@@ -620,7 +693,7 @@ struct Reader {
         return true;
       }
       case KwKind::License:
-        if (license && *license) {   // --license-library
+        if (license && *license) {  // --license-library
           checkLicense(e, e.offset, e.length);
           return true;
         }
@@ -628,13 +701,17 @@ struct Reader {
         // its entry function; vamsc loads no library that only a source file names, so without
         // --license-library it is not licensed: "no decryption shall be performed" / "execution shall not begin".
         problem(ProblemKind::NotLicensed, e.offset, e.length,
-                "`" + e.key + "`: vamsc loads no license library that --license-library does not name, so the model is not licensed to " + (e.key == "decrypt_license" ? "be decrypted" : "run") + " (IEEE 1364-2005 " +
+                "`" + e.key +
+                    "`: vamsc loads no license library that --license-library does not name, so the model is not "
+                    "licensed to " +
+                    (e.key == "decrypt_license" ? "be decrypted" : "run") + " (IEEE 1364-2005 " +
                     (e.key == "decrypt_license" ? "28.4.28" : "28.4.29") + ")");
         return true;
       case KwKind::Bare:
       case KwKind::Block:
       case KwKind::NextLine:
-        if (e.kind != PExpr::Bare) problem(ProblemKind::Syntax, e.offset, e.length, "`" + e.key + "` takes no value (IEEE 1364-2005 28.4)");
+        if (e.kind != PExpr::Bare)
+          problem(ProblemKind::Syntax, e.offset, e.length, "`" + e.key + "` takes no value (IEEE 1364-2005 28.4)");
         if (e.key == "reset") {
           st = Protector::State{};
           return true;
@@ -653,58 +730,83 @@ struct Reader {
     long long match = 0;
     if (ok)
       for (const PExpr& item : e.list) {
-        if (item.key == "library" && item.kind == PExpr::Str) l.library = item.text;
-        else if (item.key == "entry" && item.kind == PExpr::Str) l.entry = item.text;
-        else if (item.key == "feature" && item.kind == PExpr::Str) l.feature = item.text;
-        else if (item.key == "exit" && item.kind == PExpr::Str) l.exit = item.text;
-        else if (item.key == "match" && item.kind == PExpr::Num) match = item.num;
-        else ok = false;
+        if (item.key == "library" && item.kind == PExpr::Str)
+          l.library = item.text;
+        else if (item.key == "entry" && item.kind == PExpr::Str)
+          l.entry = item.text;
+        else if (item.key == "feature" && item.kind == PExpr::Str)
+          l.feature = item.text;
+        else if (item.key == "exit" && item.kind == PExpr::Str)
+          l.exit = item.text;
+        else if (item.key == "match" && item.kind == PExpr::Num)
+          match = item.num;
+        else
+          ok = false;
       }
     if (!ok || l.library.empty() || l.entry.empty()) {
-      problem(ProblemKind::Syntax, off, len, "`" + e.key + "` is a list `(library = \"...\", entry = \"...\", feature = \"...\", exit = \"...\", match = <number>)` (IEEE 1364-2005 28.4.28, 28.4.29)");
+      problem(ProblemKind::Syntax, off, len,
+              "`" + e.key +
+                  "` is a list `(library = \"...\", entry = \"...\", feature = \"...\", exit = \"...\", match = "
+                  "<number>)` (IEEE 1364-2005 28.4.28, 28.4.29)");
       return;
     }
     auto got = (*license)(l);
-    if (!got) problem(ProblemKind::NotLicensed, off, len, "`" + e.key + "`: " + got.error());
+    if (!got)
+      problem(ProblemKind::NotLicensed, off, len, "`" + e.key + "`: " + got.error());
     else if (*got != match)
-      problem(ProblemKind::NotLicensed, off, len, "the license function returned " + std::to_string(*got) + ": the model is not licensed to " + (l.runtime ? "run (IEEE 1364-2005 28.4.29)" : "be decrypted (IEEE 1364-2005 28.4.28)"));
+      problem(ProblemKind::NotLicensed, off, len,
+              "the license function returned " + std::to_string(*got) + ": the model is not licensed to " +
+                  (l.runtime ? "run (IEEE 1364-2005 28.4.29)" : "be decrypted (IEEE 1364-2005 28.4.28)"));
   }
 
   std::optional<std::string> decode(std::string_view encoded, size_t off, size_t len, std::string_view what) {
     std::optional<std::string> r;
     std::string_view body = encoded;
-    if (st.enctype == "raw" || st.enctype == "quoted-printable") {   // the line break before the next directive is no data
+    if (st.enctype == "raw" ||
+        st.enctype == "quoted-printable") {  // the line break before the next directive is no data
       if (body.ends_with("\n")) body.remove_suffix(1);
       if (body.ends_with("\r")) body.remove_suffix(1);
     }
-    if (st.enctype == "base64") r = base64Decode(body);
-    else if (st.enctype == "uuencode") r = uudecode(body);
-    else if (st.enctype == "quoted-printable") r = quotedPrintableDecode(body);
-    else r = st.bytes >= 0 && static_cast<size_t>(st.bytes) <= encoded.size() ? std::string(encoded.substr(0, static_cast<size_t>(st.bytes))) : std::string(body);
+    if (st.enctype == "base64")
+      r = base64Decode(body);
+    else if (st.enctype == "uuencode")
+      r = uudecode(body);
+    else if (st.enctype == "quoted-printable")
+      r = quotedPrintableDecode(body);
+    else
+      r = st.bytes >= 0 && static_cast<size_t>(st.bytes) <= encoded.size()
+              ? std::string(encoded.substr(0, static_cast<size_t>(st.bytes)))
+              : std::string(body);
     if (!r) {
-      problem(ProblemKind::Encoding, off, len, "the " + std::string(what) + " is not valid " + st.enctype + " text (IEEE 1364-2005 28.4.9)");
+      problem(ProblemKind::Encoding, off, len,
+              "the " + std::string(what) + " is not valid " + st.enctype + " text (IEEE 1364-2005 28.4.9)");
       return std::nullopt;
     }
     if (st.bytes >= 0 && r->size() != static_cast<size_t>(st.bytes)) {
-      problem(ProblemKind::Encoding, off, len, "the " + std::string(what) + " decodes to " + std::to_string(r->size()) + " bytes, but its encoding says bytes=" + std::to_string(st.bytes) + " (IEEE 1364-2005 28.4.9)");
+      problem(ProblemKind::Encoding, off, len,
+              "the " + std::string(what) + " decodes to " + std::to_string(r->size()) +
+                  " bytes, but its encoding says bytes=" + std::to_string(st.bytes) + " (IEEE 1364-2005 28.4.9)");
       return std::nullopt;
     }
     return r;
   }
 
   // The key for a block: a session key from the key_block, else the key provider's.
-  const std::string* keyFor(const std::optional<std::string>& session, const std::string& owner, const std::string& name, std::string_view what, std::string_view nameKw,
-                            size_t off, size_t len) {
+  const std::string* keyFor(const std::optional<std::string>& session, const std::string& owner,
+                            const std::string& name, std::string_view what, std::string_view nameKw, size_t off,
+                            size_t len) {
     if (session) return &*session;
     if (name.empty()) {
       problem(ProblemKind::NoKey, off, len,
-              "the " + std::string(what) + " names no key: no `" + std::string(nameKw) + "` is in force (a `reset` restores the defaults, and no key is one; IEEE 1364-2005 28.3, 28.4.31)");
+              "the " + std::string(what) + " names no key: no `" + std::string(nameKw) +
+                  "` is in force (a `reset` restores the defaults, and no key is one; IEEE 1364-2005 28.3, 28.4.31)");
       return nullptr;
     }
     const Key* k = keys ? keys->find(owner, name) : nullptr;
     if (!k) {
       problem(ProblemKind::NoKey, off, len,
-              "no key `" + (owner.empty() ? std::string() : owner + ":") + name + "` for the " + std::string(what) + " was provided (--protect-keys=<file> or --protect-key=" +
+              "no key `" + (owner.empty() ? std::string() : owner + ":") + name + "` for the " + std::string(what) +
+                  " was provided (--protect-keys=<file> or --protect-key=" +
                   (owner.empty() ? std::string() : owner + ":") + name + "=<hex>)");
       return nullptr;
     }
@@ -712,24 +814,33 @@ struct Reader {
   }
   bool methodOk(const std::string& method, std::string_view kw, std::string_view what, size_t off, size_t len) {
     if (method.empty()) {
-      problem(ProblemKind::Method, off, len, "the " + std::string(what) + " has no `" + std::string(kw) + "` in force (IEEE 1364-2005 28.4)");
+      problem(ProblemKind::Method, off, len,
+              "the " + std::string(what) + " has no `" + std::string(kw) + "` in force (IEEE 1364-2005 28.4)");
       return false;
     }
     if (symmetricMethod(method)) return true;
     bool known = std::ranges::contains(kKnownMethods, std::string_view(method));
     problem(ProblemKind::Method, off, len,
-            "the " + std::string(kw) + " `" + method + "` is " + (known ? "an optional method of IEEE 1364-2005 Table 28-3 that vamsc does not have" : "not a method of IEEE 1364-2005 Table 28-3") +
+            "the " + std::string(kw) + " `" + method + "` is " +
+                (known ? "an optional method of IEEE 1364-2005 Table 28-3 that vamsc does not have"
+                       : "not a method of IEEE 1364-2005 Table 28-3") +
                 "; vamsc decrypts des-cbc and 3des-cbc");
     return false;
   }
-  std::optional<std::string> decrypt(const std::string& key, const std::string& method, std::string_view cipher, std::string_view what, size_t off, size_t len) {
+  std::optional<std::string> decrypt(const std::string& key, const std::string& method, std::string_view cipher,
+                                     std::string_view what, size_t off, size_t len) {
     if ((method == "des-cbc" && key.size() != 8) || (method == "3des-cbc" && key.size() != 16 && key.size() != 24)) {
-      problem(ProblemKind::Decrypt, off, len, "the key for the " + std::string(what) + " has " + std::to_string(key.size()) + " bytes, which " + method + " does not take");
+      problem(ProblemKind::Decrypt, off, len,
+              "the key for the " + std::string(what) + " has " + std::to_string(key.size()) + " bytes, which " +
+                  method + " does not take");
       return std::nullopt;
     }
     std::string_view iv = keys ? std::string_view(keys->iv) : std::string_view();
     auto r = cbcDecrypt(key, iv, cipher);
-    if (!r) problem(ProblemKind::Decrypt, off, len, "the " + std::string(what) + " does not decrypt with its key: the padding is not valid (a wrong key, IV or corrupt data)");
+    if (!r)
+      problem(ProblemKind::Decrypt, off, len,
+              "the " + std::string(what) +
+                  " does not decrypt with its key: the padding is not valid (a wrong key, IV or corrupt data)");
     return r;
   }
 
@@ -746,7 +857,7 @@ struct Reader {
       st.digestDecryptKey = std::move(*bytes);
       return;
     }
-    if (kw.ends_with("_public_key")) return;   // only the asymmetric methods use one; they are refused where used
+    if (kw.ends_with("_public_key")) return;  // only the asymmetric methods use one; they are refused where used
     if (keyBlock) {
       problem(ProblemKind::Structure, off, len, "a block inside the key_block");
       return;
@@ -754,7 +865,8 @@ struct Reader {
     if (kw == "data_block" || kw == "key_block") {
       bool data = kw == "data_block";
       skipDigest = false;
-      if (data && !haveSessionKey && !st.dataDecryptKey && !missingKeys.empty() && !(keys && keys->find(st.dataKeyowner, st.dataKeyname))) {
+      if (data && !haveSessionKey && !st.dataDecryptKey && !missingKeys.empty() &&
+          !(keys && keys->find(st.dataKeyowner, st.dataKeyname))) {
         for (const Problem& p : missingKeys) problem(p.kind, p.offset, p.length, p.message);
         missingKeys.clear();
         return;
@@ -765,11 +877,12 @@ struct Reader {
         missingKeys.push_back(std::move(problems.back()));
         problems.pop_back();
         failed = before;
-        skipDigest = true;   // its digest cannot be checked either
+        skipDigest = true;  // its digest cannot be checked either
         return;
       }
-      const std::string* key = data ? keyFor(st.dataDecryptKey, st.dataKeyowner, st.dataKeyname, kw, "data_keyname", off, len)
-                                     : keyFor(std::nullopt, st.keyKeyowner, st.keyKeyname, kw, "key_keyname", off, len);
+      const std::string* key =
+          data ? keyFor(st.dataDecryptKey, st.dataKeyowner, st.dataKeyname, kw, "data_keyname", off, len)
+               : keyFor(std::nullopt, st.keyKeyowner, st.keyKeyname, kw, "key_keyname", off, len);
       if (!key) return;
       const std::string& method = data ? st.dataMethod : st.keyMethod;
       if (!methodOk(method, data ? "data_method" : "key_method", kw, off, len)) return;
@@ -801,7 +914,8 @@ struct Reader {
       return;
     }
     if (!haveLast) {
-      problem(ProblemKind::Structure, off, len, "a digest_block follows a key_block or a data_block (IEEE 1364-2005 28.4.22)");
+      problem(ProblemKind::Structure, off, len,
+              "a digest_block follows a key_block or a data_block (IEEE 1364-2005 28.4.22)");
       return;
     }
     haveLast = false;
@@ -814,8 +928,10 @@ struct Reader {
       digest.assign(d.begin(), d.end());
     } else {
       problem(ProblemKind::Method, off, len,
-              st.digestMethod.empty() ? std::string("the digest_block has no `digest_method` in force (IEEE 1364-2005 28.4.21)")
-                                      : "the digest_method `" + st.digestMethod + "` is not one vamsc has (sha1, md5; IEEE 1364-2005 Table 28-4)");
+              st.digestMethod.empty()
+                  ? std::string("the digest_block has no `digest_method` in force (IEEE 1364-2005 28.4.21)")
+                  : "the digest_method `" + st.digestMethod +
+                        "` is not one vamsc has (sha1, md5; IEEE 1364-2005 Table 28-4)");
       return;
     }
     // 28.4.16 to 28.4.20: what no digest_* keyword gives is what the data_* keywords give. A
@@ -826,14 +942,18 @@ struct Reader {
       const bool ownKey = st.digestDecryptKey || !st.digestKeyname.empty();
       const std::optional<std::string>& session = ownKey ? st.digestDecryptKey : st.dataDecryptKey;
       const std::string& method = st.digestKeyMethod.empty() ? st.dataMethod : st.digestKeyMethod;
-      const std::string* key = keyFor(session, st.digestKeyowner.empty() ? st.dataKeyowner : st.digestKeyowner, st.digestKeyname.empty() ? st.dataKeyname : st.digestKeyname, kw,
-                                      "digest_keyname", off, len);
+      const std::string* key =
+          keyFor(session, st.digestKeyowner.empty() ? st.dataKeyowner : st.digestKeyowner,
+                 st.digestKeyname.empty() ? st.dataKeyname : st.digestKeyname, kw, "digest_keyname", off, len);
       if (!key || !methodOk(method, "digest_key_method", kw, off, len)) return;
       auto clear = decrypt(*key, method, *bytes, kw, off, len);
       if (!clear) return;
       got = *clear;
     }
-    if (got != digest) problem(ProblemKind::Digest, off, len, "the " + st.digestMethod + " digest of the " + lastWhat + " does not match its digest_block: the protected text is corrupt");
+    if (got != digest)
+      problem(ProblemKind::Digest, off, len,
+              "the " + st.digestMethod + " digest of the " + lastWhat +
+                  " does not match its digest_block: the protected text is corrupt");
   }
 
   // "prior to processing the decrypted text" (28.4.28.2): a license pragma in the cleartext.
@@ -848,12 +968,17 @@ struct Reader {
           size_t at = 0;
           ExprParser(clear, a, le).parseLine(es, err, at);
           for (const PExpr& e : es)
-            if (e.key != "decrypt_license" && e.key != "runtime_license") continue;
-            else if (license && *license) checkLicense(e, off, len);
+            if (e.key != "decrypt_license" && e.key != "runtime_license")
+              continue;
+            else if (license && *license)
+              checkLicense(e, off, len);
             else
               problem(ProblemKind::NotLicensed, off, len,
-                      "the data_block holds a `" + e.key + "` pragma: vamsc loads no license library that --license-library does not name, so the model is not licensed to " +
-                          (e.key == "decrypt_license" ? "be decrypted (IEEE 1364-2005 28.4.28)" : "run (IEEE 1364-2005 28.4.29)"));
+                      "the data_block holds a `" + e.key +
+                          "` pragma: vamsc loads no license library that --license-library does not name, so the model "
+                          "is not licensed to " +
+                          (e.key == "decrypt_license" ? "be decrypted (IEEE 1364-2005 28.4.28)"
+                                                      : "run (IEEE 1364-2005 28.4.29)"));
         }
       }
       p = nextLine(clear, le);
@@ -880,12 +1005,14 @@ struct Reader {
       }
       if (!startsWithPragma(text, pos, le, &after)) {
         problem(ProblemKind::Structure, start, le - start,
-                keyBlock ? std::string("text that is not a protect pragma") : "a decryption envelope holds only `pragma protect directives and their encoded blocks: this text is in clear (IEEE 1364-2005 28.1, 28.2.2)");
+                keyBlock ? std::string("text that is not a protect pragma")
+                         : "a decryption envelope holds only `pragma protect directives and their encoded blocks: this "
+                           "text is in clear (IEEE 1364-2005 28.1, 28.2.2)");
         pos = nextLine(text, le);
         continue;
       }
       size_t args = afterProtect(text, after, le);
-      if (args == std::string_view::npos) {   // another pragma: no effect (19.10)
+      if (args == std::string_view::npos) {  // another pragma: no effect (19.10)
         pos = nextLine(text, le);
         continue;
       }
@@ -920,7 +1047,10 @@ struct Reader {
       }
       if (e.key == "begin_protected" || e.key == "begin" || e.key == "end" || e.key == "end_protected") {
         problem(ProblemKind::Structure, e.offset, e.length,
-                keyBlock ? "`" + e.key + "` in the key_block" : "`" + e.key + "` inside a decryption envelope's directives: a nested envelope is part of the encrypted data_block (IEEE 1364-2005 28.1)");
+                keyBlock ? "`" + e.key + "` in the key_block"
+                         : "`" + e.key +
+                               "` inside a decryption envelope's directives: a nested envelope is part of the "
+                               "encrypted data_block (IEEE 1364-2005 28.1)");
         continue;
       }
       if (setValue(e)) continue;
@@ -933,9 +1063,11 @@ struct Reader {
     size_t next = nextLine(text, le);
     if (blockKw) {
       if (ended) {
-        problem(ProblemKind::Structure, blockKw->offset, blockKw->length, "the encoded lines of a block come before end_protected");
+        problem(ProblemKind::Structure, blockKw->offset, blockKw->length,
+                "the encoded lines of a block come before end_protected");
       } else {
-        size_t to = keyword(blockKw->key)->kind == KwKind::NextLine ? nextLine(text, lineEndOf(text, next)) : encodedEnd(text, next);
+        size_t to = keyword(blockKw->key)->kind == KwKind::NextLine ? nextLine(text, lineEndOf(text, next))
+                                                                    : encodedEnd(text, next);
         block(blockKw->key, next, to, blockKw->offset, blockKw->length);
         next = to;
       }
@@ -953,9 +1085,13 @@ struct Reader {
 };
 }  // namespace
 
-Protector::Protector(const KeyRing* keys, LicenseCheck license) : keys_(keys), license_(std::move(license)) { stack_.push_back(std::make_unique<State>()); }
+Protector::Protector(const KeyRing* keys, LicenseCheck license) : keys_(keys), license_(std::move(license)) {
+  stack_.push_back(std::make_unique<State>());
+}
 Protector::~Protector() = default;
-uint32_t Protector::depth() const { return static_cast<uint32_t>(stack_.size() - 1); }
+uint32_t Protector::depth() const {
+  return static_cast<uint32_t>(stack_.size() - 1);
+}
 
 Protector::Action Protector::directive(std::string_view text, size_t args, std::vector<Problem>& problems) {
   Action act;
@@ -979,7 +1115,8 @@ Protector::Action Protector::directive(std::string_view text, size_t args, std::
       Reader r{*stack_.back(), keys_, problems, text, &license_};
       Reader::End end = r.lines(act.resume, std::vector<PExpr>(es.begin() + static_cast<long>(i) + 1, es.end()), le);
       if (!end.found) {
-        r.problem(ProblemKind::Structure, e.offset, e.length, "this begin_protected has no end_protected (IEEE 1364-2005 28.4.3, 28.4.4)");
+        r.problem(ProblemKind::Structure, e.offset, e.length,
+                  "this begin_protected has no end_protected (IEEE 1364-2005 28.4.3, 28.4.4)");
         trailing_.emplace_back(0, 0);
       } else {
         trailing_.emplace_back(end.trailingBegin, end.trailingEnd);
@@ -988,9 +1125,14 @@ Protector::Action Protector::directive(std::string_view text, size_t args, std::
       // A viewport's object "shall be contained within the current envelope" (28.4.32.2).
       for (const State::View& v : stack_.back()->viewports) {
         bool found = false;
-        for (size_t at = r.cleartext.find(v.v.object); at != std::string::npos && !found; at = r.cleartext.find(v.v.object, at + 1))
-          found = (at == 0 || !identChar(r.cleartext[at - 1])) && (at + v.v.object.size() >= r.cleartext.size() || !identChar(r.cleartext[at + v.v.object.size()]));
-        if (!found && !r.failed) r.problem(ProblemKind::Viewport, v.offset, v.length, "the viewport's object `" + v.v.object + "` is not declared in this envelope (IEEE 1364-2005 28.4.32)");
+        for (size_t at = r.cleartext.find(v.v.object); at != std::string::npos && !found;
+             at = r.cleartext.find(v.v.object, at + 1))
+          found = (at == 0 || !identChar(r.cleartext[at - 1])) &&
+                  (at + v.v.object.size() >= r.cleartext.size() || !identChar(r.cleartext[at + v.v.object.size()]));
+        if (!found && !r.failed)
+          r.problem(
+              ProblemKind::Viewport, v.offset, v.length,
+              "the viewport's object `" + v.v.object + "` is not declared in this envelope (IEEE 1364-2005 28.4.32)");
         act.viewports.push_back(v.v);
       }
       act.decrypted = !r.failed;
@@ -1001,8 +1143,10 @@ Protector::Action Protector::directive(std::string_view text, size_t args, std::
       // 28.2.1: only a tool that provides encryption services acts on an encryption
       // envelope. vamsc does not encrypt, and compiling the text in clear would drop the
       // author's request that it be protected.
-      problems.push_back(Problem{ProblemKind::Encryption, e.offset, e.length,
-                                 "an encryption envelope (`pragma protect begin`): vamsc provides no encryption service; encrypt the file with one, then compile the decryption envelope it writes (IEEE 1364-2005 28.2.1)"});
+      problems.push_back(
+          Problem{ProblemKind::Encryption, e.offset, e.length,
+                  "an encryption envelope (`pragma protect begin`): vamsc provides no encryption service; encrypt the "
+                  "file with one, then compile the decryption envelope it writes (IEEE 1364-2005 28.2.1)"});
       // Past the matching `pragma protect end.
       for (size_t p = act.resume; p < text.size();) {
         size_t l = lineEndOf(text, p), after = 0;
@@ -1023,23 +1167,31 @@ Protector::Action Protector::directive(std::string_view text, size_t args, std::
       return act;
     }
     if (e.key == "end_protected" || e.key == "end") {
-      problems.push_back(Problem{ProblemKind::Structure, e.offset, e.length, "`" + e.key + "` without a `" + (e.key == "end" ? "begin" : "begin_protected") + "` before it (IEEE 1364-2005 28.4)"});
+      problems.push_back(Problem{ProblemKind::Structure, e.offset, e.length,
+                                 "`" + e.key + "` without a `" + (e.key == "end" ? "begin" : "begin_protected") +
+                                     "` before it (IEEE 1364-2005 28.4)"});
       continue;
     }
     if (e.key == "viewport") {
-      problems.push_back(Problem{ProblemKind::Viewport, e.offset, e.length, "a viewport names an object of the envelope it is in; this one is outside any envelope (IEEE 1364-2005 28.4.32)"});
+      problems.push_back(Problem{ProblemKind::Viewport, e.offset, e.length,
+                                 "a viewport names an object of the envelope it is in; this one is outside any "
+                                 "envelope (IEEE 1364-2005 28.4.32)"});
       continue;
     }
     if (outer.setValue(e)) continue;
     // A block or key outside an envelope.
-    problems.push_back(Problem{ProblemKind::Structure, e.offset, e.length, "`" + e.key + "` outside a decryption envelope (IEEE 1364-2005 28.1)"});
+    problems.push_back(Problem{ProblemKind::Structure, e.offset, e.length,
+                               "`" + e.key + "` outside a decryption envelope (IEEE 1364-2005 28.1)"});
     size_t from = act.resume;
-    act.resume = keyword(e.key)->kind == KwKind::NextLine ? nextLine(text, lineEndOf(text, from)) : encodedEnd(text, from);
+    act.resume =
+        keyword(e.key)->kind == KwKind::NextLine ? nextLine(text, lineEndOf(text, from)) : encodedEnd(text, from);
   }
   return act;
 }
 
-void Protector::reset() { *stack_.back() = State{}; }
+void Protector::reset() {
+  *stack_.back() = State{};
+}
 
 size_t Protector::leave(std::string_view text, std::vector<Problem>& problems) {
   if (stack_.size() <= 1) return std::string_view::npos;
@@ -1056,8 +1208,10 @@ size_t Protector::leave(std::string_view text, std::vector<Problem>& problems) {
   }
   Reader outer{*stack_.back(), keys_, problems, text, &license_};
   for (const PExpr& x : es) {
-    if (x.key == "begin_protected" || x.key == "begin") return x.offset;   // the next envelope, on the same line
-    if (!outer.setValue(x)) problems.push_back(Problem{ProblemKind::Structure, x.offset, x.length, "`" + x.key + "` after end_protected on its line"});
+    if (x.key == "begin_protected" || x.key == "begin") return x.offset;  // the next envelope, on the same line
+    if (!outer.setValue(x))
+      problems.push_back(
+          Problem{ProblemKind::Structure, x.offset, x.length, "`" + x.key + "` after end_protected on its line"});
   }
   return std::string_view::npos;
 }

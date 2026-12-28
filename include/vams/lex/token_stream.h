@@ -12,26 +12,42 @@ namespace vams {
 
 struct TokenStream {
   enum : size_t { Kind, Loc };
-  MultiArray<TokenKind, uint32_t> toks;   // always ends with Eof
-  std::vector<FileId> files;              // every file that contributed, root first
+  MultiArray<TokenKind, uint32_t> toks;  // always ends with Eof
+  std::vector<FileId> files;             // every file that contributed, root first
   // The compiler directives later stages need (IEEE 1364-2005 clause 19): each one holds
   // from the token with index `token` on, until the next mark of its kind or a Resetall.
   struct Mark {
-    enum Kind : uint8_t { Timescale, Resetall, DefaultNettype, Celldefine, EndCelldefine, UnconnectedDrive, NoUnconnectedDrive, DefaultTransition, DefaultDiscipline, KeywordSet,
-                          DecayTime, TriregStrength, DelayMode } kind;   // IEEE 1364-2005 Annex D
-    uint32_t token;   // index of the first token it applies to
-    int32_t a, b;     // Timescale: time unit and precision as powers of ten (1ns/10ps: -9, -11). DefaultNettype / UnconnectedDrive: the TokenKind of the operand. DefaultTransition: the time in seconds, a double as (low, high) 32-bit halves. DefaultDiscipline: indexes into markTexts of the discipline and the qualifier (-1: none; a = -1: the bare directive, which clears every default). KeywordSet (`begin_keywords/`end_keywords): a = the set in force (keywordSetNumber, base/language.h): 0 an IEEE 1364 set, else one that reserves Verilog-AMS words. DecayTime: a double as DefaultTransition, negative for `infinite`. TriregStrength: 0 to 250. DelayMode: 1 path, 2 distributed, 3 unit, 4 zero
+    enum Kind : uint8_t {
+      Timescale,
+      Resetall,
+      DefaultNettype,
+      Celldefine,
+      EndCelldefine,
+      UnconnectedDrive,
+      NoUnconnectedDrive,
+      DefaultTransition,
+      DefaultDiscipline,
+      KeywordSet,
+      DecayTime,
+      TriregStrength,
+      DelayMode
+    } kind;          // IEEE 1364-2005 Annex D
+    uint32_t token;  // index of the first token it applies to
+    int32_t a,
+        b;  // Timescale: time unit and precision as powers of ten (1ns/10ps: -9, -11). DefaultNettype / UnconnectedDrive: the TokenKind of the operand. DefaultTransition: the time in seconds, a double as (low, high) 32-bit halves. DefaultDiscipline: indexes into markTexts of the discipline and the qualifier (-1: none; a = -1: the bare directive, which clears every default). KeywordSet (`begin_keywords/`end_keywords): a = the set in force (keywordSetNumber, base/language.h): 0 an IEEE 1364 set, else one that reserves Verilog-AMS words. DecayTime: a double as DefaultTransition, negative for `infinite`. TriregStrength: 0 to 250. DelayMode: 1 path, 2 distributed, 3 unit, 4 zero
   };
   std::vector<Mark> marks;
-  std::vector<std::string> markTexts;   // the names a mark carries (`default_discipline)
+  std::vector<std::string> markTexts;  // the names a mark carries (`default_discipline)
   // The `default_nettype in force at token `tok` (19.2): the net type's keyword (KwWire when
   // no directive holds), or TokenKind::Identifier for `default_nettype none.
   TokenKind defaultNettype(uint32_t tok) const {
     TokenKind k = TokenKind::KwWire;
     for (const Mark& m : marks) {
       if (m.token > tok) break;
-      if (m.kind == Mark::Resetall) k = TokenKind::KwWire;
-      else if (m.kind == Mark::DefaultNettype) k = static_cast<TokenKind>(m.a);
+      if (m.kind == Mark::Resetall)
+        k = TokenKind::KwWire;
+      else if (m.kind == Mark::DefaultNettype)
+        k = static_cast<TokenKind>(m.a);
     }
     return k;
   }
@@ -54,8 +70,10 @@ inline std::string defaultDisciplineAt(const TokenStream& ts, uint32_t tok, std:
       unqualified.clear();
       byType.clear();
     } else if (mk.kind == TokenStream::Mark::DefaultDiscipline && static_cast<size_t>(mk.a) < ts.markTexts.size()) {
-      if (mk.b < 0) unqualified = ts.markTexts[static_cast<size_t>(mk.a)];
-      else if (static_cast<size_t>(mk.b) < ts.markTexts.size()) byType.emplace_back(ts.markTexts[static_cast<size_t>(mk.b)], ts.markTexts[static_cast<size_t>(mk.a)]);
+      if (mk.b < 0)
+        unqualified = ts.markTexts[static_cast<size_t>(mk.a)];
+      else if (static_cast<size_t>(mk.b) < ts.markTexts.size())
+        byType.emplace_back(ts.markTexts[static_cast<size_t>(mk.b)], ts.markTexts[static_cast<size_t>(mk.a)]);
     }
   }
   for (const auto& [type, disc] : byType)

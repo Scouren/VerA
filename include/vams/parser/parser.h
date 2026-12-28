@@ -9,7 +9,8 @@ namespace vams {
 
 class ThreadPool;
 
-void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out, ThreadPool* threads = nullptr);
+void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out,
+           ThreadPool* threads = nullptr);
 
 // Parses tokens that a pass made from a source already parsed (hierarchy, mixed-signal split,
 // connect modules, SPICE): what the first parse warned about is not said again.

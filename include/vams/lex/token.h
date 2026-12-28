@@ -25,7 +25,7 @@ struct TokenInfo {
   std::string_view spelling;  // empty for variable-spelling tokens
   std::string_view description;
   TokenClass cls;
-  uint8_t langs;              // languages in which a keyword is reserved
+  uint8_t langs;  // languages in which a keyword is reserved
 };
 inline constexpr TokenInfo kTokenInfo[] = {
 #define TOKEN(name, desc) {#name, "", desc, TokenClass::Variable, lang::All},
@@ -33,8 +33,12 @@ inline constexpr TokenInfo kTokenInfo[] = {
 #define KEYWORD(name, spelling, langs) {"Kw" #name, spelling, spelling, TokenClass::Keyword, langs},
 #include "vams/defs/tokens.def"
 };
-constexpr const TokenInfo& info(TokenKind k) { return kTokenInfo[idx(k)]; }
-constexpr bool isKeyword(TokenKind k) { return info(k).cls == TokenClass::Keyword; }
+constexpr const TokenInfo& info(TokenKind k) {
+  return kTokenInfo[idx(k)];
+}
+constexpr bool isKeyword(TokenKind k) {
+  return info(k).cls == TokenClass::Keyword;
+}
 
 // ---- keywords: a perfect hash computed at compile time -----------------------------------
 namespace detail {
@@ -103,18 +107,20 @@ inline TokenKind keywordAt(const char* p, size_t len) {
   uint32_t slot = kKeywordHash.find(key);
   if (slot == 0 || kKeywordKeys[slot - 1] != key) return TokenKind::Identifier;
   size_t k = kFirstKeyword + slot - 1;
-  if (len > 16 && std::memcmp(kTokenInfo[k].spelling.data(), p, len) != 0) return TokenKind::Identifier;   // the key covers 16 bytes
+  if (len > 16 && std::memcmp(kTokenInfo[k].spelling.data(), p, len) != 0)
+    return TokenKind::Identifier;  // the key covers 16 bytes
   return static_cast<TokenKind>(k);
 }
 
-static_assert(keywordOrIdentifier("module") == TokenKind::KwModule && keywordOrIdentifier("modul") == TokenKind::Identifier,
+static_assert(keywordOrIdentifier("module") == TokenKind::KwModule &&
+                  keywordOrIdentifier("modul") == TokenKind::Identifier,
               "keyword hash self-test");
 
 // ---- punctuation: maximal munch, table-driven ---------------------------------------------
 struct PunctTable {
-  std::array<TokenKind, kNumPunct> kinds{};   // grouped by first character, longest spelling first
-  std::array<uint32_t, kNumPunct> value{};    // the spelling as a little-endian word ...
-  std::array<uint32_t, kNumPunct> mask{};     // ... and the bytes of it that count
+  std::array<TokenKind, kNumPunct> kinds{};  // grouped by first character, longest spelling first
+  std::array<uint32_t, kNumPunct> value{};   // the spelling as a little-endian word ...
+  std::array<uint32_t, kNumPunct> mask{};    // ... and the bytes of it that count
   std::array<uint8_t, kNumPunct> length{};
   std::array<uint8_t, 256> first{};
   std::array<uint8_t, 256> count{};
@@ -124,7 +130,7 @@ consteval PunctTable makePunctTable() {
   size_t n = 0;
   for (size_t c = 1; c < 256; ++c) {
     t.first[c] = static_cast<uint8_t>(n);
-    for (size_t len = 4; len >= 1; --len)   // longest first
+    for (size_t len = 4; len >= 1; --len)  // longest first
       for (size_t k = 0; k < kNumTokens; ++k) {
         const TokenInfo& ti = kTokenInfo[k];
         if (ti.cls == TokenClass::Punct && ti.spelling.size() == len && static_cast<uint8_t>(ti.spelling[0]) == c) {
@@ -144,7 +150,7 @@ inline constexpr PunctTable kPunctTable = makePunctTable();
 
 // ---- operators -------------------------------------------------------------------------------
 struct BinaryOpInfo {
-  uint8_t precedence = 0;   // 0 = not a binary operator
+  uint8_t precedence = 0;  // 0 = not a binary operator
   bool rightAssoc = false;
 };
 consteval std::array<BinaryOpInfo, kNumTokens> makeBinaryOps() {
@@ -190,7 +196,9 @@ struct TokenSet {
   consteval TokenSet(std::initializer_list<TokenKind> kinds) {
     for (TokenKind k : kinds) w[static_cast<size_t>(k) >> 6] |= uint64_t(1) << (static_cast<size_t>(k) & 63);
   }
-  constexpr bool has(TokenKind k) const { return (w[static_cast<size_t>(k) >> 6] >> (static_cast<size_t>(k) & 63)) & 1; }
+  constexpr bool has(TokenKind k) const {
+    return (w[static_cast<size_t>(k) >> 6] >> (static_cast<size_t>(k) & 63)) & 1;
+  }
 };
 
 }  // namespace vams

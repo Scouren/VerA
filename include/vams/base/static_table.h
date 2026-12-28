@@ -26,10 +26,10 @@ template <size_t N>
 struct StaticStringMap {
   static constexpr size_t kSlots = std::bit_ceil(2 * N + 2);
   std::array<StrEntry, N> entries{};
-  std::array<uint16_t, kSlots> slots{};   // entry index + 1; 0 = empty
+  std::array<uint16_t, kSlots> slots{};  // entry index + 1; 0 = empty
   static_assert(N < 65535, "StaticStringMap: too many entries for 16-bit slots");
 
-  static constexpr uint64_t keyHash(std::string_view key) {   // FNV-1a, usable at compile time
+  static constexpr uint64_t keyHash(std::string_view key) {  // FNV-1a, usable at compile time
     uint64_t h = 0xcbf29ce484222325ull;
     for (char c : key) h = (h ^ static_cast<uint8_t>(c)) * 0x100000001b3ull;
     return h ^ (h >> 29);
@@ -63,14 +63,15 @@ struct ShortKey {
   uint32_t len = 0;
   friend constexpr bool operator==(const ShortKey&, const ShortKey&) = default;
 };
-constexpr ShortKey shortKey(std::string_view s) {   // usable at compile time, never reads past s
+constexpr ShortKey shortKey(std::string_view s) {  // usable at compile time, never reads past s
   ShortKey k{0, 0, static_cast<uint32_t>(s.size())};
   size_t n = s.size() < 8 ? s.size() : 8;
   for (size_t i = 0; i < n; ++i) k.first |= static_cast<uint64_t>(static_cast<uint8_t>(s[i])) << (8 * i);
   k.last = k.first;
   if (s.size() > 8) {
     k.last = 0;
-    for (size_t i = 0; i < 8; ++i) k.last |= static_cast<uint64_t>(static_cast<uint8_t>(s[s.size() - 8 + i])) << (8 * i);
+    for (size_t i = 0; i < 8; ++i)
+      k.last |= static_cast<uint64_t>(static_cast<uint8_t>(s[s.size() - 8 + i])) << (8 * i);
   }
   return k;
 }
@@ -99,7 +100,9 @@ template <size_t N, size_t TableSize>
 struct PerfectHash {
   uint64_t seed = 0;
   std::array<uint8_t, TableSize> slot{};
-  constexpr uint32_t find(const ShortKey& k) const { return slot[shortKeyHash(k, seed) >> (64 - std::countr_zero(TableSize))]; }
+  constexpr uint32_t find(const ShortKey& k) const {
+    return slot[shortKeyHash(k, seed) >> (64 - std::countr_zero(TableSize))];
+  }
   constexpr uint32_t find(std::string_view s) const { return find(shortKey(s)); }
 };
 
@@ -112,8 +115,10 @@ consteval PerfectHash<N, TableSize> makePerfectHash(const std::array<std::string
     bool collision = false;
     for (size_t i = 0; i < N && !collision; ++i) {
       uint8_t& s = ph.slot[shortKeyHash(shortKey(keys[i]), ph.seed) >> (64 - std::countr_zero(TableSize))];
-      if (s != 0) collision = true;
-      else s = static_cast<uint8_t>(i + 1);
+      if (s != 0)
+        collision = true;
+      else
+        s = static_cast<uint8_t>(i + 1);
     }
     if (!collision) return ph;
   }
@@ -127,7 +132,8 @@ inline size_t editDistance(std::string_view a, std::string_view b) {
   for (size_t j = 0; j <= b.size(); ++j) prev[j] = j;
   for (size_t i = 1; i <= a.size(); ++i) {
     cur[0] = i;
-    for (size_t j = 1; j <= b.size(); ++j) cur[j] = std::min({prev[j - 1] + (a[i - 1] != b[j - 1]), prev[j] + 1, cur[j - 1] + 1});
+    for (size_t j = 1; j <= b.size(); ++j)
+      cur[j] = std::min({prev[j - 1] + (a[i - 1] != b[j - 1]), prev[j] + 1, cur[j - 1] + 1});
     std::copy(cur, cur + b.size() + 1, prev);
   }
   return prev[b.size()];

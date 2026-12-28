@@ -14,22 +14,35 @@
 namespace vams {
 
 // ---- character classes: one 256-entry table, built at compile time -------------------------
-enum CharClass : uint8_t { CC_Invalid, CC_Space, CC_Alpha, CC_Digit, CC_Punct, CC_Quote, CC_Tick, CC_Dollar, CC_Backslash, CC_Nul, CC_Apos };
+enum CharClass : uint8_t {
+  CC_Invalid,
+  CC_Space,
+  CC_Alpha,
+  CC_Digit,
+  CC_Punct,
+  CC_Quote,
+  CC_Tick,
+  CC_Dollar,
+  CC_Backslash,
+  CC_Nul,
+  CC_Apos
+};
 consteval std::array<uint8_t, 256> makeCharTable() {
   std::array<uint8_t, 256> t{};
   for (size_t i = 0; i < 256; ++i) t[i] = CC_Invalid;
-  for (char c : {' ', '\t', '\r', '\n', '\f'}) t[static_cast<uint8_t>(c)] = CC_Space;   // (3.2, A.9.4: not a vertical tab)
+  for (char c : {' ', '\t', '\r', '\n', '\f'})
+    t[static_cast<uint8_t>(c)] = CC_Space;  // (3.2, A.9.4: not a vertical tab)
   for (size_t c = 'a'; c <= 'z'; ++c) t[c] = CC_Alpha;
   for (size_t c = 'A'; c <= 'Z'; ++c) t[c] = CC_Alpha;
   t['_'] = CC_Alpha;
   for (size_t c = '0'; c <= '9'; ++c) t[c] = CC_Digit;
-  for (size_t c = 1; c < 256; ++c)   // every character that starts a PUNCT in tokens.def
+  for (size_t c = 1; c < 256; ++c)  // every character that starts a PUNCT in tokens.def
     if (kPunctTable.count[c] != 0) t[c] = CC_Punct;
   t['"'] = CC_Quote;
   t['`'] = CC_Tick;
   t['$'] = CC_Dollar;
   t['\\'] = CC_Backslash;
-  t['\''] = CC_Apos;   // starts a based literal ('b0, 'sd3); otherwise handled like punctuation
+  t['\''] = CC_Apos;  // starts a based literal ('b0, 'sd3); otherwise handled like punctuation
   t[0] = CC_Nul;
   return t;
 }
@@ -52,14 +65,14 @@ NumberScan scanNumber(const char* p);
 struct StringScan {
   const char* end;
   bool terminated;
-  const char* continued = nullptr;   // the first backslash that is followed by a line end
+  const char* continued = nullptr;  // the first backslash that is followed by a line end
 };
-StringScan scanString(const char* p);   // p points at the opening quote
+StringScan scanString(const char* p);  // p points at the opening quote
 // A based literal without its size: `'` [s|S] base-letter, optional blanks, digits of that base
 // (IEEE 1364-2005 3.5.1). p points at the apostrophe; `digits` is false when none follow on the
 // line: they may still come after a line end or a comment, or from a macro (NumberBase).
 struct BasedScan {
-  const char* end = nullptr;   // nullptr: no base letter follows
+  const char* end = nullptr;  // nullptr: no base letter follows
   bool digits = false;
 };
 BasedScan scanBased(const char* p);
@@ -68,7 +81,7 @@ BasedScan scanBased(const char* p);
 struct TimescaleScan {
   const char* end;
   bool ok = false;
-  int32_t unit = 0, precision = 0;   // powers of ten of a second
+  int32_t unit = 0, precision = 0;  // powers of ten of a second
 };
 TimescaleScan scanTimescale(const char* p);
 // An escaped identifier (3.7.1): a backslash, then everything up to white space.
@@ -89,9 +102,11 @@ inline uint32_t identLength(const char* p) {
   using V = simd::VecN<uint8_t, 16>;
   for (uint32_t n = 0;; n += 16) {
     const V c = simd::load<V>(p + n);
-    const auto ident = (((c | uint8_t{0x20}) - uint8_t{'a'}) < uint8_t{26}) || ((c - uint8_t{'0'}) < uint8_t{10}) || (c == uint8_t{'_'}) || (c == uint8_t{'$'});
+    const auto ident = (((c | uint8_t{0x20}) - uint8_t{'a'}) < uint8_t{26}) || ((c - uint8_t{'0'}) < uint8_t{10}) ||
+                       (c == uint8_t{'_'}) || (c == uint8_t{'$'});
     const uint64_t other = ~simd::bits(ident) & 0xFFFF;
-    if (other != 0) [[likely]] return n + static_cast<uint32_t>(std::countr_zero(other));
+    if (other != 0) [[likely]]
+      return n + static_cast<uint32_t>(std::countr_zero(other));
   }
 }
 
@@ -104,18 +119,19 @@ double parseNumber(std::string_view text);
 struct RawTokens {
   enum : size_t { Kind, Offset };
   FileId file;
-  MultiArray<TokenKind, uint32_t> toks;   // always ends with Eof
-  std::vector<uint32_t> trivia;           // side table: [begin, end) offsets of comments (only with keepTrivia)
+  MultiArray<TokenKind, uint32_t> toks;  // always ends with Eof
+  std::vector<uint32_t> trivia;          // side table: [begin, end) offsets of comments (only with keepTrivia)
   uint32_t size() const { return toks.size(); }
 };
 static_assert(decltype(RawTokens::toks)::kBytesPerRow == 5, "a token is 5 bytes");
 
 struct LexOptions {
-  bool keepTrivia = false;   // record comments for formatters / language servers
+  bool keepTrivia = false;  // record comments for formatters / language servers
 };
 
 class ThreadPool;
-void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out, ThreadPool* threads = nullptr);
+void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out,
+         ThreadPool* threads = nullptr);
 uint64_t fingerprint(const RawTokens& toks, std::string_view text);
 void dumpRawTokens(const RawTokens& toks, const SourceManager& sm, std::string& out);
 

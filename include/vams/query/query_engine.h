@@ -52,7 +52,8 @@ concept Query = requires(QueryDb& db, void* context, const QueryKey& key, const 
 };
 // A query whose value can be written to a byte buffer (the on-disk cache hook).
 template <class Q>
-concept SerializableQuery = Query<Q> && requires(const typename Q::Value& value, std::string& out) { Q::serialize(value, out); };
+concept SerializableQuery =
+    Query<Q> && requires(const typename Q::Value& value, std::string& out) { Q::serialize(value, out); };
 
 class QueryDb {
  public:
@@ -87,7 +88,7 @@ class QueryDb {
     Memo& m = memos_[QueryKey{Q::kind, a, b}];
     uint64_t fp = Q::fingerprint(value);
     if (!m.value || fp != m.fingerprint) {
-      if (m.value) ++revision_;   // a brand-new input cannot invalidate anything
+      if (m.value) ++revision_;  // a brand-new input cannot invalidate anything
       m.changedAt = revision_;
     }
     m.value = std::make_shared<typename Q::Value>(std::move(value));
@@ -126,18 +127,22 @@ class QueryDb {
   struct Memo {
     std::shared_ptr<void> value;
     uint64_t fingerprint = 0;
-    Revision verifiedAt = 0;   // last revision in which this memo was known to be current
-    Revision changedAt = 0;    // last revision in which its value actually changed
+    Revision verifiedAt = 0;  // last revision in which this memo was known to be current
+    Revision changedAt = 0;   // last revision in which its value actually changed
     std::vector<QueryKey> deps;
     void (*refresh)(QueryDb&, const QueryKey&) = nullptr;
     bool isInput = false, inProgress = false;
   };
   struct KeyHash {
-    static size_t operator()(const QueryKey& k) { return static_cast<size_t>(hashCombine(hashCombine(static_cast<uint64_t>(k.kind), k.a), k.b)); }
+    static size_t operator()(const QueryKey& k) {
+      return static_cast<size_t>(hashCombine(hashCombine(static_cast<uint64_t>(k.kind), k.a), k.b));
+    }
   };
 
   template <Query Q>
-  static void refresh(QueryDb& db, const QueryKey& key) { db.ensure<Q>(key, db.memos_[key]); }
+  static void refresh(QueryDb& db, const QueryKey& key) {
+    db.ensure<Q>(key, db.memos_[key]);
+  }
 
   template <Query Q>
   void ensure(const QueryKey& key, Memo& m) {
@@ -155,7 +160,7 @@ class QueryDb {
     auto value = std::make_shared<typename Q::Value>(Q::compute(*this, context_, key));
     frames_.pop_back();
     uint64_t fp = Q::fingerprint(*value);
-    if (!m.value || fp != m.fingerprint) m.changedAt = revision_;   // otherwise: early cut-off
+    if (!m.value || fp != m.fingerprint) m.changedAt = revision_;  // otherwise: early cut-off
     m.value = std::move(value);
     m.fingerprint = fp;
     m.deps = std::move(deps);
@@ -167,14 +172,14 @@ class QueryDb {
   bool dependenciesUnchanged(const Memo& m) {
     for (const QueryKey& d : m.deps) {
       Memo& dep = memos_[d];
-      if (!dep.isInput && dep.refresh) dep.refresh(*this, d);   // bring it up to date first
+      if (!dep.isInput && dep.refresh) dep.refresh(*this, d);  // bring it up to date first
       if (dep.changedAt > m.verifiedAt) return false;
     }
     return true;
   }
 
-  std::unordered_map<QueryKey, Memo, KeyHash> memos_;   // node-based: references stay valid
-  std::vector<std::vector<QueryKey>*> frames_;          // dependency lists of the queries in progress
+  std::unordered_map<QueryKey, Memo, KeyHash> memos_;  // node-based: references stay valid
+  std::vector<std::vector<QueryKey>*> frames_;         // dependency lists of the queries in progress
   Revision revision_ = 1;
   Stats stats_;
   void* context_ = nullptr;

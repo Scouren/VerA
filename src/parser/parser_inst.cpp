@@ -28,7 +28,7 @@ uint32_t Parser::parseParamset() {
   std::vector<uint32_t> assigns, rest;
   while (!at(TK::KwEndparamset) && !at(TK::Eof) && !kItemStart.has(peek())) {
     uint32_t before = pos_;
-    if (at(TK::KwEnd) || at(TK::KwEndmodule)) {   // not a paramset item: report and move on
+    if (at(TK::KwEnd) || at(TK::KwEndmodule)) {  // not a paramset item: report and move on
       error(DiagId::ParseExpectedItem, pos_).arg(describe(pos_)).label("not a paramset item");
       advance();
       continue;
@@ -52,10 +52,8 @@ uint32_t Parser::parseParamset() {
         break;
       }
       case TK::KwReal:
-      case TK::KwInteger:
-        rest.push_back(withAttributes(attrs, parseVarDecl()));
-        break;
-      case TK::KwAliasparam:   // a paramset's own parameter alias (LRM 6.4.1, 3.4.7)
+      case TK::KwInteger: rest.push_back(withAttributes(attrs, parseVarDecl())); break;
+      case TK::KwAliasparam:  // a paramset's own parameter alias (LRM 6.4.1, 3.4.7)
         rest.push_back(withAttributes(attrs, parseModuleItemNoAttrs()));
         break;
       default:
@@ -64,7 +62,7 @@ uint32_t Parser::parseParamset() {
         inParamset_ = false;
         break;
     }
-    if (pos_ == before) advance();   // always make progress
+    if (pos_ == before) advance();  // always make progress
   }
   expect(TK::KwEndparamset, kw);
   size_t ma = mark();
@@ -88,13 +86,15 @@ uint32_t Parser::parseParamAssigns() {
     return addList(NodeKind::ParamAssigns, hash, m);
   }
   uint32_t open = advance();
-  if (lang_ == Language::Verilog && at(TK::RParen))   // A.4.1: # ( list_of_parameter_assignments ), not empty
-    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a parameter value assignment assigns at least one parameter (IEEE 1364-2005 A.4.1)");
+  if (lang_ == Language::Verilog && at(TK::RParen))  // A.4.1: # ( list_of_parameter_assignments ), not empty
+    error(DiagId::ParseExpectedExpr, pos_)
+        .arg(describe(pos_))
+        .label("a parameter value assignment assigns at least one parameter (IEEE 1364-2005 A.4.1)");
   if (!at(TK::RParen)) {
     do {
       if (at(TK::Dot)) {
         advance();
-        if (!at(TK::Identifier) && !at(TK::SystemIdentifier)) {   // `.$mfactor(2)`: a system parameter (LRM 6.3.6)
+        if (!at(TK::Identifier) && !at(TK::SystemIdentifier)) {  // `.$mfactor(2)`: a system parameter (LRM 6.3.6)
           expect(TK::Identifier);
           break;
         }
@@ -116,20 +116,22 @@ uint32_t Parser::parseParamAssigns() {
 // [name] [range] ( connections ). Returns 0 after reporting when the name is missing.
 uint32_t Parser::parseInstanceBody(bool nameOptional) {
   uint32_t nameTok;
-  if (at(TK::Identifier)) nameTok = advance();
-  else if (nameOptional && at(TK::LParen)) nameTok = pos_;
+  if (at(TK::Identifier))
+    nameTok = advance();
+  else if (nameOptional && at(TK::LParen))
+    nameTok = pos_;
   else {
     expect(TK::Identifier);
     return 0;
   }
   size_t m = mark();
-  if (at(TK::LBracket)) push(parseRange());   // an array of instances
+  if (at(TK::LBracket)) push(parseRange());  // an array of instances
   uint32_t open = pos_;
   expect(TK::LParen);
   if (!at(TK::RParen)) {
     do {
       uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
-      if (at(TK::Dot)) {   // .port([expression])
+      if (at(TK::Dot)) {  // .port([expression])
         advance();
         if (!at(TK::Identifier)) {
           expect(TK::Identifier);
@@ -155,7 +157,7 @@ uint32_t Parser::parseInstanceBody(bool nameOptional) {
 uint32_t Parser::parseInstance() {
   uint32_t moduleTok = advance();
   uint32_t overrides = 0;
-  if (isStrengthAhead()) {   // a UDP instance with a drive strength: its delay, if any, follows
+  if (isStrengthAhead()) {  // a UDP instance with a drive strength: its delay, if any, follows
     uint32_t strengthTok = pos_;
     size_t m = mark();
     push(parseStrength());
@@ -236,7 +238,7 @@ uint32_t Parser::parseContinuousAssign() {
     ++count;
   } while (eat(TK::Comma));
   expectSemi();
-  if (!qualified && count == 1) {   // the plain form is the node itself
+  if (!qualified && count == 1) {  // the plain form is the node itself
     uint32_t only = scratch_.back();
     scratch_.resize(m);
     return only;
@@ -267,8 +269,12 @@ uint32_t Parser::parseGenerateRegion() {
   if (!enter(kw)) return addNode(NodeKind::Error, kw);
   size_t m = mark();
   while (!at(TK::KwEndgenerate) && !at(TK::KwEndmodule) && !at(TK::Eof) && !kItemStart.has(peek())) {
-    if (at(TK::KwSpecify) || at(TK::KwSpecparam) || at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))   // A.1.4, A.4.2
-      error(DiagId::ParseExpectedToken, pos_).arg("a module_or_generate_item").arg(describe(pos_)).label("a generate region holds no such item (A.1.4: it is a non_port_module_item)");
+    if (at(TK::KwSpecify) || at(TK::KwSpecparam) || at(TK::KwInput) || at(TK::KwOutput) ||
+        at(TK::KwInout))  // A.1.4, A.4.2
+      error(DiagId::ParseExpectedToken, pos_)
+          .arg("a module_or_generate_item")
+          .arg(describe(pos_))
+          .label("a generate region holds no such item (A.1.4: it is a non_port_module_item)");
     push(parseModuleItem());
   }
   expect(TK::KwEndgenerate, kw);
@@ -288,10 +294,13 @@ uint32_t Parser::parseGenerateBlock() {
   advance();
   size_t m = mark();
   if (eat(TK::Colon)) {
-    if (at(TK::Identifier)) push(addNode(NodeKind::Label, advance()));
-    else expect(TK::Identifier);
+    if (at(TK::Identifier))
+      push(addNode(NodeKind::Label, advance()));
+    else
+      expect(TK::Identifier);
   }
-  while (!at(TK::KwEnd) && !at(TK::KwEndgenerate) && !at(TK::KwEndmodule) && !at(TK::Eof) && !kItemStart.has(peek())) push(parseModuleItem());
+  while (!at(TK::KwEnd) && !at(TK::KwEndgenerate) && !at(TK::KwEndmodule) && !at(TK::Eof) && !kItemStart.has(peek()))
+    push(parseModuleItem());
   expect(TK::KwEnd, t);
   leave();
   return addList(NodeKind::GenBlock, t, m);
@@ -320,7 +329,8 @@ uint32_t Parser::parseGenFor() {
 uint32_t Parser::parseGenCase() {
   uint32_t kw = advance();
   if (!enter(kw)) return addNode(NodeKind::Error, kw);
-  uint32_t node = parseCaseItems(NodeKind::GenCase, kw, &Parser::parseGenerateBlock, "a case generate construct needs at least one item (A.4.2)");
+  uint32_t node = parseCaseItems(NodeKind::GenCase, kw, &Parser::parseGenerateBlock,
+                                 "a case generate construct needs at least one item (A.4.2)");
   leave();
   return node;
 }
@@ -350,9 +360,12 @@ uint32_t Parser::parsePrimitive() {
   expectSemi();
   for (;;) {
     if (at(TK::AttrOpen)) skipAttributes();
-    if (at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout)) push(parsePortDecl(false));
-    else if (at(TK::KwReg)) push(parseNetOrRegDecl());
-    else break;
+    if (at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))
+      push(parsePortDecl(false));
+    else if (at(TK::KwReg))
+      push(parseNetOrRegDecl());
+    else
+      break;
   }
   if (at(TK::KwInitial)) {
     uint32_t init = advance();
@@ -417,13 +430,15 @@ uint32_t Parser::parseSpecifyItem() {
     case TK::KwIf: {
       advance();
       uint32_t cond = parseCondition();
-      uint32_t path = at(TK::LParen) ? parsePathDecl() : (expected("a path declaration: `(`"), addNode(NodeKind::Error, pos_));
+      uint32_t path =
+          at(TK::LParen) ? parsePathDecl() : (expected("a path declaration: `(`"), addNode(NodeKind::Error, pos_));
       expectSemi();
       return addNode(NodeKind::PathCond, t, cond, path);
     }
     case TK::KwIfnone: {
       advance();
-      uint32_t path = at(TK::LParen) ? parsePathDecl() : (expected("a path declaration: `(`"), addNode(NodeKind::Error, pos_));
+      uint32_t path =
+          at(TK::LParen) ? parsePathDecl() : (expected("a path declaration: `(`"), addNode(NodeKind::Error, pos_));
       expectSemi();
       return addNode(NodeKind::PathCond, t, 0, path);
     }
@@ -432,10 +447,11 @@ uint32_t Parser::parseSpecifyItem() {
       expectSemi();
       return path;
     }
-    case TK::SystemIdentifier:
-      return parseTimingCheck();
+    case TK::SystemIdentifier: return parseTimingCheck();
     default:
-      error(DiagId::ParseExpectedToken, t).arg("a specify item: a path, a timing check, `specparam`, `pulsestyle_...` or `showcancelled`").arg(describe(t));
+      error(DiagId::ParseExpectedToken, t)
+          .arg("a specify item: a path, a timing check, `specparam`, `pulsestyle_...` or `showcancelled`")
+          .arg(describe(t));
       advance();
       syncStatement();
       return addNode(NodeKind::Error, t);
@@ -468,14 +484,14 @@ uint32_t Parser::parsePathDecl() {
   size_t m = mark();
   if (at(TK::KwPosedge) || at(TK::KwNegedge)) push(modifier());
   push(parsePathTerms(TK::EqGt, TK::StarGt));
-  if ((at(TK::Plus) || at(TK::Minus)) && (peek(1) == TK::EqGt || peek(1) == TK::StarGt)) push(modifier());   // polarity
+  if ((at(TK::Plus) || at(TK::Minus)) && (peek(1) == TK::EqGt || peek(1) == TK::StarGt)) push(modifier());  // polarity
   uint32_t op = pos_;
   if (!eat(TK::EqGt) && !eat(TK::StarGt)) expected("`=>` or `*>`");
-  if (at(TK::LParen)) {   // edge-sensitive: the output with its data source
+  if (at(TK::LParen)) {  // edge-sensitive: the output with its data source
     uint32_t inner = advance();
     push(parsePathTerms(TK::Colon, TK::PlusColon));
     if (at(TK::PlusColon) || at(TK::MinusColon)) {
-      push(modifier());   // the polarity, lexed together with the colon
+      push(modifier());  // the polarity, lexed together with the colon
     } else {
       if (at(TK::Plus) || at(TK::Minus)) push(modifier());
       expect(TK::Colon);
@@ -521,12 +537,14 @@ uint32_t Parser::parseTimingCheck() {
     } else if (at(TK::KwEdge)) {
       push(modifier());
       event = true;
-      if (at(TK::LBracket)) {   // edge [01, x1, ...]: the descriptors arrive as UdpSymbol tokens
+      if (at(TK::LBracket)) {  // edge [01, x1, ...]: the descriptors arrive as UdpSymbol tokens
         uint32_t lb = advance();
         uint32_t from = pos_;
         while (!at(TK::RBracket) && !at(TK::Eof) && !at(TK::Semi) && !kBlockClosers.has(peek())) advance();
-        if (pos_ > from) push(addNode(NodeKind::EdgeList, lb, from, pos_ - 1));
-        else expected("an edge descriptor such as `01`");
+        if (pos_ > from)
+          push(addNode(NodeKind::EdgeList, lb, from, pos_ - 1));
+        else
+          expected("an edge descriptor such as `01`");
         expect(TK::RBracket, lb);
       }
     }
@@ -563,7 +581,7 @@ uint32_t Parser::parseConfig() {
   uint32_t name = advance();
   expectSemi();
   size_t m = mark();
-  auto cellName = [&]() -> uint32_t {   // [library.]cell, or a hierarchical instance name
+  auto cellName = [&]() -> uint32_t {  // [library.]cell, or a hierarchical instance name
     if (!at(TK::Identifier)) {
       expect(TK::Identifier);
       return addNode(NodeKind::Error, pos_);
@@ -587,7 +605,9 @@ uint32_t Parser::parseConfig() {
   while (!at(TK::KwEndconfig) && !at(TK::Eof) && !kBlockClosers.has(peek())) {
     uint32_t t = pos_;
     if (!(at(TK::KwDefault) || at(TK::KwInstance) || at(TK::KwCell))) {
-      error(DiagId::ParseExpectedToken, t).arg("a configuration rule: `default`, `instance` or `cell`").arg(describe(t));
+      error(DiagId::ParseExpectedToken, t)
+          .arg("a configuration rule: `default`, `instance` or `cell`")
+          .arg(describe(t));
       advance();
       syncStatement();
       continue;

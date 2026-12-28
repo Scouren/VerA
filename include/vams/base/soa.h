@@ -50,7 +50,8 @@ class MultiArray {
 
   // Appends one row and returns its index.
   uint32_t push(const Ts&... values) {
-    if (size_ == cap_) [[unlikely]] regrow(cap_ ? cap_ * 2 : 64);
+    if (size_ == cap_) [[unlikely]]
+      regrow(cap_ ? cap_ * 2 : 64);
     assign(size_, std::index_sequence_for<Ts...>{}, values...);
     return size_++;
   }
@@ -58,7 +59,8 @@ class MultiArray {
   // Appends n uninitialised rows and returns the index of the first: for bulk copies
   // straight into the columns (see the preprocessor's fast path).
   uint32_t grow(uint32_t n) {
-    if (size_ + n > cap_) [[unlikely]] regrow(std::max(cap_ * 2, size_ + n));
+    if (size_ + n > cap_) [[unlikely]]
+      regrow(std::max(cap_ * 2, size_ + n));
     uint32_t first = size_;
     size_ += n;
     return first;
@@ -74,9 +76,13 @@ class MultiArray {
   }
 
   template <size_t I>
-  ColT<I>* col() { return reinterpret_cast<ColT<I>*>(cols_[I]); }
+  ColT<I>* col() {
+    return reinterpret_cast<ColT<I>*>(cols_[I]);
+  }
   template <size_t I>
-  const ColT<I>* col() const { return reinterpret_cast<const ColT<I>*>(cols_[I]); }
+  const ColT<I>* col() const {
+    return reinterpret_cast<const ColT<I>*>(cols_[I]);
+  }
   template <size_t I>
   ColT<I>& at(uint32_t row) {
     VAMS_DASSERT(row < size_);
@@ -88,7 +94,9 @@ class MultiArray {
     return col<I>()[row];
   }
   template <size_t I>
-  std::span<const ColT<I>> column() const { return std::span<const ColT<I>>(col<I>(), size_); }
+  std::span<const ColT<I>> column() const {
+    return std::span<const ColT<I>>(col<I>(), size_);
+  }
 
   size_t bytesUsed() const { return size_t(size_) * kBytesPerRow; }
 

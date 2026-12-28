@@ -18,17 +18,17 @@
 namespace vams {
 
 struct SourceLoc {
-  uint32_t raw = 0;   // 0 = invalid
+  uint32_t raw = 0;  // 0 = invalid
   constexpr bool valid() const { return raw != 0; }
   constexpr bool isExpansion() const { return (raw & 0x80000000u) != 0; }
   friend constexpr bool operator==(SourceLoc a, SourceLoc b) { return a.raw == b.raw; }
   friend constexpr bool operator!=(SourceLoc a, SourceLoc b) { return a.raw != b.raw; }
 };
 struct SourceRange {
-  SourceLoc begin, end;   // half-open
+  SourceLoc begin, end;  // half-open
 };
 struct LineCol {
-  uint32_t line = 0, col = 0;   // 1-based
+  uint32_t line = 0, col = 0;  // 1-based
 };
 // Provenance of one token that came out of a macro.
 struct ExpansionInfo {
@@ -85,7 +85,9 @@ class SourceManager {
   SourceLoc protectedEnvelope(SourceLoc loc) const;
   bool hasProtectedText() const { return hasProtected_; }
   // 28.4.32: the access a viewport of the envelope gives to `object` ("" when none does).
-  void addViewport(FileId file, std::string object, std::string access) { files_[file.v].viewports.emplace_back(std::move(object), std::move(access)); }
+  void addViewport(FileId file, std::string object, std::string access) {
+    files_[file.v].viewports.emplace_back(std::move(object), std::move(access));
+  }
   std::string_view viewportAccess(SourceLoc loc, std::string_view object) const;
 
   // `line (IEEE 1364-2005 19.7): the lines after line `at` of the file count from `number`, in
@@ -97,31 +99,31 @@ class SourceManager {
   SourceLoc includedFrom(FileId file) const { return files_[file.v].includedFrom; }
 
  private:
-  struct Segment {   // one version of one file's text
+  struct Segment {  // one version of one file's text
     uint32_t base = 0, size = 0;
     FileId file;
     std::string text;
-    mutable std::vector<uint32_t> lineStarts;   // built on first use
+    mutable std::vector<uint32_t> lineStarts;  // built on first use
   };
   struct File {
     std::string path;
     uint32_t segment = 0;
     uint64_t hash = 0;
     SourceLoc includedFrom;
-    SourceLoc envelope;   // valid: the text was decrypted from the envelope there
+    SourceLoc envelope;  // valid: the text was decrypted from the envelope there
     std::vector<std::pair<std::string, std::string>> viewports;
     struct LineDirective {
       uint32_t at;
       uint64_t number;
       std::string name;
     };
-    std::vector<LineDirective> lines;   // in source order
+    std::vector<LineDirective> lines;  // in source order
   };
   const Segment& segmentOf(uint32_t raw) const;
   const std::vector<uint32_t>& lineStarts(const Segment& seg) const;
   uint32_t newSegment(FileId file, std::string text);
 
-  std::deque<Segment> segments_;   // ordered by base; deque keeps text pointers stable
+  std::deque<Segment> segments_;  // ordered by base; deque keeps text pointers stable
   std::vector<File> files_;
   std::vector<ExpansionInfo> expansions_;
   uint32_t nextBase_ = 1;
@@ -129,7 +131,7 @@ class SourceManager {
   // One-entry cache: lookups cluster in one file. Atomic because decoding is done from
   // several threads at once (parallel sema); a stale value only costs a binary search.
   mutable std::atomic<uint32_t> lastSegment_{0};
-  mutable std::mutex lineTableMutex_;   // guards the lazy construction of Segment::lineStarts
+  mutable std::mutex lineTableMutex_;  // guards the lazy construction of Segment::lineStarts
 };
 
 }  // namespace vams

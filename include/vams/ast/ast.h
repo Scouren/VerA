@@ -31,12 +31,14 @@ inline constexpr NodeInfo kNodeInfo[] = {
 #define NODE(name, dump, lhs, rhs, showTok, langs) {#name, dump, Slot::lhs, Slot::rhs, showTok, langs},
 #include "vams/defs/ast_nodes.def"
 };
-constexpr const NodeInfo& info(NodeKind k) { return kNodeInfo[idx(k)]; }
+constexpr const NodeInfo& info(NodeKind k) {
+  return kNodeInfo[idx(k)];
+}
 namespace detail {
 consteval bool nodeSchemasValid() {
   for (size_t i = 0; i < kNumNodeKinds; ++i) {
     const NodeInfo& n = kNodeInfo[i];
-    if ((n.lhs == Slot::RB) != (n.rhs == Slot::RE)) return false;   // a list uses both slots
+    if ((n.lhs == Slot::RB) != (n.rhs == Slot::RE)) return false;  // a list uses both slots
     if (n.lhs == Slot::RE || n.rhs == Slot::RB) return false;
   }
   return true;
@@ -74,7 +76,9 @@ struct Ast {
   NodeId lhsNode(NodeId n) const { return NodeId(lhs(n)); }
   NodeId rhsNode(NodeId n) const { return NodeId(rhs(n)); }
   // Child list of a node whose schema is (RB, RE).
-  std::span<const uint32_t> list(NodeId n) const { return std::span<const uint32_t>(extra.data() + lhs(n), rhs(n) - lhs(n)); }
+  std::span<const uint32_t> list(NodeId n) const {
+    return std::span<const uint32_t>(extra.data() + lhs(n), rhs(n) - lhs(n));
+  }
   NodeId pairFirst(uint32_t extraIndex) const { return NodeId(extra[extraIndex]); }
   NodeId pairSecond(uint32_t extraIndex) const { return NodeId(extra[extraIndex + 1]); }
 
@@ -112,7 +116,9 @@ struct Ast {
 };
 static_assert(decltype(Ast::nodes)::kBytesPerRow == 13, "an AST node is 13 bytes");
 
-inline DiagSpan tokenSpan(const Ast& ast, NodeId n) { return DiagSpan::tokens(ast.firstToken(n), ast.lastToken(n)); }
+inline DiagSpan tokenSpan(const Ast& ast, NodeId n) {
+  return DiagSpan::tokens(ast.firstToken(n), ast.lastToken(n));
+}
 
 // S-expression dump, one node per line; the format the parser golden tests compare.
 void dumpAst(const Ast& ast, const TokenStream& ts, const SourceManager& sm, std::string& out);
@@ -126,10 +132,12 @@ std::expected<void, std::string> verifyAst(const Ast& ast, uint32_t tokenCount);
 template <class Visitor>
 void visitAst(const Ast& ast, NodeId n, Visitor& visitor) {
   switch (ast.kind(n)) {
-#define NODE(name, dump, lhs, rhs, showTok, langs)                                    \
-  case NodeKind::name:                                                                \
-    if constexpr (requires { visitor.visit##name(n); }) visitor.visit##name(n);       \
-    else ast.forEachChild(n, [&](NodeId c) { visitAst(ast, c, visitor); });           \
+#define NODE(name, dump, lhs, rhs, showTok, langs)                       \
+  case NodeKind::name:                                                   \
+    if constexpr (requires { visitor.visit##name(n); })                  \
+      visitor.visit##name(n);                                            \
+    else                                                                 \
+      ast.forEachChild(n, [&](NodeId c) { visitAst(ast, c, visitor); }); \
     break;
 #include "vams/defs/ast_nodes.def"
     case NodeKind::Count_: break;

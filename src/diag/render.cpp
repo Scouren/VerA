@@ -9,8 +9,7 @@ ResolvedSpan resolveSpan(const DiagSpan& span, const DiagContext& ctx) {
   ResolvedSpan r;
   const SourceManager& sm = ctx.sm;
   switch (span.kind) {
-    case DiagSpan::None:
-      return r;
+    case DiagSpan::None: return r;
     case DiagSpan::Source:
       if (span.a == 0) return r;
       r.origin = SourceLoc{span.a};
@@ -67,7 +66,8 @@ void sortDiagnostics(std::vector<Diagnostic>& ds, const DiagContext& ctx) {
   for (size_t i = 0; i < ds.size(); ++i) {
     ResolvedSpan r = resolveSpan(ds[i].primary.span, ctx);
     // Diagnostics without a location (driver errors) come first.
-    keys.push_back(r.valid ? Key{ctx.sm.fileOf(r.range.begin).v + 1, ctx.sm.offsetOf(r.range.begin), ds[i].seq, i} : Key{0, 0, ds[i].seq, i});
+    keys.push_back(r.valid ? Key{ctx.sm.fileOf(r.range.begin).v + 1, ctx.sm.offsetOf(r.range.begin), ds[i].seq, i}
+                           : Key{0, 0, ds[i].seq, i});
   }
   std::stable_sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) {
     if (a.file != b.file) return a.file < b.file;
@@ -114,7 +114,7 @@ const char* severityColor(Severity s) {
   }
 }
 
-struct Place {   // a resolved, printable position
+struct Place {  // a resolved, printable position
   FileId file;
   LineCol begin, end;
   bool valid = false;
@@ -137,7 +137,7 @@ std::string position(const Place& p, const SourceManager& sm) {
 
 struct SnippetLabel {
   Place at;
-  SourceLoc lineLoc;   // any location on the line, to fetch its text
+  SourceLoc lineLoc;  // any location on the line, to fetch its text
   std::string text;
   bool primary;
 };
@@ -154,7 +154,9 @@ struct Window {
     if (!w.cut) return w;
     w.from = std::min(col - std::min(col, kShown / 2), line.size() - kShown);
     w.to = w.from + kShown;
-    auto inside = [&](size_t at) { return at < line.size() && (static_cast<unsigned char>(line[at]) & 0xC0) == 0x80; };
+    auto inside = [&](size_t at) {
+      return at < line.size() && (static_cast<unsigned char>(line[at]) & 0xC0) == 0x80;
+    };
     while (w.from > 0 && inside(w.from)) --w.from;
     while (inside(w.to)) ++w.to;
     return w;
@@ -162,10 +164,11 @@ struct Window {
 };
 
 // Prints "  --> file:line:col" and the labelled source lines.
-void renderSnippet(std::vector<SnippetLabel> labels, const DiagContext& ctx, const Paint& paint, const char* primaryColor, std::string& out) {
+void renderSnippet(std::vector<SnippetLabel> labels, const DiagContext& ctx, const Paint& paint,
+                   const char* primaryColor, std::string& out) {
   if (labels.empty()) return;
   const SourceManager& sm = ctx.sm;
-  const SnippetLabel head = labels.front();   // the primary label is passed first
+  const SnippetLabel head = labels.front();  // the primary label is passed first
   std::stable_sort(labels.begin(), labels.end(), [&](const SnippetLabel& a, const SnippetLabel& b) {
     bool af = a.at.file != head.at.file, bf = b.at.file != head.at.file;
     if (af != bf) return bf;
@@ -198,14 +201,17 @@ void renderSnippet(std::vector<SnippetLabel> labels, const DiagContext& ctx, con
       const std::string_view line = sm.lineText(l.lineLoc);
       window = Window::around(line, col);
       std::string text(line.substr(window.from, window.to - window.from));
-      std::replace(text.begin(), text.end(), '\t', ' ');   // keep columns aligned
-      out += std::string(w - num.size(), ' ') + paint(kBlue, num) + " " + bar + " " + (window.from ? "..." : "") + text + (window.to < line.size() ? "..." : "") + "\n";
+      std::replace(text.begin(), text.end(), '\t', ' ');  // keep columns aligned
+      out += std::string(w - num.size(), ' ') + paint(kBlue, num) + " " + bar + " " + (window.from ? "..." : "") +
+             text + (window.to < line.size() ? "..." : "") + "\n";
       curLine = l.at.begin.line;
     }
-    size_t width = (l.at.end.line == l.at.begin.line && l.at.end.col > l.at.begin.col) ? l.at.end.col - l.at.begin.col : 1;
+    size_t width =
+        (l.at.end.line == l.at.begin.line && l.at.end.col > l.at.begin.col) ? l.at.end.col - l.at.begin.col : 1;
     if (window.cut) width = std::max<size_t>(1, std::min(width, window.to - std::min(window.to, col)));
     std::string marks(width, l.primary ? '^' : '-');
-    out += pad + " " + bar + " " + std::string(col - window.from + (window.from ? 3 : 0), ' ') + paint(l.primary ? primaryColor : kBlue, marks);
+    out += pad + " " + bar + " " + std::string(col - window.from + (window.from ? 3 : 0), ' ') +
+           paint(l.primary ? primaryColor : kBlue, marks);
     if (!l.text.empty()) out += " " + paint(l.primary ? primaryColor : kBlue, l.text);
     out += "\n";
   }
@@ -220,7 +226,8 @@ void renderHuman(const Diagnostic& d, const DiagContext& ctx, const RenderOption
   Paint paint{opts.color};
   const SourceManager& sm = ctx.sm;
   const char* color = severityColor(d.severity);
-  out += paint(color, std::string(severityName(d.severity)) + "[" + std::string(info(d.id).code) + "]") + paint(kBold, ": " + d.message) + "\n";
+  out += paint(color, std::string(severityName(d.severity)) + "[" + std::string(info(d.id).code) + "]") +
+         paint(kBold, ": " + d.message) + "\n";
 
   SourceLoc origin;
   Place primary = place(d.primary.span, ctx, &origin);
@@ -255,22 +262,26 @@ void renderHuman(const Diagnostic& d, const DiagContext& ctx, const RenderOption
     std::string at = std::to_string(p.begin.line) + ":" + std::to_string(p.begin.col);
     bool insertion = p.begin.line == p.end.line && p.begin.col == p.end.col;
     line(Severity::Help, insertion ? "fix-it: insert `" + f.replacement + "` at " + at
-                                   : "fix-it: replace " + at + "-" + std::to_string(p.end.line) + ":" + std::to_string(p.end.col) + " with `" + f.replacement + "`");
+                                   : "fix-it: replace " + at + "-" + std::to_string(p.end.line) + ":" +
+                                         std::to_string(p.end.col) + " with `" + f.replacement + "`");
   }
   // Notes that have their own location get their own snippet.
   for (const SubDiag& s : d.subs) {
     Place p = place(s.span, ctx);
     if (!s.span.valid() || !p.valid) continue;
     out += paint(severityColor(s.severity), severityName(s.severity)) + paint(kBold, ": " + s.text) + "\n";
-    renderSnippet({SnippetLabel{p, resolveSpan(s.span, ctx).range.begin, "", true}}, ctx, paint, severityColor(s.severity), out);
+    renderSnippet({SnippetLabel{p, resolveSpan(s.span, ctx).range.begin, "", true}}, ctx, paint,
+                  severityColor(s.severity), out);
   }
   // Macro back-trace: attached automatically from the expansion location, any depth.
   for (int depth = 0; depth < 8; ++depth) {
     const ExpansionInfo* e = sm.expansion(origin);
     if (!e) break;
     Place p = place(DiagSpan::source(SourceRange{e->callBegin, e->callEnd}), ctx);
-    out += paint(kGreen, "note") + paint(kBold, ": in expansion of macro `" + macroNameAt(sm, e->macroName) + "`") + "\n";
-    if (p.valid) renderSnippet({SnippetLabel{p, sm.spelling(e->callBegin), "expanded here", true}}, ctx, paint, kGreen, out);
+    out +=
+        paint(kGreen, "note") + paint(kBold, ": in expansion of macro `" + macroNameAt(sm, e->macroName) + "`") + "\n";
+    if (p.valid)
+      renderSnippet({SnippetLabel{p, sm.spelling(e->callBegin), "expanded here", true}}, ctx, paint, kGreen, out);
     origin = e->callBegin;
   }
   // Include back-trace.
@@ -281,7 +292,8 @@ void renderHuman(const Diagnostic& d, const DiagContext& ctx, const RenderOption
       if (!from.valid()) break;
       LineCol lc = sm.lineCol(from);
       f = sm.fileOf(from);
-      out += pad + " " + eq + " " + paint(kBold, "note:") + " included from " + sm.path(f) + ":" + std::to_string(lc.line) + ":" + std::to_string(lc.col) + "\n";
+      out += pad + " " + eq + " " + paint(kBold, "note:") + " included from " + sm.path(f) + ":" +
+             std::to_string(lc.line) + ":" + std::to_string(lc.col) + "\n";
     }
   }
   out += "\n";
@@ -311,8 +323,8 @@ void jsonString(std::string& out, std::string_view s) {
 void jsonPlace(std::string& out, const Place& p, const SourceManager& sm) {
   out += "\"file\":";
   jsonString(out, sm.path(p.file));
-  out += ",\"line\":" + std::to_string(p.begin.line) + ",\"column\":" + std::to_string(p.begin.col) + ",\"end_line\":" +
-         std::to_string(p.end.line) + ",\"end_column\":" + std::to_string(p.end.col);
+  out += ",\"line\":" + std::to_string(p.begin.line) + ",\"column\":" + std::to_string(p.begin.col) +
+         ",\"end_line\":" + std::to_string(p.end.line) + ",\"end_column\":" + std::to_string(p.end.col);
 }
 
 // Schema (stable; additions only):
@@ -370,7 +382,8 @@ void renderJson(const Diagnostic& d, const DiagContext& ctx, std::string& out) {
     jsonPlace(out, p, sm);
     out += ",\"replacement\":";
     jsonString(out, f.replacement);
-    out += std::string(",\"applicability\":\"") + (f.applicability == Applicability::MachineApplicable ? "machine-applicable" : "maybe-incorrect") + "\"}";
+    out += std::string(",\"applicability\":\"") +
+           (f.applicability == Applicability::MachineApplicable ? "machine-applicable" : "maybe-incorrect") + "\"}";
   }
   out += "],\"expansion\":[";
   first = true;
@@ -421,7 +434,7 @@ std::optional<Diagnostic> redactProtected(const Diagnostic& d, const DiagContext
   r.seq = d.seq;
   if (inProtected(d.primary.span, ctx, &env)) {
     r.message = "in protected text (the details are withheld: IEEE 1364-2005 clause 28)";
-    r.primary.span = DiagSpan::source(SourceRange{env, SourceLoc{env.raw + 15}});   // `begin_protected`
+    r.primary.span = DiagSpan::source(SourceRange{env, SourceLoc{env.raw + 15}});  // `begin_protected`
     r.primary.text = "in the cleartext of this envelope";
     return r;
   }
@@ -446,7 +459,8 @@ void renderDiagnostic(const Diagnostic& d, const DiagContext& ctx, const RenderO
   }
 }
 
-void renderDiagnostics(const std::vector<Diagnostic>& ds, const DiagContext& ctx, const RenderOptions& options, std::string& out) {
+void renderDiagnostics(const std::vector<Diagnostic>& ds, const DiagContext& ctx, const RenderOptions& options,
+                       std::string& out) {
   for (const Diagnostic& d : ds) renderDiagnostic(d, ctx, options, out);
 }
 

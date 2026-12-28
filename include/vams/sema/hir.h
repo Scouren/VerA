@@ -82,8 +82,8 @@ struct HRange {
   bool present = false;
   double lo = 0, hi = 0;
   bool loInclusive = false, hiInclusive = false;
-  HExprId loExpr{},
-      hiExpr{};  // a bound that reads a parameter: its expression (lo and hi are its value with every default)
+  // A bound that reads a parameter: its expression (lo and hi are its value with every default).
+  HExprId loExpr{}, hiExpr{};
   bool contains(double v) const {
     if (!present) return true;
     return (loInclusive ? v >= lo : v > lo) && (hiInclusive ? v <= hi : v < hi);
@@ -131,8 +131,8 @@ struct HParam {
   Symbol desc, units;
   bool instance = false;
   bool shape = false;  // the structure of the design depends on it, read by the code or not (Compilation::shapeNames)
-  bool compileTime =
-      false;  // its value shaped the module (an array bound, a loop count, a generate construct): a card cannot change it
+  // Its value shaped the module (an array bound, a loop count, a generate construct): a card cannot change it.
+  bool compileTime = false;
   bool isArray() const { return !dims.empty(); }
   bool hasConstraints() const { return !ranges.empty() || fromStringSet || !excludeStrings.empty(); }
   // True if v satisfies every value-range clause: inside one `from` (if there is any) and

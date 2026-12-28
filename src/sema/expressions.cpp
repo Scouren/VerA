@@ -630,12 +630,11 @@ HExprId Analyzer::notAValue(NodeId n, const char* kind, const char* label, const
 // The value of a name; `named`: what it stands for, if not what the scope says (`block.name`).
 HExprId Analyzer::identExpr(NodeId n, Ctx& c, const Entity* named) {
   const uint32_t tok = ast_.mainToken(n);
-  const std::string_view name = text(tok);
   const Entity* e = named ? named : scope_.find(sym(tok));
   if (!e) return undeclaredName(n, c);
   if (c.mode == Ctx::Constant && (e->kind == Entity::Var || e->kind == Entity::Net)) {
     c_.diags.report(DiagId::ConstNotConstant, DiagSpan::token(tok))
-        .arg(std::string(kindName(e->kind)) + " `" + std::string(name) + "`")
+        .arg(std::string(kindName(e->kind)) + " `" + std::string(text(tok)) + "`")
         .label("its value is only known during simulation")
         .secondary(DiagSpan::token(e->tok), "declared here");
     return errorExpr(n);
@@ -644,11 +643,13 @@ HExprId Analyzer::identExpr(NodeId n, Ctx& c, const Entity* named) {
     case Entity::Const: return localConsts_[e->index];  // a parameter of a named block or an analog function
     case Entity::Param:
       if (!m_.params[e->index].isArray()) return paramRef(e->index, n);
-      return notAValue(n, "array", "an array is read one element at a time", "write `" + std::string(name) + "[i]`");
+      return notAValue(n, "array", "an array is read one element at a time",
+                       "write `" + std::string(text(tok)) + "[i]`");
     case Entity::Var: {
       HVar& v = m_.vars[e->index];
       if (v.isArray)
-        return notAValue(n, "array", "an array is read one element at a time", "write `" + std::string(name) + "[i]`");
+        return notAValue(n, "array", "an array is read one element at a time",
+                         "write `" + std::string(text(tok)) + "[i]`");
       if (outsideFunction(e->index, tok, c)) return errorExpr(n);
       v.read = true;
       return add(HOp::VarRef, v.type, e->index, 0, n);
@@ -663,14 +664,14 @@ HExprId Analyzer::identExpr(NodeId n, Ctx& c, const Entity* named) {
     case Entity::Genvar:  // LRM 3.5: the value of the analog for loop it controls
       if (genvars_[e->index].bound) return intImm(static_cast<int32_t>(genvars_[e->index].value), n);
       c_.diags.report(DiagId::SemaGenvar, DiagSpan::token(tok))
-          .arg(name)
+          .arg(text(tok))
           .arg("it is only read inside the `for` loop that it controls")
           .label("not inside its loop");
       return errorExpr(n);
     case Entity::Alias: {  // LRM 3.4.7: an alias is only a name the card or an instance sets
       const HAlias& al = m_.aliases[e->index];
       c_.diags.report(DiagId::SemaParamAlias, DiagSpan::token(tok))
-          .arg(name)
+          .arg(text(tok))
           .arg("an alias cannot be read")
           .label("read through the alias")
           .help("read the parameter itself: `" + str(al.param != kNone32 ? m_.params[al.param].name : al.system) + "`");

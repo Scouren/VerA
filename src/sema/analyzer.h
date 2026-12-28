@@ -172,8 +172,13 @@ class Analyzer {
   const Entity* entityOf(NodeId n) const {
     return ast_.kind(n) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(n))) : nullptr;
   }
-  // Said of a variable of the module that an analog function names (LRM 4.7.1); true if it does.
-  bool outsideFunction(uint32_t var, uint32_t tok, const Ctx& c);
+  // Whether an analog function names a variable of the module (LRM 4.7.1): reported at the token `tok`.
+  bool outsideFunction(uint32_t var, uint32_t tok, const Ctx& c) {
+    if (c.function == kNone32 || m_.vars[var].function == c.function) return false;
+    reportOutside(tok);
+    return true;
+  }
+  void reportOutside(uint32_t tok);
 
   // ---- making HIR ----
   HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) {

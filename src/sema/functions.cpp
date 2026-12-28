@@ -147,8 +147,7 @@ void Analyzer::checkFormals(uint32_t fi) {
   }
 }
 
-bool Analyzer::outsideFunction(uint32_t var, uint32_t tok, const Ctx& c) {
-  if (c.function == kNone32 || m_.vars[var].function == c.function) return false;
+void Analyzer::reportOutside(uint32_t tok) {
   c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok))
       .arg("variable")
       .arg(text(tok))
@@ -156,7 +155,6 @@ bool Analyzer::outsideFunction(uint32_t var, uint32_t tok, const Ctx& c) {
       .help(
           "an analog function sees its own arguments and variables, and the module's parameters; pass the value in as "
           "an argument");
-  return true;
 }
 
 // A call of an analog function. An argument for an `output` or `inout` formal is a variable.

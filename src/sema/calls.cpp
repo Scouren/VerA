@@ -306,9 +306,11 @@ static bool takesNoReal(Builtin b, size_t index) {
 
 // One argument of a built-in, typed as builtinArgKind says.
 HExprId Analyzer::builtinArg(Builtin b, size_t index, NodeId an, Ctx& c) {
-  const std::string name(info(b).spelling);
+  auto name = [&] {
+    return "`" + std::string(info(b).spelling) + "`";
+  };
   auto which = [&] {
-    return "argument " + std::to_string(index + 1) + " of `" + name + "`";
+    return "argument " + std::to_string(index + 1) + " of " + name();
   };
   switch (const ArgKind kind = builtinArgKind(b, index)) {
     case ArgKind::Real: return toReal(expr(an, c));
@@ -345,7 +347,7 @@ HExprId Analyzer::builtinArg(Builtin b, size_t index, NodeId an, Ctx& c) {
         return add(HOp::NetRef, Type::Integer, e->index, 0, an);
       if (ast_.kind(an) != NodeKind::Error)
         c_.diags.report(DiagId::SemaNameArgument, span(an))
-            .arg(name)
+            .arg(info(b).spelling)
             .arg(wantParam ? "a parameter" : "a port")
             .label(wantParam ? "not the name of a parameter of this module" : "not the name of a port of this module");
       return errorExpr(an);
@@ -358,14 +360,14 @@ HExprId Analyzer::builtinArg(Builtin b, size_t index, NodeId an, Ctx& c) {
         c_.diags.report(DiagId::SemaAssignTarget, span(an))
             .arg("expression")
             .arg(text(ast_.mainToken(an)))
-            .label("`" + name + "` stores a value here: it must be a variable");
+            .label(name() + " stores a value here: it must be a variable");
         return errorExpr(an);
       }
       if (kind == ArgKind::Output || m_.type(e) == Type::String) return e;
       c_.diags.report(DiagId::SemaTypeMismatch, span(an))
           .arg("a string variable")
           .arg(aType(m_.type(e)) + " variable")
-          .label("`" + name + "` stores text here");
+          .label(name() + " stores text here");
       return errorExpr(an);
     }
     case ArgKind::Access:  // LRM 4.5.6 (ddx), 9.17.3 ($limit)
@@ -374,7 +376,7 @@ HExprId Analyzer::builtinArg(Builtin b, size_t index, NodeId an, Ctx& c) {
         return accessExpr(an, c);
       if (ast_.kind(an) != NodeKind::Error)
         c_.diags.report(DiagId::SemaAccessArgument, span(an))
-            .arg(name)
+            .arg(info(b).spelling)
             .arg(static_cast<long long>(index + 1))
             .label("not a branch access")
             .help("write an access function of a net potential or a branch flow: `V(a)`, `I(a,b)`");
@@ -849,7 +851,6 @@ bool Analyzer::builtinAllowed(const BuiltinCall& call, const Ctx& c) {
   const Builtin b = call.b;
   const BuiltinInfo& bi = info(b);
   const uint32_t tok = ast_.mainToken(call.node);
-  const std::string name(bi.spelling);
   if (b == Builtin::Limexp && c.mode == Ctx::Constant) {  // LRM 4.3.1: limexp keeps state for the solver
     c_.diags.report(DiagId::ConstNotConstant, span(call.node))
         .arg("`limexp`")
@@ -860,29 +861,31 @@ bool Analyzer::builtinAllowed(const BuiltinCall& call, const Ctx& c) {
   if (isPureMath(b)) return true;
   const bool isOperator = bi.cls == BuiltinClass::AnalogOp;
   const bool ofAnalysis = isOperator || bi.cls == BuiltinClass::Event || bi.cls == BuiltinClass::Noise;
-  const std::string what = (isOperator                      ? "analog operator `"
-                            : bi.cls == BuiltinClass::Event ? "event function `"
-                            : bi.cls == BuiltinClass::Noise ? "small-signal function `"
-                                                            : "system function `") +
-                           name + "`";
+  auto what = [&] {
+    return (isOperator                      ? "analog operator `"
+            : bi.cls == BuiltinClass::Event ? "event function `"
+            : bi.cls == BuiltinClass::Noise ? "small-signal function `"
+                                            : "system function `") +
+           std::string(bi.spelling) + "`";
+  };
   if (c.mode == Ctx::Constant) {
     c_.diags.report(DiagId::ConstNotConstant, span(call.node))
-        .arg(what)
+        .arg(what())
         .label("its value is only known during simulation");
     return false;
   }
   if (c.mode == Ctx::Digital) {
     c_.diags.report(DiagId::SemaWrongContext, span(call.node))
-        .arg(what)
+        .arg(what())
         .arg("a digital process")
         .label("only meaningful in an `analog` block");
     return false;
   }
-  if (ofAnalysis && c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(tok), what)) return false;
+  if (ofAnalysis && c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(tok), what())) return false;
   if (ofAnalysis && c.function != kNone32) {  // LRM 4.7.1, 4.5.15
     c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok))
         .arg(isOperator ? "analog operator" : "the function")
-        .arg(name)
+        .arg(bi.spelling)
         .label("not allowed in the body of an analog function");
     return false;
   }
@@ -901,10 +904,9 @@ bool Analyzer::builtinAllowed(const BuiltinCall& call, const Ctx& c) {
 // that can change.
 bool Analyzer::evaluatedAlways(const BuiltinCall& call, const Ctx& c) {
   const uint32_t tok = ast_.mainToken(call.node);
-  const std::string name(info(call.b).spelling);
   if (c.eventTok != 0) {
     c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(tok))
-        .arg("analog operator `" + name + "`")
+        .arg("analog operator `" + std::string(info(call.b).spelling) + "`")
         .arg("an event-controlled statement")
         .secondary(DiagSpan::token(c.eventTok), "the event control")
         .note("an analog operator keeps state from one time step to the next and must be evaluated at every one")
@@ -913,7 +915,7 @@ bool Analyzer::evaluatedAlways(const BuiltinCall& call, const Ctx& c) {
   }
   if (c.condDepth > 0) {
     c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok))
-        .arg(name)
+        .arg(info(call.b).spelling)
         .label("this operator keeps state between time steps")
         .secondary(DiagSpan::token(c.condTok), "so it must not depend on this condition")
         .note("an analog operator has to be evaluated on every time step, or its internal state is not updated")

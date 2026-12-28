@@ -25,16 +25,12 @@ void Parser::syncStatement() {
 
 void Parser::skipForHeader() {
   uint32_t depth = 0;
-  while (!at(TK::Eof) && !kStmtStop.has(peek())) {
-    if (at(TK::LParen)) ++depth;
-    if (at(TK::RParen)) {
-      if (depth == 0) {
-        advance();
-        return;
-      }
-      --depth;
+  for (uint32_t i = pos_; k_[i] != TK::Eof && k_[i] != TK::KwBegin && !kStmtStop.has(k_[i]); ++i) {
+    if (k_[i] == TK::LParen) ++depth;
+    if (k_[i] == TK::RParen && depth-- == 0) {
+      pos_ = i + 1;
+      return;
     }
-    advance();
   }
 }
 
@@ -69,13 +65,11 @@ std::string Parser::describe(uint32_t tok) const {
 }
 
 bool Parser::missing(TK k, uint32_t opener) {
-  // This token is reported already: one error for one mistake. (The end of the file is not
-  // one token too many: every block that is still open is reported there.)
-  if (errorTok_ == pos_ && !at(TK::Eof)) return false;
+  if (reported(pos_)) return false;
   errorTok_ = pos_;
   bool afterPrev = (k == TK::Semi || k == TK::RParen || k == TK::RBracket || k == TK::RBrace) && pos_ > 0;
   DiagSpan where = afterPrev ? DiagSpan::afterToken(pos_ - 1) : DiagSpan::token(pos_);
-  auto b = (muted_ ? mutedSink_ : diags_).report(DiagId::ParseExpectedToken, where);
+  auto b = diags_.report(DiagId::ParseExpectedToken, where);
   b.arg(describeKind(k)).arg(describe(pos_)).label("expected " + describeKind(k) + " here");
   if (opener != kNone32) b.secondary(DiagSpan::token(opener), "to match this " + describe(opener));
   if (afterPrev) b.fixit(where, std::string(info(k).spelling));
@@ -499,6 +493,7 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     case TK::KwCase:
       return parseGenCase();
     case TK::KwBegin:
+      warn(DiagId::ParseNotInLrm, t).arg("a `begin` ... `end` that belongs to no generate construct").label("only `if`, `case` and `for` have a generate block (IEEE 1364-2005 A.4.2; 1364-2001 had it alone)");
       return parseGenerateBlock();
     case TK::KwDefparam:
       return parseDefparam();
@@ -542,6 +537,7 @@ uint32_t Parser::parseModuleItemNoAttrs() {
         error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("this keyword does not start a module item (A.1.4)");
       else
         error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("not the start of a module item");
+      if (at(TK::KwEndmodule) || kItemStart.has(peek())) return addNode(NodeKind::Error, t);   // the module ends here
       if (kBlockClosers.has(peek())) {   // a stray `end`, `endcase`, ...: drop it alone, what follows may be fine
         advance();
         return addNode(NodeKind::Error, t);

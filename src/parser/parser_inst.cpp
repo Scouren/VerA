@@ -264,6 +264,7 @@ uint32_t Parser::parseDefparam() {
 // ---- generate constructs (A.4.2) -------------------------------------------------------------------
 uint32_t Parser::parseGenerateRegion() {
   uint32_t kw = advance();
+  if (!enter(kw)) return addNode(NodeKind::Error, kw);
   size_t m = mark();
   while (!at(TK::KwEndgenerate) && !at(TK::KwEndmodule) && !at(TK::Eof) && !kItemStart.has(peek())) {
     if (at(TK::KwSpecify) || at(TK::KwSpecparam) || at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))   // A.1.4, A.4.2
@@ -271,6 +272,7 @@ uint32_t Parser::parseGenerateRegion() {
     push(parseModuleItem());
   }
   expect(TK::KwEndgenerate, kw);
+  leave();
   return addList(NodeKind::GenerateRegion, kw, m);
 }
 
@@ -298,10 +300,7 @@ uint32_t Parser::parseGenerateBlock() {
 uint32_t Parser::parseGenIf() {
   uint32_t kw = advance();
   if (!enter(kw)) return addNode(NodeKind::Error, kw);
-  uint32_t open = pos_;
-  expect(TK::LParen);
-  uint32_t cond = parseExpr();
-  expect(TK::RParen, open);
+  uint32_t cond = parseCondition();
   uint32_t thenB = parseGenerateBlock();
   uint32_t elseB = eat(TK::KwElse) ? parseGenerateBlock() : 0;
   leave();
@@ -417,10 +416,7 @@ uint32_t Parser::parseSpecifyItem() {
     }
     case TK::KwIf: {
       advance();
-      uint32_t open = pos_;
-      expect(TK::LParen);
-      uint32_t cond = parseExpr();
-      expect(TK::RParen, open);
+      uint32_t cond = parseCondition();
       uint32_t path = at(TK::LParen) ? parsePathDecl() : (expected("a path declaration: `(`"), addNode(NodeKind::Error, pos_));
       expectSemi();
       return addNode(NodeKind::PathCond, t, cond, path);

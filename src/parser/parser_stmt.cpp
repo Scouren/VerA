@@ -28,10 +28,7 @@ uint32_t Parser::parseStatementNoAttrs() {
       return parseBlock(true);
     case TK::KwIf: {
       advance();
-      uint32_t open = pos_;
-      expect(TK::LParen);
-      uint32_t cond = parseExpr();
-      expect(TK::RParen, open);
+      uint32_t cond = parseCondition();
       uint32_t thenS = parseStatement();
       if (eat(TK::KwElse)) {
         uint32_t elseS = parseStatement();
@@ -49,10 +46,7 @@ uint32_t Parser::parseStatementNoAttrs() {
     case TK::KwRepeat: {
       bool isWhile = at(TK::KwWhile);
       advance();
-      uint32_t open = pos_;
-      expect(TK::LParen);
-      uint32_t cond = parseExpr();
-      expect(TK::RParen, open);
+      uint32_t cond = parseCondition();
       return addNode(isWhile ? NodeKind::While : NodeKind::Repeat, t, cond, parseLoopBody());
     }
     case TK::KwForever:
@@ -72,10 +66,7 @@ uint32_t Parser::parseStatementNoAttrs() {
     case TK::KwWait: {
       advance();
       requireLang(NodeKind::Wait, t, "a `wait` statement");
-      uint32_t open = pos_;
-      expect(TK::LParen);
-      uint32_t cond = parseExpr();
-      expect(TK::RParen, open);
+      uint32_t cond = parseCondition();
       return addNode(NodeKind::Wait, t, cond, parseStatement());
     }
     case TK::Arrow: {   // -> event ;
@@ -193,10 +184,7 @@ uint32_t Parser::parseBlock(bool parallel) {
 // (selector) item... endcase, whose items hold what `body` reads
 uint32_t Parser::parseCaseItems(NodeKind kind, uint32_t kw, uint32_t (Parser::*body)(), const char* none) {
   size_t m = mark();
-  uint32_t open = pos_;
-  expect(TK::LParen);
-  push(parseExpr());
-  expect(TK::RParen, open);
+  push(parseCondition());
   while (!at(TK::KwEndcase) && !at(TK::Eof) && !kBlockClosers.has(peek())) {
     uint32_t t = pos_;
     if (eat(TK::KwDefault)) {
@@ -238,8 +226,8 @@ bool Parser::parseForHeader() {
   push(ok ? parseExpr() : addNode(NodeKind::Error, pos_));   // after a missing `;`: one error, not three
   ok = ok && expect(TK::Semi);
   push(ok ? parseVariableAssignment() : addNode(NodeKind::Error, pos_));
-  if (ok) expect(TK::RParen, open);
-  else skipForHeader();
+  ok = ok && expect(TK::RParen, open);
+  if (!ok) skipForHeader();
   return ok;
 }
 
@@ -254,8 +242,7 @@ uint32_t Parser::parseFor() {
 uint32_t Parser::parseVariableAssignment() {
   uint32_t target = parseLvalue();
   uint32_t eq = pos_;
-  expect(TK::Assign);
-  uint32_t value = parseExpr();
+  uint32_t value = expect(TK::Assign) ? parseExpr() : addNode(NodeKind::Error, eq);
   return addNode(NodeKind::Assign, eq, target, value);
 }
 
@@ -314,10 +301,7 @@ uint32_t Parser::parseAssignRhs() {
     timing = parseEventControl();
   } else if (at(TK::KwRepeat)) {
     advance();
-    uint32_t open = pos_;
-    expect(TK::LParen);
-    uint32_t count = parseExpr();
-    expect(TK::RParen, open);
+    uint32_t count = parseCondition();
     uint32_t events = at(TK::At) ? parseEventControl() : (expected("an event control: `@`"), addNode(NodeKind::Error, pos_));
     timing = addNode(NodeKind::RepeatEvent, t, count, events);
   }

@@ -61,7 +61,7 @@ class Parser {
   std::string_view text(uint32_t tok) const { return tokenText(ts_, sm_, tok); }
   // Skip the rest of a broken statement: through the next `;`, or up to a block closer.
   void syncStatement();
-  // After a syntax error inside `for ( ... )`: resume behind the `)` that closes the header.
+  // After a syntax error inside `for ( ... )`: resume behind the `)` that closes the header, if there is one.
   void skipForHeader();
   // Index of the token after the bracket ((), [], {} or (* *)) opened at `open` and closed before
   // the next `;`; else that of the final Eof.
@@ -102,9 +102,14 @@ class Parser {
     const TokenInfo& ti = info(k);
     return ti.spelling.empty() ? "an " + std::string(ti.description) : "`" + std::string(ti.spelling) + "`";
   }
+  // One error for one mistake: where a token is reported already, by the parser or (an Invalid
+  // one) by the lexer, nothing more is said about it. (Not so the end of the file: every block
+  // that is still open is reported there.)
+  bool reported(uint32_t tok) const { return muted_ || k_[tok] == TK::Invalid || (errorTok_ == tok && k_[tok] != TK::Eof); }
   DiagSink::Builder error(DiagId id, uint32_t tok) {
+    DiagSink& sink = reported(tok) ? mutedSink_ : diags_;
     errorTok_ = tok;
-    return (muted_ ? mutedSink_ : diags_).report(id, DiagSpan::token(tok));
+    return sink.report(id, DiagSpan::token(tok));
   }
   DiagSink::Builder warn(DiagId id, uint32_t tok) { return (muted_ ? mutedSink_ : diags_).report(id, DiagSpan::token(tok)); }
   // "expected <what>, found <the current token>" (VA0201).
@@ -221,6 +226,7 @@ class Parser {
   uint32_t parseConcat();
   uint32_t parseAssignPattern();   // '{a, b} or '{n{a, b}}
   uint32_t parseMinTypMax();                        // expr [: expr : expr]
+  uint32_t parseCondition();                        // ( expr ), after `if`, `while`, `case`, ...
   uint32_t parseLvalue();                           // a name with selects, or a concatenation of lvalues
   void parseCallArgs(uint32_t open);                // pushes the arguments; consumes the `)`
 

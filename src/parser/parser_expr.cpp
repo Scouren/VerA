@@ -33,6 +33,15 @@ uint32_t Parser::parseMinTypMax() {
   return addNode(NodeKind::MinTypMax, colon, e, addPair(typ, max));
 }
 
+uint32_t Parser::parseCondition() {
+  uint32_t open = pos_;
+  const bool opened = expect(TK::LParen);
+  uint32_t e = parseExpr();
+  if (opened) expect(TK::RParen, open);
+  else eat(TK::RParen);   // one error for one mistake
+  return e;
+}
+
 uint32_t Parser::parseBinary(uint8_t minPrec) { return parseBinaryFrom(0, minPrec); }
 
 // Precedence climbing; the table comes from operators.def. `lhs` is the operand already

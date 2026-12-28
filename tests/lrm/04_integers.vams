@@ -9,18 +9,70 @@
 
 //= comparison_is_an_integer ok -x verilog-a
 //! solve
-// LRM 4.2.1: the result of a relational or logical operator is an integer value, 0 or 1.
+// LRM 4.2.1, 4.2.5: the result of a relational or logical operator is an integer value, 0 or 1 (`foo - (1 < a)`
+// subtracts zero or one from foo).
 module m(p); inout p; electrical p; integer i, a, b; real x, r;
 analog begin a = 3; b = 2; r = 1.5;
   `R("negative factor", -5 * (a > b), -5.0)
+  `R("factor on the right", (a > b) * -5, -5.0)
   `R("of reals", -5 * (r > 1.0), -5.0)
+  `R("a false one", -5 * (r < 1.0), 0.0)
+  `R("of an and", -5 * (a > b && r > 1.0), -5.0)
+  `R("of an or", -5 * (a < b || r), -5.0)
+  `R("of a not", -5 * !(a < b), -5.0)
+  `R("joined bit by bit", -5 * ((a > b) & (r > 1.0)), -5.0)
   `R("negated", -(a > b), -1.0)
+  `R("negated product", -(5 * (r > 1.0)), -5.0)
+  `R("sum", -5 + (a > b), -4.0)
   `R("difference", (a > b) - (a > 1) - 1, -1.0)
-  `R("sum", (a > b) + (a >= b) + !(a == b), 3.0)
-  `T("compared itself, unsigned (1364 5.5.1)", (a < 0) < -2, 1)
+  `R("count", (a > b) + (a >= b) + !(a == b), 3.0)
+  `R("quotient", -5 / (a > b), -5.0)
+  `R("remainder", -5 % ((a > b) + 1), -1.0)
+  `R("complement", ~(a > b), -2.0)
   `R("arms", r > 1.0 ? -3 : (a > b), -3.0)
+  `R("chosen comparison", -5 * (r > 1.0 ? (a > b) : (a < b)), -5.0)
+  `R("of 64 bits", -5 * (64'h100000000 > 64'h1), -5.0)
+  `R("with a real", -5.0 * (a > b), -5.0)
+  `R("integer to real", 0.5 + -5 * (a > b), -4.5)
+  `T("compared itself, unsigned (1364 5.5.1)", (a < 0) < -2, 1)
+  `T("signed sum compared", -5 + (a > b) < 0, 1)
+  `I("assigned to an integer", -5 * (a > b), -5)
   `I("concatenated, one bit each", {a > b, a < b, 1'b1}, 5)
   V(p) <+ 0.0;
+end endmodule
+
+//= comparison_as_an_argument ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; integer i, a, b; real x, r;
+analog function real twice; input v; real v; twice = 2 * v; endfunction
+analog function integer plain; input v; integer v; plain = v; endfunction
+analog begin a = 3; b = 2; r = 1.5;
+  `R("real argument", twice(-5 * (a > b)), -10.0)
+  `R("integer argument", plain(-5 * (r > 1.0)), -5.0)
+  `R("built-in", abs(-5 * (a > b)), 5.0)
+  `R("of two", min(-5 * (r > 1.0), 1.0), -5.0)
+  `R("real function", exp(-(a > b)), exp(-1.0))
+  V(p) <+ 0.0;
+end endmodule
+
+//= comparison_in_a_parameter ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p;
+parameter integer a = 3; parameter real v = 1.5;
+parameter real c1 = -5 * (3 > 2), c2 = -5 * (a > 2), c3 = -5 * (v > 1.0), c4 = -(a > 2 && v > 1.0), c5 = -5 * |3'b100, c6 = -5 * &3'b111;
+parameter c7 = 3 > 2, c8 = -5 * c7;
+integer i; real x;
+analog begin
+  `R("of constants", c1, -5.0) `R("of an integer parameter", c2, -5.0) `R("of a real parameter", c3, -5.0) `R("of an and", c4, -1.0)
+  `R("reduction or", c5, -5.0) `R("reduction and", c6, -5.0) `R("in an untyped parameter", -5 * c7, -5.0) `R("... and from it", c8, -5.0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= comparison_in_a_contribution ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p, q, s; integer i; real x;
+analog begin V(p) <+ 2.0; V(q) <+ -5 * (V(p) > 1.0); V(s) <+ -(V(p) > 1.0) * V(p);
+  `R("product", V(q), -5.0) `R("sign", V(s), -2.0)
 end endmodule
 
 //= integer_is_32_bits ok -x verilog-a

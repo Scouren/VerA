@@ -328,3 +328,13 @@ module m(a); inout a; electrical a; integer fd, code; string s; analog @(initial
  fd = $fopen("t_gap.txt", "w+"); $fwrite(fd, "ab"); code = $fseek(fd, 4, 0); `C("seek", code, 0, 0) $fwrite(fd, "c\n");
  code = $fseek(fd, 0, 2); `C("size", $ftell(fd), 6, 0) code = $fseek(fd, 4, 0); code = $fgets(s, fd); `C("behind the gap", s == "c\n", 1, 0) $fclose(fd);
 end endmodule
+
+//= ragged_table ok -x verilog-a
+//! sweep V(a) = 1
+// 9.21: isolines of different lengths, extrapolation an error. z = x + 10*y; at (1.5, 1.8) the value depends on the isolines x = 1 (y to 2) and x = 2 (y to 3)
+// only: 19.5. That the one at x = 0 ends at y = 1 is nothing to the lookup; nor is it at (0.5, 0.5) = 5.5 what the one at x = 2 begins with.
+module m(a); inout a; electrical a; real x[0:5], y[0:5], z[0:5]; integer i; analog begin
+ x[0] = 0; y[0] = 0; x[1] = 0; y[1] = 1; x[2] = 1; y[2] = 0; x[3] = 1; y[3] = 2; x[4] = 2; y[4] = 1; x[5] = 2; y[5] = 3;
+ for (i = 0; i < 6; i = i + 1) z[i] = x[i] + 10*y[i];
+ `C("above", $table_model(1.5, 1.8, x, y, z, "1E,1E"), 19.5, 1e-12) `C("below", $table_model(0.5, 0.5, x, y, z, "1E,1E"), 5.5, 1e-12)
+end endmodule

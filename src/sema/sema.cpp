@@ -52,8 +52,8 @@ const char* kindName(Entity::Kind k) {
 struct Ctx {
   enum Mode : uint8_t { Constant, Analog, Digital } mode = Analog;
   uint32_t condDepth = 0;   // number of enclosing conditionals whose condition is not constant
-  uint32_t condTok = 0;     // the innermost such `if`
-  uint32_t provisional = kNone32;   // an enclosing `if` whose condition reads variables that hold parameter values (Analyzer::provisional_)
+  uint32_t condTok = 0;     // the innermost such conditional
+  uint32_t provisional = kNone32;   // the innermost conditional whose condition reads variables that hold parameter values (Analyzer::provisional_)
   bool inEvent = false;     // inside the event expression of `@(...)`: event functions are legal here
   uint32_t eventTok = 0;    // the `@` of the enclosing event-controlled statement (0 = none)
   uint32_t loopTok = 0;     // the keyword of the innermost loop with a run-time trip count (0 = none)
@@ -1343,9 +1343,48 @@ class Analyzer {
   struct Provisional {
     ScratchVec<uint32_t> vars;
     uint32_t condTok = 0;
-    ScratchVec<std::pair<uint32_t, Builtin>> ops;   // analog operators under it
+    uint32_t enclosing = kNone32;   // the one around it
   };
   ScratchVec<Provisional> provisional_;
+  struct ProvisionalOp {   // an analog operator under one of them
+    uint32_t tok;
+    Builtin op;
+    uint32_t under;
+  };
+  ScratchVec<ProvisionalOp> provisionalOps_;
+  // `arms`: the context of what runs only if `cond` says so (`if`, `case`, `?:`). An analog operator
+  // may be there if the condition cannot change during a simulation (LRM 4.5.15).
+  void conditionedBy(HExprId cond, uint32_t condTok, Ctx& arms) {
+    if (!isError(cond) && isConstant(cond)) return;
+    ScratchVec<uint32_t> vars;
+    if (arms.mode == Ctx::Analog && !isError(cond) && paramValued(cond, vars)) {
+      provisional_.push_back(Provisional{std::move(vars), condTok, arms.provisional});
+      arms.provisional = static_cast<uint32_t>(provisional_.size() - 1);
+      return;
+    }
+    ++arms.condDepth;
+    arms.condTok = condTok;
+  }
+  // At the end of the module: the variables of those conditions that are assigned anything else.
+  void checkProvisional() {
+    if (provisionalOps_.empty()) return;
+    for (uint32_t st = 0; st < m_.stmts.size(); ++st) {   // every assignment, however it was made (function outputs, tasks)
+      const HStmtKind k = m_.stmts.at<HModule::SKind>(st);
+      const uint32_t var = m_.stmts.at<HModule::SA>(st);
+      if (var >= varState_.size() || varState_[var] != 1) continue;
+      ScratchVec<uint32_t> vars;
+      if (k == HStmtKind::AssignIndex || (k == HStmtKind::Assign && !paramValued(HExprId(m_.stmts.at<HModule::SB>(st)), vars))) varState_[var] = 2;
+    }
+    auto changes = [&](uint32_t v) { return v < varState_.size() && varState_[v] == 2; };
+    for (const ProvisionalOp& o : provisionalOps_)
+      for (uint32_t p = o.under; p != kNone32; p = provisional_[p].enclosing) {
+        if (std::ranges::none_of(provisional_[p].vars, changes)) continue;
+        c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(o.tok)).arg(info(o.op).spelling)
+            .label("this operator keeps state between time steps").secondary(DiagSpan::token(provisional_[p].condTok), "so it must not depend on this condition")
+            .note("a variable of the condition is assigned a value that can change during the simulation");
+        break;
+      }
+  }
   bool isConstant(HExprId e) const { return !has(e, kVarying); }
 
   // ---- expressions ------------------------------------------------------------------------
@@ -1391,10 +1430,7 @@ class Analyzer {
         HExprId cond = expr(ast_.lhsNode(n), c);
         // An arm is only evaluated when the condition selects it (LRM 4.5.15).
         Ctx arms = c;
-        if (c.mode == Ctx::Analog && (isError(cond) || !isConstant(cond))) {
-          ++arms.condDepth;
-          arms.condTok = ast_.mainToken(n);
-        }
+        conditionedBy(cond, ast_.mainToken(n), arms);
         Ctx thenC = arms, elseC = arms;
         if (auto v = quietConst(cond); v && v->isNumeric()) (v->asReal() != 0.0 ? elseC : thenC).dead = true;
         HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), thenC), b = expr(ast_.pairSecond(ast_.rhs(n)), elseC);
@@ -2343,7 +2379,7 @@ class Analyzer {
       if (ast_.kind(item) != NodeKind::CaseItem) continue;
       std::span<const uint32_t> labels = ast_.list(item);
       for (size_t k = 0; k + 1 < labels.size(); ++k) {
-        uint32_t care = 0, want = 0;
+        uint64_t care = 0, want = 0;
         if (readsFourState(NodeId(labels[k]))) return true;
         if (fourStateOperand(NodeId(labels[k])) && !(caseKind != TK::KwCase && wildcardLabel(NodeId(labels[k]), caseKind == TK::KwCasex, care, want))) return true;
       }
@@ -3707,7 +3743,7 @@ class Analyzer {
       case Builtin::DistErlang: countArg = 1, meanArg = 2; break;
       default: return true;
     }
-    bool sure = !c.dead && c.condDepth == 0 && c.loopTok == 0 && c.eventTok == 0;
+    bool sure = !c.dead && c.condDepth == 0 && c.provisional == kNone32 && c.loopTok == 0 && c.eventTok == 0;
     auto value = [&](size_t k) -> std::optional<double> {
       if (k >= ids.size() || !HExprId(ids[k]).valid()) return std::nullopt;
       auto v = quietConst(HExprId(ids[k]));
@@ -3956,7 +3992,7 @@ class Analyzer {
         return errorExpr(n);
       }
       if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.condDepth == 0 && c.provisional != kNone32)
-        provisional_[c.provisional].ops.emplace_back(tok, b);   // decided at the end of the module
+        provisionalOps_.push_back(ProvisionalOp{tok, b, c.provisional});   // decided at the end of the module
       if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.condDepth > 0) {
         c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok)).arg(bi.spelling)
             .label("this operator keeps state between time steps")
@@ -4343,22 +4379,11 @@ class Analyzer {
         IfView v{ast_, n};
         HExprId cond = expr(v.cond(), c);
         if (!isError(cond)) numeric(cond);
-        // A condition built only from parameters is fixed for a whole simulation, so
-        // analog operators under it are still evaluated on every step (LRM rule).
-        bool dynamic = isError(cond) || !isConstant(cond);
         Ctx inner = c;
-        ScratchVec<uint32_t> pvars;
-        if (dynamic && c.mode == Ctx::Analog && !isError(cond) && paramValued(cond, pvars)) {   // LRM 4.5.15: variables holding parameter values
-          provisional_.push_back(Provisional{pvars, ast_.mainToken(n), {}});
-          inner.provisional = static_cast<uint32_t>(provisional_.size() - 1);
-        } else if (dynamic) {
-          ++inner.condDepth;
-          inner.condTok = ast_.mainToken(n);
-        }
+        conditionedBy(cond, ast_.mainToken(n), inner);
         if (!isError(cond) && callsAnalysis(cond)) inner.analysisTok = ast_.mainToken(n);
         Ctx thenC = inner, elseC = inner;   // the arm a constant condition never takes: no value checks
-        if (!dynamic)
-          if (auto k = quietConst(cond); k && k->isNumeric()) (k->asReal() != 0.0 ? elseC : thenC).dead = true;
+        if (auto k = quietConst(cond); k && k->isNumeric()) (k->asReal() != 0.0 ? elseC : thenC).dead = true;
         HStmtId thenS = stmt(v.thenStmt(), thenC);
         uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), elseC).v : kNone32;
         return addStmt(HStmtKind::If, cond.v, thenS.v, elseS, n);
@@ -4796,55 +4821,27 @@ class Analyzer {
     b = toReal(b);
     return add(HOp::CmpEq, Type::Integer, a.v, b.v, n);
   }
+  // The digits of a `casez` (z, ?) or `casex` (also x) label that match anything: `care` has the
+  // bits that are compared, `value` theirs. False if there are none, or if `casez` compares an x.
+  bool wildcardLabel(NodeId n, bool casex, uint64_t& care, uint64_t& value) {
+    uint32_t width = 0;
+    bool isSigned = false, xz = false;
+    uint64_t a = 0, b = 0;   // planes: 1 or x; x or z
+    if (!literalPlanes(n, width, isSigned, a, b, xz) || !xz || (!casex && (a & b) != 0)) return false;
+    care = ~b;   // the bits beyond the width are 0 and compared
+    value = a & care;
+    return true;
+  }
   // case (selector) e1, e2: s1  ...  default: sN endcase (LRM 5.8.3): the items are
   // compared in the order given and the first match runs. It becomes: the selector
   // into a temporary, then a chain of `if`s.
-  // A based literal with don't-care digits (z, ?, and in casex x): the bits that must match
-  // and their values. False when it has none.
-  bool wildcardLabel(NodeId n, bool casex, uint32_t& care, uint32_t& value) {
-    n = unwrap(n);
-    if (ast_.kind(n) != NodeKind::SizedLit && ast_.kind(n) != NodeKind::BasedLit) return false;
-    std::string t(text(ast_.mainToken(n)));
-    size_t q = t.find('\'');
-    if (q == std::string::npos) return false;
-    size_t i = q + 1;
-    if (i < t.size() && (t[i] == 's' || t[i] == 'S')) ++i;
-    if (i >= t.size()) return false;
-    char base = static_cast<char>(std::tolower(static_cast<unsigned char>(t[i++])));
-    int bits = base == 'b' ? 1 : base == 'o' ? 3 : base == 'h' ? 4 : 0;
-    if (bits == 0) return false;
-    uint64_t c = 0, v = 0;
-    bool wild = false;
-    for (; i < t.size(); ++i) {
-      char ch = static_cast<char>(std::tolower(static_cast<unsigned char>(t[i])));
-      if (ch == '_' || ch == ' ') continue;
-      uint64_t all = (uint64_t(1) << bits) - 1;
-      c <<= bits;
-      v <<= bits;
-      if (ch == 'z' || ch == '?' || (casex && ch == 'x')) {
-        wild = true;
-        continue;
-      }
-      if (ch == 'x') return false;   // casez: an x digit is compared as x: no two-state value matches it
-      int d = std::isdigit(static_cast<unsigned char>(ch)) ? ch - '0' : ch - 'a' + 10;
-      c |= all;
-      v |= static_cast<uint64_t>(d) & all;
-    }
-    // Digits above the literal's own are zero and must match (the high bits are cared for).
-    if (q > 0) {
-      int width = std::atoi(t.substr(0, q).c_str());
-      if (width > 0 && width < 64) c |= ~((uint64_t(1) << width) - 1), v &= (uint64_t(1) << width) - 1;
-    }
-    care = static_cast<uint32_t>(c);
-    value = static_cast<uint32_t>(v);
-    return wild;
-  }
   HStmtId caseStmt(NodeId n, Ctx& c) {
     std::span<const uint32_t> parts = ast_.list(n);
     auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
-    TK caseKind = c_.ts.kind(ast_.mainToken(n));
+    const uint32_t caseTok = ast_.mainToken(n);
+    const TK caseKind = c_.ts.kind(caseTok);
     if (caseKind != TK::KwCase && c_.language == Language::VerilogA) {   // LRM C.7
-      c_.diags.report(DiagId::ParseNotInLanguage, DiagSpan::token(ast_.mainToken(n))).arg("`" + std::string(text(ast_.mainToken(n))) + "`").arg("Verilog-A").label("write `case` (LRM C.7)");
+      c_.diags.report(DiagId::ParseNotInLanguage, DiagSpan::token(caseTok)).arg("`" + std::string(text(caseTok)) + "`").arg("Verilog-A").label("write `case` (LRM C.7)");
       return err();
     }
     if ((caseKind != TK::KwCase && c_.language != Language::VerilogAMS) || parts.empty()) {   // casex, casez: Verilog-AMS (Annex C)
@@ -4854,59 +4851,68 @@ class Analyzer {
     if (c_.language == Language::VerilogAMS && fourStateCase(parts, caseKind)) return planesCase(n, caseKind, c);
     HExprId selector = expr(NodeId(parts[0]), c);
     bool bad = isError(selector);
-    uint32_t temp = hiddenVar(bad ? Type::Real : m_.type(selector), n, c.function);
-    Ctx inner = c;
-    if (bad || !isConstant(selector)) {
-      ++inner.condDepth;
-      inner.condTok = ast_.mainToken(n);
-    }
+    const uint32_t temp = hiddenVar(bad ? Type::Real : m_.type(selector), n, c.function);
+    auto selected = [&] {   // the selector, as wide as it was written
+      const HExprId e = add(HOp::VarRef, m_.vars[temp].type, temp, 0, n);
+      return integral(selector) && isSized(selector) ? withShape(e, shapeOf(selector)) : e;
+    };
+    // The arms run if the selector and the labels before them say so (LRM 4.5.15).
+    Ctx arms = c;
+    conditionedBy(selector, caseTok, arms);
     struct Arm {
       HExprId cond;
-      HStmtId body;
+      NodeId body;
     };
-    ScratchVec<Arm> arms;
-    uint32_t fallback = kNone32;
-    for (size_t i = 1; i < parts.size(); ++i) {
-      NodeId item = unwrap(NodeId(parts[i]));
+    ScratchVec<Arm> matches;
+    NodeId fallback;
+    for (uint32_t it : parts.subspan(1)) {
+      const NodeId item = unwrap(NodeId(it));
       if (ast_.kind(item) == NodeKind::CaseDefault) {
-        if (fallback != kNone32) {   // LRM 5.8.3: at most one default
+        if (fallback.valid()) {   // LRM 5.8.3: at most one default
           c_.diags.report(DiagId::SemaCaseDefault, span(item)).label("a second `default`");
           bad = true;
         }
-        fallback = stmt(ast_.lhsNode(item), inner).v;
+        fallback = ast_.lhsNode(item);
         continue;
       }
       if (ast_.kind(item) != NodeKind::CaseItem) continue;
-      std::span<const uint32_t> exprs = ast_.list(item);
+      std::span<const uint32_t> labels = ast_.list(item);
       HExprId cond;
-      for (size_t k = 0; k + 1 < exprs.size(); ++k) {
-        uint32_t care = 0, want = 0;
-        if (caseKind != TK::KwCase && wildcardLabel(NodeId(exprs[k]), caseKind == TK::KwCasex, care, want)) {
-          // casez / casex: the label's z (and ?) digits, in casex also its x digits, match any
-          // bit of the two-state selector (IEEE 1364-2005 9.5.1).
-          if (!bad && m_.type(selector) != Type::Integer) {
+      for (size_t k = 0; k + 1 < labels.size(); ++k) {
+        const NodeId label(labels[k]);
+        uint64_t care = 0, value = 0;
+        HExprId match;
+        if (caseKind != TK::KwCase && wildcardLabel(label, caseKind == TK::KwCasex, care, value)) {   // IEEE 1364-2005 9.5.1
+          if (!bad && !integral(selector)) {
             c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(parts[0]))).arg("an integer").arg(aType(m_.type(selector))).label("the selector of a casex/casez with don't-care labels");
             bad = true;
           }
           if (bad) continue;
-          HExprId masked = add(HOp::BitAnd, Type::Integer, add(HOp::VarRef, Type::Integer, temp, 0, n).v, intImm(static_cast<int32_t>(care), n).v, NodeId(exprs[k]));
-          HExprId eq = add(HOp::CmpEq, Type::Integer, masked.v, intImm(static_cast<int32_t>(want & care), n).v, NodeId(exprs[k]));
-          cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, eq.v, NodeId(exprs[k])) : eq;
-          continue;
+          match = m_.type(selector) == Type::Integer && value >> 32 != 0 ? intImm(0, n)
+                  : planeOp(TK::EqEq, planeOp(TK::Amp, selected(), maskConst(care, selector, n), label), maskConst(value, selector, n), label);
+        } else {
+          const HExprId e = expr(label, c);
+          match = bad ? errorExpr(n) : equal(selected(), e, label);
+          bad = bad || isError(match);
+          if (!isError(e) && !isConstant(e)) conditionedBy(e, caseTok, arms);
         }
-        HExprId match = expr(NodeId(exprs[k]), c);
-        HExprId eq = bad ? errorExpr(n) : equal(add(HOp::VarRef, m_.vars[temp].type, temp, 0, n), match, NodeId(exprs[k]));
-        bad = bad || isError(eq);
-        if (!isError(eq)) cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, eq.v, NodeId(exprs[k])) : eq;
+        if (!isError(match)) cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, match.v, label) : match;
       }
-      HStmtId body = exprs.empty() ? err() : stmt(NodeId(exprs.back()), inner);
-      if (cond.valid()) arms.push_back(Arm{cond, body});
+      if (!labels.empty()) matches.push_back(Arm{cond, NodeId(labels.back())});
     }
+    // From the last one: each `if` is the `else` of the one before.
+    ScratchVec<HStmtId> bodies;
+    for (const Arm& arm : matches) bodies.push_back(stmt(arm.body, arms));
+    uint32_t chain = fallback.valid() ? stmt(fallback, arms).v : kNone32;
     if (bad) return err();
-    uint32_t chain = fallback;
-    for (size_t i = arms.size(); i-- > 0;) chain = addStmt(HStmtKind::If, arms[i].cond.v, arms[i].body.v, chain, n).v;
-    HStmtId assign = addStmt(HStmtKind::Assign, temp, selector.v, 0, n);
+    for (size_t i = matches.size(); i-- > 0;)
+      if (matches[i].cond.valid()) chain = addStmt(HStmtKind::If, matches[i].cond.v, bodies[i].v, chain, n).v;
+    const HStmtId assign = addStmt(HStmtKind::Assign, temp, selector.v, 0, n);
     return chain == kNone32 ? blockOf({assign.v}, n) : blockOf({assign.v, chain}, n);
+  }
+  // A bit pattern as an operand of the type of `like`.
+  HExprId maskConst(uint64_t bits, HExprId like, NodeId n) {
+    return m_.type(like) == Type::Long ? longConst(static_cast<int64_t>(bits), 64, n) : intImm(static_cast<int32_t>(static_cast<uint32_t>(bits)), n);
   }
 
   // ---- analog event control (LRM 5.10) -----------------------------------------------------
@@ -7005,25 +7011,7 @@ class Analyzer {
       }
     }
 
-    // LRM 4.5.15: a condition that read variables of parameter values guards analog
-    // operators only if no variable of it is ever assigned anything else.
-    if (!provisional_.empty())   // every assignment, however it was made (function outputs, tasks)
-      for (uint32_t st = 0; st < m_.stmts.size(); ++st) {
-        HStmtKind k = m_.stmts.at<HModule::SKind>(st);
-        uint32_t var = m_.stmts.at<HModule::SA>(st);
-        if (var >= varState_.size() || varState_[var] != 1) continue;
-        ScratchVec<uint32_t> vars;
-        if (k == HStmtKind::AssignIndex || (k == HStmtKind::Assign && !paramValued(HExprId(m_.stmts.at<HModule::SB>(st)), vars))) varState_[var] = 2;
-      }
-    for (const Provisional& p : provisional_) {
-      bool changes = false;
-      for (uint32_t v : p.vars) changes = changes || (v < varState_.size() && varState_[v] == 2);
-      if (!changes) continue;
-      for (auto [tok, b] : p.ops)
-        c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok)).arg(info(b).spelling)
-            .label("this operator keeps state between time steps").secondary(DiagSpan::token(p.condTok), "so it must not depend on this condition")
-            .note("a variable of the condition is assigned a value that can change during the simulation");
-    }
+    checkProvisional();
     applyNodesets();
     appendMonitorChecks();
     insertSeedInits();

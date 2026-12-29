@@ -209,8 +209,19 @@ std::vector<uint32_t> blocksOf(const ir::Body& body);
 // Per value: it is read where its definition may not have run, and reads as 0 there (KernelEmitter::computeSpills).
 std::vector<uint8_t> looseValues(const AmirModule& m, const std::vector<uint32_t>& blockOf, const ir::Dominators& dom);
 
-SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks, bool skipSysTasks, bool packed,
-                    bool cardCells, const std::vector<uint8_t>& settled = {}, uint32_t warmth = 0);
+struct PlanOptions {
+  bool domainChecks = false;  // --domain-errors: an operation that is checked stays in the kernels
+  bool skipSysTasks = false;
+  bool packed = false;                // conditions as bits
+  bool cardCells = false;             // the parameters the kernels read have cells too
+  std::vector<uint8_t> settled = {};  // SetupPlan::settled
+  uint32_t warmth = 0;                // the least work that makes values of a potential worth cells; 0: none
+};
+SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, const PlanOptions& options);
+
+// The entries that become numbers of the set-up (SetupPlan::entries, linear); returns the set-up values they are made of
+// (card_entries.cpp).
+std::vector<uint32_t> cardEntries(const AmirModule& m, const CfgDeps& D, SetupPlan& p, const EntryTimes& times);
 
 // The parameters the kernels read from the card's row: those of no set-up value and not in the cache themselves.
 std::vector<uint32_t> cardReads(const AmirModule& m, const SetupPlan* plan);

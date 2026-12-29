@@ -15,55 +15,59 @@
 
 namespace vams::be {
 
-LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, const std::vector<uint32_t>& card,
-                          LLVMValueRef scalar, const std::string& name, uint32_t numCache) {
-  LLVMBuilderRef b = x.b;
-  std::array<LLVMTypeRef, 14> params{x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64,
-                                     x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
-  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(),
-                                    LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-  x.exported(fn);
-  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-  LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1), V = LLVMGetParam(fn, 2), P = LLVMGetParam(fn, 3),
-               cacheSoa = LLVMGetParam(fn, 4), temperature = LLVMGetParam(fn, 5), abstime = LLVMGetParam(fn, 6),
-               RES = LLVMGetParam(fn, 7), CHG = LLVMGetParam(fn, 8), JR = LLVMGetParam(fn, 9),
-               JQ = LLVMGetParam(fn, 10), prev = LLVMGetParam(fn, 11), next = LLVMGetParam(fn, 12),
-               envs = LLVMGetParam(fn, 13);
-  const uint32_t N = t.size(), E = static_cast<uint32_t>(t.entries.size()), S = t.state;
-  const unsigned W = std::max(1u, x.target.vectorWidth);
-  LLVMTypeRef lanesTy = x.vec(W), bitsTy = W == 1 ? x.i64 : LLVMVectorType(x.i64, W);
-  auto block = [&](const char* label) {
-    return LLVMAppendBasicBlockInContext(x.c, fn, label);
+namespace {
+
+// eval_nodes_batch over the scalar kernel: a group of `W` instances at a time is transposed into buffers, and back.
+class LaneLoop {
+ public:
+  LaneLoop(Unit& unit, const NodeTable& nodes, uint32_t params, const std::vector<uint32_t>& read, LLVMValueRef kernel,
+           uint32_t cells)
+      : x(unit), t(nodes), numParams(params), numCache(cells), card(read), scalar(kernel) {}
+  LLVMValueRef emit(const std::string& name);
+
+ private:
+  struct Part {
+    LLVMValueRef local, soa;
+    uint32_t width, first, count;  // of the local array, per lane
   };
-  LLVMPositionBuilderAtEnd(b, block("entry"));
-  auto buffer = [&](uint32_t count, const char* label) {
+
+  void begin(const std::string& name);
+  void listParts();
+  LLVMValueRef wholeGroups();
+  void group(LLVMValueRef i);
+  void sameCard(LLVMValueRef i);
+  void lastInstances(LLVMValueRef from);
+  void gather(LLVMValueRef i);
+  void call(LLVMValueRef l, LLVMValueRef i);
+
+  LLVMBasicBlockRef block(const char* label) { return LLVMAppendBasicBlockInContext(x.c, fn, label); }
+  LLVMValueRef buffer(uint32_t count, const char* label) {
     LLVMValueRef a = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(count, 1u)), label);
     LLVMSetAlignment(a, 64);
     return a;
-  };
-  // Per lane: what goes in and comes out; one card.
-  LLVMValueRef v = buffer(N * W, "v"), sp = buffer(S * W, "prev"), res = buffer(N * W, "res"),
-               chg = buffer(N * W, "chg"), jr = buffer(E * W, "jr"), jq = buffer(E * W, "jq"),
-               sn = buffer(S * W, "next"), p = buffer(numParams, "p"), ca = buffer(numCache, "cache");
-  LLVMValueRef statusAt = LLVMBuildAlloca(b, x.i32, "status"), heldAt = LLVMBuildAlloca(b, x.i1, "held");
-  LLVMBuildStore(b, x.ci32(0), statusAt);
-  auto at = [&](LLVMValueRef base, LLVMValueRef k) {
-    return LLVMBuildGEP2(b, x.f64, base, &k, 1, "");
-  };
-  auto add = [&](LLVMValueRef a, LLVMValueRef c) {
-    return LLVMBuildAdd(b, a, c, "");
-  };
-  auto mul = [&](LLVMValueRef a, uint64_t k) {
-    return LLVMBuildMul(b, a, x.ci64(k), "");
-  };
-  auto column = [&](LLVMValueRef base, LLVMValueRef k, LLVMValueRef i) {
-    return at(base, add(LLVMBuildMul(b, k, stride, ""), i));
-  };  // &X[k * stride + i]
+  }
+  LLVMValueRef at(LLVMValueRef base, LLVMValueRef k) { return LLVMBuildGEP2(b, x.f64, base, &k, 1, ""); }
+  LLVMValueRef add(LLVMValueRef a, LLVMValueRef c) { return LLVMBuildAdd(b, a, c, ""); }
+  LLVMValueRef mul(LLVMValueRef a, uint64_t k) { return LLVMBuildMul(b, a, x.ci64(k), ""); }
+  LLVMValueRef column(LLVMValueRef base, LLVMValueRef k, LLVMValueRef i) {  // &X[k * stride + i]
+    return at(base, add(LLVMBuildMul(b, k, LLVMGetParam(fn, 1), ""), i));
+  }
+  LLVMValueRef lane(const Part& a, uint64_t l, LLVMValueRef k) {
+    return at(a.local, add(x.ci64(l * a.width + a.first), k));
+  }
+  LLVMValueRef load(LLVMTypeRef ty, LLVMValueRef from) {
+    LLVMValueRef r = LLVMBuildLoad2(b, ty, from, "");
+    LLVMSetAlignment(r, 8);
+    return r;
+  }
+  void store(LLVMValueRef value, LLVMValueRef to) { LLVMSetAlignment(LLVMBuildStore(b, value, to), 8); }
+
   // body(k) for k in [0, count): written out if there are few, else a loop (memory variables: arrays of thousands
   // of cells would make the function, and LLVM's time on it, grow with them).
-  auto each = [&](LLVMValueRef count, uint64_t known, auto&& body) {
-    if (known <= 4) {
-      for (uint64_t k = 0; k < known; ++k) body(x.ci64(k));
+  template <class Body>
+  void times(uint64_t count, Body&& body) {
+    if (count <= 4) {
+      for (uint64_t k = 0; k < count; ++k) body(x.ci64(k));
       return;
     }
     LLVMBasicBlockRef from = LLVMGetInsertBlock(b), loop = block("each"), after = block("each.done");
@@ -75,163 +79,196 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, const
     LLVMBasicBlockRef latch = LLVMGetInsertBlock(b);
     LLVMAddIncoming(k, &zero, &from, 1);
     LLVMAddIncoming(k, &k1, &latch, 1);
-    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, k1, count, ""), loop, after);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, k1, x.ci64(count), ""), loop, after);
     LLVMPositionBuilderAtEnd(b, after);
-  };
-  auto times = [&](uint64_t count, auto&& body) {
-    each(x.ci64(count), count, body);
-  };
-  auto load = [&](LLVMTypeRef ty, LLVMValueRef from) {
-    LLVMValueRef r = LLVMBuildLoad2(b, ty, from, "");
-    LLVMSetAlignment(r, 8);
-    return r;
-  };
-  auto store = [&](LLVMValueRef value, LLVMValueRef to) {
-    LLVMSetAlignment(LLVMBuildStore(b, value, to), 8);
-  };
-  // The parts of a Jacobian that exist, as runs of entries: the others are never touched.
-  auto runs = [&](bool resist) {
-    std::vector<std::pair<uint32_t, uint32_t>> r;
+  }
+
+  Unit& x;
+  const NodeTable& t;
+  const uint32_t numParams, numCache;
+  const std::vector<uint32_t>& card;  // the parameters the kernel reads
+  LLVMValueRef scalar;
+  LLVMBuilderRef b = x.b;
+  const unsigned W = std::max(1u, x.target.vectorWidth);
+  LLVMTypeRef lanesTy = x.vec(W), bitsTy = W == 1 ? x.i64 : LLVMVectorType(x.i64, W);
+
+  LLVMValueRef fn = nullptr;
+  LLVMValueRef v = nullptr, sp = nullptr, res = nullptr, chg = nullptr, jr = nullptr, jq = nullptr, sn = nullptr;
+  LLVMValueRef p = nullptr, ca = nullptr;             // one card and its cache
+  LLVMValueRef statusAt = nullptr, heldAt = nullptr;  // heldAt: the group has the card in `p`
+  std::vector<Part> in, out;
+};
+
+LLVMValueRef LaneLoop::emit(const std::string& name) {
+  begin(name);
+  listParts();
+  lastInstances(W > 1 ? wholeGroups() : x.ci64(0));
+  LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, statusAt, ""));
+  return fn;
+}
+
+// (n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs)
+void LaneLoop::begin(const std::string& name) {
+  std::vector<LLVMTypeRef> params = batchParams(x, false);
+  fn = LLVMAddFunction(x.mod, name.c_str(),
+                       LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
+  x.exported(fn);
+  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+  LLVMPositionBuilderAtEnd(b, block("entry"));
+  const uint32_t N = t.size(), E = static_cast<uint32_t>(t.entries.size()), S = t.state;
+  v = buffer(N * W, "v"), sp = buffer(S * W, "prev"), res = buffer(N * W, "res"), chg = buffer(N * W, "chg");
+  jr = buffer(E * W, "jr"), jq = buffer(E * W, "jq"), sn = buffer(S * W, "next");
+  p = buffer(numParams, "p"), ca = buffer(numCache, "cache");
+  statusAt = LLVMBuildAlloca(b, x.i32, "status"), heldAt = LLVMBuildAlloca(b, x.i1, "held");
+  LLVMBuildStore(b, x.ci32(0), statusAt);
+}
+
+// What goes in and comes out. Of a Jacobian the parts that exist, as runs of entries: the others are never touched.
+void LaneLoop::listParts() {
+  const uint32_t N = t.size(), E = static_cast<uint32_t>(t.entries.size()), S = t.state;
+  in = {{v, LLVMGetParam(fn, 2), N, 0, N}, {sp, LLVMGetParam(fn, 11), S, 0, S}};
+  out = {{res, LLVMGetParam(fn, 7), N, 0, N}, {chg, LLVMGetParam(fn, 8), N, 0, N}, {sn, LLVMGetParam(fn, 12), S, 0, S}};
+  for (bool resist : {true, false}) {
+    uint32_t end = kNone32;  // of the run that is open
     for (uint32_t k = 0; k < E; ++k) {
       if (!(resist ? t.entries[k].resist : t.entries[k].react)) continue;
-      if (!r.empty() && r.back().first + r.back().second == k)
-        ++r.back().second;
+      if (end == k)
+        ++out.back().count;
       else
-        r.push_back({k, 1});
+        out.push_back({resist ? jr : jq, LLVMGetParam(fn, resist ? 9 : 10), E, k, 1});
+      end = k + 1;
     }
-    return r;
-  };
-  struct Part {
-    LLVMValueRef local, soa;
-    uint32_t width, first, count;  // of the local array, per lane
-  };
-  std::vector<Part> in{{v, V, N, 0, N}, {sp, prev, S, 0, S}},
-      out{{res, RES, N, 0, N}, {chg, CHG, N, 0, N}, {sn, next, S, 0, S}};
-  for (auto [first, count] : runs(true)) out.push_back({jr, JR, E, first, count});
-  for (auto [first, count] : runs(false)) out.push_back({jq, JQ, E, first, count});
-  auto lane = [&](const Part& a, uint64_t l, LLVMValueRef k) {
-    return at(a.local, add(x.ci64(l * a.width + a.first), k));
-  };
-  auto gather = [&](LLVMValueRef i) {
-    for (uint32_t k : card) store(load(x.f64, column(P, x.ci64(k), i)), at(p, x.ci64(k)));
-    times(numCache, [&](LLVMValueRef k) { store(load(x.f64, column(cacheSoa, k, i)), at(ca, k)); });
-  };
-  LLVMTypeRef scalarTy = LLVMGlobalGetValueType(scalar);
-  auto call = [&](LLVMValueRef l, LLVMValueRef i) {  // instance i from lane l's buffers
-    // envs[i], or null without an array
-    LLVMValueRef envOffset = mul(i, sizeof(vams_env));
-    LLVMValueRef env = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, envs, LLVMConstNull(x.ptr), ""),
-                                       LLVMConstNull(x.ptr), LLVMBuildGEP2(b, x.i8, envs, &envOffset, 1, ""), "");
-    std::array<LLVMValueRef, 12> args{at(v, mul(l, N)),
-                                      p,
-                                      numCache ? ca : LLVMConstNull(x.ptr),
-                                      temperature,
-                                      abstime,
-                                      at(res, mul(l, N)),
-                                      at(chg, mul(l, N)),
-                                      at(jr, mul(l, E)),
-                                      at(jq, mul(l, E)),
-                                      at(sp, mul(l, S)),
-                                      at(sn, mul(l, S)),
-                                      env};
-    LLVMValueRef one = LLVMBuildCall2(b, scalarTy, scalar, args.data(), 12, "");
-    LLVMBuildStore(b, LLVMBuildOr(b, LLVMBuildLoad2(b, x.i32, statusAt, ""), one, ""), statusAt);
-  };
-
-  // ---- whole groups ----
-  LLVMValueRef whole = LLVMBuildAnd(b, n, x.ci64(~uint64_t(W - 1)), ""), zero64 = x.ci64(0);
-  if (W > 1) {
-    LLVMBasicBlockRef entry = LLVMGetInsertBlock(b), first = block("first"), group = block("group"),
-                      rest = block("rest");
-    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, whole, zero64, ""), rest, first);
-    LLVMPositionBuilderAtEnd(b, first);
-    gather(zero64);
-    LLVMBasicBlockRef firstEnd = LLVMGetInsertBlock(b);
-    LLVMBuildBr(b, group);
-    LLVMPositionBuilderAtEnd(b, group);
-    LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i");
-    LLVMValueRef any = LLVMConstNull(bitsTy);
-    auto differs = [&](LLVMValueRef columnAt, LLVMValueRef localAt) {
-      return LLVMBuildXor(b, load(bitsTy, columnAt), LLVMBuildBitCast(b, x.splat(load(x.f64, localAt), W), bitsTy, ""),
-                          "");
-    };
-    for (uint32_t k : card) any = LLVMBuildOr(b, any, differs(column(P, x.ci64(k), i), at(p, x.ci64(k))), "");
-    LLVMValueRef sumAt = nullptr;
-    if (numCache) {
-      LLVMBasicBlockRef here = LLVMGetInsertBlock(b);
-      LLVMPositionBuilderBefore(b, LLVMGetFirstInstruction(LLVMGetEntryBasicBlock(fn)));
-      sumAt = LLVMBuildAlloca(b, bitsTy, "sum");
-      LLVMPositionBuilderAtEnd(b, here);
-      LLVMBuildStore(b, any, sumAt);
-      times(numCache, [&](LLVMValueRef k) {
-        LLVMBuildStore(
-            b, LLVMBuildOr(b, LLVMBuildLoad2(b, bitsTy, sumAt, ""), differs(column(cacheSoa, k, i), at(ca, k)), ""),
-            sumAt);
-      });
-      any = LLVMBuildLoad2(b, bitsTy, sumAt, "");
-    }
-    const char* reduce = "llvm.vector.reduce.or";
-    LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(reduce, std::strlen(reduce)), &bitsTy, 1);
-    LLVMBuildStore(
-        b, LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, &any, 1, ""), zero64, ""),
-        heldAt);
-    for (const Part& a : in)
-      times(a.count, [&](LLVMValueRef k) {
-        LLVMValueRef all = load(lanesTy, column(a.soa, add(k, x.ci64(a.first)), i));
-        for (unsigned l = 0; l < W; ++l) store(LLVMBuildExtractElement(b, all, x.ci32(l), ""), lane(a, l, k));
-      });
-    times(W, [&](LLVMValueRef l) {
-      LLVMBasicBlockRef other = block("card"), run = block("instance");
-      LLVMBuildCondBr(b, LLVMBuildLoad2(b, x.i1, heldAt, ""), run, other);
-      LLVMPositionBuilderAtEnd(b, other);
-      gather(add(i, l));
-      LLVMBuildBr(b, run);
-      LLVMPositionBuilderAtEnd(b, run);
-      call(l, add(i, l));
-    });
-    for (const Part& a : out)
-      times(a.count, [&](LLVMValueRef k) {
-        LLVMValueRef all = LLVMGetPoison(lanesTy);
-        for (unsigned l = 0; l < W; ++l)
-          all = LLVMBuildInsertElement(b, all, load(x.f64, lane(a, l, k)), x.ci32(l), "");
-        store(all, column(a.soa, add(k, x.ci64(a.first)), i));
-      });
-    LLVMValueRef i1 = add(i, x.ci64(W));
-    LLVMBasicBlockRef latch = LLVMGetInsertBlock(b);
-    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, i1, whole, ""), group, rest);
-    LLVMAddIncoming(i, &zero64, &firstEnd, 1);
-    LLVMAddIncoming(i, &i1, &latch, 1);
-    LLVMPositionBuilderAtEnd(b, rest);
-    LLVMValueRef from = LLVMBuildPhi(b, x.i64, "");
-    LLVMAddIncoming(from, &zero64, &entry, 1);
-    LLVMAddIncoming(from, &whole, &latch, 1);
-    whole = from;
-  } else {
-    whole = zero64;
   }
-  // ---- the last instances ----
+}
+
+// The card and the cache of instance i.
+void LaneLoop::gather(LLVMValueRef i) {
+  for (uint32_t k : card) store(load(x.f64, column(LLVMGetParam(fn, 3), x.ci64(k), i)), at(p, x.ci64(k)));
+  times(numCache, [&](LLVMValueRef k) { store(load(x.f64, column(LLVMGetParam(fn, 4), k, i)), at(ca, k)); });
+}
+
+// Instance i from lane l's buffers.
+void LaneLoop::call(LLVMValueRef l, LLVMValueRef i) {
+  const uint32_t N = t.size(), E = static_cast<uint32_t>(t.entries.size()), S = t.state;
+  // envs[i], or null without an array
+  LLVMValueRef envs = LLVMGetParam(fn, 13), null = LLVMConstNull(x.ptr), offset = mul(i, sizeof(vams_env));
+  LLVMValueRef env = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, envs, null, ""), null,
+                                     LLVMBuildGEP2(b, x.i8, envs, &offset, 1, ""), "");
+  std::array<LLVMValueRef, 12> args{at(v, mul(l, N)),     p,
+                                    numCache ? ca : null, LLVMGetParam(fn, 5),
+                                    LLVMGetParam(fn, 6),  at(res, mul(l, N)),
+                                    at(chg, mul(l, N)),   at(jr, mul(l, E)),
+                                    at(jq, mul(l, E)),    at(sp, mul(l, S)),
+                                    at(sn, mul(l, S)),    env};
+  LLVMValueRef one = LLVMBuildCall2(b, LLVMGlobalGetValueType(scalar), scalar, args.data(), 12, "");
+  LLVMBuildStore(b, LLVMBuildOr(b, LLVMBuildLoad2(b, x.i32, statusAt, ""), one, ""), statusAt);
+}
+
+// Returns the first instance that is left.
+LLVMValueRef LaneLoop::wholeGroups() {
+  LLVMValueRef whole = LLVMBuildAnd(b, LLVMGetParam(fn, 0), x.ci64(~uint64_t(W - 1)), ""), zero = x.ci64(0);
+  LLVMBasicBlockRef entry = LLVMGetInsertBlock(b), first = block("first"), loop = block("group"), rest = block("rest");
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, whole, zero, ""), rest, first);
+  LLVMPositionBuilderAtEnd(b, first);
+  gather(zero);
+  LLVMBasicBlockRef firstEnd = LLVMGetInsertBlock(b);
+  LLVMBuildBr(b, loop);
+  LLVMPositionBuilderAtEnd(b, loop);
+  LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i");
+  group(i);
+  LLVMValueRef i1 = add(i, x.ci64(W));
+  LLVMBasicBlockRef latch = LLVMGetInsertBlock(b);
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, i1, whole, ""), loop, rest);
+  LLVMAddIncoming(i, &zero, &firstEnd, 1);
+  LLVMAddIncoming(i, &i1, &latch, 1);
+  LLVMPositionBuilderAtEnd(b, rest);
+  LLVMValueRef left = LLVMBuildPhi(b, x.i64, "");
+  LLVMAddIncoming(left, &zero, &entry, 1);
+  LLVMAddIncoming(left, &whole, &latch, 1);
+  return left;
+}
+
+void LaneLoop::group(LLVMValueRef i) {
+  sameCard(i);
+  for (const Part& a : in)
+    times(a.count, [&](LLVMValueRef k) {
+      LLVMValueRef all = load(lanesTy, column(a.soa, add(k, x.ci64(a.first)), i));
+      for (unsigned l = 0; l < W; ++l) store(LLVMBuildExtractElement(b, all, x.ci32(l), ""), lane(a, l, k));
+    });
+  times(W, [&](LLVMValueRef l) {
+    LLVMBasicBlockRef other = block("card"), run = block("instance");
+    LLVMBuildCondBr(b, LLVMBuildLoad2(b, x.i1, heldAt, ""), run, other);
+    LLVMPositionBuilderAtEnd(b, other);
+    gather(add(i, l));
+    LLVMBuildBr(b, run);
+    LLVMPositionBuilderAtEnd(b, run);
+    call(l, add(i, l));
+  });
+  for (const Part& a : out)
+    times(a.count, [&](LLVMValueRef k) {
+      LLVMValueRef all = LLVMGetPoison(lanesTy);
+      for (unsigned l = 0; l < W; ++l) all = LLVMBuildInsertElement(b, all, load(x.f64, lane(a, l, k)), x.ci32(l), "");
+      store(all, column(a.soa, add(k, x.ci64(a.first)), i));
+    });
+}
+
+// heldAt: whether every instance of the group has the card and the cache that `p` and `ca` hold.
+void LaneLoop::sameCard(LLVMValueRef i) {
+  auto differs = [&](LLVMValueRef columnAt, LLVMValueRef localAt) {
+    return LLVMBuildXor(b, load(bitsTy, columnAt), LLVMBuildBitCast(b, x.splat(load(x.f64, localAt), W), bitsTy, ""),
+                        "");
+  };
+  LLVMValueRef any = LLVMConstNull(bitsTy);
+  for (uint32_t k : card)
+    any = LLVMBuildOr(b, any, differs(column(LLVMGetParam(fn, 3), x.ci64(k), i), at(p, x.ci64(k))), "");
+  if (numCache) {
+    LLVMBasicBlockRef here = LLVMGetInsertBlock(b);
+    LLVMPositionBuilderBefore(b, LLVMGetFirstInstruction(LLVMGetEntryBasicBlock(fn)));
+    LLVMValueRef sumAt = LLVMBuildAlloca(b, bitsTy, "sum");
+    LLVMPositionBuilderAtEnd(b, here);
+    LLVMBuildStore(b, any, sumAt);
+    times(numCache, [&](LLVMValueRef k) {
+      LLVMValueRef sum = LLVMBuildLoad2(b, bitsTy, sumAt, "");
+      LLVMBuildStore(b, LLVMBuildOr(b, sum, differs(column(LLVMGetParam(fn, 4), k, i), at(ca, k)), ""), sumAt);
+    });
+    any = LLVMBuildLoad2(b, bitsTy, sumAt, "");
+  }
+  constexpr std::string_view reduce = "llvm.vector.reduce.or";
+  LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(reduce.data(), reduce.size()), &bitsTy, 1);
+  LLVMValueRef bits = LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, &any, 1, "");
+  LLVMBuildStore(b, LLVMBuildICmp(b, LLVMIntEQ, bits, x.ci64(0), ""), heldAt);
+}
+
+// One after the other, in the buffers of lane 0.
+void LaneLoop::lastInstances(LLVMValueRef start) {
+  LLVMValueRef zero = x.ci64(0);
   LLVMBasicBlockRef from = LLVMGetInsertBlock(b), header = block("last"), body = block("one"), done = block("done");
   LLVMBuildBr(b, header);
   LLVMPositionBuilderAtEnd(b, header);
   LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i");
-  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, i, n, ""), body, done);
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, i, LLVMGetParam(fn, 0), ""), body, done);
   LLVMPositionBuilderAtEnd(b, body);
   gather(i);
   for (const Part& a : in)
     times(a.count,
           [&](LLVMValueRef k) { store(load(x.f64, column(a.soa, add(k, x.ci64(a.first)), i)), lane(a, 0, k)); });
-  call(zero64, i);
+  call(zero, i);
   for (const Part& a : out)
     times(a.count,
           [&](LLVMValueRef k) { store(load(x.f64, lane(a, 0, k)), column(a.soa, add(k, x.ci64(a.first)), i)); });
   LLVMValueRef i1 = add(i, x.ci64(1));
   LLVMBasicBlockRef last = LLVMGetInsertBlock(b);
   LLVMBuildBr(b, header);
-  LLVMAddIncoming(i, &whole, &from, 1);
+  LLVMAddIncoming(i, &start, &from, 1);
   LLVMAddIncoming(i, &i1, &last, 1);
   LLVMPositionBuilderAtEnd(b, done);
-  LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, statusAt, ""));
-  return fn;
+}
+
+}  // namespace
+
+LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, const std::vector<uint32_t>& card,
+                          LLVMValueRef scalar, const std::string& name, uint32_t numCache) {
+  return LaneLoop(x, t, numParams, card, scalar, numCache).emit(name);
 }
 
 std::vector<LLVMTypeRef> batchParams(Unit& x, bool group) {

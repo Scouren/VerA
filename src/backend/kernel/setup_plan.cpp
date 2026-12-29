@@ -231,387 +231,315 @@ std::vector<uint8_t> looseValues(const AmirModule& m, const std::vector<uint32_t
   return loose;
 }
 
-// The entries that become numbers of the set-up (SetupPlan::entries); returns the set-up values they are made of.
-static std::vector<uint32_t> cardEntries(const AmirModule& m, const CfgDeps& D, SetupPlan& p, const EntryTimes& times) {
-  const ir::Body& body = m.body;
-  const uint32_t n = static_cast<uint32_t>(body.insts.size());
-  std::vector<uint32_t> from;
-  for (const auto& [key, time] : times.of)
-    if (time == BindingTime::Param || time == BindingTime::Temp)
-      p.entries.push_back({std::get<0>(key), std::get<1>(key), std::get<2>(key), 0, 0, kNone32});
-  if (p.entries.empty()) return from;
-  // Which of them are one number (the four of a resistor are two): each term of a sum as a sign and an expression, the
-  // signs moved out of products and sums, which is exact.
-  struct Term {
-    uint32_t id = 0;  // 0: zero, 1: one, else an expression
-    bool minus = false;
-    auto operator<=>(const Term&) const = default;
-  };
-  enum : uint32_t { kProduct, kReciprocal, kQuotient, kSum, kDifference };
-  std::map<std::array<uint32_t, 3>, uint32_t> expressions;
-  auto expression = [&](uint32_t what, uint32_t a, uint32_t c) {
-    return expressions.emplace(std::array{what, a, c}, static_cast<uint32_t>(expressions.size()) + 2).first->second;
-  };
-  auto scaledBy = [&](uint32_t how, uint32_t value, Term t) {
-    return t.id == 0 ? t : Term{expression(how, value, t.id), t.minus};
-  };
-  auto plus = [&](Term a, Term c) {
-    if (c.id == 0) return a;
-    return a.id == 0 ? c : Term{expression(a.minus == c.minus ? kSum : kDifference, a.id, c.id), a.minus};
-  };
-  auto less = [](Term t) {
-    return Term{t.id, !t.minus};
-  };
-  std::map<std::pair<uint32_t, uint32_t>, Term> known;
-  std::function<Term(uint32_t, uint32_t)> slope = [&](uint32_t i, uint32_t u) -> Term {
-    if (!std::ranges::binary_search(D.dep[i], u)) return {};
-    if (const auto k = known.find({i, u}); k != known.end()) return k->second;
-    const ir::Inst& in = body.insts[i];
-    const bool left = !D.dep[in.a < n ? in.a : i].empty();
-    Term t;
-    switch (static_cast<AOp>(in.op)) {
-      case AOp::Potential: t = in.a == in.b ? Term{} : Term{1, u == in.b}; break;
-      case AOp::Neg: t = less(slope(in.a, u)); break;
-      case AOp::Add: t = plus(slope(in.a, u), slope(in.b, u)); break;
-      case AOp::Sub: t = plus(slope(in.a, u), less(slope(in.b, u))); break;
-      case AOp::Mul:
-        t = left ? scaledBy(kProduct, in.b, slope(in.a, u)) : scaledBy(kProduct, in.a, slope(in.b, u));
-        break;
-      default: t = scaledBy(kReciprocal, in.b, slope(in.a, u)); break;  // Div
-    }
-    return known[{i, u}] = t;
-  };
-  std::function<Term(uint32_t, uint32_t)> capacitance = [&](uint32_t i, uint32_t u) -> Term {
-    if (!D.lin[i] || !std::ranges::binary_search(D.qdep[i], u)) return {};
-    const ir::Inst& in = body.insts[i];
-    switch (static_cast<AOp>(in.op)) {
-      case AOp::Ddt: return slope(in.a, u);
-      case AOp::Neg: return less(capacitance(in.a, u));
-      case AOp::Add: return plus(capacitance(in.a, u), capacitance(in.b, u));
-      case AOp::Sub: return plus(capacitance(in.a, u), less(capacitance(in.b, u)));
-      case AOp::Mul:
-        return D.lin[in.a] ? scaledBy(kProduct, in.b, capacitance(in.a, u))
-                           : scaledBy(kProduct, in.a, capacitance(in.b, u));
-      default: return scaledBy(kQuotient, in.b, capacitance(in.a, u));  // Div
-    }
-  };
-  std::map<std::vector<Term>, uint32_t> sums;
-  std::vector<std::vector<uint32_t>> into(D.nets);  // per row: the contributions
-  bool reversed = false;
-  for (uint32_t i = 0; i < n; ++i)
-    if (const ir::Inst& in = body.insts[i];
-        static_cast<AOp>(in.op) == AOp::ContribFlow && D.flowOf(in.a, in.b, &reversed) == kNone32)
-      for (uint32_t row : {in.a, in.b})
-        if (row < D.nets && (into[row].empty() || into[row].back() != i)) into[row].push_back(i);
-  for (uint32_t k = 0; k < p.entries.size(); ++k) {
-    SetupPlan::Entry& e = p.entries[k];
-    std::vector<Term> terms;
-    for (uint32_t i : into[e.row]) {
-      const ir::Inst& in = body.insts[i];
-      const Term t = e.react ? capacitance(in.c, e.col) : slope(in.c, e.col);
-      if (t.id != 0 && in.a == e.row) terms.push_back(t);
-      if (t.id != 0 && in.b == e.row) terms.push_back(less(t));
-    }
-    std::vector<Term> turned = terms;
-    for (Term& t : turned) t = less(t);
-    if (const auto other = sums.find(turned); other != sums.end() && !terms.empty()) e.turned = other->second;
-    e.same = sums.emplace(std::move(terms), k).first->second;
-    if (e.turned != kNone32 && p.entries[e.same].turned == kNone32 && e.same != k)
-      e.turned = kNone32;  // (the turned one is the later of the two)
-  }
-  p.linear.assign(n, 0);
-  std::vector<uint32_t> work;
-  std::vector<uint8_t> seen(n, 0);
-  auto operand = [&](uint32_t v) {
-    if (v == kNone32) return;
-    if (p.is[v])
-      from.push_back(v);
-    else
-      work.push_back(v);
-  };
-  auto early = [&](const std::vector<BindingTime>& t, uint32_t v) {
-    return t[v] != BindingTime::Bias;
-  };
-  for (const SetupPlan::Entry& e : p.entries)
-    for (uint32_t i : into[e.row])
-      if (const uint32_t v = body.insts[i].c;
-          (!D.dep[v].empty() && early(times.slope, v)) || (D.lin[v] && early(times.capacitance, v)))
-        work.push_back(v);
-  while (!work.empty()) {
-    const uint32_t i = work.back();
-    work.pop_back();
-    if (seen[i]) continue;
-    seen[i] = 1;
-    const ir::Inst& in = body.insts[i];
-    if (!D.dep[i].empty() && early(times.slope, i)) p.linear[i] = 1;
-    if (static_cast<AOp>(in.op) == AOp::Potential) continue;
-    if (p.linear[i] || (D.lin[i] && early(times.capacitance, i)))
-      operand(in.a),
-          operand(static_cast<AOp>(in.op) == AOp::Neg || static_cast<AOp>(in.op) == AOp::Ddt ? kNone32 : in.b);
-  }
-  return from;
-}
+namespace {
 
-SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks, bool skipSysTasks, bool packed,
-                    bool cardCells, const std::vector<uint8_t>& settled, uint32_t warmth) {
+// planSetup, step by step.
+class SetupPlanner {
+ public:
+  SetupPlanner(const AmirModule& module, const CfgDeps& of, const PlanOptions& options)
+      : m(module), deps(of), o(options), settled(options.settled) {
+    p.settled = settled;
+    p.is.assign(n, 0), p.atStart.assign(n, 0), p.likely.assign(n, 0);
+    p.decides.assign(n, kNone32), p.whenTrue.assign(n, 0);
+    p.slot.assign(n, kNone32), p.bit.assign(n, o.packed), p.needed.assign(n, 0);
+  }
+
+  // False: the values that follow from a potential save less than their cells cost; to be planned without them.
+  bool plan() {
+    findSetupTime();
+    if (o.warmth) choosePivot();
+    whatTheKernelsRead();
+    whatTheWarmKernelReads();
+    if (o.warmth > 1 && !warmthPays()) return false;
+    divisorsOnceInverted();
+    giveCells();
+    return true;
+  }
+  SetupPlan p;
+
+ private:
+  AOp opOf(uint32_t v) const { return static_cast<AOp>(body.insts[v].op); }
+  int side(const ir::Inst& branch, uint32_t d, uint32_t B, uint32_t from) const;
+  bool known(uint32_t v, uint32_t before, bool start) const {
+    return v < before && (p.is[v] || (start && p.atStart[v]) || (warming && (*warming)[v]));
+  }
+  bool computable(uint32_t i, bool atStart);
+  bool computablePhi(uint32_t i, bool atStart);
+  void findSetupTime();
+  void choosePivot();
+  void whatTheKernelsRead();
+  void whatTheWarmKernelReads();
+  bool warmthPays() const;
+  void divisorsOnceInverted();
+  void giveCells();
+  void whatTheSetupComputes(std::vector<uint32_t> work);
+
+  uint32_t costOf(uint32_t i) const { return opOf(i) == AOp::Call || opOf(i) == AOp::Pow ? 20u : 1u; }  // in additions
+  // Cheaper to compute than to read; the kernel's reads of the card go to the cache as well if asked for: they are few of
+  // its row's lines.
+  bool cheap(uint32_t v) const {
+    const ir::Inst& in = body.insts[v];
+    if (opOf(v) == AOp::Param) return !o.cardCells || in.type == Type::String;
+    return opOf(v) == AOp::Const || (opOf(v) == AOp::SysQuery && static_cast<Builtin>(in.a) == Builtin::Temperature);
+  }
+  static bool testsOnly(const ir::Inst& in,
+                        uint32_t v) {  // whether 0 or not is all `in` wants to know of its operand v
+    const AOp op = static_cast<AOp>(in.op);
+    return op == AOp::LogAnd || op == AOp::LogOr ||
+           ((op == AOp::CondBr || op == AOp::Select) && v == in.a && v != in.b && v != in.c);
+  }
+
+  const AmirModule& m;
+  const CfgDeps& deps;
+  const PlanOptions& o;
+  const std::vector<uint8_t>& settled;
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), nb = static_cast<uint32_t>(body.blocks.size());
-  SetupPlan p;
-  p.settled = settled;
-  p.atStart.assign(n, 0);
-  p.is.assign(n, 0), p.slot.assign(n, kNone32), p.bit.assign(n, packed), p.decides.assign(n, kNone32),
-      p.whenTrue.assign(n, 0), p.needed.assign(n, 0), p.likely.assign(n, 0);
-  std::vector<uint32_t> blockOf(n, 0);
-  for (uint32_t k = 0; k < nb; ++k)
-    for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) blockOf[i] = k;
-  const ir::Dominators dom(body, false);
-  const std::vector<uint8_t> loose = looseValues(m, blockOf, dom);  // not one of these
-  // The side of the branch at the end of block d that leads to B through its predecessor `from`: 1 true, 0 false, -1 unknown.
-  auto side = [&](const ir::Inst& branch, uint32_t d, uint32_t B, uint32_t from) {
-    if (from == d) return branch.b == B ? 1 : 0;
-    for (uint32_t way : {branch.b, branch.c}) {
-      const ir::Block& w = body.blocks[way];
-      const bool only = (w.pred[0] == d && w.pred[1] == kNone32) || (w.pred[1] == d && w.pred[0] == kNone32);
-      if (way != B && only && dom.dominates(way, from)) return way == branch.b ? 1 : 0;
-    }
-    return -1;
+  const std::vector<uint32_t> blockOf = blocksOf(body);
+  const ir::Dominators dom{body, false};
+  const std::vector<uint8_t> loose = looseValues(m, blockOf, dom);  // none of these
+  const std::vector<uint8_t>* warming = nullptr;  // the values that follow from a potential besides (choosePivot)
+  std::vector<uint8_t> seen = std::vector<uint8_t>(n, 0);                // a kernel reads it
+  std::vector<uint32_t> blockDepth = std::vector<uint32_t>(n, kNone32);  // SetupPlan::depth
+  std::vector<uint32_t> warmCells;                                       // the warm values with a cell
+};
+
+// The side of the branch at the end of block d that leads to B through its predecessor `from`: 1 true, 0 false, -1 unknown.
+int SetupPlanner::side(const ir::Inst& branch, uint32_t d, uint32_t B, uint32_t from) const {
+  if (from == d) return branch.b == B ? 1 : 0;
+  for (uint32_t way : {branch.b, branch.c}) {
+    const ir::Block& w = body.blocks[way];
+    const bool only = (w.pred[0] == d && w.pred[1] == kNone32) || (w.pred[1] == d && w.pred[0] == kNone32);
+    if (way != B && only && dom.dominates(way, from)) return way == branch.b ? 1 : 0;
+  }
+  return -1;
+}
+
+bool SetupPlanner::computablePhi(uint32_t i, bool atStart) {
+  const ir::Inst& in = body.insts[i];
+  const uint32_t B = blockOf[i], p0 = body.blocks[B].pred[0], p1 = body.blocks[B].pred[1];
+  auto isKnown = [&](uint32_t v) {
+    return known(v, i, atStart);
   };
-  std::vector<uint8_t>* warming = nullptr;  // the values that follow from a potential besides
-  auto computableAt = [&](uint32_t i, bool atStart) {
-    const ir::Inst& in = body.insts[i];
-    const uint32_t B = blockOf[i];
-    if (loose[i] || in.type == Type::String || !dom.reached(B)) return false;
-    // Set-up time, or (atStart) at the initial step, where the event is true and a variable has its initial value.
-    auto computable = [&](bool start) {
-      auto known = [&](uint32_t v) {
-        return v < i && (p.is[v] || (start && p.atStart[v]) || (warming && (*warming)[v]));
-      };
-      bool ok = false;
-      switch (static_cast<AOp>(in.op)) {
-        case AOp::Phi: {
-          const ir::Block& blk = body.blocks[B];
-          const uint32_t p0 = blk.pred[0], p1 = blk.pred[1];
-          if (!settled.empty() && settled[i] && in.a < i && (p.is[in.a] || p.atStart[in.a])) {
-            ok = true;
-            break;
-          }
-          if (p0 == kNone32 || p1 == kNone32 || p0 == p1) {
-            ok = (p0 != kNone32 && known(in.a) && p0 < B && p0 != p1) ||
-                 (p0 == kNone32 && p1 != kNone32 && known(in.b) && p1 < B);
-            if (ok && p0 == kNone32) ok = in.a == kNone32;
-            break;
-          }
-          const uint32_t d = dom.idom[B];
-          if (p0 >= B || p1 >= B || !known(in.a) || !known(in.b) || d >= nb || d == B || body.blocks[d].count == 0)
-            break;
-          const ir::Inst& branch = body.insts[body.blocks[d].first + body.blocks[d].count - 1];
-          if (static_cast<AOp>(branch.op) != AOp::CondBr || branch.b == branch.c || !known(branch.a)) break;
-          const int s0 = side(branch, d, B, p0), s1 = side(branch, d, B, p1);
-          if (s0 < 0 || s1 < 0 || s0 == s1) break;
-          p.decides[i] = branch.a, p.whenTrue[i] = s0 == 0;  // whenTrue: true chooses input b
-          ok = true;
-          break;
-        }
-        case AOp::Const:
-        case AOp::Param: ok = true; break;
-        case AOp::SysQuery:
-          ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt;
-          break;
-        case AOp::Neg:
-        case AOp::IntToReal:
-        case AOp::RealToInt:
-        case AOp::LogNot:
-        case AOp::BitNot:
-        case AOp::Add:
-        case AOp::Sub:
-        case AOp::Mul:
-        case AOp::Div:
-        case AOp::Mod:
-        case AOp::Pow:
-        case AOp::CmpLt:
-        case AOp::CmpLe:
-        case AOp::CmpGt:
-        case AOp::CmpGe:
-        case AOp::CmpEq:
-        case AOp::CmpNe:
-        case AOp::LogAnd:
-        case AOp::LogOr:
-        case AOp::BitAnd:
-        case AOp::BitOr:
-        case AOp::BitXor:
-        case AOp::Shl:
-        case AOp::LShr:
-        case AOp::AShr:
-        case AOp::UDiv:
-        case AOp::UMod:
-        case AOp::Cvt:
-        case AOp::Bitcast:
-        case AOp::Select:
-        case AOp::Call:
-        case AOp::Arg:
-          ok = true;
-          eachOperand(in, [&](uint32_t v) { ok = ok && known(v); });
-          break;
-        case AOp::CallN: {
-          const Builtin f = static_cast<Builtin>(in.a);
-          ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor ||
-               f == Builtin::Vt || f == Builtin::Temperature;
-          for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c);
-          break;
-        }
-        case AOp::CallOp: ok = start && static_cast<Builtin>(in.a) == Builtin::InitialStep && in.b == kNone32; break;
-        case AOp::Load: ok = start && plainLoad(m, in); break;
-        default: break;
-      }
+  if (!settled.empty() && settled[i] && in.a < i && (p.is[in.a] || p.atStart[in.a])) return true;
+  if (p0 == kNone32) return p1 != kNone32 && isKnown(in.b) && p1 < B && in.a == kNone32;
+  if (p0 == p1) return false;
+  if (p1 == kNone32) return isKnown(in.a) && p0 < B;
+  const uint32_t d = dom.idom[B];
+  if (p0 >= B || p1 >= B || !isKnown(in.a) || !isKnown(in.b) || d >= nb || d == B || body.blocks[d].count == 0)
+    return false;
+  const ir::Inst& branch = body.insts[body.blocks[d].first + body.blocks[d].count - 1];
+  if (static_cast<AOp>(branch.op) != AOp::CondBr || branch.b == branch.c || !isKnown(branch.a)) return false;
+  const int s0 = side(branch, d, B, p0), s1 = side(branch, d, B, p1);
+  if (s0 < 0 || s1 < 0 || s0 == s1) return false;
+  p.decides[i] = branch.a, p.whenTrue[i] = s0 == 0;  // whenTrue: true chooses input b
+  return true;
+}
+
+// Set-up time, or (atStart) at the initial step, where the event is true and a variable has its initial value.
+bool SetupPlanner::computable(uint32_t i, bool atStart) {
+  const ir::Inst& in = body.insts[i];
+  if (loose[i] || in.type == Type::String || !dom.reached(blockOf[i])) return false;
+  switch (static_cast<AOp>(in.op)) {
+    case AOp::Phi: return computablePhi(i, atStart);
+    case AOp::Const:
+    case AOp::Param: return true;
+    case AOp::SysQuery:
+      return static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt;
+    case AOp::Neg:
+    case AOp::IntToReal:
+    case AOp::RealToInt:
+    case AOp::LogNot:
+    case AOp::BitNot:
+    case AOp::Add:
+    case AOp::Sub:
+    case AOp::Mul:
+    case AOp::Div:
+    case AOp::Mod:
+    case AOp::Pow:
+    case AOp::CmpLt:
+    case AOp::CmpLe:
+    case AOp::CmpGt:
+    case AOp::CmpGe:
+    case AOp::CmpEq:
+    case AOp::CmpNe:
+    case AOp::LogAnd:
+    case AOp::LogOr:
+    case AOp::BitAnd:
+    case AOp::BitOr:
+    case AOp::BitXor:
+    case AOp::Shl:
+    case AOp::LShr:
+    case AOp::AShr:
+    case AOp::UDiv:
+    case AOp::UMod:
+    case AOp::Cvt:
+    case AOp::Bitcast:
+    case AOp::Select:
+    case AOp::Call:
+    case AOp::Arg: {
+      bool ok = true;
+      eachOperand(in, [&](uint32_t v) { ok = ok && known(v, i, atStart); });
       return ok;
-    };
-    return computable(atStart);
-  };
-  for (uint32_t i = 0; i < n; ++i) {  // operands come first, but for what goes round a loop: that is not set-up time
-    p.is[i] = computableAt(i, false);
-    p.atStart[i] = !p.is[i] && !settled.empty() && computableAt(i, true);
-  }
-  auto workOf = [&](uint32_t i) {
-    return static_cast<AOp>(body.insts[i].op) == AOp::Call || static_cast<AOp>(body.insts[i].op) == AOp::Pow ? 20u : 1u;
-  };  // in additions
-  if (warmth) {  // the potential against ground from which most follows (SetupPlan::warm)
-    std::vector<uint32_t> nets;
-    for (const ir::Inst& in : body.insts)
-      if (static_cast<AOp>(in.op) == AOp::Potential && (in.a == kNone32) != (in.b == kNone32))
-        if (const uint32_t net = in.a == kNone32 ? in.b : in.a; !std::ranges::contains(nets, net)) nets.push_back(net);
-    uint32_t most = warmth - 1;
-    for (uint32_t net : nets) {
-      std::vector<uint8_t> of(n, 0);
-      warming = &of;
-      uint32_t count = 0;
-      for (uint32_t i = 0; i < n; ++i) {
-        const ir::Inst& in = body.insts[i];
-        if (p.is[i] || p.atStart[i]) continue;
-        if (static_cast<AOp>(in.op) == AOp::Potential)
-          of[i] = !loose[i] && ((in.a == net && in.b == kNone32) || (in.b == net && in.a == kNone32));
-        else if (computableAt(i, false))
-          of[i] = 1, count += workOf(i);
-      }
-      if (count > most) most = count, p.pivot = net, p.warm = std::move(of);
-      warming = nullptr;
     }
-    if (p.pivot != kNone32) p.warmed.assign(n, 0), p.slope.assign(n, kNone32);
+    case AOp::CallN: {
+      const Builtin f = static_cast<Builtin>(in.a);
+      bool ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor ||
+                f == Builtin::Vt || f == Builtin::Temperature;
+      for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c, i, atStart);
+      return ok;
+    }
+    case AOp::CallOp: return atStart && static_cast<Builtin>(in.a) == Builtin::InitialStep && in.b == kNone32;
+    case AOp::Load: return atStart && plainLoad(m, in);
+    default: return false;
   }
-  // What the kernels read of it: everything an instruction that is not set-up time reads, from the effects back.
-  auto leaf = [&](uint32_t v) {
-    const ir::Inst& in = body.insts[v];
-    const AOp op = static_cast<AOp>(in.op);
-    return op == AOp::Const || op == AOp::Param ||
-           (op == AOp::SysQuery && static_cast<Builtin>(in.a) == Builtin::Temperature);
-  };
-  // The kernel's reads of the card go to the cache as well: they are few of its row's lines.
-  auto cardCell = [&](uint32_t v) {
-    return cardCells && static_cast<AOp>(body.insts[v].op) == AOp::Param && body.insts[v].type != Type::String;
-  };
+}
+
+// Operands come first, but for what goes round a loop: that is not set-up time.
+void SetupPlanner::findSetupTime() {
+  for (uint32_t i = 0; i < n; ++i) {
+    p.is[i] = computable(i, false);
+    p.atStart[i] = !p.is[i] && !settled.empty() && computable(i, true);
+  }
+}
+
+// The potential against ground from which most follows (SetupPlan::warm).
+void SetupPlanner::choosePivot() {
+  std::vector<uint32_t> nets;
+  for (const ir::Inst& in : body.insts)
+    if (static_cast<AOp>(in.op) == AOp::Potential && (in.a == kNone32) != (in.b == kNone32))
+      if (const uint32_t net = in.a == kNone32 ? in.b : in.a; !std::ranges::contains(nets, net)) nets.push_back(net);
+  uint32_t most = o.warmth - 1;
+  for (uint32_t net : nets) {
+    std::vector<uint8_t> of(n, 0);
+    warming = &of;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = body.insts[i];
+      if (p.is[i] || p.atStart[i]) continue;
+      if (static_cast<AOp>(in.op) == AOp::Potential)
+        of[i] = !loose[i] && ((in.a == net && in.b == kNone32) || (in.b == net && in.a == kNone32));
+      else if (computable(i, false))
+        of[i] = 1, count += costOf(i);
+    }
+    warming = nullptr;
+    if (count > most) most = count, p.pivot = net, p.warm = std::move(of);
+  }
+  if (p.pivot != kNone32) p.warmed.assign(n, 0), p.slope.assign(n, kNone32);
+}
+
+// Everything an instruction that is not set-up time reads, from the effects back.
+void SetupPlanner::whatTheKernelsRead() {
   // How many decisions stand between an evaluation's start and a block.
   const ir::Dominators after(body, true);
-  std::vector<uint32_t> depth(nb, 0), blockDepth(n, kNone32);
+  std::vector<uint32_t> depth(nb, 0), work;
   for (uint32_t k = 1; k < nb; ++k)  // a block comes after its immediate dominator
     if (const uint32_t d = dom.reached(k) ? dom.idom[k] : k; d < k) depth[k] = depth[d] + !after.dominates(k, d);
-  std::vector<uint8_t> seen(n, 0);
-  std::vector<uint32_t> work, warmed;  // warmed: the warm values with a cell, then all that <m>_warm computes for them
   auto readAt = [&](uint32_t v, uint32_t block, bool tested) {
     if (v >= n) return;
     if (!tested || p.isWarm(v)) p.bit[v] = 0;
     blockDepth[v] = std::min(blockDepth[v], depth[block]);
     if (seen[v]) return;
     seen[v] = 1;
-    if (p.isWarm(v) && static_cast<AOp>(body.insts[v].op) != AOp::Potential &&
-        static_cast<AOp>(body.insts[v].op) != AOp::Arg) {
-      p.slot[v] = 0, warmed.push_back(v);
+    if (p.isWarm(v) && opOf(v) != AOp::Potential && opOf(v) != AOp::Arg) {
+      p.slot[v] = 0, warmCells.push_back(v);
       if (body.insts[v].type == Type::Real) p.slope[v] = 0;
-    } else if (!p.is[v] || static_cast<AOp>(body.insts[v].op) == AOp::Arg)
+    } else if (!p.is[v] || opOf(v) == AOp::Arg) {
       work.push_back(v);
-    else if (!leaf(v) || cardCell(v))
+    } else if (!cheap(v)) {
       p.slot[v] = 0;
-  };
-  auto read = [&](uint32_t v) {
-    readAt(v, v < n ? blockOf[v] : 0, false);
+    }
   };
   for (uint32_t i = 0; i < n; ++i) {
     const ir::Inst& in = body.insts[i];
-    const AOp op = static_cast<AOp>(in.op);
-    if (op == AOp::JacResist || op == AOp::JacReact || (op == AOp::SysTask && skipSysTasks)) continue;
-    const bool checked = domainChecks && domainChecked(in);
+    const AOp op = opOf(i);
+    if (op == AOp::JacResist || op == AOp::JacReact || (op == AOp::SysTask && o.skipSysTasks)) continue;
+    const bool checked = o.domainChecks && domainChecked(in);
     if (p.is[i] || p.isWarm(i)) {
       if (checked) work.push_back(i);  // the check reads its operands
-    } else if (!skippable(op) || (domainChecks && (in.flags & ir::kPinned)) || checked) {
-      read(i);
+    } else if (!skippable(op) || (o.domainChecks && (in.flags & ir::kPinned)) || checked) {
+      readAt(i, blockOf[i], false);
     }
   }
   while (!work.empty()) {
     const uint32_t i = work.back();
     work.pop_back();
     const ir::Inst& in = body.insts[i];
-    const AOp op = static_cast<AOp>(in.op);
-    const bool both = op == AOp::LogAnd || op == AOp::LogOr, first = op == AOp::CondBr || op == AOp::Select;
-    eachOperand(in, [&](uint32_t v) { readAt(v, blockOf[i], both || (first && v == in.a && v != in.b && v != in.c)); });
+    eachOperand(in, [&](uint32_t v) { readAt(v, blockOf[i], testsOnly(in, v)); });
   }
-  while (!warmed.empty()) {  // what <m>_warm reads of the set-up has a cell as well
-    const uint32_t i = warmed.back();
-    warmed.pop_back();
+}
+
+// What <m>_warm computes for the warm cells, and what it reads of the set-up: that has a cell as well.
+void SetupPlanner::whatTheWarmKernelReads() {
+  std::vector<uint32_t> work = std::move(warmCells);
+  while (!work.empty()) {
+    const uint32_t i = work.back();
+    work.pop_back();
     if (p.warmed[i]) continue;
     p.warmed[i] = 1;
     const ir::Inst& in = body.insts[i];
-    const AOp op = static_cast<AOp>(in.op);
     auto from = [&](uint32_t v, bool tested) {
-      if (p.isWarm(v)) return warmed.push_back(v);
+      if (p.isWarm(v)) return work.push_back(v);
       if (!tested) p.bit[v] = 0;
       if (seen[v]) return;
       seen[v] = 1, blockDepth[v] = std::min(blockDepth[v], nb);
-      if (!leaf(v) || cardCell(v)) p.slot[v] = 0;
+      if (!cheap(v)) p.slot[v] = 0;
     };
-    eachOperand(in, [&](uint32_t v) {
-      from(v, op == AOp::LogAnd || op == AOp::LogOr || (op == AOp::Select && v == in.a && v != in.b && v != in.c));
-    });
-    if (op == AOp::Phi && p.decides[i] != kNone32) from(p.decides[i], true);
+    eachOperand(in, [&](uint32_t v) { from(v, testsOnly(in, v)); });
+    if (static_cast<AOp>(in.op) == AOp::Phi && p.decides[i] != kNone32) from(p.decides[i], true);
   }
-  if (warmth > 1 &&
-      p.pivot !=
-          kNone32) {  // a cell is a load, and two and a store where the node is not at 0: what it saves is to be more
-    constexpr uint64_t kWarmPerCell = 5;
-    uint64_t saved = 0, cells = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-      if (p.warmed[i]) saved += workOf(i);
-      if (p.isWarm(i) && p.slot[i] != kNone32) ++cells;
-    }
-    if (saved < kWarmPerCell * cells)
-      return planSetup(m, deps, domainChecks, skipSysTasks, packed, cardCells, settled, 0);
+}
+
+// A cell is a load, and two and a store where the node is not at 0: what it saves is to be more.
+bool SetupPlanner::warmthPays() const {
+  if (p.pivot == kNone32) return true;
+  constexpr uint64_t kWarmPerCell = 5;
+  uint64_t saved = 0, cells = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    if (p.warmed[i]) saved += costOf(i);
+    if (p.isWarm(i) && p.slot[i] != kNone32) ++cells;
   }
-  p.read = seen;
-  for (uint32_t i = 0; i < n; ++i) {  // (i is computed if anything reads it)
+  return saved >= kWarmPerCell * cells;
+}
+
+// SetupPlan::reciprocal: the divisors of the set-up in the kernels' divisions with derivatives.
+void SetupPlanner::divisorsOnceInverted() {
+  for (uint32_t i = 0; i < n; ++i) {
     const ir::Inst& in = body.insts[i];
     if (static_cast<AOp>(in.op) != AOp::Div || in.type != Type::Real || !seen[i] || p.is[i] || p.atStart[i] ||
-        p.isWarm(i) || deps.dep[in.a].empty())
+        p.isWarm(i) || deps.dep[in.a].empty() || !p.is[in.b] || opOf(in.b) == AOp::Const)
       continue;
-    if (!p.is[in.b] || static_cast<AOp>(body.insts[in.b].op) == AOp::Const) continue;
     if (p.reciprocal.empty()) p.reciprocal.assign(n, kNone32);
     p.reciprocal[in.b] = 0;
   }
+}
+
+void SetupPlanner::giveCells() {
   constexpr long kFewBits = 16;  // they are two lines at most as numbers, and nothing to pack
   if (std::ranges::count_if(std::views::iota(0u, n), [&](uint32_t i) { return p.slot[i] != kNone32 && p.bit[i]; }) <=
       kFewBits)
     p.bit.assign(n, 0);
+  std::vector<uint32_t> work;
   for (uint32_t i = 0; i < n; ++i) {
     if (p.slot[i] == kNone32) p.bit[i] = 0;
     if ((p.slot[i] != kNone32 && !p.isWarm(i)) || p.reciprocalOf(i) != kNone32) work.push_back(i);
   }
   const std::vector<uint32_t> forEntries =
       cardEntries(m, deps, p, EntryTimes(m, deps, loose, [&](uint32_t v) { return p.is[v] && !loose[v]; }));
+  p.read = std::move(seen);
   if (!work.empty() && p.reciprocal.empty() && p.entries.empty() &&
-      std::ranges::all_of(work, [&](uint32_t i) { return static_cast<AOp>(body.insts[i].op) == AOp::Param; })) {
+      std::ranges::all_of(work, [&](uint32_t i) { return opOf(i) == AOp::Param; })) {
     for (uint32_t i : work) p.slot[i] = kNone32, p.bit[i] = 0;  // nothing but the card: no set-up for that
-    return p;
+    return;
   }
   work.insert(work.end(), forEntries.begin(), forEntries.end());
   p.depth = std::move(blockDepth);
   p.number(nullptr);
-  while (!work.empty()) {  // what the set-up computes for them
+  whatTheSetupComputes(std::move(work));
+}
+
+void SetupPlanner::whatTheSetupComputes(std::vector<uint32_t> work) {
+  while (!work.empty()) {
     const uint32_t i = work.back();
     work.pop_back();
     if (p.needed[i]) continue;
@@ -628,7 +556,16 @@ SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks,
       p.env = p.env || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor;
     }
   }
-  return p;
+}
+
+}  // namespace
+
+SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, const PlanOptions& options) {
+  SetupPlanner planner(m, deps, options);
+  if (planner.plan()) return std::move(planner.p);
+  PlanOptions cold = options;
+  cold.warmth = 0;
+  return planSetup(m, deps, cold);
 }
 
 std::vector<uint32_t> cardReads(const AmirModule& m, const SetupPlan* plan) {

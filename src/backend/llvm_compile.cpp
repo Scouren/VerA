@@ -256,8 +256,7 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
         timer.read(mod);
         if (!cfg.pipeline.empty()) error = runPasses(mod, cfg.pipeline.c_str(), tm);
         timer.passes = timer.seconds();
-        const unsigned noFloat = LLVMGetEnumAttributeKindForName(
-            "noimplicitfloat", 15);  // it was for the SLP vectoriser (kernel/kernels.cpp finishKernel)
+        const unsigned noFloat = LLVMGetEnumAttributeKindForName(kNoVectoriser.data(), kNoVectoriser.size());
         for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
           LLVMRemoveEnumAttributeAtIndex(f, LLVMAttributeFunctionIndex, noFloat);
         const double before = timer.seconds();

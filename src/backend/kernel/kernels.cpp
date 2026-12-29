@@ -97,11 +97,11 @@ static void finishKernel(Unit& x, const AmirModule& m, LLVMValueRef fn, bool nod
     unoptimised(x, fn);
   else if (!flattened(m))
     x.attr(fn, kWholeFunction, "");
-  // No SLP vectoriser (it leaves functions with this attribute alone, in every LLVM). The tangents are vectors already;
+  // No SLP vectoriser. The tangents are vectors already;
   // what it finds besides made no model faster and took up to 40 % of a long one's compile time. In a small one it
   // packs the loads of the unknowns, which the host has just written one by one: each then waits for the store buffer
-  // (the ideal VCCS: 5 -> 15 ns). The attribute is gone again before code generation (compileFresh).
-  if (nodes || bodySize(m) > kLongModel) x.attr(fn, LLVMAttributeFunctionIndex, "noimplicitfloat");
+  // (the ideal VCCS: 5 -> 15 ns).
+  if (nodes || bodySize(m) > kLongModel) x.attr(fn, LLVMAttributeFunctionIndex, kNoVectoriser);
 }
 
 // <m>_eval_nodes_resist of a large module: eval_nodes with buffers for the charges.
@@ -167,7 +167,7 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const
     if (static_cast<AOp>(in.op) == AOp::ContribFlow && deps.flowOf(in.a, in.b, &reversed) == kNone32 &&
         !(static_cast<AOp>(m.body.insts[in.c].op) == AOp::Ddt && deps.lin[in.c]))
       table.resist[in.a] = 1;
-  const SetupPlan plan = planSetup(m, deps, false, x.opt.skipSysTasks, false, false);
+  const SetupPlan plan = planSetup(m, deps, {.skipSysTasks = x.opt.skipSysTasks});
   ClassKernels out;
   if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup"))) return std::nullopt;
   for (const bool resist : {false, true}) {
@@ -207,7 +207,7 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const
 
 std::optional<ClassValues> emitClassValues(Unit& x, const AmirModule& m, const std::string& name) {
   const CfgDeps deps(m, true);
-  const SetupPlan plan = planSetup(m, deps, false, x.opt.skipSysTasks, false, false);
+  const SetupPlan plan = planSetup(m, deps, {.skipSysTasks = x.opt.skipSysTasks});
   ClassValues out;
   out.count = plan.count;
   for (const ir::Inst& in : m.body.insts) {
@@ -276,8 +276,13 @@ class NodeKernels {
     const char test = testSwitch("VAMSC_WARM");  // '0': no values of a potential in the cache; '1': however few
     const uint32_t warmth = !lone || x.target.gpu || test == '0' ? 0 : test == '1' ? 1 : kWorthWarming;
     const bool packed = x.opt.gpu.empty();
-    return planSetup(m, deps, !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packed,
-                     packed && !x.opt.freezeParams && long_, settled, warmth);
+    return planSetup(m, deps,
+                     {.domainChecks = !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks),
+                      .skipSysTasks = x.opt.skipSysTasks,
+                      .packed = packed,
+                      .cardCells = packed && !x.opt.freezeParams && long_,
+                      .settled = settled,
+                      .warmth = warmth});
   }
   void planTheSetup(bool lazy) {
     std::vector<uint8_t> settled;
@@ -372,7 +377,7 @@ class NodeKernels {
     compute.emitWarm();
     x.attr(compute.fn, kWholeFunction, "");
     x.attr(compute.fn, LLVMAttributeFunctionIndex, "noinline");
-    x.attr(compute.fn, LLVMAttributeFunctionIndex, "noimplicitfloat");  // no SLP vectoriser (finishKernel)
+    x.attr(compute.fn, LLVMAttributeFunctionIndex, kNoVectoriser);
     warm = compute.fn;
     x.parts.insert(warm);  // a call of it ties no module to another (the observer's is not optimised)
     error = compute.error;
@@ -386,7 +391,7 @@ class NodeKernels {
     compute.pattern = pattern ? &*pattern : nullptr;
     compute.emitCache();
     x.attr(compute.fn, kSetupFunction, "");
-    if (long_) x.attr(compute.fn, LLVMAttributeFunctionIndex, "noimplicitfloat");  // no SLP vectoriser (finishKernel)
+    if (long_) x.attr(compute.fn, LLVMAttributeFunctionIndex, kNoVectoriser);
     // <m>_setup(P, temperature, cache): the same without an environment
     std::array<LLVMTypeRef, 3> types{x.ptr, x.f64, x.ptr};
     out.setup = LLVMAddFunction(x.mod, (name + "_setup").c_str(), LLVMFunctionType(x.voidTy, types.data(), 3, 0));
@@ -509,7 +514,8 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
 // environment. Not in a long model: hundreds of numbers for every instance.
 static SetupPlan gpuPlan(const AmirModule& m, const CfgDeps& deps, const CodegenOptions& options) {
   if (bodySize(m) > kLongModel || flattened(m)) return {};
-  SetupPlan plan = planSetup(m, deps, cfgNeedsEnv(m, options.skipSysTasks), options.skipSysTasks, false, false);
+  SetupPlan plan =
+      planSetup(m, deps, {.domainChecks = cfgNeedsEnv(m, options.skipSysTasks), .skipSysTasks = options.skipSysTasks});
   return plan.env ? SetupPlan() : plan;
 }
 

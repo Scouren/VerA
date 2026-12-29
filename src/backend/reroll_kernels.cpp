@@ -44,6 +44,10 @@ class RolledCircuit : public RollTables {
   void runClass(const Writer& w, const Frame& at, LLVMValueRef t, uint32_t c);
   void addGroups(const Writer& w, LLVMValueRef t2, LLVMValueRef t21, std::span<const LLVMValueRef> to,
                  LLVMValueRef results);
+  LLVMValueRef plus(LLVMValueRef sum, LLVMValueRef v, bool negative) {  // `sum` null: nothing yet
+    if (!sum) return negative ? x.fp(LLVMBuildFNeg(b, v, "")) : v;
+    return x.fp((negative ? LLVMBuildFSub : LLVMBuildFAdd)(b, sum, v, ""));
+  }
   // The sums of a tile that are made one by one, of numbers or of vectors `ty`: where a result stands, where a row of a
   // target.
   template <class Result, class Place>
@@ -52,7 +56,14 @@ class RolledCircuit : public RollTables {
   void copyCardEntries(const Writer& w, int q, LLVMValueRef cache, LLVMValueRef into);
   void tellHost(const Writer& w, LLVMValueRef env, LLVMValueRef V, LLVMValueRef P, LLVMValueRef temperature,
                 LLVMValueRef abstime, LLVMValueRef prev);
+
+  struct Batch;  // of eval_nodes_batch
   void batchKernel();
+  void fetchInputs(const Batch& at, LLVMValueRef t);
+  void runClass(const Batch& at, LLVMValueRef t, uint32_t c);
+  void addGroup(const Batch& at, LLVMValueRef t2, LLVMValueRef t21, size_t k);
+  void copyCardEntries(const Batch& at);
+  void tellHosts(const Writer& w);
 
   LLVMBuilderRef b = x.b;
   LLVMValueRef zero = x.ci64(0), perTile = x.ci64(size_t(C) * kFields);
@@ -63,9 +74,9 @@ class RolledCircuit : public RollTables {
   LLVMValueRef setupEnd = nullptr;
   // The tables as constants of the module.
   LLVMValueRef fields = nullptr, inputTable = nullptr, inputStart = nullptr, sliceTable = nullptr, sliceStart = nullptr;
-  LLVMValueRef memoryTable = nullptr, modeTable = nullptr;
+  LLVMValueRef memoryTable = nullptr, modeTable = nullptr, cacheStart = nullptr;
   std::vector<LLVMValueRef> groupRange, groupColumns;
-  std::vector<LongTables> longTables{kTargets};
+  std::vector<LongTables> longTables = std::vector<LongTables>(kTargets);
   LLVMValueRef copyTable[2][3] = {};
 };
 
@@ -307,14 +318,7 @@ void RolledCircuit::addGroups(const Writer& w, LLVMValueRef t2, LLVMValueRef t21
       LLVMValueRef row = column(0), sum = g.goesOn     ? read(to[g.target], 0, row)
                                           : g.fromZero ? x.constF(0.0, W)
                                                        : nullptr;
-      for (uint32_t c = 0; c < g.terms; ++c) {
-        LLVMValueRef v = read(results, c + 1, column(c + 1));
-        const bool negative = g.signs >> c & 1;
-        if (!sum)
-          sum = negative ? x.fp(LLVMBuildFNeg(b, v, "")) : v;
-        else
-          sum = x.fp((negative ? LLVMBuildFSub : LLVMBuildFAdd)(b, sum, v, ""));
-      }
+      for (uint32_t c = 0; c < g.terms; ++c) sum = plus(sum, read(results, c + 1, column(c + 1)), g.signs >> c & 1);
       if (!sum) sum = x.constF(0.0, W);
       if (slice(0))
         w.store(sum, w.at(x.f64, to[g.target], row), 8);
@@ -426,182 +430,214 @@ void RolledCircuit::scalarKernel(Pass pass) {
   (resistOnly ? out.resist : out.nodes) = w.fn;
 }
 
-// (n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs): a circuit per lane, so that every
-// table names whole vectors.
+// A group of W circuits, one per lane: so every table names whole vectors.
+struct RolledCircuit::Batch {
+  const Writer& w;
+  LLVMValueRef i = nullptr;                          // the group's first circuit
+  LLVMValueRef next = nullptr, firstCell = nullptr;  // of the tile: the one after it; its first cell of the cache
+  LLVMValueRef V, cache, accepted, coming;
+  std::array<LLVMValueRef, kTargets> to;
+  LLVMValueRef in, results, cells, before, after, held;  // vectors
+  LLVMTypeRef vec;
+
+  LLVMValueRef wide(LLVMValueRef k) const { return LLVMBuildMul(w.b, k, w.x.ci64(w.W), ""); }
+  LLVMValueRef own(LLVMValueRef buffer, LLVMValueRef k) const { return w.at(w.x.f64, buffer, wide(k)); }
+  LLVMValueRef column(LLVMValueRef base, LLVMValueRef k) const {  // &X[k * stride + i]
+    return w.at(w.x.f64, base, w.add(LLVMBuildMul(w.b, k, LLVMGetParam(w.fn, 1), ""), i));
+  }
+  void copy(LLVMValueRef from, LLVMValueRef into) const { w.store(w.load(vec, from, 8), into, 8); }
+  template <class Body>
+  void lanes(Body&& body) const {
+    w.loop(w.x.ci64(0), w.x.ci64(w.W), 1, "lane", body);
+  }
+};
+
+// (n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs)
 void RolledCircuit::batchKernel() {
   Writer w =
       function("_eval_nodes_batch", x.i32,
                {x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr});
-  const LLVMTypeRef vec = x.vec(W);
-  LLVMValueRef stride = LLVMGetParam(w.fn, 1), V = LLVMGetParam(w.fn, 2), cache = LLVMGetParam(w.fn, 4),
-               accepted = LLVMGetParam(w.fn, 11), coming = LLVMGetParam(w.fn, 12);
-  LLVMValueRef to[kTargets] = {LLVMGetParam(w.fn, 7), LLVMGetParam(w.fn, 8), LLVMGetParam(w.fn, 9),
-                               LLVMGetParam(w.fn, 10)};
-  auto wide = [&](LLVMValueRef k) {
-    return LLVMBuildMul(b, k, x.ci64(W), "");
-  };
   auto buffer = [&](uint64_t n, const char* label) {
     LLVMValueRef a = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<uint64_t>(n, 1) * W), label);
     LLVMSetAlignment(a, 64);
     return a;
   };
-  auto own = [&](LLVMValueRef base, LLVMValueRef k) {
-    return w.at(x.f64, base, wide(k));
+  auto param = [&](unsigned k) {
+    return LLVMGetParam(w.fn, k);
   };
-  LLVMValueRef in = buffer(mostInputs, "inputs"), results = buffer(mostOut, "results"),
-               cells = buffer(mostCache, "cells"), before = buffer(mostMemory, "before"),
-               after = buffer(mostMemory, "after"), held = buffer(W, "held");
-  LLVMValueRef cacheStart = x.table(cacheFrom, ".cache.tile");
-  std::vector<uint32_t> cards[2];
-  for (int q = 0; q < 2; ++q)
-    for (uint32_t e = 0; e < E; ++e)
-      if (carded[q][e]) cards[q].push_back(e);
-  w.loop(zero, LLVMGetParam(w.fn, 0), W, "circuits", [&](LLVMValueRef i) {
-    auto column = [&](LLVMValueRef base, LLVMValueRef k) {
-      return w.at(x.f64, base, w.add(LLVMBuildMul(b, k, stride, ""), i));
-    };
-    auto copy = [&](LLVMValueRef from, LLVMValueRef into) {
-      w.store(w.load(vec, from, 8), into, 8);
-    };
+  Batch at{.w = w,
+           .V = param(2),
+           .cache = param(4),
+           .accepted = param(11),
+           .coming = param(12),
+           .to = {param(7), param(8), param(9), param(10)},
+           .in = buffer(mostInputs, "inputs"),
+           .results = buffer(mostOut, "results"),
+           .cells = buffer(mostCache, "cells"),
+           .before = buffer(mostMemory, "before"),
+           .after = buffer(mostMemory, "after"),
+           .held = buffer(W, "held"),
+           .vec = x.vec(W)};
+  cacheStart = x.table(cacheFrom, ".cache.tile");
+  w.loop(zero, param(0), W, "circuits", [&](LLVMValueRef i) {
+    at.i = i;
     if (std::ranges::contains(written, 0))
       w.loop(zero, x.ci64(target.state), 1, "state",
-             [&](LLVMValueRef k) { copy(column(accepted, k), column(coming, k)); });
+             [&](LLVMValueRef k) { at.copy(at.column(at.accepted, k), at.column(at.coming, k)); });
     if (F) {
       w.loop(zero, x.ci64(F), 1, "flow", [&](LLVMValueRef f) {
-        copy(column(V, w.add(f, x.ci64(target.nets))), own(results, w.add(f, x.ci64(flowsAt))));
+        at.copy(at.column(at.V, w.add(f, x.ci64(target.nets))), at.own(at.results, w.add(f, x.ci64(flowsAt))));
       });
-      w.store(x.constF(1.0, W), own(results, x.ci64(flowsAt + F)), 8);
+      w.store(x.constF(1.0, W), at.own(at.results, x.ci64(flowsAt + F)), 8);
     }
     w.loop(zero, x.ci64(tiles), 1, "tile", [&](LLVMValueRef t) {
-      LLVMValueRef next = w.add(t, x.ci64(1)), firstCell = w.word(cacheStart, t);
-      auto lanes = [&](auto&& body) {
-        w.loop(zero, x.ci64(W), 1, "lane", body);
-      };
-      w.loop(w.word(sliceStart, t), w.word(sliceStart, next), 2, "slices", [&](LLVMValueRef k) {
-        LLVMValueRef into = w.word(sliceTable, k), from = w.word(sliceTable, w.add(k, x.ci64(1)));
-        lanes([&](LLVMValueRef l) { copy(column(V, w.add(from, l)), own(in, w.add(into, l))); });
-      });
-      w.loop(w.word(inputStart, t), w.word(inputStart, next), W + 1, "inputs", [&](LLVMValueRef k) {
-        LLVMValueRef into = w.word(inputTable, k);
-        lanes([&](LLVMValueRef l) {
-          copy(column(V, w.word(inputTable, w.add(w.add(k, l), x.ci64(1)))), own(in, w.add(into, l)));
-        });
-      });
-      for (uint32_t c = 0; c < C; ++c) {
-        const RollClass& r = plan.classes[c];
-        LLVMValueRef base = w.add(LLVMBuildMul(b, t, perTile, ""), x.ci64(size_t(c) * kFields));
-        auto get = [&](Field k) {
-          return w.word(fields, w.add(base, x.ci64(k)));
-        };
-        LLVMValueRef count = get(Count);
-        LLVMBasicBlockRef run = w.block("class"), skip = w.block("next");
-        LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, count, zero, ""), run, skip);
-        LLVMPositionBuilderAtEnd(b, run);
-        // What the class reads of the cache: what its set-up computed, seldom the card itself.
-        const bool readsCard = LLVMGetFirstUse(LLVMGetParam(evaluated[c].nodes, 3)) != nullptr;
-        w.loop(get(readsCard ? Card : Cache),
-               w.add(get(Cache), LLVMBuildMul(b, count, x.ci64(evaluated[c].numCache), "")), 1, "cell",
-               [&](LLVMValueRef k) { copy(column(cache, k), own(cells, LLVMBuildSub(b, k, firstCell, ""))); });
-        LLVMValueRef variables[2] = {own(before, get(Memory)), own(after, get(Memory))};
-        auto memory = [&](const std::vector<uint8_t>& which, auto&& body) {  // (place in the tile's arrays, cell)
-          for (size_t k = 0; k < which.size(); ++k)
-            if (which[k])
-              w.loop(zero, get(Own), 1, "variable", [&](LLVMValueRef j) {
-                j = w.add(LLVMBuildMul(b, count, x.ci64(k), ""), j);
-                body(j, w.word(memoryTable, w.add(get(MemoryFrom), j)));
-              });
-        };
-        memory(r.loads, [&](LLVMValueRef j, LLVMValueRef cell) { copy(column(accepted, cell), own(variables[0], j)); });
-        auto cell = [&](Field k) {
-          return own(cells, LLVMBuildSub(b, get(k), firstCell, ""));
-        };
-        LLVMValueRef args[] = {wide(get(Own)),
-                               wide(count),
-                               own(in, get(Inputs)),
-                               cell(Card),
-                               cell(Cache),
-                               LLVMGetParam(w.fn, 5),
-                               LLVMGetParam(w.fn, 6),
-                               own(results, get(Res)),
-                               own(results, get(Chg)),
-                               own(results, get(Jr)),
-                               own(results, get(Jq)),
-                               variables[0],
-                               variables[1],
-                               LLVMConstNull(x.ptr)};
-        LLVMBuildCall2(b, LLVMGlobalGetValueType(evaluated[c].nodes), evaluated[c].nodes, args, 14, "");
-        memory(r.stores, [&](LLVMValueRef j, LLVMValueRef cell) { copy(own(variables[1], j), column(coming, cell)); });
-        LLVMBuildBr(b, skip);
-        LLVMPositionBuilderAtEnd(b, skip);
-      }
+      at.next = w.add(t, x.ci64(1)), at.firstCell = w.word(cacheStart, t);
+      fetchInputs(at, t);
+      for (uint32_t c = 0; c < C; ++c) runClass(at, t, c);
       LLVMValueRef t2 = LLVMBuildMul(b, t, x.ci64(2), ""), t21 = w.add(t2, x.ci64(1));
-      for (size_t k = 0; k < groups.size(); ++k) {
-        const Group& g = groups[k];
-        if (!to[g.target]) continue;
-        w.loop(w.word(groupRange[k], t2), w.word(groupRange[k], t21), 1, "sum", [&](LLVMValueRef v) {
-          LLVMValueRef line = w.at(x.i32, groupColumns[k], LLVMBuildMul(b, v, x.ci64(g.words), ""));
-          // A row can stand in several lanes, and is added to once: what it held first.
-          if (g.goesOn)
-            lanes([&](LLVMValueRef l) {
-              copy(column(to[g.target], g.slices & 1 ? w.add(w.word(line, zero), l) : w.word(line, l)), own(held, l));
-            });
-          lanes([&](LLVMValueRef l) {
-            uint32_t word = 0;
-            auto number = [&](uint32_t c) {
-              const bool slice = g.slices >> c & 1;
-              LLVMValueRef p = w.word(line, slice ? x.ci64(word) : w.add(l, x.ci64(word)));
-              word += slice ? 1 : W;
-              return slice ? w.add(p, l) : p;
-            };
-            LLVMValueRef row = number(0), sum = g.goesOn     ? w.load(vec, own(held, l), 8)
-                                                : g.fromZero ? x.constF(0.0, W)
-                                                             : nullptr;
-            for (uint32_t c = 0; c < g.terms; ++c) {
-              LLVMValueRef q = w.load(vec, own(results, number(c + 1)), 8);
-              const bool negative = g.signs >> c & 1;
-              if (!sum)
-                sum = negative ? x.fp(LLVMBuildFNeg(b, q, "")) : q;
-              else
-                sum = x.fp((negative ? LLVMBuildFSub : LLVMBuildFAdd)(b, sum, q, ""));
-            }
-            w.store(sum ? sum : x.constF(0.0, W), column(to[g.target], row), 8);
-          });
-        });
-      }
-      addLongRows(w, t2, t21, to, vec, [&](LLVMValueRef p) { return own(results, p); }, column);
+      for (size_t k = 0; k < groups.size(); ++k)
+        if (at.to[groups[k].target]) addGroup(at, t2, t21, k);
+      addLongRows(
+          w, t2, t21, at.to, at.vec, [&](LLVMValueRef p) { return at.own(at.results, p); },
+          [&](LLVMValueRef base, LLVMValueRef row) { return at.column(base, row); });
     });
-    for (int q = 0; q < 2; ++q)
-      if (!cards[q].empty()) {
-        LLVMValueRef which = x.table(cards[q], ".card.batch");
-        w.loop(zero, x.ci64(cards[q].size()), 1, "card", [&](LLVMValueRef k) {
-          LLVMValueRef e = w.word(which, k);
-          copy(column(cache, w.add(e, x.ci64(cardCells[q]))), column(to[ToJr + q], e));
-        });
-      }
+    copyCardEntries(at);
   });
-  if (!modes.empty() || noiseSources) {  // each circuit's own environment, if there are any
-    LLVMValueRef envs = LLVMGetParam(w.fn, 13), some = LLVMBuildICmp(b, LLVMIntNE, envs, LLVMConstNull(x.ptr), "");
-    auto one = [&](size_t n, const char* label) {
-      return LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<size_t>(n, 1)), label);
-    };
-    LLVMValueRef v = one(target.nets + target.flows, "v"), P = one(m.params.size(), "P"),
-                 state = one(target.state, "state");
-    w.loop(zero, LLVMBuildSelect(b, some, LLVMGetParam(w.fn, 0), zero, ""), 1, "environment", [&](LLVMValueRef i) {
-      auto fetch = [&](size_t n, LLVMValueRef from, LLVMValueRef into) {
-        w.loop(zero, x.ci64(noiseSources ? n : 0), 1, "fetch", [&](LLVMValueRef k) {
-          w.store(w.load(x.f64, w.at(x.f64, from, w.add(LLVMBuildMul(b, k, stride, ""), i)), 8), w.at(x.f64, into, k),
-                  8);
-        });
-      };
-      fetch(target.nets + target.flows, V, v);
-      fetch(input.params == kNone32 ? m.params.size() : input.params, LLVMGetParam(w.fn, 3), P);
-      fetch(target.state, accepted, state);
-      tellHost(w, w.at(x.i8, envs, LLVMBuildMul(b, i, x.ci64(sizeof(vams_env)), "")), v, P, LLVMGetParam(w.fn, 5),
-               LLVMGetParam(w.fn, 6), state);
-    });
-  }
+  if (!modes.empty() || noiseSources) tellHosts(w);
   LLVMBuildRet(b, x.ci32(0));
   out.batch = w.fn;
+}
+
+void RolledCircuit::fetchInputs(const Batch& at, LLVMValueRef t) {
+  const Writer& w = at.w;
+  w.loop(w.word(sliceStart, t), w.word(sliceStart, at.next), 2, "slices", [&](LLVMValueRef k) {
+    LLVMValueRef into = w.word(sliceTable, k), from = w.word(sliceTable, w.add(k, x.ci64(1)));
+    at.lanes([&](LLVMValueRef l) { at.copy(at.column(at.V, w.add(from, l)), at.own(at.in, w.add(into, l))); });
+  });
+  w.loop(w.word(inputStart, t), w.word(inputStart, at.next), W + 1, "inputs", [&](LLVMValueRef k) {
+    LLVMValueRef into = w.word(inputTable, k);
+    at.lanes([&](LLVMValueRef l) {
+      at.copy(at.column(at.V, w.word(inputTable, w.add(w.add(k, l), x.ci64(1)))), at.own(at.in, w.add(into, l)));
+    });
+  });
+}
+
+void RolledCircuit::runClass(const Batch& at, LLVMValueRef t, uint32_t c) {
+  const Writer& w = at.w;
+  const RollClass& r = plan.classes[c];
+  LLVMValueRef base = w.add(LLVMBuildMul(b, t, perTile, ""), x.ci64(size_t(c) * kFields));
+  auto get = [&](Field k) {
+    return w.word(fields, w.add(base, x.ci64(k)));
+  };
+  LLVMValueRef count = get(Count);
+  LLVMBasicBlockRef run = w.block("class"), skip = w.block("next");
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, count, zero, ""), run, skip);
+  LLVMPositionBuilderAtEnd(b, run);
+  // What the class reads of the cache: what its set-up computed, seldom the card itself.
+  const bool readsCard = LLVMGetFirstUse(LLVMGetParam(evaluated[c].nodes, 3)) != nullptr;
+  w.loop(get(readsCard ? Card : Cache), w.add(get(Cache), LLVMBuildMul(b, count, x.ci64(evaluated[c].numCache), "")), 1,
+         "cell", [&](LLVMValueRef k) {
+           at.copy(at.column(at.cache, k), at.own(at.cells, LLVMBuildSub(b, k, at.firstCell, "")));
+         });
+  LLVMValueRef variables[2] = {at.own(at.before, get(Memory)), at.own(at.after, get(Memory))};
+  auto memory = [&](const std::vector<uint8_t>& which, auto&& body) {  // (place in the tile's arrays, cell)
+    for (size_t k = 0; k < which.size(); ++k)
+      if (which[k])
+        w.loop(zero, get(Own), 1, "variable", [&](LLVMValueRef j) {
+          j = w.add(LLVMBuildMul(b, count, x.ci64(k), ""), j);
+          body(j, w.word(memoryTable, w.add(get(MemoryFrom), j)));
+        });
+  };
+  auto cellsAt = [&](Field k) {
+    return at.own(at.cells, LLVMBuildSub(b, get(k), at.firstCell, ""));
+  };
+  memory(r.loads,
+         [&](LLVMValueRef j, LLVMValueRef cell) { at.copy(at.column(at.accepted, cell), at.own(variables[0], j)); });
+  LLVMValueRef args[] = {at.wide(get(Own)),
+                         at.wide(count),
+                         at.own(at.in, get(Inputs)),
+                         cellsAt(Card),
+                         cellsAt(Cache),
+                         LLVMGetParam(w.fn, 5),
+                         LLVMGetParam(w.fn, 6),
+                         at.own(at.results, get(Res)),
+                         at.own(at.results, get(Chg)),
+                         at.own(at.results, get(Jr)),
+                         at.own(at.results, get(Jq)),
+                         variables[0],
+                         variables[1],
+                         LLVMConstNull(x.ptr)};
+  LLVMBuildCall2(b, LLVMGlobalGetValueType(evaluated[c].nodes), evaluated[c].nodes, args, 14, "");
+  memory(r.stores,
+         [&](LLVMValueRef j, LLVMValueRef cell) { at.copy(at.own(variables[1], j), at.column(at.coming, cell)); });
+  LLVMBuildBr(b, skip);
+  LLVMPositionBuilderAtEnd(b, skip);
+}
+
+void RolledCircuit::addGroup(const Batch& at, LLVMValueRef t2, LLVMValueRef t21, size_t k) {
+  const Writer& w = at.w;
+  const Group& g = groups[k];
+  LLVMValueRef to = at.to[g.target];
+  w.loop(w.word(groupRange[k], t2), w.word(groupRange[k], t21), 1, "sum", [&](LLVMValueRef v) {
+    LLVMValueRef line = w.at(x.i32, groupColumns[k], LLVMBuildMul(b, v, x.ci64(g.words), ""));
+    // A row can stand in several lanes, and is added to once: what it held first.
+    if (g.goesOn)
+      at.lanes([&](LLVMValueRef l) {
+        at.copy(at.column(to, g.slices & 1 ? w.add(w.word(line, zero), l) : w.word(line, l)), at.own(at.held, l));
+      });
+    at.lanes([&](LLVMValueRef l) {
+      uint32_t word = 0;
+      auto number = [&](uint32_t c) {
+        const bool slice = g.slices >> c & 1;
+        LLVMValueRef p = w.word(line, slice ? x.ci64(word) : w.add(l, x.ci64(word)));
+        word += slice ? 1 : W;
+        return slice ? w.add(p, l) : p;
+      };
+      LLVMValueRef row = number(0);
+      LLVMValueRef sum = g.goesOn ? w.load(at.vec, at.own(at.held, l), 8) : g.fromZero ? x.constF(0.0, W) : nullptr;
+      for (uint32_t c = 0; c < g.terms; ++c)
+        sum = plus(sum, w.load(at.vec, at.own(at.results, number(c + 1)), 8), g.signs >> c & 1);
+      w.store(sum ? sum : x.constF(0.0, W), at.column(to, row), 8);
+    });
+  });
+}
+
+void RolledCircuit::copyCardEntries(const Batch& at) {
+  const Writer& w = at.w;
+  for (int q = 0; q < 2; ++q) {
+    std::vector<uint32_t> cards;
+    for (uint32_t e = 0; e < E; ++e)
+      if (carded[q][e]) cards.push_back(e);
+    if (cards.empty()) continue;
+    LLVMValueRef which = x.table(cards, ".card.batch");
+    w.loop(zero, x.ci64(cards.size()), 1, "card", [&](LLVMValueRef k) {
+      LLVMValueRef e = w.word(which, k);
+      at.copy(at.column(at.cache, w.add(e, x.ci64(cardCells[q]))), at.column(at.to[ToJr + q], e));
+    });
+  }
+}
+
+// Each circuit's own environment, if there are any.
+void RolledCircuit::tellHosts(const Writer& w) {
+  LLVMValueRef envs = LLVMGetParam(w.fn, 13), some = LLVMBuildICmp(b, LLVMIntNE, envs, LLVMConstNull(x.ptr), "");
+  auto one = [&](size_t n, const char* label) {
+    return LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<size_t>(n, 1)), label);
+  };
+  LLVMValueRef v = one(target.nets + target.flows, "v"), P = one(m.params.size(), "P"),
+               state = one(target.state, "state");
+  w.loop(zero, LLVMBuildSelect(b, some, LLVMGetParam(w.fn, 0), zero, ""), 1, "environment", [&](LLVMValueRef i) {
+    auto fetch = [&](size_t n, unsigned from, LLVMValueRef into) {
+      w.loop(zero, x.ci64(noiseSources ? n : 0), 1, "fetch", [&](LLVMValueRef k) {
+        LLVMValueRef column = w.add(LLVMBuildMul(b, k, LLVMGetParam(w.fn, 1), ""), i);
+        w.store(w.load(x.f64, w.at(x.f64, LLVMGetParam(w.fn, from), column), 8), w.at(x.f64, into, k), 8);
+      });
+    };
+    fetch(target.nets + target.flows, 2, v);
+    fetch(input.params == kNone32 ? m.params.size() : input.params, 3, P);
+    fetch(target.state, 11, state);
+    tellHost(w, w.at(x.i8, envs, LLVMBuildMul(b, i, x.ci64(sizeof(vams_env)), "")), v, P, LLVMGetParam(w.fn, 5),
+             LLVMGetParam(w.fn, 6), state);
+  });
 }
 
 }  // namespace

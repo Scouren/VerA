@@ -239,14 +239,17 @@ size_t instructionCount(LLVMValueRef function);
 // A function with this attribute is never cut into parts (splitLargeFunctions).
 inline constexpr std::string_view kWholeFunction = "vamsc-whole";
 bool wholeFunction(LLVMValueRef function);
+// No SLP vectoriser (it leaves functions with this attribute alone, in every LLVM); gone again before code generation
+// (llvm_compile.cpp).
+inline constexpr std::string_view kNoVectoriser = "noimplicitfloat";
 // A long function that runs a few times per analysis: a module of its own, optimised lightly and compiled to
 // machine code without a register allocator that takes seconds for it (llvm_partition.cpp, llvm_compile.cpp).
+inline constexpr std::string_view kColdFunction = "vamsc-cold";
+bool coldFunction(LLVMValueRef function);
 // Straight code that runs once per instance and card (<m>_setup_env): cut from kSetupLimit instructions on, into
 // parts of about kSetupChunk. LLVM's time for one block of 19,000 (BSIM4) grows faster than its length, and the
 // parts are modules that compile next to each other; that their values go through memory costs nothing that counts.
 inline constexpr std::string_view kSetupFunction = "vamsc-setup";
-inline constexpr std::string_view kColdFunction = "vamsc-cold";
-bool coldFunction(LLVMValueRef function);
 // A kernel of a digital design: cut from kCycleLimit instructions on, into parts of about kCycleChunk. The values it holds in registers are what makes it
 // fast, and it is many short blocks: up to there the cut saves no time (docs/notes/digital-cover.md).
 inline constexpr std::string_view kCycleFunction = "vamsc-cycle";

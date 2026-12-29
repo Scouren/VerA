@@ -260,6 +260,29 @@ TEST(a_program_refuses_a_parameter_that_is_no_number) {
   fs::remove_all(dir);
 }
 
+TEST(a_mixed_program_refuses_a_parameter_its_digital_half_has_read) {
+  // The digital half was elaborated with W = 4 when the program was built: another W for the analog half alone is wrong.
+  namespace fs = std::filesystem;
+  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-mixed-param-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const std::string src = (dir / "p.vams").string(), exe = (dir / "p").string();
+  std::ofstream(src) << "//! solve\n//! time 0\n" << kPrelude
+                     << "module p(a);\n  inout a;\n  electrical a;\n  parameter integer W = 4;\n"
+                        "  parameter real r = 2;\n  reg [W-1:0] q;\n  initial q = W;\n"
+                        "  analog I(a) <+ V(a)/r + W * q[0];\nendmodule\n";
+  std::string out, err;
+  const std::vector<std::string> args{"--emit=exe", "-O0", "-o", exe, src};
+  CHECK_EQ(runCompiler(parseArgs(args).value(), out, err), 0);
+  auto status = [&](const std::string& setting) {
+    const int raw = std::system((exe + " --param " + setting + " >/dev/null 2>&1").c_str());
+    return WIFEXITED(raw) ? WEXITSTATUS(raw) : -1;
+  };
+  CHECK_EQ(status("W=4"), 0);
+  CHECK_EQ(status("r=3"), 0);
+  CHECK_EQ(status("W=6"), 2);
+  fs::remove_all(dir);
+}
+
 TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
   namespace fs = std::filesystem;
   fs::path dir = fs::temp_directory_path() / ("vamsc-ut-" + std::to_string(getpid()));

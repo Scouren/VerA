@@ -111,6 +111,7 @@ bool flattenUnit(Compilation& c) {
   hier::collectBenchParams(c);
   if (mixed::wantsSplit(c)) {
     const std::string unknown = hier::addTestbenchOverrides(c);  // for both halves
+    hier::collectShapeNames(c, true);
     mixed::split(c);
     if (mixed::digitalOnly(c)) {  // the digital simulator has checked it all
       if (!unknown.empty()) c.usageError = "the design has no parameter `" + unknown + "` at its top";

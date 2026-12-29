@@ -659,7 +659,9 @@ Problem combinationProblem(const Options& o) {
     return "a VPI application (--vpi) runs in `--run` or in a program (--emit=exe), not in a library or another output";
   if (!o.vpiSystf.empty() && o.emit != EmitKind::Executable)
     return "--vpi-systf needs --emit=exe: it names the tasks of an application that only the program loads";
-  if (emits && (dumps || o.stopAfterSet))
+  const bool programText = o.emit == EmitKind::Executable && o.dump.starts_with("llvm") && o.passes.dumpAfter.empty() &&
+                           o.evalPoint.empty() && !o.stopAfterSet;  // of Verilog
+  if (emits && !programText && (dumps || o.stopAfterSet))
     return "--emit writes an output; it cannot be combined with --stop-after, --dump, --dump-after or --eval, which "
            "stop before that";
   if (o.run && dumps) return "--run cannot be combined with --dump, --dump-after or --eval, which stop before a run";

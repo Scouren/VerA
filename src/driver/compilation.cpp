@@ -92,6 +92,9 @@ std::string inputsError(const Options& o) {
   if (verilog && output && !o.runParams.empty())
     return "--param sets a parameter of an analog module; `" + o.inputs[0] +
            "` is Verilog, whose top parameters a `defparam` or an instance sets";
+  if (!verilog && o.emit != EmitKind::None && !o.dump.empty())
+    return "--emit writes an output; with --dump=" + o.dump + " it is for the program of a Verilog design (`" +
+           o.inputs[0] + "` is not Verilog: leave --emit out)";
   if (verilog && !o.runTolerance.empty())
     return "--tolerance controls the analog time step; `" + o.inputs[0] + "` is Verilog";
   if (output)
@@ -122,7 +125,8 @@ int checkVerilog(Options options, std::string& out, std::string& err, bool stder
                            : !options.evalPoint.empty() ? "--eval"
                                                         : "";
   if (!form.empty()) {
-    err += "vamsc: " + form + ": this form exists for analog modules, `" + options.inputs[0] + "` is Verilog\n";
+    err += "vamsc: " + form + ": this form exists for analog modules, `" + options.inputs[0] + "` is Verilog" +
+           (form.starts_with("--dump=llvm") ? " (its program's: add --emit=exe)\n" : "\n");
     return 2;
   }
   options.stopAfter = Stage::Elab;

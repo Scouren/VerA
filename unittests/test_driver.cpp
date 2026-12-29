@@ -109,6 +109,9 @@ TEST(options_that_do_not_fit_the_inputs_are_refused) {
   CHECK(err.find("defparam") != std::string::npos);
   CHECK_EQ(run({"--run", "--tolerance", "reltol=1e-3", "m.v"}, kVerilog), 2);
   CHECK_EQ(run({"--gpu=nvptx64", "m.v"}, kVerilog), 2);
+  CHECK_EQ(run({"--emit=exe", "--dump=llvm", "m.va"}, kVerilog, nullptr, &err), 2);
+  CHECK_EQ(run({"--dump=llvm", "m.v"}, kVerilog, nullptr, &err), 2);
+  CHECK(err.find("add --emit=exe") != std::string::npos);
   CHECK_EQ(run({"--run", "m.v", "n.va"}, kVerilog, nullptr, &err), 2);
   CHECK(err.find("-x verilog-ams") != std::string::npos);
   CHECK_EQ(run({"--run", "--vpi-testbench=/no/such/file.c", "m.va"}, kVerilog), 2);

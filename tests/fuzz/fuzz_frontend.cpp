@@ -112,9 +112,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     DiagSink d1, d2;
     RawTokens fast, reference;
     std::string best = simd::kernels().name;
-    lex(sm, file, LexOptions{}, d1, fast);
+    lex(sm, file, d1, fast);
     simd::selectKernels("scalar");
-    lex(sm, file, LexOptions{}, d2, reference);
+    lex(sm, file, d2, reference);
     simd::selectKernels(best);
     check(fast.size() == reference.size() && d1.all().size() == d2.all().size() &&
               std::memcmp(fast.toks.col<RawTokens::Kind>(), reference.toks.col<RawTokens::Kind>(), fast.size()) == 0 &&
@@ -201,7 +201,7 @@ int main(int argc, char** argv) {
     }
   for (const TokenInfo& t : kTokenInfo)
     if (!t.spelling.empty()) dictionary.emplace_back(t.spelling);
-  for (const DirectiveInfo& d : kDirectives) dictionary.push_back("`" + std::string(d.spelling));
+  for (const std::string_view directive : kDirectives) dictionary.push_back("`" + std::string(directive));
   for (const BuiltinInfo& b : kBuiltins) dictionary.emplace_back(b.spelling);
   if (corpus.empty()) {
     std::cerr << "vamsc-fuzz-smoke: no seed files under " << root << "/tests\n";

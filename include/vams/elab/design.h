@@ -139,10 +139,10 @@ struct Param {
   bool isLocal = false, isReal = false, isSigned = false, isString = false,
        stringType = false;  // stringType: `parameter string`
   bool hasRange = false, typed = false, resolved = false, specparam = false;
-  bool fromSimulator =
-      false;  // its value comes from $simparam (LRM 9.15): not known here, `value` and `real` say nothing
-  bool presetDefparam =
-      false;  // set by a defparam reached after it (Elaborator::presetDefparams): its value is the elaborated one
+  // its value comes from $simparam (LRM 9.15): not known here, `value` and `real` say nothing
+  bool fromSimulator = false;
+  // set by a defparam reached after it (Elaborator::presetDefparams): its value is the elaborated one
+  bool presetDefparam = false;
   Dim range;
   LogicVec value;           // when !isReal
   double real = 0.0;        // when isReal
@@ -247,8 +247,8 @@ struct Scope {
   bool automatic = false;
   int8_t timeUnit = 0, timePrec = 0;  // powers of ten, in seconds: `timescale 1ns/10ps -> -9, -11
   bool hasTimescale = false;
-  uint8_t unconnectedDrive =
-      0;  // a module instance: `unconnected_drive in force at its module (19.9): 0 none, 1 pull0, 2 pull1
+  // a module instance: `unconnected_drive in force at its module (19.9): 0 none, 1 pull0, 2 pull1
+  uint8_t unconnectedDrive = 0;
   // Annex D: the directives in force at a module (informative).
   uint8_t delayMode = 0;           // `delay_mode_*: 0 none, 1 path, 2 distributed, 3 unit, 4 zero
   int16_t triregStrength = -1;     // `default_trireg_strength 0 to 250, -1: none
@@ -302,10 +302,13 @@ struct Item {
   enum Kind : uint8_t {
     Process,  // node: InitialBlock or AlwaysBlock
     Assign,   // node: ContinuousAssign or AssignGroup
-    NetInit,  // node: the Declarator of `wire w = e;` (a continuous assignment, 6.1.1); aux: the Decl; aux2: its Strength node or 0
-    VarInit,      // node: the Declarator of `reg r = e;` (assigned as by an initial construct, 6.2.1); aux: the Decl
-    Gate,         // node: GateInst (clause 7)
-    UdpInstance,  // node: Instance of a primitive; aux: the Udp; aux2: its InstanceBody (0: every body of the statement)
+    // node: the Declarator of `wire w = e;` (a continuous assignment, 6.1.1); aux: the Decl; aux2: its Strength node
+    // or 0
+    NetInit,
+    VarInit,  // node: the Declarator of `reg r = e;` (assigned as by an initial construct, 6.2.1); aux: the Decl
+    Gate,     // node: GateInst (clause 7)
+    // node: Instance of a primitive; aux: the Udp; aux2: its InstanceBody (0: every body of the statement)
+    UdpInstance,
     ModuleInstance,  // node: InstanceBody; aux: the child module scope (Scope::bindings say what connects where)
     Specify,         // node: SpecifyBlock
     Analog,          // node: AnalogBlock (Verilog-AMS)
@@ -325,8 +328,8 @@ struct Udp {
   Bit initial = Bit::X;  // the `initial` statement of a sequential UDP
   bool hasInitial = false;
   std::vector<Symbol> portNames;  // output first
-  std::vector<std::string>
-      rows;  // one table row per entry, its symbols in order: "01:?:1", inputs then (state) then output
+  // one table row per entry, its symbols in order: "01:?:1", inputs then (state) then output
+  std::vector<std::string> rows;
   sim::UdpTable table;
   bool valid = false;  // the definition passed its checks
 };
@@ -383,8 +386,10 @@ enum class EOp : uint8_t {
   SysCall,  // a = system function id (elab/systf.h); b = extra -> [n, argument expr or Empty...]; c = syntax node
   Scope,    // a = scope id: only as an argument of a system task ($dumpvars(1, top.u))
   Empty,    // a blank argument of a system task
-  Resolve,  // a = extra -> [2n, (value, enable)...]: what a wire with n strong drivers has (7.9): the plan's own (dig/plan.h), of `assign` (enable: Empty) and bufif1;
-            // c = 1 where nobody drives something weaker pulls the net to 1, 2 to 0; 3 a `wand`, 4 a `wor` (4.6.2)
+  // a = extra -> [2n, (value, enable)...]: what a wire with n strong drivers has (7.9): the plan's own (dig/plan.h),
+  // of `assign` (enable: Empty) and bufif1; c = 1 where nobody drives something weaker pulls the net to 1, 2 to 0; 3
+  // a `wand`, 4 a `wor` (4.6.2)
+  Resolve,
 };
 enum : uint8_t {
   EF_Signed = 1,

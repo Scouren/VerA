@@ -1,4 +1,5 @@
-// The digital VPI host (digital_vpi.h). Callbacks (IEEE 1364-2005 27.33): what they watch, and the hooks through which the kernel calls them.
+// The digital VPI host (digital_vpi.h). Callbacks (IEEE 1364-2005 27.33): what they watch, and the hooks through
+// which the kernel calls them.
 #include "digital_vpi.h"
 
 namespace vams::dig {
@@ -40,8 +41,8 @@ void Sim::VpiHost::overrideDone(int32_t reason, Obj* stmt, Obj* what) {
     if (reason == cbForce) {
       if (stmt)
         activeForce[key] = stmt;
-      else
-        activeForce.erase(key);  // a force from the application replaces the statement's
+      else  // a force from the application replaces the statement's
+        activeForce.erase(key);
     } else if (reason == cbRelease) {
       activeForce.erase(key);
     } else if (reason == cbAssign) {
@@ -113,7 +114,8 @@ std::vector<uint8_t> Sim::VpiHost::strengthOfWatch(Obj* o) const {
   return n.first < it->second.size() ? std::vector<uint8_t>{it->second[n.first]} : std::vector<uint8_t>{};
 }
 
-// The declarations whose changes can change the value of `obj`. False: its changes cannot be watched, and why was reported.
+// The declarations whose changes can change the value of `obj`. False: its changes cannot be watched, and why was
+// reported.
 bool Sim::VpiHost::madeOf(Obj* obj, std::vector<uint32_t>& on) {
   auto expression = [&](uint32_t e) {
     s.collectReads(e, on);
@@ -378,8 +380,8 @@ void Sim::VpiHost::valueChanged(uint32_t number, uint32_t decl, uint32_t elem) {
       if (!isEvent && !differ(now, last)) continue;
       last = now;
       const std::string suffix = elemSuffix(id, e);
-      const int64_t index =
-          std::strtoll(suffix.c_str() + suffix.rfind('[') + 1, nullptr, 10);  // 27.33.1: of the rightmost range
+      // 27.33.1: of the rightmost range
+      const int64_t index = std::strtoll(suffix.c_str() + suffix.rfind('[') + 1, nullptr, 10);
       fireChange(cb, what, obj, static_cast<int32_t>(index), now, isSigned, kind);
       if (cb.removed || watches[number].cb != cb.id) return;
     }

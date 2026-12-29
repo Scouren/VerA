@@ -299,9 +299,9 @@ bool Elaborator::selectTops(std::vector<uint32_t>& tops, uint32_t& active) {
   return true;
 }
 
-// The top-level modules in the order in which they are elaborated: first those whose defparams name another one, so that
-// their overrides are known when that one is elaborated (12.2.1); then those of parameters only (a library of constants
-// that the others' parameter values read hierarchically, `h01_lib.tox`).
+// The top-level modules in the order in which they are elaborated: first those whose defparams name another one, so
+// that their overrides are known when that one is elaborated (12.2.1); then those of parameters only (a library of
+// constants that the others' parameter values read hierarchically, `h01_lib.tox`).
 std::vector<uint32_t> Elaborator::elaborationOrder(std::span<const uint32_t> tops) const {
   auto namesOtherTop = [&](uint32_t n) {
     for (uint32_t child : ast.list(NodeId(n))) {

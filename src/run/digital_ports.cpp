@@ -260,8 +260,8 @@ uint32_t Sim::wholeNet(uint32_t lval) {
   return lval;
 }
 
-// What a port expression (`.p({a, b[3]})`) is from inside: the direction of the names in it; mixed ones are joined bit to
-// bit, as an inout.
+// What a port expression (`.p({a, b[3]})`) is from inside: the direction of the names in it; mixed ones are joined
+// bit to bit, as an inout.
 elab::PortDir Sim::portExpressionDir(uint32_t child, uint32_t exprNode) {
   PortDir dir = PortDir::None;
   std::vector<uint32_t> stack{exprNode};
@@ -405,8 +405,8 @@ void Sim::joinOutput(const PortJoin& j) {
   if (port.obj != kNone32) assigns.back().pathOut = port.obj;
 }
 
-// Both sides are one net (12.3.9.3): the port is collapsed onto the actual. A select, a concatenation or a port expression
-// joins bit to bit, both ways, like a tran.
+// Both sides are one net (12.3.9.3): the port is collapsed onto the actual. A select, a concatenation or a port
+// expression joins bit to bit, both ways, like a tran.
 void Sim::joinInout(const PortJoin& j) {
   const uint32_t l = wholeNet(bindLval(j.parent, j.actual, true, false));
   if (isOneNet(j, l)) {
@@ -433,7 +433,8 @@ bool Sim::isOneNet(const PortJoin& j, uint32_t l) const {
          to.width == j.width;
 }
 
-// The connections of a module instance (12.3). The pairing of ports and connections is the elaborator's (Scope::bindings).
+// The connections of a module instance (12.3). The pairing of ports and connections is the elaborator's
+// (Scope::bindings).
 void Sim::bindPortConnections(uint32_t parent, uint32_t child) {
   const std::vector<PortInfo> ports = modulePorts[child];
   std::vector<uint32_t> actual(ports.size(), 0);

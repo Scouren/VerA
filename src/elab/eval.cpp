@@ -168,7 +168,8 @@ LogicVec ExprEval::evalVec(uint32_t id) {
     }
     case EOp::Repl: return lv::replicate(evalVec(e.b), e.a);
     case EOp::Resolve: {
-      // Per bit: somebody drives a strong 0 or 1; and (a bufif with an unknown enable, a driver with x) somebody may drive one or not.
+      // Per bit: somebody drives a strong 0 or 1; and (a bufif with an unknown enable, a driver with x) somebody may
+      // drive one or not.
       LogicVec r(e.width);
       const uint32_t words = r.words(), n = d_.extra[e.a];
       std::vector<uint64_t> s0(words, 0), s1(words, 0), p0(words, 0), p1(words, 0);

@@ -1,4 +1,5 @@
-// The digital VPI host (digital_vpi.h). Values and time: vpi_get_value, vpi_put_value, vpi_get_time (IEEE 1364-2005 27.14, 27.16, 27.32).
+// The digital VPI host (digital_vpi.h). Values and time: vpi_get_value, vpi_put_value, vpi_get_time (IEEE 1364-2005
+// 27.14, 27.16, 27.32).
 #include "digital_vpi.h"
 
 namespace vams::dig {

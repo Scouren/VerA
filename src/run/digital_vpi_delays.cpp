@@ -1,4 +1,5 @@
-// The digital VPI host (digital_vpi.h). Delays of nets, primitives and continuous assignments: vpi_get_delays, vpi_put_delays (IEEE 1364-2005 27.8, 27.29).
+// The digital VPI host (digital_vpi.h). Delays of nets, primitives and continuous assignments: vpi_get_delays,
+// vpi_put_delays (IEEE 1364-2005 27.8, 27.29).
 #include "digital_vpi.h"
 
 namespace vams::dig {

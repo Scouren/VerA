@@ -128,7 +128,8 @@ struct Sim : elab::ParamsetElab, Kernel {
   bool gateDelays(uint32_t node, const GateStatement& statement);
   void instanceTerminals(uint32_t body, std::vector<uint32_t>& terms, uint32_t& range) const;
   void bindGateInstance(uint32_t scope, uint32_t body, const GateStatement& statement);
-  // One port and its connection. An array of instances: which element of how many `child` is, counted from the left bound.
+  // One port and its connection. An array of instances: which element of how many `child` is, counted from the left
+  // bound.
   struct PortJoin {
     const elab::PortInfo& port;
     uint32_t parent, child;  // scopes
@@ -197,8 +198,8 @@ struct Sim : elab::ParamsetElab, Kernel {
   void compileCase(uint32_t scope, uint32_t node, Code& code);
   bool timingAllowed(uint32_t node, const char* what);
   bool continuousInFunction(uint32_t node);
-  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>
-      mtmDelays;  // with an application: a bound delay expression -> scope, its min:typ:max node
+  // with an application: a bound delay expression -> scope, its min:typ:max node
+  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> mtmDelays;
   uint32_t delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3],
                       bool structural = true);  // structural: `delay_mode_* applies (Annex D)
   bool delayModeDropsPaths(uint32_t scope) const {

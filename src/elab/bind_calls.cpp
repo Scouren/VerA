@@ -1,5 +1,5 @@
-// Binding calls (elab/elaborator.h): functions of the design (IEEE 1364-2005 10.4), system functions (clause 17) and the
-// analog math functions of Verilog-AMS (LRM 4.3).
+// Binding calls (elab/elaborator.h): functions of the design (IEEE 1364-2005 10.4), system functions (clause 17) and
+// the analog math functions of Verilog-AMS (LRM 4.3).
 #include <cmath>
 #include <utility>
 

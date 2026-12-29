@@ -1,5 +1,5 @@
-// The digital VPI host (digital_vpi.h): its life, the calls of an application's system tasks and functions (IEEE 1364-2005
-// 26.6.19, 27.34), vpi_control (27.5), and what Sim asks of it.
+// The digital VPI host (digital_vpi.h): its life, the calls of an application's system tasks and functions (IEEE
+// 1364-2005 26.6.19, 27.34), vpi_control (27.5), and what Sim asks of it.
 #include "digital_vpi.h"
 
 namespace vams::dig {
@@ -219,8 +219,8 @@ Value Sim::vpiCallFunction(uint32_t expr) {
     z.v = LogicVec(e.width);
     return z;
   };
-  Value outer =
-      vpi->sites[site].ret;  // of a call this one is inside of (a function that calls itself through the design)
+  // of a call this one is inside of (a function that calls itself through the design)
+  Value outer = vpi->sites[site].ret;
   vpi->sites[site].ret = zero();
   if (f.d.calltf) {
     vpi->callStack.push_back(site);

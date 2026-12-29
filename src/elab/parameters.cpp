@@ -1,5 +1,6 @@
-// Parameters and what overrides them (IEEE 1364-2005 4.10, 12.2, 12.8): the values of an instance's `#(...)`, defparams in the
-// order of the source text, those that are reached after their targets, and the system parameters of an instance (Verilog-AMS 6.3.6).
+// Parameters and what overrides them (IEEE 1364-2005 4.10, 12.2, 12.8): the values of an instance's `#(...)`,
+// defparams in the order of the source text, those that are reached after their targets, and the system parameters of
+// an instance (Verilog-AMS 6.3.6).
 #include <algorithm>
 #include <unordered_set>
 
@@ -236,8 +237,8 @@ void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> ite
   }
 }
 
-// The value of a parameter that a declaration, an instance or a defparam gives, evaluated as the declaration's type asks:
-// with a range or an integer type like an assignment to it (4.10.1, 5.4.1), else in the size of the value.
+// The value of a parameter that a declaration, an instance or a defparam gives, evaluated as the declaration's type
+// asks: with a range or an integer type like an assignment to it (4.10.1, 5.4.1), else in the size of the value.
 bool Elaborator::evalParam(const ParamType& type, bool specparam, const ParamSource& from, Param& p, ParamValue& out) {
   const NodeKind form = kind(unwrap(from.node));
   if (from.preset) {

@@ -304,8 +304,8 @@ void Elaborator::applyModifier(DataDecl& d, uint32_t modifier) {
   d.typeGiven = true;
 }
 
-// Whether a range names what its own declaration declares: that is not constant, and in a function or task a port shadows
-// what is outside it. Reported.
+// Whether a range names what its own declaration declares: that is not constant, and in a function or task a port
+// shadows what is outside it. Reported.
 bool Elaborator::rangeNamesDeclared(uint32_t decl, uint32_t rangeNode) {
   std::vector<Symbol> declaring;
   for (uint32_t c : ast.list(NodeId(decl)))
@@ -491,7 +491,8 @@ uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, b
     bool routinePort = sc.kind == ScopeKind::Function || sc.kind == ScopeKind::Task;
     if (portDecl && (o.isPort || routinePort) && !o.portDecl) {
       // The direction of a port that is in the port list (or was declared by its type first).
-      // A range that only the direction or only the discipline has is taken for both (VA0640, src/sema/port_ranges.cpp).
+      // A range that only the direction or only the discipline has is taken for both (VA0640,
+      // src/sema/port_ranges.cpp).
       o.dir = proto.dir;
       o.portDecl = true;
       o.isPort = true;
@@ -548,8 +549,8 @@ uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, b
       defaultCharge(o);
       o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
       if (proto.discipline.valid()) o.discipline = proto.discipline;  // `inout a; electrical a;`
-      const bool analogArgument =
-          sc.routine != kNone32 && routines[sc.routine].analog;  // Verilog-AMS 4.7.2.3: an array argument
+      // Verilog-AMS 4.7.2.3: an array argument
+      const bool analogArgument = sc.routine != kNone32 && routines[sc.routine].analog;
       if (!proto.dims.empty() && !analogArgument)
         errTok(DiagId::DigPortRule, nameTok)
             .arg(symText(name))

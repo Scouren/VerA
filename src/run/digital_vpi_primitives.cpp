@@ -1,4 +1,5 @@
-// The digital VPI host (digital_vpi.h). Gates, switches, UDP instances, their arrays (IEEE 1364-2005 26.6.13) and UDP definitions (26.6.14).
+// The digital VPI host (digital_vpi.h). Gates, switches, UDP instances, their arrays (IEEE 1364-2005 26.6.13) and UDP
+// definitions (26.6.14).
 #include "digital_vpi.h"
 
 namespace vams::dig {

@@ -49,8 +49,8 @@ class AnalogHost final : public Host, public RunObserver {
   struct Inst {
     std::string path, module, prefix, file;  // prefix: what the flat names of its own nets start with ("" for the top)
     uint32_t parent = UINT32_MAX, line = 0;
-    int32_t type =
-        vpiModule;       // or vpiGenScope, vpiNamedBegin; of a block, `module` is empty and `parent` the scope it is in
+    // or vpiGenScope, vpiNamedBegin; of a block, `module` is empty and `parent` the scope it is in
+    int32_t type = vpiModule;
     uint32_t node = 0;   // its declaration (moduleNode)
     std::string genvar;  // a block of a generate loop: ... and its value
     int64_t genvarValue = 0;
@@ -374,8 +374,8 @@ class AnalogHost final : public Host, public RunObserver {
   std::vector<ContribValue> contributions_;
   std::vector<ContribAt> contribAt_;  // per AMIR instruction
   std::vector<Local> locals_;
-  std::vector<std::pair<uint32_t, uint32_t>>
-      home_;  // flat net -> the local net whose name it has (kNone32: none), and which bit
+  // flat net -> the local net whose name it has (kNone32: none), and which bit
+  std::vector<std::pair<uint32_t, uint32_t>> home_;
   std::vector<BranchGroup> groups_;
   std::vector<uint32_t> hirBranch_;  // HModule::branches -> branches_
   double firstFreq_ = 0.0, lastFreq_ = -1.0;

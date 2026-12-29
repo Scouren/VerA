@@ -1,4 +1,5 @@
-// The digital VPI host (digital_vpi.h). Statements, event controls and event references on the syntax tree (IEEE 1364-2005 26.6.27 to 26.6.38), and the uses of an object.
+// The digital VPI host (digital_vpi.h). Statements, event controls and event references on the syntax tree (IEEE
+// 1364-2005 26.6.27 to 26.6.38), and the uses of an object.
 #include "digital_vpi.h"
 
 namespace vams::dig {

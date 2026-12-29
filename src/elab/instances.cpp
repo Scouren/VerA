@@ -1,5 +1,5 @@
-// Module instances (IEEE 1364-2005 12.1) and arrays of them (7.1.5): what an instance is bound to, its parameters and ports, then
-// the items of its module.
+// Module instances (IEEE 1364-2005 12.1) and arrays of them (7.1.5): what an instance is bound to, its parameters and
+// ports, then the items of its module.
 #include <bit>
 
 #include "vams/elab/elaborator.h"
@@ -172,8 +172,8 @@ void Elaborator::resolveAliasedOverrides(uint32_t scope, std::span<const uint32_
   }
 }
 
-// What can be said of a module instance once its items are elaborated: its ports have directions, and every override has
-// found its parameter.
+// What can be said of a module instance once its items are elaborated: its ports have directions, and every override
+// has found its parameter.
 void Elaborator::checkInstance(uint32_t scope) {
   // Every port needs a direction (12.3.3).
   for (const PortInfo& p : modulePorts[scope])

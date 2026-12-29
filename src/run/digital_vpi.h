@@ -1,7 +1,7 @@
 // The digital simulator as a VPI host (IEEE 1364-2005 clauses 26 and 27; the part without a simulator: src/vpi/vpi.h).
 //
-// One object, Sim::VpiHost, answers for a design that is interpreted (`vamsc --run`), compiled (src/run/program_vpi.h) or the
-// digital half of a mixed-signal one. Its functions are divided by subject:
+// One object, Sim::VpiHost, answers for a design that is interpreted (`vamsc --run`), compiled
+// (src/run/program_vpi.h) or the digital half of a mixed-signal one. Its functions are divided by subject:
 //
 //   digital_vpi.cpp              the host's life, system task and function calls, vpi_control, the hooks of Sim
 //   digital_vpi_names.cpp        what a handle is: type, name, position; objects by name and index; activation frames
@@ -90,7 +90,7 @@ struct Sim::VpiHost final : vpi::Host {
         << 40,  // `-> arr[i]` (vpiNamedEvent): a = the reference's node, b = scope; its element is found when it is put
   };
 
-  // ---- System task and function calls (digital_vpi.cpp) --------------------------------------------------------------
+  // ---- System task and function calls (digital_vpi.cpp) -------------------------------------------------------------
   struct Site {
     uint32_t scope = 0, node = 0, systf = 0;
     uint32_t expr = kNone32;  // a function call: its bound expression
@@ -109,7 +109,7 @@ struct Sim::VpiHost final : vpi::Host {
   std::vector<uint32_t> userSystf;   // ... their indices in Vpi::systfs
   std::set<std::string> unresolved;  // names cbUnresolvedSystf was called for
 
-  // ---- What a handle is: type, name, position (digital_vpi_names.cpp) ------------------------------------------------
+  // ---- What a handle is: type, name, position (digital_vpi_names.cpp) -----------------------------------------------
   int32_t objType(uint32_t id) const;
   int32_t elemType(uint32_t id) const;
   bool isStringObject(Obj* o) const {
@@ -208,7 +208,7 @@ struct Sim::VpiHost final : vpi::Host {
   Obj* handleByIndex(Obj* o, int32_t index) override;
   Obj* handleByMultiIndex(Obj* o, int32_t n, const int32_t* index) override;
 
-  // ---- vpi_handle (digital_vpi_relations.cpp) ------------------------------------------------------------------------
+  // ---- vpi_handle (digital_vpi_relations.cpp) -----------------------------------------------------------------------
   Obj* exprHandle(uint32_t e, uint32_t scope);
   bool isExprHandle(const Obj* o) const;
   // An expression of the syntax tree, bound once per (scope, node): one handle each.
@@ -224,7 +224,7 @@ struct Sim::VpiHost final : vpi::Host {
   Obj* constHandle(const LogicVec& v, bool isSigned);
   Obj* lvalHandle(uint32_t l, uint32_t scope);
 
-  // ---- Statements (digital_vpi_statements.cpp) -----------------------------------------------------------------------
+  // ---- Statements (digital_vpi_statements.cpp) ----------------------------------------------------------------------
   // Statements (26.6.27-26.6.38), on the syntax tree: a = node, b = scope, c = kStmt
   // c tags a handle's kind, except on nets and variables, where c is an element + 1.
   // A handle of a syntax node: a statement, a timing control (6, 7, 8) or an event expression (9, 10).
@@ -256,7 +256,7 @@ struct Sim::VpiHost final : vpi::Host {
   void callsIn(int32_t type, uint32_t sc, std::vector<Obj*>& out);
   void collectSysTasks(uint32_t n, uint32_t self, std::vector<uint32_t>& out) const;
 
-  // ---- Module paths, timing checks, inter-module paths (digital_vpi_specify.cpp) -------------------------------------
+  // ---- Module paths, timing checks, inter-module paths (digital_vpi_specify.cpp) ------------------------------------
   // Module paths and timing checks (26.6.15, 27.8, 27.29)
   //   vpiModPath  a = the first PathRt of its declaration (one per output of a full path)
   //   vpiPathTerm a = that path, b = the terminal's position, c = 1 input, 2 output, 3 data
@@ -300,7 +300,7 @@ struct Sim::VpiHost final : vpi::Host {
   void specifyTerms(int32_t type, uint32_t id, std::vector<Obj*>& out);
   int32_t tchkType(const TimingCheckRt& t) const;
 
-  // ---- Delays (digital_vpi_delays.cpp) -------------------------------------------------------------------------------
+  // ---- Delays (digital_vpi_delays.cpp) ------------------------------------------------------------------------------
   uint64_t putTicks(const s_vpi_delay* d, size_t i, uint32_t scope, uint64_t old) const;
   // As written in `min:typ:max`, or as an application put them; where the delay in use is neither
   // (SDF, a specparam that changed), it is all three.
@@ -324,7 +324,7 @@ struct Sim::VpiHost final : vpi::Host {
   void setDelay(p_vpi_delay d, int i, const Mtm& m, uint32_t scope);
   void putDelays(Obj* o, p_vpi_delay d) override;
 
-  // ---- Attributes (digital_vpi_attributes.cpp) -----------------------------------------------------------------------
+  // ---- Attributes (digital_vpi_attributes.cpp) ----------------------------------------------------------------------
   // Attributes (IEEE 1364-2005 3.8, 26.6.42): vpiAttribute a = its AttrSpec node,
   // b = (scope its value is read in) << 1 | (on a module definition), c = the owner's handle
   std::unordered_map<uint32_t, std::vector<uint32_t>> attrsOwn, attrsShared;
@@ -340,7 +340,7 @@ struct Sim::VpiHost final : vpi::Host {
   bool attrIterate(Obj* owner, std::vector<Obj*>& out);
   bool attrValue(Obj* o, Value& v, bool& isSigned, bool& isString);
 
-  // ---- Primitives and UDP definitions (digital_vpi_primitives.cpp) ---------------------------------------------------
+  // ---- Primitives and UDP definitions (digital_vpi_primitives.cpp) --------------------------------------------------
   // UDP definitions (26.6.14): vpiUdpDefn a = udp; vpiTableEntry a = udp, b = row;
   // vpiIODecl a = udp, b = port, c = kUdp; vpiInitial a = udp, c = kUdp
   bool isUdpObj(Obj* o) const;
@@ -381,7 +381,7 @@ struct Sim::VpiHost final : vpi::Host {
   Obj* primHandle(uint32_t g);
   static int32_t primType(const Gate& g);
 
-  // ---- Ports, drivers and loads (digital_vpi_connections.cpp) --------------------------------------------------------
+  // ---- Ports, drivers and loads (digital_vpi_connections.cpp) -------------------------------------------------------
   // Bits of ports, drivers and loads (26.6.5 to 26.6.8, 26.6.22 to 26.6.24)
   struct Part {  // bits [lo, lo + width) of a declaration (element `elem` of an array)
     uint32_t obj = 0, elem = 0;
@@ -409,7 +409,7 @@ struct Sim::VpiHost final : vpi::Host {
   void portInstances(Wanted w, std::vector<Obj*>& out);
   void driversLoads(const Wanted& w, bool driver, std::vector<Obj*>& out);
 
-  // ---- Tables over the design (digital_vpi_index.cpp) -----------------------------------------------------------------
+  // ---- Tables over the design (digital_vpi_index.cpp) ---------------------------------------------------------------
   struct Lists {  // numbers by a key
     std::vector<uint32_t> first, numbers;
     void build(const std::vector<std::pair<uint32_t, uint32_t>>& keyed, size_t keys);
@@ -440,7 +440,7 @@ struct Sim::VpiHost final : vpi::Host {
   std::unordered_map<uint64_t, uint32_t> blocks_;  // (syntax node, module scope) -> the scope of a named block
   uint32_t blocksSeen_ = 0;
 
-  // ---- vpi_iterate (digital_vpi_iterate.cpp) -------------------------------------------------------------------------
+  // ---- vpi_iterate (digital_vpi_iterate.cpp) ------------------------------------------------------------------------
   bool iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) override;
   bool iterateOther(int32_t type, Obj* ref, std::vector<Obj*>& out);
   bool iterateObject(int32_t type, Obj* ref, std::vector<Obj*>& out);
@@ -449,7 +449,7 @@ struct Sim::VpiHost final : vpi::Host {
   bool operands(Obj* ref, std::vector<Obj*>& out);
   bool iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& out);
 
-  // ---- vpi_get, vpi_get_str (digital_vpi_properties.cpp) -------------------------------------------------------------
+  // ---- vpi_get, vpi_get_str (digital_vpi_properties.cpp) ------------------------------------------------------------
   int32_t undefinedProp(int32_t prop, Obj* o);  // reports it
   static int32_t netTypeOf(NetType t);
   // The directives in force where the module of a scope is defined (19.1, 19.2).
@@ -470,13 +470,13 @@ struct Sim::VpiHost final : vpi::Host {
   bool getStr(int32_t prop, Obj* o, std::string& out) override;
   double getReal(int32_t prop, Obj* o) override;
 
-  // ---- Expressions as text (digital_vpi_text.cpp) --------------------------------------------------------------------
+  // ---- Expressions as text (digital_vpi_text.cpp) -------------------------------------------------------------------
   static int precedence(TK op);
   std::string decompile(uint32_t node, int least = 0) const;
   bool exprStr(int32_t prop, Obj* o, std::string& out);
   std::string sourceText(uint32_t node) const;
 
-  // ---- Values and time (digital_vpi_values.cpp) ----------------------------------------------------------------------
+  // ---- Values and time (digital_vpi_values.cpp) ---------------------------------------------------------------------
   struct Put {
     uint32_t obj = 0, elem = 0;
     int64_t lo = 0;
@@ -485,8 +485,8 @@ struct Sim::VpiHost final : vpi::Host {
     LogicVec value;
     double real = 0.0;
     uint64_t at = 0;
-    uint32_t serial =
-        0;  // which put this is: a slot is used again (its event keeps it, and its handle: b = object << 32 | serial)
+    // which put this is: a slot is used again (its event keeps it, and its handle: b = object << 32 | serial)
+    uint32_t serial = 0;
   };
   std::vector<Put> puts;
   std::vector<uint32_t> freePuts;
@@ -520,7 +520,7 @@ struct Sim::VpiHost final : vpi::Host {
   void getTime(Obj* o, p_vpi_time t) override;
   int32_t timePrecision() override { return s.precision; }
 
-  // ---- Callbacks (digital_vpi_callbacks.cpp) -------------------------------------------------------------------------
+  // ---- Callbacks (digital_vpi_callbacks.cpp) ------------------------------------------------------------------------
   // A value-change callback: what it is on, and the value it has seen.
   struct Watch {
     uint32_t cb = kNone32;  // kNone32: removed
@@ -542,16 +542,16 @@ struct Sim::VpiHost final : vpi::Host {
   void fireChange(vpi::Callback& cb, Obj* what, Obj* reported, int32_t index, const Value& now, bool isSigned,
                   int32_t kind);
   void eventStatementsDone();
-  std::unordered_map<uint32_t, std::vector<uint32_t>>
-      eventStmtCbs;  // `->` statement node -> its cbValueChange callbacks
+  // `->` statement node -> its cbValueChange callbacks
+  std::unordered_map<uint32_t, std::vector<uint32_t>> eventStmtCbs;
   std::multimap<uint64_t, uint32_t> atStart, readWrite, nbaSynch, atEnd, readOnly;  // due time -> callback
   std::vector<std::pair<uint32_t, uint64_t>> nextTime;          // cbNextSimTime: (callback, time it was registered at)
   bool started = false;                                         // time 0 has begun
   std::unordered_map<uint32_t, std::vector<uint32_t>> stmtCbs;  // statement node -> cbStmt callbacks
-  std::unordered_map<uint32_t, std::vector<uint32_t>>
-      moduleStmtCbs;  // module scope -> cbStmt callbacks of every statement in it
-  std::vector<std::pair<uint32_t, uint32_t>>
-      pendingEventStmts;  // about to run: their callbacks come after the event (vpiChanged)
+  // module scope -> cbStmt callbacks of every statement in it
+  std::unordered_map<uint32_t, std::vector<uint32_t>> moduleStmtCbs;
+  // about to run: their callbacks come after the event (vpiChanged)
+  std::vector<std::pair<uint32_t, uint32_t>> pendingEventStmts;
   bool inReadOnly = false, inAtStart = false;
   struct Moment {
     s_vpi_time time{};
@@ -574,7 +574,7 @@ struct Sim::VpiHost final : vpi::Host {
   bool removeCallback(vpi::Callback& cb) override;
   bool fireTimed(std::multimap<uint64_t, uint32_t>& due);
 
-  // ---- vpi_control, files (digital_vpi.cpp) --------------------------------------------------------------------------
+  // ---- vpi_control, files (digital_vpi.cpp) -------------------------------------------------------------------------
   int32_t control(int32_t op, va_list ap) override;
   sim::FileTable* files() override { return &s.fio; }
 };

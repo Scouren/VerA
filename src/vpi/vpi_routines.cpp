@@ -1,5 +1,5 @@
-// The C routines of the VPI (vpi_user.h; IEEE 1364-2005 clause 27, Verilog-AMS clause 12). Each clears the error status,
-// checks its arguments and hands on to the state (vpi.h) or to the host of the run.
+// The C routines of the VPI (vpi_user.h; IEEE 1364-2005 clause 27, Verilog-AMS clause 12). Each clears the error
+// status, checks its arguments and hands on to the state (vpi.h) or to the host of the run.
 #include <cstdio>
 #include <cstring>
 #include <vector>

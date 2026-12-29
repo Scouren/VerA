@@ -1,4 +1,5 @@
-// The digital VPI host (digital_vpi.h). Module paths, timing checks and inter-module paths (IEEE 1364-2005 26.6.15, 26.6.16; 27.8, 27.29).
+// The digital VPI host (digital_vpi.h). Module paths, timing checks and inter-module paths (IEEE 1364-2005 26.6.15,
+// 26.6.16; 27.8, 27.29).
 #include "digital_vpi.h"
 
 namespace vams::dig {
@@ -338,7 +339,8 @@ void Sim::VpiHost::pathDelays(Obj* o, p_vpi_delay d, bool put) {
       }
     return;
   }
-  // The values are per delay the delay, then its reject and its error limit (`group`), each min, typical, max (`which`).
+  // The values are per delay the delay, then its reject and its error limit (`group`), each min, typical, max
+  // (`which`).
   const int stride = d->mtm_flag ? 3 : 1, typical = d->mtm_flag ? 1 : 0;
   auto values = [&](int group, int which, const uint64_t* old, uint64_t(&out)[12]) {
     std::vector<uint64_t> given;

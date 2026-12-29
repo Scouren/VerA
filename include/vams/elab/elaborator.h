@@ -45,8 +45,8 @@ namespace vams::elab {
 struct Options {
   Options() = default;
   Options(std::string t) : top(std::move(t)) {}  // NOLINT: Options{top}
-  std::string
-      top;  // the top-level module or configuration (`[library.]cell[:config]`; default: every module nobody instantiates)
+  // the top-level module or configuration (`[library.]cell[:config]`; default: every module nobody instantiates)
+  std::string top;
   // A library map (13.2): the library of a source file (an absolute, normalized path; "": the
   // map names none; `other`: a second library that matches as well), the libraries in
   // declaration order, and the search order the command line gives (13.7.1; empty: the
@@ -60,10 +60,10 @@ struct Options {
   // Verilog-AMS: the analog math functions (`pow`, `sqrt`, `ln`, ...) are also functions of
   // digital expressions (LRM 4.3), as the 1364 system functions of the same meaning.
   bool analogMath = false;
-  const std::unordered_set<std::string>* givenAtTop =
-      nullptr;  // Verilog-AMS: the parameters of the top level that the run sets ($param_given)
-  uint8_t delayMode =
-      0;  // --delay-mode: Scope::delayMode of every module, before the directives of the source; 0: these
+  // Verilog-AMS: the parameters of the top level that the run sets ($param_given)
+  const std::unordered_set<std::string>* givenAtTop = nullptr;
+  // --delay-mode: Scope::delayMode of every module, before the directives of the source; 0: these
+  uint8_t delayMode = 0;
 };
 
 class ConstEval;
@@ -227,11 +227,11 @@ struct Elaborator {
     uint32_t scope, assign;
     std::string full;
   };
-  std::unordered_map<uint64_t, uint8_t>
-      itemInstances;  // scope << 32 | name: an instance among its items, elaborated or not yet
+  // scope << 32 | name: an instance among its items, elaborated or not yet
+  std::unordered_map<uint64_t, uint8_t> itemInstances;
   std::unordered_set<uint64_t> instanceArrays;  // scope << 32 | name of an array of instances
-  std::vector<DefparamSeen>
-      defparamsSeen;  // resolved when their scope was opened: checked again after elaboration (12.8.2)
+  // resolved when their scope was opened: checked again after elaboration (12.8.2)
+  std::vector<DefparamSeen> defparamsSeen;
   void declareParams(uint32_t scope, uint32_t group, bool inPortList);
   struct ParamType {  // what a parameter declaration says of its type
     TokenKind type = TokenKind::Eof;
@@ -287,8 +287,8 @@ struct Elaborator {
   void bindPorts(uint32_t child);  // Scope::bindings of a module instance
   void declareImplicitNets();      // 4.5: names used where a net may be implied
   void implicitNetsIn(uint32_t scope, uint32_t node);
-  std::vector<std::pair<uint32_t, uint32_t>>
-      alsoImplicit;  // (scope, expression): connections of a client's externalInstance, in which a net may be implied
+  // (scope, expression): connections of a client's externalInstance, in which a net may be implied
+  std::vector<std::pair<uint32_t, uint32_t>> alsoImplicit;
   uint32_t addItem(Item::Kind k, uint32_t scope, uint32_t node, uint32_t aux = 0, uint32_t aux2 = 0);
 
   // ---- configurations (config.cpp) ----
@@ -314,11 +314,11 @@ struct Elaborator {
   uint32_t pendingConfig = kNone32;
   std::string pendingConfigPath;
   const ConfigRule* pendingLiblist = nullptr;
-  std::unordered_map<uint32_t, const ConfigRule*>
-      scopeLiblist;  // configured module, generate block -> the rule whose liblist it was given
-  std::vector<std::pair<uint32_t, std::string>>
-      configBoundElsewhere;  // (config, path): instances it binds to another config
-  struct Cell {              // a module (its node) or a primitive (its index in udps)
+  // configured module, generate block -> the rule whose liblist it was given
+  std::unordered_map<uint32_t, const ConfigRule*> scopeLiblist;
+  // (config, path): instances it binds to another config
+  std::vector<std::pair<uint32_t, std::string>> configBoundElsewhere;
+  struct Cell {  // a module (its node) or a primitive (its index in udps)
     uint32_t module = 0, udp = kNone32;
     Symbol library;
     explicit operator bool() const { return module != 0 || udp != kNone32; }
@@ -376,8 +376,8 @@ struct Elaborator {
   void systemAssigns(uint32_t scope, std::span<const uint32_t> items,
                      const std::vector<std::pair<Symbol, uint32_t>>& named, uint32_t valueScope,
                      const std::string& path, bool defparams, std::vector<uint8_t>* used);
-  std::vector<std::pair<uint32_t, std::string>>
-      presetScopes;  // a parameter set by a preset defparam -> the defparam's scope path
+  // a parameter set by a preset defparam -> the defparam's scope path
+  std::vector<std::pair<uint32_t, std::string>> presetScopes;
   struct NestedInstance {
     uint32_t module = 0;     // its node
     bool generated = false;  // the instance is in a generate block
@@ -387,17 +387,18 @@ struct Elaborator {
   bool endlessInstances(uint32_t module, uint32_t parent) const;
   std::vector<int64_t> genvarVals;  // genvar id -> value while its loop is evaluated
   std::vector<uint8_t> genvarLive;
-  std::unordered_map<uint64_t, uint32_t>
-      genConstructOf;              // (scope, block name) -> the generate construct naming it (12.4.2)
+  // (scope, block name) -> the generate construct naming it (12.4.2)
+  std::unordered_map<uint64_t, uint32_t> genConstructOf;
   bool nestedConditional = false;  // elabGenerate of an `else if` or a directly nested case
   uint32_t pendingArrayCount = 0;  // instantiateModule of an element of an array of instances: how many there are
   std::unordered_set<uint64_t> routinesDeclared;  // (scope, FunctionDecl/TaskDecl node)
   bool strictTop = false;  // no top-level module is an error (a simulation needs one), not a warning
-  bool hideUnnamedGen =
-      false;  // resolvePath does not enter an unnamed generate block from outside (12.4.2); a client that reports this itself leaves it off
+  // resolvePath does not enter an unnamed generate block from outside (12.4.2); a client that reports this itself
+  // leaves it off
+  bool hideUnnamedGen = false;
   std::unordered_set<uint32_t> pendingTops;  // the names of the top-level modules (12.2.1 defparam paths)
-  std::unordered_map<uint32_t, std::vector<uint32_t>>
-      genblkNames;  // module or block node -> the names it declares that look like `genblk<n>`
+  // module or block node -> the names it declares that look like `genblk<n>`
+  std::unordered_map<uint32_t, std::vector<uint32_t>> genblkNames;
   const std::vector<uint32_t>& declaredGenblks(uint32_t defNode);
   std::unordered_map<uint32_t, uint32_t> genblkCounter;  // scope -> generate constructs seen (12.4.3 numbering)
   std::unordered_map<uint64_t, uint32_t> blockScopes;    // (parent scope, node) -> scope
@@ -528,8 +529,8 @@ struct Elaborator {
   bool isVariableArg(uint32_t expr) const;
   bool inConnectModule(uint32_t scope) const;  // Verilog-AMS 7.6: inside an instance of a `connectmodule`
   bool formatLiteral(uint32_t expr, std::string& out) const;
-  bool implicitNetsAllowed =
-      false;  // an undeclared name becomes a scalar net (4.5): port connections, assign targets, gate terminals
+  // an undeclared name becomes a scalar net (4.5): port connections, assign targets, gate terminals
+  bool implicitNetsAllowed = false;
   bool routineArgs = false;        // ... and tasks and functions by name ($list, $scope)
   bool getpatternAllowed = false;  // binding the right-hand side of `assign {scalar nets} = ...` (1364-2005 Annex C.2)
   bool sysTaskArgs = false;        // binding the arguments of a system task: scopes and whole arrays may appear

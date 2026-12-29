@@ -1,6 +1,6 @@
-// Digital elaboration, part 3: behaviour. Statements become flat instruction lists (one per process, task and function) that
-// the kernel interprets and can suspend at any timing control (IEEE 1364-2005 clauses 9 and 10). Start at compileProcess;
-// continuous assignments and ports: digital_ports.cpp, primitives: digital_gates.cpp.
+// Digital elaboration, part 3: behaviour. Statements become flat instruction lists (one per process, task and
+// function) that the kernel interprets and can suspend at any timing control (IEEE 1364-2005 clauses 9 and 10). Start
+// at compileProcess; continuous assignments and ports: digital_ports.cpp, primitives: digital_gates.cpp.
 #include <algorithm>
 
 #include "digital_sim.h"

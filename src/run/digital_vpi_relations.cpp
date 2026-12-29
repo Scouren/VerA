@@ -399,8 +399,8 @@ Obj* Sim::VpiHost::handle(int32_t type, Obj* ref) {
   if (Obj* r = nullptr; ref && specifyHandle(type, ref, r)) return r;
   if (ref &&
       ((ref->type == vpiSysTaskCall && isStmt(ref)) || (ref->type == vpiSysFuncCall && ref->c == kBuiltinCall)) &&
-      type == vpiUserSystf)
-    return nullptr;  // a built-in system task or function was not registered
+      type == vpiUserSystf)  // a built-in one was not registered
+    return nullptr;
   if (ref && ref->type == vpiFuncCall && isExprHandle(ref) &&
       type == vpiFunction)  // 26.6.18: the function a call calls
     return scopeHandle(s.routines[s.exprs[ref->a].a].scope);

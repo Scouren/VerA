@@ -84,10 +84,10 @@ class ConstEval final : public ExprEval {
 
   Elaborator& el_;
   std::vector<Frame> frames_;
-  std::map<std::tuple<uint32_t, uint32_t, uint32_t, int>, uint32_t>
-      cache_;  // (scope, node, context width, mode) -> bound expression
-  std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>>
-      cases_;                         // (scope, case statement) -> its bound expressions
+  // (scope, node, context width, mode) -> bound expression
+  std::map<std::tuple<uint32_t, uint32_t, uint32_t, int>, uint32_t> cache_;
+  // (scope, case statement) -> its bound expressions
+  std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> cases_;
   uint32_t disableTarget_ = kNone32;  // the scope a `disable` leaves
   uint32_t callNode_ = 0;             // the call being evaluated (where errors are reported)
   uint64_t steps_ = 0;

@@ -12,7 +12,8 @@ namespace vams::elab {
 
 using TK = TokenKind;
 
-// A block of a conditional construct, or a begin-end in a generate region (`makeScope` false: without a name, no scope).
+// A block of a conditional construct, or a begin-end in a generate region (`makeScope` false: without a name, no
+// scope).
 void Elaborator::elabGenBlock(uint32_t scope, uint32_t node, Symbol name, bool makeScope) {
   const uint32_t n = unwrap(node);  // a GenBlock (begin ... end, or `;`) or a single item
   uint32_t inner = scope;

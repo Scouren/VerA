@@ -261,10 +261,12 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
 }
 
 int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal) {
-  // A Verilog design runs on the digital reference simulator, which elaborates the syntax tree itself (digital_run.cpp).
+  // A Verilog design runs on the digital reference simulator, which elaborates the syntax tree itself
+  // (digital_run.cpp).
   if (languageFor(options, options.inputs[0]) == Language::Verilog)
     return runDigital(options, out, err, stderrIsTerminal);
-  // Before semantic analysis: the analog system tasks and functions of the applications are known to it (Verilog-AMS 12.32).
+  // Before semantic analysis: the analog system tasks and functions of the applications are known to it (Verilog-AMS
+  // 12.32).
   if (options.vpiAccess && !loadVpiApplications(options, err)) return 1;
   std::vector<std::unique_ptr<Compilation>> units;
   for (const std::string& input : options.inputs) {

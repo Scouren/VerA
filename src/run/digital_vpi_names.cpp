@@ -1,6 +1,6 @@
-// The digital VPI host (digital_vpi.h). What a handle is and what it is called: its type, its name, where it is written, the object of a
-// hierarchical name (IEEE 1364-2005 27.15 to 27.19), elements by index, and the activation frames of automatic tasks and functions
-// (26.6.20).
+// The digital VPI host (digital_vpi.h). What a handle is and what it is called: its type, its name, where it is
+// written, the object of a hierarchical name (IEEE 1364-2005 27.15 to 27.19), elements by index, and the activation
+// frames of automatic tasks and functions (26.6.20).
 #include "digital_vpi.h"
 
 namespace vams::dig {

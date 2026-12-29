@@ -1,4 +1,5 @@
-// The digital VPI host (digital_vpi.h). What is connected to what: ports and their bits, drivers and loads (IEEE 1364-2005 26.6.5 to 26.6.8, 26.6.22 to 26.6.24).
+// The digital VPI host (digital_vpi.h). What is connected to what: ports and their bits, drivers and loads (IEEE
+// 1364-2005 26.6.5 to 26.6.8, 26.6.22 to 26.6.24).
 #include "digital_vpi.h"
 
 namespace vams::dig {

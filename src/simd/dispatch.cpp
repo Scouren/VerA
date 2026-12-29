@@ -89,7 +89,12 @@ uint64_t hashScalar(const void* data, size_t n, uint64_t seed) {
   return h ^ (h >> 32);
 }
 
-const Kernels kScalar = {"scalar", 1, classifyScalar, countByteScalar, lineStartsScalar, hashScalar, findEitherScalar};
+void differScalar(const uint64_t* a, const void* b, size_t n, uint64_t* changed) {
+  for (size_t w = 0; w <= n / 64; ++w) changed[w] = 0;
+  for (size_t i = 0; i < n; ++i) changed[i / 64] |= uint64_t(a[i] != word(static_cast<const unsigned char*>(b) + 8 * i)) << i % 64;
+}
+
+const Kernels kScalar = {"scalar", 1, classifyScalar, countByteScalar, lineStartsScalar, hashScalar, findEitherScalar, differScalar};
 
 }  // namespace
 

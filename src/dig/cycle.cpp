@@ -60,7 +60,9 @@ void Kernel::startCycles() {
     const vd_component& c = program->components[i];
     CycleRun::Component x;
     x.at = cycle.bytes;
-    for (uint32_t k = 0; k < c.numFields; ++k) x.memories = x.memories || c.fields[k].kind == vd_field::Unknown;
+    for (uint32_t k = 0; k < c.numFields; ++k)
+      if (const uint8_t kind = c.fields[k].kind; kind == vd_field::Unknown) x.memories = true;
+      else if (kind == vd_field::ExtRun || kind == vd_field::ExtNet) x.ext[kind == vd_field::ExtNet].push_back(k);
     cycle.comps.push_back(x);
     cycle.bytes += size_t(c.tileBytes) * tilesOf(c);
   }
@@ -81,7 +83,7 @@ void Kernel::startCycles() {
   bool own = false;
   for (uint32_t i = 0; i < program->numComponents; ++i) own = own || program->components[i].edges;
   cycle.delay = plan.reach(own), cycle.mayEarly = !program->numLeads && cycle.delay != ~uint64_t(0);
-  cycle.listed = std::ranges::contains(plan.shortList, uint8_t(1));
+  cycle.named = namedByShort(), cycle.listed = std::ranges::contains(cycle.named, uint8_t(1));
   cycle.touched.assign(vals.size(), 0);
   cycle.derived.assign(objects.size(), 0);
   cycle.place.assign(objects.size(), {});
@@ -170,9 +172,8 @@ bool Kernel::loadExternal(uint32_t i, bool net, bool compare) {
     cycle.dim += static_cast<uint32_t>(is) - static_cast<uint32_t>(was);
     std::memcpy(cycle.state + mine.at + vd_component::kUnknownInputs, &is, 8);
   }
-  for (uint32_t k = 0; k < c.numFields; ++k) {
+  for (const uint32_t k : mine.ext[net]) {
     const vd_field& f = c.fields[k];
-    if (f.kind != (net ? vd_field::ExtNet : vd_field::ExtRun)) continue;
     for (uint32_t l = 0; l < c.lanes; ++l) {
       const LogicVec& v = vals[f.slots[l]];
       uint8_t* tile = cycle.state + cycle.comps[i].at + size_t(l / c.tileLanes) * c.tileBytes;
@@ -401,6 +402,17 @@ void Kernel::loadHeld(uint32_t obj) {
   }
 }
 
+// Logic that keeps its value until what it names changes (Plan::shortList) has it, however the rest moves until the caller puts back what
+// this returns: that rest is brought up to date, and does not change now.
+std::vector<uint64_t> Kernel::keepShort() {
+  if (!cycle.listed) return {};
+  std::vector<uint64_t> armed = planRun.armed;
+  for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+    if (plan.units[u].id != kNone32 && plan.shortUnit(u)) planRun.armed[u >> 6] &= ~(uint64_t(1) << (u & 63));
+  planRun.kept = true;
+  return armed;
+}
+
 // A component is about to leave: vals and the whole sweep as if none had been in.
 void Kernel::unhide() {
   cycle.fresh = 0;
@@ -412,12 +424,14 @@ void Kernel::unhide() {
   before.swap(cycle.before);
   for (CycleRun::Before& b : before) std::swap(vals[b.slot], b.value);
   const bool queued = std::exchange(planRun.sweepQueued, true);
+  const std::vector<uint64_t> armed = keepShort();
   for (uint32_t i = 0; i < program->numComponents; ++i) settleAll(i);
   for (auto& [o, at] : cycle.held) loadHeld(o);
   cycle.stale = false;
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32 && planRun.ran[u] && !plan.shortUnit(u)) mark(u);
   if (hot.sweepDirty) runSweep();
+  if (cycle.listed) planRun.armed = armed, planRun.kept = false;
   planRun.sweepQueued = queued;
   for (CycleRun::Before& b : before) {   // ... and what was written since is still to come
     std::swap(vals[b.slot], b.value);
@@ -490,9 +504,11 @@ void Kernel::runPendingInCells(uint32_t i) {
   auto sweepAll = [&] {   // there and back: nobody's clock moves
     const bool still = std::exchange(cycle.still, true);
     const bool queued = std::exchange(planRun.sweepQueued, true);
+    std::vector<uint64_t> armed = keepShort();
     for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
       if (plan.units[u].id != kNone32 && planRun.ran[u] && !plan.shortUnit(u)) mark(u);
     runSweep();
+    if (cycle.listed) planRun.armed = std::move(armed), planRun.kept = false;
     planRun.sweepQueued = queued;
     cycle.still = still;
   };
@@ -755,7 +771,7 @@ void Kernel::cycleEvent() {
     return;
   }
   // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
-  bool watched = !sched.idleNow() || program->numLeads;
+  bool watched = !sched.idleNow() || program->numLeads || (c.listed && !c.hide);
   for (uint32_t i = 0; i < c.comps.size(); ++i) watched = watched || c.comps[i].asksLate;   // what its own clocks wake may print
   // The groups that the design's own clocks wake are later than that: what a bench has written since is theirs to see.
   for (uint32_t i = 0; i < c.comps.size() && !watched; ++i)

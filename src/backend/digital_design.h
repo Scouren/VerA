@@ -80,6 +80,13 @@ struct Design {
     for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
       for (uint32_t o : ds) fn(k.rep(o));
   }
+  // ... and what it reads without waiting for it (Plan::shortList; of any such unit: a few too many).
+  template <class Fn>
+  void eachNeeded(uint32_t u, Fn&& fn) const {
+    eachInput(u, fn);
+    for (uint32_t o = 0; p.shortUnit(u) && o < p.unnamed.size(); ++o)
+      if (p.unnamed[o]) fn(o);
+  }
   // The elements an lvalue may write (not a concatenation).
   template <class Fn>
   void eachElement(const LVal& l, Fn&& fn) const {
@@ -236,7 +243,8 @@ struct Design {
       const Instr& in = c.ins[pc];
       refs(in, [&](Ref r) {
         const uint32_t n = static_cast<uint32_t>(std::find(rank.begin(), rank.end(), r) - rank.begin()) + 1;
-        if (n <= done[pc]) throw Refuse{"several assignments a cycle to what leads to a watched variable"};
+        // (Twice in a row: who waits for the register itself sees both. A net that hangs on it is evaluated after them, once.)
+        if (n < done[pc] || (n == done[pc] && k.plan.observed[r.obj] == 1)) throw Refuse{"several assignments a cycle to what leads to a watched variable"};
         done[pc] = n;
       });
       auto to = [&](uint32_t t) { done[t] = std::max(done[t], done[pc]); };
@@ -255,6 +263,9 @@ struct Design {
   void classify() {
     const uint32_t n = static_cast<uint32_t>(k.objects.size());
     leads.assign(n, 0);
+    bool some = false;   // such logic reads what it does not wait for as well
+    for (uint32_t u = 0; u < p.queuedUnits; ++u) some = some || (p.units[u].id != kNone32 && p.shortUnit(u));
+    if (some) std::copy(p.unnamed.begin(), p.unnamed.end(), leads.begin());
     for (uint32_t o = 0; o < n; ++o) {
       for (const Plan::Fan* f = p.objFan.begin(o); f != p.objFan.end(o); ++f) leads[o] = leads[o] || f->unit < p.queuedUnits;
       if (o < p.cellBase.size() && p.cellBase[o] != kNone32)

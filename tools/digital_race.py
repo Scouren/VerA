@@ -11,7 +11,7 @@ tests/bench/blocks: modules as engineers write them, and whole benches (they hav
 against `verilator --binary --timing`. What Verilator does not take is listed without a ratio.
 
 Verilator's program is built with g++ and with clang++ (--cxx), and the faster one counts. Its clock is a loop in C++, the
-fastest it has. The speed is the difference of a long and a short run (user + system seconds, the best of --rounds; wall time
+fastest it has. The speed is the difference of a long and a short run (user + system seconds, the best of --rounds, ours first and then theirs first; wall time
 with --threads above 1), so that start-up does not count; --lock FILE is held meanwhile. Checksums are compared after 0, 1, 7, 200
 and 3000 cycles and at the length of the shorter long run; a digit that is x or z in ours (Verilator has two states) equals any.
 
@@ -236,10 +236,11 @@ class Tool:
     def time(self):
         """Nanoseconds of a cycle, and the length of the long run."""
         c = 2000
-        took = self.run(c, True)[1]
+        start = self.run(1, True)[1]   # (a large memory takes a while to fill)
+        took = self.run(c, True)[1] - start
         while took < self.a.target * 0.5 and c < 2_000_000_000:
             c = int(c * min(50, max(2, self.a.target / max(took, 1e-3))))
-            took = self.run(c, True)[1]
+            took = self.run(c, True)[1] - start
         short = max(c // 10, 1)
         best = dict.fromkeys((c, short), 1e9)
         for _ in range(4):   # (a loaded machine: the short run cannot take most of the long one)
@@ -280,11 +281,13 @@ def race(a, design):
     if lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
     r["load"] = round(os.getloadavg()[0], 1)
-    r["ns"], most = ours.time()
-    for t in others:
+    most, best = 1 << 40, {}
+    for t in [ours, *others, *others[::-1], ours]:   # in both orders
         ns, c = t.time()
-        most = min(most, c)
-        r.setdefault("theirs", {})[t.cxx] = round(ns, 2)
+        most, best[t.name] = min(most, c), min(ns, best.get(t.name, ns))
+    r["ns"] = best[ours.name]
+    for t in others:
+        r.setdefault("theirs", {})[t.cxx] = round(best[t.name], 2)
         r.setdefault("their_compile", {})[t.cxx] = round(t.build, 1)
     if lock:
         lock.close()

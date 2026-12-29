@@ -32,6 +32,8 @@ bool constantBranch(const AmirModule& m) {
   return false;
 }
 
+constexpr uint32_t kLater = kNone32 - 1;   // a block that is not made yet
+
 }  // namespace
 
 void runFoldBranches(AmirModule& m, PassContext& ctx) {
@@ -71,9 +73,10 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
         waiting = kNone32;   // its only way in: the same block goes on
       } else {
         go();
-        // the numbers of `m`; the new ones below
-        if (back || (live[0] && live[1])) nb.startBlock(blk.pred[0], blk.pred[1]);
-        else nb.startBlock(blk.pred[live[0] ? 0 : 1]);
+        // The builder needs the new numbers, to know what dominates the block; that of a loop's end is only known to come later.
+        auto now = [&](uint32_t p) { return p == kNone32 ? kNone32 : p >= k ? kLater : end[p]; };
+        if (back || (live[0] && live[1])) nb.startBlock(now(blk.pred[0]), now(blk.pred[1]));
+        else nb.startBlock(now(blk.pred[live[0] ? 0 : 1]));
       }
     }
     start[k] = nb.currentBlock();
@@ -120,7 +123,7 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
   for (uint32_t j = 0; j < out.body.blocks.size(); ++j) {
     ir::Block& blk = out.body.blocks[j];
     uint32_t kept = 0, preds[2] = {kNone32, kNone32};
-    for (uint32_t p : blk.pred)
+    for (uint32_t p : blocks[was[j]].pred)
       if (leads(p, was[j])) preds[kept++] = end[p];   // a loop whose body never comes back has lost its back edge
     blk.pred[0] = preds[0], blk.pred[1] = preds[1];
     ir::Inst& last = out.body.insts[blk.first + blk.count - 1];

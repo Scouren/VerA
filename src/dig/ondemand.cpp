@@ -417,6 +417,12 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
     for (size_t i = from.start[row], e = from.start[row + 1]; i < e && good; ++i) {   // (what it reads may tie more knots: the list moves)
       const Plan::Unit& un = plan.units[from.list[i]];
       if (un.proc) {
+        if (plan.shortUnit(from.list[i])) {   // it is as it was when what it waits for changed (as in touchUnit)
+          std::set<uint32_t> outs;
+          eachDriven(from.list[i], [&](uint32_t out1, uint32_t) { outs.insert(out1); });
+          for (uint32_t net : outs) held(net);
+          continue;
+        }
         const uint32_t code = processes[un.id].first;
         good = program && code < program->numCodes && program->codes[code];
         for (const std::vector<uint32_t>& ds : eventControls[codes[code].ins[0].a].deps)
@@ -521,12 +527,23 @@ void Kernel::runRecipe(uint32_t number) {
 }
 
 // The running thread is about to write something the logic reads.
+std::vector<uint8_t> Kernel::namedByShort() const {
+  std::vector<uint8_t> is(objects.size(), 0);
+  for (uint32_t u = 0; u < plan.units.size(); ++u)
+    if (plan.units[u].id != kNone32 && plan.shortUnit(u))
+      for (const std::vector<uint32_t>& ds : eventControls[codes[processes[plan.units[u].id].first].ins[0].a].deps)
+        for (uint32_t o : ds) is[rep(o)] = 1;
+  return is;
+}
 void Kernel::keepForLogic(uint32_t obj, uint32_t elem) {
   if (cycle.dry) return void(cycle.dryWrites.push_back({staticSlot_[obj] + elem, vals[staticSlot_[obj] + elem]}));
   if (cycle.touching || (plan.objFan.begin(obj) == plan.objFan.end(obj) && plan.cellBase[obj] == kNone32)) return;
   const uint32_t slot = staticSlot_[obj] + elem;
   for (const CycleRun::Before& b : cycle.before)
-    if (b.slot == slot) return;
+    if (b.slot == slot) {
+      if (cycle.listed && cycle.named[obj]) leaveAll();
+      return;
+    }
   cycle.before.push_back({obj, elem, slot, vals[slot]});
 }
 
@@ -659,8 +676,8 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   bool sweep = false;
   for (uint32_t g : direct_) {
     if (g == kNone32) sweep = true, l.netFirst = l.pending == 0 && !plan.late;
-    else if (g < (plan.wide() ? 31u : 32u)) l.pending |= 1u << g;
-    else good = false;
+    else if (g < (plan.wide() ? 31u : 32u) && (!sweep || l.netFirst || plan.late)) l.pending |= 1u << g;
+    else good = false;   // (also a group, the logic, another group: that order has no name here)
   }
   good = good && sweep == planRun.sweepQueued;
   for (uint32_t i = 0; i < inputs && good; ++i) {

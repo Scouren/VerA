@@ -798,3 +798,19 @@ module m(p); inout p; electrical p; lib l(); dev #(.name(l.s)) e(p); analog V(p)
 // IEEE 1364-2005 12.2.2.1: more values than parameters to override; b is local beside a parameter port list (4.10.1)
 module c #(parameter real a=1) (p); inout p; electrical p; parameter real b=2; analog V(p) <+ a+b; endmodule
 module m(p); inout p; electrical p; c #(1,5) u(p); endmodule
+
+//= simparam_default ok -x verilog-a
+// 9.15, 6.6: the value of $simparam is the simulator's: a hierarchy passes it on without asking for it
+//! solve
+module r(a); inout a; electrical a; parameter real g = 1, h = 2*g; analog I(a) <+ V(a)*g - h; endmodule
+module m(p); inout p; electrical p; parameter integer T = 1; parameter real minr = $simparam("noSuchThing", 3.0), twice = 2*minr;
+electrical x, y, z, w; if (T) begin : gen r #(.g(minr)) u1(x); r #(.g(twice+1)) u2(y); end r u3(z); defparam u3.g = minr; r u4(w);
+analog begin V(p) <+ minr; if ($simparam("noSuchThing", 3.0) > 0) begin `C("p",V(p),3,1e-9) `C("x",V(x),2,1e-9) `C("y",V(y),2,1e-9) `C("z",V(z),2,1e-9) `C("w",V(w),2,1e-9) `C("twice",twice,6,0) end end endmodule
+
+//= rej_simparam_generate reject VA0401 -x verilog-a
+// 6.6: a generate condition is known at elaboration
+module m(p); inout p; electrical p; parameter real minr = $simparam("minr", 1.0); parameter real t = minr + 1; if (t > 0) analog I(p) <+ V(p); else analog I(p) <+ 2*V(p); endmodule
+
+//= rej_temperature_default reject VA0401 -x verilog-a
+// 3.4: the value of a parameter is a constant expression, in a module with a generate construct too
+module m(p); inout p; electrical p; parameter real t = $temperature; parameter integer T = 1; if (T) analog I(p) <+ V(p)*t; endmodule

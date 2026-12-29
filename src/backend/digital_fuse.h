@@ -20,7 +20,7 @@ struct Fuse {
   const dig::Kernel& img;
   Gen::Express e;
   using SOp = dig::SOp;
-  static constexpr uint32_t kMember = dig::vd_fuse::kMember, kTasks = 16, kLoops = 8, kRing = dig::vd_fuse::kRing;
+  static constexpr uint32_t kMember = dig::vd_fuse::kMember, kTasks = dig::vd_fuse::kTasks, kLoops = dig::vd_fuse::kLoops, kRing = dig::vd_fuse::kRing;
   enum Code : uint32_t { kSweep = 32, kCycle = 33, kLook = 34, kNba = 64, kGroup = 128 };   // of a ring's entries; below 32: a task
 
   struct Task {
@@ -29,12 +29,15 @@ struct Fuse {
     // kMember + the group, whose turn runs it.
     uint32_t target = kNone32;
     LLVMBasicBlockRef after = nullptr;          // (a member) when it is done
+    uint32_t parent = kNone32;                  // the branch of a `fork` in that task, statements [first, last)
+    uint32_t first = 0, last = kNone32;
+    std::vector<uint32_t> forks;                // its own
     std::vector<int> depth;                     // per statement: the `repeat` loops around it; -1: not reached
     int most = 0;
     std::vector<uint32_t> points;               // the statements it can go on at; + kCond: a `wait` that it stands at
     std::vector<LLVMBasicBlockRef> bb, out;
     LLVMBasicBlockRef start = nullptr;
-    LLVMValueRef pc = nullptr, waits = nullptr, time = nullptr, seq = nullptr, serial = nullptr, queued = nullptr;   // allocas
+    LLVMValueRef pc = nullptr, waits = nullptr, time = nullptr, seq = nullptr, serial = nullptr, queued = nullptr, join = nullptr;   // allocas
     std::vector<LLVMValueRef> loops;
     bool delays = false;
   };
@@ -88,12 +91,13 @@ struct Fuse {
 
   // ---- what there is ----
   bool isTaskVar(uint32_t o) const { return g.canWrite(o); }
+  uint32_t widthOf(uint32_t o) const { return img.objects[o].kind == elab::ObjKind::Event ? 32 : img.objects[o].width; }   // (an event counts how often it was triggered)
   bool controlled(uint32_t control) const {   // an event control on variables that only the tasks write
     const dig::EventControl& ec = img.eventControls[control];
     if (ec.items.empty() || ec.items.size() > 8) return false;
     for (const dig::EventItem& i : ec.items) {
       const Expr& r = img.exprs[i.expr];
-      if (i.edge > 2 || r.op != EOp::Read || r.isReal() || !(isTaskVar(g.rep(r.a)) || lookedAt(g.rep(r.a))) || r.width != img.objects[g.rep(r.a)].width) return false;
+      if (i.edge > 2 || r.op != EOp::Read || r.isReal() || !(isTaskVar(g.rep(r.a)) || lookedAt(g.rep(r.a))) || r.width != widthOf(g.rep(r.a))) return false;
     }
     return true;
   }
@@ -146,10 +150,74 @@ struct Fuse {
       case SOp::WaitCond: return t.target == kNone32 && condition(in.b);
       case SOp::AssignNB: return in.c == kNone32 && g.canWrite(img.lvals[in.a]) && !img.exprs[in.b].isReal() && g.canExpress(in.b) && nbaIndex(g.rep(img.lvals[in.a].obj)) < 64;
       case SOp::RepeatTest: return true;
+      case SOp::Trigger: return img.lvals[in.a].op == dig::LOp::Whole && img.lvals[in.a].obj != kNone32 && isTaskVar(g.rep(img.lvals[in.a].obj));
+      case SOp::Fork: return true;
+      case SOp::EndThread: return t.parent != kNone32;
+      case SOp::ScopeEnter: case SOp::ScopeLeave: return t.target == kNone32;
+      case SOp::Disable: return t.target == kNone32 && !blocksOf(in.a).empty();
       case SOp::Delay: return t.target == kNone32 && g.canDo(t.code, pc);
-      case SOp::Assign: return g.canDo(t.code, pc) || (stores(img.lvals[in.a]) && g.canExpress(in.b));
+      case SOp::Assign: return g.canDo(t.code, pc) || ((stores(img.lvals[in.a]) || isParts(in)) && g.canExpress(in.b));
       default: return g.canDo(t.code, pc);
     }
+  }
+  // The places of an assignment to parts of variables, or to several, from the left; none: it has one that is not written here.
+  std::vector<dig::LVal> leaves(uint32_t lval) {
+    std::vector<dig::LVal> all;
+    std::set<uint32_t> objs;
+    bool good = true;
+    auto look = [&](uint32_t id, auto&& self) -> void {
+      const dig::LVal& l = img.lvals[id];
+      if (l.op == dig::LOp::Concat) {
+        for (uint32_t i = 0; i < img.extra[l.a]; ++i) self(img.extra[l.a + 1 + i], self);
+        return;
+      }
+      if (l.obj == kNone32 || l.index != kNone32 || l.isReal || !isTaskVar(g.rep(l.obj))) return void(good = false);
+      const elab::Decl& d = img.objects[g.rep(l.obj)];
+      const bool varies = l.op == dig::LOp::Bit || l.op == dig::LOp::IdxPart;
+      if (varies) g.eachSeed(l.a, [&](uint32_t) { good = false; });
+      good = good && objs.insert(g.rep(l.obj)).second && l.width <= d.width && (l.op != dig::LOp::IdxPart || d.range.left >= d.range.right) && (!varies || g.canExpress(l.a)) &&
+             (l.op != dig::LOp::Part || (static_cast<int32_t>(l.a) >= 0 && uint64_t(l.a) + l.width <= d.width)) && (l.op != dig::LOp::Whole || l.width == d.width);
+      all.push_back(l);
+    };
+    look(lval, look);
+    return good && img.lvals[lval].width <= 64 ? all : std::vector<dig::LVal>();
+  }
+  bool isParts(const dig::Instr& in) {
+    const std::vector<dig::LVal> to = leaves(in.a);
+    bool draws = false;   // a number is drawn once: only where nothing can go back to the body then
+    dig::eachRead(img, in.b, [](uint32_t, uint32_t) {}, [&](const Expr& x1) { draws = draws || (x1.op == EOp::SysCall && static_cast<dig::Sys>(x1.a) == dig::Sys::Random); });
+    return !to.empty() && !(draws && std::ranges::any_of(to, [&](const dig::LVal& l) { return l.op == dig::LOp::Bit || l.op == dig::LOp::IdxPart || sensed(g.rep(l.obj)); }));
+  }
+  // ... and the assignment; what it does not do here (an index that is x or outside) it leaves before anything has changed.
+  void assignParts(const std::vector<dig::LVal>& to, Val v, LLVMBasicBlockRef leave) {
+    struct One {
+      uint32_t obj;
+      Val v;
+    };
+    std::vector<One> all;
+    uint32_t pos = 0;
+    for (size_t i = to.size(); i-- > 0;) {   // the rightmost takes the low bits
+      const dig::LVal& l = to[i];
+      const uint32_t o = g.rep(l.obj);
+      const elab::Decl& d = img.objects[o];
+      LLVMValueRef lo = c64(l.op == dig::LOp::Part ? l.a : 0);
+      if (l.op == dig::LOp::Bit || l.op == dig::LOp::IdxPart) {
+        LLVMValueRef known1, at = g.index(l.a, known1);
+        unless(known1, leave);
+        const uint64_t right = static_cast<uint64_t>(d.range.right);
+        if (l.op == dig::LOp::IdxPart) at = LLVMBuildSub(B(), at, c64(l.b ? l.width - 1 : 0), "");
+        lo = d.range.left >= d.range.right ? LLVMBuildSub(B(), at, c64(right), "") : LLVMBuildSub(B(), c64(right), at, "");
+        unless(LLVMBuildICmp(B(), LLVMIntULE, lo, c64(d.width - l.width), ""), leave);
+      }
+      const LLVMValueRef mask = c64(Gen::maskOf(l.width)), keep = Not(LLVMBuildShl(B(), mask, lo, ""));
+      auto part = [&](LLVMValueRef old, LLVMValueRef from) { return Or(And(old, keep), LLVMBuildShl(B(), And(LLVMBuildLShr(B(), from, c64(pos), ""), mask), lo, "")); };
+      const Gen::Express::Var& var = e.vars.at(o);
+      LLVMValueRef b = get(x.i64, var.b);
+      all.push_back({o, Val{part(get(x.i64, var.a), v.a), part(b, v.b)}});
+      if (sensed(o)) unless(eq(And(Or(b, all.back().v.b), c64(1)), c64(0)), leave);
+      pos += l.width;
+    }
+    for (const One& one : all) write(one.obj, one.v, 64, leave);
   }
   // An element of a memory that only these processes know: written where it is.
   bool stores(const dig::LVal& l) {
@@ -205,7 +273,7 @@ struct Fuse {
   bool walk(Task& t) {
     const std::vector<dig::Instr>& ins = img.codes[t.code].ins;
     t.depth.assign(ins.size(), -1);
-    std::vector<std::pair<uint32_t, int>> todo{{t.target == kNone32 ? 0u : 1u, 0}};
+    std::vector<std::pair<uint32_t, int>> todo{{t.target == kNone32 ? t.first : 1u, 0}};
     while (!todo.empty()) {
       auto [pc, d] = todo.back();
       todo.pop_back();
@@ -232,11 +300,56 @@ struct Fuse {
           todo.push_back({pc + 1, d}), todo.push_back({in.a, d - 1});
           break;
         case SOp::EndThread: case SOp::Return: break;
-        case SOp::Fork: return false;
+        case SOp::Fork:
+          if (t.target != kNone32) return false;
+          t.forks.push_back(pc);
+          todo.push_back({in.b, d});
+          break;
         default: todo.push_back({pc + 1, d});
       }
     }
     return true;
+  }
+  // A thread and the branches of its forks, each a task: behind the one it is a branch of.
+  bool addThread(Task t) {
+    if (!walk(t)) return false;
+    std::ranges::sort(t.forks);
+    const uint32_t me = static_cast<uint32_t>(tasks.size());
+    tasks.push_back(t);
+    for (uint32_t pc : t.forks) {
+      const dig::Instr& in = img.codes[t.code].ins[pc];
+      for (uint32_t i = 0, n = img.extra[in.a]; i < n; ++i) {
+        Task b;
+        b.process = t.process, b.code = t.code, b.parent = me;
+        b.first = img.extra[in.a + 1 + i], b.last = i + 1 < n ? img.extra[in.a + 2 + i] : in.b;
+        if (tasks.size() > kTasks || b.first >= b.last || !addThread(std::move(b))) return false;
+      }
+    }
+    return true;
+  }
+  // Where a block that is disabled stands: statements (enter, exit) of a task's text, and the branches of forks in it.
+  struct Block {
+    uint32_t task, enter, exit;
+    std::vector<uint32_t> branches;
+  };
+  std::vector<Block> blocksOf(uint32_t scope) const {   // none: it is not all in these tasks
+    std::vector<Block> all;
+    for (uint32_t c = 0; c < img.codes.size(); ++c)
+      for (uint32_t pc = 0; pc < img.codes[c].ins.size(); ++pc) {
+        const dig::Instr& in = img.codes[c].ins[pc];
+        if (in.op != SOp::ScopeEnter || in.a != scope) continue;
+        Block b{kNone32, pc, in.b, {}};
+        for (uint32_t t = 0; t < tasks.size(); ++t) {
+          if (tasks[t].code != c || tasks[t].target != kNone32) continue;
+          if (tasks[t].depth[pc] >= 0) b.task = t;
+          if (tasks[t].parent != kNone32 && tasks[t].first > pc && tasks[t].first < in.b) b.branches.push_back(t);
+        }
+        if (b.task == kNone32) return {};
+        all.push_back(std::move(b));
+      }
+    for (const elab::Routine& r : img.routines)
+      if (r.scope == scope && !r.analog && std::ranges::any_of(img.codes, [&](const dig::Code& c) { return std::ranges::any_of(c.ins, [&](const dig::Instr& in) { return in.op == SOp::CallTask && img.routines[in.a].scope == scope; }); })) return {};
+    return all;
   }
   bool plan() {
     const CycleTables* c = g.cycles;
@@ -260,8 +373,7 @@ struct Fuse {
       for (const dig::Instr& in : img.codes[t.code].ins) waiting = waiting || in.op == SOp::Delay || in.op == SOp::WaitEvent || in.op == SOp::WaitCond || in.op == SOp::CallTask;
       if (!waiting) continue;   // over at time 0
       waits += t.target == kNone32;
-      if (!walk(t) || (t.target != kNone32 && t.most)) return no("a loop counter or a fork");
-      tasks.push_back(std::move(t));
+      if (!addThread(std::move(t)) || (tasks.back().target != kNone32 && tasks.back().most)) return no("a loop counter, or a fork of many branches");
     }
     for (auto [m, group] : c->others) {
       if (tasks.size() > kTasks) break;
@@ -276,6 +388,8 @@ struct Fuse {
     std::set<uint32_t> written;
     uint32_t done = 0, left = 0;
     for (Task& t : tasks)
+      if (t.parent != kNone32) t.points.push_back(t.first);
+    for (Task& t : tasks)
       for (uint32_t pc = 0; pc < t.depth.size(); ++pc) {
         const dig::Instr& in = img.codes[t.code].ins[pc];
         if (t.depth[pc] < 0 || (t.target != kNone32 && in.op == SOp::Jump && in.a == 0)) continue;
@@ -287,8 +401,12 @@ struct Fuse {
         ++done;
         if (in.op == SOp::Delay || in.op == SOp::WaitEvent) t.points.push_back(pc + 1);
         if (in.op == SOp::WaitCond) t.points.push_back(pc | kCond);
+        if (in.op == SOp::Fork) t.points.push_back(in.b);
+        if (in.op == SOp::Disable)
+          for (const Block& b : blocksOf(in.a)) tasks[b.task].points.push_back(b.exit);
+        if (in.op == SOp::Trigger) written.insert(g.rep(img.lvals[in.a].obj));
         t.delays = t.delays || in.op == SOp::Delay;
-        if ((in.op == SOp::Assign || in.op == SOp::AssignNB) && img.lvals[in.a].index == kNone32) written.insert(g.rep(img.lvals[in.a].obj));
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB) g.eachTarget(in.a, [&](uint32_t o) { if (img.lvals[in.a].index == kNone32) written.insert(o); });
         if (in.op == SOp::Assign || in.op == SOp::AssignNB) g.eachSeed(in.b, [&](uint32_t o) { written.insert(o); });
       }
     std::set<uint32_t> read, runs;
@@ -475,12 +593,13 @@ struct Fuse {
   // `leave`: where to go when the kernel has to do it; nothing has changed then.
   void write(uint32_t o, Val v, uint32_t vw, LLVMBasicBlockRef leave) {
     const Gen::Express::Var& var = e.vars.at(o);
-    const uint32_t w = img.objects[o].width;
+    const uint32_t w = widthOf(o);
     if (vw > w) v = Val{And(v.a, c64(Gen::maskOf(w))), And(v.b, c64(Gen::maskOf(w)))};
     LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
     const bool heard = sensed(o), fan = img.plan.toLogic(o);
     if (heard) unless(eq(And(Or(v.b, ob), c64(1)), c64(0)), leave);
     LLVMValueRef changed = nz(Or(LLVMBuildXor(B(), oa, v.a, ""), LLVMBuildXor(B(), ob, v.b, "")));
+    if (var.input != kNone32 && g.named(o)) unless(Not(And(changed, nz(And(get(x.i32, e.unsettled), i32(1u << var.input))))), leave);
     set(var.a, v.a), set(var.b, v.b);
     if (!heard && var.input == kNone32) return;
     when(changed, [&] {
@@ -671,6 +790,7 @@ struct Fuse {
       using T = F::Task;
       Task& k = tasks[t];
       fn(x.i32, k.pc, taskAt(t, offsetof(T, pc))), fn(x.i32, k.waits, taskAt(t, offsetof(T, waits))), fn(x.i32, k.queued, taskAt(t, offsetof(T, queued)));
+      if (k.join) fn(x.i32, k.join, taskAt(t, offsetof(T, join)));
       fn(x.i64, k.time, taskAt(t, offsetof(T, time))), fn(x.i64, k.seq, taskAt(t, offsetof(T, seq))), fn(x.i64, k.serial, taskAt(t, offsetof(T, serial)));
       for (size_t i = 0; i < k.loops.size(); ++i) fn(x.i64, k.loops[i], taskAt(t, offsetof(T, loops) + 8 * i));
     }
@@ -713,12 +833,13 @@ struct Fuse {
       if (e.fires >> k & 1) groupSerial[k] = g.slotOf(x.i64, "gserial");
     for (Task& t : tasks) {
       t.pc = g.slotOf(x.i32, "pc"), t.waits = g.slotOf(x.i32, "waits"), t.queued = g.slotOf(x.i32, "queued");
+      if (!t.forks.empty()) t.join = g.slotOf(x.i32, "join");
       t.time = g.slotOf(x.i64, "time"), t.seq = g.slotOf(x.i64, "seq"), t.serial = g.slotOf(x.i64, "serial");
       for (int i = 0; i < t.most; ++i) t.loops.push_back(g.slotOf(x.i64, "loop"));
       t.start = block("task");
       const size_t n = img.codes[t.code].ins.size();
       t.out.assign(n, nullptr);
-      for (size_t i = 0; i < n; ++i) t.bb.push_back(block("s"));
+      for (size_t i = 0; i < n; ++i) t.bb.push_back(t.depth[i] < 0 ? nullptr : block("s"));
     }
     to(entry);
     set(e.e, f);   // vd_fuse begins with its vd_loop
@@ -900,13 +1021,10 @@ struct Fuse {
       br(b);
     };
     for (uint32_t i = 0; i < ins.size(); ++i) {
+      if (t.depth[i] < 0) continue;
       const dig::Instr& in = ins[i];
       to(t.bb[i]);
       e.at = i;
-      if (t.depth[i] < 0) {
-        LLVMBuildUnreachable(B());
-        continue;
-      }
       if (t.target != kNone32 && in.op == SOp::Jump && in.a == 0) {
         br(end);
         continue;
@@ -944,9 +1062,18 @@ struct Fuse {
           break;
         }
         case SOp::Assign: {
-          const uint32_t o = g.rep(img.lvals[in.a].obj);
           unless(LLVMBuildICmp(B(), LLVMIntULT, get(x.i32, tail), i32(kRing / 2), ""), leave);
           look(in.b);
+          if (!g.canDo(t.code, i) && !stores(img.lvals[in.a])) {
+            const std::vector<dig::LVal> parts = leaves(in.a);
+            for (const dig::LVal& l : parts)
+              if (l.op == dig::LOp::Bit || l.op == dig::LOp::IdxPart) look(l.a);
+            g.eachSeed(in.b, [&](uint32_t s) { unless(eq(get(x.i64, e.vars.at(s).b), c64(0)), leave); });
+            assignParts(parts, g.ex(in.b), leave);
+            br(target(t, i + 1));
+            break;
+          }
+          const uint32_t o = g.rep(img.lvals[in.a].obj);
           if (const uint32_t list = img.lvals[in.a].index; list != kNone32) {
             for (uint32_t k = 0; k < img.extra[list]; ++k) look(img.extra[list + 1 + k]);
             auto [elem, good] = g.element(o, list);
@@ -973,7 +1100,25 @@ struct Fuse {
           br(target(t, i + 1));
           break;
         }
-        case SOp::Show: go(i, i + 1); break;
+        case SOp::Trigger: {
+          const uint32_t o = g.rep(img.lvals[in.a].obj);
+          unless(LLVMBuildICmp(B(), LLVMIntULT, get(x.i32, tail), i32(kRing / 2), ""), leave);
+          write(o, Val{add(get(x.i64, e.vars.at(o).a), c64(1)), c64(0)}, 64, leave);
+          br(target(t, i + 1));
+          break;
+        }
+        case SOp::Fork: {
+          unless(LLVMBuildICmp(B(), LLVMIntULT, get(x.i32, tail), i32(kRing / 2), ""), leave);
+          uint32_t n = 0;
+          for (uint32_t k = 0; k < tasks.size(); ++k)
+            if (tasks[k].parent == static_cast<uint32_t>(&t - tasks.data()) && tasks[k].first > i && tasks[k].first < in.b) set(tasks[k].pc, i32(tasks[k].first)), push(i32(k)), ++n;
+          set(t.join, i32(n)), set(t.pc, i32(i));
+          br(next);
+          break;
+        }
+        case SOp::EndThread: endBranch(t); break;
+        case SOp::Disable: disable(t, i, leave); break;
+        case SOp::ScopeEnter: case SOp::ScopeLeave: case SOp::Show: go(i, i + 1); break;
         case SOp::Jump: go(i, in.a); break;
         case SOp::JumpIfNot: {
           look(in.b);
@@ -1027,6 +1172,81 @@ struct Fuse {
       e.leave = nullptr, e.write = nullptr;
     }
   }
+  void stop(Task& t) {   // whatever it waits for
+    set(t.waits, i32(0)), set(t.time, c64(UINT64_MAX));
+    if (t.join) set(t.join, i32(0));
+  }
+  // A branch is over: the last one lets the thread with the `fork` go on (Kernel::endThread).
+  void endBranch(Task& t) {
+    Task& up = tasks[t.parent];
+    set(t.pc, i32(kNone32));
+    LLVMValueRef n = LLVMBuildSub(B(), get(x.i32, up.join), i32(1), "");
+    set(up.join, n);
+    when(eq(n, i32(0)), [&] {
+      LLVMBasicBlockRef on = block("joined");
+      const size_t many = up.forks.size();
+      if (many > 1) {
+        LLVMValueRef sw = LLVMBuildSwitch(B(), get(x.i32, up.pc), on, static_cast<unsigned>(many));
+        for (uint32_t pc : up.forks) {
+          LLVMBasicBlockRef one = block("join");
+          LLVMAddCase(sw, i32(pc), one);
+          to(one);
+          set(up.pc, i32(img.codes[up.code].ins[pc].b));
+          br(on);
+        }
+      } else {
+        set(up.pc, i32(img.codes[up.code].ins[up.forks[0]].b));
+        br(on);
+      }
+      to(on);
+      push(i32(t.parent));
+    });
+    br(next);
+  }
+  // Kernel::disableScope: the branches of the block's forks are over, the thread in it goes on behind it. Left to the body if one of
+  // them is about to run, or several threads are in the block.
+  void disable(Task& t, uint32_t pc, LLVMBasicBlockRef leave) {
+    const uint32_t me = static_cast<uint32_t>(&t - tasks.data());
+    const std::vector<Block> all = blocksOf(img.codes[t.code].ins[pc].a);
+    auto ready = [&](const Task& u) {   // in the ring
+      LLVMValueRef some = eq(get(x.i32, u.waits), i32(0));
+      if (u.delays) some = And(some, eq(get(x.i64, u.time), c64(UINT64_MAX)));
+      if (u.join) some = And(some, eq(get(x.i32, u.join), i32(0)));
+      return some;
+    };
+    std::vector<LLVMValueRef> in(all.size(), nullptr);
+    LLVMValueRef count = i32(0);
+    uint32_t exit = kNone32;   // it is in the block itself
+    bool over = false;         // ... or a branch in it
+    for (size_t k = 0; k < all.size(); ++k) {
+      const Block& b = all[k];
+      for (uint32_t u : b.branches)
+        if (u == me) over = true;
+        else unless(Not(And(LLVMBuildICmp(B(), LLVMIntNE, get(x.i32, tasks[u].pc), i32(kNone32), ""), ready(tasks[u]))), leave);
+      if (b.task == me) {
+        if (pc > b.enter && pc < b.exit) exit = b.exit;
+        continue;
+      }
+      const Task& u = tasks[b.task];
+      LLVMValueRef at = get(x.i32, u.pc);
+      in[k] = And(LLVMBuildICmp(B(), LLVMIntUGT, at, i32(b.enter), ""), LLVMBuildICmp(B(), LLVMIntULT, at, i32(b.exit), ""));
+      unless(Not(And(in[k], ready(u))), leave);
+      count = add(count, LLVMBuildZExt(B(), in[k], x.i32, ""));
+    }
+    unless(LLVMBuildICmp(B(), LLVMIntULT, count, i32(2), ""), leave);
+    unless(LLVMBuildICmp(B(), LLVMIntULT, get(x.i32, tail), i32(kRing / 2), ""), leave);
+    for (size_t k = 0; k < all.size(); ++k) {
+      for (uint32_t u : all[k].branches) stop(tasks[u]), set(tasks[u].pc, i32(kNone32));
+      if (in[k])
+        when(in[k], [&] {
+          Task& u = tasks[all[k].task];
+          stop(u);
+          set(u.pc, i32(all[k].exit));
+          push(i32(all[k].task));
+        });
+    }
+    br(over ? next : target(t, exit == kNone32 ? pc + 1 : exit));
+  }
   // vd_fusion.
   LLVMValueRef table(LLVMValueRef fn) {
     auto u32s = [&](const std::vector<uint32_t>& v, const char* name) {
@@ -1042,7 +1262,8 @@ struct Fuse {
         const std::vector<dig::Instr>& ins = img.codes[t.code].ins;
         points.push_back(pc & ~kCond), points.push_back(static_cast<uint32_t>(t.depth[pc & ~kCond])), points.push_back(pc & kCond ? ins[pc & ~kCond].b | kCond : ins[pc - 1].op == SOp::WaitEvent ? ins[pc - 1].a : kNone32);
       }
-      ts.insert(ts.end(), {t.process, t.target, from, static_cast<uint32_t>(points.size() / 3)});
+      for (uint32_t pc : t.forks) points.insert(points.end(), {pc, static_cast<uint32_t>(t.depth[pc]), dig::vd_fuse::kJoin});
+      ts.insert(ts.end(), {t.process, t.target, from, static_cast<uint32_t>(points.size() / 3), t.parent, t.first, t.last});
     }
     LLVMValueRef v[] = {fn, i32(static_cast<uint32_t>(tasks.size())), i32(static_cast<uint32_t>(e.objs.size())), i32(e.inputs), i32(static_cast<uint32_t>(nbaVars.size())),
                         u32s(ts, ".tasks"), u32s(points, ".points"), u32s(e.objs, ".written"), u32s(nbaVars, ".nba"), u32s(units, ".looks"), i32(static_cast<uint32_t>(units.size())), i32(0)};

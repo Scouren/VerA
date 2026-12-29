@@ -8,6 +8,7 @@
 #include <span>
 
 #include "vams/dig/kernel.h"
+#include "vams/base/differ.h"
 
 namespace vams::dig {
 
@@ -149,7 +150,7 @@ void Kernel::watchDump() {
   w.made = true;
   w.look.assign((dump.vars.size() + 63) / 64, 0);
   w.cells.assign(dump.vars.size(), {});
-  std::vector<std::pair<const uint8_t*, uint32_t>> at;   // (eight bytes, variable)
+  std::vector<std::tuple<const uint8_t*, uint32_t, uint64_t>> at;   // (eight bytes, variable, its bits there)
   std::vector<uint8_t> seen(cycle.viewed.size(), 0);
   for (uint32_t i = 0; i < dump.vars.size(); ++i) {
     const uint32_t obj = dump.vars[i].obj, slot = staticSlot_[obj], out = slot == kNone32 ? 0 : cycle.outOf[slot];
@@ -171,17 +172,28 @@ void Kernel::watchDump() {
     if (width <= 64) w.cells[i] = c;
     for (const uint8_t* p : {c.at, c.unknown}) {
       if (!p) continue;
-      const size_t off = reinterpret_cast<uintptr_t>(p) % 8;
-      for (size_t k = 0; k <= (off + (c.shift + width - 1) / 8) / 8; ++k) at.emplace_back(p - off + 8 * k, i);
+      const size_t off = reinterpret_cast<uintptr_t>(p) % 8, from = 8 * off + c.shift, to = from + width;   // bits
+      for (size_t k = 0; 64 * k < to; ++k) {
+        const uint64_t above = from > 64 * k ? ~uint64_t(0) << (from - 64 * k) : ~uint64_t(0), below = to < 64 * k + 64 ? ~(~uint64_t(0) << (to - 64 * k)) : ~uint64_t(0);
+        at.emplace_back(p - off + 8 * k, i, std::endian::native == std::endian::little ? above & below : ~uint64_t(0));
+      }
     }
   }
   std::sort(at.begin(), at.end());
-  for (auto& [k, i] : at) {
-    if (w.words.empty() || w.words.back() != k) w.words.push_back(k), w.at.start.push_back(static_cast<uint32_t>(w.at.list.size()));
-    w.at.list.push_back(i);
+  auto place = [&](const uint8_t* p) { w.words.push_back(p), w.at.start.push_back(static_cast<uint32_t>(w.at.list.size())); };
+  auto ofState = [&](const uint8_t* p) { return !std::less<>{}(p, cycle.state) && std::less<>{}(p, cycle.state + cycle.bytes); };
+  for (auto& [k, i, mask] : at) {
+    if (w.words.empty() || w.words.back() != k) {
+      if (!w.words.empty() && ofState(w.words.back()) && ofState(k) && k - w.words.back() <= 64)
+        while (w.words.back() + 8 != k) place(w.words.back() + 8);
+      if (w.words.empty() || w.words.back() + 8 != k) w.runs.emplace_back(w.words.size(), 0);
+      place(k);
+    }
+    w.runs.back().second = static_cast<uint32_t>(w.words.size());
+    w.at.list.push_back({mask, i});
   }
   w.at.start.push_back(static_cast<uint32_t>(w.at.list.size()));
-  w.before.assign(w.words.size(), 0);
+  w.before.assign(w.words.size(), 0), w.changed.assign(w.words.size() / 64 + 1, 0);
 }
 
 // The changes of this time step while vals is behind: only what the state shows to be another is looked at, in the order of the
@@ -191,14 +203,17 @@ bool Kernel::dumpFromTiles() {
   if (!cycle.hide || cycle.blind || cycle.netLater || !cycle.before.empty()) return w.good = false;
   if (!w.made) watchDump();
   for (uint32_t n : w.views) view(cycle.outs[n]);
-  const size_t n = w.words.size();
-  const uint8_t* const* words = w.words.data();
-  for (size_t i = 0; i < n; ++i) {
-    uint64_t is;
-    std::memcpy(&is, words[i], 8);
-    if (is == w.before[i]) [[likely]] continue;
-    w.before[i] = is;
-    for (const uint32_t *v = w.at.begin(static_cast<uint32_t>(i)), *e = w.at.end(static_cast<uint32_t>(i)); v != e; ++v) w.look[*v / 64] |= uint64_t(1) << *v % 64;
+  for (const auto& [from, to] : w.runs) {
+    const uint8_t* const is = w.words[from];
+    differ(w.before.data() + from, is, to - from, w.changed.data());
+    for (uint32_t k = 0; k <= (to - from) / 64; ++k)
+      for (uint64_t bits = w.changed[k]; bits; bits &= bits - 1) {
+        const uint32_t i = from + 64 * k + static_cast<uint32_t>(std::countr_zero(bits));
+        uint64_t now1;
+        std::memcpy(&now1, w.words[i], 8);
+        const uint64_t other = now1 ^ std::exchange(w.before[i], now1);
+        for (const DumpWatch::Part *v = w.at.begin(i), *e = w.at.end(i); v != e; ++v) w.look[v->var / 64] |= uint64_t((other & v->mask) != 0) << v->var % 64;
+      }
   }
   if (!std::exchange(w.good, true)) return false;   // (the state is that of now: from the next step on)
   for (uint32_t i : w.always) w.look[i / 64] |= uint64_t(1) << i % 64;
@@ -239,6 +254,33 @@ std::vector<uint8_t> Kernel::dumpSelects(const std::vector<std::pair<uint32_t, i
   return wanted;
 }
 
+// Per net that only an output port drives, which passes on a variable of the module as it is: that variable. Then the two are one to
+// the dump, as a net and an input port collapsed onto it are (12.3.10), unless somebody forces the net.
+std::vector<uint32_t> Kernel::dumpSame() const {
+  std::vector<uint32_t> same(objects.size(), kNone32);
+  if (vpiOn) return same;
+  auto plain = [&](uint32_t o) {
+    const Object& x = objects[o];
+    return x.dims.empty() && !x.delayNode && (x.kind == ObjKind::Var || (x.kind == ObjKind::Net && (x.net == NetType::Wire || x.net == NetType::Tri))) && (o >= objSwitches.size() || objSwitches[o].empty());
+  };
+  for (const ContAssign& a : assigns) {
+    if (!a.isPort || a.collapsed || a.delays || a.sdfDelay || a.isReal || a.drivers.size() != 1 || (a.pathOut != kNone32 && (a.pathInside || portPaths.count(a.pathOut))) || lvals[a.lval].op != LOp::Whole) continue;
+    const Expr& e = exprs[a.expr];
+    const uint32_t net = rep(lvals[a.lval].obj);
+    if (e.op != EOp::Read || net >= objDrivers.size() || objDrivers[net].size() != 1 || !plain(net) || !plain(rep(e.a)) || objects[net].kind != ObjKind::Net) continue;
+    if (e.width == objects[net].width && e.width == objects[rep(e.a)].width) same[net] = rep(e.a);
+  }
+  auto forced = [&](uint32_t lval, auto&& self) -> void {
+    const LVal& l = lvals[lval];
+    if (l.op != LOp::Concat) return l.obj == kNone32 ? void() : void(same[rep(l.obj)] = kNone32);
+    for (uint32_t i = 0; i < extra[l.a]; ++i) self(extra[l.a + 1 + i], self);
+  };
+  for (const Code& c : codes)
+    for (const Instr& in : c.ins)
+      if (in.op == SOp::Force) forced(in.a, forced);
+  return same;
+}
+
 // The header: the selected scopes from the top, each with its variables, then its
 // selected child scopes.
 void Kernel::dumpStart() {
@@ -262,6 +304,8 @@ void Kernel::dumpStart() {
   char date[64];
   std::strftime(date, sizeof date, "%a %b %d %H:%M:%S %Y", std::localtime(&now_));
   vcd.header(date, "vamsc $dumpfile(" + (dump.fileText.empty() ? "\"" + dump.file + "\"" : dump.fileText) + ")", unitText(precision));
+  std::vector<uint32_t> codeOf(objects.size(), sim::VcdWriter::kNew);   // per net or variable: a port collapsed onto it (12.3.10) has its code
+  const std::vector<uint32_t> same = dumpSame();
   auto emit = [&](auto&& self, uint32_t s) -> void {
     const Scope& sc = scopes[s];
     const char* type = sc.kind == ScopeKind::Module ? "module" : sc.kind == ScopeKind::Task ? "task" : sc.kind == ScopeKind::Function ? "function" : sc.kind == ScopeKind::Fork ? "fork" : "begin";
@@ -283,7 +327,10 @@ void Kernel::dumpStart() {
       }
       DumpVar dv;
       dv.obj = rep(i);
-      dv.vcd = vcd.var(typeName, width, symText(o.name), range, k);
+      while (same[dv.obj] != kNone32) dv.obj = same[dv.obj];
+      const uint32_t as = codeOf[dv.obj];
+      codeOf[dv.obj] = dv.vcd = vcd.var(typeName, width, symText(o.name), range, k, as);
+      if (as != sim::VcdWriter::kNew) continue;
       if (o.kind == ObjKind::Event) lv::toUint64(objVal(dv.obj, 0), dv.events);
       dump.vars.push_back(dv);
     }

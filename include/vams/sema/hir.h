@@ -125,7 +125,6 @@ struct HParam {
   // its elements, row-major (each a constant expression over the parameters before it).
   std::vector<HDim> dims;
   std::vector<HExprId> elems;
-  std::vector<ConstValue> values;
   // Attributes (LRM 3.4.1, 3.2.1): desc, units, and type = "instance" (an instance
   // parameter; else a model parameter).
   Symbol desc, units;

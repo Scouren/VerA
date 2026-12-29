@@ -207,9 +207,6 @@ const char* outside(Range range, double v) {
   return nullptr;
 }
 
-bool isZiFilter(Builtin b) {
-  return b == Builtin::ZiZp || b == Builtin::ZiZd || b == Builtin::ZiNp || b == Builtin::ZiNd;
-}
 bool zerosAsRoots(Builtin b) {
   return b == Builtin::LaplaceZp || b == Builtin::LaplaceZd || b == Builtin::ZiZp || b == Builtin::ZiZd;
 }
@@ -268,11 +265,6 @@ bool Analyzer::operatorArgsOk(const BuiltinCall& call) {
 
 // ---- Laplace and Z filters (LRM 4.5.11, 4.5.12) ----
 
-bool Analyzer::isFilter(Builtin b) {
-  return isZiFilter(b) || b == Builtin::LaplaceZp || b == Builtin::LaplaceZd || b == Builtin::LaplaceNp ||
-         b == Builtin::LaplaceNd;
-}
-
 // A coefficient or root vector, argument 1 or 2: an array of numbers (A.8.2).
 bool Analyzer::filterVector(BuiltinCall& call, size_t arg, Ctx& c) {
   const NodeId at = unwrap(NodeId(call.args[arg]));
@@ -280,7 +272,8 @@ bool Analyzer::filterVector(BuiltinCall& call, size_t arg, Ctx& c) {
     arrayError(at, "a concatenation is not a coefficient vector", "write the vector as an assignment pattern `'{...}`");
     return false;
   }
-  ArrayVal& v = call.vectors[arg - 1];
+  if (!call.vectors) call.vectors.emplace();
+  ArrayVal& v = (*call.vectors)[arg - 1];
   v = arrayValue(at, c);
   if (v.ok && v.shape.size() != 1) {
     arrayError(at, "a coefficient vector has one dimension", "not a vector");
@@ -325,7 +318,7 @@ ScratchVec<std::optional<double>> Analyzer::constValues(const ScratchVec<HExprId
 }
 
 bool Analyzer::denominatorOk(const BuiltinCall& call) {
-  const auto v = constValues(call.vectors[1].elems);
+  const auto v = constValues((*call.vectors)[1].elems);
   if (std::ranges::all_of(v, [](const auto& x) { return x && *x == 0.0; }))  // also without elements
     return argError(call, 2, "denominator", "must not be zero");
   return !isZiFilter(call.b) || v[0] != 0.0 ||
@@ -334,7 +327,7 @@ bool Analyzer::denominatorOk(const BuiltinCall& call) {
 
 // A vector of roots holds (re, im) pairs, and a complex root comes with its conjugate.
 bool Analyzer::rootsOk(const BuiltinCall& call, size_t arg, const char* name) {
-  const auto v = constValues(call.vectors[arg - 1].elems);
+  const auto v = constValues((*call.vectors)[arg - 1].elems);
   if (v.size() % 2 != 0)
     return argError(call, arg, name, "must hold (real, imaginary) pairs: it has an odd number of elements");
   bool ok = true;
@@ -361,7 +354,7 @@ bool Analyzer::rootsOk(const BuiltinCall& call, size_t arg, const char* name) {
 // The call with its vectors flattened: x, length, elements..., length, elements..., the rest.
 HExprId Analyzer::filterCall(const BuiltinCall& call) {
   ScratchVec<uint32_t> ids{call.ids[0]};
-  for (const ArrayVal& v : call.vectors) {
+  for (const ArrayVal& v : *call.vectors) {
     ids.push_back(toReal(intImm(static_cast<int32_t>(v.elems.size()), call.node)).v);
     for (HExprId e : v.elems) ids.push_back(e.v);
   }

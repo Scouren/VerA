@@ -24,7 +24,6 @@ uint32_t Analyzer::declareGeometryParam(std::string_view name, NodeId where) {
   double v = flip ? 1.0 : 0.0;
   p.init = realImm(v, where);
   p.value = ConstValue::real(v);
-  p.values.push_back(p.value);
   // Table 9-29: 0 <= $angle < 360; a flip is +1 or -1.
   if (name == "$angle") p.ranges.push_back(HValueRange{false, HRange{true, 0.0, 360.0, true, false}});
   if (flip) {
@@ -184,28 +183,29 @@ void Analyzer::declareParam(NodeId n, const ParamForm& form) {
   paramInit_ = ofModule;
   const ParamDeclView v{ast_, n};
   const uint32_t nameTok = v.nameToken();
-  HParam p;
+  const uint32_t index = static_cast<uint32_t>(m_.params.size());
+  HParam& p = m_.params.emplace_back();  // in place: nothing below adds a parameter
   p.name = sym(nameTok);
   p.node = n;
   p.local = form.local;
   ScratchVec<NodeId> clauses;
   if (v.hasRange()) paramSpec(v.range(), p, clauses);
+  ScratchVec<ConstValue> elements;  // of an array
   if (p.isArray())
-    arrayDefault(p, v, form);
+    arrayDefault(p, v, form, elements);
   else
     scalarDefault(p, v, form);
   valueRanges(p, clauses);
-  checkDefault(p, v);
+  checkDefault(p, v, p.isArray() ? std::span<const ConstValue>(elements) : std::span(&p.value, 1));
   paramDecl_ = paramInit_ = false;
 
   const Symbol name = p.name;
-  const Entity entity{Entity::Param, static_cast<uint32_t>(m_.params.size()), nameTok};
+  const Entity entity{Entity::Param, index, nameTok};
   if (!ofModule) {
     const Symbol owner = form.block.valid() ? form.block : !m_.functions.empty() ? m_.functions.back().name : m_.name;
     p.name = c_.strings.intern(str(owner) + "." + str(name));
   }
   paramValues_.push_back(p.value);
-  m_.params.push_back(std::move(p));
   if (ofModule) {
     declare(name, entity, "parameter");
     return;
@@ -229,7 +229,8 @@ void Analyzer::paramSpec(NodeId spec, HParam& p, ScratchVec<NodeId>& clauses) {
 }
 
 // parameter real p[0:3] = '{...} (LRM 3.4.4)
-void Analyzer::arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& form) {
+void Analyzer::arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& form,
+                            ScratchVec<ConstValue>& elements) {
   p.type = Type::Error;  // poisoned until the value is right: later uses report nothing more
   if (form.type == TK::Eof) {
     c_.diags.report(DiagId::SemaArrayValue, DiagSpan::token(v.nameToken()))
@@ -250,9 +251,9 @@ void Analyzer::arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& 
   p.elems.assign(a.elems.begin(), a.elems.end());
   for (HExprId e : p.elems) {
     ConstValue value;
-    p.values.push_back(constValue(e, value) ? convertConst(value, type) : ConstValue{});
+    elements.push_back(constValue(e, value) ? convertConst(value, type) : ConstValue{});
   }
-  if (!p.values.empty()) p.value = p.values[0];
+  if (!elements.empty()) p.value = elements[0];
 }
 
 void Analyzer::scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm& form) {
@@ -301,7 +302,6 @@ void Analyzer::scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm&
     deferred = !r && r.error().kind == ConstEvalError::DivByZero;
   }
   if (!deferred && constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
-  p.values.push_back(p.value);
 }
 
 // The value of a parameter with a range, at the range's width: an Integer or, beyond 32 bits, a Long.
@@ -317,11 +317,12 @@ HExprId Analyzer::rangedDefault(HParam& p, HExprId init, const ParamForm& form) 
 }
 
 // The default satisfies the value ranges (LRM 3.4.2).
-void Analyzer::checkDefault(const HParam& p, const ParamDeclView& v) {
-  if (c_.benchParams && c_.benchParams->contains(str(p.name))) return;  // the run gives another value, which it checks
-  for (size_t k = 0; k < p.values.size(); ++k) {
-    const ConstValue& value = p.values[k];
+void Analyzer::checkDefault(const HParam& p, const ParamDeclView& v, std::span<const ConstValue> values) {
+  if (!p.hasConstraints()) return;
+  for (size_t k = 0; k < values.size(); ++k) {
+    const ConstValue& value = values[k];
     if (value.type == Type::Error || p.allows(value)) continue;
+    if (c_.benchParams && c_.benchParams->contains(str(p.name))) return;  // the run gives another, which it checks
     const NodeId where = p.isArray() ? m_.nodeOf(p.elems[k]) : v.init();
     c_.diags.report(DiagId::ConstOutOfRange, span(where))
         .arg(formatConst(value, c_.strings))

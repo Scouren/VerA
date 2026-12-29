@@ -218,17 +218,16 @@ HExprId Analyzer::callExpr(NodeId n, Ctx& c) {
 // The call of a name this module declares; none: the name does not decide it.
 std::optional<HExprId> Analyzer::calledEntity(NodeId n, const Entity& e, Ctx& c) {
   const uint32_t tok = ast_.mainToken(n);
-  const std::string name(text(tok));
   if (e.kind == Entity::Function) return userCall(n, e.index, c);
   if (e.kind == Entity::Var && c.function != kNone32 && e.index == m_.functions[c.function].result) {
     c_.diags.report(DiagId::SemaFunctionRule, DiagSpan::token(tok))
-        .arg(name)
+        .arg(text(tok))
         .arg("it calls itself")
         .label("a recursive call (LRM 4.7.3)");
   } else if (e.kind == Entity::Param) {  // LRM 5.5.1: a parameter hides an access function
     c_.diags.report(DiagId::SemaWrongContext, span(n))
-        .arg("a call of `" + name + "`")
-        .arg("this scope, where `" + name + "` names a parameter")
+        .arg("a call of `" + std::string(text(tok)) + "`")
+        .arg("this scope, where `" + std::string(text(tok)) + "` names a parameter")
         .secondary(DiagSpan::token(e.tok), "the parameter");
   } else {
     return std::nullopt;
@@ -831,7 +830,7 @@ bool Analyzer::callArguments(BuiltinCall& call, const Ctx& c) {
 
 bool Analyzer::argumentsOk(const BuiltinCall& call, const Ctx& c) {
   const BuiltinInfo& bi = info(call.b);
-  if (!systemFunctionArgsOk(call, c)) return false;
+  if (!isPureMath(call.b) && !systemFunctionArgsOk(call, c)) return false;
   if ((bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event) && !operatorArgsOk(call)) return false;
   if (isFilter(call.b) && !filterArgsOk(call)) return false;
   if (isPureMath(call.b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(call.b, call.ids, call.node))

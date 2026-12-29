@@ -204,16 +204,19 @@ HExprId Analyzer::accessExpr(NodeId n, Ctx& c) {
 // Where a branch may be accessed: in an analog block, not in an analog function, an analog initial block or a constant
 // expression. Reports it otherwise.
 bool Analyzer::accessAllowed(NodeId n, const Ctx& c) {
-  const std::string_view name = text(ast_.mainToken(n));
+  auto name = [&] {
+    return text(ast_.mainToken(n));
+  };
   if (c.function != kNone32) {  // LRM 4.7.1
     c_.diags.report(DiagId::SemaFunctionScope, span(n))
         .arg("branch access")
-        .arg(name)
+        .arg(name())
         .label("an analog function cannot read or drive the module's nets")
         .help("read the signal in the analog block and pass its value in as an argument");
     return false;
   }
-  if (c.initialTok != 0 && inAnalogInitial(c, span(n), "the access function `" + std::string(name) + "`")) return false;
+  if (c.initialTok != 0 && inAnalogInitial(c, span(n), "the access function `" + std::string(name()) + "`"))
+    return false;
   if (c.mode == Ctx::Constant)
     c_.diags.report(DiagId::ConstNotConstant, span(n))
         .arg("a branch access")

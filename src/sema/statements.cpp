@@ -385,7 +385,7 @@ HStmtId Analyzer::assignStmt(NodeId n, Ctx& c) {
   }
   const NodeId target = unwrap(ast_.lhsNode(n));
   ScratchVec<NodeId> indices;
-  const NodeId base = indexChain(target, indices);
+  const NodeId base = ast_.kind(target) == NodeKind::Index ? indexChain(target, indices) : target;
   const Entity* e = entityOf(base);
   if (e && e->kind == Entity::Var && !nonBlocking) return variableAssign(n, e->index, base, indices, c);
 

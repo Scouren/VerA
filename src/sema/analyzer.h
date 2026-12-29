@@ -351,10 +351,10 @@ class Analyzer {
   void localConstant(NodeId n, const ParamForm& form);
   void declareParam(NodeId n, const ParamForm& form);
   void paramSpec(NodeId spec, HParam& p, ScratchVec<NodeId>& clauses);
-  void arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& form);
+  void arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& form, ScratchVec<ConstValue>& elements);
   void scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm& form);
   HExprId rangedDefault(HParam& p, HExprId init, const ParamForm& form);
-  void checkDefault(const HParam& p, const ParamDeclView& v);
+  void checkDefault(const HParam& p, const ParamDeclView& v, std::span<const ConstValue> values);
   void valueRanges(HParam& p, const ScratchVec<NodeId>& clauses);
   void intervalClause(HParam& p, NodeId clause, bool exclude);
   void stringSetClause(HParam& p, NodeId set, bool exclude);
@@ -389,7 +389,13 @@ class Analyzer {
   HExprId elementExpr(NodeId n, Ctx& c);
   HExprId partExpr(NodeId n, Ctx& c);
   HExprId reductionExpr(NodeId n, Ctx& c);
-  HExprId operand(NodeId n, Ctx& c);
+  HExprId operand(NodeId n, Ctx& c) {
+    n = unwrap(n);
+    const NodeKind k = ast_.kind(n);
+    const bool mayBeWide = k == NodeKind::Concat || k == NodeKind::Replicate || k == NodeKind::SizedLit;
+    return mayBeWide ? wideOperand(n, c) : expr(n, c);
+  }
+  HExprId wideOperand(NodeId n, Ctx& c);
   HExprId requireInt(HExprId e);
   HExprId select(HExprId cond, HExprId a, HExprId b, Type t, NodeId n);
   HExprId derivedBinary(TK tok, HExprId l, HExprId r, NodeId n);
@@ -588,12 +594,12 @@ class Analyzer {
   struct BuiltinCall {
     NodeId node;
     Builtin b;
-    std::span<const uint32_t> args;        // as written
-    ScratchVec<uint32_t> ids = {};         // their expressions; an invalid one: a null argument, or a vector
-    std::array<ArrayVal, 2> vectors = {};  // arguments 1 and 2 of a filter
+    std::span<const uint32_t> args;  // as written
+    ScratchVec<uint32_t> ids = {};   // their expressions; an invalid one: a null argument, or a vector
+    std::optional<std::array<ArrayVal, 2>> vectors = {};  // arguments 1 and 2 of a filter
     bool has(size_t k) const { return k < ids.size() && HExprId(ids[k]).valid(); }
     bool omitted(size_t k) const {
-      return k < ids.size() && !HExprId(ids[k]).valid() && !(k - 1 < 2 && vectors[k - 1].ok);
+      return k < ids.size() && !HExprId(ids[k]).valid() && !(k - 1 < 2 && vectors && (*vectors)[k - 1].ok);
     }
   };
   void wrongCount(NodeId call, std::string_view name, size_t least, size_t most, size_t got);
@@ -649,7 +655,13 @@ class Analyzer {
   void applyDefaultTransition(ScratchVec<uint32_t>& ids, uint32_t tok, NodeId n);
   bool argMissing(const BuiltinCall& call, size_t arg, const std::string& name, const char* why);
   bool operatorArgsOk(const BuiltinCall& call);
-  static bool isFilter(Builtin b);
+  static constexpr bool isZiFilter(Builtin b) {
+    return b == Builtin::ZiZp || b == Builtin::ZiZd || b == Builtin::ZiNp || b == Builtin::ZiNd;
+  }
+  static constexpr bool isFilter(Builtin b) {
+    return isZiFilter(b) || b == Builtin::LaplaceZp || b == Builtin::LaplaceZd || b == Builtin::LaplaceNp ||
+           b == Builtin::LaplaceNd;
+  }
   bool filterVector(BuiltinCall& call, size_t arg, Ctx& c);
   bool filterArgsOk(const BuiltinCall& call);
   ScratchVec<std::optional<double>> constValues(const ScratchVec<HExprId>& elems);

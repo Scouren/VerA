@@ -426,13 +426,10 @@ HExprId Analyzer::reductionExpr(NodeId n, Ctx& c) {
   return fold(r);
 }
 
-HExprId Analyzer::operand(NodeId n, Ctx& c) {  // of a binary operator: one of more than 64 bits is held in pieces
-  n = unwrap(n);
-  if (const NodeKind k = ast_.kind(n);
-      (k != NodeKind::Concat && k != NodeKind::Replicate && k != NodeKind::SizedLit) || c.mode == Ctx::Digital)
-    return expr(n, c);
+// An operand of a binary operator: one of more than 64 bits is held in pieces.
+HExprId Analyzer::wideOperand(NodeId n, Ctx& c) {
   Ctx wide = c;
-  wide.wide = true;
+  wide.wide = c.mode != Ctx::Digital;
   return expr(n, wide);
 }
 

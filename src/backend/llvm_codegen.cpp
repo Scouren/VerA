@@ -566,6 +566,13 @@ Reroll rerolling() {
   const char* v = std::getenv("VAMSC_REROLL");
   return !v ? Reroll::WhereItPays : *v == '0' ? Reroll::Off : *v == 'a' ? Reroll::All : Reroll::WhereItPays;
 }
+// Per branch flow that is an unknown: its branch is a keyed one (RollInput::beside).
+std::vector<uint8_t> flowsBeside(const AmirModule& m) {
+  std::vector<uint8_t> beside(m.flows.size(), 0);
+  for (const AmirModule::KeyedBranch& k : m.keyed)
+    if (k.flow != kNone32) beside[k.flow] = 1;
+  return beside;
+}
 // The slopes of the contributions of a NoiseBody by the noise calls, as further effects. False: one is not linear in a call.
 bool addNoiseSlopes(AmirModule& open, NoiseBody& own, uint32_t firstSource, uint32_t firstCell, uint32_t firstContribution) {
   using Slopes = std::vector<std::pair<uint32_t, uint32_t>>;   // (source, value), sorted
@@ -672,6 +679,7 @@ std::optional<AmirModule> bodyToRoll(const AmirModule& m, const NoisePlan* noise
     const AOp op = static_cast<AOp>(in.op);
     if (op == AOp::FlowUnknown) in = ir::Inst{static_cast<uint8_t>(AOp::Potential), in.type, in.flags, static_cast<uint32_t>(m.nets.size()) + in.a, kNone32, kNone32};
     else if (op == AOp::ContribKeyed && in.b == 1 && m.keyed[in.a].flow == kNone32) in = ir::Inst{static_cast<uint8_t>(AOp::ContribFlow), in.type, in.flags, m.keyed[in.a].pos, m.keyed[in.a].neg, in.c};
+    else if (op == AOp::ContribKeyed && m.keyed[in.a].flow != kNone32) in = ir::Inst{static_cast<uint8_t>(in.b == 0 ? AOp::ContribPotential : AOp::ContribFlow), in.type, in.flags, static_cast<uint32_t>(m.nets.size()) + m.keyed[in.a].flow, kNone32, in.c};
     else if (op == AOp::CallN && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Noise) in = open.body.insts[0];   // 0 but in eval_noise
   }
   runDce(open, ctx);   // the arguments of the noise calls
@@ -679,11 +687,13 @@ std::optional<AmirModule> bodyToRoll(const AmirModule& m, const NoisePlan* noise
   if (open.body.blocks.size() > 1) {   // what goes to a branch equation must do so at every evaluation
     const ir::Dominators after(open.body, true);
     PairTable flows;
-    for (const AmirModule::FlowBranch& f : m.flows) flows.add(f.pos, f.neg);
+    const std::vector<uint8_t> beside = flowsBeside(m);
+    for (uint32_t k = 0; k < m.flows.size(); ++k)
+      if (!beside[k]) flows.add(m.flows[k].pos, m.flows[k].neg);
     for (uint32_t k = 0; k < open.body.blocks.size(); ++k)
       for (uint32_t i = 0; i < open.body.blocks[k].count && !after.dominates(k, 0); ++i) {
         const ir::Inst& in = open.body.insts[open.body.blocks[k].first + i];
-        if (static_cast<AOp>(in.op) == AOp::ContribPotential || (static_cast<AOp>(in.op) == AOp::ContribFlow && flows.find(in.a, in.b) != PairTable::kNone)) return std::nullopt;
+        if (static_cast<AOp>(in.op) == AOp::ContribPotential || (static_cast<AOp>(in.op) == AOp::ContribFlow && ((in.a >= m.nets.size() && in.a < firstStore) || flows.find(in.a, in.b) != PairTable::kNone))) return std::nullopt;
       }
   }
   runIfConvert(open, ctx);
@@ -779,8 +789,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       const size_t size = rollSize(*in.analog);
       const bool noisy = std::ranges::any_of(in.analog->body.insts, [](const ir::Inst& i) { return static_cast<AOp>(i.op) == AOp::CallN && info(static_cast<Builtin>(i.a)).cls == BuiltinClass::Noise; });
       RolledNoise rolledNoise;
+      const std::vector<uint8_t> beside = flowsBeside(*in.analog);
       auto rollInput = [&](const AmirModule& open, std::span<const AmirModule::FlowBranch> flows, size_t nets) {
-        return RollInput{open, flows, static_cast<uint32_t>(nets), in.analog->memory, static_cast<uint32_t>(in.analog->params.size())};
+        return RollInput{open, flows, static_cast<uint32_t>(nets), flows.empty() ? std::span<const uint8_t>() : beside, in.analog->memory, static_cast<uint32_t>(in.analog->params.size())};
       };
       // (An OSDI device leaves to an observer what no equation reads: splitObservers.)
       if (cfgGap.empty() && o.gpu.empty() && !(osdi && !in.analog->memory.empty()) && rerolling() != Reroll::Off && (all || size * lanes >= 2000))

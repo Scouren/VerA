@@ -1,0 +1,19 @@
+//@ check: osdi
+//@ run: p=2 --limit 3
+// A device whose only limiter is an analog function of its own: the library has no OSDI_LIM_TABLE, as nothing in it
+// waits for one of the simulator's.
+`include "disciplines.vams"
+module own_limiter(p, n);
+  inout p, n;
+  electrical p, n;
+  real limited;
+  analog function real clamp;
+    input vnew, vold, step;
+    real vnew, vold, step;
+    clamp = vold + max(-step, min(step, vnew - vold));
+  endfunction
+  analog begin
+    limited = $limit(V(p, n), clamp, 0.5);
+    I(p, n) <+ exp(limited) - 1.0;
+  end
+endmodule

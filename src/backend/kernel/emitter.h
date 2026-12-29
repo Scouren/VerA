@@ -153,6 +153,7 @@ class KernelEmitter {
   void linearTangents(uint32_t i);
   LLVMValueRef linearCharge(uint32_t i, uint32_t u);
   LLVMValueRef cardEntry(const SetupPlan::Entry& e, std::span<const uint32_t> contributions);
+  void readParametersAgain(uint32_t i, std::vector<uint32_t>& loadedAt);
   void callWarm(LLVMValueRef card, LLVMValueRef own, LLVMValueRef potential, LLVMValueRef to);
   void chooseWarm();
   LLVMValueRef warmCell(uint32_t cell);

@@ -47,6 +47,7 @@ struct Splitter {
   uint64_t frameSize = 0;
   LLVMValueRef frame = nullptr;  // the alloca (its size is set at the end)
   unsigned parts = 0;
+  bool noVectoriser = false;  // F is kept from the SLP vectoriser (kernel/kernels.cpp finishKernel)
 
   uint64_t slot(LLVMValueRef v) {
     auto it = slotOf.find(v);
@@ -111,6 +112,7 @@ struct Splitter {
     x.attr(G, LLVMAttributeFunctionIndex, "nounwind");
     x.attr(G, LLVMAttributeFunctionIndex, "noinline");
     x.attr(G, 1, "noalias");
+    if (noVectoriser) x.attr(G, LLVMAttributeFunctionIndex, kNoVectoriser);
     LLVMValueRef args[] = {frame};
     LLVMBuildCall2(b, fnTy, G, args, 1, "");
     // F's own uses of the run's results: read back after the call.
@@ -156,6 +158,8 @@ struct Splitter {
   std::unordered_map<LLVMValueRef, LLVMValueRef> backOf;  // F's load of such a value -> the value
 
   void run(size_t chunk) {
+    noVectoriser = LLVMGetEnumAttributeAtIndex(
+        F, LLVMAttributeFunctionIndex, LLVMGetEnumAttributeKindForName(kNoVectoriser.data(), kNoVectoriser.size()));
     // The frame: a byte array in the entry block, sized once every slot is known.
     LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(F);
     LLVMBuilderRef eb = LLVMCreateBuilderInContext(x.c);

@@ -12,6 +12,22 @@
 
 namespace vams::be {
 
+// The set-up of a compact model is cut into parts (llvm_split.cpp), and what one part computes for another goes through
+// memory. The parameters all stand at the start of the body: hundreds of loads and stores in a row, on which LLVM's store
+// merging takes time by their square. So instruction i reads a parameter from the card again when its last load is far.
+void KernelEmitter::readParametersAgain(uint32_t i, std::vector<uint32_t>& loadedAt) {
+  constexpr uint32_t kFar = 500;  // instructions
+  auto again = [&](uint32_t v) {
+    const ir::Inst& in = body.insts[v];
+    if (static_cast<AOp>(in.op) != AOp::Param || in.type == Type::String || !val_[v]) return;
+    if (i - std::max(v, loadedAt[v]) < kFar) return;
+    val_[v] = loadAt(P, in.a);
+    loadedAt[v] = i;
+  };
+  eachOperand(body.insts[i], again);
+  if (plan->decides[i] != kNone32) again(plan->decides[i]);
+}
+
 // <m>_setup_env(P, temperature, cache, env): the plan's values, straight through.
 void KernelEmitter::emitCache() {
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
@@ -40,12 +56,14 @@ void KernelEmitter::emitCache() {
     bytes = x.opaque(b, LLVMBuildAlloca(b, LLVMArrayType2(byteWord, plan->words), "bits"));
     LLVMBuildMemSet(b, bytes, LLVMConstInt(x.i8, 0, 0), x.ci64(64ull * plan->words), 1);
   }
+  std::vector<uint32_t> loadedAt(n, 0);
   for (uint32_t i = 0; i < n; ++i) {
     if (!plan->needed[i]) {
       if (!plan->linear.empty() && plan->linear[i]) linearTangents(i);
       continue;
     }
     const ir::Inst& in = body.insts[i];
+    readParametersAgain(i, loadedAt);
     if (in.op == ir::kOpPhi) {
       const uint32_t cond = plan->decides[i];
       if (cond == kNone32)

@@ -142,7 +142,7 @@ RolledNoise NoiseLoops::emit() {
   values();
   out.eval = evaluate();
   out.sources = sources();
-  if (x.opt.emit == EmitKind::Osdi) out.observe = observer(out.sources);
+  out.observe = observer(out.sources);
   return out;
 }
 
@@ -284,10 +284,14 @@ LLVMValueRef NoiseLoops::sources() {
   return w.fn;
 }
 
-// (V, P, cache, temperature, abstime, prev, next, env)
+// (V, P, cache, temperature, abstime, prev[, next], env): vams_osdi_module.observe has the `next`, eval_nodes_noise not.
 LLVMValueRef NoiseLoops::observer(LLVMValueRef sourcesOf) {
-  Writer w = function("_observe", x.voidTy, {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr}, true);
-  LLVMValueRef to = w.load(x.ptr, w.at(x.i8, LLVMGetParam(w.fn, 7), x.ci64(offsetof(vams_env, noise))), 8);
+  const bool osdi = x.opt.emit == EmitKind::Osdi;
+  std::vector<LLVMTypeRef> params{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr};
+  if (osdi) params.push_back(x.ptr);
+  Writer w = function(osdi ? "_observe" : "_eval_nodes_noise", x.voidTy, params, true);
+  LLVMValueRef env = LLVMGetParam(w.fn, static_cast<unsigned>(params.size()) - 1);
+  LLVMValueRef to = w.load(x.ptr, w.at(x.i8, env, x.ci64(offsetof(vams_env, noise))), 8);
   LLVMValueRef a[6] = {LLVMGetParam(w.fn, 0), LLVMGetParam(w.fn, 1), LLVMGetParam(w.fn, 3),
                        LLVMGetParam(w.fn, 4), LLVMGetParam(w.fn, 5), to};
   LLVMBuildCall2(b, LLVMGlobalGetValueType(sourcesOf), sourcesOf, a, 6, "");

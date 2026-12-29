@@ -40,8 +40,10 @@ KernelEmitter::KernelEmitter(Unit& unit, const AmirModule& module, const CfgDeps
     params = {x.ptr, x.f64, x.ptr, x.ptr};
   else if (v_ == Variant::Warm)
     params = {x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr};
-  else if (point())
+  else if (point() && noise_)
     params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+  else if (point())
+    params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
   else if (reactive())
     params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
   else
@@ -105,6 +107,7 @@ void KernelEmitter::nameParameters() {
   } else if (point()) {
     X = LLVMGetParam(fn, p++);
     P = LLVMGetParam(fn, p++);
+    if (!noise_) ++p;  // the cache: of a circuit made of loops (reroll_point.cpp)
     temperature = LLVMGetParam(fn, p++);
     abstime = LLVMGetParam(fn, p++);
     dt = LLVMGetParam(fn, p++);
@@ -135,15 +138,19 @@ void KernelEmitter::nameParameters() {
   }
 }
 
+// Domain errors (vams_sys_domain_error, when vams_env.domain_errors asks for them): in the
+// point form, and in the node form of a module that has the run-time library anyway (a
+// device-contract host sets VAMS_HOST_DOMAIN_ERRORS; an OSDI library has no such host, so
+// its kernels are without the tests and the branches they are), or that is compiled with
+// --domain-errors (AmirModule::domainErrors).
+bool KernelEmitter::checksOperands() const {
+  return !device_ && v_ != Variant::Cache && v_ != Variant::Warm &&
+         (point() || (!setup() && x.opt.emit != EmitKind::Osdi && cfgNeedsEnv(whole ? *whole : m, x.opt.skipSysTasks)));
+}
+
 // What of the run-time library the body needs.
 void KernelEmitter::findNeeds() {
-  // Domain errors (vams_sys_domain_error, when vams_env.domain_errors asks for them): in the
-  // point form, and in the node form of a module that has the run-time library anyway (a
-  // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; an OSDI library has no such host, so
-  // its kernels are without the tests and the branches they are), or that is compiled with
-  // --domain-errors (AmirModule::domainErrors).
-  const bool domainForm = !device_ && v_ != Variant::Cache && v_ != Variant::Warm &&
-                          (point() || (!setup() && x.opt.emit != EmitKind::Osdi && cfgNeedsEnv(m, x.opt.skipSysTasks)));
+  const bool domainForm = checksOperands();
   for (const ir::Inst& in : body.insts) {
     AOp op = static_cast<AOp>(in.op);
     // ($limit has its state from the caller: vams_env.lim_prev, lim_next)
@@ -271,14 +278,14 @@ void KernelEmitter::beginPass() {
       LLVMSetAlignment(
           LLVMBuildStore(b, LLVMConstInt(x.i8, 0, 0), bytes(opState(opNext, site), offsetof(vams_op_state, flags))), 1);
     }
-    if (part != Part::Observer &&
+    if (!observes() &&
         (x.opt.emit != EmitKind::Osdi || !opSites_.empty())) {  // (an OSDI instance has them from its set-up)
       store(c(std::nan("")), bytes(env, offsetof(vams_env, retry_at)));
       store(c(INFINITY), bytes(env, offsetof(vams_env, breakpoint)));
     }
     // The context is begun by the first thing that uses it (useCtx): most evaluations have none.
     // What an earlier one left in it is cleared here.
-    if ((usesCtx_ || tells_) && part != Part::Observer)
+    if ((usesCtx_ || tells_) && !observes())
       whenCtxUsed([&] {
         runtime("vams_ctx_begin", x.voidTy, {ctx, step});
         LLVMSetAlignment(LLVMBuildStore(b, x.ci32(0), bytes(env, offsetof(vams_env, ctx_used))), 4);

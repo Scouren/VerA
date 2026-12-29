@@ -396,16 +396,17 @@ class CompiledDevice final : public Device {
       std::vector<vams_op_state> keep(nextOps_.size(), vams_op_state{});
       for (size_t k = 0; k < keep.size(); ++k) vams_op_state_copy(&keep[k], &nextOps_[k]);
       std::vector<double> scratch(next_.size() + 1, 0.0);
-      status = m_->eval_small_signal(x_.data(), P_.data(), p.temperature, p.abstime, 2.0 * M_PI * p.freq, p.smallSignal,
-                                     prev_.data(), scratch.data(), r.residual.data(), r.jacobian.data(), &env_);
+      status = m_->eval_small_signal(x_.data(), P_.data(), pointCache(p.temperature), p.temperature, p.abstime,
+                                     2.0 * M_PI * p.freq, p.smallSignal, prev_.data(), scratch.data(),
+                                     r.residual.data(), r.jacobian.data(), &env_);
       for (size_t k = 0; k < keep.size(); ++k) {
         vams_op_state_copy(&nextOps_[k], &keep[k]);
         vams_op_state_free(&keep[k]);
       }
     } else {
-      status = m_->eval_point(x_.data(), P_.data(), p.temperature, p.abstime, p.dtInt > 0.0 ? p.dtInt : p.dt,
-                              VAMS_POINT_JACOBIAN_KEPT, prev_.data(), next_.data(), r.residual.data(),
-                              r.jacobian.data(), &env_);
+      status = m_->eval_point(x_.data(), P_.data(), pointCache(p.temperature), p.temperature, p.abstime,
+                              p.dtInt > 0.0 ? p.dtInt : p.dt, VAMS_POINT_JACOBIAN_KEPT, prev_.data(), next_.data(),
+                              r.residual.data(), r.jacobian.data(), &env_);
     }
     if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();  // no small-signal evaluation: the runner says so
     r.messages.clear();
@@ -511,8 +512,21 @@ class CompiledDevice final : public Device {
   }
 
  private:
+  // The point form's cache for the card as it is.
+  const double* pointCache(double temperature) {
+    if (!m_->point_setup) return nullptr;
+    if (cache_.empty() || cacheOf_ != P_ || cacheAt_ != temperature) {
+      cache_.resize(size_t(m_->point_num_cache) + 1);
+      cacheOf_ = P_, cacheAt_ = temperature;
+      m_->point_setup(P_.data(), temperature, cache_.data());
+    }
+    return cache_.data();
+  }
+
   const vams_model* m_;
   const vams_testbench* tb_;
+  std::vector<double> cache_, cacheOf_;  // cacheOf_, cacheAt_: the card and the temperature it is for
+  double cacheAt_ = 0.0;
   uint32_t U_;
   std::vector<DeviceUnknown> unknowns_;
   std::vector<DeviceParam> params_;

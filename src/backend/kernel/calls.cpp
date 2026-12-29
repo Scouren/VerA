@@ -342,9 +342,9 @@ void KernelEmitter::limit(uint32_t i, const std::vector<uint32_t>& cells) {
     bool omitted = c.a == kNone32 || c.type == Type::String;
     storeAt(omitted ? LLVMConstReal(x.f64, std::nan("")) : value(i, cells[k + 2]), args, k);
   }
-  LLVMValueRef lim =
-      device_ ? deviceLimit(a.index, site.kind, access, args, n)
-              : runtime("vams_dev_limit", x.f64, {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});
+  LLVMValueRef lim = device_ ? deviceLimit(a.index, site.kind, access, args, n)
+                             : runtime(repeats() ? "vams_dev_limited" : "vams_dev_limit", x.f64,
+                                       {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});
   val_[i] = lim;
   store(fsub(lim, access), delta_[a.index]);
   if (W_)

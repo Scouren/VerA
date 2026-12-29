@@ -136,7 +136,8 @@ struct FromCard {
            (!(traits & ir::kRefB) || in.b == kNone32 || (*this)(in.b)) &&
            (!(traits & ir::kRefC) || in.c == kNone32 || (*this)(in.c));
     }
-    return memo[i] = ok;
+    memo[i] = ok;
+    return ok;
   }
 };
 

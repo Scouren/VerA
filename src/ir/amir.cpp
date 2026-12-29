@@ -194,6 +194,7 @@ uint8_t AmirBuilder::facts(uint32_t id, int depth) const {
     case AOp::LogAnd:
     case AOp::LogOr:
     case AOp::Same:
+    case AOp::Turn:                                                          // its value is 0
     case AOp::LogNot: return kFinite | kSignClear | kNotNegZero | kBoolean;  // +0.0 or 1.0
     case AOp::BitAnd:
     case AOp::BitOr:

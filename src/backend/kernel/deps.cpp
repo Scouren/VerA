@@ -193,14 +193,14 @@ void CfgDeps::classifyDdt(const AmirModule& m) {
   if (nodes) LinearDdts(m, *this).find(folded, lin);
 }
 
-CfgDeps::CfgDeps(const CfgDeps& whole, const ObserverSplit& split, const AmirModule& part, bool values)
+CfgDeps::CfgDeps(const CfgDeps& whole, std::span<const uint32_t> order, const AmirModule& part, bool values)
     : CfgDeps(whole) {
   sourcesOnly = values;
   dep.assign(dep.size(), {});
   qdep.assign(qdep.size(), {});
   memDep.assign(part.memory.size(), {});
   std::vector<uint8_t> carries;
-  for (uint32_t v = 0; v < part.memory.size(); ++v) carries.push_back(whole.carries_[split.order[v]]);
+  for (uint32_t v = 0; v < part.memory.size(); ++v) carries.push_back(whole.carries_[order.empty() ? v : order[v]]);
   carries_ = std::move(carries);
   for (std::vector<Set>* sets : {&probeDep, &branchDep, &branchQ, &chargeDep}) sets->assign(sets->size(), {});
   propagate(part);
@@ -343,6 +343,7 @@ bool CfgDeps::ruleValue(const AmirModule& m, uint32_t i) {
     case AOp::CallN: return ruleFunction(m, i, in);
     case AOp::CallOp: return ruleOperator(m, i, in);
     case AOp::Arg: return from(in.a);
+    case AOp::Turn: return !sourcesOnly && !dep[in.a].empty() && unite(d, Set{in.c});
     case AOp::FlowUnknown: return !sourcesOnly && unite(d, Set{nets + in.a});
     case AOp::FlowProbe: {
       bool reversed = false;

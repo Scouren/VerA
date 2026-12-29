@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include "domain.h"
 #include "vams/ir/runtime_calls.h"
 
 namespace vams {
@@ -52,6 +53,74 @@ bool feeds(const ir::Inst& c, const ir::Inst& p) {
   if (static_cast<AOp>(p.op) == AOp::FlowProbeKeyed) return static_cast<AOp>(c.op) == AOp::ContribKeyed && c.a == p.a;
   return static_cast<AOp>(p.op) == AOp::FlowProbe && static_cast<AOp>(c.op) == AOp::ContribFlow &&
          ((c.a == p.a && c.b == p.b) || (c.a == p.b && c.b == p.a));
+}
+
+// Whether instruction 0 is the constant 0 that stands in for what a part of a module leaves out.
+bool startsWithZero(const AmirModule& m) {
+  if (m.body.insts.empty()) return false;
+  const ir::Inst& first = m.body.insts[0];
+  return static_cast<AOp>(first.op) == AOp::Const && first.type != Type::String && m.consts[first.a] == 0.0;
+}
+void clear(const AmirModule& m, ir::Inst& in) {
+  const Type type = in.type == Type::Integer || in.type == Type::Long ? in.type : Type::Real;
+  in = ir::Inst{static_cast<uint8_t>(AOp::Const), type, 0, m.body.insts[0].a, kNone32, kNone32};
+}
+
+// 0 for the calls that `which` names, and for what was computed for them alone.
+template <class Which>
+void clearCalls(AmirModule& part, Which&& which) {
+  std::vector<ir::Inst>& insts = part.body.insts;
+  std::vector<uint32_t> uses(insts.size(), 0), dropped;
+  for (const ir::Inst& in : insts) eachOperand(in, [&](uint32_t v) { ++uses[v]; });
+  auto drop = [&](ir::Inst& in) {
+    eachOperand(in, [&](uint32_t v) {
+      if (--uses[v] == 0) dropped.push_back(v);
+    });
+    if (static_cast<AOp>(in.op) != AOp::Phi) clear(part, in);  // (phis stand together, at the head of a block)
+  };
+  for (ir::Inst& in : insts)
+    if (which(in)) drop(in);
+  while (!dropped.empty()) {
+    ir::Inst& in = insts[dropped.back()];
+    dropped.pop_back();
+    const AOp op = static_cast<AOp>(in.op);
+    const bool pure = (kAmirOps[in.op].flags & ir::Pure) != 0 && op != AOp::Ddt;
+    if ((!pure && !(op == AOp::CallN && isPureMath(static_cast<Builtin>(in.a)))) || op == AOp::Const ||
+        (in.flags & ir::kPinned) != 0)
+      continue;
+    drop(in);
+  }
+}
+
+// Roots every contribution to a flow that something in r reads. Whether there were any.
+bool rootProbedFlows(const AmirModule& m, Reach& r) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  bool any = false;
+  for (uint32_t p = 0; p < insts.size(); ++p) {
+    const AOp op = static_cast<AOp>(insts[p].op);
+    if ((op != AOp::FlowProbe && op != AOp::FlowProbeKeyed) || !r.live[p]) continue;
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (isContribution(static_cast<AOp>(insts[i].op)) && feeds(insts[i], insts[p]) && !r.live[i])
+        r.root(i), any = true;
+  }
+  return any;
+}
+
+// The module without the effects that r does not reach. What is pure a kernel leaves out by itself.
+void keepOnly(const Reach& r, AmirModule& part) {
+  part.setup.clear();
+  for (uint32_t i = 0; i < part.body.insts.size(); ++i) {
+    ir::Inst& in = part.body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    if (r.told && (*r.told)[i]) {
+      in.b = kNone32, in.flags |= ir::kToldLater;
+      continue;
+    }
+    const bool reached = r.live[i] && !(r.quiet && isNoise(in));
+    const bool pure = (kAmirOps[in.op].flags & ir::Pure) != 0 && op != AOp::Ddt;
+    if (!reached && !pure && !r.setup[i] && !isTerminator(in) && op != AOp::FlowProbe && op != AOp::FlowProbeKeyed)
+      clear(r.m, in);
+  }
 }
 
 }  // namespace
@@ -120,8 +189,7 @@ class ObserverSplitter {
   }
 
   std::optional<ObserverSplit> make() {
-    if (n == 0 || opOf(0) != AOp::Const || insts[0].type == Type::String || m.consts[insts[0].a] != 0.0)
-      return std::nullopt;
+    if (!startsWithZero(m)) return std::nullopt;
     if (std::ranges::contains(m.memory, Type::String, &AmirModule::MemoryVar::type)) return std::nullopt;
     findOutputs();
     findRoots();
@@ -129,6 +197,7 @@ class ObserverSplitter {
     if (!observerHasNoEffects()) return std::nullopt;
     orderMemory();
     out.reads = lean.live;
+    out.lean = out.observer = out.whole;
     keepOnly(lean, out.lean);
     out.lean.memory.resize(static_cast<size_t>(std::ranges::count(carried, 1)));
     out.lean.outputs.clear();
@@ -178,21 +247,11 @@ class ObserverSplitter {
         if (output[insts[i].a]) observer.root(i);
       }
       lean.close(), observer.close();
-      changed = observeProbedFlows();
+      changed = rootProbedFlows(m, observer);  // it needs all contributions to a flow that it reads
       for (uint32_t i = 0; i < n; ++i)
         if (opOf(i) == AOp::Load && (lean.live[i] || observer.live[i]) && !carried[insts[i].a])
           carried[insts[i].a] = 1, changed = true;
     }
-  }
-  // The observer needs all contributions to a flow that it reads.
-  bool observeProbedFlows() {
-    bool changed = false;
-    for (uint32_t p = 0; p < n; ++p) {
-      if ((opOf(p) != AOp::FlowProbe && opOf(p) != AOp::FlowProbeKeyed) || !observer.live[p]) continue;
-      for (uint32_t i = 0; i < n; ++i)
-        if (isContribution(opOf(i)) && feeds(insts[i], insts[p]) && !observer.live[i]) observer.root(i), changed = true;
-    }
-    return changed;
   }
   bool observerHasNoEffects() {
     for (uint32_t i = 0; i < n; ++i) {
@@ -234,26 +293,6 @@ class ObserverSplitter {
       if (o.memory < vars) o.memory = place[o.memory];
   }
 
-  // `whole` without the effects that are not reached. What is pure a kernel leaves out by itself.
-  void keepOnly(const Reach& r, AmirModule& part) {
-    part = out.whole;
-    part.setup.clear();
-    for (uint32_t i = 0; i < n; ++i) {
-      ir::Inst& in = part.body.insts[i];
-      const AOp op = static_cast<AOp>(in.op);
-      if (r.told && (*r.told)[i]) {
-        in.b = kNone32, in.flags |= ir::kToldLater;
-        continue;
-      }
-      const bool reached = r.live[i] && !(r.quiet && isNoise(in));
-      const bool pure = (kAmirOps[in.op].flags & ir::Pure) != 0 && op != AOp::Ddt;
-      if (reached || pure || setup[i] || isTerminator(in) || op == AOp::FlowProbe || op == AOp::FlowProbeKeyed)
-        continue;
-      const Type type = in.type == Type::Integer || in.type == Type::Long ? in.type : Type::Real;
-      in = ir::Inst{static_cast<uint8_t>(AOp::Const), type, 0, insts[0].a, kNone32, kNone32};
-    }
-  }
-
   const AmirModule& m;
   const std::vector<uint8_t>&setup, &noisy, &storedFirst, &later;
   const std::vector<ir::Inst>& insts;
@@ -269,6 +308,50 @@ std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vect
                                             const std::vector<uint8_t>& noisy, const std::vector<uint8_t>& storedFirst,
                                             const std::vector<uint8_t>& later) {
   return ObserverSplitter(m, setup, noisy, storedFirst, later).make();
+}
+
+std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint8_t>& setup,
+                                     const std::vector<uint8_t>& noisy, bool ac) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  auto isSource = [&](const ir::Inst& in) {
+    return isNoise(in) && (static_cast<Builtin>(in.a) == Builtin::AcStim) == ac;
+  };
+  if (!startsWithZero(m) || std::ranges::none_of(insts, isSource)) return std::nullopt;
+  Reach r(m, setup, false);
+  for (uint32_t i = 0; i < insts.size(); ++i)
+    if (isTerminator(insts[i]) || isSource(insts[i]) || (isContribution(static_cast<AOp>(insts[i].op)) && noisy[i]))
+      r.root(i);
+  // With a load come the stores of the variable, in this evaluation or before it in a loop.
+  for (bool changed = true; changed;) {
+    r.close();
+    changed = rootProbedFlows(m, r);
+    std::vector<uint8_t> loaded(m.memory.size(), 0);
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (r.live[i] && static_cast<AOp>(insts[i].op) == AOp::Load) loaded[insts[i].a] = 1;
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (static_cast<AOp>(insts[i].op) == AOp::Store && loaded[insts[i].a] && !r.live[i]) r.root(i), changed = true;
+  }
+  NoiseSplit out;
+  for (uint32_t i = 0; i < insts.size(); ++i) {
+    if (!r.live[i] || setup[i]) continue;
+    const AOp op = static_cast<AOp>(insts[i].op);
+    const Builtin b = static_cast<Builtin>(insts[i].a);
+    if (op == AOp::Load && insts[i].type == Type::String) return std::nullopt;
+    if (op == AOp::Load || (op == AOp::CallN && b == Builtin::AnalogInitial)) out.state = true;
+    if (op != AOp::CallOp) continue;
+    if (b == Builtin::Ddx)
+      out.derivatives = true;
+    else if (b != Builtin::InitialStep && b != Builtin::FinalStep && b != Builtin::Limit)
+      return std::nullopt;
+  }
+  out.quiet = m;
+  clearCalls(out.quiet, isSource);
+  out.noise = m;
+  keepOnly(r, out.noise);
+  for (uint32_t i = 0; i < insts.size(); ++i)  // the other part checks it
+    if (!r.live[i] && domainChecked(insts[i])) clear(m, out.noise.body.insts[i]);
+  clearCalls(out.noise, [&](const ir::Inst& in) { return isNoise(in) && !isSource(in); });
+  return out;
 }
 
 }  // namespace vams

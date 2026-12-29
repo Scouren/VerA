@@ -87,7 +87,8 @@ struct CfgDeps {
   // A part of `whole`'s module (splitObservers): the same unknowns, charges and columns, what depends on them
   // anew. `values`: only the columns of small-signal sources count.
   bool sourcesOnly = false;
-  CfgDeps(const CfgDeps& whole, const ObserverSplit& split, const AmirModule& part, bool values);
+  // `order`: variable k of the part is order[k] of the module; empty: k.
+  CfgDeps(const CfgDeps& whole, std::span<const uint32_t> order, const AmirModule& part, bool values);
   // `values`: no value depends on an unknown (eval_noise, which has no Jacobian).
   CfgDeps(const AmirModule& m, bool nodeForm, bool smallSignal = false, bool values = false);
   // A fixpoint: loops (phis whose input comes later), and memory variables and probes,

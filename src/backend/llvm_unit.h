@@ -427,6 +427,8 @@ struct CfgNodeKernels {
   LLVMValueRef setup =
       nullptr;  // (P, temperature, cache): what the card determines (table.cache numbers); null: nothing
   LLVMValueRef setupEnv = nullptr;  // the same with a vams_env, if it reads the given flags, the ports or $mfactor
+  LLVMValueRef noise = nullptr;     // vams_model.eval_nodes_noise; null: there is none, or every evaluation computes it
+  bool noiseState = false;          // it reads the state of the last accepted point
   // OSDI: the op-vars and noise arguments on their own (splitObservers), and the module in the order its memory has
   // then; null: every evaluation computes them.
   LLVMValueRef observe = nullptr;
@@ -508,6 +510,10 @@ NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings);
 // <name>_eval_noise (vams_model.eval_noise): the point form with source `probe` 1 (the
 // others as in a large-signal evaluation), sums[k] what the contributions to key k add up
 // to, args[] the noise calls' arguments; the state is read, next is scratch.
+// (V, P, cache, temperature, abstime, prev, env): the AC sources of `m` alone (vams_env.ac), of kernels that leave them out;
+// `cache` is not read. Null: they need more than that.
+LLVMValueRef emitCfgAcSources(Unit& x, const AmirModule& m, const NodeTable& table, const StringInterner& strings,
+                              const std::string& name);
 std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name,
                                                             const std::vector<std::string>& textDefaults,
                                                             const NoisePlan& plan, uint32_t carried = kNone32);

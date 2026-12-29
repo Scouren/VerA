@@ -127,17 +127,25 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& sub, con
 struct RollTarget {
   std::span<const NodeEntry> entries;                     // sorted by row, then column
   uint32_t nets = 0, flows = 0, implicit = 0, state = 0;  // state: cells of memory
+  // Per entry its element of the matrix, where that is no list of the entries: the point form's, row * size() + column.
+  std::vector<uint32_t> place = {};
   uint32_t size() const { return nets + flows + implicit; }
 };
 struct RolledKernels {
   LLVMValueRef setup = nullptr, nodes = nullptr, resist = nullptr, batch = nullptr;
   uint32_t numCache = 0;
 };
-// The kernels of `m` over the tables of `plan`, with the interface of the straight-line ones. `noiseSources`: RolledNoise, or null.
+// The kernels of `m` over the tables of `plan`, with the interface of the straight-line ones. `acSources`: emitCfgAcSources,
+// which they call for a host that asks (vams_env.ac), or null.
 // Null when the sums cannot be made in the order of the body within a bounded buffer.
 std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& in, const RollTarget& target, const RollPlan& plan,
-                                        const StringInterner& strings, const std::string& name,
-                                        LLVMValueRef noiseSources, bool batch);
+                                        const StringInterner& strings, const std::string& name, LLVMValueRef acSources,
+                                        bool batch);
+
+// ... and eval_nodes_resist alone, for the point form: setup and resist, both internal.
+std::optional<RolledKernels> emitRolledResist(Unit& x, const RollInput& in, const RollTarget& target,
+                                              const RollPlan& plan, const StringInterner& strings,
+                                              const std::string& name);
 
 // The noise of the module the same way, one component after the other, as it is asked for a few times per operating point.
 // In the body to be cut up a noise call is read like the potential of a net behind the unknowns, one per source of the
@@ -150,7 +158,7 @@ struct NoiseBody {
 struct RolledNoise {
   LLVMValueRef eval = nullptr;     // <m>_eval_noise
   LLVMValueRef sources = nullptr;  // (V, P, temperature, abstime, prev, noise): vams_env.noise at V
-  LLVMValueRef observe = nullptr;  // OSDI: the same as CfgNodeKernels::observe
+  LLVMValueRef observe = nullptr;  // the same as CfgNodeKernels::noise; OSDI: ::observe
 };
 // Null: a text that is not known here, or too many values for the stack.
 std::optional<RolledNoise> emitRolledNoise(Unit& x, const RollInput& in, const RollPlan& plan, const NoiseBody& own,
@@ -177,5 +185,29 @@ struct RolledModule {
 };
 std::optional<RolledModule> rollModule(Unit& x, const AmirModule& m, const StringInterner& strings,
                                        const std::string& name, bool batch);
+
+// A module made ready to be cut up, and the plan for it; null: it stays straight-line code. `hanging`: the first variable
+// whose store may stand under a condition, and is 0 where it does not run.
+struct RollReady {
+  AmirModule open;
+  std::vector<uint8_t> beside;  // RollInput::beside
+  RollPlan plan;
+  RollInput input(const AmirModule& m) const {
+    return RollInput{open,   m.flows,  static_cast<uint32_t>(m.nets.size()),
+                     beside, m.memory, static_cast<uint32_t>(m.params.size())};
+  }
+};
+std::optional<RollReady> readyToRoll(const Unit& x, const AmirModule& m, uint32_t hanging = kNone32);
+
+// <m>_eval_point or <m>_eval_small_signal as loops over its components (reroll_point.cpp), and what its set-up cache holds.
+// `cacheFrom`: where that begins in the cache that the caller has.
+struct RolledPoint {
+  LLVMValueRef eval = nullptr, setup = nullptr;  // setup: (P, temperature, cache)
+  uint32_t numCache = 0;
+};
+std::optional<RolledPoint> rollPoint(Unit& x, const AmirModule& m, const StringInterner& strings,
+                                     const std::string& name, bool smallSignal, uint32_t cacheFrom);
+// Of `first`, one set-up and one cache for both, those of `second` behind its own.
+void setUpAfter(Unit& x, RolledPoint& first, const RolledPoint& second, const std::string& name);
 
 }  // namespace vams::be

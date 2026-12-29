@@ -190,6 +190,10 @@ void RollTables::termsOfTheEquations() {
 
 // The entries that stand in the cache. (One alone in a vector is no less work to copy than to add up.)
 void RollTables::chooseCardEntries() {
+  if (!target.place.empty()) {  // (a caller's matrix, which it may clear)
+    for (std::vector<uint8_t>& c : carded) std::ranges::fill(c, uint8_t(0));
+    return;
+  }
   for (int q = 0; q < 2; ++q) {
     for (uint32_t e = 0; e < E; ++e)
       if (const NodeEntry& n = target.entries[e]; n.row < target.nets)
@@ -403,7 +407,7 @@ uint32_t RollTables::position(Target t, const Term& q) {
 }
 // Column c of a piece: its row, then where its terms stand.
 uint32_t RollTables::number(const Piece& p, uint32_t c) {
-  return c == 0 ? p.row : position(p.to(), terms[p.to()][p.first + c - 1]);
+  return c == 0 ? placeOf(p.to(), p.row) : position(p.to(), terms[p.to()][p.first + c - 1]);
 }
 
 // The vectors of each tile: first the runs of rows whose numbers are consecutive in some
@@ -481,7 +485,7 @@ void RollTables::listLongRows(Target t, std::span<const Piece> pieces) {
     for (; at < pieces.size() && pieces[at].tile == tile; ++at) {
       const Piece& p = pieces[at];
       if (p.to() != t) continue;
-      l.row.push_back(p.row | (p.goesOn() ? kNegative : 0) | (p.fromZero() ? kFromZero : 0));
+      l.row.push_back(placeOf(t, p.row) | (p.goesOn() ? kNegative : 0) | (p.fromZero() ? kFromZero : 0));
       l.begin.push_back(static_cast<uint32_t>(l.terms.size()));
       for (uint32_t k = 0; k < p.count; ++k) {
         const Term& q = terms[t][p.first + k];

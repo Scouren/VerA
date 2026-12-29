@@ -546,6 +546,9 @@ struct AmirMachine::Impl {
         break;  // no derivative: an integer on one side
       case AOp::Bitcast: val[i] = val[inst.a]; break;
       case AOp::Same: val[i] = same(inst.a, inst.b); break;
+      case AOp::Turn:
+        if (tangents) writeT(i, Span{inst.c, inst.c + 1})[inst.c] = T(inst.a)[inst.b];
+        break;
     }
   }
 
@@ -1289,7 +1292,8 @@ std::expected<EvalInput, std::string> parseEvalPoint(const AmirModule& m, const 
     const std::string written(item.substr(eq + 1));
     char* end = nullptr;
     const double value = std::strtod(written.c_str(), &end);
-    if (written.empty() || *end != 0) return std::unexpected("expected a number after `" + std::string(name) + "=`, got `" + written + "`");
+    if (written.empty() || *end != 0)
+      return std::unexpected("expected a number after `" + std::string(name) + "=`, got `" + written + "`");
     bool found = false;
     for (size_t i = 0; i < m.nets.size(); ++i)
       if (strings.str(m.nets[i]) == name) {

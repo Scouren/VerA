@@ -1,5 +1,5 @@
 // Repeated instances share one kernel: see reroll.h. Here: whether a module is re-rolled (rollModule), and the module made
-// ready for it (bodyToRoll).
+// ready for it (RollableBody).
 #include "reroll.h"
 
 #include <algorithm>
@@ -108,8 +108,9 @@ ir::Inst asInst(const ir::Inst& in, AOp op, uint32_t a, uint32_t b = kNone32, ui
 // With `noise`: NoiseBody.
 class RollableBody {
  public:
-  RollableBody(const AmirModule& module, const NoisePlan* noise, NoiseBody* own)
-      : m(module),
+  RollableBody(const AmirModule& module, const NoisePlan* noise, NoiseBody* own, uint32_t firstHanging = kNone32)
+      : hanging(firstHanging),
+        m(module),
         noise_(noise),
         own_(own),
         nets(static_cast<uint32_t>(module.nets.size())),
@@ -155,7 +156,7 @@ class RollableBody {
         ir::Inst& in = open.body.insts[i];
         const bool store = static_cast<AOp>(in.op) == AOp::Store;
         if (!store && static_cast<AOp>(in.op) != AOp::Load) continue;
-        if (stored[in.a] || (store && !noise_ && !after.dominates(k, 0))) return false;
+        if (stored[in.a] || (store && !noise_ && in.a < hanging && !after.dominates(k, 0))) return false;
         if (store) stored[in.a] = 1;
         if (!store)
           in = asInst(in, AOp::Param, static_cast<uint32_t>(firstLoad) + in.a);
@@ -237,6 +238,7 @@ class RollableBody {
     return true;
   }
 
+  const uint32_t hanging;  // the first variable whose store may stand under a condition
   const AmirModule& m;
   const NoisePlan* noise_;
   NoiseBody* own_;
@@ -248,20 +250,24 @@ class RollableBody {
 
 }  // namespace
 
-std::optional<RolledModule> rollModule(Unit& x, const AmirModule& m, const StringInterner& strings,
-                                       const std::string& name, bool batch) {
+std::optional<RollReady> readyToRoll(const Unit& x, const AmirModule& m, uint32_t hanging) {
   const uint32_t lanes = std::max(x.target.vectorWidth, 1u);
   const size_t size = rollSize(m);
   const bool all = rerolling() == Reroll::All;
   if (rerolling() == Reroll::Off || (!all && size * lanes < kLeastWork)) return std::nullopt;
-  const std::optional<AmirModule> open = RollableBody(m, nullptr, nullptr).make();
+  std::optional<AmirModule> open = RollableBody(m, nullptr, nullptr, hanging).make();
   if (!open) return std::nullopt;
-  const std::vector<uint8_t> beside = flowsBeside(m);
-  const uint32_t params = static_cast<uint32_t>(m.params.size());
-  const RollInput body{*open, m.flows, static_cast<uint32_t>(m.nets.size()), beside, m.memory, params};
-  const std::optional<RollPlan> plan = planRoll(body, all);
+  RollReady out{std::move(*open), flowsBeside(m), {}};
+  std::optional<RollPlan> plan = planRoll(out.input(m), all);
   if (!plan || (!all && !worthRolling(*plan, size, lanes))) return std::nullopt;
+  out.plan = std::move(*plan);
+  return out;
+}
 
+std::optional<RolledModule> rollModule(Unit& x, const AmirModule& m, const StringInterner& strings,
+                                       const std::string& name, bool batch) {
+  const std::optional<RollReady> ready = readyToRoll(x, m);
+  if (!ready) return std::nullopt;
   RolledModule out;
   out.table = cfgNodeTableOf(m, strings);
   if (NoisePlan sources = cfgNoisePlan(m, strings);
@@ -269,7 +275,8 @@ std::optional<RolledModule> rollModule(Unit& x, const AmirModule& m, const Strin
     NoiseBody own;
     const std::optional<AmirModule> noise = RollableBody(m, &sources, &own).make();
     if (!noise) return std::nullopt;
-    const RollInput noiseBody{*noise, {}, static_cast<uint32_t>(noise->nets.size()), {}, m.memory, params};
+    const RollInput noiseBody{*noise, {},       static_cast<uint32_t>(noise->nets.size()),
+                              {},     m.memory, static_cast<uint32_t>(m.params.size())};
     const std::optional<RollPlan> noisePlan = planRoll(noiseBody, true);
     if (!noisePlan) return std::nullopt;
     const auto kernels = emitRolledNoise(x, noiseBody, *noisePlan, own, m, sources, out.table, name);
@@ -278,8 +285,10 @@ std::optional<RolledModule> rollModule(Unit& x, const AmirModule& m, const Strin
     out.noisePlan = std::move(sources);
   }
   const NodeTable& t = out.table;
-  auto kernels = emitRolled(x, body, RollTarget{t.entries, t.nets, t.flows, t.implicit, t.state}, *plan, strings, name,
-                            batch ? out.noise.sources : nullptr, batch);
+  LLVMValueRef ac = nullptr;
+  if (batch && !t.ac.empty() && !(ac = emitCfgAcSources(x, m, t, strings, name))) return std::nullopt;
+  auto kernels = emitRolled(x, ready->input(m), RollTarget{t.entries, t.nets, t.flows, t.implicit, t.state},
+                            ready->plan, strings, name, ac, batch);
   if (!kernels) return std::nullopt;
   out.kernels = *kernels;
   return out;

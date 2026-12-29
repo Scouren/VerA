@@ -76,11 +76,13 @@ class KernelEmitter {
   // and the stride; every array is there, and of doubles.
   enum class Device : uint8_t { None, Gpu, Batch };
   // A part of a module (splitObservers): `prev` has the first `carried` cells of the memory only. Lean: so has
-  // `next`, and there is no noise. Observer: `next` has them all; what an evaluation did in the context stays.
-  enum class Part : uint8_t { Whole, Lean, Observer };
+  // `next`, and there is no noise. Observer: `next` has them all; what an evaluation did in the context stays. Noise
+  // (splitNoise): vams_env.noise alone, for the point just evaluated; there is no `next`. Stimuli: so with vams_env.ac.
+  enum class Part : uint8_t { Whole, Lean, Observer, Noise, Stimuli };
   // What a kernel is made with, beyond its variant: set before emit().
-  const SetupPlan* plan = nullptr;  // the node kernels read `cache` for what it holds; null: they compute everything
-  LLVMValueRef warmth = nullptr;    // <m>_warm (SetupPlan::warm)
+  const SetupPlan* plan = nullptr;    // the node kernels read `cache` for what it holds; null: they compute everything
+  LLVMValueRef warmth = nullptr;      // <m>_warm (SetupPlan::warm)
+  const AmirModule* whole = nullptr;  // of a part of a module: it is checked if the whole is
   const CardPattern* pattern = nullptr;  // <m>_setup_env: decides SetupPlan::narrow
   Part part = Part::Whole;
   uint32_t carried = kNone32;
@@ -130,6 +132,7 @@ class KernelEmitter {
 
   // ---- flow.cpp: blocks, loops, phis; which values are computed at all
   void nameParameters();
+  bool checksOperands() const;
   void findNeeds();
   void openEnvironment();
   void beginEvaluation();
@@ -264,6 +267,8 @@ class KernelEmitter {
   void portEquation(uint32_t k);
   void runAgainUnlessSettled(LLVMBasicBlockRef pass);
   void copyOut();
+  bool repeats() const { return part == Part::Noise || part == Part::Stimuli; }  // what the evaluation has done already
+  bool observes() const { return part == Part::Observer || repeats(); }          // after the evaluation of the point
   bool usesPlace(uint32_t u) const { return u < used_.size() && used_[u]; }
   // std::max(a, b) as the interpreter writes it: a < b ? b : a.
   LLVMValueRef maxOf(LLVMValueRef a, LLVMValueRef y) { return select(less(a, y), y, a); }

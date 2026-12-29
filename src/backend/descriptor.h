@@ -9,9 +9,13 @@ struct AnalogPart {
   const ModelInput* input = nullptr;     // as given
   const AmirModule* source = nullptr;    // as the kernels compile it: names, counts, defaults
   const NodeTable* nodeTable = nullptr;  // the node form
-  LLVMValueRef setup = nullptr, setupEnv = nullptr, nodes = nullptr, nodesResist = nullptr, nodesBatch = nullptr;
+  LLVMValueRef setup = nullptr, setupEnv = nullptr, nodes = nullptr, nodesResist = nullptr, nodesBatch = nullptr,
+               nodesNoise = nullptr;
+  bool noiseState = false;                              // nodesNoise reads the state of the last accepted point
   LLVMValueRef point = nullptr, smallSignal = nullptr;  // eval_point, eval_small_signal
-  std::string pointMissing;                             // why there is no eval_point
+  LLVMValueRef pointSetup = nullptr;                    // point_setup: their cache
+  uint32_t pointCache = 0;
+  std::string pointMissing;  // why there is no eval_point
   uint32_t pointState = 0;
   LLVMValueRef noise = nullptr;  // eval_noise, with its plan
   NoisePlan noisePlan;

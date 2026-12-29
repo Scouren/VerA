@@ -38,4 +38,17 @@ std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vect
 // else in the module may write between lines that move.
 std::vector<uint8_t> tasksToldLater(const AmirModule& m);
 
+// A module without its noise, and its noise alone, with the instruction and variable numbers of the module: what a host of
+// the device contract evaluates at every iterate, and what it asks for at a few points (vams_model.eval_nodes_noise).
+struct NoiseSplit {
+  AmirModule quiet;          // every noise call is 0
+  AmirModule noise;          // the contributions that noise reaches, and what they and the arguments are computed from
+  bool derivatives = false;  // `noise` reads a derivative (ddx)
+  bool state = false;        // ... and what the last accepted point left
+};
+// `setup`, `noisy`: as for splitObservers. Nothing: no noise, or it needs what an evaluation can do once only, or a string
+// variable. `ac`: the same for the ac_stim calls instead (LRM 4.6.4).
+std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint8_t>& setup,
+                                     const std::vector<uint8_t>& noisy, bool ac = false);
+
 }  // namespace vams

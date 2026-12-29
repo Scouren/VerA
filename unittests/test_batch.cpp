@@ -240,3 +240,102 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
   std::error_code ignored;
   fs::remove_all(dir, ignored);
 }
+
+// The noise of an instance (vams_contract.noise_psd) is computed when a host asks, at the point that was evaluated last,
+// whatever has happened to the instance since: the numbers of kernels that compute it at every evaluation
+// (VAMSC_EAGER_NOISE=1). An evaluation alone does not contain it.
+TEST(a_contract_computes_noise_when_it_is_asked_for) {
+  const std::pair<std::string, std::string> models[] = {
+      {"nplain",
+       "module nplain(a, c); inout a, c; electrical a, c, i; parameter real r = 10 from (0:inf), kf = 1e-12; real g;\n"
+       "  analog begin g = 1m * cosh(V(i, c)); I(i, c) <+ g * V(i, c) + flicker_noise(kf * tanh(g), 1.0 + kf, \"f\");\n"
+       "    I(a, i) <+ V(a, i) / r + white_noise(1e-20 / r * $temperature, \"r\"); if (V(a) > 0.2) I(a) <+ V(i) * "
+       "white_noise(asinh(V(a)) * 1e-20, \"late\"); end endmodule\n"},
+      {"nlimit",
+       "module nlimit(a, c); inout a, c; electrical a, c; parameter real is = 1e-14; real v, i;\n"
+       "  analog begin v = $limit(V(a, c), \"pnjlim\", $vt, 0.6); i = is * (exp(v / $vt) - 1) + $simparam(\"gmin\", 0) "
+       "* "
+       "v; I(a, c) <+ i + ddt(1p * v) + white_noise(3.2e-19 * abs(i), \"shot\"); end endmodule\n"},
+      {"nstate",
+       "module nstate(a, c); inout a, c; electrical a, c; (* desc = \"s\" *) real s; real n;\n"
+       "  analog begin @(initial_step) s = 1; n = s + V(a, c); I(a, c) <+ 1m * V(a, c) * s; s = s + 0.5 * V(a, c);\n"
+       "    I(a, c) <+ white_noise(1e-20 * (n * n + s * s), \"s\") + 2 * white_noise(1e-20 * tanh(s), \"t\"); I(c) <+ "
+       "ac_stim(\"ac\", 2 + s); end endmodule\n"},
+      {"ntable",
+       "module ntable(a, c); inout a, c; electrical a, c; real n; analog begin n = white_noise(1e-20 * exp(V(a, c)), "
+       "\"common\");\n"
+       "    V(a, c) <+ 10 * I(a, c) + n; I(c) <+ 0.1 * n + V(c) * 1u; end endmodule\n"},
+  };
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-noise-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  for (const auto& [name, text] : models) {
+    const std::string src = dir / (name + ".va");
+    std::ofstream(src) << kPrelude << text;
+    std::vector<double> told[2];
+    for (const bool eager : {false, true}) {
+      const std::string lib = dir / (name + (eager ? "-eager.so" : ".so"));
+      if (eager) setenv("VAMSC_EAGER_NOISE", "1", 1);
+      std::string out, err;
+      const std::vector<std::string> args{"--emit=shared", "--small-signal", "--no-cache", "-w", "-o", lib, src};
+      const bool built = runCompiler(parseArgs(args).value(), out, err) == 0;
+      unsetenv("VAMSC_EAGER_NOISE");
+      if (!built) ut::fail(__FILE__, __LINE__, err);
+      void* handle = built ? dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL) : nullptr;
+      const vams_model* m =
+          handle ? static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + name).c_str())) : nullptr;
+      CHECK(m && m->contract && (m->eval_nodes_noise == nullptr) == eager);
+      if (!m) return;
+      const vams_contract& C = *m->contract;
+      std::vector<std::max_align_t> card(m->card_size / sizeof(std::max_align_t) + 1),
+          inst(m->instance_size / sizeof(std::max_align_t) + 1);
+      char report[256];
+      C.card_init(m, card.data());
+      CHECK_EQ(C.card_prepare(card.data(), report, sizeof report), 0u);
+      C.instance_create(m, inst.data());
+      CHECK_EQ(C.instance_init(inst.data(), card.data(), m->num_terminals, report, sizeof report), 0u);
+      C.init_state(inst.data());
+      std::vector<double>& seen = told[eager];
+      auto ask = [&] {
+        std::vector<double> psd(m->num_noise, 7.0);
+        C.noise_psd(inst.data(), 1e3, psd.data());
+        seen.insert(seen.end(), psd.begin(), psd.end());
+      };
+      std::vector<double> x(m->num_nodes), res(x), chg(x), jr(m->num_jac_entries + 1), jq(jr),
+          small(2 * x.size() * (x.size() + 1));
+      for (int step = 0; step < 14; ++step) {
+        for (size_t k = 0; k < x.size(); ++k) x[k] = 0.9 * std::sin(1.0 + 3.0 * step + double(k));
+        vams_sim_state sim{};
+        sim.kind = VAMS_SIM_TRAN, sim.t = 1e-9 * step, sim.dt = 1e-9, sim.initial_step = step == 0, sim.iteration = 1;
+        C.eval(inst.data(), x.data(), sim, VAMS_EVAL_LIMIT, res.data(), chg.data(), jr.data(), jq.data());
+        if (step % 7 == 1) ask(), ask();
+        if (step % 7 == 2) C.set_simparam(inst.data(), "gmin", 1e-3 * step), ask();
+        if (step % 7 == 3) C.small_signal(inst.data(), x.data(), sim, 1e6, 1, res.data(), small.data()), ask();
+        if (step % 7 == 6) C.advance_iteration(inst.data()), ask();
+        C.state_ctl(inst.data(), VAMS_STATE_COMMIT);
+        if (step % 7 == 4) ask();
+        if (step % 7 == 5) {
+          C.instance_set(inst.data(), m->num_params + 1, 300.0 + step);
+          C.instance_rebind(inst.data(), card.data(), report, sizeof report);
+          ask();
+        }
+      }
+      C.instance_free(inst.data());
+    }
+    CHECK(!told[0].empty() && told[0].size() == told[1].size());
+    size_t differ = 0;
+    for (size_t k = 0; k < std::min(told[0].size(), told[1].size()); ++k) differ += !same(told[0][k], told[1][k]);
+    if (differ) ut::fail(__FILE__, __LINE__, name + ": " + std::to_string(differ) + " numbers differ");
+  }
+  std::string out, err;
+  const std::vector<std::string> args{"--dump=llvm", "-O0", "-w", dir / "nplain.va"};
+  CHECK_EQ(runCompiler(parseArgs(args).value(), out, err), 0);
+  const std::string ir = out.empty() ? err : out;
+  auto calls = [&](const std::string& function, const char* what) {
+    const size_t at = ir.find("@nplain_" + function + "("), from = ir.rfind("define", at), end = ir.find("\n}", at);
+    size_t n = 0;
+    for (size_t k = ir.find(what, from); k < end; k = ir.find(what, k + 1)) ++n;
+    return at == std::string::npos ? ~size_t(0) : n;
+  };
+  CHECK(calls("eval_nodes", "asinh") == 0 && calls("noise", "asinh") > 0);
+  fs::remove_all(dir);
+}

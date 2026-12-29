@@ -112,6 +112,7 @@ void KernelEmitter::inst(uint32_t i, const ir::Inst& in) {
     case AOp::Cvt: val_[i] = converted(value(i, in.a), body.insts[in.a].type, in.type); return;
     case AOp::Bitcast: val_[i] = value(i, in.a); return;  // Real <-> Long: the same 64 bits
     case AOp::Same: return same(i, in);
+    case AOp::Turn: val_[i] = zero; return tangents(i, [&](uint32_t) { return tangent(in.a, in.b); });
     case AOp::Count_:
     case AOp::None_: return;
   }

@@ -406,8 +406,11 @@ bool ModuleComparison::evaluate(const Step& step) {
   std::ranges::fill(residual, 7.0);
   std::ranges::fill(jacobian, 7.0);
   vams_env* env = pointEnv.at(at.temperature, step.abstime, step.dt, p.analysis);
-  const uint32_t status = model->eval_point(x.data(), at.params.data(), at.temperature, step.abstime, step.dt, 0,
-                                            prev.data(), next.data(), residual.data(), jacobian.data(), env);
+  std::vector<double> cache(size_t(model->point_num_cache) + 1, 0.0);
+  if (model->point_setup) model->point_setup(at.params.data(), at.temperature, cache.data());
+  const uint32_t status =
+      model->eval_point(x.data(), at.params.data(), cache.data(), at.temperature, step.abstime, step.dt, 0, prev.data(),
+                        next.data(), residual.data(), jacobian.data(), env);
   const bool failed = (status & VAMS_STATUS_INDEX) != 0 || vams_ctx_failure(pointEnv.ctx).len != 0;
   if (failed != !expected.failure.empty())
     differs("eval_point",

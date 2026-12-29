@@ -125,7 +125,8 @@ struct Library {
           bool rolled) {
     std::string src = dir + "/" + name + ".va";
     std::ofstream(src) << source;
-    path = dir + "/" + name + (rolled ? ".rolled" : ".plain") + ".so";
+    static int serial = 0;  // dlclose may keep a library that has C++ in it: every one gets a path of its own
+    path = dir + "/" + name + std::to_string(serial++) + (rolled ? ".rolled" : ".plain") + ".so";
     args.insert(args.end(), {"--emit=shared", "-o", path, src});
     setenv("VAMSC_REROLL", rolled ? "all" : "0", 1);
     std::string out, err;
@@ -165,7 +166,47 @@ struct Outputs {
   }
 };
 
-void compare(const std::string& name, const std::string& source, const std::vector<std::string>& args) {
+// The point form and the small-signal evaluation. dt, omega: also none; the matrix cleared by the kernel or by a caller.
+void comparePoints(const vams_model& p, const vams_model& r, const Vec& V, const Vec& P, double t, double now,
+                   int point, const Vec& accepted) {
+  const vams_model* models[] = {&p, &r};
+  const size_t U = p.num_nets + p.num_flows, cells = p.point_num_state + 1;
+  // it was re-rolled: the numbers of the card stand in the cache
+  CHECK(!p.point_setup && p.point_num_cache == 0 && r.point_setup && r.point_num_cache > 0);
+  if (!r.point_setup) return;
+  Vec cache(r.point_num_cache + 1);
+  r.point_setup(P.data(), t, cache.data());
+  static constexpr uint8_t kAnalyses[] = {VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_AC, VAMS_ANALYSIS_NOISE, VAMS_ANALYSIS_DC};
+  vams_step step{};
+  step.abstime = now, step.temperature = t, step.analysis = kAnalyses[point % 4];
+  vams_env env{};
+  env.step = &step;
+  Vec before(cells, 0.0);
+  std::copy_n(accepted.begin(), std::min<size_t>(p.num_state, cells), before.begin());
+  for (int round = 0; round < 3; ++round) {  // each from the point that the last one left
+    const double dt = round == 1 ? 0.0 : 1e-9;
+    Vec res[2], jac[2], next[2];
+    for (int w = 0; w < 2; ++w) {
+      const uint32_t flags = round == 2 ? VAMS_POINT_JACOBIAN_KEPT : 0;
+      res[w].assign(U, 9.0), jac[w].assign(U * U, flags ? 0.0 : 9.0), next[w].assign(cells, 9.0);
+      CHECK_EQ(models[w]->eval_point(V.data(), P.data(), cache.data(), t, now, dt, flags, before.data(), next[w].data(),
+                                     res[w].data(), jac[w].data(), &env),
+               0u);
+    }
+    CHECK(sameBits(res[0], res[1]) && sameBits(jac[0], jac[1]) && sameBits(next[0], next[1]));
+    for (int w = 0; w < 2; ++w) {
+      jac[w].assign(2 * U * (U + 1), 9.0);
+      CHECK_EQ(models[w]->eval_small_signal(V.data(), P.data(), cache.data(), t, now, 6e6 * round, round == 1 ? 2 : 1,
+                                            before.data(), next[w].data(), res[w].data(), jac[w].data(), &env),
+               0u);
+    }
+    CHECK(sameBits(res[0], res[1]) && sameBits(jac[0], jac[1]));
+    before = next[0];
+  }
+}
+
+void compare(const std::string& name, const std::string& source, std::vector<std::string> args) {
+  args.insert(args.end(), {"--point-kernel", "--small-signal"});
   namespace fs = std::filesystem;
   fs::path dir = fs::temp_directory_path() / ("vamsc-reroll-" + std::to_string(getpid()));
   fs::create_directories(dir);
@@ -214,14 +255,20 @@ void compare(const std::string& name, const std::string& source, const std::vect
       pe.flow_mode = pm.data(), re.flow_mode = rm.data();
       Vec pq(3 * p.num_noise + 1, 7.0), rq(pq);
       pe.noise = pq.data(), re.noise = rq.data();
+      Vec px(3 * p.num_ac + 1, 7.0), rx(px);
+      pe.ac = px.data(), re.ac = rx.data();
       p.eval_nodes(V.data(), P.data(), pc.data(), t, now, a.RES.data(), a.CHG.data(), a.JR.data(), a.JQ.data(),
                    accepted.data(), pn.data(), &pe);
       r.eval_nodes(V.data(), P.data(), rc.data(), t, now, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(),
                    accepted.data(), rn.data(), &re);
+      if (p.eval_nodes_noise) p.eval_nodes_noise(V.data(), P.data(), pc.data(), t, now, accepted.data(), &pe);
+      if (r.eval_nodes_noise) r.eval_nodes_noise(V.data(), P.data(), rc.data(), t, now, accepted.data(), &re);
       CHECK(a == b);
       CHECK(sameBits(pn, rn));
       CHECK(pm == rm);
       CHECK(p.num_noise == r.num_noise && sameBits(pq, rq));
+      CHECK(p.num_ac == r.num_ac && sameBits(px, rx));
+      comparePoints(p, r, V, P, t, now, point, accepted);
       p.eval_nodes_resist(V.data(), P.data(), pc.data(), t, now, a2.RES.data(), a2.JR.data(), accepted.data(),
                           pn2.data(), nullptr);
       r.eval_nodes_resist(V.data(), P.data(), rc.data(), t, now, b2.RES.data(), b2.JR.data(), accepted.data(),
@@ -262,22 +309,16 @@ void compare(const std::string& name, const std::string& source, const std::vect
         for (size_t k = 0; k < accepted.size(); ++k) bS[k * stride + i] = accepted[k] + 0.1 * double(i);
       }
       Outputs all(r, stride);
-      std::vector<vams_env> envs(n);
-      Vec told(3 * r.num_noise * n + 1, 7.0);
-      for (size_t i = 0; i < n; ++i) envs[i].noise = &told[3 * r.num_noise * i];
       r.eval_nodes_batch(n, stride, bV.data(), bP.data(), bC.data(), t, now, all.RES.data(), all.CHG.data(),
-                         all.JR.data(), all.JQ.data(), bS.data(), bN.data(), envs.data());
+                         all.JR.data(), all.JQ.data(), bS.data(), bN.data(), nullptr);
       for (size_t i = 0; i < n; ++i) {
         Vec one(V.size());
         for (size_t k = 0; k < V.size(); ++k) one[k] = bV[k * stride + i];
         Outputs want(r), got(r);
         Vec state(accepted), next(accepted), left(accepted);
         for (size_t k = 0; k < r.num_state; ++k) state[k] = bS[k * stride + i], left[k] = bN[k * stride + i];
-        vams_env e{};
-        e.noise = rq.data();
         r.eval_nodes(one.data(), P.data(), rc.data(), t, now, want.RES.data(), want.CHG.data(), want.JR.data(),
-                     want.JQ.data(), state.data(), next.data(), &e);
-        CHECK(sameBits(Vec(&told[3 * r.num_noise * i], &told[3 * r.num_noise * (i + 1)]), rq));
+                     want.JQ.data(), state.data(), next.data(), nullptr);
         for (size_t k = 0; k < got.RES.size(); ++k)
           got.RES[k] = all.RES[k * stride + i], got.CHG[k] = all.CHG[k * stride + i];
         for (size_t k = 0; k < got.JR.size(); ++k)
@@ -373,6 +414,31 @@ module top(in); inout in; electrical in; electrical [0:)" +
 TEST(rerolled_noise) {
   compare("noises", noises(20), {});
   compare("noises", noises(20), {"--vector-width=2", "-O1"});
+}
+// Sources of an ac analysis: of the card, a number, none given, under a condition of the card; beside noise.
+std::string stimulated(int n) {
+  std::string s = kHead + kCell + kRes + R"(module drive(p, n);
+  inout p, n; electrical p, n;
+  parameter real mag = 0.5, phase = 0.3, dc = 1;
+  parameter integer own = 1;
+  analog begin
+    V(p, n) <+ dc + 0.1 * I(p, n) + ac_stim("ac", mag, phase);
+    if (own) I(n) <+ 2 * ac_stim("ac", 3) + ac_stim("noise", mag) + 1u * V(n) + white_noise(1e-20 * exp(V(n)), "w");
+  end
+endmodule
+module top(in); inout in; electrical in; electrical [0:)" +
+                  num(n) +
+                  "] w;\n  analog begin I(in, w[0]) <+ V(in, w[0]) + ac_stim(); I(in) <+ ddt(1n * V(in)); end\n";
+  for (int i = 0; i < n; ++i) {
+    s += "  stage #(.r(900 + " + num(i) + ")) u" + num(i) + "(w[" + num(i) + "], w[" + num(i + 1) + "], in);\n";
+    if (i % 5 == 0)
+      s += "  drive #(.mag(1 + " + num(i) + "), .own(" + num(i % 2) + ")) d" + num(i) + "(w[" + num(i) + "], in);\n";
+  }
+  return s + "endmodule\n";
+}
+TEST(rerolled_circuits_keep_their_ac_sources) {
+  compare("stimulated", stimulated(20), {});
+  compare("stimulated", stimulated(20), {"--vector-width=2", "-O1"});
 }
 TEST(rerolled_compact_models) {
   compare("transistors", transistors(20), {});

@@ -67,6 +67,9 @@ class RollTables {
   };
 
   uint32_t entryOf(uint32_t row, uint32_t col) const;  // of the module's matrix, or kNone32
+  uint32_t placeOf(Target t, uint32_t row) const {     // of a row of a target, in the array it goes to
+    return t == ToJr && !target.place.empty() ? target.place[row] : row;
+  }
   // Unknown j of class c, for its component i: an unknown of the module. The nets that stand for contributions are read
   // by nothing: kNone32.
   uint32_t unknown(uint32_t c, uint32_t i, uint32_t j) const;

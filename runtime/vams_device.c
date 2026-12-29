@@ -344,6 +344,18 @@ static void instance_free(void* inst) {
 static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG,
                     double* JR, double* JQ);
 
+/* VAMS_DEV_NOISE_LATER: the noise at the last evaluated point, computed when a host asks (noise_psd), and before anything
+ * changes that the evaluation had: the accepted state, the step, the card, what the simulator publishes. */
+static void noise_later(vams_dev_instance* d) {
+  if (!d->noise_due) return;
+  d->noise_due = 0;
+  const vams_dev_layout l = inst_layout(d);
+  d->env.noise = AT(double, d, l.inst_noise);
+  d->m->eval_nodes_noise(AT(double, d, l.inst_noise_at), d->row, d->cache, d->temperature, d->t_eval,
+                         AT(double, d, l.inst_prev), &d->env);
+  d->env.noise = NULL;
+}
+
 /* The parameters as an instance uses them: the card's, with its own over them. */
 static uint32_t row_values(const vams_model* m, const void* card, const vams_dev_override* over, uint32_t num_over,
                            uint8_t* given, double* row, const char** row_text, char* report, uint32_t size) {
@@ -462,7 +474,9 @@ static void make_env(vams_dev_instance* d, const vams_dev_card* c, const vams_de
   e->ac = m->num_ac ? AT(double, d, l->inst_ac) : NULL;
   e->ac_dyn = m->num_ac_dyn ? AT(double, d, l->inst_ac_dyn) : NULL;
   e->ac_dyn_site = m->num_ac_dyn_sites ? AT(double, d, l->inst_ac_dyn_site) : NULL;
-  e->noise = m->num_noise && !(l->share & VAMS_DEV_OBSERVED) ? AT(double, d, l->inst_noise) : NULL;
+  /* the noise belongs to an observer, or to noise_later */
+  const int own_noise = m->num_noise && !(l->share & (VAMS_DEV_OBSERVED | VAMS_DEV_NOISE_LATER));
+  e->noise = own_noise ? AT(double, d, l->inst_noise) : NULL;
   if (!(l->share & VAMS_DEV_SHARE)) {
     e->lim_rhs = AT(double, d, l->inst_lim_rhs);
     e->lim_rhs_q = AT(double, d, l->inst_lim_rhs_q);
@@ -546,6 +560,7 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   const vams_dev_card* c = (const vams_dev_card*)card;
   const vams_model* m = c->m;
   const vams_dev_layout l = layout_of(m);
+  noise_later(d);
   d->card = card;
   d->ready = 0;
   if (!c->prepared) {
@@ -694,6 +709,7 @@ static void collapse(const void* inst, uint32_t* target) {
 
 static int set_simparam(void* inst, const char* name, double v) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
+  noise_later(d);
   if (d->ctx) {
     vams_str n = {name, strlen(name)};
     double was;
@@ -709,6 +725,7 @@ static int set_simparam(void* inst, const char* name, double v) {
 static int set_simparam_text(void* inst, const char* name, const char* text) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   if (!d->ctx) return -1;
+  noise_later(d);
   vams_str n = {name, strlen(name)}, t = {text, strlen(text)};
   vams_ctx_set_simparam_str(d->ctx, n, t);
   return 0;
@@ -844,6 +861,11 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
       if (react && (en->flags & VAMS_JAC_REACT)) JQ[(l.share & VAMS_DEV_DENSE_REACT) ? q++ : k] *= mf;
     }
   }
+  if (l.share & VAMS_DEV_NOISE_LATER) {
+    memcpy(AT(double, d, l.inst_noise_at), x, 8u * m->num_nodes);
+    d->noise_due = 1;
+    if (d->env.domain_errors) noise_later(d); /* errors of the evaluation, those of the noise's arguments too */
+  }
   return vams_dev_evaluated(d, status, sim.t);
 }
 
@@ -860,6 +882,7 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
   const vams_model* m = d->m;
   if (!d->ready || !m->eval_small_signal) return VAMS_STATUS_FATAL;
   vams_dev_layout l = inst_layout(d);
+  noise_later(d);
   sim.dt = 0.0;
   set_step(d, sim);
   /* a model without the run-time library: none (domain checks: the scratch env) */
@@ -876,10 +899,16 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
   double* next = (double*)calloc(cells, sizeof(double));
   if (!next) return VAMS_STATUS_FATAL;
   const double* row = d->row;
+  double* cache = m->point_setup ? (double*)malloc(8u * ((size_t)m->point_num_cache + 1)) : NULL;
+  if (m->point_setup && !cache) {
+    free(next);
+    return VAMS_STATUS_FATAL;
+  }
+  if (cache) m->point_setup(row, d->temperature, cache);
   const double* prev = AT(double, d, l.inst_prev);
-  uint32_t status = m->eval_small_signal(x, row, d->temperature, sim.t, 2.0 * 3.14159265358979323846 * freq, mode, prev,
-                                         next, residual, jac, e);
-  free(next);
+  uint32_t status = m->eval_small_signal(x, row, cache, d->temperature, sim.t, 2.0 * 3.14159265358979323846 * freq,
+                                         mode, prev, next, residual, jac, e);
+  free(next), free(cache);
   if (d->mfactor != 1.0) {
     for (uint32_t i = 0; i < U; ++i) residual[i] *= d->mfactor;
     for (size_t k = 0; k < (size_t)U * 2u * (U + 1u); ++k) jac[k] *= d->mfactor;
@@ -897,6 +926,7 @@ static uint32_t noise_probe(void* inst, const double* x, vams_sim_state sim, int
   const vams_model* m = d->m;
   if (!d->ready || !m->eval_noise) return VAMS_STATUS_FATAL;
   vams_dev_layout l = inst_layout(d);
+  noise_later(d);
   sim.dt = 0.0;
   set_step(d, sim);
   vams_env* e = d->ctx ? &d->env : NULL;
@@ -959,6 +989,7 @@ static uint32_t state_ctl(void* inst, uint32_t what) {
   double* next = AT(double, inst, l.inst_next);
   switch (what) {
     case VAMS_STATE_COMMIT: {
+      if (l.share & VAMS_DEV_NOISE_STATE) noise_later(d);
       if (m->num_state) memcpy(prev, next, 8u * m->num_state);
       vams_op_state* acc = AT(vams_op_state, inst, l.inst_op_acc);
       const vams_op_state* nx = AT(vams_op_state, inst, l.inst_op_next);
@@ -1011,9 +1042,11 @@ static uint32_t status(void* inst, int clear) {
 
 /* coefficient^2 * (white power, or flicker power / f^exponent) * $mfactor */
 static void noise_psd(const void* inst, double freq, double* psd) {
-  const vams_dev_instance* d = (const vams_dev_instance*)inst;
+  vams_dev_instance* d = (vams_dev_instance*)inst;
   const vams_model* m = d->m;
-  const double* n = d->env.noise;
+  noise_later(d);
+  const vams_dev_layout l = inst_layout(d);
+  const double* n = d->env.noise ? d->env.noise : AT(double, d, l.inst_noise);
   for (uint32_t k = 0; k < m->num_noise; ++k) {
     double c = n[3 * k], p = n[3 * k + 1], v = c * c * p;
     if (m->noise[k].kind == VAMS_NOISE_FLICKER) v = freq > 0.0 ? v / vams_gm_pow(freq, n[3 * k + 2]) : 0.0;

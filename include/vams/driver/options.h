@@ -59,8 +59,8 @@ struct Options {
       protectKeys;        // --protect-keys=<file>, --protect-key=[owner:]name=<hex> (IEEE 1364-2005 clause 28)
   std::string protectIv;  // --protect-iv=<hex>: the CBC IV of protected envelopes
 
-  std::vector<std::string>
-      licenseLibraries;  // --license-library=<lib.so>: what a decrypt_license / runtime_license may load (28.4.28)
+  // --license-library=<lib.so>: what a decrypt_license / runtime_license may load (28.4.28)
+  std::vector<std::string> licenseLibraries;
 
   bool stopAfterSet = false;
   Stage stopAfter = Stage::Emit;
@@ -70,31 +70,32 @@ struct Options {
   bool run = false;       // --run: execute the `//!` testbench on the reference interpreter
   std::vector<std::pair<std::string, double>> runParams;  // --param name=value
   std::string runTolerance;                               // --tolerance=OPERANDS
-  std::vector<std::string>
-      plusargs;  // +name, +name=value: what $test$plusargs and $value$plusargs see (--run of a Verilog design)
-  uint64_t eventBudget =
-      0;  // of --run of a Verilog design: DigitalRunOptions::eventBudget; 0: its default (fuzzing sets less)
+  // +name, +name=value: what $test$plusargs and $value$plusargs see (--run of a Verilog design)
+  std::vector<std::string> plusargs;
+  // of --run of a Verilog design: DigitalRunOptions::eventBudget; 0: its default (fuzzing sets less)
+  uint64_t eventBudget = 0;
   uint8_t delayMode = 0;        // --delay-mode: elab::Scope::delayMode of every module; 0: as the source says
   bool negativeTiming = false;  // --negative-timing: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)
   std::string libmap;           // --libmap=<file>: the library map of a Verilog design (IEEE 1364-2005 13.2)
-  std::vector<std::string>
-      liblist;  // --liblist=<library>, repeatable: the library search order without a configuration (13.7.1)
-  std::vector<std::string> libraryFiles, libraryDirs,
-      libraryExtensions;  // -v <file>, -y <dir>, +libext+.v+.vh: where undefined modules are looked up
+  // --liblist=<library>, repeatable: the library search order without a configuration (13.7.1)
+  std::vector<std::string> liblist;
+  // -v <file>, -y <dir>, +libext+.v+.vh: where undefined modules are looked up
+  std::vector<std::string> libraryFiles, libraryDirs, libraryExtensions;
   // Of a parse the digital driver starts (src/run/digital_run.cpp): the files it reads, and the
   // include directories of single files (`-incdir` of the library map).
   std::vector<std::string> sourceFiles;
   std::unordered_map<std::string, std::vector<std::string>> fileIncludeDirs;
-  std::string
-      std;  // --std=1364-1995|1364-2001|1364-2005|VAMS-2023: the default keyword set and the rules of that standard ("" = VAMS-2023)
-  std::vector<std::string>
-      vpi;  // --vpi=<lib.so>, repeatable: VPI applications loaded into --run or into the program (IEEE 1364-2005 26.2)
-  bool vpiAccess =
-      false;  // --vpi-access=full, or implied by the two others: a run or a program that applications can look into
-  std::string
-      vpiSystf;  // --vpi-systf=<file>: with --emit=exe, the tasks and functions of an application that is not loaded now
-  std::string
-      vpiTestbench;  // --vpi-testbench=<file>: the `//!` / `*!` testbench lines of an analog run come from this file
+  // --std=1364-1995|1364-2001|1364-2005|VAMS-2023: the default keyword set and the rules of that standard ("" =
+  // VAMS-2023)
+  std::string std;
+  // --vpi=<lib.so>, repeatable: VPI applications loaded into --run or into the program (IEEE 1364-2005 26.2)
+  std::vector<std::string> vpi;
+  // --vpi-access=full, or implied by the two others: a run or a program that applications can look into
+  bool vpiAccess = false;
+  // --vpi-systf=<file>: with --emit=exe, the tasks and functions of an application that is not loaded now
+  std::string vpiSystf;
+  // --vpi-testbench=<file>: the `//!` / `*!` testbench lines of an analog run come from this file
+  std::string vpiTestbench;
   EmitKind emit = EmitKind::None;  // --emit=exe|lib|shared; none = check only, no output file
   CacheOptions cache;              // --cache-dir, --no-cache, --cache-size, --cache-verify, --cache-stats
   CodegenOptions codegen;          // -O, --target-cpu, --vector-width, ...
@@ -107,8 +108,9 @@ struct Options {
   DiagOptions diag;
   std::string explain;  // --explain VA0201
 
-  std::vector<std::string>
-      args;  // the command line that the same `--run` would have, but for keys (28.3) and applications: a program that takes some carries it
+  // the command line that the same `--run` would have, but for keys (28.3) and applications: a program that takes
+  // some carries it
+  std::vector<std::string> args;
   unsigned jobs = 1;  // -j
   bool time = false, stats = false, watch = false, help = false, version = false;
 };

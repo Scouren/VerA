@@ -189,20 +189,22 @@ uint32_t Preprocessor::defaultDiscipline(const Seq& s, uint32_t i) {
   return last;
 }
 
-// `default_nettype net_type | none (19.2). The operand may be on the next line, as that of the directives below.
+// `default_nettype net_type | none (19.2). Its operand may be on the next line, as that of the
+// directives below; an operand that is wrong is only taken for one on the directive's own line.
+uint32_t Preprocessor::badOperand(const Seq& s, uint32_t i, const std::string& why) {
+  const uint32_t last = lastOnLine(s, i);
+  return broken(s, i, std::min(i + 1, last), why, last);
+}
+
 uint32_t Preprocessor::defaultNettype(const Seq& s, uint32_t i) {
   static constexpr TokenSet kNetTypes{TK::KwWire,   TK::KwTri, TK::KwTri0,  TK::KwTri1,   TK::KwWand,
                                       TK::KwTriand, TK::KwWor, TK::KwTrior, TK::KwTrireg, TK::KwUwire};
   const uint32_t op = i + 1;
   const TK k = kindAt(s, op);
-  if (k == TK::Eof) return broken(s, i, i, "a net type or `none` follows (IEEE 1364-2005 19.2)", i);
-  const std::string word(text(s, op));
-  if (!kNetTypes.has(k) && word != "none")
-    return broken(s, i, op,
-                  "`" + word +
-                      "` is not a net type: wire, tri, tri0, tri1, wand, triand, wor, trior, trireg, uwire or none "
-                      "(IEEE 1364-2005 19.2)",
-                  op);
+  if (!kNetTypes.has(k) && (k != TK::Identifier || text(s, op) != "none"))
+    return badOperand(s, i,
+                      "a net type or `none` follows: wire, tri, tri0, tri1, wand, triand, wor, trior, trireg, uwire "
+                      "(IEEE 1364-2005 19.2)");
   if (insideModule()) return broken(s, i, i, "it is written outside a module (IEEE 1364-2005 19.2)", op);
   mark(Mark::DefaultNettype, static_cast<int32_t>(k));
   return op;
@@ -211,8 +213,7 @@ uint32_t Preprocessor::defaultNettype(const Seq& s, uint32_t i) {
 uint32_t Preprocessor::unconnectedDrive(const Seq& s, uint32_t i) {
   const uint32_t op = i + 1;
   const TK k = kindAt(s, op);
-  if (k != TK::KwPull0 && k != TK::KwPull1)
-    return broken(s, i, i, "`pull0` or `pull1` follows (IEEE 1364-2005 19.9)", k == TK::Eof ? i : op);
+  if (k != TK::KwPull0 && k != TK::KwPull1) return badOperand(s, i, "`pull0` or `pull1` follows (IEEE 1364-2005 19.9)");
   if (insideModule()) return broken(s, i, i, "it is written outside a module (IEEE 1364-2005 19.9)", op);
   mark(Mark::UnconnectedDrive, static_cast<int32_t>(k));
   return op;
@@ -228,9 +229,7 @@ uint32_t Preprocessor::defaultDecayTime(const Seq& s, uint32_t i) {
   const std::string_view word = k == TK::Eof ? std::string_view() : text(s, op);
   const bool number =
       (k == TK::IntLiteral || k == TK::RealLiteral) && word.back() >= '0' && word.back() <= '9';  // no scale factor
-  if (!number && word != "infinite")
-    return broken(s, i, k == TK::Eof ? i : op, "a time or `infinite` follows (IEEE 1364-2005 Annex D.1)",
-                  k == TK::Eof ? i : op);
+  if (!number && word != "infinite") return badOperand(s, i, "a time or `infinite` follows (IEEE 1364-2005 Annex D.1)");
   if (insideModule()) return broken(s, i, i, kAnnexDOutside, op);
   markReal(Mark::DecayTime, number ? parseNumber(word) : -1.0);
   return op;
@@ -239,12 +238,9 @@ uint32_t Preprocessor::defaultDecayTime(const Seq& s, uint32_t i) {
 // `default_trireg_strength integer (Annex D.2)
 uint32_t Preprocessor::defaultTriregStrength(const Seq& s, uint32_t i) {
   const uint32_t op = i + 1;
-  const TK k = kindAt(s, op);
-  const double value = k == TK::IntLiteral ? parseNumber(text(s, op)) : -1.0;
-  if (value < 0.0 || value > 250.0) {
-    const uint32_t at = k == TK::Eof ? i : op;
-    return broken(s, i, at, "an integer from 0 to 250 follows (IEEE 1364-2005 Annex D.2)", at);
-  }
+  const double value = kindAt(s, op) == TK::IntLiteral ? parseNumber(text(s, op)) : -1.0;
+  if (value < 0.0 || value > 250.0)
+    return badOperand(s, i, "an integer from 0 to 250 follows (IEEE 1364-2005 Annex D.2)");
   if (insideModule()) return broken(s, i, i, kAnnexDOutside, op);
   mark(Mark::TriregStrength, static_cast<int32_t>(value));
   return op;

@@ -108,6 +108,7 @@ class Preprocessor {
   uint32_t timescale(const Seq& s, uint32_t i);
   uint32_t defaultTransition(const Seq& s, uint32_t i);
   uint32_t defaultDiscipline(const Seq& s, uint32_t i);
+  uint32_t badOperand(const Seq& s, uint32_t i, const std::string& why);
   uint32_t defaultNettype(const Seq& s, uint32_t i);
   uint32_t unconnectedDrive(const Seq& s, uint32_t i);
   uint32_t defaultDecayTime(const Seq& s, uint32_t i);

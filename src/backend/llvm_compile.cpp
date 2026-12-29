@@ -20,6 +20,7 @@
 #include "llvm_unit.h"
 #include "object_cache.h"
 #include "order.h"
+#include "parity.h"
 
 namespace vams {
 namespace {
@@ -45,7 +46,7 @@ struct ModuleConfig {
       const char* extra = std::getenv("VAMSC_LLVM_ARGS");
       return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
     }();
-    return std::format("vamsc-module-3|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvm, target.llvmVersion,
+    return std::format("vamsc-module-4|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvm, target.llvmVersion,
                        target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object", order.text());
   }
@@ -66,6 +67,18 @@ std::string runPasses(LLVMModuleRef mod, const char* pipeline, LLVMTargetMachine
     LLVMDisposeErrorMessage(text);
   }
   LLVMDisposePassBuilderOptions(pbo);
+  return error;
+}
+
+// The passes over generated code, and what LLVM leaves undone in it.
+std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetMachineRef tm) {
+  std::string error;
+  if (hasParity(mod)) {
+    error = runPasses(mod, "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg)", tm);
+    if (error.empty()) foldParity(mod);
+  }
+  if (error.empty()) error = runPasses(mod, pipeline.c_str(), tm);
+  if (error.empty()) foldParity(mod);
   return error;
 }
 
@@ -193,7 +206,7 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
   // The optimiser, avoidMaskedMerge on what it made, then the writer. What the link makes of it is
   // link.cpp's to look at (maskedTernlog).
   const size_t writer = cfg.pipeline.find(",embed-bitcode");
-  error = runPasses(mod, cfg.pipeline.substr(0, writer).c_str(), tm);
+  error = optimise(mod, cfg.pipeline.substr(0, writer), tm);
   if (error.empty()) avoidMaskedMerge(mod);
   if (error.empty()) error = runPasses(mod, cfg.pipeline.substr(writer + 1).c_str(), tm);
   if (!error.empty()) return {};
@@ -254,7 +267,7 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
         object = emitThinBitcode(mod, tm, cfg, error);
       } else {
         timer.read(mod);
-        if (!cfg.pipeline.empty()) error = runPasses(mod, cfg.pipeline.c_str(), tm);
+        if (!cfg.pipeline.empty()) error = optimise(mod, cfg.pipeline, tm);
         timer.passes = timer.seconds();
         const unsigned noFloat = LLVMGetEnumAttributeKindForName(kNoVectoriser.data(), kNoVectoriser.size());
         for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
@@ -433,7 +446,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
 
   if (!images) {
     if (dump != IrDump::Optimized) return out;
-    if (!pipeline.empty()) out.error = runPasses(x.mod, pipeline.c_str(), tm);
+    if (!pipeline.empty()) out.error = optimise(x.mod, pipeline, tm);
     print();
     if (wantObject && out.error.empty()) out.objects.push_back(emitObject(x.mod, tm, out.error));
     return out;

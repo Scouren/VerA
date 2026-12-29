@@ -42,10 +42,16 @@ wakes. So the event queue alone judges the plan, and `--run` the programs. It fo
 `tools/digital_speed.py`, Dev: 58 counts, none worse. `obs-rom` start had grown by 9 %: bits of a ROM that nobody reads made an expression of each of its
 constants (`Planner::dropDead`); now they are cleared in the constant. The checks in every cycle of a quiet stretch are one mask (`CycleRun::quick`).
 
+**Parity** (`src/backend/parity.h`): `x[3] ^ x[5] ^ ...`, or a loop over the bits of a word, was a test, a flag and an exclusive or for each bit. Now it is one mask
+and one count of bits, from five bits of a word on. LLVM's vectorisers tear such tests apart, so a module that has much of it is rewritten before them.
+`eccmem` 1,771 -> 977 instructions a cycle; kernels with nothing but such trees 37 to 46 % fewer. What is left of `eccmem` is its corrector, 64 comparisons with one bit
+written behind each.
+
 ## Left
 
 * Long functions that are still one: the operators of the three code generators (a `switch` with a case per operator), `Gen::body`, `Planner::lowerTristates` and
   `splitVectors`, `Kernel::fuse`, `clockWindow`, `makeRecipe`.
 * A first value in a declaration races with an `always` that begins at time 0 (11.4.1): `reg a = 1; wire b = a; always @* y = b;` may leave y at x. The event queue
   and the schedule can differ there; both are legal.
-* The lost designs of `digital3.md`: not begun.
+* The lost designs of `digital3.md`, but `eccmem` (above). `obs-tri:32` (2,671 instructions a cycle) spends them in flags of single drivers that LLVM packs and unpacks
+  (684 phi, shuffles of `<4 x i1>`); `obs-latch:64` 2,700 of 10,500 in the function that looks for edges.

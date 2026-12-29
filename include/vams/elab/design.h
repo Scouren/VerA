@@ -130,6 +130,7 @@ struct Param {
   uint32_t scope = 0;
   bool isLocal = false, isReal = false, isSigned = false, isString = false, stringType = false;   // stringType: `parameter string`
   bool hasRange = false, typed = false, resolved = false, specparam = false;
+  bool fromSimulator = false;    // its value comes from $simparam (LRM 9.15): not known here, `value` and `real` say nothing
   bool presetDefparam = false;   // set by a defparam reached after it (Elaborator::presetDefparams): its value is the elaborated one
   Dim range;
   LogicVec value;            // when !isReal

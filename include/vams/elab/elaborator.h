@@ -22,6 +22,7 @@
 #pragma once
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -85,6 +86,7 @@ struct Elaborator {
     std::string scopePath;
     uint32_t assign = 0;
     Value value;
+    bool fromSimulator = false;   // Param::fromSimulator
   };
   std::unordered_map<std::string, PresetDefparam> presetDefparams, lateDefparams;
   bool collectLateDefparams = false;   // else such a defparam is an error ("names no parameter")
@@ -364,6 +366,8 @@ struct Elaborator {
   uint32_t bindParamElement(uint32_t scope, uint32_t param, std::span<const PathComp> selects, uint32_t node);
   uint32_t bindHierarchyDetection(uint32_t scope, uint32_t node, std::string_view name);   // $param_given, $port_connected (LRM 9.19)
   bool portConnected(uint32_t module, Symbol port);
+  bool asksSimulator(uint32_t scope, uint32_t node);   // whether a parameter's value takes something from $simparam (LRM 9.15)
+  std::optional<bool> simparamInSource;                // whether the source calls it at all
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;   // the declarations an expression reads
   std::string unescape(std::string_view literal) const;
   // System task and function arguments (systf_check.cpp): their number and kinds, and

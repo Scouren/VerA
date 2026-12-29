@@ -585,8 +585,9 @@ bool Elaborator::elaborate() {
       for (const Param& p : params)
         if (!p.isLocal && !p.specparam && scopes[p.scope].kind == ScopeKind::Module && scopes[p.scope].path + "." + std::string(symText(p.name)) == name) exists = true;
       Value v;
-      if (collectLateDefparams && exists && constValue(where.first, ast.rhs(NodeId(where.second)), v)) {
-        lateDefparams[name] = PresetDefparam{scopes[where.first].path, where.second, v};
+      const bool asks = asksSimulator(where.first, ast.rhs(NodeId(where.second)));
+      if (collectLateDefparams && exists && (asks || constValue(where.first, ast.rhs(NodeId(where.second)), v))) {
+        lateDefparams[name] = PresetDefparam{scopes[where.first].path, where.second, v, asks};
         continue;
       }
       err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
@@ -1634,6 +1635,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     if (preset) {
       v = preset->value;
       valueSigned = true;
+      p.fromSimulator = preset->fromSimulator;
     } else if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
       v.v = LogicVec(32, 0);
     } else if (kind(unwrap(valueNode)) == NodeKind::AssignPattern || kind(unwrap(valueNode)) == NodeKind::PatternRepeat) {
@@ -1641,6 +1643,11 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       // front end's (the flattener copies the pattern); here it has no single value.
       v.isReal = type == TK::KwReal || type == TK::KwRealtime;
       v.v = LogicVec(32, 0);
+    } else if (asksSimulator(valueScope, valueNode)) {
+      p.fromSimulator = true;
+      v.isReal = type != TK::KwString;
+      v.v = LogicVec(32, 0);
+      valueString = type == TK::KwString;
     } else {
       bool savedCtx = paramContext;
       paramContext = !spec;   // a parameter's value cannot use a specparam (4.10.3)

@@ -1,5 +1,6 @@
 // What Verilog-AMS adds to the constants of a hierarchy, for generate constructs, ranges and parameter
-// values: an element of an array parameter (LRM 3.4.4), $param_given and $port_connected (LRM 9.19).
+// values: an element of an array parameter (LRM 3.4.4), $param_given and $port_connected (LRM 9.19), and what
+// is known only to the simulator ($simparam, LRM 9.15).
 #include "vams/elab/elaborator.h"
 
 namespace vams::elab {
@@ -90,6 +91,32 @@ bool Elaborator::portConnected(uint32_t module, Symbol port) {
     if (of == port) return actual != 0 && kind(unwrap(actual)) != NodeKind::EmptyArg;
   }
   return false;
+}
+
+static bool isSimparam(std::string_view name) { return name == "$simparam" || name == "$simparam$str"; }
+
+// The value of such a parameter is no error: the flat module has its expression, and the run its value. An error is
+// only what the hierarchy itself cannot do without: a range, a generate condition (bindName).
+bool Elaborator::asksSimulator(uint32_t scope, uint32_t node) {
+  if (!elabOptions.analogMath || node == 0) return false;
+  if (!simparamInSource) {
+    simparamInSource = false;
+    for (uint32_t t = 0; t < ts.size() && !*simparamInSource; ++t)
+      simparamInSource = ts.kind(t) == TokenKind::SystemIdentifier && isSimparam(tokText(t));
+  }
+  if (!*simparamInSource) return false;
+  const NodeKind k = kind(node);
+  if (k == NodeKind::Call && isSimparam(tokText(ast.mainToken(NodeId(node))))) return true;
+  if (k == NodeKind::Ident || k == NodeKind::Member) {
+    std::vector<PathComp> path;
+    flattenPath(node, path);
+    size_t used = 0;
+    const Entity e = resolvePath(scope, path, used, nullptr);
+    return e.kind == Entity::Param && params[e.id].fromSimulator;
+  }
+  bool asks = false;
+  ast.forEachChild(NodeId(node), [&](NodeId child) { asks = asks || asksSimulator(scope, child.v); });
+  return asks;
 }
 
 }  // namespace vams::elab

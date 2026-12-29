@@ -1449,12 +1449,12 @@ timings move by 10 to 20 % there, so each figure is the best of several interlea
 | 128 chains of 96 tiny modules | 48.5 | 0.43 |
 | 64 16-bit adders out of gates | 116 | 0.29 |
 
-**These designs are ours, and the compiler was tuned on them.** On 80 designs and sizes, most of them not tuned for (`tools/`, and
-Verilator's own small tests read in place), output read every cycle, one thread, the faster of Verilator's g++ and clang++ builds: vamsc
-is faster on 59 and slower on 21, on 5 of them by more than 10 times; the geometric mean of the ratios is 1.62 (December 24; on
-December 22 it was 0.13, with 59 lost). What is slowest: small arithmetic tests, a design full of x, value change dumps (about 0.11).
-Forms that are common in real code and still slow: `q <= #1 d`, a `$dumpvars` in the text even if it never runs, tasks that read
-what they assign, `disable` of the enclosing block, cell-library netlists.
+**These designs are ours, and the compiler was tuned on them.** On 119 designs and sizes, most of them not tuned for (`tests/bench/blocks`, `tools/`,
+and Verilator's own small tests read in place), output read every cycle, one thread, both orders, the faster of Verilator's g++ and clang++ builds: vamsc
+is faster on 100 and slower on 19, on one of them (path delays) by more than 10 times; the geometric mean of the ratios is 2.52 (December 25, load 1 to 6; on December 24
+it was 1.62 on 80 of them, with 21 lost). Seventeen designs written for this race that nobody had tuned for: 1.15 at first sight, 1.51 after general fixes. To a program: vamsc 0.1 to 33 s, most of them
+under 1 s; `verilator --binary` 7 to 27 s. What is slowest: cell-library netlists with path delays, delays in assignments (0.42), value change dumps (0.5 to 0.6),
+`$display` in every cycle (0.39), single bits written to block variables, latches. The table: `docs/notes/digital3.md`.
 
 About the table: all but the first are many copies of one block, which suits SIMD
 lanes, and the bench reads its result at the end. With a bench that reads an output every

@@ -12,7 +12,7 @@
 // A variable in memory (AmirModule::memory) that the body stores belongs to one component, which makes the store and
 // all that reads it: the class has a variable of its own for it, gathered before the call and scattered after it. That
 // is right in any order of the components: a load reads what the last accepted point left, a store writes what the next
-// one finds (bodyToRoll refuses anything else).
+// one finds (RollableBody refuses anything else).
 #pragma once
 #include <optional>
 #include <string>

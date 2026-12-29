@@ -99,111 +99,152 @@ bool addNoiseSlopes(AmirModule& open, NoiseBody& own, uint32_t firstSource, uint
   return linear;
 }
 
+ir::Inst asInst(const ir::Inst& in, AOp op, uint32_t a, uint32_t b = kNone32, uint32_t c = kNone32) {
+  return ir::Inst{static_cast<uint8_t>(op), in.type, in.flags, a, b, c};
+}
+
 // A module made ready to be cut up (reroll.h): one block, a branch flow that is an unknown read like the potential of a
 // net behind the nets, so that conditions can become selections, and a variable in memory as RollInput::memory says.
-// Null: something in it does not allow that. With `noise`: NoiseBody.
-std::optional<AmirModule> bodyToRoll(const AmirModule& m, const NoisePlan* noise = nullptr, NoiseBody* own = nullptr) {
-  if (std::ranges::any_of(m.flows, &AmirModule::FlowBranch::port)) return std::nullopt;
-  if (std::ranges::any_of(m.memory, [](const AmirModule::MemoryVar& v) {
-        return v.count != 1 || v.type == Type::String || v.type == Type::Long;
-      }))
-    return std::nullopt;
-  AmirModule open = m;
-  open.setup.clear();
-  const uint32_t firstStore = static_cast<uint32_t>(m.nets.size() + m.flows.size()),
-                 firstLoad = static_cast<uint32_t>(m.params.size());
-  open.nets.resize(firstStore + m.memory.size(), m.name);
-  if (!m.memory.empty()) {
-    open.params.resize(firstLoad + m.memory.size(), m.name),
-        open.paramDefaults.resize(firstLoad + m.memory.size(), 0.0);
-    // Every evaluation stores a variable once, after its last load, or never: a load sees the last accepted point.
+// With `noise`: NoiseBody.
+class RollableBody {
+ public:
+  RollableBody(const AmirModule& module, const NoisePlan* noise, NoiseBody* own)
+      : m(module),
+        noise_(noise),
+        own_(own),
+        nets(static_cast<uint32_t>(module.nets.size())),
+        firstStore(static_cast<uint32_t>(module.nets.size() + module.flows.size())) {}
+
+  // Null: something in the module does not allow it.
+  std::optional<AmirModule> make() {
+    if (std::ranges::any_of(m.flows, &AmirModule::FlowBranch::port)) return std::nullopt;
+    if (!std::ranges::all_of(m.memory, plainNumber)) return std::nullopt;
+    open = m;
+    open.setup.clear();
+    open.nets.resize(firstStore + m.memory.size(), m.name);
+    if (!m.memory.empty() && !openMemory()) return std::nullopt;
+    if (noise_) askForNoise();
+    DiagSink scratch(nullptr);
+    PassContext ctx{scratch};
+    openFlows();
+    runDce(open, ctx);  // the arguments of the noise calls
+    if (!amirKernelGap(open).empty() || !equationsAlwaysRun()) return std::nullopt;
+    runIfConvert(open, ctx);
+    runSimplify(open, ctx);
+    runDce(open, ctx);
+    if (open.body.blocks.size() != 1 || !verifyAmir(open)) return std::nullopt;
+    if (noise_ && !addNoiseSlopes(open, *own_, firstStore, firstCell, firstContribution)) return std::nullopt;
+    return std::move(open);
+  }
+
+ private:
+  static bool plainNumber(const AmirModule::MemoryVar& v) {
+    return v.count == 1 && v.type != Type::String && v.type != Type::Long;
+  }
+
+  // A load becomes a parameter, a store a contribution to a net. Only if every evaluation stores a variable once, after
+  // its last load, or never: a load sees the last accepted point.
+  bool openMemory() {
+    const size_t firstLoad = m.params.size();
+    open.params.resize(firstLoad + m.memory.size(), m.name);
+    open.paramDefaults.resize(firstLoad + m.memory.size(), 0.0);
     std::vector<uint8_t> stored(m.memory.size(), 0);
     const ir::Dominators after(m.body, true);
     for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
       for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) {
         ir::Inst& in = open.body.insts[i];
-        const AOp op = static_cast<AOp>(in.op);
-        if (op != AOp::Load && op != AOp::Store) continue;
-        if (stored[in.a] || (op == AOp::Store && !noise && !after.dominates(k, 0))) return std::nullopt;
-        if (op == AOp::Load)
-          in = ir::Inst{static_cast<uint8_t>(AOp::Param), in.type, in.flags, firstLoad + in.a, kNone32, kNone32};
-        else if (stored[in.a] = 1; noise)
-          in = open.body.insts[0];
+        const bool store = static_cast<AOp>(in.op) == AOp::Store;
+        if (!store && static_cast<AOp>(in.op) != AOp::Load) continue;
+        if (stored[in.a] || (store && !noise_ && !after.dominates(k, 0))) return false;
+        if (store) stored[in.a] = 1;
+        if (!store)
+          in = asInst(in, AOp::Param, static_cast<uint32_t>(firstLoad) + in.a);
         else
-          in = ir::Inst{static_cast<uint8_t>(AOp::ContribFlow), in.type, in.flags, firstStore + in.a, kNone32, in.c};
+          in = noise_ ? open.body.insts[0] : asInst(in, AOp::ContribFlow, firstStore + in.a, kNone32, in.c);
       }
     open.memory.clear(), open.outputs.clear();
+    return true;
   }
-  const uint32_t firstCell = noise ? firstStore + static_cast<uint32_t>(noise->sources.size()) : 0,
-                 firstContribution = noise ? firstCell + noise->cells : 0;
-  if (noise) {
-    rebuildAmir(
-        open,
-        [&](AmirBuilder& b, const AmirModule& old, uint32_t i, uint32_t, const uint32_t* now) {
-          if (noise->sourceOf[i] == kNone32) return;
-          const NoisePlan::Site& site = noise->sites[noise->sourceOf[i]];
-          for (uint32_t j = 0, cell = old.body.insts[i].b; j < site.isString.size(); ++j, cell = old.body.insts[cell].b)
-            b.effect(AOp::ContribFlow, firstCell + site.firstCell + j, kNone32,
-                     site.isString[j] ? b.constant(1.0) : now[old.body.insts[cell].a]);
-        },
-        [&](AmirBuilder& b, const AmirModule& old, uint32_t i, uint32_t, uint32_t, uint32_t c) {
-          const AOp op = static_cast<AOp>(old.body.insts[i].op);
-          if (noise->keyOf[i] != kNone32)
-            return own->contributions.push_back(i),
-                   b.effect(AOp::ContribFlow, firstContribution + static_cast<uint32_t>(own->contributions.size()) - 1,
-                            kNone32, c);
-          if (noise->sourceOf[i] != kNone32)
-            return b.value(AOp::Potential, Type::Real, firstStore + noise->sourceOf[i]);
-          const bool unasked = op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed ||
-                               op == AOp::JacResist || op == AOp::JacReact;
-          return op == AOp::Ddt || unasked ? b.zero() : kNone32;  // (ddt: 0 at an operating point)
-        });
-    open.nets.resize(firstContribution + own->contributions.size(), m.name);
+
+  // The effects of a NoiseBody instead of the module's.
+  void askForNoise() {
+    firstCell = firstStore + static_cast<uint32_t>(noise_->sources.size());
+    firstContribution = firstCell + noise_->cells;
+    auto argumentsOf = [&](AmirBuilder& b, const AmirModule& old, uint32_t i, uint32_t, const uint32_t* now) {
+      if (noise_->sourceOf[i] == kNone32) return;
+      const NoisePlan::Site& site = noise_->sites[noise_->sourceOf[i]];
+      for (uint32_t j = 0, cell = old.body.insts[i].b; j < site.isString.size(); ++j, cell = old.body.insts[cell].b)
+        b.effect(AOp::ContribFlow, firstCell + site.firstCell + j, kNone32,
+                 site.isString[j] ? b.constant(1.0) : now[old.body.insts[cell].a]);
+    };
+    auto replacement = [&](AmirBuilder& b, const AmirModule& old, uint32_t i, uint32_t, uint32_t, uint32_t c) {
+      if (noise_->keyOf[i] != kNone32) {
+        const uint32_t net = firstContribution + static_cast<uint32_t>(own_->contributions.size());
+        own_->contributions.push_back(i);
+        return b.effect(AOp::ContribFlow, net, kNone32, c);
+      }
+      if (noise_->sourceOf[i] != kNone32) return b.value(AOp::Potential, Type::Real, firstStore + noise_->sourceOf[i]);
+      switch (static_cast<AOp>(old.body.insts[i].op)) {
+        case AOp::Ddt:  // 0 at an operating point
+        case AOp::ContribFlow:
+        case AOp::ContribPotential:
+        case AOp::ContribKeyed:
+        case AOp::JacResist:
+        case AOp::JacReact: return b.zero();
+        default: return kNone32;
+      }
+    };
+    rebuildAmir(open, argumentsOf, replacement);
+    open.nets.resize(firstContribution + own_->contributions.size(), m.name);
   }
-  DiagSink scratch(nullptr);
-  PassContext ctx{scratch};
-  for (ir::Inst& in : open.body.insts) {
-    const AOp op = static_cast<AOp>(in.op);
-    if (op == AOp::FlowUnknown)
-      in = ir::Inst{static_cast<uint8_t>(AOp::Potential),        in.type, in.flags,
-                    static_cast<uint32_t>(m.nets.size()) + in.a, kNone32, kNone32};
-    else if (op == AOp::ContribKeyed && in.b == 1 && m.keyed[in.a].flow == kNone32)
-      in = ir::Inst{
-          static_cast<uint8_t>(AOp::ContribFlow), in.type, in.flags, m.keyed[in.a].pos, m.keyed[in.a].neg, in.c};
-    else if (op == AOp::ContribKeyed && m.keyed[in.a].flow != kNone32)
-      in = ir::Inst{static_cast<uint8_t>(in.b == 0 ? AOp::ContribPotential : AOp::ContribFlow),
-                    in.type,
-                    in.flags,
-                    static_cast<uint32_t>(m.nets.size()) + m.keyed[in.a].flow,
-                    kNone32,
-                    in.c};
-    else if (op == AOp::CallN && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Noise)
-      in = open.body.insts[0];  // 0 but in eval_noise
+
+  void openFlows() {
+    for (ir::Inst& in : open.body.insts) {
+      const AOp op = static_cast<AOp>(in.op);
+      if (op == AOp::FlowUnknown) {
+        in = asInst(in, AOp::Potential, nets + in.a);
+      } else if (op == AOp::ContribKeyed) {
+        const AmirModule::KeyedBranch& branch = m.keyed[in.a];
+        if (branch.flow != kNone32)
+          in = asInst(in, in.b == 0 ? AOp::ContribPotential : AOp::ContribFlow, nets + branch.flow, kNone32, in.c);
+        else if (in.b == 1)
+          in = asInst(in, AOp::ContribFlow, branch.pos, branch.neg, in.c);
+      } else if (op == AOp::CallN && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Noise) {
+        in = open.body.insts[0];  // 0 but in eval_noise
+      }
+    }
   }
-  runDce(open, ctx);  // the arguments of the noise calls
-  if (!amirKernelGap(open).empty()) return std::nullopt;
-  if (open.body.blocks.size() > 1) {  // what goes to a branch equation must do so at every evaluation
-    const ir::Dominators after(open.body, true);
+
+  // What goes to a branch equation must do so at every evaluation.
+  bool equationsAlwaysRun() const {
+    if (open.body.blocks.size() < 2) return true;
     PairTable flows;
     const std::vector<uint8_t> beside = flowsBeside(m);
     for (uint32_t k = 0; k < m.flows.size(); ++k)
       if (!beside[k]) flows.add(m.flows[k].pos, m.flows[k].neg);
-    for (uint32_t k = 0; k < open.body.blocks.size(); ++k)
-      for (uint32_t i = 0; i < open.body.blocks[k].count && !after.dominates(k, 0); ++i) {
-        const ir::Inst& in = open.body.insts[open.body.blocks[k].first + i];
-        if (static_cast<AOp>(in.op) == AOp::ContribPotential ||
-            (static_cast<AOp>(in.op) == AOp::ContribFlow &&
-             ((in.a >= m.nets.size() && in.a < firstStore) || flows.find(in.a, in.b) != PairTable::kNone)))
-          return std::nullopt;
-      }
+    auto toEquation = [&](const ir::Inst& in) {
+      if (static_cast<AOp>(in.op) == AOp::ContribPotential) return true;
+      if (static_cast<AOp>(in.op) != AOp::ContribFlow) return false;
+      return (in.a >= nets && in.a < firstStore) || flows.find(in.a, in.b) != PairTable::kNone;
+    };
+    const ir::Dominators after(open.body, true);
+    for (uint32_t k = 0; k < open.body.blocks.size(); ++k) {
+      if (after.dominates(k, 0)) continue;
+      const ir::Block& blk = open.body.blocks[k];
+      for (uint32_t i = blk.first; i < blk.first + blk.count; ++i)
+        if (toEquation(open.body.insts[i])) return false;
+    }
+    return true;
   }
-  runIfConvert(open, ctx);
-  runSimplify(open, ctx);
-  runDce(open, ctx);
-  if (open.body.blocks.size() != 1 || !verifyAmir(open)) return std::nullopt;
-  if (noise && !addNoiseSlopes(open, *own, firstStore, firstCell, firstContribution)) return std::nullopt;
-  return open;
-}
+
+  const AmirModule& m;
+  const NoisePlan* noise_;
+  NoiseBody* own_;
+  AmirModule open;
+  // The nets behind the module's: one per flow, per variable or source of noise, per argument cell, per contribution.
+  const uint32_t nets, firstStore;
+  uint32_t firstCell = 0, firstContribution = 0;
+};
 
 }  // namespace
 
@@ -213,7 +254,7 @@ std::optional<RolledModule> rollModule(Unit& x, const AmirModule& m, const Strin
   const size_t size = rollSize(m);
   const bool all = rerolling() == Reroll::All;
   if (rerolling() == Reroll::Off || (!all && size * lanes < kLeastWork)) return std::nullopt;
-  const std::optional<AmirModule> open = bodyToRoll(m);
+  const std::optional<AmirModule> open = RollableBody(m, nullptr, nullptr).make();
   if (!open) return std::nullopt;
   const std::vector<uint8_t> beside = flowsBeside(m);
   const uint32_t params = static_cast<uint32_t>(m.params.size());
@@ -226,7 +267,7 @@ std::optional<RolledModule> rollModule(Unit& x, const AmirModule& m, const Strin
   if (NoisePlan sources = cfgNoisePlan(m, strings);
       !sources.empty()) {  // the kernels have to tell it, or are of no use
     NoiseBody own;
-    const std::optional<AmirModule> noise = bodyToRoll(m, &sources, &own);
+    const std::optional<AmirModule> noise = RollableBody(m, &sources, &own).make();
     if (!noise) return std::nullopt;
     const RollInput noiseBody{*noise, {}, static_cast<uint32_t>(noise->nets.size()), {}, m.memory, params};
     const std::optional<RollPlan> noisePlan = planRoll(noiseBody, true);

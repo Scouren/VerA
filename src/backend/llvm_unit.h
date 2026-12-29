@@ -65,6 +65,13 @@ std::string_view mathCallee(std::string_view symbol);  // the function a one-lan
 LLVMValueRef callMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c,
                       unsigned lanes);  // c: null for one argument
 void limitMathInlining(Unit& x);        // before the passes
+// llvm_compile.cpp: LLVM's parts of a compilation.
+LLVMCodeGenOptLevel codeGenLevel(int optLevel);
+LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel level, std::string& error);  // null: error
+std::string runPasses(LLVMModuleRef mod, const char* pipeline, LLVMTargetMachineRef tm);                 // the error
+std::string invalidity(LLVMModuleRef mod, std::string_view what);  // "" if the verifier finds nothing
+std::string textOf(LLVMModuleRef mod);
+const std::string& llvmIdentity();  // of a cache key: LLVM's version, its build, its command line
 // sqrt and abs are single instructions at any width: LLVM's intrinsic, else null.
 const char* mathIntrinsic(Builtin b);
 

@@ -64,95 +64,108 @@ struct Splitter {
     return LLVMBuildGEP2(b, x.i8, base, &index, 1, "");
   }
 
-  // Moves the instructions run[0..n) of one block into a new part.
-  void cut(const std::vector<LLVMValueRef>& run, std::unordered_set<LLVMValueRef>& storedHere) {
-    std::unordered_set<LLVMValueRef> inRun(run.begin(), run.end());
-    // Values the run reads that it does not compute, in first-use order.
+  // Values the run reads that it does not compute, in first-use order.
+  static std::vector<LLVMValueRef> inputsOf(const std::vector<LLVMValueRef>& run,
+                                            const std::unordered_set<LLVMValueRef>& inRun) {
     std::vector<LLVMValueRef> ins;
-    std::unordered_set<LLVMValueRef> seenIn;
-    for (LLVMValueRef inst : run) {
-      int n = LLVMGetNumOperands(inst);
-      for (int k = 0; k < n; ++k) {
+    std::unordered_set<LLVMValueRef> seen;
+    for (LLVMValueRef inst : run)
+      for (int k = 0, n = LLVMGetNumOperands(inst); k < n; ++k) {
         LLVMValueRef v = LLVMGetOperand(inst, static_cast<unsigned>(k));
-        if (!v || inRun.count(v)) continue;
-        if (!LLVMIsAInstruction(v) && !LLVMIsAArgument(v)) continue;
-        if (seenIn.insert(v).second) ins.push_back(v);
+        if (!v || inRun.count(v) || (!LLVMIsAInstruction(v) && !LLVMIsAArgument(v))) continue;
+        if (seen.insert(v).second) ins.push_back(v);
       }
-    }
-    // Values the run computes that something outside it reads.
+    return ins;
+  }
+  // Values the run computes that something outside it reads.
+  std::vector<LLVMValueRef> outputsOf(const std::vector<LLVMValueRef>& run,
+                                      const std::unordered_set<LLVMValueRef>& inRun) const {
     std::vector<LLVMValueRef> outs;
     for (LLVMValueRef inst : run) {
       if (LLVMTypeOf(inst) == x.voidTy) continue;
-      for (LLVMUseRef u = LLVMGetFirstUse(inst); u; u = LLVMGetNextUse(u))
-        if (!inRun.count(LLVMGetUser(u))) {
-          outs.push_back(inst);
-          break;
-        }
+      LLVMUseRef u = LLVMGetFirstUse(inst);
+      while (u && inRun.count(LLVMGetUser(u))) u = LLVMGetNextUse(u);
+      if (u) outs.push_back(inst);
     }
-    LLVMValueRef first = run.front(), after = LLVMGetNextInstruction(run.back());
-    LLVMBuilderRef b = x.b;
-    // In F: the inputs that are F's own values go to their slots (once per block); a value a
-    // part computed is in its slot already (F's copy of it, `back`, stands for it).
-    LLVMPositionBuilderBefore(b, first);
-    std::unordered_map<LLVMValueRef, uint64_t> inSlot;
-    for (LLVMValueRef v : ins) {
-      auto bk = backOf.find(v);
-      LLVMValueRef src = bk != backOf.end() ? bk->second : v;
-      if (!partValues.count(src) && !storedHere.count(src)) {
-        LLVMBuildStore(b, src, slotPtr(b, frame, slot(src)));
-        storedHere.insert(src);
-      }
-      inSlot[v] = slotOf.at(src);
-    }
+    return outs;
+  }
+
+  // Moves the instructions run[0..n) of one block into a new part.
+  void cut(const std::vector<LLVMValueRef>& run, std::unordered_set<LLVMValueRef>& storedHere) {
+    const std::unordered_set<LLVMValueRef> inRun(run.begin(), run.end());
+    const std::vector<LLVMValueRef> ins = inputsOf(run, inRun), outs = outputsOf(run, inRun);
+    LLVMValueRef after = LLVMGetNextInstruction(run.back());
+    LLVMPositionBuilderBefore(x.b, run.front());
+    storeInputs(ins, storedHere);
+    LLVMValueRef part = callPart();
+    LLVMPositionBuilderBefore(x.b, after);
+    readBack(outs, inRun);
+    fillPart(part, run, ins, outs);
+  }
+  // In F: the inputs that are F's own values go to their slots (once per block); a value a
+  // part computed is in its slot already (F's copy of it, `back`, stands for it).
+  LLVMValueRef sourceOf(LLVMValueRef v) const {
+    auto back = backOf.find(v);
+    return back != backOf.end() ? back->second : v;
+  }
+  void storeInputs(const std::vector<LLVMValueRef>& ins, std::unordered_set<LLVMValueRef>& storedHere) {
+    for (LLVMValueRef v : ins)
+      if (LLVMValueRef src = sourceOf(v); !partValues.count(src) && storedHere.insert(src).second)
+        LLVMBuildStore(x.b, src, slotPtr(x.b, frame, slot(src)));
+  }
+  LLVMValueRef callPart() {
     LLVMTypeRef params[] = {x.ptr};
-    LLVMTypeRef fnTy = LLVMFunctionType(x.voidTy, params, 1, 0);
-    LLVMValueRef G = LLVMAddFunction(x.mod, std::format("{}.part{}", name, parts++).c_str(), fnTy);
-    x.parts.insert(G);
-    LLVMSetLinkage(G, LLVMInternalLinkage);
-    x.attr(G, LLVMAttributeFunctionIndex, "nounwind");
-    x.attr(G, LLVMAttributeFunctionIndex, "noinline");
-    x.attr(G, 1, "noalias");
-    if (noVectoriser) x.attr(G, LLVMAttributeFunctionIndex, kNoVectoriser);
-    LLVMValueRef args[] = {frame};
-    LLVMBuildCall2(b, fnTy, G, args, 1, "");
-    // F's own uses of the run's results: read back after the call.
-    LLVMPositionBuilderBefore(b, after);
+    LLVMTypeRef type = LLVMFunctionType(x.voidTy, params, 1, 0);
+    LLVMValueRef part = LLVMAddFunction(x.mod, std::format("{}.part{}", name, parts++).c_str(), type);
+    x.parts.insert(part);
+    LLVMSetLinkage(part, LLVMInternalLinkage);
+    x.attr(part, LLVMAttributeFunctionIndex, "nounwind");
+    x.attr(part, LLVMAttributeFunctionIndex, "noinline");
+    x.attr(part, 1, "noalias");
+    if (noVectoriser) x.attr(part, LLVMAttributeFunctionIndex, kNoVectoriser);
+    LLVMBuildCall2(x.b, type, part, &frame, 1, "");
+    return part;
+  }
+  // F's own uses of the run's results: read back after the call.
+  void readBack(const std::vector<LLVMValueRef>& outs, const std::unordered_set<LLVMValueRef>& inRun) {
     for (LLVMValueRef v : outs) {
-      std::vector<std::pair<LLVMValueRef, unsigned>> uses;  // (user, operand) outside the run, in F
       std::vector<LLVMValueRef> users;
       for (LLVMUseRef u = LLVMGetFirstUse(v); u; u = LLVMGetNextUse(u)) users.push_back(LLVMGetUser(u));
+      std::vector<std::pair<LLVMValueRef, unsigned>> uses;  // (user, operand) outside the run, in F
       for (LLVMValueRef user : users) {
         if (inRun.count(user)) continue;
-        int n = LLVMGetNumOperands(user);
-        for (int k = 0; k < n; ++k)
+        for (int k = 0, n = LLVMGetNumOperands(user); k < n; ++k)
           if (LLVMGetOperand(user, static_cast<unsigned>(k)) == v) uses.emplace_back(user, static_cast<unsigned>(k));
       }
-      slot(v);
+      const uint64_t at = slot(v);
       partValues.insert(v);
       if (uses.empty()) continue;
-      LLVMValueRef back = LLVMBuildLoad2(b, LLVMTypeOf(v), slotPtr(b, frame, slotOf[v]), "");
+      LLVMValueRef back = LLVMBuildLoad2(x.b, LLVMTypeOf(v), slotPtr(x.b, frame, at), "");
       backOf[back] = v;
       for (auto& [user, k] : uses) LLVMSetOperand(user, k, back);
     }
-    // The part: its inputs from their slots, the run, its outputs to their slots.
-    LLVMBuilderRef gb = LLVMCreateBuilderInContext(x.c);
-    LLVMPositionBuilderAtEnd(gb, LLVMAppendBasicBlockInContext(x.c, G, "entry"));
-    LLVMValueRef base = LLVMGetParam(G, 0);
+  }
+  // The part: its inputs from their slots, the run, its outputs to their slots.
+  void fillPart(LLVMValueRef part, const std::vector<LLVMValueRef>& run, const std::vector<LLVMValueRef>& ins,
+                const std::vector<LLVMValueRef>& outs) {
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(x.c);
+    LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(x.c, part, "entry"));
+    LLVMValueRef base = LLVMGetParam(part, 0);
     std::unordered_map<LLVMValueRef, LLVMValueRef> local;
-    for (LLVMValueRef v : ins) local[v] = LLVMBuildLoad2(gb, LLVMTypeOf(v), slotPtr(gb, base, inSlot.at(v)), "");
+    for (LLVMValueRef v : ins)
+      local[v] = LLVMBuildLoad2(b, LLVMTypeOf(v), slotPtr(b, base, slotOf.at(sourceOf(v))), "");
     for (LLVMValueRef inst : run) {
       LLVMInstructionRemoveFromParent(inst);
-      LLVMInsertIntoBuilder(gb, inst);
-      int n = LLVMGetNumOperands(inst);
-      for (int k = 0; k < n; ++k) {
+      LLVMInsertIntoBuilder(b, inst);
+      for (int k = 0, n = LLVMGetNumOperands(inst); k < n; ++k) {
         LLVMValueRef v = LLVMGetOperand(inst, static_cast<unsigned>(k));
         auto it = v ? local.find(v) : local.end();
         if (it != local.end()) LLVMSetOperand(inst, static_cast<unsigned>(k), it->second);
       }
     }
-    for (LLVMValueRef v : outs) LLVMBuildStore(gb, v, slotPtr(gb, base, slotOf.at(v)));
-    LLVMBuildRetVoid(gb);
-    LLVMDisposeBuilder(gb);
+    for (LLVMValueRef v : outs) LLVMBuildStore(b, v, slotPtr(b, base, slotOf.at(v)));
+    LLVMBuildRetVoid(b);
+    LLVMDisposeBuilder(b);
   }
   std::unordered_set<LLVMValueRef> partValues;            // values computed in a part (their slot is written there)
   std::unordered_map<LLVMValueRef, LLVMValueRef> backOf;  // F's load of such a value -> the value

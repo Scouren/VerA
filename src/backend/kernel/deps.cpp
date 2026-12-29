@@ -78,99 +78,119 @@ void CfgDeps::findLateProbes(const AmirModule& m) {
     }
 }
 
-void CfgDeps::classifyDdt(const AmirModule& m) {
-  const auto& insts = m.body.insts;
-  const uint32_t n = static_cast<uint32_t>(insts.size());
-  folded.assign(m.numStates, 0);
-  lin.assign(n, 0);
-  qdep.assign(n, {});
-  if (!nodes) return;
-  std::vector<uint8_t> bad(m.numStates, 0);
-  CardOnly cardOnly(m);
-  std::vector<int8_t> decided(m.body.blocks.size(), -1);  // per block: the card alone decides whether it runs
-  auto cardRuns = [&](uint32_t inst) {
-    const auto blk = std::ranges::upper_bound(m.body.blocks, inst, {}, &ir::Block::first) - 1;
-    int8_t& known = decided[static_cast<size_t>(blk - m.body.blocks.begin())];
-    if (known < 0) known = cardOnly.runs(static_cast<uint32_t>(blk - m.body.blocks.begin())) ? 1 : 0;
-    return known != 0;
-  };
-  for (bool changed = true; changed;) {
-    changed = false;
-    std::vector<uint8_t> carries(n, 0);
-    std::vector<std::vector<uint32_t>> sites(n);
-    std::fill(lin.begin(), lin.end(), 0);
-    auto spoil = [&](uint32_t v) {  // value v is used where a charge cannot follow it
-      if (v == kNone32 || v >= n) return;
-      for (uint32_t s : sites[v])
-        if (!bad[s]) bad[s] = 1, changed = true;
-    };
-    auto carry = [&](uint32_t i, std::initializer_list<uint32_t> from) {
-      for (uint32_t v : from)
-        if (v != kNone32 && v < n)
+namespace {
+
+// Which ddt() stay linear up to the contributions they end in (CfgDeps::folded). A site whose value is used otherwise is
+// bad; that changes what else is linear, so the body is walked until no site turns bad any more.
+class LinearDdts {
+ public:
+  LinearDdts(const AmirModule& module, const CfgDeps& deps)
+      : m(module),
+        D(deps),
+        insts(module.body.insts),
+        cardOnly(module),
+        decided(module.body.blocks.size(), -1),
+        bad(module.numStates, 0) {}
+
+  // `lin`: per instruction, whether it carries values of good sites linearly.
+  void find(std::vector<uint8_t>& folded, std::vector<uint8_t>& lin) {
+    do {
+      changed = false;
+      linear.assign(insts.size(), 0);
+      sites.assign(insts.size(), {});
+      for (uint32_t i = 0; i < insts.size(); ++i) visit(i);
+    } while (changed);
+    lin = std::move(linear);
+    for (const ir::Inst& in : insts)
+      if (static_cast<AOp>(in.op) == AOp::Ddt && in.b < folded.size()) folded[in.b] = !bad[in.b];
+  }
+
+ private:
+  void visit(uint32_t i) {
+    const ir::Inst& in = insts[i];
+    if (static_cast<AOp>(in.op) == AOp::Ddt) {
+      spoil(in.a);  // ddt of a ddt
+      if (in.b < bad.size() && !bad[in.b]) sites[i] = {in.b}, linear[i] = 1;
+      return;
+    }
+    bool any = false;
+    eachOperand(in, [&](uint32_t v) { any = any || has(v); });
+    if (!any) return;
+    if (isContribution(static_cast<AOp>(in.op))) {
+      if (!linear[in.c] || !cardRuns(i) || !takesCharge(in)) spoil(in.c);
+    } else if (staysLinear(in)) {
+      linear[i] = 1;
+      for (uint32_t v : {in.a, in.b, in.c})
+        if (has(v))
           for (uint32_t s : sites[v])
             if (!std::ranges::contains(sites[i], s)) sites[i].push_back(s);
-      carries[i] = !sites[i].empty();
-    };
-    auto has = [&](uint32_t v) {
-      return v != kNone32 && v < n && carries[v];
-    };
-    auto linear = [&](uint32_t v) {
-      return !has(v) || lin[v];
-    };
-    for (uint32_t i = 0; i < n; ++i) {
-      const ir::Inst& in = insts[i];
-      AOp op = static_cast<AOp>(in.op);
-      std::vector<uint32_t> operands;
-      eachOperand(in, [&](uint32_t v) { operands.push_back(v); });
-      if (op == AOp::Ddt) {
-        spoil(in.a);  // ddt of a ddt
-        if (in.b < bad.size() && !bad[in.b]) sites[i] = {in.b}, carries[i] = 1, lin[i] = 1;
-        continue;
-      }
-      bool any = false;
-      for (uint32_t v : operands) any = any || has(v);
-      if (!any) continue;
-      bool ok = false;
-      switch (op) {
-        case AOp::Add:
-        case AOp::Sub: ok = in.type == Type::Real && linear(in.a) && linear(in.b); break;
-        case AOp::Neg: ok = in.type == Type::Real && linear(in.a); break;
-        case AOp::Mul:
-          ok = in.type == Type::Real && ((has(in.a) && lin[in.a] && !has(in.b) && cardOnly(in.b)) ||
-                                         (has(in.b) && lin[in.b] && !has(in.a) && cardOnly(in.a)));
-          break;
-        case AOp::Div: ok = in.type == Type::Real && has(in.a) && lin[in.a] && !has(in.b) && cardOnly(in.b); break;
-        case AOp::Select: ok = !has(in.a) && linear(in.b) && linear(in.c) && cardOnly(in.a); break;
-        // A charge of the nets, or, where the branch's flow is an unknown, of its branch equation; not into a
-        // branch whose flow a probe reads back from the contributions (it sees the current itself).
-        case AOp::ContribFlow:
-        case AOp::ContribPotential:
-        case AOp::ContribIndirect: {
-          bool reversed = false;
-          ok = lin[in.c] && cardRuns(i) &&
-               (flowOf(in.a, in.b, &reversed) != kNone32 ||
-                (op == AOp::ContribFlow && probeOf(in.a, in.b, &reversed) == kNone32));
-          if (!ok) spoil(in.c);
-          continue;
-        }
-        case AOp::ContribKeyed:
-          ok = lin[in.c] && cardRuns(i) && (keyedFlow[in.a] != kNone32 || (in.b != 0 && probeOfKey(in.a) == kNone32));
-          if (!ok) spoil(in.c);
-          continue;
-        default: break;
-      }
-      if (ok) {
-        carry(i, {in.a, in.b, in.c});
-        lin[i] = 1;
-      } else {
-        for (uint32_t v : operands) spoil(v);
-      }
+    } else {
+      eachOperand(in, [&](uint32_t v) { spoil(v); });
     }
   }
-  for (const ir::Inst& in : insts)
-    if (static_cast<AOp>(in.op) == AOp::Ddt && in.b < folded.size()) folded[in.b] = 1;
-  for (uint32_t s = 0; s < bad.size(); ++s)
-    if (bad[s]) folded[s] = 0;
+  bool has(uint32_t v) const { return v != kNone32 && v < sites.size() && !sites[v].empty(); }  // a value of a site
+  void spoil(uint32_t v) {  // value v is used where a charge cannot follow it
+    if (!has(v)) return;
+    for (uint32_t s : sites[v])
+      if (!bad[s]) bad[s] = 1, changed = true;
+  }
+  // Sums, and products and choices with what the card decides.
+  bool staysLinear(const ir::Inst& in) {
+    auto fits = [&](uint32_t v) {
+      return !has(v) || linear[v];
+    };
+    auto scaled = [&](uint32_t v, uint32_t by) {
+      return has(v) && linear[v] && !has(by) && cardOnly(by);
+    };
+    const bool real = in.type == Type::Real;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Add:
+      case AOp::Sub: return real && fits(in.a) && fits(in.b);
+      case AOp::Neg: return real && fits(in.a);
+      case AOp::Mul: return real && (scaled(in.a, in.b) || scaled(in.b, in.a));
+      case AOp::Div: return real && scaled(in.a, in.b);
+      case AOp::Select: return !has(in.a) && fits(in.b) && fits(in.c) && cardOnly(in.a);
+      default: return false;
+    }
+  }
+  // A charge of the nets, or, where the branch's flow is an unknown, of its branch equation; not into a
+  // branch whose flow a probe reads back from the contributions (it sees the current itself).
+  bool takesCharge(const ir::Inst& in) const {
+    if (D.branchOf(in) != kNone32) return true;
+    bool reversed = false;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::ContribFlow: return D.probeOf(in.a, in.b, &reversed) == kNone32;
+      case AOp::ContribKeyed: return in.b != 0 && D.probeOfKey(in.a) == kNone32;
+      default: return false;
+    }
+  }
+  // Whether the card alone decides that the instruction runs.
+  bool cardRuns(uint32_t inst) {
+    const auto& blocks = m.body.blocks;
+    const auto k = std::ranges::upper_bound(blocks, inst, {}, &ir::Block::first) - 1 - blocks.begin();
+    int8_t& known = decided[static_cast<size_t>(k)];
+    if (known < 0) known = cardOnly.runs(static_cast<uint32_t>(k)) ? 1 : 0;
+    return known != 0;
+  }
+
+  const AmirModule& m;
+  const CfgDeps& D;
+  const std::vector<ir::Inst>& insts;
+  CardOnly cardOnly;
+  std::vector<int8_t> decided;  // per block, -1: not asked yet
+  std::vector<uint8_t> bad;     // per site
+  bool changed = false;
+  std::vector<uint8_t> linear;               // per instruction
+  std::vector<std::vector<uint32_t>> sites;  // per instruction: the good sites in its value
+};
+
+}  // namespace
+
+void CfgDeps::classifyDdt(const AmirModule& m) {
+  folded.assign(m.numStates, 0);
+  lin.assign(m.body.insts.size(), 0);
+  qdep.assign(m.body.insts.size(), {});
+  if (nodes) LinearDdts(m, *this).find(folded, lin);
 }
 
 CfgDeps::CfgDeps(const CfgDeps& whole, const ObserverSplit& split, const AmirModule& part, bool values)
@@ -293,13 +313,14 @@ bool CfgDeps::ruleValue(const AmirModule& m, uint32_t i) {
   const bool real = in.type == Type::Real;
   Set& d = dep[i];
   auto from = [&](uint32_t v) {
-    return v != kNone32 && v < dep.size() ? unite(d, dep[v]) : false;
+    return v != kNone32 && v < dep.size() && unite(d, dep[v]);
+  };
+  auto fromBoth = [&](uint32_t v, uint32_t w) {
+    const bool first = from(v);
+    return from(w) || first;
   };
   switch (static_cast<AOp>(in.op)) {
-    case AOp::Phi: {
-      bool a = from(in.a), b = from(in.b);
-      return a || b;
-    }
+    case AOp::Phi: return fromBoth(in.a, in.b);
     case AOp::Potential: {
       Set s;
       for (uint32_t n : {in.a, in.b})
@@ -308,21 +329,7 @@ bool CfgDeps::ruleValue(const AmirModule& m, uint32_t i) {
       s.erase(std::unique(s.begin(), s.end()), s.end());
       return !sourcesOnly && unite(d, s);
     }
-    case AOp::Ddt:
-      if (sourcesOnly) return false;
-      if (nodes && in.b < folded.size() && folded[in.b])
-        return unite(qdep[i], dep[in.a]);  // reads as 0; its quantity is a charge
-      if (nodes) {
-        bool changed = false;
-        uint32_t k = in.b < implicitOf.size() ? implicitOf[in.b] : kNone32;
-        if (k != kNone32) {
-          changed |= unite(d, Set{nets + flows + k});
-          changed |= unite(chargeDep[k], dep[in.a]);
-        }
-        return changed;
-      }
-      if (ss) return unite(d, spread(dep[in.a]));  // j omega times the operand
-      return from(in.a);
+    case AOp::Ddt: return !sourcesOnly && ruleDdt(i, in);
     case AOp::Neg:
     case AOp::IntToReal: return from(in.a);
     case AOp::Add:
@@ -330,54 +337,12 @@ bool CfgDeps::ruleValue(const AmirModule& m, uint32_t i) {
     case AOp::Mul:
     case AOp::Div:
     case AOp::Mod:
-    case AOp::Pow:
-      if (!real) return false;  // integer arithmetic carries no derivative
-      {
-        bool a = from(in.a), b = from(in.b);
-        return a || b;
-      }
-    case AOp::Select: {
-      bool b = from(in.b), c = from(in.c);
-      return b || c;
-    }
-    case AOp::Call:
-      if (!real) return false;
-      {
-        bool b = from(in.b), c = from(in.c);
-        return b || c;
-      }
-    case AOp::CallN: {
-      if (auxOf[i] != kNone32)
-        return unite(d, Set{auxOf[i]});  // a small-signal source: 0, with a unit tangent along its column
-      if (ss && static_cast<Builtin>(in.a) == Builtin::AcStim)
-        return unite(d, Set{unknowns, W + unknowns});     // its phasor, in the stimulus column
-      if (static_cast<Builtin>(in.a) == Builtin::AcStim)  // point form: mag cos(phase), along mag
-        return in.b != kNone32 && m.body.insts[in.b].b != kNone32 ? from(m.body.insts[in.b].b) : false;
-      if (!real || !isPureMath(static_cast<Builtin>(in.a))) return false;
-      bool changed = false;
-      for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
-      return changed;
-    }
-    case AOp::CallOp: {  // an operator: sum of partials times the arguments' tangents
-      if (auxOf[i] != kNone32 &&
-          aux[auxOf[i] - unknowns].kind == Aux::Limit) {  // $limit in the node form: the access, and its own column
-        bool changed = unite(d, Set{auxOf[i]});
-        if (in.b != kNone32) changed |= from(in.b);
-        return changed;
-      }
-      if (auxOf[i] != kNone32) {  // absdelay: as any operator, and its own column
-        bool changed = unite(d, Set{auxOf[i]});
-        for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
-        return changed;
-      }
-      if (!runtimeOp(static_cast<Builtin>(in.a)).fn && static_cast<Builtin>(in.a) != Builtin::TableModel) return false;
-      bool changed = false;
-      if (ss && acOpOf(static_cast<Builtin>(in.a)) != VAMS_AC_NONE && in.b != kNone32)
-        changed |= unite(d, spread(dep[in.b]));  // a complex gain on argument 0
-      for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
-      return changed;
-    }
-    case AOp::Arg: return in.a == kNone32 ? false : from(in.a);
+    case AOp::Pow: return real && fromBoth(in.a, in.b);  // integer arithmetic carries no derivative
+    case AOp::Select: return fromBoth(in.b, in.c);
+    case AOp::Call: return real && fromBoth(in.b, in.c);
+    case AOp::CallN: return ruleFunction(m, i, in);
+    case AOp::CallOp: return ruleOperator(m, i, in);
+    case AOp::Arg: return from(in.a);
     case AOp::FlowUnknown: return !sourcesOnly && unite(d, Set{nets + in.a});
     case AOp::FlowProbe: {
       bool reversed = false;
@@ -388,27 +353,12 @@ bool CfgDeps::ruleValue(const AmirModule& m, uint32_t i) {
       uint32_t k = probeOfKey(in.a);
       return k == kNone32 ? false : unite(d, probeDep[k]);
     }
-    case AOp::ContribKeyed: {  // its branch equation if its flow is an unknown, else its nets and its own probe
-      if (uint32_t k = keyedFlow[in.a]; k != kNone32) return unite(branchDep[k], dep[in.c]);
-      if (in.b == 0) return false;
-      uint32_t k = probeOfKey(in.a);
-      return k == kNone32 ? false : unite(probeDep[k], dep[in.c]);
-    }
-    case AOp::ContribIndirect: {  // the equation of its branch's flow unknown
-      bool reversed = false;
-      uint32_t k = flowOf(in.a, in.b, &reversed);
-      return k == kNone32 ? false : unite(branchDep[k], dep[in.c]);
-    }
     case AOp::Load: return unite(d, memDep[in.a]);
     case AOp::Store: return carries_[in.a] && unite(memDep[in.a], dep[in.c]);
     case AOp::ContribFlow:
-    case AOp::ContribPotential: {
-      bool reversed = false, changed = false;
-      if (uint32_t k = flowOf(in.a, in.b, &reversed); k != kNone32) return unite(branchDep[k], dep[in.c]);
-      if (static_cast<AOp>(in.op) == AOp::ContribFlow)
-        if (uint32_t k = probeOf(in.a, in.b, &reversed); k != kNone32) changed |= unite(probeDep[k], dep[in.c]);
-      return changed;
-    }
+    case AOp::ContribPotential:
+    case AOp::ContribIndirect:
+    case AOp::ContribKeyed: return ruleContribution(in);
     // No derivative: constants, parameters, piecewise-constant results, effects.
     case AOp::Br:
     case AOp::CondBr:
@@ -448,6 +398,61 @@ bool CfgDeps::ruleValue(const AmirModule& m, uint32_t i) {
     case AOp::None_: return false;
   }
   return false;
+}
+
+bool CfgDeps::ruleDdt(uint32_t i, const ir::Inst& in) {
+  if (!nodes && ss) return unite(dep[i], spread(dep[in.a]));  // j omega times the operand
+  if (!nodes) return unite(dep[i], dep[in.a]);
+  if (in.b < folded.size() && folded[in.b]) return unite(qdep[i], dep[in.a]);  // reads as 0; its quantity is a charge
+  const uint32_t k = in.b < implicitOf.size() ? implicitOf[in.b] : kNone32;
+  if (k == kNone32) return false;
+  const bool value = unite(dep[i], Set{nets + flows + k});
+  return unite(chargeDep[k], dep[in.a]) || value;
+}
+
+bool CfgDeps::ruleArguments(const AmirModule& m, uint32_t i, const ir::Inst& in) {
+  bool changed = false;
+  for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= unite(dep[i], dep[c]);
+  return changed;
+}
+
+bool CfgDeps::ruleFunction(const AmirModule& m, uint32_t i, const ir::Inst& in) {
+  const Builtin f = static_cast<Builtin>(in.a);
+  if (auxOf[i] != kNone32)
+    return unite(dep[i], Set{auxOf[i]});  // a small-signal source: 0, a unit tangent along its column
+  if (f == Builtin::AcStim) {
+    if (ss) return unite(dep[i], Set{unknowns, W + unknowns});              // its phasor, in the stimulus column
+    const uint32_t mag = in.b == kNone32 ? kNone32 : m.body.insts[in.b].b;  // point form: mag cos(phase), along mag
+    return mag != kNone32 && unite(dep[i], dep[mag]);
+  }
+  return in.type == Type::Real && isPureMath(f) && ruleArguments(m, i, in);
+}
+
+// An operator: sum of partials times the arguments' tangents.
+bool CfgDeps::ruleOperator(const AmirModule& m, uint32_t i, const ir::Inst& in) {
+  const Builtin f = static_cast<Builtin>(in.a);
+  bool changed = false;
+  if (auxOf[i] != kNone32) {
+    changed = unite(dep[i], Set{auxOf[i]});  // its own column, and ...
+    if (aux[auxOf[i] - unknowns].kind != Aux::Limit)
+      return ruleArguments(m, i, in) || changed;                      // absdelay: all of them
+    return (in.b != kNone32 && unite(dep[i], dep[in.b])) || changed;  // $limit: the access
+  }
+  if (!runtimeOp(f).fn && f != Builtin::TableModel) return false;
+  if (ss && acOpOf(f) != VAMS_AC_NONE && in.b != kNone32)
+    changed = unite(dep[i], spread(dep[in.b]));  // a complex gain on argument 0
+  return ruleArguments(m, i, in) || changed;
+}
+
+// Into the branch's equation if its flow is an unknown, else into its nets, and what a probe of the branch reads.
+bool CfgDeps::ruleContribution(const ir::Inst& in) {
+  if (const uint32_t k = branchOf(in); k != kNone32) return unite(branchDep[k], dep[in.c]);
+  const AOp op = static_cast<AOp>(in.op);
+  bool reversed = false;
+  uint32_t k = kNone32;
+  if (op == AOp::ContribFlow) k = probeOf(in.a, in.b, &reversed);
+  if (op == AOp::ContribKeyed && in.b != 0) k = probeOfKey(in.a);
+  return k != kNone32 && unite(probeDep[k], dep[in.c]);
 }
 
 bool skippable(AOp op) {

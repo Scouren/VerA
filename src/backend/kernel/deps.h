@@ -114,6 +114,13 @@ struct CfgDeps {
   uint32_t branchOf(const ir::Inst& in) const;
   bool rule(const AmirModule& m, uint32_t i);
   bool ruleValue(const AmirModule& m, uint32_t i);
+
+ private:
+  bool ruleDdt(uint32_t i, const ir::Inst& in);
+  bool ruleArguments(const AmirModule& m, uint32_t i, const ir::Inst& in);
+  bool ruleFunction(const AmirModule& m, uint32_t i, const ir::Inst& in);
+  bool ruleOperator(const AmirModule& m, uint32_t i, const ir::Inst& in);
+  bool ruleContribution(const ir::Inst& in);
 };
 
 // ... and which of those need the run-time library.

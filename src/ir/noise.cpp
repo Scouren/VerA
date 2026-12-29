@@ -3,7 +3,6 @@
 
 #include <cctype>
 #include <cstdio>
-#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -11,95 +10,129 @@
 
 namespace vams {
 
-NoiseStructure noiseStructure(const AmirModule& m, const StringInterner& strings) {
-  NoiseStructure plan;
-  const auto& insts = m.body.insts;
-  const uint32_t n = static_cast<uint32_t>(insts.size());
-  plan.keyOf.assign(n, kNone32);
-  auto isNoise = [&](uint32_t i) {
-    if (static_cast<AOp>(insts[i].op) != AOp::CallN) return false;
-    Builtin b = static_cast<Builtin>(insts[i].a);
-    return b == Builtin::WhiteNoise || b == Builtin::FlickerNoise || b == Builtin::NoiseTable ||
-           b == Builtin::NoiseTableLog;
-  };
-  auto keyOf = [&](const ir::Inst& in) -> std::optional<NoiseStructure::Key> {
-    switch (static_cast<AOp>(in.op)) {
-      case AOp::ContribFlow: return NoiseStructure::Key{true, in.a, in.b};
-      case AOp::ContribPotential: return NoiseStructure::Key{false, in.a, in.b};
-      case AOp::ContribKeyed: return NoiseStructure::Key{in.b != 0, m.keyed[in.a].pos, m.keyed[in.a].neg};
-      default: return std::nullopt;
-    }
-  };
-  std::map<std::tuple<bool, uint32_t, uint32_t>, uint32_t> keyAt;  // in plan.keys
-  auto named = [](const NoiseStructure::Key& k) {
-    return std::tuple(k.flow, k.pos, k.neg);
-  };
-  std::vector<uint32_t> sourceAt(n, kNone32);     // in plan.sources
-  std::set<std::pair<uint32_t, uint32_t>> pairs;  // (key, source)
-  std::vector<std::vector<uint32_t>> storesOf(m.memory.size());
-  for (uint32_t i = 0; i < n; ++i)
-    if (static_cast<AOp>(insts[i].op) == AOp::Store && insts[i].a < storesOf.size()) storesOf[insts[i].a].push_back(i);
-  std::vector<uint32_t> seen(n, kNone32);  // the contribution that came by last
-  for (uint32_t i = 0; i < n; ++i) {
-    std::optional<NoiseStructure::Key> key = keyOf(insts[i]);
-    if (!key) continue;
-    std::function<void(uint32_t)> walk = [&](uint32_t v) {
-      if (v == kNone32 || v >= n || seen[v] == i) return;
-      seen[v] = i;
-      if (isNoise(v)) {
-        if (sourceAt[v] == kNone32) sourceAt[v] = static_cast<uint32_t>(plan.sources.size()), plan.sources.push_back(v);
-        const auto [at, fresh] = keyAt.try_emplace(named(*key), static_cast<uint32_t>(plan.keys.size()));
-        if (fresh) plan.keys.push_back(*key);
-        if (pairs.emplace(at->second, sourceAt[v]).second) plan.gens.push_back({at->second, sourceAt[v], {}, {}});
-        return;
-      }
-      const ir::Inst& in = insts[v];
-      const ir::OpInfo& oi = kAmirOps[in.op];
-      if (static_cast<AOp>(in.op) == AOp::Load) {
-        for (uint32_t st : storesOf[in.a]) walk(insts[st].c);
-        return;
-      }
-      if (static_cast<AOp>(in.op) == AOp::Arg) {
-        walk(in.a);
-        walk(in.b);
-        return;
-      }
-      if (oi.a == ir::Operand::V) walk(in.a);
-      if (oi.b == ir::Operand::V || oi.b == ir::Operand::O) walk(in.b);
-      if (oi.c == ir::Operand::V) walk(in.c);
-    };
-    walk(insts[i].c);
+namespace {
+
+using Key = NoiseStructure::Key;
+
+// The branch a contribution goes to.
+std::optional<Key> keyOf(const AmirModule& m, const ir::Inst& in) {
+  switch (static_cast<AOp>(in.op)) {
+    case AOp::ContribFlow: return Key{true, in.a, in.b};
+    case AOp::ContribPotential: return Key{false, in.a, in.b};
+    case AOp::ContribKeyed: return Key{in.b != 0, m.keyed[in.a].pos, m.keyed[in.a].neg};
+    default: return std::nullopt;
   }
-  if (plan.sources.empty()) return plan;
-  auto escape = [](std::string_view t) {
-    std::string r;
-    for (unsigned char ch : t) {
-      if (std::isalnum(ch) || ch == '_') {
-        r += static_cast<char>(ch);
-      } else {
-        char buf[4];
-        std::snprintf(buf, sizeof buf, "Z%02x", ch);
-        r += buf;
-      }
+}
+bool isNoise(const ir::Inst& in) {
+  if (static_cast<AOp>(in.op) != AOp::CallN) return false;
+  switch (static_cast<Builtin>(in.a)) {
+    case Builtin::WhiteNoise:
+    case Builtin::FlickerNoise:
+    case Builtin::NoiseTable:
+    case Builtin::NoiseTableLog: return true;
+    default: return false;
+  }
+}
+
+// Walks from every contribution back to the noise calls it depends on.
+class NoiseWalk {
+ public:
+  NoiseWalk(const AmirModule& module, NoiseStructure& structure)
+      : m(module),
+        plan(structure),
+        insts(module.body.insts),
+        sourceAt(insts.size(), kNone32),
+        seen(insts.size(), kNone32),
+        storesOf(module.memory.size()) {
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (static_cast<AOp>(insts[i].op) == AOp::Store && insts[i].a < storesOf.size())
+        storesOf[insts[i].a].push_back(i);
+  }
+  void run() {
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (const std::optional<Key> key = keyOf(m, insts[i])) from(insts[i].c, i, *key);
+    if (plan.sources.empty()) return;
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (const std::optional<Key> key = keyOf(m, insts[i]))
+        if (auto it = keyAt.find(named(*key)); it != keyAt.end()) plan.keyOf[i] = it->second;
+  }
+
+ private:
+  static std::tuple<bool, uint32_t, uint32_t> named(const Key& k) { return {k.flow, k.pos, k.neg}; }
+
+  void from(uint32_t v, uint32_t contribution, const Key& key) {
+    if (v == kNone32 || v >= insts.size() || seen[v] == contribution) return;
+    seen[v] = contribution;
+    const ir::Inst& in = insts[v];
+    if (isNoise(in)) return generator(v, key);
+    if (static_cast<AOp>(in.op) == AOp::Load) {
+      for (uint32_t store : storesOf[in.a]) from(insts[store].c, contribution, key);
+      return;
     }
-    return r;
-  };
+    const ir::OpInfo& oi = kAmirOps[in.op];
+    const bool argument = static_cast<AOp>(in.op) == AOp::Arg;
+    if (argument || oi.a == ir::Operand::V) from(in.a, contribution, key);
+    if (argument || oi.b == ir::Operand::V || oi.b == ir::Operand::O) from(in.b, contribution, key);
+    if (!argument && oi.c == ir::Operand::V) from(in.c, contribution, key);
+  }
+  void generator(uint32_t call, const Key& key) {
+    if (sourceAt[call] == kNone32) {
+      sourceAt[call] = static_cast<uint32_t>(plan.sources.size());
+      plan.sources.push_back(call);
+    }
+    const auto [at, fresh] = keyAt.try_emplace(named(key), static_cast<uint32_t>(plan.keys.size()));
+    if (fresh) plan.keys.push_back(key);
+    if (pairs.emplace(at->second, sourceAt[call]).second) plan.gens.push_back({at->second, sourceAt[call], {}, {}});
+  }
+
+  const AmirModule& m;
+  NoiseStructure& plan;
+  const std::vector<ir::Inst>& insts;
+  std::map<std::tuple<bool, uint32_t, uint32_t>, uint32_t> keyAt;  // in plan.keys
+  std::vector<uint32_t> sourceAt;                                  // per call: in plan.sources
+  std::vector<uint32_t> seen;                                      // the contribution that came by last
+  std::set<std::pair<uint32_t, uint32_t>> pairs;                   // (key, source)
+  std::vector<std::vector<uint32_t>> storesOf;                     // per variable
+};
+
+std::string escaped(std::string_view t) {
+  std::string r;
+  for (unsigned char ch : t) {
+    if (std::isalnum(ch) || ch == '_') {
+      r += static_cast<char>(ch);
+    } else {
+      char buf[4];
+      std::snprintf(buf, sizeof buf, "Z%02x", ch);
+      r += buf;
+    }
+  }
+  return r;
+}
+
+// The names of a generator's row and column.
+void nameGenerators(const AmirModule& m, const StringInterner& strings, NoiseStructure& plan) {
   auto netName = [&](uint32_t net) {
     return net == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[net]));
   };
   for (NoiseStructure::Gen& g : plan.gens) {
-    const NoiseStructure::Key& key = plan.keys[g.key];
+    const Key& key = plan.keys[g.key];
     if (key.flow) {
-      g.row = escape(netName(key.pos));
-      g.col = escape(netName(key.neg));
+      g.row = escaped(netName(key.pos));
+      g.col = escaped(netName(key.neg));
     } else {
-      g.row = g.col =
-          escape("flow(" + netName(key.pos) + (key.neg == kNone32 ? std::string() : "," + netName(key.neg)) + ")");
+      const std::string neg = key.neg == kNone32 ? "" : "," + netName(key.neg);
+      g.row = g.col = escaped("flow(" + netName(key.pos) + neg + ")");
     }
   }
-  for (uint32_t i = 0; i < n; ++i)
-    if (std::optional<NoiseStructure::Key> key = keyOf(insts[i]))
-      if (auto it = keyAt.find(named(*key)); it != keyAt.end()) plan.keyOf[i] = it->second;
+}
+
+}  // namespace
+
+NoiseStructure noiseStructure(const AmirModule& m, const StringInterner& strings) {
+  NoiseStructure plan;
+  plan.keyOf.assign(m.body.insts.size(), kNone32);
+  NoiseWalk(m, plan).run();
+  nameGenerators(m, strings, plan);
   return plan;
 }
 

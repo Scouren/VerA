@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "amir_rebuild.h"
@@ -235,6 +236,16 @@ struct Tangents {
     return add(left, right);
   }
 
+  // The same of a MathN function (sinh, atan2, ...): its slopes in Math-class ops.
+  uint32_t mathNTangent(Builtin b, uint32_t x, uint32_t y, uint32_t v, uint32_t tx, uint32_t ty) {
+    uint32_t result = kNone32;
+    if (tx != kNone32)
+      if (uint32_t slope = mathNSlope(b, 0, x, y, v); slope != kNone32) result = mul(tx, slope);
+    if (ty != kNone32)
+      if (uint32_t slope = mathNSlope(b, 1, x, y, v); slope != kNone32) result = add(result, mul(ty, slope));
+    return result;
+  }
+
   // Tangent of the instruction `inst` (new id `v`, operands already remapped to A/B/C),
   // given the tangents ta/tb/tc of its operands. EXTEND(amir-op): derivative rule of a new op.
   uint32_t of(const ir::Inst& inst, uint32_t v, uint32_t A, uint32_t B, uint32_t C, uint32_t ta, uint32_t tb,
@@ -342,9 +353,6 @@ struct Tangents {
   }
 };
 
-}  // namespace
-
-namespace {
 // Per op: which slots hold a value a tangent can come from (V or O operands), and
 // whether the instruction is differentiated by Tangents::of.
 enum : uint8_t { kValueA = 1, kValueB = 2, kValueC = 4, kByRule = 8 };
@@ -439,22 +447,43 @@ struct TangentTable {
     ids.push_back(id);
   }
 };
-}  // namespace
 
-void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
-  static thread_local Arena arena;
-  arena.reset();
+// The one or two arguments of a MathN function: instructions, `n` for none.
+std::optional<std::pair<uint32_t, uint32_t>> mathNArguments(const AmirModule& m, const ir::Inst& in) {
+  if (static_cast<AOp>(in.op) != AOp::CallN || !isPureMath(static_cast<Builtin>(in.a))) return std::nullopt;
   const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+  uint32_t args[3] = {n, n, n}, count = 0;
+  for (uint32_t cell = in.b; cell < n && count < 3; cell = m.body.insts[cell].b) {
+    args[count] = std::min(m.body.insts[cell].a, n);
+    if (args[count++] == n) return std::nullopt;  // an omitted one
+  }
+  if (count == 0 || count > 2) return std::nullopt;
+  return std::pair(args[0], args[1]);
+}
 
-  // The unknowns: every net some `potential` reads, in the order of the nets.
-  uint32_t numNets = static_cast<uint32_t>(m.nets.size()), potentials = 0;
-  for (const ir::Inst& inst : m.body.insts) potentials += static_cast<AOp>(inst.op) == AOp::Potential;
-  uint8_t* reads = arena.array<uint8_t>(numNets + 1);  // [numNets]: ground
-  std::memset(reads, 0, numNets + 1);
-  uint32_t* nets = arena.array<uint32_t>(numNets);
-  uint32_t* unknownOf = arena.array<uint32_t>(numNets + 1);
-  uint32_t unknowns = 0;
-  if (potentials != 0) {
+// The body again, with the tangents of every value, and what each contribution adds to the Jacobian.
+class Differentiator {
+ public:
+  Differentiator(const AmirModule& module, Arena& arena)
+      : m(module), n(static_cast<uint32_t>(module.body.insts.size())), t(arena, n) {
+    findUnknowns(arena);
+  }
+  void into(AmirModule& out, FpModel fp) {
+    auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t id, const uint32_t* remap) {
+      if (unknowns != 0) follow(nb, i, id, remap);
+    };
+    // Every unknown adds a share of the body again: a guess, only used to size tables.
+    rebuildInto(m, out, after, kNoReplacement, fp, n + n * std::min<size_t>(unknowns, 6) / 3);
+  }
+
+ private:
+  // Every net some `potential` reads, in the order of the nets.
+  void findUnknowns(Arena& arena) {
+    const uint32_t numNets = static_cast<uint32_t>(m.nets.size());
+    uint8_t* reads = arena.array<uint8_t>(numNets + 1);  // [numNets]: ground
+    std::memset(reads, 0, numNets + 1);
+    nets = arena.array<uint32_t>(numNets);
+    unknownOf = arena.array<uint32_t>(numNets + 1);
     for (const ir::Inst& inst : m.body.insts)
       if (static_cast<AOp>(inst.op) == AOp::Potential)
         reads[std::min(inst.a, numNets)] = reads[std::min(inst.b, numNets)] = 1;
@@ -465,33 +494,10 @@ void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
     }
   }
 
-  TangentTable t(arena, n);
-  auto after = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t id, const uint32_t* remap) {
-    if (unknowns == 0) return;
-    const ir::Inst& inst = old.body.insts[i];
-    const uint32_t kind = kDiff[inst.op];
-    const uint32_t ia = kind & kValueA ? std::min(inst.a, n) : n, ib = kind & kValueB ? std::min(inst.b, n) : n,
-                   ic = kind & kValueC ? std::min(inst.c, n) : n;
-    if (kind & kByRule) {
-      // The tangent follows the value: where the simplifier replaced the instruction by a
-      // constant or by one of its operands (x * 1, pow(x, 1), a select on a constant), the
-      // derivative is none, or that operand's. Together with "a tangent that is the
-      // constant 0 is no dependence" below, this keeps structural zeros structural without
-      // ever folding `t * 0`.
-      if ((t.empty(ia) && t.empty(ib) && t.empty(ic)) || nb.isConst(id)) return;
-      const uint32_t A = remap[ia], B = remap[ib], C = remap[ic];
-      if (const uint32_t follows = id == A ? ia : id == B ? ib : id == C ? ic : kNone32; follows != kNone32) {
-        t.rows[i] = t.rows[follows];
-        return;
-      }
-      Tangents rule{nb};
-      t.combine(i, ia, ib, ic, [&](uint32_t, uint32_t ta, uint32_t tb, uint32_t tc) {
-        uint32_t result = rule.of(inst, id, A, B, C, ta, tb, tc);
-        double constant = 1.0;
-        return nb.isConst(result, &constant) && constant == 0.0 ? kNone32 : result;  // identically zero
-      });
-      return;
-    }
+  // The tangents of instruction i, which has become `id`.
+  void follow(AmirBuilder& nb, uint32_t i, uint32_t id, const uint32_t* remap) {
+    const ir::Inst& inst = m.body.insts[i];
+    if (kDiff[inst.op] & kByRule) return byRule(nb, i, id, remap);
     switch (static_cast<AOp>(inst.op)) {
       case AOp::Potential: {  // d V(p, n) / d V(p) = 1, / d V(n) = -1, in the order of the unknowns
         if (inst.a == inst.b) break;
@@ -505,60 +511,78 @@ void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
         break;
       }
       case AOp::Ddt:  // d/dt: the resistive tangent (an even channel) of the operand becomes reactive
-        t.each(ia, [&](uint32_t channel, uint32_t tangent) {
+        t.each(std::min(inst.a, n), [&](uint32_t channel, uint32_t tangent) {
           if (channel % 2 == 0) t.set(i, channel + 1, tangent);
         });
         break;
-      case AOp::CallN: {  // a MathN function (sinh, atan2, ...): its slopes in Math-class ops
-        Builtin b = static_cast<Builtin>(inst.a);
-        if (!isPureMath(b)) break;
-        uint32_t args[3], count = 0;
-        for (uint32_t cell = inst.b; cell != kNone32 && cell < n && count < 3; cell = old.body.insts[cell].b)
-          args[count++] = old.body.insts[cell].a;
-        if (count == 0 || count > 2 || args[0] == kNone32 || (count > 1 && args[1] == kNone32)) break;
-        const uint32_t first = args[0], second = count > 1 ? args[1] : n;
-        Tangents rule{nb};
-        t.combine(i, first, second, n, [&](uint32_t, uint32_t tx, uint32_t ty, uint32_t) {
-          uint32_t x = remap[first], y = remap[second];
-          uint32_t result = kNone32;
-          if (tx != kNone32)
-            if (uint32_t slope = rule.mathNSlope(b, 0, x, y, id); slope != kNone32) result = rule.mul(tx, slope);
-          if (ty != kNone32)
-            if (uint32_t slope = rule.mathNSlope(b, 1, x, y, id); slope != kNone32)
-              result = rule.add(result, rule.mul(ty, slope));
-          return result;
-        });
+      case AOp::CallN:
+        if (const auto args = mathNArguments(m, inst)) {
+          Tangents rule{nb};
+          const auto [x, y] = *args;
+          t.combine(i, x, y, n, [&](uint32_t, uint32_t tx, uint32_t ty, uint32_t) {
+            return rule.mathNTangent(static_cast<Builtin>(inst.a), remap[x], remap[y], id, tx, ty);
+          });
+        }
         break;
-      }
       case AOp::ContribFlow:
       case AOp::ContribPotential:
-        t.each(ic, [&](uint32_t channel, uint32_t tangent) {
-          nb.effect(channel & 1 ? AOp::JacReact : AOp::JacResist, id, nets[channel / 2], tangent, old.body.origin[i]);
+        t.each(std::min(inst.c, n), [&](uint32_t channel, uint32_t tangent) {
+          nb.effect(channel & 1 ? AOp::JacReact : AOp::JacResist, id, nets[channel / 2], tangent, m.body.origin[i]);
         });
         break;
       default: break;
     }
-  };
-  // Every unknown adds a share of the body again: a guess, only used to size tables.
-  rebuildInto(m, out, after, kNoReplacement, fp, n + n * std::min<size_t>(unknowns, 6) / 3);
+  }
+  // The tangent follows the value: where the simplifier replaced the instruction by a
+  // constant or by one of its operands (x * 1, pow(x, 1), a select on a constant), the
+  // derivative is none, or that operand's. Together with "a tangent that is the
+  // constant 0 is no dependence" below, this keeps structural zeros structural without
+  // ever folding `t * 0`.
+  void byRule(AmirBuilder& nb, uint32_t i, uint32_t id, const uint32_t* remap) {
+    const ir::Inst& inst = m.body.insts[i];
+    const uint32_t kind = kDiff[inst.op];
+    const uint32_t ia = kind & kValueA ? std::min(inst.a, n) : n, ib = kind & kValueB ? std::min(inst.b, n) : n,
+                   ic = kind & kValueC ? std::min(inst.c, n) : n;
+    if ((t.empty(ia) && t.empty(ib) && t.empty(ic)) || nb.isConst(id)) return;
+    const uint32_t A = remap[ia], B = remap[ib], C = remap[ic];
+    if (const uint32_t follows = id == A ? ia : id == B ? ib : id == C ? ic : kNone32; follows != kNone32) {
+      t.rows[i] = t.rows[follows];
+      return;
+    }
+    Tangents rule{nb};
+    t.combine(i, ia, ib, ic, [&](uint32_t, uint32_t ta, uint32_t tb, uint32_t tc) {
+      const uint32_t result = rule.of(inst, id, A, B, C, ta, tb, tc);
+      double constant = 1.0;
+      return nb.isConst(result, &constant) && constant == 0.0 ? kNone32 : result;  // identically zero
+    });
+  }
+
+  const AmirModule& m;
+  const uint32_t n;
+  TangentTable t;
+  uint32_t unknowns = 0;
+  uint32_t *nets = nullptr, *unknownOf = nullptr;  // per unknown, per net
+};
+}  // namespace
+
+void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
+  static thread_local Arena arena;
+  arena.reset();
+  Differentiator(m, arena).into(out, fp);
 }
 
-// ddx(f, x) (LRM 4.5.6) as instructions: the tangent of f along x, by the rules above, so
-// that the derivative is a value like any other, with derivatives of its own (a conductance
-// `ddx(q, V(a))` in a contribution, a second derivative). Before, its derivative was taken
-// as 0. Innermost calls first. Where f reaches x through something without a rule here
-// (a variable kept in memory, an analog operator with state), the call stays: its value is
-// then the evaluation's own tangent, and its derivative is still not tracked.
-//
+namespace {
+
+bool isDdx(const ir::Inst& in) {
+  return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx;
+}
+
 // A call whose result only observers see (an output variable nothing reads back, a system task: the gm and
 // Cgg of a compact model's operating point) needs no derivative of its own. It stays a call as well, and takes
 // the tangent the Jacobian has made anyway, where the expansion is a second forward-mode chain through the
 // whole model for every unknown asked for (a third of BSIM-CMG's arithmetic).
-static void keepObservedDdx(AmirModule& m) {
+void keepObservedDdx(AmirModule& m) {
   const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
-  auto isDdx = [](const ir::Inst& in) {
-    return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx;
-  };
   if (std::ranges::none_of(m.body.insts, isDdx)) return;
   std::vector<uint8_t> steers(n, 0),
       read(m.memory.size(), 0);  // values, and variables, something else than an observer uses
@@ -593,141 +617,152 @@ static void keepObservedDdx(AmirModule& m) {
     if (ir::Inst& in = m.body.insts[i]; !steers[i] && isDdx(in)) in.flags |= ir::kDdxKept;
 }
 
-void expandDdx(AmirModule& m) {
-  keepObservedDdx(m);
-  for (int round = 0; round < 64; ++round) {
-    const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+// One round of expandDdx: the calls of ddx that depend on their unknown by operations with a rule only become the tangents
+// of their operand.
+class DdxRound {
+ public:
+  explicit DdxRound(AmirModule& module) : m(module), n(static_cast<uint32_t>(module.body.insts.size())) {}
+
+  // False: nothing is left to expand.
+  bool run() {
     std::vector<uint32_t> calls;
     for (uint32_t i = 0; i < n; ++i)
-      if (const ir::Inst& in = m.body.insts[i]; static_cast<AOp>(in.op) == AOp::CallOp &&
-                                                static_cast<Builtin>(in.a) == Builtin::Ddx &&
-                                                !(in.flags & ir::kDdxKept))
-        calls.push_back(i);
-    if (calls.empty()) return;
-    std::vector<uint8_t> stored(m.memory.size(), 0);
-    for (const ir::Inst& in : m.body.insts)
-      if (static_cast<AOp>(in.op) == AOp::Store && in.a < stored.size()) stored[in.a] = 1;
-    // The unknowns asked for, and per instruction whether it depends on one through an
-    // operation without a rule.
-    std::vector<uint32_t> unknowns;
-    auto operand = [&](uint32_t call, int k) {
-      uint32_t cell = m.body.insts[call].b;
-      for (; k > 0 && cell < n; --k) cell = m.body.insts[cell].b;
-      return cell < n ? m.body.insts[cell].a : kNone32;
-    };
-    auto unknownOf = [&](uint32_t call) {
-      const uint32_t at = operand(call, 1);
-      return at < n && static_cast<AOp>(m.body.insts[at].op) == AOp::Const
-                 ? static_cast<uint32_t>(m.consts[m.body.insts[at].a])
-                 : kNone32;
-    };
+      if (isDdx(m.body.insts[i]) && !(m.body.insts[i].flags & ir::kDdxKept)) calls.push_back(i);
+    if (calls.empty()) return false;
     for (uint32_t c : calls)
-      if (uint32_t u = unknownOf(c); u != kNone32 && std::ranges::find(unknowns, u) == unknowns.end())
-        unknowns.push_back(u);
-    const uint32_t nU = static_cast<uint32_t>(unknowns.size());
-    std::vector<uint8_t> opaque(size_t(n) + 1, 0), depends((size_t(n) + 1) * std::max(nU, 1u), 0);
-    for (uint32_t i = 0; i < n; ++i) {
+      if (const uint32_t u = unknownOf(c); u != kNone32 && !std::ranges::contains(unknowns, u)) unknowns.push_back(u);
+    nU = static_cast<uint32_t>(unknowns.size());
+    findDependences();
+    if (std::ranges::none_of(calls, [&](uint32_t c) { return expands(c); })) {
+      for (uint32_t c : calls) m.body.insts[c].flags |= ir::kDdxKept;  // what is left keeps its call
+      return false;
+    }
+    tan.assign((size_t(n) + 1) * nU, kNone32);
+    auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t id, const uint32_t* remap) {
+      if (!opaque[i]) follow(nb, i, id, remap);
+    };
+    auto replace = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, uint32_t, uint32_t) -> uint32_t {
       const ir::Inst& in = m.body.insts[i];
-      const AOp op = static_cast<AOp>(in.op);
-      const uint32_t kind = kDiff[in.op];
-      uint8_t* dep = &depends[size_t(i) * std::max(nU, 1u)];
-      bool any = false;
-      auto take = [&](uint32_t from) {
-        if (from >= n) return;
-        opaque[i] |= opaque[from];
-        for (uint32_t u = 0; u < nU; ++u) dep[u] |= depends[size_t(from) * nU + u], any = any || dep[u];
-      };
-      if (op == AOp::Potential) {
-        for (uint32_t u = 0; u < nU; ++u) dep[u] = (in.a == unknowns[u]) != (in.b == unknowns[u]);
-        continue;
-      }
-      if (op == AOp::FlowUnknown) {
-        for (uint32_t u = 0; u < nU; ++u) dep[u] = m.nets.size() + in.a == unknowns[u];
-        continue;
-      }
-      if (kind & kValueA) take(in.a);
-      if (kind & kValueB) take(in.b);
-      if (kind & kValueC) take(in.c);
-      if (op == AOp::Phi && (in.a >= i || in.b >= i)) opaque[i] = 1;  // (no loop is lowered to one today)
-      if ((kind & kByRule) || op == AOp::Arg) continue;
-      if (op == AOp::CallN && isPureMath(static_cast<Builtin>(in.a))) continue;
-      if (op == AOp::Load)
-        opaque[i] = in.type == Type::Real && in.a < stored.size() && stored[in.a];
-      else if (op == AOp::FlowProbe || op == AOp::FlowProbeKeyed)
-        opaque[i] = 1;
-      else if (any && in.type == Type::Real)
-        opaque[i] = 1;  // ddt, an operator with state, a call of ddx not expanded yet
-    }
-    bool expanded = false;
-    for (uint32_t c : calls) {
-      const uint32_t value = operand(c, 0), u = unknownOf(c);
-      if (value < n && u != kNone32 && !opaque[value]) expanded = true;
-    }
-    if (!expanded) {  // what is left keeps its call
-      for (uint32_t c : calls) m.body.insts[c].flags |= ir::kDdxKept;
-      return;
-    }
-    // One tangent per instruction and unknown asked for.
-    std::vector<uint32_t> tan((size_t(n) + 1) * nU, kNone32);
-    auto row = [&](uint32_t i) {
-      return tan.data() + size_t(std::min(i, n)) * nU;
-    };
-    auto after = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t id, const uint32_t* remap) {
-      const ir::Inst& in = old.body.insts[i];
-      const AOp op = static_cast<AOp>(in.op);
-      uint32_t* mine = row(i);
-      if (opaque[i]) return;
-      if (op == AOp::Potential || op == AOp::FlowUnknown) {
-        for (uint32_t u = 0; u < nU; ++u) {
-          if (!depends[size_t(i) * nU + u]) continue;
-          mine[u] = nb.constant(op == AOp::Potential && in.b == unknowns[u] ? -1.0 : 1.0);
-        }
-        return;
-      }
-      const uint32_t kind = kDiff[in.op];
-      Tangents rule{nb};
-      if (kind & kByRule) {
-        if (nb.isConst(id)) return;
-        const uint32_t ia = kind & kValueA ? std::min(in.a, n) : n, ib = kind & kValueB ? std::min(in.b, n) : n,
-                       ic = kind & kValueC ? std::min(in.c, n) : n;
-        for (uint32_t u = 0; u < nU; ++u) {
-          const uint32_t ta = row(ia)[u], tb = row(ib)[u], tc = row(ic)[u];
-          if (ta != kNone32 || tb != kNone32 || tc != kNone32)
-            mine[u] = rule.of(in, id, remap[ia], remap[ib], remap[ic], ta, tb, tc);
-        }
-      } else if (op == AOp::CallN && isPureMath(static_cast<Builtin>(in.a))) {
-        uint32_t args[3], count = 0;
-        for (uint32_t cell = in.b; cell < n && count < 3; cell = old.body.insts[cell].b)
-          args[count++] = std::min(old.body.insts[cell].a, n);
-        if (count == 0 || count > 2) return;
-        const uint32_t first = args[0], second = count > 1 ? args[1] : n;
-        for (uint32_t u = 0; u < nU; ++u) {
-          const uint32_t tx = row(first)[u], ty = row(second)[u];
-          uint32_t result = kNone32;
-          if (tx != kNone32)
-            if (uint32_t slope = rule.mathNSlope(static_cast<Builtin>(in.a), 0, remap[first], remap[second], id);
-                slope != kNone32)
-              result = rule.mul(tx, slope);
-          if (ty != kNone32)
-            if (uint32_t slope = rule.mathNSlope(static_cast<Builtin>(in.a), 1, remap[first], remap[second], id);
-                slope != kNone32)
-              result = rule.add(result, rule.mul(ty, slope));
-          mine[u] = result;
-        }
-      }
-    };
-    auto replace = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t, uint32_t, uint32_t) -> uint32_t {
-      const ir::Inst& in = old.body.insts[i];
-      if (static_cast<AOp>(in.op) != AOp::CallOp || static_cast<Builtin>(in.a) != Builtin::Ddx ||
-          (in.flags & ir::kDdxKept))
-        return kNone32;
-      const uint32_t value = operand(i, 0), u = unknownOf(i);
-      if (value >= n || u == kNone32 || opaque[value]) return kNone32;
-      const uint32_t t = row(value)[static_cast<size_t>(std::ranges::find(unknowns, u) - unknowns.begin())];
+      if (!isDdx(in) || (in.flags & ir::kDdxKept) || !expands(i)) return kNone32;
+      const auto u = std::ranges::find(unknowns, unknownOf(i)) - unknowns.begin();
+      const uint32_t t = row(operand(i, 0))[u];
       return t == kNone32 ? nb.zero() : t;
     };
     rebuildAmir(m, after, replace, FpModel::Exact, 2 * size_t(n));
+    return true;
   }
+
+ private:
+  uint32_t operand(uint32_t call, int k) const {
+    uint32_t cell = m.body.insts[call].b;
+    for (; k > 0 && cell < n; --k) cell = m.body.insts[cell].b;
+    return cell < n ? m.body.insts[cell].a : kNone32;
+  }
+  // The unknown a call names, or kNone32: it is not constant.
+  uint32_t unknownOf(uint32_t call) const {
+    const uint32_t at = operand(call, 1);
+    if (at >= n || static_cast<AOp>(m.body.insts[at].op) != AOp::Const) return kNone32;
+    return static_cast<uint32_t>(m.consts[m.body.insts[at].a]);
+  }
+  bool expands(uint32_t call) const {
+    const uint32_t value = operand(call, 0);
+    return value < n && unknownOf(call) != kNone32 && !opaque[value];
+  }
+
+  // Per instruction, which of the unknowns it depends on, and whether through an operation without a rule.
+  void findDependences() {
+    std::vector<uint8_t> stored(m.memory.size(), 0);
+    for (const ir::Inst& in : m.body.insts)
+      if (static_cast<AOp>(in.op) == AOp::Store && in.a < stored.size()) stored[in.a] = 1;
+    opaque.assign(size_t(n) + 1, 0);
+    depends.assign((size_t(n) + 1) * nU, 0);
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = m.body.insts[i];
+      uint8_t* dep = depends.data() + size_t(i) * nU;
+      if (static_cast<AOp>(in.op) == AOp::Potential) {
+        for (uint32_t u = 0; u < nU; ++u) dep[u] = (in.a == unknowns[u]) != (in.b == unknowns[u]);
+        continue;
+      }
+      if (static_cast<AOp>(in.op) == AOp::FlowUnknown) {
+        for (uint32_t u = 0; u < nU; ++u) dep[u] = m.nets.size() + in.a == unknowns[u];
+        continue;
+      }
+      auto take = [&](uint32_t from) {
+        if (from >= n) return;
+        opaque[i] |= opaque[from];
+        for (uint32_t u = 0; u < nU; ++u) dep[u] |= depends[size_t(from) * nU + u];
+      };
+      if (kDiff[in.op] & kValueA) take(in.a);
+      if (kDiff[in.op] & kValueB) take(in.b);
+      if (kDiff[in.op] & kValueC) take(in.c);
+      if (hides(i, stored)) opaque[i] = 1;
+    }
+  }
+  // Whether instruction i has no rule for a dependence that it has, or may have.
+  bool hides(uint32_t i, const std::vector<uint8_t>& stored) const {
+    const ir::Inst& in = m.body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    if (op == AOp::Phi && (in.a >= i || in.b >= i)) return true;  // (no loop is lowered to one)
+    if ((kDiff[in.op] & kByRule) || op == AOp::Arg) return false;
+    if (op == AOp::CallN && isPureMath(static_cast<Builtin>(in.a))) return false;
+    if (op == AOp::Load) return in.type == Type::Real && in.a < stored.size() && stored[in.a];
+    if (op == AOp::FlowProbe || op == AOp::FlowProbeKeyed) return true;
+    // ddt, an operator with state, a call of ddx not expanded yet
+    const auto dep = depends.begin() + static_cast<ptrdiff_t>(size_t(i) * nU);
+    return in.type == Type::Real && std::any_of(dep, dep + nU, [](uint8_t d) { return d != 0; });
+  }
+
+  uint32_t* row(uint32_t i) { return tan.data() + size_t(std::min(i, n)) * nU; }
+  // The tangents of instruction i, which has become `id`.
+  void follow(AmirBuilder& nb, uint32_t i, uint32_t id, const uint32_t* remap) {
+    const ir::Inst& in = m.body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    uint32_t* mine = row(i);
+    if (op == AOp::Potential || op == AOp::FlowUnknown) {
+      for (uint32_t u = 0; u < nU; ++u)
+        if (depends[size_t(i) * nU + u])
+          mine[u] = nb.constant(op == AOp::Potential && in.b == unknowns[u] ? -1.0 : 1.0);
+      return;
+    }
+    const uint32_t kind = kDiff[in.op];
+    Tangents rule{nb};
+    if (kind & kByRule) {
+      if (nb.isConst(id)) return;
+      const uint32_t ia = kind & kValueA ? std::min(in.a, n) : n, ib = kind & kValueB ? std::min(in.b, n) : n,
+                     ic = kind & kValueC ? std::min(in.c, n) : n;
+      for (uint32_t u = 0; u < nU; ++u) {
+        const uint32_t ta = row(ia)[u], tb = row(ib)[u], tc = row(ic)[u];
+        if (ta != kNone32 || tb != kNone32 || tc != kNone32)
+          mine[u] = rule.of(in, id, remap[ia], remap[ib], remap[ic], ta, tb, tc);
+      }
+    } else if (const auto args = mathNArguments(m, in)) {
+      const auto [x, y] = *args;
+      for (uint32_t u = 0; u < nU; ++u)
+        mine[u] = rule.mathNTangent(static_cast<Builtin>(in.a), remap[x], remap[y], id, row(x)[u], row(y)[u]);
+    }
+  }
+
+  AmirModule& m;
+  const uint32_t n;
+  std::vector<uint32_t> unknowns;  // those asked for
+  uint32_t nU = 0;
+  std::vector<uint8_t> opaque, depends;  // depends: [instruction][unknown], as tan
+  std::vector<uint32_t> tan;
+};
+
+}  // namespace
+
+// ddx(f, x) (LRM 4.5.6) as instructions: the tangent of f along x, by the rules above, so
+// that the derivative is a value like any other, with derivatives of its own (a conductance
+// `ddx(q, V(a))` in a contribution, a second derivative). Innermost calls first. Where f reaches
+// x through something without a rule here (a variable kept in memory, an analog operator with
+// state), the call stays: its value is then the evaluation's own tangent, and its derivative is
+// not tracked.
+void expandDdx(AmirModule& m) {
+  constexpr int kDeepest = 64;  // calls of ddx inside each other
+  keepObservedDdx(m);
+  for (int round = 0; round < kDeepest; ++round)
+    if (!DdxRound(m).run()) return;
 }
 
 }  // namespace vams

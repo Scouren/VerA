@@ -258,222 +258,239 @@ bool RollTables::layOutTiles() {
   layout.assign(size_t(tiles) * C * kFields, 0);
   std::vector<std::vector<uint32_t>> members(size_t(tiles) * C);
   for (uint32_t c = 0; c < comps; ++c) members[size_t(tileOf[c]) * C + plan.classOf[c]].push_back(plan.indexOf[c]);
-  // Per class and variable: its cells are neighbours in every full vector. And whether every cell is stored.
   adjacent.resize(C);
   for (uint32_t c = 0; c < C; ++c) adjacent[c].assign(plan.classes[c].loads.size(), 1);
   written.assign(target.state, 0);
-  std::vector<uint32_t> tileInputs;
   for (uint32_t t = 0; t < tiles; ++t) {
-    uint32_t v = 0, out = 0, cells = 0;
-    for (uint32_t c = 0; c < C; ++c) {
-      const std::vector<uint32_t>& own = members[size_t(t) * C + c];
-      if (own.empty()) continue;
-      const RollClass& r = plan.classes[c];
-      const uint32_t s = padded(static_cast<uint32_t>(own.size())), read = kernels[c].rows;
-      auto member = [&](uint32_t i) {
-        return own[std::min<size_t>(i, own.size() - 1)];
-      };  // the last one again in the lanes left over
-      f(t, c, Count) = s;
-      f(t, c, Inputs) = v;
-      v += read * s;
-      for (uint32_t k = 0; k < read; ++k)
-        for (uint32_t i = 0; i < s; ++i) tileInputs.push_back(unread(c, k) ? kNone32 : unknown(c, member(i), k));
-      f(t, c, Card) = numCache;
-      f(t, c, CardFrom) = static_cast<uint32_t>(cardIndex.size());
-      f(t, c, TableFrom) = static_cast<uint32_t>(constants.size());
-      for (uint32_t k = 0; k < r.cards; ++k)
-        for (uint32_t i = 0; i < s; ++i) cardIndex.push_back(r.card[size_t(member(i)) * r.cards + k]);
-      for (uint32_t k = 0; k < r.tables; ++k)
-        for (uint32_t i = 0; i < s; ++i) constants.push_back(r.constant[size_t(member(i)) * r.tables + k]);
-      numCache += (r.cards + r.tables) * s;
-      f(t, c, Memory) = cells;
-      f(t, c, MemoryFrom) = static_cast<uint32_t>(memoryIndex.size());
-      f(t, c, Whole) = static_cast<uint32_t>(own.size()) / W * W;
-      f(t, c, Own) = static_cast<uint32_t>(own.size());
-      for (size_t k = 0; k < r.loads.size(); ++k)
-        for (uint32_t i = 0; i < s; ++i) {
-          memoryIndex.push_back(input.memory[r.memory[member(i) * r.loads.size() + k]].first);
-          if (i % W && i < own.size() / W * W)
-            adjacent[c][k] &= memoryIndex.back() == memoryIndex[memoryIndex.size() - 2] + 1;
-          if (r.stores[k]) written[memoryIndex.back()] = 1;
-        }
-      cells += static_cast<uint32_t>(r.loads.size()) * s;
-      f(t, c, Cache) = numCache;
-      numCache += kernels[c].numCache * s;
-      const uint32_t entries = static_cast<uint32_t>(kernels[c].entries.size());
-      f(t, c, Res) = out;
-      out += rows(c) * s;
-      f(t, c, Jr) = out;
-      out += entries * s;
-      if (react[c]) {
-        f(t, c, Chg) = out;
-        out += rows(c) * s;
-        f(t, c, Jq) = out;
-        out += entries * s;
-      }
-    }
-    // The unknowns a tile reads, a vector at a time: neighbours in V as one load, the rest by index.
-    for (uint32_t i = 0; i < v; i += W) {
-      const uint32_t* from = &tileInputs[i];
-      if (from[0] == kNone32) continue;  // nothing reads it
-      bool slice = true;
-      for (uint32_t l = 1; l < W; ++l) slice &= from[l] == from[0] + l;
-      if (slice)
-        inputSlices.insert(inputSlices.end(), {i, from[0]});
-      else {
-        inputIndex.push_back(i);
-        inputIndex.insert(inputIndex.end(), from, from + W);
-      }
-    }
-    tileInputs.clear();
-    slicesFrom.push_back(static_cast<uint32_t>(inputSlices.size()));
-    inputsFrom.push_back(static_cast<uint32_t>(inputIndex.size()));
-    mostInputs = std::max(mostInputs, v);
-    mostOut = std::max(mostOut, out);
-    mostMemory = std::max(mostMemory, cells);
+    TileUse use;
+    for (uint32_t c = 0; c < C; ++c)
+      if (const std::vector<uint32_t>& own = members[size_t(t) * C + c]; !own.empty()) layOutClass(t, c, own, use);
+    listInputs(use.inputs);
+    mostInputs = std::max(mostInputs, static_cast<uint32_t>(use.inputs.size()));
+    mostOut = std::max(mostOut, use.results);
+    mostMemory = std::max(mostMemory, use.cells);
     mostCache = std::max(mostCache, numCache - cacheFrom.back());
     cacheFrom.push_back(numCache);
   }
   flowsAt = mostOut;
   mostOut += F + 1;
-  return !(size_t(mostInputs) + mostOut + 2 * size_t(mostMemory) > (size_t(1) << 17));  // a megabyte of stack
+  return size_t(mostInputs) + mostOut + 2 * size_t(mostMemory) <= (size_t(1) << 17);  // a megabyte of stack
+}
+
+// The components `own` of class c in tile t, the last one again in the lanes left over.
+void RollTables::layOutClass(uint32_t t, uint32_t c, const std::vector<uint32_t>& own, TileUse& use) {
+  const RollClass& r = plan.classes[c];
+  const uint32_t count = static_cast<uint32_t>(own.size()), s = padded(count), whole = count / W * W;
+  auto member = [&](uint32_t i) -> size_t {
+    return own[std::min(i, count - 1)];
+  };
+  f(t, c, Count) = s;
+  f(t, c, Whole) = whole;
+  f(t, c, Own) = count;
+
+  f(t, c, Inputs) = static_cast<uint32_t>(use.inputs.size());
+  for (uint32_t k = 0; k < kernels[c].rows; ++k)
+    for (uint32_t i = 0; i < s; ++i)
+      use.inputs.push_back(unread(c, k) ? kNone32 : unknown(c, static_cast<uint32_t>(member(i)), k));
+
+  f(t, c, Card) = numCache;
+  f(t, c, CardFrom) = static_cast<uint32_t>(cardIndex.size());
+  f(t, c, TableFrom) = static_cast<uint32_t>(constants.size());
+  for (uint32_t k = 0; k < r.cards; ++k)
+    for (uint32_t i = 0; i < s; ++i) cardIndex.push_back(r.card[member(i) * r.cards + k]);
+  for (uint32_t k = 0; k < r.tables; ++k)
+    for (uint32_t i = 0; i < s; ++i) constants.push_back(r.constant[member(i) * r.tables + k]);
+  numCache += (r.cards + r.tables) * s;
+
+  f(t, c, Memory) = use.cells;
+  f(t, c, MemoryFrom) = static_cast<uint32_t>(memoryIndex.size());
+  for (size_t k = 0; k < r.loads.size(); ++k)
+    for (uint32_t i = 0; i < s; ++i) {
+      const uint32_t cell = input.memory[r.memory[member(i) * r.loads.size() + k]].first;
+      if (i % W && i < whole) adjacent[c][k] &= cell == memoryIndex.back() + 1;
+      if (r.stores[k]) written[cell] = 1;
+      memoryIndex.push_back(cell);
+    }
+  use.cells += static_cast<uint32_t>(r.loads.size()) * s;
+  f(t, c, Cache) = numCache;
+  numCache += kernels[c].numCache * s;
+
+  const uint32_t entries = static_cast<uint32_t>(kernels[c].entries.size());
+  auto results = [&](Field field, uint32_t each) {
+    f(t, c, field) = use.results;
+    use.results += each * s;
+  };
+  results(Res, rows(c));
+  results(Jr, entries);
+  if (react[c]) results(Chg, rows(c)), results(Jq, entries);
+}
+
+// The unknowns a tile reads, a vector at a time: neighbours in V as one load, the rest by index.
+void RollTables::listInputs(const std::vector<uint32_t>& inputs) {
+  for (uint32_t i = 0; i < inputs.size(); i += W) {
+    const uint32_t* from = &inputs[i];
+    if (from[0] == kNone32) continue;  // nothing reads it
+    bool slice = true;
+    for (uint32_t l = 1; l < W; ++l) slice &= from[l] == from[0] + l;
+    if (slice) {
+      inputSlices.insert(inputSlices.end(), {i, from[0]});
+    } else {
+      inputIndex.push_back(i);
+      inputIndex.insert(inputIndex.end(), from, from + W);
+    }
+  }
+  slicesFrom.push_back(static_cast<uint32_t>(inputSlices.size()));
+  inputsFrom.push_back(static_cast<uint32_t>(inputIndex.size()));
 }
 
 // The sums: rows that look alike in vectors (Group), the others one by one (LongRows).
 void RollTables::makeSums() {
-  struct Piece {                            // the terms of one row in one tile
-    uint32_t key, tile, row, first, count;  // key: target, whether it goes on, whether it starts from 0, terms, signs
-  };
   std::vector<Piece> pieces;
   for (uint32_t t = 0; t < kTargets; ++t)
-    for (uint32_t r = 0; r < rowsOf[t]; ++r) {
-      const uint32_t begin = rowBegin[t][r], end = rowBegin[t][r + 1];
-      if (begin == end) {
-        if (t <= ToChg ||
-            (t <= ToJq ? !carded[t - ToJr][r] && (t == ToJr ? target.entries[r].resist : target.entries[r].react)
-                       : carded[t - ToCardR][r] != 0))
-          pieces.push_back({t << 14, 0, r, begin, 0});  // zero
-        continue;
-      }
-      for (uint32_t q = begin, last; q < end; q = last) {
-        const uint32_t tile = tileOf[terms[t][q].component];
-        uint32_t signs = 0;
-        for (last = q; last < end && tileOf[terms[t][last].component] == tile; ++last)
-          if (last - q < kLongestRun) signs |= uint32_t(terms[t][last].negative) << (last - q);
-        const uint32_t count = last - q, goesOn = q != begin;
-        pieces.push_back({t << 14 | goesOn << 13 | uint32_t(!goesOn && fromZero(t, r)) << 12 |
-                              std::min(count, kLongestRun + 1) << 8 | (count > kLongestRun ? 0 : signs),
-                          tile, r, q, count});
-      }
-    }
-  std::ranges::stable_sort(
-      pieces, [](const Piece& p, const Piece& q) { return std::pair(p.key, p.tile) < std::pair(q.key, q.tile); });
-  auto position = [&](Target t, const Term& q) {
-    if (q.component == comps) return flowsAt + q.at;
-    const uint32_t tile = tileOf[q.component], c = plan.classOf[q.component];
-    static constexpr Field kWhere[] = {Res, Chg, Jr, Jq, Jr, Jq};
-    return f(tile, c, kWhere[t]) + q.at * f(tile, c, Count) + lane[q.component];
-  };
+    for (uint32_t r = 0; r < rowsOf[t]; ++r) cutRow(static_cast<Target>(t), r, pieces);
+  std::ranges::stable_sort(pieces, {}, [](const Piece& p) { return std::pair(p.key, p.tile); });
   std::vector<Piece> leftOver;
   for (size_t i = 0, end; i < pieces.size(); i = end) {
     for (end = i; end < pieces.size() && pieces[end].key == pieces[i].key; ++end) {
     }
-    const uint32_t key = pieces[i].key, count = key >> 8 & 15;
-    if (count > kLongestRun || end - i < 2) {
-      leftOver.insert(leftOver.end(), pieces.begin() + static_cast<ptrdiff_t>(i),
-                      pieces.begin() + static_cast<ptrdiff_t>(end));
-      continue;
-    }
-    // The vectors of each tile: first the runs of rows whose numbers are consecutive in some
-    // columns, then what is left, W rows at a time (the last one again in lanes left over: it
-    // computes the same).
-    const Target to = static_cast<Target>(key >> 14);
-    const uint32_t columns = count + 1;
-    struct Vec {
-      uint32_t tile, slices, first;  // first: into `lanes`
-    };
-    std::vector<Vec> vectors;
-    std::vector<uint32_t> lanes;  // [vector][column][lane]
-    auto number = [&](const Piece& q, uint32_t c) {
-      return c == 0 ? q.row : position(to, terms[to][q.first + c - 1]);
-    };
-    auto push = [&](uint32_t tile, std::span<const Piece* const> rows) {
-      Vec v{tile, 0, static_cast<uint32_t>(lanes.size())};
-      for (uint32_t c = 0; c < columns; ++c) {
-        bool slice = true;
-        for (uint32_t l = 0; l < W; ++l) {
-          lanes.push_back(number(*rows[std::min<size_t>(l, rows.size() - 1)], c));
-          slice &= lanes.back() == lanes[lanes.size() - 1 - l] + l;
-        }
-        v.slices |= uint32_t(slice) << c;
-      }
-      vectors.push_back(v);
-    };
-    for (size_t at = i; at < end;) {
-      const uint32_t tile = pieces[at].tile;
-      std::vector<const Piece*> rest;
-      size_t last = at;
-      while (last < end && pieces[last].tile == tile) ++last;
-      while (at < last) {
-        size_t run = 1;                     // rows from `at` on whose results stand side by side
-        const uint32_t by = count ? 1 : 0;  // (rows without a term: their own numbers)
-        while (run < W && at + run < last && number(pieces[at + run], by) == number(pieces[at], by) + run) ++run;
-        std::vector<const Piece*> rows;
-        for (size_t r = 0; r < run; ++r) rows.push_back(&pieces[at + r]);
-        if (run == W)
-          push(tile, rows);
-        else
-          rest.insert(rest.end(), rows.begin(), rows.end());
-        at += run;
-      }
-      for (size_t r = 0; r < rest.size(); r += W)
-        push(tile, std::span(rest).subspan(r, std::min<size_t>(W, rest.size() - r)));
-    }
-    // One loop for the slices most vectors have, one for the others.
-    std::array<uint32_t, 1u << (kLongestRun + 1)> having{};
-    for (const Vec& v : vectors) ++having[v.slices];
-    const uint32_t common = static_cast<uint32_t>(std::ranges::max_element(having) - having.begin());
-    for (const bool slices : {true, false}) {
-      if (!slices && common == 0) continue;
-      Group g{to, (key >> 13 & 1) != 0, (key >> 12 & 1) != 0, count, key & 255, slices ? common : 0, {}, {}, 0};
-      for (uint32_t c = 0; c < columns; ++c) g.words += g.slices >> c & 1 ? 1 : W;
-      uint32_t made = 0;
-      size_t at = 0;
-      for (uint32_t t = 0; t < tiles; ++t) {
-        g.range.push_back(made);
-        for (; at < vectors.size() && vectors[at].tile == t; ++at) {
-          const Vec& v = vectors[at];
-          if (((v.slices & common) == common) != slices) continue;
-          for (uint32_t c = 0; c < columns; ++c)
-            g.index.insert(g.index.end(), lanes.begin() + v.first + c * W,
-                           lanes.begin() + v.first + c * W + (g.slices >> c & 1 ? 1 : W));
-          ++made;
-        }
-        g.range.push_back(made);
-      }
-      if (made) groups.push_back(std::move(g));
-    }
+    const std::span<const Piece> alike(&pieces[i], end - i);
+    if (pieces[i].count > kLongestRun || alike.size() < 2)
+      leftOver.insert(leftOver.end(), alike.begin(), alike.end());
+    else
+      groupInVectors(alike);
   }
   std::ranges::stable_sort(leftOver, {}, &Piece::tile);
-  for (uint32_t t = 0; t < kTargets; ++t) {
-    LongRows& l = longRows[t];
-    size_t at = 0;
-    for (uint32_t tile = 0; tile < tiles; ++tile) {
-      l.range.push_back(static_cast<uint32_t>(l.row.size()));
-      for (; at < leftOver.size() && leftOver[at].tile == tile; ++at) {
-        const Piece& p = leftOver[at];
-        if (p.key >> 14 != t) continue;
-        l.row.push_back(p.row | ((p.key >> 13 & 1) ? kNegative : 0) | ((p.key >> 12 & 1) ? kFromZero : 0));
-        l.begin.push_back(static_cast<uint32_t>(l.terms.size()));
-        for (uint32_t k = 0; k < p.count; ++k) {
-          const Term& q = terms[t][p.first + k];
-          l.terms.push_back(position(static_cast<Target>(t), q) | (q.negative ? kNegative : 0));
-        }
-      }
-      l.range.push_back(static_cast<uint32_t>(l.row.size()));
-    }
-    l.begin.push_back(static_cast<uint32_t>(l.terms.size()));
+  for (uint32_t t = 0; t < kTargets; ++t) listLongRows(static_cast<Target>(t), leftOver);
+}
+
+uint32_t RollTables::Piece::keyOf(Target to, bool goesOn, bool fromZero, uint32_t count, uint32_t signs) {
+  const bool isLong = count > kLongestRun;
+  return uint32_t(to) << 14 | uint32_t(goesOn) << 13 | uint32_t(fromZero) << 12 |
+         (isLong ? kLongestRun + 1 : count) << 8 | (isLong ? 0 : signs);
+}
+
+// The terms of row r, tile by tile. A row without any is 0, where something reads it.
+void RollTables::cutRow(Target t, uint32_t r, std::vector<Piece>& pieces) const {
+  const uint32_t begin = rowBegin[t][r], end = rowBegin[t][r + 1];
+  if (begin == end) {
+    if (isRead(t, r)) pieces.push_back({Piece::keyOf(t, false, false, 0, 0), 0, r, begin, 0});
+    return;
   }
+  for (uint32_t q = begin, last; q < end; q = last) {
+    const uint32_t tile = tileOf[terms[t][q].component];
+    uint32_t signs = 0;
+    for (last = q; last < end && tileOf[terms[t][last].component] == tile; ++last)
+      if (last - q < kLongestRun) signs |= uint32_t(terms[t][last].negative) << (last - q);
+    const bool goesOn = q != begin;
+    pieces.push_back({Piece::keyOf(t, goesOn, !goesOn && fromZero(t, r), last - q, signs), tile, r, q, last - q});
+  }
+}
+bool RollTables::isRead(Target t, uint32_t r) const {
+  switch (t) {
+    case ToRes:
+    case ToChg: return true;
+    case ToJr: return !carded[0][r] && target.entries[r].resist;
+    case ToJq: return !carded[1][r] && target.entries[r].react;
+    default: return carded[t - ToCardR][r] != 0;
+  }
+}
+// Where a term stands among the results of its tile.
+uint32_t RollTables::position(Target t, const Term& q) {
+  if (q.component == comps) return flowsAt + q.at;
+  const uint32_t tile = tileOf[q.component], c = plan.classOf[q.component];
+  static constexpr Field kWhere[] = {Res, Chg, Jr, Jq, Jr, Jq};
+  return f(tile, c, kWhere[t]) + q.at * f(tile, c, Count) + lane[q.component];
+}
+// Column c of a piece: its row, then where its terms stand.
+uint32_t RollTables::number(const Piece& p, uint32_t c) {
+  return c == 0 ? p.row : position(p.to(), terms[p.to()][p.first + c - 1]);
+}
+
+// The vectors of each tile: first the runs of rows whose numbers are consecutive in some
+// columns, then what is left, W rows at a time (the last one again in lanes left over: it
+// computes the same).
+void RollTables::groupInVectors(std::span<const Piece> alike) {
+  RowVectors v;
+  v.columns = alike[0].count + 1;
+  const uint32_t by = alike[0].count ? 1 : 0;  // the column that makes a run (rows without a term: their own numbers)
+  for (size_t at = 0; at < alike.size();) {
+    const uint32_t tile = alike[at].tile;
+    size_t last = at;
+    while (last < alike.size() && alike[last].tile == tile) ++last;
+    std::vector<Piece> rest;
+    for (size_t run; at < last; at += run) {  // rows whose results stand side by side
+      run = 1;
+      while (run < W && at + run < last && number(alike[at + run], by) == number(alike[at], by) + run) ++run;
+      const std::span<const Piece> rows = alike.subspan(at, run);
+      if (run == W)
+        addVector(v, rows);
+      else
+        rest.insert(rest.end(), rows.begin(), rows.end());
+    }
+    for (size_t r = 0; r < rest.size(); r += W)
+      addVector(v, std::span(rest).subspan(r, std::min<size_t>(W, rest.size() - r)));
+  }
+  // One loop for the slices most vectors have, one for the others.
+  std::array<uint32_t, 1u << (kLongestRun + 1)> having{};
+  for (const RowVectors::One& one : v.list) ++having[one.slices];
+  const uint32_t common = static_cast<uint32_t>(std::ranges::max_element(having) - having.begin());
+  addGroup(v, alike[0], common, true);
+  if (common != 0) addGroup(v, alike[0], common, false);
+}
+void RollTables::addVector(RowVectors& v, std::span<const Piece> rows) {
+  RowVectors::One one{rows[0].tile, 0, v.lanes.size()};
+  for (uint32_t c = 0; c < v.columns; ++c) {
+    bool slice = true;
+    for (uint32_t l = 0; l < W; ++l) {
+      v.lanes.push_back(number(rows[std::min<size_t>(l, rows.size() - 1)], c));
+      slice &= v.lanes.back() == v.lanes[v.lanes.size() - 1 - l] + l;
+    }
+    one.slices |= uint32_t(slice) << c;
+  }
+  v.list.push_back(one);
+}
+// Of the vectors `v` those that have the slices `common`, or those that do not.
+void RollTables::addGroup(const RowVectors& v, const Piece& shape, uint32_t common, bool having) {
+  Group g{shape.to(), shape.goesOn(), shape.fromZero(), shape.count, shape.signs(), having ? common : 0, {}, {}, 0};
+  auto width = [&](uint32_t c) {
+    return g.slices >> c & 1 ? 1 : W;
+  };
+  for (uint32_t c = 0; c < v.columns; ++c) g.words += width(c);
+  uint32_t made = 0;
+  size_t at = 0;
+  for (uint32_t t = 0; t < tiles; ++t) {
+    g.range.push_back(made);
+    for (; at < v.list.size() && v.list[at].tile == t; ++at) {
+      if (((v.list[at].slices & common) == common) != having) continue;
+      for (uint32_t c = 0; c < v.columns; ++c) {
+        const auto from = v.lanes.begin() + static_cast<ptrdiff_t>(v.list[at].first + size_t(c) * W);
+        g.index.insert(g.index.end(), from, from + width(c));
+      }
+      ++made;
+    }
+    g.range.push_back(made);
+  }
+  if (made) groups.push_back(std::move(g));
+}
+
+void RollTables::listLongRows(Target t, std::span<const Piece> pieces) {
+  LongRows& l = longRows[t];
+  size_t at = 0;
+  for (uint32_t tile = 0; tile < tiles; ++tile) {
+    l.range.push_back(static_cast<uint32_t>(l.row.size()));
+    for (; at < pieces.size() && pieces[at].tile == tile; ++at) {
+      const Piece& p = pieces[at];
+      if (p.to() != t) continue;
+      l.row.push_back(p.row | (p.goesOn() ? kNegative : 0) | (p.fromZero() ? kFromZero : 0));
+      l.begin.push_back(static_cast<uint32_t>(l.terms.size()));
+      for (uint32_t k = 0; k < p.count; ++k) {
+        const Term& q = terms[t][p.first + k];
+        l.terms.push_back(position(t, q) | (q.negative ? kNegative : 0));
+      }
+    }
+    l.range.push_back(static_cast<uint32_t>(l.row.size()));
+  }
+  l.begin.push_back(static_cast<uint32_t>(l.terms.size()));
 }
 
 // What the module contributes to each branch whose flow is an unknown (vams_env.flow_mode): the kind of the last

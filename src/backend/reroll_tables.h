@@ -117,8 +117,42 @@ class RollTables {
   void termsOfTheFlows();
   void leaveCardEntriesToTheSetup();
   bool sortTerms();
+  struct TileUse {
+    std::vector<uint32_t> inputs;  // the unknowns, a lane each
+    uint32_t results = 0, cells = 0;
+  };
   bool layOutTiles();
+  void layOutClass(uint32_t t, uint32_t c, const std::vector<uint32_t>& own, TileUse& use);
+  void listInputs(const std::vector<uint32_t>& inputs);
+
+  // The terms of one row in one tile.
+  struct Piece {
+    uint32_t key, tile, row, first, count;  // pieces of one key look alike (keyOf); first: of `terms`
+    static uint32_t keyOf(Target to, bool goesOn, bool fromZero, uint32_t count, uint32_t signs);
+    Target to() const { return static_cast<Target>(key >> 14); }
+    bool goesOn() const { return key >> 13 & 1; }
+    bool fromZero() const { return key >> 12 & 1; }
+    uint32_t signs() const { return key & 255; }
+  };
+  // Rows that look alike, W to a vector.
+  struct RowVectors {
+    struct One {
+      uint32_t tile, slices;  // slices: as Group::slices
+      size_t first;           // in `lanes`
+    };
+    std::vector<One> list;
+    std::vector<uint32_t> lanes;  // [vector][column][lane]
+    uint32_t columns = 0;
+  };
   void makeSums();
+  void cutRow(Target t, uint32_t r, std::vector<Piece>& pieces) const;
+  bool isRead(Target t, uint32_t r) const;
+  uint32_t position(Target t, const Term& q);
+  uint32_t number(const Piece& p, uint32_t c);
+  void groupInVectors(std::span<const Piece> alike);
+  void addVector(RowVectors& v, std::span<const Piece> rows);
+  void addGroup(const RowVectors& v, const Piece& shape, uint32_t common, bool having);
+  void listLongRows(Target t, std::span<const Piece> pieces);
   void findModes();
   void listCardCopies();
 

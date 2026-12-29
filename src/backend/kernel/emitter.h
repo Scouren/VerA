@@ -150,6 +150,20 @@ class KernelEmitter {
   const Set& deps(uint32_t i) const { return D.dep[i]; }
 
   // ---- cache.cpp: reading what the set-up computed; computing it
+  void startValues();
+  void computeAtSetup(uint32_t i);
+  void keepInCache(uint32_t i, LLVMValueRef flags);
+  void storeCardEntries();
+  void packFlags(LLVMValueRef flags);
+  void storeWarmCells();
+  void runPattern();
+  bool warmBranch(uint32_t k) const;
+  bool warmTerminator(uint32_t k, const ir::Inst& in, std::span<const LLVMBasicBlockRef> first,
+                      const ir::Dominators& dom);
+  void warmPhis(const ir::Block& blk);
+  void joinWarmPhis();
+  void warmInput(uint32_t i);
+  void warmValue(uint32_t i);
   void potentialTangents(uint32_t i, const ir::Inst& in);
   void linearTangents(uint32_t i);
   LLVMValueRef linearCharge(uint32_t i, uint32_t u);
@@ -263,6 +277,8 @@ class KernelEmitter {
   LLVMValueRef scaledVector(LLVMValueRef k, LLVMValueRef t, bool finite);
   LLVMValueRef splatOf(LLVMValueRef k);
   LLVMValueRef addVector(LLVMValueRef a, LLVMValueRef c, bool minus = false);
+  bool differentiates(uint32_t i) const;
+  std::vector<std::vector<uint32_t>> laneGroups(const std::vector<uint32_t>& present, unsigned w) const;
   void chooseTangentLanes();
   bool isTurned(uint32_t i, size_t k) const;
   void findTurned();
@@ -353,6 +369,8 @@ class KernelEmitter {
   Range range(uint32_t id, int depth = 6) const;
   bool finiteSlope(Builtin bi, uint32_t a, uint32_t y = kNone32) const;
   Math math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second = true, bool positive = false);
+  Math math2(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second);
+  LLVMValueRef clog2(LLVMValueRef low, LLVMValueRef high);
   LLVMValueRef flagNumber(uint32_t i, LLVMValueRef flag);
   // Type::Long: the 64 bits of a two's complement integer in the double slot (base/int_semantics.h).
   bool isLong(uint32_t id) const { return id < body.insts.size() && body.insts[id].type == Type::Long; }
@@ -374,6 +392,14 @@ class KernelEmitter {
 
   // ---- instructions.cpp: one instruction of the body
   void inst(uint32_t i, const ir::Inst& in);
+  void constant(uint32_t i, const ir::Inst& in);
+  LLVMValueRef sysQuery(Builtin what);
+  void copyOf(uint32_t i, uint32_t a);
+  void choose(uint32_t i, const ir::Inst& in);
+  void call(uint32_t i, const ir::Inst& in);
+  void negate(uint32_t i, const ir::Inst& in);
+  LLVMValueRef converted(LLVMValueRef v, Type from, Type to);
+  void setUpParameter(uint32_t i, const ir::Inst& in);
   void arithmetic(uint32_t i, const ir::Inst& in);
   void flowProbe(uint32_t i, const ir::Inst& in);
   void loadVariable(uint32_t i, const ir::Inst& in);
@@ -383,7 +409,6 @@ class KernelEmitter {
   void ddt(uint32_t i, const ir::Inst& in);
 
   // ---- calls.cpp: calls of the run-time library
-  // An argument list as vams_arg cells (the interpreter's argOf).
   // An argument list as vams_arg cells (the interpreter's argOf), compactly: a constant
   // template of the cells (kinds, flags, widths, constants) and, for the cells whose value
   // is computed, the value in this call site's own buffers (numbers, strings) at the
@@ -403,10 +428,24 @@ class KernelEmitter {
   LLVMValueRef stringConstant(std::string_view text);
   void stringsEqual(uint32_t i, const ir::Inst& in, bool negate);
   std::pair<LLVMValueRef, uint32_t> stringArray(uint32_t i, const std::vector<uint32_t>& cells);
+  struct ArgCell {
+    // runtime/vams_calls.c, put_cell: what stands in the site's buffers
+    enum Computed : uint8_t { Nothing, Number, Text, Bits };
+    uint8_t kind = VAMS_ARG_REAL, flags = 0;
+    uint16_t width = 0;
+    Computed computed = Nothing;
+    double real = 0.0;
+    int64_t integer = 0;
+    const std::string* text = nullptr;
+  };
   ArgList argCells(uint32_t i, const std::vector<uint32_t>& cells);
+  ArgCell argCell(uint32_t id) const;
   LLVMValueRef functionAddress(const char* name);
   std::vector<uint32_t> cellsOf(const ir::Inst& in) const;
   void callOp(uint32_t i, const ir::Inst& in);
+  void runtimeOperator(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells);
+  void takeRequests(LLVMValueRef state);
+  void delaySite(uint32_t i, const std::vector<uint32_t>& cells, LLVMValueRef args, LLVMValueRef partials);
   void limit(uint32_t i, const std::vector<uint32_t>& cells);
   void tableModel(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells);
   void callImpure(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells);
@@ -417,6 +456,9 @@ class KernelEmitter {
   void domainCall(uint32_t fn, LLVMValueRef a, LLVMValueRef y);
   void noiseSite(uint32_t i, const ir::Inst& in);
   void callN(uint32_t i, const ir::Inst& in);
+  void pureCall(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells);
+  LLVMValueRef instanceFlag(Builtin what, LLVMValueRef which);
+  void acStim(uint32_t i, const std::vector<uint32_t>& cells);
   void smallSignal(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells);
   LLVMValueRef opState(LLVMValueRef array, uint32_t site) { return bytes(array, size_t(site) * sizeof(vams_op_state)); }
   // Before everything that reads or writes the context: vams_ctx_begin, once per pass (vams_env.ctx_used).

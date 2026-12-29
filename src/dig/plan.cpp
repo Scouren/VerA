@@ -1852,6 +1852,7 @@ struct Planner {
         if (r >= kLogic) {
           for (const Bits& w : assignWrites[r - kLogic]) reach(w.obj);
         } else if (p.mode[r] == Plan::Mode::Sweep) {
+          if (latches[r]) return false;   // what it keeps hangs on whether this value came before the others or after them
           for (const Write& w : bodies[r].writes) reach(w.to.obj);
         } else if (p.mode[r] != Plan::Mode::Group || !std::ranges::all_of(sense[r], [&](const auto& s) { return k.objects[s.first].kind == ObjKind::Var && earlyClock[s.first]; })) {
           return false;

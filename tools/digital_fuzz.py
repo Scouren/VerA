@@ -26,6 +26,7 @@ the program must take in the order of --run; components enter and leave their ke
 --kind constructs: one of each construct that once sent a design to the event queue, forces and value change dumps that begin
 and end anywhere, dumps compared too (tools/digital_constructs.py).
 --kind lists: logic that keeps its value until what it names changes: written once, or seldom (tools/digital_lists.py).
+--kind moments: all of it side by side, without a race: the event queue alone must print the same (tools/digital_moments.py).
 
 --kind instances: instances that differ in one constant of a kind (tools/digital_instances.py).
 
@@ -484,7 +485,7 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "constructs", "exprs", "clocks", "races", "lists"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "constructs", "exprs", "clocks", "races", "lists", "moments"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--vpi", action="store_true", help="with a VPI application that looks at everything (needs cc): the program against --run")
     ap.add_argument("--verbose", action="store_true")

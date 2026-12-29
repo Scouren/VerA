@@ -174,11 +174,7 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     case TK::KwIf: return parseGenIf();
     case TK::KwFor: return parseGenFor();
     case TK::KwCase: return parseGenCase();
-    case TK::KwBegin:
-      warn(DiagId::ParseNotInLrm, t)
-          .arg("a `begin` ... `end` that belongs to no generate construct")
-          .label("only `if`, `case` and `for` have a generate block (IEEE 1364-2005 A.4.2; 1364-2001 had it alone)");
-      return parseGenerateBlock();
+    case TK::KwBegin: return parseGenerateBlock();
     case TK::KwDefparam: return parseDefparam();
     case TK::KwSpecify: requireLang(NodeKind::SpecifyBlock, t, "a `specify` block"); return parseSpecify();
     case TK::Identifier: return parseNamedItem();

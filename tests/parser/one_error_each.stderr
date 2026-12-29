@@ -100,23 +100,11 @@ error[VA0204]: expected a module item, found keyword `endmodule`
 28 | endmodule                                //~ ERROR VA0204
    | ^^^^^^^^^ not the start of a module item
 
-warning[VA0208]: a `begin` ... `end` that belongs to no generate construct is not in the language reference manual
-  --> tests/parser/one_error_each.v:30:3
-   |
-30 |   begin : g wire w; end                  //~ WARN VA0208
-   |   ^^^^^ only `if`, `case` and `for` have a generate block (IEEE 1364-2005 A.4.2; 1364-2001 had it alone)
-
-warning[VA0208]: a `begin` ... `end` that belongs to no generate construct is not in the language reference manual
-  --> tests/parser/one_error_each.v:31:12
-   |
-31 |   generate begin wire x; end endgenerate //~ WARN VA0208
-   |            ^^^^^ only `if`, `case` and `for` have a generate block (IEEE 1364-2005 A.4.2; 1364-2001 had it alone)
-
 error[VA0201]: expected `;`, found identifier `b`
-  --> tests/parser/one_error_each.v:34:9
+  --> tests/parser/one_error_each.v:30:9
    |
-34 |   wire a b;                              //~ ERROR VA0201
+30 |   wire a b;                              //~ ERROR VA0201
    |         ^ expected `;` here
    |
-   = help: fix-it: insert `;` at 34:9
+   = help: fix-it: insert `;` at 30:9
 

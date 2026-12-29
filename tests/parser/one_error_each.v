@@ -26,10 +26,6 @@ endmodule
 module items;
   if (1) begin wire a; end else          // (the error is at the `endmodule`, which still ends the module)
 endmodule                                //~ ERROR VA0204
-module generated;
-  begin : g wire w; end                  //~ WARN VA0208
-  generate begin wire x; end endgenerate //~ WARN VA0208
-endmodule
 module last;
   wire a b;                              //~ ERROR VA0201
 endmodule

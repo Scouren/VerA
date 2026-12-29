@@ -1,6 +1,6 @@
 # run.py --compare-via --via=osdi --known tools/conformance/known_via_osdi.txt: fixtures whose verdict
 # differs between `vamsc --run` and the program running its testbench through the OSDI library.
-# Rules: docs/notes/backend-lib.md ("What OSDI cannot show").
+# Rules: docs/osdi.md ("What OSDI cannot say").
 verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
 verilog-a/ch04_expressions/ac_stim_ac_analysis.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
 verilog-a/ch04_expressions/ac_stim_label_inactive_in_large_signal.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation

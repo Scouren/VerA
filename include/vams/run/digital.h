@@ -7,7 +7,7 @@
 // compiled programs and libraries are checked against, and what the
 // conformance suite's Verilog fixtures are judged with.
 //
-// Source: src/run/digital_*.cpp (see docs/notes/lang-digital.md for the map).
+// Source: src/run/digital_*.cpp (see docs/digital.md for the map).
 #pragma once
 #include <string>
 #include <vector>

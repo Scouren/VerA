@@ -1,7 +1,7 @@
 //@ check: filecheck
 //@ dump: llvm
 //@ args: --target-cpu=x86-64-v4 -w
-// What a batch does about memory (docs/notes/mathlib.md, the audit): from 2 MiB of columns on, the
+// What a batch does about memory (docs/backend.md, the audit): from 2 MiB of columns on, the
 // loop over the groups prefetches the lines the kernel reads and writes for the next group, for writing
 // where it writes; and a function on 64-byte vectors has its stack frame aligned.
 // A `$limit` needs an environment per instance: the batch entry calls the group function through the run-time library.

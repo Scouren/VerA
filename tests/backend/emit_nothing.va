@@ -1,0 +1,9 @@
+//@ args: --emit=lib -o nothing.a
+// Declarations only: there is nothing to turn into machine code, and asking for a
+// library says so instead of writing an empty one.
+`include "disciplines.vams"
+module empty(a, b);
+  inout a, b;
+  electrical a, b;
+endmodule
+//~? ERROR VA0904

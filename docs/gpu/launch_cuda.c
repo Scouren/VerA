@@ -4,7 +4,7 @@
  *   cc launch_cuda.c -I <vamsc>/runtime -I $CUDA_HOME/include -L $CUDA_HOME/lib64 -lcuda -ldl -lm -o launch_cuda
  *   ./launch_cuda ./libmodel.so [instances]
  *
- * NOT RUN BY ITS AUTHORS: no NVIDIA GPU and no CUDA toolkit were available (docs/notes/gpu.md). */
+ * NOT RUN BY ITS AUTHORS: no NVIDIA GPU and no CUDA toolkit were available (docs/gpu/README.md). */
 #include <cuda.h>
 
 #include "launch_common.h"

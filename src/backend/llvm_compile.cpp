@@ -20,6 +20,7 @@
 #include "llvm_unit.h"
 #include "object_cache.h"
 #include "order.h"
+#include "parity.h"
 
 namespace vams {
 namespace {
@@ -45,7 +46,7 @@ struct ModuleConfig {
       const char* extra = std::getenv("VAMSC_LLVM_ARGS");
       return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
     }();
-    return std::format("vamsc-module-3|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvm, target.llvmVersion,
+    return std::format("vamsc-module-4|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvm, target.llvmVersion,
                        target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object", order.text());
   }
@@ -69,6 +70,18 @@ std::string runPasses(LLVMModuleRef mod, const char* pipeline, LLVMTargetMachine
   return error;
 }
 
+// The passes over generated code, and what LLVM leaves undone in it.
+std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetMachineRef tm) {
+  std::string error;
+  if (hasParity(mod)) {
+    error = runPasses(mod, "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg)", tm);
+    if (error.empty()) foldParity(mod);
+  }
+  if (error.empty()) error = runPasses(mod, pipeline.c_str(), tm);
+  if (error.empty()) foldParity(mod);
+  return error;
+}
+
 LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel level, std::string& error) {
   LLVMTargetRef target = nullptr;
   char* message = nullptr;
@@ -84,7 +97,7 @@ LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel leve
 //   select(m, (a & ~C) | (b & C), a or b)   and   select(m, ((a ^ b) & C) ^ a, a or b)
 // (or with the arms the other way round) over 32- and 64-bit elements and a constant C, when the
 // target has AVX-512: wrong bits, no diagnostic (found by tools/digital_fuzz.py; which cases:
-// docs/notes/llvm-masked-merge.md). The same value as
+// docs/backend.md). The same value as
 // a ^ select(m, (a ^ b) & C, 0), where a passes through, is compiled right. The optimiser makes the
 // first form of the second, so that one is matched for safety only.
 struct BitMerge {
@@ -193,7 +206,7 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
   // The optimiser, avoidMaskedMerge on what it made, then the writer. What the link makes of it is
   // link.cpp's to look at (maskedTernlog).
   const size_t writer = cfg.pipeline.find(",embed-bitcode");
-  error = runPasses(mod, cfg.pipeline.substr(0, writer).c_str(), tm);
+  error = optimise(mod, cfg.pipeline.substr(0, writer), tm);
   if (error.empty()) avoidMaskedMerge(mod);
   if (error.empty()) error = runPasses(mod, cfg.pipeline.substr(writer + 1).c_str(), tm);
   if (!error.empty()) return {};
@@ -254,7 +267,7 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
         object = emitThinBitcode(mod, tm, cfg, error);
       } else {
         timer.read(mod);
-        if (!cfg.pipeline.empty()) error = runPasses(mod, cfg.pipeline.c_str(), tm);
+        if (!cfg.pipeline.empty()) error = optimise(mod, cfg.pipeline, tm);
         timer.passes = timer.seconds();
         const unsigned noFloat = LLVMGetEnumAttributeKindForName(kNoVectoriser.data(), kNoVectoriser.size());
         for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
@@ -316,7 +329,7 @@ struct UnitRecord {
 // Functions that work on vectors wider than the 16 bytes a call keeps the stack aligned to: aligned
 // from the start. LLVM finds out about the slots of spilled vectors in register allocation, too late to
 // reserve the frame pointer that aligning takes, and then every spill and reload of 64 bytes touched two
-// cache lines (docs/notes/mathlib.md).
+// cache lines (docs/backend.md).
 void alignWideFrames(Unit& x) {
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
     size_t length = 0;
@@ -433,7 +446,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
 
   if (!images) {
     if (dump != IrDump::Optimized) return out;
-    if (!pipeline.empty()) out.error = runPasses(x.mod, pipeline.c_str(), tm);
+    if (!pipeline.empty()) out.error = optimise(x.mod, pipeline, tm);
     print();
     if (wantObject && out.error.empty()) out.objects.push_back(emitObject(x.mod, tm, out.error));
     return out;

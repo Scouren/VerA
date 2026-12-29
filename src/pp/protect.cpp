@@ -3,7 +3,7 @@
 // keyword values (28.3, 28.4) and reads a decryption envelope from begin_protected to
 // end_protected: decodes and decrypts its key_block, data_block and digest_block, checks
 // the digests, and returns the data blocks' cleartext. Nothing it reports quotes
-// decrypted text. docs/notes/protect.md.
+// decrypted text. docs/protected.md.
 #include <algorithm>
 #include <cctype>
 #include <utility>

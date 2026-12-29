@@ -1,4 +1,4 @@
-// The node-form kernels of an analog module as GPU kernels (docs/notes/gpu.md): PTX text for
+// The node-form kernels of an analog module as GPU kernels (docs/gpu/README.md): PTX text for
 // NVIDIA (LLVM's NVPTX target), a code object for AMD (AMDGPU, linked by ld.lld), and the same
 // device IR for this machine (`host`, for tests: what every thread computes).
 //
@@ -67,7 +67,7 @@ void initGpuTargets() {
       LLVMInitializeAMDGPUTargetMC();
       LLVMInitializeAMDGPUAsmPrinter();
       // On straight-line kernels with all 256 registers the basic allocator is two to four times
-      // faster than the greedy one and spills less (docs/notes/gpu.md). The option is the AMDGPU
+      // faster than the greedy one and spills less (docs/gpu/README.md). The option is the AMDGPU
       // target's own; no other target reads it.
       unsigned major = 0, minor = 0, patch = 0;
       LLVMGetVersion(&major, &minor, &patch);

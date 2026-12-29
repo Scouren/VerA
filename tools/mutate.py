@@ -6,8 +6,10 @@ or find an error of its own.
 
 One seed is one source, one way to damage it and one use of the compiler, always the same.
 """
-import argparse, os, random, re, subprocess, sys, tempfile
+import os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+
+import fuzz_common
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUITES = ("run", "mixed", "hier", "lrm", "rtlil", "sema", "backend", "parser", "preproc")
@@ -44,15 +46,11 @@ def damage(source, r):
     return bytes(b)
 
 def cli():
-    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--vamsc", required=True)
-    a.add_argument("--seeds", default="1..40")
-    a.add_argument("--keep", help="a directory for the sources that fail")
+    a = fuzz_common.fuzz_options(__doc__, seeds="1..40")
     a.add_argument("-j", type=int, default=1)
     a.add_argument("--seconds", type=int, default=120)
     o = a.parse_args()
     vamsc = os.path.abspath(o.vamsc)
-    first, _, last = o.seeds.partition("..")
     sources = sorted(os.path.join(at, f) for s in SUITES for at, _, files in os.walk(os.path.join(ROOT, "tests", s)) for f in files
                      if f.endswith((".v", ".va", ".vams")) and os.path.getsize(os.path.join(at, f)) < 20000)
     os.environ["ASAN_OPTIONS"] = os.environ.get("ASAN_OPTIONS", "") + ":hard_rss_limit_mb=2400"
@@ -86,10 +84,9 @@ def cli():
                 f.write(text)
         return f"seed {seed}: {os.path.relpath(path, ROOT)} {' '.join(use)}: {why}"
 
-    seeds = range(int(first), int(last or first) + 1)
     with ThreadPoolExecutor(o.j) as pool:
-        found = [x for x in pool.map(one, seeds) if x]
-    print("\n".join(found + [f"damaged sources: {len(seeds)} seeds, {len(found)} bad"]))
+        found = [x for x in pool.map(one, o.seeds) if x]
+    print("\n".join(found + [f"damaged sources: {len(o.seeds)} seeds, {len(found)} bad"]))
     return 1 if found else 0
 
 if __name__ == "__main__":

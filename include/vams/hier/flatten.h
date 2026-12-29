@@ -1,4 +1,4 @@
-// Analog hierarchy: one flat module per top-level instance (docs/notes/analog-hier.md).
+// Analog hierarchy: one flat module per top-level instance (docs/analog.md).
 //
 // After parsing, a design that has a hierarchy (module instances, generate constructs,
 // defparams) is elaborated by the language-neutral elaborator (elab/elaborator.h) and

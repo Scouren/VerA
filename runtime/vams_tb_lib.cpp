@@ -18,7 +18,7 @@
 //     unknowns: the nets, then the branch flows;
 //   * $mfactor: the libraries scale every row by it (LRM 6.3.6); the runner's device does
 //     not, so the rows are divided by it again.
-// What OSDI cannot carry is listed in docs/notes/backend-lib.md ("What OSDI cannot show").
+// What OSDI cannot carry is listed in docs/osdi.md ("What OSDI cannot say").
 #include <dlfcn.h>
 
 #include <algorithm>

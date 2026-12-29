@@ -1,5 +1,5 @@
 // `vamsc --emit=exe design.v`: a Verilog design compiled to a native program that prints
-// what `vamsc --run design.v` prints (docs/notes/backend-digital.md, backend-unify.md).
+// what `vamsc --run design.v` prints (docs/digital.md).
 //
 //   source -> parse -> dig::Sim::elaborate (src/run: every compile-time check, the
 //   statements bound into the kernel's tables, as for `vamsc --run`) -> the image of the

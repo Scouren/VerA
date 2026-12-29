@@ -1,5 +1,5 @@
 // The split of a mixed-signal design into its analog and digital programs (vams/mixed/mixed.h,
-// docs/notes/mixed.md): whether a design is one, and the order of the work.
+// docs/mixed.md): whether a design is one, and the order of the work.
 #include <cstdio>
 #include <cstdlib>
 

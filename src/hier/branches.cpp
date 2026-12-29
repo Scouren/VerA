@@ -322,7 +322,7 @@ Symbol Flattener::flatAccessFunction(uint32_t callee, uint32_t obj, uint32_t sco
 // `F(a, b)` / `F(a)` on nets, or `F(inst.branch(a, b))`: in an instance other than the top, or with a net named
 // hierarchically, the access is written on the flat nets, or on the tied or isolated branch that stands for them.
 // True: nothing in it is left to collect. (Lowering keys an unnamed branch by its two nets.)
-// EXTEND(hierarchy): a branch of its own per instance once lowering keys branches by declaration (docs/notes/analog-hier.md).
+// EXTEND(hierarchy): a branch of its own per instance once lowering keys branches by declaration (docs/analog.md).
 bool Flattener::accessCall(uint32_t node, uint32_t scope, Source* src) {
   AccessNets n;
   if (const AccessKind kind = accessNets(node, scope, src != nullptr, n); kind != AccessKind::Nets)

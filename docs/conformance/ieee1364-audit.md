@@ -76,7 +76,7 @@ Before: IOPATH, PORT, INTERCONNECT, PATHPULSE, SETUP and the like, by port name 
 * VPI: delay terminals and devices (26.6.21). No design makes one here, and the suite's own notes call the
   clause unspecified; the delays themselves are read with `vpi_get_delays` and `vpiDelay`.
 * `$save`, `$incsave`, `$restart` (Annex C, informative) have no effect, with a warning; the callbacks of save and restart
-  never happen. What it would cost: `docs/notes/conf-rest.md`. `$input`, `$key`, `$nokey` have no effect: see C.
+  never happen. `$input`, `$key`, `$nokey` have no effect: see C.
 
 Left to the simulator by the standard, and what vamsc does:
 

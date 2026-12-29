@@ -14,7 +14,9 @@ Where the analog language differs, the Verilog text says so: in arithmetic the r
 32-bit operand (LRM 4.2.9): not compared.
 Exit status 1 and the expressions when something differs.
 """
-import argparse, concurrent.futures, os, random, re, subprocess, sys, tempfile
+import concurrent.futures, os, random, re, subprocess, sys, tempfile
+
+import fuzz_common
 
 VALUES = {"a": -7, "b": 13, "c": -2147483648, "d": 1000003}
 COMPARISONS = ["<", "<=", ">", ">=", "==", "!="]
@@ -138,22 +140,18 @@ def one(job):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vamsc", required=True)
-    ap.add_argument("--seeds", default="1..20", help="A..B")
+    ap = fuzz_common.fuzz_options(__doc__)
     ap.add_argument("--count", type=int, default=40, help="expressions of a seed")
-    ap.add_argument("--keep", metavar="DIR", help="leave the sources there")
     ap.add_argument("-j", type=int, default=1)
     args = ap.parse_args()
     args.vamsc = os.path.abspath(args.vamsc)
     if args.keep: os.makedirs(args.keep, exist_ok=True)
-    first, last = map(int, args.seeds.split(".."))
     differ = 0
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
-        for found in pool.map(one, [(args, s) for s in range(first, last + 1)]):
+        for found in pool.map(one, [(args, s) for s in args.seeds]):
             differ += len(found)
             if found: print("\n".join(found))
-    print("%d expressions, analog and digital: %d differ" % ((last - first + 1) * args.count, differ))
+    print("%d expressions, analog and digital: %d differ" % (len(args.seeds) * args.count, differ))
     return 1 if differ else 0
 
 

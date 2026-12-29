@@ -1,0 +1,19 @@
+// A diode with a series resistance, and a testbench (the lines that start with //!).
+`include "constants.vams"
+`include "disciplines.vams"
+module diode(a, c);
+  inout a, c;
+  electrical a, c, i;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real rs = 10.0 from (0:inf);
+  parameter real cj = 1e-12 from [0:inf);
+  analog begin
+    I(a, i) <+ V(a, i) / rs;
+    I(i, c) <+ is * (limexp(V(i, c) / $vt) - 1.0) + cj * ddt(V(i, c));
+    $strobe("V = %.2f V: I = %.4e A", V(a, c), I(a, i));
+  end
+endmodule
+//! bias V(c) = 0
+//! sweep V(a) = 0.5, 0.6, 0.7
+//! solve
+//! print none

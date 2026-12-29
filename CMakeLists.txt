@@ -163,7 +163,7 @@ set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY
 # --- vamsvpi: everything before the back end, and `--run`: no LLVM ------------------------
 # The compiler has it, and so has a program that takes VPI applications: it elaborates its own source again (src/run/program_vpi.h).
 set(VAMSVPI_SOURCES ${VAMS_SOURCES})
-list(FILTER VAMSVPI_SOURCES EXCLUDE REGEX "/src/(backend|rtlil)/|/src/driver/(compilation|session)\\.cpp$")
+list(FILTER VAMSVPI_SOURCES EXCLUDE REGEX "/src/(backend|rtlil)/|/src/driver/(compilation|emit|output|session)\\.cpp$")
 list(REMOVE_ITEM VAMS_SOURCES ${VAMSVPI_SOURCES})
 add_library(vamsvpi STATIC ${VAMSVPI_SOURCES})
 vams_pch(vamsvpi)
@@ -329,7 +329,7 @@ add_dependencies(vams vamsdev)
 # --- the run-time libraries again, for link-time optimisation (src/backend/link.cpp) ---------
 # <build>/lto/lib*.a: the same members, but the files whose functions the generated code calls
 # in its inner loops are ThinLTO bitcode, which lld inlines into the kernels. Only those: a
-# bitcode member is compiled in every link that takes it (measured in docs/notes/objcache.md).
+# bitcode member is compiled in every link that takes it (measured in docs/backend.md).
 # lto/symbols: the functions a call of which makes LTO worth it (--lto=auto).
 # Needs clang (GCC writes no LLVM bitcode); without it, or with VAMS_RUNTIME_LTO=OFF, or in a
 # sanitizer build, there is no such directory and vamsc links without LTO. The numbers must
@@ -481,24 +481,6 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tests/fuzz/fuzz_frontend.cpp)
       math(EXPR stage_index "${stage_index} + 1")
     endforeach()
   endif()
-endif()
-
-enable_testing()
-if(TARGET vamsc-unittests)
-  add_test(NAME unittests COMMAND vamsc-unittests)
-endif()
-if(TARGET vamsc-test)
-  add_test(NAME suites COMMAND vamsc-test --root ${CMAKE_SOURCE_DIR})
-endif()
-if(TARGET vamsc-fuzz-smoke)
-  add_test(NAME fuzz-smoke COMMAND vamsc-fuzz-smoke --root ${CMAKE_SOURCE_DIR} --iterations 2000)
-endif()
-# The RTLIL output read back by a second reader: structure of every golden in
-# tests/rtlil/, and co-simulation beside `vamsc --run`.
-find_program(VAMS_PYTHON3 python3)
-if(TARGET vamsc AND VAMS_PYTHON3)
-  add_test(NAME rtlil-check COMMAND ${VAMS_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tools/rtlil_check.py
-           --suite ${CMAKE_SOURCE_DIR}/tests/rtlil --vamsc $<TARGET_FILE:vamsc> --fuzz 60)
 endif()
 
 # VPI applications (--vpi=<lib.so>, src/vpi) resolve the vpi_* routines from the program

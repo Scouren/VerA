@@ -141,14 +141,14 @@ struct Gen {
     LLVMValueRef idx = c64(index);
     return LLVMBuildLoad2(B(), x.i32, LLVMBuildGEP2(B(), x.i32, tab, &idx, 1, ""), "");
   }
-  LLVMValueRef idOf(const std::unordered_map<uint32_t, uint32_t>& m, size_t base, uint32_t id) {
+  LLVMValueRef idOf(const Canon::Names& m, size_t base, uint32_t id) {
     if (!rel) return x.ci32(id);
-    auto it = m.find(id);
-    if (it == m.end()) {
+    const uint32_t* n = m.find(id);
+    if (!n) {
       std::fprintf(stderr, "vamsc: internal error: digital codegen: an id outside the shared body's table\n");
       std::abort();
     }
-    return relLoad(static_cast<uint32_t>(base + it->second));
+    return relLoad(static_cast<uint32_t>(base + *n));
   }
   LLVMValueRef objId(uint32_t o) { return idOf(rel ? rel->objN : noIds, rel ? rel->objs.size() : 0, o); }
   LLVMValueRef lvalId(uint32_t l) { return idOf(rel ? rel->lvalN : noIds, rel ? 2 * rel->objs.size() : 0, l); }
@@ -166,7 +166,7 @@ struct Gen {
     LLVMValueRef off = slotBytes(o, cell, extra);
     return LLVMBuildGEP2(B(), x.i8, base, &off, 1, "");
   }
-  std::unordered_map<uint32_t, uint32_t> noIds;
+  Canon::Names noIds;
 
   // ---- which expressions are compiled ----
   bool narrow(uint32_t id) const {
@@ -467,6 +467,11 @@ struct Gen {
     std::function<LLVMBasicBlockRef(uint32_t)> leave;            // digital_fuse.h: in place of leaveAt ...
     std::function<void(uint32_t, Val, uint32_t)> write;          // ... and writeExpress
   };
+  std::vector<uint8_t> named_;   // Kernel::namedByShort
+  bool named(uint32_t o) {
+    if (named_.empty()) named_ = img.namedByShort();
+    return named_[o];
+  }
   Express* xp = nullptr;
   bool settledReads = false;                       // the logic reads: the inputs as they were when it settled
   std::vector<std::vector<uint32_t>> netUnits;     // per object: the units of the sweep that drive it
@@ -556,7 +561,7 @@ struct Gen {
   bool fusing = false;                             // digital_fuse.h: the processes of Plan::exact are in the function too
   bool canWrite(uint32_t o) const {
     const elab::Decl& d = img.objects[o];
-    if (d.isAuto || d.kind != elab::ObjKind::Var || d.width > 64 || d.count != 1 || img.objRt[o].slot == kNone32 || isDerived(o) || cycles->perLane[o] || img.accessVarWatch.contains(o)) return false;
+    if (d.isAuto || (d.kind != elab::ObjKind::Var && !(fusing && d.kind == elab::ObjKind::Event)) || d.width > 64 || d.count != 1 || img.objRt[o].slot == kNone32 || isDerived(o) || cycles->perLane[o] || img.accessVarWatch.contains(o)) return false;
     for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s)
       if (s->target >= img.plan.groups.size() ? !fusing : s->target >= (img.plan.wide() ? 31u : 32u)) return false;
     for (const dig::Plan::Fan* f = img.plan.objFan.begin(o); f != img.plan.objFan.end(o); ++f)
@@ -777,20 +782,34 @@ struct Gen {
     if (s != end) unless(eq0(And(v.b, c64(1))), pc, *back);
     LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
     LLVMValueRef changed = ne0(Or(Xor(oa, v.a), Xor(ob, v.b)));
+    if (var.input != kNone32 && named(o))
+      unless(LLVMBuildNot(B(), LLVMBuildAnd(B(), changed, ne0(LLVMBuildZExt(B(), LLVMBuildAnd(B(), get(x.i32, e.unsettled), x.ci32(1u << var.input), ""), x.i64, "")), ""), ""), pc, *back);
+    LLVMValueRef woken = nullptr;
+    if (s != end) {
+      uint32_t masks[3] = {0, 0, 0};
+      for (; s != end; ++s) masks[s->edge] |= 1u << s->target;
+      LLVMValueRef from = ne0(And(oa, c64(1))), to = ne0(And(v.a, c64(1)));
+      woken = x.ci32(0);
+      LLVMValueRef when[3] = {changed, LLVMBuildAnd(B(), LLVMBuildNot(B(), from, ""), to, ""), LLVMBuildAnd(B(), from, LLVMBuildNot(B(), to, ""), "")};
+      for (int i = 0; i < 3; ++i)
+        if (masks[i]) woken = LLVMBuildOr(B(), woken, LLVMBuildSelect(B(), when[i], x.ci32(masks[i]), x.ci32(0), ""), "");
+      LLVMValueRef p = get(x.i32, e.pending);
+      uint32_t nets = 0;
+      for (auto& [o1, v1] : e.vars)
+        if (v1.input != kNone32 && img.plan.toLogic(o1)) nets |= 1u << v1.input;
+      if (nets && !img.plan.late) {   // one group, then the logic, then another group: `netFirst` knows two orders only
+        LLVMValueRef between = ne0(LLVMBuildZExt(B(), LLVMBuildAnd(B(), get(x.i32, e.unsettled), x.ci32(nets), ""), x.i64, ""));
+        LLVMValueRef more = ne0(LLVMBuildZExt(B(), LLVMBuildAnd(B(), woken, LLVMBuildNot(B(), p, ""), ""), x.i64, ""));
+        LLVMValueRef late = LLVMBuildAnd(B(), ne0(LLVMBuildZExt(B(), p, x.i64, "")), LLVMBuildICmp(B(), LLVMIntEQ, get(x.i32, e.netFirst), x.ci32(0), ""), "");
+        unless(LLVMBuildNot(B(), LLVMBuildAnd(B(), LLVMBuildAnd(B(), between, more, ""), late, ""), ""), pc, *back);
+      }
+    }
     if (var.input != kNone32 && img.plan.toLogic(o)) {
       LLVMValueRef first = LLVMBuildAnd(B(), changed, LLVMBuildICmp(B(), LLVMIntEQ, get(x.i32, e.pending), x.ci32(0), ""), "");
       if (!img.plan.late) set(e.netFirst, LLVMBuildOr(B(), get(x.i32, e.netFirst), LLVMBuildZExt(B(), first, x.i32, ""), ""));
     }
     if (var.input != kNone32) set(e.unsettled, LLVMBuildOr(B(), get(x.i32, e.unsettled), LLVMBuildSelect(B(), changed, x.ci32(1u << var.input), x.ci32(0), ""), ""));
-    if (s != end) {
-      uint32_t masks[3] = {0, 0, 0};
-      for (; s != end; ++s) masks[s->edge] |= 1u << s->target;
-      LLVMValueRef from = ne0(And(oa, c64(1))), to = ne0(And(v.a, c64(1))), woken = x.ci32(0);
-      LLVMValueRef when[3] = {changed, LLVMBuildAnd(B(), LLVMBuildNot(B(), from, ""), to, ""), LLVMBuildAnd(B(), from, LLVMBuildNot(B(), to, ""), "")};
-      for (int i = 0; i < 3; ++i)
-        if (masks[i]) woken = LLVMBuildOr(B(), woken, LLVMBuildSelect(B(), when[i], x.ci32(masks[i]), x.ci32(0), ""), "");
-      set(e.pending, LLVMBuildOr(B(), get(x.i32, e.pending), woken, ""));
-    }
+    if (woken) set(e.pending, LLVMBuildOr(B(), get(x.i32, e.pending), woken, ""));
     set(var.a, v.a), set(var.b, v.b);   // (vals: when the loop is left)
   }
   // The inputs reach the logic (net), or what the processes read themselves.

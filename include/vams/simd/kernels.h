@@ -51,6 +51,8 @@ struct Kernels {
   // First index i in [from, n) with bytes[i] == a or bytes[i] == b, else n. Used on the
   // token-kind column to find the next token that needs individual attention.
   size_t (*findEither)(const uint8_t* bytes, size_t from, size_t n, uint8_t a, uint8_t b);
+  // Bit i of `changed` (n / 64 + 1 words): whether the i-th of n words of eight bytes differs.
+  void (*differ)(const uint64_t* a, const void* b, size_t n, uint64_t* changed);
 };
 
 const Kernels& kernels();  // best for this CPU; $VAMSC_SIMD=scalar|sse2|avx2|avx512 overrides

@@ -2,10 +2,10 @@
 // in the ids they use have one shape, so one function can serve them (src/backend/digital_codegen.cpp)
 // and one batch can run them (src/dig/plan.cpp).
 #pragma once
+#include <algorithm>
 #include <bit>
 #include <initializer_list>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "vams/dig/kernel.h"
@@ -62,17 +62,61 @@ struct Canon {
   const std::vector<uint8_t>* marks = nullptr;   // per object: what else the generator distinguishes
   std::string key;
   std::vector<uint32_t> objs, lvals, exprs, scopes, routines;
-  std::unordered_map<uint32_t, uint32_t> objN, lvalN, exprN, scopeN, routineN;
+  // The place of each id in its list; emptied at once, for one key after the other.
+  class Names {
+   public:
+    const uint32_t* find(uint32_t id) const {
+      const uint32_t mask = static_cast<uint32_t>(cells_.size()) - 1;
+      for (uint32_t at = hash(id) & mask; !cells_.empty() && cells_[at].round == round_; at = (at + 1) & mask)
+        if (cells_[at].id == id) return &cells_[at].n;
+      return nullptr;
+    }
+    uint32_t place(uint32_t id, uint32_t n, bool& isNew) {   // n if it had none
+      if (2 * used_ >= cells_.size()) grow();
+      const uint32_t mask = static_cast<uint32_t>(cells_.size()) - 1;
+      uint32_t at = hash(id) & mask;
+      while (cells_[at].round == round_ && cells_[at].id != id) at = (at + 1) & mask;
+      isNew = cells_[at].round != round_;
+      if (isNew) cells_[at] = {id, n, round_}, ++used_;
+      return cells_[at].n;
+    }
+    void clear() { ++round_, used_ = 0; }
+
+   private:
+    struct Cell {
+      uint32_t id = 0, n = 0, round = 0;
+    };
+    static uint32_t hash(uint32_t id) { return (id * 0x9E3779B1u) >> 8; }
+    void grow() {
+      std::vector<Cell> old(std::max<size_t>(32, 2 * cells_.size()));
+      old.swap(cells_);
+      const uint32_t mask = static_cast<uint32_t>(cells_.size()) - 1;
+      for (const Cell& c : old) {
+        if (c.round != round_) continue;
+        uint32_t at = hash(c.id) & mask;
+        while (cells_[at].round == round_) at = (at + 1) & mask;
+        cells_[at] = c;
+      }
+    }
+    std::vector<Cell> cells_;
+    uint32_t round_ = 1, used_ = 0;
+  };
+  Names objN, lvalN, exprN, scopeN, routineN;
   explicit Canon(const Kernel& k, bool withSlots = true) : img(k), slots(withSlots) {}
+  void clear() {
+    key.clear();
+    for (std::vector<uint32_t>* v : {&objs, &lvals, &exprs, &scopes, &routines}) v->clear();
+    for (Names* n : {&objN, &lvalN, &exprN, &scopeN, &routineN}) n->clear();
+  }
 
   void u32(uint32_t v) { key.append(reinterpret_cast<const char*>(&v), 4); }
   void u64(uint64_t v) { key.append(reinterpret_cast<const char*>(&v), 8); }
   // Several at once: a key is made for every process and assignment of the design.
   void put(std::initializer_list<uint32_t> v) { key.append(reinterpret_cast<const char*>(v.begin()), 4 * v.size()); }
-  static bool fresh(std::unordered_map<uint32_t, uint32_t>& m, std::vector<uint32_t>& list, uint32_t id, uint32_t& n) {
-    auto [it, isNew] = m.try_emplace(id, static_cast<uint32_t>(list.size()));
+  static bool fresh(Names& m, std::vector<uint32_t>& list, uint32_t id, uint32_t& n) {
+    bool isNew;
+    n = m.place(id, static_cast<uint32_t>(list.size()), isNew);
     if (isNew) list.push_back(id);
-    n = it->second;
     return isNew;
   }
   void dim(uint32_t at) {

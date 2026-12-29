@@ -234,9 +234,15 @@ struct Unroller {
 
 bool unrollLoops(const Kernel& k, const Code& c, Code& out, Rewriter* edit) {
   out = Code();
+  const uint32_t last = static_cast<uint32_t>(c.ins.size()) - 1;   // `always @(...) body`: 0 waits, the last jumps back to it
+  bool asIs = true;   // registers alone: no loop, and nothing that is known on the way
+  for (uint32_t pc = 1; pc < last && asIs; ++pc) asIs = c.ins[pc].op == SOp::AssignNB || ((c.ins[pc].op == SOp::Jump || c.ins[pc].op == SOp::JumpIfNot) && c.ins[pc].a > pc && c.ins[pc].a <= last);
+  if (asIs) {
+    out.ins = c.ins;
+    return true;
+  }
   Unroller u(k, c, out);
   u.edit = edit;
-  const uint32_t last = static_cast<uint32_t>(c.ins.size()) - 1;   // `always @(...) body`: 0 waits, the last jumps back to it
   for (uint32_t pc = 1; pc < last; ++pc) {
     const Instr& in = c.ins[pc];
     if (in.op == SOp::Jump && in.a <= pc) {

@@ -58,6 +58,15 @@ TEST(simd_every_kernel_variant_matches_the_scalar_reference) {
       }
     }
   }
+  // Words that differ, at every length around the bitmap's words.
+  std::vector<uint64_t> is(200), was(200), one(4), two(4);
+  for (size_t n = 0; n < 199; ++n) {
+    for (size_t i = 0; i < 200; ++i) is[i] = rng(), was[i] = rng() % 4 ? is[i] : is[i] ^ uint64_t(1) << rng() % 64;
+    for (const simd::Kernels* k : simd::usableKernels()) {
+      k->differ(is.data() + 1, was.data() + 1, n, one.data()), ref.differ(is.data() + 1, was.data() + 1, n, two.data());
+      for (size_t w = 0; w <= n / 64; ++w) CHECK_EQ(one[w], two[w]);
+    }
+  }
   // A long input: many stripes, so the hash's periodic scramble is exercised.
   std::string big = randomText(rng, 70000);
   for (const simd::Kernels* k : simd::usableKernels())

@@ -134,7 +134,7 @@ std::vector<uint8_t> Planner::inLoops(const std::vector<std::vector<uint32_t>>& 
   return in;
 }
 
-void Planner::order(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense) {
+void Planner::order() {
   struct Node {
     Plan::Unit unit;
     std::vector<Bits> in, out, also;  // also: read, without waking it
@@ -410,7 +410,7 @@ void Planner::order(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>
   pack(byCell, p.cellFan);
 }
 
-void Planner::groups(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense) {
+void Planner::groups() {
   using List =
       std::pair<std::vector<std::pair<uint32_t, uint8_t>>, uint64_t>;  // the edges, and the delay of what they write
   std::map<List, uint32_t> byList;

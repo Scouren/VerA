@@ -6,7 +6,8 @@
 //   nobody sees
 //   2. gates and shared nets     plan_nets.cpp      become assignments
 //   3. what is read and written  plan_reads.cpp     a Body for each process, bit by bit
-//   4. the modes                 plan.cpp           group, sweep, exact, thread: until nothing changes any more
+//   4. the modes                 plan_modes.cpp     group, sweep, exact, thread: until nothing changes any more
+//                                plan.cpp           who may share a variable with whom
 //   5. the order                 plan_order.cpp     units of the sweep, groups, who marks and who wakes whom
 #pragma once
 #include <algorithm>
@@ -105,6 +106,7 @@ struct Body {
 };
 
 struct Planner {
+  using Senses = std::vector<std::vector<std::pair<uint32_t, uint8_t>>>;
   Kernel& k;
   Plan& p;
   std::vector<int8_t> known;  // per expression: fusable (1), not (0), not asked (-1)
@@ -186,6 +188,7 @@ struct Planner {
   // ---- the plan ----
   std::vector<Body> bodies;       // per process that has one
   std::vector<Code> flat;         // ... its code with the loops written out
+  Senses sense;                   // ... what it waits for: (object, edge)
   std::vector<const char*> why;   // per process: it runs by events (VAMSC_DIG_STATS=3)
   std::vector<Plan::Keep> keeps;  // per process of the sweep: what its text says that it may keep (Plan::keepOf: what
                                   // of that the kernels can hold)
@@ -204,7 +207,7 @@ struct Planner {
   bool assignOk(uint32_t id);
 
   // Every variable the statements of `c` read.
-  void markReads(const Code& c, std::vector<uint8_t>& read, bool skip);
+  void markReads(const Code& c, std::vector<uint8_t>& read) const;
 
   // Whether something dumps the variables, those of functions and tasks too (18.1.2): 1 from before the first call on,
   // that is with a $dumpvars that an `initial` comes to before it waits; 2 perhaps later: what the last call left has
@@ -257,14 +260,50 @@ struct Planner {
   void simplify();
   bool known1(uint32_t id, uint64_t& v) const;  // the value of a constant without x or z that fits
 
+  // ---- which way everything runs (plan_modes.cpp) ----
+  void chooseModes();
+  bool drivenOnce(uint32_t o) const;
+  void sweepAssigns();
+  void tellAssigns();
+  void classify(uint32_t i);
+  bool isLogic(uint32_t i);
+  bool inPlan(uint32_t i) const { return p.mode[i] == Plan::Mode::Group || p.mode[i] == Plan::Mode::Sweep; }
+  // What runs beside the plan: threads, tasks and functions.
+  std::vector<uint8_t> isProcCode;    // per code: a process's (else a task's or a function's)
+  std::vector<uint8_t> threadWrites;  // per object
+  void targets(uint32_t lval, std::vector<uint32_t>& out) const;
+  std::vector<uint32_t> written(const Code& c, size_t first = 0) const;
+  bool comesBack(const Code& c) const;
+  size_t afterWait(const Code& c) const;
+  template <class Fn>
+  void eachBeside(Fn&& fn) const;
+  void findThreads();
+  void findEarly();
+  // Who writes and who reads each variable, among the processes that the plan would run.
+  static constexpr uint32_t kLogic = 1u << 31;  // readers from here on: assignments of the sweep ...
+  static constexpr uint32_t kOther = kNone32;   // ... and anybody else
+  struct Users {
+    Lists<std::pair<uint32_t, Bits>> writers;  // (process, what)
+    Lists<uint32_t> readers;                   // processes, or kLogic + an assignment, or kOther
+    explicit Users(size_t objects);
+    void read(uint32_t o, uint32_t who);
+  };
+  Users findUsers() const;
+  bool seesTwice(uint32_t i, const Users& users);
+  bool scratch(uint32_t o, const Users& users);
+  bool fits(uint32_t i, const Users& users);
+  void settleModes();
+  void tellModes() const;
+  void sweepLate();
+
+  // ---- who may share a variable (plan.cpp) ----
   // Two clocked processes write one variable or memory with `<=`: at the same edges, with the same delay: they are then
   // run in the order of the text (groups), and the last one stands.
-  using Senses = std::vector<std::vector<std::pair<uint32_t, uint8_t>>>;
-  bool atOnce(uint32_t i, uint32_t j, const Senses& sense, bool mayPrint = false) const;  // mayPrint: j
-  bool inTurn(uint32_t i, uint32_t j, uint32_t obj, const Senses& sense) const;
+  bool atOnce(uint32_t i, uint32_t j, bool mayPrint = false) const;  // mayPrint: j
+  bool inTurn(uint32_t i, uint32_t j, uint32_t obj) const;
   // Two clocks, one memory: when both come in one time step, their writes are done as the clocks came
   // (vd_component::ordered). Not from one clock's edge: that would wake both at once.
-  bool twoClocks(uint32_t i, uint32_t j, uint32_t obj, const Senses& sense) const;
+  bool twoClocks(uint32_t i, uint32_t j, uint32_t obj) const;
   // A clocked process writes a variable with `=`: its value is there before those that `<=` gives. Nobody can tell if
   // only processes of the same edges read it, or a net that hangs on it: they run before the logic settles, and those
   // that come after it in the text stand in one process with it (join). Nor if processes of other edges do, as long as
@@ -272,36 +311,30 @@ struct Planner {
   // before what `<=` writes at that edge is there: only if they do not read that.
   using Pairs = std::set<std::pair<uint32_t, uint32_t>>;  // of processes
   Pairs apart;
-  bool sameEdge(uint32_t i, uint32_t j, const Senses& sense) const;
+  bool sameEdge(uint32_t i, uint32_t j) const;
   // The clocked processes behind what process r reads, or behind its clocks too, over the nets.
-  std::set<uint32_t> behind(uint32_t r, const Lists<std::pair<uint32_t, Bits>>& writers,
-                            const Senses* sense = nullptr) const;
-  static constexpr uint32_t kLogic = 1u << 31;  // readers from here on: assignments of the sweep ...
-  static constexpr uint32_t kOther = kNone32;   // ... and anybody else
-  bool unseen(uint32_t obj, uint32_t by, const Senses& sense, const Lists<uint32_t>& readers,
-              const Lists<std::pair<uint32_t, Bits>>& writers);
-  bool own1(uint32_t i, const Senses& sense, const Lists<std::pair<uint32_t, Bits>>& writers)
-      const;  // some clock of it is made by the plan's processes or logic
+  std::set<uint32_t> behind(uint32_t r, const Users& users, bool clocksToo = false) const;
+  bool unseen(uint32_t obj, uint32_t by, const Users& users);
+  bool own1(uint32_t i, const Users& users) const;  // some clock of it is made by the plan's processes or logic
   // Logic that writes with `<=`: its values come after everything else that is active then, and that is how groups see
   // them that are woken in the same time step: they go before the sweep (Plan::late). So the clocks of all who read
   // them have to be such as move before anything has settled, and nobody else may look in the middle of a time step.
-  bool staysLate(uint32_t i, const Senses& sense, const Lists<uint32_t>& readers) const;
+  bool staysLate(uint32_t i, const Users& users) const;
   // Clocked processes of the same edges of which one writes with `=` what another reads or writes become one, their
   // statements in the order of the text: what stands behind the assignment reads the new value (11.4.2 leaves the order
   // open; it is that of the processes that are run one by one).
-  void join(Senses& sense, const std::vector<uint8_t>& isProcCode, const std::vector<uint8_t>& threadReads);
+  void join();
 
   void build();
 
   // An `always` whose event control names only what nothing writes after time 0 has settled: the inputs of a module
   // that nobody connects, or that are tied to constants. Processes start after that, so it never runs.
-  void never(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense);
+  void never();
 
   // The loops of a thread that only drive a clock (Plan::Clock).
   void clocks(uint32_t code);
 
-  void observe(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense,
-               const std::vector<uint8_t>& isProcCode);
+  void observe();
 
   // The logic that node i reads comes from variables of clocked processes, which nobody else writes: then it is
   // evaluated for every value they take, one after the other, and a kernel can keep its value as it keeps theirs.
@@ -345,9 +378,9 @@ struct Planner {
   // The units: those with an event each in the order they were bound, then the others in dependency
   // order (longest path from the inputs; a loop is entered at its first member), equal shapes
   // of one level next to each other.
-  void order(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense);
+  void order();
 
-  void groups(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense);
+  void groups();
 };
 
 }  // namespace vams::dig::planning

@@ -72,7 +72,7 @@ if [ -n "$quick" ]; then
   done
   # (a minute each under the sanitizers: ./check.sh --sanitize has them)
   t python3 tools/hostile.py --vamsc "$dir/vamsc" --sanitized --skip "macro_doubles|generate_endless"
-  for kind in exprs clocks races benches functions instances designs blocks buses habits; do
+  for kind in exprs clocks races benches functions instances designs blocks buses habits lists; do
     t python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds "$seed..$seed" --no-programs
   done
   t python3 tools/mutate.py --vamsc "$dir/vamsc" --seeds "$((seed * 40))..$((seed * 40 + 39))" -j "$jobs"
@@ -131,7 +131,7 @@ fi
 echo "== digital designs against the standard's rules (tools/digital_fuzz.py, tools/verilog_model.py)"
 if command -v python3 > /dev/null 2>&1; then
   # designs and blocks: large clocked designs, the ones that reach the kernels of digital_cycle.cpp.
-  for kind in exprs clocks races benches functions instances designs blocks buses; do
+  for kind in exprs clocks races benches functions instances designs blocks buses lists; do
     t python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
   done
   t python3 tools/expression_fuzz.py --vamsc "$dir/vamsc" --seeds 1..40 -j "$jobs"   # analog against digital

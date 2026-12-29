@@ -105,6 +105,23 @@ size_t findEither(const uint8_t* bytes, size_t from, size_t n, uint8_t a, uint8_
   return n;
 }
 
+void differ(const uint64_t* a, const void* b, size_t n, uint64_t* changed) {
+  using U64 = Vec<uint64_t>;
+  const char* const p = static_cast<const char*>(b);
+  for (size_t at = 0; at <= n; at += 64) {
+    uint64_t m = 0;
+    const size_t end = n - at < 64 ? n - at : 64;
+    size_t i = 0;
+    for (; i + U64::size() <= end; i += U64::size()) m |= bits(load<U64>(a + at + i) != load<U64>(p + 8 * (at + i))) << i;
+    for (; i < end; ++i) {
+      uint64_t is;
+      std::memcpy(&is, p + 8 * (at + i), 8);
+      m |= static_cast<uint64_t>(a[at + i] != is) << i;
+    }
+    changed[at / 64] = m;
+  }
+}
+
 // ---- content hash ------------------------------------------------------------------------------
 // Eight independent 64-bit lanes over 64-byte stripes, in the style of XXH3's long-input
 // loop: each lane adds a 32x32->64 product of (data ^ key) and the raw word of the next
@@ -153,6 +170,6 @@ uint64_t hash(const void* data, size_t n, uint64_t seed) {
 }  // namespace
 
 extern const Kernels VAMS_CAT(kKernels_, VAMS_SIMD_VARIANT);
-const Kernels VAMS_CAT(kKernels_, VAMS_SIMD_VARIANT) = {VAMS_STR(VAMS_SIMD_VARIANT), static_cast<unsigned>(W), classify, countByte, lineStarts, hash, findEither};
+const Kernels VAMS_CAT(kKernels_, VAMS_SIMD_VARIANT) = {VAMS_STR(VAMS_SIMD_VARIANT), static_cast<unsigned>(W), classify, countByte, lineStarts, hash, findEither, differ};
 
 }  // namespace vams::simd

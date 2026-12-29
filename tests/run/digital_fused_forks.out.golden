@@ -1,0 +1,9 @@
+715 676c3474 late 6 ends 4 both 13
+1505 1e3cd868 late 14 ends 6 both 25
+2275 d5a24a66 late 21 ends 9 both 38
+2925 7cabeb5e late 25 ends 15 both 50
+2988 3e55f5af both 12250
+3135 i 14 both 12256
+3180 3e55f5af 12257
+--- diagnostics ---
+$finish in top at time 3180 (time unit 1ns)

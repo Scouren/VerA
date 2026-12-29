@@ -111,7 +111,7 @@ instructions mixed800/lower 12692576
 instructions mixed800/opt 12902788
 instructions mixed800/parse 1650229
 instructions mixed800/pp 419207
-instructions mixed800/sema 24691095
+instructions mixed800/sema 25712936
 instructions models/elab 1052932
 instructions models/hier 330016
 instructions models/items 450201

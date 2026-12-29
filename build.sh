@@ -86,7 +86,7 @@ for source in runtime/*.c runtime/*.cpp; do
   compile "$(name_of "$source")" "$source" $hidden
 done
 compile tools_vamsc tools/vamsc/main.cpp "-DVAMS_STDLIB_DIR='\"$root/stdlib\"'"
-tr '\n' '\0' < "$out/jobs" | xargs -0 -n 1 -P "$jobs" sh -c
+[ ! -s "$out/jobs" ] || tr '\n' '\0' < "$out/jobs" | xargs -0 -n 1 -P "$jobs" sh -c
 
 for variant in $variants; do dig="$dig simd_$variant"; done
 for part in lib main mixed program; do dig="$dig runtime_vams_dig_$part"; done

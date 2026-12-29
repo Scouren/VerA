@@ -8,6 +8,7 @@
 #include "flattener.h"
 #include "source_facts.h"
 #include "spice.h"
+#include "vams/sema/sema.h"
 
 namespace vams::hier {
 
@@ -405,10 +406,52 @@ void recordInstances(Compilation& c, const elab::Design& d, const Flattener& f) 
     if (auto it = index.find(scope); it != index.end()) c.flatOrigins.emplace_back(token, it->second);
 }
 
+// `default_transition (LRM 10.3) holds for the transition filters after it in the source. A module of the source is
+// copied to where its instances stand: each filter whose default is another one than that of the filter before it gets
+// a mark.
+void keepDefaultTransitions(const Compilation& c, TokenStream& flat) {
+  using Mark = TokenStream::Mark;
+  const std::vector<Mark>& marks = c.tokens.marks;
+  if (std::ranges::none_of(marks, [](const Mark& m) { return m.kind == Mark::DefaultTransition; })) return;
+  const auto isFilter = [&](const TokenStream& ts, uint32_t t) {
+    return tokenText(ts, c.sm, t) == "transition";
+  };
+  const Mark none{Mark::FlatTransition, 0, 0, 0};
+  std::unordered_map<uint32_t, Mark> defaults;  // by the location of the filter
+  Mark now = none;
+  auto next = marks.begin();
+  for (uint32_t t = 0; t < c.tokens.size(); ++t) {
+    for (; next != marks.end() && next->token <= t; ++next) {
+      if (next->kind == Mark::Resetall) now = none;
+      if (next->kind == Mark::DefaultTransition) now.a = next->a, now.b = next->b;
+    }
+    if (isFilter(c.tokens, t)) defaults[c.tokens.loc(t).raw] = now;
+  }
+  Mark last = none;
+  for (uint32_t t = 0; t < flat.size(); ++t) {
+    if (!isFilter(flat, t)) continue;
+    const auto found = defaults.find(flat.loc(t).raw);
+    if (found == defaults.end() || (found->second.a == last.a && found->second.b == last.b)) continue;
+    last = found->second;
+    last.token = t;
+    flat.marks.push_back(last);
+  }
+}
+
+// The directive stands outside modules (LRM 10.3): sema looks at a module as it is written, here it no longer is.
+void checkDefaultTransitions(Compilation& c) {
+  for (uint32_t item : c.ast.list(NodeId(0))) {
+    NodeId n(item);
+    while (c.ast.kind(n) == NodeKind::Attributed) n = c.ast.rhsNode(n);
+    if (c.ast.kind(n) == NodeKind::Module) reportDefaultTransitionsIn(c.tokens, c.sm, c.ast, n, c.diags);
+  }
+}
+
 }  // namespace
 
 void flatten(Compilation& c) {
   collectShapeNames(c);
+  checkDefaultTransitions(c);
   for (NodeKind k : {NodeKind::Instance, NodeKind::GenFor, NodeKind::GenIf, NodeKind::GenCase, NodeKind::Defparam,
                      NodeKind::Paramset})
     c.shapedByParams |= c.ast.mayHave(k) && std::ranges::contains(c.ast.nodes.column<Ast::Kind>(), k);
@@ -476,6 +519,7 @@ void flatten(Compilation& c) {
     c.flatInstances.clear();
     if (c.options.vpiAccess) recordInstances(c, el.design, f);
   }
+  keepDefaultTransitions(c, flat);
   c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   if (c.options.vpiAccess) {  // the VPI's object model reads the design as written (src/vpi/analog_host.cpp)
     c.sourceTokens = std::make_shared<TokenStream>(std::move(c.tokens));

@@ -319,7 +319,7 @@ void Analyzer::runModule(NodeId node, uint64_t stableId) {
   m_.name = sym(mv.nameToken());
   m_.node = node;
   m_.stableId = stableId;
-  checkDirectives(mv);
+  reportDefaultTransitionsIn(c_.ts, c_.sm, ast_, node, c_.diags);
   // A port is a name, or a port expression: `{a, b}`, `.ext(inner)`, `.ext()`, or blank
   // (LRM 6.5.1, A.1.3): the nets it names are ports.
   if (mv.portList().valid())
@@ -383,17 +383,6 @@ void Analyzer::moduleItem(NodeId n) {
     case NodeKind::ContinuousAssign: continuousAssign(n); break;
     default: unimplemented(n); break;
   }
-}
-
-// LRM 10.3: `default_transition stands outside modules.
-void Analyzer::checkDirectives(const ModuleView& mv) {
-  for (const TokenStream::Mark& m : c_.ts.marks)
-    if (m.kind == TokenStream::Mark::DefaultTransition && m.token > ast_.firstToken(m_.node) &&
-        m.token <= ast_.lastToken(m_.node))
-      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(m.token))
-          .arg("the `default_transition directive")
-          .arg("a module")
-          .label("the directive before this token is inside module `" + std::string(text(mv.nameToken())) + "`");
 }
 
 // An erroneous statement is left out of the program: without a diagnostic it would vanish.
@@ -508,6 +497,18 @@ void analyzeModule(SemaContext& ctx, const HGlobals& globals, NodeId moduleNode,
   out.takeExact(work);
   constexpr uint32_t kKeptExprs = 1u << 16;  // one huge module does not hold its memory for the rest of the run
   if (out.exprs.size() > kKeptExprs) work = HModule();
+}
+
+void reportDefaultTransitionsIn(const TokenStream& ts, const SourceManager& sm, const Ast& ast, NodeId module,
+                                DiagSink& diags) {
+  for (const TokenStream::Mark& m : ts.marks)
+    if (m.kind == TokenStream::Mark::DefaultTransition && m.token > ast.firstToken(module) &&
+        m.token <= ast.lastToken(module))
+      diags.report(DiagId::SemaWrongContext, DiagSpan::token(m.token))
+          .arg("the `default_transition directive")
+          .arg("a module")
+          .label("the directive before this token is inside module `" +
+                 std::string(identName(tokenText(ts, sm, ast.mainToken(module)))) + "`");
 }
 
 }  // namespace vams

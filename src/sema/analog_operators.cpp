@@ -131,7 +131,7 @@ void Analyzer::applyDefaultTransition(ScratchVec<uint32_t>& ids, uint32_t tok, N
   for (const TokenStream::Mark& m : c_.ts.marks) {
     if (m.token > tok) break;
     if (m.kind == TokenStream::Mark::Resetall) d = 0.0;
-    if (m.kind == TokenStream::Mark::DefaultTransition)
+    if (m.kind == TokenStream::Mark::DefaultTransition || m.kind == TokenStream::Mark::FlatTransition)
       d = std::bit_cast<double>(static_cast<uint64_t>(static_cast<uint32_t>(m.a)) |
                                 static_cast<uint64_t>(static_cast<uint32_t>(m.b)) << 32);
   }

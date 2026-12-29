@@ -61,6 +61,9 @@ struct SemaContext {
 };
 
 void analyzeGlobals(SemaContext& ctx, HGlobals& out);
+// LRM 10.3: `default_transition stands outside modules.
+void reportDefaultTransitionsIn(const TokenStream& ts, const SourceManager& sm, const Ast& ast, NodeId module,
+                                DiagSink& diags);
 void analyzeModule(SemaContext& ctx, const HGlobals& globals, NodeId moduleNode, uint64_t stableId, HModule& out);
 
 }  // namespace vams

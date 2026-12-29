@@ -27,6 +27,7 @@ struct TokenStream {
       UnconnectedDrive,  // a: TokenKind::KwPull0 or KwPull1
       NoUnconnectedDrive,
       DefaultTransition,  // the time in seconds, a double: a its low half, b its high half
+      FlatTransition,     // the same for the `transition` at `token` in a flattened module (hier/flatten.h)
       DefaultDiscipline,  // a, b: indexes into markTexts of the discipline and the qualifier (-1: none);
                           // a = -1: the bare directive, which clears every default
       KeywordSet,         // a: the set in force (keywordSetNumber, base/language.h)

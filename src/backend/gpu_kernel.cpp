@@ -168,8 +168,8 @@ class ImageBuilder {
   void entry(const std::string& name, LLVMValueRef lane, Form form) {
     const bool host = kind_ == GpuTarget::Host;
     std::vector<LLVMTypeRef> types;
-    if (host) types.push_back(x.i64);  // host: (first, count, ...): what threads first .. first + count - 1 do
-    types.insert(types.end(), {x.i64, x.i64});
+    types.reserve(16);                  // (GCC 13 warns of the copy that a growing vector would make)
+    types.assign(host ? 3 : 2, x.i64);  // host: (first, count, ...): what threads first .. first + count - 1 do
     if (form == Form::Setup)
       types.insert(types.end(), {x.ptr, x.ptr, x.f64, x.ptr, x.ptr});  // P, card, temperature, temperatures, cache
     else {

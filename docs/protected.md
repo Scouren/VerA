@@ -43,7 +43,7 @@ vamsc provides no encryption service: an encryption envelope (`` `pragma protect
   text through `protect::Protector`, puts the cleartext in a virtual file `<protected>`
   marked with `SourceManager::markProtected(file, envelope)`, records viewports with
   `addViewport`, and preprocesses it (macros from outside the envelope expand in it).
-* **Diagnostics** (`src/diag/render.cpp`, `redactProtected`): a diagnostic whose primary
+* **Diagnostics** (`src/diag/render.cpp`, `inProtected`): a diagnostic whose primary
   location is in protected text (directly, or through a macro call made there) keeps its
   code and severity, but its message becomes "in protected text (the details are
   withheld ...)" and it points at the envelope's `begin_protected`; labels, notes and fix-its

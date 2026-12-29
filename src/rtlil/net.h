@@ -7,7 +7,7 @@
 // take operands already sized and signed by the elaborator (IEEE 1364-2005 5.4, 5.5).
 //
 // `x` in a constant is "any value": where Verilog's result is x, a folded signal may hold
-// something else (docs/notes/rtlil.md, "What equal means"). `z` is kept only through
+// something else (docs/rtlil.md, "What equal means"). `z` is kept only through
 // multiplexers, where tristate drivers look for it.
 #pragma once
 #include <cstdint>

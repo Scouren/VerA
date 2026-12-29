@@ -1,4 +1,4 @@
-// The Verilog designs the digital simulator is measured on (docs/notes/digital-dod.md),
+// The Verilog designs the digital simulator is measured on (docs/digital.md),
 // printed by `vamsc-bench --source dig-<kind>:N:CYCLES`.
 //
 //   dig-lfsr    N 32-bit LFSRs: one register and one output port each

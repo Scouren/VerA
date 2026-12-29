@@ -705,7 +705,7 @@ Watcher::Build Watcher::build() {
   b.status = all.errors ? 1 : 0;
   // The queries know flat analog modules. A design with a hierarchy, and every output, is compiled
   // by the batch pipeline, which takes the machine code of each unit that did not change
-  // from the object cache (docs/notes/objcache.md). The files of a Verilog design are one
+  // from the object cache (docs/backend.md). The files of a Verilog design are one
   // compilation unit (a macro of the first is known in the second): the batch pipeline has the say.
   const bool verilog = languageFor(options_, options_.inputs[0]) == Language::Verilog;
   if (verilog || (all.errors == 0 && (options_.emit != EmitKind::None || options_.run || all.hierarchy))) {

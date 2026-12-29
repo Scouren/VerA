@@ -2,7 +2,7 @@
 // ciphers and digests, the key provider and the interpreter of protect pragmas. The
 // preprocessor (src/pp/preprocessor.cpp) drives it; the lexer asks it which lines after a
 // `pragma protect ..._block are encoded data (encodedDataEnd). Everything here is the C++
-// standard library only. docs/notes/protect.md has the profile it implements.
+// standard library only. docs/protected.md has the profile it implements.
 #pragma once
 #include <array>
 #include <cstdint>

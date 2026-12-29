@@ -100,7 +100,7 @@ struct AmirModule {
   //   param_set P, v
   //   param_check P, <lo <(=) v <(=) hi>          (if P has a range)
   // and then `ret`. It is run once per card; the main body's `param P` reads the values it
-  // set. Strings are handles as in the main body. See docs/notes/lang-analog.md.
+  // set. Strings are handles as in the main body. See docs/analog.md.
   std::vector<AmirModule> setup;
 };
 

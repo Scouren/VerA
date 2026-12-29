@@ -108,7 +108,7 @@ struct Unit {
   // --fast-math: every floating-point instruction gets all fast-math flags. Otherwise none gets
   // any: arithmetic is strict IEEE and nothing is contracted, a derivative's neither, so that
   // eval_nodes, eval_nodes_batch, a GPU's kernel and the interpreter compute the same bits on
-  // every CPU and with every LLVM (docs/notes/mathlib.md, M2).
+  // every CPU and with every LLVM (docs/backend.md).
   LLVMValueRef fp(LLVMValueRef v) const {
     if (opt.fastMath && LLVMCanValueUseFastMathFlags(v)) LLVMSetFastMathFlags(v, LLVMFastMathAll);
     return v;
@@ -251,7 +251,7 @@ bool coldFunction(LLVMValueRef function);
 // parts are modules that compile next to each other; that their values go through memory costs nothing that counts.
 inline constexpr std::string_view kSetupFunction = "vamsc-setup";
 // A kernel of a digital design: cut from kCycleLimit instructions on, into parts of about kCycleChunk. The values it holds in registers are what makes it
-// fast, and it is many short blocks: up to there the cut saves no time (docs/notes/digital-cover.md).
+// fast, and it is many short blocks: up to there the cut saves no time (docs/digital.md).
 inline constexpr std::string_view kCycleFunction = "vamsc-cycle";
 inline constexpr size_t kCycleLimit = 150000, kCycleChunk = 2000;
 // Its version for values that may be unknown is two to six times as long: some designs stay in it (a register never given a value).
@@ -264,7 +264,7 @@ inline constexpr size_t kSplitLimit = 8000;  // instructions of a function that 
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td);
 // llvm_partition.cpp: the unit as modules, each as bitcode. Image 0 is what stays in the
 // unit's own module. The count and the contents depend on the unit only (never on -j).
-// The measurements behind the numbers (LLVM instructions of a unit) are in docs/notes/objcache.md.
+// The measurements behind the numbers (LLVM instructions of a unit) are in docs/backend.md.
 inline constexpr size_t kModuleTarget = 5000;  // a module of code
 inline constexpr size_t kWholeUnit = 8000;     // a smaller unit: all its code in one module
 inline constexpr size_t kDataApart = 1500;     // a smaller unit: one module, tables and code

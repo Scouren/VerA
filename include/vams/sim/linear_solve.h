@@ -1,6 +1,6 @@
 // The linear solve of the runners' Newton iterations (runner.cpp, mixed_runner.cpp) and of
 // their ac sweeps (small_signal.cpp): sparse LU, and dense elimination (dense_solve.h) for
-// systems without a clear solution. (Dense is not faster at any size: docs/notes/sim-run.md.)
+// systems without a clear solution. (Dense is not faster at any size.)
 //
 // The pattern of a system is the set of entries that were ever non-zero, so it depends on
 // values alone: `vamsc --run` and a compiled program, whose devices compute the same

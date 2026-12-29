@@ -5,7 +5,7 @@
     vamsc model.va --gpu=nvptx64 -o model.ptx                                 # the image alone
     vamsc model.va --gpu=amdgcn:gfx1100 -o model.hsaco                        # needs `ld.lld`
 
-**No GPU has run this yet.** What was and was not checked: `docs/notes/gpu.md`.
+**No GPU has run this yet.** What was and was not checked: `docs/gpu/README.md`.
 
 | Target | Image | Processor after the colon |
 |---|---|---|

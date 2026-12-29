@@ -5,7 +5,7 @@
  * included, claims the next chunk from a counter: a helper that does not come costs
  * nothing, as the caller then does all chunks itself. After a job helpers spin for about
  * 20 us and then sleep. Waking one costs 17 to 35 us, so the caller says whether the job is
- * worth it (docs/notes/sim-run.md).
+ * worth it (docs/analog.md).
  */
 #ifndef VAMS_POOL_H
 #define VAMS_POOL_H

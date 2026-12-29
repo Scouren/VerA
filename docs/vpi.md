@@ -35,7 +35,7 @@ An application may ask for anything of the source at any time. So a program made
 * who has the program can read the source; protected envelopes stay encrypted and need their key again;
 * a digital design runs its compiled bodies if the tables hash to those they were made for, but without the static schedule and the kernels,
   because every event is told of; an analog or mixed design is interpreted, no faster than `--run`;
-* every file the front end reads goes through `readSource` (`src/source/file_table.h`), so the program answers from its copy.
+* every file the front end reads goes through `readSource` (`include/vams/source/file_table.h`), so the program answers from its copy.
   What the *run* reads (`$readmemh`, SDF, `$fopen`) comes from the disk.
 
 A program made without these options contains none of this and refuses `--vpi`; so does every library.

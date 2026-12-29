@@ -57,7 +57,7 @@ std::string modelsSource(size_t lines) {
   return s;
 }
 
-// The sources the back end's measurements use (docs/notes/backend-perf.md), printed by
+// The sources the back end's measurements use (docs/backend.md), printed by
 // `--source`: an RC-diode ladder of N cells (one module flattened from N instances), and
 // N instances of a 32-bit LFSR on one clock for C cycles (the digital kernel).
 std::string ladderSource(size_t n) {

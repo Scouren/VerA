@@ -857,7 +857,7 @@ class Runner:
         """A VPI application of the suite (opt-in: --vpi-apps). The `.c` is
         untrusted code: it is built with the system C compiler into a shared
         object and loaded into `vamsc --run`, or with --via=exe into the
-        program compiled from the design (docs/notes/digital-vpi.md,
+        program compiled from the design (docs/vpi.md,
         "Running the suite's VPI applications"); both steps run in a scratch
         directory of their own, under the timeout and address-space limit of
         every other run, without a network (unshare -n). Returns

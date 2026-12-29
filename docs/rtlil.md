@@ -10,16 +10,15 @@ All of it is written, or nothing is and the exit status is 1.
 
 | where | what |
 |---|---|
-| `src/rtlil/design.cpp` | the modules and their names, `DesignGen::run`, the driver's entry `emitRtlil` |
-| `src/rtlil/module.cpp` | items, ports, gates, instances; nets and their drivers (`resolve`, `netRun`); clocks, enables, asynchronous controls (`finishClocked`) |
-| `src/rtlil/expr.cpp` | bound expressions, indices, assignment targets, memory addresses |
-| `src/rtlil/stmt.cpp` | statements: branches, `case`, loops, `disable`, calls, initial blocks, `$readmem` |
-| `src/rtlil/udp.cpp` | user-defined primitives |
-| `src/rtlil/net.*` | signals as chunks, hash-consed cells, folding, cofactors, values with holes |
+| `src/rtlil/design.cpp` | the modules and their names, the driver's entry `emitRtlil` |
+| `src/rtlil/module.cpp`, `nets.cpp`, `instances.cpp`, `primitives.cpp` | one module: ports and items; nets and their drivers; instances; gates and user-defined primitives |
+| `src/rtlil/process.cpp` | clocks, enables, asynchronous controls of a process |
+| `src/rtlil/expr.cpp`, `stmt.cpp` | expressions, indices, targets, memory addresses; statements, loops, calls, initial blocks |
+| `src/rtlil/net.cpp` | signals as chunks, hash-consed cells, folding, cofactors, values with holes |
 | `src/rtlil/write.cpp` | what is live, and the text |
 | `tools/rtlil_model.py` | a second reader: strict parser, rules of the cells, two- and four-state evaluator |
-| `tools/rtlil_check.py`, `tools/rtlil_gen.py` | co-simulation beside `vamsc --run`; random designs |
-| `tools/rtlil_yosys.py` (`.sh`) | Yosys: synthesis, and a proof against `read_verilog` of the same source |
+| `tools/rtlil_check.py`, `tools/rtlil_gen.py` | simulation beside `vamsc --run`; random designs |
+| `tools/rtlil_yosys.py` | Yosys: synthesis, and a proof against `read_verilog` of the same source |
 
 ## Finished cells, not processes
 
@@ -60,7 +59,9 @@ is the asynchronous value and the synchronous one, however the `if`s are written
 | array | `memory` with `$memrd` (asynchronous, `memory_dff` merges registers), `$memwr` with `PRIORITY` in the order of the statements, `$meminit` from initial blocks and `$readmem`. Registers instead: written without a clock or by an asynchronous reset, read after `=` in one process, only constant indices, attribute `mem2reg` |
 | initial value | attribute `init` on registers and latches; a variable nothing else assigns is a constant |
 | `z` in a driver | `$tribuf`, one per net and module |
-| several drivers | `wand`/`wor`: `$and`/`$or`; `tri0`/`tri1`, pull gates and other strengths: a multiplexer that ends in the weaker driver |
+| `{a, b} = v` | every index is evaluated first, then the parts are written, the left one last, as `--run` does |
+| several drivers | `wand`/`wor`: `$and`/`$or`; `tri0`/`tri1`, pull gates and other strengths: a multiplexer that ends in the weaker driver. An open input port keeps the pull of its type; one joined to a net that may be z is refused |
+| names | a name that two things would have (an escaped identifier spelled like an element or a block's variable) gets a suffix |
 | gates, `nmos`, `pmos`, `cmos` | logic, tristate buffers |
 | primitive | `$lut`; a latch or a flip-flop with set and reset, told from the table |
 | `(* blackbox *)` | ports and parameters, attribute `blackbox`; instances carry `parameter`s |
@@ -85,19 +86,16 @@ constant (warned of). `casez` and `casex` ignore the digits they ignore in the s
 
 ## Checked
 
-Runs of 22 and 23 December 2026; Yosys 0.72 (WebAssembly build). "Simulated": the netlist, evaluated by
-`tools/rtlil_model.py`, beside `vamsc --run` on random inputs, every signal with a name on both sides after every step.
+`check.sh` simulates every golden of `tests/rtlil/` and 60 random designs beside `--run`, and with Yosys installed proves the goldens
+equal to `read_verilog` of the source. Beyond that, December 2026, Yosys 0.72:
 
 | what | result |
 |---|---|
-| `tests/rtlil/`, 23 designs and 3 refusals | goldens; simulated (but two that are not meant to be: black boxes, ignored constructs) |
-| the same through Yosys | all 22 without unknown modules pass `hierarchy -check; proc; check -assert; synth; check -assert`; 11 proven equal to `read_verilog`; the others use what it does not read, `$pow`, or a construct listed below |
-| random designs, 1,000 (seeds 20000 to 20999) | 999 agree; in one the simulation compares an x (`0 ** -1`) with `!==`: the generator no longer writes that |
-| random designs through Yosys, 100 (seeds 100 to 139, 5000 to 5059) | all synthesise; 96 equal (3 of them in a bounded check of 12 steps), 4 undecided: out of time |
-| RV32I system (`tests/bench/rtl`) | simulated for 12,000 steps running its program; its core, ALU, decoder, register file, UART and timer proven equal; as a whole Yosys synthesises it with 16 words of memory and runs out of memory in the proof |
-| `digital_sources.cpp` (5 kinds), `tools/digital_rtl.py mix` (3 seeds of 24 blocks, about 4,000 cells) | simulated |
-| suite, Verilog fixtures | 591 of those the front end accepts are test benches with delays and are refused; of the modules inside them and the rest 146 simulated without a difference, 10 differ for a known reason: 9 registers that a timing check writes, and a latch made of gates, a loop the evaluator refuses. 218 more are written but end at time 0 or name no signal: checked as text only |
-| 50,000 lines, 28,701 cells, 8.6 MB of text | 0.21 s of processor time for the whole run (-O1 build), of which two thirds of the instructions are the emitter's |
+| random designs beside `--run`, more than 1,200 | no difference that is not explained above |
+| random designs through Yosys, 100 | all synthesise; 96 equal, 4 out of time |
+| RV32I system (`tests/bench/rtl`) | simulated for 12,000 steps running its program; its parts proven equal; as a whole the proof runs out of memory |
+| the conformance suite's Verilog | of the designs that are no test benches 146 simulated without a difference, 10 differ for a known reason (registers that a timing check writes, a latch made of gates) |
+| 50,000 lines, 28,701 cells | 0.21 s of processor time |
 
 Where Yosys' `read_verilog` and the standard differ (the netlist follows the standard; `--run` agrees):
 
@@ -115,9 +113,3 @@ block, or port expressions; those are compared with the simulation only.
 * `// synopsys full_case` and the like in comments are not read; the attributes are.
 * A memory written in one process and read by another at the same edge with `=` is a race that is not warned of.
 * A combinational loop in the source is written as it stands; `check` in Yosys finds it.
-
-## The old digital IR (DMIR)
-
-Gone (branch tests-lean, ABI 17): HIR -> DMIR -> `DigitalFn`, a two-state cycle model that a library had of a
-Verilog-AMS module whose digital processes do not touch its analog block. Such a module has the event-driven model
-now (`vams_digital`), as Verilog does: docs/notes/tests-lean.md.

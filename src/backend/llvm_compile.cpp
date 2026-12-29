@@ -84,7 +84,7 @@ LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel leve
 //   select(m, (a & ~C) | (b & C), a or b)   and   select(m, ((a ^ b) & C) ^ a, a or b)
 // (or with the arms the other way round) over 32- and 64-bit elements and a constant C, when the
 // target has AVX-512: wrong bits, no diagnostic (found by tools/digital_fuzz.py; which cases:
-// docs/notes/llvm-masked-merge.md). The same value as
+// docs/backend.md). The same value as
 // a ^ select(m, (a ^ b) & C, 0), where a passes through, is compiled right. The optimiser makes the
 // first form of the second, so that one is matched for safety only.
 struct BitMerge {
@@ -316,7 +316,7 @@ struct UnitRecord {
 // Functions that work on vectors wider than the 16 bytes a call keeps the stack aligned to: aligned
 // from the start. LLVM finds out about the slots of spilled vectors in register allocation, too late to
 // reserve the frame pointer that aligning takes, and then every spill and reload of 64 bytes touched two
-// cache lines (docs/notes/mathlib.md).
+// cache lines (docs/backend.md).
 void alignWideFrames(Unit& x) {
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
     size_t length = 0;

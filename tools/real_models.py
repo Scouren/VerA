@@ -14,7 +14,7 @@ Three stages, each skipped where its programs are missing:
             deviation of the curves and the Newton iterations of each
 
 The models are not part of vamsc: they are read where they are (--openvaf-src, --ext), and
-everything written goes to --keep (default: <ext>/rm). docs/notes/real-models.md has the results.
+everything written goes to --keep (default: <ext>/rm). docs/osdi.md has the results.
 Only the Python standard library is used.
 """
 import argparse
@@ -109,7 +109,7 @@ MODELS = [
 
 
 # What openvaf-r 25.x does its own way, written so that it does what the model says; the copies go
-# below --keep. docs/notes/real-models.md explains each.
+# below --keep. docs/osdi.md explains each.
 REWRITES = [
     # $vt with the constants of 2010; vamsc and disciplines.vams have those of 2018
     (r"\$vt\b(?:\s*\(\s*([^()]*)\))?", lambda m: "(1.380649e-23/1.602176634e-19*(%s))" % (m.group(1) or "$temperature")),
@@ -332,7 +332,7 @@ def main():
     ap.add_argument("--vary", default="30", help="cards with varied parameters")
     ap.add_argument("--keep", default="")
     ap.add_argument("--tsv", default="")
-    ap.add_argument("--from-tsv", default="", help="only print the table of docs/notes/real-models.md from earlier --tsv files (a later one overrides columns)")
+    ap.add_argument("--from-tsv", default="", help="only print the table of docs/osdi.md from earlier --tsv files (a later one overrides columns)")
     ap.add_argument("--flags", default="", help="more vamsc options")
     a = ap.parse_args()
     if a.from_tsv:

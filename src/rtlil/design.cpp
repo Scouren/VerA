@@ -1,4 +1,4 @@
-// `--emit=rtlil`: the modules of a design, their names, the driver (docs/notes/rtlil.md).
+// `--emit=rtlil`: the modules of a design, their names, the driver (docs/rtlil.md).
 #include <format>
 
 #include "../driver/stage_timer.h"

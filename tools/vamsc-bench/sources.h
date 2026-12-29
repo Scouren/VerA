@@ -1,4 +1,4 @@
-// The generated sources of the benchmark, the speed gate and the measurements in docs/notes.
+// The generated sources of the benchmark, the speed gate and the measurements in docs/performance.md.
 #pragma once
 #include <string>
 

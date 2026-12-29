@@ -329,7 +329,7 @@ add_dependencies(vams vamsdev)
 # --- the run-time libraries again, for link-time optimisation (src/backend/link.cpp) ---------
 # <build>/lto/lib*.a: the same members, but the files whose functions the generated code calls
 # in its inner loops are ThinLTO bitcode, which lld inlines into the kernels. Only those: a
-# bitcode member is compiled in every link that takes it (measured in docs/notes/objcache.md).
+# bitcode member is compiled in every link that takes it (measured in docs/backend.md).
 # lto/symbols: the functions a call of which makes LTO worth it (--lto=auto).
 # Needs clang (GCC writes no LLVM bitcode); without it, or with VAMS_RUNTIME_LTO=OFF, or in a
 # sanitizer build, there is no such directory and vamsc links without LTO. The numbers must

@@ -9,7 +9,7 @@
 // 5.5.2; `inContext`). Two rules of the analog language differ from 1364:
 //   - in arithmetic the result of a comparison or a logical operation is an integer value, 0 or 1 (LRM 4.2.1,
 //     4.2.5): `-5 * (a > b)` is -5 or 0. (Compared itself, in a concatenation and in a display field it is one
-//     unsigned bit: docs/notes/language.md.) A discrete value read in an analog block is an integer too (LRM 7.3.1);
+//     unsigned bit: docs/analog.md.) A discrete value read in an analog block is an integer too (LRM 7.3.1);
 //   - a 32-bit operation is that of `integer` operands (LRM 3.2): beyond 32 bits its value is extended (LRM
 //     4.2.9), the operation is not widened.
 #include "analyzer.h"

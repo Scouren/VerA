@@ -3,17 +3,14 @@
 Where vamsc stands on the [VAMS Conformance Suite](https://github.com/OpenFAT/VAMS-Conformance-Suite),
 the yardstick for Verilog (IEEE 1364-2005), Verilog-A and Verilog-AMS (LRM 2023), and what to build next.
 
-**State (suite `c7be64c`): see [the score](#baseline-score), generated from `baseline.tsv`.** Legal fixtures
-are executed: `vamsc --run` runs the testbench in a fixture's `//!` lines (an analog or mixed design on the reference
-interpreter under vamssim's runner; a Verilog design on the digital simulator; README.md, "Outputs") and its transcript
-is judged the way the suite's harness judges it. A `pass` therefore means what it means in the suite's own report.
-`--via=exe|lib|osdi` judges the analog fixtures through compiled code instead (README.md, "Conformance suite").
+**State (suite `c7be64c`): [the score](#baseline-score), generated from `baseline.tsv`.** Legal fixtures are executed:
+`vamsc --run` runs the testbench in a fixture's `//!` lines (or simulates the Verilog design) and its transcript is judged the
+way the suite's harness judges it, so a `pass` means what it means in the suite's own report. `--via=exe|lib|osdi` judges the analog
+fixtures through compiled code instead.
 
-| vamsc | Verilog-A | Verilog | Verilog-AMS | what changed |
-|---|---:|---:|---:|---|
-| `ff87768` (first baseline, 2026-12-17) | 0 / 2065 | 0 / 1274 | 0 / 739 | compile only: nothing could print, so nothing could pass |
-| `e3a2377` + the run judge | 293 / 2065 | 0 / 1274 | 30 / 739 | system tasks, the reference interpreter and runner, `run.py` executes and judges |
-| `9251d09` ("after analog round 7") | 1849 / 2065 | 1193 / 1274 | 667 / 739 | the digital simulator, hierarchy, mixed signal, VPI (`--vpi-apps`), protected envelopes, ...; the baselines in between are in `git log docs/conformance/baseline.tsv` |
+`pass` is the only column that is a pass, and it is stricter than the suite's harness, which counts every refusal of a rejection test:
+here the legal twin that the fixture names must be accepted too, and the first diagnostic must not be "not implemented".
+316 fixtures name no twin; for them [a table of ours](#the-reason-for-a-refusal-reasonstsv) states the rule, and they are counted apart.
 
 | File | |
 |---|---|
@@ -56,15 +53,15 @@ breaks. That is what `--compare` does.
 
 ## How the suite says what it expects
 
-Read from `harness/conform.c`, the suite's `README.md`, `tools/*.conf`, `tools/report.py`, `tools/coverage.py`
-and VerA's `docs/using/testbenches.md`.
+Read from `$SUITE/harness/conform.c`, the suite's `README.md`, `$SUITE/tools/*.conf`, `$SUITE/tools/report.py`, `$SUITE/tools/coverage.py`
+and VerA's guide to testbenches.
 
 **Layout.** `tests/<language>/<chapter>/<fixture>`. The language is the directory, not the extension:
-`tests/verilog` (IEEE 1364-2005 by clause, `03_lexical_conventions` ... `A_formal_syntax`, `pli`),
-`tests/verilog-a` (the Annex C analog subset; chapters follow the LRM, `ch03_data_types` ...),
-`tests/verilog-ams` (anything Annex C excludes: digital, `wreal`, connect modules, VPI; its files are mostly
-`.va` too), `tests/spice` (Annex E, judged in a Verilog-AMS compiler), `tests/netlist` (SPICE decks for a
-simulator, not a compiler), `tests/include` (`check.vh`, `erfc.vh`; never tests). A `.c` file is a VPI
+`$SUITE/tests/verilog` (IEEE 1364-2005 by clause, `03_lexical_conventions` ... `A_formal_syntax`, `pli`),
+`$SUITE/tests/verilog-a` (the Annex C analog subset; chapters follow the LRM, `ch03_data_types` ...),
+`$SUITE/tests/verilog-ams` (anything Annex C excludes: digital, `wreal`, connect modules, VPI; its files are mostly
+`.va` too), `$SUITE/tests/spice` (Annex E, judged in a Verilog-AMS compiler), `$SUITE/tests/netlist` (SPICE decks for a
+simulator, not a compiler), `$SUITE/tests/include` (`check.vh`, `erfc.vh`; never tests). A `.c` file is a VPI
 application, a `.sp` file a deck, wherever they are filed. `external/*.manifest` list upstream suites
 (ivtest, sv-tests, ISP RAS, OpenVAF, gnucap, VA-Models, ngspice) kept as git submodules.
 
@@ -74,8 +71,8 @@ application, a `.sp` file a deck, wherever they are filed. `external/*.manifest`
 
 | In the fixture | Meaning | Who reads it |
 |---|---|---|
-| `//! lrm 4.5.7`, `//! lrm 4.5.7:2` | the LRM clause, or the clause's n-th normative sentence (`spec/vams.tsv`) | coverage only |
-| `//! inherited IEEE 1364-2005 9.7.4` | the 1364 clause (`spec/ieee1364.tsv`, headings) | coverage only |
+| `//! lrm 4.5.7`, `//! lrm 4.5.7:2` | the LRM clause, or the clause's n-th normative sentence (`$SUITE/spec/vams.tsv`) | coverage only |
+| `//! inherited IEEE 1364-2005 9.7.4` | the 1364 clause (`$SUITE/spec/ieee1364.tsv`, headings) | coverage only |
 | `//! lrm-reject ...`, `//! inherited-reject ...` | the clause whose prohibition a rejection test checks | coverage only |
 | `//! reject NOTE`, `//! reject-only NOTE` | **illegal input**: the tool must refuse it with a diagnostic (exit 1..125; a crash or timeout fails). NOTE is VerA's error code (`E0361`) or a piece of VerA's message; the harness does not match it | harness |
 | `//! neighbour FILE` | the legal twin of a rejection test: the same source without the mistake | nobody (run.py uses it) |
@@ -85,10 +82,10 @@ application, a `.sp` file a deck, wherever they are filed. `external/*.manifest`
 | `` `CHECK(name, got, want, tol) `` and `CHECKR/CHECKX/CHECKI/CHECKEQ` (`check.vh`) | **numeric expectation**: a `$strobe` that prints `name got=G want=W ok=1\|0`. No line may say `ok=0`, at least one `ok=` must print | harness |
 | `//! bias V(a) = v`, `param`, `temp`, `sweep`, `psweep`, `solve`, `time`, `wave`, `analysis`, `noise`, `acdyn`, `spice`, ... | the testbench: the operating points at which the tool must evaluate the model so that the `$strobe`s run (VerA's `--run` vocabulary) | the tool |
 | `//@ files A.v B.v`, `//@ std 1364-2001`, `//@ libmap`, `//@ liblist`, `//@ protect-keys`, `//@ negative-timing` | how to invoke the tool: more sources, the keyword set, clause 13 libraries, clause 28 keys | the tool, through `CONFORM_*` variables |
-| `<deck>.expected.json` | a SPICE deck's oracle: plots, columns, tolerances | `tools/rawcheck.py` |
+| `<deck>.expected.json` | a SPICE deck's oracle: plots, columns, tolerances | `$SUITE/tools/rawcheck.py` |
 
 **Kinds of test.** A fixture with only citation lines is an *accept* test (compiling decides it). `reject`
-makes it a *reject* test. Anything else (a testbench directive, a `CHECK`, an `.expected.txt`) makes it a
+makes it a *reject* test. Anything else (a testbench directive, a `CHECK`, an expected transcript) makes it a
 *run* test. **This suite's `tests/` tree has no accept-only fixture**: all 2,580 legal fixtures vamsc can be
 given are run tests (2,593 with the 13 `reject-run` ones). Accept-only tests exist only in the external
 manifests (`want` = `compile`: 609 rows).
@@ -96,17 +93,17 @@ manifests (`want` = `compile`: 609 rows).
 **The harness and a tool adapter.** `conform -t tools/<tool>.conf PATH...` runs each test in its own scratch
 directory. A config is lines `stage.language = shell command`, stages `compile` and `run`, languages
 `verilog`, `verilog-a`, `verilog-ams`, `spice`, `vpi`, `netlist`. The command gets `CONFORM_SRC`,
-`CONFORM_DIR`, `CONFORM_INCLUDE` (`tests/include`), `CONFORM_WORK`, `CONFORM_FILES`, `CONFORM_STD` and so on.
+`CONFORM_DIR`, `CONFORM_INCLUDE` (`$SUITE/tests/include`), `CONFORM_WORK`, `CONFORM_FILES`, `CONFORM_STD` and so on.
 Exit 77 means "cannot express this test" (SKIP). With a `compile` stage only, a run test that compiles is
 reported *compile-only*, not passed. An adapter for vamsc therefore needs: a compile command per language
 (`vamsc -x <lang> -I "$CONFORM_INCLUDE" -I "$CONFORM_DIR" -I stdlib "$CONFORM_SRC" $CONFORM_FILES`), and,
 to pass anything legal, a run command that executes the testbench directives and prints the `$strobe` lines.
 
-**Scores.** `tools/report.py`: per language, passed / every test of the language; a skip counts against the
-tool. A file test's language is its directory (`tests/spice` counts as Verilog-AMS, a `.sp` as SPICE); a
+**Scores.** `$SUITE/tools/report.py`: per language, passed / every test of the language; a skip counts against the
+tool. A file test's language is its directory (`$SUITE/tests/spice` counts as Verilog-AMS, a `.sp` as SPICE); a
 manifest row's is its first column. With the manifests the denominators are Verilog 3,585, Verilog-A 2,403,
 Verilog-AMS 753; `tests/` alone, which is what is measured here, has 1,274, 2,065 and 739.
-`tools/coverage.py` judges per rule instead: a rule of `spec/*.tsv` is supported when every test citing it passes.
+`$SUITE/tools/coverage.py` judges per rule instead: a rule of `$SUITE/spec/*.tsv` is supported when every test citing it passes.
 
 ## How run.py judges
 
@@ -121,11 +118,11 @@ run stops before code generation), and it is **executed**:
     vamsc -x <language> -I ... --run <fixture> [<//@ files>...]        (in a scratch directory, stderr merged
                                                                        into stdout for the analog languages)
 
-The run is the tool adapter the suite's `tools/vera.conf` describes for VerA: one `run` stage per language.
-Its exit status and transcript are judged by a transcription of `conform.c`'s `run_test` and `judge_output`:
+The run is the tool adapter the suite's `$SUITE/tools/vera.conf` describes for VerA: one `run` stage per language.
+Its exit status and transcript are judged by a transcription of `$SUITE/harness/conform.c`'s `run_test` and `judge_output`:
 the status must be the one `//! exit` names (0 by default, any 1..125 for `reject-run`), the transcript must
 hold no `ok=0`, at least one `ok=` where the source has self-checks, exactly `//! checks N` of them, every
-`//! stdout` text and the bytes of `<stem>.expected.txt`. `tests/spice` is compiled as Verilog-AMS. "Nothing
+`//! stdout` text and the bytes of `<stem>.expected.txt`. `$SUITE/tests/spice` is compiled as Verilog-AMS. "Nothing
 to generate code for" (`VA0904`) is not held against a fixture.
 
 | Verdict | When |
@@ -179,8 +176,7 @@ is weaker evidence than a twin the suite wrote, because the same project wrote t
 
 How the rows were written: rule, code, line and edit were written down from the fixture and the clause before vamsc's
 output for them was looked at. 200 of the 316 rows agreed at once. For the others each message was read against the rule.
-Where it gave another reason, or none a reader could use, the compiler was changed (`docs/notes/conf-reasons.md` lists
-them). Where it named the rule itself and only the number of the code differed (`VA0809` where `VA0201` was guessed), the
+Where it gave another reason, or none a reader could use, the compiler was changed. Where it named the rule itself and only the number of the code differed (`VA0809` where `VA0201` was guessed), the
 row was given vamsc's code. In the end 216 rows stand as first written and **100 took a code (98) or a line (5) from
 vamsc's output**, so for those the code is not independent evidence: the rule, the fact that the message was read against
 it, and the twin are. The twins of 7 rows were corrected as well (they left a second error in the source, or named a file
@@ -211,38 +207,13 @@ so there is no rule to check, and the refusal is a limit of vamsc.
 
 ## VerA, the reference, on the same suite
 
-VerA runs the suite through `conform` with one `run` stage per language (`vera --run`, or `--check` when only
-compiling is judged), so its legal fixtures are executed and their `ok=` lines and transcripts judged.
-
-| Source | Verilog | Verilog-A | Verilog-AMS |
-|---|---|---|---|
-| Suite `README.md`, measured 2026-12-15, VerA 0.23.0, `tests/` and manifests | 3585 / 3585 | 2402 / 2403 | 753 / 753 |
-| VerA `CHANGELOG.md` at v0.23.0 (the same line on all 17 branches; an earlier suite revision) | 3611 / 3611 | 2452 / 2452 | 755 / 755 |
-| **vamsc at `9251d09`, `tests/` only** | **1193 / 1274** | **1849 / 2065** | **667 / 739** |
-
-Expected failures VerA still lists, by branch (entries per language; a line is one fixture):
-
-| Branch | `tools/vera.xfail` (`conform`) | `tests/suite.xfail` (VerA's own fixture harness) | Other |
-|---|---|---|---|
-| `main` (v0.23.0, 2026-11-03) | 0 | 0 | |
-| `transition-rm` (newest, 2026-12-06, re-architected compiler) | 3: Verilog-A 1, Verilog-AMS 2 | 16: Verilog-A 12, Verilog-AMS 4 | `tests/float.xfail` 244 (finiteness proofs, not conformance); `tools/diag_gaps.xfail` 390 (diagnostic-catalogue gates, not fixtures) |
-| `lane-b` (2026-12-05) | 3: Verilog-A 1, Verilog-AMS 2 | 3 | `tests/differential/comp.xfail` 5 |
-| `impl-mixed` (2026-12-04) | 3 | 3 | `tests/differential/comp.xfail` 327 (Verilog-A 213, Verilog-AMS 100, Annex E 14), `lower.xfail` 55 |
-| `impl-perf-b` (2026-12-04) | 3 | 3 | `comp.xfail` 340, `lower.xfail` 57 |
-| the other 12 branches | 0 on the three that sit at `main`'s code, 3 on the nine December ones | the same: 0 or 3 | |
-
-The `tests/differential/*.xfail` files list fixtures on which a branch's new pipeline still differs from the
-old one; they are not conformance failures. The three `conform` failures listed on `transition-rm` are
-`verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va`,
-`verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va` and
-`verilog-a/ch04_expressions/modulo_integer_parameter.va`. So the reference passes essentially everything, on
-every branch; the suite is a complete target, and its fixtures are the specification of what "run" means.
-The directive reference is `docs/using/testbenches.md` (identical on `main` and `transition-rm`).
+The suite's README gives VerA 0.23.0 3585 of 3585 Verilog, 2402 of 2403 Verilog-A and 753 of 753 Verilog-AMS rows (2026-12-15, with the external
+manifests), so the suite is a complete target and its fixtures say what "run" means.
 
 <!-- generated:start -->
 ## Baseline score
 
-One row per language as the suite's own report files a fixture (`tools/report.py`: by its directory under `tests/`, Annex E `tests/spice` with Verilog-AMS, a `.sp` deck under SPICE). `pass` is the only column that is a pass. *Of them by our table*: refusals the suite names no usable legal twin for, whose reason was checked by our own table (`reasons.tsv`: rule, code, line and a legal twin of ours); they are part of `pass`, and nothing in the suite confirms them.
+One row per language as the suite's own report files a fixture (`$SUITE/tools/report.py`: by its directory under `tests/`, Annex E `$SUITE/tests/spice` with Verilog-AMS, a `.sp` deck under SPICE). `pass` is the only column that is a pass. *Of them by our table*: refusals the suite names no usable legal twin for, whose reason was checked by our own table (`reasons.tsv`: rule, code, line and a legal twin of ours); they are part of `pass`, and nothing in the suite confirms them.
 
 | language | total | pass | of them by our table | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -399,10 +370,6 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 ## Fixtures that pin a VerA implementation limit (not mirrored)
 
-19 of the `fail`s in this table and the next were judged again on 2026-12-22 against the sentences of `spec/vams.tsv`; every
-earlier decision held. (`spec/ieee1364.tsv` has headings only, so for IEEE 1364 the judgement rests on the clause as
-known, not on its text.)
-
 These fixtures expect a rejection that their own header calls a limit of VerA (the
 reference compiler), not a rule of the language. vamsc accepts the source and gives it
 its LRM meaning, so the suite counts them as failures; that is intended.
@@ -435,7 +402,7 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | fixture | why vamsc keeps its behaviour |
 |---|---|
 | `verilog-a/annex_d_standard_definitions/user_declared_electrical.va` | the source includes `check.vh`, which includes `disciplines.vams` (its `DISCIPLINES_VAMS` guard is not defined first), and then declares `discipline electrical` again. `` `include `` inserts the file's text (IEEE 1364 19.5, LRM 10.1), and discipline names share one scope and are unique (LRM 3.13.1): the second declaration is VA0301. The fixture assumes a per-file duplicate rule |
-| `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` | it tests VerA's tool macro `__VERA__`. LRM 10.5 asks each simulator for a predefined macro of its own; vamsc's is `__VAMSC__` (docs/notes/analog3.md), and it does not define another tool's |
+| `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` | it tests VerA's tool macro `__VERA__`. LRM 10.5 asks each simulator for a predefined macro of its own; vamsc's is `__VAMSC__`, and it does not define another tool's |
 | `verilog-a/ch09_system_tasks/display_argument_runs.va` | `$sformat` takes only its second argument as a format (LRM 9.5.3); the fixture formats later string arguments as formats too |
 | `verilog-a/ch03_data_types/integer_conversion_saturates.va` (rows 2-3), `verilog-a/exhaustive/bit_conversions.va` ("round trip of a negative") | they need integer variables wider than 32 bits; an `integer` is 32 bits and wraps (LRM 3.2, `integer_overflow_wrap.va`) |
 

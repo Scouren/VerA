@@ -3,7 +3,7 @@
 // Processes are executed symbolically, statement by statement as IEEE 1364-2005 says, on
 // signals instead of values: after `if`, `case`, a loop or a `disable` a variable holds a
 // multiplexer of what the ways through left in it. What is written is finished cells
-// ($dff, $adff, $dlatch, $memwr, ...), not RTLIL processes (docs/notes/rtlil.md says why).
+// ($dff, $adff, $dlatch, $memwr, ...), not RTLIL processes (docs/rtlil.md says why).
 //
 //   design.cpp   which modules there are, their names, the driver of `--emit=rtlil`
 //   module.cpp      one module: its declarations and items, the order of the work

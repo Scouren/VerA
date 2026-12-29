@@ -26,7 +26,7 @@ rules, and a child's parameter that depends on one of the top still follows it. 
 * **Branches**: lowering names an unnamed branch by its two nets. Where one instance forces a potential between nets that others use
   too, or reads its own flow there, the instances get nets of their own, tied by 0 V sources (`Flattener::isolateBranches`).
 * **`$mfactor` and the geometry parameters** (Table 9-29) multiply and add down the hierarchy; every flow contribution is scaled once.
-* **Paramsets** (6.4, `src/hier/paramset.cpp`): of the candidates whose ranges and ports fit, the one with the fewest parameters left at
+* **Paramsets** (6.4, `src/elab/paramset.cpp`): of the candidates whose ranges and ports fit, the one with the fewest parameters left at
   their defaults wins, then the most local parameters with ranges, then the fewest open ports.
 * **SPICE** (Annex E): `stdlib/spice_primitives.vams` has the primitives of Table E.1; `src/hier/spice.cpp` reads `//! spice` netlist lines
   (`.SUBCKT`, `.MODEL`, `.INCLUDE`, `.LIB`).

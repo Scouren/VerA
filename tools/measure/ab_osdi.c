@@ -8,7 +8,7 @@
  * An iterate is what a SPICE-like simulator does with a device: eval, then the residual, the Jacobian and
  * the right-hand side. dc: resistive; tran: everything, with load_*_tran. The two libraries run in turns
  * in slices of some microseconds; the figure to trust on a busy machine is the median of B / A over
- * neighbouring slices (docs/notes/mathlib.md). Offsets inside the blobs come from each library's own
+ * neighbouring slices (docs/backend.md). Offsets inside the blobs come from each library's own
  * descriptor, so libraries with different layouts can be compared. */
 #include <dlfcn.h>
 #include <math.h>

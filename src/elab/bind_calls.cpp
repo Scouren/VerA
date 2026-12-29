@@ -225,7 +225,7 @@ uint32_t Elaborator::bindUserSysCall(uint32_t scope, uint32_t node, const UserSy
 // The driver access functions (Verilog-AMS 9.22): only a connect module calls them, on a net of its own.
 bool Elaborator::driverAccessAllowed(uint32_t scope, uint32_t node, std::string_view name) {
   if (!inConnectModule(scope)) {
-    err(DiagId::DigBadCall, node)
+    errTok(DiagId::DigBadCall, ast.mainToken(NodeId(node)))
         .arg(name)
         .arg("a driver access function can be called only from a connect module (LRM 9.22)");
     return false;

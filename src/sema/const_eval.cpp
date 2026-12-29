@@ -268,8 +268,9 @@ struct Evaluator {
 }  // namespace
 
 ConstValue convertConst(const ConstValue& v, Type to) {
+  if (v.type == to && to != Type::Integer) return v;  // most values of parameters
   if (!v.isNumeric()) return v;
-  if (v.type == to) return to == Type::Integer ? ConstValue::integer(wrapInt32(v.i)) : v;  // 32'hFFFFFFFF is -1
+  if (v.type == to) return ConstValue::integer(wrapInt32(v.i));  // 32'hFFFFFFFF is -1
   if (to == Type::Real) return ConstValue::real(v.asReal());
   if (to == Type::Integer)
     return ConstValue::integer(wrapInt32(v.type == Type::Real ? realToInt64(v.r) : v.i));

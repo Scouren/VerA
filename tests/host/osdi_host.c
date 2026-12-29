@@ -806,11 +806,13 @@ static void print_noise(void) {
            noise_freq, dens[k]);
 }
 
-/* The simulator's pnjlim through OSDI_LIM_TABLE, INIT_LIM, then ENABLE_LIM. */
+/* The simulator's pnjlim through OSDI_LIM_TABLE (a library that has all its limiters itself needs none), INIT_LIM, then
+ * ENABLE_LIM. */
 static void iterate_with_limiting(void) {
   host_lim_function* table = (host_lim_function*)dlsym(lib, "OSDI_LIM_TABLE");
   const uint32_t* len = (const uint32_t*)dlsym(lib, "OSDI_LIM_TABLE_LEN");
-  check(table && len, "a library whose devices limit exports OSDI_LIM_TABLE and OSDI_LIM_TABLE_LEN");
+  check(!table == !len, "OSDI_LIM_TABLE and OSDI_LIM_TABLE_LEN come together");
+  if (!table) printf("no OSDI_LIM_TABLE: every limiter is the library's own\n");
   for (uint32_t k = 0; table && len && k < *len; ++k) {
     printf("OSDI_LIM_TABLE[%u] = %s, %u arguments\n", k, table[k].name, table[k].num_args);
     if (strcmp(table[k].name, "pnjlim") == 0) {

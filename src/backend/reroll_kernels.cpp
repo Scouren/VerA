@@ -13,8 +13,8 @@ namespace {
 class RolledCircuit : public RollTables {
  public:
   using RollTables::RollTables;
-  RolledKernels emit(LLVMValueRef noise, bool batch) {
-    noiseSources = noise;
+  RolledKernels emit(LLVMValueRef ac, bool batch) {
+    acSources = ac;
     for (int q = 0; q < 2; ++q)
       cardCells[q] = out.numCache ? out.numCache : numCache, out.numCache = cardCells[q] + (hasCards(q) ? E : 0);
     writeTables();
@@ -23,6 +23,14 @@ class RolledCircuit : public RollTables {
     scalarKernel(Pass::Resist);
     if (out.numCache != numCache) scalarKernel(Pass::Card);
     if (batch) batchKernel();
+    return std::move(out);
+  }
+  RolledKernels emitResist() {
+    out.numCache = cardCells[0] = cardCells[1] = numCache;
+    writeTables();
+    setupKernel();
+    scalarKernel(Pass::Resist);
+    for (LLVMValueRef fn : {out.setup, out.resist}) LLVMSetLinkage(fn, LLVMInternalLinkage);
     return std::move(out);
   }
 
@@ -67,7 +75,7 @@ class RolledCircuit : public RollTables {
 
   LLVMBuilderRef b = x.b;
   LLVMValueRef zero = x.ci64(0), perTile = x.ci64(size_t(C) * kFields);
-  LLVMValueRef noiseSources = nullptr;
+  LLVMValueRef acSources = nullptr;
   RolledKernels out;
   uint32_t cardCells[2] =
       {};  // where the entries of JR and of JQ stand that the card decides, behind the cells of the classes
@@ -196,10 +204,10 @@ void RolledCircuit::addLongRows(const Writer& w, LLVMValueRef t2, LLVMValueRef t
   }
 }
 
-// What a host asks for by vams_env: flow_mode, and the noise at the point.
+// What a host asks for by vams_env: flow_mode, and the AC sources at the point.
 void RolledCircuit::tellHost(const Writer& w, LLVMValueRef env, LLVMValueRef V, LLVMValueRef P,
                              LLVMValueRef temperature, LLVMValueRef abstime, LLVMValueRef prev) {
-  if (modes.empty() && !noiseSources) return;
+  if (modes.empty() && !acSources) return;
   auto when = [&](LLVMValueRef ptr, auto&& body) {
     LLVMBasicBlockRef yes = w.block("asked"), done = w.block("done");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, ptr, LLVMConstNull(x.ptr), ""), yes, done);
@@ -216,9 +224,10 @@ void RolledCircuit::tellHost(const Writer& w, LLVMValueRef env, LLVMValueRef V, 
       LLVMValueRef mode = field(offsetof(vams_env, flow_mode));
       when(mode, [&] { LLVMBuildMemCpy(b, mode, 1, modeTable, 1, x.ci64(modes.size())); });
     }
-    if (noiseSources) {
-      LLVMValueRef to = field(offsetof(vams_env, noise)), args[] = {V, P, temperature, abstime, prev, to};
-      when(to, [&] { LLVMBuildCall2(b, LLVMGlobalGetValueType(noiseSources), noiseSources, args, 6, ""); });
+    if (acSources) {
+      LLVMValueRef args[] = {V, P, LLVMConstNull(x.ptr), temperature, abstime, prev, env};
+      when(field(offsetof(vams_env, ac)),
+           [&] { LLVMBuildCall2(b, LLVMGlobalGetValueType(acSources), acSources, args, 7, ""); });
     }
   });
 }
@@ -380,8 +389,11 @@ void RolledCircuit::scalarKernel(Pass pass) {
   // The variables a tile has, before and after: every other keeps its value.
   LLVMValueRef accepted = card ? nullptr : LLVMGetParam(w.fn, resistOnly ? 7 : 9),
                coming = card ? nullptr : LLVMGetParam(w.fn, resistOnly ? 8 : 10), before = nullptr, after = nullptr;
-  if (!card && std::ranges::contains(written, 0))
-    LLVMBuildMemCpy(b, coming, 8, accepted, 8, x.ci64(8ull * target.state));
+  if (!card) {
+    size_t kept = written.size();
+    while (kept > 0 && written[kept - 1]) --kept;
+    if (kept > 0) LLVMBuildMemCpy(b, coming, 8, accepted, 8, x.ci64(8ull * kept));
+  }
   if (mostMemory)
     before = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, mostMemory), "before"),
     after = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, mostMemory), "after");
@@ -503,7 +515,7 @@ void RolledCircuit::batchKernel() {
     });
     copyCardEntries(at);
   });
-  if (!modes.empty() || noiseSources) tellHosts(w);
+  if (!modes.empty() || acSources) tellHosts(w);
   LLVMBuildRet(b, x.ci32(0));
   out.batch = w.fn;
 }
@@ -627,7 +639,7 @@ void RolledCircuit::tellHosts(const Writer& w) {
                state = one(target.state, "state");
   w.loop(zero, LLVMBuildSelect(b, some, LLVMGetParam(w.fn, 0), zero, ""), 1, "environment", [&](LLVMValueRef i) {
     auto fetch = [&](size_t n, unsigned from, LLVMValueRef into) {
-      w.loop(zero, x.ci64(noiseSources ? n : 0), 1, "fetch", [&](LLVMValueRef k) {
+      w.loop(zero, x.ci64(acSources ? n : 0), 1, "fetch", [&](LLVMValueRef k) {
         LLVMValueRef column = w.add(LLVMBuildMul(b, k, LLVMGetParam(w.fn, 1), ""), i);
         w.store(w.load(x.f64, w.at(x.f64, LLVMGetParam(w.fn, from), column), 8), w.at(x.f64, into, k), 8);
       });
@@ -643,11 +655,19 @@ void RolledCircuit::tellHosts(const Writer& w) {
 }  // namespace
 
 std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const RollTarget& target, const RollPlan& plan,
-                                        const StringInterner& strings, const std::string& name,
-                                        LLVMValueRef noiseSources, bool batch) {
+                                        const StringInterner& strings, const std::string& name, LLVMValueRef acSources,
+                                        bool batch) {
   RolledCircuit circuit(x, input, target, plan, strings, name);
   if (!circuit.make()) return std::nullopt;
-  return circuit.emit(noiseSources, batch);
+  return circuit.emit(acSources, batch);
+}
+
+std::optional<RolledKernels> emitRolledResist(Unit& x, const RollInput& input, const RollTarget& target,
+                                              const RollPlan& plan, const StringInterner& strings,
+                                              const std::string& name) {
+  RolledCircuit circuit(x, input, target, plan, strings, name);
+  if (!circuit.make()) return std::nullopt;
+  return circuit.emitResist();
 }
 
 }  // namespace vams::be

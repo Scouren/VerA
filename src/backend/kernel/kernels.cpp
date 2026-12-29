@@ -131,20 +131,33 @@ static LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef
   return fn;
 }
 
-// <m>_observe(X, P, cache, temperature, abstime, prev, next, env): the observer (splitObservers), with buffers for the
-// equations it leaves empty.
-static LLVMValueRef observeThrough(Unit& x, const NodeTable& t, LLVMValueRef kernel, const std::string& name) {
+// <m>_observe(X, P, cache, temperature, abstime, prev, next, env): the observer (splitObservers), and
+// <m>_eval_nodes_noise, the same without `next`: with buffers for the equations it leaves empty.
+static LLVMValueRef observeThrough(Unit& x, const NodeTable& t, LLVMValueRef kernel, const std::string& name,
+                                   bool next) {
   LLVMBuilderRef b = x.b;
-  std::array<LLVMTypeRef, 8> params{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr};
-  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, params.data(), 8, 0));
+  std::vector<LLVMTypeRef> params{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr};
+  if (next) params.push_back(x.ptr);
+  const unsigned count = static_cast<unsigned>(params.size());
+  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, params.data(), count, 0));
   x.exported(fn);
   x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
   LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
   LLVMValueRef res = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<uint64_t>(t.size(), 1)), "res");
   LLVMValueRef jac = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<uint64_t>(t.entries.size(), 1)), "jac");
-  std::array<LLVMValueRef, 10> args{
-      LLVMGetParam(fn, 0), LLVMGetParam(fn, 1), LLVMGetParam(fn, 2), LLVMGetParam(fn, 3), LLVMGetParam(fn, 4), res, jac,
-      LLVMGetParam(fn, 5), LLVMGetParam(fn, 6), LLVMGetParam(fn, 7)};
+  auto given = [&](unsigned k) {
+    return LLVMGetParam(fn, k);
+  };
+  std::array<LLVMValueRef, 10> args{given(0),
+                                    given(1),
+                                    given(2),
+                                    given(3),
+                                    given(4),
+                                    res,
+                                    jac,
+                                    given(5),
+                                    next ? given(6) : LLVMConstNull(x.ptr),
+                                    given(count - 1)};
   LLVMBuildCall2(b, LLVMGlobalGetValueType(kernel), kernel, args.data(), 10, "");
   LLVMBuildRetVoid(b);
   return fn;
@@ -253,6 +266,7 @@ class NodeKernels {
     const bool lazy = lone && testSwitch("VAMSC_OSDI_EAGER") != '1' && !flattened(m) && !deps.settles();
     if (cacheSetup && !flattened(m)) planTheSetup(lazy);
     if (lazy) splitTheObservers();
+    if (!osdi && !unwieldy(m) && !deps.settles() && testSwitch("VAMSC_EAGER_NOISE") != '1') splitTheNoise();
     followTheDefaultCard();
     orderTheCache(ownParams);
     if (lone && plan.wantsNarrow) groupTheEntries();
@@ -261,8 +275,8 @@ class NodeKernels {
 
     bool ok = true;
     if (planned && std::ranges::contains(plan.warmed, 1)) ok = warmKernel();
-    ok = ok && (!planned || setupKernel()) && scalarKernels() && (!split || observerKernel()) &&
-         (!batch || batchKernel());
+    ok = ok && (!planned || setupKernel()) && (!silent || noiseKernel()) && scalarKernels() &&
+         (!split || observerKernel()) && (!batch || batchKernel());
     if (!ok) return std::unexpected(error);
     return std::move(out);
   }
@@ -292,15 +306,27 @@ class NodeKernels {
     if (plan.count == 0 && !settled.empty()) plan = planFor({});
   }
 
-  void splitTheObservers() {
-    const size_t n = m.body.insts.size();
-    std::vector<uint8_t> noisy(n, 0), setupTime = plan.is;
-    if (plan.count == 0) setupTime.assign(n, 0);
-    for (uint32_t i = 0; i < n; ++i)
+  std::vector<uint8_t> noisyContributions() const {
+    std::vector<uint8_t> noisy(m.body.insts.size(), 0);
+    auto isNoise = [&](uint32_t u) {
+      return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise;
+    };
+    for (uint32_t i = 0; i < noisy.size(); ++i)
       if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
-        noisy[i] = std::ranges::any_of(
-            deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
-    const std::vector<uint8_t> none(n, 0), first = storedFirst(m);
+        noisy[i] = std::ranges::any_of(deps.dep[in.c], isNoise);
+    return noisy;
+  }
+  std::vector<uint8_t> atSetup() const {
+    return plan.count == 0 ? std::vector<uint8_t>(m.body.insts.size(), 0) : plan.is;
+  }
+  // The arguments of the noise calls are for the few points where a host asks (vams_model.eval_nodes_noise).
+  void splitTheNoise() {
+    if ((silent = splitNoise(m, atSetup(), noisyContributions()))) quietDeps.emplace(silent->quiet, true);
+  }
+
+  void splitTheObservers() {
+    const std::vector<uint8_t> noisy = noisyContributions(), setupTime = atSetup();
+    const std::vector<uint8_t> none(m.body.insts.size(), 0), first = storedFirst(m);
     const bool inTheIterate = x.opt.skipSysTasks || testSwitch("VAMSC_TOLD_LATER") == '0';
     const std::vector<uint8_t> later = inTheIterate ? none : tasksToldLater(m);
     split = splitObservers(m, setupTime, noisy, first, later);
@@ -362,7 +388,9 @@ class NodeKernels {
   }
 
   // ---- the kernels ---------------------------------------------------------------------------------
-  const AmirModule& body() const { return split ? split->lean : m; }  // what an iterate computes
+  // What an iterate computes.
+  const AmirModule& body() const { return split ? split->lean : silent ? silent->quiet : m; }
+  const CfgDeps& bodyDeps() const { return split ? *leanDeps : silent ? *quietDeps : deps; }
   bool emitted(KernelEmitter& kernel) {
     kernel.plan = planned, kernel.warmth = warm;
     kernel.textDefaults = textDefaults;
@@ -408,10 +436,10 @@ class NodeKernels {
   }
 
   bool scalarKernels() {
-    if (split) leanDeps.emplace(deps, *split, body(), false);
-    const CfgDeps& bodyDeps = split ? *leanDeps : deps;
+    if (split) leanDeps.emplace(deps, split->order, body(), false);
     auto kernel = [&](std::optional<KernelEmitter>& of, Variant variant, const char* suffix) {
-      of.emplace(x, body(), bodyDeps, &out.table, variant, name + suffix);
+      of.emplace(x, body(), bodyDeps(), &out.table, variant, name + suffix);
+      if (silent) of->whole = &m;
       if (split) of->part = KernelEmitter::Part::Lean, of->carried = split->carried;
       return emitted(*of);
     };
@@ -430,14 +458,27 @@ class NodeKernels {
     return true;
   }
 
+  bool noiseKernel() {
+    const CfgDeps seen(deps, {}, silent->noise, !silent->derivatives);
+    KernelEmitter kernel(x, silent->noise, seen, &out.table, Variant::NodesResist, name + "_noise");
+    kernel.part = KernelEmitter::Part::Noise, kernel.whole = &m;
+    if (!emitted(kernel)) return false;
+    finishKernel(x, m, kernel.fn);
+    if (long_) x.attr(kernel.fn, kColdFunction, "");
+    out.noise = observeThrough(x, out.table, kernel.fn, name + "_eval_nodes_noise", false);
+    x.parts.insert(out.noise);  // a call of it ties no module to another
+    out.noiseState = silent->state;
+    return true;
+  }
+
   bool observerKernel() {
-    const CfgDeps seen(deps, *split, split->observer, !split->derivatives);
+    const CfgDeps seen(deps, split->order, split->observer, !split->derivatives);
     KernelEmitter observer(x, split->observer, seen, &out.table, Variant::NodesResist, name + "_observer");
     observer.part = KernelEmitter::Part::Observer, observer.carried = split->carried;
     if (!emitted(observer)) return false;
     finishKernel(x, m, observer.fn);
     if (long_) x.attr(observer.fn, kColdFunction, "");  // for the few points something looks at
-    out.observe = observeThrough(x, out.table, observer.fn, name + "_observe");
+    out.observe = observeThrough(x, out.table, observer.fn, name + "_observe", true);
     out.table.state = split->carried, out.table.observed = split->whole.memoryCells();
     out.whole = std::make_unique<AmirModule>(std::move(split->whole));
     return true;
@@ -448,10 +489,10 @@ class NodeKernels {
   // runs one instance after the other.
   bool batchKernel() {
     const bool plain = cfgLanes(m, deps, out.table, x.opt.skipSysTasks);
-    const bool group = !plain && cfgGroups(m, deps, x.opt.skipSysTasks);
+    const bool group = !plain && cfgGroups(body(), bodyDeps(), x.opt.skipSysTasks);
     const std::string whole = name + "_eval_nodes_batch";
     if (plain || group) {
-      KernelEmitter lane(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes_lane", true, nullptr,
+      KernelEmitter lane(x, body(), bodyDeps(), &out.table, Variant::Nodes, name + "_eval_nodes_lane", true, nullptr,
                          group ? KernelEmitter::Device::Batch : KernelEmitter::Device::None);
       if (!emitted(lane)) return false;
       std::vector<LLVMTypeRef> params = batchParams(x, group);
@@ -464,7 +505,7 @@ class NodeKernels {
       LLVMValueRef instances = LLVMGetParam(fn, group ? 14 : 0);  // (vams_group_fn: of the whole batch)
       std::string why;
       if (intoBatch(x, lane.fn, fn, laneArguments(x, fn, params.size(), group), instances, why)) {
-        out.batch = group ? emitGroupBatch(x, m, deps, out.table, fn, *nodes, whole) : fn;
+        out.batch = group ? emitGroupBatch(x, body(), bodyDeps(), out.table, fn, *nodes, whole) : fn;
         out.table.oneByOne = false;
       }
       if (!LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
@@ -488,6 +529,8 @@ class NodeKernels {
   const SetupPlan* planned = nullptr;  // null: nothing is set-up time
   std::optional<ObserverSplit> split;
   std::optional<CfgDeps> leanDeps;  // of split->lean
+  std::optional<NoiseSplit> silent;
+  std::optional<CfgDeps> quietDeps;  // of silent->quiet
   std::optional<CardPattern> pattern;
   bool everyPattern = false;
 
@@ -590,6 +633,41 @@ std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirM
   finishKernel(x, m, fn.fn);
   if (bodySize(m) > kLongModel && !unwieldy(m)) x.attr(fn.fn, kColdFunction, "");
   return fn.fn;
+}
+
+LLVMValueRef emitCfgAcSources(Unit& x, const AmirModule& m, const NodeTable& table, const StringInterner& strings,
+                              const std::string& name) {
+  const size_t n = m.body.insts.size();
+  std::vector<uint8_t> of(n, 0), driven(n, 0);  // depends on an ac_stim(); is a contribution of such
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = m.body.insts[i];
+      uint8_t now = static_cast<AOp>(in.op) == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::AcStim;
+      eachOperand(in, [&](uint32_t v) { now |= of[v]; });
+      if (now == of[i]) continue;
+      of[i] = 1, driven[i] = isContribution(static_cast<AOp>(in.op)), changed = true;
+    }
+  }
+  std::optional<NoiseSplit> split = splitNoise(m, std::vector<uint8_t>(n, 0), driven, true);
+  if (!split) return nullptr;
+  DiagSink scratch(nullptr);
+  PassContext ctx{scratch};
+  runDce(split->noise, ctx);
+  const NodeTable own = cfgNodeTableOf(split->noise, strings);
+  if (own.ac.size() != table.ac.size()) return nullptr;
+  for (size_t k = 0; k < own.ac.size(); ++k)
+    if (own.ac[k].pos != table.ac[k].pos || own.ac[k].neg != table.ac[k].neg || own.ac[k].name != table.ac[k].name)
+      return nullptr;
+  const CfgDeps deps(split->noise, true);
+  KernelEmitter kernel(x, split->noise, deps, &own, Variant::NodesResist, name + "_ac");
+  kernel.part = KernelEmitter::Part::Stimuli;
+  kernel.emit();
+  if (!kernel.error.empty()) return nullptr;
+  finishKernel(x, m, kernel.fn);
+  LLVMValueRef fn = observeThrough(x, own, kernel.fn, name + "_ac_sources", false);
+  LLVMSetLinkage(fn, LLVMInternalLinkage);
+  return fn;
 }
 
 std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name,

@@ -314,6 +314,7 @@ vams_dev_layout Descriptor::layOut(const AnalogPart* part) {
     c.op_sites = n.num_op_sites;
     if (part->needsEnv) c.simparams = static_cast<uint32_t>(cfgSimparams(*m).size());
     c.card_cache = t->cardCache;
+    if (part->nodesNoise) c.share = VAMS_DEV_NOISE_LATER | (part->noiseState ? VAMS_DEV_NOISE_STATE : 0u);
     if (osdi)  // thousands of instances in memory of a simulator that never frees one (vams_device.h)
       c.share = VAMS_DEV_SHARE | (t->readsRow ? VAMS_DEV_SHARE_ROW : 0u) | (use.ctx ? 0u : VAMS_DEV_NO_CTX) |
                 (!use.ctx && use.numbers ? VAMS_DEV_SIMPARAM : 0u) | (t->observed ? VAMS_DEV_OBSERVED : 0u) |
@@ -329,9 +330,12 @@ void Descriptor::kernels() {
   d.address(&vams_model::eval_nodes, a->nodes);
   d.address(&vams_model::eval_nodes_resist, a->nodesResist);
   d.address(&vams_model::eval_nodes_batch, a->nodesBatch);
+  d.address(&vams_model::eval_nodes_noise, a->nodesNoise);
   d.address(&vams_model::eval_point, a->point);
   d.address(&vams_model::eval_small_signal, a->smallSignal);
   if (a->point) n.point_num_state = a->pointState;
+  d.address(&vams_model::point_setup, a->pointSetup);
+  n.point_num_cache = a->pointCache;
 }
 
 // ABI 11: the noise generators (cfgNoisePlan) and eval_noise.

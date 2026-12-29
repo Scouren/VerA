@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <algorithm>
 
+#include "vams/sim/format.h"
+
 namespace vams {
 namespace {
 
@@ -659,7 +661,7 @@ bool publishedChecks(const Device& device, const Testbench& tb, std::string& out
       continue;
     }
     bool ok = std::fabs(got - want) <= 1e-9 * std::max(std::fabs(want), std::fabs(got));
-    std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", got, want, ok ? 1 : 0);
+    std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", printable(got), want, ok ? 1 : 0);
     out += "abstol[" + name + "]" + buf;
   }
   if (tb.metaNamed) {

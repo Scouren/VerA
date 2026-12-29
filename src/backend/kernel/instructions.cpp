@@ -11,7 +11,6 @@ namespace vams::be {
 
 void KernelEmitter::inst(uint32_t i, const ir::Inst& in) {
   const AOp op = static_cast<AOp>(in.op);
-  const bool real = in.type == Type::Real;
   if (in.type == Type::Long && longArith(i, in)) return;
   if (noise_ &&
       noise_->keyOf[i] != kNone32) {  // eval_noise: what the contributions to each generator's branch add up to
@@ -24,74 +23,25 @@ void KernelEmitter::inst(uint32_t i, const ir::Inst& in) {
     case AOp::Br:
     case AOp::CondBr:
     case AOp::Ret: return;  // emit()
-    case AOp::Const:
-      if (in.type == Type::String) {
-        val_[i] = stringConstant(m.strings[static_cast<size_t>(m.consts[in.a])]);
-        return;
-      }
-      if (in.type == Type::Long) {  // the bits, exactly (a NaN pattern stays itself)
-        val_[i] = LLVMConstBitCast(LLVMConstInt(x.i64, std::bit_cast<uint64_t>(m.consts[in.a]), 0), x.f64);
-        return;
-      }
-      val_[i] = c(m.consts[in.a]);
-      return;
-    case AOp::Param:
-      if (in.type == Type::String) {
-        val_[i] = paramText(in.a);
-        return;
-      }
-      val_[i] = loadAt(P, in.a);
-      return;
+    case AOp::Const: return constant(i, in);
+    case AOp::Param: val_[i] = in.type == Type::String ? paramText(in.a) : loadAt(P, in.a); return;
     case AOp::Potential: {  // V(pos) - V(neg); ground is 0
       LLVMValueRef pos = in.a == kNone32 ? zero : loadAt(X, in.a), neg = in.b == kNone32 ? zero : loadAt(X, in.b);
       val_[i] = fsub(pos, neg);
       return potentialTangents(i, in);
     }
-    case AOp::SysQuery:
-      switch (static_cast<Builtin>(in.a)) {
-        case Builtin::Temperature: val_[i] = temperature; break;
-        case Builtin::Vt: val_[i] = fdiv(fmul(c(kBoltzmann), temperature), c(kCharge)); break;
-        case Builtin::Abstime: val_[i] = abstime; break;
-        default: val_[i] = zero; break;
-      }
-      return;
+    case AOp::SysQuery: val_[i] = sysQuery(static_cast<Builtin>(in.a)); return;
     case AOp::Ddt: return ddt(i, in);
-    case AOp::Select: {
-      LLVMValueRef cond = truth(i, in.a);
-      val_[i] = select(cond, value(i, in.b), value(i, in.c));
-      if (W_)
-        return vectors(i, [&](uint32_t g) {
-          LLVMValueRef t = vectorOf(in.b, g), f = vectorOf(in.c, g);
-          return t || f ? select(cond, orZeros(t), orZeros(f)) : nullptr;
-        });
-      tangents(i, [&](uint32_t u) { return select(cond, tangent(in.b, u), tangent(in.c, u)); });
-      return;
-    }
-    case AOp::Call: {
-      if (!(in.flags & ir::kTangent))
-        domain(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c));
-      Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c),
-                    real && tanNeeded_[i], in.c != kNone32 && !deps(in.c).empty(), range(in.b) == Range::Positive);
-      val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
-      if (!real || !tanNeeded_[i]) return;
-      const bool finite = finiteSlope(static_cast<Builtin>(in.a), in.b, in.c);
-      if (in.c == kNone32)
-        lin(i, in.b, r.dx ? r.dx : zero, finite);
-      else
-        lin(i, in.b, r.dx ? r.dx : zero, finite, in.c, r.dy ? r.dy : zero, finite);
-      return;
-    }
+    case AOp::Select: return choose(i, in);
+    case AOp::Call: return call(i, in);
     case AOp::CallN:
       callN(i, in);
       if (noise_ && noise_->sourceOf[i] != kNone32) noiseSite(i, in);
       return;
     case AOp::Arg:
-      if (in.a == kNone32) {  // an omitted argument
-        val_[i] = zero;
-        return;
-      }
-      val_[i] = value(i, in.a);
-      return follow(i, in.a);
+      if (in.a != kNone32) return copyOf(i, in.a);
+      val_[i] = zero;  // an omitted argument
+      return;
     case AOp::FlowUnknown:
       val_[i] = loadAt(X, D.nets + in.a);
       tangents(i, [&](uint32_t) { return one; });  // its dependence set is the flow itself
@@ -105,14 +55,8 @@ void KernelEmitter::inst(uint32_t i, const ir::Inst& in) {
     case AOp::ContribKeyed: return contributeKeyed(in);
     case AOp::JacResist:
     case AOp::JacReact: return;  // the autodiff pass's view of the derivative; this kernel has its own
-    case AOp::Neg:
-      val_[i] = in.type == Type::Integer ? wrap32(fneg(value(i, in.a))) : fneg(value(i, in.a));
-      if (real && W_)
-        vectors(i, [&](uint32_t g) { return addVector(nullptr, vectorOf(in.a, g), true); });
-      else if (real)
-        tangents(i, [&](uint32_t u) { return fmul(c(-1.0), tangent(in.a, u)); });
-      return;
-    case AOp::IntToReal: val_[i] = value(i, in.a); return follow(i, in.a);
+    case AOp::Neg: return negate(i, in);
+    case AOp::IntToReal: return copyOf(i, in.a);
     case AOp::Add:
     case AOp::Sub:
     case AOp::Mul:
@@ -157,56 +101,110 @@ void KernelEmitter::inst(uint32_t i, const ir::Inst& in) {
       return;
     // Parameter set-up code (AmirModule::setup; Variant::Setup), as the interpreter runs it.
     case AOp::ParamIn:
-      if (!setup()) return fail("a parameter set-up op in a main body");
-      if (in.type == Type::String)
-        val_[i] = textOf(paramInText_, in.a);
-      else
-        val_[i] = loadAt(paramIn_, in.a);
-      return;
     case AOp::ParamSet:
-      if (!setup()) return fail("a parameter set-up op in a main body");
-      if (body.insts[in.b].type ==
-          Type::String) {  // a NUL-terminated text: a constant, a card's text, another parameter's
-        LLVMValueRef ptr = LLVMBuildExtractValue(b, value(i, in.b), 0, "");
-        LLVMValueRef index = x.ci64(in.a);
-        LLVMSetAlignment(LLVMBuildStore(b, ptr, LLVMBuildGEP2(b, x.ptr, paramText_, &index, 1, "")), 8);
-      } else {
-        storeAt(value(i, in.b), P, in.a);
-      }
-      return;
-    case AOp::ParamCheck: {
-      if (!setup()) return fail("a parameter set-up op in a main body");
-      LLVMValueRef bad = LLVMBuildZExt(b, LLVMBuildNot(b, truth(i, in.b), ""), x.i8, "");
-      LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
-      return;
-    }
+    case AOp::ParamCheck: return setUpParameter(i, in);
     case AOp::ContribIndirect: return contributeIndirect(in);
     case AOp::Shl:  // of Type::Long only: longArith
     case AOp::LShr:
     case AOp::AShr:
     case AOp::UDiv:
     case AOp::UMod: return fail("a shift or an unsigned division of a value that is no 64-bit integer");
-    case AOp::Cvt: {  // evalConvert
-      const Type from = body.insts[in.a].type;
-      LLVMValueRef v = value(i, in.a);
-      if (from == in.type)
-        val_[i] = v;
-      else if (in.type == Type::Long)
-        val_[i] = longSlot(from == Type::Real ? realToInt64(v) : LLVMBuildFPToSI(b, wrap32(v), x.i64, ""));
-      else if (in.type == Type::Integer && from == Type::Long)
-        val_[i] = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, longOf(v), x.i32, ""), x.f64, "");
-      else if (in.type == Type::Integer)
-        val_[i] = realToInt32(v);
-      else if (in.type == Type::Real && from == Type::Long)
-        val_[i] = LLVMBuildSIToFP(b, longOf(v), x.f64, "");
-      else
-        val_[i] = v;
-      return;
-    }
+    case AOp::Cvt: val_[i] = converted(value(i, in.a), body.insts[in.a].type, in.type); return;
     case AOp::Bitcast: val_[i] = value(i, in.a); return;  // Real <-> Long: the same 64 bits
     case AOp::Same: return same(i, in);
+    case AOp::Turn: val_[i] = zero; return tangents(i, [&](uint32_t) { return tangent(in.a, in.b); });
     case AOp::Count_:
     case AOp::None_: return;
+  }
+}
+
+void KernelEmitter::constant(uint32_t i, const ir::Inst& in) {
+  const double v = m.consts[in.a];
+  if (in.type == Type::String)
+    val_[i] = stringConstant(m.strings[static_cast<size_t>(v)]);
+  else if (in.type == Type::Long)  // the bits, exactly (a NaN pattern stays itself)
+    val_[i] = LLVMConstBitCast(LLVMConstInt(x.i64, std::bit_cast<uint64_t>(v), 0), x.f64);
+  else
+    val_[i] = c(v);
+}
+
+LLVMValueRef KernelEmitter::sysQuery(Builtin what) {
+  switch (what) {
+    case Builtin::Temperature: return temperature;
+    case Builtin::Vt: return fdiv(fmul(c(kBoltzmann), temperature), c(kCharge));
+    case Builtin::Abstime: return abstime;
+    default: return zero;
+  }
+}
+
+void KernelEmitter::copyOf(uint32_t i, uint32_t a) {
+  val_[i] = value(i, a);
+  follow(i, a);
+}
+
+void KernelEmitter::choose(uint32_t i, const ir::Inst& in) {
+  LLVMValueRef cond = truth(i, in.a);
+  val_[i] = select(cond, value(i, in.b), value(i, in.c));
+  if (!W_) return tangents(i, [&](uint32_t u) { return select(cond, tangent(in.b, u), tangent(in.c, u)); });
+  vectors(i, [&](uint32_t g) {
+    LLVMValueRef t = vectorOf(in.b, g), f = vectorOf(in.c, g);
+    return t || f ? select(cond, orZeros(t), orZeros(f)) : nullptr;
+  });
+}
+
+// A pure function of one or two arguments.
+void KernelEmitter::call(uint32_t i, const ir::Inst& in) {
+  const Builtin f = static_cast<Builtin>(in.a);
+  const bool two = in.c != kNone32, differentiated = in.type == Type::Real && tanNeeded_[i];
+  if (!(in.flags & ir::kTangent)) domain(f, value(i, in.b), two ? value(i, in.c) : zero);
+  const Math r = math(f, value(i, in.b), two ? value(i, in.c) : zero, differentiated, two && !deps(in.c).empty(),
+                      range(in.b) == Range::Positive);
+  val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
+  if (!differentiated) return;
+  const bool finite = finiteSlope(f, in.b, in.c);
+  if (two)
+    lin(i, in.b, r.dx ? r.dx : zero, finite, in.c, r.dy ? r.dy : zero, finite);
+  else
+    lin(i, in.b, r.dx ? r.dx : zero, finite);
+}
+
+void KernelEmitter::negate(uint32_t i, const ir::Inst& in) {
+  val_[i] = fneg(value(i, in.a));
+  if (in.type == Type::Integer) val_[i] = wrap32(val_[i]);
+  if (in.type != Type::Real) return;
+  if (W_)
+    vectors(i, [&](uint32_t g) { return addVector(nullptr, vectorOf(in.a, g), true); });
+  else
+    tangents(i, [&](uint32_t u) { return fmul(c(-1.0), tangent(in.a, u)); });
+}
+
+// evalConvert
+LLVMValueRef KernelEmitter::converted(LLVMValueRef v, Type from, Type to) {
+  if (from == to) return v;
+  if (to == Type::Long) return longSlot(from == Type::Real ? realToInt64(v) : LLVMBuildFPToSI(b, wrap32(v), x.i64, ""));
+  if (to == Type::Integer && from == Type::Long)
+    return LLVMBuildSIToFP(b, LLVMBuildTrunc(b, longOf(v), x.i32, ""), x.f64, "");
+  if (to == Type::Integer) return realToInt32(v);
+  if (to == Type::Real && from == Type::Long) return LLVMBuildSIToFP(b, longOf(v), x.f64, "");
+  return v;
+}
+
+// What only parameter set-up code has: a value of the card, the value of a parameter, whether it is refused.
+void KernelEmitter::setUpParameter(uint32_t i, const ir::Inst& in) {
+  if (!setup()) return fail("a parameter set-up op in a main body");
+  switch (static_cast<AOp>(in.op)) {
+    case AOp::ParamIn: val_[i] = in.type == Type::String ? textOf(paramInText_, in.a) : loadAt(paramIn_, in.a); return;
+    case AOp::ParamSet: {
+      if (body.insts[in.b].type != Type::String) return storeAt(value(i, in.b), P, in.a);
+      // A text that ends with a NUL: a constant, a card's text, another parameter's.
+      LLVMValueRef ptr = LLVMBuildExtractValue(b, value(i, in.b), 0, ""), index = x.ci64(in.a);
+      LLVMSetAlignment(LLVMBuildStore(b, ptr, LLVMBuildGEP2(b, x.ptr, paramText_, &index, 1, "")), 8);
+      return;
+    }
+    default: {
+      LLVMValueRef bad = LLVMBuildZExt(b, LLVMBuildNot(b, truth(i, in.b), ""), x.i8, "");
+      LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
+    }
   }
 }
 

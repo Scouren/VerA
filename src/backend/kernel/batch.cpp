@@ -350,7 +350,7 @@ LLVMValueRef emitGroupBatch(Unit& x, const AmirModule& m, const CfgDeps& D, cons
       count(t.entries.size()),
       count(ports),
       count(D.numLimits),
-      count(t.noise.size()),
+      count(nodes.whole ? 0 : t.noise.size()),  // (of a part: the noise has an entry of its own)
       count(t.ac.size()),
       count(D.flows),
       count(given.size()),

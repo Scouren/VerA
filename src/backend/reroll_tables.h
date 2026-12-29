@@ -67,6 +67,9 @@ class RollTables {
   };
 
   uint32_t entryOf(uint32_t row, uint32_t col) const;  // of the module's matrix, or kNone32
+  uint32_t placeOf(Target t, uint32_t row) const {     // of a row of a target, in the array it goes to
+    return t == ToJr && !target.place.empty() ? target.place[row] : row;
+  }
   // Unknown j of class c, for its component i: an unknown of the module. The nets that stand for contributions are read
   // by nothing: kNone32.
   uint32_t unknown(uint32_t c, uint32_t i, uint32_t j) const;
@@ -117,8 +120,42 @@ class RollTables {
   void termsOfTheFlows();
   void leaveCardEntriesToTheSetup();
   bool sortTerms();
+  struct TileUse {
+    std::vector<uint32_t> inputs;  // the unknowns, a lane each
+    uint32_t results = 0, cells = 0;
+  };
   bool layOutTiles();
+  void layOutClass(uint32_t t, uint32_t c, const std::vector<uint32_t>& own, TileUse& use);
+  void listInputs(const std::vector<uint32_t>& inputs);
+
+  // The terms of one row in one tile.
+  struct Piece {
+    uint32_t key, tile, row, first, count;  // pieces of one key look alike (keyOf); first: of `terms`
+    static uint32_t keyOf(Target to, bool goesOn, bool fromZero, uint32_t count, uint32_t signs);
+    Target to() const { return static_cast<Target>(key >> 14); }
+    bool goesOn() const { return key >> 13 & 1; }
+    bool fromZero() const { return key >> 12 & 1; }
+    uint32_t signs() const { return key & 255; }
+  };
+  // Rows that look alike, W to a vector.
+  struct RowVectors {
+    struct One {
+      uint32_t tile, slices;  // slices: as Group::slices
+      size_t first;           // in `lanes`
+    };
+    std::vector<One> list;
+    std::vector<uint32_t> lanes;  // [vector][column][lane]
+    uint32_t columns = 0;
+  };
   void makeSums();
+  void cutRow(Target t, uint32_t r, std::vector<Piece>& pieces) const;
+  bool isRead(Target t, uint32_t r) const;
+  uint32_t position(Target t, const Term& q);
+  uint32_t number(const Piece& p, uint32_t c);
+  void groupInVectors(std::span<const Piece> alike);
+  void addVector(RowVectors& v, std::span<const Piece> rows);
+  void addGroup(const RowVectors& v, const Piece& shape, uint32_t common, bool having);
+  void listLongRows(Target t, std::span<const Piece> pieces);
   void findModes();
   void listCardCopies();
 

@@ -278,12 +278,14 @@ void KernelEmitter::finish(LLVMBasicBlockRef pass) {
       storeAt(fneg(loadAt(X, row)), RES, row);
       addJacobian(row, row, c(-1.0), false);
     }
-  if (const uint32_t cells = part == Part::Lean ? carriedCells() : noise_ && carried != kNone32 ? 0 : M; cells != 0)
-    copy(next, 0, memory, 0, cells);
-  if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
-  if (usesCtx_ && (part != Part::Observer || std::ranges::any_of(body.insts, [](const ir::Inst& in) {
-                     return static_cast<AOp>(in.op) == AOp::SysTask;
-                   })))
+  if (!repeats()) {
+    if (const uint32_t cells = part == Part::Lean ? carriedCells() : noise_ && carried != kNone32 ? 0 : M; cells != 0)
+      copy(next, 0, memory, 0, cells);
+    if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
+  }
+  if (usesCtx_ && (!observes() || std::ranges::any_of(body.insts, [](const ir::Inst& in) {
+        return static_cast<AOp>(in.op) == AOp::SysTask;
+      })))
     whenCtxUsed([&] { runtime("vams_ctx_end", x.voidTy, {ctx}); });
   if (D.settles()) runAgainUnlessSettled(pass);
   writeOutputs();
@@ -485,9 +487,10 @@ void KernelEmitter::copyOut() {
       return;
     }
   }
-  if (part == Part::Observer)
-    std::erase_if(outs,
-                  [](const Out& o) { return o.field != offsetof(vams_env, noise); });  // the rest is the evaluation's
+  if (observes()) {  // the rest is the evaluation's
+    const size_t own = part == Part::Stimuli ? offsetof(vams_env, ac) : offsetof(vams_env, noise);
+    std::erase_if(outs, [&](const Out& o) { return o.field != own; });
+  }
   if (outs.empty()) return;
   LLVMBasicBlockRef has = block("env"), done = block("out");
   LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), done, has);

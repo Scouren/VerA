@@ -140,90 +140,78 @@ std::pair<LLVMValueRef, uint32_t> KernelEmitter::stringArray(uint32_t i, const s
 KernelEmitter::ArgList KernelEmitter::argCells(uint32_t i, const std::vector<uint32_t>& cells) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   if (cells.empty()) return {null, null, null, 0};
-  LLVMValueRef nums = nullptr, strs = nullptr;  // this call site's own buffers (entryAlloca)
-  std::array<LLVMTypeRef, 8> fields{x.i8, x.i8, LLVMInt16TypeInContext(x.c), x.i32, x.f64, x.i64, x.ptr, x.i64};
-  LLVMTypeRef cellTy = LLVMStructTypeInContext(x.c, fields.data(), 8, 0);
+  const LLVMTypeRef i16 = LLVMInt16TypeInContext(x.c);
+  std::array<LLVMTypeRef, 8> fields{x.i8, x.i8, i16, x.i32, x.f64, x.i64, x.ptr, x.i64};
   std::vector<LLVMValueRef> tmpl;
+  LLVMValueRef nums = nullptr, strs = nullptr;  // this call site's own buffers (entryAlloca)
   for (uint32_t k = 0; k < cells.size(); ++k) {
-    const ir::Inst& a = body.insts[cells[k]];
-    uint32_t cls = a.c == kNone32 ? 0 : a.c;
-    uint8_t kind = VAMS_ARG_REAL, flags = 0;
-    uint16_t width = 0;
-    uint32_t dynamic = 0;
-    double real = 0.0;
-    int64_t integer = 0;
-    LLVMValueRef str = LLVMConstNull(x.ptr);
-    uint64_t len = 0;
-    const ir::Inst* v = a.a == kNone32 ? nullptr : &body.insts[a.a];
-    const bool constant = v && static_cast<AOp>(v->op) == AOp::Const;
-    if ((cls & argclass::kNull) || a.a == kNone32) {
-      kind = VAMS_ARG_NULL;
-    } else if (a.type == Type::String) {
-      kind = VAMS_ARG_STRING;
-      if (cls & argclass::kLiteral) flags = VAMS_ARG_LITERAL;
-      if (constant && v->type == Type::String) {
-        const std::string& text = m.strings[static_cast<size_t>(m.consts[v->a])];
-        str = x.cstring(text);
-        len = text.size();
-      } else {
-        LLVMValueRef sv = value(i, cells[k]);
-        if (LLVMTypeOf(sv) == strTy) {
-          dynamic = 2;
-          LLVMValueRef index = x.ci64(k);
-          if (!strs) strs = buffer(BufStrs, strTy, cells.size(), "strs");
-          LLVMSetAlignment(LLVMBuildStore(b, sv, LLVMBuildGEP2(b, strTy, strs, &index, 1, "")), 8);
-        }
-      }
-    } else if (a.type ==
-               Type::Long) {  // the 64 bits as the integer (AmirMachine::argOf); a wider value is them sign-extended
-      uint32_t w = cls & argclass::kBitsMask;
-      kind = VAMS_ARG_INTEGER;
-      if (w == 0 || (cls & argclass::kSigned)) flags = VAMS_ARG_SIGNED;
-      width = static_cast<uint16_t>(w ? w : 64);
-      if (a.c != kNone32 && (cls & argclass::kTime)) flags |= VAMS_ARG_TIME;
-      if (constant) {
-        integer = std::bit_cast<int64_t>(m.consts[v->a]);
-        real = static_cast<double>(integer);
-      } else {
-        dynamic = 3;  // runtime/vams_calls.c put_cell: num[k] holds the bits
-        if (!nums) nums = buffer(BufNums, x.f64, cells.size(), "nums");
-        storeAt(value(i, cells[k]), nums, k);
-      }
-    } else {
-      if (a.type == Type::Integer) {
-        uint32_t w = cls & argclass::kBitsMask;
-        kind = VAMS_ARG_INTEGER;
-        if (w == 0 || (cls & argclass::kSigned)) flags = VAMS_ARG_SIGNED;
-        width = static_cast<uint16_t>(w ? w : 32);
-      }
-      if (a.c != kNone32 && (cls & argclass::kTime))
-        flags |= VAMS_ARG_TIME;  // a $monitor ignores a change of it alone (AmirMachine::argOf)
-      if (constant) {
-        real = m.consts[v->a];
-        integer = std::isfinite(real) ? (std::isnan(real)                 ? 0
-                                         : real >= 9.2233720368547758e18  ? INT64_MAX
-                                         : real <= -9.2233720368547758e18 ? INT64_MIN
-                                                                          : static_cast<int64_t>(real))
-                                      : 0;
-      } else {
-        dynamic = 1;
-        if (!nums) nums = buffer(BufNums, x.f64, cells.size(), "nums");
-        storeAt(value(i, cells[k]), nums, k);
-      }
+    const ArgCell cell = argCell(cells[k]);
+    LLVMValueRef text = null;
+    if (cell.computed == ArgCell::Text) {
+      if (!strs) strs = buffer(BufStrs, strTy, cells.size(), "strs");
+      LLVMValueRef index = x.ci64(k);
+      LLVMSetAlignment(LLVMBuildStore(b, value(i, cells[k]), LLVMBuildGEP2(b, strTy, strs, &index, 1, "")), 8);
+    } else if (cell.computed != ArgCell::Nothing) {
+      if (!nums) nums = buffer(BufNums, x.f64, cells.size(), "nums");
+      storeAt(value(i, cells[k]), nums, k);
+    } else if (cell.text) {
+      text = x.cstring(*cell.text);
     }
-    std::array<LLVMValueRef, 8> f{LLVMConstInt(x.i8, kind, 0),
-                                  LLVMConstInt(x.i8, flags, 0),
-                                  LLVMConstInt(LLVMInt16TypeInContext(x.c), width, 0),
-                                  x.ci32(dynamic),
-                                  LLVMConstReal(x.f64, real),
-                                  LLVMConstInt(x.i64, static_cast<uint64_t>(integer), 1),
-                                  str,
-                                  x.ci64(len)};
+    std::array<LLVMValueRef, 8> f{LLVMConstInt(x.i8, cell.kind, 0),
+                                  LLVMConstInt(x.i8, cell.flags, 0),
+                                  LLVMConstInt(i16, cell.width, 0),
+                                  x.ci32(cell.computed),
+                                  c(cell.real),
+                                  LLVMConstInt(x.i64, static_cast<uint64_t>(cell.integer), 1),
+                                  text,
+                                  x.ci64(cell.text ? cell.text->size() : 0)};
     tmpl.push_back(LLVMConstStructInContext(x.c, f.data(), 8, 0));
   }
+  LLVMTypeRef cellTy = LLVMStructTypeInContext(x.c, fields.data(), 8, 0);
   LLVMValueRef g = x.privateConstant(LLVMConstArray2(cellTy, tmpl.data(), tmpl.size()), ".args");
   LLVMSetAlignment(g, 8);
   return {g, nums ? nums : null, strs ? strs : null, static_cast<uint32_t>(cells.size())};
+}
+
+// What is known of an argument here (the interpreter's argOf).
+KernelEmitter::ArgCell KernelEmitter::argCell(uint32_t id) const {
+  ArgCell cell;
+  const ir::Inst& a = body.insts[id];
+  const uint32_t cls = a.c == kNone32 ? 0 : a.c, bits = cls & argclass::kBitsMask;
+  if ((cls & argclass::kNull) || a.a == kNone32) {
+    cell.kind = VAMS_ARG_NULL;
+    return cell;
+  }
+  const ir::Inst& v = body.insts[a.a];
+  const bool constant = static_cast<AOp>(v.op) == AOp::Const;
+  if (a.type == Type::String) {
+    cell.kind = VAMS_ARG_STRING;
+    if (cls & argclass::kLiteral) cell.flags = VAMS_ARG_LITERAL;
+    if (constant && v.type == Type::String)
+      cell.text = &m.strings[static_cast<size_t>(m.consts[v.a])];
+    else if (!val_[id] || LLVMTypeOf(val_[id]) == strTy)  // (none: it lives in a stack slot)
+      cell.computed = ArgCell::Text;
+    return cell;
+  }
+  if (a.type == Type::Long || a.type == Type::Integer) {
+    cell.kind = VAMS_ARG_INTEGER;
+    if (bits == 0 || (cls & argclass::kSigned)) cell.flags = VAMS_ARG_SIGNED;
+    cell.width = static_cast<uint16_t>(bits ? bits : a.type == Type::Long ? 64 : 32);
+  }
+  if (cls & argclass::kTime) cell.flags |= VAMS_ARG_TIME;  // a $monitor ignores a change of it alone
+  if (!constant) {
+    cell.computed = a.type == Type::Long ? ArgCell::Bits : ArgCell::Number;
+  } else if (a.type == Type::Long) {  // the 64 bits as the integer; a wider value is them sign-extended
+    cell.integer = std::bit_cast<int64_t>(m.consts[v.a]);
+    cell.real = static_cast<double>(cell.integer);
+  } else {
+    cell.real = m.consts[v.a];
+    if (std::isfinite(cell.real))
+      cell.integer = cell.real >= 0x1p63    ? INT64_MAX
+                     : cell.real <= -0x1p63 ? INT64_MIN
+                                            : static_cast<int64_t>(cell.real);
+  }
+  return cell;
 }
 
 LLVMValueRef KernelEmitter::functionAddress(const char* name) {
@@ -263,7 +251,12 @@ void KernelEmitter::callOp(uint32_t i, const ir::Inst& in) {
     }
     default: break;
   }
-  RuntimeOp op = runtimeOp(bi);
+  runtimeOperator(i, in, cells);
+}
+
+// An operator of the run-time library with a state of its own per call site: its value, and its partials.
+void KernelEmitter::runtimeOperator(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
+  const Builtin bi = static_cast<Builtin>(in.a);
   const uint32_t n = static_cast<uint32_t>(cells.size());
   LLVMValueRef args = buffer(BufArgs, x.f64, std::max(n, 1u), "args"),
                partials = buffer(BufPartials, x.f64, std::max(n, 1u), "partials");
@@ -275,24 +268,10 @@ void KernelEmitter::callOp(uint32_t i, const ir::Inst& in) {
   }
   LLVMValueRef acc = opState(opAcc, in.c), nxt = opState(opNext, in.c);
   storeField(LLVMConstInt(x.i8, 0, 0), nxt, offsetof(vams_op_state, flags), 1);
-  val_[i] = runtime(op.symbol, x.f64, {step, acc, nxt, args, x.ci32(n), partials});
-  // The site's requests: the earliest of the evaluation wins.
-  LLVMValueRef flags = LLVMBuildLoad2(b, x.i8, bytes(nxt, offsetof(vams_op_state, flags)), "");
-  auto has = [&](unsigned bit) {
-    return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, flags, LLVMConstInt(x.i8, bit, 0), ""), LLVMConstInt(x.i8, 0, 0),
-                         "");
-  };
-  LLVMValueRef retry = loadField(nxt, offsetof(vams_op_state, retry_at), x.f64),
-               was = loadField(env, offsetof(vams_env, retry_at), x.f64);
-  LLVMValueRef earlier =
-      select(LLVMBuildFCmp(b, LLVMRealUNO, was, was, ""), retry, select(less(retry, was), retry, was));
-  storeField(select(has(VAMS_OP_RETRY), earlier, was), env, offsetof(vams_env, retry_at), 8);
-  LLVMValueRef bp = loadField(nxt, offsetof(vams_op_state, breakpoint), x.f64),
-               bpWas = loadField(env, offsetof(vams_env, breakpoint), x.f64);
-  storeField(select(has(VAMS_OP_BREAKPOINT), select(less(bp, bpWas), bp, bpWas), bpWas), env,
-             offsetof(vams_env, breakpoint), 8);
+  val_[i] = runtime(runtimeOp(bi).symbol, x.f64, {step, acc, nxt, args, x.ci32(n), partials});
+  takeRequests(nxt);
   chain(i, cells, [&](size_t k) { return loadAt(partials, k); });
-  if (ss() && !cells.empty() && acOpOf(bi) != VAMS_AC_NONE) {  // a frequency response (vamssim) where it has one
+  if (ss() && n != 0 && acOpOf(bi) != VAMS_AC_NONE) {  // a frequency response (vamssim) where it has one
     LLVMValueRef parts = buffer(BufNums, x.f64, 2, "gain");
     LLVMValueRef omega = select(LLVMBuildICmp(b, LLVMIntEQ, mode_, x.ci32(1), ""), dt, c(-1.0));
     LLVMValueRef has = runtime("vams_op_ac_gain", x.i32,
@@ -302,26 +281,47 @@ void KernelEmitter::callOp(uint32_t i, const ir::Inst& in) {
     const Set& d = D.dep[i];
     for (size_t k = 0; k < d.size(); ++k) tan_[i][k] = select(ok, gainColumn(cells[0], d[k], re, im), tan_[i][k]);
   }
-  if (!point() && D.auxOf[i] != kNone32 && D.auxCol(D.auxOf[i]).kind == CfgDeps::Aux::Dyn) {
-    // absdelay(x, td): in a small-signal analysis x e^{-j w td} where the large-signal
-    // Jacobian has partial * dx. Kept: td, the partial, dx per column of the table.
-    const uint32_t site = D.auxCol(D.auxOf[i]).index, col = D.auxOf[i];
-    if (dynSite_) {
-      storeAt(n > 1 ? loadAt(args, 1) : zero, dynSite_, 2 * site);
-      storeAt(n > 0 ? loadAt(partials, 0) : zero, dynSite_, 2 * site + 1);
-    }
-    for (uint32_t e = 0; e < T_->dyn.size(); ++e)
-      if (T_->dyn[e].site == site && dynDx_ && !cells.empty()) storeAt(tangent(cells[0], T_->dyn[e].col), dynDx_, e);
-    const Set& d = D.dep[i];
-    auto it = std::ranges::lower_bound(d, col);
-    if (it != d.end() && *it == col) {
-      if (!W_)
-        tan_[i][static_cast<size_t>(it - d.begin())] = one;
-      else if (tanNeeded_[i]) {
-        LLVMValueRef& v = vec_[i][place_[col] / W_];
-        v = LLVMBuildInsertElement(b, orZeros(v), one, x.ci32(place_[col] % W_), "");
-      }
-    }
+  if (!point() && D.auxOf[i] != kNone32 && D.auxCol(D.auxOf[i]).kind == CfgDeps::Aux::Dyn)
+    delaySite(i, cells, args, partials);
+}
+
+// What a call site asks the host for: the earliest of the evaluation wins.
+void KernelEmitter::takeRequests(LLVMValueRef state) {
+  LLVMValueRef flags = LLVMBuildLoad2(b, x.i8, bytes(state, offsetof(vams_op_state, flags)), "");
+  auto has = [&](unsigned bit) {
+    LLVMValueRef set = LLVMBuildAnd(b, flags, LLVMConstInt(x.i8, bit, 0), "");
+    return LLVMBuildICmp(b, LLVMIntNE, set, LLVMConstInt(x.i8, 0, 0), "");
+  };
+  LLVMValueRef retry = loadField(state, offsetof(vams_op_state, retry_at), x.f64),
+               was = loadField(env, offsetof(vams_env, retry_at), x.f64);
+  LLVMValueRef earlier =
+      select(LLVMBuildFCmp(b, LLVMRealUNO, was, was, ""), retry, select(less(retry, was), retry, was));
+  storeField(select(has(VAMS_OP_RETRY), earlier, was), env, offsetof(vams_env, retry_at), 8);
+  LLVMValueRef bp = loadField(state, offsetof(vams_op_state, breakpoint), x.f64),
+               bpWas = loadField(env, offsetof(vams_env, breakpoint), x.f64);
+  storeField(select(has(VAMS_OP_BREAKPOINT), select(less(bp, bpWas), bp, bpWas), bpWas), env,
+             offsetof(vams_env, breakpoint), 8);
+}
+
+// absdelay(x, td): in a small-signal analysis x e^{-j w td} where the large-signal Jacobian has partial * dx.
+// Kept: td, the partial, dx per column of the table.
+void KernelEmitter::delaySite(uint32_t i, const std::vector<uint32_t>& cells, LLVMValueRef args,
+                              LLVMValueRef partials) {
+  const uint32_t col = D.auxOf[i], site = D.auxCol(col).index;
+  if (dynSite_) {
+    storeAt(cells.size() > 1 ? loadAt(args, 1) : zero, dynSite_, 2 * site);
+    storeAt(!cells.empty() ? loadAt(partials, 0) : zero, dynSite_, 2 * site + 1);
+  }
+  for (uint32_t e = 0; e < T_->dyn.size(); ++e)
+    if (T_->dyn[e].site == site && dynDx_ && !cells.empty()) storeAt(tangent(cells[0], T_->dyn[e].col), dynDx_, e);
+  const Set& d = D.dep[i];
+  const auto own = std::ranges::lower_bound(d, col);
+  if (own == d.end() || *own != col) return;
+  if (!W_) {
+    tan_[i][static_cast<size_t>(own - d.begin())] = one;
+  } else if (tanNeeded_[i]) {
+    LLVMValueRef& v = vec_[i][place_[col] / W_];
+    v = LLVMBuildInsertElement(b, orZeros(v), one, x.ci32(place_[col] % W_), "");
   }
 }
 
@@ -342,9 +342,9 @@ void KernelEmitter::limit(uint32_t i, const std::vector<uint32_t>& cells) {
     bool omitted = c.a == kNone32 || c.type == Type::String;
     storeAt(omitted ? LLVMConstReal(x.f64, std::nan("")) : value(i, cells[k + 2]), args, k);
   }
-  LLVMValueRef lim =
-      device_ ? deviceLimit(a.index, site.kind, access, args, n)
-              : runtime("vams_dev_limit", x.f64, {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});
+  LLVMValueRef lim = device_ ? deviceLimit(a.index, site.kind, access, args, n)
+                             : runtime(repeats() ? "vams_dev_limited" : "vams_dev_limit", x.f64,
+                                       {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});
   val_[i] = lim;
   store(fsub(lim, access), delta_[a.index]);
   if (W_)
@@ -557,29 +557,8 @@ void KernelEmitter::noiseSite(uint32_t i, const ir::Inst& in) {
 
 void KernelEmitter::callN(uint32_t i, const ir::Inst& in) {
   Builtin bi = static_cast<Builtin>(in.a);
-  std::vector<uint32_t> cells;
-  for (uint32_t cell = in.b; cell != kNone32; cell = body.insts[cell].b) cells.push_back(cell);
-  auto arg = [&](size_t k) {
-    return k < cells.size() ? value(i, cells[k]) : zero;
-  };
-  const bool real = in.type == Type::Real;
-  if (isPureMath(bi)) {
-    if (!(in.flags & ir::kTangent)) domain(bi, arg(0), arg(1));
-    Math r = math(bi, arg(0), arg(1), real);
-    val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
-    if (!real) return;
-    // to[u] += partial[k] * from[u], for the arguments whose partial is not 0.
-    tangents(i, [&](uint32_t u) {
-      LLVMValueRef t = zero;
-      for (size_t k = 0; k < cells.size() && k < 2; ++k) {
-        LLVMValueRef partial = k == 0 ? r.dx : r.dy;
-        if (!partial) continue;  // a constant 0: skipped by the interpreter as well
-        t = select(LLVMBuildFCmp(b, LLVMRealOEQ, partial, zero, ""), t, fadd(t, scaled(partial, tangent(cells[k], u))));
-      }
-      return t;
-    });
-    return;
-  }
+  const std::vector<uint32_t> cells = cellsOf(in);
+  if (isPureMath(bi)) return pureCall(i, in, cells);
   if (device_ && callNNeedsEnv(bi) && D.auxOf[i] == kNone32) return deviceCall(i, bi, cells);
   switch (bi) {
     case Builtin::Analysis: {
@@ -591,70 +570,18 @@ void KernelEmitter::callN(uint32_t i, const ir::Inst& in) {
     case Builtin::Simparam:
     case Builtin::SimparamStr: return callImpure(i, in, cells);
     case Builtin::ParamGiven:
-    case Builtin::PortConnected: {  // a flag of the instance, by index; no table: none given / all connected
-      LLVMValueRef table = bi == Builtin::ParamGiven ? given : ports;
-      LLVMValueRef index = LLVMBuildFPToUI(b, arg(0), x.i64, "");
-      if (setup() && bi == Builtin::ParamGiven) {  // set-up code: the given flags are always passed
-        LLVMValueRef flag = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, table, &index, 1, ""), "");
-        val_[i] = number(LLVMBuildICmp(b, LLVMIntNE, flag, LLVMConstInt(x.i8, 0, 0), ""));
-        return;
-      }
-      LLVMBasicBlockRef read = block("flag"), join = block("flagged"), from = LLVMGetInsertBlock(b);
-      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), join, read);
-      LLVMPositionBuilderAtEnd(b, read);
-      LLVMValueRef flag = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, table, &index, 1, ""), "");
-      LLVMValueRef set = number(LLVMBuildICmp(b, LLVMIntNE, flag, LLVMConstInt(x.i8, 0, 0), ""));
-      LLVMBuildBr(b, join);
-      LLVMPositionBuilderAtEnd(b, join);
-      LLVMValueRef phi = LLVMBuildPhi(b, x.f64, "");
-      LLVMValueRef absent = bi == Builtin::ParamGiven ? zero : one;
-      LLVMAddIncoming(phi, &absent, &from, 1);
-      LLVMAddIncoming(phi, &set, &read, 1);
-      val_[i] = phi;
-      return;
-    }
+    case Builtin::PortConnected: val_[i] = instanceFlag(bi, value(i, cells[0])); return;
     case Builtin::AcStim:
     case Builtin::WhiteNoise:
     case Builtin::FlickerNoise:
       if (!point() && D.auxOf[i] != kNone32) return smallSignal(i, bi, cells);
-      if (bi == Builtin::AcStim) {  // ("name", mag, phase): mag cos(phase) in its small-signal analysis, else 0
-        LLVMValueRef name =
-            cells.empty() || LLVMTypeOf(value(i, cells[0])) != strTy ? stringConstant("") : value(i, cells[0]);
-        LLVMValueRef args = buffer(BufArgs, x.f64, 2, "ac_args");
-        LLVMValueRef mag = cells.size() > 1 ? value(i, cells[1]) : c(std::nan("")),
-                     phase = cells.size() > 2 ? value(i, cells[2]) : c(std::nan(""));
-        storeAt(mag, args, 0);
-        storeAt(phase, args, 1);
-        // a vams_str by value is two integer registers: pass it as (pointer, length)
-        val_[i] = runtime(
-            "vams_op_ac_stim", x.f64,
-            {step, LLVMBuildExtractValue(b, name, 0, ""), LLVMBuildExtractValue(b, name, 1, ""), args, x.ci32(2)});
-        if (ss()) {  // the phasor mag e^(j phase) in the stimulus column
-          LLVMValueRef parts = buffer(BufNums, x.f64, 2, "phasor");
-          storeAt(zero, parts, 0);
-          storeAt(zero, parts, 1);
-          LLVMValueRef has =
-              runtime("vams_op_ac_phasor", x.i32,
-                      {step, LLVMBuildExtractValue(b, name, 0, ""), LLVMBuildExtractValue(b, name, 1, ""), args,
-                       x.ci32(2), at(parts, 0), at(parts, 1)});
-          LLVMValueRef ok = LLVMBuildICmp(b, LLVMIntNE, has, x.ci32(0), "");
-          LLVMValueRef re = loadAt(parts, 0), im = loadAt(parts, 1);
-          tangents(i, [&](uint32_t u) {
-            return u == U ? select(ok, re, zero) : u == D.W + U ? select(ok, im, zero) : zero;
-          });
-          return;
-        }
-        if (cells.size() > 1) {  // d/d mag = cos(phase) where the source is on (the interpreter's rule)
-          LLVMValueRef on = LLVMBuildFCmp(b, LLVMRealUNE, val_[i], zero, "");
-          LLVMValueRef k = libm("cos", cells.size() > 2 ? phase : zero);
-          tangents(i, [&](uint32_t u) { return select(on, scaled(k, tangent(cells[1], u)), zero); });
-        }
-        return;
-      }
+      if (bi == Builtin::AcStim) return acStim(i, cells);
       val_[i] = runtime(bi == Builtin::WhiteNoise ? "vams_op_white_noise" : "vams_op_flicker_noise", x.f64,
                         {step, LLVMConstNull(x.ptr), x.ci32(0)});
       return;
-    case Builtin::Vt: val_[i] = fdiv(fmul(c(kBoltzmann), cells.empty() ? temperature : arg(0)), c(kCharge)); break;
+    case Builtin::Vt:
+      val_[i] = fdiv(fmul(c(kBoltzmann), cells.empty() ? temperature : value(i, cells[0])), c(kCharge));
+      break;
     case Builtin::Temperature: val_[i] = temperature; break;
     case Builtin::Abstime:
     case Builtin::Realtime: val_[i] = abstime; break;
@@ -677,6 +604,72 @@ void KernelEmitter::callN(uint32_t i, const ir::Inst& in) {
     case Builtin::Hflip:
     case Builtin::Vflip: val_[i] = one; break;
     default: val_[i] = zero; break;  // positions and angles; small-signal sources in a large-signal evaluation
+  }
+}
+
+void KernelEmitter::pureCall(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
+  const Builtin f = static_cast<Builtin>(in.a);
+  auto arg = [&](size_t k) {
+    return k < cells.size() ? value(i, cells[k]) : zero;
+  };
+  if (!(in.flags & ir::kTangent)) domain(f, arg(0), arg(1));
+  const Math r = math(f, arg(0), arg(1), in.type == Type::Real);
+  val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
+  if (in.type != Type::Real) return;
+  const std::array<LLVMValueRef, 2> partials{r.dx, r.dy};
+  chain(i, cells, [&](size_t k) { return k < partials.size() ? partials[k] : nullptr; });
+}
+
+// $param_given, $port_connected: a flag of the instance, by index. No table: none given, all connected.
+LLVMValueRef KernelEmitter::instanceFlag(Builtin what, LLVMValueRef which) {
+  const bool param = what == Builtin::ParamGiven;
+  LLVMValueRef table = param ? given : ports, index = LLVMBuildFPToUI(b, which, x.i64, "");
+  auto read = [&] {
+    LLVMValueRef flag = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, table, &index, 1, ""), "");
+    return number(LLVMBuildICmp(b, LLVMIntNE, flag, LLVMConstInt(x.i8, 0, 0), ""));
+  };
+  if (setup() && param) return read();  // set-up code: the given flags are always passed
+  LLVMBasicBlockRef there = block("flag"), join = block("flagged"), from = LLVMGetInsertBlock(b);
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), join, there);
+  LLVMPositionBuilderAtEnd(b, there);
+  LLVMValueRef set = read(), absent = param ? zero : one;
+  LLVMBuildBr(b, join);
+  LLVMPositionBuilderAtEnd(b, join);
+  LLVMValueRef phi = LLVMBuildPhi(b, x.f64, "");
+  LLVMAddIncoming(phi, &absent, &from, 1);
+  LLVMAddIncoming(phi, &set, &there, 1);
+  return phi;
+}
+
+// ac_stim("name", mag, phase) in the point form: mag cos(phase) in its small-signal analysis, else 0.
+void KernelEmitter::acStim(uint32_t i, const std::vector<uint32_t>& cells) {
+  LLVMValueRef name =
+      cells.empty() || LLVMTypeOf(value(i, cells[0])) != strTy ? stringConstant("") : value(i, cells[0]);
+  LLVMValueRef args = buffer(BufArgs, x.f64, 2, "ac_args");
+  LLVMValueRef mag = cells.size() > 1 ? value(i, cells[1]) : c(std::nan("")),
+               phase = cells.size() > 2 ? value(i, cells[2]) : c(std::nan(""));
+  storeAt(mag, args, 0);
+  storeAt(phase, args, 1);
+  // a vams_str by value is two integer registers: pass it as (pointer, length)
+  val_[i] =
+      runtime("vams_op_ac_stim", x.f64,
+              {step, LLVMBuildExtractValue(b, name, 0, ""), LLVMBuildExtractValue(b, name, 1, ""), args, x.ci32(2)});
+  if (ss()) {  // the phasor mag e^(j phase) in the stimulus column
+    LLVMValueRef parts = buffer(BufNums, x.f64, 2, "phasor");
+    storeAt(zero, parts, 0);
+    storeAt(zero, parts, 1);
+    LLVMValueRef has = runtime("vams_op_ac_phasor", x.i32,
+                               {step, LLVMBuildExtractValue(b, name, 0, ""), LLVMBuildExtractValue(b, name, 1, ""),
+                                args, x.ci32(2), at(parts, 0), at(parts, 1)});
+    LLVMValueRef ok = LLVMBuildICmp(b, LLVMIntNE, has, x.ci32(0), "");
+    LLVMValueRef re = loadAt(parts, 0), im = loadAt(parts, 1);
+    tangents(i, [&](uint32_t u) { return u == U ? select(ok, re, zero) : u == D.W + U ? select(ok, im, zero) : zero; });
+    return;
+  }
+  if (cells.size() > 1) {  // d/d mag = cos(phase) where the source is on (the interpreter's rule)
+    LLVMValueRef on = LLVMBuildFCmp(b, LLVMRealUNE, val_[i], zero, "");
+    LLVMValueRef k = libm("cos", cells.size() > 2 ? phase : zero);
+    tangents(i, [&](uint32_t u) { return select(on, scaled(k, tangent(cells[1], u)), zero); });
   }
 }
 

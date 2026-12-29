@@ -62,8 +62,63 @@ struct Rng {
   double unit() { return double((*this)() >> 11) * 0x1p-53; }
 };
 
-// Arguments of every kind: any bit pattern, moderate numbers, numbers near 1, special ones.
+// Arguments of every kind: any bit pattern, moderate numbers, numbers near 1, special ones, and what lies a few units in
+// the last place from where a function changes its way (gm_kernels.h); so lanes of a vector often need different ways.
 double argument(Rng& r) {
+  static const double edges[] = {0x1p-1022,
+                                 0x1p-900,
+                                 0x1p-700,
+                                 0x1p-600,
+                                 0x1p-500,
+                                 0x1p-400,
+                                 0x1p-200,
+                                 0x1p-60,
+                                 0x1p-54,
+                                 0x1p-53,
+                                 0x1p-32,
+                                 0x1p-27,
+                                 0.0625,
+                                 0.17,
+                                 0.2,
+                                 0.3,
+                                 0.35,
+                                 0.5,
+                                 1,
+                                 1.5,
+                                 2,
+                                 12,
+                                 15,
+                                 15.5,
+                                 16,
+                                 22,
+                                 24,
+                                 40,
+                                 44,
+                                 54,
+                                 708,
+                                 709.782712893384,
+                                 710.4758600739439,
+                                 744.4400719213812,
+                                 745.1332191019411,
+                                 745.14,
+                                 800,
+                                 0x1p30,
+                                 0x1p50,
+                                 0x1p52,
+                                 0x1p53,
+                                 0x1p54,
+                                 0x1p65,
+                                 0x1p100,
+                                 0x1p200,
+                                 0x1p500,
+                                 0x1p600,
+                                 0x1p900,
+                                 0x1p1000,
+                                 0x1p1023,
+                                 0.34657359027997264,
+                                 0.6931471805599453,
+                                 1.5707963267948966,
+                                 3.141592653589793};
   static const double special[] = {0.0,
                                    -0.0,
                                    1,
@@ -96,7 +151,14 @@ double argument(Rng& r) {
                                    0.17,
                                    40,
                                    44};
-  switch (r() % 8) {
+  switch (r() % 12) {
+    case 5: {
+      const double at = edges[r() % std::size(edges)];
+      return (r() % 2 ? 1 : -1) * std::bit_cast<double>(std::bit_cast<uint64_t>(at) + r() % 9 - 4);
+    }
+    case 6: return std::bit_cast<double>(r() >> (12 + r() % 52)) * (r() % 2 ? 1 : -1);  // subnormal
+    case 7: return double(int64_t(r() % 129) - 64) * (r() % 3 ? 1 : 0.5);
+    case 8: return double(r() % (r() % 2 ? 64 : 1ull << 31)) * 1.5707963267948966;
     case 0: return std::bit_cast<double>(r());
     case 1: return special[r() % std::size(special)];
     case 2: return 1 + (r.unit() - 0.5) * 0.2;

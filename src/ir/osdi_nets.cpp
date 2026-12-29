@@ -136,7 +136,8 @@ struct FromCard {
            (!(traits & ir::kRefB) || in.b == kNone32 || (*this)(in.b)) &&
            (!(traits & ir::kRefC) || in.c == kNone32 || (*this)(in.c));
     }
-    return memo[i] = ok;
+    memo[i] = ok;
+    return ok;
   }
 };
 
@@ -349,30 +350,20 @@ uint32_t filterNets(AmirModule& m, const std::function<Symbol(std::string_view)>
   return added;
 }
 
-uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern) {
+// Per value (and one more, for none) the calls of `calls` it may depend on, a bit each: through variables in memory and
+// flows read back, too.
+std::vector<uint64_t> reachOf(const AmirModule& m, const std::vector<uint32_t>& calls) {
   const std::vector<ir::Inst>& insts = m.body.insts;
   const uint32_t n = static_cast<uint32_t>(insts.size());
-  std::vector<uint32_t> calls;
-  for (uint32_t i = 0; i < n; ++i) {
-    const AOp op = static_cast<AOp>(insts[i].op);
-    if (op != AOp::CallN) continue;
-    const Builtin b = static_cast<Builtin>(insts[i].a);
-    if (b == Builtin::WhiteNoise || b == Builtin::FlickerNoise) calls.push_back(i);
-  }
-  if (calls.empty() || calls.size() > 64) return 0;
-
-  // Which calls each value may depend on, through variables in memory and flows read back.
   std::vector<uint64_t> on(size_t(n) + 1, 0), memory(m.memory.size(), 0), keyed(m.keyed.size(), 0);
-  std::map<std::pair<uint32_t, uint32_t>, uint64_t> branch;
-  auto pairOf = [](uint32_t a, uint32_t b) {
-    return std::pair(std::min(a, b), std::max(a, b));
-  };
+  std::map<std::pair<uint32_t, uint32_t>, uint64_t> branch;  // by its nets, the lower first
   for (size_t k = 0; k < calls.size(); ++k) on[calls[k]] = uint64_t(1) << k;
-  for (bool changed = true; changed;) {
+  bool changed = true;
+  auto grow = [&](uint64_t& to, uint64_t bits) {
+    if ((to | bits) != to) to |= bits, changed = true;
+  };
+  while (changed) {
     changed = false;
-    auto grow = [&](uint64_t& to, uint64_t bits) {
-      if ((to | bits) != to) to |= bits, changed = true;
-    };
     for (uint32_t i = 0; i < n; ++i) {
       const ir::Inst& in = insts[i];
       const uint32_t traits = kAmirTraits[in.op];
@@ -384,11 +375,11 @@ uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>&
         case AOp::Load: bits |= memory[in.a]; break;
         case AOp::Store: grow(memory[in.a], bits); break;
         case AOp::FlowProbe:
-          if (auto it = branch.find(pairOf(in.a, in.b)); it != branch.end()) bits |= it->second;
+          if (auto it = branch.find(std::minmax(in.a, in.b)); it != branch.end()) bits |= it->second;
           break;
         case AOp::FlowProbeKeyed: bits |= keyed[in.a]; break;
         case AOp::ContribFlow:
-          if (bits) grow(branch[pairOf(in.a, in.b)], bits);
+          if (bits) grow(branch[std::minmax(in.a, in.b)], bits);
           break;
         case AOp::ContribKeyed: grow(keyed[in.a], bits); break;
         default: break;
@@ -396,40 +387,64 @@ uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>&
       grow(on[i], bits);
     }
   }
+  return on;
+}
 
-  // The places each call reaches: a pair of nets for a flow, a branch equation otherwise.
+// How many places each call reaches: a pair of nets for a flow, a branch equation otherwise.
+std::vector<size_t> placesReached(const AmirModule& m, const std::vector<uint32_t>& calls) {
+  const std::vector<uint64_t> on = reachOf(m, calls);
   std::vector<std::vector<uint64_t>> places(calls.size());
-  for (uint32_t i = 0; i < n; ++i) {
-    const ir::Inst& in = insts[i];
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
     uint32_t a = in.a, b = in.b;
-    uint64_t kind = 0;
+    uint64_t equation = 0;
     switch (static_cast<AOp>(in.op)) {
       case AOp::ContribFlow: break;
       case AOp::ContribPotential:
-      case AOp::ContribIndirect: kind = 1; break;
-      case AOp::ContribKeyed: kind = in.b ? 0 : 1, a = m.keyed[in.a].pos, b = m.keyed[in.a].neg; break;
+      case AOp::ContribIndirect: equation = 1; break;
+      case AOp::ContribKeyed: equation = in.b ? 0 : 1, a = m.keyed[in.a].pos, b = m.keyed[in.a].neg; break;
       default: continue;
     }
-    const auto [low, high] = pairOf(a, b);
-    const uint64_t place = kind << 63 | uint64_t(low + 1) << 32 | (high + 1);
+    const auto [low, high] = std::minmax(a, b);
+    const uint64_t place = equation << 63 | uint64_t(low + 1) << 32 | (high + 1);
     for (size_t k = 0; k < calls.size(); ++k)
       if ((on[i] >> k & 1) && !std::ranges::contains(places[k], place)) places[k].push_back(place);
   }
+  std::vector<size_t> count;
+  for (const auto& list : places) count.push_back(list.size());
+  return count;
+}
+
+// The name a noise call gives itself (its last argument), or `fallback`.
+std::string noiseLabel(const AmirModule& m, const ir::Inst& call, std::string fallback) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  const size_t n = insts.size();
+  uint32_t cell = call.b;
+  for (int skip = static_cast<Builtin>(call.a) == Builtin::FlickerNoise ? 2 : 1; skip > 0 && cell < n; --skip)
+    cell = insts[cell].b;
+  if (cell >= n || insts[cell].a >= n) return fallback;
+  const ir::Inst& text = insts[insts[cell].a];
+  if (static_cast<AOp>(text.op) != AOp::Const || text.type != Type::String) return fallback;
+  return m.strings[static_cast<size_t>(m.consts[text.a])];
+}
+
+uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern) {
+  constexpr size_t kMostCalls = 64;  // bits of reachOf
+  const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+  std::vector<uint32_t> calls;
+  for (uint32_t i = 0; i < n; ++i) {
+    const Builtin b = static_cast<Builtin>(m.body.insts[i].a);
+    if (static_cast<AOp>(m.body.insts[i].op) == AOp::CallN && (b == Builtin::WhiteNoise || b == Builtin::FlickerNoise))
+      calls.push_back(i);
+  }
+  if (calls.empty() || calls.size() > kMostCalls) return 0;
+  const std::vector<size_t> places = placesReached(m, calls);
   std::vector<uint32_t> netOf(n, kNone32);
   uint32_t added = 0;
   for (size_t k = 0; k < calls.size(); ++k) {
-    if (places[k].size() < 2) continue;
-    const ir::Inst& call = insts[calls[k]];
-    std::string label = std::to_string(k);
-    uint32_t cell = call.b;
-    for (int skip = static_cast<Builtin>(call.a) == Builtin::FlickerNoise ? 2 : 1; skip > 0 && cell < n; --skip)
-      cell = insts[cell].b;
-    if (cell < n)
-      if (const ir::Inst& text = insts[std::min(insts[cell].a, n - 1)];
-          static_cast<AOp>(text.op) == AOp::Const && text.type == Type::String)
-        label = m.strings[static_cast<size_t>(m.consts[text.a])];
+    if (places[k] < 2) continue;
     netOf[calls[k]] = static_cast<uint32_t>(m.nets.size());
-    m.nets.push_back(intern("noise(" + label + ")"));
+    m.nets.push_back(intern("noise(" + noiseLabel(m, m.body.insts[calls[k]], std::to_string(k)) + ")"));
     ++added;
   }
   if (added == 0) return 0;

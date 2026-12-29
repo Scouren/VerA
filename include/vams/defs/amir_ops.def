@@ -85,4 +85,7 @@ AOP(Bitcast,          "bitcast",           V, X, X, Pure)    // Real <-> Long: t
 // Has a value changed, for every purpose: 1 where A and B are the same bits and so are their derivatives (NaN is
 // itself, -0.0 is not 0.0). What a kernel without derivatives leaves out of it, nothing there reads.
 AOP(Same,             "same",              V, V, X, Pure)
+// 0, with the derivative along net C that value A has along net B: a small-signal evaluation in real numbers, whose
+// imaginary parts are derivatives along nets of their own (src/backend/reroll_point.cpp).
+AOP(Turn,             "turn",              V, N, N, Pure)
 #undef AOP

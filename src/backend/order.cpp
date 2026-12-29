@@ -510,7 +510,6 @@ class Order {
 
   void classify() {
     kind_.assign(n_, Kind::Pinned), latency_.assign(n_, 0), fixedAbove_.assign(n_, 0), real_.assign(n_, 0);
-    static const unsigned noundef = kind("noundef");
     std::vector<uint32_t> loads;
     for (uint32_t i = 0; i < n_; ++i) {
       LLVMValueRef v = ins_[i];
@@ -522,39 +521,20 @@ class Order {
       kind_[i] = Kind::Free;
       latency_[i] = m_.latency(op);
       switch (op) {
-        case LLVMLoad: {
+        case LLVMLoad:
           real_[i] = isReal(LLVMTypeOf(v));
-          const Place p = placeOf(LLVMGetOperand(v, 0));
-          Base& b = baseOf(p.base);
-          const bool plain = !LLVMGetVolatile(v) && LLVMGetOrdering(v) == LLVMAtomicOrderingNotAtomic;
-          if (plain && p.known) seen(i, p, b, LLVMTypeOf(v));
-          if (!plain || b.is != Array::Fixed)
-            kind_[i] = Kind::Local;
-          else if (!p.known || LLVMHasMetadata(v))
-            fixedAbove_[i] = 1;
-          else
-            loads.push_back(i);
+          if (classifyLoad(i)) loads.push_back(i);
           break;
-        }
         case LLVMStore: {
           kind_[i] = Kind::Local;
           const Place p = placeOf(LLVMGetOperand(v, 1));
           if (p.known) seen(i, p, baseOf(p.base), LLVMTypeOf(LLVMGetOperand(v, 0)));
           break;
         }
-        case LLVMCall: {
-          const Callee& c = calleeOf(v);
-          latency_[i] = c.latency;
+        case LLVMCall:
           real_[i] = isReal(LLVMTypeOf(v));
-          if (!c.pure) {
-            kind_[i] = Kind::Local, latency_[i] = 1;
-          } else {
-            fixedAbove_[i] = !c.above;
-            for (unsigned k = 0, e = LLVMGetNumArgOperands(v); k <= e && !fixedAbove_[i]; ++k)
-              fixedAbove_[i] = LLVMGetCallSiteEnumAttribute(v, k, noundef) != nullptr;
-          }
+          classifyCall(i);
           break;
-        }
         case LLVMAdd:
         case LLVMSub:
         case LLVMMul:
@@ -602,6 +582,33 @@ class Order {
       const int64_t size = static_cast<int64_t>(LLVMStoreSizeOfType(td_, LLVMTypeOf(ins_[i])));
       fixedAbove_[i] = !(b.any && p.at >= b.from && p.at + size <= b.to);
     }
+  }
+  // Whether it can move up where its place is readable.
+  bool classifyLoad(uint32_t i) {
+    LLVMValueRef v = ins_[i];
+    const Place p = placeOf(LLVMGetOperand(v, 0));
+    Base& b = baseOf(p.base);
+    const bool plain = !LLVMGetVolatile(v) && LLVMGetOrdering(v) == LLVMAtomicOrderingNotAtomic;
+    if (plain && p.known) seen(i, p, b, LLVMTypeOf(v));
+    if (!plain || b.is != Array::Fixed) {
+      kind_[i] = Kind::Local;
+      return false;
+    }
+    fixedAbove_[i] = !p.known || LLVMHasMetadata(v);
+    return !fixedAbove_[i];
+  }
+  void classifyCall(uint32_t i) {
+    static const unsigned noundef = kind("noundef");
+    LLVMValueRef v = ins_[i];
+    const Callee& c = calleeOf(v);
+    latency_[i] = c.latency;
+    if (!c.pure) {
+      kind_[i] = Kind::Local, latency_[i] = 1;
+      return;
+    }
+    fixedAbove_[i] = !c.above;
+    for (unsigned k = 0, e = LLVMGetNumArgOperands(v); k <= e && !fixedAbove_[i]; ++k)
+      fixedAbove_[i] = LLVMGetCallSiteEnumAttribute(v, k, noundef) != nullptr;
   }
   // Two places of one array that every call of the function touches: what lies between them is readable
   // too. (Our run-time library's functions all return, and so do a kernel's loops.)
@@ -784,177 +791,248 @@ class Order {
   }
 
   // --- the schedule --------------------------------------------------------------------------------------
-  bool schedule() {
-    const uint32_t len = static_cast<uint32_t>(way_.size());
-    // Places in the trees: by the loop, the last block, then as in the source; the arithmetic of real numbers
-    // apart. What may stand in block k are the places from start[k] to stop[k], what must are those to own[k].
-    auto unit = [&](uint32_t i) {
-      return real_[i] && op_[i] != LLVMLoad ? 1u : 0u;
-    };
-    Lists byLast, byLoop;
-    byLast.build(len, [&](const auto& add) {
-      for (uint32_t b : way_)
-        for (uint32_t i = first_[b]; i < first_[b + 1]; ++i)
-          if (item_[i]) add(latest_[i], i);
-    });
-    byLoop.build(len + 1, [&](const auto& add) {
-      for (uint32_t k = 0; k < len; ++k) add(loop_[way_[k]] == kNone32 ? len : loop_[way_[k]], k);
-    });
-    using Pair = std::array<uint32_t, 2>;
-    std::vector<uint32_t> spot(n_, 0), own(len, 0);
-    std::array<std::vector<uint32_t>, 2> of;
-    std::vector<Pair> start(len), must(len), stop(len);
-    for (uint32_t z = 0; z <= len; ++z) {
-      const auto blocks = byLoop.of(z);
-      for (uint32_t k : blocks) {
-        own[k] = static_cast<uint32_t>(byLast.of(k).size());
-        for (unsigned c : {0u, 1u}) start[k][c] = static_cast<uint32_t>(of[c].size());
-        for (uint32_t i : byLast.of(k)) spot[i] = static_cast<uint32_t>(of[unit(i)].size()), of[unit(i)].push_back(i);
-        for (unsigned c : {0u, 1u}) must[k][c] = static_cast<uint32_t>(of[c].size());
-      }
-      for (uint32_t k : blocks) {
-        const auto next = std::ranges::lower_bound(blocks, to_[k]);
-        for (unsigned c : {0u, 1u})
-          stop[k][c] = next == blocks.end() ? static_cast<uint32_t>(of[c].size()) : start[*next][c];
-      }
+  bool schedule() { return Schedule(*this).run(); }
+
+  // Fills the blocks one after the other (the head of this file has the rules).
+  class Schedule {
+   public:
+    explicit Schedule(Order& order) : a(order), len_(static_cast<uint32_t>(order.way_.size())) {}
+
+    bool run() {
+      findSpots();
+      findWhatFollows();
+      countUses();
+      a.placed_.assign(a.n_, 0);
+      a.result_.assign(len_, {});
+      ready_.assign(a.n_, 0);
+      from_.assign(len_, {});
+      ends_.assign(len_, 0);
+      for (uint32_t i = 0; i < a.n_; ++i)
+        if (a.item_[i] && waits_[i] == 0) from_[a.earliest_[i]].push_back(i);
+      for (uint32_t k = 0; k < len_; ++k)
+        if (!fill(k)) return false;
+      return total_ == a.items_;
     }
-    std::array<Best, 2> urgent{Best(of[0].size()), Best(of[1].size())}, sparing{Best(of[0].size()), Best(of[1].size())},
-        waiting{Best(of[0].size()), Best(of[1].size())};
+
+   private:
+    using Pair = std::array<uint32_t, 2>;  // per unit
+    // The places of one kind of candidates, a tree per unit.
+    using Trees = std::array<Best, 2>;
+
+    // The arithmetic of real numbers apart: a cycle takes only so many of them.
+    unsigned unit(uint32_t i) const { return a.real_[i] && a.op_[i] != LLVMLoad ? 1 : 0; }
+
+    // Places in the trees: by the loop, the last block, then as in the source. What may stand in block k are the
+    // places from start_[k] to stop_[k], what must are those to must_[k].
+    void findSpots() {
+      Lists byLast, byLoop;
+      byLast.build(len_, [&](const auto& add) {
+        for (uint32_t b : a.way_)
+          for (uint32_t i = a.first_[b]; i < a.first_[b + 1]; ++i)
+            if (a.item_[i]) add(a.latest_[i], i);
+      });
+      byLoop.build(len_ + 1, [&](const auto& add) {
+        for (uint32_t k = 0; k < len_; ++k) {
+          const uint32_t loop = a.loop_[a.way_[k]];
+          add(loop == kNone32 ? len_ : loop, k);
+        }
+      });
+      spot_.assign(a.n_, 0), own_.assign(len_, 0);
+      start_.resize(len_), must_.resize(len_), stop_.resize(len_);
+      for (uint32_t loop = 0; loop <= len_; ++loop) {
+        const auto blocks = byLoop.of(loop);
+        for (uint32_t k : blocks) {
+          own_[k] = static_cast<uint32_t>(byLast.of(k).size());
+          start_[k] = spots();
+          for (uint32_t i : byLast.of(k)) {
+            spot_[i] = static_cast<uint32_t>(at_[unit(i)].size());
+            at_[unit(i)].push_back(i);
+          }
+          must_[k] = spots();
+        }
+        for (uint32_t k : blocks) {
+          const auto next = std::ranges::lower_bound(blocks, a.to_[k]);
+          stop_[k] = next == blocks.end() ? spots() : start_[*next];
+        }
+      }
+      const Trees empty{Best(at_[0].size()), Best(at_[1].size())};
+      urgent_ = empty, sparing_ = empty, waiting_ = empty;
+    }
+    Pair spots() const { return {static_cast<uint32_t>(at_[0].size()), static_cast<uint32_t>(at_[1].size())}; }
+
     // The longest way of what comes after a block and cannot stand in it.
-    std::vector<int64_t> anchored(len, 0), beyond(len, 0);
-    for (uint32_t i = 0; i < n_; ++i)
-      if (item_[i]) anchored[earliest_[i]] = std::max(anchored[earliest_[i]], height_[i]);
-    for (uint32_t b = len; b-- > 0;)
-      for (uint32_t s : succ_.of(b))
-        if (s > b && rare_[s] <= rare_[b])
-          beyond[in_[b]] = std::max({beyond[in_[b]], anchored[in_[s]], beyond[in_[s]]});
-    std::vector<int64_t> ends(len, 0);  // the clock at the end of a block
-    // Numbers alive: uses left, by what is scheduled and at the end of a block (terminators, phis, loops).
-    std::vector<uint32_t> usesLeft(n_, 0), left(n_, 0);
-    std::vector<int32_t> frees(n_, 0);  // operands that die with it
-    Lists atEnd;
-    atEnd.build(len, [&](const auto& add) {
-      for (uint32_t i = 0; i < n_; ++i)
-        for (uint32_t u = useFirst_[i]; u < useFirst_[i + 1]; ++u)
-          if (!item_[i]) add(in_[uses_[u].block], uses_[u].def);
-    });
-    for (const Use& u : uses_) ++usesLeft[u.def];
-    for (uint32_t i = 0; i < n_; ++i) {
-      if (!item_[i]) continue;
-      for (uint32_t u = useFirst_[i]; u < useFirst_[i + 1]; ++u) left[i] += item_[uses_[u].def];
-      for (uint32_t s : memory_.of(i)) ++left[s];
+    void findWhatFollows() {
+      std::vector<int64_t> anchored(len_, 0);
+      for (uint32_t i = 0; i < a.n_; ++i)
+        if (a.item_[i]) anchored[a.earliest_[i]] = std::max(anchored[a.earliest_[i]], a.height_[i]);
+      beyond_.assign(len_, 0);
+      for (uint32_t b = len_; b-- > 0;)
+        for (uint32_t s : a.succ_.of(b))
+          if (s > b && a.rare_[s] <= a.rare_[b])
+            beyond_[a.in_[b]] = std::max({beyond_[a.in_[b]], anchored[a.in_[s]], beyond_[a.in_[s]]});
     }
-    std::vector<uint8_t> alive(n_, 0), done(n_, 0);
-    int live = 0;
-    const int limit = o_.live > 0 ? o_.live : m_.registers;
-    auto key = [&](uint32_t i) {  // for few numbers alive: first what frees most, then the longest way
-      const int64_t grows = (real_[i] && usesLeft[i] ? 1 : 0) - frees[i];
-      return (int64_t{64} - grows) * (int64_t{1} << 40) + height_[i];
-    };
-    auto lastUse = [&](uint32_t d) {  // one use of d is left
-      if (!real_[d]) return;
-      for (uint32_t u : users_.of(d))
-        if (item_[u] && !done[u]) {
-          ++frees[u];
-          if (sparing[unit(u)].has(spot[u])) sparing[unit(u)].set(spot[u], key(u));
+
+    // Numbers alive: uses left, by what is scheduled and at the end of a block (terminators, phis, loops).
+    void countUses() {
+      usesLeft_.assign(a.n_, 0), waits_.assign(a.n_, 0), frees_.assign(a.n_, 0);
+      alive_.assign(a.n_, 0), done_.assign(a.n_, 0);
+      atEnd_.build(len_, [&](const auto& add) {
+        for (uint32_t i = 0; i < a.n_; ++i)
+          for (uint32_t u = a.useFirst_[i]; u < a.useFirst_[i + 1]; ++u)
+            if (!a.item_[i]) add(a.in_[a.uses_[u].block], a.uses_[u].def);
+      });
+      for (const Use& u : a.uses_) ++usesLeft_[u.def];
+      for (uint32_t i = 0; i < a.n_; ++i) {
+        if (!a.item_[i]) continue;
+        for (uint32_t u = a.useFirst_[i]; u < a.useFirst_[i + 1]; ++u) waits_[i] += a.item_[a.uses_[u].def];
+        for (uint32_t s : a.memory_.of(i)) ++waits_[s];
+      }
+      for (uint32_t d = 0; d < a.n_; ++d)
+        if (usesLeft_[d] == 1) lastUse(d);
+    }
+    int adds(uint32_t i) const { return a.real_[i] && usesLeft_[i] ? 1 : 0; }  // numbers alive because of it
+    // For few numbers alive: first what frees most, then the longest way.
+    int64_t sparingKey(uint32_t i) const {
+      const int64_t grows = adds(i) - frees_[i];
+      return (int64_t{64} - grows) * (int64_t{1} << 40) + a.height_[i];
+    }
+    void lastUse(uint32_t d) {  // one use of d is left
+      if (!a.real_[d]) return;
+      for (uint32_t u : a.users_.of(d))
+        if (a.item_[u] && !done_[u]) {
+          ++frees_[u];
+          if (Best& tree = sparing_[unit(u)]; tree.has(spot_[u])) tree.set(spot_[u], sparingKey(u));
           return;
         }
-    };
-    auto used = [&](uint32_t d) {
-      if (--usesLeft[d] == 1)
-        lastUse(d);
-      else if (usesLeft[d] == 0 && alive[d])
-        alive[d] = 0, --live;
-    };
-    for (uint32_t d = 0; d < n_; ++d)
-      if (usesLeft[d] == 1) lastUse(d);
-
-    placed_.assign(n_, 0);
-    std::vector<int64_t> ready(n_, 0);
-    using Wait = std::pair<int64_t, uint32_t>;
-    std::priority_queue<Wait, std::vector<Wait>, std::greater<>> wait;
-    std::vector<std::vector<uint32_t>> from(len);  // what may stand from a block on
-    int64_t now = 0;
-    auto offer = [&](uint32_t i) {
-      if (ready[i] > now) return waiting[unit(i)].set(spot[i], height_[i]), wait.push({ready[i], i});
-      waiting[unit(i)].set(spot[i], Best::kOff);
-      urgent[unit(i)].set(spot[i], height_[i]), sparing[unit(i)].set(spot[i], key(i));
-    };
-    for (uint32_t i = 0; i < n_; ++i)
-      if (item_[i] && left[i] == 0) from[earliest_[i]].push_back(i);
-    result_.assign(len, {});
-    size_t total = 0;
-    for (uint32_t k = 0; k < len; ++k) {
-      now = 0;
-      for (uint32_t b : pred_.of(way_[k])) now = std::max(now, ends[in_[b]]);
-      for (uint32_t i = first_[way_[k]]; i < first_[way_[k] + 1] && op_[i] == LLVMPHI; ++i)
-        if (real_[i] && usesLeft[i]) alive[i] = 1, ++live;
-      for (uint32_t i : from[k]) offer(i);
-      while (own[k] > 0) {
-        for (; !wait.empty() && wait.top().first <= now; wait.pop())
-          if (!done[wait.top().second]) offer(wait.top().second);
-        int slots = m_.issue, reals = m_.reals;
-        bool any = false;
-        while (slots > 0) {
-          const bool tight = live >= limit;
-          const auto& by = tight ? sparing : urgent;
-          auto pick = [&](const Pair& to) {
-            const auto a = by[0].top(start[k][0], to[0]);
-            const auto r = reals > 0 ? by[1].top(start[k][1], to[1]) : std::pair{Best::kOff, kNone32};
-            if (a.second == kNone32 && r.second == kNone32) return kNone32;
-            return a.first >= r.first ? of[0][a.second] : of[1][r.second];
-          };
-          uint32_t i = pick(stop[k]);
-          // Too many numbers alive: ahead of its time only what adds none.
-          if (tight && i != kNone32 && latest_[i] != k && (real_[i] && usesLeft[i] ? 1 : 0) > frees[i])
-            i = pick(must[k]);
-          if (i == kNone32 || (latest_[i] != k && height_[i] < beyond[k])) {
-            // Nothing that is worth holding up what stands behind this block. So its own, waiting for operands or
-            // not: the processor looks ahead. But not further than it does: then that filling after all.
-            const uint32_t fill = i;
-            if (i != kNone32) i = pick(must[k]);
-            if (i == kNone32) {
-              const auto a = waiting[0].top(start[k][0], must[k][0]), r = waiting[1].top(start[k][1], must[k][1]);
-              if (a.second != kNone32 || r.second != kNone32)
-                i = a.first >= r.first ? of[0][a.second] : of[1][r.second];
-              if (i != kNone32 && ready[i] > now + m_.window && fill != kNone32)
-                i = fill;
-              else if (i != kNone32)
-                now = std::max(now, ready[i] - m_.window);
-            }
-          }
-          if (i == kNone32) break;
-          any = true, done[i] = 1, placed_[i] = k, ++total;
-          for (auto* tree : {&urgent, &sparing, &waiting}) (*tree)[unit(i)].set(spot[i], Best::kOff);
-          result_[k].push_back(i);
-          if (real_[i] && usesLeft[i]) alive[i] = 1, ++live;
-          for (uint32_t u = useFirst_[i]; u < useFirst_[i + 1]; ++u) used(uses_[u].def);
-          if (op_[i] != LLVMGetElementPtr) --slots;
-          reals -= static_cast<int>(unit(i));
-          auto tell = [&](uint32_t s) {
-            if (!item_[s]) return;
-            ready[s] = std::max(ready[s], std::max(now, ready[i]) + latency_[i]);
-            if (--left[s] == 0) {
-              if (earliest_[s] > k)
-                from[earliest_[s]].push_back(s);
-              else
-                offer(s);
-            }
-          };
-          for (uint32_t s : users_.of(i)) tell(s);
-          for (uint32_t s : memory_.of(i)) tell(s);
-          if (--own[latest_[i]] == 0 && latest_[i] == k) break;
-        }
-        ++now;
-        if (any || own[k] == 0) continue;
-        if (wait.empty()) return false;  // a cycle: there is none, and if there were nothing has moved yet
-        now = std::max(now, wait.top().first);
-      }
-      ends[k] = now;
-      for (uint32_t d : atEnd.of(k)) used(d);
     }
-    return total == items_;
-  }
+    void used(uint32_t d) {
+      if (--usesLeft_[d] == 1)
+        lastUse(d);
+      else if (usesLeft_[d] == 0 && alive_[d])
+        alive_[d] = 0, --live_;
+    }
+    void born(uint32_t i) {
+      if (adds(i)) alive_[i] = 1, ++live_;
+    }
+
+    // Among the candidates; until its operands are there, among those that wait.
+    void offer(uint32_t i) {
+      const unsigned c = unit(i);
+      if (ready_[i] > now_) {
+        waiting_[c].set(spot_[i], a.height_[i]);
+        wait_.push({ready_[i], i});
+        return;
+      }
+      waiting_[c].set(spot_[i], Best::kOff);
+      urgent_[c].set(spot_[i], a.height_[i]);
+      sparing_[c].set(spot_[i], sparingKey(i));
+    }
+
+    // One block. False: a cycle; there is none, and if there were nothing has moved yet.
+    bool fill(uint32_t k) {
+      const uint32_t block = a.way_[k];
+      now_ = 0;
+      for (uint32_t b : a.pred_.of(block)) now_ = std::max(now_, ends_[a.in_[b]]);
+      for (uint32_t i = a.first_[block]; i < a.first_[block + 1] && a.op_[i] == LLVMPHI; ++i) born(i);
+      for (uint32_t i : from_[k]) offer(i);
+      while (own_[k] > 0) {
+        for (; !wait_.empty() && wait_.top().first <= now_; wait_.pop())
+          if (!done_[wait_.top().second]) offer(wait_.top().second);
+        const bool any = cycle(k);
+        ++now_;
+        if (any || own_[k] == 0) continue;
+        if (wait_.empty()) return false;
+        now_ = std::max(now_, wait_.top().first);
+      }
+      ends_[k] = now_;
+      for (uint32_t d : atEnd_.of(k)) used(d);
+      return true;
+    }
+
+    // What the processor starts at once. Whether that is anything.
+    bool cycle(uint32_t k) {
+      int slots = a.m_.issue, reals = a.m_.reals;
+      bool any = false;
+      while (slots > 0) {
+        const uint32_t i = choose(k, reals > 0);
+        if (i == kNone32) break;
+        any = true;
+        place(i, k);
+        if (a.op_[i] != LLVMGetElementPtr) --slots;
+        reals -= static_cast<int>(unit(i));
+        if (--own_[a.latest_[i]] == 0 && a.latest_[i] == k) break;
+      }
+      return any;
+    }
+
+    // The best of the candidates for block k in the places before `to`.
+    uint32_t best(const Trees& by, uint32_t k, const Pair& to, bool reals) const {
+      const auto other = by[0].top(start_[k][0], to[0]);
+      const auto real = reals ? by[1].top(start_[k][1], to[1]) : std::pair{Best::kOff, kNone32};
+      if (other.second == kNone32 && real.second == kNone32) return kNone32;
+      return other.first >= real.first ? at_[0][other.second] : at_[1][real.second];
+    }
+
+    // The next instruction of block k, or none for this cycle.
+    uint32_t choose(uint32_t k, bool reals) {
+      const bool tight = live_ >= (a.o_.live > 0 ? a.o_.live : a.m_.registers);
+      const Trees& by = tight ? sparing_ : urgent_;
+      uint32_t i = best(by, k, stop_[k], reals);
+      // Too many numbers alive: ahead of its time only what adds none.
+      if (tight && i != kNone32 && a.latest_[i] != k && adds(i) > frees_[i]) i = best(by, k, must_[k], reals);
+      if (i != kNone32 && (a.latest_[i] == k || a.height_[i] >= beyond_[k])) return i;
+
+      // Nothing that is worth holding up what stands behind this block. So its own, waiting for operands or
+      // not: the processor looks ahead. But not further than it does: then that filling after all.
+      const uint32_t filling = i;
+      if (i != kNone32) i = best(by, k, must_[k], reals);
+      if (i != kNone32) return i;
+      i = best(waiting_, k, must_[k], true);
+      if (i == kNone32) return kNone32;
+      if (ready_[i] > now_ + a.m_.window && filling != kNone32) return filling;
+      now_ = std::max(now_, ready_[i] - a.m_.window);
+      return i;
+    }
+
+    void place(uint32_t i, uint32_t k) {
+      done_[i] = 1, a.placed_[i] = k, ++total_;
+      a.result_[k].push_back(i);
+      for (Trees* trees : {&urgent_, &sparing_, &waiting_}) (*trees)[unit(i)].set(spot_[i], Best::kOff);
+      born(i);
+      for (uint32_t u = a.useFirst_[i]; u < a.useFirst_[i + 1]; ++u) used(a.uses_[u].def);
+      const int64_t there = std::max(now_, ready_[i]) + a.latency_[i];
+      for (const Lists* waiters : {&a.users_, &a.memory_})
+        for (uint32_t s : waiters->of(i)) {
+          if (!a.item_[s]) continue;
+          ready_[s] = std::max(ready_[s], there);
+          if (--waits_[s] > 0) continue;
+          if (a.earliest_[s] > k)
+            from_[a.earliest_[s]].push_back(s);
+          else
+            offer(s);
+        }
+    }
+
+    Order& a;             // what was found out about the function
+    const uint32_t len_;  // blocks; k is a place in way_
+    std::vector<uint32_t> spot_;
+    std::array<std::vector<uint32_t>, 2> at_;  // per unit and spot: the instruction
+    std::vector<Pair> start_, must_, stop_;
+    std::vector<uint32_t> own_;           // instructions that this block is the last one for, and are not placed yet
+    Trees urgent_, sparing_, waiting_;    // by the longest way; by the numbers it frees; not ready yet
+    std::vector<int64_t> beyond_, ends_;  // ends_: the clock at the end of a block
+    std::vector<uint32_t> usesLeft_, waits_;  // waits_: operands and accesses that are not placed yet
+    std::vector<int32_t> frees_;              // operands that die with it
+    std::vector<uint8_t> alive_, done_;
+    Lists atEnd_;  // numbers used at the end of a block
+    int live_ = 0;
+    std::vector<int64_t> ready_;  // the clock when its operands are there
+    using Wait = std::pair<int64_t, uint32_t>;
+    std::priority_queue<Wait, std::vector<Wait>, std::greater<>> wait_;
+    std::vector<std::vector<uint32_t>> from_;  // what may stand from a block on
+    int64_t now_ = 0;
+    size_t total_ = 0;
+  };
 
   // How many numbers go to the stack and come back in the order found (`ours`), or in the source's: along the blocks as one
   // line, with the machine's registers, of which the one goes whose next use is furthest.

@@ -271,7 +271,10 @@ std::expected<void, std::string> ModelEmitter::nodeKernels() {
     analog.nodes = rolled->kernels.nodes;
     analog.nodesResist = rolled->kernels.resist;
     analog.nodesBatch = rolled->kernels.batch;
-    if ((observe = rolled->noise.observe)) nodeTable.observed = 1;  // (it writes no variable)
+    if (!osdi)
+      analog.nodesNoise = rolled->noise.observe, analog.noiseState = !in.analog->memory.empty();
+    else if ((observe = rolled->noise.observe))
+      nodeTable.observed = 1;  // (it writes no variable)
     return {};
   }
   auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults, true,
@@ -286,6 +289,7 @@ std::expected<void, std::string> ModelEmitter::nodeKernels() {
   analog.nodes = cfg->nodes;
   analog.nodesResist = cfg->resist;
   analog.nodesBatch = cfg->batch;
+  analog.nodesNoise = cfg->noise, analog.noiseState = cfg->noiseState;
   return {};
 }
 
@@ -293,19 +297,32 @@ std::expected<void, std::string> ModelEmitter::nodeKernels() {
 // analysis: complex tangents), for executables and the contract library (vams_contract.small_signal); the noise
 // generators (Device::noise), in every kind of output.
 std::expected<void, std::string> ModelEmitter::pointKernels() {
+  RolledPoint cached;  // the set-up of what is made of loops
   if (!osdi && (o.pointKernel || o.emit == EmitKind::Executable)) {
-    auto point = emitCfgPointKernel(x, *in.analog, name, textDefaults);
-    if (!point) return std::unexpected("the point kernel: " + point.error());
-    analog.point = *point;
+    if (const auto loops = o.gpu.empty() ? rollPoint(x, *in.analog, strings, name, false, 0) : std::nullopt) {
+      analog.point = loops->eval;
+      cached = *loops;
+    } else {
+      auto point = emitCfgPointKernel(x, *in.analog, name, textDefaults);
+      if (!point) return std::unexpected("the point kernel: " + point.error());
+      analog.point = *point;
+    }
     analog.pointState = cfgPointState(*in.analog);
   } else {
     analog.pointMissing = osdi ? "not in an OSDI library" : "not asked for (--point-kernel)";
   }
   if (!osdi && o.smallSignal) {
-    auto smallSignal = emitCfgSmallSignalKernel(x, *in.analog, name, textDefaults);
-    if (!smallSignal) return std::unexpected("the small-signal kernel: " + smallSignal.error());
-    analog.smallSignal = *smallSignal;
+    const uint32_t from = cached.numCache;
+    if (const auto loops = o.gpu.empty() ? rollPoint(x, *in.analog, strings, name, true, from) : std::nullopt) {
+      analog.smallSignal = loops->eval;
+      setUpAfter(x, cached, *loops, name);
+    } else {
+      auto smallSignal = emitCfgSmallSignalKernel(x, *in.analog, name, textDefaults);
+      if (!smallSignal) return std::unexpected("the small-signal kernel: " + smallSignal.error());
+      analog.smallSignal = *smallSignal;
+    }
   }
+  analog.pointSetup = cached.setup, analog.pointCache = cached.numCache;
   if (rolled) {
     analog.noise = rolled->noise.eval;
     analog.noisePlan = std::move(rolled->noisePlan);

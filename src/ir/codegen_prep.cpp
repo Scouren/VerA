@@ -52,10 +52,99 @@ std::string amirKernelGap(const AmirModule& m) {
 }
 
 // ---- if-conversion -------------------------------------------------------------------------
+namespace {
+
 // Every block gets a mask: the condition under which it runs. Pure instructions are
 // simply emitted (computing a value that is not needed is harmless), a phi becomes a
 // select on the mask of its first incoming edge, and an effect in a conditional block
 // contributes select(mask, value, 0). The result is one straight-line block.
+class IfConverter {
+ public:
+  IfConverter(const AmirModule& from, AmirModule& to, FpModel fp)
+      : old(from),
+        body(from.body),
+        dom(from.body),
+        after(from.body, true),
+        nb(to, true, fp),
+        remap(body.insts.size(), kNone32),
+        mask(body.blocks.size(), kNone32),
+        cond(body.blocks.size(), kNone32) {}
+
+  void run() {
+    for (uint32_t b = 0; b < body.blocks.size(); ++b) {
+      const uint32_t firstEdge = b == 0 ? kNone32 : enter(b);
+      for (uint32_t i = body.blocks[b].first; i < body.blocks[b].first + body.blocks[b].count; ++i)
+        instruction(b, firstEdge, i);
+    }
+    nb.effect(AOp::Ret);
+  }
+
+ private:
+  // Mask of the edge from -> to.
+  uint32_t edge(uint32_t from, uint32_t to) {
+    const ir::Block& fb = body.blocks[from];
+    const ir::Inst& term = body.insts[fb.first + fb.count - 1];
+    if (term.op != ir::kOpCondBr) return mask[from];
+    const uint32_t taken = term.b == to ? cond[from] : nb.value(AOp::LogNot, Type::Integer, cond[from]);
+    return mask[from] == kNone32 ? taken : nb.value(AOp::LogAnd, Type::Integer, mask[from], taken);
+  }
+  // The mask of block b; returns that of its first edge.
+  uint32_t enter(uint32_t b) {
+    const ir::Block& blk = body.blocks[b];
+    const uint32_t first = edge(blk.pred[0], b);
+    if (blk.pred[1] == kNone32) {
+      mask[b] = first;
+    } else if (dom.reached(b) && after.dominates(b, dom.idom[b])) {
+      // A merge runs exactly when its immediate dominator ran, provided every path
+      // from that dominator comes through here (true for if/else).
+      mask[b] = mask[dom.idom[b]];
+    } else {
+      const uint32_t second = edge(blk.pred[1], b);
+      if (first != kNone32 && second != kNone32) mask[b] = nb.value(AOp::LogOr, Type::Integer, first, second);
+    }
+    return first;
+  }
+
+  void instruction(uint32_t block, uint32_t firstEdge, uint32_t i) {
+    const ir::Inst& inst = body.insts[i];
+    const ir::OpInfo& oi = kAmirOps[inst.op];
+    const AOp op = static_cast<AOp>(inst.op);
+    auto mapped = [&](Operand kind, uint32_t v) {
+      const bool ref = kind == Operand::V || kind == Operand::O || kind == Operand::R;
+      return ref && v != kNone32 ? remap[v] : v;
+    };
+    auto guarded = [&](uint32_t value) {
+      return mask[block] == kNone32 ? value : nb.value(AOp::Select, Type::Real, mask[block], value, nb.zero());
+    };
+    const uint32_t a = mapped(oi.a, inst.a), b = mapped(oi.b, inst.b), c = mapped(oi.c, inst.c);
+    const uint32_t origin = body.origin[i];
+    const uint16_t tangent = inst.flags & ir::kTangent;  // a re-emitted instruction keeps it
+    if (i == 0)
+      remap[i] = nb.zero();
+    else if (op == AOp::Const)
+      remap[i] = nb.constant(old.consts[inst.a], inst.type);
+    else if (op == AOp::Phi)
+      remap[i] = firstEdge == kNone32 ? a : nb.value(AOp::Select, inst.type, firstEdge, a, b, origin, tangent);
+    else if (op == AOp::Ddt)
+      remap[i] = nb.value(op, inst.type, guarded(a), b, c, origin);  // its state is written unconditionally
+    else if (oi.flags & ir::Pure)
+      remap[i] = nb.value(op, inst.type, a, b, c, origin, tangent);
+    else if (op == AOp::CondBr)
+      cond[block] = a;
+    else if (!(oi.flags & ir::Term))                       // (br, ret: the single block gets one ret)
+      remap[i] = nb.effect(op, a, b, guarded(c), origin);  // contributions and Jacobian entries: value is operand c
+  }
+
+  const AmirModule& old;
+  const ir::Body& body;
+  const ir::Dominators dom, after;
+  AmirBuilder nb;
+  std::vector<uint32_t> remap;
+  std::vector<uint32_t> mask, cond;  // per block; mask: kNone32 = always runs; cond: of its branch
+};
+
+}  // namespace
+
 // A body whose layout is not a topological order (a loop) is left as it is.
 void runIfConvert(AmirModule& m, PassContext& ctx) {
   const size_t numBlocks = m.body.blocks.size();
@@ -67,9 +156,7 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
   // alone (load, store, a system task, ...) keeps its blocks, as `--passes=if-convert` on
   // any module must not lose them.
   if (!amirKernelGap(m).empty()) return;
-  const ir::Dominators dom(m.body), after(m.body, true);
-
-  AmirModule old = std::move(m);
+  const AmirModule old = std::move(m);
   m = AmirModule();
   m.name = old.name;
   m.stableId = old.stableId;
@@ -77,82 +164,7 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
   m.params = old.params;
   m.paramDefaults = old.paramDefaults;
   m.numStates = old.numStates;
-  AmirBuilder nb(m, true, ctx.fp);
-
-  const ir::Body& body = old.body;
-  std::vector<uint32_t> remap(body.insts.size(), kNone32);
-  std::vector<uint32_t> mask(numBlocks, kNone32);  // kNone32 = always runs
-  std::vector<uint32_t> cond(numBlocks, kNone32);  // new id of the block's branch condition
-  auto both = [&](uint32_t a, uint32_t b) {
-    if (a == kNone32) return b;
-    if (b == kNone32) return a;
-    return nb.value(AOp::LogAnd, Type::Integer, a, b);
-  };
-  // Mask of the edge from -> to.
-  auto edge = [&](uint32_t from, uint32_t to) {
-    const ir::Block& fb = body.blocks[from];
-    const ir::Inst& term = body.insts[fb.first + fb.count - 1];
-    if (term.op != ir::kOpCondBr) return mask[from];
-    uint32_t taken = term.b == to ? cond[from] : nb.value(AOp::LogNot, Type::Integer, cond[from]);
-    return both(mask[from], taken);
-  };
-
-  for (uint32_t b = 0; b < numBlocks; ++b) {
-    const ir::Block& blk = body.blocks[b];
-    uint32_t firstEdge = kNone32;
-    if (b != 0) {
-      firstEdge = edge(blk.pred[0], b);
-      if (blk.pred[1] == kNone32) {
-        mask[b] = firstEdge;
-      } else {
-        // A merge runs exactly when its immediate dominator ran, provided every path
-        // from that dominator comes through here (true for if/else). Otherwise the
-        // mask is the union of the two incoming edges.
-        if (dom.reached(b) && after.dominates(b, dom.idom[b])) {
-          mask[b] = mask[dom.idom[b]];
-        } else {
-          uint32_t second = edge(blk.pred[1], b);
-          mask[b] = (firstEdge == kNone32 || second == kNone32)
-                        ? kNone32
-                        : nb.value(AOp::LogOr, Type::Integer, firstEdge, second);
-        }
-      }
-    }
-    auto guarded = [&](uint32_t value) {
-      return mask[b] == kNone32 ? value : nb.value(AOp::Select, Type::Real, mask[b], value, nb.zero());
-    };
-    for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
-      const ir::Inst& inst = body.insts[i];
-      const ir::OpInfo& oi = kAmirOps[inst.op];
-      AOp op = static_cast<AOp>(inst.op);
-      auto mapped = [&](Operand kind, uint32_t v) {
-        bool ref = kind == Operand::V || kind == Operand::O || kind == Operand::R;
-        return ref && v != kNone32 ? remap[v] : v;
-      };
-      uint32_t a = mapped(oi.a, inst.a), bb = mapped(oi.b, inst.b), c = mapped(oi.c, inst.c);
-      uint32_t origin = body.origin[i];
-      if (i == 0)
-        remap[i] = nb.zero();
-      else if (op == AOp::Const)
-        remap[i] = nb.constant(old.consts[inst.a], inst.type);
-      // A re-emitted instruction keeps its tangent flag (ir_core.h: kTangent).
-      else if (op == AOp::Phi)
-        remap[i] = firstEdge == kNone32
-                       ? a
-                       : nb.value(AOp::Select, inst.type, firstEdge, a, bb, origin, inst.flags & ir::kTangent);
-      else if (op == AOp::Ddt)
-        remap[i] = nb.value(op, inst.type, guarded(a), bb, c, origin);  // its state is written unconditionally
-      else if (oi.flags & ir::Pure)
-        remap[i] = nb.value(op, inst.type, a, bb, c, origin, inst.flags & ir::kTangent);
-      else if (op == AOp::CondBr)
-        cond[b] = a;
-      else if (oi.flags & ir::Term)
-        continue;  // br, ret: the single block gets one ret below
-      else
-        remap[i] = nb.effect(op, a, bb, guarded(c), origin);  // contributions and Jacobian entries: value is operand c
-    }
-  }
-  nb.effect(AOp::Ret);
+  IfConverter(old, m, ctx.fp).run();
 }
 
 void freezeParams(AmirModule& m) {

@@ -6,6 +6,8 @@
 #include <charconv>
 #include <cstring>
 
+#include "vams/sim/format.h"
+
 namespace vams::sim {
 
 bool DumpFile::open(const std::string& path) {
@@ -216,7 +218,7 @@ void VcdWriter::changeBits(Var& var, uint64_t a, uint64_t b) {
 
 std::string VcdWriter::realText(double r) {
   char buf[64];
-  std::snprintf(buf, sizeof buf, "%.16g", r);
+  std::snprintf(buf, sizeof buf, "%.16g", printable(r));
   return buf;
 }
 

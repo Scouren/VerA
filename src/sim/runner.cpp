@@ -1,6 +1,7 @@
 // The reference runner (see sim/runner.h for what it does). It knows a device only
 // through sim/device.h.
 #include "vams/sim/runner.h"
+#include "vams/sim/format.h"
 #include "vams/sim/runner_core.h"
 #include "vams/sim/transcript.h"
 
@@ -76,7 +77,7 @@ struct Runner : RunnerCore {
         if (!at(b, index, sign)) return false;
         double got = sign * x[index], want = b.values[0];
         bool ok = std::fabs(got - want) <= 1e-9 * std::max(std::fabs(want), std::fabs(got));
-        std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", got, want, ok ? 1 : 0);
+        std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", printable(got), want, ok ? 1 : 0);
         out += tag + b.unknown.text + buf;
       }
       if (l.converged >= 0) {

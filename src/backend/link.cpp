@@ -13,7 +13,7 @@
 // linked with the ordinary libraries: LTO never is the reason a build fails.
 //
 // The object cache also keeps linked outputs: the key is every object, every library and
-// the tools (linkKey).
+// the tools (Linker::resultKey).
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <thread>
 
 #include "digital_gen.h"
@@ -293,44 +294,86 @@ void programCxx(LinkPlan& plan, const CodegenOptions& options) {
   plan.after.insert(plan.after.end(), {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"});
 }
 
-std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std::string> given,
-                                      const std::string& output, const CodegenOptions& options,
-                                      const TargetInfo& target) {
-  static BackendServices kNone;
-  BackendServices& services = options.services ? *options.services : kNone;
-  const unsigned jobs = services.threads ? services.threads->size() : 1;
-  const fs::path runtime = runtimeDir(options);
-  std::error_code ec;
-  const std::string absolute = fs::absolute(output, ec).string();
-  std::string driver = options.linker;  // the link runs in its own directory
-  if (driver.find('/') != std::string::npos) driver = fs::absolute(driver, ec).string();
-  const std::string lld = services.lld;
+namespace {
 
-  // The objects as they are linked: `given`, or (without LTO) the bitcode compiled.
-  std::vector<std::string> compiled;
-  std::span<const std::string> objects = given;
-  bool lto = std::ranges::any_of(given, isBitcode);
-  auto withoutLto = [&]() -> std::expected<void, std::string> {
+// One link: with LTO if objects are bitcode, else or when that fails with machine code; with lld if there is one.
+class Linker {
+ public:
+  using Result = std::expected<void, std::string>;
+  Linker(const LinkPlan& p, std::span<const std::string> objects, const std::string& to, const CodegenOptions& o,
+         const TargetInfo& t)
+      : plan(p),
+        given(objects),
+        output(to),
+        options(o),
+        target(t),
+        services(o.services ? *o.services : kNone),
+        cache(services.cache),
+        jobs(services.threads ? services.threads->size() : 1),
+        lld(services.lld),
+        linked(objects),
+        lto(std::ranges::any_of(objects, isBitcode)) {
+    absolute = fs::absolute(output, ec).string();
+    driver = options.linker;  // the link runs in its own directory
+    if (driver.find('/') != std::string::npos) driver = fs::absolute(driver, ec).string();
+  }
+
+  Result run() {
+    if (lto && lld.empty())
+      if (Result ok = withoutLto(); !ok) return ok;
+    if (Result ok = findLibraries(); !ok) return ok;
+    Hash256 key;
+    std::vector<std::string> known;
+    if (cache) {
+      key = resultKey();
+      if (cache->get(ObjectCache::Kind::Link, key, known) && known.size() == 1 && !cache->verifying())
+        return writeOutput(output, known[0], true);
+    }
+    dir.emplace();
+    if (!dir->error.empty()) return std::unexpected(dir->error);
+
+    Result ok = attempt(!lld.empty());
+    if (ok && lto && target.avx512 && be::wrongMaskedMerge(lldMajor(lld, cache)) && maskedTernlog(slurp(output)))
+      ok = std::unexpected("the code of the link has a masked vpternlog");
+    bool fellBack = false;
+    if (!ok && lto) {
+      if (Result done = withoutLto(); !done) return done;
+      if (Result found = findLibraries(); !found) return found;
+      fellBack = true;
+      ok = attempt(!lld.empty());
+    }
+    if (!ok && !lld.empty()) {  // a driver that does not know -fuse-ld=lld
+      fellBack = true;
+      ok = attempt(false);
+    }
+    if (!ok) return ok;
+    if (cache && !fellBack) {
+      const std::string bytes = slurp(output);
+      if (!known.empty() && known[0] != bytes) cache->mismatch("link " + key.hex());
+      if (!bytes.empty()) cache->put(ObjectCache::Kind::Link, key, bytes);
+    }
+    return {};
+  }
+
+ private:
+  // The bitcode compiled, and the libraries' machine code.
+  Result withoutLto() {
     compiled.assign(given.begin(), given.end());
     std::vector<std::string> errors(compiled.size());
     WorkQueue queue;
     for (size_t i = 0; i < compiled.size(); ++i)
       if (isBitcode(compiled[i]))
-        queue.add(compiled[i].size(), [&, i] {
-          compiled[i] = be::compileThinBitcode(given[i], target, options, services.cache, errors[i]);
-        });
+        queue.add(compiled[i].size(),
+                  [&, i] { compiled[i] = be::compileThinBitcode(given[i], target, options, cache, errors[i]); });
     queue.run(services.threads);
     for (const std::string& e : errors)
       if (!e.empty()) return std::unexpected(e);
-    objects = compiled;
+    linked = compiled;
     lto = false;
     return {};
-  };
-  if (lto && lld.empty())
-    if (auto ok = withoutLto(); !ok) return ok;
-
-  std::vector<fs::path> libraries;
-  auto findLibraries = [&]() -> std::expected<void, std::string> {
+  }
+  Result findLibraries() {
+    const fs::path runtime = runtimeDir(options);
     libraries.clear();
     for (const std::string& name : plan.libraries) {
       fs::path lib = runtime / name;
@@ -341,14 +384,8 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
       libraries.push_back(lib);
     }
     return {};
-  };
-  if (auto ok = findLibraries(); !ok) return ok;
-
-  // The link-result cache.
-  ObjectCache* cache = services.cache;
-  Hash256 key;
-  std::vector<std::string> known;
-  if (cache) {
+  }
+  Hash256 resultKey() const {
     Hasher h;
     h.field("vamsc-link-1")
         .field(toolIdentity(options, lld))
@@ -357,20 +394,16 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
       for (const std::string& a : *list) h.field(a.starts_with('/') ? be::fileIdentity(a) : a);
     for (size_t i = 0; i < libraries.size(); ++i)
       h.field(plan.libraries[i]).field(be::hashOf(slurp(libraries[i])).view());
-    for (const std::string& o : objects) h.field(be::hashOf(o).view());
-    key = h.finish();
-    if (cache->get(ObjectCache::Kind::Link, key, known) && known.size() == 1 && !cache->verifying())
-      return writeOutput(output, known[0], true);
+    for (const std::string& o : linked) h.field(be::hashOf(o).view());
+    return h.finish();
   }
 
-  TempDir dir;
-  if (!dir.error.empty()) return std::unexpected(dir.error);
-  auto attempt = [&](bool withLld, std::string& why) -> bool {
+  Result attempt(bool withLld) {
     std::vector<std::string> args{driver};
     args.insert(args.end(), plan.before.begin(), plan.before.end());
     args.insert(args.end(), {"-o", absolute});
     if (withLld) {  // that one, whatever ld.lld the driver would find: LTO and maskedTernlog go by its version
-      fs::create_symlink(fs::absolute(lld, ec), dir.path / "ld.lld", ec);
+      fs::create_symlink(fs::absolute(lld, ec), dir->path / "ld.lld", ec);
       args.insert(args.end(), {"-B./", "-fuse-ld=lld", std::format("-Wl,--threads={}", jobs)});
     }
     if (lto) {
@@ -382,53 +415,53 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
                                    std::max<uint64_t>(cache->limitBytes() / 4, 1)));
       }
     }
-    for (size_t i = 0; i < objects.size(); ++i) {
-      std::string file =
-          std::format("unit{}.o", i);  // a relative name: nothing of the temporary directory gets into the output
-      std::ofstream out(dir.path / file, std::ios::binary);
-      out.write(objects[i].data(), static_cast<std::streamsize>(objects[i].size()));
+    for (size_t i = 0; i < linked.size(); ++i) {
+      // A relative name: nothing of the temporary directory gets into the output.
+      std::string file = std::format("unit{}.o", i);
+      std::ofstream out(dir->path / file, std::ios::binary);
+      out.write(linked[i].data(), static_cast<std::streamsize>(linked[i].size()));
       out.close();
-      if (!out) {
-        why = "cannot write " + (dir.path / file).string();
-        return false;
-      }
+      if (!out) return std::unexpected("cannot write " + (dir->path / file).string());
       args.push_back(std::move(file));
     }
     for (const fs::path& lib : libraries) args.push_back(lib.string());
     args.insert(args.end(), plan.after.begin(), plan.after.end());
-    fs::path log = dir.path / "link.log";
-    int status = run(args, dir.path, log);
-    if (status == 0) return true;
-    if (status < 0) {
-      why = "cannot run `" + args[0] + "` (needed to produce `" + output + "`)";
-      return false;
-    }
+
+    const fs::path log = dir->path / "link.log";
+    const int status = vams::run(args, dir->path, log);
+    if (status == 0) return {};
+    if (status < 0) return std::unexpected("cannot run `" + args[0] + "` (needed to produce `" + output + "`)");
     std::string command;
     for (const std::string& a : args) command += (command.empty() ? "" : " ") + a;
-    why = std::format("`{}` failed with status {}:\n{}\ncommand: {}", args[0], status, slurp(log), command);
-    return false;
-  };
-  std::string why;
-  bool ok = attempt(!lld.empty(), why), fellBack = false;
-  if (ok && lto && target.avx512 && be::wrongMaskedMerge(lldMajor(lld, cache)) && maskedTernlog(slurp(output)))
-    why = "the code of the link has a masked vpternlog", ok = false;
-  if (!ok && lto) {
-    if (auto done = withoutLto(); !done) return done;
-    if (auto found = findLibraries(); !found) return found;
-    fellBack = true;
-    ok = attempt(!lld.empty(), why);
+    return std::unexpected(
+        std::format("`{}` failed with status {}:\n{}\ncommand: {}", args[0], status, slurp(log), command));
   }
-  if (!ok && !lld.empty()) {  // a driver that does not know -fuse-ld=lld
-    fellBack = true;
-    ok = attempt(false, why);
-  }
-  if (!ok) return std::unexpected(why);
-  if (cache && !fellBack) {
-    std::string bytes = slurp(output);
-    if (!known.empty() && known[0] != bytes) cache->mismatch("link " + key.hex());
-    if (!bytes.empty()) cache->put(ObjectCache::Kind::Link, key, bytes);
-  }
-  return {};
+
+  static inline BackendServices kNone;
+  const LinkPlan& plan;
+  const std::span<const std::string> given;
+  const std::string& output;
+  const CodegenOptions& options;
+  const TargetInfo& target;
+  BackendServices& services;
+  ObjectCache* const cache;
+  const unsigned jobs;
+  const std::string& lld;
+  std::string absolute, driver;
+  std::vector<std::string> compiled;
+  std::span<const std::string> linked;  // `given`, or `compiled`
+  bool lto;
+  std::vector<fs::path> libraries;
+  std::optional<TempDir> dir;
+  std::error_code ec;
+};
+
+}  // namespace
+
+std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std::string> given,
+                                      const std::string& output, const CodegenOptions& options,
+                                      const TargetInfo& target) {
+  return Linker(plan, given, output, options, target).run();
 }
 
 // The major version of the lld in `path`: from its directory (/usr/lib/llvm-18/bin/lld), or

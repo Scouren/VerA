@@ -60,7 +60,8 @@ bool spiceNumber(std::string_view text, double& out) {
   size_t digits = i;
   while (i < s.size() && (std::isdigit(static_cast<unsigned char>(s[i])) || s[i] == '.')) ++i;
   if (i == digits) return false;
-  if (i < s.size() && s[i] == 'E' && i + 1 < s.size() && (std::isdigit(static_cast<unsigned char>(s[i + 1])) || s[i + 1] == '-' || s[i + 1] == '+')) {
+  if (i < s.size() && s[i] == 'E' && i + 1 < s.size() &&
+      (std::isdigit(static_cast<unsigned char>(s[i + 1])) || s[i + 1] == '-' || s[i + 1] == '+')) {
     ++i;
     if (s[i] == '+' || s[i] == '-') ++i;
     while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
@@ -69,9 +70,12 @@ bool spiceNumber(std::string_view text, double& out) {
   std::string_view rest(s);
   rest.remove_prefix(i);
   double scale = 1;
-  if (rest.starts_with("MEG")) scale = 1e6;
-  else if (rest.starts_with("MIL")) scale = 25.4e-6;
-  else if (!rest.empty()) switch (rest[0]) {
+  if (rest.starts_with("MEG"))
+    scale = 1e6;
+  else if (rest.starts_with("MIL"))
+    scale = 25.4e-6;
+  else if (!rest.empty())
+    switch (rest[0]) {
       case 'T': scale = 1e12; break;
       case 'G': scale = 1e9; break;
       case 'K': scale = 1e3; break;
@@ -86,7 +90,9 @@ bool spiceNumber(std::string_view text, double& out) {
   out = v * scale;
   return true;
 }
-std::string num(double v) { return std::format("{:.17g}", v); }
+std::string num(double v) {
+  return std::format("{:.17g}", v);
+}
 
 // A SPICE expression in Verilog-AMS: numbers with SPICE's scale factors (`2MEG`), `^` as a
 // power, lower-case names. `access` writes V(...) and I(...); without it (a parameter's
@@ -95,16 +101,22 @@ using Access = std::function<std::string(bool potential, const std::vector<std::
 std::string expression(std::string_view text, const Access& access, std::string& error) {
   static const std::map<std::string, std::string, std::less<>> kNames = {
       {"time", "$abstime"}, {"temper", "($temperature - 273.15)"}, {"pi", "3.141592653589793"}};
-  static const std::set<std::string, std::less<>> kFunctions = {"abs",  "sqrt", "exp",  "ln",   "sin",   "cos",   "tan",   "asin",  "acos", "atan", "atan2",
-                                                                "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "hypot", "min",   "max",  "pow",  "floor", "ceil"};
+  static const std::set<std::string, std::less<>> kFunctions = {
+      "abs",  "sqrt", "exp",   "ln",    "sin",   "cos",   "tan", "asin", "acos", "atan",  "atan2", "sinh",
+      "cosh", "tanh", "asinh", "acosh", "atanh", "hypot", "min", "max",  "pow",  "floor", "ceil"};
   std::string out;
   size_t i = 0;
-  auto isName = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; };
+  auto isName = [](char ch) {
+    return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_';
+  };
   while (i < text.size()) {
     char ch = text[i];
-    if (std::isdigit(static_cast<unsigned char>(ch)) || (ch == '.' && i + 1 < text.size() && std::isdigit(static_cast<unsigned char>(text[i + 1])))) {
+    if (std::isdigit(static_cast<unsigned char>(ch)) ||
+        (ch == '.' && i + 1 < text.size() && std::isdigit(static_cast<unsigned char>(text[i + 1])))) {
       size_t a = i;
-      while (i < text.size() && (isName(text[i]) || text[i] == '.' || ((text[i] == '-' || text[i] == '+') && (text[i - 1] == 'e' || text[i - 1] == 'E')))) ++i;
+      while (i < text.size() && (isName(text[i]) || text[i] == '.' ||
+                                 ((text[i] == '-' || text[i] == '+') && (text[i - 1] == 'e' || text[i - 1] == 'E'))))
+        ++i;
       double v = 0;
       spiceNumber(text.substr(a, i - a), v);
       out += num(v);
@@ -125,10 +137,13 @@ std::string expression(std::string_view text, const Access& access, std::string&
         }
         std::vector<std::string> args(1);
         for (char q : text.substr(open + 1, close - open - 1)) {
-          if (q == ',') args.emplace_back();
-          else if (q != ' ') args.back() += q;
+          if (q == ',')
+            args.emplace_back();
+          else if (q != ' ')
+            args.back() += q;
         }
-        if (!access || args.size() > (name == "v" ? 2u : 1u) || std::ranges::any_of(args, [](const std::string& x) { return x.empty(); })) {
+        if (!access || args.size() > (name == "v" ? 2u : 1u) ||
+            std::ranges::any_of(args, [](const std::string& x) { return x.empty(); })) {
           error = "`" + std::string(text.substr(a, close + 1 - a)) + "` cannot be read here";
           return {};
         }
@@ -142,8 +157,10 @@ std::string expression(std::string_view text, const Access& access, std::string&
         continue;
       }
       if (call) {
-        if (name == "log") name = "ln";
-        else if (name == "log10") name = "log";
+        if (name == "log")
+          name = "ln";
+        else if (name == "log10")
+          name = "log";
         else if (!kFunctions.contains(name)) {
           error = "the function `" + name + "` is not supported";
           return {};
@@ -151,12 +168,16 @@ std::string expression(std::string_view text, const Access& access, std::string&
         out += name;
         continue;
       }
-      if (auto k = kNames.find(name); k != kNames.end()) out += k->second;
-      else out += ident(name);
+      if (auto k = kNames.find(name); k != kNames.end())
+        out += k->second;
+      else
+        out += ident(name);
       continue;
     }
-    if (ch == '^') out += "**";
-    else if (std::string_view("+-*/()<>=!&|?:%, \t").find(ch) != std::string_view::npos) out += ch;
+    if (ch == '^')
+      out += "**";
+    else if (std::string_view("+-*/()<>=!&|?:%, \t").find(ch) != std::string_view::npos)
+      out += ch;
     else {
       error = std::string("`") + ch + "` is not supported in an expression";
       return {};
@@ -169,46 +190,49 @@ std::string expression(std::string_view text, const Access& access, std::string&
 // A parameter value of a card: a number, or `{expression}` in the subcircuit's parameters.
 std::string value(std::string_view text) {
   double v = 0;
-  if (text.size() >= 2 && ((text.front() == '{' && text.back() == '}') || (text.front() == '\'' && text.back() == '\''))) {
+  if (text.size() >= 2 &&
+      ((text.front() == '{' && text.back() == '}') || (text.front() == '\'' && text.back() == '\''))) {
     std::string error;
     std::string e = expression(text.substr(1, text.size() - 2), {}, error);
-    return error.empty() ? e : "(" + std::string(text.substr(1, text.size() - 2)) + ")";   // the parser reports it
+    return error.empty() ? e : "(" + std::string(text.substr(1, text.size() - 2)) + ")";  // the parser reports it
   }
   if (spiceNumber(text, v)) return num(v);
   return lower(text);
 }
 
 struct Card {
-  std::vector<std::string> words;   // `a=b` stays one word; parentheses split as words
+  std::vector<std::string> words;  // `a=b` stays one word; parentheses split as words
   uint32_t line = 0;
-  std::string text;                 // the whole card, for the ones that hold an expression
+  std::string text;  // the whole card, for the ones that hold an expression
 };
 
 // Primitive models and the Table E.1 row each type maps to (E.2.2.1, E.4.2).
 const std::map<std::string, std::string, std::less<>> kModelTypes = {
-    {"r", "resistor"}, {"res", "resistor"}, {"c", "capacitor"}, {"l", "inductor"}, {"d", "diode"},  {"npn", "bjt"},     {"pnp", "bjt"},
-    {"nmos", "mosfet"}, {"pmos", "mosfet"}, {"njf", "jfet"},     {"pjf", "jfet"},  {"nmf", "mesfet"}, {"pmf", "mesfet"}};
+    {"r", "resistor"}, {"res", "resistor"}, {"c", "capacitor"}, {"l", "inductor"},  {"d", "diode"},
+    {"npn", "bjt"},    {"pnp", "bjt"},      {"nmos", "mosfet"}, {"pmos", "mosfet"}, {"njf", "jfet"},
+    {"pjf", "jfet"},   {"nmf", "mesfet"},   {"pmf", "mesfet"}};
 
-const std::vector<std::string> kPrimitives = {"resistor", "capacitor", "inductor", "iexp",  "vexp", "ipulse", "vpulse", "ipwl",  "vpwl",  "isine",
-                                              "vsine",    "tline",     "vccs",     "vcvs",  "diode", "bjt",    "mosfet", "jfet",  "mesfet"};
+const std::vector<std::string> kPrimitives = {"resistor", "capacitor", "inductor", "iexp",  "vexp",  "ipulse", "vpulse",
+                                              "ipwl",     "vpwl",      "isine",    "vsine", "tline", "vccs",   "vcvs",
+                                              "diode",    "bjt",       "mosfet",   "jfet",  "mesfet"};
 
 struct Netlist {
   struct Subckt {
     std::string name;
     std::vector<std::string> ports;
-    std::vector<std::pair<std::string, std::string>> params, locals;   // .SUBCKT's, .PARAM's
+    std::vector<std::pair<std::string, std::string>> params, locals;  // .SUBCKT's, .PARAM's
     std::vector<Card> cards;
     uint32_t line = 0;
   };
   struct Model {
     std::string name, type;
-    std::vector<std::pair<std::string, std::string>> params;   // lower-case names, Verilog values
+    std::vector<std::pair<std::string, std::string>> params;  // lower-case names, Verilog values
     uint32_t line = 0;
   };
   std::vector<Subckt> subckts;
   std::vector<Model> models;
   std::vector<std::string> hdlFiles;
-  std::vector<std::pair<std::string, std::string>> globals;            // .PARAM outside a subcircuit
+  std::vector<std::pair<std::string, std::string>> globals;  // .PARAM outside a subcircuit
   std::vector<std::string> errors, warnings;
 };
 
@@ -254,12 +278,12 @@ class Reader {
       char ch = text[i];
       if (ch == '{') ++brace;
       if (ch == '}') --brace;
-      if (ch == '\'') brace += quote ? -1 : 1, quote = !quote;   // 'expression'
+      if (ch == '\'') brace += quote ? -1 : 1, quote = !quote;  // 'expression'
       if (brace == 0 && (ch == ' ' || ch == '\t' || ch == ',' || ch == '(' || ch == ')')) {
         flush();
         continue;
       }
-      if (brace == 0 && ch == '=') {   // `a = b` and `a=b` alike: one word `a=b`
+      if (brace == 0 && ch == '=') {  // `a = b` and `a=b` alike: one word `a=b`
         while (!cur.empty() && cur.back() == ' ') cur.pop_back();
         if (cur.empty() && !w.empty()) {
           cur = w.back();
@@ -324,7 +348,8 @@ class Reader {
       if (w.size() < 3) return;
       Netlist::Model m{lower(w[1]), lower(w[2]), {}, line};
       for (size_t i = 3; i < w.size(); ++i)
-        if (size_t eq = w[i].find('='); eq != std::string::npos) m.params.emplace_back(lower(w[i].substr(0, eq)), value(w[i].substr(eq + 1)));
+        if (size_t eq = w[i].find('='); eq != std::string::npos)
+          m.params.emplace_back(lower(w[i].substr(0, eq)), value(w[i].substr(eq + 1)));
       net_.models.push_back(std::move(m));
       return;
     }
@@ -336,7 +361,7 @@ class Reader {
       return;
     }
     if (head == ".lib") {
-      if (w.size() < 3 || ++depth_ > 16) return;   // `.LIB "file" entry`; a bare `.LIB entry` opens an entry being read
+      if (w.size() < 3 || ++depth_ > 16) return;  // `.LIB "file" entry`; a bare `.LIB entry` opens an entry being read
       std::string text2 = readFile(unquote(w[1]), line);
       std::string entry = lower(w[2]);
       std::vector<std::pair<std::string, uint32_t>> body;
@@ -354,7 +379,8 @@ class Reader {
         }
         if (in) body.emplace_back(l, ln);
       }
-      if (!found) net_.errors.push_back(std::format("line {}: \"{}\" has no `.lib {}` entry", line, unquote(w[1]), upper(entry)));
+      if (!found)
+        net_.errors.push_back(std::format("line {}: \"{}\" has no `.lib {}` entry", line, unquote(w[1]), upper(entry)));
       lines(body);
       --depth_;
       return;
@@ -362,22 +388,30 @@ class Reader {
     if (head == ".hdl") {
       if (w.size() >= 2) {
         std::string name = unquote(w[1]);
-        net_.hdlFiles.push_back(std::filesystem::path(name).is_absolute() ? name : (std::filesystem::path(dir_) / name).string());
+        net_.hdlFiles.push_back(
+            std::filesystem::path(name).is_absolute() ? name : (std::filesystem::path(dir_) / name).string());
       }
       return;
     }
     if (head == ".param") {
       for (size_t i = 1; i < w.size(); ++i)
-        if (size_t eq = w[i].find('='); eq != std::string::npos) (open_ ? open_->locals : net_.globals).emplace_back(lower(w[i].substr(0, eq)), value(w[i].substr(eq + 1)));
+        if (size_t eq = w[i].find('='); eq != std::string::npos)
+          (open_ ? open_->locals : net_.globals).emplace_back(lower(w[i].substr(0, eq)), value(w[i].substr(eq + 1)));
       return;
     }
-    if (head[0] == '.') {   // analyses and output cards are the testbench's; the rest would change the circuit
-      static const std::set<std::string, std::less<>> kNoCircuit = {".end", ".endl", ".title", ".tran", ".ac", ".dc", ".op", ".noise", ".tf", ".sens", ".four", ".print", ".plot", ".probe", ".save", ".meas", ".measure", ".width"};
-      if (!kNoCircuit.contains(head)) net_.warnings.push_back(std::format("line {}: the card `{}` is not read", line, w[0]));
+    if (head[0] == '.') {  // analyses and output cards are the testbench's; the rest would change the circuit
+      static const std::set<std::string, std::less<>> kNoCircuit = {
+          ".end",  ".endl", ".title", ".tran", ".ac",    ".dc",   ".op",   ".noise",   ".tf",
+          ".sens", ".four", ".print", ".plot", ".probe", ".save", ".meas", ".measure", ".width"};
+      if (!kNoCircuit.contains(head))
+        net_.warnings.push_back(std::format("line {}: the card `{}` is not read", line, w[0]));
       return;
     }
-    if (open_) open_->cards.push_back(Card{w, line, text});
-    else net_.warnings.push_back(std::format("line {}: the card `{}` is outside a subcircuit and is not read: the netlist gives definitions", line, w[0]));
+    if (open_)
+      open_->cards.push_back(Card{w, line, text});
+    else
+      net_.warnings.push_back(std::format(
+          "line {}: the card `{}` is outside a subcircuit and is not read: the netlist gives definitions", line, w[0]));
   }
 };
 
@@ -407,7 +441,8 @@ std::string moduleText(const std::string& file, const std::string& name) {
 
 // The parameters of a module of the AST: (name as written, default expression text), and
 // its aliases: (lower-case alias, lower-case name).
-std::vector<std::pair<std::string, std::string>> moduleParams(const Compilation& c, uint32_t moduleNode, std::map<std::string, std::string>& aliases) {
+std::vector<std::pair<std::string, std::string>> moduleParams(const Compilation& c, uint32_t moduleNode,
+                                                              std::map<std::string, std::string>& aliases) {
   std::vector<std::pair<std::string, std::string>> out;
   const Ast& ast = c.ast;
   auto text = [&](uint32_t a, uint32_t b) {
@@ -419,7 +454,7 @@ std::vector<std::pair<std::string, std::string>> moduleParams(const Compilation&
     while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);
     if (ast.kind(n) == NodeKind::ParamPortList)
       for (uint32_t g : ast.list(n)) scan(NodeId(g));
-    if (ast.kind(n) == NodeKind::AliasParam) {   // `aliasparam a = b;`
+    if (ast.kind(n) == NodeKind::AliasParam) {  // `aliasparam a = b;`
       uint32_t t = ast.mainToken(n);
       aliases[lower(identName(tokenText(c.tokens, c.sm, t)))] = lower(identName(tokenText(c.tokens, c.sm, t + 2)));
     }
@@ -431,9 +466,12 @@ std::vector<std::pair<std::string, std::string>> moduleParams(const Compilation&
       int depth = 0;
       for (; b + 1 < c.tokens.size(); ++b) {
         TK k = c.tokens.kind(b);
-        if (k == TK::LParen || k == TK::LBracket || k == TK::LBrace) ++depth;
-        else if (k == TK::RParen || k == TK::RBracket || k == TK::RBrace) --depth;
-        else if (depth == 0 && (k == TK::Comma || k == TK::Semi || k == TK::KwFrom || k == TK::KwExclude)) break;
+        if (k == TK::LParen || k == TK::LBracket || k == TK::LBrace)
+          ++depth;
+        else if (k == TK::RParen || k == TK::RBracket || k == TK::RBrace)
+          --depth;
+        else if (depth == 0 && (k == TK::Comma || k == TK::Semi || k == TK::KwFrom || k == TK::KwExclude))
+          break;
       }
       out.emplace_back(std::string(identName(tokenText(c.tokens, c.sm, ast.mainToken(pd)))), text(a, b - 1));
     }
@@ -444,23 +482,27 @@ std::vector<std::pair<std::string, std::string>> moduleParams(const Compilation&
 
 // The inductors that K cards name: a branch each, `V(l1) <+ ddt(L1*I(l1) + M12*I(l2) ...)`,
 // M = k*sqrt(L1*L2); with `uic`, a transient starts from the currents of their IC= (or 0).
-std::string coupledInductors(Compilation& c, const Netlist::Subckt& s, const std::set<std::string>& coupled, bool uic, const std::function<std::string(const std::string&)>& node) {
+std::string coupledInductors(Compilation& c, const Netlist::Subckt& s, const std::set<std::string>& coupled, bool uic,
+                             const std::function<std::string(const std::string&)>& node) {
   struct Winding {
     std::string p, n, l, ic;
   };
   std::map<std::string, Winding> windings;
   auto bad = [&](const Card& cd, const std::string& why) {
-    c.diags.report(DiagId::HierRule, DiagSpan()).arg(std::format("SPICE netlist line {}: the card `{}`: {}", cd.line, cd.words[0], why));
+    c.diags.report(DiagId::HierRule, DiagSpan())
+        .arg(std::format("SPICE netlist line {}: the card `{}`: {}", cd.line, cd.words[0], why));
     return std::string();
   };
   for (const Card& cd : s.cards) {
     std::string name = lower(cd.words[0]);
     if (name[0] != 'l' || !coupled.contains(name)) continue;
     double dummy = 0;
-    if (cd.words.size() < 4 || !(spiceNumber(cd.words[3], dummy) || cd.words[3][0] == '{' || cd.words[3][0] == '\'')) return bad(cd, "a coupled inductor wants two nodes and an inductance");
+    if (cd.words.size() < 4 || !(spiceNumber(cd.words[3], dummy) || cd.words[3][0] == '{' || cd.words[3][0] == '\''))
+      return bad(cd, "a coupled inductor wants two nodes and an inductance");
     Winding wd{node(cd.words[1]), node(cd.words[2]), value(cd.words[3]), {}};
     for (size_t i = 4; i < cd.words.size(); ++i) {
-      if (!lower(cd.words[i]).starts_with("ic=")) return bad(cd, "`" + cd.words[i] + "` is not supported on a coupled inductor");
+      if (!lower(cd.words[i]).starts_with("ic="))
+        return bad(cd, "`" + cd.words[i] + "` is not supported on a coupled inductor");
       wd.ic = value(std::string_view(cd.words[i]).substr(3));
     }
     windings[name] = wd;
@@ -475,13 +517,16 @@ std::string coupledInductors(Compilation& c, const Netlist::Subckt& s, const std
       for (size_t j = 1; j + 1 < cd.words.size(); ++j) {
         std::string a = lower(cd.words[i]), b = lower(cd.words[j]);
         for (size_t k2 : {i, j})
-          if (!windings.contains(lower(cd.words[k2]))) return bad(cd, "`" + cd.words[k2] + "` is no inductor of the subcircuit");
+          if (!windings.contains(lower(cd.words[k2])))
+            return bad(cd, "`" + cd.words[k2] + "` is no inductor of the subcircuit");
         if (i == j) continue;
         if (a == b || mutual[a].contains(b)) {
           if (i < j) return bad(cd, "`" + cd.words[i] + "` and `" + cd.words[j] + "` are coupled already");
           continue;
         }
-        if (i < j) mutual[a][b] = mutual[b][a] = value(cd.words.back()) + " * sqrt(" + windings[a].l + " * " + windings[b].l + ")";
+        if (i < j)
+          mutual[a][b] = mutual[b][a] =
+              value(cd.words.back()) + " * sqrt(" + windings[a].l + " * " + windings[b].l + ")";
       }
   }
   if (windings.empty()) return {};
@@ -494,10 +539,11 @@ std::string coupledInductors(Compilation& c, const Netlist::Subckt& s, const std
     for (const auto& [other, m] : mutual[name]) flux += " + " + m + " * I(" + ident(other) + ")";
     out += "  real " + v + ";\n";
     flow += "    " + v + "= ddt(" + flux + ");\n";
-    std::string start;   // the flux of the initial currents, as the inductor's own
+    std::string start;  // the flux of the initial currents, as the inductor's own
     if (uic) {
       start = "analysis(\"ic\") ? 1.0e18 * (" + flux + " - " + wd.l + " * " + (wd.ic.empty() ? "0.0" : wd.ic);
-      for (const auto& [other, m] : mutual[name]) start += " - " + m + " * " + (windings[other].ic.empty() ? "0.0" : windings[other].ic);
+      for (const auto& [other, m] : mutual[name])
+        start += " - " + m + " * " + (windings[other].ic.empty() ? "0.0" : windings[other].ic);
       start += ") : ";
     }
     flow += "    V(" + ident(name) + ") <+ " + start + v + ";\n";
@@ -525,14 +571,18 @@ void prepend(Compilation& c, const std::string& name, const std::string& text) {
   std::string prim = primitivesFile(c);
   if (!prim.empty()) pp.includeDirs.push_back(std::filesystem::path(prim).parent_path().string());
   pp.defines = c.options.defines;
-  for (uint32_t child : c.ast.list(NodeId(0)))   // the design includes disciplines.vams already: a file of the netlist does not again
-    if (c.ast.kind(NodeId(child)) == NodeKind::DisciplineDecl && identName(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(child)))) == "electrical") {
+  for (uint32_t child :
+       c.ast.list(NodeId(0)))  // the design includes disciplines.vams already: a file of the netlist does not again
+    if (c.ast.kind(NodeId(child)) == NodeKind::DisciplineDecl &&
+        identName(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(child)))) == "electrical") {
       pp.defines.push_back("DISCIPLINES_VAMS");
       break;
     }
   PpHost host;
   host.tokens = rawFor;
-  host.openFile = [&](const std::string& p) { return c.sm.loadFile(p).value_or(FileId()); };
+  host.openFile = [&](const std::string& p) {
+    return c.sm.loadFile(p).value_or(FileId());
+  };
   TokenStream extra;
   preprocess(c.sm, f, pp, host, c.diags, extra);
   TokenStream joined;
@@ -563,18 +613,23 @@ bool hasSpiceNetlist(std::string_view source) {
 
 void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
   const Ast& ast0 = c.ast;
-  auto tokText = [&](uint32_t tok) { return std::string(identName(tokenText(c.tokens, c.sm, tok))); };
+  auto tokText = [&](uint32_t tok) {
+    return std::string(identName(tokenText(c.tokens, c.sm, tok)));
+  };
   // What the source defines and what it instantiates.
   std::set<std::string> modules, paramsets, instantiated;
   for (uint32_t child : ast0.list(NodeId(0))) {
     NodeId n(child);
     while (ast0.kind(n) == NodeKind::Attributed) n = ast0.rhsNode(n);
-    if (ast0.kind(n) == NodeKind::Module || ast0.kind(n) == NodeKind::Primitive) modules.insert(tokText(ast0.mainToken(n)));
+    if (ast0.kind(n) == NodeKind::Module || ast0.kind(n) == NodeKind::Primitive)
+      modules.insert(tokText(ast0.mainToken(n)));
     if (ast0.kind(n) == NodeKind::Paramset) paramsets.insert(tokText(ast0.mainToken(n)));
   }
   for (uint32_t i = 1; i < ast0.size(); ++i)
     if (ast0.kind(NodeId(i)) == NodeKind::Instance) instantiated.insert(tokText(ast0.mainToken(NodeId(i))));
-  auto defined = [&](const std::string& n) { return modules.count(n) || paramsets.count(n); };
+  auto defined = [&](const std::string& n) {
+    return modules.count(n) || paramsets.count(n);
+  };
   std::set<std::string> lowerDefined;
   for (const std::string& m : modules) lowerDefined.insert(lower(m));
 
@@ -591,7 +646,9 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
       if (a == std::string::npos || l.compare(a, 3, "//!") != 0) continue;
       std::string rest = l.substr(a + 3);
       size_t b = rest.find_first_not_of(" \t");
-      if (b == std::string::npos || rest.compare(b, 5, "spice") != 0 || (rest.size() > b + 5 && !std::isspace(static_cast<unsigned char>(rest[b + 5])))) continue;
+      if (b == std::string::npos || rest.compare(b, 5, "spice") != 0 ||
+          (rest.size() > b + 5 && !std::isspace(static_cast<unsigned char>(rest[b + 5]))))
+        continue;
       lines.emplace_back(rest.substr(b + 5), no);
     }
     Reader r(net, std::filesystem::path(c.sm.path(c.root)).parent_path().string());
@@ -610,32 +667,42 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
   };
   for (const std::string& n : instantiated)
     if (!defined(n)) needPrimitive(lower(n));
-  for (uint32_t child : ast0.list(NodeId(0))) {   // a paramset of a primitive (E.3, 7.5)
+  for (uint32_t child : ast0.list(NodeId(0))) {  // a paramset of a primitive (E.3, 7.5)
     NodeId n(child);
     while (ast0.kind(n) == NodeKind::Attributed) n = ast0.rhsNode(n);
-    if (ast0.kind(n) == NodeKind::Paramset && !defined(tokText(ast0.mainToken(NodeId(ast0.list(n)[0]))))) needPrimitive(tokText(ast0.mainToken(NodeId(ast0.list(n)[0]))));
+    if (ast0.kind(n) == NodeKind::Paramset && !defined(tokText(ast0.mainToken(NodeId(ast0.list(n)[0])))))
+      needPrimitive(tokText(ast0.mainToken(NodeId(ast0.list(n)[0]))));
   }
 
   // Does anything give a capacitor or an inductor its initial condition? Then a transient
   // starts from all of them (the `$uic` modules of stdlib/spice_primitives.vams).
   bool uic = false;
-  for (const Netlist::Model& m : net.models) uic = uic || ((m.type == "c" || m.type == "l") && std::ranges::any_of(m.params, [](const auto& p) { return p.first == "ic"; }));
+  for (const Netlist::Model& m : net.models)
+    uic = uic || ((m.type == "c" || m.type == "l") &&
+                  std::ranges::any_of(m.params, [](const auto& p) { return p.first == "ic"; }));
   for (const Netlist::Subckt& s : net.subckts)
     for (const Card& cd : s.cards)
       if (char kind = lower(cd.words[0])[0]; kind == 'c' || kind == 'l')
         for (const std::string& w : cd.words) uic = uic || lower(w).starts_with("ic=");
-  const bool reactive = !net.subckts.empty() || !net.models.empty() || needPrims.contains("capacitor") || needPrims.contains("inductor");
+  const bool reactive =
+      !net.subckts.empty() || !net.models.empty() || needPrims.contains("capacitor") || needPrims.contains("inductor");
   for (uint32_t t = 1; reactive && t + 1 < c.tokens.size() && !uic; ++t) {
     if (c.tokens.kind(t) != TK::Identifier) continue;
     std::string name = lower(identName(tokenText(c.tokens, c.sm, t)));
-    if (name == "ic") uic = c.tokens.kind(t - 1) == TK::Dot && (c.tokens.kind(t + 1) == TK::LParen || c.tokens.kind(t + 1) == TK::Assign);   // `.ic(1)`, `defparam c1.ic = 1`
-    else if ((name == "capacitor" || name == "inductor") && c.tokens.kind(t + 1) == TK::Hash && t + 3 < c.tokens.size() && c.tokens.kind(t + 3) != TK::Dot) {   // `#(1u, 1)`
+    if (name == "ic")
+      uic = c.tokens.kind(t - 1) == TK::Dot && (c.tokens.kind(t + 1) == TK::LParen ||
+                                                c.tokens.kind(t + 1) == TK::Assign);  // `.ic(1)`, `defparam c1.ic = 1`
+    else if ((name == "capacitor" || name == "inductor") && c.tokens.kind(t + 1) == TK::Hash &&
+             t + 3 < c.tokens.size() && c.tokens.kind(t + 3) != TK::Dot) {  // `#(1u, 1)`
       int depth = 0;
       for (uint32_t k = t + 2; k < c.tokens.size(); ++k) {
         TK q = c.tokens.kind(k);
-        if (q == TK::LParen || q == TK::LBrace || q == TK::LBracket) ++depth;
-        else if ((q == TK::RParen || q == TK::RBrace || q == TK::RBracket) && --depth == 0) break;
-        else if (q == TK::Comma && depth == 1) uic = true;
+        if (q == TK::LParen || q == TK::LBrace || q == TK::LBracket)
+          ++depth;
+        else if ((q == TK::RParen || q == TK::RBrace || q == TK::RBracket) && --depth == 0)
+          break;
+        else if (q == TK::Comma && depth == 1)
+          uic = true;
       }
     }
   }
@@ -652,8 +719,10 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
   std::set<std::string> subcktNames, modelNames;
   for (const Netlist::Model& m : net.models) modelNames.insert(m.name);
   for (const Netlist::Subckt& s : net.subckts) {
-    if (modules.count(s.name)) {   // E.3.3: the HDL module is used instead
-      c.diags.report(DiagId::HierWarning, DiagSpan()).arg("the Verilog-AMS module `" + s.name + "` is used instead of the SPICE subcircuit `" + upper(s.name) + "` (LRM E.3.3)");
+    if (modules.count(s.name)) {  // E.3.3: the HDL module is used instead
+      c.diags.report(DiagId::HierWarning, DiagSpan())
+          .arg("the Verilog-AMS module `" + s.name + "` is used instead of the SPICE subcircuit `" + upper(s.name) +
+               "` (LRM E.3.3)");
       continue;
     }
     subcktNames.insert(s.name);
@@ -676,7 +745,8 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
     };
     auto overrides = [&](const std::vector<std::pair<std::string, std::string>>& ps) {
       std::string o;
-      for (const auto& [k, v] : ps) o += std::string(o.empty() ? "" : ", ") + (k == "m" ? ".$mfactor" : "." + ident(k)) + "(" + v + ")";
+      for (const auto& [k, v] : ps)
+        o += std::string(o.empty() ? "" : ", ") + (k == "m" ? ".$mfactor" : "." + ident(k)) + "(" + v + ")";
       return o.empty() ? std::string() : "#(" + o + ") ";
     };
     for (const Card& cd : s.cards) {
@@ -687,21 +757,27 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
       std::vector<std::pair<std::string, std::string>> kv;
       for (size_t i = 1; i < w.size(); ++i) {
         if (lower(w[i]) == "params:") continue;
-        if (size_t eq = w[i].find('='); eq != std::string::npos) kv.emplace_back(lower(w[i].substr(0, eq)), value(w[i].substr(eq + 1)));
-        else pos.push_back(w[i]);
+        if (size_t eq = w[i].find('='); eq != std::string::npos)
+          kv.emplace_back(lower(w[i].substr(0, eq)), value(w[i].substr(eq + 1)));
+        else
+          pos.push_back(w[i]);
       }
       auto inst = [&](const std::string& mod, const std::vector<std::string>& ports, const std::string& ov) {
         body += "  " + mod + " " + ov + ident(name) + "(";
         for (size_t i = 0; i < ports.size(); ++i) body += (i ? ", " : "") + node(ports[i]);
         body += ");\n";
       };
-      auto bad = [&](const std::string& why) { c.diags.report(DiagId::HierRule, DiagSpan()).arg(std::format("SPICE netlist line {}: the card `{}`: {}", cd.line, w[0], why)); };
+      auto bad = [&](const std::string& why) {
+        c.diags.report(DiagId::HierRule, DiagSpan())
+            .arg(std::format("SPICE netlist line {}: the card `{}`: {}", cd.line, w[0], why));
+      };
       auto source = [&](bool voltage) {
         // V/I name n+ n- [[DC] v] [AC mag [phase]] [SIN(...) | PULSE(...) | EXP(...) | SFFM(...) | PWL(...)]
-        static const std::map<std::string, std::vector<const char*>, std::less<>> kTime = {{"sin", {"vo", "va", "freq", "td", "theta", "ph"}},
-                                                                                          {"pulse", {"v1", "v2", "td", "tr", "tf", "pw", "per"}},
-                                                                                          {"exp", {"v1", "v2", "td1", "tau1", "td2", "tau2"}},
-                                                                                          {"sffm", {"vo", "va", "fc", "mdi", "fs"}}};
+        static const std::map<std::string, std::vector<const char*>, std::less<>> kTime = {
+            {"sin", {"vo", "va", "freq", "td", "theta", "ph"}},
+            {"pulse", {"v1", "v2", "td", "tr", "tf", "pw", "per"}},
+            {"exp", {"v1", "v2", "td1", "tau1", "td2", "tau2"}},
+            {"sffm", {"vo", "va", "fc", "mdi", "fs"}}};
         std::vector<std::string> a(pos.begin() + 2, pos.end());
         std::string dc, mag, phase, time, ov;
         std::vector<std::string> v;
@@ -729,12 +805,17 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
           }
         }
         for (const auto& [k, x] : kv) {
-          if (k == "dc") dc = x;
-          else if (k == "ac") mag = x;
-          else return bad("`" + k + "=` is not supported");
+          if (k == "dc")
+            dc = x;
+          else if (k == "ac")
+            mag = x;
+          else
+            return bad("`" + k + "=` is not supported");
         }
-        auto set = [&](const std::string& k, const std::string& x) { ov += (ov.empty() ? "." : ", .") + k + "(" + x + ")"; };
-        std::string prim = voltage ? "vsine" : "isine";   // a constant: Table E.1's sources (E.2.2.3)
+        auto set = [&](const std::string& k, const std::string& x) {
+          ov += (ov.empty() ? "." : ", .") + k + "(" + x + ")";
+        };
+        std::string prim = voltage ? "vsine" : "isine";  // a constant: Table E.1's sources (E.2.2.3)
         if (time == "pwl") {
           if (v.size() < 4 || v.size() % 2) return bad("PWL wants two or more pairs of a time and a value");
           prim = voltage ? "vpwl" : "ipwl";
@@ -745,17 +826,21 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
           if (dc.empty()) dc = v[1];
         } else if (!time.empty()) {
           const std::vector<const char*>& names = kTime.find(time)->second;
-          if (v.empty() || v.size() > names.size()) return bad(std::format("{} takes 1 to {} values", upper(time), names.size()));
+          if (v.empty() || v.size() > names.size())
+            return bad(std::format("{} takes 1 to {} values", upper(time), names.size()));
           prim = std::string(voltage ? "spice$v" : "spice$i") + time;
-          for (size_t i = 0; i < v.size(); ++i) set(names[i], std::string_view(names[i]) == "ph" ? v[i] + " * 3.141592653589793 / 180.0" : v[i]);
+          for (size_t i = 0; i < v.size(); ++i)
+            set(names[i], std::string_view(names[i]) == "ph" ? v[i] + " * 3.141592653589793 / 180.0" : v[i]);
         } else if (!dc.empty()) {
           set("offset", dc);
         }
         if (!dc.empty()) set("dc", dc);
         if (!mag.empty()) set("mag", mag);
         if (!phase.empty()) set("phase", phase);
-        if (prim[0] == 's') needPrims.insert(prim);
-        else needPrimitive(prim);
+        if (prim[0] == 's')
+          needPrims.insert(prim);
+        else
+          needPrimitive(prim);
         inst(prim, {pos[0], pos[1]}, ov.empty() ? std::string() : "#(" + ov + ") ");
       };
       // A contribution of an expression: B cards and VALUE= of E and G.
@@ -770,9 +855,12 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
             },
             error);
         if (!error.empty()) return bad(error);
-        body += std::string("  analog ") + (potential ? "V(" : "I(") + node(pos[0]) + ", " + node(pos[1]) + ") <+ " + e + ";\n";
+        body += std::string("  analog ") + (potential ? "V(" : "I(") + node(pos[0]) + ", " + node(pos[1]) + ") <+ " +
+                e + ";\n";
       };
-      auto braced = [](const std::string& x) { return x.size() >= 2 && (x[0] == '{' || x[0] == '\'') ? x.substr(1, x.size() - 2) : x; };
+      auto braced = [](const std::string& x) {
+        return x.size() >= 2 && (x[0] == '{' || x[0] == '\'') ? x.substr(1, x.size() - 2) : x;
+      };
       switch (kind) {
         case 'r':
         case 'c':
@@ -781,26 +869,29 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
             bad("two nodes are wanted");
             break;
           }
-          if (kind == 'l' && coupled.contains(name)) break;   // with the K cards, below
+          if (kind == 'l' && coupled.contains(name)) break;  // with the K cards, below
           std::string prim = kind == 'r' ? "resistor" : kind == 'c' ? "capacitor" : "inductor";
           std::string ov;
           if (pos.size() >= 3) {
             std::string mdl = lower(pos[2]);
-            if (modelNames.count(mdl)) {   // R1 a b RMOD: an instance of the model card
+            if (modelNames.count(mdl)) {  // R1 a b RMOD: an instance of the model card
               inst(mdl, {pos[0], pos[1]}, overrides(kv));
               break;
             }
             ov = "." + std::string(kind == 'r' ? "r" : kind == 'c' ? "c" : "l") + "(" + value(pos[2]) + ")";
           }
-          for (const auto& [k, v] : kv) ov += std::string(ov.empty() ? "" : ", ") + (k == "m" ? ".$mfactor" : "." + ident(k)) + "(" + v + ")";
+          for (const auto& [k, v] : kv)
+            ov += std::string(ov.empty() ? "" : ", ") + (k == "m" ? ".$mfactor" : "." + ident(k)) + "(" + v + ")";
           needPrimitive(prim);
           inst(prim, {pos[0], pos[1]}, ov.empty() ? std::string() : "#(" + ov + ") ");
           break;
         }
         case 'v':
         case 'i':
-          if (pos.size() >= 2) source(kind == 'v');
-          else bad("two nodes are wanted");
+          if (pos.size() >= 2)
+            source(kind == 'v');
+          else
+            bad("two nodes are wanted");
           break;
         case 't': {
           if (pos.size() != 4) {
@@ -813,12 +904,12 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
           inst("tline", pos, overrides(kv));
           break;
         }
-        case 'k':
-          break;   // below
+        case 'k': break;  // below
         case 'b': {
           size_t eq = cd.text.find('=');
           size_t q = eq == std::string::npos || eq == 0 ? eq : cd.text.find_last_not_of(" \t", eq - 1);
-          char what = q == std::string::npos ? ' ' : static_cast<char>(std::tolower(static_cast<unsigned char>(cd.text[q])));
+          char what =
+              q == std::string::npos ? ' ' : static_cast<char>(std::tolower(static_cast<unsigned char>(cd.text[q])));
           if (w.size() < 4 || (what != 'v' && what != 'i')) {
             bad("`B n+ n- V=expression` or `I=expression` is wanted");
             break;
@@ -844,7 +935,8 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
           {
             std::string prim = kind == 'e' ? "vcvs" : "vccs";
             needPrimitive(prim);
-            inst(prim, {pos[0], pos[1], pos[2], pos[3]}, "#(." + std::string(kind == 'e' ? "gain" : "gm") + "(" + value(pos[4]) + ")) ");
+            inst(prim, {pos[0], pos[1], pos[2], pos[3]},
+                 "#(." + std::string(kind == 'e' ? "gain" : "gm") + "(" + value(pos[4]) + ")) ");
           }
           break;
         case 'f':
@@ -861,8 +953,8 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
           }
           {
             std::string ctl = ident(lower(pos[2]));
-            body += "  analog " + std::string(kind == 'f' ? "I(" : "V(") + node(pos[0]) + ", " + node(pos[1]) + ") <+ " + value(pos[3]) + " * I(" + ctl + ".p, " + ctl +
-                    ".n);\n";
+            body += "  analog " + std::string(kind == 'f' ? "I(" : "V(") + node(pos[0]) + ", " + node(pos[1]) +
+                    ") <+ " + value(pos[3]) + " * I(" + ctl + ".p, " + ctl + ".n);\n";
           }
           break;
         case 'd':
@@ -873,7 +965,8 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
           // terminals, then the model, then an area or parameters
           size_t terms = kind == 'd' ? 2 : kind == 'm' ? 4 : 3;
           size_t at = terms;
-          if (kind == 'q' && pos.size() > 4 && !modelNames.count(lower(pos[3])) && modelNames.count(lower(pos[4]))) at = 4;   // with a substrate
+          if (kind == 'q' && pos.size() > 4 && !modelNames.count(lower(pos[3])) && modelNames.count(lower(pos[4])))
+            at = 4;  // with a substrate
           if (pos.size() <= at) {
             bad("a model name is wanted after the nodes");
             break;
@@ -900,7 +993,8 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
           break;
         }
         default:
-          c.diags.report(DiagId::HierRule, DiagSpan()).arg(std::format("SPICE netlist line {}: the card `{}` is not supported", cd.line, w[0]));
+          c.diags.report(DiagId::HierRule, DiagSpan())
+              .arg(std::format("SPICE netlist line {}: the card `{}` is not supported", cd.line, w[0]));
           break;
       }
     }
@@ -926,15 +1020,19 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
   // Model cards: paramsets of the primitive (or HDL module) their type names.
   for (const Netlist::Model& m : net.models) {
     if (defined(m.name)) {
-      c.diags.report(DiagId::HierWarning, DiagSpan()).arg("the Verilog-AMS module `" + m.name + "` is used instead of the SPICE model `" + upper(m.name) + "` (LRM E.3.3)");
+      c.diags.report(DiagId::HierWarning, DiagSpan())
+          .arg("the Verilog-AMS module `" + m.name + "` is used instead of the SPICE model `" + upper(m.name) +
+               "` (LRM E.3.3)");
       continue;
     }
     auto t = kModelTypes.find(m.type);
     if (t != kModelTypes.end()) needPrimitive(t->second);
   }
   for (const std::string& p : needPrims) {
-    if (uic && (p == "capacitor" || p == "inductor")) text += moduleText(prims, p + "$uic").replace(7 + p.size(), 4, "");   // `module capacitor$uic(`
-    else text += moduleText(prims, p);
+    if (uic && (p == "capacitor" || p == "inductor"))
+      text += moduleText(prims, p + "$uic").replace(7 + p.size(), 4, "");  // `module capacitor$uic(`
+    else
+      text += moduleText(prims, p);
   }
   if (needPrims.empty() && net.subckts.empty() && net.models.empty() && net.hdlFiles.empty()) return;
   for (const std::string& p : needPrims) names.spice.insert(p);
@@ -943,18 +1041,21 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
   if (c.diags.hasErrors()) return;
 
   // Second step: the model cards, now that the modules they name are parsed.
-  std::map<std::string, uint32_t> moduleNodes;   // lower-case name -> Module
+  std::map<std::string, uint32_t> moduleNodes;  // lower-case name -> Module
   for (uint32_t child : c.ast.list(NodeId(0))) {
     NodeId n(child);
     while (c.ast.kind(n) == NodeKind::Attributed) n = c.ast.rhsNode(n);
-    if (c.ast.kind(n) == NodeKind::Module) moduleNodes.emplace(lower(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(n)))), n.v);
+    if (c.ast.kind(n) == NodeKind::Module)
+      moduleNodes.emplace(lower(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(n)))), n.v);
   }
   std::string cards;
   for (const Netlist::Model& m : net.models) {
     if (defined(m.name)) continue;
     std::string target;
-    if (auto t = kModelTypes.find(m.type); t != kModelTypes.end()) target = t->second;
-    else if (moduleNodes.count(m.type)) target = m.type;   // a `.HDL` module (or one of the design) of that name
+    if (auto t = kModelTypes.find(m.type); t != kModelTypes.end())
+      target = t->second;
+    else if (moduleNodes.count(m.type))
+      target = m.type;  // a `.HDL` module (or one of the design) of that name
     if (target.empty()) {
       names.unsupportedModels[m.name] = m.type;
       continue;
@@ -970,15 +1071,19 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
     if (mn == moduleNodes.end()) continue;
     std::map<std::string, std::string> aliases;
     std::vector<std::pair<std::string, std::string>> params = moduleParams(c, mn->second, aliases);
-    std::map<std::string, std::string> given;   // the card's values by the module's lower-case names
+    std::map<std::string, std::string> given;  // the card's values by the module's lower-case names
     std::set<std::string> known;
     for (const auto& [pname, def] : params) known.insert(lower(pname));
     for (const auto& [k, val] : m.params) {
       auto al = aliases.find(k);
       std::string name = !known.contains(k) && al != aliases.end() ? al->second : k;
-      if (known.contains(name)) given[name] = val;
+      if (known.contains(name))
+        given[name] = val;
       else if (!(primitive && k == "level"))
-        c.diags.report(DiagId::HierWarning, DiagSpan()).arg(std::format("SPICE netlist line {}: the model `{}` gives `{}`, which `{}` has no parameter for: it is ignored", m.line, upper(m.name), upper(k), target));
+        c.diags.report(DiagId::HierWarning, DiagSpan())
+            .arg(std::format(
+                "SPICE netlist line {}: the model `{}` gives `{}`, which `{}` has no parameter for: it is ignored",
+                m.line, upper(m.name), upper(k), target));
     }
     if (known.contains("type") && primitive) given["type"] = m.type[0] == 'p' ? "-1" : "1";
     std::string spelled(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(mn->second)))));

@@ -10,7 +10,7 @@
 
 namespace vams::hier {
 
-struct TokenExtent {   // [first, last]
+struct TokenExtent {  // [first, last]
   uint32_t first = UINT32_MAX, last = 0;
 };
 
@@ -31,14 +31,17 @@ class TokenExtents {
   uint32_t matching(uint32_t open) const;
 
   static bool opens(TokenKind k) {
-    return k == TokenKind::LParen || k == TokenKind::LBracket || k == TokenKind::LBrace || k == TokenKind::AposBrace || k == TokenKind::AttrOpen;
+    return k == TokenKind::LParen || k == TokenKind::LBracket || k == TokenKind::LBrace || k == TokenKind::AposBrace ||
+           k == TokenKind::AttrOpen;
   }
-  static bool closes(TokenKind k) { return k == TokenKind::RParen || k == TokenKind::RBracket || k == TokenKind::RBrace || k == TokenKind::AttrClose; }
+  static bool closes(TokenKind k) {
+    return k == TokenKind::RParen || k == TokenKind::RBracket || k == TokenKind::RBrace || k == TokenKind::AttrClose;
+  }
 
  private:
   const Ast& ast_;
   const TokenStream& ts_;
-  mutable std::vector<TokenExtent> subtrees_;   // by node; first == UINT32_MAX: not asked for yet
+  mutable std::vector<TokenExtent> subtrees_;  // by node; first == UINT32_MAX: not asked for yet
 };
 
 }  // namespace vams::hier

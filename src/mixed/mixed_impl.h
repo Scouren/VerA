@@ -31,9 +31,9 @@ struct MixedDesign {
   TokenStream tokens;
   Ast ast;
   TokenValues values;
-  bool digitalBehaviour = false;   // the design has digital processes, assignments or primitives
-  bool analogModules = false;      // the analog program has at least one module
-  std::unordered_set<std::string> digitalModules;   // the modules with digital behaviour, their own or an instance's
+  bool digitalBehaviour = false;                   // the design has digital processes, assignments or primitives
+  bool analogModules = false;                      // the analog program has at least one module
+  std::unordered_set<std::string> digitalModules;  // the modules with digital behaviour, their own or an instance's
   // Per module: the analog variables a digital process reads (written into the digital
   // half when a solution is final).
   std::unordered_map<std::string, std::vector<std::string>> outputs;
@@ -43,9 +43,11 @@ struct MixedDesign {
   // The digital objects analog blocks read by a hierarchical name: the name their cells have
   // (`mx$h0`) and the path from the module that reads (`u1.q`, `g[2].n`).
   std::unordered_map<std::string, std::string> hierReads;
-  std::string top;                 // --top
-  std::unordered_set<std::string> joinedTops;   // the other top-level modules the analog program holds under their own names (hier/flatten.cpp, joinDesign)
-  std::unordered_set<std::string> wreals;   // `module.name` of the real-valued nets an analog block reads (64-bit nets of the digital program)
+  std::string top;  // --top
+  std::unordered_set<std::string>
+      joinedTops;  // the other top-level modules the analog program holds under their own names (hier/flatten.cpp, joinDesign)
+  std::unordered_set<std::string>
+      wreals;  // `module.name` of the real-valued nets an analog block reads (64-bit nets of the digital program)
 };
 
 // Builds a token stream from another one: ranges replaced or dropped, tokens inserted.
@@ -56,7 +58,7 @@ class Rewriter {
   struct Tok {
     TK kind;
     bool synth;
-    uint32_t v;   // the input token, or the offset of the text in the synthesized file
+    uint32_t v;  // the input token, or the offset of the text in the synthesized file
   };
   Rewriter(const TokenStream& in, SourceManager& sm, std::string& synth) : in_(in), sm_(sm), synth_(synth) {}
 
@@ -67,7 +69,7 @@ class Rewriter {
     synth_ += '\n';
     return Tok{kind, true, off};
   }
-  Tok ident(std::string_view name);   // escaped if it has to be (`a+b$mxa`)
+  Tok ident(std::string_view name);  // escaped if it has to be (`a+b$mxa`)
   Tok punct(TK kind) { return tok(kind, info(kind).spelling); }
   Tok kw(TK kind) { return tok(kind, info(kind).spelling); }
   Tok intLit(int64_t v) { return tok(TK::IntLiteral, std::to_string(v)); }
@@ -99,7 +101,7 @@ class Rewriter {
   };
   const TokenStream& in_;
   SourceManager& sm_;
-  std::string& synth_;   // shared by the rewriters of one split
+  std::string& synth_;  // shared by the rewriters of one split
   std::map<uint32_t, Repl> repl_;
   std::map<uint32_t, std::vector<Tok>> ins_;
 };
@@ -118,14 +120,16 @@ void appendRebased(DiagSink& to, const std::vector<Diagnostic>& ds, const Source
 // real-valued net, in the elaborated digital program (src/mixed/run.cpp; the back end's
 // compiled mixed programs look them up the same way). Selects by offset get their declared
 // indices; a whole value of more than 32 bits is an error (LRM 7.3.2).
-void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<std::pair<std::string, std::string>>& sigs, std::vector<uint32_t>& handles,
+void mixedLinks(const dig::Sim& sim, const MixedDesign& md,
+                const std::vector<std::pair<std::string, std::string>>& sigs, std::vector<uint32_t>& handles,
                 std::vector<uint8_t>& wreal, MixedLinks& links, DiagSink& diags);
 
 // The links of a split design by the names of the memory variables of the flat analog
 // module `top`, and the digital object each names (`sigs`: scope path, name).
-void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vector<std::pair<std::string, std::string>>& sigs);
+void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links,
+                   std::vector<std::pair<std::string, std::string>>& sigs);
 // Keeps the output candidates that are digital objects (`found`) an analog block assigns.
-void keepDigitalOutputs(const MixedDesign& md, const std::vector<std::pair<std::string, std::string>>& sigs, const std::function<bool(uint32_t)>& found,
-                        MixedLinks& links);
+void keepDigitalOutputs(const MixedDesign& md, const std::vector<std::pair<std::string, std::string>>& sigs,
+                        const std::function<bool(uint32_t)>& found, MixedLinks& links);
 
 }  // namespace vams::mixed

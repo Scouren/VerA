@@ -26,7 +26,9 @@ uint32_t Parser::parseConnectRules() {
   uint32_t name = advance();
   size_t m = mark();
   expectSemi();
-  auto direction = [&](TK k) -> uint32_t { return k == TK::KwInput ? 1 : k == TK::KwOutput ? 2 : k == TK::KwInout ? 3 : 0; };
+  auto direction = [&](TK k) -> uint32_t {
+    return k == TK::KwInput ? 1 : k == TK::KwOutput ? 2 : k == TK::KwInout ? 3 : 0;
+  };
   while (!at(TK::KwEndconnectrules) && !at(TK::Eof) && !kItemStart.has(peek())) {
     uint32_t item = pos_;
     if (!at(TK::KwConnect)) {
@@ -45,7 +47,7 @@ uint32_t Parser::parseConnectRules() {
     }
     size_t im = mark();
     uint32_t first = identNode();
-    if (at(TK::Comma) || at(TK::KwResolveto)) {   // connect_resolution (7.7.2)
+    if (at(TK::Comma) || at(TK::KwResolveto)) {  // connect_resolution (7.7.2)
       push(first);
       while (eat(TK::Comma)) {
         if (!at(TK::Identifier)) {
@@ -61,10 +63,12 @@ uint32_t Parser::parseConnectRules() {
         continue;
       }
       result = pos_;
-      if (at(TK::KwExclude) || at(TK::Identifier)) advance();
-      else expected("a discipline name or `exclude`");
+      if (at(TK::KwExclude) || at(TK::Identifier))
+        advance();
+      else
+        expected("a discipline name or `exclude`");
       expectSemi();
-      push(addList(NodeKind::ConnectResolve, result, im) );
+      push(addList(NodeKind::ConnectResolve, result, im));
       // addList consumed the children pushed since `im`; put the node back into the outer list.
       continue;
     }
@@ -73,7 +77,10 @@ uint32_t Parser::parseConnectRules() {
     if (at(TK::KwMerged) || at(TK::KwSplit)) push(modifier());
     if (at(TK::Hash)) {
       const uint32_t hash = pos_, assigns = parseParamAssigns();
-      if (ast_.list(NodeId(assigns)).empty()) error(DiagId::ParseExpectedToken, hash).arg("a parameter value in `#(...)`").arg(describe(hash));   // A.4.1 parameter_value_assignment
+      if (ast_.list(NodeId(assigns)).empty())
+        error(DiagId::ParseExpectedToken, hash)
+            .arg("a parameter value in `#(...)`")
+            .arg(describe(hash));  // A.4.1 parameter_value_assignment
       push(assigns);
     }
     if (!at(TK::Semi)) {
@@ -86,7 +93,7 @@ uint32_t Parser::parseConnectRules() {
         continue;
       }
       uint32_t a = advance();
-      if (!aDir && at(TK::Semi)) {   // a lone word where the mode goes (7.8.3: merged or split)
+      if (!aDir && at(TK::Semi)) {  // a lone word where the mode goes (7.8.3: merged or split)
         error(DiagId::ParseExpectedToken, a).arg("a connect_mode: `merged` or `split`").arg(describe(a));
         advance();
         scratch_.resize(im);
@@ -102,10 +109,11 @@ uint32_t Parser::parseConnectRules() {
       // A.1.8 connect_port_overrides: none/none, input/output, output/input, inout/inout.
       uint32_t want = aDir == 1 ? 2 : aDir == 2 ? 1 : aDir;
       if (bDir != want) {
-        const char* what = want == 0 ? "a discipline name (the first discipline has no direction, so the second has none either)"
-                           : want == 1 ? "`input` (after `output`, LRM A.1.8)"
-                           : want == 2 ? "`output` (after `input`, LRM A.1.8)"
-                                       : "`inout` (after `inout`, LRM A.1.8)";
+        const char* what =
+            want == 0   ? "a discipline name (the first discipline has no direction, so the second has none either)"
+            : want == 1 ? "`input` (after `output`, LRM A.1.8)"
+            : want == 2 ? "`output` (after `input`, LRM A.1.8)"
+                        : "`inout` (after `inout`, LRM A.1.8)";
         expected(what);
         syncStatement();
         scratch_.resize(im);

@@ -40,7 +40,7 @@ struct Lowering {
   DiagSink& diags;
   AmirModule& out;
   AmirBuilder b;
-  ArenaVec<uint32_t> vars{arena};   // current SSA value of each variable
+  ArenaVec<uint32_t> vars{arena};  // current SSA value of each variable
 
   // Undo log. Inside a conditional arm every assignment records (variable, value before).
   // Leaving the arm restores the variables from the log, and only variables in the log
@@ -49,12 +49,20 @@ struct Lowering {
   struct Saved {
     uint32_t var, value;
   };
-  ArenaVec<Saved> trail{arena};     // assignments of the arms being lowered, innermost last
-  ArenaVec<Saved> joins{arena};     // scratch stack: (variable, value at the end of an arm)
+  ArenaVec<Saved> trail{arena};  // assignments of the arms being lowered, innermost last
+  ArenaVec<Saved> joins{arena};  // scratch stack: (variable, value at the end of an arm)
   unsigned armDepth = 0;
 
-  Lowering(Arena& scratch, const HModule& module, const Ast& tree, const InternPool& p, const StringInterner& s, DiagSink& d, AmirModule& o)
-      : arena(scratch), h(module), ast(tree), pool(p), strings(s), diags(d), out(o), b(o, false, FpModel::Exact, module.exprs.size() + module.stmts.size()) {}
+  Lowering(Arena& scratch, const HModule& module, const Ast& tree, const InternPool& p, const StringInterner& s,
+           DiagSink& d, AmirModule& o)
+      : arena(scratch),
+        h(module),
+        ast(tree),
+        pool(p),
+        strings(s),
+        diags(d),
+        out(o),
+        b(o, false, FpModel::Exact, module.exprs.size() + module.stmts.size()) {}
 
   void assign(uint32_t var, uint32_t value) {
     if (vars[var] == value) return;
@@ -71,7 +79,9 @@ struct Lowering {
     if (joins.size() - first < 2) return;
     Saved* begin = joins.begin() + first;
     std::sort(begin, joins.end(), [](const Saved& x, const Saved& y) { return x.var < y.var; });
-    joins.resize(static_cast<size_t>(std::unique(begin, joins.end(), [](const Saved& x, const Saved& y) { return x.var == y.var; }) - joins.begin()));
+    joins.resize(static_cast<size_t>(
+        std::unique(begin, joins.end(), [](const Saved& x, const Saved& y) { return x.var == y.var; }) -
+        joins.begin()));
   }
 
   // cur: condbr cond, T, E     T: thenArm(); br M     E: elseArm(); br M     M:
@@ -111,11 +121,14 @@ struct Lowering {
           if (callsAnalogOperator(HExprId(h.extra[x + 1 + i]))) return true;
         return false;
       }
-      case HOp::Select: return callsAnalogOperator(HExprId(h.a(e))) || callsAnalogOperator(HExprId(h.extra[h.b(e)])) || callsAnalogOperator(HExprId(h.extra[h.b(e) + 1]));
+      case HOp::Select:
+        return callsAnalogOperator(HExprId(h.a(e))) || callsAnalogOperator(HExprId(h.extra[h.b(e)])) ||
+               callsAnalogOperator(HExprId(h.extra[h.b(e) + 1]));
       case HOp::VarIndex: return callsAnalogOperator(HExprId(h.b(e)));
       default:
         if (info(h.op(e)).shape == HShape::Unary) return callsAnalogOperator(HExprId(h.a(e)));
-        if (info(h.op(e)).shape == HShape::Binary) return callsAnalogOperator(HExprId(h.a(e))) || callsAnalogOperator(HExprId(h.b(e)));
+        if (info(h.op(e)).shape == HShape::Binary)
+          return callsAnalogOperator(HExprId(h.a(e))) || callsAnalogOperator(HExprId(h.b(e)));
         return false;
     }
   }
@@ -133,7 +146,9 @@ struct Lowering {
   }
 
   uint32_t unimplemented(NodeId node, const char* what) {
-    diags.report(DiagId::Unimplemented, tokenSpan(ast, node)).arg(what).label("the analog lowering cannot translate this yet")
+    diags.report(DiagId::Unimplemented, tokenSpan(ast, node))
+        .arg(what)
+        .label("the analog lowering cannot translate this yet")
         .note("see README.md, \"Where to change what\"");
     return b.zero();
   }
@@ -158,45 +173,41 @@ struct Lowering {
     Type type = h.type(e);
     uint32_t origin = h.nodeOf(e).v;
     switch (op) {
-      case HOp::Error:
-        return b.zero();
+      case HOp::Error: return b.zero();
       case HOp::Const: {
         ConstValue v = pool.value(InternId(h.a(e)));
-        if (v.type == Type::String) return b.stringConstant(strings.str(v.s));   // a literal keeps its \0 bytes until it is stored
+        if (v.type == Type::String)
+          return b.stringConstant(strings.str(v.s));  // a literal keeps its \0 bytes until it is stored
         if (!v.isNumeric()) return b.zero();
         if (v.type == Type::Long) return b.constant(longSlot(v.i), Type::Long);
         return b.constant(v.asReal(), v.type);
       }
-      case HOp::LongNorm: {   // the low w bits, extended by the signedness
+      case HOp::LongNorm: {  // the low w bits, extended by the signedness
         uint32_t x = expr(HExprId(h.a(e))), w = h.b(e) & 0xffff;
         if (w >= 64 || w == 0) return x;
         if (h.b(e) & 0x10000) {
           uint32_t k = b.constant(longSlot(64 - w), Type::Long);
-          return b.value(AOp::AShr, Type::Long, b.value(AOp::Shl, Type::Long, x, k, kNone32, origin), k, kNone32, origin);
+          return b.value(AOp::AShr, Type::Long, b.value(AOp::Shl, Type::Long, x, k, kNone32, origin), k, kNone32,
+                         origin);
         }
-        return b.value(AOp::BitAnd, Type::Long, x, b.constant(longSlot(static_cast<int64_t>((uint64_t(1) << w) - 1)), Type::Long), kNone32, origin);
+        return b.value(AOp::BitAnd, Type::Long, x,
+                       b.constant(longSlot(static_cast<int64_t>((uint64_t(1) << w) - 1)), Type::Long), kNone32, origin);
       }
-      case HOp::ParamRef:
-        return b.value(AOp::Param, type, h.a(e), kNone32, kNone32, origin);
-      case HOp::VarRef:
-        return readVar(h.a(e), kNone32, origin);
-      case HOp::IntImm:
-        return b.constant(static_cast<double>(static_cast<int32_t>(h.a(e))), Type::Integer);
-      case HOp::VarIndex:
-        return readVar(h.a(e), cellIndex(h.a(e), expr(HExprId(h.b(e))), origin), origin);
-      case HOp::UserCall:
-        return inlineCall(e);
-      case HOp::Potential:
-        return b.value(AOp::Potential, Type::Real, h.a(e), h.b(e), kNone32, origin);
-      case HOp::PortFlow:
-        return b.value(AOp::FlowUnknown, Type::Real, portFlow[h.a(e)], kNone32, kNone32, origin);
+      case HOp::ParamRef: return b.value(AOp::Param, type, h.a(e), kNone32, kNone32, origin);
+      case HOp::VarRef: return readVar(h.a(e), kNone32, origin);
+      case HOp::IntImm: return b.constant(static_cast<double>(static_cast<int32_t>(h.a(e))), Type::Integer);
+      case HOp::VarIndex: return readVar(h.a(e), cellIndex(h.a(e), expr(HExprId(h.b(e))), origin), origin);
+      case HOp::UserCall: return inlineCall(e);
+      case HOp::Potential: return b.value(AOp::Potential, Type::Real, h.a(e), h.b(e), kNone32, origin);
+      case HOp::PortFlow: return b.value(AOp::FlowUnknown, Type::Real, portFlow[h.a(e)], kNone32, kNone32, origin);
       case HOp::Flow: {
         // The flow of a branch that has it as an unknown is that unknown; the flow of a
         // flow source is what the module contributes to the branch (LRM 5.4.2.2).
         double sign = 1.0;
         if (uint32_t key = keyOf(e, sign); key != kNone32) {
-          uint32_t v = out.keyed[key].flow != kNone32 ? b.value(AOp::FlowUnknown, Type::Real, out.keyed[key].flow, kNone32, kNone32, origin)
-                                                      : b.value(AOp::FlowProbeKeyed, Type::Real, key, kNone32, kNone32, origin);
+          uint32_t v = out.keyed[key].flow != kNone32
+                           ? b.value(AOp::FlowUnknown, Type::Real, out.keyed[key].flow, kNone32, kNone32, origin)
+                           : b.value(AOp::FlowProbeKeyed, Type::Real, key, kNone32, kNone32, origin);
           return sign > 0 ? v : b.value(AOp::Neg, Type::Real, v, kNone32, kNone32, origin);
         }
         uint32_t k = flowOf(h.a(e), h.b(e), sign);
@@ -204,9 +215,9 @@ struct Lowering {
         uint32_t flow = b.value(AOp::FlowUnknown, Type::Real, k, kNone32, kNone32, origin);
         return sign > 0 ? flow : b.value(AOp::Neg, Type::Real, flow, kNone32, kNone32, origin);
       }
-      case HOp::SignalRef:   // EXTEND: needs connect-module insertion
+      case HOp::SignalRef:  // EXTEND: needs connect-module insertion
         return unimplemented(h.nodeOf(e), "reading a digital signal from analog code (connect modules)");
-      case HOp::Select: {   // c ? x : y evaluates only x or only y
+      case HOp::Select: {  // c ? x : y evaluates only x or only y
         HExprId thenExpr(h.extra[h.b(e)]), elseExpr(h.extra[h.b(e) + 1]);
         uint32_t c = expr(HExprId(h.a(e)));
         if (nothingToEvaluate(thenExpr) && nothingToEvaluate(elseExpr)) {
@@ -217,7 +228,7 @@ struct Lowering {
         return b.value(AOp::Phi, type, x, y, kNone32, origin);
       }
       case HOp::LogAnd:
-      case HOp::LogOr: {   // the right operand is evaluated only if the left one does not decide
+      case HOp::LogOr: {  // the right operand is evaluated only if the left one does not decide
         HExprId right(h.b(e));
         uint32_t x = expr(HExprId(h.a(e)));
         if (nothingToEvaluate(right) || callsAnalogOperator(right)) {
@@ -228,11 +239,14 @@ struct Lowering {
           uint32_t y = expr(right);
           return b.value(AOp::CmpNe, type, y, b.zero(), kNone32, origin);
         };
-        auto decided = [&] { return op == HOp::LogAnd ? b.zero() : b.constant(1.0, type); };
-        auto [t, f] = op == HOp::LogAnd ? exprDiamond(x, origin, truthOfRight, decided) : exprDiamond(x, origin, decided, truthOfRight);
+        auto decided = [&] {
+          return op == HOp::LogAnd ? b.zero() : b.constant(1.0, type);
+        };
+        auto [t, f] = op == HOp::LogAnd ? exprDiamond(x, origin, truthOfRight, decided)
+                                        : exprDiamond(x, origin, decided, truthOfRight);
         return b.value(AOp::Phi, type, t, f, kNone32, origin);
       }
-      case HOp::NetRef:   // only meaningful as an argument (see callArgs)
+      case HOp::NetRef:  // only meaningful as an argument (see callArgs)
         return b.constant(static_cast<double>(h.a(e)), Type::Integer);
       case HOp::Call: {
         Builtin bi = static_cast<Builtin>(h.a(e));
@@ -250,7 +264,9 @@ struct Lowering {
             if (bi == Builtin::Ddt) {
               ConstValue abstol;
               if (const HExprId t = n > 1 ? HExprId(h.extra[x + 2]) : HExprId(); t.valid())
-                abstol = h.op(t) == HOp::Const ? pool.value(InternId(h.a(t))) : h.op(t) == HOp::ParamRef && h.a(t) < h.params.size() ? h.params[h.a(t)].value : ConstValue();
+                abstol = h.op(t) == HOp::Const                                  ? pool.value(InternId(h.a(t)))
+                         : h.op(t) == HOp::ParamRef && h.a(t) < h.params.size() ? h.params[h.a(t)].value
+                                                                                : ConstValue();
               ddts.push_back(Ddt{{out.numStates, origin, abstol.isNumeric() ? abstol.asReal() : NAN, true}, e});
               return b.value(AOp::Ddt, Type::Real, expr(HExprId(h.extra[x + 1])), out.numStates++, kNone32, origin);
             }
@@ -267,13 +283,16 @@ struct Lowering {
             // the site is in an analog function inlined at several calls (LRM 9.21.1).
             uint32_t slot = bi == Builtin::TableModel ? tableSlot(e) : out.numStates++;
             uint32_t count = b.value(AOp::CallOp, type, static_cast<uint32_t>(bi), callArgs(e), slot, origin);
-            if (n > 0 && builtinArgKind(bi, 0) == ArgKind::Seed) {   // the seed variable takes the advanced seed (item 0)
+            if (n > 0 &&
+                builtinArgKind(bi, 0) == ArgKind::Seed) {  // the seed variable takes the advanced seed (item 0)
               HExprId seed(h.extra[x + 1]);
               if (seed.valid() && (h.op(seed) == HOp::VarRef || h.op(seed) == HOp::VarIndex)) {
                 uint32_t which = b.constant(0.0, Type::Integer);
-                uint32_t item = b.value(AOp::CallOp, Type::Integer, static_cast<uint32_t>(Builtin::ScanItem), b.value(AOp::Arg, Type::Integer, which, kNone32, argclass::kInteger, origin),
+                uint32_t item = b.value(AOp::CallOp, Type::Integer, static_cast<uint32_t>(Builtin::ScanItem),
+                                        b.value(AOp::Arg, Type::Integer, which, kNone32, argclass::kInteger, origin),
                                         out.numStates++, origin);
-                uint32_t index = h.op(seed) == HOp::VarIndex ? cellIndex(h.a(seed), expr(HExprId(h.b(seed))), origin) : kNone32;
+                uint32_t index =
+                    h.op(seed) == HOp::VarIndex ? cellIndex(h.a(seed), expr(HExprId(h.b(seed))), origin) : kNone32;
                 writeVar(h.a(seed), index, item, origin);
               }
               return count;
@@ -283,7 +302,8 @@ struct Lowering {
               HExprId a(h.extra[x + 1 + i]);
               if (!a.valid() || !isOutput(builtinArgKind(bi, i))) continue;
               uint32_t which = b.constant(static_cast<double>(k++), Type::Integer);
-              uint32_t item = b.value(AOp::CallOp, h.type(a), static_cast<uint32_t>(Builtin::ScanItem), b.value(AOp::Arg, Type::Integer, which, kNone32, argclass::kInteger, origin),
+              uint32_t item = b.value(AOp::CallOp, h.type(a), static_cast<uint32_t>(Builtin::ScanItem),
+                                      b.value(AOp::Arg, Type::Integer, which, kNone32, argclass::kInteger, origin),
                                       out.numStates++, origin);
               uint32_t index = h.op(a) == HOp::VarIndex ? cellIndex(h.a(a), expr(HExprId(h.b(a))), origin) : kNone32;
               uint32_t has = b.value(AOp::CmpGt, Type::Integer, count, which, kNone32, origin);
@@ -295,8 +315,12 @@ struct Lowering {
           case BuiltinClass::SysFunc:
             if (n == 0 && (bi == Builtin::Temperature || bi == Builtin::Vt || bi == Builtin::Abstime))
               return b.value(AOp::SysQuery, Type::Real, static_cast<uint32_t>(bi), kNone32, kNone32, origin);
-            if (bi == Builtin::Vt && h.type(HExprId(h.extra[x + 1])) == Type::Real)   // as vams_sys_vt; no call, so that a class of repeated instances can hold it
-              return b.value(AOp::Div, Type::Real, b.value(AOp::Mul, Type::Real, b.constant(1.380649e-23, Type::Real), expr(HExprId(h.extra[x + 1])), kNone32, origin),
+            if (bi == Builtin::Vt &&
+                h.type(HExprId(h.extra[x + 1])) ==
+                    Type::Real)  // as vams_sys_vt; no call, so that a class of repeated instances can hold it
+              return b.value(AOp::Div, Type::Real,
+                             b.value(AOp::Mul, Type::Real, b.constant(1.380649e-23, Type::Real),
+                                     expr(HExprId(h.extra[x + 1])), kNone32, origin),
                              b.constant(1.602176634e-19, Type::Real), kNone32, origin);
             [[fallthrough]];
           case BuiltinClass::MathN:
@@ -305,12 +329,13 @@ struct Lowering {
         }
         return b.zero();
       }
-      default: {   // Unary and Binary shapes: table-driven
+      default: {  // Unary and Binary shapes: table-driven
         AOp aop = kHopToAop[idx(op)];
         if (aop == AOp::None_) return unimplemented(h.nodeOf(e), "this operation in analog code");
         uint32_t x = expr(HExprId(h.a(e)));
         uint32_t y = info(op).shape == HShape::Binary ? expr(HExprId(h.b(e))) : kNone32;
-        if (info(op).shape == HShape::Binary && h.type(HExprId(h.a(e))) == Type::String) {   // a string value: a literal's \0 removed
+        if (info(op).shape == HShape::Binary &&
+            h.type(HExprId(h.a(e))) == Type::String) {  // a string value: a literal's \0 removed
           x = storedString(x);
           y = storedString(y);
         }
@@ -323,7 +348,9 @@ struct Lowering {
   // that is not finite itself, no value is known to be infinite (refuseNonFiniteContributions).
   bool constantArithmetic = false;
   bool isNumber(uint32_t v) const {
-    while (v < out.body.insts.size() && (out.body.insts[v].op == idx(AOp::Neg) || out.body.insts[v].op == idx(AOp::IntToReal))) v = out.body.insts[v].a;
+    while (v < out.body.insts.size() &&
+           (out.body.insts[v].op == idx(AOp::Neg) || out.body.insts[v].op == idx(AOp::IntToReal)))
+      v = out.body.insts[v].a;
     return b.isConst(v);
   }
 
@@ -332,19 +359,19 @@ struct Lowering {
   // evaluation. A read that an assignment does not always precede sees what the last
   // accepted point left in the variable (LRM 3.2), so such a variable lives in memory:
   // loaded on entry, stored on exit (assigned.h).
-  ArenaVec<uint32_t> memoryOf{arena};   // per variable: its AmirModule::memory entry, or kNone32
+  ArenaVec<uint32_t> memoryOf{arena};  // per variable: its AmirModule::memory entry, or kNone32
   // Variables that are read and written through memory at every use, instead of being an
   // SSA value: arrays, and in a loop what the loop assigns (so that a loop needs no phi):
   // stored before it, loaded after it (loopVariables).
   ArenaVec<uint8_t> inMemory{arena};
-  std::optional<LiveInLoops> carried;   // of a module with a loop: what goes from turn to turn
+  std::optional<LiveInLoops> carried;  // of a module with a loop: what goes from turn to turn
   unsigned loopDepth = 0;
   unsigned inlineDepth = 0;
   // What one call of the source may take with the calls it makes. Both bounds are needed: calls
   // with constant arguments fold to no instruction at all, and still take their time and space.
-  static constexpr size_t kMostInlined = size_t(1) << 22;   // instructions
+  static constexpr size_t kMostInlined = size_t(1) << 22;  // instructions
   static constexpr size_t kMostCalls = size_t(1) << 18;
-  size_t callStart = 0;   // where that call began
+  size_t callStart = 0;  // where that call began
   size_t callsInlined = 0;
   bool callTooLarge = false;
 
@@ -369,21 +396,16 @@ struct Lowering {
         loopAssignments(HStmtId(bb), inLoop, into);
         if (c != kNone32) loopAssignments(HStmtId(c), inLoop, into);
         break;
-      case HStmtKind::Event:
-        loopAssignments(HStmtId(bb), inLoop, into);
-        break;
+      case HStmtKind::Event: loopAssignments(HStmtId(bb), inLoop, into); break;
       case HStmtKind::While:
         outputsOf(HExprId(a), true, into);
         loopAssignments(HStmtId(bb), true, into);
         break;
-      case HStmtKind::Contribute:
-        outputsOf(HExprId(bb), inLoop, into);
-        break;
+      case HStmtKind::Contribute: outputsOf(HExprId(bb), inLoop, into); break;
       case HStmtKind::SysTask:
         for (uint32_t i = 0; i < h.extra[bb]; ++i) outputsOf(HExprId(h.extra[bb + 1 + i]), inLoop, into);
         break;
-      default:
-        break;
+      default: break;
     }
   }
   bool assigns(HStmtId s, uint32_t var) {
@@ -403,7 +425,8 @@ struct Lowering {
       for (uint32_t i = 0; i < f.args.size(); ++i)
         for (uint32_t k = 0; k < h.vars[f.args[i].var].count; ++k) {
           HExprId actual(h.extra[h.b(e) + 1 + cell++]);
-          if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) into.insert(h.a(actual));
+          if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex))
+            into.insert(h.a(actual));
         }
     }
     if (op == HOp::Call) {
@@ -411,7 +434,9 @@ struct Lowering {
       for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) {
         HExprId actual(h.extra[h.b(e) + 1 + i]);
         ArgKind kind = builtinArgKind(bi, i);
-        if ((isOutput(kind) || kind == ArgKind::Seed) && actual.valid() && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) into.insert(h.a(actual));
+        if ((isOutput(kind) || kind == ArgKind::Seed) && actual.valid() &&
+            (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex))
+          into.insert(h.a(actual));
       }
     }
     switch (op) {
@@ -449,10 +474,13 @@ struct Lowering {
     AmirModule::MemoryVar mv{h.vars[v].name, h.vars[v].type, out.memoryCells(), h.vars[v].count, {}};
     const ConstValue& init = h.vars[v].init;
     auto cellValue = [&](const ConstValue& cv) {
-      return cv.type == Type::String ? static_cast<double>(internString(withoutNul(strings.str(cv.s)))) : cv.isNumeric() ? cv.asReal() : 0.0;
+      return cv.type == Type::String ? static_cast<double>(internString(withoutNul(strings.str(cv.s))))
+             : cv.isNumeric()        ? cv.asReal()
+                                     : 0.0;
     };
-    if (!h.vars[v].inits.empty()) {   // real x[0:1] = '{1, 2}: per cell
-      for (uint32_t k = 0; k < mv.count; ++k) mv.init.push_back(k < h.vars[v].inits.size() ? cellValue(h.vars[v].inits[k]) : 0.0);
+    if (!h.vars[v].inits.empty()) {  // real x[0:1] = '{1, 2}: per cell
+      for (uint32_t k = 0; k < mv.count; ++k)
+        mv.init.push_back(k < h.vars[v].inits.size() ? cellValue(h.vars[v].inits[k]) : 0.0);
       if (h.vars[v].type == Type::String) internString("");
     } else if (init.type == Type::String) {
       mv.init.assign(mv.count, cellValue(init));
@@ -463,7 +491,8 @@ struct Lowering {
     return static_cast<uint32_t>(out.memory.size() - 1);
   }
   uint32_t internString(std::string_view text) {
-    if (out.strings.empty()) out.strings.emplace_back();   // entry 0 is "": what a string variable holds before it is assigned
+    if (out.strings.empty())
+      out.strings.emplace_back();  // entry 0 is "": what a string variable holds before it is assigned
     for (uint32_t i = 0; i < out.strings.size(); ++i)
       if (out.strings[i] == text) return i;
     out.strings.emplace_back(text);
@@ -476,7 +505,7 @@ struct Lowering {
   // ReadBeforeAssigned finds out which variables are not.
   bool assignedFirst() {
     if (!h.functions.empty() || h.processes.size() != 1 || h.processes[0].kind != ProcessKind::Analog) return false;
-    ArenaVec<uint32_t> since(arena, h.vars.size(), kNone32);   // the expression a variable is assigned first
+    ArenaVec<uint32_t> since(arena, h.vars.size(), kNone32);  // the expression a variable is assigned first
     const uint32_t body = h.processes[0].body.v;
     if (h.stmts.at<HModule::SKind>(body) != HStmtKind::Block) return false;
     const uint32_t* list = &h.extra[h.stmts.at<HModule::SA>(body)];
@@ -492,7 +521,7 @@ struct Lowering {
     return true;
   }
   void placeVariables() {
-    internString("");   // string handle 0 is "": what a string variable holds before it is assigned
+    internString("");  // string handle 0 is "": what a string variable holds before it is assigned
     if (h.vars.empty()) return;
     inMemory.assign(h.vars.size(), 0);
     VarSet persistent(arena), looped(arena);
@@ -501,13 +530,13 @@ struct Lowering {
       for (const HProcess& p : h.processes)
         if (p.kind == ProcessKind::Analog) scan.scan(p.body);
     }
-    bool loops = false;   // what a loop assigns is only looked for where there is one
+    bool loops = false;  // what a loop assigns is only looked for where there is one
     for (HStmtKind k : h.stmts.column<HModule::SKind>()) loops |= k == HStmtKind::While;
     for (const HProcess& p : h.processes)
       if (p.kind == ProcessKind::Analog && loops) loopAssignments(p.body, false, looped);
     if (loops) {
       carried.emplace(arena, h, [this](HExprId e, double& v) { return known(e, v); });
-      VarSet live(arena);   // read after the evaluation
+      VarSet live(arena);  // read after the evaluation
       for (uint32_t v = 0; v < h.vars.size(); ++v)
         if (persistent.has(v) || h.vars[v].output || h.vars[v].isArray) live.insert(v);
       for (size_t k = h.processes.size(); k-- > 0;)
@@ -524,13 +553,15 @@ struct Lowering {
     }
     memoryOf.assign(h.vars.size(), kNone32);
     for (uint32_t v = 0; v < h.vars.size(); ++v) {
-      if (h.vars[v].function != kNone32) continue;   // placed per call, when the call is inlined
+      if (h.vars[v].function != kNone32) continue;  // placed per call, when the call is inlined
       if (h.vars[v].isArray) inMemory[v] = 1;
-      if (!persistent.has(v) && !inMemory[v] && !h.vars[v].output) continue;   // an output variable: observable after the evaluation
+      if (!persistent.has(v) && !inMemory[v] && !h.vars[v].output)
+        continue;  // an output variable: observable after the evaluation
       memoryOf[v] = addMemory(v);
       out.memory.back().retained = persistent.has(v) || h.vars[v].isArray;
       inMemory[v] = h.vars[v].isArray;
-      if (h.vars[v].output) out.outputs.push_back(AmirModule::OutputVar{h.vars[v].name, h.vars[v].desc, h.vars[v].units, memoryOf[v]});
+      if (h.vars[v].output)
+        out.outputs.push_back(AmirModule::OutputVar{h.vars[v].name, h.vars[v].desc, h.vars[v].units, memoryOf[v]});
     }
   }
 
@@ -538,10 +569,12 @@ struct Lowering {
   uint32_t cellIndex(uint32_t var, uint32_t index, uint32_t origin) {
     const HVar& hv = h.vars[var];
     uint32_t left = b.constant(static_cast<double>(hv.left), Type::Integer);
-    return hv.descending ? b.value(AOp::Sub, Type::Integer, left, index, kNone32, origin) : b.value(AOp::Sub, Type::Integer, index, left, kNone32, origin);
+    return hv.descending ? b.value(AOp::Sub, Type::Integer, left, index, kNone32, origin)
+                         : b.value(AOp::Sub, Type::Integer, index, left, kNone32, origin);
   }
   uint32_t readVar(uint32_t var, uint32_t index, uint32_t origin) {
-    if (inMemory[var] && memoryOf[var] != kNone32) return b.value(AOp::Load, h.vars[var].type, memoryOf[var], index, kNone32, origin);
+    if (inMemory[var] && memoryOf[var] != kNone32)
+      return b.value(AOp::Load, h.vars[var].type, memoryOf[var], index, kNone32, origin);
     return vars[var];
   }
   // A string value holds no NUL character: a literal keeps its \0 bytes only as an
@@ -549,14 +582,18 @@ struct Lowering {
   // variable or compared, it is the text without them (LRM 3.7; $sformat and $swrite
   // drop them from what they store as well).
   uint32_t storedString(uint32_t value) {
-    if (value >= out.body.insts.size() || static_cast<AOp>(out.body.insts[value].op) != AOp::Const || out.body.insts[value].type != Type::String) return value;
+    if (value >= out.body.insts.size() || static_cast<AOp>(out.body.insts[value].op) != AOp::Const ||
+        out.body.insts[value].type != Type::String)
+      return value;
     std::string text = out.strings[static_cast<size_t>(out.consts[out.body.insts[value].a])];
     return text.find('\0') == std::string::npos ? value : b.stringConstant(withoutNul(text));
   }
   void writeVar(uint32_t var, uint32_t index, uint32_t value, uint32_t origin) {
     if (h.vars[var].type == Type::String) value = storedString(value);
-    if (inMemory[var] && memoryOf[var] != kNone32) b.effect(AOp::Store, memoryOf[var], index, value, origin);
-    else assign(var, value);
+    if (inMemory[var] && memoryOf[var] != kNone32)
+      b.effect(AOp::Store, memoryOf[var], index, value, origin);
+    else
+      assign(var, value);
   }
 
   // An integer or real value as a variable of type `to` takes it.
@@ -568,10 +605,10 @@ struct Lowering {
 
   struct FunctionPlace {
     bool known = false;
-    uint32_t active = 0;           // calls being inlined
-    uint32_t* slots = nullptr;     // per variable of the function: its memory entry, or kNone32
+    uint32_t active = 0;        // calls being inlined
+    uint32_t* slots = nullptr;  // per variable of the function: its memory entry, or kNone32
   };
-  ArenaVec<FunctionPlace> functionPlaces{arena};   // by function
+  ArenaVec<FunctionPlace> functionPlaces{arena};  // by function
   // A call of an analog function, inlined: fresh storage for the function's variables
   // (they start at zero on every call, LRM 4.7.1), the arguments copied in, the body, the
   // `output` and `inout` arguments copied back, and the result read.
@@ -587,13 +624,15 @@ struct Lowering {
     }
     if (++callsInlined > kMostCalls || out.body.insts.size() - callStart > kMostInlined) {
       callTooLarge = true;
-      return unimplemented(h.nodeOf(call), "a function call that makes more than 262,144 calls or takes more than 4,194,304 operations, all told");
+      return unimplemented(
+          h.nodeOf(call),
+          "a function call that makes more than 262,144 calls or takes more than 4,194,304 operations, all told");
     }
     uint32_t x = h.b(call);
     // Arguments are evaluated in the caller's frame, before the callee's storage exists.
     // The call has one actual per cell of each formal (an array formal: one per element).
     struct Cell {
-      uint32_t formal, k;   // argument i, its element k
+      uint32_t formal, k;  // argument i, its element k
     };
     ArenaVec<Cell> cells(arena);
     for (uint32_t i = 0; i < f.args.size(); ++i)
@@ -602,11 +641,18 @@ struct Lowering {
     for (uint32_t j = 0; j < cells.size(); ++j) {
       HExprId a(h.extra[x + 1 + j]);
       PortDir dir = f.args[cells[j].formal].dir;
-      if (dir != PortDir::Input && h.op(a) == HOp::VarIndex) actualIndex[j] = cellIndex(h.a(a), expr(HExprId(h.b(a))), origin);
-      if (dir == PortDir::Input) actual[j] = expr(a);
-      else if (dir == PortDir::Inout) actual[j] = converted(readVar(h.a(a), actualIndex[j], origin), h.type(a), h.vars[f.args[cells[j].formal].var].type, origin);
+      if (dir != PortDir::Input && h.op(a) == HOp::VarIndex)
+        actualIndex[j] = cellIndex(h.a(a), expr(HExprId(h.b(a))), origin);
+      if (dir == PortDir::Input)
+        actual[j] = expr(a);
+      else if (dir == PortDir::Inout)
+        actual[j] = converted(readVar(h.a(a), actualIndex[j], origin), h.type(a),
+                              h.vars[f.args[cells[j].formal].var].type, origin);
     }
-    auto formalCell = [&](uint32_t j) { return h.vars[f.args[cells[j].formal].var].isArray ? b.constant(static_cast<double>(cells[j].k), Type::Integer) : kNone32; };
+    auto formalCell = [&](uint32_t j) {
+      return h.vars[f.args[cells[j].formal].var].isArray ? b.constant(static_cast<double>(cells[j].k), Type::Integer)
+                                                         : kNone32;
+    };
     // Storage of the function's variables: SSA values like the module's, but memory for arrays
     // and for what a loop of the body assigns. The cells are the same for every call (no two
     // calls of one function are active at once, but for a recursion, which is refused above).
@@ -619,7 +665,8 @@ struct Lowering {
       if (f.body.valid()) loopAssignments(f.body, false, looped);
       for (uint32_t k = 0; k < f.numVars; ++k) {
         const uint32_t v = f.firstVar + k;
-        place.slots[k] = (looped.has(v) && (!carried || carried->carriedByAny(v))) || h.vars[v].isArray ? addMemory(v) : kNone32;
+        place.slots[k] =
+            (looped.has(v) && (!carried || carried->carriedByAny(v))) || h.vars[v].isArray ? addMemory(v) : kNone32;
         if (place.slots[k] != kNone32) out.memory.back().retained = false;
       }
     }
@@ -636,16 +683,21 @@ struct Lowering {
       // Not static: every call starts from zero (or the declared initial value).
       if (!inMemory[v]) {
         const ConstValue& init = h.vars[v].init;
-        assign(v, h.vars[v].type == Type::String ? b.stringConstant(init.type == Type::String ? withoutNul(strings.str(init.s)) : std::string())
-                                                 : b.constant(init.isNumeric() ? init.asReal() : 0.0, h.vars[v].type));
+        assign(v, h.vars[v].type == Type::String
+                      ? b.stringConstant(init.type == Type::String ? withoutNul(strings.str(init.s)) : std::string())
+                      : b.constant(init.isNumeric() ? init.asReal() : 0.0, h.vars[v].type));
         continue;
       }
       const AmirModule::MemoryVar& mv = out.memory[memoryOf[v]];
       for (uint32_t cell = 0; cell < mv.count; ++cell) {
         double init = mv.init.empty() ? 0.0 : mv.init[cell];
-        uint32_t value = h.vars[v].type == Type::String ? b.stringConstant(mv.init.empty() ? std::string_view() : std::string_view(out.strings[static_cast<size_t>(init)]))
-                                                       : b.constant(init, h.vars[v].type);
-        b.effect(AOp::Store, memoryOf[v], mv.count > 1 ? b.constant(static_cast<double>(cell), Type::Integer) : kNone32, value, origin);
+        uint32_t value =
+            h.vars[v].type == Type::String
+                ? b.stringConstant(mv.init.empty() ? std::string_view()
+                                                   : std::string_view(out.strings[static_cast<size_t>(init)]))
+                : b.constant(init, h.vars[v].type);
+        b.effect(AOp::Store, memoryOf[v], mv.count > 1 ? b.constant(static_cast<double>(cell), Type::Integer) : kNone32,
+                 value, origin);
       }
     }
     for (uint32_t j = 0; j < cells.size(); ++j)
@@ -659,7 +711,8 @@ struct Lowering {
       const HFunction::Arg& arg = f.args[cells[j].formal];
       if (arg.dir == PortDir::Input) continue;
       const Type from = h.vars[arg.var].type, to = h.type(HExprId(h.extra[x + 1 + j]));
-      if (arg.dir == PortDir::Inout && from != to && !assigns(f.body, arg.var)) continue;   // left untouched (LRM 4.7.2.4), not rounded
+      if (arg.dir == PortDir::Inout && from != to && !assigns(f.body, arg.var))
+        continue;  // left untouched (LRM 4.7.2.4), not rounded
       outputs[j] = converted(readVar(arg.var, formalCell(j), origin), from, to, origin);
     }
     for (uint32_t k = 0; k < f.numVars; ++k) {
@@ -683,11 +736,12 @@ struct Lowering {
     uint32_t list = kNone32;
     for (size_t i = values.size(); i-- > 0;) {
       HExprId e = values[i].expr;
-      list = b.value(AOp::Arg, e.valid() ? h.type(e) : Type::Void, values[i].value, list, e.valid() ? argClass(e) : argclass::kNull, origin);
+      list = b.value(AOp::Arg, e.valid() ? h.type(e) : Type::Void, values[i].value, list,
+                     e.valid() ? argClass(e) : argclass::kNull, origin);
     }
     return list;
   }
-  std::unordered_map<uint32_t, uint32_t> tableSlots;   // $table_model call (HIR) -> its state slot
+  std::unordered_map<uint32_t, uint32_t> tableSlots;  // $table_model call (HIR) -> its state slot
   uint32_t tableSlot(HExprId call) {
     auto [it, fresh] = tableSlots.try_emplace(call.v, out.numStates);
     if (fresh) ++out.numStates;
@@ -700,12 +754,12 @@ struct Lowering {
     for (uint32_t i = 0; i < n; ++i) {
       HExprId a(h.extra[x + 1 + i]);
       ArgKind kind = builtinArgKind(bi, i);
-      if (isOutput(kind)) continue;   // filled after the call (see the Impure case)
-      if (!a.valid()) {                        // a null argument of $swrite
+      if (isOutput(kind)) continue;  // filled after the call (see the Impure case)
+      if (!a.valid()) {              // a null argument of $swrite
         values.emplace_back(b.zero(), HExprId(kNone32 - 1));
         continue;
       }
-      if (kind == ArgKind::Param && h.op(a) == HOp::ParamRef) {   // $param_given(p): which parameter, not its value
+      if (kind == ArgKind::Param && h.op(a) == HOp::ParamRef) {  // $param_given(p): which parameter, not its value
         values.emplace_back(b.constant(static_cast<double>(h.a(a)), Type::Integer), HExprId());
         continue;
       }
@@ -719,7 +773,8 @@ struct Lowering {
         continue;
       }
       Type t = e.valid() ? h.type(e) : Type::Integer;
-      list = b.value(AOp::Arg, t, values[i].value, list, e.valid() ? argClass(e) : argclass::kInteger, h.nodeOf(call).v);
+      list =
+          b.value(AOp::Arg, t, values[i].value, list, e.valid() ? argClass(e) : argclass::kInteger, h.nodeOf(call).v);
     }
     return list;
   }
@@ -774,11 +829,14 @@ struct Lowering {
           if (readsFlowOf(HExprId(h.extra[x + 1 + i]), pos, neg)) return true;
         return false;
       }
-      case HOp::Select: return readsFlowOf(HExprId(h.a(e)), pos, neg) || readsFlowOf(HExprId(h.extra[h.b(e)]), pos, neg) || readsFlowOf(HExprId(h.extra[h.b(e) + 1]), pos, neg);
+      case HOp::Select:
+        return readsFlowOf(HExprId(h.a(e)), pos, neg) || readsFlowOf(HExprId(h.extra[h.b(e)]), pos, neg) ||
+               readsFlowOf(HExprId(h.extra[h.b(e) + 1]), pos, neg);
       case HOp::VarIndex: return readsFlowOf(HExprId(h.b(e)), pos, neg);
       default:
         if (info(op).shape == HShape::Unary) return readsFlowOf(HExprId(h.a(e)), pos, neg);
-        if (info(op).shape == HShape::Binary) return readsFlowOf(HExprId(h.a(e)), pos, neg) || readsFlowOf(HExprId(h.b(e)), pos, neg);
+        if (info(op).shape == HShape::Binary)
+          return readsFlowOf(HExprId(h.a(e)), pos, neg) || readsFlowOf(HExprId(h.b(e)), pos, neg);
         return false;
     }
   }
@@ -791,7 +849,7 @@ struct Lowering {
     std::vector<std::vector<uint32_t>> edges;
     std::vector<uint32_t> stack;
     std::vector<uint8_t> seen;
-    std::function<uint32_t(uint32_t)> useOf;   // a Flow expression's flow source, or kNone32
+    std::function<uint32_t(uint32_t)> useOf;  // a Flow expression's flow source, or kNone32
 
     uint32_t node() {
       edges.emplace_back();
@@ -817,11 +875,14 @@ struct Lowering {
           const uint32_t n = h.extra[h.b(e)];
           for (uint32_t i = 0; i < n; ++i) reads(HExprId(h.extra[h.b(e) + 1 + i]), call);
           auto assigned = [&](HExprId actual) {
-            if (actual.valid() && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) edges[h.a(actual)].push_back(call);
+            if (actual.valid() && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex))
+              edges[h.a(actual)].push_back(call);
           };
           if (op == HOp::Call) {
             for (uint32_t i = 0; i < n; ++i)
-              if (ArgKind kind = builtinArgKind(static_cast<Builtin>(h.a(e)), i); isOutput(kind) || kind == ArgKind::Seed) assigned(HExprId(h.extra[h.b(e) + 1 + i]));
+              if (ArgKind kind = builtinArgKind(static_cast<Builtin>(h.a(e)), i);
+                  isOutput(kind) || kind == ArgKind::Seed)
+                assigned(HExprId(h.extra[h.b(e) + 1 + i]));
           } else {
             uint32_t cell = 0;
             for (const auto& arg : h.functions[h.a(e)].args)
@@ -917,7 +978,7 @@ struct Lowering {
       const uint32_t* indirect = h.stmts.col<HModule::SC>();
       std::span<const HStmtKind> kinds = h.stmts.column<HModule::SKind>();
       for (uint32_t s = 0; s < kinds.size(); ++s)
-        if (kinds[s] == HStmtKind::Contribute) {   // in rising order, so no target counts twice
+        if (kinds[s] == HStmtKind::Contribute) {  // in rising order, so no target counts twice
           plain &= h.op(HExprId(target[s])) == HOp::Flow && indirect[s] != 1 && target[s] >= last;
           last = target[s] + 1;
           ++targets;
@@ -934,7 +995,7 @@ struct Lowering {
     keyOfExpr.assign(h.exprs.size(), kNone32);
     keySign.assign(h.exprs.size(), 1);
     ArenaVec<uint8_t> isTarget(arena, h.exprs.size(), 0);
-    ArenaVec<uint32_t> accesses(arena);   // contribution targets and flow reads
+    ArenaVec<uint32_t> accesses(arena);  // contribution targets and flow reads
     for (uint32_t s = 0; s < h.stmts.size(); ++s)
       if (h.stmts.at<HModule::SKind>(s) == HStmtKind::Contribute) {
         isTarget[h.stmts.at<HModule::SA>(s)] = 1;
@@ -945,8 +1006,8 @@ struct Lowering {
     // What accesses each pair of nets: the unnamed branch, one named branch, or several.
     struct Pair {
       bool unnamed = false, unnamedTarget = false, severalNamed = false;
-      uint32_t named = kNone32;      // the first named branch
-      uint32_t firstUse = kNone32;   // its uses, a list
+      uint32_t named = kNone32;     // the first named branch
+      uint32_t firstUse = kNone32;  // its uses, a list
       bool ambiguous() const { return severalNamed || (unnamed && named != kNone32); }
     };
     PairTable pairTable(accesses.size());
@@ -958,9 +1019,12 @@ struct Lowering {
     };
     for (uint32_t e : accesses) {
       Pair& pr = pairs[pairOf(h.a(HExprId(e)), h.b(HExprId(e)))];
-      if (named[e] == kNone32) pr.unnamed = true, pr.unnamedTarget |= isTarget[e] != 0;
-      else if (pr.named == kNone32) pr.named = named[e];
-      else pr.severalNamed |= pr.named != named[e];
+      if (named[e] == kNone32)
+        pr.unnamed = true, pr.unnamedTarget |= isTarget[e] != 0;
+      else if (pr.named == kNone32)
+        pr.named = named[e];
+      else
+        pr.severalNamed |= pr.named != named[e];
     }
     // An access on nets is an alias of the one named branch over them, unless the module
     // contributes to the nets themselves (then that unnamed branch is a branch of its own).
@@ -984,10 +1048,10 @@ struct Lowering {
     // The branches the module uses, in order of first use.
     struct Use {
       uint32_t pos, neg;
-      uint32_t branch = kNone32;   // the named branch, or kNone32: the unnamed one
+      uint32_t branch = kNone32;  // the named branch, or kNone32: the unnamed one
       bool potential = false, flow = false, probed = false;
-      bool implicit = false;       // a flow contribution to it reads its own flow
-      uint32_t next = kNone32;     // the next use of the same pair of nets
+      bool implicit = false;    // a flow contribution to it reads its own flow
+      uint32_t next = kNone32;  // the next use of the same pair of nets
     };
     ArenaVec<Use> uses(arena);
     auto use = [&](HExprId x) -> Use& {
@@ -998,7 +1062,9 @@ struct Lowering {
       Use added{h.a(x), h.b(x), br};
       if (br != kNone32) {
         // A declared ground net is the reference node (LRM 3.6.4), as in the accesses (sema).
-        auto node = [&](NetId n) { return n.valid() && h.nets[n.v].ground ? kNone32 : n.v; };
+        auto node = [&](NetId n) {
+          return n.valid() && h.nets[n.v].ground ? kNone32 : n.v;
+        };
         added.pos = node(h.branches[br].pos);
         added.neg = node(h.branches[br].neg);
         p = pairOf(added.pos, added.neg);
@@ -1015,7 +1081,7 @@ struct Lowering {
     for (uint32_t s = 0; s < h.stmts.size(); ++s) {
       if (h.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
       HExprId target(h.stmts.at<HModule::SA>(s));
-      bool indirect = h.stmts.at<HModule::SC>(s) == 1;   // its flow is an unknown, like a potential source's
+      bool indirect = h.stmts.at<HModule::SC>(s) == 1;  // its flow is an unknown, like a potential source's
       (h.op(target) == HOp::Flow && !indirect ? use(target).flow : use(target).potential) = true;
     }
     for (uint32_t s = 0; s < h.stmts.size(); ++s) {
@@ -1035,7 +1101,8 @@ struct Lowering {
       g.edges.resize(h.vars.size() + uses.size());
       for (const HProcess& p : h.processes) g.statement(p.body, kNone32);
       for (uint32_t i = 0; i < uses.size(); ++i)
-        if (uses[i].probed && uses[i].flow && !uses[i].potential && !uses[i].implicit) uses[i].implicit = g.reachesItself(static_cast<uint32_t>(h.vars.size()) + i);
+        if (uses[i].probed && uses[i].flow && !uses[i].potential && !uses[i].implicit)
+          uses[i].implicit = g.reachesItself(static_cast<uint32_t>(h.vars.size()) + i);
     }
     // Port branches (LRM 5.4.3): one flow unknown per port read with I(<p>).
     portFlow.assign(h.nets.size(), kNone32);
@@ -1087,15 +1154,17 @@ struct Lowering {
       case HOp::Sub: return onlyNoise(HExprId(h.a(e))) && onlyNoise(HExprId(h.b(e)));
       case HOp::Mul: return onlyNoise(HExprId(h.a(e))) || onlyNoise(HExprId(h.b(e)));
       case HOp::Div: return onlyNoise(HExprId(h.a(e)));
-      case HOp::Call: return info(static_cast<Builtin>(h.a(e))).cls == BuiltinClass::Noise && static_cast<Builtin>(h.a(e)) != Builtin::AcStim;
+      case HOp::Call:
+        return info(static_cast<Builtin>(h.a(e))).cls == BuiltinClass::Noise &&
+               static_cast<Builtin>(h.a(e)) != Builtin::AcStim;
       default: return false;
     }
   }
   struct NoiseKey {
     uint32_t of, key;
   };
-  ArenaVec<NoiseKey> noiseKeys{arena};   // the target's key or flow unknown -> its keyed noise branch
-  uint32_t noiseBeside(HExprId target, double& sign) {   // kNone32: the branch is never a potential source
+  ArenaVec<NoiseKey> noiseKeys{arena};                  // the target's key or flow unknown -> its keyed noise branch
+  uint32_t noiseBeside(HExprId target, double& sign) {  // kNone32: the branch is never a potential source
     uint32_t pos = h.a(target), neg = h.b(target), flow = kNone32, mark;
     if (const uint32_t key = keyOf(target, sign); key != kNone32) {
       pos = out.keyed[key].pos, neg = out.keyed[key].neg, flow = out.keyed[key].flow, mark = key | 0x80000000u;
@@ -1118,7 +1187,8 @@ struct Lowering {
   PairTable flowPairs;                   // the pairs of nets of a branch with a flow unknown ...
   ArenaVec<uint32_t> flowOfPair{arena};  // ... and that unknown
   ArenaVec<uint32_t> portFlow{arena};    // per net: the flow unknown of its port branch, or kNone32
-  ArenaVec<uint32_t> keyOfExpr{arena};   // per HIR expression: its keyed branch (kNone32: keyed by nets); empty if no pair has one
+  ArenaVec<uint32_t> keyOfExpr{
+      arena};  // per HIR expression: its keyed branch (kNone32: keyed by nets); empty if no pair has one
   ArenaVec<int8_t> keySign{arena};
   uint32_t keyOf(HExprId e, double& sign) const {
     if (e.v >= keyOfExpr.size() || keyOfExpr[e.v] == kNone32) return kNone32;
@@ -1132,12 +1202,16 @@ struct Lowering {
     switch (h.type(e)) {
       case Type::String: return h.op(e) == HOp::Const ? argclass::kLiteral : 0;
       case Type::Integer:
-      case Type::Long: {   // a relational, equality or logical result is one bit (1364 5.1.7 to 5.1.9): `%d` of it is one column
+      case Type::
+          Long: {  // a relational, equality or logical result is one bit (1364 5.1.7 to 5.1.9): `%d` of it is one column
         const uint32_t shape = h.shapeOf(e);
-        return std::min<uint32_t>(HModule::widthOf(shape), argclass::kBitsMask) | ((shape & HModule::kSignedShape) ? argclass::kSigned : 0);
+        return std::min<uint32_t>(HModule::widthOf(shape), argclass::kBitsMask) |
+               ((shape & HModule::kSignedShape) ? argclass::kSigned : 0);
       }
       default:
-        if (h.op(e) == HOp::Call && (static_cast<Builtin>(h.a(e)) == Builtin::Abstime || static_cast<Builtin>(h.a(e)) == Builtin::Realtime)) return argclass::kTime;
+        if (h.op(e) == HOp::Call &&
+            (static_cast<Builtin>(h.a(e)) == Builtin::Abstime || static_cast<Builtin>(h.a(e)) == Builtin::Realtime))
+          return argclass::kTime;
         return 0;
     }
   }
@@ -1178,7 +1252,8 @@ struct Lowering {
     if (op == HOp::VarRef) {
       const uint32_t which = h.a(e);
       if (which == var) return v = value, true;
-      if (vars.empty() || (h.vars[which].type != Type::Real && h.vars[which].type != Type::Integer)) return false;   // empty: before the first statement
+      if (vars.empty() || (h.vars[which].type != Type::Real && h.vars[which].type != Type::Integer))
+        return false;  // empty: before the first statement
       return !inMemory[which] && constantOf(vars[which], v);
     }
     const HShape shape = info(op).shape;
@@ -1186,7 +1261,9 @@ struct Lowering {
     const HExprId x(h.a(e)), y(shape == HShape::Binary ? h.b(e) : kNone32);
     const AOp aop = kHopToAop[idx(op)];
     if (aop == AOp::None_ || op == HOp::Cvt || op == HOp::Bitcast || op == HOp::Div || op == HOp::Mod) return false;
-    auto number = [&](HExprId o) { return h.type(o) == Type::Real || h.type(o) == Type::Integer; };
+    auto number = [&](HExprId o) {
+      return h.type(o) == Type::Real || h.type(o) == Type::Integer;
+    };
     double p = 0.0, q = 0.0;
     if (!number(e) || !number(x) || (y.valid() && !number(y))) return false;
     if (!known(x, p, var, value) || (y.valid() && !known(y, q, var, value))) return false;
@@ -1218,7 +1295,8 @@ struct Lowering {
     return size;
   }
   uint32_t plainSize(HStmtId s, uint32_t var, uint32_t& assignments) const {
-    const uint32_t a = h.stmts.at<HModule::SA>(s.v), bb = h.stmts.at<HModule::SB>(s.v), c = h.stmts.at<HModule::SC>(s.v);
+    const uint32_t a = h.stmts.at<HModule::SA>(s.v), bb = h.stmts.at<HModule::SB>(s.v),
+                   c = h.stmts.at<HModule::SC>(s.v);
     switch (h.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Block: {
         uint32_t size = 1;
@@ -1234,7 +1312,8 @@ struct Lowering {
         return x && y ? x + y : 0;
       }
       case HStmtKind::If: {
-        const uint32_t x = plainSize(HExprId(a)), y = plainSize(HStmtId(bb), var, assignments), z = c == kNone32 ? 1 : plainSize(HStmtId(c), var, assignments);
+        const uint32_t x = plainSize(HExprId(a)), y = plainSize(HStmtId(bb), var, assignments),
+                       z = c == kNone32 ? 1 : plainSize(HStmtId(c), var, assignments);
         return x && y && z ? x + y + z : 0;
       }
       default: return 0;
@@ -1242,28 +1321,33 @@ struct Lowering {
   }
   // `for (k = 0; k < 3; k = k + 1) ...` with a small body: its turns one after the other.
   bool unrolled(HExprId cond, HStmtId body) {
-    HExprId counter = cond;   // the variable on the left of the comparison
+    HExprId counter = cond;  // the variable on the left of the comparison
     if (h.op(cond) < HOp::CmpLt || h.op(cond) > HOp::CmpNe) return false;
     counter = HExprId(h.a(cond));
     while (counter.valid() && h.op(counter) == HOp::IntToReal) counter = HExprId(h.a(counter));
     double value, holds;
-    if (!counter.valid() || h.op(counter) != HOp::VarRef || !known(counter, value) || !known(cond, holds) || holds == 0.0) return false;
+    if (!counter.valid() || h.op(counter) != HOp::VarRef || !known(counter, value) || !known(cond, holds) ||
+        holds == 0.0)
+      return false;
     const uint32_t var = h.a(counter);
     if (h.stmts.at<HModule::SKind>(body.v) != HStmtKind::Block) return false;
     uint32_t assignments = 0;
     const uint32_t size = plainSize(body, var, assignments), list = h.stmts.at<HModule::SA>(body.v);
     if (size == 0 || assignments != 1) return false;
-    HExprId next;   // the counter's assignment, on every way through the body
+    HExprId next;  // the counter's assignment, on every way through the body
     for (uint32_t i = 0; i < h.extra[list]; ++i) {
       const HStmtId s(h.extra[list + 1 + i]);
-      if (h.stmts.at<HModule::SKind>(s.v) == HStmtKind::Assign && h.stmts.at<HModule::SA>(s.v) == var) next = HExprId(h.stmts.at<HModule::SB>(s.v));
+      if (h.stmts.at<HModule::SKind>(s.v) == HStmtKind::Assign && h.stmts.at<HModule::SA>(s.v) == var)
+        next = HExprId(h.stmts.at<HModule::SB>(s.v));
     }
     if (!next.valid()) return false;
-    VarSet assigned(arena);   // what the body assigns is no constant of the loop
+    VarSet assigned(arena);  // what the body assigns is no constant of the loop
     ArenaVec<uint32_t> hidden(arena);
     loopAssignments(body, true, assigned);
-    assigned.each([&](uint32_t v) { if (!inMemory[v]) inMemory[v] = 1, hidden.push_back(v); });
-    double after[kMostTurns];   // the counter after each turn
+    assigned.each([&](uint32_t v) {
+      if (!inMemory[v]) inMemory[v] = 1, hidden.push_back(v);
+    });
+    double after[kMostTurns];  // the counter after each turn
     uint32_t turns = 0;
     bool counted = true;
     while (counted && holds != 0.0 && turns < kMostTurns && (turns + 1) * size <= kUnrolledSize) {
@@ -1311,14 +1395,15 @@ struct Lowering {
       uint32_t elseValue = inElse ? joins[e++].value : vars[var];
       double number;
       if (thenValue != elseValue && taken && constantOf(*taken ? thenValue : elseValue, number)) {
-        numbers.push_back(Saved{var, 0});   // after the block's phis
+        numbers.push_back(Saved{var, 0});  // after the block's phis
         values.push_back(number);
         continue;
       }
       uint32_t merged = thenValue == elseValue ? elseValue : b.value(AOp::Phi, h.vars[var].type, thenValue, elseValue);
-      assign(var, merged);   // an assignment of the enclosing arm, if there is one
+      assign(var, merged);  // an assignment of the enclosing arm, if there is one
     }
-    for (uint32_t k = 0; k < numbers.size(); ++k) assign(numbers[k].var, b.constant(values[k], h.vars[numbers[k].var].type));
+    for (uint32_t k = 0; k < numbers.size(); ++k)
+      assign(numbers[k].var, b.constant(values[k], h.vars[numbers[k].var].type));
     joins.resize(firstJoin);
   }
 
@@ -1336,8 +1421,7 @@ struct Lowering {
     uint32_t a = h.stmts.at<HModule::SA>(s.v), bb = h.stmts.at<HModule::SB>(s.v), c = h.stmts.at<HModule::SC>(s.v);
     uint32_t origin = h.stmts.at<HModule::SNode>(s.v);
     switch (h.stmts.at<HModule::SKind>(s.v)) {
-      case HStmtKind::Error:
-        break;
+      case HStmtKind::Error: break;
       case HStmtKind::Block:
         for (uint32_t i = 0; i < h.extra[a]; ++i) stmt(HStmtId(h.extra[a + 1 + i]));
         break;
@@ -1362,7 +1446,9 @@ struct Lowering {
         for (uint32_t v : local) before.push_back(vars[v]);
         for (uint32_t v : assigned) {
           uint32_t value = vars[v];
-          if (value == b.zero() && h.vars[v].type != Type::Real) value = h.vars[v].type == Type::String ? b.stringConstant("") : b.constant(0.0, h.vars[v].type);   // not assigned yet
+          if (value == b.zero() && h.vars[v].type != Type::Real)
+            value = h.vars[v].type == Type::String ? b.stringConstant("")
+                                                   : b.constant(0.0, h.vars[v].type);  // not assigned yet
           b.effect(AOp::Store, memoryOf[v], kNone32, value, origin);
           inMemory[v] = 1;
         }
@@ -1377,19 +1463,32 @@ struct Lowering {
         b.inst(br).b = bodyBlock;
         ++loopDepth;
         SettlingLoop turns(arena, h, [this](HExprId e, double& v) { return known(e, v); });
-        ArenaVec<uint32_t> same(arena), found(arena);   // the variables one turn reads from the one before; as this turn finds them
-        const char* everyTurn = std::getenv("VAMSC_SETTLED_LOOPS");   // measurement switch: 0: all of them
-        const bool settles = !(everyTurn && everyTurn[0] == '0') && carried && turns.of(HExprId(a), HStmtId(bb)) &&
-                             turns.compare([&](uint32_t v) { return carried->carried(s, v); }, [&](uint32_t v) { same.push_back(v), found.push_back(readVar(v, kNone32, origin)); });
+        ArenaVec<uint32_t> same(arena),
+            found(arena);  // the variables one turn reads from the one before; as this turn finds them
+        const char* everyTurn = std::getenv("VAMSC_SETTLED_LOOPS");  // measurement switch: 0: all of them
+        const bool settles =
+            !(everyTurn && everyTurn[0] == '0') && carried && turns.of(HExprId(a), HStmtId(bb)) &&
+            turns.compare([&](uint32_t v) { return carried->carried(s, v); },
+                          [&](uint32_t v) { same.push_back(v), found.push_back(readVar(v, kNone32, origin)); });
         stmt(HStmtId(bb));
-        if (settles) {   // it left them all as they were: so will every turn after it (settle.h)
+        if (settles) {  // it left them all as they were: so will every turn after it (settle.h)
           uint32_t all = b.constant(1.0, Type::Integer);
           for (uint32_t k = 0; k < same.size(); ++k)
-            all = b.value(AOp::LogAnd, Type::Integer, all, b.value(AOp::Same, Type::Integer, found[k], readVar(same[k], kNone32, origin), kNone32, origin), kNone32, origin);
-          ifElse(all, origin, [&] {
-            const uint32_t bound = expr(turns.bound);
-            writeVar(turns.counter, kNone32, turns.past == 0.0 ? bound : b.value(AOp::Add, Type::Integer, bound, b.constant(turns.past, Type::Integer), kNone32, origin), origin);
-          }, [] {});
+            all =
+                b.value(AOp::LogAnd, Type::Integer, all,
+                        b.value(AOp::Same, Type::Integer, found[k], readVar(same[k], kNone32, origin), kNone32, origin),
+                        kNone32, origin);
+          ifElse(
+              all, origin,
+              [&] {
+                const uint32_t bound = expr(turns.bound);
+                writeVar(turns.counter, kNone32,
+                         turns.past == 0.0 ? bound
+                                           : b.value(AOp::Add, Type::Integer, bound,
+                                                     b.constant(turns.past, Type::Integer), kNone32, origin),
+                         origin);
+              },
+              [] {});
         }
         --loopDepth;
         uint32_t latch = b.currentBlock();
@@ -1397,7 +1496,8 @@ struct Lowering {
         out.body.blocks[header].pred[1] = latch;
         uint32_t exit = b.startBlock(headerEnd);
         b.inst(br).c = exit;
-        for (uint32_t k = 0; k < local.size(); ++k) assign(local[k], before[k]);   // the body does not dominate what follows; nothing there reads it
+        for (uint32_t k = 0; k < local.size(); ++k)
+          assign(local[k], before[k]);  // the body does not dominate what follows; nothing there reads it
         for (uint32_t v : assigned) {
           inMemory[v] = 0;
           assign(v, b.value(AOp::Load, h.vars[v].type, memoryOf[v], kNone32, kNone32, origin));
@@ -1410,7 +1510,7 @@ struct Lowering {
         uint32_t value = expr(HExprId(bb));
         if (ddts.size() != before) contributedDdts(HExprId(bb), before);
         double sign = 1.0;
-        if (c == 1) {   // indirect (LRM 5.6.7): the equation of the branch's flow unknown
+        if (c == 1) {  // indirect (LRM 5.6.7): the equation of the branch's flow unknown
           b.effect(AOp::ContribIndirect, h.a(target), h.b(target), value, origin);
           break;
         }
@@ -1426,7 +1526,8 @@ struct Lowering {
           b.effect(AOp::ContribKeyed, key, h.op(target) == HOp::Flow ? 1u : 0u, value, origin);
           break;
         }
-        b.effect(h.op(target) == HOp::Flow ? AOp::ContribFlow : AOp::ContribPotential, h.a(target), h.b(target), value, origin);
+        b.effect(h.op(target) == HOp::Flow ? AOp::ContribFlow : AOp::ContribPotential, h.a(target), h.b(target), value,
+                 origin);
         break;
       }
       case HStmtKind::If: {
@@ -1434,9 +1535,14 @@ struct Lowering {
         // `if`: the trip count of a loop may depend on it.
         std::optional<bool> taken;
         double number;
-        if (carried && known(HExprId(a), number)) taken = number != 0.0;   // (carried: the module has a loop)
+        if (carried && known(HExprId(a), number)) taken = number != 0.0;  // (carried: the module has a loop)
         uint32_t cond = expr(HExprId(a));
-        ifElse(cond, origin, [&] { stmt(HStmtId(bb)); }, [&] { if (c != kNone32) stmt(HStmtId(c)); }, taken);
+        ifElse(
+            cond, origin, [&] { stmt(HStmtId(bb)); },
+            [&] {
+              if (c != kNone32) stmt(HStmtId(c));
+            },
+            taken);
         break;
       }
       case HStmtKind::SysTask: {
@@ -1461,16 +1567,15 @@ struct Lowering {
         break;
       }
       case HStmtKind::SignalAssign:
-      case HStmtKind::SignalAssignNB:
-        unimplemented(NodeId(origin), "driving a digital signal from analog code");
-        break;
+      case HStmtKind::SignalAssignNB: unimplemented(NodeId(origin), "driving a digital signal from analog code"); break;
     }
   }
 };
 
 }  // namespace
 
-void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& main);
+void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings,
+                     DiagSink& diags, AmirModule& main);
 
 namespace {
 // LRM 7.3.2.1: a contribution shall not be infinite or NaN; one that is at every point is
@@ -1493,7 +1598,9 @@ void refuseNonFiniteContributions(const AmirModule& m, const Ast& ast, Arena& ar
     const AOp op = static_cast<AOp>(in.op);
     uint8_t s = 0;
     if (in.type == Type::Real || in.type == Type::Integer) {
-      auto operand = [&](uint32_t v) { return v < i ? v : n; };
+      auto operand = [&](uint32_t v) {
+        return v < i ? v : n;
+      };
       switch (op) {
         case AOp::Const:
           number[i] = m.consts[in.a];
@@ -1511,7 +1618,8 @@ void refuseNonFiniteContributions(const AmirModule& m, const Ast& ast, Arena& ar
         case AOp::Mul:
         case AOp::Div: {
           const uint32_t a = operand(in.a), b = operand(in.b);
-          s = static_cast<uint8_t>((state[a] & state[b] & kNumber) | ((op == AOp::Div ? state[a] : state[a] | state[b]) & kNeverFinite));
+          s = static_cast<uint8_t>((state[a] & state[b] & kNumber) |
+                                   ((op == AOp::Div ? state[a] : state[a] | state[b]) & kNeverFinite));
           if (s & kNumber) number[i] = evalArith(op, in.type, number[a], number[b]);
           break;
         }
@@ -1529,7 +1637,7 @@ void refuseNonFiniteContributions(const AmirModule& m, const Ast& ast, Arena& ar
 
   const auto& blocks = m.body.blocks;
   if (blocks.size() > 256) return;
-  auto always = [&](uint32_t skip) {   // the return cannot be reached from the entry without block `skip`
+  auto always = [&](uint32_t skip) {  // the return cannot be reached from the entry without block `skip`
     if (skip == 0) return true;
     std::vector<uint8_t> seen(blocks.size(), 0);
     std::vector<uint32_t> work{0};
@@ -1553,8 +1661,12 @@ void refuseNonFiniteContributions(const AmirModule& m, const Ast& ast, Arena& ar
       if (in.c >= n || !(state[in.c] & kNeverFinite) || !always(bk)) continue;
       uint32_t origin = i < m.body.origin.size() ? m.body.origin[i] : 0;
       const bool known = (state[in.c] & kNumber) != 0;
-      diags.report(DiagId::ContribNotFinite, origin ? tokenSpan(ast, NodeId(origin)) : DiagSpan()).arg(known && std::isnan(number[in.c]) ? "NaN" : known ? "infinite" : "infinite or NaN")
-          .label("the value contributed").note("a contribution must be a finite number (LRM 7.3.2.1)");
+      diags.report(DiagId::ContribNotFinite, origin ? tokenSpan(ast, NodeId(origin)) : DiagSpan())
+          .arg(known && std::isnan(number[in.c]) ? "NaN"
+               : known                           ? "infinite"
+                                                 : "infinite or NaN")
+          .label("the value contributed")
+          .note("a contribution must be a finite number (LRM 7.3.2.1)");
     }
 }
 
@@ -1571,7 +1683,7 @@ struct BodyInScratch {
     m.body.origin.assign(body.origin.begin(), body.origin.end());
     m.body.blocks.assign(body.blocks.begin(), body.blocks.end());
     m.consts.assign(consts.begin(), consts.end());
-    constexpr size_t kKeptInsts = 1u << 16;   // one huge module does not hold its memory for the rest of the run
+    constexpr size_t kKeptInsts = 1u << 16;  // one huge module does not hold its memory for the rest of the run
     if (body.insts.capacity() > kKeptInsts) spare() = AmirModule();
   }
   BodyInScratch(const BodyInScratch&) = delete;
@@ -1589,7 +1701,8 @@ struct BodyInScratch {
 };
 
 // Returns whether the body calls ddx().
-bool lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& out) {
+bool lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags,
+               AmirModule& out) {
   static thread_local Arena arena;
   arena.reset();
   BodyInScratch scratch(out);
@@ -1598,8 +1711,10 @@ bool lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const S
   Lowering l(arena, h, ast, pool, strings, diags, out);
   l.classifyBranches();
   l.placeVariables();
-  l.vars.assign(h.vars.size(), l.b.zero());   // a variable that is always assigned before it is read needs no storage
-  auto kept = [&](uint32_t v) { return l.memoryOf[v] != kNone32 && !l.inMemory[v] && (h.vars[v].output || out.memory[l.memoryOf[v]].retained); };
+  l.vars.assign(h.vars.size(), l.b.zero());  // a variable that is always assigned before it is read needs no storage
+  auto kept = [&](uint32_t v) {
+    return l.memoryOf[v] != kNone32 && !l.inMemory[v] && (h.vars[v].output || out.memory[l.memoryOf[v]].retained);
+  };
   for (uint32_t v = 0; v < h.vars.size(); ++v)
     if (kept(v)) l.vars[v] = l.b.value(AOp::Load, h.vars[v].type, l.memoryOf[v]);
   for (const HProcess& p : h.processes)
@@ -1609,13 +1724,14 @@ bool lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const S
   l.b.effect(AOp::Ret);
   for (const Lowering::Ddt& d : l.ddts)
     if (d.site.unknown || !std::isnan(d.site.abstol)) out.ddts.push_back(d.site);
-  if (l.constantArithmetic || !std::ranges::all_of(out.consts, [](double c) { return std::isfinite(c); })) refuseNonFiniteContributions(out, ast, arena, diags);
+  if (l.constantArithmetic || !std::ranges::all_of(out.consts, [](double c) { return std::isfinite(c); }))
+    refuseNonFiniteContributions(out, ast, arena, diags);
   return l.callsDdx;
 }
 }  // namespace
 
-void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags,
-                       AmirModule& out, bool paramSetup) {
+void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings,
+                       DiagSink& diags, AmirModule& out, bool paramSetup) {
   out = AmirModule();
   out.name = h.name;
   out.stableId = h.stableId;
@@ -1625,7 +1741,9 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   out.paramDefaults.reserve(h.params.size());
   for (const HParam& p : h.params) {
     out.params.push_back(p.name);
-    out.paramDefaults.push_back(p.value.type == Type::Long ? longSlot(p.value.i) : p.value.isNumeric() ? p.value.asReal() : 0.0);
+    out.paramDefaults.push_back(p.value.type == Type::Long ? longSlot(p.value.i)
+                                : p.value.isNumeric()      ? p.value.asReal()
+                                                           : 0.0);
   }
   if (lowerBody(h, ast, pool, strings, diags, out)) expandDdx(out);
   if (paramSetup) lowerParamSetup(h, ast, pool, strings, diags, out);
@@ -1633,7 +1751,8 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
 
 // The parameter set-up module (AmirModule::setup): every parameter from the card, its
 // dependent default computed from the parameters before it, its range checked.
-void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& main) {
+void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings,
+                     DiagSink& diags, AmirModule& main) {
   main.setup.clear();
   if (h.params.empty()) return;
   static thread_local Arena arena;
@@ -1653,30 +1772,45 @@ void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, c
     uint32_t origin = p.node.v;
     uint32_t index = b.constant(static_cast<double>(i), Type::Integer);
     uint32_t list = b.value(AOp::Arg, Type::Integer, index, kNone32, argclass::kInteger, origin);
-    uint32_t given = b.value(AOp::CallN, Type::Integer, static_cast<uint32_t>(Builtin::ParamGiven), list, kNone32, origin);
+    uint32_t given =
+        b.value(AOp::CallN, Type::Integer, static_cast<uint32_t>(Builtin::ParamGiven), list, kNone32, origin);
     uint32_t in = b.value(AOp::ParamIn, p.type, i, kNone32, kNone32, origin);
     uint32_t fallback;
-    if (p.init.valid() && h.type(p.init) != Type::Error) fallback = l.expr(p.init);
-    else if (p.type == Type::String) fallback = b.stringConstant(p.value.type == Type::String ? std::string(strings.str(p.value.s)) : std::string());
-    else if (p.type == Type::Long) fallback = b.constant(longSlot(p.value.type == Type::Long || p.value.type == Type::Integer ? p.value.i : 0), Type::Long);
-    else fallback = b.constant(p.value.isNumeric() ? p.value.asReal() : 0.0, p.type);
+    if (p.init.valid() && h.type(p.init) != Type::Error)
+      fallback = l.expr(p.init);
+    else if (p.type == Type::String)
+      fallback = b.stringConstant(p.value.type == Type::String ? std::string(strings.str(p.value.s)) : std::string());
+    else if (p.type == Type::Long)
+      fallback =
+          b.constant(longSlot(p.value.type == Type::Long || p.value.type == Type::Integer ? p.value.i : 0), Type::Long);
+    else
+      fallback = b.constant(p.value.isNumeric() ? p.value.asReal() : 0.0, p.type);
     uint32_t v = b.value(AOp::Select, p.type, given, in, fallback, origin);
     b.effect(AOp::ParamSet, i, v, kNone32, origin);
     // The value-range clauses (LRM 3.4.2): inside one `from` interval or string (if any),
     // inside no `exclude`.
     if (p.hasConstraints() && !p.isArray()) {
-      if (p.type == Type::Long) v = b.value(AOp::Cvt, Type::Real, v, kNone32, kNone32, origin);   // the bounds are reals
+      if (p.type == Type::Long) v = b.value(AOp::Cvt, Type::Real, v, kNone32, kNone32, origin);  // the bounds are reals
       auto inRange = [&](const HRange& r) {
         // A bound that reads a parameter is the card's (LRM 3.4.2: checked against the values in use).
-        uint32_t lo = r.loExpr.valid() ? l.expr(r.loExpr) : b.constant(r.lo), hi = r.hiExpr == r.loExpr && r.lo == r.hi ? lo : r.hiExpr.valid() ? l.expr(r.hiExpr) : b.constant(r.hi);
-        if (r.loInclusive && r.hiInclusive && lo == hi) return b.value(AOp::CmpEq, Type::Integer, v, lo, kNone32, origin);
+        uint32_t lo = r.loExpr.valid() ? l.expr(r.loExpr) : b.constant(r.lo),
+                 hi = r.hiExpr == r.loExpr && r.lo == r.hi ? lo
+                      : r.hiExpr.valid()                   ? l.expr(r.hiExpr)
+                                                           : b.constant(r.hi);
+        if (r.loInclusive && r.hiInclusive && lo == hi)
+          return b.value(AOp::CmpEq, Type::Integer, v, lo, kNone32, origin);
         uint32_t above = b.value(r.loInclusive ? AOp::CmpGe : AOp::CmpGt, Type::Integer, v, lo, kNone32, origin);
         uint32_t below = b.value(r.hiInclusive ? AOp::CmpLe : AOp::CmpLt, Type::Integer, v, hi, kNone32, origin);
         return b.value(AOp::LogAnd, Type::Integer, above, below, kNone32, origin);
       };
-      auto isString = [&](Symbol sym) { return b.value(AOp::CmpEq, Type::Integer, v, b.stringConstant(Lowering::withoutNul(strings.str(sym))), kNone32, origin); };
+      auto isString = [&](Symbol sym) {
+        return b.value(AOp::CmpEq, Type::Integer, v, b.stringConstant(Lowering::withoutNul(strings.str(sym))), kNone32,
+                       origin);
+      };
       uint32_t inFrom = kNone32, excluded = kNone32;
-      auto any = [&](uint32_t& acc, uint32_t c) { acc = acc == kNone32 ? c : b.value(AOp::LogOr, Type::Integer, acc, c, kNone32, origin); };
+      auto any = [&](uint32_t& acc, uint32_t c) {
+        acc = acc == kNone32 ? c : b.value(AOp::LogOr, Type::Integer, acc, c, kNone32, origin);
+      };
       if (p.type == Type::String) {
         for (Symbol sym : p.fromStrings) any(inFrom, isString(sym));
         if (p.fromStringSet && inFrom == kNone32) inFrom = b.constant(0.0, Type::Integer);
@@ -1685,7 +1819,9 @@ void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, c
         for (const HValueRange& vr : p.ranges) any(vr.exclude ? excluded : inFrom, inRange(vr.r));
       }
       uint32_t ok = inFrom == kNone32 ? b.constant(1.0, Type::Integer) : inFrom;
-      if (excluded != kNone32) ok = b.value(AOp::LogAnd, Type::Integer, ok, b.value(AOp::LogNot, Type::Integer, excluded, kNone32, kNone32, origin), kNone32, origin);
+      if (excluded != kNone32)
+        ok = b.value(AOp::LogAnd, Type::Integer, ok,
+                     b.value(AOp::LogNot, Type::Integer, excluded, kNone32, kNone32, origin), kNone32, origin);
       b.effect(AOp::ParamCheck, i, ok, kNone32, origin);
     }
   }

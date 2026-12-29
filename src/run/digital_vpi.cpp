@@ -4483,7 +4483,7 @@ struct Sim::VpiHost final : vpi::Host {
       } else {
         s.endOverride(id, elem, lo, width, true);
       }
-      overrideDone(mode == vpiForceFlag ? cbForce : cbRelease, nullptr, id);
+      overrideDone(mode == vpiForceFlag ? cbForce : cbRelease, nullptr, o);
       if (mode == vpiReleaseFlag && in) getValue(o, in);   // 27.32: value_p holds the value after the release
       return nullptr;
     }
@@ -4742,7 +4742,8 @@ struct Sim::VpiHost final : vpi::Host {
     walk(walk, rhs);
     return found;
   }
-  void overrideDone(int32_t reason, Obj* stmt, uint32_t target) {
+  void overrideDone(int32_t reason, Obj* stmt, Obj* what) {
+    const uint32_t target = what ? static_cast<uint32_t>(what->a) : kNone32;
     if (target != kNone32) {
       uint32_t key = s.rep(target);
       if (reason == cbForce) {
@@ -4762,6 +4763,7 @@ struct Sim::VpiHost final : vpi::Host {
       if (!cb || cb->removed || cb->data.reason != reason) continue;
       Obj* on = cb->data.obj ? v.obj(cb->data.obj) : nullptr;
       if (on && (target == kNone32 || s.rep(static_cast<uint32_t>(on->a)) != s.rep(target))) continue;
+      if (on && ((on->c && what->c && on->c != what->c) || (on->b && what->b && on->b != what->b))) continue;   // another element or bit
       s_vpi_time t{};
       s_vpi_time* tp = nullptr;
       uint32_t scope = target == kNone32 ? kNone32 : s.objects[target].scope;
@@ -4774,10 +4776,12 @@ struct Sim::VpiHost final : vpi::Host {
       s_vpi_value* vp = nullptr;
       if (target != kNone32 && cb->hasValue && cb->value.format != vpiSuppressVal) {   // the resultant value of the target
         val.format = cb->value.format;
-        getValue(objHandle(target), &val);
-        vp = &val;
+        v.clearError();
+        getValue(what, &val);
+        if (!v.hasError()) vp = &val;
+        v.clearError();
       }
-      v.fire(*cb, stmt ? stmt : target != kNone32 ? objHandle(target) : nullptr, tp, vp);
+      v.fire(*cb, stmt ? stmt : what, tp, vp);
     }
   }
   void scopeDisabled(uint32_t scope, Obj* stmt) {
@@ -4804,16 +4808,13 @@ struct Sim::VpiHost final : vpi::Host {
       v.fire(*cb, make(vpiTchk, id), &t, nullptr);
     }
   }
-  // The object a procedural assign/force/deassign/release statement targets.
-  uint32_t overrideTarget(Obj* stmt) {
+  // The object a procedural assign/force/deassign/release statement targets (of a select its whole vector or array);
+  // none of a concatenation.
+  Obj* overrideTarget(Obj* stmt) {
     Obj* lhs = stmt ? stmtRelation(vpiLhs, stmt) : nullptr;
+    if (lhs && !isObject(lhs)) lhs = handle(vpiParent, lhs);
     V().clearError();
-    if (!lhs) return kNone32;
-    if (isObject(lhs)) return static_cast<uint32_t>(lhs->a);
-    Obj* parent = handle(vpiParent, lhs);
-    V().clearError();
-    if (parent && isObject(parent)) return static_cast<uint32_t>(parent->a);
-    return kNone32;
+    return lhs && isObject(lhs) ? lhs : nullptr;
   }
 
   std::vector<uint8_t> strengthOfWatch(Obj* o) const {

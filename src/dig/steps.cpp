@@ -1,6 +1,7 @@
-// A time step's work on the event queue where the logic, the groups of clocked processes and the components' cycle meet: the events of
-// step_order.h's order (sweepEvent, groupEvent, cycleEvent), and what they do to a component: whether it takes its processes of a group,
-// which inputs it goes by, when its cycle comes. The kernels themselves are run by cycle.cpp.
+// A time step's work on the event queue where the logic, the groups of clocked processes and the components' cycle
+// meet: the events of step_order.h's order (sweepEvent, groupEvent, cycleEvent), and what they do to a component:
+// whether it takes its processes of a group, which inputs it goes by, when its cycle comes. The kernels themselves are
+// run by cycle.cpp.
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -15,7 +16,8 @@ namespace vams::dig {
 struct KernelStep {
   using Bool = bool;
   Kernel& k;
-  std::vector<uint32_t>* woken = nullptr;   // Kernel::runDirect: where groups go that are woken; the cycle needs no event
+  std::vector<uint32_t>* woken =
+      nullptr;  // Kernel::runDirect: where groups go that are woken; the cycle needs no event
 
   template <class Fn>
   void when(bool c, Fn&& then) {
@@ -33,7 +35,8 @@ struct KernelStep {
   }
   void settle() { k.runSweep(); }
   void fireOwnClocks(OwnClocks which) {
-    if (which == kVariables || k.cycle.hide) k.fireWoken(k.ownEdges(which));   // (a design with such a net is one component)
+    if (which == kVariables || k.cycle.hide)
+      k.fireWoken(k.ownEdges(which));  // (a design with such a net is one component)
   }
 
   bool clockIsMade(uint32_t g) const { return k.plan.groups[g].derived; }
@@ -45,13 +48,14 @@ struct KernelStep {
   void queueCycle() { k.queueCycle(); }
   template <class Fn>
   void eachMember(uint32_t g, Fn&& fn) {
-    if (k.cycle.hide && k.cycle.says.empty() && !k.cycle.apart[g]) return;   // the kernels have them all, and none prints
+    if (k.cycle.hide && k.cycle.says.empty() && !k.cycle.apart[g])
+      return;  // the kernels have them all, and none prints
     for (const Plan::Batch& b : k.plan.groups[g].batches)
       for (uint32_t m = b.first; m < b.first + b.count && !k.finished; ++m) fn(m, b.alone);
   }
   void runMember(uint32_t g, uint32_t m) {
     CycleRun& c = k.cycle;
-    if (k.cycleTook(m)) {   // of these only what they print
+    if (k.cycleTook(m)) {  // of these only what they print
       if (!c.says.empty() && c.says[m] != c.says[m + 1]) k.say(m);
       return;
     }
@@ -69,13 +73,17 @@ struct KernelStep {
   static bool no(bool c) { return !c; }
   bool nothingElse() {
     CycleRun& c = k.cycle;
-    // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
+    // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than
+    // now.
     watched = !k.sched.idleNow() || kernelsWakeSomebody() || (c.listed && !c.hide);
-    for (const CycleRun::Component& x : c.comps) watched = watched || x.asksLate;   // what its own clocks wake may print
-    // The groups that the design's own clocks wake are later than that: what a bench has written since is theirs to see.
+    for (const CycleRun::Component& x : c.comps) watched = watched || x.asksLate;  // what its own clocks wake may print
+    // The groups that the design's own clocks wake are later than that: what a bench has written since is theirs to
+    // see.
     for (uint32_t i = 0; i < c.comps.size() && !watched; ++i)
-      if (c.comps[i].pending && (k.program->components[i].flow & vd_component::kOwnClocks)) watched = c.netLater || k.planRun.sweepDirty || !k.loadExternal(i, false, true);
-    return !watched && k.program->numMembers == k.plan.members.size();   // (else a process of a group runs beside the kernels)
+      if (c.comps[i].pending && (k.program->components[i].flow & vd_component::kOwnClocks))
+        watched = c.netLater || k.planRun.sweepDirty || !k.loadExternal(i, false, true);
+    return !watched &&
+           k.program->numMembers == k.plan.members.size();  // (else a process of a group runs beside the kernels)
   }
   void runKernels(bool alone) {
     CycleRun& c = k.cycle;
@@ -103,18 +111,21 @@ struct KernelStep {
 
 // The event of the logic.
 void Kernel::sweepEvent(std::vector<uint32_t>* woken) {
-  if (plan.late && !finished && !(cycle.hide && woken)) {   // logic that writes with `<=`: the groups that were woken go first
+  if (plan.late && !finished &&
+      !(cycle.hide && woken)) {  // logic that writes with `<=`: the groups that were woken go first
     bool some = planRun.starting != 0;
     for (uint32_t g = 0; g < plan.groups.size(); ++g) some = some || (planRun.queued[g] && !plan.groups[g].derived);
     if (some) return queueSweep();
   }
   woken_ = cycle.hide ? woken : nullptr;
-  // The cycle that waits has older inputs than a clock that hangs on them must have, or than logic that looks now or not at all.
+  // The cycle that waits has older inputs than a clock that hangs on them must have, or than logic that looks now or
+  // not at all.
   const bool looksNow = cycle.waits && cycle.listed;
   if (cycle.queued && (cycle.hide || looksNow))
     for (uint32_t i = 0; i < cycle.comps.size(); ++i)
-      if (cycle.comps[i].in && ((program->components[i].flow & vd_component::kOwnNets) || looksNow) && !loadExternal(i, true, true)) {
-        leaveCycles(i);   // (all of them: a design with such a clock is one component)
+      if (cycle.comps[i].in && ((program->components[i].flow & vd_component::kOwnNets) || looksNow) &&
+          !loadExternal(i, true, true)) {
+        leaveCycles(i);  // (all of them: a design with such a clock is one component)
         runSweep();
         woken_ = nullptr;
         return;
@@ -132,7 +143,6 @@ void Kernel::groupEvent(uint32_t g, std::vector<uint32_t>* woken) {
   KernelStep step{*this, woken};
   groupRuns(step, g);
 }
-
 
 // The components' cycle, unless it is still to wait for the delay of what it writes, or they have left meanwhile.
 void Kernel::cycleEvent() {
@@ -152,7 +162,8 @@ void Kernel::cycleEvent() {
 void Kernel::cycleGroup(uint32_t group, bool direct) {
   if (cycle.comps.empty()) return;
   bool any = false;
-  if (cycle.waits) {   // a cycle still waits for its delay, and this one would see its registers as they are, or go together with it
+  if (cycle.waits) {  // a cycle still waits for its delay, and this one would see its registers as they are, or go
+                      // together with it
     for (uint32_t i = 0; i < cycle.comps.size(); ++i)
       if (cycle.comps[i].pending) leaveCycles(i);
     cycle.waits = 0, cycle.queued = false;
@@ -162,7 +173,8 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
     CycleRun::Component& x = cycle.comps[i];
     if (!(program->components[i].groups >> plan.bitOf(group) & 1)) continue;
     if (!x.in) {
-      if (std::exchange(x.tried, now + 1) == now + 1) continue;   // once a time step, before one of its groups has run on vals
+      if (std::exchange(x.tried, now + 1) == now + 1)
+        continue;  // once a time step, before one of its groups has run on vals
       if (x.wait) {
         --x.wait;
         continue;
@@ -177,7 +189,9 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
     const bool late = before & clashes(plan.bitOf(group), program->components[i].ordered, plan.apart);
     // The logic has settled anew while the cycle of a group that ran before waits: this one goes by it.
     const bool loaded = (!cycle.netLater || loadExternal(i, true, x.pending)) && loadExternal(i, false, x.pending);
-    if (late || !loaded || !cycleAllowed(i, asks(i) ? bit : fired)) {   // an x, or other values than the groups that already ran have seen: vals is right for those that still run
+    if (late || !loaded ||
+        !cycleAllowed(i, asks(i) ? bit : fired)) {  // an x, or other values than the groups that already ran have seen:
+                                                    // vals is right for those that still run
       cycle.stopped += loaded;
       dropBit(i, group);
       leaveCycles(i);
@@ -191,19 +205,21 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
       lookForUnknown(i);
     }
   }
-  if (program->numLeads) {   // all that lead to watched variables, or none
+  if (program->numLeads) {  // all that lead to watched variables, or none
     uint32_t in = kNone32;
     bool out = false;
     for (uint32_t i = 0; i < cycle.comps.size(); ++i)
       if (cycle.comps[i].leads) cycle.comps[i].in ? void(in = i) : void(out = true);
     if (out && in != kNone32) {
       for (uint32_t i = 0; i < cycle.comps.size(); ++i)
-        if (cycle.comps[i].leads && cycle.comps[i].in && !dropBit(i, group)) cycle.comps[i].fired &= ~(1u << plan.bitOf(group));   // this group runs on vals: it is about to
+        if (cycle.comps[i].leads && cycle.comps[i].in && !dropBit(i, group))
+          cycle.comps[i].fired &= ~(1u << plan.bitOf(group));  // this group runs on vals: it is about to
       leaveCycles(in);
     }
   }
   if (cycle.hide) cycle.fresh |= 1u << plan.bitOf(group);
-  if (any && !cycle.queued && !direct) cycle.due = true;   // (groupRuns: the processes whose writes wake somebody come before)
+  if (any && !cycle.queued && !direct)
+    cycle.due = true;  // (groupRuns: the processes whose writes wake somebody come before)
   if (any) cycle.queued = true;
 }
 
@@ -237,7 +253,8 @@ bool Kernel::dropBit(uint32_t i, uint32_t group) {
   return some;
 }
 void Kernel::fireWoken(uint32_t mask) {
-  for (uint32_t m = plan.wide() ? mask & ~(1u << 31) : mask; m; m &= m - 1) fire(static_cast<uint32_t>(std::countr_zero(m)));
+  for (uint32_t m = plan.wide() ? mask & ~(1u << 31) : mask; m; m &= m - 1)
+    fire(static_cast<uint32_t>(std::countr_zero(m)));
   if (!plan.wide() || !(mask >> 31)) return;
   std::vector<uint32_t> woken;
   for (uint32_t i = 0; i < cycle.comps.size(); ++i) {
@@ -257,23 +274,27 @@ void Kernel::fireWoken(uint32_t mask) {
 uint32_t Kernel::ownEdges(uint32_t which) {
   uint32_t woken = 0;
   for (uint32_t i = 0; i < cycle.comps.size(); ++i)
-    if (const vd_component& c = program->components[i]; cycle.comps[i].in && c.edges) woken |= static_cast<uint32_t>(c.edges(cycle.state + cycle.comps[i].at, cycle.uniforms, 1, which, 0));
+    if (const vd_component& c = program->components[i]; cycle.comps[i].in && c.edges)
+      woken |= static_cast<uint32_t>(c.edges(cycle.state + cycle.comps[i].at, cycle.uniforms, 1, which, 0));
   return woken;
 }
 
-// Whether the cycle has to wait for the delay of what it writes: something happens before that. (Components whose groups have different
-// delays leave then.)
+// Whether the cycle has to wait for the delay of what it writes: something happens before that. (Components whose
+// groups have different delays leave then.)
 bool Kernel::cycleWaits() {
   CycleRun& c = cycle;
   uint64_t least = UINT64_MAX, most = 0, next;
   auto delays = [&](const CycleRun::Component& x, uint64_t& low, uint64_t& high) {
     for (uint32_t g = 0; g < plan.groups.size(); ++g)
-      if (x.fired >> plan.bitOf(g) & 1) low = std::min(low, plan.groups[g].delay), high = std::max(high, plan.groups[g].delay);
+      if (x.fired >> plan.bitOf(g) & 1)
+        low = std::min(low, plan.groups[g].delay), high = std::max(high, plan.groups[g].delay);
   };
   for (const CycleRun::Component& x : c.comps)
     if (x.pending) delays(x, least, most);
-  if (!most || (c.mayEarly && sched.idleNow() && (!sched.nextAfterNow(next) || next > now + c.delay) && (!sleep_ || sleep_ > c.delay))) return false;   // (sleep_: the thread that has just stopped goes on then)
-  if (least != most) {   // those without a delay go on
+  if (!most || (c.mayEarly && sched.idleNow() && (!sched.nextAfterNow(next) || next > now + c.delay) &&
+                (!sleep_ || sleep_ > c.delay)))
+    return false;       // (sleep_: the thread that has just stopped goes on then)
+  if (least != most) {  // those without a delay go on
     for (uint32_t i = 0; i < c.comps.size(); ++i) {
       uint64_t low = UINT64_MAX, high = 0;
       if (c.comps[i].pending) delays(c.comps[i], low, high);

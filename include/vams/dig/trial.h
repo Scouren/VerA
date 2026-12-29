@@ -12,14 +12,14 @@
 namespace vams::dig {
 
 struct TrialRun {
-  uint32_t slots = 0;              // time steps looked at: a bit each, in `words` words per object
+  uint32_t slots = 0;  // time steps looked at: a bit each, in `words` words per object
   uint32_t words = 0;
-  std::vector<uint64_t> moved;     // the object changed in that step
-  std::vector<uint64_t> high;      // (one bit wide) it was 1 after its last change of that step
+  std::vector<uint64_t> moved;  // the object changed in that step
+  std::vector<uint64_t> high;   // (one bit wide) it was 1 after its last change of that step
   struct Statement {
-    uint64_t times = 0, missed = 0;   // runs; branches that a predictor with a table took the wrong way
+    uint64_t times = 0, missed = 0;  // runs; branches that a predictor with a table took the wrong way
   };
-  std::map<std::array<uint32_t, 3>, Statement> statements;   // by scope, node, operation
+  std::map<std::array<uint32_t, 3>, Statement> statements;  // by scope, node, operation
 
   // The steps in which `object` had an edge: 0 any change, 1 posedge, 2 negedge.
   std::vector<uint64_t> edges(uint32_t object, uint8_t edge) const {
@@ -38,7 +38,7 @@ struct TrialRun {
   std::pair<uint32_t, uint32_t> share(const std::vector<uint64_t>& edges, const std::vector<uint64_t>& moves) const {
     uint32_t all = 0, with = 0;
     bool begun = false, any = false;
-    for (uint32_t s = slots / 4; s < slots; ++s) {   // (what is before that is the reset, for the most part)
+    for (uint32_t s = slots / 4; s < slots; ++s) {  // (what is before that is the reset, for the most part)
       if (edges[s / 64] >> (s % 64) & 1) {
         if (begun) ++all, with += any;
         begun = true, any = false;

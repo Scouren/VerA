@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-#include "vams/sim/scheduler.h"   // sim::Region
+#include "vams/sim/scheduler.h"  // sim::Region
 
 namespace vams::dig {
 
@@ -24,7 +24,11 @@ class EventQueue {
  public:
   void schedule(uint64_t time, Event ev, sim::Region r = sim::Region::Active) {
     Slot& s = slots_[slotFor(time)];
-    (r == sim::Region::Active ? s.active : r == sim::Region::Inactive ? s.inactive : r == sim::Region::Nba ? s.nba : s.postponed).items.push_back(std::move(ev));
+    (r == sim::Region::Active     ? s.active
+     : r == sim::Region::Inactive ? s.inactive
+     : r == sim::Region::Nba      ? s.nba
+                                  : s.postponed)
+        .items.push_back(std::move(ev));
   }
   uint64_t now() const { return now_; }
   bool empty() const { return heap_.empty(); }
@@ -114,14 +118,14 @@ class EventQueue {
       client.beginSlot(now_);
       for (;;) {
         if (stopped_) break;
-        Slot& slot = slots_[id];   // re-read: scheduling may grow slots_
+        Slot& slot = slots_[id];  // re-read: scheduling may grow slots_
         if (!slot.active.done()) {
           Event ev = std::move(slot.active.items[slot.active.head++]);
           if (slot.active.done()) slot.active.reset();
           client.execute(ev);
           continue;
         }
-        if constexpr (requires { client.explicitEvents(); }) {   // Verilog-AMS 8.5.1 region 1b
+        if constexpr (requires { client.explicitEvents(); }) {  // Verilog-AMS 8.5.1 region 1b
           if (client.explicitEvents()) continue;
         }
         if (!slots_[id].inactive.done()) {
@@ -132,7 +136,7 @@ class EventQueue {
         if constexpr (requires { client.readWrite(); }) {
           if (client.readWrite()) continue;
         }
-        if constexpr (requires { client.beforeNba(); }) {   // cbNBASynch (IEEE 1364-2005 27.33.2)
+        if constexpr (requires { client.beforeNba(); }) {  // cbNBASynch (IEEE 1364-2005 27.33.2)
           if (client.beforeNba()) continue;
         }
         if (!slots_[id].nba.done()) {
@@ -140,10 +144,10 @@ class EventQueue {
           s.active.take(s.nba);
           continue;
         }
-        if constexpr (requires { client.macroProcess(); }) {   // Verilog-AMS 8.5.1 region 3b
+        if constexpr (requires { client.macroProcess(); }) {  // Verilog-AMS 8.5.1 region 3b
           if (client.macroProcess()) continue;
         }
-        if constexpr (requires { client.beforeReadOnly(); }) {   // cbAtEndOfSimTime (27.33.2)
+        if constexpr (requires { client.beforeReadOnly(); }) {  // cbAtEndOfSimTime (27.33.2)
           if (client.beforeReadOnly()) continue;
         }
         if (!slots_[id].postponed.done()) {
@@ -152,7 +156,7 @@ class EventQueue {
           slots_[id].postponed.head = 0;
           for (Event& ev : postponed) client.execute(ev);
           postponed.clear();
-          if (slots_[id].postponed.items.empty()) slots_[id].postponed.items.swap(postponed);   // keep the capacity
+          if (slots_[id].postponed.items.empty()) slots_[id].postponed.items.swap(postponed);  // keep the capacity
         }
         client.endOfSlot();
         const Slot& s = slots_[id];
@@ -172,7 +176,7 @@ class EventQueue {
       items.clear();
       head = 0;
     }
-    void take(Region& from) {   // this region is empty: it becomes `from`'s events
+    void take(Region& from) {  // this region is empty: it becomes `from`'s events
       items.swap(from.items);
       head = from.head;
       from.reset();
@@ -180,11 +184,9 @@ class EventQueue {
   };
   struct Slot {
     Region active, inactive, nba, postponed;
-    void clear() {
-      active.reset(), inactive.reset(), nba.reset(), postponed.reset();
-    }
+    void clear() { active.reset(), inactive.reset(), nba.reset(), postponed.reset(); }
   };
-  using Entry = std::pair<uint64_t, uint32_t>;   // (time, slot)
+  using Entry = std::pair<uint64_t, uint32_t>;  // (time, slot)
   static bool later(const Entry& x, const Entry& y) { return x.first > y.first; }
 
   // time -> slot: open addressing with linear probing (no allocation per insertion;
@@ -217,7 +219,7 @@ class EventQueue {
     }
     vals_[i] = UINT32_MAX;
     --count_;
-    for (size_t j = (i + 1) & mask; vals_[j] != UINT32_MAX; j = (j + 1) & mask) {   // backward shift
+    for (size_t j = (i + 1) & mask; vals_[j] != UINT32_MAX; j = (j + 1) & mask) {  // backward shift
       size_t h = home(keys_[j]);
       bool movable = i <= j ? (h <= i || h > j) : (h <= i && h > j);
       if (!movable) continue;
@@ -257,9 +259,9 @@ class EventQueue {
     lastSlot_ = id;
     return id;
   }
-  void popFront() {   // the slot at now_ leaves the queue
+  void popFront() {  // the slot at now_ leaves the queue
     size_t at = 0;
-    if (heap_.front().first != now_)   // something was scheduled in the past: find the slot (not expected)
+    if (heap_.front().first != now_)  // something was scheduled in the past: find the slot (not expected)
       for (size_t i = 0; i < heap_.size(); ++i)
         if (heap_[i].first == now_) at = i;
     const Entry e = heap_[at];

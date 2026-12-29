@@ -13,11 +13,11 @@ namespace {
 struct DispKind {
   bool file = false;
   char radix = 'd';
-  uint8_t mode = 0;   // 0 display, 1 write, 2 strobe, 3 monitor, 4 swrite
+  uint8_t mode = 0;  // 0 display, 1 write, 2 strobe, 3 monitor, 4 swrite
 };
 bool dispKind(Sys id, DispKind& k) {
-#define FAMILY(Base, m, f)                               \
-  case Sys::Base: k = DispKind{f, 'd', m}; return true;  \
+#define FAMILY(Base, m, f)                                 \
+  case Sys::Base: k = DispKind{f, 'd', m}; return true;    \
   case Sys::Base##b: k = DispKind{f, 'b', m}; return true; \
   case Sys::Base##o: k = DispKind{f, 'o', m}; return true; \
   case Sys::Base##h: k = DispKind{f, 'h', m}; return true;
@@ -40,7 +40,7 @@ std::string timeUnitText(int exponent) {
   static const char* const kUnits[] = {"s", "ms", "us", "ns", "ps", "fs"};
   int group = exponent > 0 ? 0 : (-exponent + 2) / 3;
   if (group > 5) group = 5;
-  int rest = exponent + group * 3;   // 0, 1 or 2
+  int rest = exponent + group * 3;  // 0, 1 or 2
   std::string s = rest <= 0 ? "1" : rest == 1 ? "10" : "100";
   return s + kUnits[group];
 }
@@ -48,7 +48,8 @@ std::string timeUnitText(int exponent) {
 
 double Kernel::scaledTime(uint32_t scope) const {
   int unit = scope < scopes.size() ? scopes[scope].timeUnit : 0;
-  return static_cast<double>(now) / std::pow(10.0, unit - precision);   // a power of ten is exact, its inverse is not: 3 ticks of 0.1 are 0.3
+  return static_cast<double>(now) /
+         std::pow(10.0, unit - precision);  // a power of ten is exact, its inverse is not: 3 ticks of 0.1 are 0.3
 }
 
 // The characters of an argument that names something: a file, a format, a suffix.
@@ -77,7 +78,8 @@ uint32_t Kernel::stringIdOf(uint32_t expr) {
 
 uint32_t Kernel::fdArg(uint32_t expr) {
   int64_t v = 0;
-  if (const LogicVec* x = given_.empty() ? nullptr : given(expr)) return x->b()[0] ? 0 : static_cast<uint32_t>(x->a()[0]);
+  if (const LogicVec* x = given_.empty() ? nullptr : given(expr))
+    return x->b()[0] ? 0 : static_cast<uint32_t>(x->a()[0]);
   if (!evalInt(expr, v)) return 0;
   return static_cast<uint32_t>(v);
 }
@@ -91,14 +93,17 @@ void Kernel::endRun(int32_t level, bool stop, uint32_t scope) {
   if (vamsFormats || level == 0) return;
   char t[64];
   std::snprintf(t, sizeof t, "%.15g", static_cast<double>(now) * std::pow(10.0, precision - scopes[scope].timeUnit));
-  std::string unit = timeUnitText(scopes[scope].timeUnit);   // `10ns`: the time counts tens of them
-  endText = std::string(stop ? "$stop" : "$finish") + " in " + scopes[scope].path + " at time " + t + " (time unit " + unit + ")\n";
+  std::string unit = timeUnitText(scopes[scope].timeUnit);  // `10ns`: the time counts tens of them
+  endText = std::string(stop ? "$stop" : "$finish") + " in " + scopes[scope].path + " at time " + t + " (time unit " +
+            unit + ")\n";
 }
 
 // 17.2.1: a multichannel descriptor writes to every channel whose bit is set (bit 0 is
 // the standard output); a file descriptor (bit 31 set) names one file, 1 and 2 being the
 // standard output and error (sim/fileio.h).
-void Kernel::display(uint32_t fd, const std::string& text) { fio.write(fd, text); }
+void Kernel::display(uint32_t fd, const std::string& text) {
+  fio.write(fd, text);
+}
 
 void Kernel::flushFiles() {
   fio.closeAll();
@@ -117,7 +122,7 @@ bool Kernel::assignToArg(uint32_t expr, const Value& v) {
       writeReal(rep(objId), elem, v.isReal ? v.r : lv::toReal(v.v, true));
       return;
     }
-    if (o.kind == ObjKind::Var && o.var == VarType::String) {   // the characters become a string
+    if (o.kind == ObjKind::Var && o.var == VarType::String) {  // the characters become a string
       std::string s;
       for (char c : lv::toChars(v.isReal ? lv::fromReal(v.r, 64) : v.v))
         if (c != '\0') s += c;
@@ -128,13 +133,11 @@ bool Kernel::assignToArg(uint32_t expr, const Value& v) {
     writeBits(rep(objId), elem, lo, bits, true);
   };
   switch (e.op) {
-    case EOp::Read:
-      store(e.a, 0, 0, objects[rep(e.a)].width);
-      return true;
+    case EOp::Read: store(e.a, 0, 0, objects[rep(e.a)].width); return true;
     case EOp::ReadElem: {
       const Object& o = objects[rep(e.a)];
       uint32_t elem = 0;
-      if (!elemIndex(o, e.b, elem)) return true;   // an invalid index: nothing is written
+      if (!elemIndex(o, e.b, elem)) return true;  // an invalid index: nothing is written
       store(e.a, elem, 0, o.width);
       return true;
     }
@@ -155,15 +158,14 @@ bool Kernel::assignToArg(uint32_t expr, const Value& v) {
       store(base.a, 0, off, 1);
       return true;
     }
-    case EOp::Resize:
-      return assignToArg(e.a, v);
-    default:
-      return false;
+    case EOp::Resize: return assignToArg(e.a, v);
+    default: return false;
   }
 }
 
 // ---- the display family ---------------------------------------------------------------------------
-std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node, bool sformat) {
+std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node,
+                               bool sformat) {
   uint32_t n = extra[argList];
   DispKind dk;
   dispKind(static_cast<Sys>(sysId), dk);
@@ -175,7 +177,7 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
   uint32_t savedScope = curScope;
   curScope = scope;
   std::string format;
-  if (sformat && first < n) {   // $sformat: this argument is the format, whatever it is (17.2.3)
+  if (sformat && first < n) {  // $sformat: this argument is the format, whatever it is (17.2.3)
     format = stringArg(extra[argList + 1 + first]);
     ++first;
   }
@@ -193,8 +195,9 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
       args.push_back(LogicArg::vector(held.back().v, false, true));
       continue;
     }
-    if (e.op == EOp::Const && (e.flags & EF_String) && e.node && isStringLiteral(e.node)) {   // a literal, not a parameter holding a string (17.1.1)
-      auto [it, isNew] = literals_.try_emplace(e.a);   // (its characters, once)
+    if (e.op == EOp::Const && (e.flags & EF_String) && e.node &&
+        isStringLiteral(e.node)) {                    // a literal, not a parameter holding a string (17.1.1)
+      auto [it, isNew] = literals_.try_emplace(e.a);  // (its characters, once)
       if (isNew)
         for (char c : lv::toChars(consts[e.a]))
           if (c != '\0') it->second += c;
@@ -207,13 +210,15 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
       args.back().verbatim = true;
       continue;
     }
-    if (const LogicVec* v = given_.empty() ? nullptr : given(x)) held.push_back(Value{*v, 0.0, false});
-    else held.push_back(eval(x));
+    if (const LogicVec* v = given_.empty() ? nullptr : given(x))
+      held.push_back(Value{*v, 0.0, false});
+    else
+      held.push_back(eval(x));
     if (held.back().isReal) {
       args.push_back(LogicArg::realValue(held.back().r));
       continue;
     }
-    LogicArg a = LogicArg::vector(held.back().v, e.isSigned(), false);   // a string parameter is a number (17.1.1)
+    LogicArg a = LogicArg::vector(held.back().v, e.isSigned(), false);  // a string parameter is a number (17.1.1)
     if (e.width == 1) a.strength = netBitStrength(x);
     args.push_back(a);
   }
@@ -223,12 +228,14 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
   ctx.hierName = scopes[scope].path;
   uint32_t ms = scopes[scope].module;
   std::string libCell;
-  auto asks = [](std::string_view text) {   // for %l
+  auto asks = [](std::string_view text) {  // for %l
     for (size_t at = text.find('%'); at != std::string_view::npos; at = text.find('%', at + 1))
       if (text.find_first_of("lL", at) != std::string_view::npos) return true;
     return false;
   };
-  if (ms < scopes.size() && (asks(format) || std::ranges::any_of(args, [&](const LogicArg& a) { return a.kind == LogicArg::Literal && asks(a.text); })))
+  if (ms < scopes.size() && (asks(format) || std::ranges::any_of(args, [&](const LogicArg& a) {
+                               return a.kind == LogicArg::Literal && asks(a.text);
+                             })))
     libCell = std::string(symText(scopes[ms].library)) + "." + std::string(symText(scopes[ms].moduleName));
   ctx.libraryCell = libCell;
   ctx.engineering = vamsFormats;
@@ -241,8 +248,10 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
   ctx.tfSuffix = timeFormatSuffix;
   std::string text;
   std::vector<std::string> issues;
-  if (sformat) formatLogicString(format, args, ctx, text, &issues);
-  else formatLogic(args, ctx, text, &issues);
+  if (sformat)
+    formatLogicString(format, args, ctx, text, &issues);
+  else
+    formatLogic(args, ctx, text, &issues);
   for (const std::string& i : issues) runTimeWarning(node, i);
   return text;
 }
@@ -271,11 +280,13 @@ bool Kernel::monitorValues(MonitorState& m, std::vector<Value>& cur) {
     uint32_t x = extra[m.args + 1 + i];
     const Expr e = exprs[x];
     if (e.op == EOp::Empty || e.op == EOp::Scope || e.op == EOp::Const || e.op == EOp::RealConst) continue;
-    bool timeFn = e.op == EOp::SysCall && (static_cast<Sys>(e.a) == Sys::Time || static_cast<Sys>(e.a) == Sys::Stime || static_cast<Sys>(e.a) == Sys::Realtime);
+    bool timeFn = e.op == EOp::SysCall && (static_cast<Sys>(e.a) == Sys::Time || static_cast<Sys>(e.a) == Sys::Stime ||
+                                           static_cast<Sys>(e.a) == Sys::Realtime);
     Value v = eval(x);
     if (!timeFn) {
       size_t k = cur.size();
-      if (k >= m.seen.size() || m.seen[k].isReal != v.isReal || (v.isReal ? m.seen[k].r != v.r : !(m.seen[k].v == v.v))) differs = true;
+      if (k >= m.seen.size() || m.seen[k].isReal != v.isReal || (v.isReal ? m.seen[k].r != v.r : !(m.seen[k].v == v.v)))
+        differs = true;
     }
     cur.push_back(std::move(v));
   }
@@ -324,8 +335,12 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
   }
   Sys id = static_cast<Sys>(in.a);
   uint32_t n = extra[in.b];
-  auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
-  auto present = [&](uint32_t i) { return i < n && exprs[arg(i)].op != EOp::Empty; };
+  auto arg = [&](uint32_t i) {
+    return extra[in.b + 1 + i];
+  };
+  auto present = [&](uint32_t i) {
+    return i < n && exprs[arg(i)].op != EOp::Empty;
+  };
   uint32_t savedScope = curScope;
   curScope = in.scope;
   struct Restore {
@@ -347,16 +362,13 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
       first = 1;
     }
     switch (dk.mode) {
-      case 0:
-        {
-          std::string text = formatArgs(in.a, in.b, first, in.scope, in.node);
-          text += '\n';
-          display(fd, text);
-        }
+      case 0: {
+        std::string text = formatArgs(in.a, in.b, first, in.scope, in.node);
+        text += '\n';
+        display(fd, text);
+      }
         return;
-      case 1:
-        display(fd, formatArgs(in.a, in.b, first, in.scope, in.node));
-        return;
+      case 1: display(fd, formatArgs(in.a, in.b, first, in.scope, in.node)); return;
       case 2: {
         Event ev;
         ev.kind = Event::Strobe;
@@ -383,18 +395,20 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
         objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
         uint32_t which = dk.file ? static_cast<uint32_t>(fmonitors.size()) + 1 : 0;
         for (uint32_t o : objs) watch(o, Watch{Watch::Monitor, which, m.serial});
-        if (dk.file) fmonitors.push_back(std::move(m));
+        if (dk.file)
+          fmonitors.push_back(std::move(m));
         else {
           m.enabled = monitor.enabled;
           monitor = std::move(m);
         }
         return;
       }
-      default: {   // $swrite: the first argument receives the text
+      default: {  // $swrite: the first argument receives the text
         if (n == 0) return;
         Value v;
         v.v = LogicVec::fromString(formatArgs(in.a, in.b, 1, in.scope, in.node));
-        if (!assignToArg(arg(0), v)) runTimeError(in.node, "the first argument of the task must be a variable (IEEE 1364-2005 17.2.3)");
+        if (!assignToArg(arg(0), v))
+          runTimeError(in.node, "the first argument of the task must be a variable (IEEE 1364-2005 17.2.3)");
         return;
       }
     }
@@ -405,19 +419,17 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
       if (n < 2) return;
       Value v;
       v.v = LogicVec::fromString(formatArgs(in.a, in.b, 1, in.scope, in.node, true));
-      if (!assignToArg(arg(0), v)) runTimeError(in.node, "the first argument of `$sformat` must be a variable (IEEE 1364-2005 17.2.3)");
+      if (!assignToArg(arg(0), v))
+        runTimeError(in.node, "the first argument of `$sformat` must be a variable (IEEE 1364-2005 17.2.3)");
       return;
     }
     case Sys::Monitoron:
-      monitor.first = true;   // displays at the end of this step, changed or not, enabled before or not (17.1.3)
+      monitor.first = true;  // displays at the end of this step, changed or not, enabled before or not (17.1.3)
       monitor.enabled = true;
       return;
-    case Sys::Monitoroff:
-      monitor.enabled = false;
-      return;
+    case Sys::Monitoroff: monitor.enabled = false; return;
     case Sys::Finish:
-    case Sys::Stop:
-    {
+    case Sys::Stop: {
       Value v = present(0) ? eval(arg(0)) : Value{LogicVec::fromInt(32, 1), 0.0, false};
       double level = v.isReal ? v.r : v.v.hasUnknown() ? 1.0 : lv::toReal(v.v, true);
       endRun(static_cast<int32_t>(level != 0.0), static_cast<Sys>(in.a) == Sys::Stop, in.scope);
@@ -428,14 +440,14 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
       {
         uint32_t fd = fdArg(arg(0));
         fio.close(fd);
-        fmonitors.erase(std::remove_if(fmonitors.begin(), fmonitors.end(), [&](const MonitorState& m) { return m.fd == fd; }), fmonitors.end());
+        fmonitors.erase(
+            std::remove_if(fmonitors.begin(), fmonitors.end(), [&](const MonitorState& m) { return m.fd == fd; }),
+            fmonitors.end());
       }
       return;
-    case Sys::Fflush:
-      fio.flush(present(0) ? fdArg(arg(0)) : 0);
-      return;
+    case Sys::Fflush: fio.flush(present(0) ? fdArg(arg(0)) : 0); return;
     case Sys::Timeformat: {
-      activeTimeformat = {in.scope, in.node};   // vpiActiveTimeFormat (IEEE 1364-2005 26.6.15)
+      activeTimeformat = {in.scope, in.node};  // vpiActiveTimeFormat (IEEE 1364-2005 26.6.15)
       // $timeformat(units, precision, suffix, minimum width); the defaults are the
       // simulation precision, 0, "" and 20 (17.3.2).
       int64_t v = 0;
@@ -449,51 +461,42 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
       if (present(3) && evalInt(arg(3), v)) timeFormatWidth = static_cast<int32_t>(v);
       return;
     }
-    case Sys::SdfAnnotate:
-      sdfAnnotate(in);
-      return;
+    case Sys::SdfAnnotate: sdfAnnotate(in); return;
     case Sys::Printtimescale: {
       uint32_t scope = in.scope;
       std::string name;
       if (present(0) && exprs[arg(0)].op == EOp::Scope) {
         scope = exprs[arg(0)].a;
-      } else if (present(0)) {   // an object: its own hierarchical name, its module's time scale
+      } else if (present(0)) {  // an object: its own hierarchical name, its module's time scale
         uint32_t found = kNone32;
         uint32_t n = exprs[arg(0)].node;
         if (n && printtimescaleName(in.scope, n, found, name)) scope = found;
       }
       while (scopes[scope].kind != ScopeKind::Module && scopes[scope].parent != kNone32) scope = scopes[scope].parent;
       if (name.empty()) name = scopes[scope].path;
-      display(1, "Time scale of (" + name + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " + timeUnitText(scopes[scope].timePrec) + "\n");
+      display(1, "Time scale of (" + name + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " +
+                     timeUnitText(scopes[scope].timePrec) + "\n");
       return;
     }
     case Sys::Readmemb:
-    case Sys::Readmemh:
-      readmem(in, id == Sys::Readmemh);
-      return;
+    case Sys::Readmemh: readmem(in, id == Sys::Readmemh); return;
     case Sys::Dumpfile:
     case Sys::Dumpvars:
     case Sys::Dumpoff:
     case Sys::Dumpon:
     case Sys::Dumpall:
     case Sys::Dumplimit:
-    case Sys::Dumpflush:
-      dumpTask(in);
-      return;
+    case Sys::Dumpflush: dumpTask(in); return;
     case Sys::Dumpports:
     case Sys::Dumpportsoff:
     case Sys::Dumpportson:
     case Sys::Dumpportsall:
     case Sys::Dumpportsflush:
-    case Sys::Dumpportslimit:
-      dumpPortsTask(in);
-      return;
+    case Sys::Dumpportslimit: dumpPortsTask(in); return;
     case Sys::QInitialize:
     case Sys::QAdd:
     case Sys::QRemove:
-    case Sys::QExam:
-      queueTask(in);
-      return;
+    case Sys::QExam: queueTask(in); return;
     default:
       if (annexTask(in)) return;
       if (in.a >= static_cast<uint32_t>(Sys::PlaSyncAndArray) && in.a <= static_cast<uint32_t>(Sys::PlaAsyncNorPlane)) {
@@ -509,8 +512,12 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
 Value Kernel::evalSysCall(const Expr& e) {
   Sys id = static_cast<Sys>(e.a);
   uint32_t n = extra[e.b];
-  auto arg = [&](uint32_t i) { return extra[e.b + 1 + i]; };
-  auto present = [&](uint32_t i) { return i < n && exprs[arg(i)].op != EOp::Empty; };
+  auto arg = [&](uint32_t i) {
+    return extra[e.b + 1 + i];
+  };
+  auto present = [&](uint32_t i) {
+    return i < n && exprs[arg(i)].op != EOp::Empty;
+  };
   Value r;
   auto integer = [&](int64_t v, uint32_t width = 32) {
     r.v = LogicVec::fromInt(width, v);
@@ -543,7 +550,8 @@ Value Kernel::evalSysCall(const Expr& e) {
     if (!ok) runTimeWarning(e.node, std::string(what) + " (IEEE 1364-2005 17.9.2)");
   };
   if (pureSysCall(e, r)) return r;
-  if (id >= Sys::DriverCount && id <= Sys::ReceiverCount) return driverAccessCall(e);   // Verilog-AMS 9.22 (driver_access.cpp)
+  if (id >= Sys::DriverCount && id <= Sys::ReceiverCount)
+    return driverAccessCall(e);  // Verilog-AMS 9.22 (driver_access.cpp)
   switch (id) {
     case Sys::Time: {
       r.v = LogicVec(64, static_cast<uint64_t>(std::llround(scaledTime(curScope))));
@@ -564,14 +572,21 @@ Value Kernel::evalSysCall(const Expr& e) {
       int64_t n = 0;
       std::string s;
       const std::string one = stringOf(stringIdOf(arg(1)));
-      if (!evalInt(arg(0), n) || n < 0) runTimeError(e.node, "a string is repeated a number of times that is negative or unknown (Verilog-AMS 3.3)");
-      else if (static_cast<double>(n) * static_cast<double>(one.size()) > static_cast<double>(1 << 26)) runTimeError(e.node, "the repeated string is too long");
+      if (!evalInt(arg(0), n) || n < 0)
+        runTimeError(e.node, "a string is repeated a number of times that is negative or unknown (Verilog-AMS 3.3)");
+      else if (static_cast<double>(n) * static_cast<double>(one.size()) > static_cast<double>(1 << 26))
+        runTimeError(e.node, "the repeated string is too long");
       else
         for (int64_t i = 0; i < n; ++i) s += one;
       return Value{LogicVec(32, stringId(s)), 0.0, false};
     }
-    case Sys::StrCmp: return integer(stringOf(stringIdOf(arg(0))).compare(stringOf(stringIdOf(arg(1)))) < 0 ? -1 : stringIdOf(arg(0)) == stringIdOf(arg(1)) ? 0 : 1);
-    case Sys::Abstime: return real(precision < 0 ? static_cast<double>(now) / std::pow(10.0, -precision) : static_cast<double>(now) * std::pow(10.0, precision));   // Verilog-AMS 9.10: seconds
+    case Sys::StrCmp:
+      return integer(stringOf(stringIdOf(arg(0))).compare(stringOf(stringIdOf(arg(1)))) < 0 ? -1
+                     : stringIdOf(arg(0)) == stringIdOf(arg(1))                             ? 0
+                                                                                            : 1);
+    case Sys::Abstime:
+      return real(precision < 0 ? static_cast<double>(now) / std::pow(10.0, -precision)
+                                : static_cast<double>(now) * std::pow(10.0, precision));  // Verilog-AMS 9.10: seconds
     case Sys::Random: return withSeed([](int32_t& s) { return dist::random(s); });
     case Sys::DistUniform: {
       int32_t a = intArg(1), b = intArg(2);
@@ -625,12 +640,9 @@ Value Kernel::evalSysCall(const Expr& e) {
       r.v = LogicVec(32, fd);
       return r;
     }
-    case Sys::Countdrivers:
-      return countDrivers(e);
-    case Sys::ResetCount:
-      return integer(reset.count);
-    case Sys::ResetValue:
-      return integer(reset.value);
+    case Sys::Countdrivers: return countDrivers(e);
+    case Sys::ResetCount: return integer(reset.count);
+    case Sys::ResetValue: return integer(reset.value);
     case Sys::Scale: {
       Value v = eval(arg(0));
       return real((v.isReal ? v.r : lv::toReal(v.v, exprs[arg(0)].isSigned())) * evalReal(arg(1)));
@@ -677,8 +689,10 @@ Value Kernel::evalSysCall(const Expr& e) {
           unsigned base = conv == 'b' ? 2 : conv == 'o' ? 8 : conv == 'h' || conv == 'x' ? 16 : 10;
           const bool negative = base == 10 && rest.starts_with('-');
           char bad = 0;
-          if (base == 10) v.v = sim::signedDecimal(std::string_view(rest).substr(negative), negative, exprs[arg(1)].width);
-          else if (!lv::parseDigits(rest, base, v.v, bad)) v.v = LogicVec::filled(32, Bit::X);
+          if (base == 10)
+            v.v = sim::signedDecimal(std::string_view(rest).substr(negative), negative, exprs[arg(1)].width);
+          else if (!lv::parseDigits(rest, base, v.v, bad))
+            v.v = LogicVec::filled(32, Bit::X);
         }
         assignToArg(arg(1), v);
         return integer(1);
@@ -695,8 +709,7 @@ Value Kernel::evalSysCall(const Expr& e) {
     case Sys::Fseek:
     case Sys::Rewind:
     case Sys::Feof:
-    case Sys::Ferror:
-      return fileFunction(e);
+    case Sys::Ferror: return fileFunction(e);
     default:
       // A task's enumerator cannot reach here: bindSysCall only binds functions.
       r.v = LogicVec::filled(std::max<uint32_t>(e.width, 1), Bit::X);

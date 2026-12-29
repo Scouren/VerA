@@ -24,13 +24,16 @@ bool Kernel::variableHeld(uint32_t obj, uint32_t elem) const {
 // `ov` becomes an override, at `at` in its object's list; `pending`: it is to be evaluated.
 uint32_t Kernel::addOverride(OverrideRt ov, size_t at) {
   uint32_t id = static_cast<uint32_t>(overrides.size());
-  if (freeOverrides.empty()) overrides.emplace_back();
-  else id = freeOverrides.back(), freeOverrides.pop_back();
+  if (freeOverrides.empty())
+    overrides.emplace_back();
+  else
+    id = freeOverrides.back(), freeOverrides.pop_back();
   ov.serial = ++overrideSerial;
   if (ov.expr != kNone32) {
     std::vector<uint32_t> reads;
     collectReads(ov.expr, reads);
-    for (uint32_t o : reads) {   // (not by watch(): the plan need not know, for every change is told while something is held)
+    for (uint32_t o :
+         reads) {  // (not by watch(): the plan need not know, for every change is told while something is held)
       o = rep(o);
       if (watchers.size() <= o) watchers.resize(objects.size());
       if (!notifyDepth_) dropStale(o);
@@ -94,7 +97,7 @@ void Kernel::startOverride(const Instr& in, bool force) {
   resolveLval(in.a, parts);
   uint32_t total = 0;
   for (const ResolvedLval& r : parts) total += r.width;
-  int64_t pos = total;   // the rightmost part takes the least significant bits
+  int64_t pos = total;  // the rightmost part takes the least significant bits
   for (const ResolvedLval& r : parts) {
     pos -= r.width;
     if (!r.valid) continue;
@@ -126,11 +129,13 @@ void Kernel::applyOverride(uint32_t id, uint32_t serial) {
     curFrames = savedFrames;
     curScope = savedScope;
     OverrideRt& ov = overrides[id];
-    if (ov.serial != serial) return;   // a function of the expression, or an application, ended it
-    if (ov.isReal) ov.real = v.isReal ? v.r : lv::toReal(v.v, true);
-    else ov.value = lv::select(v.isReal ? lv::fromReal(v.r, exprs[expr].width) : v.v, ov.offset, ov.width);
+    if (ov.serial != serial) return;  // a function of the expression, or an application, ended it
+    if (ov.isReal)
+      ov.real = v.isReal ? v.r : lv::toReal(v.v, true);
+    else
+      ov.value = lv::select(v.isReal ? lv::fromReal(v.r, exprs[expr].width) : v.v, ov.offset, ov.width);
   }
-  const OverrideRt ov = overrides[id];   // what its value sets off may end it
+  const OverrideRt ov = overrides[id];  // what its value sets off may end it
   if (objects[ov.obj].kind == ObjKind::Net) {
     resolveNet(ov.obj, ov.elem);
     return;
@@ -139,9 +144,11 @@ void Kernel::applyOverride(uint32_t id, uint32_t serial) {
   if (!ov.force)
     for (uint32_t other : objOverrides[ov.obj])
       if (overrides[other].force && overrides[other].elem == ov.elem) return;
-  overrideWriting = true;   // (the write takes it back)
-  if (ov.isReal) writeReal(ov.obj, ov.elem, ov.real);
-  else writeBits(ov.obj, ov.elem, ov.lo, ov.value, true);
+  overrideWriting = true;  // (the write takes it back)
+  if (ov.isReal)
+    writeReal(ov.obj, ov.elem, ov.real);
+  else
+    writeBits(ov.obj, ov.elem, ov.lo, ov.value, true);
 }
 
 void Kernel::endOverride(const Instr& in, bool force) {
@@ -159,7 +166,7 @@ void Kernel::endOverride(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width
   }
   if (objOverrides.empty()) mayReturn();
   if (objects[obj].kind == ObjKind::Net) {
-    resolveNet(obj, elem);   // the drivers' value returns at once (9.3.2)
+    resolveNet(obj, elem);  // the drivers' value returns at once (9.3.2)
   } else if (force) {
     // A released variable keeps its value, unless an assign is active: that takes over.
     if (auto it = objOverrides.find(obj); it != objOverrides.end())
@@ -179,7 +186,8 @@ void Kernel::keepDrivers(uint32_t obj) {
     for (uint32_t d : objDrivers[obj])
       if (driverSwept_[d]) drivers[d].value = lv::select(objVal(obj, drivers[d].elem), drivers[d].lo, drivers[d].width);
 }
-// The sweep gives a driver its bits of `value`, from `pos` on. False: its net is not held (and the drivers are not kept).
+// The sweep gives a driver its bits of `value`, from `pos` on. False: its net is not held (and the drivers are not
+// kept).
 bool Kernel::driveHeld(uint32_t driver, const LogicVec& value, uint32_t pos) {
   Driver& dr = drivers[driver];
   if (!objOverrides.contains(rep(dr.obj))) return false;

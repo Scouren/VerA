@@ -23,9 +23,13 @@ int32_t vd_step(vd_hot* h, Thread* th) {
 }
 // The head (th->pc) of a loop that only drives a clock (Plan::Clock). 1: the thread waits,
 // cycles later (Kernel::clockWindow).
-int32_t vd_window(vd_hot* h, Thread* th) { return h->kernel->cycle.active && h->kernel->clockWindow(*th, th->code) ? 1 : 0; }
+int32_t vd_window(vd_hot* h, Thread* th) {
+  return h->kernel->cycle.active && h->kernel->clockWindow(*th, th->code) ? 1 : 0;
+}
 // A cell the components may be ahead of is about to be read (vd_hot::lazy).
-void vd_touch(vd_hot* h, uint32_t obj, uint64_t elem) { h->kernel->touch(obj, static_cast<uint32_t>(elem)); }
+void vd_touch(vd_hot* h, uint32_t obj, uint64_t elem) {
+  h->kernel->touch(obj, static_cast<uint32_t>(elem));
+}
 // The head of a `repeat`: 1 while there is another turn to do (Kernel::step, SOp::RepeatTest).
 int32_t vd_repeat(vd_hot*, Thread* th) {
   if (!th->loops.empty() && th->loops.back() > 0) {
@@ -36,15 +40,21 @@ int32_t vd_repeat(vd_hot*, Thread* th) {
   return 0;
 }
 // `repeat (n)`: Kernel::step, SOp::RepeatBegin, its count evaluated.
-void vd_repeat_begin(vd_hot*, Thread* th, uint64_t a, uint64_t b) { th->loops.push_back(b || static_cast<int64_t>(a) < 0 ? 0 : static_cast<int64_t>(a)); }
+void vd_repeat_begin(vd_hot*, Thread* th, uint64_t a, uint64_t b) {
+  th->loops.push_back(b || static_cast<int64_t>(a) < 0 ? 0 : static_cast<int64_t>(a));
+}
 // Kernel::loopEnter: null while the loop must go on statement by statement.
 vd_loop* vd_loop_enter(vd_hot* h, const uint32_t* objs, uint32_t inputs, uint32_t count) {
   Kernel& k = *h->kernel;
   return k.quiet_ && k.cycle.hide ? k.loopEnter(objs, inputs, count) : nullptr;
 }
-void vd_loop_leave(vd_hot* h) { h->kernel->loopLeave(); }
+void vd_loop_leave(vd_hot* h) {
+  h->kernel->loopLeave();
+}
 // The end of a body (a pc past its last instruction).
-void vd_done(vd_hot*, Thread* th) { th->state = ThreadState::Done; }
+void vd_done(vd_hot*, Thread* th) {
+  th->state = ThreadState::Done;
+}
 
 // An expression the compiler did not compile, at most 64 bits: its two planes.
 void vd_eval(vd_hot* h, uint32_t expr, uint64_t* out) {
@@ -52,9 +62,13 @@ void vd_eval(vd_hot* h, uint32_t expr, uint64_t* out) {
   out[0] = v.width() ? v.a()[0] : 0;
   out[1] = v.width() ? v.b()[0] : 0;
 }
-double vd_eval_real(vd_hot* h, uint32_t expr) { return h->kernel->evalReal(expr); }
+double vd_eval_real(vd_hot* h, uint32_t expr) {
+  return h->kernel->evalReal(expr);
+}
 // The truth of a condition (9.4): 1 only for a known nonzero value.
-uint32_t vd_cond(vd_hot* h, uint32_t expr) { return h->kernel->evalCond(expr) == Bit::One ? 1 : 0; }
+uint32_t vd_cond(vd_hot* h, uint32_t expr) {
+  return h->kernel->evalCond(expr) == Bit::One ? 1 : 0;
+}
 
 // lval = value
 void vd_assign_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width) {
@@ -79,9 +93,13 @@ void vd_assign_expr(vd_hot* h, uint32_t lval, uint32_t expr) {
 }
 // A whole non-automatic vector variable of at most 64 bits, written with a new value:
 // the compiled code stored it, the kernel tells whoever waits on it.
-void vd_changed(vd_hot* h, uint32_t obj) { h->kernel->changed(obj); }
+void vd_changed(vd_hot* h, uint32_t obj) {
+  h->kernel->changed(obj);
+}
 // Writes the generated code may not do itself: a variable held by assign/force exists.
-uint32_t vd_overrides(vd_hot* h) { return h->kernel->objOverrides.empty() ? 0 : 1; }
+uint32_t vd_overrides(vd_hot* h) {
+  return h->kernel->objOverrides.empty() ? 0 : 1;
+}
 
 // lv::fromReal of at most 64 bits.
 void vd_from_real(double r, uint32_t width, uint64_t* out) {
@@ -90,10 +108,15 @@ void vd_from_real(double r, uint32_t width, uint64_t* out) {
   out[1] = v.b()[0];
 }
 // $time and $realtime in the unit of the executing statement's scope.
-uint64_t vd_time(vd_hot* h) { return static_cast<uint64_t>(std::llround(h->kernel->scaledTime(h->curScope))); }
-double vd_realtime(vd_hot* h) { return h->kernel->scaledTime(h->curScope); }
+uint64_t vd_time(vd_hot* h) {
+  return static_cast<uint64_t>(std::llround(h->kernel->scaledTime(h->curScope)));
+}
+double vd_realtime(vd_hot* h) {
+  return h->kernel->scaledTime(h->curScope);
+}
 // #d (Kernel::step, SOp::Delay) of a compiled delay value: the thread waits; it resumes at nextPc.
-void vd_delay(vd_hot* h, Thread* th, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn, uint32_t scope, uint32_t nextPc) {
+void vd_delay(vd_hot* h, Thread* th, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn, uint32_t scope,
+              uint32_t nextPc) {
   Kernel& k = *h->kernel;
   LogicVec v(width);
   if (width) v.a()[0] = a, v.b()[0] = b;
@@ -114,7 +137,8 @@ void vd_delay_real(vd_hot* h, Thread* th, double amount, uint32_t scope, uint32_
 // lval <= value (Sim::step, SOp::AssignNB without a timing control).
 static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real, uint64_t ticks = 0) {
   const LVal& l = rt.lvals[lval];
-  if (l.op == LOp::Whole && l.index == kNone32 && l.obj != kNone32) {   // a whole variable: one update, nothing to resolve
+  if (l.op == LOp::Whole && l.index == kNone32 &&
+      l.obj != kNone32) {  // a whole variable: one update, nothing to resolve
     Event ev;
     ev.a = rt.rep(l.obj);
     ev.b = 0;
@@ -133,19 +157,24 @@ static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real, ui
   std::vector<Kernel::ResolvedLval> resolved;
   rt.resolveLval(lval, resolved);
   std::vector<Thread::NbaPart> parts;
-  for (const Kernel::ResolvedLval& r : resolved) parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
+  for (const Kernel::ResolvedLval& r : resolved)
+    parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
   rt.scheduleNba(parts, bits, real, rt.now + ticks);
 }
-void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn, uint64_t ticks) {   // `lval <= #ticks value`
+void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn,
+                 uint64_t ticks) {  // `lval <= #ticks value`
   LogicVec v(width);
   v.a()[0] = a;
   v.b()[0] = b;
   Kernel& k = *h->kernel;
   const LVal& l = k.lvals[lval];
-  bool real = l.isReal || l.op == LOp::Concat || (l.obj != kNone32 && k.objects[k.rep(l.obj)].kind == elab::ObjKind::Real);
-  nba(k, lval, v, real ? lv::toReal(v, sgn != 0) : 0.0, ticks);   // the real value only for a real target
+  bool real =
+      l.isReal || l.op == LOp::Concat || (l.obj != kNone32 && k.objects[k.rep(l.obj)].kind == elab::ObjKind::Real);
+  nba(k, lval, v, real ? lv::toReal(v, sgn != 0) : 0.0, ticks);  // the real value only for a real target
 }
-void vd_nba_real(vd_hot* h, uint32_t lval, double r) { nba(*h->kernel, lval, lv::fromReal(r, h->kernel->lvals[lval].width), r); }
+void vd_nba_real(vd_hot* h, uint32_t lval, double r) {
+  nba(*h->kernel, lval, lv::fromReal(r, h->kernel->lvals[lval].width), r);
+}
 
 // casez (flags 1) / casex (2) of two values of at most 64 bits (lv::caseMatch).
 uint32_t vd_case_match(uint64_t xa, uint64_t xb, uint64_t ya, uint64_t yb, uint32_t flags) {

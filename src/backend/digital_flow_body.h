@@ -496,7 +496,7 @@ struct FlowBody {
       });
     } else {
       bodyOf[u] = needText(d.codeOf(un.id), u);
-      if (k.plan.shortUnit(u))   // it looks at what it waits for (Flow::listed), before all else
+      if (d.listed(u))   // it looks at what it waits for (Flow::listed), before all else
         for (const EventItem& i : d.itemsOf(un.id))
           demand(i.expr, [&](uint32_t v, uint32_t o, uint32_t elem) {
             if (collecting) readOut.insert(Ref{o, elem});
@@ -615,10 +615,12 @@ struct FlowBody {
   // ---- expressions ----
   // Index expression e as a distance from the end the count starts at, 64 bits: a word (`words`)
   // from the left bound, a bit from the right one. `good`: every bit known and the element there
-  // (all `width` of them, for a part).
-  LLVMValueRef offset(uint32_t e, const Dim& m, uint32_t width, LLVMValueRef& good, bool words, LLVMValueRef* known = nullptr) {
+  // (all `width` of them, for a part). `Use::Write`: a write there does nothing if a bit is x; the fast version only knows that one
+  // may be, which is not for it to decide. (What is read there may be x then, and that is all it says.)
+  enum class Use { Read, Write };
+  LLVMValueRef offset(uint32_t e, const Dim& m, uint32_t width, LLVMValueRef& good, bool words, Use use, LLVMValueRef* known = nullptr) {
     const Expr& i = k.exprs[e];
-    V v = ex(e);
+    V v = use == Use::Write && !slow ? decided(ex(e)) : ex(e);
     if (LLVMValueRef unk = unknownIn(v)) good = And(good, Not(unk, 1));
     if (known) *known = good;
     if (i.width > 64) throw Refuse{"an index of more than 64 bits"};
@@ -638,17 +640,17 @@ struct FlowBody {
   // `good`: all known, and some of it lies in the vector.
   LLVMValueRef partlyAt(uint32_t e, Dim m, uint32_t w, uint32_t all, LLVMValueRef& good) {
     LLVMValueRef in = num(1, 1), known = num(1, 1);
-    LLVMValueRef at = LLVMBuildAdd(B(), offset(e, m, w, in, false, &known), x.ci64(w), "");
+    LLVMValueRef at = LLVMBuildAdd(B(), offset(e, m, w, in, false, Use::Write, &known), x.ci64(w), "");
     good = And(good, And(known, cmp(LLVMIntULT, LLVMBuildSub(B(), at, x.ci64(1), ""), x.ci64(uint64_t(all) + w - 1))));
     return sel(good, at, x.ci64(0));
   }
-  LLVMValueRef word(uint32_t o, uint32_t list, LLVMValueRef& good) {
+  LLVMValueRef word(uint32_t o, uint32_t list, LLVMValueRef& good, Use use) {
     const Object& x1 = k.objects[o];
     good = num(1, 1);
     LLVMValueRef at = nullptr;
     for (uint32_t i = 0; i < k.extra[list]; ++i) {
       const Dim& m = x1.dims[i];
-      LLVMValueRef off = offset(k.extra[list + 1 + i], m, 1, good, true);
+      LLVMValueRef off = offset(k.extra[list + 1 + i], m, 1, good, true, use);
       at = at ? LLVMBuildAdd(B(), LLVMBuildMul(B(), at, x.ci64(m.size()), ""), off, "") : off;
     }
     return full(good) ? at : sel(good, at, x.ci64(0));
@@ -661,7 +663,7 @@ struct FlowBody {
     const uint32_t mi = memOf[refOf(o, kNone32)];
     const Mem& m = mems[mi];
     reads.mems.insert(mi);
-    LLVMValueRef good, at = word(o, list, good);
+    LLVMValueRef good, at = word(o, list, good, Use::Read);
     V v{loadCell(wordPtr(m, at, false), m.w), nullptr, m.w};
     LLVMValueRef unk = loadCell(wordPtr(m, at, true), m.w);
     if (slow) v.b = unk;
@@ -677,7 +679,7 @@ struct FlowBody {
   }
   V oneOf(uint32_t o, uint32_t list) {   // Design::varies
     const uint32_t n = k.objects[o].count, w = k.objects[o].width;
-    LLVMValueRef good, at = word(o, list, good);
+    LLVMValueRef good, at = word(o, list, good, Use::Read);
     std::vector<V> all;
     for (uint32_t i = 0; i < n; ++i) all.push_back(readRef(o, i, 0, w));
     V r = all[0];
@@ -869,7 +871,7 @@ struct FlowBody {
           return c.direct(e.a, o, elem) ? readRef(o, elem, lo, 1) : bitsOf(ex(e.a), lo, 1);
         }
         V v = ex(e.a);
-        LLVMValueRef good = num(1, 1), off = offset(e.b, m, 1, good, false);
+        LLVMValueRef good = num(1, 1), off = offset(e.b, m, 1, good, false, Use::Read);
         return selectBits(v, off, 1, good);
       }
       case EOp::IdxPartSel: {
@@ -881,7 +883,7 @@ struct FlowBody {
         Dim base = m;   // the lowest index of the part: the base (+:), or w - 1 below it (-:)
         const int64_t s = dn ? int64_t(w) - 1 : 0;
         base.left += s, base.right += s;
-        LLVMValueRef in = num(1, 1), off = offset(e.b, base, w, in, false);
+        LLVMValueRef in = num(1, 1), off = offset(e.b, base, w, in, false, Use::Read);
         if (full(in) || w == 1) return selectBits(v, off, w, in);
         if (!slow) return selectBits(v, off, w, in);   // partly outside its vector only some bits are x: all count as unknown
         V around = concat(unknown(w), concat(v, unknown(w)));   // x on either side
@@ -1154,7 +1156,7 @@ struct FlowBody {
       Dim base = x1.range;
       const uint32_t w = l.width;
       if (l.op == LOp::IdxPart && l.b) base.left += int64_t(w) - 1, base.right += int64_t(w) - 1;
-      LLVMValueRef off = offset(l.a, base, w, valid, false);
+      LLVMValueRef off = offset(l.a, base, w, valid, false, Use::Write);
       if (w > 1 && !full(valid) && slow) {   // some of its bits may lie outside
         const uint32_t more = all + 2 * w;
         valid = num(1, 1);
@@ -1197,7 +1199,7 @@ struct FlowBody {
       const Mem& m = mems[mi];
       if (inLoop) throw Refuse{"a memory written in a loop whose length the text does not give"};
       if (!nba) direct.insert(mi);
-      LLVMValueRef good, at = word(o, l.index, good);
+      LLVMValueRef good, at = word(o, l.index, good, Use::Write);
       V value = merge(l, o, [&] { return lit(0, m.w); }, v, valid, bits);
       LLVMValueRef on = And(good, valid);
       Site s;
@@ -1218,7 +1220,7 @@ struct FlowBody {
     uint32_t elem = 0;
     if (l.index != kNone32 && !d.element(o, l.index, elem)) {   // (varies) every element: what it was, or this
       if (nba) throw Refuse{"an array written with <= and = at a variable index"};
-      LLVMValueRef there, at = word(o, l.index, there);
+      LLVMValueRef there, at = word(o, l.index, there, Use::Write);
       for (uint32_t n = 0; n < k.objects[o].count; ++n) {
         const uint32_t i = static_cast<uint32_t>(varOf(Ref{o, n}));
         const V was = readVar(i);

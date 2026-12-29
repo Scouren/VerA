@@ -92,7 +92,11 @@ struct Sim : elab::ParamsetElab, Kernel {
   void bindItem(uint32_t scope, uint32_t node);
   void compileProcess(uint32_t scope, uint32_t node);
   void compileStmt(uint32_t scope, uint32_t node, Code& code);
-  uint32_t compileEventControl(uint32_t scope, uint32_t node, uint32_t stmtForStar);
+  uint32_t compileEventControl(uint32_t scope, uint32_t node);
+  std::vector<uint32_t> readsOf(const Code& code, size_t from) const;
+  void implicitEvents(uint32_t control, std::vector<uint32_t> objs, uint32_t node);
+  void compileInitialValue(uint32_t scope, uint32_t node, Code& code);
+  bool assignPattern(uint32_t scope, uint32_t node, uint32_t pattern, uint32_t obj, std::vector<uint32_t>& index, size_t level, Code& code);
   void compileRoutine(uint32_t routineId);
   void wideTerminal(uint32_t node, uint32_t expr);
   bool gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, uint32_t count, uint32_t k, const std::string& name, std::string_view of);
@@ -102,7 +106,27 @@ struct Sim : elab::ParamsetElab, Kernel {
   void bindContAssign(uint32_t scope, uint32_t node, uint32_t strengthNode, uint32_t delayNode);
   void makeContAssign(uint32_t scope, uint32_t lval, uint32_t expr, uint32_t node, uint8_t s0 = 6, uint8_t s1 = 6);
   void bindGate(uint32_t scope, uint32_t node);
-  void bindPortConnections(uint32_t parentScope, uint32_t childScope, uint32_t bodyNode);
+  // One port and its connection. An array of instances: which element of how many `child` is, counted from the left bound.
+  struct PortJoin {
+    const elab::PortInfo& port;
+    uint32_t parent, child;     // scopes
+    uint32_t actual;            // the connection, an expression of `parent`
+    uint32_t index = 0, count = 0;
+    uint32_t width = 1;         // of the port, seen from inside
+    bool real = false;
+    uint64_t allWidth() const { return uint64_t(width) * count; }
+    uint32_t sliceAt() const { return (count - 1 - index) * width; }   // the leftmost instance has the high bits (7.1.6)
+  };
+  void bindPortConnections(uint32_t parentScope, uint32_t childScope);
+  elab::PortDir portExpressionDir(uint32_t child, uint32_t exprNode);
+  void pullUnconnected(uint32_t child, const elab::PortInfo& port);
+  bool portSizesMatch(const PortJoin& j);
+  bool fitsArray(const PortJoin& j, uint32_t width);
+  bool isOneNet(const PortJoin& j, uint32_t lval) const;
+  void joinInput(const PortJoin& j);
+  void joinOutput(const PortJoin& j);
+  void joinInout(const PortJoin& j);
+  uint32_t wholeLval(uint32_t obj, uint32_t node);   // a declaration as a target
   void bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t bodyNode, uint32_t udpIndex);
   uint32_t makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1);
   uint32_t currentRoutine = kNone32;                    // the routine whose body is being compiled
@@ -188,7 +212,7 @@ struct Sim : elab::ParamsetElab, Kernel {
   void vpiEndOfSimulation() override;
   Value vpiCallFunction(uint32_t expr) override;
   void vpiCallTask(const Instr& in) override;
-  void vpiChanged(uint32_t obj) override;
+  void vpiChanged(uint32_t obj, uint32_t elem) override;
   void vpiBeginSlot() override;
   bool vpiReadWrite() override;                   // true: callbacks ran (they may have scheduled events)
   bool vpiSynch(bool atEnd) override;             // cbNBASynch; cbAtEndOfSimTime

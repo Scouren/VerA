@@ -24,31 +24,31 @@ Obj* Sim::VpiHost::exprHandle(uint32_t e, uint32_t scope) {
         }
         if (ok && elemOf(x.a, idx, elem)) return elemHandle(x.a, elem);
       }
-      return make(vpiVarSelect == elemType(x.a) ? vpiVarSelect : vpiMemoryWord, e, scope, 1);
+      return make(vpiVarSelect == elemType(x.a) ? vpiVarSelect : vpiMemoryWord, e, scope, kExpr);
     }
     case EOp::Const:
-    case EOp::RealConst: return make(vpiConstant, e, scope, 1);
-    case EOp::PartSel: return make(vpiPartSelect, e, scope, 1);
-    case EOp::IdxPartSel: return make(vpiIndexedPartSelect, e, scope, 1);
-    case EOp::BitSel: return make(vpiBitSelect, e, scope, 1);
-    case EOp::Call: return make(vpiFuncCall, e, scope, 1);
+    case EOp::RealConst: return make(vpiConstant, e, scope, kExpr);
+    case EOp::PartSel: return make(vpiPartSelect, e, scope, kExpr);
+    case EOp::IdxPartSel: return make(vpiIndexedPartSelect, e, scope, kExpr);
+    case EOp::BitSel: return make(vpiBitSelect, e, scope, kExpr);
+    case EOp::Call: return make(vpiFuncCall, e, scope, kExpr);
     case EOp::SysCall:
       if (auto it = exprSite.find(e); it != exprSite.end()) return make(vpiSysFuncCall, it->second);
-      return make(vpiSysFuncCall, e, scope, 2);   // a built-in system function
+      return make(vpiSysFuncCall, e, scope, kBuiltinCall);   // a built-in system function
     case EOp::Scope: return scopeHandle(x.a);
     case EOp::Resize:
       if (s.exprs[x.a].width && x.node == s.exprs[x.a].node) return exprHandle(x.a, scope);
-      return make(vpiOperation, e, scope, 1);
-    default: return make(vpiOperation, e, scope, 1);
+      return make(vpiOperation, e, scope, kExpr);
+    default: return make(vpiOperation, e, scope, kExpr);
   }
 }
 
 // An expression handle: a = expression, b = scope (never the root, 0), c = 1. Element 0 of
 // an integer, time or real array is (vpiVarSelect, declaration, 0, 1): told apart by b = 0.
 bool Sim::VpiHost::isExprHandle(const Obj* o) const {
-  return (o->c == 1 && (o->type == vpiConstant || o->type == vpiOperation || o->type == vpiPartSelect || o->type == vpiIndexedPartSelect ||
+  return (o->c == kExpr && (o->type == vpiConstant || o->type == vpiOperation || o->type == vpiPartSelect || o->type == vpiIndexedPartSelect ||
                         o->type == vpiBitSelect || o->type == vpiFuncCall || ((o->type == vpiVarSelect || o->type == vpiMemoryWord) && o->b != 0))) ||
-         (o->type == vpiSysFuncCall && o->c == 2);
+         (o->type == vpiSysFuncCall && o->c == kBuiltinCall);
 }
 
 Obj* Sim::VpiHost::nodeExpr(uint32_t scope, uint32_t node) {
@@ -83,7 +83,7 @@ Obj* Sim::VpiHost::handle(int32_t type, Obj* ref) {
   if (Obj* r = nullptr; ref && udpHandle(type, ref, r)) return r;
   if (Obj* r = nullptr; ref && evSelHandle(type, ref, r)) return r;
   if (Obj* r = nullptr; ref && specifyHandle(type, ref, r)) return r;
-  if (ref && ((ref->type == vpiSysTaskCall && isStmt(ref)) || (ref->type == vpiSysFuncCall && ref->c == 2)) && type == vpiUserSystf)
+  if (ref && ((ref->type == vpiSysTaskCall && isStmt(ref)) || (ref->type == vpiSysFuncCall && ref->c == kBuiltinCall)) && type == vpiUserSystf)
     return nullptr;   // a built-in system task or function was not registered
   if (ref && ref->type == vpiFuncCall && isExprHandle(ref) && type == vpiFunction)   // 26.6.18: the function a call calls
     return scopeHandle(s.routines[s.exprs[ref->a].a].scope);
@@ -110,7 +110,7 @@ Obj* Sim::VpiHost::handle(int32_t type, Obj* ref) {
     }
     return stmtRelation(type, ref);
   }
-  if (ref->c == 8 && isSyntax(ref)) {   // the timing of an assignment: a delay, event or repeat control
+  if (ref->c == kAssignTiming && isSyntax(ref)) {   // the timing of an assignment: a delay, event or repeat control
     uint32_t n = static_cast<uint32_t>(ref->a), sc = static_cast<uint32_t>(ref->b);
     if (type == vpiDelay && ref->type == vpiDelayControl) {
       std::span<const uint32_t> d = s.ast.list(NodeId(n));
@@ -120,11 +120,11 @@ Obj* Sim::VpiHost::handle(int32_t type, Obj* ref) {
     if (type == vpiStmt && ref->type != vpiRepeatControl) return nullptr;   // an intra-assignment delay or event control controls no statement of its own
     if (ref->type == vpiRepeatControl) {
       if (type == vpiExpr) return nodeExpr(sc, s.ast.lhs(NodeId(n)));
-      if (type == vpiEventControl) return make(vpiEventControl, s.ast.rhs(NodeId(n)), sc, 8);
+      if (type == vpiEventControl) return make(vpiEventControl, s.ast.rhs(NodeId(n)), sc, kAssignTiming);
     }
     return failObj("VPI-REL", "vpi_handle: no relationship " + std::to_string(type) + " here");
   }
-  if (ref->type == vpiOperation && (ref->c == 9 || ref->c == 10)) {
+  if (ref->type == vpiOperation && (ref->c == kEdge || ref->c == kEventOr)) {
     if (type == vpiModule || type == vpiScope) return scopeHandle(type == vpiModule ? moduleOf(static_cast<uint32_t>(ref->b)) : static_cast<uint32_t>(ref->b));
     return failObj("VPI-REL", "vpi_handle: an event expression has no relationship " + std::to_string(type));
   }
@@ -241,7 +241,7 @@ Obj* Sim::VpiHost::handle(int32_t type, Obj* ref) {
       }
       if (type == vpiExpr) {
         // The connections of the array: a list operation.
-        return make(vpiOperation, ref->a, 0, 3);
+        return make(vpiOperation, ref->a, 0, kArrayPorts);
       }
       return failObj("VPI-REL", "vpi_handle: a module array has no relationship " + std::to_string(type));
     }
@@ -343,7 +343,7 @@ Obj* Sim::VpiHost::handle(int32_t type, Obj* ref) {
     }
     case vpiSysTaskCall:
     case vpiSysFuncCall: {
-      if (ref->c == 2) return failObj("VPI-REL", "vpi_handle: a built-in system function call has no relationship here");
+      if (ref->c == kBuiltinCall) return failObj("VPI-REL", "vpi_handle: a built-in system function call has no relationship here");
       const Site& st = sites[ref->a];
       if (type == vpiScope) return scopeHandle(st.scope);
       if (type == vpiModule) return scopeHandle(moduleOf(st.scope));
@@ -373,13 +373,13 @@ Obj* Sim::VpiHost::handle(int32_t type, Obj* ref) {
 
 Obj* Sim::VpiHost::constHandle(const LogicVec& v, bool isSigned) {
   uint32_t e = s.addConst(v, isSigned, 0);
-  return make(vpiConstant, e, 0, 1);
+  return make(vpiConstant, e, 0, kExpr);
 }
 
 Obj* Sim::VpiHost::lvalHandle(uint32_t l, uint32_t scope) {
   const LVal& lv = s.lvals[l];
   if (lv.op == LOp::Whole && lv.obj != kNone32) return objHandle(lv.obj);
-  if (lv.op == LOp::Concat) return make(vpiOperation, l, scope, 4);
+  if (lv.op == LOp::Concat) return make(vpiOperation, l, scope, kTargetConcat);
   if (lv.obj != kNone32 && lv.op == LOp::Part && lv.width == 1) {
     const Object& o = s.objects[lv.obj];
     return make(o.kind == ObjKind::Net ? vpiNetBit : vpiRegBit, lv.obj, uint64_t(lv.a) + 1, 0);

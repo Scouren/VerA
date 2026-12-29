@@ -146,13 +146,13 @@ void Sim::VpiHost::usesOf(uint32_t id, std::vector<Obj*>& out) {
 Obj* Sim::VpiHost::eventCondition(uint32_t ctl, uint32_t scope) {
   std::span<const uint32_t> kids = s.ast.list(NodeId(ctl));
   if (kids.empty()) return nullptr;   // @*
-  if (kids.size() > 1) return make(vpiOperation, ctl, scope, 10);
+  if (kids.size() > 1) return make(vpiOperation, ctl, scope, kEventOr);
   return eventExpr(kids[0], scope);
 }
 
 Obj* Sim::VpiHost::eventExpr(uint32_t ev, uint32_t scope) {
   std::string_view kw = s.tokText(s.ast.mainToken(NodeId(ev)));
-  if (kw == "posedge" || kw == "negedge") return make(vpiOperation, ev, scope, 9);
+  if (kw == "posedge" || kw == "negedge") return make(vpiOperation, ev, scope, kEdge);
   return nodeExpr(scope, s.ast.lhs(NodeId(ev)));
 }
 
@@ -235,9 +235,9 @@ Obj* Sim::VpiHost::stmtRelation(int32_t type, Obj* ref) {
         if (r && s.kind(r) == NodeKind::IntraAssign) {
           uint32_t ctl = s.ast.lhs(NodeId(r));
           NodeKind ck = s.kind(ctl);
-          if (type == vpiDelayControl && ck == NodeKind::Delay) return make(vpiDelayControl, ctl, scope, 8);
-          if (type == vpiEventControl && ck == NodeKind::EventControl) return make(vpiEventControl, ctl, scope, 8);
-          if (type == vpiRepeatControl && ck == NodeKind::RepeatEvent) return make(vpiRepeatControl, ctl, scope, 8);
+          if (type == vpiDelayControl && ck == NodeKind::Delay) return make(vpiDelayControl, ctl, scope, kAssignTiming);
+          if (type == vpiEventControl && ck == NodeKind::EventControl) return make(vpiEventControl, ctl, scope, kAssignTiming);
+          if (type == vpiRepeatControl && ck == NodeKind::RepeatEvent) return make(vpiRepeatControl, ctl, scope, kAssignTiming);
         }
         return nullptr;
       }

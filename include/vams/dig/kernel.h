@@ -1324,7 +1324,7 @@ struct Kernel : elab::ExprEval {
   bool vpiWatching = false;                       // some value-change callback is registered
   virtual Value vpiCallFunction(uint32_t expr);
   virtual void vpiCallTask(const Instr& in);
-  virtual void vpiChanged(uint32_t) {}
+  virtual void vpiChanged(uint32_t obj, uint32_t elem) { (void)obj, (void)elem; }   // elem: kNone32: any
   virtual void vpiBeginSlot() {}
   virtual bool vpiReadWrite() { return false; }   // true: callbacks ran (they may have scheduled events)
   virtual bool vpiSynch(bool) { return false; }   // cbNBASynch, or (true) cbAtEndOfSimTime: as vpiReadWrite

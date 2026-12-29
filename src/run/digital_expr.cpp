@@ -4,6 +4,19 @@
 
 namespace vams::dig {
 
+uint32_t Sim::wholeLval(uint32_t obj, uint32_t node) {
+  const Object& o = objects[obj];
+  LVal l;
+  l.op = LOp::Whole;
+  l.obj = obj;
+  l.width = o.width;
+  l.isReal = o.kind == ObjKind::Real;
+  l.isString = o.kind == ObjKind::Var && o.var == VarType::String;
+  l.node = node;
+  lvals.push_back(l);
+  return static_cast<uint32_t>(lvals.size() - 1);
+}
+
 void Sim::collectLvalReads(uint32_t lval, std::vector<uint32_t>& objs) const {
   const LVal& l = lvals[lval];
   if (l.op == LOp::Concat) {

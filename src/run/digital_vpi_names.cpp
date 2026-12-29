@@ -103,7 +103,7 @@ uint8_t Sim::VpiHost::protection(Obj* o) {
 }
 
 uint32_t Sim::VpiHost::tokenOf(Obj* o) const {
-  if (o->type == vpiOperation && o->c == 11) {   // a delay list: where its first delay is
+  if (o->type == vpiOperation && o->c == kDelays) {   // a delay list: where its first delay is
     const uint32_t* d = std::get<0>(delaysOf(static_cast<uint32_t>(o->b), static_cast<uint32_t>(o->a)));
     return d[0] == kNone32 ? 0 : s.ast.firstToken(NodeId(s.exprs[d[0]].node));
   }
@@ -150,15 +150,16 @@ Obj* Sim::VpiHost::member(uint32_t sc, const std::string& name) {
     base = base.substr(0, open);
   }
   // A scope named with its index (`arr[1]`, a generate block `g[2]`) comes first.
-  for (uint32_t c : s.scopes[sc].children)
-    if (s.symText(s.scopes[c].name) == name && !(s.hideUnnamedGen && s.scopes[c].unnamedGen)) return scopeHandle(c);
-  if (index.empty()) {
-    // An array of instances by its name.
-    for (uint32_t c : s.scopes[sc].children)
-      if (s.scopes[c].kind == ScopeKind::Module && s.scopes[c].arrayCount && s.scopes[c].arrayPos == 0) {
-        std::string n(s.symText(s.scopes[c].name));
-        if (n.substr(0, n.find('[')) == name) return make(vpiModuleArray, c);
-      }
+  const Scope& scope = s.scopes[sc];
+  if (auto it = scope.names.find(s.strings.intern(name).v); it != scope.names.end() && it->second.kind == Entity::Scope)
+    if (const uint32_t c = it->second.id; !(s.hideUnnamedGen && s.scopes[c].unnamedGen)) return scopeHandle(c);
+  if (index.empty() && scope.names.find(s.strings.intern(base).v) == scope.names.end()) {   // an array of instances by its name
+    for (uint32_t c : scope.children) {
+      const Scope& child = s.scopes[c];
+      if (child.kind != ScopeKind::Module || !child.arrayCount || child.arrayPos != 0) continue;
+      const std::string_view element = s.symText(child.name);
+      if (element.substr(0, element.find('[')) == name) return make(vpiModuleArray, c);
+    }
   }
   Symbol sym = s.strings.intern(base);
   // A port of a module comes before the net of the same name (VerA: `top.u.a` is the port).

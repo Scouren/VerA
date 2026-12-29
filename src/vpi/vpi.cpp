@@ -4,12 +4,14 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cstdio>
 #include <csignal>
 #include <cstring>
 #include <span>
 #include <sstream>
+#include <utility>
 
 #include "vams/sim/fileio.h"
 #include "vams/source/file_table.h"
@@ -135,41 +137,88 @@ void Vpi::writeStdout(const std::string& text) {
   std::fwrite(text.data(), 1, text.size(), stdout);
 }
 
-Obj* Vpi::makeIn(Obj* frame, Obj* object) {
-  Obj*& known = inFrame_[{frame, object}];
-  if (known) return known;
-  known = &objs_.emplace_back();
-  known_.insert(known);
-  known->type = object->type, known->a = object->a, known->b = object->b, known->c = object->c;
-  known->owner = object->owner;
-  known->frame = frame;
-  known->ref = object;
-  return known;
+// ---- the objects ------------------------------------------------------------------------------------------
+Obj* ObjTable::add() {
+  if (blocks_.empty() || blocks_.back().used == blocks_.back().size) {
+    const size_t size = blocks_.empty() ? 1024 : blocks_.back().size * 2;
+    blocks_.push_back({std::make_unique<Obj[]>(size), 0, size});
+  }
+  Block& b = blocks_.back();
+  return &b.objs[b.used++];
+}
+
+bool ObjTable::holds(const Obj* o) const {
+  const auto at = reinterpret_cast<uintptr_t>(o);
+  return std::ranges::any_of(blocks_, [&](const Block& b) {
+    const auto first = reinterpret_cast<uintptr_t>(b.objs.get());
+    return at >= first && at < first + b.used * sizeof(Obj) && (at - first) % sizeof(Obj) == 0;
+  });
+}
+
+Obj* ObjTable::intern(const Obj& like, bool& made) {
+  auto hash = [](const Obj& o) {
+    uint64_t h = static_cast<uint32_t>(o.type);
+    for (uint64_t v : {o.a, o.b, o.c, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(o.owner)), static_cast<uint64_t>(reinterpret_cast<uintptr_t>(o.frame))})
+      h = (std::rotl(h, 23) ^ v) * 0x9E3779B97F4A7C15u;
+    return h ^ h >> 32;
+  };
+  auto place = [&](const Obj& o) {   // its slot, or the free one where it goes
+    size_t i = hash(o) & (slots_.size() - 1);
+    for (; slots_[i]; i = (i + 1) & (slots_.size() - 1)) {
+      const Obj& p = *slots_[i];
+      if (!p.freed && p.type == o.type && p.a == o.a && p.b == o.b && p.c == o.c && p.owner == o.owner && p.frame == o.frame) break;
+    }
+    return i;
+  };
+  if (interned_ * 2 >= slots_.size()) {
+    const std::vector<Obj*> old = std::exchange(slots_, std::vector<Obj*>(std::max<size_t>(1024, slots_.size() * 2)));
+    interned_ = 0;
+    for (Obj* o : old)
+      if (o && !o->freed) slots_[place(*o)] = o, ++interned_;
+  }
+  Obj*& slot = slots_[place(like)];
+  made = !slot;
+  if (made) *(slot = add()) = like, ++interned_;
+  return slot;
 }
 
 Obj* Vpi::make(int32_t type, uint64_t a, uint64_t b, uint64_t c) {
-  if (type != vpiIterator) {
-    auto key = std::make_tuple(type, a, b, c, maker);
-    auto it = interned_.find(key);
-    if (it != interned_.end() && !it->second->freed) return it->second;
-    Obj* o = &objs_.emplace_back();
-    known_.insert(o);
-    o->type = type, o->a = a, o->b = b, o->c = c;
-    o->owner = maker;
-    interned_[key] = o;
-    return o;
-  }
-  Obj* o;
-  if (!free_.empty()) {
-    o = free_.back();
-    free_.pop_back();
-    *o = Obj{};
-  } else {
-    o = &objs_.emplace_back();
-    known_.insert(o);
-  }
-  o->type = type, o->a = a, o->b = b, o->c = c;
+  Obj like;
+  like.type = type, like.a = a, like.b = b, like.c = c, like.owner = maker;
+  bool made = false;
+  return objs_.intern(like, made);
+}
+
+Obj* Vpi::makeIn(Obj* frame, Obj* object) {
+  Obj like = *object;
+  like.frame = frame;
+  bool made = false;
+  Obj* o = objs_.intern(like, made);
+  if (made) o->ref = object;
   return o;
+}
+
+Obj* Vpi::makeIterator(int32_t type, Obj* ref, std::vector<Obj*> items) {
+  Obj* it;
+  if (idleIterators_.size() > kIdle) {
+    it = idleIterators_.front();
+    idleIterators_.pop_front();
+    it->freed = false;
+  } else {
+    it = objs_.add();
+    it->type = vpiIterator;
+    it->a = iterations_.size();
+    iterations_.emplace_back();
+  }
+  it->ref = ref;
+  iterations_[it->a] = Iteration{std::move(items), 0, type};
+  return it;
+}
+
+void Vpi::endIterator(Obj* it) {
+  it->freed = true;
+  iterations_[it->a] = Iteration{};
+  idleIterators_.push_back(it);
 }
 
 void Vpi::error(int32_t level, const std::string& code, const std::string& message) {
@@ -221,26 +270,24 @@ int Vpi::fireReason(int32_t reason) {
   if (composite_ && (reason == cbEndOfCompile || reason == cbStartOfSimulation || reason == cbEndOfSimulation) && !fired_.insert(reason).second)
     return 0;   // a mixed-signal run: each half reports these; the first is the run's
   int n = 0;
-  for (size_t i = 0; i < cbs_.size(); ++i) {
-    Callback& cb = *cbs_[i];
-    if (cb.removed || cb.data.reason != reason) continue;
+  eachCallback([&](Callback& cb) {
+    if (cb.data.reason != reason) return;
     fire(cb, nullptr, nullptr, nullptr);
     ++n;
-  }
+  });
   return n;
 }
 
 bool Vpi::fireUnresolved(std::string name) {
   bool any = false;
-  for (size_t i = 0; i < cbs_.size(); ++i) {
-    Callback& cb = *cbs_[i];
-    if (cb.removed || cb.data.reason != cbUnresolvedSystf) continue;
+  eachCallback([&](Callback& cb) {
+    if (cb.data.reason != cbUnresolvedSystf) return;
     PLI_BYTE8* mine = cb.data.user_data;
     cb.data.user_data = name.data();   // 27.33.3: the name of the task or function
     fire(cb, nullptr, nullptr, nullptr);
     cb.data.user_data = mine;
     any = true;
-  }
+  });
   return any;
 }
 
@@ -262,7 +309,9 @@ PLI_INT32 Vpi::fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_
   }
   d.index = cb.data.reason == cbValueChange || index ? index : cb.data.index;   // other reasons give back the registered index
   std::fflush(stdout);
+  ++cb.running;
   PLI_INT32 r = d.cb_rtn(&d);
+  --cb.running;
   std::fflush(stdout);
   return r;
 }
@@ -305,7 +354,7 @@ void* Vpi::cbValueMem(size_t bytes) {
 bool Vpi::valid(vpiHandle hd, const char* routine) {
   Obj* o = obj(hd);
   // Only a pointer this VPI gave out is read: anything else is not a handle at all.
-  if (!hd || !known_.count(o) || o->magic != kMagic) {
+  if (!hd || !objs_.holds(o)) {
     error(vpiError, "VPI-HANDLE", std::string(routine) + ": the handle is " + (hd ? "not a handle this simulator gave out" : "NULL"));
     return false;
   }
@@ -336,9 +385,20 @@ void Vpi::runSignals() {
   for (int sig = 1; sig < 65; ++sig) {
     if (!signalSeen[sig]) continue;
     signalSeen[sig] = 0;
-    for (size_t i = 0; i < cbs_.size(); ++i)
-      if (!cbs_[i]->removed && cbs_[i]->data.reason == cbSignal && cbs_[i]->data.index == sig) fire(*cbs_[i], nullptr, nullptr, nullptr, sig);
+    eachCallback([&](Callback& cb) {
+      if (cb.data.reason == cbSignal && cb.data.index == sig) fire(cb, nullptr, nullptr, nullptr, sig);
+    });
   }
+}
+
+bool isTimeReason(int32_t r) {
+  return r == cbAtStartOfSimTime || r == cbReadWriteSynch || r == cbReadOnlySynch || r == cbNextSimTime || r == cbAfterDelay || r == cbNBASynch || r == cbAtEndOfSimTime;
+}
+
+bool isActionReason(int32_t r) {
+  return r == cbEndOfCompile || r == cbStartOfSimulation || r == cbEndOfSimulation || r == cbError || r == cbTchkViolation || r == cbStartOfSave ||
+         r == cbEndOfSave || r == cbStartOfRestart || r == cbEndOfRestart || r == cbStartOfReset || r == cbEndOfReset || r == cbEnterInteractive ||
+         r == cbExitInteractive || r == cbInteractiveScopeChange || r == cbUnresolvedSystf || r == cbPLIError || r == cbSignal;
 }
 
 vpiHandle Vpi::registerCb(p_cb_data d) {
@@ -350,24 +410,15 @@ vpiHandle Vpi::registerCb(p_cb_data d) {
     error(vpiError, "VPI-ARG", "vpi_register_cb: cb_rtn is NULL");
     return nullptr;
   }
-  auto cb = std::make_unique<Callback>();
-  cb->data = *d;
-  if (d->time) cb->time = *d->time, cb->hasTime = true;
-  if (d->value) cb->value = *d->value, cb->hasValue = true;
-  cb->id = static_cast<uint32_t>(cbs_.size());
   int32_t r = d->reason;
-  bool simple = r == cbEndOfCompile || r == cbStartOfSimulation || r == cbEndOfSimulation || r == cbError || r == cbPLIError ||
-                r == cbStartOfSave || r == cbEndOfSave || r == cbStartOfRestart || r == cbEndOfRestart || r == cbStartOfReset ||
-                r == cbEndOfReset || r == cbEnterInteractive || r == cbExitInteractive || r == cbInteractiveScopeChange ||
-                r == cbUnresolvedSystf || r == cbSignal;
+  const bool simple = isActionReason(r) && r != cbTchkViolation;   // no host has to know of it
   if (startup_ && !simple) {
     // 26.2.4: while the startup routines run, the design does not exist yet.
     error(vpiError, "VPI-STARTUP", "vpi_register_cb: only callbacks of simulator actions can be registered from a startup routine (IEEE 1364-2005 26.2.4)");
     return nullptr;
   }
-  if (!simple && r != cbValueChange && r != cbStmt && r != cbForce && r != cbRelease && r != cbAtStartOfSimTime && r != cbReadWriteSynch &&
-      r != cbReadOnlySynch && r != cbNextSimTime && r != cbAfterDelay && r != cbTchkViolation && r != cbAssign && r != cbDeassign &&
-      r != cbDisable && r != cbNBASynch && r != cbAtEndOfSimTime && !(r >= acbInitialStep && r <= acbAcceptedPoint)) {
+  if (!isActionReason(r) && !isTimeReason(r) && r != cbValueChange && r != cbStmt && r != cbForce && r != cbRelease && r != cbAssign &&
+      r != cbDeassign && r != cbDisable && !(r >= acbInitialStep && r <= acbAcceptedPoint)) {
     error(vpiError, "VPI-REASON", "vpi_register_cb: " + std::to_string(r) + " is not a callback reason");
     return nullptr;
   }
@@ -376,32 +427,53 @@ vpiHandle Vpi::registerCb(p_cb_data d) {
     return nullptr;
   }
   if (!simple && d->obj && !valid(d->obj, "vpi_register_cb")) return nullptr;
-  Callback* raw = cb.get();
-  cbs_.push_back(std::move(cb));
-  raw->handle = make(vpiCallback, raw->id);
-  if (!simple) {
-    if (!host_ || !host_->addCallback(*raw)) {
-      if (!host_ && !hasError()) error(vpiError, "VPI-REASON", "vpi_register_cb: this reason needs a running design");
-      raw->removed = true;
-      raw->handle->freed = true;
-      return nullptr;
-    }
+  uint32_t id = static_cast<uint32_t>(cbs_.size());
+  if (idleCallbacks_.size() > kIdle && cbs_[idleCallbacks_.front()]->running == 0) {
+    id = idleCallbacks_.front();
+    idleCallbacks_.pop_front();
+  } else {
+    cbs_.push_back(std::make_unique<Callback>());
   }
-  return h(raw->handle);
+  Callback& cb = *cbs_[id];
+  cb = Callback{};
+  cb.data = *d;
+  if (d->time) cb.time = *d->time, cb.hasTime = true;
+  if (d->value) cb.value = *d->value, cb.hasValue = true;
+  cb.id = id;
+  cb.handle = objs_.add();
+  cb.handle->type = vpiCallback;
+  cb.handle->a = id;
+  if (!simple && (!host_ || !host_->addCallback(cb))) {
+    if (!host_ && !hasError()) error(vpiError, "VPI-REASON", "vpi_register_cb: this reason needs a running design");
+    cb.handle->freed = true;
+    retire(cb);
+    return nullptr;
+  }
+  return h(cb.handle);
+}
+
+void Vpi::retire(Callback& cb) {
+  cb.removed = true;
+  idleCallbacks_.push_back(cb.id);
+}
+
+Callback* Vpi::callbackOf(const Obj* handle) {
+  Callback* cb = callback(static_cast<uint32_t>(handle->a));
+  return cb && cb->handle == handle ? cb : nullptr;
 }
 
 int32_t Vpi::removeCb(Obj* o) {
-  if (o->type != vpiCallback || o->a >= cbs_.size()) {
+  if (o->type != vpiCallback) {
     error(vpiError, "VPI-ARG", "vpi_remove_cb: the handle is not a callback");
     return 0;
   }
-  Callback& cb = *cbs_[o->a];
-  if (cb.removed) {
+  Callback* cb = callbackOf(o);
+  if (!cb || cb->removed) {
     error(vpiError, "VPI-HANDLE", "vpi_remove_cb: the callback was removed already");
     return 0;
   }
-  cb.removed = true;
-  if (host_) host_->removeCallback(cb);
+  cb->removed = true;
+  if (host_ && host_->removeCallback(*cb)) retire(*cb);
   o->freed = true;
   return 1;
 }
@@ -570,7 +642,11 @@ VPI_EXPORT void vpi_get_cb_info(vpiHandle object, p_cb_data cb_data_p) {
     V.error(vpiError, "VPI-ARG", "vpi_get_cb_info: the handle is not a callback, or the structure pointer is NULL");
     return;
   }
-  vams::vpi::Callback* cb = V.callback(static_cast<uint32_t>(o->a));
+  vams::vpi::Callback* cb = V.callbackOf(o);
+  if (!cb) {
+    V.error(vpiError, "VPI-HANDLE", "vpi_get_cb_info: the callback is over");
+    return;
+  }
   *cb_data_p = cb->data;
   cb_data_p->time = cb->hasTime ? &cb->time : nullptr;
   cb_data_p->value = cb->hasValue ? &cb->value : nullptr;
@@ -648,7 +724,7 @@ VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type, vpiHandle refHandle) {
   Obj* ref = refHandle ? V.obj(refHandle) : nullptr;
   if (ref && ref->type == vpiIterator && type == vpiUse) return ref->ref ? V.h(ref->ref) : nullptr;
   if (ref && ref->type == vpiCallback) {
-    vams::vpi::Callback* cb = V.callback(static_cast<uint32_t>(ref->a));
+    vams::vpi::Callback* cb = V.callbackOf(ref);
     if (type == vpiExpr || type == vpiParent) return cb && cb->data.obj ? cb->data.obj : nullptr;
   }
   if (!needHost(V, "vpi_handle") || denied(V, ref, "vpi_handle")) return nullptr;
@@ -696,11 +772,7 @@ VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type, vpiHandle refHandle) {
   Obj* ref = refHandle ? V.obj(refHandle) : nullptr;
   if (!(ref && type == vpiArgument && (ref->type == vpiSysTaskCall || ref->type == vpiSysFuncCall)) && denied(V, ref, "vpi_iterate")) return nullptr;
   if (!V.host()->iterate(type, ref, items) || items.empty()) return nullptr;
-  Obj* it = V.make(vpiIterator);
-  it->items = std::move(items);
-  it->ref = ref;
-  it->iterType = type;
-  return V.h(it);
+  return V.h(V.makeIterator(type, ref, std::move(items)));
 }
 
 VPI_EXPORT vpiHandle vpi_scan(vpiHandle iterator) {
@@ -711,8 +783,9 @@ VPI_EXPORT vpiHandle vpi_scan(vpiHandle iterator) {
     V.error(vpiError, "VPI-ARG", "vpi_scan: the handle is not an iterator");
     return nullptr;
   }
-  if (it->pos < it->items.size()) return V.h(it->items[it->pos++]);
-  it->freed = true;   // 27.21: the iterator is freed when vpi_scan returns NULL
+  vams::vpi::Iteration& list = V.iteration(it);
+  if (list.next < list.items.size()) return V.h(list.items[list.next++]);
+  V.endIterator(it);   // 27.21: the iterator is freed when vpi_scan returns NULL
   return nullptr;
 }
 
@@ -728,7 +801,7 @@ VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property, vpiHandle object) {
   if (property == vpiType) return o->type;
   if (property == vpiIsProtected) return V.host() ? (V.host()->protection(o) & vams::vpi::Host::kProtected) : 0;   // 26.3.5: the object is declared in a clause 28 envelope's cleartext
   if (o->type == vpiIterator) {
-    if (property == vpiIteratorType) return o->iterType;
+    if (property == vpiIteratorType) return V.iteration(o).type;
     V.error(vpiError, "VPI-PROP", "vpi_get: an iterator has no property " + std::to_string(property));
     return vpiUndefined;
   }
@@ -738,7 +811,7 @@ VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property, vpiHandle object) {
     if (property == vpiUserDefn) return 1;
   }
   if (o->type == vpiCallback) {
-    vams::vpi::Callback* cb = V.callback(static_cast<uint32_t>(o->a));
+    vams::vpi::Callback* cb = V.callbackOf(o);
     if (property == vpiActive) return cb && !cb->removed;
   }
   if (!needHost(V, "vpi_get")) return vpiUndefined;
@@ -1001,7 +1074,7 @@ VPI_EXPORT PLI_INT32 vpi_free_object(vpiHandle object) {
     // 27.12: a callback handle is freed, the callback stays registered.
     return 1;
   }
-  if (o->type == vpiIterator) o->freed = true;
+  if (o->type == vpiIterator) V.endIterator(o);
   if (o->type == vpiFrame && V.host()) V.host()->release(o), o->freed = true;   // 26.6.20: a frame's handle keeps its activation until it is freed
   return 1;
 }

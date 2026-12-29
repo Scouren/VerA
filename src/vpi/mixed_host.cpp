@@ -232,11 +232,11 @@ class MixedHost final : public Host, public RunObserver {
     As a(this, h);
     return h->addCallback(cb);
   }
-  void removeCallback(Callback& cb) override {
+  bool removeCallback(Callback& cb) override {
     Obj* o = cb.data.obj ? Vpi::get().obj(cb.data.obj) : nullptr;
     Host* h = analogReason(cb.data.reason) ? analog_ : o ? of(o) : first();
     As a(this, h);
-    h->removeCallback(cb);
+    return h->removeCallback(cb);
   }
   int32_t control(int32_t op, va_list ap) override {
     if (op == vpiFinish || op == vpiStop) {   // both halves end

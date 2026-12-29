@@ -80,6 +80,52 @@ void Sim::bindItem(uint32_t scope, uint32_t node) {
   }
 }
 
+// What the instructions from `from` on read: the operands of the statement they were made of (9.7.5).
+std::vector<uint32_t> Sim::readsOf(const Code& code, size_t from) const {
+  std::vector<uint32_t> objs;
+  for (size_t i = from; i < code.ins.size(); ++i) {
+    const Instr& in = code.ins[i];
+    switch (in.op) {
+      case SOp::Assign:
+      case SOp::AssignNB:
+      case SOp::ProcAssign:
+      case SOp::Force:
+        collectReads(in.b, objs);
+        collectLvalReads(in.a, objs);
+        break;
+      case SOp::Eval:
+      case SOp::JumpIfNot:
+      case SOp::RepeatBegin:
+      case SOp::Delay:
+      case SOp::WaitCond: collectReads(in.b, objs); break;
+      case SOp::AssignTemp: collectLvalReads(in.a, objs); break;
+      case SOp::Case:   // the selector; [n, (expression, target) ...]
+        collectReads(in.a, objs);
+        for (uint32_t k = 0; k < extra[in.b]; k += 2) collectReads(extra[in.b + 1 + k], objs);
+        break;
+      case SOp::SysTask:
+        for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + k], objs);
+        break;
+      case SOp::CallTask:   // [n, (port, argument) ...]
+        for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + 2 * k + 1], objs);
+        break;
+      default: break;
+    }
+  }
+  return objs;
+}
+
+// The event control of `@*`: a change of any of `objs` (9.7.5).
+void Sim::implicitEvents(uint32_t control, std::vector<uint32_t> objs, uint32_t node) {
+  std::ranges::sort(objs);
+  objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+  EventControl& c = eventControls[control];
+  for (uint32_t o : objs) {
+    c.items.push_back(EventItem{readExpr(o, node), 4});
+    c.deps.push_back({o});
+  }
+}
+
 void Sim::compileProcess(uint32_t scope, uint32_t node) {
   Code code;
   currentRoutine = kNone32;
@@ -97,136 +143,83 @@ void Sim::compileProcess(uint32_t scope, uint32_t node) {
         uint32_t wait = emit(code, SOp::WaitEvent, scope, node);
         uint32_t from = static_cast<uint32_t>(code.ins.size());
         compileStmt(scope, body, code);
-        code.ins[wait].a = compileEventControl(scope, ec, from | 0x80000000u);
-        // The implicit list is filled from what the statement reads.
-        if (ast.list(NodeId(ec)).empty()) {
-          std::vector<uint32_t> objs;
-          for (size_t i = from; i < code.ins.size(); ++i) {
-            const Instr& in = code.ins[i];
-            auto ex = [&](uint32_t e) { collectReads(e, objs); };
-            switch (in.op) {
-              case SOp::Assign:
-              case SOp::AssignNB:
-              case SOp::ProcAssign:
-              case SOp::Force:
-                ex(in.b);
-                collectLvalReads(in.a, objs);
-                break;
-              case SOp::Eval:
-              case SOp::JumpIfNot:
-              case SOp::RepeatBegin:
-              case SOp::Delay:
-              case SOp::WaitCond:
-                ex(in.b);
-                break;
-              case SOp::AssignTemp:
-                collectLvalReads(in.a, objs);
-                break;
-              case SOp::Case:
-                ex(in.a);
-                for (uint32_t k = 0; k < extra[in.b]; k += 2) ex(extra[in.b + 1 + k]);
-                break;
-              case SOp::SysTask:
-                for (uint32_t k = 0; k < extra[in.b]; ++k) ex(extra[in.b + 1 + k]);
-                break;
-              case SOp::CallTask: {
-                uint32_t nIn = extra[in.b];
-                for (uint32_t k = 0; k < nIn; ++k) ex(extra[in.b + 1 + 2 * k + 1]);
-                break;
-              }
-              default:
-                break;
-            }
-          }
-          std::sort(objs.begin(), objs.end());
-          objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
-          EventControl& c = eventControls[code.ins[wait].a];
-          for (uint32_t o : objs) {
-            c.items.push_back(EventItem{readExpr(o, node), 4});
-            c.deps.push_back({o});
-          }
-        }
+        code.ins[wait].a = compileEventControl(scope, ec);
+        if (ast.list(NodeId(ec)).empty()) implicitEvents(code.ins[wait].a, readsOf(code, from), node);
       } else {
         compileStmt(scope, body, code);
       }
       emit(code, SOp::Jump, scope, node, 0);
       break;
     }
-    case NodeKind::Declarator: {   // reg r = value;  (6.2.1: as if by an initial construct)
-      uint32_t nameTok = ast.mainToken(NodeId(node));
-      auto it = scopes[scope].names.find(tokSym(nameTok).v);
-      if (it == scopes[scope].names.end() || it->second.kind != Entity::Object) return;
-      const Object& o = objects[it->second.id];
-      LVal l;
-      l.op = LOp::Whole;
-      l.obj = it->second.id;
-      l.width = o.width;
-      l.isReal = o.kind == ObjKind::Real;
-      l.isString = o.kind == ObjKind::Var && o.var == VarType::String;
-      l.node = node;
-      const uint32_t value = ast.list(NodeId(node)).back();
-      if (kind(value) == NodeKind::AssignPattern || kind(value) == NodeKind::PatternRepeat) {   // Verilog-AMS 3.2, 4.2.14: an array, element by element
-        const std::vector<elab::Dim> dims = o.dims;
-        const std::string name(symText(o.name));
-        l.op = LOp::Elem;
-        std::vector<uint32_t> index(dims.size());
-        std::function<bool(uint32_t, size_t)> fill = [&](uint32_t pattern, size_t level) {
-          std::vector<uint32_t> items;
-          if (kind(pattern) == NodeKind::PatternRepeat) {
-            int64_t n = 0;
-            if (!constInt(scope, ast.lhs(NodeId(pattern)), n, "the count of an assignment pattern")) return false;
-            std::span<const uint32_t> one = ast.list(NodeId(ast.rhs(NodeId(pattern))));
-            if (n > 0 && static_cast<uint64_t>(n) * one.size() <= dims[level].size())
-              for (int64_t i = 0; i < n; ++i) items.insert(items.end(), one.begin(), one.end());
-          } else {
-            std::span<const uint32_t> all = ast.list(NodeId(pattern));
-            items.assign(all.begin(), all.end());
-          }
-          if (items.size() != dims[level].size()) {
-            err(DiagId::DigDeclRule, pattern).arg(name).arg("its assignment pattern has another number of elements than the array dimension, " + std::to_string(dims[level].size()) + " (LRM 4.2.14)");
-            return false;
-          }
-          for (size_t i = 0; i < items.size(); ++i) {
-            const int64_t at = dims[level].left + (dims[level].left <= dims[level].right ? 1 : -1) * static_cast<int64_t>(i);
-            index[level] = addConst(LogicVec::fromInt(32, at), true, items[i]);
-            const bool nested = kind(items[i]) == NodeKind::AssignPattern || kind(items[i]) == NodeKind::PatternRepeat;
-            if (nested != (level + 1 < dims.size())) {
-              err(DiagId::DigDeclRule, items[i]).arg(name).arg("its assignment pattern is not nested as the array has dimensions, " + std::to_string(dims.size()) + " (LRM 4.2.14)");
-              return false;
-            }
-            if (nested) {
-              if (!fill(items[i], level + 1)) return false;
-              continue;
-            }
-            Value v;
-            if (!l.isString && !constValue(scope, items[i], v, true)) {
-              err(DiagId::ConstNotConstant, items[i]).arg("the declaration assignment of a variable").label("a constant expression is required here (LRM 3.2)");
-              return false;
-            }
-            l.index = addExtra(index);
-            lvals.push_back(l);
-            const uint32_t to = static_cast<uint32_t>(lvals.size() - 1);
-            emit(code, SOp::Assign, scope, node, to, bindAssignRhs(scope, items[i], l.width, l.isReal, l.isString));
-          }
-          return true;
-        };
-        fill(value, 0);
-        emit(code, SOp::EndThread, scope, node);
-        break;
-      }
-      lvals.push_back(l);
-      uint32_t lval = static_cast<uint32_t>(lvals.size() - 1);
-      uint32_t expr = bindAssignRhs(scope, value, l.width, l.isReal, l.isString);
-      emit(code, SOp::Assign, scope, node, lval, expr);
+    case NodeKind::Declarator:   // reg r = value;  (6.2.1: as if by an initial construct)
+      compileInitialValue(scope, node, code);
       emit(code, SOp::EndThread, scope, node);
       break;
-    }
     default:
       return;
   }
   codes.push_back(std::move(code));
   processes.emplace_back(static_cast<uint32_t>(codes.size() - 1), scope);
   processIsAlways.push_back(always);
+}
+
+void Sim::compileInitialValue(uint32_t scope, uint32_t node, Code& code) {
+  auto it = scopes[scope].names.find(tokSym(ast.mainToken(NodeId(node))).v);
+  if (it == scopes[scope].names.end() || it->second.kind != Entity::Object) return;
+  const uint32_t obj = it->second.id, value = ast.list(NodeId(node)).back();
+  if (kind(value) == NodeKind::AssignPattern || kind(value) == NodeKind::PatternRepeat) {
+    std::vector<uint32_t> index(objects[obj].dims.size());
+    assignPattern(scope, node, value, obj, index, 0, code);
+    return;
+  }
+  const uint32_t to = wholeLval(obj, node);
+  emit(code, SOp::Assign, scope, node, to, bindAssignRhs(scope, value, lvals[to].width, lvals[to].isReal, lvals[to].isString));
+}
+
+// Verilog-AMS 3.2, 4.2.14: the elements of array `obj` below index[0, level) from an assignment pattern, one assignment
+// each. False after an error.
+bool Sim::assignPattern(uint32_t scope, uint32_t node, uint32_t pattern, uint32_t obj, std::vector<uint32_t>& index, size_t level, Code& code) {
+  const elab::Dim dim = objects[obj].dims[level];
+  const std::string name(symText(objects[obj].name));
+  std::vector<uint32_t> items;
+  if (kind(pattern) == NodeKind::PatternRepeat) {
+    int64_t n = 0;
+    if (!constInt(scope, ast.lhs(NodeId(pattern)), n, "the count of an assignment pattern")) return false;
+    std::span<const uint32_t> one = ast.list(NodeId(ast.rhs(NodeId(pattern))));
+    if (n > 0 && n <= dim.size() && static_cast<uint64_t>(n) * one.size() <= dim.size())
+      for (int64_t i = 0; i < n; ++i) items.insert(items.end(), one.begin(), one.end());
+  } else {
+    std::span<const uint32_t> all = ast.list(NodeId(pattern));
+    items.assign(all.begin(), all.end());
+  }
+  if (items.size() != dim.size()) {
+    err(DiagId::DigDeclRule, pattern).arg(name).arg("its assignment pattern has another number of elements than the array dimension, " + std::to_string(dim.size()) + " (LRM 4.2.14)");
+    return false;
+  }
+  const size_t dims = index.size();
+  for (size_t i = 0; i < items.size(); ++i) {
+    const int64_t at = dim.left + (dim.left <= dim.right ? 1 : -1) * static_cast<int64_t>(i);
+    index[level] = addConst(LogicVec::fromInt(32, at), true, items[i]);
+    const bool nested = kind(items[i]) == NodeKind::AssignPattern || kind(items[i]) == NodeKind::PatternRepeat;
+    if (nested != (level + 1 < dims)) {
+      err(DiagId::DigDeclRule, items[i]).arg(name).arg("its assignment pattern is not nested as the array has dimensions, " + std::to_string(dims) + " (LRM 4.2.14)");
+      return false;
+    }
+    if (nested) {
+      if (!assignPattern(scope, node, items[i], obj, index, level + 1, code)) return false;
+      continue;
+    }
+    const uint32_t to = wholeLval(obj, node);
+    Value v;
+    if (!lvals[to].isString && !constValue(scope, items[i], v, true)) {
+      err(DiagId::ConstNotConstant, items[i]).arg("the declaration assignment of a variable").label("a constant expression is required here (LRM 3.2)");
+      return false;
+    }
+    lvals[to].op = LOp::Elem;
+    lvals[to].index = addExtra(index);
+    emit(code, SOp::Assign, scope, node, to, bindAssignRhs(scope, items[i], lvals[to].width, lvals[to].isReal, lvals[to].isString));
+  }
+  return true;
 }
 
 void Sim::compileRoutine(uint32_t rid) {
@@ -270,8 +263,8 @@ bool Sim::continuousInFunction(uint32_t node) {
   return inFunction;
 }
 
-// @(a or posedge b), @*, @name. `stmtForStar` is unused for an explicit list.
-uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node, uint32_t) {
+// @(a or posedge b), @name; of @* the list is empty: implicitEvents.
+uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node) {
   EventControl ec;
   for (uint32_t item : ast.list(NodeId(node))) {
     if (kind(item) != NodeKind::EventExpr) continue;
@@ -389,51 +382,8 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       uint32_t wait = emit(code, SOp::WaitEvent, scope, node);
       uint32_t from = static_cast<uint32_t>(code.ins.size());
       compileStmt(scope, ast.rhs(NodeId(node)), code);
-      code.ins[wait].a = compileEventControl(scope, ecNode, 0);
-      if (ast.list(NodeId(ecNode)).empty()) {   // @*: what the statement reads
-        std::vector<uint32_t> objs;
-        for (size_t i = from; i < code.ins.size(); ++i) {
-          const Instr& in = code.ins[i];
-          switch (in.op) {
-            case SOp::Assign:
-            case SOp::AssignNB:
-            case SOp::ProcAssign:
-            case SOp::Force:
-              collectReads(in.b, objs);
-              collectLvalReads(in.a, objs);
-              break;
-            case SOp::Eval:
-            case SOp::JumpIfNot:
-            case SOp::RepeatBegin:
-            case SOp::Delay:
-            case SOp::WaitCond:
-              collectReads(in.b, objs);
-              break;
-            case SOp::AssignTemp:
-              collectLvalReads(in.a, objs);
-              break;
-            case SOp::Case:
-              collectReads(in.a, objs);
-              for (uint32_t k = 0; k < extra[in.b]; k += 2) collectReads(extra[in.b + 1 + k], objs);
-              break;
-            case SOp::SysTask:
-              for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + k], objs);
-              break;
-            case SOp::CallTask:
-              for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + 2 * k + 1], objs);
-              break;
-            default:
-              break;
-          }
-        }
-        std::sort(objs.begin(), objs.end());
-        objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
-        EventControl& c = eventControls[code.ins[wait].a];
-        for (uint32_t o : objs) {
-          c.items.push_back(EventItem{readExpr(o, node), 4});
-          c.deps.push_back({o});
-        }
-      }
+      code.ins[wait].a = compileEventControl(scope, ecNode);
+      if (ast.list(NodeId(ecNode)).empty()) implicitEvents(code.ins[wait].a, readsOf(code, from), node);
       break;
     }
     case NodeKind::Wait: {
@@ -654,14 +604,14 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
       break;
     }
     case NodeKind::EventControl:
-      tk = 2, a = compileEventControl(scope, timing, 0);
+      tk = 2, a = compileEventControl(scope, timing);
       for (const EventItem& it : eventControls[a].items)
         if (readsAutomatic(it.expr))
           err(DiagId::DigNotAllowed, timing).arg("an intra-assignment event control that reads an automatic variable").arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
       break;
     case NodeKind::RepeatEvent: {
       uint32_t count = noString(bindSelf(scope, ast.lhs(NodeId(timing)), false), "as a number");
-      tk = 3, a = compileEventControl(scope, ast.rhs(NodeId(timing)), 0), b = exprs[count].isReal() ? count : finish(count);
+      tk = 3, a = compileEventControl(scope, ast.rhs(NodeId(timing))), b = exprs[count].isReal() ? count : finish(count);
       break;
     }
     default:
@@ -673,17 +623,7 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
     std::vector<uint32_t> objs;
     collectReads(e, objs);
     collectLvalReads(l, objs);
-    std::sort(objs.begin(), objs.end());
-    objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
-    EventControl& c = eventControls[a];
-    for (uint32_t o : objs) {
-      c.items.push_back(EventItem{readExpr(o, node), 4});
-      c.deps.push_back({o});
-    }
-  }
-  if (nb) {
-    emit(code, SOp::AssignNB, scope, node, l, e, addExtra({tk, a, b}));
-    return;
+    implicitEvents(a, std::move(objs), node);
   }
   emit(code, SOp::Eval, scope, node, 0, e);
   if (tk == 1) {

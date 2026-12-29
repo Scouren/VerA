@@ -44,12 +44,11 @@ bool Sim::VpiHost::iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
         for (vpi::Systf& f : V().systfs()) out.push_back(f.handle);
         return true;
       case vpiCallback:   // 26.6.39: the callbacks related to no object and no time queue
-        for (size_t i = 0; i < V().callbackCount(); ++i) {
-          vpi::Callback* cb = V().callback(static_cast<uint32_t>(i));
-          if (cb->removed || isTimeReason(cb->data.reason)) continue;
-          if (cb->data.obj && !isActionReason(cb->data.reason)) continue;
-          out.push_back(cb->handle);
-        }
+        V().eachCallback([&](vpi::Callback& cb) {
+          if (vpi::isTimeReason(cb.data.reason)) return;
+          if (cb.data.obj && !vpi::isActionReason(cb.data.reason)) return;
+          out.push_back(cb.handle);
+        });
         return true;
       case vpiTimeQueue: {   // the future times that hold events or time callbacks
         std::set<uint64_t> times;
@@ -75,22 +74,20 @@ bool Sim::VpiHost::iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
       for (auto* m : {&atStart, &readWrite, &nbaSynch, &atEnd, &readOnly})
         for (auto& [t, id] : *m)
           if (t > s.now && !V().callback(id)->removed) next = std::min(next, t);
-      for (size_t i = 0; i < V().callbackCount(); ++i) {
-        vpi::Callback* cb = V().callback(static_cast<uint32_t>(i));
-        if (cb->removed || !isTimeReason(cb->data.reason)) continue;
-        if (cb->data.reason == cbNextSimTime ? ref->a == next : cb->when == ref->a) out.push_back(cb->handle);
-      }
+      V().eachCallback([&](vpi::Callback& cb) {
+        if (!vpi::isTimeReason(cb.data.reason)) return;
+        if (cb.data.reason == cbNextSimTime ? ref->a == next : cb.when == ref->a) out.push_back(cb.handle);
+      });
       return true;
     }
-    for (size_t i = 0; i < V().callbackCount(); ++i) {
-      vpi::Callback* cb = V().callback(static_cast<uint32_t>(i));
-      if (cb->removed || isTimeReason(cb->data.reason) || isActionReason(cb->data.reason) || !cb->data.obj) continue;
-      Obj* target = V().obj(cb->data.obj);
-      if (compare(target, ref)) out.push_back(cb->handle);
+    V().eachCallback([&](vpi::Callback& cb) {
+      if (vpi::isTimeReason(cb.data.reason) || vpi::isActionReason(cb.data.reason) || !cb.data.obj) return;
+      Obj* target = V().obj(cb.data.obj);
+      if (compare(target, ref)) out.push_back(cb.handle);
       // A cbStmt on a module is a callback on every statement in it (27.33.1.1).
-      else if (cb->data.reason == cbStmt && isStmt(ref) && target->type == vpiModule && target->a == moduleOf(static_cast<uint32_t>(ref->b)))
-        out.push_back(cb->handle);
-    }
+      else if (cb.data.reason == cbStmt && isStmt(ref) && target->type == vpiModule && target->a == moduleOf(static_cast<uint32_t>(ref->b)))
+        out.push_back(cb.handle);
+    });
     return true;
   }
   if (isStmt(ref)) return stmtIterate(type, ref, out);
@@ -208,7 +205,7 @@ bool Sim::VpiHost::iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
     case vpiSysTaskCall:
     case vpiSysFuncCall: {
       if (type != vpiArgument) return fail("VPI-REL", "vpi_iterate: a system task or function call iterates vpiArgument");
-      if (ref->c == 2) {
+      if (ref->c == kBuiltinCall) {
         const Expr& x = s.exprs[ref->a];
         for (uint32_t i = 0; i < s.extra[x.b]; ++i) out.push_back(exprHandle(s.extra[x.b + 1 + i], static_cast<uint32_t>(ref->b)));
         return true;
@@ -216,7 +213,7 @@ bool Sim::VpiHost::iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
       const Site& st = sites[ref->a];
       for (uint32_t i = 0; i < s.extra[st.args]; ++i) {
         uint32_t e = s.extra[st.args + 1 + i];
-        if (s.exprs[e].op == EOp::Empty) out.push_back(make(vpiOperation, e, st.scope, 1));
+        if (s.exprs[e].op == EOp::Empty) out.push_back(make(vpiOperation, e, st.scope, kExpr));
         else out.push_back(exprHandle(e, st.scope));
       }
       return true;
@@ -244,34 +241,34 @@ bool Sim::VpiHost::iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
 
 bool Sim::VpiHost::operands(Obj* ref, std::vector<Obj*>& out) {
   uint32_t scope = static_cast<uint32_t>(ref->b);
-  if (ref->c == 9) {
+  if (ref->c == kEdge) {
     out.push_back(nodeExpr(scope, s.ast.lhs(NodeId(ref->a))));
     return true;
   }
-  if (ref->c == 10) {
+  if (ref->c == kEventOr) {
     for (uint32_t ev : s.ast.list(NodeId(ref->a))) out.push_back(eventExpr(ev, scope));
     return true;
   }
-  if (ref->type == vpiOperation && ref->c == 11) {   // the delays of a primitive or continuous assignment
+  if (ref->type == vpiOperation && ref->c == kDelays) {   // the delays of a primitive or continuous assignment
     auto [d, n, sc] = delaysOf(static_cast<uint32_t>(ref->b), static_cast<uint32_t>(ref->a));
     for (uint8_t i = 0; i < n; ++i) out.push_back(exprHandle(d[i], sc));
     return true;
   }
-  if (ref->type == vpiOperation && ref->c == 13) {   // the delays of a module path
+  if (ref->type == vpiOperation && ref->c == kPathDelays) {   // the delays of a module path
     for (uint32_t d : s.ast.list(NodeId(ref->a))) out.push_back(delayExpr(scope, d));
     return true;
   }
-  if (ref->type == vpiOperation && ref->c == 14) {   // the limits of a timing check
+  if (ref->type == vpiOperation && ref->c == kCheckLimits) {   // the limits of a timing check
     for (uint32_t d : tchkLimits(s.timingChecks[ref->a])) out.push_back(delayExpr(scope, d));
     return true;
   }
-  if (ref->type == vpiOperation && ref->c == 3) {   // the connections of a module array
+  if (ref->type == vpiOperation && ref->c == kArrayPorts) {   // the connections of a module array
     uint32_t first = static_cast<uint32_t>(ref->a);
     for (const elab::PortBinding& pb : s.scopes[first].bindings)
       if (pb.actual) out.push_back(nodeExpr(s.scopes[first].parent, pb.actual));
     return true;
   }
-  if (ref->type == vpiOperation && ref->c == 4) {   // a concatenation as a target
+  if (ref->type == vpiOperation && ref->c == kTargetConcat) {   // a concatenation as a target
     const LVal& l = s.lvals[ref->a];
     for (uint32_t i = 0; i < s.extra[l.a]; ++i) out.push_back(lvalHandle(s.extra[l.a + 1 + i], scope));
     return true;

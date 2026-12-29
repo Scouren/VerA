@@ -253,7 +253,7 @@ void Kernel::changed(uint32_t obj, uint32_t elem, uint64_t mask) {
   if (elaborating || cycle.dry) return;
   if (quiet_ && notifyPlain(obj)) return;
   notify(obj, elem, mask);
-  if (vpiWatching) vpiChanged(obj);
+  if (vpiWatching) vpiChanged(obj, elem);
 }
 
 // ---- functions (10.4) -----------------------------------------------------------------------------------

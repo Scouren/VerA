@@ -63,6 +63,28 @@ struct Sim::VpiHost final : vpi::Host {
   explicit VpiHost(Sim& sim) : s(sim) {}
   Obj* make(int32_t type, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0) { return V().make(type, a, b, c); }
 
+  // c of a handle that is no declared object and no port: what its a and b are.
+  enum Kind : uint64_t {
+    kExpr = 1,           // an expression: a = bound expression, b = its scope
+    kBuiltinCall = 2,    // a call of a built-in system function: as kExpr
+    kArrayPorts = 3,     // vpiOperation: the connections of a module array: a = its first element
+    kTargetConcat = 4,   // vpiOperation: a concatenation that is assigned: a = Sim::lvals index
+    // a = syntax node, b = scope (isSyntax):
+    kStmt = 5,           // a statement
+    kAlwaysCtl = 6,      // the event control of an `always`: a = the AlwaysBlock
+    kAssignTiming = 8,   // the delay, event or repeat control inside an assignment
+    kEdge = 9,           // `posedge e`: a = its EventExpr
+    kEventOr = 10,       // `e1 or e2`: a = the EventControl
+    // vpiOperation, a list:
+    kDelays = 11,        // the delays of a primitive, assignment or net: a = its index, b = which (delaysOf)
+    kPrimPorts = 12,     // the connections of an array of primitives: a = syntax node, b = scope
+    kPathDelays = 13,    // the delays of a module path: a = syntax node, b = scope
+    kCheckLimits = 14,   // the limits of a timing check: a = Sim::timingChecks index
+    kUdp = 30,           // of a UDP definition
+    kModIo = 31,         // of a task or function
+    kEvSel = uint64_t(1) << 40,   // `-> arr[i]` (vpiNamedEvent): a = the reference's node, b = scope; its element is found when it is put
+  };
+
   // ---- System task and function calls (digital_vpi.cpp) --------------------------------------------------------------
   struct Site {
     uint32_t scope = 0, node = 0, systf = 0;
@@ -182,11 +204,10 @@ struct Sim::VpiHost final : vpi::Host {
 
   // ---- Statements (digital_vpi_statements.cpp) -----------------------------------------------------------------------
   // Statements (26.6.27-26.6.38), on the syntax tree: a = node, b = scope, c = kStmt
-  static constexpr uint64_t kStmt = 5, kAlwaysCtl = 6;
   // c tags a handle's kind, except on nets and variables, where c is an element + 1.
   // A handle of a syntax node: a statement, a timing control (6, 7, 8) or an event expression (9, 10).
   // (c of a port's bit is the bit.)
-  bool isSyntax(const Obj* o) const { return o->c >= kStmt && o->c <= 10 && !isObjType(o->type) && o->type != vpiPortBit; }
+  bool isSyntax(const Obj* o) const { return o->c >= kStmt && o->c <= kEventOr && !isObjType(o->type) && o->type != vpiPortBit; }
   bool isStmt(const Obj* o) const { return isSyntax(o) && o->c <= kAlwaysCtl; }
   uint32_t blockScope(uint32_t node, uint32_t inScope) const;
   Obj* stmtHandle(uint32_t node, uint32_t scope);
@@ -201,7 +222,6 @@ struct Sim::VpiHost final : vpi::Host {
   // Event references of event statements (26.6.11, 26.6.27): `-> name`, `-> arr[k]` with
   // constant indices (the element itself), `-> arr[expr]` (an event select: vpiNamedEvent
   // a = the reference's node, b = scope, c = kEvSel; its element is found when it is put)
-  static constexpr uint64_t kEvSel = uint64_t(1) << 40;
   bool isEvSel(const Obj* o) const { return o->type == vpiNamedEvent && o->c == kEvSel; }
   uint32_t eventBase(uint32_t node, std::vector<uint32_t>& idx) const;
   Obj* eventRef(uint32_t scope, uint32_t node);
@@ -294,7 +314,6 @@ struct Sim::VpiHost final : vpi::Host {
   // ---- Primitives and UDP definitions (digital_vpi_primitives.cpp) ---------------------------------------------------
   // UDP definitions (26.6.14): vpiUdpDefn a = udp; vpiTableEntry a = udp, b = row;
   // vpiIODecl a = udp, b = port, c = kUdp; vpiInitial a = udp, c = kUdp
-  static constexpr uint64_t kUdp = 30, kModIo = 31;
   bool isUdpObj(Obj* o) const;
   bool udpHandle(int32_t type, Obj* ref, Obj*& out);
   bool udpIterate(int32_t type, Obj* ref, std::vector<Obj*>& out);
@@ -400,7 +419,13 @@ struct Sim::VpiHost final : vpi::Host {
   void endPut(Put& p);
   bool read(Obj* o, Value& v, bool& isSigned, int32_t& kind);
   static int32_t scalarOf(Bit b) { return b == Bit::Zero ? vpi0 : b == Bit::One ? vpi1 : b == Bit::Z ? vpiZ : vpiX; }
-  bool format(const Value& v, bool isSigned, int32_t kind, p_vpi_value out, bool cbMemory, uint64_t strengthKey);
+  // Where the strengths of a handle's value are (Sim::netStrength): a net, or a port that is one; false: it is none.
+  struct NetBits {
+    uint32_t net = 0, elem = 0, first = 0;
+    bool whole = true;   // all its bits, or the one at `first`
+  };
+  bool netBits(const Obj* o, NetBits& n) const;
+  bool format(const Value& v, bool isSigned, int32_t kind, p_vpi_value out, bool cbMemory, const Obj* of);
   void getValue(Obj* o, p_vpi_value out) override;
   bool convert(p_vpi_value in, uint32_t width, bool toReal, bool isSigned, Value& v, bool vectorTarget);
   uint64_t after(uint64_t ticks) const { return ticks > UINT64_MAX - s.now ? UINT64_MAX : s.now + ticks; }   // time does not wrap
@@ -414,15 +439,23 @@ struct Sim::VpiHost final : vpi::Host {
   int32_t timePrecision() override { return s.precision; }
 
   // ---- Callbacks (digital_vpi_callbacks.cpp) -------------------------------------------------------------------------
+  // A value-change callback: what it is on, and the value it has seen.
   struct Watch {
-    uint32_t cb;
-    Obj* obj;
+    uint32_t cb = kNone32;               // kNone32: removed
+    Obj* obj = nullptr;
+    std::vector<uint32_t> on;            // the declarations looked at: the object's, or those an expression is made of
     Value last;
     bool hasLast = false, hasStrength = false;
-    std::vector<uint8_t> strength;   // format vpiStrengthVal: a change of strength alone counts, too (27.33.1)
-    std::vector<Value> elems;   // an array: every element as last seen
+    std::vector<uint8_t> strength;       // format vpiStrengthVal: a change of strength alone counts, too (27.33.1)
+    std::vector<Value> elems;            // an array: every element as last seen
   };
-  std::unordered_map<uint32_t, std::vector<Watch>> watches;   // declaration -> value-change callbacks
+  std::vector<Watch> watches;
+  std::vector<uint32_t> freeWatches;
+  std::vector<std::vector<std::pair<uint32_t, uint32_t>>> watching;   // declaration -> (watch, its callback)
+  void watch(vpi::Callback& cb, Obj* obj, std::vector<uint32_t> on);
+  void valueChanged(uint32_t number, uint32_t decl, uint32_t elem);
+  void fireChange(vpi::Callback& cb, Obj* what, Obj* reported, int32_t index, const Value& now, bool isSigned, int32_t kind);
+  void eventStatementsDone();
   std::unordered_map<uint32_t, std::vector<uint32_t>> eventStmtCbs;   // `->` statement node -> its cbValueChange callbacks
   std::multimap<uint64_t, uint32_t> atStart, readWrite, nbaSynch, atEnd, readOnly;   // due time -> callback
   std::vector<std::pair<uint32_t, uint64_t>> nextTime;   // cbNextSimTime: (callback, time it was registered at)
@@ -431,8 +464,12 @@ struct Sim::VpiHost final : vpi::Host {
   std::unordered_map<uint32_t, std::vector<uint32_t>> moduleStmtCbs;   // module scope -> cbStmt callbacks of every statement in it
   std::vector<std::pair<uint32_t, uint32_t>> pendingEventStmts;   // about to run: their callbacks come after the event (vpiChanged)
   bool inReadOnly = false, inAtStart = false;
-  static bool isTimeReason(int32_t r);
-  static bool isActionReason(int32_t r);
+  struct Moment {
+    s_vpi_time time{};
+    bool given = false;
+    const s_vpi_time* get() const { return given ? &time : nullptr; }
+  };
+  Moment momentOf(const vpi::Callback& cb, uint32_t scope, bool always);
   // A force, release, assign or deassign of object `target` (a statement's, or `stmt`
   // NULL: vpi_put_value's) has happened: the callbacks of `reason` on it or on NULL.
   // The force and procedural assign statements in effect, by target (26.6.6 i-j, 26.6.23):
@@ -445,8 +482,8 @@ struct Sim::VpiHost final : vpi::Host {
   Obj* overrideTarget(Obj* stmt);
   std::vector<uint8_t> strengthOfWatch(Obj* o) const;
   bool addCallback(vpi::Callback& cb) override;
-  void removeCallback(vpi::Callback& cb) override;
-  void fireTimed(std::multimap<uint64_t, uint32_t>& m, uint64_t upTo, bool exact);
+  bool removeCallback(vpi::Callback& cb) override;
+  bool fireTimed(std::multimap<uint64_t, uint32_t>& due);
 
   // ---- vpi_control, files (digital_vpi.cpp) --------------------------------------------------------------------------
   int32_t control(int32_t op, va_list ap) override;

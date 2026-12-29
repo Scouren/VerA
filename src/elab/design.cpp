@@ -1,6 +1,9 @@
 // Name lookup in the elaborated design (elab/design.h).
 #include "vams/elab/design.h"
 
+#include <algorithm>
+#include <numeric>
+
 namespace vams::elab {
 
 Entity Design::lookupLexical(uint32_t scope, Symbol name, uint32_t* foundScope) const {
@@ -33,9 +36,13 @@ uint32_t Design::upwardScope(uint32_t scope, Symbol name) const {
 }
 
 uint32_t Design::findScope(std::string_view path) const {
-  for (uint32_t i = 0; i < scopes.size(); ++i)
-    if (scopes[i].path == path) return i;
-  return kNone32;
+  if (scopeByPath_.size() != scopes.size()) {   // asked for the first time, or the design has grown since
+    scopeByPath_.resize(scopes.size());
+    std::iota(scopeByPath_.begin(), scopeByPath_.end(), 0u);
+    std::ranges::stable_sort(scopeByPath_, {}, [&](uint32_t s) -> std::string_view { return scopes[s].path; });
+  }
+  const auto at = std::ranges::lower_bound(scopeByPath_, path, {}, [&](uint32_t s) -> std::string_view { return scopes[s].path; });
+  return at != scopeByPath_.end() && scopes[*at].path == path ? *at : kNone32;
 }
 
 // The declarations an expression reads (for @*, continuous assignments, waits).

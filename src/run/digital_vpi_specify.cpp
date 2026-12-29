@@ -143,7 +143,7 @@ bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
       if (type == vpiModDataPathIn) return out = pathShape(p.node).data ? make(vpiPathTerm, ref->a, 0, 3) : nullptr, true;
       if (type == vpiDelay) {   // the delay as written: its first value (Table 14-3 orders the rest)
         std::span<const uint32_t> list = s.ast.list(NodeId(p.delayNode));
-        if (list.size() > 1) return out = make(vpiOperation, p.delayNode, p.scope, 13), true;   // 26.3.4: a vpiListOp
+        if (list.size() > 1) return out = make(vpiOperation, p.delayNode, p.scope, kPathDelays), true;   // 26.3.4: a vpiListOp
         return out = list.empty() ? nullptr : delayExpr(p.scope, list[0]), true;
       }
       return false;
@@ -168,7 +168,7 @@ bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
       if (type == vpiTchkDataTerm) return out = sh.data ? make(vpiTchkTerm, ref->a, 2) : nullptr, true;
       if (type == vpiDelay) {   // the limits as written (26.3.4)
         std::vector<uint32_t> l = tchkLimits(t);
-        if (l.size() > 1) return out = make(vpiOperation, ref->a, t.scope, 14), true;
+        if (l.size() > 1) return out = make(vpiOperation, ref->a, t.scope, kCheckLimits), true;
         return out = l.empty() ? nullptr : delayExpr(t.scope, l[0]), true;
       }
       if (type == vpiTchkNotifier) return out = sh.notifier ? nodeExpr(t.scope, sh.notifier) : nullptr, true;

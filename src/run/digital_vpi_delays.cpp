@@ -62,7 +62,7 @@ Obj* Sim::VpiHost::delayHandle(uint32_t kind, uint32_t i) {
   auto [d, n, sc] = delaysOf(kind, i);
   if (n == 0) return nullptr;
   if (n == 1) return exprHandle(d[0], sc);
-  return make(vpiOperation, i, kind, 11);
+  return make(vpiOperation, i, kind, kDelays);
 }
 
 uint64_t Sim::VpiHost::ticksOf(const s_vpi_time* t, uint32_t scope) {

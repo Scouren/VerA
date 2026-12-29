@@ -3,18 +3,17 @@
 
 namespace vams::dig {
 
-// Callbacks (27.33)
-bool Sim::VpiHost::isTimeReason(int32_t r) {
-  return r == cbAtStartOfSimTime || r == cbReadWriteSynch || r == cbReadOnlySynch || r == cbNextSimTime || r == cbAfterDelay || r == cbNBASynch || r == cbAtEndOfSimTime;
+// The time a callback reports: the present one in the unit of `scope`, in the form it was registered with. Nothing with
+// vpiSuppressTime, nor without a time structure unless the reason gives one all the same (`always`).
+Sim::VpiHost::Moment Sim::VpiHost::momentOf(const vpi::Callback& cb, uint32_t scope, bool always) {
+  Moment m;
+  m.given = cb.hasTime ? cb.time.type != vpiSuppressTime : always;
+  m.time.type = cb.hasTime && cb.time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
+  fillTime(m.time, s.now, scope);
+  return m;
 }
 
-// 27.33.3: simulator actions and features, found by NULL
-bool Sim::VpiHost::isActionReason(int32_t r) {
-  return r == cbEndOfCompile || r == cbStartOfSimulation || r == cbEndOfSimulation || r == cbError || r == cbTchkViolation || r == cbStartOfSave ||
-         r == cbEndOfSave || r == cbStartOfRestart || r == cbEndOfRestart || r == cbStartOfReset || r == cbEndOfReset || r == cbEnterInteractive ||
-         r == cbExitInteractive || r == cbInteractiveScopeChange || r == cbUnresolvedSystf || r == cbPLIError || r == cbSignal;
-}
-
+// ---- actions of the run's statements (27.33.1, 27.33.3) --------------------------------------------------
 bool Sim::VpiHost::stmtReads(Obj* stmt, uint32_t id) {
   uint32_t node = static_cast<uint32_t>(stmt->a), scope = static_cast<uint32_t>(stmt->b);
   uint32_t rhs = s.ast.rhs(NodeId(node));
@@ -50,57 +49,47 @@ void Sim::VpiHost::overrideDone(int32_t reason, Obj* stmt, Obj* what) {
     }
   }
   Vpi& v = V();
-  for (size_t i = 0; i < v.callbackCount(); ++i) {
-    vpi::Callback* cb = v.callback(static_cast<uint32_t>(i));
-    if (!cb || cb->removed || cb->data.reason != reason) continue;
-    Obj* on = cb->data.obj ? v.obj(cb->data.obj) : nullptr;
-    if (on && (target == kNone32 || s.rep(static_cast<uint32_t>(on->a)) != s.rep(target))) continue;
-    if (on && ((on->c && what->c && on->c != what->c) || (on->b && what->b && on->b != what->b))) continue;   // another element or bit
-    s_vpi_time t{};
-    s_vpi_time* tp = nullptr;
-    uint32_t scope = target == kNone32 ? kNone32 : s.objects[target].scope;
-    if (!cb->hasTime || cb->time.type != vpiSuppressTime) {
-      t.type = cb->hasTime && cb->time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
-      fillTime(t, s.now, scope);
-      tp = &t;
-    }
+  v.eachCallback([&](vpi::Callback& cb) {
+    if (cb.data.reason != reason) return;
+    Obj* on = cb.data.obj ? v.obj(cb.data.obj) : nullptr;
+    if (on && (target == kNone32 || s.rep(static_cast<uint32_t>(on->a)) != s.rep(target))) return;
+    if (on && ((on->c && what->c && on->c != what->c) || (on->b && what->b && on->b != what->b))) return;   // another element or bit
+    const Moment at = momentOf(cb, target == kNone32 ? kNone32 : s.objects[target].scope, true);
     s_vpi_value val{};
     s_vpi_value* vp = nullptr;
-    if (target != kNone32 && cb->hasValue && cb->value.format != vpiSuppressVal) {   // the resultant value of the target
-      val.format = cb->value.format;
+    if (target != kNone32 && cb.hasValue && cb.value.format != vpiSuppressVal) {   // the resultant value of the target
+      val.format = cb.value.format;
       v.clearError();
       getValue(what, &val);
       if (!v.hasError()) vp = &val;
       v.clearError();
     }
-    v.fire(*cb, stmt ? stmt : what, tp, vp);
-  }
+    v.fire(cb, stmt ? stmt : what, at.get(), vp);
+  });
 }
 
 void Sim::VpiHost::scopeDisabled(uint32_t scope, Obj* stmt) {
   Vpi& v = V();
-  for (size_t i = 0; i < v.callbackCount(); ++i) {
-    vpi::Callback* cb = v.callback(static_cast<uint32_t>(i));
-    if (!cb || cb->removed || cb->data.reason != cbDisable) continue;
-    Obj* on = cb->data.obj ? v.obj(cb->data.obj) : nullptr;
-    if (on && on->a != scope) continue;
+  v.eachCallback([&](vpi::Callback& cb) {
+    if (cb.data.reason != cbDisable) return;
+    Obj* on = cb.data.obj ? v.obj(cb.data.obj) : nullptr;
+    if (on && on->a != scope) return;
     s_vpi_time t{};
     t.type = vpiSimTime;
     fillTime(t, s.now, scope);
-    v.fire(*cb, stmt ? stmt : scopeHandle(scope), &t, nullptr);
-  }
+    v.fire(cb, stmt ? stmt : scopeHandle(scope), &t, nullptr);
+  });
 }
 
 void Sim::VpiHost::tchkViolated(uint32_t id) {
   Vpi& v = V();
-  for (size_t i = 0; i < v.callbackCount(); ++i) {
-    vpi::Callback* cb = v.callback(static_cast<uint32_t>(i));
-    if (!cb || cb->removed || cb->data.reason != cbTchkViolation) continue;
+  v.eachCallback([&](vpi::Callback& cb) {
+    if (cb.data.reason != cbTchkViolation) return;
     s_vpi_time t{};
     t.type = vpiSimTime;
     fillTime(t, s.now, s.timingChecks[id].scope);
-    v.fire(*cb, make(vpiTchk, id), &t, nullptr);
-  }
+    v.fire(cb, make(vpiTchk, id), &t, nullptr);
+  });
 }
 
 // The object a procedural assign/force/deassign/release statement targets (of a select its whole vector or array);
@@ -113,11 +102,12 @@ Obj* Sim::VpiHost::overrideTarget(Obj* stmt) {
 }
 
 std::vector<uint8_t> Sim::VpiHost::strengthOfWatch(Obj* o) const {
-  if (!isObject(o) || s.objects[o->a].kind != ObjKind::Net) return {};
-  auto it = s.netStrength.find((uint64_t(s.rep(static_cast<uint32_t>(o->a))) << 32) | (o->c ? o->c - 1 : 0));
+  NetBits n;
+  if (!netBits(o, n)) return {};
+  auto it = s.netStrength.find((uint64_t(n.net) << 32) | n.elem);
   if (it == s.netStrength.end()) return {};
-  if (o->b) return o->b <= it->second.size() ? std::vector<uint8_t>{it->second[o->b - 1]} : std::vector<uint8_t>{};
-  return it->second;
+  if (n.whole) return it->second;
+  return n.first < it->second.size() ? std::vector<uint8_t>{it->second[n.first]} : std::vector<uint8_t>{};
 }
 
 bool Sim::VpiHost::addCallback(vpi::Callback& cb) {
@@ -168,35 +158,8 @@ bool Sim::VpiHost::addCallback(vpi::Callback& cb) {
       } else {
         return fail("VPI-ARG", "vpi_register_cb: cbValueChange takes an expression, a terminal, a continuous assignment, a named event or an event statement");
       }
-      Watch w;
-      w.cb = cb.id;
-      w.obj = V().make(obj->type, obj->a, obj->b, obj->c);
-      bool sg;
-      int32_t k;
-      if (isArray(w.obj)) {
-        for (uint32_t e = 0; e < s.objects[w.obj->a].count; ++e) {
-          Obj el = *w.obj;
-          el.type = elemType(static_cast<uint32_t>(w.obj->a));
-          el.c = e + 1;
-          Value ev;
-          read(&el, ev, sg, k);
-          w.elems.push_back(ev);
-        }
-        w.hasLast = true;
-      } else {
-        w.hasLast = read(w.obj, w.last, sg, k);
-      }
-      V().clearError();
-      if (cb.hasValue && cb.value.format == vpiStrengthVal) w.strength = strengthOfWatch(w.obj), w.hasStrength = true;
-      s.vpiWatching = true;
-      if (over.empty()) {
-        watches[id].push_back(std::move(w));
-        return true;
-      }
-      for (uint32_t& x : over) x = s.rep(x);
-      std::ranges::sort(over);
-      over.erase(std::unique(over.begin(), over.end()), over.end());
-      for (uint32_t x : over) watches[x].push_back(w);
+      if (over.empty()) over.push_back(id);
+      watch(cb, obj, std::move(over));
       return true;
     }
     case cbNBASynch:
@@ -253,127 +216,144 @@ bool Sim::VpiHost::addCallback(vpi::Callback& cb) {
   }
 }
 
-void Sim::VpiHost::removeCallback(vpi::Callback& cb) {
-  for (auto& [id, list] : watches) std::erase_if(list, [&](const Watch& w) { return w.cb == cb.id; });
-  for (auto* m : {&stmtCbs, &moduleStmtCbs, &eventStmtCbs})
-    for (auto& [id, list] : *m) std::erase(list, cb.id);
+bool Sim::VpiHost::removeCallback(vpi::Callback& cb) {
+  const int32_t r = cb.data.reason;
+  if (vpi::isTimeReason(r)) return false;   // its time is still to come
+  if (r == cbValueChange && !(cb.data.obj && V().obj(cb.data.obj)->type == vpiEventStmt)) {
+    if (cb.slot >= watches.size() || watches[cb.slot].cb != cb.id) return true;   // of the design before a reset
+    Watch& w = watches[cb.slot];
+    for (uint32_t decl : w.on) std::erase(watching[decl], std::pair(cb.slot, cb.id));
+    w = Watch{};
+    freeWatches.push_back(cb.slot);
+  } else if (r == cbValueChange || r == cbStmt) {
+    for (auto* m : {&stmtCbs, &moduleStmtCbs, &eventStmtCbs})
+      for (auto& [id, list] : *m) std::erase(list, cb.id);
+  }
+  return true;
 }
 
-void Sim::VpiHost::fireTimed(std::multimap<uint64_t, uint32_t>& m, uint64_t upTo, bool exact) {
-  for (;;) {
-    auto it = m.begin();
-    if (it == m.end() || it->first > upTo || (exact && it->first != upTo && it->first > s.now)) break;
-    uint32_t id = it->second;
-    m.erase(it);
+// The callbacks that are due; false: none was.
+bool Sim::VpiHost::fireTimed(std::multimap<uint64_t, uint32_t>& due) {
+  if (due.empty() || due.begin()->first > s.now) return false;
+  while (!due.empty() && due.begin()->first <= s.now) {
+    const uint32_t id = due.begin()->second;
+    due.erase(due.begin());
     vpi::Callback* cb = V().callback(id);
-    if (!cb || cb->removed) continue;
-    s_vpi_time t{};
-    t.type = cb->time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
-    fillTime(t, s.now, scopeOf(cb->data.obj ? V().obj(cb->data.obj) : nullptr));
-    V().fire(*cb, nullptr, &t, nullptr);
-    cb->removed = true;   // a time callback happens once
-    if (s.finished) return;
+    if (!cb->removed) V().fire(*cb, nullptr, momentOf(*cb, scopeOf(cb->data.obj ? V().obj(cb->data.obj) : nullptr), true).get(), nullptr);
+    V().retire(*cb);   // a time callback happens once
+    if (s.finished) break;
   }
+  return true;
+}
+
+// ---- value changes ---------------------------------------------------------------------------------------
+// Callback `cb` waits for changes of `obj`, which is, or is made of, the declarations `on`.
+void Sim::VpiHost::watch(vpi::Callback& cb, Obj* obj, std::vector<uint32_t> on) {
+  for (uint32_t& decl : on) decl = s.rep(decl);
+  std::ranges::sort(on);
+  on.erase(std::unique(on.begin(), on.end()), on.end());
+  Watch w;
+  w.cb = cb.id;
+  w.obj = obj;
+  bool isSigned;
+  int32_t kind;
+  if (isArray(obj)) {
+    w.elems.resize(s.objects[obj->a].count);
+    for (uint32_t e = 0; e < w.elems.size(); ++e) read(elemHandle(static_cast<uint32_t>(obj->a), e), w.elems[e], isSigned, kind);
+  } else {
+    w.hasLast = read(obj, w.last, isSigned, kind);
+  }
+  V().clearError();
+  if (cb.hasValue && cb.value.format == vpiStrengthVal) w.strength = strengthOfWatch(obj), w.hasStrength = true;
+  if (freeWatches.empty()) freeWatches.push_back(static_cast<uint32_t>(watches.size())), watches.emplace_back();
+  cb.slot = freeWatches.back();
+  freeWatches.pop_back();
+  if (watching.size() < s.objects.size()) watching.resize(s.objects.size());
+  for (uint32_t decl : on) watching[decl].emplace_back(cb.slot, cb.id);
+  w.on = std::move(on);
+  watches[cb.slot] = std::move(w);
+  s.vpiWatching = true;
+}
+
+// Declaration `decl` changed (its element `elem`; kNone32: any): the callback runs if what it is on has another
+// value than it has seen.
+void Sim::VpiHost::valueChanged(uint32_t number, uint32_t decl, uint32_t elem) {
+  auto differ = [](const Value& a, const Value& b) { return a.isReal != b.isReal || (a.isReal ? a.r != b.r : !(a.v == b.v)); };
+  const bool isEvent = s.objects[decl].kind == ObjKind::Event;   // a trigger is the change
+  vpi::Callback& cb = *V().callback(watches[number].cb);
+  Obj* const obj = watches[number].obj;
+  Value now;
+  bool isSigned = false;
+  int32_t kind = 0;
+  if (isArray(obj)) {
+    const uint32_t id = static_cast<uint32_t>(obj->a), count = static_cast<uint32_t>(watches[number].elems.size());
+    for (uint32_t e = elem == kNone32 ? 0 : elem; e < (elem == kNone32 ? count : elem + 1); ++e) {
+      Obj* const what = elemHandle(id, e);
+      if (!read(what, now, isSigned, kind)) {
+        V().clearError();
+        continue;
+      }
+      Value& last = watches[number].elems[e];
+      if (!isEvent && !differ(now, last)) continue;
+      last = now;
+      const std::string suffix = elemSuffix(id, e);
+      const int64_t index = std::strtoll(suffix.c_str() + suffix.rfind('[') + 1, nullptr, 10);   // 27.33.1: of the rightmost range
+      fireChange(cb, what, obj, static_cast<int32_t>(index), now, isSigned, kind);
+      if (cb.removed || watches[number].cb != cb.id) return;
+    }
+    return;
+  }
+  if (!read(obj, now, isSigned, kind)) {
+    V().clearError();
+    return;
+  }
+  Watch& w = watches[number];
+  const bool same = !isEvent && w.hasLast && !differ(now, w.last);
+  if (w.hasStrength) {
+    std::vector<uint8_t> strength = strengthOfWatch(obj);
+    if (same && strength == w.strength) return;
+    w.strength = std::move(strength);
+  } else if (same) {
+    return;
+  }
+  w.last = now;
+  w.hasLast = true;
+  fireChange(cb, obj, obj, 0, now, isSigned, kind);
+}
+
+// Reports the new value of `what` to a callback on `reported` (27.33.1), in the formats it was registered with.
+void Sim::VpiHost::fireChange(vpi::Callback& cb, Obj* what, Obj* reported, int32_t index, const Value& now, bool isSigned, int32_t kind) {
+  const bool isEvent = isObject(what) && s.objects[what->a].kind == ObjKind::Event;
+  const Moment at = momentOf(cb, scopeOf(what), false);
+  s_vpi_value value{};
+  bool valued = cb.hasValue && cb.value.format != vpiSuppressVal && !isEvent;
+  if (valued) {
+    value.format = cb.value.format;
+    valued = format(now, isSigned, kind, &value, true, what);
+    if (!valued) V().clearError();
+  }
+  V().fire(cb, reported, at.get(), valued ? &value : nullptr, index);
+}
+
+// The event statements that were about to run have triggered their event (27.33.1).
+void Sim::VpiHost::eventStatementsDone() {
+  const auto list = std::exchange(pendingEventStmts, {});
+  for (auto [node, scope] : list)
+    for (uint32_t id : std::vector<uint32_t>(eventStmtCbs[node])) {
+      vpi::Callback& cb = *V().callback(id);
+      if (!cb.removed) V().fire(cb, stmtHandle(node, scope), momentOf(cb, scope, false).get(), nullptr);
+    }
 }
 
 // ---- what the kernel calls ----------------------------------------------------------------------
-void Sim::vpiChanged(uint32_t obj) {
+void Sim::vpiChanged(uint32_t obj, uint32_t elem) {
   obj = rep(obj);
-  if (!vpi->pendingEventStmts.empty() && objects[obj].kind == ObjKind::Event) {   // the event statement has run
-    auto list = std::move(vpi->pendingEventStmts);
-    vpi->pendingEventStmts.clear();
-    for (auto [node, scope] : list)
-      for (uint32_t id : std::vector<uint32_t>(vpi->eventStmtCbs[node])) {
-        vpi::Callback* cb = Vpi::get().callback(id);
-        if (!cb || cb->removed) continue;
-        s_vpi_time t{};
-        const bool timed = cb->hasTime && cb->time.type != vpiSuppressTime;
-        t.type = timed ? cb->time.type : vpiSimTime;
-        vpi->fillTime(t, now, scope);
-        Vpi::get().fire(*cb, vpi->stmtHandle(node, scope), timed ? &t : nullptr, nullptr);
-      }
-  }
-  auto it = vpi->watches.find(obj);
-  if (it == vpi->watches.end() || it->second.empty()) return;
-  Vpi& v = Vpi::get();
+  if (!vpi->pendingEventStmts.empty() && objects[obj].kind == ObjKind::Event) vpi->eventStatementsDone();
+  if (obj >= vpi->watching.size() || vpi->watching[obj].empty()) return;
   // A copy: a callback may register or remove others.
-  std::vector<uint32_t> ids;
-  for (const VpiHost::Watch& w : it->second) ids.push_back(w.cb);
-  bool isEvent = objects[obj].kind == ObjKind::Event;
-  for (uint32_t id : ids) {
-    auto& list = vpi->watches[obj];
-    auto w = std::find_if(list.begin(), list.end(), [&](const VpiHost::Watch& x) { return x.cb == id; });
-    if (w == list.end()) continue;
-    vpi::Callback* cb = v.callback(id);
-    if (!cb || cb->removed) continue;
-    // What changed: the watched object, or the elements of a watched array.
-    Obj* const on = w->obj;   // (`w` is gone after the first callback: it may register others)
-    const bool elements = !w->elems.empty();
-    std::vector<std::pair<Obj*, Value>> fired;
-    bool sg = false;
-    int32_t k = 0;
-    if (!w->elems.empty()) {
-      for (uint32_t e = 0; e < w->elems.size(); ++e) {
-        Obj* el = v.make(vpi->elemType(obj), w->obj->a, 0, e + 1);
-        Value cur;
-        if (!vpi->read(el, cur, sg, k)) {
-          v.clearError();
-          continue;
-        }
-        Value& last = w->elems[e];
-        if (!isEvent && cur.isReal == last.isReal && (cur.isReal ? cur.r == last.r : cur.v == last.v)) continue;
-        last = cur;
-        fired.emplace_back(el, cur);
-      }
-    } else {
-      Value cur;
-      if (!vpi->read(w->obj, cur, sg, k)) {
-        v.clearError();
-        continue;
-      }
-      const bool same = !isEvent && w->hasLast && cur.isReal == w->last.isReal && (cur.isReal ? cur.r == w->last.r : cur.v == w->last.v);
-      if (std::vector<uint8_t> st; w->hasStrength) {
-        st = vpi->strengthOfWatch(w->obj);
-        if (same && st == w->strength) continue;
-        w->strength = std::move(st);
-      } else if (same) {
-        continue;
-      }
-      w->last = cur;
-      w->hasLast = true;
-      // An expression over several objects is watched at each of them: all have seen this value.
-      if (vpi->isExprHandle(w->obj) || !vpi->isObject(w->obj))
-        for (auto& [other, l] : vpi->watches)
-          for (VpiHost::Watch& x : l)
-            if (x.cb == id) x.last = cur;
-      fired.emplace_back(v.make(w->obj->type, w->obj->a, w->obj->b, w->obj->c), cur);
-    }
-    for (auto& [what, cur] : fired) {
-      s_vpi_time t{};
-      s_vpi_time* tp = nullptr;
-      if (cb->hasTime && cb->time.type != vpiSuppressTime) {
-        t.type = cb->time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
-        vpi->fillTime(t, now, vpi->scopeOf(what));
-        tp = &t;
-      }
-      s_vpi_value val{};
-      s_vpi_value* vp = nullptr;
-      if (cb->hasValue && cb->value.format != vpiSuppressVal && !isEvent) {
-        val.format = cb->value.format;
-        uint64_t key = objects[obj].kind == ObjKind::Net ? (uint64_t(obj) << 32) | (what->c ? what->c - 1 : 0) : UINT64_MAX;
-        if (vpi->format(cur, sg, k, &val, true, key)) vp = &val;
-        else v.clearError();
-      }
-      int32_t index = 0;
-      if (elements && what->c) {
-        std::string suf = vpi->elemSuffix(obj, static_cast<uint32_t>(what->c - 1));
-        index = static_cast<int32_t>(std::strtol(suf.c_str() + suf.rfind('[') + 1, nullptr, 10));   // 27.33.1: of the rightmost range
-      }
-      // The callback reports the object it was registered on (27.33.1).
-      Obj* reported = elements ? v.make(on->type, on->a, 0, 0) : what;
-      v.fire(*cb, reported, tp, vp, index);
-    }
-  }
+  const std::vector<std::pair<uint32_t, uint32_t>> list = vpi->watching[obj];
+  for (auto [number, cb] : list)
+    if (vpi->watches[number].cb == cb) vpi->valueChanged(number, obj, elem);
 }
 
 // After a procedural assign, force, deassign or release (27.33.1: cbAssign, cbForce, ...).
@@ -410,16 +390,8 @@ void Sim::vpiStatement(uint32_t code, uint32_t pc, uint32_t scope) {
     if (ids.empty()) continue;
     Obj* stmt = vpi->stmtHandle(node, scope);
     for (uint32_t id : ids) {
-      vpi::Callback* cb = v.callback(id);
-      if (!cb || cb->removed) continue;
-      s_vpi_time t{};
-      s_vpi_time* tp = nullptr;
-      if (!cb->hasTime || cb->time.type != vpiSuppressTime) {
-        t.type = cb->hasTime && cb->time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
-        vpi->fillTime(t, now, scope);
-        tp = &t;
-      }
-      v.fire(*cb, stmt, tp, nullptr);
+      vpi::Callback& cb = *v.callback(id);
+      if (!cb.removed) v.fire(cb, stmt, vpi->momentOf(cb, scope, true).get(), nullptr);
     }
   }
 }
@@ -439,25 +411,16 @@ void Sim::vpiBeginSlot() {
     vpi->nextTime.swap(keep);
     for (uint32_t id : ids) {
       vpi::Callback* cb = Vpi::get().callback(id);
-      if (!cb || cb->removed) continue;
-      s_vpi_time t{};
-      t.type = cb->hasTime && cb->time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
-      vpi->fillTime(t, now, kNone32);
-      Vpi::get().fire(*cb, nullptr, &t, nullptr);
-      cb->removed = true;
+      if (!cb->removed) Vpi::get().fire(*cb, nullptr, vpi->momentOf(*cb, kNone32, true).get(), nullptr);
+      Vpi::get().retire(*cb);
     }
   }
   vpi->inAtStart = true;
-  vpi->fireTimed(vpi->atStart, now, false);
+  vpi->fireTimed(vpi->atStart);
   vpi->inAtStart = false;
 }
 
-bool Sim::vpiReadWrite() {
-  auto it = vpi->readWrite.begin();
-  if (it == vpi->readWrite.end() || it->first > now) return false;
-  vpi->fireTimed(vpi->readWrite, now, false);
-  return true;
-}
+bool Sim::vpiReadWrite() { return vpi->fireTimed(vpi->readWrite); }
 
 // $stop (17.4.2) would hand control to the user: the application hears of it (27.33.3); then
 // the batch run ends.
@@ -470,16 +433,11 @@ bool Sim::vpiResetting() {
 
 void Sim::vpiStopped() { Vpi::get().fireReason(cbEnterInteractive); }
 
-bool Sim::vpiSynch(bool atEnd) {
-  std::multimap<uint64_t, uint32_t>& m = atEnd ? vpi->atEnd : vpi->nbaSynch;
-  if (m.empty() || m.begin()->first > now) return false;
-  vpi->fireTimed(m, now, false);
-  return true;
-}
+bool Sim::vpiSynch(bool atEnd) { return vpi->fireTimed(atEnd ? vpi->atEnd : vpi->nbaSynch); }
 
 void Sim::vpiReadOnly() {
   vpi->inReadOnly = true;
-  vpi->fireTimed(vpi->readOnly, now, false);
+  vpi->fireTimed(vpi->readOnly);
   vpi->inReadOnly = false;
 }
 }  // namespace vams::dig

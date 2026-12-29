@@ -79,14 +79,13 @@ int AnalogHost::converged(double time, double dt, AnalysisKind analysis, const s
   verdict_ = 0;
   inConvergence_ = true;
   Vpi& v = Vpi::get();
-  for (size_t i = 0; i < v.callbackCount(); ++i) {
-    Callback* cb = v.callback(static_cast<uint32_t>(i));
-    if (!cb || cb->removed || cb->data.reason != acbConvergenceTest) continue;
+  v.eachCallback([&](Callback& cb) {
+    if (cb.data.reason != acbConvergenceTest) return;
     s_vpi_time t{};
     t.type = vpiAnalogTime;
     t.real = time;
-    if (v.fire(*cb, nullptr, &t, nullptr) != 0 && verdict_ == 0) verdict_ = 1;
-  }
+    if (v.fire(cb, nullptr, &t, nullptr) != 0 && verdict_ == 0) verdict_ = 1;
+  });
   inConvergence_ = false;
   int verdict = verdict_;
   if (verdict) time_ = t0, dt_ = dt0, analysis_ = a0, x_ = std::move(x0), contributions_ = std::move(c0);   // the rejected solve leaves no trace
@@ -503,10 +502,9 @@ void AnalogHost::fireOne(Callback& cb) {
 
 void AnalogHost::fireAll(int32_t reason) {
   Vpi& v = Vpi::get();
-  for (size_t i = 0; i < v.callbackCount(); ++i) {
-    Callback* cb = v.callback(static_cast<uint32_t>(i));
-    if (cb && !cb->removed && cb->data.reason == reason) fireOne(*cb);
-  }
+  v.eachCallback([&](Callback& cb) {
+    if (cb.data.reason == reason) fireOne(cb);
+  });
 }
 
 

@@ -67,10 +67,10 @@ std::string Sim::VpiHost::decompile(uint32_t node, int least) const {
 }
 
 bool Sim::VpiHost::exprStr(int32_t prop, Obj* o, std::string& out) {
-  const bool listOp = o->type == vpiOperation && o->c != 1;
-  if (listOp && prop == vpiDecompile && o->c != 9 && o->c != 10) {
+  const bool listOp = o->type == vpiOperation && o->c != kExpr;
+  if (listOp && prop == vpiDecompile && o->c != kEdge && o->c != kEventOr) {
     std::vector<Obj*> parts;
-    if (o->c == 12) passIterate(vpiOperand, o, parts);
+    if (o->c == kPrimPorts) passIterate(vpiOperand, o, parts);
     else operands(o, parts);
     out.clear();
     for (Obj* x : parts) {
@@ -79,11 +79,11 @@ bool Sim::VpiHost::exprStr(int32_t prop, Obj* o, std::string& out) {
       else if (x) getStr(vpiDecompile, x, t);
       out += (out.empty() ? "" : ", ") + t;
     }
-    out = o->c == 4 ? "{" + out + "}" : "(" + out + ")";
+    out = o->c == kTargetConcat ? "{" + out + "}" : "(" + out + ")";
     V().clearError();
     return true;
   }
-  uint32_t node = o->c == 9 || o->c == 10 ? static_cast<uint32_t>(o->a) : listOp ? 0 : s.exprs[o->a].node;
+  uint32_t node = o->c == kEdge || o->c == kEventOr ? static_cast<uint32_t>(o->a) : listOp ? 0 : s.exprs[o->a].node;
   if (prop == vpiDecompile) {
     if (!node && o->type == vpiConstant) {   // an index or a bound the simulator worked out
       const Expr& x = s.exprs[o->a];
@@ -91,7 +91,7 @@ bool Sim::VpiHost::exprStr(int32_t prop, Obj* o, std::string& out) {
       return true;
     }
     if (!node) return fail("VPI-PROP", "vpi_get_str: no source text");
-    out = o->c == 9 || o->c == 10 ? sourceText(node) : decompile(node);
+    out = o->c == kEdge || o->c == kEventOr ? sourceText(node) : decompile(node);
     return true;
   }
   if ((prop == vpiName || prop == vpiFullName) && (o->type == vpiBitSelect || o->type == vpiVarSelect || o->type == vpiMemoryWord)) {   // 26.6.25

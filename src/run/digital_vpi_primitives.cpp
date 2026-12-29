@@ -140,7 +140,7 @@ bool Sim::VpiHost::udpValue(Obj* o, p_vpi_value out) {
   if (o->type == vpiInitial) {
     Value v;
     v.v = LogicVec::fromBit(u.initial);
-    format(v, false, 4, out, false, UINT64_MAX);
+    format(v, false, 4, out, false, nullptr);
     return true;
   }
   fail("VPI-VALUE", std::string("vpi_get_value: a ") + vpi::typeName(o->type) + " has no value");
@@ -227,7 +227,7 @@ bool Sim::VpiHost::passHandleOf(int32_t type, Obj* ref, Obj*& out) {
         if (r.size() == 2) return out = nodeExpr(primScope(first), r[type == vpiLeftRange ? 0 : 1]), true;
         return out = primDim(first, d) ? constHandle(LogicVec::fromInt(32, type == vpiLeftRange ? d.left : d.right), true) : nullptr, true;
       }
-      case vpiExpr: return out = make(vpiOperation, primNode(first), primScope(first), 12), true;   // 26.6.2: the connections, a vpiListOp
+      case vpiExpr: return out = make(vpiOperation, primNode(first), primScope(first), kPrimPorts), true;   // 26.6.2: the connections, a vpiListOp
       case vpiDelay: return out = handle(vpiDelay, first), true;
       default: return out = failObj("VPI-REL", "vpi_handle: an array of primitives has no relationship " + std::to_string(type)), true;
     }
@@ -262,7 +262,7 @@ bool Sim::VpiHost::passIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
     if (type == vpiParamAssign) return true;
     return fail("VPI-REL", "vpi_iterate: an array of primitives iterates vpiPrimitive"), true;
   }
-  if (ref->type == vpiOperation && ref->c == 12) {   // the connections of an array of primitives, as written
+  if (ref->type == vpiOperation && ref->c == kPrimPorts) {   // the connections of an array of primitives, as written
     for (uint32_t n : termNodes(static_cast<uint32_t>(ref->a))) out.push_back(nodeExpr(static_cast<uint32_t>(ref->b), n));
     return true;
   }
@@ -281,7 +281,7 @@ bool Sim::VpiHost::passGet(int32_t prop, Obj* o, int32_t& out) {
     return undefinedProp(prop, o), out = vpiUndefined, true;
   }
   if (isPrim(o) && prop == vpiArray) return out = primRange(primNode(o)) != 0, true;
-  if (o->type == vpiOperation && o->c == 12 && prop == vpiOpType) return out = vpiListOp, true;
+  if (o->type == vpiOperation && o->c == kPrimPorts && prop == vpiOpType) return out = vpiListOp, true;
   if (!isPass(o)) return false;
   if (o->type == vpiPrimTerm) {
     if (prop == vpiTermIndex) return out = static_cast<int32_t>(o->b - 1), true;

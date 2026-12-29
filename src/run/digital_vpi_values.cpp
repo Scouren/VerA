@@ -171,8 +171,18 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
   return fail("VPI-VALUE", std::string("vpi_get_value: a ") + (vpi::typeName(o->type) ? vpi::typeName(o->type) : "object") + " has no value");
 }
 
+bool Sim::VpiHost::netBits(const Obj* o, NetBits& n) const {
+  uint32_t id = kNone32;
+  if (isObject(o)) id = static_cast<uint32_t>(o->a), n = {0, o->c ? static_cast<uint32_t>(o->c - 1) : 0, o->b ? static_cast<uint32_t>(o->b - 1) : 0, o->b == 0};
+  else if (o->type == vpiPort || o->type == vpiPortBit)
+    id = s.modulePorts.at(static_cast<uint32_t>(o->a))[o->b].obj, n = {0, 0, o->c ? static_cast<uint32_t>(o->c - 1) : 0, o->c == 0};
+  if (id == kNone32 || s.objects[id].kind != ObjKind::Net) return false;
+  n.net = s.rep(id);
+  return true;
+}
+
 // Fills `out` (whose format is set) from a value; strings go to the buffer `buf`.
-bool Sim::VpiHost::format(const Value& v, bool isSigned, int32_t kind, p_vpi_value out, bool cbMemory, uint64_t strengthKey) {
+bool Sim::VpiHost::format(const Value& v, bool isSigned, int32_t kind, p_vpi_value out, bool cbMemory, const Obj* of) {
   LogicVec bits;
   if (v.isReal) {
     if (out->format == vpiRealVal) {
@@ -271,13 +281,16 @@ bool Sim::VpiHost::format(const Value& v, bool isSigned, int32_t kind, p_vpi_val
       uint32_t n = bits.width() ? bits.width() : 1;
       auto* st = static_cast<s_vpi_strengthval*>(mem(sizeof(s_vpi_strengthval) * n));
       const std::vector<uint8_t>* packed = nullptr;
-      if (auto it = s.netStrength.find(strengthKey); strengthKey != UINT64_MAX && it != s.netStrength.end()) packed = &it->second;
+      NetBits net;
+      const bool isNet = of && netBits(of, net);
+      if (isNet)
+        if (auto it = s.netStrength.find((uint64_t(net.net) << 32) | net.elem); it != s.netStrength.end()) packed = &it->second;
       for (uint32_t i = 0; i < n; ++i) {
         Bit bt = i < bits.width() ? bits.bit(i) : Bit::X;
         st[i].logic = scalarOf(bt);
         int32_t s0 = vpiStrongDrive, s1 = vpiStrongDrive;   // a variable's strength is strong (27.14)
-        if (strengthKey != UINT64_MAX) {   // a net: the strengths of its 0 and its 1 component (7.10)
-          const sim::SRange r = packed && i < packed->size() ? sim::unpackRange((*packed)[i]) : sim::rangeOf(bt, 6, 6);
+        if (isNet) {   // a net: the strengths of its 0 and its 1 component (7.10)
+          const sim::SRange r = packed && net.first + i < packed->size() ? sim::unpackRange((*packed)[net.first + i]) : sim::rangeOf(bt, 6, 6);
           s0 = strengthOf(static_cast<uint8_t>(r.lo < 0 ? -r.lo : 0));
           s1 = strengthOf(static_cast<uint8_t>(r.hi > 0 ? r.hi : 0));
         }
@@ -319,7 +332,7 @@ void Sim::VpiHost::getValue(Obj* o, p_vpi_value out) {
     bool sg = false, str = false;
     if (!attrValue(o, v, sg, str)) return;
     if (str && out->format == vpiObjTypeVal) out->format = vpiStringVal;
-    format(v, sg, v.isReal ? 3 : 0, out, false, UINT64_MAX);
+    format(v, sg, v.isReal ? 3 : 0, out, false, nullptr);
     return;
   }
   Value v;
@@ -360,26 +373,11 @@ void Sim::VpiHost::getValue(Obj* o, p_vpi_value out) {
     std::memcpy(userArray, out->value.strength, sizeof(s_vpi_strengthval) * n);
     out->value.strength = userArray;
   };
-  uint64_t key = UINT64_MAX;
-  if (isObject(o) && s.objects[o->a].kind == ObjKind::Net) key = (uint64_t(s.rep(static_cast<uint32_t>(o->a))) << 32) | (o->c ? o->c - 1 : 0);
-  if (out->format == vpiStrengthVal && key != UINT64_MAX && o->b) {
-    // One bit of a net: its strength from the whole net's.
-    Value whole;
-    Obj tmp = *o;
-    tmp.b = 0;
-    bool sg;
-    int32_t k;
-    if (!read(&tmp, whole, sg, k)) return;
-    if (!format(whole, sg, k, out, false, key)) return;
-    out->value.strength += o->b - 1;
-    copyOut(1);
-    return;
-  }
   if (userArray && v.isReal) {
     fail("VPI-VALUE", "vpi_get_value: a real value has no strength (vpiStrengthVal)");
     return;
   }
-  if (format(v, isSigned, kind, out, false, key)) copyOut(std::max<uint32_t>(1, v.v.width()));
+  if (format(v, isSigned, kind, out, false, o)) copyOut(std::max<uint32_t>(1, v.v.width()));
 }
 
 // A value from the application, as `width` bits (or a real).
@@ -514,7 +512,7 @@ uint32_t Sim::VpiHost::scopeOf(Obj* o) const {
   if (isScopeType(o->type)) return static_cast<uint32_t>(o->a);
   if (o->type == vpiParameter || o->type == vpiSpecParam) return s.params[o->a].scope;
   if (o->type == vpiPort || o->type == vpiPortBit) return static_cast<uint32_t>(o->a);
-  if (o->type == vpiSysTaskCall || (o->type == vpiSysFuncCall && o->c != 2)) return sites[o->a].scope;
+  if (o->type == vpiSysTaskCall || (o->type == vpiSysFuncCall && o->c != kBuiltinCall)) return sites[o->a].scope;
   if (isExprHandle(o)) return static_cast<uint32_t>(o->b);
   return kNone32;
 }

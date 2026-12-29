@@ -19,10 +19,9 @@ int32_t Sim::VpiHost::control(int32_t op, va_list ap) {
       Obj* o = V().obj(h);
       if (!isScopeType(o->type)) return fail("VPI-CONTROL", "vpi_control: vpiSetInteractiveScope needs a scope (a module, task, function, named block or generate scope)") ? 1 : 0;
       s.interactiveScope = static_cast<uint32_t>(o->a);
-      for (size_t i = 0; i < V().callbackCount(); ++i) {
-        vpi::Callback* cb = V().callback(static_cast<uint32_t>(i));
-        if (!cb->removed && cb->data.reason == cbInteractiveScopeChange) V().fire(*cb, o, nullptr, nullptr);
-      }
+      V().eachCallback([&](vpi::Callback& cb) {
+        if (cb.data.reason == cbInteractiveScopeChange) V().fire(cb, o, nullptr, nullptr);
+      });
       return 1;
     }
     case vpiReset: {   // 12.36: stop_value, reset_value, diagnostic_level, as $reset (IEEE 1364-2005 C.7)
@@ -133,12 +132,10 @@ void Sim::vpiEndOfCompile() {
   exprs.keepOld(), extra.keepOld(), consts.keepOld(), realConsts.keepOld(), lvals.keepOld();
   if (v.restarting) {   // after vpiReset: the callbacks on objects again, on this run's design
     v.restarting = false;
-    for (size_t i = 0; i < v.callbackCount(); ++i) {
-      vpi::Callback* cb = v.callback(static_cast<uint32_t>(i));
-      if (!cb || cb->removed) continue;
-      int32_t r = cb->data.reason;
-      if (r == cbValueChange || r == cbStmt || r == cbForce || r == cbRelease || r == cbAssign || r == cbDeassign || r == cbDisable) vpi->addCallback(*cb);
-    }
+    v.eachCallback([&](vpi::Callback& cb) {
+      int32_t r = cb.data.reason;
+      if (r == cbValueChange || r == cbStmt || r == cbForce || r == cbRelease || r == cbAssign || r == cbDeassign || r == cbDisable) vpi->addCallback(cb);
+    });
     v.clearError();
     v.userdata.clear();   // 27.13, 27.31: gone after a reset
     for (VpiHost::Site& st : vpi->sites) st.compiled = true;

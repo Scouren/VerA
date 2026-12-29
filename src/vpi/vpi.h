@@ -18,8 +18,6 @@
 #include <deque>
 #include <memory>
 #include <string>
-#include <map>
-#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -32,20 +30,37 @@ class FileTable;
 
 namespace vams::vpi {
 
-constexpr uint32_t kMagic = 0x56504931;   // "VPI1"
-
 struct Obj {
-  uint32_t magic = kMagic;
   int32_t type = 0;
-  uint64_t a = 0, b = 0, c = 0;   // the host's identity of the object
   bool freed = false;
+  uint64_t a = 0, b = 0, c = 0;   // the host's identity of the object; an iterator: a = its Iteration
   class Host* owner = nullptr;    // a mixed-signal run: the half that made it (Vpi::maker)
   Obj* frame = nullptr;           // an automatic variable as one activation has it (26.6.20): the vpiFrame it is of
-  // An iterator (vpiIterator): what vpi_scan returns, and what it was made from.
+  Obj* ref = nullptr;             // ... and the variable; an iterator: what it was made from
+};
+struct Iteration {   // an iterator's: what vpi_scan returns
   std::vector<Obj*> items;
-  size_t pos = 0;
-  Obj* ref = nullptr;
-  int32_t iterType = 0;
+  size_t next = 0;
+  int32_t type = 0;
+};
+
+// Where the objects are. They stay where they are made, in blocks that grow, so that any pointer an
+// application hands back can be told from a handle without being read.
+class ObjTable {
+ public:
+  Obj* add();
+  bool holds(const Obj* o) const;
+  // The one object of a type, numbers, owner and frame (`like`); `made`: it is new.
+  Obj* intern(const Obj& like, bool& made);
+
+ private:
+  struct Block {
+    std::unique_ptr<Obj[]> objs;
+    size_t used = 0, size = 0;
+  };
+  std::vector<Block> blocks_;
+  std::vector<Obj*> slots_;   // open addressing by what intern() compares
+  size_t interned_ = 0;
 };
 
 // A callback registered with vpi_register_cb: a copy of what the application gave.
@@ -58,6 +73,8 @@ struct Callback {
   Obj* handle = nullptr;
   uint32_t id = 0;
   uint64_t when = 0;          // a time callback: the absolute time it is due (host units)
+  uint32_t running = 0;       // calls of cb_rtn that have not returned
+  uint32_t slot = 0;          // the host's
 };
 
 // A system task or function registered with vpi_register_systf / vpi_register_analog_systf.
@@ -72,6 +89,8 @@ struct Systf {
   int32_t funcType() const { return analog ? ad.sysfunctype : d.sysfunctype; }
 };
 
+bool isTimeReason(int32_t reason);     // a callback of a time or a region of it (27.33.2)
+bool isActionReason(int32_t reason);   // of the simulator's actions and features (27.33.3): found by a NULL object
 const char* typeName(int32_t type);
 const char* typeConstantName(int32_t property, int32_t value);   // 26.3.2: vpiNetType, vpiOpType, ...
 extern volatile std::sig_atomic_t anySignal;                     // a signal with a cbSignal callback arrived   // "vpiModule", ... (vpi_get_str(vpiType))
@@ -112,7 +131,8 @@ class Host {
   // A callback of a reason the host schedules (value change, time, synchronisation, ...).
   // False after an error was reported.
   virtual bool addCallback(Callback& cb);
-  virtual void removeCallback(Callback& cb) { (void)cb; }
+  // True: the host holds the callback's number nowhere any more.
+  virtual bool removeCallback(Callback& cb) { return (void)cb, false; }
   virtual int32_t control(int32_t op, va_list ap);
   virtual bool compare(Obj* a, Obj* b) { return a->type == b->type && a->a == b->a && a->b == b->b && a->c == b->c; }
   virtual sim::FileTable* files() { return nullptr; }
@@ -166,7 +186,10 @@ class Vpi {
   bool resetRequested = false, restarting = false;
 
   // ---- for hosts ----
-  Obj* make(int32_t type, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0);
+  Obj* make(int32_t type, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0);   // one handle per object: equal ones are one pointer
+  Obj* makeIterator(int32_t type, Obj* ref, std::vector<Obj*> items);
+  Iteration& iteration(const Obj* iterator) { return iterations_[iterator->a]; }
+  void endIterator(Obj* iterator);
   Obj* makeIn(Obj* frame, Obj* object);   // `object` as the activation `frame` has it
   void error(int32_t level, const std::string& code, const std::string& message);
   // An error of the simulation itself (state vpiRun) at a source position; fires cbError.
@@ -181,7 +204,14 @@ class Vpi {
   // Returns what cb_rtn returned (0 for a callback not called).
   PLI_INT32 fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_value* value, int32_t index = 0);
   Callback* callback(uint32_t id) { return id < cbs_.size() ? cbs_[id].get() : nullptr; }
-  size_t callbackCount() const { return cbs_.size(); }
+  Callback* callbackOf(const Obj* handle);   // null: it is over, and its number was given to another
+  // Calls f(callback) for every live one, those that f registers among them.
+  template <class F>
+  void eachCallback(F&& f) {
+    for (size_t i = 0; i < cbs_.size(); ++i)
+      if (!cbs_[i]->removed) f(*cbs_[i]);
+  }
+  void retire(Callback& cb);   // it is over, and no host holds its number: a later one may take it
   std::vector<Systf>& systfs() { return systfs_; }
   const Systf* findSystf(const std::string& name, bool analog) const;
   // The buffers routines hand to the application (each valid until the next call of its
@@ -214,11 +244,13 @@ class Vpi {
   Host* host_ = nullptr;
   Host* composite_ = nullptr;
   std::unordered_set<int32_t> fired_;   // the simulator actions a composite run has fired
-  std::deque<Obj> objs_;
-  std::unordered_set<const Obj*> known_;   // every Obj given out: what valid() accepts as a handle
-  std::map<std::pair<Obj*, Obj*>, Obj*> inFrame_;   // makeIn
-  std::map<std::tuple<int32_t, uint64_t, uint64_t, uint64_t, Host*>, Obj*> interned_;   // one handle per object: a handle compares equal as a pointer
-  std::vector<Obj*> free_;
+  ObjTable objs_;
+  std::vector<Iteration> iterations_;
+  // Iterators and callbacks that are over are used again, the oldest first and not before kIdle others are over:
+  // a handle that an application keeps too long is still told to be none.
+  static constexpr size_t kIdle = 1024;
+  std::deque<Obj*> idleIterators_;
+  std::deque<uint32_t> idleCallbacks_;
   std::vector<std::unique_ptr<Callback>> cbs_;
   std::vector<Systf> systfs_;
   std::string strBuf_, valueStr_, analogStr_[2], mcdName_;

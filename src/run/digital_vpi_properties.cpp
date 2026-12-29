@@ -300,7 +300,7 @@ int32_t Sim::VpiHost::get(int32_t prop, Obj* o) {
       return get(prop, make(vpiContAssign, o->a));
     case vpiSysTaskCall:
     case vpiSysFuncCall: {
-      if (o->c == 2) {
+      if (o->c == kBuiltinCall) {
         if (prop == vpiSize) return static_cast<int32_t>(s.exprs[o->a].width);
         if (prop == vpiUserDefn) return 0;
         break;
@@ -378,12 +378,12 @@ int32_t Sim::VpiHost::get(int32_t prop, Obj* o) {
       default: break;
     }
   }
-  if (o->type == vpiOperation && (o->c == 3 || o->c == 4 || o->c == 11 || o->c == 13 || o->c == 14)) {
-    if (prop == vpiOpType) return o->c == 4 ? vpiConcatOp : vpiListOp;
+  if (o->type == vpiOperation && (o->c == kArrayPorts || o->c == kTargetConcat || o->c == kDelays || o->c == kPathDelays || o->c == kCheckLimits)) {
+    if (prop == vpiOpType) return o->c == kTargetConcat ? vpiConcatOp : vpiListOp;
   }
-  if (o->type == vpiOperation && (o->c == 9 || o->c == 10)) {
+  if (o->type == vpiOperation && (o->c == kEdge || o->c == kEventOr)) {
     if (prop == vpiOpType) {
-      if (o->c == 10) return vpiEventOrOp;
+      if (o->c == kEventOr) return vpiEventOrOp;
       return s.tokText(s.ast.mainToken(NodeId(o->a))) == "posedge" ? vpiPosedgeOp : vpiNegedgeOp;
     }
     if (prop == vpiSize) return 1;
@@ -620,11 +620,11 @@ bool Sim::VpiHost::getStr(int32_t prop, Obj* o, std::string& out) {
     case vpiSysTaskCall:
     case vpiSysFuncCall:
       if (prop == vpiDecompile) {   // 26.6.19 g
-        out = decompile(o->c == 2 ? s.exprs[o->a].node : sites[o->a].node);
+        out = decompile(o->c == kBuiltinCall ? s.exprs[o->a].node : sites[o->a].node);
         return true;
       }
       if (prop == vpiName) {
-        if (o->c == 2) out = std::string(s.tokText(s.ast.mainToken(NodeId(s.exprs[o->a].node))));
+        if (o->c == kBuiltinCall) out = std::string(s.tokText(s.ast.mainToken(NodeId(s.exprs[o->a].node))));
         else out = V().systfs()[sites[o->a].systf].name;
         return true;
       }

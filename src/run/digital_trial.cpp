@@ -69,7 +69,7 @@ struct Trial final : Sim {
   bool mute = false;   // something is left that could reach a file
 
   uint64_t at_ = ~uint64_t(0);   // the time of `slot`
-  void vpiChanged(uint32_t obj) override {
+  void vpiChanged(uint32_t obj, uint32_t) override {
     spend();
     if (at_ == ~uint64_t(0)) seen.moved.assign(size_t(seen.words) * objects.size(), 0), seen.high = seen.moved;   // (the plan has made some)
     else if (at_ != now) ++slot;

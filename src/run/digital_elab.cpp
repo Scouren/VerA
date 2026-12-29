@@ -129,12 +129,7 @@ void Sim::pathOntoPort(uint32_t port) {
     objDrivers[o].push_back(d);
     return true;
   });
-  LVal lv;
-  lv.op = LOp::Whole;
-  lv.obj = port;
-  lv.width = own.width;
-  lv.node = own.node;
-  lvals.push_back(lv);
+  const uint32_t lval = wholeLval(port, own.node);
   Expr e;
   e.op = EOp::Read;
   e.a = o;
@@ -143,7 +138,7 @@ void Sim::pathOntoPort(uint32_t port) {
   exprs.push_back(e);
   for (ContAssign& a : assigns)
     if (a.pathOut == port) a.pathInside = true;
-  makeContAssign(scope, static_cast<uint32_t>(lvals.size() - 1), static_cast<uint32_t>(exprs.size() - 1), own.node);
+  makeContAssign(scope, lval, static_cast<uint32_t>(exprs.size() - 1), own.node);
   assigns.back().isPort = true;
   assigns.back().pathOut = port;
 }
@@ -167,18 +162,12 @@ void Sim::bindBehaviour() {
         break;
       }
       case elab::Item::ModuleInstance:
-        bindPortConnections(p.scope, p.aux, p.node);
+        bindPortConnections(p.scope, p.aux);
         break;
       case elab::Item::NetInit: {   // wire w = expr;
         uint32_t init = ast.list(NodeId(p.node)).back();
-        LVal lv;
-        lv.op = LOp::Whole;
-        lv.obj = p.aux;
-        lv.width = objects[p.aux].width;
-        lv.node = p.node;
-        lvals.push_back(lv);
-        uint32_t lval = static_cast<uint32_t>(lvals.size() - 1);
-        uint32_t expr = bindAssignRhs(p.scope, init, lv.width, objects[p.aux].kind == ObjKind::Real);
+        const uint32_t lval = wholeLval(p.aux, p.node);
+        uint32_t expr = bindAssignRhs(p.scope, init, lvals[lval].width, objects[p.aux].kind == ObjKind::Real);
         uint8_t s0 = 6, s1 = 6;
         if (p.aux2 != 0) strengthOf(p.aux2, s0, s1);
         makeContAssign(p.scope, lval, expr, p.node, s0, s1);

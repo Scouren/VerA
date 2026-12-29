@@ -1,5 +1,5 @@
 /* eval_nodes_batch of a module that reads or writes vams_env: one instance per SIMD lane all the same
- * (runtime/vams_batch.c; the group function is made by src/backend/cfg_kernel.cpp). Not part of the ABI:
+ * (runtime/vams_batch.c; the group function is made by src/backend/kernel/batch.cpp). Not part of the ABI:
  * both sides are of one build. */
 #ifndef VAMS_BATCH_H
 #define VAMS_BATCH_H

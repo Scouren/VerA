@@ -104,6 +104,18 @@ struct AmirModule {
   std::vector<AmirModule> setup;
 };
 
+// each(v) for every value an instruction reads, in the order of its operands (not what a `jac` entry refers to).
+template <class F>
+void eachOperand(const ir::Inst& in, F&& each) {
+  const ir::OpInfo& info = kAmirOps[in.op];
+  auto read = [&](ir::Operand kind, uint32_t v) {
+    if ((kind == ir::Operand::V || kind == ir::Operand::O) && v != kNone32) each(v);
+  };
+  read(info.a, in.a);
+  read(info.b, in.b);
+  read(info.c, in.c);
+}
+
 // The U operand of `arg`: how a display task formats the argument when no conversion
 // says otherwise (1364 17.1.1.3 sizes the field of an integer by the operand's width).
 namespace argclass {

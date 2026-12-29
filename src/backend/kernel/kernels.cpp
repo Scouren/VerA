@@ -1,53 +1,52 @@
-// Kernels compiled from the control-flow graph: every module the reference interpreter
-// runs and that needs no run-time library, with the interpreter's meaning
-// (AmirMachine::Impl::run, src/ir/amir_eval.cpp).
+// The kernels of a device model: what is made of a module, and of which parts. Start here.
 //
-// The one generator of device-model kernels. It compiles the module as lowered: branch flows as unknowns
-// (potential contributions, current probes), variables that keep their value from one
-// point to the next (load/store), conditions, loops, pure built-ins of any arity (calln); a
-// straight-line model is a graph of one block. It takes derivatives itself, in forward mode, the
-// way the interpreter does: a value carries one
-// tangent per unknown it can depend on. Which unknowns those are is a static dependence
-// analysis (CfgDeps below), so tangents are sparse and the node form has its pattern.
+// They compute what the reference interpreter does (AmirMachine::Impl::run, src/ir/amir_eval.cpp), from the module as
+// lowered: a graph of blocks with branch flows as unknowns, variables that keep their value from one point to the next,
+// loops, operators of the run-time library. Derivatives are taken here, in forward mode: a value carries one tangent per
+// unknown it can depend on.
 //
-// Two forms come out of one emitter (CfgFn):
+//   kernels.cpp       one function per kernel of a module; NodeKernels: the steps from a module to its node form
+//   gap.cpp           what kernels cannot do, and what a module needs of the run-time library
+//   deps.h            which unknowns each value depends on (CfgDeps); which ddt() is a charge of its nodes
+//   card_only.h       what the card alone decides
+//   node_table.cpp    the rows, the entries of the matrix and the sources of a node form
+//   setup_plan.h      what is computed once per card, and where it stands in the cache; card_pattern.h: which entries
+//                     of the matrix a card makes 0
+//   emitter.h         one kernel (KernelEmitter), a file per part of the language: flow.cpp (blocks, loops; emit() is
+//                     its table of contents), instructions.cpp (one instruction), arithmetic.cpp, tangents.cpp,
+//                     branches.cpp (contributions), calls.cpp (operators, tasks, strings, noise), memory.cpp,
+//                     outputs.cpp, cache.cpp (the set-up), device.cpp (without the run-time library)
+//   batch.h           many instances: a lane each (../wfv.cpp), or one after the other
 //
-//   point  <m>_eval_point: one evaluation as the interpreter does it, for the testbench
-//          runner. Unknowns: the nets, then the branch flows. A ddt() is a backward-Euler
-//          difference against the last accepted point (0 in a static solve); dense
-//          residual and Jacobian "for this dt". The same operations in the same order as
-//          the interpreter, for values and derivatives: the results are the same doubles.
+// EXTEND(amir-op): a new op needs its dependence rule in CfgDeps::ruleValue and its case in KernelEmitter::inst, both
+// as the interpreter has it.
+//
+// Two forms:
+//
+//   point  <m>_eval_point: one evaluation as the interpreter does it, for the testbench runner. Unknowns: the nets, then
+//          the branch flows. A ddt() is a backward-Euler difference against the last accepted point (0 in a static
+//          solve); dense residual and Jacobian for this dt.
 //   nodes  <m>_eval_nodes, _resist, _batch: the node form of runtime/vams_model.h. Unknowns (nodes): the nets, the
 //          branch flows, then one implicit unknown y_s per ddt state s, whose row is
 //              d/dt(x_s) - y_s = 0       (RES[s] = -y_s, CHG[s] = x_s)
 //          for a ddt() that is no charge of its nodes (CfgDeps::folded).
-//          The batch kernel is the same emitter with one instance per SIMD lane (wfv.cpp).
 //
-// Branch flows. A branch whose flow is an unknown (lowering lists them in
-// AmirModule::flows) puts that flow into the rows of its two nets and has an equation of
-// its own: V(pos) - V(neg) - (what was contributed) for a potential source and a probe,
-// I - (what was contributed) for a flow source.
+// Branch flows. A branch whose flow is an unknown (AmirModule::flows) puts that flow into the rows of its two nets and
+// has an equation of its own (outputs.cpp, finish).
 //
-// Flow probes. `I(a,b)` read on a branch that has flow contributions is the sum of all of
-// them, wherever they stand in the body. Like the interpreter, the kernel runs the body
-// again with the sums of the last pass until a pass reproduces them (at most 8 passes;
-// status VAMS_STATUS_UNSETTLED otherwise). The interpreter starts from the sums of its
-// previous evaluation, the kernel from zero; once a pass reproduces its input the two
-// compute from the same numbers.
+// Flow probes. `I(a,b)` read on a branch that has flow contributions is the sum of all of them, wherever they stand in
+// the body. Like the interpreter, the kernel runs the body again with the sums of the last pass until a pass reproduces
+// them (at most 8 passes; status VAMS_STATUS_UNSETTLED otherwise). The interpreter starts from the sums of its previous
+// evaluation, the kernel from zero; once a pass reproduces its input the two compute from the same numbers.
 //
-// State. What an instance keeps between calls is an array of doubles; a kernel reads the
-// accepted copy (`prev`) and writes the next one (`next`); accepting a point copies next
-// to prev. Cells: the memory variables (both forms), then for the point form the
-// quantity under each ddt (the history of the backward-Euler difference) and one flag
-// "a point was accepted since the reset".
+// State. What an instance keeps between calls is an array of doubles; a kernel reads the accepted copy (`prev`) and
+// writes the next one (`next`); accepting a point copies next to prev. Cells: the memory variables, the lengths of the
+// strings, then for the point form the quantity under each ddt and one flag "a point was accepted since the reset".
 //
-// Exactness. Values: as the interpreter computes them (evalArith, evalBuiltin,
-// builtinPartials, operation for operation). Derivatives: a zero tangent stays zero
-// whatever the slope (the interpreter's rule; `scaled`), so an infinite or NaN slope
-// never reaches a column the value does not depend on. No `contract` flag (no fused multiply-add) unless --fast-math.
-//
-// EXTEND(amir-op): a new op needs its dependence rule in CfgDeps::rule and its case in
-// CfgFn::inst, both mirroring the interpreter.
+// Exactness. Values and derivatives have the interpreter's bits, operation for operation, with one exception: it keeps a
+// zero tangent 0 whatever the slope; a kernel tests for that only where a slope can be infinite while the value is
+// finite (KernelEmitter::scaled). So where some value of the evaluation overflows, entries of the matrix can be NaN here
+// that are numbers there. No fused multiply-add unless --fast-math.
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -173,11 +172,11 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const
   if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup"))) return std::nullopt;
   for (const bool resist : {false, true}) {
     const std::string suffix = resist ? "_resist" : "_nodes";
-    CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name + suffix + "_lane", true);
+    KernelEmitter lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name + suffix + "_lane",
+                       true);
     lane.classKernel = true, lane.matrix = matrix;
     lane.plan = plan.count ? &plan : nullptr;
     lane.textDefaults.resize(m.params.size());
-    lane.strings_ = &strings;
     lane.emit();
     if (!lane.error.empty()) return std::nullopt;
     std::vector<LLVMTypeRef> params = batchParams(x, false);
@@ -223,161 +222,171 @@ std::optional<ClassValues> emitClassValues(Unit& x, const AmirModule& m, const s
   return out;
 }
 
-std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& given,
-                                                              const StringInterner& strings, const std::string& name,
-                                                              bool batch, const std::vector<std::string>& textDefaults,
-                                                              bool cacheSetup, const std::vector<uint8_t>& ownParams) {
-  const bool osdi = x.opt.emit == EmitKind::Osdi;
-  const char* everyTime =
-      std::getenv("VAMSC_OSDI_EAGER");  // measurement switch: 1: op-vars, noise and all state at every evaluation
-  const bool eager = everyTime && everyTime[0] == '1';
-  std::unique_ptr<AmirModule> active;
-  if (osdi && !batch && !eager && !flattened(given)) active = withoutIdleState(given);
-  const AmirModule& m = active ? *active : given;
-  CfgDeps deps(m, true);
-  const char* flowsOff =
-      std::getenv("VAMSC_DIRECT_FLOWS");  // measurement switch: 0: every branch keeps its flow unknown
-  if (x.terminals != kNone32 && !(flowsOff && flowsOff[0] == '0')) deps.direct = directBranches(m, deps, x.terminals);
-  CfgNodeKernels out;
-  out.table = cfgNodeTable(m, deps, strings);
-  tellTimes(m, deps, out.table);
-  if (osdi && !flattened(m) && out.table.entries.size() <= 128)
-    for (uint32_t place = 0; const NodeEntry& e : out.table.entries)
-      out.table.reactPlace.push_back(place), place += e.react;
-  SetupPlan plan;
-  if (const char* off = std::getenv("VAMSC_CFG_CACHE"); off && off[0] == '0') cacheSetup = false;  // measurement switch
-  static const bool weights = [] {                                                                 // measurement switch
-    const char* off = std::getenv("VAMSC_CARD_WEIGHTS");
-    return !(off && off[0] == '0');
-  }();
-  static const int packs = [] {  // measurement switch: 0: a double per cached value, in the order of the source
-    const char* off = std::getenv("VAMSC_PACKED_CACHE");
-    return off && off[0] == '0' ? 0 : 1;
-  }();
-  const char* warms = std::getenv(
-      "VAMSC_WARM");  // measurement switch: 0: no values of a potential in the cache; 1: also in small models, however few
-  const uint32_t warmth = !osdi || batch || x.target.gpu || packs == 0 || (warms && warms[0] == '0') ? 0
-                          : warms && warms[0] == '1'                                                 ? 1
-                                                                                                     : 100;
-  auto planFor = [&](const std::vector<uint8_t>& settled) {
-    return planSetup(
-        m, deps, !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packs != 0 && x.opt.gpu.empty(),
-        packs != 0 && x.opt.gpu.empty() && !x.opt.freezeParams && bodySize(m) > kLongModel, settled, warmth);
-  };
-  // An OSDI library evaluates what only observers read when they do (runtime/vams_osdi.c): op-vars, noise.
-  const bool lazy = osdi && !batch && !eager && !flattened(m) && !deps.settles();
-  if (cacheSetup && !flattened(m)) {
+// The entries of the matrix with a charge, numbered on their own: an OSDI instance holds their values side by side.
+static void placeReactive(NodeTable& t) {
+  t.reactPlace.clear();
+  for (uint32_t place = 0; const NodeEntry& e : t.entries) t.reactPlace.push_back(place), place += e.react;
+}
+
+// The kernels of a module's node form, and the table they share. Each step looks at what the ones before decided.
+class NodeKernels {
+ public:
+  NodeKernels(Unit& unit, const AmirModule& module, const std::string& kernels, bool withBatch,
+              const std::vector<std::string>& texts)
+      : x(unit),
+        m(module),
+        name(kernels),
+        textDefaults(texts),
+        batch(withBatch),
+        osdi(unit.opt.emit == EmitKind::Osdi),
+        lone(osdi && !withBatch),
+        long_(bodySize(module) > kLongModel),
+        deps(module, true) {}
+
+  std::expected<CfgNodeKernels, std::string> make(const StringInterner& strings, bool cacheSetup,
+                                                  const std::vector<uint8_t>& ownParams) {
+    if (x.terminals != kNone32) deps.direct = directBranches(m, deps, x.terminals);
+    out.table = cfgNodeTable(m, deps, strings);
+    tellTimes(m, deps, out.table);
+    if (osdi && !flattened(m) && out.table.entries.size() <= 128) placeReactive(out.table);
+    // An OSDI library evaluates what only observers read when they do (runtime/vams_osdi.c): op-vars, noise.
+    const bool lazy = lone && testSwitch("VAMSC_OSDI_EAGER") != '1' && !flattened(m) && !deps.settles();
+    if (cacheSetup && !flattened(m)) planTheSetup(lazy);
+    if (lazy) splitTheObservers();
+    followTheDefaultCard();
+    orderTheCache(ownParams);
+    if (lone && plan.wantsNarrow) groupTheEntries();
+    planned = plan.count ? &plan : nullptr;
+    tellTheTable();
+
+    bool ok = true;
+    if (planned && std::ranges::contains(plan.warmed, 1)) ok = warmKernel();
+    ok = ok && (!planned || setupKernel()) && scalarKernels() && (!split || observerKernel()) &&
+         (!batch || batchKernel());
+    if (!ok) return std::unexpected(error);
+    return std::move(out);
+  }
+
+ private:
+  // The least work, in additions, that follows from one potential to be worth cells of the cache (SetupPlan::warm).
+  static constexpr uint32_t kWorthWarming = 100;
+  static constexpr uint32_t kLine = 8;  // numbers in a cache line
+
+  SetupPlan planFor(const std::vector<uint8_t>& settled) const {
+    const char test = testSwitch("VAMSC_WARM");  // '0': no values of a potential in the cache; '1': however few
+    const uint32_t warmth = !lone || x.target.gpu || test == '0' ? 0 : test == '1' ? 1 : kWorthWarming;
+    const bool packed = x.opt.gpu.empty();
+    return planSetup(m, deps, !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packed,
+                     packed && !x.opt.freezeParams && long_, settled, warmth);
+  }
+  void planTheSetup(bool lazy) {
     std::vector<uint8_t> settled;
     if (lazy) settled = settledPhis(m, x.opt.osdiVersion < 5);  // (a 0.5 host can raise the event later again)
-    if (std::ranges::find(settled, 1) == settled.end()) settled.clear();
+    if (!std::ranges::contains(settled, 1)) settled.clear();
     plan = planFor(settled);
     if (plan.count == 0 && !settled.empty()) plan = planFor({});
   }
-  std::unique_ptr<ObserverSplit> split;
-  if (lazy) {
-    std::vector<uint8_t> noisy(m.body.insts.size(), 0), setupTime = plan.is;
-    if (plan.count == 0) setupTime.assign(noisy.size(), 0);
-    for (uint32_t i = 0; i < noisy.size(); ++i)
+
+  void splitTheObservers() {
+    const size_t n = m.body.insts.size();
+    std::vector<uint8_t> noisy(n, 0), setupTime = plan.is;
+    if (plan.count == 0) setupTime.assign(n, 0);
+    for (uint32_t i = 0; i < n; ++i)
       if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
         noisy[i] = std::ranges::any_of(
             deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
-    const char* tellsOff = std::getenv("VAMSC_TOLD_LATER");  // measurement switch: 0: every iterate makes its text
-    const std::vector<uint8_t> none(m.body.insts.size(), 0),
-        first = storedFirst(m),
-        later = x.opt.skipSysTasks || (tellsOff && tellsOff[0] == '0') ? none : tasksToldLater(m);
-    auto s = splitObservers(m, setupTime, noisy, first, later);
-    if (!s && std::ranges::contains(later, 1))
-      s = splitObservers(m, setupTime, noisy, first, none);  // a text needs what an evaluation does once only
-    if (s) split = std::make_unique<ObserverSplit>(std::move(*s));
+    const std::vector<uint8_t> none(n, 0), first = storedFirst(m);
+    const bool inTheIterate = x.opt.skipSysTasks || testSwitch("VAMSC_TOLD_LATER") == '0';
+    const std::vector<uint8_t> later = inTheIterate ? none : tasksToldLater(m);
+    split = splitObservers(m, setupTime, noisy, first, later);
+    if (!split && std::ranges::contains(later, 1))
+      split = splitObservers(m, setupTime, noisy, first, none);  // a text needs what an evaluation does once only
     if (!split && !plan.settled.empty()) plan = planFor({});
   }
-  plan.likely.assign(m.body.insts.size(), 0);
-  const char* patterns = std::getenv(
-      "VAMSC_CARD_PATTERN");  // measurement switch: 0: every entry at every evaluation; 1: also in small models
-  const bool everyPattern = patterns && patterns[0] == '1';
-  if (plan.count != 0 && weights &&
-      (bodySize(m) > kLongModel || everyPattern || (osdi && !batch && out.table.entries.size() > 8))) {
+
+  // Where the branches go for the default card, and which entries of the matrix it has.
+  void followTheDefaultCard() {
+    plan.likely.assign(m.body.insts.size(), 0);
+    const char test =
+        testSwitch("VAMSC_CARD_PATTERN");  // '0': every entry at every evaluation; '1': also in small models
+    everyPattern = test == '1';
+    if (plan.count == 0 || !(long_ || everyPattern || (lone && out.table.entries.size() > kLine))) return;
     defaultCard(m, plan);
-    if (osdi && !batch) usualCells(m, plan);
-    plan.wantsNarrow = osdi && !batch && split && packs != 0 && !x.target.gpu && !(patterns && patterns[0] == '0');
+    if (lone) usualCells(m, plan);
+    plan.wantsNarrow = lone && split && !x.target.gpu && test != '0';
   }
-  if (osdi && !batch && plan.count >= kSplitCache && std::ranges::contains(ownParams, 1)) {
-    const std::vector<uint8_t> own = dependsOn(m, plan, ownParams);
-    uint32_t cells[2] = {0, 0};
-    for (uint32_t i = 0; i < own.size(); ++i)
-      if (plan.cached(i) && !plan.bit[i]) ++cells[own[i]];
-    const bool apart = cells[0] >= kSplitCache / 2 && cells[1] != 0;
-    plan.number(split ? &split->reads : nullptr, apart ? &own : nullptr);
-    if (std::getenv("VAMSC_OBSERVER_STATS"))
-      std::fprintf(stderr, "vamsc set-up %s: %u numbers of the card, %u of the instance's own parameters\n",
-                   name.c_str(), cells[0], cells[1]);
-  } else if (split && plan.count != 0) {
-    plan.number(&split->reads);
-  }
-  std::unique_ptr<CardPattern> pattern;
-  if (osdi && !batch && plan.wantsNarrow) {
-    pattern = std::make_unique<CardPattern>(m, deps, plan);
-    if (pattern->split(out.table, everyPattern ? 1 : 8)) {  // 8: a line of the instance's values
-      out.table.narrowBit = plan.narrow;
-      if (!out.table.reactPlace.empty()) {
-        out.table.reactPlace.clear();
-        for (uint32_t place = 0; const NodeEntry& e : out.table.entries)
-          out.table.reactPlace.push_back(place), place += e.react;
-      }
-    } else {
-      pattern.reset();
+
+  void orderTheCache(const std::vector<uint8_t>& ownParams) {
+    if (lone && plan.count >= kSplitCache && std::ranges::contains(ownParams, 1)) {
+      const std::vector<uint8_t> own = dependsOn(m, plan, ownParams);
+      uint32_t cells[2] = {0, 0};
+      for (uint32_t i = 0; i < own.size(); ++i)
+        if (plan.cached(i) && !plan.bit[i]) ++cells[own[i]];
+      const bool apart = cells[0] >= kSplitCache / 2 && cells[1] != 0;
+      plan.number(split ? &split->reads : nullptr, apart ? &own : nullptr);
+    } else if (split && plan.count != 0) {
+      plan.number(&split->reads);
     }
-    if (std::getenv("VAMSC_OBSERVER_STATS"))
-      std::fprintf(stderr,
-                   "vamsc matrix %s: %u of %zu entries in the first group; %zu operations decide about the others\n",
-                   name.c_str(), out.table.split() ? out.table.dense : 0, out.table.entries.size(),
-                   pattern ? pattern->ops.size() : 0);
   }
-  const SetupPlan* planned = plan.count ? &plan : nullptr;
-  out.table.cache = plan.count;
-  out.table.readsRow = !cardReads(m, planned).empty();
-  out.table.cardCache = plan.card;
-  for (uint32_t i = 0; split && i < plan.slot.size(); ++i)
-    if (plan.cached(i) && split->reads[i] && (plan.usual.empty() || plan.usual[i])) {
-      const uint32_t cell = plan.isBit(i) ? plan.slot[i] / 64 : plan.slot[i];
+
+  void groupTheEntries() {
+    pattern.emplace(m, deps, plan);
+    if (!pattern->split(out.table, everyPattern ? 1 : kLine)) return pattern.reset();
+    out.table.narrowBit = plan.narrow;
+    if (!out.table.reactPlace.empty()) placeReactive(out.table);
+  }
+
+  // What the table says of the cache: its size, and how far the cells go that every evaluation reads.
+  void tellTheTable() {
+    NodeTable& t = out.table;
+    t.cache = plan.count;
+    t.cardCache = plan.card;
+    t.readsRow = !cardReads(m, planned).empty();
+    auto early = [&](uint32_t cell) {
       if (cell < plan.card)
-        out.table.earlyCard = std::max(out.table.earlyCard, cell + 1);
+        t.earlyCard = std::max(t.earlyCard, cell + 1);
       else
-        out.table.early = std::max(out.table.early, cell - plan.card + (plan.card ? 2 : 1));
-    }
-  for (const SetupPlan::Entry& e : plan.entries) {
-    if (e.cell < plan.card)
-      out.table.earlyCard = std::max(out.table.earlyCard, e.cell + 1);
-    else
-      out.table.early = std::max(out.table.early, e.cell - plan.card + (plan.card ? 2 : 1));
+        t.early = std::max(t.early, cell - plan.card + (plan.card ? 2 : 1));
+    };
+    for (uint32_t i = 0; split && i < plan.slot.size(); ++i)
+      if (plan.cached(i) && split->reads[i] && (plan.usual.empty() || plan.usual[i]))
+        early(plan.isBit(i) ? plan.slot[i] / 64 : plan.slot[i]);
+    for (const SetupPlan::Entry& e : plan.entries) early(e.cell);
+    t.tells = split && split->tells;
+    if (const CfgEnvUse use = cfgEnvUse(body(), x.opt.skipSysTasks); t.tells) t.quiet = !use.ctx && !use.numbers;
   }
-  LLVMValueRef warm = nullptr;
-  if (planned && std::ranges::contains(plan.warmed, 1)) {
-    CfgFn compute(x, m, deps, &out.table, Variant::Warm, name + "_warm");
+
+  // ---- the kernels ---------------------------------------------------------------------------------
+  const AmirModule& body() const { return split ? split->lean : m; }  // what an iterate computes
+  bool emitted(KernelEmitter& kernel) {
+    kernel.plan = planned, kernel.warmth = warm;
+    kernel.textDefaults = textDefaults;
+    kernel.emit();
+    error = kernel.error;
+    return error.empty();
+  }
+
+  bool warmKernel() {
+    KernelEmitter compute(x, m, deps, &out.table, Variant::Warm, name + "_warm");
     compute.plan = planned;
     compute.emitWarm();
-    if (!compute.error.empty()) return std::unexpected(compute.error);
     x.attr(compute.fn, kWholeFunction, "");
     x.attr(compute.fn, LLVMAttributeFunctionIndex, "noinline");
     x.attr(compute.fn, LLVMAttributeFunctionIndex, "noimplicitfloat");  // no SLP vectoriser (finishKernel)
     warm = compute.fn;
     x.parts.insert(warm);  // a call of it ties no module to another (the observer's is not optimised)
-    if (std::getenv("VAMSC_OBSERVER_STATS"))
-      std::fprintf(stderr, "vamsc warm %s: %td values of V(%s), %td of them in the cache\n", name.c_str(),
-                   std::ranges::count(plan.warmed, 1), std::string(strings.str(m.nets[plan.pivot])).c_str(),
-                   std::ranges::count_if(std::views::iota(0u, static_cast<uint32_t>(plan.slot.size())),
-                                         [&](uint32_t i) { return plan.isWarm(i) && plan.cached(i); }));
+    error = compute.error;
+    return error.empty();
   }
-  if (planned) {
-    CfgFn compute(x, m, deps, &out.table, Variant::Cache, name + "_setup_env");
+
+  bool setupKernel() {
+    KernelEmitter compute(x, m, deps, &out.table, Variant::Cache, name + "_setup_env");
     compute.warmth = warm;
     compute.plan = planned;
-    compute.pattern = pattern.get();
+    compute.pattern = pattern ? &*pattern : nullptr;
     compute.emitCache();
-    if (!compute.error.empty()) return std::unexpected(compute.error);
     x.attr(compute.fn, kSetupFunction, "");
-    if (bodySize(m) > kLongModel)
-      x.attr(compute.fn, LLVMAttributeFunctionIndex, "noimplicitfloat");  // no SLP vectoriser (finishKernel)
+    if (long_) x.attr(compute.fn, LLVMAttributeFunctionIndex, "noimplicitfloat");  // no SLP vectoriser (finishKernel)
     // <m>_setup(P, temperature, cache): the same without an environment
     std::array<LLVMTypeRef, 3> types{x.ptr, x.f64, x.ptr};
     out.setup = LLVMAddFunction(x.mod, (name + "_setup").c_str(), LLVMFunctionType(x.voidTy, types.data(), 3, 0));
@@ -389,117 +398,111 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     LLVMBuildCall2(x.b, LLVMGlobalGetValueType(compute.fn), compute.fn, args.data(), 4, "");
     LLVMBuildRetVoid(x.b);
     if (plan.env) out.setupEnv = compute.fn;
+    error = compute.error;
+    return error.empty();
   }
-  const AmirModule& body = split ? split->lean : m;
-  out.table.tells = split && split->tells;
-  if (const CfgEnvUse use = cfgEnvUse(body, x.opt.skipSysTasks); out.table.tells)
-    out.table.quiet = !use.ctx && !use.numbers;
-  std::unique_ptr<CfgDeps> leanDeps;
-  if (split) leanDeps = std::make_unique<CfgDeps>(deps, *split, body, false);
-  const CfgDeps& bodyDeps = split ? *leanDeps : deps;
-  auto lean = [&](CfgFn& fn) {
-    if (split) fn.part = CfgFn::Part::Lean, fn.carried = split->carried;
-  };
-  CfgFn nodes(x, body, bodyDeps, &out.table, Variant::Nodes, name + "_eval_nodes");
-  lean(nodes);
-  nodes.plan = planned, nodes.warmth = warm;
-  nodes.textDefaults = textDefaults;
-  nodes.strings_ = &strings;
-  nodes.emit();
-  if (!nodes.error.empty()) return std::unexpected(nodes.error);
-  out.nodes = nodes.fn;
-  if (flattened(m) || (x.opt.optLevel < 3 && bodySize(m) > kLongModel)) {
-    finishKernel(x, m, nodes.fn, true);
-    out.resist = resistThroughNodes(x, out.table, nodes.fn, name + "_eval_nodes_resist");
-  } else {
-    CfgFn resist(x, body, bodyDeps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
-    lean(resist);
-    resist.plan = planned, resist.warmth = warm;
-    resist.textDefaults = textDefaults;
-    resist.strings_ = &strings;
-    resist.emit();
-    if (!resist.error.empty()) return std::unexpected(resist.error);
-    out.resist = resist.fn;
-    finishKernel(x, m, nodes.fn, true);
-    finishKernel(x, m, resist.fn, true);
+
+  bool scalarKernels() {
+    if (split) leanDeps.emplace(deps, *split, body(), false);
+    const CfgDeps& bodyDeps = split ? *leanDeps : deps;
+    auto kernel = [&](std::optional<KernelEmitter>& of, Variant variant, const char* suffix) {
+      of.emplace(x, body(), bodyDeps, &out.table, variant, name + suffix);
+      if (split) of->part = KernelEmitter::Part::Lean, of->carried = split->carried;
+      return emitted(*of);
+    };
+    if (!kernel(nodes, Variant::Nodes, "_eval_nodes")) return false;
+    out.nodes = nodes->fn;
+    if (flattened(m) || (x.opt.optLevel < 3 && long_)) {
+      finishKernel(x, m, out.nodes, true);
+      out.resist = resistThroughNodes(x, out.table, out.nodes, name + "_eval_nodes_resist");
+      return true;
+    }
+    std::optional<KernelEmitter> resist;
+    if (!kernel(resist, Variant::NodesResist, "_eval_nodes_resist")) return false;
+    out.resist = resist->fn;
+    finishKernel(x, m, out.nodes, true);
+    finishKernel(x, m, out.resist, true);
+    return true;
   }
-  if (split) {
+
+  bool observerKernel() {
     const CfgDeps seen(deps, *split, split->observer, !split->derivatives);
-    CfgFn observer(x, split->observer, seen, &out.table, Variant::NodesResist, name + "_observer");
-    observer.part = CfgFn::Part::Observer, observer.carried = split->carried;
-    observer.plan = planned, observer.warmth = warm;
-    observer.textDefaults = textDefaults;
-    observer.strings_ = &strings;
-    observer.emit();
-    if (!observer.error.empty()) return std::unexpected(observer.error);
+    KernelEmitter observer(x, split->observer, seen, &out.table, Variant::NodesResist, name + "_observer");
+    observer.part = KernelEmitter::Part::Observer, observer.carried = split->carried;
+    if (!emitted(observer)) return false;
     finishKernel(x, m, observer.fn);
-    if (bodySize(m) > kLongModel) x.attr(observer.fn, kColdFunction, "");  // for the few points something looks at
+    if (long_) x.attr(observer.fn, kColdFunction, "");  // for the few points something looks at
     out.observe = observeThrough(x, out.table, observer.fn, name + "_observe");
     out.table.state = split->carried, out.table.observed = split->whole.memoryCells();
     out.whole = std::make_unique<AmirModule>(std::move(split->whole));
-    if (std::getenv(
-            "VAMSC_OBSERVER_STATS")) {  // measurement: what an instance still carries from one evaluation to the next
-      std::fprintf(stderr, "vamsc observers %s: %u of %u cells carried:", name.c_str(), split->carried,
-                   out.table.observed);
-      for (const AmirModule::MemoryVar& v : out.whole->memory)
-        if (v.first < split->carried) std::fprintf(stderr, " %s", std::string(strings.str(v.name)).c_str());
-      std::fprintf(stderr, "\n");
-    }
-  } else if (active) {
-    out.whole = std::move(active);
+    return true;
   }
-  if (batch && std::getenv("VAMSC_BATCH_STATS")) {  // measurement: which batch each module gets
-    bool lanes = cfgLanes(m, deps, out.table, x.opt.skipSysTasks), loops = false;
-    for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
-      const ir::Block& blk = m.body.blocks[k];
-      if (blk.count == 0) continue;
-      const ir::Inst& last = m.body.insts[blk.first + blk.count - 1];
-      loops = loops || (static_cast<AOp>(last.op) == AOp::Br && last.a <= k) ||
-              (static_cast<AOp>(last.op) == AOp::CondBr && (last.b <= k || last.c <= k));
+
+  // The lane kernel is vectorised as a whole (wfv.cpp), the graph under masks: loops, the passes of a flow probe and
+  // calls of the run-time library too, at any size, and no scalar copy for the last instances. What it does not know
+  // runs one instance after the other.
+  bool batchKernel() {
+    const bool plain = cfgLanes(m, deps, out.table, x.opt.skipSysTasks);
+    const bool group = !plain && cfgGroups(m, deps, x.opt.skipSysTasks);
+    const std::string whole = name + "_eval_nodes_batch";
+    if (plain || group) {
+      KernelEmitter lane(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes_lane", true, nullptr,
+                         group ? KernelEmitter::Device::Batch : KernelEmitter::Device::None);
+      if (!emitted(lane)) return false;
+      std::vector<LLVMTypeRef> params = batchParams(x, group);
+      LLVMTypeRef type = LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0);
+      LLVMValueRef fn = LLVMAddFunction(x.mod, (group ? name + "_eval_nodes_group" : whole).c_str(), type);
+      if (group)
+        LLVMSetLinkage(fn, LLVMInternalLinkage);
+      else
+        x.exported(fn);
+      LLVMValueRef instances = LLVMGetParam(fn, group ? 14 : 0);  // (vams_group_fn: of the whole batch)
+      std::string why;
+      if (intoBatch(x, lane.fn, fn, laneArguments(x, fn, params.size(), group), instances, why)) {
+        out.batch = group ? emitGroupBatch(x, m, deps, out.table, fn, *nodes, whole) : fn;
+        out.table.oneByOne = false;
+      }
+      if (!LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
     }
-    std::fprintf(stderr, "vamsc batch %s: %s%s%s%s\n", name.c_str(),
-                 lanes                                    ? "lane kernel"
-                 : cfgGroups(m, deps, x.opt.skipSysTasks) ? "lane kernel in groups"
-                                                          : "instance loop",
-                 loops ? ", loops" : "", deps.probes.empty() ? "" : ", flow probes",
-                 cfgNeedsEnv(m, x.opt.skipSysTasks) ? ", run-time library" : "");
+    if (!out.batch)
+      out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), cardReads(m, planned), out.nodes,
+                               whole, plan.count);
+    return true;
   }
-  const bool plain = batch && cfgLanes(m, deps, out.table, x.opt.skipSysTasks),
-             group = batch && !plain && cfgGroups(m, deps, x.opt.skipSysTasks);
-  if (plain || group) {
-    CfgFn lane(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes_lane", true, nullptr,
-               group ? CfgFn::Device::Batch : CfgFn::Device::None);
-    lane.plan = planned;
-    lane.textDefaults = textDefaults;
-    lane.strings_ = &strings;
-    lane.emit();
-    if (!lane.error.empty()) return std::unexpected(lane.error);
-    // The lane kernel is vectorised as a whole (wfv.cpp), the graph under masks: loops, the passes
-    // of a flow probe and calls of the run-time library too, at any size, and no scalar copy for
-    // the last instances. What it does not know runs one instance after the other.
-    std::string why;
-    std::vector<LLVMTypeRef> params = batchParams(x, group);
-    LLVMValueRef fn = LLVMAddFunction(x.mod, (name + (group ? "_eval_nodes_group" : "_eval_nodes_batch")).c_str(),
-                                      LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-    if (group)
-      LLVMSetLinkage(fn, LLVMInternalLinkage);
-    else
-      x.exported(fn);
-    if (intoBatch(x, lane.fn, fn, laneArguments(x, fn, params.size(), group), LLVMGetParam(fn, group ? 14 : 0), why))
-      out.batch = fn;  // (vams_group_fn: the instances of the whole batch)
-    if (!LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
-    if (std::getenv("VAMSC_BATCH_STATS"))
-      std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(),
-                   out.batch ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
-    if (out.batch) {
-      if (group) out.batch = emitGroupBatch(x, m, deps, out.table, out.batch, nodes, name + "_eval_nodes_batch");
-      out.table.oneByOne = false;
-    }
-  }
-  if (batch && !out.batch)
-    out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), cardReads(m, planned), nodes.fn,
-                             name + "_eval_nodes_batch", plan.count);
-  return out;
+
+  Unit& x;
+  const AmirModule& m;
+  const std::string& name;
+  const std::vector<std::string>& textDefaults;
+  const bool batch, osdi;
+  const bool lone;   // the kernels of an OSDI device: one instance, whose memory the compiler lays out
+  const bool long_;  // a compact model: kLongModel
+
+  CfgDeps deps;
+  SetupPlan plan;
+  const SetupPlan* planned = nullptr;  // null: nothing is set-up time
+  std::optional<ObserverSplit> split;
+  std::optional<CfgDeps> leanDeps;  // of split->lean
+  std::optional<CardPattern> pattern;
+  bool everyPattern = false;
+
+  LLVMValueRef warm = nullptr;
+  std::optional<KernelEmitter> nodes;
+  CfgNodeKernels out;
+  std::string error;
+};
+
+std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& given,
+                                                              const StringInterner& strings, const std::string& name,
+                                                              bool batch, const std::vector<std::string>& textDefaults,
+                                                              bool cacheSetup, const std::vector<uint8_t>& ownParams) {
+  std::unique_ptr<AmirModule> active;
+  if (x.opt.emit == EmitKind::Osdi && !batch && testSwitch("VAMSC_OSDI_EAGER") != '1' && !flattened(given))
+    active = withoutIdleState(given);
+  auto kernels =
+      NodeKernels(x, active ? *active : given, name, batch, textDefaults).make(strings, cacheSetup, ownParams);
+  if (kernels && !kernels->whole) kernels->whole = std::move(active);
+  return kernels;
 }
 
 // What a GPU's kernels take from a set-up cache: that of the library's kernels (vams_model.num_cache), where it needs no
@@ -523,11 +526,11 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
   if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup_lane")))
     return std::unexpected("the set-up of a GPU's kernels");
   for (const bool resist : {false, true}) {
-    CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes,
-               name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), true, nullptr, CfgFn::Device::Gpu);
+    KernelEmitter lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes,
+                       name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), true, nullptr,
+                       KernelEmitter::Device::Gpu);
     lane.plan = plan.count ? &plan : nullptr;
     lane.textDefaults.resize(m.params.size());
-    lane.strings_ = &strings;
     lane.emit();
     if (!lane.error.empty()) return std::unexpected(lane.error);
     (resist ? out.resist : out.nodes) = lane.fn;
@@ -536,12 +539,10 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
 }
 
 std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name,
-                                                            const std::vector<std::string>& textDefaults,
-                                                            const StringInterner& strings) {
+                                                            const std::vector<std::string>& textDefaults) {
   CfgDeps deps(m, false);
-  CfgFn point(x, m, deps, nullptr, Variant::Point, name + "_eval_point");
+  KernelEmitter point(x, m, deps, nullptr, Variant::Point, name + "_eval_point");
   point.textDefaults = textDefaults;
-  point.strings_ = &strings;
   point.emit();
   if (!point.error.empty()) return std::unexpected(point.error);
   finishKernel(x, m, point.fn);
@@ -571,13 +572,11 @@ NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings) {
 
 std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name,
                                                             const std::vector<std::string>& textDefaults,
-                                                            const StringInterner& strings, const NoisePlan& plan,
-                                                            uint32_t carried) {
+                                                            const NoisePlan& plan, uint32_t carried) {
   CfgDeps deps(m, false, false, true);
-  CfgFn fn(x, m, deps, nullptr, Variant::Point, name + "_eval_noise", false, &plan);
+  KernelEmitter fn(x, m, deps, nullptr, Variant::Point, name + "_eval_noise", false, &plan);
   fn.carried = carried;
   fn.textDefaults = textDefaults;
-  fn.strings_ = &strings;
   fn.emit();
   if (!fn.error.empty()) return std::unexpected(fn.error);
   // Run a few times per operating point, never in an iteration: compile time matters more.
@@ -587,12 +586,10 @@ std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirM
 }
 
 std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name,
-                                                                  const std::vector<std::string>& textDefaults,
-                                                                  const StringInterner& strings) {
+                                                                  const std::vector<std::string>& textDefaults) {
   CfgDeps deps(m, false, true);
-  CfgFn ss(x, m, deps, nullptr, Variant::SmallSignal, name + "_eval_small_signal");
+  KernelEmitter ss(x, m, deps, nullptr, Variant::SmallSignal, name + "_eval_small_signal");
   ss.textDefaults = textDefaults;
-  ss.strings_ = &strings;
   ss.emit();
   if (!ss.error.empty()) return std::unexpected(ss.error);
   finishKernel(x, m, ss.fn);
@@ -611,7 +608,7 @@ std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirM
       return std::unexpected("parameter set-up code that needs `" + std::string(kAmirOps[in.op].mnemonic) + "`");
   }
   CfgDeps deps(setup, false);
-  CfgFn fn(x, setup, deps, nullptr, Variant::Setup, name + "_param_setup");
+  KernelEmitter fn(x, setup, deps, nullptr, Variant::Setup, name + "_param_setup");
   fn.emit();
   if (!fn.error.empty()) return std::unexpected(fn.error);
   finishKernel(x, setup, fn.fn);

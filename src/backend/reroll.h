@@ -4,7 +4,7 @@
 // thousands of times, each on other nets and parameters. This finds them: the body is cut
 // into components (what a set of contributions computes, sharing nothing that depends on the
 // unknowns with the rest), components of one structure form a class, and a class becomes a
-// small module of its own, compiled at the target's width (cfg_kernel.cpp). The big
+// small module of its own, compiled at the target's width (kernel/). The big
 // module's kernels are then loops over tables: gather the unknowns, call each class for its
 // components (one per SIMD lane), add the results up row by row, in the order of the body,
 // so that every sum has the bits of the straight-line code.
@@ -19,9 +19,18 @@
 #include <vector>
 
 #include "llvm_unit.h"
+#include "vams/base/pair_table.h"
 #include "vams/ir/amir.h"
 
 namespace vams::be {
+
+// VAMSC_REROLL=0: the straight-line kernels, which the re-rolled ones are compared with; all:
+// re-rolled whatever the size and the gain (tests).
+enum class Reroll : uint8_t { Off, WhereItPays, All };
+inline Reroll rerolling() {
+  const char v = testSwitch("VAMSC_REROLL");
+  return v == '0' ? Reroll::Off : v == 'a' ? Reroll::All : Reroll::WhereItPays;
+}
 
 struct RollClass {
   // The class as a module: nets are the unknowns it reads (`inputs`), then one net per
@@ -56,6 +65,38 @@ struct RollInput {
   uint32_t params = kNone32;  // without those of the variables
   uint32_t storeNet() const { return nets + static_cast<uint32_t>(flows.size()); }
 };
+// The branch flow a contribution goes to the equation of, or kNone32.
+struct FlowOf {
+  uint32_t nets, flows;
+  mutable PairTable pairs;  // (its find() is not const)
+  std::vector<uint32_t> ofPair;
+  explicit FlowOf(const RollInput& in) : nets(in.nets), flows(static_cast<uint32_t>(in.flows.size())), pairs(flows) {
+    for (uint32_t k = 0; k < flows; ++k)
+      if (in.beside.empty() || !in.beside[k])
+        if (pairs.add(in.flows[k].pos, in.flows[k].neg) == ofPair.size()) ofPair.push_back(k);
+  }
+  uint32_t operator()(const ir::Inst& in) const {
+    if (in.a != kNone32 && in.a - nets < flows) return in.a - nets;
+    const uint32_t p = ofPair.empty() ? PairTable::kNone : pairs.find(in.a, in.b);
+    return p == PairTable::kNone ? kNone32 : ofPair[p];
+  }
+};
+// What a parameter slot of a class reads: the parameter's value; in set-up code
+// (AmirModule::setup) also what the card gives it, and whether it gives anything.
+enum CardKind : uint32_t {
+  CardValue = 0,
+  CardIn = 1,
+  CardGiven = 2,
+  CardMemory = 3
+};  // CardMemory: no parameter, a variable in memory (RollInput)
+constexpr uint32_t kCardKindShift = 30;
+// Sorts the components (effects[first[c]] ...: the effects of component c) into classes;
+// fills classes, classOf, indexOf and slot. `flowOf`:
+// the branch flow a contribution goes to the equation of, or kNone32. False: too little is
+// repeated.
+bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<const uint32_t> effects,
+              std::span<const AmirModule::FlowBranch> branches, const FlowOf* flowOf, bool always, RollPlan& plan,
+              uint32_t params = kNone32, uint32_t storeNet = kNone32);
 // A body smaller than 2,000 / lanes instructions stays straight-line code, whose compilation takes a second at most. A branch flow
 // that is an unknown counts 8: LLVM's time for straight-line code grows with the square of their number.
 size_t rollSize(const AmirModule& m);  // bodySize and the flows
@@ -67,7 +108,7 @@ bool worthRolling(const RollPlan& plan, size_t size, uint32_t lanes);
 // `always`: a plan whatever its worth (tests).
 std::optional<RollPlan> planRoll(const RollInput& in, bool always = false);
 
-// What cfg_kernel.cpp makes of a class: internal functions.
+// What kernel/kernels.cpp makes of a class: internal functions.
 struct ClassKernels {
   LLVMValueRef setup =
       nullptr;  // <m>_setup_env for one instance of a struct of arrays: (P, temperature, cache, env, instance, stride)
@@ -114,7 +155,7 @@ struct RolledNoise {
 // Null: a text that is not known here, or too many values for the stack.
 std::optional<RolledNoise> emitRolledNoise(Unit& x, const RollInput& in, const RollPlan& plan, const NoiseBody& own,
                                            const AmirModule& m, const NoisePlan& noise, const NodeTable& table,
-                                           const StringInterner& strings, const std::string& name);
+                                           const std::string& name);
 
 // Parameter set-up code (AmirModule::setup) the same way: a class computes, from parameters
 // alone, the value of each contribution of `sub` into values[slot[contribution]].
@@ -125,6 +166,16 @@ struct ClassValues {
 };
 std::optional<ClassValues> emitClassValues(Unit& x, const AmirModule& sub, const std::string& name);
 // <name>_param_setup, or null: the module's set-up code is not of that kind.
-LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::string& name, bool always);
+LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::string& name);
+
+// Everything for a module: its kernels as loops over its components, if it is made of such and that is worth it.
+struct RolledModule {
+  RolledKernels kernels;
+  RolledNoise noise;
+  NoisePlan noisePlan;
+  NodeTable table;
+};
+std::optional<RolledModule> rollModule(Unit& x, const AmirModule& m, const StringInterner& strings,
+                                       const std::string& name, bool batch);
 
 }  // namespace vams::be

@@ -181,21 +181,12 @@ std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m) {
     if (op == AOp::Store) ++vars[insts[i].a].stores, vars[insts[i].a].store = i;
   }
   if (!any) return nullptr;
-  auto isValue = [](ir::Operand k) {
-    return k == ir::Operand::V || k == ir::Operand::O;
-  };
   std::vector<uint32_t> first(n + 1, 0), users;  // the users of value v: users[first[v] .. first[v + 1])
-  auto operands = [&](const ir::Inst& in, auto&& each) {
-    const ir::OpInfo& oi = kAmirOps[in.op];
-    if (isValue(oi.a) && in.a < n) each(in.a);
-    if (isValue(oi.b) && in.b < n) each(in.b);
-    if (isValue(oi.c) && in.c < n) each(in.c);
-  };
-  for (const ir::Inst& in : insts) operands(in, [&](uint32_t v) { ++first[v + 1]; });
+  for (const ir::Inst& in : insts) eachOperand(in, [&](uint32_t v) { ++first[v + 1]; });
   std::partial_sum(first.begin(), first.end(), first.begin());
   users.resize(first[n]);
   std::vector<uint32_t> at(first.begin(), first.end() - 1);
-  for (uint32_t i = 0; i < n; ++i) operands(insts[i], [&](uint32_t v) { users[at[v]++] = i; });
+  for (uint32_t i = 0; i < n; ++i) eachOperand(insts[i], [&](uint32_t v) { users[at[v]++] = i; });
   CardOnly cardOnly(m);
   std::vector<uint32_t> seen(n, kNone32), idle;
   const uint32_t last = m.body.blocks.back().first;

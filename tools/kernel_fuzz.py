@@ -93,7 +93,7 @@ def statements(g, k):
     if kind < 0.51: return ["y = %s; for (n = 0; n < %d; n = n + 1) if (%s) y = %s; else y = 0.5 * y + %s; %s"
                             % (real(1), g.r.randrange(5), g.truth(1), real(1), real(0), print_y), flow]
     if kind < 0.56: return ["y = held%d + %s; held%d = %s;" % (k % 2, real(1), k % 2, real(1)), flow]
-    if kind < 0.66: return ["y = %s;" % real(1), "I(n%d) <+ %s * ddt(y) + %s;" % (k, g.r.choice(["1e-9", "x6", "x1"]), real(0))]
+    if kind < 0.66: return ["y = %s;" % real(1), "I(n%d) <+ %s * ddt(y) + %s;" % (k, g.r.choice(["1e-9", "V(q)", "(x1 > 1.0 ? 2e-6 : 1e-6)"]), real(0))]
     if kind < 0.72: return ["y = %s;" % real(1), "V(n%d) <+ y + 1e-6 * I(n%d);" % (k, k)]
     return ["y = %s; %s" % (real(g.r.choice([1, 1, 2, 3])), print_y), flow]
 
@@ -139,7 +139,7 @@ def main():
             path = os.path.join(args.keep or scratch, "k%d.va" % seed)
             with open(path, "w") as f: f.write(module(seed, args.count))
             q = subprocess.run([args.vamsc_test, "--kernel-vs-machine", "-I", stdlib, "-w", *args.options, path], capture_output=True, text=True, timeout=600)
-            if q.returncode == 0:
+            if q.returncode == 0 or "error[VA0402]" in q.stdout + q.stderr:   # a constant division by zero is an error
                 os.remove(path)
                 continue
             differ += 1

@@ -9,7 +9,7 @@
 
 namespace vams::be {
 
-void CfgFn::inst(uint32_t i, const ir::Inst& in) {
+void KernelEmitter::inst(uint32_t i, const ir::Inst& in) {
   const AOp op = static_cast<AOp>(in.op);
   const bool real = in.type == Type::Real;
   if (in.type == Type::Long && longArith(i, in)) return;
@@ -97,91 +97,14 @@ void CfgFn::inst(uint32_t i, const ir::Inst& in) {
       tangents(i, [&](uint32_t) { return one; });  // its dependence set is the flow itself
       return;
     case AOp::FlowProbeKeyed:
-    case AOp::FlowProbe: {  // what the previous pass contributed to the branch
-      bool reversed = false;
-      uint32_t k = op == AOp::FlowProbeKeyed ? D.probeOfKey(in.a) : D.probeOf(in.a, in.b, &reversed);
-      if (k == kNone32) {
-        val_[i] = zero;
-        return;
-      }
-      const bool late = D.late[k];  // what this pass contributed, which is all there will be
-      const Sum& pr = late ? sum_[k] : probe_[k];
-      LLVMValueRef v = load(pr.value);
-      val_[i] = reversed ? fmul(c(-1.0), v) : v;  // the interpreter's `sign * value`
-      if (late && W_) {
-        vectors(i, [&](uint32_t g) {
-          return pr.groups[g] ? addVector(nullptr, loadVector(pr.groups[g]), reversed) : nullptr;
-        });
-        return;
-      }
-      LLVMValueRef known = late ? LLVMConstInt(x.i1, 1, 0) : LLVMBuildFCmp(b, LLVMRealUNE, load(pr.ok), zero, "");
-      const Set& own = D.probeDep[k];
-      tangents(i, [&](uint32_t u) {
-        size_t at = static_cast<size_t>(std::ranges::lower_bound(own, u) - own.begin());
-        LLVMValueRef t = load(pr.tangent[at]);
-        return select(known, reversed ? fmul(c(-1.0), t) : t, zero);
-      });
-      return;
-    }
-    case AOp::Load: {
-      Cell cell = memoryCell(i, in);
-      if (m.memory[in.a].type == Type::String) {
-        LLVMValueRef cellPtr = cell.dynamic ? atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, ""))
-                                            : at(memory, cell.fixed);
-        LLVMValueRef v = loadString(cellPtr, lengthCell(in.a, cell));
-        val_[i] = cell.dynamic ? LLVMBuildSelect(b, cell.inBounds, v, stringConstant(""), "") : v;
-        return;
-      }
-      if (!cell.dynamic) {
-        val_[i] = loadAt(memory, cell.fixed);
-        loadTangents(i, in.a, cell);
-        return;
-      }
-      LLVMValueRef v = load(atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, "")));
-      val_[i] = select(cell.inBounds, v, zero);
-      loadTangents(i, in.a, cell);
-      return;
-    }
-    case AOp::Store: {
-      Cell cell = memoryCell(i, in);
-      const MemVar& mv = mem_[in.a];
-      const Set& own = D.memDep[in.a];
-      if (m.memory[in.a].type == Type::String) {
-        LLVMValueRef cellPtr = cell.dynamic ? atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, ""))
-                                            : at(memory, cell.fixed);
-        LLVMValueRef lenPtr = lengthCell(in.a, cell);
-        LLVMValueRef v = value(i, in.c);
-        if (cell.dynamic)
-          v = LLVMBuildSelect(b, cell.inBounds, v, loadString(cellPtr, lenPtr), "");  // outside: unchanged
-        storeString(v, cellPtr, lenPtr);
-        return;
-      }
-      if (!cell.dynamic) {
-        storeAt(value(i, in.c), memory, cell.fixed);
-        for (uint32_t k = 0; k < mv.deps; ++k)
-          LLVMBuildStore(b, W_ ? orZeros(vectorOf(in.c, mv.groups[k])) : tangent(in.c, own[k]),
-                         memTangent(in.a, cell, k));
-        return;
-      }
-      // Outside the variable nothing is stored: the cell gets back what it holds.
-      LLVMValueRef ptr = atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, ""));
-      store(select(cell.inBounds, value(i, in.c), load(ptr)), ptr);
-      for (uint32_t k = 0; k < mv.deps; ++k) {
-        LLVMValueRef t = memTangent(in.a, cell, k);
-        if (W_)
-          LLVMBuildStore(b, select(cell.inBounds, orZeros(vectorOf(in.c, mv.groups[k])), loadVector(t)), t);
-        else
-          store(select(cell.inBounds, tangent(in.c, own[k]), load(t)), t);
-      }
-      return;
-    }
+    case AOp::FlowProbe: return flowProbe(i, in);
+    case AOp::Load: return loadVariable(i, in);
+    case AOp::Store: return storeVariable(i, in);
     case AOp::ContribFlow:
     case AOp::ContribPotential: return contribute(in, op == AOp::ContribFlow);
     case AOp::ContribKeyed: return contributeKeyed(in);
     case AOp::JacResist:
-    case AOp::JacReact:
-      return;  // the autodiff pass's view of the derivative; this kernel has its own
-    // ---- arithmetic: evalArith for the value, the interpreter's rule for the derivative ------
+    case AOp::JacReact: return;  // the autodiff pass's view of the derivative; this kernel has its own
     case AOp::Neg:
       val_[i] = in.type == Type::Integer ? wrap32(fneg(value(i, in.a))) : fneg(value(i, in.a));
       if (real && W_)
@@ -195,56 +118,7 @@ void CfgFn::inst(uint32_t i, const ir::Inst& in) {
     case AOp::Mul:
     case AOp::Div:
     case AOp::Mod:
-    case AOp::Pow: {
-      LLVMValueRef a = value(i, in.a), y = value(i, in.b), v = nullptr;
-      if (op == AOp::Mod && !(in.flags & ir::kTangent))
-        domainCall(VAMS_DOMAIN_MOD, a, y);  // not what autodiff added for a derivative:
-      if (op == AOp::Pow && !(in.flags & ir::kTangent)) domain(Builtin::Pow, a, y);  // the interpreter never runs that
-
-      const bool integer = in.type == Type::Integer;  // 32-bit two's complement (evalArith, base/int_semantics.h)
-      switch (op) {
-        case AOp::Add: v = integer ? wrap32(fadd(a, y)) : fadd(a, y); break;
-        case AOp::Sub: v = integer ? wrap32(fsub(a, y)) : fsub(a, y); break;
-        case AOp::Mul:
-          if (integer) {
-            LLVMValueRef p = LLVMBuildMul(b, LLVMBuildFPToSI(b, a, x.i64, ""), LLVMBuildFPToSI(b, y, x.i64, ""), "");
-            v = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, p, x.i32, ""), x.f64, "");
-          } else {
-            v = fmul(a, y);
-          }
-          break;
-        case AOp::Div:
-          v = integer ? select(LLVMBuildFCmp(b, LLVMRealOEQ, y, zero, ""), zero,
-                               wrap32(intrinsic("llvm.trunc", fdiv(a, y))))
-                      : fdiv(a, y);
-          break;
-        case AOp::Mod: v = integer ? intModulus(a, y) : libm("fmod", a, y); break;
-        default:
-          v = !integer       ? libm("pow", a, y)
-              : x.target.gpu ? powInt32(a, y)
-                             : runtime("vams_dev_pow_int32", x.f64, {a, y});
-          break;
-      }
-      if (op == AOp::Div && real && x.opt.fastMath && plan && v_ != Variant::Cache &&
-          plan->reciprocalOf(in.b) != kNone32) {  // --fast-math: the last bit may differ
-        const auto [base, element] = cellOf(plan->reciprocalOf(in.b));
-        v = fmul(a, loadAt(base, element));
-      }
-      val_[i] = v;
-      if (!real || !tanNeeded_[i]) return;
-      switch (op) {
-        case AOp::Add: sum(i, in.a, in.b, false); break;
-        case AOp::Sub: sum(i, in.a, in.b, true); break;
-        case AOp::Mul: lin(i, in.a, y, true, in.b, a, true); break;
-        case AOp::Div: quotient(i, in.a, in.b, v, y); break;
-        case AOp::Mod: lin(i, in.a, one, true, in.b, fneg(intrinsic("llvm.trunc", fdiv(a, y))), true); break;
-        default:
-          lin(i, in.a, powSlope(a, y, v), finiteSlope(Builtin::Pow, in.a, in.b), in.b,
-              deps(in.b).empty() ? zero : select(greater(a, zero), fmul(v, libm("log", a)), zero));
-          break;
-      }
-      return;
-    }
+    case AOp::Pow: return arithmetic(i, in);
     // ---- piecewise constant: no derivative ---------------------------------------------------
     case AOp::LogNot:
       val_[i] = flagNumber(i, flag_[in.a] && !spilled_[in.a] ? LLVMBuildNot(b, flag_[in.a], "")
@@ -336,8 +210,139 @@ void CfgFn::inst(uint32_t i, const ir::Inst& in) {
   }
 }
 
+// The flow of a branch that is no unknown: what the previous pass contributed to it, or this one where nothing comes after.
+void KernelEmitter::flowProbe(uint32_t i, const ir::Inst& in) {
+  bool reversed = false;
+  uint32_t k = static_cast<AOp>(in.op) == AOp::FlowProbeKeyed ? D.probeOfKey(in.a) : D.probeOf(in.a, in.b, &reversed);
+  if (k == kNone32) {
+    val_[i] = zero;
+    return;
+  }
+  const bool late = D.late[k];  // what this pass contributed, which is all there will be
+  const Sum& pr = late ? sum_[k] : probe_[k];
+  LLVMValueRef v = load(pr.value);
+  val_[i] = reversed ? fmul(c(-1.0), v) : v;  // the interpreter's `sign * value`
+  if (late && W_) {
+    vectors(
+        i, [&](uint32_t g) { return pr.groups[g] ? addVector(nullptr, loadVector(pr.groups[g]), reversed) : nullptr; });
+    return;
+  }
+  LLVMValueRef known = late ? LLVMConstInt(x.i1, 1, 0) : LLVMBuildFCmp(b, LLVMRealUNE, load(pr.ok), zero, "");
+  const Set& own = D.probeDep[k];
+  tangents(i, [&](uint32_t u) {
+    size_t at = static_cast<size_t>(std::ranges::lower_bound(own, u) - own.begin());
+    LLVMValueRef t = load(pr.tangent[at]);
+    return select(known, reversed ? fmul(c(-1.0), t) : t, zero);
+  });
+  return;
+}
+
+void KernelEmitter::loadVariable(uint32_t i, const ir::Inst& in) {
+  Cell cell = memoryCell(i, in);
+  if (m.memory[in.a].type == Type::String) {
+    LLVMValueRef cellPtr = cell.dynamic ? atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, ""))
+                                        : at(memory, cell.fixed);
+    LLVMValueRef v = loadString(cellPtr, lengthCell(in.a, cell));
+    val_[i] = cell.dynamic ? LLVMBuildSelect(b, cell.inBounds, v, stringConstant(""), "") : v;
+    return;
+  }
+  if (!cell.dynamic) {
+    val_[i] = loadAt(memory, cell.fixed);
+    loadTangents(i, in.a, cell);
+    return;
+  }
+  LLVMValueRef v = load(atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, "")));
+  val_[i] = select(cell.inBounds, v, zero);
+  loadTangents(i, in.a, cell);
+  return;
+}
+
+void KernelEmitter::storeVariable(uint32_t i, const ir::Inst& in) {
+  Cell cell = memoryCell(i, in);
+  const MemVar& mv = mem_[in.a];
+  const Set& own = D.memDep[in.a];
+  if (m.memory[in.a].type == Type::String) {
+    LLVMValueRef cellPtr = cell.dynamic ? atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, ""))
+                                        : at(memory, cell.fixed);
+    LLVMValueRef lenPtr = lengthCell(in.a, cell);
+    LLVMValueRef v = value(i, in.c);
+    if (cell.dynamic) v = LLVMBuildSelect(b, cell.inBounds, v, loadString(cellPtr, lenPtr), "");  // outside: unchanged
+    storeString(v, cellPtr, lenPtr);
+    return;
+  }
+  if (!cell.dynamic) {
+    storeAt(value(i, in.c), memory, cell.fixed);
+    for (uint32_t k = 0; k < mv.deps; ++k)
+      LLVMBuildStore(b, W_ ? orZeros(vectorOf(in.c, mv.groups[k])) : tangent(in.c, own[k]), memTangent(in.a, cell, k));
+    return;
+  }
+  // Outside the variable nothing is stored: the cell gets back what it holds.
+  LLVMValueRef ptr = atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, ""));
+  store(select(cell.inBounds, value(i, in.c), load(ptr)), ptr);
+  for (uint32_t k = 0; k < mv.deps; ++k) {
+    LLVMValueRef t = memTangent(in.a, cell, k);
+    if (W_)
+      LLVMBuildStore(b, select(cell.inBounds, orZeros(vectorOf(in.c, mv.groups[k])), loadVector(t)), t);
+    else
+      store(select(cell.inBounds, tangent(in.c, own[k]), load(t)), t);
+  }
+  return;
+}
+
+// + - * / % **: evalArith for the value, the interpreter's rule for the derivative.
+void KernelEmitter::arithmetic(uint32_t i, const ir::Inst& in) {
+  const AOp op = static_cast<AOp>(in.op);
+  const bool real = in.type == Type::Real;
+  LLVMValueRef a = value(i, in.a), y = value(i, in.b), v = nullptr;
+  if (op == AOp::Mod && !(in.flags & ir::kTangent))
+    domainCall(VAMS_DOMAIN_MOD, a, y);  // not what autodiff added for a derivative:
+  if (op == AOp::Pow && !(in.flags & ir::kTangent)) domain(Builtin::Pow, a, y);  // the interpreter never runs that
+
+  const bool integer = in.type == Type::Integer;  // 32-bit two's complement (evalArith, base/int_semantics.h)
+  switch (op) {
+    case AOp::Add: v = integer ? wrap32(fadd(a, y)) : fadd(a, y); break;
+    case AOp::Sub: v = integer ? wrap32(fsub(a, y)) : fsub(a, y); break;
+    case AOp::Mul:
+      if (integer) {
+        LLVMValueRef p = LLVMBuildMul(b, LLVMBuildFPToSI(b, a, x.i64, ""), LLVMBuildFPToSI(b, y, x.i64, ""), "");
+        v = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, p, x.i32, ""), x.f64, "");
+      } else {
+        v = fmul(a, y);
+      }
+      break;
+    case AOp::Div:
+      v = integer
+              ? select(LLVMBuildFCmp(b, LLVMRealOEQ, y, zero, ""), zero, wrap32(intrinsic("llvm.trunc", fdiv(a, y))))
+              : fdiv(a, y);
+      break;
+    case AOp::Mod: v = integer ? intModulus(a, y) : libm("fmod", a, y); break;
+    default:
+      v = !integer ? libm("pow", a, y) : x.target.gpu ? powInt32(a, y) : runtime("vams_dev_pow_int32", x.f64, {a, y});
+      break;
+  }
+  if (op == AOp::Div && real && x.opt.fastMath && plan && v_ != Variant::Cache &&
+      plan->reciprocalOf(in.b) != kNone32) {  // --fast-math: the last bit may differ
+    const auto [base, element] = cellOf(plan->reciprocalOf(in.b));
+    v = fmul(a, loadAt(base, element));
+  }
+  val_[i] = v;
+  if (!real || !tanNeeded_[i]) return;
+  switch (op) {
+    case AOp::Add: sum(i, in.a, in.b, false); break;
+    case AOp::Sub: sum(i, in.a, in.b, true); break;
+    case AOp::Mul: lin(i, in.a, y, true, in.b, a, true); break;
+    case AOp::Div: quotient(i, in.a, in.b, v, y); break;
+    case AOp::Mod: lin(i, in.a, one, true, in.b, fneg(intrinsic("llvm.trunc", fdiv(a, y))), true); break;
+    default:
+      lin(i, in.a, powSlope(a, y, v), finiteSlope(Builtin::Pow, in.a, in.b), in.b,
+          deps(in.b).empty() ? zero : select(greater(a, zero), fmul(v, libm("log", a)), zero));
+      break;
+  }
+  return;
+}
+
 // 1 where the operands are the same bits, derivatives included.
-void CfgFn::same(uint32_t i, const ir::Inst& in) {
+void KernelEmitter::same(uint32_t i, const ir::Inst& in) {
   LLVMValueRef all = LLVMBuildICmp(b, LLVMIntEQ, longOf(value(i, in.a)), longOf(value(i, in.b)), "");
   auto also = [&](LLVMValueRef equal) {
     all = LLVMBuildAnd(b, all, equal, "");
@@ -361,7 +366,7 @@ void CfgFn::same(uint32_t i, const ir::Inst& in) {
   val_[i] = flagNumber(i, all);
 }
 
-void CfgFn::compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
+void KernelEmitter::compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
   if (body.insts[in.a].type == Type::String) {  // by their characters (std::string_view::compare)
     LLVMValueRef sa = value(i, in.a), sb = value(i, in.b);
     LLVMValueRef order = runtime("vams_dev_strcmp", x.i32,
@@ -377,7 +382,7 @@ void CfgFn::compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
   val_[i] = flagNumber(i, LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), ""));
 }
 
-void CfgFn::ddt(uint32_t i, const ir::Inst& in) {
+void KernelEmitter::ddt(uint32_t i, const ir::Inst& in) {
   if (!point() && in.b < D.folded.size() && D.folded[in.b]) {  // a charge of the nets it is contributed to (stamp)
     val_[i] = zero;
     return;

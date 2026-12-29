@@ -60,7 +60,7 @@ class CardPattern {
     if (constant(a) && constant(b)) return is(*constant(a) & *constant(b));
     return op(VAMS_SET_AND, std::min(a, b), std::max(a, b));
   }
-  // `a` where the number `k` is not 0: 0 times a derivative is 0 (one that is infinite or NaN is lost with its evaluation, as in CfgFn::scaled)
+  // `a` where the number `k` is not 0: 0 times a derivative is 0 (one that is infinite or NaN is lost with its evaluation, as in KernelEmitter::scaled)
   Id unlessZero(Id a, uint32_t k);
   Id when(Id a, uint32_t condition, bool holds);
   // Where control can go from the end of block `from` to block `to`.

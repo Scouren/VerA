@@ -2,7 +2,6 @@
 // that make them.
 #include <algorithm>
 #include <array>
-#include <cstdlib>
 #include <format>
 #include <utility>
 #include <vector>
@@ -12,7 +11,7 @@
 namespace vams::be {
 
 // ---- values and tangents ----------------------------------------------------------------------
-LLVMValueRef CfgFn::value(uint32_t user, uint32_t id) {
+LLVMValueRef KernelEmitter::value(uint32_t user, uint32_t id) {
   if (storedBit(id)) return number(cachedBit(plan->slot[id]));
   if (id < spilled_.size() && spilled_[id]) return LLVMBuildLoad2(b, valueType(id), valSlot_[id], "");
   if (id >= val_.size() || !val_[id]) {
@@ -24,7 +23,7 @@ LLVMValueRef CfgFn::value(uint32_t user, uint32_t id) {
 
 // The tangent of value `id` with respect to unknown `u`: zero (a constant) outside its
 // dependence set.
-LLVMValueRef CfgFn::tangent(uint32_t id, uint32_t u) {
+LLVMValueRef KernelEmitter::tangent(uint32_t id, uint32_t u) {
   if (id >= tan_.size()) return zero;
   const Set& d = D.dep[id];
   auto it = std::ranges::lower_bound(d, u);
@@ -40,7 +39,7 @@ LLVMValueRef CfgFn::tangent(uint32_t id, uint32_t u) {
 }
 
 // The tangent of `id` along the unknowns of group g; null: 0.
-LLVMValueRef CfgFn::vectorOf(uint32_t id, uint32_t g) {
+LLVMValueRef KernelEmitter::vectorOf(uint32_t id, uint32_t g) {
   if (id >= tan_.size() || !inGroup(D.dep[id], g)) return nullptr;
   if (!tanNeeded_[id]) {
     fail(std::format("the tangent of %{} is read but was not marked as needed", id));
@@ -50,12 +49,12 @@ LLVMValueRef CfgFn::vectorOf(uint32_t id, uint32_t g) {
   return g < vec_[id].size() ? vec_[id][g] : nullptr;
 }
 
-bool CfgFn::inGroup(const Set& d, uint32_t g) const {
+bool KernelEmitter::inGroup(const Set& d, uint32_t g) const {
   return std::ranges::any_of(d, [&](uint32_t u) { return place_[u] / W_ == g; });
 }
 
 // tan_[i], computed one by one, as vectors
-void CfgFn::seal(uint32_t i) {
+void KernelEmitter::seal(uint32_t i) {
   if (!W_ || tan_[i].empty()) return;
   std::vector<LLVMValueRef> t = std::move(tan_[i]);
   tan_[i].clear();
@@ -65,14 +64,14 @@ void CfgFn::seal(uint32_t i) {
 }
 
 // `scaled`, lane by lane
-LLVMValueRef CfgFn::scaledVector(LLVMValueRef k, LLVMValueRef t, bool finite) {
+LLVMValueRef KernelEmitter::scaledVector(LLVMValueRef k, LLVMValueRef t, bool finite) {
   if (!t) return nullptr;
   if (finite && k == one) return t;
   LLVMValueRef p = fmul(splatOf(k), t);
   return finite ? p : LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOEQ, t, zeros(), ""), zeros(), p, "");
 }
 
-LLVMValueRef CfgFn::splatOf(LLVMValueRef k) {
+LLVMValueRef KernelEmitter::splatOf(LLVMValueRef k) {
   if (LLVMIsConstant(k)) return x.splat(k, W_);
   auto& [at, v] = splats_[k];
   LLVMBasicBlockRef here = LLVMGetInsertBlock(b);
@@ -80,17 +79,16 @@ LLVMValueRef CfgFn::splatOf(LLVMValueRef k) {
   return v;
 }
 
-LLVMValueRef CfgFn::addVector(LLVMValueRef a, LLVMValueRef c, bool minus) {
+LLVMValueRef KernelEmitter::addVector(LLVMValueRef a, LLVMValueRef c, bool minus) {
   if (!c) return a;
   if (!a) return minus ? fneg(c) : c;
   return minus ? fsub(a, c) : fadd(a, c);
 }
 
 // Which unknowns share a vector: all of them if they fit, else those most values depend on together.
-void CfgFn::chooseTangentLanes() {
+void KernelEmitter::chooseTangentLanes() {
   W_ = 0;
   if (point() || setup() || lanes_ || device_ || noise_ || unwieldy(m)) return;
-  if (const char* off = std::getenv("VAMSC_TANGENT_LANES"); off && off[0] == '0') return;  // measurement switch
   const uint32_t cols = D.unknowns + static_cast<uint32_t>(D.aux.size());
   std::vector<uint32_t> uses(cols, 0);
   uint64_t scalars = 0;
@@ -170,11 +168,11 @@ void CfgFn::chooseTangentLanes() {
   if (W_) vec_.assign(body.insts.size(), {});
 }
 
-bool CfgFn::isTurned(uint32_t i, size_t k) const {
+bool KernelEmitter::isTurned(uint32_t i, size_t k) const {
   return !turned_.empty() && k < turned_[i].size() && turned_[i][k] != kNone32;
 }
 
-void CfgFn::findTurned() {
+void KernelEmitter::findTurned() {
   if (!lanes_ || W_ || point() || D.flows || D.implicit) return;
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
   turned_.assign(n, {});
@@ -236,7 +234,7 @@ void CfgFn::findTurned() {
 
 // a + c or a - c of two tangents (or charges' tangents), one of which may be the constant 0. The sign of a zero is not
 // the interpreter's then; no output of the node form keeps it (every sum of the outputs starts at +0).
-LLVMValueRef CfgFn::plus(LLVMValueRef a, LLVMValueRef c, bool minus) {
+LLVMValueRef KernelEmitter::plus(LLVMValueRef a, LLVMValueRef c, bool minus) {
   if (!point()) {
     if (isZero(c)) return a;
     if (isZero(a)) return minus ? fneg(c) : c;
@@ -246,7 +244,7 @@ LLVMValueRef CfgFn::plus(LLVMValueRef a, LLVMValueRef c, bool minus) {
 
 // d(out)/dx = ka * d(a)/dx [+ kb * d(c)/dx]: the interpreter's `lin`. fa, fb: ka (kb) is finite whenever
 // the value itself is (scaled()).
-void CfgFn::lin(uint32_t i, uint32_t a, LLVMValueRef ka, bool fa, uint32_t c, LLVMValueRef kb, bool fb) {
+void KernelEmitter::lin(uint32_t i, uint32_t a, LLVMValueRef ka, bool fa, uint32_t c, LLVMValueRef kb, bool fb) {
   if (W_)
     return vectors(i, [&](uint32_t g) {
       LLVMValueRef t = LLVMIsNull(ka) ? nullptr : scaledVector(ka, vectorOf(a, g), fa);
@@ -263,7 +261,7 @@ void CfgFn::lin(uint32_t i, uint32_t a, LLVMValueRef ka, bool fa, uint32_t c, LL
 // value it belongs to is (a factor of a product, exp): then the evaluation is lost with or without the
 // test, which costs a mask per product and most of LLVM's time in instcombine. What it also did, a 0.0
 // for a -0.0, the sums the tangents end in do: they start from 0.0.
-LLVMValueRef CfgFn::scaled(LLVMValueRef k, LLVMValueRef t, bool finite) {
+LLVMValueRef KernelEmitter::scaled(LLVMValueRef k, LLVMValueRef t, bool finite) {
   {  // what LLVM would fold is not emitted in the first place (the same IEEE results)
     if (LLVMIsAConstantFP(t)) {
       LLVMBool lost = 0;
@@ -282,7 +280,7 @@ LLVMValueRef CfgFn::scaled(LLVMValueRef k, LLVMValueRef t, bool finite) {
 
 // d(a / c) = (da - dc * v) * (1 / c), as autodiff.cpp has it: one division however many unknowns there are.
 // No test for a zero tangent: where 1 / c or v is infinite the value is lost anyway.
-void CfgFn::quotient(uint32_t i, uint32_t a, uint32_t c, LLVMValueRef v, LLVMValueRef y) {
+void KernelEmitter::quotient(uint32_t i, uint32_t a, uint32_t c, LLVMValueRef v, LLVMValueRef y) {
   const uint32_t cell = plan && v_ != Variant::Cache ? plan->reciprocalOf(c) : kNone32;
   LLVMValueRef r = nullptr;
   if (cell == kNone32) {
@@ -304,7 +302,7 @@ void CfgFn::quotient(uint32_t i, uint32_t a, uint32_t c, LLVMValueRef v, LLVMVal
 }
 
 // a + c or a - c: no test for a zero tangent, as nothing is multiplied
-void CfgFn::sum(uint32_t i, uint32_t a, uint32_t c, bool minus) {
+void KernelEmitter::sum(uint32_t i, uint32_t a, uint32_t c, bool minus) {
   if (W_) return vectors(i, [&](uint32_t g) { return addVector(vectorOf(a, g), vectorOf(c, g), minus); });
   tangents(i, [&](uint32_t u) {
     LLVMValueRef s = tangent(a, u), t = tangent(c, u);
@@ -315,14 +313,14 @@ void CfgFn::sum(uint32_t i, uint32_t a, uint32_t c, bool minus) {
 }
 
 // lin(i, a, 1.0): 1.0 * t is t
-void CfgFn::follow(uint32_t i, uint32_t a) {
+void KernelEmitter::follow(uint32_t i, uint32_t a) {
   if (W_) return vectors(i, [&](uint32_t g) { return vectorOf(a, g); });
   tangents(i, [&](uint32_t u) { return tangent(a, u); });
 }
 
 // Small signal: d(out) = (re + j im) d(a), the interpreter's acGain (columns u < W are
 // real parts, W + u imaginary ones).
-LLVMValueRef CfgFn::gainColumn(uint32_t a, uint32_t u, LLVMValueRef re, LLVMValueRef im) {
+LLVMValueRef KernelEmitter::gainColumn(uint32_t a, uint32_t u, LLVMValueRef re, LLVMValueRef im) {
   const uint32_t W = D.W;
   auto term = [&](LLVMValueRef k, LLVMValueRef t) {
     return select(LLVMBuildFCmp(b, LLVMRealUNE, t, zero, ""), fmul(k, t), zero);
@@ -331,7 +329,7 @@ LLVMValueRef CfgFn::gainColumn(uint32_t a, uint32_t u, LLVMValueRef re, LLVMValu
   return fadd(term(re, tangent(a, u)), term(im, tangent(a, u - W)));
 }
 
-void CfgFn::acGain(uint32_t i, uint32_t a, LLVMValueRef re, LLVMValueRef im) {
+void KernelEmitter::acGain(uint32_t i, uint32_t a, LLVMValueRef re, LLVMValueRef im) {
   tangents(i, [&](uint32_t u) { return gainColumn(a, u, re, im); });
 }
 

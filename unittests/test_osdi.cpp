@@ -440,7 +440,7 @@ size_t sameLives(const std::vector<std::pair<std::string, std::string>>& models,
 
 }  // namespace
 
-// The entries a card makes 0 stand behind the others and are neither stored nor added (cfg_kernel.cpp, CardPattern): for every
+// The entries a card makes 0 stand behind the others and are neither stored nor added (src/backend/kernel/, CardPattern): for every
 // card the sums are those of a library that stores all of them. One instance is set up with card after card.
 TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
   using Card = std::vector<std::pair<std::string, double>>;
@@ -504,7 +504,7 @@ TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
 }
 
 // The values of one potential against ground (the heat node's) are read from the set-up where it is 0, and computed by a function
-// of their own where it is not (cfg_kernel.cpp, SetupPlan::warm): the bits are those of a library that does neither.
+// of their own where it is not (src/backend/kernel/, SetupPlan::warm): the bits are those of a library that does neither.
 TEST(an_osdi_library_keeps_the_values_of_a_cold_node) {
   using Card = std::vector<std::pair<std::string, double>>;
   const std::vector<Card> cards = {{},

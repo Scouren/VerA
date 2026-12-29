@@ -80,7 +80,7 @@ static bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
 }
 
 // The ops a value of Type::Long (a 64-bit integer, its bits in the double slot) may come
-// from: the arithmetic, comparison, logic and bitwise ops (CfgFn::
+// from: the arithmetic, comparison, logic and bitwise ops (KernelEmitter::
 // longArith), and what only moves the slot.
 static bool cfgLongOp(AOp op) {
   switch (op) {
@@ -235,8 +235,7 @@ namespace vams {
 
 using namespace be;
 
-std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm) {
-  (void)pointForm;  // the point form and the node form compile the same modules
+std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
   for (const ir::Inst& inst : m.body.insts) {
     AOp op = static_cast<AOp>(inst.op);
     switch (op) {
@@ -250,7 +249,7 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm)
       case AOp::CallN:
         if (!cfgCallN(static_cast<Builtin>(inst.a))) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
         break;
-      case AOp::Shl:  // Type::Long (analog3; lang-analog.md "For the back end"): CfgFn::longArith
+      case AOp::Shl:  // Type::Long (analog3; lang-analog.md "For the back end"): KernelEmitter::longArith
       case AOp::LShr:
       case AOp::AShr:
       case AOp::UDiv:

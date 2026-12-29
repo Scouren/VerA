@@ -119,15 +119,9 @@ void CfgDeps::classifyDdt(const AmirModule& m) {
     };
     for (uint32_t i = 0; i < n; ++i) {
       const ir::Inst& in = insts[i];
-      const ir::OpInfo& oi = kAmirOps[in.op];
       AOp op = static_cast<AOp>(in.op);
-      auto isValue = [](ir::Operand k) {
-        return k == ir::Operand::V || k == ir::Operand::O;
-      };
       std::vector<uint32_t> operands;
-      if (isValue(oi.a)) operands.push_back(in.a);
-      if (isValue(oi.b)) operands.push_back(in.b);
-      if (isValue(oi.c)) operands.push_back(in.c);
+      eachOperand(in, [&](uint32_t v) { operands.push_back(v); });
       if (op == AOp::Ddt) {
         spoil(in.a);  // ddt of a ddt
         if (in.b < bad.size() && !bad[in.b]) sites[i] = {in.b}, carries[i] = 1, lin[i] = 1;
@@ -619,12 +613,20 @@ bool isContribution(AOp op) {
   return op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed || op == AOp::ContribIndirect;
 }
 
-uint32_t findSource(const std::vector<NodeTable::Source>& list, uint32_t site, uint32_t pos, uint32_t neg,
-                    bool* reversed) {
-  for (uint32_t k = 0; k < list.size(); ++k) {
-    if (list[k].site != site) continue;
-    if (list[k].pos == pos && list[k].neg == neg) return *reversed = false, k;
-    if (list[k].pos == neg && list[k].neg == pos) return *reversed = true, k;
+SourceIndex::SourceIndex(const std::vector<NodeTable::Source>& list) {
+  for (uint32_t k = 0; k < list.size(); ++k) add(list[k], k);
+}
+void SourceIndex::add(const NodeTable::Source& source, uint32_t number) {
+  if (source.site >= bySite_.size()) bySite_.resize(source.site + 1);
+  bySite_[source.site].push_back({source.pos, source.neg, number});
+}
+std::span<const SourceIndex::Place> SourceIndex::of(uint32_t site) const {
+  return site < bySite_.size() ? std::span<const Place>(bySite_[site]) : std::span<const Place>();
+}
+uint32_t SourceIndex::find(uint32_t site, uint32_t pos, uint32_t neg, bool* reversed) const {
+  for (const Place& p : of(site)) {
+    if (p.pos == pos && p.neg == neg) return *reversed = false, p.number;
+    if (p.pos == neg && p.neg == pos) return *reversed = true, p.number;
   }
   return kNone32;
 }

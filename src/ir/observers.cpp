@@ -36,19 +36,13 @@ struct Reach {
     if (i < live.size() && !live[i]) live[i] = 1, work.push_back(i);
   }
   void close() {
-    auto isValue = [](ir::Operand k) {
-      return k == ir::Operand::V || k == ir::Operand::O;
-    };
     while (!work.empty()) {
       const uint32_t i = work.back();
       work.pop_back();
       if (setup[i]) continue;
       const ir::Inst& in = m.body.insts[i];
       if ((quiet && isNoise(in)) || (told && (*told)[i])) continue;
-      const ir::OpInfo& oi = kAmirOps[in.op];
-      if (isValue(oi.a)) root(in.a);
-      if (isValue(oi.b)) root(in.b);
-      if (isValue(oi.c)) root(in.c);
+      eachOperand(in, [&](uint32_t v) { root(v); });
     }
   }
 };

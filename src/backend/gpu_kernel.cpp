@@ -6,7 +6,7 @@
 // (element k of instance i at X[k * stride + i]). In one LLVM module, per analog module:
 //
 //   <m>_eval_nodes_lane, <m>_eval_nodes_resist_lane, <m>_setup_lane
-//                            the kernels the CPU library has, for the instance `lane` (cfg_kernel.cpp)
+//                            the kernels the CPU library has, for the instance `lane` (kernel/)
 //   <m>_gpu_eval_nodes, <m>_gpu_eval_nodes_resist, <m>_gpu_setup
 //                            the entries (runtime/vams_model.h, vams_gpu_image): thread i of the
 //                            launch, and nothing for i >= n

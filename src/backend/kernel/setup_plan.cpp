@@ -175,14 +175,10 @@ void usualCells(const AmirModule& m, SetupPlan& p) {
     for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) {
       if (p.is[i] || p.isWarm(i)) continue;
       const ir::Inst& in = body.insts[i];
-      const ir::OpInfo& oi = kAmirOps[in.op];
-      auto read = [&](ir::Operand kind, uint32_t v) {
-        if ((kind == ir::Operand::V || kind == ir::Operand::O) && v < p.usual.size()) p.usual[v] = 1;
-      };
-      read(oi.a, in.a), read(oi.b, in.b), read(oi.c, in.c);
+      eachOperand(in, [&](uint32_t v) { p.usual[v] = 1; });
       if (static_cast<AOp>(in.op) == AOp::CallN || static_cast<AOp>(in.op) == AOp::CallOp)
         for (uint32_t c = in.b; c != kNone32 && c < body.insts.size(); c = body.insts[c].b)
-          read(ir::Operand::V, body.insts[c].a);
+          if (body.insts[c].a != kNone32) p.usual[body.insts[c].a] = 1;
     }
   }
 }
@@ -195,11 +191,7 @@ std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, const st
     if (static_cast<AOp>(m.body.insts[i].op) == AOp::Load) continue;
     const ir::Inst& in = m.body.insts[i];
     const AOp op = static_cast<AOp>(in.op);
-    const ir::OpInfo& oi = kAmirOps[in.op];
-    auto from = [&](ir::Operand k, uint32_t v) {
-      if ((k == ir::Operand::V || k == ir::Operand::O) && v < n) is[i] |= is[v];
-    };
-    from(oi.a, in.a), from(oi.b, in.b), from(oi.c, in.c);
+    eachOperand(in, [&](uint32_t v) { is[i] |= is[v]; });
     if (p.decides[i] != kNone32) is[i] |= is[p.decides[i]];
     if (op == AOp::Param) is[i] = params[in.a];
     if (op != AOp::CallN) continue;
@@ -234,13 +226,7 @@ std::vector<uint8_t> looseValues(const AmirModule& m, const std::vector<uint32_t
     auto read = [&](uint32_t v) {
       if (v < n && (!dom.dominates(blockOf[v], blockOf[i]) || (blockOf[v] == blockOf[i] && v >= i))) loose[v] = 1;
     };
-    const ir::OpInfo& oi = kAmirOps[in.op];
-    auto isValue = [](ir::Operand k) {
-      return k == ir::Operand::V || k == ir::Operand::O;
-    };
-    if (isValue(oi.a)) read(in.a);
-    if (isValue(oi.b)) read(in.b);
-    if (isValue(oi.c)) read(in.c);
+    eachOperand(in, read);
   }
   return loose;
 }
@@ -379,15 +365,6 @@ SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks,
   for (uint32_t k = 0; k < nb; ++k)
     for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) blockOf[i] = k;
   const ir::Dominators dom(body, false);
-  auto isValue = [](ir::Operand k) {
-    return k == ir::Operand::V || k == ir::Operand::O;
-  };
-  auto operands = [&](const ir::Inst& in, auto&& each) {
-    const ir::OpInfo& oi = kAmirOps[in.op];
-    if (isValue(oi.a) && in.a < n) each(in.a);
-    if (isValue(oi.b) && in.b < n) each(in.b);
-    if (isValue(oi.c) && in.c < n) each(in.c);
-  };
   const std::vector<uint8_t> loose = looseValues(m, blockOf, dom);  // not one of these
   // The side of the branch at the end of block d that leads to B through its predecessor `from`: 1 true, 0 false, -1 unknown.
   auto side = [&](const ir::Inst& branch, uint32_t d, uint32_t B, uint32_t from) {
@@ -473,7 +450,7 @@ SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks,
         case AOp::Call:
         case AOp::Arg:
           ok = true;
-          operands(in, [&](uint32_t v) { ok = ok && known(v); });
+          eachOperand(in, [&](uint32_t v) { ok = ok && known(v); });
           break;
         case AOp::CallN: {
           const Builtin f = static_cast<Builtin>(in.a);
@@ -573,7 +550,7 @@ SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks,
     const ir::Inst& in = body.insts[i];
     const AOp op = static_cast<AOp>(in.op);
     const bool both = op == AOp::LogAnd || op == AOp::LogOr, first = op == AOp::CondBr || op == AOp::Select;
-    operands(in, [&](uint32_t v) { readAt(v, blockOf[i], both || (first && v == in.a && v != in.b && v != in.c)); });
+    eachOperand(in, [&](uint32_t v) { readAt(v, blockOf[i], both || (first && v == in.a && v != in.b && v != in.c)); });
   }
   while (!warmed.empty()) {  // what <m>_warm reads of the set-up has a cell as well
     const uint32_t i = warmed.back();
@@ -589,7 +566,7 @@ SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks,
       seen[v] = 1, blockDepth[v] = std::min(blockDepth[v], nb);
       if (!leaf(v) || cardCell(v)) p.slot[v] = 0;
     };
-    operands(in, [&](uint32_t v) {
+    eachOperand(in, [&](uint32_t v) {
       from(v, op == AOp::LogAnd || op == AOp::LogOr || (op == AOp::Select && v == in.a && v != in.b && v != in.c));
     });
     if (op == AOp::Phi && p.decides[i] != kNone32) from(p.decides[i], true);
@@ -644,7 +621,7 @@ SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks,
       work.push_back(in.a);
       continue;
     }
-    operands(in, [&](uint32_t v) { work.push_back(v); });
+    eachOperand(in, [&](uint32_t v) { work.push_back(v); });
     if (p.decides[i] != kNone32) work.push_back(p.decides[i]);
     if (static_cast<AOp>(in.op) == AOp::CallN) {
       const Builtin f = static_cast<Builtin>(in.a);

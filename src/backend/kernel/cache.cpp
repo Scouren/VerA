@@ -13,7 +13,7 @@
 namespace vams::be {
 
 // <m>_setup_env(P, temperature, cache, env): the plan's values, straight through.
-void CfgFn::emitCache() {
+void KernelEmitter::emitCache() {
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
   val_.assign(n, nullptr);
   tan_.assign(n, {});
@@ -124,12 +124,12 @@ void CfgFn::emitCache() {
   LLVMBuildRet(b, x.ci32(0));
 }
 
-void CfgFn::potentialTangents(uint32_t i, const ir::Inst& in) {
+void KernelEmitter::potentialTangents(uint32_t i, const ir::Inst& in) {
   tangents(i, [&](uint32_t u) { return c((u == in.a ? 1.0 : 0.0) - (u == in.b ? 1.0 : 0.0)); });
 }
 
 // The derivatives of a value of SetupPlan::linear, as inst() has them (the value itself is not known here).
-void CfgFn::linearTangents(uint32_t i) {
+void KernelEmitter::linearTangents(uint32_t i) {
   const ir::Inst& in = body.insts[i];
   tanNeeded_[i] = 1;
   switch (static_cast<AOp>(in.op)) {
@@ -151,7 +151,7 @@ void CfgFn::linearTangents(uint32_t i) {
 }
 
 // charge(), its derivative along u
-LLVMValueRef CfgFn::linearCharge(uint32_t i, uint32_t u) {
+LLVMValueRef KernelEmitter::linearCharge(uint32_t i, uint32_t u) {
   if (!D.lin[i] || !std::ranges::binary_search(D.qdep[i], u)) return zero;
   const ir::Inst& in = body.insts[i];
   switch (static_cast<AOp>(in.op)) {
@@ -166,7 +166,7 @@ LLVMValueRef CfgFn::linearCharge(uint32_t i, uint32_t u) {
 }
 
 // as stamp() adds up the row's contributions
-LLVMValueRef CfgFn::cardEntry(const SetupPlan::Entry& e, std::span<const uint32_t> contributions) {
+LLVMValueRef KernelEmitter::cardEntry(const SetupPlan::Entry& e, std::span<const uint32_t> contributions) {
   LLVMValueRef total = zero;
   for (uint32_t i : contributions) {
     const ir::Inst& in = body.insts[i];
@@ -180,7 +180,7 @@ LLVMValueRef CfgFn::cardEntry(const SetupPlan::Entry& e, std::span<const uint32_
 }
 
 // <m>_warm(card, own, temperature, V(pivot), P, to): SetupPlan::warm, straight through, into the cells `to` as the whole cache is numbered.
-void CfgFn::emitWarm() {
+void KernelEmitter::emitWarm() {
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
   val_.assign(n, nullptr);
   tan_.assign(n, {});
@@ -191,17 +191,11 @@ void CfgFn::emitWarm() {
   tanNeeded_.assign(n, 0);
   live_.assign(n, 0);
   std::vector<uint8_t> wanted(n, 0);
-  auto isValue = [](ir::Operand k) {
-    return k == ir::Operand::V || k == ir::Operand::O;
-  };
   for (uint32_t i = 0; i < n; ++i) {
     if (!plan->warmed[i]) continue;
     const ir::Inst& in = body.insts[i];
-    const ir::OpInfo& oi = kAmirOps[in.op];
     live_[i] = 1, tanNeeded_[i] = !D.dep[i].empty();
-    if (isValue(oi.a) && in.a < n) wanted[in.a] = 1;
-    if (isValue(oi.b) && in.b < n) wanted[in.b] = 1;
-    if (isValue(oi.c) && in.c < n) wanted[in.c] = 1;
+    eachOperand(in, [&](uint32_t v) { wanted[v] = 1; });
     if (plan->decides[i] != kNone32) wanted[plan->decides[i]] = 1;
   }
   // The body's blocks in their order. A branch that the card or V(pivot) decides is one here; of any other both sides run, one
@@ -306,13 +300,13 @@ void CfgFn::emitWarm() {
   LLVMBuildRet(b, x.ci32(0));
 }
 
-void CfgFn::callWarm(LLVMValueRef card, LLVMValueRef own, LLVMValueRef potential, LLVMValueRef to) {
+void KernelEmitter::callWarm(LLVMValueRef card, LLVMValueRef own, LLVMValueRef potential, LLVMValueRef to) {
   std::array<LLVMValueRef, 6> args{card, own, temperature, potential, P, to};
   LLVMBuildCall2(b, LLVMGlobalGetValueType(warmth), warmth, args.data(), 6, "");
 }
 
 // At the start of an evaluation: where the warm cells are.
-void CfgFn::chooseWarm() {
+void KernelEmitter::chooseWarm() {
   if (!warmth) return;
   LLVMValueRef own = at(cache, 0), potential = loadAt(X, plan->pivot), card = plan->card ? cardCache_ : cache;
   LLVMValueRef made = entryAlloca(LLVMArrayType2(x.f64, plan->count), "warm");
@@ -332,7 +326,7 @@ void CfgFn::chooseWarm() {
   warmOwn_ = x.opaque(b, LLVMBuildSelect(b, cold, own, at(made, plan->card ? plan->card - 1 : 0), ""));
 }
 
-LLVMValueRef CfgFn::warmCell(uint32_t cell) {
+LLVMValueRef KernelEmitter::warmCell(uint32_t cell) {
   LLVMValueRef v = !plan->card         ? loadAt(warmOwn_, cell)
                    : cell < plan->card ? loadAt(warmCard_, cell)
                                        : loadAt(warmOwn_, cell - plan->card + 1);
@@ -342,7 +336,7 @@ LLVMValueRef CfgFn::warmCell(uint32_t cell) {
 }
 
 // A value of the set-up, where the body has it.
-bool CfgFn::readCached(uint32_t i) {
+bool KernelEmitter::readCached(uint32_t i) {
   if (!plan || !plan->cached(i)) return false;
   if (live_[i] && plan->isWarm(i)) {
     val_[i] = warmCell(plan->slot[i]);
@@ -359,13 +353,13 @@ bool CfgFn::readCached(uint32_t i) {
   return true;
 }
 
-std::pair<LLVMValueRef, uint32_t> CfgFn::cellOf(uint32_t cell) const {
+std::pair<LLVMValueRef, uint32_t> KernelEmitter::cellOf(uint32_t cell) const {
   if (!plan->card) return {cache, cell};
   return cell < plan->card ? std::pair(cardCache_, cell) : std::pair(cache, cell - plan->card + 1);
 }
 
 // Bit k of the cache, tested where it is asked for.
-LLVMValueRef CfgFn::cachedBit(uint32_t k) {
+LLVMValueRef KernelEmitter::cachedBit(uint32_t k) {
   if (soa(cache))
     return LLVMBuildICmp(
         b, LLVMIntNE,
@@ -379,7 +373,7 @@ LLVMValueRef CfgFn::cachedBit(uint32_t k) {
                        LLVMConstInt(x.i8, 0, 0), "");
 }
 
-const SetupPlan::Entry* CfgFn::cardEntryOf(bool react, const NodeEntry& e) const {
+const SetupPlan::Entry* KernelEmitter::cardEntryOf(bool react, const NodeEntry& e) const {
   return plan ? plan->entry(react, e.row, e.col) : nullptr;
 }
 

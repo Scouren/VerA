@@ -39,7 +39,7 @@ bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks);
 
 // <m>_eval_nodes_batch through vams_dev_batch: the group function and what it needs to know of the module.
 LLVMValueRef emitGroupBatch(Unit& x, const AmirModule& m, const CfgDeps& D, const NodeTable& t, LLVMValueRef group,
-                            const CfgFn& nodes, const std::string& name);
+                            const KernelEmitter& nodes, const std::string& name);
 
 // The vector kernel of `lane` as the body of `fn`, whose parameters are those of a
 // batch: (n, stride, what the lane kernel takes but its environment ...).

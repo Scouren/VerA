@@ -120,7 +120,7 @@ std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& optio
 // differentiates). The Jacobian is the list of (row node, column node) pairs that can be
 // non-zero, each with a resistive value dI/dV and a reactive value dQ/dV. What has no such
 // form (a potential contribution, a ddt() that does not enter linearly) gets an unknown of
-// its own (cfg_kernel.cpp).
+// its own (src/backend/kernel/).
 struct NodeEntry {
   uint32_t row = 0, col = 0;  // nodes: d(residual of row) / d(potential or flow of col)
   bool resist = false, react = false;
@@ -284,13 +284,11 @@ std::string defaultOutputName(EmitKind kind, const std::string& firstInput);
 uint32_t contributionCount(const AmirModule& m);  // the direct ones to a pair of nets (vams_model.contribs)
 bool hasContributions(const AmirModule& m);       // of any kind
 
-// What the kernels compiled from the control-flow graph (src/backend/cfg_kernel.cpp)
+// What the kernels compiled from the control-flow graph (src/backend/kernel/)
 // cannot compile in `m`: the first op that needs the run-time library (an analog
 // operator, a function that depends on the simulator's context, a system task unless
 // `skipSysTasks`), or empty.
-std::string cfgKernelGap(
-    const AmirModule& m, bool skipSysTasks,
-    bool pointForm = false);  // pointForm: what eval_point lacks (it has port and keyed branch flows)
+std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks);
 // Do the kernels of `m` call the run-time library (vams_env, runtime/vams_model.h)?
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks);
 bool amirDomainChecks(const AmirModule& m);  // compiled with --domain-errors, and it has operations to check

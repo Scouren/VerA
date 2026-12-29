@@ -24,23 +24,23 @@ static_assert(sizeof(vams_arg) == 40 && offsetof(vams_arg, reserved) == 4 && off
               "argCells builds vams_arg templates as {i8, i8, i16, i32, double, i64, ptr, i64}");
 
 // ---- the run-time library (runtime/vams_sim.h) ---------------------------------------------
-LLVMValueRef CfgFn::bytes(LLVMValueRef base, size_t offset) {
+LLVMValueRef KernelEmitter::bytes(LLVMValueRef base, size_t offset) {
   LLVMValueRef at = x.ci64(offset);
   return LLVMBuildGEP2(b, x.i8, base, &at, 1, "");
 }
 
-LLVMValueRef CfgFn::loadField(LLVMValueRef base, size_t offset, LLVMTypeRef ty) {
+LLVMValueRef KernelEmitter::loadField(LLVMValueRef base, size_t offset, LLVMTypeRef ty) {
   LLVMValueRef v = LLVMBuildLoad2(b, ty, bytes(base, offset), "");
   LLVMSetAlignment(v, 8);
   return v;
 }
 
-void CfgFn::storeField(LLVMValueRef v, LLVMValueRef base, size_t offset, unsigned align) {
+void KernelEmitter::storeField(LLVMValueRef v, LLVMValueRef base, size_t offset, unsigned align) {
   LLVMSetAlignment(LLVMBuildStore(b, v, bytes(base, offset)), align);
 }
 
 // A call of a C function of the library; declared on first use with the arguments' types.
-LLVMValueRef CfgFn::runtime(const char* name, LLVMTypeRef result, std::initializer_list<LLVMValueRef> args) {
+LLVMValueRef KernelEmitter::runtime(const char* name, LLVMTypeRef result, std::initializer_list<LLVMValueRef> args) {
   std::vector<LLVMTypeRef> types;
   for (LLVMValueRef a : args) types.push_back(LLVMTypeOf(a));
   LLVMTypeRef fnTy = LLVMFunctionType(result, types.data(), static_cast<unsigned>(types.size()), 0);
@@ -54,7 +54,7 @@ LLVMValueRef CfgFn::runtime(const char* name, LLVMTypeRef result, std::initializ
 }
 
 // Entry k of a table of NUL-terminated texts as a string ("" for a null table or entry).
-LLVMValueRef CfgFn::textOf(LLVMValueRef table, uint32_t k, std::string_view fallback) {
+LLVMValueRef KernelEmitter::textOf(LLVMValueRef table, uint32_t k, std::string_view fallback) {
   LLVMBasicBlockRef from = LLVMGetInsertBlock(b), read = block("text"), join = block("texted");
   LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), join, read);
   LLVMPositionBuilderAtEnd(b, read);
@@ -80,7 +80,7 @@ LLVMValueRef CfgFn::textOf(LLVMValueRef table, uint32_t k, std::string_view fall
 }
 
 // A string parameter: the set-up code's text, else vams_env.param_text, else its default.
-LLVMValueRef CfgFn::paramText(uint32_t k) {
+LLVMValueRef KernelEmitter::paramText(uint32_t k) {
   if (setup()) return textOf(paramText_, k);
   std::string_view fallback = k < textDefaults.size() ? std::string_view(textDefaults[k]) : std::string_view();
   if (!env) return stringConstant(fallback);
@@ -99,12 +99,12 @@ LLVMValueRef CfgFn::paramText(uint32_t k) {
 }
 
 // A string: (pointer, length), as vams_str.
-LLVMValueRef CfgFn::stringConstant(std::string_view text) {
+LLVMValueRef KernelEmitter::stringConstant(std::string_view text) {
   std::array<LLVMValueRef, 2> v{x.cstring(text), x.ci64(text.size())};
   return LLVMConstStructInContext(x.c, v.data(), 2, 0);
 }
 
-void CfgFn::stringsEqual(uint32_t i, const ir::Inst& in, bool negate) {
+void KernelEmitter::stringsEqual(uint32_t i, const ir::Inst& in, bool negate) {
   LLVMValueRef sa = value(i, in.a), sb = value(i, in.b);
   LLVMValueRef la = LLVMBuildExtractValue(b, sa, 1, ""), lb = LLVMBuildExtractValue(b, sb, 1, "");
   LLVMValueRef sameLength = LLVMBuildICmp(b, LLVMIntEQ, la, lb, "");
@@ -125,7 +125,7 @@ void CfgFn::stringsEqual(uint32_t i, const ir::Inst& in, bool negate) {
 }
 
 // The strings of an argument list as an array of vams_str, and its length.
-std::pair<LLVMValueRef, uint32_t> CfgFn::stringArray(uint32_t i, const std::vector<uint32_t>& cells) {
+std::pair<LLVMValueRef, uint32_t> KernelEmitter::stringArray(uint32_t i, const std::vector<uint32_t>& cells) {
   if (cells.empty()) return {LLVMConstNull(x.ptr), 0};
   LLVMValueRef array = buffer(BufNames, strTy, cells.size(), "names");
   for (uint32_t k = 0; k < cells.size(); ++k) {
@@ -137,7 +137,7 @@ std::pair<LLVMValueRef, uint32_t> CfgFn::stringArray(uint32_t i, const std::vect
   return {array, static_cast<uint32_t>(cells.size())};
 }
 
-CfgFn::ArgList CfgFn::argCells(uint32_t i, const std::vector<uint32_t>& cells) {
+KernelEmitter::ArgList KernelEmitter::argCells(uint32_t i, const std::vector<uint32_t>& cells) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   if (cells.empty()) return {null, null, null, 0};
   LLVMValueRef nums = nullptr, strs = nullptr;  // this call site's own buffers (entryAlloca)
@@ -226,19 +226,19 @@ CfgFn::ArgList CfgFn::argCells(uint32_t i, const std::vector<uint32_t>& cells) {
   return {g, nums ? nums : null, strs ? strs : null, static_cast<uint32_t>(cells.size())};
 }
 
-LLVMValueRef CfgFn::functionAddress(const char* name) {
+LLVMValueRef KernelEmitter::functionAddress(const char* name) {
   LLVMValueRef f = LLVMGetNamedFunction(x.mod, name);
   if (!f) f = LLVMAddFunction(x.mod, name, LLVMFunctionType(x.voidTy, nullptr, 0, 0));
   return f;
 }
 
-std::vector<uint32_t> CfgFn::cellsOf(const ir::Inst& in) const {
+std::vector<uint32_t> KernelEmitter::cellsOf(const ir::Inst& in) const {
   std::vector<uint32_t> cells;
   for (uint32_t cell = in.b; cell != kNone32; cell = body.insts[cell].b) cells.push_back(cell);
   return cells;
 }
 
-void CfgFn::callOp(uint32_t i, const ir::Inst& in) {
+void KernelEmitter::callOp(uint32_t i, const ir::Inst& in) {
   Builtin bi = static_cast<Builtin>(in.a);
   std::vector<uint32_t> cells = cellsOf(in);
   if (device_ && bi != Builtin::Limit && bi != Builtin::Ddx) return deviceCall(i, bi, cells);
@@ -330,7 +330,7 @@ void CfgFn::callOp(uint32_t i, const ir::Inst& in) {
 // every unknown, the access's (the Jacobian is the one of the limited point, as SPICE
 // devices stamp it); along the call's own column, 1, so that the rows' tangents along it
 // give the limiting right-hand side (auxRow).
-void CfgFn::limit(uint32_t i, const std::vector<uint32_t>& cells) {
+void KernelEmitter::limit(uint32_t i, const std::vector<uint32_t>& cells) {
   const uint32_t col = D.auxOf[i];
   const CfgDeps::AuxCol& a = D.auxCol(col);
   const NodeTable::Limit& site = T_->limits[a.index];
@@ -357,7 +357,7 @@ void CfgFn::limit(uint32_t i, const std::vector<uint32_t>& cells) {
 
 // $table_model: the run-time library's (vams_op_table_model) through vams_dev_table, with
 // the call site's state (the data it captured) and the partials along its arguments.
-void CfgFn::tableModel(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
+void KernelEmitter::tableModel(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
   ArgList a = argCells(i, cells);
   const uint32_t n = static_cast<uint32_t>(cells.size());
   LLVMValueRef partials = buffer(BufPartials, x.f64, std::max(n, 1u), "partials");
@@ -371,7 +371,7 @@ void CfgFn::tableModel(uint32_t i, const ir::Inst& in, const std::vector<uint32_
 }
 
 // A function with an effect or a string result, or one that asks the simulator.
-void CfgFn::callImpure(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
+void KernelEmitter::callImpure(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
   Builtin bi = static_cast<Builtin>(in.a);
   if (bi == Builtin::Simparam && simparam(i, cells)) return;
   useCtx();
@@ -393,7 +393,7 @@ void CfgFn::callImpure(uint32_t i, const ir::Inst& in, const std::vector<uint32_
 
 // $simparam of a constant name without a call: the step's iteration, or the caller's table of
 // numbers (vams_env.simparam). False: vams_sys_simparam has to look the name up.
-bool CfgFn::simparam(uint32_t i, const std::vector<uint32_t>& cells) {
+bool KernelEmitter::simparam(uint32_t i, const std::vector<uint32_t>& cells) {
   const std::optional<std::string> name = cells.empty() ? std::nullopt : constantText(m, cells[0]);
   if (!name) return false;
   if (*name == "iteration") {
@@ -447,7 +447,7 @@ bool CfgFn::simparam(uint32_t i, const std::vector<uint32_t>& cells) {
 // A system task through the run-time library, as AmirMachine::sysTask calls it: a
 // $monitor's end-of-body check names its site in what's bits 16..31; a task of an analog
 // initial block goes through vams_sys_initial_task.
-void CfgFn::sysTask(const ir::Inst& in) {
+void KernelEmitter::sysTask(const ir::Inst& in) {
   if (in.flags & ir::kToldLater) {  // the observer of the accepted point says it (vams_osdi.c, say)
     LLVMSetAlignment(LLVMBuildStore(b, x.ci32(1), bytes(env, offsetof(vams_env, untold))), 4);
     return;
@@ -504,7 +504,7 @@ void CfgFn::sysTask(const ir::Inst& in) {
 // Domain errors (LRM 4.2.4, 4.3.2), point form: before the operation, when the host asks
 // for them (vams_env.domain_errors: a runner's evaluation), vamssim decides and fails the run.
 // The check of an operation whose result came from the cache.
-void CfgFn::checkDomain(uint32_t i, const ir::Inst& in) {
+void KernelEmitter::checkDomain(uint32_t i, const ir::Inst& in) {
   switch (static_cast<AOp>(in.op)) {
     case AOp::Mod: return domainCall(VAMS_DOMAIN_MOD, value(i, in.a), value(i, in.b));
     case AOp::Pow: return domain(Builtin::Pow, value(i, in.a), value(i, in.b));
@@ -516,12 +516,12 @@ void CfgFn::checkDomain(uint32_t i, const ir::Inst& in) {
          cells.size() < 2 ? zero : value(i, cells[1]));
 }
 
-void CfgFn::domain(Builtin bi, LLVMValueRef a, LLVMValueRef y) {
+void KernelEmitter::domain(Builtin bi, LLVMValueRef a, LLVMValueRef y) {
   uint32_t fn;
   if (domainFn(bi, fn)) domainCall(fn, a, y);
 }
 
-void CfgFn::domainCall(uint32_t fn, LLVMValueRef a, LLVMValueRef y) {
+void KernelEmitter::domainCall(uint32_t fn, LLVMValueRef a, LLVMValueRef y) {
   if (!domainChecks_) return;
   LLVMValueRef on =
       LLVMBuildICmp(b, LLVMIntNE, loadField(env, offsetof(vams_env, domain_errors), x.i32), x.ci32(0), "");
@@ -536,7 +536,7 @@ void CfgFn::domainCall(uint32_t fn, LLVMValueRef a, LLVMValueRef y) {
 
 // eval_noise at a noise call: 1 when it is the probed source (AmirMachine::noiseProbe),
 // else its large-signal value; its arguments go to args (a string as pointer bits and length).
-void CfgFn::noiseSite(uint32_t i, const ir::Inst& in) {
+void KernelEmitter::noiseSite(uint32_t i, const ir::Inst& in) {
   const uint32_t k = noise_->sourceOf[i];
   LLVMValueRef hit = LLVMBuildICmp(b, LLVMIntEQ, noiseProbe_, x.ci32(k), "");
   val_[i] = select(hit, one, val_[i]);
@@ -555,7 +555,7 @@ void CfgFn::noiseSite(uint32_t i, const ir::Inst& in) {
   }
 }
 
-void CfgFn::callN(uint32_t i, const ir::Inst& in) {
+void KernelEmitter::callN(uint32_t i, const ir::Inst& in) {
   Builtin bi = static_cast<Builtin>(in.a);
   std::vector<uint32_t> cells;
   for (uint32_t cell = in.b; cell != kNone32; cell = body.insts[cell].b) cells.push_back(cell);
@@ -683,14 +683,13 @@ void CfgFn::callN(uint32_t i, const ir::Inst& in) {
 // A noise or AC source in the node form: 0 in the large-signal evaluation, with a unit
 // tangent along its column; its arguments go to the sources it reaches (noise: power,
 // flicker exponent; AC: magnitude, phase as written).
-void CfgFn::smallSignal(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells) {
+void KernelEmitter::smallSignal(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells) {
   const CfgDeps::AuxCol& a = D.auxCol(D.auxOf[i]);
   auto arg = [&](size_t k, double fallback) {
     if (k >= cells.size() || body.insts[cells[k]].a == kNone32 || body.insts[cells[k]].type == Type::String)
       return c(fallback);
     return value(i, cells[k]);
   };
-  const auto& list = a.kind == CfgDeps::Aux::Noise ? T_->noise : T_->ac;
   LLVMValueRef buf = a.kind == CfgDeps::Aux::Noise ? noiseBuf_ : acBuf_;
   LLVMValueRef first = nullptr, second = nullptr;
   if (bi == Builtin::WhiteNoise)
@@ -699,11 +698,10 @@ void CfgFn::smallSignal(uint32_t i, Builtin bi, const std::vector<uint32_t>& cel
     first = arg(0, 0.0), second = arg(1, 1.0);
   else
     first = arg(1, 1.0), second = arg(2, 0.0);
-  for (uint32_t k = 0; k < list.size(); ++k)
-    if (list[k].site == a.index) {
-      storeAt(first, buf, 3 * k + 1);
-      storeAt(second, buf, 3 * k + 2);
-    }
+  for (const SourceIndex::Place& source : (a.kind == CfgDeps::Aux::Noise ? noiseAt_ : acAt_).of(a.index)) {
+    storeAt(first, buf, 3 * source.number + 1);
+    storeAt(second, buf, 3 * source.number + 2);
+  }
   val_[i] = zero;
   tangents(i, [&](uint32_t) { return one; });
 }

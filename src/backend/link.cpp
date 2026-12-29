@@ -316,7 +316,7 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
     for (size_t i = 0; i < compiled.size(); ++i)
       if (isBitcode(compiled[i]))
         queue.add(compiled[i].size(), [&, i] {
-          compiled[i] = be::compileThinBitcode(given[i], target, options.optLevel, services.cache, errors[i]);
+          compiled[i] = be::compileThinBitcode(given[i], target, options, services.cache, errors[i]);
         });
     queue.run(services.threads);
     for (const std::string& e : errors)

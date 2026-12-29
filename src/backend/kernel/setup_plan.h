@@ -206,7 +206,7 @@ std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, const st
 
 std::vector<uint32_t> blocksOf(const ir::Body& body);
 
-// Per value: it is read where its definition may not have run, and reads as 0 there (CfgFn::computeSpills).
+// Per value: it is read where its definition may not have run, and reads as 0 there (KernelEmitter::computeSpills).
 std::vector<uint8_t> looseValues(const AmirModule& m, const std::vector<uint32_t>& blockOf, const ir::Dominators& dom);
 
 SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domainChecks, bool skipSysTasks, bool packed,

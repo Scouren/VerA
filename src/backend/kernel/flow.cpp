@@ -17,8 +17,9 @@
 
 namespace vams::be {
 
-CfgFn::CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant,
-             const std::string& name, bool lanes, const NoisePlan* noise, Device device)
+KernelEmitter::KernelEmitter(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table,
+                             Variant variant, const std::string& name, bool lanes, const NoisePlan* noise,
+                             Device device)
     : x(unit),
       b(unit.b),
       m(module),
@@ -71,6 +72,16 @@ CfgFn::CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const No
   x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
   for (unsigned i = 0; i < params.size(); ++i)
     if (params[i] == x.ptr && !lanes_ && v_ != Variant::Warm) x.attr(fn, i + 1, "noalias");
+  nameParameters();
+  zero = LLVMConstReal(x.f64, 0.0);
+  std::array<LLVMTypeRef, 2> str{x.ptr, x.i64};
+  strTy = LLVMStructTypeInContext(x.c, str.data(), 2, 0);
+  findNeeds();
+  one = LLVMConstReal(x.f64, 1.0);
+}
+
+// The parameters by their names, in the order of the constructor's lists (runtime/vams_model.h).
+void KernelEmitter::nameParameters() {
   unsigned p = 0;
   if (setup()) {  // (in, in_text, given, P, text, refused)
     paramIn_ = LLVMGetParam(fn, p++);
@@ -122,9 +133,10 @@ CfgFn::CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const No
     next = LLVMGetParam(fn, p++);
     env = LLVMGetParam(fn, p++);
   }
-  zero = LLVMConstReal(x.f64, 0.0);
-  std::array<LLVMTypeRef, 2> str{x.ptr, x.i64};
-  strTy = LLVMStructTypeInContext(x.c, str.data(), 2, 0);
+}
+
+// What of the run-time library the body needs.
+void KernelEmitter::findNeeds() {
   // Domain errors (vams_sys_domain_error, when vams_env.domain_errors asks for them): in the
   // point form, and in the node form of a module that has the run-time library anyway (a
   // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; an OSDI library has no such host, so
@@ -149,10 +161,9 @@ CfgFn::CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const No
               (cfgNeedsEnv(m, x.opt.skipSysTasks) || domainChecks_);  // set-up code: $param_given reads its argument
   if (device_) usesCtx_ = false;
   H_ = M + (setup() ? 0 : stringCellsOf(m));
-  one = LLVMConstReal(x.f64, 1.0);
 }
 
-void CfgFn::emit() {
+void KernelEmitter::emit() {
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
   val_.assign(n, nullptr);
   tan_.assign(n, {});
@@ -165,32 +176,54 @@ void CfgFn::emit() {
   allocate();
   allocateRows();
   localOutputs();
-  if (needsEnv_) {  // the fields of vams_env, read once; a null env: libvamsdev's scratch one
-    LLVMValueRef given0 = env;
-    LLVMValueRef scratch = nullptr;
-    {
-      LLVMBasicBlockRef from = LLVMGetInsertBlock(b), make = block("scratch_env"), have = block("env");
-      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, given0, LLVMConstNull(x.ptr), ""), make, have);
-      LLVMPositionBuilderAtEnd(b, make);
-      scratch = runtime("vams_dev_scratch_env", x.ptr, {x.ci32(static_cast<uint32_t>(m.numStates))});
-      LLVMBasicBlockRef madeEnd = LLVMGetInsertBlock(b);
-      LLVMBuildBr(b, have);
-      LLVMPositionBuilderAtEnd(b, have);
-      env = LLVMBuildPhi(b, x.ptr, "env");
-      LLVMAddIncoming(env, &given0, &from, 1);
-      LLVMAddIncoming(env, &scratch, &madeEnd, 1);
-    }
-    step = loadField(env, offsetof(vams_env, step), x.ptr);
-    ctx = loadField(env, offsetof(vams_env, ctx), x.ptr);
-    opAcc = loadField(env, offsetof(vams_env, op_acc), x.ptr);
-    opNext = loadField(env, offsetof(vams_env, op_next), x.ptr);
-    given = loadField(env, offsetof(vams_env, param_given), x.ptr);
-    ports = loadField(env, offsetof(vams_env, port_connected), x.ptr);
-  }
+  if (needsEnv_) openEnvironment();
   if (plan && plan->card) cardCache_ = loadField(cache, 0, x.ptr);
   if (plan) chooseWarm();
   if (device_) enterDevice();
-  // What every evaluation starts from, once.
+  beginEvaluation();
+  LLVMBasicBlockRef pass = block("pass");
+  LLVMBuildBr(b, pass);
+  LLVMPositionBuilderAtEnd(b, pass);
+  beginPass();
+  std::vector<LLVMBasicBlockRef> first(body.blocks.size());
+  for (size_t k = 0; k < body.blocks.size(); ++k) first[k] = block("b");
+  finish_ = block("finish");
+  last_.assign(body.blocks.size(), nullptr);
+  LLVMBuildBr(b, first[0]);
+  findTurned();
+
+  for (uint32_t k = 0; k < body.blocks.size(); ++k) emitBlock(k, first);
+  joinPhis();
+  LLVMPositionBuilderAtEnd(b, finish_);
+  finish(pass);
+}
+
+// The fields of vams_env, read once; a null env: libvamsdev's scratch one.
+void KernelEmitter::openEnvironment() {
+  LLVMValueRef given0 = env;
+  LLVMValueRef scratch = nullptr;
+  {
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), make = block("scratch_env"), have = block("env");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, given0, LLVMConstNull(x.ptr), ""), make, have);
+    LLVMPositionBuilderAtEnd(b, make);
+    scratch = runtime("vams_dev_scratch_env", x.ptr, {x.ci32(static_cast<uint32_t>(m.numStates))});
+    LLVMBasicBlockRef madeEnd = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, have);
+    LLVMPositionBuilderAtEnd(b, have);
+    env = LLVMBuildPhi(b, x.ptr, "env");
+    LLVMAddIncoming(env, &given0, &from, 1);
+    LLVMAddIncoming(env, &scratch, &madeEnd, 1);
+  }
+  step = loadField(env, offsetof(vams_env, step), x.ptr);
+  ctx = loadField(env, offsetof(vams_env, ctx), x.ptr);
+  opAcc = loadField(env, offsetof(vams_env, op_acc), x.ptr);
+  opNext = loadField(env, offsetof(vams_env, op_next), x.ptr);
+  given = loadField(env, offsetof(vams_env, param_given), x.ptr);
+  ports = loadField(env, offsetof(vams_env, port_connected), x.ptr);
+}
+
+// What every evaluation starts from, once.
+void KernelEmitter::beginEvaluation() {
   store(LLVMConstInt(x.i32, 0, 0), status);
   for (uint32_t k = 0; k < D.probes.size(); ++k) {
     store(zero, probe_[k].value);
@@ -204,11 +237,11 @@ void CfgFn::emit() {
     copy(next, H_, prev, H_, m.numStates);
     storeAt(one, next, H_ + m.numStates);  // "a point was accepted": true once this one is
   }
-  LLVMBasicBlockRef pass = block("pass");
-  LLVMBuildBr(b, pass);
-  // Every pass starts from nothing contributed and the memory variables as the last
-  // accepted point left them, their derivatives zero.
-  LLVMPositionBuilderAtEnd(b, pass);
+}
+
+// Every pass starts from nothing contributed and the memory variables as the last accepted point left them, their
+// derivatives zero.
+void KernelEmitter::beginPass() {
   clearOutputs();
   if (carriedCells() != 0) copy(memory, 0, prev, 0, carriedCells());
   if (carriedCells() != M) clear(memory, carriedCells(), M - carriedCells());
@@ -262,84 +295,82 @@ void CfgFn::emit() {
     for (LLVMValueRef t : tanSlot_[i])
       if (t) LLVMBuildStore(b, W_ ? zeros() : zero, t);
   }
-  std::vector<LLVMBasicBlockRef> first(body.blocks.size());
-  for (size_t k = 0; k < body.blocks.size(); ++k) first[k] = block("b");
-  finish_ = block("finish");
-  last_.assign(body.blocks.size(), nullptr);
-  LLVMBuildBr(b, first[0]);
-  findTurned();
+}
 
-  for (uint32_t k = 0; k < body.blocks.size(); ++k) {
-    const ir::Block& blk = body.blocks[k];
-    LLVMPositionBuilderAtEnd(b, first[k]);
-    bool terminated = false;
-    uint32_t phiEnd = blk.first;
-    while (phiEnd < blk.first + blk.count && body.insts[phiEnd].op == ir::kOpPhi) ++phiEnd;
-    for (uint32_t i = blk.first; i < blk.first + blk.count && !terminated; ++i) {
-      const ir::Inst& in = body.insts[i];
-      if (i == phiEnd)
-        for (uint32_t p = blk.first; p < phiEnd; ++p) {  // after the group of phis
-          for (size_t u = 0; u < tan_[p].size(); ++u)
-            if (isTurned(p, u)) tan_[p][u] = opposite(tan_[p][turned_[p][u]]);
-          readCached(p), spillStore(p);
-        }
-      if (i >= phiEnd && readCached(i)) {
-        if (domainChecks_ && domainChecked(in)) checkDomain(i, in);
-        spillStore(i);
-        continue;
+// Block k of the body, at first[k].
+void KernelEmitter::emitBlock(uint32_t k, const std::vector<LLVMBasicBlockRef>& first) {
+  const ir::Block& blk = body.blocks[k];
+  LLVMPositionBuilderAtEnd(b, first[k]);
+  bool terminated = false;
+  uint32_t phiEnd = blk.first;
+  while (phiEnd < blk.first + blk.count && body.insts[phiEnd].op == ir::kOpPhi) ++phiEnd;
+  for (uint32_t i = blk.first; i < blk.first + blk.count && !terminated; ++i) {
+    const ir::Inst& in = body.insts[i];
+    if (i == phiEnd)
+      for (uint32_t p = blk.first; p < phiEnd; ++p) {  // after the group of phis
+        for (size_t u = 0; u < tan_[p].size(); ++u)
+          if (isTurned(p, u)) tan_[p][u] = opposite(tan_[p][turned_[p][u]]);
+        readCached(p), spillStore(p);
       }
-      switch (static_cast<AOp>(in.op)) {
-        case AOp::Phi:
-          if (!live_[i] || (plan && plan->cached(i))) break;
-          val_[i] = LLVMBuildPhi(b, in.type == Type::String ? strTy : x.f64, "");
-          if (W_)
-            vectors(i, [&](uint32_t) { return LLVMBuildPhi(b, x.vec(W_), ""); });
-          else if (tanNeeded_[i])
-            for (size_t u = 0; u < D.dep[i].size(); ++u)
-              tan_[i].push_back(isTurned(i, u) ? nullptr : LLVMBuildPhi(b, x.f64, ""));
-          break;
-        case AOp::Br:
-          if (in.a <= k) backEdge(k, in.a);
-          phiInputs(k, in.a);
-          last_[k] = LLVMGetInsertBlock(b);
-          LLVMBuildBr(b, first[in.a]);
-          terminated = true;
-          break;
-        case AOp::CondBr: {
-          if (in.b <= k || in.c <= k) backEdge(k, std::min(in.b, in.c));
-          LLVMValueRef cond = in.b == in.c ? nullptr : truth(i, in.a);
-          phiInputs(k, in.b);
-          if (in.c != in.b) phiInputs(k, in.c);
-          last_[k] = LLVMGetInsertBlock(b);
-          if (!cond) {
-            LLVMBuildBr(b, first[in.b]);  // one edge, so that a phi there has one input from here
-          } else {
-            LLVMValueRef br = LLVMBuildCondBr(b, cond, first[in.b], first[in.c]);
-            if (plan && plan->likely[i]) x.weigh(br, plan->likely[i] == 1);
-          }
-          terminated = true;
-          break;
-        }
-        case AOp::Ret:
-          last_[k] = LLVMGetInsertBlock(b);
-          LLVMBuildBr(b, finish_);
-          terminated = true;
-          break;
-        default:
-          if (!live_[i]) break;  // nothing this kernel computes reads it
-          inst(i, in);
-          spillStore(i);
-          break;
-      }
+    if (i >= phiEnd && readCached(i)) {
+      if (domainChecks_ && domainChecked(in)) checkDomain(i, in);
+      spillStore(i);
+      continue;
     }
-    if (phiEnd == blk.first + blk.count && !terminated)
-      for (uint32_t p = blk.first; p < phiEnd; ++p) readCached(p), spillStore(p);
-    if (!terminated) {  // a block that runs off its end ends the evaluation
-      last_[k] = LLVMGetInsertBlock(b);
-      LLVMBuildBr(b, finish_);
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Phi:
+        if (!live_[i] || (plan && plan->cached(i))) break;
+        val_[i] = LLVMBuildPhi(b, in.type == Type::String ? strTy : x.f64, "");
+        if (W_)
+          vectors(i, [&](uint32_t) { return LLVMBuildPhi(b, x.vec(W_), ""); });
+        else if (tanNeeded_[i])
+          for (size_t u = 0; u < D.dep[i].size(); ++u)
+            tan_[i].push_back(isTurned(i, u) ? nullptr : LLVMBuildPhi(b, x.f64, ""));
+        break;
+      case AOp::Br:
+        if (in.a <= k) backEdge(k, in.a);
+        phiInputs(k, in.a);
+        last_[k] = LLVMGetInsertBlock(b);
+        LLVMBuildBr(b, first[in.a]);
+        terminated = true;
+        break;
+      case AOp::CondBr: {
+        if (in.b <= k || in.c <= k) backEdge(k, std::min(in.b, in.c));
+        LLVMValueRef cond = in.b == in.c ? nullptr : truth(i, in.a);
+        phiInputs(k, in.b);
+        if (in.c != in.b) phiInputs(k, in.c);
+        last_[k] = LLVMGetInsertBlock(b);
+        if (!cond) {
+          LLVMBuildBr(b, first[in.b]);  // one edge, so that a phi there has one input from here
+        } else {
+          LLVMValueRef br = LLVMBuildCondBr(b, cond, first[in.b], first[in.c]);
+          if (plan && plan->likely[i]) x.weigh(br, plan->likely[i] == 1);
+        }
+        terminated = true;
+        break;
+      }
+      case AOp::Ret:
+        last_[k] = LLVMGetInsertBlock(b);
+        LLVMBuildBr(b, finish_);
+        terminated = true;
+        break;
+      default:
+        if (!live_[i]) break;  // nothing this kernel computes reads it
+        inst(i, in);
+        spillStore(i);
+        break;
     }
   }
-  // The inputs of the phis, now that every value exists.
+  if (phiEnd == blk.first + blk.count && !terminated)
+    for (uint32_t p = blk.first; p < phiEnd; ++p) readCached(p), spillStore(p);
+  if (!terminated) {  // a block that runs off its end ends the evaluation
+    last_[k] = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, finish_);
+  }
+}
+
+// The inputs of the phis, now that every value exists.
+void KernelEmitter::joinPhis() {
   for (uint32_t k = 0; k < body.blocks.size(); ++k) {
     const ir::Block& blk = body.blocks[k];
     for (uint32_t i = blk.first; i < blk.first + blk.count && body.insts[i].op == ir::kOpPhi; ++i) {
@@ -369,8 +400,6 @@ void CfgFn::emit() {
       }
     }
   }
-  LLVMPositionBuilderAtEnd(b, finish_);
-  finish(pass);
 }
 
 // ---- values whose definition does not dominate a use ----------------------------------------
@@ -378,7 +407,7 @@ void CfgFn::emit() {
 // what the last execution left, so lowering may read a value where its definition does
 // not dominate the read (a short-circuit operand, a value of a loop's previous turn). Such
 // a value lives in a stack slot, written where it is defined and read where it is used.
-void CfgFn::computeSpills() {
+void KernelEmitter::computeSpills() {
   const uint32_t nb = static_cast<uint32_t>(body.blocks.size()), n = static_cast<uint32_t>(body.insts.size());
   std::vector<uint32_t> blockOf(n, 0);
   for (uint32_t k = 0; k < nb; ++k)
@@ -392,7 +421,6 @@ void CfgFn::computeSpills() {
   };
   for (uint32_t i = 0; i < n; ++i) {
     const ir::Inst& in = body.insts[i];
-    const ir::OpInfo& oi = kAmirOps[in.op];
     if (!live_[i] || (plan && plan->cached(i) && !(domainChecks_ && domainChecked(in)))) continue;
     if (in.op == ir::kOpPhi) {
       const ir::Block& blk = body.blocks[blockOf[i]];
@@ -400,16 +428,11 @@ void CfgFn::computeSpills() {
       if (blk.pred[1] != kNone32) use(in.b, blk.pred[1], kNone32);
       continue;
     }
-    auto isValue = [](ir::Operand k) {
-      return k == ir::Operand::V || k == ir::Operand::O;
-    };
-    if (isValue(oi.a) && in.a != kNone32) use(in.a, blockOf[i], i);
-    if (isValue(oi.b) && in.b != kNone32) use(in.b, blockOf[i], i);
-    if (isValue(oi.c) && in.c != kNone32) use(in.c, blockOf[i], i);
+    eachOperand(in, [&](uint32_t v) { use(v, blockOf[i], i); });
   }
 }
 
-void CfgFn::spillStore(uint32_t i) {
+void KernelEmitter::spillStore(uint32_t i) {
   if (!spilled_[i] || !val_[i]) return;
   LLVMSetAlignment(LLVMBuildStore(b, val_[i], valSlot_[i]), 8);
   for (size_t k = 0; k < tanSlot_[i].size(); ++k) {  // per group, or per unknown
@@ -420,7 +443,7 @@ void CfgFn::spillStore(uint32_t i) {
 }
 
 // Before the terminator of block `from`: the spilled inputs its successors' phis take from it.
-void CfgFn::phiInputs(uint32_t from, uint32_t to) {
+void KernelEmitter::phiInputs(uint32_t from, uint32_t to) {
   const ir::Block& blk = body.blocks[to];
   for (uint32_t i = blk.first; i < blk.first + blk.count && body.insts[i].op == ir::kOpPhi; ++i)
     for (int side = 0; side < 2; ++side) {
@@ -438,141 +461,110 @@ void CfgFn::phiInputs(uint32_t from, uint32_t to) {
     }
 }
 
-void CfgFn::computeLiveness() {
+void KernelEmitter::computeLiveness() {
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
   live_.assign(n, 0);
-  tanNeeded_.assign(n, 0);
   flag_.assign(n, nullptr);
-  auto isValue = [](ir::Operand k) {
-    return k == ir::Operand::V || k == ir::Operand::O;
-  };
   std::vector<uint32_t> work;
-  {
-    auto mark = [&](uint32_t v) {
-      if (v < n && !live_[v]) {
-        live_[v] = 1;
-        work.push_back(v);
-      }
-    };
-    for (uint32_t i = 0; i < n; ++i) {
-      const ir::Inst& in = body.insts[i];
-      AOp op = static_cast<AOp>(in.op);
-      if (op == AOp::JacResist || op == AOp::JacReact) continue;  // inst() ignores them
-      // An effect, a terminator, a value read from elsewhere; a pinned value; an operation the
-      // kernel checks the domain of (the check is an effect).
-      if (plan && (plan->is[i] || plan->isWarm(i)) && !(domainChecks_ && domainChecked(in)))
-        continue;  // only what reads it wants it
-      if (noise_ && isContribution(op) && noise_->keyOf[i] == kNone32 && D.probes.empty())
-        continue;  // eval_noise answers with its sums alone
-      if (!skippable(op) || (domainChecks_ && ((in.flags & ir::kPinned) || domainChecked(in))))
-        mark(i);  // (pinned: its failure is what counts)
-    }
-    while (!work.empty()) {
-      uint32_t i = work.back();
-      work.pop_back();
-      const ir::Inst& in = body.insts[i];
-      if (plan && plan->cached(i) && !(domainChecks_ && domainChecked(in))) continue;  // read, not computed
-      const ir::OpInfo& oi = kAmirOps[in.op];
-      if (isValue(oi.a)) mark(in.a);
-      if (isValue(oi.b)) mark(in.b);
-      if (isValue(oi.c)) mark(in.c);
-    }
+  auto mark = [&](uint32_t v) {
+    if (!live_[v]) live_[v] = 1, work.push_back(v);
+  };
+  // The domain check of an operation is an effect, wherever its value comes from.
+  auto checked = [&](const ir::Inst& in) {
+    return domainChecks_ && domainChecked(in);
+  };
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& in = body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    if (op == AOp::JacResist || op == AOp::JacReact) continue;               // inst() ignores them
+    if (plan && (plan->is[i] || plan->isWarm(i)) && !checked(in)) continue;  // only what reads it wants it
+    if (noise_ && isContribution(op) && noise_->keyOf[i] == kNone32 && D.probes.empty())
+      continue;  // eval_noise answers with its sums alone
+    // An effect, a terminator, a value read from elsewhere, a check. (Pinned: its failure is what counts.)
+    if (!skippable(op) || checked(in) || (domainChecks_ && (in.flags & ir::kPinned))) mark(i);
   }
-  {
-    auto need = [&](uint32_t v) {
-      if (v < n && !tanNeeded_[v]) {
-        tanNeeded_[v] = 1;
-        work.push_back(v);
-      }
-    };
-    // Which operands' tangents an instruction reads: all of them unless the op is known.
-    auto operands = [&](uint32_t i, bool self) {
-      const ir::Inst& in = body.insts[i];
-      const ir::OpInfo& oi = kAmirOps[in.op];
-      switch (static_cast<AOp>(in.op)) {
-        // no derivative, or no reader in this emitter
-        case AOp::Const:
-        case AOp::Param:
-        case AOp::Potential:
-        case AOp::SysQuery:
-        case AOp::LogNot:
-        case AOp::BitNot:
-        case AOp::RealToInt:
-        case AOp::CmpLt:
-        case AOp::CmpLe:
-        case AOp::CmpGt:
-        case AOp::CmpGe:
-        case AOp::CmpEq:
-        case AOp::CmpNe:
-        case AOp::LogAnd:
-        case AOp::LogOr:
-        case AOp::BitAnd:
-        case AOp::BitOr:
-        case AOp::BitXor:
-        case AOp::Shl:
-        case AOp::LShr:
-        case AOp::AShr:
-        case AOp::UDiv:
-        case AOp::UMod:
-        case AOp::Cvt:
-        case AOp::Bitcast:
-        case AOp::CondBr:
-        case AOp::Br:
-        case AOp::Ret:
-        case AOp::JacResist:
-        case AOp::JacReact:
-        case AOp::SysTask:
-        case AOp::ParamSet:
-        case AOp::ParamCheck:
-        case AOp::ParamIn: return;
-        case AOp::Store:
-          if (!D.memDep[in.a].empty()) need(in.c);
-          return;
-        // the result's tangent is made of the operands' tangents
-        case AOp::Phi:
-        case AOp::Neg:
-        case AOp::IntToReal:
-        case AOp::Add:
-        case AOp::Sub:
-        case AOp::Mul:
-        case AOp::Div:
-        case AOp::Mod:
-        case AOp::Pow:
-        case AOp::Arg:
-          if (!self) return;
-          if (isValue(oi.a)) need(in.a);
-          if (isValue(oi.b)) need(in.b);
-          return;
-        case AOp::Select:
-        case AOp::Call:
-          if (!self) return;
-          need(in.b);
-          if (in.c != kNone32) need(in.c);
-          return;
-        default:  // an effect or an operator of the run-time library: every operand
-          if (isValue(oi.a)) need(in.a);
-          if (isValue(oi.b)) need(in.b);
-          if (isValue(oi.c)) need(in.c);
-          return;
-      }
-    };
-    for (uint32_t i = 0; i < n; ++i)
-      if (live_[i] && !skippable(static_cast<AOp>(body.insts[i].op))) {
-        tanNeeded_[i] = 1;  // a root keeps its own tangents (a load, an operator's result)
-        operands(i, true);
-      }
-    while (!work.empty()) {
-      uint32_t i = work.back();
-      work.pop_back();
-      if (live_[i]) operands(i, true);
+  while (!work.empty()) {
+    const uint32_t i = work.back();
+    work.pop_back();
+    if (plan && plan->cached(i) && !checked(body.insts[i])) continue;  // read, not computed
+    eachOperand(body.insts[i], mark);
+  }
+  findNeededTangents();
+}
+
+// The values whose tangents are read: from the effects and operators backwards.
+void KernelEmitter::findNeededTangents() {
+  const uint32_t n = static_cast<uint32_t>(body.insts.size());
+  tanNeeded_.assign(n, 0);
+  std::vector<uint32_t> work;
+  auto need = [&](uint32_t v) {
+    if (!tanNeeded_[v]) tanNeeded_[v] = 1, work.push_back(v);
+  };
+  // The operands whose tangents instruction i reads: all of them unless the op is known.
+  auto readsOf = [&](uint32_t i) {
+    const ir::Inst& in = body.insts[i];
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Const:
+      case AOp::Param:
+      case AOp::ParamIn:
+      case AOp::Potential:
+      case AOp::SysQuery:
+      case AOp::LogNot:
+      case AOp::BitNot:
+      case AOp::RealToInt:
+      case AOp::LogAnd:
+      case AOp::LogOr:
+      case AOp::CmpLt:
+      case AOp::CmpLe:
+      case AOp::CmpGt:
+      case AOp::CmpGe:
+      case AOp::CmpEq:
+      case AOp::CmpNe:
+      case AOp::BitAnd:
+      case AOp::BitOr:
+      case AOp::BitXor:
+      case AOp::Shl:
+      case AOp::LShr:
+      case AOp::AShr:
+      case AOp::UDiv:
+      case AOp::UMod:
+      case AOp::Cvt:
+      case AOp::Bitcast:
+      case AOp::Br:
+      case AOp::CondBr:
+      case AOp::Ret:
+      case AOp::SysTask:
+      case AOp::ParamSet:
+      case AOp::ParamCheck:
+      case AOp::JacResist:
+      case AOp::JacReact: return;  // no derivative, or no reader in this emitter
+      case AOp::Store:
+        if (!D.memDep[in.a].empty()) need(in.c);
+        return;
+      case AOp::Select:  // not the condition
+      case AOp::Call:
+        need(in.b);
+        if (in.c != kNone32) need(in.c);
+        return;
+      default: eachOperand(in, need); return;
     }
+  };
+  for (uint32_t i = 0; i < n; ++i)
+    if (live_[i] && !skippable(static_cast<AOp>(body.insts[i].op))) {
+      tanNeeded_[i] = 1;  // a root keeps its own tangents (a load, an operator's result)
+      readsOf(i);
+    }
+  while (!work.empty()) {
+    const uint32_t i = work.back();
+    work.pop_back();
+    if (live_[i]) readsOf(i);
   }
 }
 
 // A back edge from block k to block `to`: the loop's instructions are counted, as the
 // interpreter counts every instruction it runs; past its limit the evaluation ends with
 // VAMS_STATUS_RUNAWAY ("evaluation did not finish within ... instructions").
-void CfgFn::backEdge(uint32_t k, uint32_t to) {
+void KernelEmitter::backEdge(uint32_t k, uint32_t to) {
   uint64_t n = 0;
   for (uint32_t j = to; j <= k; ++j) n += body.blocks[j].count;
   LLVMValueRef s = LLVMBuildAdd(b, LLVMBuildLoad2(b, x.i64, steps_, ""), x.ci64(n), "");

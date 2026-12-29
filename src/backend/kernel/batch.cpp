@@ -252,8 +252,7 @@ std::vector<LLVMValueRef> laneArguments(Unit& x, LLVMValueRef fn, size_t params,
 }
 
 bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool skipSysTasks) {
-  if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0")
-    return false;  // measurement switch: one instance after the other
+  if (testSwitch("VAMSC_CFG_LANES") == '0') return false;  // one instance after the other
   if (flattened(m) || cfgNeedsEnv(m, skipSysTasks) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
       !t.ac.empty())
     return false;
@@ -265,7 +264,7 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
 }
 
 bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks) {
-  if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;
+  if (testSwitch("VAMSC_CFG_LANES") == '0') return false;
   if (flattened(m) || D.numDyn || !cfgGiven(m)) return false;
   bool needsEnv = false;
   for (const ir::Inst& in : m.body.insts) {
@@ -285,7 +284,7 @@ bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks) {
 }
 
 LLVMValueRef emitGroupBatch(Unit& x, const AmirModule& m, const CfgDeps& D, const NodeTable& t, LLVMValueRef group,
-                            const CfgFn& nodes, const std::string& name) {
+                            const KernelEmitter& nodes, const std::string& name) {
   LLVMBuilderRef b = x.b;
   auto words = [&](const std::vector<uint32_t>& v) {
     std::vector<LLVMValueRef> e;
@@ -359,7 +358,7 @@ bool intoBatch(Unit& x, LLVMValueRef lane, LLVMValueRef fn, std::vector<LLVMValu
 
 LLVMValueRef emitLaneSetup(Unit& x, const AmirModule& m, const CfgDeps& deps, const NodeTable& table,
                            const SetupPlan& plan, const std::string& name) {
-  CfgFn compute(x, m, deps, &table, Variant::Cache, name, true);
+  KernelEmitter compute(x, m, deps, &table, Variant::Cache, name, true);
   compute.plan = &plan;
   compute.emitCache();
   return compute.error.empty() ? compute.fn : nullptr;

@@ -57,219 +57,233 @@ std::vector<uint8_t> directBranches(const AmirModule& m, const CfgDeps& D, uint3
   return ok;
 }
 
-NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringInterner& strings) {
-  NodeTable t;
-  t.nets = D.nets;
-  t.flows = D.flows;
-  t.implicit = D.implicit;
-  t.state = m.memoryCells() + stringCellsOf(m);  // the numbers' and strings' cells, then the strings' lengths
-  t.oneByOne = true;
-  t.flowBranches = m.flows;
-  const uint32_t N = t.size();
-  auto netName = [&](uint32_t n) {
-    return n == kNone32 ? std::string() : std::string(strings.str(m.nets[n]));
-  };
-  for (uint32_t i = 0; i < D.nets; ++i) t.names.push_back(netName(i));
-  for (const AmirModule::FlowBranch& f : m.flows)
-    t.names.push_back(f.port             ? "I(<" + netName(f.pos) + ">)"
-                      : f.neg == kNone32 ? "I(" + netName(f.pos) + ")"
-                                         : "I(" + netName(f.pos) + "," + netName(f.neg) + ")");
-  for (uint32_t s = 0; s < D.implicit; ++s) t.names.push_back("ddt" + std::to_string(s));
-  t.implicitNode.assign(D.implicit, 0);
-  for (uint32_t i = 0; i < m.body.insts.size(); ++i)
-    if (const ir::Inst& in = m.body.insts[i];
-        static_cast<AOp>(in.op) == AOp::Ddt && in.b < D.implicitOf.size() && D.implicitOf[in.b] != kNone32)
-      t.implicitNode[D.implicitOf[in.b]] = m.body.origin[i];
-  t.resist.assign(N, 0);
-  t.react.assign(N, 0);
-  // (row, col) -> entry, found by hash and sorted at the end.
-  std::vector<NodeEntry> entries;
-  std::unordered_map<uint64_t, uint32_t> entryAt;
-  auto entry = [&](uint32_t row, uint32_t col) -> NodeEntry& {
+// The table of a node form, made step by step.
+class TableMaker {
+ public:
+  TableMaker(const AmirModule& module, const CfgDeps& deps, const StringInterner& names)
+      : m(module), D(deps), strings(names) {}
+
+  NodeTable make() {
+    t.nets = D.nets;
+    t.flows = D.flows;
+    t.implicit = D.implicit;
+    t.state = m.memoryCells() + stringCellsOf(m);  // the numbers' and strings' cells, then the strings' lengths
+    t.oneByOne = true;
+    t.flowBranches = m.flows;
+    nameTheNodes();
+    t.resist.assign(t.size(), 0);
+    t.react.assign(t.size(), 0);
+    nodeRows();
+    for (uint32_t k = 0; k < D.flows; ++k)
+      if (!m.flows[k].port) flowRow(k);
+    implicitRows();
+    portRows();
+    std::ranges::sort(
+        entries, [](const NodeEntry& a, const NodeEntry& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
+    t.entries = std::move(entries);
+    delayTerms();
+    limitSites();
+    sources();
+    shorts();
+    count();
+    return std::move(t);
+  }
+
+ private:
+  void nameTheNodes() {
+    auto netName = [&](uint32_t n) {
+      return n == kNone32 ? std::string() : std::string(strings.str(m.nets[n]));
+    };
+    for (uint32_t i = 0; i < D.nets; ++i) t.names.push_back(netName(i));
+    for (const AmirModule::FlowBranch& f : m.flows)
+      t.names.push_back(f.port             ? "I(<" + netName(f.pos) + ">)"
+                        : f.neg == kNone32 ? "I(" + netName(f.pos) + ")"
+                                           : "I(" + netName(f.pos) + "," + netName(f.neg) + ")");
+    for (uint32_t s = 0; s < D.implicit; ++s) t.names.push_back("ddt" + std::to_string(s));
+    t.implicitNode.assign(D.implicit, 0);
+    for (uint32_t i = 0; i < m.body.insts.size(); ++i)
+      if (const ir::Inst& in = m.body.insts[i];
+          static_cast<AOp>(in.op) == AOp::Ddt && in.b < D.implicitOf.size() && D.implicitOf[in.b] != kNone32)
+        t.implicitNode[D.implicitOf[in.b]] = m.body.origin[i];
+  }
+
+  NodeEntry& entry(uint32_t row, uint32_t col) {
     auto [it, fresh] = entryAt.try_emplace(uint64_t(row) << 32 | col, static_cast<uint32_t>(entries.size()));
     if (fresh) entries.push_back(NodeEntry{row, col, false, false, BindingTime::Const, BindingTime::Const});
     return entries[it->second];
-  };
-  auto resist = [&](uint32_t row, uint32_t col, BindingTime time) {
+  }
+  void resist(uint32_t row, uint32_t col, BindingTime time) {
     NodeEntry& e = entry(row, col);
     e.resist = true;
     e.resistTime = std::max(e.resistTime, time);
-  };
-  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
-    const ir::Inst& in = m.body.insts[i];
-    AOp op = static_cast<AOp>(in.op);
-    uint32_t pos = in.a, neg = in.b;
-    if (op == AOp::ContribKeyed) {  // a keyed flow contribution without a flow unknown: its nets
-      const AmirModule::KeyedBranch& kb = m.keyed[in.a];
-      if (kb.flow != kNone32 || in.b == 0) continue;
-      pos = kb.pos, neg = kb.neg;
-    } else {
-      if (op != AOp::ContribFlow && op != AOp::ContribPotential) continue;
-      bool reversed = false;
-      if (D.flowOf(in.a, in.b, &reversed) != kNone32) continue;  // the branch equation, below
-      if (op != AOp::ContribFlow) continue;
-    }
-    for (uint32_t node : {pos, neg}) {
-      if (node == kNone32 || node >= D.nets) continue;
-      t.resist[node] = 1;
-      for (uint32_t u : D.dep[in.c])
-        if (!D.isAux(u)) resist(node, u, BindingTime::Bias);
-      if (!D.lin[in.c]) continue;
-      t.react[node] = 1;  // a folded ddt: a charge of the node
-      for (uint32_t u : D.qdep[in.c])
-        if (!D.isAux(u)) {
-          NodeEntry& e = entry(node, u);
-          e.react = true;
-          e.reactTime = BindingTime::Bias;
-        }
-    }
   }
-  for (uint32_t k = 0; k < D.flows; ++k) {
-    const AmirModule::FlowBranch& f = m.flows[k];
-    const uint32_t row = D.nets + k;
-    if (f.port) continue;  // below, once the node rows are complete
-    if (D.isDirect(k)) {   // its contributions are the nodes'
-      for (uint32_t node : {f.pos, f.neg}) {
-        if (node == kNone32 || node >= D.nets) continue;
-        t.resist[node] = 1;
-        for (uint32_t u : D.branchDep[k])
-          if (!D.isAux(u)) resist(node, u, BindingTime::Bias);
-        if (!D.branchHasQ[k]) continue;
-        t.react[node] = 1;
-        for (uint32_t u : D.branchQ[k])
-          if (!D.isAux(u)) {
-            NodeEntry& e = entry(node, u);
-            e.react = true;
-            e.reactTime = BindingTime::Bias;
-          }
-      }
-      continue;
-    }
+  // Something is added to the row that depends on `unknowns`; to its charge.
+  void resists(uint32_t row, const Set& unknowns) {
     t.resist[row] = 1;
-    for (uint32_t node : {f.pos, f.neg})
-      if (node != kNone32 && node < D.nets) {
-        t.resist[node] = 1;
-        resist(node, row, BindingTime::Const);  // the flow leaves pos and enters neg
-        resist(row, node, BindingTime::Bias);   // V(pos) - V(neg) in a potential equation (which one holds can change)
-      }
-    resist(row, row, BindingTime::Bias);  // the flow in a flow equation
-    for (uint32_t u : D.branchDep[k])
+    for (uint32_t u : unknowns)
       if (!D.isAux(u)) resist(row, u, BindingTime::Bias);
-    if (!D.branchHasQ[k]) continue;
-    t.react[row] = 1;  // folded ddt values in its contributions
-    for (uint32_t u : D.branchQ[k])
-      if (!D.isAux(u)) {
-        NodeEntry& e = entry(row, u);
-        e.react = true;
-        e.reactTime = BindingTime::Bias;
-      }
   }
-  for (uint32_t s = 0; s < D.implicit; ++s) {
-    const uint32_t row = D.nets + D.flows + s;
-    t.resist[row] = t.react[row] = 1;
-    resist(row, row, BindingTime::Const);  // -y_s
-    for (uint32_t u : D.chargeDep[s]) {
+  void reacts(uint32_t row, const Set& unknowns) {
+    t.react[row] = 1;
+    for (uint32_t u : unknowns) {
       if (D.isAux(u)) continue;
       NodeEntry& e = entry(row, u);
       e.react = true;
       e.reactTime = BindingTime::Bias;
     }
   }
-  // Port branches (LRM 5.4.3): row nets + k is flow - (what the module sends out of p),
-  // resistive and reactive: the flow's own column, and minus every entry of p's row.
-  std::vector<NodeEntry> nodeRows;
-  for (uint32_t k = 0; k < D.flows; ++k) {
-    const AmirModule::FlowBranch& f = m.flows[k];
-    if (!f.port || f.pos >= D.nets) continue;
-    if (nodeRows.empty())
-      nodeRows = entries,
-      std::ranges::sort(nodeRows, {}, &NodeEntry::row);  // (this loop adds to the rows of port flows only)
-    const uint32_t row = D.nets + k;
-    t.resist[row] = 1;
-    t.react[row] = t.react[f.pos];
-    resist(row, row, BindingTime::Const);
-    for (const NodeEntry& e : std::ranges::equal_range(nodeRows, f.pos, {}, &NodeEntry::row)) {
-      if (e.resist) resist(row, e.col, e.resistTime);
-      if (e.react) {
-        NodeEntry& r = entry(row, e.col);
-        r.react = true;
-        r.reactTime = std::max(r.reactTime, e.reactTime);
+
+  // Contributions to branches without an unknown for their flow: into the rows of their nets.
+  void nodeRows() {
+    for (const ir::Inst& in : m.body.insts) {
+      const AOp op = static_cast<AOp>(in.op);
+      const bool keyed = op == AOp::ContribKeyed && in.b != 0;
+      if ((op != AOp::ContribFlow && !keyed) || D.branchOf(in) != kNone32) continue;
+      for (uint32_t node : {keyed ? m.keyed[in.a].pos : in.a, keyed ? m.keyed[in.a].neg : in.b}) {
+        if (node >= D.nets) continue;
+        resists(node, D.dep[in.c]);
+        if (D.lin[in.c]) reacts(node, D.qdep[in.c]);  // a folded ddt: a charge of the node
       }
     }
   }
-  std::ranges::sort(
-      entries, [](const NodeEntry& a, const NodeEntry& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
-  t.entries = std::move(entries);
-  t.dynSites = D.numDyn;
-  std::vector<std::vector<uint32_t>> dynRows(D.numDyn);  // per absdelay: the rows its value reaches
-  if (D.numDyn != 0)
+
+  // Branch flow k: into the rows of its nets, and the equation of the branch (KernelEmitter::branchEquation).
+  void flowRow(uint32_t k) {
+    const AmirModule::FlowBranch& f = m.flows[k];
+    const uint32_t row = D.nets + k;
+    if (D.isDirect(k)) {  // it has no equation: its contributions are the nodes'
+      for (uint32_t node : {f.pos, f.neg}) {
+        if (node >= D.nets) continue;
+        resists(node, D.branchDep[k]);
+        if (D.branchHasQ[k]) reacts(node, D.branchQ[k]);
+      }
+      return;
+    }
+    for (uint32_t node : {f.pos, f.neg}) {
+      if (node >= D.nets) continue;
+      t.resist[node] = 1;
+      resist(node, row, BindingTime::Const);  // the flow leaves pos and enters neg
+      resist(row, node, BindingTime::Bias);   // V(pos) - V(neg) in a potential equation (which one holds can change)
+    }
+    resist(row, row, BindingTime::Bias);  // the flow in a flow equation
+    resists(row, D.branchDep[k]);
+    if (D.branchHasQ[k]) reacts(row, D.branchQ[k]);  // folded ddt values in its contributions
+  }
+
+  void implicitRows() {
+    for (uint32_t s = 0; s < D.implicit; ++s) {
+      const uint32_t row = D.nets + D.flows + s;
+      t.resist[row] = 1;
+      resist(row, row, BindingTime::Const);  // -y_s
+      reacts(row, D.chargeDep[s]);
+    }
+  }
+
+  // Port branches (LRM 5.4.3): row nets + k is flow - (what the module sends out of p), resistive and reactive:
+  // the flow's own column, and minus every entry of p's row.
+  void portRows() {
+    std::vector<NodeEntry> byRow;  // (this loop adds to the rows of port flows only)
+    for (uint32_t k = 0; k < D.flows; ++k) {
+      const AmirModule::FlowBranch& f = m.flows[k];
+      if (!f.port || f.pos >= D.nets) continue;
+      if (byRow.empty()) byRow = entries, std::ranges::sort(byRow, {}, &NodeEntry::row);
+      const uint32_t row = D.nets + k;
+      t.resist[row] = 1;
+      t.react[row] = t.react[f.pos];
+      resist(row, row, BindingTime::Const);
+      for (const NodeEntry& e : std::ranges::equal_range(byRow, f.pos, {}, &NodeEntry::row)) {
+        if (e.resist) resist(row, e.col, e.resistTime);
+        if (e.react) {
+          NodeEntry& r = entry(row, e.col);
+          r.react = true;
+          r.reactTime = std::max(r.reactTime, e.reactTime);
+        }
+      }
+    }
+  }
+
+  // The terms of absdelay that depend on the frequency: the rows the delayed value reaches x the columns its operand
+  // depends on.
+  void delayTerms() {
+    t.dynSites = D.numDyn;
+    if (D.numDyn == 0) return;
+    std::vector<Set> rows(D.numDyn);
     for (const ir::Inst& in : m.body.insts) {
       if (!isContribution(static_cast<AOp>(in.op))) continue;
-      auto [pos, neg] = sourceRows(m, D, in);
+      const auto [pos, neg] = sourceRows(m, D, in);
       for (uint32_t u : D.dep[in.c])
         if (D.isAux(u) && D.auxCol(u).kind == CfgDeps::Aux::Dyn)
           for (uint32_t row : {pos, neg})
-            if (row != kNone32) dynRows[D.auxCol(u).index].push_back(row);
+            if (row != kNone32) rows[D.auxCol(u).index].push_back(row);
     }
-  // The contract's tables: $limit sites, noise and AC sources, collapsible branches,
-  // the frequency-dependent terms of absdelay.
-  for (const CfgDeps::AuxCol& a : D.aux) {
+    for (const CfgDeps::AuxCol& a : D.aux) {
+      const uint32_t operand = m.body.insts[a.inst].b;
+      if (a.kind != CfgDeps::Aux::Dyn || operand == kNone32) continue;
+      Set& reached = rows[a.index];
+      std::ranges::sort(reached);
+      reached.erase(std::ranges::unique(reached).begin(), reached.end());
+      for (uint32_t row : reached)
+        for (uint32_t u : D.dep[operand])
+          if (!D.isAux(u)) t.dyn.push_back({row, u, a.index});
+    }
+  }
+
+  void limitSites() {
+    for (const CfgDeps::AuxCol& a : D.aux) {
+      if (a.kind != CfgDeps::Aux::Limit) continue;
+      const std::vector<uint32_t> cells = argCellsOf(m, m.body.insts[a.inst]);
+      NodeTable::Limit l;
+      if (cells.size() > 1)
+        if (auto f = constantText(m, cells[1])) l.function = *f, l.kind = limitKind(*f);
+      l.nargs = cells.size() > 2 ? static_cast<uint32_t>(cells.size() - 2) : 0;
+      t.limits.push_back(std::move(l));
+    }
+  }
+
+  // The source that call `a` is on rows (pos, neg), named by the call or numbered.
+  NodeTable::Source sourceOf(const CfgDeps::AuxCol& a, uint32_t pos, uint32_t neg) const {
     const ir::Inst& call = m.body.insts[a.inst];
-    std::vector<uint32_t> cells = argCellsOf(m, call);
-    if (a.kind == CfgDeps::Aux::Dyn) {  // rows the delayed value reaches x columns its operand depends on
-      std::vector<uint32_t>& rows = dynRows[a.index];
-      std::ranges::sort(rows);
-      rows.erase(std::ranges::unique(rows).begin(), rows.end());
-      uint32_t operand = cells.empty() ? kNone32 : cells[0];
-      for (uint32_t r : rows)
-        for (uint32_t u : operand == kNone32 ? Set{} : D.dep[operand])
-          if (!D.isAux(u)) t.dyn.push_back({r, u, a.index});
-      continue;
-    }
-    if (a.kind != CfgDeps::Aux::Limit) continue;
-    NodeTable::Limit l;
-    if (cells.size() > 1)
-      if (auto f = constantText(m, cells[1])) l.function = *f, l.kind = limitKind(*f);
-    l.nargs = cells.size() > 2 ? static_cast<uint32_t>(cells.size() - 2) : 0;
-    t.limits.push_back(std::move(l));
+    const std::vector<uint32_t> cells = argCellsOf(m, call);
+    const bool noise = a.kind == CfgDeps::Aux::Noise, flicker = static_cast<Builtin>(call.a) == Builtin::FlickerNoise;
+    const size_t label = !noise ? 0 : flicker ? 2 : 1;
+    const std::optional<std::string> text = cells.size() > label ? constantText(m, cells[label]) : std::nullopt;
+    NodeTable::Source src;
+    src.pos = pos;
+    src.neg = neg;
+    src.site = a.index;
+    if (noise) src.kind = flicker ? VAMS_NOISE_FLICKER : VAMS_NOISE_WHITE;
+    src.name = text ? *text : noise ? "noise" + std::to_string(a.index) : "ac";
+    return src;
   }
-  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
-    const ir::Inst& in = m.body.insts[i];
-    AOp op = static_cast<AOp>(in.op);
-    if (!isContribution(op)) continue;
-    auto [pos, neg] = sourceRows(m, D, in);
-    for (uint32_t u : D.dep[in.c]) {
-      if (!D.isAux(u) || D.auxCol(u).kind == CfgDeps::Aux::Limit || D.auxCol(u).kind == CfgDeps::Aux::Dyn) continue;
-      const CfgDeps::AuxCol& a = D.auxCol(u);
-      auto& list = a.kind == CfgDeps::Aux::Noise ? t.noise : t.ac;
-      bool reversed = false;
-      const uint32_t known = findSource(list, a.index, pos, neg, &reversed);
-      if (a.kind == CfgDeps::Aux::Noise)
-        t.noiseTerms.push_back(
-            {i, a.inst, known != kNone32 ? known : static_cast<uint32_t>(list.size()),
-             (known != kNone32 && reversed) !=
-                 (pos != kNone32 && pos >= D.nets)});  // (an equation is the branch's quantity minus its contributions)
-      if (known != kNone32) continue;
-      const ir::Inst& call = m.body.insts[a.inst];
-      std::vector<uint32_t> cells = argCellsOf(m, call);
-      NodeTable::Source src;
-      src.pos = pos;
-      src.neg = neg;
-      src.site = a.index;
-      if (a.kind == CfgDeps::Aux::Noise) {
-        Builtin b = static_cast<Builtin>(call.a);
-        src.kind = b == Builtin::FlickerNoise ? VAMS_NOISE_FLICKER : VAMS_NOISE_WHITE;
-        size_t label = b == Builtin::FlickerNoise ? 2 : 1;
-        std::optional<std::string> text = cells.size() > label ? constantText(m, cells[label]) : std::nullopt;
-        src.name = text ? *text : "noise" + std::to_string(a.index);
-      } else {
-        std::optional<std::string> text = cells.empty() ? std::nullopt : constantText(m, cells[0]);
-        src.name = text ? *text : "ac";
+  // Noise and AC sources: per call and branch that its value reaches, one.
+  void sources() {
+    SourceIndex noiseAt, acAt;
+    for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+      const ir::Inst& in = m.body.insts[i];
+      if (!isContribution(static_cast<AOp>(in.op))) continue;
+      const auto [pos, neg] = sourceRows(m, D, in);
+      for (uint32_t u : D.dep[in.c]) {
+        if (!D.isAux(u)) continue;
+        const CfgDeps::AuxCol& a = D.auxCol(u);
+        const bool noise = a.kind == CfgDeps::Aux::Noise;
+        if (!noise && a.kind != CfgDeps::Aux::Ac) continue;
+        std::vector<NodeTable::Source>& list = noise ? t.noise : t.ac;
+        SourceIndex& index = noise ? noiseAt : acAt;
+        bool reversed = false;
+        uint32_t k = index.find(a.index, pos, neg, &reversed);
+        if (k == kNone32) {
+          k = static_cast<uint32_t>(list.size());
+          list.push_back(sourceOf(a, pos, neg));
+          index.add(list.back(), k);
+        }
+        // (An equation is the branch's quantity minus its contributions.)
+        const bool equation = pos != kNone32 && pos >= D.nets;
+        if (noise) t.noiseTerms.push_back({i, a.inst, k, reversed != equation});
       }
-      list.push_back(std::move(src));
     }
   }
-  {
+
+  void shorts() {
     CardOnly cardOnly(m);
     std::vector<uint32_t> blockOf(m.body.insts.size(), 0);
     for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
@@ -304,13 +318,26 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
       t.collapsible.push_back(c);
     }
   }
-  for (const NodeEntry& e : t.entries) {
-    t.resistEntries += e.resist;
-    t.reactEntries += e.react;
-    t.constResist = t.constResist && !(e.resist && e.resistTime == BindingTime::Bias);
-    t.constReact = t.constReact && !(e.react && e.reactTime == BindingTime::Bias);
+
+  void count() {
+    for (const NodeEntry& e : t.entries) {
+      t.resistEntries += e.resist;
+      t.reactEntries += e.react;
+      t.constResist = t.constResist && !(e.resist && e.resistTime == BindingTime::Bias);
+      t.constReact = t.constReact && !(e.react && e.reactTime == BindingTime::Bias);
+    }
   }
-  return t;
+
+  const AmirModule& m;
+  const CfgDeps& D;
+  const StringInterner& strings;
+  NodeTable t;
+  std::vector<NodeEntry> entries;                  // sorted at the end
+  std::unordered_map<uint64_t, uint32_t> entryAt;  // row << 32 | column -> its number
+};
+
+NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringInterner& strings) {
+  return TableMaker(m, D, strings).make();
 }
 
 NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings) {

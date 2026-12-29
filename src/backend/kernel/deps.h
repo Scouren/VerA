@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -157,9 +158,22 @@ std::pair<uint32_t, uint32_t> sourceRows(const AmirModule& m, const CfgDeps& D, 
 // A contribution of any kind (flow, potential, to a keyed branch, an indirect assignment).
 bool isContribution(AOp op);
 
-// The source of call `site` (of a kind) on rows (pos, neg), either orientation.
-uint32_t findSource(const std::vector<NodeTable::Source>& list, uint32_t site, uint32_t pos, uint32_t neg,
-                    bool* reversed);
+// The sources of a table (NodeTable::noise, NodeTable::ac) by their call and rows.
+class SourceIndex {
+ public:
+  SourceIndex() = default;
+  explicit SourceIndex(const std::vector<NodeTable::Source>& list);
+  void add(const NodeTable::Source& source, uint32_t number);
+  // The source of call `site` on rows (pos, neg), in either orientation, or kNone32.
+  uint32_t find(uint32_t site, uint32_t pos, uint32_t neg, bool* reversed) const;
+  struct Place {
+    uint32_t pos, neg, number;
+  };
+  std::span<const Place> of(uint32_t site) const;  // a call reaches a few branches
+
+ private:
+  std::vector<std::vector<Place>> bySite_;
+};
 
 // The branches of an OSDI device that need no unknown for their flow: the card alone makes each a short of
 // constant 0 V, whose nodes the simulator makes one, or a source of flow, which goes into the equations of its

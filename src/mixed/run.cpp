@@ -157,7 +157,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     return static_cast<uint32_t>(sigs.size() - 1);
   };
   const AmirModule& am = c.amir.modules[top];
-  uint32_t length = am.memoryCells();   // compiled code: the lengths of the strings follow the memory cells (cfg_kernel.cpp, stringCellOf)
+  uint32_t length = am.memoryCells();   // compiled code: the lengths of the strings follow the memory cells (kernel/, stringCellOf)
   for (const AmirModule::MemoryVar& mv : am.memory) {
     std::string full(c.strings.str(mv.name));
     size_t dot = full.rfind('.');

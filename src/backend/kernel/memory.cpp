@@ -8,12 +8,12 @@
 namespace vams::be {
 
 // ---- memory -----------------------------------------------------------------------------------
-LLVMValueRef CfgFn::at(LLVMValueRef base, uint64_t element) {
+LLVMValueRef KernelEmitter::at(LLVMValueRef base, uint64_t element) {
   if (auto o = local_.find(base); o != local_.end() && o->second.at(element)) return o->second[element];
   return address(base, element);
 }
 
-LLVMValueRef CfgFn::address(LLVMValueRef base, uint64_t element) {
+LLVMValueRef KernelEmitter::address(LLVMValueRef base, uint64_t element) {
   if (element == 0 && !soa(base)) return base;  // `gep base, 0` is base
   LLVMValueRef index = x.ci64(element);
   if (soa(base)) index = LLVMBuildAdd(b, LLVMBuildMul(b, index, stride_, ""), lane_, "");
@@ -21,35 +21,35 @@ LLVMValueRef CfgFn::address(LLVMValueRef base, uint64_t element) {
 }
 
 // In a lane kernel: one of the contract's arrays (a struct of arrays).
-bool CfgFn::soa(LLVMValueRef base) const {
+bool KernelEmitter::soa(LLVMValueRef base) const {
   return lanes_ && base &&
          (base == X || base == P || base == RES || base == CHG || base == JR || base == JQ || base == prev ||
           base == next || base == cache);
 }
 
-LLVMValueRef CfgFn::element(LLVMValueRef base, uint64_t first, LLVMValueRef k) {
+LLVMValueRef KernelEmitter::element(LLVMValueRef base, uint64_t first, LLVMValueRef k) {
   LLVMValueRef index = LLVMBuildAdd(b, x.ci64(first), k, "");
   if (soa(base)) index = LLVMBuildAdd(b, LLVMBuildMul(b, index, stride_, ""), lane_, "");
   return LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
 }
 
-LLVMValueRef CfgFn::aligned(LLVMValueRef access) {
+LLVMValueRef KernelEmitter::aligned(LLVMValueRef access) {
   LLVMSetAlignment(access, 8);
   return access;
 }
 
-void CfgFn::store(LLVMValueRef v, LLVMValueRef ptr) {
+void KernelEmitter::store(LLVMValueRef v, LLVMValueRef ptr) {
   LLVMSetAlignment(LLVMBuildStore(b, v, ptr), LLVMTypeOf(v) == x.i32 ? 4 : 8);
 }
 
-void CfgFn::copy(LLVMValueRef to, uint64_t toAt, LLVMValueRef from, uint64_t fromAt, uint64_t count) {
+void KernelEmitter::copy(LLVMValueRef to, uint64_t toAt, LLVMValueRef from, uint64_t fromAt, uint64_t count) {
   if (count != 0 && (soa(to) || soa(from)))
     elements(count, [&](LLVMValueRef k) { store(load(element(from, fromAt, k)), element(to, toAt, k)); });
   else if (count != 0)
     LLVMBuildMemCpy(b, at(to, toAt), 8, at(from, fromAt), 8, x.ci64(8 * count));
 }
 
-void CfgFn::clear(LLVMValueRef base, uint64_t first, uint64_t count) {
+void KernelEmitter::clear(LLVMValueRef base, uint64_t first, uint64_t count) {
   if (local_.contains(base)) {
     for (uint64_t k = first; k < first + count; ++k) store(zero, at(base, k));
     return;
@@ -60,7 +60,7 @@ void CfgFn::clear(LLVMValueRef base, uint64_t first, uint64_t count) {
     LLVMBuildMemSet(b, at(base, first), LLVMConstInt(x.i8, 0, 0), x.ci64(8 * count), 8);
 }
 
-LLVMValueRef CfgFn::buffer(Buf kind, LLVMTypeRef elem, uint64_t count, const char* name) {
+LLVMValueRef KernelEmitter::buffer(Buf kind, LLVMTypeRef elem, uint64_t count, const char* name) {
   if (!unwieldy(m)) return entryAlloca(LLVMArrayType2(elem, count), name);
   if (!shared_[kind]) {
     uint64_t most = 2;
@@ -76,7 +76,7 @@ LLVMValueRef CfgFn::buffer(Buf kind, LLVMTypeRef elem, uint64_t count, const cha
   return shared_[kind];
 }
 
-LLVMValueRef CfgFn::entryAlloca(LLVMTypeRef ty, const char* name) {
+LLVMValueRef KernelEmitter::entryAlloca(LLVMTypeRef ty, const char* name) {
   LLVMBuilderRef eb = LLVMCreateBuilderInContext(x.c);
   LLVMPositionBuilderBefore(eb, LLVMGetFirstInstruction(entry_));
   LLVMValueRef a = LLVMBuildAlloca(eb, ty, name);
@@ -85,12 +85,12 @@ LLVMValueRef CfgFn::entryAlloca(LLVMTypeRef ty, const char* name) {
 }
 
 // *ptr += v, or -= v (the interpreter's `+= sign * v` with sign = +1 or -1)
-void CfgFn::add(LLVMValueRef ptr, LLVMValueRef v, bool negative) {
+void KernelEmitter::add(LLVMValueRef ptr, LLVMValueRef v, bool negative) {
   LLVMValueRef old = load(ptr);
   store(negative ? fsub(old, v) : fadd(old, v), ptr);
 }
 
-void CfgFn::allocate() {
+void KernelEmitter::allocate() {
   valSlot_.assign(body.insts.size(), nullptr);
   tanSlot_.assign(body.insts.size(), {});
   for (uint32_t i = 0; i < body.insts.size(); ++i) {
@@ -113,6 +113,7 @@ void CfgFn::allocate() {
       for (uint32_t k = 0; k < D.numLimits; ++k) delta_.push_back(slot());
     }
     if (part != Part::Lean) noiseBuf_ = array(3 * T_->noise.size(), "noise");
+    noiseAt_ = SourceIndex(T_->noise), acAt_ = SourceIndex(T_->ac);
     if (D.numDyn) {
       dynCoef_ = array(uint64_t(U) * D.numDyn, "dyn_coef");
       dynSite_ = array(2 * D.numDyn, "dyn_site");
@@ -170,7 +171,7 @@ void CfgFn::allocate() {
   }
 }
 
-CfgFn::Cell CfgFn::memoryCell(uint32_t i, const ir::Inst& in) {
+KernelEmitter::Cell KernelEmitter::memoryCell(uint32_t i, const ir::Inst& in) {
   const AmirModule::MemoryVar& mv = m.memory[in.a];
   Cell cell;
   cell.fixed = mv.first;
@@ -183,26 +184,26 @@ CfgFn::Cell CfgFn::memoryCell(uint32_t i, const ir::Inst& in) {
 }
 
 // A string variable's cell: pointer bits in the memory cell, the length in its length cell.
-LLVMValueRef CfgFn::lengthCell(uint32_t var, const Cell& cell) {
+LLVMValueRef KernelEmitter::lengthCell(uint32_t var, const Cell& cell) {
   uint32_t first = lenOf_[var];
   if (!cell.dynamic) return at(memLen_, first + (cell.fixed - m.memory[var].first));
   return atDynamic(memLen_, LLVMBuildAdd(b, x.ci64(first), cell.dynamic, ""));
 }
 
-LLVMValueRef CfgFn::loadString(LLVMValueRef cellPtr, LLVMValueRef lenPtr) {
+LLVMValueRef KernelEmitter::loadString(LLVMValueRef cellPtr, LLVMValueRef lenPtr) {
   LLVMValueRef bitsV = LLVMBuildBitCast(b, load(cellPtr), x.i64, "");
   LLVMValueRef s = LLVMConstNull(strTy);
   s = LLVMBuildInsertValue(b, s, LLVMBuildIntToPtr(b, bitsV, x.ptr, ""), 0, "");
   return LLVMBuildInsertValue(b, s, LLVMBuildFPToUI(b, load(lenPtr), x.i64, ""), 1, "");
 }
 
-void CfgFn::storeString(LLVMValueRef v, LLVMValueRef cellPtr, LLVMValueRef lenPtr) {
+void KernelEmitter::storeString(LLVMValueRef v, LLVMValueRef cellPtr, LLVMValueRef lenPtr) {
   store(LLVMBuildBitCast(b, LLVMBuildPtrToInt(b, LLVMBuildExtractValue(b, v, 0, ""), x.i64, ""), x.f64, ""), cellPtr);
   store(LLVMBuildUIToFP(b, LLVMBuildExtractValue(b, v, 1, ""), x.f64, ""), lenPtr);
 }
 
 // Pointer to the tangent of cell (variable `var`, element `element`) for its k-th dependence.
-LLVMValueRef CfgFn::memTangent(uint32_t var, const Cell& cell, uint32_t k) {
+LLVMValueRef KernelEmitter::memTangent(uint32_t var, const Cell& cell, uint32_t k) {
   const MemVar& mv = mem_[var];
   LLVMValueRef index =
       cell.dynamic ? LLVMBuildAdd(b, LLVMBuildMul(b, cell.dynamic, x.ci64(mv.deps), ""), x.ci64(k), "") : x.ci64(k);
@@ -211,7 +212,7 @@ LLVMValueRef CfgFn::memTangent(uint32_t var, const Cell& cell, uint32_t k) {
 }
 
 // tan_ (vec_) of a load: what the cell holds; outside the variable 0.
-void CfgFn::loadTangents(uint32_t i, uint32_t var, const Cell& cell) {
+void KernelEmitter::loadTangents(uint32_t i, uint32_t var, const Cell& cell) {
   const MemVar& mv = mem_[var];
   if (W_) {
     vectors(i, [&](uint32_t g) -> LLVMValueRef {

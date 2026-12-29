@@ -449,24 +449,13 @@ struct Direct {
   // numbers of the set-up cache (those that every evaluation reads come first: SetupPlan).
   void prefetchInstance(const vams_dev_layout& dev,
                         uint64_t head) {  // head: of a vams_dev_instance, from where on it is read
-    struct
-        Settings {  // VAMSC_OSDI_PREFETCH=<KiB of instances from which>[,<cells of the set-up cache>[,<1: the state too>]] (measurement switch; 0: none)
-      uint64_t fromKiB = 1024, cells = 512, state = 1;
-      Settings() {
-        const char* v = std::getenv("VAMSC_OSDI_PREFETCH");
-        if (!v) return;
-        char* end = nullptr;
-        fromKiB = std::strtoull(v, &end, 10);
-        if (*end == ',') cells = std::strtoull(end + 1, &end, 10);
-        if (*end == ',') state = std::strtoull(end + 1, &end, 10);
-      }
-    };
-    static const Settings set;
-    if (set.fromKiB == 0 || l.inst_size + dev.shared_size < 1024) return;
+    // Instances from 1 MiB on; so many numbers of the set-up cache at most.
+    constexpr uint64_t kFromBytes = 1024 * 1024, kCells = 512;
+    if (l.inst_size + dev.shared_size < 1024) return;
     LLVMValueRef hot = LLVMGetNamedGlobal(x.mod, "vams_osdi_hot");
     if (!hot) x.exported(hot = LLVMAddGlobal(x.mod, x.i64, "vams_osdi_hot"));
     LLVMBasicBlockRef fetch = block("fetch"), go = block("go");
-    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, load(x.i64, hot), x.ci64(set.fromKiB * 1024), ""), fetch, go);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, load(x.i64, hot), x.ci64(kFromBytes), ""), fetch, go);
     LLVMPositionBuilderAtEnd(b, fetch);
     LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.prefetch", 13), &x.ptr, 1);
     auto lines = [&](LLVMValueRef of, uint64_t from, uint64_t to, bool write) {
@@ -477,15 +466,15 @@ struct Direct {
     };
     LLVMValueRef cache = load(x.ptr, bytes(inst, l.inst_dev + offsetof(vams_dev_instance, cache)));
     lines(inst, l.inst_dev + head, l.inst_dev + sizeof(vams_dev_instance), false);
-    if (set.state) lines(inst, l.inst_dev + dev.inst_prev, l.inst_dev + dev.inst_lim_prev, true);
+    lines(inst, l.inst_dev + dev.inst_prev, l.inst_dev + dev.inst_lim_prev, true);
     if (t.split()) {
       lines(inst, l.inst_status, l.inst_jac + 8ull * t.dense, false);
       lines(inst, l.inst_jac_ptr, l.inst_jac_ptr + 8ull * t.dense, false);
     } else {
       lines(inst, l.inst_status, l.inst_q, false);
     }
-    lines(cache, 0, 8 * std::min<uint64_t>(t.early ? t.early : t.cache - t.cardCache, set.cells), false);
-    if (t.earlyCard) lines(load(x.ptr, cache), 0, 8 * std::min<uint64_t>(t.earlyCard, set.cells), false);
+    lines(cache, 0, 8 * std::min<uint64_t>(t.early ? t.early : t.cache - t.cardCache, kCells), false);
+    if (t.earlyCard) lines(load(x.ptr, cache), 0, 8 * std::min<uint64_t>(t.earlyCard, kCells), false);
     LLVMBuildBr(b, go);
     LLVMPositionBuilderAtEnd(b, go);
   }
@@ -965,7 +954,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       x.ci32(narrowCell),
       x.ci32(t.split() ? t.narrowBit % 64 : 0)};
   LLVMValueRef module = x.privateConstant(LLVMConstStructInContext(x.c, moduleFields.data(), 8, 0), ".osdi_module");
-  if (!std::getenv("VAMSC_OSDI_GENERAL")) {  // measurement switch
+  if (!testSwitch("VAMSC_OSDI_GENERAL")) {
     Direct d{x, name, t, l};
     const std::vector<uint8_t> all(nodes, 1);
     d.perNode("load_residual_resist", l.inst_res, &t.resist, false);

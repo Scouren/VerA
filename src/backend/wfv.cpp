@@ -3,7 +3,7 @@
 // flow probe. (LLVM's loop vectoriser takes no loop inside the instance loop, no call
 // and so no kernel that llvm_split.cpp has cut, and adds a scalar copy for the last instances.)
 //
-// The lane kernel (cfg_kernel.cpp, CfgFn with `lanes`) computes instance `lane` of a struct
+// The lane kernel (kernel/, KernelEmitter with `lanes`) computes instance `lane` of a struct
 // of arrays: element k of an array at k * stride + lane. vectorizeLaneKernel reads its LLVM
 // IR and writes a function that computes W consecutive instances at once, as a SIMT
 // processor would: every value is a vector of W lanes, every block runs under a mask (the

@@ -495,7 +495,7 @@ class Order {
     return c;
   }
 
-  bool lanes() const {  // a kernel for a vector of instances (cfg_kernel.cpp)
+  bool lanes() const {  // a kernel for a vector of instances (kernel/)
     LLVMAttributeRef a = LLVMGetStringAttributeAtIndex(f_, LLVMAttributeFunctionIndex, kWholeFunction.data(),
                                                        static_cast<unsigned>(kWholeFunction.size()));
     unsigned len = 0;

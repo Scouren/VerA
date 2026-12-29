@@ -10,7 +10,7 @@
 namespace vams::be {
 
 // A flow `v` through (pos, neg) leaves pos and enters neg: rows pos and neg.
-void CfgFn::stamp(uint32_t pos, uint32_t neg, LLVMValueRef v, uint32_t source) {
+void KernelEmitter::stamp(uint32_t pos, uint32_t neg, LLVMValueRef v, uint32_t source) {
   for (int side = 0; side < 2; ++side) {
     uint32_t node = side == 0 ? pos : neg;
     if (node == kNone32 || node >= D.nets) continue;
@@ -53,7 +53,7 @@ void CfgFn::stamp(uint32_t pos, uint32_t neg, LLVMValueRef v, uint32_t source) {
   }
 }
 
-CfgFn::Charge CfgFn::charge(uint32_t i) {
+KernelEmitter::Charge KernelEmitter::charge(uint32_t i) {
   Charge q;
   if (i == kNone32 || i >= body.insts.size() || !D.lin[i]) {
     q.v = zero;
@@ -114,7 +114,7 @@ CfgFn::Charge CfgFn::charge(uint32_t i) {
   }
 }
 
-CfgFn::Charge CfgFn::vectorCharge(uint32_t i, const ir::Inst& in) {
+KernelEmitter::Charge KernelEmitter::vectorCharge(uint32_t i, const ir::Inst& in) {
   Charge q;
   q.v = zero;
   q.g.assign(groups_, nullptr);
@@ -173,7 +173,7 @@ CfgFn::Charge CfgFn::vectorCharge(uint32_t i, const ir::Inst& in) {
   return q;
 }
 
-void CfgFn::contribute(const ir::Inst& in, bool flow) {
+void KernelEmitter::contribute(const ir::Inst& in, bool flow) {
   bool reversed = false;
   uint32_t k = D.flowOf(in.a, in.b, &reversed),
            probe = k != kNone32 || !flow ? kNone32 : D.probeOf(in.a, in.b, &reversed);
@@ -183,7 +183,7 @@ void CfgFn::contribute(const ir::Inst& in, bool flow) {
 // An indirect branch assignment (LRM 5.6.7): `value` (f - g) is the equation of the
 // branch's flow unknown (mode 3), whatever the direction the branch is named in; the
 // flow enters the node equations like any other (AmirMachine::contributeIndirect).
-void CfgFn::contributeIndirect(const ir::Inst& in) {
+void KernelEmitter::contributeIndirect(const ir::Inst& in) {
   bool reversed = false;
   uint32_t k = D.flowOf(in.a, in.b, &reversed);
   if (k == kNone32) return;  // lowering gives every indirectly assigned branch a flow unknown
@@ -196,7 +196,7 @@ void CfgFn::contributeIndirect(const ir::Inst& in) {
 }
 
 // Value `vi` into the equation of flow unknown k; `same`: what is there already is of the same kind, else it goes.
-void CfgFn::addToBranch(uint32_t k, LLVMValueRef same, LLVMValueRef v, uint32_t vi, bool reversed) {
+void KernelEmitter::addToBranch(uint32_t k, LLVMValueRef same, LLVMValueRef v, uint32_t vi, bool reversed) {
   Sum& s = branch_[k];
   store(select(same, load(s.value), zero), s.value);
   s.cells([&](LLVMValueRef t, bool vector) {
@@ -223,7 +223,7 @@ void CfgFn::addToBranch(uint32_t k, LLVMValueRef same, LLVMValueRef v, uint32_t 
 
 // A contribution to a keyed branch (LRM 3.12): its branch equation if its flow is an
 // unknown, else the node equations of its nets and its own probe.
-void CfgFn::contributeKeyed(const ir::Inst& in) {
+void KernelEmitter::contributeKeyed(const ir::Inst& in) {
   const AmirModule::KeyedBranch& kb = m.keyed[in.a];
   uint32_t k = D.keyedFlow[in.a];
   contributeTo(kb.pos, kb.neg, in.c, in.b != 0, k, k == kNone32 && in.b != 0 ? D.probeOfKey(in.a) : kNone32, false);
@@ -231,8 +231,8 @@ void CfgFn::contributeKeyed(const ir::Inst& in) {
 
 // Value `vi` contributed to branch (pos, neg): into the equation of its flow unknown k,
 // or (a flow) into the node equations and probe `probe`, `reversed` as the branch reads it.
-void CfgFn::contributeTo(uint32_t pos, uint32_t neg, uint32_t vi, bool flow, uint32_t k, uint32_t probe,
-                         bool reversed) {
+void KernelEmitter::contributeTo(uint32_t pos, uint32_t neg, uint32_t vi, bool flow, uint32_t k, uint32_t probe,
+                                 bool reversed) {
   LLVMValueRef v = value(kNone32, vi);
   if (k != kNone32) {
     // The branch has its flow as an unknown: the contribution goes into its branch
@@ -263,7 +263,7 @@ void CfgFn::contributeTo(uint32_t pos, uint32_t neg, uint32_t vi, bool flow, uin
   }
 }
 
-void CfgFn::flowMode(uint32_t k) {
+void KernelEmitter::flowMode(uint32_t k) {
   if (!flowBuf_) return;
   const Sum& s = branch_[k];  // 4: a short, whatever the bias (vams_env.flow_mode)
   LLVMValueRef mode = load(s.mode);
@@ -273,7 +273,7 @@ void CfgFn::flowMode(uint32_t k) {
 }
 
 // A branch without an unknown for its flow (directBranches): what was contributed flows from pos to neg; a short: nothing.
-void CfgFn::stampBranch(uint32_t k, uint32_t pos, uint32_t neg) {
+void KernelEmitter::stampBranch(uint32_t k, uint32_t pos, uint32_t neg) {
   flowMode(k);
   const Sum& s = branch_[k];
   const Set &own = D.branchDep[k], &all = D.branchQ[k];

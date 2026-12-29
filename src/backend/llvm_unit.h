@@ -4,9 +4,9 @@
 #pragma once
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
-#include <functional>
 #include <format>
 #include <functional>
 #include <string>
@@ -23,9 +23,15 @@ struct vams_dev_layout;  // runtime/vams_device.h
 
 namespace vams::be {
 
+// A switch of the tests: the first character the environment has for `name`, else 0.
+inline char testSwitch(const char* name) {
+  const char* v = std::getenv(name);
+  return v ? v[0] : '\0';
+}
+
 void initLlvm();  // initialises the host's LLVM target once (llvm_codegen.cpp)
 // LLVM's remarks and warnings (a loop the vectoriser was asked to vectorise and could not,
-// cfg_kernel.cpp emitVectorLaneLoop) are not the user's business; errors are printed as LLVM
+// kernel/ ) are not the user's business; errors are printed as LLVM
 // prints them.
 inline void quietDiagnostics(LLVMContextRef c) {
   LLVMContextSetDiagnosticHandler(
@@ -67,8 +73,8 @@ struct Unit {
   std::string tag = "unit";                // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
   std::unordered_set<LLVMValueRef> parts;  // the functions cut out of large ones (llvm_split.cpp)
   uint32_t terminals =
-      kNone32;  // of the module being emitted, for an OSDI library (cfg_kernel.cpp directBranches); kNone32: not said
-  bool largeBody = false;  // a kernel is compiled `optnone` (cfg_kernel.cpp): the unit's machine code at -O0 too
+      kNone32;  // of the module being emitted, for an OSDI library (kernel/node_table.cpp directBranches); kNone32: not said
+  bool largeBody = false;  // a kernel is compiled `optnone` (kernel/): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
   LLVMContextRef c = LLVMContextCreate();
@@ -226,8 +232,8 @@ ObjectCode finish(Unit& x, IrDump dump, bool wantObject);
 // A module in place through `default<O{optLevel}>` to an object, nothing cached (tests).
 std::string compileModuleObject(LLVMModuleRef mod, const TargetInfo& target, int optLevel, std::string& error);
 // A module's ThinLTO bitcode to an object, for a link without LTO.
-std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache,
-                               std::string& error);
+std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& target, const CodegenOptions& options,
+                               ObjectCache* cache, std::string& error);
 
 size_t instructionCount(LLVMValueRef function);
 // A function with this attribute is never cut into parts (splitLargeFunctions).
@@ -282,7 +288,7 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 
 // ---- the node form as the descriptor and OSDI publish it ---------------------------------------
 // Nodes: the nets (ports first), then one per branch flow that is an unknown, then one
-// implicit unknown per ddt state (cfg_kernel.cpp).
+// implicit unknown per ddt state (kernel/).
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
   std::vector<uint32_t> implicitNode;  // per implicit unknown: the AST node of its ddt
@@ -313,7 +319,7 @@ struct NodeTable {
   };
   struct Collapsible {
     uint32_t node = 0, into = kNone32, flow = 0;
-    bool direct = false;  // the flow needs no unknown (cfg_kernel.cpp directBranches): VAMS_COLLAPSE_FLOW
+    bool direct = false;  // the flow needs no unknown (kernel/node_table.cpp directBranches): VAMS_COLLAPSE_FLOW
   };
   std::vector<Limit> limits;
   std::vector<Source> noise, ac;
@@ -404,7 +410,7 @@ inline bool isBranch(LLVMOpcode op) {
   return o == kUnconditional || o == kConditional || (o == kBranch && major < 23);
 }
 
-// ---- kernels compiled from the control-flow graph (cfg_kernel.cpp) -------------------------------
+// ---- kernels of device models (kernel/) -------------------------------------------------
 struct CfgNodeKernels {
   NodeTable table;
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
@@ -464,11 +470,9 @@ std::vector<uint8_t> instanceParams(const AmirModule& m, const HModule* hir, con
 // <name>_eval_small_signal: eval_point's signature, `dt` the angular frequency, `flags` the
 // mode (vams_model.h eval_small_signal).
 std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name,
-                                                                  const std::vector<std::string>& textDefaults,
-                                                                  const StringInterner& strings);
+                                                                  const std::vector<std::string>& textDefaults);
 std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name,
-                                                            const std::vector<std::string>& textDefaults,
-                                                            const StringInterner& strings);
+                                                            const std::vector<std::string>& textDefaults);
 uint32_t stringCells(const AmirModule& m);  // string memory cells: each has a length cell in the state
 // <name>_param_setup(in, in_text, given, P, text, refused): the module's parameter set-up
 // code (AmirModule::setup) compiled: the card's values in, every parameter out (dependent
@@ -494,11 +498,10 @@ NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings);
 // to, args[] the noise calls' arguments; the state is read, next is scratch.
 std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name,
                                                             const std::vector<std::string>& textDefaults,
-                                                            const StringInterner& strings, const NoisePlan& plan,
-                                                            uint32_t carried = kNone32);
+                                                            const NoisePlan& plan, uint32_t carried = kNone32);
 // A body so large (a flattened hierarchy) that it gets one copy of its computation: its
 // eval_nodes_resist through eval_nodes (resistThroughNodes) and its eval_nodes_batch one
-// instance after the other through eval_nodes (emitLaneLoop, cfg_kernel.cpp).
+// instance after the other through eval_nodes (emitLaneLoop, kernel/batch.cpp).
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 // The table emitCfgNodeKernels gives the kernels of `m`, without the kernels (reroll.h).
 NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings);

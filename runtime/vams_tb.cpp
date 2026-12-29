@@ -416,7 +416,7 @@ class CompiledDevice final : public Device {
     hasAccepted_ = true;
     restart_ = false;
   }
-  // The history of ddt follows the memory cells in the state (cfg_kernel.cpp).
+  // The history of ddt follows the memory cells in the state (kernel/setup_plan.cpp).
   bool holdsWaveforms() const override {
     return m_->point_num_state > m_->num_state || std::ranges::any_of(nextOps_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_DYNAMIC) != 0; });
   }
@@ -436,7 +436,7 @@ class CompiledDevice final : public Device {
   }
   void chargeHistory(std::span<const double> from) override { writeHistory(sites_, from, prev_.data() + m_->num_state, acc_.data()); }
 
-  // The memory cells of the point form (cfg_kernel.cpp: the state's first cells): what the
+  // The memory cells of the point form (src/backend/kernel/: the state's first cells): what the
   // next evaluation starts from, and what the last one left (AmirMachine's two memories).
   std::span<double> accepted(uint32_t n) { return std::span<double>(prev_.data(), std::min<size_t>(n, prev_.size())); }
   std::span<const double> evaluated(uint32_t n) const { return std::span<const double>(next_.data(), std::min<size_t>(n, next_.size())); }

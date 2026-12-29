@@ -13,7 +13,7 @@ namespace vams::be {
 
 // ---- a GPU's kernels: what the run-time library does elsewhere, without it -----------------------
 // Each has the bits of the function it stands for (named at each), which test_gpu.cpp compares.
-void CfgFn::enterDevice() {
+void KernelEmitter::enterDevice() {
   effects_ = LLVMBuildAlloca(b, x.i32, "effects");
   bound_ = slot();
   store(x.ci32(0), effects_);
@@ -24,7 +24,7 @@ void CfgFn::enterDevice() {
                                 static_cast<SysTask>(in.a) == SysTask::BoundStep);
 }
 
-LLVMValueRef CfgFn::finalStatus() {
+LLVMValueRef KernelEmitter::finalStatus() {
   LLVMValueRef s = LLVMBuildLoad2(b, x.i32, status, "");
   if (device_) s = LLVMBuildOr(b, s, LLVMBuildLoad2(b, x.i32, effects_, ""), "");
   if (dense_) store(LLVMBuildUIToFP(b, s, x.f64, ""), laneAt(x.f64, groupField_.at(kStatusField), x.ci64(0)));
@@ -32,7 +32,7 @@ LLVMValueRef CfgFn::finalStatus() {
 }
 
 // a 32-bit field of vams_lane_env
-LLVMValueRef CfgFn::laneWord(size_t field) {
+LLVMValueRef KernelEmitter::laneWord(size_t field) {
   if (dense_) return groupField_.at(field);
   LLVMValueRef v = LLVMBuildLoad2(b, x.i32, bytes(env, field), "");
   LLVMSetAlignment(v, 4);
@@ -40,7 +40,7 @@ LLVMValueRef CfgFn::laneWord(size_t field) {
 }
 
 // Element k of this instance in an array of vams_lane_env (shift: from the instance's lane to another).
-LLVMValueRef CfgFn::laneAt(LLVMTypeRef ty, LLVMValueRef base, LLVMValueRef k, LLVMValueRef shift) {
+LLVMValueRef KernelEmitter::laneAt(LLVMTypeRef ty, LLVMValueRef base, LLVMValueRef k, LLVMValueRef shift) {
   LLVMValueRef index = LLVMBuildAdd(b, LLVMBuildMul(b, k, envStride_, ""), lane_, "");
   if (shift) index = LLVMBuildAdd(b, index, shift, "");
   return LLVMBuildGEP2(b, ty, base, &index, 1, "");
@@ -48,7 +48,7 @@ LLVMValueRef CfgFn::laneAt(LLVMTypeRef ty, LLVMValueRef base, LLVMValueRef k, LL
 
 // Whether the analysis is one of those `names` are (constant texts: gpuGaps): analysisIs, asked
 // now for every analysis there is.
-LLVMValueRef CfgFn::analysisIn(const std::vector<uint32_t>& cells) {
+LLVMValueRef KernelEmitter::analysisIn(const std::vector<uint32_t>& cells) {
   uint32_t mask = 0;
   for (size_t k = 0; k < cells.size(); ++k) {
     const std::string name = constantText(m, cells[k]).value_or("");
@@ -64,7 +64,7 @@ LLVMValueRef CfgFn::analysisIn(const std::vector<uint32_t>& cells) {
                        x.ci32(0), "");
 }
 
-void CfgFn::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells) {
+void KernelEmitter::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells) {
   const ir::Inst& in = body.insts[i];
   auto arg = [&](size_t k) {
     return k < cells.size() ? value(i, cells[k]) : zero;
@@ -133,7 +133,7 @@ void CfgFn::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_t>& cell
 }
 
 // The system tasks by their effect (vams_sys_severity, _control, _solver, _display); text is the CPU's (VAMS_STATUS_TEXT).
-void CfgFn::deviceTask(SysTask t, const std::vector<uint32_t>& cells) {
+void KernelEmitter::deviceTask(SysTask t, const std::vector<uint32_t>& cells) {
   const SysTaskKind kind = info(t).kind;
   const bool given = !cells.empty() && body.insts[cells[0]].a != kNone32 &&
                      !(body.insts[cells[0]].c != kNone32 && (body.insts[cells[0]].c & argclass::kNull)) &&
@@ -174,7 +174,8 @@ void CfgFn::deviceTask(SysTask t, const std::vector<uint32_t>& cells) {
 }
 
 // vams_dev_limit with the built-in limiting functions (runtime/vams_device.c), without branches.
-LLVMValueRef CfgFn::deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args, uint32_t n) {
+LLVMValueRef KernelEmitter::deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args,
+                                        uint32_t n) {
   static constexpr uint32_t kNeeds[VAMS_LIM_KINDS] = {2, 1, 0, 1};
   LLVMValueRef v = access;
   if (kind < VAMS_LIM_KINDS && n >= kNeeds[kind]) {
@@ -208,7 +209,8 @@ LLVMValueRef CfgFn::deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef acces
   return v;
 }
 
-CfgFn::Limited CfgFn::limitFunction(uint32_t kind, LLVMValueRef vnew, LLVMValueRef vold, LLVMValueRef args) {
+KernelEmitter::Limited KernelEmitter::limitFunction(uint32_t kind, LLVMValueRef vnew, LLVMValueRef vold,
+                                                    LLVMValueRef args) {
   LLVMValueRef no = LLVMConstInt(x.i1, 0, 0);
   auto ge = [&](LLVMValueRef a, LLVMValueRef y) {
     return LLVMBuildFCmp(b, LLVMRealOGE, a, y, "");

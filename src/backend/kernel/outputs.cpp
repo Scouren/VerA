@@ -15,7 +15,7 @@ namespace vams::be {
 // ---- outputs ----------------------------------------------------------------------------------
 // Point: residual[U], jacobian[U * U] dense. Nodes: RES and CHG of every node, JR / JQ
 // of the entries that have the part.
-void CfgFn::clearOutputs() {
+void KernelEmitter::clearOutputs() {
   if (setup() || (noise_ && D.probes.empty())) return;  // (eval_noise answers with its sums alone)
   clear(RES, 0, U);
   if (limRhs_) clear(limRhs_, 0, U);
@@ -43,7 +43,7 @@ void CfgFn::clearOutputs() {
   }
 }
 
-void CfgFn::localOutputs() {
+void KernelEmitter::localOutputs() {
   if (!lanes_ || (bodySize(m) > kManySums && !classKernel)) return;
   for (LLVMValueRef base : {RES, CHG})
     for (uint32_t k = 0; base && k < U; ++k) local_[base].push_back(slot());
@@ -55,7 +55,7 @@ void CfgFn::localOutputs() {
   }
 }
 
-void CfgFn::writeOutputs() {
+void KernelEmitter::writeOutputs() {
   for (LLVMValueRef base : {RES, CHG, JR, JQ}) {
     auto o = local_.find(base);
     if (!base || o == local_.end() || (!matrix && (base == JR || base == JQ))) continue;
@@ -74,7 +74,7 @@ void CfgFn::writeOutputs() {
       }
 }
 
-LLVMValueRef CfgFn::jacobian(uint32_t row, uint32_t col) {
+LLVMValueRef KernelEmitter::jacobian(uint32_t row, uint32_t col) {
   if (point()) return at(JR, uint64_t(row) * cols() + col);
   uint32_t k = entryOf(row, col);
   if (k == kNone32 || !T_->entries[k].resist) {
@@ -84,7 +84,7 @@ LLVMValueRef CfgFn::jacobian(uint32_t row, uint32_t col) {
   return at(JR, k);
 }
 
-uint32_t CfgFn::entryOf(uint32_t row, uint32_t col) const {
+uint32_t KernelEmitter::entryOf(uint32_t row, uint32_t col) const {
   const auto begin = T_->entries.begin(), middle = T_->split() ? begin + T_->dense : T_->entries.end();
   for (const auto& [from, to] : {std::pair(begin, middle), std::pair(middle, T_->entries.end())})  // each sorted
     if (auto it = std::lower_bound(
@@ -95,7 +95,7 @@ uint32_t CfgFn::entryOf(uint32_t row, uint32_t col) const {
   return kNone32;
 }
 
-void CfgFn::addJacobian(uint32_t row, uint32_t col, LLVMValueRef v, bool negative) {
+void KernelEmitter::addJacobian(uint32_t row, uint32_t col, LLVMValueRef v, bool negative) {
   if (!point() && D.isAux(col)) return auxRow(row, kNone32, col, v, negative);
   if (W_ && !rowsWritten_)
     return addRow(rowJ_, row, place_[col] / W_, LLVMBuildInsertElement(b, zeros(), v, x.ci32(place_[col] % W_), ""),
@@ -106,7 +106,7 @@ void CfgFn::addJacobian(uint32_t row, uint32_t col, LLVMValueRef v, bool negativ
 // A row's (or a branch's, rows pos and neg) tangent along auxiliary column `col`: a
 // $limit's adds t * (lim - access) to the limiting right-hand side of the rows; a noise
 // or AC call's is the coefficient of its source on these rows.
-void CfgFn::auxRow(uint32_t pos, uint32_t neg, uint32_t col, LLVMValueRef t, bool negative) {
+void KernelEmitter::auxRow(uint32_t pos, uint32_t neg, uint32_t col, LLVMValueRef t, bool negative) {
   const CfgDeps::AuxCol& a = D.auxCol(col);
   if (a.kind == CfgDeps::Aux::Limit) {
     if (!limRhs_) return;
@@ -121,10 +121,10 @@ void CfgFn::auxRow(uint32_t pos, uint32_t neg, uint32_t col, LLVMValueRef t, boo
     if (neg != kNone32 && neg < U) add(at(dynCoef_, uint64_t(neg) * D.numDyn + a.index), t, !negative);
     return;
   }
-  const auto& list = a.kind == CfgDeps::Aux::Noise ? T_->noise : T_->ac;
+  const SourceIndex& index = a.kind == CfgDeps::Aux::Noise ? noiseAt_ : acAt_;
   LLVMValueRef buf = a.kind == CfgDeps::Aux::Noise ? noiseBuf_ : acBuf_;
   bool reversed = false;
-  uint32_t k = findSource(list, a.index, pos, neg, &reversed);
+  uint32_t k = index.find(a.index, pos, neg, &reversed);
   if (k == kNone32 || !buf) {
     fail(std::format("no source for call {} on rows ({}, {})", a.inst, pos, neg));
     return;
@@ -133,7 +133,7 @@ void CfgFn::auxRow(uint32_t pos, uint32_t neg, uint32_t col, LLVMValueRef t, boo
 }
 
 // The rows of dI/dV and dQ/dV: sums in vectors, written to the entries at the end.
-void CfgFn::allocateRows() {
+void KernelEmitter::allocateRows() {
   if (!W_) return;
   auto rows = [&](std::vector<LLVMValueRef>& to) {
     to.assign(size_t(T_->size()) * groups_, nullptr);
@@ -143,14 +143,14 @@ void CfgFn::allocateRows() {
   if (reactive()) rows(rowQ_);
 }
 
-void CfgFn::addRow(std::vector<LLVMValueRef>& rows, uint32_t row, uint32_t g, LLVMValueRef v, bool negative) {
+void KernelEmitter::addRow(std::vector<LLVMValueRef>& rows, uint32_t row, uint32_t g, LLVMValueRef v, bool negative) {
   if (!v) return;
   LLVMValueRef to = rows[size_t(row) * groups_ + g], old = loadVector(to);
   LLVMBuildStore(b, negative ? fsub(old, v) : fadd(old, v), to);
 }
 
 // Consecutive entries of a row whose unknowns are lanes of one vector go out together.
-void CfgFn::writeRows() {
+void KernelEmitter::writeRows() {
   if (!W_) return;
   rowsWritten_ = true;
   auto write = [&](uint32_t from, uint32_t end, std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted,
@@ -228,116 +228,14 @@ void CfgFn::writeRows() {
 //   probe              V(pos) - V(neg) = 0
 // Then the implicit rows, the memory the evaluation leaves, and another pass if a
 // probed flow has not settled.
-void CfgFn::finish(LLVMBasicBlockRef pass) {
+void KernelEmitter::finish(LLVMBasicBlockRef pass) {
   if (setup()) {  // set-up code: its outputs are written where it sets them
     LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, status, ""));
     return;
   }
-  for (uint32_t k = 0; k < D.flows; ++k) {
-    const AmirModule::FlowBranch& f = m.flows[k];
-    if (f.port) continue;  // after every other flow is in the node equations
-    const uint32_t row = D.nets + k;
-    if (D.isDirect(k)) {
-      stampBranch(k, f.pos, f.neg);
-      continue;
-    }
-    LLVMValueRef flow = loadAt(X, row);
-    for (int side = 0; side < 2; ++side) {
-      uint32_t node = side == 0 ? f.pos : f.neg;
-      if (node == kNone32 || node >= D.nets) continue;
-      add(at(RES, node), flow, side == 1);
-      addJacobian(node, row, one, side == 1);
-    }
-    const Sum& s = branch_[k];
-    LLVMValueRef mode = load(s.mode), contributed = load(s.value);
-    flowMode(k);
-    LLVMValueRef potential = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), "");
-    if (f.probeOnly) potential = LLVMBuildOr(b, potential, LLVMBuildFCmp(b, LLVMRealOEQ, mode, zero, ""), "");
-    LLVMValueRef across = fsub(f.pos == kNone32 ? zero : loadAt(X, f.pos), f.neg == kNone32 ? zero : loadAt(X, f.neg));
-    // An indirect branch assignment (mode 3): f - g = 0, what was contributed is the equation.
-    LLVMValueRef indirect = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(3.0), "");
-    storeAt(select(indirect, contributed, select(potential, fsub(across, contributed), fsub(flow, contributed))), RES,
-            row);
-    // The derivative of the equation: +1 / -1 at the two potentials, or +1 at the flow.
-    if (f.pos != kNone32) addJacobian(row, f.pos, select(potential, one, zero), false);
-    if (f.neg != kNone32) addJacobian(row, f.neg, select(potential, one, zero), true);
-    addJacobian(row, row, select(LLVMBuildOr(b, potential, indirect, ""), zero, one), false);
-    // An OSDI simulator does not merge two terminals: a short between them (`V(tnode) <+ 0;` of a
-    // model without self-heating) stays an equation, which is empty when the circuit ties both to
-    // the same node. With 1 pOhm the matrix is regular then, too.
-    if (s.live && x.opt.emit == EmitKind::Osdi && !x.opt.testbenchDevice) {
-      LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""),
-                                          LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
-      LLVMValueRef ohms = select(isShort, c(1e-12), zero);
-      add(at(RES, row), fmul(ohms, flow), true);
-      addJacobian(row, row, ohms, true);
-    }
-    const Set& own = D.branchDep[k];
-    for (size_t u = 0; u < own.size(); ++u) {
-      if (W_ && !D.isAux(own[u])) continue;
-      LLVMValueRef t = W_ ? lane(loadVector(s.groups[place_[own[u]] / W_]), own[u]) : load(s.tangent[u]);
-      addJacobian(row, own[u], select(indirect, fneg(t), t), true);
-    }
-    auto signedGroup = [&](LLVMValueRef from) {
-      LLVMValueRef t = loadVector(from);
-      return select(indirect, fneg(t), t);
-    };
-    for (uint32_t g = 0; g < s.groups.size(); ++g)
-      if (s.groups[g]) addRow(rowJ_, row, g, signedGroup(s.groups[g]), true);
-    if (!s.charge) continue;
-    LLVMValueRef q = load(s.charge);  // what d/dt is taken of: - Q in place of - ddt(q)
-    storeAt(select(indirect, q, fneg(q)), CHG, row);
-    for (uint32_t g = 0; g < s.qGroups.size(); ++g)
-      if (s.qGroups[g]) addRow(rowQ_, row, g, signedGroup(s.qGroups[g]), true);
-    const Set& all = D.branchQ[k];
-    for (size_t u = 0; u < all.size(); ++u) {
-      const bool aux = D.isAux(all[u]);
-      if (aux ? !limQ_ || D.auxCol(all[u]).kind != CfgDeps::Aux::Limit : W_ != 0) continue;
-      LLVMValueRef t = W_ ? lane(loadVector(s.qGroups[place_[all[u]] / W_]), all[u]) : load(s.qTangent[u]);
-      t = select(indirect, fneg(t), t);
-      if (aux) {
-        add(at(limQ_, row), fmul(t, load(delta_[D.auxCol(all[u]).index])), true);
-        continue;
-      }
-      const uint32_t e = entryOf(row, all[u]);
-      if (e == kNone32 || !T_->entries[e].react)
-        fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", row, all[u]));
-      else
-        add(at(JQ, T_->reactAt(e)), t, true);
-    }
-  }
+  for (uint32_t k = 0; k < D.flows; ++k) branchEquation(k);
   writeRows();
-  // Port branches (LRM 5.4.3): the flow into the module
-  // through port p is what the module sends out of p, the node equation of p:
-  // flow - RES[p] = 0, its derivative the flow's column minus p's row.
-  for (uint32_t k = 0; k < D.flows; ++k) {
-    const AmirModule::FlowBranch& f = m.flows[k];
-    const uint32_t row = D.nets + k;
-    if (!f.port || f.pos >= D.nets) continue;
-    storeAt(fsub(loadAt(X, row), loadAt(RES, f.pos)), RES, row);
-    if (point()) {
-      for (uint32_t u = 0; u < cols(); ++u)
-        store(fneg(load(at(JR, uint64_t(f.pos) * cols() + u))), at(JR, uint64_t(row) * cols() + u));
-      add(at(JR, uint64_t(row) * cols() + row), one, false);
-      continue;
-    }
-    // The node form: the entries of p's row, negated (cfgNodeTable gave the port row the same columns).
-    for (uint32_t e = 0; e < T_->entries.size(); ++e) {
-      const NodeEntry& en = T_->entries[e];
-      if (en.row != f.pos) continue;
-      uint32_t own = entryOf(row, en.col);
-      if (own == kNone32) {
-        fail(std::format("no entry ({}, {}) for a port branch", row, en.col));
-        continue;
-      }
-      if (en.resist) storeAt(fneg(loadAt(JR, e)), JR, own);
-      if (reactive() && en.react) storeAt(fneg(loadAt(JQ, T_->reactAt(e))), JQ, T_->reactAt(own));
-    }
-    add(jacobian(row, row), one, false);
-    if (reactive()) storeAt(fneg(loadAt(CHG, f.pos)), CHG, row);
-    if (limRhs_) storeAt(fneg(loadAt(limRhs_, f.pos)), limRhs_, row);
-    if (limQ_) storeAt(fneg(loadAt(limQ_, f.pos)), limQ_, row);
-  }
+  for (uint32_t k = 0; k < D.flows; ++k) portEquation(k);
   if (!point())
     for (uint32_t s = 0; s < D.implicit; ++s) {  // d/dt(x_s) - y_s = 0
       const uint32_t row = D.nets + D.flows + s;
@@ -351,50 +249,157 @@ void CfgFn::finish(LLVMBasicBlockRef pass) {
                      return static_cast<AOp>(in.op) == AOp::SysTask;
                    })))
     whenCtxUsed([&] { runtime("vams_ctx_end", x.voidTy, {ctx}); });
-  if (D.settles()) {
-    // Settled when every probe read what this pass contributed: the value to 1e-15
-    // relative, the derivatives exactly, as the interpreter decides it.
-    LLVMValueRef same = LLVMConstInt(x.i1, 1, 0);
-    for (uint32_t k = 0; k < D.probes.size(); ++k) {
-      if (D.late[k]) continue;
-      LLVMValueRef a = load(probe_[k].value), s = load(sum_[k].value);
-      LLVMValueRef diff = intrinsic("llvm.fabs", fsub(a, s));
-      LLVMValueRef scale = fmul(c(1e-15), maxOf(intrinsic("llvm.fabs", a), intrinsic("llvm.fabs", s)));
-      LLVMValueRef close =
-          LLVMBuildOr(b, LLVMBuildFCmp(b, LLVMRealOEQ, a, s, ""), LLVMBuildFCmp(b, LLVMRealOLE, diff, scale, ""), "");
-      close = LLVMBuildOr(
-          b, close,
-          LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealUNO, a, a, ""), LLVMBuildFCmp(b, LLVMRealUNO, s, s, ""), ""), "");
-      same = LLVMBuildAnd(b, same, close, "");
-      same = LLVMBuildAnd(b, same, LLVMBuildFCmp(b, LLVMRealUNE, load(probe_[k].ok), zero, ""), "");
-      for (size_t u = 0; u < probe_[k].tangent.size(); ++u)
-        same = LLVMBuildAnd(
-            b, same, LLVMBuildFCmp(b, LLVMRealOEQ, load(probe_[k].tangent[u]), load(sum_[k].tangent[u]), ""), "");
-      store(s, probe_[k].value);
-      store(one, probe_[k].ok);
-      for (size_t u = 0; u < probe_[k].tangent.size(); ++u) store(load(sum_[k].tangent[u]), probe_[k].tangent[u]);
-    }
-    LLVMValueRef count = LLVMBuildAdd(b, LLVMBuildLoad2(b, x.i32, passes, ""), x.ci32(1), "");
-    store(count, passes);
-    LLVMValueRef index = LLVMBuildLoad2(b, x.i32, status, "");
-    LLVMValueRef again = LLVMBuildAnd(b, LLVMBuildNot(b, same, ""), LLVMBuildICmp(b, LLVMIntEQ, index, x.ci32(0), ""),
-                                      "");  // an index error ends it
-    LLVMValueRef exhausted = LLVMBuildICmp(b, LLVMIntUGE, count, x.ci32(8), "");
-    store(
-        select(LLVMBuildAnd(b, again, exhausted, ""), LLVMBuildOr(b, index, x.ci32(VAMS_STATUS_UNSETTLED), ""), index),
-        status);
-    LLVMBasicBlockRef done = block("done");
-    LLVMBuildCondBr(b, LLVMBuildAnd(b, again, LLVMBuildNot(b, exhausted, ""), ""), pass, done);
-    LLVMPositionBuilderAtEnd(b, done);
-  }
+  if (D.settles()) runAgainUnlessSettled(pass);
   writeOutputs();
   if (!point()) copyOut();
   LLVMBuildRet(b, finalStatus());
 }
 
+// Flow unknown k: the flow enters the node equations, and the branch gets its own (see finish).
+void KernelEmitter::branchEquation(uint32_t k) {
+  const AmirModule::FlowBranch& f = m.flows[k];
+  if (f.port) return;  // after every other flow is in the node equations
+  const uint32_t row = D.nets + k;
+  if (D.isDirect(k)) {
+    stampBranch(k, f.pos, f.neg);
+    return;
+  }
+  LLVMValueRef flow = loadAt(X, row);
+  for (int side = 0; side < 2; ++side) {
+    uint32_t node = side == 0 ? f.pos : f.neg;
+    if (node == kNone32 || node >= D.nets) continue;
+    add(at(RES, node), flow, side == 1);
+    addJacobian(node, row, one, side == 1);
+  }
+  const Sum& s = branch_[k];
+  LLVMValueRef mode = load(s.mode), contributed = load(s.value);
+  flowMode(k);
+  LLVMValueRef potential = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), "");
+  if (f.probeOnly) potential = LLVMBuildOr(b, potential, LLVMBuildFCmp(b, LLVMRealOEQ, mode, zero, ""), "");
+  LLVMValueRef across = fsub(f.pos == kNone32 ? zero : loadAt(X, f.pos), f.neg == kNone32 ? zero : loadAt(X, f.neg));
+  // An indirect branch assignment (mode 3): f - g = 0, what was contributed is the equation.
+  LLVMValueRef indirect = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(3.0), "");
+  storeAt(select(indirect, contributed, select(potential, fsub(across, contributed), fsub(flow, contributed))), RES,
+          row);
+  // The derivative of the equation: +1 / -1 at the two potentials, or +1 at the flow.
+  if (f.pos != kNone32) addJacobian(row, f.pos, select(potential, one, zero), false);
+  if (f.neg != kNone32) addJacobian(row, f.neg, select(potential, one, zero), true);
+  addJacobian(row, row, select(LLVMBuildOr(b, potential, indirect, ""), zero, one), false);
+  // An OSDI simulator does not merge two terminals: a short between them (`V(tnode) <+ 0;` of a
+  // model without self-heating) stays an equation, which is empty when the circuit ties both to
+  // the same node. With 1 pOhm the matrix is regular then, too.
+  if (s.live && x.opt.emit == EmitKind::Osdi && !x.opt.testbenchDevice) {
+    LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""),
+                                        LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
+    LLVMValueRef ohms = select(isShort, c(1e-12), zero);
+    add(at(RES, row), fmul(ohms, flow), true);
+    addJacobian(row, row, ohms, true);
+  }
+  const Set& own = D.branchDep[k];
+  for (size_t u = 0; u < own.size(); ++u) {
+    if (W_ && !D.isAux(own[u])) continue;
+    LLVMValueRef t = W_ ? lane(loadVector(s.groups[place_[own[u]] / W_]), own[u]) : load(s.tangent[u]);
+    addJacobian(row, own[u], select(indirect, fneg(t), t), true);
+  }
+  auto signedGroup = [&](LLVMValueRef from) {
+    LLVMValueRef t = loadVector(from);
+    return select(indirect, fneg(t), t);
+  };
+  for (uint32_t g = 0; g < s.groups.size(); ++g)
+    if (s.groups[g]) addRow(rowJ_, row, g, signedGroup(s.groups[g]), true);
+  if (!s.charge) return;
+  LLVMValueRef q = load(s.charge);  // what d/dt is taken of: - Q in place of - ddt(q)
+  storeAt(select(indirect, q, fneg(q)), CHG, row);
+  for (uint32_t g = 0; g < s.qGroups.size(); ++g)
+    if (s.qGroups[g]) addRow(rowQ_, row, g, signedGroup(s.qGroups[g]), true);
+  const Set& all = D.branchQ[k];
+  for (size_t u = 0; u < all.size(); ++u) {
+    const bool aux = D.isAux(all[u]);
+    if (aux ? !limQ_ || D.auxCol(all[u]).kind != CfgDeps::Aux::Limit : W_ != 0) continue;
+    LLVMValueRef t = W_ ? lane(loadVector(s.qGroups[place_[all[u]] / W_]), all[u]) : load(s.qTangent[u]);
+    t = select(indirect, fneg(t), t);
+    if (aux) {
+      add(at(limQ_, row), fmul(t, load(delta_[D.auxCol(all[u]).index])), true);
+      continue;
+    }
+    const uint32_t e = entryOf(row, all[u]);
+    if (e == kNone32 || !T_->entries[e].react)
+      fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", row, all[u]));
+    else
+      add(at(JQ, T_->reactAt(e)), t, true);
+  }
+}
+
+// Port branches (LRM 5.4.3): the flow into the module through port p is what the module sends out of p, the node equation
+// of p: flow - RES[p] = 0, its derivative the flow's column minus p's row. After every other flow is in that row.
+void KernelEmitter::portEquation(uint32_t k) {
+  const AmirModule::FlowBranch& f = m.flows[k];
+  const uint32_t row = D.nets + k;
+  if (!f.port || f.pos >= D.nets) return;
+  storeAt(fsub(loadAt(X, row), loadAt(RES, f.pos)), RES, row);
+  if (point()) {
+    for (uint32_t u = 0; u < cols(); ++u)
+      store(fneg(load(at(JR, uint64_t(f.pos) * cols() + u))), at(JR, uint64_t(row) * cols() + u));
+    add(at(JR, uint64_t(row) * cols() + row), one, false);
+    return;
+  }
+  // The node form: the entries of p's row, negated (cfgNodeTable gave the port row the same columns).
+  for (uint32_t e = 0; e < T_->entries.size(); ++e) {
+    const NodeEntry& en = T_->entries[e];
+    if (en.row != f.pos) continue;
+    uint32_t own = entryOf(row, en.col);
+    if (own == kNone32) {
+      fail(std::format("no entry ({}, {}) for a port branch", row, en.col));
+      continue;
+    }
+    if (en.resist) storeAt(fneg(loadAt(JR, e)), JR, own);
+    if (reactive() && en.react) storeAt(fneg(loadAt(JQ, T_->reactAt(e))), JQ, T_->reactAt(own));
+  }
+  add(jacobian(row, row), one, false);
+  if (reactive()) storeAt(fneg(loadAt(CHG, f.pos)), CHG, row);
+  if (limRhs_) storeAt(fneg(loadAt(limRhs_, f.pos)), limRhs_, row);
+  if (limQ_) storeAt(fneg(loadAt(limQ_, f.pos)), limQ_, row);
+}
+
+// Settled when every probe read what this pass contributed: the value to 1e-15 relative, the derivatives exactly, as the
+// interpreter decides it. Else another pass, from the sums of this one.
+void KernelEmitter::runAgainUnlessSettled(LLVMBasicBlockRef pass) {
+  LLVMValueRef same = LLVMConstInt(x.i1, 1, 0);
+  for (uint32_t k = 0; k < D.probes.size(); ++k) {
+    if (D.late[k]) continue;
+    LLVMValueRef a = load(probe_[k].value), s = load(sum_[k].value);
+    LLVMValueRef diff = intrinsic("llvm.fabs", fsub(a, s));
+    LLVMValueRef scale = fmul(c(1e-15), maxOf(intrinsic("llvm.fabs", a), intrinsic("llvm.fabs", s)));
+    LLVMValueRef close =
+        LLVMBuildOr(b, LLVMBuildFCmp(b, LLVMRealOEQ, a, s, ""), LLVMBuildFCmp(b, LLVMRealOLE, diff, scale, ""), "");
+    close = LLVMBuildOr(
+        b, close, LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealUNO, a, a, ""), LLVMBuildFCmp(b, LLVMRealUNO, s, s, ""), ""),
+        "");
+    same = LLVMBuildAnd(b, same, close, "");
+    same = LLVMBuildAnd(b, same, LLVMBuildFCmp(b, LLVMRealUNE, load(probe_[k].ok), zero, ""), "");
+    for (size_t u = 0; u < probe_[k].tangent.size(); ++u)
+      same = LLVMBuildAnd(b, same,
+                          LLVMBuildFCmp(b, LLVMRealOEQ, load(probe_[k].tangent[u]), load(sum_[k].tangent[u]), ""), "");
+    store(s, probe_[k].value);
+    store(one, probe_[k].ok);
+    for (size_t u = 0; u < probe_[k].tangent.size(); ++u) store(load(sum_[k].tangent[u]), probe_[k].tangent[u]);
+  }
+  LLVMValueRef count = LLVMBuildAdd(b, LLVMBuildLoad2(b, x.i32, passes, ""), x.ci32(1), "");
+  store(count, passes);
+  LLVMValueRef index = LLVMBuildLoad2(b, x.i32, status, "");
+  LLVMValueRef again = LLVMBuildAnd(b, LLVMBuildNot(b, same, ""), LLVMBuildICmp(b, LLVMIntEQ, index, x.ci32(0), ""),
+                                    "");  // an index error ends it
+  LLVMValueRef exhausted = LLVMBuildICmp(b, LLVMIntUGE, count, x.ci32(8), "");
+  store(select(LLVMBuildAnd(b, again, exhausted, ""), LLVMBuildOr(b, index, x.ci32(VAMS_STATUS_UNSETTLED), ""), index),
+        status);
+  LLVMBasicBlockRef done = block("done");
+  LLVMBuildCondBr(b, LLVMBuildAnd(b, again, LLVMBuildNot(b, exhausted, ""), ""), pass, done);
+  LLVMPositionBuilderAtEnd(b, done);
+}
+
 // The contract's outputs, from the local buffers to the arrays vams_env names (each may
 // be null, and so may env for a module that does not need the run-time library).
-void CfgFn::copyOut() {
+void KernelEmitter::copyOut() {
   struct Out {
     LLVMValueRef buf;
     size_t field;

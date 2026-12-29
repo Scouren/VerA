@@ -257,7 +257,7 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
         if (!cfg.pipeline.empty()) error = runPasses(mod, cfg.pipeline.c_str(), tm);
         timer.passes = timer.seconds();
         const unsigned noFloat = LLVMGetEnumAttributeKindForName(
-            "noimplicitfloat", 15);  // it was for the SLP vectoriser (cfg_kernel.cpp finishKernel)
+            "noimplicitfloat", 15);  // it was for the SLP vectoriser (kernel/kernels.cpp finishKernel)
         for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
           LLVMRemoveEnumAttributeAtIndex(f, LLVMAttributeFunctionIndex, noFloat);
         const double before = timer.seconds();
@@ -503,13 +503,10 @@ std::string be::compileModuleObject(LLVMModuleRef mod, const TargetInfo& target,
 
 // An LTO link that failed (link.cpp) falls back to machine code: the bitcode of a module
 // through the rest of the pipeline, here.
-std::string be::compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel,
+std::string be::compileThinBitcode(const std::string& bitcode, const TargetInfo& target, const CodegenOptions& options,
                                    ObjectCache* cache, std::string& error) {
-  ModuleConfig cfg{target,
-                   optLevel >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault,
-                   std::format("default<O{}>", std::min(optLevel, 3)),
-                   false,
-                   {.on = optLevel >= 2}};
+  ModuleConfig cfg{target, options.optLevel >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault,
+                   std::format("default<O{}>", std::min(options.optLevel, 3)), false, orderOptions(options)};
   ObjectCache::Blob ref;
   return compileImage(bitcode, cfg, cache, ref, error);
 }

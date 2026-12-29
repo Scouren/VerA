@@ -13,7 +13,7 @@
 namespace vams::be {
 
 // C's `v != 0.0`; a 64-bit integer's bits not all 0
-LLVMValueRef CfgFn::truth(uint32_t user, uint32_t id) {
+LLVMValueRef KernelEmitter::truth(uint32_t user, uint32_t id) {
   if (storedBit(id)) return cachedBit(plan->slot[id]);
   if (isLong(id)) return LLVMBuildICmp(b, LLVMIntNE, longOf(value(user, id)), x.ci64(0), "");
   if (id < flag_.size() && flag_[id] && !spilled_[id]) return flag_[id];  // the i1 the 0.0/1.0 was made from
@@ -21,20 +21,15 @@ LLVMValueRef CfgFn::truth(uint32_t user, uint32_t id) {
 }
 
 // gm_ir.cpp
-LLVMValueRef CfgFn::libm(const char* name, LLVMValueRef a, LLVMValueRef c) {
-  static const bool kept = [] {  // measurement switch
-    const char* off = std::getenv("VAMSC_KEPT_MATH");
-    return !(off && off[0] == '0');
-  }();
-  if (LLVMBool lost = 0;
-      W_ && !lanes_ && kept && !(c && LLVMIsAConstantFP(c) && LLVMConstRealGetDouble(c, &lost) == 2.0))
+LLVMValueRef KernelEmitter::libm(const char* name, LLVMValueRef a, LLVMValueRef c) {
+  if (LLVMBool lost = 0; W_ && !lanes_ && !(c && LLVMIsAConstantFP(c) && LLVMConstRealGetDouble(c, &lost) == 2.0))
     if (LLVMValueRef call = keptMath(x, name, a, c)) return call;
   return callMath(x, name, a, c, 1);
 }
 
 // The remainder of two 32-bit integers. By a literal it is an integer remainder, which LLVM turns into
 // shifts and multiplications. NaN (an earlier modulus by 0) stays; an integer has no -0, which fmod gives.
-LLVMValueRef CfgFn::intModulus(LLVMValueRef a, LLVMValueRef y) {
+LLVMValueRef KernelEmitter::intModulus(LLVMValueRef a, LLVMValueRef y) {
   LLVMBool lost = 0;
   const double d =
       LLVMIsAConstantFP(y) ? std::fabs(LLVMConstRealGetDouble(y, &lost)) : 0.0;  // the divisor's sign does not matter
@@ -45,13 +40,13 @@ LLVMValueRef CfgFn::intModulus(LLVMValueRef a, LLVMValueRef y) {
   return LLVMBuildSelect(b, number, rest, a, "");
 }
 
-LLVMValueRef CfgFn::intrinsic(const char* name, LLVMValueRef v) {
+LLVMValueRef KernelEmitter::intrinsic(const char* name, LLVMValueRef v) {
   LLVMTypeRef ty = x.f64;
   LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
   return x.fp(LLVMBuildCall2(b, LLVMFunctionType(ty, &ty, 1, 0), f, &v, 1, ""));
 }
 
-LLVMValueRef CfgFn::select(LLVMValueRef c, LLVMValueRef a, LLVMValueRef e) {
+LLVMValueRef KernelEmitter::select(LLVMValueRef c, LLVMValueRef a, LLVMValueRef e) {
   if (a == e) return a;
   if (LLVMIsAConstantInt(c)) return LLVMConstIntGetZExtValue(c) != 0 ? a : e;
   return LLVMBuildSelect(b, c, a, e, "");
@@ -59,7 +54,7 @@ LLVMValueRef CfgFn::select(LLVMValueRef c, LLVMValueRef a, LLVMValueRef e) {
 
 // wrapInt32 (base/int_semantics.h): the low 32 bits of an integral value as a signed
 // number; not finite or beyond 64 bits: 0.
-LLVMValueRef CfgFn::wrap32(LLVMValueRef v) {
+LLVMValueRef KernelEmitter::wrap32(LLVMValueRef v) {
   LLVMValueRef fits = LLVMBuildFCmp(b, LLVMRealOLT, intrinsic("llvm.fabs", v), c(9.2e18), "");
   LLVMValueRef w =
       LLVMBuildSIToFP(b, LLVMBuildTrunc(b, LLVMBuildFPToSI(b, select(fits, v, zero), x.i64, ""), x.i32, ""), x.f64, "");
@@ -67,7 +62,7 @@ LLVMValueRef CfgFn::wrap32(LLVMValueRef v) {
 }
 
 // bitsOperand of evalArith: NaN gives 0, values beyond 64 bits saturate.
-LLVMValueRef CfgFn::bits(LLVMValueRef v) {
+LLVMValueRef KernelEmitter::bits(LLVMValueRef v) {
   LLVMTypeRef types[2] = {x.i64, x.f64};
   const char* name = "llvm.fptosi.sat";
   LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), types, 2);
@@ -76,7 +71,7 @@ LLVMValueRef CfgFn::bits(LLVMValueRef v) {
 }
 
 // realToInt32: rounded half away from zero, saturating, NaN 0 (as a double). An integer has no -0, which -0.3 rounds to.
-LLVMValueRef CfgFn::realToInt32(LLVMValueRef v) {
+LLVMValueRef KernelEmitter::realToInt32(LLVMValueRef v) {
   LLVMValueRef r = LLVMBuildFAdd(b, intrinsic("llvm.round", v), zero, "");
   r = select(LLVMBuildFCmp(b, LLVMRealUNO, r, r, ""), zero, r);
   return select(less(r, c(-2147483648.0)), c(-2147483648.0), select(greater(r, c(2147483647.0)), c(2147483647.0), r));
@@ -85,7 +80,7 @@ LLVMValueRef CfgFn::realToInt32(LLVMValueRef v) {
 // Type::Long arithmetic, comparison, logic (evalLong, base/int_semantics.h): i64 operations
 // on the bits of the slots, wrapping; a comparison or logic op gives Long 0 or 1. False:
 // not such an op (it moves the slot: const, param, select, phi, arg, load).
-bool CfgFn::longArith(uint32_t i, const ir::Inst& in) {
+bool KernelEmitter::longArith(uint32_t i, const ir::Inst& in) {
   const AOp op = static_cast<AOp>(in.op);
   auto A = [&] {
     return longOf(value(i, in.a));
@@ -159,19 +154,19 @@ bool CfgFn::longArith(uint32_t i, const ir::Inst& in) {
 }
 
 // powInt32: the low 32 bits of powInt64 (a GPU has no run-time library to call).
-LLVMValueRef CfgFn::powInt32(LLVMValueRef a, LLVMValueRef y) {
+LLVMValueRef KernelEmitter::powInt32(LLVMValueRef a, LLVMValueRef y) {
   std::array<LLVMValueRef, 2> args{bits(a), bits(y)};
   LLVMValueRef r = LLVMBuildCall2(b, powInt64Type(), powInt64(), args.data(), 2, "");
   return LLVMBuildSIToFP(b, LLVMBuildTrunc(b, r, x.i32, ""), x.f64, "");
 }
 
 // powInt64 (base/int_semantics.h) as a function of the unit: square and multiply.
-LLVMTypeRef CfgFn::powInt64Type() {
+LLVMTypeRef KernelEmitter::powInt64Type() {
   std::array<LLVMTypeRef, 2> p{x.i64, x.i64};
   return LLVMFunctionType(x.i64, p.data(), 2, 0);
 }
 
-LLVMValueRef CfgFn::powInt64() {
+LLVMValueRef KernelEmitter::powInt64() {
   if (LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vamsc_pow_i64")) return f;
   LLVMValueRef f = LLVMAddFunction(x.mod, "vamsc_pow_i64", powInt64Type());
   LLVMSetLinkage(f, LLVMInternalLinkage);
@@ -214,7 +209,7 @@ LLVMValueRef CfgFn::powInt64() {
 }
 
 // d pow(x, y) / dx where v = pow(x, y): powSlope of sema/builtins.h, without a branch.
-LLVMValueRef CfgFn::powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRef v) {
+LLVMValueRef KernelEmitter::powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRef v) {
   LLVMValueRef quotient = fdiv(fmul(y, v), a);
   LLVMValueRef below = LLVMBuildAnd(b, less(y, one), LLVMBuildFCmp(b, LLVMRealUNE, y, zero, ""), "");
   LLVMValueRef atZero = select(LLVMBuildFCmp(b, LLVMRealOEQ, y, one, ""), one,
@@ -224,7 +219,7 @@ LLVMValueRef CfgFn::powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRef v) {
 }
 
 // The derivative is finite wherever the function is (not: ln, sqrt, pow, asin, ... at the end of their domain).
-bool CfgFn::finiteSlope(Builtin bi) {
+bool KernelEmitter::finiteSlope(Builtin bi) {
   switch (bi) {
     case Builtin::Sin:
     case Builtin::Cos:
@@ -245,7 +240,7 @@ bool CfgFn::finiteSlope(Builtin bi) {
   }
 }
 
-CfgFn::Range CfgFn::range(uint32_t id, int depth) const {
+KernelEmitter::Range KernelEmitter::range(uint32_t id, int depth) const {
   if (depth == 0 || id >= body.insts.size() || body.insts[id].type != Type::Real) return Range::Any;
   const ir::Inst& in = body.insts[id];
   const auto of = [&](uint32_t v) {
@@ -290,7 +285,7 @@ CfgFn::Range CfgFn::range(uint32_t id, int depth) const {
 }
 
 // The same for one call: the argument stays away from where the slope is infinite, as in the logarithms and roots of the smoothing functions.
-bool CfgFn::finiteSlope(Builtin bi, uint32_t a, uint32_t y) const {
+bool KernelEmitter::finiteSlope(Builtin bi, uint32_t a, uint32_t y) const {
   if (finiteSlope(bi)) return true;
   if (point()) return false;
   switch (bi) {
@@ -309,7 +304,8 @@ bool CfgFn::finiteSlope(Builtin bi, uint32_t a, uint32_t y) const {
 
 // `second`: the second argument has a derivative; else its partial is not wanted (a call of log for a power).
 // `positive`: the first is at least kLeast (range).
-CfgFn::Math CfgFn::math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second, bool positive) {
+KernelEmitter::Math KernelEmitter::math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second,
+                                        bool positive) {
   Math r;
   auto d = [&](auto&& make) {
     if (derivatives) make();
@@ -453,7 +449,7 @@ CfgFn::Math CfgFn::math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivat
   return r;
 }
 
-LLVMValueRef CfgFn::flagNumber(uint32_t i, LLVMValueRef flag) {
+LLVMValueRef KernelEmitter::flagNumber(uint32_t i, LLVMValueRef flag) {
   flag_[i] = flag;
   return number(flag);
 }

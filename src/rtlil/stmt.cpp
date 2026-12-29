@@ -436,8 +436,9 @@ std::vector<uint32_t> ModuleGen::changedObjects() {
 
 void ModuleGen::leave(size_t target, Sig extra) {
   const Target& t = targets[target];
-  Sig cond = extra;
-  for (size_t i = path.size(); i-- > t.path;) cond = net.andBit(path[i], cond);
+  Sig cond = net.bit(true);   // from the outermost condition in: the exits of a loop share what they have in common
+  for (size_t i = t.path; i < path.size(); ++i) cond = net.andBit(cond, path[i]);
+  cond = net.andBit(cond, extra);
   targets[target].exits.push_back(Exit{cond, collect(t.mark, false)});
 }
 

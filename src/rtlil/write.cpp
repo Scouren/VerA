@@ -149,6 +149,29 @@ void ModuleGen::markLive() {
 }
 
 // ---- signals ----------------------------------------------------------------------------------
+std::string ModuleGen::textName(uint32_t obj) const {
+  const auto it = renamed.find(obj);
+  return it == renamed.end() ? nameOf(obj) : it->second;
+}
+
+void ModuleGen::elementName(std::string& out, uint32_t obj, uint32_t elem) const {
+  const Decl& o = decl(obj);
+  if (renamed.contains(obj)) {
+    out += renamed.at(obj);
+  } else {
+    if (o.scope != M) out.append(sim.scopes[o.scope].path, sim.scopes[M].path.size() + 1, std::string::npos), out += '.';
+    out += sim.symText(o.name);
+  }
+  uint32_t stride = o.count;
+  for (const Dim& d : o.dims) {
+    stride /= d.size();
+    out += '[';
+    number(out, std::min(d.left, d.right) + int64_t(elem / stride));
+    out += ']';
+    elem %= stride;
+  }
+}
+
 void ModuleGen::writeChunk(std::string& out, Chunk c) {
   if (c.wire != kConstWire && net.wires[c.wire].aliasWire != kNone32) {
     c.lo += net.wires[c.wire].aliasLo;
@@ -170,21 +193,8 @@ void ModuleGen::writeChunk(std::string& out, Chunk c) {
     number(out, cellNumber[w.cell]);
     out += "_Y";
   } else if (w.obj != kNone32) {
-    const Decl& o = decl(w.obj);
     out += '\\';
-    if (o.scope != M) out.append(sim.scopes[o.scope].path, sim.scopes[M].path.size() + 1, std::string::npos), out += '.';
-    out += sim.symText(o.name);
-    if (!renamed.empty() && renamed.count(w.obj)) out += "$net";
-    if (o.count > 1 || !o.dims.empty()) {   // `\a[3][1]`: the element, by its indices
-      uint32_t e = w.elem, stride = o.count;
-      for (const Dim& d : o.dims) {
-        stride /= d.size();
-        out += '[';
-        number(out, std::min(d.left, d.right) + int64_t(e / stride));
-        out += ']';
-        e %= stride;
-      }
-    }
+    elementName(out, w.obj, w.elem);
   } else {
     out += looseNames.at(c.wire);
   }
@@ -214,7 +224,7 @@ void ModuleGen::writeCell(std::string& out, const Cell& c, uint32_t id) {
   };
   auto memory = [&] {
     out += "    parameter \\MEMID ";
-    quoted(out, "\\" + nameOf(c.aux));
+    quoted(out, "\\" + textName(c.aux));
     out += '\n';
   };
   const Sig y = c.out != kNone32 ? Sig{} : c.y;
@@ -506,7 +516,7 @@ void ModuleGen::write(std::string& out) {
     out += " size ";
     number(out, o.count);
     if (low) out += " offset ", number(out, low);
-    out += " \\" + nameOf(obj) + "\n";
+    out += " \\" + textName(obj) + "\n";
     auto it = memInit.find(obj);
     if (it == memInit.end()) continue;
     const std::string& words = it->second;
@@ -522,7 +532,7 @@ void ModuleGen::write(std::string& out) {
       out += "  cell $meminit $meminit$";
       number(out, ++D.counter);
       out += "\n    parameter \\MEMID ";
-      quoted(out, "\\" + nameOf(obj));
+      quoted(out, "\\" + textName(obj));
       out += '\n';
       parameter(out, "ABITS", 32);
       parameter(out, "WIDTH", o.width);
@@ -548,7 +558,7 @@ void ModuleGen::write(std::string& out) {
     out += "\n  cell ";
     out += i.type;
     out += " \\";
-    out += i.name;
+    out += taken.empty() ? i.name : unique(i.name);
     out += '\n';
     writeParameters(out, i);
     for (const auto& [port, s] : i.ports) {

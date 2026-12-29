@@ -213,7 +213,9 @@ def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, v
     if loops:
         raise Problem(f"combinational loop through {loops[0][:4]}")
     given = stimulus(flat, seed, steps, exclusive)
-    names = [n[1:] for n in flat.names if n[0] == "\\" and NAME.fullmatch(n[1:]) and "genblk" not in n and not re.search(r"\$", n) and n + "$net" not in flat.names][:600]
+    # `w$net`, `m$1[0]`: the source has another object of that name, an escaped one or a port.
+    twice = {re.sub(r"\$(net|\d+)(?=\[|$)", "", n) for n in flat.names if "$" in n}
+    names = [n[1:] for n in flat.names if n[0] == "\\" and NAME.fullmatch(n[1:]) and "genblk" not in n and "$" not in n and n not in twice][:600]
     if not names:
         raise Problem("nothing to compare")
     run_flags = [f for f in flags if not f.startswith("--top")]

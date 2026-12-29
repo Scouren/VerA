@@ -479,8 +479,10 @@ Sig Net::compare(Op op, Sig a, Sig b, bool sgn) {
     if (hasUnknown(a) || hasUnknown(b)) return filled(1, 'x');
     if (same(a, b)) return bit(op == Op::Le || op == Op::Ge);
     narrow(a, b, sgn);
-    if (!sgn && a.width != b.width && isConst(a.width > b.width ? a : b))   // a constant beyond what the other side can be
-      return bit((a.width > b.width) == (op == Op::Gt || op == Op::Ge));
+    if (const Sig wide = a.width > b.width ? a : b; a.width != b.width && isConst(wide)) {   // a constant beyond what the other side can be
+      const bool below = sgn && bitAt(wide, wide.width - 1) == '1';
+      return bit(((a.width > b.width) != below) == (op == Op::Gt || op == Op::Ge));
+    }
     return raw(op, sgn ? F_Signed | F_BSigned : 0, 1, {a, b});
   }
   // Equality: bits that are equal by construction drop out, constants that differ decide.

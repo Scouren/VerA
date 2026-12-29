@@ -246,8 +246,8 @@ def report(rows, min_count):
     judged = [r for r in rows if r["language"] in ("verilog", "verilog-a", "verilog-ams", "spice")]
 
     w("## Baseline score\n")
-    w("One row per language as the suite's own report files a fixture (`tools/report.py`: by its directory under "
-      "`tests/`, Annex E `tests/spice` with Verilog-AMS, a `.sp` deck under SPICE). `pass` is the only column that "
+    w("One row per language as the suite's own report files a fixture (`$SUITE/tools/report.py`: by its directory under "
+      "`tests/`, Annex E `$SUITE/tests/spice` with Verilog-AMS, a `.sp` deck under SPICE). `pass` is the only column that "
       "is a pass. *Of them by our table*: refusals the suite names no usable legal twin for, whose reason was "
       "checked by our own table (`reasons.tsv`: rule, code, line and a legal twin of ours); they are part of `pass`, "
       "and nothing in the suite confirms them.\n")

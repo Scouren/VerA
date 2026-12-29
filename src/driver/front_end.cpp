@@ -30,7 +30,8 @@ void analyzeUnit(Compilation& c, ThreadPool* threads) {
   // Serial part: names and literals become ids, natures and disciplines are declared.
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues, threads);
   hier::applyTokenPatches(c.tokenPatches, c.tokenValues);
-  SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues, &c.flatBuses, &c.benchParams};
+  SemaContext ctx{c.ast,   c.tokens,   c.sm,          c.strings,    c.pool,
+                  c.diags, c.language, c.tokenValues, &c.flatBuses, &c.benchParams};
   analyzeGlobals(ctx, c.hir.globals);
   // Parallel part: one task per module. A task reads the shared tables and writes
   // its own HModule and its own diagnostic sink, merged in module order below.
@@ -40,8 +41,10 @@ void analyzeUnit(Compilation& c, ThreadPool* threads) {
   c.hir.modules.resize(moduleItems.size());
   std::vector<DiagSink> semaSinks(moduleItems.size(), DiagSink(&c.options.diag));
   auto analyze = [&](size_t k) {
-    SemaContext mc{c.ast, c.tokens, c.sm, c.strings, c.pool, semaSinks[k], c.language, c.tokenValues, &c.flatBuses, &c.benchParams};
-    analyzeModule(mc, c.hir.globals, c.items.nodes[moduleItems[k]], c.items.items[moduleItems[k]].stableId, c.hir.modules[k]);
+    SemaContext mc{c.ast,        c.tokens,   c.sm,          c.strings,    c.pool,
+                   semaSinks[k], c.language, c.tokenValues, &c.flatBuses, &c.benchParams};
+    analyzeModule(mc, c.hir.globals, c.items.nodes[moduleItems[k]], c.items.items[moduleItems[k]].stableId,
+                  c.hir.modules[k]);
   };
   if (threads) {
     // The analysis makes new names and constants now and then (a folded constant, the
@@ -85,105 +88,85 @@ void reportOsdiSmallSignal(Compilation& c, DiagSink& sink, const AmirModule& m, 
       break;
     case Builtin::AcStim: instead = "OSDI has no small-signal sources, it is 0 in an ac analysis"; break;
     case Builtin::Idtmod: instead = "in an ac analysis its output does not follow the input"; break;
-    case Builtin::LaplaceZp: case Builtin::LaplaceZd: case Builtin::LaplaceNp: case Builtin::LaplaceNd:
+    case Builtin::LaplaceZp:
+    case Builtin::LaplaceZd:
+    case Builtin::LaplaceNp:
+    case Builtin::LaplaceNd:
       help = "a laplace filter whose coefficients are constants or expressions of parameters is exact";
       break;
     default: break;
   }
   const DiagSpan at = tokenSpan(c.ast, NodeId(m.body.origin[call]));
-  if (help) sink.report(DiagId::OsdiSmallSignal, at).arg(info(b).spelling).arg(instead).help(help);
-  else sink.report(DiagId::OsdiSmallSignal, at).arg(info(b).spelling).arg(instead);
+  if (help)
+    sink.report(DiagId::OsdiSmallSignal, at).arg(info(b).spelling).arg(instead).help(help);
+  else
+    sink.report(DiagId::OsdiSmallSignal, at).arg(info(b).spelling).arg(instead);
 }
-}  // namespace
 
-bool runFrontEnd(Compilation& c, ThreadPool* threads) {
-  if (!parseInput(c, threads)) return false;
+// A mixed-signal design is split into its analog and digital programs (mixed/mixed.h); the analog program
+// goes on. An analog hierarchy becomes one flat module per top-level instance (hier/flatten.h). False:
+// nothing analog is left.
+bool flattenUnit(Compilation& c) {
+  StageTimer t(c, Stage::Hier);
+  hier::collectBenchParams(c);
+  if (mixed::wantsSplit(c)) {
+    mixed::split(c);
+    if (mixed::digitalOnly(c)) return false;  // the digital simulator has checked it all
+  } else {
+    mixed::check(c);  // a design kept whole: the mixed-signal rules still apply
+  }
+  if (c.diags.hasErrors()) return true;
+  if (hier::needsFlattening(c))
+    hier::flatten(c);
+  else if (!c.mixed)
+    hier::applyTestbenchOverrides(c);
+  return true;
+}
+
+void elaborateUnit(Compilation& c) {
+  StageTimer t(c, Stage::Elab);
+  ElabOptions eo;
+  if (!c.options.top.empty()) eo.top = c.strings.intern(c.options.top);
+  ElabHost host = c.elabHost();
+  elaborate(host, c.ast, c.strings, c.pool, eo, c.diags, c.elab);
+  if (dumping(c, "elab")) dumpElaboration(c.elab, host, c.strings, c.output);
+}
+
+// What the code needs to know of parameters that decided the structure of the design.
+void markStructuralParams(Compilation& c) {
+  for (HModule& m : c.hir.modules)
+    for (HParam& p : m.params) {
+      if (c.shapedByParams) p.compileTime = true;
+      if (!c.shapeNames.empty())
+        p.shape = c.shapeNames.contains(std::string(c.strings.str(m.name)) + "." + std::string(c.strings.str(p.name)));
+    }
+}
+
+// HIR -> AMIR -> optimised AMIR, one independent task per module: each reads its HModule and writes its
+// own slot and its own diagnostics, merged in module order, so the result is the same for any -j.
+void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineCode) {
   const Options& o = c.options;
-  auto wants = [&](Stage s) { return static_cast<int>(s) <= static_cast<int>(o.stopAfter); };
-  const bool machineCode = wants(Stage::Emit) && (o.emit != EmitKind::None || !o.codegen.gpu.empty() || dumping(c, "kernel") || dumping(c, "llvm") || dumping(c, "llvm-opt"));
-
-  // ---- hierarchy ----------------------------------------------------------------------
-  // A mixed-signal design is split into its analog and digital programs (mixed/mixed.h);
-  // the analog program goes on from here. An analog hierarchy becomes one flat module per
-  // top-level instance (hier/flatten.h); `--dump=elab` shows the hierarchy itself.
-  if (!c.diags.hasErrors()) checkPortRanges(c), lintSource(c);
-  if (!c.diags.hasErrors() && !dumping(c, "elab")) {
-    StageTimer t(c, Stage::Hier);
-    hier::collectBenchParams(c);
-    if (mixed::wantsSplit(c)) {
-      mixed::split(c);
-      if (mixed::digitalOnly(c)) return false;   // nothing analog: the digital simulator has checked it all
-    } else {
-      mixed::check(c);   // a Verilog-AMS design kept whole: the mixed-signal rules still apply
-    }
-    if (!c.diags.hasErrors()) {
-      if (hier::needsFlattening(c)) hier::flatten(c);
-      else if (!c.mixed) hier::applyTestbenchOverrides(c);
-    }
-  }
-  // Later stages assume a well-formed tree: stop here if the source had syntax errors.
-  if (!wants(Stage::Items) || c.diags.hasErrors()) return false;
-
-  // ---- items --------------------------------------------------------------------------
-  {
-    StageTimer t(c, Stage::Items);
-    buildItemTree(c.ast, c.tokens, c.sm, c.strings, o.inputs[0], c.items, !wants(Stage::Sema) || dumping(c, "items"));
-    if (dumping(c, "items")) dumpItemTree(c.items, c.strings, c.output);
-  }
-  if (!wants(Stage::Sema)) return false;
-
-  // ---- sema ---------------------------------------------------------------------------
-  analyzeUnit(c, threads);
-  if (o.vpiAccess)   // an application may read the variables of analog blocks (LRM 11.6.10): each keeps its value in memory
-    for (HModule& m : c.hir.modules)
-      for (HVar& v : m.vars) v.output |= v.function == kNone32;
-  if (!wants(Stage::Elab) || c.diags.hasErrors()) return false;
-
-  // ---- elaborate ----------------------------------------------------------------------
-  {
-    StageTimer t(c, Stage::Elab);
-    ElabOptions eo;
-    if (!o.top.empty()) eo.top = c.strings.intern(o.top);
-    ElabHost host = c.elabHost();
-    elaborate(host, c.ast, c.strings, c.pool, eo, c.diags, c.elab);
-    if (dumping(c, "elab")) dumpElaboration(c.elab, host, c.strings, c.output);
-  }
-  if (!wants(Stage::Lower) || c.diags.hasErrors()) return false;
-
-  // ---- lower + optimise: one independent task per module -------------------------------
-  // Each task reads its HModule and writes its own slot; diagnostics go to a per-task
-  // sink and are merged in module order, so the result is identical for any -j.
-  if (c.shapedByParams)
-    for (HModule& m : c.hir.modules)
-      for (HParam& p : m.params) p.compileTime = true;
-  if (!c.shapeNames.empty())
-    for (HModule& m : c.hir.modules)
-      for (HParam& p : m.params) p.shape = c.shapeNames.contains(std::string(c.strings.str(m.name)) + "." + std::string(c.strings.str(p.name)));
-  size_t n = c.hir.modules.size();
-  if (c.language == Language::Verilog) {   // no analog IR: `--run`, programs and libraries come from the digital simulator's elaboration
-    if (!wants(Stage::Emit)) return false;
-    if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
-    return false;
-  }
+  const size_t n = c.hir.modules.size();
   c.amir.modules.resize(n);
   std::vector<DiagSink> sinks(n, DiagSink(&c.options.diag));
   std::vector<std::string> passDumps(n);
   auto forEachModule = [&](auto&& fn) {
-    if (threads) threads->parallelFor(n, fn);
-    else
-      for (size_t i = 0; i < n; ++i) fn(i);
+    if (threads) return threads->parallelFor(n, fn);
+    for (size_t i = 0; i < n; ++i) fn(i);
   };
   {
     StageTimer t(c, Stage::Lower);
-    forEachModule([&](size_t i) { lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i], o.run || machineCode); });
-    if (o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice)   // in order: the names are interned; a testbench knows the source's unknowns only
-      for (size_t i = 0; i < n; ++i) {
-        AmirModule& m = c.amir.modules[i];
-        osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); }, static_cast<uint32_t>(o.codegen.osdiPade));
-        for (uint32_t call : osdiWithoutSmallSignal(m)) reportOsdiSmallSignal(c, sinks[i], m, call);
-      }
+    forEachModule([&](size_t i) {
+      lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i], o.run || machineCode);
+    });
+    // In order: the names are interned. (A testbench knows the source's unknowns only.)
+    for (size_t i = 0; o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice && i < n; ++i) {
+      AmirModule& m = c.amir.modules[i];
+      osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); }, static_cast<uint32_t>(o.codegen.osdiPade));
+      for (uint32_t call : osdiWithoutSmallSignal(m)) reportOsdiSmallSignal(c, sinks[i], m, call);
+    }
   }
-  if (wants(Stage::Opt)) {
+  if (optimise) {
     StageTimer t(c, Stage::Opt);
     forEachModule([&](size_t i) {
       if (!sinks[i].hasErrors()) runPasses(c.amir.modules[i], o.passes, c.strings, sinks[i], &passDumps[i]);
@@ -193,24 +176,66 @@ bool runFrontEnd(Compilation& c, ThreadPool* threads) {
     c.diags.append(sinks[i].all());
     c.output += passDumps[i];
   }
+}
+
+// --eval: every module with contributions at the point, if the point names its nets.
+void evalUnit(Compilation& c) {
+  bool any = false;
+  std::string why;
+  for (const AmirModule& m : c.amir.modules) {
+    if (!hasContributions(m)) continue;
+    if (auto point = parseEvalPoint(m, c.strings, c.options.evalPoint)) {
+      dumpEval(m, *point, c.strings, c.output);
+      any = true;
+    } else {
+      why = point.error();
+    }
+  }
+  if (!any) c.usageError = "--eval: " + (why.empty() ? std::string("no module has analog contributions") : why);
+}
+}  // namespace
+
+bool runFrontEnd(Compilation& c, ThreadPool* threads) {
+  if (!parseInput(c, threads)) return false;
+  const Options& o = c.options;
+  auto wants = [&](Stage s) {
+    return s <= o.stopAfter;
+  };
+  const bool dumpsCode = dumping(c, "kernel") || dumping(c, "llvm") || dumping(c, "llvm-opt");
+  const bool machineCode = wants(Stage::Emit) && (o.emit != EmitKind::None || !o.codegen.gpu.empty() || dumpsCode);
+
+  // The later stages assume a well-formed tree.
+  if (c.diags.hasErrors()) return false;
+  checkPortRanges(c);
+  lintSource(c);
+  if (c.diags.hasErrors()) return false;
+  if (!dumping(c, "elab") && !flattenUnit(c)) return false;  // `--dump=elab` shows the hierarchy itself
+  if (!wants(Stage::Items) || c.diags.hasErrors()) return false;
+
+  {
+    StageTimer t(c, Stage::Items);
+    const bool all = !wants(Stage::Sema) || dumping(c, "items");
+    buildItemTree(c.ast, c.tokens, c.sm, c.strings, o.inputs[0], c.items, all);
+    if (dumping(c, "items")) dumpItemTree(c.items, c.strings, c.output);
+  }
+  if (!wants(Stage::Sema)) return false;
+
+  analyzeUnit(c, threads);
+  if (o.vpiAccess)  // an application may read the variables of analog blocks (LRM 11.6.10): each keeps its value
+    for (HModule& m : c.hir.modules)
+      for (HVar& v : m.vars) v.output |= v.function == kNone32;
+  if (!wants(Stage::Elab) || c.diags.hasErrors()) return false;
+
+  elaborateUnit(c);
+  if (!wants(Stage::Lower) || c.diags.hasErrors()) return false;
+  if (c.language == Language::Verilog) return false;  // no analog IR (`--dump=hir` and the like stop before)
+
+  markStructuralParams(c);
+  lowerUnit(c, threads, wants(Stage::Opt), machineCode);
   if (c.diags.hasErrors() || !wants(Stage::Opt)) return false;
   if (dumping(c, "amir"))
     for (const AmirModule& m : c.amir.modules) printAmir(m, c.strings, c.output);
-  if (!o.evalPoint.empty()) {
-    bool any = false;
-    std::string why;
-    for (const AmirModule& m : c.amir.modules) {
-      if (!hasContributions(m)) continue;
-      auto point = parseEvalPoint(m, c.strings, o.evalPoint);
-      if (!point) {   // the point names nets of another module
-        why = point.error();
-        continue;
-      }
-      dumpEval(m, *point, c.strings, c.output);
-      any = true;
-    }
-    if (!any) c.usageError = "--eval: " + (why.empty() ? std::string("no module has analog contributions") : why);
-  }
+  if (!o.evalPoint.empty()) evalUnit(c);
   if (!wants(Stage::Emit)) return false;
   if (std::string why; o.emit != EmitKind::None && mixed::digitalHalfDropped(c, why)) {
     c.diags.report(DiagId::Unimplemented).arg("compiled code for " + why);

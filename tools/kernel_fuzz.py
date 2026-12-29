@@ -9,7 +9,9 @@ the 32-bit range, each once decided by the card (a parameter) and once by the bi
 and tangents are compared by `vamsc-test --kernel-vs-machine` (eval_point bit for bit, eval_nodes within rounding).
 Exit status 1 and the report when something differs.
 """
-import argparse, os, random, subprocess, sys, tempfile
+import os, random, subprocess, sys, tempfile
+
+import fuzz_common
 
 REALS = ["0.0", "-0.0", "1.0", "-1.0", "2.0", "0.5", "-0.5", "0.3", "-0.3", "1e308", "-1e308", "1e-300", "-1e-300", "3e9", "-3e9", "1e19",
          "-1e19", "710.0", "-746.0", "2147483647.4", "2147483647.5", "-2147483648.5", "1.5", "2.5", "-2.5", "inf", "-inf", "nan"]
@@ -124,18 +126,14 @@ endmodule
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vamsc-test", required=True)
-    ap.add_argument("--seeds", default="1..20", help="A..B")
+    ap = fuzz_common.fuzz_options(__doc__, program="--vamsc-test")
     ap.add_argument("--count", type=int, default=12, help="expressions of a seed")
-    ap.add_argument("--keep", metavar="DIR", help="leave the sources of failures there")
     ap.add_argument("options", nargs="*", help="of the compiler, after --")
     args = ap.parse_args()
-    first, last = map(int, args.seeds.split(".."))
     differ = 0
     stdlib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stdlib")
     with tempfile.TemporaryDirectory(prefix="vamsc-kernel-fuzz-") as scratch:
-        for seed in range(first, last + 1):
+        for seed in args.seeds:
             path = os.path.join(args.keep or scratch, "k%d.va" % seed)
             with open(path, "w") as f: f.write(module(seed, args.count))
             q = subprocess.run([args.vamsc_test, "--kernel-vs-machine", "-I", stdlib, "-w", *args.options, path], capture_output=True, text=True, timeout=600)
@@ -144,7 +142,7 @@ def main():
                 continue
             differ += 1
             print("seed %d: %s" % (seed, (q.stdout + q.stderr)[:3000]))
-    print("%d modules of %d expressions: %d differ" % (last - first + 1, args.count, differ))
+    print("%d modules of %d expressions: %d differ" % (len(args.seeds), args.count, differ))
     return 1 if differ else 0
 
 

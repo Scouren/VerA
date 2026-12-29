@@ -4,7 +4,7 @@
 //   O = IrOps (src/backend/gm_ir.cpp)   LLVM values of 1, 2, 4 or 8 lanes: what compiled kernels call,
 //                                 on x86-64 of any level, other CPUs, NVPTX and AMDGPU
 //
-// Every instance gives the same bits (docs/notes/mathlib.md). What makes it so:
+// Every instance gives the same bits (docs/backend.md). What makes it so:
 //   * + - * / sqrt and the fused multiply-add round once, as IEEE 754 says. A fused operation is
 //     written fma(); the compiler contracts nothing by itself.
 //   * A CPU without the instruction (x86-64 before 2013) computes fma() in software, to the same

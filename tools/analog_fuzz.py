@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Random ladders of resistors, capacitors, inductors and diodes behind a stepped, a sine or a pulsed source, with a
-timer, a crossing or branches on constants and on the bias in some: the compiled program prints what `vamsc --run` prints, without step control and with it,
-and a run with reltol 1e-3 is within 100 reltol of one with 1e-6 at the declared times.
+timer, a crossing or branches on constants and on the bias in some: the compiled program prints what `vamsc --run`
+prints, without step control and with it, and a run with reltol 1e-3 is within 100 reltol of one with 1e-6 at the declared times.
 
     tools/analog_fuzz.py --vamsc build-dev/vamsc --seeds 1..20
 """
-import argparse, math, os, random, subprocess, sys, tempfile
+import math, os, random, subprocess, sys, tempfile
+
+import fuzz_common
 
 
 def design(seed):
@@ -71,15 +73,10 @@ endmodule
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--vamsc", required=True)
-    ap.add_argument("--seeds", default="1..20")
-    ap.add_argument("--keep", help="keep the sources of failures here")
-    a = ap.parse_args()
-    lo, hi = a.seeds.split("..")
+    a = fuzz_common.fuzz_options(__doc__).parse_args()
     bad = 0
     with tempfile.TemporaryDirectory() as d:
-        for seed in range(int(lo), int(hi) + 1):
+        for seed in a.seeds:
             text, times = design(seed)
             why, at = [], {}
             for name, directive in (("off", ""), ("on", "//! tolerance"), ("fine", "//! tolerance reltol=1e-6")):
@@ -116,7 +113,7 @@ def main():
                     os.makedirs(a.keep, exist_ok=True)
                     with open(os.path.join(a.keep, "%d.va" % seed), "w") as f:
                         f.write(text.replace("%s", "//! tolerance", 1))
-    print("analog_fuzz: %d seeds, %d bad" % (int(hi) - int(lo) + 1, bad))
+    print("analog_fuzz: %d seeds, %d bad" % (len(a.seeds), bad))
     return 1 if bad else 0
 
 

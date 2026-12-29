@@ -1,4 +1,4 @@
-// function, x, y, its value as hi + lo; written by tools/gm/gm_ulp.c --refs (libquadmath)
+// function, x, y, its value as hi + lo; written by tools/measure/gm_ulp.c --refs (libquadmath)
 {"exp", 0x1.e79eb6f4940d3p-30, 0x0p+0, 0x1.000000079e7aep+0, -0x1.042a5852f3ca6p-54},
 {"exp", 0x1.49e285e3fdde2p+9, 0x0p+0, 0x1.cc51aa9f89abbp+951, 0x1.54c98e057541cp+897},
 {"exp", -0x1.310548dc40606p-35, 0x0p+0, 0x1.ffffffffb3bebp-1, -0x1.1b853530d08eap-56},

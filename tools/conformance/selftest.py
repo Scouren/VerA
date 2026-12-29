@@ -78,7 +78,7 @@ if mode == "reject":
     diag("VA0201", "expected `;`, found `=`")
     sys.exit(1)
 if mode == "notimpl":
-    diag("VA0208", "keyword `for` is reserved by the language but not implemented yet")
+    diag("VA0902", "this statement is not implemented yet", stage="emit")
     sys.exit(1)
 if mode == "crash":
     os.kill(os.getpid(), signal.SIGSEGV)

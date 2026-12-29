@@ -1,3 +1,6 @@
+// The compiler's stages as memoised queries, and --watch (driver/session.h). In order: the results the
+// queries keep, how a result moves with its module, one struct per query of defs/queries.def,
+// IncrementalSession::build, which asks for them, and the Watcher.
 #include "vams/driver/session.h"
 
 #include <chrono>
@@ -6,6 +9,8 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+
+#include "stage_timer.h"
 
 namespace vams {
 
@@ -30,11 +35,8 @@ struct IncrementalSession::Impl {
 namespace {
 
 using Impl = IncrementalSession::Impl;
-Impl& self(void* context) { return *static_cast<Impl*>(context); }
-
-double nowMs() {
-  using namespace std::chrono;
-  return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+Impl& self(void* context) {
+  return *static_cast<Impl*>(context);
 }
 
 // ---- query results. Each carries its own diagnostics (replayed when the memo is
@@ -46,7 +48,7 @@ struct LexResult {
 };
 struct PpResult {
   TokenStream ts;
-  std::vector<uint32_t> content;   // per token (fingerprint of a token stream)
+  std::vector<uint32_t> content;  // per token (fingerprint of a token stream)
   TokenValues values;
   std::vector<Diagnostic> diags;
   uint64_t fp = 0;
@@ -67,12 +69,12 @@ struct Place {
 };
 struct ItemTreeResult {
   ItemTree tree;
-  std::unordered_map<uint64_t, Place> modules;   // by stable id: position data, not fingerprinted
+  std::unordered_map<uint64_t, Place> modules;  // by stable id: position data, not fingerprinted
   uint64_t fp = 0;
 };
 struct ModuleTextResult {
   bool exists = false;
-  Place at;           // position data, not fingerprinted: read it untracked
+  Place at;  // position data, not fingerprinted: read it untracked
   uint64_t fp = 0;
 };
 struct ModuleSigResult {
@@ -88,7 +90,7 @@ struct ModuleHirResult {
   HModule module;
   std::vector<Diagnostic> diags;
   bool exists = false, hasErrors = false;
-  Place at;   // where the module stood when `module` and `diags` were last looked at
+  Place at;  // where the module stood when `module` and `diags` were last looked at
   uint64_t fp = 0;
 };
 struct ConstValueResult {
@@ -123,12 +125,14 @@ void forEachSpan(std::vector<Diagnostic>& diags, F&& f) {
 bool movable(std::vector<Diagnostic>& diags, const Place& at) {
   bool ok = true;
   forEachSpan(diags, [&](const DiagSpan& sp) {
-    if (sp.kind == DiagSpan::Source) ok = false;
-    else if (sp.kind != DiagSpan::None) ok = ok && sp.a >= at.firstToken && sp.b <= at.lastToken;
+    if (sp.kind == DiagSpan::Source)
+      ok = false;
+    else if (sp.kind != DiagSpan::None)
+      ok = ok && sp.a >= at.firstToken && sp.b <= at.lastToken;
   });
   return ok;
 }
-void moveDiagnostics(std::vector<Diagnostic>& diags, uint32_t distance) {   // modulo 2^32: either way
+void moveDiagnostics(std::vector<Diagnostic>& diags, uint32_t distance) {  // modulo 2^32: either way
   forEachSpan(diags, [&](DiagSpan& sp) {
     if (sp.kind == DiagSpan::Tokens || sp.kind == DiagSpan::AfterToken) sp.a += distance, sp.b += distance;
   });
@@ -151,19 +155,21 @@ const ModuleHirResult& hirOf(QueryDb& db, uint64_t module);
 
 struct SourceQ {
   static constexpr QueryKind kind = QueryKind::Source;
-  using Value = uint64_t;   // content hash; the text itself lives in the SourceManager
+  using Value = uint64_t;  // content hash; the text itself lives in the SourceManager
   [[noreturn]] static Value compute(QueryDb&, void*, const QueryKey&) { ice("source() is an input and must be set"); }
   static uint64_t fingerprint(const Value& v) { return v; }
 };
 
-void IncrementalSession::Impl::registerInput(FileId f) { db.setInput<SourceQ>(f.v, sm.contentHash(f)); }
+void IncrementalSession::Impl::registerInput(FileId f) {
+  db.setInput<SourceQ>(f.v, sm.contentHash(f));
+}
 FileId IncrementalSession::Impl::open(const std::string& path) {
   const FileId f = sm.loadFile(path).value_or(FileId());
   if (f.valid()) {
     if (!db.hasInput<SourceQ>(f.v)) registerInput(f);
     return f;
   }
-  const uint64_t key = hashString(path) | uint64_t(1) << 63;   // no FileId
+  const uint64_t key = hashString(path) | uint64_t(1) << 63;  // no FileId
   missing.emplace(key, path);
   db.setInput<SourceQ>(key, 0);
   db.get<SourceQ>(key);
@@ -204,10 +210,12 @@ struct PreprocessedQ {
     pp.protectIv = s.options.protectIv;
     PpHost host;
     host.tokens = [&](FileId f) -> const RawTokens& {
-      if (!db.hasInput<SourceQ>(f.v)) s.registerInput(f);   // e.g. the -D pseudo-file
+      if (!db.hasInput<SourceQ>(f.v)) s.registerInput(f);  // e.g. the -D pseudo-file
       return db.get<TokensQ>(f.v).toks;
     };
-    host.openFile = [&](const std::string& path) { return s.open(path); };
+    host.openFile = [&](const std::string& path) {
+      return s.open(path);
+    };
     DiagSink sink(&s.options.diag);
     PpResult r;
     preprocess(s.sm, FileId(static_cast<uint32_t>(key.a)), pp, host, sink, r.ts);
@@ -241,10 +249,11 @@ struct ItemTreeQ {
   static Value compute(QueryDb& db, void* ctx, const QueryKey& key) {
     Impl& s = self(ctx);
     const AstResult& ast = db.get<AstQ>(key.a);
-    const PpResult& pp = db.get<PreprocessedQ>(key.a);   // names are read from token text
+    const PpResult& pp = db.get<PreprocessedQ>(key.a);  // names are read from token text
     ItemTreeResult r;
     buildItemTree(ast.ast, pp.ts, s.sm, s.strings, s.rootPath, r.tree);
-    std::unordered_map<uint32_t, uint32_t> firstNode;   // item -> the first node made for it (a node comes after its children)
+    std::unordered_map<uint32_t, uint32_t>
+        firstNode;  // item -> the first node made for it (a node comes after its children)
     uint32_t next = 1;
     for (uint32_t child : ast.ast.list(NodeId(0))) {
       uint32_t node = child;
@@ -258,9 +267,10 @@ struct ItemTreeQ {
       const NodeId node = r.tree.nodes[i];
       const uint32_t name = ast.ast.mainToken(node);
       const auto end = std::find(kinds.begin() + name, kinds.end() - 1, TokenKind::KwEndmodule);
-      r.modules.emplace(r.tree.items[i].stableId, Place{firstNode[node.v], node.v, name > 0 ? name - 1 : 0, static_cast<uint32_t>(end - kinds.begin())});
+      r.modules.emplace(r.tree.items[i].stableId, Place{firstNode[node.v], node.v, name > 0 ? name - 1 : 0,
+                                                        static_cast<uint32_t>(end - kinds.begin())});
     }
-    r.fp = r.tree.fingerprint();   // positions excluded: this is the firewall
+    r.fp = r.tree.fingerprint();  // positions excluded: this is the firewall
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
@@ -296,19 +306,22 @@ struct ModuleTextQ {
   using Value = ModuleTextResult;
   static Value compute(QueryDb& db, void* ctx, const QueryKey& key) {
     Impl& s = self(ctx);
-    db.get<AstQ>(s.root.v);   // the places in the item tree are those of this tree
+    db.get<AstQ>(s.root.v);  // the places in the item tree are those of this tree
     const ItemTreeResult& items = db.get<ItemTreeQ>(s.root.v);
     const PpResult& pp = db.get<PreprocessedQ>(s.root.v);
     ModuleTextResult r;
     auto it = items.modules.find(key.a);
-    if (it == items.modules.end()) return r;   // the module no longer exists
+    if (it == items.modules.end()) return r;  // the module no longer exists
     r.exists = true;
     r.at = it->second;
-    r.fp = hashBytes(pp.content.data() + r.at.firstToken, (r.at.lastToken - r.at.firstToken + 1) * sizeof(uint32_t), r.at.node - r.at.firstNode);
+    r.fp = hashBytes(pp.content.data() + r.at.firstToken, (r.at.lastToken - r.at.firstToken + 1) * sizeof(uint32_t),
+                     r.at.node - r.at.firstNode);
     for (const TokenStream::Mark& m : pp.ts.marks) {
       if (m.token > r.at.lastToken) break;
-      const uint32_t inside = m.token >= r.at.firstToken ? m.token - r.at.firstToken + 1 : 0;   // before the module: only the order counts
-      r.fp = hashCombine(hashCombine(r.fp, (uint64_t(m.kind) << 32) | inside), (uint64_t(static_cast<uint32_t>(m.a)) << 32) | static_cast<uint32_t>(m.b));
+      const uint32_t inside =
+          m.token >= r.at.firstToken ? m.token - r.at.firstToken + 1 : 0;  // before the module: only the order counts
+      r.fp = hashCombine(hashCombine(r.fp, (uint64_t(m.kind) << 32) | inside),
+                         (uint64_t(static_cast<uint32_t>(m.a)) << 32) | static_cast<uint32_t>(m.b));
     }
     for (const std::string& t : pp.ts.markTexts) r.fp = hashString(t, r.fp);
     return r;
@@ -335,8 +348,10 @@ struct ModuleHirQ {
     r.exists = true;
     r.hasErrors = sink.hasErrors();
     r.diags = sink.take();
-    bool moves = movable(r.diags, r.at) && !s.options.vpiAccess;   // a call of a VPI application records its line
-    forEachNode(r.module, [&](NodeId& n) { moves = moves && (!n.valid() || n.v == 0 || (n.v >= r.at.firstNode && n.v <= r.at.node)); });
+    bool moves = movable(r.diags, r.at) && !s.options.vpiAccess;  // a call of a VPI application records its line
+    forEachNode(r.module, [&](NodeId& n) {
+      moves = moves && (!n.valid() || n.v == 0 || (n.v >= r.at.firstNode && n.v <= r.at.node));
+    });
     if (!moves) db.get<AstQ>(s.root.v), db.get<PreprocessedQ>(s.root.v);
     r.fp = hashCombine(vams::fingerprint(r.module, s.strings, s.pool), hashInModule(r.diags, r.at));
     return r;
@@ -395,11 +410,14 @@ struct ConstValueQ {
     const ModuleHirResult& h = db.get<ModuleHirQ>(key.a);
     std::vector<ParamOverride> overrides;
     std::span<const uint32_t> env = s.pool.words(InternId(static_cast<uint32_t>(key.b)));
-    for (size_t i = 0; i + 1 < env.size(); i += 2) overrides.push_back(ParamOverride{Symbol(env[i]), s.pool.value(InternId(env[i + 1]))});
+    for (size_t i = 0; i + 1 < env.size(); i += 2)
+      overrides.push_back(ParamOverride{Symbol(env[i]), s.pool.value(InternId(env[i + 1]))});
     ConstValueResult r;
     if (h.exists) evalModuleParams(h.module, s.pool, s.strings, overrides, r.values, r.issues);
     r.fp = r.issues.size();
-    for (const ConstValue& v : r.values) r.fp = hashCombine(r.fp, std::bit_cast<uint64_t>(v.r) ^ static_cast<uint64_t>(v.i) ^ (uint64_t(v.type) << 56) ^ v.s.v);
+    for (const ConstValue& v : r.values)
+      r.fp = hashCombine(r.fp,
+                         std::bit_cast<uint64_t>(v.r) ^ static_cast<uint64_t>(v.i) ^ (uint64_t(v.type) << 56) ^ v.s.v);
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
@@ -423,7 +441,7 @@ struct ElaborateQ {
       if (!db.get<ModuleSigQ>(id).exists) return nullptr;
       return db.untracked([&] { return &hirOf(db, id).module; });
     };
-    std::unordered_map<uint32_t, uint64_t> byName;   // the first module of a name
+    std::unordered_map<uint32_t, uint64_t> byName;  // the first module of a name
     for (const Item& it : items.tree.items)
       if (it.kind == ItemKind::Module) byName.emplace(it.name.v, it.stableId);
     ElabHost host;
@@ -436,7 +454,8 @@ struct ElaborateQ {
         if (it.kind == ItemKind::Module)
           if (const HModule* m = moduleOf(it.stableId)) out.push_back(m);
     };
-    host.paramValues = [&](const HModule& m, InternId env, std::span<const ParamOverride>, std::vector<ConstValue>& values, std::vector<ParamIssue>& issues) {
+    host.paramValues = [&](const HModule& m, InternId env, std::span<const ParamOverride>,
+                           std::vector<ConstValue>& values, std::vector<ParamIssue>& issues) {
       const ConstValueResult& v = db.get<ConstValueQ>(m.stableId, env.v);
       values = v.values;
       issues = v.issues;
@@ -460,11 +479,12 @@ struct ModuleAmirQ {
   using Value = AmirResult;
   static Value compute(QueryDb& db, void* ctx, const QueryKey& key) {
     Impl& s = self(ctx);
-    const ModuleHirResult& h = hirOf(db, key.a);   // the only dependency: one module in, one module out
+    const ModuleHirResult& h = hirOf(db, key.a);  // the only dependency: one module in, one module out
     AmirResult r;
     if (!h.exists || h.hasErrors || s.language == Language::Verilog) return r;
     DiagSink sink(&s.options.diag);
-    lowerModuleToAmir(h.module, astUntracked(db, s.root.v), s.pool, s.strings, sink, r.module, false);   // a run and every output go through the batch pipeline
+    lowerModuleToAmir(h.module, astUntracked(db, s.root.v), s.pool, s.strings, sink, r.module,
+                      false);  // a run and every output go through the batch pipeline
     if (!sink.hasErrors()) runPasses(r.module, s.options.passes, s.strings, sink, &r.passDump);
     r.diags = sink.take();
     r.at = h.at;
@@ -478,9 +498,8 @@ struct ModuleAmirQ {
 // The IR of a module, its diagnostics moved to where the module stands now. (Its `origin`
 // column keeps the old node ids: only lowering and the passes, which run on fresh ones, and
 // the dumps, which do not print them, read a memo's IR.)
-template <class Q>
-const typename Q::Value& irOf(QueryDb& db, uint64_t module) {
-  auto& r = const_cast<typename Q::Value&>(db.get<Q>(module));
+const AmirResult& irOf(QueryDb& db, uint64_t module) {
+  AmirResult& r = const_cast<AmirResult&>(db.get<ModuleAmirQ>(module));
   const Place& now = placeOf(db, module);
   if (moveDiagnosticsTo(r, now)) r.at = now;
   return r;
@@ -501,7 +520,9 @@ bool readFile(const std::string& path, std::string& text) {
 std::string BuildResult::ranSummary() const {
   std::string s;
   for (size_t k = 0; k < kNumQueryKinds; ++k)
-    if (stats.executed[k]) s += (s.empty() ? "" : " ") + std::string(kQueryNames[k]) + (stats.executed[k] > 1 ? "(" + std::to_string(stats.executed[k]) + ")" : "");
+    if (stats.executed[k])
+      s += (s.empty() ? "" : " ") + std::string(kQueryNames[k]) +
+           (stats.executed[k] > 1 ? "(" + std::to_string(stats.executed[k]) + ")" : "");
   return s.empty() ? "nothing" : s;
 }
 uint32_t BuildResult::totalExecuted() const {
@@ -524,16 +545,20 @@ IncrementalSession::IncrementalSession(const Options& options) : impl_(std::make
   s.rootPath = options.inputs[0];
   s.language = languageFor(options, s.rootPath);
   std::string text;
-  if (options.hasSourceText) setSource(s.rootPath, options.sourceText);
-  else if (readFile(s.rootPath, text)) setSource(s.rootPath, std::move(text));
+  if (options.hasSourceText)
+    setSource(s.rootPath, options.sourceText);
+  else if (readFile(s.rootPath, text))
+    setSource(s.rootPath, std::move(text));
 }
 IncrementalSession::~IncrementalSession() = default;
 
 void IncrementalSession::setSource(const std::string& path, std::string text) {
   Impl& s = *impl_;
   FileId f = s.sm.findFile(path);
-  if (f.valid()) s.sm.setText(f, std::move(text));
-  else f = s.sm.addVirtualFile(path, std::move(text));
+  if (f.valid())
+    s.sm.setText(f, std::move(text));
+  else
+    f = s.sm.addVirtualFile(path, std::move(text));
   if (path == s.rootPath) s.root = f;
   s.registerInput(f);
 }
@@ -576,11 +601,15 @@ BuildResult IncrementalSession::build(const RenderOptions& render, bool stopAtHi
     r.errors = 1;
     return r;
   }
-  auto wants = [&](Stage st) { return static_cast<int>(st) <= static_cast<int>(o.stopAfter); };
+  auto wants = [&](Stage st) {
+    return static_cast<int>(st) <= static_cast<int>(o.stopAfter);
+  };
   // No dump of text decrypted from a protected envelope (IEEE 1364-2005 clause 28).
-  auto dumping = [&](std::string_view what) { return o.dump == what && (what == "tokens" || !s.sm.hasProtectedText()); };
+  auto dumping = [&](std::string_view what) {
+    return o.dump == what && (what == "tokens" || !s.sm.hasProtectedText());
+  };
   uint64_t root = s.root.v;
-  DiagSink all;   // diagnostics are replayed from the memos; options were applied when they were produced
+  DiagSink all;  // diagnostics are replayed from the memos; options were applied when they were produced
 
   if (dumping("tokens")) dumpRawTokens(db.get<TokensQ>(root).toks, s.sm, r.output);
   const PpResult* pp = nullptr;
@@ -596,7 +625,9 @@ BuildResult IncrementalSession::build(const RenderOptions& render, bool stopAtHi
     const AstResult& ast = db.get<AstQ>(root);
     all.append(ast.diags);
     if (dumping("ast")) dumpAst(ast.ast, pp->ts, s.sm, r.output);
-    r.hierarchy = stopAtHierarchy && !all.hasErrors() && (s.language != Language::VerilogA || hier::needsFlattening(s.language, ast.ast, pp->ts, s.sm, s.sm.text(s.root)));
+    r.hierarchy = stopAtHierarchy && !all.hasErrors() &&
+                  (s.language != Language::VerilogA ||
+                   hier::needsFlattening(s.language, ast.ast, pp->ts, s.sm, s.sm.text(s.root)));
     if (!all.hasErrors() && wants(Stage::Items) && !r.hierarchy) {
       const ItemTreeResult& items = db.get<ItemTreeQ>(root);
       if (dumping("items")) dumpItemTree(items.tree, s.strings, r.output);
@@ -621,7 +652,7 @@ BuildResult IncrementalSession::build(const RenderOptions& render, bool stopAtHi
       }
       if (!all.hasErrors() && wants(Stage::Lower)) {
         for (uint64_t id : modules) {
-          const AmirResult& a = irOf<ModuleAmirQ>(db, id);
+          const AmirResult& a = irOf(db, id);
           all.append(a.diags);
           r.output += a.passDump;
           if (dumping("amir") && !a.module.body.insts.empty()) printAmir(a.module, s.strings, r.output);
@@ -666,14 +697,15 @@ Watcher::Build Watcher::build() {
     all.errors += r.errors;
     all.warnings += r.warnings;
     all.hierarchy |= r.hierarchy;
-    for (size_t k = 0; k < kNumQueryKinds; ++k) all.stats.executed[k] += r.stats.executed[k], all.stats.reused[k] += r.stats.reused[k];
+    for (size_t k = 0; k < kNumQueryKinds; ++k)
+      all.stats.executed[k] += r.stats.executed[k], all.stats.reused[k] += r.stats.reused[k];
   }
   b.output = all.output;
   b.diagnostics = all.diagnostics;
   b.status = all.errors ? 1 : 0;
   // The queries know flat analog modules. A design with a hierarchy, and every output, is compiled
   // by the batch pipeline, which takes the machine code of each unit that did not change
-  // from the object cache (docs/notes/objcache.md). The files of a Verilog design are one
+  // from the object cache (docs/backend.md). The files of a Verilog design are one
   // compilation unit (a macro of the first is known in the second): the batch pipeline has the say.
   const bool verilog = languageFor(options_, options_.inputs[0]) == Language::Verilog;
   if (verilog || (all.errors == 0 && (options_.emit != EmitKind::None || options_.run || all.hierarchy))) {
@@ -691,8 +723,10 @@ int runWatch(const Options& options, const RenderOptions& render) {
     const double start = nowMs();
     Watcher::Build b = watcher.build();
     const BuildResult& r = b.front;
-    const std::string result = b.compiled ? b.status == 0 ? "compiled" : "not compiled" : std::format("{} error(s), {} warning(s)", r.errors, r.warnings);
-    const std::string status = std::format("[watch] build {}: {} in {:.2f} ms; re-ran: {}; reused: {}\n", build, result, nowMs() - start, r.ranSummary(), r.totalReused());
+    const std::string result = b.compiled ? b.status == 0 ? "compiled" : "not compiled"
+                                          : std::format("{} error(s), {} warning(s)", r.errors, r.warnings);
+    const std::string status = std::format("[watch] build {}: {} in {:.2f} ms; re-ran: {}; reused: {}\n", build, result,
+                                           nowMs() - start, r.ranSummary(), r.totalReused());
     std::fputs(b.output.c_str(), stdout);
     std::fputs(b.diagnostics.c_str(), stderr);
     std::fputs(status.c_str(), stderr);

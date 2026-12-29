@@ -1,5 +1,5 @@
 // A unit's functions as LLVM modules of their own, so that they compile in parallel and are
-// cached one by one (docs/notes/objcache.md).
+// cached one by one (docs/backend.md).
 //
 // The modules are born small: a function moves (its basic blocks, not a copy) into another
 // module of the same context, which gets declarations of what the function uses, and only

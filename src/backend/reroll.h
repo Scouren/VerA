@@ -1,4 +1,4 @@
-// Repeated instances share one kernel (docs/notes/hir-flatten.md, "Emitted code").
+// Repeated instances share one kernel (docs/backend.md, "Repeated cells").
 //
 // A flattened hierarchy is one straight-line body in which the same few computations stand
 // thousands of times, each on other nets and parameters. This finds them: the body is cut
@@ -102,7 +102,7 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
 size_t rollSize(const AmirModule& m);  // bodySize and the flows
 // Whether the kernels over tables of `lanes` components at a time are as fast as the straight-line ones: the size times the
 // lanes filled is 2,000, and filled are two thirds of the lanes, or from 4,096 instructions on, where straight-line code is
-// slow, one half (docs/notes/hierarchy.md has the measurements).
+// slow, one half (docs/backend.md has the measurements).
 bool worthRolling(const RollPlan& plan, size_t size, uint32_t lanes);
 // Null when the body is no repetition: then the straight-line code is the smaller one.
 // `always`: a plan whatever its worth (tests).

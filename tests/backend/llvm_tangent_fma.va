@@ -3,7 +3,7 @@
 //@ args: --target-cpu=x86-64-v3
 // Nothing is contracted: neither the model's arithmetic nor a derivative's gets LLVM's
 // `contract` flag or a fused multiply-add of the emitter's, on a CPU that has it. So every
-// kernel computes the same bits, on every CPU and with every LLVM (docs/notes/mathlib.md M2;
+// kernel computes the same bits, on every CPU and with every LLVM (docs/backend.md M2;
 // unittests/test_math.cpp compares them).
 `include "disciplines.vams"
 module fma(a, b);

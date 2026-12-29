@@ -4,7 +4,7 @@
  *   hipcc launch_hip.c -I <vamsc>/runtime -ldl -lm -o launch_hip
  *   ./launch_hip ./libmodel.so [instances]
  *
- * NOT RUN BY ITS AUTHORS: no AMD GPU and no ROCm were available (docs/notes/gpu.md). */
+ * NOT RUN BY ITS AUTHORS: no AMD GPU and no ROCm were available (docs/gpu/README.md). */
 #include <hip/hip_runtime_api.h>
 
 #include "launch_common.h"

@@ -1,150 +1,103 @@
 #!/bin/sh
-# Builds everything with a C++23 compiler, a C compiler and the LLVM shared library, and
-# no CMake. The CMake build is the normal route; this shows exactly what a build is.
+# Builds the compiler and its run-time libraries without CMake: a C++23 compiler, a C compiler
+# and the LLVM shared library are all it takes. For work on vamsc use CMake (./check.sh).
 #
-#   CXX=g++ ./build.sh                 output in build-plain/
-#   LLVM_LIB=/path/libLLVM.so ./build.sh
+#   ./build.sh                                  build-plain/vamsc
+#   CXX=clang++ CC=clang OPT=-O1 ./build.sh     another compiler, another optimisation level
+#   LLVM_LIB=/path/libLLVM.so ./build.sh        this LLVM (version 18 or newer)
+#   LLVM_INCLUDE=/path/include ./build.sh       ... and its headers (default: none, our own declarations)
+#
+# A second run compiles again what is older than its source, and everything after a change of a header.
 set -e
 cd "$(dirname "$0")"
+root=$(pwd)
+out=build-plain
 CXX=${CXX:-c++}
 CC=${CC:-cc}
-out=build-plain
+OPT=${OPT:--O2}
+jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 mkdir -p "$out/gen" "$out/obj"
-FLAGS="-std=c++23 -O2 -Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type -Iinclude -Iruntime -I$out/gen -pthread"
+x86=$(case "$(uname -m)" in x86_64 | amd64) echo yes ;; esac)
 
-# The LLVM shared library (C API, version 18 or newer).
-headers=""
-if [ -z "$LLVM_LIB" ]; then
-  for config in llvm-config-23 llvm-config-22 llvm-config-21 llvm-config-20 llvm-config-19 llvm-config-18 llvm-config; do
-    if command -v $config > /dev/null 2>&1; then
-      major=$($config --version | cut -d. -f1)
-      for candidate in "$($config --libdir)/libLLVM-$major.so" "$($config --libdir)/libLLVM.so" "$($config --libdir)/libLLVM.so.1"; do
-        if [ -e "$candidate" ]; then LLVM_LIB=$candidate; break; fi
-      done
-      inc=$($config --includedir)
-      if [ -e "$inc/llvm-c/Core.h" ]; then headers=$inc; fi   # of the library found above, by the same llvm-config
-      break
-    fi
+for config in llvm-config-23 llvm-config-22 llvm-config-21 llvm-config-20 llvm-config-19 llvm-config-18 llvm-config; do
+  [ -z "$LLVM_LIB" ] || break
+  command -v $config > /dev/null 2>&1 || continue
+  for name in "libLLVM-$($config --version | cut -d. -f1).so" libLLVM.so libLLVM.so.1; do
+    [ -n "$LLVM_LIB" ] || [ ! -e "$($config --libdir)/$name" ] || LLVM_LIB=$($config --libdir)/$name
   done
-fi
-if [ -z "$LLVM_LIB" ]; then echo "build.sh: cannot find libLLVM; set LLVM_LIB=/path/to/libLLVM.so"; exit 1; fi
-# The library's own headers or none: another version's name other opcodes (include/vams/backend/llvm_c.h).
-if [ -n "$headers" ]; then FLAGS="$FLAGS -isystem $headers"; else FLAGS="$FLAGS -DVAMS_LLVM_FORCE_DECLS"; fi
-echo "LLVM: $LLVM_LIB, headers: ${headers:-none (own declarations)}"
+done
+if [ -z "$LLVM_LIB" ]; then echo "build.sh: no libLLVM found; set LLVM_LIB=/path/to/libLLVM.so"; exit 1; fi
+if [ -n "$LLVM_INCLUDE" ]; then llvm="-isystem $LLVM_INCLUDE"; else llvm="-DVAMS_LLVM_FORCE_DECLS"; fi
+echo "LLVM: $LLVM_LIB, headers: ${LLVM_INCLUDE:-our own declarations}"
 
-# 1. the build-time generator, then the generated include
-$CXX -std=c++23 -O1 -o "$out/embed_docs" tools/gen/embed_docs.cpp
+# compile NAME SOURCE FLAGS...: a line of $out/jobs, unless $out/obj/NAME.o is up to date.
+newest=$(ls -t $(find include src runtime -name '*.h' -o -name '*.def' -o -name '*.inc') docs/diag/*.md build.sh | head -1)
+: > "$out/jobs"
+compile() {
+  object=$out/obj/$1.o
+  source=$2
+  shift 2
+  if [ -e "$object" ] && [ "$object" -nt "$source" ] && [ "$object" -nt "$newest" ]; then return 0; fi
+  case "$source" in
+    *.c) compiler="$CC -std=c11 -D_POSIX_C_SOURCE=200809L" ;;
+    *) compiler="$CXX -std=c++23" ;;
+  esac
+  echo "echo '  $source' && $compiler $OPT -fPIC -pthread -Iinclude -Iruntime -I$out/gen $* -c $source -o $object" >> "$out/jobs"
+}
+objects() { for name in "$@"; do echo "$out/obj/$name.o"; done; }
+archive() { rm -f "$out/lib$1.a"; library=$1; shift; ar rcs "$out/lib$library.a" $(objects "$@"); }
+name_of() { echo "$1" | sed 's|\.[a-z]*$||; s|/|_|g'; }
+
+# The long explanations of the diagnostics become a source file.
+$CXX -std=c++23 -o "$out/embed_docs" tools/gen/embed_docs.cpp
 "$out/embed_docs" docs/diag "$out/gen/vams_diag_explain.inc"
 
-# 2. the SIMD kernels: the same source once per instruction set (see src/simd/dispatch.cpp)
-objs=""
-simdobjs=""
-simd_defs=""
-kernel() {   # name, flags...
-  name=$1; shift
-  obj="$out/obj/simd_kernels_$name.o"
-  if $CXX $FLAGS -fPIC "$@" -DVAMS_SIMD_VARIANT=$name -c src/simd/kernels.cpp -o "$obj" 2> "$out/simd_$name.log"; then
-    objs="$objs $obj"
-    simdobjs="$simdobjs $obj"
-    simd_defs="$simd_defs -DVAMS_SIMD_HAVE_$(echo $name | tr a-z A-Z)"
-  else
-    echo "  (the $name kernels do not compile with this compiler; skipped)"
-  fi
-}
-case "$(uname -m)" in
-  x86_64|amd64)
-    kernel sse2
-    kernel avx2 -mavx2 -mbmi -mbmi2 -mpopcnt
-    kernel avx512 -mavx512f -mavx512bw -mavx512vl -mavx512dq -mbmi -mbmi2 -mpopcnt ;;
-  *) kernel native ;;
-esac
+# The SIMD kernels, once per instruction set (src/simd/dispatch.cpp chooses one at start-up).
+if [ -n "$x86" ]; then variants="sse2 avx2"; else variants=native; fi
+have=""
+for variant in $variants; do
+  flags=$([ $variant != avx2 ] || echo "-mavx2 -mbmi -mbmi2 -mpopcnt")
+  compile "simd_$variant" src/simd/kernels.cpp $flags "-DVAMS_SIMD_VARIANT=$variant"
+  have="$have -DVAMS_SIMD_HAVE_$(echo $variant | tr a-z A-Z)"
+done
 
-# 3. the library
-# An object is compiled again when its source, or any header, is newer than it (the
-# headers are not tracked per source: a changed header recompiles the library).
-vpiobjs=""
-newest_header=$(find include src runtime -name '*.h' -newer "$out/stamp" 2>/dev/null | head -1)
-[ -f "$out/stamp" ] || newest_header=all
-for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort); do
-  obj="$out/obj/$(echo "$src" | tr '/' '_').o"
-  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ -n "$newest_header" ]; then
-    echo "  $src"
-    $CXX $FLAGS -Iruntime $simd_defs -DVAMS_RUNTIME_DIR="\"$(pwd)/$out\"" -c "$src" -o "$obj"
-  fi
-  objs="$objs $obj"
-  case "$src" in
-    src/backend/*|src/rtlil/*|src/sim/*|src/dig/*|src/driver/compilation.cpp|src/driver/session.cpp) ;;
-    *) vpiobjs="$vpiobjs $obj" ;;
+# Every other file once. Which library it goes into: CMakeLists.txt says what each one is.
+exact="-O2 -ffp-contract=off -fno-math-errno -fno-trapping-math -fvisibility=hidden"   # the math functions: the same bits everywhere
+sim="" dig="" front="" back=""
+for source in $(find src -name '*.cpp' ! -path src/simd/kernels.cpp | sort); do
+  name=$(name_of "$source")
+  case "$source" in
+    src/gm/gm_fma.cpp) compile "$name" "$source" $exact ${x86:+-mavx2 -mfma} ;;
+    src/gm/*) compile "$name" "$source" $exact ;;
+    src/simd/dispatch.cpp) compile "$name" "$source" $have ;;
+    src/backend/link.cpp) compile "$name" "$source" $llvm "-DVAMS_RUNTIME_DIR='\"$root/$out\"'" ;;
+    *) compile "$name" "$source" $llvm ;;
+  esac
+  case "$source" in
+    src/gm/*) ;;
+    src/sim/* | src/base/logic.cpp) sim="$sim $name" ;;
+    src/dig/* | src/elab/design.cpp | src/elab/eval.cpp | src/elab/systf.cpp | src/simd/dispatch.cpp) dig="$dig $name" ;;
+    src/backend/* | src/rtlil/* | src/driver/compilation.cpp | src/driver/emit.cpp | src/driver/output.cpp | src/driver/session.cpp) back="$back $name" ;;
+    *) front="$front $name" ;;
   esac
 done
-# the compiler without its back end, for programs that take VPI applications
-rm -f "$out/libvamsvpi.a"
-ar rcs "$out/libvamsvpi.a" $vpiobjs
-
-touch "$out/stamp"
-
-# 4. the runtime linked into generated executables
-$CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L -c runtime/vams_main.c -o "$out/obj/vams_main.o"
-rm -f "$out/libvamsrt.a"
-ar rcs "$out/libvamsrt.a" "$out/obj/vams_main.o"
-
-# the math functions and the thread pool: members of both run-time archives (CMakeLists.txt says why these flags)
-GM_FLAGS="-O2 -ffp-contract=off -fno-math-errno -fno-trapping-math -fno-exceptions -fno-rtti -fno-stack-protector"
-case "$(uname -m)" in x86_64|amd64) fma="-mavx2 -mfma" ;; *) fma="" ;; esac
-$CXX -std=c++23 $GM_FLAGS -Iruntime -fPIC -fvisibility=hidden -c src/gm/gm.cpp -o "$out/obj/pic_gm.o"
-$CXX -std=c++23 $GM_FLAGS $fma -Iruntime -fPIC -fvisibility=hidden -c src/gm/gm_fma.cpp -o "$out/obj/pic_gm_fma.o"
-$CC -std=c11 -O2 -fPIC -fvisibility=hidden -D_POSIX_C_SOURCE=200809L -c runtime/vams_pool.c -o "$out/obj/vams_pool.o"
-$CXX $FLAGS -fPIC -c src/base/logic.cpp -o "$out/obj/pic_logic.o"
-sharedobjs="$out/obj/pic_gm.o $out/obj/pic_gm_fma.o $out/obj/vams_pool.o"
-
-# 4a. the run-time library of analog operators and system tasks (position-independent: it
-# goes into shared libraries too), and the testbench runner of executables
-simobjs=""
-for src in src/sim/*.cpp; do
-  obj="$out/obj/pic_$(basename "$src" .cpp).o"
-  $CXX $FLAGS -Iruntime -fPIC -c "$src" -o "$obj"
-  simobjs="$simobjs $obj"
+for source in runtime/*.c runtime/*.cpp; do
+  hidden=$(case "$source" in *.c) echo -fvisibility=hidden ;; esac)
+  compile "$(name_of "$source")" "$source" $hidden
 done
-rm -f "$out/libvamssim.a" "$out/libvamstb.a"
-ar rcs "$out/libvamssim.a" $simobjs $sharedobjs "$out/obj/pic_logic.o"
-$CXX $FLAGS -Iruntime -c runtime/vams_tb.cpp -o "$out/obj/vams_tb.o"
-$CXX $FLAGS -Iruntime -c runtime/vams_tb_lib.cpp -o "$out/obj/vams_tb_lib.o"
-ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o" "$out/obj/vams_tb_lib.o"
-# the digital kernel (vams/dig/kernel.h: the one `vamsc --run` runs) and the entries of
-# compiled digital programs (runtime/vams_dig.h), position-independent
-digobjs=""
-for src in src/dig/*.cpp src/elab/design.cpp src/elab/eval.cpp src/elab/systf.cpp src/base/logic.cpp src/simd/dispatch.cpp \
-           runtime/vams_dig_main.cpp runtime/vams_dig_program.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp; do
-  obj="$out/obj/dig_$(echo "$src" | tr '/' '_').o"
-  $CXX $FLAGS -Iruntime -fPIC $simd_defs -c "$src" -o "$obj"
-  digobjs="$digobjs $obj"
-done
-digobjs="$digobjs $simdobjs"   # the interner's hash
-rm -f "$out/libvamsdig.a"
-ar rcs "$out/libvamsdig.a" $digobjs
+compile tools_vamsc tools/vamsc/main.cpp "-DVAMS_STDLIB_DIR='\"$root/stdlib\"'"
+tr '\n' '\0' < "$out/jobs" | xargs -0 -n 1 -P "$jobs" sh -c
 
-# 4b. the OSDI callbacks linked into `--emit=osdi` libraries, and the test host for them
-$CC -std=c11 -O2 -fPIC -fvisibility=hidden -c runtime/vams_osdi.c -o "$out/obj/vams_osdi.o"
-rm -f "$out/libvamsosdi.a"
-ar rcs "$out/libvamsosdi.a" "$out/obj/vams_osdi.o"
-$CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L tests/host/osdi_host.c -o "$out/vamsc-osdi-host" -ldl -lm
-# 4c. the device contract linked into every library and program, and its C test host
-devobjs=""
-for part in device owned limit calls batch; do
-  $CC -std=c11 -O2 -fPIC -fvisibility=hidden -D_POSIX_C_SOURCE=200809L -Iruntime -c "runtime/vams_$part.c" -o "$out/obj/vams_$part.o"
-  devobjs="$devobjs $out/obj/vams_$part.o"
-done
-rm -f "$out/libvamsdev.a"
-ar rcs "$out/libvamsdev.a" $devobjs $sharedobjs
-$CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L tests/host/contract_host.c -o "$out/vamsc-contract-host" -ldl -lm
-
-# 5. the tools
-LIBS="$LLVM_LIB -Wl,-rpath,$(dirname "$LLVM_LIB")"
-# VPI applications (--vpi) resolve the vpi_* routines from the program that loads them.
-VPI_EXPORT="-Wl,--dynamic-list=src/vpi/vpi.dynlist -ldl"
-$CXX $FLAGS -DVAMS_STDLIB_DIR="\"$(pwd)/stdlib\"" tools/vamsc/main.cpp $objs $LIBS $VPI_EXPORT -o "$out/vamsc"
-$CXX $FLAGS -DVAMS_OSDI_HOST="\"$(pwd)/$out/vamsc-osdi-host\"" -DVAMS_VAMSC="\"$(pwd)/$out/vamsc\"" tools/vamsc-test/main.cpp $objs $LIBS $VPI_EXPORT -o "$out/vamsc-test"
-$CXX $FLAGS tools/vamsc-bench/*.cpp $objs $LIBS -o "$out/vamsc-bench"
-$CXX $FLAGS -DVAMS_CONTRACT_HOST="\"$(pwd)/$out/vamsc-contract-host\"" unittests/*.cpp $objs $LIBS -o "$out/vamsc-unittests"
-$CXX $FLAGS -DVAMS_FUZZ_STANDALONE tests/fuzz/fuzz_frontend.cpp $objs $LIBS -o "$out/vamsc-fuzz-smoke"
-echo "built: $out/vamsc  $out/vamsc-test  $out/vamsc-unittests  $out/vamsc-fuzz-smoke  $out/vamsc-bench  $out/libvamsrt.a  $out/libvamsosdi.a  $out/libvamsdev.a  $out/vamsc-osdi-host  $out/vamsc-contract-host"
+for variant in $variants; do dig="$dig simd_$variant"; done
+for part in lib main mixed program; do dig="$dig runtime_vams_dig_$part"; done
+shared="src_gm_gm src_gm_gm_fma runtime_vams_pool"   # in both archives a generated library links
+archive vamsrt runtime_vams_main
+archive vamssim $sim $shared
+archive vamstb runtime_vams_tb runtime_vams_tb_lib
+archive vamsdig $dig
+archive vamsosdi runtime_vams_osdi
+archive vamsdev runtime_vams_device runtime_vams_owned runtime_vams_limit runtime_vams_calls runtime_vams_batch $shared
+archive vamsvpi $front
+$CXX $OPT -pthread -o "$out/vamsc" $(objects tools_vamsc $back) "$out/libvamsvpi.a" "$out/libvamsdig.a" "$out/libvamssim.a" \
+  "$LLVM_LIB" "-Wl,-rpath,$(dirname "$LLVM_LIB")" -Wl,--dynamic-list=src/vpi/vpi.dynlist -ldl
+echo "built: $out/vamsc"

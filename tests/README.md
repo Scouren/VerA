@@ -1,51 +1,44 @@
-# The test area
+# Tests
 
-Every part of the compiler has a place here where it can be tested on its own. After any
-change to the compiler, run everything with one command from the project root:
+Run everything with one command from the project root after a change to the compiler:
 
-    ./check.sh --dev           # -O1 build in build-dev/: build, unit tests, all suites, exe/lib/osdi vs --run,
-                               # RTLIL check, fuzz smoke, benchmark (the gate before every commit)
-    ./check.sh                 # the same with the Release build in build/
-    ./check.sh --sanitize      # the same under AddressSanitizer + UBSan
-    ./check.sh --sanitize-quick   # two minutes of it: after a change to src/dig, src/run, src/pp, src/elab, src/vpi, runtime
-    ./check.sh --bless         # accept the current output as the new expectation (combine with --dev)
+    ./check.sh --dev              # an -O1 build in build-dev/ (the check before a commit)
+    ./check.sh                    # the Release build in build/
+    ./check.sh --sanitize         # under AddressSanitizer and UndefinedBehaviorSanitizer
+    ./check.sh --sanitize-quick   # two minutes of it: for a change to the simulator, the preprocessor or the VPI
+    ./check.sh --bless            # accept the current output as the new expectation (also with --dev)
 
-Today that is 199 unit tests; 359 data-driven tests in 19 suites (8 of them the `cases` files of `lrm/`, about 590 programs; for the rest: 258 source files and 6
-incremental scripts, a revision counting as a test: 131 golden, 55 UI, 25 FileCheck, 14
-numeric, 46 `backend`, 34 `osdi`, 7 `run`, 22 `vpi`, 6 incremental); the comparison of
-every testbench through `--run`, the executable and both libraries (159 sources, 6 known
-differences, 43 that only compile); the RTLIL checker over the 16 tests of `rtlil/` and
-60 generated designs; and the fuzz smoke run (265 seeds in 3 languages and 3,000 mutated
-inputs). The RTLIL step needs `python3` and is skipped without it; `backend`, `osdi`,
-`run` and `vpi` tests are skipped (not failed) without a `cc` to link with. The
-conformance suite is not part of `check.sh` (it needs a checkout of the suite): see
-[Conformance](#conformance) below.
+It ends with the slowest steps; `build*/check-times` has the seconds of all. A step that needs a program
+that is not installed (`python3`, `cc`, ngspice, Yosys) is skipped and says so. The conformance suite is
+not part of it: see [below](#conformance).
 
-| Suite | Tests this stage | How it is checked |
+| Directory | What a file in it checks | How |
 |---|---|---|
-| `unittests/` (next to `tests/`) | arena, SoA tables, interners, compile-time tables, source manager, token tables, query engine, dataflow, IR builder/verifier, the simplifier's exactness, option parsing, sessions; four-state vectors and their formats (`test_logic.cpp`, `test_logic_format.cpp`), the display formatter (`test_format.cpp`), the reference interpreter and the testbench reader (`test_machine.cpp`), protected envelopes and their cryptography (`test_protect.cpp`), the RTLIL emitter (`test_rtlil.cpp`), libraries through `dlopen`, the node-form plan, the OSDI layout, the device contract through its C host (`test_backend.cpp`) | C++ `TEST` / `CHECK` |
-| `lexer/` | tokens, lexical errors | golden `--dump=tokens`, UI |
-| `preproc/` | macros, conditionals, includes, keyword sets, language modes, protected envelopes | golden `--dump=pp` (shows macro provenance), UI |
-| `parser/` | every syntax node, precedence, error recovery, language gating | golden `--dump=ast`, UI |
-| `sema/` | name resolution, typing, access functions, contexts, the analog language's rules, back-traces | UI + rendered `.stderr` |
-| `consteval/` | parameter evaluation, ranges, elaboration and overrides | golden `--dump=consts` / `--dump=elab`, UI |
-| `hier/` | hierarchy flattening, paramsets, SPICE netlists, node aliases, `$simprobe` | golden `--dump=flat`, transcripts, UI |
-| `mixed/` | the mixed-signal split, connect-module insertion, four-state reads, `wreal`, driver access, the rules of the two contexts | transcripts of `--run`, UI |
-| `lrm/` | the rules of the Verilog-AMS LRM clause by clause: many small programs per file, legal ones that check themselves against the rule or a closed form, illegal ones with the code of their diagnostic (docs/conformance/vams-audit.md) | `cases` |
-| `hir/` | typed HIR, the item tree | FileCheck on `--dump=hir`, golden `--dump=items` |
-| `amir/` | analog lowering, each pass, `--dump-after` | FileCheck on `--dump=amir` |
-| `autodiff/` | the Jacobian from the autodiff pass | numeric: against finite differences; `backend` |
-| `backend/` | the LLVM back end: the kernel dump (blocks, the node form with binding times), LLVM IR, the kernels under every code-generation option (`point_*.va`, `cfg_operators.va`, `simt_*.va`), OSDI libraries (`osdi_*.va`), compiled Verilog programs (`digital_*.v`) | golden, FileCheck, `backend`, `osdi`, `run` |
-| `diff/` | the back end on more models | `backend`; `run_external.sh` vs other compilers (never run: OpenVAF is not installed) |
-| `run/` | the references: analog `//!` testbenches (display tasks, events, analog operators, filters, functions, branch flows, retained variables, strings and files, random numbers, ac, noise claims, `$table_model`, ...), Verilog designs on the digital simulator (`*.v`) | golden: the transcript of `vamsc --run`, `<name>.out.golden`; UI for refusals |
-| `vpi/` | VPI applications against digital, analog and mixed designs | `vpi`: the application built with `cc`, run in `vamsc --run --vpi=`, its output golden |
-| `rtlil/` | the Yosys RTLIL output (`--emit=rtlil`) and its refusals | golden (`<name>.out.golden`); then `tools/rtlil_check.py` reads every golden back, checks its structure and simulates it beside `--run`; Yosys where it is installed |
-| `host/` | not a suite: `osdi_host.c` (`build/vamsc-osdi-host`, run by `check: osdi`), `contract_host.c` (`build/vamsc-contract-host`), and its inputs: `*.cva` (Verilog-A) and `*.cv` (Verilog) with `*.expected` goldens, run by the unit test `the_device_contract_serves_a_c_host` | `//@ host[NAME]: ARGS` lines, golden |
-| `incremental/` | which queries re-run after an edit | multi-step `.inc` scripts |
-| `driver/` | CLI flags, JSON schema, exit codes | golden |
-| `fuzz/` | the whole compiler on arbitrary bytes | must not crash; trees and IR must verify |
-| `bench/` | throughput and memory per stage | `vamsc-bench`; `check.sh` compares with `tests/bench/baseline.txt` when that file exists (it does not today) |
-| `exe_vs_run.known` | not a suite: the sources whose compiled routes are known to print something else than `vamsc --run`, with the reason | read by `vamsc-test --exe-vs-run` |
+| `lexer/` | tokens, lexical errors | `--dump=tokens`, diagnostics |
+| `preproc/` | macros, conditionals, includes, keyword sets, language modes, protected envelopes | `--dump=pp`, diagnostics |
+| `parser/` | every syntax node, precedence, error recovery | `--dump=ast`, diagnostics |
+| `sema/` | names, types, access functions, contexts | diagnostics with their rendered text |
+| `consteval/` | parameter values, ranges, elaboration and overrides | `--dump=consts`, `--dump=elab`, diagnostics |
+| `hir/` | the typed tree and the item tree that queries depend on | `--dump=hir`, `--dump=items` |
+| `hier/` | flattening of analog hierarchies, paramsets, SPICE netlists, aliases | `--dump=flat`, transcripts |
+| `amir/` | the analog IR: lowering and every pass | FileCheck on `--dump=amir` |
+| `autodiff/` | derivatives | finite differences; the back end |
+| `backend/` | the LLVM back end: kernels under every code-generation option (`point_*`, `cfg_*`, `simt_*`), LLVM IR (`llvm_*`), OSDI libraries (`osdi_*`), compiled Verilog (`digital_*`) | the interpreter; FileCheck; goldens |
+| `run/` | what a design prints: analog testbenches (`.va`), Verilog (`.v`), mixed ones | transcript of `vamsc --run`, compared again with every compiled route |
+| `mixed/` | the split of a mixed design, connect modules, `wreal`, driver access | transcripts, diagnostics |
+| `lrm/` | the LRM and IEEE 1364 clause by clause: many small programs to a file, each checks itself | `cases` |
+| `vpi/` | VPI applications beside digital, analog and mixed designs | the application is built with `cc` and run |
+| `rtlil/` | `--emit=rtlil` and its refusals | goldens; `tools/rtlil_check.py` simulates them beside `--run`; Yosys |
+| `host/` | the C hosts of the contract and OSDI libraries, with inputs `*.cva`, `*.cv` | the unit test `the_device_contract_serves_a_c_host` |
+| `incremental/` | which queries run again after an edit | scripts, `.inc` |
+| `driver/` | output formats, exit codes (the options themselves: `unittests/test_driver.cpp`) | goldens |
+| `fuzz/` | arbitrary bytes | must not crash |
+| `bench/` | the designs and counts of the speed gate | `vamsc-bench`, `tools/digital_speed.py`; its README |
+| `exe_vs_run.known`, `lrm/routes.known` | the sources whose compiled routes are known to differ from `--run`, with the reason | the check fails too when one agrees again |
+
+`unittests/` tests what a source file cannot reach: containers, SIMD kernels, query engine, IR verifier,
+linear solver, formats, option parsing, libraries through `dlopen`, the VPI of a compiled program. One
+`TEST` per behaviour, named as a sentence; `vamsc-unittests NAME` runs the ones that contain NAME.
 
 All data-driven suites are run by one binary, `vamsc-test`, which links the compiler as a
 library (no compiler process is spawned per test; the `backend`, `osdi`, `run` and `vpi`
@@ -171,7 +164,7 @@ The host's arguments for a golden run: its standard output must equal
 `<name>.osdi.golden`, and `//@ exit:` is the host's status (3: a setup call reported an
 error). A refusal of `--emit=osdi` itself is an ordinary UI test with
 `//@ args: --emit=osdi`. This shows that a library is self-consistent and computes the
-reference's numbers; it cannot show that a simulator loads it (none is installed here).
+reference's numbers; that a simulator loads it is checked by `tools/osdi_ac.py` where ngspice is installed.
 
 **Run** (`check: run`). The real driver builds an executable with the test's `//@ args:`,
 runs it with the `//@ run:` arguments, and compares its output with `<stem>.run.golden`;
@@ -273,7 +266,7 @@ in this tree and not part of `check.sh`; `tools/conformance/` runs vamsc against
 checkout of it:
 
     python3 tools/conformance/run.py --vamsc build-dev/vamsc --suite <checkout> \
-            --tsv /tmp/me.tsv --compare docs/conformance/baseline.tsv   # exit 1 on a regression
+            --tsv me.tsv --compare docs/conformance/baseline.tsv   # exit 1 on a regression
     python3 tools/conformance/run.py ... --filter ch04_expressions      # one chapter
     python3 tools/conformance/run.py ... --compare-via --via=exe        # compiled programs against --run
     python3 tools/conformance/run.py ... --vpi-apps --filter verilog/pli    # the suite's VPI applications (opt-in)
@@ -286,11 +279,9 @@ refuses it and accepts the legal twin it names. `--via=exe|lib|osdi` judges the 
 fixtures through a compiled route instead, and `--compare-via` lists the fixtures whose
 verdict differs from `--run`'s (`--known` takes the lists in
 `tools/conformance/known_via_*.txt`). Compare runs by fixture name (`--compare`), never by
-count, and do not edit `docs/conformance/baseline.tsv` or `gaps.tsv` in a branch: the
-main session regenerates them. The score, the verdicts and the gap list are explained in
-`docs/conformance/README.md`; README.md, "Conformance suite", says what the score does and
-does not measure. The current baseline: Verilog-A 1,849 of 2,065, Verilog 1,193 of 1,274,
-Verilog-AMS 667 of 739.
+count; `docs/conformance/baseline.tsv` and `gaps.tsv` are written by `run.py` and `report.py`,
+not by hand. The score, the verdicts and the gap list are explained in
+`docs/conformance/README.md`.
 
 ## Checklist for a change to the compiler
 

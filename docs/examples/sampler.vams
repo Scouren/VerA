@@ -1,0 +1,21 @@
+// An RC low pass whose output a digital process samples: both languages in one module.
+`include "disciplines.vams"
+`timescale 1ns / 1ps
+module sampler(in);
+  inout in;
+  electrical in, out;
+  parameter real tau = 10n from (0:inf);
+  reg clk = 0;
+  integer code = 0;
+  analog I(out) <+ (V(out) - V(in)) + tau * ddt(V(out));
+  always #10 clk = ~clk;
+  always @(posedge clk) begin
+    code = V(out) * 100;
+    $display("t = %0d ns: out = %0d %%", $time, code);
+  end
+endmodule
+//! wave V(in) = 0, 1, 1
+//! time 0, 0.1n, 60n
+//! tolerance reltol=1e-4
+//! solve
+//! print none

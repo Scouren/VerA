@@ -1,4 +1,4 @@
-// Verilog-AMS mixed-signal designs (LRM chapter 7, 8): docs/notes/mixed.md.
+// Verilog-AMS mixed-signal designs (LRM chapter 7, 8): docs/mixed.md.
 //
 // A design with digital behaviour (processes, continuous assignments, primitives) and
 // analog behaviour is split, right after parsing, into two programs of the same source

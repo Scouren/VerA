@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Published compact models through vamsc, OpenVAF-reloaded and ngspice.
 
-    tools/real_models.py --vamsc build/vamsc --ext /home/claude/ext --openvaf-src <checkout>
+    tools/real_models.py --vamsc build/vamsc --ext <programs> --openvaf-src <checkout>
                          [--models psp103,bsim4] [--stages compile,devices,ngspice] [--tsv FILE] [--keep DIR]
 
 Three stages, each skipped where its programs are missing:
@@ -14,7 +14,7 @@ Three stages, each skipped where its programs are missing:
             deviation of the curves and the Newton iterations of each
 
 The models are not part of vamsc: they are read where they are (--openvaf-src, --ext), and
-everything written goes to --keep (default: <ext>/rm). docs/notes/real-models.md has the results.
+everything written goes to --keep (default: <ext>/rm). docs/osdi.md has the results.
 Only the Python standard library is used.
 """
 import argparse
@@ -109,7 +109,7 @@ MODELS = [
 
 
 # What openvaf-r 25.x does its own way, written so that it does what the model says; the copies go
-# below --keep. docs/notes/real-models.md explains each.
+# below --keep. docs/osdi.md explains each.
 REWRITES = [
     # $vt with the constants of 2010; vamsc and disciplines.vams have those of 2018
     (r"\$vt\b(?:\s*\(\s*([^()]*)\))?", lambda m: "(1.380649e-23/1.602176634e-19*(%s))" % (m.group(1) or "$temperature")),
@@ -323,8 +323,8 @@ def table(paths):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--vamsc", default=os.path.join(ROOT, "build", "vamsc"))
-    ap.add_argument("--ext", default="/home/claude/ext", help="directory with openvaf04/, openvaf05/, ngspice/, ngspice-47/")
-    ap.add_argument("--openvaf-src", default="/home/claude/openvaf/openvaf-reloaded")
+    ap.add_argument("--ext", help="a directory with openvaf04/, openvaf05/, ngspice/ and ngspice-47/")
+    ap.add_argument("--openvaf-src", help="a checkout of OpenVAF-reloaded: its integration_tests/ has the models")
     ap.add_argument("--reference", default="05", choices=["04", "05"], help="which openvaf-r")
     ap.add_argument("--models", default="")
     ap.add_argument("--stages", default="compile,devices,ngspice")
@@ -332,11 +332,13 @@ def main():
     ap.add_argument("--vary", default="30", help="cards with varied parameters")
     ap.add_argument("--keep", default="")
     ap.add_argument("--tsv", default="")
-    ap.add_argument("--from-tsv", default="", help="only print the table of docs/notes/real-models.md from earlier --tsv files (a later one overrides columns)")
+    ap.add_argument("--from-tsv", default="", help="only print the table of docs/osdi.md from earlier --tsv files (a later one overrides columns)")
     ap.add_argument("--flags", default="", help="more vamsc options")
     a = ap.parse_args()
     if a.from_tsv:
         return table(a.from_tsv)
+    if not a.ext or not a.openvaf_src:
+        ap.error("--ext and --openvaf-src are needed")
     keep = a.keep or os.path.join(a.ext, "rm")
     ours, theirs, work = os.path.join(keep, "ours"), os.path.join(keep, "v" + a.reference), os.path.join(keep, "work")
     theirs += "r"   # r: of the rewritten sources

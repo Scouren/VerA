@@ -1,7 +1,7 @@
 // The order of the instructions of a compact model's kernel, after LLVM's passes and before its code
 // generation (llvm_compile.cpp). Why: such a kernel waits for results, not for instructions. LLVM keeps
 // the order of the source and schedules inside a block between two calls; what could run in parallel
-// stands further apart than the processor looks ahead (docs/notes/order.md, with the measurements).
+// stands further apart than the processor looks ahead (docs/backend.md, with the measurements).
 //
 // What it does. Whatever has no effect may stand in any block that dominates its uses and is dominated by its
 // operands: it moves up over a branch, or down to where it is needed. The blocks are filled one after the

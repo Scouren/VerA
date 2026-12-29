@@ -302,7 +302,7 @@ module m(p); inout p; electrical p; real x; analog begin V(p)<+0; @(initial_step
 
 //= files2 ok -x verilog-a
 //! solve
-module m(p); inout p; electrical p; integer f,a,b,c,r,pos; string s; analog begin V(p)<+0; @(initial_step) begin f=$fopen("/tmp/ams_f2.txt","w+"); $fwrite(f,"12 abc\n7f 3.5\n"); r=$fseek(f,0,0); r=$fscanf(f,"%d %s",a,s); `C("n",r,2,0) `C("a",a,12,0) `C("s",s=="abc",1,0) pos=$ftell(f); `C("pos",pos,6,0) r=$fgets(s,f); `C("nl",r,1,0) r=$fscanf(f,"%h",b); `C("h",b,127,0) r=$rewind(f); r=$fgets(s,f); `C("l",r,7,0) r=$fgets(s,f); `C("e0",$feof(f)!=0,0,0) r=$fgets(s,f); `C("r0",r,0,0) `C("eof",$feof(f)!=0,1,0) r=$ferror(f,s); $fflush(f); $fclose(f); end end endmodule
+module m(p); inout p; electrical p; integer f,a,b,c,r,pos; string s; analog begin V(p)<+0; @(initial_step) begin f=$fopen("ams_f2.txt","w+"); $fwrite(f,"12 abc\n7f 3.5\n"); r=$fseek(f,0,0); r=$fscanf(f,"%d %s",a,s); `C("n",r,2,0) `C("a",a,12,0) `C("s",s=="abc",1,0) pos=$ftell(f); `C("pos",pos,6,0) r=$fgets(s,f); `C("nl",r,1,0) r=$fscanf(f,"%h",b); `C("h",b,127,0) r=$rewind(f); r=$fgets(s,f); `C("l",r,7,0) r=$fgets(s,f); `C("e0",$feof(f)!=0,0,0) r=$fgets(s,f); `C("r0",r,0,0) `C("eof",$feof(f)!=0,1,0) r=$ferror(f,s); $fflush(f); $fclose(f); end end endmodule
 
 //= simparams ok -x verilog-a
 //! solve

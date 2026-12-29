@@ -7,7 +7,7 @@
 // bindings of every instance, and the items of every scope as syntax-tree handles
 // (processes, continuous assignments, gates, analog blocks, ...). It has no processes,
 // no event queue and no storage: a simulator, a compiled back end or the analog track
-// reads it and builds its own run-time state from it (docs/notes/lang-digital.md,
+// reads it and builds its own run-time state from it (docs/digital.md,
 // "Elaborated design: for other tracks").
 //
 // Everything is a flat array addressed by 32-bit ids. Expressions bound by the

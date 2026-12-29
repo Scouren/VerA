@@ -19,12 +19,12 @@
 namespace vams::bench {
 
 struct GateOptions {
-  std::string dir;               // tests/bench; empty: no gate
-  bool write = false;            // record instead of comparing
-  double maxRegression = 4.0;    // percent
+  std::string dir;             // tests/bench; empty: no gate
+  bool write = false;          // record instead of comparing
+  double maxRegression = 4.0;  // percent
 };
 
-int runGate(const GateOptions& o, const std::string& self);   // exit status: 1 after a regression
-int countWorkloads();   // the counted process: prints "<name> <allocations>" per section, and marks the sections for callgrind
+int runGate(const GateOptions& o, const std::string& self);  // exit status: 1 after a regression
+int countWorkloads();  // the counted process: prints "<name> <allocations>" per section, and marks the sections for callgrind
 
 }  // namespace vams::bench

@@ -4,7 +4,7 @@
 // of thousands of instructions, mostly in one basic block. LLVM's machine-code generation
 // (instruction selection's DAG combines, the machine scheduler, the register allocator) and
 // some of its optimisations (the SLP vectoriser) grow faster than the size of a function,
-// so such a kernel took most of a minute (docs/notes/backend-perf.md). Here every function
+// so such a kernel took most of a minute (docs/backend.md). Here every function
 // over `limit` instructions has its long blocks cut into straight runs of about `chunk`
 // instructions; each run moves into a function of its own (`<f>.part<k>`, internal,
 // noinline) that the block calls in its place.

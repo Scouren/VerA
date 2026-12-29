@@ -1,7 +1,7 @@
 # Audit of vamsc against the Verilog-AMS LRM (branch conf-ams)
 
 What the conformance suite does not test. The suite's score no longer finds bugs, so this
-audit went through its list of sentences (`spec/vams.tsv`) and through the clauses, and wrote
+audit went through its list of sentences (`$SUITE/spec/vams.tsv`) and through the clauses, and wrote
 programs of its own. They are in `tests/lrm/`, one file per clause. An expected value comes from
 the rule or from a closed form, never from a run of vamsc. Each program runs through `--run` and
 through the executable, the contract library and the OSDI library (`./check.sh`; differences
@@ -9,7 +9,7 @@ that OSDI or speed impose are listed in `tests/lrm/routes.known`).
 
 ## Sentences
 
-`spec/vams.tsv` has 1,643 sentences; tests cite 1,440. All 203 uncited ones were read. The suite
+`$SUITE/spec/vams.tsv` has 1,643 sentences; tests cite 1,440. All 203 uncited ones were read. The suite
 marks every one of them as not testable: 122 non-normative, 39 unspecified, 30 optional, 12 not
 observable. So the deviations below are in *cited* sentences: a fixture exists, but for one form
 of the rule only. Most were found where two features meet (generate and connect modules,

@@ -8,7 +8,8 @@ The benches are full of races on purpose: a compiled program must take them in t
 and at the loops with the kernels in them: clocks from `always`, `forever` and loops, two of them that
 meet; stimulus with = and <=, from $random with and without a seed, x now and then; checkers at either edge; event controls
 with several items; waits, for outputs of the design too; tasks with delays and events in them, from several threads at once;
-memories of the bench; loops in loops; $display every so often, a watchdog.
+memories of the bench; loops in loops; `fork` in each other and in tasks, named events, blocks and tasks that are disabled from within, by a
+branch, or by another thread; $display every so often, a watchdog.
 """
 import random
 import sys
@@ -24,6 +25,8 @@ class Bench:
         self.x = r.random() < 0.25             # x and z on the inputs, and a memory without first values
         self.vars = [("a", 32), ("b", 8), ("en", 1), ("rst", 1)]
         self.tasks = r.random() < 0.5
+        self.forks = r.random() < 0.5
+        self.blocks = 0
         self.own = [("sum", 32), ("n", 32), ("t", 16), ("flag", 1)]
 
     def pick(self, *a):
@@ -83,11 +86,37 @@ class Bench:
             return f"@(posedge {c} or negedge {self.pick('en', 'rst', 'flag')})"
         return f"@({self.pick('flag', 'b', 'a or b', 'posedge en')} or {self.pick('posedge', 'negedge')} {c})"
 
+    def fork(self, depth=0):
+        r = self.r
+        self.blocks += 1
+        name = f"f{self.blocks}"
+        k = r.random()
+        if k < 0.3:      # whichever comes first
+            return f"fork : {name} begin {self.edge()}; {self.note()} disable {name}; end begin #{r.randrange(1, 30)} {self.note()} disable {name}; end join"
+        if k < 0.45:     # a block that somebody else may end
+            self.open = getattr(self, "open", []) + [name]
+            return f"begin : {name} {self.some(2, True)} {self.note()} end"
+        if k < 0.6:
+            return f"begin : {name} repeat ({r.randrange(2, 6)}) begin {self.edge()}; if ({self.expr(1)}) disable {name}; {self.note()} end flag = ~flag; end"
+        inner = lambda: self.fork(depth + 1) if depth < 1 and r.random() < 0.3 else self.some(r.randrange(1, 3), True)
+        ends = f" if (flag) disable {name};" if r.random() < 0.3 else ""
+        return f"fork{' : ' + name if ends else ''} " + " ".join(f"begin {inner()} {self.note()}{ends if i == 0 else ''} end" for i in range(r.randrange(1, 4))) + " join"
+
+    def event(self):
+        opened = getattr(self, "open", [])
+        if opened and self.r.random() < 0.3:
+            return f"disable {self.r.choice(opened)};"
+        return self.pick("-> ev;", "-> ev;", "-> ev2;", "@(ev);", "@(ev2 or posedge clk);", "@(ev or ev2);")
+
     def some(self, n, inside=False):
         r, out = self.r, []
         for _ in range(n):
             k = r.random()
-            if k < 0.35:
+            if inside and self.forks and r.random() < 0.3:
+                out.append(self.fork() if self.blocks < 8 and r.random() < 0.6 else self.event())
+            elif self.forks and r.random() < 0.05:
+                out.append(self.pick("-> ev;", "-> ev2;"))
+            elif k < 0.35:
                 out.append(self.drive())
             elif k < 0.75:
                 out.append(self.note())
@@ -127,7 +156,7 @@ class Bench:
 
     def source(self):
         r = self.r
-        t = [self.dut(), "module top;", "  reg clk, clk2, rst, en, flag; reg [31:0] a, sum; reg [7:0] b; reg [15:0] t; integer n, seed, i, j;", "  wire [31:0] q; wire [7:0] p; wire z;"]
+        t = [self.dut(), "module top;", "  reg clk, clk2, rst, en, flag; reg [31:0] a, sum; reg [7:0] b; reg [15:0] t; integer n, seed, i, j; event ev, ev2;", "  wire [31:0] q; wire [7:0] p; wire z;"]
         t.append(f"  dut u(.clk({self.clocks[-1] if r.random() < 0.3 else 'clk'}), .rst(rst), .en(en), .a(a), .b(b), .q(q), .p(p), .z(z));")
         if r.random() < 0.3:
             t.append("  wire [31:0] q2; wire [7:0] p2; wire z2; dut v(.clk(clk), .rst(rst), .en(1'b1), .a(~a), .b(b), .q(q2), .p(p2), .z(z2));")
@@ -137,6 +166,8 @@ class Bench:
             t.append(f"  task tick; {self.pick('@(posedge clk);', '#3;', 'begin @(negedge clk); #1; end', f'@({c}) flag = ~flag;')} endtask")
             t.append(f"  task send(input [31:0] v, input [3:0] k); reg [3:0] i; begin a {self.pick('=', '<=')} v; for (i = 0; i < k; i = i + 1) begin tick; b = b + {self.pick('i', 'v[7:0]', '1')}; end {self.pick('', 'en = ~en;', 'if (v[0]) tick;')} end endtask")
             t.append(f"  task get(output [15:0] v); begin : body v = q[15:0]; {self.pick('#2', '@(negedge clk)', 'tick')}; {self.pick('', 'if (v[1]) disable body;')} v = v ^ q[31:16]; end endtask")
+            if self.forks and r.random() < 0.5:
+                t[-2] = f"  task send(input [31:0] v, input [3:0] k); begin fork begin a = v; tick; end begin #{r.randrange(1, 8)} b = b + k; end join {self.pick('', 'if (v[0]) disable send;', '-> ev;')} en = ~en; end endtask"
             t.append("  task add(input [31:0] x, input [7:0] y, output [31:0] z1); z1 = x + y; endtask")
         cycles, single = r.randrange(40, 160), r.random() < 0.3
         init = "clk = 0; clk2 = 0; rst = 1; en = 1; a = 0; b = 0; sum = 0; n = 0; t = 0; flag = 0; seed = " + str(r.randrange(1, 1000)) + ";"

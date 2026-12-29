@@ -4,34 +4,34 @@ $scope module d $end
 $var wire 1 ! i $end
 $var reg 1 " m $end
 $scope module l $end
-$var wire 1 # i $end
-$var wire 1 $ w $end
+$var wire 1 ! i $end
+$var wire 1 # w $end
 $upscope $end
 $upscope $end
 $scope module d2 $end
 $scope module l $end
-$var wire 1 % i $end
+$var wire 1 ! i $end
 $upscope $end
 $upscope $end
 $scope module s $end
-$var wire 1 & i $end
-$var wire 1 ' uw $end
-$var tri1 1 ( pu $end
-$var supply0 1 ) gnd $end
-$var wire 1 * one [0:0] $end
-$var reg 8 + up [0:7] $end
-$var reg 1 , a+b $end
-$var real 64 - x $end
-$var realtime 64 . rt $end
-$var integer 32 / n $end
-$var time 64 0 t $end
-$var event 1 1 e $end
-$var reg 8 2 v [7:0] $end
+$var wire 1 ! i $end
+$var wire 1 $ uw $end
+$var tri1 1 % pu $end
+$var supply0 1 & gnd $end
+$var wire 1 ' one [0:0] $end
+$var reg 8 ( up [0:7] $end
+$var reg 1 ) a+b $end
+$var real 64 * x $end
+$var realtime 64 + rt $end
+$var integer 32 , n $end
+$var time 64 - t $end
+$var event 1 . e $end
+$var reg 8 / v [7:0] $end
 $scope task tk $end
-$var reg 2 3 loc [1:0] $end
+$var reg 2 0 loc [1:0] $end
 $upscope $end
 $scope begin nb $end
-$var integer 32 4 k $end
+$var integer 32 1 k $end
 $upscope $end
 $upscope $end
 $upscope $end
@@ -40,65 +40,53 @@ $enddefinitions $end
 $dumpvars
 0!
 1"
-0#
-1$
-0%
-0&
-0'
-1(
-0)
-0*
-b1111 +
-1,
-r0.1 -
-r0 .
-b11111111111111111111111111111111 /
-b101 0
-b0x01010 2
-bx 3
-b11 4
-$end
-#10
-1!
 1#
 0$
 1%
-1&
+0&
+0'
+b1111 (
+1)
+r0.1 *
+r0 +
+b11111111111111111111111111111111 ,
+b101 -
+b0x01010 /
+bx 0
+b11 1
+$end
+#10
+1!
+0#
+1$
 1'
-1*
-r0.3333333333333333 -
-11
-bz 2
+r0.3333333333333333 *
+1.
+bz /
 #20
 $dumpall
 1!
 1"
-1#
-0$
-1%
-1&
-1'
-1(
-0)
-1*
-b1111 +
-1,
-r0.3333333333333333 -
-r0 .
-b11111111111111111111111111111111 /
-b101 0
-bz 2
-bx 3
-b11 4
-$end
-0!
 0#
 1$
-0%
+1%
 0&
+1'
+b1111 (
+1)
+r0.3333333333333333 *
+r0 +
+b11111111111111111111111111111111 ,
+b101 -
+bz /
+bx 0
+b11 1
+$end
+0!
+1#
+0$
 0'
-0*
-11
+1.
 #30
 $dumpoff
 x!
@@ -108,43 +96,37 @@ x$
 x%
 x&
 x'
-x(
+bx (
 x)
-x*
-bx +
-x,
+bx ,
+bx -
 bx /
 bx 0
-bx 2
-bx 3
-bx 4
+bx 1
 $end
 #50
 $dumpon
 0!
 1"
-0#
-1$
-0%
+1#
+0$
+1%
 0&
 0'
-1(
-0)
-0*
-b1111 +
-1,
-r0.3333333333333333 -
-r0 .
-b11111111111111111111111111111111 /
-b101 0
-bx10 2
-b10 3
-b11 4
+b1111 (
+1)
+r0.3333333333333333 *
+r0 +
+b11111111111111111111111111111111 ,
+b101 -
+bx10 /
+b10 0
+b11 1
 $end
 #60
-b1000 /
-11
-b0x10 2
+b1000 ,
+1.
+b0x10 /
 #70
 $dumpoff
 x!
@@ -154,36 +136,30 @@ x$
 x%
 x&
 x'
-x(
+bx (
 x)
-x*
-bx +
-x,
+bx ,
+bx -
 bx /
 bx 0
-bx 2
-bx 3
-bx 4
+bx 1
 $end
 #80
 $dumpon
 0!
 1"
-0#
-1$
-0%
+1#
+0$
+1%
 0&
 0'
-1(
-0)
-0*
-b1111 +
-1,
-r0.3333333333333333 -
-r0 .
-b1000 /
-b101 0
-b0x10 2
-b10 3
-b11 4
+b1111 (
+1)
+r0.3333333333333333 *
+r0 +
+b1000 ,
+b101 -
+b0x10 /
+b10 0
+b11 1
 $end

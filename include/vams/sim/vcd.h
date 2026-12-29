@@ -54,7 +54,9 @@ class VcdWriter : public DumpFile {
 
   // ---- the header (18.2.3) ----
   void scope(std::string_view type, std::string_view name);   // module task function begin fork
-  uint32_t var(std::string_view type, uint32_t width, std::string_view name, std::string_view range, Kind kind);
+  static constexpr uint32_t kNew = 0xFFFFFFFF;
+  // `as`: another name of that variable, under its code (18.2.3.7: names that are interconnected may share one).
+  uint32_t var(std::string_view type, uint32_t width, std::string_view name, std::string_view range, Kind kind, uint32_t as = kNew);
 
   // ---- value changes (18.2.1) ----
   void value(uint32_t var, const LogicVec& v) {   // vector or scalar
@@ -77,6 +79,7 @@ class VcdWriter : public DumpFile {
   struct Var;
   void change(Var& var, const LogicVec& v);
   void changeBits(Var& var, uint64_t a, uint64_t b);
+  [[gnu::noinline]] void changeSlowly(Var& var, uint64_t a, uint64_t b);
   struct Var {
     std::string code;
     char tail[8] = {};   // the code and the end of the line

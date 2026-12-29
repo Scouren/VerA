@@ -102,9 +102,9 @@ int32_t Sim::VpiHost::objectProperty(int32_t prop, Obj* o) {
     case vpiStrength0:
     case vpiStrength1:  // `wire (strong0, weak1) w = e;`
       if (ob.kind != ObjKind::Net || !ob.initialised) break;
-      for (const ContAssign& a : s.assigns)
-        if (!a.isPort && a.srcObj == kNone32 && s.lvals[a.lval].obj == id &&
-            s.kind(a.node) != NodeKind::ContinuousAssign)
+      for (uint32_t i : users().assigns.of(s.rep(id)))
+        if (const ContAssign& a = s.assigns[i];
+            s.lvals[a.lval].obj == id && s.kind(a.node) != NodeKind::ContinuousAssign)
           return strengthOf(prop == vpiStrength0 ? a.str0 : a.str1);
       break;
     case vpiImplicitDecl: return ob.implicit;

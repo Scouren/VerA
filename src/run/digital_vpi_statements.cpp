@@ -3,15 +3,6 @@
 
 namespace vams::dig {
 
-uint32_t Sim::VpiHost::blockScope(uint32_t node, uint32_t inScope) const {
-  uint32_t mod = moduleOf(inScope);
-  for (uint32_t sc = 0; sc < s.scopes.size(); ++sc)
-    if (s.scopes[sc].defNode == node &&
-        (s.scopes[sc].kind == ScopeKind::Block || s.scopes[sc].kind == ScopeKind::Fork) && moduleOf(sc) == mod)
-      return sc;
-  return kNone32;
-}
-
 Obj* Sim::VpiHost::stmtHandle(uint32_t node, uint32_t scope) {
   if (!node) return nullptr;
   node = s.unwrap(node);

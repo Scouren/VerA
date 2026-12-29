@@ -367,8 +367,8 @@ bool Sim::VpiHost::operands(Obj* ref, std::vector<Obj*>& out) {
 bool Sim::VpiHost::iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& out) {
   const Scope& scope = s.scopes[sc];
   auto objectsWhere = [&](auto&& pred) {
-    for (uint32_t i = 0; i < s.objects.size(); ++i)
-      if (s.objects[i].scope == sc && pred(s.objects[i])) out.push_back(objHandle(i));
+    for (uint32_t i : inScope(objectsIn_, s.objects, sc))
+      if (pred(s.objects[i])) out.push_back(objHandle(i));
   };
   switch (type) {
     case vpiModule: {
@@ -446,12 +446,9 @@ bool Sim::VpiHost::iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& ou
       objectsWhere([](const Object& o) { return o.kind == ObjKind::Event && !o.dims.empty(); });
       return true;
     case vpiParameter:
-      for (uint32_t p = 0; p < s.params.size(); ++p)
-        if (s.params[p].scope == sc && !s.params[p].specparam) out.push_back(make(vpiParameter, p));
-      return true;
     case vpiSpecParam:
-      for (uint32_t p = 0; p < s.params.size(); ++p)
-        if (s.params[p].scope == sc && s.params[p].specparam) out.push_back(make(vpiSpecParam, p));
+      for (uint32_t p : inScope(paramsIn_, s.params, sc))
+        if (s.params[p].specparam == (type == vpiSpecParam)) out.push_back(make(type, p));
       return true;
     case vpiPort:
       if (scope.kind != ScopeKind::Module) return fail("VPI-REL", "vpi_iterate: only a module has ports");
@@ -462,14 +459,13 @@ bool Sim::VpiHost::iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& ou
     case vpiGate:
     case vpiSwitch:
     case vpiUdp:
-      for (uint32_t g = 0; g < s.gates.size(); ++g) {
-        if (s.gates[g].scope != sc) continue;
+      for (uint32_t g : inScope(gatesIn_, s.gates, sc)) {
         Obj* h = primHandle(g);
         if (type == vpiPrimitive || h->type == type) out.push_back(h);
       }
       if (type == vpiPrimitive || type == vpiSwitch)
-        for (uint32_t w = 0; w < s.switches.size(); ++w)
-          if (s.switches[w].scope == sc && !s.switches[w].isPort) out.push_back(passHandle(w));
+        for (uint32_t w : inScope(switchesIn_, s.switches, sc))
+          if (!s.switches[w].isPort) out.push_back(passHandle(w));
       return true;
     case vpiPrimitiveArray:
     case vpiGateArray:
@@ -486,8 +482,8 @@ bool Sim::VpiHost::iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& ou
     case vpiContAssign:
       // The assign statements, then the net declaration assignments (26.6.24; VerA's order).
       for (NodeKind k : {NodeKind::ContinuousAssign, NodeKind::Declarator})
-        for (uint32_t i = 0; i < s.assigns.size(); ++i)
-          if (s.assigns[i].scope == sc && !s.assigns[i].isPort && s.assigns[i].srcObj == kNone32 && s.assigns[i].node &&
+        for (uint32_t i : inScope(assignsIn_, s.assigns, sc))
+          if (!s.assigns[i].isPort && s.assigns[i].srcObj == kNone32 && s.assigns[i].node &&
               s.kind(s.assigns[i].node) == k)
             out.push_back(make(vpiContAssign, i));
       return true;
@@ -502,12 +498,11 @@ bool Sim::VpiHost::iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& ou
       }
       return true;
     case vpiModPath:
-      for (uint32_t p = 0; p < s.paths.size(); ++p)
-        if (s.paths[p].scope == sc && firstOfPath(p)) out.push_back(make(vpiModPath, p));
+      for (uint32_t p : inScope(pathsIn_, s.paths, sc))
+        if (firstOfPath(p)) out.push_back(make(vpiModPath, p));
       return true;
     case vpiTchk:
-      for (uint32_t t = 0; t < s.timingChecks.size(); ++t)
-        if (s.timingChecks[t].scope == sc) out.push_back(make(vpiTchk, t));
+      for (uint32_t t : inScope(checksIn_, s.timingChecks, sc)) out.push_back(make(vpiTchk, t));
       return true;
     case vpiSysTaskCall: {
       // The system task enables written in this scope (not in its named blocks, which are scopes of their own).
@@ -532,9 +527,8 @@ bool Sim::VpiHost::iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& ou
       return true;
     }
     case vpiParamAssign:  // 26.6.12: the overrides of this instance's parameters (a = the parameter)
-      for (uint32_t p = 0; p < s.params.size(); ++p)
-        if (s.params[p].scope == sc &&
-            (s.params[p].source == elab::Param::Ordered || s.params[p].source == elab::Param::Named))
+      for (uint32_t p : inScope(paramsIn_, s.params, sc))
+        if (s.params[p].source == elab::Param::Ordered || s.params[p].source == elab::Param::Named)
           out.push_back(make(vpiParamAssign, p));
       return true;
     case vpiDefParam:  // the defparams written in this scope

@@ -174,8 +174,11 @@ Obj* Sim::VpiHost::exprBit(uint32_t e, uint32_t bit) {
 // The ports of instances whose connection has bits of net or variable `id` (vpiPortInst): for one bit
 // the port bits, where they can be told (26.6.6 e, f).
 void Sim::VpiHost::portInstances(uint32_t id, int64_t bit, std::vector<Obj*>& out) {
-  for (uint32_t c = 0; c < s.scopes.size(); ++c) {
-    if (s.scopes[c].kind != ScopeKind::Module || s.scopes[c].parent == kNone32) continue;
+  const Users& connected = users();
+  uint32_t last = kNone32;
+  for (uint32_t n : connected.ports.of(s.rep(id))) {
+    const uint32_t c = connected.portOf[n].first;
+    if (std::exchange(last, c) == c) continue;  // each instance once
     for (const elab::PortBinding& pb : s.scopes[c].bindings) {
       const uint32_t e = pb.actual ? highExpr(c, pb.port) : kNone32;
       if (e == kNone32 || !reads(e, id, bit, true)) continue;
@@ -210,10 +213,12 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
   auto inside = [&](uint32_t scope) {
     return !local || moduleOf(scope) == mod;
   };
+  std::unordered_set<Obj*> listed(out.begin(), out.end());
   auto add = [&](Obj* x) {
-    if (std::ranges::find(out, x) == out.end()) out.push_back(x);
+    if (listed.insert(x).second) out.push_back(x);
   };
   const uint32_t key = s.rep(id);
+  const Users& connected = users();
   if (driver) {
     if (auto f = activeForce.find(key); f != activeForce.end() && inside(static_cast<uint32_t>(f->second->b)))
       add(f->second);
@@ -223,11 +228,9 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
       for (auto& [k, st] : *m)
         if (inside(static_cast<uint32_t>(st->b)) && stmtReads(st, id)) add(st);
   }
-  for (uint32_t i = 0; i < s.assigns.size(); ++i) {
+  for (uint32_t i : connected.assigns.of(key)) {
     const ContAssign& a = s.assigns[i];
-    if (a.isPort || a.srcObj != kNone32 || !inside(a.scope) ||
-        !(driver ? drives(a.lval, id, bit, local) : reads(a.expr, id, bit, local)))
-      continue;
+    if (!inside(a.scope) || !(driver ? drives(a.lval, id, bit, local) : reads(a.expr, id, bit, local))) continue;
     Obj* whole = make(vpiContAssign, i);
     if (bit < 0 || s.lvals[a.lval].width == 1) {
       add(whole);
@@ -249,7 +252,7 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
           add(make(vpiContAssignBit, i, b + 1));
     if (!driver && out.size() == before) add(whole);  // read inside an operation
   }
-  for (uint32_t g = 0; g < s.gates.size(); ++g) {
+  for (uint32_t g : connected.gates.of(key)) {
     const Gate& gt = s.gates[g];
     if (!inside(gt.scope)) continue;
     if (driver) {
@@ -260,9 +263,9 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
         if (reads(gt.inputs[k], id, bit, local)) add(make(vpiPrimTerm, g, gt.outputs.size() + k + 1));
     }
   }
-  for (uint32_t w = 0; w < s.switches.size(); ++w) {
+  for (uint32_t w : connected.switches.of(key)) {
     const SwitchRt& sw = s.switches[w];
-    if (sw.isPort || !inside(sw.scope)) continue;
+    if (!inside(sw.scope)) continue;
     for (int t = 0; t < 2; ++t) {
       const Terminal& term = t ? sw.b : sw.a;
       if (sameNet(term.obj, id, local) && (bit < 0 || term.lo == bit)) add(make(vpiPrimTerm, w, t + 1, 1));
@@ -292,24 +295,21 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
   }
   // 26.6.6 k: ports that something else than a net drives; 26.6.22: ports whose connection is an
   // expression over the net. (A port whose two sides are nets of their own counts as well.)
-  for (const auto& [sc, ports] : s.modulePorts)
-    for (uint32_t i = 0; i < ports.size(); ++i) {
-      const uint32_t e = highExpr(sc, i);
-      if (e == kNone32) continue;
-      const int32_t d = portDirection(sc, i);
-      const uint32_t low = ports[i].obj;
-      std::vector<Part> parts;
-      const bool simple = exprParts(e, parts);
-      const bool one = low != kNone32 && s.objects[low].kind == ObjKind::Net && simple &&
-                       std::ranges::all_of(parts, [&](const Part& q) { return s.objects[q.obj].kind == ObjKind::Net; });
-      const bool joined = one && std::ranges::any_of(parts, [&](const Part& q) { return s.rep(q.obj) == s.rep(low); });
-      if (joined) continue;
-      const bool below = low != kNone32 && s.objects[low].kind == ObjKind::Net && sameNet(low, id, false),
-                 above = reads(e, id, bit, false);
-      if (driver ? (below && d != vpiOutput) || (above && d != vpiInput && simple)
-                 : (above && d != vpiOutput && !(simple && parts.size() > 1)) || (below && d != vpiInput))
-        add(make(vpiPort, sc, i));
-    }
+  for (uint32_t n : connected.ports.of(key)) {
+    const auto [sc, i] = connected.portOf[n];
+    const uint32_t e = highExpr(sc, i), low = s.modulePorts[sc][i].obj;
+    const int32_t d = portDirection(sc, i);
+    const bool lowNet = low != kNone32 && s.objects[low].kind == ObjKind::Net;
+    std::vector<Part> parts;
+    const bool simple = exprParts(e, parts);
+    const bool one = lowNet && simple &&
+                     std::ranges::all_of(parts, [&](const Part& q) { return s.objects[q.obj].kind == ObjKind::Net; });
+    if (one && std::ranges::any_of(parts, [&](const Part& q) { return s.rep(q.obj) == s.rep(low); })) continue;
+    const bool below = lowNet && sameNet(low, id, false), above = reads(e, id, bit, false);
+    if (driver ? (below && d != vpiOutput) || (above && d != vpiInput && simple)
+               : (above && d != vpiOutput && !(simple && parts.size() > 1)) || (below && d != vpiInput))
+      add(make(vpiPort, sc, i));
+  }
 }
 
 }  // namespace vams::dig

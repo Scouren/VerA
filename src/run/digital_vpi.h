@@ -8,6 +8,7 @@
 //   digital_vpi_relations.cpp    vpi_handle
 //   digital_vpi_iterate.cpp      vpi_iterate
 //   digital_vpi_connections.cpp  ports and their bits, drivers, loads
+//   digital_vpi_index.cpp        what belongs to a scope, what is connected to a net
 //   digital_vpi_statements.cpp   statements, event controls, event references, uses
 //   digital_vpi_primitives.cpp   gates, switches, UDPs and their arrays
 //   digital_vpi_specify.cpp      module paths, timing checks, inter-module paths
@@ -232,7 +233,7 @@ struct Sim::VpiHost final : vpi::Host {
     return o->c >= kStmt && o->c <= kEventOr && !isObjType(o->type) && o->type != vpiPortBit;
   }
   bool isStmt(const Obj* o) const { return isSyntax(o) && o->c <= kAlwaysCtl; }
-  uint32_t blockScope(uint32_t node, uint32_t inScope) const;
+  uint32_t blockScope(uint32_t node, uint32_t inScope);
   Obj* stmtHandle(uint32_t node, uint32_t scope);
   std::vector<uint32_t> blockStmts(uint32_t node) const;
   static bool isStmtKind(NodeKind k);
@@ -398,6 +399,37 @@ struct Sim::VpiHost final : vpi::Host {
   Obj* exprBit(uint32_t e, uint32_t bit);
   void portInstances(uint32_t id, int64_t bit, std::vector<Obj*>& out);
   void driversLoads(uint32_t id, int64_t bit, bool driver, bool local, std::vector<Obj*>& out);
+
+  // ---- Tables over the design (digital_vpi_index.cpp) -----------------------------------------------------------------
+  struct Lists {  // numbers by a key
+    std::vector<uint32_t> first, numbers;
+    void build(const std::vector<std::pair<uint32_t, uint32_t>>& keyed, size_t keys);
+    std::span<const uint32_t> of(uint32_t key) const {
+      if (key + size_t(1) >= first.size()) return {};
+      return std::span(numbers).subspan(first[key], first[key + 1] - first[key]);
+    }
+  };
+  // The numbers of those of `all` that are in scope `sc`, in order.
+  template <class C>
+  std::span<const uint32_t> inScope(Lists& lists, const C& all, uint32_t sc) {
+    if (lists.numbers.size() != all.size()) {
+      std::vector<std::pair<uint32_t, uint32_t>> keyed;
+      keyed.reserve(all.size());
+      for (uint32_t i = 0; i < all.size(); ++i) keyed.emplace_back(all[i].scope, i);
+      lists.build(keyed, s.scopes.size());
+    }
+    return lists.of(sc);
+  }
+  Lists objectsIn_, paramsIn_, gatesIn_, switchesIn_, assignsIn_, pathsIn_, checksIn_;
+  struct Users {  // by Sim::rep of a net or variable
+    Lists assigns, gates, switches, ports;
+    std::vector<std::pair<uint32_t, uint32_t>> portOf;  // `ports` are numbers of these: (module scope, port)
+    size_t assignCount = SIZE_MAX, gateCount = SIZE_MAX;
+  };
+  const Users& users();
+  Users users_;
+  std::unordered_map<uint64_t, uint32_t> blocks_;  // (syntax node, module scope) -> the scope of a named block
+  uint32_t blocksSeen_ = 0;
 
   // ---- vpi_iterate (digital_vpi_iterate.cpp) -------------------------------------------------------------------------
   bool iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) override;

@@ -34,15 +34,13 @@ Sim::VpiHost::PathShape Sim::VpiHost::pathShape(uint32_t node) const {
 }
 
 bool Sim::VpiHost::firstOfPath(uint32_t p) const {
-  for (uint32_t q = 0; q < p; ++q)
-    if (s.paths[q].node == s.paths[p].node && s.paths[q].scope == s.paths[p].scope) return false;
-  return true;
+  return p == 0 || s.paths[p - 1].node != s.paths[p].node || s.paths[p - 1].scope != s.paths[p].scope;
 }
 
 std::vector<uint32_t> Sim::VpiHost::pathGroup(uint32_t p) const {
-  std::vector<uint32_t> r;
-  for (uint32_t q = 0; q < s.paths.size(); ++q)
-    if (s.paths[q].node == s.paths[p].node && s.paths[q].scope == s.paths[p].scope) r.push_back(q);
+  while (!firstOfPath(p)) --p;
+  std::vector<uint32_t> r{p};
+  while (++p < s.paths.size() && !firstOfPath(p)) r.push_back(p);
   return r;
 }
 
@@ -227,9 +225,8 @@ bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
 
 bool Sim::VpiHost::specifyIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
   if (type == vpiIODecl && ref->type == vpiModule) {
-    for (uint32_t i = 0; i < s.objects.size(); ++i)
-      if (s.objects[i].scope == ref->a && s.objects[i].portDecl && s.objects[i].dir != PortDir::None)
-        out.push_back(make(vpiIODecl, ref->a, i, kModIo));
+    for (uint32_t i : inScope(objectsIn_, s.objects, static_cast<uint32_t>(ref->a)))
+      if (s.objects[i].portDecl && s.objects[i].dir != PortDir::None) out.push_back(make(vpiIODecl, ref->a, i, kModIo));
     return true;
   }
   if (type == vpiIODecl && (ref->type == vpiTask || ref->type == vpiFunction)) {
@@ -494,8 +491,9 @@ void Sim::VpiHost::specifyTerms(int32_t type, uint32_t id, std::vector<Obj*>& ou
     if (e && isExprHandle(e)) return reads(static_cast<uint32_t>(e->a), id, -1, true);
     return e && isObject(e) && e->a == id;
   };
+  const uint32_t sc = s.objects[id].scope;  // the terminals of a specify block are its module's ports and signals
   if (type == vpiPathTerm) {
-    for (uint32_t p = 0; p < s.paths.size(); ++p) {
+    for (uint32_t p : inScope(pathsIn_, s.paths, sc)) {
       if (!firstOfPath(p)) continue;
       PathShape sh = pathShape(s.paths[p].node);
       for (uint32_t i = 0; i < sh.ins.size(); ++i)
@@ -506,7 +504,7 @@ void Sim::VpiHost::specifyTerms(int32_t type, uint32_t id, std::vector<Obj*>& ou
     }
     return;
   }
-  for (uint32_t t = 0; t < s.timingChecks.size(); ++t) {
+  for (uint32_t t : inScope(checksIn_, s.timingChecks, sc)) {
     TchkShape sh = tchkShape(s.timingChecks[t]);
     if (mine(s.timingChecks[t].scope, tchkSignal(sh.ref).first)) out.push_back(make(vpiTchkTerm, t, 1));
     if (sh.data && mine(s.timingChecks[t].scope, tchkSignal(sh.data).first)) out.push_back(make(vpiTchkTerm, t, 2));

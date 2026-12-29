@@ -112,7 +112,7 @@ LogicVec& Kernel::objValSlow(uint32_t id, uint32_t elem) {
   ObjRt& rt = ort(id);
   if (o.isAuto) {
     Frame* f = frameOf(curFrames, o.routine);
-    static LogicVec dummy;
+    static thread_local LogicVec dummy;  // (a library runs its devices on several threads)
     if (!f || rt.slot + elem >= f->vals.size()) {
       dummy = LogicVec::filled(o.width, Bit::X);  // read outside any activation (a hierarchical reference): x
       return dummy;
@@ -128,7 +128,7 @@ double& Kernel::objReal(uint32_t id, uint32_t elem) {
   ObjRt& rt = ort(id);
   if (o.isAuto) {
     Frame* f = frameOf(curFrames, o.routine);
-    static double dummy;
+    static thread_local double dummy;
     if (!f || rt.slot + elem >= f->reals.size()) {
       dummy = 0.0;
       return dummy;

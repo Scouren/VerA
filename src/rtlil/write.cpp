@@ -13,15 +13,18 @@ void number(std::string& out, int64_t v) {
 }
 struct CellText {
   const char* type;
-  char kind;   // u: unary, b: binary, or its own
+  char kind;  // u: unary, b: binary, or its own
 };
 constexpr CellText kCells[] = {
-    {"$not", 'u'},     {"$neg", 'u'},     {"$reduce_and", 'u'}, {"$reduce_or", 'u'}, {"$reduce_xor", 'u'}, {"$reduce_xnor", 'u'}, {"$reduce_bool", 'u'}, {"$logic_not", 'u'},
-    {"$and", 'b'},     {"$or", 'b'},      {"$xor", 'b'},        {"$xnor", 'b'},      {"$add", 'b'},        {"$sub", 'b'},         {"$mul", 'b'},         {"$div", 'b'},
-    {"$mod", 'b'},     {"$pow", 'b'},     {"$lt", 'b'},         {"$le", 'b'},        {"$eq", 'b'},         {"$ne", 'b'},          {"$eqx", 'b'},         {"$nex", 'b'},
-    {"$ge", 'b'},      {"$gt", 'b'},      {"$shl", 'b'},        {"$shr", 'b'},       {"$sshl", 'b'},       {"$sshr", 'b'},        {"$shiftx", 'b'},      {"$mux", 'm'},
-    {"$pmux", 'p'},    {"$lut", 'l'},     {"$memrd", 'r'},      {"$tribuf", 't'},    {"$dff", 'f'},        {"$adff", 'f'},        {"$aldff", 'f'},       {"$dffsr", 'f'},
-    {"$dlatch", 'f'},  {"$dlatchsr", 'f'}, {"$memwr", 'w'},
+    {"$not", 'u'},         {"$neg", 'u'},         {"$reduce_and", 'u'}, {"$reduce_or", 'u'}, {"$reduce_xor", 'u'},
+    {"$reduce_xnor", 'u'}, {"$reduce_bool", 'u'}, {"$logic_not", 'u'},  {"$and", 'b'},       {"$or", 'b'},
+    {"$xor", 'b'},         {"$xnor", 'b'},        {"$add", 'b'},        {"$sub", 'b'},       {"$mul", 'b'},
+    {"$div", 'b'},         {"$mod", 'b'},         {"$pow", 'b'},        {"$lt", 'b'},        {"$le", 'b'},
+    {"$eq", 'b'},          {"$ne", 'b'},          {"$eqx", 'b'},        {"$nex", 'b'},       {"$ge", 'b'},
+    {"$gt", 'b'},          {"$shl", 'b'},         {"$shr", 'b'},        {"$sshl", 'b'},      {"$sshr", 'b'},
+    {"$shiftx", 'b'},      {"$mux", 'm'},         {"$pmux", 'p'},       {"$lut", 'l'},       {"$memrd", 'r'},
+    {"$tribuf", 't'},      {"$dff", 'f'},         {"$adff", 'f'},       {"$aldff", 'f'},     {"$dffsr", 'f'},
+    {"$dlatch", 'f'},      {"$dlatchsr", 'f'},    {"$memwr", 'w'},
 };
 static_assert(sizeof kCells / sizeof *kCells == static_cast<size_t>(Op::Memwr) + 1);
 
@@ -35,13 +38,17 @@ void parameter(std::string& out, const char* name, int64_t v) {
 void quoted(std::string& out, std::string_view s) {
   out += '"';
   for (char c : s) {
-    if (c == '\n') out += "\\n";
-    else if (c == '\t') out += "\\t";
-    else if (c == '"' || c == '\\') out += '\\', out += c;
+    if (c == '\n')
+      out += "\\n";
+    else if (c == '\t')
+      out += "\\t";
+    else if (c == '"' || c == '\\')
+      out += '\\', out += c;
     else if (static_cast<unsigned char>(c) < 32) {
       const char digits[] = {'\\', char('0' + ((c >> 6) & 7)), char('0' + ((c >> 3) & 7)), char('0' + (c & 7))};
       out.append(digits, 4);
-    } else out += c;
+    } else
+      out += c;
   }
   out += '"';
 }
@@ -61,7 +68,7 @@ bool ModuleGen::droppable(uint32_t obj) const {
   if (o.var != elab::VarType::Reg || sim.scopes[o.scope].kind == elab::ScopeKind::Block) return true;
   const Obj& x = objs[objIndex.at(obj)];
   for (uint32_t d : x.drivers)
-    if (drivers_[d].kind == Driver::Latch) return true;   // a temporary not assigned on every path
+    if (drivers_[d].kind == Driver::Latch) return true;  // a temporary not assigned on every path
   return false;
 }
 
@@ -80,16 +87,19 @@ void ModuleGen::markSig(Sig s) {
   }
 }
 
-void ModuleGen::reach(uint32_t obj) {   // something needs its value: so do its drivers
+void ModuleGen::reach(uint32_t obj) {  // something needs its value: so do its drivers
   if (isLocal(obj)) {
     const uint32_t r = sim.scopes[decl(obj).scope].routine;
     if (!sim.routines[r].automatic)
-      mismatch(decl(obj).node, "`" + std::string(sim.symText(decl(obj).name)) + "` of `" + std::string(sim.symText(sim.routines[r].name)) +
-                                   "` is read on a path that has not assigned it: a simulation reads what the call before left there, in the netlist it is any value");
+      mismatch(decl(obj).node, "`" + std::string(sim.symText(decl(obj).name)) + "` of `" +
+                                   std::string(sim.symText(sim.routines[r].name)) +
+                                   "` is read on a path that has not assigned it: a simulation reads what the call "
+                                   "before left there, in the netlist it is any value");
     return;
   }
   for (uint32_t d : ob(obj).drivers)
-    if (const uint32_t c = drivers_[d].cell; c != kNone32 && !net.cells[c].live) net.cells[c].live = true, pendingCells.push_back(c);
+    if (const uint32_t c = drivers_[d].cell; c != kNone32 && !net.cells[c].live)
+      net.cells[c].live = true, pendingCells.push_back(c);
   if (auto it = connectsOf.find(obj); it != connectsOf.end())
     for (uint32_t c : it->second) markSig(connects[c].rhs);
 }
@@ -129,7 +139,8 @@ void ModuleGen::markLive() {
     x.omitted = !x.memory && !reached.count(obj);
     for (uint32_t d : x.drivers) {
       if (drivers_[d].kind != Driver::Latch || x.omitted || !told.insert(obj).second) continue;
-      if (sim.kind(drivers_[d].node) == NodeKind::AlwaysBlock) sim.err(DiagId::SynthLatch, drivers_[d].node).arg(nameOf(obj));
+      if (sim.kind(drivers_[d].node) == NodeKind::AlwaysBlock)
+        sim.err(DiagId::SynthLatch, drivers_[d].node).arg(nameOf(obj));
     }
   }
   // A cell whose output is all that drives a signal of the source writes to it directly.
@@ -159,7 +170,8 @@ void ModuleGen::elementName(std::string& out, uint32_t obj, uint32_t elem) const
   if (renamed.contains(obj)) {
     out += renamed.at(obj);
   } else {
-    if (o.scope != M) out.append(sim.scopes[o.scope].path, sim.scopes[M].path.size() + 1, std::string::npos), out += '.';
+    if (o.scope != M)
+      out.append(sim.scopes[o.scope].path, sim.scopes[M].path.size() + 1, std::string::npos), out += '.';
     out += sim.symText(o.name);
   }
   uint32_t stride = o.count;
@@ -232,8 +244,10 @@ void ModuleGen::writeCell(std::string& out, const Cell& c, uint32_t id) {
     out += "    connect \\";
     out += port;
     out += ' ';
-    if (c.out != kNone32) writeChunk(out, Chunk{c.out, 0, net.wires[c.out].width});
-    else writeSig(out, y);
+    if (c.out != kNone32)
+      writeChunk(out, Chunk{c.out, 0, net.wires[c.out].width});
+    else
+      writeSig(out, y);
     out += "\n  end\n";
   };
   if (c.op >= Op::Tribuf && c.op != Op::Memwr) writeAttributes(out, c.node, M, "  ");
@@ -347,17 +361,22 @@ void ModuleGen::writeAttributes(std::string& out, uint32_t node, uint32_t scope,
   for (uint32_t list : it->second)
     for (uint32_t s : sim.ast.list(NodeId(list))) {
       const std::string_view name = identName(sim.tokText(sim.ast.mainToken(NodeId(s))));
-      if (name == "src" || name == "init" || name == "top" || name == "mem2reg") continue;   // written by this emitter, or used up
+      if (name == "src" || name == "init" || name == "top" || name == "mem2reg")
+        continue;  // written by this emitter, or used up
       out += indent;
       out += "attribute \\";
       out += name;
       out += ' ';
       elab::Value v;
       bool isString = false;
-      if (sim.ast.lhs(NodeId(s)) == 0 || !sim.constValue(scope, sim.ast.lhs(NodeId(s)), v, true, nullptr, &isString)) out += '1';
-      else if (v.isReal) quoted(out, formatReal(v.r));
-      else if (isString) quoted(out, lv::toChars(v.v));
-      else constant(out, v.v);
+      if (sim.ast.lhs(NodeId(s)) == 0 || !sim.constValue(scope, sim.ast.lhs(NodeId(s)), v, true, nullptr, &isString))
+        out += '1';
+      else if (v.isReal)
+        quoted(out, formatReal(v.r));
+      else if (isString)
+        quoted(out, lv::toChars(v.v));
+      else
+        constant(out, v.v);
       out += '\n';
     }
 }
@@ -367,9 +386,12 @@ void ModuleGen::writeParameters(std::string& out, const Instance& i) {
     out += v.isReal ? "    parameter real \\" : sgn && !isString ? "    parameter signed \\" : "    parameter \\";
     out += name;
     out += ' ';
-    if (v.isReal) quoted(out, formatReal(v.r));
-    else if (isString) quoted(out, lv::toChars(v.v));
-    else constant(out, v.v);
+    if (v.isReal)
+      quoted(out, formatReal(v.r));
+    else if (isString)
+      quoted(out, lv::toChars(v.v));
+    else
+      constant(out, v.v);
     out += '\n';
   };
   if (i.paramScope != kNone32) {
@@ -392,13 +414,14 @@ void ModuleGen::writeParameters(std::string& out, const Instance& i) {
     elab::Value v;
     bool sgn = false, isString = false;
     if (e == 0 || !sim.constValue(i.overrideScope, e, v, false, &sgn, &isString)) continue;
-    if (named) one(name, v, sgn, isString);
+    if (named)
+      one(name, v, sgn, isString);
     else {
       std::string text;
       std::swap(text, out);
       one(name, v, sgn, isString);
       std::swap(text, out);
-      text.erase(text.find("\\$"), 1);   // by position: `$1`
+      text.erase(text.find("\\$"), 1);  // by position: `$1`
       out += text;
     }
   }
@@ -436,12 +459,13 @@ void ModuleGen::write(std::string& out) {
     home(obj);
     const Obj& x = ob(obj);
     if (x.memory || x.omitted) continue;
-    LogicVec init;   // of its registers and latches
+    LogicVec init;  // of its registers and latches
     if (auto it = initVal.find(obj); it != initVal.end()) {
       init = LogicVec::filled(it->second.width(), Bit::X);
       for (uint32_t d : x.drivers)
         if (drivers_[d].kind == Driver::Register || drivers_[d].kind == Driver::Latch)
-          for (uint32_t b = 0; b < drivers_[d].val.width; ++b) init.setBit(drivers_[d].lo + b, it->second.bit(drivers_[d].lo + b));
+          for (uint32_t b = 0; b < drivers_[d].val.width; ++b)
+            init.setBit(drivers_[d].lo + b, it->second.bit(drivers_[d].lo + b));
     }
     for (uint32_t e = 0; e < o.count; ++e) {
       writeAttributes(out, o.node, o.scope, "  ");
@@ -520,7 +544,9 @@ void ModuleGen::write(std::string& out) {
     auto it = memInit.find(obj);
     if (it == memInit.end()) continue;
     const std::string& words = it->second;
-    auto known = [&](uint32_t e) { return words.find_first_not_of('x', size_t(e) * o.width) < size_t(e + 1) * o.width; };
+    auto known = [&](uint32_t e) {
+      return words.find_first_not_of('x', size_t(e) * o.width) < size_t(e + 1) * o.width;
+    };
     uint32_t priority = 0;
     for (uint32_t e = 0; e < o.count;) {
       if (!known(e)) {
@@ -543,7 +569,8 @@ void ModuleGen::write(std::string& out) {
       out += "\n    connect \\DATA ";
       number(out, int64_t(n) * o.width);
       out += '\'';
-      out.append(words.rend() - static_cast<ptrdiff_t>(size_t(e + n) * o.width), words.rend() - static_cast<ptrdiff_t>(size_t(e) * o.width));
+      out.append(words.rend() - static_cast<ptrdiff_t>(size_t(e + n) * o.width),
+                 words.rend() - static_cast<ptrdiff_t>(size_t(e) * o.width));
       out += "\n  end\n";
       e += n;
     }

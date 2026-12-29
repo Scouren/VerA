@@ -25,6 +25,8 @@ struct StageTimer {
   }
 };
 
-inline bool dumping(const Compilation& c, std::string_view what) { return c.options.dump == what; }
+inline bool dumping(const Compilation& c, std::string_view what) {
+  return c.options.dump == what;
+}
 
 }  // namespace vams

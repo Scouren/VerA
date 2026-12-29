@@ -24,13 +24,18 @@ int runCommand(const std::function<int(std::string& out, std::string& err, bool 
   pthread_attr_t attr;
   pthread_t thread;
   bool started = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
-                 pthread_create(&thread, &attr, [](void* p) -> void* {
-                   static_cast<Job*>(p)->run();
-                   return nullptr;
-                 }, &job) == 0;
+                 pthread_create(
+                     &thread, &attr,
+                     [](void* p) -> void* {
+                       static_cast<Job*>(p)->run();
+                       return nullptr;
+                     },
+                     &job) == 0;
   pthread_attr_destroy(&attr);
-  if (started) pthread_join(thread, nullptr);
-  else job.run();
+  if (started)
+    pthread_join(thread, nullptr);
+  else
+    job.run();
   sim::printAll(job.out, stdout);
   std::fflush(stdout);
   sim::printAll(job.err, stderr);

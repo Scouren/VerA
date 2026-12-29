@@ -75,7 +75,8 @@ TEST(an_output_that_cannot_be_written_is_an_error) {
 }
 
 TEST(an_input_is_never_overwritten) {
-  const std::filesystem::path source = std::filesystem::temp_directory_path() / ("vamsc_input_" + std::to_string(getpid()) + ".v");
+  const std::filesystem::path source =
+      std::filesystem::temp_directory_path() / ("vamsc_input_" + std::to_string(getpid()) + ".v");
   std::ofstream(source) << "module m; endmodule\n";
   std::string out, err;
   CHECK_EQ(runCompiler(parse({"--emit=rtlil", "-o", source.string(), source.string()}), out, err), 2);
@@ -89,14 +90,15 @@ TEST(option_values_are_checked) {
   for (const char* bad : {"-jabc", "-j-3", "-j", "-j100000", "--error-limit=abc", "--error-limit=", "--vector-width=3",
                           "--vector-width=4x", "--codegen-units=-1", "--cache-size=1GB", "--param=r", "--param=r=4k"})
     CHECK(!parseArgs(std::vector<std::string>{bad, "f.va"}).has_value());
-  CHECK_EQ(parse({"-j", "0", "--vector-width", "8", "--tolerance", "reltol=1e-4", "--run", "f.va"}).runTolerance, std::string("reltol=1e-4"));
+  CHECK_EQ(parse({"-j", "0", "--vector-width", "8", "--tolerance", "reltol=1e-4", "--run", "f.va"}).runTolerance,
+           std::string("reltol=1e-4"));
 }
 
 TEST(options_that_contradict_each_other_are_refused) {
   using Args = std::vector<std::string>;
-  for (const Args& bad : {Args{"--run", "--emit=exe"}, Args{"--dump=amir", "--emit=shared"}, Args{"--stop-after=parse", "--emit=exe"},
-                          Args{"--dump=ast", "--run"}, Args{"--param=r=1"}, Args{"--tolerance=reltol=1"}, Args{"-o", "out"},
-                          Args{"--run", "-o", "out"}})
+  for (const Args& bad : {Args{"--run", "--emit=exe"}, Args{"--dump=amir", "--emit=shared"},
+                          Args{"--stop-after=parse", "--emit=exe"}, Args{"--dump=ast", "--run"}, Args{"--param=r=1"},
+                          Args{"--tolerance=reltol=1"}, Args{"-o", "out"}, Args{"--run", "-o", "out"}})
     CHECK(!parseArgs(bad).has_value());
 }
 
@@ -110,7 +112,9 @@ TEST(options_that_do_not_fit_the_inputs_are_refused) {
   CHECK_EQ(run({"--run", "m.v", "n.va"}, kVerilog, nullptr, &err), 2);
   CHECK(err.find("-x verilog-ams") != std::string::npos);
   CHECK_EQ(run({"--run", "--vpi-testbench=/no/such/file.c", "m.va"}, kVerilog), 2);
-  CHECK_EQ(run({"--eval=a=x", "m.va"}, std::string(kPrelude) + "module m(a); inout a; electrical a; analog I(a) <+ V(a); endmodule\n"), 2);
+  CHECK_EQ(run({"--eval=a=x", "m.va"},
+               std::string(kPrelude) + "module m(a); inout a; electrical a; analog I(a) <+ V(a); endmodule\n"),
+           2);
 }
 
 TEST(explain_and_help) {
@@ -304,7 +308,8 @@ TEST(watching_sees_an_include_file_appear) {
 
 TEST(watching_verilog_files_takes_them_as_one_unit) {
   const WatchedDirectory w;
-  const std::string first = w.write("first.v", "`define WIDTH 4\n"), second = w.write("second.v", "module m(output [`WIDTH-1:0] y); assign y = 3; endmodule\n");
+  const std::string first = w.write("first.v", "`define WIDTH 4\n"),
+                    second = w.write("second.v", "module m(output [`WIDTH-1:0] y); assign y = 3; endmodule\n");
   Watcher watcher(parse({"--watch", first, second}), RenderOptions{});
   Watcher::Build b = watcher.build();
   CHECK_EQ(b.status, 0);

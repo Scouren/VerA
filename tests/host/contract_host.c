@@ -52,13 +52,15 @@ static const vams_model* M;
 static const vams_contract* C;
 static int failures;
 static double mfactor = 1.0; /* the instance's, as set */
-static double* ramp;          /* tran: x[i] + ramp[i] * t */
+static double* ramp;         /* tran: x[i] + ramp[i] * t */
 
 static void fail(const char* what) {
   printf("FAIL %s\n", what);
   ++failures;
 }
-static const char* node_name(uint32_t n) { return n == VAMS_GROUND ? "gnd" : n < M->num_nodes ? M->node_names[n] : "?"; }
+static const char* node_name(uint32_t n) {
+  return n == VAMS_GROUND ? "gnd" : n < M->num_nodes ? M->node_names[n] : "?";
+}
 static int find_node(const char* name) {
   for (uint32_t i = 0; i < M->num_nodes; ++i)
     if (strcmp(M->node_names[i], name) == 0) return (int)i;
@@ -81,24 +83,35 @@ static const char* time_name(uint32_t t) {
 }
 
 static void describe(void) {
-  printf("model %s  abi %u  version %s  compatible %d\n", M->name, M->abi_version, M->version, vams_contract_compatible(M));
-  printf("flags%s%s%s%s%s%s\n", (M->flags & VAMS_FLAG_NEEDS_ENV) ? " needs-env" : "", (M->flags & VAMS_FLAG_SIMPARAM) ? " simparam" : "",
-         (M->flags & VAMS_FLAG_TEMPERATURE) ? " temperature" : "", (M->flags & VAMS_FLAG_BATCH_OK) ? " batch-ok" : "", (M->flags & VAMS_FLAG_MFACTOR) ? " mfactor" : "", (M->node_form_flags & VAMS_NODES_ONE_BY_ONE) ? " one-by-one" : "");
+  printf("model %s  abi %u  version %s  compatible %d\n", M->name, M->abi_version, M->version,
+         vams_contract_compatible(M));
+  printf("flags%s%s%s%s%s%s\n", (M->flags & VAMS_FLAG_NEEDS_ENV) ? " needs-env" : "",
+         (M->flags & VAMS_FLAG_SIMPARAM) ? " simparam" : "", (M->flags & VAMS_FLAG_TEMPERATURE) ? " temperature" : "",
+         (M->flags & VAMS_FLAG_BATCH_OK) ? " batch-ok" : "", (M->flags & VAMS_FLAG_MFACTOR) ? " mfactor" : "",
+         (M->node_form_flags & VAMS_NODES_ONE_BY_ONE) ? " one-by-one" : "");
   printf("unknowns %u (ports %u)\n", M->num_nodes, M->num_terminals);
   for (uint32_t i = 0; i < M->num_nodes; ++i) {
     uint8_t f = M->node_flags[i];
     const char* kind = (f & VAMS_NODE_FLOW) ? "flow" : (f & VAMS_NODE_IMPLICIT) ? "implicit" : "potential";
-    printf("  %u %s %s%s abstol %.9g", i, M->node_names[i], kind, (f & VAMS_NODE_TERMINAL) ? " port" : "", M->node_abstol[i]);
+    printf("  %u %s %s%s abstol %.9g", i, M->node_names[i], kind, (f & VAMS_NODE_TERMINAL) ? " port" : "",
+           M->node_abstol[i]);
     if (!isnan(M->node_nodeset[i])) printf(" nodeset %.9g", M->node_nodeset[i]);
     printf("\n");
   }
   printf("params %u\n", M->num_params);
   for (uint32_t i = 0; i < M->num_params; ++i) {
     uint32_t f = M->param_info[i].flags;
-    printf("  %u %s %s", i, M->param_names[i], (f & VAMS_PARAM_STRING) ? "string" : (f & VAMS_PARAM_INTEGER) ? "integer" : "real");
-    if (f & VAMS_PARAM_STRING) printf(" default \"%s\"", M->param_text_defaults && M->param_text_defaults[i] ? M->param_text_defaults[i] : "");
-    else printf(" default %.9g", M->param_defaults[i]);
-    if (f & VAMS_PARAM_RANGE) printf(" range %c%.9g:%.9g%c", (f & VAMS_PARAM_LO_INCLUSIVE) ? '[' : '(', M->param_info[i].lo, M->param_info[i].hi, (f & VAMS_PARAM_HI_INCLUSIVE) ? ']' : ')');
+    printf("  %u %s %s", i, M->param_names[i],
+           (f & VAMS_PARAM_STRING)    ? "string"
+           : (f & VAMS_PARAM_INTEGER) ? "integer"
+                                      : "real");
+    if (f & VAMS_PARAM_STRING)
+      printf(" default \"%s\"", M->param_text_defaults && M->param_text_defaults[i] ? M->param_text_defaults[i] : "");
+    else
+      printf(" default %.9g", M->param_defaults[i]);
+    if (f & VAMS_PARAM_RANGE)
+      printf(" range %c%.9g:%.9g%c", (f & VAMS_PARAM_LO_INCLUSIVE) ? '[' : '(', M->param_info[i].lo,
+             M->param_info[i].hi, (f & VAMS_PARAM_HI_INCLUSIVE) ? ']' : ')');
     if (f & VAMS_PARAM_SHAPE) printf(" shape");
     printf("\n");
   }
@@ -112,22 +125,29 @@ static void describe(void) {
   }
   printf("charge sites %u\n", M->num_charge_sites);
   for (uint32_t k = 0; k < M->num_charge_sites; ++k)
-    printf("  %s sign %d%s\n", node_name(M->charge_sites[k].row), M->charge_sites[k].sign, (M->charge_sites[k].flags & VAMS_SITE_LTE) ? " lte" : "");
+    printf("  %s sign %d%s\n", node_name(M->charge_sites[k].row), M->charge_sites[k].sign,
+           (M->charge_sites[k].flags & VAMS_SITE_LTE) ? " lte" : "");
   printf("limits %u\n", M->num_limits);
-  for (uint32_t k = 0; k < M->num_limits; ++k) printf("  %u \"%s\" kind %u args %u\n", k, M->limits[k].function, M->limits[k].kind, M->limits[k].nargs);
+  for (uint32_t k = 0; k < M->num_limits; ++k)
+    printf("  %u \"%s\" kind %u args %u\n", k, M->limits[k].function, M->limits[k].kind, M->limits[k].nargs);
   printf("collapsible %u\n", M->num_collapsible);
   for (uint32_t k = 0; k < M->num_collapsible; ++k)
-    printf("  %s into %s, %s into gnd\n", node_name(M->collapsible[k].node), node_name(M->collapsible[k].into), node_name(M->collapsible[k].flow));
+    printf("  %s into %s, %s into gnd\n", node_name(M->collapsible[k].node), node_name(M->collapsible[k].into),
+           node_name(M->collapsible[k].flow));
   printf("noise %u\n", M->num_noise);
   for (uint32_t k = 0; k < M->num_noise; ++k)
-    printf("  \"%s\" (%s, %s) %s site %u\n", M->noise[k].name, node_name(M->noise[k].pos), node_name(M->noise[k].neg), M->noise[k].kind == VAMS_NOISE_FLICKER ? "flicker" : "white",
-           M->noise[k].site);
+    printf("  \"%s\" (%s, %s) %s site %u\n", M->noise[k].name, node_name(M->noise[k].pos), node_name(M->noise[k].neg),
+           M->noise[k].kind == VAMS_NOISE_FLICKER ? "flicker" : "white", M->noise[k].site);
   printf("ac %u\n", M->num_ac);
-  for (uint32_t k = 0; k < M->num_ac; ++k) printf("  \"%s\" (%s, %s)\n", M->ac[k].analysis, node_name(M->ac[k].pos), node_name(M->ac[k].neg));
+  for (uint32_t k = 0; k < M->num_ac; ++k)
+    printf("  \"%s\" (%s, %s)\n", M->ac[k].analysis, node_name(M->ac[k].pos), node_name(M->ac[k].neg));
   printf("ac_dyn %u (%u sites)\n", M->num_ac_dyn, M->num_ac_dyn_sites);
-  for (uint32_t k = 0; k < M->num_ac_dyn; ++k) printf("  (%s, %s) site %u\n", node_name(M->ac_dyn[k].row), node_name(M->ac_dyn[k].col), M->ac_dyn[k].site);
+  for (uint32_t k = 0; k < M->num_ac_dyn; ++k)
+    printf("  (%s, %s) site %u\n", node_name(M->ac_dyn[k].row), node_name(M->ac_dyn[k].col), M->ac_dyn[k].site);
   printf("opvars %u\n", M->num_opvars);
-  for (uint32_t k = 0; k < M->num_opvars; ++k) printf("  %s cell %u%s\n", M->opvars[k].name, M->opvars[k].cell, (M->opvars[k].flags & VAMS_PARAM_INTEGER) ? " integer" : "");
+  for (uint32_t k = 0; k < M->num_opvars; ++k)
+    printf("  %s cell %u%s\n", M->opvars[k].name, M->opvars[k].cell,
+           (M->opvars[k].flags & VAMS_PARAM_INTEGER) ? " integer" : "");
 }
 
 /* ---- the instance under test -------------------------------------------------------------- */
@@ -178,7 +198,9 @@ static void print_eval(void) {
 }
 
 /* ---- the self checks ---------------------------------------------------------------------- */
-static int near(double a, double b, double rel, double abs_) { return fabs(a - b) <= abs_ + rel * fmax(fabs(a), fabs(b)); }
+static int near(double a, double b, double rel, double abs_) {
+  return fabs(a - b) <= abs_ + rel * fmax(fabs(a), fabs(b));
+}
 
 static void checks(void) {
   /* the version rule */
@@ -226,8 +248,10 @@ static void checks(void) {
         }
       }
     }
-    if (bad) fail("jacobian: differs from central differences");
-    else printf("check jacobian: ok\n");
+    if (bad)
+      fail("jacobian: differs from central differences");
+    else
+      printf("check jacobian: ok\n");
     free(xp), free(rp), free(qp);
   }
   /* the resistive evaluation computes RES and JR as the full one does, and leaves CHG alone */
@@ -237,12 +261,15 @@ static void checks(void) {
     C->eval(inst, x, sim, VAMS_EVAL_RESIST_ONLY, RES, CHG, JR, JQ);
     int bad = 0;
     for (uint32_t i = 0; i < N; ++i) bad |= RES[i] != r0[i] && !(isnan(RES[i]) && isnan(r0[i]));
-    for (uint32_t k = 0; k < E; ++k) bad |= (M->jac_entries[k].flags & VAMS_JAC_RESIST) && JR[k] != j0[k] && !(isnan(JR[k]) && isnan(j0[k]));
+    for (uint32_t k = 0; k < E; ++k)
+      bad |= (M->jac_entries[k].flags & VAMS_JAC_RESIST) && JR[k] != j0[k] && !(isnan(JR[k]) && isnan(j0[k]));
     unsigned char probe[8];
     memset(probe, 0x7f, 8);
     for (uint32_t i = 0; i < N; ++i) bad |= memcmp(&CHG[i], probe, 8) != 0;
-    if (bad) fail("resist-only: differs from the full evaluation or wrote a charge");
-    else printf("check resist-only: ok\n");
+    if (bad)
+      fail("resist-only: differs from the full evaluation or wrote a charge");
+    else
+      printf("check resist-only: ok\n");
   }
   /* the entries that are not VAMS_TIME_BIAS: what const_jacobian gives, the full evaluation's */
   {
@@ -255,8 +282,10 @@ static void checks(void) {
       if ((f & VAMS_JAC_RESIST) && VAMS_JAC_RESIST_TIME(f) != VAMS_TIME_BIAS && !near(g[k], j0[k], 1e-12, 0)) bad = 1;
       if ((f & VAMS_JAC_REACT) && VAMS_JAC_REACT_TIME(f) != VAMS_TIME_BIAS && !near(c[k], jq0[k], 1e-12, 0)) bad = 1;
     }
-    if (bad) fail("const-jacobian: an entry that does not depend on the unknowns changed");
-    else printf("check const-jacobian: ok\n");
+    if (bad)
+      fail("const-jacobian: an entry that does not depend on the unknowns changed");
+    else
+      printf("check const-jacobian: ok\n");
     free(g), free(c);
   }
   /* $mfactor 3: every row times 3 (a model that reads $mfactor itself changes in other
@@ -282,12 +311,15 @@ static void checks(void) {
       for (uint32_t k = 0; k < E; ++k) {
         double f = 3.0 / mfactor;
         if (!near(JR[k], f * j0[k], 1e-12, 0) || !near(JQ[k], f * jq0[k], 1e-12, 0)) {
-          printf("  entry (%s, %s): %.9g %.9g, expected %.9g %.9g\n", node_name(M->jac_entries[k].row), node_name(M->jac_entries[k].col), JR[k], JQ[k], f * j0[k], f * jq0[k]);
+          printf("  entry (%s, %s): %.9g %.9g, expected %.9g %.9g\n", node_name(M->jac_entries[k].row),
+                 node_name(M->jac_entries[k].col), JR[k], JQ[k], f * j0[k], f * jq0[k]);
           bad = 1;
         }
       }
-      if (bad) fail("mfactor: rows not scaled as the contract says");
-      else printf("check mfactor: ok\n");
+      if (bad)
+        fail("mfactor: rows not scaled as the contract says");
+      else
+        printf("check mfactor: ok\n");
     }
     C->instance_free(other);
     free(other);
@@ -305,8 +337,10 @@ static void checks(void) {
     C->state_ctl(inst, VAMS_STATE_REVERT);
     evaluate(x, t1, 0);
     int bad = memcmp(a, RES, 8u * N) != 0;
-    if (bad) fail("state: a reverted update changed the next evaluation");
-    else printf("check revert: ok\n");
+    if (bad)
+      fail("state: a reverted update changed the next evaluation");
+    else
+      printf("check revert: ok\n");
     C->init_state(inst);
     free(a);
   }
@@ -328,21 +362,30 @@ static int setting(char* word, int* connected) {
     (r ? ramp : x)[n] = v;
   } else if (strncmp(name, "host.", 5) == 0) {
     const char* f = name + 5;
-    if (strcmp(f, "connected") == 0) *connected = (int)v;
-    else if (strcmp(f, "temperature") == 0) C->card_set_host(card, VAMS_HOST_TEMPERATURE, v);
-    else if (strcmp(f, "tnom") == 0) C->card_set_host(card, VAMS_HOST_TNOM, v);
-    else if (strcmp(f, "gmin") == 0) C->card_set_host(card, VAMS_HOST_GMIN, v);
-    else if (strcmp(f, "ports") == 0) C->card_set_host(card, VAMS_HOST_PORTS, v);
-    else return fprintf(stderr, "no host field `%s`\n", f), -1;
+    if (strcmp(f, "connected") == 0)
+      *connected = (int)v;
+    else if (strcmp(f, "temperature") == 0)
+      C->card_set_host(card, VAMS_HOST_TEMPERATURE, v);
+    else if (strcmp(f, "tnom") == 0)
+      C->card_set_host(card, VAMS_HOST_TNOM, v);
+    else if (strcmp(f, "gmin") == 0)
+      C->card_set_host(card, VAMS_HOST_GMIN, v);
+    else if (strcmp(f, "ports") == 0)
+      C->card_set_host(card, VAMS_HOST_PORTS, v);
+    else
+      return fprintf(stderr, "no host field `%s`\n", f), -1;
   } else if (strncmp(name, "inst.", 5) == 0) {
     int p = strcmp(name + 5, "$mfactor") == 0 ? (int)M->num_params : find_param(name + 5);
     if (p == (int)M->num_params) mfactor = v;
-    if (p < 0 || C->instance_set(inst, (uint32_t)p, v) != 0) return fprintf(stderr, "no instance parameter `%s`\n", name + 5), -1;
+    if (p < 0 || C->instance_set(inst, (uint32_t)p, v) != 0)
+      return fprintf(stderr, "no instance parameter `%s`\n", name + 5), -1;
   } else {
     int p = find_param(name);
     if (p < 0) return fprintf(stderr, "no parameter `%s`\n", name), -1;
-    if (M->param_info[p].flags & VAMS_PARAM_STRING) C->card_set_text(card, (uint32_t)p, value);
-    else C->card_set(card, (uint32_t)p, v);
+    if (M->param_info[p].flags & VAMS_PARAM_STRING)
+      C->card_set_text(card, (uint32_t)p, value);
+    else
+      C->card_set(card, (uint32_t)p, v);
   }
   return 1;
 }
@@ -369,7 +412,8 @@ static uint64_t stimulus(const vams_digital* d, uint32_t p, uint64_t copy, uint6
   uint32_t w = d->port_width[p];
   uint64_t mask = w >= 64 ? ~0ull : (1ull << w) - 1;
   if (strncmp(nm, "clk", 3) == 0) return cycle & 1;
-  if (strncmp(nm, "rst", 3) == 0 || strncmp(nm, "reset", 5) == 0) return cycle < 4 || mix64(copy * 7919 + cycle) % 97 == 0;
+  if (strncmp(nm, "rst", 3) == 0 || strncmp(nm, "reset", 5) == 0)
+    return cycle < 4 || mix64(copy * 7919 + cycle) % 97 == 0;
   return mix64(copy * 1000003u + cycle * 131u + p) & mask;
 }
 static double now_ns(void) {
@@ -384,7 +428,7 @@ static int digital_batch(const vams_model* m, const vams_digital* d, long n, lon
   long refs = bench ? (n < 64 ? n : 64) : (n < 16 ? n : 16);
   void** inst = calloc((size_t)refs, sizeof(void*));
   uint64_t zero[64] = {0}, A[64], B[64];
-  for (long i = 0; i < refs; ++i) {   /* the inputs start at 0, as in the batch (not x) */
+  for (long i = 0; i < refs; ++i) { /* the inputs start at 0, as in the batch (not x) */
     inst[i] = d->create(d);
     for (uint32_t p = 0; p < d->num_ports; ++p)
       if (d->port_dir[p] == 1) d->set(inst[i], p, zero, zero, 0);
@@ -400,7 +444,8 @@ static int digital_batch(const vams_model* m, const vams_digital* d, long n, lon
       uint64_t t = 2 * (uint64_t)c + 1 + (uint64_t)phase;
       for (uint32_t p = 0; p < d->num_ports; ++p) {
         if (d->port_dir[p] != 1 || (strncmp(d->port_names[p], "clk", 3) == 0) != (phase == 1)) continue;
-        for (long i = 0; i < n; ++i) state[(uint64_t)d->batch_port_word[p] * stride + (uint64_t)i] = stimulus(d, p, (uint64_t)i, (uint64_t)c);
+        for (long i = 0; i < n; ++i)
+          state[(uint64_t)d->batch_port_word[p] * stride + (uint64_t)i] = stimulus(d, p, (uint64_t)i, (uint64_t)c);
       }
       double t0 = now_ns();
       status |= d->batch_eval((uint64_t)n, stride, state);
@@ -425,16 +470,24 @@ static int digital_batch(const vams_model* m, const vams_digital* d, long n, lon
           ++compared;
           uint64_t got = state[(uint64_t)d->batch_port_word[p] * stride + (uint64_t)i];
           if (got != A[0]) {
-            if (differ < 5) printf("batch: copy %ld cycle %ld `%s`: %llx, the event-driven model %llx\n", i, c, d->port_names[p], (unsigned long long)got, (unsigned long long)A[0]);
+            if (differ < 5)
+              printf("batch: copy %ld cycle %ld `%s`: %llx, the event-driven model %llx\n", i, c, d->port_names[p],
+                     (unsigned long long)got, (unsigned long long)A[0]);
             ++differ;
           }
         }
     }
   if (bench)
-    printf("batch of `%s`: %ld copies x %ld cycles: %.2f ns per copy-cycle (%llu per vector); event-driven: %.1f ns per copy-cycle (%ld copies)\n", m->name, n, cycles,
-           tBatch / ((double)n * (double)cycles), (unsigned long long)W, tRef / ((double)refs * (double)cycles), refs);
+    printf(
+        "batch of `%s`: %ld copies x %ld cycles: %.2f ns per copy-cycle (%llu per vector); event-driven: %.1f ns per "
+        "copy-cycle (%ld copies)\n",
+        m->name, n, cycles, tBatch / ((double)n * (double)cycles), (unsigned long long)W,
+        tRef / ((double)refs * (double)cycles), refs);
   else
-    printf("batch of `%s`: %ld copies x %ld cycles, status %u: %ld output values compared with the event-driven model, %ld differ\n", m->name, n, cycles, status, compared, differ);
+    printf(
+        "batch of `%s`: %ld copies x %ld cycles, status %u: %ld output values compared with the event-driven model, "
+        "%ld differ\n",
+        m->name, n, cycles, status, compared, differ);
   for (long i = 0; i < refs; ++i) d->destroy(inst[i]);
   free(inst);
   free(state);
@@ -449,7 +502,11 @@ static int digital_main(const vams_model* m, int argc, char** argv, int a) {
     const char* act = argv[a];
     if (strcmp(act, "ports") == 0) {
       printf("model %s: %u ports, tick %.9g s\n", m->name, d->num_ports, d->tick);
-      for (uint32_t i = 0; i < d->num_ports; ++i) printf("  %s [%u] %s\n", d->port_names[i], d->port_width[i], d->port_dir[i] == 1 ? "input" : d->port_dir[i] == 2 ? "output" : "inout");
+      for (uint32_t i = 0; i < d->num_ports; ++i)
+        printf("  %s [%u] %s\n", d->port_names[i], d->port_width[i],
+               d->port_dir[i] == 1   ? "input"
+               : d->port_dir[i] == 2 ? "output"
+                                     : "inout");
     } else if (strcmp(act, "set") == 0 && a + 2 < argc) {
       int p = digital_port(d, argv[++a]);
       const char* bits = argv[++a];
@@ -460,7 +517,7 @@ static int digital_main(const vams_model* m, int argc, char** argv, int a) {
       if (t) at = strtoull(t + 1, NULL, 10);
       memset(A, 0, sizeof A), memset(B, 0, sizeof B);
       uint32_t w = d->port_width[p];
-      for (size_t k = 0; k < n && k < w; ++k) {   /* the last character is bit 0 */
+      for (size_t k = 0; k < n && k < w; ++k) { /* the last character is bit 0 */
         size_t bit = n - 1 - k;
         char c = bits[k];
         if (bit >= 64 * 64) continue;
@@ -473,8 +530,10 @@ static int digital_main(const vams_model* m, int argc, char** argv, int a) {
       printf("run: now %llu%s\n", (unsigned long long)d->now(inst), d->finished(inst) ? " (finished)" : "");
     } else if (strcmp(act, "next") == 0) {
       uint64_t t = 0;
-      if (d->next_time(inst, &t)) printf("next: %llu\n", (unsigned long long)t);
-      else printf("next: none\n");
+      if (d->next_time(inst, &t))
+        printf("next: %llu\n", (unsigned long long)t);
+      else
+        printf("next: none\n");
     } else if (strcmp(act, "get") == 0 && a + 1 < argc) {
       int p = digital_port(d, argv[++a]);
       if (p < 0) return 2;
@@ -522,12 +581,16 @@ int main(int argc, char** argv) {
     if (!want || strcmp(models[k]->name, want) == 0) M = models[k];
   if (!M) return fprintf(stderr, "no model `%s`\n", want ? want : ""), 2;
   const int digital = a < argc && strcmp(argv[a], "digital") == 0;
-  if (M->abi_version == VAMS_ABI_VERSION && vams_contract_compatible(M) && M->digital && (digital || !M->contract)) return digital_main(M, argc, argv, a + digital);
+  if (M->abi_version == VAMS_ABI_VERSION && vams_contract_compatible(M) && M->digital && (digital || !M->contract))
+    return digital_main(M, argc, argv, a + digital);
   if (M->abi_version != VAMS_ABI_VERSION || !vams_contract_compatible(M) || !M->contract)
-    return fprintf(stderr, "`%s`: contract %s, this host expects %s\n", M->name, M->abi_version >= 5 ? M->version : "(none)", VAMS_CONTRACT_VERSION), 2;
+    return fprintf(stderr, "`%s`: contract %s, this host expects %s\n", M->name,
+                   M->abi_version >= 5 ? M->version : "(none)", VAMS_CONTRACT_VERSION),
+           2;
   C = M->contract;
   N = M->num_nodes, E = M->num_jac_entries;
-  x = calloc(N + 1, 8), ramp = calloc(N + 1, 8), RES = calloc(N + 1, 8), CHG = calloc(N + 1, 8), LR = calloc(N + 1, 8), LQ = calloc(N + 1, 8);
+  x = calloc(N + 1, 8), ramp = calloc(N + 1, 8), RES = calloc(N + 1, 8), CHG = calloc(N + 1, 8), LR = calloc(N + 1, 8),
+  LQ = calloc(N + 1, 8);
   JR = calloc(E + 1, 8), JQ = calloc(E + 1, 8);
   card = zalloc(M->card_size);
   inst = zalloc(M->instance_size);
@@ -561,14 +624,16 @@ int main(int argc, char** argv) {
       print_eval();
     } else if (strcmp(act, "checks") == 0) {
       checks();
-    } else if (strcmp(act, "batch-threads") == 0 && a + 1 < argc) {   /* the batch on threads (batch_parallel) equals it on one */
-      uint64_t n = strtoull(argv[++a], NULL, 10), W = M->vector_width ? M->vector_width : 1, stride = (n + W - 1) / W * W;
+    } else if (strcmp(act, "batch-threads") == 0 &&
+               a + 1 < argc) { /* the batch on threads (batch_parallel) equals it on one */
+      uint64_t n = strtoull(argv[++a], NULL, 10), W = M->vector_width ? M->vector_width : 1,
+               stride = (n + W - 1) / W * W;
       uint32_t P_n = M->num_params, S = M->num_state, Q = M->num_cache;
       double* bV = calloc(N * stride + 1, 8);
       double* bP = calloc(P_n * stride + 1, 8);
       double* bC = calloc(Q * stride + 1, 8);
       double* prev = calloc(S * stride + 1, 8);
-      double *out[2][6];
+      double* out[2][6];
       double* P1 = calloc(P_n + 1, 8);
       double* C1 = calloc(Q + 1, 8);
       for (uint32_t k = 0; k < P_n; ++k) P1[k] = C->card_get(card, k);
@@ -582,13 +647,16 @@ int main(int argc, char** argv) {
       for (int r = 0; r < 2; ++r) {
         size_t sizes[6] = {N * stride, N * stride, E * stride, E * stride, S * stride, 0};
         for (int k = 0; k < 5; ++k) out[r][k] = calloc(sizes[k] + 1, 8);
-        st[r] = r == 0 ? M->eval_nodes_batch(n, stride, bV, bP, bC, 300.15, 0.0, out[r][0], out[r][1], out[r][2], out[r][3], prev, out[r][4], NULL)
-                       : C->batch_parallel(M, 2, n, stride, bV, bP, bC, 300.15, 0.0, out[r][0], out[r][1], out[r][2], out[r][3], prev, out[r][4], NULL);
+        st[r] = r == 0 ? M->eval_nodes_batch(n, stride, bV, bP, bC, 300.15, 0.0, out[r][0], out[r][1], out[r][2],
+                                             out[r][3], prev, out[r][4], NULL)
+                       : C->batch_parallel(M, 2, n, stride, bV, bP, bC, 300.15, 0.0, out[r][0], out[r][1], out[r][2],
+                                           out[r][3], prev, out[r][4], NULL);
       }
       int same = st[0] == st[1];
       size_t sizes[5] = {N * stride, N * stride, E * stride, E * stride, S * stride};
       for (int k = 0; k < 5; ++k) same = same && memcmp(out[0][k], out[1][k], sizes[k] * 8) == 0;
-      printf("batch-threads %llu: %s\n", (unsigned long long)n, same ? "same as one thread" : "DIFFERS from one thread");
+      printf("batch-threads %llu: %s\n", (unsigned long long)n,
+             same ? "same as one thread" : "DIFFERS from one thread");
       for (int r = 0; r < 2; ++r)
         for (int k = 0; k < 5; ++k) free(out[r][k]);
       free(bV), free(bP), free(bC), free(prev), free(P1), free(C1);
@@ -621,17 +689,18 @@ int main(int argc, char** argv) {
         for (int attempt = 0; attempt < 4; ++attempt) {
           vams_sim_state sim;
           memset(&sim, 0, sizeof sim);
-          sim.t = t, sim.dt = k ? t - accepted : 0.0, sim.kind = k ? VAMS_SIM_TRAN : VAMS_SIM_STATIC, sim.initial_step = k == 0, sim.final_step = k == n;
+          sim.t = t, sim.dt = k ? t - accepted : 0.0, sim.kind = k ? VAMS_SIM_TRAN : VAMS_SIM_STATIC,
+          sim.initial_step = k == 0, sim.final_step = k == n;
           sim.analog_initial = k == 0, sim.iteration = 1;
           for (uint32_t i = 0; i < N; ++i) at[i] = x[i] + ramp[i] * t;
           double retry = C->update_state(inst, at, sim);
           uint32_t len = 0;
           const char* text = C->display(inst, &len);
-          printf("t=%.9g reject=%d retry=%.9g query=%u bound=%.9g breakpoint=%.9g\n", t, !isnan(retry), retry, C->state_ctl(inst, VAMS_STATE_QUERY), C->bound_step(inst),
-                 C->next_breakpoint(inst, t));
+          printf("t=%.9g reject=%d retry=%.9g query=%u bound=%.9g breakpoint=%.9g\n", t, !isnan(retry), retry,
+                 C->state_ctl(inst, VAMS_STATE_QUERY), C->bound_step(inst), C->next_breakpoint(inst, t));
           if (!isnan(retry)) {
             C->state_ctl(inst, VAMS_STATE_REVERT);
-            t = retry;   /* solve the earlier point first, then come back */
+            t = retry; /* solve the earlier point first, then come back */
             --k;
             continue;
           }
@@ -660,12 +729,15 @@ int main(int argc, char** argv) {
       double f = strtod(argv[++a], NULL);
       double* psd = calloc(M->num_noise + 1, 8);
       C->noise_psd(inst, f, psd);
-      for (uint32_t k = 0; k < M->num_noise; ++k) printf("noise \"%s\" at %.9g Hz: %.9g\n", M->noise[k].name, f, psd[k]);
+      for (uint32_t k = 0; k < M->num_noise; ++k)
+        printf("noise \"%s\" at %.9g Hz: %.9g\n", M->noise[k].name, f, psd[k]);
       free(psd);
     } else if (strcmp(act, "ac") == 0) {
       double* mp = calloc(2 * M->num_ac + 2, 8);
       C->ac_stim(inst, mp);
-      for (uint32_t k = 0; k < M->num_ac; ++k) printf("ac \"%s\" (%s, %s): magnitude %.9g phase %.9g\n", M->ac[k].analysis, node_name(M->ac[k].pos), node_name(M->ac[k].neg), mp[2 * k], mp[2 * k + 1]);
+      for (uint32_t k = 0; k < M->num_ac; ++k)
+        printf("ac \"%s\" (%s, %s): magnitude %.9g phase %.9g\n", M->ac[k].analysis, node_name(M->ac[k].pos),
+               node_name(M->ac[k].neg), mp[2 * k], mp[2 * k + 1]);
       free(mp);
     } else if (strcmp(act, "acdyn") == 0 && a + 1 < argc) {
       double w = strtod(argv[++a], NULL);
@@ -673,7 +745,8 @@ int main(int argc, char** argv) {
       double* im = calloc(M->num_ac_dyn + 1, 8);
       C->ac_dyn(inst, w, re, im);
       for (uint32_t k = 0; k < M->num_ac_dyn; ++k)
-        printf("ac_dyn (%s, %s) site %u at w=%.9g: %.9g %+.9gj\n", node_name(M->ac_dyn[k].row), node_name(M->ac_dyn[k].col), M->ac_dyn[k].site, w, re[k], im[k]);
+        printf("ac_dyn (%s, %s) site %u at w=%.9g: %.9g %+.9gj\n", node_name(M->ac_dyn[k].row),
+               node_name(M->ac_dyn[k].col), M->ac_dyn[k].site, w, re[k], im[k]);
       free(re), free(im);
     } else if (strcmp(act, "rebind") == 0 && a + 1 < argc) {
       /* ABI 8: a new value on the card, the instance keeps its state (a parameter sweep) */
@@ -684,7 +757,7 @@ int main(int argc, char** argv) {
       if (r == VAMS_CARD_OK) r = C->instance_rebind(inst, card, why, sizeof why);
       printf("rebind %s: %u%s%s", argv[a], r, why[0] ? " " : "", why[0] ? why : "\n");
     } else if (strcmp(act, "where") == 0 && a + 2 < argc) {
-      C->set_where(inst, argv[a + 1], argv[a + 2]);   /* ABI 8: what $finish and the severity tasks name; analysis_name */
+      C->set_where(inst, argv[a + 1], argv[a + 2]); /* ABI 8: what $finish and the severity tasks name; analysis_name */
       a += 2;
     } else if (strcmp(act, "texts") == 0) {
       /* ABI 8: what the last eval said beyond its numbers */
@@ -693,7 +766,8 @@ int main(int argc, char** argv) {
       printf("failure: %s%.*s\n", t ? "" : "(none)", (int)len, t ? t : "");
       t = C->eval_text(inst, VAMS_TEXT_DEBUG, 0, &len);
       printf("debug: %.*s%s", (int)len, t ? t : "", len && t[len - 1] == '\n' ? "" : "\n");
-      for (uint32_t k = 0; (t = C->eval_text(inst, VAMS_TEXT_MESSAGE, k, &len)) != NULL; ++k) printf("message %u: %.*s\n", k, (int)len, t);
+      for (uint32_t k = 0; (t = C->eval_text(inst, VAMS_TEXT_MESSAGE, k, &len)) != NULL; ++k)
+        printf("message %u: %.*s\n", k, (int)len, t);
       printf("retry_at: %.9g\n", C->retry_at(inst));
     } else if (strcmp(act, "collapse") == 0) {
       uint32_t* target = calloc(N + 1, 4);

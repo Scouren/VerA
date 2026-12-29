@@ -19,7 +19,10 @@
 
 #include "osdi_0_4.h"
 
-enum { CALC_ALL = CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN | CALC_RESIST_LIM_RHS | CALC_REACT_LIM_RHS };
+enum {
+  CALC_ALL = CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN |
+             CALC_RESIST_LIM_RHS | CALC_REACT_LIM_RHS
+};
 enum { CALC_DC = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS };
 
 /* what a simulator publishes, as ngspice names them */
@@ -53,7 +56,7 @@ static double now(void) {
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (double)t.tv_sec * 1e9 + (double)t.tv_nsec;
 }
-static void* zeroed(size_t bytes) {   /* as a simulator's calloc gives it: aligned to 16, not to 64 */
+static void* zeroed(size_t bytes) { /* as a simulator's calloc gives it: aligned to 16, not to 64 */
   char* p = aligned_alloc(64, (bytes + 64 + 63) / 64 * 64);
   if (!p) exit(2);
   memset(p, 0, bytes + 64);
@@ -67,12 +70,14 @@ static void make_instance(host* h, int i, double temperature) {
   OsdiInitInfo init;
   char* inst = h->inst[i] = zeroed(d->instance_size);
   d->setup_instance(h, inst, h->model, temperature, d->num_terminals, &paras, &init);
-  if (init.flags || init.num_errors) printf("%s: setup_instance: flags %u, %u errors\n", h->path, init.flags, init.num_errors), exit(2);
+  if (init.flags || init.num_errors)
+    printf("%s: setup_instance: flags %u, %u errors\n", h->path, init.flags, init.num_errors), exit(2);
   uint32_t* map = (uint32_t*)(inst + d->node_mapping_offset);
   for (uint32_t k = 0; k < n; ++k) map[k] = (uint32_t)(n * (size_t)i + k + 1);
   const bool* collapsed = (const bool*)(inst + d->collapsed_offset);
   for (uint32_t k = 0; k < d->num_collapsible; ++k)
-    if (collapsed[k]) map[d->collapsible[k].node_1] = d->collapsible[k].node_2 == OSDI_NO_OFFSET ? 0 : map[d->collapsible[k].node_2];
+    if (collapsed[k])
+      map[d->collapsible[k].node_1] = d->collapsible[k].node_2 == OSDI_NO_OFFSET ? 0 : map[d->collapsible[k].node_2];
   double** ptr = (double**)(inst + d->jacobian_ptr_resist_offset);
   for (uint32_t k = 0; k < e; ++k) {
     const OsdiJacobianEntry* j = &d->jacobian_entries[k];
@@ -97,13 +102,15 @@ static void open_library(host* h, const char* path, int instances) {
   logging = h;
   h->model = zeroed(d->model_size);
   d->setup_model(h, h->model, &paras, &init);
-  if (init.flags || init.num_errors) printf("%s: setup_model: flags %u, %u errors\n", path, init.flags, init.num_errors), exit(2);
+  if (init.flags || init.num_errors)
+    printf("%s: setup_model: flags %u, %u errors\n", path, init.flags, init.num_errors), exit(2);
   h->inst = calloc((size_t)instances, sizeof(char*));
   const size_t n = d->num_nodes, per = n * n;
   h->unknowns = n * (size_t)instances + 1;
   h->solution = zeroed(8 * h->unknowns), h->rhs = zeroed(8 * h->unknowns);
   h->G = zeroed(8 * per * (size_t)instances), h->C = zeroed(8 * per * (size_t)instances);
-  h->prev = zeroed(8 * ((size_t)d->num_states * (size_t)instances + 1)), h->next = zeroed(8 * ((size_t)d->num_states * (size_t)instances + 1));
+  h->prev = zeroed(8 * ((size_t)d->num_states * (size_t)instances + 1)),
+  h->next = zeroed(8 * ((size_t)d->num_states * (size_t)instances + 1));
   h->noise = zeroed(8 * (d->num_noise_src + 1));
   h->path = path;
   for (int i = 0; i < instances; ++i) make_instance(h, i, 300.15);
@@ -115,7 +122,7 @@ static void open_library(host* h, const char* path, int instances) {
 
 /* ---- check ---------------------------------------------------------------------------------------- */
 
-static long compared, differing, signs;   /* signs: +0 against -0, counted apart where a host only reads the number */
+static long compared, differing, signs; /* signs: +0 against -0, counted apart where a host only reads the number */
 static void differ(const char* what, const double* a, const double* b, size_t n, int step, int strict) {
   for (size_t k = 0; k < n; ++k) {
     ++compared;
@@ -127,18 +134,26 @@ static void differ(const char* what, const double* a, const double* b, size_t n,
     if (++differing <= 20) printf("  step %d: %s[%zu]: %.17g and %.17g\n", step, what, k, a[k], b[k]);
   }
 }
-static void same(const char* what, const double* a, const double* b, size_t n, int step) { differ(what, a, b, n, step, 0); }
+static void same(const char* what, const double* a, const double* b, size_t n, int step) {
+  differ(what, a, b, n, step, 0);
+}
 /* what a host adds up in arrays it cleared (its matrix, its right-hand side): every bit, a zero's sign too */
-static void summed(const char* what, const double* a, const double* b, size_t n, int step) { differ(what, a, b, n, step, 1); }
+static void summed(const char* what, const double* a, const double* b, size_t n, int step) {
+  differ(what, a, b, n, step, 1);
+}
 static void same_u(const char* what, uint64_t a, uint64_t b, int step) {
   ++compared;
-  if (a != b && ++differing <= 20) printf("  step %d: %s: %llu and %llu\n", step, what, (unsigned long long)a, (unsigned long long)b);
+  if (a != b && ++differing <= 20)
+    printf("  step %d: %s: %llu and %llu\n", step, what, (unsigned long long)a, (unsigned long long)b);
 }
 static int check(host* h, double span) {
   const OsdiDescriptor* d[2] = {h[0].d, h[1].d};
   const size_t n = d[0]->num_nodes, e = d[0]->num_jacobian_entries;
-  if (d[1]->num_nodes != n || d[1]->num_jacobian_entries != e || d[0]->num_states != d[1]->num_states || d[0]->num_params != d[1]->num_params) return puts("different devices"), 1;
-  static const uint32_t analysis[] = {ANALYSIS_DC | ANALYSIS_STATIC, ANALYSIS_TRAN, ANALYSIS_AC, ANALYSIS_NOISE, ANALYSIS_IC | ANALYSIS_STATIC};
+  if (d[1]->num_nodes != n || d[1]->num_jacobian_entries != e || d[0]->num_states != d[1]->num_states ||
+      d[0]->num_params != d[1]->num_params)
+    return puts("different devices"), 1;
+  static const uint32_t analysis[] = {ANALYSIS_DC | ANALYSIS_STATIC, ANALYSIS_TRAN, ANALYSIS_AC, ANALYSIS_NOISE,
+                                      ANALYSIS_IC | ANALYSIS_STATIC};
   static const uint32_t limiting[] = {0, INIT_LIM, ENABLE_LIM};
   static const uint32_t calc[] = {CALC_ALL, CALC_DC, 0, CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN, CALC_ALL};
   /* phase 0: one instance's life with $mfactor 1; 1: the same with 2.5; 2: a host that marks its accepted points with CALC_OP;
@@ -151,7 +166,9 @@ static int check(host* h, double span) {
       OsdiSimParas paras = {names, vals, names_str, vals_str};
       memset(h[w].prev, 0, 8 * d[w]->num_states), memset(h[w].next, 0, 8 * d[w]->num_states);
       const uint32_t mfactor = d[w]->num_instance_params - 1;
-      if (phase) *(double*)d[w]->access(h[w].inst[0], h[w].model, mfactor, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE) = phase & 1 ? 2.5 : 1.0;
+      if (phase)
+        *(double*)d[w]->access(h[w].inst[0], h[w].model, mfactor, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE) =
+            phase & 1 ? 2.5 : 1.0;
       logging = &h[w];
       d[w]->setup_instance(&h[w], h[w].inst[0], h[w].model, 300.15 + 20 * phase, d[w]->num_terminals, &paras, &init);
     }
@@ -169,7 +186,8 @@ static int check(host* h, double span) {
       vals[7] = 1 + step % 4, vals[0] = step % 1000 < 500 ? 1e-12 : 1e-9;
       if (phase == 3 && step % 40 == 0) {
         look = lrand48() % 40;
-        for (int w = 0; w < 2; ++w) free(h[w].inst[0] - 16), logging = &h[w], make_instance(&h[w], 0, 300.15 + step % 3 * 30);
+        for (int w = 0; w < 2; ++w)
+          free(h[w].inst[0] - 16), logging = &h[w], make_instance(&h[w], 0, 300.15 + step % 3 * 30);
       }
       const int looks = phase != 3 || step % 40 == look || step % 40 == look + 3;
       const double alpha = step % 11 ? 1e9 * drand48() : 0.0;
@@ -184,19 +202,28 @@ static int check(host* h, double span) {
       same_u("eval", ret[0], ret[1], step);
       if (ret[0] & EVAL_RET_FLAG_FATAL) continue;
       same("next_state", h[0].next, h[1].next, d[0]->num_states, step);
-      if (d[0]->bound_step_offset != OSDI_NO_OFFSET) same("bound_step", (double*)(h[0].inst[0] + d[0]->bound_step_offset), (double*)(h[1].inst[0] + d[1]->bound_step_offset), 1, step);
+      if (d[0]->bound_step_offset != OSDI_NO_OFFSET)
+        same("bound_step", (double*)(h[0].inst[0] + d[0]->bound_step_offset),
+             (double*)(h[1].inst[0] + d[1]->bound_step_offset), 1, step);
       for (size_t k = 0; k < n; ++k) {
         const OsdiNode *a = &d[0]->nodes[k], *b = &d[1]->nodes[k];
-        same("resist_residual", (double*)(h[0].inst[0] + a->resist_residual_off), (double*)(h[1].inst[0] + b->resist_residual_off), 1, step);
+        same("resist_residual", (double*)(h[0].inst[0] + a->resist_residual_off),
+             (double*)(h[1].inst[0] + b->resist_residual_off), 1, step);
         if (a->resist_limit_rhs_off != OSDI_NO_OFFSET && b->resist_limit_rhs_off != OSDI_NO_OFFSET)
-          same("resist_limit_rhs", (double*)(h[0].inst[0] + a->resist_limit_rhs_off), (double*)(h[1].inst[0] + b->resist_limit_rhs_off), 1, step);
-        if (a->react_residual_off != OSDI_NO_OFFSET) same("react_residual", (double*)(h[0].inst[0] + a->react_residual_off), (double*)(h[1].inst[0] + b->react_residual_off), 1, step);
-        if (a->react_limit_rhs_off != OSDI_NO_OFFSET && b->react_limit_rhs_off != OSDI_NO_OFFSET) same("react_limit_rhs", (double*)(h[0].inst[0] + a->react_limit_rhs_off), (double*)(h[1].inst[0] + b->react_limit_rhs_off), 1, step);
+          same("resist_limit_rhs", (double*)(h[0].inst[0] + a->resist_limit_rhs_off),
+               (double*)(h[1].inst[0] + b->resist_limit_rhs_off), 1, step);
+        if (a->react_residual_off != OSDI_NO_OFFSET)
+          same("react_residual", (double*)(h[0].inst[0] + a->react_residual_off),
+               (double*)(h[1].inst[0] + b->react_residual_off), 1, step);
+        if (a->react_limit_rhs_off != OSDI_NO_OFFSET && b->react_limit_rhs_off != OSDI_NO_OFFSET)
+          same("react_limit_rhs", (double*)(h[0].inst[0] + a->react_limit_rhs_off),
+               (double*)(h[1].inst[0] + b->react_limit_rhs_off), 1, step);
       }
 #define CHECK summed
-#define BOTH(callback, ...)                                                                          \
-  for (int w = 0; w < 2; ++w) d[w]->callback(h[w].inst[0], h[w].model __VA_OPT__(, ) __VA_ARGS__);   \
-  CHECK(#callback " rhs", h[0].rhs, h[1].rhs, h[0].unknowns, step), CHECK(#callback " G", h[0].G, h[1].G, n * n, step), CHECK(#callback " C", h[0].C, h[1].C, n * n, step)
+#define BOTH(callback, ...)                                                                                            \
+  for (int w = 0; w < 2; ++w) d[w]->callback(h[w].inst[0], h[w].model __VA_OPT__(, ) __VA_ARGS__);                     \
+  CHECK(#callback " rhs", h[0].rhs, h[1].rhs, h[0].unknowns, step), CHECK(#callback " G", h[0].G, h[1].G, n* n, step), \
+      CHECK(#callback " C", h[0].C, h[1].C, n* n, step)
       BOTH(load_residual_resist, h[w].rhs);
       BOTH(load_residual_react, h[w].rhs);
       BOTH(load_limit_rhs_resist, h[w].rhs);
@@ -215,7 +242,8 @@ static int check(host* h, double span) {
       if (looks) same("noise", h[0].noise, h[1].noise, d[0]->num_noise_src, step);
       for (uint32_t k = 0; k < d[0]->num_opvars && looks && (phase != 3 || step % 80 < 60); ++k) {
         const uint32_t id = d[0]->num_params + k;
-        same("opvar", d[0]->access(h[0].inst[0], h[0].model, id, 0), d[1]->access(h[1].inst[0], h[1].model, id, 0), 1, step);
+        same("opvar", d[0]->access(h[0].inst[0], h[0].model, id, 0), d[1]->access(h[1].inst[0], h[1].model, id, 0), 1,
+             step);
       }
       if (accept)
         for (int w = 0; w < 2; ++w) memcpy(h[w].prev, h[w].next, 8 * d[w]->num_states);
@@ -223,7 +251,8 @@ static int check(host* h, double span) {
       same_u("log text", h[0].log_hash, h[1].log_hash, step);
     }
   }
-  printf("%ld values compared, %ld differ, %ld zeros of another sign in the instance; %u log lines\n", compared, differing, signs, h[0].log_lines);
+  printf("%ld values compared, %ld differ, %ld zeros of another sign in the instance; %u log lines\n", compared,
+         differing, signs, h[0].log_lines);
   return differing != 0;
 }
 
@@ -236,7 +265,8 @@ static int compare(const void* a, const void* b) {
 static void iterate(host* h, int from, int count, int tran, double time) {
   const OsdiDescriptor* d = h->d;
   h->info.abstime = tran ? time : 0.0;
-  h->info.flags = tran ? (uint32_t)(CALC_ALL | ANALYSIS_TRAN | ENABLE_LIM) : (uint32_t)(CALC_DC | ANALYSIS_DC | ANALYSIS_STATIC | ENABLE_LIM);
+  h->info.flags = tran ? (uint32_t)(CALC_ALL | ANALYSIS_TRAN | ENABLE_LIM)
+                       : (uint32_t)(CALC_DC | ANALYSIS_DC | ANALYSIS_STATIC | ENABLE_LIM);
   for (int i = from; i < from + count; ++i) {
     char* inst = h->inst[i];
     d->eval(h, inst, h->model, &h->info);
@@ -273,7 +303,8 @@ static void timing(host* h, int instances, int rounds) {
     }
     for (int w = 0; w < 2; ++w) qsort(t[w], (size_t)rounds, 8, compare);
     qsort(ratio, (size_t)rounds, 8, compare);
-    printf("%-5s p10 %8.1f %8.1f  p25 %8.1f %8.1f  median ratio %.3f\n", tran ? "tran" : "dc", t[0][rounds / 10], t[1][rounds / 10], t[0][rounds / 4], t[1][rounds / 4], ratio[rounds / 2]);
+    printf("%-5s p10 %8.1f %8.1f  p25 %8.1f %8.1f  median ratio %.3f\n", tran ? "tran" : "dc", t[0][rounds / 10],
+           t[1][rounds / 10], t[0][rounds / 4], t[1][rounds / 4], ratio[rounds / 2]);
   }
 }
 

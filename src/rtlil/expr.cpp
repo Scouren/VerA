@@ -9,7 +9,7 @@ namespace vams::rtlil {
 using elab::Sys;
 
 namespace {
-struct At {   // new cells belong to this syntax node
+struct At {  // new cells belong to this syntax node
   Net& net;
   uint32_t saved;
   At(Net& n, uint32_t node) : net(n), saved(n.node) {
@@ -17,23 +17,49 @@ struct At {   // new cells belong to this syntax node
   }
   ~At() { net.node = saved; }
 };
-constexpr uint32_t bitsFor(uint64_t v) { return static_cast<uint32_t>(std::max(1, 64 - std::countl_zero(v))); }
+constexpr uint32_t bitsFor(uint64_t v) {
+  return static_cast<uint32_t>(std::max(1, 64 - std::countl_zero(v)));
+}
 
 // System functions whose value depends on their arguments only.
 bool pureFunction(uint32_t id) {
   switch (static_cast<Sys>(id)) {
-    case Sys::Rtoi: case Sys::Itor: case Sys::Realtobits: case Sys::Bitstoreal: case Sys::Signed: case Sys::Unsigned: case Sys::Clog2:
-    case Sys::Ln: case Sys::Log10: case Sys::Exp: case Sys::Sqrt: case Sys::Pow: case Sys::Floor: case Sys::Ceil: case Sys::Sin: case Sys::Cos:
-    case Sys::Tan: case Sys::Asin: case Sys::Acos: case Sys::Atan: case Sys::Atan2: case Sys::Hypot: case Sys::Sinh: case Sys::Cosh: case Sys::Tanh:
-    case Sys::Asinh: case Sys::Acosh: case Sys::Atanh:
-      return true;
-    default:
-      return false;
+    case Sys::Rtoi:
+    case Sys::Itor:
+    case Sys::Realtobits:
+    case Sys::Bitstoreal:
+    case Sys::Signed:
+    case Sys::Unsigned:
+    case Sys::Clog2:
+    case Sys::Ln:
+    case Sys::Log10:
+    case Sys::Exp:
+    case Sys::Sqrt:
+    case Sys::Pow:
+    case Sys::Floor:
+    case Sys::Ceil:
+    case Sys::Sin:
+    case Sys::Cos:
+    case Sys::Tan:
+    case Sys::Asin:
+    case Sys::Acos:
+    case Sys::Atan:
+    case Sys::Atan2:
+    case Sys::Hypot:
+    case Sys::Sinh:
+    case Sys::Cosh:
+    case Sys::Tanh:
+    case Sys::Asinh:
+    case Sys::Acosh:
+    case Sys::Atanh: return true;
+    default: return false;
   }
 }
 }  // namespace
 
-bool ModuleGen::constantOnly(uint32_t id) const { return sim.isConstExpr(id, pureFunction); }
+bool ModuleGen::constantOnly(uint32_t id) const {
+  return sim.isConstExpr(id, pureFunction);
+}
 
 // ---- reads ------------------------------------------------------------------------------------
 bool ModuleGen::usable(uint32_t obj, uint32_t node) {
@@ -47,7 +73,10 @@ bool ModuleGen::usable(uint32_t obj, uint32_t node) {
     return false;
   }
   if (!isLocal(obj) && D.moduleScope(o.scope) != M) {
-    refuse(node, "a hierarchical reference to `" + sim.scopePath(o.scope) + "." + std::string(sim.symText(o.name)) + "`, which is in another module,", "connect it through a port");
+    refuse(node,
+           "a hierarchical reference to `" + sim.scopePath(o.scope) + "." + std::string(sim.symText(o.name)) +
+               "`, which is in another module,",
+           "connect it through a port");
     return false;
   }
   return true;
@@ -56,7 +85,8 @@ bool ModuleGen::usable(uint32_t obj, uint32_t node) {
 Sig ModuleGen::read(uint32_t obj, uint32_t node) {
   const Decl& o = decl(obj);
   if (!usable(obj, node)) return net.filled(std::max(1u, o.width), 'x');
-  if (o.kind == ObjKind::Net && (o.net == NetType::Supply0 || o.net == NetType::Supply1)) return net.filled(o.width, o.net == NetType::Supply0 ? '0' : '1');
+  if (o.kind == ObjKind::Net && (o.net == NetType::Supply0 || o.net == NetType::Supply1))
+    return net.filled(o.width, o.net == NetType::Supply0 ? '0' : '1');
   const uint32_t key = obj * 2;
   if (cur[key].width) return cur[key];
   if (isLocal(obj)) return base(key);
@@ -87,8 +117,10 @@ Sig ModuleGen::readElement(uint32_t obj, uint32_t indices, uint32_t node) {
   if (mode == Mode::Initial) {
     auto it = memInit.find(obj);
     uint64_t at = 0;
-    if (it == memInit.end() || !net.isConst(addr) || !lv::toUint64(net.value(addr), at)) return net.filled(o.width, 'x');
-    if (o.dims.size() == 1) at -= static_cast<uint64_t>(std::max<int64_t>(0, std::min(o.dims[0].left, o.dims[0].right)));
+    if (it == memInit.end() || !net.isConst(addr) || !lv::toUint64(net.value(addr), at))
+      return net.filled(o.width, 'x');
+    if (o.dims.size() == 1)
+      at -= static_cast<uint64_t>(std::max<int64_t>(0, std::min(o.dims[0].left, o.dims[0].right)));
     const uint32_t p = static_cast<uint32_t>(net.bits.size());
     net.bits.append(it->second, at * o.width, o.width);
     return net.make({Chunk{kConstWire, p, o.width}});
@@ -155,7 +187,7 @@ ModuleGen::Offset ModuleGen::elementOffset(uint32_t obj, uint32_t indices, Sig* 
     const uint32_t size = dims[d].size();
     if (valid) {
       const uint32_t wide = std::max(rel.sig.width, bitsFor(size)) + 1;
-      const Sig x = net.extend(rel.sig, wide, rel.sgn);   // a negative index becomes a large one
+      const Sig x = net.extend(rel.sig, wide, rel.sgn);  // a negative index becomes a large one
       *valid = net.andBit(*valid, net.compare(Op::Lt, x, net.number(wide, size), false));
     }
     if (dims.size() == 1) return rel;
@@ -170,7 +202,8 @@ ModuleGen::Offset ModuleGen::elementOffset(uint32_t obj, uint32_t indices, Sig* 
 Sig ModuleGen::memoryAddress(uint32_t obj, uint32_t indices, Sig* valid) {
   const Decl& o = decl(obj);
   if (o.dims.size() == 1 && std::min(o.dims[0].left, o.dims[0].right) >= 0) {
-    const uint64_t lo = static_cast<uint64_t>(std::min(o.dims[0].left, o.dims[0].right)), hi = static_cast<uint64_t>(std::max(o.dims[0].left, o.dims[0].right));
+    const uint64_t lo = static_cast<uint64_t>(std::min(o.dims[0].left, o.dims[0].right)),
+                   hi = static_cast<uint64_t>(std::max(o.dims[0].left, o.dims[0].right));
     const uint32_t need = bitsFor(hi);
     Offset i = indexOf(sim.extra[indices + 1]);
     if (net.isConst(i.sig)) {
@@ -183,7 +216,7 @@ Sig ModuleGen::memoryAddress(uint32_t obj, uint32_t indices, Sig* valid) {
       return net.number(need, static_cast<uint64_t>(v));
     }
     if (!i.sgn) {
-      uint32_t w = i.sig.width;   // an index that was only extended keeps its own width
+      uint32_t w = i.sig.width;  // an index that was only extended keeps its own width
       while (w > 1 && net.bitAt(i.sig, w - 1) == '0') --w;
       return net.slice(i.sig, 0, w);
     }
@@ -198,7 +231,9 @@ Sig ModuleGen::memoryAddress(uint32_t obj, uint32_t indices, Sig* valid) {
 Sig ModuleGen::ev(uint32_t id) {
   const Expr e = sim.exprs[id];
   const At at(net, e.node);
-  auto isRealOp = [&](uint32_t x) { return sim.exprs[x].isReal(); };
+  auto isRealOp = [&](uint32_t x) {
+    return sim.exprs[x].isReal();
+  };
   // Arithmetic on reals happens in constant expressions only.
   auto constant = [&]() -> Sig {
     if (constantOnly(id)) {
@@ -252,7 +287,11 @@ Sig ModuleGen::ev(uint32_t id) {
     case EOp::Div:
     case EOp::Mod: {
       const Sig a = ev(e.a), b = ev(e.b);
-      const Op op = e.op == EOp::Add ? Op::Add : e.op == EOp::Sub ? Op::Sub : e.op == EOp::Mul ? Op::Mul : e.op == EOp::Div ? Op::Div : Op::Mod;
+      const Op op = e.op == EOp::Add   ? Op::Add
+                    : e.op == EOp::Sub ? Op::Sub
+                    : e.op == EOp::Mul ? Op::Mul
+                    : e.op == EOp::Div ? Op::Div
+                                       : Op::Mod;
       return net.arith(op, a, b, e.isSigned());
     }
     case EOp::Pow: {
@@ -264,14 +303,18 @@ Sig ModuleGen::ev(uint32_t id) {
     case EOp::BitXor:
     case EOp::BitXnor: {
       const Sig a = ev(e.a), b = ev(e.b);
-      return net.bitwise(e.op == EOp::BitAnd ? Op::And : e.op == EOp::BitOr ? Op::Or : e.op == EOp::BitXor ? Op::Xor : Op::Xnor, a, b);
+      return net.bitwise(e.op == EOp::BitAnd   ? Op::And
+                         : e.op == EOp::BitOr  ? Op::Or
+                         : e.op == EOp::BitXor ? Op::Xor
+                                               : Op::Xnor,
+                         a, b);
     }
     case EOp::LogAnd:
     case EOp::LogOr: {
       if (isRealOp(e.a) || isRealOp(e.b)) return constant();
       const bool isAnd = e.op == EOp::LogAnd;
       const Sig a = condition(e.a);
-      if (net.isFilled(a, isAnd ? '0' : '1')) return a;   // the other operand is not evaluated
+      if (net.isFilled(a, isAnd ? '0' : '1')) return a;  // the other operand is not evaluated
       const Sig b = condition(e.b);
       return isAnd ? net.andBit(a, b) : net.orBit(a, b);
     }
@@ -285,10 +328,18 @@ Sig ModuleGen::ev(uint32_t id) {
     case EOp::CaseNe: {
       if (e.c == 2) return constant();
       const Sig a = ev(e.a), b = ev(e.b);
-      if ((e.op == EOp::CaseEq || e.op == EOp::CaseNe) && !(net.isConst(a) && net.isConst(b)) && (net.hasUnknown(a) || net.hasUnknown(b)))
-        mismatch(e.node, "a comparison with x or z by `" + std::string(e.op == EOp::CaseEq ? "===" : "!==") + "`: a signal of the netlist is 0 or 1, so the comparison is constant there");
-      const Op op = e.op == EOp::Lt ? Op::Lt : e.op == EOp::Le ? Op::Le : e.op == EOp::Gt ? Op::Gt : e.op == EOp::Ge ? Op::Ge : e.op == EOp::Eq ? Op::Eq
-                    : e.op == EOp::Ne ? Op::Ne : e.op == EOp::CaseEq ? Op::Eqx : Op::Nex;
+      if ((e.op == EOp::CaseEq || e.op == EOp::CaseNe) && !(net.isConst(a) && net.isConst(b)) &&
+          (net.hasUnknown(a) || net.hasUnknown(b)))
+        mismatch(e.node, "a comparison with x or z by `" + std::string(e.op == EOp::CaseEq ? "===" : "!==") +
+                             "`: a signal of the netlist is 0 or 1, so the comparison is constant there");
+      const Op op = e.op == EOp::Lt       ? Op::Lt
+                    : e.op == EOp::Le     ? Op::Le
+                    : e.op == EOp::Gt     ? Op::Gt
+                    : e.op == EOp::Ge     ? Op::Ge
+                    : e.op == EOp::Eq     ? Op::Eq
+                    : e.op == EOp::Ne     ? Op::Ne
+                    : e.op == EOp::CaseEq ? Op::Eqx
+                                          : Op::Nex;
       return net.compare(op, a, b, e.c == 1);
     }
     case EOp::Shl:
@@ -296,7 +347,10 @@ Sig ModuleGen::ev(uint32_t id) {
     case EOp::Shr:
     case EOp::AShr: {
       const Sig a = ev(e.a), b = ev(e.b);
-      return net.shift(e.op == EOp::Shl || e.op == EOp::AShl ? Op::Shl : e.op == EOp::AShr && e.isSigned() ? Op::Sshr : Op::Shr, a, b);
+      return net.shift(e.op == EOp::Shl || e.op == EOp::AShl ? Op::Shl
+                       : e.op == EOp::AShr && e.isSigned()   ? Op::Sshr
+                                                             : Op::Shr,
+                       a, b);
     }
     case EOp::Cond: {
       if (isRealOp(e.a)) return constant();
@@ -320,7 +374,9 @@ Sig ModuleGen::call(const Expr& e) {
   std::vector<Sig> args, outs;
   for (uint32_t i = 0; i < sim.extra[e.b]; ++i) {
     const uint32_t x = sim.extra[e.b + 1 + i];
-    args.push_back(net.slice(net.extend(ev(x), std::max(decl(f.ports[i]).width, sim.exprs[x].width), sim.exprs[x].isSigned()), 0, decl(f.ports[i]).width));
+    args.push_back(
+        net.slice(net.extend(ev(x), std::max(decl(f.ports[i]).width, sim.exprs[x].width), sim.exprs[x].isSigned()), 0,
+                  decl(f.ports[i]).width));
   }
   const std::vector<uint32_t> ports = f.ports;
   const uint32_t result = f.result;
@@ -331,10 +387,11 @@ Sig ModuleGen::call(const Expr& e) {
 
 Sig ModuleGen::systemCall(const Expr& e) {
   const Sys id = static_cast<Sys>(e.a);
-  if (!(e.a & elab::kUserSys) && (id == Sys::Signed || id == Sys::Unsigned)) return net.extend(ev(sim.extra[e.b + 1]), e.width, false);
+  if (!(e.a & elab::kUserSys) && (id == Sys::Signed || id == Sys::Unsigned))
+    return net.extend(ev(sim.extra[e.b + 1]), e.width, false);
   if (!(e.a & elab::kUserSys) && id == Sys::Clog2 && sim.extra[e.b] == 1 && !sim.exprs[sim.extra[e.b + 1]].isReal()) {
     const Sig a = ev(sim.extra[e.b + 1]);
-    if (net.isConst(a)) {   // of a loop variable or a function's argument, say
+    if (net.isConst(a)) {  // of a loop variable or a function's argument, say
       Expr k;
       k.op = EOp::Const;
       k.a = static_cast<uint32_t>(sim.consts.size());
@@ -351,7 +408,10 @@ Sig ModuleGen::systemCall(const Expr& e) {
     const elab::Value v = sim.constEval->eval(sim.addExpr(e));
     return net.constant(v.isReal ? lv::fromReal(v.r, e.width) : v.v);
   }
-  refuse(e.node, "the system function `" + (e.a & elab::kUserSys ? std::string("of a VPI application") : std::string(elab::kSysTable[e.a].name)) + "`");
+  refuse(e.node,
+         "the system function `" +
+             (e.a & elab::kUserSys ? std::string("of a VPI application") : std::string(elab::kSysTable[e.a].name)) +
+             "`");
   if (mode == Mode::Initial) live = false;
   return net.filled(std::max(1u, e.width), 'x');
 }
@@ -370,15 +430,18 @@ Sig ModuleGen::writeAt(Sig old, Offset lo, Sig val, bool bitByBit) {
   uint32_t zeros = 0;
   while (zeros + 1 < lo.sig.width && zeros < 26 && net.bitAt(lo.sig, zeros) == '0') ++zeros;
   const uint32_t stride = 1u << zeros;
-  if (stride >= val.width) {   // positions that do not overlap: one comparison each
+  if (stride >= val.width) {  // positions that do not overlap: one comparison each
     const Sig index = net.slice(lo.sig, zeros, lo.sig.width - zeros);
-    const uint32_t bits = index.width - (lo.sgn ? 1 : 0);   // what a position can be
+    const uint32_t bits = index.width - (lo.sgn ? 1 : 0);  // what a position can be
     std::vector<Sig> out;
     for (uint32_t k = 0; uint64_t(k) * stride < n; ++k) {
       const uint32_t at = k * stride, w = std::min(val.width, n - at), all = std::min(stride, n - at);
       const Sig before = net.slice(old, at, w);
-      if (bits < 32 && (k >> bits) != 0) out.push_back(before);
-      else out.push_back(net.mux(net.compare(Op::Eq, index, net.number(index.width, k), false), before, net.slice(val, 0, w)));
+      if (bits < 32 && (k >> bits) != 0)
+        out.push_back(before);
+      else
+        out.push_back(
+            net.mux(net.compare(Op::Eq, index, net.number(index.width, k), false), before, net.slice(val, 0, w)));
       if (all > w) out.push_back(net.slice(old, at + w, all - w));
     }
     return net.concat(out);
@@ -389,13 +452,15 @@ Sig ModuleGen::writeAt(Sig old, Offset lo, Sig val, bool bitByBit) {
   Sig amount = lo.sig;
   if (lo.sgn) {
     const uint32_t w = std::max(lo.sig.width, bitsFor(space)) + 2;
-    amount = net.arith(Op::Add, net.extend(lo.sig, w, true), net.number(w, below), true);   // negative: a large one
+    amount = net.arith(Op::Add, net.extend(lo.sig, w, true), net.number(w, below), true);  // negative: a large one
   }
-  const Sig mask = net.slice(net.shift(Op::Shl, net.extend(net.filled(val.width, '1'), space, false), amount), below, n);
+  const Sig mask =
+      net.slice(net.shift(Op::Shl, net.extend(net.filled(val.width, '1'), space, false), amount), below, n);
   const Sig data = net.slice(net.shift(Op::Shl, net.extend(val, space, false), amount), below, n);
   if (!bitByBit) return net.bitwise(Op::Or, net.bitwise(Op::And, old, net.bitNot(mask)), data);
   std::vector<Sig> out;
-  for (uint32_t i = 0; i < n; ++i) out.push_back(net.mux(net.slice(mask, i, 1), net.slice(old, i, 1), net.slice(data, i, 1)));
+  for (uint32_t i = 0; i < n; ++i)
+    out.push_back(net.mux(net.slice(mask, i, 1), net.slice(old, i, 1), net.slice(data, i, 1)));
   return net.concat(out);
 }
 
@@ -421,13 +486,18 @@ void ModuleGen::places(uint32_t lval, bool later, uint32_t node, std::vector<Pla
   }
   // Which bits of the element.
   p.part = l.op != dig::LOp::Whole && l.op != dig::LOp::Elem;
-  if (l.op == dig::LOp::Bit) p.bit = bitOffset(l.a, o.range);
-  else if (l.op == dig::LOp::Part) p.bit = Offset{net.constant(LogicVec::fromInt(40, static_cast<int32_t>(l.a))), true};
-  else if (l.op == dig::LOp::IdxPart) p.bit = partOffset(l.a, o.range, l.width, l.b != 0);
+  if (l.op == dig::LOp::Bit)
+    p.bit = bitOffset(l.a, o.range);
+  else if (l.op == dig::LOp::Part)
+    p.bit = Offset{net.constant(LogicVec::fromInt(40, static_cast<int32_t>(l.a))), true};
+  else if (l.op == dig::LOp::IdxPart)
+    p.bit = partOffset(l.a, o.range, l.width, l.b != 0);
   // Which element; an index that is unknown or outside its range writes nothing (5.2.2).
   p.valid = net.bit(true);
-  if (ob(obj).memory) p.element.sig = memoryAddress(obj, l.index, &p.valid);
-  else if (!o.dims.empty()) p.element = elementOffset(obj, l.index, o.dims.size() > 1 ? &p.valid : nullptr);
+  if (ob(obj).memory)
+    p.element.sig = memoryAddress(obj, l.index, &p.valid);
+  else if (!o.dims.empty())
+    p.element = elementOffset(obj, l.index, o.dims.size() > 1 ? &p.valid : nullptr);
   if (!net.isFilled(p.valid, '0') && !(p.element.sig.width && net.hasUnknown(p.element.sig))) p.obj = obj;
   out.push_back(p);
 }
@@ -440,9 +510,12 @@ void ModuleGen::assign(uint32_t lval, Sig val, bool later, uint32_t node) {
   for (size_t i = to.size(); i-- > 0; at += to[i].width) {
     if (to[i].obj == kNone32) continue;
     const Sig part = net.slice(val, at, to[i].width);
-    if (!ob(to[i].obj).memory) storeVariable(to[i], part, later);
-    else if (mode == Mode::Initial) storeInitialWord(to[i], part, node);
-    else storeWord(to[i], part, later, node);
+    if (!ob(to[i].obj).memory)
+      storeVariable(to[i], part, later);
+    else if (mode == Mode::Initial)
+      storeInitialWord(to[i], part, node);
+    else
+      storeWord(to[i], part, later, node);
   }
 }
 

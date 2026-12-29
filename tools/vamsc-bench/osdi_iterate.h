@@ -7,6 +7,8 @@ namespace vams::bench {
 
 // Loads the library, sets one instance up and hands `count` iterates of each kind to `section`:
 // ("dc", run) and ("tran", run). False with a message in `error`.
-bool osdiIterates(const std::string& library, int count, const std::function<void(const char* kind, const std::function<void()>& run)>& section, std::string& error);
+bool osdiIterates(const std::string& library, int count,
+                  const std::function<void(const char* kind, const std::function<void()>& run)>& section,
+                  std::string& error);
 
 }  // namespace vams::bench

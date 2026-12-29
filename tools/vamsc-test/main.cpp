@@ -76,7 +76,9 @@ struct Outcome {
   enum Kind { Pass, Fail, Skip } kind = Pass;
   std::string detail;
 };
-Outcome fail(std::string why) { return {Outcome::Fail, std::move(why)}; }
+Outcome fail(std::string why) {
+  return {Outcome::Fail, std::move(why)};
+}
 
 std::string readFile(const fs::path& p, bool* ok = nullptr) {
   std::ifstream in(p, std::ios::binary);
@@ -85,7 +87,9 @@ std::string readFile(const fs::path& p, bool* ok = nullptr) {
   ss << in.rdbuf();
   return ss.str();
 }
-void writeFile(const fs::path& p, const std::string& text) { std::ofstream(p, std::ios::binary) << text; }
+void writeFile(const fs::path& p, const std::string& text) {
+  std::ofstream(p, std::ios::binary) << text;
+}
 
 std::vector<std::string> splitLines(const std::string& s) {
   std::vector<std::string> lines;
@@ -117,8 +121,8 @@ std::string diffText(const std::string& expected, const std::string& actual) {
 
 // ---- the test description parsed from `//@` lines -------------------------------------------
 struct Annotation {
-  uint32_t line = 0;        // 0 = anywhere (`//~?`)
-  bool error = false;       // ERROR or WARN
+  uint32_t line = 0;   // 0 = anywhere (`//~?`)
+  bool error = false;  // ERROR or WARN
   std::string code, text, revision;
   bool matched = false;
 };
@@ -132,8 +136,8 @@ struct TestSpec {
     std::string pattern;
   };
   std::vector<Check> checks;
-  bool any = false;              // has `//@` directives at all
-  bool anyAnnotation = false;    // has `//~` annotations in some revision
+  bool any = false;            // has `//@` directives at all
+  bool anyAnnotation = false;  // has `//~` annotations in some revision
 };
 
 // Parses the directives that apply to `revision` ("" = no revisions).
@@ -158,13 +162,20 @@ TestSpec parseSpec(const std::string& source, const std::string& revision) {
       t.any = true;
       if (key == "revisions") t.revisions = splitWords(value);
       if (!rev.empty() && rev != revision) continue;
-      if (key == "check") t.check = value;
-      else if (key == "stage") t.stage = value;
-      else if (key == "dump") t.dump = value;
-      else if (key == "eval") t.eval = value;
-      else if (key == "run") t.run = value;
-      else if (key == "stdin") t.input = value;
-      else if (key == "exit") t.exitCode = std::atoi(value.c_str());
+      if (key == "check")
+        t.check = value;
+      else if (key == "stage")
+        t.stage = value;
+      else if (key == "dump")
+        t.dump = value;
+      else if (key == "eval")
+        t.eval = value;
+      else if (key == "run")
+        t.run = value;
+      else if (key == "stdin")
+        t.input = value;
+      else if (key == "exit")
+        t.exitCode = std::atoi(value.c_str());
       else if (key == "args")
         for (std::string& w : splitWords(value)) t.args.push_back(std::move(w));
       continue;
@@ -173,7 +184,7 @@ TestSpec parseSpec(const std::string& source, const std::string& revision) {
     {
       size_t at = line.find("//~"), p = at + 3;
       std::string annRev;
-      if (at == std::string::npos) {   // revision form: //[rev]~
+      if (at == std::string::npos) {  // revision form: //[rev]~
         at = line.find("//[");
         size_t close = at == std::string::npos ? at : line.find("]~", at);
         if (close != std::string::npos) {
@@ -212,7 +223,9 @@ TestSpec parseSpec(const std::string& source, const std::string& revision) {
       }
     }
     // ---- // CHECK: ...
-    for (auto [prefix, kind] : {std::pair{"// CHECK-NEXT:", TestSpec::Check::Next}, {"// CHECK-NOT:", TestSpec::Check::Not}, {"// CHECK:", TestSpec::Check::Plain}})
+    for (auto [prefix, kind] : {std::pair{"// CHECK-NEXT:", TestSpec::Check::Next},
+                                {"// CHECK-NOT:", TestSpec::Check::Not},
+                                {"// CHECK:", TestSpec::Check::Plain}})
       if (size_t at = line.find(prefix); at != std::string::npos) {
         t.checks.push_back({kind, trim(line.substr(at + std::strlen(prefix)))});
         break;
@@ -224,7 +237,8 @@ TestSpec parseSpec(const std::string& source, const std::string& revision) {
 
 // ---- running the compiler ---------------------------------------------------------------------
 std::expected<Options, std::string> optionsFor(const std::string& path, const TestSpec& t) {
-  std::vector<std::string> args = {"-I", "stdlib", "--verify-each", "--color=never"};   // every test verifies the IR after each pass
+  std::vector<std::string> args = {"-I", "stdlib", "--verify-each",
+                                   "--color=never"};  // every test verifies the IR after each pass
   if (!t.stage.empty()) args.push_back("--stop-after=" + t.stage);
   if (!t.dump.empty()) args.push_back("--dump=" + t.dump);
   args.insert(args.end(), t.args.begin(), t.args.end());
@@ -242,7 +256,8 @@ std::string collapseSpaces(const std::string& s) {
 }
 
 // Compares `actual` with the expectation file, or rewrites the file under --bless.
-Outcome compareOrBless(const Config& cfg, const fs::path& expectedPath, const std::string& actual, std::set<std::string>& used, int& blessed) {
+Outcome compareOrBless(const Config& cfg, const fs::path& expectedPath, const std::string& actual,
+                       std::set<std::string>& used, int& blessed) {
   used.insert(expectedPath.string());
   bool exists = false;
   std::string expected = readFile(expectedPath, &exists);
@@ -252,8 +267,10 @@ Outcome compareOrBless(const Config& cfg, const fs::path& expectedPath, const st
     ++blessed;
     return {};
   }
-  if (!exists) return fail("    missing expectation file " + expectedPath.string() + " (run with --bless to create it)\n");
-  return fail("    output differs from " + expectedPath.string() + "\n" + diffText(expected, actual) + "    (run with --bless to accept the new output)\n");
+  if (!exists)
+    return fail("    missing expectation file " + expectedPath.string() + " (run with --bless to create it)\n");
+  return fail("    output differs from " + expectedPath.string() + "\n" + diffText(expected, actual) +
+              "    (run with --bless to accept the new output)\n");
 }
 
 fs::path expectationPath(const fs::path& test, const std::string& revision, const std::string& kind) {
@@ -262,7 +279,8 @@ fs::path expectationPath(const fs::path& test, const std::string& revision, cons
   return p.string() + (revision.empty() ? "" : "." + revision) + "." + kind;
 }
 
-Outcome runGolden(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
+Outcome runGolden(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev,
+                  std::set<std::string>& used, int& blessed) {
   auto options = optionsFor(path.string(), t);
   if (!options) return fail("    bad arguments: " + options.error() + "\n");
   std::string out, err;
@@ -271,7 +289,8 @@ Outcome runGolden(const Config& cfg, const fs::path& path, const TestSpec& t, co
   std::string text = out;
   if (!err.empty()) text += "--- diagnostics ---\n" + err;
   if (code != want) return fail(std::format("    exit status {} (expected {})\n{}", code, want, err));
-  return compareOrBless(cfg, expectationPath(path, rev, (t.dump.empty() ? std::string("out") : t.dump) + ".golden"), text, used, blessed);
+  return compareOrBless(cfg, expectationPath(path, rev, (t.dump.empty() ? std::string("out") : t.dump) + ".golden"),
+                        text, used, blessed);
 }
 
 // CHECK patterns are literal text, except that `[[#]]` stands for one or more digits
@@ -305,12 +324,13 @@ Outcome runFileCheck(const fs::path& path, const TestSpec& t) {
   if (code != want) return fail(std::format("    exit status {} (expected {})\n{}", code, want, err));
   std::vector<std::string> lines = splitLines(out);
   for (std::string& l : lines) l = collapseSpaces(l);
-  size_t pos = 0;   // index of the line after the last match
+  size_t pos = 0;  // index of the line after the last match
   std::vector<std::string> pendingNot;
   auto checkNots = [&](size_t from, size_t to) -> std::string {
     for (const std::string& n : pendingNot)
       for (size_t i = from; i < to; ++i)
-        if (lineContains(lines[i], n)) return std::format("    CHECK-NOT: `{}` found on output line {}: {}\n", n, i + 1, lines[i]);
+        if (lineContains(lines[i], n))
+          return std::format("    CHECK-NOT: `{}` found on output line {}: {}\n", n, i + 1, lines[i]);
     pendingNot.clear();
     return {};
   };
@@ -322,12 +342,17 @@ Outcome runFileCheck(const fs::path& path, const TestSpec& t) {
     }
     size_t found = lines.size();
     if (c.kind == TestSpec::Check::Next) {
-      if (pos < lines.size() && lineContains(lines[pos], pattern)) found = pos;
-      else return fail(std::format("    CHECK-NEXT: `{}` is not on output line {}{}\n", pattern, pos + 1, pos < lines.size() ? ": " + lines[pos] : " (end of output)"));
+      if (pos < lines.size() && lineContains(lines[pos], pattern))
+        found = pos;
+      else
+        return fail(std::format("    CHECK-NEXT: `{}` is not on output line {}{}\n", pattern, pos + 1,
+                                pos < lines.size() ? ": " + lines[pos] : " (end of output)"));
     } else {
       for (size_t i = pos; i < lines.size() && found == lines.size(); ++i)
         if (lineContains(lines[i], pattern)) found = i;
-      if (found == lines.size()) return fail(std::format("    CHECK: `{}` not found after output line {}\n--- output ---\n{}", pattern, pos, out));
+      if (found == lines.size())
+        return fail(
+            std::format("    CHECK: `{}` not found after output line {}\n--- output ---\n{}", pattern, pos, out));
     }
     if (std::string bad = checkNots(pos, found); !bad.empty()) return fail(bad);
     pos = found + 1;
@@ -336,7 +361,8 @@ Outcome runFileCheck(const fs::path& path, const TestSpec& t) {
   return {};
 }
 
-Outcome runUi(const Config& cfg, const fs::path& path, TestSpec t, const std::string& rev, std::set<std::string>& used, int& blessed) {
+Outcome runUi(const Config& cfg, const fs::path& path, TestSpec t, const std::string& rev, std::set<std::string>& used,
+              int& blessed) {
   auto options = optionsFor(path.string(), t);
   if (!options) return fail("    bad arguments: " + options.error() + "\n");
   // `--run` of a Verilog design: the digital simulator elaborates the syntax tree itself
@@ -359,15 +385,21 @@ Outcome runUi(const Config& cfg, const fs::path& path, TestSpec t, const std::st
     std::string_view code = info(d.id).code;
     Annotation* hit = nullptr;
     for (Annotation& a : t.annotations)
-      if (!a.matched && a.error == isError && a.code == code && (a.line == line || a.line == 0) && d.message.find(a.text) != std::string::npos) {
+      if (!a.matched && a.error == isError && a.code == code && (a.line == line || a.line == 0) &&
+          d.message.find(a.text) != std::string::npos) {
         hit = &a;
-        if (a.line == line) break;   // prefer an exact line match over `//~?`
+        if (a.line == line) break;  // prefer an exact line match over `//~?`
       }
-    if (hit) hit->matched = true;
-    else problems += std::format("    unexpected {} {} at line {}: {}\n", isError ? "ERROR" : "WARN", code, line, d.message);
+    if (hit)
+      hit->matched = true;
+    else
+      problems +=
+          std::format("    unexpected {} {} at line {}: {}\n", isError ? "ERROR" : "WARN", code, line, d.message);
   }
   for (const Annotation& a : t.annotations)
-    if (!a.matched) problems += std::format("    expected {} {} at line {} was not reported{}\n", a.error ? "ERROR" : "WARN", a.code, a.line, a.text.empty() ? "" : " (with text `" + a.text + "`)");
+    if (!a.matched)
+      problems += std::format("    expected {} {} at line {} was not reported{}\n", a.error ? "ERROR" : "WARN", a.code,
+                              a.line, a.text.empty() ? "" : " (with text `" + a.text + "`)");
   if (!problems.empty()) return fail(problems);
 
   std::string rendered;
@@ -399,7 +431,8 @@ Outcome runNumeric(const fs::path& path, const TestSpec& t) {
     if (!point) continue;
     any = true;
     std::string report;
-    if (!checkJacobian(m, *point, 1e-5, report)) return fail("    Jacobian mismatch in module `" + std::string(c.strings.str(m.name)) + "`:\n" + report);
+    if (!checkJacobian(m, *point, 1e-5, report))
+      return fail("    Jacobian mismatch in module `" + std::string(c.strings.str(m.name)) + "`:\n" + report);
   }
   return any ? Outcome{} : fail("    no module accepted the `//@ eval:` point\n");
 }
@@ -414,7 +447,9 @@ bool sameValue(double got, double want, double scale, double tolerance = 1e-9) {
   return std::fabs(got - want) <= tolerance * std::max({scale, std::fabs(got), std::fabs(want)});
 }
 
-int exitStatus(int waitStatus) { return WIFEXITED(waitStatus) ? WEXITSTATUS(waitStatus) : -1; }
+int exitStatus(int waitStatus) {
+  return WIFEXITED(waitStatus) ? WEXITSTATUS(waitStatus) : -1;
+}
 
 // ---- the node form, from the interpreter ------------------------------------------------------
 // What eval_nodes (and an OSDI library) must produce at a point, derived from the
@@ -425,14 +460,14 @@ int exitStatus(int waitStatus) { return WIFEXITED(waitStatus) ? WEXITSTATUS(wait
 // ddt() at a large power of two (so that the difference quotient is exact to rounding).
 struct NodeReference {
   struct Sum {
-    double value = 0.0, scale = 0.0;   // scale: the sum of the terms' magnitudes
+    double value = 0.0, scale = 0.0;  // scale: the sum of the terms' magnitudes
     void add(double v) {
       value += v;
       scale += std::fabs(v);
     }
   };
-  std::vector<Sum> current, charge;                          // per net
-  std::map<std::pair<uint32_t, uint32_t>, Sum> resist, react;   // (row, column) -> dI/dV, dQ/dV
+  std::vector<Sum> current, charge;                            // per net
+  std::map<std::pair<uint32_t, uint32_t>, Sum> resist, react;  // (row, column) -> dI/dV, dQ/dV
 };
 
 NodeReference nodeReference(const AmirModule& m, EvalInput point) {
@@ -455,7 +490,7 @@ NodeReference nodeReference(const AmirModule& m, EvalInput point) {
     if (contrib.a != kNone32) into[{contrib.a, j.net}].add(j.value);
     if (contrib.b != kNone32) into[{contrib.b, j.net}].add(-j.value);
   }
-  const double big = 1099511627776.0;   // 2^40
+  const double big = 1099511627776.0;  // 2^40
   for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
     const ir::Inst& inst = m.body.insts[i];
     if (static_cast<AOp>(inst.op) != AOp::Ddt || !base.executed[i]) continue;
@@ -466,7 +501,8 @@ NodeReference nodeReference(const AmirModule& m, EvalInput point) {
     double q = base.values[inst.a];
     for (const auto& c : base.contributions)
       for (const auto& w : with.contributions)
-        if (w.inst == c.inst && c.flow && w.value != c.value) stamp(ref.charge, c.pos, c.neg, (w.value - c.value) / big * q);
+        if (w.inst == c.inst && c.flow && w.value != c.value)
+          stamp(ref.charge, c.pos, c.neg, (w.value - c.value) / big * q);
   }
   return ref;
 }
@@ -477,17 +513,23 @@ NodeReference nodeReference(const AmirModule& m, EvalInput point) {
 // element that is non-zero in the reference may be missing from the pattern.
 // Do the node form's lines (`R node value`, ...) have rows for the nets alone: no ddt() is an unknown?
 bool netsOnly(const std::string& text, const AmirModule& m) {
-  return static_cast<size_t>(std::ranges::count_if(splitLines(text), [](const std::string& l) { return l.starts_with("R "); })) == m.nets.size();
+  return static_cast<size_t>(std::ranges::count_if(
+             splitLines(text), [](const std::string& l) { return l.starts_with("R "); })) == m.nets.size();
 }
-std::string compareNodeForm(const NodeReference& ref, const std::string& text, double mfactor, const std::string& which) {
+std::string compareNodeForm(const NodeReference& ref, const std::string& text, double mfactor,
+                            const std::string& which) {
   std::vector<double> current(ref.current.size(), 0.0), charge(ref.charge.size(), 0.0);
   std::vector<uint8_t> seenCurrent(ref.current.size(), 0), seenCharge(ref.charge.size(), 0);
   std::map<std::pair<uint32_t, uint32_t>, double> resist, react;
   for (const std::string& line : splitLines(text)) {
     std::vector<std::string> w = splitWords(line);
     if (w.empty()) continue;
-    auto number = [&](size_t i) { return std::strtod(w[i].c_str(), nullptr); };
-    auto index = [&](size_t i) { return static_cast<uint32_t>(std::strtoul(w[i].c_str(), nullptr, 10)); };
+    auto number = [&](size_t i) {
+      return std::strtod(w[i].c_str(), nullptr);
+    };
+    auto index = [&](size_t i) {
+      return static_cast<uint32_t>(std::strtoul(w[i].c_str(), nullptr, 10));
+    };
     if ((w[0] == "R" || w[0] == "Q") && w.size() == 3 && index(1) < current.size()) {
       (w[0] == "R" ? current : charge)[index(1)] = number(2);
       (w[0] == "R" ? seenCurrent : seenCharge)[index(1)] = 1;
@@ -500,9 +542,11 @@ std::string compareNodeForm(const NodeReference& ref, const std::string& text, d
   for (uint32_t i = 0; i < current.size(); ++i) {
     if (!seenCurrent[i] || !seenCharge[i]) return std::format("    {}: node {} is not reported\n", which, i);
     if (!sameValue(current[i], ref.current[i].value * mfactor, ref.current[i].scale * std::fabs(mfactor)))
-      return std::format("    {}: current into node {} is {:.12g}, interpreter {:.12g}\n", which, i, current[i], ref.current[i].value * mfactor);
+      return std::format("    {}: current into node {} is {:.12g}, interpreter {:.12g}\n", which, i, current[i],
+                         ref.current[i].value * mfactor);
     if (!sameValue(charge[i], ref.charge[i].value * mfactor, ref.charge[i].scale * std::fabs(mfactor)))
-      return std::format("    {}: charge of node {} is {:.12g}, interpreter {:.12g}\n", which, i, charge[i], ref.charge[i].value * mfactor);
+      return std::format("    {}: charge of node {} is {:.12g}, interpreter {:.12g}\n", which, i, charge[i],
+                         ref.charge[i].value * mfactor);
   }
   for (int reactive = 0; reactive < 2; ++reactive) {
     const auto& got = reactive ? react : resist;
@@ -510,13 +554,19 @@ std::string compareNodeForm(const NodeReference& ref, const std::string& text, d
     const char* what = reactive ? "dQ/dV" : "dI/dV";
     for (const auto& [at, value] : got) {
       auto it = want.find(at);
-      double expected = it == want.end() ? 0.0 : it->second.value * mfactor, scale = it == want.end() ? 0.0 : it->second.scale * std::fabs(mfactor);
-      if (std::isinf(value)) continue;   // the autodiff pass has 0 for an infinite slope (powSlope, sema/builtins.h); the machine below has it
-      if (!sameValue(value, expected, scale)) return std::format("    {}: {} at ({}, {}) is {:.12g}, interpreter {:.12g}\n", which, what, at.first, at.second, value, expected);
+      double expected = it == want.end() ? 0.0 : it->second.value * mfactor,
+             scale = it == want.end() ? 0.0 : it->second.scale * std::fabs(mfactor);
+      if (std::isinf(value))
+        continue;  // the autodiff pass has 0 for an infinite slope (powSlope, sema/builtins.h); the machine below has it
+      if (!sameValue(value, expected, scale))
+        return std::format("    {}: {} at ({}, {}) is {:.12g}, interpreter {:.12g}\n", which, what, at.first, at.second,
+                           value, expected);
     }
     for (const auto& [at, sum] : want)
       if (sum.value != 0.0 && !got.contains(at))
-        return std::format("    {}: {} at ({}, {}) is {:.12g} in the interpreter and missing from the Jacobian pattern\n", which, what, at.first, at.second, sum.value * mfactor);
+        return std::format(
+            "    {}: {} at ({}, {}) is {:.12g} in the interpreter and missing from the Jacobian pattern\n", which, what,
+            at.first, at.second, sum.value * mfactor);
   }
   return {};
 }
@@ -551,11 +601,13 @@ std::string compareNodeForm(const NodeReference& ref, const std::string& text, d
 struct MachineComparison {
   uint32_t modules = 0, points = 0, nodeModules = 0;
   uint64_t values = 0, nanOnlyInInterpreter = 0;
-  std::vector<std::string> gaps;       // "<module>: <what the kernels cannot compile>"
-  std::string failure;                 // the first difference
+  std::vector<std::string> gaps;  // "<module>: <what the kernels cannot compile>"
+  std::string failure;            // the first difference
 };
 
-bool sameBits(double a, double b) { return (std::isnan(a) && std::isnan(b)) || std::memcmp(&a, &b, sizeof a) == 0; }
+bool sameBits(double a, double b) {
+  return (std::isnan(a) && std::isnan(b)) || std::memcmp(&a, &b, sizeof a) == 0;
+}
 
 // Solves A x = B in place for each column of B (A: n x n row-major, B: n x m). False if singular.
 bool solveDense(std::vector<double> A, std::vector<double>& B, size_t n, size_t m) {
@@ -610,8 +662,8 @@ struct KernelEnv {
     step.dt = dt;
     step.temperature = temperature;
     step.analysis = static_cast<uint8_t>(analysis);
-    step.iteration = 0;   // as MachinePoint's default
-    env.retry_at = NAN;   // what a kernel that calls no operator leaves
+    step.iteration = 0;  // as MachinePoint's default
+    env.retry_at = NAN;  // what a kernel that calls no operator leaves
     env.breakpoint = INFINITY;
     return &env;
   }
@@ -630,7 +682,7 @@ struct KernelEnv {
 // One instance of a module's node form, driven like the machine (see above).
 struct NodeInstance {
   const vams_model* model;
-  uint32_t U, N, Y;   // unknowns of the machine (nets + flows), nodes, implicit ones
+  uint32_t U, N, Y;  // unknowns of the machine (nets + flows), nodes, implicit ones
   std::vector<double> P, prev, next, accCHG, RES, CHG, JR, JQ;
   KernelEnv kenv;
   AnalysisKind analysis = AnalysisKind::Dc;
@@ -648,17 +700,20 @@ struct NodeInstance {
     JQ.assign(model->num_jac_entries, 0.0);
     std::vector<double> cache(model->num_cache + 1, 0.0);
     if (model->setup) model->setup(P.data(), temperature, cache.data());
-    return model->eval_nodes(v.data(), P.data(), cache.data(), temperature, abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data(),
-                             kenv.at(temperature, abstime, dtNow, analysis));
+    return model->eval_nodes(v.data(), P.data(), cache.data(), temperature, abstime, RES.data(), CHG.data(), JR.data(),
+                             JQ.data(), prev.data(), next.data(), kenv.at(temperature, abstime, dtNow, analysis));
   }
   // The machine's residual and Jacobian at x for this dt; `failure` if it cannot be formed.
-  uint32_t eval(const std::vector<double>& x, double temperature, double abstime, double dt, std::vector<double>& r, std::vector<double>& J, std::vector<double>& rScale,
-                std::vector<double>& jScale, std::string& failure) {
+  uint32_t eval(const std::vector<double>& x, double temperature, double abstime, double dt, std::vector<double>& r,
+                std::vector<double>& J, std::vector<double>& rScale, std::vector<double>& jScale,
+                std::string& failure) {
     dtNow = dt;
     std::vector<double> v(N, 0.0);
     std::copy(x.begin(), x.end(), v.begin());
     uint32_t status = 0;
-    if (dt > 0.0 && Y != 0) {   // the derivatives: iterate y = (CHG_y(x, y) - CHG_y,acc) / dt (exact after one pass per level of nesting)
+    if (dt > 0.0 &&
+        Y !=
+            0) {  // the derivatives: iterate y = (CHG_y(x, y) - CHG_y,acc) / dt (exact after one pass per level of nesting)
       for (int pass = 0; pass < 12; ++pass) {
         status = call(v, temperature, abstime);
         bool same = true;
@@ -672,7 +727,7 @@ struct NodeInstance {
     }
     status = call(v, temperature, abstime);
     const double inv = dt > 0.0 ? 1.0 / dt : 0.0;
-    std::vector<double> A(size_t(N) * N, 0.0), S(size_t(N) * N, 0.0);   // JR + JQ / dt, and the magnitudes
+    std::vector<double> A(size_t(N) * N, 0.0), S(size_t(N) * N, 0.0);  // JR + JQ / dt, and the magnitudes
     for (uint32_t k = 0; k < model->num_jac_entries; ++k) {
       const vams_jacobian_entry& e = model->jac_entries[k];
       size_t at = size_t(e.row) * N + e.col;
@@ -693,7 +748,7 @@ struct NodeInstance {
     jScale.assign(size_t(U) * U, 0.0);
     for (uint32_t i = 0; i < U; ++i)
       for (uint32_t j = 0; j < U; ++j) J[i * U + j] = A[size_t(i) * N + j], jScale[i * U + j] = S[size_t(i) * N + j];
-    if (Y != 0) {   // - A_xy A_yy^-1 A_yx
+    if (Y != 0) {  // - A_xy A_yy^-1 A_yx
       std::vector<double> Ayy(size_t(Y) * Y), Ayx(size_t(Y) * U);
       for (uint32_t i = 0; i < Y; ++i)
         for (uint32_t j = 0; j < Y; ++j) Ayy[i * Y + j] = A[size_t(U + i) * N + U + j];
@@ -754,7 +809,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
     }
     models.push_back(i);
   }
-  if (models.empty() || !out.gaps.empty()) return out;   // one module that cannot be compiled stops the library
+  if (models.empty() || !out.gaps.empty()) return out;  // one module that cannot be compiled stops the library
 
   // A new name for every library: a library dlopen keeps loaded (dlclose may leave it, as
   // a sanitizer build's are) would be found again under the old name.
@@ -781,11 +836,13 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
     std::string name(c.strings.str(m.name));
     const vams_model* model = static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + name).c_str()));
     if (!model || !model->eval_point) {
-      out.failure = "module `" + name + "`: the library has no eval_point (" + (model && model->point_form_missing ? model->point_form_missing : "no descriptor") + ")\n";
+      out.failure = "module `" + name + "`: the library has no eval_point (" +
+                    (model && model->point_form_missing ? model->point_form_missing : "no descriptor") + ")\n";
       break;
     }
     const uint32_t U = static_cast<uint32_t>(m.nets.size() + m.flows.size());
-    if (model->abi_version != VAMS_ABI_VERSION || model->num_flows != m.flows.size() || (model->eval_nodes && model->num_nodes < U)) {
+    if (model->abi_version != VAMS_ABI_VERSION || model->num_flows != m.flows.size() ||
+        (model->eval_nodes && model->num_nodes < U)) {
       out.failure = "module `" + name + "`: the descriptor disagrees with the module (ABI version or unknown count)\n";
       break;
     }
@@ -815,7 +872,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
       std::vector<double> x = x0;
       for (size_t i = 0; i < U; ++i) {
         seed = seed * 6364136223846793005ull + 1442695040888963407ull;
-        double unit = static_cast<double>(static_cast<int64_t>(seed >> 11) % 2001 - 1000) / 1000.0;   // -1 .. 1
+        double unit = static_cast<double>(static_cast<int64_t>(seed >> 11) % 2001 - 1000) / 1000.0;  // -1 .. 1
         x[i] += scale * unit * (i < m.nets.size() ? 0.05 * (1.0 + std::fabs(x0[i])) : 1e-4);
       }
       return x;
@@ -824,10 +881,14 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
       double abstime, dt, scale;
       bool accept;
     };
-    const Step steps[] = {{0.0, 0.0, 0.0, true}, {1e-3, 1e-3, 1.0, false}, {1e-3, 1e-3, 0.5, true}, {2.5e-3, 1.5e-3, 1.0, true}, {2.5e-3, 0.0, 0.25, false}};
+    const Step steps[] = {{0.0, 0.0, 0.0, true},
+                          {1e-3, 1e-3, 1.0, false},
+                          {1e-3, 1e-3, 0.5, true},
+                          {2.5e-3, 1.5e-3, 1.0, true},
+                          {2.5e-3, 0.0, 0.25, false}};
 
     AmirMachine machine(m, c.strings);
-    machine.trace = true;   // r.values
+    machine.trace = true;  // r.values
     machine.params = params;
     std::vector<double> prev(model->point_num_state + 1, 0.0), next, residual(U), jacobian(size_t(U) * U);
     if (model->state_init) std::copy_n(model->state_init, model->point_num_state, prev.begin());
@@ -852,34 +913,48 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
       std::fill(residual.begin(), residual.end(), 7.0);
       std::fill(jacobian.begin(), jacobian.end(), 7.0);
       vams_env* env = pointEnv.at(temperature, step.abstime, step.dt, p.analysis);
-      uint32_t status = model->eval_point(x.data(), params.data(), temperature, step.abstime, step.dt, 0, prev.data(), next.data(), residual.data(), jacobian.data(), env);
+      uint32_t status = model->eval_point(x.data(), params.data(), temperature, step.abstime, step.dt, 0, prev.data(),
+                                          next.data(), residual.data(), jacobian.data(), env);
       if (nodes) nodes->analysis = p.analysis;
-      auto where = [&](const char* form) { return std::format("    module `{}`, {}, point {} (t = {}, dt = {}): ", name, form, s, step.abstime, step.dt); };
+      auto where = [&](const char* form) {
+        return std::format("    module `{}`, {}, point {} (t = {}, dt = {}): ", name, form, s, step.abstime, step.dt);
+      };
       vams_str ctxFailure = vams_ctx_failure(pointEnv.ctx);
       bool failed = (status & VAMS_STATUS_INDEX) != 0 || ctxFailure.len != 0, machineFailed = !r.failure.empty();
       if (failed || machineFailed) {
-        if (failed != machineFailed) out.failure = where("eval_point") + std::format("status {} from the kernel, the interpreter says `{}`\n", status, r.failure);
-        break;   // both stopped at an index outside its array: nothing more to compare
+        if (failed != machineFailed)
+          out.failure = where("eval_point") +
+                        std::format("status {} from the kernel, the interpreter says `{}`\n", status, r.failure);
+        break;  // both stopped at an index outside its array: nothing more to compare
       }
       // --fast-math lets LLVM reassociate: then the kernel is as close as the node form, not exact.
       const bool exact = !options.codegen.fastMath;
-      auto same = [&](double a, double b) { return exact ? sameBits(a, b) : sameValue(a, b, 0.0, 1e-9); };
+      auto same = [&](double a, double b) {
+        return exact ? sameBits(a, b) : sameValue(a, b, 0.0, 1e-9);
+      };
       for (size_t i = 0; i < U && out.failure.empty(); ++i)
         if (!same(residual[i], r.residual[i]))
-          out.failure = where("eval_point") + std::format("residual[{}] is {:a} ({}), the interpreter has {:a} ({})\n", i, residual[i], residual[i], r.residual[i], r.residual[i]);
+          out.failure = where("eval_point") + std::format("residual[{}] is {:a} ({}), the interpreter has {:a} ({})\n",
+                                                          i, residual[i], residual[i], r.residual[i], r.residual[i]);
       for (size_t i = 0; i < size_t(U) * U && out.failure.empty(); ++i) {
         if (same(jacobian[i], r.jacobian[i])) continue;
-        if (std::isnan(r.jacobian[i]) && !std::isnan(jacobian[i])) {   // see above
+        if (std::isnan(r.jacobian[i]) && !std::isnan(jacobian[i])) {  // see above
           ++out.nanOnlyInInterpreter;
           continue;
         }
         if (std::isnan(jacobian[i]) && overflowed) continue;
-        out.failure = where("eval_point") + std::format("jacobian[{}][{}] is {:a} ({}), the interpreter has {:a} ({})\n", i / U, i % U, jacobian[i], jacobian[i], r.jacobian[i], r.jacobian[i]);
+        out.failure =
+            where("eval_point") + std::format("jacobian[{}][{}] is {:a} ({}), the interpreter has {:a} ({})\n", i / U,
+                                              i % U, jacobian[i], jacobian[i], r.jacobian[i], r.jacobian[i]);
       }
       if (out.failure.empty() && !options.codegen.skipSysTasks && pointEnv.text() != r.text)
-        out.failure = where("eval_point") + std::format("printed\n{}\nthe interpreter printed\n{}\n", pointEnv.text(), r.text);
-      if (out.failure.empty() && (std::isnan(env->retry_at) != std::isnan(r.retryAt) || (!std::isnan(r.retryAt) && env->retry_at != r.retryAt) || env->breakpoint != r.breakpoint))
-        out.failure = where("eval_point") + std::format("retry at {}, breakpoint {}; the interpreter: {}, {}\n", env->retry_at, env->breakpoint, r.retryAt, r.breakpoint);
+        out.failure =
+            where("eval_point") + std::format("printed\n{}\nthe interpreter printed\n{}\n", pointEnv.text(), r.text);
+      if (out.failure.empty() &&
+          (std::isnan(env->retry_at) != std::isnan(r.retryAt) ||
+           (!std::isnan(r.retryAt) && env->retry_at != r.retryAt) || env->breakpoint != r.breakpoint))
+        out.failure = where("eval_point") + std::format("retry at {}, breakpoint {}; the interpreter: {}, {}\n",
+                                                        env->retry_at, env->breakpoint, r.retryAt, r.breakpoint);
       out.values += U + size_t(U) * U;
       if (nodes && out.failure.empty()) {
         std::vector<double> nr, nj, rScale, jScale;
@@ -890,15 +965,17 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
           out.failure = where("eval_nodes") + std::format("status {}, eval_point's is {}\n", nodeStatus, status);
         for (size_t i = 0; i < U && out.failure.empty(); ++i)
           if (!sameValue(nr[i], r.residual[i], rScale[i]))
-            out.failure = where("eval_nodes") + std::format("row {} ({}) is {:.15g}, the interpreter has {:.15g}\n", i, model->node_names[i], nr[i], r.residual[i]);
+            out.failure = where("eval_nodes") + std::format("row {} ({}) is {:.15g}, the interpreter has {:.15g}\n", i,
+                                                            model->node_names[i], nr[i], r.residual[i]);
         for (size_t i = 0; i < size_t(U) * U && out.failure.empty(); ++i) {
           if (sameValue(nj[i], r.jacobian[i], jScale[i])) continue;
           // Not finite in the interpreter, a number in the kernel: inf * 0 there and a
           // structural zero here.
           if (!std::isfinite(r.jacobian[i]) && std::isfinite(nj[i])) continue;
           if (std::isnan(nj[i]) && overflowed) continue;
-          out.failure = where("eval_nodes") + std::format("d row {} ({}) / d {} ({}) is {:.15g}, the interpreter has {:.15g}\n", i / U, model->node_names[i / U], i % U,
-                                                          model->node_names[i % U], nj[i], r.jacobian[i]);
+          out.failure = where("eval_nodes") +
+                        std::format("d row {} ({}) / d {} ({}) is {:.15g}, the interpreter has {:.15g}\n", i / U,
+                                    model->node_names[i / U], i % U, model->node_names[i % U], nj[i], r.jacobian[i]);
         }
         out.values += U + size_t(U) * U;
       }
@@ -920,8 +997,8 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
 // instance), at the nodes and parameters the words name, printed as the OSDI host's
 // --raw prints it. For an OSDI device whose node form has unknowns besides the nets, which
 // `check: backend` compares with the interpreter: the OSDI library must say the same.
-std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeFormFromLibrary(Options options, const std::string& module,
-                                                                                            const std::vector<std::string>& words, const fs::path& dir) {
+std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeFormFromLibrary(
+    Options options, const std::string& module, const std::vector<std::string>& words, const fs::path& dir) {
   Options build = options;
   build.stopAfter = Stage::Emit;
   build.emit = EmitKind::SharedLib;
@@ -937,10 +1014,12 @@ std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeForm
   } close{handle};
   const vams_model* m = static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + module).c_str()));
   if (!m || !m->eval_nodes) return std::unexpected("the library has no node form for `" + module + "`");
-  std::vector<double> V(m->num_nodes, 0.0), P(m->param_defaults, m->param_defaults + m->num_params), cache(m->num_cache + 1, 0.0);
-  std::vector<double> RES(m->num_nodes), CHG(m->num_nodes), JR(m->num_jac_entries + 1), JQ(m->num_jac_entries + 1), prev(m->num_state + 1, 0.0), next(prev);
+  std::vector<double> V(m->num_nodes, 0.0), P(m->param_defaults, m->param_defaults + m->num_params),
+      cache(m->num_cache + 1, 0.0);
+  std::vector<double> RES(m->num_nodes), CHG(m->num_nodes), JR(m->num_jac_entries + 1), JQ(m->num_jac_entries + 1),
+      prev(m->num_state + 1, 0.0), next(prev);
   double temperature = 300.15, mfactor = 1.0;
-  for (int pass = 0; pass < 2; ++pass)   // model parameters first, then the instance's, which override them
+  for (int pass = 0; pass < 2; ++pass)  // model parameters first, then the instance's, which override them
     for (const std::string& w : words) {
       size_t eq = w.find('=');
       if (eq == std::string::npos) continue;
@@ -956,7 +1035,8 @@ std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeForm
         if (name == m->param_names[i]) P[i] = value;
     }
   if (m->setup) m->setup(P.data(), temperature, cache.data());
-  m->eval_nodes(V.data(), P.data(), cache.data(), temperature, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data(), nullptr);
+  m->eval_nodes(V.data(), P.data(), cache.data(), temperature, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(),
+                prev.data(), next.data(), nullptr);
   std::vector<std::pair<std::string, double>> out;
   for (uint32_t i = 0; i < m->num_nodes; ++i) out.emplace_back(std::format("R {}", i), RES[i] * mfactor);
   for (uint32_t i = 0; i < m->num_nodes; ++i) out.emplace_back(std::format("Q {}", i), CHG[i] * mfactor);
@@ -972,7 +1052,8 @@ std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeForm
 // with the `//@ run:` arguments and compare what it prints. It is run a second time with
 // --batch, where the runtime drives many instances with varied inputs through the SIMD
 // batch kernel and checks every one of them against the single-instance kernel.
-Outcome runProgram(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
+Outcome runProgram(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev,
+                   std::set<std::string>& used, int& blessed) {
   static int linkerAvailable = -1;
   if (linkerAvailable < 0) linkerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
   if (!linkerAvailable) return {Outcome::Skip, "    no C compiler driver (`cc`) on PATH to link with\n"};
@@ -988,8 +1069,11 @@ Outcome runProgram(const Config& cfg, const fs::path& path, const TestSpec& t, c
   std::string args;
   for (const std::string& w : splitWords(t.run)) args += " '" + w + "'";
   for (const char* mode : {"", " --batch 37"}) {
-    std::string run = std::format("{0}/model{1}{2} > {0}/out{3}.txt 2> {0}/err.txt", dir.string(), mode, args, *mode ? "-batch" : "");
-    if (std::system(run.c_str()) != 0) return fail(std::string("    the compiled program failed") + (*mode ? " in batch mode" : "") + ":\n" + readFile(dir / "err.txt"));
+    std::string run =
+        std::format("{0}/model{1}{2} > {0}/out{3}.txt 2> {0}/err.txt", dir.string(), mode, args, *mode ? "-batch" : "");
+    if (std::system(run.c_str()) != 0)
+      return fail(std::string("    the compiled program failed") + (*mode ? " in batch mode" : "") + ":\n" +
+                  readFile(dir / "err.txt"));
   }
   std::string text = readFile(dir / "out.txt");
   fs::remove_all(dir);
@@ -1015,7 +1099,7 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     if (contributionCount(m) == 0) continue;
     auto point = parseEvalPoint(m, c.strings, evalPoint(t));
     if (!point) continue;
-    if (!m.flows.empty() || !amirKernelGap(m).empty()) continue;   // compared below only
+    if (!m.flows.empty() || !amirKernelGap(m).empty()) continue;  // compared below only
     any = true;
     std::string name(c.strings.str(m.name));
     fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
@@ -1029,8 +1113,9 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     if (runCompiler(build, out, err) != 0) return fail("    cannot build the executable:\n" + err);
     std::string nodesPoint;
     for (const std::string& w : splitWords(t.eval)) nodesPoint += " '" + w + "'";
-    auto nodesRun = [&](bool batch) {   // scalar: eval_nodes; batch: eval_nodes_batch, instance 0
-      return std::format("{0}/model --raw --nodes{1}{2} > {0}/nodes{3}.txt 2> {0}/err.txt", dir.string(), batch ? " --batch 37" : "", nodesPoint, batch ? "-batch" : "");
+    auto nodesRun = [&](bool batch) {  // scalar: eval_nodes; batch: eval_nodes_batch, instance 0
+      return std::format("{0}/model --raw --nodes{1}{2} > {0}/nodes{3}.txt 2> {0}/err.txt", dir.string(),
+                         batch ? " --batch 37" : "", nodesPoint, batch ? "-batch" : "");
     };
 
     // The node form of the same executable (eval_nodes, and eval_nodes_resist and the
@@ -1038,10 +1123,13 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     // compared with the interpreter below only.
     for (bool batch : {false, true}) {
       int status = exitStatus(std::system(nodesRun(batch).c_str()));
-      if (status != 0) return fail(std::format("    `--nodes{}` failed with status {}:\n{}", batch ? " --batch" : "", status, readFile(dir / "err.txt")));
+      if (status != 0)
+        return fail(std::format("    `--nodes{}` failed with status {}:\n{}", batch ? " --batch" : "", status,
+                                readFile(dir / "err.txt")));
       const std::string nodes = readFile(dir / (batch ? "nodes-batch.txt" : "nodes.txt"));
       if (!netsOnly(nodes, m)) continue;
-      std::string bad = compareNodeForm(nodeReference(m, *point), nodes, 1.0, batch ? "node form, batch kernel" : "node form");
+      std::string bad =
+          compareNodeForm(nodeReference(m, *point), nodes, 1.0, batch ? "node form, batch kernel" : "node form");
       if (!bad.empty()) return fail(bad);
     }
     fs::remove_all(dir);
@@ -1067,7 +1155,8 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     int runStatus = runCompiler(*run, runOut, runErr);
     fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-tb-{}", getpid());
     fs::create_directories(dir);
-    std::vector<std::string> buildArgs = {"-I", "stdlib", "--color=never", "--emit=exe", "-o", (dir / "model").string(), path.string()};
+    std::vector<std::string> buildArgs = {
+        "-I", "stdlib", "--color=never", "--emit=exe", "-o", (dir / "model").string(), path.string()};
     auto build = parseArgs(buildArgs);
     std::string out, err;
     if (!build || runCompiler(*build, out, err) != 0) return fail("    cannot build the testbench executable:\n" + err);
@@ -1075,8 +1164,10 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     std::string exeOut = readFile(dir / "out.txt"), exeErr = readFile(dir / "err.txt");
     fs::remove_all(dir);
     if (status != runStatus || exeOut != runOut || exeErr != runErr)
-      return fail(std::format("    the testbench executable (status {}) differs from `vamsc --run` (status {}):\n--- executable\n{}{}--- --run\n{}{}", status, runStatus,
-                              exeOut, exeErr, runOut, runErr));
+      return fail(
+          std::format("    the testbench executable (status {}) differs from `vamsc --run` (status {}):\n--- "
+                      "executable\n{}{}--- --run\n{}{}",
+                      status, runStatus, exeOut, exeErr, runOut, runErr));
   }
   return any ? Outcome{} : fail("    no module accepted the `//@ eval:` point\n");
 }
@@ -1094,18 +1185,26 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
 // short: eliminates from the node form `want` the flows (rows from `nets` on) without an entry in `lines`.
 // A source: flow - f(x) = 0 is solved for the flow; a short (no derivative by its own flow) adds nothing
 // to its nodes. `point`: the evaluation's words; the flows' are in order.
-void withoutFlows(std::vector<std::pair<std::string, double>>& want, const std::vector<std::string>& lines, const std::vector<std::string>& point, size_t nets) {
+void withoutFlows(std::vector<std::pair<std::string, double>>& want, const std::vector<std::string>& lines,
+                  const std::vector<std::string>& point, size_t nets) {
   auto value = [&](const std::string& key) {
     for (const auto& [k, v] : want)
       if (k == key) return v;
     return 0.0;
   };
-  auto has = [](const auto& list, const std::string& start, auto&& text) { return std::ranges::any_of(list, [&](const auto& e) { return text(e).starts_with(start); }); };
-  auto line = [](const std::string& l) { return l; };
-  auto key = [](const auto& e) { return e.first + " "; };
+  auto has = [](const auto& list, const std::string& start, auto&& text) {
+    return std::ranges::any_of(list, [&](const auto& e) { return text(e).starts_with(start); });
+  };
+  auto line = [](const std::string& l) {
+    return l;
+  };
+  auto key = [](const auto& e) {
+    return e.first + " ";
+  };
   std::vector<double> given;
   for (const std::string& w : point)
-    if (size_t eq = w.find('='); eq != std::string::npos && w.find('(') < eq) given.push_back(std::strtod(w.c_str() + eq + 1, nullptr));
+    if (size_t eq = w.find('='); eq != std::string::npos && w.find('(') < eq)
+      given.push_back(std::strtod(w.c_str() + eq + 1, nullptr));
   bool any = false;
   for (size_t f = 0; f < given.size(); ++f) {
     const std::string name = std::to_string(nets + f);
@@ -1113,26 +1212,34 @@ void withoutFlows(std::vector<std::pair<std::string, double>>& want, const std::
     any = true;
     const double own = value("JR " + name + " " + name), left = value("R " + name);
     std::vector<std::pair<std::string, double>> out;
-    auto gain = [&](const std::string& row, const std::string& col) { return own == 0.0 ? 0.0 : -value("JR " + row + " " + name) * value("JR " + name + " " + col) / own; };
+    auto gain = [&](const std::string& row, const std::string& col) {
+      return own == 0.0 ? 0.0 : -value("JR " + row + " " + name) * value("JR " + name + " " + col) / own;
+    };
     for (const auto& [k, v] : want) {
       std::vector<std::string> w = splitWords(k);
       if (w[1] == name) {
         if (w.size() == 2) out.emplace_back(k, 0.0);
       } else if (w.size() == 2) {
-        out.emplace_back(k, w[0] == "R" ? v - value("JR " + w[1] + " " + name) * (own == 0.0 ? given[f] : left / own) : v);
+        out.emplace_back(k,
+                         w[0] == "R" ? v - value("JR " + w[1] + " " + name) * (own == 0.0 ? given[f] : left / own) : v);
       } else if (w[2] != name) {
         out.emplace_back(k, w[0] == "JR" ? v + gain(w[1], w[2]) : v);
       }
     }
-    for (const std::string& l : lines)   // the entries that only the elimination makes
-      if (std::vector<std::string> w = splitWords(l); w[0] == "JR" && !has(out, "JR " + w[1] + " " + w[2] + " ", key)) out.emplace_back("JR " + w[1] + " " + w[2], gain(w[1], w[2]));
+    for (const std::string& l : lines)  // the entries that only the elimination makes
+      if (std::vector<std::string> w = splitWords(l); w[0] == "JR" && !has(out, "JR " + w[1] + " " + w[2] + " ", key))
+        out.emplace_back("JR " + w[1] + " " + w[2], gain(w[1], w[2]));
     want = std::move(out);
   }
-  if (any)   // in the library's order
-    std::ranges::stable_sort(want, {}, [&](const auto& e) { return std::ranges::find_if(lines, [&](const std::string& l) { return l.starts_with(e.first + " "); }) - lines.begin(); });
+  if (any)  // in the library's order
+    std::ranges::stable_sort(want, {}, [&](const auto& e) {
+      return std::ranges::find_if(lines, [&](const std::string& l) { return l.starts_with(e.first + " "); }) -
+             lines.begin();
+    });
 }
 
-Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
+Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev,
+                std::set<std::string>& used, int& blessed) {
   static int linkerAvailable = -1;
   if (linkerAvailable < 0) linkerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
   if (!linkerAvailable) return {Outcome::Skip, "    no C compiler driver (`cc`) on PATH to link with\n"};
@@ -1141,7 +1248,9 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
 #ifdef VAMS_OSDI_HOST
   if (host.empty()) host = VAMS_OSDI_HOST;
 #endif
-  if (host.empty() || !fs::exists(host)) return fail("    cannot find the OSDI host `" + host + "` (built from tests/host/osdi_host.c; set $VAMSC_OSDI_HOST)\n");
+  if (host.empty() || !fs::exists(host))
+    return fail("    cannot find the OSDI host `" + host +
+                "` (built from tests/host/osdi_host.c; set $VAMSC_OSDI_HOST)\n");
   auto options = optionsFor(path.string(), t);
   if (!options) return fail("    bad arguments: " + options.error() + "\n");
   fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
@@ -1173,14 +1282,17 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
     for (const std::string& w : splitWords(t.eval)) {
       hostArgs += " '" + w + "'";
       size_t eq = w.find('=');
-      if (w.find('(') < eq || w.starts_with("ddt")) continue;   // a branch flow or an implicit unknown: a node of the node form only
+      if (w.find('(') < eq || w.starts_with("ddt"))
+        continue;  // a branch flow or an implicit unknown: a node of the node form only
       if (!w.starts_with("inst.") || eq == std::string::npos) {
         modelPoint += (modelPoint.empty() ? "" : ",") + w;
         continue;
       }
       double value = std::strtod(w.c_str() + eq + 1, nullptr);
-      if (w.substr(5, eq - 5) == "$mfactor") mfactor = value;
-      else instance.emplace_back(w.substr(5, eq - 5), value);
+      if (w.substr(5, eq - 5) == "$mfactor")
+        mfactor = value;
+      else
+        instance.emplace_back(w.substr(5, eq - 5), value);
     }
     bool any = false;
     for (const AmirModule& m : c.amir.modules) {
@@ -1192,13 +1304,18 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
         bool found = false;
         for (size_t i = 0; i < m.params.size(); ++i)
           if (c.strings.str(m.params[i]) == name) point->params[i] = value, found = true;
-        if (!found) return fail("    `inst." + name + "` is not a parameter of module `" + std::string(c.strings.str(m.name)) + "`\n");
+        if (!found)
+          return fail("    `inst." + name + "` is not a parameter of module `" + std::string(c.strings.str(m.name)) +
+                      "`\n");
       }
-      std::string run = std::format("'{0}' '{1}/model.osdi' --raw --device '{2}'{3} > '{1}/out.txt' 2> '{1}/err.txt'", host, dir.string(), c.strings.str(m.name), hostArgs);
+      std::string run = std::format("'{0}' '{1}/model.osdi' --raw --device '{2}'{3} > '{1}/out.txt' 2> '{1}/err.txt'",
+                                    host, dir.string(), c.strings.str(m.name), hostArgs);
       if (int status = exitStatus(std::system(run.c_str())); status != 0)
         return fail(std::format("    the OSDI host failed with status {}:\n{}", status, readFile(dir / "err.txt")));
-      if (const std::string nodes = readFile(dir / "out.txt"); m.flows.empty() && amirKernelGap(m).empty() && netsOnly(nodes, m)) {
-        if (std::string bad = compareNodeForm(nodeReference(m, *point), nodes, mfactor, "OSDI library"); !bad.empty()) return fail(bad);
+      if (const std::string nodes = readFile(dir / "out.txt");
+          m.flows.empty() && amirKernelGap(m).empty() && netsOnly(nodes, m)) {
+        if (std::string bad = compareNodeForm(nodeReference(m, *point), nodes, mfactor, "OSDI library"); !bad.empty())
+          return fail(bad);
         continue;
       }
       // Branch flows or implicit unknowns: the contract library's node form.
@@ -1206,7 +1323,9 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
       if (!want) return fail("    " + want.error() + "\n");
       std::vector<std::string> lines = splitLines(readFile(dir / "out.txt"));
       withoutFlows(*want, lines, splitWords(t.eval), m.nets.size());
-      if (lines.size() != want->size()) return fail(std::format("    the OSDI host printed {} values, the node form has {}\n", lines.size(), want->size()));
+      if (lines.size() != want->size())
+        return fail(
+            std::format("    the OSDI host printed {} values, the node form has {}\n", lines.size(), want->size()));
       for (size_t i = 0; i < lines.size(); ++i) {
         const auto& [key, value] = (*want)[i];
         size_t cut = lines[i].rfind(' ');
@@ -1220,9 +1339,12 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
   if (!t.run.empty()) {
     std::string args;
     for (const std::string& w : splitWords(t.run)) args += " '" + w + "'";
-    std::string run = std::format("'{0}' '{1}/model.osdi'{2} > '{1}/out.txt' 2> '{1}/err.txt'", host, dir.string(), args);
+    std::string run =
+        std::format("'{0}' '{1}/model.osdi'{2} > '{1}/out.txt' 2> '{1}/err.txt'", host, dir.string(), args);
     int status = exitStatus(std::system(run.c_str())), want = t.exitCode >= 0 ? t.exitCode : 0;
-    if (status != want) return fail(std::format("    the OSDI host exited with status {} (expected {}):\n{}{}", status, want, readFile(dir / "out.txt"), readFile(dir / "err.txt")));
+    if (status != want)
+      return fail(std::format("    the OSDI host exited with status {} (expected {}):\n{}{}", status, want,
+                              readFile(dir / "out.txt"), readFile(dir / "err.txt")));
     return compareOrBless(cfg, expectationPath(path, rev, "osdi.golden"), readFile(dir / "out.txt"), used, blessed);
   }
   return t.eval.empty() ? fail("    a `check: osdi` test needs `//@ eval:` or `//@ run:`\n") : Outcome{};
@@ -1236,10 +1358,12 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
 // its standard output, then its standard error after `--- stderr ---`, must equal
 // <name>.out.golden (paths below the project root are written relative to it). Then the same of
 // the program of `--emit=exe --vpi=<each library>`, run elsewhere.
-Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
+Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev,
+               std::set<std::string>& used, int& blessed) {
   static int compilerAvailable = -1;
   if (compilerAvailable < 0) compilerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
-  if (!compilerAvailable) return {Outcome::Skip, "    no C compiler driver (`cc`) on PATH to build the VPI application\n"};
+  if (!compilerAvailable)
+    return {Outcome::Skip, "    no C compiler driver (`cc`) on PATH to build the VPI application\n"};
   std::string vamsc;
   if (const char* env = std::getenv("VAMSC")) vamsc = env;
 #ifdef VAMS_VAMSC
@@ -1262,31 +1386,45 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
   for (const std::string& app : splitWords(t.run)) {
     fs::path src = root / path.parent_path() / app;
     fs::path lib = dir / (fs::path(app).stem().string() + ".so");
-    std::string build = std::format("cc -std=c99 -Wall -Wno-pedantic -shared -fPIC -I '{0}/include/vams/vpi' -I '{1}' '{2}' -o '{3}' > '{4}/cc.txt' 2>&1", root.string(),
-                                    (root / path.parent_path()).string(), src.string(), lib.string(), dir.string());
+    std::string build = std::format(
+        "cc -std=c99 -Wall -Wno-pedantic -shared -fPIC -I '{0}/include/vams/vpi' -I '{1}' '{2}' -o '{3}' > "
+        "'{4}/cc.txt' 2>&1",
+        root.string(), (root / path.parent_path()).string(), src.string(), lib.string(), dir.string());
     if (std::system(build.c_str()) != 0) return fail("    cannot build " + app + ":\n" + readFile(dir / "cc.txt"));
     libs += " '--vpi=" + lib.string() + "'";
   }
-  std::string args, keys;   // keys: what a program has to be given again
+  std::string args, keys;  // keys: what a program has to be given again
   for (std::string a : t.args) {
     // `{here}` is the test's directory (the run is in a scratch directory): `--vpi-testbench={here}/app.c`.
-    for (size_t at; (at = a.find("{here}")) != std::string::npos;) a.replace(at, 6, (root / path.parent_path()).string());
+    for (size_t at; (at = a.find("{here}")) != std::string::npos;)
+      a.replace(at, 6, (root / path.parent_path()).string());
     args += " '" + a + "'";
     if (a.starts_with("--protect-")) keys += " '" + a + "'";
   }
   const fs::path away = dir / "away";
   fs::create_directories(away);
-  const std::string compiler = std::format("cd '{0}' && '{1}' --color=never{2}{3} '{4}'", dir.string(), vamsc, args, libs, (root / path).string());
-  for (const auto& [name, cmd] : {std::pair<std::string, std::string>{"", compiler + " --run"}, {"the compiled program: ", std::format("{} --emit=exe -o '{}/program' 2> cc.txt || {{ s=$?; cat cc.txt >&2; exit $s; }}; cd '{}' && ./program{}", compiler, away.string(), away.string(), keys)}}) {
-    int status = exitStatus(std::system(std::format("({}) > '{}/out.txt' 2> '{}/err.txt'", cmd, dir.string(), dir.string()).c_str())), want = t.exitCode >= 0 ? t.exitCode : 0;
+  const std::string compiler = std::format("cd '{0}' && '{1}' --color=never{2}{3} '{4}'", dir.string(), vamsc, args,
+                                           libs, (root / path).string());
+  for (const auto& [name, cmd] :
+       {std::pair<std::string, std::string>{"", compiler + " --run"},
+        {"the compiled program: ",
+         std::format(
+             "{} --emit=exe -o '{}/program' 2> cc.txt || {{ s=$?; cat cc.txt >&2; exit $s; }}; cd '{}' && ./program{}",
+             compiler, away.string(), away.string(), keys)}}) {
+    int status = exitStatus(
+            std::system(std::format("({}) > '{}/out.txt' 2> '{}/err.txt'", cmd, dir.string(), dir.string()).c_str())),
+        want = t.exitCode >= 0 ? t.exitCode : 0;
     std::string out = readFile(dir / "out.txt"), err = readFile(dir / "err.txt");
-    if (status != want) return fail(std::format("    {}exited with status {} (expected {}):\n{}{}", name, status, want, out, err));
+    if (status != want)
+      return fail(std::format("    {}exited with status {} (expected {}):\n{}{}", name, status, want, out, err));
     std::string text = out + (err.empty() ? "" : "--- stderr ---\n" + err);
     for (std::string prefix : {dir.string() + "/", root.string() + "/"})
       for (size_t at; (at = text.find(prefix)) != std::string::npos;) text.erase(at, prefix.size());
     Config judged = cfg;
     judged.bless = cfg.bless && name.empty();
-    if (Outcome o = compareOrBless(judged, expectationPath(path, rev, "out.golden"), text, used, blessed); o.kind != Outcome::Pass) return fail("    " + name + "\n" + o.detail);
+    if (Outcome o = compareOrBless(judged, expectationPath(path, rev, "out.golden"), text, used, blessed);
+        o.kind != Outcome::Pass)
+      return fail("    " + name + "\n" + o.detail);
   }
   return {};
 }
@@ -1305,7 +1443,7 @@ Outcome runIncremental(const fs::path& path) {
   std::vector<std::string> lines = splitLines(readFile(path));
   std::vector<std::string> args = {"-I", "stdlib", "--verify-each"};
   size_t i = 0;
-  for (const std::string& line : lines) {   // `#@ args:` may appear anywhere before the first step
+  for (const std::string& line : lines) {  // `#@ args:` may appear anywhere before the first step
     if (line.starts_with("===")) break;
     size_t colon = line.find(':');
     if (line.starts_with("#@") && colon != std::string::npos && trim(line.substr(2, colon - 2)) == "args")
@@ -1313,7 +1451,7 @@ Outcome runIncremental(const fs::path& path) {
   }
   std::unique_ptr<IncrementalSession> session;
   std::string root;
-  std::vector<std::pair<std::string, std::string>> pending;   // file edits not yet applied
+  std::vector<std::pair<std::string, std::string>> pending;  // file edits not yet applied
   int step = 0;
   while (i < lines.size()) {
     std::string header = trim(lines[i++]);
@@ -1344,14 +1482,20 @@ Outcome runIncremental(const fs::path& path) {
       std::string line = trim(lines[i]);
       if (line.empty() || line[0] == '#') continue;
       size_t colon = line.find(':');
-      std::string key = trim(line.substr(0, colon)), value = colon == std::string::npos ? "" : trim(line.substr(colon + 1));
-      auto where = [&] { return std::format("    build {} (re-ran: {}): ", step, r.ranSummary()); };
+      std::string key = trim(line.substr(0, colon)),
+                  value = colon == std::string::npos ? "" : trim(line.substr(colon + 1));
+      auto where = [&] {
+        return std::format("    build {} (re-ran: {}): ", step, r.ranSummary());
+      };
       if (key == "errors") {
-        if (r.errors != static_cast<uint32_t>(std::atoi(value.c_str()))) return fail(where() + std::format("{} error(s), expected {}\n{}", r.errors, value, r.diagnostics));
+        if (r.errors != static_cast<uint32_t>(std::atoi(value.c_str())))
+          return fail(where() + std::format("{} error(s), expected {}\n{}", r.errors, value, r.diagnostics));
       } else if (key == "output") {
-        if (r.output.find(value) == std::string::npos) return fail(where() + "output does not contain `" + value + "`\n" + r.output);
+        if (r.output.find(value) == std::string::npos)
+          return fail(where() + "output does not contain `" + value + "`\n" + r.output);
       } else if (key == "diag") {
-        if (r.diagnostics.find(value) == std::string::npos) return fail(where() + "diagnostics do not contain `" + value + "`\n" + r.diagnostics);
+        if (r.diagnostics.find(value) == std::string::npos)
+          return fail(where() + "diagnostics do not contain `" + value + "`\n" + r.diagnostics);
       } else if (key == "ran" || key == "not-ran") {
         for (const std::string& w : splitWords(value)) {
           size_t eq = w.find('=');
@@ -1359,7 +1503,8 @@ Outcome runIncremental(const fs::path& path) {
           auto it = std::ranges::find(kQueryNames, kind);
           if (it == std::end(kQueryNames)) return fail("    unknown query kind `" + kind + "`\n");
           uint32_t n = r.stats.executed[it - std::begin(kQueryNames)];
-          if (key == "not-ran" && n != 0) return fail(where() + std::format("`{}` ran {} time(s), expected not to run\n", kind, n));
+          if (key == "not-ran" && n != 0)
+            return fail(where() + std::format("`{}` ran {} time(s), expected not to run\n", kind, n));
           if (key == "ran" && eq == std::string::npos && n == 0) return fail(where() + "`" + kind + "` did not run\n");
           if (key == "ran" && eq != std::string::npos && n != static_cast<uint32_t>(std::atoi(w.c_str() + eq + 1)))
             return fail(where() + std::format("`{}` ran {} time(s), expected {}\n", kind, n, w.substr(eq + 1)));
@@ -1412,14 +1557,18 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
   };
   std::vector<Case> cases;
   for (const std::string& line : splitLines(readFile(path))) {
-    if (line.starts_with("//= ")) cases.push_back({splitWords(std::string_view(line).substr(4)), ""});
-    else if (!line.starts_with("//@")) (cases.empty() ? prelude : cases.back().text) += line + "\n";
+    if (line.starts_with("//= "))
+      cases.push_back({splitWords(std::string_view(line).substr(4)), ""});
+    else if (!line.starts_with("//@"))
+      (cases.empty() ? prelude : cases.back().text) += line + "\n";
   }
   if (cases.empty()) return fail("    no `//=` program\n");
-  std::map<std::string, bool> known;   // cases listed in tests/lrm/routes.known for this route -> seen to differ
+  std::map<std::string, bool> known;  // cases listed in tests/lrm/routes.known for this route -> seen to differ
   if (route != "run")
     for (const std::string& line : splitLines(readFile(path.parent_path() / "routes.known")))
-      if (const std::string first = line.substr(0, line.find(' ')), via = route + ":" + path.stem().string() + "/"; first.starts_with(via)) known[first.substr(via.size())] = false;
+      if (const std::string first = line.substr(0, line.find(' ')), via = route + ":" + path.stem().string() + "/";
+          first.starts_with(via))
+        known[first.substr(via.size())] = false;
   const fs::path dir = fs::temp_directory_path() / std::format("vamsc-cases-{}", getpid());
   fs::create_directories(dir);
   for (const Case& c : cases) {
@@ -1430,7 +1579,8 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
     }
     const bool runs = kind == "ok" || kind == "fail";
     if ((!only.empty() && name.find(only) == std::string::npos) || (route != "run" && !runs)) continue;
-    if (route == "osdi" && c.text.find("//! acsol") != std::string::npos) continue;   // OSDI has no small-signal sources: every solution is 0
+    if (route == "osdi" && c.text.find("//! acsol") != std::string::npos)
+      continue;  // OSDI has no small-signal sources: every solution is 0
     const fs::path file = dir / (name + path.extension().string());
     const size_t at = kind == "reject" ? 3 : 2;
     const bool alone = c.head.size() > at && c.head[at] == "alone";
@@ -1438,7 +1588,8 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
     auto compile = [&](std::vector<std::string> args, std::string& out) {
       args.insert(args.begin(), {"-I", "stdlib", "-I", "tests/lrm/inputs", "--verify-each", "--color=never"});
       args.insert(args.end(), t.args.begin(), t.args.end());
-      args.insert(args.end(), c.head.begin() + static_cast<std::ptrdiff_t>(std::min(at + alone, c.head.size())), c.head.end());
+      args.insert(args.end(), c.head.begin() + static_cast<std::ptrdiff_t>(std::min(at + alone, c.head.size())),
+                  c.head.end());
       args.push_back(file.string());
       auto options = parseArgs(args);
       if (!options) {
@@ -1459,40 +1610,58 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
       std::string command = (dir / "m").string();
       if (!code && route != "exe") {
         const std::string lib = (dir / ("m." + route)).string();
-        const bool isStatic = route == "static";   // an archive, linked into a library as a host would link it
+        const bool isStatic = route == "static";  // an archive, linked into a library as a host would link it
         const std::string built = isStatic ? lib + ".a" : lib;
-        code = compile({"--testbench-device", route == "osdi" ? "--emit=osdi" : isStatic ? "--emit=lib" : "--emit=shared", "-O1", "-o", built}, out);
+        code = compile({"--testbench-device",
+                        route == "osdi" ? "--emit=osdi"
+                        : isStatic      ? "--emit=lib"
+                                        : "--emit=shared",
+                        "-O1", "-o", built},
+                       out);
         if (!code && isStatic) {
           const std::string at = fs::path(VAMS_VAMSC).parent_path().string();
-          code = std::system(std::format("c++ -shared -o {0} -Wl,--whole-archive {1} -Wl,--no-whole-archive {2}/libvamsdev.a {2}/libvamsdig.a {2}/libvamssim.a -lm > {3}/out.txt 2>&1", lib, built, at, dir.string()).c_str());
+          code = std::system(std::format("c++ -shared -o {0} -Wl,--whole-archive {1} -Wl,--no-whole-archive "
+                                         "{2}/libvamsdev.a {2}/libvamsdig.a {2}/libvamssim.a -lm > {3}/out.txt 2>&1",
+                                         lib, built, at, dir.string())
+                                 .c_str());
           if (code) out += readFile(dir / "out.txt");
         }
         command += " --device=" + std::string(isStatic ? "lib" : route) + ":" + lib;
       }
-      if (code && route == "osdi" && out.find("error[VA0902]") != std::string::npos && (out.find("digital") != std::string::npos || out.find("without analog modules") != std::string::npos)) continue;   // OSDI has no digital half
+      if (code && route == "osdi" && out.find("error[VA0902]") != std::string::npos &&
+          (out.find("digital") != std::string::npos || out.find("without analog modules") != std::string::npos))
+        continue;  // OSDI has no digital half
       if (!code) {
         const int status = std::system(std::format("{} > {}/out.txt 2>&1 < /dev/null", command, dir.string()).c_str());
         code = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
         out = readFile(dir / "out.txt");
-        if (code == 70 && (out.find("no OSDI route") != std::string::npos || out.find("a Verilog design through a library device") != std::string::npos)) continue;   // its testbench is a mixed-signal or a digital one
+        if (code == 70 && (out.find("no OSDI route") != std::string::npos ||
+                           out.find("a Verilog design through a library device") != std::string::npos))
+          continue;  // its testbench is a mixed-signal or a digital one
       }
     }
     bool good = false;
-    if (kind == "ok") good = code == 0 && out.find("ok=1") != std::string::npos && out.find("ok=0") == std::string::npos;
-    else if (kind == "fail") good = code > 0 && code < 126 && out.find("ok=0") == std::string::npos;
-    else if (kind == "compile") good = code == 0;
-    else if (kind == "reject") good = code == 1 && c.head.size() > 2 && out.find("error[" + c.head[2] + "]") != std::string::npos;
+    if (kind == "ok")
+      good = code == 0 && out.find("ok=1") != std::string::npos && out.find("ok=0") == std::string::npos;
+    else if (kind == "fail")
+      good = code > 0 && code < 126 && out.find("ok=0") == std::string::npos;
+    else if (kind == "compile")
+      good = code == 0;
+    else if (kind == "reject")
+      good = code == 1 && c.head.size() > 2 && out.find("error[" + c.head[2] + "]") != std::string::npos;
     if (auto k = known.find(name); k != known.end()) {
       k->second = true;
       if (good) report += "    " + name + ": listed in tests/lrm/routes.known, but works: remove the line\n";
       continue;
     }
     if (good) continue;
-    report += std::format("    {}: expected {}{}, status {}\n", name, kind, kind == "reject" && c.head.size() > 2 ? " " + c.head[2] : "", code);
+    report += std::format("    {}: expected {}{}, status {}\n", name, kind,
+                          kind == "reject" && c.head.size() > 2 ? " " + c.head[2] : "", code);
     int shown = 0;
     const bool checks = out.find("ok=0") != std::string::npos;
     for (const std::string& l : splitLines(out))
-      if (!trim(l).empty() && (!checks || l.find("ok=0") != std::string::npos) && shown++ < 6) report += "        " + l + "\n";
+      if (!trim(l).empty() && (!checks || l.find("ok=0") != std::string::npos) && shown++ < 6)
+        report += "        " + l + "\n";
   }
   fs::remove_all(dir);
   if (only.empty())
@@ -1509,13 +1678,14 @@ struct ScratchRoot {
   ScratchRoot() {
     fs::remove_all(dir);
     fs::create_directories(dir);
-    for (const auto& entry : fs::directory_iterator(root)) fs::create_symlink(entry.path(), dir / entry.path().filename());
+    for (const auto& entry : fs::directory_iterator(root))
+      fs::create_symlink(entry.path(), dir / entry.path().filename());
     fs::current_path(dir);
   }
   ~ScratchRoot() {
     std::error_code ignored;
     fs::current_path(root, ignored);
-    fs::remove_all(dir, ignored);   // the links, not what they name
+    fs::remove_all(dir, ignored);  // the links, not what they name
   }
   ScratchRoot(const ScratchRoot&) = delete;
   ScratchRoot& operator=(const ScratchRoot&) = delete;
@@ -1552,8 +1722,11 @@ int kernelVsMachineMain(std::vector<std::string> args) {
     if (cmp.gaps.empty()) std::cout << "none\n";
     return 3;
   }
-  std::cout << std::format("same {} module(s) ({} with a node form): {} points, {} values", cmp.modules, cmp.nodeModules, cmp.points, cmp.values);
-  if (cmp.nanOnlyInInterpreter) std::cout << std::format(", {} Jacobian elements NaN in the interpreter and a structural 0 in eval_point", cmp.nanOnlyInInterpreter);
+  std::cout << std::format("same {} module(s) ({} with a node form): {} points, {} values", cmp.modules,
+                           cmp.nodeModules, cmp.points, cmp.values);
+  if (cmp.nanOnlyInInterpreter)
+    std::cout << std::format(", {} Jacobian elements NaN in the interpreter and a structural 0 in eval_point",
+                             cmp.nanOnlyInInterpreter);
   std::cout << "\n";
   return 0;
 }
@@ -1583,7 +1756,8 @@ static std::string osdiOrder(const std::string& t) {
     if (line.starts_with("--- point") || line.starts_with("=== ")) {
       flush();
       out += line;
-    } else if (line.starts_with("  x[") || line.starts_with("  t = ") || line.starts_with("  res[") || line.starts_with("    d res[")) {
+    } else if (line.starts_with("  x[") || line.starts_with("  t = ") || line.starts_with("  res[") ||
+               line.starts_with("    d res[")) {
       numbers += line;
     } else {
       text += line;
@@ -1604,14 +1778,16 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
   std::vector<fs::path> sources;
   for (const char* d : {"tests/run", "tests/backend", "tests/mixed", "tests/vpi", "tests/bench/rtl"})
     for (const auto& entry : fs::recursive_directory_iterator(d))
-      if (entry.is_regular_file() && isTestSource(entry.path()) && entry.path().generic_string().find("/inputs/") == std::string::npos) sources.push_back(entry.path());
+      if (entry.is_regular_file() && isTestSource(entry.path()) &&
+          entry.path().generic_string().find("/inputs/") == std::string::npos)
+        sources.push_back(entry.path());
   std::ranges::sort(sources);
   auto quote = [](const std::string& w) {
     std::string q = "'";
     for (char c : w) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
     return q + "'";
   };
-  std::map<std::string, std::string> known;   // source -> why it differs
+  std::map<std::string, std::string> known;  // source -> why it differs
   {
     std::istringstream in(readFile("tests/exe_vs_run.known"));
     for (std::string line; std::getline(in, line);) {
@@ -1657,8 +1833,10 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     for (size_t i = 0; i < t.args.size(); ++i) {
       const std::string& a = t.args[i];
       if (a.starts_with("--emit")) compileOnly = true;
-      if (a == "--param" && i + 1 < t.args.size()) params += " " + quote(a) + " " + quote(t.args[++i]);
-      else if (a.starts_with("--param=")) params += " " + quote(a);
+      if (a == "--param" && i + 1 < t.args.size())
+        params += " " + quote(a) + " " + quote(t.args[++i]);
+      else if (a.starts_with("--param="))
+        params += " " + quote(a);
       else if (a != "--run" && !a.starts_with("--vpi") && !a.starts_with("--stop-after") && !a.starts_with("--dump")) {
         // A path of the tree is written from the root; the two runs have their own directories.
         size_t eq = a.starts_with("-") ? a.find('=') + 1 : 0;
@@ -1677,21 +1855,29 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     fs::remove_all(scratch);
     fs::create_directories(runDir);
     fs::create_directories(exeDir);
-    int runStatus = exitStatus(std::system(std::format("cd {} && {}{} --run {} > out.txt 2> err.txt{}", quote(runDir.string()), common, params, file, stdinOf).c_str()));
+    int runStatus = exitStatus(std::system(std::format("cd {} && {}{} --run {} > out.txt 2> err.txt{}",
+                                                       quote(runDir.string()), common, params, file, stdinOf)
+                                               .c_str()));
     std::string runOut = readFile(runDir / "out.txt"), runErr = readFile(runDir / "err.txt");
-    int status = exitStatus(std::system(std::format("cd {} && {} --emit=exe -o model {} > out.txt 2> err.txt", quote(exeDir.string()), common, file).c_str()));
-    if (status == 0) status = exitStatus(std::system(std::format("cd {} && ./model{} > out.txt 2> err.txt{}", quote(exeDir.string()), params, stdinOf).c_str()));
+    int status = exitStatus(std::system(
+        std::format("cd {} && {} --emit=exe -o model {} > out.txt 2> err.txt", quote(exeDir.string()), common, file)
+            .c_str()));
+    if (status == 0)
+      status = exitStatus(std::system(
+          std::format("cd {} && ./model{} > out.txt 2> err.txt{}", quote(exeDir.string()), params, stdinOf).c_str()));
     std::string exeOut = readFile(exeDir / "out.txt"), exeErr = readFile(exeDir / "err.txt");
     // One comparison: `via` is "" for the program's own model, "lib:" / "osdi:" for the
     // library routes; a known difference is listed under that prefix and the source's name.
-    auto judge = [&](const std::string& via, int st, const std::string& o, const std::string& e, const std::string& runO, const std::string& what) {
+    auto judge = [&](const std::string& via, int st, const std::string& o, const std::string& e,
+                     const std::string& runO, const std::string& what) {
       bool equal = st == runStatus && o == runO && e == runErr;
       auto k = known.find(via + name);
       if (equal) {
         ++same;
         if (k != known.end()) {
           ++stale;
-          cout << "STALE " << via << name << ": listed in tests/exe_vs_run.known, but " << what << " and --run agree now (remove the line)\n";
+          cout << "STALE " << via << name << ": listed in tests/exe_vs_run.known, but " << what
+               << " and --run agree now (remove the line)\n";
         }
         return;
       }
@@ -1700,8 +1886,11 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
         return;
       }
       ++differ;
-      auto head = [](const std::string& s) { return s.size() > 1500 ? s.substr(0, 1500) + "...\n" : s; };
-      cout << std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what, st, head(o), head(e), runStatus, head(runO), head(runErr));
+      auto head = [](const std::string& s) {
+        return s.size() > 1500 ? s.substr(0, 1500) + "...\n" : s;
+      };
+      cout << std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what, st,
+                          head(o), head(e), runStatus, head(runO), head(runErr));
     };
     judge("", status, exeOut, exeErr, runOut, "compiled program");
     // A Verilog program again with two threads; a large design (tests/bench/rtl) also compiled
@@ -1709,50 +1898,64 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     auto again = [&](const std::string& via, const char* env, bool rebuild, const std::string& what) {
       const std::string e = env, in = quote(exeDir.string());
       int st = 0;
-      if (rebuild) st = exitStatus(std::system(std::format("cd {} && {} {} --emit=exe -o model {} > aout.txt 2> aerr.txt", in, e, common, file).c_str()));
-      if (st == 0) st = exitStatus(std::system(std::format("cd {} && {} ./model{} > aout.txt 2> aerr.txt{}", in, e, params, stdinOf).c_str()));
+      if (rebuild)
+        st = exitStatus(std::system(
+            std::format("cd {} && {} {} --emit=exe -o model {} > aout.txt 2> aerr.txt", in, e, common, file).c_str()));
+      if (st == 0)
+        st = exitStatus(
+            std::system(std::format("cd {} && {} ./model{} > aout.txt 2> aerr.txt{}", in, e, params, stdinOf).c_str()));
       judge(via, st, readFile(exeDir / "aout.txt"), readFile(exeDir / "aerr.txt"), runOut, what);
     };
     if (path.extension() == ".v" && status == 0) {
       again("threads:", "VAMSC_DIG_THREADS=2", false, "the program with two threads");
-      if (name.starts_with("tests/bench/")) again("events:", "VAMSC_DIG_PLAN=0", true, "the program without the static schedule");
+      if (name.starts_with("tests/bench/"))
+        again("events:", "VAMSC_DIG_PLAN=0", true, "the program without the static schedule");
     }
     // The two libraries of the same source (an analog testbench or a split Verilog-AMS
     // design; a Verilog design has no library route), loaded by the program with --device
     // and driven through the device contract and through OSDI (analog only). Through OSDI the text of a point is printed when the
     // library logs it, after the point's numbers: both transcripts are compared with each
     // point's text moved behind its numbers (osdiOrder).
-    if (path.extension() == ".v" || status != 0 || exeErr.find("not supported by the reference runner") != std::string::npos) {
+    if (path.extension() == ".v" || status != 0 ||
+        exeErr.find("not supported by the reference runner") != std::string::npos) {
       fs::remove_all(scratch);
       return;
     }
     bool hasDigitalHalf = false;
-    auto osdiOnly = [](const char* kind) { return std::string(kind) == "osdi"; };
+    auto osdiOnly = [](const char* kind) {
+      return std::string(kind) == "osdi";
+    };
     // `plain`: the library as a user builds it, without --testbench-device: of a design with a
     // digital half, whose instances do not depend on what the testbench asks for.
     for (const char* kind : {"lib", "osdi", "plain"}) {
       const bool plain = std::string(kind) == "plain";
       if (plain && !hasDigitalHalf) continue;
       std::string lib = std::string(kind) == "osdi" ? "model.osdi" : "libmodel.so";
-      int st = exitStatus(std::system(std::format("cd {} && {} --emit={}{} -o {} {} > lout.txt 2> lerr.txt", quote(exeDir.string()), common, osdiOnly(kind) ? "osdi" : "shared",
+      int st = exitStatus(std::system(std::format("cd {} && {} --emit={}{} -o {} {} > lout.txt 2> lerr.txt",
+                                                  quote(exeDir.string()), common, osdiOnly(kind) ? "osdi" : "shared",
                                                   plain ? "" : " --testbench-device", lib, file)
                                           .c_str()));
       std::string lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
       // a split design: no OSDI route (an OSDI device is analog only)
-      if (st != 0 && osdiOnly(kind) && ((lo + le).find("the digital half of a mixed-signal design") != std::string::npos ||
-                                        (lo + le).find("a Verilog-AMS design without analog modules") != std::string::npos)) {
+      if (st != 0 && osdiOnly(kind) &&
+          ((lo + le).find("the digital half of a mixed-signal design") != std::string::npos ||
+           (lo + le).find("a Verilog-AMS design without analog modules") != std::string::npos)) {
         hasDigitalHalf = true;
         continue;
       }
       if (st == 0) {
-        st = exitStatus(std::system(std::format("cd {} && ./model{} --device={}:./{} > lout.txt 2> lerr.txt", quote(exeDir.string()), params, plain ? "lib" : kind, lib).c_str()));
+        st = exitStatus(std::system(std::format("cd {} && ./model{} --device={}:./{} > lout.txt 2> lerr.txt",
+                                                quote(exeDir.string()), params, plain ? "lib" : kind, lib)
+                                        .c_str()));
         lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
       }
       // Its halves share nothing: the digital one is a model of its own (vams_digital), which this program does not
       // drive (unittests/test_backend.cpp does).
       if (plain && le.find("the library has no digital half") != std::string::npos) continue;
       bool osdi = std::string(kind) == "osdi";
-      judge(std::string(kind) + ":", st, osdi ? osdiOrder(lo) : lo, le, osdi ? osdiOrder(runOut) : runOut, plain ? std::string("the program through a library built without --testbench-device") : std::string("the program through --device=") + kind);
+      judge(std::string(kind) + ":", st, osdi ? osdiOrder(lo) : lo, le, osdi ? osdiOrder(runOut) : runOut,
+            plain ? std::string("the program through a library built without --testbench-device")
+                  : std::string("the program through --device=") + kind);
     }
     fs::remove_all(scratch);
   };
@@ -1773,16 +1976,19 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     same += r.same, differ += r.differ, skipped += r.skipped, expected += r.expected, stale += r.stale;
   }
   fs::remove_all(scratchBase);
-  std::cout << std::format("exe, threads, events, lib, osdi, plain vs --run: {} same, {} differ, {} known to differ (tests/exe_vs_run.known), {} only compile\n", same, differ, expected,
-                           skipped);
+  std::cout << std::format(
+      "exe, threads, events, lib, osdi, plain vs --run: {} same, {} differ, {} known to differ "
+      "(tests/exe_vs_run.known), {} only compile\n",
+      same, differ, expected, skipped);
   return differ || stale ? 1 : 0;
 }
 
 int main(int argc, char** argv) {
   Config cfg;
-  if (argc > 1 && std::string(argv[1]) == "--kernel-vs-machine") return kernelVsMachineMain(std::vector<std::string>(argv + 2, argv + argc));
+  if (argc > 1 && std::string(argv[1]) == "--kernel-vs-machine")
+    return kernelVsMachineMain(std::vector<std::string>(argv + 2, argv + argc));
   std::string route = "run", only;
-  if (argc > 1 && std::string(argv[1]) == "--cases" && argc > 2) {   // tests/lrm/ through one route
+  if (argc > 1 && std::string(argv[1]) == "--cases" && argc > 2) {  // tests/lrm/ through one route
     route = argv[2];
     argv += 2, argc -= 2;
     cfg.filter = "tests/lrm/";
@@ -1790,8 +1996,10 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "--exe-vs-run") {
     for (int i = 2; i < argc; ++i) {
       std::string a = argv[i];
-      if (a == "--root" && i + 1 < argc) cfg.root = argv[++i];
-      else if (a == "--filter" && i + 1 < argc) cfg.filter = argv[++i];
+      if (a == "--root" && i + 1 < argc)
+        cfg.root = argv[++i];
+      else if (a == "--filter" && i + 1 < argc)
+        cfg.filter = argv[++i];
       else {
         std::cerr << "usage: vamsc-test --exe-vs-run [--root <project dir>] [--filter <substring>]\n";
         return 2;
@@ -1801,13 +2009,19 @@ int main(int argc, char** argv) {
   }
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
-    if (a == "--bless") cfg.bless = true;
-    else if (a == "--list") cfg.list = true;
-    else if (a == "--root" && i + 1 < argc) cfg.root = argv[++i];
-    else if (a == "--filter" && i + 1 < argc) cfg.filter = argv[++i];
-    else if (a == "--case" && i + 1 < argc) only = argv[++i];
+    if (a == "--bless")
+      cfg.bless = true;
+    else if (a == "--list")
+      cfg.list = true;
+    else if (a == "--root" && i + 1 < argc)
+      cfg.root = argv[++i];
+    else if (a == "--filter" && i + 1 < argc)
+      cfg.filter = argv[++i];
+    else if (a == "--case" && i + 1 < argc)
+      only = argv[++i];
     else {
-      std::cerr << "usage: vamsc-test [--cases run|exe|lib|static|osdi] [--root <project dir>] [--bless] [--filter <substring>] [--case <substring>] [--list]\n";
+      std::cerr << "usage: vamsc-test [--cases run|exe|lib|static|osdi] [--root <project dir>] [--bless] [--filter "
+                   "<substring>] [--case <substring>] [--list]\n";
       return 2;
     }
   }
@@ -1825,13 +2039,14 @@ int main(int argc, char** argv) {
     const fs::path& p = entry.path();
     std::string s = p.generic_string();
     // inputs/ holds include files, fuzz/ and bench/ have their own drivers.
-    if (s.find("/inputs/") != std::string::npos || s.starts_with("tests/fuzz/") || s.starts_with("tests/bench/")) continue;
+    if (s.find("/inputs/") != std::string::npos || s.starts_with("tests/fuzz/") || s.starts_with("tests/bench/"))
+      continue;
     if (entry.is_regular_file() && (isTestSource(p) || p.extension() == ".inc")) tests.push_back(p);
   }
   std::ranges::sort(tests);
 
   std::set<std::string> used;
-  std::map<std::string, std::pair<int, int>> perSuite;   // suite -> (passed, failed)
+  std::map<std::string, std::pair<int, int>> perSuite;  // suite -> (passed, failed)
   int passed = 0, failed = 0, skipped = 0, blessed = 0;
   for (const fs::path& path : tests) {
     std::string name = path.generic_string();
@@ -1841,29 +2056,41 @@ int main(int argc, char** argv) {
       continue;
     }
     std::string suite = fs::path(name).parent_path().generic_string();
-    std::vector<std::pair<std::string, Outcome>> results;   // (revision, outcome)
+    std::vector<std::pair<std::string, Outcome>> results;  // (revision, outcome)
     if (path.extension() == ".inc") {
       results.emplace_back("", runIncremental(path));
     } else {
       std::string source = readFile(path);
       TestSpec base = parseSpec(source, "");
-      if (!base.any) results.emplace_back("", fail("    no `//@` directives: say how this test is checked (see tests/README.md)\n"));
+      if (!base.any)
+        results.emplace_back("", fail("    no `//@` directives: say how this test is checked (see tests/README.md)\n"));
       std::vector<std::string> revisions = base.revisions.empty() ? std::vector<std::string>{""} : base.revisions;
       for (const std::string& rev : revisions) {
         if (!base.any) break;
         TestSpec t = parseSpec(source, rev);
         Outcome o;
-        if (!t.input.empty() && !std::freopen(t.input.c_str(), "r", stdin)) o = fail("    cannot read " + t.input + "\n");
-        else if (t.check == "golden") o = runGolden(cfg, path, t, rev, used, blessed);
-        else if (t.check == "ui") o = runUi(cfg, path, t, rev, used, blessed);
-        else if (t.check == "filecheck") o = runFileCheck(path, t);
-        else if (t.check == "numeric") o = runNumeric(path, t);
-        else if (t.check == "backend") o = runBackend(path, t);
-        else if (t.check == "osdi") o = runOsdi(cfg, path, t, rev, used, blessed);
-        else if (t.check == "run") o = runProgram(cfg, path, t, rev, used, blessed);
-        else if (t.check == "vpi") o = runVpi(cfg, path, t, rev, used, blessed);
-        else if (t.check == "cases") o = runCases(path, t, route, only);
-        else o = fail("    unknown `//@ check: " + t.check + "`\n");
+        if (!t.input.empty() && !std::freopen(t.input.c_str(), "r", stdin))
+          o = fail("    cannot read " + t.input + "\n");
+        else if (t.check == "golden")
+          o = runGolden(cfg, path, t, rev, used, blessed);
+        else if (t.check == "ui")
+          o = runUi(cfg, path, t, rev, used, blessed);
+        else if (t.check == "filecheck")
+          o = runFileCheck(path, t);
+        else if (t.check == "numeric")
+          o = runNumeric(path, t);
+        else if (t.check == "backend")
+          o = runBackend(path, t);
+        else if (t.check == "osdi")
+          o = runOsdi(cfg, path, t, rev, used, blessed);
+        else if (t.check == "run")
+          o = runProgram(cfg, path, t, rev, used, blessed);
+        else if (t.check == "vpi")
+          o = runVpi(cfg, path, t, rev, used, blessed);
+        else if (t.check == "cases")
+          o = runCases(path, t, route, only);
+        else
+          o = fail("    unknown `//@ check: " + t.check + "`\n");
         results.emplace_back(rev, o);
       }
     }
@@ -1899,7 +2126,8 @@ int main(int argc, char** argv) {
     }
 
   for (const auto& [suite, counts] : perSuite)
-    std::cout << std::format("{:<22} {:>3} passed{}\n", suite, counts.first, counts.second ? std::format(", {} FAILED", counts.second) : "");
+    std::cout << std::format("{:<22} {:>3} passed{}\n", suite, counts.first,
+                             counts.second ? std::format(", {} FAILED", counts.second) : "");
   std::cout << std::format("{} passed, {} failed, {} skipped", passed, failed, skipped);
   if (cfg.bless) std::cout << std::format(", {} expectation file(s) rewritten", blessed);
   std::cout << "\n";

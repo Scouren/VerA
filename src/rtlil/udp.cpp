@@ -24,7 +24,9 @@ struct Next {
   bool sets() const { return !holds() && at[0] != '0' && at[1] != '0'; }
   bool clears() const { return !holds() && at[0] != '1' && at[1] != '1'; }
 };
-char charOf(Bit b) { return b == Bit::Zero ? '0' : b == Bit::One ? '1' : 'x'; }
+char charOf(Bit b) {
+  return b == Bit::Zero ? '0' : b == Bit::One ? '1' : 'x';
+}
 }  // namespace
 
 void ModuleGen::udpInstance(uint32_t scope, uint32_t node, uint32_t body, uint32_t index) {
@@ -32,13 +34,16 @@ void ModuleGen::udpInstance(uint32_t scope, uint32_t node, uint32_t body, uint32
   const uint32_t n = u.inputs;
   const std::string name(sim.symText(u.name));
   if (uint32_t l = sim.ast.lhs(NodeId(node)); l != 0) ignored(l, "the delay or strength of a primitive");
-  if (n > kMaxInputs) return refuse(body, "the primitive `" + name + "`", "it has more than " + std::to_string(kMaxInputs) + " inputs");
+  if (n > kMaxInputs)
+    return refuse(body, "the primitive `" + name + "`", "it has more than " + std::to_string(kMaxInputs) + " inputs");
   std::vector<uint32_t> terms;
   uint32_t count = 1;
   for (uint32_t t : sim.ast.list(NodeId(body))) {
     Dim r;
-    if (sim.kind(t) != NodeKind::Range) terms.push_back(t);
-    else if (sim.evalRange(scope, t, r)) count = r.size();
+    if (sim.kind(t) != NodeKind::Range)
+      terms.push_back(t);
+    else if (sim.evalRange(scope, t, r))
+      count = r.size();
   }
   const uint32_t rows = 1u << n;
   std::vector<Bit> in(n);
@@ -57,7 +62,9 @@ void ModuleGen::udpInstance(uint32_t scope, uint32_t node, uint32_t body, uint32
     for (uint32_t v = 0; v < rows; ++v) {
       load(v);
       for (uint32_t c = 0; c < n; ++c)
-        for (int q = 0; q < 2; ++q) next[size_t(v) * n + c].at[q] = charOf(u.table.evalSeq(in, q ? Bit::One : Bit::Zero, static_cast<int>(c), (v >> c) & 1 ? Bit::Zero : Bit::One));
+        for (int q = 0; q < 2; ++q)
+          next[size_t(v) * n + c].at[q] = charOf(
+              u.table.evalSeq(in, q ? Bit::One : Bit::Zero, static_cast<int>(c), (v >> c) & 1 ? Bit::Zero : Bit::One));
     }
     // The answers without input `skip` agree: then only the levels count.
     auto levels = [&](uint32_t skip) {
@@ -74,8 +81,8 @@ void ModuleGen::udpInstance(uint32_t scope, uint32_t node, uint32_t body, uint32
     if (!levels(kNone32)) {
       for (uint32_t c = 0; c < n && clock == kNone32; ++c) {
         if (!levels(c)) continue;
-        bool plain[2] = {true, true};          // the edge to this value does what the level does
-        bool apart = true;                     // the levels do not depend on the clock's
+        bool plain[2] = {true, true};  // the edge to this value does what the level does
+        bool apart = true;             // the levels do not depend on the clock's
         for (uint32_t v = 0; v < rows; ++v) {
           const Next& e = next[size_t(v) * n + c];
           plain[(v >> c) & 1] = plain[(v >> c) & 1] && level[v].agree(e);
@@ -87,15 +94,18 @@ void ModuleGen::udpInstance(uint32_t scope, uint32_t node, uint32_t body, uint32
         for (uint32_t v = 0; v < rows; ++v) level[v].join(level[v ^ (1u << c)]);
         for (uint32_t v = 0; v < rows; ++v) edge[v] = next[size_t(v) * n + c];
       }
-      if (clock == kNone32) return refuse(body, "the primitive `" + name + "`", "it is neither a latch nor a register of one clock edge");
+      if (clock == kNone32)
+        return refuse(body, "the primitive `" + name + "`", "it is neither a latch nor a register of one clock edge");
     }
     for (uint32_t v = 0; v < rows; ++v) {
       const Next& l = level[v];
-      if (!l.holds() && !l.sets() && !l.clears()) return refuse(body, "the primitive `" + name + "`", "it inverts its state as long as its inputs stay");
+      if (!l.holds() && !l.sets() && !l.clears())
+        return refuse(body, "the primitive `" + name + "`", "it inverts its state as long as its inputs stay");
       const Next& e = edge[v];
       if (clock != kNone32 && ((v >> clock) & 1) != negative && !l.holds())
         for (int q = 0; q < 2; ++q)
-          if (e.at[q] != 'x' && e.at[q] != (l.sets() ? '1' : '0')) return refuse(body, "the primitive `" + name + "`", "a clock edge acts against its set or reset");
+          if (e.at[q] != 'x' && e.at[q] != (l.sets() ? '1' : '0'))
+            return refuse(body, "the primitive `" + name + "`", "a clock edge acts against its set or reset");
     }
   }
   for (const std::vector<Sig>& t : terminals(scope, terms, 1, count)) {
@@ -118,13 +128,15 @@ void ModuleGen::udpInstance(uint32_t scope, uint32_t node, uint32_t body, uint32
       it->second.setBit(d.lo, u.initial);
     }
     std::string sets(rows, '0'), clears(rows, '0');
-    for (uint32_t v = 0; v < rows; ++v) sets[v] = level[v].sets() ? '1' : '0', clears[v] = level[v].clears() ? '1' : '0';
+    for (uint32_t v = 0; v < rows; ++v)
+      sets[v] = level[v].sets() ? '1' : '0', clears[v] = level[v].clears() ? '1' : '0';
     Cell c;
     c.node = body;
     c.y = t[0];
     if (clock == kNone32) {
       std::string on(rows, '0');
-      for (uint32_t v = 0; v < rows; ++v) on[v] = level[v].holds() ? '0' : '1', sets[v] = level[v].holds() ? 'x' : sets[v];
+      for (uint32_t v = 0; v < rows; ++v)
+        on[v] = level[v].holds() ? '0' : '1', sets[v] = level[v].holds() ? 'x' : sets[v];
       c.op = Op::Dlatch;
       c.in[0] = net.lut(all, on), c.in[1] = net.lut(all, sets);
       d.kind = Driver::Latch;
@@ -140,8 +152,10 @@ void ModuleGen::udpInstance(uint32_t scope, uint32_t node, uint32_t body, uint32
       c.in[0] = ins[clock];
       c.in[1] = net.lut(net.concat({all, t[0]}), data);
       const bool anySet = !net.isConst(set), anyClear = !net.isConst(clear);
-      if (anySet && anyClear) c.op = Op::Dffsr, c.in[3] = set, c.in[4] = clear;
-      else if (anySet || anyClear) c.op = Op::Adff, c.in[3] = anySet ? set : clear, c.in[4] = net.bit(anySet);
+      if (anySet && anyClear)
+        c.op = Op::Dffsr, c.in[3] = set, c.in[4] = clear;
+      else if (anySet || anyClear)
+        c.op = Op::Adff, c.in[3] = anySet ? set : clear, c.in[4] = net.bit(anySet);
       d.kind = Driver::Register;
     }
     d.val = c.y;

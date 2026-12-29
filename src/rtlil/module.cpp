@@ -11,7 +11,8 @@ using elab::Item;
 // ---- diagnostics ------------------------------------------------------------------------------
 void ModuleGen::refuse(uint32_t node, const std::string& what, const std::string& why) {
   failed = true;
-  if (restart || !reported.insert((uint64_t(node) << 32) | (std::hash<std::string>{}(what) & 0xFFFF'FFFFu)).second) return;
+  if (restart || !reported.insert((uint64_t(node) << 32) | (std::hash<std::string>{}(what) & 0xFFFF'FFFFu)).second)
+    return;
   sim.err(DiagId::SynthRefused, node).arg(what).arg(why.empty() ? std::string() : ": " + why);
 }
 void ModuleGen::ignored(uint32_t node, const std::string& what) {
@@ -19,7 +20,8 @@ void ModuleGen::ignored(uint32_t node, const std::string& what) {
   sim.err(DiagId::SynthIgnored, node).arg(what).arg(sim.symText(sim.scopes[M].moduleName));
 }
 void ModuleGen::mismatch(uint32_t node, const std::string& what) {
-  if (restart || !reported.insert((uint64_t(node) << 32) | (std::hash<std::string>{}(what) & 0xFFFF'FFFFu)).second) return;
+  if (restart || !reported.insert((uint64_t(node) << 32) | (std::hash<std::string>{}(what) & 0xFFFF'FFFFu)).second)
+    return;
   sim.err(DiagId::SynthMismatch, node).arg(what);
 }
 
@@ -29,7 +31,8 @@ ModuleGen::Obj& ModuleGen::ob(uint32_t obj) {
   if (fresh) {
     objs.emplace_back();
     const Decl& o = decl(obj);
-    objs.back().memory = o.kind == ObjKind::Var && !o.dims.empty() && !isLocal(obj) && !forceRegs.count(obj) && !D.hasAttribute(o.node, "mem2reg");
+    objs.back().memory = o.kind == ObjKind::Var && !o.dims.empty() && !isLocal(obj) && !forceRegs.count(obj) &&
+                         !D.hasAttribute(o.node, "mem2reg");
   }
   return objs[it->second];
 }
@@ -62,7 +65,8 @@ std::string ModuleGen::nameOf(uint32_t obj) const {
 // An array that turned out not to be a memory: the module is built again with registers.
 void ModuleGen::toRegisters(uint32_t obj, uint32_t node, const char* why) {
   if (totalWidth(obj) > (1u << 18)) {
-    refuse(node, "the memory `" + nameOf(obj) + "`, which " + why + ",", "it would need " + std::to_string(totalWidth(obj)) + " registers");
+    refuse(node, "the memory `" + nameOf(obj) + "`, which " + why + ",",
+           "it would need " + std::to_string(totalWidth(obj)) + " registers");
     live = false;
     return;
   }
@@ -81,26 +85,34 @@ Sig ModuleGen::targetSig(uint32_t lval, uint32_t node) {
   const dig::LVal l = sim.lvals[lval];
   if (l.op == dig::LOp::Concat) {
     std::vector<Sig> parts(sim.extra[l.a]);
-    for (size_t i = 0; i < parts.size(); ++i) parts[parts.size() - 1 - i] = targetSig(sim.extra[l.a + 1 + static_cast<uint32_t>(i)], node);
+    for (size_t i = 0; i < parts.size(); ++i)
+      parts[parts.size() - 1 - i] = targetSig(sim.extra[l.a + 1 + static_cast<uint32_t>(i)], node);
     return net.concat(parts);
   }
   if (l.obj == kNone32 || !usable(l.obj, node)) return net.whole(net.addWire(std::max(1u, l.width)));
   const Decl& o = decl(l.obj);
   Sig s = home(l.obj);
   int64_t at = 0;
-  auto constant = [&](Offset i, int64_t& v) { return net.toInt(i.sig, i.sgn, v); };
+  auto constant = [&](Offset i, int64_t& v) {
+    return net.toInt(i.sig, i.sgn, v);
+  };
   if (!o.dims.empty()) {
     int64_t e = 0;
     Sig valid = net.bit(true);
-    if (!constant(elementOffset(l.obj, l.index, &valid), e) || !net.isFilled(valid, '1')) return net.whole(net.addWire(l.width));
+    if (!constant(elementOffset(l.obj, l.index, &valid), e) || !net.isFilled(valid, '1'))
+      return net.whole(net.addWire(l.width));
     s = net.slice(s, static_cast<uint32_t>(e) * o.width, o.width);
   }
   if (l.op == dig::LOp::Whole || l.op == dig::LOp::Elem) return s;
-  if (l.op == dig::LOp::Part) at = static_cast<int32_t>(l.a);
-  else if (!constant(l.op == dig::LOp::Bit ? bitOffset(l.a, o.range) : partOffset(l.a, o.range, l.width, l.b != 0), at)) return net.whole(net.addWire(l.width));
+  if (l.op == dig::LOp::Part)
+    at = static_cast<int32_t>(l.a);
+  else if (!constant(l.op == dig::LOp::Bit ? bitOffset(l.a, o.range) : partOffset(l.a, o.range, l.width, l.b != 0), at))
+    return net.whole(net.addWire(l.width));
   if (at >= 0 && at + l.width <= o.width) return net.slice(s, static_cast<uint32_t>(at), l.width);
-  std::vector<Sig> bits;   // outside the vector: a wire nobody reads
-  for (uint32_t i = 0; i < l.width; ++i) bits.push_back(at + i >= 0 && at + i < o.width ? net.slice(s, static_cast<uint32_t>(at + i), 1) : net.whole(net.addWire(1)));
+  std::vector<Sig> bits;  // outside the vector: a wire nobody reads
+  for (uint32_t i = 0; i < l.width; ++i)
+    bits.push_back(at + i >= 0 && at + i < o.width ? net.slice(s, static_cast<uint32_t>(at + i), 1)
+                                                   : net.whole(net.addWire(1)));
   return net.concat(bits);
 }
 
@@ -112,7 +124,8 @@ void ModuleGen::driveTarget(uint32_t lval, Sig val, uint32_t node, uint8_t s0, u
     const Wire& w = net.wires[c.wire];
     if (w.obj != kNone32) {
       Driver d;
-      d.obj = w.obj, d.lo = w.elem * decl(w.obj).width + c.lo, d.val = net.slice(val, pos, c.width), d.node = node, d.s0 = s0, d.s1 = s1;
+      d.obj = w.obj, d.lo = w.elem * decl(w.obj).width + c.lo, d.val = net.slice(val, pos, c.width), d.node = node,
+      d.s0 = s0, d.s1 = s1;
       drive(std::move(d));
     }
     pos += c.width;
@@ -125,7 +138,8 @@ void ModuleGen::resolve(uint32_t obj) {
   Obj& x = ob(obj);
   const uint32_t total = totalWidth(obj);
   if (o.kind == ObjKind::Net && o.dir == PortDir::Input && directPort.count(obj))
-    for (uint32_t d : x.drivers) return refuse(drivers_[d].node, "a module that drives its own input `" + nameOf(obj) + "`");
+    for (uint32_t d : x.drivers)
+      return refuse(drivers_[d].node, "a module that drives its own input `" + nameOf(obj) + "`");
   if (o.net == NetType::Supply0 || o.net == NetType::Supply1) {
     if (o.dir == PortDir::Input) return;
     connects.push_back({home(obj), net.filled(total, o.net == NetType::Supply0 ? '0' : '1'), obj});
@@ -149,11 +163,12 @@ void ModuleGen::resolve(uint32_t obj) {
       if (drivers_[d].lo <= lo && lo < drivers_[d].lo + drivers_[d].val.width) ds.push_back(d);
     return ds;
   };
-  if (all.size() > 64) {   // many: sorted, and almost always one per bit
+  if (all.size() > 64) {  // many: sorted, and almost always one per bit
     std::vector<uint32_t> order = all;
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return drivers_[a].lo < drivers_[b].lo; });
     bool apart = !pulls;
-    for (size_t i = 1; i < order.size(); ++i) apart = apart && drivers_[order[i - 1]].lo + drivers_[order[i - 1]].val.width <= drivers_[order[i]].lo;
+    for (size_t i = 1; i < order.size(); ++i)
+      apart = apart && drivers_[order[i - 1]].lo + drivers_[order[i - 1]].val.width <= drivers_[order[i]].lo;
     if (apart) {
       for (uint32_t d : order) netRun(obj, drivers_[d].lo, drivers_[d].val.width, {d});
       return;
@@ -175,15 +190,20 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
   const Sig to = net.slice(home(obj), lo, width);
   const bool pulls = type == NetType::Tri0 || type == NetType::Tri1;
   if (ds.empty()) {
-    if (pulls && o.dir == PortDir::Inout) return refuse(o.node, "the pulled inout port `" + nameOf(obj) + "`", "the net outside may have drivers of its own");
-    if (pulls && o.dir != PortDir::Input) connects.push_back({to, net.filled(width, type == NetType::Tri0 ? '0' : '1'), obj});
+    if (pulls && o.dir == PortDir::Inout)
+      return refuse(o.node, "the pulled inout port `" + nameOf(obj) + "`",
+                    "the net outside may have drivers of its own");
+    if (pulls && o.dir != PortDir::Input)
+      connects.push_back({to, net.filled(width, type == NetType::Tri0 ? '0' : '1'), obj});
     return;
   }
   // Registers, latches and instance outputs are on the wire already.
   uint32_t values = 0, wired = 0, wiredZ = 0;
   for (uint32_t d : ds) {
-    if (drivers_[d].kind == Driver::Value) ++values;
-    else ++wired, wiredZ += drivers_[d].mayZ;
+    if (drivers_[d].kind == Driver::Value)
+      ++values;
+    else
+      ++wired, wiredZ += drivers_[d].mayZ;
   }
   if (ds.size() == 1 && wired && !(pulls && wiredZ)) return;
   auto many = [&](const char* why) {
@@ -212,14 +232,15 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
     net.node = v.node;
     std::vector<Sig> data, en;
     if (net.mayZ(val)) {
-      for (const Net::Part& p : net.parts(val, Net::Hole{Net::Hole::Z, 0, 0, 0})) data.push_back(p.d), en.push_back(net.repeat(p.en, p.width));
+      for (const Net::Part& p : net.parts(val, Net::Hole{Net::Hole::Z, 0, 0, 0}))
+        data.push_back(p.d), en.push_back(net.repeat(p.en, p.width));
     } else {
       data.push_back(val), en.push_back(net.filled(width, '1'));
     }
     Source s{net.concat(data), net.concat(en), std::max(v.s0, v.s1)};
     if (v.s0 != v.s1) {
       if (v.s0 != 0 && v.s1 != 0) return refuse(v.node, "a driver with two strengths");
-      s.en = net.bitwise(Op::And, s.en, v.s1 == 0 ? net.bitNot(s.val) : s.val);   // one level is no drive at all
+      s.en = net.bitwise(Op::And, s.en, v.s1 == 0 ? net.bitNot(s.val) : s.val);  // one level is no drive at all
     }
     sources.push_back(s);
   }
@@ -237,19 +258,23 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
   }
   net.node = drivers_[ds[0]].node;
   if (type == NetType::Wand || type == NetType::Triand || type == NetType::Wor || type == NetType::Trior) {
-    if (wired || (directPort.count(obj) && o.dir == PortDir::Inout)) return many(": a wired net takes drivers of its own module only");   // instance outputs come through a wire of their own
+    if (wired || (directPort.count(obj) && o.dir == PortDir::Inout))
+      return many(
+          ": a wired net takes drivers of its own module only");  // instance outputs come through a wire of their own
     const bool isAnd = type == NetType::Wand || type == NetType::Triand;
     Sig r = net.filled(width, isAnd ? '1' : '0');
-    for (const Source& s : sources) r = net.bitwise(isAnd ? Op::And : Op::Or, r, isAnd ? net.bitwise(Op::Or, s.val, net.bitNot(s.en)) : net.bitwise(Op::And, s.val, s.en));
+    for (const Source& s : sources)
+      r = net.bitwise(isAnd ? Op::And : Op::Or, r,
+                      isAnd ? net.bitwise(Op::Or, s.val, net.bitNot(s.en)) : net.bitwise(Op::And, s.val, s.en));
     connects.push_back({to, r, obj});
     return;
   }
   if (pulls) sources.push_back({net.filled(width, type == NetType::Tri0 ? '0' : '1'), net.filled(width, '1'), 5});
   if (wired && (wired > 1 ? wiredZ < wired : false)) return many("");
-  bool level = true, free = true;   // one strength; every driver may let go
+  bool level = true, free = true;  // one strength; every driver may let go
   for (const Source& s : sources) {
     level = level && s.strength == sources[0].strength;
-    for (const Chunk& c : net.of(s.en))   // no bit of it is always driven
+    for (const Chunk& c : net.of(s.en))  // no bit of it is always driven
       for (uint32_t i = 0; c.wire == kConstWire && i < c.width; ++i) free = free && net.bits[c.lo + i] != '1';
   }
   if (sources.size() == 1 && !wired && net.isFilled(sources[0].en, '1')) {
@@ -257,10 +282,12 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
     return;
   }
   if (type == NetType::Trireg) return refuse(o.node, "the trireg net `" + nameOf(obj) + "`", "it keeps a charge");
-  const bool shared = wired || (directPort.count(obj) && o.dir == PortDir::Inout);   // others outside this list may drive it
+  const bool shared =
+      wired || (directPort.count(obj) && o.dir == PortDir::Inout);  // others outside this list may drive it
   // The strongest that is on decides; two of one strength with different values make x,
   // which is any value. One multiplexer per run of bits on which every enable is one signal.
-  std::stable_sort(sources.begin(), sources.end(), [](const Source& a, const Source& b) { return a.strength > b.strength; });
+  std::stable_sort(sources.begin(), sources.end(),
+                   [](const Source& a, const Source& b) { return a.strength > b.strength; });
   auto runs = [&](size_t count, auto&& each) {
     for (uint32_t i = 0; i < width;) {
       uint32_t w = width - i;
@@ -274,7 +301,7 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
       i += w;
     }
   };
-  if (free) {   // nothing is always on: one tristate buffer for the drivers of this module
+  if (free) {  // nothing is always on: one tristate buffer for the drivers of this module
     if (shared && !level) return many(": drivers of several strengths on a net that is shared with other modules");
     if (wired > wiredZ) return many("");
     runs(sources.size(), [&](uint32_t i, uint32_t w) {
@@ -294,7 +321,7 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
   if (shared) return many(pulls || !level ? ": a pull on a net that is shared with other modules" : "");
   size_t last = 0;
   while (!net.isFilled(sources[last].en, '1')) {
-    if (++last == sources.size()) return many("");   // on for some of the bits only
+    if (++last == sources.size()) return many("");  // on for some of the bits only
   }
   if (last + 1 < sources.size() && sources[last + 1].strength == sources[last].strength) return many("");
   std::vector<Sig> bits;
@@ -316,7 +343,10 @@ void ModuleGen::hidden(uint32_t node) {
   std::sort(names.begin(), names.end());
   std::string text;
   for (uint32_t o : names) text += (text.empty() ? "`" : ", `") + nameOf(o) + "`";
-  if (!text.empty()) mismatch(node, "a function or task called here reads " + text + " beside its arguments: a simulation does not run this again when it changes, the netlist follows it");
+  if (!text.empty())
+    mismatch(node,
+             "a function or task called here reads " + text +
+                 " beside its arguments: a simulation does not run this again when it changes, the netlist follows it");
 }
 
 void ModuleGen::item(const Item& it) {
@@ -331,13 +361,16 @@ void ModuleGen::item(const Item& it) {
       }
       uint32_t strength = 0;
       for (uint32_t c : sim.ast.list(NodeId(it.node))) {
-        if (sim.kind(c) == NodeKind::Strength) strength = c;
-        else if (sim.kind(c) == NodeKind::Delay) ignored(c, "the delay of a continuous assignment");
-        else if (sim.kind(c) == NodeKind::ContinuousAssign) continuousAssign(it.scope, c, strength);
+        if (sim.kind(c) == NodeKind::Strength)
+          strength = c;
+        else if (sim.kind(c) == NodeKind::Delay)
+          ignored(c, "the delay of a continuous assignment");
+        else if (sim.kind(c) == NodeKind::ContinuousAssign)
+          continuousAssign(it.scope, c, strength);
       }
       break;
     }
-    case Item::NetInit: {   // wire w = expr;
+    case Item::NetInit: {  // wire w = expr;
       const Decl& o = decl(it.aux);
       if (o.kind == ObjKind::Real) return refuse(it.node, "a net of type real");
       if (o.delayNode) ignored(o.delayNode, "the delay of a continuous assignment");
@@ -386,15 +419,19 @@ void ModuleGen::continuousAssign(uint32_t scope, uint32_t node, uint32_t strengt
 
 // ---- gates (clause 7) -------------------------------------------------------------------------
 // The terminals of `count` gates: first the wires of the outputs, then the inputs, one bit each.
-std::vector<std::vector<Sig>> ModuleGen::terminals(uint32_t scope, std::span<const uint32_t> terms, size_t outputs, uint32_t count) {
+std::vector<std::vector<Sig>> ModuleGen::terminals(uint32_t scope, std::span<const uint32_t> terms, size_t outputs,
+                                                   uint32_t count) {
   std::vector<std::vector<Sig>> out(count);
   const bool saved = sim.implicitNetsAllowed;
   sim.implicitNetsAllowed = true;
   for (size_t t = 0; t < terms.size(); ++t) {
     Sig s;
-    if (t < outputs) s = targetSig(sim.bindLval(scope, terms[t], true, false), terms[t]);
-    else s = ev(sim.finish(sim.bindSelf(scope, terms[t], false)));
-    for (uint32_t k = 0; k < count; ++k) out[k].push_back(net.slice(s, count > 1 && s.width == count ? count - 1 - k : 0, 1));
+    if (t < outputs)
+      s = targetSig(sim.bindLval(scope, terms[t], true, false), terms[t]);
+    else
+      s = ev(sim.finish(sim.bindSelf(scope, terms[t], false)));
+    for (uint32_t k = 0; k < count; ++k)
+      out[k].push_back(net.slice(s, count > 1 && s.width == count ? count - 1 - k : 0, 1));
   }
   sim.implicitNetsAllowed = saved;
   return out;
@@ -426,8 +463,10 @@ void ModuleGen::gate(uint32_t scope, uint32_t node) {
     if (sim.kind(c) == NodeKind::Strength) {
       uint8_t a = 9, b = 9;
       sim.strengthOf(c, a, b);
-      if (pull) s0 = s1 = kw == TK::KwPullup ? (b == 9 ? 5 : b) : (a == 9 ? 5 : a);
-      else s0 = a == 9 ? 6 : a, s1 = b == 9 ? 6 : b;
+      if (pull)
+        s0 = s1 = kw == TK::KwPullup ? (b == 9 ? 5 : b) : (a == 9 ? 5 : a);
+      else
+        s0 = a == 9 ? 6 : a, s1 = b == 9 ? 6 : b;
       continue;
     }
     if (sim.kind(c) != NodeKind::InstanceBody) continue;
@@ -523,7 +562,7 @@ void ModuleGen::moduleInstance(uint32_t parent, uint32_t child, uint32_t body) {
     net.node = actual[i] ? actual[i] : body;
     std::vector<elab::PortPart> parts = p.parts;
     if (p.obj != kNone32) parts = {elab::PortPart{p.obj, 0, width}};
-    auto pullOf = [&](const elab::PortPart& part) {   // the value of an open input: 4.6.5, 19.9
+    auto pullOf = [&](const elab::PortPart& part) {  // the value of an open input: 4.6.5, 19.9
       const NetType t = decl(part.obj).net;
       return t == NetType::Tri0 ? '0' : t == NetType::Tri1 ? '1' : pull ? (pull == 1 ? '0' : '1') : 'z';
     };
@@ -538,9 +577,13 @@ void ModuleGen::moduleInstance(uint32_t parent, uint32_t child, uint32_t body) {
       const uint32_t self = sim.bindSelf(parent, actual[i], false);
       const uint32_t aw = sim.exprs[self].width;
       Sig v;
-      if (count > 1 && aw == uint64_t(width) * count) v = net.slice(ev(sim.finish(self)), (count - 1 - pos) * width, width);
-      else v = net.slice(ev(sim.fixWidth(self, std::max(width, aw), sim.exprs[self].isSigned())), 0, width);
-      if (std::ranges::any_of(parts, [&](const elab::PortPart& part) { return decl(part.obj).net == NetType::Tri0 || decl(part.obj).net == NetType::Tri1; }))
+      if (count > 1 && aw == uint64_t(width) * count)
+        v = net.slice(ev(sim.finish(self)), (count - 1 - pos) * width, width);
+      else
+        v = net.slice(ev(sim.fixWidth(self, std::max(width, aw), sim.exprs[self].isSigned())), 0, width);
+      if (std::ranges::any_of(parts, [&](const elab::PortPart& part) {
+            return decl(part.obj).net == NetType::Tri0 || decl(part.obj).net == NetType::Tri1;
+          }))
         pulledInputs.push_back({name.substr(1), v, actual[i]});
       inst.ports.emplace_back(name, v);
       continue;
@@ -570,7 +613,8 @@ void ModuleGen::moduleInstance(uint32_t parent, uint32_t child, uint32_t body) {
       for (const Chunk& c : chunks) {
         if (net.wires[c.wire].obj != kNone32) {
           Driver d;
-          d.obj = net.wires[c.wire].obj, d.lo = net.wires[c.wire].elem * decl(d.obj).width + c.lo, d.val = net.slice(v, at, c.width), d.node = actual[i];
+          d.obj = net.wires[c.wire].obj, d.lo = net.wires[c.wire].elem * decl(d.obj).width + c.lo,
+          d.val = net.slice(v, at, c.width), d.node = actual[i];
           drive(std::move(d));
         }
         at += c.width;
@@ -582,7 +626,8 @@ void ModuleGen::moduleInstance(uint32_t parent, uint32_t child, uint32_t body) {
         if (net.wires[c.wire].obj != kNone32) {
           Driver d;
           d.kind = Driver::Instance;
-          d.obj = net.wires[c.wire].obj, d.lo = net.wires[c.wire].elem * decl(d.obj).width + c.lo, d.val = net.slice(to, at, c.width), d.node = actual[i];
+          d.obj = net.wires[c.wire].obj, d.lo = net.wires[c.wire].elem * decl(d.obj).width + c.lo,
+          d.val = net.slice(to, at, c.width), d.node = actual[i];
           d.mayZ = mayZ || dir == PortDir::Inout;
           drive(std::move(d));
         }
@@ -601,8 +646,10 @@ void ModuleGen::unknownInstance(uint32_t scope, uint32_t node) {
   sim.errTok(DiagId::SynthBlackBox, nameTok).arg(sim.tokText(nameTok));
   std::vector<uint32_t> bodies;
   const uint32_t body = sim.ast.rhs(NodeId(node));
-  if (sim.kind(body) == NodeKind::InstanceBodies) bodies.assign(sim.ast.list(NodeId(body)).begin(), sim.ast.list(NodeId(body)).end());
-  else bodies.push_back(body);
+  if (sim.kind(body) == NodeKind::InstanceBodies)
+    bodies.assign(sim.ast.list(NodeId(body)).begin(), sim.ast.list(NodeId(body)).end());
+  else
+    bodies.push_back(body);
   const bool saved = sim.implicitNetsAllowed;
   sim.implicitNetsAllowed = true;
   for (uint32_t b : bodies) {
@@ -613,7 +660,8 @@ void ModuleGen::unknownInstance(uint32_t scope, uint32_t node) {
     }
     Instance inst;
     inst.type = "\\" + std::string(identName(sim.tokText(nameTok)));
-    const std::string prefix = scope == M ? std::string() : sim.scopes[scope].path.substr(sim.scopes[M].path.size() + 1) + ".";
+    const std::string prefix =
+        scope == M ? std::string() : sim.scopes[scope].path.substr(sim.scopes[M].path.size() + 1) + ".";
     inst.name = prefix + std::string(sim.symText(sim.tokSym(sim.ast.mainToken(NodeId(b)))));
     inst.node = b;
     inst.attrNode = node;
@@ -621,7 +669,7 @@ void ModuleGen::unknownInstance(uint32_t scope, uint32_t node) {
     inst.overrideScope = scope;
     for (size_t i = 0; i < conns.size(); ++i) {
       uint32_t e = conns[i];
-      std::string name = "$" + std::to_string(i + 1);   // by position, as Yosys writes it
+      std::string name = "$" + std::to_string(i + 1);  // by position, as Yosys writes it
       if (sim.kind(e) == NodeKind::PortConn) {
         name = "\\" + std::string(identName(sim.tokText(sim.ast.mainToken(NodeId(e)))));
         e = sim.ast.lhs(NodeId(e));
@@ -648,7 +696,9 @@ void ModuleGen::ports() {
       if (decl(p.obj).kind == ObjKind::Real) refuse(p.node, "the port `" + nameOf(p.obj) + "` of type real");
       continue;
     }
-    if (const elab::Entity net = sim.design.member(M, p.name); p.name.v && net.kind == elab::Entity::Object && !directPort.count(net.id)) renamed[net.id] = std::string(sim.symText(p.name)) + "$net";
+    if (const elab::Entity net = sim.design.member(M, p.name);
+        p.name.v && net.kind == elab::Entity::Object && !directPort.count(net.id))
+      renamed[net.id] = std::string(sim.symText(p.name)) + "$net";
     ExtraPort e;
     e.name = p.name.v ? std::string(sim.symText(p.name)) : "port$" + std::to_string(i + 1);
     e.number = number;
@@ -668,7 +718,8 @@ void ModuleGen::ports() {
       uint32_t at = 0;
       for (size_t k = parts.size(); k-- > 0;) {
         Driver d;
-        d.obj = parts[k].obj, d.lo = parts[k].lo, d.val = net.slice(net.whole(e.wire), at, parts[k].width), d.node = p.exprNode ? p.exprNode : p.node;
+        d.obj = parts[k].obj, d.lo = parts[k].lo, d.val = net.slice(net.whole(e.wire), at, parts[k].width),
+        d.node = p.exprNode ? p.exprNode : p.node;
         at += parts[k].width;
         drive(std::move(d));
       }
@@ -690,17 +741,22 @@ std::string ModuleGen::unique(const std::string& name) {
 // identifier of the source can be the same (3.7.1), and then the other one gets a new name.
 void ModuleGen::separateNames() {
   const std::span<const uint32_t> own(D.objects.data() + D.objectsAt[M], D.objectsAt[M + 1] - D.objectsAt[M]);
-  auto special = [&](uint32_t obj) { return sim.symText(decl(obj).name).find_first_of(".[") != std::string_view::npos; };
-  if (renamed.empty() && std::ranges::none_of(own, special)) return;   // nearly always
-  auto plain = [&](uint32_t obj) { return decl(obj).scope == M && decl(obj).dims.empty() && !renamed.contains(obj); };
+  auto special = [&](uint32_t obj) {
+    return sim.symText(decl(obj).name).find_first_of(".[") != std::string_view::npos;
+  };
+  if (renamed.empty() && std::ranges::none_of(own, special)) return;  // nearly always
+  auto plain = [&](uint32_t obj) {
+    return decl(obj).scope == M && decl(obj).dims.empty() && !renamed.contains(obj);
+  };
   for (const ExtraPort& p : extraPorts) taken.insert(p.name);
   for (uint32_t obj : own)
     if (plain(obj)) taken.insert(textName(obj));
   for (uint32_t obj : own) {
     if (plain(obj)) continue;
-    auto all = [&] {   // its own name and those of its elements
+    auto all = [&] {  // its own name and those of its elements
       std::vector<std::string> names{textName(obj)};
-      for (uint32_t e = 0; !decl(obj).dims.empty() && e < decl(obj).count; ++e) elementName(names.emplace_back(), obj, e);
+      for (uint32_t e = 0; !decl(obj).dims.empty() && e < decl(obj).count; ++e)
+        elementName(names.emplace_back(), obj, e);
       return names;
     };
     std::vector<std::string> names = all();
@@ -731,11 +787,13 @@ void ModuleGen::checkPulledInputs() {
     const uint32_t obj = c.wire == kConstWire ? kNone32 : net.wires[c.wire].obj;
     if (obj == kNone32) return false;
     const bool fromOutside = decl(obj).dir == PortDir::Input && directPort.contains(obj);
-    return tristate.contains(obj) || decl(obj).dir == PortDir::Inout || (decl(obj).kind == ObjKind::Net && !fromOutside && ob(obj).drivers.empty());
+    return tristate.contains(obj) || decl(obj).dir == PortDir::Inout ||
+           (decl(obj).kind == ObjKind::Net && !fromOutside && ob(obj).drivers.empty());
   };
   for (const PulledInput& p : pulledInputs)
     if (net.mayZ(p.actual) || std::ranges::any_of(net.of(p.actual), letGo))
-      refuse(p.node, "a net that may have no value, joined to the pulled input `" + p.name + "`,", "drive it always, or pull it here");
+      refuse(p.node, "a net that may have no value, joined to the pulled input `" + p.name + "`,",
+             "drive it always, or pull it here");
 }
 
 // Which outputs something inside may leave undriven.
@@ -753,18 +811,20 @@ void ModuleGen::portFlags() {
 void ModuleGen::initialValue(uint32_t scope, uint32_t node, uint32_t obj) {
   resetState();
   mode = Mode::Initial;
-  if (decl(obj).kind == ObjKind::Real) return;   // refused where it is used
+  if (decl(obj).kind == ObjKind::Real) return;  // refused where it is used
   const uint32_t w = decl(obj).width;
   const Sig v = net.slice(ev(sim.bindAssignRhs(scope, sim.ast.list(NodeId(node)).back(), w, false)), 0, w);
-  if (!net.isConst(v)) refuse(node, "an initial value of `" + nameOf(obj) + "` that is not a constant");
-  else initVal[obj] = net.value(v);
+  if (!net.isConst(v))
+    refuse(node, "an initial value of `" + nameOf(obj) + "` that is not a constant");
+  else
+    initVal[obj] = net.value(v);
   resetState();
   mode = Mode::Expression;
 }
 
 void ModuleGen::process(uint32_t scope, uint32_t node) {
   resetState();
-  const bool failedBefore = failed;   // each process is judged by itself
+  const bool failedBefore = failed;  // each process is judged by itself
   failed = false;
   struct Restore {
     bool &now, before;
@@ -795,7 +855,8 @@ void ModuleGen::process(uint32_t scope, uint32_t node) {
       if (sim.exprs[x].isReal()) return refuse(e, "an edge of a real expression");
       Event event{net.slice(ev(sim.finish(x)), 0, 1), k == TK::KwNegedge, e};
       bool twice = false;
-      for (const Event& other : events) twice = twice || (other.negative == event.negative && net.same(other.sig, event.sig));
+      for (const Event& other : events)
+        twice = twice || (other.negative == event.negative && net.same(other.sig, event.sig));
       if (!twice) events.push_back(event);
     }
   if (levels && !events.empty()) return refuse(control, "an event control that mixes edges with plain signals");
@@ -813,13 +874,17 @@ void ModuleGen::process(uint32_t scope, uint32_t node) {
   if (!restart && initial) {
     for (uint32_t obj : changedObjects()) {
       const Sig v = finalValue(obj);
-      if (net.isConst(v)) initVal[obj] = net.value(v);
-      else refuse(node, "an initial value of `" + nameOf(obj) + "` that is not a constant");
+      if (net.isConst(v))
+        initVal[obj] = net.value(v);
+      else
+        refuse(node, "an initial value of `" + nameOf(obj) + "` that is not a constant");
     }
   } else if (!restart && !failed) {
     if (events.empty()) {
-      if (levels) sensitivity(scope, node, control);
-      else if (outsideReads.empty() && hiddenReads.empty() && !log.empty()) mismatch(node, "this process reads no signal: a simulation never runs it, the netlist holds what it assigns");
+      if (levels)
+        sensitivity(scope, node, control);
+      else if (outsideReads.empty() && hiddenReads.empty() && !log.empty())
+        mismatch(node, "this process reads no signal: a simulation never runs it, the netlist holds what it assigns");
       if (!levels) hidden(node);
       finishLevel(node);
     } else {
@@ -834,7 +899,8 @@ void ModuleGen::process(uint32_t scope, uint32_t node) {
 void ModuleGen::sensitivity(uint32_t scope, uint32_t node, uint32_t control) {
   std::unordered_set<uint32_t> listed;
   std::vector<uint32_t> reads;
-  for (uint32_t e : sim.ast.list(NodeId(control))) sim.collectReads(sim.bindSelf(scope, sim.ast.lhs(NodeId(e)), false), reads);
+  for (uint32_t e : sim.ast.list(NodeId(control)))
+    sim.collectReads(sim.bindSelf(scope, sim.ast.lhs(NodeId(e)), false), reads);
   listed.insert(reads.begin(), reads.end());
   std::string missing;
   std::vector<uint32_t> outside(outsideReads.begin(), outsideReads.end());
@@ -842,8 +908,13 @@ void ModuleGen::sensitivity(uint32_t scope, uint32_t node, uint32_t control) {
     if (!outsideReads.count(o)) outside.push_back(o);
   std::sort(outside.begin(), outside.end());
   for (uint32_t o : outside)
-    if (!listed.count(o) && !cur[o * 2].width && !cur[o * 2 + 1].width) missing += (missing.empty() ? "`" : ", `") + nameOf(o) + "`";
-  if (!missing.empty()) mismatch(control, "the event list leaves out " + missing + ", which the process reads: a simulation keeps the old result when it changes, the netlist follows it");
+    if (!listed.count(o) && !cur[o * 2].width && !cur[o * 2 + 1].width)
+      missing += (missing.empty() ? "`" : ", `") + nameOf(o) + "`";
+  if (!missing.empty())
+    mismatch(
+        control,
+        "the event list leaves out " + missing +
+            ", which the process reads: a simulation keeps the old result when it changes, the netlist follows it");
   (void)node;
 }
 
@@ -879,16 +950,20 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
   for (uint32_t o : changed) finals.push_back(finalValue(o));
   if (changed.empty() && memWrites.empty()) return;
   // The clock is the edge whose signal the statements do not look at (IEEE 1364.1 5.2.2).
-  auto single = [&](Sig s) { return s.n == 1 && net.of(s)[0].wire != kConstWire; };
+  auto single = [&](Sig s) {
+    return s.n == 1 && net.of(s)[0].wire != kConstWire;
+  };
   size_t clock = 0;
   if (events.size() > 1) {
     std::vector<size_t> unread;
-    std::vector<Sig> tests;   // the conditions of the first `if` and of those directly in it
+    std::vector<Sig> tests;  // the conditions of the first `if` and of those directly in it
     for (uint32_t s = body; s;) {
-      if (stmts[s].kind == Stmt::Block && list[stmts[s].a] == 1) s = list[stmts[s].a + 1];
-      else if (stmts[s].kind != Stmt::If) break;
+      if (stmts[s].kind == Stmt::Block && list[stmts[s].a] == 1)
+        s = list[stmts[s].a + 1];
+      else if (stmts[s].kind != Stmt::If)
+        break;
       else {
-        const std::vector<Sig> state = cur;   // as at the start of the process
+        const std::vector<Sig> state = cur;  // as at the start of the process
         for (const Undo& u : log)
           if (u.key < cur.size()) cur[u.key] = Sig{};
         tests.push_back(condition(stmts[s].a));
@@ -911,8 +986,13 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
       if (!read) unread.push_back(i);
     }
     if (unread.size() != 1)
-      return refuse(node, unread.empty() ? "a process that looks at every signal it is clocked by" : "a process with more than one clock",
-                    unread.empty() ? "one of the edges has to be a clock" : "an edge of an asynchronous set or reset is one whose signal the first `if` of the process tests");
+      return refuse(
+          node,
+          unread.empty() ? "a process that looks at every signal it is clocked by"
+                         : "a process with more than one clock",
+          unread.empty()
+              ? "one of the edges has to be a clock"
+              : "an edge of an asynchronous set or reset is one whose signal the first `if` of the process tests");
     clock = unread[0];
   }
   const Event clk = events[clock];
@@ -925,15 +1005,20 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
   // At its edge the clock has its new value.
   Net::Cofactor atEdge;
   const bool clkRead = single(clk.sig);
-  if (clkRead) atEdge.wire = net.of(clk.sig)[0].wire, atEdge.bit = net.of(clk.sig)[0].lo, atEdge.value = clk.negative ? '0' : '1';
-  auto edge = [&](Sig s) { return clkRead ? net.cofactor(s, atEdge) : s; };
+  if (clkRead)
+    atEdge.wire = net.of(clk.sig)[0].wire, atEdge.bit = net.of(clk.sig)[0].lo, atEdge.value = clk.negative ? '0' : '1';
+  auto edge = [&](Sig s) {
+    return clkRead ? net.cofactor(s, atEdge) : s;
+  };
   std::vector<Net::Cofactor> active(events.size()), inactive(events.size());
   for (size_t i = 0; i < events.size(); ++i) {
     const Chunk c = net.of(events[i].sig)[0];
     active[i].wire = inactive[i].wire = c.wire, active[i].bit = inactive[i].bit = c.lo;
     active[i].value = events[i].negative ? '0' : '1', inactive[i].value = events[i].negative ? '1' : '0';
   }
-  auto literal = [&](size_t i) { return events[i].negative ? net.bitNot(events[i].sig) : events[i].sig; };
+  auto literal = [&](size_t i) {
+    return events[i].negative ? net.bitNot(events[i].sig) : events[i].sig;
+  };
 
   for (size_t f = 0; f < changed.size(); ++f) {
     const uint32_t obj = changed[f], width = totalWidth(obj);
@@ -945,7 +1030,7 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
     Sig v = finals[f];
     // The value while each asynchronous control is active, the one with priority first.
     struct Control {
-      Sig on;                                  // it is active and none before it is
+      Sig on;  // it is active and none before it is
       size_t event;
       Sig value;
       std::vector<Net::Part> parts;
@@ -986,7 +1071,7 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
     for (const Control& c : controls) {
       for (const Net::Part& p : c.parts) cuts.push_back(p.lo);
       uint32_t pos = 0;
-      for (const Chunk& x : net.of(c.value)) cuts.push_back(pos), pos += x.width;   // constants apart from signals
+      for (const Chunk& x : net.of(c.value)) cuts.push_back(pos), pos += x.width;  // constants apart from signals
     }
     cuts.push_back(width);
     std::sort(cuts.begin(), cuts.end());
@@ -1008,7 +1093,7 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
       size_t loads = 0, only = 0, firstLoad = 0;
       for (size_t k = 0; k < controls.size(); ++k) {
         const Net::Part* a = partAt(controls[k].parts, lo);
-        if (net.isFilled(a->en, '0')) {        // not affected: it keeps its value while the control is active
+        if (net.isFilled(a->en, '0')) {  // not affected: it keeps its value while the control is active
           en = net.andBit(en, net.bitNot(controls[k].on));
           continue;
         }
@@ -1018,12 +1103,14 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
         }
         const Sig x = net.slice(a->d, lo - a->lo, w);
         constant = constant && net.isConst(x);
-        if (loads == 0) value = x, firstLoad = k;
-        else sameValue = sameValue && net.same(x, value);
+        if (loads == 0)
+          value = x, firstLoad = k;
+        else
+          sameValue = sameValue && net.same(x, value);
         ++loads, only = k;
       }
       if (loads == 0) {
-        if (net.isFilled(en, '0')) continue;   // assigned nothing but itself
+        if (net.isFilled(en, '0')) continue;  // assigned nothing but itself
         c.op = Op::Dff;
       } else if (constant && sameValue) {
         c.op = Op::Adff;
@@ -1038,7 +1125,7 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
         }
         c.in[4] = value;
       }
-      if (loads == 1 && only == 0 && c.op != Op::Dffsr) {   // the signal itself, with its polarity
+      if (loads == 1 && only == 0 && c.op != Op::Dffsr) {  // the signal itself, with its polarity
         c.in[3] = events[controls[0].event].sig;
         if (events[controls[0].event].negative) c.flags |= F_AsyncLow;
       } else if (loads) {
@@ -1053,18 +1140,20 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
             to = net.orBit(to, k.on);
           }
         }
-        if (c.op == Op::Dffsr) c.in[3] = net.concat(setBits), c.in[4] = net.concat(clrBits);
-        else c.in[3] = load;
+        if (c.op == Op::Dffsr)
+          c.in[3] = net.concat(setBits), c.in[4] = net.concat(clrBits);
+        else
+          c.in[3] = load;
       }
       c.in[0] = clk.sig;
       c.in[1] = net.isFilled(en, '0') ? net.slice(q, lo, w) : d;
       if (!net.isFilled(en, '1') && !net.isFilled(en, '0')) c.in[2] = en;
       c.y = net.slice(q, lo, w);
-      if (!cells.empty()) {                    // a neighbour with the same controls
+      if (!cells.empty()) {  // a neighbour with the same controls
         Cell& p = cells.back();
         const bool wide = p.op == Op::Dffsr;
-        if (los.back() + p.y.width == lo && p.op == c.op && p.flags == c.flags && p.in[2].width == c.in[2].width && net.same(p.in[2], c.in[2]) &&
-            (wide || (p.in[3].width == c.in[3].width && net.same(p.in[3], c.in[3])))) {
+        if (los.back() + p.y.width == lo && p.op == c.op && p.flags == c.flags && p.in[2].width == c.in[2].width &&
+            net.same(p.in[2], c.in[2]) && (wide || (p.in[3].width == c.in[3].width && net.same(p.in[3], c.in[3])))) {
           p.in[1] = net.concat({p.in[1], c.in[1]});
           if (wide) p.in[3] = net.concat({p.in[3], c.in[3]});
           if (p.in[4].width) p.in[4] = net.concat({p.in[4], c.in[4]});
@@ -1076,8 +1165,14 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
       los.push_back(lo);
     }
     for (const Cell& c : cells) {
-      if (c.op == Op::Aldff) mismatch(node, "`" + nameOf(obj) + "` is loaded asynchronously with a value that is not constant: the netlist follows the value while the control is active, a simulation takes it at the edge");
-      if (c.op == Op::Dffsr) mismatch(node, "`" + nameOf(obj) + "` has an asynchronous set and an asynchronous reset: where one ends while the other is still active, a simulation waits for the next edge, the netlist does not");
+      if (c.op == Op::Aldff)
+        mismatch(node, "`" + nameOf(obj) +
+                           "` is loaded asynchronously with a value that is not constant: the netlist follows the "
+                           "value while the control is active, a simulation takes it at the edge");
+      if (c.op == Op::Dffsr)
+        mismatch(node, "`" + nameOf(obj) +
+                           "` has an asynchronous set and an asynchronous reset: where one ends while the other is "
+                           "still active, a simulation waits for the next edge, the netlist does not");
     }
     for (size_t i = 0; i < cells.size(); ++i) {
       Driver d;
@@ -1128,8 +1223,10 @@ void ModuleGen::build() {
   ports();
   // Initial values first: a process may read what they leave in a memory that is never written.
   const std::span<const uint32_t> items(D.items.data() + D.itemsAt[M], D.itemsAt[M + 1] - D.itemsAt[M]);
-  auto isInitial = [&](const Item& it) { return it.kind == Item::VarInit || (it.kind == Item::Process && sim.kind(it.node) == NodeKind::InitialBlock); };
-  for (bool declared : {true, false})   // a declaration's value comes before any initial block's
+  auto isInitial = [&](const Item& it) {
+    return it.kind == Item::VarInit || (it.kind == Item::Process && sim.kind(it.node) == NodeKind::InitialBlock);
+  };
+  for (bool declared : {true, false})  // a declaration's value comes before any initial block's
     for (uint32_t i : items) {
       const Item it = sim.design.items[i];
       if (isInitial(it) && (it.kind == Item::VarInit) == declared && !restart) item(it);
@@ -1146,7 +1243,8 @@ void ModuleGen::build() {
   // An array that is only ever accessed with constant indices is a set of registers.
   for (uint32_t obj : own) {
     const auto it = objIndex.find(obj);
-    if (it == objIndex.end() || !objs[it->second].memory || !objs[it->second].written || totalWidth(obj) > (1u << 12)) continue;
+    if (it == objIndex.end() || !objs[it->second].memory || !objs[it->second].written || totalWidth(obj) > (1u << 12))
+      continue;
     bool variable = memVariable.count(obj) != 0;
     for (const Cell& c : net.cells) variable = variable || (c.op == Op::Memrd && c.aux == obj && !net.isConst(c.in[0]));
     if (!variable) toRegisters(obj, decl(obj).node, "");
@@ -1166,7 +1264,9 @@ void ModuleGen::build() {
     Obj& x = ob(obj);
     if (x.blockingIn == kNone32 || x.blockingIn == reader || x.raceReported) continue;
     x.raceReported = true;
-    mismatch(decl(obj).node, "`" + nameOf(obj) + "` is assigned with `=` in one clocked process and read in another: a race in simulation; the netlist reads the value before the edge");
+    mismatch(decl(obj).node, "`" + nameOf(obj) +
+                                 "` is assigned with `=` in one clocked process and read in another: a race in "
+                                 "simulation; the netlist reads the value before the edge");
   }
 }
 

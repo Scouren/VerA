@@ -97,7 +97,9 @@ static void* blob(uint32_t size) {
   memset(p, 0, bytes);
   return p;
 }
-static void* xcalloc(size_t n, size_t size) { return keep(calloc(n ? n : 1, size)); }
+static void* xcalloc(size_t n, size_t size) {
+  return keep(calloc(n ? n : 1, size));
+}
 
 static void print_real(double v) {
   char buf[40];
@@ -118,7 +120,10 @@ static void print_real(double v) {
 
 /* The simulator's logger: the library calls it through its exported osdi_log pointer. */
 static void host_log(void* handle, const char* msg, uint32_t lvl) {
-  const char* level = lvl == LOG_LVL_FATAL ? "fatal" : lvl == LOG_LVL_ERR ? "error" : lvl == LOG_LVL_WARN ? "warning" : "info";
+  const char* level = lvl == LOG_LVL_FATAL  ? "fatal"
+                      : lvl == LOG_LVL_ERR  ? "error"
+                      : lvl == LOG_LVL_WARN ? "warning"
+                                            : "info";
   (void)handle;
   fprintf(raw ? stderr : stdout, "  log[%s]: %s", level, msg);
   size_t n = strlen(msg);
@@ -141,43 +146,63 @@ static void check_descriptor(const OsdiDescriptor* d) {
   check(d->num_instance_params <= d->num_params, "num_instance_params <= num_params");
   check(d->instance_size % 16 == 0 && d->model_size % 16 == 0, "blob sizes are multiples of 16");
   check((uint64_t)d->node_mapping_offset + 4ull * d->num_nodes <= size, "node_mapping lies inside the instance");
-  check((uint64_t)d->jacobian_ptr_resist_offset + sizeof(double*) * (uint64_t)d->num_jacobian_entries <= size, "the Jacobian pointers lie inside the instance");
-  check((uint64_t)d->collapsed_offset + (d->num_collapsible ? d->num_collapsible : 1) <= size, "the collapsed flags lie inside the instance");
-  check((uint64_t)d->state_idx_off + 4ull * (d->num_states ? d->num_states : 1) <= size, "state_idx lies inside the instance");
-  check(d->bound_step_offset == OSDI_NO_OFFSET || (uint64_t)d->bound_step_offset + 8 <= size, "bound_step lies inside the instance");
+  check((uint64_t)d->jacobian_ptr_resist_offset + sizeof(double*) * (uint64_t)d->num_jacobian_entries <= size,
+        "the Jacobian pointers lie inside the instance");
+  check((uint64_t)d->collapsed_offset + (d->num_collapsible ? d->num_collapsible : 1) <= size,
+        "the collapsed flags lie inside the instance");
+  check((uint64_t)d->state_idx_off + 4ull * (d->num_states ? d->num_states : 1) <= size,
+        "state_idx lies inside the instance");
+  check(d->bound_step_offset == OSDI_NO_OFFSET || (uint64_t)d->bound_step_offset + 8 <= size,
+        "bound_step lies inside the instance");
   for (uint32_t i = 0; i < d->num_nodes; ++i) {
     const OsdiNode* n = &d->nodes[i];
     check(n->name && n->units && n->residual_units, "a node has a name and units");
     check((uint64_t)n->resist_residual_off + 8 <= size, "a resistive residual lies inside the instance");
-    check(n->react_residual_off == OSDI_NO_OFFSET || (uint64_t)n->react_residual_off + 8 <= size, "a reactive residual lies inside the instance");
-    check(n->resist_limit_rhs_off == OSDI_NO_OFFSET || (uint64_t)n->resist_limit_rhs_off + 8 <= size, "a resistive limit rhs lies inside the instance");
-    check(n->react_limit_rhs_off == OSDI_NO_OFFSET || (uint64_t)n->react_limit_rhs_off + 8 <= size, "a reactive limit rhs lies inside the instance");
+    check(n->react_residual_off == OSDI_NO_OFFSET || (uint64_t)n->react_residual_off + 8 <= size,
+          "a reactive residual lies inside the instance");
+    check(n->resist_limit_rhs_off == OSDI_NO_OFFSET || (uint64_t)n->resist_limit_rhs_off + 8 <= size,
+          "a resistive limit rhs lies inside the instance");
+    check(n->react_limit_rhs_off == OSDI_NO_OFFSET || (uint64_t)n->react_limit_rhs_off + 8 <= size,
+          "a reactive limit rhs lies inside the instance");
   }
   for (uint32_t k = 0; k < d->num_jacobian_entries; ++k) {
     const OsdiJacobianEntry* e = &d->jacobian_entries[k];
-    check(e->nodes.node_1 < d->num_nodes && e->nodes.node_2 < d->num_nodes, "a Jacobian entry names nodes of the device");
-    check((e->flags & (JACOBIAN_ENTRY_RESIST | JACOBIAN_ENTRY_REACT)) != 0, "a Jacobian entry has a resistive or a reactive part");
-    check(((e->flags & JACOBIAN_ENTRY_REACT) != 0) == (e->react_ptr_off != OSDI_NO_OFFSET), "an entry has a reactive pointer exactly when it has a reactive part");
-    check(e->react_ptr_off == OSDI_NO_OFFSET || (uint64_t)e->react_ptr_off + sizeof(double*) <= size, "a reactive pointer lies inside the instance");
+    check(e->nodes.node_1 < d->num_nodes && e->nodes.node_2 < d->num_nodes,
+          "a Jacobian entry names nodes of the device");
+    check((e->flags & (JACOBIAN_ENTRY_RESIST | JACOBIAN_ENTRY_REACT)) != 0,
+          "a Jacobian entry has a resistive or a reactive part");
+    check(((e->flags & JACOBIAN_ENTRY_REACT) != 0) == (e->react_ptr_off != OSDI_NO_OFFSET),
+          "an entry has a reactive pointer exactly when it has a reactive part");
+    check(e->react_ptr_off == OSDI_NO_OFFSET || (uint64_t)e->react_ptr_off + sizeof(double*) <= size,
+          "a reactive pointer lies inside the instance");
     resist += (e->flags & JACOBIAN_ENTRY_RESIST) != 0;
     react += (e->flags & JACOBIAN_ENTRY_REACT) != 0;
     for (uint32_t j = 0; j < k; ++j)
-      check(d->jacobian_entries[j].nodes.node_1 != e->nodes.node_1 || d->jacobian_entries[j].nodes.node_2 != e->nodes.node_2, "no (row, column) pair is listed twice");
+      check(d->jacobian_entries[j].nodes.node_1 != e->nodes.node_1 ||
+                d->jacobian_entries[j].nodes.node_2 != e->nodes.node_2,
+            "no (row, column) pair is listed twice");
   }
-  check(resist == d->num_resistive_jacobian_entries, "num_resistive_jacobian_entries counts the entries with a resistive part");
-  check(react == d->num_reactive_jacobian_entries, "num_reactive_jacobian_entries counts the entries with a reactive part");
+  check(resist == d->num_resistive_jacobian_entries,
+        "num_resistive_jacobian_entries counts the entries with a resistive part");
+  check(react == d->num_reactive_jacobian_entries,
+        "num_reactive_jacobian_entries counts the entries with a reactive part");
   for (uint32_t k = 0; k < d->num_collapsible; ++k)
-    check(d->collapsible[k].node_2 == OSDI_NO_OFFSET || d->collapsible[k].node_2 < d->collapsible[k].node_1, "a collapsible pair merges into ground or into an earlier node");
+    check(d->collapsible[k].node_2 == OSDI_NO_OFFSET || d->collapsible[k].node_2 < d->collapsible[k].node_1,
+          "a collapsible pair merges into ground or into an earlier node");
   for (uint32_t i = 0; i < d->num_params + d->num_opvars; ++i) {
     const OsdiParamOpvar* p = &d->param_opvar[i];
     check(p->name && p->name[0] && p->description && p->units, "a parameter has a name, a description and units");
-    if (i < d->num_params) check(((p->flags & PARA_KIND_MASK) == PARA_KIND_INST) == (i < d->num_instance_params), "the instance parameters come first");
+    if (i < d->num_params)
+      check(((p->flags & PARA_KIND_MASK) == PARA_KIND_INST) == (i < d->num_instance_params),
+            "the instance parameters come first");
   }
-  check(d->access && d->setup_model && d->setup_instance && d->eval && d->load_noise && d->load_residual_resist && d->load_residual_react &&
-            d->load_limit_rhs_resist && d->load_limit_rhs_react && d->load_spice_rhs_dc && d->load_spice_rhs_tran && d->load_jacobian_resist &&
-            d->load_jacobian_react && d->load_jacobian_tran,
+  check(d->access && d->setup_model && d->setup_instance && d->eval && d->load_noise && d->load_residual_resist &&
+            d->load_residual_react && d->load_limit_rhs_resist && d->load_limit_rhs_react && d->load_spice_rhs_dc &&
+            d->load_spice_rhs_tran && d->load_jacobian_resist && d->load_jacobian_react && d->load_jacobian_tran,
         "every OSDI 0.3 callback is present");
-  check(d->given_flag_model && d->given_flag_instance && d->write_jacobian_array_resist && d->write_jacobian_array_react, "the OSDI 0.4 callbacks vamsc implements are present");
+  check(
+      d->given_flag_model && d->given_flag_instance && d->write_jacobian_array_resist && d->write_jacobian_array_react,
+      "the OSDI 0.4 callbacks vamsc implements are present");
 }
 
 static void describe(const OsdiDescriptor* d) {
@@ -185,23 +210,30 @@ static void describe(const OsdiDescriptor* d) {
   printf("  nodes: %u, of which terminals: %u\n", d->num_nodes, d->num_terminals);
   for (uint32_t i = 0; i < d->num_nodes; ++i) {
     const OsdiNode* n = &d->nodes[i];
-    printf("    %u %s  units %s  residual %s  %s%s%s\n", i, n->name, n->units, n->residual_units, i < d->num_terminals ? "terminal" : "internal",
-           n->is_flow ? "  flow" : "", n->react_residual_off == OSDI_NO_OFFSET ? "" : "  charge");
+    printf("    %u %s  units %s  residual %s  %s%s%s\n", i, n->name, n->units, n->residual_units,
+           i < d->num_terminals ? "terminal" : "internal", n->is_flow ? "  flow" : "",
+           n->react_residual_off == OSDI_NO_OFFSET ? "" : "  charge");
   }
-  printf("  Jacobian entries: %u (%u resistive, %u reactive)\n", d->num_jacobian_entries, d->num_resistive_jacobian_entries, d->num_reactive_jacobian_entries);
+  printf("  Jacobian entries: %u (%u resistive, %u reactive)\n", d->num_jacobian_entries,
+         d->num_resistive_jacobian_entries, d->num_reactive_jacobian_entries);
   for (uint32_t k = 0; k < d->num_jacobian_entries; ++k) {
     const OsdiJacobianEntry* e = &d->jacobian_entries[k];
-    printf("    (%s, %s) %s%s  flags %u\n", d->nodes[e->nodes.node_1].name, d->nodes[e->nodes.node_2].name, (e->flags & JACOBIAN_ENTRY_RESIST) ? " resist" : "",
-           (e->flags & JACOBIAN_ENTRY_REACT) ? " react" : "", e->flags);
+    printf("    (%s, %s) %s%s  flags %u\n", d->nodes[e->nodes.node_1].name, d->nodes[e->nodes.node_2].name,
+           (e->flags & JACOBIAN_ENTRY_RESIST) ? " resist" : "", (e->flags & JACOBIAN_ENTRY_REACT) ? " react" : "",
+           e->flags);
   }
-  printf("  parameters: %u, of which instance parameters: %u; op-vars: %u\n", d->num_params, d->num_instance_params, d->num_opvars);
+  printf("  parameters: %u, of which instance parameters: %u; op-vars: %u\n", d->num_params, d->num_instance_params,
+         d->num_opvars);
   for (uint32_t i = 0; i < d->num_params + d->num_opvars; ++i) {
     const OsdiParamOpvar* p = &d->param_opvar[i];
-    printf("    %u %s  %s  %s%s%s\n", i, p->name[0], type_name(p->flags), i < d->num_instance_params ? "instance" : i < d->num_params ? "model" : "opvar",
+    printf("    %u %s  %s  %s%s%s\n", i, p->name[0], type_name(p->flags),
+           i < d->num_instance_params ? "instance"
+           : i < d->num_params        ? "model"
+                                      : "opvar",
            p->description[0] ? "  " : "", p->description);
   }
-  printf("  collapsible pairs: %u, noise sources: %u, states: %u, step bound: %s\n", d->num_collapsible, d->num_noise_src, d->num_states,
-         d->bound_step_offset == OSDI_NO_OFFSET ? "none" : "yes");
+  printf("  collapsible pairs: %u, noise sources: %u, states: %u, step bound: %s\n", d->num_collapsible,
+         d->num_noise_src, d->num_states, d->bound_step_offset == OSDI_NO_OFFSET ? "none" : "yes");
   printf("  instance: %u bytes, model: %u bytes\n", d->instance_size, d->model_size);
 }
 
@@ -210,13 +242,15 @@ static int report_init(const OsdiDescriptor* d, const char* call, OsdiInitInfo* 
   int bad = info->flags != 0 || info->num_errors != 0;
   if (!bad) return 0;
   FILE* out = raw ? stderr : stdout;
-  fprintf(out, "%s reported: flags %u%s, %u error(s)\n", call, info->flags, (info->flags & EVAL_RET_FLAG_FATAL) ? " (fatal)" : "", info->num_errors);
+  fprintf(out, "%s reported: flags %u%s, %u error(s)\n", call, info->flags,
+          (info->flags & EVAL_RET_FLAG_FATAL) ? " (fatal)" : "", info->num_errors);
   for (uint32_t i = 0; i < info->num_errors; ++i) {
     const OsdiInitError* e = &info->errors[i];
     if (e->code == INIT_ERR_OUT_OF_BOUNDS && e->parameter_id < d->num_params)
-      fprintf(out, "  parameter %u `%s` (%s) is out of bounds\n", e->parameter_id, d->param_opvar[e->parameter_id].name[0],
-              e->parameter_id < d->num_instance_params ? "instance" : "model");
-    else fprintf(out, "  error code %u, parameter %u\n", e->code, e->parameter_id);
+      fprintf(out, "  parameter %u `%s` (%s) is out of bounds\n", e->parameter_id,
+              d->param_opvar[e->parameter_id].name[0], e->parameter_id < d->num_instance_params ? "instance" : "model");
+    else
+      fprintf(out, "  error code %u, parameter %u\n", e->code, e->parameter_id);
   }
   free(info->errors); /* allocated by the library with malloc (see runtime/vams_osdi.c) */
   info->errors = NULL;
@@ -271,15 +305,24 @@ int main(int argc, char** argv) {
   for (int a = 1; a < argc; ++a) {
     const char* arg = argv[a];
     const char* eq = strchr(arg, '=');
-    if (strcmp(arg, "--raw") == 0) raw = 1;
-    else if (strcmp(arg, "--describe") == 0) describe_only = 1;
-    else if (strcmp(arg, "--no-fd") == 0) fd = 0;
-    else if (strcmp(arg, "--limit") == 0 && a + 1 < argc) limit_iterates = atoi(argv[++a]);
-    else if (strcmp(arg, "--noise") == 0 && a + 1 < argc) noise_freq = strtod(argv[++a], NULL), want_noise = 1;
-    else if (strcmp(arg, "--device") == 0 && a + 1 < argc) device = argv[++a];
-    else if (strcmp(arg, "--temperature") == 0 && a + 1 < argc) temperature = strtod(argv[++a], NULL);
-    else if (strcmp(arg, "--terminals") == 0 && a + 1 < argc) terminals = strtol(argv[++a], NULL, 0);
-    else if (strcmp(arg, "--flags") == 0 && a + 1 < argc) flags_arg = strtol(argv[++a], NULL, 0);
+    if (strcmp(arg, "--raw") == 0)
+      raw = 1;
+    else if (strcmp(arg, "--describe") == 0)
+      describe_only = 1;
+    else if (strcmp(arg, "--no-fd") == 0)
+      fd = 0;
+    else if (strcmp(arg, "--limit") == 0 && a + 1 < argc)
+      limit_iterates = atoi(argv[++a]);
+    else if (strcmp(arg, "--noise") == 0 && a + 1 < argc)
+      noise_freq = strtod(argv[++a], NULL), want_noise = 1;
+    else if (strcmp(arg, "--device") == 0 && a + 1 < argc)
+      device = argv[++a];
+    else if (strcmp(arg, "--temperature") == 0 && a + 1 < argc)
+      temperature = strtod(argv[++a], NULL);
+    else if (strcmp(arg, "--terminals") == 0 && a + 1 < argc)
+      terminals = strtol(argv[++a], NULL, 0);
+    else if (strcmp(arg, "--flags") == 0 && a + 1 < argc)
+      flags_arg = strtol(argv[++a], NULL, 0);
     else if (eq && arg[0] != '-') {
       Setting* s = &settings[num_settings++];
       s->instance = strncmp(arg, "inst.", 5) == 0;
@@ -287,9 +330,13 @@ int main(int argc, char** argv) {
       s->len = (size_t)(eq - s->name);
       s->value = strtod(eq + 1, NULL);
       if (s->len == 12 && strncmp(s->name, "$temperature", 12) == 0) temperature = s->value, s->used = 1;
-    } else if (!path && arg[0] != '-') path = arg;
+    } else if (!path && arg[0] != '-')
+      path = arg;
     else {
-      fprintf(stderr, "usage: %s LIB [--device NAME] [--describe] [--raw] [--temperature T] [--terminals N] [--flags N] [--no-fd] [name=value]... [inst.name=value]...\n", argv[0]);
+      fprintf(stderr,
+              "usage: %s LIB [--device NAME] [--describe] [--raw] [--temperature T] [--terminals N] [--flags N] "
+              "[--no-fd] [name=value]... [inst.name=value]...\n",
+              argv[0]);
       return 2;
     }
   }
@@ -321,7 +368,8 @@ int main(int argc, char** argv) {
     fprintf(stderr, "%s: `%s` is OSDI %u.%u, this host reads 0.4 and 0.5\n", argv[0], path, *major, *minor);
     return 2;
   }
-  check(*stride == (*minor == 4 ? sizeof(OsdiDescriptor) : sizeof(OsdiDescriptor_0_5)), "OSDI_DESCRIPTOR_SIZE is the size of the version's descriptor");
+  check(*stride == (*minor == 4 ? sizeof(OsdiDescriptor) : sizeof(OsdiDescriptor_0_5)),
+        "OSDI_DESCRIPTOR_SIZE is the size of the version's descriptor");
   check(*logger == NULL, "osdi_log is NULL until the simulator sets it");
   *logger = host_log;
   /* Step through the array by the exported stride, as a host that knows an older, shorter descriptor would. */
@@ -339,7 +387,8 @@ int main(int argc, char** argv) {
   if (describe_only) {
     for (uint32_t i = 0; i < *count; ++i)
       if (!device || (const OsdiDescriptor*)(table + (size_t)i * *stride) == d) {
-        if ((const OsdiDescriptor*)(table + (size_t)i * *stride) != d) check_descriptor((const OsdiDescriptor*)(table + (size_t)i * *stride));
+        if ((const OsdiDescriptor*)(table + (size_t)i * *stride) != d)
+          check_descriptor((const OsdiDescriptor*)(table + (size_t)i * *stride));
         describe((const OsdiDescriptor*)(table + (size_t)i * *stride));
       }
     printf("checks: %d passed, %d failed\n", checks - failures, failures);
@@ -356,27 +405,33 @@ int main(int argc, char** argv) {
   for (int s = 0; s < num_settings; ++s) {
     Setting* st = &settings[s];
     for (uint32_t i = 0; i < N && !st->instance; ++i)
-      if (strlen(d->nodes[i].name) == st->len && strncmp(d->nodes[i].name, st->name, st->len) == 0) potential[i] = st->value, st->used = 1;
+      if (strlen(d->nodes[i].name) == st->len && strncmp(d->nodes[i].name, st->name, st->len) == 0)
+        potential[i] = st->value, st->used = 1;
     for (uint32_t id = 0; id < d->num_params; ++id) {
       const OsdiParamOpvar* p = &d->param_opvar[id];
       int instance_side = id < d->num_instance_params;
-      if (instance_side != st->instance || strlen(p->name[0]) != st->len || strncmp(p->name[0], st->name, st->len) != 0) continue;
+      if (instance_side != st->instance || strlen(p->name[0]) != st->len || strncmp(p->name[0], st->name, st->len) != 0)
+        continue;
       void* slot = d->access(inst, model, id, ACCESS_FLAG_SET | (instance_side ? ACCESS_FLAG_INSTANCE : 0u));
       if (!slot) {
         check(0, "access() returns a slot for a parameter of the table");
         continue;
       }
-      if ((p->flags & PARA_TY_MASK) == PARA_TY_INT) *(int32_t*)slot = (int32_t)st->value;
-      else *(double*)slot = st->value;
+      if ((p->flags & PARA_TY_MASK) == PARA_TY_INT)
+        *(int32_t*)slot = (int32_t)st->value;
+      else
+        *(double*)slot = st->value;
       (instance_side ? given_inst : given_model)[id] = 1;
       st->used = 1;
     }
     if (!st->used) {
-      fprintf(stderr, "%s: `%.*s` is not a node or a%s parameter of device `%s`\n", argv[0], (int)st->len, st->name, st->instance ? "n instance" : " model", d->name);
+      fprintf(stderr, "%s: `%.*s` is not a node or a%s parameter of device `%s`\n", argv[0], (int)st->len, st->name,
+              st->instance ? "n instance" : " model", d->name);
       return 2;
     }
   }
-  check(d->access(inst, model, d->num_params + d->num_opvars, ACCESS_FLAG_SET) == NULL, "access() returns NULL for an id past the table");
+  check(d->access(inst, model, d->num_params + d->num_opvars, ACCESS_FLAG_SET) == NULL,
+        "access() returns NULL for an id past the table");
 
   /* ---- 4. setup ---------------------------------------------------------------------------- */
   char* no_names[1] = {NULL};
@@ -394,8 +449,10 @@ int main(int argc, char** argv) {
   /* The given flags, and the values the library resolved, read back through access(). */
   for (uint32_t id = 0; id < d->num_params; ++id) {
     int instance_side = id < d->num_instance_params;
-    check(d->given_flag_instance(inst, id) == (uint32_t)(instance_side && given_inst[id]), "given_flag_instance reports exactly the instance parameters that were set");
-    check(d->given_flag_model(model, id) == (uint32_t)(!instance_side && given_model[id]), "given_flag_model reports exactly the model parameters that were set");
+    check(d->given_flag_instance(inst, id) == (uint32_t)(instance_side && given_inst[id]),
+          "given_flag_instance reports exactly the instance parameters that were set");
+    check(d->given_flag_model(model, id) == (uint32_t)(!instance_side && given_model[id]),
+          "given_flag_model reports exactly the model parameters that were set");
   }
   if (!raw) {
     printf("device %s at %g K, %u of %u terminals connected\n", d->name, temperature, connected, d->num_terminals);
@@ -404,9 +461,12 @@ int main(int argc, char** argv) {
       int instance_side = id < d->num_instance_params;
       void* slot = d->access(inst, model, id, instance_side ? ACCESS_FLAG_INSTANCE : 0u);
       printf("  %s parameter %s = ", instance_side ? "instance" : "model", p->name[0]);
-      if (!slot) fputs("?", stdout);
-      else if ((p->flags & PARA_TY_MASK) == PARA_TY_INT) printf("%d", *(int32_t*)slot);
-      else print_real(*(double*)slot);
+      if (!slot)
+        fputs("?", stdout);
+      else if ((p->flags & PARA_TY_MASK) == PARA_TY_INT)
+        printf("%d", *(int32_t*)slot);
+      else
+        print_real(*(double*)slot);
       printf("%s\n", (instance_side ? given_inst : given_model)[id] ? "  (given)" : "");
     }
   }
@@ -428,7 +488,8 @@ int main(int argc, char** argv) {
   /* ---- 7. eval ----------------------------------------------------------------------------- */
   double* solution = xcalloc(U, sizeof(double));
   for (uint32_t i = 0; i < N; ++i) solution[i + 1] = potential[i];
-  const uint32_t calc_all = CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN | CALC_RESIST_LIM_RHS | CALC_REACT_LIM_RHS;
+  const uint32_t calc_all = CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN |
+                            CALC_RESIST_LIM_RHS | CALC_REACT_LIM_RHS;
   const uint32_t analysis_dc = ANALYSIS_DC | ANALYSIS_STATIC;
   OsdiSimInfo info;
   memset(&info, 0, sizeof info);
@@ -500,9 +561,13 @@ int main(int argc, char** argv) {
   /* (a) the residuals in the instance, at the offsets the descriptor names */
   for (uint32_t i = 0; i < N; ++i) {
     const OsdiNode* n = &d->nodes[i];
-    check(*(double*)((char*)inst + n->resist_residual_off) == I[i + 1], "load_residual_resist adds the value at resist_residual_off");
-    if (n->react_residual_off != OSDI_NO_OFFSET) check(*(double*)((char*)inst + n->react_residual_off) == Q[i + 1], "load_residual_react adds the value at react_residual_off");
-    else check(Q[i + 1] == 0.0, "a node without react_residual_off gets no charge");
+    check(*(double*)((char*)inst + n->resist_residual_off) == I[i + 1],
+          "load_residual_resist adds the value at resist_residual_off");
+    if (n->react_residual_off != OSDI_NO_OFFSET)
+      check(*(double*)((char*)inst + n->react_residual_off) == Q[i + 1],
+            "load_residual_react adds the value at react_residual_off");
+    else
+      check(Q[i + 1] == 0.0, "a node without react_residual_off gets no charge");
   }
   /* (b) the transient Jacobian: G + alpha C into the resistive slots */
   {
@@ -547,7 +612,8 @@ int main(int argc, char** argv) {
   {
     double* dense_r = xcalloc(d->num_resistive_jacobian_entries + 1, sizeof(double));
     double* dense_q = xcalloc(d->num_reactive_jacobian_entries + 1, sizeof(double));
-    dense_r[d->num_resistive_jacobian_entries] = dense_q[d->num_reactive_jacobian_entries] = 12345.0; /* a canary behind each array */
+    dense_r[d->num_resistive_jacobian_entries] = dense_q[d->num_reactive_jacobian_entries] =
+        12345.0; /* a canary behind each array */
     d->write_jacobian_array_resist(inst, model, dense_r);
     d->write_jacobian_array_react(inst, model, dense_q);
     uint32_t r = 0, q = 0;
@@ -558,7 +624,8 @@ int main(int argc, char** argv) {
       if (e->flags & JACOBIAN_ENTRY_RESIST) ok = ok && dense_r[r++] == G[at];
       if (e->flags & JACOBIAN_ENTRY_REACT) ok = ok && dense_q[q++] == C[at];
     }
-    check(ok && dense_r[r] == 12345.0 && dense_q[q] == 12345.0, "write_jacobian_array_resist/react write the entries that have the part, in order");
+    check(ok && dense_r[r] == 12345.0 && dense_q[q] == 12345.0,
+          "write_jacobian_array_resist/react write the entries that have the part, in order");
   }
   /* (e) the SPICE right-hand side: J x - I(x); the transient one adds alpha Jq x */
   {
@@ -603,7 +670,9 @@ int main(int argc, char** argv) {
     d->load_jacobian_resist(inst, model);
     for (uint32_t k = 0; k < E; ++k) jac_ptr[k] = G + (jac_ptr[k] - G2);
     int ok = st == status, same_q = 1;
-    for (size_t i = 0; i < U; ++i) ok = ok && close_to(I2[i], I[i], inorm, 1e-9), same_q = same_q && (Q2[i] == Q[i] || (isnan(Q2[i]) && isnan(Q[i])));
+    for (size_t i = 0; i < U; ++i)
+      ok = ok && close_to(I2[i], I[i], inorm, 1e-9),
+      same_q = same_q && (Q2[i] == Q[i] || (isnan(Q2[i]) && isnan(Q[i])));
     for (size_t i = 0; i < U * U; ++i) ok = ok && close_to(G2[i], G[i], gnorm, 1e-9);
     check(ok, "an eval that asks for the resistive part only computes the same residual and Jacobian");
     check(same_q, "an eval that asks for the resistive part only leaves the stored charges alone");
@@ -633,7 +702,8 @@ int main(int argc, char** argv) {
     info.flags = calc_all | analysis_dc;
     for (size_t col = 1; col < U && finite; ++col) {
       double keep = solution[col], h = 1e-6 * fmax(1.0, fabs(keep));
-      memset(Ip, 0, U * sizeof(double)), memset(Im, 0, U * sizeof(double)), memset(Qp, 0, U * sizeof(double)), memset(Qm, 0, U * sizeof(double));
+      memset(Ip, 0, U * sizeof(double)), memset(Im, 0, U * sizeof(double)), memset(Qp, 0, U * sizeof(double)),
+          memset(Qm, 0, U * sizeof(double));
       solution[col] = keep + h;
       d->eval(&handle, inst, model, &info);
       d->load_residual_resist(inst, model, Ip);
@@ -647,8 +717,10 @@ int main(int argc, char** argv) {
         double fd_g = (Ip[row] - Im[row]) / (2 * h), fd_c = (Qp[row] - Qm[row]) / (2 * h);
         /* the difference quotient cannot be better than rounding in the residual divided by the step */
         double floor_g = 1e-9 * inorm / h, floor_c = 1e-9 * qnorm / h;
-        double eg = fabs(fd_g - G[row * U + col]) / fmax(fmax(fabs(fd_g), fabs(G[row * U + col])), fmax(1e-3 * gnorm, floor_g));
-        double ec = fabs(fd_c - C[row * U + col]) / fmax(fmax(fabs(fd_c), fabs(C[row * U + col])), fmax(1e-3 * cnorm, floor_c));
+        double eg =
+            fabs(fd_g - G[row * U + col]) / fmax(fmax(fabs(fd_g), fabs(G[row * U + col])), fmax(1e-3 * gnorm, floor_g));
+        double ec =
+            fabs(fd_c - C[row * U + col]) / fmax(fmax(fabs(fd_c), fabs(C[row * U + col])), fmax(1e-3 * cnorm, floor_c));
         if (G[row * U + col] == 0.0 && fd_g == 0.0) eg = 0.0;
         if (C[row * U + col] == 0.0 && fd_c == 0.0) ec = 0.0;
         worst = fmax(worst, fmax(eg, ec));
@@ -663,7 +735,8 @@ int main(int argc, char** argv) {
   if (!raw) {
     const bool* collapsed = (const bool*)((char*)inst + d->collapsed_offset);
     for (uint32_t k = 0; k < d->num_collapsible; ++k)
-      printf("collapsible (%s, %s): %s\n", d->nodes[d->collapsible[k].node_1].name, d->collapsible[k].node_2 == OSDI_NO_OFFSET ? "gnd" : d->nodes[d->collapsible[k].node_2].name,
+      printf("collapsible (%s, %s): %s\n", d->nodes[d->collapsible[k].node_1].name,
+             d->collapsible[k].node_2 == OSDI_NO_OFFSET ? "gnd" : d->nodes[d->collapsible[k].node_2].name,
              collapsed[k] ? "collapsed" : "kept");
     for (uint32_t k = 0; k < d->num_opvars; ++k) {
       const double* v = (const double*)d->access(inst, model, d->num_params + k, 0);
@@ -676,8 +749,11 @@ int main(int argc, char** argv) {
     double* dens = xcalloc((size_t)d->num_noise_src + 1, sizeof(double));
     d->load_noise(inst, model, noise_freq, dens);
     for (uint32_t k = 0; k < d->num_noise_src; ++k)
-      printf("noise %s (%s, %s) at %.9g Hz: %.9g\n", d->noise_sources[k].name, d->nodes[d->noise_sources[k].nodes.node_1].name,
-             d->noise_sources[k].nodes.node_2 == OSDI_NO_OFFSET ? "gnd" : d->nodes[d->noise_sources[k].nodes.node_2].name, noise_freq, dens[k]);
+      printf(
+          "noise %s (%s, %s) at %.9g Hz: %.9g\n", d->noise_sources[k].name,
+          d->nodes[d->noise_sources[k].nodes.node_1].name,
+          d->noise_sources[k].nodes.node_2 == OSDI_NO_OFFSET ? "gnd" : d->nodes[d->noise_sources[k].nodes.node_2].name,
+          noise_freq, dens[k]);
   }
   /* limiting: the simulator's pnjlim through OSDI_LIM_TABLE, INIT_LIM then ENABLE_LIM */
   if (limit_iterates > 0) {
@@ -710,8 +786,10 @@ int main(int argc, char** argv) {
       d->load_limit_rhs_resist(inst, model, lim);
       d->load_limit_rhs_react(inst, model, lim + U);
       d->load_spice_rhs_dc(inst, model, rhs, solution);
-      printf("limit iterate %d (%s): returned %u, pnjlim called %d time(s)\n", it + 1, it == 0 ? "INIT_LIM" : "ENABLE_LIM", st, pnjlim_calls - calls);
-      for (uint32_t i = 0; i < N; ++i) printf("  node %s: I = %.9g, -lim_rhs = %.9g, %.9g\n", d->nodes[i].name, I2[i + 1], lim[i + 1], lim[U + i + 1]);
+      printf("limit iterate %d (%s): returned %u, pnjlim called %d time(s)\n", it + 1,
+             it == 0 ? "INIT_LIM" : "ENABLE_LIM", st, pnjlim_calls - calls);
+      for (uint32_t i = 0; i < N; ++i)
+        printf("  node %s: I = %.9g, -lim_rhs = %.9g, %.9g\n", d->nodes[i].name, I2[i + 1], lim[i + 1], lim[U + i + 1]);
       for (uint32_t k = 0; k < d->num_states; ++k) printf("  state %u = %.9g\n", k, next_state[k + 3]);
       /* load_spice_rhs_dc = J x - I + lim_rhs, x the simulator's point */
       int ok = 1;

@@ -14,10 +14,25 @@ typedef double (*f2)(double, double);
 typedef __float128 (*q1)(__float128);
 typedef __float128 (*q2)(__float128, __float128);
 static uint64_t s0 = 88172645463325252ull;
-static uint64_t rnd(void) { s0 ^= s0 << 13; s0 ^= s0 >> 7; s0 ^= s0 << 17; return s0 * 2685821657736338717ull; }
-static double u01(void) { return (double)(rnd() >> 11) * 0x1p-53; }
-static double fromb(uint64_t b) { double d; memcpy(&d, &b, 8); return d; }
-static uint64_t tob(double d) { uint64_t b; memcpy(&b, &d, 8); return b; }
+static uint64_t rnd(void) {
+  s0 ^= s0 << 13;
+  s0 ^= s0 >> 7;
+  s0 ^= s0 << 17;
+  return s0 * 2685821657736338717ull;
+}
+static double u01(void) {
+  return (double)(rnd() >> 11) * 0x1p-53;
+}
+static double fromb(uint64_t b) {
+  double d;
+  memcpy(&d, &b, 8);
+  return d;
+}
+static uint64_t tob(double d) {
+  uint64_t b;
+  memcpy(&b, &d, 8);
+  return b;
+}
 /* lo .. hi: uniform, or uniform in the exponent from 2^elo to 2^ehi with either sign */
 static double pick(double lo, double hi, int elo, int ehi, int k) {
   if (k & 1) return lo + (hi - lo) * u01();
@@ -40,30 +55,65 @@ static void report(const char* n, double w, double x, double y, double g, long c
   printf("%-6s max %.4f ulp at (%a, %a), C library there %.4f, %ld points\n", n, w, x, y, g, cnt);
   if (w >= 1) fails++;
 }
-struct One { const char* n; f1 f; q1 q; f1 c; double lo, hi; int elo, ehi; } ones[] = {
-  {"exp", vams_gm_exp, expq, exp, -745.5, 710, -60, 9}, {"expm1", vams_gm_expm1, expm1q, expm1, -40, 710, -60, 9},
-  {"exp+", vams_gm_exp, expq, exp, -1, 1, -10, 1}, {"expm1+", vams_gm_expm1, expm1q, expm1, -.5, .5, -10, 1},
-  {"log", vams_gm_log, logq, log, 0, 4, -1074, 1023}, {"log+", vams_gm_log, logq, log, .9, 1.1, -3, 3},
-  {"log10", vams_gm_log10, log10q, log10, 0, 4, -1074, 1023}, {"log10+", vams_gm_log10, log10q, log10, .9, 1.1, -3, 3},
-  {"log1p", vams_gm_log1p, log1pq, log1p, -1, 4, -100, 1023}, {"log1p+", vams_gm_log1p, log1pq, log1p, -.1, .1, -60, -1},
-  {"sin", vams_gm_sin, sinq, sin, -10, 10, -30, 17}, {"sin+", vams_gm_sin, sinq, sin, -1e6, 1e6, 15, 1023},
-  {"cos", vams_gm_cos, cosq, cos, -10, 10, -30, 17}, {"cos+", vams_gm_cos, cosq, cos, -1e6, 1e6, 15, 1023},
-  {"tan", vams_gm_tan, tanq, tan, -10, 10, -30, 17}, {"tan+", vams_gm_tan, tanq, tan, -1e6, 1e6, 15, 1023},
-  {"asin", vams_gm_asin, asinq, asin, -1, 1, -30, 0}, {"acos", vams_gm_acos, acosq, acos, -1, 1, -30, 0},
-  {"atan", vams_gm_atan, atanq, atan, -20, 20, -30, 60}, {"atan+", vams_gm_atan, atanq, atan, -1, 1, -5, 5},
-  {"sinh", vams_gm_sinh, sinhq, sinh, -711, 711, -30, 9}, {"sinh+", vams_gm_sinh, sinhq, sinh, -1, 1, -3, 4},
-  {"cosh", vams_gm_cosh, coshq, cosh, -711, 711, -30, 9}, {"cosh+", vams_gm_cosh, coshq, cosh, -1, 1, -3, 4},
-  {"tanh", vams_gm_tanh, tanhq, tanh, -25, 25, -30, 5}, {"tanh+", vams_gm_tanh, tanhq, tanh, -1, 1, -3, 4},
-  {"asinh", vams_gm_asinh, asinhq, asinh, -10, 10, -60, 1023}, {"asinh+", vams_gm_asinh, asinhq, asinh, -1, 1, -5, 5},
-  {"acosh", vams_gm_acosh, acoshq, acosh, 1, 10, 0, 1023}, {"acosh+", vams_gm_acosh, acoshq, acosh, 1, 1.1, 0, 3},
-  {"atanh", vams_gm_atanh, atanhq, atanh, -1, 1, -60, 0}, {"atanh+", vams_gm_atanh, atanhq, atanh, -.1, .1, -5, 0}};
-struct Two { const char* n; f2 f; q2 q; f2 c; double lo, hi; int elo, ehi; double lo2, hi2; int elo2, ehi2; } twos[] = {
-  {"pow", vams_gm_pow, powq, pow, 0, 20, -100, 100, -10, 10, -5, 7}, {"pow+", vams_gm_pow, powq, pow, .9, 1.1, -1, 1, -5000, 5000, 5, 14},
-  {"pow1", vams_gm_pow, powq, pow, .99999, 1.00001, 0, 1, -7e7, 7e7, 22, 26},
-  {"atan2", vams_gm_atan2, atan2q, atan2, -5, 5, -300, 300, -5, 5, -300, 300}, {"atan2+", vams_gm_atan2, atan2q, atan2, -5, 5, -5, 5, -5, 5, -5, 5},
-  {"atan2x", vams_gm_atan2, atan2q, atan2, -5, 5, -1074, 1023, -5, 5, -1074, 1023},
-  {"hypot", vams_gm_hypot, hypotq, hypot, -5, 5, -1074, 1023, -5, 5, -1074, 1023}, {"hypot+", vams_gm_hypot, hypotq, hypot, -5, 5, -2, 2, -5, 5, -2, 2}};
-static int same(double a, double b) { return (isnan(a) && isnan(b)) || tob(a) == tob(b); }
+struct One {
+  const char* n;
+  f1 f;
+  q1 q;
+  f1 c;
+  double lo, hi;
+  int elo, ehi;
+} ones[] = {{"exp", vams_gm_exp, expq, exp, -745.5, 710, -60, 9},
+            {"expm1", vams_gm_expm1, expm1q, expm1, -40, 710, -60, 9},
+            {"exp+", vams_gm_exp, expq, exp, -1, 1, -10, 1},
+            {"expm1+", vams_gm_expm1, expm1q, expm1, -.5, .5, -10, 1},
+            {"log", vams_gm_log, logq, log, 0, 4, -1074, 1023},
+            {"log+", vams_gm_log, logq, log, .9, 1.1, -3, 3},
+            {"log10", vams_gm_log10, log10q, log10, 0, 4, -1074, 1023},
+            {"log10+", vams_gm_log10, log10q, log10, .9, 1.1, -3, 3},
+            {"log1p", vams_gm_log1p, log1pq, log1p, -1, 4, -100, 1023},
+            {"log1p+", vams_gm_log1p, log1pq, log1p, -.1, .1, -60, -1},
+            {"sin", vams_gm_sin, sinq, sin, -10, 10, -30, 17},
+            {"sin+", vams_gm_sin, sinq, sin, -1e6, 1e6, 15, 1023},
+            {"cos", vams_gm_cos, cosq, cos, -10, 10, -30, 17},
+            {"cos+", vams_gm_cos, cosq, cos, -1e6, 1e6, 15, 1023},
+            {"tan", vams_gm_tan, tanq, tan, -10, 10, -30, 17},
+            {"tan+", vams_gm_tan, tanq, tan, -1e6, 1e6, 15, 1023},
+            {"asin", vams_gm_asin, asinq, asin, -1, 1, -30, 0},
+            {"acos", vams_gm_acos, acosq, acos, -1, 1, -30, 0},
+            {"atan", vams_gm_atan, atanq, atan, -20, 20, -30, 60},
+            {"atan+", vams_gm_atan, atanq, atan, -1, 1, -5, 5},
+            {"sinh", vams_gm_sinh, sinhq, sinh, -711, 711, -30, 9},
+            {"sinh+", vams_gm_sinh, sinhq, sinh, -1, 1, -3, 4},
+            {"cosh", vams_gm_cosh, coshq, cosh, -711, 711, -30, 9},
+            {"cosh+", vams_gm_cosh, coshq, cosh, -1, 1, -3, 4},
+            {"tanh", vams_gm_tanh, tanhq, tanh, -25, 25, -30, 5},
+            {"tanh+", vams_gm_tanh, tanhq, tanh, -1, 1, -3, 4},
+            {"asinh", vams_gm_asinh, asinhq, asinh, -10, 10, -60, 1023},
+            {"asinh+", vams_gm_asinh, asinhq, asinh, -1, 1, -5, 5},
+            {"acosh", vams_gm_acosh, acoshq, acosh, 1, 10, 0, 1023},
+            {"acosh+", vams_gm_acosh, acoshq, acosh, 1, 1.1, 0, 3},
+            {"atanh", vams_gm_atanh, atanhq, atanh, -1, 1, -60, 0},
+            {"atanh+", vams_gm_atanh, atanhq, atanh, -.1, .1, -5, 0}};
+struct Two {
+  const char* n;
+  f2 f;
+  q2 q;
+  f2 c;
+  double lo, hi;
+  int elo, ehi;
+  double lo2, hi2;
+  int elo2, ehi2;
+} twos[] = {{"pow", vams_gm_pow, powq, pow, 0, 20, -100, 100, -10, 10, -5, 7},
+            {"pow+", vams_gm_pow, powq, pow, .9, 1.1, -1, 1, -5000, 5000, 5, 14},
+            {"pow1", vams_gm_pow, powq, pow, .99999, 1.00001, 0, 1, -7e7, 7e7, 22, 26},
+            {"atan2", vams_gm_atan2, atan2q, atan2, -5, 5, -300, 300, -5, 5, -300, 300},
+            {"atan2+", vams_gm_atan2, atan2q, atan2, -5, 5, -5, 5, -5, 5, -5, 5},
+            {"atan2x", vams_gm_atan2, atan2q, atan2, -5, 5, -1074, 1023, -5, 5, -1074, 1023},
+            {"hypot", vams_gm_hypot, hypotq, hypot, -5, 5, -1074, 1023, -5, 5, -1074, 1023},
+            {"hypot+", vams_gm_hypot, hypotq, hypot, -5, 5, -2, 2, -5, 5, -2, 2}};
+static int same(double a, double b) {
+  return (isnan(a) && isnan(b)) || tob(a) == tob(b);
+}
 static void ref(const char* n, double x, double y, __float128 q) {
   double hi = (double)q;
   if (!isfinite(hi) || fabs(hi) < 0x1p-960) return;
@@ -118,28 +168,68 @@ int main(int argc, char** argv) {
   }
   long bad = 0;
   for (long k = 0; k < n * 4; k++) {
-    double x = k & 1 ? fromb(rnd()) : pick(-1e3, 1e3, -60, 60, (int)(k >> 1)), y = k & 2 ? fromb(rnd()) : pick(-10, 10, -60, 60, (int)(k >> 2));
-    if (!same(vams_gm_fmod(x, y), fmod(x, y)) && bad++ < 5) printf("fmod(%a, %a) = %a, not %a\n", x, y, vams_gm_fmod(x, y), fmod(x, y));
+    double x = k & 1 ? fromb(rnd()) : pick(-1e3, 1e3, -60, 60, (int)(k >> 1)),
+           y = k & 2 ? fromb(rnd()) : pick(-10, 10, -60, 60, (int)(k >> 2));
+    if (!same(vams_gm_fmod(x, y), fmod(x, y)) && bad++ < 5)
+      printf("fmod(%a, %a) = %a, not %a\n", x, y, vams_gm_fmod(x, y), fmod(x, y));
   }
   /* special values: the C library's */
-  double sp[] = {0.0, -0.0, 1, -1, INFINITY, -INFINITY, NAN, 0x1p-1074, -0x1p-1074, 0x1p-1022, 0x1.fffffffffffffp1023, -0x1.fffffffffffffp1023, 0.5, -0.5, 2, -2, 3, -3, 1e300, -1e300, 1e-300, 0x1p52, 0x1p53, 0x1p54, -0x1.0000000000001p52,
-                 -0x1.0000000000001p53, 1.5, -2.5, 709.9, -745.2, -800, 800, 0x1.fffffffffffffp-1, 0x1.0000000000001p0, 0x1p-60, -0x1p-60};
+  double sp[] = {0.0,
+                 -0.0,
+                 1,
+                 -1,
+                 INFINITY,
+                 -INFINITY,
+                 NAN,
+                 0x1p-1074,
+                 -0x1p-1074,
+                 0x1p-1022,
+                 0x1.fffffffffffffp1023,
+                 -0x1.fffffffffffffp1023,
+                 0.5,
+                 -0.5,
+                 2,
+                 -2,
+                 3,
+                 -3,
+                 1e300,
+                 -1e300,
+                 1e-300,
+                 0x1p52,
+                 0x1p53,
+                 0x1p54,
+                 -0x1.0000000000001p52,
+                 -0x1.0000000000001p53,
+                 1.5,
+                 -2.5,
+                 709.9,
+                 -745.2,
+                 -800,
+                 800,
+                 0x1.fffffffffffffp-1,
+                 0x1.0000000000001p0,
+                 0x1p-60,
+                 -0x1p-60};
   int m = sizeof sp / sizeof *sp;
   for (size_t t = 0; t < sizeof ones / sizeof *ones; t++)
     for (int i = 0; i < m; i++) {
       double g = ones[t].f(sp[i]), c = ones[t].c(sp[i]);
-      if (!same(g, c) && !(isfinite(g) && isfinite(c) && ulps(g, ones[t].q(sp[i])) < 1 && signbit(g) == signbit(c))) printf("%s(%a) = %a, not %a\n", ones[t].n, sp[i], g, c), bad++;
+      if (!same(g, c) && !(isfinite(g) && isfinite(c) && ulps(g, ones[t].q(sp[i])) < 1 && signbit(g) == signbit(c)))
+        printf("%s(%a) = %a, not %a\n", ones[t].n, sp[i], g, c), bad++;
     }
   twos[sizeof twos / sizeof *twos - 1].n = "hypot";
   for (size_t t = 0; t < sizeof twos / sizeof *twos; t++)
     for (int i = 0; i < m; i++)
       for (int j = 0; j < m; j++) {
         double g = twos[t].f(sp[i], sp[j]), c = twos[t].c(sp[i], sp[j]);
-        if (!same(g, c) && !(isfinite(g) && isfinite(c) && ulps(g, twos[t].q(sp[i], sp[j])) < 1 && signbit(g) == signbit(c))) printf("%s(%a, %a) = %a, not %a\n", twos[t].n, sp[i], sp[j], g, c), bad++;
+        if (!same(g, c) &&
+            !(isfinite(g) && isfinite(c) && ulps(g, twos[t].q(sp[i], sp[j])) < 1 && signbit(g) == signbit(c)))
+          printf("%s(%a, %a) = %a, not %a\n", twos[t].n, sp[i], sp[j], g, c), bad++;
       }
   for (int i = 0; i < m; i++)
     for (int j = 0; j < m; j++)
-      if (!same(vams_gm_fmod(sp[i], sp[j]), fmod(sp[i], sp[j]))) printf("fmod(%a, %a) = %a, not %a\n", sp[i], sp[j], vams_gm_fmod(sp[i], sp[j]), fmod(sp[i], sp[j])), bad++;
+      if (!same(vams_gm_fmod(sp[i], sp[j]), fmod(sp[i], sp[j])))
+        printf("fmod(%a, %a) = %a, not %a\n", sp[i], sp[j], vams_gm_fmod(sp[i], sp[j]), fmod(sp[i], sp[j])), bad++;
   printf("%d function ranges at or above 1 ulp, %ld wrong special values or remainders\n", fails, bad);
   return fails || bad;
 }

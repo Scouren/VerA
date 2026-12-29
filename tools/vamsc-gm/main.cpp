@@ -36,13 +36,18 @@ struct Fn {
   double (*two)(double, double);
   double (*c1)(double);
   double (*c2)(double, double);
-  double lo, hi, lo2, hi2;   // --bench: the arguments' range
+  double lo, hi, lo2, hi2;  // --bench: the arguments' range
 };
-#define FN1(n, lo, hi) {#n, 1, vams_gm_##n, nullptr, ::n, nullptr, lo, hi, 0, 0}
-#define FN2(n, lo, hi, lo2, hi2) {#n, 2, nullptr, vams_gm_##n, nullptr, ::n, lo, hi, lo2, hi2}
-const Fn kFns[] = {FN1(exp, -20, 20), FN1(expm1, -2, 2), FN1(log, 1e-3, 100), FN1(log10, 1e-3, 100), FN1(log1p, -.5, 5), FN2(pow, .1, 10, -3, 3), FN2(fmod, -10, 10, .1, 3),
-                   FN1(sin, -10, 10), FN1(cos, -10, 10), FN1(tan, -10, 10), FN1(asin, -1, 1), FN1(acos, -1, 1), FN1(atan, -5, 5), FN2(atan2, -3, 3, -3, 3),
-                   FN1(sinh, -5, 5), FN1(cosh, -5, 5), FN1(tanh, -3, 3), FN1(asinh, -10, 10), FN1(acosh, 1, 10), FN1(atanh, -1, 1), FN2(hypot, -3, 3, -3, 3)};
+#define FN1(n, lo, hi) \
+  { #n, 1, vams_gm_##n, nullptr, ::n, nullptr, lo, hi, 0, 0 }
+#define FN2(n, lo, hi, lo2, hi2) \
+  { #n, 2, nullptr, vams_gm_##n, nullptr, ::n, lo, hi, lo2, hi2 }
+const Fn kFns[] = {FN1(exp, -20, 20),       FN1(expm1, -2, 2),        FN1(log, 1e-3, 100),       FN1(log10, 1e-3, 100),
+                   FN1(log1p, -.5, 5),      FN2(pow, .1, 10, -3, 3),  FN2(fmod, -10, 10, .1, 3), FN1(sin, -10, 10),
+                   FN1(cos, -10, 10),       FN1(tan, -10, 10),        FN1(asin, -1, 1),          FN1(acos, -1, 1),
+                   FN1(atan, -5, 5),        FN2(atan2, -3, 3, -3, 3), FN1(sinh, -5, 5),          FN1(cosh, -5, 5),
+                   FN1(tanh, -3, 3),        FN1(asinh, -10, 10),      FN1(acosh, 1, 10),         FN1(atanh, -1, 1),
+                   FN2(hypot, -3, 3, -3, 3)};
 #define COUNT(name, args) +1
 static_assert(std::size(kFns) == 0 VAMS_GM_FUNCTIONS(COUNT));
 
@@ -59,8 +64,38 @@ struct Rng {
 
 // Arguments of every kind: any bit pattern, moderate numbers, numbers near 1, special ones.
 double argument(Rng& r) {
-  static const double special[] = {0.0, -0.0, 1, -1, INFINITY, -INFINITY, NAN, 0x1p-1074, -0x1p-1074, 0x1p-1022, 0x1.fffffffffffffp1023, -0x1.fffffffffffffp1023, 0.5, -0.5, 2, 3, -3,
-                                   0x1p52, 0x1p53, -0x1.0000000000001p52, 1.5, -2.5, 709.9, -745.2, 0x1.fffffffffffffp-1, 0x1.0000000000001p0, 205000.0, 205001.0, 0.35, 0.17, 40, 44};
+  static const double special[] = {0.0,
+                                   -0.0,
+                                   1,
+                                   -1,
+                                   INFINITY,
+                                   -INFINITY,
+                                   NAN,
+                                   0x1p-1074,
+                                   -0x1p-1074,
+                                   0x1p-1022,
+                                   0x1.fffffffffffffp1023,
+                                   -0x1.fffffffffffffp1023,
+                                   0.5,
+                                   -0.5,
+                                   2,
+                                   3,
+                                   -3,
+                                   0x1p52,
+                                   0x1p53,
+                                   -0x1.0000000000001p52,
+                                   1.5,
+                                   -2.5,
+                                   709.9,
+                                   -745.2,
+                                   0x1.fffffffffffffp-1,
+                                   0x1.0000000000001p0,
+                                   205000.0,
+                                   205001.0,
+                                   0.35,
+                                   0.17,
+                                   40,
+                                   44};
   switch (r() % 8) {
     case 0: return std::bit_cast<double>(r());
     case 1: return special[r() % std::size(special)];
@@ -84,14 +119,20 @@ Library build(const TargetInfo& t, const std::vector<unsigned>& lanes) {
   fs::create_directories(dir);
   std::string o = (dir / "m.o").string(), so = (dir / std::format("m{}.so", object.size())).string();
   std::ofstream(o, std::ios::binary) << object;
-  if (std::system(std::format("cc -shared -o '{}' '{}' '{}/libvamsdev.a' -lm", so, o, VAMS_RUNTIME_DIR).c_str()) != 0) l.error = "cc failed";
-  else if (!(l.handle = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL))) l.error = dlerror();
+  if (std::system(std::format("cc -shared -o '{}' '{}' '{}/libvamsdev.a' -lm", so, o, VAMS_RUNTIME_DIR).c_str()) != 0)
+    l.error = "cc failed";
+  else if (!(l.handle = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL)))
+    l.error = dlerror();
   fs::remove_all(dir);
   return l;
 }
-Loop find(const Library& l, const char* name, unsigned lanes) { return reinterpret_cast<Loop>(dlsym(l.handle, std::format("gmt_{}_{}", name, lanes).c_str())); }
+Loop find(const Library& l, const char* name, unsigned lanes) {
+  return reinterpret_cast<Loop>(dlsym(l.handle, std::format("gmt_{}_{}", name, lanes).c_str()));
+}
 
-bool same(double a, double b) { return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b); }
+bool same(double a, double b) {
+  return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
+}
 
 }  // namespace
 
@@ -102,13 +143,22 @@ int main(int argc, char** argv) {
   std::vector<unsigned> lanes;
   for (int i = 1; i < argc; ++i) {
     std::string_view a = argv[i];
-    if (a.starts_with("--points=")) points = std::strtoull(argv[i] + 9, nullptr, 10);
-    else if (a == "--bench") bench = true;
-    else if (a == "--ir") ir = true;
-    else if (a.starts_with("--only=")) only = a.substr(7);
-    else if (a.starts_with("--cpu=")) cpu = a.substr(6);
-    else if (a.starts_with("--lanes=")) lanes.push_back(unsigned(std::atoi(argv[i] + 8)));
-    else return std::fprintf(stderr, "usage: vamsc-gm [--points=N] [--bench] [--ir] [--cpu=NAME] [--only=NAME] [--lanes=N]\n"), 2;
+    if (a.starts_with("--points="))
+      points = std::strtoull(argv[i] + 9, nullptr, 10);
+    else if (a == "--bench")
+      bench = true;
+    else if (a == "--ir")
+      ir = true;
+    else if (a.starts_with("--only="))
+      only = a.substr(7);
+    else if (a.starts_with("--cpu="))
+      cpu = a.substr(6);
+    else if (a.starts_with("--lanes="))
+      lanes.push_back(unsigned(std::atoi(argv[i] + 8)));
+    else
+      return std::fprintf(stderr,
+                          "usage: vamsc-gm [--points=N] [--bench] [--ir] [--cpu=NAME] [--only=NAME] [--lanes=N]\n"),
+             2;
   }
   CodegenOptions options;
   auto native = resolveTarget(options);
@@ -150,13 +200,15 @@ int main(int argc, char** argv) {
       points = 2048;
       for (const Fn& f : kFns) {
         if (!only.empty() && only != f.name) continue;
-        for (size_t k = 0; k < points; ++k) a[k] = f.lo + (f.hi - f.lo) * rng.unit(), b[k] = f.lo2 + (f.hi2 - f.lo2) * rng.unit();
+        for (size_t k = 0; k < points; ++k)
+          a[k] = f.lo + (f.hi - f.lo) * rng.unit(), b[k] = f.lo2 + (f.hi2 - f.lo2) * rng.unit();
         auto time = [&](auto&& run) {
           double best = 1e30;
           for (int r = 0; r < 300; ++r) {
             auto t0 = std::chrono::steady_clock::now();
             run();
-            best = std::min(best, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
+            best =
+                std::min(best, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
           }
           return best / double(points);
         };
@@ -180,13 +232,14 @@ int main(int argc, char** argv) {
         a[k] = argument(rng), b[k] = argument(rng);
         want[k] = f.args == 1 ? f.one(a[k]) : f.two(a[k], b[k]);
       }
-      if (name == cpus[0]) {   // the native library as on a CPU without a fused multiply-add
+      if (name == cpus[0]) {  // the native library as on a CPU without a fused multiply-add
         vams_gm_software(1);
         for (size_t k = 0; k < points; ++k) got[k] = f.args == 1 ? f.one(a[k]) : f.two(a[k], b[k]);
         vams_gm_software(0);
         size_t differ = 0;
         for (size_t k = 0; k < points; ++k)
-          if (!same(want[k], got[k]) && differ++ < 3) std::printf("%s, in software: (%a, %a) gives %a, not %a\n", f.name, a[k], b[k], got[k], want[k]);
+          if (!same(want[k], got[k]) && differ++ < 3)
+            std::printf("%s, in software: (%a, %a) gives %a, not %a\n", f.name, a[k], b[k], got[k], want[k]);
         if (differ) ++bad;
       }
       for (unsigned w : widths) {
@@ -194,11 +247,15 @@ int main(int argc, char** argv) {
         size_t differ = 0;
         for (size_t k = 0; k < points; ++k)
           if (!same(want[k], got[k]) && differ++ < 3)
-            std::printf("%s, %u lanes, %s: (%a, %a) gives %a, the library %a\n", f.name, w, name.c_str(), a[k], f.args == 2 ? b[k] : 0.0, got[k], want[k]);
-        if (differ) std::printf("%s, %u lanes, %s: %zu of %zu results differ\n", f.name, w, name.c_str(), differ, points), ++bad;
+            std::printf("%s, %u lanes, %s: (%a, %a) gives %a, the library %a\n", f.name, w, name.c_str(), a[k],
+                        f.args == 2 ? b[k] : 0.0, got[k], want[k]);
+        if (differ)
+          std::printf("%s, %u lanes, %s: %zu of %zu results differ\n", f.name, w, name.c_str(), differ, points), ++bad;
       }
     }
   }
-  if (!bench) std::printf("math library: %zu functions, %zu targets, %zu points each, %d differ\n", std::size(kFns), cpus.size(), points, bad);
+  if (!bench)
+    std::printf("math library: %zu functions, %zu targets, %zu points each, %d differ\n", std::size(kFns), cpus.size(),
+                points, bad);
   return bad != 0;
 }

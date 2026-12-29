@@ -23,10 +23,10 @@ namespace {
 struct EmitJob {
   CodegenOptions codegen;
   std::vector<ModelInput> models;
-  std::vector<size_t> begin;   // unit u: models [begin[u], begin[u + 1])
+  std::vector<size_t> begin;  // unit u: models [begin[u], begin[u + 1])
   struct Unit {
     ObjectCode code;
-    std::vector<std::string> errors;   // per object
+    std::vector<std::string> errors;  // per object
   };
   std::vector<Unit> results;
 };
@@ -36,9 +36,11 @@ struct EmitJob {
 // groups of about kUnitSize that end where a model's own name and size say so
 // (be::boundaryAfter), so that growing, adding or removing a model changes its own unit
 // and no other. Never derived from -j: the objects are the same whatever the threads.
-constexpr size_t kUnitSize = 1200;   // AMIR instructions
+constexpr size_t kUnitSize = 1200;  // AMIR instructions
 std::vector<size_t> codegenUnits(std::span<const ModelInput> models, const StringInterner& strings, size_t count) {
-  auto size = [](const ModelInput& in) { return in.analog->body.insts.size(); };
+  auto size = [](const ModelInput& in) {
+    return in.analog->body.insts.size();
+  };
   std::vector<size_t> begin{0};
   if (count != 0) {
     count = std::min(count, models.size());
@@ -51,7 +53,8 @@ std::vector<size_t> codegenUnits(std::span<const ModelInput> models, const Strin
   } else {
     for (size_t i = 0, filled = 0; i + 1 < models.size(); ++i) {
       filled += size(models[i]);
-      if (size(models[i + 1]) >= kUnitSize || filled >= 3 * kUnitSize || be::boundaryAfter(strings.str(models[i].name()), size(models[i]), kUnitSize)) {
+      if (size(models[i + 1]) >= kUnitSize || filled >= 3 * kUnitSize ||
+          be::boundaryAfter(strings.str(models[i].name()), size(models[i]), kUnitSize)) {
         begin.push_back(i + 1);
         filled = 0;
       }
@@ -74,7 +77,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   }
   c.target = *target;
   CodegenOptions codegen = o.codegen;
-  codegen.emit = o.emit;   // an OSDI library hides every symbol but OSDI's own
+  codegen.emit = o.emit;  // an OSDI library hides every symbol but OSDI's own
   // The small-signal kernels (eval_small_signal, backend-lib hook): what a testbench's ac
   // or noise analysis asks of the device. Its `//!` lines name one.
   if ((o.emit == EmitKind::Executable || o.codegen.testbenchDevice) && c.root.valid()) {
@@ -98,12 +101,14 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     // runs the module as `vamsc --run` does, whatever the module does.
     if (!hasContributions(c.amir.modules[i]) && o.emit != EmitKind::Executable && !o.codegen.testbenchDevice) continue;
     in.analog = &c.amir.modules[i];
-    in.digital = library && !o.codegen.testbenchDevice && mixed::ownDigitalModel(c, std::string(c.strings.str(in.name())));   // a testbench runs the whole digital half
+    in.digital =
+        library && !o.codegen.testbenchDevice &&
+        mixed::ownDigitalModel(c, std::string(c.strings.str(in.name())));  // a testbench runs the whole digital half
     in.hir = &c.hir.modules[i];
-    {   // the device contract's per-unknown tables, as the interpreter's device has them
+    {  // the device contract's per-unknown tables, as the interpreter's device has them
       AmirDevice device(c, i);
       for (const DeviceUnknown& u : device.unknowns()) {
-        in.abstol.push_back(std::isinf(u.abstol) ? 1e-6 : u.abstol);   // (a net without a potential)
+        in.abstol.push_back(std::isinf(u.abstol) ? 1e-6 : u.abstol);  // (a net without a potential)
         in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
       }
       if (o.emit == EmitKind::Osdi) {
@@ -112,14 +117,19 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
         auto natureOf = [&](uint32_t net, bool potential) {
           ModelInput::Nature out;
           InternId d = net < hm.nets.size() ? hm.nets[net].discipline : InternId();
-          InternId nat = !d.valid() ? InternId() : potential ? c.pool.discipline(d).potential : c.pool.discipline(d).flow;
+          InternId nat = !d.valid()  ? InternId()
+                         : potential ? c.pool.discipline(d).potential
+                                     : c.pool.discipline(d).flow;
           if (!nat.valid()) return out;
           const InternPool::NatureKey k = c.pool.nature(nat);
-          auto str = [&](Symbol s) { return s.valid() ? std::string(c.strings.str(s)) : std::string(); };
+          auto str = [&](Symbol s) {
+            return s.valid() ? std::string(c.strings.str(s)) : std::string();
+          };
           out = {str(k.name), str(k.access), str(k.units), k.abstol.valid() ? c.pool.value(k.abstol).asReal() : 0.0};
           return out;
         };
-        for (uint32_t net = 0; net < am.nets.size(); ++net) in.unknownNature.push_back(natureOf(net, true)), in.residualNature.push_back(natureOf(net, false));
+        for (uint32_t net = 0; net < am.nets.size(); ++net)
+          in.unknownNature.push_back(natureOf(net, true)), in.residualNature.push_back(natureOf(net, false));
         for (const AmirModule::FlowBranch& f : am.flows) {
           const uint32_t net = f.pos != kNone32 ? f.pos : f.neg;
           in.unknownNature.push_back(natureOf(net, false)), in.residualNature.push_back(natureOf(net, true));
@@ -129,18 +139,21 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       std::vector<DeclMeta> rows;
       std::string why;
       if (device.declMeta(rows, why))
-        for (const DeclMeta& r : rows) in.meta.push_back(ModelInput::Meta{r.kind, r.name, r.desc, r.units, r.hasDesc, r.hasUnits});
+        for (const DeclMeta& r : rows)
+          in.meta.push_back(ModelInput::Meta{r.kind, r.name, r.desc, r.units, r.hasDesc, r.hasUnits});
     }
     models.push_back(in);
   }
   if (kernelDump) {
     for (const ModelInput& in : models)
-      if (std::string gap = printKernelDump(*in.analog, codegen, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
+      if (std::string gap = printKernelDump(*in.analog, codegen, c.strings, c.output);
+          !gap.empty())  // the kernels do not compile this module
         c.diags.report(DiagId::Unimplemented).arg(gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
     return;
   }
   if (models.empty()) {
-    if ((o.emit != EmitKind::None && !(library && c.mixed)) || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
+    if ((o.emit != EmitKind::None && !(library && c.mixed)) || !o.codegen.gpu.empty())
+      c.diags.report(DiagId::EmitNothing);
     return;
   }
   // --gpu: the modules that can be GPU kernels; the others are named, each construct once at
@@ -161,9 +174,13 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
         continue;
       }
       refused = true;
-      auto at = [&](const GpuGap& g) { return g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}; };
+      auto at = [&](const GpuGap& g) {
+        return g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{};
+      };
       auto d = c.diags.report(gpuOnly ? DiagId::GpuRefused : DiagId::GpuMissing, at(gaps[0]));
-      d.arg(c.strings.str(models[i].name())).arg(gpuGapText(gaps)).label("needs the run-time library, which a GPU does not have");
+      d.arg(c.strings.str(models[i].name()))
+          .arg(gpuGapText(gaps))
+          .label("needs the run-time library, which a GPU does not have");
       for (size_t g = 1; g < gaps.size(); ++g)
         if (gaps[g].origin) d.secondary(at(gaps[g]), "and " + gaps[g].what);
     }
@@ -176,7 +193,8 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       std::vector<ModelInput> kernels;
       for (size_t i : onGpu) kernels.push_back(models[i]);
       std::string error, ir;
-      std::string image = compileGpuImage(kernels, c.strings, codegen, o.codegen.gpu[0], c.target, irDump ? &ir : nullptr, error);
+      std::string image =
+          compileGpuImage(kernels, c.strings, codegen, o.codegen.gpu[0], c.target, irDump ? &ir : nullptr, error);
       if (!error.empty()) c.diags.report(DiagId::BackendFailed).arg(error);
       c.output += irDump ? ir : image;
       return;
@@ -189,18 +207,23 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   job->begin = irDump ? std::vector<size_t>{0, models.size()} : codegenUnits(models, c.strings, o.codegen.units);
   job->models = std::move(models);
   const size_t units = job->begin.size() - 1;
-  job->results.resize(units + (o.emit == EmitKind::None ? 0 : onGpu.size() * o.codegen.gpu.size()));   // then one object per GPU image
+  job->results.resize(
+      units + (o.emit == EmitKind::None ? 0 : onGpu.size() * o.codegen.gpu.size()));  // then one object per GPU image
   const IrDump dumpKind = !irDump ? IrDump::None : dumping(c, "llvm") ? IrDump::Emitted : IrDump::Optimized;
   WorkQueue own;
   WorkQueue& work = queue ? *queue : own;
   for (size_t k = units; k < job->results.size(); ++k)
-    work.add(WorkQueue::kFirst - 2, [&c, job, k, units, model = onGpu[(k - units) / o.codegen.gpu.size()], index = (k - units) % o.codegen.gpu.size()] {
-      job->results[k].code = compileGpuBlob(job->models[model], index, c.strings, job->codegen, job->codegen.gpu[index], c.target);
+    work.add(WorkQueue::kFirst - 2, [&c, job, k, units, model = onGpu[(k - units) / o.codegen.gpu.size()],
+                                     index = (k - units) % o.codegen.gpu.size()] {
+      job->results[k].code =
+          compileGpuBlob(job->models[model], index, c.strings, job->codegen, job->codegen.gpu[index], c.target);
     });
   for (size_t u = 0; u < units; ++u)
     work.add(WorkQueue::kFirst - 1, [&c, &work, job, u, dumpKind, wantObject = o.emit != EmitKind::None] {
       EmitJob::Unit& r = job->results[u];
-      r.code = compileModels(std::span<const ModelInput>(job->models).subspan(job->begin[u], job->begin[u + 1] - job->begin[u]), c.strings, job->codegen, c.target, dumpKind, wantObject);
+      r.code = compileModels(
+          std::span<const ModelInput>(job->models).subspan(job->begin[u], job->begin[u + 1] - job->begin[u]), c.strings,
+          job->codegen, c.target, dumpKind, wantObject);
       r.errors.resize(r.code.deferred.size());
       for (size_t k = 0; k < r.code.deferred.size(); ++k)
         work.add(r.code.deferred[k].weight, [job, &r, k] {
@@ -237,9 +260,11 @@ std::string statsReport(const Compilation& c) {
   std::string s;
   size_t source = c.root.valid() ? c.sm.text(c.root).size() : 0;
   auto row = [&](std::string_view what, size_t count, size_t bytes) {
-    s += std::format("  {:<22} {:>10}  {:>10} bytes  {:>6.1f} bytes each\n", what, count, bytes, count ? double(bytes) / double(count) : 0.0);
+    s += std::format("  {:<22} {:>10}  {:>10} bytes  {:>6.1f} bytes each\n", what, count, bytes,
+                     count ? double(bytes) / double(count) : 0.0);
   };
-  s += "table sizes for `" + (c.options.inputs.empty() ? std::string() : c.options.inputs[0]) + "` (" + std::to_string(source) + " bytes of source):\n";
+  s += "table sizes for `" + (c.options.inputs.empty() ? std::string() : c.options.inputs[0]) + "` (" +
+       std::to_string(source) + " bytes of source):\n";
   row("tokens", c.tokens.size(), c.tokens.toks.bytesUsed());
   row("syntax nodes", c.ast.size(), c.ast.bytesUsed());
   size_t exprs = 0, exprBytes = 0, insts = 0, instBytes = 0;
@@ -262,7 +287,9 @@ namespace {
 // The testbench of the source an executable is built from (see compileRegistry), if the
 // source has one and its module is the executable's top. `vamsc --run` decides the same
 // things in runTestbench (src/run/run.cpp).
-std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<Compilation>>& units, const std::string& top, const Options& options, const std::string& diagnostics) {
+std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<Compilation>>& units,
+                                             const std::string& top, const Options& options,
+                                             const std::string& diagnostics) {
   if (units.empty()) return std::nullopt;
   const Compilation& c = *units[0];
   if (!c.root.valid() || c.language == Language::Verilog || options.inputs.empty()) return std::nullopt;
@@ -271,7 +298,7 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   // as one point at t = 0 too; a source with only harness lines like `//! lrm` is run so).
   if (!text.starts_with("//!") && text.find("\n//!") == std::string_view::npos) return std::nullopt;
   auto parsedTb = parseTestbench(text);
-  size_t module = testbenchModule(c, parsedTb ? &*parsedTb : nullptr);   // as `vamsc --run` picks it
+  size_t module = testbenchModule(c, parsedTb ? &*parsedTb : nullptr);  // as `vamsc --run` picks it
   if (module == SIZE_MAX || c.strings.str(c.hir.modules[module].name) != top) return std::nullopt;
   TestbenchEmbed tb;
   tb.text = std::string(text);
@@ -287,7 +314,7 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   AmirDevice device(c, module);
   for (const DeviceUnknown& u : device.unknowns()) {
     tb.abstol.push_back(u.abstol);
-    tb.unknownNames.push_back({u.name, u.pos, u.neg});   // as the runner finds them (`I(<p>)` by "<p>")
+    tb.unknownNames.push_back({u.name, u.pos, u.neg});  // as the runner finds them (`I(<p>)` by "<p>")
     tb.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
   }
   if (std::string why; !device.chargeSites(tb.charges, why)) tb.charges.clear();
@@ -319,7 +346,7 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
       };
       for (const TbParam& p : parsed->params)
         if (!p.values.empty()) set(p.name, p.values[0]);
-      size_t rest = k;   // the last psweep column varies fastest, as in the runner
+      size_t rest = k;  // the last psweep column varies fastest, as in the runner
       std::vector<size_t> digit(parsed->psweeps.size());
       for (size_t col = parsed->psweeps.size(); col-- > 0;) {
         size_t n = std::max<size_t>(1, parsed->psweeps[col].values.size());
@@ -327,11 +354,12 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
         rest /= n;
       }
       for (size_t col = 0; col < parsed->psweeps.size(); ++col)
-        if (!parsed->psweeps[col].values.empty()) set(parsed->psweeps[col].name, parsed->psweeps[col].values[digit[col]]);
+        if (!parsed->psweeps[col].values.empty())
+          set(parsed->psweeps[col].name, parsed->psweeps[col].values[digit[col]]);
       std::string report;
       if (!device.bind(settings, report)) continue;
       for (const DeviceParam& p : device.params())
-        if (p.aliasOf.empty()) card.values.push_back(p.value);   // the parameters; aliases follow them in params()
+        if (p.aliasOf.empty()) card.values.push_back(p.value);  // the parameters; aliases follow them in params()
       tb.cards.push_back(std::move(card));
     }
   }
@@ -339,7 +367,8 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
 }
 // `//! psweep` of parameters the structure of the top module depends on: the module once more
 // for each combination of their values, as `vamsc --run` does it (src/run/run.cpp).
-bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& top, const Options& options, ThreadPool* pool, std::vector<std::string>& objects, std::string& err) {
+bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& top, const Options& options,
+                   ThreadPool* pool, std::vector<std::string>& objects, std::string& err) {
   size_t module = 0;
   while (c.strings.str(c.hir.modules[module].name) != top) ++module;
   const std::vector<std::string> names = structuralParams(c, module);
@@ -348,11 +377,13 @@ bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& 
     ShapeValues shape;
     for (const std::string& name : names)
       for (const auto& [set, value] : settings)
-        if (set == name && (shape.empty() || shape.back().first != name)) shape.emplace_back(name, value);
-        else if (set == name) shape.back().second = value;
+        if (set == name && (shape.empty() || shape.back().first != name))
+          shape.emplace_back(name, value);
+        else if (set == name)
+          shape.back().second = value;
     return shape;
   };
-  std::vector<std::pair<std::string, double>> first;   // what the module is compiled with already
+  std::vector<std::pair<std::string, double>> first;  // what the module is compiled with already
   if (auto parsed = parseTestbench(tb.text))
     for (const TbParam& p : parsed->params)
       if (!p.values.empty()) first.emplace_back(p.name, p.values[0]);
@@ -365,7 +396,8 @@ bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& 
     const ShapeValues shape = shapeOf(settings);
     if (std::ranges::contains(made, shape)) continue;
     if (made.size() == StructuredDevice::kMost) {
-      err += "vamsc: `//! psweep` asks for more than " + std::to_string(StructuredDevice::kMost) + " structures of module `" + top + "`\n";
+      err += "vamsc: `//! psweep` asks for more than " + std::to_string(StructuredDevice::kMost) +
+             " structures of module `" + top + "`\n";
       return false;
     }
     made.push_back(shape);
@@ -384,7 +416,8 @@ bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& 
     if (!s) continue;
     s->given = shape;
     s->suffix = one.codegen.symbolSuffix;
-    objects.insert(objects.end(), std::make_move_iterator(unit[0]->objects.begin()), std::make_move_iterator(unit[0]->objects.end()));
+    objects.insert(objects.end(), std::make_move_iterator(unit[0]->objects.begin()),
+                   std::make_move_iterator(unit[0]->objects.end()));
     tb.structures.push_back(std::move(*s));
   }
   return true;
@@ -396,23 +429,35 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
 
 // What the options ask of these inputs that cannot be done; parseArgs has looked at the options alone.
 std::string inputsError(const Options& o) {
-  const bool verilog = languageFor(o, o.inputs[0]) == Language::Verilog, output = o.run || o.emit != EmitKind::None || !o.codegen.gpu.empty();
-  if (o.emit == EmitKind::Osdi && o.codegen.freezeParams) return "--freeze-params cannot be combined with --emit=osdi: an OSDI model takes its parameters from the simulator's netlist";
-  if (verilog && !o.codegen.gpu.empty()) return "--gpu: `" + o.inputs[0] + "` is Verilog; GPU kernels are made of analog modules";
-  if (verilog && output && !o.runParams.empty()) return "--param sets a parameter of an analog module; `" + o.inputs[0] + "` is Verilog, whose top parameters a `defparam` or an instance sets";
-  if (verilog && !o.runTolerance.empty()) return "--tolerance controls the analog time step; `" + o.inputs[0] + "` is Verilog";
+  const bool verilog = languageFor(o, o.inputs[0]) == Language::Verilog,
+             output = o.run || o.emit != EmitKind::None || !o.codegen.gpu.empty();
+  if (o.emit == EmitKind::Osdi && o.codegen.freezeParams)
+    return "--freeze-params cannot be combined with --emit=osdi: an OSDI model takes its parameters from the "
+           "simulator's netlist";
+  if (verilog && !o.codegen.gpu.empty())
+    return "--gpu: `" + o.inputs[0] + "` is Verilog; GPU kernels are made of analog modules";
+  if (verilog && output && !o.runParams.empty())
+    return "--param sets a parameter of an analog module; `" + o.inputs[0] +
+           "` is Verilog, whose top parameters a `defparam` or an instance sets";
+  if (verilog && !o.runTolerance.empty())
+    return "--tolerance controls the analog time step; `" + o.inputs[0] + "` is Verilog";
   if (output)
     for (const std::string& input : o.inputs)
       if ((languageFor(o, input) == Language::Verilog) != verilog)
-        return "`" + (verilog ? o.inputs[0] : input) + "` is Verilog and `" + (verilog ? input : o.inputs[0]) + "` is not: a run or an output is made of one of them (-x verilog-ams compiles both as Verilog-AMS)";
-  if (std::ifstream file(o.vpiTestbench); !o.vpiTestbench.empty() && !file) return "--vpi-testbench=" + o.vpiTestbench + ": cannot open it";
+        return "`" + (verilog ? o.inputs[0] : input) + "` is Verilog and `" + (verilog ? input : o.inputs[0]) +
+               "` is not: a run or an output is made of one of them (-x verilog-ams compiles both as Verilog-AMS)";
+  if (std::ifstream file(o.vpiTestbench); !o.vpiTestbench.empty() && !file)
+    return "--vpi-testbench=" + o.vpiTestbench + ": cannot open it";
   std::error_code ignored;
   const std::filesystem::path directory = std::filesystem::path(o.output).parent_path();
-  if (!directory.empty() && !std::filesystem::is_directory(directory, ignored)) return "cannot write `" + o.output + "`: there is no directory `" + directory.string() + "`";
-  if (!o.output.empty() && std::filesystem::is_directory(o.output, ignored)) return "cannot write `" + o.output + "`: it is a directory";
+  if (!directory.empty() && !std::filesystem::is_directory(directory, ignored))
+    return "cannot write `" + o.output + "`: there is no directory `" + directory.string() + "`";
+  if (!o.output.empty() && std::filesystem::is_directory(o.output, ignored))
+    return "cannot write `" + o.output + "`: it is a directory";
   if (!o.output.empty())
     for (const std::string& input : o.inputs)
-      if (std::filesystem::equivalent(o.output, input, ignored)) return "`" + input + "` is an input, it cannot be the output (-o) as well";
+      if (std::filesystem::equivalent(o.output, input, ignored))
+        return "`" + input + "` is an input, it cannot be the output (-o) as well";
   return {};
 }
 }  // namespace
@@ -436,7 +481,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     return 0;
   }
   if (options.inputs.empty()) {
-    if (options.cache.stats) {   // `vamsc --cache-stats`: what the directory holds
+    if (options.cache.stats) {  // `vamsc --cache-stats`: what the directory holds
       std::string why;
       auto cache = be::ObjectCache::open(options.cache, why);
       out += cache ? cache->statsReport() : "object cache: none (" + why + ")\n";
@@ -480,7 +525,8 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   int status = compileInputs(with, pool.get(), out, err, stderrIsTerminal);
   if (cache)
     for (const std::string& m : cache->mismatches()) {
-      err += "vamsc: --cache-verify: " + m + ": the cache held something else than LLVM and the linker make now (replaced)\n";
+      err += "vamsc: --cache-verify: " + m +
+             ": the cache held something else than LLVM and the linker make now (replaced)\n";
       status = std::max(status, 1);
     }
   if (options.cache.stats) err += cache ? cache->statsReport() : "object cache: none (" + whyNoCache + ")\n";
@@ -495,12 +541,18 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
   // A check of Verilog is its elaboration by the digital simulator, which knows all of the
   // language; its files are one compilation unit. The analog forms are not made for it.
-  if (options.emit == EmitKind::None && options.codegen.gpu.empty() && static_cast<int>(options.stopAfter) > static_cast<int>(Stage::Parse)) {
+  if (options.emit == EmitKind::None && options.codegen.gpu.empty() &&
+      static_cast<int>(options.stopAfter) > static_cast<int>(Stage::Parse)) {
     Options verilog = options, others = options;
-    std::erase_if(verilog.inputs, [&](const std::string& input) { return languageFor(options, input) != Language::Verilog; });
-    std::erase_if(others.inputs, [&](const std::string& input) { return languageFor(options, input) == Language::Verilog; });
+    std::erase_if(verilog.inputs,
+                  [&](const std::string& input) { return languageFor(options, input) != Language::Verilog; });
+    std::erase_if(others.inputs,
+                  [&](const std::string& input) { return languageFor(options, input) == Language::Verilog; });
     if (!verilog.inputs.empty()) {
-      if (const std::string form = !options.dump.empty() ? "--dump=" + options.dump : !options.evalPoint.empty() ? "--eval" : ""; !form.empty()) {
+      if (const std::string form = !options.dump.empty()        ? "--dump=" + options.dump
+                                   : !options.evalPoint.empty() ? "--eval"
+                                                                : "";
+          !form.empty()) {
         err += "vamsc: " + form + ": this form exists for analog modules, `" + verilog.inputs[0] + "` is Verilog\n";
         return 2;
       }
@@ -510,7 +562,8 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       return others.inputs.empty() ? status : std::max(status, compileInputs(others, pool, out, err, stderrIsTerminal));
     }
   }
-  if (options.vpiAccess && options.emit == EmitKind::None && !loadVpiApplications(options, err)) return 1;   // a check: its system tasks are known
+  if (options.vpiAccess && options.emit == EmitKind::None && !loadVpiApplications(options, err))
+    return 1;  // a check: its system tasks are known
   // Every input is its own compilation unit with its own tables, so units share nothing
   // and can be compiled on separate threads: one queue takes every input's front end, and
   // from it their codegen units and LLVM modules (base/work_queue.h), so all threads are
@@ -525,12 +578,14 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
     units[i] = std::make_unique<Compilation>(one);
     runPipeline(*units[i], n == 1 ? pool : nullptr, n == 1 ? nullptr : &queue);
   };
-  if (options.vpiAccess && options.emit == EmitKind::Executable) return buildVpiProgram(options, pool, out, err, stderrIsTerminal);
+  if (options.vpiAccess && options.emit == EmitKind::Executable)
+    return buildVpiProgram(options, pool, out, err, stderrIsTerminal);
   // `--emit=exe` of a Verilog design: compiled from what the digital simulator binds
   // (src/backend/digital_exe.cpp, backend-digital hook).
   if (options.emit == EmitKind::Executable && languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalExecutable(options, out, err, stderrIsTerminal);
-  if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) && languageFor(options, options.inputs[0]) == Language::Verilog)
+  if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) &&
+      languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalLibrary(options, out, err, stderrIsTerminal);
   if (options.emit == EmitKind::Osdi && languageFor(options, options.inputs[0]) == Language::Verilog) {
     err += "error[VA0902]: an OSDI device from a Verilog design is not implemented yet: OSDI has no digital half\n";
@@ -547,8 +602,9 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
 
   bool failed = false;
   std::string emitted;
-  std::string diagnosticsOnly;   // what an executable's testbench embeds: the diagnostics, not --time or --stats (reproducible builds)
-  for (size_t i = 0; i < n; ++i) {   // results are reported in input order
+  std::string
+      diagnosticsOnly;  // what an executable's testbench embeds: the diagnostics, not --time or --stats (reproducible builds)
+  for (size_t i = 0; i < n; ++i) {  // results are reported in input order
     Compilation& c = *units[i];
     size_t before = err.size();
     renderCompilationDiagnostics(c, render, true, err);
@@ -568,7 +624,8 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
         total += c.stageMs[s];
         err += std::format("  {:<6} {:>9.3f} ms\n", kStageNames[s], c.stageMs[s]);
       }
-      err += std::format("  total  {:>9.3f} ms   {} lines   {:.0f} lines/s\n", total, lines, total > 0 ? lines / (total / 1000.0) : 0.0);
+      err += std::format("  total  {:>9.3f} ms   {} lines   {:.0f} lines/s\n", total, lines,
+                         total > 0 ? lines / (total / 1000.0) : 0.0);
     }
     if (options.stats) err += statsReport(c);
   }
@@ -584,31 +641,37 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       Compilation& c = *units[i];
       for (std::string& o : c.objects) objects.push_back(std::move(o));
       names.insert(names.end(), c.modelNames.begin(), c.modelNames.end());
-      for (const InstanceNode& node : c.elab.nodes)   // default top: the first elaborated root that has generated code
-        if (top.empty() && node.parent == kNone32 && std::ranges::contains(c.modelNames, std::string(c.strings.str(node.moduleName))))
+      for (const InstanceNode& node : c.elab.nodes)  // default top: the first elaborated root that has generated code
+        if (top.empty() && node.parent == kNone32 &&
+            std::ranges::contains(c.modelNames, std::string(c.strings.str(node.moduleName))))
           top = c.strings.str(node.moduleName);
     }
     // A split Verilog-AMS design without analog modules: the digital half is the program
     // (src/backend/digital_exe.cpp, backend-digital hook).
-    if (options.emit == EmitKind::Executable && n == 1 && mixedDigitalOnly(*units[0])) return buildMixedDigitalOnly(*units[0], options, err, err);
+    if (options.emit == EmitKind::Executable && n == 1 && mixedDigitalOnly(*units[0]))
+      return buildMixedDigitalOnly(*units[0], options, err, err);
     const bool library = options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib;
     // A source with a testbench: its module is the last elaborated root (as for `--run`),
     // and that is the executable's top unless --top says otherwise (and the analog half a
     // shared library's digital half links to).
     const bool libraryMixed = library && n == 1 && mixedWithDigital(*units[0]);
-    if ((options.emit == EmitKind::Executable || libraryMixed) && options.top.empty() && !units.empty() && units[0]->root.valid()) {
+    if ((options.emit == EmitKind::Executable || libraryMixed) && options.top.empty() && !units.empty() &&
+        units[0]->root.valid()) {
       const Compilation& c = *units[0];
       std::string_view text = c.sm.text(c.root);
       if (text.starts_with("//!") || text.find("\n//!") != std::string_view::npos) {
         auto parsedTb = parseTestbench(text);
-        size_t module = testbenchModule(c, parsedTb ? &*parsedTb : nullptr);   // as `vamsc --run` picks it
-        if (module != SIZE_MAX && std::ranges::contains(names, std::string(c.strings.str(c.hir.modules[module].name)))) top = c.strings.str(c.hir.modules[module].name);
+        size_t module = testbenchModule(c, parsedTb ? &*parsedTb : nullptr);  // as `vamsc --run` picks it
+        if (module != SIZE_MAX && std::ranges::contains(names, std::string(c.strings.str(c.hir.modules[module].name))))
+          top = c.strings.str(c.hir.modules[module].name);
         else
           for (const InstanceNode& node : c.elab.nodes)
-            if (node.parent == kNone32 && std::ranges::contains(names, std::string(c.strings.str(node.moduleName)))) top = c.strings.str(node.moduleName);
+            if (node.parent == kNone32 && std::ranges::contains(names, std::string(c.strings.str(node.moduleName))))
+              top = c.strings.str(node.moduleName);
       }
     }
-    if (std::vector<std::string> sorted = names; options.emit != EmitKind::Executable) {   // a library shows its models by name
+    if (std::vector<std::string> sorted = names;
+        options.emit != EmitKind::Executable) {  // a library shows its models by name
       std::ranges::sort(sorted);
       if (const auto twice = std::ranges::adjacent_find(sorted); twice != sorted.end()) {
         err += "vamsc: two inputs define the module `" + *twice + "`: a library holds one of a name\n";
@@ -616,7 +679,7 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       }
     }
     TargetInfo target = units[0]->target;
-    if (target.triple.empty()) {   // a design without analog modules: nothing asked for it yet
+    if (target.triple.empty()) {  // a design without analog modules: nothing asked for it yet
       auto t = resolveTarget(options.codegen);
       if (!t) {
         err += "vamsc: " + t.error() + "\n";
@@ -625,13 +688,17 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       target = *t;
     }
     if (options.emit == EmitKind::Executable && !std::ranges::contains(names, top)) {
-      err += "vamsc: " + (top.empty() ? std::string("no module with analog contributions or digital processes to build an executable from") : "`--top=" + top + "` is not such a module of the input") + "\n";
+      err += "vamsc: " +
+             (top.empty()
+                  ? std::string("no module with analog contributions or digital processes to build an executable from")
+                  : "`--top=" + top + "` is not such a module of the input") +
+             "\n";
       return 1;
     }
     CodegenOptions codegen = options.codegen;
     codegen.emit = options.emit;
     ObjectCode registry;
-    if (options.emit == EmitKind::Osdi) {   // the exported OSDI symbols: one descriptor per analog module of every input
+    if (options.emit == EmitKind::Osdi) {  // the exported OSDI symbols: one descriptor per analog module of every input
       std::vector<OsdiModel> osdi;
       for (size_t i = 0; i < n; ++i) osdi.insert(osdi.end(), units[i]->osdiModels.begin(), units[i]->osdiModels.end());
       registry = compileOsdiRegistry(osdi, codegen, target);
@@ -641,11 +708,14 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       // as the interpreter's device has them, and what the compiler printed.
       std::optional<TestbenchEmbed> tb;
       if (options.emit == EmitKind::Executable) tb = testbenchEmbed(units, top, options, diagnosticsOnly);
-      if (tb && !mixedWithDigital(*units[0]) && !addStructures(*tb, *units[0], top, options, pool, objects, err)) return 1;
+      if (tb && !mixedWithDigital(*units[0]) && !addStructures(*tb, *units[0], top, options, pool, objects, err))
+        return 1;
       // The digital half of a split mixed-signal design (src/backend/digital_exe.cpp, backend-digital hook).
-      if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, tb->mixed, objects, err)) return 1;
-      TestbenchEmbed::Mixed half;   // a shared library's (vams_library_mixed)
-      auto refuse = [&](const Compilation& c, DiagId id, const std::string& what) {   // the diagnostics of the units are printed already
+      if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, tb->mixed, objects, err))
+        return 1;
+      TestbenchEmbed::Mixed half;  // a shared library's (vams_library_mixed)
+      auto refuse = [&](const Compilation& c, DiagId id,
+                        const std::string& what) {  // the diagnostics of the units are printed already
         DiagSink sink;
         if (auto d = sink.report(id); !what.empty()) d.arg(what);
         renderDiagnostics(sink.all(), DiagContext{c.sm, &c.tokens}, render, err);
@@ -658,11 +728,16 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
         if (!c.mixed) continue;
         for (const std::string& name : c.modelNames) {
           if (options.codegen.testbenchDevice || !mixed::sharesDigital(c, name) || (n == 1 && name == top)) continue;
-          if (mixed::connectModule(c, name) || (n == 1 && !options.top.empty())) {   // without its digital half it is no model
+          if (mixed::connectModule(c, name) ||
+              (n == 1 && !options.top.empty())) {  // without its digital half it is no model
             std::erase(names, name);
             continue;
           }
-          return refuse(c, DiagId::Unimplemented, "a library with the digital half of `" + name + "`: a library holds one module that shares signals with its digital half, from one input (--top=" + name + " chooses it)");
+          return refuse(
+              c, DiagId::Unimplemented,
+              "a library with the digital half of `" + name +
+                  "`: a library holds one module that shares signals with its digital half, from one input (--top=" +
+                  name + " chooses it)");
         }
         if (!options.codegen.testbenchDevice || mixedDigitalOnly(c))
           if (!addDigitalModels(c, options, names, objects, err)) return 1;
@@ -674,7 +749,8 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       }
       if (wholeHalf && !addMixedDigital(*units[0], options, top, half, objects, err)) return 1;
       if (library && names.empty()) return refuse(*units[0], DiagId::EmitNothing, "");
-      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr, &half);
+      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target,
+                                 tb ? &*tb : nullptr, &half);
     }
     if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {
       err += "vamsc: " + error + "\n";
@@ -689,7 +765,7 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   } else if (!options.output.empty() && !failed) {
     std::ofstream file(options.output, std::ios::binary);
     file << emitted;
-    file.close();   // a full disk shows here
+    file.close();  // a full disk shows here
     if (!file) {
       err += "vamsc: cannot write `" + options.output + "`\n";
       return 2;

@@ -21,13 +21,13 @@
 namespace vams {
 
 struct BuildResult {
-  std::string output;        // what --dump asked for
-  std::string diagnostics;   // rendered
+  std::string output;       // what --dump asked for
+  std::string diagnostics;  // rendered
   uint32_t errors = 0, warnings = 0;
-  bool hierarchy = false;    // parsed only: the unit needs flattening or the mixed-signal split
+  bool hierarchy = false;  // parsed only: the unit needs flattening or the mixed-signal split
   double ms = 0;
-  QueryDb::Stats stats;      // which queries ran, which were reused
-  std::string ranSummary() const;      // e.g. "tokens ast module_hir(2) module_amir"
+  QueryDb::Stats stats;            // which queries ran, which were reused
+  std::string ranSummary() const;  // e.g. "tokens ast module_hir(2) module_amir"
   uint32_t executed(QueryKind k) const { return stats.executed[idx(k)]; }
   uint32_t reused(QueryKind k) const { return stats.reused[idx(k)]; }
   uint32_t totalExecuted() const;
@@ -63,8 +63,8 @@ class Watcher {
   struct Build {
     BuildResult front;
     std::string output, diagnostics;
-    int status = 0;          // as the exit code of a batch compile
-    bool compiled = false;   // the batch compile ran
+    int status = 0;         // as the exit code of a batch compile
+    bool compiled = false;  // the batch compile ran
   };
   Build build();
   bool refreshFromDisk();
@@ -72,7 +72,7 @@ class Watcher {
  private:
   Options options_;
   RenderOptions render_;
-  std::vector<std::unique_ptr<IncrementalSession>> sessions_;   // one per input
+  std::vector<std::unique_ptr<IncrementalSession>> sessions_;  // one per input
 };
 
 // --watch: rebuild whenever an input file changes, until interrupted.

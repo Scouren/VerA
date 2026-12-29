@@ -17,8 +17,10 @@ int main(int argc, char** argv) {
     return 2;
   }
 #ifdef VAMS_STDLIB_DIR
-  options->includeDirs.push_back(VAMS_STDLIB_DIR);   // searched last: disciplines.vams, constants.vams
+  options->includeDirs.push_back(VAMS_STDLIB_DIR);  // searched last: disciplines.vams, constants.vams
   options->args.push_back("-I" VAMS_STDLIB_DIR);
 #endif
-  return vams::runCommand([&](std::string& out, std::string& err, bool terminal) { return vams::runCompiler(*options, out, err, terminal); });
+  return vams::runCommand([&](std::string& out, std::string& err, bool terminal) {
+    return vams::runCompiler(*options, out, err, terminal);
+  });
 }

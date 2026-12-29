@@ -75,7 +75,7 @@ Options optionsFor(const std::string& name, std::string source) {
   o.hasSourceText = true;
   o.sourceText = std::move(source);
   o.includeDirs = {VAMS_STDLIB_DIR};
-  o.passes.verifyResult = false;   // what a development build checks is not what is counted
+  o.passes.verifyResult = false;  // what a development build checks is not what is counted
   return o;
 }
 
@@ -127,8 +127,10 @@ bool countScale(const std::string& shape, size_t n, bool kernels) {
   for (size_t parts : {n, 4 * n}) {
     const std::string name = std::string(kScale) + shape + "/" + (parts == n ? "1" : "4");
     Options o = optionsFor(shape + ".vams", scaleSource(shape, parts));
-    if (kernels) o.dump = "llvm";
-    else o.stopAfter = Stage::Opt;
+    if (kernels)
+      o.dump = "llvm";
+    else
+      o.stopAfter = Stage::Opt;
     Compilation c(o);
     Section s(name);
     s.begin();
@@ -147,9 +149,10 @@ bool linear(std::map<std::string, double>& counts) {
       ++at;
       continue;
     }
-    const auto four = std::next(at);   // ".../1", ".../4"
+    const auto four = std::next(at);  // ".../1", ".../4"
     const double ratio = four->second / at->second;
-    std::cout << std::format("{}: {:.0f} for four times {:.0f}, {:.1f} times\n", at->first.substr(0, at->first.size() - 2), four->second, at->second, ratio);
+    std::cout << std::format("{}: {:.0f} for four times {:.0f}, {:.1f} times\n",
+                             at->first.substr(0, at->first.size() - 2), four->second, at->second, ratio);
     if (ratio > 5.0) worse += "  " + at->first + "\n";
     at = counts.erase(at, std::next(four));
   }
@@ -185,7 +188,9 @@ bool osdiCounts(const fs::path& from, Counts& counts, std::string& skipped) {
   for (const auto& entry : fs::directory_iterator(from)) {
     const std::string stem = entry.path().stem().string(), library = (to / (stem + ".osdi")).string();
     std::string out, err;
-    auto options = parseArgs(std::vector<std::string>{"--emit=osdi", "--target-cpu=x86-64-v3", "--no-cache", "-j1", "-w", "-I", VAMS_STDLIB_DIR, "-o", library, entry.path().string()});
+    auto options =
+        parseArgs(std::vector<std::string>{"--emit=osdi", "--target-cpu=x86-64-v3", "--no-cache", "-j1", "-w", "-I",
+                                           VAMS_STDLIB_DIR, "-o", library, entry.path().string()});
     if (!options || runCompiler(*options, out, err) != 0) {
       ok = failed("osdi/" + stem, options ? err : options.error());
       continue;
@@ -195,12 +200,15 @@ bool osdiCounts(const fs::path& from, Counts& counts, std::string& skipped) {
     if (child == 0) {
       if (ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) != 0) _exit(3);
       std::string why;
-      raise(SIGUSR1), raise(SIGUSR1);   // what the marks themselves take
-      const bool done = osdiIterates(library, kIterates, [](const char*, const std::function<void()>& run) {
-        raise(SIGUSR1);
-        run();
-        raise(SIGUSR1);
-      }, why);
+      raise(SIGUSR1), raise(SIGUSR1);  // what the marks themselves take
+      const bool done = osdiIterates(
+          library, kIterates,
+          [](const char*, const std::function<void()>& run) {
+            raise(SIGUSR1);
+            run();
+            raise(SIGUSR1);
+          },
+          why);
       if (!done) std::cerr << "vamsc-bench: osdi/" << stem << ": " << why << "\n";
       _exit(done ? 0 : 1);
     }
@@ -211,7 +219,9 @@ bool osdiCounts(const fs::path& from, Counts& counts, std::string& skipped) {
       if (signal == SIGUSR1) ++marks;
       const bool counting = (marks & 1) != 0 && size_t(marks) / 2 < std::size(steps);
       if (counting) ++steps[marks / 2];
-      if (ptrace(counting ? PTRACE_SINGLESTEP : PTRACE_CONT, child, nullptr, signal == SIGUSR1 || signal == SIGTRAP ? 0 : signal) != 0) break;
+      if (ptrace(counting ? PTRACE_SINGLESTEP : PTRACE_CONT, child, nullptr,
+                 signal == SIGUSR1 || signal == SIGTRAP ? 0 : signal) != 0)
+        break;
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 3) {
       skipped = "instructions per OSDI iterate (this process may not trace another)";
@@ -221,7 +231,8 @@ bool osdiCounts(const fs::path& from, Counts& counts, std::string& skipped) {
       ok = failed("osdi/" + stem, "the counted run failed");
       continue;
     }
-    for (size_t k = 0; k < std::size(kKinds); ++k) counts["osdi/" + stem + "/" + kKinds[k]] = double(steps[k + 1] - steps[0]) / kIterates;
+    for (size_t k = 0; k < std::size(kKinds); ++k)
+      counts["osdi/" + stem + "/" + kKinds[k]] = double(steps[k + 1] - steps[0]) / kIterates;
   }
   std::error_code ignored;
   fs::remove_all(to, ignored);
@@ -259,13 +270,14 @@ bool irCounts(const std::string& dir, Counts& counts) {
     text << in.rdbuf();
     sources.emplace_back(entry.path(), text.str());
   }
-  sources.emplace_back("ladder200.va", ladderSource(200));   // a hierarchy: its instances share their kernels (src/backend/reroll.h)
+  sources.emplace_back("ladder200.va",
+                       ladderSource(200));  // a hierarchy: its instances share their kernels (src/backend/reroll.h)
   std::ranges::sort(sources);
   for (const auto& [path, text] : sources)
     for (const char* dump : {"llvm", "llvm-opt"}) {
       Options o = optionsFor(path.filename().string(), text);
       o.dump = dump;
-      o.codegen.cpu = "x86-64-v3";   // the same code on every machine
+      o.codegen.cpu = "x86-64-v3";  // the same code on every machine
       Compilation c(o);
       runPipeline(c, nullptr);
       if (c.diags.hasErrors()) {
@@ -307,22 +319,28 @@ bool processCounts(const std::string& self, Counts& counts, std::string& skipped
   fs::create_directories(dir);
   const std::string log = (dir / "log").string();
   std::string command = "'" + self + "' --count";
-  if (instructions) command = "valgrind --tool=callgrind --callgrind-out-file='" + (dir / "out").string() + "' " + command;
+  if (instructions)
+    command = "valgrind --tool=callgrind --callgrind-out-file='" + (dir / "out").string() + "' " + command;
   std::istringstream lines(runCommand(command + " 2>'" + log + "'", status));
   std::string name;
   for (double n; lines >> name >> n;) counts["allocations " + name] = n;
   bool ok = status == 0;
-  if (!ok) std::cerr << "vamsc-bench: the counted run failed: " << command << "\n" << std::ifstream(log).rdbuf() << "\n";
+  if (!ok)
+    std::cerr << "vamsc-bench: the counted run failed: " << command << "\n" << std::ifstream(log).rdbuf() << "\n";
   // One file per section: `desc: Trigger: Client Request: <name>` and `totals: <n>`.
   for (const auto& entry : fs::directory_iterator(dir)) {
     std::ifstream in(entry.path());
     std::string line, section;
     double total = 0;
     while (std::getline(in, line)) {
-      constexpr std::string_view kDesc = "desc: Trigger: Client Request: ", kTotals = "totals: ", kSummary = "summary: ";
-      if (line.starts_with(kDesc)) section = line.substr(kDesc.size());
-      else if (line.starts_with(kTotals)) total = std::stod(line.substr(kTotals.size()));
-      else if (line.starts_with(kSummary)) total = std::stod(line.substr(kSummary.size()));
+      constexpr std::string_view kDesc = "desc: Trigger: Client Request: ", kTotals = "totals: ",
+                                 kSummary = "summary: ";
+      if (line.starts_with(kDesc))
+        section = line.substr(kDesc.size());
+      else if (line.starts_with(kTotals))
+        total = std::stod(line.substr(kTotals.size()));
+      else if (line.starts_with(kSummary))
+        total = std::stod(line.substr(kSummary.size()));
     }
     if (!section.empty()) counts["instructions " + section] = total;
   }
@@ -331,7 +349,8 @@ bool processCounts(const std::string& self, Counts& counts, std::string& skipped
 }
 
 std::string describe(const std::string& name, double was, double now) {
-  return std::format("  {:<58} {:>12.0f} -> {:>12.0f}  {:+.1f} %\n", name, was, now, was > 0 ? (now - was) / was * 100 : 100.0);
+  return std::format("  {:<58} {:>12.0f} -> {:>12.0f}  {:+.1f} %\n", name, was, now,
+                     was > 0 ? (now - was) / was * 100 : 100.0);
 }
 
 // Compares with (or writes) one baseline file. True when nothing regressed.
@@ -351,14 +370,15 @@ bool judge(const GateOptions& o, const std::string& file, const std::string& wha
   }
   Counts baseline;
   for (std::string line; std::getline(in, line);)
-    if (size_t space = line.rfind(' '); !line.starts_with("#") && space != std::string::npos) baseline[line.substr(0, space)] = std::stod(line.substr(space + 1));
+    if (size_t space = line.rfind(' '); !line.starts_with("#") && space != std::string::npos)
+      baseline[line.substr(0, space)] = std::stod(line.substr(space + 1));
   std::string worse, better, changed;
   size_t compared = 0;
   double sum = 0;
   for (const auto& [name, was] : baseline) {
     auto now = counts.find(name);
     if (now == counts.end()) {
-      if (!name.starts_with("instructions ")) changed += "  gone: " + name + "\n";   // (valgrind may be missing here)
+      if (!name.starts_with("instructions ")) changed += "  gone: " + name + "\n";  // (valgrind may be missing here)
       continue;
     }
     ++compared;
@@ -370,8 +390,11 @@ bool judge(const GateOptions& o, const std::string& file, const std::string& wha
   }
   for (const auto& [name, n] : counts)
     if (!baseline.count(name)) changed += "  new:  " + name + "\n";
-  std::cout << std::format("{}: {} counts against {}, {:+.2f} % on average\n", what, compared, fs::path(file).filename().string(), compared ? (std::exp(sum / double(compared)) - 1) * 100 : 0.0);
-  if (!better.empty()) std::cout << "better by more than " << o.maxRegression << " % (record it: --write-baseline):\n" << better;
+  std::cout << std::format("{}: {} counts against {}, {:+.2f} % on average\n", what, compared,
+                           fs::path(file).filename().string(),
+                           compared ? (std::exp(sum / double(compared)) - 1) * 100 : 0.0);
+  if (!better.empty())
+    std::cout << "better by more than " << o.maxRegression << " % (record it: --write-baseline):\n" << better;
   if (!changed.empty()) std::cout << "not the same set of counts (--write-baseline):\n" << changed;
   if (!worse.empty()) std::cout << "REGRESSION, more than " << o.maxRegression << " %:\n" << worse;
   return worse.empty();
@@ -387,7 +410,8 @@ int countWorkloads() {
   ok &= countStages("tree", "tree.va", treeSource(8, 3));
   ok &= countStages("spice", "spice.va", spiceSource(300));
   ok &= countStages("mixed", "mixed.vams", mixedSource(200));
-  ok &= countStages("mixed800", "mixed800.vams", mixedSource(800));   // four times as many: about four times the counts, or something is quadratic
+  ok &= countStages("mixed800", "mixed800.vams",
+                    mixedSource(800));  // four times as many: about four times the counts, or something is quadratic
   ok &= countScale("conditions", 250, true) && countScale("sources", 250, true);
   ok &= countScale("array", 1000, false) && countScale("tops", 500, false);
   ok &= countRun("mixed", "mixed.vams", mixedSource(20));
@@ -407,8 +431,10 @@ int runGate(const GateOptions& o, const std::string& self) {
   if (!untraced.empty()) std::cout << "skipped: " << untraced << "\n";
   if (!skipped.empty()) std::cout << "skipped: " << skipped << "\n";
   ok &= linear(process);
-  ok &= judge(o, o.dir + "/counts-" + VAMS_BUILD_TYPE + "-" + kCompiler + ".txt", "instructions and allocations per stage", process);
-  ok &= judge(o, o.dir + "/osdi-" + VAMS_BUILD_TYPE + "-llvm" + std::to_string(llvm) + ".txt", "instructions per OSDI iterate", osdi);
+  ok &= judge(o, o.dir + "/counts-" + VAMS_BUILD_TYPE + "-" + kCompiler + ".txt",
+              "instructions and allocations per stage", process);
+  ok &= judge(o, o.dir + "/osdi-" + VAMS_BUILD_TYPE + "-llvm" + std::to_string(llvm) + ".txt",
+              "instructions per OSDI iterate", osdi);
   ok &= judge(o, o.dir + "/ir-llvm" + std::to_string(llvm) + ".txt", "LLVM instructions per kernel", ir);
   return ok ? 0 : 1;
 }

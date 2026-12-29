@@ -11,10 +11,10 @@ namespace vams::rtlil {
 using elab::Sys;
 
 namespace {
-constexpr uint32_t kMaxIterations = 1u << 22;       // of a loop whose condition is constant
-constexpr uint32_t kMaxGuarded = 4096;              // ... of one whose condition is a signal
+constexpr uint32_t kMaxIterations = 1u << 22;  // of a loop whose condition is constant
+constexpr uint32_t kMaxGuarded = 4096;         // ... of one whose condition is a signal
 constexpr uint32_t kMaxCallDepth = 2000;
-constexpr uint32_t kLoopScope = kNone32 - 1;        // a Target no `disable` names
+constexpr uint32_t kLoopScope = kNone32 - 1;  // a Target no `disable` names
 }  // namespace
 
 // ---- compiling: names bound once, however often a loop runs -----------------------------------
@@ -36,7 +36,8 @@ uint32_t ModuleGen::compile(uint32_t scope, uint32_t node) {
       const std::string_view name = sim.tokText(sim.ast.mainToken(NodeId(s)));
       if (name != "full_case" && name != "parallel_case") continue;
       elab::Value v;
-      if (sim.ast.lhs(NodeId(s)) && sim.constValue(scope, sim.ast.lhs(NodeId(s)), v, true) && !v.isReal && v.v.isZero()) continue;
+      if (sim.ast.lhs(NodeId(s)) && sim.constValue(scope, sim.ast.lhs(NodeId(s)), v, true) && !v.isReal && v.v.isZero())
+        continue;
       flags |= name == "full_case" ? 4 : 8;
     }
     node = sim.ast.rhs(NodeId(node));
@@ -49,15 +50,16 @@ uint32_t ModuleGen::compile(uint32_t scope, uint32_t node) {
     return static_cast<uint32_t>(stmts.size() - 1);
   };
   switch (sim.kind(node)) {
-    case NodeKind::ParBlock:
-      return unsupported(scope, node, "a `fork` ... `join` block");
+    case NodeKind::ParBlock: return unsupported(scope, node, "a `fork` ... `join` block");
     case NodeKind::Block: {
       auto found = sim.blockScopes.find((uint64_t(scope) << 32) | node);
       const uint32_t inner = found != sim.blockScopes.end() ? found->second : scope;
       std::vector<uint32_t> body{0};
       for (uint32_t c : ast.list(NodeId(node))) {
         const NodeKind k = sim.kind(sim.unwrap(c));
-        if (k == NodeKind::Label || k == NodeKind::WireDecl || k == NodeKind::VarDecl || k == NodeKind::EventDecl || k == NodeKind::ParamGroup) continue;
+        if (k == NodeKind::Label || k == NodeKind::WireDecl || k == NodeKind::VarDecl || k == NodeKind::EventDecl ||
+            k == NodeKind::ParamGroup)
+          continue;
         if (uint32_t x = compile(inner, c)) {
           body.push_back(x);
           s.leaves = s.leaves || stmts[x].leaves;
@@ -86,8 +88,7 @@ uint32_t ModuleGen::compile(uint32_t scope, uint32_t node) {
       s.leaves = stmts[s.b].leaves || stmts[s.c].leaves;
       return done();
     }
-    case NodeKind::Case:
-      return compileCase(scope, node, flags);
+    case NodeKind::Case: return compileCase(scope, node, flags);
     case NodeKind::For: {
       const std::span<const uint32_t> parts = ast.list(NodeId(node));
       if (parts.size() != 4) return 0;
@@ -123,7 +124,8 @@ uint32_t ModuleGen::compile(uint32_t scope, uint32_t node) {
     case NodeKind::EventStmt: return unsupported(scope, node, "an event control (`@`) inside a process");
     case NodeKind::Wait: return unsupported(scope, node, "a `wait` statement");
     case NodeKind::EventTrigger: return unsupported(scope, node, "an event trigger (`->`)");
-    case NodeKind::ProcAssign: return unsupported(scope, node, "a procedural continuous assignment (`assign` in a process)");
+    case NodeKind::ProcAssign:
+      return unsupported(scope, node, "a procedural continuous assignment (`assign` in a process)");
     case NodeKind::Deassign: return unsupported(scope, node, "`deassign`");
     case NodeKind::Force: return unsupported(scope, node, "`force`");
     case NodeKind::Release: return unsupported(scope, node, "`release`");
@@ -133,7 +135,8 @@ uint32_t ModuleGen::compile(uint32_t scope, uint32_t node) {
       s.flags = sim.kind(node) == NodeKind::NonBlockingAssign ? 1 : 0;
       uint32_t rhs = ast.rhs(NodeId(node));
       if (sim.kind(rhs) == NodeKind::IntraAssign) {
-        if (sim.kind(ast.lhs(NodeId(rhs))) != NodeKind::Delay) return unsupported(scope, node, "an event control inside an assignment");
+        if (sim.kind(ast.lhs(NodeId(rhs))) != NodeKind::Delay)
+          return unsupported(scope, node, "an event control inside an assignment");
         ignored(rhs, "the delay of an assignment in a process");
         rhs = ast.rhs(NodeId(rhs));
       }
@@ -151,10 +154,8 @@ uint32_t ModuleGen::compile(uint32_t scope, uint32_t node) {
       s.leaves = true;
       return done();
     }
-    case NodeKind::TaskEnable:
-      return compileCall(scope, node);
-    default:
-      return unsupported(scope, node, "this statement");
+    case NodeKind::TaskEnable: return compileCall(scope, node);
+    default: return unsupported(scope, node, "this statement");
   }
 }
 
@@ -233,9 +234,11 @@ uint32_t ModuleGen::compileCall(uint32_t scope, uint32_t node) {
       return static_cast<uint32_t>(stmts.size() - 1);
     }
     // What only prints, dumps or ends a run is not part of the circuit; what computes is refused.
-    for (std::string_view computes : {"$swrite", "$sformat", "$q_", "$async$", "$sync$", "$deposit", "$reset", "$save", "$incsave", "$restart", "$getpattern"})
+    for (std::string_view computes : {"$swrite", "$sformat", "$q_", "$async$", "$sync$", "$deposit", "$reset", "$save",
+                                      "$incsave", "$restart", "$getpattern"})
       if (name.starts_with(computes)) return unsupported(scope, node, "the system task `" + name + "`");
-    if (elab::sysTaskId(name) == kNone32) return unsupported(scope, node, "the system function `" + name + "` called as a task");
+    if (elab::sysTaskId(name) == kNone32)
+      return unsupported(scope, node, "the system function `" + name + "` called as a task");
     ignored(node, "`" + name + "`");
     return 0;
   }
@@ -247,13 +250,16 @@ uint32_t ModuleGen::compileCall(uint32_t scope, uint32_t node) {
   } else {
     ent = sim.lookupLexical(scope, sim.tokSym(nameTok), nullptr);
   }
-  if (ent.kind != elab::Entity::Task) return 0;   // reported by the elaboration
+  if (ent.kind != elab::Entity::Task) return 0;  // reported by the elaboration
   const elab::Routine r = sim.routines[ent.id];
   std::vector<uint32_t> ins{0}, outs{0};
   for (size_t i = 0; i < args.size() && i < r.ports.size(); ++i) {
     if (decl(r.ports[i]).kind == ObjKind::Real) return unsupported(scope, node, "a task with a real argument");
-    if (r.portDirs[i] == PortDir::Input || r.portDirs[i] == PortDir::Inout) ins.push_back(r.ports[i]), ins.push_back(sim.bindAssignRhs(scope, args[i], decl(r.ports[i]).width, false)), ++ins[0];
-    if (r.portDirs[i] == PortDir::Output || r.portDirs[i] == PortDir::Inout) outs.push_back(r.ports[i]), outs.push_back(sim.bindLval(scope, args[i], false, true)), ++outs[0];
+    if (r.portDirs[i] == PortDir::Input || r.portDirs[i] == PortDir::Inout)
+      ins.push_back(r.ports[i]), ins.push_back(sim.bindAssignRhs(scope, args[i], decl(r.ports[i]).width, false)),
+          ++ins[0];
+    if (r.portDirs[i] == PortDir::Output || r.portDirs[i] == PortDir::Inout)
+      outs.push_back(r.ports[i]), outs.push_back(sim.bindLval(scope, args[i], false, true)), ++outs[0];
   }
   s.kind = Stmt::Call;
   s.a = ent.id;
@@ -274,14 +280,16 @@ uint32_t ModuleGen::routine(uint32_t id) {
 }
 
 // The variables of the module a statement assigns, by `=` and by `<=`.
-void ModuleGen::assignedIn(uint32_t id, std::unordered_set<uint32_t>& blocking, std::unordered_set<uint32_t>& later, std::unordered_set<uint32_t>& seen) {
+void ModuleGen::assignedIn(uint32_t id, std::unordered_set<uint32_t>& blocking, std::unordered_set<uint32_t>& later,
+                           std::unordered_set<uint32_t>& seen) {
   if (id == 0) return;
   const Stmt s = stmts[id];
   auto target = [&](auto&& self, uint32_t l, std::unordered_set<uint32_t>& to) -> void {
     const dig::LVal& v = sim.lvals[l];
     if (v.op == dig::LOp::Concat)
       for (uint32_t i = 0; i < sim.extra[v.a]; ++i) self(self, sim.extra[v.a + 1 + i], to);
-    else if (v.obj != kNone32) to.insert(v.obj);
+    else if (v.obj != kNone32)
+      to.insert(v.obj);
   };
   switch (s.kind) {
     case Stmt::Block:
@@ -370,9 +378,11 @@ ModuleGen::Delta ModuleGen::merge(Sig cond, const Delta& zero, const Delta& one)
   }
   const size_t first = out.size();
   std::vector<uint8_t> both(first, 0);
-  auto value = [&](uint32_t k, Sig v) { return v.width ? v : base(k); };
+  auto value = [&](uint32_t k, Sig v) {
+    return v.width ? v : base(k);
+  };
   auto choose = [&](uint32_t k, Sig a, Sig b) {
-    if (a.width != b.width) {   // the address of a memory write one way does not make
+    if (a.width != b.width) {  // the address of a memory write one way does not make
       const uint32_t w = std::max(a.width, b.width);
       a = net.isFilled(a, 'x') ? net.filled(w, 'x') : net.extend(a, w, false);
       b = net.isFilled(b, 'x') ? net.filled(w, 'x') : net.extend(b, w, false);
@@ -418,7 +428,8 @@ Sig ModuleGen::finalValue(uint32_t obj) {
   if (it == pendingWire.end()) return later;
   const Sig before = now.width ? now : base(obj * 2);
   std::vector<Sig> out;
-  for (const Net::Part& p : net.parts(later, Net::Hole{Net::Hole::Home, it->second, 1, later.width})) out.push_back(net.mux(p.en, net.slice(before, p.lo, p.width), p.d));
+  for (const Net::Part& p : net.parts(later, Net::Hole{Net::Hole::Home, it->second, 1, later.width}))
+    out.push_back(net.mux(p.en, net.slice(before, p.lo, p.width), p.d));
   return net.concat(out);
 }
 
@@ -436,7 +447,7 @@ std::vector<uint32_t> ModuleGen::changedObjects() {
 
 void ModuleGen::leave(size_t target, Sig extra) {
   const Target& t = targets[target];
-  Sig cond = net.bit(true);   // from the outermost condition in: the exits of a loop share what they have in common
+  Sig cond = net.bit(true);  // from the outermost condition in: the exits of a loop share what they have in common
   for (size_t i = t.path; i < path.size(); ++i) cond = net.andBit(cond, path[i]);
   cond = net.andBit(cond, extra);
   targets[target].exits.push_back(Exit{cond, collect(t.mark, false)});
@@ -448,11 +459,12 @@ void ModuleGen::finishTarget() {
   path.resize(t.path);
   if (t.exits.empty()) return;
   Delta d = collect(t.mark, true);
-  if (!live) {   // the last way out is what is left
+  if (!live) {  // the last way out is what is left
     d = std::move(t.exits.back().delta);
     t.exits.pop_back();
   }
-  for (size_t i = t.exits.size(); i-- > 0;) d = merge(t.exits[i].cond, d, t.exits[i].delta);   // the first one taken wins
+  for (size_t i = t.exits.size(); i-- > 0;)
+    d = merge(t.exits[i].cond, d, t.exits[i].delta);  // the first one taken wins
   apply(d);
   live = true;
 }
@@ -486,8 +498,10 @@ void ModuleGen::exec(uint32_t id) {
       Delta zero = collect(mark, true);
       if (s.leaves) path.pop_back();
       net.node = s.node;
-      if (live && liveOne) apply(merge(c, zero, one));
-      else if (live || liveOne) apply(live ? zero : one);
+      if (live && liveOne)
+        apply(merge(c, zero, one));
+      else if (live || liveOne)
+        apply(live ? zero : one);
       live = live || liveOne;
       break;
     }
@@ -538,10 +552,12 @@ void ModuleGen::exec(uint32_t id) {
   }
 }
 
-void ModuleGen::callBody(uint32_t r, std::span<const uint32_t> ins, const std::vector<Sig>& args, std::vector<Sig>& outs, std::span<const uint32_t> outPorts) {
+void ModuleGen::callBody(uint32_t r, std::span<const uint32_t> ins, const std::vector<Sig>& args,
+                         std::vector<Sig>& outs, std::span<const uint32_t> outPorts) {
   const uint32_t node = net.node;
   if (++callDepth > kMaxCallDepth || stackNearlyGone()) {
-    refuse(sim.routines[r].node, "`" + std::string(sim.symText(sim.routines[r].name)) + "`, which calls itself without an end that is known at compile time,");
+    refuse(sim.routines[r].node, "`" + std::string(sim.symText(sim.routines[r].name)) +
+                                     "`, which calls itself without an end that is known at compile time,");
     live = false;
     --callDepth;
     return;
@@ -576,7 +592,7 @@ void ModuleGen::execLoop(const Stmt& s) {
   if (s.kind == Stmt::Repeat) {
     count = ev(s.a);
     countSigned = sim.exprs[s.a].isSigned();
-    if (net.hasUnknown(count)) return;   // no iteration (9.6)
+    if (net.hasUnknown(count)) return;  // no iteration (9.6)
   }
   enter(kLoopScope);
   const size_t me = targets.size() - 1;
@@ -598,7 +614,8 @@ void ModuleGen::execLoop(const Stmt& s) {
       ++guarded;
     }
     if (i >= kMaxIterations || guarded > kMaxGuarded) {
-      refuse(s.node, "a loop whose end is not known at compile time", "its condition stays true or a signal for " + std::to_string(i) + " iterations");
+      refuse(s.node, "a loop whose end is not known at compile time",
+             "its condition stays true or a signal for " + std::to_string(i) + " iterations");
       live = false;
       break;
     }
@@ -611,7 +628,9 @@ void ModuleGen::execLoop(const Stmt& s) {
 // ---- case -------------------------------------------------------------------------------------
 Sig ModuleGen::matches(Sig sel, Sig item, uint8_t kind, uint32_t node) {
   const char* what = kind == 0 ? "case" : kind == 1 ? "casez" : "casex";
-  auto free = [&](char b) { return (kind >= 1 && b == 'z') || (kind == 2 && b == 'x'); };
+  auto free = [&](char b) {
+    return (kind >= 1 && b == 'z') || (kind == 2 && b == 'x');
+  };
   if (!net.hasUnknown(item) && !(net.isConst(sel) && net.hasUnknown(sel))) return net.compare(Op::Eq, sel, item, false);
   std::vector<Sig> a, b;
   for (uint32_t i = 0; i < sel.width;) {
@@ -621,11 +640,13 @@ Sig ModuleGen::matches(Sig sel, Sig item, uint8_t kind, uint32_t node) {
       continue;
     }
     if (x > '1' || y > '1') {
-      if (x && y && x == y) {   // both constant and the same unknown
+      if (x && y && x == y) {  // both constant and the same unknown
         ++i;
         continue;
       }
-      if (y > '1') mismatch(node, std::string("an x or z in an item of `") + what + "`: a signal of the netlist is 0 or 1, so the item never matches there");
+      if (y > '1')
+        mismatch(node, std::string("an x or z in an item of `") + what +
+                           "`: a signal of the netlist is 0 or 1, so the item never matches there");
       return net.bit(false);
     }
     uint32_t w = 1;
@@ -673,10 +694,10 @@ void ModuleGen::execCase(const Stmt& s) {
     bool live = true;
   };
   std::vector<Way> ways;
-  std::vector<std::string> patterns;      // of the items, while they are all constant
+  std::vector<std::string> patterns;  // of the items, while they are all constant
   bool constant = !net.isConst(sel), parallel = s.flags & 8, full = false;
   const size_t mark = log.size();
-  Sig none = net.bit(true);               // no item so far matched
+  Sig none = net.bit(true);  // no item so far matched
   uint32_t at = s.b + 1;
   auto runWay = [&](uint32_t stmt, Sig match, Way& w) {
     if (s.leaves) path.push_back(match);
@@ -694,7 +715,7 @@ void ModuleGen::execCase(const Stmt& s) {
     uint32_t stmt;
   };
   std::vector<Item> found;
-  bool always = false;                    // an item that matches whatever comes: the rest is dead
+  bool always = false;  // an item that matches whatever comes: the rest is dead
   std::unordered_set<std::string> seen;
   for (uint32_t i = 0; i < list[s.b] && !always; ++i) {
     const uint32_t n = list[at++];
@@ -706,12 +727,15 @@ void ModuleGen::execCase(const Stmt& s) {
         bool never = false;
         for (uint32_t b = 0; b < item.width; ++b) {
           const char v = net.bitAt(item, b), k = net.bitAt(sel, b);
-          if (k == '0' || k == '1') never = never || (v <= '1' && v != k);   // a bit of the selector that is only an extension
-          else if (v <= '1') p[b] = v;
-          else never = never || !((kind >= 1 && v == 'z') || kind == 2);
+          if (k == '0' || k == '1')
+            never = never || (v <= '1' && v != k);  // a bit of the selector that is only an extension
+          else if (v <= '1')
+            p[b] = v;
+          else
+            never = never || !((kind >= 1 && v == 'z') || kind == 2);
         }
         if (!never) {
-          if (!seen.insert(p).second) continue;   // an earlier item has it
+          if (!seen.insert(p).second) continue;  // an earlier item has it
           patterns.push_back(std::move(p));
         }
       } else {
@@ -753,7 +777,7 @@ void ModuleGen::execCase(const Stmt& s) {
   }
   // The way that is taken when nothing matches.
   Way rest;
-  bool anything = false;                  // ... is never taken
+  bool anything = false;  // ... is never taken
   if (always || full) {
     rest = std::move(ways.back());
     ways.pop_back();
@@ -771,7 +795,7 @@ void ModuleGen::execCase(const Stmt& s) {
   }
   // One multiplexer per variable that some way assigns.
   std::vector<uint32_t> keys;
-  std::vector<std::vector<std::pair<uint32_t, Sig>>> of;   // per key: (way, value)
+  std::vector<std::vector<std::pair<uint32_t, Sig>>> of;  // per key: (way, value)
   ++stamp;
   auto slot = [&](uint32_t k) {
     if (stampOf[k] != stamp) {
@@ -805,7 +829,7 @@ void ModuleGen::execCase(const Stmt& s) {
     if (anything) other = net.filled(width, 'x'), given = true;
     other = fit(other);
     arms.clear();
-    if (parallel && !given) {   // the ways without an assignment leave what `other` is
+    if (parallel && !given) {  // the ways without an assignment leave what `other` is
       for (const auto& [w, v] : of[i]) arms.push_back({ways[w].match, fit(v)});
     } else {
       size_t next = 0;
@@ -816,7 +840,8 @@ void ModuleGen::execCase(const Stmt& s) {
       }
     }
     Sig r = other;
-    if (parallel) r = net.pmux(arms, other);
+    if (parallel)
+      r = net.pmux(arms, other);
     else
       for (size_t a = arms.size(); a-- > 0;) r = net.mux(arms[a].sel, r, arms[a].val);
     out.emplace_back(k, r);
@@ -828,14 +853,19 @@ void ModuleGen::execCase(const Stmt& s) {
 // ---- $readmemb, $readmemh (17.2.8), read when the netlist is made -----------------------------
 void ModuleGen::readmem(const Stmt& s) {
   const uint32_t n = list[s.b];
-  auto arg = [&](uint32_t i) { return list[s.b + 1 + (s.c ? i == 0 ? 3 : i - 1 : i)]; };
-  auto present = [&](uint32_t i) { return i < n && sim.exprs[arg(i)].op != EOp::Empty; };
+  auto arg = [&](uint32_t i) {
+    return list[s.b + 1 + (s.c ? i == 0 ? 3 : i - 1 : i)];
+  };
+  auto present = [&](uint32_t i) {
+    return i < n && sim.exprs[arg(i)].op != EOp::Empty;
+  };
   if (mode != Mode::Initial) {
     refuse(s.node, "`$readmem` outside an initial block");
     live = false;
     return;
   }
-  if (n < 2 || sim.exprs[arg(1)].op != EOp::Read || decl(sim.exprs[arg(1)].a).dims.size() != 1) return refuse(s.node, "this `$readmem`", "it takes a file name and a memory of one dimension");
+  if (n < 2 || sim.exprs[arg(1)].op != EOp::Read || decl(sim.exprs[arg(1)].a).dims.size() != 1)
+    return refuse(s.node, "this `$readmem`", "it takes a file name and a memory of one dimension");
   const uint32_t obj = sim.exprs[arg(1)].a;
   if (!usable(obj, s.node)) return;
   const Decl o = decl(obj);
@@ -845,7 +875,8 @@ void ModuleGen::readmem(const Stmt& s) {
   for (uint32_t i = 0; i < 2; ++i)
     if (present(2 + i)) {
       const Sig v = ev(arg(2 + i));
-      if (!net.toInt(v, sim.exprs[arg(2 + i)].isSigned(), range[i])) return refuse(s.node, "an address of `$readmem` that is not a constant");
+      if (!net.toInt(v, sim.exprs[arg(2 + i)].isSigned(), range[i]))
+        return refuse(s.node, "an address of `$readmem` that is not a constant");
     }
   if (present(2) && !present(3)) range[1] = range[0] <= hi ? hi : lo;
   const int64_t start = std::clamp(range[0], lo, hi), finish = std::clamp(range[1], lo, hi);
@@ -865,7 +896,8 @@ void ModuleGen::readmem(const Stmt& s) {
     text = ss.str();
   }
   std::vector<sim::ReadmemItem> items;
-  if (std::string why = sim::parseReadmem(text, s.a != 0, o.width, items); !why.empty()) return refuse(s.node, "`$readmem` of `" + name + "`", why);
+  if (std::string why = sim::parseReadmem(text, s.a != 0, o.width, items); !why.empty())
+    return refuse(s.node, "`$readmem` of `" + name + "`", why);
   const bool memory = ob(obj).memory;
   std::string* words = nullptr;
   LogicVec all;
@@ -881,18 +913,24 @@ void ModuleGen::readmem(const Stmt& s) {
   for (const sim::ReadmemItem& it : items) {
     if (it.isAddress) {
       addr = static_cast<int64_t>(it.address);
-      if (step > 0 ? (addr < start || addr > finish) : (addr > start || addr < finish)) return refuse(s.node, "`$readmem` of `" + name + "`", "address " + std::to_string(addr) + " is outside the range being loaded");
+      if (step > 0 ? (addr < start || addr > finish) : (addr > start || addr < finish))
+        return refuse(s.node, "`$readmem` of `" + name + "`",
+                      "address " + std::to_string(addr) + " is outside the range being loaded");
       done = false;
       continue;
     }
     if (done) continue;
     const size_t e = static_cast<size_t>(addr - lo) * o.width;
     for (uint32_t b = 0; b < o.width; ++b) {
-      if (memory) (*words)[e + b] = "01zx"[static_cast<int>(it.value.bit(b))];
-      else all.setBit(static_cast<uint32_t>(e + b), it.value.bit(b));
+      if (memory)
+        (*words)[e + b] = "01zx"[static_cast<int>(it.value.bit(b))];
+      else
+        all.setBit(static_cast<uint32_t>(e + b), it.value.bit(b));
     }
-    if (addr == finish) done = true;
-    else addr += step;
+    if (addr == finish)
+      done = true;
+    else
+      addr += step;
   }
   if (!memory) set(obj * 2, net.constant(all));
 }

@@ -58,10 +58,17 @@
 #include "osdi_0_4.h"
 
 /* The structs a host allocates grew in 0.5; the larger ones serve every version. */
-typedef struct { OsdiSimInfo info; double dt, room[4]; } sim_info;
-typedef struct { OsdiInitInfo info; uint32_t entity_seed, room[7]; } init_info;
+typedef struct {
+  OsdiSimInfo info;
+  double dt, room[4];
+} sim_info;
+typedef struct {
+  OsdiInitInfo info;
+  uint32_t entity_seed, room[7];
+} init_info;
 
-static char* sim_names[] = {"iniLim", "gmin", "gdev", "tnom", "simulatorVersion", "sourceScaleFactor", "epsmin", "reltol", "vntol", "abstol", NULL};
+static char* sim_names[] = {"iniLim", "gmin",  "gdev",   "tnom", "simulatorVersion", "sourceScaleFactor", "epsmin",
+                            "reltol", "vntol", "abstol", NULL};
 static double sim_vals[] = {0, 1e-12, 1e-12, 27.0, 47.0, 1.0, 1e-28, 1e-3, 1e-6, 1e-12};
 static char* sim_names_str[] = {NULL};
 
@@ -73,15 +80,15 @@ typedef struct {
   const char* path;
   const OsdiDescriptor* d;
   char *model, *inst;
-  uint32_t* map;            /* node -> unknown (0: ground) */
-  uint32_t n;               /* unknowns 1 .. n */
-  const char** names;       /* [n + 1]: the node an unknown is named after */
-  bool* flow;               /* [n + 1]: a branch flow or an implicit unknown, no potential */
-  double *f, *q, *G, *C;    /* [n + 1], [(n + 1)^2]; row and column 0 is ground */
+  uint32_t* map;         /* node -> unknown (0: ground) */
+  uint32_t n;            /* unknowns 1 .. n */
+  const char** names;    /* [n + 1]: the node an unknown is named after */
+  bool* flow;            /* [n + 1]: a branch flow or an implicit unknown, no potential */
+  double *f, *q, *G, *C; /* [n + 1], [(n + 1)^2]; row and column 0 is ground */
   double *state, *noise;
   sim_info sim;
   uint32_t connected, ret;
-  int kept[MAXN];           /* kept[k]: the unknown of kept position k */
+  int kept[MAXN]; /* kept[k]: the unknown of kept position k */
   int others[MAXN], num_others;
   char* last_log;
 } device;
@@ -130,8 +137,10 @@ static double lim_pnj(bool init, bool* check, double vnew, double vold, double v
 static double lim_vds(bool init, bool* check, double vnew, double vold) {
   if (init) return *check = true, 0.1;
   double v = vnew;
-  if (vold >= 3.5) v = vnew > vold ? fmin(vnew, 3 * vold + 2) : vnew < 3.5 ? fmax(vnew, 2) : vnew;
-  else v = vnew > vold ? fmin(vnew, 4) : fmax(vnew, -0.5);
+  if (vold >= 3.5)
+    v = vnew > vold ? fmin(vnew, 3 * vold + 2) : vnew < 3.5 ? fmax(vnew, 2) : vnew;
+  else
+    v = vnew > vold ? fmin(vnew, 4) : fmax(vnew, -0.5);
   if (v != vnew) *check = true;
   return v;
 }
@@ -140,8 +149,10 @@ static double lim_fet(bool init, bool* check, double vnew, double vold, double v
   const double high = fabs(2 * (vold - vto)) + 2, low = high / 2 + 2, vtox = vto + 3.5, delv = vnew - vold;
   double v = vnew;
   if (vold >= vtox) {
-    if (delv <= 0) v = vnew >= vtox ? (-delv > low ? vold - low : vnew) : fmax(vnew, vto + 2);
-    else if (delv >= high) v = vold + high;
+    if (delv <= 0)
+      v = vnew >= vtox ? (-delv > low ? vold - low : vnew) : fmax(vnew, vto + 2);
+    else if (delv >= high)
+      v = vold + high;
   } else if (vold >= vto) {
     v = delv <= 0 ? fmax(vnew, vto - 0.5) : fmin(vnew, vto + 4);
   } else if (delv <= 0) {
@@ -161,8 +172,14 @@ static double lim_log(bool init, bool* check, double vnew, double vold, double t
 }
 
 /* ---- parameters --------------------------------------------------------------------------------- */
-typedef struct { char name[64], text[64]; } setting;
-typedef struct { setting s[2048]; int n; char title[160]; } card;
+typedef struct {
+  char name[64], text[64];
+} setting;
+typedef struct {
+  setting s[2048];
+  int n;
+  char title[160];
+} card;
 
 static double number(const char* s) {
   char* end;
@@ -197,7 +214,7 @@ static void parse_settings(card* c, const char* p) {
       if (n < 63) name[n++] = *p;
     name[n] = 0;
     while (isspace((unsigned char)*p)) ++p;
-    if (*p != '=') continue;   /* a word without a value */
+    if (*p != '=') continue; /* a word without a value */
     ++p;
     while (isspace((unsigned char)*p) || *p == '(') ++p;
     n = 0;
@@ -219,9 +236,14 @@ static void read_card(card* c, const char* arg) {
   while (fgets(line, sizeof line, in)) {
     char* p = line;
     for (char* k = p; *k; ++k)
-      if (*k == ';' || (*k == '$' && (k == p || isspace((unsigned char)k[-1])))) { *k = 0; break; }
+      if (*k == ';' || (*k == '$' && (k == p || isspace((unsigned char)k[-1])))) {
+        *k = 0;
+        break;
+      }
     while (isspace((unsigned char)*p)) ++p;
-    if (first && *p == '+' && !want[0]) inside = found = 1, snprintf(c->title, sizeof c->title, "card");   /* the lines of a card without its head (ngspice's tests) */
+    if (first && *p == '+' && !want[0])
+      inside = found = 1,
+      snprintf(c->title, sizeof c->title, "card"); /* the lines of a card without its head (ngspice's tests) */
     if (*p && *p != '*') first = 0;
     if (strncasecmp(p, ".model", 6) == 0) {
       char name[100] = "", type[100] = "";
@@ -239,7 +261,8 @@ static void read_card(card* c, const char* arg) {
   if (!found) die("no .model card %s in %s", want, path);
 }
 
-static int named(const OsdiParamOpvar* p, const char* name) {   /* `m` is $mfactor for a model without a parameter m of its own: find_param */
+static int named(const OsdiParamOpvar* p,
+                 const char* name) { /* `m` is $mfactor for a model without a parameter m of its own: find_param */
   for (uint32_t k = 0; k <= p->num_alias; ++k) {
     const char* own = p->name[k];
     if (strcasecmp(own, name) == 0 || (own[0] == '$' && strcasecmp(own + 1, name) == 0)) return 1;
@@ -253,7 +276,7 @@ static int find_param(const OsdiDescriptor* d, const char* name, int on_instance
       if (named(&d->param_opvar[i], name)) return (int)i;
   for (uint32_t i = d->num_instance_params; i < d->num_params; ++i)
     if (named(&d->param_opvar[i], name)) return (int)i;
-  if (!on_instance)   /* an instance parameter given on the card: the model's default of it */
+  if (!on_instance) /* an instance parameter given on the card: the model's default of it */
     for (uint32_t i = 0; i < d->num_instance_params; ++i)
       if (named(&d->param_opvar[i], name)) return (int)i;
   return strcasecmp(name, "m") == 0 ? find_param(d, "$mfactor", on_instance) : -1;
@@ -268,7 +291,8 @@ static void set_param(device* v, const setting* s, int on_instance) {
     return;
   }
   const int instance = on_instance && (uint32_t)id < d->num_instance_params;
-  void* p = d->access(instance ? v->inst : NULL, v->model, (uint32_t)id, ACCESS_FLAG_SET | (instance ? ACCESS_FLAG_INSTANCE : 0u));
+  void* p = d->access(instance ? v->inst : NULL, v->model, (uint32_t)id,
+                      ACCESS_FLAG_SET | (instance ? ACCESS_FLAG_INSTANCE : 0u));
   if (!p) return;
   switch (d->param_opvar[id].flags & PARA_TY_MASK) {
     case PARA_TY_REAL: *(double*)p = number(s->text); break;
@@ -292,14 +316,23 @@ static void open_library(device* v, const char* path, const char* module) {
   if (!v->d) die("%s: no module %s", path, module ? module : "");
   void (**logger)(void*, const char*, uint32_t) = dlsym(lib, "osdi_log");
   if (logger) *logger = on_log;
-  struct lim { char* name; uint32_t num_args; void* func; }* table = dlsym(lib, "OSDI_LIM_TABLE");
+  struct lim {
+    char* name;
+    uint32_t num_args;
+    void* func;
+  }* table = dlsym(lib, "OSDI_LIM_TABLE");
   const uint32_t* entries = dlsym(lib, "OSDI_LIM_TABLE_LEN");
   for (uint32_t i = 0; table && entries && i < *entries; ++i) {
-    if (strcmp(table[i].name, "pnjlim") == 0) table[i].func = (void*)lim_pnj;
-    else if (strcmp(table[i].name, "limvds") == 0) table[i].func = (void*)lim_vds;
-    else if (strcmp(table[i].name, "fetlim") == 0) table[i].func = (void*)lim_fet;
-    else if (strcmp(table[i].name, "limitlog") == 0) table[i].func = (void*)lim_log;
-    else printf("  %s: unknown limiting function %s\n", path, table[i].name);
+    if (strcmp(table[i].name, "pnjlim") == 0)
+      table[i].func = (void*)lim_pnj;
+    else if (strcmp(table[i].name, "limvds") == 0)
+      table[i].func = (void*)lim_vds;
+    else if (strcmp(table[i].name, "fetlim") == 0)
+      table[i].func = (void*)lim_fet;
+    else if (strcmp(table[i].name, "limitlog") == 0)
+      table[i].func = (void*)lim_log;
+    else
+      printf("  %s: unknown limiting function %s\n", path, table[i].name);
   }
   v->state = zeroed(8 * (v->d->num_states + 1));
   v->noise = zeroed(8 * (v->d->num_noise_src + 1));
@@ -335,11 +368,14 @@ static int set_up(device* v, const card* model, const card* inst, double celsius
   const bool* collapsed = (const bool*)(v->inst + d->collapsed_offset);
   for (uint32_t k = 0; k < d->num_collapsible; ++k) {
     if (!collapsed[k]) continue;
-    const uint32_t a = root_of(parent, d->collapsible[k].node_1), b = d->collapsible[k].node_2 == OSDI_NO_OFFSET ? ground : root_of(parent, d->collapsible[k].node_2);
+    const uint32_t a = root_of(parent, d->collapsible[k].node_1),
+                   b = d->collapsible[k].node_2 == OSDI_NO_OFFSET ? ground : root_of(parent, d->collapsible[k].node_2);
     const int fa = a < v->connected || a == ground, fb = b < v->connected || b == ground;
     if (a == b || (fa && fb)) continue;
-    if (fa || (!fb && a < b)) parent[b] = a;
-    else parent[a] = b;
+    if (fa || (!fb && a < b))
+      parent[b] = a;
+    else
+      parent[a] = b;
   }
   v->n = 0;
   free(v->names), v->names = calloc(nodes + 1, sizeof(char*));
@@ -348,7 +384,8 @@ static int set_up(device* v, const card* model, const card* inst, double celsius
     if (parent[i] == i) {
       const OsdiNode* node = &d->nodes[i];
       unknown[i] = ++v->n, v->names[v->n] = node->name;
-      v->flow[v->n] = i >= d->num_terminals && (node->is_flow || !node->units || !node->units[0] || strncmp(node->name, "implicit_equation", 17) == 0);
+      v->flow[v->n] = i >= d->num_terminals && (node->is_flow || !node->units || !node->units[0] ||
+                                                strncmp(node->name, "implicit_equation", 17) == 0);
     }
   uint32_t* mapping = (uint32_t*)(v->inst + d->node_mapping_offset);
   for (uint32_t i = 0; i < nodes; ++i) v->map[i] = mapping[i] = unknown[root_of(parent, i)];
@@ -370,7 +407,7 @@ static int set_up(device* v, const card* model, const card* inst, double celsius
   memset(v->state, 0, 8 * (d->num_states + 1));
   memset(&v->sim, 0, sizeof v->sim);
   v->sim.info.paras = paras;
-  v->sim.info.prev_state = v->sim.info.next_state = v->state;   /* one vector, as ngspice does it */
+  v->sim.info.prev_state = v->sim.info.next_state = v->state; /* one vector, as ngspice does it */
   return 1;
 }
 
@@ -397,7 +434,7 @@ static int evaluate(device* v, double* x, uint32_t flags, double time) {
 /* ---- dense linear algebra ------------------------------------------------------------------------ */
 /* A (n x n, row-major, destroyed) X = B (n x m, replaced by X); 0 when singular */
 static int solve(int n, cplx* A, int m, cplx* B) {
-  for (int i = 0; i < n; ++i) {   /* row scaling: the rows of a device span 20 orders of magnitude */
+  for (int i = 0; i < n; ++i) { /* row scaling: the rows of a device span 20 orders of magnitude */
     double big = 0;
     for (int j = 0; j < n; ++j) big = fmax(big, cabs(A[i * n + j]));
     if (!(big > 0)) return 0;
@@ -410,8 +447,14 @@ static int solve(int n, cplx* A, int m, cplx* B) {
       if (cabs(A[i * n + k]) > cabs(A[p * n + k])) p = i;
     if (!(cabs(A[p * n + k]) > 0)) return 0;
     if (p != k) {
-      for (int j = 0; j < n; ++j) { cplx t = A[k * n + j]; A[k * n + j] = A[p * n + j], A[p * n + j] = t; }
-      for (int j = 0; j < m; ++j) { cplx t = B[k * m + j]; B[k * m + j] = B[p * m + j], B[p * m + j] = t; }
+      for (int j = 0; j < n; ++j) {
+        cplx t = A[k * n + j];
+        A[k * n + j] = A[p * n + j], A[p * n + j] = t;
+      }
+      for (int j = 0; j < m; ++j) {
+        cplx t = B[k * m + j];
+        B[k * m + j] = B[p * m + j], B[p * m + j] = t;
+      }
     }
     for (int i = k + 1; i < n; ++i) {
       const cplx l = A[i * n + k] / A[k * n + k];
@@ -442,7 +485,8 @@ static int newton(device* v, double* x, const double* q0, double dt, uint32_t fl
     for (int i = 0; i < n; ++i) {
       const int r = v->others[i];
       b[i] = v->f[r] + (dt > 0 ? (v->q[r] - q0[r]) / dt : 0);
-      for (int j = 0; j < n; ++j) A[i * n + j] = v->G[r * w + v->others[j]] + (dt > 0 ? v->C[r * w + v->others[j]] / dt : 0);
+      for (int j = 0; j < n; ++j)
+        A[i * n + j] = v->G[r * w + v->others[j]] + (dt > 0 ? v->C[r * w + v->others[j]] / dt : 0);
     }
     if (!solve(n, A, 1, b)) return 0;
     double step = 0;
@@ -453,7 +497,7 @@ static int newton(device* v, double* x, const double* q0, double dt, uint32_t fl
     /* One step more once the potentials stand still: the currents and time derivatives among
      * the unknowns are linear in the rest, and too small for a tolerance in volts. */
     if (step < 1e-13) last = 1;
-    if (step < 1e-8) {   /* the rounding floor of an ill-conditioned device: polish until it stops falling */
+    if (step < 1e-8) { /* the rounding floor of an ill-conditioned device: polish until it stops falling */
       if (step >= 0.5 * best && ++still >= 3) last = 1;
       best = fmin(best, step);
     }
@@ -462,9 +506,10 @@ static int newton(device* v, double* x, const double* q0, double dt, uint32_t fl
   }
   return 0;
 }
-static int into(const device* v, uint32_t source, int unknown) {   /* +1, -1 or 0: how a noise source meets a row */
+static int into(const device* v, uint32_t source, int unknown) { /* +1, -1 or 0: how a noise source meets a row */
   const OsdiNodePair* p = &v->d->noise_sources[source].nodes;
-  return (v->map[p->node_1] == (uint32_t)unknown) - (p->node_2 != OSDI_NO_OFFSET && v->map[p->node_2] == (uint32_t)unknown);
+  return (v->map[p->node_1] == (uint32_t)unknown) -
+         (p->node_2 != OSDI_NO_OFFSET && v->map[p->node_2] == (uint32_t)unknown);
 }
 /* Y (k x k) = J_kk - J_ko J_oo^-1 J_ok with J = G + s C as `evaluate` left them, and per
  * noise source the current it drives into the kept nodes (k x sources) */
@@ -497,13 +542,19 @@ static int reduce(device* v, int k, cplx s, cplx* Y, cplx* T) {
 }
 
 /* ---- the comparison ------------------------------------------------------------------------------ */
-typedef struct { const char* what; long compared, differ; double worst; } tally;
+typedef struct {
+  const char* what;
+  long compared, differ;
+  double worst;
+} tally;
 enum { TI, TY, TT, TN, TL, TO, TP, KINDS };
-static tally tallies[KINDS] = {{"I", 0, 0, 0}, {"Y", 0, 0, 0}, {"T", 0, 0, 0}, {"N", 0, 0, 0}, {"L", 0, 0, 0}, {"O", 0, 0, 0}, {"P", 0, 0, 0}};
+static tally tallies[KINDS] = {{"I", 0, 0, 0}, {"Y", 0, 0, 0}, {"T", 0, 0, 0}, {"N", 0, 0, 0},
+                               {"L", 0, 0, 0}, {"O", 0, 0, 0}, {"P", 0, 0, 0}};
 static long points, unsolved[2], refused_both, refused_one, shown;
 static char where[600];
-static int quiet;                 /* same() only answers */
-static long flawed[2];            /* points where the admittances differ and this library's Jacobian contradicts its own residual */
+static int quiet; /* same() only answers */
+static long
+    flawed[2]; /* points where the admittances differ and this library's Jacobian contradicts its own residual */
 
 /* |a - b| against the values, and against what rounding of the inputs does to them (`noise_floor`) */
 static int same(int kind, double a, double b, double noise_floor, const char* format, ...) {
@@ -541,7 +592,10 @@ static int small_signal_only(device* v, int u) {
   int silent = 1;
   for (int at_zero = 1; at_zero >= 0 && silent; --at_zero) {
     for (uint32_t j = 1; j <= v->n; ++j) x[j] = at_zero ? 0 : 0.05 * (1 + j % 5);
-    if (!evaluate(v, x, CALC_AC, 0)) { silent = 0; break; }
+    if (!evaluate(v, x, CALC_AC, 0)) {
+      silent = 0;
+      break;
+    }
     const double f = v->f[u], slope = v->G[at];
     x[u] += 1e-3;
     silent = slope != 0 && evaluate(v, x, CALC_AC, 0) && fabs(v->f[u] - f) < 1e-9 * fabs(slope);
@@ -549,13 +603,14 @@ static int small_signal_only(device* v, int u) {
   free(x);
   return silent;
 }
-static int split(int terminals_only) {   /* fills kept and others of both; the number of kept unknowns */
+static int split(int terminals_only) { /* fills kept and others of both; the number of kept unknowns */
   int k = 0;
   for (uint32_t i = 0; i < dev[0].connected; ++i, ++k)
     for (int w = 0; w < 2; ++w) dev[w].kept[k] = (int)dev[w].map[i];
   for (uint32_t a = 1; !terminals_only && a <= dev[0].n; ++a)
     for (uint32_t b = 1; b <= dev[1].n; ++b)
-      if (strcmp(dev[0].names[a], dev[1].names[b]) == 0 && !among(dev[0].kept, k, (int)a) && !among(dev[1].kept, k, (int)b) && !small_signal_only(&dev[0], (int)a) &&
+      if (strcmp(dev[0].names[a], dev[1].names[b]) == 0 && !among(dev[0].kept, k, (int)a) &&
+          !among(dev[1].kept, k, (int)b) && !small_signal_only(&dev[0], (int)a) &&
           !small_signal_only(&dev[1], (int)b)) {
         dev[0].kept[k] = (int)a, dev[1].kept[k++] = (int)b;
         break;
@@ -567,8 +622,10 @@ static int split(int terminals_only) {   /* fills kept and others of both; the n
   }
   return k;
 }
-static int held[MAXN];   /* kept terminals a card shorts together or to ground: they stay at 0 V */
-static const char* kept_name(int i) { return dev[0].names[dev[0].kept[i]]; }
+static int held[MAXN]; /* kept terminals a card shorts together or to ground: they stay at 0 V */
+static const char* kept_name(int i) {
+  return dev[0].names[dev[0].kept[i]];
+}
 
 /* How far the library's own Jacobian is from differences of its own residual and charge. */
 static double self_check(device* v, double* x, int tell) {
@@ -585,28 +642,35 @@ static double self_check(device* v, double* x, int tell) {
     if (!known[j]) continue;
     x[j] = keep + h, evaluate(v, x, CALC_AC, 0), memcpy(f, v->f, row), memcpy(q, v->q, row);
     x[j] = keep - h, evaluate(v, x, CALC_AC, 0), x[j] = keep;
-    int moves = 0;   /* no row does: an unknown of a noise network */
+    int moves = 0; /* no row does: an unknown of a noise network */
     for (int i = 1; i < w; ++i) moves |= f[i] != v->f[i] || q[i] != v->q[i];
     if (!moves) continue;
     for (int i = 1; i < w; ++i) {
       double row_g = 1e-30, row_c = 1e-40;
       if (!known[i]) continue;
       for (int c = 1; c < w; ++c) row_g = fmax(row_g, fabs(G[i * w + c])), row_c = fmax(row_c, fabs(C[i * w + c]));
-      const double eg = fmax(0, fabs((f[i] - v->f[i]) / (2 * h) - G[i * w + j]) - 1e-14 / h * row_g - 1e-15 / h * fabs(f[i]) - 1e-19) / row_g;
-      const double ec = fmax(0, fabs((q[i] - v->q[i]) / (2 * h) - C[i * w + j]) - 1e-14 / h * row_c - 1e-15 / h * fabs(q[i]) - 1e-26) / row_c;
+      const double eg = fmax(0, fabs((f[i] - v->f[i]) / (2 * h) - G[i * w + j]) - 1e-14 / h * row_g -
+                                    1e-15 / h * fabs(f[i]) - 1e-19) /
+                        row_g;
+      const double ec = fmax(0, fabs((q[i] - v->q[i]) / (2 * h) - C[i * w + j]) - 1e-14 / h * row_c -
+                                    1e-15 / h * fabs(q[i]) - 1e-26) /
+                        row_c;
       if (eg > worst[0]) worst[0] = eg, at[0][0] = i, at[0][1] = j;
       if (ec > worst[1]) worst[1] = ec, at[1][0] = i, at[1][1] = j;
     }
   }
 #define NAME(u) ((u) ? v->names[u] : "-")
-  if (tell) printf("    %s: Jacobian against its own differences: G %.1e of the row at (%s, %s), C %.1e at (%s, %s)\n", v->path, worst[0], NAME(at[0][0]), NAME(at[0][1]), worst[1],
-         NAME(at[1][0]), NAME(at[1][1]));
+  if (tell)
+    printf("    %s: Jacobian against its own differences: G %.1e of the row at (%s, %s), C %.1e at (%s, %s)\n", v->path,
+           worst[0], NAME(at[0][0]), NAME(at[0][1]), worst[1], NAME(at[1][0]), NAME(at[1][1]));
 #undef NAME
   free(G), free(C), free(f), free(q), free(known);
   return fmax(worst[0], worst[1]);
 }
 
-static double random_in(double low, double high) { return low + (high - low) * drand48(); }
+static double random_in(double low, double high) {
+  return low + (high - low) * drand48();
+}
 
 static double read_value(const device* v, const OsdiParamOpvar* p, uint32_t id, uint32_t flags, int* ok) {
   const void* x = v->d->access(v->inst, v->model, id, flags);
@@ -620,7 +684,8 @@ static void compare_opvars(void) {
     for (uint32_t j = b->num_params; j < b->num_params + b->num_opvars; ++j) {
       if (strcmp(a->param_opvar[i].name[0], b->param_opvar[j].name[0]) != 0) continue;
       int ok = 1;
-      const double u = read_value(&dev[0], &a->param_opvar[i], i, ACCESS_FLAG_READ, &ok), v = read_value(&dev[1], &b->param_opvar[j], j, ACCESS_FLAG_READ, &ok);
+      const double u = read_value(&dev[0], &a->param_opvar[i], i, ACCESS_FLAG_READ, &ok),
+                   v = read_value(&dev[1], &b->param_opvar[j], j, ACCESS_FLAG_READ, &ok);
       if (ok) same(TO, u, v, 1e-22, "op-var %s", a->param_opvar[i].name[0]);
       break;
     }
@@ -631,11 +696,13 @@ static void compare_defaults(void) {
     const char* name = a->param_opvar[i].name[0];
     const int instance = i < a->num_instance_params;
     if (name[0] == '$') continue;
-    for (uint32_t j = instance ? 0 : b->num_instance_params; j < (instance ? b->num_instance_params : b->num_params); ++j) {
+    for (uint32_t j = instance ? 0 : b->num_instance_params; j < (instance ? b->num_instance_params : b->num_params);
+         ++j) {
       if (strcmp(b->param_opvar[j].name[0], name) != 0) continue;
       int ok = 1;
       const uint32_t flags = instance ? ACCESS_FLAG_INSTANCE : ACCESS_FLAG_READ;
-      const double u = read_value(&dev[0], &a->param_opvar[i], i, flags, &ok), v = read_value(&dev[1], &b->param_opvar[j], j, flags, &ok);
+      const double u = read_value(&dev[0], &a->param_opvar[i], i, flags, &ok),
+                   v = read_value(&dev[1], &b->param_opvar[j], j, flags, &ok);
       if (ok) same(TP, u, v, 1e-15 * fabs(u), "%s parameter %s", instance ? "instance" : "model", name);
       break;
     }
@@ -650,13 +717,15 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
   int solved[2];
   for (int w = 0; w < 2; ++w) {
     solved[w] = newton(&dev[w], x[w], NULL, 0, CALC_DC, 0);
-    if (w == 0 && solved[0])   /* the same start for the other: the nets both have */
+    if (w == 0 && solved[0]) /* the same start for the other: the nets both have */
       for (int i = 0; i < dev[0].num_others; ++i)
         for (int j = 0; j < dev[1].num_others; ++j)
-          if (strcmp(dev[0].names[dev[0].others[i]], dev[1].names[dev[1].others[j]]) == 0) x[1][dev[1].others[j]] = x[0][dev[0].others[i]];
+          if (strcmp(dev[0].names[dev[0].others[i]], dev[1].names[dev[1].others[j]]) == 0)
+            x[1][dev[1].others[j]] = x[0][dev[0].others[i]];
   }
   for (int w = 0; w < 2; ++w)
-    if (!solved[w] && (++unsolved[w] <= 3 || verbose)) printf("  not solved by %s: %s\n", solved[!w] ? dev[w].path : "either", where);
+    if (!solved[w] && (++unsolved[w] <= 3 || verbose))
+      printf("  not solved by %s: %s\n", solved[!w] ? dev[w].path : "either", where);
   if (!solved[0] || !solved[1]) return 0;
   if (tallies[TO].compared < 500000) compare_opvars();
   for (int w = 0; w < 2; ++w) {
@@ -665,10 +734,11 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
     for (int i = 0; i < k; ++i) {
       cur[w][i] = dev[w].f[dev[w].kept[i]];
       cond[w][i] = 0;
-      for (int j = 1; j < width; ++j) cond[w][i] += fabs(dev[w].G[dev[w].kept[i] * width + j]) * fmax(fabs(x[w][j]), 0.03);
+      for (int j = 1; j < width; ++j)
+        cond[w][i] += fabs(dev[w].G[dev[w].kept[i] * width + j]) * fmax(fabs(x[w][j]), 0.03);
     }
   }
-  int lost[2] = {0, 0};   /* a card the model divides by zero for */
+  int lost[2] = {0, 0}; /* a card the model divides by zero for */
   for (int w = 0; w < 2; ++w)
     for (int i = 0; i < k; ++i) lost[w] |= isnan(cur[w][i]);
   if (lost[0] && lost[1]) {
@@ -677,29 +747,36 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
     return 0;
   }
   for (int i = 0; i < k; ++i)
-    if (!held[i]) same(TI, cur[0][i], cur[1][i], 1e-20 + 4e-14 * fmax(cond[0][i], cond[1][i]), "current of %s", kept_name(i));
+    if (!held[i])
+      same(TI, cur[0][i], cur[1][i], 1e-20 + 4e-14 * fmax(cond[0][i], cond[1][i]), "current of %s", kept_name(i));
   static const double freq[] = {1e3, 1e9, 1e6};
   const uint32_t sources[2] = {dev[0].d->num_noise_src, dev[1].d->num_noise_src};
   const int noise = sources[0] && sources[1] && sources[0] < MAXSRC && sources[1] < MAXSRC;
   int bad = 0, judged = 0;
 again:
-  quiet = !judged;   /* first: is there a difference, and is it a wrong Jacobian of one of them? */
+  quiet = !judged; /* first: is there a difference, and is it a wrong Jacobian of one of them? */
   for (int fr = 0; fr < 3; ++fr) {
     const double omega = 2 * M_PI * freq[fr];
     int ok = 1;
     for (int w = 0; w < 2; ++w) ok = ok && reduce(&dev[w], k, CMPLX(0, omega), Y[w], noise ? T[w] : NULL);
     if (!ok) break;
     for (int i = 0; fr < 2 && i < k; ++i) {
-      double big_g = 0, big_b = 0, raw = 0;   /* the largest conductance and susceptance of the row; the largest element it is made from */
+      double big_g = 0, big_b = 0,
+             raw = 0; /* the largest conductance and susceptance of the row; the largest element it is made from */
       for (int w = 0; w < 2; ++w)
-        for (uint32_t j = 1; j <= dev[w].n; ++j) raw = fmax(raw, fabs(dev[w].G[(uint32_t)dev[w].kept[i] * (dev[w].n + 1) + j]) * (dev[w].num_others != 0));
+        for (uint32_t j = 1; j <= dev[w].n; ++j)
+          raw = fmax(raw, fabs(dev[w].G[(uint32_t)dev[w].kept[i] * (dev[w].n + 1) + j]) * (dev[w].num_others != 0));
       for (int w = 0; w < 2; ++w)
-        for (int j = 0; j < k; ++j) big_g = fmax(big_g, fabs(creal(Y[w][i * k + j]))), big_b = fmax(big_b, fabs(cimag(Y[w][i * k + j])));
+        for (int j = 0; j < k; ++j)
+          big_g = fmax(big_g, fabs(creal(Y[w][i * k + j]))), big_b = fmax(big_b, fabs(cimag(Y[w][i * k + j])));
       for (int j = 0; j < k && !held[i]; ++j) {
         if (held[j]) continue;
         const cplx a = Y[0][i * k + j], b = Y[1][i * k + j];
-        bad |= !same(TY, creal(a), creal(b), 3e-20 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
-        bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-24 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |= !same(TY, creal(a), creal(b), 3e-20 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw,
+                     "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |=
+            !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-24 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega,
+                  "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
       }
     }
     if (!noise || quiet) continue;
@@ -716,7 +793,9 @@ again:
     }
     for (int i = 0; i < k; ++i)
       for (int j = 0; j <= i; ++j)
-        if (!held[i] && !held[j]) same(TN, N[0][i * k + j], N[1][i * k + j], 1e-40 + 1e-10 * sqrt(fabs(N[0][i * k + i] * N[0][j * k + j])), "noise (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        if (!held[i] && !held[j])
+          same(TN, N[0][i * k + j], N[1][i * k + j], 1e-40 + 1e-10 * sqrt(fabs(N[0][i * k + i] * N[0][j * k + j])),
+               "noise (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
   }
   quiet = 0;
   if (!judged) {
@@ -728,7 +807,9 @@ again:
       if (off[0] > 1e-7 && off[1] < 0.1 * off[0]) wrong = 0;
       if (off[1] > 1e-7 && off[0] < 0.1 * off[1]) wrong = 1;
       for (int w = 0; w < 2; ++w) evaluate(&dev[w], x[w], CALC_AC, 0);
-      if (wrong >= 0 && ++flawed[wrong] <= 3) printf("  the Jacobian of %s contradicts its own residual (%.1e of the row): %s\n", dev[wrong].path, off[wrong], where);
+      if (wrong >= 0 && ++flawed[wrong] <= 3)
+        printf("  the Jacobian of %s contradicts its own residual (%.1e of the row): %s\n", dev[wrong].path, off[wrong],
+               where);
     }
     bad = 0;
     if (wrong < 0) goto again;
@@ -745,14 +826,17 @@ again:
         const int r = dev[w].kept[i];
         cur[w][i] = dev[w].f[r] + (dev[w].q[r] - q0[w][r]) / dt;
         cond[w][i] = (fabs(dev[w].q[r]) + fabs(q0[w][r])) / dt;
-        for (int j = 1; j < width; ++j) cond[w][i] += (fabs(dev[w].G[r * width + j]) + fabs(dev[w].C[r * width + j]) / dt) * fmax(fabs(y[j]), 0.03);
+        for (int j = 1; j < width; ++j)
+          cond[w][i] += (fabs(dev[w].G[r * width + j]) + fabs(dev[w].C[r * width + j]) / dt) * fmax(fabs(y[j]), 0.03);
       }
       free(y);
     }
     for (int i = 0; ok && i < k; ++i)
-      if (!held[i]) same(TT, cur[0][i], cur[1][i], 1e-20 + 4e-13 * fmax(cond[0][i], cond[1][i]), "transient current of %s", kept_name(i));
+      if (!held[i])
+        same(TT, cur[0][i], cur[1][i], 1e-20 + 4e-13 * fmax(cond[0][i], cond[1][i]), "transient current of %s",
+             kept_name(i));
   }
-  for (int w = 0; w < 2; ++w) {   /* the static point's charges start the next step */
+  for (int w = 0; w < 2; ++w) { /* the static point's charges start the next step */
     evaluate(&dev[w], x[w], CALC_AC, 0);
     memcpy(q0[w], dev[w].q, 8 * (size_t)(dev[w].n + 1));
   }
@@ -762,7 +846,8 @@ again:
 static double heat; /* --heat: what a thermal node has while timing */
 static int temperature_like(int i) {
   const char* name = kept_name(i);
-  return strcasestr(name, "temp") || strcasecmp(name, "dt") == 0 || strcasecmp(name, "t") == 0 || strcasecmp(name, "tnode") == 0;
+  return strcasestr(name, "temp") || strcasecmp(name, "dt") == 0 || strcasecmp(name, "t") == 0 ||
+         strcasecmp(name, "tnode") == 0;
 }
 
 /* Newton iterates with limiting: the right-hand side a SPICE simulator loads, and the convergence flag. */
@@ -778,21 +863,24 @@ static void limited_walk(int k, double span) {
     }
     for (int w = 0; w < 2 && ok; ++w) {
       ok = evaluate(&dev[w], x[w], CALC_DC | CALC_RESIST_LIM_RHS | ENABLE_LIM | (it ? 0u : INIT_LIM), 0);
-      if (ok) dev[w].d->load_spice_rhs_dc(dev[w].inst, dev[w].model, dev[w].q, x[w]);   /* q is 0 after a static evaluation */
+      if (ok)
+        dev[w].d->load_spice_rhs_dc(dev[w].inst, dev[w].model, dev[w].q, x[w]); /* q is 0 after a static evaluation */
     }
     if (!ok) break;
     snprintf(where, sizeof where, "limited iterate %d", it);
     for (int i = 0; i < k; ++i) {
       double size = 0;
       for (uint32_t j = 1; j <= dev[0].n; ++j) size += fabs(dev[0].G[(uint32_t)dev[0].kept[i] * (dev[0].n + 1) + j]);
-      same(TL, dev[0].q[dev[0].kept[i]], dev[1].q[dev[1].kept[i]], 1e-20 + 1e-12 * size * (1 + span), "right-hand side of %s", kept_name(i));
+      same(TL, dev[0].q[dev[0].kept[i]], dev[1].q[dev[1].kept[i]], 1e-20 + 1e-12 * size * (1 + span),
+           "right-hand side of %s", kept_name(i));
     }
     same(TL, dev[0].ret & EVAL_RET_FLAG_LIM, dev[1].ret & EVAL_RET_FLAG_LIM, 0, "limiting flag");
   }
   for (int w = 0; w < 2; ++w) free(x[w]), memset(dev[w].state, 0, 8 * dev[w].d->num_states);
 }
 
-static void compare_card(const card* model, const card* inst, double celsius, uint32_t connected, int count, double span) {
+static void compare_card(const card* model, const card* inst, double celsius, uint32_t connected, int count,
+                         double span) {
   int ok[2];
   for (int w = 0; w < 2; ++w) ok[w] = set_up(&dev[w], model, inst, celsius, connected);
   if (!ok[0] || !ok[1]) {
@@ -812,26 +900,30 @@ static void compare_card(const card* model, const card* inst, double celsius, ui
   double *x[2], *q0[2];
   for (int w = 0; w < 2; ++w) x[w] = calloc(dev[w].n + 1, 8), q0[w] = calloc(dev[w].n + 1, 8);
   memset(held, 0, sizeof held);
-  for (int off = 0; off < 2; ++off) {   /* at 0 V and, where a device's matrix is singular there, off it */
+  for (int off = 0; off < 2; ++off) { /* at 0 V and, where a device's matrix is singular there, off it */
     const int k = split(1);
     static cplx Y[MAXN * MAXN];
     for (int w = 0; w < 2; ++w)
       for (int i = 0; i < k; ++i) x[w][dev[w].kept[i]] = off ? 0.1 * (1 + i % 4) : 0;
     for (int w = 0; w < 2; ++w)
-      if (newton(&dev[w], x[w], NULL, 0, CALC_DC, 0) && evaluate(&dev[w], x[w], CALC_AC, 0) && reduce(&dev[w], k, 0, Y, NULL))
+      if (newton(&dev[w], x[w], NULL, 0, CALC_DC, 0) && evaluate(&dev[w], x[w], CALC_AC, 0) &&
+          reduce(&dev[w], k, 0, Y, NULL))
         for (int i = 0; i < k; ++i) held[i] |= cabs(Y[i * k + i]) >= 1e10;
   }
-  for (int mode = 0; mode < 2; ++mode) {   /* 0: the terminals are kept, 1: all common nets */
+  for (int mode = 0; mode < 2; ++mode) { /* 0: the terminals are kept, 1: all common nets */
     const int k = split(mode == 0), all = dev[0].num_others + dev[1].num_others == 0;
     if (mode == 0 || k > (int)dev[0].connected) {
       int have_q0 = 0;
       for (int p = 0; p < (mode ? count / 3 + 1 : count); ++p) {
         double v[MAXN], mean = 0;
-        const double s = p % 5 == 0 ? 0.03 * span : p % 5 == 1 ? 0.3 * span : span;   /* near the origin, small, large */
+        const double s = p % 5 == 0 ? 0.03 * span : p % 5 == 1 ? 0.3 * span : span; /* near the origin, small, large */
         for (int i = 0; i < k; ++i) {
-          if (temperature_like(i)) v[i] = p ? random_in(0, 5) : 0;
-          else if (i < (int)dev[0].connected) v[i] = p == 0 ? 0 : p % 4 ? random_in(-s, s) : drand48() < 0.5 ? 0 : s, mean += v[i] / dev[0].connected;
-          else v[i] = mean + random_in(-0.1, 0.1) * s;
+          if (temperature_like(i))
+            v[i] = p ? random_in(0, 5) : 0;
+          else if (i < (int)dev[0].connected)
+            v[i] = p == 0 ? 0 : p % 4 ? random_in(-s, s) : drand48() < 0.5 ? 0 : s, mean += v[i] / dev[0].connected;
+          else
+            v[i] = mean + random_in(-0.1, 0.1) * s;
         }
         for (int i = 0; i < k; ++i)
           if (held[i]) v[i] = 0;
@@ -839,7 +931,8 @@ static void compare_card(const card* model, const card* inst, double celsius, ui
         for (int w = 0; w < 2; ++w) memset(x[w], 0, 8 * (size_t)(dev[w].n + 1));
         for (int i = 0; i < k; ++i) {
           for (int w = 0; w < 2; ++w) x[w][dev[w].kept[i]] = v[i];
-          if (used < sizeof where) used += (size_t)snprintf(where + used, sizeof where - used, " %s=%.17g", kept_name(i), v[i]);
+          if (used < sizeof where)
+            used += (size_t)snprintf(where + used, sizeof where - used, " %s=%.17g", kept_name(i), v[i]);
         }
         ++points;
         have_q0 = one_point(k, x, q0, have_q0, 1e-9 * (p + 1));
@@ -851,10 +944,11 @@ static void compare_card(const card* model, const card* inst, double celsius, ui
   for (int w = 0; w < 2; ++w) free(x[w]), free(q0[w]);
 }
 
-static const char* at_values;   /* --at: the potentials of the common nets, in their order */
+static const char* at_values; /* --at: the potentials of the common nets, in their order */
 static void describe(const card* model, const card* inst, uint32_t connected, double span) {
   for (int w = 0; w < 2; ++w)
-    if (!set_up(&dev[w], model, inst, 27, connected)) die("%s refuses the card: %s", dev[w].path, dev[w].last_log ? dev[w].last_log : "");
+    if (!set_up(&dev[w], model, inst, 27, connected))
+      die("%s refuses the card: %s", dev[w].path, dev[w].last_log ? dev[w].last_log : "");
   const int k = split(1);
   double v[MAXN];
   for (int i = 0; i < k; ++i) v[i] = at_values ? 0 : random_in(-span, span);
@@ -866,8 +960,9 @@ static void describe(const card* model, const card* inst, uint32_t connected, do
     }
   for (int w = 0; w < 2; ++w) {
     const OsdiDescriptor* d = dev[w].d;
-    printf("%s: %u terminals, %u nodes, %u unknowns, %u Jacobian entries, %u states, %u collapsible pairs\n", dev[w].path, d->num_terminals, d->num_nodes, dev[w].n, d->num_jacobian_entries,
-           d->num_states, d->num_collapsible);
+    printf("%s: %u terminals, %u nodes, %u unknowns, %u Jacobian entries, %u states, %u collapsible pairs\n",
+           dev[w].path, d->num_terminals, d->num_nodes, dev[w].n, d->num_jacobian_entries, d->num_states,
+           d->num_collapsible);
     double* x = calloc(dev[w].n + 1, 8);
     for (int i = 0; i < k; ++i) x[dev[w].kept[i]] = v[i];
     const int ok = newton(&dev[w], x, NULL, 0, CALC_DC, 0);
@@ -875,20 +970,23 @@ static void describe(const card* model, const card* inst, uint32_t connected, do
     for (uint32_t i = 0; i < d->num_nodes; ++i) {
       const uint32_t u = dev[w].map[i];
       printf("  %-24s -> %-20s", d->nodes[i].name, u ? dev[w].names[u] : "ground");
-      if (u && strcmp(dev[w].names[u], d->nodes[i].name) == 0) printf(" x %14.7g  f %14.7g  q %14.7g", x[u], dev[w].f[u], dev[w].q[u]);
+      if (u && strcmp(dev[w].names[u], d->nodes[i].name) == 0)
+        printf(" x %14.7g  f %14.7g  q %14.7g", x[u], dev[w].f[u], dev[w].q[u]);
       putchar('\n');
     }
     if (!ok) puts("  not solved");
     free(x);
   }
-  if (verbose) {   /* the op-vars both have and that differ */
+  if (verbose) { /* the op-vars both have and that differ */
     const OsdiDescriptor *a = dev[0].d, *b = dev[1].d;
     for (uint32_t i = a->num_params; i < a->num_params + a->num_opvars; ++i)
       for (uint32_t j = b->num_params; j < b->num_params + b->num_opvars; ++j) {
         if (strcmp(a->param_opvar[i].name[0], b->param_opvar[j].name[0]) != 0) continue;
         int have = 1;
-        const double u = read_value(&dev[0], &a->param_opvar[i], i, ACCESS_FLAG_READ, &have), t = read_value(&dev[1], &b->param_opvar[j], j, ACCESS_FLAG_READ, &have);
-        if (have && !(fabs(u - t) <= 1e-9 * fmax(fabs(u), fabs(t)))) printf("  op-var %-24s %.17g %.17g\n", a->param_opvar[i].name[0], u, t);
+        const double u = read_value(&dev[0], &a->param_opvar[i], i, ACCESS_FLAG_READ, &have),
+                     t = read_value(&dev[1], &b->param_opvar[j], j, ACCESS_FLAG_READ, &have);
+        if (have && !(fabs(u - t) <= 1e-9 * fmax(fabs(u), fabs(t))))
+          printf("  op-var %-24s %.17g %.17g\n", a->param_opvar[i].name[0], u, t);
       }
   }
 }
@@ -904,7 +1002,8 @@ static int ascending(const void* a, const void* b) {
   return x < y ? -1 : x > y;
 }
 static void circuit_timing(int count, const char* unlike, double* const* a, double* const* b, int num_places);
-static void timing(const card* model, const card* inst, uint32_t connected, double span, const char* instances, const char* unlike) {
+static void timing(const card* model, const card* inst, uint32_t connected, double span, const char* instances,
+                   const char* unlike) {
   enum { ROUNDS = 400, SLICE = 20, PLACES = 8 };
   for (int w = 0; w < 2; ++w)
     if (!set_up(&dev[w], model, inst, 27, connected)) die("%s refuses the card", dev[w].path);
@@ -934,11 +1033,14 @@ static void timing(const card* model, const card* inst, uint32_t connected, doub
     at = end;
   }
   if (instances) return;
-  for (int mode = 0; mode < 4; ++mode) {   /* dc and tran, each with CALC_OP and CALC_NOISE (as ngspice always asks) and without */
+  for (int mode = 0; mode < 4;
+       ++mode) { /* dc and tran, each with CALC_OP and CALC_NOISE (as ngspice always asks) and without */
     static double t[2][2][ROUNDS], ratio[ROUNDS];
     const int tran = mode & 1, extra = mode < 2;
-    const uint32_t flags = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS | ENABLE_LIM | (extra ? CALC_OP | CALC_NOISE : 0u) |
-                           (tran ? CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN | CALC_REACT_LIM_RHS | ANALYSIS_TRAN : ANALYSIS_DC | ANALYSIS_STATIC);
+    const uint32_t flags = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS | ENABLE_LIM |
+                           (extra ? CALC_OP | CALC_NOISE : 0u) |
+                           (tran ? CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN | CALC_REACT_LIM_RHS | ANALYSIS_TRAN
+                                 : ANALYSIS_DC | ANALYSIS_STATIC);
     for (int r = 0; r < ROUNDS; ++r) {
       for (int side = 0; side < 2; ++side) {
         const int w = (r + side) & 1;
@@ -950,8 +1052,11 @@ static void timing(const card* model, const card* inst, uint32_t connected, doub
           const double t0 = now();
           v->d->eval(v, v->inst, v->model, &v->sim.info);
           const double t1 = now();
-          if (tran) v->d->load_jacobian_tran(v->inst, v->model, 1e9), v->d->load_spice_rhs_tran(v->inst, v->model, v->q, at, 1e9);
-          else v->d->load_jacobian_resist(v->inst, v->model), v->d->load_spice_rhs_dc(v->inst, v->model, v->q, at);
+          if (tran)
+            v->d->load_jacobian_tran(v->inst, v->model, 1e9),
+                v->d->load_spice_rhs_tran(v->inst, v->model, v->q, at, 1e9);
+          else
+            v->d->load_jacobian_resist(v->inst, v->model), v->d->load_spice_rhs_dc(v->inst, v->model, v->q, at);
           spent[0] += t1 - t0, spent[1] += now() - t1;
         }
         t[w][0][r] = spent[0] / SLICE, t[w][1][r] = spent[1] / SLICE;
@@ -961,8 +1066,9 @@ static void timing(const card* model, const card* inst, uint32_t connected, doub
     for (int w = 0; w < 2; ++w)
       for (int part = 0; part < 2; ++part) qsort(t[w][part], ROUNDS, 8, ascending);
     qsort(ratio, ROUNDS, 8, ascending);
-    printf("time %-4s %-14s eval %9.1f %9.1f  load %7.1f %7.1f ns (p25)  median ratio B/A %.3f\n", tran ? "tran" : "dc", extra ? "op+noise" : "", t[0][0][ROUNDS / 4], t[1][0][ROUNDS / 4],
-           t[0][1][ROUNDS / 4], t[1][1][ROUNDS / 4], ratio[ROUNDS / 2]);
+    printf("time %-4s %-14s eval %9.1f %9.1f  load %7.1f %7.1f ns (p25)  median ratio B/A %.3f\n", tran ? "tran" : "dc",
+           extra ? "op+noise" : "", t[0][0][ROUNDS / 4], t[1][0][ROUNDS / 4], t[0][1][ROUNDS / 4], t[1][1][ROUNDS / 4],
+           ratio[ROUNDS / 2]);
   }
 }
 
@@ -972,7 +1078,7 @@ typedef struct {
   char **inst, **model;
   double *x, *rhs, *state;
   OsdiSimInfo info;
-  double heap;   /* bytes per instance that setup_instance allocated */
+  double heap; /* bytes per instance that setup_instance allocated */
 } circuit;
 static double allocated(void) {
 #ifdef __GLIBC__
@@ -987,7 +1093,7 @@ static void differ_a_little(const device* v, char* model, int k) {
   for (uint32_t i = 0; i < d->num_params; ++i) {
     if ((d->param_opvar[i].flags & PARA_TY_MASK) != PARA_TY_REAL || d->param_opvar[i].len) continue;
     if (strcmp(d->param_opvar[i].name[0], "$mfactor") == 0) continue;
-    const double* now = d->access(NULL, model, i, 0);   /* what setup_model left there: the default or the card's */
+    const double* now = d->access(NULL, model, i, 0); /* what setup_model left there: the default or the card's */
     if (!now || *now == 0 || *now == rint(*now) || !isfinite(*now)) continue;
     const double value = *now * (1 + 1e-6 * (k + 1));
     double* to = d->access(NULL, model, i, ACCESS_FLAG_SET);
@@ -998,25 +1104,32 @@ static circuit make_circuit(device* v, int count, const char* unlike, double* co
   const OsdiDescriptor* d = v->d;
   const size_t w = v->n + 1, states = d->num_states;
   const int own_models = unlike && strcmp(unlike, "card") == 0;
-  circuit c = {calloc((size_t)count, sizeof(char*)), calloc((size_t)count, sizeof(char*)), zeroed(8 * (v->n * (size_t)count + 1)), zeroed(8 * (v->n * (size_t)count + 1)),
-               zeroed(8 * (states * (size_t)count + 1)), v->sim.info, 0};
+  circuit c = {calloc((size_t)count, sizeof(char*)),
+               calloc((size_t)count, sizeof(char*)),
+               zeroed(8 * (v->n * (size_t)count + 1)),
+               zeroed(8 * (v->n * (size_t)count + 1)),
+               zeroed(8 * (states * (size_t)count + 1)),
+               v->sim.info,
+               0};
   init_info init;
   for (int k = 0; k < count; ++k) {
     c.model[k] = v->model;
     if (own_models) {
       char* model = c.model[k] = zeroed(d->model_size);
-      memcpy(model, v->model, d->model_size);   /* the given values and flags */
+      memcpy(model, v->model, d->model_size); /* the given values and flags */
       differ_a_little(v, model, k);
       memset(&init, 0, sizeof init);
       d->setup_model(v, model, &c.info.paras, &init.info);
     }
     char* inst = c.inst[k] = zeroed(d->instance_size);
-    for (uint32_t i = 0; i < d->num_instance_params; ++i) {   /* the instance parameters of the first instance, and what differs */
+    for (uint32_t i = 0; i < d->num_instance_params;
+         ++i) { /* the instance parameters of the first instance, and what differs */
       const OsdiParamOpvar* p = &d->param_opvar[i];
       if ((p->flags & PARA_TY_MASK) != PARA_TY_REAL || p->len) continue;
       int differs = 0;
       const size_t len = strlen(p->name[0]);
-      for (const char* at = unlike; at && !own_models && (at = strcasestr(at, p->name[0])); ++at) differs |= (at == unlike || at[-1] == ',') && (at[len] == ',' || !at[len]);
+      for (const char* at = unlike; at && !own_models && (at = strcasestr(at, p->name[0])); ++at)
+        differs |= (at == unlike || at[-1] == ',') && (at[len] == ',' || !at[len]);
       if (!differs && !d->given_flag_instance(v->inst, i)) continue;
       const double* first = d->access(v->inst, v->model, i, ACCESS_FLAG_INSTANCE);
       const double value = first ? *first * (differs ? 1 + 1e-6 * (k + 1) : 1) : 0;
@@ -1027,7 +1140,8 @@ static circuit make_circuit(device* v, int count, const char* unlike, double* co
     const double before = allocated();
     d->setup_instance(v, inst, c.model[k], 300.15, v->connected, &c.info.paras, &init.info);
     c.heap += (allocated() - before) / count;
-    if ((init.info.flags & EVAL_RET_FLAG_FATAL) || init.info.num_errors) die("%s: setup_instance refuses instance %d", v->path, k);
+    if ((init.info.flags & EVAL_RET_FLAG_FATAL) || init.info.num_errors)
+      die("%s: setup_instance refuses instance %d", v->path, k);
     double *G = zeroed(8 * w * w), *C = zeroed(8 * w * w);
     uint32_t* mapping = (uint32_t*)(inst + d->node_mapping_offset);
     for (uint32_t i = 0; i < d->num_nodes; ++i) mapping[i] = v->map[i] ? (uint32_t)(v->n * (size_t)k) + v->map[i] : 0;
@@ -1048,13 +1162,17 @@ static circuit make_circuit(device* v, int count, const char* unlike, double* co
 static void circuit_timing(int count, const char* unlike, double* const* a, double* const* b, int num_places) {
   enum { ROUNDS = 600 };
   static double t[2][ROUNDS], ratio[ROUNDS];
-  circuit c[2] = {make_circuit(&dev[0], count, unlike, a, num_places), make_circuit(&dev[1], count, unlike, b, num_places)};
-  printf("circuit %5d %-9s bytes held per instance: %u + %.0f and %u + %.0f\n", count, unlike ? unlike : "alike", dev[0].d->instance_size, c[0].heap, dev[1].d->instance_size, c[1].heap);
+  circuit c[2] = {make_circuit(&dev[0], count, unlike, a, num_places),
+                  make_circuit(&dev[1], count, unlike, b, num_places)};
+  printf("circuit %5d %-9s bytes held per instance: %u + %.0f and %u + %.0f\n", count, unlike ? unlike : "alike",
+         dev[0].d->instance_size, c[0].heap, dev[1].d->instance_size, c[1].heap);
   const int slice = count < 64 ? count : 64, repeat = count < 8 ? 8 : 1;
   for (int mode = 0; mode < 4; ++mode) {
     const int tran = mode & 1, extra = mode < 2;
-    const uint32_t flags = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS | ENABLE_LIM | (extra ? CALC_OP | CALC_NOISE : 0u) |
-                           (tran ? CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN | CALC_REACT_LIM_RHS | ANALYSIS_TRAN : ANALYSIS_DC | ANALYSIS_STATIC);
+    const uint32_t flags = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS | ENABLE_LIM |
+                           (extra ? CALC_OP | CALC_NOISE : 0u) |
+                           (tran ? CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN | CALC_REACT_LIM_RHS | ANALYSIS_TRAN
+                                 : ANALYSIS_DC | ANALYSIS_STATIC);
     int at = 0, passes = 0;
     for (int r = 0; r < ROUNDS; ++r) {
       for (int side = 0; side < 2; ++side) {
@@ -1066,8 +1184,10 @@ static void circuit_timing(int count, const char* unlike, double* const* a, doub
           for (int k = at; k < at + slice; ++k) {
             char *inst = c[w].inst[k], *model = c[w].model[k];
             d->eval(&dev[w], inst, model, &c[w].info);
-            if (tran) d->load_jacobian_tran(inst, model, 1e9), d->load_spice_rhs_tran(inst, model, c[w].rhs, c[w].x, 1e9);
-            else d->load_jacobian_resist(inst, model), d->load_spice_rhs_dc(inst, model, c[w].rhs, c[w].x);
+            if (tran)
+              d->load_jacobian_tran(inst, model, 1e9), d->load_spice_rhs_tran(inst, model, c[w].rhs, c[w].x, 1e9);
+            else
+              d->load_jacobian_resist(inst, model), d->load_spice_rhs_dc(inst, model, c[w].rhs, c[w].x);
           }
         t[w][r] = (now() - t0) / (slice * repeat);
       }
@@ -1077,7 +1197,8 @@ static void circuit_timing(int count, const char* unlike, double* const* a, doub
     }
     for (int w = 0; w < 2; ++w) qsort(t[w], ROUNDS, 8, ascending);
     qsort(ratio, ROUNDS, 8, ascending);
-    printf("circuit %5d %-9s %-4s %-8s p10 %9.1f %9.1f  p50 %9.1f %9.1f ns  median ratio B/A %.3f\n", count, unlike ? unlike : "alike", tran ? "tran" : "dc", extra ? "op+noise" : "", t[0][ROUNDS / 10],
+    printf("circuit %5d %-9s %-4s %-8s p10 %9.1f %9.1f  p50 %9.1f %9.1f ns  median ratio B/A %.3f\n", count,
+           unlike ? unlike : "alike", tran ? "tran" : "dc", extra ? "op+noise" : "", t[0][ROUNDS / 10],
            t[1][ROUNDS / 10], t[0][ROUNDS / 2], t[1][ROUNDS / 2], ratio[ROUNDS / 2]);
     fflush(stdout);
   }
@@ -1093,26 +1214,43 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const char* a = argv[i];
 #define VALUE (++i < argc ? argv[i] : (die("%s needs a value", a), ""))
-    if (strcmp(a, "--module") == 0) module = VALUE;
+    if (strcmp(a, "--module") == 0)
+      module = VALUE;
     else if (strcmp(a, "--card") == 0) {
       if (num_cards == 32) die("too many cards");
       read_card(&cards[num_cards++], VALUE);
-    } else if (strcmp(a, "--set") == 0) parse_settings(&over, VALUE);
-    else if (strcmp(a, "--inst") == 0) parse_settings(&inst, VALUE);
-    else if (strcmp(a, "--points") == 0) count = atoi(VALUE);
-    else if (strcmp(a, "--seed") == 0) seed = atol(VALUE);
-    else if (strcmp(a, "--span") == 0) span = atof(VALUE);
-    else if (strcmp(a, "--rtol") == 0) rtol = atof(VALUE);
-    else if (strcmp(a, "--vary") == 0) vary = atoi(VALUE);
-    else if (strcmp(a, "--switches") == 0) switches = 1;
-    else if (strcmp(a, "--connect") == 0) connected = (uint32_t)atoi(VALUE);
-    else if (strcmp(a, "--time") == 0) time_it = 1;
-    else if (strcmp(a, "--instances") == 0) instances = VALUE;
-    else if (strcmp(a, "--unlike") == 0) unlike = VALUE;
-    else if (strcmp(a, "--heat") == 0) heat = atof(VALUE);
-    else if (strcmp(a, "--describe") == 0) tell = 1;
-    else if (strcmp(a, "--at") == 0) at_values = VALUE, tell = 1;
-    else if (strcmp(a, "--verbose") == 0) verbose = 1;
+    } else if (strcmp(a, "--set") == 0)
+      parse_settings(&over, VALUE);
+    else if (strcmp(a, "--inst") == 0)
+      parse_settings(&inst, VALUE);
+    else if (strcmp(a, "--points") == 0)
+      count = atoi(VALUE);
+    else if (strcmp(a, "--seed") == 0)
+      seed = atol(VALUE);
+    else if (strcmp(a, "--span") == 0)
+      span = atof(VALUE);
+    else if (strcmp(a, "--rtol") == 0)
+      rtol = atof(VALUE);
+    else if (strcmp(a, "--vary") == 0)
+      vary = atoi(VALUE);
+    else if (strcmp(a, "--switches") == 0)
+      switches = 1;
+    else if (strcmp(a, "--connect") == 0)
+      connected = (uint32_t)atoi(VALUE);
+    else if (strcmp(a, "--time") == 0)
+      time_it = 1;
+    else if (strcmp(a, "--instances") == 0)
+      instances = VALUE;
+    else if (strcmp(a, "--unlike") == 0)
+      unlike = VALUE;
+    else if (strcmp(a, "--heat") == 0)
+      heat = atof(VALUE);
+    else if (strcmp(a, "--describe") == 0)
+      tell = 1;
+    else if (strcmp(a, "--at") == 0)
+      at_values = VALUE, tell = 1;
+    else if (strcmp(a, "--verbose") == 0)
+      verbose = 1;
     else if (strcmp(a, "--temps") == 0) {
       num_temps = 0;
       for (const char* p = VALUE; *p && num_temps < 16;) {
@@ -1121,12 +1259,15 @@ int main(int argc, char** argv) {
         if (p == end) die("--temps takes numbers separated by commas");
         p = *end == ',' ? end + 1 : end;
       }
-    } else if (libs < 2 && a[0] != '-') lib[libs++] = a;
-    else die("unknown argument %s (the head of tools/osdi_compare.c lists them)", a);
+    } else if (libs < 2 && a[0] != '-')
+      lib[libs++] = a;
+    else
+      die("unknown argument %s (the head of tools/osdi_compare.c lists them)", a);
   }
   if (libs != 2) die("usage: osdi_compare [options] A.osdi B.osdi");
   for (int w = 0; w < 2; ++w) open_library(&dev[w], lib[w], module);
-  if (dev[0].d->num_terminals != dev[1].d->num_terminals) die("%u and %u terminals", dev[0].d->num_terminals, dev[1].d->num_terminals);
+  if (dev[0].d->num_terminals != dev[1].d->num_terminals)
+    die("%u and %u terminals", dev[0].d->num_terminals, dev[1].d->num_terminals);
   if (num_cards == 0) snprintf(cards[num_cards++].title, sizeof cards[0].title, "defaults");
   for (int n = 0; n < num_cards; ++n)
     for (int i = 0; i < over.n; ++i) put(&cards[n], over.s[i].name, over.s[i].text);
@@ -1135,8 +1276,9 @@ int main(int argc, char** argv) {
   if (time_it) return timing(&cards[0], &inst, connected, span, instances, unlike), 0;
   for (int n = 0; n < num_cards; ++n)
     for (int t = 0; t < num_temps; ++t) compare_card(&cards[n], &inst, temps[t], connected, count, span);
-  printf("unknowns %u and %u, states %u and %u, noise sources %u and %u, op-vars %u and %u\n", dev[0].n, dev[1].n, dev[0].d->num_states, dev[1].d->num_states, dev[0].d->num_noise_src,
-         dev[1].d->num_noise_src, dev[0].d->num_opvars, dev[1].d->num_opvars);
+  printf("unknowns %u and %u, states %u and %u, noise sources %u and %u, op-vars %u and %u\n", dev[0].n, dev[1].n,
+         dev[0].d->num_states, dev[1].d->num_states, dev[0].d->num_noise_src, dev[1].d->num_noise_src,
+         dev[0].d->num_opvars, dev[1].d->num_opvars);
   if (unknown_params) printf("%d settings name no parameter of a library\n", unknown_params);
   for (int n = 0; n < vary; ++n) {
     c = cards[n % num_cards];
@@ -1145,7 +1287,7 @@ int main(int argc, char** argv) {
       const int id = find_param(dev[0].d, c.s[i].name, 0);
       if (id < 0 || (dev[0].d->param_opvar[id].flags & PARA_TY_MASK) != PARA_TY_REAL) continue;
       const double v = number(c.s[i].text);
-      if (v == rint(v) && fabs(v) < 5) continue;   /* a selector, a sign, an exponent */
+      if (v == rint(v) && fabs(v) < 5) continue; /* a selector, a sign, an exponent */
       snprintf(c.s[i].text, sizeof c.s[i].text, "%.17g", v * random_in(0.8, 1.25));
     }
     compare_card(&c, &inst, temps[n % num_temps], connected, count / 10 + 6, span);
@@ -1164,9 +1306,12 @@ int main(int argc, char** argv) {
   }
   long differ = refused_one + flawed[0] + flawed[1];
   for (int i = 0; i < KINDS; ++i) differ += tallies[i].differ;
-  printf("points %ld, unsolved %ld %ld, cards refused by both %ld, by one %ld\n", points, unsolved[0], unsolved[1], refused_both, refused_one);
+  printf("points %ld, unsolved %ld %ld, cards refused by both %ld, by one %ld\n", points, unsolved[0], unsolved[1],
+         refused_both, refused_one);
   printf("wrong Jacobian %ld %ld\n", flawed[0], flawed[1]);
   for (int i = 0; i < KINDS; ++i)
-    if (tallies[i].compared) printf("%s compared %ld differ %ld worst %.2g\n", tallies[i].what, tallies[i].compared, tallies[i].differ, tallies[i].worst);
+    if (tallies[i].compared)
+      printf("%s compared %ld differ %ld worst %.2g\n", tallies[i].what, tallies[i].compared, tallies[i].differ,
+             tallies[i].worst);
   return differ != 0;
 }

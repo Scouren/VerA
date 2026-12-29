@@ -7,8 +7,10 @@
 namespace vams::rtlil {
 
 namespace {
-constexpr char kBitChars[] = {'0', '1', 'z', 'x'};   // by vams::Bit
-constexpr Bit bitOf(char c) { return c == '0' ? Bit::Zero : c == '1' ? Bit::One : c == 'z' ? Bit::Z : Bit::X; }
+constexpr char kBitChars[] = {'0', '1', 'z', 'x'};  // by vams::Bit
+constexpr Bit bitOf(char c) {
+  return c == '0' ? Bit::Zero : c == '1' ? Bit::One : c == 'z' ? Bit::Z : Bit::X;
+}
 constexpr uint64_t mix(uint64_t h, uint64_t v) {
   h = (h ^ v) * 0x9E37'79B9'7F4A'7C15ull;
   return h ^ (h >> 29);
@@ -39,7 +41,7 @@ void Net::clear() {
 }
 
 // ---- signals ----------------------------------------------------------------------------------
-Sig Net::make(std::span<const Chunk> cs) {   // not a span into `chunks`
+Sig Net::make(std::span<const Chunk> cs) {  // not a span into `chunks`
   const uint32_t start = static_cast<uint32_t>(chunks.size());
   uint32_t width = 0;
   for (const Chunk& c : cs) {
@@ -53,7 +55,8 @@ Sig Net::constant(const LogicVec& v) {
   const uint32_t at = static_cast<uint32_t>(bits.size()), w = v.width();
   bits.resize(at + w);
   const uint64_t *a = v.a(), *b = v.b();
-  for (uint32_t i = 0; i < w; ++i) bits[at + i] = kBitChars[((a[i >> 6] >> (i & 63)) & 1) | (((b[i >> 6] >> (i & 63)) & 1) << 1)];
+  for (uint32_t i = 0; i < w; ++i)
+    bits[at + i] = kBitChars[((a[i >> 6] >> (i & 63)) & 1) | (((b[i >> 6] >> (i & 63)) & 1) << 1)];
   return make({Chunk{kConstWire, at, w}});
 }
 
@@ -81,7 +84,8 @@ Sig Net::select(Sig s, int64_t lo, uint32_t width) {
   if (lo >= 0 && lo + width <= s.width) return slice(s, static_cast<uint32_t>(lo), width);
   const int64_t from = std::clamp<int64_t>(lo, 0, s.width), to = std::clamp<int64_t>(lo + width, 0, s.width);
   if (from >= to) return filled(width, 'x');
-  const Sig parts[] = {filled(static_cast<uint32_t>(from - lo), 'x'), slice(s, static_cast<uint32_t>(from), static_cast<uint32_t>(to - from)),
+  const Sig parts[] = {filled(static_cast<uint32_t>(from - lo), 'x'),
+                       slice(s, static_cast<uint32_t>(from), static_cast<uint32_t>(to - from)),
                        filled(static_cast<uint32_t>(lo + width - to), 'x')};
   return concat(parts);
 }
@@ -187,7 +191,8 @@ bool Net::same(Sig a, Sig b) const {
     const Chunk &ca = chunks[a.at + ia], &cb = chunks[b.at + ib];
     const uint32_t w = std::min(ca.width - ua, cb.width - ub);
     if (ca.wire != cb.wire) return false;
-    if (ca.wire == kConstWire ? bits.compare(ca.lo + ua, w, bits, cb.lo + ub, w) != 0 : ca.lo + ua != cb.lo + ub) return false;
+    if (ca.wire == kConstWire ? bits.compare(ca.lo + ua, w, bits, cb.lo + ub, w) != 0 : ca.lo + ua != cb.lo + ub)
+      return false;
     ua += w, ub += w;
     if (ua == ca.width) ++ia, ua = 0;
     if (ub == cb.width) ++ib, ub = 0;
@@ -212,7 +217,7 @@ uint64_t Net::hash(Sig s, uint64_t h) const {
   h = mix(h, s.width);
   for (const Chunk& c : of(s)) {
     if (c.wire == kConstWire) {
-      uint64_t v = 0;   // neighbouring constants may be cut differently: position-free per bit
+      uint64_t v = 0;  // neighbouring constants may be cut differently: position-free per bit
       for (uint32_t i = 0; i < c.width; ++i) v = v * 5 + static_cast<unsigned char>(bits[c.lo + i]), h = h * 31 + v;
     } else {
       h = mix(h, (uint64_t(c.wire) << 32) ^ (uint64_t(c.lo) << 8) ^ c.width);
@@ -291,7 +296,7 @@ void Net::narrow(Sig& a, Sig& b, bool& sgn) {
       while (w > 1 && bitAt(s, w - 2) == v) --w;
       return w;
     }
-    for (uint32_t i = s.n - 1; i-- > 0;) {   // copies of the top bit are chunks of their own
+    for (uint32_t i = s.n - 1; i-- > 0;) {  // copies of the top bit are chunks of their own
       const Chunk& c = chunks[s.at + i];
       if (chunks[s.at + i + 1].width != 1) break;
       if (c.wire != top.wire || c.lo + c.width - 1 != bit) break;
@@ -307,14 +312,18 @@ void Net::narrow(Sig& a, Sig& b, bool& sgn) {
 Sig Net::bitNot(Sig a) {
   if (isConst(a)) return constant(lv::bitNot(value(a)));
   if (a.n == 1)
-    if (const Cell* c = driver(chunks[a.at].wire); c && c->op == Op::Not) return slice(c->in[0], chunks[a.at].lo, a.width);
+    if (const Cell* c = driver(chunks[a.at].wire); c && c->op == Op::Not)
+      return slice(c->in[0], chunks[a.at].lo, a.width);
   return raw(Op::Not, 0, a.width, {a});
 }
 
 Sig Net::bitwise(Op op, Sig a, Sig b) {
   if (isConst(a) && isConst(b)) {
     const LogicVec x = value(a), y = value(b);
-    return constant(op == Op::And ? lv::bitAnd(x, y) : op == Op::Or ? lv::bitOr(x, y) : op == Op::Xor ? lv::bitXor(x, y) : lv::bitXnor(x, y));
+    return constant(op == Op::And   ? lv::bitAnd(x, y)
+                    : op == Op::Or  ? lv::bitOr(x, y)
+                    : op == Op::Xor ? lv::bitXor(x, y)
+                                    : lv::bitXnor(x, y));
   }
   if (same(a, b)) return op == Op::And || op == Op::Or ? a : filled(a.width, op == Op::Xor ? '0' : '1');
   if (isConst(a)) std::swap(a, b);
@@ -325,22 +334,26 @@ Sig Net::bitwise(Op op, Sig a, Sig b) {
   // Runs of constant bits decide or drop out; what is left is one cell per run.
   struct Run {
     uint32_t lo, width;
-    char k;   // the constant's bit, or 0
+    char k;  // the constant's bit, or 0
     bool constIsA;
   };
   std::vector<Run> runs;
   walk(chunks, a, b, [&](uint32_t pos, uint32_t w, Chunk ca, Chunk cb) {
     if (ca.wire != kConstWire && cb.wire != kConstWire) {
-      if (!runs.empty() && runs.back().k == 0) runs.back().width += w;
-      else runs.push_back({pos, w, 0, false});
+      if (!runs.empty() && runs.back().k == 0)
+        runs.back().width += w;
+      else
+        runs.push_back({pos, w, 0, false});
       return;
     }
     const bool constIsA = ca.wire == kConstWire && cb.wire != kConstWire;
     const Chunk& k = constIsA ? ca : cb;
     for (uint32_t i = 0; i < w; ++i) {
       const char v = bits[k.lo + i];
-      if (!runs.empty() && runs.back().k == v && runs.back().constIsA == constIsA) ++runs.back().width;
-      else runs.push_back({pos + i, 1, v, constIsA});
+      if (!runs.empty() && runs.back().k == v && runs.back().constIsA == constIsA)
+        ++runs.back().width;
+      else
+        runs.push_back({pos + i, 1, v, constIsA});
     }
   });
   std::vector<Sig> out;
@@ -357,9 +370,13 @@ Sig Net::bitwise(Op op, Sig a, Sig b) {
     }
     const bool unknown = r.k > '1';
     switch (op) {
-      case Op::And: out.push_back(r.k == '1' ? other : filled(r.width, '0')); break;   // an x counts as 0, as `if` takes it
+      case Op::And:
+        out.push_back(r.k == '1' ? other : filled(r.width, '0'));
+        break;  // an x counts as 0, as `if` takes it
       case Op::Or: out.push_back(r.k != '1' ? other : filled(r.width, '1')); break;
-      default: out.push_back(unknown ? filled(r.width, 'x') : (r.k == '1') == (op == Op::Xor) ? bitNot(other) : other); break;
+      default:
+        out.push_back(unknown ? filled(r.width, 'x') : (r.k == '1') == (op == Op::Xor) ? bitNot(other) : other);
+        break;
     }
   }
   return concat(out);
@@ -383,7 +400,11 @@ Sig Net::arith(Op op, Sig a, Sig b, bool sgn) {
   const uint32_t w = a.width;
   if (isConst(a) && isConst(b)) {
     const LogicVec x = value(a), y = value(b);
-    return constant(op == Op::Add ? lv::add(x, y) : op == Op::Sub ? lv::sub(x, y) : op == Op::Mul ? lv::mul(x, y) : op == Op::Div ? lv::div(x, y, sgn) : lv::mod(x, y, sgn));
+    return constant(op == Op::Add   ? lv::add(x, y)
+                    : op == Op::Sub ? lv::sub(x, y)
+                    : op == Op::Mul ? lv::mul(x, y)
+                    : op == Op::Div ? lv::div(x, y, sgn)
+                                    : lv::mod(x, y, sgn));
   }
   if (hasUnknown(a) || hasUnknown(b)) return filled(w, 'x');
   if (op == Op::Mul && isConst(a)) std::swap(a, b);
@@ -400,7 +421,7 @@ Sig Net::arith(Op op, Sig a, Sig b, bool sgn) {
       return concat({slice(a, 0, n), filled(w - n, '0')});
     }
   }
-  if (op == Op::Div || op == Op::Mod) {   // the sign is part of the operation
+  if (op == Op::Div || op == Op::Mod) {  // the sign is part of the operation
     narrow(a, b, sgn);
   } else {
     Sig ua = a, ub = b, sa = a, sb = b;
@@ -436,14 +457,16 @@ Sig Net::power(Sig a, bool aSigned, Sig b, bool bSigned) {
     }
   }
   if (isConst(a) && !bSigned) {
-    if (value(a).isZero() || (aSigned && value(a).msb() == Bit::One)) return raw(Op::Pow, aSigned ? F_Signed : 0, w, {a, b});
-    if (int k = powerOfTwo(value(a)); k >= 0) {   // 2**k ** b = 1 << (k * b)
+    if (value(a).isZero() || (aSigned && value(a).msb() == Bit::One))
+      return raw(Op::Pow, aSigned ? F_Signed : 0, w, {a, b});
+    if (int k = powerOfTwo(value(a)); k >= 0) {  // 2**k ** b = 1 << (k * b)
       if (k == 0) return a;
       const uint32_t wide = b.width + 32;
-      return shift(Op::Shl, number(w, 1), arith(Op::Mul, extend(b, wide, false), number(wide, static_cast<uint64_t>(k)), false));
+      return shift(Op::Shl, number(w, 1),
+                   arith(Op::Mul, extend(b, wide, false), number(wide, static_cast<uint64_t>(k)), false));
     }
   }
-  if (b.width <= 8) {   // by squares: Yosys has the cell $pow, but nothing to map it to
+  if (b.width <= 8) {  // by squares: Yosys has the cell $pow, but nothing to map it to
     Sig r = number(w, 1), square = a;
     const uint32_t digits = b.width - (bSigned ? 1 : 0);
     for (uint32_t i = 0; i < digits; ++i) {
@@ -479,7 +502,8 @@ Sig Net::compare(Op op, Sig a, Sig b, bool sgn) {
     if (hasUnknown(a) || hasUnknown(b)) return filled(1, 'x');
     if (same(a, b)) return bit(op == Op::Le || op == Op::Ge);
     narrow(a, b, sgn);
-    if (const Sig wide = a.width > b.width ? a : b; a.width != b.width && isConst(wide)) {   // a constant beyond what the other side can be
+    if (const Sig wide = a.width > b.width ? a : b;
+        a.width != b.width && isConst(wide)) {  // a constant beyond what the other side can be
       const bool below = sgn && bitAt(wide, wide.width - 1) == '1';
       return bit(((a.width > b.width) != below) == (op == Op::Gt || op == Op::Ge));
     }
@@ -488,10 +512,12 @@ Sig Net::compare(Op op, Sig a, Sig b, bool sgn) {
   // Equality: bits that are equal by construction drop out, constants that differ decide.
   const bool exact = op == Op::Eqx || op == Op::Nex, equal = op == Op::Eq || op == Op::Eqx;
   bool differ = false;
-  std::vector<std::pair<uint32_t, uint32_t>> left;   // (position, width)
+  std::vector<std::pair<uint32_t, uint32_t>> left;  // (position, width)
   auto keep = [&](uint32_t pos, uint32_t w) {
-    if (!left.empty() && left.back().first + left.back().second == pos) left.back().second += w;
-    else left.emplace_back(pos, w);
+    if (!left.empty() && left.back().first + left.back().second == pos)
+      left.back().second += w;
+    else
+      left.emplace_back(pos, w);
   };
   walk(chunks, a, b, [&](uint32_t pos, uint32_t w, const Chunk& ca, const Chunk& cb) {
     const bool ka = ca.wire == kConstWire, kb = cb.wire == kConstWire;
@@ -502,11 +528,13 @@ Sig Net::compare(Op op, Sig a, Sig b, bool sgn) {
     for (uint32_t i = 0; i < w; ++i) {
       const char x = ka ? bits[ca.lo + i] : '0', y = kb ? bits[cb.lo + i] : '0';
       if (exact ? (x > '1' || y > '1') && !(ka && kb && x == y) : x > '1' || y > '1') {
-        differ = differ || exact;   // hardware has no x: a signal never equals one (===); x with == is anything
+        differ = differ || exact;  // hardware has no x: a signal never equals one (===); x with == is anything
         continue;
       }
-      if (ka && kb) differ = differ || x != y;
-      else keep(pos + i, 1);
+      if (ka && kb)
+        differ = differ || x != y;
+      else
+        keep(pos + i, 1);
     }
   });
   if (differ || left.empty()) return bit(differ ? !equal : equal);
@@ -558,7 +586,9 @@ Sig Net::shiftx(Sig a, Sig low, bool lowSigned, uint32_t width) {
 Sig Net::reduce(Op op, Sig a) {
   if (isConst(a)) {
     const LogicVec v = value(a);
-    return constant(LogicVec::fromBit(op == Op::ReduceAnd ? lv::redAnd(v) : op == Op::ReduceXor ? lv::redXor(v) : lv::redOr(v)));
+    return constant(LogicVec::fromBit(op == Op::ReduceAnd   ? lv::redAnd(v)
+                                      : op == Op::ReduceXor ? lv::redXor(v)
+                                                            : lv::redOr(v)));
   }
   bool odd = false, decided = false, unknown = false;
   std::vector<Sig> left;
@@ -570,9 +600,12 @@ Sig Net::reduce(Op op, Sig a) {
     } else {
       for (uint32_t k = 0; k < c.width; ++k) {
         const char v = bits[c.lo + k];
-        if (v > '1') unknown = true;
-        else if (op == Op::ReduceXor) odd ^= v == '1';
-        else if ((v == '1') == (op != Op::ReduceAnd)) decided = true;
+        if (v > '1')
+          unknown = true;
+        else if (op == Op::ReduceXor)
+          odd ^= v == '1';
+        else if ((v == '1') == (op != Op::ReduceAnd))
+          decided = true;
       }
     }
     pos += c.width;
@@ -587,7 +620,9 @@ Sig Net::reduce(Op op, Sig a) {
   return s.width == 1 ? s : raw(op, 0, 1, {s});
 }
 
-Sig Net::truth(Sig a) { return a.width == 1 && !isConst(a) ? a : reduce(Op::ReduceBool, a); }
+Sig Net::truth(Sig a) {
+  return a.width == 1 && !isConst(a) ? a : reduce(Op::ReduceBool, a);
+}
 
 Sig Net::andBit(Sig a, Sig b) {
   if (isConst(a)) std::swap(a, b);
@@ -621,7 +656,7 @@ Sig Net::muxRun(Sig s, Sig a, Sig b) {
   };
   a = through(a, false), b = through(b, true);
   if (same(a, b)) return a;
-  if (isFilled(a, '0') && isFilled(b, '1')) return repeat(s, a.width);   // an enable per bit
+  if (isFilled(a, '0') && isFilled(b, '1')) return repeat(s, a.width);  // an enable per bit
   if (isFilled(a, '1') && isFilled(b, '0')) return repeat(bitNot(s), a.width);
   return raw(Op::Mux, 0, a.width, {a, b, s});
 }
@@ -631,7 +666,7 @@ Sig Net::mux(Sig s, Sig a, Sig b) {
   if (same(a, b)) return a;
   struct Run {
     uint32_t lo, width;
-    uint8_t take;   // 0: a, 1: b, 2: choose
+    uint8_t take;  // 0: a, 1: b, 2: choose
   };
   std::vector<Run> runs;
   walk(chunks, a, b, [&](uint32_t pos, uint32_t w, const Chunk& ca, const Chunk& cb) {
@@ -642,11 +677,16 @@ Sig Net::mux(Sig s, Sig a, Sig b) {
       return true;
     };
     uint8_t take = 2;
-    if (ca.wire == cb.wire && (ca.wire == kConstWire ? bits.compare(ca.lo, w, bits, cb.lo, w) == 0 : ca.lo == cb.lo)) take = 0;
-    else if (allX(ca)) take = 1;
-    else if (allX(cb)) take = 0;
-    if (!runs.empty() && runs.back().take == take) runs.back().width += w;
-    else runs.push_back({pos, w, take});
+    if (ca.wire == cb.wire && (ca.wire == kConstWire ? bits.compare(ca.lo, w, bits, cb.lo, w) == 0 : ca.lo == cb.lo))
+      take = 0;
+    else if (allX(ca))
+      take = 1;
+    else if (allX(cb))
+      take = 0;
+    if (!runs.empty() && runs.back().take == take)
+      runs.back().width += w;
+    else
+      runs.push_back({pos, w, take});
   });
   if (runs.size() == 1) return runs[0].take == 0 ? a : runs[0].take == 1 ? b : muxRun(s, a, b);
   std::vector<Sig> out;
@@ -669,20 +709,25 @@ Sig Net::pmux(std::span<const Arm> arms, Sig other) {
   if (live.empty()) return other;
   if (live.size() == 1) return mux(live[0].sel, other, live[0].val);
   // Where the arms differ from `other`: runs of bits, joined where they overlap.
-  std::vector<std::pair<uint32_t, uint32_t>> spans;   // [lo, hi)
+  std::vector<std::pair<uint32_t, uint32_t>> spans;  // [lo, hi)
   for (const Arm& a : live) {
     const size_t first = spans.size();
     walk(chunks, a.val, other, [&](uint32_t pos, uint32_t w, const Chunk& ca, const Chunk& cb) {
-      if (ca.wire == cb.wire && (ca.wire == kConstWire ? bits.compare(ca.lo, w, bits, cb.lo, w) == 0 : ca.lo == cb.lo)) return;
-      if (spans.size() > first && spans.back().second == pos) spans.back().second += w;
-      else spans.emplace_back(pos, pos + w);
+      if (ca.wire == cb.wire && (ca.wire == kConstWire ? bits.compare(ca.lo, w, bits, cb.lo, w) == 0 : ca.lo == cb.lo))
+        return;
+      if (spans.size() > first && spans.back().second == pos)
+        spans.back().second += w;
+      else
+        spans.emplace_back(pos, pos + w);
     });
   }
   std::sort(spans.begin(), spans.end());
   size_t n = 0;
   for (size_t i = 1; i < spans.size(); ++i) {
-    if (spans[i].first < spans[n].second) spans[n].second = std::max(spans[n].second, spans[i].second);
-    else spans[++n] = spans[i];
+    if (spans[i].first < spans[n].second)
+      spans[n].second = std::max(spans[n].second, spans[i].second);
+    else
+      spans[++n] = spans[i];
   }
   spans.resize(n + 1);
   std::vector<Sig> out;
@@ -697,15 +742,19 @@ Sig Net::pmux(std::span<const Arm> arms, Sig other) {
       if (same(v, rest) || isFilled(v, 'x')) continue;
       sel.push_back(a.sel), val.push_back(v);
     }
-    if (!sel.empty() && isFilled(rest, 'x')) {   // none selected: anything, so the last arm may be the rest
+    if (!sel.empty() && isFilled(rest, 'x')) {  // none selected: anything, so the last arm may be the rest
       rest = val.back();
       sel.pop_back(), val.pop_back();
       for (size_t i = sel.size(); i-- > 0;)
-        if (same(val[i], rest)) sel.erase(sel.begin() + static_cast<ptrdiff_t>(i)), val.erase(val.begin() + static_cast<ptrdiff_t>(i));
+        if (same(val[i], rest))
+          sel.erase(sel.begin() + static_cast<ptrdiff_t>(i)), val.erase(val.begin() + static_cast<ptrdiff_t>(i));
     }
-    if (sel.empty()) out.push_back(rest);
-    else if (sel.size() == 1) out.push_back(mux(sel[0], rest, val[0]));
-    else out.push_back(raw(Op::Pmux, 0, hi - lo, {rest, concat(val), concat(sel)}));
+    if (sel.empty())
+      out.push_back(rest);
+    else if (sel.size() == 1)
+      out.push_back(mux(sel[0], rest, val[0]));
+    else
+      out.push_back(raw(Op::Pmux, 0, hi - lo, {rest, concat(val), concat(sel)}));
   }
   if (pos < other.width) out.push_back(slice(other, pos, other.width - pos));
   return concat(out);
@@ -717,7 +766,7 @@ Sig Net::lut(Sig in, const std::string& given) {
   std::vector<Sig> keep;
   uint32_t kept = 0;
   for (uint32_t i = 0; i < in.width; ++i) {
-    const size_t half = size_t(1) << kept;   // inputs below are kept already
+    const size_t half = size_t(1) << kept;  // inputs below are kept already
     const char known = bitAt(in, i);
     bool needed = known != '0' && known != '1';
     if (needed) {
@@ -732,7 +781,8 @@ Sig Net::lut(Sig in, const std::string& given) {
     }
     std::string less;
     for (size_t v = 0; v < table.size(); ++v)
-      if (!(v & half)) less += known == '1' ? table[v | half] : known == '0' || table[v] != 'x' ? table[v] : table[v | half];
+      if (!(v & half))
+        less += known == '1' ? table[v | half] : known == '0' || table[v] != 'x' ? table[v] : table[v | half];
     table = std::move(less);
   }
   if (kept == 0) return filled(1, table[0]);
@@ -744,7 +794,9 @@ Sig Net::lut(Sig in, const std::string& given) {
   return raw(Op::Lut, 0, 1, {concat(keep), make({Chunk{kConstWire, at, static_cast<uint32_t>(table.size())}})});
 }
 
-Sig Net::memrd(uint32_t memory, Sig addr, uint32_t width) { return raw(Op::Memrd, 0, width, {addr}, memory); }
+Sig Net::memrd(uint32_t memory, Sig addr, uint32_t width) {
+  return raw(Op::Memrd, 0, width, {addr}, memory);
+}
 
 // ---- cofactors --------------------------------------------------------------------------------
 Sig Net::rebuild(const Cell& c, const Sig* in, uint32_t w) {
@@ -841,7 +893,8 @@ Sig Net::cofactor(Sig s, Cofactor& f) {
 bool Net::dependsCell(uint32_t id, uint32_t wire, uint32_t bit, std::unordered_map<uint32_t, bool>& memo) const {
   if (auto it = memo.find(id); it != memo.end()) return it->second;
   bool found = false;
-  for (uint32_t k = 0; k < 3 && !found; ++k) found = cells[id].in[k].width && dependsOn(cells[id].in[k], wire, bit, memo);
+  for (uint32_t k = 0; k < 3 && !found; ++k)
+    found = cells[id].in[k].width && dependsOn(cells[id].in[k], wire, bit, memo);
   memo[id] = found;
   return found;
 }
@@ -857,14 +910,15 @@ bool Net::dependsOn(Sig s, uint32_t wire, uint32_t bit, std::unordered_map<uint3
 // ---- values with holes ------------------------------------------------------------------------
 struct Net::PartState {
   const Hole& h;
-  std::vector<uint32_t> at;                                       // the cuts
-  std::unordered_map<uint64_t, char> seen;                        // (cell, position of its bit 0)
-  std::unordered_map<uint64_t, std::pair<Sig, Sig>> memo;         // (cell, position), for the part `lo`
+  std::vector<uint32_t> at;                                // the cuts
+  std::unordered_map<uint64_t, char> seen;                 // (cell, position of its bit 0)
+  std::unordered_map<uint64_t, std::pair<Sig, Sig>> memo;  // (cell, position), for the part `lo`
 };
 
 bool Net::isHole(const Chunk& c, uint32_t pos, const Hole& h) const {
   if (h.kind == Hole::Z) return c.wire == kConstWire && bits[c.lo] == 'z';
-  return c.wire != kConstWire && c.wire >= h.wire && c.wire - h.wire < h.count && uint64_t(c.wire - h.wire) * h.width + c.lo == pos;
+  return c.wire != kConstWire && c.wire >= h.wire && c.wire - h.wire < h.count &&
+         uint64_t(c.wire - h.wire) * h.width + c.lo == pos;
 }
 
 void Net::cuts(Sig s, uint32_t pos, PartState& st) {
@@ -878,12 +932,12 @@ void Net::cuts(Sig s, uint32_t pos, PartState& st) {
       st.at.push_back(pos), st.at.push_back(pos + c.width);
     } else if (const Cell* d = driver(c.wire); d && (d->op == Op::Mux || d->op == Op::Pmux)) {
       st.at.push_back(pos), st.at.push_back(pos + c.width);
-      const uint32_t w = wires[c.wire].width, base = pos - c.lo;   // may wrap: only compared
+      const uint32_t w = wires[c.wire].width, base = pos - c.lo;  // may wrap: only compared
       if (st.seen.emplace((uint64_t(wires[c.wire].cell) << 32) | base, 1).second && pos >= c.lo) {
         const Cell cell = *d;
         cuts(cell.in[0], base, st);
         for (uint32_t k = 0; k * w < cell.in[1].width; ++k) cuts(slice(cell.in[1], k * w, w), base, st);
-      } else if (pos < c.lo) {   // the cell starts below the value: its slice only
+      } else if (pos < c.lo) {  // the cell starts below the value: its slice only
         const Cell cell = *d;
         cuts(slice(cell.in[0], c.lo, c.width), pos, st);
         for (uint32_t k = 0; k * w < cell.in[1].width; ++k) cuts(slice(cell.in[1], k * w + c.lo, c.width), pos, st);
@@ -910,14 +964,19 @@ std::pair<Sig, Sig> Net::held(Sig s, uint32_t pos, PartState& st) {
       const auto a = held(slice(cell.in[0], c.lo, c.width), pos, st);
       if (cell.op == Op::Mux) {
         const auto b = held(slice(cell.in[1], c.lo, c.width), pos, st);
-        if (isFilled(a.first, '1') && isFilled(b.first, '1')) r = {bit(true), s};
-        else if (isFilled(a.first, '0') && isFilled(b.first, '0')) r = {bit(false), filled(s.width, 'x')};
-        else if (isFilled(a.first, '0')) r = {andBit(cell.in[2], b.first), b.second};
-        else if (isFilled(b.first, '0')) r = {andBit(bitNot(cell.in[2]), a.first), a.second};
-        else r = {muxBit(cell.in[2], a.first, b.first), mux(cell.in[2], a.second, b.second)};
+        if (isFilled(a.first, '1') && isFilled(b.first, '1'))
+          r = {bit(true), s};
+        else if (isFilled(a.first, '0') && isFilled(b.first, '0'))
+          r = {bit(false), filled(s.width, 'x')};
+        else if (isFilled(a.first, '0'))
+          r = {andBit(cell.in[2], b.first), b.second};
+        else if (isFilled(b.first, '0'))
+          r = {andBit(bitNot(cell.in[2]), a.first), a.second};
+        else
+          r = {muxBit(cell.in[2], a.first, b.first), mux(cell.in[2], a.second, b.second)};
       } else {
         std::vector<Arm> data, on;
-        std::vector<Sig> loads, holds;   // selects of the arms that differ from the rest
+        std::vector<Sig> loads, holds;  // selects of the arms that differ from the rest
         bool plain = true, all = isFilled(a.first, '1');
         for (uint32_t k = 0; k < cell.in[2].width; ++k) {
           const Sig sel = slice(cell.in[2], k, 1);
@@ -926,18 +985,25 @@ std::pair<Sig, Sig> Net::held(Sig s, uint32_t pos, PartState& st) {
           all = all && one;
           plain = plain && (one || zero);
           if (one) loads.push_back(sel);
-          if (zero) holds.push_back(sel);
-          else data.push_back({sel, b.second});
+          if (zero)
+            holds.push_back(sel);
+          else
+            data.push_back({sel, b.second});
           on.push_back({sel, b.first});
         }
         const bool aOne = isFilled(a.first, '1'), aZero = isFilled(a.first, '0');
-        if (all) r = {bit(true), s};
-        else if (plain && aZero && loads.empty()) r = {bit(false), filled(s.width, 'x')};
+        if (all)
+          r = {bit(true), s};
+        else if (plain && aZero && loads.empty())
+          r = {bit(false), filled(s.width, 'x')};
         else {
           const Sig d2 = pmux(data, a.second);
-          if (plain && aZero) r = {reduce(Op::ReduceOr, concat(loads)), d2};
-          else if (plain && aOne) r = {bitNot(reduce(Op::ReduceOr, concat(holds))), d2};
-          else r = {pmux(on, a.first), d2};
+          if (plain && aZero)
+            r = {reduce(Op::ReduceOr, concat(loads)), d2};
+          else if (plain && aOne)
+            r = {bitNot(reduce(Op::ReduceOr, concat(holds))), d2};
+          else
+            r = {pmux(on, a.first), d2};
         }
       }
       node = saved;
@@ -957,7 +1023,7 @@ std::vector<Net::Part> Net::parts(Sig s, const Hole& h) {
   std::vector<Part> out;
   for (size_t i = 0; i + 1 < st.at.size() && st.at[i] < s.width; ++i) {
     const uint32_t lo = st.at[i], w = std::min(st.at[i + 1], s.width) - lo;
-    st.memo.clear();   // the memo is for one part
+    st.memo.clear();  // the memo is for one part
     const auto [en, d] = held(slice(s, lo, w), lo, st);
     // Neighbours that turned out to have one enable are one register.
     if (!out.empty() && same(out.back().en, en)) {

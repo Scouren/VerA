@@ -8,8 +8,7 @@ namespace vams::sema {
 
 // The bounds of one dimension `[left:right]`: constant integers (VA0616 otherwise).
 bool Analyzer::constDim(NodeId range, HDim& out) {
-  Ctx cc;
-  cc.mode = Ctx::Constant;
+  Ctx cc = constantCtx();
   HExprId le = toInt(expr(ast_.lhsNode(range), cc)), re = toInt(expr(ast_.rhsNode(range), cc));
   ConstValue l, r;
   if (!constValue(le, l) || !constValue(re, r)) return false;
@@ -72,191 +71,191 @@ Analyzer::ArrayVal Analyzer::arrayValue(NodeId n, Ctx& c) {
   ArrayVal out;
   switch (ast_.kind(n)) {
     case NodeKind::Error: return out;
-    case NodeKind::AssignPattern: {
-      std::span<const uint32_t> kids = ast_.list(n);
-      bool ok = true, nested = false, scalar = false;
-      ScratchVec<uint32_t> sub;
-      for (uint32_t k : kids) {
-        NodeId kn = unwrap(NodeId(k));
-        if (isPattern(kn)) {
-          ArrayVal inner = arrayValue(kn, c);
-          if (!inner.ok) {
-            ok = false;
-            continue;
-          }
-          if (scalar || (nested && inner.shape != sub)) {
-            arrayError(kn, "the elements of an assignment pattern must all be values, or all be patterns of one shape",
-                       "this one differs");
-            ok = false;
-            continue;
-          }
-          nested = true;
-          sub = inner.shape;
-          out.elems.insert(out.elems.end(), inner.elems.begin(), inner.elems.end());
-        } else {
-          if (nested) {
-            arrayError(kn, "the elements of an assignment pattern must all be values, or all be patterns of one shape",
-                       "this one differs");
-            ok = false;
-            continue;
-          }
-          scalar = true;
-          HExprId e = expr(kn, c);
-          if (isError(e)) ok = false;
-          out.elems.push_back(e);
-        }
-      }
-      out.shape.push_back(static_cast<uint32_t>(kids.size()));
-      out.shape.insert(out.shape.end(), sub.begin(), sub.end());
-      out.ok = ok;
-      return out;
-    }
-    case NodeKind::PatternRepeat: {  // '{n{a, b}}: the list n times
-      Ctx cc;
-      cc.mode = Ctx::Constant;
-      HExprId count = toInt(expr(ast_.lhsNode(n), cc));
-      ConstValue cv;
-      ArrayVal inner = arrayValue(ast_.rhsNode(n), c);
-      if (!constValue(count, cv) || !inner.ok) return out;
-      if (cv.i < 1 || cv.i * static_cast<int64_t>(inner.elems.size()) > (1 << 20)) {
-        arrayError(ast_.lhsNode(n), "the replication count of an assignment pattern is " + std::to_string(cv.i),
-                   "must be a positive constant of sensible size");
-        return out;
-      }
-      out.shape = inner.shape;
-      out.shape[0] *= static_cast<uint32_t>(cv.i);
-      for (int64_t k = 0; k < cv.i; ++k) out.elems.insert(out.elems.end(), inner.elems.begin(), inner.elems.end());
-      out.ok = true;
-      return out;
-    }
-    case NodeKind::Ident: {
-      uint32_t tok = ast_.mainToken(n);
-      const Entity* e = scope_.find(sym(tok));
-      if (e && e->kind == Entity::Param && m_.params[e->index].isArray()) {
-        const HParam& p = m_.params[e->index];
-        out.elems.assign(p.elems.begin(), p.elems.end());
-        out.shape = shapeOf(p.dims);
-        out.arrayType = p.type;
-        out.ok = true;
-        return out;
-      }
-      if (e && e->kind == Entity::Var && m_.vars[e->index].isArray) {
-        if (c.mode == Ctx::Constant) {
-          c_.diags.report(DiagId::ConstNotConstant, span(n))
-              .arg("variable `" + str(m_.vars[e->index].name) + "`")
-              .label("its value is only known during simulation");
-          return out;
-        }
-        if (c.function != kNone32 && m_.vars[e->index].function != c.function) {  // LRM 4.7.1
-          c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok))
-              .arg("variable")
-              .arg(text(tok))
-              .label("declared in the module, outside the function");
-          return out;
-        }
-        HVar& v = m_.vars[e->index];
-        v.read = true;
-        for (uint32_t k = 0; k < v.count; ++k) out.elems.push_back(cellElement(e->index, cellIndexExpr(v, k, n), n));
-        out.shape = shapeOf(v.dims);
-        out.arrayType = v.type;
-        out.ok = true;
-        return out;
-      }
-      if (!e) {
-        unknownName("array", tok);
-        return out;
-      }
+    case NodeKind::AssignPattern: return patternValue(n, c);
+    case NodeKind::PatternRepeat: return repeatedPattern(n, c);
+    case NodeKind::Ident:
+      if (namedArray(n, c, out)) return out;
       break;
-    }
-    case NodeKind::RangeSelect: {  // `a[l:r]`: a part of a one-dimensional array (a filter's coefficients, LRM 4.5.11)
-      if (ast_.kind(unwrap(ast_.lhsNode(n))) != NodeKind::Ident) break;
-      uint32_t tok = ast_.mainToken(unwrap(ast_.lhsNode(n)));
-      const Entity* e = scope_.find(sym(tok));
-      const bool isParam = e && e->kind == Entity::Param && m_.params[e->index].isArray();
-      const bool isVar = e && e->kind == Entity::Var && m_.vars[e->index].isArray;
-      if (!isParam && !isVar) break;
-      const std::vector<HDim>& dims = isParam ? m_.params[e->index].dims : m_.vars[e->index].dims;
-      if (dims.size() != 1) {
-        arrayError(n,
-                   "a part-select of `" + std::string(text(tok)) + "`, which has " + std::to_string(dims.size()) +
-                       " dimensions",
-                   "select from a one-dimensional array");
-        return out;
-      }
-      Ctx cc;
-      cc.mode = Ctx::Constant;
-      uint32_t bounds = ast_.rhs(n);
-      auto lo = quietConst(toInt(expr(ast_.pairFirst(bounds), cc))),
-           hi = quietConst(toInt(expr(ast_.pairSecond(bounds), cc)));
-      if (!lo || !hi) {
-        arrayError(n, "the bounds of a part-select of array `" + std::string(text(tok)) + "` are not constant",
-                   "give constant bounds");
-        return out;
-      }
-      int64_t cl = dims[0].cell(lo->i), cr = dims[0].cell(hi->i);
-      if (cl < 0 || cr < 0 || (dims[0].descending() ? lo->i < hi->i : lo->i > hi->i)) {
-        arrayError(n,
-                   "the part-select [" + std::to_string(lo->i) + ":" + std::to_string(hi->i) +
-                       "] is not inside array `" + std::string(text(tok)) + "` [" + std::to_string(dims[0].left) + ":" +
-                       std::to_string(dims[0].right) + "] in its direction",
-                   "select elements inside the array");
-        return out;
-      }
-      if (isVar && c.mode == Ctx::Constant) {
-        c_.diags.report(DiagId::ConstNotConstant, span(n))
-            .arg("variable `" + std::string(text(tok)) + "`")
-            .label("its value is only known during simulation");
-        return out;
-      }
-      for (int64_t k = cl; k <= cr; ++k) {
-        if (isParam) {
-          out.elems.push_back(m_.params[e->index].elems[static_cast<size_t>(k)]);
-        } else {
-          HVar& v = m_.vars[e->index];
-          v.read = true;
-          out.elems.push_back(cellElement(e->index, cellIndexExpr(v, static_cast<uint32_t>(k), n), n));
-        }
-      }
-      out.shape.push_back(static_cast<uint32_t>(cr - cl + 1));
-      out.arrayType = isParam ? m_.params[e->index].type : m_.vars[e->index].type;
-      out.ok = true;
-      return out;
-    }
-    case NodeKind::Index: {  // a slice `m[i]` of a multi-dimensional array variable (LRM 5.7, 4.7.2)
-      ScratchVec<NodeId> idx;
-      NodeId base = indexChain(n, idx);
-      const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
-      if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray || idx.size() >= m_.vars[e->index].dims.size())
-        break;
-      if (c.mode == Ctx::Constant) {
-        c_.diags.report(DiagId::ConstNotConstant, span(n))
-            .arg("variable `" + str(m_.vars[e->index].name) + "`")
-            .label("its value is only known during simulation");
-        return out;
-      }
-      if (c.function != kNone32 && m_.vars[e->index].function != c.function) {  // LRM 4.7.1
-        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base)))
-            .arg("variable")
-            .arg(text(ast_.mainToken(base)))
-            .label("declared in the module, outside the function");
-        return out;
-      }
-      ScratchVec<HExprId> cells;
-      if (!sliceCells(n, e->index, idx, c, cells, out.shape)) return out;
-      HVar& v = m_.vars[e->index];
-      v.read = true;
-      for (HExprId cell : cells) out.elems.push_back(cellElement(e->index, cell, n));
-      out.arrayType = v.type;
-      out.ok = true;
-      return out;
-    }
+    case NodeKind::RangeSelect:
+      if (partSelect(n, c, out)) return out;
+      break;
+    case NodeKind::Index:
+      if (arraySlice(n, c, out)) return out;
+      break;
     default: break;
   }
-  HExprId e = expr(n, c);
-  if (!isError(e))
+  if (!isError(expr(n, c)))
     arrayError(n, "an array is expected here",
                "a single value: write an assignment pattern `'{...}` or the name of an array");
   return out;
+}
+
+// '{a, b, c}, '{'{a, b}, '{c, d}}
+Analyzer::ArrayVal Analyzer::patternValue(NodeId n, Ctx& c) {
+  ArrayVal out;
+  out.ok = true;
+  std::span<const uint32_t> items = ast_.list(n);
+  bool nested = false, scalar = false;
+  ScratchVec<uint32_t> sub;  // the shape of the nested patterns
+  auto differs = [&](NodeId item) {
+    arrayError(item, "the elements of an assignment pattern must all be values, or all be patterns of one shape",
+               "this one differs");
+    out.ok = false;
+  };
+  for (uint32_t id : items) {
+    const NodeId item = unwrap(NodeId(id));
+    if (!isPattern(item)) {
+      if (nested) {
+        differs(item);
+        continue;
+      }
+      scalar = true;
+      const HExprId e = expr(item, c);
+      out.ok = out.ok && !isError(e);
+      out.elems.push_back(e);
+      continue;
+    }
+    const ArrayVal inner = arrayValue(item, c);
+    if (!inner.ok) {
+      out.ok = false;
+    } else if (scalar || (nested && inner.shape != sub)) {
+      differs(item);
+    } else {
+      nested = true;
+      sub = inner.shape;
+      out.elems.insert(out.elems.end(), inner.elems.begin(), inner.elems.end());
+    }
+  }
+  out.shape.push_back(static_cast<uint32_t>(items.size()));
+  out.shape.insert(out.shape.end(), sub.begin(), sub.end());
+  return out;
+}
+
+// '{n{a, b}}: the list n times
+Analyzer::ArrayVal Analyzer::repeatedPattern(NodeId n, Ctx& c) {
+  Ctx cc = constantCtx();
+  ConstValue count;
+  const bool counted = constValue(toInt(expr(ast_.lhsNode(n), cc)), count);
+  const ArrayVal once = arrayValue(ast_.rhsNode(n), c);
+  ArrayVal out;
+  if (!counted || !once.ok) return out;
+  if (count.i < 1 || count.i * static_cast<int64_t>(once.elems.size()) > (1 << 20)) {
+    arrayError(ast_.lhsNode(n), "the replication count of an assignment pattern is " + std::to_string(count.i),
+               "must be a positive constant of sensible size");
+    return out;
+  }
+  out.shape = once.shape;
+  out.shape[0] *= static_cast<uint32_t>(count.i);
+  for (int64_t k = 0; k < count.i; ++k) out.elems.insert(out.elems.end(), once.elems.begin(), once.elems.end());
+  out.ok = true;
+  return out;
+}
+
+// Whether the array variable `var` may be read here; its name is the token `tok`. Reports it otherwise.
+bool Analyzer::arrayReadable(uint32_t var, uint32_t tok, NodeId n, const Ctx& c) {
+  if (c.mode == Ctx::Constant) {
+    c_.diags.report(DiagId::ConstNotConstant, span(n))
+        .arg("variable `" + str(m_.vars[var].name) + "`")
+        .label("its value is only known during simulation");
+    return false;
+  }
+  if (outsideFunction(var, tok, c)) return false;
+  m_.vars[var].read = true;
+  return true;
+}
+
+// The next three give the elements of an array that is named, in part or as a whole; false: `n` names none. A value
+// that is wrong is reported and stays `!ok`.
+bool Analyzer::namedArray(NodeId n, const Ctx& c, ArrayVal& out) {
+  const uint32_t tok = ast_.mainToken(n);
+  const Entity* e = scope_.find(sym(tok));
+  if (!e) {
+    unknownName("array", tok);
+    return true;
+  }
+  if (e->kind == Entity::Param && m_.params[e->index].isArray()) {
+    const HParam& p = m_.params[e->index];
+    out.elems.assign(p.elems.begin(), p.elems.end());
+    out.shape = shapeOf(p.dims);
+    out.arrayType = p.type;
+    out.ok = true;
+    return true;
+  }
+  if (e->kind != Entity::Var || !m_.vars[e->index].isArray) return false;
+  if (!arrayReadable(e->index, tok, n, c)) return true;
+  const HVar& v = m_.vars[e->index];
+  for (uint32_t k = 0; k < v.count; ++k) out.elems.push_back(cellElement(e->index, cellIndexExpr(v, k, n), n));
+  out.shape = shapeOf(v.dims);
+  out.arrayType = v.type;
+  out.ok = true;
+  return true;
+}
+
+// The bounds of a part-select; false if they are not constant.
+bool Analyzer::constBounds(NodeId select, HDim& out) {
+  Ctx cc = constantCtx();
+  const uint32_t bounds = ast_.rhs(select);
+  const auto left = quietConst(toInt(expr(ast_.pairFirst(bounds), cc)));
+  const auto right = quietConst(toInt(expr(ast_.pairSecond(bounds), cc)));
+  if (!left || !right) return false;
+  out = HDim{left->i, right->i};
+  return true;
+}
+
+// `a[l:r]`: a part of a one-dimensional array (a filter's coefficients, LRM 4.5.11)
+bool Analyzer::partSelect(NodeId n, const Ctx& c, ArrayVal& out) {
+  const NodeId base = unwrap(ast_.lhsNode(n));
+  const Entity* e = entityOf(base);
+  const bool isParam = e && e->kind == Entity::Param && m_.params[e->index].isArray();
+  const bool isVar = e && e->kind == Entity::Var && m_.vars[e->index].isArray;
+  if (!isParam && !isVar) return false;
+  const uint32_t tok = ast_.mainToken(base);
+  const std::string name(text(tok));
+  const std::vector<HDim>& dims = isParam ? m_.params[e->index].dims : m_.vars[e->index].dims;
+  if (dims.size() != 1) {
+    arrayError(n, "a part-select of `" + name + "`, which has " + std::to_string(dims.size()) + " dimensions",
+               "select from a one-dimensional array");
+    return true;
+  }
+  const HDim whole = dims[0];
+  HDim part;
+  if (!constBounds(n, part)) {
+    arrayError(n, "the bounds of a part-select of array `" + name + "` are not constant", "give constant bounds");
+    return true;
+  }
+  const int64_t first = whole.cell(part.left), last = whole.cell(part.right);
+  if (first < 0 || last < first) {
+    arrayError(n,
+               "the part-select [" + std::to_string(part.left) + ":" + std::to_string(part.right) +
+                   "] is not inside array `" + name + "` [" + std::to_string(whole.left) + ":" +
+                   std::to_string(whole.right) + "] in its direction",
+               "select elements inside the array");
+    return true;
+  }
+  if (isVar && !arrayReadable(e->index, tok, n, c)) return true;
+  for (int64_t k = first; k <= last; ++k)
+    out.elems.push_back(isParam
+                            ? m_.params[e->index].elems[static_cast<size_t>(k)]
+                            : cellElement(e->index, cellIndexExpr(m_.vars[e->index], static_cast<uint32_t>(k), n), n));
+  out.shape.push_back(static_cast<uint32_t>(last - first + 1));
+  out.arrayType = isParam ? m_.params[e->index].type : m_.vars[e->index].type;
+  out.ok = true;
+  return true;
+}
+
+// `m[i]` of a multi-dimensional array variable (LRM 5.7, 4.7.2)
+bool Analyzer::arraySlice(NodeId n, Ctx& c, ArrayVal& out) {
+  ScratchVec<NodeId> indices;
+  const NodeId base = indexChain(n, indices);
+  const Entity* e = entityOf(base);
+  if (!e || e->kind != Entity::Var || indices.size() >= m_.vars[e->index].dims.size()) return false;
+  const uint32_t var = e->index;
+  ScratchVec<HExprId> cells;
+  if (!arrayReadable(var, ast_.mainToken(base), n, c) || !sliceCells(n, var, indices, c, cells, out.shape)) return true;
+  for (HExprId cell : cells) out.elems.push_back(cellElement(var, cell, n));
+  out.arrayType = m_.vars[var].type;
+  out.ok = true;
+  return true;
 }
 
 // The index expression that addresses flat cell k of an array variable (what the
@@ -335,26 +334,25 @@ bool Analyzer::rankOk(size_t want, size_t got, NodeId n, Symbol name, const char
   return false;
 }
 
+// One index of the array `name`, which `what` calls it; an error expression after a diagnostic.
+HExprId Analyzer::arrayIndex(NodeId n, const char* what, Symbol name, Ctx& c) {
+  const HExprId e = expr(n, c);
+  if (isError(e) || !isConstant(e) || m_.type(e) != Type::Real) return toInt(e);
+  ConstValue v;
+  if (constValue(e, v) && std::isfinite(v.r)) return toInt(e);
+  if (v.type == Type::Real)
+    arrayError(n, "the index of " + std::string(what) + " `" + str(name) + "` is not a finite number",
+               "an index must be finite");
+  return errorExpr(n);
+}
+
 // An element of an array variable: one index per dimension.
 HExprId Analyzer::varElement(NodeId n, uint32_t var, const ScratchVec<NodeId>& idxNodes, Ctx& c) {
   const Symbol name = m_.vars[var].name;  // (an index may add hidden variables: no reference into the table)
   if (!rankOk(m_.vars[var].dims.size(), idxNodes.size(), n, name, "array")) return errorExpr(n);
   ScratchVec<HExprId> idx;
-  bool bad = false;
-  for (NodeId in : idxNodes) {
-    HExprId raw = expr(in, c);
-    ConstValue cv;
-    if (!isError(raw) && isConstant(raw) && m_.type(raw) == Type::Real &&
-        (!constValue(raw, cv) || !std::isfinite(cv.r))) {
-      if (!isError(raw) && cv.type == Type::Real)
-        arrayError(in, "the index of array `" + str(name) + "` is not a finite number", "an index must be finite");
-      return errorExpr(n);
-    }
-    HExprId e = toInt(raw);
-    bad = bad || isError(e);
-    idx.push_back(e);
-  }
-  if (bad) return errorExpr(n);
+  for (NodeId in : idxNodes) idx.push_back(arrayIndex(in, "array", name, c));
+  if (std::ranges::any_of(idx, [&](HExprId e) { return isError(e); })) return errorExpr(n);
   return idx.size() == 1 ? idx[0] : flatIndex(m_.vars[var].dims, idx, n);
 }
 
@@ -391,43 +389,31 @@ HExprId Analyzer::paramElement(NodeId n, uint32_t pi, const ScratchVec<NodeId>& 
   const HParam& p = m_.params[pi];
   if (!rankOk(p.dims.size(), idxNodes.size(), n, p.name, "parameter array")) return errorExpr(n);
   ScratchVec<HExprId> idx;
-  bool bad = false, allConst = true;
+  bool allConst = true;
   int64_t flat = 0;
   for (size_t k = 0; k < idxNodes.size(); ++k) {
-    HExprId raw = expr(idxNodes[k], c);
-    ConstValue cv;
-    if (!isError(raw) && isConstant(raw) && m_.type(raw) == Type::Real &&
-        (!constValue(raw, cv) || !std::isfinite(cv.r))) {
-      if (cv.type == Type::Real)
-        arrayError(idxNodes[k], "the index of parameter array `" + str(p.name) + "` is not a finite number",
-                   "an index must be finite");
+    const HExprId e = arrayIndex(idxNodes[k], "parameter array", p.name, c);
+    if (isError(e)) return e;
+    idx.push_back(e);
+    const auto v = isConstant(e) ? quietConst(e) : std::nullopt;
+    allConst = allConst && v;
+    if (!v) continue;
+    const int64_t cell = p.dims[k].cell(v->i);
+    if (cell < 0) {
+      arrayError(idxNodes[k],
+                 "index " + std::to_string(v->i) + " is outside parameter array `" + str(p.name) + "` [" +
+                     std::to_string(p.dims[k].left) + ":" + std::to_string(p.dims[k].right) + "]",
+                 "outside the array");
       return errorExpr(n);
     }
-    HExprId e = toInt(raw);
-    bad = bad || isError(e);
-    idx.push_back(e);
-    if (bad) continue;
-    if (auto v = quietConst(e); v && isConstant(e)) {
-      int64_t cell = p.dims[k].cell(v->i);
-      if (cell < 0) {
-        arrayError(idxNodes[k],
-                   "index " + std::to_string(v->i) + " is outside parameter array `" + str(p.name) + "` [" +
-                       std::to_string(p.dims[k].left) + ":" + std::to_string(p.dims[k].right) + "]",
-                   "outside the array");
-        return errorExpr(n);
-      }
-      flat = flat * p.dims[k].count() + cell;
-    } else {
-      allConst = false;
-    }
+    flat = flat * p.dims[k].count() + cell;
   }
-  if (bad || p.elems.size() != shapeCount(p.dims)) return errorExpr(n);
+  if (p.elems.size() != shapeCount(p.dims)) return errorExpr(n);
   if (allConst) return p.elems[static_cast<size_t>(flat)];
-  HExprId f = flatIndex(p.dims, idx, n);
-  HExprId result = toType(intImm(0, n), p.type == Type::String ? Type::Real : p.type);
-  if (p.type == Type::String) result = add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern("")).v, 0, n);
+  const HExprId at = flatIndex(p.dims, idx, n);
+  HExprId result = p.type == Type::String ? stringImm("", n) : toType(intImm(0, n), p.type);
   for (size_t k = p.elems.size(); k-- > 0;)
-    result = select(add(HOp::CmpEq, Type::Integer, f.v, intImm(static_cast<int32_t>(k), n).v, n), p.elems[k], result,
+    result = select(add(HOp::CmpEq, Type::Integer, at.v, intImm(static_cast<int32_t>(k), n).v, n), p.elems[k], result,
                     p.type, n);
   return result;
 }
@@ -453,10 +439,7 @@ HStmtId Analyzer::arrayAssign(uint32_t var, const ArrayVal& a, Ctx& c, NodeId n)
     }
   for (uint32_t k = 0; k < values.size(); ++k)
     ids.push_back(addStmt(HStmtKind::AssignIndex, var, values[k].v, cellIndexExpr(v, k, n).v, n).v);
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(static_cast<uint32_t>(ids.size()));
-  m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
-  return addStmt(HStmtKind::Block, x, 0, 0, n);
+  return blockOf(ids, n);
 }
 
 }  // namespace vams::sema

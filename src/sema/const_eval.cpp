@@ -23,6 +23,7 @@ struct Evaluator {
   const HModule& m;
   std::span<const ConstValue> params;
   const InternPool& pool;
+  StringInterner& strings;
   uint32_t steps = 0;
 
   static std::unexpected<ConstEvalError> fail(ConstEvalError::Kind k, HExprId e) {
@@ -155,11 +156,7 @@ struct Evaluator {
             default: return ConstValue::wide(ashrInt64(a, b));
           }
         }
-        if (x->type == Type::String || y->type == Type::String) {  // strings: equal texts are one Symbol (LRM 4.2.14)
-          if (x->type == Type::String && y->type == Type::String && (op == HOp::CmpEq || op == HOp::CmpNe))
-            return ConstValue::integer((x->s == y->s) == (op == HOp::CmpEq));
-          return fail(ConstEvalError::NotConstant, e);
-        }
+        if (x->type == Type::String || y->type == Type::String) return stringComparison(e, *x, *y);
         double a = x->asReal(), b = y->asReal();
         bool ints = x->type == Type::Integer && y->type == Type::Integer;
         ConstValue out;
@@ -203,6 +200,7 @@ struct Evaluator {
       }
       case HOp::Call: {
         Builtin b = static_cast<Builtin>(m.a(e));
+        if (type == Type::String) return stringCall(e, b);
         if (!isPureMath(b)) return fail(ConstEvalError::NotConstant, e);
         uint32_t x = m.b(e), n = m.extra[x];
         std::vector<double> args;
@@ -217,6 +215,53 @@ struct Evaluator {
       case HOp::Count_: break;
     }
     std::unreachable();
+  }
+
+  // The order of two strings is that of their characters (LRM Table 3-3).
+  Result stringComparison(HExprId e, const ConstValue& x, const ConstValue& y) {
+    if (x.type != y.type) return fail(ConstEvalError::NotConstant, e);
+    const auto order = strings.str(x.s) <=> strings.str(y.s);
+    switch (m.op(e)) {
+      case HOp::CmpEq: return ConstValue::integer(order == 0);
+      case HOp::CmpNe: return ConstValue::integer(order != 0);
+      case HOp::CmpLt: return ConstValue::integer(order < 0);
+      case HOp::CmpLe: return ConstValue::integer(order <= 0);
+      case HOp::CmpGt: return ConstValue::integer(order > 0);
+      case HOp::CmpGe: return ConstValue::integer(order >= 0);
+      default: return fail(ConstEvalError::NotConstant, e);
+    }
+  }
+
+  // What sema makes of the concatenation and the replication of strings (LRM Table 3-3): `$sformat` with a format of
+  // `%s` only, and StrRepeat(string, count).
+  Result stringCall(HExprId e, Builtin b) {
+    constexpr size_t kLongest = size_t(1) << 20;  // characters of a constant string
+    const uint32_t list = m.b(e), n = m.extra[list];
+    std::vector<ConstValue> args;
+    for (uint32_t i = 0; i < n; ++i) {
+      const HExprId arg(m.extra[list + 1 + i]);
+      if (!arg.valid()) return fail(ConstEvalError::NotConstant, e);
+      Result a = eval(arg);
+      if (!a) return a;
+      args.push_back(*a);
+    }
+    std::string text;
+    if (b == Builtin::StrRepeat && n == 2 && args[0].type == Type::String && args[1].type == Type::Integer) {
+      const std::string once(strings.str(args[0].s));
+      const uint64_t count = args[1].i > 0 && !once.empty() ? static_cast<uint64_t>(args[1].i) : 0;
+      if (count * once.size() > kLongest) return fail(ConstEvalError::StepLimit, e);
+      for (uint64_t k = 0; k < count; ++k) text += once;
+      return ConstValue::string(strings.intern(text));
+    }
+    if (b != Builtin::SFormat || n == 0 || args[0].type != Type::String) return fail(ConstEvalError::NotConstant, e);
+    const std::string_view format = strings.str(args[0].s);
+    if (format.size() != 2 * size_t(n - 1)) return fail(ConstEvalError::NotConstant, e);
+    for (uint32_t i = 1; i < n; ++i)
+      if (format.substr(2 * size_t(i - 1), 2) != "%s" || args[i].type != Type::String)
+        return fail(ConstEvalError::NotConstant, e);
+    for (uint32_t i = 1; i < n; ++i) text += strings.str(args[i].s);
+    return text.size() > kLongest ? Result(fail(ConstEvalError::StepLimit, e))
+                                  : Result(ConstValue::string(strings.intern(text)));
   }
 };
 
@@ -233,12 +278,13 @@ ConstValue convertConst(const ConstValue& v, Type to) {
 }
 
 std::expected<ConstValue, ConstEvalError> evalConst(const HModule& m, HExprId e, std::span<const ConstValue> params,
-                                                    const InternPool& pool) {
-  return Evaluator{m, params, pool}.eval(e);
+                                                    const InternPool& pool, StringInterner& strings) {
+  return Evaluator{m, params, pool, strings}.eval(e);
 }
 
-void evalModuleParams(const HModule& m, const InternPool& pool, std::span<const ParamOverride> overrides,
-                      std::vector<ConstValue>& out, std::vector<ParamIssue>& issues) {
+void evalModuleParams(const HModule& m, const InternPool& pool, StringInterner& strings,
+                      std::span<const ParamOverride> overrides, std::vector<ConstValue>& out,
+                      std::vector<ParamIssue>& issues) {
   out.clear();
   for (uint32_t i = 0; i < m.params.size(); ++i) {
     const HParam& p = m.params[i];
@@ -250,7 +296,7 @@ void evalModuleParams(const HModule& m, const InternPool& pool, std::span<const 
         overridden = true;
       }
     if (!overridden && p.init.valid()) {
-      if (auto r = evalConst(m, p.init, out, pool))
+      if (auto r = evalConst(m, p.init, out, pool, strings))
         v = convertConst(*r, p.type);
       else if (r.error().kind != ConstEvalError::None)
         issues.push_back(ParamIssue{ParamIssue::EvalFailed, ParamId(i), r.error()});

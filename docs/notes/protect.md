@@ -41,7 +41,7 @@ vamsc provides no encryption service: an encryption envelope (`` `pragma protect
   `protect::encodedDataEnd`; a line that announces encoded data and the encoded lines after
   it (up to the next line that begins with `` `pragma ``) are not tokenized. Ciphertext can
   hold `"`, `` ` ``, `/*`, which would otherwise produce lexer errors or swallow text.
-* **Preprocessor** (`src/pp/preprocessor.cpp`, `protectDirective`): reads the directive as
+* **Preprocessor** (`src/pp/directives.cpp`, `protectPragma`): reads the directive as
   text through `protect::Protector`, puts the cleartext in a virtual file `<protected>`
   marked with `SourceManager::markProtected(file, envelope)`, records viewports with
   `addViewport`, and preprocesses it (macros from outside the envelope expand in it).

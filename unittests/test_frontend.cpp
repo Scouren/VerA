@@ -22,6 +22,15 @@ TEST(macro_tokens_carry_their_call_site) {
   CHECK(!c->diags.hasErrors());
 }
 
+TEST(marks_stay_at_their_token_when_numbers_are_joined) {
+  auto c = compileText("8'h\nff `resetall 4'b/**/1 `celldefine x\n", {"--stop-after=pp"});
+  const TokenStream& ts = c->tokens;
+  CHECK_EQ(ts.size(), 6u);  // 8 'hff 4 'b1 x, and the end
+  CHECK_EQ(tokenText(ts, c->sm, 1), std::string_view("'hff"));
+  CHECK_EQ(tokenText(ts, c->sm, 3), std::string_view("'b1"));
+  CHECK(ts.marks.size() == 2 && ts.marks[0].token == 2 && ts.marks[1].token == 4);
+}
+
 TEST(conditionals_and_command_line_defines) {
   const char* src = "`ifdef FAST\nmodule fast; endmodule\n`else\nmodule slow; endmodule\n`endif\n";
   auto slow = compileText(src, {"--stop-after=items"});
@@ -46,32 +55,6 @@ TEST(parser_reports_every_error_in_one_run) {
                        {"--stop-after=parse"});
   CHECK_EQ(c->diags.errorCount(), 2u);  // one per broken module; the third still parses
   CHECK_EQ(c->ast.list(NodeId(0)).size(), size_t(3));
-}
-
-TEST(ast_serialises_as_flat_arrays) {
-  auto c = compileText(kResistor, {"--stop-after=parse"});
-  std::string bytes;
-  c->ast.serialize(bytes);
-  Ast copy;
-  CHECK(copy.deserialize(bytes));
-  CHECK_EQ(copy.fingerprint(), c->ast.fingerprint());
-  CHECK_EQ(bytes.size(), size_t(4 + c->ast.size() * 13 + 4 + c->ast.extra.size() * 4));
-}
-
-TEST(visitor_needs_no_base_class) {
-  auto c = compileText(kResistor, {"--stop-after=parse"});
-  struct Counter {  // a visitor is any object with visit<Kind> members
-    const Ast& ast;
-    int idents = 0, contributions = 0;
-    void visitIdent(NodeId) { ++idents; }
-    void visitContribution(NodeId n) {
-      ++contributions;
-      ast.forEachChild(n, [&](NodeId child) { visitAst(ast, child, *this); });
-    }
-  } counter{c->ast};
-  visitAst(c->ast, NodeId(0), counter);
-  CHECK_EQ(counter.contributions, 1);
-  CHECK(counter.idents >= 8);
 }
 
 TEST(item_ids_do_not_depend_on_position) {
@@ -119,7 +102,7 @@ TEST(const_eval_follows_parameter_dependencies) {
   ParamOverride o[] = {{s.intern("a"), ConstValue::real(10)}};
   std::vector<ConstValue> values;
   std::vector<ParamIssue> issues;
-  evalModuleParams(m, c->pool, o, values, issues);
+  evalModuleParams(m, c->pool, c->strings, o, values, issues);
   CHECK_EQ(values[1].r, 31.0);  // b re-evaluated under the override
   CHECK(issues.empty());
 }

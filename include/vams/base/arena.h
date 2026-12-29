@@ -47,7 +47,8 @@ class Arena {
 
   void* allocate(size_t n, size_t align = alignof(std::max_align_t)) {
     uintptr_t p = (reinterpret_cast<uintptr_t>(cur_) + (align - 1)) & ~(uintptr_t(align) - 1);
-    if (cur_ == nullptr || p + n + kGap > reinterpret_cast<uintptr_t>(end_)) [[unlikely]] return allocateSlow(n, align);
+    if (cur_ == nullptr || p + n + kGap > reinterpret_cast<uintptr_t>(end_)) [[unlikely]]
+      return allocateSlow(n, align);
     cur_ = reinterpret_cast<char*>(p + n + kGap);
     allow(reinterpret_cast<void*>(p), n);
     used_ += n;
@@ -126,7 +127,7 @@ class Arena {
   static void allow(void*, size_t) {}
   static void forbid(void*, size_t) {}
 #endif
-  static constexpr size_t kKeptBytes = 16 * 1024 * 1024;   // reset() does not hold on to more than this
+  static constexpr size_t kKeptBytes = 16 * 1024 * 1024;  // reset() does not hold on to more than this
   void* allocateSlow(size_t n, size_t align) {
     size_t size = std::max(n + align + kGap, chunkSize_);
     char* chunk = static_cast<char*>(std::malloc(size));
@@ -179,7 +180,7 @@ class ArenaVec {
   }
   void push_back(const T& v) {
     if (size_ == cap_) [[unlikely]] {
-      T copy = v;   // v may live in the array
+      T copy = v;  // v may live in the array
       grow(size_ + 1);
       data_[size_++] = copy;
       return;
@@ -191,7 +192,7 @@ class ArenaVec {
     push_back(T{std::forward<A>(args)...});
     return back();
   }
-  void resize(size_t n) {   // new elements are uninitialised
+  void resize(size_t n) {  // new elements are uninitialised
     reserve(n);
     size_ = static_cast<uint32_t>(n);
   }
@@ -232,7 +233,7 @@ class ScratchScope {
  public:
   ScratchScope() : outer_(current) {
     static thread_local Arena own;
-    if (outer_ == nullptr) {   // a scope inside another uses the same arena and leaves it alone
+    if (outer_ == nullptr) {  // a scope inside another uses the same arena and leaves it alone
       own.reset();
       current = &own;
     }

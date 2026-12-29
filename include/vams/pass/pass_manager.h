@@ -35,7 +35,6 @@ struct PassOptions {
   std::string dumpAfter;  // --dump-after=<pass>
 };
 
-bool isPassName(std::string_view name);
 // Runs the pipeline on one module. Returns false if verification failed (a VA0901 is
 // reported). `dump` receives the IR after the pass named in options.dumpAfter.
 bool runPasses(AmirModule& m, const PassOptions& options, const StringInterner& strings, DiagSink& diags,

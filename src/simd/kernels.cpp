@@ -47,7 +47,7 @@ struct Masks {
     auto alpha = (lower - U8(u('a'))) < U8(u(26));  // one unsigned compare per range
     auto digit = (c - U8(u('0'))) < U8(u(10));
     auto ident = alpha || digit || c == U8(u('_')) || c == U8(u('$'));
-    auto space = c == U8(u(' ')) || (c - U8(u(9))) < U8(u(5));
+    auto space = c == U8(u(' ')) || ((c - U8(u('\t'))) < U8(u(5)) && c != U8(u('\v')));
     m.ident |= bits(ident) << i;
     m.space |= bits(space) << i;
     m.newline |= bits(c == U8(u('\n'))) << i;

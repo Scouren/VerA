@@ -37,7 +37,8 @@ constexpr uint32_t kNone32 = 0xFFFFFFFFu;
 // An assertion that works in both worlds: during constant evaluation a failure is a
 // compile error (the throw), at run time it is an internal compiler error.
 constexpr void check(bool ok, const char* what, std::source_location where = std::source_location::current()) {
-  if (ok) [[likely]] return;
+  if (ok) [[likely]]
+    return;
   if consteval {
     throw what;
   } else {
@@ -48,7 +49,9 @@ constexpr void check(bool ok, const char* what, std::source_location where = std
 // Index of an enumerator, for table lookups: `kTable[idx(kind)]`.
 template <class E>
   requires std::is_enum_v<E>
-constexpr size_t idx(E e) { return static_cast<size_t>(std::to_underlying(e)); }
+constexpr size_t idx(E e) {
+  return static_cast<size_t>(std::to_underlying(e));
+}
 
 }  // namespace vams
 

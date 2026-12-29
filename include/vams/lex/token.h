@@ -25,7 +25,7 @@ struct TokenInfo {
   std::string_view spelling;  // empty for variable-spelling tokens
   std::string_view description;
   TokenClass cls;
-  uint8_t langs;              // languages in which a keyword is reserved
+  uint8_t langs;  // languages in which a keyword is reserved
 };
 inline constexpr TokenInfo kTokenInfo[] = {
 #define TOKEN(name, desc) {#name, "", desc, TokenClass::Variable, lang::All},
@@ -33,8 +33,12 @@ inline constexpr TokenInfo kTokenInfo[] = {
 #define KEYWORD(name, spelling, langs) {"Kw" #name, spelling, spelling, TokenClass::Keyword, langs},
 #include "vams/defs/tokens.def"
 };
-constexpr const TokenInfo& info(TokenKind k) { return kTokenInfo[idx(k)]; }
-constexpr bool isKeyword(TokenKind k) { return info(k).cls == TokenClass::Keyword; }
+constexpr const TokenInfo& info(TokenKind k) {
+  return kTokenInfo[idx(k)];
+}
+constexpr bool isKeyword(TokenKind k) {
+  return info(k).cls == TokenClass::Keyword;
+}
 
 // ---- keywords: a perfect hash computed at compile time -----------------------------------
 namespace detail {
@@ -97,25 +101,26 @@ consteval std::array<ShortKey, kNumKeywords> keywordKeys() {
 }
 }  // namespace detail
 inline constexpr auto kKeywordKeys = detail::keywordKeys();
-static_assert(kMaxKeywordLen <= 16 || true, "longer keywords take the memcmp path below");
 inline TokenKind keywordAt(const char* p, size_t len) {
   if (len < kMinKeywordLen || len > kMaxKeywordLen) return TokenKind::Identifier;
   ShortKey key = shortKeyAt(p, len);
   uint32_t slot = kKeywordHash.find(key);
   if (slot == 0 || kKeywordKeys[slot - 1] != key) return TokenKind::Identifier;
   size_t k = kFirstKeyword + slot - 1;
-  if (len > 16 && std::memcmp(kTokenInfo[k].spelling.data(), p, len) != 0) return TokenKind::Identifier;   // the key covers 16 bytes
+  if (len > 16 && std::memcmp(kTokenInfo[k].spelling.data(), p, len) != 0)
+    return TokenKind::Identifier;  // the key covers 16 bytes
   return static_cast<TokenKind>(k);
 }
 
-static_assert(keywordOrIdentifier("module") == TokenKind::KwModule && keywordOrIdentifier("modul") == TokenKind::Identifier,
+static_assert(keywordOrIdentifier("module") == TokenKind::KwModule &&
+                  keywordOrIdentifier("modul") == TokenKind::Identifier,
               "keyword hash self-test");
 
 // ---- punctuation: maximal munch, table-driven ---------------------------------------------
 struct PunctTable {
-  std::array<TokenKind, kNumPunct> kinds{};   // grouped by first character, longest spelling first
-  std::array<uint32_t, kNumPunct> value{};    // the spelling as a little-endian word ...
-  std::array<uint32_t, kNumPunct> mask{};     // ... and the bytes of it that count
+  std::array<TokenKind, kNumPunct> kinds{};  // grouped by first character, longest spelling first
+  std::array<uint32_t, kNumPunct> value{};   // the spelling as a little-endian word ...
+  std::array<uint32_t, kNumPunct> mask{};    // ... and the bytes of it that count
   std::array<uint8_t, kNumPunct> length{};
   std::array<uint8_t, 256> first{};
   std::array<uint8_t, 256> count{};
@@ -125,7 +130,7 @@ consteval PunctTable makePunctTable() {
   size_t n = 0;
   for (size_t c = 1; c < 256; ++c) {
     t.first[c] = static_cast<uint8_t>(n);
-    for (size_t len = 4; len >= 1; --len)   // longest first
+    for (size_t len = 4; len >= 1; --len)  // longest first
       for (size_t k = 0; k < kNumTokens; ++k) {
         const TokenInfo& ti = kTokenInfo[k];
         if (ti.cls == TokenClass::Punct && ti.spelling.size() == len && static_cast<uint8_t>(ti.spelling[0]) == c) {
@@ -145,7 +150,7 @@ inline constexpr PunctTable kPunctTable = makePunctTable();
 
 // ---- operators -------------------------------------------------------------------------------
 struct BinaryOpInfo {
-  uint8_t precedence = 0;   // 0 = not a binary operator
+  uint8_t precedence = 0;  // 0 = not a binary operator
   bool rightAssoc = false;
 };
 consteval std::array<BinaryOpInfo, kNumTokens> makeBinaryOps() {
@@ -166,23 +171,19 @@ inline constexpr auto kPrefixOps = makePrefixOps();
 
 // ---- compiler directives -----------------------------------------------------------------------
 enum class Directive : uint8_t {
-#define DIRECTIVE(name, spelling, implemented) name,
+#define DIRECTIVE(name, spelling) name,
 #include "vams/defs/tokens.def"
   Count_
 };
-struct DirectiveInfo {
-  std::string_view spelling;
-  bool implemented;
-};
-inline constexpr DirectiveInfo kDirectives[] = {
-#define DIRECTIVE(name, spelling, implemented) {spelling, implemented},
+inline constexpr std::string_view kDirectives[] = {
+#define DIRECTIVE(name, spelling) spelling,
 #include "vams/defs/tokens.def"
 };
 constexpr size_t kNumDirectives = static_cast<size_t>(Directive::Count_);
 namespace detail {
 consteval std::array<StrEntry, kNumDirectives> directiveEntries() {
   std::array<StrEntry, kNumDirectives> a{};
-  for (size_t i = 0; i < kNumDirectives; ++i) a[i] = StrEntry{kDirectives[i].spelling, static_cast<uint32_t>(i)};
+  for (size_t i = 0; i < kNumDirectives; ++i) a[i] = StrEntry{kDirectives[i], static_cast<uint32_t>(i)};
   return a;
 }
 }  // namespace detail
@@ -195,7 +196,14 @@ struct TokenSet {
   consteval TokenSet(std::initializer_list<TokenKind> kinds) {
     for (TokenKind k : kinds) w[static_cast<size_t>(k) >> 6] |= uint64_t(1) << (static_cast<size_t>(k) & 63);
   }
-  constexpr bool has(TokenKind k) const { return (w[static_cast<size_t>(k) >> 6] >> (static_cast<size_t>(k) & 63)) & 1; }
+  consteval TokenSet without(TokenKind k) const {
+    TokenSet s = *this;
+    s.w[static_cast<size_t>(k) >> 6] &= ~(uint64_t(1) << (static_cast<size_t>(k) & 63));
+    return s;
+  }
+  constexpr bool has(TokenKind k) const {
+    return (w[static_cast<size_t>(k) >> 6] >> (static_cast<size_t>(k) & 63)) & 1;
+  }
 };
 
 }  // namespace vams

@@ -55,7 +55,8 @@ std::string formatMessage(std::string_view format, const std::vector<std::string
   std::string out;
   out.reserve(format.size() + 32);
   for (size_t i = 0; i < format.size(); ++i) {
-    if (format[i] == '{' && i + 2 < format.size() && format[i + 1] >= '0' && format[i + 1] <= '9' && format[i + 2] == '}') {
+    if (format[i] == '{' && i + 2 < format.size() && format[i + 1] >= '0' && format[i + 1] <= '9' &&
+        format[i + 2] == '}') {
       size_t n = static_cast<size_t>(format[i + 1] - '0');
       out += n < args.size() ? args[n] : std::string("<?>");
       i += 2;
@@ -70,7 +71,7 @@ std::string formatReal(double v) {
   if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
   if (std::isnan(v)) return "nan";
   char buf[40];
-  auto end = std::to_chars(buf, buf + sizeof(buf), v).ptr;   // shortest form that round-trips; locale-independent
+  auto end = std::to_chars(buf, buf + sizeof(buf), v).ptr;  // shortest form that round-trips; locale-independent
   return std::string(buf, end);
 }
 
@@ -124,21 +125,23 @@ DiagSink::Builder& DiagSink::Builder::fixit(DiagSpan where, std::string replacem
 // ---- DiagSink ---------------------------------------------------------------------------
 bool DiagSink::asks(DiagId id) const {
   const std::string_view group = info(id).group;
-  auto has = [&](const std::vector<std::string>& v) { return std::find(v.begin(), v.end(), group) != v.end(); };
-  return options_ && (has(options_->enabledGroups) || has(options_->errorGroups));
+  return options_ &&
+         (std::ranges::contains(options_->enabledGroups, group) || std::ranges::contains(options_->errorGroups, group));
 }
 
 void DiagSink::commit(Diagnostic&& d, bool applyOptions) {
-  if (applyOptions && d.severity == Severity::Warning && std::ranges::find(kQuietGroups, info(d.id).group) != std::ranges::end(kQuietGroups) && !asks(d.id)) return;
-  if (applyOptions && options_ && d.severity == Severity::Warning) {
-    std::string_view group = info(d.id).group;
-    auto has = [&](const std::vector<std::string>& v) { return std::find(v.begin(), v.end(), group) != v.end(); };
-    if ((options_->noWarnings && !has(options_->errorGroups)) || has(options_->disabledGroups)) return;
-    if (options_->warningsAsErrors || has(options_->errorGroups)) d.severity = Severity::Error;
+  if (applyOptions && d.severity == Severity::Warning) {
+    const std::string_view group = info(d.id).group;
+    if (std::ranges::contains(kQuietGroups, group) && !asks(d.id)) return;
+    if (options_) {
+      const bool asError = std::ranges::contains(options_->errorGroups, group);
+      if ((options_->noWarnings && !asError) || std::ranges::contains(options_->disabledGroups, group)) return;
+      if (options_->warningsAsErrors || asError) d.severity = Severity::Error;
+    }
   }
-  if (d.severity >= Severity::Error) {
+  if (d.severity == Severity::Error) {
     ++errors_;
-    if (options_ && errors_ > options_->errorLimit) return;   // counted, not stored
+    if (options_ && errors_ > options_->errorLimit) return;  // counted, not stored
   } else if (d.severity == Severity::Warning) {
     ++warnings_;
   }
@@ -154,8 +157,10 @@ std::vector<Diagnostic> DiagSink::take() {
 
 void DiagSink::truncate(size_t n) {
   for (; diags_.size() > n; diags_.pop_back()) {
-    if (diags_.back().severity >= Severity::Error) --errors_;
-    else if (diags_.back().severity == Severity::Warning) --warnings_;
+    if (diags_.back().severity == Severity::Error)
+      --errors_;
+    else if (diags_.back().severity == Severity::Warning)
+      --warnings_;
   }
 }
 
@@ -168,7 +173,9 @@ void DiagSink::append(const std::vector<Diagnostic>& ds, bool applyOptions) {
 
 uint64_t hashDiagnostics(const std::vector<Diagnostic>& ds) {
   uint64_t h = ds.size();
-  auto span = [&](const DiagSpan& s) { h = hashCombine(h, (uint64_t(s.a) << 32) ^ s.b ^ (uint64_t(s.kind) << 60)); };
+  auto span = [&](const DiagSpan& s) {
+    h = hashCombine(h, (uint64_t(s.a) << 32) ^ s.b ^ (uint64_t(s.kind) << 60));
+  };
   for (const Diagnostic& d : ds) {
     h = hashCombine(h, static_cast<uint64_t>(d.id) * 8 + static_cast<uint64_t>(d.severity));
     h = hashString(d.message, h);

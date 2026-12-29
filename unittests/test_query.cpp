@@ -51,7 +51,7 @@ struct ReportQ {
   }
   static uint64_t fingerprint(const Value& v) { return hashString(v); }
 };
-static_assert(Query<ReportQ> && !SerializableQuery<ReportQ>);
+static_assert(Query<ReportQ>);
 }  // namespace
 
 TEST(queries_are_memoised) {

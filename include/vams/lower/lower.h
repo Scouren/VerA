@@ -7,6 +7,7 @@
 namespace vams {
 
 // `paramSetup`: make AmirModule::setup too. Only a run and machine code need it.
-void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& out, bool paramSetup);
+void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings,
+                       DiagSink& diags, AmirModule& out, bool paramSetup);
 
 }  // namespace vams

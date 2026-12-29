@@ -110,7 +110,7 @@ bool runFrontEnd(Compilation& c, ThreadPool* threads) {
   if (!c.diags.hasErrors() && !dumping(c, "elab")) {
     StageTimer t(c, Stage::Hier);
     hier::collectBenchParams(c);
-    if (mixed::wantsSplit(c, threads)) {
+    if (mixed::wantsSplit(c)) {
       mixed::split(c);
       if (mixed::digitalOnly(c)) return false;   // nothing analog: the digital simulator has checked it all
     } else {

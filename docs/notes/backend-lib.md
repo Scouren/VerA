@@ -363,7 +363,7 @@ baseline's), 780 run again, 0 differ.
 | File | Change |
 |---|---|
 | `src/driver/options.cpp`, `include/vams/backend/codegen.h` | `--testbench-device` (`CodegenOptions::testbenchDevice`) |
-| `src/hier/flatten.cpp` | `addTestbenchOverrides` also for `--testbench-device` |
+| `src/hier/testbench_params.cpp` | `addTestbenchOverrides` also for `--testbench-device` |
 | `src/driver/compilation.cpp` | `--testbench-device` takes every analog module |
 | `CMakeLists.txt`, `build.sh` | `runtime/vams_tb_lib.cpp` in libvamstb; Clang: `-Wno-return-type-c-linkage`; build.sh: headers make objects stale |
 | `check.sh` | `VAMS_BUILD_DIR` (another compiler in a build directory of its own); the exe-vs-run step names the libraries |

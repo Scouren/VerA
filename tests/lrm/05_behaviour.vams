@@ -491,3 +491,12 @@ analog begin i = 32'h391;
   `C("a wide selector", r, 1, 0)
   V(p) <+ 0.0;
 end endmodule
+
+//= rej_indirect_reference_node reject VA0637 -x verilog-a
+// LRM 1.3.1.1: the reference node has no potential to find.
+module m(p); inout p; electrical p, gnd; ground gnd; analog begin V(gnd) : V(p) == 0; I(p) <+ V(p); end endmodule
+
+//= rej_indirect_signal_flow_input reject VA0637 -x verilog-a
+// LRM 1.3.4.1: an input of a signal-flow discipline is only read.
+module m(a, o); input a; output o; voltage a, o; electrical n;
+analog begin V(a) : V(n) == 0; V(o) <+ V(a); I(n) <+ V(n); end endmodule

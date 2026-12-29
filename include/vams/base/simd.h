@@ -14,7 +14,7 @@
 // Width is a compile-time property, so code that should use the best instructions of the
 // machine it *runs* on lives in src/simd/kernels.cpp, which is compiled once per
 // instruction set and selected at start-up (see vams/simd/kernels.h). Code that is
-// always inlined (the hash-table group probe in flat_table.h) uses the baseline width.
+// always inlined (the hash-table group probe in flat_index.h) uses the baseline width.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -42,7 +42,7 @@ template <class V>
 template <class M>
 [[gnu::always_inline]] inline uint64_t bits(const M& mask) {
 #ifdef __GLIBCXX__
-  return mask.__to_bitset().to_ullong();   // one movemask / kmov
+  return mask.__to_bitset().to_ullong();  // one movemask / kmov
 #else
   uint64_t r = 0;
   for (size_t i = 0; i < M::size(); ++i) r |= static_cast<uint64_t>(mask[i]) << i;

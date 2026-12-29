@@ -22,15 +22,15 @@ struct Id {
   struct Name##Tag_ {}; \
   using Name = ::vams::Id<Name##Tag_>
 
-VAMS_ID(FileId);      // a source file known to the SourceManager
-VAMS_ID(Symbol);      // an interned string
-VAMS_ID(InternId);    // an interned type or constant value (InternPool)
-VAMS_ID(NodeId);      // index into an Ast (0 is the root, and doubles as "no node" in child slots)
-VAMS_ID(NetId);       // index into HModule::nets
-VAMS_ID(ParamId);     // index into HModule::params
-VAMS_ID(VarId);       // index into HModule::vars
-VAMS_ID(HExprId);     // index into HModule::exprs
-VAMS_ID(HStmtId);     // index into HModule::stmts
+VAMS_ID(FileId);    // a source file known to the SourceManager
+VAMS_ID(Symbol);    // an interned string
+VAMS_ID(InternId);  // an interned type or constant value (InternPool)
+VAMS_ID(NodeId);    // index into an Ast (0 is the root, and doubles as "no node" in child slots)
+VAMS_ID(NetId);     // index into HModule::nets
+VAMS_ID(ParamId);   // index into HModule::params
+VAMS_ID(VarId);     // index into HModule::vars
+VAMS_ID(HExprId);   // index into HModule::exprs
+VAMS_ID(HStmtId);   // index into HModule::stmts
 
 static_assert(sizeof(NodeId) == 4, "ids must stay 4 bytes");
 

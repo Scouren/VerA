@@ -77,7 +77,8 @@ uint8_t Analyzer::listFacts(HOp op, uint32_t a, uint32_t b) const {
   // built from them may guard an analog operator); $mfactor by the card (LRM 6.3.6).
   if (callee == Builtin::ParamGiven || callee == Builtin::PortConnected || callee == Builtin::Mfactor)
     return args & static_cast<uint8_t>(~(kVarying | kReadsMore));
-  if (!isPureMath(callee) && callee != Builtin::Analysis) return args | kVarying | kReadsMore;
+  const bool ofStrings = callee == Builtin::StrRepeat || callee == Builtin::SFormat;  // (LRM Table 3-3)
+  if (!isPureMath(callee) && callee != Builtin::Analysis && !ofStrings) return args | kVarying | kReadsMore;
   return args & kVarying ? args | kReadsMore : args;  // a call is a constant or unknown: never "a variable's value"
 }
 
@@ -111,7 +112,7 @@ bool Analyzer::numeric(HExprId e) {
 // low 32 bits.
 HExprId Analyzer::literalAsInt(HExprId e) {
   if (!isStringLiteral(e)) return e;
-  std::string_view text = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s);
+  std::string_view text = literalText(e);
   uint32_t v = 0;
   for (unsigned char ch : text) v = (v << 8) | ch;
   return add(HOp::Const, Type::Integer, c_.pool.getInt(static_cast<int32_t>(v)).v, 0, m_.nodeOf(e));
@@ -151,231 +152,53 @@ HExprId Analyzer::toType(HExprId e, Type t) {
 // EXTEND(syntax): typing rules for a new expression node go here.
 HExprId Analyzer::expr(NodeId n, Ctx& c) {
   n = unwrap(n);
+  const uint32_t tok = ast_.mainToken(n);
   switch (ast_.kind(n)) {
     // Literal values were interned by resolveTokens; here they are a table read.
-    case NodeKind::
-        IntLit: {  // beyond an `integer`: a 64-bit signed one (1364 3.5.1: an unsized number has at least 32)
-      const uint32_t id = c_.values.value[ast_.mainToken(n)];
+    case NodeKind::IntLit: {
+      const uint32_t id = c_.values.value[tok];
       const int64_t v = c_.pool.value(InternId(id)).i;
-      return v > INT32_MAX ? longConst(v, kLongShape, n) : add(HOp::Const, Type::Integer, id, 0, n);
+      if (v <= INT32_MAX) return add(HOp::Const, Type::Integer, id, 0, n);
+      return longConst(v, kLongShape, n);  // 1364 3.5.1: an unsized number has at least 32 bits
     }
-    case NodeKind::RealLit: return add(HOp::Const, Type::Real, c_.values.value[ast_.mainToken(n)], 0, n);
+    case NodeKind::RealLit: return add(HOp::Const, Type::Real, c_.values.value[tok], 0, n);
     case NodeKind::InfLit: return add(HOp::Const, Type::Real, c_.values.inf.v, 0, n);
-    case NodeKind::StringLit: return add(HOp::Const, Type::String, c_.values.value[ast_.mainToken(n)], 0, n);
-    case NodeKind::Ident: return identExpr(n, c);
-    case NodeKind::Unary: {
-      HOp op = kUnaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
-      if (op == HOp::Error) {  // a reduction operator: operators.def has no HIR operation for it
-        if (c.mode == Ctx::Constant)
-          return reductionExpr(n, c);  // a parameter's value (LRM 4.2.10: not inside an analog block)
-        if (c.mode == Ctx::Analog) {
-          expr(ast_.lhsNode(n), c);
-          c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n)))
-              .arg("a reduction operator (`" + std::string(text(ast_.mainToken(n))) + "`)")
-              .arg("an analog block")
-              .label("LRM 4.2.10: reduction operators are not part of analog expressions");
-          return errorExpr(n);
-        }
-        unimplemented(n);
-        return errorExpr(n);
-      }
-      HExprId x = expr(ast_.lhsNode(n), c);
-      if (isError(x) || !numeric(x)) return errorExpr(n);
-      if (op == HOp::LogNot) return add(HOp::LogNot, Type::Integer, truthOf(x).v, 0, n);
-      if (op == HOp::BitNot && !integral(x)) return requireInt(x);
-      if (!integral(x) || !isSized(x)) return add(op, m_.type(x), x.v, 0, n);
-      if (op == HOp::Neg && m_.op(x) == HOp::Const &&
-          c_.pool.value(InternId(m_.a(x))).i == -static_cast<int64_t>(INT32_MIN))
-        return intImm(INT32_MIN, n);  // `-2147483648` is an `integer`
-      return integerExpr({op == HOp::Neg ? TK::Minus : TK::Tilde, x, HExprId()}, n);
-    }
-    case NodeKind::Binary: return binaryExpr(n, c);
-    case NodeKind::Ternary: {
-      HExprId cond = expr(ast_.lhsNode(n), c);
-      // An arm is only evaluated when the condition selects it (LRM 4.5.15).
-      Ctx arms = c;
-      conditionedBy(cond, ast_.mainToken(n), arms);
-      Ctx thenC = arms, elseC = arms;
-      if (auto v = quietConst(cond); v && v->isNumeric()) (v->asReal() != 0.0 ? elseC : thenC).dead = true;
-      HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), thenC), b = expr(ast_.pairSecond(ast_.rhs(n)), elseC);
-      if (isError(cond) || isError(a) || isError(b) || !numeric(cond)) return errorExpr(n);
-      cond = truthOf(cond);
-      Type t = m_.type(a);
-      if (integral(a) && integral(b) && (isSized(a) || isSized(b))) return integerExpr({TK::Question, a, b, cond}, n);
-      if (m_.type(a) != m_.type(b)) {  // a real and an integer: real (two strings stay strings)
-        a = toReal(a);
-        b = toReal(b);
-        t = Type::Real;
-        if (isError(a) || isError(b)) return errorExpr(n);
-      }
-      return select(cond, a, b, t, n);
-    }
-    case NodeKind::Call: return callExpr(n, c);
-    case NodeKind::MinTypMax:         // min : typ : max: the typical value (IEEE 1364 5.3; LRM 4.1)
-      if (c.mode != Ctx::Constant) {  // A.8.4: a constant primary only; an analog primary is ( analog_expression )
-        c_.diags.report(DiagId::SemaWrongContext, span(n))
-            .arg("a min:typ:max expression")
-            .arg("an analog expression")
-            .label("constant expressions only (LRM A.8.4)");
-        return errorExpr(n);
-      }
-      return expr(ast_.pairFirst(ast_.rhs(n)), c);
+    case NodeKind::StringLit: return add(HOp::Const, Type::String, c_.values.value[tok], 0, n);
     case NodeKind::BasedLit:
-    case NodeKind::SizedLit: {
-      // 'hFF, 8'b1010_1010, 'sd5: an integer of up to 32 bits without x or z digits.
-      // The value is kept with its width and signedness (they size a display field).
-      std::string_view lit = text(ast_.mainToken(n));
-      size_t at = lit.find('\'') + 1;
-      bool isSigned = at < lit.size() && (lit[at] == 's' || lit[at] == 'S');
-      if (isSigned) ++at;
-      int base = 0;
-      if (at < lit.size()) {
-        char bc = static_cast<char>(lit[at] | 0x20);
-        base = bc == 'h' ? 16 : bc == 'd' ? 10 : bc == 'o' ? 8 : bc == 'b' ? 2 : 0;
-        ++at;
-      }
-      // The digits as a 128-bit number; beyond that only the low bits are kept (1364 3.5.1).
-      __extension__ typedef unsigned __int128 U128;
-      U128 value = 0;
-      bool wide = false;  // digits beyond 128 bits
-      bool ok = base != 0 && at < lit.size();
-      for (; ok && at < lit.size(); ++at) {
-        char ch = lit[at];
-        if (ch == '_' || ch == ' ' || ch == '\t') continue;
-        int d = ch >= '0' && ch <= '9'                     ? ch - '0'
-                : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10
-                                                           : 99;
-        if (d >= base)
-          ok = false;  // x, z, ?: four-state values are the digital track's
-        else {
-          if (value > (~static_cast<U128>(0) - static_cast<unsigned>(d)) / static_cast<unsigned>(base)) wide = true;
-          value = value * static_cast<unsigned>(base) + static_cast<unsigned>(d);
-        }
-      }
-      uint32_t bits = 32;
-      if (ok && ast_.kind(n) == NodeKind::SizedLit) {
-        std::string_view size = text(ast_.lhs(n));
-        bits = 0;
-        for (char ch : size)
-          if (ch >= '0' && ch <= '9' && bits < 100000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
-      }
-      if (bits < 128) value &= (static_cast<U128>(1) << bits) - 1;
-      if (ok && bits > 32 && bits <= 0xffff && c.mode != Ctx::Digital) {
-        // Wider than 32 bits: a Long of this width. A value wider than 64 bits is held as 64
-        // bits, sign- or zero-extended, if it is that; else in pieces, where the operator
-        // takes them (wide_). EXTEND: integers of more than 64 bits.
-        int64_t low = static_cast<int64_t>(static_cast<uint64_t>(value));
-        if (bits < 64 && isSigned && (static_cast<uint64_t>(low) >> (bits - 1)) & 1)
-          low |= static_cast<int64_t>(~((uint64_t(1) << bits) - 1));
-        bool fits = bits <= 64;
-        if (!fits && !wide && bits <= 128) {
-          U128 extended = static_cast<U128>(low);
-          if (bits < 128) extended &= (static_cast<U128>(1) << bits) - 1;
-          fits = isSigned ? extended == value : value >> 64 == 0;
-        }
-        if (fits) return longConst(low, bits | (isSigned ? kSignedShape : 0), n);
-        if (c.wide && !wide && !isSigned) {
-          ScratchVec<HExprId> pieces;
-          for (uint32_t at = 0; at < std::min<uint32_t>(bits, 128); at += 32)
-            pieces.push_back(longConst(static_cast<int64_t>(static_cast<uint32_t>(value >> at)), kLongShape, n));
-          return wideValue(std::move(pieces), n);
-        }
-        ok = false;
-      }
-      if (!ok || bits == 0 || bits > 32 || c.mode == Ctx::Digital) {
-        unimplemented(n);
-        return errorExpr(n);
-      }
-      if (isSigned && (value >> (bits - 1)) & 1) value |= ~static_cast<U128>(lowMask(bits));  // sign-extended
-      return sizedLiteral(static_cast<uint32_t>(value), bits | (isSigned ? kSignedShape : 0), n);
-    }
-    case NodeKind::Index: {  // an element of an array variable or an array parameter
-      ScratchVec<NodeId> idx;
-      NodeId base = indexChain(n, idx);
-      const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
-      if (e && e->kind == Entity::Param && m_.params[e->index].isArray()) return paramElement(n, e->index, idx, c);
-      if (e && e->kind == Entity::Var && !m_.vars[e->index].isArray && m_.vars[e->index].type != Type::Integer) {
-        arrayError(n, "`" + str(m_.vars[e->index].name) + "` is not an array",
-                   m_.vars[e->index].type == Type::String ? "a string variable has no elements"
-                                                          : "a real variable has no elements or bits");
-        return errorExpr(n);
-      }
-      if (e && e->kind == Entity::Param && m_.params[e->index].type == Type::Real) {
-        arrayError(n, "`" + str(m_.params[e->index].name) + "` is not an array",
-                   "a real parameter has no elements or bits");
-        return errorExpr(n);
-      }
-      if (e && e->kind == Entity::Param && m_.params[e->index].type == Type::Error)
-        return errorExpr(n);  // reported at its declaration
-      if (e && idx.size() == 1 && integralObject(*e)) return selectBits(n, expr(base, c), toInt(expr(idx[0], c)), 1);
-      if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray) {  // elements of a bus
-        if (ast_.kind(base) == NodeKind::Ident && !e)
-          unknownName("name", ast_.mainToken(base));
-        else
-          unimplemented(n);
-        return errorExpr(n);
-      }
-      if (c.mode == Ctx::Constant) {
-        c_.diags.report(DiagId::ConstNotConstant, span(n))
-            .arg("an element of variable `" + str(m_.vars[e->index].name) + "`")
-            .label("its value is only known during simulation");
-        return errorExpr(n);
-      }
-      if (c.function != kNone32 && m_.vars[e->index].function != c.function) {  // LRM 4.7.1
-        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base)))
-            .arg("variable")
-            .arg(text(ast_.mainToken(base)))
-            .label("declared in the module, outside the function");
-        return errorExpr(n);
-      }
-      HExprId index = varElement(n, e->index, idx, c);
-      if (isError(index)) return errorExpr(n);
-      m_.vars[e->index].read = true;
-      return add(HOp::VarIndex, m_.vars[e->index].type, e->index, index.v, n);
-    }
-    case NodeKind::RangeSelect: {  // the bits `i[7:4]`, `i[k +: 4]` of an integer (IEEE 1364-2005 5.2.1)
-      NodeId base = unwrap(ast_.lhsNode(n));
-      const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
-      if (!e || !integralObject(*e)) break;
-      const uint32_t bounds = ast_.rhs(n);
-      const TK how = c_.ts.kind(ast_.mainToken(n));
-      Ctx cc;
-      cc.mode = Ctx::Constant;
-      HExprId a = toInt(expr(ast_.pairFirst(bounds), how == TK::Colon ? cc : c)),
-              b = toInt(expr(ast_.pairSecond(bounds), cc));
-      ConstValue av, bv;
-      if (isError(a) || isError(b) || !constValue(b, bv) || (how == TK::Colon && !constValue(a, av)))
-        return errorExpr(n);
-      const int64_t width = how == TK::Colon ? av.i - bv.i + 1 : bv.i;
-      if (width <= 0 || width > 32) {
-        arrayError(n, "a part-select of an integer names 1 to 32 bits, the most significant first",
-                   ("this names " + std::to_string(width)).c_str());
-        return errorExpr(n);
-      }
-      HExprId low = how == TK::Colon ? b : a;
-      if (how == TK::MinusColon)
-        low = add(HOp::Sub, Type::Integer, a.v, intImm(static_cast<int32_t>(width - 1), n).v, n);
-      return selectBits(n, expr(base, c), low, static_cast<uint32_t>(width));
+    case NodeKind::SizedLit: return basedNumber(n, c);
+    case NodeKind::Ident: return identExpr(n, c);
+    case NodeKind::Unary: return unaryExpr(n, c);
+    case NodeKind::Binary: return binaryExpr(n, c);
+    case NodeKind::Ternary: return ternaryExpr(n, c);
+    case NodeKind::Call: return callExpr(n, c);
+    case NodeKind::Index: return elementExpr(n, c);
+    case NodeKind::RangeSelect:
+      if (const Entity* e = entityOf(unwrap(ast_.lhsNode(n))); e && integralObject(*e)) return partExpr(n, c);
+      break;
+    case NodeKind::MinTypMax:  // min : typ : max: the typical value (IEEE 1364 5.3; LRM 4.1)
+      if (c.mode == Ctx::Constant) return expr(ast_.pairFirst(ast_.rhs(n)), c);
+      c_.diags.report(DiagId::SemaWrongContext, span(n))
+          .arg("a min:typ:max expression")
+          .arg("an analog expression")
+          .label("constant expressions only (LRM A.8.4)");
+      return errorExpr(n);
+    case NodeKind::Concat:
+    case NodeKind::Replicate:
+      if (c.mode != Ctx::Digital) return concatExpr(n, c);
+      break;  // EXTEND: digital vectors are the digital lowering's
+    case NodeKind::Member: {
+      if (HExprId e; natureAttribute(n, e)) return e;
+      const NodeId owner = ast_.lhsNode(n);  // block.name: a variable or parameter of a named block (LRM 6.7)
+      if (ast_.kind(owner) != NodeKind::Ident) break;
+      const auto member = blockMembers_.find({sym(ast_.mainToken(owner)).v, sym(tok).v});
+      if (member == blockMembers_.end()) break;
+      const Entity e = member->second;
+      return identExpr(n, c, &e);
     }
     case NodeKind::AssignPattern:
     case NodeKind::PatternRepeat:
       arrayError(n, "an assignment pattern is only allowed where an array is expected", "not an array context");
       return errorExpr(n);
-    case NodeKind::Concat:
-    case NodeKind::Replicate:
-      if (c.mode == Ctx::Digital) break;  // EXTEND: digital vectors are the digital lowering's
-      return concatExpr(n, c);
-    case NodeKind::Member: {
-      if (HExprId e; natureAttribute(n, e)) return e;
-      NodeId owner = ast_.lhsNode(n);  // block.name: a variable or parameter of a named block (LRM 6.7)
-      if (ast_.kind(owner) == NodeKind::Ident)
-        if (auto it = blockMembers_.find({sym(ast_.mainToken(owner)).v, sym(ast_.mainToken(n)).v});
-            it != blockMembers_.end()) {
-          Entity ent = it->second;
-          return identExpr(n, c, &ent);
-        }
-      break;
-    }
     case NodeKind::EmptyArg:  // `'{1.0, , 3.0}`: only a nodeset of a bus may leave an element blank
       arrayError(n, "an element of an assignment pattern is blank", "a value is missing here");
       return errorExpr(n);
@@ -383,6 +206,188 @@ HExprId Analyzer::expr(NodeId n, Ctx& c) {
   }
   unimplemented(n);
   return errorExpr(n);
+}
+
+HExprId Analyzer::unaryExpr(NodeId n, Ctx& c) {
+  const uint32_t tok = ast_.mainToken(n);
+  const HOp op = kUnaryHops[idx(c_.ts.kind(tok))];
+  if (op == HOp::Error) {  // a reduction operator: operators.def has no HIR operation for it
+    if (c.mode == Ctx::Constant) return reductionExpr(n, c);  // a parameter's value
+    if (c.mode == Ctx::Digital) {
+      unimplemented(n);
+      return errorExpr(n);
+    }
+    expr(ast_.lhsNode(n), c);
+    c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok))
+        .arg("a reduction operator (`" + std::string(text(tok)) + "`)")
+        .arg("an analog block")
+        .label("LRM 4.2.10: reduction operators are not part of analog expressions");
+    return errorExpr(n);
+  }
+  const HExprId x = expr(ast_.lhsNode(n), c);
+  if (isError(x) || !numeric(x)) return errorExpr(n);
+  if (op == HOp::LogNot) return add(HOp::LogNot, Type::Integer, truthOf(x).v, 0, n);
+  if (op == HOp::BitNot && !integral(x)) return requireInt(x);
+  if (!integral(x) || !isSized(x)) return add(op, m_.type(x), x.v, 0, n);
+  if (op == HOp::Neg && m_.op(x) == HOp::Const &&
+      c_.pool.value(InternId(m_.a(x))).i == -static_cast<int64_t>(INT32_MIN))
+    return intImm(INT32_MIN, n);  // `-2147483648` is an `integer`
+  return integerExpr({op == HOp::Neg ? TK::Minus : TK::Tilde, x, HExprId()}, n);
+}
+
+// cond ? a : b. An arm is only evaluated when the condition selects it (LRM 4.5.15).
+HExprId Analyzer::ternaryExpr(NodeId n, Ctx& c) {
+  HExprId cond = expr(ast_.lhsNode(n), c);
+  Ctx arms = c;
+  conditionedBy(cond, ast_.mainToken(n), arms);
+  Ctx thenC = arms, elseC = arms;
+  if (const auto v = quietConst(cond); v && v->isNumeric()) (v->asReal() != 0.0 ? elseC : thenC).dead = true;
+  HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), thenC), b = expr(ast_.pairSecond(ast_.rhs(n)), elseC);
+  if (isError(cond) || isError(a) || isError(b) || !numeric(cond)) return errorExpr(n);
+  cond = truthOf(cond);
+  if (integral(a) && integral(b) && (isSized(a) || isSized(b))) return integerExpr({TK::Question, a, b, cond}, n);
+  if (m_.type(a) != m_.type(b)) {  // a real and an integer: real (two strings stay strings)
+    a = toReal(a);
+    b = toReal(b);
+    if (isError(a) || isError(b)) return errorExpr(n);
+  }
+  return select(cond, a, b, m_.type(a), n);
+}
+
+// ---- based numbers (IEEE 1364-2005 3.5.1) ---------------------------------------------------
+namespace {
+
+__extension__ typedef unsigned __int128 U128;
+
+struct BasedNumber {
+  U128 value = 0;
+  bool isSigned = false;
+  bool ok = false;    // false: x, z or `?` digits, which are the digital track's
+  bool wide = false;  // digits beyond 128 bits: only the low ones are kept
+};
+
+// 'hFF, 8'b1010_1010, 'sd5
+BasedNumber basedDigits(std::string_view literal) {
+  BasedNumber out;
+  size_t at = literal.find('\'') + 1;
+  out.isSigned = at < literal.size() && (literal[at] == 's' || literal[at] == 'S');
+  if (out.isSigned) ++at;
+  const char letter = at < literal.size() ? static_cast<char>(literal[at] | 0x20) : ' ';
+  const int base = letter == 'h' ? 16 : letter == 'd' ? 10 : letter == 'o' ? 8 : letter == 'b' ? 2 : 0;
+  out.ok = base != 0 && ++at < literal.size();
+  for (; out.ok && at < literal.size(); ++at) {
+    const char ch = literal[at], lower = static_cast<char>(ch | 0x20);
+    if (ch == '_' || ch == ' ' || ch == '\t') continue;
+    const int digit = ch >= '0' && ch <= '9' ? ch - '0' : lower >= 'a' && lower <= 'f' ? lower - 'a' + 10 : 99;
+    out.ok = digit < base;
+    if (!out.ok) break;
+    const U128 b = static_cast<unsigned>(base), d = static_cast<unsigned>(digit);
+    out.wide = out.wide || out.value > (~U128(0) - d) / b;
+    out.value = out.value * b + d;
+  }
+  return out;
+}
+
+U128 lowBits(U128 v, uint32_t bits) {
+  return bits < 128 ? v & ((U128(1) << bits) - 1) : v;
+}
+
+}  // namespace
+
+HExprId Analyzer::basedNumber(NodeId n, Ctx& c) {
+  const BasedNumber number = basedDigits(text(ast_.mainToken(n)));
+  uint32_t bits = 32;
+  if (ast_.kind(n) == NodeKind::SizedLit) {
+    bits = 0;
+    for (char ch : text(ast_.lhs(n)))
+      if (ch >= '0' && ch <= '9' && bits < 100000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
+  }
+  const U128 value = lowBits(number.value, bits);
+  const uint32_t shape = bits | (number.isSigned ? kSignedShape : 0);
+  if (!number.ok || bits == 0 || bits > 0xffff || c.mode == Ctx::Digital) {
+    unimplemented(n);
+    return errorExpr(n);
+  }
+  const bool negative = number.isSigned && bits <= 128 && (value >> (bits - 1) & 1) != 0;
+  const U128 extended = negative ? value | ~lowBits(~U128(0), bits) : value;
+  if (bits <= 32) return sizedLiteral(static_cast<uint32_t>(extended), shape, n);
+  // Wider: a Long of this width. A value of more than 64 bits is held as 64 bits, sign- or
+  // zero-extended, if it is that; else in pieces, where the operator takes them (wide_).
+  // EXTEND: integers of more than 64 bits.
+  const int64_t low = static_cast<int64_t>(static_cast<uint64_t>(extended));
+  const U128 held = number.isSigned ? static_cast<U128>(low) : static_cast<U128>(static_cast<uint64_t>(low));
+  if (bits <= 64 || (!number.wide && bits <= 128 && held == extended)) return longConst(low, shape, n);
+  if (!c.wide || number.wide || number.isSigned) {
+    unimplemented(n);
+    return errorExpr(n);
+  }
+  ScratchVec<HExprId> pieces;
+  for (uint32_t at = 0; at < std::min<uint32_t>(bits, 128); at += 32)
+    pieces.push_back(longConst(static_cast<int64_t>(static_cast<uint32_t>(value >> at)), kLongShape, n));
+  return wideValue(std::move(pieces), n);
+}
+
+// ---- elements and bits ----------------------------------------------------------------------
+
+// `a[i]`, `a[i][j]`: an element of an array variable or an array parameter, or a bit of an integer
+HExprId Analyzer::elementExpr(NodeId n, Ctx& c) {
+  ScratchVec<NodeId> indices;
+  const NodeId base = indexChain(n, indices);
+  const Entity* e = entityOf(base);
+  if (!e || (e->kind != Entity::Param && e->kind != Entity::Var)) {  // elements of a bus
+    if (ast_.kind(base) == NodeKind::Ident && !e)
+      unknownName("name", ast_.mainToken(base));
+    else
+      unimplemented(n);
+    return errorExpr(n);
+  }
+  const uint32_t at = e->index;
+  const bool isParam = e->kind == Entity::Param;
+  if (isParam && m_.params[at].isArray()) return paramElement(n, at, indices, c);
+  if (!isParam && m_.vars[at].isArray) {
+    if (c.mode == Ctx::Constant) {
+      c_.diags.report(DiagId::ConstNotConstant, span(n))
+          .arg("an element of variable `" + str(m_.vars[at].name) + "`")
+          .label("its value is only known during simulation");
+      return errorExpr(n);
+    }
+    if (outsideFunction(at, ast_.mainToken(base), c)) return errorExpr(n);
+    const HExprId index = varElement(n, at, indices, c);
+    if (isError(index)) return errorExpr(n);
+    m_.vars[at].read = true;
+    return add(HOp::VarIndex, m_.vars[at].type, at, index.v, n);
+  }
+  if (integralObject(*e) && indices.size() == 1) return selectBits(n, expr(base, c), toInt(expr(indices[0], c)), 1);
+  const Type type = isParam ? m_.params[at].type : m_.vars[at].type;
+  if (type == Type::Real || (type == Type::String && !isParam))
+    arrayError(n, "`" + str(isParam ? m_.params[at].name : m_.vars[at].name) + "` is not an array",
+               type == Type::String ? "a string variable has no elements"
+               : isParam            ? "a real parameter has no elements or bits"
+                                    : "a real variable has no elements or bits");
+  else if (type != Type::Error)  // (that was reported at its declaration)
+    unimplemented(n);
+  return errorExpr(n);
+}
+
+// The bits `i[7:4]`, `i[k +: 4]`, `i[k -: 4]` of an integer (IEEE 1364-2005 5.2.1)
+HExprId Analyzer::partExpr(NodeId n, Ctx& c) {
+  const uint32_t bounds = ast_.rhs(n);
+  const TK how = c_.ts.kind(ast_.mainToken(n));
+  Ctx cc = constantCtx();
+  const HExprId a = toInt(expr(ast_.pairFirst(bounds), how == TK::Colon ? cc : c));
+  const HExprId b = toInt(expr(ast_.pairSecond(bounds), cc));
+  ConstValue first, second;
+  if (isError(a) || isError(b) || !constValue(b, second) || (how == TK::Colon && !constValue(a, first)))
+    return errorExpr(n);
+  const int64_t width = how == TK::Colon ? first.i - second.i + 1 : second.i;
+  if (width <= 0 || width > 32) {
+    arrayError(n, "a part-select of an integer names 1 to 32 bits, the most significant first",
+               ("this names " + std::to_string(width)).c_str());
+    return errorExpr(n);
+  }
+  HExprId low = how == TK::Colon ? b : a;
+  if (how == TK::MinusColon) low = add(HOp::Sub, Type::Integer, a.v, intImm(static_cast<int32_t>(width - 1), n).v, n);
+  return selectBits(n, expr(unwrap(ast_.lhsNode(n)), c), low, static_cast<uint32_t>(width));
 }
 
 // A reduction operator in a constant expression (LRM 4.2.10, 1364 5.1.11): &, ~&, |, ~|,
@@ -421,13 +426,10 @@ HExprId Analyzer::reductionExpr(NodeId n, Ctx& c) {
   return fold(r);
 }
 
-HExprId Analyzer::operand(NodeId n, Ctx& c) {  // of a binary operator: one of more than 64 bits is held in pieces
-  n = unwrap(n);
-  if (const NodeKind k = ast_.kind(n);
-      (k != NodeKind::Concat && k != NodeKind::Replicate && k != NodeKind::SizedLit) || c.mode == Ctx::Digital)
-    return expr(n, c);
+// An operand of a binary operator: one of more than 64 bits is held in pieces.
+HExprId Analyzer::wideOperand(NodeId n, Ctx& c) {
   Ctx wide = c;
-  wide.wide = true;
+  wide.wide = c.mode != Ctx::Digital;
   return expr(n, wide);
 }
 
@@ -447,11 +449,11 @@ HExprId Analyzer::select(HExprId cond, HExprId a, HExprId b, Type t, NodeId n) {
   return add(HOp::Select, t, cond.v, x, n);
 }
 
-HExprId Analyzer::call1(Builtin b, HExprId arg, Type t, NodeId n) {
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(1);
-  m_.extra.push_back(arg.v);
-  return add(HOp::Call, t, static_cast<uint32_t>(b), x, n);
+uint32_t Analyzer::listOf(std::span<const uint32_t> ids) {
+  const uint32_t at = static_cast<uint32_t>(m_.extra.size());
+  m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+  m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+  return at;
 }
 
 // The operators operators.def has no HIR operation for: shifts, xnor, and case equality (no x
@@ -476,98 +478,102 @@ HExprId Analyzer::derivedBinary(TK tok, HExprId l, HExprId r, NodeId n) {
 HExprId Analyzer::binaryExpr(NodeId n, Ctx& c) {
   const TK tok = c_.ts.kind(ast_.mainToken(n));
   const HOp op = kBinaryHops[idx(tok)];
-  if (op == HOp::Error) {
-    if (c.mode != Ctx::Digital &&  // EXTEND: digital code needs its own shift and case equality (x and z)
-        (tok == TK::Shl || tok == TK::Shr || tok == TK::AShl || tok == TK::AShr || tok == TK::TildeCaret ||
-         tok == TK::CaretTilde || tok == TK::CaseEq || tok == TK::CaseNe)) {
-      if ((tok == TK::CaseEq || tok == TK::CaseNe) && c_.language == Language::VerilogAMS) {
-        if (readsFourState(ast_.lhsNode(n)) || readsFourState(ast_.rhsNode(n)))
-          return planesEqual(tok == TK::CaseEq, n, c);
-        HExprId folded = fourStateCaseEquality(tok, n, c);
-        if (folded.valid()) return folded;
-      }
-      HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
-      if ((tok == TK::CaseEq || tok == TK::CaseNe) && c_.language == Language::VerilogA) {  // LRM C.5
-        c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n)))
-            .arg(std::string("operator `") + (tok == TK::CaseEq ? "===" : "!==") + "`")
-            .arg("Verilog-A")
-            .label("case equality is Verilog-AMS (LRM C.5)")
-            .help(tok == TK::CaseEq ? "write `==`" : "write `!=`");
-        return errorExpr(n);
-      }
-      if ((tok == TK::AShl || tok == TK::AShr) &&
-          c.mode != Ctx::Constant) {  // LRM 4.2.11: not in an analog block (a parameter's value may)
-        c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n)))
-            .arg(std::string("operator `") + (tok == TK::AShl ? "<<<" : ">>>") + "`")
-            .arg("an analog block")
-            .label("an arithmetic shift is for digital processes (LRM 4.2.11)")
-            .help(tok == TK::AShl ? "write `<<`" : "write `>>` for a logical shift");
-        return errorExpr(n);
-      }
-      return derivedBinary(tok, l, r, n);
-    }
-    unimplemented(n);
-    return errorExpr(n);
-  }
+  if (op == HOp::Error) return shiftOrCaseEquality(n, tok, c);
+  const bool logical = op == HOp::LogAnd || op == HOp::LogOr;
   HExprId l = operand(ast_.lhsNode(n), c);
   Ctx rc = c;  // `0 && x`, `1 || x`: x is never evaluated
-  if (op == HOp::LogAnd || op == HOp::LogOr)
-    if (auto v = quietConst(l); v && v->isNumeric() && ((op == HOp::LogAnd) == (v->asReal() == 0.0))) rc.dead = true;
+  if (logical)
+    if (const auto v = quietConst(l); v && v->isNumeric() && ((op == HOp::LogAnd) == (v->asReal() == 0.0)))
+      rc.dead = true;
   HExprId r = operand(ast_.rhsNode(n), rc);
   if (!wide_.empty() && !isError(l) && !isError(r))
     if (const HExprId e = wideBinary(op, l, r, n); e.valid()) return e;
   if (op <= HOp::Div && m_.type(l) == Type::Real && m_.type(r) == Type::Real)
     return add(op, Type::Real, l.v, r.v, n);  // + - * / of two reals: most operations
   if (isError(l) || isError(r)) return errorExpr(n);
-  // A string literal next to a number, or two literals, are integers; a literal next to
-  // a string expression is a string.
-  bool ls = m_.type(l) == Type::String, rs = m_.type(r) == Type::String;
-  if ((op == HOp::CmpEq || op == HOp::CmpNe) && isStringLiteral(l) && isStringLiteral(r)) {
-    // Two literals are numbers of 8 bits per character, of their full width (IEEE 1364
-    // 3.6): equal when the texts are, up to leading NUL characters.
-    auto digits = [&](HExprId e) {
-      std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s);
-      while (!t.empty() && t.front() == '\0') t.remove_prefix(1);
-      return t;
-    };
-    bool same = digits(l) == digits(r);
-    return intImm((op == HOp::CmpEq) == same ? 1 : 0, n);
-  }
-  if ((isStringLiteral(l) && (!rs || isStringLiteral(r))) || (isStringLiteral(r) && !ls)) {
+  if (m_.type(l) == Type::String || m_.type(r) == Type::String) {
+    if (const HExprId e = stringComparison(op, l, r, n); e.valid()) return e;
     l = literalAsInt(l);
     r = literalAsInt(r);
   }
-  // Strings compare for equality and in lexicographic order (LRM 3.3, 4.2.14): the result is an integer.
-  if (m_.type(l) == Type::String && m_.type(r) == Type::String && isComparison(op))
-    return add(op, Type::Integer, l.v, r.v, n);
   if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
     l = requireInt(l);
     r = requireInt(r);
     return isError(l) || isError(r) ? errorExpr(n) : integerExpr({tok, l, r}, n);
   }
   if (!numeric(l) || !numeric(r)) return errorExpr(n);
-  if (op == HOp::LogAnd || op == HOp::LogOr) {
+  if (logical) {
     l = truthOf(l);
     r = truthOf(r);
   }
-  const bool real =
-      m_.type(l) == Type::Real || m_.type(r) == Type::Real;  // integer ** integer is an integer (LRM 4.2.4)
+  // integer ** integer is an integer (LRM 4.2.4)
+  const bool real = m_.type(l) == Type::Real || m_.type(r) == Type::Real;
   if (real) {
     l = toReal(l);
     r = toReal(r);
   }
   // A constant zero divisor of an integer division or of a modulus (LRM 4.2.4).
   if ((op == HOp::Mod || (op == HOp::Div && !real)) && c.mode == Ctx::Analog && !c.dead && !usesParam(r))
-    if (auto d = quietConst(r); d && d->isNumeric() && d->asReal() == 0.0) {
+    if (const auto d = quietConst(r); d && d->isNumeric() && d->asReal() == 0.0) {
       c_.diags.report(DiagId::ConstDivByZero, span(ast_.rhsNode(n)))
           .label(op == HOp::Mod ? "the modulus is 0" : "the divisor is 0");
       return errorExpr(n);
     }
   if (op == HOp::Pow && !c.dead && !powDomainOk(l, r, n, "**")) return errorExpr(n);
-  const bool truth = isComparison(op) || op == HOp::LogAnd || op == HOp::LogOr;
-  if (real) return add(op, truth ? Type::Integer : Type::Real, l.v, r.v, n);
+  if (real) return add(op, isComparison(op) || logical ? Type::Integer : Type::Real, l.v, r.v, n);
   if (isComparison(op)) return compared(op, l, r, n);
-  return truth ? add(op, Type::Integer, l.v, r.v, n) : integerExpr({tok, l, r}, n);
+  return logical ? add(op, Type::Integer, l.v, r.v, n) : integerExpr({tok, l, r}, n);
+}
+
+// Strings compare for equality and in lexicographic order (LRM Table 3-3). Invalid: the operands are numbers, as a
+// string literal is next to a number or another literal.
+HExprId Analyzer::stringComparison(HOp op, HExprId l, HExprId r, NodeId n) {
+  if (isStringLiteral(l) && isStringLiteral(r)) {
+    if (op != HOp::CmpEq && op != HOp::CmpNe) return {};
+    // Two literals are numbers of 8 bits per character, of their full width (IEEE 1364
+    // 3.6): equal when the texts are, up to leading NUL characters.
+    auto digits = [&](HExprId e) {
+      const std::string_view t = literalText(e);
+      return t.substr(std::min(t.find_first_not_of('\0'), t.size()));
+    };
+    return intImm((digits(l) == digits(r)) == (op == HOp::CmpEq) ? 1 : 0, n);
+  }
+  if (m_.type(l) != Type::String || m_.type(r) != Type::String || !isComparison(op)) return {};
+  return add(op, Type::Integer, l.v, r.v, n);
+}
+
+// The operators that operators.def has no HIR operation for: shifts, xnor and case equality.
+HExprId Analyzer::shiftOrCaseEquality(NodeId n, TK tok, Ctx& c) {
+  const bool caseEquality = tok == TK::CaseEq || tok == TK::CaseNe, arithmetic = tok == TK::AShl || tok == TK::AShr;
+  const bool known =
+      caseEquality || arithmetic || tok == TK::Shl || tok == TK::Shr || tok == TK::TildeCaret || tok == TK::CaretTilde;
+  if (!known || c.mode == Ctx::Digital) {  // EXTEND: digital code needs its own shift and case equality (x and z)
+    unimplemented(n);
+    return errorExpr(n);
+  }
+  if (caseEquality && c_.language == Language::VerilogAMS) {
+    if (readsFourState(ast_.lhsNode(n)) || readsFourState(ast_.rhsNode(n))) return planesEqual(tok == TK::CaseEq, n, c);
+    if (const HExprId folded = fourStateCaseEquality(tok, n, c); folded.valid()) return folded;
+  }
+  const HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
+  const DiagSpan at = DiagSpan::token(ast_.mainToken(n));
+  if (caseEquality && c_.language == Language::VerilogA) {  // LRM C.5
+    c_.diags.report(DiagId::SemaWrongContext, at)
+        .arg(std::string("operator `") + (tok == TK::CaseEq ? "===" : "!==") + "`")
+        .arg("Verilog-A")
+        .label("case equality is Verilog-AMS (LRM C.5)")
+        .help(tok == TK::CaseEq ? "write `==`" : "write `!=`");
+    return errorExpr(n);
+  }
+  if (arithmetic && c.mode != Ctx::Constant) {  // (a parameter's value may have one)
+    c_.diags.report(DiagId::SemaWrongContext, at)
+        .arg(std::string("operator `") + (tok == TK::AShl ? "<<<" : ">>>") + "`")
+        .arg("an analog block")
+        .label("an arithmetic shift is for digital processes (LRM 4.2.11)")
+        .help(tok == TK::AShl ? "write `<<`" : "write `>>` for a logical shift");
+    return errorExpr(n);
+  }
+  return derivedBinary(tok, l, r, n);
 }
 
 // x ** y, pow(x, y) with constant operands: x < 0 needs an integral y, x = 0 a non-negative y (LRM 4.3.1).
@@ -610,122 +616,88 @@ bool Analyzer::mathDomainOk(Builtin b, const ScratchVec<uint32_t>& ids, NodeId n
   return false;
 }
 
+// A name on its own that has no value: reported.
+HExprId Analyzer::notAValue(NodeId n, const char* kind, const char* label, const std::string& help) {
+  const uint32_t tok = ast_.mainToken(n);
+  auto d = c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok));
+  d.arg(kind).arg(text(tok)).label(label);
+  if (!help.empty()) d.help(help);
+  return errorExpr(n);
+}
+
+// The value of a name; `named`: what it stands for, if not what the scope says (`block.name`).
 HExprId Analyzer::identExpr(NodeId n, Ctx& c, const Entity* named) {
-  uint32_t tok = ast_.mainToken(n);
+  const uint32_t tok = ast_.mainToken(n);
   const Entity* e = named ? named : scope_.find(sym(tok));
-  if (!e) {
-    // `initial_step` and `final_step` are event functions that may be written without parentheses.
-    if (uint32_t b = findBuiltin(text(tok)); b != kNone32 && kBuiltins[b].cls == BuiltinClass::Event &&
-                                             kBuiltins[b].minArgs == 0 && (kBuiltins[b].langs & langBit(c_.language))) {
-      if (c.inEvent) {
-        uint32_t x = static_cast<uint32_t>(m_.extra.size());
-        m_.extra.push_back(0);
-        return add(HOp::Call, Type::Integer, b, x, n);
-      }
-      c_.diags.report(DiagId::SemaEventContext, DiagSpan::token(tok))
-          .arg(text(tok))
-          .label("not inside the event expression of an `@(...)`");
-      return errorExpr(n);
-    }
-    unknownName("name", tok);
-    return errorExpr(n);
-  }
-  auto notConstant = [&](const char* what) {
+  if (!e) return undeclaredName(n, c);
+  if (c.mode == Ctx::Constant && (e->kind == Entity::Var || e->kind == Entity::Net)) {
     c_.diags.report(DiagId::ConstNotConstant, DiagSpan::token(tok))
-        .arg(std::string(what) + " `" + std::string(text(tok)) + "`")
+        .arg(std::string(kindName(e->kind)) + " `" + std::string(text(tok)) + "`")
         .label("its value is only known during simulation")
         .secondary(DiagSpan::token(e->tok), "declared here");
     return errorExpr(n);
-  };
+  }
   switch (e->kind) {
-    case Entity::Const:  // a parameter of a named block or an analog function: its constant value
-      return localConsts_[e->index];
+    case Entity::Const: return localConsts_[e->index];  // a parameter of a named block or an analog function
     case Entity::Param:
-      if (m_.params[e->index].isArray()) {
-        c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok))
-            .arg("array")
-            .arg(text(tok))
-            .label("an array is read one element at a time")
-            .help("write `" + std::string(text(tok)) + "[i]`");
-        return errorExpr(n);
-      }
-      return paramRef(e->index, n);
-    case Entity::Function:
-      c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok))
-          .arg("function")
-          .arg(text(tok))
-          .label("a function is called with its arguments in parentheses");
-      return errorExpr(n);
-    case Entity::Var:
-      if (c.mode == Ctx::Constant) return notConstant("variable");
-      if (m_.vars[e->index].isArray) {  // EXTEND: whole-array values
-        c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok))
-            .arg("array")
-            .arg(text(tok))
-            .label("an array is read one element at a time")
-            .help("write `" + std::string(text(tok)) + "[i]`");
-        return errorExpr(n);
-      }
-      if (c.function != kNone32 && m_.vars[e->index].function != c.function) {  // LRM 4.7.1
-        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok))
-            .arg("variable")
-            .arg(text(tok))
-            .label("declared in the module, outside the function")
-            .help(
-                "an analog function sees its own arguments and variables, and the module's parameters; pass the "
-                "value in as an argument");
-        return errorExpr(n);
-      }
-      m_.vars[e->index].read = true;
-      return add(HOp::VarRef, m_.vars[e->index].type, e->index, 0, n);
-    case Entity::Net: {
-      if (c.mode == Ctx::Constant) return notConstant("net");
-      const HNet& net = m_.nets[e->index];
-      if (digitalNet(net)) return add(HOp::SignalRef, Type::Integer, e->index, 0, n);
-      c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok))
-          .arg("net")
-          .arg(text(tok))
-          .label("a net has no value by itself")
-          .help(accessHelp(net));
-      return errorExpr(n);
+      if (!m_.params[e->index].isArray()) return paramRef(e->index, n);
+      return notAValue(n, "array", "an array is read one element at a time",
+                       "write `" + std::string(text(tok)) + "[i]`");
+    case Entity::Var: {
+      HVar& v = m_.vars[e->index];
+      if (v.isArray)
+        return notAValue(n, "array", "an array is read one element at a time",
+                         "write `" + std::string(text(tok)) + "[i]`");
+      if (outsideFunction(e->index, tok, c)) return errorExpr(n);
+      v.read = true;
+      return add(HOp::VarRef, v.type, e->index, 0, n);
     }
+    case Entity::Net:
+      if (digitalNet(m_.nets[e->index])) return add(HOp::SignalRef, Type::Integer, e->index, 0, n);
+      return notAValue(n, "net", "a net has no value by itself", accessHelp(m_.nets[e->index]));
+    case Entity::Function: return notAValue(n, "function", "a function is called with its arguments in parentheses");
     case Entity::Branch:
     case Entity::Instance:
-    case Entity::Event:
-      c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok))
-          .arg(kindName(e->kind))
+    case Entity::Event: return notAValue(n, kindName(e->kind), "not a value");
+    case Entity::Genvar:  // LRM 3.5: the value of the analog for loop it controls
+      if (genvars_[e->index].bound) return intImm(static_cast<int32_t>(genvars_[e->index].value), n);
+      c_.diags.report(DiagId::SemaGenvar, DiagSpan::token(tok))
           .arg(text(tok))
-          .label("not a value");
+          .arg("it is only read inside the `for` loop that it controls")
+          .label("not inside its loop");
       return errorExpr(n);
-    case Entity::Genvar: {  // LRM 3.5: the value of the analog for loop it controls
-      Genvar& g = genvars_[e->index];
-      if (!g.bound) {
-        c_.diags.report(DiagId::SemaGenvar, DiagSpan::token(tok))
-            .arg(text(tok))
-            .arg("it is only read inside the `for` loop that it controls")
-            .label("not inside its loop");
-        return errorExpr(n);
-      }
-      return intImm(static_cast<int32_t>(g.value), n);
-    }
     case Entity::Alias: {  // LRM 3.4.7: an alias is only a name the card or an instance sets
       const HAlias& al = m_.aliases[e->index];
-      std::string target = al.param != kNone32 ? str(m_.params[al.param].name) : str(al.system);
       c_.diags.report(DiagId::SemaParamAlias, DiagSpan::token(tok))
           .arg(text(tok))
           .arg("an alias cannot be read")
           .label("read through the alias")
-          .help("read the parameter itself: `" + target + "`");
+          .help("read the parameter itself: `" + str(al.param != kNone32 ? m_.params[al.param].name : al.system) + "`");
       return errorExpr(n);
     }
   }
   return errorExpr(n);
 }
 
+// `initial_step` and `final_step` are event functions that may be written without parentheses; no other name is known.
+HExprId Analyzer::undeclaredName(NodeId n, const Ctx& c) {
+  const uint32_t tok = ast_.mainToken(n), b = findBuiltin(text(tok));
+  if (b == kNone32 || kBuiltins[b].cls != BuiltinClass::Event || kBuiltins[b].minArgs != 0 ||
+      !(kBuiltins[b].langs & langBit(c_.language))) {
+    unknownName("name", tok);
+    return errorExpr(n);
+  }
+  if (c.inEvent) return callOf(static_cast<Builtin>(b), Type::Integer, {}, n);
+  c_.diags.report(DiagId::SemaEventContext, DiagSpan::token(tok))
+      .arg(text(tok))
+      .label("not inside the event expression of an `@(...)`");
+  return errorExpr(n);
+}
+
 // The value of a constant expression, without diagnostics (nullopt: not constant).
 std::optional<ConstValue> Analyzer::quietConst(HExprId e) {
   if (!e.valid() || isError(e) || !isConstant(e)) return std::nullopt;
-  auto r = evalConst(m_, e, paramValues_, c_.pool);
+  auto r = evalConst(m_, e, paramValues_, c_.pool, c_.strings);
   if (!r) return std::nullopt;
   return *r;
 }

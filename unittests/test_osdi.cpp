@@ -605,7 +605,7 @@ TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
     const char *name, *call;
     std::vector<std::string> options;
     std::function<cplx(cplx)> h;
-    double dc;  // the gain of the operating point
+    double dc;  // the gain of the operating point; NaN: none, the filter integrates and no loop is around it
   };
   const cplx j(0.0, 1.0);
   const auto pade = [](int n, cplx x) {
@@ -632,7 +632,7 @@ TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
        "laplace_np(V(in), '{w0}, '{0, 0, -10 * w0, 0})",
        {},
        [&](cplx s) { return w0 / (s * root(s, -10 * w0)); },
-       0.0},
+       std::nan("")},
       {"lzero",
        "laplace_zd(V(in), '{0, 0, -w0, 0}, '{1.0, 2.0 / w0, 3.0 / (w0 * w0), 1.0 / (w0 * w0 * w0)}) / w0",
        {},
@@ -726,7 +726,8 @@ TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
                      got.imag(), want.real(), want.imag());
       return ok;
     };
-    CHECK(near(gain(ANALYSIS_DC | ANALYSIS_STATIC, 0.0), c.dc, 0.0));
+    const cplx still = gain(ANALYSIS_DC | ANALYSIS_STATIC, 0.0);
+    CHECK(std::isnan(c.dc) ? !std::isfinite(std::abs(still)) : near(still, c.dc, 0.0));
     for (double ratio : {1e-3, 0.3, 1.0, 3.0, 100.0})
       CHECK(near(gain(ANALYSIS_AC, ratio * w0), c.h(j * ratio * w0), ratio * w0));
   }

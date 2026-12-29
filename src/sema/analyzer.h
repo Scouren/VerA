@@ -588,7 +588,7 @@ class Analyzer {
 
   // ---- calls.cpp ----
   IdSet aliasedNets_;  // the nets of $analog_node_alias calls
-  uint32_t idtNets_ = 0;
+  uint32_t ownNets_ = 0;  // of ownUnknown
   IdSet ziZeroTau_;  // zi_* calls with an explicit transition time of 0
   HExprId userSystf(NodeId n, const vpi::AnalogSystfFound& u, Ctx& c, bool asTask,
                     ScratchVec<uint32_t>* outs = nullptr);
@@ -628,7 +628,10 @@ class Analyzer {
   HExprId limitUserFunction(NodeId n, uint32_t fi, Ctx& c);
   HExprId clog2Call(NodeId n, Ctx& c);
   HExprId idtUnknown(HExprId x, NodeId n);
-  InternId idtDiscipline() const;
+  HExprId filterUnknown(const BuiltinCall& call);
+  template <class Flow>
+  HExprId ownUnknown(std::string_view name, NodeId n, Flow&& flow);
+  InternId ownDiscipline() const;
   std::optional<HExprId> specialCall(NodeId n, Builtin b, Ctx& c);
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c);
   bool callArguments(BuiltinCall& call, const Ctx& c);
@@ -676,7 +679,8 @@ class Analyzer {
   ScratchVec<std::optional<double>> constValues(const ScratchVec<HExprId>& elems);
   bool rootsOk(const BuiltinCall& call, size_t arg, const char* name);
   bool denominatorOk(const BuiltinCall& call);
-  HExprId filterCall(const BuiltinCall& call);
+  HExprId filterCall(const BuiltinCall& call, HExprId own);
+  bool poleAtDc(const BuiltinCall& call);
 
   // ---- tables.cpp ----
   struct TableSource {  // the data of a $table_model

@@ -19,8 +19,8 @@
 // special cases. A strictly proper filter does without the last net: ddt(z_(M-1)) stands in the sum. Right in
 // every analysis, exact in ac; in a transient the simulator integrates it, with its own step control. Only for
 // coefficients the card decides: others are those of the first point of the analysis (LRM 4.5.14), which a
-// set of equations cannot hold. As the operator in runtime/vams_sim.h has it, common factors s cancel, and a
-// static analysis of a filter with a pole at 0 has z_0 = 0.
+// set of equations cannot hold. Common factors s cancel. With a pole at 0 the sum is x = 0 in a static analysis and
+// z_0 is what the loop around the filter makes it, as an idt's value is.
 //
 // absdelay(x, td): only if asked for (--osdi-absdelay=pade), as the all-pass of order n that agrees with
 // e^(-s td) in 2n derivatives: a filter as above.
@@ -237,8 +237,7 @@ struct FilterWriter {
     return out;
   }
   // num, den: ascending powers of s. net: the first of the filter's; state: its first ddt.
-  uint32_t write(std::vector<uint32_t> num, std::vector<uint32_t> den, uint32_t x, uint32_t net, uint32_t state,
-                 uint32_t staticName) {
+  uint32_t write(std::vector<uint32_t> num, std::vector<uint32_t> den, uint32_t x, uint32_t net, uint32_t state) {
     const size_t n = num.size() - 1, d = den.size() - 1, top = std::max(n, d);
     for (size_t round = 0; round < std::min(n, d); ++round) {  // common factors s
       const uint32_t none = both(value(AOp::LogNot, nonZero(num[0]), kNone32, kNone32, Type::Integer),
@@ -277,15 +276,7 @@ struct FilterWriter {
     };
     // Row 0 holds z_0 already (a call that is not reached: z_0 = 0).
     const uint32_t first = nonZero(den[0]);
-    uint32_t rest = value(AOp::Sub, mul(z[0], choose(first, real(0.0), real(-1.0))), x);
-    double known = 0;
-    if (!nb.isConst(first, &known) || known == 0.0) {  // a pole at 0: a static analysis has z_0 = 0
-      const uint32_t name = nb.constant(static_cast<double>(staticName), Type::String),
-                     list = nb.value(AOp::Arg, Type::String, name, kNone32, argclass::kLiteral, origin);
-      const uint32_t still = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
-      nb.inst(still).type = Type::Integer;
-      rest = choose(both(still, value(AOp::LogNot, first, kNone32, kNone32, Type::Integer)), real(0.0), rest);
-    }
+    const uint32_t rest = value(AOp::Sub, mul(z[0], choose(first, real(0.0), real(-1.0))), x);
     nb.effect(AOp::ContribFlow, net, kNone32, rest, origin);
     for (size_t k = 1; k <= d; ++k) nb.effect(AOp::ContribFlow, net, kNone32, mul(term(k), scaled(den[k], k)), origin);
     uint32_t y = mul(z[0], scaled(num[0], 0));
@@ -313,9 +304,6 @@ uint32_t filterNets(AmirModule& m, const std::function<Symbol(std::string_view)>
     m.numStates += filter[i]->top();
   }
   if (!any) return 0;
-  if (m.strings.empty()) m.strings.emplace_back();
-  const size_t text = std::ranges::find(m.strings, "static") - m.strings.begin();
-  if (text == m.strings.size()) m.strings.emplace_back("static");
   const std::vector<uint8_t> unknownCell = unknownCells(m);
   std::vector<uint32_t> now(n, kNone32);  // per old instruction: its number in the new body
   auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t id, const uint32_t*) {
@@ -355,7 +343,7 @@ uint32_t filterNets(AmirModule& m, const std::function<Symbol(std::string_view)>
     }
     const uint32_t x =
         old.body.insts[f.input].type == Type::Integer ? w.value(AOp::IntToReal, now[f.input]) : now[f.input];
-    return w.write(std::move(num), std::move(den), x, netOf[i], stateOf[i], static_cast<uint32_t>(text));
+    return w.write(std::move(num), std::move(den), x, netOf[i], stateOf[i]);
   };
   rebuildAmir(m, after, replace, FpModel::Exact, size_t(n) + 32 * added);
   return added;

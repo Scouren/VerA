@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <cstdlib>
 #include <numeric>
 
+#include "vams/sim/filters.h"
 #include "vams/sim/linear_solve.h"
 
 namespace vams {
@@ -131,6 +133,30 @@ bool SmallSignal::acSweep(double time) {
   return true;
 }
 
+// The small signal between the unknowns the source names: every net sema has added for an operator's value (isOwnNet)
+// taken out of the others' rows of `jac`, columns of the stimulus included.
+void SmallSignal::withoutOwnNets(std::vector<double>& jac) const {
+  using Entry = std::complex<double>;
+  const size_t N = x.size(), W = N + 1;
+  auto entry = [&](size_t row, size_t column) {
+    return Entry(jac[row * 2 * W + column], jac[row * 2 * W + W + column]);
+  };
+  for (size_t k = 0; k < N; ++k) {
+    if (!sim::isOwnNet(unknowns[k].name)) continue;
+    const Entry pivot = entry(k, k);
+    if (pivot == Entry(0.0)) continue;  // an idt in the static part: nothing depends on it there
+    for (size_t row = 0; row < N; ++row) {
+      const Entry factor = entry(row, k) / pivot;
+      if (row == k || factor == Entry(0.0)) continue;
+      for (size_t column = 0; column < W; ++column) {
+        const Entry left = entry(row, column) - factor * entry(k, column);
+        jac[row * 2 * W + column] = left.real();
+        jac[row * 2 * W + W + column] = left.imag();
+      }
+    }
+  }
+}
+
 // `//! acdyn` and `//! acstim` at the last accepted point: two `ok=` lines per acdyn row
 // (real and imaginary part), one per acstim source.
 bool SmallSignal::acChecks(double time) {
@@ -147,6 +173,8 @@ bool SmallSignal::acChecks(double time) {
              false;
     std::vector<double> full, flat;
     if (!smallSignalEval(time, a.f, 1, full) || !smallSignalEval(time, a.f, 2, flat)) return false;
+    withoutOwnNets(full);
+    withoutOwnNets(flat);
     double got[2] = {full[row * 2 * W + col] - flat[row * 2 * W + col],
                      full[row * 2 * W + W + col] - flat[row * 2 * W + W + col]};
     double want[2] = {a.re, a.im};
@@ -159,6 +187,7 @@ bool SmallSignal::acChecks(double time) {
   if (!tb.acstim.empty()) {
     std::vector<double> jac;
     if (!smallSignalEval(time, 0.0, 1, jac)) return false;
+    withoutOwnNets(jac);
     std::vector<double> wantRe(N, 0.0), wantIm(N, 0.0);
     std::vector<std::pair<size_t, size_t>> at;
     for (const TbAcRow& a : tb.acstim) {

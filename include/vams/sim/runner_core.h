@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "vams/sim/device.h"
+#include "vams/sim/filters.h"
 #include "vams/sim/linear_solve.h"
 #include "vams/sim/runner.h"
 #include "vams/sim/small_signal.h"
@@ -181,17 +182,25 @@ struct RunnerCore {
   bool linear(PointInfo& pi, const DeviceResult& r);
 
   int iterations = 0;             // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
-  std::vector<uint32_t> freeIdx;  // the unknowns no directive holds
+  // The unknowns no directive holds. Without `//! solve` only the nets sema has added: a testbench cannot give those.
+  std::vector<uint32_t> freeIdx;
   std::vector<double> b;          // the Newton step
   std::vector<double> good;       // the last iterate with a usable residual
   LinearSolver solver;
   void allHeld() {  // once the directives that hold unknowns are read
     freeIdx.clear();
     for (uint32_t i = 0; i < x.size(); ++i)
-      if (!fixed[i]) freeIdx.push_back(i);
+      if (!fixed[i] && (tb.solve || sim::isOwnNet(unknowns[i].name))) freeIdx.push_back(i);
+    selectFree();
+  }
+  void selectFree() {
     b.resize(freeIdx.size());
     solver.select(freeIdx, x.size());
   }
+  // At an operating point without a solution: a filter with a pole at DC and no loop around it has no level the
+  // equations decide (LRM 4.5.11 leaves it open), and no argument to give it one: it starts at 0. Those `r` shows are
+  // taken out of `freeIdx`; false: none.
+  bool holdOpenLevels(const DeviceResult& r);
   // `solve`; false, with the message printed, if there is no solution.
   bool newton(PointInfo& pi, DeviceResult& r);
   double stepTol = 1e-12;  // of Newton's last step, relative to the unknown
@@ -202,6 +211,8 @@ struct RunnerCore {
   // not find the two ways below. `r` is the evaluation at the solution. $fatal at an iterate ends the run, a solution or
   // not (LRM 9.7.3).
   Found solve(PointInfo& pi, DeviceResult& r);
+  Found solveFree(PointInfo& pi, DeviceResult& r);  // there are free unknowns
+  Found evaluate(PointInfo& pi, DeviceResult& r);   // there are none
 
   // An operating point that Newton's method does not find from where it starts: two ways to come
   // near it, each a sequence of circuits it does solve. True: `x` is where the last of them ended.

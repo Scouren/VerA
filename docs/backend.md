@@ -16,7 +16,8 @@ Every kernel comes from the control-flow graph as lowering made it: the point fo
 node form (what a simulator stamps, for libraries), its resistive slice, the batch, set-up, small signal, noise, and the GPU's.
 
 * **The point form gives the interpreter's bits.** `Unit::fp` sets no floating-point flag; `--fast-math` sets all of them and
-  gives that up, but not for `src/gm`, comparisons and selections: NaN and infinity stay usable as marks (`retry_at`, an argument not given). LLVM's `contract` on derivatives would gain 0 to 6 %, and would make the Jacobian depend on the CPU.
+  gives that up, but not for `src/gm`, comparisons and selections: NaN and infinity stay usable as marks (`retry_at`, an argument not given). Five
+  models at 200 points: nothing becomes NaN; 1e-14 relative and less, 2e-6 where a current of PSP 103 cancels. LLVM's `contract` on derivatives would gain 0 to 6 %, and would make the Jacobian depend on the CPU.
 * **Derivatives** are carried forward, one tangent per unknown a value can depend on (`CfgDeps`), in vectors of 4 lanes along the unknowns. The
   autodiff pass (`src/ir/autodiff.cpp`) serves `--dump=amir`, `--eval` and `ddx` only: it is the second, independent derivation.
 * **`ddt`**: one that enters contributions linearly, with factors and conditions the card decides, is a node charge (`CfgDeps::classifyDdt`);

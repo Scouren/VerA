@@ -1,0 +1,122 @@
+error[VA0001]: invalid character `\` in source text
+ --> tests/parser/one_error_each.v:5:8
+  |
+5 |   wire \ ;                               //~ ERROR VA0001
+  |        ^ not valid here
+
+error[VA0202]: expected an expression, found `;`
+ --> tests/parser/one_error_each.v:6:11
+  |
+6 |   reg a = ;                              //~ ERROR VA0202
+  |           ^ an expression was expected here
+
+error[VA0201]: expected `=`, found `;`
+ --> tests/parser/one_error_each.v:7:14
+  |
+7 |   parameter p;                           //~ ERROR VA0201
+  |              ^ expected `=` here
+
+error[VA0201]: expected `(`, found `;`
+ --> tests/parser/one_error_each.v:8:9
+  |
+8 |   and g1;                                //~ ERROR VA0201
+  |         ^ expected `(` here
+
+error[VA0201]: expected `(`, found `;`
+  --> tests/parser/one_error_each.v:14:6
+   |
+14 |     @;                                   //~ ERROR VA0201
+   |      ^ expected `(` here
+
+error[VA0201]: expected `(`, found identifier `a`
+  --> tests/parser/one_error_each.v:15:10
+   |
+15 |     wait a;                              //~ ERROR VA0201
+   |          ^ expected `(` here
+
+error[VA0201]: expected `(`, found identifier `a`
+  --> tests/parser/one_error_each.v:16:8
+   |
+16 |     if a b = 1;                          //~ ERROR VA0201
+   |        ^ expected `(` here
+
+error[VA0201]: expected `:`, found `)`
+  --> tests/parser/one_error_each.v:17:13
+   |
+17 |     a = (1:2);                           //~ ERROR VA0201
+   |             ^ expected `:` here
+
+error[VA0201]: expected `]`, found `:`
+  --> tests/parser/one_error_each.v:18:10
+   |
+18 |     a[1:0:1] = 1;                        //~ ERROR VA0201
+   |      - to match this `[`
+   |          ^ expected `]` here
+   |
+   = help: fix-it: insert `]` at 18:10
+
+error[VA0201]: expected `=`, found `+`
+  --> tests/parser/one_error_each.v:19:25
+   |
+19 |     for (i = 0; i < 3; i++) a = b;       //~ ERROR VA0201
+   |                         ^ expected `=` here
+
+error[VA0201]: expected `;`, found identifier `i`
+  --> tests/parser/one_error_each.v:20:15
+   |
+20 |     for (i = 0 i < 3; i = i + 1) a = b;  //~ ERROR VA0201
+   |               ^ expected `;` here
+   |
+   = help: fix-it: insert `;` at 20:15
+
+error[VA0201]: expected `=`, found `;`
+  --> tests/parser/one_error_each.v:21:13
+   |
+21 |     assign a;                            //~ ERROR VA0201
+   |             ^ expected `=` here
+
+error[VA0201]: expected `=`, found `<=`
+  --> tests/parser/one_error_each.v:22:13
+   |
+22 |     force a <= 1;                        //~ ERROR VA0201
+   |             ^^ expected `=` here
+
+error[VA0201]: expected an identifier, found number `5`
+  --> tests/parser/one_error_each.v:23:13
+   |
+23 |     begin : 5 end                        //~ ERROR VA0201
+   |             ^ expected an identifier here
+
+error[VA0201]: expected `join`, found keyword `end`
+  --> tests/parser/one_error_each.v:24:17
+   |
+24 |     fork a = 1; end                      //~ ERROR VA0201
+   |     ---- to match this keyword `fork`
+   |                 ^^^ expected `join` here
+
+error[VA0204]: expected a module item, found keyword `endmodule`
+  --> tests/parser/one_error_each.v:28:1
+   |
+28 | endmodule                                //~ ERROR VA0204
+   | ^^^^^^^^^ not the start of a module item
+
+warning[VA0208]: a `begin` ... `end` that belongs to no generate construct is not in the language reference manual
+  --> tests/parser/one_error_each.v:30:3
+   |
+30 |   begin : g wire w; end                  //~ WARN VA0208
+   |   ^^^^^ only `if`, `case` and `for` have a generate block (IEEE 1364-2005 A.4.2; 1364-2001 had it alone)
+
+warning[VA0208]: a `begin` ... `end` that belongs to no generate construct is not in the language reference manual
+  --> tests/parser/one_error_each.v:31:12
+   |
+31 |   generate begin wire x; end endgenerate //~ WARN VA0208
+   |            ^^^^^ only `if`, `case` and `for` have a generate block (IEEE 1364-2005 A.4.2; 1364-2001 had it alone)
+
+error[VA0201]: expected `;`, found identifier `b`
+  --> tests/parser/one_error_each.v:34:9
+   |
+34 |   wire a b;                              //~ ERROR VA0201
+   |         ^ expected `;` here
+   |
+   = help: fix-it: insert `;` at 34:9
+

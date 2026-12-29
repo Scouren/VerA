@@ -6,6 +6,11 @@ error[VA0107]: macro `LOOP` expands to itself
   |              ^^^^^ recursive use
   |
   = note: macros are expanded by text substitution, so a macro can never refer to itself
+note: in expansion of macro `LOOP`
+  --> tests/preproc/errors.va:10:5
+   |
+10 | d = `LOOP;
+   |     ^^^^^ expanded here
 
 warning[VA0109]: macro `LIMIT` is redefined
  --> tests/preproc/errors.va:5:9

@@ -1,3 +1,5 @@
+//@ check: ui
+//@ args: --stop-after=parse
 // Error recovery: one mistake gives one error, and the next line is checked again.
 module names;
   wire \ ;                               //~ ERROR VA0001

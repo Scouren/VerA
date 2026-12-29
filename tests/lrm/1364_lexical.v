@@ -11,9 +11,9 @@ initial `C("vt",{"xy"},24'h780b79) endmodule
 // A.9.4: white_space ::= space | tab | newline | eof (3.2: and formfeed)
 module t; initial$display("ok=1"); endmodule
 
-//= system_name_starts_with_digit ok
-// A.9.3: system_task_identifier ::= $[ a-zA-Z0-9_$ ]{ [ a-zA-Z0-9_$ ] }
-module t; integer n; initial begin n = 1; if (n == 2) $1st_task(n); `C("n",n,1) end endmodule
+//= system_name_starts_with_digit reject VA0800
+// A.9.3: system_task_identifier ::= $[ a-zA-Z0-9_$ ]{ [ a-zA-Z0-9_$ ] }: a name, though of no task there is
+module t; initial $1st_task(1); endmodule
 
 //= timescale_then_source ok
 `timescale 1ns / 1ps module t; initial begin #1.5 `C("t",$realtime == 1.5,1'b1) end endmodule

@@ -85,6 +85,11 @@ struct Sim : elab::ParamsetElab, Kernel {
 
   bool elaborate();  // the design, then every Item bound into run-time objects
   void bindBehaviour();
+  void bindNetInit(const elab::Item& item);
+  void checkPathDestinations();
+  void delayPathPorts();
+  void checkUwires();
+  void bindNetDelays();
 
   // ---- digital_expr.cpp ----
   uint32_t bindLval(uint32_t scope, uint32_t node, bool net, bool procedural);

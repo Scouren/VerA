@@ -160,51 +160,8 @@ void Sim::pathOntoPort(uint32_t port) {
   assigns.back().pathOut = port;
 }
 
-void Sim::bindBehaviour() {
-  for (size_t i = 0; i < design.items.size(); ++i) {
-    elab::Item p = design.items[i];
-    switch (p.kind) {
-      case elab::Item::Process:
-      case elab::Item::Assign:
-      case elab::Item::Gate:
-      case elab::Item::Specify: bindItem(p.scope, p.node); break;
-      case elab::Item::UdpInstance: {
-        uint32_t body = p.aux2 ? p.aux2 : ast.rhs(NodeId(p.node));
-        if (kind(body) == NodeKind::InstanceBodies)
-          for (uint32_t b : ast.list(NodeId(body))) bindUdpInstance(p.scope, p.node, b, p.aux);
-        else
-          bindUdpInstance(p.scope, p.node, body, p.aux);
-        break;
-      }
-      case elab::Item::ModuleInstance: bindPortConnections(p.scope, p.aux); break;
-      case elab::Item::NetInit: {  // wire w = expr;
-        uint32_t init = ast.list(NodeId(p.node)).back();
-        const uint32_t lval = wholeLval(p.aux, p.node);
-        uint32_t expr = bindAssignRhs(p.scope, init, lvals[lval].width, objects[p.aux].kind == ObjKind::Real);
-        uint8_t s0 = 6, s1 = 6;
-        if (p.aux2 != 0) strengthOf(p.aux2, s0, s1);
-        makeContAssign(p.scope, lval, expr, p.node, s0, s1);
-        // The declaration's delay is this assignment's, not a net delay (6.1.3).
-        if (objects[p.aux].delayNode) {
-          ContAssign& a = assigns.back();
-          a.delays = static_cast<uint8_t>(delayExprs(objects[p.aux].delayScope, objects[p.aux].delayNode, a.delay));
-        }
-        break;
-      }
-      case elab::Item::VarInit:
-        compileProcess(p.scope, p.node);  // reg r = expr;  is  initial r = expr;
-        break;
-      case elab::Item::Analog: err(DiagId::DigUnsupported, p.node).arg("an analog block (Verilog-AMS)"); break;
-      case elab::Item::Other:
-        err(DiagId::DigUnsupported, p.node).arg("this construct (`" + std::string(info(kind(p.node)).dumpName) + "`)");
-        break;
-    }
-  }
-  for (uint32_t r = 0; r < routines.size(); ++r)
-    if (!routines[r].analog) compileRoutine(r);
-  markConnectModules();  // before the input ports collapse: receiver segregation rewires some (Verilog-AMS 9.22.6)
-  collapseInputPorts();
-  // 14.2.1, 14.5: a module path destination has one driver inside the module.
+// 14.2.1, 14.5: a module path destination has one driver inside the module.
+void Sim::checkPathDestinations() {
   for (auto& [port, ids] : portPaths) {
     uint32_t o = rep(port);
     if (objects[o].kind != ObjKind::Net || o >= objDrivers.size()) continue;
@@ -224,31 +181,36 @@ void Sim::bindBehaviour() {
           .arg("`" + std::string(symText(objects[port].name)) + "` with " + std::to_string(inside) + " drivers")
           .arg("as a module path destination: it has one driver inside the module (IEEE 1364-2005 14.5)");
   }
-  // A module path delays what the module drives onto the net of its destination: through a net of
-  // its own for the drivers. An inout port is one net with its actual (12.3.9.3); for an output
-  // port the delay is that of the connection, unless something looks at the port itself.
-  if (!portPaths.empty()) {
-    std::vector<uint32_t> reads(objects.size(), 0);
-    for (const Expr& e : exprs)
-      if ((e.op == EOp::Read || e.op == EOp::ReadElem) && e.a < reads.size()) ++reads[e.a];
-    for (const ContAssign& a : assigns)
-      if (a.isPort && a.pathOut != kNone32 && a.pathOut < reads.size() && exprs[a.expr].op == EOp::Read &&
-          exprs[a.expr].a == a.pathOut)
-        --reads[a.pathOut];
-    bool dumped = vpi != nullptr;
-    for (const Code& c : codes)
-      for (const Instr& in : c.ins)
-        if (in.op == SOp::SysTask && !(in.a & kUserSys))
-          if (Sys t = static_cast<Sys>(in.a); t == Sys::Dumpvars || t == Sys::Dumpports || t == Sys::Showvars)
-            dumped = true;
-    for (uint32_t port = 0, n = static_cast<uint32_t>(objects.size()); port < n; ++port) {
-      if (!objects[port].isPort || objects[port].kind != ObjKind::Net || !portPaths.count(port)) continue;
-      if (objects[port].dir == elab::PortDir::Inout ||
-          (objects[port].dir == elab::PortDir::Output && (dumped || reads[port])))
-        pathOntoPort(port);
-    }
+}
+
+// A module path delays what the module drives onto the net of its destination: through a net of
+// its own for the drivers. An inout port is one net with its actual (12.3.9.3); for an output
+// port the delay is that of the connection, unless something looks at the port itself.
+void Sim::delayPathPorts() {
+  if (portPaths.empty()) return;
+  std::vector<uint32_t> reads(objects.size(), 0);
+  for (const Expr& e : exprs)
+    if ((e.op == EOp::Read || e.op == EOp::ReadElem) && e.a < reads.size()) ++reads[e.a];
+  for (const ContAssign& a : assigns)
+    if (a.isPort && a.pathOut != kNone32 && a.pathOut < reads.size() && exprs[a.expr].op == EOp::Read &&
+        exprs[a.expr].a == a.pathOut)
+      --reads[a.pathOut];
+  bool dumped = vpi != nullptr;
+  for (const Code& c : codes)
+    for (const Instr& in : c.ins)
+      if (in.op == SOp::SysTask && !(in.a & kUserSys))
+        if (Sys t = static_cast<Sys>(in.a); t == Sys::Dumpvars || t == Sys::Dumpports || t == Sys::Showvars)
+          dumped = true;
+  for (uint32_t port = 0, n = static_cast<uint32_t>(objects.size()); port < n; ++port) {
+    if (!objects[port].isPort || objects[port].kind != ObjKind::Net || !portPaths.count(port)) continue;
+    if (objects[port].dir == elab::PortDir::Inout ||
+        (objects[port].dir == elab::PortDir::Output && (dumped || reads[port])))
+      pathOntoPort(port);
   }
-  // 4.6.1? uwire: one driver (4.6.6).
+}
+
+// A uwire net has one driver (4.6.5).
+void Sim::checkUwires() {
   for (uint32_t i = 0; i < objects.size() && i < objDrivers.size(); ++i) {
     if (objects[i].kind != ObjKind::Net || objects[i].net != NetType::Uwire || objDrivers[i].size() < 2) continue;
     std::vector<uint32_t> perBit(size_t(objects[i].width) * objects[i].count, 0);
@@ -267,7 +229,10 @@ void Sim::bindBehaviour() {
         .arg(symText(objects[i].name))
         .arg("a uwire net accepts a single driver (IEEE 1364-2005 4.6.5)");
   }
-  // Net delays (7.14); a delay in a net declaration assignment is one too (6.1.3).
+}
+
+// Net delays (7.14); a delay in a net declaration assignment is one too (6.1.3).
+void Sim::bindNetDelays() {
   for (uint32_t i = 0; i < objects.size(); ++i) {
     const Object& o = objects[i];
     if (o.kind != ObjKind::Net || ort(i).alias != kNone32) continue;
@@ -294,6 +259,58 @@ void Sim::bindBehaviour() {
     }
     if (d.n) netDelays[i] = d;
   }
+}
+
+// `wire w = expr;` (6.1.1)
+void Sim::bindNetInit(const elab::Item& p) {
+  uint32_t init = ast.list(NodeId(p.node)).back();
+  const uint32_t lval = wholeLval(p.aux, p.node);
+  uint32_t expr = bindAssignRhs(p.scope, init, lvals[lval].width, objects[p.aux].kind == ObjKind::Real);
+  uint8_t s0 = 6, s1 = 6;
+  if (p.aux2 != 0) strengthOf(p.aux2, s0, s1);
+  makeContAssign(p.scope, lval, expr, p.node, s0, s1);
+  // The declaration's delay is this assignment's, not a net delay (6.1.3).
+  if (objects[p.aux].delayNode) {
+    ContAssign& a = assigns.back();
+    a.delays = static_cast<uint8_t>(delayExprs(objects[p.aux].delayScope, objects[p.aux].delayNode, a.delay));
+  }
+}
+
+void Sim::bindBehaviour() {
+  for (size_t i = 0; i < design.items.size(); ++i) {
+    elab::Item p = design.items[i];
+    switch (p.kind) {
+      case elab::Item::Process:
+      case elab::Item::Assign:
+      case elab::Item::Gate:
+      case elab::Item::Specify: bindItem(p.scope, p.node); break;
+      case elab::Item::UdpInstance: {
+        uint32_t body = p.aux2 ? p.aux2 : ast.rhs(NodeId(p.node));
+        if (kind(body) == NodeKind::InstanceBodies)
+          for (uint32_t b : ast.list(NodeId(body))) bindUdpInstance(p.scope, p.node, b, p.aux);
+        else
+          bindUdpInstance(p.scope, p.node, body, p.aux);
+        break;
+      }
+      case elab::Item::ModuleInstance: bindPortConnections(p.scope, p.aux); break;
+      case elab::Item::NetInit: bindNetInit(p); break;
+      case elab::Item::VarInit:
+        compileProcess(p.scope, p.node);  // reg r = expr;  is  initial r = expr;
+        break;
+      case elab::Item::Analog: err(DiagId::DigUnsupported, p.node).arg("an analog block (Verilog-AMS)"); break;
+      case elab::Item::Other:
+        err(DiagId::DigUnsupported, p.node).arg("this construct (`" + std::string(info(kind(p.node)).dumpName) + "`)");
+        break;
+    }
+  }
+  for (uint32_t r = 0; r < routines.size(); ++r)
+    if (!routines[r].analog) compileRoutine(r);
+  markConnectModules();  // before the input ports collapse: receiver segregation rewires some (Verilog-AMS 9.22.6)
+  collapseInputPorts();
+  checkPathDestinations();
+  delayPathPorts();
+  checkUwires();
+  bindNetDelays();
 }
 
 }  // namespace vams::dig

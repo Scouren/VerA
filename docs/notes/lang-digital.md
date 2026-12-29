@@ -78,7 +78,7 @@ recovery), with its productions split over five files:
 * **Analog track.** The parser accepts the shared syntax in `.va` files, and sema
   reports each construct it has no meaning for as `VA0902` ("parsed, but not supported by
   semantic analysis yet"): `Analyzer::unimplemented` in `src/sema/module.cpp`, in the `default:` of
-  `expr`, `stmt` and `runModule`. Implementing one is a `case` there.
+  `expr`, `stmtInner` and `moduleItem`. Implementing one is a `case` there.
   `parseFunction(analogTok)` records the `analog` keyword of an analog function as the
   first `Modifier` child. `parseParamAssignment` holds the `from` range code.
 * **Operators without an HIR operation** (`<<`, `>>`, `<<<`, `>>>`, `===`, `!==`, `~^`,

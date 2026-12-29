@@ -1,7 +1,7 @@
 # conf-rest: the entries the audits left open
 
 * **Digital values in analog blocks**: `struct Read` in `src/mixed/split.cpp` says what a read is and what its cells are named;
-  `mixedValue`, `mixedBits`, `planes` in `src/sema/sema.cpp` give the calls it writes (`$mx$known`, `$mx$bit`, `$mx$word`) their
+  `mixedValue`, `mixedBits`, `planes` in `src/sema/four_state.cpp` give the calls it writes (`$mx$known`, `$mx$bit`, `$mx$word`) their
   meaning. A value is always two planes; `===` and `case` compare them, every other use is an error with x or z in it. Table 7-1
   is taken literally: a signed vector is read as its bits, sign bit 0; only an `integer` keeps its sign.
 * A digital port without a discipline is digital (F.2.1 step 4.a) and needs a connect rule on a continuous net. The mixed source of

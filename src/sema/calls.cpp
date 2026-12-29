@@ -845,7 +845,7 @@ bool Analyzer::argumentsOk(const BuiltinCall& call, const Ctx& c) {
   return false;
 }
 
-// Whether the built-in may stand where the call is. Reports it otherwise.
+// EXTEND(builtin): where a new class of built-in may stand. Reports a call that may not be where it is.
 bool Analyzer::builtinAllowed(const BuiltinCall& call, const Ctx& c) {
   const Builtin b = call.b;
   const BuiltinInfo& bi = info(b);

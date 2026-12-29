@@ -1,7 +1,11 @@
 // What Verilog-AMS adds to the constants of a hierarchy, for generate constructs, ranges and parameter
-// values: an element of an array parameter (LRM 3.4.4), $param_given and $port_connected (LRM 9.19), and what
-// is known only to the simulator ($simparam, LRM 9.15).
+// values: an element of an array parameter (LRM 3.4.4), $param_given and $port_connected (LRM 9.19), the system
+// parameters of the instance (LRM 6.3.6), the first draw of a random function (LRM 9.13), and what is known only to
+// the simulator ($simparam, LRM 9.15).
+#include <cmath>
+
 #include "vams/elab/elaborator.h"
+#include "vams/sim/dist.h"
 
 namespace vams::elab {
 
@@ -137,6 +141,76 @@ bool Elaborator::asksSimulator(uint32_t scope, uint32_t node) {
   bool asks = false;
   ast.forEachChild(NodeId(node), [&](NodeId child) { asks = asks || asksSimulator(scope, child.v); });
   return asks;
+}
+
+// A system parameter of the instance ($mfactor, $angle, ...; LRM 6.3.6, 9.18): Table 9-29's composition down to this
+// scope, as the elaborator knows it (the flattener writes the final expression).
+double Elaborator::systemParamValue(uint32_t scope, int which) {
+  std::vector<uint32_t> path;
+  for (uint32_t s = scope; s != kNone32 && s < scopes.size(); s = scopes[s].parent)
+    if (sysAssigns.count(s)) path.push_back(s);
+  const bool factor = which == 0 || which >= 4, angle = which == 3;
+  double v = factor ? 1.0 : 0.0;
+  for (size_t k = path.size(); k-- > 0;)
+    for (const SysAssign& as : sysAssigns[path[k]]) {
+      Value x;
+      if (as.which != which || !constValue(as.scope, as.value, x, true)) continue;
+      double d = x.isReal ? x.r : lv::toReal(x.v, true);
+      v = factor ? v * d : angle ? std::fmod(v + d, 360.0) : v + d;
+    }
+  return v;
+}
+
+// $arandom and $rdist_* of constant arguments in a constant (a paramset statement, a parameter value; LRM 9.13): the
+// first draw of the call's own seed. The type string ("global", "instance") selects no other stream for one trial.
+// kNone32: not such a call.
+uint32_t Elaborator::constantDraw(uint32_t scope, uint32_t node, std::string_view name, bool constant) {
+  if (!constant) {  // each evaluation is another draw
+    err(DiagId::DigUnsupported, node).arg("`" + std::string(name) + "` in the digital context (LRM 9.13)");
+    return errorExpr(node);
+  }
+  std::span<const uint32_t> args = ast.list(NodeId(node));
+  auto refuse = [&](uint32_t at, const char* argument, const char* why) {
+    err(DiagId::SemaOperatorArgValue, at).arg(name).arg(argument).arg(why);
+    return errorExpr(node);
+  };
+  std::vector<double> a;
+  for (size_t k = 0; k < args.size(); ++k) {
+    uint32_t arg = unwrap(args[k]);
+    if (kind(arg) == NodeKind::StringLit) {
+      if (k + 1 != args.size()) return kNone32;
+      std::string_view type = tokText(ast.mainToken(NodeId(arg)));
+      if (type != "\"global\"" && type != "\"instance\"")
+        return refuse(arg, "type_string", "shall be \"global\" or \"instance\" (LRM 9.13.2)");
+      continue;
+    }
+    Value v;
+    if (!constValue(scope, arg, v, true)) return kNone32;
+    a.push_back(v.isReal ? v.r : lv::toReal(v.v, true));
+  }
+  if (a.empty()) return kNone32;
+  int32_t seed = static_cast<int32_t>(static_cast<int64_t>(a[0]));
+  if (name == "$arandom")
+    return a.size() == 1 ? addConst(LogicVec::fromInt(32, dist::random(seed)), true, node) : kNone32;
+  const bool erlang = name == "$rdist_erlang", exponential = name == "$rdist_exponential",
+             poisson = name == "$rdist_poisson", chiSquare = name == "$rdist_chi_square", t = name == "$rdist_t";
+  if ((chiSquare || t || erlang) && a.size() >= 2 && (a[1] != std::floor(a[1]) || a[1] < 1 || a[1] > 2147483647.0))
+    return refuse(unwrap(args[1]), erlang ? "k" : "degree_of_freedom",
+                  "shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
+  if ((exponential || poisson || erlang) && a.back() <= 0)
+    return refuse(unwrap(args[a.size() - 1]), "mean", "shall be greater than 0 (LRM 9.13.2)");
+  std::optional<double> r;
+  if (a.size() == 2) {
+    if (exponential) r = dist::exponentialR(seed, a[1]);
+    if (poisson) r = dist::poissonR(seed, a[1]);
+    if (chiSquare) r = dist::chiSquareR(seed, static_cast<int32_t>(a[1]));
+    if (t) r = dist::tR(seed, static_cast<int32_t>(a[1]));
+  } else if (a.size() == 3) {
+    if (name == "$rdist_uniform") r = dist::uniformR(seed, a[1], a[2]);
+    if (name == "$rdist_normal") r = dist::normalR(seed, a[1], a[2]);
+    if (erlang) r = dist::erlangR(seed, static_cast<int32_t>(a[1]), a[2]);
+  }
+  return r ? addRealConst(*r, node) : kNone32;
 }
 
 }  // namespace vams::elab

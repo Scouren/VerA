@@ -18,8 +18,9 @@
 // (elab/eval.h), which reads no run-time state.
 //
 // Source, in src/elab: elaborate.cpp (start here: the walk from the top), names.cpp, declarations.cpp, parameters.cpp,
-// instances.cpp, generate.cpp, config.cpp, udp.cpp, ports.cpp; bind.cpp and bind_calls.cpp (expressions), eval.cpp
-// (their values), const_func.cpp (constant functions); paramset.cpp and analog_consts.cpp (what Verilog-AMS adds).
+// instances.cpp, generate.cpp, config.cpp, udp.cpp, ports.cpp; bind.cpp, bind_operators.cpp, bind_names.cpp and
+// bind_calls.cpp (expressions), eval.cpp (their values), const_func.cpp (constant functions); paramset.cpp and
+// analog_consts.cpp (what Verilog-AMS adds).
 #pragma once
 #include <functional>
 #include <memory>
@@ -401,7 +402,7 @@ struct Elaborator {
   std::unordered_map<uint32_t, uint32_t> genblkCounter;  // scope -> generate constructs seen (12.4.3 numbering)
   std::unordered_map<uint64_t, uint32_t> blockScopes;    // (parent scope, node) -> scope
 
-  // ---- expressions (bind.cpp, bind_calls.cpp) ----
+  // ---- expressions (bind*.cpp) ----
   // Binds and sizes an expression. `ctxWidth` 0: self-determined.
   uint32_t bindExpr(uint32_t scope, uint32_t node, uint32_t ctxWidth = 0, bool constant = false);
   uint32_t bindSelf(uint32_t scope, uint32_t node, bool constant);  // names resolved, self-determined widths
@@ -437,6 +438,9 @@ struct Elaborator {
   bool declareCalledFunction(uint32_t scope, uint32_t nameTok, uint32_t found);
   uint32_t bindCall(uint32_t scope, uint32_t node, bool constant);
   uint32_t bindSysCall(uint32_t scope, uint32_t node, bool constant, std::string_view as = {});
+  std::vector<uint32_t> bindSysArgs(uint32_t scope, uint32_t node, bool constant, bool ofApplication);
+  bool driverAccessAllowed(uint32_t scope, uint32_t node, std::string_view name);
+  double timeScaleRatio(uint32_t scope, uint32_t value);  // $scale
   // System tasks and functions an application registered through the VPI (IEEE 1364-2005
   // 27.34): a client says which names it has. A user one is bound as EOp::SysCall with
   // a = kUserSys | index; it takes precedence over a built-in of the same name (20.4).
@@ -451,11 +455,34 @@ struct Elaborator {
     (void)name;
     return nullptr;
   }
+  uint32_t bindUserSysCall(uint32_t scope, uint32_t node, const UserSys& u, std::string_view name, bool constant);
   // A call of one was bound: the client records the call site (scope, syntax node).
   virtual void userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t expr) {
     (void)scope, (void)node, (void)index, (void)expr;
   }
+  // One operator or construct each (bind_operators.cpp).
+  uint32_t bindUnary(uint32_t scope, uint32_t node, bool constant);
+  uint32_t bindBinary(uint32_t scope, uint32_t node, bool constant);
+  uint32_t bindTernary(uint32_t scope, uint32_t node, bool constant);
+  uint32_t bindConcat(uint32_t scope, uint32_t node, bool constant);
+  uint32_t bindReplicate(uint32_t scope, uint32_t node, bool constant);
+  bool replicationCount(uint32_t scope, uint32_t node, uint64_t& n);
+  uint32_t realOperand(uint32_t node);  // reports a real operand of the operator `node`
+  // Names (bind_names.cpp). A use of one in an expression: `path` without the part-select `rangeNode`, its
+  // components, how many of them name the declaration, and the scope it was found in.
+  struct NameUse {
+    uint32_t node = 0, path = 0, rangeNode = 0;
+    std::vector<PathComp> comps;
+    size_t used = 0;
+    uint32_t found = kNone32;
+    std::string name;
+    bool constant = false;
+  };
   uint32_t bindName(uint32_t scope, uint32_t node, bool constant);
+  Entity undeclaredName(uint32_t scope, NameUse& use);
+  uint32_t bindObject(uint32_t scope, const NameUse& use, uint32_t id);
+  uint32_t bindParam(uint32_t scope, const NameUse& use, uint32_t id);
+  bool eventUsable(uint32_t scope, const NameUse& use, const Decl& event);
   uint32_t errorExpr(uint32_t node) { return addConst(LogicVec::filled(1, Bit::X), false, node); }
   // The type string (Verilog-AMS 3.3): a literal becomes one where an operand is one.
   bool isString(uint32_t expr) const { return (exprs[expr].flags & EF_StrId) != 0; }
@@ -475,6 +502,8 @@ struct Elaborator {
   uint32_t bindParamElement(uint32_t scope, uint32_t param, std::span<const PathComp> selects, uint32_t node);
   uint32_t bindHierarchyDetection(uint32_t scope, uint32_t node,
                                   std::string_view name);  // $param_given, $port_connected (LRM 9.19)
+  double systemParamValue(uint32_t scope, int which);
+  uint32_t constantDraw(uint32_t scope, uint32_t node, std::string_view name, bool constant);
   bool portConnected(uint32_t module, Symbol port);
   bool asksSimulator(uint32_t scope,
                      uint32_t node);     // whether a parameter's value takes something from $simparam (LRM 9.15)

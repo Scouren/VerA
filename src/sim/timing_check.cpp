@@ -2,6 +2,8 @@
 // Tables 15-1 to 15-12; "( ... )" below is an open end, "[ ... ]" a closed one.
 #include "vams/sim/timing_check.h"
 
+#include <algorithm>
+
 namespace vams::sim {
 
 EdgeSet edgeDescriptor(char v, char w) {
@@ -47,16 +49,20 @@ bool TimingCheck::reference(uint64_t t, Bit from, Bit to, bool cond) {
       if (!cond) return false;
       inWindow_ = true;
       windowEndSet_ = false;
-      windowStart_ = t >= spec_.startOffset ? t - spec_.startOffset : 0;
-      bool v = false;
+      const int64_t start = static_cast<int64_t>(t) - spec_.startOffset;
+      windowStart_ = static_cast<uint64_t>(std::max<int64_t>(start, 0));
+      firstData_ = kNever;
       if (spec_.startOffset > 0)
-        for (uint64_t s : datas_) v = v || (s > windowStart_ && s <= t);
-      return v;
+        for (uint64_t s : datas_)
+          if (s > windowStart_ && s <= t) firstData_ = std::min(firstData_, s);
+      return firstData_ != kNever && spec_.endOffset >= 0;
     }
     if (inWindow_ && edgeIn(reverseEdges(spec_.refEdges), from, to)) {
-      windowEnd_ = t + spec_.limit2;
+      windowEnd_ = static_cast<uint64_t>(std::max<int64_t>(static_cast<int64_t>(t) + spec_.endOffset, 0));
       windowEndSet_ = true;
       inWindow_ = false;
+      // A window that ends before this edge: only now is it known what was inside.
+      return spec_.endOffset < 0 && firstData_ < windowEnd_;
     }
     return false;
   }
@@ -69,10 +75,11 @@ bool TimingCheck::data(uint64_t t, Bit from, Bit to, bool cond) {
   if (!cond || !edgeIn(spec_.dataEdges, from, to)) return false;
   if (spec_.kind == K::Nochange) {
     datas_.push_back(t);
-    prune(datas_, t, spec_.startOffset);
-    if (inWindow_) return t > windowStart_;
-    if (windowEndSet_ && t < windowEnd_) return true;
-    return false;
+    prune(datas_, t, static_cast<uint64_t>(std::max<int64_t>(spec_.startOffset, 0)));
+    if (t <= windowStart_) return false;
+    if (!inWindow_) return windowEndSet_ && t < windowEnd_;
+    firstData_ = std::min(firstData_, t);
+    return spec_.endOffset >= 0;
   }
   return dataEvent(t);
 }

@@ -1,35 +1,10 @@
-// The digital simulator: specify blocks (IEEE 1364-2005 clauses 14 and 15). System timing
-// checks are bound here and run on the state machines of sim/timing_check.h: the
-// simulator feeds them the transitions of their signals and toggles the notifier on a
-// violation (15.5); the violation itself is reported on standard error.
+// The digital simulator: specify blocks and their module paths (IEEE 1364-2005 clause 14). Timing checks:
+// digital_timing_checks.cpp.
+#include <utility>
+
 #include "digital_sim.h"
 
 namespace vams::dig {
-
-namespace {
-struct CheckForm {
-  std::string_view name;
-  sim::TimingCheckKind kind;
-  uint8_t minArgs, maxArgs;
-  bool hasData;       // the second argument is a data event
-  uint8_t limits;     // how many limits follow the events
-  bool signedLimits;  // limits may be negative ($setuphold, $recrem: 15.5.1)
-};
-constexpr CheckForm kForms[] = {
-    {"$setup", sim::TimingCheckKind::Setup, 3, 4, true, 1, false},
-    {"$hold", sim::TimingCheckKind::Hold, 3, 4, true, 1, false},
-    {"$setuphold", sim::TimingCheckKind::Setuphold, 4, 9, true, 2, true},
-    {"$recovery", sim::TimingCheckKind::Recovery, 3, 4, true, 1, false},
-    {"$removal", sim::TimingCheckKind::Removal, 3, 4, true, 1, false},
-    {"$recrem", sim::TimingCheckKind::Recrem, 4, 9, true, 2, true},
-    {"$skew", sim::TimingCheckKind::Skew, 3, 4, true, 1, false},
-    {"$timeskew", sim::TimingCheckKind::Timeskew, 3, 6, true, 1, false},
-    {"$fullskew", sim::TimingCheckKind::Fullskew, 4, 7, true, 2, false},
-    {"$period", sim::TimingCheckKind::Period, 2, 3, false, 1, false},
-    {"$width", sim::TimingCheckKind::Width, 2, 4, false, 1, false},
-    {"$nochange", sim::TimingCheckKind::Nochange, 4, 5, true, 2, false},
-};
-}  // namespace
 
 bool Sim::hasModulePath(uint32_t specify) const {
   for (uint32_t child : ast.list(NodeId(specify)))
@@ -60,7 +35,7 @@ void Sim::bindSpecify(uint32_t scope, uint32_t node) {
     for (size_t k = firstPath; k < paths.size(); ++k)
       if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive &&
           paths[i].sameTerminals(paths[k]))
-        err(DiagId::DigNotAllowed, paths[i].scope == scope ? node : node)
+        err(DiagId::DigNotAllowed, node)
             .arg("an ifnone path")
             .arg("beside an unconditional path for the same module path (IEEE 1364-2005 14.2.4.4)");
 }
@@ -184,473 +159,181 @@ std::string Sim::conditionText(uint32_t node) const {
   return normalCondition(s);
 }
 
-void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
-  if (kind(node) != NodeKind::PathDecl) return;
-  bool full = tokKind(ast.mainToken(NodeId(node))) == TK::StarGt;
+// A module path as written (A.7.2): its two lists of terminals, its delays, and what makes it edge-sensitive. False: it
+// is none, or reported.
+bool Sim::readPath(uint32_t node, PathSyntax& w) {
+  if (kind(node) != NodeKind::PathDecl) return false;
+  w.node = node;
+  w.full = tokKind(ast.mainToken(NodeId(node))) == TK::StarGt;
   std::vector<uint32_t> terms;
-  uint32_t edge = 0, polarityBefore = 0, dataSource = 0, delayNode = 0;
-  bool seenOutputs = false;
+  uint32_t polarityBefore = 0;
   for (uint32_t c : ast.list(NodeId(node))) {
     switch (kind(c)) {
-      case NodeKind::PathTerms:
-        terms.push_back(c);
-        seenOutputs = terms.size() == 2;
-        break;
+      case NodeKind::PathTerms: terms.push_back(c); break;
       case NodeKind::Modifier: {
         TK m = tokKind(ast.mainToken(NodeId(c)));
         if (m == TK::KwPosedge || m == TK::KwNegedge)
-          edge = m == TK::KwPosedge ? 1 : 2;
-        else if (!seenOutputs)
+          w.edge = m == TK::KwPosedge ? 1 : 2;
+        else if (terms.size() < 2)
           polarityBefore = c;
         break;
       }
-      case NodeKind::Delay: delayNode = c; break;
+      case NodeKind::Delay: w.delays = c; break;
       default:
-        if (terms.size() == 2) dataSource = c;
+        if (terms.size() == 2) w.dataSource = c;
         break;
     }
   }
-  if (terms.size() != 2 || !delayNode) return;
-  if (dataSource && polarityBefore) {
+  if (terms.size() != 2 || !w.delays) return false;
+  w.sources = ast.list(NodeId(terms[0]));
+  w.destinations = ast.list(NodeId(terms[1]));
+  if (w.dataSource && polarityBefore) {
     err(DiagId::DigNotAllowed, polarityBefore)
         .arg("a polarity before the arrow")
         .arg("in an edge-sensitive path: it follows the destination (IEEE 1364-2005 14.2.3)");
-    return;
+    return false;
   }
-  if (ifnone && (edge || dataSource)) {
+  if (!w.full && (w.sources.size() != 1 || w.destinations.size() != 1)) {
+    err(DiagId::DigNotAllowed, node)
+        .arg("a list of terminals")
+        .arg("in a parallel path: it connects one source to one destination (IEEE 1364-2005 14.2.2)");
+    return false;
+  }
+  const size_t n = ast.list(NodeId(w.delays)).size();
+  if (n != 1 && n != 2 && n != 3 && n != 6 && n != 12) {
+    err(DiagId::DigNotAllowed, w.delays)
+        .arg(std::to_string(n) + " delay values")
+        .arg("on a module path: it takes 1, 2, 3, 6 or 12 (IEEE 1364-2005 14.3.1)");
+    return false;
+  }
+  return true;
+}
+
+// A terminal: bits of a port of the module, an input (or inout) as a source, an output (or inout) as a destination
+// (14.2.1). False: reported.
+bool Sim::pathTerminal(uint32_t scope, uint32_t node, bool source, PathTerminal& t) {
+  std::vector<PathComp> comps;
+  flattenPath(unwrap(kind(unwrap(node)) == NodeKind::RangeSelect ? ast.lhs(NodeId(unwrap(node))) : node), comps);
+  if (comps.empty() || comps[0].isIndex) return false;
+  Entity e = lookupLexical(scope, tokSym(comps[0].tok), nullptr);
+  const bool port = e.kind == Entity::Object && objects[e.id].isPort;
+  if (!port || objects[e.id].dir == (source ? PortDir::Output : PortDir::Input)) {
+    std::string why = source ? "as a module path source: it is an input or inout port"
+                             : "as a module path destination: it is an output or inout port";
+    if (port) why += source ? ", not an output" : ", not an input";
+    err(DiagId::DigNotAllowed, node)
+        .arg("`" + std::string(tokText(comps[0].tok)) + "`")
+        .arg(why + " (IEEE 1364-2005 14.2.1)");
+    return false;
+  }
+  t.port = e.id;
+  uint32_t x = bindSelf(scope, node, false);
+  t.width = exprs[x].width;
+  if (exprs[x].op == EOp::PartSel)  // a select has constant bounds (A.7.3)
+    t.low = static_cast<uint32_t>(std::max<int32_t>(static_cast<int32_t>(exprs[x].b), 0));
+  t.expr = exprs[x].isReal() ? x : finish(x);
+  return true;
+}
+
+// The delay values as constant expressions, their parameter reads recorded (an SDF LABEL changes them, 16.2.4).
+bool Sim::bindPathDelays(PathRt& p) {
+  const uint32_t errorsBefore = sink().errorCount();
+  const bool saved = std::exchange(constantContext, true);
+  paramConstsOut = &paramConsts;
+  for (uint32_t d : ast.list(NodeId(p.delayNode))) {
+    uint32_t e = unwrap(d);
+    if (kind(e) == NodeKind::MinTypMax) e = ast.extra[ast.rhs(NodeId(e))];
+    p.delayExprs.push_back(bindExpr(p.scope, e, 0, true));
+  }
+  paramConstsOut = nullptr;
+  constantContext = saved;
+  return sink().errorCount() == errorsBefore && pathDelayValues(p);
+}
+
+// 14.2.4.3: state-dependent paths between the same ports reference them in the same way.
+bool Sim::samePortReferences(const PathSyntax& w, const std::vector<PathTerminal>& sources,
+                             const std::vector<PathTerminal>& destinations) {
+  std::string ports, form;
+  auto add = [&](std::span<const uint32_t> nodes, const std::vector<PathTerminal>& terminals) {
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      ports += std::to_string(terminals[i].port) + ",";
+      for (uint32_t k = ast.firstToken(NodeId(nodes[i])); k <= ast.lastToken(NodeId(nodes[i])); ++k) form += tokText(k);
+      form += ",";
+    }
+    ports += ">";
+  };
+  add(w.sources, sources);
+  add(w.destinations, destinations);
+  auto [ref, inserted] = pathPortRefs.emplace(ports, form);
+  if (inserted || ref->second == form) return true;
+  err(DiagId::DigNotAllowed, w.node)
+      .arg("this state-dependent path")
+      .arg("(IEEE 1364-2005 14.2.4.3: the paths between the same ports reference them in the same way)");
+  return false;
+}
+
+void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
+  PathSyntax w;
+  if (!readPath(node, w)) return;
+  if (ifnone && (w.edge || w.dataSource)) {
     err(DiagId::DigNotAllowed, node)
         .arg("ifnone")
         .arg("on an edge-sensitive path: it names a simple module path (IEEE 1364-2005 14.2.4.4)");
     return;
   }
   if (cond) checkPathCondition(cond);
-  std::span<const uint32_t> ins = ast.list(NodeId(terms[0])), outs = ast.list(NodeId(terms[1]));
-  if (!full && (ins.size() != 1 || outs.size() != 1)) {
-    err(DiagId::DigNotAllowed, node)
-        .arg("a list of terminals")
-        .arg("in a parallel path: it connects one source to one destination (IEEE 1364-2005 14.2.2)");
-    return;
-  }
-  // Terminals: ports of the module, inputs (or inouts) as sources, outputs (or inouts) as destinations (14.2.1).
-  auto terminal = [&](uint32_t t, bool source, uint32_t& obj, uint32_t& width) -> bool {
-    std::vector<PathComp> comps;
-    flattenPath(unwrap(kind(unwrap(t)) == NodeKind::RangeSelect ? ast.lhs(NodeId(unwrap(t))) : t), comps);
-    if (comps.empty() || comps[0].isIndex) return false;
-    Entity e = lookupLexical(scope, tokSym(comps[0].tok), nullptr);
-    if (e.kind != Entity::Object || !objects[e.id].isPort) {
-      err(DiagId::DigNotAllowed, t)
-          .arg("`" + std::string(tokText(comps[0].tok)) + "`")
-          .arg(source ? "as a module path source: it is an input or inout port (IEEE 1364-2005 14.2.1)"
-                      : "as a module path destination: it is an output or inout port (IEEE 1364-2005 14.2.1)");
-      return false;
-    }
-    PortDir d = objects[e.id].dir;
-    if (source ? d == PortDir::Output : d == PortDir::Input) {
-      err(DiagId::DigNotAllowed, t)
-          .arg("`" + std::string(tokText(comps[0].tok)) + "`")
-          .arg(source ? "as a module path source: it is an input or inout port, not an output (IEEE 1364-2005 14.2.1)"
-                      : "as a module path destination: it is an output or inout port, not an input (IEEE 1364-2005 "
-                        "14.2.1)");
-      return false;
-    }
-    obj = e.id;
-    uint32_t ex = bindSelf(scope, t, false);
-    width = exprs[ex].width;
-    return true;
-  };
-  auto lowBit = [&](uint32_t ex) -> uint32_t {  // a select has constant bounds (A.7.3)
-    const Expr& e = exprs[ex];
-    return e.op == EOp::PartSel ? static_cast<uint32_t>(std::max<int32_t>(static_cast<int32_t>(e.b), 0)) : 0;
-  };
-  PathRt p;
-  p.scope = scope;
-  p.ifnone = ifnone;
-  p.edge = static_cast<uint8_t>(edge);
-  p.full = full;
-  std::vector<uint32_t> inW, outW, outLo, outObjs;
-  for (uint32_t t : ins) {
-    uint32_t o = 0, w = 0;
-    if (!terminal(t, true, o, w)) return;
-    p.srcs.push_back(o);
-    uint32_t ex = bindSelf(scope, t, false);
-    p.srcLo.push_back(lowBit(ex));
-    p.srcWidth.push_back(w);
-    p.srcExprs.push_back(exprs[ex].isReal() ? ex : finish(ex));
-    inW.push_back(w);
-  }
-  for (uint32_t t : outs) {
-    uint32_t o = 0, w = 0;
-    if (!terminal(t, false, o, w)) return;
-    outObjs.push_back(o);
-    outW.push_back(w);
-    outLo.push_back(lowBit(bindSelf(scope, t, false)));
-  }
-  if (!full && inW[0] != outW[0]) {
+  std::vector<PathTerminal> sources(w.sources.size()), destinations(w.destinations.size());
+  for (size_t i = 0; i < sources.size(); ++i)
+    if (!pathTerminal(scope, w.sources[i], true, sources[i])) return;
+  for (size_t i = 0; i < destinations.size(); ++i)
+    if (!pathTerminal(scope, w.destinations[i], false, destinations[i])) return;
+  if (!w.full && sources[0].width != destinations[0].width) {
     err(DiagId::DigNotAllowed, node)
         .arg("a parallel path between terminals of different sizes")
         .arg("(IEEE 1364-2005 14.2.2: they have the same number of bits)");
     return;
   }
-  if (dataSource && !full && outW[0] != 1 && edge) {
+  if (w.dataSource && !w.full && destinations[0].width != 1 && w.edge) {
     // `(posedge clk => (q : data))`: q is a vector, a full connection is needed.
     err(DiagId::DigNotAllowed, node)
         .arg("a vector destination")
         .arg("in a parallel edge-sensitive path (IEEE 1364-2005 14.2.3)");
     return;
   }
-  // The delays: 1, 2, 3, 6 or 12 constant values (14.3.1).
-  std::span<const uint32_t> ds = ast.list(NodeId(delayNode));
-  size_t n = ds.size();
-  if (n != 1 && n != 2 && n != 3 && n != 6 && n != 12) {
-    err(DiagId::DigNotAllowed, delayNode)
-        .arg(std::to_string(n) + " delay values")
-        .arg("on a module path: it takes 1, 2, 3, 6 or 12 (IEEE 1364-2005 14.3.1)");
-    return;
-  }
-  p.delayNode = delayNode;
-  p.node = node;  // VPI hook (src/run/digital_vpi.cpp: module path objects)
+  PathRt p;
+  p.scope = scope;
+  p.ifnone = ifnone;
+  p.edge = w.edge;
+  p.edgeSensitive = w.edge || w.dataSource;
+  p.full = w.full;
+  p.delayNode = w.delays;
+  p.node = node;  // VPI hook (digital_vpi_specify.cpp: module path objects)
   p.condNode = cond;
-  {  // the delay values as constant expressions, their parameter reads recorded (SDF LABEL, 16.2.4)
-    uint32_t errorsBefore = sink().errorCount();
-    bool saved = constantContext;
-    constantContext = true;
-    paramConstsOut = &paramConsts;
-    for (uint32_t d : ast.list(NodeId(delayNode))) {
-      uint32_t e = unwrap(d);
-      if (kind(e) == NodeKind::MinTypMax) e = ast.extra[ast.rhs(NodeId(e))];
-      p.delayExprs.push_back(bindExpr(scope, e, 0, true));
-    }
-    paramConstsOut = nullptr;
-    constantContext = saved;
-    if (sink().errorCount() != errorsBefore) return;
+  for (const PathTerminal& t : sources) {
+    p.srcs.push_back(t.port);
+    p.srcLo.push_back(t.low);
+    p.srcWidth.push_back(t.width);
+    p.srcExprs.push_back(t.expr);
   }
-  if (!pathDelayValues(p)) return;
-  if (cond) p.cond = bindCondition(scope, cond), p.condText = conditionText(cond);
-  p.edgeSensitive = edge || dataSource;
-  // 14.2.4.3: state-dependent paths between the same ports reference them in the same way.
+  p.srcLast.resize(sources.size());
+  if (!bindPathDelays(p)) return;
   if (cond) {
-    auto text = [&](uint32_t t) {
-      std::string s;
-      for (uint32_t k = ast.firstToken(NodeId(t)); k <= ast.lastToken(NodeId(t)); ++k) s += tokText(k);
-      return s;
-    };
-    std::string key, form;
-    for (uint32_t i = 0; i < ins.size(); ++i) key += std::to_string(p.srcs[i]) + ",", form += text(ins[i]) + ",";
-    key += ">";
-    for (uint32_t i = 0; i < outs.size(); ++i) key += std::to_string(outObjs[i]) + ",", form += text(outs[i]) + ",";
-    auto [ref, inserted] = pathPortRefs.emplace(key, form);
-    if (!inserted && ref->second != form) {
-      err(DiagId::DigNotAllowed, node)
-          .arg("this state-dependent path")
-          .arg("(IEEE 1364-2005 14.2.4.3: the paths between the same ports reference them in the same way)");
-      return;
-    }
+    p.cond = bindCondition(scope, cond);
+    p.condText = conditionText(cond);
+    if (!samePortReferences(w, sources, destinations)) return;
   }
   if (delayModeDropsPaths(scope)) return;  // checked, then ignored (Annex D.3, D.5, D.6)
-  for (size_t i = 0; i < outObjs.size(); ++i) {
-    uint32_t o = outObjs[i];
+  for (const PathTerminal& t : destinations) {
     PathRt q = p;
-    q.dst = o;
-    q.dstLo = outLo[i];
-    q.dstWidth = outW[i];
-    q.srcTime.assign(!full && !edge ? outW[i] : 1, PathRt::kNever);
-    q.srcLast.resize(q.srcExprs.size());
+    q.dst = t.port;
+    q.dstLo = t.low;
+    q.dstWidth = t.width;
+    q.srcTime.assign(!w.full && !w.edge ? t.width : 1, PathRt::kNever);
     uint32_t id = static_cast<uint32_t>(paths.size());
-    paths.push_back(q);
-    portPaths[o].push_back(id);
-    for (uint32_t s : q.srcs) watch(s, Watch{Watch::PathSource, id, 0});
+    paths.push_back(std::move(q));
+    portPaths[t.port].push_back(id);
+    for (const PathTerminal& source : sources) watch(source.port, Watch{Watch::PathSource, id, 0});
   }
-}
-
-// One terminal of a timing check: its expression, edges and `&&&` condition.
-// A condition of 15.6: `sig`, `~sig`, `sig op constant` with op one of == != === !==, or any
-// expression (its least significant bit).
-TimingCond Sim::timingCondition(uint32_t scope, uint32_t node) {
-  TimingCond c;
-  c.text = conditionText(node);
-  c.full = bindCondition(scope, node);
-  uint32_t n = unwrap(node);
-  uint32_t sigNode = n;
-  if (kind(n) == NodeKind::Unary &&
-      (tokKind(ast.mainToken(NodeId(n))) == TK::Tilde || tokKind(ast.mainToken(NodeId(n))) == TK::Bang))
-    sigNode = ast.lhs(NodeId(n));
-  else if (kind(n) == NodeKind::Binary) {
-    TK op = tokKind(ast.mainToken(NodeId(n)));
-    if (op == TK::EqEq || op == TK::NotEq || op == TK::CaseEq || op == TK::CaseNe) {
-      sigNode = ast.lhs(NodeId(n));
-      c.nondeterministic = op == TK::EqEq || op == TK::NotEq;
-    }
-  }
-  uint32_t e = bindSelf(scope, sigNode, false);
-  c.sig = exprs[e].isReal() ? kNone32 : finish(e);
-  return c;
-}
-
-bool Sim::timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond,
-                         bool& edged) {
-  edges = sim::kAnyEdge;
-  cond = TimingCond{};
-  edged = false;
-  uint32_t n = unwrap(node);
-  uint32_t terminal = n;
-  if (kind(n) == NodeKind::TimingEvent) {
-    terminal = 0;
-    for (uint32_t c : ast.list(NodeId(n))) {
-      NodeKind k = kind(c);
-      if (k == NodeKind::Modifier) {
-        TK m = tokKind(ast.mainToken(NodeId(c)));
-        edged = true;
-        if (m == TK::KwPosedge)
-          edges = sim::kPosedge;
-        else if (m == TK::KwNegedge)
-          edges = sim::kNegedge;
-        else
-          edges = sim::kAnyEdge;  // `edge` alone: every transition; refined by its list
-      } else if (k == NodeKind::EdgeList) {
-        sim::EdgeSet set = 0;
-        std::string pair;
-        for (uint32_t t = ast.lhs(NodeId(c)); t <= ast.rhs(NodeId(c)); ++t) {
-          std::string_view tx = tokText(t);
-          if (tx == ",") {
-            pair.clear();
-            continue;
-          }
-          pair += tx;
-          if (pair.size() == 2) {
-            sim::EdgeSet e = sim::edgeDescriptor(pair[0], pair[1]);
-            if (!e) {
-              err(DiagId::DigNotAllowed, c)
-                  .arg("the edge descriptor `" + pair + "`")
-                  .arg(
-                      "in a timing check: a descriptor is two different values of 0, 1, x and z (IEEE 1364-2005 15.4)");
-              return false;
-            }
-            set |= e;
-          } else if (pair.size() > 2) {
-            err(DiagId::DigNotAllowed, c)
-                .arg("the edge descriptor `" + pair + "`")
-                .arg("in a timing check: a descriptor is two characters (IEEE 1364-2005 15.4)");
-            return false;
-          }
-        }
-        edges = set;
-      } else if (terminal == 0) {
-        terminal = c;
-      } else {
-        cond = timingCondition(scope, c);
-      }
-    }
-  }
-  if (terminal == 0) return false;
-  uint32_t e = bindSelf(scope, terminal, false);
-  if (exprs[e].isReal()) {
-    err(DiagId::DigRealOperand, terminal).arg("timing check").label("a timing check terminal cannot be a real");
-    return false;
-  }
-  expr = finish(e);
-  return true;
-}
-
-void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
-  std::string name(tokText(ast.mainToken(NodeId(node))));
-  const CheckForm* form = nullptr;
-  for (const CheckForm& f : kForms)
-    if (f.name == name) form = &f;
-  if (!form) {
-    err(DiagId::DigNotAllowed, node)
-        .arg("`" + name + "`")
-        .arg("in a specify block: it is not a timing check (IEEE 1364-2005 15.1)");
-    return;
-  }
-  std::vector<uint32_t> args;
-  for (uint32_t c : ast.list(NodeId(node))) args.push_back(c);
-  // Trailing blank arguments are omitted ones.
-  while (!args.empty() && kind(args.back()) == NodeKind::EmptyArg && args.size() > form->minArgs) args.pop_back();
-  if (args.size() < form->minArgs || args.size() > form->maxArgs) {
-    err(DiagId::DigBadCall, node)
-        .arg(name)
-        .arg("it takes " + std::to_string(form->minArgs) + " to " + std::to_string(form->maxArgs) +
-             " arguments (IEEE 1364-2005 15.2, 15.3)");
-    return;
-  }
-  TimingCheckRt rt;
-  rt.scope = scope;
-  rt.node = node;
-  sim::TimingCheckSpec spec;
-  spec.kind = form->kind;
-  bool edged = false, dataEdged = false;
-  uint32_t ref = 0, data = kNone32;
-  // $setup names the data event first (15.2.1); every other check the reference event.
-  bool swap = form->kind == sim::TimingCheckKind::Setup;
-  uint32_t refArg = swap ? args[1] : args[0], dataArg = swap ? args[0] : args[1];
-  if (kind(refArg) == NodeKind::EmptyArg || !timingTerminal(scope, refArg, ref, spec.refEdges, rt.refCond, edged)) {
-    if (kind(refArg) == NodeKind::EmptyArg)
-      err(DiagId::DigBadCall, node).arg(name).arg("the reference event is missing (IEEE 1364-2005 15.2)");
-    return;
-  }
-  rt.refExpr = ref;
-  size_t at = 1;
-  if (form->hasData) {
-    if (kind(dataArg) == NodeKind::EmptyArg) {
-      err(DiagId::DigBadCall, node).arg(name).arg("the data event is missing (IEEE 1364-2005 15.2)");
-      return;
-    }
-    if (!timingTerminal(scope, dataArg, data, spec.dataEdges, rt.dataCond, dataEdged)) return;
-    rt.dataExpr = data;
-    at = 2;
-  }
-  if ((form->kind == sim::TimingCheckKind::Period || form->kind == sim::TimingCheckKind::Width) && !edged) {
-    err(DiagId::DigNotAllowed, args[0])
-        .arg("a reference event without an edge")
-        .arg("in `" + name + "`: it is edge-triggered (IEEE 1364-2005 15.3.4, 15.3.5)");
-    return;
-  }
-  if (form->kind == sim::TimingCheckKind::Nochange &&
-      (spec.refEdges != sim::kPosedge && spec.refEdges != sim::kNegedge)) {
-    err(DiagId::DigNotAllowed, args[0])
-        .arg("this reference event")
-        .arg("in `$nochange`: it is a posedge or a negedge (IEEE 1364-2005 15.3.6)");
-    return;
-  }
-  // The limits: constant expressions in the module's time unit.
-  int64_t lastSigned = 0;
-  auto limit = [&](uint32_t n, uint64_t& out, bool allowNegative, const char* what) -> bool {
-    uint32_t v = unwrap(n);
-    if (kind(v) == NodeKind::EmptyArg) {
-      err(DiagId::DigBadCall, n).arg(name).arg(std::string(what) + " is missing (IEEE 1364-2005 15.2, 15.3)");
-      return false;
-    }
-    if (kind(v) == NodeKind::TimingEvent) {
-      err(DiagId::DigBadCall, n)
-          .arg(name)
-          .arg(std::string(what) + " is a constant expression, not an event (IEEE 1364-2005 15.1)");
-      return false;
-    }
-    if (kind(v) == NodeKind::MinTypMax && tokKind(ast.firstToken(NodeId(v)) - 1) != TK::LParen) {
-      err(DiagId::DigBadCall, n)
-          .arg(name)
-          .arg(std::string(what) + ": a min:typ:max expression is written in parentheses (IEEE 1364-2005 A.8.3)");
-      return false;
-    }
-    Value cv;
-    bool sgn = false;
-    if (!constValue(scope, v, cv, false, &sgn)) return false;
-    double d = 0;
-    if (cv.isReal) {
-      d = cv.r;
-    } else {
-      int64_t i = 0;
-      if (!lv::toInt64(cv.v, sgn, i)) {
-        err(DiagId::DigBadCall, n).arg(name).arg(std::string(what) + " has no known value");
-        return false;
-      }
-      d = static_cast<double>(i);
-    }
-    lastSigned = d < 0 ? -static_cast<int64_t>(delayTicks(-d, scope)) : static_cast<int64_t>(delayTicks(d, scope));
-    if (d < 0) {
-      if (!allowNegative) {
-        err(DiagId::DigBadCall, n).arg(name).arg(std::string(what) + " cannot be negative (IEEE 1364-2005 15.2)");
-        return false;
-      }
-      d = 0;  // a negative limit without negative timing checks is taken as 0 (15.5.1)
-    }
-    out = delayTicks(d, scope);
-    return true;
-  };
-  if (form->kind == sim::TimingCheckKind::Width) {
-    if (!limit(args[at], spec.limit, false, "the limit")) return;
-    if (at + 1 < args.size()) {
-      if (kind(unwrap(args[at + 1])) == NodeKind::EmptyArg) {
-        if (at + 2 < args.size()) {
-          err(DiagId::DigBadCall, args[at + 1])
-              .arg(name)
-              .arg("the threshold cannot be left out when a notifier follows (IEEE 1364-2005 15.3.4)");
-          return;
-        }
-      } else if (!limit(args[at + 1], spec.threshold, false, "the threshold")) {
-        return;
-      }
-    }
-    at += 2;
-  } else if (form->kind == sim::TimingCheckKind::Nochange) {
-    int64_t s = 0, e = 0;
-    if (!constInt(scope, args[at], s, "the start edge offset") ||
-        !constInt(scope, args[at + 1], e, "the end edge offset"))
-      return;
-    spec.startOffset = delayTicks(static_cast<double>(std::max<int64_t>(s, 0)), scope);
-    spec.limit2 = delayTicks(static_cast<double>(std::max<int64_t>(e, 0)), scope);
-    at += 2;
-  } else {
-    if (!limit(args[at], spec.limit, form->signedLimits, form->limits == 2 ? "the first limit" : "the limit")) return;
-    rt.rawLimit = lastSigned;
-    ++at;
-    if (form->limits == 2) {
-      if (!limit(args[at], spec.limit2, form->signedLimits, "the second limit")) return;
-      rt.rawLimit2 = lastSigned;
-      ++at;
-    }
-    rt.hasSigned = form->signedLimits && form->limits == 2;
-  }
-  // The notifier: a variable (15.5).
-  if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg) {
-    uint32_t n = unwrap(args[at]);
-    std::vector<PathComp> comps;
-    flattenPath(n, comps);
-    size_t used = 0;
-    Entity ent = comps.empty() ? Entity{} : resolvePath(scope, comps, used, nullptr);
-    if (kind(n) != NodeKind::Ident && kind(n) != NodeKind::Index && kind(n) != NodeKind::Member) {
-      err(DiagId::DigBadCall, n).arg(name).arg("the notifier is a reg, not an expression (IEEE 1364-2005 15.5)");
-      return;
-    }
-    if (ent.kind != Entity::Object || objects[ent.id].kind != ObjKind::Var) {
-      err(DiagId::DigBadCall, n).arg(name).arg("the notifier is a reg (IEEE 1364-2005 15.5)");
-      return;
-    }
-    rt.notifier = bindLval(scope, n, false, true);
-  }
-  ++at;
-  // $timeskew / $fullskew flags; $setuphold / $recrem conditions and delayed signals.
-  if (form->kind == sim::TimingCheckKind::Timeskew || form->kind == sim::TimingCheckKind::Fullskew) {
-    int64_t v = 0;
-    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg &&
-        constInt(scope, args[at], v, "the event_based_flag"))
-      spec.eventBased = v != 0;
-    ++at;
-    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg &&
-        constInt(scope, args[at], v, "the remain_active_flag"))
-      spec.remainActive = v != 0;
-  } else if (form->kind == sim::TimingCheckKind::Setuphold || form->kind == sim::TimingCheckKind::Recrem) {
-    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg)
-      rt.stampCond = timingCondition(scope, args[at]);
-    ++at;
-    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg)
-      rt.checkCond = timingCondition(scope, args[at]);
-    ++at;
-    // Delayed copies of the signals: without negative timing checks they follow the
-    // signals themselves (15.5.1).
-    for (int k = 0; k < 2; ++k, ++at) {
-      if (at >= args.size() || kind(unwrap(args[at])) == NodeKind::EmptyArg) continue;
-      uint32_t src = k == 0 ? ref : data;
-      bool saved = implicitNetsAllowed;
-      implicitNetsAllowed = true;
-      uint32_t l = bindLval(scope, unwrap(args[at]), true, false);
-      implicitNetsAllowed = saved;
-      if (lvals[l].obj == kNone32) continue;
-      makeContAssign(scope, l, fixWidth(src, std::max(lvals[l].width, exprs[src].width), false), args[at]);
-    }
-  }
-  if (delayModeDropsChecks(scope)) return;  // Annex D.5, D.6
-  rt.check = sim::TimingCheck(spec);
-  rt.name = std::string(tokText(ast.mainToken(NodeId(node))));
-  uint32_t id = static_cast<uint32_t>(timingChecks.size());
-  std::vector<uint32_t> refObjs, dataObjs;
-  collectReads(rt.refExpr, refObjs);
-  if (rt.dataExpr != kNone32) collectReads(rt.dataExpr, dataObjs);
-  if (!refObjs.empty()) rt.refSig = refObjs[0];
-  if (!dataObjs.empty()) rt.dataSig = dataObjs[0];
-  timingChecks.push_back(std::move(rt));
-  for (uint32_t o : refObjs) watch(o, Watch{Watch::Timing, id, 0});
-  for (uint32_t o : dataObjs) watch(o, Watch{Watch::Timing, id, 1});
 }
 
 }  // namespace vams::dig

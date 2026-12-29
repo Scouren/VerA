@@ -1,10 +1,10 @@
 // The Verilog Procedural Interface (IEEE 1364-2005 clauses 26, 27; Verilog-AMS clauses 11,
 // 12), the part that does not depend on a simulator.
 //
-// The C entry points (vpi_handle, vpi_get_value, ...) are in vpi.cpp. They check their
+// The C entry points (vpi_handle, vpi_get_value, ...) are in vpi_routines.cpp. They check their
 // arguments, keep the error status of vpi_chk_error(), the string buffers, the callback
 // and system task registrations and the iterators, and hand everything about the design
-// to the `Host` of the run: the digital simulator (src/run/digital_vpi.cpp) or the analog
+// to the `Host` of the run: the digital simulator (src/run/digital_vpi.h) or the analog
 // runner. A handle is an `Obj`: a type and up to three numbers whose meaning is the host's.
 //
 // A run: Vpi::get().load(paths) loads the applications and calls their startup routines

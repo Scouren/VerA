@@ -1,6 +1,6 @@
 // The digital simulator: elaboration. The design is built by the language-neutral
 // elaborator (src/elab/); this binds its Items into run-time objects: processes,
-// continuous assignments, port connections, primitives (digital_stmt.cpp).
+// continuous assignments, port connections, primitives (digital_stmt.cpp, digital_ports.cpp, digital_gates.cpp).
 #include "digital_sim.h"
 #include "vams/dig/operands.h"
 

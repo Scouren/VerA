@@ -50,13 +50,12 @@ Sim::VpiHost::TchkShape Sim::VpiHost::tchkShape(const TimingCheckRt& t) const {
   TchkShape r;
   std::vector<uint32_t> args;
   for (uint32_t c : s.ast.list(NodeId(t.node))) args.push_back(s.unwrap(c));
-  int32_t kind = tchkType(t);
-  int events = kind == vpiPeriod || kind == vpiWidth ? 1 : 2;
-  r.limits = kind == vpiSetupHold || kind == vpiRecrem || kind == vpiFullskew || kind == vpiNoChange ? 2 : 1;
+  const CheckForm& form = *checkForm(t.name);
+  r.limits = form.limits;
   if (!args.empty()) r.ref = args[0];
-  if (events == 2 && args.size() > 1) r.data = args[1];
-  if (kind == vpiSetup) std::swap(r.ref, r.data);  // $setup(data, reference, ...)
-  size_t at = static_cast<size_t>(events + r.limits + (kind == vpiWidth ? 1 : 0));
+  if (form.hasData && args.size() > 1) r.data = args[1];
+  if (form.kind == sim::TimingCheckKind::Setup) std::swap(r.ref, r.data);  // $setup(data, reference, ...)
+  size_t at = (form.hasData ? 2u : 1u) + form.limits + (form.kind == sim::TimingCheckKind::Width ? 1u : 0u);
   if (at < args.size() && s.kind(args[at]) != NodeKind::EmptyArg) r.notifier = args[at];
   return r;
 }
@@ -64,8 +63,8 @@ Sim::VpiHost::TchkShape Sim::VpiHost::tchkShape(const TimingCheckRt& t) const {
 std::vector<uint32_t> Sim::VpiHost::tchkLimits(const TimingCheckRt& t) const {
   std::vector<uint32_t> args, r;
   for (uint32_t c : s.ast.list(NodeId(t.node))) args.push_back(s.unwrap(c));
-  const int32_t kind = tchkType(t);
-  const size_t events = kind == vpiPeriod || kind == vpiWidth ? 1 : 2, n = static_cast<size_t>(tchkShape(t).limits);
+  const CheckForm& form = *checkForm(t.name);
+  const size_t events = form.hasData ? 2 : 1, n = form.limits;
   for (size_t i = events; i < args.size() && i < events + n; ++i)
     if (s.kind(args[i]) != NodeKind::EmptyArg) r.push_back(args[i]);
   return r;
@@ -91,7 +90,8 @@ std::pair<uint32_t, int32_t> Sim::VpiHost::tchkSignal(uint32_t n) const {
 uint64_t Sim::VpiHost::limitOf(const TimingCheckRt& t, int i) const {
   const sim::TimingCheckSpec& sp = t.check.spec();
   if (tchkType(t) == vpiWidth) return sp.limit;
-  if (tchkType(t) == vpiNoChange) return i == 0 ? sp.startOffset : sp.limit2;
+  if (tchkType(t) == vpiNoChange)
+    return static_cast<uint64_t>(std::max<int64_t>(i == 0 ? sp.startOffset : sp.endOffset, 0));
   return i == 0 ? sp.limit : sp.limit2;
 }
 
@@ -477,7 +477,7 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
       if (tchkType(t) == vpiWidth)
         sp.limit = ticks;
       else if (tchkType(t) == vpiNoChange)
-        (i == 0 ? sp.startOffset : sp.limit2) = ticks;
+        (i == 0 ? sp.startOffset : sp.endOffset) = static_cast<int64_t>(ticks);
       else
         (i == 0 ? sp.limit : sp.limit2) = ticks;
     }
@@ -514,13 +514,21 @@ void Sim::VpiHost::specifyTerms(int32_t type, uint32_t id, std::vector<Obj*>& ou
 }
 
 int32_t Sim::VpiHost::tchkType(const TimingCheckRt& t) const {
-  std::string_view name = s.tokText(s.ast.mainToken(NodeId(t.node)));
-  static const std::pair<std::string_view, int32_t> kinds[] = {
-      {"$setup", vpiSetup},       {"$hold", vpiHold},         {"$period", vpiPeriod},     {"$width", vpiWidth},
-      {"$skew", vpiSkew},         {"$recovery", vpiRecovery}, {"$nochange", vpiNoChange}, {"$setuphold", vpiSetupHold},
-      {"$fullskew", vpiFullskew}, {"$recrem", vpiRecrem},     {"$removal", vpiRemoval},   {"$timeskew", vpiTimeskew}};
-  for (const auto& [n, k] : kinds)
-    if (n == name) return k;
+  using K = sim::TimingCheckKind;
+  switch (t.check.spec().kind) {
+    case K::Setup: return vpiSetup;
+    case K::Hold: return vpiHold;
+    case K::Setuphold: return vpiSetupHold;
+    case K::Recovery: return vpiRecovery;
+    case K::Removal: return vpiRemoval;
+    case K::Recrem: return vpiRecrem;
+    case K::Skew: return vpiSkew;
+    case K::Timeskew: return vpiTimeskew;
+    case K::Fullskew: return vpiFullskew;
+    case K::Period: return vpiPeriod;
+    case K::Width: return vpiWidth;
+    case K::Nochange: return vpiNoChange;
+  }
   return vpiSetup;
 }
 

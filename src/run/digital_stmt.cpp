@@ -735,16 +735,12 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
              1);  // flags 1: pop the temporary
         return;
       }
-      static constexpr std::string_view kTimingChecks[] = {"$setup",    "$hold",   "$setuphold", "$recovery",
-                                                           "$removal",  "$recrem", "$skew",      "$timeskew",
-                                                           "$fullskew", "$period", "$width",     "$nochange"};
-      for (std::string_view t : kTimingChecks)
-        if (name == t) {
-          errTok(DiagId::DigNotAllowed, nameTok)
-              .arg("the timing check `" + std::string(name) + "`")
-              .arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
-          return;
-        }
+      if (checkForm(name)) {
+        errTok(DiagId::DigNotAllowed, nameTok)
+            .arg("the timing check `" + std::string(name) + "`")
+            .arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
+        return;
+      }
       errTok(DiagId::DigUnsupported, nameTok)
           .arg("the system task `" + std::string(name) + "`")
           .help("the task of a VPI application is known with --vpi=<lib.so>");

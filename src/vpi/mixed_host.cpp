@@ -1,7 +1,7 @@
 // The VPI of a mixed-signal run (analog_host.h, makeMixedHost): one host over the two
 // halves of a split design. The analog half is the analog host (analog_host.cpp), made
 // here and fed by the mixed runner through RunObserver; the digital half is the digital
-// simulator's host (src/run/digital_vpi.cpp), which attaches itself when the runner
+// simulator's host (src/run/digital_vpi.h), which attaches itself when the runner
 // builds a digital half for an analysis (Vpi::attach -> adopt) and goes with it (drop).
 //
 // Every handle records the half that made it (Obj::owner, from Vpi::maker): a call on a

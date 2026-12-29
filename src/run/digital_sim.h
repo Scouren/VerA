@@ -9,7 +9,9 @@
 //   src/elab/*           hierarchy, declarations, parameters, generate, port bindings,
 //                        binding and sizing expressions, constant functions
 //   digital_expr.cpp     binding lvalues
-//   digital_stmt.cpp     statements -> instructions; processes, continuous assignments, gates
+//   digital_stmt.cpp     statements -> instructions; processes, continuous assignments
+//   digital_gates.cpp    gates, switches, UDP instances
+//   digital_ports.cpp    port connections as drivers
 //   digital_eval.cpp     storage, writing lvalues, calling functions
 //   digital_kernel.cpp   threads, nets and drivers on the scheduler (sim/scheduler.h)
 //   digital_systf.cpp    system tasks and functions (clause 17)
@@ -187,8 +189,21 @@ struct Sim : elab::ParamsetElab, Kernel {
   // ---- digital_switch.cpp, digital_specify.cpp: binding ----
   void bindSwitch(uint32_t scope, uint32_t node, TK kw);
   void bindSpecify(uint32_t scope, uint32_t node);
-  void bindTimingCheck(uint32_t scope, uint32_t node);
   void bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone);
+  struct PathSyntax {  // a module path as written
+    uint32_t node = 0, delays = 0, dataSource = 0;
+    bool full = false;
+    uint8_t edge = 0;  // PathRt::edge
+    std::span<const uint32_t> sources, destinations;
+  };
+  struct PathTerminal {
+    uint32_t port = 0, low = 0, width = 0, expr = kNone32;
+  };
+  bool readPath(uint32_t node, PathSyntax& path);
+  bool pathTerminal(uint32_t scope, uint32_t node, bool source, PathTerminal& terminal);
+  bool bindPathDelays(PathRt& path);
+  bool samePortReferences(const PathSyntax& path, const std::vector<PathTerminal>& sources,
+                          const std::vector<PathTerminal>& destinations);
   void checkPathCondition(uint32_t node);
   void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);
   std::string conditionText(uint32_t node) const;
@@ -196,9 +211,30 @@ struct Sim : elab::ParamsetElab, Kernel {
   uint32_t wholeNet(uint32_t lval);
   void pathOntoPort(uint32_t port);
   std::unordered_map<std::string, std::string> pathPortRefs;  // ports of a state-dependent path -> how it names them
+  // Timing checks (digital_timing_checks.cpp): the events, the limits, the notifier, then what a check has of its own.
+  struct CheckForm {
+    std::string_view name;
+    sim::TimingCheckKind kind;
+    uint8_t minArgs, maxArgs;
+    bool hasData;       // the second argument is a data event
+    uint8_t limits;     // how many limits follow the events
+    bool signedLimits;  // limits may be negative ($setuphold, $recrem: 15.5.1)
+  };
+  static const CheckForm* checkForm(std::string_view name);  // nullptr: not a timing check
+  void bindTimingCheck(uint32_t scope, uint32_t node);
+  bool timingEvents(const CheckForm& form, const std::vector<uint32_t>& args, TimingCheckRt& rt,
+                    sim::TimingCheckSpec& spec);
   bool timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond,
                       bool& edged);
+  bool edgeList(uint32_t node, sim::EdgeSet& edges);
   TimingCond timingCondition(uint32_t scope, uint32_t node);
+  bool timingLimits(const CheckForm& form, const std::vector<uint32_t>& args, size_t& at, TimingCheckRt& rt,
+                    sim::TimingCheckSpec& spec);
+  bool timingLimit(uint32_t scope, uint32_t node, std::string_view check, const std::string& what, bool allowNegative,
+                   int64_t& ticks);
+  bool timingNotifier(uint32_t node, std::string_view check, TimingCheckRt& rt);
+  void timingOptions(const CheckForm& form, const std::vector<uint32_t>& args, size_t at, TimingCheckRt& rt,
+                     sim::TimingCheckSpec& spec);
 
   // ---- the Kernel's questions about the syntax (digital_elab.cpp) ----
   void report(Severity s, uint32_t node, const std::string& what) override;
@@ -209,7 +245,7 @@ struct Sim : elab::ParamsetElab, Kernel {
   bool printtimescaleName(uint32_t scope, uint32_t node, uint32_t& found, std::string& name) override;
   bool ensureCompiled(uint32_t routine, uint32_t node) override;
 
-  // ---- digital_vpi.cpp: the VPI of IEEE 1364-2005 clauses 26 and 27 (src/vpi) ----
+  // ---- digital_vpi*.cpp: the VPI of IEEE 1364-2005 clauses 26 and 27 (src/vpi) ----
   struct VpiHost;
   VpiHost* vpi = nullptr;  // set when an application is loaded (--vpi)
   void vpiCreate();        // before elaboration: the registered system tasks are known

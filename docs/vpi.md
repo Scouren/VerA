@@ -1,0 +1,52 @@
+# VPI applications
+
+A VPI application (IEEE 1364-2005 clauses 26 and 27, Verilog-AMS clauses 11 and 12) is C code built as a shared library and
+loaded into a run or into a program:
+
+    cc -shared -fPIC -I include/vams/vpi app.c -o app.so
+    vamsc design.v --run --vpi=./app.so                          # repeatable
+    vamsc design.va --run --vpi=./app.so --vpi-testbench=app.c   # the banner of the application (` *! ` lines) is the testbench
+    vamsc design.v --emit=exe -o t --vpi=./app.so && ./t         # the same from a program; ./t --vpi=./other.so loads another
+
+`vlog_startup_routines` run before elaboration (before semantic analysis of an analog design), so the system tasks and functions
+they register are known when calls are bound. The transcript is written as it happens, between the application's own output; an analog
+run's transcript goes to the standard error.
+
+## Where what is
+
+| | | |
+|---|---|---|
+| header | `include/vams/vpi/vpi_user.h` | Annex G, and the analog values, callbacks and object types of Verilog-AMS |
+| core | `src/vpi/vpi.cpp`, `vpi.h` | the C entry points (exported through `vpi.dynlist`), handles (`vpi::Obj`), error status, string buffers, callbacks, registration, files; it asks the current `vpi::Host` |
+| digital objects | `src/run`, `Sim::VpiHost` | scopes, declarations, primitives, statements and expressions (bound when asked for), paths and timing checks, attributes, drivers and loads; values, scheduled puts, force; every callback of 27.33 |
+| analog objects | `src/vpi/analog_host.cpp` | instances, nets, branches, natures, analog statements as written, quantities, `acb*` callbacks. It sees the runner through `RunObserver` (`include/vams/sim/run_observer.h`) |
+| mixed runs | `src/vpi/mixed_host.cpp` | passes a handle to the half that made it |
+| analog system functions | `src/vpi/analog_systf.cpp` | `vpi_register_analog_systf`: sema binds the call (`Analyzer::userSystf`), the interpreter calls `calltf` in every evaluation, and the partials of `derivtf` go into the Jacobian |
+
+The kernel tells of events through virtual functions that run only under `Kernel::vpiOn`. Analog designs keep the tokens and the tree from before
+flattening, because the application sees the design as written.
+
+## Programs
+
+An application may ask for anything of the source at any time. So a program made with `--vpi`, `--vpi-access=full` or
+`--vpi-systf` **carries the text of its source files** and the command line, and does at every start what `--run` does with them
+(`src/run/program_vpi.h`, library `vamsvpi`: the compiler without its back end). Consequences:
+
+* who has the program can read the source; protected envelopes stay encrypted and need their key again;
+* a digital design runs its compiled bodies if the tables hash to those they were made for, but without the static schedule and the kernels,
+  because every event is told of; an analog or mixed design is interpreted, no faster than `--run`;
+* every file the front end reads goes through `readSource` (`src/source/file_table.h`), so the program answers from its copy.
+  What the *run* reads (`$readmemh`, SDF, `$fopen`) comes from the disk.
+
+A program made without these options contains none of this and refuses `--vpi`; so does every library.
+
+## Limits
+
+* `vpiReset` works in a digital `--run` only. Save and restart never happen, so `vpi_put_data` and `vpi_get_data` refuse.
+* `vpiInterModPath` keeps delays without effect on timing.
+* The startup routines of an application run in the compiler too; an application for which that is wrong is described by `--vpi-systf`.
+* `vpi_get_vlog_info` calls the product `vamsc`.
+
+Tests: `tests/vpi` (`check: vpi`; `check.h` is the self-check of the applications), each as a run and as a program;
+`unittests/test_vpi_program.cpp`. The conformance suite's own applications: `run.py --vpi-apps`, which compiles and runs them without a
+network (`docs/conformance/README.md`).

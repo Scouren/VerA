@@ -260,7 +260,7 @@ output in the first-level cache, which a batch does not):
 | `VAMSC_CFG_LANES=0` | batches one instance after the other |
 | `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module of a library |
 
-* tools/gm/ab_osdi.c: two libraries of one source, bit for bit (`check`) and in turns (`time`).
+* tools/measure/ab_osdi.c: two libraries of one source, bit for bit (`check`) and in turns (`time`).
   tools/osdi_compare.c: libraries of two compilers (values with tolerances).
 * `--time` at 1,024 instances: the circuit that is allocated first is slower, by up to 15 % for one and the same library. Run both orders and take
   the geometric mean.

@@ -738,7 +738,7 @@ its model 390; 10,000 went into hashing the unchanged parameters, the rest into 
 | domain tests | an OSDI library's kernels have none: no OSDI host asks for them |
 
 `unittests/test_osdi.cpp` compares the module's callbacks with the general ones (`VAMSC_OSDI_GENERAL=1`) over three lives of every model; five
-faults put in on purpose showed it two holes, one a store that was not needed, one a model that was missing. `tools/gm/ab_osdi.c` compares and times two libraries.
+faults put in on purpose showed it two holes, one a store that was not needed, one a model that was missing. `tools/measure/ab_osdi.c` compares and times two libraries.
 
 ### Zeros of another sign
 

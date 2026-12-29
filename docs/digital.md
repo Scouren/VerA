@@ -1,0 +1,129 @@
+# Verilog: elaboration, the event kernel, compiled programs
+
+`vamsc --run design.v` elaborates a design and simulates it in place. `vamsc --emit=exe design.v` makes a program that prints
+the same. Both run one simulation kernel; the program has machine code for the statements and, for most clocked designs,
+component kernels that bypass the event queue. This file says which layer does what, the rules that keep them equal, and what
+was measured. The rules of the standard, clause by clause, are in `docs/conformance/ieee1364-audit.md`.
+
+```
+ syntax tree ── src/elab ──> elab::Design ── src/run ──> tables of dig::Kernel ── src/dig ──> --run
+                                                             │
+                                                             └─ src/backend/digital_* ──> image + machine code ──> program
+```
+
+## Elaboration (`src/elab`, `include/vams/elab`)
+
+`elab::Elaborator` builds `elab::Design`: scopes, declarations, parameters with their final values, items, port bindings,
+user-defined primitives, and bound expressions. It knows nothing about simulation. Its clients are the simulator (`dig::Sim`), the
+RTLIL output, the flattener of analog hierarchies and the insertion of connect modules.
+
+* `design.scopes[0]` is the root. A scope is a module instance, a generate block (`name[3]`, `genblk<n>`, 12.4.3), a named
+  block, a task or a function.
+* A parameter knows where its value came from (default, override, `defparam`); its type follows 4.10.1.
+* Every node of a bound expression has its width and sign by 5.4 and 5.5; `EOp::Resize` marks where a context extends an
+  operand. Later stages read sizes there and never from the syntax. Shift amounts, exponents of `**`, parts of a
+  concatenation and conditions are self-determined; a real operand makes the node real.
+* A value has two planes, `a` and `b` (`base/logic.h`): 0 is 00, 1 is 10, z is 01, x is 11. The operators are `lv::` functions.
+
+## The kernel (`src/dig`, library `vamsdig`)
+
+`dig::Kernel` is the stratified event queue of clause 11 with nets and strengths, primitives, switches, module paths, timing
+checks, system tasks, dumps and SDF. It is free of the syntax tree: CMake refuses a front-end header there. What a run wants to
+know of the source goes through virtual functions (`report`, `nodeText`), which `dig::Sim` answers from the tree and
+`dig::ProgramKernel` from tables in the program. VPI works the same way (`vpiChanged` and its kin, under `Kernel::vpiOn`).
+
+The run gets a stack of 512 MB, because functions and tasks recurse on it. `VAMSC_DIG_STATS=1` prints how a run or a
+compilation went; 3 says why something is done by events.
+
+### The static schedule
+
+Before a run `Kernel::buildPlan` sorts the processes (`VAMSC_DIG_PLAN=0` switches it off):
+
+| | |
+|---|---|
+| sweep | assignments, gates without delay and `always @*`, in the order of their dependences, with a dirty bit each |
+| groups | clocked processes with one edge list that write with `<=` only: one event for all |
+| exact | clocked processes that also write with `=`: one event each, in the order of the source |
+| threads | everything else |
+
+A thread always finds the logic settled: of the orders that 11.4.2 allows, the one in which nobody sees it halfway. What a unit of
+logic keeps from its last run is one property (`Plan::Keep`: nothing, while a selector is unknown, a latch, a list that leaves something
+out), and whoever wants its value outside its turn asks `Kernel::whenWanted`.
+
+The plan is off for a whole design with procedural continuous assignments of unusual kinds, `$dumpports`, SDF annotation, driver
+access of Verilog-AMS or VPI. `force` only keeps it off while something is held.
+
+## Programs (`src/backend/digital_*`, `runtime/vams_dig*`)
+
+`buildDigitalExecutable` elaborates as `--run` does and writes the kernel's own tables, the design and the names into the program (the
+image, `src/dig/image.cpp`: one description serves writing and reading). Beside it stands machine code:
+
+* a state machine per process, task and function, and a function per assignment and event expression (`digital_code.h`);
+  values of at most 64 bits are two registers, and what the generator does not compile it hands to the kernel (`vd_step`,
+  `vd_eval`), so a program can always run everything. Bodies are shared by the instances of a module (`Canon`);
+* component kernels, below.
+
+A design of Verilog-AMS has the same digital half in its program, driven by the mixed-signal runner through `dig::KernelHalf`. A
+library (`--emit=shared`) is one model per top module with ports to set, run and read (`vams_digital` in `runtime/vams_model.h`), and a
+two-state batch for many copies (`digital_batch.h`).
+
+### Component kernels
+
+Clocked processes that share variables form a component. A kernel holds its state in a packed form and runs a cycle as a function call.
+It is exact: it starts only from a state it can represent, checks before a cycle that would leave it, and hands back to the
+ordinary code then (`Kernel::leaveCycles`), with a growing pause before the next try. `VAMSC_DIG_CYCLES=0` switches them off.
+
+| form | for | how |
+|---|---|---|
+| lanes (`digital_lanes.h`) | many equal components, and small ones | one SIMD lane per component; every statement is carried out; two-state |
+| flow (`digital_flow.h`) | components without equals | a program in parts, one per module instance and edge list; a part runs when something it reads has changed. Two versions: a fast one with one "may be unknown" bit per value, a slow one with both planes |
+
+Which form is cheaper cannot be seen from sizes: `fir:64:4` and `idle:64` are equally large, but in one everything moves in every cycle
+and in the other a seventh. So `--emit=exe` runs the design for a moment while compiling (`src/run/digital_trial.cpp`: 1,024 time steps
+or 1.5 million statements; it prints nothing and writes nothing) and prices the forms with what it saw. The budget counts work, not
+time, so a source always gives the same code. `VAMSC_DIG_TRIAL=0` leaves it out.
+
+A bench that reads the design in every cycle must not bring the whole state back. So cells are computed when they are read
+(`Kernel::touch`), nets that others read have a function of the kernel (views), a loop of a bench is compiled a second time with the kernels
+in it (`digital_code_loops.cpp`), and a bench of several threads, with `fork` and `disable`, becomes one function with a small
+queue of its own (`digital_fuse.h`, `dig/fuse.h`; what it cannot do leaves to the ordinary body).
+
+The order of logic, groups and cycle within a time step is written once, in `dig/step_order.h`; the event queue carries it out, and
+the loops and the fused benches make code of it.
+
+What still runs by events: delays in the design (`assign #1`, path delays), strengths, tristate nets with pulls or switches,
+latches that are arrays, bodies of more than 100,000 instructions.
+
+### Decisions that were tried the other way
+
+* Registers of a flow stay in memory and branches stay branches. Registers as SSA values over the cycle loop, and all arms computed
+  and selected, were slower on `rv32`: spills, and work that a branch skips.
+* A kernel is cut into functions late (from 150,000 instructions on). Cut at 8,000, as analog models are, every value that crosses a cut goes
+  through memory: `ooo:16` 7,862 instructions a cycle instead of 2,875.
+* Long loops are not written out: a body of at most 4,096 statements after unrolling, else the loop stays.
+* A program reads vectors of plain structures from its image as they are, and has an allocator of its own (free lists by size); a library
+  keeps its host's.
+
+## Checking
+
+`vamsc-test --exe-vs-run` runs every source through both ways. `tools/digital_fuzz.py` writes random designs of several kinds; for
+`exprs`, `clocks` and `races` the judge is `tools/verilog_model.py`, which knows only the standard and accepts any order that 11.4.2 allows; for
+the others the event queue alone judges the schedule, and `--run` the program. A reading of 11.4.1 where both are right and may differ: a
+declaration's first value and an `always` that begins at time 0.
+
+## Speed
+
+`tools/digital_race.py` compares with Verilator 5.054, built with g++ and with clang (the faster one counts), and checks that the outputs agree.
+December 25, 2026; one thread; two cores with AVX-512, load 1 to 6; output read every cycle; 119 designs (`tests/bench/blocks`, generated
+ones, 40 of Verilator's own tests):
+
+| | |
+|---|---|
+| faster than Verilator | 100 of 119; median ratio 3.3 |
+| best | `uart_d1` 75, `tb_uart` 12.7, `math_vliw` 11.2 |
+| processors | `rv32` 48 ns a cycle against 103, four of them 241 against 326, `cpu8` 16 against 60 |
+| 60 different blocks, 3 clocks (`mix:1:60`) | 132 ns against 517 |
+| slower | path delays (`netlist` 0.0006), `assign #1` (0.42), dumps (0.54 to 0.63), a mesh of routers (0.52), latches (0.62), single bits of block variables (`eccmem` 0.50) |
+| compile time | below Verilator's with g++ but for `idle:256` (33 s against 23) and `mix:3:120` |
+
+`tools/digital_speed.py` counts instructions of 58 programs in `check.sh` (`tests/bench/digital-*.txt`).

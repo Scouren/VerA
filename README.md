@@ -647,7 +647,7 @@ module is a `hier::TokenPatch`, never a new source location. Tests: `tests/hier/
    simplifier and the interpreter all use it), its derivative in `builtinDerivative`
    (`src/ir/autodiff.cpp`), and how it is computed: a template in `src/gm/gm_kernels.h`, which
    gives the scalar, the vector and the LLVM IR form (`docs/notes/mathlib.md`; check its
-   error with `tools/gm/gm_ulp.c`), or an LLVM intrinsic. The build does **not** force the fourth place:
+   error with `tools/measure/gm_ulp.c`), or an LLVM intrinsic. The build does **not** force the fourth place:
    `builtinPartials` (`src/sema/builtins.cpp`), the derivative the interpreter uses,
    written independently of `builtinDerivative` on purpose so the two can be compared.
    * `builtinDerivative` returns the slope the argument's tangent is multiplied by. A

@@ -52,7 +52,7 @@ random biases, median of 3 processes; with / without the pass). The first eight 
 
 With 64 and 1,024 instances, alike or each with its own card, twelve models: the ratios are the same within 4 %, but MVSG at 1,024 in tran 1.01. Time of the pass: 0.1 to 1.0 % of LLVM's;
 LLVM's code generation takes about as long as before. LLVM 18 (Dev build): HICUM 0.99, EKV 0.92, PSP103 0.94, BSIM4 0.95, BSIM-CMG 0.97, MVSG 0.95.
-`tools/gm/ab_osdi.c check`: every callback of all 19 libraries, no bit differs.
+`tools/measure/ab_osdi.c check`: every callback of all 19 libraries, no bit differs.
 
 **Not reached: HICUM.** With the bias-dependent branches known (recorded at one bias, measured at 16) and no limit of live numbers it takes
 0.80 to 0.88 of the time, MEXTRAM 0.95; the others gain nothing more. The branches in question are mostly decided by the card at the

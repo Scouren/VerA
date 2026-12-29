@@ -12,7 +12,7 @@
 | `src/gm/gm.cpp`, `gm_fma.cpp`, `gm_native.h` | the template on doubles: `vams_gm_*` (`runtime/vams_gm.h`), a member of libvamssim and libvamsdev |
 | `src/backend/gm_ir.cpp` | the template on LLVM values of 1, 2, 4 or 8 lanes |
 | `tools/vamsc-gm` | compiled against native, bit for bit; `--bench`; `--ir` |
-| `tools/gm/gm_ulp.c` | the error against libquadmath; writes `unittests/math_refs.inc` |
+| `tools/measure/gm_ulp.c` | the error against libquadmath; writes `unittests/math_refs.inc` |
 
 Who calls it: `evalBuiltin`, `evalBuiltinN`, `builtinPartials` (folder, sema's constants, AMIR simplifier, interpreter),
 AMIR's `%` and `**`, the digital evaluator's `$ln`, `$pow`, ... (`src/elab/eval.cpp`), the analog operators' `ac_stim` and

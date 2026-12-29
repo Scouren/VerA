@@ -2,7 +2,7 @@
 //
 // The standard leaves the order of the active events open (IEEE 1364-2005 11.4.2). A design must all the same run in
 // one order, whichever way it runs: on the event queue with its kernels (src/dig/planrun.cpp, cycle.cpp), as a loop
-// with the kernels in it (src/backend/digital_codegen.cpp, Express) or as a bench that is one function
+// with the kernels in it (src/backend/digital_code_loops.cpp, ExpressStep) or as a bench that is one function
 // (src/backend/digital_fuse.h). So the order is written down here, once, and `M` carries it out: at once, or as code. A
 // `Bool` of M is a bool, or an i1 of the program.
 //

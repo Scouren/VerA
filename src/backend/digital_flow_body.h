@@ -114,7 +114,7 @@ struct FlowBody {
                                                     // (`wireAt` + wirePlanes: of the unknown bits)
   uint32_t wirePlanes = 0;
   std::map<uint32_t, std::vector<uint32_t>>
-      kept;  // ... of them the units that may keep their value (Plan::holds): always there
+      kept;  // ... of them the units that may keep their value (Plan::Keep): always there
   const std::vector<uint32_t>* keeps = nullptr;  // `run` is for such a unit
   std::set<uint32_t> making;                     // the units whose value the function makes, though they have a place
   std::vector<V> old;                            // ... its value of this cycle, loaded before it is written

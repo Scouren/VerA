@@ -52,7 +52,7 @@ jump, in a body that never waits (`Rewriter::leaveBlocks`); the unroller lets su
   wakes runs before the updates of the edge. Not in the kernels: such a clock beside one divided with `<=` that wakes a reader
   of the first (`Planner::unseen`; `digital_blocking_order.v`), and a block whose variable a thread uses or writes in mid-step.
 * `<=` in `always @*`, and lists that leave something out: the logic goes last in the active events (`Plan::late`), or keeps the
-  value of its last run (`Plan::shortList`, `Flow::listed`).
+  value of its last run (`Plan::Keep::Listed`, `Flow::listed`).
 
 ## Clocks that are bits, wired nets, cells
 

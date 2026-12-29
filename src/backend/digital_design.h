@@ -659,7 +659,7 @@ struct Field {  // a vd_field, by what the first lane's Shape calls it
 struct FlowKernel {
   std::vector<Field> fields;
   std::set<uint32_t> reads;  // the uniforms it uses
-  std::set<uint32_t> kept;   // the units that may keep their value (Plan::holds) and that it evaluates
+  std::set<uint32_t> kept;   // the units that may keep their value (Plan::Keep) and that it evaluates
   uint32_t bytes = 0;        // of its state
   LLVMValueRef run = nullptr, single = nullptr;  // never stop early; single: without what the design's own clocks wake
   LLVMValueRef window = nullptr, edges = nullptr;  // vd_component's

@@ -1,5 +1,5 @@
 // The threads of a bench with the kernels in them, as one function (vd_fusion): for benches with
-// several processes, where digital_codegen.cpp's Express has one loop of one thread.
+// several processes, where Gen::Express (digital_code.h) has one loop of one thread.
 //
 // What waits between two statements is what the event queue holds in Kernel::run, in the same order:
 // a ring for the active region, one for the non-blocking region, a time per thread that waits for

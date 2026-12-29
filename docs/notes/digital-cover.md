@@ -57,7 +57,7 @@ A select of all the bits of a net at a port, `.q(q[W-1:0])`, is the net: the por
 
 Their value hangs on what it was, so they have to be evaluated for every settled state, once inputs or registers have changed, and
 in the order of the sweep: another order can let a glitch through a latch that is closing. The plan sweeps a latch like other logic
-(`Plan::holds` 2; not an array, or a variable that a thread writes later) and says which units are in a loop (`Plan::loops`).
+(`Plan::Keep::Latch`; not an array, or a variable that a thread writes later) and says which units are in a loop (`Plan::loops`).
 
 A design with such logic (`Design::settles`) is one component, a flow with parts. Every latch and every unit in a loop has a place in
 the state; at the entry and at the exit it goes from and to `vals` (`vd_field::Held`). `Flow::settleLogic` runs the marked logic up

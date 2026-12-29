@@ -46,13 +46,15 @@ static double now_seconds(void) {
  * returns: nothing is left for a leak checker to report. */
 static void** owned;
 static size_t num_owned, cap_owned;
-static vams_env** envs_made;   /* make_env's: their contexts and operator states */
+static vams_env** envs_made; /* make_env's: their contexts and operator states */
 static size_t num_envs, cap_envs;
 static uint32_t env_sites;
 static void free_owned(void) {
   for (size_t k = 0; k < num_envs; ++k) {
     vams_ctx_free(envs_made[k]->ctx);
-    for (uint32_t s = 0; s < env_sites; ++s) vams_op_state_free((vams_op_state*)&envs_made[k]->op_acc[s]), vams_op_state_free(&envs_made[k]->op_next[s]);   /* op_acc: ours (make_env) */
+    /* op_acc: ours (make_env) */
+    for (uint32_t s = 0; s < env_sites; ++s)
+      vams_op_state_free((vams_op_state*)&envs_made[k]->op_acc[s]), vams_op_state_free(&envs_made[k]->op_next[s]);
   }
   free(envs_made);
   envs_made = NULL, num_envs = cap_envs = 0;
@@ -113,7 +115,7 @@ static vams_env* make_envs(const vams_model* m, size_t n) {
   vams_env* envs = xcalloc(n, sizeof(vams_env));
   for (size_t i = 0; i < n; ++i) {
     envs[i] = *make_env(m);
-    envs_made[num_envs - 1] = &envs[i];   /* the copy is the one evaluated */
+    envs_made[num_envs - 1] = &envs[i]; /* the copy is the one evaluated */
   }
   return envs;
 }
@@ -147,7 +149,8 @@ static int same_value(double a, double b, double scale, double tolerance) {
 }
 
 /* --nodes: the node form (vams_model.h). */
-/* n instances as a struct of arrays: instance i gets every potential shifted by i * 1e-3, the same parameters and cache. */
+/* n instances as a struct of arrays: instance i gets every potential shifted by i * 1e-3, the same parameters and
+ * cache. */
 typedef struct batch {
   size_t n, stride; /* whole SIMD groups; the padding lanes stay zero */
   double *V, *P, *cache, *RES, *CHG, *JR, *JQ, *prev, *next;
@@ -155,9 +158,11 @@ typedef struct batch {
 static batch make_batch(const vams_model* m, size_t n, const double* V, const double* P, const double* cache) {
   const size_t stride = vams_batch_stride(n, m->vector_width);
   batch b = {n, stride, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
-  b.V = xcalloc(m->num_nodes * stride, sizeof(double)), b.P = xcalloc(m->num_params * stride, sizeof(double)), b.cache = xcalloc(m->num_cache * stride, sizeof(double));
+  b.V = xcalloc(m->num_nodes * stride, sizeof(double)), b.P = xcalloc(m->num_params * stride, sizeof(double)),
+  b.cache = xcalloc(m->num_cache * stride, sizeof(double));
   b.RES = xcalloc(m->num_nodes * stride, sizeof(double)), b.CHG = xcalloc(m->num_nodes * stride, sizeof(double));
-  b.JR = xcalloc(m->num_jac_entries * stride, sizeof(double)), b.JQ = xcalloc(m->num_jac_entries * stride, sizeof(double));
+  b.JR = xcalloc(m->num_jac_entries * stride, sizeof(double)),
+  b.JQ = xcalloc(m->num_jac_entries * stride, sizeof(double));
   b.prev = xcalloc(m->num_state * stride, sizeof(double)), b.next = xcalloc(m->num_state * stride, sizeof(double));
   for (size_t i = 0; i < n; ++i) {
     for (uint32_t k = 0; k < m->num_nodes; ++k) b.V[k * stride + i] = V[k] + 1e-3 * (double)i;
@@ -167,12 +172,13 @@ static batch make_batch(const vams_model* m, size_t n, const double* V, const do
   return b;
 }
 static uint32_t eval_batch(const vams_model* m, const batch* b, double temperature, double abstime, vams_env* envs) {
-  return m->eval_nodes_batch(b->n, b->stride, b->V, b->P, b->cache, temperature, abstime, b->RES, b->CHG, b->JR, b->JQ, b->prev, b->next, envs);
+  return m->eval_nodes_batch(b->n, b->stride, b->V, b->P, b->cache, temperature, abstime, b->RES, b->CHG, b->JR, b->JQ,
+                             b->prev, b->next, envs);
 }
 
 /* --bench: eval_nodes against eval_nodes_batch. */
-static int bench_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, long bench, long instances,
-                       long threads) {
+static int bench_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature,
+                       double abstime, long bench, long instances, long threads) {
   uint32_t nets = m->num_nodes, entries = m->num_jac_entries, W = m->vector_width, S = m->num_state;
   vams_env* env = make_env(m);
   size_t n = instances > 0 ? (size_t)instances : 256; /* 256: small enough that every array stays in the L1/L2 cache */
@@ -201,130 +207,175 @@ static int bench_nodes(const vams_model* m, const double* V, const double* P, co
   }
   double vector = now_seconds() - t0;
   double evals = (double)rounds * (double)n;
-  printf("module %s: %.0f evaluations\n  scalar kernel  %8.2f ns per instance\n  batch kernel   %8.2f ns per instance  (%u instances per vector, %.2fx)\n",
-         m->name, evals, 1e9 * scalar / evals, 1e9 * vector / evals, W, scalar / vector);
+  printf(
+      "module %s: %.0f evaluations\n  scalar kernel  %8.2f ns per instance\n  batch kernel   %8.2f ns per instance  "
+      "(%u instances per vector, %.2fx)\n",
+      m->name, evals, 1e9 * scalar / evals, 1e9 * vector / evals, W, scalar / vector);
   if (threads != 1 && m->contract && m->contract->batch_parallel) {
     t0 = now_seconds();
     for (long r = 0; r < rounds; ++r) {
-      m->contract->batch_parallel(m, (uint32_t)threads, n, b.stride, b.V, b.P, b.cache, temperature, abstime, b.RES, b.CHG, b.JR, b.JQ, b.prev, b.next, envs);
+      m->contract->batch_parallel(m, (uint32_t)threads, n, b.stride, b.V, b.P, b.cache, temperature, abstime, b.RES,
+                                  b.CHG, b.JR, b.JQ, b.prev, b.next, envs);
       sink += nets ? b.RES[0] : 0.0;
     }
     double parallel = now_seconds() - t0;
-    printf("  batch, threads %8.2f ns per instance  (%ld threads, %.2fx the batch kernel)\n", 1e9 * parallel / evals, threads, vector / parallel);
+    printf("  batch, threads %8.2f ns per instance  (%ld threads, %.2fx the batch kernel)\n", 1e9 * parallel / evals,
+           threads, vector / parallel);
   }
   return sink != sink ? 3 : 0; /* NaN check keeps the loops from being optimised away */
 }
 
-static int run_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, int raw, long instances) {
-  static const char* const when[] = {"const", "param", "temp", "bias"};
-  uint32_t nets = m->num_nodes, entries = m->num_jac_entries, S = m->num_state;
-  vams_env* env = make_env(m);
-  double* prev = xcalloc(S, sizeof(double)); /* a fresh instance: the state of a reset */
-  for (uint32_t k = 0; k < S && m->state_init; ++k) prev[k] = m->state_init[k];
-  double* next = xcalloc(S, sizeof(double));
-  double* RES = xcalloc(nets, sizeof(double));
-  double* CHG = xcalloc(nets, sizeof(double));
-  double* JR = xcalloc(entries, sizeof(double));
-  double* JQ = xcalloc(entries, sizeof(double));
-  double* RES2 = xcalloc(nets, sizeof(double));
-  double* JR2 = xcalloc(entries, sizeof(double));
-  for (uint32_t k = 0; k < entries; ++k) JR[k] = JQ[k] = JR2[k] = 777.0; /* an element whose flag is clear must not be written */
-  uint32_t status = m->eval_nodes(V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, env);
-  uint32_t status2 = m->eval_nodes_resist(V, P, cache, temperature, abstime, RES2, JR2, prev, next, env);
-  int bad = status != status2;
-  double rnorm = 0.0, jnorm = 0.0;
-  for (uint32_t i = 0; i < nets; ++i) rnorm = fabs(RES[i]) > rnorm ? fabs(RES[i]) : rnorm;
-  for (uint32_t k = 0; k < entries; ++k)
-    if ((m->jac_entries[k].flags & VAMS_JAC_RESIST) && fabs(JR[k]) > jnorm) jnorm = fabs(JR[k]);
-  for (uint32_t i = 0; i < nets; ++i) bad += !same_value(RES[i], RES2[i], rnorm, 1e-9);
-  for (uint32_t k = 0; k < entries; ++k) {
-    uint32_t flags = m->jac_entries[k].flags;
-    if (flags & VAMS_JAC_RESIST) bad += !same_value(JR[k], JR2[k], jnorm, 1e-9);
-    else bad += JR[k] != 777.0 || JR2[k] != 777.0;
-    if (!(flags & VAMS_JAC_REACT)) bad += JQ[k] != 777.0;
+/* What one evaluation of the node form writes. The elements of a part that an entry does not have keep UNWRITTEN. */
+#define UNWRITTEN 777.0
+typedef struct nodes {
+  double *RES, *CHG, *JR, *JQ;
+} nodes;
+static nodes make_nodes(const vams_model* m) {
+  nodes o = {xcalloc(m->num_nodes, sizeof(double)), xcalloc(m->num_nodes, sizeof(double)),
+             xcalloc(m->num_jac_entries, sizeof(double)), xcalloc(m->num_jac_entries, sizeof(double))};
+  for (uint32_t k = 0; k < m->num_jac_entries; ++k) o.JR[k] = o.JQ[k] = UNWRITTEN;
+  return o;
+}
+static double* fresh_state(const vams_model* m) { /* of an instance after a reset */
+  double* state = xcalloc(m->num_state, sizeof(double));
+  for (uint32_t k = 0; k < m->num_state && m->state_init; ++k) state[k] = m->state_init[k];
+  return state;
+}
+static double largest(const double* v, uint32_t n) {
+  double big = 0.0;
+  for (uint32_t k = 0; k < n; ++k) big = fabs(v[k]) > big ? fabs(v[k]) : big;
+  return big;
+}
+static double largest_part(const vams_model* m, const double* v, uint32_t part) { /* part: VAMS_JAC_RESIST or _REACT */
+  double big = 0.0;
+  for (uint32_t k = 0; k < m->num_jac_entries; ++k)
+    if ((m->jac_entries[k].flags & part) && fabs(v[k]) > big) big = fabs(v[k]);
+  return big;
+}
+
+/* How many values differ between eval_nodes and eval_nodes_resist, or were written though the pattern has them not. */
+static int resist_differs(const vams_model* m, const nodes* full, const nodes* resist) {
+  int bad = 0;
+  const double current = largest(full->RES, m->num_nodes), slope = largest_part(m, full->JR, VAMS_JAC_RESIST);
+  for (uint32_t i = 0; i < m->num_nodes; ++i) bad += !same_value(full->RES[i], resist->RES[i], current, 1e-9);
+  for (uint32_t k = 0; k < m->num_jac_entries; ++k) {
+    const uint32_t flags = m->jac_entries[k].flags;
+    if (flags & VAMS_JAC_RESIST)
+      bad += !same_value(full->JR[k], resist->JR[k], slope, 1e-9);
+    else
+      bad += full->JR[k] != UNWRITTEN || resist->JR[k] != UNWRITTEN;
+    if (!(flags & VAMS_JAC_REACT)) bad += full->JQ[k] != UNWRITTEN;
   }
-  /* --batch: n instances as a struct of arrays through the SIMD kernel, each against the
-   * scalar kernel; then instance 0 (the unshifted point) is what gets printed. */
-  if (instances > 0) {
-    const size_t n = (size_t)instances;
-    const batch b = make_batch(m, n, V, P, cache);
-    const size_t stride = b.stride;
-    for (uint32_t k = 0; k < S && m->state_init; ++k)
-      for (size_t i = 0; i < stride; ++i) b.prev[k * stride + i] = m->state_init[k];
-    double* vi = xcalloc(nets, sizeof(double));
-    double* r1 = xcalloc(nets, sizeof(double));
-    double* q1 = xcalloc(nets, sizeof(double));
-    double* jr1 = xcalloc(entries, sizeof(double));
-    double* jq1 = xcalloc(entries, sizeof(double));
-    for (size_t i = 0; i < entries * stride; ++i) b.JR[i] = b.JQ[i] = 777.0;
-    uint32_t batchStatus = eval_batch(m, &b, temperature, abstime, make_envs(m, n)), scalarStatus = 0;
-    int differ = 0;
-    for (size_t i = 0; i < n; ++i) {
-      for (uint32_t k = 0; k < nets; ++k) vi[k] = b.V[k * stride + i];
-      scalarStatus |= m->eval_nodes(vi, P, cache, temperature, abstime, r1, q1, jr1, jq1, prev, next, env);
-      for (uint32_t k = 0; k < S; ++k) differ += b.next[k * stride + i] != next[k] && !(next[k] != next[k] && b.next[k * stride + i] != b.next[k * stride + i]);
-      double rn = 0.0, qn = 0.0, jn = 0.0, cn = 0.0;
-      for (uint32_t k = 0; k < nets; ++k) rn = fabs(r1[k]) > rn ? fabs(r1[k]) : rn, qn = fabs(q1[k]) > qn ? fabs(q1[k]) : qn;
-      for (uint32_t k = 0; k < entries; ++k) {
-        if ((m->jac_entries[k].flags & VAMS_JAC_RESIST) && fabs(jr1[k]) > jn) jn = fabs(jr1[k]);
-        if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && fabs(jq1[k]) > cn) cn = fabs(jq1[k]);
-      }
-      for (uint32_t k = 0; k < nets; ++k) differ += !same_value(b.RES[k * stride + i], r1[k], rn, 1e-9) + !same_value(b.CHG[k * stride + i], q1[k], qn, 1e-9);
-      for (uint32_t k = 0; k < entries; ++k) {
-        uint32_t flags = m->jac_entries[k].flags;
-        differ += (flags & VAMS_JAC_RESIST) ? !same_value(b.JR[k * stride + i], jr1[k], jn, 1e-9) : b.JR[k * stride + i] != 777.0;
-        differ += (flags & VAMS_JAC_REACT) ? !same_value(b.JQ[k * stride + i], jq1[k], cn, 1e-9) : b.JQ[k * stride + i] != 777.0;
-      }
+  return bad;
+}
+
+/* --batch: n instances as a struct of arrays through the SIMD kernel, each against the scalar kernel. Then instance 0
+ * (the unshifted point) is what gets printed: it goes into `print`. Returns how many values differ. */
+static int batch_differs(const vams_model* m, size_t n, const double* V, const double* P, const double* cache,
+                         double temperature, double abstime, vams_env* env, nodes* print) {
+  const uint32_t N = m->num_nodes, E = m->num_jac_entries, S = m->num_state;
+  const batch b = make_batch(m, n, V, P, cache);
+  const size_t stride = b.stride;
+  const double* prev = fresh_state(m);
+  double *next = xcalloc(S, sizeof(double)), *v = xcalloc(N, sizeof(double));
+  const nodes one = make_nodes(m);
+  for (uint32_t k = 0; k < S; ++k)
+    for (size_t i = 0; i < stride; ++i) b.prev[k * stride + i] = prev[k];
+  for (size_t i = 0; i < E * stride; ++i) b.JR[i] = b.JQ[i] = UNWRITTEN;
+  const uint32_t batch_status = eval_batch(m, &b, temperature, abstime, make_envs(m, n));
+  uint32_t scalar_status = 0;
+  int differ = 0;
+  for (size_t i = 0; i < n; ++i) {
+    for (uint32_t k = 0; k < N; ++k) v[k] = b.V[k * stride + i];
+    scalar_status |=
+        m->eval_nodes(v, P, cache, temperature, abstime, one.RES, one.CHG, one.JR, one.JQ, prev, next, env);
+    for (uint32_t k = 0; k < S; ++k) differ += !same_value(b.next[k * stride + i], next[k], 0.0, 0.0);
+    const double current = largest(one.RES, N), charge = largest(one.CHG, N);
+    const double slope = largest_part(m, one.JR, VAMS_JAC_RESIST),
+                 capacitance = largest_part(m, one.JQ, VAMS_JAC_REACT);
+    for (uint32_t k = 0; k < N; ++k)
+      differ += !same_value(b.RES[k * stride + i], one.RES[k], current, 1e-9) +
+                !same_value(b.CHG[k * stride + i], one.CHG[k], charge, 1e-9);
+    for (uint32_t k = 0; k < E; ++k) {
+      const uint32_t flags = m->jac_entries[k].flags;
+      const double jr = b.JR[k * stride + i], jq = b.JQ[k * stride + i];
+      differ += (flags & VAMS_JAC_RESIST) ? !same_value(jr, one.JR[k], slope, 1e-9) : jr != UNWRITTEN;
+      differ += (flags & VAMS_JAC_REACT) ? !same_value(jq, one.JQ[k], capacitance, 1e-9) : jq != UNWRITTEN;
     }
-    differ += batchStatus != scalarStatus;
+  }
+  for (uint32_t k = 0; k < N; ++k) print->RES[k] = b.RES[k * stride], print->CHG[k] = b.CHG[k * stride];
+  for (uint32_t k = 0; k < E; ++k) print->JR[k] = b.JR[k * stride], print->JQ[k] = b.JQ[k * stride];
+  return differ + (batch_status != scalar_status);
+}
+
+static void print_raw(const vams_model* m, uint32_t status, const nodes* o) {
+  if (status) printf("status %u\n", status);
+  for (uint32_t i = 0; i < m->num_nodes; ++i) printf("R %u %.17g\n", i, o->RES[i]);
+  for (uint32_t i = 0; i < m->num_nodes; ++i) printf("Q %u %.17g\n", i, o->CHG[i]);
+  for (uint32_t k = 0; k < m->num_jac_entries; ++k) {
+    const vams_jacobian_entry* e = &m->jac_entries[k];
+    if (e->flags & VAMS_JAC_RESIST) printf("JR %u %u %.17g\n", e->row, e->col, o->JR[k]);
+    if (e->flags & VAMS_JAC_REACT) printf("JQ %u %u %.17g\n", e->row, e->col, o->JQ[k]);
+  }
+}
+static void print_nodes(const vams_model* m, uint32_t status, const nodes* o) {
+  static const char* const when[] = {"const", "param", "temp", "bias"}; /* by VAMS_TIME_* */
+  printf("module %s, node form: %u nodes (%u terminals", m->name, m->num_nodes, m->num_terminals);
+  if (m->num_flows) printf(", %u branch flows", m->num_flows);
+  if (m->num_implicit) printf(", %u implicit", m->num_implicit);
+  printf("), %u Jacobian entries\n", m->num_jac_entries);
+  if (status)
+    printf("  status %u%s%s\n", status, status & VAMS_STATUS_INDEX ? ": an array index was outside its variable" : "",
+           status & VAMS_STATUS_UNSETTLED ? ": a probed branch flow did not settle" : "");
+  for (uint32_t i = 0; i < m->num_nodes; ++i) {
+    printf("  node %s: I = ", m->node_names[i]);
+    print_real(o->RES[i]);
+    fputs(", Q = ", stdout);
+    print_real(o->CHG[i]);
+    putchar('\n');
+  }
+  for (uint32_t k = 0; k < m->num_jac_entries; ++k) {
+    const vams_jacobian_entry* e = &m->jac_entries[k];
+    printf("  d(%s)/dV(%s):", m->node_names[e->row], m->node_names[e->col]);
+    if (e->flags & VAMS_JAC_RESIST) {
+      fputs(" dI = ", stdout);
+      print_real(o->JR[k]);
+      printf(" [%s]", when[VAMS_JAC_RESIST_TIME(e->flags)]);
+    }
+    if (e->flags & VAMS_JAC_REACT) {
+      fputs(" dQ = ", stdout);
+      print_real(o->JQ[k]);
+      printf(" [%s]", when[VAMS_JAC_REACT_TIME(e->flags)]);
+    }
+    putchar('\n');
+  }
+}
+
+static int run_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature,
+                     double abstime, int raw, long instances) {
+  vams_env* env = make_env(m);
+  const double* prev = fresh_state(m);
+  double* next = xcalloc(m->num_state, sizeof(double));
+  nodes full = make_nodes(m), resist = make_nodes(m);
+  const uint32_t status =
+      m->eval_nodes(V, P, cache, temperature, abstime, full.RES, full.CHG, full.JR, full.JQ, prev, next, env);
+  const uint32_t status2 =
+      m->eval_nodes_resist(V, P, cache, temperature, abstime, resist.RES, resist.JR, prev, next, env);
+  const int bad = resist_differs(m, &full, &resist) + (status != status2);
+  if (instances > 0) {
+    const int differ = batch_differs(m, (size_t)instances, V, P, cache, temperature, abstime, env, &full);
     if (differ) {
-      fprintf(stderr, "node form: eval_nodes_batch disagrees with eval_nodes in %d value(s) over %zu instances\n", differ, n);
+      fprintf(stderr, "node form: eval_nodes_batch disagrees with eval_nodes in %d value(s) over %ld instances\n",
+              differ, instances);
       return 1;
     }
-    for (uint32_t k = 0; k < nets; ++k) RES[k] = b.RES[k * stride], CHG[k] = b.CHG[k * stride];
-    for (uint32_t k = 0; k < entries; ++k) JR[k] = b.JR[k * stride], JQ[k] = b.JQ[k * stride];
   }
-  if (raw) {
-    if (status) printf("status %u\n", status);
-    for (uint32_t i = 0; i < nets; ++i) printf("R %u %.17g\n", i, RES[i]);
-    for (uint32_t i = 0; i < nets; ++i) printf("Q %u %.17g\n", i, CHG[i]);
-    for (uint32_t k = 0; k < entries; ++k) {
-      const vams_jacobian_entry* e = &m->jac_entries[k];
-      if (e->flags & VAMS_JAC_RESIST) printf("JR %u %u %.17g\n", e->row, e->col, JR[k]);
-      if (e->flags & VAMS_JAC_REACT) printf("JQ %u %u %.17g\n", e->row, e->col, JQ[k]);
-    }
-  } else {
-    printf("module %s, node form: %u nodes (%u terminals", m->name, nets, m->num_terminals);
-    if (m->num_flows) printf(", %u branch flows", m->num_flows);
-    if (m->num_implicit) printf(", %u implicit", m->num_implicit);
-    printf("), %u Jacobian entries\n", entries);
-    if (status) printf("  status %u%s%s\n", status, status & VAMS_STATUS_INDEX ? ": an array index was outside its variable" : "",
-                       status & VAMS_STATUS_UNSETTLED ? ": a probed branch flow did not settle" : "");
-    for (uint32_t i = 0; i < nets; ++i) {
-      printf("  node %s: I = ", m->node_names[i]);
-      print_real(RES[i]);
-      fputs(", Q = ", stdout);
-      print_real(CHG[i]);
-      putchar('\n');
-    }
-    for (uint32_t k = 0; k < entries; ++k) {
-      const vams_jacobian_entry* e = &m->jac_entries[k];
-      printf("  d(%s)/dV(%s):", m->node_names[e->row], m->node_names[e->col]);
-      if (e->flags & VAMS_JAC_RESIST) {
-        fputs(" dI = ", stdout);
-        print_real(JR[k]);
-        printf(" [%s]", when[VAMS_JAC_RESIST_TIME(e->flags)]);
-      }
-      if (e->flags & VAMS_JAC_REACT) {
-        fputs(" dQ = ", stdout);
-        print_real(JQ[k]);
-        printf(" [%s]", when[VAMS_JAC_REACT_TIME(e->flags)]);
-      }
-      putchar('\n');
-    }
-  }
+  (raw ? print_raw : print_nodes)(m, status, &full);
   if (bad) {
-    fprintf(stderr, "node form: eval_nodes_resist disagrees with eval_nodes, or an element outside the pattern was written (%d value(s))\n", bad);
+    fprintf(stderr,
+            "node form: eval_nodes_resist disagrees with eval_nodes, or an element outside the pattern was written (%d "
+            "value(s))\n",
+            bad);
     return 1;
   }
   return 0;
@@ -344,21 +395,26 @@ int main(int argc, char** argv) {
   if (&vams_top_testbench != NULL && vams_top_testbench.run) {
     int testbench = 1;
     for (int a = 1; a < argc; ++a) {
-      if (strcmp(argv[a], "--param") == 0 && a + 1 < argc) ++a;
-      else if (strncmp(argv[a], "--param=", 8) != 0 && strncmp(argv[a], "--device=", 9) != 0 && strncmp(argv[a], "--tolerance=", 12) != 0) testbench = 0;
+      if (strcmp(argv[a], "--param") == 0 && a + 1 < argc)
+        ++a;
+      else if (strncmp(argv[a], "--param=", 8) != 0 && strncmp(argv[a], "--device=", 9) != 0 &&
+               strncmp(argv[a], "--tolerance=", 12) != 0)
+        testbench = 0;
     }
     if (testbench) return vams_top_testbench.run(&vams_top_testbench, m, argc, argv);
   }
   for (int a = 1; a < argc; ++a) {
     if (strcmp(argv[a], "--list") == 0) {
       for (uint32_t i = 0; i < vams_model_count; ++i)
-        printf("%s: %u nets, %u parameters, %u contributions, %u cached values%s\n", vams_models[i]->name, vams_models[i]->num_nets, vams_models[i]->num_params,
-               vams_models[i]->num_contribs, vams_models[i]->num_cache, vams_models[i] == m ? " (top)" : "");
+        printf("%s: %u nets, %u parameters, %u contributions, %u cached values%s\n", vams_models[i]->name,
+               vams_models[i]->num_nets, vams_models[i]->num_params, vams_models[i]->num_contribs,
+               vams_models[i]->num_cache, vams_models[i] == m ? " (top)" : "");
       return 0;
     }
   }
   uint32_t nets = m->num_nets, params = m->num_params;
-  uint32_t nodes = m->num_nodes > nets ? m->num_nodes : nets; /* the node form's unknowns: nets, branch flows, implicit */
+  /* the node form's unknowns: nets, branch flows, implicit */
+  uint32_t nodes = m->num_nodes > nets ? m->num_nodes : nets;
   double* V = xcalloc(nodes, sizeof(double));
   double* P = xcalloc(params, sizeof(double));
   for (uint32_t i = 0; i < params; ++i) P[i] = m->param_defaults[i];
@@ -368,12 +424,18 @@ int main(int argc, char** argv) {
   for (int a = 1; a < argc; ++a) {
     const char* arg = argv[a];
     const char* eq = strchr(arg, '=');
-    if (strcmp(arg, "--raw") == 0) raw = 1;
-    else if (strcmp(arg, "--nodes") == 0) continue;
-    else if (strcmp(arg, "--batch") == 0 && a + 1 < argc) batched = strtol(argv[++a], NULL, 10);
-    else if (strcmp(arg, "--bench") == 0 && a + 1 < argc) bench = strtol(argv[++a], NULL, 10);
-    else if (strcmp(arg, "--instances") == 0 && a + 1 < argc) instances = strtol(argv[++a], NULL, 10);
-    else if (strcmp(arg, "--threads") == 0 && a + 1 < argc) threads = strtol(argv[++a], NULL, 10);
+    if (strcmp(arg, "--raw") == 0)
+      raw = 1;
+    else if (strcmp(arg, "--nodes") == 0)
+      continue;
+    else if (strcmp(arg, "--batch") == 0 && a + 1 < argc)
+      batched = strtol(argv[++a], NULL, 10);
+    else if (strcmp(arg, "--bench") == 0 && a + 1 < argc)
+      bench = strtol(argv[++a], NULL, 10);
+    else if (strcmp(arg, "--instances") == 0 && a + 1 < argc)
+      instances = strtol(argv[++a], NULL, 10);
+    else if (strcmp(arg, "--threads") == 0 && a + 1 < argc)
+      threads = strtol(argv[++a], NULL, 10);
     else if (eq) {
       size_t len = (size_t)(eq - arg);
       char* end = NULL;
@@ -390,7 +452,8 @@ int main(int argc, char** argv) {
       for (uint32_t i = 0; i < params; ++i)
         if (strlen(m->param_names[i]) == len && strncmp(m->param_names[i], arg, len) == 0) {
           P[i] = value, found = 1;
-          if (m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG)) { /* a 64-bit integer: its bits (VAMS_PARAM_LONG) */
+          /* a 64-bit integer: its bits (VAMS_PARAM_LONG) */
+          if (m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG)) {
             long long k = strtoll(eq + 1, NULL, 0);
             memcpy(&P[i], &k, sizeof k);
           }
@@ -402,7 +465,10 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [name=value]... [--batch N] [--bench N [--instances K] [--threads T]] [--raw] [--nodes] [--list]\n", argv[0]);
+      fprintf(stderr,
+              "usage: %s [name=value]... [--batch N] [--bench N [--instances K] [--threads T]] [--raw] [--nodes] "
+              "[--list]\n",
+              argv[0]);
       return 2;
     }
   }
@@ -410,7 +476,8 @@ int main(int argc, char** argv) {
   double* cache = xcalloc(m->num_cache, sizeof(double));
   if (m->setup) m->setup(P, temperature, cache);
   if (!m->eval_nodes) {
-    fprintf(stderr, "module %s has no node form: %s\n", m->name, m->node_form_missing ? m->node_form_missing : "(no reason recorded)");
+    fprintf(stderr, "module %s has no node form: %s\n", m->name,
+            m->node_form_missing ? m->node_form_missing : "(no reason recorded)");
     return 4;
   }
   if (bench > 0) return bench_nodes(m, V, P, cache, temperature, abstime, bench, instances, threads);

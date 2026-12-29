@@ -550,6 +550,7 @@ std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirM
   KernelEmitter point(x, m, deps, nullptr, Variant::Point, name + "_eval_point");
   point.textDefaults = textDefaults;
   point.emit();
+  point.finishPointCells(name);
   if (!point.error.empty()) return std::unexpected(point.error);
   finishKernel(x, m, point.fn);
   return point.fn;

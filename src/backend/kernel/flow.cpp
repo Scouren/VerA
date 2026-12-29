@@ -108,7 +108,7 @@ void KernelEmitter::nameParameters() {
     temperature = LLVMGetParam(fn, p++);
     abstime = LLVMGetParam(fn, p++);
     dt = LLVMGetParam(fn, p++);
-    mode_ = LLVMGetParam(fn, p++);  // flags: none defined yet; the small-signal mode
+    mode_ = LLVMGetParam(fn, p++);  // flags (VAMS_POINT_*); the small-signal mode
     prev = LLVMGetParam(fn, p++);
     next = LLVMGetParam(fn, p++);
     RES = LLVMGetParam(fn, p++);

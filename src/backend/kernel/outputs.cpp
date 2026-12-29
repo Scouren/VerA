@@ -27,6 +27,7 @@ void KernelEmitter::clearOutputs() {
   if (dynSite_) clear(dynSite_, 0, 2 * D.numDyn);
   if (dynDx_) clear(dynDx_, 0, T_->dyn.size());
   if (point()) {
+    if (clearsCells()) return clearJacobian();
     clear(JR, 0, uint64_t(U) * cols());
     return;
   }
@@ -41,6 +42,38 @@ void KernelEmitter::clearOutputs() {
     if (T_->entries[k].resist) storeAt(zero, JR, k);
     if (reactive() && T_->entries[k].react) storeAt(zero, JQ, T_->reactAt(k));
   }
+}
+
+void KernelEmitter::clearJacobian() {
+  LLVMBasicBlockRef whole = block("clear.whole");
+  clearCells_ = block("clear.cells"), cleared_ = block("cleared");
+  LLVMValueRef kept = LLVMBuildAnd(b, mode_, x.ci32(VAMS_POINT_JACOBIAN_KEPT), "");
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, kept, x.ci32(0), ""), clearCells_, whole);
+  LLVMPositionBuilderAtEnd(b, whole);
+  clear(JR, 0, uint64_t(U) * U);
+  LLVMBuildBr(b, cleared_);
+  LLVMPositionBuilderAtEnd(b, cleared_);
+}
+
+// Of a point kernel, after emit(): the elements of the Jacobian that it has named, for clearJacobian and a caller.
+void KernelEmitter::finishPointCells(const std::string& name) {
+  if (!clearCells_) return;
+  std::ranges::sort(pointCells_);
+  pointCells_.erase(std::ranges::unique(pointCells_).begin(), pointCells_.end());
+  std::vector<LLVMValueRef> list{x.ci32(static_cast<uint32_t>(pointCells_.size()))};
+  for (uint32_t cell : pointCells_) list.push_back(x.ci32(cell));
+  LLVMValueRef table = LLVMAddGlobal(x.mod, LLVMArrayType2(x.i32, list.size()), (name + "_point_cells").c_str());
+  LLVMSetInitializer(table, LLVMConstArray2(x.i32, list.data(), list.size()));
+  LLVMSetGlobalConstant(table, 1);
+  LLVMSetVisibility(table, LLVMHiddenVisibility);
+  LLVMPositionBuilderAtEnd(b, clearCells_);
+  elements(pointCells_.size(), [&](LLVMValueRef k) {
+    LLVMValueRef from = LLVMBuildAdd(b, k, x.ci64(1), "");
+    LLVMValueRef cell = LLVMBuildLoad2(b, x.i32, LLVMBuildGEP2(b, x.i32, table, &from, 1, ""), "");
+    LLVMValueRef wide = LLVMBuildZExt(b, cell, x.i64, "");
+    store(zero, LLVMBuildGEP2(b, x.f64, JR, &wide, 1, ""));
+  });
+  LLVMBuildBr(b, cleared_);
 }
 
 void KernelEmitter::localOutputs() {
@@ -75,7 +108,10 @@ void KernelEmitter::writeOutputs() {
 }
 
 LLVMValueRef KernelEmitter::jacobian(uint32_t row, uint32_t col) {
-  if (point()) return at(JR, uint64_t(row) * cols() + col);
+  if (point()) {
+    if (clearsCells()) pointCells_.push_back(row * U + col);
+    return at(JR, uint64_t(row) * cols() + col);
+  }
   uint32_t k = entryOf(row, col);
   if (k == kNone32 || !T_->entries[k].resist) {
     fail(std::format("no resistive Jacobian entry ({}, {}) in the pattern", row, col));
@@ -338,9 +374,15 @@ void KernelEmitter::portEquation(uint32_t k) {
   if (!f.port || f.pos >= D.nets) return;
   storeAt(fsub(loadAt(X, row), loadAt(RES, f.pos)), RES, row);
   if (point()) {
-    for (uint32_t u = 0; u < cols(); ++u)
+    std::vector<uint32_t> named;  // the elements of p's row
+    for (uint32_t cell : pointCells_)
+      if (cell / U == f.pos) named.push_back(cell % U);
+    std::ranges::sort(named);
+    named.erase(std::ranges::unique(named).begin(), named.end());
+    for (uint32_t u : named) store(fneg(load(jacobian(f.pos, u))), jacobian(row, u));
+    for (uint32_t u = 0; u < cols() && !clearsCells(); ++u)
       store(fneg(load(at(JR, uint64_t(f.pos) * cols() + u))), at(JR, uint64_t(row) * cols() + u));
-    add(at(JR, uint64_t(row) * cols() + row), one, false);
+    add(jacobian(row, row), one, false);
     return;
   }
   // The node form: the entries of p's row, negated (cfgNodeTable gave the port row the same columns).

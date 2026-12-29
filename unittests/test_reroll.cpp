@@ -174,8 +174,8 @@ void compare(const std::string& name, const std::string& source, const std::vect
     CHECK(plain.model && rolled.model);
     if (!plain.model || !rolled.model) return;
     const vams_model &p = *plain.model, &r = *rolled.model;
-    CHECK(p.num_cache <
-          r.num_cache);  // it was re-rolled: the numbers of the card stand in the cache, a slot for each cell
+    // it was re-rolled: the numbers of the card stand in the cache, a slot for each cell
+    CHECK(p.num_cache < r.num_cache);
     CHECK_EQ(p.num_state, r.num_state);
     CHECK(p.num_nodes == r.num_nodes && p.num_jac_entries == r.num_jac_entries &&
           std::memcmp(p.jac_entries, r.jac_entries, p.num_jac_entries * sizeof *p.jac_entries) == 0);
@@ -244,8 +244,8 @@ void compare(const std::string& name, const std::string& source, const std::vect
                      0u);
             for (uint32_t s = 0; s < p.num_noise_sites; ++s)
               for (uint32_t c = 0; c < m[w]->noise_sites[s].num_cells; ++c)
-                if (double& at = args[w][2 * (m[w]->noise_sites[s].first_cell + c)];
-                    m[w]->noise_sites[s].is_string[c])  // (an address: what it points to)
+                // (an address: what it points to)
+                if (double& at = args[w][2 * (m[w]->noise_sites[s].first_cell + c)]; m[w]->noise_sites[s].is_string[c])
                   at = double(std::hash<std::string>()(std::string(std::bit_cast<const char*>(at), size_t((&at)[1]))));
           }
           CHECK(sameBits(sums[0], sums[1]) && sameBits(args[0], args[1]));
@@ -318,8 +318,8 @@ TEST(rerolled_instances_have_their_own_variables) {
   }
   compare("reader", s + "  end\nendmodule\n", {"-O1"});
 }
-// As compact models are written: noise, two named branches over one pair of nets that swap places, $vt of a temperature, a charge that a
-// parameter scales (folded) and one that a voltage does (an unknown).
+// As compact models are written: noise, two named branches over one pair of nets that swap places, $vt of a
+// temperature, a charge that a parameter scales (folded) and one that a voltage does (an unknown).
 std::string transistors(int n) {
   std::string s = kHead + R"(module tr(d, g, s);
   inout d, g, s; electrical d, g, s;
@@ -344,7 +344,8 @@ module top(in); inout in; electrical in; electrical [0:)" +
     s += "  tr #(.noisy(" + num(i % 3 != 0) + ")) t" + num(i) + "(w[" + num(i) + "], in, w[" + num(i + 1) + "]);\n";
   return s + "endmodule\n";
 }
-// Noise as eval_noise has it: of a voltage, in two branches at once, scaled by a potential, under a condition, a table, from a variable in memory.
+// Noise as eval_noise has it: of a voltage, in two branches at once, scaled by a potential, under a condition, a table,
+// from a variable in memory.
 std::string noises(int n) {
   std::string s = kHead + kRes + R"(module hiss(a, b, c);
   inout a, b, c; electrical a, b, c, x;

@@ -23,17 +23,24 @@ namespace vams::tb {
 struct CardValues {
   std::vector<double> values;
   std::vector<std::string> texts;
-  std::vector<uint8_t> given;   // [num_params + 1]
+  std::vector<uint8_t> given;  // [num_params + 1]
   double mfactor = 1.0;
 };
 // A 64-bit integer parameter (VAMS_PARAM_LONG): cards and P hold the bits of its value,
 // the runner gives and shows the number (realToInt64: rounded, saturating, NaN 0).
-inline bool isLongParam(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG); }
+inline bool isLongParam(const vams_model* m, uint32_t i) {
+  return m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG);
+}
 inline double longBits(double v) {
-  int64_t k = v != v ? 0 : std::round(v) >= 9223372036854775807.0 ? INT64_MAX : std::round(v) <= -9223372036854775808.0 ? INT64_MIN : static_cast<int64_t>(std::round(v));
+  int64_t k = v != v                                    ? 0
+              : std::round(v) >= 9223372036854775807.0  ? INT64_MAX
+              : std::round(v) <= -9223372036854775808.0 ? INT64_MIN
+                                                        : static_cast<int64_t>(std::round(v));
   return std::bit_cast<double>(k);
 }
-inline double longNumber(double slot) { return static_cast<double>(std::bit_cast<int64_t>(slot)); }
+inline double longNumber(double slot) {
+  return static_cast<double>(std::bit_cast<int64_t>(slot));
+}
 // What a compiled model publishes (ABI 13), as AmirDevice::abstolOf / declMeta give it.
 inline bool modelDdtAbstol(const vams_model* m, std::string_view name, double& out) {
   if (!name.starts_with("ddt$")) return false;
@@ -57,12 +64,14 @@ inline void modelDeclMeta(const vams_model* m, std::vector<DeclMeta>& out) {
     out.push_back(std::move(d));
   }
 }
-bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std::span<const ParamSetting> settings, CardValues& card, std::string& report);
+bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std::span<const ParamSetting> settings,
+                  CardValues& card, std::string& report);
 // Device::noise of a compiled model (vams_model ABI 11: noise_gens, noise_sites): the
 // generators as the interpreter's device reports them. `probe(k, sums, args)` evaluates the
 // model at the point with noise call k probed (-1: none) into sums[num_noise_keys] and
 // args[2 num_noise_cells] (zeroed by the caller); false: the evaluation failed.
-bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double*, double*)>& probe, std::vector<NoiseGen>& out, std::string& why);
+bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double*, double*)>& probe,
+                   std::vector<NoiseGen>& out, std::string& why);
 // "error[VA0403]: value V of parameter `p` is outside its declared range [lo:hi]", as the compiler words it.
 std::string rangeError(const vams_model* m, std::span<const DeviceParam> params, uint32_t i, double v);
 
@@ -72,8 +81,8 @@ std::string rangeError(const vams_model* m, std::span<const DeviceParam> params,
 // parameters (`like`). Null with `err` set if it cannot be loaded or does not match.
 // `transcript`: where an OSDI library's log goes as it arrives (osdi_log: the text of an
 // accepted point comes with the evaluation the host makes there, after the runner printed it).
-std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_model* top, const Device& like, double temperature, std::string* transcript,
-                                          std::string& err);
+std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_model* top, const Device& like,
+                                          double temperature, std::string* transcript, std::string& err);
 
 // A split mixed-signal design through `--device=lib:PATH`: the digital half the library
 // exports (vams_library_mixed, ABI 9), and the memory cells of a device openLibraryDevice

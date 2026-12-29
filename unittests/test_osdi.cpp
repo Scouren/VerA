@@ -94,7 +94,9 @@ const char* const kOsdiModels[][2] = {
      "    if (rs > 0.0) I(s, si) <+ V(s, si) / rs + white_noise(1e-20 / rs, \"rs\"); else V(s, si) <+ 0.0;\n"
      "    if (hot != 0) begin I(t) <+ V(t) - V(di, si) * V(b); end else V(t) <+ 0.0; I(di, si) <+ 1e-3 * V(di, si) * "
      "V(b) * (1 + V(t)) + ddt(1e-12 * V(di, si)); end endmodule\n"},
-    {"onewton",  // iterations that converge long before the last turn, by a flag, by themselves and not at all; counters read afterwards
+    // iterations that converge long before the last turn, by a flag, by themselves and not at all; counters read
+    // afterwards
+    {"onewton",
      "module onewton(a, c); inout a, c; electrical a, c; parameter integer most = 40; real x, f, df, y, e, w, z, big; "
      "integer k, n, done, sum;\n"
      "  analog begin x = 0.3; done = 0; sum = 0;\n"
@@ -116,8 +118,8 @@ const char* const kOsdiModels[][2] = {
      "(s + t + y + n) + ddt(1e-12 * t); end endmodule\n"},
 };
 
-// Modules that print: under conditions of the card and of the bias, what is known before a run and what is not, lines that
-// come at once and at the end, next to tasks that keep them where they are.
+// Modules that print: under conditions of the card and of the bias, what is known before a run and what is not, lines
+// that come at once and at the end, next to tasks that keep them where they are.
 const char* const kTellingModels[][2] = {
     {"twarn",
      "module twarn(a, c); inout a, c; electrical a, c; parameter real w = 2.0; parameter integer bad = 1; real g, v; "
@@ -145,8 +147,8 @@ const char* const kTellingModels[][2] = {
      "analog begin $strobe(\"w %g\", w); I(a, c) <+ w * V(a, c); end endmodule\n"},
 };
 
-// Models whose card decides which entries of the matrix are 0: by branches, choices and factors, in the current, the charge
-// and the equation of a flow; at the default card those of the resistors and of the heat are.
+// Models whose card decides which entries of the matrix are 0: by branches, choices and factors, in the current, the
+// charge and the equation of a flow; at the default card those of the resistors and of the heat are.
 const char* const kPatternModels[][2] = {
     {"pfet",
      "module pfet(d, g, s, t); inout d, g, s, t; electrical d, g, s, t, di, si; parameter real rd = 0.0; parameter "
@@ -166,8 +168,9 @@ const char* const kPatternModels[][2] = {
      "(kind == 2) I(b, c) <+ 1e-3 * tanh(V(a, c)) + ddt(m * V(b, c)); I(b) <+ 1e-3 * V(b); end endmodule\n"},
 };
 
-// Models that heat themselves: what follows from the card, the temperature and V(t) alone, through branches the card decides,
-// or the temperature, or the bias (both sides are needed then), choices, integers, a loop, and read in every kind of place.
+// Models that heat themselves: what follows from the card, the temperature and V(t) alone, through branches the card
+// decides, or the temperature, or the bias (both sides are needed then), choices, integers, a loop, and read in every
+// kind of place.
 const char* const kWarmModels[][2] = {
     {"wheat",
      "module wheat(d, g, s, t); inout d, g, s, t; electrical d, g, s, t; parameter integer sh = 1; parameter integer "
@@ -236,8 +239,8 @@ bool setUp(Host& h, double mfactor, double temperature, bool every = false) {
   auto* map = reinterpret_cast<uint32_t*>(at(h.inst, d.node_mapping_offset));
   for (uint32_t k = 0; k < n; ++k) map[k] = k + 1;
   const bool* collapsed = reinterpret_cast<const bool*>(at(h.inst, d.collapsed_offset));
-  for (uint32_t k = 0; k < d.num_collapsible;
-       ++k) {  // as ngspice does it: two groups become one, the lower number stays
+  // as ngspice does it: two groups become one, the lower number stays
+  for (uint32_t k = 0; k < d.num_collapsible; ++k) {
     if (!collapsed[k]) continue;
     const uint32_t a = map[d.collapsible[k].node_1],
                    b = d.collapsible[k].node_2 == OSDI_NO_OFFSET ? 0 : map[d.collapsible[k].node_2];
@@ -257,8 +260,8 @@ bool setUp(Host& h, double mfactor, double temperature, bool every = false) {
 }
 
 void release(Host& h) {
-  if (h.d && !h.inst.empty())
-    h.d->access(h.inst.data(), h.model.data(), 0xFFFFFFFFu, 0x80000000u);  // VAMS_OSDI_RELEASE_ID
+  // VAMS_OSDI_RELEASE_ID
+  if (h.d && !h.inst.empty()) h.d->access(h.inst.data(), h.model.data(), 0xFFFFFFFFu, 0x80000000u);
 }
 
 // The device of `text` through the compiler with these options and up to its descriptor; false: reported.
@@ -340,8 +343,8 @@ void live(std::array<Host, 2>& h, Judge& j, int life, bool looks = true, bool or
       std::ranges::fill(h[w].rhs, 0.0), std::ranges::fill(h[w].G, 0.0), std::ranges::fill(h[w].C, 0.0);
       OsdiSimInfo info{};
       info.paras = paras(), info.abstime = time, info.flags = flags, info.prev_solve = h[w].solution.data();
-      info.prev_state = life == 3 ? h[w].next.data() : h[w].prev.data(),
-      info.next_state = h[w].next.data();  // life 3: one vector for both, as ngspice 47 has it
+      // life 3: one vector for both, as ngspice 47 has it
+      info.prev_state = life == 3 ? h[w].next.data() : h[w].prev.data(), info.next_state = h[w].next.data();
       answer[w] = d.eval == nullptr ? 0 : h[w].d->eval(nullptr, h[w].inst.data(), h[w].model.data(), &info);
     }
     j.same("eval", answer[0], answer[1], step);
@@ -440,8 +443,8 @@ size_t sameLives(const std::vector<std::pair<std::string, std::string>>& models,
 
 }  // namespace
 
-// The entries a card makes 0 stand behind the others and are neither stored nor added (src/backend/kernel/, CardPattern): for every
-// card the sums are those of a library that stores all of them. One instance is set up with card after card.
+// The entries a card makes 0 stand behind the others and are neither stored nor added (kernel/card_pattern.h):
+// for every card the sums are those of a library that stores all of them. One instance is set up with card after card.
 TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
   using Card = std::vector<std::pair<std::string, double>>;
   const std::vector<Card> cards = {{},
@@ -503,8 +506,9 @@ TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
   fs::remove_all(dir);
 }
 
-// The values of one potential against ground (the heat node's) are read from the set-up where it is 0, and computed by a function
-// of their own where it is not (src/backend/kernel/, SetupPlan::warm): the bits are those of a library that does neither.
+// The values of one potential against ground (the heat node's) are read from the set-up where it is 0, and computed by
+// a function of their own where it is not (kernel/setup_plan.h, SetupPlan::warm): the bits are those of a library that does
+// neither.
 TEST(an_osdi_library_keeps_the_values_of_a_cold_node) {
   using Card = std::vector<std::pair<std::string, double>>;
   const std::vector<Card> cards = {{},
@@ -646,11 +650,12 @@ TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
        {},
        [&](cplx s) { return 2.0 / (1.0 + s / w0); },
        2.0},
+      // the last coefficient is 0 on this card
       {"ltop",
        "laplace_nd(V(in), '{3.0}, '{1.5, 1.5 / w0, off})",
        {},
        [&](cplx s) { return 2.0 / (1.0 + s / w0); },
-       2.0},  // the last coefficient is 0 on this card
+       2.0},
       {"lgain", "laplace_nd(V(in), '{3.0}, '{1.5})", {}, [&](cplx) { return cplx(2.0); }, 2.0},
       {"pade4", "absdelay(V(in), 1.0 / w0)", {"--osdi-absdelay=pade"}, [&](cplx s) { return pade(4, s / w0); }, 1.0},
       {"pade7",
@@ -728,7 +733,8 @@ TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
   fs::remove_all(dir);
 }
 
-// A circuit whose instances share kernels (src/backend/reroll.h) tells its noise when it is asked for it, as straight-line code does.
+// A circuit whose instances share kernels (src/backend/reroll.h) tells its noise when it is asked for it, as
+// straight-line code does.
 TEST(an_osdi_circuit_of_repeated_instances_has_its_noise) {
   std::string text =
       "module ncell(a, b, c); inout a, b, c; electrical a, b, c; parameter real r = 10, kf = 1e-12; real i; analog "
@@ -794,8 +800,8 @@ TEST(instances_of_one_model_are_evaluated_on_several_threads) {
     std::vector<std::thread> threads;
     for (int t = 0; t < kThreads; ++t)
       threads.emplace_back([&, t] {
-        for (int k = t; k < kThreads * kEach; k += kThreads)
-          results[1][k] = run(all[1][k], k);  // neighbours on different threads
+        // neighbours on different threads
+        for (int k = t; k < kThreads * kEach; k += kThreads) results[1][k] = run(all[1][k], k);
       });
     for (std::thread& t : threads) t.join();
     size_t wrong = 0;
@@ -810,9 +816,9 @@ TEST(instances_of_one_model_are_evaluated_on_several_threads) {
 }
 
 // What instances share and compute late (runtime/vams_device.h, vams_osdi.h) shows nowhere: many instances in one piece
-// of memory, set up on two threads, freed without a word as OSDI has it, others in their place; alike and unlike cards; more
-// parameters than have slots inside; op-vars and noise read at some points, op-vars also through an address kept from
-// before. Against a library that computes everything at every evaluation, with an instance of its own for each.
+// of memory, set up on two threads, freed without a word as OSDI has it, others in their place; alike and unlike cards;
+// more parameters than have slots inside; op-vars and noise read at some points, op-vars also through an address kept
+// from before. Against a library that computes everything at every evaluation, with an instance of its own for each.
 TEST(instances_come_and_go_and_share_their_set_up) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-share-" + std::to_string(getpid()));
   fs::create_directories(dir);
@@ -863,8 +869,8 @@ TEST(instances_come_and_go_and_share_their_set_up) {
       d[k]->setup_model(nullptr, cards[k].data(), &p, &info);
     }
     const size_t size = (d[0]->instance_size + 15) / 16 * 16;
-    std::vector<double> memory((size * (kEach + 1)) / 8 + 2,
-                               0.0);  // where the simulator's allocator puts the library's instances
+    // where the simulator's allocator puts the library's instances
+    std::vector<double> memory((size * (kEach + 1)) / 8 + 2, 0.0);
     char* base = reinterpret_cast<char*>(memory.data());
     base += (16 - reinterpret_cast<uintptr_t>(base) % 16) % 16;
     struct Life {
@@ -980,12 +986,13 @@ TEST(instances_come_and_go_and_share_their_set_up) {
   fs::remove_all(dir);
 }
 
-// A block of the set-up cache is shared by the instances whose set-up came out the same. A live device is set up again by
-// a changed instance parameter, by a temperature step and by ngspice's `.alter` (a parameter of the card, then the card and
-// all its instances): it takes another block and starts afresh, and the devices that shared the old one do not notice.
-// Three threads do so at once, each with a card and devices of its own, in blocks they share. Against the interpreter
-// (`--run`'s device), which holds everything itself: the currents, the matrix and an op-var. Models that heat themselves,
-// too: the temperature of each device moves at every iterate, through 0 (either sign), where its values are in the shared block.
+// A block of the set-up cache is shared by the instances whose set-up came out the same. A live device is set up again
+// by a changed instance parameter, by a temperature step and by ngspice's `.alter` (a parameter of the card, then the
+// card and all its instances): it takes another block and starts afresh, and the devices that shared the old one do not
+// notice. Three threads do so at once, each with a card and devices of its own, in blocks they share. Against the
+// interpreter (`--run`'s device), which holds everything itself: the currents, the matrix and an op-var. Models that
+// heat themselves, too: the temperature of each device moves at every iterate, through 0 (either sign), where its
+// values are in the shared block.
 TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-again-" + std::to_string(getpid()));
   fs::create_directories(dir);
@@ -1044,8 +1051,8 @@ TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
         if (wrong[thread]++ == 0) first[thread] = std::move(what);
       };
       double temperature = 300.15;
-      auto put = [&](Device* to, const char* name, double value,
-                     const char* string = nullptr) {  // as a simulator gives a parameter; to the card without a device
+      // as a simulator gives a parameter; to the card without a device
+      auto put = [&](Device* to, const char* name, double value, const char* string = nullptr) {
         uint32_t id = 0;
         while (id < d.num_params && std::string_view(d.param_opvar[id].name[0]) != name) ++id;
         void* at = d.access(to ? to->inst.data() : nullptr, model.data(), id,
@@ -1376,7 +1383,8 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
     next(0.5);
     CHECK_EQ(element(*h, h->G, "a", "a"), 25.0);  // a simulator does not take a name back: the value it had
   }
-  // The same of a model that asks for numbers only, which has no run-time context: from a simulator with texts and from one without.
+  // The same of a model that asks for numbers only, which has no run-time context: from a simulator with texts and from
+  // one without.
   for (bool texts : {true, false}) {
     Host* h = device(texts ? "numbers" : "numbers2",
                      "module numbers(a, c); inout a, c; electrical a, c; analog I(a, c) <+ ($simparam(\"needed\", 0) + "

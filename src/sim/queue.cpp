@@ -35,8 +35,10 @@ QueueSet::Status QueueSet::remove(int32_t id, int32_t& job, int32_t& inform, dou
   Queue& q = it->second;
   if (q.entries.empty()) return Empty;
   Entry e = q.lifo ? q.entries.back() : q.entries.front();
-  if (q.lifo) q.entries.pop_back();
-  else q.entries.pop_front();
+  if (q.lifo)
+    q.entries.pop_back();
+  else
+    q.entries.pop_front();
   job = e.job, inform = e.inform;
   double wait = now - e.arrived;
   q.totalWait += wait;
@@ -57,17 +59,22 @@ QueueSet::Status QueueSet::exam(int32_t id, int32_t code, double now, double& va
   if (it == queues_.end()) return Undefined;
   const Queue& q = it->second;
   switch (code) {
-    case 1: value = static_cast<double>(q.entries.size()); return Ok;                                       // current length
-    case 2: value = q.arrivals > 1 ? (q.lastArrival - q.firstArrival) / double(q.arrivals - 1) : 0; return Ok;   // mean inter-arrival time
-    case 3: value = q.peak; return Ok;                                                                          // maximum length
-    case 4: value = q.shortestWait < 0 ? 0 : q.shortestWait; return Ok;                                         // shortest wait ever
-    case 5: {                                                                                                   // longest wait of a job still queued
+    // current length
+    case 1: value = static_cast<double>(q.entries.size()); return Ok;
+    // mean inter-arrival time
+    case 2: value = q.arrivals > 1 ? (q.lastArrival - q.firstArrival) / double(q.arrivals - 1) : 0; return Ok;
+    // maximum length
+    case 3: value = q.peak; return Ok;
+    // shortest wait ever
+    case 4: value = q.shortestWait < 0 ? 0 : q.shortestWait; return Ok;
+    // longest wait of a job still queued
+    case 5: {
       double w = 0;
       for (const Entry& e : q.entries) w = std::max(w, now - e.arrived);
       value = w;
       return Ok;
     }
-    case 6: {   // average wait
+    case 6: {  // average wait
       double total = q.totalWait;
       for (const Entry& e : q.entries) total += now - e.arrived;
       uint64_t n = q.departures + q.entries.size();

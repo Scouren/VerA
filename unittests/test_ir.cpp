@@ -445,7 +445,8 @@ TEST(simplify_pass_is_exact_unless_given_the_fast_math_permission) {
   PassContext permitted{sink, FpModel::Fast};
   runSimplify(fast, permitted);
   runDce(fast, permitted);
-  CHECK_EQ(count(fast, AOp::Mul) + count(fast, AOp::Add) + count(fast, AOp::Potential), size_t(0));  // only `g` is left
+  // only `g` is left
+  CHECK_EQ(count(fast, AOp::Mul) + count(fast, AOp::Add) + count(fast, AOp::Potential), size_t(0));
   // The exact form equals the unsimplified model at an infinite bias; the fast form does not.
   EvalOutput reference, kept, dropped;
   EvalInput in = at(std::numeric_limits<double>::infinity(), 0.0);
@@ -464,21 +465,23 @@ TEST(an_operation_on_constants_is_a_constant_whatever_it_yields) {
   AmirBuilder b(m, true);
   uint32_t one = b.constant(1.0), minusOne = b.constant(-1.0), big = b.constant(1e308), ten = b.constant(10.0);
   double v = 0;
-  CHECK(b.isConst(b.value(AOp::Div, Type::Real, one, b.zero()), &v) &&
-        v == std::numeric_limits<double>::infinity());  // 1 / 0
+  // 1 / 0
+  CHECK(b.isConst(b.value(AOp::Div, Type::Real, one, b.zero()), &v) && v == std::numeric_limits<double>::infinity());
   CHECK(b.isConst(b.value(AOp::Div, Type::Real, minusOne, b.zero()), &v) &&
         v == -std::numeric_limits<double>::infinity());
-  CHECK(b.isConst(b.value(AOp::Mod, Type::Real, one, b.zero()), &v) && std::isnan(v));  // 1 % 0
-  CHECK(b.isConst(b.value(AOp::Mul, Type::Real, big, ten), &v) && std::isinf(v));       // overflow
-  CHECK(b.isConst(b.value(AOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Ln), minusOne), &v) &&
-        std::isnan(v));  // domain error
-  CHECK(b.isConst(b.value(AOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Exp), big), &v) &&
-        std::isinf(v));  // range error
+  // 1 % 0
+  CHECK(b.isConst(b.value(AOp::Mod, Type::Real, one, b.zero()), &v) && std::isnan(v));
+  // overflow
+  CHECK(b.isConst(b.value(AOp::Mul, Type::Real, big, ten), &v) && std::isinf(v));
+  // domain error
+  CHECK(b.isConst(b.value(AOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Ln), minusOne), &v) && std::isnan(v));
+  // range error
+  CHECK(b.isConst(b.value(AOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Exp), big), &v) && std::isinf(v));
   CHECK(b.isConst(b.value(AOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Sqrt), b.constant(16.0)), &v) &&
         v == 4.0);
   CHECK(b.isConst(b.value(AOp::Div, Type::Real, one, ten), &v) && v == 0.1);
-  CHECK(b.isConst(b.value(AOp::Div, Type::Integer, b.constant(7.5), b.constant(2.0)), &v) &&
-        v == 3.0);  // an Integer division truncates
+  // an Integer division truncates
+  CHECK(b.isConst(b.value(AOp::Div, Type::Integer, b.constant(7.5), b.constant(2.0)), &v) && v == 3.0);
   uint32_t inf = b.constant(std::numeric_limits<double>::infinity());
   CHECK(b.isConst(b.value(AOp::Sub, Type::Real, inf, inf), &v) && std::isnan(v));
 }

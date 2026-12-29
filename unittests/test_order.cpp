@@ -21,8 +21,8 @@ using namespace vams;
 namespace fs = std::filesystem;
 
 namespace {
-constexpr unsigned kSure = 8, kCells = 24,
-                   kWritten = 6;  // cells of A that every call reads; all of them; cells of V and W
+// cells of A that every call reads; all of them; cells of V and W
+constexpr unsigned kSure = 8, kCells = 24, kWritten = 6;
 
 // double f(A, V, W, N, flags): A is only read, V and W are written, N and A's later cells can be read only if
 // flags says so (bit 0). Bits of flags are the divisor of an integer division behind a test, too.

@@ -173,7 +173,7 @@ void KernelEmitter::deviceTask(SysTask t, const std::vector<uint32_t>& cells) {
   effect(x.ci32(bits));
 }
 
-// vams_dev_limit with the built-in limiting functions (runtime/vams_device.c), without branches.
+// vams_dev_limit with the built-in limiting functions (runtime/vams_limit.c), without branches.
 LLVMValueRef KernelEmitter::deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args,
                                         uint32_t n) {
   static constexpr uint32_t kNeeds[VAMS_LIM_KINDS] = {2, 1, 0, 1};

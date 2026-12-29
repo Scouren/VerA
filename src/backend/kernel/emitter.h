@@ -91,9 +91,10 @@ class KernelEmitter {
   KernelEmitter(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant,
                 const std::string& name, bool lanes = false, const NoisePlan* noise = nullptr,
                 Device device = Device::None);
-  void emit();       // the kernel of the variant
-  void emitCache();  // <m>_setup_env (Variant::Cache)
-  void emitWarm();   // <m>_warm (Variant::Warm)
+  void emit();                                     // the kernel of the variant
+  void finishPointCells(const std::string& name);  // of a point kernel, after emit()
+  void emitCache();                                // <m>_setup_env (Variant::Cache)
+  void emitWarm();                                 // <m>_warm (Variant::Warm)
 
   LLVMValueRef fn = nullptr;
   bool needsEnv() const { return needsEnv_; }
@@ -232,6 +233,12 @@ class KernelEmitter {
   void localOutputs();
   void writeOutputs();
   LLVMValueRef jacobian(uint32_t row, uint32_t col);
+  // eval_point of a circuit: few elements of the Jacobian can differ from 0 (listed in <m>_point_cells: their number, then
+  // each). For a caller whose matrix holds what the last call left (VAMS_POINT_JACOBIAN_KEPT) only they are cleared.
+  bool clearsCells() const { return v_ == Variant::Point && !noise_ && U >= kPointCells; }
+  void clearJacobian();
+  std::vector<uint32_t> pointCells_;
+  LLVMBasicBlockRef clearCells_ = nullptr, cleared_ = nullptr;
   uint32_t entryOf(uint32_t row, uint32_t col) const;
   void addJacobian(uint32_t row, uint32_t col, LLVMValueRef v, bool negative);
   void auxRow(uint32_t pos, uint32_t neg, uint32_t col, LLVMValueRef t, bool negative);
@@ -380,7 +387,7 @@ class KernelEmitter {
   // An argument list as vams_arg cells (the interpreter's argOf), compactly: a constant
   // template of the cells (kinds, flags, widths, constants) and, for the cells whose value
   // is computed, the value in this call site's own buffers (numbers, strings) at the
-  // same index; vams_dev_task / vams_dev_call (runtime/vams_device.c) assemble the cells
+  // same index; vams_dev_task / vams_dev_call (runtime/vams_calls.c) assemble the cells
   // and call the library. A flattened hierarchy has thousands of such call sites: a few
   // instructions each instead of tens. Returns the template and the count.
   struct ArgList {
@@ -499,7 +506,7 @@ class KernelEmitter {
   LLVMValueRef X = nullptr, P = nullptr, temperature = nullptr, abstime = nullptr, dt = nullptr;
   LLVMValueRef prev = nullptr, next = nullptr, RES = nullptr, CHG = nullptr, JR = nullptr, JQ = nullptr;
   LLVMValueRef cache = nullptr, env = nullptr;
-  LLVMValueRef mode_ = nullptr;  // point form: the flags; small signal: the mode
+  LLVMValueRef mode_ = nullptr;  // point form: the flags (VAMS_POINT_*); small signal: the mode
   LLVMValueRef noiseProbe_ = nullptr, noiseSums_ = nullptr, noiseArgs_ = nullptr;
   LLVMValueRef warmAt_ = nullptr, warmTo_ = nullptr;  // Variant::Warm: V(pivot), the cells it writes
   LLVMValueRef paramIn_ = nullptr, paramInText_ = nullptr, paramText_ = nullptr, refused_ = nullptr;  // Variant::Setup

@@ -110,8 +110,8 @@ const char* const kCounter =
 TEST(blake3_is_blake3) {
   CHECK_EQ(hashOf("").hex(), std::string("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"));
   CHECK_EQ(hashOf("abc").hex(), std::string("6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"));
-  CHECK(!(Hasher().field("ab").field("c").finish() ==
-          Hasher().field("a").field("bc").finish()));  // fields do not run together
+  // fields do not run together
+  CHECK(!(Hasher().field("ab").field("c").finish() == Hasher().field("a").field("bc").finish()));
 }
 
 TEST(a_work_queue_runs_tasks_that_add_tasks) {
@@ -206,7 +206,8 @@ TEST(outputs_do_not_depend_on_the_cache_or_the_threads) {
   write(dig, kCounter);
   int cases = 0;
   auto same = [&](const std::string& source, std::vector<std::string> args) {
-    // A cache of its own: without LTO (an lld older than LLVM) a program and a shared library are made of the same objects.
+    // A cache of its own: without LTO (an lld older than LLVM) a program and a shared library are made of the same
+    // objects.
     const std::string dir = "--cache-dir=" + (d / ("c" + std::to_string(cases++)));
     auto with = [&](std::vector<std::string> more) {
       more.insert(more.end(), args.begin(), args.end());
@@ -251,8 +252,8 @@ TEST(cache_verify_finds_a_wrong_entry) {
       cache->putRecord(Kind::Module, key, {&wrong, 1});  // a static library of a small model has no other records
     }
   }
-  CHECK(build(src, d / "one.a", {"--emit=lib", dir, "--cache-verify"}, nullptr, 1) ==
-        good);  // reported, compiled, replaced
+  // reported, compiled, replaced
+  CHECK(build(src, d / "one.a", {"--emit=lib", dir, "--cache-verify"}, nullptr, 1) == good);
   CHECK(build(src, d / "one.a", {"--emit=lib", dir, "--cache-verify"}) == good);
 }
 
@@ -274,10 +275,10 @@ TEST(an_edit_compiles_what_it_changed) {
     return c.moduleMisses;
   };
   CHECK_EQ(misses("// a comment\n" + library(kModels)), 0);
-  CHECK(misses(library(kModels, 17, "1.5", "    x = x + sin(x);\n")) <=
-        3);                                              // one body: its unit (code, tables), and the table of models
-  CHECK(misses(library(kModels, 17, "2.5")) <= 3);       // one default
-  CHECK(misses(library(kModels, -1, "", "", 11)) <= 5);  // a model removed: at most two units
+  // one body: its unit (code, tables), and the table of models
+  CHECK(misses(library(kModels, 17, "1.5", "    x = x + sin(x);\n")) <= 3);
+  CHECK(misses(library(kModels, 17, "2.5")) <= 3);           // one default
+  CHECK(misses(library(kModels, -1, "", "", 11)) <= 5);      // a model removed: at most two units
   CHECK(misses(library(kModels, -1, "", "", -1, 23)) <= 5);  // a model added
 }
 

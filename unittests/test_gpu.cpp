@@ -94,8 +94,8 @@ Device device(const Dir& dir, const std::string& name, const std::string& text) 
   d.nodes = reinterpret_cast<NodesFn>(symbol("_gpu_eval_nodes"));
   d.resist = reinterpret_cast<ResistFn>(symbol("_gpu_eval_nodes_resist"));
   d.setup = reinterpret_cast<SetupFn>(symbol("_gpu_setup"));
-  CHECK(d.nodes && d.resist &&
-        (!d.setup || d.m->setup));  // a long kernel, and one whose set-up reads flags, has none on a GPU
+  // a long kernel, and one whose set-up reads flags, has none on a GPU
+  CHECK(d.nodes && d.resist && (!d.setup || d.m->setup));
   if (!d.nodes || !d.resist) d.m = nullptr;
   return d;
 }
@@ -242,8 +242,8 @@ TEST(a_gpu_thread_has_the_limits_sources_and_tasks_of_eval_nodes) {
     size_t differ = 0, statuses = 0;
     uint32_t seen = 0;
     vams_ctx* ctx = vams_ctx_new();
-    std::vector<vams_op_state> accepted(m->num_op_sites + 1),
-        sites(m->num_op_sites + 1);  // a $limit has a site, and nothing in it
+    // a $limit has a site, and nothing in it
+    std::vector<vams_op_state> accepted(m->num_op_sites + 1), sites(m->num_op_sites + 1);
     for (int round = 0; round < 8; ++round) {
       std::vector<double> V(nodes * stride), P(params * stride), prev(states * stride + 1),
           next = prev, RES(nodes * stride), CHG = RES, JR(entries * stride), JQ = JR, RES2 = RES, JR2 = JR;
@@ -254,8 +254,9 @@ TEST(a_gpu_thread_has_the_limits_sources_and_tasks_of_eval_nodes) {
       std::vector<uint32_t> card(stride), status(stride), status2(stride);
       for (double& v : V) v = bias(rng);
       for (double& v : limPrev) v = bias(rng) * 3.0;
+      // 0 reads as 1
       for (size_t i = 0; i < stride; ++i)
-        card[i] = static_cast<uint32_t>(i * 3 % cards), mfactor[i] = static_cast<double>(i % 4);  // 0 reads as 1
+        card[i] = static_cast<uint32_t>(i * 3 % cards), mfactor[i] = static_cast<double>(i % 4);
       for (size_t k = 0; k < params; ++k)
         for (size_t j = 0; j < cards; ++j)
           P[k * stride + j] = std::string(m->param_names[k]) == "how" ? 1.0 + static_cast<double>(j % 2)

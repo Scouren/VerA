@@ -26,6 +26,7 @@
 // slow one longer each time. Of several parts each has its own choice (`dimAt`): the slow version as
 // long as something it reads or writes is unknown, so an x that never goes away costs its readers alone.
 #include <cmath>
+#include <numeric>
 
 #include "digital_flow_body.h"
 #include "vams/dig/rewrite.h"
@@ -459,19 +460,27 @@ struct Flow : FlowBody {
     std::map<uint32_t, uint32_t> weight;                       // of what is evaluated in place
     std::map<uint32_t, std::set<uint32_t>> below;              // the units that a unit reads
     std::set<uint32_t> kept1;
-    for (auto& [u, who] : user) {   // in the order of evaluation
-      uint32_t n = unitCost(u);
-      std::set<uint32_t>& under = below[u];
+    auto lookBelow = [&](uint32_t u) -> std::set<uint32_t>& {
+      auto [it, isNew] = below.try_emplace(u);
+      if (!isNew) return it->second;
       auto add = [&](uint32_t v, uint32_t, uint32_t) {
-        if (v != u) under.insert(v);
+        if (v != u) it->second.insert(v);
       };
       const Plan::Unit& un = k.plan.units[u];
       if (un.proc) {
         const Code& code = d.codeOf(un.id);
         for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc) demandInstr(code, code.ins[pc], add);
+        if (k.plan.shortUnit(u))   // it looks at what it waits for, too
+          for (const EventItem& i : d.itemsOf(un.id)) demand(i.expr, add);
       } else {
         demand(k.assigns[un.id].expr, add);
       }
+      return it->second;
+    };
+    for (auto& [u, who] : user) {   // in the order of evaluation
+      uint32_t n = unitCost(u);
+      std::set<uint32_t>& under = lookBelow(u);
+      const Plan::Unit& un = k.plan.units[u];
       for (uint32_t v : under) n += weight.count(v) ? weight[v] : 0;
       weight[u] = n = std::min(n, 1u << 20);
       bool may = false;
@@ -481,6 +490,12 @@ struct Flow : FlowBody {
       else if (who.size() > 1) may = uint64_t(n) * (who.size() - 1) > 8 + 4 * std::min<size_t>(given(u).size(), 64) + who.size();
       else if (!un.proc && who.size() == 1 && n <= 12) may = steady(u) && border(u, parts[who[0]]);   // else a part runs whenever one of the operands changes
       if (may) kept1.insert(u), weight[u] = 1;
+    }
+    for (std::vector<uint32_t> todo(viewed); !todo.empty();) {   // what only views read is in no part: they come to it through these
+      const uint32_t u = todo.back();
+      todo.pop_back();
+      for (uint32_t v : lookBelow(u))
+        if (!below.count(v)) todo.push_back(v);
     }
     // What only one of those chosen reads is evaluated there.
     std::map<uint32_t, std::set<uint32_t>> evaluators;         // chosen unit -> who evaluates what reads it: units, and (from 1 << 31 on) parts
@@ -545,8 +560,9 @@ struct Flow : FlowBody {
     for (uint32_t u : chosen) {
       if (packed.count(u)) continue;
       bool apart = logic.empty() || logic.back().cost > 100;
-      if (d.settles && !apart) {   // in the order of the sweep: together only if none reads another, for all are evaluated before one is stored
-        const std::vector<uint32_t>& with = logic.back().units;
+      const std::vector<uint32_t> with = logic.empty() ? std::vector<uint32_t>() : logic.back().units;
+      const bool lists = k.plan.shortUnit(u) || std::ranges::any_of(with, [&](uint32_t v) { return k.plan.shortUnit(v); });   // it reads what another kept, not what that would be now
+      if ((d.settles || lists) && !apart) {   // in the order of the sweep: together only if none reads another, for all are evaluated before one is stored
         const std::set<uint32_t> mine = keptBelow(u, below, kept);
         apart = std::ranges::any_of(with, [&](uint32_t v) { return mine.count(v) || keptBelow(v, below, kept).count(u); });
       }
@@ -747,10 +763,22 @@ struct Flow : FlowBody {
       out.fields.push_back(Field{vd_field::Memory, static_cast<uint32_t>(m.at), m.stride, m.w, m.depth, r, 0, {}});
       out.fields.push_back(Field{vd_field::Unknown, static_cast<uint32_t>(m.plane), m.stride, m.w, m.depth, r, 0, {}});
     }
-    for (uint32_t i = 0; i < c.outs.size(); ++i) {
-      const uint32_t w = k.objects[c.refs[c.outs[i]].obj].width, part = static_cast<uint32_t>(uint64_t(i) * numViews() / c.outs.size());
-      out.fields.push_back(Field{vd_field::Out, room(8 * wordsOf(w)), cellBytes(w), w, 1, c.outs[i], part, {}});
-      out.fields.push_back(Field{vd_field::OutX, room(8 * wordsOf(w)), cellBytes(w), w, 1, c.outs[i], part, {}});
+    // The nets of a view lie together, the widest first, and so do their unknown bits: a dump compares all of them at every step.
+    for (uint32_t i = 0, to = 0; i < c.outs.size(); i = to) {
+      auto partOf = [&](uint32_t j) { return static_cast<uint32_t>(uint64_t(j) * numViews() / c.outs.size()); };
+      auto width = [&](uint32_t j) { return k.objects[c.refs[c.outs[j]].obj].width; };
+      const uint32_t part = partOf(i);
+      while (to < c.outs.size() && partOf(to) == part) ++to;
+      std::vector<uint32_t> order(to - i), at(to - i);
+      std::iota(order.begin(), order.end(), i);
+      std::ranges::stable_sort(order, std::greater<>{}, [&](uint32_t j) { return cellBytes(width(j)); });
+      uint32_t bytes = 0;
+      for (uint32_t j : order) at[j - i] = bytes, bytes += cellBytes(width(j));
+      const uint32_t values = room(bytes), planes = room(bytes);
+      for (uint32_t j = i; j < to; ++j) {
+        out.fields.push_back(Field{vd_field::Out, values + at[j - i], cellBytes(width(j)), width(j), 1, c.outs[j], part, {}});
+        out.fields.push_back(Field{vd_field::OutX, planes + at[j - i], cellBytes(width(j)), width(j), 1, c.outs[j], part, {}});
+      }
     }
     // For Kernel::enterCycles: begin afresh, with the slow version, one cycle at a time.
     for (uint32_t h : {kUnknown, kHold, kFresh}) {
@@ -1252,6 +1280,7 @@ struct Flow : FlowBody {
       out.fields.push_back(Field{vd_field::Const, it->second.first, 8, 64, 1, kNone32, 0, {}});
       out.fields.back().row = 1;
       for (const EventItem& i : d.itemsOf(k.plan.units[u].id)) {
+        if (std::ranges::contains(d.drivers[k.rep(k.exprs[i.expr].a)], u)) continue;   // what it writes itself does not wake it: it is not waiting then
         const uint32_t size = cellBytes(k.exprs[i.expr].width), align = std::min(8u, size);
         const uint32_t at = more(size, align);
         it->second.second.push_back({i.expr, at, more(size, align)});

@@ -309,17 +309,17 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
     CHECK_EQ(m->num_terminals, 3u);
     CHECK(m->eval_nodes != nullptr && m->eval_nodes_resist != nullptr && m->eval_nodes_batch != nullptr &&
           m->node_form_missing == nullptr);
-    CHECK_EQ(
-        m->num_jac_entries,
-        9u);  // every current of this model depends on every potential (sparse patterns: the node-form plan test below)
+    // every current of this model depends on every potential (sparse patterns: the node-form plan test below)
+    CHECK_EQ(m->num_jac_entries, 9u);
     CHECK(m->param_info != nullptr && (m->param_info[0].flags & VAMS_PARAM_RANGE) && m->param_info[0].lo == 0.0 &&
           !(m->param_info[0].flags & VAMS_PARAM_LO_INCLUSIVE));
     CHECK((m->param_info[2].flags & VAMS_PARAM_LO_INCLUSIVE) != 0 && std::isinf(m->param_info[2].hi));
     CHECK(!(m->node_form_flags & VAMS_NODES_CONST_RESIST) && !(m->node_form_flags & VAMS_NODES_CONST_REACT));
     for (uint32_t i = 0; i < m->num_nets; ++i)
       CHECK((m->node_flags[i] & VAMS_NODE_TERMINAL) && (m->node_flags[i] & VAMS_NODE_RESIST));
+    // the charge flows a -> b
     CHECK((m->node_flags[0] & VAMS_NODE_REACT) && (m->node_flags[1] & VAMS_NODE_REACT) &&
-          !(m->node_flags[2] & VAMS_NODE_REACT));  // the charge flows a -> b
+          !(m->node_flags[2] & VAMS_NODE_REACT));
     {
       size_t nets = m->num_nets, entries = m->num_jac_entries;
       EvalOutput ref;  // (every ddt() 0: the resistive part)
@@ -347,14 +347,13 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
       for (size_t k = 0; k < entries; ++k) {
         const vams_jacobian_entry& e = m->jac_entries[k];
         CHECK(e.row < nets && e.col < nets && (e.flags & (VAMS_JAC_RESIST | VAMS_JAC_REACT)) != 0);
-        if (k > 0)
-          CHECK(std::pair(m->jac_entries[k - 1].row, m->jac_entries[k - 1].col) <
-                std::pair(e.row, e.col));  // sorted, no duplicates
+        // sorted, no duplicates
+        if (k > 0) CHECK(std::pair(m->jac_entries[k - 1].row, m->jac_entries[k - 1].col) < std::pair(e.row, e.col));
         if (e.flags & VAMS_JAC_RESIST) gotG[e.row * nets + e.col] = JR[k];
         if (e.flags & VAMS_JAC_REACT) gotC[e.row * nets + e.col] = JQ[k];
         if (e.flags & VAMS_JAC_RESIST) CHECK(close(JR2[k], JR[k], 1e-12));
-        if (e.flags & VAMS_JAC_REACT)
-          CHECK_EQ(VAMS_JAC_REACT_TIME(e.flags), VAMS_TIME_BIAS);  // q is nonlinear in V(a, b)
+        // q is nonlinear in V(a, b)
+        if (e.flags & VAMS_JAC_REACT) CHECK_EQ(VAMS_JAC_REACT_TIME(e.flags), VAMS_TIME_BIAS);
       }
       double scaleQ = 0.0;
       for (double v : wantC) scaleQ = std::max(scaleQ, std::fabs(v));
@@ -450,21 +449,22 @@ TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) 
             std::string(natures[res.residual_nature[1].index].name) == "Current");
 
       // A simulator's first steps, in process: blobs, access, setup.
-      std::vector<double> modelBlob(res.model_size / 8 + 2, 0.0),
-          instBlob(res.instance_size / 8 + 2, 0.0);  // 8-byte aligned is enough for doubles and pointers
+      // 8-byte aligned is enough for doubles and pointers
+      std::vector<double> modelBlob(res.model_size / 8 + 2, 0.0), instBlob(res.instance_size / 8 + 2, 0.0);
       void* model = modelBlob.data();
       void* inst = instBlob.data();
       CHECK(res.access(inst, model, 5, 0) == nullptr &&
             res.access(nullptr, model, 0, ACCESS_FLAG_INSTANCE) == nullptr &&
             res.access(inst, nullptr, 3, 0) == nullptr);
-      CHECK(res.access(inst, model, 0, 0) ==
-            res.access(inst, model, 3, 0));  // an instance parameter without the instance flag: the model card's value
+      // an instance parameter without the instance flag: the model card's value
+      CHECK(res.access(inst, model, 0, 0) == res.access(inst, model, 3, 0));
       CHECK(res.access(inst, model, 0, ACCESS_FLAG_INSTANCE) != res.access(inst, model, 3, 0));
-      CHECK(res.access(inst, model, 2, 0) ==
-            res.access(inst, model, 2, ACCESS_FLAG_INSTANCE));  // $mfactor lives in the instance only
-      *static_cast<double*>(res.access(inst, model, 3, ACCESS_FLAG_SET)) = 500.0;  // model: r = 500
-      *static_cast<int32_t*>(res.access(inst, model, 1, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) =
-          4;  // instance: m = 4
+      // $mfactor lives in the instance only
+      CHECK(res.access(inst, model, 2, 0) == res.access(inst, model, 2, ACCESS_FLAG_INSTANCE));
+      // model: r = 500
+      *static_cast<double*>(res.access(inst, model, 3, ACCESS_FLAG_SET)) = 500.0;
+      // instance: m = 4
+      *static_cast<int32_t*>(res.access(inst, model, 1, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = 4;
       CHECK(res.given_flag_model(model, 3) == 1 && res.given_flag_model(model, 4) == 0 &&
             res.given_flag_model(model, 0) == 0);
       CHECK(res.given_flag_instance(inst, 1) == 1 && res.given_flag_instance(inst, 0) == 0 &&
@@ -474,12 +474,14 @@ TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) 
       int self = 0;
       res.setup_model(&self, model, &paras, &info);
       CHECK(info.flags == 0 && info.num_errors == 0 && info.errors == nullptr);
-      CHECK_EQ(*static_cast<int32_t*>(res.access(inst, model, 4, 0)), 2);  // the default was written back into the slot
+      // the default was written back into the slot
+      CHECK_EQ(*static_cast<int32_t*>(res.access(inst, model, 4, 0)), 2);
       res.setup_instance(&self, inst, model, 300.15, 2, &paras, &info);
       CHECK(info.flags == 0 && info.num_errors == 0);
-      CHECK_EQ(*static_cast<double*>(res.access(inst, model, 0, ACCESS_FLAG_INSTANCE)),
-               500.0);                                                      // inherited from the model card
-      CHECK_EQ(*static_cast<double*>(res.access(inst, model, 2, 0)), 1.0);  // $mfactor defaults to 1
+      // inherited from the model card
+      CHECK_EQ(*static_cast<double*>(res.access(inst, model, 0, ACCESS_FLAG_INSTANCE)), 500.0);
+      // $mfactor defaults to 1
+      CHECK_EQ(*static_cast<double*>(res.access(inst, model, 2, 0)), 1.0);
       // More terminals connected than the device has: fatal, logged through osdi_log.
       static std::string logged;
       logged.clear();
@@ -592,7 +594,8 @@ TEST(the_node_form_classifies_ddt_and_binding_times) {
   for (const char* body : {"I(a, b) <+ g * V(a, b) - 2.0 * g * ddt(c * V(a, b)) / (c + 1.0);\n",
                            "if (g > 0.5) I(a, b) <+ ddt(c * V(a, b)); else I(a, b) <+ -ddt(V(a, b));\n"})
     CHECK(has(form(body), " 0 implicit)"));
-  // Not linear: a bias-dependent factor, a function of the derivative, a derivative of a derivative, a condition of the bias: an unknown of its own.
+  // Not linear: a bias-dependent factor, a function of the derivative, a derivative of a derivative, a condition of the
+  // bias: an unknown of its own.
   for (const char* body : {"I(a, b) <+ V(a, b) * ddt(c * V(a, b));\n", "I(a, b) <+ tanh(ddt(c * V(a, b)));\n",
                            "I(a, b) <+ ddt(ddt(c * V(a, b)));\n", "I(a, b) <+ ddt(c * V(a, b)) / V(a);\n",
                            "x = ddt(c * V(a, b));\n if (V(a) > 0.5) I(a, b) <+ x;\n"})
@@ -747,8 +750,8 @@ TEST(a_mixed_signal_library_holds_one_module_that_shares_signals) {
                                "module r(p, clk, q);\n  inout p;\n  electrical p;\n  input clk;\n  output q;\n  reg "
                                "q;\n  always @(posedge clk) q <= 1;\n  analog I(p) <+ V(p) / 1k;\nendmodule\n");
   int libraries = 0;  // each a file of its own: a loaded one may stay loaded
-  auto models =
-      [&](std::vector<std::string> args) -> std::string {  // `name` (+: with a digital part), then `mixed <model>`
+  // `name` (+: with a digital part), then `mixed <model>`
+  auto models = [&](std::vector<std::string> args) -> std::string {
     const std::string lib = (dir / ("lib" + std::to_string(++libraries) + ".so")).string();
     args.insert(args.end(), {"--emit=shared", "-o", lib});
     std::string out, err, found;
@@ -768,8 +771,8 @@ TEST(a_mixed_signal_library_holds_one_module_that_shares_signals) {
   CHECK_EQ(models({counter, alone}), "r+ counter+ ");
   CHECK_EQ(models({"--top=adc", both}), "adc mixed adc");
   CHECK_EQ(models({"--top=dac", both}), "dac mixed dac");
-  CHECK(models({both}).find("a library holds one module that shares") !=
-        std::string::npos);  // it used to leave one without its digital half
+  // it used to leave one without its digital half
+  CHECK(models({both}).find("a library holds one module that shares") != std::string::npos);
   CHECK(models({counter, both}).find("a library holds one module that shares") != std::string::npos);
   fs::remove_all(dir);
 }
@@ -797,8 +800,9 @@ TEST(the_device_contract_serves_a_c_host) {
   fs::create_directories(dir);
   std::vector<fs::path> sources;
   for (const auto& e : fs::directory_iterator(suite))
+    // .cv: Verilog (the event-driven digital model)
     if (e.path().extension() == ".cva" || e.path().extension() == ".cv" || e.path().extension() == ".cvams")
-      sources.push_back(e.path());  // .cv: Verilog (the event-driven digital model)
+      sources.push_back(e.path());
   std::ranges::sort(sources);
   CHECK(!sources.empty());
   int runs = 0;

@@ -34,28 +34,36 @@
 
 namespace vams::tb {
 
-bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std::span<const ParamSetting> settings, CardValues& card, std::string& report) {
+bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std::span<const ParamSetting> settings,
+                  CardValues& card, std::string& report) {
   const uint32_t n = m->num_params;
   card.values.assign(m->param_defaults, m->param_defaults + n);
   card.texts.assign(n, std::string());
   card.given.assign(n + 1, 0);
   card.mfactor = 1.0;
   for (const ParamSetting& s : settings)
-    if (s.name == "$mfactor") card.mfactor = s.value;   // through `aliasparam m = $mfactor` (AmirDevice::bind)
+    if (s.name == "$mfactor") card.mfactor = s.value;  // through `aliasparam m = $mfactor` (AmirDevice::bind)
   for (const ParamSetting& s : settings)
     for (uint32_t i = 0; i < n; ++i) {
       if (s.name != m->param_names[i]) continue;
       if (s.isString != (params[i].type == DeviceParam::String)) {
-        report += "error: parameter `" + s.name + "` takes " + (params[i].type == DeviceParam::String ? "a string" : "a number") + "\n";
+        report += "error: parameter `" + s.name + "` takes " +
+                  (params[i].type == DeviceParam::String ? "a string" : "a number") + "\n";
         return false;
       }
-      if (s.isString) card.texts[i] = s.text;
-      else if (isLongParam(m, i)) card.values[i] = s.value;   // the number (the adapters take its bits: longBits)
-      else if (params[i].type == DeviceParam::Integer)   // a whole number keeps its low 32 bits; a fraction is rounded, saturating
-        card.values[i] = s.value == std::trunc(s.value) && std::fabs(s.value) < 9.2e18 ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(s.value))))
-                         : std::isnan(s.value)                                     ? 0.0
-                                                                                   : std::clamp(std::round(s.value), -2147483648.0, 2147483647.0);
-      else card.values[i] = s.value;
+      if (s.isString)
+        card.texts[i] = s.text;
+      else if (isLongParam(m, i))
+        card.values[i] = s.value;  // the number (the adapters take its bits: longBits)
+      // a whole number keeps its low 32 bits; a fraction is rounded, saturating
+      else if (params[i].type == DeviceParam::Integer)
+        card.values[i] =
+            s.value == std::trunc(s.value) && std::fabs(s.value) < 9.2e18
+                ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(s.value))))
+            : std::isnan(s.value) ? 0.0
+                                  : std::clamp(std::round(s.value), -2147483648.0, 2147483647.0);
+      else
+        card.values[i] = s.value;
       card.given[i] = 1;
     }
   return true;
@@ -63,16 +71,19 @@ bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std:
 
 std::string rangeError(const vams_model* m, std::span<const DeviceParam> params, uint32_t i, double v) {
   const vams_param_info& r = m->param_info[i];
-  std::string shown = params[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : formatShortest(v);
-  return "error[VA0403]: value " + shown + " of parameter `" + params[i].name + "` is outside its declared range " + ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") +
-         formatShortest(r.lo) + ":" + formatShortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
+  std::string shown =
+      params[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : formatShortest(v);
+  return "error[VA0403]: value " + shown + " of parameter `" + params[i].name + "` is outside its declared range " +
+         ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") + formatShortest(r.lo) + ":" + formatShortest(r.hi) +
+         ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
 }
 
 // As AmirDevice::noise (src/run/amir_device.cpp) computes the values: the coefficient of a
 // generator is what its branch's contributions change by when its source is probed.
-bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double*, double*)>& probe, std::vector<NoiseGen>& out, std::string& why) {
+bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double*, double*)>& probe,
+                   std::vector<NoiseGen>& out, std::string& why) {
   out.clear();
-  if (m->num_noise_gens == 0) return true;   // no noise call reaches a branch
+  if (m->num_noise_gens == 0) return true;  // no noise call reaches a branch
   if (!m->eval_noise) {
     why = "noise generators of a compiled model without a point form";
     return false;
@@ -80,7 +91,7 @@ bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double
   const uint32_t K = m->num_noise_keys, S = m->num_noise_sites, C = m->num_noise_cells;
   struct Run {
     std::vector<double> sums, args;
-    std::vector<std::string> texts;   // per cell: a string argument's text (read before the next run)
+    std::vector<std::string> texts;  // per cell: a string argument's text (read before the next run)
   };
   auto run = [&](int32_t k, Run& r) {
     r.sums.assign(K ? K : 1, 0.0);
@@ -113,16 +124,23 @@ bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double
     const vams_noise_gen& gi = m->noise_gens[i];
     const vams_noise_site& site = m->noise_sites[gi.source];
     const Run& r = probed[gi.source];
-    auto num = [&](uint32_t a) { return a < site.num_cells ? r.args[2 * size_t(site.first_cell + a)] : 0.0; };
-    auto text = [&](uint32_t a) { return a < site.num_cells ? r.texts[site.first_cell + a] : std::string(); };
-    auto isString = [&](uint32_t a) { return a < site.num_cells && site.is_string && site.is_string[a]; };
+    auto num = [&](uint32_t a) {
+      return a < site.num_cells ? r.args[2 * size_t(site.first_cell + a)] : 0.0;
+    };
+    auto text = [&](uint32_t a) {
+      return a < site.num_cells ? r.texts[site.first_cell + a] : std::string();
+    };
+    auto isString = [&](uint32_t a) {
+      return a < site.num_cells && site.is_string && site.is_string[a];
+    };
     NoiseGen g;
     g.coeff = r.sums[gi.key] - base.sums[gi.key];
     double c2 = g.coeff * g.coeff;
     g.row = gi.row;
     g.col = gi.col;
     g.source = gi.source;
-    if (site.kind == VAMS_NOISE_SITE_TABLE || site.kind == VAMS_NOISE_SITE_TABLE_LOG) {   // (name, file | f0, p0, f1, p1, ...)
+    // (name, file | f0, p0, f1, p1, ...)
+    if (site.kind == VAMS_NOISE_SITE_TABLE || site.kind == VAMS_NOISE_SITE_TABLE_LOG) {
       g.kind = "table";
       g.name = text(0);
       g.logTable = site.kind == VAMS_NOISE_SITE_TABLE_LOG;
@@ -135,12 +153,12 @@ bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double
       std::ranges::sort(points, {}, &std::pair<double, double>::first);
       for (auto& pt : points) pt.second *= c2;
       g.points = std::move(points);
-    } else if (site.kind == VAMS_NOISE_SITE_FLICKER) {   // (power, exponent [, name])
+    } else if (site.kind == VAMS_NOISE_SITE_FLICKER) {  // (power, exponent [, name])
       g.kind = "flicker";
       g.flicker = c2 * num(0);
       g.ef = num(1);
       g.name = site.num_cells > 2 ? text(2) : std::string();
-    } else {   // (power [, name])
+    } else {  // (power [, name])
       g.kind = "thermal";
       g.white = c2 * num(0);
       g.name = site.num_cells > 1 ? text(1) : std::string();
@@ -156,7 +174,9 @@ namespace {
 
 using namespace vams;
 
-vams_str view(const std::string& s) { return vams_str{s.data(), s.size()}; }
+vams_str view(const std::string& s) {
+  return vams_str{s.data(), s.size()};
+}
 
 class CompiledDevice final : public Device {
  public:
@@ -174,7 +194,8 @@ class CompiledDevice final : public Device {
         if (f.neg >= 0) u.neg = m->net_names[f.neg];
       }
       u.abstol = tb->abstol ? tb->abstol[i] : 0.0;
-      if (tb->unknown_names) u.name = tb->unknown_names[3 * i], u.pos = tb->unknown_names[3 * i + 1], u.neg = tb->unknown_names[3 * i + 2];
+      if (tb->unknown_names)
+        u.name = tb->unknown_names[3 * i], u.pos = tb->unknown_names[3 * i + 1], u.neg = tb->unknown_names[3 * i + 2];
       if (tb->nodeset && !std::isnan(tb->nodeset[i])) u.hasNodeset = true, u.nodeset = tb->nodeset[i];
       unknowns_.push_back(std::move(u));
     }
@@ -182,12 +203,14 @@ class CompiledDevice final : public Device {
       DeviceParam p;
       p.name = m->param_names[i];
       uint32_t f = m->param_info ? m->param_info[i].flags : 0u;
-      p.type = (f & VAMS_PARAM_STRING) ? DeviceParam::String : (f & (VAMS_PARAM_INTEGER | VAMS_PARAM_LONG)) ? DeviceParam::Integer : DeviceParam::Real;
+      p.type = (f & VAMS_PARAM_STRING)                        ? DeviceParam::String
+               : (f & (VAMS_PARAM_INTEGER | VAMS_PARAM_LONG)) ? DeviceParam::Integer
+                                                              : DeviceParam::Real;
       p.defaultValue = p.value = (f & VAMS_PARAM_LONG) ? tb::longNumber(m->param_defaults[i]) : m->param_defaults[i];
       if (m->param_text_defaults && m->param_text_defaults[i]) p.defaultText = p.text = m->param_text_defaults[i];
       params_.push_back(std::move(p));
     }
-    for (uint32_t i = 0; i < tb->num_aliases; ++i) {   // after the parameters, as AmirDevice lists them
+    for (uint32_t i = 0; i < tb->num_aliases; ++i) {  // after the parameters, as AmirDevice lists them
       DeviceParam p;
       p.name = tb->alias_names[i];
       p.aliasOf = tb->alias_targets[i];
@@ -203,7 +226,8 @@ class CompiledDevice final : public Device {
     acc_.assign(m->num_op_sites, vams_op_state{});
     nextOps_.assign(m->num_op_sites, vams_op_state{});
     for (uint32_t k = 0; k < tb->num_charges; ++k)
-      sites_.push_back(ChargeSite{static_cast<ChargeSite::Kind>(tb->charge_sites[2 * k]), tb->charge_sites[2 * k + 1], tb->charge_abstol[k]});
+      sites_.push_back(ChargeSite{static_cast<ChargeSite::Kind>(tb->charge_sites[2 * k]), tb->charge_sites[2 * k + 1],
+                                  tb->charge_abstol[k]});
     ctx_ = vams_ctx_new();
     std::string cell = std::string("work.") + m->name;
     vams_ctx_set_names(ctx_, vams_str{m->name, std::strlen(m->name)}, view(cell));
@@ -213,7 +237,7 @@ class CompiledDevice final : public Device {
     env_.op_next = nextOps_.data();
     env_.param_given = given_.data();
     env_.mfactor = 1.0;
-    env_.domain_errors = 1;    // a runner's evaluation (vams_sys_domain_error)
+    env_.domain_errors = 1;  // a runner's evaluation (vams_sys_domain_error)
     env_.analog_initial = 1;
     text_.assign(m->num_params, std::string());
     for (uint32_t i = 0; i < m->num_params; ++i)
@@ -230,7 +254,9 @@ class CompiledDevice final : public Device {
   std::string_view moduleName() const override { return m_->name; }
   std::span<const DeviceUnknown> unknowns() const override { return unknowns_; }
   std::span<const DeviceParam> params() const override { return params_; }
-  bool abstolOf(std::string_view name, double& out) const override { return tb::modelDdtAbstol(m_, name, out) || Device::abstolOf(name, out); }
+  bool abstolOf(std::string_view name, double& out) const override {
+    return tb::modelDdtAbstol(m_, name, out) || Device::abstolOf(name, out);
+  }
   bool callsLimit() const override { return m_->num_limits != 0; }
   bool declMeta(std::vector<DeclMeta>& out, std::string&) const override {
     tb::modelDeclMeta(m_, out);
@@ -280,21 +306,26 @@ class CompiledDevice final : public Device {
       for (uint32_t k = 0, at = 0; k < tb_->num_cards; at += tb_->card_settings[k], ++k) {
         bool same = tb_->card_settings[k] == settings.size();
         for (uint32_t j = 0; same && j < settings.size(); ++j)
-          same = !settings[j].isString && settings[j].name == tb_->card_setting_names[at + j] && settings[j].value == tb_->card_setting_values[at + j];
+          same = !settings[j].isString && settings[j].name == tb_->card_setting_names[at + j] &&
+                 settings[j].value == tb_->card_setting_values[at + j];
         if (same) bound = tb_->card_values + size_t(k) * n;
       }
       if (bound) {
-        values.assign(bound, bound + n);   // numbers, as the interpreter's device reports them
+        values.assign(bound, bound + n);  // numbers, as the interpreter's device reports them
         for (uint32_t i = 0; i < n; ++i)
           if (tb::isLongParam(m_, i)) values[i] = tb::longBits(values[i]);
       }
       bool ok = true;
       for (uint32_t i = 0; i < n; ++i) {
-        outText[i] = given[i] ? texts[i] : m_->param_text_defaults && m_->param_text_defaults[i] ? m_->param_text_defaults[i] : "";
-        if (!m_->param_info || !(m_->param_info[i].flags & VAMS_PARAM_RANGE) || params_[i].type == DeviceParam::String) continue;
+        outText[i] = given[i]                                                ? texts[i]
+                     : m_->param_text_defaults && m_->param_text_defaults[i] ? m_->param_text_defaults[i]
+                                                                             : "";
+        if (!m_->param_info || !(m_->param_info[i].flags & VAMS_PARAM_RANGE) || params_[i].type == DeviceParam::String)
+          continue;
         const vams_param_info& r = m_->param_info[i];
         double v = tb::isLongParam(m_, i) ? tb::longNumber(values[i]) : values[i];
-        bool lo = (r.flags & VAMS_PARAM_LO_INCLUSIVE) ? v >= r.lo : v > r.lo, hi = (r.flags & VAMS_PARAM_HI_INCLUSIVE) ? v <= r.hi : v < r.hi;
+        bool lo = (r.flags & VAMS_PARAM_LO_INCLUSIVE) ? v >= r.lo : v > r.lo,
+             hi = (r.flags & VAMS_PARAM_HI_INCLUSIVE) ? v <= r.hi : v < r.hi;
         if (lo && hi) continue;
         report += rangeError(i, v);
         ok = false;
@@ -303,8 +334,8 @@ class CompiledDevice final : public Device {
     }
     P_ = values;
     given_ = given;
-    env_.domain_errors = 1;    // a runner's evaluation (vams_sys_domain_error)
-    env_.analog_initial = 1;   // a new card runs the analog initial blocks again (LRM 5.2.1; AmirDevice::bind)
+    env_.domain_errors = 1;   // a runner's evaluation (vams_sys_domain_error)
+    env_.analog_initial = 1;  // a new card runs the analog initial blocks again (LRM 5.2.1; AmirDevice::bind)
     text_ = outText;
     textPtr_.assign(n, nullptr);
     for (uint32_t i = 0; i < n; ++i) textPtr_[i] = text_[i].c_str();
@@ -322,8 +353,10 @@ class CompiledDevice final : public Device {
   void setSimParams(std::span<const SimParam> table) override {
     vams_ctx_clear_simparams(ctx_);
     for (const SimParam& sp : table) {
-      if (sp.isString) vams_ctx_set_simparam_str(ctx_, view(sp.name), view(sp.text));
-      else vams_ctx_set_simparam(ctx_, view(sp.name), sp.value);
+      if (sp.isString)
+        vams_ctx_set_simparam_str(ctx_, view(sp.name), view(sp.text));
+      else
+        vams_ctx_set_simparam(ctx_, view(sp.name), sp.value);
     }
   }
 
@@ -347,42 +380,55 @@ class CompiledDevice final : public Device {
     setStep(p);
     vams_ctx_set_report_at(ctx_, vams_str{p.reportAt.data(), p.reportAt.size()});
     vams_ctx_set_analysis_name(ctx_, vams_str{p.analysisName.data(), p.analysisName.size()});
-    const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;   // an ac analysis: complex tangents (vams_model.h)
-    r.residual.resize(U_);   // the kernel clears both
-    r.jacobian.resize(size_t(U_) * (ss ? 2 * (U_ + 1) : U_));
+    // an ac analysis: complex tangents (vams_model.h)
+    const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;
+    r.residual.resize(U_);  // the kernel clears both
+    const size_t elements = size_t(U_) * (ss ? 2 * (U_ + 1) : U_);
+    if (r.jacobianOf != this || r.jacobian.size() != elements) r.jacobian.assign(elements, 0.0);
+    r.jacobianOf = ss ? nullptr : this;
     x_.assign(p.x.begin(), p.x.end());
     x_.resize(U_, 0.0);
     env_.index_name = nullptr;
-    env_.retry_at = NAN;          // a kernel without operators leaves them as they are
+    env_.retry_at = NAN;  // a kernel without operators leaves them as they are
     env_.breakpoint = INFINITY;
     uint32_t status;
-    if (ss) {   // the state is read, not changed: the operator sites and the memory cells to scratch copies
+    if (ss) {  // the state is read, not changed: the operator sites and the memory cells to scratch copies
       std::vector<vams_op_state> keep(nextOps_.size(), vams_op_state{});
       for (size_t k = 0; k < keep.size(); ++k) vams_op_state_copy(&keep[k], &nextOps_[k]);
       std::vector<double> scratch(next_.size() + 1, 0.0);
-      status = m_->eval_small_signal(x_.data(), P_.data(), p.temperature, p.abstime, 2.0 * M_PI * p.freq, p.smallSignal, prev_.data(), scratch.data(), r.residual.data(),
-                                     r.jacobian.data(), &env_);
+      status = m_->eval_small_signal(x_.data(), P_.data(), p.temperature, p.abstime, 2.0 * M_PI * p.freq, p.smallSignal,
+                                     prev_.data(), scratch.data(), r.residual.data(), r.jacobian.data(), &env_);
       for (size_t k = 0; k < keep.size(); ++k) {
         vams_op_state_copy(&nextOps_[k], &keep[k]);
         vams_op_state_free(&keep[k]);
       }
     } else {
-      status = m_->eval_point(x_.data(), P_.data(), p.temperature, p.abstime, p.dtInt > 0.0 ? p.dtInt : p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
+      status = m_->eval_point(x_.data(), P_.data(), p.temperature, p.abstime, p.dtInt > 0.0 ? p.dtInt : p.dt,
+                              VAMS_POINT_JACOBIAN_KEPT, prev_.data(), next_.data(), r.residual.data(),
+                              r.jacobian.data(), &env_);
     }
-    if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();   // no small-signal evaluation: the runner says so
+    if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();  // no small-signal evaluation: the runner says so
     r.messages.clear();
     r.failure.clear();
     takeOutcome(*ctx_, r);
-    if (status & VAMS_STATUS_UNSETTLED) r.messages.push_back("a branch flow that is read depends on itself: its value did not settle in 8 passes");
+    if (status & VAMS_STATUS_UNSETTLED)
+      r.messages.push_back("a branch flow that is read depends on itself: its value did not settle in 8 passes");
     r.retryAt = env_.retry_at;
     r.breakpoint = env_.breakpoint;
     r.limited = false;
     if (status & (VAMS_STATUS_RUNAWAY | VAMS_STATUS_INDEX)) r.outsideDomain = false;
-    if ((status & VAMS_STATUS_RUNAWAY) && r.failure.empty()) r.failure = "evaluation did not finish within 200000000 instructions (a loop that never ends?)";
-    if ((status & VAMS_STATUS_INDEX) && r.failure.empty())   // the interpreter's words
-      r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) + " is outside array `" + env_.index_name + "`"
+    if ((status & VAMS_STATUS_RUNAWAY) && r.failure.empty())
+      r.failure = "evaluation did not finish within 200000000 instructions (a loop that never ends?)";
+    if ((status & VAMS_STATUS_INDEX) && r.failure.empty())  // the interpreter's words
+      r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) +
+                                        " is outside array `" + env_.index_name + "`"
                                   : std::string("an array index is outside its variable");
     if (!ss) tEval_ = p.abstime;
+  }
+
+  std::span<const uint32_t> jacobianCells() const override {
+    const uint32_t* cells = tb_->jacobian_cells;
+    return cells ? std::span<const uint32_t>(cells + 1, *cells) : std::span<const uint32_t>();
   }
 
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
@@ -394,10 +440,11 @@ class CompiledDevice final : public Device {
       env_.index_name = nullptr;
       env_.retry_at = NAN;
       env_.breakpoint = INFINITY;
-      uint32_t status = m_->eval_noise(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), scratch.data(), res.data(), jac.data(), &env_, k, sums, args);
+      uint32_t status = m_->eval_noise(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(),
+                                       scratch.data(), res.data(), jac.data(), &env_, k, sums, args);
       return !(status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY)) && vams_ctx_failure(ctx_).len == 0;
     };
-    std::vector<vams_op_state> keep(nextOps_.size(), vams_op_state{});   // the operator sites are read, not changed
+    std::vector<vams_op_state> keep(nextOps_.size(), vams_op_state{});  // the operator sites are read, not changed
     for (size_t k = 0; k < keep.size(); ++k) vams_op_state_copy(&keep[k], &nextOps_[k]);
     bool ok = tb::compiledNoise(m_, probe, out, why);
     for (size_t k = 0; k < keep.size(); ++k) {
@@ -418,7 +465,8 @@ class CompiledDevice final : public Device {
   }
   // The history of ddt follows the memory cells in the state (kernel/setup_plan.cpp).
   bool holdsWaveforms() const override {
-    return m_->point_num_state > m_->num_state || std::ranges::any_of(nextOps_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_DYNAMIC) != 0; });
+    return m_->point_num_state > m_->num_state ||
+           std::ranges::any_of(nextOps_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_DYNAMIC) != 0; });
   }
   bool acceptWaveforms() override {
     if (!hasAccepted_ || !holdsWaveforms()) return false;
@@ -432,14 +480,19 @@ class CompiledDevice final : public Device {
   bool chargeSites(std::vector<ChargeSite>& out, std::string&) const override { return out = sites_, true; }
   // (the history of ddt: holdsWaveforms)
   bool charges(std::span<double> q, std::span<double> slope) const override {
-    return readCharges(sites_, next_.data() + m_->num_state, prev_.data() + m_->num_state, nextOps_.data(), acc_.data(), q, slope);
+    return readCharges(sites_, next_.data() + m_->num_state, prev_.data() + m_->num_state, nextOps_.data(), acc_.data(),
+                       q, slope);
   }
-  void chargeHistory(std::span<const double> from) override { writeHistory(sites_, from, prev_.data() + m_->num_state, acc_.data()); }
+  void chargeHistory(std::span<const double> from) override {
+    writeHistory(sites_, from, prev_.data() + m_->num_state, acc_.data());
+  }
 
   // The memory cells of the point form (src/backend/kernel/: the state's first cells): what the
   // next evaluation starts from, and what the last one left (AmirMachine's two memories).
   std::span<double> accepted(uint32_t n) { return std::span<double>(prev_.data(), std::min<size_t>(n, prev_.size())); }
-  std::span<const double> evaluated(uint32_t n) const { return std::span<const double>(next_.data(), std::min<size_t>(n, next_.size())); }
+  std::span<const double> evaluated(uint32_t n) const {
+    return std::span<const double>(next_.data(), std::min<size_t>(n, next_.size()));
+  }
   vams_ctx& context() { return *ctx_; }
 
   void reset() override {
@@ -465,8 +518,8 @@ class CompiledDevice final : public Device {
   std::vector<DeviceParam> params_;
   std::vector<double> P_, prev_, next_, x_;
   std::vector<uint8_t> given_;
-  std::vector<std::string> text_;      // string parameters of the card
-  std::vector<const char*> textPtr_;   // vams_env.param_text
+  std::vector<std::string> text_;     // string parameters of the card
+  std::vector<const char*> textPtr_;  // vams_env.param_text
   std::vector<vams_op_state> acc_, nextOps_;
   std::vector<ChargeSite> sites_;
   vams_ctx* ctx_ = nullptr;
@@ -481,8 +534,12 @@ class CompiledCells final : public AnalogCells {
   CompiledCells(CompiledDevice& d, uint32_t n) : d_(d), n_(n) {}
   std::span<double> accepted() override { return d_.accepted(n_); }
   std::span<const double> evaluated() override { return d_.evaluated(n_); }
-  std::string text(const MixedLinks::Link& l, bool accepted) override { return compiledText(accepted ? d_.accepted(UINT32_MAX) : d_.evaluated(UINT32_MAX), l); }
-  void setText(const MixedLinks::Link& l, std::string_view text) override { setCompiledText(d_.accepted(UINT32_MAX), l, text); }
+  std::string text(const MixedLinks::Link& l, bool accepted) override {
+    return compiledText(accepted ? d_.accepted(UINT32_MAX) : d_.evaluated(UINT32_MAX), l);
+  }
+  void setText(const MixedLinks::Link& l, std::string_view text) override {
+    setCompiledText(d_.accepted(UINT32_MAX), l, text);
+  }
   vams_ctx* context() override { return &d_.context(); }
 
  private:
@@ -494,8 +551,8 @@ class CompiledCells final : public AnalogCells {
 // the compiled digital half, as src/mixed/run.cpp runs the interpreters.
 // With `--device=lib:PATH`, the analog half is the library's model (through the device
 // contract) and the digital half the library's own (vams_library_mixed).
-int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbench& parsed, const RunOptions& ro, const std::string& deviceSpec, const char* self,
-                   std::string& out, std::string& err) {
+int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbench& parsed, const RunOptions& ro,
+                   const std::string& deviceSpec, const char* self, std::string& out, std::string& err) {
   const vams_mixed* mx = tb->mixed;
   CompiledDevice own(m, tb);
   CompiledCells ownCells(own, mx->memory_cells);
@@ -507,11 +564,14 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
     std::string why;
     mx = tb::libraryMixed(deviceSpec, why);
     if (mx && (std::strcmp(mx->model ? mx->model : "", m->name) != 0 || mx->memory_cells != tb->mixed->memory_cells))
-      why = std::string("the library's digital half links to `") + (mx->model ? mx->model : "") + "`, the program's to `" + m->name + "`", mx = nullptr;
+      why = std::string("the library's digital half links to `") + (mx->model ? mx->model : "") +
+            "`, the program's to `" + m->name + "`",
+      mx = nullptr;
     if (mx) lib = tb::openLibraryDevice(deviceSpec, m, own, parsed.temperature, &out, why);
     if (lib) libCells = tb::libraryCells(*lib, mx->memory_cells);
     if (!mx || !lib || !libCells) {
-      err += std::string(self) + ": --device=" + deviceSpec + ": " + (why.empty() ? std::string("not a contract device") : why) + "\n";
+      err += std::string(self) + ": --device=" + deviceSpec + ": " +
+             (why.empty() ? std::string("not a contract device") : why) + "\n";
       return 70;
     }
     device = lib.get();
@@ -558,18 +618,8 @@ bool holdsFirstCard(StructuredDevice& device, const Testbench& tb, const RunOpti
   return device.serves(card) || device.bind(card, why);
 }
 
-}  // namespace
-
-// `./model [--param NAME=VALUE]...`: the run of `vamsc --run model.va [--param ...]`.
-// (`--param` of a parameter the structure depends on, to a value it was not built with: refused before the run.)
-extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
-  std::string out, err;
-  int status = 0;
-  sim::streamTranscript(out);
-  RunOptions ro;
-  ro.title = tb->title;
-  if (tb->time_unit > 0.0) ro.timeUnit = tb->time_unit, ro.timePrecision = tb->time_precision;   // runTimescale, src/run/run.cpp
-  std::string deviceSpec;   // --device=lib:PATH | osdi:PATH: the model of a library instead of the program's own
+// The command line of a program that runs its testbench. False: `wrong` says what is wrong with it.
+bool readArguments(int argc, char** argv, RunOptions& ro, std::string& deviceSpec, std::string& wrong) {
   for (int a = 1; a < argc; ++a) {
     std::string arg = argv[a];
     if (arg.starts_with("--device=")) {
@@ -581,23 +631,47 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
       continue;
     }
     if (arg == "--param" && a + 1 < argc) arg = "--param=" + std::string(argv[++a]);
-    size_t eq = arg.find('=', 8);
-    if (!arg.starts_with("--param=") || eq == std::string::npos) {
-      std::fprintf(stderr, "usage: %s [--param NAME=VALUE]... [--tolerance=OPERANDS] [--device=lib:LIBRARY.so | --device=osdi:LIBRARY.osdi]\n", argv[0]);
-      return kRunUsage;
+    if (!arg.starts_with("--param=")) {
+      wrong =
+          "usage: [--param NAME=VALUE]... [--tolerance=OPERANDS] [--device=lib:LIBRARY.so | "
+          "--device=osdi:LIBRARY.osdi]";
+      return false;
     }
-    const char* text = arg.c_str() + eq + 1;
+    const std::string setting = arg.substr(8);
+    const size_t eq = setting.find('=');
+    const char* text = eq == std::string::npos ? "" : setting.c_str() + eq + 1;
     char* end = nullptr;
     const double value = std::strtod(text, &end);
-    if (eq == 8 || end == text || *end != '\0') {   // in the words of vamsc
-      std::fprintf(stderr, "%s: --param expects <name>=<number>, got `%s`\n", argv[0], arg.c_str() + 8);
-      return kRunUsage;
+    if (eq == 0 || end == text || *end != '\0') {  // in the words of vamsc
+      wrong = "--param expects <name>=<number>, got `" + setting + "`";
+      return false;
     }
-    ro.params.emplace_back(arg.substr(8, eq - 8), value);
+    ro.params.emplace_back(setting.substr(0, eq), value);
   }
-  for (uint32_t k = tb->num_set; k-- > 0;) ro.params.insert(ro.params.begin(), {tb->given_names[tb->num_given + k], tb->given_values[tb->num_given + k]});
+  return true;
+}
+
+}  // namespace
+
+// `./model [--param NAME=VALUE]...`: the run of `vamsc --run model.va [--param ...]`.
+// (`--param` of a parameter the structure depends on, to a value it was not built with: refused before the run.)
+extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
+  std::string out, err;
+  int status = 0;
+  sim::streamTranscript(out);
+  RunOptions ro;
+  ro.title = tb->title;
+  // runTimescale, src/run/run.cpp
+  if (tb->time_unit > 0.0) ro.timeUnit = tb->time_unit, ro.timePrecision = tb->time_precision;
+  std::string deviceSpec, wrong;  // --device=lib:PATH | osdi:PATH: the model of a library instead of the program's own
+  if (!readArguments(argc, argv, ro, deviceSpec, wrong)) {
+    std::fprintf(stderr, "%s: %s\n", argv[0], wrong.c_str());
+    return kRunUsage;
+  }
+  for (uint32_t k = tb->num_set; k-- > 0;)
+    ro.params.insert(ro.params.begin(), {tb->given_names[tb->num_given + k], tb->given_values[tb->num_given + k]});
   auto parsed = parseTestbench(tb->text);
-  if (parsed && tb->mixed) std::erase(parsed->unsupported, std::string("discipline-resolution"));   // src/mixed/run.cpp
+  if (parsed && tb->mixed) std::erase(parsed->unsupported, std::string("discipline-resolution"));  // src/mixed/run.cpp
   CompiledDevice own(m, tb);
   // The structures of the module this program holds (`//! psweep` of parameters it depends on).
   std::vector<std::unique_ptr<CompiledDevice>> others;
@@ -610,19 +684,23 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   for (uint32_t i = 0; m->param_info && i < m->num_params; ++i)
     if (m->param_info[i].flags & VAMS_PARAM_STRUCTURE) names.emplace_back(m->param_names[i]);
   StructuredDevice device(names, own, given(tb), [&](const ShapeValues&, std::string& why) -> Device* {
-    return why = "this program does not hold it: the structure is made when the program is built (`vamsc --emit=exe --param NAME=VALUE`, or a `//! psweep` of the values)", nullptr;
+    return why =
+               "this program does not hold it: the structure is made when the program is built (`vamsc --emit=exe "
+               "--param NAME=VALUE`, or a `//! psweep` of the values)",
+           nullptr;
   });
   for (uint32_t k = 0; k < tb->num_structures; ++k) {
     others.push_back(std::make_unique<CompiledDevice>(tb->structure_models[k], tb->structures[k]));
     device.add(given(tb->structures[k]), *others.back());
   }
   if (!parsed) {
-    err += std::string(tb->input) + ":" + std::to_string(parsed.error().line) + ": error: " + parsed.error().message + "\n";
+    err += std::string(tb->input) + ":" + std::to_string(parsed.error().line) + ": error: " + parsed.error().message +
+           "\n";
     status = kRunUsage;
   } else if (std::string why; !holdsFirstCard(device, *parsed, ro, why)) {
     err += why;
     status = kRunUsage;
-  } else if (tb->mixed && !tb->unsupported) {   // runMixed refuses unsupported directives itself
+  } else if (tb->mixed && !tb->unsupported) {  // runMixed refuses unsupported directives itself
     status = runMixedDesign(tb, m, *parsed, ro, deviceSpec, argv[0], out, err);
   } else if (!parsed->unsupported.empty()) {
     status = runUnsupported(err, "directive `//! " + parsed->unsupported[0] + "`");
@@ -645,7 +723,7 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   // As vamsc prints: the transcript to stdout, then (diagnostics + messages) to stderr, with
   // stdio's buffering, so a merged stream interleaves the two as it does for `vamsc --run`.
   if (tb->diagnostics) err.insert(0, tb->diagnostics);
-  sim::flushTranscript();   // the rest of `out`
+  sim::flushTranscript();  // the rest of `out`
   sim::printAll(err, stderr);
   return status;
 }

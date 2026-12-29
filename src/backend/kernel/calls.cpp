@@ -185,7 +185,7 @@ KernelEmitter::ArgList KernelEmitter::argCells(uint32_t i, const std::vector<uin
         integer = std::bit_cast<int64_t>(m.consts[v->a]);
         real = static_cast<double>(integer);
       } else {
-        dynamic = 3;  // runtime/vams_device.c assemble: num[k] holds the bits
+        dynamic = 3;  // runtime/vams_calls.c put_cell: num[k] holds the bits
         if (!nums) nums = buffer(BufNums, x.f64, cells.size(), "nums");
         storeAt(value(i, cells[k]), nums, k);
       }
@@ -325,7 +325,7 @@ void KernelEmitter::callOp(uint32_t i, const ir::Inst& in) {
   }
 }
 
-// $limit in the node form: vams_dev_limit (runtime/vams_device.c) limits the access as
+// $limit in the node form: vams_dev_limit (runtime/vams_limit.c) limits the access as
 // the caller asks (vams_env.lim_flags) and keeps the limited value. Derivatives: along
 // every unknown, the access's (the Jacobian is the one of the limited point, as SPICE
 // devices stamp it); along the call's own column, 1, so that the rows' tangents along it

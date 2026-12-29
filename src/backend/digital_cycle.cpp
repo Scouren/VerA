@@ -1951,7 +1951,7 @@ bool keptNowhere(Design& d, const std::vector<std::unique_ptr<FlowKernel>>& flow
     todo.pop_back();
     for (uint32_t u : d.drivers[o]) {
       if ((d.holds(u) || d.sticks(u)) && !kept.count(u)) return true;
-      d.eachInput(u, read);
+      d.eachNeeded(u, read);
     }
   }
   return false;

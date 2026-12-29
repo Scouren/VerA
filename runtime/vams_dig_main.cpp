@@ -14,7 +14,8 @@ namespace vams::dig {
 // renderCompilationDiagnostics): sorted by place, then by the order they were reported.
 namespace {
 void substitute(std::string& text, char mark, const std::string& with) {
-  for (size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at + with.size())) text.replace(at, 1, with);
+  for (size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at + with.size()))
+    text.replace(at, 1, with);
 }
 }  // namespace
 
@@ -22,7 +23,7 @@ void ProgramKernel::add(uint32_t node, int severity, std::string text) {
   DiagList& list = *diagList;
   if (severity >= 2) {
     ++list.errors;
-    if (info.compiledErrors + list.errors > info.errorLimit) return;   // counted, not stored (DiagSink::commit)
+    if (info.compiledErrors + list.errors > info.errorLimit) return;  // counted, not stored (DiagSink::commit)
   } else if (severity == 1) {
     ++list.warnings;
   }
@@ -40,7 +41,7 @@ void ProgramKernel::add(uint32_t node, int severity, std::string text) {
 void ProgramKernel::report(Severity s, uint32_t node, const std::string& what) {
   auto it = node ? info.diagSites.find(node) : info.diagSites.end();
   const DiagSite& site = it != info.diagSites.end() ? it->second : info.noSite;
-  if (s != Severity::Error && site.warning.empty()) return;   // compiled with -w
+  if (s != Severity::Error && site.warning.empty()) return;  // compiled with -w
   std::string text = s == Severity::Error ? site.error : site.warning;
   substitute(text, '\x01', what);
   add(node, s == Severity::Error ? 2 : 1, std::move(text));
@@ -69,15 +70,19 @@ bool ProgramKernel::printtimescaleName(uint32_t, uint32_t node, uint32_t& found,
 }
 
 // The compiler bound every routine.
-bool ProgramKernel::ensureCompiled(uint32_t routine, uint32_t) { return rrt(routine).compiled; }
+bool ProgramKernel::ensureCompiled(uint32_t routine, uint32_t) {
+  return rrt(routine).compiled;
+}
 
 // A run of a mixed design's digital half starts with its elaboration's diagnostics.
 void ProgramKernel::reportElaboration() {
   for (const CompiledDiag& c : info.compiled) {
     CompiledDiag d = c;
     d.seq = static_cast<uint32_t>(0x40000000u + diagList->diags.size());
-    if (d.severity >= 2) ++diagList->errors;
-    else if (d.severity == 1) ++diagList->warnings;
+    if (d.severity >= 2)
+      ++diagList->errors;
+    else if (d.severity == 1)
+      ++diagList->warnings;
     diagList->diags.push_back(std::move(d));
   }
 }
@@ -109,14 +114,20 @@ std::string renderAll(const ProgramKernel& k) {
   for (const CompiledDiag* d : all) err += d->text;
   uint32_t errors = info.compiledErrors + k.diagList->errors, warnings = info.compiledWarnings + k.diagList->warnings;
   if (errors == 0 && warnings == 0) return err;
-  auto plural = [](uint32_t n, const char* word) { return std::to_string(n) + " " + word + (n == 1 ? "" : "s"); };
+  auto plural = [](uint32_t n, const char* word) {
+    return std::to_string(n) + " " + word + (n == 1 ? "" : "s");
+  };
   if (errors) {
-    err += "error: `" + info.inputName + "`: " + plural(errors, "error") + (warnings ? ", " + plural(warnings, "warning") : "") + "\n";
-    if (info.errorLimit < errors) err += "note: only the first " + std::to_string(info.errorLimit) + " errors are shown (--error-limit)\n";
+    err += "error: `" + info.inputName + "`: " + plural(errors, "error") +
+           (warnings ? ", " + plural(warnings, "warning") : "") + "\n";
+    if (info.errorLimit < errors)
+      err += "note: only the first " + std::to_string(info.errorLimit) + " errors are shown (--error-limit)\n";
     for (const CompiledDiag* d : all)
       if (d->severity >= 2) {
         size_t a = d->text.find('['), b = d->text.find(']');
-        if (a != std::string::npos && b != std::string::npos && b > a) err += "note: run `vamsc --explain " + d->text.substr(a + 1, b - a - 1) + "` for a detailed explanation of the first error\n";
+        if (a != std::string::npos && b != std::string::npos && b > a)
+          err += "note: run `vamsc --explain " + d->text.substr(a + 1, b - a - 1) +
+                 "` for a detailed explanation of the first error\n";
         break;
       }
   } else {
@@ -125,8 +136,10 @@ std::string renderAll(const ProgramKernel& k) {
   return err;
 }
 ProgramKernel* makeKernel(const vd_program* program) {
-  if (program->layout != programLayout()) {   // (linked statically it does not get here: ProgramAbi)
-    std::fputs("vamsc program: compiled for another version of the run-time library (libvamsdig): build both with one vamsc\n", stderr);
+  if (program->layout != programLayout()) {  // (linked statically it does not get here: ProgramAbi)
+    std::fputs(
+        "vamsc program: compiled for another version of the run-time library (libvamsdig): build both with one vamsc\n",
+        stderr);
     return nullptr;
   }
   auto* k = new ProgramKernel;

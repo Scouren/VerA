@@ -259,7 +259,7 @@ void Kernel::runSweep() {
   for (bool first = true; hot.sweepDirty && !finished; first = false) {
     hot.sweepDirty = 0;
     if (!first) statements += 1000;   // a loop without delay that never settles is a runaway
-    if (r.generated && !r.unarmed && objOverrides.empty() && afterForce_.empty()) {
+    if (r.generated && !r.kept && !r.unarmed && objOverrides.empty() && afterForce_.empty()) {
       for (uint32_t i = 0; i < program->numSweeps && !finished; ++i) program->sweeps[i](&hot);
     } else {
       for (size_t w = from; w < r.dirty.size() && !finished; ++w)

@@ -84,8 +84,8 @@ Batch make(const vams_model* m, uint64_t n, uint64_t stride, int round) {
     Instance& x = b.inst[i];
     x.step.abstime = 1e-9, x.step.temperature = 310.0, x.step.analysis = kAnalyses[round % 5],
     x.step.initial_step = round % 2 == 0, x.step.final_step = round % 3 == 0, x.step.iteration = round + 1;
-    if (round >= 2 && i % 11 == 5)
-      x.step.analysis = VAMS_ANALYSIS_IC, x.step.iteration = 9;  // another one than its group
+    // another one than its group
+    if (round >= 2 && i % 11 == 5) x.step.analysis = VAMS_ANALYSIS_IC, x.step.iteration = 9;
     x.ctx = vams_ctx_new();
     vams_ctx_set_simparam(x.ctx, {"gmin", 4}, 1e-9);
     if (round != 1) vams_ctx_set_simparam(x.ctx, {"needed", 6}, i % 17 == 3 ? 5.0 : 7.0);
@@ -163,7 +163,8 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
   cpus.push_back("x86-64");
   if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) cpus.push_back("x86-64-v3");
 #endif
-  std::vector<std::pair<bool, std::string>> ways;  // loop: one instance after the other, the batch of what has no lanes
+  // loop: one instance after the other, the batch of what has no lanes
+  std::vector<std::pair<bool, std::string>> ways;
   for (bool loop : {false, true})
     for (const std::string& cpu : cpus) ways.emplace_back(loop, cpu);
   for (const auto& [loop, cpu] : ways)

@@ -129,6 +129,11 @@ LLVMValueRef Registry::testbench(const TestbenchEmbed& tb) {
   d.numbers.num_charges = static_cast<uint32_t>(tb.charges.size());
   d.address(&vams_testbench::charge_sites, x.table(sites, ".charge_sites", 4));
   d.address(&vams_testbench::charge_abstol, x.table(tolerances, ".charge_abstol", 8));
+  if (tb.abstol.size() >= kPointCells) {
+    LLVMValueRef cells = LLVMAddGlobal(x.mod, x.i32, (top + tb.suffix + "_point_cells").c_str());
+    LLVMSetVisibility(cells, LLVMHiddenVisibility);
+    d.address(&vams_testbench::jacobian_cells, cells);
+  }
   return d.value(x);
 }
 

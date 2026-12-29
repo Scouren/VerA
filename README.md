@@ -926,7 +926,7 @@ The ABI and the device contract are one header, `runtime/vams_model.h` (`vams_mo
 `vams_contract`, `vams_env`, `vams_digital`, `vams_mixed`).
 
 1. The member in `vams_model.h` (`EXTEND(abi)`), and its mirror in `emitDescriptor`
-   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (18 today), and
+   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (20 today), and
    for a change of the contract's meaning `VAMS_CONTRACT_VERSION` (a host accepts a model
    only if that string matches exactly; it reads `vamsc-contract-0.18.0` today).
 2. A contract function: `runtime/vams_device.c` (written once for every model;
@@ -1143,7 +1143,7 @@ executable entry, and `tools/conformance/known_via_exe.txt` has none.
 ### Contract library (`--emit=shared`, `--emit=lib`)
 
 The device contract is VerA's, as C data and function pointers: `runtime/vams_model.h`
-(`VAMS_ABI_VERSION` 18, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.18.0"`; a host accepts
+(`VAMS_ABI_VERSION` 20, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.20.0"`; a host accepts
 a model only if the version string matches exactly). A library exports one
 `vams_model_<module>` descriptor per model and the table `vams_models`; the contract's
 functions are written once in `runtime/vams_device.c` (`libvamsdev.a`).
@@ -1866,8 +1866,8 @@ run and the benchmark. `tests/README.md` describes every suite, how to write eac
 test, `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (239 unit tests, 553 data-driven
-tests, `--exe-vs-run`: 545 programs and libraries print what `--run` prints, 0 differ, 17 known differences, 47 only compile; the RTLIL
+**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (243 unit tests, 583 data-driven
+tests, `--exe-vs-run`: 604 programs and libraries print what `--run` prints, 0 differ, 17 known differences, 47 only compile; the RTLIL
 checker, eight kinds of random digital designs, ngspice against closed forms, the speed gate) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
 `./check.sh --dev`, which adds the programs of `tests/lrm` (589 cases, each with an expected
 value from the standard or a closed form) through every route, the RTLIL checker, the digital fuzzer

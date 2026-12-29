@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Published compact models through vamsc, OpenVAF-reloaded and ngspice.
 
-    tools/real_models.py --vamsc build/vamsc --ext /home/claude/ext --openvaf-src <checkout>
+    tools/real_models.py --vamsc build/vamsc --ext <programs> --openvaf-src <checkout>
                          [--models psp103,bsim4] [--stages compile,devices,ngspice] [--tsv FILE] [--keep DIR]
 
 Three stages, each skipped where its programs are missing:
@@ -323,8 +323,8 @@ def table(paths):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--vamsc", default=os.path.join(ROOT, "build", "vamsc"))
-    ap.add_argument("--ext", default="/home/claude/ext", help="directory with openvaf04/, openvaf05/, ngspice/, ngspice-47/")
-    ap.add_argument("--openvaf-src", default="/home/claude/openvaf/openvaf-reloaded")
+    ap.add_argument("--ext", help="a directory with openvaf04/, openvaf05/, ngspice/ and ngspice-47/")
+    ap.add_argument("--openvaf-src", help="a checkout of OpenVAF-reloaded: its integration_tests/ has the models")
     ap.add_argument("--reference", default="05", choices=["04", "05"], help="which openvaf-r")
     ap.add_argument("--models", default="")
     ap.add_argument("--stages", default="compile,devices,ngspice")
@@ -337,6 +337,8 @@ def main():
     a = ap.parse_args()
     if a.from_tsv:
         return table(a.from_tsv)
+    if not a.ext or not a.openvaf_src:
+        ap.error("--ext and --openvaf-src are needed")
     keep = a.keep or os.path.join(a.ext, "rm")
     ours, theirs, work = os.path.join(keep, "ours"), os.path.join(keep, "v" + a.reference), os.path.join(keep, "work")
     theirs += "r"   # r: of the rewritten sources

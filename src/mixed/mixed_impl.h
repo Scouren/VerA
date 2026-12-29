@@ -67,7 +67,7 @@ class Rewriter {
     synth_ += '\n';
     return Tok{kind, true, off};
   }
-  Tok ident(std::string_view text) { return tok(TK::Identifier, text); }
+  Tok ident(std::string_view name);   // escaped if it has to be (`a+b$mxa`)
   Tok punct(TK kind) { return tok(kind, info(kind).spelling); }
   Tok kw(TK kind) { return tok(kind, info(kind).spelling); }
   Tok intLit(int64_t v) { return tok(TK::IntLiteral, std::to_string(v)); }

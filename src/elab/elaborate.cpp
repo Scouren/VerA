@@ -684,6 +684,7 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
 uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
   uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
   scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(moduleNode)));
+  scopes[scope].instNode = instNode;
   scopes[scope].library = moduleLibrary.count(moduleNode) ? moduleLibrary[moduleNode] : strings.intern("work");
   scopes[scope].config = pendingConfig;
   scopes[scope].configPath = std::move(pendingConfigPath);
@@ -1957,7 +1958,6 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
         if (!bind(elemName, b, cell)) return;
         pendingArrayCount = n;
         uint32_t child = instantiateModule(cell.module, elemName, scope, b, overrides, scope);
-        scopes[child].instNode = b;
         scopes[child].instanceOf = node;
         scopes[child].arrayIndex = index;
         scopes[child].arrayCount = n;
@@ -1972,7 +1972,6 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
     }
     if (!configured && !bind(instName, b, cell)) return;
     uint32_t child = instantiateModule(cell.module, instName, scope, b, overrides, scope);
-    scopes[child].instNode = b;
     scopes[child].instanceOf = node;
     addItem(Item::ModuleInstance, scope, b, child);
   }

@@ -276,7 +276,7 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
       if (a == b) return a;
       break;
     case AOp::Select: {
-      if (ca) return x != 0.0 ? b : c;
+      if (ca) return (m_.body.insts[a].type == Type::Long ? longOf(x) != 0 : x != 0.0) ? b : c;
       if (b == c) return b;
       double arm = 0;
       if (type == Type::Integer) {   // logic written as a choice (what if-conversion makes of && and ||)
@@ -288,7 +288,10 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
     case AOp::Call: {
       Builtin bi = static_cast<Builtin>(a);
       double p = 0, q = 0;
-      if (info(bi).cls == BuiltinClass::Math && isConst(b, &p) && (c == kNone32 || isConst(c, &q))) return constant(evalBuiltin(bi, p, q), type);
+      if (info(bi).cls == BuiltinClass::Math && isConst(b, &p) && (c == kNone32 || isConst(c, &q))) {
+        const double v = evalBuiltin(bi, p, q);
+        return constant(type == Type::Integer ? wrapInt32(std::trunc(v)) : v, type);   // as AmirMachine: abs(-2147483648) is itself
+      }
       break;
     }
     case AOp::Ddt:

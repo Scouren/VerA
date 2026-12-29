@@ -144,6 +144,12 @@ struct AmirMachine::Impl {
   }
   static Span both(Span x, Span y) { return x.lo == x.hi ? y : y.lo == y.hi ? x : Span{std::min(x.lo, y.lo), std::max(x.hi, y.hi)}; }
 
+  // Whether value `id` is not 0. The bits of a 64-bit integer are no number: those of 1 << 63 are -0.0.
+  bool truth(uint32_t id) const {
+    const double v = self.val_[id];
+    return m.body.insts[id].type == Type::Long ? longOf(v) != 0 : v != 0.0;
+  }
+
   // The arguments of a task or function call: the `arg` cells of its list, in order.
   void collectArgs(uint32_t list, std::vector<uint32_t>& cells) const {
     cells.clear();
@@ -398,7 +404,7 @@ struct AmirMachine::Impl {
         switch (op) {
           case AOp::Phi: break;   // handled above
           case AOp::Br: next = inst.a; break;
-          case AOp::CondBr: next = val[inst.a] != 0.0 ? inst.b : inst.c; break;
+          case AOp::CondBr: next = truth(inst.a) ? inst.b : inst.c; break;
           case AOp::Ret: finishRun(); return;
           case AOp::Const: val[i] = m.consts[inst.a]; break;
           case AOp::Param:
@@ -443,7 +449,7 @@ struct AmirMachine::Impl {
             }
             break;
           case AOp::Select: {
-            uint32_t chosen = val[inst.a] != 0.0 ? inst.b : inst.c;
+            uint32_t chosen = truth(inst.a) ? inst.b : inst.c;
             val[i] = val[chosen];
             lin(i, chosen, 1.0);
             break;

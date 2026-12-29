@@ -3272,9 +3272,9 @@ class CfgFn {
     return LLVMBuildCall2(b, LLVMFunctionType(x.i64, &param, 1, 0), f, &v, 1, "");
   }
 
-  // realToInt32: rounded half away from zero, saturating, NaN 0 (as a double).
+  // realToInt32: rounded half away from zero, saturating, NaN 0 (as a double). An integer has no -0, which -0.3 rounds to.
   LLVMValueRef realToInt32(LLVMValueRef v) {
-    LLVMValueRef r = intrinsic("llvm.round", v);
+    LLVMValueRef r = LLVMBuildFAdd(b, intrinsic("llvm.round", v), zero, "");
     r = select(LLVMBuildFCmp(b, LLVMRealUNO, r, r, ""), zero, r);
     return select(less(r, c(-2147483648.0)), c(-2147483648.0), select(greater(r, c(2147483647.0)), c(2147483647.0), r));
   }

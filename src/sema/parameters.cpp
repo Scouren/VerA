@@ -194,9 +194,12 @@ void Analyzer::declareParam(NodeId n, TK typeTok) {
       ArrayVal a = arrayValue(v.init(), c);
       if (fitArray(a, p.type, shapeOf(p.dims), v.init(), "parameter array `" + str(p.name) + "`")) {
         p.elems.assign(a.elems.begin(), a.elems.end());
-        for (HExprId e : p.elems) {
+        for (HExprId& e : p.elems) {
           ConstValue ev;
           p.values.push_back(constValue(e, ev) ? convertConst(ev, p.type) : ConstValue{});
+          // An element is an integer, not the literal that gives it: 32'hFFFFFFFF is -1 (IEEE 1364 3.9).
+          if (p.values.back().type == Type::Integer && !usesParam(e))
+            e = intImm(static_cast<int32_t>(p.values.back().i), m_.nodeOf(e));
         }
         p.value = p.values.empty() ? ConstValue{} : p.values[0];
       } else {

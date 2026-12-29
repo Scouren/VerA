@@ -35,7 +35,8 @@ double backwardError(const System& s, const std::vector<double>& x, const std::v
   for (double v : x) big = std::max(big, std::fabs(v));
   for (uint32_t r = 0; r < s.n; ++r) {
     double sum = -b[r], size = std::fabs(b[r]);
-    for (uint32_t c = 0; c < s.n; ++c) sum += s.a[size_t(r) * s.n + c] * x[c], size += std::fabs(s.a[size_t(r) * s.n + c]) * big;
+    for (uint32_t c = 0; c < s.n; ++c)
+      sum += s.a[size_t(r) * s.n + c] * x[c], size += std::fabs(s.a[size_t(r) * s.n + c]) * big;
     if (size > 0.0) worst = std::max(worst, std::fabs(sum) / size);
   }
   return worst;
@@ -44,18 +45,21 @@ double backwardError(const System& s, const std::vector<double>& x, const std::v
 
 TEST(sparse_solutions_solve_their_systems) {
   std::mt19937_64 gen(1);
-  auto real = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(gen); };
+  auto real = [&](double lo, double hi) {
+    return std::uniform_real_distribution<double>(lo, hi)(gen);
+  };
   for (uint32_t n : {1u, 2u, 3u, 7u, 20u, 60u, 150u})
     for (int round = 0; round < 10; ++round) {
-      System s(n);   // a random net of conductances over nine decades, and flow unknowns of sources
+      System s(n);  // a random net of conductances over nine decades, and flow unknowns of sources
       const uint32_t nodes = n < 4 ? n : n - n / 5;
       for (uint32_t i = 0; i < nodes; ++i) s.at(i, i) += std::pow(10.0, real(-9, -3));
-      for (uint32_t i = 1; i < nodes; ++i) s.conductance(i, static_cast<uint32_t>(gen() % i), std::pow(10.0, real(-9, 0)));
+      for (uint32_t i = 1; i < nodes; ++i)
+        s.conductance(i, static_cast<uint32_t>(gen() % i), std::pow(10.0, real(-9, 0)));
       for (uint32_t k = nodes; k < n; ++k) s.at(k - nodes, k) = s.at(k, k - nodes) = 1.0;
       LinearSolver solver;
       const std::vector<uint32_t> index = all(n);
       solver.select(index, n);
-      for (int step = 0; step < 4; ++step) {   // the same pattern, other numbers
+      for (int step = 0; step < 4; ++step) {  // the same pattern, other numbers
         std::vector<double> b(n);
         for (double& v : b) v = real(-1, 1);
         std::vector<double> x = b;
@@ -92,7 +96,7 @@ TEST(sparse_order_follows_the_numbers_and_the_pattern) {
   s.at(2, 0) = 5.0;
   solve();
   CHECK_EQ(solver.counts().analyses, before + 1);
-  s.at(2, 0) = 0.0;   // the pattern keeps it
+  s.at(2, 0) = 0.0;  // the pattern keeps it
   solve();
   CHECK_EQ(solver.counts().analyses, before + 1);
   CHECK_EQ(solver.counts().dense, 0u);
@@ -104,8 +108,8 @@ TEST(systems_without_a_clear_solution_are_solved_densely) {
     System s(4);
     s.conductance(0, 1, 1e-3), s.conductance(1, 2, 2e-3);
     s.at(3, 3) = 1.0;
-    if (kind == 1) s.at(0, 0) += 1e-15;            // floating but for rounding
-    if (kind == 2) s.at(3, 3) = 0.0;               // an equation of nothing
+    if (kind == 1) s.at(0, 0) += 1e-15;  // floating but for rounding
+    if (kind == 2) s.at(3, 3) = 0.0;     // an equation of nothing
     if (kind == 3) s.at(0, 0) = INFINITY;
     if (kind == 4) s.at(2, 1) = NAN;
     LinearSolver solver;
@@ -129,7 +133,7 @@ TEST(a_system_is_a_selection_of_rows_and_columns) {
   const std::vector<uint32_t> index{1, 2};
   solver.select(index, 4);
   for (int k = 0; k < 3; ++k) {
-    std::vector<double> x{3.0, 0.0};   // [2 -1; -1 2] x = (3, 0)
+    std::vector<double> x{3.0, 0.0};  // [2 -1; -1 2] x = (3, 0)
     solver.solve(s.a, scanMatrix(s.a), x);
     CHECK(std::fabs(x[0] - 2.0) < 1e-15 && std::fabs(x[1] - 1.0) < 1e-15);
   }
@@ -139,7 +143,7 @@ TEST(a_system_is_a_selection_of_rows_and_columns) {
 // An unknown without an equation, and nothing that names it (a ground net): it stays where it is.
 TEST(empty_equations_are_left_out) {
   System s(4);
-  s.conductance(0, 2, 1.0), s.at(0, 0) += 1.0, s.at(3, 3) = 2.0;   // nothing in row and column 1
+  s.conductance(0, 2, 1.0), s.at(0, 0) += 1.0, s.at(3, 3) = 2.0;  // nothing in row and column 1
   LinearSolver solver;
   const std::vector<uint32_t> index = all(4);
   solver.select(index, 4);
@@ -147,7 +151,7 @@ TEST(empty_equations_are_left_out) {
   CHECK_EQ(solver.solve(s.a, scanMatrix(s.a), x).excess, 0.0);
   CHECK_EQ(solver.counts().sparse, 1u);
   CHECK(std::fabs(x[0] - 2.0) < 1e-15 && x[1] == 0.0 && std::fabs(x[2] - 3.0) < 1e-15 && x[3] == 2.0);
-  x = {1.0, 5.0, 1.0, 4.0};   // 0 = 5
+  x = {1.0, 5.0, 1.0, 4.0};  // 0 = 5
   const Contradiction left = solver.solve(s.a, scanMatrix(s.a), x);
   CHECK_EQ(solver.counts().dense, 1u);
   CHECK_EQ(left.equation, 1u);

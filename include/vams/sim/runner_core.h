@@ -26,14 +26,15 @@ struct RunnerCore {
   const Testbench& tb;
   std::string& out;
   std::string& err;
-  RunnerCore(Device& d, const RunOptions& o, const Testbench& t, std::string& outText, std::string& errText) : device(d), options(o), tb(t), out(outText), err(errText) {}
+  RunnerCore(Device& d, const RunOptions& o, const Testbench& t, std::string& outText, std::string& errText)
+      : device(d), options(o), tb(t), out(outText), err(errText) {}
 
-  std::string module;                   // the device's module name
+  std::string module;  // the device's module name
   std::span<const DeviceUnknown> unknowns;
   std::vector<double> x;
-  std::vector<uint8_t> fixed;           // per unknown: a directive holds it
+  std::vector<uint8_t> fixed;  // per unknown: a directive holds it
   int status = kRunOk;
-  uint32_t solves = 0;                  // counts points, for `--- point N ---`
+  uint32_t solves = 0;  // counts points, for `--- point N ---`
   bool stopRun = false;
 
   void start() {
@@ -62,8 +63,11 @@ struct RunnerCore {
           if (unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == u.a) return index = k, true;
         return why = "module `" + module + "` has no net `" + u.a + "`", false;
       case TbUnknown::Flow: {
-        std::string a = u.a == "gnd" && !hasNet(u.a) ? std::string() : u.a, b = u.b == "gnd" && !hasNet(u.b) ? std::string() : u.b;   // `gnd`: ground
-        if ((!a.empty() && !hasNet(a)) || (!b.empty() && !hasNet(b))) return why = "module `" + module + "` has no net `" + (!a.empty() && !hasNet(a) ? a : b) + "`", false;
+        // `gnd`: ground
+        std::string a = u.a == "gnd" && !hasNet(u.a) ? std::string() : u.a,
+                    b = u.b == "gnd" && !hasNet(u.b) ? std::string() : u.b;
+        if ((!a.empty() && !hasNet(a)) || (!b.empty() && !hasNet(b)))
+          return why = "module `" + module + "` has no net `" + (!a.empty() && !hasNet(a) ? a : b) + "`", false;
         for (size_t k = 0; k < unknowns.size(); ++k) {
           const DeviceUnknown& f = unknowns[k];
           if (f.kind != DeviceUnknown::Flow) continue;
@@ -89,11 +93,14 @@ struct RunnerCore {
   };
   int hold(const std::vector<TbBinding>& from, std::vector<Held>& to, bool portFlows) {
     for (const TbBinding& b : from) {
-      if (!portFlows && b.unknown.kind == TbUnknown::PortFlow) return runUnsupported(err, "port flow " + b.unknown.text);
+      if (!portFlows && b.unknown.kind == TbUnknown::PortFlow)
+        return runUnsupported(err, "port flow " + b.unknown.text);
       size_t index;
       double sign;
       std::string why;
-      if (!resolve(b.unknown, index, sign, why)) return b.unknown.kind == TbUnknown::PortFlow ? runUnsupported(err, why) : usage("line " + std::to_string(b.line) + ": " + why);
+      if (!resolve(b.unknown, index, sign, why))
+        return b.unknown.kind == TbUnknown::PortFlow ? runUnsupported(err, why)
+                                                     : usage("line " + std::to_string(b.line) + ": " + why);
       to.push_back(Held{index, sign, &b});
       fixed[index] = 1;
     }
@@ -104,12 +111,14 @@ struct RunnerCore {
   // points (a short list holds its last value). At a declared time the value is that of the
   // segment that ends there, exactly.
   std::vector<Held> biases, waves;
-  std::vector<double> times;   // the declared points
-  size_t segment = 1;          // the first of them, from the second on, that is not before the last t (times.size(): none)
+  std::vector<double> times;  // the declared points
+  // the first of them, from the second on, that is not before the last t (times.size(): none)
+  size_t segment = 1;
   void findSegment(double t) {
     const size_t n = times.size();
-    if (segment > 1 && t <= times[segment - 1])   // back: a rejected step, a new analysis
-      segment = static_cast<size_t>(std::lower_bound(times.begin() + 1, times.begin() + static_cast<std::ptrdiff_t>(segment), t) - times.begin());
+    if (segment > 1 && t <= times[segment - 1])  // back: a rejected step, a new analysis
+      segment = static_cast<size_t>(
+          std::lower_bound(times.begin() + 1, times.begin() + static_cast<std::ptrdiff_t>(segment), t) - times.begin());
     while (segment < n && times[segment] < t) ++segment;
   }
   void applyWaves(double t) {
@@ -137,8 +146,12 @@ struct RunnerCore {
     if (s >= n || times[s] != t) return false;
     for (const Held& h : waves) {
       const std::vector<double>& v = h.binding->values;
-      auto value = [&](size_t k) { return v[std::min(k, v.size() - 1)]; };
-      if (s + 1 == n || (value(s) - value(s - 1)) * (times[s + 1] - t) != (value(s + 1) - value(s)) * (t - times[s - 1])) return true;
+      auto value = [&](size_t k) {
+        return v[std::min(k, v.size() - 1)];
+      };
+      if (s + 1 == n ||
+          (value(s) - value(s - 1)) * (times[s + 1] - t) != (value(s + 1) - value(s)) * (t - times[s - 1]))
+        return true;
     }
     return false;
   }
@@ -158,23 +171,24 @@ struct RunnerCore {
   // Parameter values: defaults, then `//! param`, then the current psweep values, then --param.
   bool card(const std::vector<std::pair<std::string, double>>& psweep) {
     std::vector<ParamSetting> settings;
-    std::vector<std::pair<std::string, std::string>> setNames;   // (parameter, as written)
+    std::vector<std::pair<std::string, std::string>> setNames;  // (parameter, as written)
     auto set = [&](const std::string& name, double v) -> bool {
       for (const DeviceParam& dp : device.params())
         if (dp.name == name) {
           ParamSetting ps;
-          ps.name = dp.aliasOf.empty() ? name : dp.aliasOf;   // an alias sets its parameter (LRM 3.4.7)
+          ps.name = dp.aliasOf.empty() ? name : dp.aliasOf;  // an alias sets its parameter (LRM 3.4.7)
           ps.value = v;
           for (const auto& [param, written] : setNames)
             if (param == ps.name && written != name) {
-              err += "vamsc: --run: parameter `" + ps.name + "` of module `" + module + "` is given twice, as `" + written + "` and as `" + name + "`\n";
+              err += "vamsc: --run: parameter `" + ps.name + "` of module `" + module + "` is given twice, as `" +
+                     written + "` and as `" + name + "`\n";
               return false;
             }
           setNames.emplace_back(ps.name, name);
           settings.push_back(std::move(ps));
           return true;
         }
-      if (isSimParamOverride(name)) return true;   // a simulator option (publishSimParams)
+      if (isSimParamOverride(name)) return true;  // a simulator option (publishSimParams)
       err += "vamsc: --run: module `" + module + "` has no parameter `" + name + "`\n";
       return false;
     };
@@ -196,21 +210,21 @@ struct RunnerCore {
   // ---- one point ------------------------------------------------------------------------------
   struct PointInfo {
     double time = 0.0;
-    double dt = 0.0;     // since the last accepted point
-    double step = 0.0;   // what the operators integrate over: `dt`, or the restart from a left limit (mixed_runner.cpp)
-    double integral = 0.0, eventTol = 0.0;   // under step control: DevicePoint::dtInt, eventTol, afresh
+    double dt = 0.0;    // since the last accepted point
+    double step = 0.0;  // what the operators integrate over: `dt`, or the restart from a left limit (mixed_runner.cpp)
+    double integral = 0.0, eventTol = 0.0;  // under step control: DevicePoint::dtInt, eventTol, afresh
     bool afresh = false;
     AnalysisKind analysis = AnalysisKind::Dc;
     bool initialStep = false, finalStep = false;
-    int iteration = 0;   // the Newton iteration, from 1 ($simparam("iteration"))
-    TimeText at;         // what a report names: "t = 1e-09" on a time grid, else empty
+    int iteration = 0;  // the Newton iteration, from 1 ($simparam("iteration"))
+    TimeText at;        // what a report names: "t = 1e-09" on a time grid, else empty
     void since(double d) { dt = step = d; }
   };
-  std::string swept;     // what a report names in a dc sweep: "drive = 1.375", else empty
+  std::string swept;  // what a report names in a dc sweep: "drive = 1.375", else empty
 
   [[gnu::always_inline]] void evalAt(const PointInfo& pi, DeviceResult& r) {
     DevicePoint p;
-    p.reportAt = {pi.at.size ? pi.at.text : swept.data(), pi.at.size + swept.size()};   // one of the two is empty
+    p.reportAt = {pi.at.size ? pi.at.text : swept.data(), pi.at.size + swept.size()};  // one of the two is empty
     p.x = x;
     p.temperature = tb.temperature;
     p.abstime = pi.time;
@@ -225,7 +239,8 @@ struct RunnerCore {
     p.tangents = true;
     p.iteration = pi.iteration;
     device.eval(p, r);
-    if (shunt > 0.0) [[unlikely]] addShunt(r);
+    if (shunt > 0.0) [[unlikely]]
+      addShunt(r);
   }
 
   // While an operating point is approached (gminSteps, pseudoTransient): a conductance from every node
@@ -269,24 +284,25 @@ struct RunnerCore {
   }
 
   // The solution at a point: Newton's method on the unknowns that no directive holds, and for an operating
-  // point it does not find the two ways below. Returns false (with the message printed) if all fail. `r` is the evaluation at the solution.
-  // $fatal at an iterate ends the run, a solution or not (LRM 9.7.3).
-  // The equations hold, not only the last step was small (LRM 8.3.3): what a free row is off by is
-  // explained by errors of the unknowns within their tolerances. Where the Jacobian vanishes (a
-  // saturated tanh) the step is 0 or endless and says nothing. The equation of an unknown
-  // without a potential is no equation.
-  size_t unsatisfied = 0;   // the row that is not
+  // point it does not find the two ways below. Returns false (with the message printed) if all fail. `r` is the
+  // evaluation at the solution. $fatal at an iterate ends the run, a solution or not (LRM 9.7.3). The equations hold,
+  // not only the last step was small (LRM 8.3.3): what a free row is off by is explained by errors of the unknowns
+  // within their tolerances. Where the Jacobian vanishes (a saturated tanh) the step is 0 or endless and says nothing.
+  // The equation of an unknown without a potential is no equation.
+  size_t unsatisfied = 0;  // the row that is not
   bool satisfied(const DeviceResult& r) {
     const size_t nU = unknowns.size();
     const DeviceUnknown* const u = unknowns.data();
     for (uint32_t i : freeIdx) {
       const double* row = r.jacobian.data() + i * nU;
       const double off = std::fabs(r.residual[i]);
-      if (off <= std::fabs(row[i]) * u[i].abstol) [[likely]] continue;   // its own unknown explains it
+      if (off <= std::fabs(row[i]) * u[i].abstol) [[likely]]
+        continue;  // its own unknown explains it
       if (std::isinf(u[i].abstol)) continue;
       double sum = 0.0;
       for (size_t j = 0; j < nU; ++j)
-        if (row[j] != 0.0 && !std::isinf(u[j].abstol)) sum += std::fabs(row[j]) * (u[j].abstol + 1e-6 * std::fabs(x[j]));
+        if (row[j] != 0.0 && !std::isinf(u[j].abstol))
+          sum += std::fabs(row[j]) * (u[j].abstol + 1e-6 * std::fabs(x[j]));
       if (!(off <= sum)) return unsatisfied = i, false;
     }
     return true;
@@ -302,12 +318,12 @@ struct RunnerCore {
     return there.jacobian == r.jacobian;
   }
 
-  int iterations = 0;              // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
-  std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
-  std::vector<double> b;           // the Newton step
-  std::vector<double> good;        // the last iterate with a usable residual
+  int iterations = 0;             // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
+  std::vector<uint32_t> freeIdx;  // the unknowns no directive holds
+  std::vector<double> b;          // the Newton step
+  std::vector<double> good;       // the last iterate with a usable residual
   LinearSolver solver;
-  void allHeld() {   // once the directives that hold unknowns are read
+  void allHeld() {  // once the directives that hold unknowns are read
     freeIdx.clear();
     for (uint32_t i = 0; i < x.size(); ++i)
       if (!fixed[i]) freeIdx.push_back(i);
@@ -323,8 +339,9 @@ struct RunnerCore {
     }
     return found == Found::Yes;
   }
-  double stepTol = 1e-12;   // of Newton's last step, relative to the unknown
-  enum class Found : uint8_t { Yes, No, Failed };   // No: `trouble` says why; Failed: the run ends (status set, the message printed)
+  double stepTol = 1e-12;  // of Newton's last step, relative to the unknown
+  // No: `trouble` says why; Failed: the run ends (status set, the message printed)
+  enum class Found : uint8_t { Yes, No, Failed };
   std::string trouble;
   Found solve(PointInfo& pi, DeviceResult& r) {
     if (!tb.solve || freeIdx.empty()) {
@@ -343,9 +360,11 @@ struct RunnerCore {
         x = guess;
         const bool near = gmin ? gminSteps(pi, r) : pseudoTransient(pi, r);
         shunt = 0.0;
-        solver.forget();   // the entries of the shunts
-        if (near) found = iterate(pi, r, 100);
-        else if (status != kRunOk) found = Found::Failed;
+        solver.forget();  // the entries of the shunts
+        if (near)
+          found = iterate(pi, r, 100);
+        else if (status != kRunOk)
+          found = Found::Failed;
       }
       if (found == Found::No) trouble = why;
     }
@@ -411,7 +430,7 @@ struct RunnerCore {
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
       pi.iteration = ++iterations;
       evalAt(pi, r);
-      if (!fatalAtIteration(r)) return Found::Failed;   // the iterate's output goes with it, $debug's too
+      if (!fatalAtIteration(r)) return Found::Failed;  // the iterate's output goes with it, $debug's too
       out += r.debugText;
       if (!usable(r)) return Found::Failed;
       // A step that makes the residual non-finite, or a million times larger than at the
@@ -431,7 +450,8 @@ struct RunnerCore {
       }
       if (!ok) ok = finite(r.residual) && jacobian.finite;
       if (!ok) {
-        trouble = r.failure.empty() ? "error: the residual of module `" + module + "` is not finite at this point\n" : "error: " + r.failure + "\n";
+        trouble = r.failure.empty() ? "error: the residual of module `" + module + "` is not finite at this point\n"
+                                    : "error: " + r.failure + "\n";
         return Found::No;
       }
       good = x;
@@ -448,13 +468,14 @@ struct RunnerCore {
         if (!(std::fabs(b[j]) <= tol)) converged = false;
         if (ratio > worstRatio || !std::isfinite(b[j])) worstRatio = ratio, worst = i;
       }
-      bool still = true;   // the iterate still moves
-      for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];   // the update is always taken
+      bool still = true;                                     // the iterate still moves
+      for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];  // the update is always taken
       if (converged && !r.limited && !r.vetoed) {
         double size = 0.0;
         for (double v : x) size = std::max(size, std::fabs(v));
         if (left.significant(size) && shunt == 0.0 && linear(pi, r)) {
-          out += "error: the equations of module `" + module + "` have no solution at this point: the one of `" + unknowns[freeIdx[left.equation]].name +
+          out += "error: the equations of module `" + module + "` have no solution at this point: the one of `" +
+                 unknowns[freeIdx[left.equation]].name +
                  "` contradicts the others (a loop of potential sources, or a flow that has nowhere to go)\n";
           status = kRunFailed;
           return Found::Failed;
@@ -470,8 +491,11 @@ struct RunnerCore {
         }
       }
       if (iteration + 1 == kMaxIterations) {
-        trouble = options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: " +
-               (still ? "x[" + unknowns[worst].name + "] still moving\n" : "the equation of `" + unknowns[unsatisfied].name + "` is off by " + sci(r.residual[unsatisfied]) + "\n");
+        trouble = options.title + ": did not converge after " + std::to_string(kMaxIterations) +
+                  " Newton iterations: " +
+                  (still ? "x[" + unknowns[worst].name + "] still moving\n"
+                         : "the equation of `" + unknowns[unsatisfied].name + "` is off by " +
+                               sci(r.residual[unsatisfied]) + "\n");
         return Found::No;
       }
     }
@@ -498,7 +522,9 @@ struct RunnerCore {
       out += "  res[" + unknowns[i].name + "] = " + sci(r.residual[i]) + "\n";
       if (r.jacobian.size() == nU * nU)
         for (size_t j = 0; j < nU; ++j)
-          if (r.jacobian[i * nU + j] != 0.0) out += "    d res[" + unknowns[i].name + "]/d x[" + unknowns[j].name + "] = " + sci(r.jacobian[i * nU + j]) + "\n";
+          if (r.jacobian[i * nU + j] != 0.0)
+            out += "    d res[" + unknowns[i].name + "]/d x[" + unknowns[j].name +
+                   "] = " + sci(r.jacobian[i * nU + j]) + "\n";
     }
   }
 
@@ -510,8 +536,9 @@ struct RunnerCore {
   int controlSteps() {
     stepOptions = tb.step;
     std::string why;
-    if (!options.tolerance.empty() && !parseTolerance(options.tolerance, stepOptions, why)) return usage("--tolerance: " + why);
-    if (stepOptions.on && times.size() < 2) stepOptions.on = false;   // no transient
+    if (!options.tolerance.empty() && !parseTolerance(options.tolerance, stepOptions, why))
+      return usage("--tolerance: " + why);
+    if (stepOptions.on && times.size() < 2) stepOptions.on = false;  // no transient
     if (stepOptions.on && !tb.solve) return usage("`//! tolerance` needs `//! solve`");
     if (stepOptions.on && !device.chargeSites(chargeSites, why)) return runUnsupported(err, why);
     return kRunOk;
@@ -521,7 +548,7 @@ struct RunnerCore {
   double lastTime = 0.0, nextBreak = INFINITY, nextBound = INFINITY;
   std::vector<double> xLast, xBefore;
   double timeBefore = 0.0;
-  double event = NAN;   // where the next point must be: an event was located there
+  double event = NAN;  // where the next point must be: an event was located there
 
   double nextStop(double end) const { return nextBreak > lastTime + 1e-12 * end && nextBreak < end ? nextBreak : end; }
   // After a discontinuity: the charges and slopes just behind it, from solutions that are no points of
@@ -556,17 +583,19 @@ struct RunnerCore {
     pi.eventTol = control.reltol() * pi.dt;
     device.chargeHistory(control.history());
     if (control.smooth())
-      for (const double ahead = pi.dt / (lastTime - timeBefore); uint32_t i : freeIdx) x[i] = xLast[i] + (xLast[i] - xBefore[i]) * ahead;
+      for (const double ahead = pi.dt / (lastTime - timeBefore); uint32_t i : freeIdx)
+        x[i] = xLast[i] + (xLast[i] - xBefore[i]) * ahead;
   }
   void dropPoint() {
     x = xLast;
     event = NAN;
   }
-  bool shorterStep(const PointInfo& pi) {   // where the last one had no solution
+  bool shorterStep(const PointInfo& pi) {  // where the last one had no solution
     dropPoint();
     control.failed();
     if (!control.tooShort()) return true;
-    out += trouble + "error: at t = " + formatShortest(lastTime) + " no step is short enough (down to " + sci(pi.dt) + ")\n";
+    out += trouble + "error: at t = " + formatShortest(lastTime) + " no step is short enough (down to " + sci(pi.dt) +
+           ")\n";
     status = kRunFailed;
     return false;
   }

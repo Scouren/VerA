@@ -21,11 +21,17 @@ LogicVec bits(std::string_view s) {
   }
   return v;
 }
-std::string str(const LogicVec& v) { return lv::toBinary(v); }
-std::string str(Bit b) { return std::string(1, bitChar(b)); }
+std::string str(const LogicVec& v) {
+  return lv::toBinary(v);
+}
+std::string str(Bit b) {
+  return std::string(1, bitChar(b));
+}
 
 constexpr char kValues[] = {'0', '1', 'x', 'z'};
-LogicVec one(char c) { return bits(std::string(1, c)); }
+LogicVec one(char c) {
+  return bits(std::string(1, c));
+}
 
 // A truth table written as in the standard: rows and columns in the order 0 1 x z.
 template <class F>
@@ -60,18 +66,18 @@ TEST(logic_storage_inline_and_heap) {
   wide.setBit(64, Bit::X);
   wide.setBit(0, Bit::Z);
   CHECK(wide.bit(199) == Bit::One && wide.bit(64) == Bit::X && wide.bit(0) == Bit::Z && wide.bit(100) == Bit::Zero);
-  CHECK(wide.bit(200) == Bit::X);   // outside the vector
-  LogicVec copy = wide;             // deep copy
+  CHECK(wide.bit(200) == Bit::X);  // outside the vector
+  LogicVec copy = wide;            // deep copy
   copy.setBit(199, Bit::Zero);
   CHECK(wide.bit(199) == Bit::One);
   LogicVec moved = std::move(copy);
   CHECK_EQ(moved.width(), 200u);
-  small = wide;                     // inline <- heap
+  small = wide;  // inline <- heap
   CHECK(small == wide);
-  wide = LogicVec(8, 0x5A);         // heap <- inline
+  wide = LogicVec(8, 0x5A);  // heap <- inline
   CHECK_EQ(str(wide), "01011010");
   LogicVec truncated(4, 0xFF);
-  CHECK_EQ(truncated.a()[0], 0xFull);   // a value is truncated to the width
+  CHECK_EQ(truncated.a()[0], 0xFull);  // a value is truncated to the width
   CHECK_EQ(str(LogicVec::fromInt(8, -2)), "11111110");
   CHECK_EQ(str(LogicVec::fromInt(70, -1)), std::string(70, '1'));
   CHECK_EQ(str(LogicVec::filled(5, Bit::Z)), "zzzzz");
@@ -86,7 +92,7 @@ TEST(logic_bitwise_tables_5_11_to_5_15) {
   checkTable(orT, [](const LogicVec& a, const LogicVec& b) { return lv::bitOr(a, b); });
   checkTable(xorT, [](const LogicVec& a, const LogicVec& b) { return lv::bitXor(a, b); });
   checkTable(xnorT, [](const LogicVec& a, const LogicVec& b) { return lv::bitXnor(a, b); });
-  CHECK_EQ(str(lv::bitNot(bits("01xz"))), "10xx");   // Table 5-15
+  CHECK_EQ(str(lv::bitNot(bits("01xz"))), "10xx");  // Table 5-15
   // Word-wise on a vector that spans words, with all four values in it.
   std::string a(130, '1'), b(130, '0');
   a[3] = 'x';
@@ -105,9 +111,11 @@ TEST(logic_reduction_table_5_16) {
     const char* operand;
     const char *andR, *nandR, *orR, *norR, *xorR, *xnorR;
   };
-  const Row rows[] = {   // Table 5-16 and its x/z extension (5.1.11)
-      {"0000", "0", "1", "0", "1", "0", "1"}, {"1111", "1", "0", "1", "0", "0", "1"}, {"0110", "0", "1", "1", "0", "0", "1"},
-      {"1000", "0", "1", "1", "0", "1", "0"}, {"1x11", "x", "x", "1", "0", "x", "x"}, {"0x00", "0", "1", "x", "x", "x", "x"},
+  const Row rows[] = {
+      // Table 5-16 and its x/z extension (5.1.11)
+      {"0000", "0", "1", "0", "1", "0", "1"}, {"1111", "1", "0", "1", "0", "0", "1"},
+      {"0110", "0", "1", "1", "0", "0", "1"}, {"1000", "0", "1", "1", "0", "1", "0"},
+      {"1x11", "x", "x", "1", "0", "x", "x"}, {"0x00", "0", "1", "x", "x", "x", "x"},
       {"z111", "x", "x", "1", "0", "x", "x"}, {"zz", "x", "x", "x", "x", "x", "x"},
   };
   for (const Row& r : rows) {
@@ -123,14 +131,14 @@ TEST(logic_reduction_table_5_16) {
   CHECK(lv::redAnd(wide) == Bit::One);
   wide.setBit(128, Bit::Zero);
   CHECK(lv::redAnd(wide) == Bit::Zero);
-  CHECK(lv::redXor(wide) == Bit::Zero);   // 128 ones
+  CHECK(lv::redXor(wide) == Bit::Zero);  // 128 ones
 }
 
 TEST(logic_logical_operators_5_1_9) {
   CHECK(lv::truth(bits("0000")) == Bit::Zero);
   CHECK(lv::truth(bits("0100")) == Bit::One);
   CHECK(lv::truth(bits("0x00")) == Bit::X);
-  CHECK(lv::truth(bits("1x00")) == Bit::One);   // a known 1 decides
+  CHECK(lv::truth(bits("1x00")) == Bit::One);  // a known 1 decides
   CHECK(lv::truth(bits("z")) == Bit::X);
   const Bit v[3] = {Bit::Zero, Bit::One, Bit::X};
   const char* andT[3] = {"000", "01x", "0xx"};
@@ -144,8 +152,10 @@ TEST(logic_logical_operators_5_1_9) {
 }
 
 TEST(logic_arithmetic_5_1_5) {
-  auto v8 = [](int64_t x) { return LogicVec::fromInt(8, x); };
-  CHECK_EQ(str(lv::add(v8(200), v8(100))), str(v8(300 & 255)));   // wraps to the width
+  auto v8 = [](int64_t x) {
+    return LogicVec::fromInt(8, x);
+  };
+  CHECK_EQ(str(lv::add(v8(200), v8(100))), str(v8(300 & 255)));  // wraps to the width
   CHECK_EQ(str(lv::sub(v8(3), v8(5))), "11111110");
   CHECK_EQ(str(lv::neg(v8(1))), "11111111");
   CHECK_EQ(str(lv::mul(v8(17), v8(15))), str(v8(255)));
@@ -159,8 +169,8 @@ TEST(logic_arithmetic_5_1_5) {
   CHECK(lv::div(v8(-7), v8(2), true) == v8(-3));
   CHECK(lv::div(v8(7), v8(-2), true) == v8(-3));
   CHECK(lv::div(v8(-7), v8(-2), true) == v8(3));
-  CHECK(lv::div(v8(-7), v8(2), false) == v8(249 / 2));   // unsigned: -7 is 249
-  CHECK(lv::div(v8(-128), v8(-1), true) == v8(-128));    // the one overflow of two's complement division
+  CHECK(lv::div(v8(-7), v8(2), false) == v8(249 / 2));  // unsigned: -7 is 249
+  CHECK(lv::div(v8(-128), v8(-1), true) == v8(-128));   // the one overflow of two's complement division
   // Any x or z bit, and a zero divisor, make the whole result x.
   CHECK_EQ(str(lv::add(bits("0000x000"), v8(1))), "xxxxxxxx");
   CHECK_EQ(str(lv::mul(v8(0), bits("zzzzzzzz"))), "xxxxxxxx");
@@ -176,7 +186,7 @@ TEST(logic_wide_arithmetic_matches_128_bit_integers) {
     for (int i = 0; i < 300; ++i) {
       u128 x = ((static_cast<u128>(rng()) << 64) | rng()) & mask;
       u128 y = ((static_cast<u128>(rng()) << 64) | rng()) & mask;
-      if (i % 3 == 0) y >>= (rng() % width);   // divisors of every size
+      if (i % 3 == 0) y >>= (rng() % width);  // divisors of every size
       LogicVec a = fromU128(width, x), b = fromU128(width, y);
       CHECK(toU128(lv::add(a, b)) == ((x + y) & mask));
       CHECK(toU128(lv::sub(a, b)) == ((x - y) & mask));
@@ -186,7 +196,7 @@ TEST(logic_wide_arithmetic_matches_128_bit_integers) {
         CHECK(toU128(lv::mod(a, b, false)) == x % y);
       }
       CHECK_EQ(lv::compare(a, b, false), x < y ? -1 : x > y ? 1 : 0);
-      if (width == 128 && y != 0) {   // signed, against __int128
+      if (width == 128 && y != 0) {  // signed, against __int128
         i128 sx = static_cast<i128>(x), sy = static_cast<i128>(y);
         if (!(sx == (static_cast<i128>(1) << 127) && sy == -1)) {
           CHECK(toU128(lv::div(a, b, true)) == static_cast<u128>(sx / sy));
@@ -199,8 +209,12 @@ TEST(logic_wide_arithmetic_matches_128_bit_integers) {
 }
 
 TEST(logic_power_table_5_6) {
-  auto s8 = [](int64_t x) { return LogicVec::fromInt(8, x); };
-  auto p = [&](int64_t x, int64_t y) { return lv::pow(s8(x), true, s8(y), true); };
+  auto s8 = [](int64_t x) {
+    return LogicVec::fromInt(8, x);
+  };
+  auto p = [&](int64_t x, int64_t y) {
+    return lv::pow(s8(x), true, s8(y), true);
+  };
   // op2 positive
   CHECK(p(-3, 3) == s8(-27));
   CHECK(p(-1, 3) == s8(-1));
@@ -219,25 +233,29 @@ TEST(logic_power_table_5_6) {
   CHECK(p(3, -2) == s8(0));
   // Unsigned operands are never negative; the result wraps to the width of the first.
   CHECK(lv::pow(LogicVec(8, 2), false, LogicVec(8, 10), false) == LogicVec(8, 1024 & 255));
-  CHECK(lv::pow(LogicVec(8, 255), false, LogicVec(8, 255), false) == LogicVec(8, 255));   // (-1)**odd in two's complement
-  CHECK(lv::pow(LogicVec(100, 3), false, LogicVec(8, 40), false) == fromU128(100, static_cast<u128>(12157665459056928801ull)));
+  // (-1)**odd in two's complement
+  CHECK(lv::pow(LogicVec(8, 255), false, LogicVec(8, 255), false) == LogicVec(8, 255));
+  CHECK(lv::pow(LogicVec(100, 3), false, LogicVec(8, 40), false) ==
+        fromU128(100, static_cast<u128>(12157665459056928801ull)));
   CHECK_EQ(str(lv::pow(bits("0000001x"), false, LogicVec(8, 2), false)), "xxxxxxxx");
   CHECK_EQ(str(lv::pow(LogicVec(8, 2), false, bits("z"), false)), "xxxxxxxx");
 }
 
 TEST(logic_relational_and_equality_5_1_7_5_1_8) {
-  auto v = [](int64_t x) { return LogicVec::fromInt(4, x); };
+  auto v = [](int64_t x) {
+    return LogicVec::fromInt(4, x);
+  };
   CHECK(lv::lt(v(3), v(5), false) == Bit::One);
   CHECK(lv::lt(v(-1), v(5), true) == Bit::One);    // signed: -1 < 5
   CHECK(lv::lt(v(-1), v(5), false) == Bit::Zero);  // unsigned: 15 > 5
   CHECK(lv::le(v(5), v(5), false) == Bit::One);
-  CHECK(lv::lt(bits("10x0"), v(1), false) == Bit::X);   // any unknown bit: x
+  CHECK(lv::lt(bits("10x0"), v(1), false) == Bit::X);  // any unknown bit: x
   CHECK(lv::le(v(1), bits("000z"), true) == Bit::X);
   // == and !=: decided by known bits that differ, else x when anything is unknown.
   CHECK(lv::eq(bits("1010"), bits("1010")) == Bit::One);
   CHECK(lv::eq(bits("1010"), bits("1011")) == Bit::Zero);
   CHECK(lv::eq(bits("101x"), bits("1010")) == Bit::X);
-  CHECK(lv::eq(bits("001x"), bits("1010")) == Bit::Zero);   // bit 3 differs whatever the x is
+  CHECK(lv::eq(bits("001x"), bits("1010")) == Bit::Zero);  // bit 3 differs whatever the x is
   CHECK(lv::eq(bits("zzzz"), bits("zzzz")) == Bit::X);
   // === and !==: x and z compare as values, the result is never x.
   CHECK(lv::caseEq(bits("10xz"), bits("10xz")));
@@ -246,22 +264,22 @@ TEST(logic_relational_and_equality_5_1_7_5_1_8) {
   // casez: z (written ? too) on either side matches anything; casex: x as well.
   CHECK(lv::caseMatch(bits("1010"), bits("1zz0"), true, false));
   CHECK(lv::caseMatch(bits("zz10"), bits("0110"), true, false));
-  CHECK(!lv::caseMatch(bits("1010"), bits("1xx0"), true, false));   // x is not a wildcard for casez
-  CHECK(lv::caseMatch(bits("1x10"), bits("1x10"), true, false));    // ... but x matches x
+  CHECK(!lv::caseMatch(bits("1010"), bits("1xx0"), true, false));  // x is not a wildcard for casez
+  CHECK(lv::caseMatch(bits("1x10"), bits("1x10"), true, false));   // ... but x matches x
   CHECK(lv::caseMatch(bits("1010"), bits("1xz0"), true, true));
   CHECK(!lv::caseMatch(bits("1010"), bits("0xz0"), true, true));
   CHECK(!lv::caseMatch(bits("10z0"), bits("1000"), false, false));  // plain case: exact
 }
 
 TEST(logic_shifts_5_1_12) {
-  CHECK_EQ(str(lv::shl(bits("0001"), 2)), "0100");   // the standard's example: 4'b0001 << 2
+  CHECK_EQ(str(lv::shl(bits("0001"), 2)), "0100");  // the standard's example: 4'b0001 << 2
   CHECK_EQ(str(lv::shr(bits("1000"), 2)), "0010");
   CHECK_EQ(str(lv::ashr(bits("1000"), 2)), "1110");  // 4'sb1000 >>> 2
   CHECK_EQ(str(lv::ashr(bits("0100"), 2)), "0001");
   CHECK_EQ(str(lv::ashr(bits("x100"), 1)), "xx10");  // the sign bit is copied, whatever it is
   CHECK_EQ(str(lv::ashr(bits("z100"), 5)), "zzzz");
   CHECK_EQ(str(lv::shl(bits("1x0z"), 1)), "x0z0");
-  CHECK_EQ(str(lv::shl(bits("1111"), 4)), "0000");   // everything shifted out
+  CHECK_EQ(str(lv::shl(bits("1111"), 4)), "0000");  // everything shifted out
   CHECK_EQ(str(lv::shr(bits("1111"), 99)), "0000");
   CHECK_EQ(str(lv::shl(bits("1111"), 0)), "1111");
   LogicVec wide = LogicVec(130, 1);
@@ -278,7 +296,8 @@ TEST(logic_concatenation_and_selects_5_1_14_5_2) {
   CHECK_EQ(lv::replicate(bits("1"), 0).width(), 0u);
   LogicVec wideParts[2] = {LogicVec::filled(70, Bit::One), LogicVec::filled(70, Bit::Z)};
   LogicVec w = lv::concat(wideParts);
-  CHECK(w.width() == 140 && w.bit(139) == Bit::One && w.bit(70) == Bit::One && w.bit(69) == Bit::Z && w.bit(0) == Bit::Z);
+  CHECK(w.width() == 140 && w.bit(139) == Bit::One && w.bit(70) == Bit::One && w.bit(69) == Bit::Z &&
+        w.bit(0) == Bit::Z);
   // Selects: bits outside the vector read as x (5.2.1).
   LogicVec v = bits("10110100");
   CHECK_EQ(str(lv::select(v, 2, 4)), "1101");
@@ -300,7 +319,7 @@ TEST(logic_concatenation_and_selects_5_1_14_5_2) {
 }
 
 TEST(logic_conditional_merge_table_5_21) {
-  const char* rows[4] = {"0xxx", "x1xx", "xxxx", "xxxx"};   // ?: with an ambiguous condition
+  const char* rows[4] = {"0xxx", "x1xx", "xxxx", "xxxx"};  // ?: with an ambiguous condition
   checkTable(rows, [](const LogicVec& a, const LogicVec& b) { return lv::merge(a, b); });
   CHECK_EQ(str(lv::merge(bits("1100"), bits("1010"))), "1xx0");
 }
@@ -312,7 +331,7 @@ TEST(logic_resize_extends_with_sign_zero_or_unknown) {
   CHECK_EQ(str(lv::resize(bits("x010"), 8, true)), "xxxxx010");
   CHECK_EQ(str(lv::resize(bits("z010"), 8, true)), "zzzzz010");
   CHECK_EQ(str(lv::resize(bits("z010"), 8, false)), "0000z010");
-  CHECK_EQ(str(lv::resize(bits("11010110"), 4, true)), "0110");   // truncation keeps the low bits
+  CHECK_EQ(str(lv::resize(bits("11010110"), 4, true)), "0110");  // truncation keeps the low bits
   CHECK_EQ(str(lv::resize(bits("1"), 130, true)), std::string(130, '1'));
   CHECK_EQ(lv::resize(bits("1"), 0, false).width(), 0u);
 }
@@ -322,14 +341,14 @@ TEST(logic_conversions_4_8_2) {
   int64_t s = 0;
   CHECK(lv::toUint64(LogicVec(8, 200), u) && u == 200);
   CHECK(!lv::toUint64(bits("1x"), u));
-  CHECK(!lv::toUint64(lv::shl(LogicVec(70, 1), 65), u));   // needs more than 64 bits
+  CHECK(!lv::toUint64(lv::shl(LogicVec(70, 1), 65), u));  // needs more than 64 bits
   CHECK(lv::toInt64(LogicVec(8, 200), true, s) && s == -56);
   CHECK(lv::toInt64(LogicVec(8, 200), false, s) && s == 200);
   CHECK(lv::toInt64(LogicVec::fromInt(100, -5), true, s) && s == -5);
   CHECK(!lv::toInt64(lv::shl(LogicVec(100, 1), 80), true, s));
   CHECK_EQ(lv::toReal(LogicVec(8, 200), false), 200.0);
   CHECK_EQ(lv::toReal(LogicVec(8, 200), true), -56.0);
-  CHECK_EQ(lv::toReal(bits("1x1z"), false), 10.0);   // x and z count as 0
+  CHECK_EQ(lv::toReal(bits("1x1z"), false), 10.0);  // x and z count as 0
   CHECK_EQ(lv::toReal(lv::shl(LogicVec(100, 1), 80), false), 1208925819614629174706176.0);
   // Real to integer rounds to nearest, ties away from zero.
   CHECK(lv::fromReal(1.5, 8) == LogicVec(8, 2));
@@ -347,7 +366,7 @@ TEST(logic_text_17_1_1) {
   // A digit whose bits are all x is x, all z is z; mixed with known bits: X or Z (17.1.1.5).
   CHECK_EQ(lv::toHex(bits("1010xxxxzzzz1x10zz01")), "axzXZ");
   CHECK_EQ(lv::toHex(bits("xz")), "X");
-  CHECK_EQ(lv::toHex(bits("110101")), "35");   // the top digit has two bits
+  CHECK_EQ(lv::toHex(bits("110101")), "35");  // the top digit has two bits
   CHECK_EQ(lv::toOctal(bits("110101")), "65");
   CHECK_EQ(lv::toOctal(bits("1xxxzzz0z1")), "1xzZ");
   CHECK_EQ(lv::toDecimal(LogicVec(8, 200), false), "200");
@@ -385,9 +404,10 @@ TEST(logic_literal_digits_3_5_1) {
   CHECK(lv::parseDigits("x", 10, v, bad) && str(v) == "x");
   CHECK(lv::parseDigits("z_", 10, v, bad) && str(v) == "z");
   CHECK(lv::parseDigits("?", 10, v, bad) && str(v) == "z");
-  CHECK(lv::parseDigits("340282366920938463463374607431768211455", 10, v, bad) && v == LogicVec::filled(128, Bit::One));   // 2**128 - 1
+  // 2**128 - 1
+  CHECK(lv::parseDigits("340282366920938463463374607431768211455", 10, v, bad) && v == LogicVec::filled(128, Bit::One));
   CHECK(!lv::parseDigits("12", 2, v, bad) && bad == '2');
   CHECK(!lv::parseDigits("8", 8, v, bad) && bad == '8');
   CHECK(!lv::parseDigits("1g", 16, v, bad) && bad == 'g');
-  CHECK(!lv::parseDigits("1x", 10, v, bad) && bad == 'x');   // a decimal number has no x digit beside others
+  CHECK(!lv::parseDigits("1x", 10, v, bad) && bad == 'x');  // a decimal number has no x digit beside others
 }

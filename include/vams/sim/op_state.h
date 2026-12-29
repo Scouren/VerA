@@ -17,8 +17,8 @@
 namespace vams::sim {
 
 struct HistMarks {
-  uint64_t content;   // the same number: the same doubles, hist_len of them
-  uint64_t begins;    // the history begins with all of the content of this number
+  uint64_t content;  // the same number: the same doubles, hist_len of them
+  uint64_t begins;   // the history begins with all of the content of this number
 };
 inline HistMarks histMarks(const vams_op_state* s) {
   HistMarks m{};
@@ -34,7 +34,7 @@ inline void histReserve(vams_op_state* s, uint32_t n) {
   const HistMarks m = histMarks(s);
   const uint32_t cap = std::max<uint32_t>(n, s->hist_cap ? s->hist_cap * 2 : 8);
   s->hist = static_cast<double*>(std::realloc(s->hist, cap * sizeof(double) + sizeof m));
-  if (!s->hist) {   // an operator without its history has no value, and no way to say so
+  if (!s->hist) {  // an operator without its history has no value, and no way to say so
     std::fputs("out of memory for the history of an analog operator\n", stderr);
     std::abort();
   }

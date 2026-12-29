@@ -21,8 +21,12 @@ using vams::sim::HistMarks, vams::sim::histMark, vams::sim::histMarks, vams::sim
 
 namespace {
 
-bool given(const double* args, uint32_t nargs, uint32_t k) { return k < nargs && !std::isnan(args[k]); }
-double arg(const double* args, uint32_t nargs, uint32_t k, double fallback) { return given(args, nargs, k) ? args[k] : fallback; }
+bool given(const double* args, uint32_t nargs, uint32_t k) {
+  return k < nargs && !std::isnan(args[k]);
+}
+double arg(const double* args, uint32_t nargs, uint32_t k, double fallback) {
+  return given(args, nargs, k) ? args[k] : fallback;
+}
 
 void clearPartials(double* partials, uint32_t nargs) {
   if (partials)
@@ -33,11 +37,17 @@ void setPartial(double* partials, uint32_t nargs, uint32_t k, double value) {
 }
 
 // A transient step from an accepted point at which this site was evaluated.
-bool stepping(const vams_step* step, const vams_op_state* acc) { return step->dt > 0.0 && acc->valid; }
+bool stepping(const vams_step* step, const vams_op_state* acc) {
+  return step->dt > 0.0 && acc->valid;
+}
 // The step an integral is over (vams_step.int_dt).
-double integrationStep(const vams_step* step) { return step->int_dt > 0.0 ? step->int_dt : step->dt; }
+double integrationStep(const vams_step* step) {
+  return step->int_dt > 0.0 ? step->int_dt : step->dt;
+}
 // The step an event function looks back over.
-double eventStep(const vams_step* step) { return step->event_dt > 0.0 ? step->event_dt : step->dt; }
+double eventStep(const vams_step* step) {
+  return step->event_dt > 0.0 ? step->event_dt : step->dt;
+}
 
 // A number no other content of a history has. Threads take them in blocks.
 uint64_t newContent() {
@@ -68,9 +78,11 @@ void copyScalars(vams_op_state* to, const vams_op_state* from) {
     return;
   }
   const HistMarks m = histMarks(from), was = histMarks(to);
-  uint32_t there = 0;   // how much of it `to` has
-  if (m.content && (was.content == m.content || was.begins == m.content)) there = from->hist_len;
-  else if (was.content && m.begins == was.content) there = to->hist_len;
+  uint32_t there = 0;  // how much of it `to` has
+  if (m.content && (was.content == m.content || was.begins == m.content))
+    there = from->hist_len;
+  else if (was.content && m.begins == was.content)
+    there = to->hist_len;
   histReserve(to, from->hist_len);
   std::memcpy(to->hist + there, from->hist + there, (from->hist_len - there) * sizeof(double));
   to->hist_len = from->hist_len;
@@ -105,7 +117,8 @@ bool analysisIs(const vams_step* step, std::string_view name) {
 
 bool anyAnalysis(const vams_step* step, const vams_str* names, uint32_t nnames) {
   for (uint32_t k = 0; k < nnames; ++k)
-    if (analysisIs(step, std::string_view(names[k].ptr ? names[k].ptr : "", names[k].ptr ? names[k].len : 0))) return true;
+    if (analysisIs(step, std::string_view(names[k].ptr ? names[k].ptr : "", names[k].ptr ? names[k].len : 0)))
+      return true;
   return false;
 }
 
@@ -131,8 +144,10 @@ void vams_op_state_copy(vams_op_state* to, const vams_op_state* from) {
   copyScalars(to, from);
   // Every evaluation copies every operator's state, and most operators keep no history: short enough to be inlined
   // into the kernels.
-  if (from->hist_len == 0 && !to->hist) to->hist_len = 0;
-  else copyHistory(to, from);
+  if (from->hist_len == 0 && !to->hist)
+    to->hist_len = 0;
+  else
+    copyHistory(to, from);
 }
 
 void vams_op_state_free(vams_op_state* state) {
@@ -150,16 +165,20 @@ int vams_op_final_step(const vams_step* step, const vams_str* names, uint32_t nn
   return step->final_step && (nnames == 0 || anyAnalysis(step, names, nnames)) ? 1 : 0;
 }
 
-int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nnames) { return anyAnalysis(step, names, nnames) ? 1 : 0; }
+int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nnames) {
+  return anyAnalysis(step, names, nnames) ? 1 : 0;
+}
 
 // With its own tolerances (time_tol, expr_tol: arguments `at` and `at` + 1), an event found
 // outside the box they draw is late: the simulator is asked for a point just after the
 // interpolated crossing first, where the event then fires (VerA's rule; LRM 5.10.3.1,
 // 5.10.3.2).
-static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, uint32_t at) {
+static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                           uint32_t nargs, uint32_t at) {
   double x = arg(args, nargs, 0, 0.0), ttol = arg(args, nargs, at, 0.0), etol = arg(args, nargs, at + 1, 0.0);
   if (!given(args, nargs, at) && !given(args, nargs, at + 1)) ttol = step->event_tol;
-  if (step->analysis != VAMS_ANALYSIS_TRAN || !stepping(step, acc) || !(ttol > 0.0 || etol > 0.0) || x == acc->a) return;
+  if (step->analysis != VAMS_ANALYSIS_TRAN || !stepping(step, acc) || !(ttol > 0.0 || etol > 0.0) || x == acc->a)
+    return;
   double dt = eventStep(step), t = step->abstime;
   double tc = (t - dt) + acc->a / (acc->a - x) * dt;
   bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
@@ -171,7 +190,8 @@ static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams
 
 // cross(x, dir, time_tol, expr_tol, enable): x goes through zero between two transient
 // points, in the direction `dir` names (LRM 5.10.3.1).
-double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                     uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), dir = arg(args, nargs, 1, 0.0), enable = arg(args, nargs, 4, 1.0);
@@ -187,7 +207,8 @@ double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_st
 
 // above(x, time_tol, expr_tol, enable): x becomes non-negative; also at the first point
 // of any analysis if it already is (LRM 5.10.3.2).
-double vams_op_above(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_above(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                     uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), enable = arg(args, nargs, 3, 1.0);
@@ -201,10 +222,13 @@ double vams_op_above(const vams_step* step, const vams_op_state* acc, vams_op_st
 // timer(start, period, time_tol, enable): at `start`, and every `period` after it
 // (LRM 5.10.3.3). An event time between the last accepted point (excluded) and this one
 // (included) fires here.
-double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state* next, const double* args,
+                     uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double start = arg(args, nargs, 0, 0.0), period = arg(args, nargs, 1, 0.0), enable = arg(args, nargs, 3, 1.0);
-  auto rounding = [&](double t) { return 1e-12 * std::max(std::fabs(start), std::fabs(t)); };   // of a time reached by adding steps
+  auto rounding = [&](double t) {
+    return 1e-12 * std::max(std::fabs(start), std::fabs(t));
+  };  // of a time reached by adding steps
   auto eventsUpTo = [&](double t) -> double {
     if (t < start - rounding(t)) return 0.0;
     return period > 0.0 ? std::floor((t - start) / period + 1e-9) + 1.0 : 1.0;
@@ -213,7 +237,7 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
   bool fire;
   if (step->has_accepted && step->dt > 0.0) {
     fire = now > eventsUpTo(step->t_accepted);
-  } else {   // no step to look back over: an event time must be this very point
+  } else {  // no step to look back over: an event time must be this very point
     double last = period > 0.0 && now > 0.0 ? start + (now - 1.0) * period : start;
     fire = now > 0.0 && std::fabs(step->abstime - last) <= rounding(step->abstime);
   }
@@ -223,8 +247,10 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
   // never jumps over a grid time, so an enable turned on later (by the digital half, at
   // a solution again at the same time) does not fire the event it passed (LRM 5.10.3.3).
   {
-    if (step->abstime < start - rounding(step->abstime)) requestBreakpoint(next, start);
-    else if (period > 0.0) requestBreakpoint(next, start + now * period);
+    if (step->abstime < start - rounding(step->abstime))
+      requestBreakpoint(next, start);
+    else if (period > 0.0)
+      requestBreakpoint(next, start + now * period);
   }
   return enable != 0.0 && fire ? 1.0 : 0.0;
 }
@@ -237,10 +263,12 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
 // retry at the interpolated time. expr_tol absent or 0: 1e-12.
 // State: a = x at the last event, b = time of the last event; hist = (direction, extreme
 // since the direction was set, enable at the last point, x at the last point).
-double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                        uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   next->flags = 0;
-  double x = arg(args, nargs, 0, 0.0), delta = arg(args, nargs, 1, 0.0), ttol = arg(args, nargs, 2, 0.0), etol = arg(args, nargs, 3, 0.0);
+  double x = arg(args, nargs, 0, 0.0), delta = arg(args, nargs, 1, 0.0), ttol = arg(args, nargs, 2, 0.0),
+         etol = arg(args, nargs, 3, 0.0);
   if (!(etol > 0.0)) etol = 1e-12;
   if (!(ttol > 0.0)) ttol = 0.0;
   bool enabled = arg(args, nargs, 4, 1.0) != 0.0;
@@ -278,8 +306,10 @@ double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op
         if (f > 0.0 && f < 1.0) tc = (t - dt) + f * dt;
       }
       if (ttol > 0.0) tc = std::max(tc, acc->b + ttol);
-      if (dt > 0.0 && tc < t - 1e-9 * dt) requestRetry(next, tc);
-      else event();
+      if (dt > 0.0 && tc < t - 1e-9 * dt)
+        requestRetry(next, tc);
+      else
+        event();
     } else {
       // A turn of direction by more than expr_tol.
       if (dir == 0.0) {
@@ -306,7 +336,8 @@ double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op
 
 // idt(x, ic, assert, abstol): y(t) = y(t - dt) + dt x(t). A static solve, the first
 // point and an asserted reset yield the initial condition (LRM 4.5.4).
-double vams_op_idt(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_idt(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                   uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double x = arg(args, nargs, 0, 0.0), ic = arg(args, nargs, 1, 0.0);
   bool reset = arg(args, nargs, 2, 0.0) != 0.0;
@@ -328,7 +359,8 @@ double vams_op_idt(const vams_step* step, const vams_op_state* acc, vams_op_stat
 
 // idtmod(x, ic, modulus, offset, abstol): the integral kept in [offset, offset + modulus)
 // (LRM 4.5.5). Without a modulus it is idt without the reset.
-double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                      uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double x = arg(args, nargs, 0, 0.0), ic = arg(args, nargs, 1, 0.0);
   double y;
@@ -345,7 +377,7 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
     if (modulus > 0.0) {
       double w = vams_gm_fmod(y - offset, modulus);
       if (w < 0.0) w += modulus;
-      if (w >= modulus) w = 0.0;   // -1e-20 + modulus rounds to the modulus: below the upper bound (4.5.5)
+      if (w >= modulus) w = 0.0;  // -1e-20 + modulus rounds to the modulus: below the upper bound (4.5.5)
       y = offset + w;
       if (y >= offset + modulus) y = offset;
     }
@@ -359,17 +391,20 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
 
 // absdelay(x, td, maxdelay): x as it was `td` ago, by linear interpolation between the
 // accepted points; before the history starts, its first value (LRM 4.5.7).
-double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                        uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double x = arg(args, nargs, 0, 0.0), td = std::max(0.0, arg(args, nargs, 1, 0.0));
   // Without maxdelay, td keeps the value of its first evaluation; with it, td may vary
   // but not beyond maxdelay (LRM 4.5.7). state b: the frozen td; a: maxdelay, a dynamic
   // expression in a constant slot, as it was at the start of the analysis (LRM 4.5.14).
   double maxdelay = given(args, nargs, 2) ? (acc->valid ? acc->a : std::max(0.0, args[2])) : 0.0;
-  if (given(args, nargs, 2)) td = std::min(td, maxdelay);
-  else if (acc->valid) td = acc->b;
+  if (given(args, nargs, 2))
+    td = std::min(td, maxdelay);
+  else if (acc->valid)
+    td = acc->b;
   bool moving = stepping(step, acc);
-  uint64_t accepted = histMarks(acc).content;   // what `next` begins with
+  uint64_t accepted = histMarks(acc).content;  // what `next` begins with
   vams_op_state_copy(next, acc);
   next->valid = 1;
   next->flags = VAMS_OP_DYNAMIC;
@@ -378,20 +413,21 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   // A point takes the place of what was there at its time: a static solve is accepted iterate
   // by iterate by some hosts (OSDI), and only the last one is where the waveform starts.
   while (next->hist_len >= 2 && next->hist[next->hist_len - 2] >= step->abstime) next->hist_len -= 2;
-  if (next->hist_len < acc->hist_len) accepted = 0;   // it no longer begins with the accepted history
+  if (next->hist_len < acc->hist_len) accepted = 0;  // it no longer begins with the accepted history
   // What no later point can ask for is dropped: samples older than the longest delay still
   // possible, but for the last of them (the interpolation needs it).
   {
     const double oldest = step->abstime - (given(args, nargs, 2) ? maxdelay : td);
     uint32_t drop = 0;
     while (drop + 4 <= next->hist_len && next->hist[drop + 2] <= oldest) drop += 2;
-    if (drop >= 64) {   // in blocks: the copy of what stays is shared by many points
+    if (drop >= 64) {  // in blocks: the copy of what stays is shared by many points
       std::memmove(next->hist, next->hist + drop, (next->hist_len - drop) * sizeof(double));
       next->hist_len -= drop;
       accepted = 0;
     }
   }
-  if (step->afresh && moving && next->hist_len >= 2) {   // under step control: the waveform has a corner or a jump at the accepted point
+  if (step->afresh && moving &&
+      next->hist_len >= 2) {  // under step control: the waveform has a corner or a jump at the accepted point
     histPush(next, next->hist[next->hist_len - 2]);
     histPush(next, acc->retry_at);
   }
@@ -403,13 +439,15 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
     return x;
   }
   double tq = step->abstime - td;
-  const double* hs = next->hist;   // (time, value) pairs, ascending
+  const double* hs = next->hist;  // (time, value) pairs, ascending
   size_t n = next->hist_len / 2;
-  size_t k = 0;   // the first sample not before tq, or the current point
+  size_t k = 0;  // the first sample not before tq, or the current point
   for (size_t many = n - 1; many > 0;)
-    if (const size_t half = many / 2; hs[2 * (k + half)] < tq) k += half + 1, many -= half + 1;
-    else many = half;
-  if (step->int_dt > 0.0)   // the corners of the input still ahead (two samples of one time) are breakpoints
+    if (const size_t half = many / 2; hs[2 * (k + half)] < tq)
+      k += half + 1, many -= half + 1;
+    else
+      many = half;
+  if (step->int_dt > 0.0)  // the corners of the input still ahead (two samples of one time) are breakpoints
     for (size_t j = std::max<size_t>(k, 1); j < n; ++j)
       if (hs[2 * j] == hs[2 * (j - 1)] && hs[2 * j] + td > step->abstime * (1 + 1e-12)) {
         requestBreakpoint(next, hs[2 * j] + td);
@@ -418,19 +456,22 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   if (tq <= hs[0]) return hs[1];
   const double t0 = hs[2 * (k - 1)], t1 = hs[2 * k];
   const double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
-  if (k + 1 == n) setPartial(partials, nargs, 0, f);   // interpolating towards the current point
-  if (given(args, nargs, 2) && args[1] > 0.0 && args[1] < maxdelay && t1 > t0) setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));   // a delay that varies
+  if (k + 1 == n) setPartial(partials, nargs, 0, f);  // interpolating towards the current point
+  if (given(args, nargs, 2) && args[1] > 0.0 && args[1] < maxdelay && t1 > t0)
+    setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));  // a delay that varies
   return hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
 }
 
 // transition(x, td, rise, fall, ttol): a piecewise-constant input becomes a
 // piecewise-linear output. A change of the input seen at this point starts a ramp `td`
 // later that takes the rise or the fall time (LRM 4.5.8).
-double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                          uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
-  double x = arg(args, nargs, 0, 0.0), td = std::max(0.0, arg(args, nargs, 1, 0.0)), rise = std::max(0.0, arg(args, nargs, 2, 0.0));
+  double x = arg(args, nargs, 0, 0.0), td = std::max(0.0, arg(args, nargs, 1, 0.0)),
+         rise = std::max(0.0, arg(args, nargs, 2, 0.0));
   double fall = given(args, nargs, 3) ? std::max(0.0, args[3]) : rise;
-  if (!stepping(step, acc)) {   // a static solve, or the first point: the output is the input
+  if (!stepping(step, acc)) {  // a static solve, or the first point: the output is the input
     next->valid = 1;
     next->flags = VAMS_OP_DYNAMIC;
     next->a = x;
@@ -465,7 +506,7 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
       double origin = onward ? v1 : v2;
       double slope = duration > 0.0 ? (x - origin) / duration : 0.0;
       duration = slope != 0.0 && std::isfinite(slope) ? std::max(0.0, (x - vi) / slope) : 0.0;
-      next->hist[k + 1] = t0;   // the interrupted ramp ends at the interruption, at vi
+      next->hist[k + 1] = t0;  // the interrupted ramp ends at the interruption, at vi
       next->hist[k + 2] = vi;
     }
     histPush(next, t0);
@@ -483,7 +524,8 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
 
 // slew(x, max_pos_rate, max_neg_rate): the output follows the input no faster than the
 // given rates (LRM 4.5.9). One rate: the other is its negative. A rate of 0 or none: no limit.
-double vams_op_slew(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_slew(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                    uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double x = arg(args, nargs, 0, 0.0);
   double up = given(args, nargs, 1) ? args[1] : INFINITY;
@@ -504,7 +546,8 @@ double vams_op_slew(const vams_step* step, const vams_op_state* acc, vams_op_sta
 
 // last_crossing(x, dir): the time of the last zero crossing, interpolated within the
 // step; negative before the first one (LRM 4.5.10).
-double vams_op_last_crossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_last_crossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
+                             uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double x = arg(args, nargs, 0, 0.0), dir = arg(args, nargs, 1, 0.0);
   bool moving = stepping(step, acc);
@@ -520,7 +563,8 @@ double vams_op_last_crossing(const vams_step* step, const vams_op_state* acc, va
 
 // $limit(access, ...): limiting is a matter between the model and the solver's
 // iteration; this solver does none, so the value is the access itself (LRM 9.17.3).
-double vams_op_limit(const vams_step*, const vams_op_state*, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_limit(const vams_step*, const vams_op_state*, vams_op_state* next, const double* args, uint32_t nargs,
+                     double* partials) {
   clearPartials(partials, nargs);
   setPartial(partials, nargs, 0, 1.0);
   next->valid = 1;
@@ -530,14 +574,17 @@ double vams_op_limit(const vams_step*, const vams_op_state*, vams_op_state* next
 // ---- small-signal sources ---------------------------------------------------------------------------
 
 double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs) {
-  std::string_view name = analysis.ptr && analysis.len ? std::string_view(analysis.ptr, analysis.len) : std::string_view("ac");
+  std::string_view name =
+      analysis.ptr && analysis.len ? std::string_view(analysis.ptr, analysis.len) : std::string_view("ac");
   bool small = step->analysis == VAMS_ANALYSIS_AC || step->analysis == VAMS_ANALYSIS_NOISE;
   if (!small || !analysisIs(step, name)) return 0.0;
   double mag = arg(args, nargs, 0, 1.0), phase = arg(args, nargs, 1, 0.0);
   return mag * vams_gm_cos(phase);
 }
-int vams_op_ac_phasor(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs, double* re, double* im) {
-  std::string_view name = analysis.ptr && analysis.len ? std::string_view(analysis.ptr, analysis.len) : std::string_view("ac");
+int vams_op_ac_phasor(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs, double* re,
+                      double* im) {
+  std::string_view name =
+      analysis.ptr && analysis.len ? std::string_view(analysis.ptr, analysis.len) : std::string_view("ac");
   *re = *im = 0.0;
   if (step->analysis != VAMS_ANALYSIS_AC || !analysisIs(step, name)) return 0;
   double mag = arg(args, nargs, 0, 1.0), phase = arg(args, nargs, 1, 0.0);
@@ -545,9 +592,15 @@ int vams_op_ac_phasor(const vams_step* step, vams_str analysis, const double* ar
   *im = mag * vams_gm_sin(phase);
   return 1;
 }
-double vams_op_white_noise(const vams_step*, const double*, uint32_t) { return 0.0; }
-double vams_op_flicker_noise(const vams_step*, const double*, uint32_t) { return 0.0; }
+double vams_op_white_noise(const vams_step*, const double*, uint32_t) {
+  return 0.0;
+}
+double vams_op_flicker_noise(const vams_step*, const double*, uint32_t) {
+  return 0.0;
+}
 
-double vams_sys_vt(double temperature) { return 1.380649e-23 * temperature / 1.602176634e-19; }
+double vams_sys_vt(double temperature) {
+  return 1.380649e-23 * temperature / 1.602176634e-19;
+}
 
 }  // extern "C"

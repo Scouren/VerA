@@ -48,7 +48,9 @@ void DumpFile::put(std::string_view s) {
   used_ += s.size();
 }
 
-void DumpFile::line(const std::string& s) { put(s + "\n"); }
+void DumpFile::line(const std::string& s) {
+  put(s + "\n");
+}
 
 bool VcdWriter::open(const std::string& path) {
   vars_.clear();
@@ -71,10 +73,15 @@ void DumpFile::header(std::string_view date, std::string_view version, std::stri
   line("$timescale " + std::string(timescale) + " $end");
 }
 
-void VcdWriter::scope(std::string_view type, std::string_view name) { line("$scope " + std::string(type) + " " + std::string(name) + " $end"); }
-void DumpFile::upscope() { line("$upscope $end"); }
+void VcdWriter::scope(std::string_view type, std::string_view name) {
+  line("$scope " + std::string(type) + " " + std::string(name) + " $end");
+}
+void DumpFile::upscope() {
+  line("$upscope $end");
+}
 
-uint32_t VcdWriter::var(std::string_view type, uint32_t width, std::string_view name, std::string_view range, Kind kind) {
+uint32_t VcdWriter::var(std::string_view type, uint32_t width, std::string_view name, std::string_view range,
+                        Kind kind) {
   Var v;
   v.code = codeFor(static_cast<uint32_t>(vars_.size()));
   v.width = width;
@@ -84,12 +91,15 @@ uint32_t VcdWriter::var(std::string_view type, uint32_t width, std::string_view 
     v.tail[v.code.size()] = '\n', v.tailSize = static_cast<uint8_t>(v.code.size() + 1);
   }
   v.last = LogicVec(width);
-  line("$var " + std::string(type) + " " + std::to_string(width) + " " + v.code + " " + std::string(name) + (range.empty() ? "" : " " + std::string(range)) + " $end");
+  line("$var " + std::string(type) + " " + std::to_string(width) + " " + v.code + " " + std::string(name) +
+       (range.empty() ? "" : " " + std::string(range)) + " $end");
   vars_.push_back(std::move(v));
   return static_cast<uint32_t>(vars_.size() - 1);
 }
 
-void DumpFile::endDefinitions() { line("$enddefinitions $end"); }
+void DumpFile::endDefinitions() {
+  line("$enddefinitions $end");
+}
 
 void DumpFile::time(uint64_t t) {
   if (anyTime_ && t == lastTime_) return;
@@ -128,17 +138,21 @@ constexpr std::array<uint64_t, 256> kSpread = [] {
 }();
 void eight(char* to, uint64_t a, uint64_t b) {
   constexpr uint64_t kZeros = '0' * 0x0101010101010101u;
-  const uint64_t x = kSpread[a & 255], z = kSpread[b & 255], text = b ? kZeros + x + z * ('z' - '0') - (x & z) * ('z' + 1 - 'x') : kZeros + x;
-  if constexpr (std::endian::native == std::endian::little) std::memcpy(to, &text, 8);
+  const uint64_t x = kSpread[a & 255], z = kSpread[b & 255],
+                 text = b ? kZeros + x + z * ('z' - '0') - (x & z) * ('z' + 1 - 'x') : kZeros + x;
+  if constexpr (std::endian::native == std::endian::little)
+    std::memcpy(to, &text, 8);
   else
     for (int k = 0; k < 8; ++k) to[k] = static_cast<char>(text >> (8 * k));
 }
 // How many digits stand: a 0 before 0 or 1 goes, an x before x, a z before z (Table 18-2).
 uint32_t digits(const LogicVec& v) {
   const uint64_t *a = v.a(), *b = v.b();
-  auto at = [](const uint64_t* p, uint32_t i) { return static_cast<uint32_t>(p[i / 64] >> i % 64 & 1); };
+  auto at = [](const uint64_t* p, uint32_t i) {
+    return static_cast<uint32_t>(p[i / 64] >> i % 64 & 1);
+  };
   const uint32_t w = v.width(), top = at(a, w - 1), dim = at(b, w - 1);
-  uint32_t n = w - 1;   // the digits below the run at the top, which differs from the one above it
+  uint32_t n = w - 1;  // the digits below the run at the top, which differs from the one above it
   while (n) {
     const uint32_t word = (n - 1) / 64, bits = (n - 1) % 64 + 1;
     const uint64_t other = ((a[word] ^ (top ? ~uint64_t(0) : 0)) | (b[word] ^ (dim ? ~uint64_t(0) : 0))) << (64 - bits);
@@ -148,9 +162,9 @@ uint32_t digits(const LogicVec& v) {
     }
     n -= bits;
   }
-  if (top && !dim) return w;             // a 1: all of them
+  if (top && !dim) return w;  // a 1: all of them
   if (n == 0) return 1;
-  return !top && !dim && !at(b, n - 1) ? n : n + 1;   // a run of 0 goes before a 1, and keeps one before x or z
+  return !top && !dim && !at(b, n - 1) ? n : n + 1;  // a run of 0 goes before a 1, and keeps one before x or z
 }
 }  // namespace
 
@@ -171,15 +185,17 @@ void VcdWriter::changeBits(Var& var, uint64_t a, uint64_t b) {
   if (w == 1) {
     *p++ = "01zx"[(a & 1) | (b & 1) << 1];
   } else {
-    const uint64_t x = a << (64 - w), y = b << (64 - w);   // the first digit at the top
-    const uint64_t other = (x ^ static_cast<uint64_t>(static_cast<int64_t>(x) >> 63)) | (y ^ static_cast<uint64_t>(static_cast<int64_t>(y) >> 63));
-    uint32_t n = w;                                        // Table 18-2, as `digits`
+    const uint64_t x = a << (64 - w), y = b << (64 - w);  // the first digit at the top
+    const uint64_t other = (x ^ static_cast<uint64_t>(static_cast<int64_t>(x) >> 63)) |
+                           (y ^ static_cast<uint64_t>(static_cast<int64_t>(y) >> 63));
+    uint32_t n = w;  // Table 18-2, as `digits`
     if (!(x >> 63) || y >> 63) {
       const uint32_t run = other ? std::min<uint32_t>(static_cast<uint32_t>(std::countl_zero(other)), w) : w;
       n = run == w ? 1 : w - run + (x >> 63 || y >> 63 || y << run >> 63);
     }
     *p++ = 'b';
-    if (const uint32_t first = n % 8) eight(p, a >> (n - first) << (8 - first), b >> (n - first) << (8 - first)), p += first;
+    if (const uint32_t first = n % 8)
+      eight(p, a >> (n - first) << (8 - first), b >> (n - first) << (8 - first)), p += first;
     for (uint32_t left = n / 8 * 8; left; left -= 8, p += 8) eight(p, a >> (left - 8), b >> (left - 8));
     *p++ = ' ';
   }
@@ -206,7 +222,7 @@ void VcdWriter::change(Var& var, const LogicVec& v) {
   } else {
     *p++ = 'b';
     uint32_t left = n;
-    auto bits = [&](const uint64_t* q, uint32_t lo) {   // eight of them, from bit `lo` on
+    auto bits = [&](const uint64_t* q, uint32_t lo) {  // eight of them, from bit `lo` on
       const uint64_t low = q[lo / 64] >> lo % 64;
       return lo % 64 > 56 && lo / 64 + 1 < v.words() ? low | q[lo / 64 + 1] << (64 - lo % 64) : low;
     };
@@ -235,13 +251,17 @@ void VcdWriter::event(uint32_t id) {
 
 void VcdWriter::unknown(uint32_t id) {
   Var& var = vars_[id];
-  var.written = false;   // the next change after $dumpon is written whatever it is
+  var.written = false;  // the next change after $dumpon is written whatever it is
   if (var.kind == Kind::Event) return;
-  if (var.kind == Kind::Real) return;   // a real has no x
-  if (var.width == 1) line("x" + var.code);
-  else line("bx " + var.code);
+  if (var.kind == Kind::Real) return;  // a real has no x
+  if (var.width == 1)
+    line("x" + var.code);
+  else
+    line("bx " + var.code);
 }
 
-void VcdWriter::comment(std::string_view text) { line("$comment " + std::string(text) + " $end"); }
+void VcdWriter::comment(std::string_view text) {
+  line("$comment " + std::string(text) + " $end");
+}
 
 }  // namespace vams::sim

@@ -55,7 +55,8 @@ struct ScratchAlloc {
   ScratchAlloc(const ScratchAlloc<U>&) {}
   T* allocate(size_t n) {
     const size_t size = (n * sizeof(T) + alignof(std::max_align_t) - 1) & ~(alignof(std::max_align_t) - 1);
-    if (n > Scratch::kBytes / sizeof(T) || size > Scratch::kBytes - scratch.used) return std::allocator<T>().allocate(n);
+    if (n > Scratch::kBytes / sizeof(T) || size > Scratch::kBytes - scratch.used)
+      return std::allocator<T>().allocate(n);
     T* p = reinterpret_cast<T*>(scratch.bytes + scratch.used);
     scratch.used += size;
     return p;
@@ -67,7 +68,7 @@ struct ScratchAlloc {
   friend bool operator==(const ScratchAlloc&, const ScratchAlloc&) { return true; }
 };
 template <class T>
-using Vec = std::vector<T, ScratchAlloc<T>>;   // only below a ScratchScope
+using Vec = std::vector<T, ScratchAlloc<T>>;  // only below a ScratchScope
 
 void clearPartials(double* partials, uint32_t nargs) {
   if (partials)
@@ -108,9 +109,12 @@ Vec<double> fromRoots(const Vec<double>& pairs, bool z) {
   for (size_t k = 0; k + 1 < pairs.size(); k += 2) {
     cplx r(pairs[k], pairs[k + 1]);
     cplx f0, f1;
-    if (z) f0 = 1.0, f1 = -r;
-    else if (r == cplx(0.0)) f0 = 0.0, f1 = 1.0;
-    else f0 = 1.0, f1 = -1.0 / r;
+    if (z)
+      f0 = 1.0, f1 = -r;
+    else if (r == cplx(0.0))
+      f0 = 0.0, f1 = 1.0;
+    else
+      f0 = 1.0, f1 = -1.0 / r;
     Vec<cplx> q(p.size() + 1, 0.0);
     for (size_t i = 0; i < p.size(); ++i) {
       q[i] += p[i] * f0;
@@ -119,7 +123,7 @@ Vec<double> fromRoots(const Vec<double>& pairs, bool z) {
     p.swap(q);
   }
   Vec<double> out;
-  for (const cplx& c : p) out.push_back(c.real());   // conjugate pairs: the imaginary parts cancel
+  for (const cplx& c : p) out.push_back(c.real());  // conjugate pairs: the imaginary parts cancel
   return out;
 }
 
@@ -166,7 +170,7 @@ bool solve(Vec<double> a, Vec<double>& b, size_t n) {
 // omitted), r the numerator of the strictly proper part, c the polynomial part, x the
 // states, u the input of the point, w the derivatives s^k u (k = 1..K).
 struct Laplace {
-  bool valid = false;   // a denominator that is not zero
+  bool valid = false;  // a denominator that is not zero
   size_t q = 0, K = 0;
   Vec<double> a, r, c, x, w;
   double u = 0.0;
@@ -178,10 +182,12 @@ struct Laplace {
     if (den.empty()) return f;
     f.valid = true;
     if (num.empty()) num = {0.0};
-    size_t off = 0;   // common powers of s cancel (LRM 4.5.11.4)
+    size_t off = 0;  // common powers of s cancel (LRM 4.5.11.4)
     while (off < num.size() && off < den.size() && num[off] == 0.0 && den[off] == 0.0) ++off;
-    if (off >= num.size()) num = {0.0};
-    else num.erase(num.begin(), num.begin() + static_cast<std::ptrdiff_t>(off));
+    if (off >= num.size())
+      num = {0.0};
+    else
+      num.erase(num.begin(), num.begin() + static_cast<std::ptrdiff_t>(off));
     den.erase(den.begin(), den.begin() + static_cast<std::ptrdiff_t>(off));
     trim(num);
     if (num.empty()) num = {0.0};
@@ -245,7 +251,7 @@ struct Laplace {
     std::fill(w.begin(), w.end(), 0.0);
     std::fill(x.begin(), x.end(), 0.0);
     double g = c[0];
-    if (q > 0 && a[0] != 0.0) {   // x0 = u / a0, the derivatives 0; a pole at s = 0 has no DC value
+    if (q > 0 && a[0] != 0.0) {  // x0 = u / a0, the derivatives 0; a pole at s = 0 has no DC value
       x[0] = uin / a[0];
       g += r[0] / a[0];
     }
@@ -260,7 +266,7 @@ struct Laplace {
     if (q > 0) {
       // (I - hh A) x = (I + hh A) x_prev + hh B (u_prev + u); A x = shift(x) + e_q (-a.x)
       Vec<double> m(q * q, 0.0), rhs(q), b(q, 0.0);
-      auto ax = [&](size_t i) {   // (A x_prev)_i
+      auto ax = [&](size_t i) {  // (A x_prev)_i
         if (i + 1 < q) return x[i + 1];
         double s = 0.0;
         for (size_t j = 0; j < q; ++j) s -= a[j] * x[j];
@@ -268,7 +274,8 @@ struct Laplace {
       };
       for (size_t i = 0; i < q; ++i) {
         m[i * q + i] = 1.0;
-        if (i + 1 < q) m[i * q + i + 1] -= hh;
+        if (i + 1 < q)
+          m[i * q + i + 1] -= hh;
         else
           for (size_t j = 0; j < q; ++j) m[i * q + j] += hh * a[j];
         rhs[i] = afresh ? x[i] : x[i] + hh * ax(i);
@@ -301,15 +308,15 @@ struct Laplace {
   }
 };
 
-double laplace(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials, bool rootsFirst,
-               bool rootsSecond) {
+double laplace(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs,
+               double* partials, bool rootsFirst, bool rootsSecond) {
   clearPartials(partials, nargs);
   const ScratchScope scope;
   Call c = parse(args, nargs);
   if (!c.ok) return 0.0;
   Laplace f;
   bool have = acc->valid && Laplace::load(acc, f);
-  if (!have) {   // the start of the analysis: sample the coefficients
+  if (!have) {  // the start of the analysis: sample the coefficients
     Vec<double> num, den;
     transfer(c, rootsFirst, rootsSecond, false, num, den);
     f = Laplace::build(num, den);
@@ -400,7 +407,8 @@ struct Zi {
   }
 };
 
-double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials, bool rootsFirst, bool rootsSecond) {
+double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs,
+          double* partials, bool rootsFirst, bool rootsSecond) {
   clearPartials(partials, nargs);
   const ScratchScope scope;
   Call c = parse(args, nargs);
@@ -419,7 +427,7 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
   double t = step->abstime, y = 0.0, gain = 0.0;
   double eps = 1e-9 * period;
   if (f.valid) {
-    if (!have || step->dt <= 0.0) {   // a static solve: the steady state H(1) u, the samples up to now taken
+    if (!have || step->dt <= 0.0) {  // a static solve: the steady state H(1) u, the samples up to now taken
       double g = f.dcGain();
       y = g * c.x;
       std::fill(f.uh.begin(), f.uh.end(), c.x);
@@ -432,7 +440,8 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
       bool now = false;
       for (int guard = 0; guard < 1000000 && t0 + f.next * period <= t + eps; ++guard) {
         double at = t0 + f.next * period;
-        double current = (tau > 0.0 && f.ts >= 0.0 && at < f.ts + tau) ? f.from + (f.to - f.from) * (at - f.ts) / tau : f.to;
+        double current =
+            (tau > 0.0 && f.ts >= 0.0 && at < f.ts + tau) ? f.from + (f.to - f.from) * (at - f.ts) / tau : f.to;
         f.from = current;
         f.to = f.sample(c.x);
         f.ts = at;
@@ -450,7 +459,7 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
   if (partials && nargs > 0) partials[0] = gain;
   next->valid = 1;
   histSet(next, f.save());
-  if (f.valid) {   // the next sample, and the end of a ramp under way, are corners of the output
+  if (f.valid) {  // the next sample, and the end of a ramp under way, are corners of the output
     double at = t0 + f.next * period;
     if (tau > 0.0 && f.ts >= 0.0 && f.ts + tau > t + eps) at = std::min(at, f.ts + tau);
     if (at > t + eps) next->breakpoint = at, next->flags |= VAMS_OP_BREAKPOINT;
@@ -462,24 +471,28 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
 
 extern "C" {
 
-int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc, const double* args, uint32_t nargs, double omega, double* re, double* im) {
+int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc, const double* args, uint32_t nargs,
+                    double omega, double* re, double* im) {
   (void)step;
   *re = *im = 0.0;
   if (op == VAMS_AC_NONE) return 0;
-  if (omega < 0.0) return 1;   // the static part: no dynamic operator in it
+  if (omega < 0.0) return 1;  // the static part: no dynamic operator in it
   cplx h;
   switch (op) {
     case VAMS_AC_IDT:
-      if (nargs > 2 && !std::isnan(args[2]) && args[2] != 0.0) return 0;   // held at its initial condition (idt's assert): the large-signal partials
+      if (nargs > 2 && !std::isnan(args[2]) && args[2] != 0.0)
+        return 0;  // held at its initial condition (idt's assert): the large-signal partials
       [[fallthrough]];
     case VAMS_AC_IDTMOD:
       if (omega == 0.0) return 0;
       h = 1.0 / cplx(0.0, omega);
       break;
     case VAMS_AC_ABSDELAY: {
-      double td = nargs > 1 && std::isfinite(args[1]) ? std::max(0.0, args[1]) : 0.0;   // as vams_op_absdelay freezes it
-      if (nargs > 2 && !std::isnan(args[2])) td = std::min(td, std::max(0.0, args[2]));
-      else if (acc && acc->valid) td = acc->b;
+      double td = nargs > 1 && std::isfinite(args[1]) ? std::max(0.0, args[1]) : 0.0;  // as vams_op_absdelay freezes it
+      if (nargs > 2 && !std::isnan(args[2]))
+        td = std::min(td, std::max(0.0, args[2]));
+      else if (acc && acc->valid)
+        td = acc->b;
       h = std::exp(cplx(0.0, -omega * td));
       break;
     }
@@ -487,12 +500,12 @@ int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc
       const ScratchScope scope;
       Call c = parse(args, nargs);
       if (!c.ok) return 0;
-      bool z = op >= VAMS_AC_ZI_ZP;   // (VAMS_AC_IDTMOD, above them, has its case)
-      uint32_t form = z ? op - VAMS_AC_ZI_ZP : op - VAMS_AC_LAPLACE_ZP;   // zp, zd, np, nd
+      bool z = op >= VAMS_AC_ZI_ZP;                                      // (VAMS_AC_IDTMOD, above them, has its case)
+      uint32_t form = z ? op - VAMS_AC_ZI_ZP : op - VAMS_AC_LAPLACE_ZP;  // zp, zd, np, nd
       Vec<double> num, den;
       transfer(c, form == 0 || form == 1, form == 0 || form == 2, z, num, den);
       double T = z && !c.rest.empty() ? c.rest[0] : 0.0;
-      cplx x = z ? std::exp(cplx(0.0, -omega * T)) : cplx(0.0, omega);   // X = 1/z, or s
+      cplx x = z ? std::exp(cplx(0.0, -omega * T)) : cplx(0.0, omega);  // X = 1/z, or s
       cplx n(0.0), d(0.0), pw(1.0);
       for (size_t k = 0; k < std::max(num.size(), den.size()); ++k, pw *= x) {
         if (k < num.size()) n += num[k] * pw;
@@ -507,13 +520,37 @@ int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc
   return 1;
 }
 
-double vams_op_laplace_zp(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return laplace(s, a, n, args, nargs, p, true, true); }
-double vams_op_laplace_zd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return laplace(s, a, n, args, nargs, p, true, false); }
-double vams_op_laplace_np(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return laplace(s, a, n, args, nargs, p, false, true); }
-double vams_op_laplace_nd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return laplace(s, a, n, args, nargs, p, false, false); }
-double vams_op_zi_zp(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return zi(s, a, n, args, nargs, p, true, true); }
-double vams_op_zi_zd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return zi(s, a, n, args, nargs, p, true, false); }
-double vams_op_zi_np(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return zi(s, a, n, args, nargs, p, false, true); }
-double vams_op_zi_nd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return zi(s, a, n, args, nargs, p, false, false); }
+double vams_op_laplace_zp(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args,
+                          uint32_t nargs, double* p) {
+  return laplace(s, a, n, args, nargs, p, true, true);
+}
+double vams_op_laplace_zd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args,
+                          uint32_t nargs, double* p) {
+  return laplace(s, a, n, args, nargs, p, true, false);
+}
+double vams_op_laplace_np(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args,
+                          uint32_t nargs, double* p) {
+  return laplace(s, a, n, args, nargs, p, false, true);
+}
+double vams_op_laplace_nd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args,
+                          uint32_t nargs, double* p) {
+  return laplace(s, a, n, args, nargs, p, false, false);
+}
+double vams_op_zi_zp(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs,
+                     double* p) {
+  return zi(s, a, n, args, nargs, p, true, true);
+}
+double vams_op_zi_zd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs,
+                     double* p) {
+  return zi(s, a, n, args, nargs, p, true, false);
+}
+double vams_op_zi_np(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs,
+                     double* p) {
+  return zi(s, a, n, args, nargs, p, false, true);
+}
+double vams_op_zi_nd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs,
+                     double* p) {
+  return zi(s, a, n, args, nargs, p, false, false);
+}
 
 }  // extern "C"

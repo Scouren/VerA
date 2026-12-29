@@ -38,7 +38,9 @@
 namespace vams::tb {
 namespace {
 
-std::string text(const char* p, uint32_t n) { return p ? std::string(p, n) : std::string(); }
+std::string text(const char* p, uint32_t n) {
+  return p ? std::string(p, n) : std::string();
+}
 
 // Bytes a library asks the host for: zero-filled, 16-byte aligned.
 struct Blob {
@@ -77,17 +79,24 @@ bool solve(std::vector<double>& a, std::vector<double>& b, size_t n, size_t m) {
 class LibraryDevice : public Device {
  public:
   LibraryDevice(const vams_model* top, const Device& like, double temperature)
-      : top_(top), unknowns_(like.unknowns().begin(), like.unknowns().end()), params_(like.params().begin(), like.params().end()), T_(temperature) {
+      : top_(top),
+        unknowns_(like.unknowns().begin(), like.unknowns().end()),
+        params_(like.params().begin(), like.params().end()),
+        T_(temperature) {
     U_ = static_cast<uint32_t>(unknowns_.size());
     std::vector<ChargeSite> own;
     std::string why;
-    chargesOnly_ = like.chargeSites(own, why) && std::ranges::all_of(own, [](const ChargeSite& s) { return s.kind == ChargeSite::Charge; });
+    chargesOnly_ = like.chargeSites(own, why) &&
+                   std::ranges::all_of(own, [](const ChargeSite& s) { return s.kind == ChargeSite::Charge; });
   }
   // The charges by equation, as the library returns them. An idt or a filter has its state inside the library.
   bool chargeSites(std::vector<ChargeSite>& out, std::string& why) const override {
-    if (!chargesOnly_) return why = "step control (`//! tolerance`) of a library whose model has idt, laplace_* or absdelay", false;
+    if (!chargesOnly_)
+      return why = "step control (`//! tolerance`) of a library whose model has idt, laplace_* or absdelay", false;
     out.clear();
-    for (uint32_t i = 0; i < N_; ++i) out.push_back(ChargeSite{ChargeSite::Charge, i, i < U_ && unknowns_[i].kind == DeviceUnknown::Flow ? 1e-6 : 1e-12});
+    for (uint32_t i = 0; i < N_; ++i)
+      out.push_back(
+          ChargeSite{ChargeSite::Charge, i, i < U_ && unknowns_[i].kind == DeviceUnknown::Flow ? 1e-6 : 1e-12});
     return true;
   }
   bool charges(std::span<double> q, std::span<double> slope) const override {
@@ -109,7 +118,7 @@ class LibraryDevice : public Device {
     std::vector<double> x(N, 0.0);
     std::copy_n(p.x.begin(), std::min<size_t>(p.x.size(), U), x.begin());
     y_.resize(N - U, 0.0);
-    for (int pass = 0;; ++pass) {   // the implicit unknowns: y = dq/dt of this step
+    for (int pass = 0;; ++pass) {  // the implicit unknowns: y = dq/dt of this step
       std::copy(y_.begin(), y_.end(), x.begin() + U);
       evalNodes(p, x, r);
       if (!r.failure.empty() || N == U || pass == 16) break;
@@ -125,7 +134,9 @@ class LibraryDevice : public Device {
     for (uint32_t i = 0; i < U; ++i) r.residual[i] = res_[i] + (stepping ? (chg_[i] - qAcc_[i]) / h : 0.0);
     r.jacobian.clear();
     if (!p.tangents) return;
-    auto J = [&](uint32_t i, uint32_t j) { return jr_[size_t(i) * N + j] + (stepping ? jq_[size_t(i) * N + j] / h : 0.0); };
+    auto J = [&](uint32_t i, uint32_t j) {
+      return jr_[size_t(i) * N + j] + (stepping ? jq_[size_t(i) * N + j] / h : 0.0);
+    };
     r.jacobian.assign(size_t(U) * U, 0.0);
     for (uint32_t i = 0; i < U; ++i)
       for (uint32_t j = 0; j < U; ++j) r.jacobian[size_t(i) * U + j] = J(i, j);
@@ -151,7 +162,9 @@ class LibraryDevice : public Device {
     hasAccepted_ = true;
     commit();
   }
-  bool holdsWaveforms() const override { return top_->num_op_sites != 0 || std::ranges::any_of(chg_, [](double q) { return q != 0.0; }); }
+  bool holdsWaveforms() const override {
+    return top_->num_op_sites != 0 || std::ranges::any_of(chg_, [](double q) { return q != 0.0; });
+  }
   bool acceptWaveforms() override {
     if (!hasAccepted_ || !holdsWaveforms() || !commitWaveforms()) return false;
     qAcc_ = chg_;
@@ -183,10 +196,15 @@ class LibraryDevice : public Device {
     r.residual.assign(U, 0.0);
     for (uint32_t i = 0; i < U; ++i) r.residual[i] = res_[i];
     r.jacobian.assign(size_t(U) * 2 * W, 0.0);
-    auto re = [&](uint32_t i, uint32_t j) { return jr_[size_t(i) * N + j]; };
-    auto im = [&](uint32_t i, uint32_t j) { return w * jq_[size_t(i) * N + j]; };
+    auto re = [&](uint32_t i, uint32_t j) {
+      return jr_[size_t(i) * N + j];
+    };
+    auto im = [&](uint32_t i, uint32_t j) {
+      return w * jq_[size_t(i) * N + j];
+    };
     for (uint32_t i = 0; i < U; ++i)
-      for (uint32_t j = 0; j < U; ++j) r.jacobian[size_t(i) * 2 * W + j] = re(i, j), r.jacobian[size_t(i) * 2 * W + W + j] = im(i, j);
+      for (uint32_t j = 0; j < U; ++j)
+        r.jacobian[size_t(i) * 2 * W + j] = re(i, j), r.jacobian[size_t(i) * 2 * W + W + j] = im(i, j);
     if (N == U) return;
     // Y_xx - Y_xy Y_yy^-1 Y_yx, complex: [A -B; B A] [Xr; Xi] = [Cr; Ci] for Y_yy X = Y_yx.
     const uint32_t K = N - U;
@@ -215,7 +233,8 @@ class LibraryDevice : public Device {
   // N_), $mfactor divided out; and in r what the evaluation said besides its numbers.
   virtual void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) = 0;
   virtual void commit() = 0;
-  virtual bool commitWaveforms() { return false; }   // of the operators in the library (VAMS_STATE_COMMIT_WAVEFORMS); false: it cannot
+  // of the operators in the library (VAMS_STATE_COMMIT_WAVEFORMS); false: it cannot
+  virtual bool commitWaveforms() { return false; }
   virtual void restart() = 0;
   virtual void publish() = 0;
 
@@ -262,7 +281,8 @@ class LibraryDevice : public Device {
     for (uint32_t i = 0; i < params_.size() && i < card.values.size(); ++i) {
       params_[i].value = card.values[i];
       params_[i].given = card.given[i] != 0;
-      if (params_[i].type == DeviceParam::String) params_[i].text = card.given[i] ? card.texts[i] : params_[i].defaultText;
+      if (params_[i].type == DeviceParam::String)
+        params_[i].text = card.given[i] ? card.texts[i] : params_[i].defaultText;
     }
   }
 
@@ -279,14 +299,18 @@ class LibraryDevice : public Device {
 // ---- the device contract ---------------------------------------------------------------------
 class ContractDevice final : public LibraryDevice {
  public:
-  bool abstolOf(std::string_view name, double& out) const override { return tb::modelDdtAbstol(m_, name, out) || Device::abstolOf(name, out); }
+  bool abstolOf(std::string_view name, double& out) const override {
+    return tb::modelDdtAbstol(m_, name, out) || Device::abstolOf(name, out);
+  }
   bool declMeta(std::vector<DeclMeta>& out, std::string&) const override {
     tb::modelDeclMeta(m_, out);
     return true;
   }
-  ContractDevice(const vams_model* m, const vams_model* top, const Device& like, double temperature) : LibraryDevice(top, like, temperature), m_(m), C_(m->contract) {
+  ContractDevice(const vams_model* m, const vams_model* top, const Device& like, double temperature)
+      : LibraryDevice(top, like, temperature), m_(m), C_(m->contract) {
     size(m->num_nodes);
-    RES_.assign(N_, 0.0), CHG_.assign(N_, 0.0), JR_.assign(m->num_jac_entries, 0.0), JQ_.assign(m->num_jac_entries, 0.0);
+    RES_.assign(N_, 0.0), CHG_.assign(N_, 0.0), JR_.assign(m->num_jac_entries, 0.0),
+        JQ_.assign(m->num_jac_entries, 0.0);
   }
   ~ContractDevice() override {
     if (inst_) C_->instance_free(inst_->p);
@@ -298,12 +322,14 @@ class ContractDevice final : public LibraryDevice {
     auto next = std::make_unique<Card>(m_->card_size);
     next->texts = card.texts;
     C_->card_init(m_, next->blob.p);
-    C_->card_set_host(next->blob.p, VAMS_HOST_DOMAIN_ERRORS, 1.0);   // a runner's evaluation
+    C_->card_set_host(next->blob.p, VAMS_HOST_DOMAIN_ERRORS, 1.0);  // a runner's evaluation
     C_->card_set_host(next->blob.p, VAMS_HOST_TEMPERATURE, T_);
     for (uint32_t i = 0; i < m_->num_params; ++i) {
       if (!card.given[i]) continue;
-      if (params_[i].type == DeviceParam::String) C_->card_set_text(next->blob.p, i, next->texts[i].c_str());
-      else C_->card_set(next->blob.p, i, card.values[i]);
+      if (params_[i].type == DeviceParam::String)
+        C_->card_set_text(next->blob.p, i, next->texts[i].c_str());
+      else
+        C_->card_set(next->blob.p, i, card.values[i]);
     }
     char buf[8192] = "";
     if (C_->card_prepare(next->blob.p, buf, sizeof buf) != VAMS_CARD_OK) {
@@ -316,7 +342,8 @@ class ContractDevice final : public LibraryDevice {
     }
     C_->instance_set(inst_->p, m_->num_params, card.mfactor);
     C_->instance_set(inst_->p, m_->num_params + 1, T_);
-    uint32_t status = ready_ ? C_->instance_rebind(inst_->p, next->blob.p, buf, sizeof buf) : C_->instance_init(inst_->p, next->blob.p, m_->num_terminals, buf, sizeof buf);
+    uint32_t status = ready_ ? C_->instance_rebind(inst_->p, next->blob.p, buf, sizeof buf)
+                             : C_->instance_init(inst_->p, next->blob.p, m_->num_terminals, buf, sizeof buf);
     if (status != VAMS_CARD_OK) {
       report += translate(buf, m_);
       ready_ = false;
@@ -335,8 +362,10 @@ class ContractDevice final : public LibraryDevice {
   void publish() override {
     if (!ready_) return;
     for (const SimParam& sp : simParams_)
-      if (sp.isString) C_->set_simparam_text(inst_->p, sp.name.c_str(), sp.text.c_str());
-      else C_->set_simparam(inst_->p, sp.name.c_str(), sp.value);
+      if (sp.isString)
+        C_->set_simparam_text(inst_->p, sp.name.c_str(), sp.text.c_str());
+      else
+        C_->set_simparam(inst_->p, sp.name.c_str(), sp.value);
   }
   void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) override {
     std::string where(p.reportAt), name(p.analysisName);
@@ -377,7 +406,8 @@ class ContractDevice final : public LibraryDevice {
     // text are those of the small-signal evaluation, which computes the same values in the
     // same order (the Jacobian stays the node form's: ac_stim's own derivative along its
     // magnitude is not in it).
-    if ((p.analysis == AnalysisKind::Ac || p.analysis == AnalysisKind::Noise) && m_->num_ac && m_->eval_small_signal && r.failure.empty()) {
+    if ((p.analysis == AnalysisKind::Ac || p.analysis == AnalysisKind::Noise) && m_->num_ac && m_->eval_small_signal &&
+        r.failure.empty()) {
       const uint32_t U = U_;
       std::vector<double> res(U, 0.0), jac(size_t(U) * 2 * (U + 1), 0.0);
       if (C_->small_signal(inst_->p, x.data(), sim, 0.0, 2, res.data(), jac.data()) == 0) {
@@ -400,11 +430,15 @@ class ContractDevice final : public LibraryDevice {
     sim.iteration = static_cast<uint32_t>(p.iteration);
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
-    auto probe = [&](int32_t k, double* sums, double* args) { return (C_->noise_probe(inst_->p, x.data(), sim, k, sums, args) & VAMS_STATUS_FATAL) == 0; };
+    auto probe = [&](int32_t k, double* sums, double* args) {
+      return (C_->noise_probe(inst_->p, x.data(), sim, k, sums, args) & VAMS_STATUS_FATAL) == 0;
+    };
     return compiledNoise(m_, probe, out, why);
   }
   void commit() override { C_->state_ctl(inst_->p, VAMS_STATE_COMMIT); }
-  bool commitWaveforms() override { return C_->state_ctl(inst_->p, VAMS_STATE_COMMIT_WAVEFORMS) == VAMS_STATE_COMMIT_WAVEFORMS; }
+  bool commitWaveforms() override {
+    return C_->state_ctl(inst_->p, VAMS_STATE_COMMIT_WAVEFORMS) == VAMS_STATE_COMMIT_WAVEFORMS;
+  }
   void restart() override {
     if (ready_) C_->init_state(inst_->p);
   }
@@ -416,7 +450,8 @@ class ContractDevice final : public LibraryDevice {
     t = C_->eval_text(inst_->p, VAMS_TEXT_DEBUG, 0, &len);
     r.debugText = text(t, len);
     r.messages.clear();
-    for (uint32_t k = 0; (t = C_->eval_text(inst_->p, VAMS_TEXT_MESSAGE, k, &len)) != nullptr; ++k) r.messages.push_back(text(t, len));
+    for (uint32_t k = 0; (t = C_->eval_text(inst_->p, VAMS_TEXT_MESSAGE, k, &len)) != nullptr; ++k)
+      r.messages.push_back(text(t, len));
   }
   void outcome(uint32_t status, DeviceResult& r) {
     printed(r);
@@ -448,7 +483,8 @@ class ContractDevice final : public LibraryDevice {
     x.resize(U, 0.0);
     r.residual.assign(U, 0.0);
     r.jacobian.assign(size_t(U) * 2 * (U + 1), 0.0);
-    uint32_t status = C_->small_signal(inst_->p, x.data(), sim, p.freq, p.smallSignal, r.residual.data(), r.jacobian.data());
+    uint32_t status =
+        C_->small_signal(inst_->p, x.data(), sim, p.freq, p.smallSignal, r.residual.data(), r.jacobian.data());
     if (mf_ != 1.0 && mf_ != 0.0) {
       for (double& v : r.residual) v /= mf_;
       for (double& v : r.jacobian) v /= mf_;
@@ -460,7 +496,7 @@ class ContractDevice final : public LibraryDevice {
   double* state(uint32_t which) { return C_->state(inst_->p, which); }
   // The instance state's first n cells (the memory variables): 0 accepted, 1 evaluated.
   std::span<double> cells(uint32_t which, uint32_t n) {
-    if (!inst_) {   // before the first card: an instance to hold them (the runner binds before it evaluates)
+    if (!inst_) {  // before the first card: an instance to hold them (the runner binds before it evaluates)
       inst_ = std::make_unique<Blob>(m_->instance_size);
       C_->instance_create(m_, inst_->p);
     }
@@ -471,7 +507,7 @@ class ContractDevice final : public LibraryDevice {
  private:
   struct Card {
     Blob blob;
-    std::vector<std::string> texts;   // what card_set_text points at
+    std::vector<std::string> texts;  // what card_set_text points at
     explicit Card(size_t n) : blob(n) {}
   };
   const vams_model* m_;
@@ -493,7 +529,8 @@ class OsdiDevice final : public LibraryDevice {
   // The noise generators: OSDI's load_noise gives densities only, so through vamsc's access
   // extension (VAMS_OSDI_NOISE_ID, vams_osdi.h) to the contract instance inside.
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
-    auto* ext = static_cast<const vams_osdi_noise*>(d_->access(inst_.p, model_.p, VAMS_OSDI_NOISE_ID, VAMS_OSDI_ACCESS_NOISE));
+    auto* ext =
+        static_cast<const vams_osdi_noise*>(d_->access(inst_.p, model_.p, VAMS_OSDI_NOISE_ID, VAMS_OSDI_ACCESS_NOISE));
     if (!ext || !ext->model || ext->model->abi_version < 11u || !ext->model->contract) {
       why = "noise generators of this OSDI library";
       return false;
@@ -508,10 +545,13 @@ class OsdiDevice final : public LibraryDevice {
     sim.iteration = static_cast<uint32_t>(p.iteration);
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
-    auto probe = [&](int32_t k, double* sums, double* args) { return (m->contract->noise_probe(dev, x.data(), sim, k, sums, args) & VAMS_STATUS_FATAL) == 0; };
+    auto probe = [&](int32_t k, double* sums, double* args) {
+      return (m->contract->noise_probe(dev, x.data(), sim, k, sums, args) & VAMS_STATUS_FATAL) == 0;
+    };
     return compiledNoise(m, probe, out, why);
   }
-  // The tolerance of a ddt's output is an attribute of its unknown's nature (OSDI 0.4: OSDI_NATURES), where the ddt has an unknown.
+  // The tolerance of a ddt's output is an attribute of its unknown's nature (OSDI 0.4: OSDI_NATURES), where the ddt has
+  // an unknown.
   bool abstolOf(std::string_view name, double& out) const override {
     if (LibraryDevice::abstolOf(name, out)) return true;
     const auto* natures = library_ ? static_cast<const char*>(dlsym(library_, "OSDI_NATURES")) : nullptr;
@@ -524,7 +564,9 @@ class OsdiDevice final : public LibraryDevice {
       const OsdiNature_0_4& n = reinterpret_cast<const OsdiNature_0_4*>(natures)[d_->unknown_nature[i].index];
       if (wanted != n.name) continue;
       for (uint32_t k = 0; k < n.num_attr; ++k)
-        if (const OsdiAttribute& a = attributes[n.attr_start + k]; std::strcmp(a.name, "abstol") == 0 && a.value_type == ATTR_TYPE_REAL) return out = a.value.real, true;
+        if (const OsdiAttribute& a = attributes[n.attr_start + k];
+            std::strcmp(a.name, "abstol") == 0 && a.value_type == ATTR_TYPE_REAL)
+          return out = a.value.real, true;
     }
     return false;
   }
@@ -532,7 +574,8 @@ class OsdiDevice final : public LibraryDevice {
   bool declMeta(std::vector<DeclMeta>& out, std::string&) const override {
     auto row = [&](const char* kind, const OsdiParamOpvar& p) {
       const std::string desc = p.description ? p.description : "", units = p.units ? p.units : "";
-      if (!desc.empty() || !units.empty()) out.push_back(DeclMeta{kind, p.name[0], desc, units, !desc.empty(), !units.empty()});
+      if (!desc.empty() || !units.empty())
+        out.push_back(DeclMeta{kind, p.name[0], desc, units, !desc.empty(), !units.empty()});
     };
     for (uint32_t i = 0; i < n_; ++i) row("parameter", d_->param_opvar[n_ + 1 + i]);
     for (uint32_t i = 0; i < d_->num_opvars; ++i) row("variable", d_->param_opvar[d_->num_params + i]);
@@ -542,11 +585,17 @@ class OsdiDevice final : public LibraryDevice {
   // when it is unloaded (vams_device.c), which this device does when it ends.
   void own(void* library) { library_ = library; }
   ~OsdiDevice() override {
-    d_->access(inst_.p, model_.p, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE);   // vamsc's extension (vams_osdi.h)
+    d_->access(inst_.p, model_.p, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE);  // vamsc's extension (vams_osdi.h)
     if (library_) dlclose(library_);
   }
-  OsdiDevice(const OsdiDescriptor* d, const vams_model* top, const Device& like, double temperature, const vams_model* paramsOf, std::string* transcript)
-      : LibraryDevice(top, like, temperature), d_(d), pm_(paramsOf), transcript_(transcript), model_(d->model_size), inst_(d->instance_size) {
+  OsdiDevice(const OsdiDescriptor* d, const vams_model* top, const Device& like, double temperature,
+             const vams_model* paramsOf, std::string* transcript)
+      : LibraryDevice(top, like, temperature),
+        d_(d),
+        pm_(paramsOf),
+        transcript_(transcript),
+        model_(d->model_size),
+        inst_(d->instance_size) {
     size(d->num_nodes);
     // Unknown i of the host is node i of the device; one dense matrix slot per entry.
     auto* mapping = reinterpret_cast<uint32_t*>(static_cast<char*>(inst_.p) + d->node_mapping_offset);
@@ -556,30 +605,35 @@ class OsdiDevice final : public LibraryDevice {
       const OsdiJacobianEntry& e = d->jacobian_entries[k];
       resist[k] = &jr_[size_t(e.nodes.node_1) * N_ + e.nodes.node_2];
       if (e.react_ptr_off != OSDI_NO_OFFSET)
-        *reinterpret_cast<double**>(static_cast<char*>(inst_.p) + e.react_ptr_off) = &jq_[size_t(e.nodes.node_1) * N_ + e.nodes.node_2];
+        *reinterpret_cast<double**>(static_cast<char*>(inst_.p) + e.react_ptr_off) =
+            &jq_[size_t(e.nodes.node_1) * N_ + e.nodes.node_2];
     }
     auto* idx = reinterpret_cast<uint32_t*>(static_cast<char*>(inst_.p) + d->state_idx_off);
     for (uint32_t k = 0; k < d->num_states; ++k) idx[k] = k;
     prevState_.assign(d->num_states + 1, 0.0);
     nextState_.assign(d->num_states + 1, 0.0);
-    n_ = (d->num_params - 1) / 2;   // VerA's numbering: n instance parameters, $mfactor, n model parameters
+    n_ = (d->num_params - 1) / 2;  // VerA's numbering: n instance parameters, $mfactor, n model parameters
   }
 
   bool bind(std::span<const ParamSetting> settings, std::string& report) override {
     CardValues card;
     if (!readSettings(pm_, params_, settings, card, report)) return false;
     texts_ = card.texts;
-    std::memset(model_.p, 0, d_->model_size);   // a new model card: nothing given
+    std::memset(model_.p, 0, d_->model_size);  // a new model card: nothing given
     for (uint32_t i = 0; i < n_; ++i) {
       if (!card.given[i]) continue;
       void* slot = d_->access(nullptr, model_.p, n_ + 1 + i, ACCESS_FLAG_SET);
       if (!slot) continue;
       uint32_t type = d_->param_opvar[n_ + 1 + i].flags & PARA_TY_MASK;
-      if (type == PARA_TY_STR) *static_cast<char**>(slot) = texts_[i].data();
-      else if (type == PARA_TY_INT) *static_cast<int32_t*>(slot) = static_cast<int32_t>(card.values[i]);
-      else *static_cast<double*>(slot) = card.values[i];
+      if (type == PARA_TY_STR)
+        *static_cast<char**>(slot) = texts_[i].data();
+      else if (type == PARA_TY_INT)
+        *static_cast<int32_t*>(slot) = static_cast<int32_t>(card.values[i]);
+      else
+        *static_cast<double*>(slot) = card.values[i];
     }
-    if (void* mf = d_->access(inst_.p, model_.p, n_, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) *static_cast<double*>(mf) = card.mfactor;
+    if (void* mf = d_->access(inst_.p, model_.p, n_, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE))
+      *static_cast<double*>(mf) = card.mfactor;
     mf_ = card.mfactor;
     display_.clear(), fatal_.clear(), debug_.clear(), warnings_.clear();
     OsdiSimParas paras = simParas();
@@ -598,12 +652,14 @@ class OsdiDevice final : public LibraryDevice {
       fatal_.clear();
       return false;
     }
-    std::fill(prevState_.begin(), prevState_.end(), 0.0);   // setup_instance started the device afresh
-    for (uint32_t i = 0; i < n_; ++i)   // the values the device uses (access reads the instance's slot)
+    std::fill(prevState_.begin(), prevState_.end(), 0.0);  // setup_instance started the device afresh
+    for (uint32_t i = 0; i < n_; ++i)  // the values the device uses (access reads the instance's slot)
       if (const void* slot = d_->access(inst_.p, model_.p, i, ACCESS_FLAG_INSTANCE)) {
         uint32_t type = d_->param_opvar[i].flags & PARA_TY_MASK;
-        if (type == PARA_TY_INT) card.values[i] = *static_cast<const int32_t*>(slot);
-        else if (type == PARA_TY_REAL) card.values[i] = *static_cast<const double*>(slot);
+        if (type == PARA_TY_INT)
+          card.values[i] = *static_cast<const int32_t*>(slot);
+        else if (type == PARA_TY_REAL)
+          card.values[i] = *static_cast<const double*>(slot);
       }
     described(card);
     return true;
@@ -619,7 +675,7 @@ class OsdiDevice final : public LibraryDevice {
   }
 
  protected:
-  void publish() override {}   // OsdiSimParas go with every setup and eval
+  void publish() override {}  // OsdiSimParas go with every setup and eval
   void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) override {
     uint32_t flags = CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN;
     switch (p.analysis) {
@@ -628,12 +684,13 @@ class OsdiDevice final : public LibraryDevice {
       case AnalysisKind::Nodeset: flags |= ANALYSIS_NODESET | ANALYSIS_DC; break;
       case AnalysisKind::Static: flags |= ANALYSIS_STATIC | ANALYSIS_DC; break;
       case AnalysisKind::Ac: flags |= ANALYSIS_AC; break;
-      case AnalysisKind::AcOp: flags |= ANALYSIS_AC | ANALYSIS_STATIC; break;   // the operating point of an ac analysis (analog3)
+      // the operating point of an ac analysis (analog3)
+      case AnalysisKind::AcOp: flags |= ANALYSIS_AC | ANALYSIS_STATIC; break;
       case AnalysisKind::Noise: flags |= ANALYSIS_NOISE; break;
       case AnalysisKind::Dc: flags |= ANALYSIS_DC; break;
     }
     solve_ = x;
-    solve_.push_back(0.0);   // never empty: a device without nodes still gets a prev_solve
+    solve_.push_back(0.0);  // never empty: a device without nodes still gets a prev_solve
     abstime_ = p.abstime;
     iteration_ = p.iteration;
     flags_ = flags;
@@ -659,16 +716,21 @@ class OsdiDevice final : public LibraryDevice {
       while (!why.empty() && why.back() == '\n') why.pop_back();
       std::string prefix = std::string("instance of `") + d_->name + "`: ";
       if (why.starts_with(prefix)) why = why.substr(prefix.size());
-      if (why == "the evaluation failed ($fatal)") r.fatal = true;   // the model's $fatal: the point is still printed and accepted
-      else r.failure = why.empty() ? std::string("the evaluation failed") : why;
+      // the model's $fatal: the point is still printed and accepted
+      if (why == "the evaluation failed ($fatal)")
+        r.fatal = true;
+      else
+        r.failure = why.empty() ? std::string("the evaluation failed") : why;
     }
     r.finish = ret & EVAL_RET_FLAG_FINISH;
     r.stop = ret & EVAL_RET_FLAG_STOP;
     r.discontinuity = false;
-    r.vetoed = (ret & EVAL_RET_FLAG_LIM) != 0;   // without limiting (no ENABLE_LIM), only a $discontinuity(-1) says "not converged"
+    // without limiting (no ENABLE_LIM), only a $discontinuity(-1) says "not converged"
+    r.vetoed = (ret & EVAL_RET_FLAG_LIM) != 0;
     r.errors = 0;
     r.boundStep = INFINITY;
-    if (d_->bound_step_offset != OSDI_NO_OFFSET) r.boundStep = *reinterpret_cast<const double*>(static_cast<const char*>(inst_.p) + d_->bound_step_offset);
+    if (d_->bound_step_offset != OSDI_NO_OFFSET)
+      r.boundStep = *reinterpret_cast<const double*>(static_cast<const char*>(inst_.p) + d_->bound_step_offset);
     r.retryAt = NAN;
     r.breakpoint = INFINITY;
     r.limited = false;
@@ -707,10 +769,12 @@ class OsdiDevice final : public LibraryDevice {
   OsdiSimParas simParas() {
     names_.clear(), vals_.clear(), namesStr_.clear(), valsStr_.clear();
     for (SimParam& sp : simParams_)
-      if (sp.isString) namesStr_.push_back(sp.name.data()), valsStr_.push_back(sp.text.data());
-      else names_.push_back(sp.name.data()), vals_.push_back(sp.value);
-    static char iteration[] = "iteration";   // the Newton iteration of the evaluation ($simparam("iteration"))
-    static char accepts[] = "vamsc_calc_op_accepts";   // this host marks its accepted points with CALC_OP (vams_osdi.c)
+      if (sp.isString)
+        namesStr_.push_back(sp.name.data()), valsStr_.push_back(sp.text.data());
+      else
+        names_.push_back(sp.name.data()), vals_.push_back(sp.value);
+    static char iteration[] = "iteration";            // the Newton iteration of the evaluation ($simparam("iteration"))
+    static char accepts[] = "vamsc_calc_op_accepts";  // this host marks its accepted points with CALC_OP (vams_osdi.c)
     names_.push_back(iteration), vals_.push_back(iteration_);
     names_.push_back(accepts), vals_.push_back(1.0);
     names_.push_back(nullptr), namesStr_.push_back(nullptr);
@@ -718,7 +782,7 @@ class OsdiDevice final : public LibraryDevice {
     return OsdiSimParas{names_.data(), vals_.data(), namesStr_.data(), valsStr_.data()};
   }
   const OsdiDescriptor* d_;
-  const vams_model* pm_;   // the program's model: the parameters' order and types (OSDI's are the same)
+  const vams_model* pm_;  // the program's model: the parameters' order and types (OSDI's are the same)
   std::string* transcript_;
   Blob model_, inst_;
   uint32_t n_ = 0;
@@ -753,13 +817,15 @@ void* load(const std::string& path, std::string& err) {
 // The library's model must have the program's unknowns: the same nets and flows.
 bool sameShape(const vams_model* a, uint32_t nets, uint32_t flows, const char* const* names, std::string& err) {
   if (a->num_nets != nets || a->num_flows != flows) {
-    err = "the library's model of `" + std::string(a->name) + "` has " + std::to_string(a->num_nets) + " nets and " + std::to_string(a->num_flows) +
-          " branch flows, the program's " + std::to_string(nets) + " and " + std::to_string(flows);
+    err = "the library's model of `" + std::string(a->name) + "` has " + std::to_string(a->num_nets) + " nets and " +
+          std::to_string(a->num_flows) + " branch flows, the program's " + std::to_string(nets) + " and " +
+          std::to_string(flows);
     return false;
   }
   for (uint32_t i = 0; i < nets; ++i)
     if (std::strcmp(a->net_names[i], names[i]) != 0) {
-      err = "net " + std::to_string(i) + " of the library's model is `" + a->net_names[i] + "`, the program's `" + names[i] + "`";
+      err = "net " + std::to_string(i) + " of the library's model is `" + a->net_names[i] + "`, the program's `" +
+            names[i] + "`";
       return false;
     }
   return true;
@@ -772,8 +838,12 @@ class ContractCells final : public AnalogCells {
   ContractCells(ContractDevice& d, uint32_t n) : d_(d), n_(n) {}
   std::span<double> accepted() override { return d_.cells(0, n_); }
   std::span<const double> evaluated() override { return d_.cells(1, n_); }
-  std::string text(const MixedLinks::Link& l, bool accepted) override { return compiledText(d_.cells(accepted ? 0 : 1, UINT32_MAX), l); }
-  void setText(const MixedLinks::Link& l, std::string_view text) override { setCompiledText(d_.cells(0, UINT32_MAX), l, text); }
+  std::string text(const MixedLinks::Link& l, bool accepted) override {
+    return compiledText(d_.cells(accepted ? 0 : 1, UINT32_MAX), l);
+  }
+  void setText(const MixedLinks::Link& l, std::string_view text) override {
+    setCompiledText(d_.cells(0, UINT32_MAX), l, text);
+  }
   vams_ctx* context() override { return d_.cells(0, 0), reinterpret_cast<vams_ctx*>(d_.state(2)); }
 
  private:
@@ -801,10 +871,11 @@ std::unique_ptr<AnalogCells> libraryCells(Device& device, uint32_t n) {
   return std::make_unique<ContractCells>(*d, n);
 }
 
-std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_model* top, const Device& like, double temperature, std::string* transcript,
-                                          std::string& err) {
+std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_model* top, const Device& like,
+                                          double temperature, std::string* transcript, std::string& err) {
   size_t colon = spec.find(':');
-  std::string kind = colon == std::string::npos ? std::string() : spec.substr(0, colon), path = colon == std::string::npos ? spec : spec.substr(colon + 1);
+  std::string kind = colon == std::string::npos ? std::string() : spec.substr(0, colon),
+              path = colon == std::string::npos ? spec : spec.substr(colon + 1);
   if (kind != "lib" && kind != "osdi") {
     err = "expected lib:PATH or osdi:PATH";
     return nullptr;
@@ -822,12 +893,14 @@ std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_mo
       const vams_model* m = models[k];
       if (std::strcmp(m->name, top->name) != 0) continue;
       if (!vams_contract_compatible(m) || !m->contract) {
-        err = std::string("the library's model `") + m->name + "` has contract " + (m->abi_version >= 5 && m->version ? m->version : "(none)") + ", this program expects " +
+        err = std::string("the library's model `") + m->name + "` has contract " +
+              (m->abi_version >= 5 && m->version ? m->version : "(none)") + ", this program expects " +
               VAMS_CONTRACT_VERSION;
         return nullptr;
       }
       if (!m->eval_nodes) {
-        err = std::string("the library's model `") + m->name + "` has no node form: " + (m->node_form_missing ? m->node_form_missing : "");
+        err = std::string("the library's model `") + m->name +
+              "` has no node form: " + (m->node_form_missing ? m->node_form_missing : "");
         return nullptr;
       }
       if (!sameShape(m, top->num_nets, top->num_flows, top->net_names, err)) return nullptr;
@@ -847,7 +920,8 @@ std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_mo
     return nullptr;
   }
   if (*major != 0 || *minor != 4 || *size < sizeof(OsdiDescriptor)) {
-    err = "OSDI " + std::to_string(*major) + "." + std::to_string(*minor) + " with descriptors of " + std::to_string(*size) + " bytes; this host reads 0.4";
+    err = "OSDI " + std::to_string(*major) + "." + std::to_string(*minor) + " with descriptors of " +
+          std::to_string(*size) + " bytes; this host reads 0.4";
     return nullptr;
   }
   if (logger) *logger = osdiLog;
@@ -855,17 +929,19 @@ std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_mo
     auto* d = reinterpret_cast<const OsdiDescriptor*>(descriptors + size_t(k) * *size);
     if (std::strcmp(d->name, top->name) != 0) continue;
     if (d->num_params != 2 * top->num_params + 1) {
-      err = "the OSDI device `" + std::string(d->name) + "` has " + std::to_string(d->num_params) + " parameter ids; the program's model has " + std::to_string(top->num_params) +
-            " parameters";
+      err = "the OSDI device `" + std::string(d->name) + "` has " + std::to_string(d->num_params) +
+            " parameter ids; the program's model has " + std::to_string(top->num_params) + " parameters";
       return nullptr;
     }
     if (d->num_nodes < top->num_nets + top->num_flows) {
-      err = "the OSDI device `" + std::string(d->name) + "` has " + std::to_string(d->num_nodes) + " nodes, fewer than the program's unknowns";
+      err = "the OSDI device `" + std::string(d->name) + "` has " + std::to_string(d->num_nodes) +
+            " nodes, fewer than the program's unknowns";
       return nullptr;
     }
     for (uint32_t i = 0; i < top->num_nets; ++i)
       if (std::strcmp(d->nodes[i].name, top->net_names[i]) != 0) {
-        err = "node " + std::to_string(i) + " of the OSDI device is `" + d->nodes[i].name + "`, the program's net `" + top->net_names[i] + "`";
+        err = "node " + std::to_string(i) + " of the OSDI device is `" + d->nodes[i].name + "`, the program's net `" +
+              top->net_names[i] + "`";
         return nullptr;
       }
     auto device = std::make_unique<OsdiDevice>(d, top, like, temperature, top, transcript);

@@ -10,8 +10,10 @@ namespace {
 constexpr double kThreshold = 0.1;     // a pivot is at least this part of its column's largest entry
 constexpr double kMultiplier = 100.0;  // past this multiplier the old order is a bad one for the new numbers
 constexpr double kPivot = 1e-10;       // of rows scaled to 1: below, the dense solve judges the system
-constexpr double kGain = 1e12;           // a solution this many times larger than the scaled right-hand side: nearly singular, though no pivot is small (a chain of gain stages)
-constexpr uint32_t kSearch = 4;        // columns, and rows, looked at for a pivot: those with the fewest entries
+// a solution this many times larger than the scaled right-hand side: nearly singular, though no pivot is small (a chain
+// of gain stages)
+constexpr double kGain = 1e12;
+constexpr uint32_t kSearch = 4;  // columns, and rows, looked at for a pivot: those with the fewest entries
 
 }  // namespace
 
@@ -22,7 +24,7 @@ MatrixScan scanMatrix(std::span<const double> m) {
   const size_t n = m.size();
   for (size_t i = 0; i < n; ++i) {
     nonZeros += p[i] != 0.0 ? 1u : 0u;
-    bad += p[i] - p[i] == 0.0 ? 0u : 1u;   // inf - inf and nan are not 0
+    bad += p[i] - p[i] == 0.0 ? 0u : 1u;  // inf - inf and nan are not 0
   }
   return {bad == 0, static_cast<size_t>(nonZeros)};
 }
@@ -45,7 +47,7 @@ Contradiction LinearSolver::solve(std::span<const double> matrix, const MatrixSc
   }
   if (!known_ || seen != scan.nonZeros) findPattern(matrix);
   bool regular = rowId_.size() == colId_.size();
-  for (uint32_t r : emptyRow_) regular = regular && b[r] == 0.0;   // else 0 = b: a contradiction
+  for (uint32_t r : emptyRow_) regular = regular && b[r] == 0.0;  // else 0 = b: a contradiction
   if (!regular || !scaleRows(matrix)) return dense(matrix, b);
   if (!(ordered_ && refactor(b)) && !(analyse() && refactor(b))) {
     ordered_ = false;
@@ -73,11 +75,11 @@ void LinearSolver::findPattern(std::span<const double> matrix) {
   std::vector<uint8_t> was(matrix.size(), 0), rowUsed(n_, 0), colUsed(n_, 0);
   for (size_t at : from_) was[at] = 1;
   for (size_t at : other_) was[at] = 1;
-  std::vector<uint32_t> number(width_, UINT32_MAX);   // of the system's rows and columns
+  std::vector<uint32_t> number(width_, UINT32_MAX);  // of the system's rows and columns
   for (uint32_t k = 0; k < n_; ++k) number[index_[k]] = k;
   std::vector<uint32_t> row;
   col_.clear(), from_.clear(), other_.clear();
-  for (size_t at = 0; at < matrix.size(); ++at) {   // index_ ascends: the system's rows come in order
+  for (size_t at = 0; at < matrix.size(); ++at) {  // index_ ascends: the system's rows come in order
     if (matrix[at] == 0.0 && !was[at]) continue;
     const size_t r = at / width_;
     const uint32_t i = r < width_ ? number[r] : UINT32_MAX, j = number[at % width_];
@@ -91,7 +93,7 @@ void LinearSolver::findPattern(std::span<const double> matrix) {
   rowId_.clear(), colId_.clear(), emptyRow_.clear();
   for (uint32_t k = 0; k < n_; ++k) {
     (rowUsed[k] ? rowId_ : emptyRow_).push_back(k);
-    number[k] = static_cast<uint32_t>(colId_.size());   // n_ <= width_
+    number[k] = static_cast<uint32_t>(colId_.size());  // n_ <= width_
     if (colUsed[k]) colId_.push_back(k);
   }
   for (uint32_t& c : col_) c = number[c];
@@ -116,7 +118,7 @@ bool LinearSolver::scaleRows(std::span<const double> matrix) {
       big = std::max(big, std::fabs(value_[p]));
     }
     const double s = 1.0 / big;
-    ok &= s <= 1e300;   // not for an empty row, nor for one of denormal numbers
+    ok &= s <= 1e300;  // not for an empty row, nor for one of denormal numbers
     scale_[r] = s;
     for (uint32_t p = rowStart_[r]; p < rowStart_[r + 1]; ++p) value_[p] *= s;
   }
@@ -154,7 +156,7 @@ bool LinearSolver::analyse() {
     for (uint32_t r : cols_[c]) big = std::max(big, entry(r, c));
     return big;
   };
-  auto fewest = [&](const std::vector<uint32_t>& count, uint32_t (&found)[kSearch]) {
+  auto fewest = [&](const std::vector<uint32_t>& count, uint32_t(&found)[kSearch]) {
     uint32_t used = 0;
     for (uint32_t k = 0; k < n; ++k) {
       if (count[k] == kDone || (used == kSearch && count[k] >= count[found[kSearch - 1]])) continue;
@@ -190,8 +192,10 @@ bool LinearSolver::analyse() {
     for (const Entry& e : rows_[pr]) {
       std::erase(cols_[e.col], pr);
       --colCount_[e.col];
-      if (e.col == pc) pivot = e.value;
-      else upper_[step].push_back(e);
+      if (e.col == pc)
+        pivot = e.value;
+      else
+        upper_[step].push_back(e);
     }
     for (uint32_t r : cols_[pc]) {
       std::vector<Entry>& row = rows_[r];
@@ -223,7 +227,8 @@ bool LinearSolver::analyse() {
   aCol_.clear(), aFrom_.clear(), lCol_.clear(), uCol_.clear();
   for (uint32_t i = 0; i < n; ++i) {
     const uint32_t r = rowOf_[i];
-    for (uint32_t p = rowStart_[r]; p < rowStart_[r + 1]; ++p) aCol_.push_back(stepOfCol_[col_[p]]), aFrom_.push_back(p);
+    for (uint32_t p = rowStart_[r]; p < rowStart_[r + 1]; ++p)
+      aCol_.push_back(stepOfCol_[col_[p]]), aFrom_.push_back(p);
     for (uint32_t k : lower_[r]) lCol_.push_back(k);
     const size_t first = uCol_.size();
     for (const Entry& e : upper_[i]) uCol_.push_back(stepOfCol_[e.col]);
@@ -242,7 +247,7 @@ bool LinearSolver::analyse() {
 // the pivots were good.
 bool LinearSolver::refactor(std::span<double> b) {
   const uint32_t n = static_cast<uint32_t>(rowId_.size());
-  double* const w = work_.data();   // the row at work; all zero between rows
+  double* const w = work_.data();  // the row at work; all zero between rows
   double* const u = u_.data();
   double* const inverse = inverse_.data();
   double* const y = y_.data();
@@ -280,7 +285,8 @@ bool LinearSolver::refactor(std::span<double> b) {
     y[i] = sum * inverse[i];
   }
   double check = 0.0, size = 0.0;
-  for (uint32_t i = 0; i < n; ++i) check += y[i] - y[i], size = std::max(size, std::fabs(y[i]));   // check: 0 if all are finite
+  // check: 0 if all are finite
+  for (uint32_t i = 0; i < n; ++i) check += y[i] - y[i], size = std::max(size, std::fabs(y[i]));
   if (!(check == 0.0) || size > kGain * given) return false;
   std::ranges::fill(b, 0.0);
   for (uint32_t i = 0; i < n; ++i) b[colId_[colOf_[i]]] = y[i];

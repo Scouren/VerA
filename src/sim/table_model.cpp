@@ -33,7 +33,7 @@
 namespace {
 
 struct Scheme {
-  char degree = '1';   // 'D', '1', '2', '3' ('I': the column is ignored)
+  char degree = '1';  // 'D', '1', '2', '3' ('I': the column is ignored)
   char lo = 'L', hi = 'L';
 };
 
@@ -41,8 +41,12 @@ struct Failure {
   std::string what;
 };
 
-double num(const vams_arg& a) { return a.kind == VAMS_ARG_INTEGER ? static_cast<double>(a.integer) : a.real; }
-std::string str(const vams_arg& a) { return a.kind == VAMS_ARG_STRING ? std::string(a.string.ptr, a.string.len) : std::string(); }
+double num(const vams_arg& a) {
+  return a.kind == VAMS_ARG_INTEGER ? static_cast<double>(a.integer) : a.real;
+}
+std::string str(const vams_arg& a) {
+  return a.kind == VAMS_ARG_STRING ? std::string(a.string.ptr, a.string.len) : std::string();
+}
 
 // The control string: sub-strings (one per leading column) and the dependent selector.
 bool parseControl(const std::string& control, std::vector<Scheme>& out, int& selector, std::string& error) {
@@ -78,7 +82,8 @@ bool parseControl(const std::string& control, std::vector<Scheme>& out, int& sel
     std::string ext = sub.substr(k);
     for (char ch : ext)
       if (!std::strchr("CLE", ch)) {
-        error = std::string("`") + ch + "` in the control sub-string `" + sub + "` is no interpolation or extrapolation character";
+        error = std::string("`") + ch + "` in the control sub-string `" + sub +
+                "` is no interpolation or extrapolation character";
         return false;
       }
     if (s.degree == 'I' && !ext.empty()) {
@@ -100,8 +105,9 @@ double interp1(const std::vector<double>& xs, const std::vector<double>& ys, dou
   const size_t n = xs.size();
   *dq = 0.0;
   if (n == 1) return ys[0];
-  if (s.degree == 'D') {   // closest point; equidistant: away from zero (9.21.4:1001)
-    if ((q < xs[0] && s.lo == 'E') || (q > xs[n - 1] && s.hi == 'E')) throw Failure{"the lookup point is outside the table and extrapolation is an error"};
+  if (s.degree == 'D') {  // closest point; equidistant: away from zero (9.21.4:1001)
+    if ((q < xs[0] && s.lo == 'E') || (q > xs[n - 1] && s.hi == 'E'))
+      throw Failure{"the lookup point is outside the table and extrapolation is an error"};
     size_t best = 0;
     for (size_t i = 1; i < n; ++i) {
       double d = std::fabs(xs[i] - q), b = std::fabs(xs[best] - q);
@@ -112,8 +118,8 @@ double interp1(const std::vector<double>& xs, const std::vector<double>& ys, dou
   // Slopes at the samples (splines) or per interval (linear).
   std::vector<double> h(n - 1);
   for (size_t i = 0; i + 1 < n; ++i) h[i] = xs[i + 1] - xs[i];
-  std::vector<double> M;   // cubic: second derivatives at the samples
-  std::vector<double> d;   // quadratic: first derivatives at the samples
+  std::vector<double> M;  // cubic: second derivatives at the samples
+  std::vector<double> d;  // quadratic: first derivatives at the samples
   if (s.degree == '3') {
     // Tridiagonal system for M; an end with `C` is clamped (S' = 0), otherwise natural (M = 0).
     std::vector<double> a(n, 0.0), b(n, 0.0), c(n, 0.0), r(n, 0.0);
@@ -131,7 +137,7 @@ double interp1(const std::vector<double>& xs, const std::vector<double>& ys, dou
     } else {
       b[n - 1] = 1.0;
     }
-    for (size_t i = 1; i < n; ++i) {   // Thomas algorithm
+    for (size_t i = 1; i < n; ++i) {  // Thomas algorithm
       double w = a[i] / b[i - 1];
       b[i] -= w * c[i - 1];
       r[i] -= w * r[i - 1];
@@ -146,11 +152,12 @@ double interp1(const std::vector<double>& xs, const std::vector<double>& ys, dou
     d[0] = s.lo == 'C' ? 0.0 : (ys[1] - ys[0]) / h[0];
     for (size_t i = 0; i + 1 < n; ++i) d[i + 1] = 2.0 * (ys[i + 1] - ys[i]) / h[i] - d[i];
   }
-  auto piece = [&](size_t i, double x, double* slope) {   // the interpolant on interval i
+  auto piece = [&](size_t i, double x, double* slope) {  // the interpolant on interval i
     double u = x - xs[i];
     if (s.degree == '3') {
       double A = (xs[i + 1] - x) / h[i], B = u / h[i];
-      *slope = (ys[i + 1] - ys[i]) / h[i] - (3.0 * A * A - 1.0) / 6.0 * h[i] * M[i] + (3.0 * B * B - 1.0) / 6.0 * h[i] * M[i + 1];
+      *slope = (ys[i + 1] - ys[i]) / h[i] - (3.0 * A * A - 1.0) / 6.0 * h[i] * M[i] +
+               (3.0 * B * B - 1.0) / 6.0 * h[i] * M[i + 1];
       return A * ys[i] + B * ys[i + 1] + ((A * A * A - A) * M[i] + (B * B * B - B) * M[i + 1]) * h[i] * h[i] / 6.0;
     }
     if (s.degree == '2') {
@@ -168,7 +175,7 @@ double interp1(const std::vector<double>& xs, const std::vector<double>& ys, dou
     size_t end = low ? 0 : n - 1;
     if (e == 'C') return ys[end];
     double slope = 0.0;
-    piece(low ? 0 : n - 2, xs[end], &slope);   // the slope the interpolation has at that end
+    piece(low ? 0 : n - 2, xs[end], &slope);  // the slope the interpolation has at that end
     *dq = slope;
     return ys[end] + slope * (q - xs[end]);
   }
@@ -184,7 +191,8 @@ struct Point {
 
 // The value at q[dim..] of the points (all of which share q's coordinates before dim);
 // grad[k] for k >= dim: its derivative with respect to q[k].
-double lookup(std::vector<Point>& pts, size_t dim, const std::vector<double>& q, const std::vector<Scheme>& sch, std::vector<double>& grad) {
+double lookup(std::vector<Point>& pts, size_t dim, const std::vector<double>& q, const std::vector<Scheme>& sch,
+              std::vector<double>& grad) {
   const size_t N = q.size();
   std::map<double, std::vector<Point>> iso;
   for (Point& p : pts) iso[p.x[dim]].push_back(p);
@@ -199,7 +207,7 @@ double lookup(std::vector<Point>& pts, size_t dim, const std::vector<double>& q,
     iso.erase(std::next(from, 2), iso.end());
   }
   std::vector<double> xs, ys;
-  std::vector<std::vector<double>> g;   // per isoline: the derivatives with respect to the inner inputs
+  std::vector<std::vector<double>> g;  // per isoline: the derivatives with respect to the inner inputs
   for (auto& [x, sub] : iso) {
     xs.push_back(x);
     if (dim + 1 == N) {
@@ -243,7 +251,8 @@ bool readFile(const std::string& path, std::vector<double>& data, size_t& cols, 
       char* end = nullptr;
       double v = std::strtod(word.c_str(), &end);
       if (end == word.c_str() || *end != '\0' || !std::isfinite(v)) {
-        error = "`" + path + "` line " + std::to_string(lineNo) + ": `" + word + "` is not a " + (std::isfinite(v) ? "number" : "finite number");
+        error = "`" + path + "` line " + std::to_string(lineNo) + ": `" + word + "` is not a " +
+                (std::isfinite(v) ? "number" : "finite number");
         return false;
       }
       row.push_back(v);
@@ -251,7 +260,8 @@ bool readFile(const std::string& path, std::vector<double>& data, size_t& cols, 
     if (row.empty()) continue;
     if (cols == 0) cols = row.size();
     if (row.size() != cols) {
-      error = "`" + path + "` line " + std::to_string(lineNo) + " has " + std::to_string(row.size()) + " columns, the first sample " + std::to_string(cols);
+      error = "`" + path + "` line " + std::to_string(lineNo) + " has " + std::to_string(row.size()) +
+              " columns, the first sample " + std::to_string(cols);
       return false;
     }
     data.insert(data.end(), row.begin(), row.end());
@@ -265,7 +275,8 @@ bool readFile(const std::string& path, std::vector<double>& data, size_t& cols, 
 
 }  // namespace
 
-double vams_op_table_model(vams_ctx* ctx, const vams_step*, const vams_op_state*, vams_op_state* next, const vams_arg* args, uint32_t nargs, double* partials) {
+double vams_op_table_model(vams_ctx* ctx, const vams_step*, const vams_op_state*, vams_op_state* next,
+                           const vams_arg* args, uint32_t nargs, double* partials) {
   for (uint32_t k = 0; partials && k < nargs; ++k) partials[k] = 0.0;
   auto fail = [&](const std::string& what) {
     if (ctx->failure.empty()) ctx->failure = "$table_model: " + what;
@@ -321,9 +332,13 @@ double vams_op_table_model(vams_ctx* ctx, const vams_step*, const vams_op_state*
   std::vector<Scheme> sch;
   for (size_t k = 0; k < sub.size(); ++k)
     if (sub[k].degree != 'I') indep.push_back(k), sch.push_back(sub[k]);
-  if (indep.size() != N) return fail("the control string names " + std::to_string(indep.size()) + " dimensions, but " + std::to_string(N) + " table inputs are given");
+  if (indep.size() != N)
+    return fail("the control string names " + std::to_string(indep.size()) + " dimensions, but " + std::to_string(N) +
+                " table inputs are given");
   size_t dep = leading + static_cast<size_t>(selector) - 1;
-  if (dep >= cols) return fail("dependent variable " + std::to_string(selector) + " is beyond the " + std::to_string(cols) + " columns of the data");
+  if (dep >= cols)
+    return fail("dependent variable " + std::to_string(selector) + " is beyond the " + std::to_string(cols) +
+                " columns of the data");
   std::vector<Point> pts;
   for (size_t r = 0; r < rows; ++r) {
     Point p;

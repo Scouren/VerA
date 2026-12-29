@@ -10,17 +10,20 @@
 namespace vams {
 namespace {
 
-constexpr double kReject = 2.0;     // times the tolerance: a refused step costs a solution, one that is a little too long costs less
+// times the tolerance: a refused step costs a solution, one that is a little too long costs less
+constexpr double kReject = 2.0;
 constexpr double kSafety = 0.8, kGrow = 2.0;
-constexpr double kShort = 1e-4;     // of the first step: the solutions of a restart
-constexpr double kShorter = 1e-6;   // of those: tells a charge that jumps from one that moves fast
+constexpr double kShort = 1e-4;    // of the first step: the solutions of a restart
+constexpr double kShorter = 1e-6;  // of those: tells a charge that jumps from one that moves fast
 
 }  // namespace
 
 bool parseTolerance(std::string_view text, StepOptions& to, std::string& why) {
   to.on = true;
   size_t at = 0;
-  auto blank = [](char c) { return c == ' ' || c == '\t' || c == ','; };
+  auto blank = [](char c) {
+    return c == ' ' || c == '\t' || c == ',';
+  };
   while (true) {
     while (at < text.size() && blank(text[at])) ++at;
     if (at == text.size()) return true;
@@ -29,16 +32,25 @@ bool parseTolerance(std::string_view text, StepOptions& to, std::string& why) {
     const std::string_view word = text.substr(at, end - at);
     at = end;
     const size_t eq = word.find('=');
-    const std::string_view name = word.substr(0, eq), value = eq == std::string_view::npos ? std::string_view() : word.substr(eq + 1);
-    double* number = name == "reltol" ? &to.reltol : name == "trtol" ? &to.trtol : name == "chgtol" ? &to.chgtol : name == "maxstep" ? &to.maxStep : name == "minstep" ? &to.minStep : nullptr;
+    const std::string_view name = word.substr(0, eq),
+                           value = eq == std::string_view::npos ? std::string_view() : word.substr(eq + 1);
+    double* number = name == "reltol"    ? &to.reltol
+                     : name == "trtol"   ? &to.trtol
+                     : name == "chgtol"  ? &to.chgtol
+                     : name == "maxstep" ? &to.maxStep
+                     : name == "minstep" ? &to.minStep
+                                         : nullptr;
     if (number) {
-      if (!parseTbNumber(value, *number) || !(*number > 0.0) || !std::isfinite(*number)) return why = "`" + std::string(word) + "`: expected a number greater than 0", false;
+      if (!parseTbNumber(value, *number) || !(*number > 0.0) || !std::isfinite(*number))
+        return why = "`" + std::string(word) + "`: expected a number greater than 0", false;
     } else if (name == "method" && (value == "trap" || value == "gear" || value == "euler")) {
       to.method = value == "trap" ? StepOptions::Trap : value == "gear" ? StepOptions::Gear : StepOptions::Euler;
     } else if (name == "text" && (value == "all" || value == "grid")) {
       to.gridText = value == "grid";
     } else {
-      return why = "`" + std::string(word) + "`: expected reltol=, trtol=, chgtol=, maxstep=, minstep=, method=trap|gear|euler or text=all|grid", false;
+      return why = "`" + std::string(word) +
+                   "`: expected reltol=, trtol=, chgtol=, maxstep=, minstep=, method=trap|gear|euler or text=all|grid",
+             false;
     }
   }
 }
@@ -77,7 +89,7 @@ double StepControl::propose(double from, double stop, double bound) {
   const double gap = stop - from;
   double h = std::min({want_, maxStep_, std::max(bound, minStep_)});
   if (h >= gap * (1 - 1e-9)) return stop;
-  if (h > 0.5 * gap) h = 0.5 * gap;   // two equal steps to a stop, never a sliver
+  if (h > 0.5 * gap) h = 0.5 * gap;  // two equal steps to a stop, never a sliver
   return from + h;
 }
 
@@ -114,14 +126,14 @@ void StepControl::solved() {
   const std::vector<double>& last = q_[at(1)];
   for (size_t k = 0; k < n_; ++k) {
     wrap_[k] = 0.0;
-    if (std::isnan(q[k])) {   // not evaluated
+    if (std::isnan(q[k])) {  // not evaluated
       q[k] = last[k];
       i[k] = 0.0;
     } else if (kind_[k] == ChargeSite::Charge) {
       i[k] = he_ > 0.0 ? (q[k] - ref_[k]) / he_ : 0.0;
-    } else if (kind_[k] != ChargeSite::Integral) {   // (its slope is wanted at a restart only)
+    } else if (kind_[k] != ChargeSite::Integral) {  // (its slope is wanted at a restart only)
       i[k] = fresh_ && he_ > 0.0 ? (q[k] - ref_[k]) / he_ : 0.0;
-    } else if (he_ > 0.0) {   // a modulus or a reset is no jump of what is integrated
+    } else if (he_ > 0.0) {  // a modulus or a reset is no jump of what is integrated
       const double y = ref_[k] + he_ * i[k];
       wrap_[k] = q[k] - y;
       q[k] = y;
@@ -139,18 +151,19 @@ double StepControl::tolerance(size_t k, double q0, double q1, double i0, double 
 // values and of the slope after the restart: all sites have the same times.
 StepControl::Weights StepControl::difference(int order) const {
   const int nodes = order + 2;
-  constexpr int kFirst = 4;   // the slope's place
+  constexpr int kFirst = 4;  // the slope's place
   std::array<Weights, 4> w{};
   std::array<double, 4> time{};
   for (int j = 0; j < nodes; ++j) {
-    const int age = std::min<int>(j, static_cast<int>(points_) + 1);   // the restart twice
+    const int age = std::min<int>(j, static_cast<int>(points_) + 1);  // the restart twice
     w[j][age] = 1.0;
     time[j] = j == 0 ? t_[at(1)] + h_ : t_[at(age)];
   }
   for (int level = 1; level < nodes; ++level)
     for (int j = 0; j + level < nodes; ++j) {
       const double span = time[j] - time[j + level];
-      if (span == 0.0) w[j] = {}, w[j][kFirst] = 1.0;
+      if (span == 0.0)
+        w[j] = {}, w[j][kFirst] = 1.0;
       else
         for (int a = 0; a < 5; ++a) w[j][a] = (w[j][a] - w[j + 1][a]) / span;
     }
@@ -168,17 +181,23 @@ bool StepControl::judge() {
     double ratio = 0.0;
     bool finite = true;
     for (size_t k = from; k < to; ++k) {
-      const double r = std::fabs(w[0] * q0[k] + w[1] * q1[k] + w[2] * q2[k] + w[3] * q3[k] + w[4] * f[k]) / tolerance(k, q0[k], q1[k], i0[k], i1[k]);
+      const double r = std::fabs(w[0] * q0[k] + w[1] * q1[k] + w[2] * q2[k] + w[3] * q3[k] + w[4] * f[k]) /
+                       tolerance(k, q0[k], q1[k], i0[k], i1[k]);
       ratio = std::max(ratio, r);
       finite &= r - r == 0.0;
     }
     return finite ? ratio : INFINITY;
   };
-  auto factorOf = [](double ratio, int order) { return kSafety * std::pow(std::max(ratio, 1e-12), -1.0 / (order + 1)); };
+  auto factorOf = [](double ratio, int order) {
+    return kSafety * std::pow(std::max(ratio, 1e-12), -1.0 / (order + 1));
+  };
   const int order = euler() ? 1 : 2;
-  double ratio = worst(0, sampled_, order, euler() ? h * h : method_ == StepOptions::Trap ? 0.5 * h * h * h : h * h * (h + hp) * (h + hp) / (2 * h + hp));
+  double ratio = worst(0, sampled_, order,
+                       euler()                        ? h * h
+                       : method_ == StepOptions::Trap ? 0.5 * h * h * h
+                                                      : h * h * (h + hp) * (h + hp) / (2 * h + hp));
   double factor = factorOf(ratio, order);
-  if (sampled_ < n_) {   // a straight line between two values
+  if (sampled_ < n_) {  // a straight line between two values
     const double line = worst(sampled_, n_, 1, 0.25 * h * h);
     ratio = std::max(ratio, line);
     factor = std::min(factor, factorOf(line, 1));
@@ -204,7 +223,8 @@ void StepControl::accept(double t) {
     bool turns = false;
     for (size_t k = 0; k < n_; ++k) {
       const double d = i0[k] - i1[k];
-      turns |= d * turn_[k] < 0.0 && std::fabs(d) > 0.5 * std::fabs(turn_[k]) && std::fabs(d) > 10 * (slopeTol_[k] + o_.reltol * std::max(std::fabs(i0[k]), std::fabs(i1[k])));
+      turns |= d * turn_[k] < 0.0 && std::fabs(d) > 0.5 * std::fabs(turn_[k]) &&
+               std::fabs(d) > 10 * (slopeTol_[k] + o_.reltol * std::max(std::fabs(i0[k]), std::fabs(i1[k])));
     }
     ringing_ = turns ? ringing_ + 1 : 0;
     if (ringing_ >= 3) damped_ = 10, ringing_ = 0;
@@ -242,7 +262,7 @@ double StepControl::formShort() {
 
 bool StepControl::settled() {
   const std::vector<double>&q = q_[at(0)], &i = i_[newSlope_];
-  if (solution_ == 0) {   // the second goes on from the first
+  if (solution_ == 0) {  // the second goes on from the first
     std::ranges::copy(q, ref_.begin());
     solution_ = 1;
     return false;

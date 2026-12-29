@@ -37,13 +37,13 @@ std::string show(std::string_view format, const std::vector<LogicArg>& operands,
 TEST(decimal_fields_are_sized_for_the_largest_value) {
   // 17.1.1.3: %d of an n-bit operand is as wide as the largest n-bit number.
   CHECK_EQ(decimalFieldWidth(1, false), 1u);
-  CHECK_EQ(decimalFieldWidth(4, false), 2u);     // 15
-  CHECK_EQ(decimalFieldWidth(8, false), 3u);     // 255
-  CHECK_EQ(decimalFieldWidth(10, false), 4u);    // 1023
-  CHECK_EQ(decimalFieldWidth(32, false), 10u);   // 4294967295
+  CHECK_EQ(decimalFieldWidth(4, false), 2u);    // 15
+  CHECK_EQ(decimalFieldWidth(8, false), 3u);    // 255
+  CHECK_EQ(decimalFieldWidth(10, false), 4u);   // 1023
+  CHECK_EQ(decimalFieldWidth(32, false), 10u);  // 4294967295
   CHECK_EQ(decimalFieldWidth(64, false), 20u);
-  CHECK_EQ(decimalFieldWidth(8, true), 4u);      // -128
-  CHECK_EQ(decimalFieldWidth(32, true), 11u);    // -2147483648
+  CHECK_EQ(decimalFieldWidth(8, true), 4u);    // -128
+  CHECK_EQ(decimalFieldWidth(32, true), 11u);  // -2147483648
   LogicVec v(8, 5);
   CHECK_EQ(show("[%d]", {LogicArg::vector(v, false)}), "[  5]");
   CHECK_EQ(show("[%0d]", {LogicArg::vector(v, false)}), "[5]");
@@ -64,14 +64,17 @@ TEST(unknown_digits_follow_17_1_1_4) {
   CHECK_EQ(show("%b", {LogicArg::vector(v, false)}), "xxxxzzzzx01z");
   CHECK_EQ(show("%d", {LogicArg::vector(v, false)}), "   X");
   LogicVec z = bits("zzzz"), x = bits("xxxx"), some = bits("01z1");
-  CHECK_EQ(show("%d|%d|%d", {LogicArg::vector(z, false), LogicArg::vector(x, false), LogicArg::vector(some, false)}), " z| x| Z");
+  CHECK_EQ(show("%d|%d|%d", {LogicArg::vector(z, false), LogicArg::vector(x, false), LogicArg::vector(some, false)}),
+           " z| x| Z");
   CHECK_EQ(show("%h|%h", {LogicArg::vector(some, false), LogicArg::vector(z, false)}), "Z|z");
 }
 
 TEST(radix_conversions_keep_leading_zeros_unless_asked) {
   LogicVec v(12, 0x00f);
-  CHECK_EQ(show("%h %o %b", {LogicArg::vector(v, false), LogicArg::vector(v, false), LogicArg::vector(v, false)}), "00f 0017 000000001111");
-  CHECK_EQ(show("%0h %0o %0b", {LogicArg::vector(v, false), LogicArg::vector(v, false), LogicArg::vector(v, false)}), "f 17 1111");
+  CHECK_EQ(show("%h %o %b", {LogicArg::vector(v, false), LogicArg::vector(v, false), LogicArg::vector(v, false)}),
+           "00f 0017 000000001111");
+  CHECK_EQ(show("%0h %0o %0b", {LogicArg::vector(v, false), LogicArg::vector(v, false), LogicArg::vector(v, false)}),
+           "f 17 1111");
   LogicVec zero(12, 0);
   CHECK_EQ(show("%0h", {LogicArg::vector(zero, false)}), "0");
   // Default radix of the b/o/h task variants.
@@ -80,14 +83,14 @@ TEST(radix_conversions_keep_leading_zeros_unless_asked) {
   ctx.radix = 'h';
   std::vector<LogicArg> args = {LogicArg::vector(v, false), LogicArg{}, LogicArg::vector(v, false)};
   formatLogic(args, ctx, out);
-  CHECK_EQ(out, "00f 00f");   // a null argument is one space
+  CHECK_EQ(out, "00f 00f");  // a null argument is one space
 }
 
 TEST(strings_and_characters) {
   LogicVec s = LogicVec::fromString("ab");
   LogicVec wide = lv::resize(s, 40, false);
   CHECK_EQ(show("[%s]", {LogicArg::vector(s, false)}), "[ab]");
-  CHECK_EQ(show("[%s]", {LogicArg::vector(wide, false)}), "[   ab]");   // as wide as the operand, in characters
+  CHECK_EQ(show("[%s]", {LogicArg::vector(wide, false)}), "[   ab]");  // as wide as the operand, in characters
   CHECK_EQ(show("[%0s]", {LogicArg::vector(wide, false)}), "[ab]");
   CHECK_EQ(show("[%6s]", {LogicArg::vector(s, false)}), "[    ab]");
   CHECK_EQ(show("[%-6s]", {LogicArg::vector(s, false)}), "[ab    ]");
@@ -103,11 +106,13 @@ TEST(strings_and_characters) {
 }
 
 TEST(reals_and_missing_arguments) {
-  CHECK_EQ(show("%f %e %g %.2f", {LogicArg::realValue(1.5), LogicArg::realValue(1.5), LogicArg::realValue(1.5), LogicArg::realValue(1.5)}),
+  CHECK_EQ(show("%f %e %g %.2f", {LogicArg::realValue(1.5), LogicArg::realValue(1.5), LogicArg::realValue(1.5),
+                                  LogicArg::realValue(1.5)}),
            "1.500000 1.500000e+00 1.5 1.50");
   LogicVec v(8, 3);
-  CHECK_EQ(show("%f", {LogicArg::vector(v, false)}), "3.000000");   // an integer operand of a real conversion is converted
-  CHECK_EQ(show("%d", {LogicArg::realValue(2.5)}), "                   3");   // and a real one is rounded (4.8.2)
+  // an integer operand of a real conversion is converted
+  CHECK_EQ(show("%f", {LogicArg::vector(v, false)}), "3.000000");
+  CHECK_EQ(show("%d", {LogicArg::realValue(2.5)}), "                   3");  // and a real one is rounded (4.8.2)
   std::vector<std::string> issues;
   std::vector<LogicArg> args = {LogicArg::literal("a=%d b=%d"), LogicArg::vector(v, false)};
   LogicFormatContext ctx;
@@ -139,15 +144,15 @@ TEST(strengths_use_the_mnemonics_of_17_1_1_5) {
   CHECK_EQ(strengthText(7, 7), "Su1");
   CHECK_EQ(strengthText(0, 0), "HiZ");
   CHECK_EQ(strengthText(-6, 6), "StX");
-  CHECK_EQ(strengthText(-6, 5), "65X");   // strong 0 against pull 1: both strengths as digits
-  CHECK_EQ(strengthText(-6, 0), "StL");   // 0 or high impedance
+  CHECK_EQ(strengthText(-6, 5), "65X");  // strong 0 against pull 1: both strengths as digits
+  CHECK_EQ(strengthText(-6, 0), "StL");  // 0 or high impedance
   CHECK_EQ(strengthText(0, 5), "PuH");
 }
 
 TEST(escapes_of_a_string_literal) {
   CHECK_EQ(unescapeVerilogString("a\\nb\\tc\\\\d\\\"e"), "a\nb\tc\\d\"e");
   CHECK_EQ(unescapeVerilogString("\\101\\7x"), std::string("A\ax"));
-  CHECK_EQ(unescapeVerilogString("100%%"), "100%%");   // left for the formatter
+  CHECK_EQ(unescapeVerilogString("100%%"), "100%%");  // left for the formatter
 }
 
 TEST(random_follows_the_algorithm_of_17_9_3) {
@@ -168,7 +173,7 @@ TEST(distributions_stay_in_their_domain) {
     CHECK(v >= -3 && v <= 5);
   }
   int32_t s = 3;
-  CHECK_EQ(dist::uniform(s, 9, 2), 9);   // start >= end: start, and the seed is untouched
+  CHECK_EQ(dist::uniform(s, 9, 2), 9);  // start >= end: start, and the seed is untouched
   CHECK_EQ(s, 3);
   bool ok = true;
   CHECK_EQ(dist::exponential(s, 0, ok), 0);

@@ -11,8 +11,12 @@ namespace vams::simd {
 namespace {
 
 // ---- scalar reference ----------------------------------------------------------------------
-bool isIdent(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$'; }
-bool isSpace(unsigned char c) { return c == ' ' || (c >= 9 && c <= 13); }
+bool isIdent(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+}
+bool isSpace(unsigned char c) {
+  return c == ' ' || (c >= 9 && c <= 13);
+}
 
 void classifyScalar(const char* text, size_t n, CharBitmaps out) {
   size_t words = bitmapWords(n);
@@ -47,10 +51,12 @@ size_t findEitherScalar(const uint8_t* bytes, size_t from, size_t n, uint8_t a, 
   return n;
 }
 
-constexpr uint64_t kKey[8] = {0xbe4ba423396cfeb8ull, 0x1cad21f72c81017cull, 0xdb979083e96dd4deull, 0x1f67b3b7a4a44072ull,
-                              0x78e5c0cc4ee679cbull, 0x2172ffcc7dd05a82ull, 0x8e2443f7744608b8ull, 0x4c263a81e69035e0ull};
-constexpr uint64_t kInit[8] = {0x9e3779b185ebca87ull, 0xc2b2ae3d27d4eb4full, 0x165667b19e3779f9ull, 0x85ebca77c2b2ae63ull,
-                               0x27d4eb2f165667c5ull, 0x9e3779b97f4a7c15ull, 0xff51afd7ed558ccdull, 0xc4ceb9fe1a85ec53ull};
+constexpr uint64_t kKey[8] = {0xbe4ba423396cfeb8ull, 0x1cad21f72c81017cull, 0xdb979083e96dd4deull,
+                              0x1f67b3b7a4a44072ull, 0x78e5c0cc4ee679cbull, 0x2172ffcc7dd05a82ull,
+                              0x8e2443f7744608b8ull, 0x4c263a81e69035e0ull};
+constexpr uint64_t kInit[8] = {0x9e3779b185ebca87ull, 0xc2b2ae3d27d4eb4full, 0x165667b19e3779f9ull,
+                               0x85ebca77c2b2ae63ull, 0x27d4eb2f165667c5ull, 0x9e3779b97f4a7c15ull,
+                               0xff51afd7ed558ccdull, 0xc4ceb9fe1a85ec53ull};
 
 uint64_t word(const unsigned char* p) {
   uint64_t w;
@@ -114,7 +120,7 @@ const std::vector<const Kernels*>& usable() {
   static const std::vector<const Kernels*> list = [] {
     std::vector<const Kernels*> v{&kScalar};
 #ifdef VAMS_SIMD_HAVE_NATIVE
-    v.push_back(&kKernels_native);   // built for the baseline of this architecture
+    v.push_back(&kKernels_native);  // built for the baseline of this architecture
 #endif
 #if defined(__x86_64__) || defined(__i386__)
     __builtin_cpu_init();
@@ -122,7 +128,8 @@ const std::vector<const Kernels*>& usable() {
     if (__builtin_cpu_supports("sse2")) v.push_back(&kKernels_sse2);
 #endif
 #ifdef VAMS_SIMD_HAVE_AVX2
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi") && __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("popcnt"))
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi") && __builtin_cpu_supports("bmi2") &&
+        __builtin_cpu_supports("popcnt"))
       v.push_back(&kKernels_avx2);
 #endif
 #ifdef VAMS_SIMD_HAVE_AVX512
@@ -146,8 +153,12 @@ const Kernels* byName(std::string_view name) {
 
 }  // namespace
 
-const Kernels& scalarKernels() { return kScalar; }
-std::span<const Kernels* const> usableKernels() { return usable(); }
+const Kernels& scalarKernels() {
+  return kScalar;
+}
+std::span<const Kernels* const> usableKernels() {
+  return usable();
+}
 
 const Kernels& kernels() {
   const Kernels* k = gActive.load(std::memory_order_relaxed);

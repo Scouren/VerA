@@ -55,10 +55,14 @@ bool FileTable::view(uint32_t fd, View& out) {
   const File* f = std::as_const(*this).find(fd);
   if (!f) return false;
   const bool plus = f->type.find('+') != std::string::npos;
-  out = View{resolve(f->name, f->type[0] == 'r'), 0, f->type[0] == 'r' || plus, f->type[0] != 'r' || plus, f->type[0] == 'a', f->pending && f->type[0] == 'w'};
+  out = View{
+      resolve(f->name, f->type[0] == 'r'), 0, f->type[0] == 'r' || plus, f->type[0] != 'r' || plus, f->type[0] == 'a',
+      f->pending && f->type[0] == 'w'};
   std::error_code none;
-  if (out.append) out.pos = static_cast<size_t>(std::filesystem::file_size(out.path, none));   // where it writes
-  else if (f->f) out.pos = static_cast<size_t>(std::max(0L, std::ftell(f->f)));
+  if (out.append)
+    out.pos = static_cast<size_t>(std::filesystem::file_size(out.path, none));  // where it writes
+  else if (f->f)
+    out.pos = static_cast<size_t>(std::max(0L, std::ftell(f->f)));
   if (none) out.pos = 0;
   return true;
 }
@@ -68,7 +72,7 @@ bool FileTable::name(uint32_t fd, std::string& out) const {
   if ((vpiChannels && fd == 2) || fd == (kFdBit | 2)) return out = "stderr", true;
   if (vpiChannels && fd == 4) return out = logName, true;
   if (fd == kFdBit) return out = "stdin", true;
-  if (!(fd & kFdBit) && (fd == 0 || (fd & (fd - 1)) != 0)) return false;   // not one channel
+  if (!(fd & kFdBit) && (fd == 0 || (fd & (fd - 1)) != 0)) return false;  // not one channel
   const File* f = find(fd);
   if (!f) return false;
   out = f->name;
@@ -215,7 +219,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
 
 void FileTable::flush(uint32_t fd) {
   if (fd == 0 || fd == (kFdBit | 1u) || (!(fd & kFdBit) && (fd & 1u))) flushTranscript();
-  if (log_ && (fd == 0 || (!(fd & kFdBit) && (fd & 4u)))) std::fflush(log_);   // the VPI's log file (mcd 4)
+  if (log_ && (fd == 0 || (!(fd & kFdBit) && (fd & 4u)))) std::fflush(log_);  // the VPI's log file (mcd 4)
   for (File& f : files_)
     if (f.f && (fd == 0 || f.id == fd || (f.isMcd && !(fd & kFdBit) && (f.id & fd)))) std::fflush(f.f);
 }
@@ -284,7 +288,9 @@ size_t FileTable::read(uint32_t fd, uint8_t* dst, size_t n) {
 
 // ---- scanning (17.2.4.3) -----------------------------------------------------------------------
 namespace {
-bool isSpace(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
+bool isSpace(int c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
 int skipSpace(CharSource& src) {
   int c;
   do c = src.get();
@@ -293,9 +299,12 @@ int skipSpace(CharSource& src) {
 }
 int digitValue(int c, unsigned base) {
   int d = -1;
-  if (c >= '0' && c <= '9') d = c - '0';
-  else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
-  else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+  if (c >= '0' && c <= '9')
+    d = c - '0';
+  else if (c >= 'a' && c <= 'f')
+    d = c - 'a' + 10;
+  else if (c >= 'A' && c <= 'F')
+    d = c - 'A' + 10;
   return d >= 0 && d < static_cast<int>(base) ? d : -1;
 }
 }  // namespace
@@ -304,8 +313,9 @@ LogicVec signedDecimal(std::string_view digits, bool negative, uint32_t width) {
   LogicVec v;
   char bad = 0;
   if (!lv::parseDigits(digits, 10, v, bad)) return LogicVec::filled(std::max<uint32_t>(width, 32), Bit::X);
-  if (v.hasUnknown()) return LogicVec::filled(std::max<uint32_t>(width, 1), v.bit(0));   // a decimal x or z is every bit (3.5.1)
-  v = lv::resize(v, std::max({v.width() + 1, width, 32u}), false);   // as wide as the target, and with a sign bit
+  if (v.hasUnknown())
+    return LogicVec::filled(std::max<uint32_t>(width, 1), v.bit(0));  // a decimal x or z is every bit (3.5.1)
+  v = lv::resize(v, std::max({v.width() + 1, width, 32u}), false);    // as wide as the target, and with a sign bit
   return negative ? lv::neg(v) : v;
 }
 
@@ -335,7 +345,8 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
     bool suppress = false;
     if (fmt[i] == '*') suppress = true, ++i;
     size_t maxWidth = 0;
-    while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') maxWidth = maxWidth * 10 + static_cast<size_t>(fmt[i++] - '0');
+    while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9')
+      maxWidth = maxWidth * 10 + static_cast<size_t>(fmt[i++] - '0');
     if (i >= fmt.size()) break;
     char conv = static_cast<char>(fmt[i] >= 'A' && fmt[i] <= 'Z' ? fmt[i] - 'A' + 'a' : fmt[i]);
     if (conv == '%') {
@@ -351,7 +362,7 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
     uint32_t destWidth = dest < widths.size() ? widths[dest] : 32;
     ScanItem it;
     it.conv = conv;
-    if (conv == 'm') {   // the hierarchical name: consumes nothing (the caller fills it in)
+    if (conv == 'm') {  // the hierarchical name: consumes nothing (the caller fills it in)
       if (!suppress) items.push_back(it), ++dest, ++converted;
       continue;
     }
@@ -363,7 +374,7 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
       if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
       continue;
     }
-    if (conv == 'u' || conv == 'z') {   // raw binary, 2-state (%u) or 4-state (%z), little end first
+    if (conv == 'u' || conv == 'z') {  // raw binary, 2-state (%u) or 4-state (%z), little end first
       uint32_t w = destWidth ? destWidth : 32;
       uint32_t words = (w + 31) / 32;
       LogicVec v(w);
@@ -373,14 +384,18 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
         bool ok = true;
         for (int b = 0; b < 4 && ok; ++b) {
           int c = src.get();
-          if (c < 0) ok = false;
-          else aw |= uint32_t(c) << (8 * b);
+          if (c < 0)
+            ok = false;
+          else
+            aw |= uint32_t(c) << (8 * b);
         }
         if (conv == 'z')
           for (int b = 0; b < 4 && ok; ++b) {
             int c = src.get();
-            if (c < 0) ok = false;
-            else bw |= uint32_t(c) << (8 * b);
+            if (c < 0)
+              ok = false;
+            else
+              bw |= uint32_t(c) << (8 * b);
           }
         if (!ok) break;
         any = true;
@@ -413,7 +428,8 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
       };
       if (c == '+' || c == '-') text += static_cast<char>(c), c = src.get();
       accept([](int ch) { return ch >= '0' && ch <= '9'; });
-      if (c == '.' && text.size() < limit) text += '.', c = src.get(), accept([](int ch) { return ch >= '0' && ch <= '9'; });
+      if (c == '.' && text.size() < limit)
+        text += '.', c = src.get(), accept([](int ch) { return ch >= '0' && ch <= '9'; });
       const bool mantissa = std::ranges::any_of(text, [](char ch) { return ch >= '0' && ch <= '9'; });
       if (mantissa && (c == 'e' || c == 'E') && text.size() < limit) {
         text += 'e';
@@ -428,33 +444,39 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
       if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
       continue;
     }
-    if (conv == 'v') {   // three characters, as %v writes them: the value they stand for (17.2.4.3)
-      while (c >= 0 && !isSpace(c) && text.size() < std::min<size_t>(limit, 3)) text += static_cast<char>(c), c = src.get();
+    if (conv == 'v') {  // three characters, as %v writes them: the value they stand for (17.2.4.3)
+      while (c >= 0 && !isSpace(c) && text.size() < std::min<size_t>(limit, 3))
+        text += static_cast<char>(c), c = src.get();
       if (c >= 0) src.unget(c);
       if (text.size() != 3) return converted;
-      it.value = LogicVec::fromBit(text[2] == '0' ? Bit::Zero : text[2] == '1' ? Bit::One : text[2] == 'Z' ? Bit::Z : Bit::X);
+      it.value = LogicVec::fromBit(text[2] == '0'   ? Bit::Zero
+                                   : text[2] == '1' ? Bit::One
+                                   : text[2] == 'Z' ? Bit::Z
+                                                    : Bit::X);
       if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
       continue;
     }
     unsigned base = conv == 'b' ? 2 : conv == 'o' ? 8 : conv == 'h' || conv == 'x' ? 16 : conv == 'd' ? 10 : 0;
-    if (base == 0) {   // an unknown conversion: the scan stops
+    if (base == 0) {  // an unknown conversion: the scan stops
       src.unget(c);
       return converted;
     }
-    size_t used = 0;   // characters of the field: a sign and `_` count (17.2.4.3, maximum field width)
+    size_t used = 0;  // characters of the field: a sign and `_` count (17.2.4.3, maximum field width)
     bool negative = false;
     if (base == 10 && (c == '-' || c == '+')) {
       negative = c == '-';
       ++used;
       c = src.get();
     }
-    auto isUnknown = [](int ch) { return ch == 'x' || ch == 'X' || ch == 'z' || ch == 'Z' || ch == '?'; };
+    auto isUnknown = [](int ch) {
+      return ch == 'x' || ch == 'X' || ch == 'z' || ch == 'Z' || ch == '?';
+    };
     std::string digits;
     for (; c >= 0 && used < limit; c = src.get(), ++used) {
       if (c == '_') continue;
       const bool unknown = isUnknown(c);
       if (digitValue(c, base) < 0 && !unknown) break;
-      if (base == 10 && !digits.empty() && (unknown || isUnknown(digits[0]))) break;   // digits, or a single x or z
+      if (base == 10 && !digits.empty() && (unknown || isUnknown(digits[0]))) break;  // digits, or a single x or z
       digits += static_cast<char>(c);
     }
     if (c >= 0) src.unget(c);

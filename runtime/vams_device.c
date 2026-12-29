@@ -27,7 +27,8 @@
 
 #define AT(type, base, offset) ((type*)((char*)(base) + (offset)))
 #define CAT(type, base, offset) ((const type*)((const char*)(base) + (offset)))
-typedef const char* text_ptr; /* CAT(text_ptr, ...) is `const char* const*`; a `const char*` type argument would repeat the const */
+typedef const char*
+    text_ptr; /* CAT(text_ptr, ...) is `const char* const*`; a `const char*` type argument would repeat the const */
 
 static vams_dev_layout layout_of(const vams_model* m) {
   if (m->dev_layout) return *m->dev_layout;
@@ -42,14 +43,23 @@ static void say(char* report, uint32_t size, const char* text) {
   snprintf(report + have, size - have, "%s", text);
 }
 
-static int is_string(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_STRING); }
-static int is_integer(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_INTEGER); }
+static int is_string(const vams_model* m, uint32_t i) {
+  return m->param_info && (m->param_info[i].flags & VAMS_PARAM_STRING);
+}
+static int is_integer(const vams_model* m, uint32_t i) {
+  return m->param_info && (m->param_info[i].flags & VAMS_PARAM_INTEGER);
+}
 /* A 64-bit integer parameter (VAMS_PARAM_LONG): the cards hold the bits of its value, the
  * host gives and reads the number (realToInt64 of base/int_semantics.h: rounded half away
  * from zero, saturating, NaN 0). */
-static int is_long(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG); }
+static int is_long(const vams_model* m, uint32_t i) {
+  return m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG);
+}
 static double long_bits(double v) {
-  int64_t k = isnan(v) ? 0 : round(v) >= 9223372036854775807.0 ? INT64_MAX : round(v) <= -9223372036854775808.0 ? INT64_MIN : (int64_t)round(v);
+  int64_t k = isnan(v)                             ? 0
+              : round(v) >= 9223372036854775807.0  ? INT64_MAX
+              : round(v) <= -9223372036854775808.0 ? INT64_MIN
+                                                   : (int64_t)round(v);
   double slot;
   memcpy(&slot, &k, sizeof slot);
   return slot;
@@ -67,8 +77,10 @@ static int in_range(const vams_model* m, uint32_t i, double v) {
   return above && below; /* a NaN is in no range */
 }
 static void bound_text(char* buf, size_t size, double v) {
-  if (isinf(v)) snprintf(buf, size, "%sinf", v < 0 ? "-" : "");
-  else snprintf(buf, size, "%.17g", v);
+  if (isinf(v))
+    snprintf(buf, size, "%sinf", v < 0 ? "-" : "");
+  else
+    snprintf(buf, size, "%.17g", v);
 }
 /* "parameter `r` = -1 is outside its range (0:inf)" */
 static void range_report(const vams_model* m, uint32_t i, double v, char* report, uint32_t size) {
@@ -76,12 +88,15 @@ static void range_report(const vams_model* m, uint32_t i, double v, char* report
   const vams_param_info* p = &m->param_info[i];
   bound_text(lo, sizeof lo, p->lo);
   bound_text(hi, sizeof hi, p->hi);
-  snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g is outside its range %c%s:%s%c\n", m->name, m->param_names[i], v,
-           (p->flags & VAMS_PARAM_LO_INCLUSIVE) ? '[' : '(', lo, hi, (p->flags & VAMS_PARAM_HI_INCLUSIVE) ? ']' : ')');
+  snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g is outside its range %c%s:%s%c\n", m->name,
+           m->param_names[i], v, (p->flags & VAMS_PARAM_LO_INCLUSIVE) ? '[' : '(', lo, hi,
+           (p->flags & VAMS_PARAM_HI_INCLUSIVE) ? ']' : ')');
   say(report, size, text);
 }
 /* An integer parameter holds a whole number that fits 32 bits (Verilog-A `integer`). */
-static int integral(double v) { return v == floor(v) && v >= -2147483648.0 && v <= 2147483647.0; }
+static int integral(double v) {
+  return v == floor(v) && v >= -2147483648.0 && v <= 2147483647.0;
+}
 
 /* ---- cards ---------------------------------------------------------------------------------- */
 
@@ -155,13 +170,16 @@ static uint32_t check_value(const vams_model* m, uint32_t i, double v, int given
   if (is_string(m, i)) return VAMS_CARD_OK;
   if (is_long(m, i) && !given) v = long_number(v); /* the default card's bits */
   if (given && m->param_info && (m->param_info[i].flags & VAMS_PARAM_SHAPE) && !(v == m->param_defaults[i])) {
-    snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g: its value %.17g was used at compile time (`vamsc --param %s=%.17g` builds the model with this one)\n", m->name, m->param_names[i], v,
-             m->param_defaults[i], m->param_names[i], v);
+    snprintf(text, sizeof text,
+             "`%s`: parameter `%s` = %.17g: its value %.17g was used at compile time (`vamsc --param %s=%.17g` builds "
+             "the model with this one)\n",
+             m->name, m->param_names[i], v, m->param_defaults[i], m->param_names[i], v);
     say(report, size, text);
     return VAMS_CARD_SHAPE;
   }
   if (is_integer(m, i) && !integral(v)) {
-    snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g is not a 32-bit integer\n", m->name, m->param_names[i], v);
+    snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g is not a 32-bit integer\n", m->name, m->param_names[i],
+             v);
     say(report, size, text);
     return VAMS_CARD_TYPE;
   }
@@ -176,11 +194,12 @@ static uint32_t check_value(const vams_model* m, uint32_t i, double v, int given
  * defaults, range checks) if it has one, else the given values and constant defaults.
  * An integer that is given is reduced to 32 bits as the interpreter does it (a whole
  * number keeps its low 32 bits, a fraction rounds and saturates). */
-static uint32_t compute_card(const vams_model* m, const double* in, const char* const* in_text, const uint8_t* given, double* out, const char** out_text, char* report,
-                             uint32_t size) {
+static uint32_t compute_card(const vams_model* m, const double* in, const char* const* in_text, const uint8_t* given,
+                             double* out, const char** out_text, char* report, uint32_t size) {
   uint32_t n = m->num_params;
   if (!m->param_setup) {
-    for (uint32_t i = 0; i < n; ++i) out[i] = is_long(m, i) && given[i] ? long_bits(in[i]) : in[i], out_text[i] = in_text[i];
+    for (uint32_t i = 0; i < n; ++i)
+      out[i] = is_long(m, i) && given[i] ? long_bits(in[i]) : in[i], out_text[i] = in_text[i];
     return VAMS_CARD_OK;
   }
   double* reduced = (double*)calloc(n ? n : 1, sizeof(double));
@@ -193,8 +212,13 @@ static uint32_t compute_card(const vams_model* m, const double* in, const char* 
   for (uint32_t i = 0; i < n; ++i) {
     double v = in[i];
     if (is_integer(m, i) && given[i]) {
-      if (v == trunc(v) && fabs(v) < 9.2e18) v = (double)(int32_t)(uint32_t)(uint64_t)(int64_t)v;
-      else v = isnan(v) ? 0.0 : round(v) >= 2147483647.0 ? 2147483647.0 : round(v) <= -2147483648.0 ? -2147483648.0 : round(v);
+      if (v == trunc(v) && fabs(v) < 9.2e18)
+        v = (double)(int32_t)(uint32_t)(uint64_t)(int64_t)v;
+      else
+        v = isnan(v)                    ? 0.0
+            : round(v) >= 2147483647.0  ? 2147483647.0
+            : round(v) <= -2147483648.0 ? -2147483648.0
+                                        : round(v);
     }
     if (is_long(m, i) && given[i]) v = long_bits(v);
     reduced[i] = v;
@@ -234,14 +258,17 @@ static uint32_t card_prepare(void* card, char* report, uint32_t size) {
     if (r && !result) result = r;
   }
   if (!result)
-    result = compute_card(m, values, AT(const char*, card, l.card_text), given, AT(double, card, l.card_out), AT(const char*, card, l.card_out_text), report, size);
+    result = compute_card(m, values, AT(const char*, card, l.card_text), given, AT(double, card, l.card_out),
+                          AT(const char*, card, l.card_out_text), report, size);
   c->prepared = result == VAMS_CARD_OK;
   return result;
 }
 
 /* ---- instances ------------------------------------------------------------------------------ */
 
-static vams_dev_layout inst_layout(const vams_dev_instance* d) { return layout_of(d->m); }
+static vams_dev_layout inst_layout(const vams_dev_instance* d) {
+  return layout_of(d->m);
+}
 
 static void instance_create(const vams_model* m, void* inst) {
   memset(inst, 0, layout_of(m).inst_size);
@@ -250,7 +277,9 @@ static void instance_create(const vams_model* m, void* inst) {
 
 static int instance_set(void* inst, uint32_t i, double v) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
-  if (!d->m || (inst_layout(d).share & VAMS_DEV_SHARE) || i > d->m->num_params + 1 || (i < d->m->num_params && is_string(d->m, i))) return -1;
+  if (!d->m || (inst_layout(d).share & VAMS_DEV_SHARE) || i > d->m->num_params + 1 ||
+      (i < d->m->num_params && is_string(d->m, i)))
+    return -1;
   vams_dev_layout l = inst_layout(d);
   AT(double, inst, l.inst_over)[i] = v;
   AT(uint8_t, inst, l.inst_over_given)[i] = 1;
@@ -291,7 +320,7 @@ static void init_state(void* inst) {
   d->has_accepted = 0;
   d->restart = 0;
   d->t_accepted = d->t_eval = 0.0;
-  d->env.analog_initial = 1;   /* the analog initial blocks run until the first accepted point (LRM 5.2.1) */
+  d->env.analog_initial = 1; /* the analog initial blocks run until the first accepted point (LRM 5.2.1) */
   d->reject = 0;
   d->retry_at = NAN;
   d->breakpoint = INFINITY;
@@ -312,7 +341,9 @@ static void live_lock(void) {
   while (atomic_flag_test_and_set_explicit(&live_ctx.lock, memory_order_acquire)) {
   }
 }
-static void live_unlock(void) { atomic_flag_clear_explicit(&live_ctx.lock, memory_order_release); }
+static void live_unlock(void) {
+  atomic_flag_clear_explicit(&live_ctx.lock, memory_order_release);
+}
 static vams_ctx* ctx_new_tracked(void) {
   vams_ctx* c = vams_ctx_new();
   live_lock();
@@ -371,8 +402,12 @@ static void pooled_lock(void) {
   while (atomic_flag_test_and_set_explicit(&pooled.lock, memory_order_acquire)) {
   }
 }
-static void pooled_unlock(void) { atomic_flag_clear_explicit(&pooled.lock, memory_order_release); }
-static size_t place_slot(uintptr_t granule) { return (size_t)((uint64_t)granule * 0x9e3779b97f4a7c15ull >> 20) & (pooled.place_slots - 1); }
+static void pooled_unlock(void) {
+  atomic_flag_clear_explicit(&pooled.lock, memory_order_release);
+}
+static size_t place_slot(uintptr_t granule) {
+  return (size_t)((uint64_t)granule * 0x9e3779b97f4a7c15ull >> 20) & (pooled.place_slots - 1);
+}
 static uint64_t mix(uint64_t h, uint64_t v) {
   h = (h ^ v) * 0xbf58476d1ce4e5b9ull;
   return h ^ h >> 29;
@@ -381,8 +416,10 @@ static uint64_t contents_hash(const void* bytes, uint32_t size) { /* size: a mul
   uint64_t a = 0x9e3779b97f4a7c15ull, b = size, v;
   for (uint32_t k = 0; k < size; k += 8) {
     memcpy(&v, (const char*)bytes + k, 8);
-    if (k & 8) a = mix(a, v);
-    else b = mix(b, v);
+    if (k & 8)
+      a = mix(a, v);
+    else
+      b = mix(b, v);
   }
   return mix(a, b);
 }
@@ -439,7 +476,9 @@ vams_dev_owned* vams_dev_own(void* place, uint32_t size, vams_dev_owned* known) 
   }
   if (size > pooled.longest) pooled.longest = size;
   /* every record whose place overlaps: it begins less than the longest place before this one, or inside it */
-  const uintptr_t first = ((uintptr_t)at - (pooled.longest < (uintptr_t)at ? pooled.longest : (uintptr_t)at)) >> PLACE_SHIFT, last = ((uintptr_t)at + size - 1) >> PLACE_SHIFT;
+  const uintptr_t first = ((uintptr_t)at - (pooled.longest < (uintptr_t)at ? pooled.longest : (uintptr_t)at)) >>
+                          PLACE_SHIFT,
+                  last = ((uintptr_t)at + size - 1) >> PLACE_SHIFT;
   for (uintptr_t g = first; g <= last; ++g)
     for (vams_dev_owned *o = pooled.places[place_slot(g)], *next; o; o = next) {
       next = o->next;
@@ -503,7 +542,9 @@ static vams_dev_shared* block_take(vams_dev_shared* b) {
     }
   }
   vams_dev_shared **slot = &pooled.blocks[b->hash & (pooled.block_slots - 1)], *q = *slot;
-  while (q && !(q->hash == b->hash && q->m == b->m && q->size == b->size && memcmp((char*)q + SHARED_HEAD, (char*)b + SHARED_HEAD, b->size) == 0)) q = q->next;
+  while (q && !(q->hash == b->hash && q->m == b->m && q->size == b->size &&
+                memcmp((char*)q + SHARED_HEAD, (char*)b + SHARED_HEAD, b->size) == 0))
+    q = q->next;
   if (!q) {
     q = b, b = NULL;
     q->refs = 0;
@@ -516,7 +557,8 @@ static vams_dev_shared* block_take(vams_dev_shared* b) {
   free(b);
   return q;
 }
-__attribute__((destructor)) static void free_pooled(void) { /* (before free_untracked_contexts, or after it: both find what is left) */
+__attribute__((destructor)) static void free_pooled(
+    void) { /* (before free_untracked_contexts, or after it: both find what is left) */
   pooled_lock();
   for (size_t k = 0; k < pooled.place_slots; ++k)
     for (vams_dev_owned *o = pooled.places[k], *next; o; o = next) next = o->next, o->ctx = NULL, record_free(o);
@@ -543,11 +585,12 @@ static void instance_free(void* inst) {
   d->ready = 0;
 }
 
-static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG, double* JR, double* JQ);
+static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG,
+                    double* JR, double* JQ);
 
 /* The parameters as an instance uses them: the card's, with its own over them. */
-static uint32_t row_values(const vams_model* m, const void* card, const vams_dev_override* over, uint32_t num_over, uint8_t* given, double* row, const char** row_text, char* report,
-                           uint32_t size) {
+static uint32_t row_values(const vams_model* m, const void* card, const vams_dev_override* over, uint32_t num_over,
+                           uint8_t* given, double* row, const char** row_text, char* report, uint32_t size) {
   const vams_dev_layout l = layout_of(m);
   const uint32_t n = m->num_params;
   uint32_t result = VAMS_CARD_OK;
@@ -563,8 +606,10 @@ static uint32_t row_values(const vams_model* m, const void* card, const vams_dev
   for (uint32_t i = 0; i < n; ++i) given[i] = given[i] != 0;
   for (uint32_t k = 0; k < num_over; ++k) {
     const uint32_t i = over[k].param;
-    if (is_string(m, i)) in_text[i] = over[k].text ? over[k].text : in_text[i];
-    else in[i] = over[k].value;
+    if (is_string(m, i))
+      in_text[i] = over[k].text ? over[k].text : in_text[i];
+    else
+      in[i] = over[k].value;
     given[i] = 1;
     uint32_t r = check_value(m, i, in[i], 1, report, size);
     if (r && !result) result = r;
@@ -576,8 +621,9 @@ static uint32_t row_values(const vams_model* m, const void* card, const vams_dev
 
 /* The card's values into the instance (instance_init; instance_rebind with keep = 1: the
  * state, the analysis and the collapsing decision stay as they are). */
-static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t connected, const vams_dev_override* over, uint32_t num_over, double mfactor, double temperature, char* report,
-                              uint32_t size, int keep) {
+static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t connected, const vams_dev_override* over,
+                              uint32_t num_over, double mfactor, double temperature, char* report, uint32_t size,
+                              int keep) {
   void* inst = d;
   const vams_dev_card* c = (const vams_dev_card*)card;
   const vams_model* m = c->m;
@@ -604,7 +650,8 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   if (shared) {
     block = (vams_dev_shared*)calloc(1, SHARED_HEAD + (size_t)l.shared_size);
     if (!(l.share & VAMS_DEV_SHARE_ROW)) scratch = malloc((8u + sizeof(char*)) * ((size_t)m->num_params + 1));
-    if (l.shared_card) of_card = (vams_dev_shared*)calloc(1, SHARED_HEAD + 8u * (size_t)m->num_cache); /* the whole cache first */
+    if (l.shared_card)
+      of_card = (vams_dev_shared*)calloc(1, SHARED_HEAD + 8u * (size_t)m->num_cache); /* the whole cache first */
     if (!d->owned || !block || (!scratch && !(l.share & VAMS_DEV_SHARE_ROW)) || (!of_card && l.shared_card)) {
       free(block), free(scratch), free(of_card);
       say(report, size, "out of memory\n");
@@ -613,8 +660,10 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
     block->m = m, block->size = l.shared_size;
     into = (char*)block + SHARED_HEAD;
   }
-  if (scratch) row = (double*)scratch, row_text = (const char**)(row + m->num_params);
-  else row = AT(double, into, l.inst_row), row_text = AT(const char*, into, l.inst_text);
+  if (scratch)
+    row = (double*)scratch, row_text = (const char**)(row + m->num_params);
+  else
+    row = AT(double, into, l.inst_row), row_text = AT(const char*, into, l.inst_text);
   uint8_t *given = AT(uint8_t, into, l.inst_given), *ports = AT(uint8_t, into, l.inst_ports);
   double* cache = of_card ? AT(double, of_card, SHARED_HEAD) : AT(double, into, l.inst_cache);
   const uint32_t result = row_values(m, card, over, num_over, given, row, row_text, report, size);
@@ -662,9 +711,13 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   e->retry_at = NAN;
   e->breakpoint = INFINITY;
   if (d->ctx) vams_ctx_new_card(d->ctx);
-  if (l.share & VAMS_DEV_SIMPARAM) {   /* what vams_ctx would know, without one */
-    static const struct { const char* name; uint32_t field; } known[] = {{"gmin", VAMS_HOST_GMIN}, {"reltol", VAMS_HOST_RELTOL}, {"abstol", VAMS_HOST_ABSTOL}, {"vntol", VAMS_HOST_VNTOL},
-                                                                         {"tnom", VAMS_HOST_TNOM}, {"sourceScaleFactor", VAMS_HOST_SOURCE_SCALE}};
+  if (l.share & VAMS_DEV_SIMPARAM) { /* what vams_ctx would know, without one */
+    static const struct {
+      const char* name;
+      uint32_t field;
+    } known[] = {{"gmin", VAMS_HOST_GMIN},     {"reltol", VAMS_HOST_RELTOL},
+                 {"abstol", VAMS_HOST_ABSTOL}, {"vntol", VAMS_HOST_VNTOL},
+                 {"tnom", VAMS_HOST_TNOM},     {"sourceScaleFactor", VAMS_HOST_SOURCE_SCALE}};
     double* table = AT(double, inst, l.inst_simparam);
     const uint64_t absent = VAMS_SIMPARAM_ABSENT;
     for (uint32_t k = 0; k < m->num_simparams; ++k) {
@@ -674,8 +727,10 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
     }
     e->simparam = table;
   }
-  if (m->setup_env) m->setup_env(row, d->temperature, cache, e);
-  else if (m->setup) m->setup(row, d->temperature, cache);
+  if (m->setup_env)
+    m->setup_env(row, d->temperature, cache, e);
+  else if (m->setup)
+    m->setup(row, d->temperature, cache);
   if (shared) {
     if (of_card) {
       double* own = AT(double, into, l.inst_cache);
@@ -722,10 +777,10 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
     for (uint32_t k = 0; k < m->num_simparams; ++k)
       if (!vams_ctx_get_simparam(d->ctx, m->simparams[k], &table[k])) memcpy(&table[k], &absent, sizeof absent);
     e->simparam = table;
-    e->ctx_used = 1;   /* what the instance's last life left in the context */
+    e->ctx_used = 1; /* what the instance's last life left in the context */
   }
   d->ready = 1;
-  if (keep) {   /* a new card runs the analog initial blocks again (LRM 5.2.1), as a reset does */
+  if (keep) { /* a new card runs the analog initial blocks again (LRM 5.2.1), as a reset does */
     e->analog_initial = 1;
     return VAMS_CARD_OK;
   }
@@ -737,10 +792,13 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   memset(collapsed, 0, m->num_collapsible);
   if (m->num_collapsible) {
     const size_t nodes = m->num_nodes ? m->num_nodes : 1;
-    double* x = (double*)calloc(4 * nodes + m->num_jac_entries + m->num_flows, sizeof(double)); /* the point, then what an evaluation writes */
+    double* x = (double*)calloc(4 * nodes + m->num_jac_entries + m->num_flows,
+                                sizeof(double)); /* the point, then what an evaluation writes */
     vams_sim_state sim = {0.0, 0.0, VAMS_SIM_STATIC, 1, 0, 1, 1};
     if (x) {
-      if (shared) e->lim_rhs = x + 2 * nodes, e->lim_rhs_q = x + 3 * nodes, e->flow_mode = (uint8_t*)(x + 4 * nodes + m->num_jac_entries);
+      if (shared)
+        e->lim_rhs = x + 2 * nodes, e->lim_rhs_q = x + 3 * nodes,
+        e->flow_mode = (uint8_t*)(x + 4 * nodes + m->num_jac_entries);
       run(d, x, sim, VAMS_EVAL_RESIST_ONLY, x + nodes, NULL, x + 4 * nodes, NULL);
       const uint8_t* mode = e->flow_mode;
       for (uint32_t k = 0; k < m->num_collapsible; ++k) {
@@ -757,12 +815,13 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   return VAMS_CARD_OK;
 }
 
-uint32_t vams_dev_bind(vams_dev_instance* d, const void* card, uint32_t connected, const vams_dev_override* over, uint32_t num_over, double mfactor, double temperature,
-                       char* report, uint32_t size) {
+uint32_t vams_dev_bind(vams_dev_instance* d, const void* card, uint32_t connected, const vams_dev_override* over,
+                       uint32_t num_over, double mfactor, double temperature, char* report, uint32_t size) {
   if (report && size) report[0] = 0;
   return bind_instance(d, card, connected, over, num_over, mfactor, temperature, report, size, 0);
 }
-void vams_dev_row(const vams_dev_instance* d, const vams_dev_override* over, uint32_t num_over, double* row, const char** text) {
+void vams_dev_row(const vams_dev_instance* d, const vams_dev_override* over, uint32_t num_over, double* row,
+                  const char** text) {
   const vams_model* m = d->m;
   const uint32_t n = m->num_params;
   if (d->row) {
@@ -772,7 +831,9 @@ void vams_dev_row(const vams_dev_instance* d, const vams_dev_override* over, uin
   }
   uint8_t* given = (uint8_t*)malloc((size_t)n + 1);
   const char** texts = text ? text : (const char**)malloc(sizeof(char*) * ((size_t)n + 1));
-  if (given && texts) (void)row_values(m, d->card, over, num_over, given, row, texts, NULL, 0); /* it went well when the instance was set up */
+  if (given && texts)
+    (void)row_values(m, d->card, over, num_over, given, row, texts, NULL,
+                     0); /* it went well when the instance was set up */
   free(given);
   if (!text) free((void*)texts);
 }
@@ -780,7 +841,8 @@ void vams_dev_row(const vams_dev_instance* d, const vams_dev_override* over, uin
 int vams_dev_keep_row(vams_dev_instance* d, const vams_dev_override* over, uint32_t num_over) {
   if (d->row) return 0;
   if (!d->owned) return -1;
-  if (!d->owned->row) d->owned->row = (double*)vams_dev_own_part(d->owned, (8u + sizeof(char*)) * ((size_t)d->m->num_params + 1));
+  if (!d->owned->row)
+    d->owned->row = (double*)vams_dev_own_part(d->owned, (8u + sizeof(char*)) * ((size_t)d->m->num_params + 1));
   double* row = d->owned->row;
   if (!row) return -1;
   const char** text = (const char**)(row + d->m->num_params);
@@ -796,8 +858,8 @@ static uint32_t init_instance(void* inst, const void* card, uint32_t connected, 
   const vams_dev_card* c = (const vams_dev_card*)card;
   const vams_model* m = c->m;
   if (report && size) report[0] = 0;
-  if (keep && (d->m != m || !d->ready)) keep = 0;   /* nothing to keep */
-  if (d->m != m) {   /* not created for this model: start from nothing */
+  if (keep && (d->m != m || !d->ready)) keep = 0; /* nothing to keep */
+  if (d->m != m) {                                /* not created for this model: start from nothing */
     if (d->m) instance_free(inst);
     instance_create(m, inst);
   }
@@ -812,11 +874,15 @@ static uint32_t init_instance(void* inst, const void* card, uint32_t connected, 
   if (!list) return VAMS_CARD_TYPE;
   for (uint32_t i = 0; i < n; ++i)
     if (over_given[i]) list[count++] = (vams_dev_override){i, over[i], over_text[i]};
-  const uint32_t result = bind_instance(d, card, connected, list, count, over_given[n] ? over[n] : 1.0, over_given[n + 1] ? over[n + 1] : c->host[VAMS_HOST_TEMPERATURE], report, size, keep);
+  const uint32_t result =
+      bind_instance(d, card, connected, list, count, over_given[n] ? over[n] : 1.0,
+                    over_given[n + 1] ? over[n + 1] : c->host[VAMS_HOST_TEMPERATURE], report, size, keep);
   free(list);
   return result;
 }
-static uint32_t instance_init(void* inst, const void* card, uint32_t connected, char* report, uint32_t size) { return init_instance(inst, card, connected, report, size, 0); }
+static uint32_t instance_init(void* inst, const void* card, uint32_t connected, char* report, uint32_t size) {
+  return init_instance(inst, card, connected, report, size, 0);
+}
 static uint32_t instance_rebind(void* inst, const void* card, char* report, uint32_t size) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   uint32_t connected = d->m && d->ready ? d->connected : ((const vams_dev_card*)card)->m->num_terminals;
@@ -920,7 +986,7 @@ void vams_dev_ctx_use(vams_env* env) {
  * the reference runner's words. */
 static uint32_t judge(vams_dev_instance* d, uint32_t status) {
   const vams_env* e = &d->env;
-  vams_ctx* ctx = e->ctx_used ? d->ctx : NULL;   /* else the evaluation did nothing with it */
+  vams_ctx* ctx = e->ctx_used ? d->ctx : NULL; /* else the evaluation did nothing with it */
   if (status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY)) status |= VAMS_STATUS_FATAL;
   vams_str why = ctx ? vams_ctx_failure(ctx) : (vams_str){"", 0};
   d->failed = why.len || (status & VAMS_STATUS_FATAL);
@@ -928,10 +994,14 @@ static uint32_t judge(vams_dev_instance* d, uint32_t status) {
   if (d->failed && d->texts) {
     char* text = d->texts->failure;
     const size_t size = sizeof d->texts->failure;
-    if (why.len) snprintf(text, size, "%.*s", (int)why.len, why.ptr);
-    else if (status & VAMS_STATUS_RUNAWAY) snprintf(text, size, "evaluation did not finish within 200000000 instructions (a loop that never ends?)");
-    else if (e->index_name) snprintf(text, size, "index %lld is outside array `%s`", (long long)e->index_value, e->index_name);
-    else snprintf(text, size, "an array index is outside its variable");
+    if (why.len)
+      snprintf(text, size, "%.*s", (int)why.len, why.ptr);
+    else if (status & VAMS_STATUS_RUNAWAY)
+      snprintf(text, size, "evaluation did not finish within 200000000 instructions (a loop that never ends?)");
+    else if (e->index_name)
+      snprintf(text, size, "index %lld is outside array `%s`", (long long)e->index_value, e->index_name);
+    else
+      snprintf(text, size, "an array index is outside its variable");
   }
   if (!ctx) return status;
   const vams_outcome o = vams_ctx_outcome(ctx);
@@ -941,7 +1011,8 @@ static uint32_t judge(vams_dev_instance* d, uint32_t status) {
   if (o.finish) status |= VAMS_STATUS_FINISH;
   if (o.stop) status |= VAMS_STATUS_STOP;
   if (o.unknown) status |= VAMS_STATUS_UNKNOWN;
-  if (o.outside_domain && !o.fatal && !(status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY))) status |= VAMS_STATUS_DOMAIN;
+  if (o.outside_domain && !o.fatal && !(status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY)))
+    status |= VAMS_STATUS_DOMAIN;
   if (o.no_run) status |= VAMS_STATUS_NO_RUN;
   return status;
 }
@@ -979,7 +1050,8 @@ static void set_step(vams_dev_instance* d, vams_sim_state sim) {
 }
 
 /* One evaluation into the given arrays, $mfactor applied, status latched. */
-static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG, double* JR, double* JQ) {
+static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG,
+                    double* JR, double* JQ) {
   const vams_model* m = d->m;
   if (!d->ready) return VAMS_STATUS_FATAL;
   const vams_dev_layout l = inst_layout(d);
@@ -989,7 +1061,8 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   if (d->where_new && d->ctx) tell_where(d);
   e->index_name = NULL;
   d->failed = 0;
-  e->lim_flags = ((flags & VAMS_EVAL_INIT_LIM) ? VAMS_LIM_INIT : 0u) | ((flags & VAMS_EVAL_LIMIT) ? VAMS_LIM_ENABLE : 0u);
+  e->lim_flags =
+      ((flags & VAMS_EVAL_INIT_LIM) ? VAMS_LIM_INIT : 0u) | ((flags & VAMS_EVAL_LIMIT) ? VAMS_LIM_ENABLE : 0u);
   e->limited = 0;
   e->retry_at = NAN;
   e->breakpoint = INFINITY;
@@ -1002,9 +1075,11 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   const double* prev = AT(double, d, l.inst_prev);
   double* next = AT(double, d, l.inst_next);
   uint32_t status;
-  if (resistive) status = m->eval_nodes_resist(x, row, cache, d->temperature, sim.t, RES, JR, prev, next, e);
-  else status = m->eval_nodes(x, row, cache, d->temperature, sim.t, RES, CHG, JR, JQ, prev, next, e);
-  if (d->mfactor != 1.0) {   /* every row: the nets' (currents of mfactor devices) and the device's own equations alike */
+  if (resistive)
+    status = m->eval_nodes_resist(x, row, cache, d->temperature, sim.t, RES, JR, prev, next, e);
+  else
+    status = m->eval_nodes(x, row, cache, d->temperature, sim.t, RES, CHG, JR, JQ, prev, next, e);
+  if (d->mfactor != 1.0) { /* every row: the nets' (currents of mfactor devices) and the device's own equations alike */
     double mf = d->mfactor;
     int react = !(flags & VAMS_EVAL_RESIST_ONLY) && CHG && JQ;
     for (uint32_t i = 0; i < m->num_nodes; ++i) {
@@ -1022,20 +1097,23 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   return vams_dev_evaluated(d, status, sim.t);
 }
 
-static uint32_t eval(void* inst, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG, double* JR, double* JQ) {
+static uint32_t eval(void* inst, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG,
+                     double* JR, double* JQ) {
   return run((vams_dev_instance*)inst, x, sim, flags, RES, CHG, JR, JQ);
 }
 
 /* An ac analysis around x (vams_model.eval_small_signal through the instance's card, state
  * and context): the state is read, never committed; the memory cells go to a scratch copy. */
-static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, double freq, uint32_t mode, double* residual, double* jac) {
+static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, double freq, uint32_t mode,
+                             double* residual, double* jac) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   const vams_model* m = d->m;
   if (!d->ready || !m->eval_small_signal) return VAMS_STATUS_FATAL;
   vams_dev_layout l = inst_layout(d);
   sim.dt = 0.0;
   set_step(d, sim);
-  vams_env* e = d->ctx ? &d->env : NULL;   /* a model without the run-time library: none (domain checks: the scratch env) */
+  vams_env* e =
+      d->ctx ? &d->env : NULL; /* a model without the run-time library: none (domain checks: the scratch env) */
   if (d->where_new && d->ctx) tell_where(d);
   if (e) {
     e->index_name = NULL;
@@ -1043,12 +1121,14 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
     e->breakpoint = INFINITY;
   }
   d->failed = 0;
-  const uint32_t U = m->num_nets + m->num_flows, cells = (m->num_state > m->point_num_state ? m->num_state : m->point_num_state) + 1;
+  const uint32_t U = m->num_nets + m->num_flows,
+                 cells = (m->num_state > m->point_num_state ? m->num_state : m->point_num_state) + 1;
   double* next = (double*)calloc(cells, sizeof(double));
   if (!next) return VAMS_STATUS_FATAL;
   const double* row = d->row;
   const double* prev = AT(double, d, l.inst_prev);
-  uint32_t status = m->eval_small_signal(x, row, d->temperature, sim.t, 2.0 * 3.14159265358979323846 * freq, mode, prev, next, residual, jac, e);
+  uint32_t status = m->eval_small_signal(x, row, d->temperature, sim.t, 2.0 * 3.14159265358979323846 * freq, mode, prev,
+                                         next, residual, jac, e);
   free(next);
   if (d->mfactor != 1.0) {
     for (uint32_t i = 0; i < U; ++i) residual[i] *= d->mfactor;
@@ -1061,7 +1141,8 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
 
 /* The noise generators' values around x (vams_model.eval_noise through the instance's card,
  * state and context): nothing is committed, the memory cells go to a scratch copy. */
-static uint32_t noise_probe(void* inst, const double* x, vams_sim_state sim, int32_t probe, double* sums, double* args) {
+static uint32_t noise_probe(void* inst, const double* x, vams_sim_state sim, int32_t probe, double* sums,
+                            double* args) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   const vams_model* m = d->m;
   if (!d->ready || !m->eval_noise) return VAMS_STATUS_FATAL;
@@ -1074,7 +1155,8 @@ static uint32_t noise_probe(void* inst, const double* x, vams_sim_state sim, int
     e->retry_at = NAN;
     e->breakpoint = INFINITY;
   }
-  const uint32_t U = m->num_nets + m->num_flows, cells = (m->num_state > m->point_num_state ? m->num_state : m->point_num_state) + 1;
+  const uint32_t U = m->num_nets + m->num_flows,
+                 cells = (m->num_state > m->point_num_state ? m->num_state : m->point_num_state) + 1;
   double* next = (double*)calloc(cells, sizeof(double));
   double* res = (double*)calloc(U ? U : 1, sizeof(double));
   double* jac = (double*)calloc((size_t)U * U + 1, sizeof(double));
@@ -1104,14 +1186,17 @@ static void advance_iteration(void* inst) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   memcpy((void*)d->env.lim_prev, d->env.lim_next, 8u * d->m->num_limits);
 }
-static int check_convergence(const void* inst) { return !(((const vams_dev_instance*)inst)->last_status & (VAMS_STATUS_LIMITED | VAMS_STATUS_VETO)); }
+static int check_convergence(const void* inst) {
+  return !(((const vams_dev_instance*)inst)->last_status & (VAMS_STATUS_LIMITED | VAMS_STATUS_VETO));
+}
 
 /* At the solution of a point: evaluate there (the state it leaves is what a commit keeps)
  * and say whether an event lies inside the step. */
 static double update_state(void* inst, const double* x, vams_sim_state sim) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   vams_dev_layout l = inst_layout(d);
-  run(d, x, sim, 0, AT(double, inst, l.inst_res), AT(double, inst, l.inst_chg), AT(double, inst, l.inst_jr), AT(double, inst, l.inst_jq));
+  run(d, x, sim, 0, AT(double, inst, l.inst_res), AT(double, inst, l.inst_chg), AT(double, inst, l.inst_jr),
+      AT(double, inst, l.inst_jq));
   d->reject = sim.dt > 0.0 && isfinite(d->retry_at) && d->retry_at < sim.t;
   return d->reject ? d->retry_at : NAN;
 }
@@ -1157,7 +1242,9 @@ static double next_breakpoint(const void* inst, double t) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
   return d->breakpoint > t ? d->breakpoint : INFINITY;
 }
-static double bound_step(const void* inst) { return ((const vams_dev_instance*)inst)->bound_step; }
+static double bound_step(const void* inst) {
+  return ((const vams_dev_instance*)inst)->bound_step;
+}
 static const char* display(const void* inst, uint32_t* length) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
   vams_str s = {"", 0};
@@ -1194,8 +1281,10 @@ static void ac_stim(const void* inst, double* mag_phase) {
 }
 static void op_vars(const void* inst, double* values) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
-  const double* accepted = CAT(double, inst, inst_layout(d).inst_prev); /* before the first point: the variables' initial values */
-  for (uint32_t k = 0; k < d->m->num_opvars; ++k) values[k] = d->m->opvars[k].cell < d->m->num_state ? accepted[d->m->opvars[k].cell] : 0.0;
+  const double* accepted =
+      CAT(double, inst, inst_layout(d).inst_prev); /* before the first point: the variables' initial values */
+  for (uint32_t k = 0; k < d->m->num_opvars; ++k)
+    values[k] = d->m->opvars[k].cell < d->m->num_state ? accepted[d->m->opvars[k].cell] : 0.0;
 }
 /* The entries whose value does not depend on the unknowns: one evaluation at x = 0. */
 static void const_jacobian(const void* inst, double* JR, double* JQ) {
@@ -1253,9 +1342,12 @@ static const char* eval_text(const void* inst, uint32_t what, uint32_t index, ui
       break;
     case VAMS_TEXT_MESSAGE: {
       uint32_t n = d->ctx ? (uint32_t)vams_ctx_message_count(d->ctx) : 0u;
-      static const char unsettled[] = "a branch flow that is read depends on itself: its value did not settle in 8 passes";
-      if (index < n) s = vams_ctx_message(d->ctx, index);
-      else if (index == n && (d->last_status & VAMS_STATUS_UNSETTLED)) s.ptr = unsettled, s.len = sizeof unsettled - 1;
+      static const char unsettled[] =
+          "a branch flow that is read depends on itself: its value did not settle in 8 passes";
+      if (index < n)
+        s = vams_ctx_message(d->ctx, index);
+      else if (index == n && (d->last_status & VAMS_STATUS_UNSETTLED))
+        s.ptr = unsettled, s.len = sizeof unsettled - 1;
       break;
     }
     default: break;
@@ -1263,10 +1355,15 @@ static const char* eval_text(const void* inst, uint32_t what, uint32_t index, ui
   if (length) *length = (uint32_t)s.len;
   return s.ptr && (s.len || what == VAMS_TEXT_DEBUG) ? s.ptr : NULL;
 }
-static double retry_at(const void* inst) { return ((const vams_dev_instance*)inst)->retry_at; }
+static double retry_at(const void* inst) {
+  return ((const vams_dev_instance*)inst)->retry_at;
+}
 static double* state(void* inst, uint32_t which) {
   vams_dev_layout l = inst_layout((vams_dev_instance*)inst);
-  return which == 0 ? AT(double, inst, l.inst_prev) : which == 1 ? AT(double, inst, l.inst_next) : which == 2 ? (double*)(void*)((vams_dev_instance*)inst)->ctx : NULL;
+  return which == 0   ? AT(double, inst, l.inst_prev)
+         : which == 1 ? AT(double, inst, l.inst_next)
+         : which == 2 ? (double*)(void*)((vams_dev_instance*)inst)->ctx
+                      : NULL;
 }
 
 /* ---- eval_nodes_batch over a pool of threads --------------------------------------------------- */
@@ -1288,7 +1385,9 @@ static struct {
   _Atomic(const vams_model*) model;
   _Atomic(double) ns;
 } batch_cost[64];
-static unsigned batch_place(const vams_model* m) { return (unsigned)(((uintptr_t)m >> 4) * 0x9E3779B97F4A7C15u >> 58); }
+static unsigned batch_place(const vams_model* m) {
+  return (unsigned)(((uintptr_t)m >> 4) * 0x9E3779B97F4A7C15u >> 58);
+}
 static double batch_clock(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -1312,8 +1411,9 @@ static void batch_chunk(void* job, uint64_t c) {
   const uint64_t first = c * j->chunk, count = j->n - first < j->chunk ? j->n - first : j->chunk;
   /* element k of instance first + i is at k * stride + first + i: the arrays from `first` on */
   const double start = batch_clock();
-  uint32_t st = j->m->eval_nodes_batch(count, j->stride, j->V + first, j->P + first, j->cache ? j->cache + first : NULL, j->temperature, j->abstime, j->RES + first,
-                                       j->CHG ? j->CHG + first : NULL, j->JR + first, j->JQ ? j->JQ + first : NULL, j->prev ? j->prev + first : NULL,
+  uint32_t st = j->m->eval_nodes_batch(count, j->stride, j->V + first, j->P + first, j->cache ? j->cache + first : NULL,
+                                       j->temperature, j->abstime, j->RES + first, j->CHG ? j->CHG + first : NULL,
+                                       j->JR + first, j->JQ ? j->JQ + first : NULL, j->prev ? j->prev + first : NULL,
                                        j->next ? j->next + first : NULL, j->envs ? j->envs + first : NULL);
   batch_learn(j->m, count, start);
   if (st) atomic_fetch_or(&j->status, st);
@@ -1323,13 +1423,14 @@ static unsigned cores(void) {
   return env && atoi(env) > 0 ? (unsigned)atoi(env) : vams_pool_cores();
 }
 
-static uint32_t batch_parallel(const vams_model* m, uint32_t threads, uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache,
-                               double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next,
-                               vams_env* envs) {
+static uint32_t batch_parallel(const vams_model* m, uint32_t threads, uint64_t n, uint64_t stride, const double* V,
+                               const double* P, const double* cache, double temperature, double abstime, double* RES,
+                               double* CHG, double* JR, double* JQ, const double* prev, double* next, vams_env* envs) {
   if (threads == 0) threads = cores();
   /* without per-instance environments a model that needs one shares the library's scratch env */
   if ((m->flags & VAMS_FLAG_NEEDS_ENV) && !envs) threads = 1;
-  if (threads <= 1) return m->eval_nodes_batch(n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs);
+  if (threads <= 1)
+    return m->eval_nodes_batch(n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs);
   const double work = batch_each(m) * (double)n;
   /* chunks of whole vectors, four for each thread; one of less than a quarter of a job worth sharing is too small */
   const uint64_t W = m->vector_width ? m->vector_width : 1;
@@ -1337,15 +1438,18 @@ static uint32_t batch_parallel(const vams_model* m, uint32_t threads, uint64_t n
   if ((double)parts * (VAMS_POOL_SHARE_NS / 4) > work) parts = (uint64_t)(work / (VAMS_POOL_SHARE_NS / 4));
   const uint64_t chunk = parts > 1 ? ((n + parts - 1) / parts + W - 1) / W * W : n;
   if (!(work >= VAMS_POOL_SHARE_NS) || n <= chunk) {
-    static atomic_uint calls;   /* two looks at the clock are much for a tiny job: one call in 16 */
-    const int timed = !(work > 0.0) || work > VAMS_POOL_SHARE_NS / 2 || atomic_fetch_add_explicit(&calls, 1, memory_order_relaxed) % 16 == 0;
+    static atomic_uint calls; /* two looks at the clock are much for a tiny job: one call in 16 */
+    const int timed = !(work > 0.0) || work > VAMS_POOL_SHARE_NS / 2 ||
+                      atomic_fetch_add_explicit(&calls, 1, memory_order_relaxed) % 16 == 0;
     const double start = timed ? batch_clock() : 0.0;
-    const uint32_t st = m->eval_nodes_batch(n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs);
+    const uint32_t st =
+        m->eval_nodes_batch(n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs);
     if (timed) batch_learn(m, n, start);
     return st;
   }
   batch_job j;
-  j.m = m, j.n = n, j.stride = stride, j.chunk = chunk, j.V = V, j.P = P, j.cache = cache, j.prev = prev, j.temperature = temperature, j.abstime = abstime;
+  j.m = m, j.n = n, j.stride = stride, j.chunk = chunk, j.V = V, j.P = P, j.cache = cache, j.prev = prev,
+  j.temperature = temperature, j.abstime = abstime;
   j.RES = RES, j.CHG = CHG, j.JR = JR, j.JQ = JQ, j.next = next, j.envs = envs;
   atomic_init(&j.status, 0);
   vams_pool_run(threads, (n + chunk - 1) / chunk, work, batch_chunk, &j);
@@ -1353,13 +1457,15 @@ static uint32_t batch_parallel(const vams_model* m, uint32_t threads, uint64_t n
 }
 
 const vams_contract vams_dev_contract = {
-    card_init,     card_set,     card_set_text,   card_set_host,     card_get,          card_get_text, card_given, card_prepare,
-    instance_create, instance_set,  instance_set_text, instance_init, instance_free,  collapse,          set_simparam,      set_simparam_text, init_state,
-    eval,          limit_rhs,    seed,            advance_iteration, check_convergence,
-    update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
-    noise_psd,     ac_stim,      op_vars,         const_jacobian,    ac_dyn,
-    instance_rebind, set_where,  eval_text,       retry_at,          state,
-    small_signal,  noise_probe,  batch_parallel,
+    card_init,         card_set,          card_set_text, card_set_host,   card_get,
+    card_get_text,     card_given,        card_prepare,  instance_create, instance_set,
+    instance_set_text, instance_init,     instance_free, collapse,        set_simparam,
+    set_simparam_text, init_state,        eval,          limit_rhs,       seed,
+    advance_iteration, check_convergence, update_state,  state_ctl,       next_breakpoint,
+    bound_step,        display,           status,        noise_psd,       ac_stim,
+    op_vars,           const_jacobian,    ac_dyn,        instance_rebind, set_where,
+    eval_text,         retry_at,          state,         small_signal,    noise_probe,
+    batch_parallel,
 };
 
 /* ---- $limit --------------------------------------------------------------------------------- */
@@ -1475,10 +1581,14 @@ double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access
       vams_dev_limvds_fn* vds = vams_dev_limvds;
       vams_dev_limitlog_fn* lg = vams_dev_limitlog;
       if (f) {
-        if (kind == VAMS_LIM_PNJLIM) memcpy(&pnj, &f, sizeof f);
-        else if (kind == VAMS_LIM_FETLIM) memcpy(&fet, &f, sizeof f);
-        else if (kind == VAMS_LIM_LIMVDS) memcpy(&vds, &f, sizeof f);
-        else memcpy(&lg, &f, sizeof f);
+        if (kind == VAMS_LIM_PNJLIM)
+          memcpy(&pnj, &f, sizeof f);
+        else if (kind == VAMS_LIM_FETLIM)
+          memcpy(&fet, &f, sizeof f);
+        else if (kind == VAMS_LIM_LIMVDS)
+          memcpy(&vds, &f, sizeof f);
+        else
+          memcpy(&lg, &f, sizeof f);
       }
       switch (kind) {
         case VAMS_LIM_PNJLIM: v = pnj(init, &check, access, old, args[0], args[1]); break;
@@ -1517,10 +1627,14 @@ static struct {
 static void scratch_lock(void) {
   while (atomic_flag_test_and_set_explicit(&scratch.lock, memory_order_acquire)) vams_pool_relax();
 }
-static void scratch_unlock(void) { atomic_flag_clear_explicit(&scratch.lock, memory_order_release); }
-static void scratch_release(scratch_env* s) {   /* with the lock held */
-  if (s->prev_live) s->prev_live->next_live = s->next_live;
-  else scratch.live = s->next_live;
+static void scratch_unlock(void) {
+  atomic_flag_clear_explicit(&scratch.lock, memory_order_release);
+}
+static void scratch_release(scratch_env* s) { /* with the lock held */
+  if (s->prev_live)
+    s->prev_live->next_live = s->next_live;
+  else
+    scratch.live = s->next_live;
   if (s->next_live) s->next_live->prev_live = s->prev_live;
   for (uint32_t k = 0; k < s->cap; ++k) vams_op_state_free(&s->acc[k]), vams_op_state_free(&s->next[k]);
   free(s->acc);
@@ -1533,7 +1647,9 @@ static void scratch_thread_end(void* p) {
   scratch_release((scratch_env*)p);
   scratch_unlock();
 }
-static void scratch_make_key(void) { scratch.have_key = pthread_key_create(&scratch.key, scratch_thread_end) == 0; }
+static void scratch_make_key(void) {
+  scratch.have_key = pthread_key_create(&scratch.key, scratch_thread_end) == 0;
+}
 __attribute__((destructor)) static void scratch_unload(void) {
   scratch_lock();
   if (scratch.have_key) pthread_key_delete(scratch.key), scratch.have_key = 0;
@@ -1618,7 +1734,8 @@ int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb) {
  * argCells): the cells of the call are a constant template; a template cell's `reserved`
  * says where its value is computed: 1 a number in num[k], 2 a string in str[k], 3 the bits of a
  * 64-bit integer in num[k]. */
-static vams_arg* assemble(vams_arg* local, uint32_t room, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+static vams_arg* assemble(vams_arg* local, uint32_t room, const vams_arg* tmpl, uint32_t n, const double* num,
+                          const vams_str* str) {
   vams_arg* cells = n <= room ? local : (vams_arg*)malloc(sizeof(vams_arg) * n);
   if (!cells) return NULL;
   for (uint32_t k = 0; k < n; ++k) {
@@ -1627,7 +1744,10 @@ static vams_arg* assemble(vams_arg* local, uint32_t room, const vams_arg* tmpl, 
       double v = num[k];
       cells[k].real = v;
       if (cells[k].kind == VAMS_ARG_INTEGER) /* finite: the saturating conversion of fptosi.sat; else 0 */
-        cells[k].integer = !isfinite(v) ? 0 : v >= 9.2233720368547758e18 ? INT64_MAX : v <= -9.2233720368547758e18 ? INT64_MIN : (int64_t)v;
+        cells[k].integer = !isfinite(v)                  ? 0
+                           : v >= 9.2233720368547758e18  ? INT64_MAX
+                           : v <= -9.2233720368547758e18 ? INT64_MIN
+                                                         : (int64_t)v;
     } else if (tmpl[k].reserved == 3) { /* a 64-bit integer: num[k] holds its bits */
       memcpy(&cells[k].integer, &num[k], sizeof(int64_t));
       cells[k].real = (double)cells[k].integer;
@@ -1638,22 +1758,24 @@ static vams_arg* assemble(vams_arg* local, uint32_t room, const vams_arg* tmpl, 
   }
   return cells;
 }
-void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n,
+                   const double* num, const vams_str* str) {
   vams_arg local[32];
   vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
   if (!cells) return;
   fn(ctx, what, cells, n);
   if (cells != local) free(cells);
 }
-void vams_dev_task_wrapped(vams_task_wrapper* wrap, vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num,
-                           const vams_str* str) {
+void vams_dev_task_wrapped(vams_task_wrapper* wrap, vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what,
+                           const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
   vams_arg local[32];
   vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
   if (!cells) return;
   wrap(ctx, fn, what, cells, n);
   if (cells != local) free(cells);
 }
-double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num,
+                     const vams_str* str) {
   vams_arg local[32];
   vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
   if (!cells) return NAN;
@@ -1661,8 +1783,9 @@ double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint3
   if (cells != local) free(cells);
   return r;
 }
-double vams_dev_table(vams_table_fn* fn, vams_ctx* ctx, const vams_step* step, const vams_op_state* acc, vams_op_state* next, const vams_arg* tmpl, uint32_t n,
-                      const double* num, const vams_str* str, double* partials) {
+double vams_dev_table(vams_table_fn* fn, vams_ctx* ctx, const vams_step* step, const vams_op_state* acc,
+                      vams_op_state* next, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str,
+                      double* partials) {
   vams_arg local[32];
   vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
   if (!cells) return NAN;
@@ -1670,7 +1793,8 @@ double vams_dev_table(vams_table_fn* fn, vams_ctx* ctx, const vams_step* step, c
   if (cells != local) free(cells);
   return r;
 }
-vams_str vams_dev_call_str(vams_sys_str_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+vams_str vams_dev_call_str(vams_sys_str_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num,
+                           const vams_str* str) {
   vams_arg local[32];
   vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
   vams_str empty = {"", 0};

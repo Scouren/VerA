@@ -17,8 +17,8 @@ struct SmallSignal {
   const RunOptions& options;
   const std::string& module;
   std::span<const DeviceUnknown> unknowns;
-  const std::vector<double>& x;        // the accepted point
-  const std::vector<uint8_t>& held;    // per unknown: a directive holds it
+  const std::vector<double>& x;      // the accepted point
+  const std::vector<uint8_t>& held;  // per unknown: a directive holds it
   std::string& out;
   std::string& err;
   int& status;
@@ -27,13 +27,14 @@ struct SmallSignal {
   bool acSweep(double time);
   bool acChecks(double time);
   bool noiseChecks(double time);
-  bool noiseSweep(double time);   // `//! noisesol`
+  bool noiseSweep(double time);  // `//! noisesol`
 
  private:
   int usage(const std::string& what);
-  bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac, AnalysisKind analysis = AnalysisKind::Ac);
+  bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac,
+                       AnalysisKind analysis = AnalysisKind::Ac);
   std::vector<size_t> freeUnknowns() const;
-  bool index(const std::string& name, size_t& k) const;   // the unknown a directive names
+  bool index(const std::string& name, size_t& k) const;  // the unknown a directive names
 };
 
 }  // namespace vams

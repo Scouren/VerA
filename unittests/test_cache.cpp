@@ -23,8 +23,8 @@ extern char** environ;
 
 namespace {
 namespace fs = std::filesystem;
-using vams::be::hashOf;
 using vams::be::Hasher;
+using vams::be::hashOf;
 using vams::be::ObjectCache;
 using Kind = ObjectCache::Kind;
 
@@ -43,7 +43,9 @@ std::string slurp(const std::string& p) {
   std::ifstream f(p, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(f), {});
 }
-void write(const std::string& p, const std::string& text) { std::ofstream(p, std::ios::binary) << text; }
+void write(const std::string& p, const std::string& text) {
+  std::ofstream(p, std::ios::binary) << text;
+}
 
 struct Counts {
   int unitHits = -1, unitMisses = -1, moduleHits = -1, moduleMisses = -1, linkHits = -1, linkMisses = -1;
@@ -51,7 +53,8 @@ struct Counts {
 Counts countsOf(const std::string& report) {
   Counts c;
   auto row = [&](const char* name, int& hits, int& misses) {
-    if (size_t at = report.find(std::string("  ") + name + " "); at != std::string::npos) std::sscanf(report.c_str() + at + 2 + std::string(name).size(), "%d hits %d misses", &hits, &misses);
+    if (size_t at = report.find(std::string("  ") + name + " "); at != std::string::npos)
+      std::sscanf(report.c_str() + at + 2 + std::string(name).size(), "%d hits %d misses", &hits, &misses);
   };
   row("units", c.unitHits, c.unitMisses);
   row("modules", c.moduleHits, c.moduleMisses);
@@ -59,7 +62,8 @@ Counts countsOf(const std::string& report) {
   return c;
 }
 // One run of the compiler; the output file's bytes. `counts`: what --cache-stats says.
-std::string build(const std::string& source, const std::string& output, std::vector<std::string> args, Counts* counts = nullptr, int expected = 0) {
+std::string build(const std::string& source, const std::string& output, std::vector<std::string> args,
+                  Counts* counts = nullptr, int expected = 0) {
   args.insert(args.end(), {"-w", "-o", output, "--cache-stats", source});
   std::string out, err;
   int rc = vams::runCompiler(vams::parseArgs(args).value(), out, err);
@@ -77,30 +81,37 @@ std::vector<fs::path> filesIn(const fs::path& dir) {
 
 // A model of about `stages` steps, all four kinds of what an edit can touch in it.
 std::string model(const std::string& name, int stages, const char* gain = "1.5", const char* extra = "") {
-  std::string s = "module " + name + "(a, b); inout a, b; electrical a, b;\n  parameter real g = " + gain + ";\n  real x;\n  analog begin\n    x = V(a, b);\n";
+  std::string s = "module " + name + "(a, b); inout a, b; electrical a, b;\n  parameter real g = " + gain +
+                  ";\n  real x;\n  analog begin\n    x = V(a, b);\n";
   for (int k = 0; k < stages; ++k) s += std::format("    x = g * tanh(x + {}.5) + exp(-x * x);\n", k);
   return s + extra + "    I(a, b) <+ 1e-3 * x;\n    I(b) <+ ddt(1e-12 * V(b));\n  end\nendmodule\n";
 }
-std::string library(int count, int edited = -1, const char* gain = "1.5", const char* extra = "", int without = -1, int added = -1) {
+std::string library(int count, int edited = -1, const char* gain = "1.5", const char* extra = "", int without = -1,
+                    int added = -1) {
   std::string s(kPrelude);
   for (int m = 0; m < count; ++m) {
     if (m == added) s += model("extra_model", 4);
-    if (m != without) s += model("dev" + std::to_string(m), 2 + m % 7, m == edited ? gain : "1.5", m == edited ? extra : "");
+    if (m != without)
+      s += model("dev" + std::to_string(m), 2 + m % 7, m == edited ? gain : "1.5", m == edited ? extra : "");
   }
   return s;
 }
 const char* const kOperators =
-    "module ops(a, b); inout a, b; electrical a, b;\n  real q, s;\n  analog begin\n    q = idt(V(a, b), 0.0);\n    s = slew(V(a), 1e9, -1e9);\n"
-    "    I(a, b) <+ 1e-3 * q + 1e-6 * s + 1e-9 * transition(V(b) > 0.5 ? 1.0 : 0.0, 0, 1e-9, 1e-9);\n  end\nendmodule\n";
+    "module ops(a, b); inout a, b; electrical a, b;\n  real q, s;\n  analog begin\n    q = idt(V(a, b), 0.0);\n    s = "
+    "slew(V(a), 1e9, -1e9);\n"
+    "    I(a, b) <+ 1e-3 * q + 1e-6 * s + 1e-9 * transition(V(b) > 0.5 ? 1.0 : 0.0, 0, 1e-9, 1e-9);\n  "
+    "end\nendmodule\n";
 const char* const kCounter =
     "module top;\n  reg clk = 0;\n  reg [31:0] n = 0;\n  integer k;\n  always @(posedge clk) n <= n + 3;\n"
-    "  initial begin for (k = 0; k < 9; k = k + 1) begin #5 clk = 1; #5 clk = 0; end $display(\"n = %0d\", n); end\nendmodule\n";
+    "  initial begin for (k = 0; k < 9; k = k + 1) begin #5 clk = 1; #5 clk = 0; end $display(\"n = %0d\", n); "
+    "end\nendmodule\n";
 }  // namespace
 
 TEST(blake3_is_blake3) {
   CHECK_EQ(hashOf("").hex(), std::string("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"));
   CHECK_EQ(hashOf("abc").hex(), std::string("6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"));
-  CHECK(!(Hasher().field("ab").field("c").finish() == Hasher().field("a").field("bc").finish()));   // fields do not run together
+  // fields do not run together
+  CHECK(!(Hasher().field("ab").field("c").finish() == Hasher().field("a").field("bc").finish()));
 }
 
 TEST(a_work_queue_runs_tasks_that_add_tasks) {
@@ -116,7 +127,7 @@ TEST(a_work_queue_runs_tasks_that_add_tasks) {
     q.run(&pool);
     CHECK_EQ(ran.load(), 50 * 9);
   }
-  vams::WorkQueue order;   // heaviest first; equals in the order they came
+  vams::WorkQueue order;  // heaviest first; equals in the order they came
   std::vector<int> seen;
   for (int w : {1, 3, 2, 3}) order.add(static_cast<uint64_t>(w), [&seen, w, n = seen.size()] { seen.push_back(w); });
   order.run(nullptr);
@@ -135,7 +146,7 @@ TEST(a_damaged_cache_entry_is_a_miss) {
   auto damage = [&](const char* which, auto&& change) {
     cache->put(Kind::Module, key, "the object's bytes");
     CHECK(cache->get(Kind::Module, key, got) && got.size() == 1 && got[0] == "the object's bytes");
-    CHECK(!cache->get(Kind::Unit, key, got));   // another kind of record
+    CHECK(!cache->get(Kind::Unit, key, got));  // another kind of record
     cache->put(Kind::Module, key, "the object's bytes");
     for (const fs::path& p : filesIn(d.path / "c" / "v1" / which)) change(p);
     CHECK(!cache->get(Kind::Module, key, got));
@@ -150,7 +161,7 @@ TEST(a_damaged_cache_entry_is_a_miss) {
       write(p.string(), bytes);
     });
   }
-  cache->put(Kind::Module, key, "the object's bytes");   // and it recovers
+  cache->put(Kind::Module, key, "the object's bytes");  // and it recovers
   CHECK(cache->get(Kind::Module, key, got));
   CHECK(filesIn(d.path / "c" / "v1" / "tmp").empty());
 }
@@ -168,8 +179,10 @@ TEST(the_cache_evicts_by_age_and_size) {
     std::string h = hashOf(bytes).hex();
     return d.path / "c" / "v1" / "cas" / h.substr(0, 2) / h.substr(2);
   };
-  auto age = [&](const fs::path& p, int hours) { fs::last_write_time(p, fs::file_time_type::clock::now() - std::chrono::hours(hours)); };
-  for (int i = 0; i < 8; ++i) {   // 8 x 16 KiB, entry 0 the oldest
+  auto age = [&](const fs::path& p, int hours) {
+    fs::last_write_time(p, fs::file_time_type::clock::now() - std::chrono::hours(hours));
+  };
+  for (int i = 0; i < 8; ++i) {  // 8 x 16 KiB, entry 0 the oldest
     std::string bytes(16 * 1024, static_cast<char>('a' + i));
     cache->put(Kind::Module, hashOf(std::to_string(i)), bytes);
     age(blobFile(bytes), 100 - i);
@@ -181,7 +194,7 @@ TEST(the_cache_evicts_by_age_and_size) {
   uintmax_t left = 0;
   for (const fs::path& p : filesIn(d.path / "c" / "v1" / "cas")) left += fs::file_size(p);
   CHECK(left <= o.maxBytes);
-  age(blobFile(std::string(16 * 1024, 'h')), 15 * 24);   // unused for more than two weeks
+  age(blobFile(std::string(16 * 1024, 'h')), 15 * 24);  // unused for more than two weeks
   cache->prune(true);
   CHECK(!cache->get(Kind::Module, hashOf("7"), got));
 }
@@ -193,7 +206,8 @@ TEST(outputs_do_not_depend_on_the_cache_or_the_threads) {
   write(dig, kCounter);
   int cases = 0;
   auto same = [&](const std::string& source, std::vector<std::string> args) {
-    // A cache of its own: without LTO (an lld older than LLVM) a program and a shared library are made of the same objects.
+    // A cache of its own: without LTO (an lld older than LLVM) a program and a shared library are made of the same
+    // objects.
     const std::string dir = "--cache-dir=" + (d / ("c" + std::to_string(cases++)));
     auto with = [&](std::vector<std::string> more) {
       more.insert(more.end(), args.begin(), args.end());
@@ -233,18 +247,20 @@ TEST(cache_verify_finds_a_wrong_entry) {
     for (const fs::path& p : filesIn(d.path / "c" / "v1" / "ac")) {
       std::string hex = p.parent_path().filename().string() + p.filename().string();
       vams::be::Hash256 key;
-      for (size_t i = 0; i < 32; ++i) key.bytes[i] = static_cast<uint8_t>(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
-      cache->putRecord(Kind::Module, key, {&wrong, 1});   // a static library of a small model has no other records
+      for (size_t i = 0; i < 32; ++i)
+        key.bytes[i] = static_cast<uint8_t>(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
+      cache->putRecord(Kind::Module, key, {&wrong, 1});  // a static library of a small model has no other records
     }
   }
-  CHECK(build(src, d / "one.a", {"--emit=lib", dir, "--cache-verify"}, nullptr, 1) == good);   // reported, compiled, replaced
+  // reported, compiled, replaced
+  CHECK(build(src, d / "one.a", {"--emit=lib", dir, "--cache-verify"}, nullptr, 1) == good);
   CHECK(build(src, d / "one.a", {"--emit=lib", dir, "--cache-verify"}) == good);
 }
 
 TEST(an_edit_compiles_what_it_changed) {
   Dir d;
   std::string src = d / "pdk.va";
-  constexpr int kModels = 120;   // enough for a dozen units
+  constexpr int kModels = 120;  // enough for a dozen units
   std::string dir = "--cache-dir=" + (d / "c");
   write(src, library(kModels));
   Counts cold;
@@ -259,10 +275,11 @@ TEST(an_edit_compiles_what_it_changed) {
     return c.moduleMisses;
   };
   CHECK_EQ(misses("// a comment\n" + library(kModels)), 0);
-  CHECK(misses(library(kModels, 17, "1.5", "    x = x + sin(x);\n")) <= 3);   // one body: its unit (code, tables), and the table of models
-  CHECK(misses(library(kModels, 17, "2.5")) <= 3);                            // one default
-  CHECK(misses(library(kModels, -1, "", "", 11)) <= 5);                       // a model removed: at most two units
-  CHECK(misses(library(kModels, -1, "", "", -1, 23)) <= 5);                   // a model added
+  // one body: its unit (code, tables), and the table of models
+  CHECK(misses(library(kModels, 17, "1.5", "    x = x + sin(x);\n")) <= 3);
+  CHECK(misses(library(kModels, 17, "2.5")) <= 3);           // one default
+  CHECK(misses(library(kModels, -1, "", "", 11)) <= 5);      // a model removed: at most two units
+  CHECK(misses(library(kModels, -1, "", "", -1, 23)) <= 5);  // a model added
 }
 
 TEST(compilers_share_a_cold_cache) {
@@ -272,7 +289,8 @@ TEST(compilers_share_a_cold_cache) {
   std::string plain = build(src, d / "plain.so", {"--emit=shared", "--no-cache"});
   std::vector<pid_t> pids;
   for (int i = 0; i < 4; ++i) {
-    std::vector<std::string> args{VAMS_VAMSC, "-w", "--emit=shared", "-j2", "--cache-dir=" + (d / "c"), "-o", d / ("p" + std::to_string(i)), src};
+    std::vector<std::string> args{
+        VAMS_VAMSC, "-w", "--emit=shared", "-j2", "--cache-dir=" + (d / "c"), "-o", d / ("p" + std::to_string(i)), src};
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
@@ -295,7 +313,9 @@ TEST(a_link_falls_back_without_lld_and_without_lto) {
   write(src, std::string(kPrelude) + "//! bias V(a) = 1\n" + kOperators);
   // A compiler driver that knows no -fuse-ld=lld.
   std::string cc = d / "oldcc";
-  write(cc, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = -fuse-ld=lld ] && { echo unknown linker; exit 1; }; done\nexec cc \"$@\"\n");
+  write(cc,
+        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = -fuse-ld=lld ] && { echo unknown linker; exit 1; }; done\nexec cc "
+        "\"$@\"\n");
   ::chmod(cc.c_str(), 0755);
   CHECK(!build(src, out, {"--emit=exe", "--no-cache", "--linker=" + cc}).empty());
   auto transcript = [&] {
@@ -342,10 +362,10 @@ TEST(lto_keeps_what_a_library_exports) {
   }
 }
 
-TEST(a_burst_of_builds_does_not_outgrow_the_cache) {   // the hourly prune comes early when much was written
+TEST(a_burst_of_builds_does_not_outgrow_the_cache) {  // the hourly prune comes early when much was written
   Dir d;
   const std::string blob(1 << 20, 'x');
-  for (int run = 0; run < 40; ++run) {   // 40 runs that each keep 1 MiB, a limit of 8 MiB
+  for (int run = 0; run < 40; ++run) {  // 40 runs that each keep 1 MiB, a limit of 8 MiB
     std::string why;
     auto cache = ObjectCache::open({.enabled = true, .dir = d / "c", .maxBytes = 8u << 20}, why);
     std::string own = blob + std::to_string(run);
@@ -356,11 +376,11 @@ TEST(a_burst_of_builds_does_not_outgrow_the_cache) {   // the hourly prune comes
   CHECK(bytes <= (11u << 20));
 }
 
-TEST(small_builds_count_towards_the_prune_too) {   // each writes less than the 64 KiB unit of the stamp
+TEST(small_builds_count_towards_the_prune_too) {  // each writes less than the 64 KiB unit of the stamp
   Dir d;
   std::string why;
   const std::string blob(40 << 10, 'y');
-  for (int run = 0; run < 300; ++run) {   // 12 MiB in all, a limit of 4 MiB
+  for (int run = 0; run < 300; ++run) {  // 12 MiB in all, a limit of 4 MiB
     auto cache = ObjectCache::open({.enabled = true, .dir = d / "c", .maxBytes = 4u << 20}, why);
     std::string own = blob + std::to_string(run);
     cache->put(Kind::Module, hashOf(own), own);

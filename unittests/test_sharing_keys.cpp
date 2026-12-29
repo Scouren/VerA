@@ -42,15 +42,15 @@ struct Bound {
   }
 };
 
-using Seen = std::map<std::string, std::string>;   // a field -> what was changed there and not noticed (empty: noticed)
+using Seen = std::map<std::string, std::string>;  // a field -> what was changed there and not noticed (empty: noticed)
 
 // Changes fields and asks whether anybody noticed.
 struct Mutator {
   Kernel& k;
-  std::function<std::string()> key;   // the key and what goes into the per-member table
+  std::function<std::string()> key;  // the key and what goes into the per-member table
   std::string before;
   Seen seen;
-  std::set<uint32_t> exprs, lvals, objs;   // visited
+  std::set<uint32_t> exprs, lvals, objs;  // visited
 
   Mutator(Kernel& kernel, std::function<std::string()> fn) : k(kernel), key(std::move(fn)), before(key()) {}
 
@@ -66,9 +66,11 @@ struct Mutator {
   }
   void flip(const std::string& field, bool& at) { change(field, at, !at); }
 
-  uint32_t leafButNot(uint32_t id) const {   // another expression, without operands: so no loop is made
+  uint32_t leafButNot(uint32_t id) const {  // another expression, without operands: so no loop is made
     for (uint32_t e = 0; e < k.exprs.size(); ++e)
-      if (k.exprs[e].op == EOp::Read && (k.exprs[id].op != EOp::Read || k.rep(k.exprs[e].a) != k.rep(k.exprs[id].a)) && k.objects[k.exprs[e].a].dims.empty() && !k.exprs[e].isReal()) return e;
+      if (k.exprs[e].op == EOp::Read && (k.exprs[id].op != EOp::Read || k.rep(k.exprs[e].a) != k.rep(k.exprs[id].a)) &&
+          k.objects[k.exprs[e].a].dims.empty() && !k.exprs[e].isReal())
+        return e;
     return id;
   }
   // Another id of the same kind; every element of a list; every number of a range.
@@ -77,8 +79,10 @@ struct Mutator {
       if (n > 1) change(field, v, v == 0 ? n - 1 : v - 1);
     };
     auto word = [&](const std::string& what, uint32_t at, bool ofLvals) {
-      if (ofLvals) change(field + what, k.extra[at], k.extra[at] ? k.extra[at] - 1 : 1);
-      else change(field + what, k.extra[at], leafButNot(k.extra[at]));
+      if (ofLvals)
+        change(field + what, k.extra[at], k.extra[at] ? k.extra[at] - 1 : 1);
+      else
+        change(field + what, k.extra[at], leafButNot(k.extra[at]));
     };
     switch (kind) {
       case Arg::None: return;
@@ -86,23 +90,26 @@ struct Mutator {
       case Arg::Node: change(field, v, v + 1); return;
       case Arg::Expr:
         change(field, v, leafButNot(v));
-        return expr(v, selects && (k.exprs[v].op == EOp::Read || k.exprs[v].op == EOp::ReadElem) ? ", selected from" : "");
+        return expr(v,
+                    selects && (k.exprs[v].op == EOp::Read || k.exprs[v].op == EOp::ReadElem) ? ", selected from" : "");
       case Arg::LVal:
-        for (uint32_t l = 0; l < k.lvals.size(); ++l)   // of another variable
-          if (k.lvals[l].op == LOp::Whole && !k.lvals[l].isReal && (k.lvals[v].op == LOp::Concat || k.rep(k.lvals[l].obj) != k.rep(k.lvals[v].obj))) {
+        for (uint32_t l = 0; l < k.lvals.size(); ++l)  // of another variable
+          if (k.lvals[l].op == LOp::Whole && !k.lvals[l].isReal &&
+              (k.lvals[v].op == LOp::Concat || k.rep(k.lvals[l].obj) != k.rep(k.lvals[v].obj))) {
             change(field, v, l);
             break;
           }
         return lval(v);
-      case Arg::Object:   // one with as many dimensions: an index list still fits
+      case Arg::Object:  // one with as many dimensions: an index list still fits
         for (uint32_t o = 0; o < k.objects.size(); ++o)
-          if (k.rep(o) != k.rep(v) && k.rep(o) == o && k.objects[o].dims.size() == k.objects[v].dims.size() && k.objects[o].kind == k.objects[v].kind) {
+          if (k.rep(o) != k.rep(v) && k.rep(o) == o && k.objects[o].dims.size() == k.objects[v].dims.size() &&
+              k.objects[o].kind == k.objects[v].kind) {
             change(field, v, o);
             break;
           }
         return object(v);
       case Arg::Scope: return other(k.scopes.size());
-      case Arg::Routine: return change(field, v, v + 1);   // (any other: the key does not look it up)
+      case Arg::Routine: return change(field, v, v + 1);  // (any other: the key does not look it up)
       case Arg::Event: return other(k.eventControls.size());
       case Arg::System: return change(field, v, v + 1);
       case Arg::Message: return change(field, v, v + 1);
@@ -119,16 +126,21 @@ struct Mutator {
       }
       case Arg::Real: change(field, k.realConsts[v], k.realConsts[v] + 1.0); return;
       case Arg::Pc: change(field, v, v + 1); return;
-      case Arg::Exprs: case Arg::LVals: {
+      case Arg::Exprs:
+      case Arg::LVals: {
         if (k.extra[v]) change(field + " length", k.extra[v], k.extra[v] - 1);
         for (uint32_t i = 0; i < k.extra[v]; ++i) {
           word(" element", v + 1 + i, kind == Arg::LVals);
-          kind == Arg::Exprs ? expr(k.extra[v + 1 + i], k.exprs[k.extra[v + 1 + i]].op == EOp::Const ? ", an index" : "") : lval(k.extra[v + 1 + i]);
+          kind == Arg::Exprs
+              ? expr(k.extra[v + 1 + i], k.exprs[k.extra[v + 1 + i]].op == EOp::Const ? ", an index" : "")
+              : lval(k.extra[v + 1 + i]);
         }
         return;
       }
-      case Arg::Dim: case Arg::DimDown:
-        for (uint32_t i = 0; i < (kind == Arg::Dim ? 4u : 5u); ++i) change(field + (i < 4 ? " range" : " direction"), k.extra[v + i], k.extra[v + i] ^ 1);
+      case Arg::Dim:
+      case Arg::DimDown:
+        for (uint32_t i = 0; i < (kind == Arg::Dim ? 4u : 5u); ++i)
+          change(field + (i < 4 ? " range" : " direction"), k.extra[v + i], k.extra[v + i] ^ 1);
         return;
       case Arg::Items:
         if (k.extra[v]) change(field + " length", k.extra[v], k.extra[v] - 2);
@@ -139,7 +151,8 @@ struct Mutator {
         }
         return;
       case Arg::Timing: change(field, v, v == kNone32 ? 0 : kNone32); return;
-      case Arg::Call: case Arg::Entries: change(field, v, v + 1); return;
+      case Arg::Call:
+      case Arg::Entries: change(field, v, v + 1); return;
     }
   }
   void expr(uint32_t id, const char* role = "") {
@@ -161,7 +174,7 @@ struct Mutator {
     selects = false;
     arg(name + "b", as[1], b), arg(name + "c", as[2], c);
   }
-  bool selects = false;   // the operand is what a select picks bits from
+  bool selects = false;  // the operand is what a select picks bits from
   void lval(uint32_t id) {
     if (!lvals.insert(id).second) return;
     auto& [op, obj, width, index, a, b, isReal, isString, node] = k.lvals[id];
@@ -179,12 +192,13 @@ struct Mutator {
   }
   void object(uint32_t id) {
     if (!objs.insert(id).second) return;
-    if (k.rep(id) != id) {   // a port that is its net: nothing of its own counts
+    if (k.rep(id) != id) {  // a port that is its net: nothing of its own counts
       change("ObjRt alias", k.objRt[id].alias, kNone32);
       return object(k.rep(id));
     }
-    auto& [name, scope, kind, net, var, dir, isSigned, hasRange, isAuto, implicit, initialised, isPort, portDecl, typeDecl, range, width, dims, count, routine, node, declTok, chargeStrength,
-           delayNode, delayScope, discipline] = k.objects[id];
+    auto& [name, scope, kind, net, var, dir, isSigned, hasRange, isAuto, implicit, initialised, isPort, portDecl,
+           typeDecl, range, width, dims, count, routine, node, declTok, chargeStrength, delayNode, delayScope,
+           discipline] = k.objects[id];
     auto& [slot, ready, alias] = k.objRt[id];
     change("Decl name", name, Symbol(name.v + 1));
     change("Decl scope", scope, scope + 1);
@@ -192,9 +206,12 @@ struct Mutator {
     change("Decl net", net, net == NetType::Wire ? NetType::Tri0 : NetType::Wire);
     change("Decl var", var, var == VarType::Reg ? VarType::Integer : VarType::Reg);
     change("Decl dir", dir, dir == elab::PortDir::Input ? elab::PortDir::Output : elab::PortDir::Input);
-    flip("Decl isSigned", isSigned), flip("Decl hasRange", hasRange), flip("Decl isAuto", isAuto), flip("Decl implicit", implicit), flip("Decl initialised", initialised);
+    flip("Decl isSigned", isSigned), flip("Decl hasRange", hasRange), flip("Decl isAuto", isAuto),
+        flip("Decl implicit", implicit), flip("Decl initialised", initialised);
     flip("Decl isPort", isPort), flip("Decl portDecl", portDecl), flip("Decl typeDecl", typeDecl);
-    const bool indexed = std::any_of(k.lvals.begin(), k.lvals.end(), [&](const LVal& l) { return (l.op == LOp::Bit || l.op == LOp::IdxPart) && l.obj != kNone32 && k.rep(l.obj) == k.rep(id); });
+    const bool indexed = std::any_of(k.lvals.begin(), k.lvals.end(), [&](const LVal& l) {
+      return (l.op == LOp::Bit || l.op == LOp::IdxPart) && l.obj != kNone32 && k.rep(l.obj) == k.rep(id);
+    });
     change(indexed ? "Decl range, written by index" : "Decl range", range.left, range.left + 1);
     change(indexed ? "Decl range, written by index" : "Decl range", range.right, range.right + 1);
     change("Decl width", width, width + 1);
@@ -202,14 +219,16 @@ struct Mutator {
     change("Decl count" + how, count, count + 1);
     for (Dim& d : dims) change("Decl dims" + how, d.left, d.left + 1), change("Decl dims" + how, d.right, d.right + 1);
     change("Decl routine", routine, 0u);
-    change("Decl node", node, node + 1), change("Decl declTok", declTok, declTok + 1), change("Decl chargeStrength", chargeStrength, chargeStrength + 1);
-    change("Decl delayNode", delayNode, delayNode + 1), change("Decl delayScope", delayScope, delayScope + 1), change("Decl discipline", discipline, Symbol(discipline.v + 1));
+    change("Decl node", node, node + 1), change("Decl declTok", declTok, declTok + 1),
+        change("Decl chargeStrength", chargeStrength, chargeStrength + 1);
+    change("Decl delayNode", delayNode, delayNode + 1), change("Decl delayScope", delayScope, delayScope + 1),
+        change("Decl discipline", discipline, Symbol(discipline.v + 1));
     change("ObjRt slot", slot, slot == kNone32 ? 0 : slot + 1);
     flip("ObjRt ready", ready);
     (void)alias;
   }
-  std::function<bool(uint32_t)> memory;   // an array indexed by a variable, when the key tells them apart
-  void code(uint32_t id, bool inner = false) {   // inner: without the event control at the head and the jump back
+  std::function<bool(uint32_t)> memory;         // an array indexed by a variable, when the key tells them apart
+  void code(uint32_t id, bool inner = false) {  // inner: without the event control at the head and the jump back
     Code& body = k.codes[id];
     for (size_t pc = inner; pc + inner < body.ins.size(); ++pc) {
       auto& [op, flags, a, b, c, node, scope] = body.ins[pc];
@@ -234,9 +253,13 @@ struct Mutator {
 // Fields that nobody noticed and that are not in `unread`; rows of `unread` that never were unnoticed.
 void judge(const Seen& seen, const std::map<std::string, std::string>& unread) {
   for (auto& [field, what] : seen)
-    if (!what.empty() && !unread.count(field)) ut::fail(__FILE__, __LINE__, "two instances that differ in this alone would share code: " + what);
+    if (!what.empty() && !unread.count(field))
+      ut::fail(__FILE__, __LINE__, "two instances that differ in this alone would share code: " + what);
   for (auto& [field, why] : unread)
-    if (auto it = seen.find(field); it == seen.end() || it->second.empty()) ut::fail(__FILE__, __LINE__, "`" + field + "` is listed as unread, but it was " + (it == seen.end() ? "never changed" : "always noticed"));
+    if (auto it = seen.find(field); it == seen.end() || it->second.empty())
+      ut::fail(
+          __FILE__, __LINE__,
+          "`" + field + "` is listed as unread, but it was " + (it == seen.end() ? "never changed" : "always noticed"));
 }
 void merge(Seen& into, const Seen& from) {
   for (auto& [f, w] : from)
@@ -324,7 +347,7 @@ TEST(sharing_key_of_digital_bodies) {
     merge(seen, m.seen);
   }
   CHECK(shared);
-  for (const ContAssign& a : k.assigns) {   // expressions as functions of their own
+  for (const ContAssign& a : k.assigns) {  // expressions as functions of their own
     Mutator m(k, [&] {
       Canon canon(k);
       canon.expr(a.expr);
@@ -336,24 +359,47 @@ TEST(sharing_key_of_digital_bodies) {
     for (uint32_t e : m.exprs) eops.insert(static_cast<int>(k.exprs[e].op));
     merge(seen, m.seen);
   }
-  auto ex = [](EOp o, const char* operand) { return std::format("Expr {} {}", static_cast<int>(o), operand); };
+  auto ex = [](EOp o, const char* operand) {
+    return std::format("Expr {} {}", static_cast<int>(o), operand);
+  };
   const std::string byId = "the kernel evaluates it by the expression's id, which is in the table";
   std::map<std::string, std::string> unread = {
-      {"Expr node", "diagnostics: the kernel looks it up by id"}, {"LVal node", "as above"}, {"Instr node", "as above"}, {"LVal isString", "assignments of strings are the kernel's (vd_assign_expr)"},
-      {"Decl name", "not in code"}, {"Decl scope", "as above"}, {"Decl var", "the width and sign say it"}, {"Decl dir", "the elaborator's"}, {"Decl hasRange", "as above"},
-      {"Decl implicit", "as above"}, {"Decl initialised", "as above"}, {"Decl isPort", "as above"}, {"Decl portDecl", "as above"}, {"Decl typeDecl", "as above"}, {"Decl routine", "the kernel's frames, by the object's id"},
-      {"Decl node", "diagnostics"}, {"Decl declTok", "as above"}, {"Decl chargeStrength", "the kernel resolves nets"}, {"Decl delayNode", "as above"}, {"Decl delayScope", "as above"},
-      {"Decl discipline", "the splitter's"}, {"ObjRt ready", "storage is laid out before code is made"},
-      {ex(EOp::Call, "a"), byId}, {ex(EOp::SysCall, "c"), "diagnostics"}};
+      {"Expr node", "diagnostics: the kernel looks it up by id"},
+      {"LVal node", "as above"},
+      {"Instr node", "as above"},
+      {"LVal isString", "assignments of strings are the kernel's (vd_assign_expr)"},
+      {"Decl name", "not in code"},
+      {"Decl scope", "as above"},
+      {"Decl var", "the width and sign say it"},
+      {"Decl dir", "the elaborator's"},
+      {"Decl hasRange", "as above"},
+      {"Decl implicit", "as above"},
+      {"Decl initialised", "as above"},
+      {"Decl isPort", "as above"},
+      {"Decl portDecl", "as above"},
+      {"Decl typeDecl", "as above"},
+      {"Decl routine", "the kernel's frames, by the object's id"},
+      {"Decl node", "diagnostics"},
+      {"Decl declTok", "as above"},
+      {"Decl chargeStrength", "the kernel resolves nets"},
+      {"Decl delayNode", "as above"},
+      {"Decl delayScope", "as above"},
+      {"Decl discipline", "the splitter's"},
+      {"ObjRt ready", "storage is laid out before code is made"},
+      {ex(EOp::Call, "a"), byId},
+      {ex(EOp::SysCall, "c"), "diagnostics"}};
   judge(seen, unread);
   // The design has everything a body can share: every statement but those that the kernel takes whole.
-  for (SOp o : {SOp::Assign, SOp::AssignNB, SOp::Jump, SOp::JumpIfNot, SOp::Case, SOp::RepeatBegin, SOp::RepeatTest, SOp::Delay, SOp::WaitEvent, SOp::SysTask}) CHECK(ops.count(static_cast<int>(o)));
+  for (SOp o : {SOp::Assign, SOp::AssignNB, SOp::Jump, SOp::JumpIfNot, SOp::Case, SOp::RepeatBegin, SOp::RepeatTest,
+                SOp::Delay, SOp::WaitEvent, SOp::SysTask})
+    CHECK(ops.count(static_cast<int>(o)));
   for (int o = 0; o <= static_cast<int>(EOp::Resolve); ++o)
-    if (o != static_cast<int>(EOp::Scope) && o != static_cast<int>(EOp::Empty) && !eops.count(o)) ut::fail(__FILE__, __LINE__, std::format("no expression of operation {} in the design", o));
+    if (o != static_cast<int>(EOp::Scope) && o != static_cast<int>(EOp::Empty) && !eops.count(o))
+      ut::fail(__FILE__, __LINE__, std::format("no expression of operation {} in the design", o));
 }
 
 TEST(sharing_key_of_clocked_kernels) {
-  std::string text = kDesign;   // without the loop: a kernel is made from the body with its loops written out
+  std::string text = kDesign;  // without the loop: a kernel is made from the body with its loops written out
   const std::string loop = "for (i = 0; i < 4; i = i + 1) m[i] <= i;";
   text.replace(text.find(loop), loop.size(), "m[2] <= d;");
   Bound b(text);
@@ -363,7 +409,7 @@ TEST(sharing_key_of_clocked_kernels) {
   d.classify();
   CHECK(d.procs.size() >= 2);
   const std::vector<uint8_t> memory = d.memory;
-  std::set<uint32_t> known;   // constant expressions: their values are per lane
+  std::set<uint32_t> known;  // constant expressions: their values are per lane
   std::vector<std::string> keys;
   Seen seen;
   for (const auto& proc : d.procs) {
@@ -383,7 +429,9 @@ TEST(sharing_key_of_clocked_kernels) {
     be::cyc::Shape shape(d, {proc});
     keys.push_back(shape.key);
     Mutator m(k, key);
-    m.memory = [&](uint32_t o) { return memory[o] != 0; };
+    m.memory = [&](uint32_t o) {
+      return memory[o] != 0;
+    };
     // What the kernel is made of: the body and the logic it reads. A constant expression counts by
     // its value: under it nothing is changed but that.
     for (auto& [id, n] : shape.constN) {
@@ -411,18 +459,52 @@ TEST(sharing_key_of_clocked_kernels) {
   }
   CHECK(keys.size() >= 2 && keys[0] == keys[1]);
 
-  const std::string planned = "the plan takes one kind only (Planner::cell, assignOk, body)", ofExpr = "the expressions say it", lanes = "a kernel's tables have it per lane (vd_field)";
-  judge(seen, {{"Expr node", "a kernel reports nothing"}, {"LVal node", "as above"}, {"Instr node", "as above"}, {"Decl node", "as above"}, {"Decl declTok", "as above"},
-               {"Instr scope", "no time and no %m in a kernel"}, {"Driver scope", "as above"}, {"Decl scope", "as above"}, {"Decl name", "as above"},
-               {std::format("Expr {} c", static_cast<int>(EOp::SysCall)), "a syntax node"},
-               {"LVal isReal", planned}, {"LVal isString", planned}, {"Decl isAuto", planned}, {"Decl routine", planned}, {"Decl kind", planned}, {"Decl net", planned}, {"Decl chargeStrength", planned},
-               {"Decl delayNode", planned}, {"Decl delayScope", planned}, {"Driver str0", planned}, {"Driver str1", planned}, {std::format("Instr {} c", static_cast<int>(SOp::AssignNB)), planned},
-               {"Decl isSigned", ofExpr}, {"Decl var", ofExpr}, {"Decl range", ofExpr}, {"Decl hasRange", ofExpr}, {"Decl dir", "the elaborator's"}, {"Decl implicit", "as above"},
-               {"Decl initialised", "as above"}, {"Decl isPort", "as above"}, {"Decl portDecl", "as above"}, {"Decl typeDecl", "as above"}, {"Decl discipline", "the splitter's"},
-               {"Decl count", "of an array without a variable index: its elements are registers of their own (Ref::elem)"}, {"ObjRt slot", lanes}, {"ObjRt ready", "storage is laid out before code is made"},
-               {std::format("Expr {}, selected from flags", static_cast<int>(EOp::Read)), "bits are taken from the variable itself"}, {std::format("Expr {}, selected from width", static_cast<int>(EOp::Read)), "as above: its own is in the key"},
-               {std::format("Expr {}, an index flags", static_cast<int>(EOp::Const)), "the element it names is in the key"}, {std::format("Expr {}, an index width", static_cast<int>(EOp::Const)), "as above"},
-               {std::format("Expr {} b length", static_cast<int>(EOp::ReadElem)), "as many as dimensions, by the binder"}, {std::format("LVal {} index length", static_cast<int>(LOp::Elem)), "as above"}});
+  const std::string planned = "the plan takes one kind only (Planner::cell, assignOk, body)",
+                    ofExpr = "the expressions say it", lanes = "a kernel's tables have it per lane (vd_field)";
+  judge(seen,
+        {{"Expr node", "a kernel reports nothing"},
+         {"LVal node", "as above"},
+         {"Instr node", "as above"},
+         {"Decl node", "as above"},
+         {"Decl declTok", "as above"},
+         {"Instr scope", "no time and no %m in a kernel"},
+         {"Driver scope", "as above"},
+         {"Decl scope", "as above"},
+         {"Decl name", "as above"},
+         {std::format("Expr {} c", static_cast<int>(EOp::SysCall)), "a syntax node"},
+         {"LVal isReal", planned},
+         {"LVal isString", planned},
+         {"Decl isAuto", planned},
+         {"Decl routine", planned},
+         {"Decl kind", planned},
+         {"Decl net", planned},
+         {"Decl chargeStrength", planned},
+         {"Decl delayNode", planned},
+         {"Decl delayScope", planned},
+         {"Driver str0", planned},
+         {"Driver str1", planned},
+         {std::format("Instr {} c", static_cast<int>(SOp::AssignNB)), planned},
+         {"Decl isSigned", ofExpr},
+         {"Decl var", ofExpr},
+         {"Decl range", ofExpr},
+         {"Decl hasRange", ofExpr},
+         {"Decl dir", "the elaborator's"},
+         {"Decl implicit", "as above"},
+         {"Decl initialised", "as above"},
+         {"Decl isPort", "as above"},
+         {"Decl portDecl", "as above"},
+         {"Decl typeDecl", "as above"},
+         {"Decl discipline", "the splitter's"},
+         {"Decl count", "of an array without a variable index: its elements are registers of their own (Ref::elem)"},
+         {"ObjRt slot", lanes},
+         {"ObjRt ready", "storage is laid out before code is made"},
+         {std::format("Expr {}, selected from flags", static_cast<int>(EOp::Read)),
+          "bits are taken from the variable itself"},
+         {std::format("Expr {}, selected from width", static_cast<int>(EOp::Read)), "as above: its own is in the key"},
+         {std::format("Expr {}, an index flags", static_cast<int>(EOp::Const)), "the element it names is in the key"},
+         {std::format("Expr {}, an index width", static_cast<int>(EOp::Const)), "as above"},
+         {std::format("Expr {} b length", static_cast<int>(EOp::ReadElem)), "as many as dimensions, by the binder"},
+         {std::format("LVal {} index length", static_cast<int>(LOp::Elem)), "as above"}});
 }
 
 // The verifier (--verify-each) says so when a table is wrong: one thing changed at a time.
@@ -436,13 +518,15 @@ TEST(digital_verifier_finds_a_wrong_plan) {
     if (verifyPlan(k).empty()) ut::fail(__FILE__, __LINE__, std::string("the verifier does not see ") + what);
     k.plan = good;
   };
-  CHECK(!good.objFan.list.empty() && good.units.size() > good.queuedUnits && !good.groups.empty() && !good.members.empty());
+  CHECK(!good.objFan.list.empty() && good.units.size() > good.queuedUnits && !good.groups.empty() &&
+        !good.members.empty());
   const uint32_t first = good.queuedUnits;
   wrong("a reader that misses bits", [](Plan& p) { p.objFan.list[0].mask = 1; });
   wrong("a reader that is not marked", [](Plan& p) { p.objFan.list[0].unit += 1; });
   wrong("a unit in no batch", [](Plan& p) { p.batches.pop_back(); });
   wrong("a unit twice", [&](Plan& p) { p.units[first] = p.units[p.batches.back().first]; });
-  wrong("units of other shapes in one batch", [](Plan& p) { p.batches[p.batches.size() - 2].count += p.batches.back().count, p.batches.pop_back(); });
+  wrong("units of other shapes in one batch",
+        [](Plan& p) { p.batches[p.batches.size() - 2].count += p.batches.back().count, p.batches.pop_back(); });
   wrong("a clock whose edges are not told", [](Plan& p) {
     for (uint8_t& o : p.observed) o = 0;
   });
@@ -477,15 +561,22 @@ std::string component(const be::RollPlan& plan, uint32_t c) {
     auto operand = [&](ir::Operand kind, uint32_t v) -> std::string {
       switch (kind) {
         case ir::Operand::X: return "";
-        case ir::Operand::V: case ir::Operand::O: return text(v);
+        case ir::Operand::V:
+        case ir::Operand::O: return text(v);
         case ir::Operand::K: return std::format("{}", sub.consts[v]);
-        case ir::Operand::P: return v < r.cards ? std::format("card {}", r.card[j * r.cards + v]) : std::format("{}", r.constant[j * r.tables + v - r.cards]);
-        case ir::Operand::N: return v == kNone32 ? "gnd" : v < r.inputs ? std::format("net {}", r.net[j * r.inputs + v]) : std::format("contribution {}", v - r.inputs);
+        case ir::Operand::P:
+          return v < r.cards ? std::format("card {}", r.card[j * r.cards + v])
+                             : std::format("{}", r.constant[j * r.tables + v - r.cards]);
+        case ir::Operand::N:
+          return v == kNone32   ? "gnd"
+                 : v < r.inputs ? std::format("net {}", r.net[j * r.inputs + v])
+                                : std::format("contribution {}", v - r.inputs);
         case ir::Operand::S: return std::format("state {}", r.state[j * sub.numStates + v]);
         default: return std::format("{}", v);
       }
     };
-    return std::format("{}:{}({},{},{})", oi.mnemonic, static_cast<int>(type), operand(oi.a, a), operand(oi.b, b), operand(oi.c, cc));
+    return std::format("{}:{}({},{},{})", oi.mnemonic, static_cast<int>(type), operand(oi.a, a), operand(oi.b, b),
+                       operand(oi.c, cc));
   };
   std::string all;
   for (uint32_t i = 0; i < sub.body.insts.size(); ++i)
@@ -496,7 +587,8 @@ std::string component(const be::RollPlan& plan, uint32_t c) {
 TEST(sharing_key_of_rerolled_components) {
   // Leaves are in every component; a phi needs a second block, which is never re-rolled, nor is a
   // body that reads a branch flow other than as a net.
-  const std::set<AOp> leaves = {AOp::Phi, AOp::Const, AOp::Param, AOp::ParamIn, AOp::SysQuery, AOp::Potential, AOp::FlowUnknown};
+  const std::set<AOp> leaves = {AOp::Phi,      AOp::Const,     AOp::Param,      AOp::ParamIn,
+                                AOp::SysQuery, AOp::Potential, AOp::FlowUnknown};
   Seen seen;
   for (uint32_t code = 0; code < static_cast<uint32_t>(AOp::Count_); ++code) {
     const AOp op = static_cast<AOp>(code);
@@ -506,24 +598,27 @@ TEST(sharing_key_of_rerolled_components) {
     m.nets.resize(8), m.params.resize(4), m.paramDefaults.assign(4, 1.0), m.numStates = 4;
     m.flows.resize(2), m.keyed.resize(2);
     AmirBuilder b(m, false);
-    std::vector<uint32_t> own;   // the second component's instructions
+    std::vector<uint32_t> own;  // the second component's instructions
     for (uint32_t i = 0; i < 2; ++i) {
       const uint32_t from = static_cast<uint32_t>(m.body.insts.size());
-      const uint32_t v = b.value(AOp::Potential, Type::Real, 3 * i, 3 * i + 1), k = b.constant(2.5 + i), p = b.value(AOp::Param, Type::Real, i), t = b.value(AOp::SysQuery, Type::Real, 0);
-      const uint32_t x = b.value(AOp::Add, Type::Real, v, k), y = b.value(AOp::Mul, Type::Real, v, p), z = b.value(AOp::Add, Type::Real, y, t);
+      const uint32_t v = b.value(AOp::Potential, Type::Real, 3 * i, 3 * i + 1), k = b.constant(2.5 + i),
+                     p = b.value(AOp::Param, Type::Real, i), t = b.value(AOp::SysQuery, Type::Real, 0);
+      const uint32_t x = b.value(AOp::Add, Type::Real, v, k), y = b.value(AOp::Mul, Type::Real, v, p),
+                     z = b.value(AOp::Add, Type::Real, y, t);
       const uint32_t values[] = {x, y, z};
       uint32_t args[3] = {kNone32, kNone32, kNone32};
       const ir::Operand kinds[] = {oi.a, oi.b, oi.c};
-      for (int a = 0; a < 3; ++a)
-        switch (kinds[a]) {
-          case ir::Operand::V: case ir::Operand::O: args[a] = values[a]; break;
+      for (int a = 0; a < 3; ++a) switch (kinds[a]) {
+          case ir::Operand::V:
+          case ir::Operand::O: args[a] = values[a]; break;
           case ir::Operand::N: args[a] = 3 * i + static_cast<uint32_t>(a); break;
           case ir::Operand::B: args[a] = static_cast<uint32_t>(Builtin::Exp); break;
           case ir::Operand::X: break;
           default: args[a] = i;
         }
       const uint32_t r = b.value(op, Type::Real, args[0], args[1], args[2]);
-      const uint32_t sum = b.value(AOp::Add, Type::Real, b.value(AOp::Add, Type::Real, r, z), x);   // all of them are read
+      // all of them are read
+      const uint32_t sum = b.value(AOp::Add, Type::Real, b.value(AOp::Add, Type::Real, r, z), x);
       b.effect(AOp::ContribFlow, 3 * i, 3 * i + 1, sum);
       if (i)
         for (uint32_t id = from; id < m.body.insts.size(); ++id) own.push_back(id);
@@ -550,7 +645,8 @@ TEST(sharing_key_of_rerolled_components) {
         if (now == before) s = std::format("{} of `{}`", field, mine.mnemonic);
       };
       for (uint32_t o = 0; o < static_cast<uint32_t>(AOp::Count_); ++o)
-        if (const ir::OpInfo& x = kAmirOps[o]; o != at && x.a == mine.a && x.b == mine.b && x.c == mine.c && x.flags == mine.flags) {
+        if (const ir::OpInfo& x = kAmirOps[o];
+            o != at && x.a == mine.a && x.b == mine.b && x.c == mine.c && x.flags == mine.flags) {
           change("op", at, static_cast<uint8_t>(o));
           break;
         }
@@ -558,14 +654,19 @@ TEST(sharing_key_of_rerolled_components) {
       change("flags", flags, static_cast<uint16_t>(flags ^ ir::kTangent));
       auto operand = [&](const char* field, ir::Operand kind, uint32_t& v) {
         if (kind == ir::Operand::X || v == kNone32) return;
-        if (kind == ir::Operand::V || kind == ir::Operand::O) change(field, v, v == own[0] ? own[1] : v - 1);
-        else if (kind == ir::Operand::K) change(field, v, v - 1);
-        else if (kind != ir::Operand::R) change(field, v, v ^ 1);
+        if (kind == ir::Operand::V || kind == ir::Operand::O)
+          change(field, v, v == own[0] ? own[1] : v - 1);
+        else if (kind == ir::Operand::K)
+          change(field, v, v - 1);
+        else if (kind != ir::Operand::R)
+          change(field, v, v ^ 1);
       };
       operand("a", mine.a, a), operand("b", mine.b, bb), operand("c", mine.c, c);
     }
   }
-  std::map<std::string, std::string> unread = {{"ContribFlow a", "the rows of the big body name the nets (emitRolled)"}, {"ContribFlow b", "as above"}, {"ContribFlow type", "an effect has none"}};
+  std::map<std::string, std::string> unread = {{"ContribFlow a", "the rows of the big body name the nets (emitRolled)"},
+                                               {"ContribFlow b", "as above"},
+                                               {"ContribFlow type", "an effect has none"}};
   for (auto& [field, what] : seen)
     if (field.ends_with(" flags") && !what.empty()) unread[field] = "kTangent: no code depends on it (ir_core.h)";
   judge(seen, unread);

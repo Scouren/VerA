@@ -23,11 +23,11 @@ class DumpFile {
   bool isOpen() const { return f_ != nullptr; }
   void close();
   void flush();
-  void header(std::string_view date, std::string_view version, std::string_view timescale);   // 18.2.3
+  void header(std::string_view date, std::string_view version, std::string_view timescale);  // 18.2.3
   void upscope();
   void endDefinitions();
-  void time(uint64_t t);                          // `#t`, written before the next value of a new time
-  void beginSection(std::string_view keyword);    // $dumpvars, $dumpall, $dumpoff, $dumpon, $dumpports*
+  void time(uint64_t t);                        // `#t`, written before the next value of a new time
+  void beginSection(std::string_view keyword);  // $dumpvars, $dumpall, $dumpoff, $dumpon, $dumpports*
   void endSection();
   // $dumplimit, $dumpportslimit: the file stops growing at `bytes`; a comment says so (18.1.5, 18.3.4).
   void limit(uint64_t bytes) { limit_ = bytes; }
@@ -38,11 +38,11 @@ class DumpFile {
   void put(std::string_view s);
   void line(const std::string& s);
   void stamp();
-  void write();                                   // what `buffer_` holds, to the file
+  void write();  // what `buffer_` holds, to the file
   std::FILE* f_ = nullptr;
   static constexpr size_t kBuffer = 1 << 16;
-  std::unique_ptr<char[]> buffer_;                // of an open file
-  size_t used_ = 0;                               // ... of it
+  std::unique_ptr<char[]> buffer_;  // of an open file
+  size_t used_ = 0;                 // ... of it
   uint64_t size_ = 0, limit_ = 0, pendingTime_ = 0, lastTime_ = 0;
   bool timePending_ = false, inSection_ = false, stopped_ = false, anyTime_ = false;
 };
@@ -53,19 +53,20 @@ class VcdWriter : public DumpFile {
   bool open(const std::string& path);
 
   // ---- the header (18.2.3) ----
-  void scope(std::string_view type, std::string_view name);   // module task function begin fork
+  void scope(std::string_view type, std::string_view name);  // module task function begin fork
   uint32_t var(std::string_view type, uint32_t width, std::string_view name, std::string_view range, Kind kind);
 
   // ---- value changes (18.2.1) ----
-  void value(uint32_t var, const LogicVec& v) {   // vector or scalar
+  void value(uint32_t var, const LogicVec& v) {  // vector or scalar
     if (inSection_ || !vars_[var].written || !(vars_[var].last == v)) change(vars_[var], v);
   }
-  void bits(uint32_t var, uint64_t a, uint64_t b) {   // ... of at most 64 bits
-    if (Var& v = vars_[var]; inSection_ || !v.written || ((v.last.a()[0] ^ a) | (v.last.b()[0] ^ b))) changeBits(v, a, b);
+  void bits(uint32_t var, uint64_t a, uint64_t b) {  // ... of at most 64 bits
+    if (Var& v = vars_[var]; inSection_ || !v.written || ((v.last.a()[0] ^ a) | (v.last.b()[0] ^ b)))
+      changeBits(v, a, b);
   }
   void real(uint32_t var, double r);
   void event(uint32_t var);
-  void unknown(uint32_t var);                      // x (in a $dumpoff section)
+  void unknown(uint32_t var);  // x (in a $dumpoff section)
   void comment(std::string_view text);
 
   uint64_t size() const { return size_; }
@@ -79,7 +80,7 @@ class VcdWriter : public DumpFile {
   void changeBits(Var& var, uint64_t a, uint64_t b);
   struct Var {
     std::string code;
-    char tail[8] = {};   // the code and the end of the line
+    char tail[8] = {};  // the code and the end of the line
     uint8_t tailSize = 0;
     uint32_t width = 1;
     Kind kind = Kind::Vector;
@@ -89,7 +90,7 @@ class VcdWriter : public DumpFile {
   };
   std::string codeFor(uint32_t n) const;
   std::vector<Var> vars_;
-  std::string text_;   // of the line at work
+  std::string text_;  // of the line at work
 };
 
 }  // namespace vams::sim

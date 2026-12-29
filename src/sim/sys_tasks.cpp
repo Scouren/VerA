@@ -39,7 +39,9 @@ FormatArg formatArg(const vams_arg& a) {
   switch (static_cast<vams_arg_kind>(a.kind)) {
     case VAMS_ARG_NULL: return FormatArg::null();
     case VAMS_ARG_STRING: return FormatArg::string(view(a.string), (a.flags & VAMS_ARG_LITERAL) != 0);
-    case VAMS_ARG_INTEGER: return FormatArg::integer(a.integer, static_cast<uint16_t>(a.bits ? a.bits : 32), (a.flags & VAMS_ARG_SIGNED) != 0);
+    case VAMS_ARG_INTEGER:
+      return FormatArg::integer(a.integer, static_cast<uint16_t>(a.bits ? a.bits : 32),
+                                (a.flags & VAMS_ARG_SIGNED) != 0);
     case VAMS_ARG_REAL: break;
   }
   return FormatArg::real(a.real);
@@ -77,10 +79,14 @@ void reportIssues(vams_ctx* ctx, std::string_view task, const std::vector<Format
   for (const FormatIssue& fi : issues) {
     std::string what;
     switch (fi.kind) {
-      case FormatIssue::MissingArgument: what = std::string("conversion `%") + fi.conversion + "` has no argument"; break;
+      case FormatIssue::MissingArgument:
+        what = std::string("conversion `%") + fi.conversion + "` has no argument";
+        break;
       case FormatIssue::ExtraArgument: what = "more arguments than the format string has conversions"; break;
       case FormatIssue::UnknownConversion: what = std::string("`%") + fi.conversion + "` is not a conversion"; break;
-      case FormatIssue::TypeMismatch: what = std::string("conversion `%") + fi.conversion + "` does not match the type of its argument"; break;
+      case FormatIssue::TypeMismatch:
+        what = std::string("conversion `%") + fi.conversion + "` does not match the type of its argument";
+        break;
     }
     ctx->messages.push_back(std::string(task) + ": " + what);
   }
@@ -97,7 +103,9 @@ std::string displayName(uint32_t what, bool file) {
   return name;
 }
 
-std::string where(const vams_ctx* ctx) { return ctx->reportAt.empty() ? std::string() : " (at " + ctx->reportAt + ")"; }
+std::string where(const vams_ctx* ctx) {
+  return ctx->reportAt.empty() ? std::string() : " (at " + ctx->reportAt + ")";
+}
 
 // ---- files ---------------------------------------------------------------------------------------
 // The position after it. A write behind the end leaves a gap of zeros (LRM 9.5.5, C's fseek).
@@ -119,7 +127,7 @@ std::string* fileContent(vams_ctx* ctx, const std::string& path, bool create) {
     std::fclose(f);
     onDisk = true;
   }
-  for (const vams_files::Op& op : ctx->files.log)   // what this point has done to it already
+  for (const vams_files::Op& op : ctx->files.log)  // what this point has done to it already
     if (op.path == path) {
       if (op.kind == vams_files::Op::Open) onDisk = true;
       if (op.empties) bytes.clear();
@@ -131,11 +139,17 @@ std::string* fileContent(vams_ctx* ctx, const std::string& path, bool create) {
 }
 
 // A descriptor is a 32-bit pattern: 32'h8000_0003 and the negative integer it is as an `integer` are the same file.
-int64_t descriptor(int64_t fd) { return fd > INT32_MAX && fd <= UINT32_MAX ? static_cast<int32_t>(static_cast<uint32_t>(fd)) : fd; }
-int64_t descriptor(const vams_arg* args, uint32_t nargs) { return descriptor(static_cast<int64_t>(number(args, nargs, 0, 0.0))); }
+int64_t descriptor(int64_t fd) {
+  return fd > INT32_MAX && fd <= UINT32_MAX ? static_cast<int32_t>(static_cast<uint32_t>(fd)) : fd;
+}
+int64_t descriptor(const vams_arg* args, uint32_t nargs) {
+  return descriptor(static_cast<int64_t>(number(args, nargs, 0, 0.0)));
+}
 
 // $fclose(closing) closes `fd`: itself, or a channel of the multichannel descriptor.
-bool closes(int64_t closing, int64_t fd) { return closing == fd || (closing > 0 && fd > 0 && (closing & fd)); }
+bool closes(int64_t closing, int64_t fd) {
+  return closing == fd || (closing > 0 && fd > 0 && (closing & fd));
+}
 vams_files::Open* openFile(vams_ctx* ctx, int64_t fd) {
   using Op = vams_files::Op;
   fd = descriptor(fd);
@@ -153,15 +167,21 @@ vams_files::Open* openFile(vams_ctx* ctx, int64_t fd) {
   if (at == ctx->files.open.end()) at = ctx->files.open.emplace(at, fd, vams_files::Open{});
   vams_files::Open& o = at->second;
   for (const Op& op : ctx->files.log)
-    if (op.fd == fd) v.pos = op.kind == Op::Seek ? op.pos : op.kind == Op::Write ? (op.append ? v.pos : op.pos) + op.bytes.size() : v.pos;
+    if (op.fd == fd)
+      v.pos = op.kind == Op::Seek    ? op.pos
+              : op.kind == Op::Write ? (op.append ? v.pos : op.pos) + op.bytes.size()
+                                     : v.pos;
   o = vams_files::Open{v.path, v.pos, v.read, v.write, o.eof && o.pos == v.pos, v.append, false, o.error};
   return &o;
 }
 // The view's position has moved: the table's shall, too.
 void moved(vams_ctx* ctx, int64_t fd, const vams_files::Open& o) {
   if (!ctx->shared) return;
-  if (!ctx->files.log.empty() && ctx->files.log.back().kind == vams_files::Op::Seek && ctx->files.log.back().fd == descriptor(fd)) ctx->files.log.back().pos = o.pos;
-  else ctx->files.log.push_back({vams_files::Op::Seek, descriptor(fd), o.pos});
+  if (!ctx->files.log.empty() && ctx->files.log.back().kind == vams_files::Op::Seek &&
+      ctx->files.log.back().fd == descriptor(fd))
+    ctx->files.log.back().pos = o.pos;
+  else
+    ctx->files.log.push_back({vams_files::Op::Seek, descriptor(fd), o.pos});
 }
 
 void markDirty(vams_ctx* ctx, const std::string& path) {
@@ -179,14 +199,16 @@ void fileWrite(vams_ctx* ctx, int64_t fd, const std::string& line, bool atEnd) {
     }
     vams_files::Open* o = openFile(ctx, key);
     if (!o || !o->write) return;
-    if (ctx->shared) {   // (the content only where something has read it)
+    if (ctx->shared) {  // (the content only where something has read it)
       auto read = std::ranges::find(ctx->files.content, o->path, [](const auto& f) { return f.first; });
       ctx->files.log.push_back({vams_files::Op::Write, key, o->pos, o->path, line, o->append});
-      o->pos = read == ctx->files.content.end() ? o->pos + line.size() : put(read->second, o->append ? read->second.size() : o->pos, line);
+      o->pos = read == ctx->files.content.end() ? o->pos + line.size()
+                                                : put(read->second, o->append ? read->second.size() : o->pos, line);
       return;
     }
     std::string* bytes = fileContent(ctx, o->path, true);
-    o->pos = put(*bytes, o->append ? bytes->size() : o->pos, line);   // "a": every write goes to the end (LRM 9.5.1, C's append mode)
+    o->pos = put(*bytes, o->append ? bytes->size() : o->pos,
+                 line);  // "a": every write goes to the end (LRM 9.5.1, C's append mode)
     markDirty(ctx, o->path);
   };
   fd = descriptor(fd);
@@ -203,13 +225,15 @@ uint32_t nextRandom(vams_ctx* ctx) {
   return static_cast<uint32_t>(x >> 16);
 }
 
-const ScanItem* scanned(const vams_ctx* ctx, uint32_t index) { return index < ctx->scanned.size() ? &ctx->scanned[index] : nullptr; }
+const ScanItem* scanned(const vams_ctx* ctx, uint32_t index) {
+  return index < ctx->scanned.size() ? &ctx->scanned[index] : nullptr;
+}
 
 }  // namespace
 
 void vams::keepFileOps(vams_ctx& ctx, std::span<const vams_files::Op> with) {
   for (vams_files::Op& op : entriesBeyond<vams_files::Op>(with, ctx.files.log)) {
-    if (op.kind == vams_files::Op::Open) std::erase(ctx.reserved, static_cast<uint32_t>(op.fd));   // given out for good
+    if (op.kind == vams_files::Op::Open) std::erase(ctx.reserved, static_cast<uint32_t>(op.fd));  // given out for good
     ctx.filesAccepted.log.push_back(std::move(op));
   }
 }
@@ -217,8 +241,10 @@ void vams::keepFileOps(vams_ctx& ctx, std::span<const vams_files::Op> with) {
 void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
   // (most evaluations print nothing)
   auto take = [](std::string& to, const std::string& from) {
-    if (!from.empty()) to = from;
-    else to.clear();
+    if (!from.empty())
+      to = from;
+    else
+      to.clear();
   };
   take(r.text, ctx.text);
   take(r.debugText, ctx.debugText);
@@ -241,8 +267,12 @@ void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
 extern "C" {
 
 // ---- the context -------------------------------------------------------------------------------------
-vams_ctx* vams_ctx_new(void) { return new vams_ctx(); }
-void vams_ctx_free(vams_ctx* ctx) { delete ctx; }
+vams_ctx* vams_ctx_new(void) {
+  return new vams_ctx();
+}
+void vams_ctx_free(vams_ctx* ctx) {
+  delete ctx;
+}
 
 static void clearOutcome(vams_ctx* ctx) {
   ctx->text.clear();
@@ -268,12 +298,16 @@ void vams_ctx_reset(vams_ctx* ctx) {
   clearOutcome(ctx);
 }
 
-static bool untouched(const vams_files& f) { return f.open.empty() && f.content.empty() && f.dirty.empty() && f.truncated.empty() && f.log.empty() && f.monitors.empty(); }
+static bool untouched(const vams_files& f) {
+  return f.open.empty() && f.content.empty() && f.dirty.empty() && f.truncated.empty() && f.log.empty() &&
+         f.monitors.empty();
+}
 
 void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->step = *step;
   ctx->initialStop = ctx->initialError = ctx->unknownRead = ctx->outsideDomain = false;
-  if (!untouched(ctx->files) || !untouched(ctx->filesAccepted)) ctx->files = ctx->filesAccepted;   // (a model that prints rarely has files)
+  if (!untouched(ctx->files) || !untouched(ctx->filesAccepted))
+    ctx->files = ctx->filesAccepted;  // (a model that prints rarely has files)
   ctx->opens = 0;
   ctx->random = ctx->randomAccepted;
   ctx->shownCount = 0;
@@ -281,11 +315,12 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
 }
 
 void vams_ctx_quiet(vams_ctx* ctx, const vams_step* step, double bound) {
-  const bool clean = ctx->text.empty() && ctx->strobeText.empty() && ctx->debugText.empty() && ctx->messages.empty() && ctx->fatalText.empty() && ctx->failure.empty() &&
-                     untouched(ctx->files) && untouched(ctx->filesAccepted);
+  const bool clean = ctx->text.empty() && ctx->strobeText.empty() && ctx->debugText.empty() && ctx->messages.empty() &&
+                     ctx->fatalText.empty() && ctx->failure.empty() && untouched(ctx->files) &&
+                     untouched(ctx->filesAccepted);
   if (!clean) {
     vams_ctx_begin(ctx, step);
-  } else {   // the same without a look at anything that owns memory
+  } else {  // the same without a look at anything that owns memory
     ctx->step = *step;
     ctx->random = ctx->randomAccepted;
     ctx->shownCount = 0;
@@ -341,31 +376,37 @@ void vams_ctx_accept(vams_ctx* ctx) {
   ctx->files.dirty.clear();
   if (ctx->shared) acceptShared(ctx);
   for (const std::string& path : ctx->files.truncated)
-    if (std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) == ctx->truncatedInRun.end()) ctx->truncatedInRun.push_back(path);
+    if (std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) == ctx->truncatedInRun.end())
+      ctx->truncatedInRun.push_back(path);
   ctx->files.truncated.clear();
   if (!untouched(ctx->files) || !untouched(ctx->filesAccepted)) ctx->filesAccepted = ctx->files;
   ctx->randomAccepted = ctx->random;
 }
 
 void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell) {
-  ctx->shown.clear();   // %m and %l
+  ctx->shown.clear();  // %m and %l
   ctx->shownCount = 0;
   ctx->hierName = view(hier_name);
   ctx->libraryCell = view(library_cell);
 }
-void vams_ctx_set_report_at(vams_ctx* ctx, vams_str at) { ctx->reportAt = view(at); }
+void vams_ctx_set_report_at(vams_ctx* ctx, vams_str at) {
+  ctx->reportAt = view(at);
+}
 void vams_ctx_set_analysis_name(vams_ctx* ctx, vams_str name) {
-  if (name.len || !ctx->analysisName.empty()) ctx->analysisName = view(name);   // (called at every evaluation, mostly without a name)
+  if (name.len || !ctx->analysisName.empty())
+    ctx->analysisName = view(name);  // (called at every evaluation, mostly without a name)
 }
 int vams_ctx_get_simparam(const vams_ctx* ctx, const char* name, double* value) {
   for (const auto& [key, v] : ctx->simparams)
     if (key == name) return *value = v, 1;
   return 0;
 }
-uint64_t vams_ctx_simparams_id(const vams_ctx* ctx) { return ctx->simparamsId; }
+uint64_t vams_ctx_simparams_id(const vams_ctx* ctx) {
+  return ctx->simparamsId;
+}
 static void identify(vams_ctx* ctx) {
   uint64_t h = 0x9e3779b97f4a7c15ull;
-  auto mix = [&](uint64_t v) {   // the finaliser of splitmix64
+  auto mix = [&](uint64_t v) {  // the finaliser of splitmix64
     h = (h ^ v) + 0x9e3779b97f4a7c15ull;
     h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
     h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
@@ -412,14 +453,24 @@ vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
   o.outside_domain = ctx->outsideDomain;
   o.no_run = ctx->initialStop;
   o.errors = ctx->errors;
-  o.bound_step = ctx->boundStep > 0.0 ? ctx->boundStep : INFINITY;   // to a simulator with its own steps, 0 is no advice
+  o.bound_step = ctx->boundStep > 0.0 ? ctx->boundStep : INFINITY;  // to a simulator with its own steps, 0 is no advice
   return o;
 }
-vams_str vams_ctx_text(const vams_ctx* ctx) { return vams::str(ctx->text); }
-vams_str vams_ctx_debug_text(const vams_ctx* ctx) { return vams::str(ctx->debugText); }
-vams_str vams_ctx_failure(const vams_ctx* ctx) { return vams::str(ctx->failure); }
-uint32_t vams_ctx_message_count(const vams_ctx* ctx) { return static_cast<uint32_t>(ctx->messages.size()); }
-vams_str vams_ctx_message(const vams_ctx* ctx, uint32_t index) { return index < ctx->messages.size() ? vams::str(ctx->messages[index]) : vams_str{nullptr, 0}; }
+vams_str vams_ctx_text(const vams_ctx* ctx) {
+  return vams::str(ctx->text);
+}
+vams_str vams_ctx_debug_text(const vams_ctx* ctx) {
+  return vams::str(ctx->debugText);
+}
+vams_str vams_ctx_failure(const vams_ctx* ctx) {
+  return vams::str(ctx->failure);
+}
+uint32_t vams_ctx_message_count(const vams_ctx* ctx) {
+  return static_cast<uint32_t>(ctx->messages.size());
+}
+vams_str vams_ctx_message(const vams_ctx* ctx, uint32_t index) {
+  return index < ctx->messages.size() ? vams::str(ctx->messages[index]) : vams_str{nullptr, 0};
+}
 
 // ---- tasks ----------------------------------------------------------------------------------------------
 
@@ -436,9 +487,12 @@ static bool monitorChanged(vams_ctx* ctx, uint32_t what, const vams_arg* args, u
     const vams_arg& a = args[k];
     if (a.flags & VAMS_ARG_TIME) continue;
     char buf[64];
-    if (a.kind == VAMS_ARG_STRING) key.append(a.string.ptr, a.string.len);
-    else if (a.kind == VAMS_ARG_INTEGER) key += std::to_string(a.integer);
-    else if (a.kind == VAMS_ARG_REAL) key.append(buf, static_cast<size_t>(std::snprintf(buf, sizeof buf, "%.17g", a.real)));
+    if (a.kind == VAMS_ARG_STRING)
+      key.append(a.string.ptr, a.string.len);
+    else if (a.kind == VAMS_ARG_INTEGER)
+      key += std::to_string(a.integer);
+    else if (a.kind == VAMS_ARG_REAL)
+      key.append(buf, static_cast<size_t>(std::snprintf(buf, sizeof buf, "%.17g", a.real)));
     key += '\x1f';
   }
   for (auto& [s, last] : ctx->files.monitors)
@@ -460,9 +514,11 @@ static bool sameCall(const vams_ctx::Shown& s, uint32_t what, const vams_arg* ar
     const vams_arg &a = args[k], &b = s.args[k];
     if (a.kind != b.kind || a.flags != b.flags || a.bits != b.bits) return false;
     if (a.kind == VAMS_ARG_STRING) {
-      if (a.string.len != b.string.len || (a.string.len != 0 && std::memcmp(a.string.ptr, text, a.string.len) != 0)) return false;
+      if (a.string.len != b.string.len || (a.string.len != 0 && std::memcmp(a.string.ptr, text, a.string.len) != 0))
+        return false;
       text += a.string.len;
-    } else if (std::bit_cast<uint64_t>(a.real) != std::bit_cast<uint64_t>(b.real) || (a.kind == VAMS_ARG_INTEGER && a.integer != b.integer)) {
+    } else if (std::bit_cast<uint64_t>(a.real) != std::bit_cast<uint64_t>(b.real) ||
+               (a.kind == VAMS_ARG_INTEGER && a.integer != b.integer)) {
       return false;
     }
   }
@@ -471,11 +527,12 @@ static bool sameCall(const vams_ctx::Shown& s, uint32_t what, const vams_arg* ar
 
 void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
   if ((what & 0xff) == VAMS_MONITOR && !monitorChanged(ctx, what, args, nargs, 0)) return;
-  if ((what & 0xff) == VAMS_MONITOR && (what >> 16) != 0) what = (what & 0xff00) | VAMS_STROBE;   // reported with the strobes
+  if ((what & 0xff) == VAMS_MONITOR && (what >> 16) != 0)
+    what = (what & 0xff00) | VAMS_STROBE;  // reported with the strobes
   const uint32_t site = std::exchange(ctx->shownSite, 0u);
   uint32_t variant = what & 0xff;
   std::string& to = variant == VAMS_DEBUG ? ctx->debugText : variant == VAMS_STROBE ? ctx->strobeText : ctx->text;
-  constexpr size_t kShown = 64;   // more calls in one evaluation (a loop that prints) are formatted each time
+  constexpr size_t kShown = 64;  // more calls in one evaluation (a loop that prints) are formatted each time
   const size_t at = ctx->shownCount < kShown ? ctx->shownCount++ : kShown;
   if (at < ctx->shown.size() && sameCall(ctx->shown[at], what, args, nargs)) {
     to += ctx->shown[at].line;
@@ -492,12 +549,13 @@ void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32
   if (at == kShown) return;
   if (ctx->shown.size() <= at) ctx->shown.resize(at + 1);
   vams_ctx::Shown& s = ctx->shown[at];
-  s.what = issues.empty() ? what : ~0u;   // one with something to report is made, and reported, again
+  s.what = issues.empty() ? what : ~0u;  // one with something to report is made, and reported, again
   s.site = issues.empty() ? site : 0;
   s.args.assign(args, args + nargs);
   s.strings.clear();
   for (uint32_t k = 0; k < nargs; ++k)
-    if (args[k].kind == VAMS_ARG_STRING) s.strings.append(args[k].string.ptr ? args[k].string.ptr : "", args[k].string.len);
+    if (args[k].kind == VAMS_ARG_STRING)
+      s.strings.append(args[k].string.ptr ? args[k].string.ptr : "", args[k].string.len);
   s.line = std::move(line);
 }
 
@@ -529,7 +587,8 @@ void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint3
   vams::formatDisplay(fa, options(ctx, static_cast<char>(what >> 8 & 0xff)), line, &issues);
   if (variant != VAMS_WRITE) line += '\n';
   int64_t to = nargs > 0 ? descriptor(args, nargs) : 0;
-  if (variant == VAMS_DEBUG && ctx->shared) {   // $fdebug writes at every iteration (LRM 9.5.9, 9.4.6): the files at once, below the standard output
+  if (variant == VAMS_DEBUG &&
+      ctx->shared) {  // $fdebug writes at every iteration (LRM 9.5.9, 9.4.6): the files at once, below the standard output
     const bool standard = to == kStdout || to == kStderr;
     if (!standard) ctx->shared->write(static_cast<uint32_t>(to) & (to < 0 ? ~0u : ~1u), line);
     ctx->files.content.clear();
@@ -543,9 +602,11 @@ void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint3
     const int64_t fd = to;
     auto named = [&](int64_t key) {
       if (key == kStdout || key == kStderr || key == 1) return;
-      if (vams_files::Open* o = openFile(ctx, key); o && o->write && !std::ranges::contains(paths, o->path)) paths.push_back(o->path);
+      if (vams_files::Open* o = openFile(ctx, key); o && o->write && !std::ranges::contains(paths, o->path))
+        paths.push_back(o->path);
     };
-    if (fd < 0) named(fd);
+    if (fd < 0)
+      named(fd);
     else
       for (int bit = 0; bit < 31; ++bit)
         if (fd >> bit & 1) named(int64_t(1) << bit);
@@ -572,7 +633,7 @@ void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, c
 
 int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
   if (std::isnan(x) || std::isnan(y)) return 0;
-  if (fn == VAMS_DOMAIN_UNKNOWN) {   // decided when the point is accepted
+  if (fn == VAMS_DOMAIN_UNKNOWN) {  // decided when the point is accepted
     if (y != 0.0) ctx->unknownRead = true;
     return 0;
   }
@@ -582,7 +643,11 @@ int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
     case VAMS_DOMAIN_LN:
     case VAMS_DOMAIN_LOG: bad = x <= 0.0 ? "the logarithm of a number that is not positive" : nullptr; break;
     case VAMS_DOMAIN_LN1P: bad = x <= -1.0 ? "ln1p of a number at or below -1" : nullptr; break;
-    case VAMS_DOMAIN_POW: bad = (x < 0.0 && y != std::trunc(y)) || (x == 0.0 && y < 0.0) ? "pow outside its domain (a negative base with a fractional exponent, or 0 to a negative power)" : nullptr; break;
+    case VAMS_DOMAIN_POW:
+      bad = (x < 0.0 && y != std::trunc(y)) || (x == 0.0 && y < 0.0)
+                ? "pow outside its domain (a negative base with a fractional exponent, or 0 to a negative power)"
+                : nullptr;
+      break;
     case VAMS_DOMAIN_ASIN:
     case VAMS_DOMAIN_ACOS: bad = std::fabs(x) > 1.0 ? "asin or acos of a number outside [-1, 1]" : nullptr; break;
     case VAMS_DOMAIN_ACOSH: bad = x < 1.0 ? "acosh of a number below 1" : nullptr; break;
@@ -591,7 +656,9 @@ int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
     default: break;
   }
   if (!bad) return 0;
-  if (ctx->failure.empty()) ctx->outsideDomain = true, ctx->failure = std::string(bad) + (fn == VAMS_DOMAIN_MOD ? " (LRM 4.2.4)" : " (LRM 4.3.2)");
+  if (ctx->failure.empty())
+    ctx->outsideDomain = true,
+    ctx->failure = std::string(bad) + (fn == VAMS_DOMAIN_MOD ? " (LRM 4.2.4)" : " (LRM 4.3.2)");
   return 1;
 }
 
@@ -619,7 +686,9 @@ void vams_sys_severity(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint3
 void vams_sys_control(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
   (what == VAMS_STOP ? ctx->stop : ctx->finish) = true;
   double level = number(args, nargs, 0, 1.0);
-  if (level >= 1.0) ctx->text += std::string(what == VAMS_STOP ? "$stop" : "$finish") + " called in `" + ctx->hierName + "`" + where(ctx) + "\n";
+  if (level >= 1.0)
+    ctx->text +=
+        std::string(what == VAMS_STOP ? "$stop" : "$finish") + " called in `" + ctx->hierName + "`" + where(ctx) + "\n";
 }
 
 // $fclose, $fflush (LRM 9.5.1, 9.5.6). Content reaches the disk when the point is accepted, so a flush has nothing to do.
@@ -654,7 +723,7 @@ vams_str vams_sys_sformat(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   std::string out;
   if (!fa.empty()) vams::formatString(fa[0].s, std::span<const FormatArg>(fa).subspan(1), options(ctx), out, &issues);
   reportIssues(ctx, "$sformat", issues);
-  std::erase(out, '\0');   // what is stored in a string variable holds no NUL (padding came first)
+  std::erase(out, '\0');  // what is stored in a string variable holds no NUL (padding came first)
   return ctx->intern(out);
 }
 
@@ -681,7 +750,7 @@ vams_str vams_sys_swrite(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 double vams_sys_sscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   bool ended = false;
   ctx->scanned = vams::scanFormat(text(args, nargs, 0), text(args, nargs, 1), nullptr, ctx->hierName, true, &ended);
-  return ended ? -1.0 : static_cast<double>(ctx->scanned.size());   // EOF (LRM 9.5.4.2)
+  return ended ? -1.0 : static_cast<double>(ctx->scanned.size());  // EOF (LRM 9.5.4.2)
 }
 
 // $fopen(name) opens a multichannel descriptor for writing; $fopen(name, mode) a file
@@ -698,24 +767,28 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   char kind = mode[0];
   // A "w" of a file the run has emptied before appends, unless this evaluation emptied it
   // (a second "w" in one evaluation empties it again).
-  const bool again = kind == 'w' && std::ranges::contains(ctx->truncatedInRun, path) && !std::ranges::contains(ctx->files.truncated, path);
+  const bool again = kind == 'w' && std::ranges::contains(ctx->truncatedInRun, path) &&
+                     !std::ranges::contains(ctx->files.truncated, path);
   std::string* bytes = ctx->shared && kind != 'r' ? nullptr : fileContent(ctx, path, kind != 'r');
-  if (!bytes && (!ctx->shared || kind == 'r')) {   // "r" of a file that does not exist: $ferror(0, ...) reports it
+  if (!bytes && (!ctx->shared || kind == 'r')) {  // "r" of a file that does not exist: $ferror(0, ...) reports it
     ctx->files.lastError = 2;
     return 0.0;
   }
-  if (ctx->shared) {   // the table's next descriptor; the file opens with this point, or when the digital half uses it
+  if (ctx->shared) {  // the table's next descriptor; the file opens with this point, or when the digital half uses it
     std::string type(mode);
     if (again) type[0] = 'a';
     const size_t k = ctx->opens++;
-    const uint32_t before = k < ctx->reserved.size() ? ctx->reserved[k] : 0, fd = ctx->shared->reserve(name, type, !hasMode, before);
-    if (k < ctx->reserved.size()) ctx->reserved[k] = fd;
-    else ctx->reserved.push_back(fd);
+    const uint32_t before = k < ctx->reserved.size() ? ctx->reserved[k] : 0,
+                   fd = ctx->shared->reserve(name, type, !hasMode, before);
+    if (k < ctx->reserved.size())
+      ctx->reserved[k] = fd;
+    else
+      ctx->reserved.push_back(fd);
     ctx->files.log.push_back({vams_files::Op::Open, descriptor(fd), 0, path, {}, false, type[0] == 'w'});
     if (type[0] == 'w') std::erase_if(ctx->files.content, [&](const auto& f) { return f.first == path; });
     return static_cast<double>(descriptor(fd));
   }
-  if (kind == 'w' && !again) {   // the first "w" of the run empties the file; a later one appends
+  if (kind == 'w' && !again) {  // the first "w" of the run empties the file; a later one appends
     bytes->clear();
     markDirty(ctx, path);
     ctx->files.truncated.push_back(path);
@@ -735,7 +808,9 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   o.pos = kind == 'a' ? bytes->size() : 0;
   // The lowest free descriptor or channel: closed ones are reused (LRM 9.5.1); channels
   // are bits 1..30 of a multichannel descriptor (bit 31 marks an fd), so a 31st fails.
-  auto inUse = [&](int64_t fd) { return openFile(ctx, fd) != nullptr; };
+  auto inUse = [&](int64_t fd) {
+    return openFile(ctx, fd) != nullptr;
+  };
   int64_t fd = 0;
   if (hasMode) {
     for (uint32_t k = 3; k < 0x7fffffffu && fd == 0; ++k)
@@ -753,7 +828,7 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 double vams_sys_fgets(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   ctx->scanned.clear();
   vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
-  if (o && !o->read) {   // a descriptor opened for writing only (LRM 9.5.4.1, 9.5.7)
+  if (o && !o->read) {  // a descriptor opened for writing only (LRM 9.5.4.1, 9.5.7)
     o->error = 9;
     return 0.0;
   }
@@ -769,7 +844,7 @@ double vams_sys_fgets(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   line.s = bytes->substr(o->pos, end - o->pos);
   o->pos = end;
   moved(ctx, descriptor(args, nargs), *o);
-  if (nl == std::string::npos) o->eof = true;   // the read ran into the end of the file (C's fgets)
+  if (nl == std::string::npos) o->eof = true;  // the read ran into the end of the file (C's fgets)
   double count = static_cast<double>(line.s.size());
   ctx->scanned.push_back(std::move(line));
   return count;
@@ -781,10 +856,12 @@ double vams_sys_fscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   std::string* bytes = o && o->read ? fileContent(ctx, o->path, false) : nullptr;
   if (!bytes) return -1.0;
   size_t used = 0;
-  ctx->scanned = vams::scanFormat(std::string_view(*bytes).substr(std::min(o->pos, bytes->size())), text(args, nargs, 1), &used, ctx->hierName);
+  ctx->scanned = vams::scanFormat(std::string_view(*bytes).substr(std::min(o->pos, bytes->size())),
+                                  text(args, nargs, 1), &used, ctx->hierName);
   o->pos += used;
   moved(ctx, descriptor(args, nargs), *o);
-  if (ctx->scanned.empty()) {   // looking for a field consumes white space; the end of the input before any is EOF (9.5.4.2)
+  if (ctx->scanned
+          .empty()) {  // looking for a field consumes white space; the end of the input before any is EOF (9.5.4.2)
     while (o->pos < bytes->size() && std::isspace(static_cast<unsigned char>((*bytes)[o->pos]))) ++o->pos;
     moved(ctx, descriptor(args, nargs), *o);
     if (o->pos >= bytes->size()) {
@@ -798,7 +875,7 @@ double vams_sys_fscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 
 double vams_sys_feof(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
-  return o && o->eof ? 1.0 : 0.0;   // no descriptor: nothing was read, no end of file seen (9.5.8)
+  return o && o->eof ? 1.0 : 0.0;  // no descriptor: nothing was read, no end of file seen (9.5.8)
 }
 
 double vams_sys_ftell(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
@@ -811,7 +888,9 @@ double vams_sys_fseek(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   std::string* bytes = o ? fileContent(ctx, o->path, false) : nullptr;
   if (!bytes) return -1.0;
   double offset = number(args, nargs, 1, 0.0), whence = number(args, nargs, 2, 0.0);
-  double target = whence == 0.0 ? offset : whence == 1.0 ? static_cast<double>(o->pos) + offset : static_cast<double>(bytes->size()) + offset;
+  double target = whence == 0.0   ? offset
+                  : whence == 1.0 ? static_cast<double>(o->pos) + offset
+                                  : static_cast<double>(bytes->size()) + offset;
   if (target < 0.0 || (whence != 0.0 && whence != 1.0 && whence != 2.0)) return -1.0;
   o->pos = static_cast<size_t>(target);
   moved(ctx, descriptor(args, nargs), *o);
@@ -819,7 +898,9 @@ double vams_sys_fseek(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   return 0.0;
 }
 
-double vams_sys_rewind(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) { return vams_sys_fseek(ctx, args, std::min<uint32_t>(nargs, 1)); }
+double vams_sys_rewind(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  return vams_sys_fseek(ctx, args, std::min<uint32_t>(nargs, 1));
+}
 
 double vams_sys_ferror(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   ctx->scanned.clear();
@@ -865,16 +946,20 @@ Draw draw(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   return d;
 }
 bool domainFail(vams_ctx* ctx, const char* fn, const char* what) {
-  if (ctx->failure.empty()) ctx->failure = std::string(fn) + ": the " + what + " shall be greater than zero (LRM 9.13.2)";
+  if (ctx->failure.empty())
+    ctx->failure = std::string(fn) + ": the " + what + " shall be greater than zero (LRM 9.13.2)";
   return false;
 }
 // A mean: greater than zero.
-bool mean(vams_ctx* ctx, const char* fn, double m) { return m > 0.0 || domainFail(ctx, fn, "mean"); }
+bool mean(vams_ctx* ctx, const char* fn, double m) {
+  return m > 0.0 || domainFail(ctx, fn, "mean");
+}
 // A count (degrees of freedom, Erlang's k): a positive integer of 32 bits.
 bool count(vams_ctx* ctx, const char* fn, double x, const char* what, int32_t& out) {
   if (!(x > 0.0)) return domainFail(ctx, fn, what);
   if (x != std::floor(x) || x > 2147483647.0) {
-    if (ctx->failure.empty()) ctx->failure = std::string(fn) + ": the " + what + " shall be an integer that 32 bits can hold (LRM 9.13.2)";
+    if (ctx->failure.empty())
+      ctx->failure = std::string(fn) + ": the " + what + " shall be an integer that 32 bits can hold (LRM 9.13.2)";
     return false;
   }
   out = static_cast<int32_t>(x);
@@ -884,7 +969,7 @@ int32_t intArg(const vams_arg* args, uint32_t nargs, uint32_t k) {
   double x = number(args, nargs, k, 0.0);
   if (!(x >= -2147483648.0)) return INT32_MIN;
   if (!(x <= 2147483647.0)) return INT32_MAX;
-  return static_cast<int32_t>(std::round(x));   // half away from zero (LRM 4.2.1.1)
+  return static_cast<int32_t>(std::round(x));  // half away from zero (LRM 4.2.1.1)
 }
 }  // namespace
 
@@ -918,20 +1003,24 @@ double vams_sys_rdist_poisson(vams_ctx* ctx, const vams_arg* args, uint32_t narg
 double vams_sys_rdist_chi_square(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   Draw d = draw(ctx, args, nargs);
   int32_t df = 0;
-  return count(ctx, "$rdist_chi_square", number(args, nargs, 1, 1.0), "degree of freedom", df) ? vams::dist::chiSquareR(d.seed, df) : 0.0;
+  return count(ctx, "$rdist_chi_square", number(args, nargs, 1, 1.0), "degree of freedom", df)
+             ? vams::dist::chiSquareR(d.seed, df)
+             : 0.0;
 }
 
 double vams_sys_rdist_t(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   Draw d = draw(ctx, args, nargs);
   int32_t df = 0;
-  return count(ctx, "$rdist_t", number(args, nargs, 1, 1.0), "degree of freedom", df) ? vams::dist::tR(d.seed, df) : 0.0;
+  return count(ctx, "$rdist_t", number(args, nargs, 1, 1.0), "degree of freedom", df) ? vams::dist::tR(d.seed, df)
+                                                                                      : 0.0;
 }
 
 double vams_sys_rdist_erlang(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   Draw d = draw(ctx, args, nargs);
   int32_t k = 0;
   double m = number(args, nargs, 2, 1.0);
-  if (!count(ctx, "$rdist_erlang", number(args, nargs, 1, 1.0), "k-stage count", k) || !mean(ctx, "$rdist_erlang", m)) return 0.0;
+  if (!count(ctx, "$rdist_erlang", number(args, nargs, 1, 1.0), "k-stage count", k) || !mean(ctx, "$rdist_erlang", m))
+    return 0.0;
   return vams::dist::erlangR(d.seed, k, m);
 }
 
@@ -950,7 +1039,8 @@ double vams_sys_dist_normal(vams_ctx* ctx, const vams_arg* args, uint32_t nargs)
 // (an Erlang product that underflowed to 0: an infinite draw) fails.
 static double rounded(vams_ctx* ctx, const char* fn, double r) {
   if (!(std::fabs(r) < 2147483647.5)) {
-    if (ctx->failure.empty()) ctx->failure = std::string(fn) + ": the drawn value cannot be represented as an integer (LRM 9.13.2)";
+    if (ctx->failure.empty())
+      ctx->failure = std::string(fn) + ": the drawn value cannot be represented as an integer (LRM 9.13.2)";
     return 0.0;
   }
   return r >= 0 ? std::floor(r + 0.5) : -std::floor(-r + 0.5);
@@ -959,7 +1049,8 @@ static double rounded(vams_ctx* ctx, const char* fn, double r) {
 double vams_sys_dist_exponential(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   Draw d = draw(ctx, args, nargs);
   int32_t m = intArg(args, nargs, 1);
-  return mean(ctx, "$dist_exponential", m) ? rounded(ctx, "$dist_exponential", vams::dist::exponentialR(d.seed, m)) : 0.0;
+  return mean(ctx, "$dist_exponential", m) ? rounded(ctx, "$dist_exponential", vams::dist::exponentialR(d.seed, m))
+                                           : 0.0;
 }
 
 double vams_sys_dist_poisson(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
@@ -971,19 +1062,24 @@ double vams_sys_dist_poisson(vams_ctx* ctx, const vams_arg* args, uint32_t nargs
 double vams_sys_dist_chi_square(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   Draw d = draw(ctx, args, nargs);
   int32_t df = 0;
-  return count(ctx, "$dist_chi_square", intArg(args, nargs, 1), "degree of freedom", df) ? rounded(ctx, "$dist_chi_square", vams::dist::chiSquareR(d.seed, df)) : 0.0;
+  return count(ctx, "$dist_chi_square", intArg(args, nargs, 1), "degree of freedom", df)
+             ? rounded(ctx, "$dist_chi_square", vams::dist::chiSquareR(d.seed, df))
+             : 0.0;
 }
 
 double vams_sys_dist_t(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   Draw d = draw(ctx, args, nargs);
   int32_t df = 0;
-  return count(ctx, "$dist_t", intArg(args, nargs, 1), "degree of freedom", df) ? rounded(ctx, "$dist_t", vams::dist::tR(d.seed, df)) : 0.0;
+  return count(ctx, "$dist_t", intArg(args, nargs, 1), "degree of freedom", df)
+             ? rounded(ctx, "$dist_t", vams::dist::tR(d.seed, df))
+             : 0.0;
 }
 
 double vams_sys_dist_erlang(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   Draw d = draw(ctx, args, nargs);
   int32_t k = 0, m = intArg(args, nargs, 2);
-  if (!count(ctx, "$dist_erlang", intArg(args, nargs, 1), "k-stage count", k) || !mean(ctx, "$dist_erlang", m)) return 0.0;
+  if (!count(ctx, "$dist_erlang", intArg(args, nargs, 1), "k-stage count", k) || !mean(ctx, "$dist_erlang", m))
+    return 0.0;
   return rounded(ctx, "$dist_erlang", vams::dist::erlangR(d.seed, k, m));
 }
 
@@ -1026,7 +1122,7 @@ double vams_sys_value_plusargs(vams_ctx* ctx, const vams_arg* args, uint32_t nar
     if (!p.starts_with(prefix)) continue;
     std::string_view rest = p.substr(prefix.size());
     ctx->scanned = vams::scanFormat(rest, conv);
-    if (ctx->scanned.empty()) {   // nothing to convert (`+empty=`): a zero, or the empty string
+    if (ctx->scanned.empty()) {  // nothing to convert (`+empty=`): a zero, or the empty string
       ScanItem item;
       char c = conv.size() > 1 ? static_cast<char>(std::tolower(static_cast<unsigned char>(conv.back()))) : 'd';
       item.kind = c == 's' ? ScanItem::String : (c == 'e' || c == 'f' || c == 'g') ? ScanItem::Real : ScanItem::Integer;
@@ -1044,7 +1140,8 @@ double vams_sys_simparam(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   for (const auto& [key, value] : ctx->simparams)
     if (key == name) return value;
   if (nargs > 1) return number(args, nargs, 1, 0.0);
-  ctx->failure = "$simparam: the simulator has no parameter \"" + std::string(name) + "\" and the call gives no default";
+  ctx->failure =
+      "$simparam: the simulator has no parameter \"" + std::string(name) + "\" and the call gives no default";
   return 0.0;
 }
 
@@ -1055,7 +1152,8 @@ vams_str vams_sys_simparam_str(vams_ctx* ctx, const vams_arg* args, uint32_t nar
   std::string_view name = text(args, nargs, 0);
   std::string_view kind = kKinds[ctx->step.analysis < std::size(kKinds) ? ctx->step.analysis : 0];
   if (name == "analysis_type") return ctx->intern(kind);
-  if (name == "analysis_name") return ctx->intern(ctx->analysisName.empty() ? kind : std::string_view(ctx->analysisName));
+  if (name == "analysis_name")
+    return ctx->intern(ctx->analysisName.empty() ? kind : std::string_view(ctx->analysisName));
   for (const auto& [key, value] : ctx->simparamStrings)
     if (key == name) return ctx->intern(value);
   ctx->failure = "$simparam$str: the simulator has no string parameter \"" + std::string(name) + "\"";
@@ -1072,13 +1170,17 @@ double vams_sys_scan_real(vams_ctx* ctx, uint32_t index) {
 int64_t vams_sys_scan_integer(vams_ctx* ctx, uint32_t index) {
   const ScanItem* it = scanned(ctx, index);
   if (!it) return 0;
-  return it->kind == ScanItem::Real ? static_cast<int64_t>(std::llround(it->r)) : it->kind == ScanItem::Integer ? it->i : 0;
+  return it->kind == ScanItem::Real      ? static_cast<int64_t>(std::llround(it->r))
+         : it->kind == ScanItem::Integer ? it->i
+                                         : 0;
 }
 
 vams_str vams_sys_scan_string(vams_ctx* ctx, uint32_t index) {
   const ScanItem* it = scanned(ctx, index);
   if (!it) return ctx->intern("");
-  return ctx->intern(it->kind == ScanItem::String ? it->s : it->kind == ScanItem::Real ? std::to_string(it->r) : std::to_string(it->i));
+  return ctx->intern(it->kind == ScanItem::String ? it->s
+                     : it->kind == ScanItem::Real ? std::to_string(it->r)
+                                                  : std::to_string(it->i));
 }
 
 }  // extern "C"

@@ -4,9 +4,13 @@
 
 namespace vams::sim {
 
-static std::string *streamed = nullptr, *beside = nullptr;   // to the standard output, to the standard error
-void streamTranscript(std::string& standardOutput) { streamed = &standardOutput; }
-void printAll(std::string_view text, std::FILE* f) { std::fwrite(text.data(), 1, text.size(), f); }
+static std::string *streamed = nullptr, *beside = nullptr;  // to the standard output, to the standard error
+void streamTranscript(std::string& standardOutput) {
+  streamed = &standardOutput;
+}
+void printAll(std::string_view text, std::FILE* f) {
+  std::fwrite(text.data(), 1, text.size(), f);
+}
 void letOut(std::string& collected) {
   if (collected.empty() || (&collected != streamed && &collected != beside)) return;
   if (&collected == beside) std::fflush(stdout);
@@ -18,7 +22,7 @@ void toTranscript(std::string& to, std::string_view text) {
     to += text;
     return;
   }
-  letOut(to);   // from before the run
+  letOut(to);  // from before the run
   printAll(text, stdout);
 }
 void flushTranscript() {
@@ -32,6 +36,8 @@ SideTranscript::SideTranscript(std::string& transcript, const std::string& stand
   err.clear();
   beside = &transcript;
 }
-SideTranscript::~SideTranscript() { beside = nullptr; }
+SideTranscript::~SideTranscript() {
+  beside = nullptr;
+}
 
 }  // namespace vams::sim

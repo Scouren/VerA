@@ -26,7 +26,7 @@ struct Runner : RunnerCore {
       return sp;
     };
     std::vector<SimParam> table = publishedSimParams(options.timeUnit, options.timePrecision, module);
-    std::string plus;   // $test$plusargs, $value$plusargs (LRM 9.12): one per line
+    std::string plus;  // $test$plusargs, $value$plusargs (LRM 9.12): one per line
     for (const std::string& p : tb.plusargs) plus += (plus.empty() ? "" : "\n") + p;
     table.push_back(text("$plusargs", plus));
     applySimParamOverrides(tb, table);
@@ -35,7 +35,8 @@ struct Runner : RunnerCore {
 
   bool publishedChecks() {
     std::string why;
-    if (!vams::publishedChecks(device, tb, out, why)) return status = runUnsupported(err, why + " of module `" + module + "`"), false;
+    if (!vams::publishedChecks(device, tb, out, why))
+      return status = runUnsupported(err, why + " of module `" + module + "`"), false;
     return true;
   }
   // `//! limit` (Testbench::Limit) at the last point, from its accepted unknowns. The runner
@@ -43,7 +44,10 @@ struct Runner : RunnerCore {
   // before it is the model's.
   bool limitChecks(const PointInfo& last) {
     if (tb.limits.empty()) return true;
-    if (device.callsLimit()) return status = runUnsupported(err, "`//! limit` of a model that calls $limit (the runner applies no limiting algorithm)"), false;
+    if (device.callsLimit())
+      return status = runUnsupported(
+                 err, "`//! limit` of a model that calls $limit (the runner applies no limiting algorithm)"),
+             false;
     const std::vector<double> proposed = x;
     char buf[96];
     for (size_t k = 0; k < tb.limits.size(); ++k) {
@@ -77,7 +81,8 @@ struct Runner : RunnerCore {
       }
       if (l.converged >= 0) {
         int got = !r.limited && !r.vetoed;
-        std::snprintf(buf, sizeof buf, "converged got=%d want=%d ok=%d\n", got, l.converged, got == l.converged ? 1 : 0);
+        std::snprintf(buf, sizeof buf, "converged got=%d want=%d ok=%d\n", got, l.converged,
+                      got == l.converged ? 1 : 0);
         out += tag + buf;
       }
     }
@@ -86,8 +91,8 @@ struct Runner : RunnerCore {
 
   // ---- from one declared point to the next ---------------------------------------------------------
 
-  DeviceResult result;     // of the point in work
-  PointInfo lastPoint;     // the last accepted one, for limitChecks
+  DeviceResult result;  // of the point in work
+  PointInfo lastPoint;  // the last accepted one, for limitChecks
   static constexpr int kMaxCuts = 16;
 
   // Solves, prints and accepts the points up to `to`, a point of the grid. If the device finds an
@@ -98,15 +103,17 @@ struct Runner : RunnerCore {
     DeviceResult& r = result;
     const bool grid = to.dt > 0.0, controlled = grid && control.on();
     stepTol = controlled ? 1e-3 * control.reltol() : 1e-12;
-    double goal[kMaxCuts + 1] = {to.time};   // the dropped points: solved again once the earlier ones are accepted
-    int depth = 0, cuts = 0;                 // cuts: dropped points since the last step that had none
+    double goal[kMaxCuts + 1] = {to.time};  // the dropped points: solved again once the earlier ones are accepted
+    int depth = 0, cuts = 0;                // cuts: dropped points since the last step that had none
     for (;;) {
       if (controlled && control.fresh() && !startAfresh(to, result)) return false;
       PointInfo pi = to;
       if (grid) {
         // Without `//! solve` nothing is simulated: the model is evaluated at the times the testbench lists.
-        pi.time = !tb.solve ? goal[depth] : !controlled ? stepEnd(lastTime, goal[depth], nextBreak, nextBound)
-                  : std::isfinite(event) ? event : control.propose(lastTime, nextStop(to.time), nextBound);
+        pi.time = !tb.solve              ? goal[depth]
+                  : !controlled          ? stepEnd(lastTime, goal[depth], nextBreak, nextBound)
+                  : std::isfinite(event) ? event
+                                         : control.propose(lastTime, nextStop(to.time), nextBound);
         pi.since(pi.time - lastTime);
         if (pi.time != to.time) {
           pi.finalStep = false;
@@ -128,7 +135,7 @@ struct Runner : RunnerCore {
         return false;
       }
       // VPI hook: an application may reject the solution (back up) or ask for it again.
-      if (options.observer && !std::isfinite(r.retryAt) && cuts < kMaxCuts) {   // (not at a point that is cut short)
+      if (options.observer && !std::isfinite(r.retryAt) && cuts < kMaxCuts) {  // (not at a point that is cut short)
         int verdict = options.observer->converged(pi.time, pi.dt, pi.analysis, x);
         if (verdict == 2) {
           ++cuts;
@@ -137,16 +144,21 @@ struct Runner : RunnerCore {
         if (verdict == 1 && pi.dt > 0.0) r.retryAt = lastTime + 0.5 * (pi.time - lastTime);
       }
       // (Under step control a point that cannot be told from the last one any more is where the event is.)
-      if (const double at = r.retryAt; pi.dt > 0.0 && std::isfinite(at) && !(controlled && (!(at > lastTime && at < pi.time) || cuts == kMaxCuts))) {
+      if (const double at = r.retryAt;
+          pi.dt > 0.0 && std::isfinite(at) && !(controlled && (!(at > lastTime && at < pi.time) || cuts == kMaxCuts))) {
         if (!(at > lastTime && at < pi.time) || cuts == kMaxCuts) {
-          out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(lastTime) + ", " + sci(pi.time) + ")\n";
+          out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" +
+                 sci(lastTime) + ", " + sci(pi.time) + ")\n";
           status = kRunFailed;
           return false;
         }
-        if (tb.print == TbPrint::Residual) out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(at) + " ---\n";
+        if (tb.print == TbPrint::Residual)
+          out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(at) + " ---\n";
         ++cuts;
-        if (controlled) event = at;
-        else goal[++depth] = at;
+        if (controlled)
+          event = at;
+        else
+          goal[++depth] = at;
         continue;
       }
       bool restart = false;
@@ -173,7 +185,8 @@ struct Runner : RunnerCore {
       }
       device.accept();
       if (control.on()) {
-        restart = restart || !controlled || pi.time == nextBreak || std::isfinite(event) || r.discontinuity || (pi.time == to.time && waveCorner(to.time));
+        restart = restart || !controlled || pi.time == nextBreak || std::isfinite(event) || r.discontinuity ||
+                  (pi.time == to.time && waveCorner(to.time));
         acceptStep(pi.time, restart);
       }
       if (!tb.limits.empty()) lastPoint = pi;
@@ -185,7 +198,7 @@ struct Runner : RunnerCore {
         if (options.observer->stopRequested()) stopRun = true;
       }
       if (r.fatal) {
-        status = r.fatalCode;   // $fatal's finish number (LRM 9.7.3: used "in an implementation-specific manner")
+        status = r.fatalCode;  // $fatal's finish number (LRM 9.7.3: used "in an implementation-specific manner")
         return false;
       }
       if (r.finish || r.stop) stopRun = true;
@@ -249,7 +262,7 @@ struct Runner : RunnerCore {
         }
       if (point == 0 || !psweep.empty())
         if (!card(psweep)) return status;
-      const bool changed = unknowns.data() != device.unknowns().data();   // another structure (StructuredDevice)
+      const bool changed = unknowns.data() != device.unknowns().data();  // another structure (StructuredDevice)
       if (changed) {
         start();
         if (int s = holdAll(); s != kRunOk) return s;
@@ -263,7 +276,8 @@ struct Runner : RunnerCore {
       }
       for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
       for (size_t k = 0; k < tb.sweepOrder.size(); ++k)
-        if (uint32_t col = tb.sweepOrder[k]; !(col & 0x80000000u)) x[sweeps[col].index] = sweeps[col].sign * tb.sweeps[col].values[digit[k]];
+        if (uint32_t col = tb.sweepOrder[k]; !(col & 0x80000000u))
+          x[sweeps[col].index] = sweeps[col].sign * tb.sweeps[col].values[digit[k]];
 
       for (size_t ti = 0; ti < times.size() && !stopRun; ++ti) {
         PointInfo pi;
@@ -282,8 +296,9 @@ struct Runner : RunnerCore {
         } else if (!tb.sweepOrder.empty()) {
           uint32_t col = tb.sweepOrder.back();
           size_t d = digit.back();
-          swept = (col & 0x80000000u) ? tb.psweeps[col & 0x7fffffffu].name + " = " + formatShortest(tb.psweeps[col & 0x7fffffffu].values[d])
-                                            : tb.sweeps[col].unknown.text + " = " + formatShortest(tb.sweeps[col].values[d]);
+          swept = (col & 0x80000000u) ? tb.psweeps[col & 0x7fffffffu].name + " = " +
+                                            formatShortest(tb.psweeps[col & 0x7fffffffu].values[d])
+                                      : tb.sweeps[col].unknown.text + " = " + formatShortest(tb.sweeps[col].values[d]);
         }
         applyWaves(pi.time);
         if (!advance(pi)) return status;
@@ -309,7 +324,7 @@ void TimeText::set(double t) {
   text[0] = 't', text[1] = ' ', text[2] = '=', text[3] = ' ';
   char* end = text + 4;
   if (std::isfinite(t)) {
-    end = std::to_chars(end, text + sizeof text, t).ptr;   // as formatShortest: at most 24 characters
+    end = std::to_chars(end, text + sizeof text, t).ptr;  // as formatShortest: at most 24 characters
   } else {
     for (char c : formatShortest(t)) *end++ = c;
   }
@@ -333,7 +348,7 @@ std::string formatShortest(double v) {
   if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
   if (std::isnan(v)) return "nan";
   char buf[40];
-  auto end = std::to_chars(buf, buf + sizeof(buf), v).ptr;   // shortest form that round-trips; locale-independent
+  auto end = std::to_chars(buf, buf + sizeof(buf), v).ptr;  // shortest form that round-trips; locale-independent
   return std::string(buf, end);
 }
 

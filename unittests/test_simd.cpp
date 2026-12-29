@@ -30,14 +30,16 @@ std::string randomText(std::mt19937& rng, size_t n) {
 TEST(simd_every_kernel_variant_matches_the_scalar_reference) {
   std::mt19937 rng(42);
   const simd::Kernels& ref = simd::scalarKernels();
-  CHECK(simd::usableKernels().size() >= 2);   // the reference and at least one SIMD variant
+  CHECK(simd::usableKernels().size() >= 2);  // the reference and at least one SIMD variant
   // Every length around the block sizes (16, 32, 64, 128), at several alignments.
   for (size_t n = 0; n <= 300; ++n) {
     std::string padded = std::string(n % 7, 'x') + randomText(rng, n) + std::string(64, '\0');
     const char* text = padded.data() + n % 7;
     size_t words = simd::bitmapWords(n);
     std::vector<uint64_t> want(4 * words), got(4 * words);
-    auto maps = [&](std::vector<uint64_t>& v) { return simd::CharBitmaps{v.data(), v.data() + words, v.data() + 2 * words, v.data() + 3 * words}; };
+    auto maps = [&](std::vector<uint64_t>& v) {
+      return simd::CharBitmaps{v.data(), v.data() + words, v.data() + 2 * words, v.data() + 3 * words};
+    };
     ref.classify(text, n, maps(want));
     std::vector<uint32_t> wantLines(n + 1), gotLines(n + 1);
     size_t lines = ref.lineStarts(text, n, wantLines.data());
@@ -58,19 +60,21 @@ TEST(simd_every_kernel_variant_matches_the_scalar_reference) {
   }
   // A long input: many stripes, so the hash's periodic scramble is exercised.
   std::string big = randomText(rng, 70000);
-  for (const simd::Kernels* k : simd::usableKernels()) CHECK_EQ(k->hash(big.data(), big.size(), 7), ref.hash(big.data(), big.size(), 7));
+  for (const simd::Kernels* k : simd::usableKernels())
+    CHECK_EQ(k->hash(big.data(), big.size(), 7), ref.hash(big.data(), big.size(), 7));
 }
 
 TEST(simd_hash_depends_on_every_byte_the_length_and_the_seed) {
   std::string a(1000, 'a');
   const simd::Kernels& k = simd::kernels();
-  std::set<uint64_t> seen{k.hash(a.data(), a.size(), 0), k.hash(a.data(), a.size(), 1), k.hash(a.data(), a.size() - 1, 0)};
+  std::set<uint64_t> seen{k.hash(a.data(), a.size(), 0), k.hash(a.data(), a.size(), 1),
+                          k.hash(a.data(), a.size() - 1, 0)};
   for (size_t i = 0; i < a.size(); i += 37) {
     std::string b = a;
     b[i] ^= 1;
     seen.insert(k.hash(b.data(), b.size(), 0));
   }
-  CHECK_EQ(seen.size(), size_t(3 + (a.size() + 36) / 37));   // all different
+  CHECK_EQ(seen.size(), size_t(3 + (a.size() + 36) / 37));  // all different
 }
 
 TEST(simd_lexer_is_identical_under_every_kernel_variant) {
@@ -92,7 +96,8 @@ TEST(simd_lexer_is_identical_under_every_kernel_variant) {
       CHECK_EQ(got.size(), want.size());
       CHECK_EQ(d.all().size(), d0.all().size());
       CHECK(std::memcmp(got.toks.col<RawTokens::Kind>(), want.toks.col<RawTokens::Kind>(), want.size()) == 0);
-      CHECK(std::memcmp(got.toks.col<RawTokens::Offset>(), want.toks.col<RawTokens::Offset>(), size_t(want.size()) * 4) == 0);
+      CHECK(std::memcmp(got.toks.col<RawTokens::Offset>(), want.toks.col<RawTokens::Offset>(),
+                        size_t(want.size()) * 4) == 0);
     }
   }
   CHECK(simd::selectKernels(best));
@@ -101,7 +106,7 @@ TEST(simd_lexer_is_identical_under_every_kernel_variant) {
 
 TEST(short_key_is_the_same_at_compile_time_and_from_padded_memory) {
   for (std::string_view s : {"", "a", "module", "endmodul", "endmodule", "enddiscipline", "pulsestyle_ondetect"}) {
-    std::string padded = std::string(s) + std::string(16, '#');   // readable bytes after the key
+    std::string padded = std::string(s) + std::string(16, '#');  // readable bytes after the key
     CHECK(shortKeyAt(padded.data(), s.size()) == shortKey(s));
   }
   CHECK(shortKey("abcdefgh") != shortKey("abcdefgi"));
@@ -110,7 +115,8 @@ TEST(short_key_is_the_same_at_compile_time_and_from_padded_memory) {
   for (size_t k = kFirstKeyword; k < kNumTokens; ++k) {
     std::string spelling(kTokenInfo[k].spelling), padded = spelling + std::string(16, '\0');
     CHECK(keywordAt(padded.data(), spelling.size()) == static_cast<TokenKind>(k));
-    CHECK(keywordAt(padded.data(), spelling.size() - 1) == keywordOrIdentifier(std::string_view(spelling).substr(0, spelling.size() - 1)));
+    CHECK(keywordAt(padded.data(), spelling.size() - 1) ==
+          keywordOrIdentifier(std::string_view(spelling).substr(0, spelling.size() - 1)));
     padded[spelling.size() - 1] = '_';
     CHECK(keywordAt(padded.data(), spelling.size()) == TokenKind::Identifier);
   }
@@ -120,18 +126,23 @@ TEST(flat_index_finds_what_was_inserted_through_growth_and_clear) {
   std::vector<uint64_t> keys;
   FlatIndex index;
   std::mt19937_64 rng(1);
-  auto hashOf = [&](uint32_t i) { return mix64(keys[i]); };
+  auto hashOf = [&](uint32_t i) {
+    return mix64(keys[i]);
+  };
   for (int round = 0; round < 2; ++round) {
     for (uint32_t i = 0; i < 5000; ++i) {
-      keys.push_back(rng() % 4000);   // duplicates on purpose
+      keys.push_back(rng() % 4000);  // duplicates on purpose
       uint64_t key = keys.back();
       uint32_t found = index.find(mix64(key), [&](uint32_t p) { return keys[p] == key; });
-      if (found == FlatIndex::kAbsent) index.insert(mix64(key), static_cast<uint32_t>(keys.size() - 1), hashOf);
-      else CHECK_EQ(keys[found], key);
+      if (found == FlatIndex::kAbsent)
+        index.insert(mix64(key), static_cast<uint32_t>(keys.size() - 1), hashOf);
+      else
+        CHECK_EQ(keys[found], key);
     }
     std::set<uint64_t> distinct(keys.begin(), keys.end());
     CHECK_EQ(size_t(index.size()), distinct.size());
-    for (uint64_t key : distinct) CHECK(index.find(mix64(key), [&](uint32_t p) { return keys[p] == key; }) != FlatIndex::kAbsent);
+    for (uint64_t key : distinct)
+      CHECK(index.find(mix64(key), [&](uint32_t p) { return keys[p] == key; }) != FlatIndex::kAbsent);
     CHECK(index.find(mix64(999999), [&](uint32_t p) { return keys[p] == 999999; }) == FlatIndex::kAbsent);
     index.clear();
     CHECK_EQ(index.size(), 0u);

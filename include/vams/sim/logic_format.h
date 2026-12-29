@@ -20,18 +20,18 @@ namespace vams {
 
 struct LogicArg {
   enum Kind : uint8_t {
-    Null,      // an omitted argument (`,,`): one space
-    Vector,    // a four-state value; `vec` must outlive the call
+    Null,    // an omitted argument (`,,`): one space
+    Vector,  // a four-state value; `vec` must outlive the call
     Real,
-    Literal,   // a string literal: a format string for the arguments after it
+    Literal,  // a string literal: a format string for the arguments after it
   };
   Kind kind = Null;
   bool isSigned = false;
-  bool verbatim = false;             // Literal: a value of type string (Verilog-AMS 3.3), never a format
-  bool isString = false;             // a vector that holds characters (a string parameter): printed as text by default
+  bool verbatim = false;  // Literal: a value of type string (Verilog-AMS 3.3), never a format
+  bool isString = false;  // a vector that holds characters (a string parameter): printed as text by default
   const LogicVec* vec = nullptr;
   double real = 0.0;
-  std::string_view text;             // Literal: its characters, escapes already replaced
+  std::string_view text;  // Literal: its characters, escapes already replaced
   // %v: one strength range per bit, packed as (lo + 7) | (hi + 7) << 4 on the scale
   // -7 (supply 0) ... 0 (high impedance) ... +7 (supply 1); null: strong drive of `vec`.
   const uint8_t* strength = nullptr;
@@ -54,15 +54,15 @@ struct LogicArg {
 };
 
 struct LogicFormatContext {
-  char radix = 'd';                // an operand with no conversion: d, b, o or h ($display, $displayb, ...)
-  std::string_view hierName;       // %m
-  std::string_view libraryCell;    // %l
-  bool engineering = false;        // %r: a real in engineering notation (Verilog-AMS 9.4.7; not IEEE 1364)
+  char radix = 'd';              // an operand with no conversion: d, b, o or h ($display, $displayb, ...)
+  std::string_view hierName;     // %m
+  std::string_view libraryCell;  // %l
+  bool engineering = false;      // %r: a real in engineering notation (Verilog-AMS 9.4.7; not IEEE 1364)
   // %t (17.3.2): the operand is a time in the caller's unit; with no $timeformat it is
   // shown in steps of the simulation precision, at least 20 characters wide.
-  int timeUnit = 0;                // of the calling scope, a power of ten (seconds)
-  int precision = 0;               // of the simulation
-  bool timeFormatSet = false;      // $timeformat was called
+  int timeUnit = 0;            // of the calling scope, a power of ten (seconds)
+  int precision = 0;           // of the simulation
+  bool timeFormatSet = false;  // $timeformat was called
   int tfUnit = 0, tfPrecision = 0, tfWidth = 20;
   std::string_view tfSuffix;
 };
@@ -71,11 +71,12 @@ struct LogicFormatContext {
 // the arguments after it; any other argument is shown in the default format of its type.
 // No separator and no newline are added. `issues` receives one line per problem (a
 // conversion with no argument, an unknown conversion); none is fatal.
-void formatLogic(std::span<const LogicArg> args, const LogicFormatContext& ctx, std::string& out, std::vector<std::string>* issues = nullptr);
+void formatLogic(std::span<const LogicArg> args, const LogicFormatContext& ctx, std::string& out,
+                 std::vector<std::string>* issues = nullptr);
 
 // `$sformat`: `format` is the one format string, `args` are only operands.
-void formatLogicString(std::string_view format, std::span<const LogicArg> args, const LogicFormatContext& ctx, std::string& out,
-                       std::vector<std::string>* issues = nullptr);
+void formatLogicString(std::string_view format, std::span<const LogicArg> args, const LogicFormatContext& ctx,
+                       std::string& out, std::vector<std::string>* issues = nullptr);
 
 // Parts used on their own.
 // A decimal field as wide as the largest value of `width` bits needs (17.1.1.3).

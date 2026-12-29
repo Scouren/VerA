@@ -1,6 +1,6 @@
 /* Two OSDI libraries of one model: do they do the same to the last bit, and which is faster?
  *
- *   cc -O2 -Iruntime tools/gm/ab_osdi.c -ldl -lm -o ab_osdi
+ *   cc -O2 -Iruntime tools/measure/ab_osdi.c -ldl -lm -o ab_osdi
  *   ./ab_osdi check A.osdi B.osdi [SPAN]                       every callback, bit for bit
  *   ./ab_osdi time  A.osdi B.osdi [SPAN ROUNDS INSTANCES]      ns per iterate, in turns
  *   ./ab_osdi run   A.osdi ITERATES [INSTANCES dc|tran]        nothing but iterates (callgrind, perf)

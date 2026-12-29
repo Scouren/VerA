@@ -1,5 +1,5 @@
 /* The error of src/gm against libquadmath (113 bits), and its special values against the C
- * library's. cc -O2 -Iruntime tools/gm/gm_ulp.c <build>/libvamsdev.a -lquadmath -lm; a.out [points]
+ * library's. cc -O2 -Iruntime tools/measure/gm_ulp.c <build>/libvamsdev.a -lquadmath -lm; a.out [points]
  * [function]. a.out --refs N: N points of every range with the function's value as a sum of two
  * doubles, for unittests/math_refs.inc. */
 #include <math.h>
@@ -124,7 +124,7 @@ static void ref(const char* n, double x, double y, __float128 q) {
   printf("{\"%.*s\", %a, %a, %a, %a},\n", len, n, x, y, hi, (double)(q - hi));
 }
 static int refs(int n) {
-  puts("// function, x, y, its value as hi + lo; written by tools/gm/gm_ulp.c --refs (libquadmath)");
+  puts("// function, x, y, its value as hi + lo; written by tools/measure/gm_ulp.c --refs (libquadmath)");
   for (size_t t = 0; t < sizeof ones / sizeof *ones; t++)
     for (int k = 0; k < n; k++) {
       double x = pick(ones[t].lo, ones[t].hi, ones[t].elo, ones[t].ehi, k);

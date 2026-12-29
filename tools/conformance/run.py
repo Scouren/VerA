@@ -1435,6 +1435,8 @@ def run_suite(args, only=None):
                          feature=feats[0] if feats else "",
                          blockers=" || ".join(feats[:8]) + (" || ..." if len(feats) > 8 else ""),
                          detail="; ".join(notes)))
+    for r in rows:   # a table that does not name the directory of one machine's checkout
+        r["message"], r["detail"] = r["message"].replace(tests_root + "/", ""), r["detail"].replace(tests_root + "/", "")
     return rows, total_found, runner
 
 

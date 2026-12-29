@@ -202,14 +202,12 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   }
   at = cycle.epoch;
   if (cycle.before.empty() && !cycle.touching && !cycle.netLater && !cycle.blind) {
-    uint32_t& r = cycle.recipeOf[slot];
-    if (r == 2) {                                   // the third time
-      const uint32_t made = makeRecipe(obj, elem);  // may write recipes of other cells
-      cycle.recipeOf[slot] = made;
-    } else if (r < 2) {
-      ++r;
-    }
-    if (cycle.recipeOf[slot] > 3) return runRecipe(cycle.recipeOf[slot] - 4);
+    uint32_t& recipe = cycle.recipeOf[slot];
+    if (recipe < 2)
+      ++recipe;
+    else if (recipe == 2)
+      recipe = makeRecipe(obj, elem);  // the third time
+    if (recipe > 3) return runRecipe(recipe - 4);
   }
   uint32_t out = cycle.netLater
                      ? 0
@@ -637,8 +635,7 @@ bool Kernel::notifyPlain(uint32_t obj) {
   planRun.last[obj] = static_cast<uint8_t>(to);
   for (; s != e; ++s) {
     if (s->edge && (from == to || (s->edge == 1) != (to == Bit::One))) continue;
-    if (!planRun.queued[s->target]) direct_.push_back(s->target);
-    planRun.queued[s->target] = 1;
+    if (!std::exchange(planRun.queued[s->target], uint8_t(1))) direct_.push_back(s->target);
   }
   return true;
 }

@@ -12,7 +12,7 @@ class HierElab : public elab::ParamsetElab {
  public:
   using elab::ParamsetElab::ParamsetElab;
 
-  std::set<std::string> spiceNames;   // SPICE definitions (lower case), see spice.h
+  std::set<std::string> spiceNames;  // SPICE definitions (lower case), see spice.h
 };
 
 }  // namespace vams::hier

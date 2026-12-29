@@ -23,7 +23,6 @@
 namespace vams {
 struct Compilation;
 struct RunOptions;
-class ThreadPool;
 }  // namespace vams
 
 namespace vams::mixed {
@@ -34,8 +33,8 @@ struct MixedDesign;
 bool isMixed(const Compilation& c);
 
 // Whether runPipeline splits `c`: a mixed design, unless a dump of a stage is asked for that
-// can show the modules as they are written (sema takes a small digital subset; `threads` is unused).
-bool wantsSplit(Compilation& c, ThreadPool* threads);
+// can show the modules as they are written (sema takes a small digital subset).
+bool wantsSplit(Compilation& c);
 
 // The mixed-signal rules alone, for a Verilog-AMS design that is not split.
 void check(Compilation& c);
@@ -50,13 +49,15 @@ bool digitalOnly(Compilation& c);
 
 // `vamsc --run` of a split design (c lowered without errors). Returns the exit status.
 // `testbench`: the testbench text when it is not the input's own (a VPI application's banner).
-int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err, const std::string& testbench = {});
+int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err,
+                   const std::string& testbench = {});
 
 // Whether top-level module `name` shares anything with the digital half: then a library has that half as
 // vams_library_mixed. Else its digital behaviour, if it has any, is a model of its own (vams_digital).
 bool sharesDigital(const Compilation& c, const std::string& name);
 bool ownDigitalModel(const Compilation& c, const std::string& name);
-bool connectModule(const Compilation& c, const std::string& name);   // placed by insertion, never run on its own (LRM 7.6)
+bool connectModule(const Compilation& c,
+                   const std::string& name);  // placed by insertion, never run on its own (LRM 7.6)
 
 // Whether the compiled back end must refuse `c`: its digital half was split off (the
 // compiled path has no code for it yet). `why` names it.

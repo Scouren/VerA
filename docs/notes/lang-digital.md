@@ -28,7 +28,7 @@ not all fail in the preprocessor (`` `pragma ``, `` `unconnected_drive ``,
 | keyword hash | 4096 slots instead of 512: a one-level perfect hash needs a sparse table (150 keywords) | `lex/token.h` |
 | syntax tree | 74 new node kinds; `ParamDecl` is now always inside a `ParamGroup`; blocks carry a `Label` | `defs/ast_nodes.def` |
 | parser | split by area; every production of Annex A | `src/parser/*.cpp`, `src/parser/parser_impl.h` |
-| sema (compiled path) | reads the new shapes for exactly what it supported before; everything else is reported as `VA0902` at the construct, never dropped | `src/sema/sema.cpp`, `src/items/item_tree.cpp` |
+| sema (compiled path) | reads the new shapes for exactly what it supported before; everything else is reported as `VA0902` at the construct, never dropped | `src/sema/`, `src/items/item_tree.cpp` |
 
 ### Where to change what (replaces the parser lines of README "Where to change what")
 
@@ -77,8 +77,8 @@ recovery), with its productions split over five files:
 
 * **Analog track.** The parser accepts the shared syntax in `.va` files, and sema
   reports each construct it has no meaning for as `VA0902` ("parsed, but not supported by
-  semantic analysis yet"): `Analyzer::unimplemented` in `sema.cpp`, in the `default:` of
-  `expr`, `stmt` and `runModule`. Implementing one is a `case` there.
+  semantic analysis yet"): `Analyzer::unimplemented` in `src/sema/module.cpp`, in the `default:` of
+  `expr`, `stmtInner` and `moduleItem`. Implementing one is a `case` there.
   `parseFunction(analogTok)` records the `analog` keyword of an analog function as the
   first `Modifier` child. `parseParamAssignment` holds the `from` range code.
 * **Operators without an HIR operation** (`<<`, `>>`, `<<<`, `>>>`, `===`, `!==`, `~^`,

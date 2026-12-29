@@ -94,6 +94,14 @@ module m(p); inout p; electrical p; r u(p); generate if (1) begin : g defparam u
 //! print none
 module m(p); inout p; electrical p; parameter integer n=2; real t[0:3]; genvar i; for(i=0;i<4;i=i+1) begin : g localparam real k=i*2; analog t[i]=k+i; end if (n==1) analog t[3]=100; else if (n==2) begin analog t[3]=200; end else analog t[3]=300; case(n) 1: analog t[0]=1; 2,3: analog t[0]=23; default: analog t[0]=9; endcase analog begin `C("t1",t[1],3,0) `C("t3",t[3],200,0) `C("t0",t[0],23,0) end endmodule
 
+//= gen_branch_list ok -x verilog-a
+//! solve
+// 6.6, A.4.2: the item of an arm without begin and end is that arm's, all the names it declares: the `x` of
+// the arm that is not taken is not the module's
+module m(p); inout p; electrical p; electrical n; branch (p,n) x; ground n;
+if (0) branch (n,p) x, y;
+analog begin I(x) <+ V(x)-2; `C("x",V(p),2,1e-9) end endmodule
+
 //= gen_nested ok -x verilog-a
 //! solve
 module r(a); inout a; electrical a; parameter real R=1; analog I(a) <+ V(a)-R; endmodule
@@ -798,6 +806,15 @@ module m(p); inout p; electrical p; lib l(); dev #(.name(l.s)) e(p); analog V(p)
 // IEEE 1364-2005 12.2.2.1: more values than parameters to override; b is local beside a parameter port list (4.10.1)
 module c #(parameter real a=1) (p); inout p; electrical p; parameter real b=2; analog V(p) <+ a+b; endmodule
 module m(p); inout p; electrical p; c #(1,5) u(p); endmodule
+
+//= bench_value_in_header ok -x verilog-a
+// 6.6, A.1.3: a testbench's value for the last parameter of a parameter port list, one with a range and one without
+//! solve
+//! param v=4
+//! param w=5
+module m #(parameter real u = 2, v = 1 from (0:9), parameter integer w = (1)) (p); inout p; electrical p; electrical n;
+if (v > 3) begin : g analog V(n) <+ v + w; end else begin : h analog V(n) <+ -1; end
+analog begin V(p) <+ 1; `C("n",V(n),9,1e-9) `C("u",u,2,0) end endmodule
 
 //= simparam_default ok -x verilog-a
 // 9.15, 6.6: the value of $simparam is the simulator's: a hierarchy passes it on without asking for it

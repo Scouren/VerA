@@ -18,7 +18,7 @@ namespace vams {
 class WorkQueue {
  public:
   using Task = std::function<void()>;
-  static constexpr uint64_t kFirst = ~0ull;   // the weight of a task that makes others
+  static constexpr uint64_t kFirst = ~0ull;  // the weight of a task that makes others
 
   // From any thread, also from inside a task.
   void add(uint64_t weight, Task task) {
@@ -33,8 +33,10 @@ class WorkQueue {
   // Runs until no task is left and none is running, on the threads of `pool` (null: on this
   // one). Not from inside a task.
   void run(ThreadPool* pool) {
-    if (pool) pool->parallelFor(pool->size(), [this](size_t) { work(); }, 1);
-    else work();
+    if (pool)
+      pool->parallelFor(pool->size(), [this](size_t) { work(); }, 1);
+    else
+      work();
   }
 
  private:
@@ -43,20 +45,22 @@ class WorkQueue {
     Task task;
   };
   // Heaviest first; among equals, first come first served.
-  static bool later(const Entry& a, const Entry& b) { return a.weight != b.weight ? a.weight < b.weight : a.order > b.order; }
+  static bool later(const Entry& a, const Entry& b) {
+    return a.weight != b.weight ? a.weight < b.weight : a.order > b.order;
+  }
 
   void work() {
     std::unique_lock<std::mutex> lock(m_);
     for (;;) {
       wake_.wait(lock, [this] { return !heap_.empty() || running_ == 0; });
-      if (heap_.empty()) return;   // and nothing runs that could add more
+      if (heap_.empty()) return;  // and nothing runs that could add more
       std::pop_heap(heap_.begin(), heap_.end(), later);
       Task task = std::move(heap_.back().task);
       heap_.pop_back();
       ++running_;
       lock.unlock();
       task();
-      task = nullptr;   // what it holds (a module's bitcode) is freed outside the lock
+      task = nullptr;  // what it holds (a module's bitcode) is freed outside the lock
       lock.lock();
       if (--running_ == 0 && heap_.empty()) wake_.notify_all();
     }

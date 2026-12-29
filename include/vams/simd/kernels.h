@@ -24,7 +24,7 @@ namespace vams::simd {
 struct CharBitmaps {
   uint64_t* starts;     // where a token can start: the first byte of every run of
                         // identifier characters, and every byte that is neither an
-                        // identifier character nor white space (' ' \t \n \v \f \r)
+                        // identifier character nor white space (' ' \t \n \f \r)
   uint64_t* ident;      // [A-Za-z0-9_$]
   uint64_t* newline;    // \n
   uint64_t* starSlash;  // the '*' of every "*/"

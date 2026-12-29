@@ -390,6 +390,7 @@ struct Elaborator {
   bool portConnected(uint32_t module, Symbol port);
   bool asksSimulator(uint32_t scope, uint32_t node);   // whether a parameter's value takes something from $simparam (LRM 9.15)
   std::optional<bool> simparamInSource;                // whether the source calls it at all
+  bool anyFromSimulator = false;                       // whether a parameter so far is Param::fromSimulator
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;   // the declarations an expression reads
   std::string unescape(std::string_view literal) const;
   // System task and function arguments (systf_check.cpp): their number and kinds, and

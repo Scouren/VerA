@@ -156,6 +156,11 @@ module m(p); inout p; electrical p; endmodule
 discipline dd; potential Voltage; flow.abstol=1; enddiscipline
 module m(p); inout p; electrical p; endmodule
 
+//= rej_override_string reject VA0317 -x verilog-a
+// LRM 3.6.2.5: the tolerance a discipline gives its nature is a number, as the nature's own is.
+discipline dd; potential Voltage; potential.abstol="small"; enddiscipline
+module m(p); inout p; electrical p; endmodule
+
 //= rej_flow_signalflow reject VA0318 -x verilog-a
 module m(p); inout p; voltage p; analog I(p) <+ 1; endmodule
 

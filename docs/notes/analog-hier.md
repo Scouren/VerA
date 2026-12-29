@@ -7,7 +7,7 @@ and this note.
 
 A design with a hierarchy (module instances, generate constructs, genvars, defparams)
 is turned, right after parsing, into **one flat module per top-level instance**
-(`hier::flatten`, `src/hier/flatten.cpp`). Everything after parsing (items, sema, HIR,
+(`hier::flatten`, `src/hier/`: flattener.h lists the files). Everything after parsing (items, sema, HIR,
 AMIR, the interpreter, the `//!` runner, the LLVM back end, OSDI) sees ordinary modules
 and needed no change.
 

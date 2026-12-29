@@ -26,6 +26,28 @@ TEST(expansion_locations_keep_macro_provenance) {
   CHECK_EQ(sm.lineCol(exp).line, 1u);  // decodes to where the text is
 }
 
+TEST(line_directives_belong_to_a_text) {
+  SourceManager sm;
+  FileId f = sm.addVirtualFile("f.v", "a\nb\nc\nd\n");
+  sm.addLineDirective(f, 1, 10, "x.v");
+  sm.addLineDirective(f, 3, 70, "y.v");
+  CHECK(sm.presumed(f, 1) == std::pair(std::string_view("f.v"), uint64_t(1)));
+  CHECK(sm.presumed(f, 3) == std::pair(std::string_view("x.v"), uint64_t(11)));
+  sm.addLineDirective(f, 2, 50, "z.v");  // the file is read again: the later ones are gone
+  CHECK(sm.presumed(f, 4) == std::pair(std::string_view("z.v"), uint64_t(51)));
+  sm.setText(f, "e\n");
+  CHECK(sm.presumed(f, 4) == std::pair(std::string_view("f.v"), uint64_t(4)));
+}
+
+TEST(line_text_is_found_from_any_place) {
+  SourceManager sm;
+  FileId f = sm.addVirtualFile("f.v", "ab\r\n\ncd");
+  CHECK_EQ(sm.lineText(sm.loc(f, 0)), std::string_view("ab"));
+  CHECK_EQ(sm.lineText(sm.loc(f, 3)), std::string_view("ab"));
+  CHECK_EQ(sm.lineText(sm.loc(f, 4)), std::string_view(""));
+  CHECK_EQ(sm.lineText(sm.loc(f, 7)), std::string_view("cd"));  // the end of the file
+}
+
 TEST(replacing_text_keeps_old_locations_decodable) {
   SourceManager sm;
   FileId f = sm.addVirtualFile("f.va", "abc\n");
@@ -53,7 +75,7 @@ static std::vector<TokenKind> lexKinds(const std::string& text, uint32_t* errors
   FileId f = sm.addVirtualFile("t.va", text);
   DiagSink diags;
   RawTokens toks;
-  lex(sm, f, LexOptions{}, diags, toks);
+  lex(sm, f, diags, toks);
   if (errors) *errors = diags.errorCount();
   std::vector<TokenKind> kinds(toks.toks.col<RawTokens::Kind>(), toks.toks.col<RawTokens::Kind>() + toks.size());
   // Invariant: re-scanning every token from its offset reproduces a token that ends
@@ -89,22 +111,31 @@ TEST(lexer_numbers_and_scale_factors) {
   CHECK_EQ(errors, 1u);
 }
 
+TEST(number_base_and_digits) {
+  using TK = TokenKind;
+  // The digits belong to the base only beside it; else the preprocessor joins them (19.3.1, 3.5.1).
+  CHECK((lexKinds("8'hF_f 'b 01 'sd?") ==
+         std::vector<TK>{TK::IntLiteral, TK::BasedLiteral, TK::BasedLiteral, TK::BasedLiteral, TK::Eof}));
+  CHECK((lexKinds("8'h\nff 'sb /**/ 1") ==
+         std::vector<TK>{TK::IntLiteral, TK::NumberBase, TK::Identifier, TK::NumberBase, TK::IntLiteral, TK::Eof}));
+}
+
+TEST(timescale_operand_is_no_token) {
+  using TK = TokenKind;
+  CHECK((lexKinds("`timescale 1ns/100ps module /**/") == std::vector<TK>{TK::TickIdentifier, TK::KwModule, TK::Eof}));
+  CHECK((lexKinds("`timescale 10 /* x\n */ us // y\n / 1\nfs module") ==
+         std::vector<TK>{TK::TickIdentifier, TK::KwModule, TK::Eof}));
+  CHECK((lexKinds("`timescale 2ns/1ps module\nendmodule") ==
+         std::vector<TK>{TK::TickIdentifier, TK::KwEndmodule, TK::Eof}));  // malformed: the line
+  const TimescaleScan scan = scanTimescale(" 100us / 1 fs;");
+  CHECK(scan.ok && scan.unit == -4 && scan.precision == -15 && *scan.end == ';');
+  CHECK(!scanTimescale(" 1000us/1fs").ok && !scanTimescale("1ns").ok && !scanTimescale("1 /* open").ok);
+}
+
 TEST(lexer_reports_and_recovers) {
   uint32_t errors = 0;
   std::vector<TokenKind> k = lexKinds("a # \x01 \"open\n b /* never closed", &errors);
   CHECK_EQ(errors, 3u);  // control character, unterminated string, unterminated comment
   CHECK(k.back() == TokenKind::Eof);
   CHECK(std::ranges::count(k, TokenKind::Identifier) == 2);  // a and b still lexed
-}
-
-TEST(comments_are_trivia_only_when_asked) {
-  SourceManager sm;
-  FileId f = sm.addVirtualFile("t.va", "a // one\n/* two */ b\n");
-  DiagSink diags;
-  RawTokens plain, withTrivia;
-  lex(sm, f, LexOptions{}, diags, plain);
-  lex(sm, f, LexOptions{.keepTrivia = true}, diags, withTrivia);
-  CHECK(plain.trivia.empty());
-  CHECK_EQ(withTrivia.trivia.size(), size_t(4));  // two [begin, end) pairs
-  CHECK_EQ(plain.size(), withTrivia.size());
 }

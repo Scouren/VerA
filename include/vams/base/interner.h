@@ -21,7 +21,7 @@ inline thread_local uint32_t internMisses = 0;
 
 class StringInterner {
  public:
-  StringInterner() { intern(""); }   // Symbol(0) is always the empty string
+  StringInterner() { intern(""); }  // Symbol(0) is always the empty string
 
   Symbol intern(std::string_view s) {
     uint64_t h = hashString(s);
@@ -58,7 +58,7 @@ class StringInterner {
   Arena arena_;
   std::vector<std::string_view> strs_;
   std::vector<uint64_t> hashes_;
-  FlatIndex index_;   // hash -> symbol; the strings themselves are the keys
+  FlatIndex index_;  // hash -> symbol; the strings themselves are the keys
 };
 
 // Direct-mapped scope: Symbol -> T with O(1) lookup and O(entries) reset. Symbols are
@@ -77,14 +77,14 @@ class ScopeTable {
     present_[s.v] = 1;
     slots_[s.v] = v;
   }
-  void erase(Symbol s) {   // a name that goes out of scope (it stays in symbols())
+  void erase(Symbol s) {  // a name that goes out of scope (it stays in symbols())
     if (s.v < present_.size()) present_[s.v] = 0;
   }
   void clear() {
     for (uint32_t i : touched_) present_[i] = 0;
     touched_.clear();
   }
-  const std::vector<uint32_t>& symbols() const { return touched_; }   // insertion order
+  const std::vector<uint32_t>& symbols() const { return touched_; }  // insertion order
 
  private:
   std::vector<T> slots_;

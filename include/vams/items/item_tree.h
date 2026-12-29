@@ -21,7 +21,7 @@ struct Item {
   ItemKind kind;
   Symbol name;
   uint64_t stableId;
-  uint64_t sigHash;   // interface hash (modules) or content hash (natures, disciplines)
+  uint64_t sigHash;  // interface hash (modules) or content hash (natures, disciplines)
 };
 struct ModuleSig {
   Symbol name;
@@ -30,9 +30,9 @@ struct ModuleSig {
   uint64_t hash = 0;
 };
 struct ItemTree {
-  std::vector<Item> items;          // in source order
+  std::vector<Item> items;  // in source order
   std::vector<ModuleSig> modules;
-  std::vector<NodeId> nodes;        // parallel to `items`; position data, NOT fingerprinted
+  std::vector<NodeId> nodes;  // parallel to `items`; position data, NOT fingerprinted
 
   uint64_t fingerprint() const;
   const ModuleSig* sigOf(uint64_t stableId) const;

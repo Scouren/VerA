@@ -25,6 +25,7 @@
 // An expression that breaks a rule is reported once and becomes an error expression (Type::Error),
 // which is silent wherever it is used.
 #pragma once
+#include <array>
 #include <map>
 #include <optional>
 #include <span>
@@ -77,6 +78,12 @@ struct Ctx {
   bool wide = false;       // an operand of an operator that takes more than 64 bits (Analyzer::wide_)
   bool fourState = false;  // an operand of `===`, `!==` or `case` with x or z in it (Analyzer::planes)
 };
+
+inline Ctx constantCtx() {
+  Ctx c;
+  c.mode = Ctx::Constant;
+  return c;
+}
 
 // A set of ids that is empty in nearly every module: one test then, a hash set else.
 class IdSet {
@@ -161,13 +168,42 @@ class Analyzer {
     return n;
   }
 
+  // What a name stands for; null: nothing, or `n` is no plain name.
+  const Entity* entityOf(NodeId n) const {
+    return ast_.kind(n) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(n))) : nullptr;
+  }
+  // Whether an analog function names a variable of the module (LRM 4.7.1): reported at the token `tok`.
+  bool outsideFunction(uint32_t var, uint32_t tok, const Ctx& c) {
+    if (c.function == kNone32 || m_.vars[var].function == c.function) return false;
+    reportOutside(tok);
+    return true;
+  }
+  void reportOutside(uint32_t tok);
+
   // ---- making HIR ----
   HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) {
     return HStmtId(m_.stmts.push(k, a, b, c, n.v));
   }
   HExprId errorExpr(NodeId n) { return add(HOp::Error, Type::Error, 0, 0, n); }
   HExprId intImm(int32_t v, NodeId n) { return add(HOp::IntImm, Type::Integer, static_cast<uint32_t>(v), 0, n); }
+  HExprId stringImm(std::string_view s, NodeId n) {
+    return add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern(s)).v, 0, n);
+  }
   HExprId realImm(double v, NodeId n) { return add(HOp::Const, Type::Real, c_.pool.getReal(v).v, 0, n); }
+  uint32_t listOf(std::span<const uint32_t> ids);  // their number and they, in m_.extra: where
+  HExprId callOf(Builtin b, Type t, std::span<const uint32_t> args, NodeId n) {
+    return add(HOp::Call, t, static_cast<uint32_t>(b), listOf(args), n);
+  }
+  HExprId callOf(Builtin b, Type t, std::initializer_list<uint32_t> args, NodeId n) {
+    return callOf(b, t, std::span(args.begin(), args.size()), n);
+  }
+  HStmtId errorStmt(NodeId n) { return addStmt(HStmtKind::Error, 0, 0, 0, n); }
+  HStmtId blockOf(std::span<const uint32_t> stmts, NodeId n) {
+    return addStmt(HStmtKind::Block, listOf(stmts), 0, 0, n);
+  }
+  HStmtId blockOf(std::initializer_list<uint32_t> stmts, NodeId n) {
+    return blockOf(std::span(stmts.begin(), stmts.size()), n);
+  }
   uint8_t factOf(uint32_t e) const { return e < facts_.size() ? facts_[e] : 0; }
   bool has(HExprId e, ExprFact f) const { return (facts_[e.v] & f) != 0; }
   bool isConstant(HExprId e) const { return !has(e, kVarying); }
@@ -177,7 +213,8 @@ class Analyzer {
   std::string_view literalText(HExprId e) const { return c_.strings.str(c_.pool.value(InternId(m_.a(e))).s); }
 
   // ---- module.cpp ----
-  struct Shadow {  // what a name stood for outside the block or function that declares it
+  std::span<const uint32_t> items_;  // of the module, as written
+  struct Shadow {                    // what a name stood for outside the block or function that declares it
     Symbol s;
     bool had;
     Entity prev;
@@ -199,7 +236,10 @@ class Analyzer {
   bool declare(Symbol s, Entity e, const char* what);
   void keepAttributes(NodeId item, size_t params, size_t vars);
   void instanceDecl(NodeId n);
-  bool isModuleName(std::string_view name) const;
+  void moduleItem(NodeId n);
+  void checkDirectives(const ModuleView& mv);
+  void checkErrorStatements();
+  void checkUnusedVariables();
   void checkAttributes(NodeId n);
   static bool hasAttribute(const Ast& ast, NodeId n);
   void checkAttrSpec(NodeId spec);
@@ -213,6 +253,12 @@ class Analyzer {
   };
   using Buses = std::unordered_map<uint32_t, Bus>;  // by Symbol
   Buses buses_;
+  struct PortForm {  // what a port declaration says of each of its names
+    PortDir dir;
+    std::optional<HDim> range;
+    const HGlobals::Decl* discipline = nullptr;
+    bool variable = false;  // `output integer o;`
+  };
   struct PortRange {  // `inout [3:0] b;`: a vector port, once a discipline declares it
     Symbol name;
     HDim dim;
@@ -234,7 +280,7 @@ class Analyzer {
   static constexpr uint32_t kBranchArrayBit = 0x8000'0000u;  // Entity::index: one of branchArrays_, not of m_.branches
   struct BranchArr {
     Symbol name;
-    int64_t left = 0, right = 0;
+    HDim dim;
     ScratchVec<uint32_t> pos, neg;  // per element (k from `left`), or one for all; neg kNone32: ground
     bool port = false;
     NodeId node;
@@ -247,13 +293,26 @@ class Analyzer {
   bool digitalNet(const HNet& net) const;
   std::string accessHelp(const HNet& net) const;
   uint32_t portBranchNet(NodeId pb);
-  uint32_t netElementAt(uint32_t tok, NodeId in, NodeId where);
+  uint32_t netElementAt(uint32_t tok, NodeId index, NodeId where);
   uint32_t netElement(NodeId ix);
-  bool vectorTerminal(NodeId end, ScratchVec<uint32_t>& out, bool& bad);
+  struct BranchEnd {  // a terminal of a branch declaration
+    bool ok = true;   // false: reported
+    bool isVector = false;
+    bool port = false;          // `<p>`
+    ScratchVec<uint32_t> nets;  // one, those of the vector, or none
+  };
+  BranchEnd vectorPart(NodeId part);
+  BranchEnd branchEnd(NodeId end);
   void branchDecl(NodeId n, NodeId range);
-  uint32_t branchElement(NodeId ix, uint32_t arrIdx);
-  Buses::iterator findBus(uint32_t name);
-  bool disciplineFollows(std::span<const uint32_t> items, Symbol port);
+  bool sameDiscipline(uint32_t pos, uint32_t neg, NodeId branch);
+  uint32_t branchElement(NodeId ix, uint32_t array);
+  // The vector net of that name; end(): none. Most modules have none.
+  Buses::iterator findBus(uint32_t name) {
+    const auto it = buses_.empty() ? buses_.end() : buses_.find(name);
+    return it != buses_.end() || !c_.flatBuses || c_.flatBuses->empty() ? it : makeBus(name);
+  }
+  Buses::iterator makeBus(uint32_t name);
+  bool disciplineFollows(Symbol port);
   void busify(uint32_t net, HDim dim);
   void groundDecl(NodeId n);
   uint32_t declareNet(uint32_t tok, NodeId node, bool isPort);
@@ -261,34 +320,67 @@ class Analyzer {
   void applyNodesets();
   bool portBit(NodeId n, int64_t& v);
   void portExpr(NodeId p);
+  void redeclared(NodeId where, Symbol name, const char* why, const HNet* first = nullptr);
+  void portDecl(NodeId n);
+  void directPort(NodeId name, const PortForm& form);
+  bool isModuleName(std::string_view name) const;
+  const HGlobals::Decl* declaredDiscipline(uint32_t tok);
+  void checkNodesetList(NodeId n, const HGlobals::Decl* d);
+  void netDecl(NodeId n);
+  void disciplineNet(NodeId name, uint32_t net, const HGlobals::Decl* d, std::optional<HDim>& range);
+  void wireDecl(NodeId n);
+  bool analogOnly() const;
+  void finishNets();
+  void checkPort(const HNet& net);
 
   // ---- parameters.cpp ----
   // Parameters of a named block or an analog function (LRM 3.4, A.2.8): constants of that scope.
   ScratchVec<HExprId> localConsts_;                               // by Entity::index
   std::map<std::pair<uint32_t, uint32_t>, Entity> blockMembers_;  // (block, name) -> entity, for `block.name`
-  bool localGroup_ = false;                                       // paramDecl: the group is `localparam`
-  bool localOn_ = true;  // ... of a block or an analog function, which `localBlock_` names
-  size_t localMark_ = SIZE_MAX;
-  Symbol localBlock_;
-  bool localIsBlock_ = false;
-  uint32_t rangeWidth_ = 0;   // paramDecl: the group's `[msb:lsb]` width (0: none)
-  bool rangeSigned_ = false;  // ... and `signed`
-  bool paramInit_ = false;    // paramDecl: converting a parameter's default
-  bool paramDecl_ = false;    // a parameter's default or range: the set-up code computes it again
+  struct ParamForm {                                              // what a parameter group says of each of its names
+    TK type = TK::Eof;                                            // `real`, `integer` or `string`; Eof: none given
+    uint32_t rangeWidth = 0;                                      // of `[msb:lsb]`; 0: none
+    bool isSigned = false;
+    bool local = false;      // no card or instance sets it
+    size_t mark = SIZE_MAX;  // the scope of a block or an analog function; SIZE_MAX: the module
+    Symbol block = {};       // the block, if it has a name
+  };
+  bool paramDecl_ = false;  // reading a parameter's default or range: the set-up code computes it again
+  bool paramInit_ = false;  // ... of a parameter of the module
   uint32_t geometryParam(std::string_view name) const;
   uint32_t declareGeometryParam(std::string_view name, NodeId where);
   void aliasDecl(NodeId n);
   void localParamGroup(NodeId g, size_t mark, Symbol block);
-  void paramDecl(NodeId n, TK typeTok);
-  void declareParam(NodeId n, TK typeTok);
-  void valueRanges(HParam& p, const ScratchVec<NodeId>& clauses, Ctx& c);
+  void paramGroup(NodeId n);
+  bool paramQualifier(NodeId n, ParamForm& form);
+  void localConstant(NodeId n, const ParamForm& form);
+  void declareParam(NodeId n, const ParamForm& form);
+  void paramSpec(NodeId spec, HParam& p, ScratchVec<NodeId>& clauses);
+  void arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& form, ScratchVec<ConstValue>& elements);
+  void scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm& form);
+  HExprId rangedDefault(HParam& p, HExprId init, const ParamForm& form);
+  void checkDefault(const HParam& p, const ParamDeclView& v, std::span<const ConstValue> values);
+  void valueRanges(HParam& p, const ScratchVec<NodeId>& clauses);
+  void intervalClause(HParam& p, NodeId clause, bool exclude);
+  void stringSetClause(HParam& p, NodeId set, bool exclude);
+  void excludedValue(HParam& p, NodeId what);
   void shapedBy(HExprId e);
 
   // ---- functions.cpp ----
   IdSet recursiveCalls_;  // calls (their tokens) refused by itemOrder
   void functionDecl(NodeId n);
+  void digitalFunction(std::span<const uint32_t> parts);
+  void formals(NodeId decl, uint32_t fi, size_t mark);
+  void functionItem(NodeId n, uint32_t fi, size_t mark);
+  void checkFormals(uint32_t fi);
+  enum class Assigned : uint8_t { Never, Sometimes, Always };
+  bool outputs(HExprId e, uint32_t var) const;
+  Assigned assignedBy(HStmtId s, uint32_t var) const;
+  void flagAssignments(HStmtId s, uint32_t var, uint32_t flag);
+  bool isVariable(HExprId e, const char* rule, const HFunction& f);
+  HExprId scalarActual(NodeId an, const HVar& formal, bool input, const std::string& what, const HFunction& f, Ctx& c);
   HExprId userCall(NodeId n, uint32_t fi, Ctx& c);
-  void itemOrder(std::span<const uint32_t> items, ScratchVec<uint32_t>& order);
+  void itemOrder(ScratchVec<uint32_t>& order);
 
   // ---- expressions.cpp ----
   HExprId add(HOp op, Type t, uint32_t a, uint32_t b, NodeId n);
@@ -300,15 +392,29 @@ class Analyzer {
   HExprId toReal(HExprId e);
   HExprId toInt(HExprId e);
   HExprId toType(HExprId e, Type t);
+  HExprId unaryExpr(NodeId n, Ctx& c);
+  HExprId ternaryExpr(NodeId n, Ctx& c);
+  HExprId basedNumber(NodeId n, Ctx& c);
+  HExprId elementExpr(NodeId n, Ctx& c);
+  HExprId partExpr(NodeId n, Ctx& c);
   HExprId reductionExpr(NodeId n, Ctx& c);
-  HExprId operand(NodeId n, Ctx& c);
+  HExprId operand(NodeId n, Ctx& c) {
+    n = unwrap(n);
+    const NodeKind k = ast_.kind(n);
+    const bool mayBeWide = k == NodeKind::Concat || k == NodeKind::Replicate || k == NodeKind::SizedLit;
+    return mayBeWide ? wideOperand(n, c) : expr(n, c);
+  }
+  HExprId wideOperand(NodeId n, Ctx& c);
   HExprId requireInt(HExprId e);
   HExprId select(HExprId cond, HExprId a, HExprId b, Type t, NodeId n);
-  HExprId call1(Builtin b, HExprId arg, Type t, NodeId n);
   HExprId derivedBinary(TK tok, HExprId l, HExprId r, NodeId n);
   HExprId binaryExpr(NodeId n, Ctx& c);
+  HExprId stringComparison(HOp op, HExprId l, HExprId r, NodeId n);
+  HExprId shiftOrCaseEquality(NodeId n, TK tok, Ctx& c);
   bool powDomainOk(HExprId l, HExprId r, NodeId n, const char* name);
   bool mathDomainOk(Builtin b, const ScratchVec<uint32_t>& ids, NodeId n);
+  HExprId notAValue(NodeId n, const char* kind, const char* label, const std::string& help = {});
+  HExprId undeclaredName(NodeId n, const Ctx& c);
   HExprId identExpr(NodeId n, Ctx& c, const Entity* named = nullptr);
   std::optional<ConstValue> quietConst(HExprId e);
 
@@ -389,6 +495,9 @@ class Analyzer {
   bool actsWhenEvaluated(HExprId e) const;
   void concatError(NodeId n, const std::string& what, const char* label);
   bool catItems(NodeId n, Ctx& c, ScratchVec<CatItem>& out);
+  bool replicated(NodeId n, Ctx& c, ScratchVec<CatItem>& out);
+  bool repeatedString(const ScratchVec<CatItem>& items, HExprId count, NodeId n, ScratchVec<CatItem>& out);
+  bool copiedOnce(const ScratchVec<CatItem>& items, uint64_t k, NodeId n, const Ctx& c, ScratchVec<CatItem>& out);
   HExprId stringCat(const ScratchVec<CatItem>& items, NodeId n);
   HExprId joinBits(const ScratchVec<Bits>& parts, uint64_t total, NodeId n);
   HExprId concatExpr(NodeId n, Ctx& c, Planes* four = nullptr);
@@ -423,7 +532,18 @@ class Analyzer {
   uint32_t mixedWidthArg(std::span<const uint32_t> args, Ctx& c);
   HExprId mixedValue(NodeId n, Ctx& c);
   HExprId cellElement(uint32_t var, HExprId index, NodeId n);
+  struct MixedCells {  // the variables that hold a discrete vector for analog code: pairs of planes, 31 bits each
+    NodeId node;
+    HExprId width;  // of the vector
+    ScratchVec<uint32_t> cells;
+    ScratchVec<HExprId> word;  // the indices of a word of an array
+    bool pieces = false;       // one pair of arrays, with a dimension for the pieces of 31 bits
+  };
   HExprId mixedBits(NodeId n, bool isWord, Ctx& c0);
+  HExprId guardWord(MixedCells& m);
+  HExprId mixedCell(const MixedCells& m, size_t k, HExprId piece);
+  std::pair<HExprId, HExprId> cellBits(const MixedCells& m, HExprId low, uint32_t bits);
+  std::pair<HExprId, HExprId> gatheredBits(const MixedCells& m, HExprId low, uint32_t bits);
   bool wildcardLabel(NodeId n, bool casex, uint64_t& care, uint64_t& value);
   HExprId maskConst(uint64_t bits, HExprId like, NodeId n);
 
@@ -446,11 +566,19 @@ class Analyzer {
   bool isPattern(NodeId n) const;
   void arrayError(NodeId n, const std::string& what, const char* label);
   ArrayVal arrayValue(NodeId n, Ctx& c);
+  ArrayVal patternValue(NodeId n, Ctx& c);
+  ArrayVal repeatedPattern(NodeId n, Ctx& c);
+  bool arrayReadable(uint32_t var, uint32_t tok, NodeId n, const Ctx& c);
+  bool namedArray(NodeId n, const Ctx& c, ArrayVal& out);
+  bool constBounds(NodeId select, HDim& out);
+  bool partSelect(NodeId n, const Ctx& c, ArrayVal& out);
+  bool arraySlice(NodeId n, Ctx& c, ArrayVal& out);
   HExprId cellIndexExpr(const HVar& v, uint32_t k, NodeId n);
   bool fitArray(ArrayVal& a, Type t, const ScratchVec<uint32_t>& shape, NodeId where, const std::string& what);
   HExprId flatIndex(const std::vector<HDim>& dims, const ScratchVec<HExprId>& idx, NodeId n);
   NodeId indexChain(NodeId n, ScratchVec<NodeId>& idx);
   bool rankOk(size_t want, size_t got, NodeId n, Symbol name, const char* what);
+  HExprId arrayIndex(NodeId n, const char* what, Symbol name, Ctx& c);
   HExprId varElement(NodeId n, uint32_t var, const ScratchVec<NodeId>& idxNodes, Ctx& c);
   bool sliceCells(NodeId n, uint32_t var, const ScratchVec<NodeId>& idxNodes, Ctx& c, ScratchVec<HExprId>& cells,
                   ScratchVec<uint32_t>& shape);
@@ -464,20 +592,50 @@ class Analyzer {
   IdSet ziZeroTau_;  // zi_* calls with an explicit transition time of 0
   HExprId userSystf(NodeId n, const vpi::AnalogSystfFound& u, Ctx& c, bool asTask,
                     ScratchVec<uint32_t>* outs = nullptr);
+  HExprId misusedSystf(NodeId n, bool asTask, const char* why);
+  vpi::AnalogSiteArg systfArg(NodeId an, HExprId e);
   static bool standardSystfName(std::string_view name);
   HExprId unregisteredSystf(NodeId n, Ctx& c, bool asTask);
   HExprId bitsCall(NodeId n, bool toBits, Ctx& c);
   HExprId callExpr(NodeId n, Ctx& c);
+  std::optional<HExprId> calledEntity(NodeId n, const Entity& e, Ctx& c);
+  HExprId unknownFunction(NodeId n, std::string_view name, bool otherLanguage, const Ctx& c);
+  struct BuiltinCall {
+    NodeId node;
+    Builtin b;
+    std::span<const uint32_t> args;  // as written
+    ScratchVec<uint32_t> ids = {};   // their expressions; an invalid one: a null argument, or a vector
+    std::optional<std::array<ArrayVal, 2>> vectors = {};  // arguments 1 and 2 of a filter
+    bool has(size_t k) const { return k < ids.size() && HExprId(ids[k]).valid(); }
+    bool omitted(size_t k) const {
+      return k < ids.size() && !HExprId(ids[k]).valid() && !(k - 1 < 2 && vectors && (*vectors)[k - 1].ok);
+    }
+  };
+  void wrongCount(NodeId call, std::string_view name, size_t least, size_t most, size_t got);
+  HExprId wrongType(NodeId at, std::string_view wanted, HExprId got, const std::string& label = {});
   HExprId builtinArg(Builtin b, size_t index, NodeId an, Ctx& c);
-  bool systemFunctionArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call,
-                            Ctx& c);
+  HExprId seedArg(Builtin b, NodeId an, Ctx& c);
+  HExprId toleranceArg(Builtin b, NodeId an, Ctx& c);
+  DiagSpan spanOf(const BuiltinCall& call, size_t arg) const;
+  bool argError(const BuiltinCall& call, size_t arg, std::string_view name, const std::string& rule);
+  std::optional<double> constArg(const BuiltinCall& call, size_t arg);
+  bool systemFunctionArgsOk(const BuiltinCall& call, const Ctx& c);
+  bool limitArgsOk(const BuiltinCall& call, std::optional<std::string_view> function);
+  bool scanFormatOk(NodeId at, std::string_view format);
   HExprId aliasCall(NodeId n, Builtin b, Ctx& c);
   HExprId simprobeCall(NodeId n, Ctx& c);
-  bool randomArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> args, const Ctx& c);
+  bool randomArgsOk(const BuiltinCall& call, const Ctx& c);
   HExprId limitUserFunction(NodeId n, uint32_t fi, Ctx& c);
   HExprId clog2Call(NodeId n, Ctx& c);
+  HExprId idtUnknown(HExprId x, NodeId n);
+  InternId idtDiscipline() const;
+  std::optional<HExprId> specialCall(NodeId n, Builtin b, Ctx& c);
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c);
-  HExprId builtinCallInner(NodeId n, Builtin b, Ctx& c);
+  bool callArguments(BuiltinCall& call, const Ctx& c);
+  bool argumentsOk(const BuiltinCall& call, const Ctx& c);
+  bool builtinAllowed(const BuiltinCall& call, const Ctx& c);
+  bool evaluatedAlways(const BuiltinCall& call, const Ctx& c);
+  HExprId builtinResult(BuiltinCall& call);
 
   // ---- analog_operators.cpp ----
   // The conditions that hold as long as their variables keep parameter values (LRM 4.5.15): decided
@@ -504,22 +662,37 @@ class Analyzer {
   void conditionedBy(HExprId cond, uint32_t condTok, Ctx& arms);
   void checkProvisional();
   void applyDefaultTransition(ScratchVec<uint32_t>& ids, uint32_t tok, NodeId n);
-  bool operatorArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call);
-  static bool isFilter(Builtin b);
-  static bool isZiFilter(Builtin b);
-  bool filterArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> nodes,
-                    const ArrayVal (&vecs)[2], const bool (&vecNull)[2], NodeId call);
+  bool argMissing(const BuiltinCall& call, size_t arg, const std::string& name, const char* why);
+  bool operatorArgsOk(const BuiltinCall& call);
+  static constexpr bool isZiFilter(Builtin b) {
+    return b == Builtin::ZiZp || b == Builtin::ZiZd || b == Builtin::ZiNp || b == Builtin::ZiNd;
+  }
+  static constexpr bool isFilter(Builtin b) {
+    return isZiFilter(b) || b == Builtin::LaplaceZp || b == Builtin::LaplaceZd || b == Builtin::LaplaceNp ||
+           b == Builtin::LaplaceNd;
+  }
+  bool filterVector(BuiltinCall& call, size_t arg, Ctx& c);
+  bool filterArgsOk(const BuiltinCall& call);
+  ScratchVec<std::optional<double>> constValues(const ScratchVec<HExprId>& elems);
+  bool rootsOk(const BuiltinCall& call, size_t arg, const char* name);
+  bool denominatorOk(const BuiltinCall& call);
+  HExprId filterCall(const BuiltinCall& call);
 
   // ---- tables.cpp ----
-  // EXTEND(builtin): context rules of a new class of built-in go here.
-  // $table_model(inputs..., source, [control]) (LRM 9.21). The source is a file name (a
-  // string) or N + 1 or more arrays (variables, parameters or assignment patterns). The
-  // call carries (N, mode, M, inputs..., file | (length, elements...) per array, control);
-  // src/sim/table_model.cpp says what it does.
-  void tableError(NodeId n, const std::string& what) { c_.diags.report(DiagId::SemaTableModel, span(n)).arg(what); }
+  struct TableSource {  // the data of a $table_model
+    bool file = false;
+    std::string name;            // of the file, if it is a literal
+    ScratchVec<HExprId> values;  // the file name, or (length, elements...) per array
+    size_t columns = 0;          // of arrays
+  };
+  HExprId tableError(NodeId call, NodeId at, const std::string& what);
   bool isArrayArg(NodeId an);
   HExprId tableModelCall(NodeId n, Ctx& c);
+  bool tableArrays(NodeId n, std::span<const uint32_t> args, size_t& next, TableSource& source, Ctx& c);
+  ArrayVal tableArray(NodeId n, Ctx& c);
+  size_t fileColumns(const std::string& name) const;
   HExprId noiseTableCall(NodeId n, Builtin b, Ctx& c);
+  bool noiseTable(NodeId call, NodeId input, Builtin b, ScratchVec<HExprId>& out, Ctx& c);
 
   // ---- access.cpp ----
   struct BranchUse {
@@ -529,9 +702,23 @@ class Analyzer {
   ScratchVec<BranchUse> directPairs_, indirectPairs_;  // of contributions, of indirect assignments
   IdSet targetExprs_;                                  // access expressions that are contribution targets, not reads
   size_t flowTargets_ = 0;                             // ... that are flows
+  struct Terminals {                                   // of a branch that is accessed: nets
+    uint32_t pos = kNone32, neg = kNone32;
+    uint32_t branch = kNone32;  // the named branch
+    bool port = false;          // I(<p>)
+    void ofBranch(const HBranch& b, uint32_t index) { *this = {b.pos.v, b.neg.v, index, b.port}; }
+  };
   bool natureAttribute(NodeId n, HExprId& out);
+  InternId attributedDiscipline(NodeId n, NodeId base, const std::string& attr);
+  NodeId declaredAttribute(Symbol discipline, TK which, Symbol nature, std::string_view attr) const;
+  Symbol parentNature(NodeId parent) const;
   bool looksLikeAccess(NodeId n, Symbol callee);
   HExprId accessExpr(NodeId n, Ctx& c);
+  bool accessAllowed(NodeId n, const Ctx& c);
+  bool terminalsOf(NodeId call, Terminals& t);
+  bool namedTerminal(NodeId arg, NodeId call, bool only, uint32_t& end, Terminals& t, bool& understood);
+  uint32_t rootedNet(NodeId member) const;
+  bool terminalsOk(NodeId n, const Terminals& t);
   bool tiedToGround(HExprId access) const;
   bool isProbe(HExprId e) const;
   void addTarget(HExprId e);
@@ -543,18 +730,30 @@ class Analyzer {
   std::vector<uint32_t> namedEvents_;  // the hidden variables of the named events (LRM 5.10.4)
   std::vector<uint32_t> newEvents_;    // ... those no analog block clears yet
   size_t initialBlocks_ = 0;           // `analog initial` blocks so far
-  HStmtId blockOf(std::initializer_list<uint32_t> ids, NodeId n) { return blockOf(ScratchVec<uint32_t>(ids), n); }
   bool inAnalogInitial(const Ctx& c, DiagSpan at, const std::string& what);
   HStmtId stmt(NodeId n, Ctx& c);
   HStmtId stmtInner(NodeId n, Ctx& c);
+  HStmtId blockStmt(NodeId n, Ctx& c);
+  void blockVariables(NodeId decl, size_t mark, Symbol block, Ctx& c, ScratchVec<uint32_t>& stmts);
+  HStmtId ifStmt(NodeId n, Ctx& c);
+  HStmtId contribution(NodeId n, Ctx& c);
+  HExprId branchTarget(NodeId n, Ctx& c);
   HStmtId indirectStmt(NodeId n, Ctx& c);
-  HStmtId blockOf(const ScratchVec<uint32_t>& ids, NodeId n);
   HExprId equal(HExprId a, HExprId b, NodeId n);
   HStmtId analogEvent(NodeId n, Ctx& c);
+  bool eventAllowed(NodeId n, const Ctx& c);
+  HExprId eventTerm(NodeId n, const Ctx& c);
   HStmtId assignStmt(NodeId n, Ctx& c);
+  HStmtId variableAssign(NodeId n, uint32_t var, NodeId base, const ScratchVec<NodeId>& indices, Ctx& c);
+  HStmtId wholeArrayAssign(NodeId n, uint32_t var, Ctx& c);
+  HStmtId sliceAssign(NodeId n, uint32_t var, const ScratchVec<NodeId>& indices, Ctx& c);
+  HStmtId bitAssign(NodeId n, uint32_t var, HExprId index, HExprId value, Ctx& c);
+  HStmtId signalAssign(NodeId n, uint32_t net, HExprId value, bool nonBlocking);
   void process(ProcessKind kind, NodeId n, NodeId body, NodeId events);
   HStmtId eventTrigger(NodeId n, Ctx& c);
   void analogInitial(NodeId n);
+  void continuousAssign(NodeId n);
+  void eventDecl(NodeId n);
 
   // ---- control.cpp ----
   struct JumpTarget {
@@ -578,11 +777,31 @@ class Analyzer {
   HExprId anyFlag(const ScratchVec<uint32_t>& flags, NodeId n);
   ScratchVec<uint32_t> guardSeq(ScratchVec<uint32_t> ids, NodeId n, uint32_t exclude = kNone32);
   HStmtId setFlag(uint32_t flag, int32_t v, NodeId n);
-  ScratchVec<uint32_t> jumpLoop(HExprId cond, HStmtId body, uint32_t step, const JumpTarget& t, NodeId n);
+  struct LoopBody {
+    HStmtId stmt;
+    JumpTarget jumps;  // the flags its `break` and `continue` set
+  };
+  HExprId condition(NodeId n, Ctx& c);
+  LoopBody loopBody(NodeId body, Ctx& inner);
+  HStmtId whileLoop(NodeId n, Ctx& c);
+  HStmtId forLoop(NodeId n, Ctx& c);
+  HStmtId repeatLoop(NodeId n, Ctx& c);
+  ScratchVec<uint32_t> jumpLoop(HExprId cond, const LoopBody& body, uint32_t step, NodeId n);
   HStmtId jumpStmt(NodeId n, Ctx& c);
+  HStmtId jumpError(NodeId n, const char* where, const char* note);
+  HStmtId returnStmt(NodeId n, Ctx& c);
   HStmtId disableStmt(NodeId n, Ctx& c);
   Ctx loopCtx(const Ctx& c, NodeId n);
+  struct CaseSelector {
+    NodeId node;  // the case statement
+    TK keyword;   // `case`, `casex`, `casez`
+    HExprId e;
+    uint32_t temp = 0;  // the hidden variable that holds it
+    bool bad = false;   // it or a label is wrong: reported
+  };
   HStmtId caseStmt(NodeId n, Ctx& c);
+  HExprId caseLabel(NodeId label, CaseSelector& selector, Ctx& c, Ctx& arms);
+  void genvarDecl(NodeId n);
   uint32_t genvarOf(NodeId assign) const;
   bool genvarValue(NodeId n, int64_t& out);
   HStmtId genvarLoop(NodeId n, uint32_t g, Ctx& c);
@@ -600,6 +819,11 @@ class Analyzer {
   };
   ScratchVec<SeedInit> seedInits_;
   HStmtId taskEnable(NodeId n, Ctx& c);
+  bool displayArgs(std::span<const uint32_t> args, ScratchVec<uint32_t>& ids, Ctx& c);
+  HStmtId stringTask(NodeId n, Builtin b, Ctx& c);
+  HStmtId systemTask(NodeId n, SysTask task, Ctx& c);
+  bool taskArgsOk(SysTask task, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> args);
+  bool controlValueOk(SysTask task, HExprId e, NodeId at);
   void insertSeedInits();
   void appendMonitorChecks();
   HExprId displayed(HExprId e);

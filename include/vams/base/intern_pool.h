@@ -17,11 +17,11 @@ class InternPool {
 
   struct NatureKey {
     Symbol name, access, units;
-    InternId abstol;   // interned real
+    InternId abstol;  // interned real
   };
   struct DisciplineKey {
     Symbol name;
-    InternId potential, flow;   // interned natures (invalid when absent)
+    InternId potential, flow;  // interned natures (invalid when absent)
     uint32_t continuous = 1;
   };
   struct Binding {
@@ -46,7 +46,7 @@ class InternPool {
     uint32_t w[2] = {static_cast<uint32_t>(u), static_cast<uint32_t>(u >> 32)};
     return intern(Tag::Real, w, 2);
   }
-  InternId getLong(int64_t v) {   // a Long constant (Type::Long): an integer wider than 32 bits
+  InternId getLong(int64_t v) {  // a Long constant (Type::Long): an integer wider than 32 bits
     uint64_t u = static_cast<uint64_t>(v);
     uint32_t w[2] = {static_cast<uint32_t>(u), static_cast<uint32_t>(u >> 32)};
     return intern(Tag::Long, w, 2);
@@ -116,7 +116,7 @@ class InternPool {
     for (size_t i = h & mask;; i = (i + 1) & mask) {
       uint32_t e = table_[i];
       if (e == 0) {
-        if (frozen_) [[unlikely]] {   // see StringInterner: the task is run again
+        if (frozen_) [[unlikely]] {  // see StringInterner: the task is run again
           ++internMisses;
           return InternId(0);
         }
@@ -147,8 +147,8 @@ class InternPool {
   }
 
   bool frozen_ = false;
-  MultiArray<Tag, uint32_t> items_;   // column 0: tag, column 1: offset into words_
-  std::vector<uint32_t> words_;       // per item: [count, payload words...]
+  MultiArray<Tag, uint32_t> items_;  // column 0: tag, column 1: offset into words_
+  std::vector<uint32_t> words_;      // per item: [count, payload words...]
   std::vector<uint64_t> hashes_;
   std::vector<uint32_t> table_;
 };

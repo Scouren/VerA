@@ -83,6 +83,36 @@ uint32_t HModule::shapeOf(HExprId e) const {
   }
 }
 
+void HModule::eachOutput(HExprId e, const std::function<void(uint32_t)>& f) const {
+  if (!e.valid()) return;
+  const HOp o = op(e);
+  auto variable = [&](HExprId x) {
+    if (x.valid() && (op(x) == HOp::VarRef || op(x) == HOp::VarIndex)) f(a(x));
+  };
+  const uint32_t* args = o == HOp::Call || o == HOp::UserCall || o == HOp::Select ? &extra[b(e)] : nullptr;
+  if (o == HOp::UserCall) {
+    const HFunction& callee = functions[a(e)];
+    uint32_t cell = 1;
+    for (const HFunction::Arg& formal : callee.args)
+      for (uint32_t k = 0; k < vars[formal.var].count; ++k, ++cell)
+        if (formal.dir != PortDir::Input) variable(HExprId(args[cell]));
+  } else if (o == HOp::Call) {
+    for (uint32_t i = 0; i < args[0]; ++i)
+      if (const ArgKind kind = builtinArgKind(static_cast<Builtin>(a(e)), i); isOutput(kind) || kind == ArgKind::Seed)
+        variable(HExprId(args[1 + i]));
+  }
+  if (o == HOp::Call || o == HOp::UserCall) {
+    for (uint32_t i = 0; i < args[0]; ++i) eachOutput(HExprId(args[1 + i]), f);
+  } else if (o == HOp::Select) {
+    for (HExprId x : {HExprId(a(e)), HExprId(args[0]), HExprId(args[1])}) eachOutput(x, f);
+  } else if (o == HOp::VarIndex) {
+    eachOutput(HExprId(b(e)), f);
+  } else if (const HShape shape = info(o).shape; shape == HShape::Unary || shape == HShape::Binary) {
+    eachOutput(HExprId(a(e)), f);
+    if (shape == HShape::Binary) eachOutput(HExprId(b(e)), f);
+  }
+}
+
 bool HParam::allows(const ConstValue& v) const {
   if (v.type == Type::String) {
     auto in = [&](const std::vector<Symbol>& set) {

@@ -1,7 +1,7 @@
 # conf-rest: the entries the audits left open
 
-* **Digital values in analog blocks**: `struct Read` in `src/mixed/split.cpp` says what a read is and what its cells are named;
-  `mixedValue`, `mixedBits`, `planes` in `src/sema/sema.cpp` give the calls it writes (`$mx$known`, `$mx$bit`, `$mx$word`) their
+* **Digital values in analog blocks**: `struct Read` in `src/mixed/splitter.h` (read in `discrete_reads.cpp`) says what a read is and what its cells are named;
+  `mixedValue`, `mixedBits`, `planes` in `src/sema/four_state.cpp` give the calls it writes (`$mx$known`, `$mx$bit`, `$mx$word`) their
   meaning. A value is always two planes; `===` and `case` compare them, every other use is an error with x or z in it. Table 7-1
   is taken literally: a signed vector is read as its bits, sign bit 0; only an `integer` keeps its sign.
 * A digital port without a discipline is digital (F.2.1 step 4.a) and needs a connect rule on a continuous net. The mixed source of
@@ -12,7 +12,7 @@
 * Real `%`: `EOp::Mod` with `EF_Real` operands exists only with `elab::Options::analogMath`; compiled code leaves it to the kernel (`vd_eval`).
 * Concatenations: 33 to 64 bits are a `Long`; more is VA0902 except as the value of an integer variable. An operand of a replication that
   has an effect is evaluated once (1364 5.1.14).
-* **Top-level modules**: `designTops`, `testbenchTop` (`src/hier/flatten.cpp`). A run joins every top into the flat module of the one its testbench
+* **Top-level modules**: `designTops`, `testbenchTop` (`src/hier/design_tops.cpp`). A run joins every top into the flat module of the one its testbench
   lines are of (`Flattener::joinDesign`); the others keep their full path as prefix. In a mixed design the link plan does the same (`joinedTops`).
 * **Left limit**: `Mixed::leftLimit`, `solveAgain`, `restart` (`src/sim/mixed_runner.cpp`). At a digital event the point `kRestart` of the step
   before it is solved with the old values and accepted without output; the event's own time follows as a short step. Waveform filters

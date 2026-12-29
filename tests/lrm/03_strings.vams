@@ -101,3 +101,23 @@ module m; integer k[0:2] = '{1,2}; initial k[0] = 1; endmodule
 module m; integer k[0:1] = '{'{1,2},3}; initial k[0] = 1; endmodule
 //= rej_pattern_scalar reject VA0814 alone -x verilog
 module m; integer k[0:1] = 5; initial k[0] = 1; endmodule
+
+//= string_operators_in_parameters ok -x verilog-a
+//! solve
+// LRM 3.3, Table 3-3, and 3.4: the operators of strings make constant expressions of string parameters.
+module m(p); inout p; electrical p;
+parameter string s = "abc"; parameter integer lt = s < "b", ge = s >= "abc", gt = "abd" > s, le = s <= "ab";
+parameter string f = {s, ".dat"}; parameter string g = {2{s}}; parameter string none = {0{s}};
+parameter integer same = {s, "x"} == "abcx"; localparam integer pick = f > "abc" ? 7 : 8;
+analog begin `S("lt", lt == 1) `S("ge", ge == 1) `S("gt", gt == 1) `S("le", le == 0) `S("concatenation", f == "abc.dat")
+  `S("replication", g == "abcabc") `S("no copy", none == "") `S("compared", same == 1) `S("chosen", pick == 7)
+  V(p) <+ 0.0; end endmodule
+
+//= string_condition_of_parameters ok -x verilog-a
+//! solve
+// LRM 4.5.15: a condition of constants may guard an analog operator, one of strings too.
+module m(p); inout p; electrical p; parameter string s = "ab"; real x;
+analog begin x = 0; if ({s, "c"} == "abc") x = ddt(2.0) + 1; `S("arm", x == 1) V(p) <+ 0.0; end endmodule
+
+//= rej_string_parameter_of_a_number reject VA0308 -x verilog-a
+module m(p); inout p; electrical p; parameter integer n = 1; parameter string f = {"a", n}; analog V(p) <+ 0.0; endmodule

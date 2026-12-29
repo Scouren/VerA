@@ -15,7 +15,7 @@ namespace vams {
 
 struct DiagContext {
   const SourceManager& sm;
-  const TokenStream* tokens = nullptr;   // needed to resolve token spans
+  const TokenStream* tokens = nullptr;  // needed to resolve token spans
 };
 
 enum class ErrorFormat : uint8_t { Human, Json, Short };
@@ -25,8 +25,8 @@ struct RenderOptions {
 };
 
 struct ResolvedSpan {
-  SourceRange range;   // spelling positions in a file
-  SourceLoc origin;    // first token's location as recorded (may be an expansion location)
+  SourceRange range;  // spelling positions in a file
+  SourceLoc origin;   // first token's location as recorded (may be an expansion location)
   bool valid = false;
 };
 ResolvedSpan resolveSpan(const DiagSpan& span, const DiagContext& ctx);
@@ -36,6 +36,7 @@ ResolvedSpan resolveSpan(const DiagSpan& span, const DiagContext& ctx);
 void sortDiagnostics(std::vector<Diagnostic>& ds, const DiagContext& ctx);
 
 void renderDiagnostic(const Diagnostic& d, const DiagContext& ctx, const RenderOptions& options, std::string& out);
-void renderDiagnostics(const std::vector<Diagnostic>& ds, const DiagContext& ctx, const RenderOptions& options, std::string& out);
+void renderDiagnostics(const std::vector<Diagnostic>& ds, const DiagContext& ctx, const RenderOptions& options,
+                       std::string& out);
 
 }  // namespace vams

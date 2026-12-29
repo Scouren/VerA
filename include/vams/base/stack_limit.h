@@ -1,6 +1,6 @@
-// How much stack is left. A recursion of the design's (functions, constant functions) runs on
-// the C++ stack, and how much one level takes depends on the expression the call is in: a
-// limit on the number of calls alone does not keep it inside.
+// The stack of the calling thread. The recursions of the compiler (the parser, the walks over its
+// trees) and of a design (functions, constant functions) run on it, and how much one level takes
+// depends on the expression it is in: a limit on the number of levels alone does not keep them inside.
 #pragma once
 #include <pthread.h>
 
@@ -8,22 +8,27 @@
 
 namespace vams {
 
+struct Stack {
+  const char* low = nullptr;
+  size_t size = 0;  // 0 where the system does not say
+};
+inline Stack threadStack() {
+  Stack s;
+  pthread_attr_t attr;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+    void* base = nullptr;
+    size_t size = 0;
+    if (pthread_attr_getstack(&attr, &base, &size) == 0) s = {static_cast<const char*>(base), size};
+    pthread_attr_destroy(&attr);
+  }
+  return s;
+}
+
 // Whether less than an eighth of this thread's stack is left (64 MB of the 512 that everything
-// here runs on: enough for the deepest expression the parser takes). False where the system
-// does not say how large the stack is.
+// here runs on: enough for the deepest expression the parser takes).
 inline bool stackNearlyGone() {
-  static thread_local const char* const low = [] {
-    const char* limit = nullptr;
-    pthread_attr_t attr;
-    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-      void* base = nullptr;
-      size_t size = 0;
-      if (pthread_attr_getstack(&attr, &base, &size) == 0) limit = static_cast<const char*>(base) + size / 8;
-      pthread_attr_destroy(&attr);
-    }
-    return limit;
-  }();
-  return static_cast<const char*>(__builtin_frame_address(0)) < low;
+  static thread_local const Stack stack = threadStack();
+  return static_cast<const char*>(__builtin_frame_address(0)) < stack.low + stack.size / 8;
 }
 
 }  // namespace vams

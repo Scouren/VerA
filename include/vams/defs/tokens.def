@@ -6,7 +6,7 @@
 // TOKEN(Name, "description")              tokens whose spelling varies
 // PUNCT(Name, "spelling")                 fixed spelling; longest match wins
 // KEYWORD(Name, "spelling", LangMask)     reserved word in the languages of LangMask
-// DIRECTIVE(Name, "spelling", Implemented) compiler directive (after a backtick)
+// DIRECTIVE(Name, "spelling")            compiler directive (after a backtick)
 #ifndef TOKEN
 #define TOKEN(name, desc)
 #endif
@@ -17,7 +17,7 @@
 #define KEYWORD(name, spelling, langs)
 #endif
 #ifndef DIRECTIVE
-#define DIRECTIVE(name, spelling, implemented)
+#define DIRECTIVE(name, spelling)
 #endif
 
 TOKEN(Eof,              "end of file")
@@ -29,6 +29,7 @@ TOKEN(IntLiteral,       "integer literal")
 TOKEN(RealLiteral,      "real literal")      // includes SI scale factors: 1k, 2.5u, 10f
 TOKEN(StringLiteral,    "string literal")
 TOKEN(BasedLiteral,     "based literal")     // 'b1010, 'sd9, 'h x_F: base and digits; a size is the IntLiteral before it
+TOKEN(NumberBase,       "number base")       // 'h whose digits are not beside it: the preprocessor joins them to a BasedLiteral
 TOKEN(UdpSymbol,        "UDP table symbol")  // one character of a `table` ... `endtable` row (1364-2005 8.1.6)
 
 PUNCT(LParen,   "(")
@@ -214,7 +215,7 @@ KEYWORD(Vectored,            "vectored",            lang::All)
 KEYWORD(Wait,                "wait",                lang::All)
 KEYWORD(Wand,                "wand",                lang::All)
 KEYWORD(Weak0,               "weak0",               lang::All)
-KEYWORD(Wor,               "wor",                 lang::All)
+KEYWORD(Wor,                 "wor",                 lang::All)
 KEYWORD(Weak1,               "weak1",               lang::All)
 KEYWORD(Xnor,                "xnor",                lang::All)
 KEYWORD(Xor,                 "xor",                 lang::All)
@@ -246,41 +247,41 @@ KEYWORD(Endparamset,     "endparamset",     lang::Analog)
 KEYWORD(Connectmodule,   "connectmodule",   lang::Analog)
 KEYWORD(Connectrules,    "connectrules",    lang::Analog)
 KEYWORD(Endconnectrules, "endconnectrules", lang::Analog)
-// Connect rules (LRM 7.7; owned by the mixed-signal track, docs/notes/mixed.md).
+// Connect rules (LRM 7.7).
 KEYWORD(Connect,         "connect",         lang::Analog)
 KEYWORD(Resolveto,       "resolveto",       lang::Analog)
 KEYWORD(Merged,          "merged",          lang::Analog)
 KEYWORD(Split,           "split",           lang::Analog)
 KEYWORD(DriverUpdate,    "driver_update",   lang::Analog)   // LRM 9.22.5: @(driver_update s) in a connect module
 
-DIRECTIVE(Define,            "define",             true)
-DIRECTIVE(Undef,             "undef",              true)
-DIRECTIVE(Ifdef,             "ifdef",              true)
-DIRECTIVE(Ifndef,            "ifndef",             true)
-DIRECTIVE(Else,              "else",               true)
-DIRECTIVE(Elsif,             "elsif",              true)
-DIRECTIVE(Endif,             "endif",              true)
-DIRECTIVE(Include,           "include",            true)
-DIRECTIVE(BeginKeywords,     "begin_keywords",     true)
-DIRECTIVE(EndKeywords,       "end_keywords",       true)
-DIRECTIVE(Timescale,         "timescale",          true)
-DIRECTIVE(Resetall,          "resetall",           true)
-DIRECTIVE(DefaultDiscipline, "default_discipline", true)
-DIRECTIVE(DefaultTransition, "default_transition", true)
-DIRECTIVE(DefaultNettype,    "default_nettype",    true)
-DIRECTIVE(Celldefine,        "celldefine",         true)
-DIRECTIVE(Endcelldefine,     "endcelldefine",      true)
-DIRECTIVE(Line,              "line",               true)
-DIRECTIVE(Pragma,            "pragma",             true)
-DIRECTIVE(UnconnectedDrive,  "unconnected_drive",  true)
-DIRECTIVE(NounconnectedDrive,"nounconnected_drive",true)
+DIRECTIVE(Define,            "define")
+DIRECTIVE(Undef,             "undef")
+DIRECTIVE(Ifdef,             "ifdef")
+DIRECTIVE(Ifndef,            "ifndef")
+DIRECTIVE(Else,              "else")
+DIRECTIVE(Elsif,             "elsif")
+DIRECTIVE(Endif,             "endif")
+DIRECTIVE(Include,           "include")
+DIRECTIVE(BeginKeywords,     "begin_keywords")
+DIRECTIVE(EndKeywords,       "end_keywords")
+DIRECTIVE(Timescale,         "timescale")
+DIRECTIVE(Resetall,          "resetall")
+DIRECTIVE(DefaultDiscipline, "default_discipline")
+DIRECTIVE(DefaultTransition, "default_transition")
+DIRECTIVE(DefaultNettype,    "default_nettype")
+DIRECTIVE(Celldefine,        "celldefine")
+DIRECTIVE(Endcelldefine,     "endcelldefine")
+DIRECTIVE(Line,              "line")
+DIRECTIVE(Pragma,            "pragma")
+DIRECTIVE(UnconnectedDrive,  "unconnected_drive")
+DIRECTIVE(NounconnectedDrive,"nounconnected_drive")
 // IEEE 1364-2005 Annex D (informative)
-DIRECTIVE(DefaultDecayTime,  "default_decay_time", true)
-DIRECTIVE(DefaultTriregStrength, "default_trireg_strength", true)
-DIRECTIVE(DelayModePath,     "delay_mode_path",    true)
-DIRECTIVE(DelayModeDistributed, "delay_mode_distributed", true)
-DIRECTIVE(DelayModeUnit,     "delay_mode_unit",    true)
-DIRECTIVE(DelayModeZero,     "delay_mode_zero",    true)
+DIRECTIVE(DefaultDecayTime,  "default_decay_time")
+DIRECTIVE(DefaultTriregStrength, "default_trireg_strength")
+DIRECTIVE(DelayModePath,     "delay_mode_path")
+DIRECTIVE(DelayModeDistributed, "delay_mode_distributed")
+DIRECTIVE(DelayModeUnit,     "delay_mode_unit")
+DIRECTIVE(DelayModeZero,     "delay_mode_zero")
 
 #undef TOKEN
 #undef PUNCT

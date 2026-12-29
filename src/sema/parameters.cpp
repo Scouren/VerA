@@ -22,9 +22,8 @@ uint32_t Analyzer::declareGeometryParam(std::string_view name, NodeId where) {
   p.rangeNode = where;
   bool flip = name == "$hflip" || name == "$vflip";
   double v = flip ? 1.0 : 0.0;
-  p.init = add(HOp::Const, Type::Real, c_.pool.getReal(v).v, 0, where);
+  p.init = realImm(v, where);
   p.value = ConstValue::real(v);
-  p.values.push_back(p.value);
   // Table 9-29: 0 <= $angle < 360; a flip is +1 or -1.
   if (name == "$angle") p.ranges.push_back(HValueRange{false, HRange{true, 0.0, 360.0, true, false}});
   if (flip) {
@@ -93,294 +92,343 @@ void Analyzer::aliasDecl(NodeId n) {
     m_.aliases.push_back(al);
 }
 
+// The type that `real`, `integer` or `string` says.
+static Type typeOf(TK keyword) {
+  return keyword == TK::KwReal ? Type::Real : keyword == TK::KwInteger ? Type::Integer : Type::String;
+}
+
+// `parameter real a = 1, b = 2;`, `localparam`, `parameter [7:0] p` at module level: a type qualifier applies to every
+// name of the group. A specparam is a constant of the module (IEEE 1364 4.10.3).
+void Analyzer::paramGroup(NodeId n) {
+  const TK keyword = c_.ts.kind(ast_.mainToken(n));
+  if (keyword == TK::KwSpecparam && c_.language != Language::VerilogAMS) return unimplemented(n);
+  ParamForm form;
+  form.local = keyword == TK::KwLocalparam || keyword == TK::KwSpecparam;
+  for (uint32_t child : ast_.list(n)) {
+    if (ast_.kind(NodeId(child)) == NodeKind::ParamDecl)
+      declareParam(NodeId(child), form);
+    else if (!paramQualifier(NodeId(child), form))
+      unimplemented(NodeId(child));
+  }
+}
+
 // Parameters of a named block or an analog function (LRM 3.4, A.2.8 block_item_declaration): constants of that scope,
 // not parameters of the module (no card or instance sets them). `block` names the block, for `block.name` from
 // outside it.
-void Analyzer::localParamGroup(NodeId g, size_t mark, Symbol block) {
-  if (c_.ts.kind(ast_.mainToken(g)) == TK::KwSpecparam) {
-    unimplemented(g);
-    return;
-  }
-  TK typeTok = TK::Eof;
-  for (uint32_t pc : ast_.list(g)) {
-    NodeId pn(pc);
-    if (ast_.kind(pn) == NodeKind::Modifier) {
-      TK k = c_.ts.kind(ast_.mainToken(pn));
-      if (k == TK::KwReal || k == TK::KwInteger || k == TK::KwString)
-        typeTok = k;
-      else if (k == TK::KwTime || k == TK::KwRealtime)
-        typeTok = k == TK::KwTime ? TK::KwInteger : TK::KwReal;
+void Analyzer::localParamGroup(NodeId n, size_t mark, Symbol block) {
+  if (c_.ts.kind(ast_.mainToken(n)) == TK::KwSpecparam) return unimplemented(n);
+  ParamForm form;
+  form.local = true;
+  form.mark = mark;
+  form.block = block;
+  for (uint32_t child : ast_.list(n)) {
+    const NodeId pn(child);
+    if (ast_.kind(pn) == NodeKind::ParamDecl) {
+      if (ParamDeclView{ast_, pn}
+              .hasRange())  // value ranges, dimensions: a localparam of the module, named `block.name`
+        declareParam(pn, form);
       else
-        unimplemented(pn);
-      continue;
-    }
-    if (ast_.kind(pn) != NodeKind::ParamDecl) {
+        localConstant(pn, form);
+    } else if (ast_.kind(pn) != NodeKind::Modifier || !paramQualifier(pn, form) || form.isSigned) {
       unimplemented(pn);
-      continue;
     }
-    ParamDeclView v{ast_, pn};
-    if (v.hasRange()) {  // value ranges, dimensions: a localparam of the module, named `block.name`
-      localMark_ = mark;
-      localBlock_ = block.valid() ? block : !m_.functions.empty() ? m_.functions.back().name : m_.name;
-      localIsBlock_ = block.valid();
-      std::swap(localGroup_, localOn_);
-      paramDecl(pn, typeTok);
-      std::swap(localGroup_, localOn_);
-      localMark_ = SIZE_MAX;
-      continue;
-    }
-    Ctx cc;
-    cc.mode = Ctx::Constant;
-    HExprId init = expr(v.init(), cc);
-    Type t = typeTok == TK::KwReal      ? Type::Real
-             : typeTok == TK::KwInteger ? Type::Integer
-             : typeTok == TK::KwString  ? Type::String
-                                        : m_.type(init);
-    if (!isError(init)) init = toType(init, t);
-    uint32_t tok = v.nameToken();
-    Entity ent{Entity::Const, static_cast<uint32_t>(localConsts_.size()), tok};
-    localConsts_.push_back(init);
-    declareLocal(sym(tok), ent, mark);
-    if (block.valid()) blockMembers_[{block.v, sym(tok).v}] = ent;
   }
 }
 
-void Analyzer::paramDecl(NodeId n, TK typeTok) {
-  const bool outer = std::exchange(paramDecl_, true);
-  declareParam(n, typeTok);
-  paramDecl_ = outer;
+// A type qualifier of a group; false: none that is understood.
+bool Analyzer::paramQualifier(NodeId n, ParamForm& form) {
+  const bool verilog = c_.language == Language::Verilog;
+  if (ast_.kind(n) == NodeKind::Range) {  // `parameter [7:0] p` (1364 12.2): an integer of the range's width
+    if (verilog || (form.type != TK::Eof && form.type != TK::KwInteger)) return false;
+    int64_t left = 0, right = 0;
+    if (!genvarValue(ast_.lhsNode(n), left) || !genvarValue(ast_.rhsNode(n), right)) return true;  // reported
+    const uint64_t width = HDim{left, right}.size();
+    if (width > 64) return false;  // EXTEND: integers of more than 64 bits
+    form.rangeWidth = static_cast<uint32_t>(width);
+    form.type = TK::KwInteger;
+    return true;
+  }
+  if (ast_.kind(n) != NodeKind::Modifier) return false;
+  switch (const TK k = c_.ts.kind(ast_.mainToken(n))) {
+    case TK::KwReal:
+    case TK::KwInteger:
+    case TK::KwString: form.type = k; return true;
+    case TK::KwTime:  // an integer, and `realtime` a real (1364 4.10.1, 12.2)
+    case TK::KwRealtime: form.type = k == TK::KwTime ? TK::KwInteger : TK::KwReal; return !verilog;
+    case TK::KwSigned:  // `parameter signed p = 5`
+      if (verilog || form.type != TK::Eof) return false;
+      form.type = TK::KwInteger;
+      form.isSigned = true;
+      return true;
+    default: return false;
+  }
 }
 
-void Analyzer::declareParam(NodeId n, TK typeTok) {
-  ParamDeclView v{ast_, n};
-  uint32_t nameTok = v.nameToken();
-  HParam p;
+void Analyzer::localConstant(NodeId n, const ParamForm& form) {
+  const ParamDeclView v{ast_, n};
+  Ctx cc = constantCtx();
+  HExprId init = expr(v.init(), cc);
+  if (!isError(init) && form.type != TK::Eof) init = toType(init, typeOf(form.type));
+  const uint32_t tok = v.nameToken();
+  const Entity constant{Entity::Const, static_cast<uint32_t>(localConsts_.size()), tok};
+  localConsts_.push_back(init);
+  declareLocal(sym(tok), constant, form.mark);
+  if (form.block.valid()) blockMembers_[{form.block.v, sym(tok).v}] = constant;
+}
+
+// One name of a parameter group: `p[0:3] = default from [a:b] exclude c`.
+void Analyzer::declareParam(NodeId n, const ParamForm& form) {
+  const bool ofModule = form.mark == SIZE_MAX;
+  paramDecl_ = true;
+  paramInit_ = ofModule;
+  const ParamDeclView v{ast_, n};
+  const uint32_t nameTok = v.nameToken();
+  const uint32_t index = static_cast<uint32_t>(m_.params.size());
+  HParam& p = m_.params.emplace_back();  // in place: nothing below adds a parameter
   p.name = sym(nameTok);
   p.node = n;
-  Ctx c;
-  c.mode = Ctx::Constant;
-  // What follows the name: dimensions and value-range clauses (a single `from` interval
-  // is the node itself).
+  p.local = form.local;
   ScratchVec<NodeId> clauses;
-  if (v.hasRange()) {
-    NodeId r = v.range();
-    if (ast_.kind(r) == NodeKind::ParamSpec) {
-      for (uint32_t ch : ast_.list(r)) {
-        NodeId cn(ch);
-        if (ast_.kind(cn) == NodeKind::Range) {
-          HDim dim;
-          if (constDim(cn, dim))
-            p.dims.push_back(dim);
-          else
-            p.dims.push_back(HDim{});
-        } else {
-          clauses.push_back(cn);
-        }
-      }
-    } else {
-      clauses.push_back(r);
-    }
+  if (v.hasRange()) paramSpec(v.range(), p, clauses);
+  ScratchVec<ConstValue> elements;  // of an array
+  if (p.isArray())
+    arrayDefault(p, v, form, elements);
+  else
+    scalarDefault(p, v, form);
+  valueRanges(p, clauses);
+  checkDefault(p, v, p.isArray() ? std::span<const ConstValue>(elements) : std::span(&p.value, 1));
+  paramDecl_ = paramInit_ = false;
+
+  const Symbol name = p.name;
+  const Entity entity{Entity::Param, index, nameTok};
+  if (!ofModule) {
+    const Symbol owner = form.block.valid() ? form.block : !m_.functions.empty() ? m_.functions.back().name : m_.name;
+    p.name = c_.strings.intern(str(owner) + "." + str(name));
   }
-  if (p.isArray()) {  // parameter real p[0:3] = '{...} (LRM 3.4.4)
-    if (typeTok == TK::Eof) {
-      c_.diags.report(DiagId::SemaArrayValue, DiagSpan::token(nameTok))
-          .arg("parameter array `" + str(p.name) + "` has no type")
-          .label("an array parameter needs a type")
-          .help("write `parameter real " + str(p.name) + "[...] = '{...};`");
-      p.dims.clear();
-      p.type = Type::Error;
-    } else {
-      p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : Type::String;
-      ArrayVal a = arrayValue(v.init(), c);
-      if (fitArray(a, p.type, shapeOf(p.dims), v.init(), "parameter array `" + str(p.name) + "`")) {
-        p.elems.assign(a.elems.begin(), a.elems.end());
-        for (HExprId e : p.elems) {
-          ConstValue ev;
-          p.values.push_back(constValue(e, ev) ? convertConst(ev, p.type) : ConstValue{});
-        }
-        p.value = p.values.empty() ? ConstValue{} : p.values[0];
-      } else {
-        p.dims.clear();  // poisoned: later uses report nothing more
-        p.type = Type::Error;
-      }
+  paramValues_.push_back(p.value);
+  if (ofModule) {
+    declare(name, entity, "parameter");
+    return;
+  }
+  declareLocal(name, entity, form.mark);
+  if (form.block.valid()) blockMembers_[{form.block.v, name.v}] = entity;
+}
+
+// What follows the name of a parameter: dimensions and value-range clauses (a single `from`
+// interval is the node itself).
+void Analyzer::paramSpec(NodeId spec, HParam& p, ScratchVec<NodeId>& clauses) {
+  if (ast_.kind(spec) != NodeKind::ParamSpec) return clauses.push_back(spec);
+  for (uint32_t child : ast_.list(spec)) {
+    if (ast_.kind(NodeId(child)) != NodeKind::Range) {
+      clauses.push_back(NodeId(child));
+      continue;
     }
+    HDim dim;
+    p.dims.push_back(constDim(NodeId(child), dim) ? dim : HDim{});  // reported: the rank is kept
+  }
+}
+
+// parameter real p[0:3] = '{...} (LRM 3.4.4)
+void Analyzer::arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& form,
+                            ScratchVec<ConstValue>& elements) {
+  p.type = Type::Error;  // poisoned until the value is right: later uses report nothing more
+  if (form.type == TK::Eof) {
+    c_.diags.report(DiagId::SemaArrayValue, DiagSpan::token(v.nameToken()))
+        .arg("parameter array `" + str(p.name) + "` has no type")
+        .label("an array parameter needs a type")
+        .help("write `parameter real " + str(p.name) + "[...] = '{...};`");
+    p.dims.clear();
+    return;
+  }
+  Ctx c = constantCtx();
+  const Type type = typeOf(form.type);
+  ArrayVal a = arrayValue(v.init(), c);
+  if (!fitArray(a, type, shapeOf(p.dims), v.init(), "parameter array `" + str(p.name) + "`")) {
+    p.dims.clear();
+    return;
+  }
+  p.type = type;
+  p.elems.assign(a.elems.begin(), a.elems.end());
+  for (HExprId e : p.elems) {
+    ConstValue value;
+    elements.push_back(constValue(e, value) ? convertConst(value, type) : ConstValue{});
+  }
+  if (!elements.empty()) p.value = elements[0];
+}
+
+void Analyzer::scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm& form) {
+  Ctx c = constantCtx();
+  HExprId init;
+  if (isPattern(unwrap(v.init()))) {
+    arrayValue(v.init(), c);
+    arrayError(v.init(), "parameter `" + str(p.name) + "` is not an array",
+               "an assignment pattern initialises an array parameter `p[left:right]`");
+    init = errorExpr(v.init());
   } else {
-    if (isPattern(unwrap(v.init()))) {
-      arrayValue(v.init(), c);
-      arrayError(v.init(), "parameter `" + str(p.name) + "` is not an array",
-                 "an assignment pattern initialises an array parameter `p[left:right]`");
-    }
-    HExprId init = isPattern(unwrap(v.init())) ? errorExpr(v.init()) : expr(v.init(), c);
-    p.type = typeTok == TK::KwReal      ? Type::Real
-             : typeTok == TK::KwInteger ? Type::Integer
-             : typeTok == TK::KwString
-                 ? Type::String
-                 : (m_.type(init) == Type::Error ? Type::Real : m_.type(init));  // untyped: the default's type
-    if (typeTok == TK::Eof && p.type == Type::String &&
-        c_.language != Language::Verilog) {  // LRM 3.4.1: a string parameter is declared `string`
-      c_.diags.report(DiagId::SemaTypeMismatch, span(v.init()))
-          .arg("a number (an untyped parameter is numeric)")
-          .arg("a string")
-          .help("declare it `parameter string " + str(p.name) + " = ...;`");
-      init = errorExpr(v.init());
-      p.type = Type::Error;
-    }
-    if (p.type != Type::String && !isError(init) &&
-        m_.type(init) == Type::String) {  // LRM 3.4: a string is no value of a numeric parameter
-      c_.diags.report(DiagId::SemaTypeMismatch, span(v.init()))
-          .arg(aType(p.type))
-          .arg("a string")
-          .label("the default of a numeric parameter");
-      init = errorExpr(v.init());
-    }
-    if (rangeWidth_ && p.type == Type::Integer && !isError(init) && m_.type(init) != Type::String) {
-      // A ranged parameter: the value at the range's width (zero- or sign-extended).
-      const uint32_t shape = rangeWidth_ | (rangeSigned_ ? kSignedShape : 0);
-      const HExprId x = m_.type(init) == Type::Real ? toInt(init) : init;
-      const uint32_t own = operandShape(x), context = std::max(widthOf(own), rangeWidth_) | (own & kSignedShape);
-      const HExprId wide = norm(longValue(inContext(x, context)), shape);
-      if (rangeWidth_ > 32) {
-        p.type = Type::Long;
-        init = wide;
-      } else {
-        init = fold(add(HOp::Cvt, Type::Integer, wide.v, 0, m_.nodeOf(init)));
-      }
-      p.longShape = shape;
-      p.ranged = true;
-    }
-    p.init = toType(init, p.type);
-    // A parameter without a type or a range takes the width of its value (IEEE 1364
-    // 12.2): `parameter p = 4'shf;` is 4 bits, so a self-determined use ($clog2, `%s`)
-    // sees 4'hf, not a 32-bit -1.
-    if (typeTok == TK::Eof && !rangeWidth_ && p.type == Type::Integer && !isError(init) &&
-        m_.type(init) == Type::Integer && isSized(init))
-      p.longShape = shapeOf(init);
-    if (p.type == Type::Long && !p.longShape) p.longShape = shapeOf(init);
-    p.local = localGroup_;
-    // A default that divides by zero only through a parameter: an error only if the default
-    // is ever used, which a card or an override may prevent (LRM 4.2.4, 6.3.4); the set-up
-    // computes it then.
-    bool deferred = false;
-    if (!isError(p.init) && usesParam(p.init)) {
-      auto r = evalConst(m_, p.init, paramValues_, c_.pool);
-      deferred = !r && r.error().kind == ConstEvalError::DivByZero;
-    }
-    if (!deferred && constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
-    p.values.push_back(p.value);
+    init = expr(v.init(), c);
   }
-  valueRanges(p, clauses, c);
-  for (size_t k = 0; k < p.values.size(); ++k) {
-    const ConstValue& val = p.values[k];
-    if (val.type == Type::Error || p.allows(val)) continue;
-    if (c_.benchParams && c_.benchParams->count(str(p.name)))
-      break;  // the run gives another value, which it checks (LRM 3.4.2)
-    NodeId where = p.isArray() ? m_.nodeOf(p.elems[k]) : v.init();
+  if (form.type != TK::Eof)
+    p.type = typeOf(form.type);
+  else
+    p.type = isError(init) ? Type::Real : m_.type(init);  // untyped: the default's type
+  if (form.type == TK::Eof && p.type == Type::String && c_.language != Language::Verilog) {  // LRM 3.4.1
+    c_.diags.report(DiagId::SemaTypeMismatch, span(v.init()))
+        .arg("a number (an untyped parameter is numeric)")
+        .arg("a string")
+        .help("declare it `parameter string " + str(p.name) + " = ...;`");
+    init = errorExpr(v.init());
+    p.type = Type::Error;
+  }
+  if (p.type != Type::String && !isError(init) && m_.type(init) == Type::String) {  // LRM 3.4
+    c_.diags.report(DiagId::SemaTypeMismatch, span(v.init()))
+        .arg(aType(p.type))
+        .arg("a string")
+        .label("the default of a numeric parameter");
+    init = errorExpr(v.init());
+  }
+  if (form.rangeWidth != 0 && p.type == Type::Integer && !isError(init) && m_.type(init) != Type::String)
+    init = rangedDefault(p, init, form);
+  // A parameter without a type or a range takes the width of its value (IEEE 1364 12.2): `parameter p = 4'shf;` is
+  // 4 bits, so a self-determined use ($clog2, `%s`) sees 4'hf, not a 32-bit -1.
+  if (form.type == TK::Eof && p.type == Type::Integer && !isError(init) && isSized(init)) p.longShape = shapeOf(init);
+  p.init = toType(init, p.type);
+  if (p.type == Type::Long && !p.longShape) p.longShape = shapeOf(init);
+
+  // A default that divides by zero only through a parameter: an error only if the default is ever used, which a card
+  // or an override may prevent (LRM 4.2.4, 6.3.4); the set-up computes it then.
+  bool deferred = false;
+  if (!isError(p.init) && usesParam(p.init)) {
+    const auto r = evalConst(m_, p.init, paramValues_, c_.pool, c_.strings);
+    deferred = !r && r.error().kind == ConstEvalError::DivByZero;
+  }
+  if (!deferred && constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
+}
+
+// The value of a parameter with a range, at the range's width: an Integer or, beyond 32 bits, a Long.
+HExprId Analyzer::rangedDefault(HParam& p, HExprId init, const ParamForm& form) {
+  p.longShape = form.rangeWidth | (form.isSigned ? kSignedShape : 0);
+  p.ranged = true;
+  const HExprId x = m_.type(init) == Type::Real ? toInt(init) : init;
+  const uint32_t own = operandShape(x), context = std::max(widthOf(own), form.rangeWidth) | (own & kSignedShape);
+  const HExprId value = norm(longValue(inContext(x, context)), p.longShape);
+  if (form.rangeWidth <= 32) return fold(add(HOp::Cvt, Type::Integer, value.v, 0, m_.nodeOf(init)));
+  p.type = Type::Long;
+  return value;
+}
+
+// The default satisfies the value ranges (LRM 3.4.2).
+void Analyzer::checkDefault(const HParam& p, const ParamDeclView& v, std::span<const ConstValue> values) {
+  if (!p.hasConstraints()) return;
+  for (size_t k = 0; k < values.size(); ++k) {
+    const ConstValue& value = values[k];
+    if (value.type == Type::Error || p.allows(value)) continue;
+    if (c_.benchParams && c_.benchParams->contains(str(p.name))) return;  // the run gives another, which it checks
+    const NodeId where = p.isArray() ? m_.nodeOf(p.elems[k]) : v.init();
     c_.diags.report(DiagId::ConstOutOfRange, span(where))
-        .arg(formatConst(val, c_.strings))
+        .arg(formatConst(value, c_.strings))
         .arg(str(p.name))
         .arg(formatRanges(p, c_.strings))
         .label("this default is outside the range")
         .secondary(span(p.rangeNode), "range declared here")
         .note("`(` and `)` exclude the bound, `[` and `]` include it");
-    break;
-  }
-  uint32_t index = static_cast<uint32_t>(m_.params.size());
-  Symbol name = p.name;
-  paramValues_.push_back(p.value);
-  const Entity ent{Entity::Param, index, nameTok};
-  if (localMark_ != SIZE_MAX) {
-    p.name = c_.strings.intern(str(localBlock_) + "." + str(name));
-    p.local = true;
-    m_.params.push_back(std::move(p));
-    declareLocal(name, ent, localMark_);
-    if (localIsBlock_) blockMembers_[{localBlock_.v, name.v}] = ent;
     return;
   }
-  m_.params.push_back(std::move(p));
-  declare(name, ent, "parameter");
 }
 
 // The value-range clauses of a parameter (LRM 3.4.2): intervals and single values for a
 // number, string sets for a string.
-void Analyzer::valueRanges(HParam& p, const ScratchVec<NodeId>& clauses, Ctx& c) {
-  for (NodeId cn : clauses) {
-    if (!p.rangeNode.valid()) p.rangeNode = cn;
-    bool exclude = c_.ts.kind(ast_.mainToken(cn)) == TK::KwExclude;
-    if (ast_.kind(cn) == NodeKind::ParamRange) {
-      ParamRangeView rv{ast_, cn};
-      if (p.type == Type::String) {
-        c_.diags.report(DiagId::SemaValueRange, span(cn))
-            .arg(str(p.name))
-            .arg("an interval does not apply to a string")
-            .label("a string parameter")
-            .help("restrict a string with a set: `from '{\"a\", \"b\"}`");
-        continue;
-      }
-      HExprId lo = toReal(expr(rv.lo(), c)), hi = toReal(expr(rv.hi(), c));
-      ConstValue lov, hiv;
-      if (!constValue(lo, lov) || !constValue(hi, hiv)) continue;
-      HRange r{true, lov.asReal(), hiv.asReal(), rv.loInclusive(), rv.hiInclusive()};
-      if (!usesParam(lo) && !usesParam(hi) && !(r.lo < r.hi)) {
-        c_.diags.report(DiagId::SemaValueRange, span(cn))
-            .arg(str(p.name))
-            .arg("its first bound shall be smaller than the second (LRM 3.4.2)")
-            .label("no interval");
-        continue;
-      }
-      if (usesParam(lo)) r.loExpr = lo;
-      if (usesParam(hi)) r.hiExpr = hi;
-      if (!exclude && !p.range.present) p.range = r;
-      p.ranges.push_back(HValueRange{exclude, r});
-      continue;
+void Analyzer::valueRanges(HParam& p, const ScratchVec<NodeId>& clauses) {
+  for (NodeId clause : clauses) {
+    if (!p.rangeNode.valid()) p.rangeNode = clause;
+    const bool exclude = c_.ts.kind(ast_.mainToken(clause)) == TK::KwExclude;
+    if (ast_.kind(clause) == NodeKind::ParamRange) {
+      intervalClause(p, clause, exclude);
+    } else if (ast_.kind(clause) == NodeKind::ParamValueSet) {
+      const NodeId what = unwrap(ast_.lhsNode(clause));
+      if (isPattern(what))
+        stringSetClause(p, what, exclude);
+      else
+        excludedValue(p, what);
     }
-    if (ast_.kind(cn) != NodeKind::ParamValueSet) continue;
-    NodeId what = unwrap(ast_.lhsNode(cn));
-    if (isPattern(what)) {  // from '{"a", "b"}: strings only (A.2.5)
-      ArrayVal a = arrayValue(what, c);
-      if (!a.ok) continue;
-      bool strings = true;
-      for (HExprId e : a.elems) strings = strings && m_.type(e) == Type::String;
-      if (!strings || a.shape.size() != 1) {
-        c_.diags.report(DiagId::SemaValueRange, span(what))
-            .arg(str(p.name))
-            .arg("a set `'{...}` holds strings only")
-            .label("not a list of strings")
-            .help("restrict a number with an interval: `from [lo:hi]`");
-        continue;
-      }
-      if (p.type != Type::String) {
-        c_.diags.report(DiagId::SemaValueRange, span(what))
-            .arg(str(p.name))
-            .arg("a set of strings restricts a string parameter")
-            .label(std::string("the parameter is ") + aType(p.type));
-        continue;
-      }
-      std::vector<Symbol>& set = exclude ? p.excludeStrings : p.fromStrings;
-      if (!exclude) p.fromStringSet = true;
-      for (HExprId e : a.elems) {
-        ConstValue sv;
-        if (constValue(e, sv)) set.push_back(sv.s);
-      }
-      continue;
-    }
-    // exclude value
-    HExprId e = expr(what, c);
-    if (isError(e)) continue;
-    if (p.type == Type::String || m_.type(e) == Type::String) {
-      c_.diags.report(DiagId::SemaValueRange, span(what))
-          .arg(str(p.name))
-          .arg("a single excluded value is a number")
-          .label("not a number")
-          .help("exclude strings with a set: `exclude '{\"\"}`");
-      continue;
-    }
-    ConstValue ev;
-    e = toReal(e);
-    if (!constValue(e, ev)) continue;
-    HRange r{true, ev.asReal(), ev.asReal(), true, true};
-    if (usesParam(e)) r.loExpr = r.hiExpr = e;
-    p.ranges.push_back(HValueRange{true, r});
   }
+}
+
+// `from [lo:hi)`, `exclude (lo:hi)`
+void Analyzer::intervalClause(HParam& p, NodeId clause, bool exclude) {
+  if (p.type == Type::String) {
+    c_.diags.report(DiagId::SemaValueRange, span(clause))
+        .arg(str(p.name))
+        .arg("an interval does not apply to a string")
+        .label("a string parameter")
+        .help("restrict a string with a set: `from '{\"a\", \"b\"}`");
+    return;
+  }
+  const ParamRangeView view{ast_, clause};
+  Ctx c = constantCtx();
+  const HExprId lo = toReal(expr(view.lo(), c)), hi = toReal(expr(view.hi(), c));
+  ConstValue low, high;
+  if (!constValue(lo, low) || !constValue(hi, high)) return;
+  HRange r{true, low.asReal(), high.asReal(), view.loInclusive(), view.hiInclusive()};
+  if (!usesParam(lo) && !usesParam(hi) && !(r.lo < r.hi)) {
+    c_.diags.report(DiagId::SemaValueRange, span(clause))
+        .arg(str(p.name))
+        .arg("its first bound shall be smaller than the second (LRM 3.4.2)")
+        .label("no interval");
+    return;
+  }
+  if (usesParam(lo)) r.loExpr = lo;
+  if (usesParam(hi)) r.hiExpr = hi;
+  if (!exclude && !p.range.present) p.range = r;
+  p.ranges.push_back(HValueRange{exclude, r});
+}
+
+// `from '{"a", "b"}`, `exclude '{"c"}`: strings only (A.2.5)
+void Analyzer::stringSetClause(HParam& p, NodeId set, bool exclude) {
+  Ctx c = constantCtx();
+  const ArrayVal a = arrayValue(set, c);
+  if (!a.ok) return;
+  const bool strings = std::ranges::all_of(a.elems, [&](HExprId e) { return m_.type(e) == Type::String; });
+  if (!strings || a.shape.size() != 1) {
+    c_.diags.report(DiagId::SemaValueRange, span(set))
+        .arg(str(p.name))
+        .arg("a set `'{...}` holds strings only")
+        .label("not a list of strings")
+        .help("restrict a number with an interval: `from [lo:hi]`");
+    return;
+  }
+  if (p.type != Type::String) {
+    c_.diags.report(DiagId::SemaValueRange, span(set))
+        .arg(str(p.name))
+        .arg("a set of strings restricts a string parameter")
+        .label(std::string("the parameter is ") + aType(p.type));
+    return;
+  }
+  if (!exclude) p.fromStringSet = true;
+  for (HExprId e : a.elems) {
+    ConstValue value;
+    if (constValue(e, value)) (exclude ? p.excludeStrings : p.fromStrings).push_back(value.s);
+  }
+}
+
+// `exclude 3`
+void Analyzer::excludedValue(HParam& p, NodeId what) {
+  Ctx c = constantCtx();
+  HExprId e = expr(what, c);
+  if (isError(e)) return;
+  if (p.type == Type::String || m_.type(e) == Type::String) {
+    c_.diags.report(DiagId::SemaValueRange, span(what))
+        .arg(str(p.name))
+        .arg("a single excluded value is a number")
+        .label("not a number")
+        .help("exclude strings with a set: `exclude '{\"\"}`");
+    return;
+  }
+  e = toReal(e);
+  ConstValue value;
+  if (!constValue(e, value)) return;
+  HRange r{true, value.asReal(), value.asReal(), true, true};
+  if (usesParam(e)) r.loExpr = r.hiExpr = e;
+  p.ranges.push_back(HValueRange{true, r});
 }
 
 // A constant whose value shapes the module was computed from parameters: theirs are fixed.
@@ -396,7 +444,7 @@ void Analyzer::shapedBy(HExprId e) {
 // Evaluates a constant expression, reporting evaluation errors.
 bool Analyzer::constValue(HExprId e, ConstValue& out) {
   if (!e.valid() || isError(e)) return false;
-  auto result = evalConst(m_, e, paramValues_, c_.pool);
+  auto result = evalConst(m_, e, paramValues_, c_.pool, c_.strings);
   if (result) {
     out = *result;
     if (!paramDecl_ && usesParam(e)) shapedBy(e);

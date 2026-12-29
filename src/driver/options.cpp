@@ -66,7 +66,6 @@ std::string usageText() {
       "                         `$name task|int|real|time` or `$name sized|sizedsigned <width>`\n"
       "  --vpi-testbench=<file> with --run of an analog design: take the testbench (` *! ` lines) from this\n"
       "                         file, a VPI application's source, instead of the design's `//!` lines\n"
-      "  --keep-trivia          keep the positions of comments in the token stream (for tools that print source)\n"
       "  -j <n>                 worker threads (0 = one per core)\n"
       "  --watch                recompile incrementally whenever an input changes\n"
       "  --simd=<set>           SIMD kernels the compiler itself runs on: scalar | sse2 | avx2 | avx512\n"
@@ -222,7 +221,6 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--time") o.time = true;
     else if (a == "--stats") o.stats = true;
     else if (a == "--watch") o.watch = true;
-    else if (a == "--keep-trivia") o.keepTrivia = true;
     else if (a == "-w") o.diag.noWarnings = true;
     else if (a == "-Werror") o.diag.warningsAsErrors = true;
     else if (a == "-Wextra") o.diag.enabledGroups.insert(o.diag.enabledGroups.end(), std::begin(kQuietGroups), std::end(kQuietGroups));

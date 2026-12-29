@@ -25,7 +25,8 @@ namespace {
 // Hash of the spelling of every token in a subtree: position-independent.
 uint64_t hashSubtreeText(const Ast& ast, const TokenStream& ts, const SourceManager& sm, NodeId n, uint64_t h) {
   uint32_t last = ast.lastToken(n);
-  for (uint32_t t = ast.firstToken(n); t <= last; ++t) h = hashString(tokenText(ts, sm, t), hashCombine(h, static_cast<uint64_t>(ts.kind(t))));
+  for (uint32_t t = ast.firstToken(n); t <= last; ++t)
+    h = hashString(tokenText(ts, sm, t), hashCombine(h, static_cast<uint64_t>(ts.kind(t))));
   return h;
 }
 }  // namespace
@@ -38,13 +39,13 @@ void buildItemTree(const Ast& ast, const TokenStream& ts, const SourceManager& s
   if (ast.size() == 0) return;
   for (uint32_t child : ast.list(NodeId(0))) {
     NodeId n(child);
-    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);   // (* ... *) module m; ...
+    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);  // (* ... *) module m; ...
     ItemKind kind;
     switch (ast.kind(n)) {
       case NodeKind::NatureDecl: kind = ItemKind::Nature; break;
       case NodeKind::DisciplineDecl: kind = ItemKind::Discipline; break;
       case NodeKind::Module: kind = ItemKind::Module; break;
-      default: continue;   // Error nodes
+      default: continue;  // Error nodes
     }
     std::string_view name = identName(tokenText(ts, sm, ast.mainToken(n)));
     Item item{kind, strings.intern(name), stableItemId(unit, kind, name), 0};
@@ -68,17 +69,20 @@ void buildItemTree(const Ast& ast, const TokenStream& ts, const SourceManager& s
       if (mv.portList().valid())
         for (uint32_t p : ast.list(mv.portList())) {
           NodeId pn(p);
-          if (ast.kind(pn) == NodeKind::PortDecl) {   // ANSI style: the names are the declaration's Ident / Declarator children
+          if (ast.kind(pn) ==
+              NodeKind::PortDecl) {  // ANSI style: the names are the declaration's Ident / Declarator children
             for (uint32_t d : ast.list(pn))
-              if (ast.kind(NodeId(d)) == NodeKind::Ident || ast.kind(NodeId(d)) == NodeKind::Declarator) port(NodeId(d));
+              if (ast.kind(NodeId(d)) == NodeKind::Ident || ast.kind(NodeId(d)) == NodeKind::Declarator)
+                port(NodeId(d));
           } else {
             port(pn);
           }
         }
       auto params = [&](NodeId group) {
-        h = hashSubtreeText(ast, ts, sm, group, h);   // qualifiers of the group are part of the signature
+        h = hashSubtreeText(ast, ts, sm, group, h);  // qualifiers of the group are part of the signature
         for (uint32_t c : ast.list(group))
-          if (ast.kind(NodeId(c)) == NodeKind::ParamDecl) sig.params.push_back(strings.intern(identName(tokenText(ts, sm, ast.mainToken(NodeId(c))))));
+          if (ast.kind(NodeId(c)) == NodeKind::ParamDecl)
+            sig.params.push_back(strings.intern(identName(tokenText(ts, sm, ast.mainToken(NodeId(c))))));
       };
       for (uint32_t c : mv.children()) {
         NodeId cn(c);
@@ -106,8 +110,11 @@ void dumpItemTree(const ItemTree& tree, const StringInterner& strings, std::stri
     return std::string(buf);
   };
   for (const Item& it : tree.items) {
-    const char* kind = it.kind == ItemKind::Nature ? "nature" : it.kind == ItemKind::Discipline ? "discipline" : "module";
-    out += std::string(kind) + " " + std::string(strings.str(it.name)) + " id=" + hex(it.stableId) + " sig=" + hex(it.sigHash);
+    const char* kind = it.kind == ItemKind::Nature       ? "nature"
+                       : it.kind == ItemKind::Discipline ? "discipline"
+                                                         : "module";
+    out += std::string(kind) + " " + std::string(strings.str(it.name)) + " id=" + hex(it.stableId) +
+           " sig=" + hex(it.sigHash);
     if (const ModuleSig* sig = it.kind == ItemKind::Module ? tree.sigOf(it.stableId) : nullptr) {
       out += " ports(";
       for (size_t i = 0; i < sig->ports.size(); ++i) out += (i ? ", " : "") + std::string(strings.str(sig->ports[i]));

@@ -7169,6 +7169,14 @@ class Analyzer {
     // End-of-module checks. Attribute instances start with a `(*` token: without one in
     // the token stream there is nothing to check, and the walk over the module is skipped.
     if (c_.values.attributes) checkAttributes(node);
+    if (c_.language == Language::VerilogAMS)   // `output [3:0] q;` without a discipline: a vector of wires (IEEE 1364-2005 12.3.3)
+      for (PortRange& pr : portRanges_) {
+        if (pr.used) continue;
+        const auto net = std::ranges::find(m_.nets, pr.name, &HNet::name);
+        if (net == m_.nets.end()) continue;   // a vector already
+        pr.used = true;
+        busify(static_cast<uint32_t>(net - m_.nets.begin()), pr.dim);
+      }
     for (HNet& net : m_.nets) {
       if (net.isPort && net.dir == PortDir::Inout && net.kind == NetKind::Analog && net.discipline.valid()) {   // LRM 1.3.4.1
         InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);

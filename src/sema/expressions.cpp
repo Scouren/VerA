@@ -241,10 +241,13 @@ HExprId Analyzer::ternaryExpr(NodeId n, Ctx& c) {
   Ctx arms = c;
   conditionedBy(cond, ast_.mainToken(n), arms);
   Ctx thenC = arms, elseC = arms;
-  if (const auto v = quietConst(cond); v && v->isNumeric()) (v->asReal() != 0.0 ? elseC : thenC).dead = true;
-  HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), thenC), b = expr(ast_.pairSecond(ast_.rhs(n)), elseC);
+  neverTaken(cond, thenC, elseC);
+  const OwnMark first = ownMark();
+  HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), thenC);
+  const OwnMark second = ownMark();
+  HExprId b = expr(ast_.pairSecond(ast_.rhs(n)), elseC);
   if (isError(cond) || isError(a) || isError(b) || !numeric(cond)) return errorExpr(n);
-  cond = truthOf(cond);
+  cond = netsOfArms(truthOf(cond), first, second, n);
   if (integral(a) && integral(b) && (isSized(a) || isSized(b))) return integerExpr({TK::Question, a, b, cond}, n);
   if (m_.type(a) != m_.type(b)) {  // a real and an integer: real (two strings stay strings)
     a = toReal(a);

@@ -717,12 +717,13 @@ HExprId Analyzer::idtUnknown(HExprId x, NodeId n) {
 template <class Flow>
 HExprId Analyzer::ownUnknown(std::string_view name, NodeId n, Flow&& flow) {
   HNet net;
-  net.name = c_.strings.intern(std::string(name) + std::to_string(ownNets_++));
+  net.name = c_.strings.intern(std::string(name) + std::to_string(ownNets_.size()));
   net.kind = NetKind::Analog;
   net.discipline = ownDiscipline();
   net.node = n;
   const uint32_t y = static_cast<uint32_t>(m_.nets.size());
   m_.nets.push_back(net);
+  ownNets_.push_back(y);
   auto potential = [&] {
     return add(HOp::Potential, Type::Real, y, kNone32, n);
   };
@@ -733,6 +734,50 @@ HExprId Analyzer::ownUnknown(std::string_view name, NodeId n, Flow&& flow) {
   const HExprId value = flow(potential());
   pendingStmts_.push_back(addStmt(HStmtKind::Contribute, target.v, value.v, 0, n).v);
   return result;
+}
+
+// The arm of a conditional (kNone32: there is none) that is taken when the calls of ownNets_[from, to) are not reached:
+// their nets rest at 0 there, `I(N) <+ V(N)`. Without an equation the matrix would be singular.
+uint32_t Analyzer::armWithoutNets(uint32_t arm, size_t from, size_t to, NodeId n) {
+  if (from == to) return arm;
+  ScratchVec<uint32_t> ids;
+  if (arm != kNone32) ids.push_back(arm);
+  for (; from < to; ++from) {
+    const HExprId target = add(HOp::Flow, Type::Real, ownNets_[from], kNone32, n);
+    const HExprId value = add(HOp::Potential, Type::Real, ownNets_[from], kNone32, n);
+    ids.push_back(addStmt(HStmtKind::Contribute, target.v, value.v, 0, n).v);
+  }
+  return blockOf(ids, n).v;
+}
+
+// `cond ? a : b` where an arm has nets of its own; the marks: before a, before b. What the arms have put before the
+// statement goes under the condition, which is worked out there. Returns the condition for the expression.
+HExprId Analyzer::netsOfArms(HExprId cond, OwnMark first, OwnMark second, NodeId n) {
+  const size_t nets = ownNets_.size();
+  if (nets == first.nets) return cond;
+  const auto begin = pendingStmts_.begin() + static_cast<std::ptrdiff_t>(first.stmts),
+             middle = pendingStmts_.begin() + static_cast<std::ptrdiff_t>(second.stmts);
+  const uint32_t thenS = blockOf(std::span(begin, middle), n).v,
+                 elseS = blockOf(std::span(middle, pendingStmts_.end()), n).v;
+  pendingStmts_.resize(first.stmts);
+  const uint32_t taken = hiddenVar(Type::Integer, n, kNone32);
+  auto flag = [&] {
+    return add(HOp::VarRef, Type::Integer, taken, 0, n);
+  };
+  pendingStmts_.push_back(addStmt(HStmtKind::Assign, taken, cond.v, 0, n).v);
+  pendingStmts_.push_back(addStmt(HStmtKind::If, flag().v, armWithoutNets(thenS, second.nets, nets, n),
+                                  armWithoutNets(elseS, first.nets, second.nets, n), n)
+                              .v);
+  return flag();
+}
+
+// The arm a constant condition does not take: `dead`; `never` if no parameter, which a card may set, decides it.
+void Analyzer::neverTaken(HExprId cond, Ctx& thenC, Ctx& elseC) {
+  const auto k = quietConst(cond);
+  if (!k || !k->isNumeric()) return;
+  Ctx& arm = k->asReal() != 0.0 ? elseC : thenC;
+  arm.dead = true;
+  if (!usesParam(cond)) arm.never = true;
 }
 
 // The discipline of the nets of ownUnknown: `electrical`, else the first with a potential and a flow; invalid: none.
@@ -817,7 +862,7 @@ HExprId Analyzer::builtinCall(NodeId n, Builtin b, Ctx& c) {
   if (ok && !argumentsOk(call, c)) return errorExpr(n);
   if (!builtinAllowed(call, c) || !ok) return errorExpr(n);
   if (b == Builtin::Transition) applyDefaultTransition(call.ids, ast_.mainToken(n), n);
-  if (c.mode == Ctx::Analog && c.function == kNone32 && c.initialTok == 0 && !c.dead && ownDiscipline().valid()) {
+  if (c.mode == Ctx::Analog && c.function == kNone32 && c.initialTok == 0 && !c.never && ownDiscipline().valid()) {
     if (b == Builtin::Idt && args.size() == 1) return idtUnknown(HExprId(call.ids[0]), n);
     if (isFilter(b) && poleAtDc(call)) return filterUnknown(call);
   }

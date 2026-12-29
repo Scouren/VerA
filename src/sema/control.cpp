@@ -310,11 +310,16 @@ HStmtId Analyzer::caseStmt(NodeId n, Ctx& c) {
     matches.push_back(Arm{cond, NodeId(labels.back())});
   }
   ScratchVec<HStmtId> bodies;
-  for (const Arm& arm : matches) bodies.push_back(stmt(arm.body, arms));
+  ScratchVec<size_t> nets;  // ownNets_ before each body
+  for (const Arm& arm : matches) nets.push_back(ownNets_.size()), bodies.push_back(stmt(arm.body, arms));
+  nets.push_back(ownNets_.size());
   uint32_t chain = fallback.valid() ? stmt(fallback, arms).v : kNone32;
   if (selector.bad) return errorStmt(n);
   for (size_t i = matches.size(); i-- > 0;)  // from the last one: each `if` is the `else` of the one before
-    if (matches[i].cond.valid()) chain = addStmt(HStmtKind::If, matches[i].cond.v, bodies[i].v, chain, n).v;
+    if (matches[i].cond.valid())
+      chain = addStmt(HStmtKind::If, matches[i].cond.v, armWithoutNets(bodies[i].v, nets[i + 1], ownNets_.size(), n),
+                      armWithoutNets(chain, nets[i], nets[i + 1], n), n)
+                  .v;
   const HStmtId assign = addStmt(HStmtKind::Assign, selector.temp, selector.e.v, 0, n);
   return chain == kNone32 ? blockOf({assign.v}, n) : blockOf({assign.v, chain}, n);
 }

@@ -1,0 +1,14 @@
+=== constant_branch_reuse ===
+--- point 0 ---
+  x[a] = 0.000000e0
+  x[b] = 3.000000e0
+  res[a] = 1.411200e-1
+    d res[a]/d x[b] = -9.899925e-1
+  res[b] = 1.700000e0
+--- point 1 ---
+  x[a] = 2.000000e0
+  x[b] = 3.000000e0
+  res[a] = 1.411200e-1
+    d res[a]/d x[b] = -9.899925e-1
+  res[b] = 1.411200e-1
+    d res[b]/d x[b] = -9.899925e-1

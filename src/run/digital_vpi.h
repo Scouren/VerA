@@ -293,6 +293,10 @@ struct Sim::VpiHost final : vpi::Host {
   bool specifyIterate(int32_t type, Obj* ref, std::vector<Obj*>& out);
   bool specifyGet(int32_t prop, Obj* o, int32_t& out);
   bool specifyDelays(Obj* o, p_vpi_delay d, bool put);
+  void pathDelays(Obj* o, p_vpi_delay d, bool put);
+  void interModuleDelays(Obj* o, p_vpi_delay d, bool put);
+  void portDelays(Obj* o, p_vpi_delay d, bool put);
+  void checkLimits(Obj* o, p_vpi_delay d, bool put);
   void specifyTerms(int32_t type, uint32_t id, std::vector<Obj*>& out);
   int32_t tchkType(const TimingCheckRt& t) const;
 
@@ -309,6 +313,7 @@ struct Sim::VpiHost final : vpi::Host {
   uint64_t constTicks(uint32_t scope, uint32_t node, uint64_t otherwise);
   Mtm written(uint32_t scope, uint32_t node, uint64_t inUse);
   Mtm mtmOf(const Obj* o, int i, Mtm source);
+  Mtm delayAt(const Obj* o, const uint32_t* d, uint8_t n, uint32_t scope, int i);
   void notePut(const Obj* o, int i, const s_vpi_delay* d, uint32_t scope, uint64_t inUse, uint64_t old);
   uint64_t ticksOf(const s_vpi_time& t, uint32_t scope) const;
   std::tuple<const uint32_t*, uint8_t, uint32_t> delaysOf(uint32_t kind, uint32_t i) const;

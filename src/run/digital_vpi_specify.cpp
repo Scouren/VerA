@@ -304,184 +304,194 @@ bool Sim::VpiHost::specifyGet(int32_t prop, Obj* o, int32_t& out) {
   }
 }
 
-// 27.8 / 27.29 on a module path (1, 2, 3, 6 or 12 delays, Table 14-3 order) or a timing
-// check (as many limits as it has). True when `o` is one of them.
-bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
+// 27.8, 27.29: the delays of a module path, in the order of Table 14-3.
+void Sim::VpiHost::pathDelays(Obj* o, p_vpi_delay d, bool put) {
   const char* routine = put ? "vpi_put_delays" : "vpi_get_delays";
-  int k = d->no_of_delays;
-  int per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
-  if (o->type == vpiModPath) {
-    if (k != 1 && k != 2 && k != 3 && k != 6 && k != 12) {
-      fail("VPI-DELAY",
-           std::string(routine) + ": a module path has 1, 2, 3, 6 or 12 delays (Verilog-AMS 12.11, 12.29)");
-      return true;
-    }
-    PathRt& p = s.paths[o->a];
-    if (!put) {
-      uint64_t low[12], typical[12], high[12];  // as written, in the order of Table 14-3
-      {
-        std::vector<uint64_t> a, b, c;
-        for (uint32_t n : s.ast.list(NodeId(p.delayNode))) {
-          const uint64_t t = constTicks(p.scope, s.unwrap(n), 0);
-          const Mtm m = written(p.scope, n, t);
-          a.push_back(m.min), b.push_back(t), c.push_back(m.max);
-        }
-        if (a.empty()) a = b = c = {0};
-        s.spreadDelays(a, low), s.spreadDelays(b, typical), s.spreadDelays(c, high);
-      }
-      for (int i = 0; i < k; ++i)
-        for (int j = 0; j < per; ++j) {
-          int which = d->pulsere_flag ? j / (d->mtm_flag ? 3 : 1) : 0;  // 0 delay, 1 reject, 2 error
-          uint64_t ticks = p.delay[i];
-          const Mtm m = mtmOf(o, i, Mtm::of({low[i], typical[i], high[i]}, ticks));
-          if (d->mtm_flag) ticks = j % 3 == 0 ? m.min : j % 3 == 1 ? m.typ : m.max;
-          if (which && !p.limits.empty()) ticks = p.limits[static_cast<size_t>((which - 1) * 12 + i)];
-          s_vpi_time& t = d->da[i * per + j];
-          t.type = d->time_type;
-          fillTime(t, ticks, p.scope);
-        }
-      return true;
-    }
-    std::vector<uint64_t> v(static_cast<size_t>(k)), rej(static_cast<size_t>(k)), errl(static_cast<size_t>(k));
-    int typ = d->mtm_flag ? 1 : 0, stride = d->mtm_flag ? 3 : 1;
-    for (int i = 0; i < k; ++i) {
-      const size_t at = static_cast<size_t>(i);
-      v[at] = putTicks(d, static_cast<size_t>(i * per + typ), p.scope, p.delay[i]);
-      if (d->pulsere_flag) {
-        rej[at] = putTicks(d, static_cast<size_t>(i * per + stride + typ), p.scope,
-                           p.limits.empty() ? p.delay[i] : p.limits[at]);
-        errl[at] = putTicks(d, static_cast<size_t>(i * per + 2 * stride + typ), p.scope,
-                            p.limits.empty() ? p.delay[i] : p.limits[12 + at]);
-      }
-    }
-    uint64_t d12[12], r12[12], e12[12];
-    s.spreadDelays(v, d12);
-    if (d->mtm_flag) {
-      std::vector<uint64_t> lo(v.size()), hi(v.size());
-      for (int i = 0; i < k; ++i)
-        lo[static_cast<size_t>(i)] = putTicks(d, static_cast<size_t>(i * per), p.scope, p.delay[i]),
-        hi[static_cast<size_t>(i)] = putTicks(d, static_cast<size_t>(i * per + 2), p.scope, p.delay[i]);
-      uint64_t lo12[12], hi12[12];
-      s.spreadDelays(lo, lo12), s.spreadDelays(hi, hi12);
-      for (int i = 0; i < 12; ++i) putMtm_[{o->type, o->a, i}] = {lo12[i], d12[i], hi12[i]};
-    } else {
-      for (int i = 0; i < 12; ++i) putMtm_.erase({o->type, o->a, i});
-    }
-    if (d->pulsere_flag) {
-      s.spreadDelays(rej, r12);
-      s.spreadDelays(errl, e12);
-    }
-    for (uint32_t q : pathGroup(static_cast<uint32_t>(o->a))) {
-      PathRt& pq = s.paths[q];
-      if (!d->pulsere_flag && pq.limits.empty()) {  // 27.30: the pulse limits stay what they were: the old delays
-        pq.limits.assign(pq.delay, pq.delay + 12);
-        pq.limits.insert(pq.limits.end(), pq.delay, pq.delay + 12);
-      }
-      std::copy(d12, d12 + 12, pq.delay);
-      if (d->pulsere_flag) {
-        pq.limits.assign(r12, r12 + 12);
-        pq.limits.insert(pq.limits.end(), e12, e12 + 12);
-      }
-    }
-    return true;
+  const int k = d->no_of_delays, per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
+  if (k != 1 && k != 2 && k != 3 && k != 6 && k != 12) {
+    fail("VPI-DELAY", std::string(routine) + ": a module path has 1, 2, 3, 6 or 12 delays (Verilog-AMS 12.11, 12.29)");
+    return;
   }
-  if (o->type == vpiInterModPath) {  // 2 or 3 delays (12.11, 12.29)
-    if (k != 2 && k != 3) {
-      fail("VPI-DELAY", std::string(routine) + ": an inter-module path has 2 or 3 delays (Verilog-AMS 12.11, 12.29)");
-      return true;
+  PathRt& p = s.paths[o->a];
+  if (!put) {
+    uint64_t low[12], typical[12], high[12];  // as written, in the order of Table 14-3
+    {
+      std::vector<uint64_t> a, b, c;
+      for (uint32_t n : s.ast.list(NodeId(p.delayNode))) {
+        const uint64_t t = constTicks(p.scope, s.unwrap(n), 0);
+        const Mtm m = written(p.scope, n, t);
+        a.push_back(m.min), b.push_back(t), c.push_back(m.max);
+      }
+      if (a.empty()) a = b = c = {0};
+      s.spreadDelays(a, low), s.spreadDelays(b, typical), s.spreadDelays(c, high);
     }
-    InterMod& im = interMods[o->a];
-    uint32_t scope = im.inScope;
-    if (!put) {
-      for (int i = 0; i < k; ++i) setDelay(d, i, mtmOf(o, i, Mtm::all(im.delay[i])), scope);
-      return true;
-    }
-    int typ = d->mtm_flag ? 1 : 0;
-    for (int i = 0; i < k; ++i) {
-      const uint64_t old = im.delay[i];
-      im.delay[i] = putTicks(d, static_cast<size_t>(i * per + typ), scope, old);
-      notePut(o, i, d, scope, im.delay[i], old);
-    }
-    if (k == 2) im.delay[2] = std::min(im.delay[0], im.delay[1]);
-    // From now on what leaves the output port takes this time into the input port (as an SDF INTERCONNECT, IEEE 1364-2005 16.2.4).
-    uint32_t from = s.modulePorts[im.outScope][im.outPort].obj, to = s.modulePorts[im.inScope][im.inPort].obj;
-    if (from != kNone32 && to != kNone32)
-      for (ContAssign& a : s.assigns)
-        if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 &&
-            s.rep(s.lvals[a.lval].obj) == s.rep(to))
-          s.spreadDelays({im.delay[0], im.delay[1], im.delay[2]}, s.loadDelay(a, from, 0, 0).ticks);
-    return true;
-  }
-  if (o->type == vpiPort || o->type == vpiPortBit) {  // 26.6.5: the delay of a module's input port (mipd)
-    const uint32_t sc = static_cast<uint32_t>(o->a), port = static_cast<uint32_t>(o->b);
-    const uint32_t obj = s.modulePorts[sc][port].obj;
-    if (k < 1 || k > 3) {
-      fail("VPI-DELAY", std::string(routine) + ": a port has 1, 2 or 3 delays");
-      return true;
-    }
-    if (obj == kNone32 || portDirection(sc, port) == vpiOutput) {
-      fail("VPI-DELAY", std::string(routine) + ": only an input or inout port has a delay (IEEE 1364-2005 26.6.5)");
-      return true;
-    }
-    const uint32_t lo = o->type == vpiPortBit ? static_cast<uint32_t>(o->c - 1) : 0,
-                   width = o->type == vpiPortBit ? 1 : 0;
-    ContAssign* into = nullptr;
-    for (ContAssign& a : s.assigns)
-      if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 &&
-          s.rep(s.lvals[a.lval].obj) == s.rep(obj) && s.moduleOfScope(s.objects[s.lvals[a.lval].obj].scope) == sc)
-        into = &a;
-    if (!into) {
-      fail("VPI-DELAY", std::string(routine) + ": nothing is connected to the port, so it has no delay");
-      return true;
-    }
-    const LoadDelay* have = nullptr;
-    for (const LoadDelay& l : into->loads)
-      if (l.src == kNone32 && l.lo == lo && l.width == width) have = &l;
-    if (!put) {
-      for (int i = 0; i < k; ++i) setDelay(d, i, have ? have->ticks[i] : 0, sc);
-      return true;
-    }
-    const int typ = d->mtm_flag ? 1 : 0;
-    std::vector<uint64_t> v;
     for (int i = 0; i < k; ++i)
-      v.push_back(putTicks(d, static_cast<size_t>(i * per + typ), sc, have ? have->ticks[i] : 0));
-    s.spreadDelays(v, s.loadDelay(*into, kNone32, lo, width).ticks);
-    return true;
+      for (int j = 0; j < per; ++j) {
+        int which = d->pulsere_flag ? j / (d->mtm_flag ? 3 : 1) : 0;  // 0 delay, 1 reject, 2 error
+        uint64_t ticks = p.delay[i];
+        const Mtm m = mtmOf(o, i, Mtm::of({low[i], typical[i], high[i]}, ticks));
+        if (d->mtm_flag) ticks = j % 3 == 0 ? m.min : j % 3 == 1 ? m.typ : m.max;
+        if (which && !p.limits.empty()) ticks = p.limits[static_cast<size_t>((which - 1) * 12 + i)];
+        s_vpi_time& t = d->da[i * per + j];
+        t.type = d->time_type;
+        fillTime(t, ticks, p.scope);
+      }
+    return;
   }
-  if (o->type == vpiTchk) {
-    TimingCheckRt& t = s.timingChecks[o->a];
-    TchkShape sh = tchkShape(t);
-    if (k != sh.limits) {
-      fail("VPI-DELAY", std::string(routine) + ": this timing check has " + std::to_string(sh.limits) + " limit" +
-                            (sh.limits == 1 ? "" : "s") + " (Verilog-AMS 12.11, 12.29)");
-      return true;
-    }
-    if (!put) {
-      const std::vector<uint32_t> nodes = tchkLimits(t);
-      for (int i = 0; i < k; ++i)
-        setDelay(d, i,
-                 mtmOf(o, i,
-                       written(t.scope, static_cast<size_t>(i) < nodes.size() ? nodes[static_cast<size_t>(i)] : 0,
-                               limitOf(t, i))),
-                 t.scope);
-      return true;
-    }
-    sim::TimingCheckSpec sp = t.check.spec();
-    int typ = d->mtm_flag ? 1 : 0;
-    for (int i = 0; i < k; ++i) {
-      uint64_t ticks = putTicks(d, static_cast<size_t>(i * per + typ), t.scope, limitOf(t, i));
-      notePut(o, i, d, t.scope, ticks, limitOf(t, i));
-      if (tchkType(t) == vpiWidth)
-        sp.limit = ticks;
-      else if (tchkType(t) == vpiNoChange)
-        (i == 0 ? sp.startOffset : sp.endOffset) = static_cast<int64_t>(ticks);
-      else
-        (i == 0 ? sp.limit : sp.limit2) = ticks;
-    }
-    t.check = sim::TimingCheck(sp);
-    return true;
+  // The values are per delay the delay, then its reject and its error limit (`group`), each min, typical, max (`which`).
+  const int stride = d->mtm_flag ? 3 : 1, typical = d->mtm_flag ? 1 : 0;
+  auto values = [&](int group, int which, const uint64_t* old, uint64_t(&out)[12]) {
+    std::vector<uint64_t> given;
+    for (int i = 0; i < k; ++i)
+      given.push_back(putTicks(d, static_cast<size_t>(i * per + group * stride + which), p.scope, old[i]));
+    s.spreadDelays(given, out);
+  };
+  uint64_t delay[12];
+  values(0, typical, p.delay, delay);
+  if (d->mtm_flag) {
+    uint64_t low[12], high[12];
+    values(0, 0, p.delay, low);
+    values(0, 2, p.delay, high);
+    for (int i = 0; i < 12; ++i) putMtm_[{o->type, o->a, i}] = {low[i], delay[i], high[i]};
+  } else {
+    for (int i = 0; i < 12; ++i) putMtm_.erase({o->type, o->a, i});
   }
-  return false;
+  std::vector<uint64_t> limits(24);
+  if (d->pulsere_flag) {
+    uint64_t reject[12], error[12];
+    values(1, typical, p.limits.empty() ? p.delay : p.limits.data(), reject);
+    values(2, typical, p.limits.empty() ? p.delay : p.limits.data() + 12, error);
+    std::ranges::copy(reject, limits.begin());
+    std::ranges::copy(error, limits.begin() + 12);
+  }
+  for (uint32_t q : pathGroup(static_cast<uint32_t>(o->a))) {
+    PathRt& path = s.paths[q];
+    if (d->pulsere_flag) {
+      path.limits = limits;
+    } else if (path.limits.empty()) {  // 27.30: the pulse limits stay what they were: the old delays
+      path.limits.assign(path.delay, path.delay + 12);
+      path.limits.insert(path.limits.end(), path.delay, path.delay + 12);
+    }
+    std::ranges::copy(delay, path.delay);
+  }
+}
+
+// ... of an inter-module path (Verilog-AMS 12.11, 12.29).
+void Sim::VpiHost::interModuleDelays(Obj* o, p_vpi_delay d, bool put) {
+  const char* routine = put ? "vpi_put_delays" : "vpi_get_delays";
+  const int k = d->no_of_delays, per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
+  if (k != 2 && k != 3) {
+    fail("VPI-DELAY", std::string(routine) + ": an inter-module path has 2 or 3 delays (Verilog-AMS 12.11, 12.29)");
+    return;
+  }
+  InterMod& im = interMods[o->a];
+  uint32_t scope = im.inScope;
+  if (!put) {
+    for (int i = 0; i < k; ++i) setDelay(d, i, mtmOf(o, i, Mtm::all(im.delay[i])), scope);
+    return;
+  }
+  int typ = d->mtm_flag ? 1 : 0;
+  for (int i = 0; i < k; ++i) {
+    const uint64_t old = im.delay[i];
+    im.delay[i] = putTicks(d, static_cast<size_t>(i * per + typ), scope, old);
+    notePut(o, i, d, scope, im.delay[i], old);
+  }
+  if (k == 2) im.delay[2] = std::min(im.delay[0], im.delay[1]);
+  // From now on what leaves the output port takes this time into the input port (as an SDF INTERCONNECT, IEEE 1364-2005
+  // 16.2.4).
+  uint32_t from = s.modulePorts[im.outScope][im.outPort].obj, to = s.modulePorts[im.inScope][im.inPort].obj;
+  if (from != kNone32 && to != kNone32)
+    for (ContAssign& a : s.assigns)
+      if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 && s.rep(s.lvals[a.lval].obj) == s.rep(to))
+        s.spreadDelays({im.delay[0], im.delay[1], im.delay[2]}, s.loadDelay(a, from, 0, 0).ticks);
+}
+
+// ... of a module's input port (26.6.5: mipd).
+void Sim::VpiHost::portDelays(Obj* o, p_vpi_delay d, bool put) {
+  const char* routine = put ? "vpi_put_delays" : "vpi_get_delays";
+  const int k = d->no_of_delays, per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
+  const uint32_t sc = static_cast<uint32_t>(o->a), port = static_cast<uint32_t>(o->b);
+  const uint32_t obj = s.modulePorts[sc][port].obj;
+  if (k < 1 || k > 3) {
+    fail("VPI-DELAY", std::string(routine) + ": a port has 1, 2 or 3 delays");
+    return;
+  }
+  if (obj == kNone32 || portDirection(sc, port) == vpiOutput) {
+    fail("VPI-DELAY", std::string(routine) + ": only an input or inout port has a delay (IEEE 1364-2005 26.6.5)");
+    return;
+  }
+  const uint32_t lo = o->type == vpiPortBit ? static_cast<uint32_t>(o->c - 1) : 0,
+                 width = o->type == vpiPortBit ? 1 : 0;
+  ContAssign* into = nullptr;
+  for (ContAssign& a : s.assigns)
+    if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 &&
+        s.rep(s.lvals[a.lval].obj) == s.rep(obj) && s.moduleOfScope(s.objects[s.lvals[a.lval].obj].scope) == sc)
+      into = &a;
+  if (!into) {
+    fail("VPI-DELAY", std::string(routine) + ": nothing is connected to the port, so it has no delay");
+    return;
+  }
+  const LoadDelay* have = nullptr;
+  for (const LoadDelay& l : into->loads)
+    if (l.src == kNone32 && l.lo == lo && l.width == width) have = &l;
+  if (!put) {
+    for (int i = 0; i < k; ++i) setDelay(d, i, have ? have->ticks[i] : 0, sc);
+    return;
+  }
+  const int typ = d->mtm_flag ? 1 : 0;
+  std::vector<uint64_t> v;
+  for (int i = 0; i < k; ++i)
+    v.push_back(putTicks(d, static_cast<size_t>(i * per + typ), sc, have ? have->ticks[i] : 0));
+  s.spreadDelays(v, s.loadDelay(*into, kNone32, lo, width).ticks);
+}
+
+// ... the limits of a timing check.
+void Sim::VpiHost::checkLimits(Obj* o, p_vpi_delay d, bool put) {
+  const char* routine = put ? "vpi_put_delays" : "vpi_get_delays";
+  const int k = d->no_of_delays, per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
+  TimingCheckRt& t = s.timingChecks[o->a];
+  TchkShape sh = tchkShape(t);
+  if (k != sh.limits) {
+    fail("VPI-DELAY", std::string(routine) + ": this timing check has " + std::to_string(sh.limits) + " limit" +
+                          (sh.limits == 1 ? "" : "s") + " (Verilog-AMS 12.11, 12.29)");
+    return;
+  }
+  if (!put) {
+    const std::vector<uint32_t> nodes = tchkLimits(t);
+    for (int i = 0; i < k; ++i)
+      setDelay(d, i,
+               mtmOf(o, i,
+                     written(t.scope, static_cast<size_t>(i) < nodes.size() ? nodes[static_cast<size_t>(i)] : 0,
+                             limitOf(t, i))),
+               t.scope);
+    return;
+  }
+  sim::TimingCheckSpec sp = t.check.spec();
+  int typ = d->mtm_flag ? 1 : 0;
+  for (int i = 0; i < k; ++i) {
+    uint64_t ticks = putTicks(d, static_cast<size_t>(i * per + typ), t.scope, limitOf(t, i));
+    notePut(o, i, d, t.scope, ticks, limitOf(t, i));
+    if (tchkType(t) == vpiWidth)
+      sp.limit = ticks;
+    else if (tchkType(t) == vpiNoChange)
+      (i == 0 ? sp.startOffset : sp.endOffset) = static_cast<int64_t>(ticks);
+    else
+      (i == 0 ? sp.limit : sp.limit2) = ticks;
+  }
+  t.check.setSpec(sp);
+}
+
+// vpi_get_delays and vpi_put_delays of what a specify block or the wires between modules delay. False: `o` is something
+// else.
+bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
+  switch (o->type) {
+    case vpiModPath: pathDelays(o, d, put); return true;
+    case vpiInterModPath: interModuleDelays(o, d, put); return true;
+    case vpiPort:
+    case vpiPortBit: portDelays(o, d, put); return true;
+    case vpiTchk: checkLimits(o, d, put); return true;
+    default: return false;
+  }
 }
 
 // Path and timing-check terminals of a net or variable (26.6.6, 26.6.7).

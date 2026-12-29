@@ -30,10 +30,30 @@ struct ConstValue {
   double r = 0;
   int64_t i = 0;
   Symbol s;
-  static ConstValue real(double v) { ConstValue c; c.type = Type::Real; c.r = v; return c; }
-  static ConstValue integer(int64_t v) { ConstValue c; c.type = Type::Integer; c.i = v; return c; }
-  static ConstValue wide(int64_t v) { ConstValue c; c.type = Type::Long; c.i = v; return c; }
-  static ConstValue string(Symbol v) { ConstValue c; c.type = Type::String; c.s = v; return c; }
+  static ConstValue real(double v) {
+    ConstValue c;
+    c.type = Type::Real;
+    c.r = v;
+    return c;
+  }
+  static ConstValue integer(int64_t v) {
+    ConstValue c;
+    c.type = Type::Integer;
+    c.i = v;
+    return c;
+  }
+  static ConstValue wide(int64_t v) {
+    ConstValue c;
+    c.type = Type::Long;
+    c.i = v;
+    return c;
+  }
+  static ConstValue string(Symbol v) {
+    ConstValue c;
+    c.type = Type::String;
+    c.s = v;
+    return c;
+  }
   bool isNumeric() const { return type == Type::Real || type == Type::Integer || type == Type::Long; }
   bool isIntegral() const { return type == Type::Integer || type == Type::Long; }
   double asReal() const { return type == Type::Integer || type == Type::Long ? static_cast<double>(i) : r; }

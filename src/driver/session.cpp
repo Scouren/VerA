@@ -171,13 +171,12 @@ struct TokensQ {
     FileId file(static_cast<uint32_t>(key.a));
     DiagSink sink(&s.options.diag);
     LexResult r;
-    lex(s.sm, file, LexOptions{}, sink, r.toks);
+    lex(s.sm, file, sink, r.toks);
     r.diags = sink.take();
     r.fp = hashCombine(vams::fingerprint(r.toks, s.sm.text(file)), hashDiagnostics(r.diags));
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
-  static void serialize(const Value& v, std::string& out) { v.toks.toks.serialize(out); }
 };
 
 struct PreprocessedQ {
@@ -224,7 +223,6 @@ struct AstQ {
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
-  static void serialize(const Value& v, std::string& out) { v.ast.serialize(out); }
 };
 
 struct ItemTreeQ {
@@ -548,10 +546,6 @@ bool IncrementalSession::refreshFromDisk() {
     changed = true;
   }
   return changed;
-}
-
-bool IncrementalSession::serializeAst(std::string& out) {
-  return impl_->root.valid() && impl_->db.serialize<AstQ>(impl_->root.v, 0, out);
 }
 
 BuildResult IncrementalSession::build(const RenderOptions& render, bool stopAtHierarchy) {

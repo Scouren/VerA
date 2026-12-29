@@ -16,9 +16,14 @@ LicenseCheck licenseLibraries(std::vector<std::string> libraries, bool runs) {
   if (libraries.empty()) return {};
   return [libraries = std::move(libraries), runs](const License& l) -> std::expected<long long, std::string> {
     namespace fs = std::filesystem;
-    auto lib = std::ranges::find_if(libraries, [&](const std::string& p) { return p == l.library || fs::path(p).filename() == fs::path(l.library).filename(); });
-    if (lib == libraries.end()) return std::unexpected("its library `" + l.library + "` is not one --license-library names, so it is not loaded");
-    if (l.runtime && !runs) return std::unexpected("a runtime license is checked where the model runs: an output file cannot carry it, use --run");
+    auto lib = std::ranges::find_if(libraries, [&](const std::string& p) {
+      return p == l.library || fs::path(p).filename() == fs::path(l.library).filename();
+    });
+    if (lib == libraries.end())
+      return std::unexpected("its library `" + l.library + "` is not one --license-library names, so it is not loaded");
+    if (l.runtime && !runs)
+      return std::unexpected(
+          "a runtime license is checked where the model runs: an output file cannot carry it, use --run");
     std::error_code ec;
     void* h = dlopen(fs::absolute(*lib, ec).c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h) return std::unexpected(std::string("the license library cannot be loaded: ") + dlerror());
@@ -28,9 +33,10 @@ LicenseCheck licenseLibraries(std::vector<std::string> libraries, bool runs) {
       static std::vector<void (*)()> exits;
       auto done = reinterpret_cast<void (*)()>(dlsym(h, l.exit.c_str()));
       if (!done) return std::unexpected("the license library has no function `" + l.exit + "`");
-      if (exits.empty()) std::atexit([] {
-        for (void (*f)() : exits) f();
-      });
+      if (exits.empty())
+        std::atexit([] {
+          for (void (*f)() : exits) f();
+        });
       if (!std::ranges::contains(exits, done)) exits.push_back(done);
     }
     return entry(l.feature.c_str());

@@ -28,7 +28,8 @@ class FlatIndex {
   FlatIndex() = default;
   FlatIndex(const FlatIndex&) = default;
   FlatIndex& operator=(const FlatIndex&) = default;
-  FlatIndex(FlatIndex&& o) noexcept : ctrl_(std::move(o.ctrl_)), slots_(std::move(o.slots_)), groupMask_(o.groupMask_), size_(o.size_) {
+  FlatIndex(FlatIndex&& o) noexcept
+      : ctrl_(std::move(o.ctrl_)), slots_(std::move(o.slots_)), groupMask_(o.groupMask_), size_(o.size_) {
     o.groupMask_ = 0;
     o.size_ = 0;
   }
@@ -45,7 +46,7 @@ class FlatIndex {
   }
 
   uint32_t size() const { return size_; }
-  size_t capacity() const { return ctrl_.size(); }   // slots
+  size_t capacity() const { return ctrl_.size(); }  // slots
   void clear() {
     if (size_ == 0) return;
     std::memset(ctrl_.data(), kEmpty, ctrl_.size());
@@ -63,7 +64,7 @@ class FlatIndex {
         uint32_t payload = slots_[g * kGroup + static_cast<size_t>(__builtin_ctzll(m))];
         if (eq(payload)) return payload;
       }
-      if (simd::bits(c == kEmpty) != 0) return kAbsent;   // an empty slot ends the probe sequence
+      if (simd::bits(c == kEmpty) != 0) return kAbsent;  // an empty slot ends the probe sequence
     }
   }
 
@@ -71,7 +72,7 @@ class FlatIndex {
   // entry was inserted with; it is only called when the table grows.
   template <class HashOf>
   void insert(uint64_t h, uint32_t payload, HashOf&& hashOf) {
-    if ((size_ + 1) * 8 > ctrl_.size() * 7) grow(hashOf);   // keep the load at or below 7/8
+    if ((size_ + 1) * 8 > ctrl_.size() * 7) grow(hashOf);  // keep the load at or below 7/8
     place(h, payload);
     ++size_;
   }
@@ -103,8 +104,8 @@ class FlatIndex {
       if (oldCtrl[i] != kEmpty) place(hashOf(oldSlots[i]), oldSlots[i]);
   }
 
-  std::vector<uint8_t> ctrl_;     // one byte per slot: 7 hash bits, or kEmpty
-  std::vector<uint32_t> slots_;   // the payloads
+  std::vector<uint8_t> ctrl_;    // one byte per slot: 7 hash bits, or kEmpty
+  std::vector<uint32_t> slots_;  // the payloads
   size_t groupMask_ = 0;
   uint32_t size_ = 0;
 };

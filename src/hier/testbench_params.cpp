@@ -86,7 +86,7 @@ TokenStream withDefaults(Compilation& c, const Defaults& defaults) {
   for (const auto& [first, d] : defaults) text += d.text + "\n";
   const FileId file = c.sm.addVirtualFile("<testbench parameters>", text);
   RawTokens raw;
-  lex(c.sm, file, LexOptions{}, c.diags, raw);
+  lex(c.sm, file, c.diags, raw);
   PpOptions options;
   options.language = c.language;
   PpHost host;

@@ -28,14 +28,16 @@
 
 namespace vams {
 
-enum class Bit : uint8_t { Zero = 0, One = 1, Z = 2, X = 3 };   // (b << 1) | a
-constexpr char bitChar(Bit b) { return "01zx"[static_cast<uint8_t>(b)]; }
+enum class Bit : uint8_t { Zero = 0, One = 1, Z = 2, X = 3 };  // (b << 1) | a
+constexpr char bitChar(Bit b) {
+  return "01zx"[static_cast<uint8_t>(b)];
+}
 
 class LogicVec {
  public:
   LogicVec() : width_(0) { w_[0] = w_[1] = 0; }
-  explicit LogicVec(uint32_t width) : width_(width) { init(); }               // all bits 0
-  LogicVec(uint32_t width, uint64_t value) : width_(width) {                  // zero-extended, truncated to width
+  explicit LogicVec(uint32_t width) : width_(width) { init(); }  // all bits 0
+  LogicVec(uint32_t width, uint64_t value) : width_(width) {     // zero-extended, truncated to width
     init();
     if (width) a()[0] = value & mask0();
   }
@@ -56,7 +58,7 @@ class LogicVec {
   }
   LogicVec& operator=(const LogicVec& o) {
     if (this == &o) return *this;
-    if (!isInline() && !o.isInline() && words() == o.words()) {   // reuse the block
+    if (!isInline() && !o.isInline() && words() == o.words()) {  // reuse the block
       width_ = o.width_;
       std::memcpy(heap(), o.heap(), 16 * size_t(words()));
       return *this;
@@ -78,8 +80,8 @@ class LogicVec {
     std::swap(w_[1], o.w_[1]);
   }
 
-  static LogicVec fromInt(uint32_t width, int64_t v);      // sign-extended into the width
-  static LogicVec filled(uint32_t width, Bit b);           // every bit = b
+  static LogicVec fromInt(uint32_t width, int64_t v);  // sign-extended into the width
+  static LogicVec filled(uint32_t width, Bit b);       // every bit = b
   static LogicVec fromBit(Bit b) { return filled(1, b); }
   // 8 bits per character, first character in the most significant byte (1364-2005 3.6).
   // The empty string is 8 bits of zero (3.6.2: "" is equivalent to "\0").
@@ -107,21 +109,21 @@ class LogicVec {
   }
   Bit msb() const { return width_ ? bit(width_ - 1) : Bit::Zero; }
 
-  bool hasUnknown() const {   // any x or z
+  bool hasUnknown() const {  // any x or z
     const uint64_t* p = b();
     for (uint32_t i = 0, n = words(); i < n; ++i)
       if (p[i]) return true;
     return false;
   }
-  bool isZero() const {   // every bit is a known 0
+  bool isZero() const {  // every bit is a known 0
     const uint64_t *pa = a(), *pb = b();
     for (uint32_t i = 0, n = words(); i < n; ++i)
       if (pa[i] | pb[i]) return false;
     return true;
   }
-  bool operator==(const LogicVec& o) const {   // identical width and bits (x == x, z == z)
+  bool operator==(const LogicVec& o) const {  // identical width and bits (x == x, z == z)
     if (width_ != o.width_) return false;
-    if (isInline()) return w_[0] == o.w_[0] && w_[1] == o.w_[1];   // the bits beyond the width are kept 0
+    if (isInline()) return w_[0] == o.w_[0] && w_[1] == o.w_[1];  // the bits beyond the width are kept 0
     return std::memcmp(a(), o.a(), 8 * size_t(words())) == 0 && std::memcmp(b(), o.b(), 8 * size_t(words())) == 0;
   }
   // Clears the bits beyond the width in the top word (restores the invariant after a
@@ -146,11 +148,13 @@ class LogicVec {
     w_[1] = 0;
   }
   void init() {
-    if (isInline()) w_[0] = w_[1] = 0;
-    else setHeap(new uint64_t[2 * size_t(words())]());
+    if (isInline())
+      w_[0] = w_[1] = 0;
+    else
+      setHeap(new uint64_t[2 * size_t(words())]());
   }
   uint32_t width_;
-  uint64_t w_[2];   // inline: plane a, plane b. Wider than 64 bits: w_[0] is the heap block.
+  uint64_t w_[2];  // inline: plane a, plane b. Wider than 64 bits: w_[0] is the heap block.
 };
 
 namespace lv {
@@ -171,7 +175,9 @@ LogicVec bitXnor(const LogicVec& x, const LogicVec& y);
 Bit redAnd(const LogicVec& v);
 Bit redOr(const LogicVec& v);
 Bit redXor(const LogicVec& v);
-constexpr Bit invert(Bit b) { return b == Bit::Zero ? Bit::One : b == Bit::One ? Bit::Zero : Bit::X; }
+constexpr Bit invert(Bit b) {
+  return b == Bit::Zero ? Bit::One : b == Bit::One ? Bit::Zero : Bit::X;
+}
 
 // ---- logical operators (5.1.9) ------------------------------------------------------------------
 // The truth value of an operand: 1 if any bit is a known 1, 0 if all bits are known 0,
@@ -202,7 +208,7 @@ LogicVec pow(const LogicVec& x, bool xSigned, const LogicVec& y, bool ySigned);
 // ---- relational and equality operators (5.1.7, 5.1.8) ---------------------------------------------
 // Three-way comparison of two fully known vectors of equal width: -1, 0, 1.
 int compare(const LogicVec& x, const LogicVec& y, bool sgn);
-Bit lt(const LogicVec& x, const LogicVec& y, bool sgn);   // x if any operand bit is x or z
+Bit lt(const LogicVec& x, const LogicVec& y, bool sgn);  // x if any operand bit is x or z
 Bit le(const LogicVec& x, const LogicVec& y, bool sgn);
 // Logical equality: 0 when two known bits differ, otherwise x if any bit is unknown,
 // otherwise 1.

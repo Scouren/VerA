@@ -85,7 +85,7 @@ bool zeroWords(const u64* x, uint32_t n) {
     if (x[i]) return false;
   return true;
 }
-void mulWords(u64* r, const u64* x, const u64* y, uint32_t n) {   // low n words of the product
+void mulWords(u64* r, const u64* x, const u64* y, uint32_t n) {  // low n words of the product
   std::vector<u64> t(n, 0);
   for (uint32_t i = 0; i < n; ++i) {
     if (x[i] == 0) continue;
@@ -104,7 +104,7 @@ void divmodWords(u64* q, u64* rem, const u64* x, const u64* y, uint32_t n, uint3
   yy.push_back(0);
   std::fill(q, q + n, 0);
   for (uint32_t i = bits; i-- > 0;) {
-    for (uint32_t w = n; w > 0; --w) r[w] = (r[w] << 1) | (r[w - 1] >> 63);   // r = (r << 1) | x[i]
+    for (uint32_t w = n; w > 0; --w) r[w] = (r[w] << 1) | (r[w - 1] >> 63);  // r = (r << 1) | x[i]
     r[0] = (r[0] << 1) | ((x[i >> 6] >> (i & 63)) & 1);
     if (cmpWords(r.data(), yy.data(), n + 1) >= 0) {
       subWords(r.data(), r.data(), yy.data(), n + 1);
@@ -114,7 +114,9 @@ void divmodWords(u64* q, u64* rem, const u64* x, const u64* y, uint32_t n, uint3
   std::copy(r.begin(), r.begin() + n, rem);
 }
 
-bool signBit(const LogicVec& v) { return v.width() && ((v.a()[(v.width() - 1) >> 6] >> ((v.width() - 1) & 63)) & 1); }
+bool signBit(const LogicVec& v) {
+  return v.width() && ((v.a()[(v.width() - 1) >> 6] >> ((v.width() - 1) & 63)) & 1);
+}
 
 // The classification 17.1.1.5 uses for one printed digit: all bits x, all z, some x, some z.
 char unknownDigit(const LogicVec& v, uint32_t lo, uint32_t n) {
@@ -255,7 +257,7 @@ Bit redAnd(const LogicVec& v) {
   bool unknown = false;
   for (uint32_t i = 0, n = v.words(); i < n; ++i) {
     u64 m = i + 1 == n ? v.topMask() : ~u64(0);
-    if (~v.a()[i] & ~v.b()[i] & m) return Bit::Zero;   // a known 0 decides
+    if (~v.a()[i] & ~v.b()[i] & m) return Bit::Zero;  // a known 0 decides
     unknown |= v.b()[i] != 0;
   }
   return unknown ? Bit::X : Bit::One;
@@ -263,7 +265,7 @@ Bit redAnd(const LogicVec& v) {
 Bit redOr(const LogicVec& v) {
   bool unknown = false;
   for (uint32_t i = 0, n = v.words(); i < n; ++i) {
-    if (v.a()[i] & ~v.b()[i]) return Bit::One;   // a known 1 decides
+    if (v.a()[i] & ~v.b()[i]) return Bit::One;  // a known 1 decides
     unknown |= v.b()[i] != 0;
   }
   return unknown ? Bit::X : Bit::Zero;
@@ -276,7 +278,9 @@ Bit redXor(const LogicVec& v) {
   }
   return parity ? Bit::One : Bit::Zero;
 }
-Bit truth(const LogicVec& v) { return redOr(v); }
+Bit truth(const LogicVec& v) {
+  return redOr(v);
+}
 
 // ---- arithmetic -------------------------------------------------------------------------------
 LogicVec add(const LogicVec& x, const LogicVec& y) {
@@ -336,21 +340,25 @@ LogicVec divmod(const LogicVec& x, const LogicVec& y, bool sgn, bool wantRem) {
   return nx != ny ? neg(q) : q;
 }
 }  // namespace
-LogicVec div(const LogicVec& x, const LogicVec& y, bool sgn) { return divmod(x, y, sgn, false); }
-LogicVec mod(const LogicVec& x, const LogicVec& y, bool sgn) { return divmod(x, y, sgn, true); }
+LogicVec div(const LogicVec& x, const LogicVec& y, bool sgn) {
+  return divmod(x, y, sgn, false);
+}
+LogicVec mod(const LogicVec& x, const LogicVec& y, bool sgn) {
+  return divmod(x, y, sgn, true);
+}
 
 LogicVec pow(const LogicVec& x, bool xSigned, const LogicVec& y, bool ySigned) {
   uint32_t w = x.width();
   if (x.hasUnknown() || y.hasUnknown()) return LogicVec::filled(w, Bit::X);
-  if (y.isZero()) return LogicVec(w, 1);   // anything ** 0 is 1
+  if (y.isZero()) return LogicVec(w, 1);  // anything ** 0 is 1
   bool yNeg = ySigned && signBit(y);
   bool yOdd = y.width() && (y.a()[0] & 1);
   LogicVec one(w, 1), minusOne = LogicVec::filled(w, Bit::One);
-  if (yNeg) {   // Table 5-6, the row for a negative exponent
+  if (yNeg) {  // Table 5-6, the row for a negative exponent
     if (x.isZero()) return LogicVec::filled(w, Bit::X);
     if (x == one) return one;
     if (xSigned && x == minusOne) return yOdd ? minusOne : one;
-    return LogicVec(w);   // |x| > 1: 1 / x**|y| truncates to 0
+    return LogicVec(w);  // |x| > 1: 1 / x**|y| truncates to 0
   }
   // y > 0: square and multiply modulo 2**w (two's complement makes the signed case the same).
   uint32_t top = 0;
@@ -371,7 +379,7 @@ int compare(const LogicVec& x, const LogicVec& y, bool sgn) {
     bool nx = signBit(x), ny = signBit(y);
     if (nx != ny) return nx ? -1 : 1;
   }
-  return cmpWords(x.a(), y.a(), x.words());   // equal signs: two's complement order is unsigned order
+  return cmpWords(x.a(), y.a(), x.words());  // equal signs: two's complement order is unsigned order
 }
 Bit lt(const LogicVec& x, const LogicVec& y, bool sgn) {
   if (x.hasUnknown() || y.hasUnknown()) return Bit::X;
@@ -386,7 +394,7 @@ Bit eq(const LogicVec& x, const LogicVec& y) {
   bool unknown = false;
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
     u64 unk = x.b()[i] | y.b()[i];
-    if ((x.a()[i] ^ y.a()[i]) & ~unk) return Bit::Zero;   // two known bits differ
+    if ((x.a()[i] ^ y.a()[i]) & ~unk) return Bit::Zero;  // two known bits differ
     unknown |= unk != 0;
   }
   return unknown ? Bit::X : Bit::One;
@@ -399,8 +407,10 @@ bool caseMatch(const LogicVec& x, const LogicVec& y, bool zDontCare, bool xDontC
   VAMS_DASSERT(x.width() == y.width());
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
     u64 dont = 0;
-    if (xDontCare) dont = x.b()[i] | y.b()[i];
-    else if (zDontCare) dont = (~x.a()[i] & x.b()[i]) | (~y.a()[i] & y.b()[i]);
+    if (xDontCare)
+      dont = x.b()[i] | y.b()[i];
+    else if (zDontCare)
+      dont = (~x.a()[i] & x.b()[i]) | (~y.a()[i] & y.b()[i]);
     if (((x.a()[i] ^ y.a()[i]) | (x.b()[i] ^ y.b()[i])) & ~dont) return false;
   }
   return true;
@@ -462,15 +472,17 @@ LogicVec replicate(const LogicVec& v, uint32_t count) {
 LogicVec select(const LogicVec& v, int64_t lo, uint32_t width) {
   int64_t srcLo = std::max<int64_t>(lo, 0), srcHi = std::min<int64_t>(lo + int64_t(width), v.width());
   if (srcLo >= srcHi) return LogicVec::filled(width, Bit::X);
-  if (srcLo == lo && srcHi == lo + int64_t(width)) {   // entirely inside: no x fill
+  if (srcLo == lo && srcHi == lo + int64_t(width)) {  // entirely inside: no x fill
     LogicVec r(width);
     blit(r.a(), 0, v.a(), static_cast<uint64_t>(srcLo), width);
     blit(r.b(), 0, v.b(), static_cast<uint64_t>(srcLo), width);
     return r;
   }
   LogicVec r = LogicVec::filled(width, Bit::X);
-  blit(r.a(), static_cast<uint64_t>(srcLo - lo), v.a(), static_cast<uint64_t>(srcLo), static_cast<uint64_t>(srcHi - srcLo));
-  blit(r.b(), static_cast<uint64_t>(srcLo - lo), v.b(), static_cast<uint64_t>(srcLo), static_cast<uint64_t>(srcHi - srcLo));
+  blit(r.a(), static_cast<uint64_t>(srcLo - lo), v.a(), static_cast<uint64_t>(srcLo),
+       static_cast<uint64_t>(srcHi - srcLo));
+  blit(r.b(), static_cast<uint64_t>(srcLo - lo), v.b(), static_cast<uint64_t>(srcLo),
+       static_cast<uint64_t>(srcHi - srcLo));
   return r;
 }
 void assignPart(LogicVec& dst, int64_t lo, const LogicVec& src) {
@@ -544,16 +556,16 @@ double toReal(const LogicVec& v, bool sgn) {
 LogicVec fromReal(double r, uint32_t width) {
   LogicVec out(width);
   if (width == 0 || std::isnan(r) || std::isinf(r)) return out;
-  double rounded = std::round(r);   // ties away from zero (4.8.2)
+  double rounded = std::round(r);  // ties away from zero (4.8.2)
   bool negative = rounded < 0;
   double m = std::fabs(rounded);
   if (m < 18446744073709551616.0) {
     out.a()[0] = static_cast<u64>(m);
   } else {
     int exp = 0;
-    double frac = std::frexp(m, &exp);                    // m = frac * 2**exp, frac in [0.5, 1)
-    u64 mant = static_cast<u64>(std::ldexp(frac, 53));    // 53 significant bits
-    int64_t shift = int64_t(exp) - 53;                    // m = mant << shift, shift > 0 here
+    double frac = std::frexp(m, &exp);                  // m = frac * 2**exp, frac in [0.5, 1)
+    u64 mant = static_cast<u64>(std::ldexp(frac, 53));  // 53 significant bits
+    int64_t shift = int64_t(exp) - 53;                  // m = mant << shift, shift > 0 here
     for (unsigned i = 0; i < 53; ++i)
       if (((mant >> i) & 1) && shift + i < int64_t(width)) out.setBit(static_cast<uint32_t>(shift + i), Bit::One);
   }
@@ -569,8 +581,12 @@ std::string toBinary(const LogicVec& v) {
   for (uint32_t i = 0; i < w; ++i) s[w - 1 - i] = bitChar(v.bit(i));
   return s;
 }
-std::string toOctal(const LogicVec& v) { return digitsPow2(v, 3); }
-std::string toHex(const LogicVec& v) { return digitsPow2(v, 4); }
+std::string toOctal(const LogicVec& v) {
+  return digitsPow2(v, 3);
+}
+std::string toHex(const LogicVec& v) {
+  return digitsPow2(v, 4);
+}
 std::string toDecimal(const LogicVec& v, bool sgn) {
   uint32_t w = v.width();
   if (w == 0) return "0";
@@ -676,9 +692,12 @@ bool parseDigits(std::string_view digits, unsigned base, LogicVec& out, char& ba
       continue;
     }
     unsigned d = 99;
-    if (c >= '0' && c <= '9') d = static_cast<unsigned>(c - '0');
-    else if (c >= 'a' && c <= 'f') d = static_cast<unsigned>(c - 'a' + 10);
-    else if (c >= 'A' && c <= 'F') d = static_cast<unsigned>(c - 'A' + 10);
+    if (c >= '0' && c <= '9')
+      d = static_cast<unsigned>(c - '0');
+    else if (c >= 'a' && c <= 'f')
+      d = static_cast<unsigned>(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F')
+      d = static_cast<unsigned>(c - 'A' + 10);
     if (d >= base) {
       bad = c;
       return false;

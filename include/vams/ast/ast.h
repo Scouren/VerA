@@ -2,7 +2,7 @@
 //   kind u8 | main_token u32 | lhs u32 | rhs u32      = 13 bytes, no padding,
 // plus one flat `extra` array for child lists and pairs. There are no pointers and no
 // per-node allocations: a node is a 4-byte NodeId, children are found through the
-// schema in defs/ast_nodes.def, and the whole tree hashes and serialises as flat arrays.
+// schema in defs/ast_nodes.def, and the whole tree hashes as flat arrays.
 #pragma once
 #include <expected>
 #include <string>
@@ -31,12 +31,14 @@ inline constexpr NodeInfo kNodeInfo[] = {
 #define NODE(name, dump, lhs, rhs, showTok, langs) {#name, dump, Slot::lhs, Slot::rhs, showTok, langs},
 #include "vams/defs/ast_nodes.def"
 };
-constexpr const NodeInfo& info(NodeKind k) { return kNodeInfo[idx(k)]; }
+constexpr const NodeInfo& info(NodeKind k) {
+  return kNodeInfo[idx(k)];
+}
 namespace detail {
 consteval bool nodeSchemasValid() {
   for (size_t i = 0; i < kNumNodeKinds; ++i) {
     const NodeInfo& n = kNodeInfo[i];
-    if ((n.lhs == Slot::RB) != (n.rhs == Slot::RE)) return false;   // a list uses both slots
+    if ((n.lhs == Slot::RB) != (n.rhs == Slot::RE)) return false;  // a list uses both slots
     if (n.lhs == Slot::RE || n.rhs == Slot::RB) return false;
   }
   return true;
@@ -74,7 +76,9 @@ struct Ast {
   NodeId lhsNode(NodeId n) const { return NodeId(lhs(n)); }
   NodeId rhsNode(NodeId n) const { return NodeId(rhs(n)); }
   // Child list of a node whose schema is (RB, RE).
-  std::span<const uint32_t> list(NodeId n) const { return std::span<const uint32_t>(extra.data() + lhs(n), rhs(n) - lhs(n)); }
+  std::span<const uint32_t> list(NodeId n) const {
+    return std::span<const uint32_t>(extra.data() + lhs(n), rhs(n) - lhs(n));
+  }
   NodeId pairFirst(uint32_t extraIndex) const { return NodeId(extra[extraIndex]); }
   NodeId pairSecond(uint32_t extraIndex) const { return NodeId(extra[extraIndex + 1]); }
 
@@ -103,8 +107,6 @@ struct Ast {
 
   uint64_t fingerprint() const { return hashBytes(extra.data(), extra.size() * 4, nodes.hash()); }
   size_t bytesUsed() const { return nodes.bytesUsed() + extra.size() * 4; }
-  void serialize(std::string& out) const;
-  bool deserialize(std::string_view in);
 
  private:
   std::array<uint8_t, kNumNodeKinds> kinds_{};
@@ -112,28 +114,13 @@ struct Ast {
 };
 static_assert(decltype(Ast::nodes)::kBytesPerRow == 13, "an AST node is 13 bytes");
 
-inline DiagSpan tokenSpan(const Ast& ast, NodeId n) { return DiagSpan::tokens(ast.firstToken(n), ast.lastToken(n)); }
+inline DiagSpan tokenSpan(const Ast& ast, NodeId n) {
+  return DiagSpan::tokens(ast.firstToken(n), ast.lastToken(n));
+}
 
 // S-expression dump, one node per line; the format the parser golden tests compare.
 void dumpAst(const Ast& ast, const TokenStream& ts, const SourceManager& sm, std::string& out);
 // Structural invariants (indices in range, tree-shaped). The error says what is broken.
 std::expected<void, std::string> verifyAst(const Ast& ast, uint32_t tokenCount);
-
-// Visiting. Any object is a visitor: for a node of kind K the walker calls
-// `visitor.visitK(NodeId)` if that member exists (checked with `requires`, no base class
-// needed) and otherwise descends into the children. The dispatch is generated from
-// ast_nodes.def, so a new node kind is visitable without touching this file.
-template <class Visitor>
-void visitAst(const Ast& ast, NodeId n, Visitor& visitor) {
-  switch (ast.kind(n)) {
-#define NODE(name, dump, lhs, rhs, showTok, langs)                                    \
-  case NodeKind::name:                                                                \
-    if constexpr (requires { visitor.visit##name(n); }) visitor.visit##name(n);       \
-    else ast.forEachChild(n, [&](NodeId c) { visitAst(ast, c, visitor); });           \
-    break;
-#include "vams/defs/ast_nodes.def"
-    case NodeKind::Count_: break;
-  }
-}
 
 }  // namespace vams

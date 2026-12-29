@@ -6,15 +6,20 @@
 namespace vams::dig {
 
 namespace {
-std::string rangeText(const elab::Dim& d) { return "[" + std::to_string(d.left) + ":" + std::to_string(d.right) + "]"; }
+std::string rangeText(const elab::Dim& d) {
+  return "[" + std::to_string(d.left) + ":" + std::to_string(d.right) + "]";
+}
 
 std::string typeText(const Object& o) {
-  static const char* const kNets[] = {"wire", "wire", "tri", "tri0", "tri1", "wand", "triand", "wor", "trior", "trireg", "supply0", "supply1", "uwire"};
+  static const char* const kNets[] = {"wire", "wire",  "tri",    "tri0",    "tri1",    "wand", "triand",
+                                      "wor",  "trior", "trireg", "supply0", "supply1", "uwire"};
   if (o.kind == ObjKind::Event) return "event";
   if (o.kind == ObjKind::Real) return o.var == elab::VarType::Realtime ? "realtime" : "real";
   std::string t;
-  if (o.kind == ObjKind::Net) t = kNets[static_cast<size_t>(o.net)];
-  else t = o.var == elab::VarType::Integer ? "integer" : o.var == elab::VarType::Time ? "time" : "reg";
+  if (o.kind == ObjKind::Net)
+    t = kNets[static_cast<size_t>(o.net)];
+  else
+    t = o.var == elab::VarType::Integer ? "integer" : o.var == elab::VarType::Time ? "time" : "reg";
   if (o.isSigned && t != "integer") t += " signed";
   if (o.hasRange) t += " " + rangeText(o.range);
   return t;
@@ -38,9 +43,11 @@ bool Kernel::resetRun(int32_t stop, int32_t value, int32_t diagnostics, uint32_t
     std::snprintf(t, sizeof t, "%.15g", scaledTime(scope));
     display(1, "$reset in " + scopes[scope].path + " at time " + t + "\n");
   }
-  if (stop == 0) {   // interactive mode follows the reset: a batch run has none and ends, as at $stop
+  if (stop == 0) {  // interactive mode follows the reset: a batch run has none and ends, as at $stop
     finished = true;
-    endText = "$reset in " + scopes[scope].path + " with stop_value 0: a batch run has no interactive mode to enter and ends (a nonzero value starts the simulation again)\n";
+    endText = "$reset in " + scopes[scope].path +
+              " with stop_value 0: a batch run has no interactive mode to enter and ends (a nonzero value starts the "
+              "simulation again)\n";
     if (vpiOn) vpiStopped();
     return true;
   }
@@ -85,13 +92,15 @@ void Kernel::showVariable(uint32_t obj, std::string& text) {
 // C.1: is the net forced, and how many of its drivers are at 0, 1 or x (one at z drives nothing).
 Value Kernel::countDrivers(const Expr& e) {
   uint32_t n = extra[e.b];
-  auto arg = [&](uint32_t i) { return extra[e.b + 1 + i]; };
+  auto arg = [&](uint32_t i) {
+    return extra[e.b + 1 + i];
+  };
   const Expr& target = exprs[arg(0)];
   uint32_t obj = target.op == EOp::Read ? target.a : exprs[target.a].a;
   int64_t bit = 0;
   Value r;
   r.v = LogicVec(32);
-  int32_t counts[5] = {};   // forced, 01x, 0, 1, x
+  int32_t counts[5] = {};  // forced, 01x, 0, 1, x
   if (target.op == EOp::BitSel) {
     int64_t index = 0;
     bit = evalInt(target.b, index) ? objects[obj].range.offset(index) : -1;
@@ -129,33 +138,39 @@ Value Kernel::countDrivers(const Expr& e) {
 
 bool Kernel::annexTask(const Instr& in) {
   uint32_t n = extra[in.b];
-  auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
-  auto present = [&](uint32_t i) { return i < n && exprs[arg(i)].op != EOp::Empty; };
+  auto arg = [&](uint32_t i) {
+    return extra[in.b + 1 + i];
+  };
+  auto present = [&](uint32_t i) {
+    return i < n && exprs[arg(i)].op != EOp::Empty;
+  };
   auto intArg = [&](uint32_t i) -> int32_t {
     int64_t v = 0;
     return present(i) && evalInt(arg(i), v) ? static_cast<int32_t>(v) : 0;
   };
   switch (static_cast<Sys>(in.a)) {
     case Sys::Reset:
-      if (!resetRun(intArg(0), intArg(1), intArg(2), in.scope)) runTimeError(in.node, "`$reset` restarts only a digital design run on its own (IEEE 1364-2005 Annex C.7)");
+      if (!resetRun(intArg(0), intArg(1), intArg(2), in.scope))
+        runTimeError(in.node, "`$reset` restarts only a digital design run on its own (IEEE 1364-2005 Annex C.7)");
       return true;
     case Sys::Restart:
       runTimeError(in.node, "`$restart`: there is no saved state to load (IEEE 1364-2005 Annex C.8)");
       finished = true;
       return true;
-    case Sys::Input: case Sys::Key: case Sys::Nokey: case Sys::Save: case Sys::Incsave:   // warned about when the design was checked
+    case Sys::Input:
+    case Sys::Key:
+    case Sys::Nokey:
+    case Sys::Save:
+    case Sys::Incsave:  // warned about when the design was checked
       return true;
     case Sys::Log: {
       std::string name = present(0) ? stringArg(arg(0)) : std::string();
-      if (!fio.startLog(present(0) ? &name : nullptr)) runTimeWarning(in.node, "`$log`: cannot open `" + fio.logName + "`");
+      if (!fio.startLog(present(0) ? &name : nullptr))
+        runTimeWarning(in.node, "`$log`: cannot open `" + fio.logName + "`");
       return true;
     }
-    case Sys::Nolog:
-      fio.logging = false;
-      return true;
-    case Sys::SetScope:
-      interactiveScope = exprs[arg(0)].a;
-      return true;
+    case Sys::Nolog: fio.logging = false; return true;
+    case Sys::SetScope: interactiveScope = exprs[arg(0)].a; return true;
     case Sys::List: {
       uint32_t scope = present(0) ? exprs[arg(0)].a : currentScope();
       display(1, "Listing of " + scopes[scope].path + ":\n" + scopeText(scope));
@@ -168,7 +183,10 @@ bool Kernel::annexTask(const Instr& in) {
       auto show = [&](auto&& self, uint32_t s) -> void {
         for (uint32_t c : scopes[s].children) {
           const Scope& sc = scopes[c];
-          text += "  " + sc.path + " (" + (sc.kind == ScopeKind::Module ? "module " + std::string(symText(sc.moduleName)) : std::string(kindText(sc.kind))) + ")\n";
+          text += "  " + sc.path + " (" +
+                  (sc.kind == ScopeKind::Module ? "module " + std::string(symText(sc.moduleName))
+                                                : std::string(kindText(sc.kind))) +
+                  ")\n";
           if (deep) self(self, c);
         }
       };
@@ -186,7 +204,7 @@ bool Kernel::annexTask(const Instr& in) {
       }
       for (uint32_t i = 0; i < n; ++i) {
         if (!present(i)) continue;
-        const Expr* e = &exprs[arg(i)];   // a select shows its whole variable
+        const Expr* e = &exprs[arg(i)];  // a select shows its whole variable
         while (e->op != EOp::Read && e->op != EOp::ReadElem) e = &exprs[e->a];
         text += "Variable of " + scopes[objects[e->a].scope].path + ":\n";
         showVariable(e->a, text);
@@ -195,11 +213,8 @@ bool Kernel::annexTask(const Instr& in) {
       return true;
     }
     case Sys::Sreadmemb:
-    case Sys::Sreadmemh:
-      readmem(in, static_cast<Sys>(in.a) == Sys::Sreadmemh, true);
-      return true;
-    default:
-      return false;
+    case Sys::Sreadmemh: readmem(in, static_cast<Sys>(in.a) == Sys::Sreadmemh, true); return true;
+    default: return false;
   }
 }
 

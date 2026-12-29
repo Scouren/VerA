@@ -37,15 +37,16 @@ size_t largestFunction(LLVMModuleRef mod) {
 struct ModuleConfig {
   TargetInfo target;
   LLVMCodeGenOptLevel level = LLVMCodeGenLevelDefault;
-  std::string pipeline;   // empty: no passes
-  bool bitcode = false;   // the result is ThinLTO bitcode (link.cpp), not machine code
-  OrderOptions order;     // of compact kernels, after the passes (order.cpp)
+  std::string pipeline;  // empty: no passes
+  bool bitcode = false;  // the result is ThinLTO bitcode (link.cpp), not machine code
+  OrderOptions order;    // of compact kernels, after the passes (order.cpp)
   std::string text() const {
-    static const std::string llvm = [] {   // LLVM itself: its version, its build, its command line
+    static const std::string llvm = [] {  // LLVM itself: its version, its build, its command line
       const char* extra = std::getenv("VAMSC_LLVM_ARGS");
       return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
     }();
-    return std::format("vamsc-module-3|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvm, target.llvmVersion, target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
+    return std::format("vamsc-module-3|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvm, target.llvmVersion,
+                       target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object", order.text());
   }
 };
@@ -75,7 +76,8 @@ LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel leve
     error = "LLVM has no target for `" + t.triple + "`: " + takeMessage(message);
     return nullptr;
   }
-  return LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level, LLVMRelocPIC, LLVMCodeModelDefault);
+  return LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level, LLVMRelocPIC,
+                                 LLVMCodeModelDefault);
 }
 
 // LLVM before 23 selects a masked vpternlog with its constant inverted for
@@ -86,11 +88,13 @@ LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel leve
 // a ^ select(m, (a ^ b) & C, 0), where a passes through, is compiled right. The optimiser makes the
 // first form of the second, so that one is matched for safety only.
 struct BitMerge {
-  LLVMValueRef a = nullptr, b = nullptr, c = nullptr;   // a, but the bits of the constant c from b
+  LLVMValueRef a = nullptr, b = nullptr, c = nullptr;  // a, but the bits of the constant c from b
 };
 BitMerge bitMerge(LLVMValueRef v) {
-  auto is = [](LLVMValueRef x, LLVMOpcode op) { return LLVMIsAInstruction(x) && LLVMGetInstructionOpcode(x) == op; };
-  auto masked = [&](LLVMValueRef x, LLVMValueRef& value, LLVMValueRef& c) {   // value & constant
+  auto is = [](LLVMValueRef x, LLVMOpcode op) {
+    return LLVMIsAInstruction(x) && LLVMGetInstructionOpcode(x) == op;
+  };
+  auto masked = [&](LLVMValueRef x, LLVMValueRef& value, LLVMValueRef& c) {  // value & constant
     if (!is(x, LLVMAnd)) return false;
     value = LLVMGetOperand(x, 0), c = LLVMGetOperand(x, 1);
     if (LLVMIsAConstant(value)) std::swap(value, c);
@@ -109,7 +113,9 @@ BitMerge bitMerge(LLVMValueRef v) {
   };
   BitMerge r;
   LLVMValueRef d = nullptr;
-  if (is(v, LLVMOr) && masked(LLVMGetOperand(v, 0), r.a, d) && masked(LLVMGetOperand(v, 1), r.b, r.c) && opposite(d, r.c)) return r;
+  if (is(v, LLVMOr) && masked(LLVMGetOperand(v, 0), r.a, d) && masked(LLVMGetOperand(v, 1), r.b, r.c) &&
+      opposite(d, r.c))
+    return r;
   if (is(v, LLVMXor))
     for (unsigned i = 0; i < 2; ++i) {
       LLVMValueRef both = nullptr;
@@ -130,7 +136,8 @@ void avoidMaskedMerge(LLVMModuleRef mod) {
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
     for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(f); b; b = LLVMGetNextBasicBlock(b))
       for (LLVMValueRef v = LLVMGetFirstInstruction(b); v; v = LLVMGetNextInstruction(v))
-        if (LLVMGetInstructionOpcode(v) == LLVMSelect && LLVMGetTypeKind(LLVMTypeOf(v)) == LLVMVectorTypeKind && LLVMGetTypeKind(LLVMGetElementType(LLVMTypeOf(v))) == LLVMIntegerTypeKind)
+        if (LLVMGetInstructionOpcode(v) == LLVMSelect && LLVMGetTypeKind(LLVMTypeOf(v)) == LLVMVectorTypeKind &&
+            LLVMGetTypeKind(LLVMGetElementType(LLVMTypeOf(v))) == LLVMIntegerTypeKind)
           selects.push_back(v);
   if (selects.empty()) return;
   LLVMBuilderRef b = LLVMCreateBuilderInContext(LLVMGetModuleContext(mod));
@@ -140,8 +147,12 @@ void avoidMaskedMerge(LLVMModuleRef mod) {
       LLVMValueRef through = LLVMGetOperand(v, 3 - arm);
       if (!m.a || (through != m.a && through != m.b)) continue;
       LLVMPositionBuilderBefore(b, v);
-      LLVMValueRef differ = LLVMBuildAnd(b, LLVMBuildXor(b, m.a, m.b, ""), through == m.a ? m.c : LLVMBuildNot(b, m.c, ""), ""), none = LLVMConstNull(LLVMTypeOf(v));
-      LLVMValueRef r = LLVMBuildXor(b, through, LLVMBuildSelect(b, LLVMGetOperand(v, 0), arm == 1 ? differ : none, arm == 1 ? none : differ, ""), "");
+      LLVMValueRef differ = LLVMBuildAnd(b, LLVMBuildXor(b, m.a, m.b, ""),
+                                         through == m.a ? m.c : LLVMBuildNot(b, m.c, ""), ""),
+                   none = LLVMConstNull(LLVMTypeOf(v));
+      LLVMValueRef r = LLVMBuildXor(
+          b, through, LLVMBuildSelect(b, LLVMGetOperand(v, 0), arm == 1 ? differ : none, arm == 1 ? none : differ, ""),
+          "");
       LLVMReplaceAllUsesWith(v, r);
       LLVMInstructionEraseFromParent(v);
       break;
@@ -172,7 +183,9 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
     if (!LLVMGetFirstBasicBlock(f)) continue;
     auto attribute = [&](std::string_view k, const std::string& v) {
-      LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex, LLVMCreateStringAttribute(c, k.data(), static_cast<unsigned>(k.size()), v.data(), static_cast<unsigned>(v.size())));
+      LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex,
+                              LLVMCreateStringAttribute(c, k.data(), static_cast<unsigned>(k.size()), v.data(),
+                                                        static_cast<unsigned>(v.size())));
     };
     attribute("target-cpu", cfg.target.cpu);
     if (!cfg.target.features.empty()) attribute("target-features", cfg.target.features);
@@ -209,12 +222,14 @@ struct ModuleTimer {
     for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
       size_t len = 0;
       const char* name = LLVMGetValueName2(f, &len);
-      if (LLVMGetFirstBasicBlock(f) && instructionCount(f) > 500) names += std::format(" {}:{}", std::string_view(name, len), instructionCount(f));
+      if (LLVMGetFirstBasicBlock(f) && instructionCount(f) > 500)
+        names += std::format(" {}:{}", std::string_view(name, len), instructionCount(f));
     }
   }
   ~ModuleTimer() {
-    if (on) std::fprintf(stderr, "vamsc module: %.3f s, passes %.3f, order %.4f (%zu in %zu blocks, %zu up, %zu down),%s\n", seconds(), passes, ordering, order.items, order.blocks,
-                         order.up, order.down, names.c_str());
+    if (on)
+      std::fprintf(stderr, "vamsc module: %.3f s, passes %.3f, order %.4f (%zu in %zu blocks, %zu up, %zu down),%s\n",
+                   seconds(), passes, ordering, order.items, order.blocks, order.up, order.down, names.c_str());
   }
 };
 
@@ -229,8 +244,10 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
     error = "LLVM could not read a module back (a compiler bug)";
   } else {
     char* message = nullptr;
-    if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message)) error = "the LLVM IR of a module is invalid (a compiler bug): " + takeMessage(message);
-    else LLVMDisposeMessage(message);
+    if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message))
+      error = "the LLVM IR of a module is invalid (a compiler bug): " + takeMessage(message);
+    else
+      LLVMDisposeMessage(message);
     LLVMTargetMachineRef tm = error.empty() ? targetMachine(cfg.target, cfg.level, error) : nullptr;
     if (tm) {
       if (cfg.bitcode) {
@@ -239,8 +256,9 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
         timer.read(mod);
         if (!cfg.pipeline.empty()) error = runPasses(mod, cfg.pipeline.c_str(), tm);
         timer.passes = timer.seconds();
-        const unsigned noFloat = LLVMGetEnumAttributeKindForName("noimplicitfloat", 15);   // it was for the SLP vectoriser (cfg_kernel.cpp finishKernel)
-        for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) LLVMRemoveEnumAttributeAtIndex(f, LLVMAttributeFunctionIndex, noFloat);
+        const unsigned noFloat = LLVMGetEnumAttributeKindForName(kNoVectoriser.data(), kNoVectoriser.size());
+        for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
+          LLVMRemoveEnumAttributeAtIndex(f, LLVMAttributeFunctionIndex, noFloat);
         const double before = timer.seconds();
         if (error.empty()) error = orderModule(mod, cfg.target, cfg.order, &timer.order);
         timer.ordering = timer.seconds() - before;
@@ -256,7 +274,8 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
 }
 
 // The object of an image, from the cache or from LLVM; `ref`: what the cache calls it.
-std::string compileImage(const std::string& image, const ModuleConfig& cfg, ObjectCache* cache, ObjectCache::Blob& ref, std::string& error) {
+std::string compileImage(const std::string& image, const ModuleConfig& cfg, ObjectCache* cache, ObjectCache::Blob& ref,
+                         std::string& error) {
   if (!cache) return compileFresh(image, cfg, error);
   Hash256 key = Hasher().field(cfg.text()).field(image).finish();
   std::vector<std::string> known;
@@ -278,7 +297,7 @@ std::string compileImage(const std::string& image, const ModuleConfig& cfg, Obje
 struct UnitRecord {
   ObjectCache* cache = nullptr;
   Hash256 key;
-  std::vector<ObjectCache::Blob> old;   // --cache-verify: what the cache had
+  std::vector<ObjectCache::Blob> old;  // --cache-verify: what the cache had
   std::mutex lock;
   std::vector<ObjectCache::Blob> blobs;
   size_t missing = 0;
@@ -286,7 +305,9 @@ struct UnitRecord {
     std::lock_guard<std::mutex> guard(lock);
     blobs[i] = b;
     if (--missing != 0) return;
-    auto same = [](const ObjectCache::Blob& a, const ObjectCache::Blob& c) { return a.hash == c.hash; };
+    auto same = [](const ObjectCache::Blob& a, const ObjectCache::Blob& c) {
+      return a.hash == c.hash;
+    };
     if (!old.empty() && !std::ranges::equal(old, blobs, same)) cache->mismatch("unit " + key.hex());
     cache->putRecord(ObjectCache::Kind::Unit, key, blobs);
   }
@@ -300,14 +321,17 @@ void alignWideFrames(Unit& x) {
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
     size_t length = 0;
     const char* name = LLVMGetValueName2(f, &length);
-    if (std::string_view(name, length).starts_with("vamsc_")) continue;   // the math library: small, called often, and spills around rare lanes only
+    if (std::string_view(name, length).starts_with("vamsc_"))
+      continue;  // the math library: small, called often, and spills around rare lanes only
     bool wide = false;
     for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb && !wide; bb = LLVMGetNextBasicBlock(bb))
       for (LLVMValueRef in = LLVMGetFirstInstruction(bb); in && !wide; in = LLVMGetNextInstruction(in)) {
         LLVMTypeRef t = LLVMTypeOf(in);
         if (LLVMGetTypeKind(t) != LLVMVectorTypeKind) continue;
         LLVMTypeRef e = LLVMGetElementType(t);
-        const unsigned bits = LLVMGetTypeKind(e) == LLVMDoubleTypeKind ? 64 : LLVMGetTypeKind(e) == LLVMIntegerTypeKind ? LLVMGetIntTypeWidth(e) : 0;
+        const unsigned bits = LLVMGetTypeKind(e) == LLVMDoubleTypeKind    ? 64
+                              : LLVMGetTypeKind(e) == LLVMIntegerTypeKind ? LLVMGetIntTypeWidth(e)
+                                                                          : 0;
         wide = LLVMGetVectorSize(t) * bits > 128;
       }
     if (wide) x.attr(f, "stackrealign", "");
@@ -319,7 +343,10 @@ void alignWideFrames(Unit& x) {
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   ObjectCode out;
   const int opt = x.opt.optLevel;
-  LLVMCodeGenOptLevel level = opt <= 0 ? LLVMCodeGenLevelNone : opt == 1 ? LLVMCodeGenLevelLess : opt == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
+  LLVMCodeGenOptLevel level = opt <= 0   ? LLVMCodeGenLevelNone
+                              : opt == 1 ? LLVMCodeGenLevelLess
+                              : opt == 2 ? LLVMCodeGenLevelDefault
+                                         : LLVMCodeGenLevelAggressive;
   LLVMTargetMachineRef tm = targetMachine(x.target, level, out.error);
   if (!tm) return out;
   LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(tm);
@@ -349,14 +376,16 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   limitMathInlining(x);
   alignWideFrames(x);
   if (dump == IrDump::Emitted) print();
-  const bool images = wantObject && dump != IrDump::Optimized;   // else: one module, in place, for the dump
+  const bool images = wantObject && dump != IrDump::Optimized;  // else: one module, in place, for the dump
 
   // The unit as emitted, if the cache knows what became of it. The cut and the partition are
   // vamsc's own code, so the key holds vamsc's build; a unit of one module needs no record of
   // its own (its module's key is as good).
   BackendServices* services = x.opt.services;
   ObjectCache* cache = images && services ? services->cache : nullptr;
-  const bool lto = images && services && services->lto != LtoMode::Off && opt >= 2 && (x.opt.emit == EmitKind::Executable || x.opt.emit == EmitKind::SharedLib || x.opt.emit == EmitKind::Osdi);
+  const bool lto =
+      images && services && services->lto != LtoMode::Off && opt >= 2 &&
+      (x.opt.emit == EmitKind::Executable || x.opt.emit == EmitKind::SharedLib || x.opt.emit == EmitKind::Osdi);
   std::shared_ptr<UnitRecord> record;
   if (cache) {
     size_t total = 0;
@@ -365,15 +394,22 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
       static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
       ModuleConfig cfg{x.target, level, std::format("O{}", opt), lto, orderOptions(x.opt)};
       std::string ltoKey;
-      if (lto) {   // which modules leave as bitcode
+      if (lto) {  // which modules leave as bitcode
         std::vector<std::string> names(services->ltoSymbols.begin(), services->ltoSymbols.end());
         std::sort(names.begin(), names.end());
         ltoKey = services->lto == LtoMode::All ? "all" : "auto";
         for (const std::string& n : names) ltoKey += "," + n;
       }
       LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
-      Hash256 key = Hasher().field("vamsc-unit-1").field(self).field(cfg.text()).field(x.tag).field(x.largeBody ? "large" : "").field(ltoKey)
-                        .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)}).finish();
+      Hash256 key = Hasher()
+                        .field("vamsc-unit-1")
+                        .field(self)
+                        .field(cfg.text())
+                        .field(x.tag)
+                        .field(x.largeBody ? "large" : "")
+                        .field(ltoKey)
+                        .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)})
+                        .finish();
       LLVMDisposeMemoryBuffer(bc);
       record = std::make_shared<UnitRecord>();
       std::vector<std::string> objects;
@@ -391,7 +427,8 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   if (splitLargeFunctions(x, layout) != 0 && !valid("the LLVM IR of a function cut into parts")) return out;
   // A function left too large by the cut (thousands of small blocks: no long run to cut) in a
   // unit with an unoptimised body: machine code at -O0 for the unit, as before the cut.
-  if (x.largeBody && opt > 0 && level != LLVMCodeGenLevelNone && largestFunction(x.mod) > kSplitLimit * 4) level = LLVMCodeGenLevelNone;
+  if (x.largeBody && opt > 0 && level != LLVMCodeGenLevelNone && largestFunction(x.mod) > kSplitLimit * 4)
+    level = LLVMCodeGenLevelNone;
   const std::string pipeline = opt > 0 ? std::format("default<O{}>", std::min(opt, 3)) : std::string();
 
   if (!images) {
@@ -409,16 +446,20 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     record->missing = modules.size();
   }
   for (size_t i = 0; i < modules.size(); ++i) {
-    ModuleConfig cfg{x.target, level, modules[i].code ? pipeline : std::string("globaldce"), false, orderOptions(x.opt)};
+    ModuleConfig cfg{x.target, level, modules[i].code ? pipeline : std::string("globaldce"), false,
+                     orderOptions(x.opt)};
     if (modules[i].cold && opt > 0) {
       cfg.level = LLVMCodeGenLevelNone;
-      cfg.pipeline = modules[i].huge ? "function(sroa,early-cse,simplifycfg)" : "default<O1>";   // (even that takes more than its size)
+      cfg.pipeline = modules[i].huge ? "function(sroa,early-cse,simplifycfg)"
+                                     : "default<O1>";  // (even that takes more than its size)
       cfg.order.on = false;
-    } else if (modules[i].code && lto && (services->lto == LtoMode::All || (modules[i].callsRuntime && !modules[i].compact))) {
+    } else if (modules[i].code && lto &&
+               (services->lto == LtoMode::All || (modules[i].callsRuntime && !modules[i].compact))) {
       cfg.bitcode = true;
       cfg.pipeline = std::format("thinlto-pre-link<O{}>,embed-bitcode<thinlto;emit-summary>", std::min(opt, 3));
     }
-    out.deferred.push_back({modules[i].bitcode.size(), [image = std::move(modules[i].bitcode), cfg = std::move(cfg), cache, record, i](std::string& error) {
+    out.deferred.push_back({modules[i].bitcode.size(), [image = std::move(modules[i].bitcode), cfg = std::move(cfg),
+                                                        cache, record, i](std::string& error) {
                               ObjectCache::Blob ref;
                               std::string object = compileImage(image, cfg, cache, ref, error);
                               if (record && error.empty()) record->set(i, ref);
@@ -449,8 +490,10 @@ std::string be::compileModuleObject(LLVMModuleRef mod, const TargetInfo& target,
   LLVMDisposeTargetData(layout);
   std::string object;
   char* message = nullptr;
-  if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message)) error = "invalid LLVM IR: " + takeMessage(message);
-  else LLVMDisposeMessage(message);
+  if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message))
+    error = "invalid LLVM IR: " + takeMessage(message);
+  else
+    LLVMDisposeMessage(message);
   if (error.empty()) error = runPasses(mod, std::format("default<O{}>", optLevel).c_str(), tm);
   if (error.empty()) object = emitObject(mod, tm, error);
   LLVMDisposeTargetMachine(tm);
@@ -459,8 +502,10 @@ std::string be::compileModuleObject(LLVMModuleRef mod, const TargetInfo& target,
 
 // An LTO link that failed (link.cpp) falls back to machine code: the bitcode of a module
 // through the rest of the pipeline, here.
-std::string be::compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache, std::string& error) {
-  ModuleConfig cfg{target, optLevel >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault, std::format("default<O{}>", std::min(optLevel, 3)), false, {.on = optLevel >= 2}};
+std::string be::compileThinBitcode(const std::string& bitcode, const TargetInfo& target, const CodegenOptions& options,
+                                   ObjectCache* cache, std::string& error) {
+  ModuleConfig cfg{target, options.optLevel >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault,
+                   std::format("default<O{}>", std::min(options.optLevel, 3)), false, orderOptions(options)};
   ObjectCache::Blob ref;
   return compileImage(bitcode, cfg, cache, ref, error);
 }

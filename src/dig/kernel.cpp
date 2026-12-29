@@ -10,9 +10,12 @@
 
 namespace vams::dig {
 
-Kernel::Kernel(elab::Design& d, StringInterner& s, std::string& output) : elab::ExprEval(d), design(d), strings(s), out(output) {
+Kernel::Kernel(elab::Design& d, StringInterner& s, std::string& output)
+    : elab::ExprEval(d), design(d), strings(s), out(output) {
   hot.kernel = this;
-  fio.toStdout = [this](std::string_view text) { sim::toTranscript(out, text); };
+  fio.toStdout = [this](std::string_view text) {
+    sim::toTranscript(out, text);
+  };
 }
 
 Kernel::~Kernel() = default;
@@ -29,11 +32,14 @@ void Kernel::runTimeError(uint32_t node, const std::string& what) {
   if (exitCode == 0) exitCode = 3;
 }
 
-void Kernel::runTimeWarning(uint32_t node, const std::string& what) { report(Severity::Warning, node, what); }
+void Kernel::runTimeWarning(uint32_t node, const std::string& what) {
+  report(Severity::Warning, node, what);
+}
 
-Value Kernel::vpiCallFunction(uint32_t) { return Value{}; }
+Value Kernel::vpiCallFunction(uint32_t) {
+  return Value{};
+}
 void Kernel::vpiCallTask(const Instr&) {}
-
 
 // ---- time ----------------------------------------------------------------------------------------
 // A delay written in a module is in that module's time unit; the queue counts steps of the
@@ -42,7 +48,7 @@ uint64_t Kernel::delayTicks(double amount, uint32_t scope) const {
   if (!(amount > 0.0)) return 0;
   if (amount == kOneTick) return 1;
   const Scope& s = scopes[scope];
-  double inPrec = std::round(amount * std::pow(10.0, s.timeUnit - s.timePrec));   // in units of the module's precision
+  double inPrec = std::round(amount * std::pow(10.0, s.timeUnit - s.timePrec));  // in units of the module's precision
   double ticks = inPrec * std::pow(10.0, s.timePrec - precision);
   if (ticks >= 18446744073709551615.0) return UINT64_MAX / 2;
   return static_cast<uint64_t>(std::llround(ticks));
@@ -54,7 +60,7 @@ uint64_t Kernel::delayOf(uint32_t expr, uint32_t scope) {
 }
 
 uint64_t Kernel::vecDelayTicks(LogicVec v, bool isSigned, uint32_t scope) {
-  if (v.hasUnknown()) return 0;   // an unknown delay is no delay (9.7.1)
+  if (v.hasUnknown()) return 0;  // an unknown delay is no delay (9.7.1)
   // 9.7.1: a negative delay is read as a two's complement unsigned time (64 bits).
   if (isSigned && v.width() > 0 && v.msb() == Bit::One) v = lv::resize(v, std::max<uint32_t>(64, v.width()), true);
   return delayTicks(lv::toReal(v, false), scope);
@@ -65,7 +71,7 @@ void Kernel::delayThread(Thread& th, uint32_t tid, uint64_t ticks, uint32_t next
   th.pc = nextPc;
   th.state = ThreadState::Waiting;
   ++th.gen;
-  if (segment_ && free_ && ticks) {   // it may be all there is to do: runThread
+  if (segment_ && free_ && ticks) {  // it may be all there is to do: runThread
     sleep_ = ticks;
     return;
   }
@@ -164,10 +170,14 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
     w.fn = !w.isReal && program && w.expr < program->numExprs ? program->exprs[w.expr] : nullptr;
     if (!(w.frames.empty() && th.frames.empty())) w.frames = th.frames;
     if (w.edge != 4) {
-      if (w.isReal) w.lastReal = evalReal(w.expr);
-      else if (!compiledVec(w.expr, w.last)) w.last = evalVec(w.expr);
-      if (exprs[w.expr].op == EOp::ReadElem) w.lastIndex = eventIndex(w.expr);
-      else if (w.lastIndex.width()) w.lastIndex = LogicVec();
+      if (w.isReal)
+        w.lastReal = evalReal(w.expr);
+      else if (!compiledVec(w.expr, w.last))
+        w.last = evalVec(w.expr);
+      if (exprs[w.expr].op == EOp::ReadElem)
+        w.lastIndex = eventIndex(w.expr);
+      else if (w.lastIndex.width())
+        w.lastIndex = LogicVec();
     }
     th.waiters.push_back(wid);
     for (uint32_t o : ec.deps[i]) watch(o, Watch{Watch::Waiter, wid, w.serial});
@@ -215,13 +225,14 @@ LogicVec Kernel::eventIndex(uint32_t expr) {
 // An object a waiter depends on changed: does its event occur (9.7.2, Table 9-2)?
 void Kernel::checkWaiter(uint32_t wid) {
   Waiter& w = waiters[wid];
-  if (notifyFrame) {   // an automatic variable changed: in this waiter's activation?
+  if (notifyFrame) {  // an automatic variable changed: in this waiter's activation?
     Frame* mine = nullptr;
     for (size_t i = w.frames.size(); i-- > 0 && !mine;)
       if (w.frames[i]->routine == notifyRoutine) mine = w.frames[i].get();
     if (mine != notifyFrame) return;
   }
-  if (w.fn && (w.edge == 1 || w.edge == 2) && w.last.width() != 0) {   // an edge of a compiled expression: bit 0 of its planes
+  if (w.fn && (w.edge == 1 || w.edge == 2) &&
+      w.last.width() != 0) {  // an edge of a compiled expression: bit 0 of its planes
     uint64_t v[2];
     hot.xid = w.expr;
     w.fn(&hot, v);
@@ -278,9 +289,9 @@ void Kernel::checkWaiter(uint32_t wid) {
 void Kernel::strengthChanged(uint32_t obj) {
   obj = rep(obj);
   if (elaborating || obj >= watchers.size()) return;
-  if (vpiWatching) vpiChanged(obj, kNone32);   // a callback with vpiStrengthVal sees this, too (27.33.1)
+  if (vpiWatching) vpiChanged(obj, kNone32);  // a callback with vpiStrengthVal sees this, too (27.33.1)
   for (const Watch& w : watchers[obj]) {
-    if (w.kind == Watch::Assign && assigns[w.id].isPort) {   // it hands the strengths on
+    if (w.kind == Watch::Assign && assigns[w.id].isPort) {  // it hands the strengths on
       Event ev;
       ev.kind = Event::EvalAssign;
       ev.a = w.id;
@@ -304,9 +315,10 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
   obj = rep(obj);
   if (obj >= watchers.size() || cycle.touching) return;
   cycle.fresh = 0;
-  if (cycle.active && cycle.captured[obj]) [[unlikely]] capturedWrite(obj, elem);
+  if (cycle.active && cycle.captured[obj]) [[unlikely]]
+    capturedWrite(obj, elem);
   const Plan::Sense *sense = nullptr, *senseEnd = nullptr;
-  bool edges[3] = {true, false, false};   // any change, rising, falling
+  bool edges[3] = {true, false, false};  // any change, rising, falling
   if (plan.on) {
     markReaders(obj, elem, mask);
     sense = plan.senses.begin(obj), senseEnd = plan.senses.end(obj);
@@ -314,13 +326,13 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
     if (sense != senseEnd && objects[obj].kind != ObjKind::Real) {
       Bit from = static_cast<Bit>(planRun.last[obj]), to = objVal(obj, 0).bit(0);
       planRun.last[obj] = static_cast<uint8_t>(to);
-      if (from != to && !((from == Bit::X || from == Bit::Z) && (to == Bit::X || to == Bit::Z))) {   // Table 9-2
+      if (from != to && !((from == Bit::X || from == Bit::Z) && (to == Bit::X || to == Bit::Z))) {  // Table 9-2
         edges[1] = from == Bit::Zero || to == Bit::One;
         edges[2] = from == Bit::One || to == Bit::Zero;
       }
     }
   }
-  auto fireBefore = [&](uint32_t serial) {   // the targets that began to wait before `serial`
+  auto fireBefore = [&](uint32_t serial) {  // the targets that began to wait before `serial`
     for (const Plan::Sense* s = sense; s != senseEnd; ++s)
       if (edges[s->edge] && planRun.serial[s->target] < serial) fire(s->target);
   };
@@ -359,22 +371,16 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
           schedule(now, std::move(ev), 0);
         }
         break;
-      case Watch::Monitor:
-        monitorTouched(w.id, w.serial);
-        break;
-      case Watch::Timing:
-        timingEvent(w.id);
-        break;
-      case Watch::Switch:
-        switchControl(w.id);
-        break;
+      case Watch::Monitor: monitorTouched(w.id, w.serial); break;
+      case Watch::Timing: timingEvent(w.id); break;
+      case Watch::Switch: switchControl(w.id); break;
       case Watch::Override:
-        if (overrides[w.id].serial != w.serial) stale = true;
-        else if (!std::exchange(overrides[w.id].pending, true)) scheduleOverride(w.id, w.serial);
+        if (overrides[w.id].serial != w.serial)
+          stale = true;
+        else if (!std::exchange(overrides[w.id].pending, true))
+          scheduleOverride(w.id, w.serial);
         break;
-      case Watch::PathSource:
-        pathSourceChanged(w.id);
-        break;
+      case Watch::PathSource: pathSourceChanged(w.id); break;
       case Watch::Pla:
         if (!plas[w.id].pending) {
           plas[w.id].pending = true;
@@ -404,7 +410,8 @@ void Kernel::disableScope(uint32_t scope, uint32_t byThread) {
       }
     if (at == th.scopes.size()) continue;
     if (byThread == kNone32 && t == curThread) {
-      runTimeError(0, "a function disables `" + scopes[scope].path + "`, inside which it was called: the statement that called it goes on");
+      runTimeError(0, "a function disables `" + scopes[scope].path +
+                          "`, inside which it was called: the statement that called it goes on");
       continue;
     }
     ScopeEntry entry = th.scopes[at];
@@ -419,7 +426,7 @@ void Kernel::disableScope(uint32_t scope, uint32_t byThread) {
       CallEntry ce = th.calls[entry.callDepth];
       th.calls.resize(entry.callDepth);
       th.code = ce.code;
-      th.pc = ce.pc;   // after the task enable; output arguments keep their values (10.2.2... 9.6.2)
+      th.pc = ce.pc;  // after the task enable; output arguments keep their values (10.2.2... 9.6.2)
     } else {
       th.calls.resize(entry.callDepth);
       th.code = entry.code;
@@ -431,8 +438,9 @@ void Kernel::disableScope(uint32_t scope, uint32_t byThread) {
     th.scopes.resize(at);
     th.waitingJoin = false;
     th.joinCount = 0;
-    if (t == byThread) continue;   // it is running: it simply goes on at the new pc
-    if (th.state == ThreadState::Waiting) wake(t);   // drops its waits; a pending delay is outdated by the new generation
+    if (t == byThread) continue;  // it is running: it simply goes on at the new pc
+    if (th.state == ThreadState::Waiting)
+      wake(t);  // drops its waits; a pending delay is outdated by the new generation
   }
 }
 
@@ -467,7 +475,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
     th.state = ThreadState::Done;
     return false;
   }
-  const Instr in = codes[th.code].ins[th.pc];   // a copy: compiling a function on demand can move the tables
+  const Instr in = codes[th.code].ins[th.pc];  // a copy: compiling a function on demand can move the tables
   curScope = in.scope;
   ++statements;
   if (hot.stepping) {
@@ -481,7 +489,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
   };
   switch (in.op) {
     case SOp::Show:
-      if (cycle.hide || cycle.dry) return ++th.pc, true;   // nobody dumps
+      if (cycle.hide || cycle.dry) return ++th.pc, true;  // nobody dumps
       [[fallthrough]];
     case SOp::Assign: {
       Value v = eval(in.b);
@@ -494,7 +502,8 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       std::vector<ResolvedLval> resolved;
       resolveLval(in.a, resolved);
       std::vector<Thread::NbaPart> parts;
-      for (const ResolvedLval& r : resolved) parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
+      for (const ResolvedLval& r : resolved)
+        parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
       LogicVec bits = v.isReal ? lv::fromReal(v.r, lvals[in.a].width) : v.v;
       double real = v.isReal ? v.r : lv::toReal(v.v, exprs[in.b].isSigned());
       ++th.pc;
@@ -541,9 +550,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       if ((in.flags & 1) && !th.temps.empty()) th.temps.pop_back();
       th.pc = in.a;
       return true;
-    case SOp::JumpIfNot:
-      th.pc = evalCond(in.b) == Bit::One ? th.pc + 1 : in.a;
-      return !finished;
+    case SOp::JumpIfNot: th.pc = evalCond(in.b) == Bit::One ? th.pc + 1 : in.a; return !finished;
     case SOp::Case: {
       uint32_t n = extra[in.b];
       uint32_t target = in.c;
@@ -570,7 +577,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
     }
     case SOp::RepeatBegin: {
       int64_t n = 0;
-      if (!evalInt(in.b, n) || n < 0) n = 0;   // x, z or negative: no iteration (9.6)
+      if (!evalInt(in.b, n) || n < 0) n = 0;  // x, z or negative: no iteration (9.6)
       th.loops.push_back(n);
       ++th.pc;
       return true;
@@ -602,7 +609,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       }
       if (tid == kNone32) return noTiming("a wait statement");
       th.state = ThreadState::Waiting;
-      registerCondWait(tid, in.b);   // the pc stays: the condition is looked at again on wake-up
+      registerCondWait(tid, in.b);  // the pc stays: the condition is looked at again on wake-up
       return false;
     case SOp::Trigger: {
       std::vector<ResolvedLval> r;
@@ -650,15 +657,20 @@ bool Kernel::step(Thread& th, uint32_t tid) {
         for (uint32_t oid : r.autoObjects) {
           const Object& o = objects[oid];
           if (o.kind != ObjKind::Real)
-            for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);   // an event counts its triggers from 0
+            for (uint32_t k = 0; k < o.count; ++k)
+              f->vals[ort(oid).slot + k] = LogicVec::filled(
+                  o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);  // an event counts its triggers from 0
         }
         if (vpiOn && !th.frames.empty()) f->caller = th.frames.back();
         th.frames.push_back(std::move(f));
       }
       for (uint32_t i = 0; i < nIn; ++i) {
         const Object& p = objects[extra[in.b + 1 + 2 * i]];
-        if (p.kind == ObjKind::Real) writeReal(extra[in.b + 1 + 2 * i], 0, args[i].isReal ? args[i].r : lv::toReal(args[i].v, true));
-        else writeBits(extra[in.b + 1 + 2 * i], 0, 0, args[i].isReal ? lv::fromReal(args[i].r, p.width) : lv::resize(args[i].v, p.width, false), true);
+        if (p.kind == ObjKind::Real)
+          writeReal(extra[in.b + 1 + 2 * i], 0, args[i].isReal ? args[i].r : lv::toReal(args[i].v, true));
+        else
+          writeBits(extra[in.b + 1 + 2 * i], 0, 0,
+                    args[i].isReal ? lv::fromReal(args[i].r, p.width) : lv::resize(args[i].v, p.width, false), true);
       }
       th.calls.push_back(ce);
       th.scopes.push_back(se);
@@ -667,7 +679,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       return true;
     }
     case SOp::Return: {
-      if (th.calls.empty()) {   // the end of a function body
+      if (th.calls.empty()) {  // the end of a function body
         th.state = ThreadState::Done;
         return false;
       }
@@ -677,8 +689,10 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       std::vector<Value> outs(nOut);
       for (uint32_t i = 0; i < nOut; ++i) {
         uint32_t pid = extra[ce.outputs + 1 + 2 * i];
-        if (objects[pid].kind == ObjKind::Real) outs[i].isReal = true, outs[i].r = objReal(pid, 0);
-        else outs[i].v = objVal(pid, 0);
+        if (objects[pid].kind == ObjKind::Real)
+          outs[i].isReal = true, outs[i].r = objReal(pid, 0);
+        else
+          outs[i].v = objVal(pid, 0);
       }
       while (!th.scopes.empty()) {
         bool mine = th.scopes.back().isCall && th.scopes.back().callDepth == th.calls.size() - 1;
@@ -773,7 +787,8 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       if (vpiOn) vpiDisabled(in);
       Thread& self = threads[tid];
       if (self.state == ThreadState::Done) return false;
-      if (self.code == codeBefore && self.pc == pcBefore && self.scopes.size() == scopesBefore) ++self.pc;   // it was not inside the scope
+      if (self.code == codeBefore && self.pc == pcBefore && self.scopes.size() == scopesBefore)
+        ++self.pc;  // it was not inside the scope
       return true;
     }
     case SOp::ProcAssign:
@@ -849,7 +864,7 @@ void Kernel::runThread(uint32_t tid) {
   const bool fused = program && program->fusion;
   for (;;) {
     if (fused && cycle.hide) {
-      tid = fuse(tid);   // as far as that goes: it may be another thread that goes on, or none
+      tid = fuse(tid);  // as far as that goes: it may be another thread that goes on, or none
       if (tid == kNone32) break;
     }
     Thread& th = threads[tid];
@@ -860,7 +875,7 @@ void Kernel::runThread(uint32_t tid) {
     segment_ = !vpiOn;
     const int status = runCode(th);
     segment_ = false;
-    if (!direct_.empty() && !finished) runDirect();   // ($finish: nothing else runs)
+    if (!direct_.empty() && !finished) runDirect();  // ($finish: nothing else runs)
     if (status == 2) {
       Thread& t = threads[tid];
       reportNoProgress(codes[t.code].ins[std::min<size_t>(t.pc, codes[t.code].ins.size() - 1)].node);
@@ -908,14 +923,15 @@ sim::NetKind netKind(NetType t) {
 Kernel::DriverSpan Kernel::driversOf(uint32_t obj, uint32_t elem) {
   if (objDrivers.size() <= obj) objDrivers.resize(objects.size() > obj ? objects.size() : obj + 1);
   const std::vector<uint32_t>& all = objDrivers[obj];
-  if (all.size() <= 8) return DriverSpan{all.data(), all.data() + all.size()};   // the callers skip other elements' drivers
+  if (all.size() <= 8)
+    return DriverSpan{all.data(), all.data() + all.size()};  // the callers skip other elements' drivers
   if (elemDriversOf_.size() <= obj) elemDriversOf_.resize(objDrivers.size(), 0);
   if (elemDriversOf_[obj] == 0) {
     elemDrivers_.emplace_back();
     elemDriversOf_[obj] = static_cast<uint32_t>(elemDrivers_.size());
   }
   ElemDrivers& index = elemDrivers_[elemDriversOf_[obj] - 1];
-  if (index.builtFor != all.size()) {   // a counting sort of the drivers by element
+  if (index.builtFor != all.size()) {  // a counting sort of the drivers by element
     uint32_t count = std::max<uint32_t>(objects[obj].count, 1);
     for (uint32_t d : all) count = std::max(count, drivers[d].elem + 1);
     index.start.assign(size_t(count) + 1, 0);
@@ -940,12 +956,13 @@ std::vector<sim::SRange> Kernel::ownRanges(uint32_t obj, uint32_t elem) {
     for (uint32_t i = 0; i < dr.width; ++i) {
       int64_t at = int64_t(dr.lo) + i;
       if (at < 0 || at >= int64_t(o.width)) continue;
-      bits[static_cast<size_t>(at)].push_back(dr.strength.empty() ? sim::rangeOf(dr.value.bit(i), dr.str0, dr.str1) : sim::unpackRange(dr.strength[i]));
+      bits[static_cast<size_t>(at)].push_back(dr.strength.empty() ? sim::rangeOf(dr.value.bit(i), dr.str0, dr.str1)
+                                                                  : sim::unpackRange(dr.strength[i]));
     }
   }
   std::vector<sim::SRange> out(o.width);
   sim::NetKind k = netKind(o.net);
-  for (uint32_t i = 0; i < o.width; ++i)   // a trireg keeps its charge only once nothing drives the node (the caller's)
+  for (uint32_t i = 0; i < o.width; ++i)  // a trireg keeps its charge only once nothing drives the node (the caller's)
     out[i] = sim::resolveBit(bits[i], k == sim::NetKind::Trireg ? sim::NetKind::Wire : k, Bit::X, 0);
   return out;
 }
@@ -954,7 +971,7 @@ std::vector<sim::SRange> Kernel::ownRanges(uint32_t obj, uint32_t elem) {
 // (the caller does not write the value).
 bool Kernel::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
   auto it = netDelays.find(obj);
-  if (it == netDelays.end() || elaborating || it->second.delay[0] == kNone32) return false;   // none: only a decay time
+  if (it == netDelays.end() || elaborating || it->second.delay[0] == kNone32) return false;  // none: only a decay time
   const NetDelayRt& d = it->second;
   NetPending& p = netPending[(uint64_t(obj) << 32) | elem];
   const LogicVec& cur = objVal(obj, elem);
@@ -963,7 +980,8 @@ bool Kernel::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
     if (p.active) ++p.gen, p.active = false;
     return true;
   }
-  uint8_t n = objects[obj].net == NetType::Trireg ? std::min<uint8_t>(d.n, 2) : d.n;   // the third delay of a trireg is its decay time (7.14.2)
+  uint8_t n = objects[obj].net == NetType::Trireg ? std::min<uint8_t>(d.n, 2)
+                                                  : d.n;  // the third delay of a trireg is its decay time (7.14.2)
   uint64_t t = pickDelay(d.delay, n, d.scope, cur.bit(0), nv.bit(0), cur.width() > 1, &cur, &nv);
   ++p.gen;
   p.active = true;
@@ -1022,7 +1040,8 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
   uint64_t key = (uint64_t(obj) << 32) | elem;
   // The common net: one strong driver of all its bits, nothing forced, no net delay. Its
   // value is the driver's, without building a resolved vector.
-  if (plain && mine == 1 && only->lo == 0 && only->width == o.width && only->value.width() == o.width && objOverrides.empty() && netDelays.empty()) {
+  if (plain && mine == 1 && only->lo == 0 && only->width == o.width && only->value.width() == o.width &&
+      objOverrides.empty() && netDelays.empty()) {
     bool strengthOnly = !netStrength.empty() && netStrength.erase(key) > 0;
     LogicVec& cur = objVal(obj, elem);
     if (cur == only->value) {
@@ -1060,7 +1079,11 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
     for (uint32_t i = 0; i < o.width; ++i) {
       sim::SRange r = own[i];
       if (o.net == NetType::Trireg)
-        r = sim::withCharge(r, before != netStrength.end() && i < before->second.size() ? sim::unpackRange(before->second[i]) : sim::rangeOf(old.bit(i), o.chargeStrength, o.chargeStrength), o.chargeStrength);
+        r = sim::withCharge(r,
+                            before != netStrength.end() && i < before->second.size()
+                                ? sim::unpackRange(before->second[i])
+                                : sim::rangeOf(old.bit(i), o.chargeStrength, o.chargeStrength),
+                            o.chargeStrength);
       if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) {
         r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
         storing = true;
@@ -1085,7 +1108,8 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
 }
 
 // 6.1.3, 7.14: which of the rise, fall and turn-off delays a change takes.
-uint64_t Kernel::pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule, const LogicVec* fromV, const LogicVec* toV) {
+uint64_t Kernel::pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
+                           const LogicVec* fromV, const LogicVec* toV) {
   if (n == 0) return 0;
   uint64_t d1 = delayOf(delay[0], scope);
   if (n == 1) return d1;
@@ -1120,7 +1144,9 @@ void Kernel::buildFastAssigns() {
     const ContAssign& a = assigns[id];
     // An output port connection is plain while no module path exists (evalAssign takes the path
     // branch only then).
-    if (a.collapsed || a.delays != 0 || a.sdfDelay || (a.pathOut != kNone32 && !a.pathInside && !portPaths.empty()) || a.isReal || a.drivers.size() != 1) continue;
+    if (a.collapsed || a.delays != 0 || a.sdfDelay || (a.pathOut != kNone32 && !a.pathInside && !portPaths.empty()) ||
+        a.isReal || a.drivers.size() != 1)
+      continue;
     if (a.expr >= program->numExprs || !program->exprs[a.expr]) continue;
     const Driver& dr = drivers[a.drivers[0]];
     if (dr.obj == kNone32 || dr.lo != 0 || dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty()) continue;
@@ -1128,11 +1154,15 @@ void Kernel::buildFastAssigns() {
     if (obj != dr.obj) continue;
     const Object& o = objects[obj];
     bool plain = o.net == NetType::Wire || o.net == NetType::Tri || o.net == NetType::Uwire || o.net == NetType::None;
-    if (o.kind != ObjKind::Net || !plain || o.width > 64 || o.width != dr.width || lvals[a.lval].width != o.width || exprs[a.expr].width != o.width) continue;
-    if (dr.value.width() != o.width || obj >= staticSlot_.size() || staticSlot_[obj] == kNone32 || dr.elem >= o.count) continue;
+    if (o.kind != ObjKind::Net || !plain || o.width > 64 || o.width != dr.width || lvals[a.lval].width != o.width ||
+        exprs[a.expr].width != o.width)
+      continue;
+    if (dr.value.width() != o.width || obj >= staticSlot_.size() || staticSlot_[obj] == kNone32 || dr.elem >= o.count)
+      continue;
     if (obj < objSwitches.size() && !objSwitches[obj].empty()) continue;
     size_t mine = 0;
-    for (uint32_t d : driversOf(obj, dr.elem)) mine += drivers[d].elem == dr.elem;   // by element: a net array driven element by element is not quadratic
+    for (uint32_t d : driversOf(obj, dr.elem))
+      mine += drivers[d].elem == dr.elem;  // by element: a net array driven element by element is not quadratic
     if (mine != 1) continue;
     FastAssign& f = fastAssigns_[id];
     f.fn = program->exprs[a.expr];
@@ -1148,17 +1178,19 @@ void Kernel::buildFastAssigns() {
 bool Kernel::fastAssign(uint32_t id) {
   if (id >= fastAssigns_.size()) return false;
   const FastAssign& f = fastAssigns_[id];
-  if (!f.fn || !objOverrides.empty() || !netDelays.empty() || !netStrength.empty() || vpiOn || objDrivers[f.net].size() != f.drivers) return false;
+  if (!f.fn || !objOverrides.empty() || !netDelays.empty() || !netStrength.empty() || vpiOn ||
+      objDrivers[f.net].size() != f.drivers)
+    return false;
   curScope = f.scope;
   curFrames = nullptr;
   uint64_t w[2];
   hot.xid = f.expr;
   f.fn(&hot, w);
   LogicVec& dv = drivers[f.driver].value;
-  if (dv.a()[0] == w[0] && dv.b()[0] == w[1]) return true;   // driveAssign: the driver keeps its value
+  if (dv.a()[0] == w[0] && dv.b()[0] == w[1]) return true;  // driveAssign: the driver keeps its value
   dv.a()[0] = w[0];
   dv.b()[0] = w[1];
-  LogicVec& cur = vals[f.cell];   // resolveNet: one strong driver of all bits
+  LogicVec& cur = vals[f.cell];  // resolveNet: one strong driver of all bits
   if (cur.a()[0] == w[0] && cur.b()[0] == w[1]) return true;
   cur.a()[0] = w[0];
   cur.b()[0] = w[1];
@@ -1169,18 +1201,18 @@ bool Kernel::fastAssign(uint32_t id) {
 void Kernel::evalAssign(uint32_t id) {
   if (id < assignPending_.size()) assignPending_[id] = 0;
   if (!accessAssignWatch.empty()) [[unlikely]]
-    if (auto it = accessAssignWatch.find(id); it != accessAssignWatch.end()) bumpDriverUpdates(it->second);   // 9.22.5
+    if (auto it = accessAssignWatch.find(id); it != accessAssignWatch.end()) bumpDriverUpdates(it->second);  // 9.22.5
   if (fastAssign(id)) return;
   ContAssign& a = assigns[id];
   a.pending = false;
   curScope = a.scope;
   curFrames = nullptr;
   LogicVec v;
-  if (!compiledVec(a.expr, v)) v = evalVec(a.expr);   // the program's function for it, if it has one
+  if (!compiledVec(a.expr, v)) v = evalVec(a.expr);  // the program's function for it, if it has one
   uint32_t width = lvals[a.lval].width;
   if (v.width() != width) v = lv::resize(v, width, false);
   if (a.pathOut != kNone32 && !a.pathInside && a.delays == 0 && !portPaths.empty() && portPaths.count(a.pathOut)) {
-    evalPath(id, v);   // a module path delays what leaves through its output port (14)
+    evalPath(id, v);  // a module path delays what leaves through its output port (14)
     return;
   }
   if (a.delays == 0 && !a.sdfDelay) {
@@ -1191,12 +1223,12 @@ void Kernel::evalAssign(uint32_t id) {
     evalLoad(id, v);
     return;
   }
-  if (a.hasLast && a.last == v) return;   // already on its way, or already there
+  if (a.hasLast && a.last == v) return;  // already on its way, or already there
   LogicVec from = a.hasLast ? a.last : LogicVec::filled(width, Bit::X);
   uint64_t d = pickDelay(a.delay, a.delays, a.scope, from.bit(0), v.bit(0), width > 1, &from, &v);
   a.last = v;
   a.hasLast = true;
-  ++a.generation;   // inertial: what was scheduled before is superseded
+  ++a.generation;  // inertial: what was scheduled before is superseded
   Event ev;
   ev.kind = Event::DriveAssign;
   ev.a = id;
@@ -1208,7 +1240,7 @@ void Kernel::evalAssign(uint32_t id) {
 void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
   ContAssign& a = assigns[id];
   int64_t pos = lvals[a.lval].width;
-  if (a.drivers.size() == 1) {   // one driver: no list of nets to collect
+  if (a.drivers.size() == 1) {  // one driver: no list of nets to collect
     Driver& dr = drivers[a.drivers[0]];
     if (dr.obj == kNone32) return;
     const bool strengths = a.isPort && passStrength(a.expr, v, pos - dr.width, dr);
@@ -1244,11 +1276,14 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
 void Kernel::udpInputs(Gate& g) {
   uint32_t scope = std::exchange(curScope, g.scope);
   auto frames = std::exchange(curFrames, nullptr);
-  auto norm = [](Bit b) { return b == Bit::Z ? Bit::X : b; };
+  auto norm = [](Bit b) {
+    return b == Bit::Z ? Bit::X : b;
+  };
   for (size_t i = 0; i < g.inputs.size(); ++i) {
     Bit was = g.lastInputs[i], is = evalVec(g.inputs[i]).bit(0);
     g.lastInputs[i] = is;
-    if (norm(was) != norm(is)) g.udpState = udps[g.udp].table.evalSeq(g.lastInputs, g.udpState, static_cast<int>(i), was);
+    if (norm(was) != norm(is))
+      g.udpState = udps[g.udp].table.evalSeq(g.lastInputs, g.udpState, static_cast<int>(i), was);
   }
   curScope = scope;
   curFrames = frames;
@@ -1350,9 +1385,12 @@ const uint8_t* Kernel::netBitStrength(uint32_t expr, int64_t bit) {
     case EOp::Read:
     case EOp::ReadElem: {
       uint32_t elem = 0;
-      if (objects[e.a].kind != ObjKind::Net || (e.op == EOp::ReadElem && !elemIndex(objects[e.a], e.b, elem))) return nullptr;
+      if (objects[e.a].kind != ObjKind::Net || (e.op == EOp::ReadElem && !elemIndex(objects[e.a], e.b, elem)))
+        return nullptr;
       auto it = netStrength.find((uint64_t(rep(e.a)) << 32) | elem);
-      return it == netStrength.end() || bit < 0 || bit >= int64_t(it->second.size()) ? nullptr : &it->second[static_cast<size_t>(bit)];
+      return it == netStrength.end() || bit < 0 || bit >= int64_t(it->second.size())
+                 ? nullptr
+                 : &it->second[static_cast<size_t>(bit)];
     }
     default: return nullptr;
   }
@@ -1366,8 +1404,10 @@ bool Kernel::passStrength(uint32_t expr, const LogicVec& v, int64_t lo, Driver& 
   for (uint32_t i = 0; i < dr.width; ++i) {
     const uint8_t* from = netBitStrength(expr, lo + i);
     if (from && s.empty())
-      for (uint32_t j = 0; j < dr.width; ++j) s.push_back(sim::packRange(sim::rangeOf(v.bit(static_cast<uint32_t>(lo + j)), 6, 6)));
-    if (from && sim::valueOf(sim::unpackRange(*from)) == v.bit(static_cast<uint32_t>(lo + i))) s[i] = *from;   // else a delayed value: strong
+      for (uint32_t j = 0; j < dr.width; ++j)
+        s.push_back(sim::packRange(sim::rangeOf(v.bit(static_cast<uint32_t>(lo + j)), 6, 6)));
+    if (from && sim::valueOf(sim::unpackRange(*from)) == v.bit(static_cast<uint32_t>(lo + i)))
+      s[i] = *from;  // else a delayed value: strong
   }
   if (s == dr.strength) return false;
   dr.strength = std::move(s);
@@ -1390,14 +1430,17 @@ uint8_t Kernel::mosStrength(const Gate& g, Bit out) {
   if (out == Bit::Z) return sim::packRange(sim::SRange{0, 0});
   auto cut = [&](int8_t s) -> int8_t {
     int a = s < 0 ? -s : s;
-    if (resistive) a = a == 7 || a == 6 ? 5 : a == 5 ? 3 : a == 4 || a == 3 ? 2 : a == 2 || a == 1 ? 1 : 0;
-    else if (a == 7) a = 6;
+    if (resistive)
+      a = a == 7 || a == 6 ? 5 : a == 5 ? 3 : a == 4 || a == 3 ? 2 : a == 2 || a == 1 ? 1 : 0;
+    else if (a == 7)
+      a = 6;
     return static_cast<int8_t>(s < 0 ? -a : a);
   };
   r = sim::SRange{cut(r.lo), cut(r.hi)};
   // The control: unknown when the output is x while the data is known.
   Bit data = evalVec(g.inputs[0]).bit(0);
-  if (out == Bit::X && data != Bit::X && data != Bit::Z) r = sim::SRange{std::min<int8_t>(r.lo, 0), std::max<int8_t>(r.hi, 0)};
+  if (out == Bit::X && data != Bit::X && data != Bit::Z)
+    r = sim::SRange{std::min<int8_t>(r.lo, 0), std::max<int8_t>(r.hi, 0)};
   return sim::packRange(r);
 }
 
@@ -1407,10 +1450,11 @@ void Kernel::evalGate(uint32_t id) {
   curScope = g.scope;
   curFrames = nullptr;
   Bit v = gateValue(g);
-  bool mos = g.kind == GateKind::Nmos || g.kind == GateKind::Pmos || g.kind == GateKind::Cmos || g.kind == GateKind::Rnmos || g.kind == GateKind::Rpmos ||
-             g.kind == GateKind::Rcmos;
+  bool mos = g.kind == GateKind::Nmos || g.kind == GateKind::Pmos || g.kind == GateKind::Cmos ||
+             g.kind == GateKind::Rnmos || g.kind == GateKind::Rpmos || g.kind == GateKind::Rcmos;
   if (mos) g.outStrength = mosStrength(g, v);
-  bool triState = g.kind == GateKind::Bufif0 || g.kind == GateKind::Bufif1 || g.kind == GateKind::Notif0 || g.kind == GateKind::Notif1;
+  bool triState = g.kind == GateKind::Bufif0 || g.kind == GateKind::Bufif1 || g.kind == GateKind::Notif0 ||
+                  g.kind == GateKind::Notif1;
   if (triState) {
     // 7.10.2 (Table 7-?): an unknown control with a known data value drives L or H, a range
     // from the gate's strength down to high impedance on one side only.
@@ -1418,8 +1462,9 @@ void Kernel::evalGate(uint32_t id) {
     Bit data = evalVec(g.inputs[0]).bit(0), ctl = evalVec(g.inputs[1]).bit(0);
     if (g.kind == GateKind::Notif0 || g.kind == GateKind::Notif1) data = lv::invert(data);
     if (v == Bit::X && (ctl == Bit::X || ctl == Bit::Z) && (data == Bit::Zero || data == Bit::One))
-      g.outStrength = sim::packRange(data == Bit::One ? sim::SRange{0, static_cast<int8_t>(g.str1)} : sim::SRange{static_cast<int8_t>(-int(g.str0)), 0});
-    mos = true;   // the strength is part of what changes
+      g.outStrength = sim::packRange(data == Bit::One ? sim::SRange{0, static_cast<int8_t>(g.str1)}
+                                                      : sim::SRange{static_cast<int8_t>(-int(g.str0)), 0});
+    mos = true;  // the strength is part of what changes
   }
   if (g.delays == 0) {
     driveGate(id, v);
@@ -1450,7 +1495,7 @@ void Kernel::driveGate(uint32_t id, Bit v) {
     if (g.outStrength != 0xFF) {
       strengthChanged = dr.strength.size() != 1 || dr.strength[0] != g.outStrength;
       dr.strength.assign(1, g.outStrength);
-    } else if (!dr.strength.empty()) {   // back to the gate's own drive strengths
+    } else if (!dr.strength.empty()) {  // back to the gate's own drive strengths
       dr.strength.clear();
       strengthChanged = true;
     }
@@ -1463,50 +1508,39 @@ void Kernel::driveGate(uint32_t id, Bit v) {
 
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(Event& ev) {
-  const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe || (ev.kind == Event::RunGroup && plan.groups[ev.a].derived);
+  const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe;
   // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
   // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
-  // So does a group whose clock comes from that logic, or changed together with what it reads.
+  // So does a group whose clock comes from that logic (step_order.h).
   // (Not one that begins: `reg a = 0, b = 1; wire c = f(a);` with a function that reads `b` has both.)
-  if (reader && planRun.sweepQueued && !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0)) planEvent(sweepEvent_);
-  if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
-    settleForReaders();   // somebody may look (cycle.cpp)
+  if (reader && planRun.sweepQueued && !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0))
+    sweepEvent();
+  if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit &&
+      (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
+    settleForReaders();  // somebody may look (cycle.cpp)
   switch (ev.kind) {
     case Event::Resume: {
       Thread& th = threads[ev.a];
-      if (th.gen != ev.gen || th.state == ThreadState::Done) return;   // disabled or re-woken since
+      if (th.gen != ev.gen || th.state == ThreadState::Done) return;  // disabled or re-woken since
       runThread(ev.a);
       return;
     }
-    case Event::EvalAssign:
-      evalAssign(ev.a);
-      return;
-    case Event::EvalGate:
-      evalGate(ev.a);
-      return;
+    case Event::EvalAssign: evalAssign(ev.a); return;
+    case Event::EvalGate: evalGate(ev.a); return;
     case Event::DriveAssign:
       if (assigns[ev.a].generation == ev.gen) driveAssign(ev.a, ev.value);
       return;
-    case Event::DrivePath:
-      drivePath(ev);
-      return;
+    case Event::DrivePath: drivePath(ev); return;
     case Event::DriveGate:
       if (gates[ev.a].generation == ev.gen) driveGate(ev.a, ev.value.bit(0));
       return;
-    case Event::Nba:
-      writeBits(ev.a, ev.b, ev.lo, ev.value, true);
-      return;
-    case Event::NbaReal:
-      writeReal(ev.a, ev.b, ev.real);
-      return;
-    case Event::Strobe:
-      strobe(ev);
-      return;
-    case Event::Finish:
-      finished = true;
-      return;
+    case Event::Nba: writeBits(ev.a, ev.b, ev.lo, ev.value, true); return;
+    case Event::NbaReal: writeReal(ev.a, ev.b, ev.real); return;
+    case Event::Strobe: strobe(ev); return;
+    case Event::Finish: finished = true; return;
     case Event::TimingTimer:
-      if (ev.b == 0 && ev.gen == timingChecks[ev.a].timerGen) {   // an event at the limit itself is in time (15.3.2): the updates of this moment come first
+      if (ev.b == 0 && ev.gen == timingChecks[ev.a].timerGen) {  // an event at the limit itself is in time (15.3.2):
+                                                                 // the updates of this moment come first
         Event last = ev;
         last.b = 1;
         schedule(now, std::move(last), 2);
@@ -1540,12 +1574,8 @@ void Kernel::execute(Event& ev) {
       changed(ev.a);
       return;
     }
-    case Event::OverrideEval:
-      applyOverride(ev.a, ev.b);
-      return;
-    case Event::PlaEval:
-      plaEvaluate(plas[ev.a]);
-      return;
+    case Event::OverrideEval: applyOverride(ev.a, ev.b); return;
+    case Event::PlaEval: plaEvaluate(plas[ev.a]); return;
     case Event::SwitchState:
       if (switches[ev.a].generation == ev.gen) applySwitchState(ev.a, static_cast<uint8_t>(ev.b));
       return;
@@ -1559,18 +1589,19 @@ void Kernel::execute(Event& ev) {
     case Event::Cycle:
     case Event::RunMember:
     case Event::RunExact:
-    case Event::Arm:
-      planEvent(ev);
-      return;
+    case Event::Arm: planEvent(ev); return;
   }
 }
 
 // The running thread is all there is: time goes on to where it wakes up, in the same call.
 bool Kernel::skipAhead(uint64_t ticks) {
   uint64_t next;
-  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dumping() || !dumpPorts.empty()) return false;
+  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dumping() ||
+      !dumpPorts.empty())
+    return false;
   if (sched.nextAfterNow(next) && next <= now + ticks) return false;
-  if (cycle.stale && !cycle.hide) settleForReaders();   // the thread goes on without an event: it may look (Kernel::execute)
+  if (cycle.stale && !cycle.hide)
+    settleForReaders();  // the thread goes on without an event: it may look (Kernel::execute)
   quiet_ = false;
   now += ticks;
   sched.advance(now);
@@ -1579,14 +1610,15 @@ bool Kernel::skipAhead(uint64_t ticks) {
   return true;
 }
 
-// What the scheduler asks in each time slot (event_queue.h). The two hooks of a mixed-signal run are empty in any other.
+// What the scheduler asks in each time slot (event_queue.h). The two hooks of a mixed-signal run are empty in any
+// other.
 struct SlotClient {
   Kernel& s;
   void beginSlot(uint64_t t) {
     s.now = t;
     s.statements = 0;
     s.stepBudget = s.eventBudget;
-    if (s.vpiOn) s.vpiBeginSlot();   // the VPI of a mixed-signal run (as run()'s)
+    if (s.vpiOn) s.vpiBeginSlot();  // the VPI of a mixed-signal run (as run()'s)
     if (s.finished) s.sched.stop();
   }
   void execute(Event& ev) {
@@ -1598,10 +1630,10 @@ struct SlotClient {
     if (s.finished) s.sched.stop();
     return ran;
   }
-  bool explicitEvents() {   // Verilog-AMS 8.5.1 region 1b: the explicit D2A events of this cycle
+  bool explicitEvents() {  // Verilog-AMS 8.5.1 region 1b: the explicit D2A events of this cycle
     return s.explicitEvents && !s.finished && s.explicitEvents();
   }
-  bool macroProcess() {   // Verilog-AMS 8.5.1 region 3b: the analog solve of a mixed-signal run
+  bool macroProcess() {  // Verilog-AMS 8.5.1 region 3b: the analog solve of a mixed-signal run
     bool ran = s.macroProcess && !s.finished && s.macroProcess();
     if (s.finished) s.sched.stop();
     return ran;
@@ -1638,9 +1670,12 @@ int Kernel::run() {
   // is still shown (17.1.3, 18.1).
   if (cycle.stale && !cycle.hide) settleForReaders();
   if (program && std::getenv("VAMSC_DIG_STATS"))
-    std::fprintf(stderr, "digital run: components entered %llu times, %llu cycles one by one (%llu stopped at an x), %llu in windows\n", static_cast<unsigned long long>(cycle.entered),
-                 static_cast<unsigned long long>(cycle.single), static_cast<unsigned long long>(cycle.stopped), static_cast<unsigned long long>(cycle.windowed));
-  if (finished && !reset.requested) checkMonitors();   // a reset ends $monitor at once (Annex C.7)
+    std::fprintf(
+        stderr,
+        "digital run: components entered %llu times, %llu cycles one by one (%llu stopped at an x), %llu in windows\n",
+        static_cast<unsigned long long>(cycle.entered), static_cast<unsigned long long>(cycle.single),
+        static_cast<unsigned long long>(cycle.stopped), static_cast<unsigned long long>(cycle.windowed));
+  if (finished && !reset.requested) checkMonitors();  // a reset ends $monitor at once (Annex C.7)
   if (vpiOn) vpiEndOfSimulation();
   flushFiles();
   return exitCode;
@@ -1650,10 +1685,10 @@ int Kernel::run() {
 // this and then runs the scheduler itself, one time slot at a time.
 void Kernel::start() {
   elaborating = false;
-  if (!program) buildPlan();   // a program's image has it
+  if (!program) buildPlan();  // a program's image has it
   watchers.resize(objects.size());
   objDrivers.resize(objects.size());
-  bindDriverAccess();   // Verilog-AMS 9.22 (driver_access.cpp): nothing without connect modules
+  bindDriverAccess();  // Verilog-AMS 9.22 (driver_access.cpp): nothing without connect modules
   for (uint32_t i = 0; i < objects.size(); ++i)
     if (!ort(i).ready && !objects[i].isAuto) initObject(i);
   for (auto [o, bits] : plan.unseen)
@@ -1665,7 +1700,8 @@ void Kernel::start() {
   hot.reals = reals.data();
   staticSlot_.assign(objects.size(), kNone32);
   for (uint32_t i = 0; i < objects.size(); ++i)
-    if (ort(i).ready && !objects[i].isAuto && objects[i].kind != ObjKind::Real && objRt[i].slot != kNone32) staticSlot_[i] = objRt[i].slot;
+    if (ort(i).ready && !objects[i].isAuto && objects[i].kind != ObjKind::Real && objRt[i].slot != kNone32)
+      staticSlot_[i] = objRt[i].slot;
   // A sequential UDP drives its initial value from the start, whatever its delay (8.5).
   for (Gate& g : gates) {
     if (g.kind != GateKind::Udp || !udps[g.udp].table.sequential()) continue;
@@ -1679,7 +1715,8 @@ void Kernel::start() {
   for (uint32_t i = 0; i < objects.size(); ++i) {
     const Object& o = objects[i];
     if (o.kind != ObjKind::Net || ort(i).alias != kNone32) continue;
-    bool special = o.net == NetType::Tri0 || o.net == NetType::Tri1 || o.net == NetType::Supply0 || o.net == NetType::Supply1 || o.net == NetType::Trireg;
+    bool special = o.net == NetType::Tri0 || o.net == NetType::Tri1 || o.net == NetType::Supply0 ||
+                   o.net == NetType::Supply1 || o.net == NetType::Trireg;
     if (objDrivers[i].empty() && !special) continue;
     if (o.net == NetType::Trireg && objDrivers[i].empty()) {
       for (uint32_t e = 0; e < o.count; ++e) objVal(i, e) = LogicVec::filled(o.width, Bit::X);
@@ -1696,7 +1733,8 @@ void Kernel::start() {
   // in source order.
   assignPending_.assign(assigns.size(), 0);
   for (uint32_t i = 0; i < assigns.size(); ++i) {
-    if (assigns[i].collapsed || (plan.on && plan.swept[i])) continue;   // an input port collapsed onto its actual (Sim::collapseInputPorts), or a unit of the sweep
+    if (assigns[i].collapsed || (plan.on && plan.swept[i]))
+      continue;  // an input port collapsed onto its actual (Sim::collapseInputPorts), or a unit of the sweep
     assignPending_[i] = 1;
     Event ev;
     ev.kind = Event::EvalAssign;

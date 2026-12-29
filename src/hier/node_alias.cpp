@@ -141,7 +141,7 @@ std::optional<Flattener::Alias> Flattener::nodeNamed(uint32_t scope, std::string
 
 void Flattener::resolveAliases() {
   std::vector<std::pair<uint32_t, Alias>> joins;
-  if (ts.toks.size() && std::ranges::contains(ts.toks.column<TokenStream::Kind>(), TK::SystemIdentifier)) {
+  if (systemNamesInSource_) {
     for (const Alias& a : alias_)
       if (a.obj != kNone32) connected_.insert(a.obj);
     for (const auto& [obj, bits] : elems_)

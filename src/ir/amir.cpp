@@ -64,7 +64,8 @@ double evalConvert(Type from, Type to, double x) {
   if (from == to) return x;
   switch (to) {
     case Type::Long: return longSlot(from == Type::Real ? realToInt64(x) : static_cast<int64_t>(wrapInt32(x)));
-    case Type::Integer: return from == Type::Long ? static_cast<double>(wrapInt32(longOf(x))) : static_cast<double>(realToInt32(x));
+    case Type::Integer:
+      return from == Type::Long ? static_cast<double>(wrapInt32(longOf(x))) : static_cast<double>(realToInt32(x));
     case Type::Real: return from == Type::Long ? static_cast<double>(longOf(x)) : x;
     default: return x;
   }
@@ -73,15 +74,17 @@ double evalConvert(Type from, Type to, double x) {
 double evalArith(AOp op, Type type, double x, double y) {
   if (type == Type::Long) return longSlot(evalLong(op, longOf(x), longOf(y)));
   bool integer = type == Type::Integer;
-  if (integer) {   // 32-bit two's complement (LRM 3.2)
+  if (integer) {  // 32-bit two's complement (LRM 3.2)
     switch (op) {
       case AOp::Neg: return wrapInt32(-x);
       case AOp::Add: return wrapInt32(x + y);
       case AOp::Sub: return wrapInt32(x - y);
-      case AOp::Mul: return wrapInt32(static_cast<double>(wrapInt32(static_cast<int64_t>(x) * static_cast<int64_t>(y))));
+      case AOp::Mul:
+        return wrapInt32(static_cast<double>(wrapInt32(static_cast<int64_t>(x) * static_cast<int64_t>(y))));
       case AOp::Div: return y == 0.0 ? 0.0 : wrapInt32(std::trunc(x / y));
       case AOp::Pow: return static_cast<double>(powInt32(static_cast<int64_t>(x), static_cast<int64_t>(y)));
-      case AOp::Mod: return vams_gm_fmod(x, y) + 0.0;   // an integer has no -0; NaN by 0, a domain error where one is reported
+      case AOp::Mod:
+        return vams_gm_fmod(x, y) + 0.0;  // an integer has no -0; NaN by 0, a domain error where one is reported
       case AOp::RealToInt: return static_cast<double>(realToInt32(x));
       default: break;
     }
@@ -91,7 +94,8 @@ double evalArith(AOp op, Type type, double x, double y) {
     case AOp::LogNot: return x == 0.0;
     case AOp::BitNot: return static_cast<double>(~bitsOperand(x));
     case AOp::IntToReal: return x;
-    case AOp::RealToInt: return std::round(x);   // half away from zero, as llvm.round in generated code; defined for every x
+    case AOp::RealToInt:
+      return std::round(x);  // half away from zero, as llvm.round in generated code; defined for every x
     case AOp::Add: return x + y;
     case AOp::Sub: return x - y;
     case AOp::Mul: return x * y;
@@ -115,15 +119,21 @@ double evalArith(AOp op, Type type, double x, double y) {
 
 // ---- AmirBuilder -------------------------------------------------------------------------------
 namespace {
-bool isPosZero(double v) { return v == 0.0 && !std::signbit(v); }
-bool isNegZero(double v) { return v == 0.0 && std::signbit(v); }
-uint64_t constHash(uint64_t bits) { return (bits ^ (bits >> 32)) * 0x9e3779b97f4a7c15ull; }   // the top bits are used
+bool isPosZero(double v) {
+  return v == 0.0 && !std::signbit(v);
+}
+bool isNegZero(double v) {
+  return v == 0.0 && std::signbit(v);
+}
+uint64_t constHash(uint64_t bits) {
+  return (bits ^ (bits >> 32)) * 0x9e3779b97f4a7c15ull;
+}  // the top bits are used
 }  // namespace
 
 AmirBuilder::AmirBuilder(AmirModule& m, bool simplify, FpModel fp, size_t expected)
     : m_(m), b_(m.body, kAmirDialect, true, expected), simplify_(simplify), fp_(fp), constIndex_(32) {
   m_.consts.clear();
-  constant(0.0);   // %0 = const 0
+  constant(0.0);  // %0 = const 0
   inst(0).flags = ir::kPinned;
 }
 
@@ -131,7 +141,8 @@ AmirBuilder::AmirBuilder(AmirModule& m, bool simplify, FpModel fp, size_t expect
 uint32_t AmirBuilder::constant(double v, Type type) {
   const uint64_t bits = std::bit_cast<uint64_t>(v);
   const double* consts = m_.consts.data();
-  uint32_t& slot = constIndex_.probe(constHash(bits), [&](uint32_t i) { return std::bit_cast<uint64_t>(consts[i]) == bits; });
+  uint32_t& slot =
+      constIndex_.probe(constHash(bits), [&](uint32_t i) { return std::bit_cast<uint64_t>(consts[i]) == bits; });
   uint32_t index = slot;
   if (index == IdTable::kEmpty) {
     slot = index = static_cast<uint32_t>(m_.consts.size());
@@ -163,7 +174,7 @@ uint8_t AmirBuilder::facts(uint32_t id, int depth) const {
   if (id == kNone32 || id >= m_.body.insts.size()) return 0;
   const ir::Inst& i = m_.body.insts[id];
   AOp op = static_cast<AOp>(i.op);
-  if (i.type == Type::Long) return 0;   // bits, not a number
+  if (i.type == Type::Long) return 0;  // bits, not a number
   switch (op) {
     case AOp::Const: {
       double v = m_.consts[i.a];
@@ -183,26 +194,28 @@ uint8_t AmirBuilder::facts(uint32_t id, int depth) const {
     case AOp::LogAnd:
     case AOp::LogOr:
     case AOp::Same:
-    case AOp::LogNot: return kFinite | kSignClear | kNotNegZero | kBoolean;   // +0.0 or 1.0
+    case AOp::LogNot: return kFinite | kSignClear | kNotNegZero | kBoolean;  // +0.0 or 1.0
     case AOp::BitAnd:
     case AOp::BitOr:
     case AOp::BitXor:
-    case AOp::BitNot: return kFinite | kNotNegZero;   // converted from a 64-bit integer
+    case AOp::BitNot: return kFinite | kNotNegZero;  // converted from a 64-bit integer
     default: break;
   }
   if (depth <= 0) return 0;
-  auto of = [&](uint32_t v) { return facts(v, depth - 1); };
+  auto of = [&](uint32_t v) {
+    return facts(v, depth - 1);
+  };
   switch (op) {
     case AOp::IntToReal: return of(i.a);
     case AOp::Phi: return of(i.a) & of(i.b);
-    case AOp::Select: return of(i.b) & of(i.c);   // one of its arms
-    case AOp::Add: {   // a sum is -0.0 only if both terms are
+    case AOp::Select: return of(i.b) & of(i.c);  // one of its arms
+    case AOp::Add: {                             // a sum is -0.0 only if both terms are
       uint8_t fa = of(i.a), fb = of(i.b);
       uint8_t f = fa & fb & kSignClear;
       return ((fa | fb) & kNotNegZero) ? f | kNotNegZero : f;
     }
     case AOp::Mul:
-      if (i.a == i.b) return kSignClear | kNotNegZero;   // a square
+      if (i.a == i.b) return kSignClear | kNotNegZero;  // a square
       return (of(i.a) & of(i.b) & kSignClear) ? kSignClear | kNotNegZero : 0;
     case AOp::Call:
       switch (static_cast<Builtin>(i.a)) {
@@ -210,7 +223,7 @@ uint8_t AmirBuilder::facts(uint32_t id, int depth) const {
         case Builtin::Exp:
         case Builtin::Limexp: return kSignClear | kNotNegZero;
         case Builtin::Min:
-        case Builtin::Max: return of(i.b) & of(i.c);   // one of its arguments
+        case Builtin::Max: return of(i.b) & of(i.c);  // one of its arguments
         default: return 0;
       }
     default: return 0;
@@ -239,9 +252,12 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
         const ir::Inst& i = m_.body.insts[id];
         double zero = 1.0;
         if (static_cast<AOp>(i.op) != AOp::CmpNe || i.type == Type::Long) return id;
-        if (isConst(i.b, &zero) && zero == 0.0) id = i.a;
-        else if (isConst(i.a, &zero) && zero == 0.0) id = i.b;
-        else return id;
+        if (isConst(i.b, &zero) && zero == 0.0)
+          id = i.a;
+        else if (isConst(i.a, &zero) && zero == 0.0)
+          id = i.b;
+        else
+          return id;
       }
     };
     a = tested(a);
@@ -254,49 +270,60 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
   // Conversions and 64-bit integers (bits in the double slot): constants fold, nothing else.
   if (op == AOp::Cvt) return ca ? constant(evalConvert(m_.body.insts[a].type, type, x), type) : kNone32;
   if (op == AOp::Bitcast) return ca ? constant(x, type) : kNone32;
-  if (op == AOp::Same) return ca && cb ? constant(std::bit_cast<uint64_t>(x) == std::bit_cast<uint64_t>(y) ? 1.0 : 0.0, type) : kNone32;
+  if (op == AOp::Same)
+    return ca && cb ? constant(std::bit_cast<uint64_t>(x) == std::bit_cast<uint64_t>(y) ? 1.0 : 0.0, type) : kNone32;
   if (type == Type::Long && op != AOp::Phi && op != AOp::Select) {
     bool unaryOp = oi.a == Operand::V && oi.b == Operand::X;
     if (unaryOp && ca) return constant(evalArith(op, type, x, 0), type);
-    if (!unaryOp && oi.b == Operand::V && oi.c == Operand::X && ca && cb) return constant(evalArith(op, type, x, y), type);
+    if (!unaryOp && oi.b == Operand::V && oi.c == Operand::X && ca && cb)
+      return constant(evalArith(op, type, x, y), type);
     return kNone32;
   }
-  if (!ca && !cb && !logic) {   // only a phi and a negation have a rule without a constant operand
+  if (!ca && !cb && !logic) {  // only a phi and a negation have a rule without a constant operand
     if (op == AOp::Phi) return a == b ? a : kNone32;
     if (op == AOp::Neg && static_cast<AOp>(m_.body.insts[a].op) == AOp::Neg) return m_.body.insts[a].a;
     return kNone32;
   }
   bool unary = oi.a == Operand::V && oi.b == Operand::X;
   bool binary = oi.a == Operand::V && oi.b == Operand::V && oi.c == Operand::X;
-  auto dropsPosZero = [&](uint32_t other) { return fp_ == FpModel::Fast || (facts(other) & kNotNegZero) != 0; };
-  auto zeroProduct = [&](uint32_t other) { return fp_ == FpModel::Fast || (facts(other) & (kFinite | kSignClear)) == (kFinite | kSignClear); };
+  auto dropsPosZero = [&](uint32_t other) {
+    return fp_ == FpModel::Fast || (facts(other) & kNotNegZero) != 0;
+  };
+  auto zeroProduct = [&](uint32_t other) {
+    return fp_ == FpModel::Fast || (facts(other) & (kFinite | kSignClear)) == (kFinite | kSignClear);
+  };
 
   switch (op) {
     case AOp::Phi:
       if (a == b) return a;
       break;
     case AOp::Select: {
-      if (ca) return x != 0.0 ? b : c;
+      if (ca) return (m_.body.insts[a].type == Type::Long ? longOf(x) != 0 : x != 0.0) ? b : c;
       if (b == c) return b;
       double arm = 0;
-      if (type == Type::Integer) {   // logic written as a choice (what if-conversion makes of && and ||)
-        if (isConst(c, &arm) && isPosZero(arm) && (facts(b) & kBoolean)) return value(AOp::LogAnd, type, a, b, kNone32, 0, flags);   // a ? b : 0
-        if (isConst(b, &arm) && arm == 1.0 && (facts(c) & kBoolean)) return value(AOp::LogOr, type, a, c, kNone32, 0, flags);        // a ? 1 : c
+      if (type == Type::Integer) {  // logic written as a choice (what if-conversion makes of && and ||)
+        if (isConst(c, &arm) && isPosZero(arm) && (facts(b) & kBoolean))
+          return value(AOp::LogAnd, type, a, b, kNone32, 0, flags);  // a ? b : 0
+        if (isConst(b, &arm) && arm == 1.0 && (facts(c) & kBoolean))
+          return value(AOp::LogOr, type, a, c, kNone32, 0, flags);  // a ? 1 : c
       }
       break;
     }
     case AOp::Call: {
       Builtin bi = static_cast<Builtin>(a);
       double p = 0, q = 0;
-      if (info(bi).cls == BuiltinClass::Math && isConst(b, &p) && (c == kNone32 || isConst(c, &q))) return constant(evalBuiltin(bi, p, q), type);
+      if (info(bi).cls == BuiltinClass::Math && isConst(b, &p) && (c == kNone32 || isConst(c, &q))) {
+        const double v = evalBuiltin(bi, p, q);
+        return constant(type == Type::Integer ? wrapInt32(std::trunc(v)) : v,
+                        type);  // as AmirMachine: abs(-2147483648) is itself
+      }
       break;
     }
-    case AOp::Ddt:
-      break;   // never folded: its state must exist even for a constant operand
+    case AOp::Ddt: break;  // never folded: its state must exist even for a constant operand
     case AOp::LogAnd:
     case AOp::LogOr: {
       if (ca && cb) return constant(evalArith(op, type, x, y), type);
-      if (ca || cb) {   // the constant decides, or leaves the other operand's truth
+      if (ca || cb) {  // the constant decides, or leaves the other operand's truth
         bool decides = ((ca ? x : y) != 0.0) == (op == AOp::LogOr);
         return decides ? constant(op == AOp::LogOr ? 1.0 : 0.0, type) : truth(ca ? b : a, flags);
       }
@@ -311,21 +338,21 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
       if (binary && ca && cb) return constant(evalArith(op, type, x, y), type);
       switch (op) {
         case AOp::Add:
-          if (ca && isNegZero(x)) return b;                       // -0 + b is b, for every b
+          if (ca && isNegZero(x)) return b;  // -0 + b is b, for every b
           if (cb && isNegZero(y)) return a;
-          if (ca && isPosZero(x) && dropsPosZero(b)) return b;    // +0 + b is b unless b is -0
+          if (ca && isPosZero(x) && dropsPosZero(b)) return b;  // +0 + b is b unless b is -0
           if (cb && isPosZero(y) && dropsPosZero(a)) return a;
           break;
         case AOp::Sub:
-          if (cb && isPosZero(y)) return a;                       // a - +0 is a, for every a
-          if (cb && isNegZero(y) && dropsPosZero(a)) return a;    // a - -0 is a + +0
+          if (cb && isPosZero(y)) return a;                     // a - +0 is a, for every a
+          if (cb && isNegZero(y) && dropsPosZero(a)) return a;  // a - -0 is a + +0
           break;
         case AOp::Mul:
           if (ca && x == 1.0) return b;
           if (cb && y == 1.0) return a;
           if (ca && x == -1.0) return value(AOp::Neg, type, b, kNone32, kNone32, 0, flags);
           if (cb && y == -1.0) return value(AOp::Neg, type, a, kNone32, kNone32, 0, flags);
-          if (ca && x == 0.0 && zeroProduct(b)) return constant(x, type);   // keeps the sign of the zero
+          if (ca && x == 0.0 && zeroProduct(b)) return constant(x, type);  // keeps the sign of the zero
           if (cb && y == 0.0 && zeroProduct(a)) return constant(y, type);
           break;
         case AOp::Div:
@@ -349,7 +376,8 @@ namespace {
 // operand (bit 0), or one with a constant in slot a (bit 1) or b (bit 2).
 constexpr auto kRules = [] {
   std::array<uint8_t, idx(AOp::Count_)> t{};
-  for (size_t i = 0; i < t.size(); ++i) t[i] = static_cast<uint8_t>((kAmirOps[i].a == Operand::V ? 2 : 0) | (kAmirOps[i].b == Operand::V ? 4 : 0));
+  for (size_t i = 0; i < t.size(); ++i)
+    t[i] = static_cast<uint8_t>((kAmirOps[i].a == Operand::V ? 2 : 0) | (kAmirOps[i].b == Operand::V ? 4 : 0));
   for (AOp op : {AOp::Phi, AOp::Neg, AOp::Select, AOp::LogAnd, AOp::LogOr, AOp::LogNot}) t[idx(op)] |= 1;
   return t;
 }();
@@ -359,7 +387,9 @@ uint32_t AmirBuilder::value(AOp op, Type type, uint32_t a, uint32_t b, uint32_t 
   if (simplify_) {
     const uint32_t rules = kRules[idx(op)];
     const ir::Inst* insts = m_.body.insts.data();
-    auto constant = [&](uint32_t id) { return static_cast<uint32_t>(static_cast<AOp>(insts[id].op) == AOp::Const); };
+    auto constant = [&](uint32_t id) {
+      return static_cast<uint32_t>(static_cast<AOp>(insts[id].op) == AOp::Const);
+    };
     // Slots that hold no value look at instruction 0 instead: one test, no chain of branches.
     const uint32_t constA = constant(rules & 2 ? a : 0) << 1, constB = constant(rules & 4 ? b : 0) << 2;
     if (rules & (1 | constA | constB))
@@ -374,10 +404,14 @@ namespace {
 std::string quoteString(std::string_view s) {
   std::string out = "\"";
   for (char c : s) {
-    if (c == '\n') out += "\\n";
-    else if (c == '\t') out += "\\t";
-    else if (c == '"' || c == '\\') (out += '\\') += c;
-    else out += c;
+    if (c == '\n')
+      out += "\\n";
+    else if (c == '\t')
+      out += "\\t";
+    else if (c == '"' || c == '\\')
+      (out += '\\') += c;
+    else
+      out += c;
   }
   return out + "\"";
 }
@@ -400,13 +434,20 @@ ir::DialectHooks amirHooks(const AmirModule& m, const StringInterner* strings) {
   hooks.print = [&m, strings](Operand k, uint32_t v, const ir::Inst& inst, std::string& out) {
     switch (k) {
       case Operand::K:
-        if (inst.type == Type::String) out += quoteString(m.strings[static_cast<size_t>(m.consts[v])]);
-        else out += formatReal(m.consts[v]);
+        if (inst.type == Type::String)
+          out += quoteString(m.strings[static_cast<size_t>(m.consts[v])]);
+        else
+          out += formatReal(m.consts[v]);
         break;
       case Operand::T: out += std::string(kSysTasks[v].spelling); break;
-      case Operand::M: out += m.memory[v].name.valid() ? "$" + std::string(strings->str(m.memory[v].name)) : "$tmp" + std::to_string(v); break;
+      case Operand::M:
+        out +=
+            m.memory[v].name.valid() ? "$" + std::string(strings->str(m.memory[v].name)) : "$tmp" + std::to_string(v);
+        break;
       case Operand::F: {
-        auto net = [&](uint32_t n) { return n == kNone32 ? std::string("gnd") : std::string(strings->str(m.nets[n])); };
+        auto net = [&](uint32_t n) {
+          return n == kNone32 ? std::string("gnd") : std::string(strings->str(m.nets[n]));
+        };
         out += "I(" + net(m.flows[v].pos) + ", " + net(m.flows[v].neg) + ")";
         break;
       }
@@ -426,7 +467,8 @@ void printAmir(const AmirModule& m, const StringInterner& strings, std::string& 
   out += "module " + std::string(strings.str(m.name)) + "  nets(";
   for (size_t i = 0; i < m.nets.size(); ++i) out += (i ? ", " : "") + std::string(strings.str(m.nets[i]));
   out += ")  params(";
-  for (size_t i = 0; i < m.params.size(); ++i) out += (i ? ", " : "") + std::string(strings.str(m.params[i])) + "=" + formatReal(m.paramDefaults[i]);
+  for (size_t i = 0; i < m.params.size(); ++i)
+    out += (i ? ", " : "") + std::string(strings.str(m.params[i])) + "=" + formatReal(m.paramDefaults[i]);
   out += ")  states(" + std::to_string(m.numStates) + ")\n";
   ir::print(m.body, kAmirDialect, amirHooks(m, &strings), 2, out);
 }
@@ -434,7 +476,8 @@ void printAmir(const AmirModule& m, const StringInterner& strings, std::string& 
 std::expected<void, std::string> verifyAmir(const AmirModule& m) {
   if (auto ok = ir::verify(m.body, kAmirDialect, amirHooks(m, nullptr)); !ok) return ok;
   const ir::Inst& zero = m.body.insts[0];
-  if (static_cast<AOp>(zero.op) != AOp::Const || !(zero.flags & ir::kPinned) || m.consts.empty() || m.consts[zero.a] != 0.0)
+  if (static_cast<AOp>(zero.op) != AOp::Const || !(zero.flags & ir::kPinned) || m.consts.empty() ||
+      m.consts[zero.a] != 0.0)
     return std::unexpected("AMIR: %0 must be the pinned `const 0`");
   return {};
 }
@@ -444,15 +487,18 @@ uint64_t fingerprint(const AmirModule& m) {
   h = hashBytes(m.consts.data(), m.consts.size() * sizeof(double), h);
   h = hashBytes(m.paramDefaults.data(), m.paramDefaults.size() * sizeof(double), h);
   for (const std::string& s : m.strings) h = hashBytes(s.data(), s.size(), hashCombine(h, s.size()));
-  for (const AmirModule::MemoryVar& v : m.memory) h = hashCombine(h, (uint64_t(v.name.v) << 32) ^ (uint64_t(v.count) << 8) ^ static_cast<uint64_t>(v.type));
-  for (const AmirModule::FlowBranch& f : m.flows) h = hashCombine(h, (uint64_t(f.pos) << 32) ^ (uint64_t(f.neg) << 1) ^ f.probeOnly);
+  for (const AmirModule::MemoryVar& v : m.memory)
+    h = hashCombine(h, (uint64_t(v.name.v) << 32) ^ (uint64_t(v.count) << 8) ^ static_cast<uint64_t>(v.type));
+  for (const AmirModule::FlowBranch& f : m.flows)
+    h = hashCombine(h, (uint64_t(f.pos) << 32) ^ (uint64_t(f.neg) << 1) ^ f.probeOnly);
   return hashCombine(h, (uint64_t(m.numStates) << 32) | m.nets.size());
 }
 
 bool hasContributions(const AmirModule& m) {
   return std::ranges::any_of(m.body.insts, [](const ir::Inst& i) {
     const AOp op = static_cast<AOp>(i.op);
-    return op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed || op == AOp::ContribIndirect;
+    return op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed ||
+           op == AOp::ContribIndirect;
   });
 }
 

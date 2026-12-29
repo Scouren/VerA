@@ -17,21 +17,25 @@ namespace {
 int8_t reduce(int8_t s) {
   int a = s < 0 ? -s : s, r;
   switch (a) {
-    case 7: r = 5; break;   // supply -> pull
-    case 6: r = 5; break;   // strong -> pull
-    case 5: r = 3; break;   // pull -> weak
-    case 4: r = 2; break;   // large -> medium
-    case 3: r = 2; break;   // weak -> medium
-    case 2: r = 1; break;   // medium -> small
-    case 1: r = 1; break;   // small -> small
+    case 7: r = 5; break;  // supply -> pull
+    case 6: r = 5; break;  // strong -> pull
+    case 5: r = 3; break;  // pull -> weak
+    case 4: r = 2; break;  // large -> medium
+    case 3: r = 2; break;  // weak -> medium
+    case 2: r = 1; break;  // medium -> small
+    case 1: r = 1; break;  // small -> small
     default: r = 0; break;
   }
   return static_cast<int8_t>(s < 0 ? -r : r);
 }
 sim::SRange passThrough(sim::SRange r, bool resistive, bool maybeOff) {
-  auto unsupply = [](int8_t s) -> int8_t { return s == 7 ? 6 : s == -7 ? -6 : s; };   // 7.11: supply becomes strong
-  if (resistive) r = sim::SRange{reduce(r.lo), reduce(r.hi)};
-  else r = sim::SRange{unsupply(r.lo), unsupply(r.hi)};
+  auto unsupply = [](int8_t s) -> int8_t {
+    return s == 7 ? 6 : s == -7 ? -6 : s;
+  };  // 7.11: supply becomes strong
+  if (resistive)
+    r = sim::SRange{reduce(r.lo), reduce(r.hi)};
+  else
+    r = sim::SRange{unsupply(r.lo), unsupply(r.hi)};
   if (maybeOff) r = sim::SRange{std::min<int8_t>(r.lo, 0), std::max<int8_t>(r.hi, 0)};
   return r;
 }
@@ -108,25 +112,25 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
   // bits change in it.
   std::vector<std::vector<uint8_t>> floating(vecs.size());
   auto relax = [&](bool chargePass) {
-  for (int round = 0; round < 64; ++round) {
-    bool changed = false;
-    for (uint32_t s : sws) {
-      const SwitchRt& sw = switches[s];
-      if (sw.enable && sw.state == 0) continue;
-      bool maybe = sw.enable && sw.state == 2;
-      size_t ia = indexOf(rep(sw.a.obj), sw.a.elem), ib = indexOf(rep(sw.b.obj), sw.b.elem);
-      if (ia == SIZE_MAX || ib == SIZE_MAX) continue;
-      int64_t pa = sw.a.lo, pb = sw.b.lo;
-      if (pa < 0 || pb < 0 || pa >= int64_t(vecs[ia].val.size()) || pb >= int64_t(vecs[ib].val.size())) continue;
-      sim::SRange fa = vecs[ia].val[pa], fb = vecs[ib].val[pb];
-      sim::SRange nb = sim::combine(vecs[ib].val[pb], passThrough(fa, sw.resistive, maybe), sim::NetKind::Wire);
-      sim::SRange na = sim::combine(vecs[ia].val[pa], passThrough(fb, sw.resistive, maybe), sim::NetKind::Wire);
-      bool mayB = !chargePass || floating[ib][pb], mayA = !chargePass || floating[ia][pa];
-      if (mayB && !(nb == vecs[ib].val[pb])) vecs[ib].val[pb] = nb, changed = true;
-      if (mayA && !(na == vecs[ia].val[pa])) vecs[ia].val[pa] = na, changed = true;
+    for (int round = 0; round < 64; ++round) {
+      bool changed = false;
+      for (uint32_t s : sws) {
+        const SwitchRt& sw = switches[s];
+        if (sw.enable && sw.state == 0) continue;
+        bool maybe = sw.enable && sw.state == 2;
+        size_t ia = indexOf(rep(sw.a.obj), sw.a.elem), ib = indexOf(rep(sw.b.obj), sw.b.elem);
+        if (ia == SIZE_MAX || ib == SIZE_MAX) continue;
+        int64_t pa = sw.a.lo, pb = sw.b.lo;
+        if (pa < 0 || pb < 0 || pa >= int64_t(vecs[ia].val.size()) || pb >= int64_t(vecs[ib].val.size())) continue;
+        sim::SRange fa = vecs[ia].val[pa], fb = vecs[ib].val[pb];
+        sim::SRange nb = sim::combine(vecs[ib].val[pb], passThrough(fa, sw.resistive, maybe), sim::NetKind::Wire);
+        sim::SRange na = sim::combine(vecs[ia].val[pa], passThrough(fb, sw.resistive, maybe), sim::NetKind::Wire);
+        bool mayB = !chargePass || floating[ib][pb], mayA = !chargePass || floating[ia][pa];
+        if (mayB && !(nb == vecs[ib].val[pb])) vecs[ib].val[pb] = nb, changed = true;
+        if (mayA && !(na == vecs[ia].val[pa])) vecs[ia].val[pa] = na, changed = true;
+      }
+      if (!changed) break;
     }
-    if (!changed) break;
-  }
   };
   relax(false);
   bool anyCharge = false;
@@ -154,8 +158,13 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
     for (uint32_t i = 0; i < o.width && i < v.val.size(); ++i) {
       sim::SRange r = v.val[i];
       if (o.net == NetType::Trireg)
-        r = sim::withCharge(r, before != netStrength.end() && i < before->second.size() ? sim::unpackRange(before->second[i]) : sim::rangeOf(old.bit(i), o.chargeStrength, o.chargeStrength), o.chargeStrength);
-      if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
+        r = sim::withCharge(r,
+                            before != netStrength.end() && i < before->second.size()
+                                ? sim::unpackRange(before->second[i])
+                                : sim::rangeOf(old.bit(i), o.chargeStrength, o.chargeStrength),
+                            o.chargeStrength);
+      if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0)
+        r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
       nv.setBit(i, sim::valueOf(r));
       packed[i] = sim::packRange(r);
     }

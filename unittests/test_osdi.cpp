@@ -443,7 +443,7 @@ size_t sameLives(const std::vector<std::pair<std::string, std::string>>& models,
 
 }  // namespace
 
-// The entries a card makes 0 stand behind the others and are neither stored nor added (cfg_kernel.cpp, CardPattern):
+// The entries a card makes 0 stand behind the others and are neither stored nor added (kernel/card_pattern.h):
 // for every card the sums are those of a library that stores all of them. One instance is set up with card after card.
 TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
   using Card = std::vector<std::pair<std::string, double>>;
@@ -507,7 +507,7 @@ TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
 }
 
 // The values of one potential against ground (the heat node's) are read from the set-up where it is 0, and computed by
-// a function of their own where it is not (cfg_kernel.cpp, SetupPlan::warm): the bits are those of a library that does
+// a function of their own where it is not (kernel/setup_plan.h, SetupPlan::warm): the bits are those of a library that does
 // neither.
 TEST(an_osdi_library_keeps_the_values_of_a_cold_node) {
   using Card = std::vector<std::pair<std::string, double>>;
@@ -997,7 +997,7 @@ TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-again-" + std::to_string(getpid()));
   fs::create_directories(dir);
   // Few numbers from the set-up, one block; and many, where those of the card alone are a block of their own.
-  for (const auto [many, heats] : {std::pair(0, false), {48, false}, {0, true}, {48, true}}) {
+  for (const auto& [many, heats] : {std::pair(0, false), {48, false}, {0, true}, {48, true}}) {
     std::string terms;
     for (int k = 1; k <= many; ++k)
       terms += std::format(

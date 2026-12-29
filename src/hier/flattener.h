@@ -9,6 +9,7 @@
 //   system_values.cpp   $mfactor, $xposition, ..., $simprobe, $port_connected
 //   generate_rules.cpp  the rules of LRM 6.3 and 6.6 that hold for constructs that are not selected too
 #pragma once
+#include <algorithm>
 #include <array>
 #include <map>
 #include <optional>
@@ -47,6 +48,9 @@ class Flattener : FlatWriter {
   DiagSink& diags;
   TokenExtents extents_{ast, ts};
   DisciplineTable disciplines_;
+  bool inSource(TK kind) const { return std::ranges::contains(ts.toks.column<TokenStream::Kind>(), kind); }
+  // Asked for every top module, so read once: whether the source has any `ground` or system name at all.
+  const bool groundsInSource_ = inSource(TK::KwGround), systemNamesInSource_ = inSource(TK::SystemIdentifier);
 
   // What a hierarchical name names in a scope, without a message: the entity, the scope it was found in, the
   // components of the name and how many of them led to it (the rest are selects).

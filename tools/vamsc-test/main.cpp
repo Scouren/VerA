@@ -534,12 +534,11 @@ std::string compareNodeForm(const NodeReference& ref, const std::string& text, d
 //
 // eval_point: every element of the residual and the Jacobian must be the same double as
 // the interpreter's (or NaN in both): the kernel mirrors the interpreter operation for
-// operation, with one difference: the interpreter carries a tangent for every unknown
-// and multiplies a slope by each, so a NaN or infinite slope (asin(1.6), 1/0) times a
-// zero tangent puts NaN into columns the value does not depend on, and into every sum
-// they reach. The kernel only carries the tangents a value can depend on. A Jacobian
-// element that is NaN in the interpreter and a number in the kernel is counted
-// (nanOnlyInInterpreter), not a failure; the other way round it is.
+// operation, with two differences. An element that is NaN in the interpreter and a number
+// in the kernel is counted (nanOnlyInInterpreter), not a failure: the kernel only carries the
+// tangents a value can depend on. And where some value of the evaluation is infinite or NaN
+// the kernel's element may be NaN alone: the interpreter keeps an infinite slope times a zero
+// tangent 0, the kernel does not test for it (CfgFn::scaled).
 //
 // eval_nodes: the node form says the same thing in another shape. With the charges
 // integrated by backward Euler against the accepted point, and the implicit unknowns
@@ -736,6 +735,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
   runPipeline(c, nullptr);
   if (c.diags.hasErrors()) {
     out.failure = "does not compile\n";
+    renderCompilationDiagnostics(c, RenderOptions{}, false, out.failure);
     return out;
   }
   // The testbench of the file, if it has one: its biases and parameters are a better
@@ -827,6 +827,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
     const Step steps[] = {{0.0, 0.0, 0.0, true}, {1e-3, 1e-3, 1.0, false}, {1e-3, 1e-3, 0.5, true}, {2.5e-3, 1.5e-3, 1.0, true}, {2.5e-3, 0.0, 0.25, false}};
 
     AmirMachine machine(m, c.strings);
+    machine.trace = true;   // r.values
     machine.params = params;
     std::vector<double> prev(model->point_num_state + 1, 0.0), next, residual(U), jacobian(size_t(U) * U);
     if (model->state_init) std::copy_n(model->state_init, model->point_num_state, prev.begin());
@@ -847,6 +848,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
       p.analysis = step.dt > 0.0 ? AnalysisKind::Tran : AnalysisKind::Dc;
       MachineResult r;
       machine.eval(p, r);
+      const bool overflowed = std::ranges::any_of(r.values, [](double v) { return !std::isfinite(v); });
       std::fill(residual.begin(), residual.end(), 7.0);
       std::fill(jacobian.begin(), jacobian.end(), 7.0);
       vams_env* env = pointEnv.at(temperature, step.abstime, step.dt, p.analysis);
@@ -871,6 +873,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
           ++out.nanOnlyInInterpreter;
           continue;
         }
+        if (std::isnan(jacobian[i]) && overflowed) continue;
         out.failure = where("eval_point") + std::format("jacobian[{}][{}] is {:a} ({}), the interpreter has {:a} ({})\n", i / U, i % U, jacobian[i], jacobian[i], r.jacobian[i], r.jacobian[i]);
       }
       if (out.failure.empty() && !options.codegen.skipSysTasks && pointEnv.text() != r.text)
@@ -893,6 +896,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
           // Not finite in the interpreter, a number in the kernel: inf * 0 there and a
           // structural zero here.
           if (!std::isfinite(r.jacobian[i]) && std::isfinite(nj[i])) continue;
+          if (std::isnan(nj[i]) && overflowed) continue;
           out.failure = where("eval_nodes") + std::format("d row {} ({}) / d {} ({}) is {:.15g}, the interpreter has {:.15g}\n", i / U, model->node_names[i / U], i % U,
                                                           model->node_names[i % U], nj[i], r.jacobian[i]);
         }
@@ -1529,7 +1533,7 @@ bool isTestSource(const fs::path& p) {
 //   DIFF ...                                                        none: the file has no module with contributions
 // Exit status: 0 nothing differs, 1 a difference or an error, 3 nothing could be compared.
 int kernelVsMachineMain(std::vector<std::string> args) {
-  args.insert(args.begin(), "--color=never");   // no --verify-each: lowering can leave uses its verifier rejects, which the interpreter and the kernels both run
+  args.insert(args.begin(), {"--verify-each", "--color=never"});
   auto options = parseArgs(args);
   if (!options) {
     std::cerr << "vamsc-test: " << options.error() << "\n";

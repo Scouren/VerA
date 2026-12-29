@@ -19,17 +19,19 @@ namespace vams::be::cyc {
 
 using namespace dig;
 
-inline uint64_t ones(uint32_t w) { return w >= 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1; }
+inline uint64_t ones(uint32_t w) {
+  return w >= 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1;
+}
 
-struct Refuse {   // thrown: the design keeps running event by event
+struct Refuse {  // thrown: the design keeps running event by event
   std::string why;
-  uint32_t process = kNone32;   // it is this one that cannot be in a kernel
-  bool loop = false;            // the logic goes round: a flow that settles it as the sweep does can have it (Design::settles)
-  bool large = false;           // LLVM would take minutes for it, in any form
+  uint32_t process = kNone32;  // it is this one that cannot be in a kernel
+  bool loop = false;   // the logic goes round: a flow that settles it as the sweep does can have it (Design::settles)
+  bool large = false;  // LLVM would take minutes for it, in any form
 };
 
 struct Ref {
-  uint32_t obj, elem;   // elem kNone32: a memory, all of it
+  uint32_t obj, elem;  // elem kNone32: a memory, all of it
   auto operator<=>(const Ref&) const = default;
 };
 enum class Class : uint8_t { State, Net, Ext, Local };
@@ -38,18 +40,19 @@ enum class Class : uint8_t { State, Net, Ext, Local };
 struct Design {
   const Kernel& k;
   const Plan& p;
-  std::vector<Class> cls;                        // per object
-  std::vector<uint8_t> memory;                   // per object: an array some statement indexes with a variable
-  std::vector<uint8_t> rom;                      // ... that no component writes
-  std::vector<std::vector<uint32_t>> drivers;    // per object: the units that drive it
-  std::map<uint32_t, Code> flat;                 // per code: its loops written out
-  std::vector<std::pair<uint32_t, uint32_t>> procs;   // (process, group)
-  std::vector<uint32_t> place;                   // per process: its index in Plan::members
-  std::vector<uint8_t> leads;                    // per object: a unit evaluated by events reads it
-  std::vector<uint8_t> noisy;                    // per object: an `always` the components do not run writes it
-  const std::map<uint32_t, std::string>& out;    // the processes that are not to be in a component, and why
+  std::vector<Class> cls;                            // per object
+  std::vector<uint8_t> memory;                       // per object: an array some statement indexes with a variable
+  std::vector<uint8_t> rom;                          // ... that no component writes
+  std::vector<std::vector<uint32_t>> drivers;        // per object: the units that drive it
+  std::map<uint32_t, Code> flat;                     // per code: its loops written out
+  std::vector<std::pair<uint32_t, uint32_t>> procs;  // (process, group)
+  std::vector<uint32_t> place;                       // per process: its index in Plan::members
+  std::vector<uint8_t> leads;                        // per object: a unit evaluated by events reads it
+  std::vector<uint8_t> noisy;                        // per object: an `always` the components do not run writes it
+  const std::map<uint32_t, std::string>& out;        // the processes that are not to be in a component, and why
 
-  Design(const Kernel& kernel, const std::map<uint32_t, std::string>& refused) : k(kernel), p(kernel.plan), out(refused) {}
+  Design(const Kernel& kernel, const std::map<uint32_t, std::string>& refused)
+      : k(kernel), p(kernel.plan), out(refused) {}
 
   const Code& codeOf(uint32_t proc) {
     const uint32_t c = k.processes[proc].first;
@@ -60,31 +63,33 @@ struct Design {
     }
     return it->second;
   }
-  const std::vector<EventItem>& itemsOf(uint32_t proc) const { return k.eventControls[k.codes[k.processes[proc].first].ins[0].a].items; }
-  bool isDumped(uint32_t o) const { return o < p.dumped.size() && p.dumped[o]; }
-  bool isRead(uint32_t o) const { return p.threadReads[o] || isDumped(o); }   // by others than the kernels
-  bool holds(uint32_t u) const {   // Plan::holds
-    const Plan::Unit& un = p.units[u];
-    return un.proc && un.id < p.holds.size() && p.holds[un.id];
+  const std::vector<EventItem>& itemsOf(uint32_t proc) const {
+    return k.eventControls[k.codes[k.processes[proc].first].ins[0].a].items;
   }
-  // Logic whose value hangs on what it was: latches, and loops. Of a component that has any (all there is, then: digital_cycle.cpp)
-  // the shared logic is evaluated whenever something it reads has changed, as in the sweep and in its order.
+  bool isDumped(uint32_t o) const { return o < p.dumped.size() && p.dumped[o]; }
+  bool isRead(uint32_t o) const { return p.threadReads[o] || isDumped(o); }  // by others than the kernels
+  bool holds(uint32_t u) const { return p.keep(u) != Plan::Keep::Nothing; }
+  // Logic whose value hangs on what it was: latches, and loops. Of a component that has any (all there is, then:
+  // digital_cycle.cpp) the shared logic is evaluated whenever something it reads has changed, as in the sweep and in
+  // its order.
   bool settles = false;
-  bool latch(uint32_t u) const { return holds(u) && p.holds[p.units[u].id] == 2; }
+  bool latch(uint32_t u) const { return p.keep(u) == Plan::Keep::Latch || listed(u); }
+  bool listed(uint32_t u) const { return p.keep(u) == Plan::Keep::Listed; }
   bool sticks(uint32_t u) const { return latch(u) || (settles && u < p.loops.size() && p.loops[u]); }
   // What wakes a unit of the logic.
   template <class Fn>
   void eachInput(uint32_t u, Fn&& fn) const {
     const Plan::Unit& un = p.units[u];
-    if (!un.proc) return eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { fn(k.rep(o)); }, [](const Expr&) {});
+    if (!un.proc)
+      return eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { fn(k.rep(o)); }, [](const Expr&) {});
     for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
       for (uint32_t o : ds) fn(k.rep(o));
   }
-  // ... and what it reads without waiting for it (Plan::shortList; of any such unit: a few too many).
+  // ... and what it reads without waiting for it (Keep::Listed; of any such unit: a few too many).
   template <class Fn>
   void eachNeeded(uint32_t u, Fn&& fn) const {
     eachInput(u, fn);
-    for (uint32_t o = 0; p.shortUnit(u) && o < p.unnamed.size(); ++o)
+    for (uint32_t o = 0; listed(u) && o < p.unnamed.size(); ++o)
       if (p.unnamed[o]) fn(o);
   }
   // The elements an lvalue may write (not a concatenation).
@@ -95,7 +100,8 @@ struct Design {
     if (l.index == kNone32) return fn(0u);
     if (!element(o, l.index, elem))
       for (uint32_t i = 0; i < k.objects[o].count; ++i) fn(i);
-    else if (elem < k.objects[o].count) fn(elem);
+    else if (elem < k.objects[o].count)
+      fn(elem);
   }
   // The variables, element by element, that an `always` block of the logic writes.
   std::map<uint32_t, std::set<Ref>> written;
@@ -103,7 +109,9 @@ struct Design {
     auto [it, isNew] = written.try_emplace(proc);
     if (isNew)
       for (const Instr& in : codeOf(proc).ins)
-        if (in.op == SOp::Assign) leaves(in.a, [&](const LVal& l) { eachElement(l, [&](uint32_t e) { it->second.insert(Ref{k.rep(l.obj), e}); }); });
+        if (in.op == SOp::Assign)
+          leaves(in.a,
+                 [&](const LVal& l) { eachElement(l, [&](uint32_t e) { it->second.insert(Ref{k.rep(l.obj), e}); }); });
     return it->second;
   }
   // What a unit of the logic drives, piece by piece.
@@ -127,7 +135,7 @@ struct Design {
     if (!objs.empty()) return false;
     elab::I128 i = 0;
     if (!const_cast<Kernel&>(k).evalIndex(e, i) || i > INT32_MAX || i < INT32_MIN) {
-      v = INT64_MIN;   // no such element
+      v = INT64_MIN;  // no such element
       return true;
     }
     v = static_cast<int64_t>(i);
@@ -152,11 +160,11 @@ struct Design {
     std::vector<uint32_t> objs;
     for (uint32_t i = 0; i < k.extra[list]; ++i) k.collectReads(k.extra[list + 1 + i], objs);
     if (!objs.empty()) return false;
-    if (!const_cast<Kernel&>(k).elemIndex(k.objects[o], list, elem)) elem = kNone32 - 1;   // none
+    if (!const_cast<Kernel&>(k).elemIndex(k.objects[o], list, elem)) elem = kNone32 - 1;  // none
     return true;
   }
-  // An array of nets, or of variables that a process writes with `=`, read (or written) with an index that varies: the kernels have
-  // every element, and choose.
+  // An array of nets, or of variables that a process writes with `=`, read (or written) with an index that varies: the
+  // kernels have every element, and choose.
   static constexpr uint32_t kMostNets = 256, kMostOwn = 64;
   bool varies(uint32_t o, uint32_t list) const {
     uint32_t elem;
@@ -164,24 +172,37 @@ struct Design {
     if (k.objects[o].count > kMostNets) throw Refuse{"a long net array read with a variable index"};
     return true;
   }
-  void scanExpr(uint32_t id) {   // which arrays are indexed by a variable
+  void scanExpr(uint32_t id) {  // which arrays are indexed by a variable
     const Expr& e = k.exprs[id];
     auto list = [&](uint32_t at) {
       for (uint32_t i = 0; i < k.extra[at]; ++i) scanExpr(k.extra[at + 1 + i]);
     };
     switch (e.op) {
-      case EOp::Const: case EOp::Read: case EOp::Scope: case EOp::Empty: return;
+      case EOp::Const:
+      case EOp::Read:
+      case EOp::Scope:
+      case EOp::Empty: return;
       case EOp::ReadElem: {
         uint32_t elem;
         if (!element(k.rep(e.a), e.b, elem)) memory[k.rep(e.a)] = 1;
         list(e.b);
         return;
       }
-      case EOp::Concat: case EOp::Resolve: return list(e.a);
+      case EOp::Concat:
+      case EOp::Resolve: return list(e.a);
       case EOp::SysCall: return list(e.b);
       case EOp::Repl: return scanExpr(e.b);
-      case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: return scanExpr(e.a);
+      case EOp::PartSel:
+      case EOp::Neg:
+      case EOp::BitNot:
+      case EOp::LogNot:
+      case EOp::RedAnd:
+      case EOp::RedNand:
+      case EOp::RedOr:
+      case EOp::RedNor:
+      case EOp::RedXor:
+      case EOp::RedXnor:
+      case EOp::Resize: return scanExpr(e.a);
       case EOp::Cond: scanExpr(e.c); [[fallthrough]];
       default: scanExpr(e.a), scanExpr(e.b);
     }
@@ -224,12 +245,13 @@ struct Design {
       if (in.op != SOp::AssignNB && in.op != SOp::Assign) return;
       std::vector<LVal> ls;
       leaves(in.a, [&](const LVal& l) { ls.push_back(l); });
-      for (size_t i = ls.size(); i-- > 0;) {   // the rightmost first (Kernel::scheduleNba)
+      for (size_t i = ls.size(); i-- > 0;) {  // the rightmost first (Kernel::scheduleNba)
         const uint32_t o = k.rep(ls[i].obj);
         if (!leads[o]) continue;
         if (loops) throw Refuse{"a loop, and what leads to a watched variable"};
         uint32_t elem = 0;
-        if (ls[i].index != kNone32 && (memory[o] || !element(o, ls[i].index, elem))) throw Refuse{"a memory that leads to a watched variable"};
+        if (ls[i].index != kNone32 && (memory[o] || !element(o, ls[i].index, elem)))
+          throw Refuse{"a memory that leads to a watched variable"};
         if (in.op == SOp::Assign) throw Refuse{"a blocking assignment that leads to a watched variable"};
         fn(Ref{o, elem});
       }
@@ -243,12 +265,17 @@ struct Design {
       const Instr& in = c.ins[pc];
       refs(in, [&](Ref r) {
         const uint32_t n = static_cast<uint32_t>(std::find(rank.begin(), rank.end(), r) - rank.begin()) + 1;
-        // (Twice in a row: who waits for the register itself sees both. A net that hangs on it is evaluated after them, once.)
-        if (n < done[pc] || (n == done[pc] && k.plan.observed[r.obj] == 1)) throw Refuse{"several assignments a cycle to what leads to a watched variable"};
+        // (Twice in a row: who waits for the register itself sees both. A net that hangs on it is evaluated after them,
+        // once.)
+        if (n < done[pc] || (n == done[pc] && k.plan.observed[r.obj] == 1))
+          throw Refuse{"several assignments a cycle to what leads to a watched variable"};
         done[pc] = n;
       });
-      auto to = [&](uint32_t t) { done[t] = std::max(done[t], done[pc]); };
-      if (in.op == SOp::Jump) to(in.a);
+      auto to = [&](uint32_t t) {
+        done[t] = std::max(done[t], done[pc]);
+      };
+      if (in.op == SOp::Jump)
+        to(in.a);
       else if (in.op == SOp::Case) {
         for (uint32_t i = 0; i < c.caseTables[in.b][0]; i += 2) to(c.caseTables[in.b][2 + i]);
         to(in.c);
@@ -263,14 +290,16 @@ struct Design {
   void classify() {
     const uint32_t n = static_cast<uint32_t>(k.objects.size());
     leads.assign(n, 0);
-    bool some = false;   // such logic reads what it does not wait for as well
-    for (uint32_t u = 0; u < p.queuedUnits; ++u) some = some || (p.units[u].id != kNone32 && p.shortUnit(u));
+    bool some = false;  // such logic reads what it does not wait for as well
+    for (uint32_t u = 0; u < p.queuedUnits; ++u) some = some || (p.units[u].id != kNone32 && listed(u));
     if (some) std::copy(p.unnamed.begin(), p.unnamed.end(), leads.begin());
     for (uint32_t o = 0; o < n; ++o) {
-      for (const Plan::Fan* f = p.objFan.begin(o); f != p.objFan.end(o); ++f) leads[o] = leads[o] || f->unit < p.queuedUnits;
+      for (const Plan::Fan* f = p.objFan.begin(o); f != p.objFan.end(o); ++f)
+        leads[o] = leads[o] || f->unit < p.queuedUnits;
       if (o < p.cellBase.size() && p.cellBase[o] != kNone32)
         for (uint32_t e = 0; e < k.objects[o].count; ++e)
-          for (const Plan::Fan* f = p.cellFan.begin(p.cellBase[o] + e); f != p.cellFan.end(p.cellBase[o] + e); ++f) leads[o] = leads[o] || f->unit < p.queuedUnits;
+          for (const Plan::Fan* f = p.cellFan.begin(p.cellBase[o] + e); f != p.cellFan.end(p.cellBase[o] + e); ++f)
+            leads[o] = leads[o] || f->unit < p.queuedUnits;
     }
     place.assign(k.processes.size(), kNone32);
     cls.assign(n, Class::Ext), memory.assign(n, 0), rom.assign(n, 0), drivers.resize(n);
@@ -279,7 +308,8 @@ struct Design {
       if (unit.id == kNone32) continue;
       bool constantUnit = false;
       if (u < p.queuedUnits)
-        for (const Plan::Batch& b : p.batches) constantUnit = constantUnit || (b.constant && u >= b.first && u < b.first + b.count);
+        for (const Plan::Batch& b : p.batches)
+          constantUnit = constantUnit || (b.constant && u >= b.first && u < b.first + b.count);
       std::set<uint32_t> outs;
       if (unit.proc) {
         const Code& c = codeOf(unit.id);
@@ -294,7 +324,8 @@ struct Design {
       }
     }
     for (uint32_t o = 0; o < n; ++o)
-      if (std::find(drivers[o].begin(), drivers[o].end(), kNone32) != drivers[o].end()) cls[o] = Class::Ext, drivers[o].clear();   // its value is evaluated by events
+      if (std::find(drivers[o].begin(), drivers[o].end(), kNone32) != drivers[o].end())
+        cls[o] = Class::Ext, drivers[o].clear();  // its value is evaluated by events
     for (uint32_t g = 0; g < p.groups.size(); ++g)
       for (const Plan::Batch& b : p.groups[g].batches)
         for (uint32_t m = b.first; m < b.first + b.count && !b.alone; ++m)
@@ -303,7 +334,9 @@ struct Design {
     std::sort(procs.begin(), procs.end());
     noisy.assign(n, 0);
     for (uint32_t i = 0; i < k.processes.size(); ++i) {
-      if (p.mode[i] == Plan::Mode::Thread || p.mode[i] == Plan::Mode::Sweep || !Plan::runs(p.mode[i]) || place[i] != kNone32) continue;
+      if (p.mode[i] == Plan::Mode::Thread || p.mode[i] == Plan::Mode::Sweep || !Plan::runs(p.mode[i]) ||
+          place[i] != kNone32)
+        continue;
       for (const Instr& in : k.codes[k.processes[i].first].ins)
         if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger)
           leaves(in.a, [&](const LVal& l) {
@@ -321,19 +354,25 @@ struct Design {
       }
       for (uint32_t o : own) ++writers[o];
     }
-    // A blocking-assigned variable: a local one when several blocks use it (each writes it first) or nobody reads it later.
+    // A blocking-assigned variable: a local one when several blocks use it (each writes it first) or nobody reads it
+    // later.
     for (uint32_t o = 0; o < n; ++o)
-      if (writers[o] && memory[o] && k.objects[o].count <= kMostOwn) memory[o] = 0;   // (varies)
+      if (writers[o] && memory[o] && k.objects[o].count <= kMostOwn) memory[o] = 0;  // (varies)
     for (uint32_t o = 0; o < n; ++o)
-      if (writers[o]) cls[o] = writers[o] > 1 || noisy[o] || o >= p.madeObjects || cls[o] == Class::Net ? Class::Local : Class::State;   // (or the logic uses it too)
+      if (writers[o])
+        cls[o] = writers[o] > 1 || noisy[o] || o >= p.madeObjects || cls[o] == Class::Net
+                     ? Class::Local
+                     : Class::State;  // (or the logic uses it too)
     for (uint32_t u = p.queuedUnits; u < p.units.size(); ++u) {
       if (p.units[u].id == kNone32) continue;
-      if (p.units[u].proc) scanCode(codeOf(p.units[u].id));
-      else scanExpr(k.assigns[p.units[u].id].expr);
+      if (p.units[u].proc)
+        scanCode(codeOf(p.units[u].id));
+      else
+        scanExpr(k.assigns[p.units[u].id].expr);
     }
     for (uint32_t o = 0; o < n; ++o) {
       if (!memory[o]) continue;
-      if (cls[o] == Class::Net) memory[o] = 0;   // (varies)
+      if (cls[o] == Class::Net) memory[o] = 0;  // (varies)
       if (cls[o] == Class::Ext) rom[o] = 1, cls[o] = Class::State;
     }
   }
@@ -344,15 +383,15 @@ struct Design {
 struct Shape {
   Design& d;
   const Kernel& k;
-  std::vector<std::pair<uint32_t, uint32_t>> procs;   // (process, group)
+  std::vector<std::pair<uint32_t, uint32_t>> procs;  // (process, group)
   std::string key;
   std::vector<Ref> refs;
   std::map<Ref, uint32_t> refN;
   std::vector<uint64_t> consts;
   std::map<uint32_t, uint32_t> constN, exprN, unitN;
   uint32_t groups = 0;
-  uint32_t ownRefs = kNone32;   // refs from here on: views alone read them
-  std::vector<uint32_t> outs;   // refs: nets that somebody outside reads, computed on demand (Emitter::view)
+  uint32_t ownRefs = kNone32;  // refs from here on: views alone read them
+  std::vector<uint32_t> outs;  // refs: nets that somebody outside reads, computed on demand (Emitter::view)
 
   Shape(Design& design, std::vector<std::pair<uint32_t, uint32_t>> ps) : d(design), k(design.k), procs(std::move(ps)) {
     for (auto& [pi, g] : procs) {
@@ -393,13 +432,12 @@ struct Shape {
         }
   }
   // Bits [lo, lo + w) of a net: the units that drive them.
-  void net(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
-    netOf(o, elem, lo, w);
-  }
+  void net(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) { netOf(o, elem, lo, w); }
   void netOf(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     ref(o, elem);
     u64(static_cast<uint64_t>(lo)), u32(w);
-    if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) lo = 0, w = k.objects[o].width;   // beyond its ends: the emitters take bits of the whole
+    if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width))
+      lo = 0, w = k.objects[o].width;  // beyond its ends: the emitters take bits of the whole
     for (uint32_t u : d.drivers[o]) {
       if (!drives(u, o, elem, lo, w)) continue;
       auto [it, isNew] = unitN.try_emplace(u, static_cast<uint32_t>(unitN.size()));
@@ -409,12 +447,14 @@ struct Shape {
       if (unit.proc) {
         code(d.codeOf(unit.id));
         for (const EventItem& i : d.itemsOf(unit.id))
-          if (k.plan.shortUnit(u)) expr(i.expr);
+          if (d.listed(u)) expr(i.expr);
         continue;
       }
       const ContAssign& a = k.assigns[unit.id];
       u32(k.lvals[a.lval].width);
-      for (uint32_t x : a.drivers) ref(k.rep(k.drivers[x].obj), k.drivers[x].elem), u32(static_cast<uint32_t>(k.drivers[x].lo)), u32(k.drivers[x].width);
+      for (uint32_t x : a.drivers)
+        ref(k.rep(k.drivers[x].obj), k.drivers[x].elem), u32(static_cast<uint32_t>(k.drivers[x].lo)),
+            u32(k.drivers[x].width);
       expr(a.expr);
     }
   }
@@ -438,13 +478,16 @@ struct Shape {
     if (unit.proc) return k.objects[o].count == 1 || d.writtenBy(unit.id).contains(Ref{o, elem});
     for (uint32_t x : k.assigns[unit.id].drivers) {
       const Driver& r = k.drivers[x];
-      if (k.rep(r.obj) == o && r.elem == elem && r.lo < lo + int64_t(w) && lo < int64_t(r.lo) + int64_t(r.width)) return true;
+      if (k.rep(r.obj) == o && r.elem == elem && r.lo < lo + int64_t(w) && lo < int64_t(r.lo) + int64_t(r.width))
+        return true;
     }
     return false;
   }
   void read(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
-    if (d.cls[o] == Class::Net) net(o, elem, lo, w);
-    else ref(o, elem);
+    if (d.cls[o] == Class::Net)
+      net(o, elem, lo, w);
+    else
+      ref(o, elem);
   }
   void list(uint32_t at) {
     u32(k.extra[at]);
@@ -468,7 +511,7 @@ struct Shape {
     u32(0xFFFF0002u);
     u32(e.width);
     uint64_t known;
-    if (Design::value(k, id, known)) {   // a constant expression: its value may differ
+    if (Design::value(k, id, known)) {  // a constant expression: its value may differ
       u32(0xFFFF0012u);
       constN[id] = static_cast<uint32_t>(consts.size());
       consts.push_back(known);
@@ -488,7 +531,8 @@ struct Shape {
         if (d.memory[o]) return ref(o, kNone32), list(e.b);
         if (d.varies(o, e.b)) {
           u32(0xFFFF0013u), u32(k.objects[o].count);
-          for (const Dim& m : k.objects[o].dims) u64(static_cast<uint64_t>(m.left)), u64(static_cast<uint64_t>(m.right));
+          for (const Dim& m : k.objects[o].dims)
+            u64(static_cast<uint64_t>(m.left)), u64(static_cast<uint64_t>(m.right));
           for (uint32_t i = 0; i < k.objects[o].count; ++i) read(o, i, 0, e.width);
           return list(e.b);
         }
@@ -514,8 +558,16 @@ struct Shape {
       case EOp::Concat: return list(e.a);
       case EOp::SysCall: return u32(e.a), list(e.b);
       case EOp::Repl: return u32(e.a), expr(e.b);
-      case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: return expr(e.a);
+      case EOp::Neg:
+      case EOp::BitNot:
+      case EOp::LogNot:
+      case EOp::RedAnd:
+      case EOp::RedNand:
+      case EOp::RedOr:
+      case EOp::RedNor:
+      case EOp::RedXor:
+      case EOp::RedXnor:
+      case EOp::Resize: return expr(e.a);
       case EOp::Cond: return expr(e.a), expr(e.b), expr(e.c);
       default: return u32(e.c), expr(e.a), expr(e.b);
     }
@@ -547,7 +599,7 @@ struct Shape {
       case LOp::IdxPart: expr(l.a), u32(l.b); break;
       default: break;
     }
-    if (l.op == LOp::Bit || l.op == LOp::IdxPart)   // where its bits are counted from
+    if (l.op == LOp::Bit || l.op == LOp::IdxPart)  // where its bits are counted from
       u64(static_cast<uint64_t>(k.objects[o].range.left)), u64(static_cast<uint64_t>(k.objects[o].range.right));
   }
   void code(const Code& c) {
@@ -568,11 +620,11 @@ struct Shape {
           u32(in.c);
           break;
         }
-        default: break;   // (of a system task it matters that it is one)
+        default: break;  // (of a system task it matters that it is one)
       }
     }
   }
-  bool says() const {   // it has system tasks
+  bool says() const {  // it has system tasks
     for (auto& [pi, g] : procs)
       for (const Instr& in : d.codeOf(pi).ins)
         if (in.op == SOp::SysTask) return true;
@@ -584,58 +636,61 @@ struct Shape {
 // its own, settled or outside; the lanes of a kind differ in ids and constants only. Empty: all well.
 std::string verifyComponents(const Design& d, const std::vector<const std::vector<Shape*>*>& kinds);
 
-struct Uniforms {   // of all components
-  std::vector<std::array<uint32_t, 5>> list;   // slot, object, width, net, word
-  uint32_t of(uint32_t slot, uint32_t obj, uint32_t width, bool net) {   // the first of its words
+struct Uniforms {                                                       // of all components
+  std::vector<std::array<uint32_t, 5>> list;                            // slot, object, width, net, word
+  uint32_t of(uint32_t slot, uint32_t obj, uint32_t width, bool net) {  // the first of its words
     std::array<uint32_t, 5> u{slot, obj, width, net, 0};
     auto [it, isNew] = index.try_emplace(u, static_cast<uint32_t>(list.size()));
     for (; isNew && u[4] < (width + 63) / 64; ++u[4]) list.push_back(u);
     return it->second;
   }
   std::map<std::array<uint32_t, 5>, uint32_t> index;
-  std::set<uint32_t> hard;   // the cycles read them, not views alone (vd_uniform::net 2)
+  std::set<uint32_t> hard;  // the cycles read them, not views alone (vd_uniform::net 2)
 };
 
-struct Field {   // a vd_field, by what the first lane's Shape calls it
+struct Field {  // a vd_field, by what the first lane's Shape calls it
   uint32_t kind, offset, bytes, width, depth;
   uint32_t ref = kNone32, row = 0;
   std::array<uint32_t, 3> constant{};
-  bool ofViews = false;   // a constant only the views use
+  bool ofViews = false;  // a constant only the views use
 };
 
 // ---- one component as a program of its own (digital_flow.cpp) ----
 struct FlowKernel {
   std::vector<Field> fields;
-  std::set<uint32_t> reads;                      // the uniforms it uses
-  std::set<uint32_t> kept;                       // the units that may keep their value (Plan::holds) and that it evaluates
-  uint32_t bytes = 0;                            // of its state
+  std::set<uint32_t> reads;  // the uniforms it uses
+  std::set<uint32_t> kept;   // the units that may keep their value (Plan::Keep) and that it evaluates
+  uint32_t bytes = 0;        // of its state
   LLVMValueRef run = nullptr, single = nullptr;  // never stop early; single: without what the design's own clocks wake
-  LLVMValueRef window = nullptr, edges = nullptr;   // vd_component's
-  LLVMValueRef check = nullptr;                  // vd_component's; null: no system tasks
-  struct Say {                                   // a system task of a process (vd_say)
-    uint32_t process, on, pc;                    // pc: in its code; kNone32: any of them, the interpreter finds out
-    std::vector<std::array<uint32_t, 4>> args;   // (expression, place of its value and of its unknown bits, width)
+  LLVMValueRef window = nullptr, edges = nullptr;  // vd_component's
+  LLVMValueRef check = nullptr;                    // vd_component's; null: no system tasks
+  struct Say {                                     // a system task of a process (vd_say)
+    uint32_t process, on, pc;                      // pc: in its code; kNone32: any of them, the interpreter finds out
+    std::vector<std::array<uint32_t, 4>> args;     // (expression, place of its value and of its unknown bits, width)
   };
   std::vector<Say> says;
-  LLVMValueRef wake = nullptr, step = nullptr, tick = nullptr;   // for a loop that has it inlined (CycleComponent)
-  bool clockNets = false;                        // some of its own clocks are nets
-  std::set<uint32_t> clockInputs;                // the inputs that such nets hang on
-  uint32_t wokenAt = 0;                          // vd_component's
-  bool asksLate = false;                         // its own clocks wake a process that has a system task: nobody asks before that runs
+  LLVMValueRef wake = nullptr, step = nullptr, tick = nullptr;  // for a loop that has it inlined (CycleComponent)
+  bool clockNets = false;                                       // some of its own clocks are nets
+  std::set<uint32_t> clockInputs;                               // the inputs that such nets hang on
+  uint32_t wokenAt = 0;                                         // vd_component's
+  bool asksLate = false;  // its own clocks wake a process that has a system task: nobody asks before that runs
   uint32_t parts = 0, logic = 0;
-  std::vector<LLVMValueRef> views;               // a function per part of Shape::outs
-  std::vector<LLVMValueRef> made;                // every function, in the order to delete them backwards
+  std::vector<LLVMValueRef> views;  // a function per part of Shape::outs
+  std::vector<LLVMValueRef> made;   // every function, in the order to delete them backwards
 };
-// What a cycle of a component with one clock costs after a trial run (Kernel::seen), in instructions, roughly: as such a program, as one lane.
+// What a cycle of a component with one clock costs after a trial run (Kernel::seen), in instructions, roughly: as such
+// a program, as one lane.
 std::pair<double, double> flowCosts(Unit& x, Design& d, const Shape& c, Uniforms& uniforms);
 // Of both generators, which have values V{.w, ...} and the operations part, concat, unknown and zed of their own.
 template <class G, class V>
-V bitsWithin(G& g, V v, int64_t lo, uint32_t w) {   // bits outside v are x
+V bitsWithin(G& g, V v, int64_t lo, uint32_t w) {  // bits outside v are x
   if (lo >= 0 && lo + int64_t(w) <= int64_t(v.w)) return g.part(v, static_cast<uint32_t>(lo), w);
   if (lo >= int64_t(v.w) || lo + int64_t(w) <= 0) return g.unknown(w);
   V r;
   bool have = false;
-  auto push = [&](V piece) { r = have ? g.concat(piece, r) : piece, have = true; };
+  auto push = [&](V piece) {
+    r = have ? g.concat(piece, r) : piece, have = true;
+  };
   if (lo < 0) push(g.unknown(static_cast<uint32_t>(-lo)));
   const int64_t from = std::max<int64_t>(lo, 0), to = std::min<int64_t>(lo + w, v.w);
   push(g.part(v, static_cast<uint32_t>(from), static_cast<uint32_t>(to - from)));
@@ -643,7 +698,7 @@ V bitsWithin(G& g, V v, int64_t lo, uint32_t w) {   // bits outside v are x
   return r;
 }
 template <class Seg>
-std::vector<Seg> piecesWithin(const std::vector<Seg>& all, int64_t lo, uint32_t w) {   // of a net, in their order
+std::vector<Seg> piecesWithin(const std::vector<Seg>& all, int64_t lo, uint32_t w) {  // of a net, in their order
   std::vector<Seg> some;
   for (const Seg& s : all)
     if (s.lo < lo + w && lo < int64_t(s.lo) + s.v.w) some.push_back(s);
@@ -651,12 +706,14 @@ std::vector<Seg> piecesWithin(const std::vector<Seg>& all, int64_t lo, uint32_t 
   return some;
 }
 template <class G, class Seg>
-auto joined(G& g, const std::vector<Seg>& pieces, int64_t lo, uint32_t w) {   // what nobody drives is z
+auto joined(G& g, const std::vector<Seg>& pieces, int64_t lo, uint32_t w) {  // what nobody drives is z
   decltype(Seg::v) r;
   bool have = false;
   uint32_t at = static_cast<uint32_t>(lo);
   const uint32_t end = at + w;
-  auto push = [&](decltype(Seg::v) piece) { r = have ? g.concat(piece, r) : piece, have = true, at += piece.w; };
+  auto push = [&](decltype(Seg::v) piece) {
+    r = have ? g.concat(piece, r) : piece, have = true, at += piece.w;
+  };
   for (const Seg& s : pieces) {
     if (s.lo > at) push(g.zed(s.lo - at));
     const uint32_t to = std::min(end, s.lo + s.v.w);
@@ -665,7 +722,7 @@ auto joined(G& g, const std::vector<Seg>& pieces, int64_t lo, uint32_t w) {   //
   if (at < end) push(g.zed(end - at));
   return r;
 }
-FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name);   // throws Refuse
-void deleteFunction(LLVMValueRef f);   // one that is not to be used after all
+FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name);  // throws Refuse
+void deleteFunction(LLVMValueRef f);  // one that is not to be used after all
 
 }  // namespace vams::be::cyc

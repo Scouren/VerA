@@ -27,17 +27,21 @@ namespace ir {
 
 // How an operand slot is to be interpreted (see defs/amir_ops.def for the legend).
 enum class Operand : uint8_t {
-  X,   // unused
-  V,   // value: id of a value-producing instruction that dominates this use
-  O,   // optional value (kNone32 = absent)
-  L,   // block
-  R,   // reference to another instruction that is not a value use (e.g. a contribution)
+  X,  // unused
+  V,  // value: id of a value-producing instruction that dominates this use
+  O,  // optional value (kNone32 = absent)
+  L,  // block
+  R,  // reference to another instruction that is not a value use (e.g. a contribution)
   // The rest are dialect-defined immediates; the core only prints and bounds-checks them.
-  K, P, N, B, S,
-  T,   // system task (defs/systasks.def)
-  U,   // raw unsigned immediate (flags); kNone32 = absent
-  M,   // memory variable slot (AMIR)
-  F    // branch-flow unknown (AMIR)
+  K,
+  P,
+  N,
+  B,
+  S,
+  T,  // system task (defs/systasks.def)
+  U,  // raw unsigned immediate (flags); kNone32 = absent
+  M,  // memory variable slot (AMIR)
+  F   // branch-flow unknown (AMIR)
 };
 // Pure: a value without side effects (may be merged and removed). Value: a value that is
 // not pure (a read of something an effect can change): kept, never merged.
@@ -52,21 +56,26 @@ struct OpInfo {
 // C++ compiler, so that a loop over instructions indexes a table instead of comparing
 // operand kinds.
 enum OpTrait : uint8_t {
-  kRefA = 1, kRefB = 2, kRefC = 4,   // this slot names an instruction (V, O or R)
-  kNumbered = 8,                     // takes part in value numbering: pure, and not a phi
-  kLeaf = 16,                        // has no value operand
-  kRoot = 32,                        // not pure: dead-code elimination keeps it
+  kRefA = 1,
+  kRefB = 2,
+  kRefC = 4,      // this slot names an instruction (V, O or R)
+  kNumbered = 8,  // takes part in value numbering: pure, and not a phi
+  kLeaf = 16,     // has no value operand
+  kRoot = 32,     // not pure: dead-code elimination keeps it
 };
 template <size_t N>
 consteval std::array<uint8_t, N> opTraits(const OpInfo (&ops)[N], size_t phi) {
   std::array<uint8_t, N> t{};
-  auto ref = [](Operand k) { return k == Operand::V || k == Operand::O || k == Operand::R; };
+  auto ref = [](Operand k) {
+    return k == Operand::V || k == Operand::O || k == Operand::R;
+  };
   for (size_t i = 0; i < N; ++i) {
     const OpInfo& oi = ops[i];
     bool pure = (oi.flags & Pure) != 0;
-    bool leaf = oi.a != Operand::V && oi.b != Operand::V && oi.c != Operand::V && oi.b != Operand::O && oi.c != Operand::O;
-    t[i] = static_cast<uint8_t>((ref(oi.a) ? kRefA : 0) | (ref(oi.b) ? kRefB : 0) | (ref(oi.c) ? kRefC : 0) | (pure && i != phi ? kNumbered : 0) |
-                                (leaf ? kLeaf : 0) | (pure ? 0 : kRoot));
+    bool leaf =
+        oi.a != Operand::V && oi.b != Operand::V && oi.c != Operand::V && oi.b != Operand::O && oi.c != Operand::O;
+    t[i] = static_cast<uint8_t>((ref(oi.a) ? kRefA : 0) | (ref(oi.b) ? kRefB : 0) | (ref(oi.c) ? kRefC : 0) |
+                                (pure && i != phi ? kNumbered : 0) | (leaf ? kLeaf : 0) | (pure ? 0 : kRoot));
   }
   return t;
 }
@@ -79,7 +88,7 @@ struct Inst {
 };
 static_assert(sizeof(Inst) == 16, "an IR instruction is 16 bytes");
 // Inst::flags.
-constexpr uint16_t kPinned = 1;   // never removed (e.g. the canonical zero)
+constexpr uint16_t kPinned = 1;  // never removed (e.g. the canonical zero)
 // kTangent: the instruction was created by the autodiff pass and computes nothing but a
 // derivative; no value the model itself defines goes through it, so no domain error is
 // reported for it. (Its arithmetic is as strict as a value's: Unit::fp.) The flag means "all requests for this
@@ -107,19 +116,19 @@ constexpr uint8_t kOpPhi = 0, kOpBr = 1, kOpCondBr = 2, kOpRet = 3;
 
 struct Block {
   uint32_t first = 0, count = 0;
-  uint32_t pred[2] = {kNone32, kNone32};   // structured control flow: at most two
+  uint32_t pred[2] = {kNone32, kNone32};  // structured control flow: at most two
 };
 struct Body {
   std::vector<Inst> insts;
   std::vector<Block> blocks;
-  std::vector<uint32_t> origin;   // side table: instruction -> AST node
+  std::vector<uint32_t> origin;  // side table: instruction -> AST node
   size_t bytesUsed() const { return insts.size() * sizeof(Inst) + blocks.size() * sizeof(Block) + origin.size() * 4; }
 };
 struct Dialect {
   std::string_view name;
   const OpInfo* ops;
   uint8_t numOps;
-  const uint8_t* traits;   // OpTrait bits per op
+  const uint8_t* traits;  // OpTrait bits per op
   const OpInfo& info(uint8_t op) const { return ops[op]; }
   bool isValue(const Inst& i) const { return (ops[i.op].flags & (Pure | Value)) != 0; }
 };
@@ -142,8 +151,8 @@ class Builder {
   ~Builder();
   uint32_t startBlock(uint32_t pred0 = kNone32, uint32_t pred1 = kNone32);
   uint32_t currentBlock() const { return static_cast<uint32_t>(body_.blocks.size() - 1); }
-  uint32_t emit(uint8_t op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0,
-                uint16_t flags = 0) {
+  uint32_t emit(uint8_t op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32,
+                uint32_t origin = 0, uint16_t flags = 0) {
     const Key key = keyOf(op, type, a, b, c);
     const uint8_t traits = traits_[op];
     const uint32_t id = static_cast<uint32_t>(body_.insts.size());
@@ -177,10 +186,14 @@ class Builder {
   // that spans several smaller stores still in flight waits for all of them.
   static Key keyOf(uint8_t op, Type type, uint32_t a, uint32_t b, uint32_t c) {
     if constexpr (std::endian::native == std::endian::little)
-      return Key{uint64_t(op) | (uint64_t(static_cast<uint8_t>(type)) << 8) | (uint64_t(a) << 32), uint64_t(b) | (uint64_t(c) << 32)};
-    else return keyOf(Inst{.op = op, .type = type, .flags = 0, .a = a, .b = b, .c = c});
+      return Key{uint64_t(op) | (uint64_t(static_cast<uint8_t>(type)) << 8) | (uint64_t(a) << 32),
+                 uint64_t(b) | (uint64_t(c) << 32)};
+    else
+      return keyOf(Inst{.op = op, .type = type, .flags = 0, .a = a, .b = b, .c = c});
   }
-  static constexpr uint64_t flagWord(uint16_t flags) { return std::bit_cast<Words>(Inst{.op = 0, .type = Type{}, .flags = flags, .a = 0, .b = 0, .c = 0})[0]; }
+  static constexpr uint64_t flagWord(uint16_t flags) {
+    return std::bit_cast<Words>(Inst{.op = 0, .type = Type{}, .flags = flags, .a = 0, .b = 0, .c = 0})[0];
+  }
   static Key keyOf(const Inst& i) {
     static constexpr uint64_t kIdentity = ~flagWord(0xFFFF);
     Words w;
@@ -190,23 +203,26 @@ class Builder {
   static uint64_t hashOf(const Key& k) { return ((k.lo * 0x9e3779b97f4a7c15ull) ^ k.hi) * 0xd6e8feb86659fd93ull; }
   void append(const Key& key, uint16_t flags, uint32_t origin) {
     uint64_t extra = 0;
-    if constexpr (std::endian::native == std::endian::little) extra = uint64_t(flags) << 16;
-    else extra = flagWord(flags);
+    if constexpr (std::endian::native == std::endian::little)
+      extra = uint64_t(flags) << 16;
+    else
+      extra = flagWord(flags);
     body_.insts.push_back(std::bit_cast<Inst>(Words{key.lo | extra, key.hi}));
     body_.origin.push_back(origin);
     ++body_.blocks.back().count;
   }
   Body& body_;
   const uint8_t* traits_;
-  uint8_t numbered_;          // kNumbered, or 0 without cse
-  uint32_t blockFirst_ = 0;   // first instruction of the current block
-  uint32_t entryEnd_ = 0;     // end of the entry block, which dominates every other, once it has ended
+  uint8_t numbered_;         // kNumbered, or 0 without cse
+  uint32_t blockFirst_ = 0;  // first instruction of the current block
+  uint32_t entryEnd_ = 0;    // end of the entry block, which dominates every other, once it has ended
   // Is the block of instruction `id`, one of an earlier block, a dominator of the current block?
   bool dominated(uint32_t id) const;
   static constexpr uint32_t kDominates = 1u << 31;
-  std::vector<uint32_t> above_;   // per block its immediate dominator (the entry: itself), and kDominates if it dominates the current one; empty while there is only the entry
+  std::vector<uint32_t>
+      above_;  // per block its immediate dominator (the entry: itself), and kDominates if it dominates the current one; empty while there is only the entry
   static constexpr uint32_t kStride = 16;
-  std::vector<uint32_t> blockAt_;   // the block of every kStride-th instruction
+  std::vector<uint32_t> blockAt_;  // the block of every kStride-th instruction
   IdTable table_;
 };
 
@@ -216,11 +232,14 @@ int successors(const Body& body, uint32_t block, uint32_t out[2]);
 // `reverse`, of the postdominators: its root is block blocks.size(), a virtual exit after every block without successors.
 // Linear in practice: a module flattened from a large hierarchy has a hundred thousand blocks.
 struct Dominators {
-  std::vector<uint32_t> idom;      // per block its immediate dominator; the root: itself; not reached from the root: kNone32
-  std::vector<uint32_t> in, out;   // a block's subtree is what has its `in` in [in, out)
+  std::vector<uint32_t>
+      idom;  // per block its immediate dominator; the root: itself; not reached from the root: kNone32
+  std::vector<uint32_t> in, out;  // a block's subtree is what has its `in` in [in, out)
   explicit Dominators(const Body& body, bool reverse = false);
   bool reached(uint32_t v) const { return idom[v] != kNone32; }
-  bool dominates(uint32_t a, uint32_t b) const { return a == b || (reached(a) && reached(b) && in[a] <= in[b] && in[b] < out[a]); }
+  bool dominates(uint32_t a, uint32_t b) const {
+    return a == b || (reached(a) && reached(b) && in[a] <= in[b] && in[b] < out[a]);
+  }
 };
 
 // Dialect hooks for the generic algorithms.

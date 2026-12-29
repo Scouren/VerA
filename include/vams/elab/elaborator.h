@@ -515,10 +515,12 @@ struct Elaborator {
   double systemParamValue(uint32_t scope, int which);
   uint32_t constantDraw(uint32_t scope, uint32_t node, std::string_view name, bool constant);
   bool portConnected(uint32_t module, Symbol port);
-  bool asksSimulator(uint32_t scope,
-                     uint32_t node);     // whether a parameter's value takes something from $simparam (LRM 9.15)
-  std::optional<bool> simparamInSource;  // whether the source calls it at all
-  bool anyFromSimulator = false;         // whether a parameter so far is Param::fromSimulator
+  // Whether a parameter's value takes something from $simparam (LRM 9.15), itself or through a parameter that does.
+  bool asksSimulator(uint32_t scope, uint32_t node);
+  static constexpr uint8_t kLooked = 1, kSimparam = 2, kNames = 4;
+  uint8_t simulatorParts(uint32_t node);
+  std::vector<uint8_t> partsOf_;  // per syntax node: what simulatorParts found, 0 not looked yet
+  bool anyFromSimulator = false;  // whether a parameter so far is Param::fromSimulator
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;  // the declarations an expression reads
   std::string unescape(std::string_view literal) const;
   // System task and function arguments (systf_check.cpp): their number and kinds, and

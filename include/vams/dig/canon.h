@@ -32,19 +32,37 @@ void eachRead(const Kernel& k, uint32_t id, Read&& read, Call&& call) {
     for (uint32_t i = 0; i < k.extra[at]; ++i) eachRead(k, k.extra[at + 1 + i], read, call);
   };
   switch (e.op) {
-    case EOp::Const: case EOp::RealConst: case EOp::Scope: case EOp::Empty: return;
+    case EOp::Const:
+    case EOp::RealConst:
+    case EOp::Scope:
+    case EOp::Empty: return;
     case EOp::Read: read(k.rep(e.a), 0u); return;
     case EOp::ReadElem: {
       uint32_t elem;
-      if (!constantElement(k, k.rep(e.a), e.b, elem)) read(k.rep(e.a), kNone32);
-      else if (elem != kNone32 - 1) read(k.rep(e.a), elem);
+      if (!constantElement(k, k.rep(e.a), e.b, elem))
+        read(k.rep(e.a), kNone32);
+      else if (elem != kNone32 - 1)
+        read(k.rep(e.a), elem);
       return list(e.b);
     }
-    case EOp::Concat: case EOp::Resolve: return list(e.a);
-    case EOp::Call: case EOp::SysCall: call(e); return list(e.b);
+    case EOp::Concat:
+    case EOp::Resolve: return list(e.a);
+    case EOp::Call:
+    case EOp::SysCall: call(e); return list(e.b);
     case EOp::Repl: return eachRead(k, e.b, read, call);
-    case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-    case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return eachRead(k, e.a, read, call);
+    case EOp::PartSel:
+    case EOp::Neg:
+    case EOp::BitNot:
+    case EOp::LogNot:
+    case EOp::RedAnd:
+    case EOp::RedNand:
+    case EOp::RedOr:
+    case EOp::RedNor:
+    case EOp::RedXor:
+    case EOp::RedXnor:
+    case EOp::Resize:
+    case EOp::ToReal:
+    case EOp::ToVec: return eachRead(k, e.a, read, call);
     case EOp::Cond: eachRead(k, e.c, read, call); [[fallthrough]];
     default: eachRead(k, e.a, read, call), eachRead(k, e.b, read, call);
   }
@@ -58,8 +76,9 @@ void eachRead(const Kernel& k, uint32_t id, Read&& read, Call&& call) {
 // scope ids) from a table per body (vd_rel_data at vd_rel_code[code] / vd_rel_expr[expr]).
 struct Canon {
   const Kernel& img;
-  bool slots = true;   // the key says which objects have static storage (the code generator); the plan is made before storage
-  const std::vector<uint8_t>* marks = nullptr;   // per object: what else the generator distinguishes
+  bool slots =
+      true;  // the key says which objects have static storage (the code generator); the plan is made before storage
+  const std::vector<uint8_t>* marks = nullptr;  // per object: what else the generator distinguishes
   std::string key;
   std::vector<uint32_t> objs, lvals, exprs, scopes, routines;
   // The place of each id in its list; emptied at once, for one key after the other.
@@ -71,7 +90,7 @@ struct Canon {
         if (cells_[at].id == id) return &cells_[at].n;
       return nullptr;
     }
-    uint32_t place(uint32_t id, uint32_t n, bool& isNew) {   // n if it had none
+    uint32_t place(uint32_t id, uint32_t n, bool& isNew) {  // n if it had none
       if (2 * used_ >= cells_.size()) grow();
       const uint32_t mask = static_cast<uint32_t>(cells_.size()) - 1;
       uint32_t at = hash(id) & mask;
@@ -127,11 +146,14 @@ struct Canon {
     uint32_t n;
     if (!fresh(objN, objs, o, n)) return u32(n);
     const elab::Decl& d = img.objects[o];
-    put({0xFFFF0001u, static_cast<uint32_t>(d.kind) | uint32_t(d.isAuto) << 8 | uint32_t(d.isSigned) << 9 | uint32_t(d.net) << 16, d.width, d.count, static_cast<uint32_t>(d.dims.size())});
+    put({0xFFFF0001u,
+         static_cast<uint32_t>(d.kind) | uint32_t(d.isAuto) << 8 | uint32_t(d.isSigned) << 9 | uint32_t(d.net) << 16,
+         d.width, d.count, static_cast<uint32_t>(d.dims.size())});
     for (const elab::Dim& x : d.dims) u64(static_cast<uint64_t>(x.left)), u64(static_cast<uint64_t>(x.right));
     const uint64_t left = static_cast<uint64_t>(d.range.left), right = static_cast<uint64_t>(d.range.right);
-    put({static_cast<uint32_t>(left), static_cast<uint32_t>(left >> 32), static_cast<uint32_t>(right), static_cast<uint32_t>(right >> 32),
-         (img.accessVarWatch.count(o) ? 1u : 0u) | (img.plan.quiet(o) ? 2u : 0u), slots && o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1u : 0u});
+    put({static_cast<uint32_t>(left), static_cast<uint32_t>(left >> 32), static_cast<uint32_t>(right),
+         static_cast<uint32_t>(right >> 32), (img.accessVarWatch.count(o) ? 1u : 0u) | (img.plan.quiet(o) ? 2u : 0u),
+         slots && o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1u : 0u});
     if (marks && o < marks->size()) u32((*marks)[o]);
   }
   void scope(uint32_t sc) {
@@ -139,7 +161,7 @@ struct Canon {
     fresh(scopeN, scopes, sc, n);
     u32(n);
   }
-  void list(uint32_t at) {   // [n, exprs...]
+  void list(uint32_t at) {  // [n, exprs...]
     uint32_t n = img.extra[at];
     u32(n);
     for (uint32_t i = 0; i < n; ++i) expr(img.extra[at + 1 + i]);
@@ -165,8 +187,18 @@ struct Canon {
       case EOp::Resolve: u32(e.c); [[fallthrough]];
       case EOp::Concat: list(e.a); break;
       case EOp::Repl: u32(e.a), expr(e.b); break;
-      case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: expr(e.a); break;
+      case EOp::Neg:
+      case EOp::BitNot:
+      case EOp::LogNot:
+      case EOp::RedAnd:
+      case EOp::RedNand:
+      case EOp::RedOr:
+      case EOp::RedNor:
+      case EOp::RedXor:
+      case EOp::RedXnor:
+      case EOp::Resize:
+      case EOp::ToReal:
+      case EOp::ToVec: expr(e.a); break;
       case EOp::Cond: expr(e.a), expr(e.b), expr(e.c); break;
       case EOp::Call: {
         uint32_t r;
@@ -184,7 +216,7 @@ struct Canon {
       }
       case EOp::Scope: scope(e.a); break;
       case EOp::Empty: break;
-      default: expr(e.a), expr(e.b), u32(e.c); break;   // the binary operators (c: signed, real, Pow's exponent)
+      default: expr(e.a), expr(e.b), u32(e.c); break;  // the binary operators (c: signed, real, Pow's exponent)
     }
   }
   void lval(uint32_t id) {
@@ -198,10 +230,14 @@ struct Canon {
       for (uint32_t i = 0; i < k; ++i) lval(img.extra[l.a + 1 + i]);
       return;
     }
-    if (l.obj == kNone32) u32(0xFFFF0004u);
-    else obj(l.obj);
-    if (l.index == kNone32) u32(0xFFFF0005u);
-    else list(l.index);
+    if (l.obj == kNone32)
+      u32(0xFFFF0004u);
+    else
+      obj(l.obj);
+    if (l.index == kNone32)
+      u32(0xFFFF0005u);
+    else
+      list(l.index);
     switch (l.op) {
       case LOp::Bit: expr(l.a); break;
       case LOp::Part: u32(l.a); break;
@@ -216,10 +252,13 @@ struct Canon {
       u32(static_cast<uint32_t>(in.op) | uint32_t(in.flags) << 8);
       scope(in.scope);
       switch (in.op) {
-        case SOp::Assign: case SOp::Show: lval(in.a), expr(in.b); break;
+        case SOp::Assign:
+        case SOp::Show: lval(in.a), expr(in.b); break;
         case SOp::AssignNB:
-          if (in.c != kNone32 && img.extra[in.c + 1] != 1) u32(1);   // an event control: the kernel's
-          else if (u32(0), lval(in.a), expr(in.b); in.c != kNone32) u32(2), expr(img.extra[in.c + 2]);
+          if (in.c != kNone32 && img.extra[in.c + 1] != 1)
+            u32(1);  // an event control: the kernel's
+          else if (u32(0), lval(in.a), expr(in.b); in.c != kNone32)
+            u32(2), expr(img.extra[in.c + 2]);
           break;
         case SOp::Jump:
         case SOp::RepeatTest: u32(in.a); break;
@@ -234,7 +273,7 @@ struct Canon {
           u32(in.c);
           break;
         }
-        default: break;   // the kernel takes it (vd_step reads the thread's own code)
+        default: break;  // the kernel takes it (vd_step reads the thread's own code)
       }
     }
   }

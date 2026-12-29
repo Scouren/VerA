@@ -21,18 +21,22 @@ bool fixed(const AmirModule& m, uint32_t v, int depth) {
   if (op == AOp::Const) return in.type != Type::String;
   const uint32_t traits = kAmirTraits[in.op];
   if (depth == 0 || !(traits & ir::kNumbered) || (traits & ir::kLeaf) || op == AOp::Ddt) return false;
-  auto operand = [&](uint32_t slot, uint32_t o) { return !(traits & slot) || o == kNone32 || fixed(m, o, depth - 1); };
+  auto operand = [&](uint32_t slot, uint32_t o) {
+    return !(traits & slot) || o == kNone32 || fixed(m, o, depth - 1);
+  };
   return operand(ir::kRefA, in.a) && operand(ir::kRefB, in.b) && operand(ir::kRefC, in.c);
 }
 // Whether some branch has a constant condition.
 bool constantBranch(const AmirModule& m) {
   for (const ir::Block& b : m.body.blocks)
     if (b.count != 0)
-      if (const ir::Inst& last = m.body.insts[b.first + b.count - 1]; static_cast<AOp>(last.op) == AOp::CondBr && (last.b == last.c || fixed(m, last.a, 4))) return true;
+      if (const ir::Inst& last = m.body.insts[b.first + b.count - 1];
+          static_cast<AOp>(last.op) == AOp::CondBr && (last.b == last.c || fixed(m, last.a, 4)))
+        return true;
   return false;
 }
 
-constexpr uint32_t kLater = kNone32 - 1;   // a block that is not made yet
+constexpr uint32_t kLater = kNone32 - 1;  // a block that is not made yet
 
 }  // namespace
 
@@ -43,22 +47,28 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
   const uint32_t n = static_cast<uint32_t>(insts.size()), count = static_cast<uint32_t>(blocks.size());
   for (const ir::Block& b : blocks)
     for (uint32_t i = b.first; i < b.first + b.count; ++i)
-      if (const ir::Inst& in = insts[i]; (in.op == ir::kOpPhi && (in.a >= i || in.b >= i)) || static_cast<AOp>(in.op) == AOp::JacResist || static_cast<AOp>(in.op) == AOp::JacReact)
-        return;   // a value that goes round a loop (lowering makes none); after autodiff
-  static thread_local AmirModule out;   // its tables are reused from module to module: `m` gets a copy
+      if (const ir::Inst& in = insts[i]; (in.op == ir::kOpPhi && (in.a >= i || in.b >= i)) ||
+                                         static_cast<AOp>(in.op) == AOp::JacResist ||
+                                         static_cast<AOp>(in.op) == AOp::JacReact)
+        return;                        // a value that goes round a loop (lowering makes none); after autodiff
+  static thread_local AmirModule out;  // its tables are reused from module to module: `m` gets a copy
   out.body.insts.clear(), out.body.origin.clear(), out.body.blocks.clear(), out.consts.clear();
   AmirBuilder nb(out, true, ctx.fp, n);
   static thread_local Arena arena;
   arena.reset();
   ArenaVec<uint32_t> remap(arena, size_t(n) + 1, kNone32), start(arena, count, kNone32), end(arena, count, kNone32);
-  ArenaVec<std::array<uint32_t, 2>> to(arena, count, std::array<uint32_t, 2>{kNone32, kNone32});   // the blocks an executed block can go to
-  auto leads = [&](uint32_t from, uint32_t b) { return from != kNone32 && (to[from][0] == b || to[from][1] == b); };
+  ArenaVec<std::array<uint32_t, 2>> to(
+      arena, count, std::array<uint32_t, 2>{kNone32, kNone32});  // the blocks an executed block can go to
+  auto leads = [&](uint32_t from, uint32_t b) {
+    return from != kNone32 && (to[from][0] == b || to[from][1] == b);
+  };
   auto operand = [&](uint32_t v) {
     if (v >= n) return v;
     if (remap[v] != kNone32) return remap[v];
-    return insts[v].type == Type::Real ? nb.zero() : nb.constant(0.0, insts[v].type);   // it never runs: its cell holds 0
+    return insts[v].type == Type::Real ? nb.zero()
+                                       : nb.constant(0.0, insts[v].type);  // it never runs: its cell holds 0
   };
-  uint32_t waiting = kNone32, waitingOrigin = 0;   // the block the last one goes on to, if to one only: no branch yet
+  uint32_t waiting = kNone32, waitingOrigin = 0;  // the block the last one goes on to, if to one only: no branch yet
   auto go = [&] {
     if (waiting != kNone32) nb.effect(AOp::Br, waiting, kNone32, kNone32, waitingOrigin);
     waiting = kNone32;
@@ -70,13 +80,17 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
     if (k != 0 && !live[0] && !live[1]) continue;
     if (k != 0) {
       if (waiting == k && !back && live[0] != live[1]) {
-        waiting = kNone32;   // its only way in: the same block goes on
+        waiting = kNone32;  // its only way in: the same block goes on
       } else {
         go();
         // The builder needs the new numbers, to know what dominates the block; that of a loop's end is only known to come later.
-        auto now = [&](uint32_t p) { return p == kNone32 ? kNone32 : p >= k ? kLater : end[p]; };
-        if (back || (live[0] && live[1])) nb.startBlock(now(blk.pred[0]), now(blk.pred[1]));
-        else nb.startBlock(now(blk.pred[live[0] ? 0 : 1]));
+        auto now = [&](uint32_t p) {
+          return p == kNone32 ? kNone32 : p >= k ? kLater : end[p];
+        };
+        if (back || (live[0] && live[1]))
+          nb.startBlock(now(blk.pred[0]), now(blk.pred[1]));
+        else
+          nb.startBlock(now(blk.pred[live[0] ? 0 : 1]));
       }
     }
     start[k] = nb.currentBlock();
@@ -92,11 +106,12 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
         to[k] = {in.a, kNone32}, waiting = in.a, waitingOrigin = origin;
         break;
       }
-      const uint32_t a = traits & ir::kRefA ? operand(in.a) : in.a, b = traits & ir::kRefB ? operand(in.b) : in.b, c = traits & ir::kRefC ? operand(in.c) : in.c;
+      const uint32_t a = traits & ir::kRefA ? operand(in.a) : in.a, b = traits & ir::kRefB ? operand(in.b) : in.b,
+                     c = traits & ir::kRefC ? operand(in.c) : in.c;
       if (op == AOp::CondBr) {
         double v = 0.0;
         if (in.b == in.c || (nb.isConst(a, &v) && nb.inst(a).type != Type::Long)) {
-          waiting = v != 0.0 ? in.b : in.c, waitingOrigin = origin;   // (NaN is not 0)
+          waiting = v != 0.0 ? in.b : in.c, waitingOrigin = origin;  // (NaN is not 0)
           to[k] = {waiting, kNone32};
         } else {
           to[k] = {in.b, in.c};
@@ -104,9 +119,12 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
         }
         break;
       }
-      if (i == 0) remap[i] = nb.zero();
-      else if (op == AOp::Const) remap[i] = nb.constant(m.consts[in.a], in.type);
-      else if (!(traits & ir::kRoot)) remap[i] = nb.value(op, in.type, a, b, c, origin, in.flags & ir::kTangent);
+      if (i == 0)
+        remap[i] = nb.zero();
+      else if (op == AOp::Const)
+        remap[i] = nb.constant(m.consts[in.a], in.type);
+      else if (!(traits & ir::kRoot))
+        remap[i] = nb.value(op, in.type, a, b, c, origin, in.flags & ir::kTangent);
       else {
         const uint32_t id = remap[i] = nb.effect(op, a, b, c, origin);
         nb.inst(id).type = in.type;
@@ -116,19 +134,21 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
     end[k] = nb.currentBlock();
   }
   go();
-  if (end[count - 1] == kNone32) return;   // a loop that never ends stands before the end
-  ArenaVec<uint32_t> was(arena, out.body.blocks.size(), kNone32);   // the block of `m` a new one begins with
+  if (end[count - 1] == kNone32) return;                           // a loop that never ends stands before the end
+  ArenaVec<uint32_t> was(arena, out.body.blocks.size(), kNone32);  // the block of `m` a new one begins with
   for (uint32_t k = count; k-- > 0;)
     if (start[k] != kNone32) was[start[k]] = k;
   for (uint32_t j = 0; j < out.body.blocks.size(); ++j) {
     ir::Block& blk = out.body.blocks[j];
     uint32_t kept = 0, preds[2] = {kNone32, kNone32};
     for (uint32_t p : blocks[was[j]].pred)
-      if (leads(p, was[j])) preds[kept++] = end[p];   // a loop whose body never comes back has lost its back edge
+      if (leads(p, was[j])) preds[kept++] = end[p];  // a loop whose body never comes back has lost its back edge
     blk.pred[0] = preds[0], blk.pred[1] = preds[1];
     ir::Inst& last = out.body.insts[blk.first + blk.count - 1];
-    if (last.op == ir::kOpBr) last.a = start[last.a];
-    else if (last.op == ir::kOpCondBr) last.b = start[last.b], last.c = start[last.c];
+    if (last.op == ir::kOpBr)
+      last.a = start[last.a];
+    else if (last.op == ir::kOpCondBr)
+      last.b = start[last.b], last.c = start[last.c];
   }
   m.body.insts.assign(out.body.insts.begin(), out.body.insts.end());
   m.body.origin.assign(out.body.origin.begin(), out.body.origin.end());

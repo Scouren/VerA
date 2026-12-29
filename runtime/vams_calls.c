@@ -171,7 +171,7 @@ int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb) {
   return la < lb ? -1 : la > lb ? 1 : 0;
 }
 
-/* System tasks and functions with an effect, called by the kernels (cfg_kernel.cpp
+/* System tasks and functions with an effect, called by the kernels (src/backend/kernel/
  * argCells): the cells of the call are a constant template; a template cell's `reserved`
  * says where its value is computed: 1 a number in num[k], 2 a string in str[k], 3 the bits of a
  * 64-bit integer in num[k]. */

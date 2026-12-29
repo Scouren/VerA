@@ -39,7 +39,9 @@ struct Native {
   static bool middling(F x) { return ((bits(x) >> 52) & 0x7ff) - (1023 - 480) <= 960; }
   static F fma(F a, F b, F c) {
     if (!(middling(a) && middling(b) && middling(c))) return __builtin_fma(a, b, c);
-    auto high = [](F x) { return dbl((bits(x) + (1ull << 26)) & ~((1ull << 27) - 1)); };
+    auto high = [](F x) {
+      return dbl((bits(x) + (1ull << 26)) & ~((1ull << 27) - 1));
+    };
     F p = a * b, ah = high(a), al = a - ah, bh = high(b), bl = b - bh;
     F e = (((ah * bh - p) + ah * bl) + al * bh) + al * bl;
     auto sum = [](F x, F y, F& err) {
@@ -60,15 +62,19 @@ struct Native {
     return m * dbl((k1 - 1) << 52) * dbl((k2 - 1) << 52);
   }
   using K = vams::gm::Kernels<Native>;
-  static K::Reduced reduceRare(M large, const K::Reduced& fast, F x) { return __builtin_expect(large, 0) ? K::reduceLarge(x) : fast; }
+  static K::Reduced reduceRare(M large, const K::Reduced& fast, F x) {
+    return __builtin_expect(large, 0) ? K::reduceLarge(x) : fast;
+  }
   static bool branches() { return true; }
   static bool several() { return false; }
   template <class... A>
-  static F rareLanes(M, F fast, const char*, F (*)(A...), A...) {   // of several lanes only
+  static F rareLanes(M, F fast, const char*, F (*)(A...), A...) {  // of several lanes only
     return fast;
   }
   template <class... A>
-  __attribute__((noinline, cold)) static F outOfLine(const char*, F (*f)(A...), A... a) { return f(a...); }
+  __attribute__((noinline, cold)) static F outOfLine(const char*, F (*f)(A...), A... a) {
+    return f(a...);
+  }
   template <class A, class B>
   static F choose(M m, A&& likely, B&& other) {
     return __builtin_expect(m, 1) ? likely() : other();

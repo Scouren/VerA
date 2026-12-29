@@ -27,7 +27,12 @@ struct PassOptions {
   bool explicitList = false;        // --passes=... given
   std::vector<std::string> passes;  // in pipeline order when explicitList
   bool verifyEach = false;          // --verify-each
-  std::string dumpAfter;            // --dump-after=<pass>
+#ifdef VAMS_CHECK_PASSES
+  bool verifyResult = true;  // a development build looks at what goes into and comes out of the default passes
+#else
+  bool verifyResult = false;
+#endif
+  std::string dumpAfter;  // --dump-after=<pass>
 };
 
 // Runs the pipeline on one module. Returns false if verification failed (a VA0901 is

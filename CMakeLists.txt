@@ -139,7 +139,8 @@ list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/dispatch\\.cpp$")
 # programs (runtime/vams_dig_*.cpp read the image the compiler writes into it): threads,
 # nets, primitives, system tasks, dumps, SDF (src/dig/*.cpp, include/vams/dig/kernel.h),
 # over the elaborated design and its expression evaluator (src/elab/{design,eval,systf}.cpp)
-# and the four-state operators (src/base/logic.cpp, in vamssim). No front-end header: checked here.
+# and the four-state operators (src/base/logic.cpp, in vamssim). No front-end header: checked here (planner.h is
+# private to src/dig/plan*.cpp).
 file(GLOB VAMSDIG_KERNEL CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/dig/*.cpp)
 set(VAMSDIG_SOURCES ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/src/elab/design.cpp ${CMAKE_SOURCE_DIR}/src/elab/eval.cpp
     ${CMAKE_SOURCE_DIR}/src/elab/systf.cpp ${CMAKE_SOURCE_DIR}/src/simd/dispatch.cpp
@@ -148,7 +149,7 @@ foreach(file ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/include/vams/dig/kernel.h ${C
         ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
   file(STRINGS ${file} quoted_includes REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
   foreach(line ${quoted_includes})
-    if(NOT line MATCHES "\"(vams/(dig|sim)/[a-z_]+\\.h|vams/elab/(design|eval|systf)\\.h|vams/base/[a-z_]+\\.h|vams_model\\.h|vams_dig\\.h)\"")
+    if(NOT line MATCHES "\"(planner\\.h|vams/(dig|sim)/[a-z_]+\\.h|vams/elab/(design|eval|systf)\\.h|vams/base/[a-z_]+\\.h|vams_model\\.h|vams_dig\\.h)\"")
       message(FATAL_ERROR "${file}: `${line}`: vamsdig may include only vams/dig, vams/sim, vams/base and vams/elab/{design,eval,systf} headers")
     endif()
   endforeach()

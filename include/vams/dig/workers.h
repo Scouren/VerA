@@ -61,7 +61,7 @@ class Workers {
   const std::function<void(unsigned)>* work_ = nullptr;
   unsigned long round_ = 0;
   size_t busy_ = 0;
-  std::vector<std::thread> threads_;   // last: they use the others
+  std::vector<std::thread> threads_;  // last: they use the others
 };
 
 }  // namespace vams::dig

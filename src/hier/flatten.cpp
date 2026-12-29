@@ -164,7 +164,7 @@ void Flattener::studyBranches() {
   iso_.clear();
   tied_.clear();
   writerContributes_.clear();
-  if (std::ranges::contains(ts.toks.column<TokenStream::Kind>(), TK::KwGround)) readGroundNets();
+  if (groundsInSource_) readGroundNets();
   recordSources_ = true;
   walkFlat(Pass::Behaviour);
   recordSources_ = false;

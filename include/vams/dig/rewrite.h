@@ -24,12 +24,30 @@ void children(const Kernel& k, const Expr& e, Fn&& fn) {
     for (uint32_t i = 0; i < k.extra[at]; ++i) fn(k.extra[at + 1 + i]);
   };
   switch (e.op) {
-    case EOp::Const: case EOp::RealConst: case EOp::Read: case EOp::Scope: case EOp::Empty: return;
-    case EOp::ReadElem: case EOp::Call: case EOp::SysCall: return list(e.b);
-    case EOp::Concat: case EOp::Resolve: return list(e.a);
+    case EOp::Const:
+    case EOp::RealConst:
+    case EOp::Read:
+    case EOp::Scope:
+    case EOp::Empty: return;
+    case EOp::ReadElem:
+    case EOp::Call:
+    case EOp::SysCall: return list(e.b);
+    case EOp::Concat:
+    case EOp::Resolve: return list(e.a);
     case EOp::Repl: return fn(e.b);
-    case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-    case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return fn(e.a);
+    case EOp::PartSel:
+    case EOp::Neg:
+    case EOp::BitNot:
+    case EOp::LogNot:
+    case EOp::RedAnd:
+    case EOp::RedNand:
+    case EOp::RedOr:
+    case EOp::RedNor:
+    case EOp::RedXor:
+    case EOp::RedXnor:
+    case EOp::Resize:
+    case EOp::ToReal:
+    case EOp::ToVec: return fn(e.a);
     case EOp::Cond: fn(e.a), fn(e.b), fn(e.c); return;
     default: fn(e.a), fn(e.b);
   }
@@ -42,32 +60,42 @@ struct Rewriter {
   std::function<bool(const Code& code, uint32_t result)> closed;
 
   struct Routine {
-    int state = 0;                     // 0 not looked at, 1 being looked at, 2 good, 3 not
-    std::vector<uint32_t> locals;      // everything it declares
-    bool writesFirst = false;          // (automatic) every path writes its variables before it reads them: they need no x to begin with
+    int state = 0;                 // 0 not looked at, 1 being looked at, 2 good, 3 not
+    std::vector<uint32_t> locals;  // everything it declares
+    bool writesFirst =
+        false;  // (automatic) every path writes its variables before it reads them: they need no x to begin with
   };
   std::map<uint32_t, Routine> routines;
-  std::vector<std::vector<uint32_t>> usersOf;   // per object of a routine: the codes that name it (kNone32: something else)
-  std::map<uint32_t, uint32_t> localOf;         // object -> its routine
+  std::vector<std::vector<uint32_t>>
+      usersOf;                           // per object of a routine: the codes that name it (kNone32: something else)
+  std::map<uint32_t, uint32_t> localOf;  // object -> its routine
 
-  // A value change dump shows the variables of a routine: a call that is written out gives them what the call would have left there
-  // (SOp::Show; the kernels pass over it). `when`: the call is one of an operand that is evaluated only while this is 1.
+  // A value change dump shows the variables of a routine: a call that is written out gives them what the call would
+  // have left there (SOp::Show; the kernels pass over it). `when`: the call is one of an operand that is evaluated only
+  // while this is 1.
   bool shows = false;
   uint32_t when = kNone32;
 
   explicit Rewriter(Kernel& kernel) : k(kernel) {}
 
   // ---- which routines ----
-  void eachExpr(const Code& c, const std::function<void(uint32_t)>& expr, const std::function<void(uint32_t)>& lval) const {
+  void eachExpr(const Code& c, const std::function<void(uint32_t)>& expr,
+                const std::function<void(uint32_t)>& lval) const {
     for (const Instr& in : c.ins) {
       switch (in.op) {
         case SOp::Assign: expr(in.b), lval(in.a); break;
-        case SOp::AssignNB:
-          expr(in.b), lval(in.a);
-          break;
-        case SOp::Eval: case SOp::JumpIfNot: case SOp::RepeatBegin: case SOp::Delay: case SOp::WaitCond: expr(in.b); break;
-        case SOp::AssignTemp: case SOp::Trigger: case SOp::Deassign: case SOp::Release: lval(in.a); break;
-        case SOp::ProcAssign: case SOp::Force: expr(in.b), lval(in.a); break;
+        case SOp::AssignNB: expr(in.b), lval(in.a); break;
+        case SOp::Eval:
+        case SOp::JumpIfNot:
+        case SOp::RepeatBegin:
+        case SOp::Delay:
+        case SOp::WaitCond: expr(in.b); break;
+        case SOp::AssignTemp:
+        case SOp::Trigger:
+        case SOp::Deassign:
+        case SOp::Release: lval(in.a); break;
+        case SOp::ProcAssign:
+        case SOp::Force: expr(in.b), lval(in.a); break;
         case SOp::Case:
           expr(in.a);
           for (uint32_t i = 0; i < k.extra[in.b]; i += 2) expr(k.extra[in.b + 1 + i]);
@@ -96,7 +124,7 @@ struct Rewriter {
       for (uint32_t i = 0; i < k.extra[l.index]; ++i) k.collectReads(k.extra[l.index + 1 + i], objs);
     if (l.op == LOp::Bit || l.op == LOp::IdxPart) k.collectReads(l.a, objs);
   }
-  void eachTarget(uint32_t lval, const std::function<void(uint32_t)>& fn) const {   // the places it is made of
+  void eachTarget(uint32_t lval, const std::function<void(uint32_t)>& fn) const {  // the places it is made of
     const LVal& l = k.lvals[lval];
     if (l.op != LOp::Concat) return fn(lval);
     for (uint32_t i = 0; i < k.extra[l.a]; ++i) eachTarget(k.extra[l.a + 1 + i], fn);
@@ -139,11 +167,14 @@ struct Rewriter {
   }
   bool plainObject(uint32_t o) const {
     const Object& x = k.objects[o];
-    return x.kind == ObjKind::Var && x.var != elab::VarType::String && x.width >= 1 && x.width <= 4096 && x.count == 1 && x.dims.empty();
+    return x.kind == ObjKind::Var && x.var != elab::VarType::String && x.width >= 1 && x.width <= 4096 &&
+           x.count == 1 && x.dims.empty();
   }
-  bool smallArray(uint32_t o) const {   // (every element is a variable of its own to who asks whether it is written first)
+  bool smallArray(
+      uint32_t o) const {  // (every element is a variable of its own to who asks whether it is written first)
     const Object& x = k.objects[o];
-    return !shows && x.kind == ObjKind::Var && x.var != elab::VarType::String && x.width >= 1 && x.width <= 4096 && !x.dims.empty() && x.count <= 64;
+    return !shows && x.kind == ObjKind::Var && x.var != elab::VarType::String && x.width >= 1 && x.width <= 4096 &&
+           !x.dims.empty() && x.count <= 64;
   }
   const Routine* accept(uint32_t rid, uint32_t node) {
     Routine& r = routines[rid];
@@ -164,9 +195,15 @@ struct Rewriter {
       for (uint32_t who : usersOf[o])
         if (who != code) return false;
     }
-    for (const Instr& in : c.ins)
-      switch (in.op) {
-        case SOp::Assign: case SOp::JumpIfNot: case SOp::Case: case SOp::RepeatBegin: case SOp::RepeatTest: case SOp::ScopeEnter: case SOp::ScopeLeave: case SOp::Return: break;
+    for (const Instr& in : c.ins) switch (in.op) {
+        case SOp::Assign:
+        case SOp::JumpIfNot:
+        case SOp::Case:
+        case SOp::RepeatBegin:
+        case SOp::RepeatTest:
+        case SOp::ScopeEnter:
+        case SOp::ScopeLeave:
+        case SOp::Return: break;
         case SOp::Disable:
           if (in.a != x.scope && exitOf(c, static_cast<uint32_t>(&in - c.ins.data())) == kNone32) return false;
           break;
@@ -186,7 +223,9 @@ struct Rewriter {
       }
     bool good = true;
     std::vector<uint32_t> objs;
-    eachExpr(c, [&](uint32_t e) { good = good && callsGood(e), k.collectReads(e, objs); }, [&](uint32_t l) { lvalObjs(l, objs); });
+    eachExpr(
+        c, [&](uint32_t e) { good = good && callsGood(e), k.collectReads(e, objs); },
+        [&](uint32_t l) { lvalObjs(l, objs); });
     if (!good) return false;
     for (uint32_t o : objs) {
       auto it = localOf.find(o);
@@ -199,7 +238,8 @@ struct Rewriter {
     Instr stop;
     stop.op = SOp::Jump;
     for (uint32_t i = 0; i < x.ports.size(); ++i)
-      if (x.portDirs[i] != elab::PortDir::Output) all.ins.push_back(assign(x.ports[i], constant(LogicVec(k.objects[x.ports[i]].width, 0)), 0, 0));
+      if (x.portDirs[i] != elab::PortDir::Output)
+        all.ins.push_back(assign(x.ports[i], constant(LogicVec(k.objects[x.ports[i]].width, 0)), 0, 0));
     splice(all, c, {});
     all.ins.push_back(stop);
     if (bool some = false; !inlineCalls(all, some) || !expand(all)) return x.automatic;
@@ -215,10 +255,12 @@ struct Rewriter {
       if (!closed(all, o)) return false;
     return closed(all, kNone32);
   }
-  bool callsGood(uint32_t id) {   // every call in it can be written out
+  bool callsGood(uint32_t id) {  // every call in it can be written out
     const Expr e = k.exprs[id];
     if (e.op == EOp::Call) {
-      if (k.routines[e.a].kind != elab::RoutineKind::Function || !accept(e.a, e.node) || e.isReal() || e.width != k.objects[k.routines[e.a].result].width) return false;
+      if (k.routines[e.a].kind != elab::RoutineKind::Function || !accept(e.a, e.node) || e.isReal() ||
+          e.width != k.objects[k.routines[e.a].result].width)
+        return false;
       if (k.extra[e.b] != k.routines[e.a].ports.size()) return false;
     }
     bool good = true;
@@ -233,7 +275,9 @@ struct Rewriter {
     return some;
   }
   template <class Fn>
-  void children(const Expr& e, Fn&& fn) const { dig::children(k, e, fn); }
+  void children(const Expr& e, Fn&& fn) const {
+    dig::children(k, e, fn);
+  }
 
   // ---- new text ----
   uint32_t add(Expr e) {
@@ -256,10 +300,11 @@ struct Rewriter {
     l.obj = o, l.width = k.objects[o].width, l.node = node;
     k.lvals.push_back(l);
     Instr in;
-    in.op = SOp::Assign, in.a = static_cast<uint32_t>(k.lvals.size() - 1), in.b = value, in.scope = scope, in.node = node;
+    in.op = SOp::Assign, in.a = static_cast<uint32_t>(k.lvals.size() - 1), in.b = value, in.scope = scope,
+    in.node = node;
     return in;
   }
-  uint32_t object(uint32_t like, uint32_t width) {   // a variable of nobody's
+  uint32_t object(uint32_t like, uint32_t width) {  // a variable of nobody's
     Object o = k.objects[like];
     o.kind = ObjKind::Var, o.net = elab::NetType::None, o.dir = elab::PortDir::None;
     o.isAuto = o.isPort = o.portDecl = o.initialised = false, o.routine = kNone32, o.delayNode = 0;
@@ -286,20 +331,41 @@ struct Rewriter {
     if (const uint32_t n = each(id); n != kNone32) return n;
     const Expr e = k.exprs[id];
     Expr n = e;
-    auto in = [&](uint32_t c) { return copy(c, each); };
+    auto in = [&](uint32_t c) {
+      return copy(c, each);
+    };
     switch (e.op) {
-      case EOp::Const: case EOp::RealConst: case EOp::Read: case EOp::Scope: case EOp::Empty: return id;
-      case EOp::ReadElem: case EOp::Call: case EOp::SysCall: n.b = copyList(e.b, in); break;
-      case EOp::Concat: case EOp::Resolve: n.a = copyList(e.a, in); break;
+      case EOp::Const:
+      case EOp::RealConst:
+      case EOp::Read:
+      case EOp::Scope:
+      case EOp::Empty: return id;
+      case EOp::ReadElem:
+      case EOp::Call:
+      case EOp::SysCall: n.b = copyList(e.b, in); break;
+      case EOp::Concat:
+      case EOp::Resolve: n.a = copyList(e.a, in); break;
       case EOp::Repl: n.b = in(e.b); break;
-      case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: n.a = in(e.a); break;
+      case EOp::PartSel:
+      case EOp::Neg:
+      case EOp::BitNot:
+      case EOp::LogNot:
+      case EOp::RedAnd:
+      case EOp::RedNand:
+      case EOp::RedOr:
+      case EOp::RedNor:
+      case EOp::RedXor:
+      case EOp::RedXnor:
+      case EOp::Resize:
+      case EOp::ToReal:
+      case EOp::ToVec: n.a = in(e.a); break;
       case EOp::Cond: n.a = in(e.a), n.b = in(e.b), n.c = in(e.c); break;
       default: n.a = in(e.a), n.b = in(e.b);
     }
     return n.a == e.a && n.b == e.b && n.c == e.c ? id : add(n);
   }
-  uint32_t copyLval(uint32_t id, const std::function<uint32_t(uint32_t)>& object1, const std::function<uint32_t(uint32_t)>& expr) {
+  uint32_t copyLval(uint32_t id, const std::function<uint32_t(uint32_t)>& object1,
+                    const std::function<uint32_t(uint32_t)>& expr) {
     const LVal l = k.lvals[id];
     LVal n = l;
     if (l.op == LOp::Concat) {
@@ -313,14 +379,15 @@ struct Rewriter {
     k.lvals.push_back(n);
     return static_cast<uint32_t>(k.lvals.size() - 1);
   }
-  // Where a `disable` at `pc` goes on, if the block that it names is one it stands in; else kNone32. In a body that never waits
-  // nobody else can be in that block: ending it (10.3) is a jump.
+  // Where a `disable` at `pc` goes on, if the block that it names is one it stands in; else kNone32. In a body that
+  // never waits nobody else can be in that block: ending it (10.3) is a jump.
   static uint32_t exitOf(const Code& c, uint32_t pc) {
     for (uint32_t i = pc; i-- > 0;)
       if (c.ins[i].op == SOp::ScopeEnter && c.ins[i].a == c.ins[pc].a && c.ins[i].b > pc) return c.ins[i].b;
     return kNone32;
   }
-  // Every `disable` of a block it stands in becomes that jump; the blocks themselves are then no matter. False: it has another one.
+  // Every `disable` of a block it stands in becomes that jump; the blocks themselves are then no matter. False: it has
+  // another one.
   static bool leaveBlocks(Code& c) {
     std::vector<Instr>& ins = c.ins;
     if (std::ranges::none_of(ins, [](const Instr& in) { return in.op == SOp::Disable; })) return true;
@@ -335,7 +402,7 @@ struct Rewriter {
     c = std::move(to);
     return true;
   }
-  static bool counts(const Code& c) {   // a `repeat` that is not written out: its counter is lost where a jump leaves it
+  static bool counts(const Code& c) {  // a `repeat` that is not written out: its counter is lost where a jump leaves it
     return std::ranges::any_of(c.ins, [](const Instr& in) { return in.op == SOp::RepeatTest; });
   }
   // The blocks that no `disable` names (with an application, the VPI may) are no matter to a thread.
@@ -346,9 +413,11 @@ struct Rewriter {
         if (in.op == SOp::Disable) disabled.insert(in.a);
     for (Code& c : k.codes)
       for (uint32_t pc = 0; pc < c.ins.size(); ++pc)
-        if (Instr& in = c.ins[pc]; (in.op == SOp::ScopeEnter || in.op == SOp::ScopeLeave) && !disabled.contains(in.a)) in.op = SOp::Jump, in.a = pc + 1, in.b = 0;
+        if (Instr& in = c.ins[pc]; (in.op == SOp::ScopeEnter || in.op == SOp::ScopeLeave) && !disabled.contains(in.a))
+          in.op = SOp::Jump, in.a = pc + 1, in.b = 0;
   }
-  // The statements of a routine at the end of `out`, with `map`'s variables in place of its own. `thread`: into one, with its blocks and forks.
+  // The statements of a routine at the end of `out`, with `map`'s variables in place of its own. `thread`: into one,
+  // with its blocks and forks.
   void splice(Code& out, const Code& c, const Map& map, bool thread = false) {
     const uint32_t base = static_cast<uint32_t>(out.ins.size()), end = base + static_cast<uint32_t>(c.ins.size());
     auto obj = [&](uint32_t o) {
@@ -362,7 +431,9 @@ struct Rewriter {
       if (n.op == EOp::ReadElem) n.b = copyList(n.b, [&](uint32_t i) { return copy(i, each); });
       return add(n);
     };
-    auto expr = [&](uint32_t e) { return map.empty() ? e : copy(e, each); };
+    auto expr = [&](uint32_t e) {
+      return map.empty() ? e : copy(e, each);
+    };
     for (const Instr& in : c.ins) {
       Instr n = in;
       if (thread && (in.op == SOp::Disable || in.op == SOp::ScopeEnter || in.op == SOp::ScopeLeave)) {
@@ -373,16 +444,18 @@ struct Rewriter {
       switch (in.op) {
         case SOp::Fork: n.a = copyList(in.a, [&](uint32_t to) { return base + to; }), n.b = base + in.b; break;
         case SOp::Return: n = Instr(), n.op = SOp::Jump, n.a = end, n.node = in.node, n.scope = in.scope; break;
-        case SOp::Disable: {   // (decide: a block it stands in, or the task itself)
+        case SOp::Disable: {  // (decide: a block it stands in, or the task itself)
           const uint32_t at = exitOf(c, static_cast<uint32_t>(&in - c.ins.data()));
           n = Instr(), n.op = SOp::Jump, n.a = at == kNone32 ? end : base + at, n.node = in.node, n.scope = in.scope;
           break;
         }
-        case SOp::Jump: case SOp::RepeatTest: n.a = base + in.a; break;
+        case SOp::Jump:
+        case SOp::RepeatTest: n.a = base + in.a; break;
         case SOp::JumpIfNot: n.a = base + in.a, n.b = expr(in.b); break;
         case SOp::RepeatBegin: n.b = expr(in.b); break;
         case SOp::SysTask: n.b = copyList(in.b, expr); break;
-        case SOp::Assign: case SOp::AssignNB: n.b = expr(in.b), n.a = copyLval(in.a, obj, expr); break;
+        case SOp::Assign:
+        case SOp::AssignNB: n.b = expr(in.b), n.a = copyLval(in.a, obj, expr); break;
         case SOp::Case: {
           n.a = expr(in.a), n.c = base + in.c;
           std::vector<uint32_t> t(k.extra.begin() + in.b, k.extra.begin() + in.b + 1 + k.extra[in.b]);
@@ -391,13 +464,20 @@ struct Rewriter {
           k.extra.append(t.begin(), t.end());
           break;
         }
-        case SOp::ScopeEnter: n = Instr(), n.op = SOp::Jump, n.a = static_cast<uint32_t>(out.ins.size()) + 1, n.node = in.node, n.scope = in.scope; break;   // nobody leaves it by `disable`
-        case SOp::ScopeLeave: n = Instr(), n.op = SOp::Jump, n.a = static_cast<uint32_t>(out.ins.size()) + 1, n.node = in.node, n.scope = in.scope; break;
+        case SOp::ScopeEnter:
+          n = Instr(), n.op = SOp::Jump, n.a = static_cast<uint32_t>(out.ins.size()) + 1, n.node = in.node,
+          n.scope = in.scope;
+          break;  // nobody leaves it by `disable`
+        case SOp::ScopeLeave:
+          n = Instr(), n.op = SOp::Jump, n.a = static_cast<uint32_t>(out.ins.size()) + 1, n.node = in.node,
+          n.scope = in.scope;
+          break;
         case SOp::CallTask: {
           const uint32_t nIn = k.extra[in.b], len = 1 + 2 * nIn + 1 + 2 * k.extra[in.b + 1 + 2 * nIn];
           std::vector<uint32_t> t(k.extra.begin() + in.b, k.extra.begin() + in.b + len);
           for (uint32_t i = 0; i < nIn; ++i) t[2 + 2 * i] = expr(t[2 + 2 * i]);
-          for (uint32_t i = 0; i < t[1 + 2 * nIn]; ++i) t[3 + 2 * nIn + 2 * i] = copyLval(t[3 + 2 * nIn + 2 * i], obj, expr);
+          for (uint32_t i = 0; i < t[1 + 2 * nIn]; ++i)
+            t[3 + 2 * nIn + 2 * i] = copyLval(t[3 + 2 * nIn + 2 * i], obj, expr);
           n.b = static_cast<uint32_t>(k.extra.size());
           k.extra.append(t.begin(), t.end());
           break;
@@ -414,7 +494,8 @@ struct Rewriter {
     for (uint32_t o : routines[rid].locals) map[o] = object(o, 0);
     if (x.automatic && !routines[rid].writesFirst)
       for (uint32_t o : routines[rid].locals)
-        if (k.objects[o].count == 1) out.ins.push_back(assign(map[o], constant(LogicVec::filled(k.objects[o].width, Bit::X)), scope, node));
+        if (k.objects[o].count == 1)
+          out.ins.push_back(assign(map[o], constant(LogicVec::filled(k.objects[o].width, Bit::X)), scope, node));
     for (uint32_t i = 0; i < x.ports.size(); ++i)
       if (args[i] != kNone32) out.ins.push_back(assign(map[x.ports[i]], args[i], scope, node));
     const Code c = k.codes[k.rrt(rid).code];
@@ -442,7 +523,8 @@ struct Rewriter {
     e.op = EOp::BitAnd, e.a = when, e.b = mine;
     return add(e);
   }
-  uint32_t written(uint32_t id, Code& out, uint32_t scope) {   // expression `id` without calls: their statements go to `out` before it
+  uint32_t written(uint32_t id, Code& out,
+                   uint32_t scope) {  // expression `id` without calls: their statements go to `out` before it
     if (!hasCall(id)) return id;
     return copy(id, [&](uint32_t in) -> uint32_t {
       const Expr e = k.exprs[in];
@@ -450,7 +532,8 @@ struct Rewriter {
         Expr n = e;
         const uint32_t outer = when;
         n.a = written(e.a, out, scope);
-        const uint32_t first = unless(n.a, e.op == EOp::LogOr ? Bit::One : Bit::Zero, e.node), second = e.op == EOp::Cond ? unless(n.a, Bit::One, e.node) : kNone32;
+        const uint32_t first = unless(n.a, e.op == EOp::LogOr ? Bit::One : Bit::Zero, e.node),
+                       second = e.op == EOp::Cond ? unless(n.a, Bit::One, e.node) : kNone32;
         when = first, n.b = written(e.b, out, scope);
         if (e.op == EOp::Cond) when = second, n.c = written(e.c, out, scope);
         when = outer;
@@ -462,10 +545,11 @@ struct Rewriter {
       Map map;
       const uint32_t result = k.routines[e.a].result;
       enter(out, e.a, args, map, scope, e.node);
-      return read(map.at(result), e.flags, e.node);   // (a variable of this call alone)
+      return read(map.at(result), e.flags, e.node);  // (a variable of this call alone)
     });
   }
-  // A place that is not always evaluated has a call of a routine that calls others, or a `case` item has a call: `when` does not reach there.
+  // A place that is not always evaluated has a call of a routine that calls others, or a `case` item has a call: `when`
+  // does not reach there.
   bool deep(uint32_t id, bool lazy) const {
     const Expr& e = k.exprs[id];
     bool some = false;
@@ -488,28 +572,37 @@ struct Rewriter {
   }
   // The code with every call written out; false: it has one that cannot be, or none (`some` says).
   bool inlineCalls(Code& c, bool& some) {
-    for (int round = 0; round < 32; ++round) {   // a task may enable another
+    for (int round = 0; round < 32; ++round) {  // a task may enable another
       bool calls = false, good = true;
       for (const Instr& in : c.ins) calls = calls || in.op == SOp::CallTask;
-      eachExpr(c, [&](uint32_t e) { if (hasCall(e)) calls = true, good = good && callsGood(e); }, [&](uint32_t l) { good = good && !lvalCalls(l); });
+      eachExpr(
+          c,
+          [&](uint32_t e) {
+            if (hasCall(e)) calls = true, good = good && callsGood(e);
+          },
+          [&](uint32_t l) { good = good && !lvalCalls(l); });
       if (!calls) return good;
       if (!good) return false;
       if (shows) {
         eachExpr(c, [&](uint32_t e) { good = good && !deep(e, false); }, [](uint32_t) {});
         for (const Instr& in : c.ins)
-          for (uint32_t i = 0; in.op == SOp::Case && i < k.extra[in.b]; i += 2) good = good && !hasCall(k.extra[in.b + 1 + i]);
+          for (uint32_t i = 0; in.op == SOp::Case && i < k.extra[in.b]; i += 2)
+            good = good && !hasCall(k.extra[in.b + 1 + i]);
         if (!good) return false;
       }
       some = true;
       Code out;
       std::vector<uint32_t> at(c.ins.size() + 1);
-      std::vector<std::pair<uint32_t, uint32_t>> own;   // (new place, old): its jumps are still the old ones
+      std::vector<std::pair<uint32_t, uint32_t>> own;  // (new place, old): its jumps are still the old ones
       for (uint32_t pc = 0; pc < c.ins.size(); ++pc) {
         at[pc] = static_cast<uint32_t>(out.ins.size());
         Instr in = c.ins[pc];
         if (out.ins.size() > 60000) return false;
         switch (in.op) {
-          case SOp::Assign: case SOp::AssignNB: case SOp::JumpIfNot: case SOp::RepeatBegin: in.b = written(in.b, out, in.scope); break;
+          case SOp::Assign:
+          case SOp::AssignNB:
+          case SOp::JumpIfNot:
+          case SOp::RepeatBegin: in.b = written(in.b, out, in.scope); break;
           case SOp::Case: {
             in.a = written(in.a, out, in.scope);
             std::vector<uint32_t> t(k.extra.begin() + in.b, k.extra.begin() + in.b + 1 + k.extra[in.b]);
@@ -526,18 +619,21 @@ struct Rewriter {
             std::vector<uint32_t> args(x.ports.size(), kNone32);
             for (uint32_t i = 0; i < nIn; ++i)
               for (uint32_t j = 0; j < x.ports.size(); ++j)
-                if (x.ports[j] == k.extra[in.b + 1 + 2 * i]) args[j] = written(k.extra[in.b + 2 + 2 * i], out, in.scope);
+                if (x.ports[j] == k.extra[in.b + 1 + 2 * i])
+                  args[j] = written(k.extra[in.b + 2 + 2 * i], out, in.scope);
             std::vector<std::pair<uint32_t, uint32_t>> back;
-            for (uint32_t i = 0; i < k.extra[outs]; ++i) back.emplace_back(k.extra[outs + 1 + 2 * i], k.extra[outs + 2 + 2 * i]);
+            for (uint32_t i = 0; i < k.extra[outs]; ++i)
+              back.emplace_back(k.extra[outs + 1 + 2 * i], k.extra[outs + 2 + 2 * i]);
             Map map;
             enter(out, in.a, args, map, in.scope, in.node);
             for (auto& [formal, actual] : back) {
               if (!map.count(formal) || k.lvals[actual].isReal) return false;
               Instr give;
-              give.op = SOp::Assign, give.a = actual, give.b = read(map.at(formal), 0, in.node), give.scope = in.scope, give.node = in.node;
+              give.op = SOp::Assign, give.a = actual, give.b = read(map.at(formal), 0, in.node), give.scope = in.scope,
+              give.node = in.node;
               out.ins.push_back(give);
             }
-            if (static_cast<uint32_t>(out.ins.size()) == at[pc]) {   // (nothing at all: a place for the jumps to it)
+            if (static_cast<uint32_t>(out.ins.size()) == at[pc]) {  // (nothing at all: a place for the jumps to it)
               Instr n;
               n.op = SOp::Jump, n.a = at[pc] + 1, n.scope = in.scope, n.node = in.node;
               out.ins.push_back(n);
@@ -555,24 +651,27 @@ struct Rewriter {
     }
     return false;
   }
-  // The static tasks that a thread enables, delays, blocks, forks and all, in place of the calls: with the variables of the task itself,
-  // so that threads which are in one at the same time share them as before (10.2.3). A call that cannot be written out stays.
-  static constexpr size_t kMostThread = 4096;   // statements, after all
-  bool isOpen(uint32_t rid, uint32_t node) {    // its body can stand elsewhere
+  // The static tasks that a thread enables, delays, blocks, forks and all, in place of the calls: with the variables of
+  // the task itself, so that threads which are in one at the same time share them as before (10.2.3). A call that
+  // cannot be written out stays.
+  static constexpr size_t kMostThread = 4096;  // statements, after all
+  bool isOpen(uint32_t rid, uint32_t node) {   // its body can stand elsewhere
     const elab::Routine& x = k.routines[rid];
     if (auto it = openTasks.find(rid); it != openTasks.end()) return it->second;
-    openTasks[rid] = false;   // (also while it is looked at)
-    if (x.kind == elab::RoutineKind::Function || x.automatic || x.analog || (!k.rrt(rid).compiled && (k.rrt(rid).compiling || !k.ensureCompiled(rid, node)))) return false;
+    openTasks[rid] = false;  // (also while it is looked at)
+    if (x.kind == elab::RoutineKind::Function || x.automatic || x.analog ||
+        (!k.rrt(rid).compiled && (k.rrt(rid).compiling || !k.ensureCompiled(rid, node))))
+      return false;
     for (uint32_t o : x.ports)
       if (!plainObject(o)) return false;
     return openTasks[rid] = true;
   }
   std::map<uint32_t, bool> openTasks;
   void inlineTasks(Code& c) {
-    for (int round = 0; round < 32; ++round) {   // (a task may enable another, or itself: the length ends that)
+    for (int round = 0; round < 32; ++round) {  // (a task may enable another, or itself: the length ends that)
       Code out;
       std::vector<uint32_t> at(c.ins.size() + 1);
-      std::vector<std::pair<uint32_t, uint32_t>> own;   // (new place, old): its jumps are still the old ones
+      std::vector<std::pair<uint32_t, uint32_t>> own;  // (new place, old): its jumps are still the old ones
       size_t length = c.ins.size();
       for (uint32_t pc = 0; pc < c.ins.size(); ++pc) {
         at[pc] = static_cast<uint32_t>(out.ins.size());
@@ -591,7 +690,9 @@ struct Rewriter {
           }
           for (uint32_t i = 0; i < k.extra[outs]; ++i)
             if (k.lvals[k.extra[outs + 2 + 2 * i]].isReal) return false;
-          return std::ranges::none_of(objs, [&](uint32_t o) { return std::ranges::contains(x.ports, o); });   // (all are evaluated before the first is written)
+          return std::ranges::none_of(objs, [&](uint32_t o) {
+            return std::ranges::contains(x.ports, o);
+          });  // (all are evaluated before the first is written)
         };
         if (!open()) {
           own.emplace_back(static_cast<uint32_t>(out.ins.size()), pc);
@@ -600,25 +701,28 @@ struct Rewriter {
         }
         const uint32_t nIn = k.extra[in.b], outs = in.b + 1 + 2 * nIn, scope = k.routines[in.a].scope;
         const size_t enter = out.ins.size();
-        const bool leaves = disabled.contains(scope);   // the enable is then a block (its outputs are not written if it is disabled)
+        const bool leaves =
+            disabled.contains(scope);  // the enable is then a block (its outputs are not written if it is disabled)
         auto block = [&](SOp op) {
           Instr n;
           n.op = op, n.a = scope, n.scope = in.scope, n.node = in.node;
           if (leaves) out.ins.push_back(n);
         };
         block(SOp::ScopeEnter);
-        for (uint32_t i = 0; i < nIn; ++i) out.ins.push_back(assign(k.extra[in.b + 1 + 2 * i], k.extra[in.b + 2 + 2 * i], in.scope, in.node));
+        for (uint32_t i = 0; i < nIn; ++i)
+          out.ins.push_back(assign(k.extra[in.b + 1 + 2 * i], k.extra[in.b + 2 + 2 * i], in.scope, in.node));
         const Code body = k.codes[k.rrt(in.a).code];
         length += body.ins.size();
         splice(out, body, {}, true);
         for (uint32_t i = 0; i < k.extra[outs]; ++i) {
           Instr give;
-          give.op = SOp::Assign, give.a = k.extra[outs + 2 + 2 * i], give.b = read(k.extra[outs + 1 + 2 * i], 0, in.node), give.scope = in.scope, give.node = in.node;
+          give.op = SOp::Assign, give.a = k.extra[outs + 2 + 2 * i],
+          give.b = read(k.extra[outs + 1 + 2 * i], 0, in.node), give.scope = in.scope, give.node = in.node;
           out.ins.push_back(give);
         }
         block(SOp::ScopeLeave);
         if (leaves) out.ins[enter].b = static_cast<uint32_t>(out.ins.size());
-        Instr on;   // (a place to go on at, for the jumps to its end)
+        Instr on;  // (a place to go on at, for the jumps to its end)
         on.op = SOp::Jump, on.a = static_cast<uint32_t>(out.ins.size()) + 1, on.scope = in.scope, on.node = in.node;
         out.ins.push_back(on);
       }
@@ -628,7 +732,8 @@ struct Rewriter {
       c = std::move(out);
     }
   }
-  // Functions that only compute, in a thread: their statements before the one that calls them. Those that cannot be written out stay calls.
+  // Functions that only compute, in a thread: their statements before the one that calls them. Those that cannot be
+  // written out stay calls.
   void inlineFunctions(Code& c) {
     Code out;
     std::vector<uint32_t> at(c.ins.size() + 1);
@@ -636,8 +741,11 @@ struct Rewriter {
     for (uint32_t pc = 0; pc < c.ins.size(); ++pc) {
       at[pc] = static_cast<uint32_t>(out.ins.size());
       Instr in = c.ins[pc];
-      const bool value = in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::JumpIfNot || in.op == SOp::RepeatBegin;
-      if (uint32_t& e = value ? in.b : in.a; (value || in.op == SOp::Case) && out.ins.size() < kMostThread && hasCall(e) && callsGood(e) && !(shows && deep(e, false))) e = written(e, out, in.scope);
+      const bool value =
+          in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::JumpIfNot || in.op == SOp::RepeatBegin;
+      if (uint32_t& e = value ? in.b : in.a; (value || in.op == SOp::Case) && out.ins.size() < kMostThread &&
+                                             hasCall(e) && callsGood(e) && !(shows && deep(e, false)))
+        e = written(e, out, in.scope);
       own.emplace_back(static_cast<uint32_t>(out.ins.size()), pc);
       out.ins.push_back(in);
     }
@@ -668,7 +776,7 @@ struct Rewriter {
     Code flat;
     if (!unrollLoops(k, c, flat, this)) return false;
     for (Instr& in : flat.ins)
-      if (in.op == SOp::Case) {   // as in a code: its table in Design::extra
+      if (in.op == SOp::Case) {  // as in a code: its table in Design::extra
         const std::vector<uint32_t> t = flat.caseTables[in.b];
         in.b = static_cast<uint32_t>(k.extra.size());
         k.extra.append(t.begin(), t.end());
@@ -721,9 +829,10 @@ struct Rewriter {
       if (k.rrt(r).compiled) code(k.rrt(r).code);
     }
     for (uint32_t r = 0; r < k.routines.size(); ++r)
-      if (((routines.count(r) && routines[r].state == 2) || (openTasks.count(r) && openTasks[r])) && !used.count(r) && k.rrt(r).compiled) {
+      if (((routines.count(r) && routines[r].state == 2) || (openTasks.count(r) && openTasks[r])) && !used.count(r) &&
+          k.rrt(r).compiled) {
         std::vector<Instr>& ins = k.codes[k.rrt(r).code].ins;
-        ins = {ins.back()};   // Return
+        ins = {ins.back()};  // Return
       }
   }
   static bool loops(const Code& c) {

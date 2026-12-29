@@ -2,7 +2,7 @@
 
 What a compact model (10,000 to 60,000 AMIR instructions, thousands of short blocks) costs to compile
 and to evaluate, what was done about it, and how to measure it. The kernels are in
-src/backend/cfg_kernel.cpp, the OSDI callbacks in src/backend/osdi.cpp. Interface questions are in
+src/backend/kernel/, the OSDI callbacks in src/backend/osdi.cpp. Interface questions are in
 abi-osdi.md, the math library in mathlib.md.
 
 ## What the kernels do
@@ -64,7 +64,7 @@ abi-osdi.md, the math library in mathlib.md.
 - **Constant branches** (src/ir/fold_branches.cpp, before autodiff): what only the other side reaches is gone, with its phi inputs, derivatives and
   matrix entries; blocks that follow each other become one. Alone worth 0 to 3 %.
 
-- **Entries of the matrix that a card makes 0** (`CardPattern`, cfg_kernel.cpp). A model has rows for every resistor, partition and heat network it
+- **Entries of the matrix that a card makes 0** (`CardPattern`, kernel/card_pattern.cpp). A model has rows for every resistor, partition and heat network it
   knows. The sets of unknowns that values depend on are followed through the body with the card's branches, choices and factors decided: a small
   program over bit sets, made by the compiler, run once per set-up cache (`vams_dev_narrow`), and by the compiler for the default card. Entries
   that are not 0 for the default card come first in the descriptor; the rest is neither stored by `eval` nor added by the `load_*` where the program
@@ -255,14 +255,8 @@ output in the first-level cache, which a batch does not):
 
 | Switch | Effect |
 |---|---|
-| `VAMSC_CFG_CACHE=0` | no set-up cache |
-| `VAMSC_TANGENT_LANES=0` | scalar tangents |
-| `VAMSC_DIRECT_FLOWS=0` | every branch keeps its flow unknown |
 | `VAMSC_OSDI_GENERAL=1` | OSDI callbacks from vams_osdi.c instead of the emitted ones |
-| `VAMSC_KEPT_MATH=0`, `VAMSC_PACKED_CACHE=0` | the library's math; a double per cached value |
-| `VAMSC_CARD_WEIGHTS=0`, `VAMSC_OSDI_PREFETCH=<KiB>[,<cells>[,<state>]]` (0: none) | the two above |
 | `VAMSC_OSDI_EAGER=1` | op-vars, noise arguments and all state at every evaluation |
-| `VAMSC_OBSERVER_STATS=1` | the variables an instance still carries |
 | `VAMSC_CFG_LANES=0` | batches one instance after the other |
 | `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module of a library |
 

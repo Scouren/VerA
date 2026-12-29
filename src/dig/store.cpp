@@ -27,7 +27,8 @@ void Kernel::initObject(uint32_t id) {
     rt.slot = static_cast<uint32_t>(vals.size());
     vals.resize(vals.size() + o.count);
   }
-  LogicVec init = o.kind == ObjKind::Event ? LogicVec(32, 0) : LogicVec::filled(o.width, o.kind == ObjKind::Net ? Bit::Z : Bit::X);
+  LogicVec init =
+      o.kind == ObjKind::Event ? LogicVec(32, 0) : LogicVec::filled(o.width, o.kind == ObjKind::Net ? Bit::Z : Bit::X);
   for (uint32_t i = 0; i < o.count; ++i) vals[rt.slot + i] = init;
 }
 
@@ -46,11 +47,13 @@ void Kernel::allocateStorage() {
     } else {
       rt.slot = static_cast<uint32_t>(vals.size());
       vals.resize(vals.size() + o.count);
-      if (o.kind == ObjKind::Var && o.var == VarType::String)   // the empty string, not x (Verilog-AMS 3.3)
+      if (o.kind == ObjKind::Var && o.var == VarType::String)  // the empty string, not x (Verilog-AMS 3.3)
         for (uint32_t k = 0; k < o.count; ++k) vals[rt.slot + k] = decltype(vals)::value_type(LogicVec(32, 0));
     }
   };
-  auto wanted = [&](uint32_t id) { return !objects[id].isAuto && ort(id).slot == kNone32; };
+  auto wanted = [&](uint32_t id) {
+    return !objects[id].isAuto && ort(id).slot == kNone32;
+  };
   const char* soa = std::getenv("VAMSC_DIG_SOA");
   if (soa && soa[0] == '0') {
     for (uint32_t id = 0; id < objects.size(); ++id)
@@ -67,11 +70,12 @@ void Kernel::allocateStorage() {
   struct KeyHash {
     size_t operator()(const Key& k) const {
       uint64_t h = k.def;
-      for (uint64_t v : {uint64_t(k.pos), uint64_t(k.name), uint64_t(k.width), uint64_t(k.count), uint64_t(k.kind)}) h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+      for (uint64_t v : {uint64_t(k.pos), uint64_t(k.name), uint64_t(k.width), uint64_t(k.count), uint64_t(k.kind)})
+        h = (h ^ v) * 0x9E3779B97F4A7C15ull;
       return static_cast<size_t>(h);
     }
   };
-  std::unordered_map<uint32_t, uint32_t> seen;   // module instance scope -> declarations met so far
+  std::unordered_map<uint32_t, uint32_t> seen;  // module instance scope -> declarations met so far
   std::unordered_map<Key, std::vector<uint32_t>, KeyHash> groups;
   std::vector<const std::vector<uint32_t>*> order;
   std::vector<uint32_t> loose;
@@ -110,7 +114,7 @@ LogicVec& Kernel::objValSlow(uint32_t id, uint32_t elem) {
     Frame* f = frameOf(curFrames, o.routine);
     static LogicVec dummy;
     if (!f || rt.slot + elem >= f->vals.size()) {
-      dummy = LogicVec::filled(o.width, Bit::X);   // read outside any activation (a hierarchical reference): x
+      dummy = LogicVec::filled(o.width, Bit::X);  // read outside any activation (a hierarchical reference): x
       return dummy;
     }
     return f->vals[rt.slot + elem];
@@ -148,17 +152,18 @@ void Kernel::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
     return;
   }
   r.obj = rep(l.obj);
-  const Object& o = objects[l.obj];   // its own ranges: a net joined to it through a port may have others
-  if (l.index != kNone32 && !elemIndex(o, l.index, r.elem)) r.valid = false;   // an invalid index: the write has no effect (5.2.2)
+  const Object& o = objects[l.obj];  // its own ranges: a net joined to it through a port may have others
+  if (l.index != kNone32 && !elemIndex(o, l.index, r.elem))
+    r.valid = false;  // an invalid index: the write has no effect (5.2.2)
   elab::I128 wi = 0;
   switch (l.op) {
     case LOp::Bit:
-      if (evalIndex(l.a, wi) && o.range.offset(wi) >= 0) r.lo = o.range.offset(wi);
-      else r.valid = false;
+      if (evalIndex(l.a, wi) && o.range.offset(wi) >= 0)
+        r.lo = o.range.offset(wi);
+      else
+        r.valid = false;
       break;
-    case LOp::Part:
-      r.lo = static_cast<int32_t>(l.a);
-      break;
+    case LOp::Part: r.lo = static_cast<int32_t>(l.a); break;
     case LOp::IdxPart:
       if (evalIndex(l.a, wi)) {
         r.lo = o.range.indexedLow(wi, l.width, l.b != 0);
@@ -166,8 +171,7 @@ void Kernel::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
         r.valid = false;
       }
       break;
-    default:
-      break;
+    default: break;
   }
   out.push_back(r);
 }
@@ -179,8 +183,13 @@ void Kernel::assign(uint32_t lval, const Value& v) {
     resolveLval(lval, one);
     const ResolvedLval& r = one[0];
     if (!r.valid) return;
-    if (r.isReal) writeReal(r.obj, r.elem, v.isReal ? v.r : lv::toReal(v.v, true));
-    else writeBits(r.obj, r.elem, r.lo, v.isReal ? lv::fromReal(v.r, r.width) : (v.v.width() == r.width ? v.v : lv::resize(v.v, r.width, false)), true);
+    if (r.isReal)
+      writeReal(r.obj, r.elem, v.isReal ? v.r : lv::toReal(v.v, true));
+    else
+      writeBits(
+          r.obj, r.elem, r.lo,
+          v.isReal ? lv::fromReal(v.r, r.width) : (v.v.width() == r.width ? v.v : lv::resize(v.v, r.width, false)),
+          true);
     return;
   }
   // A concatenation: the rightmost target takes the least significant bits (9.2).
@@ -198,9 +207,11 @@ void Kernel::assign(uint32_t lval, const Value& v) {
 void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool) {
   const Object& o = objects[obj];
   // A variable held by assign or force ignores procedural writes (9.3).
-  if (overrideWriting) [[unlikely]] overrideWriting = false;
-  else if (!objOverrides.empty() && o.kind != ObjKind::Net && variableHeld(obj, elem)) return;
-  if (!accessVarWatch.empty()) [[unlikely]]   // Verilog-AMS 9.22.5: an assignment is a driver update, a new value or not
+  if (overrideWriting) [[unlikely]]
+    overrideWriting = false;
+  else if (!objOverrides.empty() && o.kind != ObjKind::Net && variableHeld(obj, elem))
+    return;
+  if (!accessVarWatch.empty()) [[unlikely]]  // Verilog-AMS 9.22.5: an assignment is a driver update, a new value or not
     if (auto it = accessVarWatch.find(obj); it != accessVarWatch.end()) bumpDriverUpdates(it->second);
   LogicVec& cur = objVal(obj, elem);
   uint64_t diff = ~uint64_t(0);
@@ -221,8 +232,10 @@ void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& 
 }
 
 void Kernel::writeReal(uint32_t obj, uint32_t elem, double r) {
-  if (overrideWriting) [[unlikely]] overrideWriting = false;
-  else if (!objOverrides.empty() && variableHeld(obj, elem)) return;
+  if (overrideWriting) [[unlikely]]
+    overrideWriting = false;
+  else if (!objOverrides.empty() && variableHeld(obj, elem))
+    return;
   double& cur = objReal(obj, elem);
   // A change is a different value; the bits are stored either way (-0.0 and 0.0 differ in bits only).
   bool differs = cur != r && !(std::isnan(cur) && std::isnan(r));
@@ -256,14 +269,17 @@ void Kernel::changed(uint32_t obj, uint32_t elem, uint64_t mask) {
 
 // ---- functions (10.4) -----------------------------------------------------------------------------------
 Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
-  endQuiet();   // its system tasks may be anything
-  if (!rrt(rid).compiled && !ensureCompiled(rid, node)) return Value{LogicVec::filled(objects[routines[rid].result].width, Bit::X), 0.0, false};
+  endQuiet();  // its system tasks may be anything
+  if (!rrt(rid).compiled && !ensureCompiled(rid, node))
+    return Value{LogicVec::filled(objects[routines[rid].result].width, Bit::X), 0.0, false};
   const Routine& r = routines[rid];
   const RoutineRt& rt = rrt(rid);
   const Object& result = objects[r.result];
   if (++callDepth > kMaxCallDepth || stackNearlyGone()) {
-    --callDepth;   // (how deep the stack allows depends on the build: the text does not say)
-    runTimeError(node, "function `" + std::string(symText(r.name)) + "` recursed " + (callDepth == kMaxCallDepth ? "more than " + std::to_string(kMaxCallDepth) + " levels deep" : "until its calls took all the stack there is"));
+    --callDepth;  // (how deep the stack allows depends on the build: the text does not say)
+    runTimeError(node, "function `" + std::string(symText(r.name)) + "` recursed " +
+                           (callDepth == kMaxCallDepth ? "more than " + std::to_string(kMaxCallDepth) + " levels deep"
+                                                       : "until its calls took all the stack there is"));
     finished = true;
     return Value{LogicVec::filled(result.width, Bit::X), 0.0, result.kind == ObjKind::Real};
   }
@@ -277,7 +293,8 @@ Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
   if (curFrames)
     for (size_t i = 0; i < curFrames->size(); ++i) {
       bool newest = true;
-      for (size_t k = i + 1; k < curFrames->size() && newest; ++k) newest = (*curFrames)[k]->routine != (*curFrames)[i]->routine;
+      for (size_t k = i + 1; k < curFrames->size() && newest; ++k)
+        newest = (*curFrames)[k]->routine != (*curFrames)[i]->routine;
       if (newest) th.frames.push_back((*curFrames)[i]);
     }
   if (r.automatic) {
@@ -288,7 +305,9 @@ Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
     for (uint32_t oid : r.autoObjects) {
       const Object& o = objects[oid];
       if (o.kind != ObjKind::Real)
-        for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);   // an event counts its triggers from 0
+        for (uint32_t k = 0; k < o.count; ++k)
+          f->vals[ort(oid).slot + k] = LogicVec::filled(
+              o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);  // an event counts its triggers from 0
     }
     if (vpiOn && !th.frames.empty()) f->caller = th.frames.back();
     th.frames.push_back(std::move(f));
@@ -298,8 +317,10 @@ Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
   curFrames = &th.frames;
   for (uint32_t i = 0; i < n && i < r.ports.size(); ++i) {
     const Object& p = objects[r.ports[i]];
-    if (p.kind == ObjKind::Real) objReal(r.ports[i], 0) = args[i].isReal ? args[i].r : lv::toReal(args[i].v, true);
-    else objVal(r.ports[i], 0) = args[i].isReal ? lv::fromReal(args[i].r, p.width) : lv::resize(args[i].v, p.width, false);
+    if (p.kind == ObjKind::Real)
+      objReal(r.ports[i], 0) = args[i].isReal ? args[i].r : lv::toReal(args[i].v, true);
+    else
+      objVal(r.ports[i], 0) = args[i].isReal ? lv::fromReal(args[i].r, p.width) : lv::resize(args[i].v, p.width, false);
   }
   th.code = rt.code;
   th.pc = 0;

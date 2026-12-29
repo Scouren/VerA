@@ -7,10 +7,13 @@ namespace vams::dig {
 void Kernel::plaTask(const Instr& in) {
   uint32_t idx = in.a - static_cast<uint32_t>(Sys::PlaSyncAndArray);
   uint32_t n = extra[in.b];
-  auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
+  auto arg = [&](uint32_t i) {
+    return extra[in.b + 1 + i];
+  };
   std::string name(kSysTable[in.a].name);
   if (n != 3 || exprs[arg(0)].op != EOp::Read || objects[exprs[arg(0)].a].dims.size() != 1) {
-    runTimeError(in.node, "`" + name + "` takes a memory, the input terms and the output terms (IEEE 1364-2005 17.5.1)");
+    runTimeError(in.node,
+                 "`" + name + "` takes a memory, the input terms and the output terms (IEEE 1364-2005 17.5.1)");
     return;
   }
   PlaRt p;
@@ -44,8 +47,10 @@ void Kernel::plaEvaluate(PlaRt& p) {
   LogicVec r = sim::evaluatePla(rows, evalVec(p.inputs), p.gate, p.plane);
   Value v;
   v.v = lv::resize(r, exprs[p.outputs].width, false);
-  if (r.width() > exprs[p.outputs].width) v.v = lv::select(r, r.width() - exprs[p.outputs].width, exprs[p.outputs].width);   // the first rows
-  else if (r.width() < exprs[p.outputs].width) v.v = lv::concat(std::vector<LogicVec>{r, LogicVec::filled(exprs[p.outputs].width - r.width(), Bit::X)});
+  if (r.width() > exprs[p.outputs].width)
+    v.v = lv::select(r, r.width() - exprs[p.outputs].width, exprs[p.outputs].width);  // the first rows
+  else if (r.width() < exprs[p.outputs].width)
+    v.v = lv::concat(std::vector<LogicVec>{r, LogicVec::filled(exprs[p.outputs].width - r.width(), Bit::X)});
   assignToArg(p.outputs, v);
   curScope = savedScope;
 }
@@ -53,7 +58,9 @@ void Kernel::plaEvaluate(PlaRt& p) {
 void Kernel::queueTask(const Instr& in) {
   Sys id = static_cast<Sys>(in.a);
   uint32_t n = extra[in.b];
-  auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
+  auto arg = [&](uint32_t i) {
+    return extra[in.b + 1 + i];
+  };
   auto intArg = [&](uint32_t i) -> int32_t {
     int64_t v = 0;
     if (i >= n || !evalInt(arg(i), v)) return 0;

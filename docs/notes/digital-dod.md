@@ -6,9 +6,9 @@ the one below it, and each switched off by an environment variable:
 
 | layer | files | off |
 | --- | --- | --- |
-| static schedule | `dig/plan.h`, `src/dig/plan.cpp`, `planrun.cpp`, `unroll.cpp` | `VAMSC_DIG_PLAN=0` |
-| component kernels (programs only) | `src/backend/digital_cycle.cpp` (lanes), `digital_flow.cpp` (one after the other), `src/dig/cycle.cpp` | `VAMSC_DIG_CYCLES=0` |
-| observed cycles (programs only) | `src/dig/ondemand.cpp`, `Express` in `src/backend/digital_codegen.cpp` | with the kernels |
+| static schedule | `dig/plan.h`, `src/dig/plan*.cpp`, `planrun.cpp`, `steps.cpp`, `unroll.cpp` | `VAMSC_DIG_PLAN=0` |
+| component kernels (programs only) | `src/backend/digital_cycle.cpp`, `digital_lanes*` (side by side), `digital_flow*` (one after the other), `src/dig/cycle.cpp` | `VAMSC_DIG_CYCLES=0` |
+| observed cycles (programs only) | `src/dig/ondemand.cpp`, `Express` in `src/backend/digital_code_loops.cpp` | with the kernels |
 
 `VAMSC_DIG_STATS=1` prints, when compiling, the components, why a process is in none and what
 became of each loop of a bench; when running, how often components entered and stopped.
@@ -76,7 +76,7 @@ makes the code of statements and logic, `digital_design.h` is what both kinds of
   an x that never goes away costs its readers alone. Inputs may have unknown bits too: their planes lie before the
   uniforms (`uniforms[-1 - n]`), and the component stays in its kernel.
 * **A `case` as a table** (`lookUp`): a constant for every value of the selector, into one variable, is a load. Without a default
-  it keeps its value while the selector has unknown bits (`Plan::holds`): if it hangs on the registers alone, it has a place
+  it keeps its value while the selector has unknown bits (`Plan::Keep::Selector`): if it hangs on the registers alone, it has a place
   in the state (`vd_field::Held`) and is evaluated for every value they take. Else, and for true latches, it is
   evaluated by events, with all that leads to it.
 * **Functions and tasks** are written out in the processes and assignments that call them, and loops too (`dig/rewrite.h`), when what

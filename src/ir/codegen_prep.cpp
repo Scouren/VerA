@@ -14,7 +14,9 @@ namespace vams {
 
 using ir::Operand;
 
-bool amirDomainChecks(const AmirModule& m) { return m.domainErrors && std::ranges::any_of(m.body.insts, domainChecked); }
+bool amirDomainChecks(const AmirModule& m) {
+  return m.domainErrors && std::ranges::any_of(m.body.insts, domainChecked);
+}
 std::string amirKernelGap(const AmirModule& m) {
   if (amirDomainChecks(m)) return "operands checked against the domain of their function (--domain-errors)";
   for (const ir::Inst& inst : m.body.insts) {
@@ -79,8 +81,8 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
 
   const ir::Body& body = old.body;
   std::vector<uint32_t> remap(body.insts.size(), kNone32);
-  std::vector<uint32_t> mask(numBlocks, kNone32);       // kNone32 = always runs
-  std::vector<uint32_t> cond(numBlocks, kNone32);       // new id of the block's branch condition
+  std::vector<uint32_t> mask(numBlocks, kNone32);  // kNone32 = always runs
+  std::vector<uint32_t> cond(numBlocks, kNone32);  // new id of the block's branch condition
   auto both = [&](uint32_t a, uint32_t b) {
     if (a == kNone32) return b;
     if (b == kNone32) return a;
@@ -110,11 +112,15 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
           mask[b] = mask[dom.idom[b]];
         } else {
           uint32_t second = edge(blk.pred[1], b);
-          mask[b] = (firstEdge == kNone32 || second == kNone32) ? kNone32 : nb.value(AOp::LogOr, Type::Integer, firstEdge, second);
+          mask[b] = (firstEdge == kNone32 || second == kNone32)
+                        ? kNone32
+                        : nb.value(AOp::LogOr, Type::Integer, firstEdge, second);
         }
       }
     }
-    auto guarded = [&](uint32_t value) { return mask[b] == kNone32 ? value : nb.value(AOp::Select, Type::Real, mask[b], value, nb.zero()); };
+    auto guarded = [&](uint32_t value) {
+      return mask[b] == kNone32 ? value : nb.value(AOp::Select, Type::Real, mask[b], value, nb.zero());
+    };
     for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
       const ir::Inst& inst = body.insts[i];
       const ir::OpInfo& oi = kAmirOps[inst.op];
@@ -125,15 +131,25 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
       };
       uint32_t a = mapped(oi.a, inst.a), bb = mapped(oi.b, inst.b), c = mapped(oi.c, inst.c);
       uint32_t origin = body.origin[i];
-      if (i == 0) remap[i] = nb.zero();
-      else if (op == AOp::Const) remap[i] = nb.constant(old.consts[inst.a], inst.type);
+      if (i == 0)
+        remap[i] = nb.zero();
+      else if (op == AOp::Const)
+        remap[i] = nb.constant(old.consts[inst.a], inst.type);
       // A re-emitted instruction keeps its tangent flag (ir_core.h: kTangent).
-      else if (op == AOp::Phi) remap[i] = firstEdge == kNone32 ? a : nb.value(AOp::Select, inst.type, firstEdge, a, bb, origin, inst.flags & ir::kTangent);
-      else if (op == AOp::Ddt) remap[i] = nb.value(op, inst.type, guarded(a), bb, c, origin);   // its state is written unconditionally
-      else if (oi.flags & ir::Pure) remap[i] = nb.value(op, inst.type, a, bb, c, origin, inst.flags & ir::kTangent);
-      else if (op == AOp::CondBr) cond[b] = a;
-      else if (oi.flags & ir::Term) continue;   // br, ret: the single block gets one ret below
-      else remap[i] = nb.effect(op, a, bb, guarded(c), origin);   // contributions and Jacobian entries: value is operand c
+      else if (op == AOp::Phi)
+        remap[i] = firstEdge == kNone32
+                       ? a
+                       : nb.value(AOp::Select, inst.type, firstEdge, a, bb, origin, inst.flags & ir::kTangent);
+      else if (op == AOp::Ddt)
+        remap[i] = nb.value(op, inst.type, guarded(a), bb, c, origin);  // its state is written unconditionally
+      else if (oi.flags & ir::Pure)
+        remap[i] = nb.value(op, inst.type, a, bb, c, origin, inst.flags & ir::kTangent);
+      else if (op == AOp::CondBr)
+        cond[b] = a;
+      else if (oi.flags & ir::Term)
+        continue;  // br, ret: the single block gets one ret below
+      else
+        remap[i] = nb.effect(op, a, bb, guarded(c), origin);  // contributions and Jacobian entries: value is operand c
     }
   }
   nb.effect(AOp::Ret);

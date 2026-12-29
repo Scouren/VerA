@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Random ladders of resistors, capacitors, inductors and diodes behind a stepped, a sine or a pulsed source, with a
-timer and a crossing in some: the compiled program prints what `vamsc --run` prints, without step control and with it,
+timer, a crossing or branches on constants and on the bias in some: the compiled program prints what `vamsc --run` prints, without step control and with it,
 and a run with reltol 1e-3 is within 100 reltol of one with 1e-6 at the declared times.
 
     tools/analog_fuzz.py --vamsc build-dev/vamsc --seeds 1..20
 """
-import argparse, os, random, subprocess, sys, tempfile
+import argparse, math, os, random, subprocess, sys, tempfile
 
 
 def design(seed):
@@ -34,6 +34,14 @@ def design(seed):
         else:
             lines.append("I(%s, %s) <+ 1e-14 * (limexp(V(%s, %s) / 0.02585) - 1.0) + 1e-9 * V(%s, %s);" % (a, b, a, b, a, b))
         lines.append("I(%s, g) <+ ddt(%.6g * V(%s, g)) + V(%s, g) / %.6g;" % (b, tau / res * r.uniform(0.1, 1), b, b, res * r.uniform(5, 50)))
+    if r.random() < 0.5:   # a branch on a constant beside one on the bias, and after them what the bias's arm computed
+        x, at, unit = "V(%s, g)" % r.choice(nets[1:]), r.uniform(0.05, 0.4), r.uniform(1e-6, 1e-5)
+        extra.append("real clipped;")
+        arms = ("tanh(%s)" % x, "(%s ? %s : %.17g)" % (r.choice(["0.6 > 0.6", "1 == 2"]), x, math.tanh(at)))
+        lines.append("clipped = %s > %.17g ? %s : %s;" % ((x, at) + arms))
+        node = x[2:x.index(",")]
+        lines.append("I(%s, g) <+ %.6g * clipped;" % (node, unit))
+        lines.append("I(%s, g) <+ %.6g * tanh(%s) + ddt(%.6g * tanh(%s));" % (node, unit, x, unit * tau, x))
     last = nets[-1]
     if r.random() < 0.3:
         extra.append("real held;")

@@ -118,20 +118,28 @@ static bool isSimparam(std::string_view name) {
   return name == "$simparam" || name == "$simparam$str";
 }
 
+// What an expression has that may come from the simulator: its nodes are asked once, not at every instance.
+uint8_t Elaborator::simulatorParts(uint32_t node) {
+  if (partsOf_.size() <= node) partsOf_.resize(std::max<size_t>(ast.size(), node + size_t(1)));
+  if (partsOf_[node]) return partsOf_[node];
+  uint8_t parts = kLooked;
+  const NodeKind k = kind(node);
+  if (k == NodeKind::Call && isSimparam(tokText(ast.mainToken(NodeId(node))))) parts |= kSimparam;
+  if (k == NodeKind::Ident || k == NodeKind::Member)
+    parts |= kNames;
+  else
+    ast.forEachChild(NodeId(node), [&](NodeId child) { parts |= simulatorParts(child.v); });
+  return partsOf_[node] = parts;
+}
+
 // The value of such a parameter is no error: the flat module has its expression, and the run its value. An error is
 // only what the hierarchy itself cannot do without: a range, a generate condition (bindName).
 bool Elaborator::asksSimulator(uint32_t scope, uint32_t node) {
   if (!elabOptions.analogMath || node == 0) return false;
-  if (!simparamInSource) {
-    simparamInSource = false;
-    for (uint32_t t = 0; t < ts.size() && !*simparamInSource; ++t)
-      simparamInSource = ts.kind(t) == TokenKind::SystemIdentifier && isSimparam(tokText(t));
-  }
-  if (!*simparamInSource) return false;
-  const NodeKind k = kind(node);
-  if (k == NodeKind::Call && isSimparam(tokText(ast.mainToken(NodeId(node))))) return true;
-  if (k == NodeKind::Ident || k == NodeKind::Member) {
-    if (!anyFromSimulator) return false;
+  const uint8_t parts = simulatorParts(node);
+  if (parts & kSimparam) return true;
+  if (!(parts & kNames) || !anyFromSimulator) return false;
+  if (kind(node) == NodeKind::Ident || kind(node) == NodeKind::Member) {
     std::vector<PathComp> path;
     flattenPath(node, path);
     size_t used = 0;

@@ -40,15 +40,19 @@ std::vector<uint8_t> unknownCells(const AmirModule& m) {
   const uint32_t n = static_cast<uint32_t>(insts.size());
   std::vector<uint8_t> is(n, 0);
   for (const ir::Inst& in : insts)
-    if (static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx && in.b < n && insts[in.b].b < n) is[insts[in.b].b] = 1;
+    if (static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx && in.b < n &&
+        insts[in.b].b < n)
+      is[insts[in.b].b] = 1;
   return is;
 }
-uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t b, uint32_t c, uint32_t first, uint32_t added) {
+uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t b, uint32_t c, uint32_t first,
+                 uint32_t added) {
   const ir::Inst& cell = old.body.insts[i];
   if (cell.a >= old.body.insts.size()) return kNone32;
   const ir::Inst& number = old.body.insts[cell.a];
   if (static_cast<AOp>(number.op) != AOp::Const || old.consts[number.a] < first) return kNone32;
-  return nb.value(AOp::Arg, cell.type, nb.constant(old.consts[number.a] + added, number.type), b, c, old.body.origin[i]);
+  return nb.value(AOp::Arg, cell.type, nb.constant(old.consts[number.a] + added, number.type), b, c,
+                  old.body.origin[i]);
 }
 
 uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern) {
@@ -56,27 +60,32 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
   const uint32_t n = static_cast<uint32_t>(insts.size()), first = static_cast<uint32_t>(m.nets.size());
   std::vector<uint32_t> netOf(n, kNone32), state;
   for (uint32_t i = 0; i < n; ++i) {
-    if (static_cast<AOp>(insts[i].op) != AOp::CallOp || static_cast<Builtin>(insts[i].a) != Builtin::Idt || insts[i].b >= n) continue;
+    if (static_cast<AOp>(insts[i].op) != AOp::CallOp || static_cast<Builtin>(insts[i].a) != Builtin::Idt ||
+        insts[i].b >= n)
+      continue;
     netOf[i] = static_cast<uint32_t>(m.nets.size());
     m.nets.push_back(intern("idt" + std::to_string(state.size())));
     state.push_back(m.numStates++);
   }
   const uint32_t added = static_cast<uint32_t>(state.size());
   if (added == 0) return 0;
-  if (m.strings.empty()) m.strings.emplace_back();   // (a rebuild keeps the table: the text must be in it already)
+  if (m.strings.empty()) m.strings.emplace_back();  // (a rebuild keeps the table: the text must be in it already)
   size_t text = std::ranges::find(m.strings, "static") - m.strings.begin();
   if (text == m.strings.size()) m.strings.emplace_back("static");
   const std::vector<uint8_t> unknownCell = unknownCells(m);
   auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, const uint32_t*) {
-    if (i != 0) return;   // a call that is not reached: the row is V(N) = 0
-    for (uint32_t net = first; net < first + added; ++net) nb.effect(AOp::ContribFlow, net, kNone32, nb.value(AOp::Potential, Type::Real, net, kNone32));
+    if (i != 0) return;  // a call that is not reached: the row is V(N) = 0
+    for (uint32_t net = first; net < first + added; ++net)
+      nb.effect(AOp::ContribFlow, net, kNone32, nb.value(AOp::Potential, Type::Real, net, kNone32));
   };
   auto replace = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t, uint32_t b, uint32_t c) -> uint32_t {
     if (unknownCell[i]) return shifted(nb, old, i, b, c, first, added);
     if (netOf[i] == kNone32) return kNone32;
     const uint32_t net = netOf[i], origin = old.body.origin[i];
-    auto value = [&](AOp op, uint32_t x, uint32_t y = kNone32, uint32_t z = kNone32, Type type = Type::Real) { return nb.value(op, type, x, y, z, origin); };
-    uint32_t arg[3] = {kNone32, kNone32, kNone32};   // the operand, the initial condition, the reset
+    auto value = [&](AOp op, uint32_t x, uint32_t y = kNone32, uint32_t z = kNone32, Type type = Type::Real) {
+      return nb.value(op, type, x, y, z, origin);
+    };
+    uint32_t arg[3] = {kNone32, kNone32, kNone32};  // the operand, the initial condition, the reset
     Type types[3] = {Type::Real, Type::Real, Type::Real};
     uint32_t cell = b;
     for (uint32_t k = 0; k < 3 && cell != kNone32; ++k, cell = nb.inst(cell).b) {
@@ -86,10 +95,13 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
     const uint32_t v = value(AOp::Potential, net);
     uint32_t rate = value(AOp::Neg, arg[0]);
     if (arg[1] != kNone32) {
-      const uint32_t name = nb.constant(static_cast<double>(text), Type::String), list = value(AOp::Arg, name, kNone32, argclass::kLiteral, Type::String);
+      const uint32_t name = nb.constant(static_cast<double>(text), Type::String),
+                     list = value(AOp::Arg, name, kNone32, argclass::kLiteral, Type::String);
       uint32_t held = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
       nb.inst(held).type = Type::Integer;
-      if (arg[2] != kNone32) held = value(AOp::LogOr, held, value(AOp::CmpNe, arg[2], nb.constant(0.0, types[2]), kNone32, Type::Integer), kNone32, Type::Integer);
+      if (arg[2] != kNone32)
+        held = value(AOp::LogOr, held, value(AOp::CmpNe, arg[2], nb.constant(0.0, types[2]), kNone32, Type::Integer),
+                     kNone32, Type::Integer);
       rate = value(AOp::Select, held, value(AOp::Sub, v, arg[1]), rate);
     }
     nb.effect(AOp::ContribFlow, net, kNone32, value(AOp::Neg, v), origin);
@@ -113,12 +125,15 @@ struct FromCard {
     const uint32_t traits = kAmirTraits[in.op];
     const AOp op = static_cast<AOp>(in.op);
     bool ok = op == AOp::Const || op == AOp::Param;
-    if (op == AOp::SysQuery) ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt;
+    if (op == AOp::SysQuery)
+      ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt;
     else if (op == AOp::CallN) {
       ok = isPureMath(static_cast<Builtin>(in.a)) || static_cast<Builtin>(in.a) == Builtin::ParamGiven;
-      for (uint32_t c = in.b; c != kNone32 && ok; c = m.body.insts[c].b) ok = m.body.insts[c].a == kNone32 || (*this)(m.body.insts[c].a);
+      for (uint32_t c = in.b; c != kNone32 && ok; c = m.body.insts[c].b)
+        ok = m.body.insts[c].a == kNone32 || (*this)(m.body.insts[c].a);
     } else if (!ok && op != AOp::Phi && op != AOp::Potential && !(traits & (ir::kRoot | ir::kLeaf))) {
-      ok = (!(traits & ir::kRefA) || in.a == kNone32 || (*this)(in.a)) && (!(traits & ir::kRefB) || in.b == kNone32 || (*this)(in.b)) &&
+      ok = (!(traits & ir::kRefA) || in.a == kNone32 || (*this)(in.a)) &&
+           (!(traits & ir::kRefB) || in.b == kNone32 || (*this)(in.b)) &&
            (!(traits & ir::kRefC) || in.c == kNone32 || (*this)(in.c));
     }
     return memo[i] = ok;
@@ -128,7 +143,7 @@ struct FromCard {
 // A filter call: which cells of its argument list hold the vectors, and how many nets it takes.
 struct Filter {
   bool firstRoots = false, secondRoots = false;
-  std::vector<uint32_t> first, second;   // instructions of the old body
+  std::vector<uint32_t> first, second;  // instructions of the old body
   uint32_t input = kNone32, delay = kNone32;
   uint32_t numDegree = 0, denDegree = 0;
   uint32_t top() const { return std::max(numDegree, denDegree); }
@@ -164,7 +179,8 @@ std::optional<Filter> filterOf(const AmirModule& m, const ir::Inst& call, FromCa
   for (std::vector<uint32_t>* v : {&f.first, &f.second}) {
     if (at >= args.size() || args[at] >= m.body.insts.size()) return std::nullopt;
     uint32_t counted = args[at++];
-    if (static_cast<AOp>(m.body.insts[counted].op) == AOp::IntToReal) counted = m.body.insts[counted].a;   // (before the passes)
+    if (static_cast<AOp>(m.body.insts[counted].op) == AOp::IntToReal)
+      counted = m.body.insts[counted].a;  // (before the passes)
     const ir::Inst& length = m.body.insts[counted];
     if (static_cast<AOp>(length.op) != AOp::Const) return std::nullopt;
     const size_t n = static_cast<size_t>(m.consts[length.a]);
@@ -174,7 +190,9 @@ std::optional<Filter> filterOf(const AmirModule& m, const ir::Inst& call, FromCa
       v->push_back(args[at]);
     }
   }
-  if ((f.firstRoots && f.first.size() % 2) || (f.secondRoots && f.second.size() % 2) || (!f.secondRoots && f.second.empty())) return std::nullopt;
+  if ((f.firstRoots && f.first.size() % 2) || (f.secondRoots && f.second.size() % 2) ||
+      (!f.secondRoots && f.second.empty()))
+    return std::nullopt;
   f.numDegree = static_cast<uint32_t>(f.firstRoots ? f.first.size() / 2 : f.first.empty() ? 0 : f.first.size() - 1);
   f.denDegree = static_cast<uint32_t>(f.secondRoots ? f.second.size() / 2 : f.second.size() - 1);
   if (f.nets() > kMostFilterNets) return std::nullopt;
@@ -185,7 +203,9 @@ std::optional<Filter> filterOf(const AmirModule& m, const ir::Inst& call, FromCa
 struct FilterWriter {
   AmirBuilder& nb;
   uint32_t origin;
-  uint32_t value(AOp op, uint32_t x, uint32_t y = kNone32, uint32_t z = kNone32, Type type = Type::Real) { return nb.value(op, type, x, y, z, origin); }
+  uint32_t value(AOp op, uint32_t x, uint32_t y = kNone32, uint32_t z = kNone32, Type type = Type::Real) {
+    return nb.value(op, type, x, y, z, origin);
+  }
   uint32_t real(double v) { return nb.constant(v); }
   uint32_t mul(uint32_t a, uint32_t b) { return value(AOp::Mul, a, b); }
   uint32_t nonZero(uint32_t a) { return value(AOp::CmpNe, a, real(0.0), kNone32, Type::Integer); }
@@ -199,27 +219,33 @@ struct FilterWriter {
     };
     std::vector<Complex> p{{real(1.0), real(0.0)}};
     for (size_t k = 0; k + 1 < pairs.size(); k += 2) {
-      const uint32_t re = pairs[k], im = pairs[k + 1], size = value(AOp::Add, mul(re, re), mul(im, im)), away = nonZero(size);
+      const uint32_t re = pairs[k], im = pairs[k + 1], size = value(AOp::Add, mul(re, re), mul(im, im)),
+                     away = nonZero(size);
       const uint32_t f0 = choose(away, real(1.0), real(0.0));
-      const Complex f1{choose(away, value(AOp::Neg, value(AOp::Div, re, size)), real(1.0)), choose(away, value(AOp::Div, im, size), real(0.0))};
+      const Complex f1{choose(away, value(AOp::Neg, value(AOp::Div, re, size)), real(1.0)),
+                       choose(away, value(AOp::Div, im, size), real(0.0))};
       std::vector<Complex> q(p.size() + 1, {real(0.0), real(0.0)});
       for (size_t i = 0; i < p.size(); ++i) {
         q[i] = {value(AOp::Add, q[i].re, mul(p[i].re, f0)), value(AOp::Add, q[i].im, mul(p[i].im, f0))};
-        q[i + 1] = {value(AOp::Sub, mul(p[i].re, f1.re), mul(p[i].im, f1.im)), value(AOp::Add, mul(p[i].re, f1.im), mul(p[i].im, f1.re))};
+        q[i + 1] = {value(AOp::Sub, mul(p[i].re, f1.re), mul(p[i].im, f1.im)),
+                    value(AOp::Add, mul(p[i].re, f1.im), mul(p[i].im, f1.re))};
       }
       p.swap(q);
     }
     std::vector<uint32_t> out;
-    for (const Complex& c : p) out.push_back(c.re);   // conjugate pairs: the imaginary parts cancel
+    for (const Complex& c : p) out.push_back(c.re);  // conjugate pairs: the imaginary parts cancel
     return out;
   }
   // num, den: ascending powers of s. net: the first of the filter's; state: its first ddt.
-  uint32_t write(std::vector<uint32_t> num, std::vector<uint32_t> den, uint32_t x, uint32_t net, uint32_t state, uint32_t staticName) {
+  uint32_t write(std::vector<uint32_t> num, std::vector<uint32_t> den, uint32_t x, uint32_t net, uint32_t state,
+                 uint32_t staticName) {
     const size_t n = num.size() - 1, d = den.size() - 1, top = std::max(n, d);
-    for (size_t round = 0; round < std::min(n, d); ++round) {   // common factors s
-      const uint32_t none = both(value(AOp::LogNot, nonZero(num[0]), kNone32, kNone32, Type::Integer), value(AOp::LogNot, nonZero(den[0]), kNone32, kNone32, Type::Integer));
+    for (size_t round = 0; round < std::min(n, d); ++round) {  // common factors s
+      const uint32_t none = both(value(AOp::LogNot, nonZero(num[0]), kNone32, kNone32, Type::Integer),
+                                 value(AOp::LogNot, nonZero(den[0]), kNone32, kNone32, Type::Integer));
       for (std::vector<uint32_t>* v : {&num, &den})
-        for (size_t k = 0; k < v->size(); ++k) (*v)[k] = choose(none, k + 1 < v->size() ? (*v)[k + 1] : real(0.0), (*v)[k]);
+        for (size_t k = 0; k < v->size(); ++k)
+          (*v)[k] = choose(none, k + 1 < v->size() ? (*v)[k + 1] : real(0.0), (*v)[k]);
     }
     if (top == 0) return mul(x, value(AOp::Div, num[0], den[0]));
     // t from the outermost coefficients that are there, the unit of the sum from the lowest one: the last choice stands.
@@ -227,26 +253,35 @@ struct FilterWriter {
     uint32_t t = real(1.0);
     for (size_t high = 1; high < of.size(); ++high)
       for (size_t low = high; low-- > 0;) {
-        const uint32_t size = nb.value(AOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Abs), value(AOp::Div, of[high], of[low]), kNone32, origin);
-        t = choose(both(nonZero(of[low]), nonZero(of[high])), value(AOp::Pow, size, real(1.0 / static_cast<double>(high - low))), t);
+        const uint32_t size = nb.value(AOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Abs),
+                                       value(AOp::Div, of[high], of[low]), kNone32, origin);
+        t = choose(both(nonZero(of[low]), nonZero(of[high])),
+                   value(AOp::Pow, size, real(1.0 / static_cast<double>(high - low))), t);
       }
     std::vector<uint32_t> power{real(1.0)};
     for (size_t k = 1; k <= top; ++k) power.push_back(mul(power.back(), t));
     uint32_t unit = real(1.0);
     for (size_t k = den.size(); k-- > 0;) unit = choose(nonZero(den[k]), value(AOp::Div, den[k], power[k]), unit);
-    auto scaled = [&](uint32_t c, size_t k) { return value(AOp::Div, c, mul(power[k], unit)); };
-    const bool last = n < d;   // the highest derivative stands in the sum itself
+    auto scaled = [&](uint32_t c, size_t k) {
+      return value(AOp::Div, c, mul(power[k], unit));
+    };
+    const bool last = n < d;  // the highest derivative stands in the sum itself
     std::vector<uint32_t> z, rate;
-    for (size_t k = 0; k < (last ? top : top + 1); ++k) z.push_back(value(AOp::Potential, net + static_cast<uint32_t>(k)));
+    for (size_t k = 0; k < (last ? top : top + 1); ++k)
+      z.push_back(value(AOp::Potential, net + static_cast<uint32_t>(k)));
     for (size_t k = 0; k < top; ++k) rate.push_back(mul(t, value(AOp::Ddt, z[k], state + static_cast<uint32_t>(k))));
-    for (size_t k = 1; k < z.size(); ++k) nb.effect(AOp::ContribFlow, net + static_cast<uint32_t>(k), kNone32, value(AOp::Neg, rate[k - 1]), origin);
-    auto term = [&](size_t k) { return k < z.size() ? z[k] : rate[k - 1]; };
+    for (size_t k = 1; k < z.size(); ++k)
+      nb.effect(AOp::ContribFlow, net + static_cast<uint32_t>(k), kNone32, value(AOp::Neg, rate[k - 1]), origin);
+    auto term = [&](size_t k) {
+      return k < z.size() ? z[k] : rate[k - 1];
+    };
     // Row 0 holds z_0 already (a call that is not reached: z_0 = 0).
     const uint32_t first = nonZero(den[0]);
     uint32_t rest = value(AOp::Sub, mul(z[0], choose(first, real(0.0), real(-1.0))), x);
     double known = 0;
-    if (!nb.isConst(first, &known) || known == 0.0) {   // a pole at 0: a static analysis has z_0 = 0
-      const uint32_t name = nb.constant(static_cast<double>(staticName), Type::String), list = nb.value(AOp::Arg, Type::String, name, kNone32, argclass::kLiteral, origin);
+    if (!nb.isConst(first, &known) || known == 0.0) {  // a pole at 0: a static analysis has z_0 = 0
+      const uint32_t name = nb.constant(static_cast<double>(staticName), Type::String),
+                     list = nb.value(AOp::Arg, Type::String, name, kNone32, argclass::kLiteral, origin);
       const uint32_t still = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
       nb.inst(still).type = Type::Integer;
       rest = choose(both(still, value(AOp::LogNot, first, kNone32, kNone32, Type::Integer)), real(0.0), rest);
@@ -267,7 +302,9 @@ uint32_t filterNets(AmirModule& m, const std::function<Symbol(std::string_view)>
   bool any = false;
   FromCard fromCard{m};
   for (uint32_t i = 0; i < n; ++i) {
-    if (static_cast<AOp>(m.body.insts[i].op) != AOp::CallOp || !(filter[i] = filterOf(m, m.body.insts[i], fromCard, padeOrder))) continue;
+    if (static_cast<AOp>(m.body.insts[i].op) != AOp::CallOp ||
+        !(filter[i] = filterOf(m, m.body.insts[i], fromCard, padeOrder)))
+      continue;
     any = true;
     netOf[i] = first + added, stateOf[i] = m.numStates;
     const std::string name = (filter[i]->delay != kNone32 ? "absdelay" : "laplace") + std::to_string(count++) + "_";
@@ -280,11 +317,12 @@ uint32_t filterNets(AmirModule& m, const std::function<Symbol(std::string_view)>
   const size_t text = std::ranges::find(m.strings, "static") - m.strings.begin();
   if (text == m.strings.size()) m.strings.emplace_back("static");
   const std::vector<uint8_t> unknownCell = unknownCells(m);
-  std::vector<uint32_t> now(n, kNone32);   // per old instruction: its number in the new body
+  std::vector<uint32_t> now(n, kNone32);  // per old instruction: its number in the new body
   auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t id, const uint32_t*) {
     now[i] = id;
     if (i != 0) return;
-    for (uint32_t net = first; net < first + added; ++net) nb.effect(AOp::ContribFlow, net, kNone32, nb.value(AOp::Potential, Type::Real, net, kNone32));
+    for (uint32_t net = first; net < first + added; ++net)
+      nb.effect(AOp::ContribFlow, net, kNone32, nb.value(AOp::Potential, Type::Real, net, kNone32));
   };
   auto replace = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t, uint32_t b, uint32_t c) -> uint32_t {
     if (unknownCell[i]) return shifted(nb, old, i, b, c, first, added);
@@ -293,12 +331,15 @@ uint32_t filterNets(AmirModule& m, const std::function<Symbol(std::string_view)>
     FilterWriter w{nb, old.body.origin[i]};
     auto moved = [&](const std::vector<uint32_t>& v) {
       std::vector<uint32_t> out;
-      for (uint32_t k : v) out.push_back(old.body.insts[k].type == Type::Integer ? w.value(AOp::IntToReal, now[k]) : now[k]);
+      for (uint32_t k : v)
+        out.push_back(old.body.insts[k].type == Type::Integer ? w.value(AOp::IntToReal, now[k]) : now[k]);
       return out;
     };
     std::vector<uint32_t> num, den;
-    if (f.delay != kNone32) {   // Pade: c_k (-td)^k and c_k td^k with c_0 = 1, c_(k+1) = c_k (n - k) / ((2n - k) (k + 1))
-      const uint32_t td = old.body.insts[f.delay].type == Type::Integer ? w.value(AOp::IntToReal, now[f.delay]) : now[f.delay];
+    if (f.delay !=
+        kNone32) {  // Pade: c_k (-td)^k and c_k td^k with c_0 = 1, c_(k+1) = c_k (n - k) / ((2n - k) (k + 1))
+      const uint32_t td =
+          old.body.insts[f.delay].type == Type::Integer ? w.value(AOp::IntToReal, now[f.delay]) : now[f.delay];
       uint32_t power = w.real(1.0);
       double coefficient = 1.0;
       for (uint32_t k = 0; k <= f.denDegree; ++k) {
@@ -312,7 +353,8 @@ uint32_t filterNets(AmirModule& m, const std::function<Symbol(std::string_view)>
       den = f.secondRoots ? w.fromRoots(moved(f.second)) : moved(f.second);
       if (num.empty()) num.push_back(w.real(0.0));
     }
-    const uint32_t x = old.body.insts[f.input].type == Type::Integer ? w.value(AOp::IntToReal, now[f.input]) : now[f.input];
+    const uint32_t x =
+        old.body.insts[f.input].type == Type::Integer ? w.value(AOp::IntToReal, now[f.input]) : now[f.input];
     return w.write(std::move(num), std::move(den), x, netOf[i], stateOf[i], static_cast<uint32_t>(text));
   };
   rebuildAmir(m, after, replace, FpModel::Exact, size_t(n) + 32 * added);
@@ -334,7 +376,9 @@ uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>&
   // Which calls each value may depend on, through variables in memory and flows read back.
   std::vector<uint64_t> on(size_t(n) + 1, 0), memory(m.memory.size(), 0), keyed(m.keyed.size(), 0);
   std::map<std::pair<uint32_t, uint32_t>, uint64_t> branch;
-  auto pairOf = [](uint32_t a, uint32_t b) { return std::pair(std::min(a, b), std::max(a, b)); };
+  auto pairOf = [](uint32_t a, uint32_t b) {
+    return std::pair(std::min(a, b), std::max(a, b));
+  };
   for (size_t k = 0; k < calls.size(); ++k) on[calls[k]] = uint64_t(1) << k;
   for (bool changed = true; changed;) {
     changed = false;
@@ -390,9 +434,12 @@ uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>&
     const ir::Inst& call = insts[calls[k]];
     std::string label = std::to_string(k);
     uint32_t cell = call.b;
-    for (int skip = static_cast<Builtin>(call.a) == Builtin::FlickerNoise ? 2 : 1; skip > 0 && cell < n; --skip) cell = insts[cell].b;
+    for (int skip = static_cast<Builtin>(call.a) == Builtin::FlickerNoise ? 2 : 1; skip > 0 && cell < n; --skip)
+      cell = insts[cell].b;
     if (cell < n)
-      if (const ir::Inst& text = insts[std::min(insts[cell].a, n - 1)]; static_cast<AOp>(text.op) == AOp::Const && text.type == Type::String) label = m.strings[static_cast<size_t>(m.consts[text.a])];
+      if (const ir::Inst& text = insts[std::min(insts[cell].a, n - 1)];
+          static_cast<AOp>(text.op) == AOp::Const && text.type == Type::String)
+        label = m.strings[static_cast<size_t>(m.consts[text.a])];
     netOf[calls[k]] = static_cast<uint32_t>(m.nets.size());
     m.nets.push_back(intern("noise(" + label + ")"));
     ++added;
@@ -402,16 +449,19 @@ uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>&
   const std::vector<uint8_t> unknownCell = unknownCells(m);
   auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, const uint32_t*) {
     if (i != 0) return;
-    for (uint32_t net = first; net < first + added; ++net) nb.effect(AOp::ContribFlow, net, kNone32, nb.value(AOp::Potential, Type::Real, net, kNone32));
+    for (uint32_t net = first; net < first + added; ++net)
+      nb.effect(AOp::ContribFlow, net, kNone32, nb.value(AOp::Potential, Type::Real, net, kNone32));
   };
-  auto replace = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t a, uint32_t b, uint32_t c) -> uint32_t {
+  auto replace = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t a, uint32_t b,
+                     uint32_t c) -> uint32_t {
     if (unknownCell[i]) return shifted(nb, old, i, b, c, first, added);
     if (netOf[i] == kNone32) return kNone32;
     const ir::Inst call = old.body.insts[i];
     const uint32_t origin = old.body.origin[i], id = nb.effect(AOp::CallN, a, b, c, origin);
     nb.inst(id).type = call.type;
     nb.inst(id).flags = call.flags;
-    nb.effect(AOp::ContribFlow, netOf[i], kNone32, nb.value(AOp::Neg, Type::Real, id, kNone32, kNone32, origin), origin);
+    nb.effect(AOp::ContribFlow, netOf[i], kNone32, nb.value(AOp::Neg, Type::Real, id, kNone32, kNone32, origin),
+              origin);
     return nb.value(AOp::Potential, Type::Real, netOf[i], kNone32, kNone32, origin);
   };
   rebuildAmir(m, after, replace, FpModel::Exact, size_t(n) + 8 * added);
@@ -433,8 +483,16 @@ std::vector<uint32_t> osdiWithoutSmallSignal(const AmirModule& m) {
     if (static_cast<AOp>(in.op) == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::AcStim) out.push_back(i);
     if (static_cast<AOp>(in.op) != AOp::CallOp) continue;
     switch (static_cast<Builtin>(in.a)) {
-      case Builtin::Absdelay: case Builtin::Idtmod: case Builtin::LaplaceZp: case Builtin::LaplaceZd: case Builtin::LaplaceNp: case Builtin::LaplaceNd:
-      case Builtin::ZiZp: case Builtin::ZiZd: case Builtin::ZiNp: case Builtin::ZiNd: out.push_back(i); break;
+      case Builtin::Absdelay:
+      case Builtin::Idtmod:
+      case Builtin::LaplaceZp:
+      case Builtin::LaplaceZd:
+      case Builtin::LaplaceNp:
+      case Builtin::LaplaceNd:
+      case Builtin::ZiZp:
+      case Builtin::ZiZd:
+      case Builtin::ZiNp:
+      case Builtin::ZiNd: out.push_back(i); break;
       default: break;
     }
   }

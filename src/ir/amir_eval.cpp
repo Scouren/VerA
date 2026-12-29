@@ -10,7 +10,7 @@
 #include "vams/ir/runtime_calls.h"
 #include "vams/sim/format.h"
 #include "vams_gm.h"
-#include "../vpi/analog_systf.h"   // VPI hook: Builtin::VpiSystf
+#include "../vpi/analog_systf.h"  // VPI hook: Builtin::VpiSystf
 
 namespace vams {
 
@@ -29,8 +29,9 @@ AmirMachine::AmirMachine(const AmirModule& m, const StringInterner& names) : m_(
       for (const Probe& pr : probes_) known = known || pr.key == inst.a;
       if (!known) probes_.push_back(Probe{m.keyed[inst.a].pos, m.keyed[inst.a].neg, inst.a, 0.0, {}});
     }
-  for (uint32_t k = 0; k < m_.flows.size(); ++k)   // I(<p>) is no branch between nets
-    if (!m_.flows[k].port && flowPairs_.add(m_.flows[k].pos, m_.flows[k].neg) == flowOfPair_.size()) flowOfPair_.push_back(k);
+  for (uint32_t k = 0; k < m_.flows.size(); ++k)  // I(<p>) is no branch between nets
+    if (!m_.flows[k].port && flowPairs_.add(m_.flows[k].pos, m_.flows[k].neg) == flowOfPair_.size())
+      flowOfPair_.push_back(k);
   ops_.assign(m_.numStates, vams_op_state{});
   opsNext_.assign(m_.numStates, vams_op_state{});
   reset();
@@ -58,7 +59,7 @@ void AmirMachine::reset() {
   analogInitialPending = true;
   vams_ctx_reset(&ctx_);
   strs_ = m_.strings;
-  if (strs_.empty()) strs_.emplace_back();   // handle 0 is the empty string
+  if (strs_.empty()) strs_.emplace_back();  // handle 0 is the empty string
   for (Probe& pr : probes_) {
     pr.value = 0.0;
     pr.tangent.clear();
@@ -78,7 +79,8 @@ void AmirMachine::accept() {
 }
 
 bool AmirMachine::holdsWaveforms() const {
-  return std::ranges::any_of(qSeen_, [](uint8_t seen) { return seen != 0; }) || std::ranges::any_of(opsNext_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_DYNAMIC) != 0; });
+  return std::ranges::any_of(qSeen_, [](uint8_t seen) { return seen != 0; }) ||
+         std::ranges::any_of(opsNext_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_DYNAMIC) != 0; });
 }
 
 bool AmirMachine::acceptWaveforms() {
@@ -103,10 +105,10 @@ struct AmirMachine::Impl {
   size_t nT = nU;
   size_t W = nU + 1;
   double omega = 0.0;
-  uint8_t ss = 0;   // DevicePoint::smallSignal
-  vams_step step{};         // where this evaluation is, as the run-time library sees it
+  uint8_t ss = 0;    // DevicePoint::smallSignal
+  vams_step step{};  // where this evaluation is, as the run-time library sees it
   std::vector<BranchSum>& branch = self.branch_;
-  std::vector<Probe> probeSums = {};   // per probes_ entry: the flow contributed in this pass
+  std::vector<Probe> probeSums = {};  // per probes_ entry: the flow contributed in this pass
 
   // The flow unknown of branch (pos, neg): its index and the sign with which (pos, neg)
   // reads it (a branch may be written in either direction). kNone32 if it has none.
@@ -132,17 +134,26 @@ struct AmirMachine::Impl {
   using Span = AmirMachine::TangentSpan;
   const double* T(uint32_t i) const { return self.tan_.data() + size_t(i) * nT; }
   Span spanOf(uint32_t i) const { return self.spans_[i]; }
-  double* writeT(uint32_t i, Span s) {   // the row, to be written inside `s` (zero there before)
+  double* writeT(uint32_t i, Span s) {  // the row, to be written inside `s` (zero there before)
     self.spans_[i] = s;
     return self.tan_.data() + size_t(i) * nT;
   }
   double* writeT(uint32_t i) { return writeT(i, Span{0, static_cast<uint32_t>(nT)}); }
   void clearT(uint32_t i) {
     Span& s = self.spans_[i];
-    std::fill(self.tan_.begin() + static_cast<std::ptrdiff_t>(size_t(i) * nT + s.lo), self.tan_.begin() + static_cast<std::ptrdiff_t>(size_t(i) * nT + s.hi), 0.0);
+    std::fill(self.tan_.begin() + static_cast<std::ptrdiff_t>(size_t(i) * nT + s.lo),
+              self.tan_.begin() + static_cast<std::ptrdiff_t>(size_t(i) * nT + s.hi), 0.0);
     s = Span{0, 0};
   }
-  static Span both(Span x, Span y) { return x.lo == x.hi ? y : y.lo == y.hi ? x : Span{std::min(x.lo, y.lo), std::max(x.hi, y.hi)}; }
+  static Span both(Span x, Span y) {
+    return x.lo == x.hi ? y : y.lo == y.hi ? x : Span{std::min(x.lo, y.lo), std::max(x.hi, y.hi)};
+  }
+
+  // Whether value `id` is not 0. The bits of a 64-bit integer are no number: those of 1 << 63 are -0.0.
+  bool truth(uint32_t id) const {
+    const double v = self.val_[id];
+    return m.body.insts[id].type == Type::Long ? longOf(v) != 0 : v != 0.0;
+  }
 
   // The arguments of a task or function call: the `arg` cells of its list, in order.
   void collectArgs(uint32_t list, std::vector<uint32_t>& cells) const {
@@ -168,7 +179,7 @@ struct AmirMachine::Impl {
         out.string = vams_str{text.data(), text.size()};
         break;
       }
-      case Type::Long: {   // the 64 bits; wider values are them sign-extended
+      case Type::Long: {  // the 64 bits; wider values are them sign-extended
         uint32_t bits = cls & argclass::kBitsMask;
         out.kind = VAMS_ARG_INTEGER;
         out.flags = (bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0);
@@ -180,7 +191,8 @@ struct AmirMachine::Impl {
       case Type::Integer: {
         uint32_t bits = cls & argclass::kBitsMask;
         out.kind = VAMS_ARG_INTEGER;
-        out.flags = (bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0) | ((cls & argclass::kTime) ? VAMS_ARG_TIME : 0);
+        out.flags = (bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0) |
+                    ((cls & argclass::kTime) ? VAMS_ARG_TIME : 0);
         out.bits = static_cast<uint16_t>(bits ? bits : 32);
         out.integer = std::isfinite(v) ? static_cast<int64_t>(v) : 0;
         out.real = v;
@@ -210,15 +222,20 @@ struct AmirMachine::Impl {
     if (b == Builtin::ScanItem) {
       uint32_t k = cells.empty() ? 0 : static_cast<uint32_t>(val[cells[0]]);
       if (k >= ctx->scanned.size()) return;
-      if (inst.type == Type::String) val[i] = static_cast<double>(internString(view(vams_sys_scan_string(ctx, k))));
-      else if (inst.type == Type::Integer) val[i] = static_cast<double>(vams_sys_scan_integer(ctx, k));
-      else val[i] = vams_sys_scan_real(ctx, k);
+      if (inst.type == Type::String)
+        val[i] = static_cast<double>(internString(view(vams_sys_scan_string(ctx, k))));
+      else if (inst.type == Type::Integer)
+        val[i] = static_cast<double>(vams_sys_scan_integer(ctx, k));
+      else
+        val[i] = vams_sys_scan_real(ctx, k);
       return;
     }
     RuntimeFn fn = runtimeFn(b);
     std::vector<vams_arg> args = argsOf(cells);
-    if (fn.strFn) val[i] = static_cast<double>(internString(view(fn.strFn(ctx, args.data(), static_cast<uint32_t>(args.size())))));
-    else if (fn.fn) val[i] = fn.fn(ctx, args.data(), static_cast<uint32_t>(args.size()));
+    if (fn.strFn)
+      val[i] = static_cast<double>(internString(view(fn.strFn(ctx, args.data(), static_cast<uint32_t>(args.size())))));
+    else if (fn.fn)
+      val[i] = fn.fn(ctx, args.data(), static_cast<uint32_t>(args.size()));
   }
 
   // EXTEND(systask): a task is executed by its group's function of the run-time library
@@ -229,11 +246,12 @@ struct AmirMachine::Impl {
     std::vector<vams_arg> args = argsOf(cells);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(inst.a));
     if (!task.fn) return;
-    if (inst.flags & ir::kMonitorEmit) {   // the site number: the instruction's index (+1, 16 bits)
-      task.fn(&self.ctx_, task.what | ((static_cast<uint32_t>(&inst - m.body.insts.data()) % 65535u + 1u) << 16), args.data(), static_cast<uint32_t>(args.size()));
+    if (inst.flags & ir::kMonitorEmit) {  // the site number: the instruction's index (+1, 16 bits)
+      task.fn(&self.ctx_, task.what | ((static_cast<uint32_t>(&inst - m.body.insts.data()) % 65535u + 1u) << 16),
+              args.data(), static_cast<uint32_t>(args.size()));
       return;
     }
-    if (inst.flags & ir::kInitialTask) {   // in an analog initial block (vamssim records what ends the run)
+    if (inst.flags & ir::kInitialTask) {  // in an analog initial block (vamssim records what ends the run)
       vams_sys_initial_task(&self.ctx_, task.fn, task.what, args.data(), static_cast<uint32_t>(args.size()));
       return;
     }
@@ -260,12 +278,12 @@ struct AmirMachine::Impl {
     W = nU + 1;
     nT = ss ? 2 * W : nU;
     omega = 2.0 * M_PI * p.freq;
-    const size_t rows = tangents ? n : 0;   // a module without nets has rows without columns
+    const size_t rows = tangents ? n : 0;  // a module without nets has rows without columns
     if (self.spans_.size() != rows || self.tan_.size() != rows * nT || self.spanWidth_ != nT) {
       self.tan_.assign(rows * nT, 0.0);
       self.spans_.assign(rows, Span{0, 0});
       self.spanWidth_ = nT;
-    } else if (tangents) {   // an instruction this evaluation does not reach has a zero tangent
+    } else if (tangents) {  // an instruction this evaluation does not reach has a zero tangent
       for (uint32_t i = 0; i < n; ++i) clearT(i);
     }
     r.residual.assign(nU, 0.0);
@@ -286,7 +304,7 @@ struct AmirMachine::Impl {
     self.memTan_.assign(tangents ? self.mem_.size() * nT : 0, 0.0);
     for (size_t k = 0; k < self.ops_.size(); ++k) {
       vams_op_state_copy(&self.opsNext_[k], &self.ops_[k]);
-      self.opsNext_[k].flags = 0;   // requests are per evaluation
+      self.opsNext_[k].flags = 0;  // requests are per evaluation
     }
     r.retryAt = NAN;
     r.breakpoint = INFINITY;
@@ -330,7 +348,8 @@ struct AmirMachine::Impl {
         for (size_t u = s.lo; u < s.hi; ++u) to[u] = ta[u] != 0.0 ? ka * ta[u] : 0.0;
       } else {
         const double* tb = T(b);
-        for (size_t u = s.lo; u < s.hi; ++u) to[u] = (ta[u] != 0.0 ? ka * ta[u] : 0.0) + (tb[u] != 0.0 ? kb * tb[u] : 0.0);
+        for (size_t u = s.lo; u < s.hi; ++u)
+          to[u] = (ta[u] != 0.0 ? ka * ta[u] : 0.0) + (tb[u] != 0.0 ? kb * tb[u] : 0.0);
       }
     };
 
@@ -391,19 +410,23 @@ struct AmirMachine::Impl {
         // time (several cases below add into it).
         if (tangents) clearT(i);
         if (++steps > self.stepLimit) {
-          r.failure = "evaluation did not finish within " + std::to_string(self.stepLimit) + " instructions (a loop that never ends?)";
+          r.failure = "evaluation did not finish within " + std::to_string(self.stepLimit) +
+                      " instructions (a loop that never ends?)";
           return;
         }
         // EXTEND(amir-op): run-time meaning of a new non-arithmetic op.
         switch (op) {
-          case AOp::Phi: break;   // handled above
+          case AOp::Phi: break;  // handled above
           case AOp::Br: next = inst.a; break;
-          case AOp::CondBr: next = val[inst.a] != 0.0 ? inst.b : inst.c; break;
+          case AOp::CondBr: next = truth(inst.a) ? inst.b : inst.c; break;
           case AOp::Ret: finishRun(); return;
           case AOp::Const: val[i] = m.consts[inst.a]; break;
           case AOp::Param:
-            if (inst.type == Type::String) val[i] = static_cast<double>(internString(inst.a < self.paramText.size() ? std::string_view(self.paramText[inst.a]) : std::string_view()));
-            else val[i] = inst.a < self.params.size() ? self.params[inst.a] : m.paramDefaults[inst.a];
+            if (inst.type == Type::String)
+              val[i] = static_cast<double>(internString(
+                  inst.a < self.paramText.size() ? std::string_view(self.paramText[inst.a]) : std::string_view()));
+            else
+              val[i] = inst.a < self.params.size() ? self.params[inst.a] : m.paramDefaults[inst.a];
             break;
           case AOp::Potential:
             val[i] = potential(inst.a) - potential(inst.b);
@@ -425,14 +448,14 @@ struct AmirMachine::Impl {
             }
             break;
           case AOp::Ddt:
-            if (p.ddtGiven) {   // legacy: the caller supplies d/dt
+            if (p.ddtGiven) {  // legacy: the caller supplies d/dt
               val[i] = inst.b < p.ddtOverride.size() ? p.ddtOverride[inst.b] : 0.0;
               break;
             }
             // Backward Euler from the last accepted point; a static solve has no d/dt.
             self.q_[inst.b] = val[inst.a];
             self.qSeen_[inst.b] = 1;
-            if (ss) {   // small signal: j omega times the operand (nothing in the static part)
+            if (ss) {  // small signal: j omega times the operand (nothing in the static part)
               acGain(i, inst.a, ss == 1 ? 0.0 : 0.0, ss == 1 ? omega : 0.0);
               break;
             }
@@ -443,7 +466,7 @@ struct AmirMachine::Impl {
             }
             break;
           case AOp::Select: {
-            uint32_t chosen = val[inst.a] != 0.0 ? inst.b : inst.c;
+            uint32_t chosen = truth(inst.a) ? inst.b : inst.c;
             val[i] = val[chosen];
             lin(i, chosen, 1.0);
             break;
@@ -462,15 +485,12 @@ struct AmirMachine::Impl {
             break;
           }
           case AOp::ContribFlow:
-          case AOp::ContribPotential:
-            contribute(i, inst, op == AOp::ContribFlow);
-            break;
-          case AOp::ContribIndirect:
-            contributeIndirect(i, inst);
-            break;
+          case AOp::ContribPotential: contribute(i, inst, op == AOp::ContribFlow); break;
+          case AOp::ContribIndirect: contributeIndirect(i, inst); break;
           case AOp::JacResist:
           case AOp::JacReact:
-            if (self.trace) r.jacInsts.push_back(MachineResult::JacInst{inst.a, inst.b, op == AOp::JacReact, val[inst.c]});
+            if (self.trace)
+              r.jacInsts.push_back(MachineResult::JacInst{inst.a, inst.b, op == AOp::JacReact, val[inst.c]});
             break;
           case AOp::FlowUnknown: {
             size_t at = m.nets.size() + inst.a;
@@ -478,11 +498,9 @@ struct AmirMachine::Impl {
             if (tangents) writeT(i, Span{static_cast<uint32_t>(at), static_cast<uint32_t>(at) + 1})[at] = 1.0;
             break;
           }
-          case AOp::ContribKeyed:
-            contributeKeyed(i, inst);
-            break;
+          case AOp::ContribKeyed: contributeKeyed(i, inst); break;
           case AOp::FlowProbeKeyed:
-          case AOp::FlowProbe: {   // what the previous pass over the body contributed to the branch (see eval)
+          case AOp::FlowProbe: {  // what the previous pass over the body contributed to the branch (see eval)
             double sign = 1.0;
             uint32_t k = op == AOp::FlowProbe ? probeOf(inst.a, inst.b, sign) : probeOfKey(inst.a);
             if (k == kNone32) break;
@@ -500,7 +518,7 @@ struct AmirMachine::Impl {
             break;
           case AOp::Load: {
             size_t cell = memoryCell(inst);
-            if (cell == SIZE_MAX) {   // outside the array: the element type's default, 0 or "" (1800 7.4.6)
+            if (cell == SIZE_MAX) {  // outside the array: the element type's default, 0 or "" (1800 7.4.6)
               val[i] = inst.type == Type::String ? static_cast<double>(internString("")) : 0.0;
               break;
             }
@@ -515,19 +533,16 @@ struct AmirMachine::Impl {
             if (tangents) std::copy_n(T(inst.c), nT, self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT));
             break;
           }
-          case AOp::CallN:
-            callN(i, inst);
-            break;
-          case AOp::CallOp:
-            callOp(i, inst);
-            break;
-          case AOp::SysTask:
-            sysTask(inst);
-            break;
+          case AOp::CallN: callN(i, inst); break;
+          case AOp::CallOp: callOp(i, inst); break;
+          case AOp::SysTask: sysTask(inst); break;
           // Parameter set-up code (AmirModule::setup).
           case AOp::ParamIn:
-            if (inst.type == Type::String) val[i] = static_cast<double>(internString(inst.a < self.paramTextIn.size() ? std::string_view(self.paramTextIn[inst.a]) : std::string_view()));
-            else val[i] = inst.a < self.paramIn.size() ? self.paramIn[inst.a] : 0.0;
+            if (inst.type == Type::String)
+              val[i] = static_cast<double>(internString(
+                  inst.a < self.paramTextIn.size() ? std::string_view(self.paramTextIn[inst.a]) : std::string_view()));
+            else
+              val[i] = inst.a < self.paramIn.size() ? self.paramIn[inst.a] : 0.0;
             break;
           case AOp::ParamSet:
             if (inst.a < self.params.size()) {
@@ -557,8 +572,10 @@ struct AmirMachine::Impl {
           case AOp::Mod:
           case AOp::Pow: {
             double x = val[inst.a], y = val[inst.b];
-            if (op == AOp::Mod && self.domainErrors && inst.type != Type::Long && !(inst.flags & ir::kTangent)) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
-            if (op == AOp::Pow && inst.type != Type::Long && !(inst.flags & ir::kTangent)) domainCheck(Builtin::Pow, x, y);
+            if (op == AOp::Mod && self.domainErrors && inst.type != Type::Long && !(inst.flags & ir::kTangent))
+              vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
+            if (op == AOp::Pow && inst.type != Type::Long && !(inst.flags & ir::kTangent))
+              domainCheck(Builtin::Pow, x, y);
             double v = val[i] = evalArith(op, inst.type, x, y);
             if (!tangents || inst.type != Type::Real) break;
             switch (op) {
@@ -581,9 +598,14 @@ struct AmirMachine::Impl {
           case AOp::CmpGe:
           case AOp::CmpEq:
           case AOp::CmpNe:
-            if (m.body.insts[inst.a].type == Type::String) {   // strings compare by their characters
+            if (m.body.insts[inst.a].type == Type::String) {  // strings compare by their characters
               int order = stringOf(inst.a).compare(stringOf(inst.b));
-              val[i] = op == AOp::CmpLt ? order < 0 : op == AOp::CmpLe ? order <= 0 : op == AOp::CmpGt ? order > 0 : op == AOp::CmpGe ? order >= 0 : op == AOp::CmpEq ? order == 0 : order != 0;
+              val[i] = op == AOp::CmpLt   ? order < 0
+                       : op == AOp::CmpLe ? order <= 0
+                       : op == AOp::CmpGt ? order > 0
+                       : op == AOp::CmpGe ? order >= 0
+                       : op == AOp::CmpEq ? order == 0
+                                          : order != 0;
               break;
             }
             val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]);
@@ -597,20 +619,20 @@ struct AmirMachine::Impl {
           case AOp::LShr:
           case AOp::AShr:
           case AOp::UDiv:
-          case AOp::UMod:
-            val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]);
-            break;
-          case AOp::Cvt: val[i] = evalConvert(body.insts[inst.a].type, inst.type, val[inst.a]); break;   // no derivative: an integer on one side
+          case AOp::UMod: val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]); break;
+          case AOp::Cvt:
+            val[i] = evalConvert(body.insts[inst.a].type, inst.type, val[inst.a]);
+            break;  // no derivative: an integer on one side
           case AOp::Bitcast: val[i] = val[inst.a]; break;
           case AOp::Same: {
             bool same = std::bit_cast<uint64_t>(val[inst.a]) == std::bit_cast<uint64_t>(val[inst.b]);
-            for (size_t u = 0; tangents && same && u < nT; ++u) same = std::bit_cast<uint64_t>(T(inst.a)[u]) == std::bit_cast<uint64_t>(T(inst.b)[u]);
+            for (size_t u = 0; tangents && same && u < nT; ++u)
+              same = std::bit_cast<uint64_t>(T(inst.a)[u]) == std::bit_cast<uint64_t>(T(inst.b)[u]);
             val[i] = same;
             break;
           }
           case AOp::Count_:
-          case AOp::None_:
-            break;
+          case AOp::None_: break;
         }
       }
       if (next == kNone32) {
@@ -627,7 +649,7 @@ struct AmirMachine::Impl {
     const AmirModule::MemoryVar& mv = m.memory[inst.a];
     if (inst.b == kNone32) return mv.first;
     double index = self.val_[inst.b];
-    if (!(index >= 0 && index < mv.count)) return SIZE_MAX;   // a store there is dropped, a load reads the default
+    if (!(index >= 0 && index < mv.count)) return SIZE_MAX;  // a store there is dropped, a load reads the default
     return mv.first + static_cast<size_t>(index);
   }
 
@@ -652,7 +674,7 @@ struct AmirMachine::Impl {
   // task; mode k > 0 reads argument k of the task's last call, as the application put it.
   // The tangent of each output is the application's partials times the arguments' tangents.
   struct SystfResult {
-    std::vector<double> outs, tan;   // tan: (1 + n) x nT
+    std::vector<double> outs, tan;  // tan: (1 + n) x nT
   };
   static std::map<uint32_t, SystfResult>& systfResults() {
     static std::map<uint32_t, SystfResult> r;
@@ -667,7 +689,8 @@ struct AmirMachine::Impl {
     if (mode > 0) {
       size_t k = static_cast<size_t>(mode);
       val[i] = k < r.outs.size() ? r.outs[k] : 0.0;
-      if (tangents && (k + 1) * nT <= r.tan.size()) std::copy_n(r.tan.begin() + static_cast<std::ptrdiff_t>(k * nT), nT, writeT(i));
+      if (tangents && (k + 1) * nT <= r.tan.size())
+        std::copy_n(r.tan.begin() + static_cast<std::ptrdiff_t>(k * nT), nT, writeT(i));
       return;
     }
     size_t n = cells.size() - 2;
@@ -702,7 +725,9 @@ struct AmirMachine::Impl {
     std::vector<uint32_t>& cells = self.callCells_;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
-    auto arg = [&](size_t k, double fallback) { return k < cells.size() ? val[cells[k]] : fallback; };
+    auto arg = [&](size_t k, double fallback) {
+      return k < cells.size() ? val[cells[k]] : fallback;
+    };
     if (isPureMath(b)) {
       std::vector<double>&args = self.callArgs_, &partials = self.callPartials_;
       args.clear();
@@ -734,7 +759,7 @@ struct AmirMachine::Impl {
         return;
       }
       case Builtin::Simparam:
-      case Builtin::SimparamStr:   // asks the simulator: the context holds its answers
+      case Builtin::SimparamStr:  // asks the simulator: the context holds its answers
         callImpure(i, inst, cells);
         return;
       case Builtin::ParamGiven: {
@@ -744,7 +769,8 @@ struct AmirMachine::Impl {
       }
       case Builtin::PortConnected: {
         size_t index = static_cast<size_t>(arg(0, 0.0));
-        val[i] = self.portConnected.empty() || (index < self.portConnected.size() && self.portConnected[index]) ? 1.0 : 0.0;
+        val[i] =
+            self.portConnected.empty() || (index < self.portConnected.size() && self.portConnected[index]) ? 1.0 : 0.0;
         return;
       }
       case Builtin::Mfactor: val[i] = self.mfactor; return;
@@ -755,11 +781,12 @@ struct AmirMachine::Impl {
       case Builtin::Yposition:
       case Builtin::Angle: val[i] = 0.0; return;
       // Small-signal sources: zero in every large-signal analysis (LRM 4.6.3, 4.6.4).
-      case Builtin::AcStim: {   // ("name", mag, phase): the name is a string literal
+      case Builtin::AcStim: {  // ("name", mag, phase): the name is a string literal
         std::string_view name = cells.empty() ? std::string_view() : stringOf(cells[0]);
-        double args[2] = {cells.size() > 1 ? val[cells[1]] : std::nan(""), cells.size() > 2 ? val[cells[2]] : std::nan("")};
+        double args[2] = {cells.size() > 1 ? val[cells[1]] : std::nan(""),
+                          cells.size() > 2 ? val[cells[2]] : std::nan("")};
         val[i] = vams_op_ac_stim(&step, vams_str{name.data(), name.size()}, args, 2);
-        if (ss) {   // small signal: the phasor mag e^(j phase) in the stimulus column
+        if (ss) {  // small signal: the phasor mag e^(j phase) in the stimulus column
           double re = 0.0, im = 0.0;
           if (vams_op_ac_phasor(&step, vams_str{name.data(), name.size()}, args, 2, &re, &im)) {
             double* to = writeT(i);
@@ -768,7 +795,7 @@ struct AmirMachine::Impl {
           }
           return;
         }
-        if (tangents && cells.size() > 1 && val[i] != 0.0) {   // d/d mag = cos(phase)
+        if (tangents && cells.size() > 1 && val[i] != 0.0) {  // d/d mag = cos(phase)
           double k = vams_gm_cos(cells.size() > 2 ? val[cells[2]] : 0.0);
           const double* from = T(cells[1]);
           double* to = writeT(i);
@@ -798,10 +825,11 @@ struct AmirMachine::Impl {
     std::vector<uint32_t>& cells = self.callCells_;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
-    if (b == Builtin::TableModel) {   // Impure with a state slot (the captured data) and a derivative
+    if (b == Builtin::TableModel) {  // Impure with a state slot (the captured data) and a derivative
       std::vector<vams_arg> args = argsOf(cells);
       std::vector<double> partials(cells.size(), 0.0);
-      val[i] = vams_op_table_model(&self.ctx_, &step, &self.ops_[inst.c], &self.opsNext_[inst.c], args.data(), static_cast<uint32_t>(args.size()), partials.data());
+      val[i] = vams_op_table_model(&self.ctx_, &step, &self.ops_[inst.c], &self.opsNext_[inst.c], args.data(),
+                                   static_cast<uint32_t>(args.size()), partials.data());
       if (tangents)
         for (size_t k = 0; k < cells.size(); ++k) {
           if (partials[k] == 0.0) continue;
@@ -812,7 +840,8 @@ struct AmirMachine::Impl {
         }
       return;
     }
-    if (info(b).cls == BuiltinClass::Impure || b == Builtin::Simparam || b == Builtin::SimparamStr) return callImpure(i, inst, cells);
+    if (info(b).cls == BuiltinClass::Impure || b == Builtin::Simparam || b == Builtin::SimparamStr)
+      return callImpure(i, inst, cells);
     const vams_op_state* acc = &self.ops_[inst.c];
     vams_op_state* next = &self.opsNext_[inst.c];
     switch (b) {
@@ -820,13 +849,14 @@ struct AmirMachine::Impl {
       case Builtin::FinalStep: {
         std::vector<vams_str> names = namesOf(cells);
         uint32_t n = static_cast<uint32_t>(names.size());
-        val[i] = b == Builtin::InitialStep ? vams_op_initial_step(&step, names.data(), n) : vams_op_final_step(&step, names.data(), n);
+        val[i] = b == Builtin::InitialStep ? vams_op_initial_step(&step, names.data(), n)
+                                           : vams_op_final_step(&step, names.data(), n);
         return;
       }
-      case Builtin::Ddx: {   // argument 1 is the index of the unknown (lowering put it there)
+      case Builtin::Ddx: {  // argument 1 is the index of the unknown (lowering put it there)
         size_t unknown = cells.size() > 1 ? static_cast<size_t>(val[cells[1]]) : SIZE_MAX;
         val[i] = tangents && unknown < nU && !cells.empty() ? T(cells[0])[unknown] : 0.0;
-        return;   // the derivative of a derivative is not tracked: it is taken as constant
+        return;  // the derivative of a derivative is not tracked: it is taken as constant
       }
       default: break;
     }
@@ -847,11 +877,12 @@ struct AmirMachine::Impl {
     uint32_t n = static_cast<uint32_t>(args.size());
     next->flags = 0;
     val[i] = op.fn(&step, acc, next, args.data(), n, partials.data());
-    if (next->flags & VAMS_OP_RETRY) r.retryAt = std::isnan(r.retryAt) ? next->retry_at : std::min(r.retryAt, next->retry_at);
+    if (next->flags & VAMS_OP_RETRY)
+      r.retryAt = std::isnan(r.retryAt) ? next->retry_at : std::min(r.retryAt, next->retry_at);
     if (next->flags & VAMS_OP_BREAKPOINT) r.breakpoint = std::min(r.breakpoint, next->breakpoint);
     if (!tangents) return;
     double* to = writeT(i);
-    if (ss && !cells.empty()) {   // small signal: an operator with a frequency response (vamssim)
+    if (ss && !cells.empty()) {  // small signal: an operator with a frequency response (vamssim)
       double re = 0.0, im = 0.0;
       if (vams_op_ac_gain(&step, acOpOf(b), acc, args.data(), n, ss == 1 ? omega : -1.0, &re, &im)) {
         acGain(i, cells[0], re, im);
@@ -862,7 +893,7 @@ struct AmirMachine::Impl {
       if (partials[k] == 0.0) continue;
       const double* from = T(cells[k]);
       for (size_t u = 0; u < nT; ++u)
-          if (from[u] != 0.0) to[u] += partials[k] * from[u];
+        if (from[u] != 0.0) to[u] += partials[k] * from[u];
     }
   }
   static uint32_t acOpOf(Builtin b) {
@@ -927,7 +958,7 @@ struct AmirMachine::Impl {
         for (size_t u = 0; u < nT; ++u) bs.tangent[u] += sign * t[u];
       return;
     }
-    if (!flow) return;   // lowering gives every potential-contributed branch a flow unknown
+    if (!flow) return;  // lowering gives every potential-contributed branch a flow unknown
     stamp(inst.a, inst.b, v, t, t ? spanOf(inst.c) : Span{0, 0});
     if (uint32_t k = probeOf(inst.a, inst.b, sign); k != kNone32) {
       probeSums[k].value += sign * v;
@@ -944,7 +975,7 @@ struct AmirMachine::Impl {
     const double* t = tangents ? T(inst.c) : nullptr;
     double sign = 1.0;
     uint32_t k = flowOf(inst.a, inst.b, sign);
-    if (k == kNone32) return;   // lowering gives every indirectly assigned branch a flow unknown
+    if (k == kNone32) return;  // lowering gives every indirectly assigned branch a flow unknown
     BranchSum& bs = branch[k];
     if (bs.mode != 3) {
       bs.mode = 3;
@@ -1014,15 +1045,16 @@ struct AmirMachine::Impl {
     if (tangents && !m.flows.empty()) unit.assign(nT, 0.0);
     for (uint32_t k = 0; k < m.flows.size(); ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
-      if (f.port) continue;   // after every other flow is in the node equations
+      if (f.port) continue;  // after every other flow is in the node equations
       const BranchSum& bs = branch[k];
       size_t row = nets + k;
       double flow = row < p.x.size() ? p.x[row] : 0.0;
       if (tangents) unit[row] = 1.0;
-      stamp(f.pos, f.neg, flow, tangents ? unit.data() : nullptr, Span{static_cast<uint32_t>(row), static_cast<uint32_t>(row) + 1});
+      stamp(f.pos, f.neg, flow, tangents ? unit.data() : nullptr,
+            Span{static_cast<uint32_t>(row), static_cast<uint32_t>(row) + 1});
       if (tangents) unit[row] = 0.0;
       bool potentialEquation = bs.mode == 2 || (bs.mode == 0 && f.probeOnly);
-      if (bs.mode == 3) {   // indirect: f - g = 0
+      if (bs.mode == 3) {  // indirect: f - g = 0
         r.residual[row] = bs.value;
         if (tangents && bs.tangent.size() == nT)
           for (size_t u = 0; u < nT; ++u) r.jacobian[row * nT + u] += bs.tangent[u];
@@ -1074,13 +1106,15 @@ void AmirMachine::eval(const MachinePoint& p, MachineResult& r) {
     bool same = true;
     for (size_t k = 0; k < probes_.size(); ++k) {
       double a = probes_[k].value, b = impl.probeSums[k].value;
-      same = same && (a == b || std::fabs(a - b) <= 1e-15 * std::max(std::fabs(a), std::fabs(b)) || (std::isnan(a) && std::isnan(b)));
+      same = same && (a == b || std::fabs(a - b) <= 1e-15 * std::max(std::fabs(a), std::fabs(b)) ||
+                      (std::isnan(a) && std::isnan(b)));
       same = same && probes_[k].tangent == impl.probeSums[k].tangent;
     }
     probes_ = impl.probeSums;
     if (same) return;
     if (pass + 1 == kMaxPasses) {
-      r.messages.push_back("a branch flow that is read depends on itself: its value did not settle in " + std::to_string(kMaxPasses) + " passes");
+      r.messages.push_back("a branch flow that is read depends on itself: its value did not settle in " +
+                           std::to_string(kMaxPasses) + " passes");
       return;
     }
   }
@@ -1108,8 +1142,10 @@ void evaluate(const AmirModule& m, const EvalInput& in, EvalOutput& out) {
   if (out.values.size() < m.body.insts.size()) out.values.resize(m.body.insts.size(), 0.0);
   out.contributions.clear();
   out.jacobian.clear();
-  for (const MachineResult::Contribution& c : r.contributions) out.contributions.push_back(EvalOutput::Contribution{c.inst, c.flow, c.pos, c.neg, c.value});
-  for (const MachineResult::JacInst& j : r.jacInsts) out.jacobian.push_back(EvalOutput::JacEntry{j.contribInst, j.net, j.reactive, j.value});
+  for (const MachineResult::Contribution& c : r.contributions)
+    out.contributions.push_back(EvalOutput::Contribution{c.inst, c.flow, c.pos, c.neg, c.value});
+  for (const MachineResult::JacInst& j : r.jacInsts)
+    out.jacobian.push_back(EvalOutput::JacEntry{j.contribInst, j.net, j.reactive, j.value});
 }
 
 namespace {
@@ -1129,18 +1165,21 @@ bool checkJacobian(const AmirModule& m, const EvalInput& in, double relTolerance
   evaluate(m, in, base);
   // Sum the Jacobian instructions per (contribution, net, channel).
   std::map<std::pair<uint32_t, uint32_t>, double> adResist, adReact;
-  for (const EvalOutput::JacEntry& j : base.jacobian) (j.reactive ? adReact : adResist)[{j.contribInst, j.net}] += j.value;
+  for (const EvalOutput::JacEntry& j : base.jacobian)
+    (j.reactive ? adReact : adResist)[{j.contribInst, j.net}] += j.value;
 
-  std::vector<std::pair<uint32_t, uint32_t>> ddts;   // (state slot, operand instruction)
+  std::vector<std::pair<uint32_t, uint32_t>> ddts;  // (state slot, operand instruction)
   for (uint32_t i = 0; i < m.body.insts.size(); ++i)
-    if (static_cast<AOp>(m.body.insts[i].op) == AOp::Ddt && base.executed[i]) ddts.emplace_back(m.body.insts[i].b, m.body.insts[i].a);
+    if (static_cast<AOp>(m.body.insts[i].op) == AOp::Ddt && base.executed[i])
+      ddts.emplace_back(m.body.insts[i].b, m.body.insts[i].a);
 
   bool ok = true;
   char line[256];
   auto compare = [&](const char* what, uint32_t contrib, uint32_t net, double ad, double fd) {
     double scale = std::max({1.0, std::fabs(ad), std::fabs(fd)});
     bool match = std::fabs(ad - fd) <= relTolerance * scale;
-    std::snprintf(line, sizeof(line), "  %s  d(@%u)/dV(net %u): autodiff %.9g, finite difference %.9g  %s\n", what, contrib, net, ad, fd, match ? "ok" : "MISMATCH");
+    std::snprintf(line, sizeof(line), "  %s  d(@%u)/dV(net %u): autodiff %.9g, finite difference %.9g  %s\n", what,
+                  contrib, net, ad, fd, match ? "ok" : "MISMATCH");
     report += line;
     ok = ok && match;
   };
@@ -1158,7 +1197,7 @@ bool checkJacobian(const AmirModule& m, const EvalInput& in, double relTolerance
     for (const EvalOutput::Contribution& c : base.contributions) {
       bool fp, fm;
       double vp = contributionValue(op, c.inst, &fp), vm = contributionValue(om, c.inst, &fm);
-      if (!fp || !fm) continue;   // the step crossed a branch: no derivative to compare
+      if (!fp || !fm) continue;  // the step crossed a branch: no derivative to compare
       double fdResist = (vp - vm) / (2 * h);
       double ad = adResist.count({c.inst, net}) ? adResist[{c.inst, net}] : 0.0;
       if (ad != 0.0 || std::fabs(fdResist) > 1e-12) compare("resistive", c.inst, net, ad, fdResist);
@@ -1189,19 +1228,24 @@ bool checkJacobian(const AmirModule& m, const EvalInput& in, double relTolerance
 void dumpEval(const AmirModule& m, const EvalInput& in, const StringInterner& strings, std::string& out) {
   EvalOutput o;
   evaluate(m, in, o);
-  auto net = [&](uint32_t n) { return n == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[n])); };
+  auto net = [&](uint32_t n) {
+    return n == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[n]));
+  };
   out += "module " + std::string(strings.str(m.name)) + "\n";
   for (const EvalOutput::Contribution& c : o.contributions) {
-    out += std::string("  ") + (c.flow ? "I(" : "V(") + net(c.pos) + ", " + net(c.neg) + ") <+ " + formatReal(c.value) + "\n";
-    std::map<std::pair<bool, uint32_t>, double> sums;   // (reactive, net) -> value
+    out += std::string("  ") + (c.flow ? "I(" : "V(") + net(c.pos) + ", " + net(c.neg) + ") <+ " + formatReal(c.value) +
+           "\n";
+    std::map<std::pair<bool, uint32_t>, double> sums;  // (reactive, net) -> value
     for (const EvalOutput::JacEntry& j : o.jacobian)
       if (j.contribInst == c.inst) sums[{j.reactive, j.net}] += j.value;
     for (const auto& s : sums)
-      out += std::string("    ") + (s.first.first ? "d(charge)/dV(" : "d/dV(") + net(s.first.second) + ") = " + formatReal(s.second) + "\n";
+      out += std::string("    ") + (s.first.first ? "d(charge)/dV(" : "d/dV(") + net(s.first.second) +
+             ") = " + formatReal(s.second) + "\n";
   }
 }
 
-std::expected<EvalInput, std::string> parseEvalPoint(const AmirModule& m, const StringInterner& strings, std::string_view text) {
+std::expected<EvalInput, std::string> parseEvalPoint(const AmirModule& m, const StringInterner& strings,
+                                                     std::string_view text) {
   EvalInput in;
   in.netPotentials.assign(m.nets.size(), 0.0);
   in.params = m.paramDefaults;
@@ -1229,7 +1273,9 @@ std::expected<EvalInput, std::string> parseEvalPoint(const AmirModule& m, const 
       in.temperature = value;
       found = true;
     }
-    if (!found) return std::unexpected("module `" + std::string(strings.str(m.name)) + "` has no net or parameter named `" + std::string(name) + "`");
+    if (!found)
+      return std::unexpected("module `" + std::string(strings.str(m.name)) + "` has no net or parameter named `" +
+                             std::string(name) + "`");
   }
   return in;
 }

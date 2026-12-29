@@ -5,7 +5,7 @@
 //             by the kernels of the back end (an AMIR `call`)
 //   MathN     pure function, allowed in constant expressions, of any arity (an AMIR
 //             `calln`): the interpreter and the compiled kernels both compute it
-//             (evalBuiltinN; cfg_kernel.cpp cfgCallN), with its derivative in autodiff
+//             (evalBuiltinN; src/backend/kernel/gap.cpp cfgCallN), with its derivative in autodiff
 //   AnalogOp  carries state across time steps (LRM "analog operators"): only inside
 //             analog blocks, never in constant expressions, and not in conditionally
 //             executed statements (VA0310)

@@ -164,7 +164,8 @@ vams_op_fn vams_op_absdelta;
  * nd: numerator, denominator (ascending powers of s, or of 1/z). The coefficients are
  * sampled at the first point (acc->valid == 0); state: hist = the sampled transfer function
  * and the filter's state (src/sim/filters.cpp). Laplace: trapezoidal steps of continuous
- * states, steady state at a static solve. Z: samples at t0 + kT taken at the first
+ * states, steady state at a static solve. A filter with a pole at DC (s = 0, z = 1) has one more argument,
+ * the level y it stands at: a static solve returns y + x, and the caller's equation is y = the result. Z: samples at t0 + kT taken at the first
  * evaluation at or after them, output held (or ramped over tau). */
 vams_op_fn vams_op_laplace_zp, vams_op_laplace_zd, vams_op_laplace_np, vams_op_laplace_nd;
 vams_op_fn vams_op_zi_zp, vams_op_zi_zd, vams_op_zi_np, vams_op_zi_nd;

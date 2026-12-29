@@ -134,11 +134,14 @@ HStmtId Analyzer::ifStmt(NodeId n, Ctx& c) {
   Ctx inner = c;
   conditionedBy(cond, ast_.mainToken(n), inner);
   if (!isError(cond) && callsAnalysis(cond)) inner.analysisTok = ast_.mainToken(n);
-  Ctx thenC = inner, elseC = inner;  // the arm a constant condition never takes: no value checks
-  if (const auto k = quietConst(cond); k && k->isNumeric()) (k->asReal() != 0.0 ? elseC : thenC).dead = true;
+  Ctx thenC = inner, elseC = inner;
+  neverTaken(cond, thenC, elseC);
+  const size_t nets = ownNets_.size();
   const HStmtId thenS = stmt(v.thenStmt(), thenC);
+  const size_t elseNets = ownNets_.size();
   const uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), elseC).v : kNone32;
-  return addStmt(HStmtKind::If, cond.v, thenS.v, elseS, n);
+  return addStmt(HStmtKind::If, cond.v, armWithoutNets(thenS.v, elseNets, ownNets_.size(), n),
+                 armWithoutNets(elseS, nets, elseNets, n), n);
 }
 
 // `V(a, b) <+ value;` (LRM 5.6)

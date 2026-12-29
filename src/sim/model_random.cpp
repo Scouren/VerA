@@ -85,7 +85,11 @@ double vams_sys_random(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 
 double vams_sys_rdist_uniform(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   Draw d = draw(ctx, args, nargs);
-  return vams::dist::uniformR(d.seed, number(args, nargs, 1, 0.0), number(args, nargs, 2, 1.0));
+  const double start = number(args, nargs, 1, 0.0), end = number(args, nargs, 2, 1.0);
+  if (start < end) return vams::dist::uniformR(d.seed, start, end);
+  if (ctx->failure.empty())
+    ctx->failure = "$rdist_uniform: the start value shall be smaller than the end value (LRM 9.13.2)";
+  return 0.0;
 }
 
 double vams_sys_rdist_normal(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {

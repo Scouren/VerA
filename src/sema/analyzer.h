@@ -72,10 +72,11 @@ struct Ctx {
   // The innermost conditional whose condition reads variables that hold parameter values (an index
   // into Analyzer::provisional_).
   uint32_t provisional = kNone32;
-  bool inEvent = false;    // in the event expression of `@(...)`: event functions are legal
-  bool dead = false;       // an operand that is never evaluated (`0 && x`, `1 ? a : x`): no checks of values
-  bool lowBits = false;    // a value assigned to an integer variable: more than 64 bits may be cut
-  bool wide = false;       // an operand of an operator that takes more than 64 bits (Analyzer::wide_)
+  bool inEvent = false;  // in the event expression of `@(...)`: event functions are legal
+  bool dead = false;     // not evaluated with the values parameters have here (`0 && x`, `1 ? a : x`): no value checks
+  bool never = false;    // an arm that is dead with any values of the parameters
+  bool lowBits = false;  // a value assigned to an integer variable: more than 64 bits may be cut
+  bool wide = false;     // an operand of an operator that takes more than 64 bits (Analyzer::wide_)
   bool fourState = false;  // an operand of `===`, `!==` or `case` with x or z in it (Analyzer::planes)
 };
 
@@ -587,9 +588,9 @@ class Analyzer {
   HStmtId arrayAssign(uint32_t var, const ArrayVal& a, Ctx& c, NodeId n);
 
   // ---- calls.cpp ----
-  IdSet aliasedNets_;  // the nets of $analog_node_alias calls
-  uint32_t idtNets_ = 0;
-  IdSet ziZeroTau_;  // zi_* calls with an explicit transition time of 0
+  IdSet aliasedNets_;             // the nets of $analog_node_alias calls
+  ScratchVec<uint32_t> ownNets_;  // of ownUnknown, in the order of the source
+  IdSet ziZeroTau_;               // zi_* calls with an explicit transition time of 0
   HExprId userSystf(NodeId n, const vpi::AnalogSystfFound& u, Ctx& c, bool asTask,
                     ScratchVec<uint32_t>* outs = nullptr);
   HExprId misusedSystf(NodeId n, bool asTask, const char* why);
@@ -628,7 +629,17 @@ class Analyzer {
   HExprId limitUserFunction(NodeId n, uint32_t fi, Ctx& c);
   HExprId clog2Call(NodeId n, Ctx& c);
   HExprId idtUnknown(HExprId x, NodeId n);
-  InternId idtDiscipline() const;
+  HExprId filterUnknown(const BuiltinCall& call);
+  template <class Flow>
+  HExprId ownUnknown(std::string_view name, NodeId n, Flow&& flow);
+  uint32_t armWithoutNets(uint32_t arm, size_t from, size_t to, NodeId n);
+  struct OwnMark {  // how far pendingStmts_ and ownNets_ are
+    size_t stmts, nets;
+  };
+  OwnMark ownMark() const { return {pendingStmts_.size(), ownNets_.size()}; }
+  HExprId netsOfArms(HExprId cond, OwnMark first, OwnMark second, NodeId n);
+  void neverTaken(HExprId cond, Ctx& thenC, Ctx& elseC);
+  InternId ownDiscipline() const;
   std::optional<HExprId> specialCall(NodeId n, Builtin b, Ctx& c);
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c);
   bool callArguments(BuiltinCall& call, const Ctx& c);
@@ -676,7 +687,8 @@ class Analyzer {
   ScratchVec<std::optional<double>> constValues(const ScratchVec<HExprId>& elems);
   bool rootsOk(const BuiltinCall& call, size_t arg, const char* name);
   bool denominatorOk(const BuiltinCall& call);
-  HExprId filterCall(const BuiltinCall& call);
+  HExprId filterCall(const BuiltinCall& call, HExprId own);
+  bool poleAtDc(const BuiltinCall& call);
 
   // ---- tables.cpp ----
   struct TableSource {  // the data of a $table_model

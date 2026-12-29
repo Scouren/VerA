@@ -336,6 +336,7 @@ void KernelEmitter::emitBlock(uint32_t k, const std::vector<LLVMBasicBlockRef>& 
         break;
       case AOp::Br:
         if (in.a <= k) backEdge(k, in.a);
+        else if (loopHead(in.a)) enterLoop();
         phiInputs(k, in.a);
         last_[k] = LLVMGetInsertBlock(b);
         LLVMBuildBr(b, first[in.a]);
@@ -343,6 +344,7 @@ void KernelEmitter::emitBlock(uint32_t k, const std::vector<LLVMBasicBlockRef>& 
         break;
       case AOp::CondBr: {
         if (in.b <= k || in.c <= k) backEdge(k, std::min(in.b, in.c));
+        else if (loopHead(in.b) || loopHead(in.c)) enterLoop();
         LLVMValueRef cond = in.b == in.c ? nullptr : truth(i, in.a);
         phiInputs(k, in.b);
         if (in.c != in.b) phiInputs(k, in.c);
@@ -566,6 +568,22 @@ void KernelEmitter::findNeededTangents() {
     work.pop_back();
     if (live_[i]) readsOf(i);
   }
+}
+
+bool KernelEmitter::loopHead(uint32_t k) const {
+  return std::ranges::any_of(body.blocks[k].pred, [&](uint32_t from) { return from != kNone32 && from >= k; });
+}
+
+// Before a loop. What a loop has counted is where the next one starts, and to know a range of that count LLVM's
+// ScalarEvolution goes back through all loops before it, more than one way per loop: twelve loops one after the other
+// took a minute. In a body with many loops each starts from a count LLVM does not follow.
+void KernelEmitter::enterLoop() {
+  constexpr uint32_t kFollowed = 4;
+  if (loops_ == kNone32) {
+    loops_ = 0;
+    for (uint32_t k = 0; k < body.blocks.size(); ++k) loops_ += loopHead(k);
+  }
+  if (loops_ > kFollowed) LLVMBuildStore(b, x.opaque(b, LLVMBuildLoad2(b, x.i64, steps_, "")), steps_);
 }
 
 // A back edge from block k to block `to`: the loop's instructions are counted, as the

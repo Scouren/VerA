@@ -1,0 +1,43 @@
+//@ args: --run
+// A constant seed of a random function in the body of an analog function (LRM 9.13.1): the state belongs to the call
+// written there, not to a call of the function, and goes on from one to the next. (Digital code: digital_own_seeds.vams.)
+//! analysis static
+//! print none
+`include "disciplines.vams"
+module own_seeds(p);
+  inout p;
+  electrical p;
+  parameter integer first = 7;
+  integer s, i, a, b;
+  real x, y;
+  analog function integer draw;
+    input scale;
+    real scale;
+    draw = $arandom(first);
+  endfunction
+  analog function real level;
+    input high;
+    real high;
+    level = $rdist_uniform(11, 0.0, high);
+  endfunction
+  analog begin
+    s = 7;
+    a = draw(1.0);
+    b = draw(1.0);
+    $strobe("%0d %0d", a, b);  // -2146999808 1181502348: seed 7 (IEEE 1364-2005 17.9.3)
+    a = $random(s);
+    a = $random(s);
+    for (i = 0; i < 3; i = i + 1) begin
+      a = draw(1.0);
+      b = $random(s);
+      $strobe("%b", a == b);
+    end
+    s = 11;
+    for (i = 0; i < 3; i = i + 1) begin
+      x = level(5.0);
+      y = $rdist_uniform(s, 0.0, 5.0);
+      $strobe("%b", x == y);
+    end
+    I(p) <+ V(p);
+  end
+endmodule

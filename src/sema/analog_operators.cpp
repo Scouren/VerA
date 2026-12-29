@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include "vams/sim/filters.h"
 #include "vams/sim/format.h"
 
 namespace vams::sema {
@@ -357,14 +358,36 @@ bool Analyzer::rootsOk(const BuiltinCall& call, size_t arg, const char* name) {
   return ok;
 }
 
-// The call with its vectors flattened: x, length, elements..., length, elements..., the rest.
-HExprId Analyzer::filterCall(const BuiltinCall& call) {
+// Whether the filter has a pole at s = 0 or z = 1: no finite gain in DC. True where a coefficient depends on more
+// than constants and parameters; a parameter counts with the value it has here.
+bool Analyzer::poleAtDc(const BuiltinCall& call) {
+  const auto v = constValues((*call.vectors)[1].elems);
+  if (!std::ranges::all_of(v, [](const auto& x) { return x.has_value(); })) return true;
+  const bool z = isZiFilter(call.b);
+  if (polesAsRoots(call.b)) {
+    for (size_t k = 0; k + 1 < v.size(); k += 2)
+      if (*v[k] == (z ? 1.0 : 0.0) && *v[k + 1] == 0.0) return true;
+    return false;
+  }
+  if (!z) return *v[0] == 0.0;
+  double sum = 0.0, size = 0.0;
+  for (const auto& x : v) sum += *x, size += std::fabs(*x);
+  return sim::isRoundingOf(sum, size);
+}
+
+// The call with its vectors flattened: x, length, elements..., length, elements..., the rest; then, for a filter whose
+// value is the unknown `own`, the optional arguments it does without and `own`.
+HExprId Analyzer::filterCall(const BuiltinCall& call, HExprId own) {
   ScratchVec<uint32_t> ids{call.ids[0]};
   for (const ArrayVal& v : *call.vectors) {
     ids.push_back(toReal(intImm(static_cast<int32_t>(v.elems.size()), call.node)).v);
     for (HExprId e : v.elems) ids.push_back(e.v);
   }
   ids.insert(ids.end(), call.ids.begin() + 3, call.ids.end());
+  if (own.valid()) {
+    ids.resize(ids.size() + info(call.b).maxArgs - call.ids.size(), kNone32);
+    ids.push_back(own.v);
+  }
   const HExprId e = callOf(call.b, Type::Real, ids, call.node);
   if (isZiFilter(call.b) && constArg(call, 4) == 0.0) ziZeroTau_.insert(e.v);
   return e;

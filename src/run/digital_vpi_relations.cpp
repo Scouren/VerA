@@ -61,6 +61,8 @@ Obj* Sim::VpiHost::nodeExpr(uint32_t scope, uint32_t node) {
   if (it == boundExpr.end()) {
     s.quiet++;
     uint32_t e = s.bindSelf(scope, node, false);
+    if (const elab::Expr& x = s.exprs[e]; !x.isReal() && x.op != EOp::Empty && x.op != EOp::Scope)
+      e = s.finish(e);  // it has no context: the operands at its own size (IEEE 1364-2005 5.4)
     s.quiet--;
     it = boundExpr.emplace(key, e).first;
   }

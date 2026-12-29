@@ -30,6 +30,7 @@
 
 #include "osdi_0_4.h"
 #include "vams_osdi.h"
+#include "vams/sim/context.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
 #include "vams_model.h"
@@ -368,7 +369,8 @@ class ContractDevice final : public LibraryDevice {
         C_->set_simparam(inst_->p, sp.name.c_str(), sp.value);
   }
   void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) override {
-    std::string where(p.reportAt), name(p.analysisName);
+    const std::string where = std::isnan(p.reportTime) ? std::string(p.reportAt) : timeText(p.reportTime);
+    const std::string name(p.analysisName);
     C_->set_where(inst_->p, where.c_str(), name.c_str());
     vams_sim_state sim{};
     sim.t = p.abstime;
@@ -471,7 +473,8 @@ class ContractDevice final : public LibraryDevice {
   void smallSignal(const DevicePoint& p, DeviceResult& r) override {
     if (!m_->eval_small_signal) return LibraryDevice::smallSignal(p, r);
     const uint32_t U = U_;
-    std::string where(p.reportAt), name(p.analysisName);
+    const std::string where = std::isnan(p.reportTime) ? std::string(p.reportAt) : timeText(p.reportTime);
+    const std::string name(p.analysisName);
     C_->set_where(inst_->p, where.c_str(), name.c_str());
     vams_sim_state sim{};
     sim.t = p.abstime;

@@ -535,9 +535,9 @@ Value Kernel::evalSysCall(const Expr& e) {
     return static_cast<int32_t>(v);
   };
   // A seed argument is read, used and written back (17.9.1).
-  auto withSeed = [&](auto&& draw) {
+  auto fromSeed = [&](auto&& draw) {
     int32_t seed = present(0) ? intArg(0) : hiddenSeed;
-    int32_t v = draw(seed);
+    const auto v = draw(seed);
     if (present(0)) {
       Value s;
       s.v = LogicVec::fromInt(32, seed);
@@ -545,7 +545,19 @@ Value Kernel::evalSysCall(const Expr& e) {
     } else {
       hiddenSeed = seed;
     }
-    return integer(v);
+    return v;
+  };
+  auto withSeed = [&](auto&& draw) {
+    return integer(fromSeed(draw));
+  };
+  // $arandom, $rdist_*: a constant seed is the first value of a state of the call's own (Verilog-AMS 9.13.1), whose
+  // number is the argument after the written ones.
+  auto fromAnySeed = [&](auto&& draw) {
+    if (n <= elab::drawArguments(e.a)) return fromSeed(draw);
+    const auto own = static_cast<uint32_t>(intArg(n - 1));
+    if (own >= ownSeeds.size()) ownSeeds.resize(own + 1);
+    if (!ownSeeds[own]) ownSeeds[own] = intArg(0);
+    return draw(*ownSeeds[own]);
   };
   auto domain = [&](bool ok, const char* what) {
     if (!ok) runTimeWarning(e.node, std::string(what) + " (IEEE 1364-2005 17.9.2)");
@@ -631,6 +643,26 @@ Value Kernel::evalSysCall(const Expr& e) {
       Value v = withSeed([&](int32_t& s) { return dist::erlang(s, a, b, ok); });
       domain(ok, "`$dist_erlang` needs a positive k");
       return v;
+    }
+    case Sys::Arandom: return integer(fromAnySeed([](int32_t& s) { return dist::random(s); }));
+    case Sys::RdistUniform:
+    case Sys::RdistNormal:
+    case Sys::RdistExponential:
+    case Sys::RdistPoisson:
+    case Sys::RdistChiSquare:
+    case Sys::RdistT:
+    case Sys::RdistErlang: {
+      const dist::RealDist d = elab::realDist(e.a);
+      auto realArg = [&](uint32_t i) {
+        const Value v = eval(arg(i));
+        return v.isReal ? v.r : lv::toReal(v.v, exprs[arg(i)].isSigned());
+      };
+      const double a = realArg(1), b = dist::parameterCount(d) > 1 ? realArg(2) : 0.0;
+      if (const dist::DomainError wrong = dist::outsideDomain(d, a, b); wrong.argument != 0) {
+        runTimeError(e.node, "`" + std::string(kSysTable[e.a].name) + "`: its " + wrong.name + " " + wrong.rule);
+        return real(0.0);
+      }
+      return real(fromAnySeed([&](int32_t& s) { return dist::drawReal(d, s, a, b); }));
     }
     case Sys::Fopen: {
       // 17.2.1: one argument opens a multichannel descriptor (the lowest free bit from 1);

@@ -260,16 +260,17 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
     if (int which = ast.list(NodeId(node)).empty() ? systemParamIndex(name) : -1; which >= 0)
       return addRealConst(systemParamValue(scope, which), node);
     if (name == "$param_given" || name == "$port_connected") return bindHierarchyDetection(scope, node, name);
-    if (name == "$arandom" || name.starts_with("$rdist_"))
-      if (uint32_t drawn = constantDraw(scope, node, name, constant); drawn != kNone32) return drawn;
   }
   uint32_t id = sysFuncId(name);
+  if (constant && elabOptions.analogMath && drawsFromAnySeed(id))
+    if (uint32_t drawn = constantDraw(scope, node, id); drawn != kNone32) return drawn;
   auto is = [&](Sys s) {
     return id == static_cast<uint32_t>(s);
   };
   bool driverAccess =
       id != kNone32 && id >= static_cast<uint32_t>(Sys::DriverCount) && id <= static_cast<uint32_t>(Sys::ReceiverCount);
-  if (!elabOptions.analogMath && (driverAccess || is(Sys::Abstime) || is(Sys::Ln1p) || is(Sys::Expm1)))
+  if (!elabOptions.analogMath &&
+      (driverAccess || is(Sys::Abstime) || is(Sys::Ln1p) || is(Sys::Expm1) || drawsFromAnySeed(id)))
     id = kNone32;  // Verilog-AMS only
   if (id == kNone32) {
     if (sysTaskId(name) != kNone32)
@@ -289,6 +290,9 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
   checkSystemCall(node, id, bound);
   if (sink().errorCount() != errorsBefore) return errorExpr(node);
   if (is(Sys::Getpattern)) return bound[0];
+  // A constant seed starts a state of this call's own (LRM 9.13.1): its number is one more argument.
+  if (drawsFromAnySeed(id) && !bound.empty() && exprs[bound[0]].op != EOp::Empty && !isVariableArg(bound[0]))
+    bound.push_back(addConst(LogicVec(32, ownSeeds++), false, node));
   if (is(Sys::Scale)) bound.push_back(addRealConst(timeScaleRatio(scope, ast.list(NodeId(node))[0]), node));
   Expr e;
   e.op = EOp::SysCall;

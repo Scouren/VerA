@@ -513,7 +513,8 @@ struct Elaborator {
   uint32_t bindHierarchyDetection(uint32_t scope, uint32_t node,
                                   std::string_view name);  // $param_given, $port_connected (LRM 9.19)
   double systemParamValue(uint32_t scope, int which);
-  uint32_t constantDraw(uint32_t scope, uint32_t node, std::string_view name, bool constant);
+  uint32_t constantDraw(uint32_t scope, uint32_t node, uint32_t function);
+  uint32_t ownSeeds = 0;  // calls of $arandom and $rdist_* with a constant seed bound so far
   bool portConnected(uint32_t module, Symbol port);
   // Whether a parameter's value takes something from $simparam (LRM 9.15), itself or through a parameter that does.
   bool asksSimulator(uint32_t scope, uint32_t node);

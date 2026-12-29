@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "vams/sim/context.h"
@@ -79,7 +80,8 @@ std::string displayName(uint32_t what, bool file) {
 }
 
 std::string where(const vams_ctx* ctx) {
-  return ctx->reportAt.empty() ? std::string() : " (at " + ctx->reportAt + ")";
+  const std::string at = std::isnan(ctx->reportTime) ? ctx->reportAt : vams::timeText(ctx->reportTime);
+  return at.empty() ? at : " (at " + at + ")";
 }
 
 const ScanItem* scanned(const vams_ctx* ctx, uint32_t index) {
@@ -201,10 +203,12 @@ int vams_ctx_again(vams_ctx* ctx, uint32_t variant, uint32_t site) {
 
 void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, const vams_arg* args, uint32_t nargs) {
   std::string at = std::move(ctx->reportAt);
+  const double time = std::exchange(ctx->reportTime, NAN);
   ctx->reportAt = "initialization";
   uint32_t errors = ctx->errors;
   fn(ctx, what, args, nargs);
   ctx->reportAt = std::move(at);
+  ctx->reportTime = time;
   if (ctx->finish || ctx->stop || ctx->fatal) ctx->initialStop = true;
   if (ctx->errors != errors) ctx->initialError = true;
 }

@@ -72,7 +72,9 @@ with Q = 100 over 20 periods 0.18 / 0.036 in 797 / 1,763; a ring oscillator 0.05
 |---|---|
 | a comparison as a number (4.2.1, 1364 5.5.1) | in analog arithmetic an integer 0 or 1 (`-5 * (a > b)` is -5); in digital code unsigned, as 1364 says |
 | integers | the width and sign rules of 1364 5.4 and 5.5 up to 64 bits (`src/sema/integers.cpp`); `tools/expression_fuzz.py` compares them with the digital evaluator, written apart |
-| `idt(x)` without an initial condition (4.5.4) | an unknown of its own whose equation at DC is x = 0; outside a feedback loop it is undetermined |
+| `idt(x)` without an initial condition (4.5.4), `laplace_*` with a pole at s = 0, `zi_*` with one at z = 1 (4.5.11, 4.5.12) | an unknown of its own whose equation at DC is x = 0, solved for also without `//! solve`. Outside a feedback loop it is undetermined: a simulator finds the matrix singular. `--run` refuses an `idt` whose x is not 0 there (it can be given an initial condition) and starts a filter at 0 (`RunnerCore::holdOpenLevels`) |
+| a pole that only a card moves to DC | the pole is looked for with the parameters' values at compile time (`Analyzer::poleAtDc`) |
+| `$arandom`, `$rdist_*` with a constant seed (9.13.1) | the state belongs to the call as it is written, per module instance, also in the body of a function |
 | `limexp` (4.5.13) | the exponential, at every converged point |
 | an unknown `$name` (2.8.3) | legal; warning `VA0636`; a function is 0, a task does nothing |
 | `$fatal(n)` | exit status 2 for n = 2, else 1 |

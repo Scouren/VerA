@@ -34,6 +34,7 @@ struct SmallSignal {
   bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac,
                        AnalysisKind analysis = AnalysisKind::Ac);
   std::vector<size_t> freeUnknowns() const;
+  void withoutOwnNets(std::vector<double>& jac) const;
   static void assemble(const std::vector<double>& jac, const std::vector<size_t>& freeIdx, size_t N, bool transposed,
                        std::vector<double>& a);
   struct NoiseRun;

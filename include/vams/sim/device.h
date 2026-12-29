@@ -20,6 +20,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -124,7 +125,8 @@ struct DevicePoint {
   bool tangents = true;           // compute the Jacobian
   int iteration = 0;              // Newton iteration, from 1 ($simparam("iteration"))
   // Where the run is, for the reports of $finish, $stop and the severity tasks: the time,
-  // or in a dc sweep the swept variable and its value (LRM 9.7). Empty: not reported.
+  // or in a dc sweep the swept variable and its value (LRM 9.7): "drive = 1.375", empty: not reported.
+  double reportTime = std::numeric_limits<double>::quiet_NaN();  // not NaN: the time, written when a report is
   std::string_view reportAt;
   // Small signal (analysis Ac, with tangents): 1 asks for the admittance at frequency `freq`
   // (hertz) around this point, 2 for its static part only (every ddt, idt, absdelay,

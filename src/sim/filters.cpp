@@ -2,7 +2,8 @@
 //
 // Arguments: x, then the two coefficient vectors, each as its length followed by its
 // elements (a null vector has length 0), then the remaining arguments of the call
-// (laplace: eps; zi: T, tau, t0; NaN where omitted).
+// (laplace: eps; zi: T, tau, t0; NaN where omitted), then the level of a static solve
+// (below) if sema gave the call an unknown.
 //
 // The coefficients are sampled at the first point of an analysis (LRM 4.5.14: a dynamic
 // value where a constant is expected is read at the start of the analysis) and kept in
@@ -15,15 +16,19 @@
 // H is a chain of trapezoidal differentiators, the strictly proper rest a state-space
 // model in controllable canonical form. A static solve gives H(0) times the input and
 // seeds the states with their steady state, so the first transient step starts
-// consistent. A Z filter H(z) = N(1/z)/D(1/z) samples its input every T seconds from t0
-// and holds (or, with tau > 0, ramps to) the result; at a sample instant the output is
-// that sample's (no delay); a static solve gives H(1) times the input.
+// consistent. With a pole at s = 0 (z = 1) only an input of 0 has a steady state, at any
+// level: the last argument is that level, an unknown of the equations, and the result is
+// the level plus the input, so that "level = result" says "input = 0". A Z filter
+// H(z) = N(1/z)/D(1/z) samples its input every T seconds from t0 and holds (or, with
+// tau > 0, ramps to) the result; at a sample instant the output is that sample's (no
+// delay); a static solve gives H(1) times the input.
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <vector>
 
+#include "vams/sim/filters.h"
 #include "vams/sim/op_state.h"
 #include "vams/sim/scratch.h"
 #include "vams_sim.h"
@@ -49,7 +54,17 @@ struct Call {
   bool ok = false;
   double x = 0.0;
   Vec<double> first, second, rest;
+  // The argument after all the call can have, `optional` in number: the level.
+  bool hasLevel(size_t optional) const { return rest.size() > optional; }
 };
+// The static solve of a filter with a pole at DC: its value, and the derivatives by the input and by the level.
+struct Steady {
+  double y = 0.0, gain = 0.0, byLevel = 0.0;
+};
+Steady integrator(const Call& c, size_t optional) {
+  if (!c.hasLevel(optional)) return {std::nan(""), 0.0, 0.0};  // (the card alone has put the pole there)
+  return {c.rest.back() + c.x, 1.0, 1.0};
+}
 Call parse(const double* args, uint32_t nargs) {
   Call c;
   uint32_t k = 0;
@@ -135,6 +150,7 @@ bool solve(Vec<double> a, Vec<double>& b, size_t n) {
 // omitted), r the numerator of the strictly proper part, c the polynomial part, x the
 // states, u the input of the point, w the derivatives s^k u (k = 1..K).
 struct Laplace {
+  static constexpr size_t kOptional = 1;  // eps
   bool valid = false;  // a denominator that is not zero
   size_t q = 0, K = 0;
   Vec<double> a, r, c, x, w;
@@ -210,18 +226,19 @@ struct Laplace {
     take(f.w, f.K);
     return true;
   }
-  // The steady state for input u (a static solve). Returns y; *gain = dy/du.
-  double steady(double uin, double* gain) {
-    u = uin;
+  // The steady state (a static solve): x0 = u / a0, the derivatives 0; with a pole at s = 0, u = 0 and any x0.
+  Steady steady(const Call& call) {
+    u = call.x;
     std::fill(w.begin(), w.end(), 0.0);
     std::fill(x.begin(), x.end(), 0.0);
-    double g = c[0];
-    if (q > 0 && a[0] != 0.0) {  // x0 = u / a0, the derivatives 0; a pole at s = 0 has no DC value
-      x[0] = uin / a[0];
-      g += r[0] / a[0];
+    if (q == 0 || (a[0] == 0.0 && r[0] == 0.0)) return {c[0] * u, c[0], 0.0};
+    if (a[0] == 0.0) {
+      const Steady s = integrator(call, kOptional);
+      x[0] = (s.y - u - c[0] * u) / r[0];
+      return s;
     }
-    *gain = g;
-    return q > 0 ? r[0] * x[0] + c[0] * uin : c[0] * uin;
+    x[0] = u / a[0];
+    return {r[0] * x[0] + c[0] * u, c[0] + r[0] / a[0], 0.0};
   }
   // One trapezoidal step of length h to input uin, or backward Euler's (`afresh`: what the input
   // was before does not count). Returns y; *gain = dy/du.
@@ -286,9 +303,14 @@ double laplace(const vams_step* step, const vams_op_state* acc, vams_op_state* n
     transfer(c, rootsFirst, rootsSecond, false, num, den);
     f = Laplace::build(num, den);
   }
-  double gain = 0.0, y = 0.0;
-  if (f.valid) y = have && step->dt > 0.0 ? f.step(step->dt, c.x, step->afresh != 0, &gain) : f.steady(c.x, &gain);
-  if (partials && nargs > 0) partials[0] = gain;
+  Steady s;
+  if (f.valid && have && step->dt > 0.0)
+    s.y = f.step(step->dt, c.x, step->afresh != 0, &s.gain);
+  else if (f.valid)
+    s = f.steady(c);
+  const double y = s.y;
+  if (partials) partials[0] = s.gain;
+  if (partials && c.hasLevel(Laplace::kOptional)) partials[nargs - 1] = s.byLevel;
   next->valid = 1;
   next->flags |= VAMS_OP_DYNAMIC;
   next->a = y;
@@ -299,6 +321,7 @@ double laplace(const vams_step* step, const vams_op_state* acc, vams_op_state* n
 // ---- Z filters ------------------------------------------------------------------------------
 // hist = [valid, nn, nd, n[nn], d[nd], next sample index, from, to, ts, uh[nn - 1], yh[nd - 1]]
 struct Zi {
+  static constexpr size_t kOptional = 3;  // T, tau, t0
   bool valid = false;
   Vec<double> n, d, uh, yh;
   double next = 0.0, from = 0.0, to = 0.0, ts = -1.0;
@@ -348,11 +371,41 @@ struct Zi {
     f.yh.assign(h + k, h + k + nd - 1);
     return true;
   }
-  double dcGain() const {
+  // The steady state (a static solve): H(1) u, H at z = 1 after common factors (1 - 1/z) are cancelled. With a pole
+  // left there, u = 0 and any level; the samples of the past are those of the state.
+  Steady steady(const Call& call) {
+    Vec<double> num = n, den = d;
+    bool numZero = false, denZero = false;
     double sn = 0.0, sd = 0.0;
-    for (double v : n) sn += v;
-    for (double v : d) sd += v;
-    return sd != 0.0 ? sn / sd : 0.0;
+    while (true) {
+      sn = atOne(num, numZero);
+      sd = atOne(den, denZero);
+      if (!numZero || !denZero || num.size() == 1) break;
+      dropRootAtOne(num);
+      dropRootAtOne(den);
+    }
+    Steady s;
+    if (!numZero && (sd == 0.0 || (denZero && call.hasLevel(kOptional))))
+      s = integrator(call, kOptional);
+    else if (sd != 0.0)
+      s.gain = sn / sd, s.y = s.gain * call.x;
+    from = to = s.byLevel != 0.0 ? call.rest.back() : s.y;
+    ts = -1.0;
+    std::fill(uh.begin(), uh.end(), call.x);
+    std::fill(yh.begin(), yh.end(), to);
+    return s;
+  }
+  // The polynomial at 1, and whether that is 0 but for the rounding of the sum.
+  static double atOne(const Vec<double>& p, bool& zero) {
+    double sum = 0.0, size = 0.0;
+    for (double v : p) sum += v, size += std::fabs(v);
+    zero = vams::sim::isRoundingOf(sum, size);
+    return sum;
+  }
+  // p(X) / (1 - X) for a p that is 0 at 1.
+  static void dropRootAtOne(Vec<double>& p) {
+    for (size_t k = 1; k < p.size(); ++k) p[k] += p[k - 1];
+    p.pop_back();
   }
   // One sample of the recurrence d0 y = sum n_j u_{-j} - sum_{j>0} d_j y_{-j}.
   double sample(double u) {
@@ -389,18 +442,13 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
     transfer(c, rootsFirst, rootsSecond, true, num, den);
     f = Zi::build(num, den);
   }
-  double t = step->abstime, y = 0.0, gain = 0.0;
+  double t = step->abstime, y = 0.0, gain = 0.0, byLevel = 0.0;
   double eps = 1e-9 * period;
   if (f.valid) {
     if (!have || step->dt <= 0.0) {  // a static solve: the steady state H(1) u, the samples up to now taken
-      double g = f.dcGain();
-      y = g * c.x;
-      std::fill(f.uh.begin(), f.uh.end(), c.x);
-      std::fill(f.yh.begin(), f.yh.end(), y);
-      f.from = f.to = y;
-      f.ts = -1.0;
+      const Steady s = f.steady(c);
+      y = s.y, gain = s.gain, byLevel = s.byLevel;
       f.next = t + eps >= t0 ? std::floor((t - t0 + eps) / period) + 1.0 : 0.0;
-      gain = g;
     } else {
       bool now = false;
       for (int guard = 0; guard < 1000000 && t0 + f.next * period <= t + eps; ++guard) {
@@ -421,7 +469,8 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
       }
     }
   }
-  if (partials && nargs > 0) partials[0] = gain;
+  if (partials) partials[0] = gain;
+  if (partials && c.hasLevel(Zi::kOptional)) partials[nargs - 1] = byLevel;
   next->valid = 1;
   histSet(next, f.save());
   if (f.valid) {  // the next sample, and the end of a ramp under way, are corners of the output

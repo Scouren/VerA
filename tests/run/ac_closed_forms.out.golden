@@ -10,6 +10,7 @@
   x[zi] = 1.000000e0
   x[it] = 0.000000e0
   x[md] = 0.000000e0
+  x[laplace$0] = 0.000000e0
   res[in] = 0.000000e0
     d res[in]/d x[in] = 1.000000e0
   res[nd] = 0.000000e0
@@ -20,6 +21,7 @@
     d res[zp]/d x[zp] = 1.000000e0
   res[np] = 0.000000e0
     d res[np]/d x[np] = 1.000000e0
+    d res[np]/d x[laplace$0] = -1.000000e0
   res[zd] = 0.000000e0
     d res[zd]/d x[zd] = 1.000000e0
   res[im] = 0.000000e0
@@ -35,6 +37,8 @@
     d res[it]/d x[it] = 1.000000e0
   res[md] = 0.000000e0
     d res[md]/d x[md] = 1.000000e0
+  res[laplace$0] = -1.000000e0
+    d res[laplace$0]/d x[in] = -1.000000e0
 --- ac f = 1e+06 ---
   x[in] = (1.000000e0, -0.000000e0)
   x[nd] = (-0.000000e0, -7.000000e-1)
@@ -46,6 +50,7 @@
   x[zi] = (5.127797e-1, -4.998367e-1)
   x[it] = (-0.000000e0, -1.591549e-7)
   x[md] = (-0.000000e0, -1.591549e-7)
+  x[laplace$0] = (-9.900990e-2, -9.900990e-1)
 acdyn (nd,in) f=1M re got=0 want=0 ok=1
 acdyn (nd,in) f=1M im got=0.7 want=0.7 ok=1
 acdyn (zp,in) f=1M re got=-8.520000000000001 want=-8.52 ok=1

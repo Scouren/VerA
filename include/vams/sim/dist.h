@@ -23,8 +23,8 @@ int32_t t(int32_t& seed, int32_t degrees, bool& ok);
 int32_t erlang(int32_t& seed, int32_t k, int32_t mean, bool& ok);
 
 // Verilog-AMS 9.13.2 ($rdist_*, Table 9-26): the same listing, its doubles before they
-// are rounded to an integer; real bounds and means. The caller checks the domain (a
-// positive mean, a positive integer count).
+// are rounded to an integer; real bounds and means. The caller checks the domain
+// (outsideDomain, or a positive mean and a positive integer count).
 double uniformR(int32_t& seed, double start, double end);
 double normalR(int32_t& seed, double mean, double deviation);
 double exponentialR(int32_t& seed, double mean);
@@ -32,5 +32,19 @@ double poissonR(int32_t& seed, double mean);
 double chiSquareR(int32_t& seed, int32_t degrees);
 double tR(int32_t& seed, int32_t degrees);
 double erlangR(int32_t& seed, int32_t k, double mean);
+
+// The same by number: `b` is the second argument after the seed of those that have two.
+enum class RealDist : uint8_t { Uniform, Normal, Exponential, Poisson, ChiSquare, T, Erlang };
+constexpr uint32_t parameterCount(RealDist d) {
+  return d == RealDist::Uniform || d == RealDist::Normal || d == RealDist::Erlang ? 2 : 1;
+}
+double drawReal(RealDist d, int32_t& seed, double a, double b);
+// The argument of the call (1: the first after the seed) that 9.13.2 does not allow, and why; 0: none.
+struct DomainError {
+  uint32_t argument = 0;
+  const char* name = "";
+  const char* rule = "";
+};
+DomainError outsideDomain(RealDist d, double a, double b);
 
 }  // namespace vams::dist

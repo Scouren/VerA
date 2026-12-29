@@ -9,9 +9,11 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <limits>
 #include <vector>
 
 #include "vams/sim/device.h"
+#include "vams/sim/filters.h"
 #include "vams/sim/linear_solve.h"
 #include "vams/sim/runner.h"
 #include "vams/sim/small_signal.h"
@@ -100,14 +102,19 @@ struct RunnerCore {
     AnalysisKind analysis = AnalysisKind::Dc;
     bool initialStep = false, finalStep = false;
     int iteration = 0;  // the Newton iteration, from 1 ($simparam("iteration"))
-    TimeText at;        // what a report names: "t = 1e-09" on a time grid, else empty
+    double reportTime = std::numeric_limits<double>::quiet_NaN();  // on a time grid: `time` (DevicePoint::reportTime)
+    void moveTo(double t) {                                        // the same point at another time
+      time = t;
+      if (!std::isnan(reportTime)) reportTime = t;
+    }
     void since(double d) { dt = step = d; }
   };
   std::string swept;  // what a report names in a dc sweep: "drive = 1.375", else empty
 
   [[gnu::always_inline]] void evalAt(const PointInfo& pi, DeviceResult& r) {
     DevicePoint p;
-    p.reportAt = {pi.at.size ? pi.at.text : swept.data(), pi.at.size + swept.size()};  // one of the two is empty
+    p.reportAt = swept;
+    p.reportTime = pi.reportTime;
     p.x = x;
     p.temperature = tb.temperature;
     p.abstime = pi.time;
@@ -180,18 +187,26 @@ struct RunnerCore {
   // contradicts the others at an iterate do so everywhere.
   bool linear(PointInfo& pi, const DeviceResult& r);
 
-  int iterations = 0;             // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
-  std::vector<uint32_t> freeIdx;  // the unknowns no directive holds
-  std::vector<double> b;          // the Newton step
-  std::vector<double> good;       // the last iterate with a usable residual
+  int iterations = 0;  // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
+  // The unknowns no directive holds. Without `//! solve` only the nets sema has added: a testbench cannot give those.
+  std::vector<uint32_t> freeIdx;
+  std::vector<double> b;     // the Newton step
+  std::vector<double> good;  // the last iterate with a usable residual
   LinearSolver solver;
   void allHeld() {  // once the directives that hold unknowns are read
     freeIdx.clear();
     for (uint32_t i = 0; i < x.size(); ++i)
-      if (!fixed[i]) freeIdx.push_back(i);
+      if (!fixed[i] && (tb.solve || sim::isOwnNet(unknowns[i].name))) freeIdx.push_back(i);
+    selectFree();
+  }
+  void selectFree() {
     b.resize(freeIdx.size());
     solver.select(freeIdx, x.size());
   }
+  // At an operating point without a solution: a filter with a pole at DC and no loop around it has no level the
+  // equations decide (LRM 4.5.11 leaves it open), and no argument to give it one: it starts at 0. Those `r` shows are
+  // taken out of `freeIdx`; false: none.
+  bool holdOpenLevels(const DeviceResult& r);
   // `solve`; false, with the message printed, if there is no solution.
   bool newton(PointInfo& pi, DeviceResult& r);
   double stepTol = 1e-12;  // of Newton's last step, relative to the unknown
@@ -202,6 +217,8 @@ struct RunnerCore {
   // not find the two ways below. `r` is the evaluation at the solution. $fatal at an iterate ends the run, a solution or
   // not (LRM 9.7.3).
   Found solve(PointInfo& pi, DeviceResult& r);
+  Found solveFree(PointInfo& pi, DeviceResult& r);  // there are free unknowns
+  Found evaluate(PointInfo& pi, DeviceResult& r);   // there are none
 
   // An operating point that Newton's method does not find from where it starts: two ways to come
   // near it, each a sequence of circuits it does solve. True: `x` is where the last of them ended.

@@ -20,6 +20,12 @@ CALL = "function automatic integer f(input integer n); f = {}; endfunction "
 def nested_call(n):
     return CALL.format("n+(" * n + "f(n+1)" + ")" * n)
 
+def loops(n, more=""):
+    return ('//! analysis static\n`include "disciplines.vams"\nmodule t(p); inout p; electrical p; parameter integer W = 8;\n'
+            "integer j; real x; analog begin x = 0;\n" +
+            lines_of(n, lambda i: f"for (j = 0; j < W; j = j + 1) if (V(p) < j) x = x + j * {i + 1};\n") + more +
+            '$strobe("%g", x); I(p) <+ V(p); end endmodule\n')
+
 DEEP = "VA0206.*nesting is deeper than 16000 levels"
 RANGE = "VA0807.*outside what this simulator supports"
 # name, source, exit status, what is in the output (a regular expression), and further options or files
@@ -55,6 +61,11 @@ CASES = [
     ("generate_endless", "module t; genvar i; generate for (i=0; i>=0; i=i+1) begin : g end endgenerate endmodule\n", 1, "VA0811.*does not end after 1000000 iterations"),
     ("generate_stays", "module t; genvar i; generate for (i=0; i<1; i=i) begin : g end endgenerate endmodule\n", 1, "VA0811.*the value 0 twice"),
     ("comb_loop", "module t; wire a; assign a = a===1'b1 ? 1'b0 : 1'b1; initial #1 $display(a); endmodule\n", 3, "VA1202.*no progress in simulated time"),
+    # LLVM took twice as long for every loop more: loops with a bound it cannot count, one after the other
+    ("loops_12_ok.va", loops(12), 0, r"^2184$"),
+    ("loops_40_ok.va", loops(40), 0, r"^22960$"),
+    # ... and an endless one after them ends at the limit of an evaluation, which counts them all
+    ("loops_endless.va", loops(12, "for (j = 0; j < W; j = j) if (V(p) < 1) x = x + 1;\n"), None, "evaluation did not finish within 200000000 instructions"),
     # sizes
     ("vector", main("a = 0;", "reg [2147483647:0] a;"), 1, RANGE),
     ("vector_both", main("a = 0;", "reg [2147483647:-2147483648] a;"), 1, RANGE),
@@ -133,8 +144,9 @@ def cli():
                     f.write(text)
             base = [vamsc, "-w", "--no-cache", "--color=never"]
             runs = [("--run", [base + ["--run", file]])]
-            if o.programs and status in (0, 3) and file.endswith(".v"):
-                runs.append(("program", [base + ["--emit=exe", "-O0", "-o", "program", file], ["./program"]]))
+            if o.programs and status in (0, 3) and file.endswith((".v", ".va")):
+                level = ["-O0"] if file.endswith(".v") else []
+                runs.append(("program", [base + ["--emit=exe", *level, "-o", "program", file], ["./program"]]))
             for route, commands in runs:
                 for command in commands:
                     code, text, size, memory, seconds = run(command, where, o.seconds, addresses)

@@ -7,6 +7,8 @@
 #include "vams/base/thread_pool.h"
 #include "vams/elab/systf.h"  // the names of IEEE 1364 clause 17
 #include "vams/sim/device.h"  // kPublishedSimParams: the names $simparam publishes
+#include "vams/sim/fileio.h"
+#include "vams/sim/filters.h"
 #include "vams/source/file_table.h"
 
 namespace vams::sema {
@@ -395,8 +397,9 @@ HExprId Analyzer::seedArg(Builtin b, NodeId an, Ctx& c) {
                      "the seed argument of `" + std::string(info(b).spelling) + "` shall be an integer");
   const HOp op = m_.op(e);
   if (!isConstant(e) || op == HOp::VarRef || op == HOp::VarIndex) return e;
-  if (c.mode != Ctx::Analog || c.function != kNone32 || c.dead) return e;
+  if (c.mode != Ctx::Analog || c.dead) return e;
   const uint32_t seed = hiddenVar(Type::Integer, an, kNone32);
+  m_.vars[seed].seedInFunction = c.function != kNone32;
   if (op == HOp::Const || op == HOp::IntImm)
     m_.vars[seed].init = quietConst(e).value();
   else  // of parameters: set when the analysis starts
@@ -447,12 +450,9 @@ bool Analyzer::systemFunctionArgsOk(const BuiltinCall& call, const Ctx& c) {
   std::optional<std::string_view> literal;  // argument 1
   if (call.has(1) && isStringLiteral(HExprId(call.ids[1]))) literal = literalText(HExprId(call.ids[1]));
   switch (call.b) {
-    case Builtin::Fopen: {  // LRM 9.5.1, table 9-24
-      static constexpr std::string_view kModes[] = {"r",   "rb", "w",   "wb",  "a",  "ab",  "r+", "r+b",
-                                                    "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
-      return !literal || std::ranges::contains(kModes, *literal) ||
+    case Builtin::Fopen:  // LRM 9.5.1
+      return !literal || sim::FileTable::isType(*literal) ||
              argError(call, 1, "type", "must be one of table 9-24 (\"r\", \"w\", \"a\", \"r+\", ...)");
-    }
     case Builtin::Limit: return limitArgsOk(call, literal);
     case Builtin::Realtime:  // LRM 9.9: a function of the digital context
       if (c.mode != Ctx::Analog) return true;
@@ -706,34 +706,97 @@ HExprId Analyzer::clog2Call(NodeId n, Ctx& c) {
 // ddt(V(idt$k)) - x` on an internal net (in DC x = 0 with y free; in time dy/dt = x), and the call is V(idt$k). The
 // contribution is placed before the statement that holds the call (pendingStmts_).
 HExprId Analyzer::idtUnknown(HExprId x, NodeId n) {
+  return ownUnknown(sim::kIdtNet, n, [&](HExprId y) {
+    const HExprId rate = callOf(Builtin::Ddt, Type::Real, {y.v}, n);
+    return add(HOp::Sub, Type::Real, rate.v, x.v, n);
+  });
+}
+
+// An internal net N of its own for the value of the call `n`, with `I(N) <+ flow(V(N))` before the statement that
+// holds the call: V(N).
+template <class Flow>
+HExprId Analyzer::ownUnknown(std::string_view name, NodeId n, Flow&& flow) {
   HNet net;
-  net.name = c_.strings.intern("idt$" + std::to_string(idtNets_++));
+  net.name = c_.strings.intern(std::string(name) + std::to_string(ownNets_.size()));
   net.kind = NetKind::Analog;
-  net.discipline = idtDiscipline();
+  net.discipline = ownDiscipline();
   net.node = n;
   const uint32_t y = static_cast<uint32_t>(m_.nets.size());
   m_.nets.push_back(net);
+  ownNets_.push_back(y);
   auto potential = [&] {
     return add(HOp::Potential, Type::Real, y, kNone32, n);
   };
   const HExprId result = potential();
   const HExprId target = add(HOp::Flow, Type::Real, y, kNone32, n);
-  const HExprId rate = callOf(Builtin::Ddt, Type::Real, {potential().v}, n);
   directPairs_.push_back(BranchUse{y, kNone32, n});
   addTarget(target);
-  const HExprId value = add(HOp::Sub, Type::Real, rate.v, x.v, n);
+  const HExprId value = flow(potential());
   pendingStmts_.push_back(addStmt(HStmtKind::Contribute, target.v, value.v, 0, n).v);
   return result;
 }
 
-// The discipline of the nets of idtUnknown: `electrical`, else the first with a potential and a flow; invalid: none.
-InternId Analyzer::idtDiscipline() const {
+// The arm of a conditional (kNone32: there is none) that is taken when the calls of ownNets_[from, to) are not reached:
+// their nets rest at 0 there, `I(N) <+ V(N)`. Without an equation the matrix would be singular.
+uint32_t Analyzer::armWithoutNets(uint32_t arm, size_t from, size_t to, NodeId n) {
+  if (from == to) return arm;
+  ScratchVec<uint32_t> ids;
+  if (arm != kNone32) ids.push_back(arm);
+  for (; from < to; ++from) {
+    const HExprId target = add(HOp::Flow, Type::Real, ownNets_[from], kNone32, n);
+    const HExprId value = add(HOp::Potential, Type::Real, ownNets_[from], kNone32, n);
+    ids.push_back(addStmt(HStmtKind::Contribute, target.v, value.v, 0, n).v);
+  }
+  return blockOf(ids, n).v;
+}
+
+// `cond ? a : b` where an arm has nets of its own; the marks: before a, before b. What the arms have put before the
+// statement goes under the condition, which is worked out there. Returns the condition for the expression.
+HExprId Analyzer::netsOfArms(HExprId cond, OwnMark first, OwnMark second, NodeId n) {
+  const size_t nets = ownNets_.size();
+  if (nets == first.nets) return cond;
+  const auto begin = pendingStmts_.begin() + static_cast<std::ptrdiff_t>(first.stmts),
+             middle = pendingStmts_.begin() + static_cast<std::ptrdiff_t>(second.stmts);
+  const uint32_t thenS = blockOf(std::span(begin, middle), n).v,
+                 elseS = blockOf(std::span(middle, pendingStmts_.end()), n).v;
+  pendingStmts_.resize(first.stmts);
+  const uint32_t taken = hiddenVar(Type::Integer, n, kNone32);
+  auto flag = [&] {
+    return add(HOp::VarRef, Type::Integer, taken, 0, n);
+  };
+  pendingStmts_.push_back(addStmt(HStmtKind::Assign, taken, cond.v, 0, n).v);
+  pendingStmts_.push_back(addStmt(HStmtKind::If, flag().v, armWithoutNets(thenS, second.nets, nets, n),
+                                  armWithoutNets(elseS, first.nets, second.nets, n), n)
+                              .v);
+  return flag();
+}
+
+// The arm a constant condition does not take: `dead`; `never` if no parameter, which a card may set, decides it.
+void Analyzer::neverTaken(HExprId cond, Ctx& thenC, Ctx& elseC) {
+  const auto k = quietConst(cond);
+  if (!k || !k->isNumeric()) return;
+  Ctx& arm = k->asReal() != 0.0 ? elseC : thenC;
+  arm.dead = true;
+  if (!usesParam(cond)) arm.never = true;
+}
+
+// The discipline of the nets of ownUnknown: `electrical`, else the first with a potential and a flow; invalid: none.
+InternId Analyzer::ownDiscipline() const {
   if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern("electrical"));
       d && c_.pool.discipline(d->id).continuous)
     return d->id;
   for (const HGlobals::Decl& d : g_.disciplines)
     if (const auto dk = c_.pool.discipline(d.id); dk.continuous && dk.potential.valid() && dk.flow.valid()) return d.id;
   return {};
+}
+
+// A filter with an infinite gain in DC is what idt is there: a loop around it makes its input 0, and its value is an
+// unknown y of the equations: `I(N) <+ V(N) - filter(x, ..., V(N))` (runtime/vams_sim.h, vams_op_laplace_nd).
+HExprId Analyzer::filterUnknown(const BuiltinCall& call) {
+  return ownUnknown(isZiFilter(call.b) ? sim::kZiNet : sim::kLaplaceNet, call.node, [&](HExprId y) {
+    const HExprId value = filterCall(call, y);
+    return add(HOp::Sub, Type::Real, y.v, value.v, call.node);
+  });
 }
 
 // The built-ins whose calls are more than typed arguments; none: `n` is an ordinary call.
@@ -799,9 +862,10 @@ HExprId Analyzer::builtinCall(NodeId n, Builtin b, Ctx& c) {
   if (ok && !argumentsOk(call, c)) return errorExpr(n);
   if (!builtinAllowed(call, c) || !ok) return errorExpr(n);
   if (b == Builtin::Transition) applyDefaultTransition(call.ids, ast_.mainToken(n), n);
-  if (b == Builtin::Idt && args.size() == 1 && c.mode == Ctx::Analog && c.function == kNone32 && c.initialTok == 0 &&
-      !c.dead && idtDiscipline().valid())
-    return idtUnknown(HExprId(call.ids[0]), n);
+  if (c.mode == Ctx::Analog && c.function == kNone32 && c.initialTok == 0 && !c.never && ownDiscipline().valid()) {
+    if (b == Builtin::Idt && args.size() == 1) return idtUnknown(HExprId(call.ids[0]), n);
+    if (isFilter(b) && poleAtDc(call)) return filterUnknown(call);
+  }
   return builtinResult(call);
 }
 
@@ -928,7 +992,7 @@ bool Analyzer::evaluatedAlways(const BuiltinCall& call, const Ctx& c) {
 
 HExprId Analyzer::builtinResult(BuiltinCall& call) {
   const Builtin b = call.b;
-  if (isFilter(b)) return filterCall(call);
+  if (isFilter(b)) return filterCall(call, HExprId());
   Type type = builtinReturnsInteger(b) ? Type::Integer : b == Builtin::SimparamStr ? Type::String : Type::Real;
   // abs, min and max of integers are integers (LRM 4.3.1, table 4-14): without the conversion.
   if ((b == Builtin::Abs || b == Builtin::Min || b == Builtin::Max) &&

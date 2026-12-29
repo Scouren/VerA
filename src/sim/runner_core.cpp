@@ -4,6 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+
+#include "vams/base/config.h"
+#include "vams/sim/filters.h"
 
 namespace vams {
 
@@ -200,15 +204,81 @@ bool RunnerCore::newton(PointInfo& pi, DeviceResult& r) {
 }
 
 RunnerCore::Found RunnerCore::solve(PointInfo& pi, DeviceResult& r) {
-  if (!tb.solve || freeIdx.empty()) {
-    pi.iteration = ++iterations;
-    evalAt(pi, r);
-    out += r.debugText;
-    return checkEval(r) ? Found::Yes : Found::Failed;
+  const size_t numFree = freeIdx.size();
+  const Found found = numFree == 0 ? evaluate(pi, r) : solveFree(pi, r);
+  if (freeIdx.size() != numFree) allHeld();  // (holdOpenLevels: for this point only)
+  return found;
+}
+
+RunnerCore::Found RunnerCore::evaluate(PointInfo& pi, DeviceResult& r) {
+  pi.iteration = ++iterations;
+  evalAt(pi, r);
+  out += r.debugText;
+  return checkEval(r) ? Found::Yes : Found::Failed;
+}
+
+// The unknowns a set of equations leaves open, by where its Jacobian (dense, over all unknowns) is not zero: those that
+// can go without an equation when each equation is given to one unknown (the underdetermined part of Dulmage and
+// Mendelsohn). `out` per entry of `free`.
+static void openUnknowns(const std::vector<double>& jac, size_t numUnknowns, const std::vector<uint32_t>& free,
+                         std::vector<uint8_t>& out) {
+  const size_t n = free.size();
+  std::vector<uint32_t> unknownOf(n, kNone32), equationOf(n, kNone32), stack;
+  std::vector<uint8_t> tried;
+  auto entry = [&](size_t row, size_t column) {
+    return jac[free[row] * numUnknowns + free[column]] != 0.0;
+  };
+  std::function<bool(uint32_t)> give = [&](uint32_t column) {
+    for (uint32_t row = 0; row < n; ++row) {
+      if (tried[row] || !entry(row, column)) continue;
+      tried[row] = 1;
+      if (unknownOf[row] != kNone32 && !give(unknownOf[row])) continue;
+      unknownOf[row] = column, equationOf[column] = row;
+      return true;
+    }
+    return false;
+  };
+  for (uint32_t column = 0; column < n; ++column) {
+    tried.assign(n, 0);
+    give(column);
   }
+  out.assign(n, 0);
+  for (uint32_t column = 0; column < n; ++column)
+    if (equationOf[column] == kNone32) out[column] = 1, stack.push_back(column);
+  while (!stack.empty()) {  // an equation of an open unknown could be given to that one instead
+    const uint32_t column = stack.back();
+    stack.pop_back();
+    for (uint32_t row = 0; row < n; ++row)
+      if (const uint32_t other = unknownOf[row]; entry(row, column) && other != kNone32 && !out[other])
+        out[other] = 1, stack.push_back(other);
+  }
+}
+
+bool RunnerCore::holdOpenLevels(const DeviceResult& r) {
+  if (r.jacobian.size() != x.size() * x.size()) return false;
+  auto mayHold = [&](uint32_t i) {
+    return tb.solve ? sim::isFilterNet(unknowns[i].name) : sim::isOwnNet(unknowns[i].name);
+  };
+  if (std::ranges::none_of(freeIdx, mayHold)) return false;
+  const size_t before = freeIdx.size();
+  for (std::vector<uint8_t> open;;) {  // one at a time: it may be what another one waits for
+    openUnknowns(r.jacobian, x.size(), freeIdx, open);
+    size_t k = 0;
+    while (k < freeIdx.size() && !(open[k] && mayHold(freeIdx[k]))) ++k;
+    if (k == freeIdx.size()) break;
+    x[freeIdx[k]] = 0.0;
+    freeIdx.erase(freeIdx.begin() + static_cast<std::ptrdiff_t>(k));
+  }
+  if (freeIdx.size() == before) return false;
+  selectFree();
+  return true;
+}
+
+RunnerCore::Found RunnerCore::solveFree(PointInfo& pi, DeviceResult& r) {
   const bool isStatic = pi.step == 0.0;
   if (isStatic) guess = x;
   Found found = iterate(pi, r, 100);
+  if (found == Found::No && isStatic && holdOpenLevels(r)) found = iterate(pi, r, 100);
   if (found == Found::No) {
     const std::string why = trouble;
     for (bool gmin : {true, false}) {
@@ -335,6 +405,10 @@ RunnerCore::Found RunnerCore::iterate(PointInfo& pi, DeviceResult& r, int maxIte
       double size = 0.0;
       for (double v : x) size = std::max(size, std::fabs(v));
       if (last.left.significant(size) && shunt == 0.0 && linear(pi, r)) {
+        if (pi.step == 0.0 && holdOpenLevels(r)) {
+          good = x;
+          continue;
+        }
         out += "error: the equations of module `" + module + "` have no solution at this point: the one of `" +
                unknowns[freeIdx[last.left.equation]].name +
                "` contradicts the others (a loop of potential sources, or a flow that has nowhere to go)\n";
@@ -390,7 +464,7 @@ bool RunnerCore::startAfresh(const PointInfo& to, DeviceResult& r) {
     pi.initialStep = pi.finalStep = false;
     pi.time = lastTime + control.after();
     pi.since(pi.time - lastTime);
-    if (pi.at.size) pi.at.set(pi.time);
+    pi.moveTo(pi.time);
     pi.integral = control.formShort();
     pi.afresh = true;
     device.chargeHistory(control.history());

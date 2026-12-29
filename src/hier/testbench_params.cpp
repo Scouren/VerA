@@ -45,6 +45,7 @@ BenchValues benchValues(const Compilation& c, const std::unordered_set<std::stri
 struct Default {  // the default of a parameter: the last of its tokens, and what replaces them
   uint32_t last;
   std::string text;
+  std::string_view name;
 };
 using Defaults = std::map<uint32_t, Default>;  // by the first token
 
@@ -76,7 +77,7 @@ void findDefaults(const Compilation& c, NodeId item, const BenchValues& values, 
     const std::string_view name = identName(tokenText(c.tokens, c.sm, ast.mainToken(decl)));
     const uint32_t first = ast.mainToken(decl) + 2, last = defaultEnd(c.tokens, first);  // after `name =`
     for (const auto& [want, v] : values)
-      if (want == name && last >= first) out[first] = Default{last, std::format("({:.17g})", v)};
+      if (want == name && last >= first) out[first] = Default{last, std::format("({:.17g})", v), name};
   }
 }
 
@@ -125,11 +126,11 @@ TokenStream withDefaults(Compilation& c, const Defaults& defaults) {
 // instance that depends on it is the one the run sees (LRM 6.3.3: a top-level parameter
 // is set by the simulator). An executable built from a testbench (`--emit=exe`,
 // runtime/vams_tb.cpp) runs the same testbench, so it is elaborated with the same values.
-void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>* only) {
+std::string addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>* only) {
   const bool runs = runsDesign(c);  // a library has no testbench: `--param` sets the defaults of its top modules
-  if (!runs && c.options.runParams.empty()) return;
+  if (!runs && c.options.runParams.empty()) return {};
   const BenchValues values = benchValues(c, only);
-  if (values.empty()) return;
+  if (values.empty()) return {};
   std::unordered_set<uint32_t> tops;
   if (!runs)
     tops = designTops(c);
@@ -138,12 +139,19 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
   Defaults defaults;
   for (uint32_t top : tops)
     for (uint32_t item : c.ast.list(NodeId(top))) findDefaults(c, NodeId(unwrap(c.ast, item)), values, defaults);
-  if (defaults.empty()) return;
+  const auto known = [&](const std::string& name) {
+    return isSimParamOverride(name) ||
+           std::ranges::any_of(defaults, [&](const auto& d) { return d.second.name == name; });
+  };
+  const auto missing = std::ranges::find_if_not(values, known, &BenchValues::value_type::first);
+  const std::string unknown = missing == values.end() ? std::string() : missing->first;
+  if (defaults.empty()) return unknown;
   TokenStream joined = withDefaults(c, defaults);
   c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   c.tokens = std::move(joined);  // the marks (`timescale) index tokens: a value is short, keep them
   c.ast = Ast();
   reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  return unknown;
 }
 
 // f(name, value) for every value the testbench of this run gives a parameter.
@@ -184,8 +192,10 @@ static void realValuedParams(Compilation& c, std::unordered_set<std::string>& ou
 
 void applyTestbenchOverrides(Compilation& c) {
   if (c.language == Language::Verilog || !c.root.valid()) return;
-  if (!c.options.run && c.options.emit != EmitKind::None && !c.options.runParams.empty())
-    return addTestbenchOverrides(c);
+  if (!c.options.run && c.options.emit != EmitKind::None && !c.options.runParams.empty()) {
+    addTestbenchOverrides(c);
+    return;
+  }
   if (!c.benchParams.empty()) {
     std::unordered_set<std::string> fractions;
     realValuedParams(c, fractions);

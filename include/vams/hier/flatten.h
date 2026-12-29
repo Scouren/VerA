@@ -113,9 +113,10 @@ bool needsFlattening(Language language, const Ast& ast, const TokenStream& token
 // and c.tokenPatches holds the patches. On an elaboration error the diagnostics are in
 // c.diags and nothing is replaced.
 void flatten(Compilation& c);
-// `vamsc --run` / a testbench executable: the testbench's `//! param` values as the top
-// module's parameter defaults (flatten() applies them itself; this, for a module alone,
-// whose array dimensions may depend on them).
+// The values that a testbench (`//! param`) or --param gives parameters of the top level become their defaults.
+// `only`: these parameters alone. The first name that is no parameter there, or "".
+std::string addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>* only = nullptr);
+// The same for a module alone (flatten() applies them all): those its array dimensions may depend on.
 void applyTestbenchOverrides(Compilation& c);
 // c.benchParams: the parameters the testbench of this run gives a value. Before the hierarchy is
 // elaborated, whose generate conditions may ask for it with $param_given (LRM 9.19).

@@ -1,0 +1,37 @@
+//@ args: --run
+// A value the testbench (`//! param`) or --param gives a parameter of the top module (LRM 6.3.3) holds in both halves of
+// a mixed-signal design, and for what depends on it: a range, a local parameter, an instance's parameter.
+//! param g = 2.5
+//! param W = 6
+//! solve
+//! print none
+//! time 0
+`include "disciplines.vams"
+module child(p);
+  inout p;
+  electrical p;
+  parameter integer N = 1;
+  reg [N-1:0] b;
+  initial begin
+    b = ~0;
+    $display("child: %b", b);
+  end
+  analog I(p) <+ V(p) * N;
+endmodule
+module param_both_halves(p);
+  inout p;
+  electrical p;
+  parameter integer W = 4;
+  parameter real g = 1.0;
+  localparam integer top = W - 1;
+  reg [top:0] a;
+  child #(.N(W / 2)) c(p);
+  initial begin
+    a = ~0;
+    $display("digital: %b %0d %g", a, W, g);
+  end
+  analog begin
+    I(p) <+ g * V(p);
+    $strobe("analog: %0d %g", W, g);
+  end
+endmodule

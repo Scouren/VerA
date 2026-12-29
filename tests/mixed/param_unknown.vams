@@ -1,0 +1,6 @@
+//@ args: --run --param Q=6
+//@ exit: 2
+module param_unknown;
+  parameter integer W = 4;
+  initial $display("%0d", W);
+endmodule

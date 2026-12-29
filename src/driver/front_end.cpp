@@ -110,8 +110,12 @@ bool flattenUnit(Compilation& c) {
   StageTimer t(c, Stage::Hier);
   hier::collectBenchParams(c);
   if (mixed::wantsSplit(c)) {
+    const std::string unknown = hier::addTestbenchOverrides(c);  // for both halves
     mixed::split(c);
-    if (mixed::digitalOnly(c)) return false;  // the digital simulator has checked it all
+    if (mixed::digitalOnly(c)) {  // the digital simulator has checked it all
+      if (!unknown.empty()) c.usageError = "the design has no parameter `" + unknown + "` at its top";
+      return false;
+    }
   } else {
     mixed::check(c);  // a design kept whole: the mixed-signal rules still apply
   }

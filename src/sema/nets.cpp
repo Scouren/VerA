@@ -319,11 +319,8 @@ uint32_t Analyzer::branchElement(NodeId ix, uint32_t array) {
   return made->second;
 }
 
-// The vector net of that name: a declared one, or an instance's vector port whose bits are
-// different nets of the flat module (hier::FlatBus).
-Analyzer::Buses::iterator Analyzer::findBus(uint32_t name) {
-  auto it = buses_.find(name);
-  if (it != buses_.end() || (!c_.flatBuses || c_.flatBuses->empty())) return it;
+// An instance's vector port whose bits are different nets of the flat module (hier::FlatBus), as a vector net.
+Analyzer::Buses::iterator Analyzer::makeBus(uint32_t name) {
   for (const hier::FlatBus& f : *c_.flatBuses) {
     if (f.name.v != name || f.module != m_.name) continue;
     Bus bus;

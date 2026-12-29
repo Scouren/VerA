@@ -192,6 +192,12 @@ constexpr ControlRule kControlRules[] = {
     {Builtin::Absdelta, 4, "enable", Range::Integer},
 };
 
+constexpr auto kHasControls = [] {  // by operator: kControlRules has a rule for it
+  std::array<bool, kNumBuiltins> has{};
+  for (const ControlRule& r : kControlRules) has[idx(r.op)] = true;
+  return has;
+}();
+
 // What a value outside the range is told; null: it is inside.
 const char* outside(Range range, double v) {
   switch (range) {
@@ -223,7 +229,7 @@ bool Analyzer::argMissing(const BuiltinCall& call, size_t arg, const std::string
 
 bool Analyzer::operatorArgsOk(const BuiltinCall& call) {
   bool ok = !call.omitted(0) || argMissing(call, 0, "expr", "");
-  for (const ControlRule& r : kControlRules)
+  for (const ControlRule& r : kHasControls[idx(call.b)] ? std::span(kControlRules) : std::span<const ControlRule>())
     if (const auto v = r.op == call.b ? constArg(call, r.arg) : std::nullopt)
       if (const char* fault = outside(r.range, *v)) ok = argError(call, r.arg, r.name, fault);
   auto needs = [&](size_t arg, const char* name, const char* why) {

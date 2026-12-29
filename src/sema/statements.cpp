@@ -201,8 +201,9 @@ HExprId Analyzer::branchTarget(NodeId n, Ctx& c) {
   for (uint32_t net : {m_.a(target), m_.b(target)}) {
     if (net == kNone32) continue;
     const HNet& hn = m_.nets[net];
+    if (!hn.isPort || hn.dir != PortDir::Input) continue;
     const InternPool::DisciplineKey dk = c_.pool.discipline(hn.discipline);
-    if (!hn.isPort || hn.dir != PortDir::Input || (dk.potential.valid() && dk.flow.valid())) continue;
+    if (dk.potential.valid() && dk.flow.valid()) continue;
     c_.diags.report(DiagId::SemaContribRule, span(n))
         .arg("`" + str(hn.name) + "` is an input port of signal-flow discipline `" + str(dk.name) + "` (LRM 1.3.4.1)")
         .note("a signal-flow input only reads its value; contribute to an output instead");

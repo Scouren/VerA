@@ -306,7 +306,12 @@ class Analyzer {
   void branchDecl(NodeId n, NodeId range);
   bool sameDiscipline(uint32_t pos, uint32_t neg, NodeId branch);
   uint32_t branchElement(NodeId ix, uint32_t array);
-  Buses::iterator findBus(uint32_t name);
+  // The vector net of that name; end(): none. Most modules have none.
+  Buses::iterator findBus(uint32_t name) {
+    const auto it = buses_.empty() ? buses_.end() : buses_.find(name);
+    return it != buses_.end() || !c_.flatBuses || c_.flatBuses->empty() ? it : makeBus(name);
+  }
+  Buses::iterator makeBus(uint32_t name);
   bool disciplineFollows(Symbol port);
   void busify(uint32_t net, HDim dim);
   void groundDecl(NodeId n);

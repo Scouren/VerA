@@ -50,8 +50,8 @@ A thread always finds the logic settled: of the orders that 11.4.2 allows, the o
 logic keeps from its last run is one property (`Plan::Keep`: nothing, while a selector is unknown, a latch, a list that leaves something
 out), and whoever wants its value outside its turn asks `Kernel::whenWanted`.
 
-The plan is off for a whole design with a VPI application, driver access of Verilog-AMS, SDF annotation or `$dumpports`. A `force` keeps
-only the parts it holds out of it, while it holds. `VAMSC_DIG_STATS=3` says so.
+The plan is off for a whole design with a VPI application, driver access of Verilog-AMS, SDF annotation or `$dumpports`. While a `force`
+or a procedural `assign` holds something, the component kernels below are not entered. `VAMSC_DIG_STATS=3` says so.
 
 ## Programs (`src/backend/digital_*`, `runtime/vams_dig*`)
 

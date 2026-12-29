@@ -141,6 +141,8 @@ class KernelEmitter {
   void phiInputs(uint32_t from, uint32_t to);
   void computeLiveness();
   void findNeededTangents();
+  bool loopHead(uint32_t k) const;  // whether an edge leads back to block k
+  void enterLoop();
   void backEdge(uint32_t k, uint32_t to);
   void fail(const std::string& why) {
     if (error.empty()) error = why;
@@ -554,6 +556,7 @@ class KernelEmitter {
   // Locals.
   LLVMValueRef status = nullptr, passes = nullptr;
   LLVMValueRef steps_ = nullptr;  // instructions run in loops (AmirMachine::stepLimit)
+  uint32_t loops_ = kNone32;      // of the body, once counted
   LLVMValueRef memory = nullptr;  // the body's variables
   std::vector<MemVar> mem_;
   // String variables that keep their value: their lengths (stringCells).

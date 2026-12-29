@@ -163,14 +163,14 @@ struct Unit {
     LLVMSetMetadata(br, LLVMGetMDKindIDInContext(c, "prof", 4),
                     LLVMMetadataAsValue(c, LLVMMDNodeInContext2(c, w.data(), w.size())));
   }
-  // The same address, in a register, from where LLVM does not know it.
-  LLVMValueRef opaque(LLVMBuilderRef at, LLVMValueRef pointer) const {
+  // The same address or integer, in a register, from where LLVM does not know it.
+  LLVMValueRef opaque(LLVMBuilderRef at, LLVMValueRef value) const {
     constexpr std::string_view constraints = "=r,0,~{dirflag},~{fpsr},~{flags}";  // x86 names what every asm changes
     const std::string_view kept = target.triple.starts_with("x86_64") ? constraints : constraints.substr(0, 4);
-    LLVMTypeRef arg = ptr, ty = LLVMFunctionType(ptr, &arg, 1, 0);
+    LLVMTypeRef arg = LLVMTypeOf(value), ty = LLVMFunctionType(arg, &arg, 1, 0);
     return LLVMBuildCall2(at, ty,
                           LLVMGetInlineAsm(ty, "", 0, kept.data(), kept.size(), 0, 0, LLVMInlineAsmDialectATT, 0),
-                          &pointer, 1, "");
+                          &value, 1, "");
   }
   // A table without addresses, laid out as the C structure that reads it (runtime/*.h): one constant of bytes. With an
   // LLVM constant per element LLVM takes twice as long over a design's tables; words of 64 bits are no better than bytes.

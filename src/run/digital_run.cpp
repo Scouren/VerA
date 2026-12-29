@@ -16,20 +16,21 @@ namespace vams {
 
 uint64_t dig::hashTables(Kernel& k) {
   std::vector<std::string> plusargs;
-  plusargs.swap(k.plusargs);   // the run's
+  plusargs.swap(k.plusargs);  // the run's
   const std::string bytes = writeImage(k, ProgramInfo{});
   plusargs.swap(k.plusargs);
   return hashString(bytes);
 }
 
-DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const SourceManager& sm, StringInterner& strings, const TokenValues& tokenValues,
+DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const SourceManager& sm,
+                                 StringInterner& strings, const TokenValues& tokenValues,
                                  const DigitalRunOptions& options, DiagSink& diags, std::string& out) {
   DigitalRunResult r;
   elab::Options eo;
   eo.top = options.top;
   eo.analogMath = options.analogMath;
   if (!dig::loadLibraryMap(options, eo, diags)) return r;
-  std::unique_ptr<dig::Sim> last;   // the run a reset ended
+  std::unique_ptr<dig::Sim> last;  // the run a reset ended
   for (;;) {
     size_t reported = diags.all().size();
     auto run = std::make_unique<dig::Sim>(ast, ts, sm, strings, tokenValues, options, diags, out, eo);
@@ -39,13 +40,18 @@ DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const So
       // The compiled bodies address the storage: it is laid out before an application can read a value (which
       // gives cells to what has none). They fit these tables or are left out.
       sim.allocateStorage();
-      if (dig::hashTables(sim) == options.programHash) sim.program = options.program;
-      else if (!last) std::fputs("warning: not the design the program was compiled from (does a system function of the application have another width?): it is interpreted\n", stderr);
+      if (dig::hashTables(sim) == options.programHash)
+        sim.program = options.program;
+      else if (!last)
+        std::fputs(
+            "warning: not the design the program was compiled from (does a system function of the application have "
+            "another width?): it is interpreted\n",
+            stderr);
     }
     if (sim.vpi && !options.elaborateOnly) sim.vpiEndOfCompile();
     if (!last && diags.hasErrors()) return r;
     r.elaborated = true;
-    if (last) {   // what the first elaboration found is reported once
+    if (last) {  // what the first elaboration found is reported once
       diags.truncate(reported);
       sim.continueFrom(*last);
       last.reset();
@@ -100,7 +106,8 @@ Options parseOptionsFor(const Options& options, const std::vector<std::string>& 
 }  // namespace
 
 Options digitalParseOptions(const Options& options) {
-  std::vector<std::string> library = dig::findLibraryFiles(options, [&](const std::vector<std::string>& in) { return parseOptionsFor(options, in); });
+  std::vector<std::string> library =
+      dig::findLibraryFiles(options, [&](const std::vector<std::string>& in) { return parseOptionsFor(options, in); });
   std::vector<std::string> inputs = options.inputs;
   inputs.insert(inputs.end(), library.begin(), library.end());
   Options one = parseOptionsFor(options, inputs);
@@ -136,7 +143,8 @@ bool loadVpiApplications(const Options& options, std::string& err) {
   return options.vpiSystf.empty() ? v.load(options.vpi, err) : v.declare(options.vpiSystf, err);
 }
 
-static int runDigitalOnThisStack(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal, const dig::vd_program* program, uint64_t programHash) {
+static int runDigitalOnThisStack(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal,
+                                 const dig::vd_program* program, uint64_t programHash) {
   Options one = digitalParseOptions(options);
   Compilation c(one);
   parseInput(c, nullptr);
@@ -151,7 +159,8 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
 
   DigitalRunOptions ro = digitalRunOptions(options, c.options);
   ro.program = program, ro.programHash = programHash;
-  if (ro.vpi && !loadVpiApplications(options, err)) return 1;   // the startup routines run before elaboration (IEEE 1364-2005 26.2.4)
+  if (ro.vpi && !loadVpiApplications(options, err))
+    return 1;  // the startup routines run before elaboration (IEEE 1364-2005 26.2.4)
   DigitalRunResult r = simulateDigital(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, out);
   std::fflush(stdout);
   renderCompilationDiagnostics(c, render, true, err);
@@ -162,7 +171,8 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
 
 // Recursive automatic functions and tasks recurse on the C++ stack (one interpreter frame
 // per call), so the run gets a stack of its own, large enough for Sim::kMaxCallDepth.
-int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal, const dig::vd_program* program, uint64_t programHash) {
+int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal,
+               const dig::vd_program* program, uint64_t programHash) {
   struct Job {
     const Options& options;
     std::string& out;
@@ -175,11 +185,14 @@ int runDigital(const Options& options, std::string& out, std::string& err, bool 
   pthread_attr_t attr;
   pthread_t thread;
   bool ok = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
-            pthread_create(&thread, &attr, [](void* p) -> void* {
-              Job& j = *static_cast<Job*>(p);
-              j.result = runDigitalOnThisStack(j.options, j.out, j.err, j.tty, j.program, j.programHash);
-              return nullptr;
-            }, &job) == 0;
+            pthread_create(
+                &thread, &attr,
+                [](void* p) -> void* {
+                  Job& j = *static_cast<Job*>(p);
+                  j.result = runDigitalOnThisStack(j.options, j.out, j.err, j.tty, j.program, j.programHash);
+                  return nullptr;
+                },
+                &job) == 0;
   pthread_attr_destroy(&attr);
   if (!ok) return runDigitalOnThisStack(options, out, err, stderrIsTerminal, program, programHash);
   pthread_join(thread, nullptr);

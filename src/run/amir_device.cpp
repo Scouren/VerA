@@ -16,11 +16,23 @@
 namespace vams {
 
 AmirDevice::AmirDevice(const Compilation& c, size_t module)
-    : c_(c), hir_(c.hir.modules[module]), amir_(c.amir.modules[module]), machine_(amir_, c.strings), name_(c.strings.str(hir_.name)) {
-  auto str = [&](Symbol s) { return std::string(c_.strings.str(s)); };
-  auto netName = [&](uint32_t n) { return n == kNone32 ? std::string() : str(amir_.nets[n]); };
-  auto shown = [&](uint32_t n) { return n == kNone32 ? std::string("gnd") : str(amir_.nets[n]); };
-  auto discipline = [&](uint32_t n) -> InternId { return n != kNone32 && n < hir_.nets.size() ? hir_.nets[n].discipline : InternId(); };
+    : c_(c),
+      hir_(c.hir.modules[module]),
+      amir_(c.amir.modules[module]),
+      machine_(amir_, c.strings),
+      name_(c.strings.str(hir_.name)) {
+  auto str = [&](Symbol s) {
+    return std::string(c_.strings.str(s));
+  };
+  auto netName = [&](uint32_t n) {
+    return n == kNone32 ? std::string() : str(amir_.nets[n]);
+  };
+  auto shown = [&](uint32_t n) {
+    return n == kNone32 ? std::string("gnd") : str(amir_.nets[n]);
+  };
+  auto discipline = [&](uint32_t n) -> InternId {
+    return n != kNone32 && n < hir_.nets.size() ? hir_.nets[n].discipline : InternId();
+  };
   auto natureAbstol = [&](InternId nature, double fallback) {
     if (!nature.valid()) return fallback;
     InternId a = c_.pool.nature(nature).abstol;
@@ -33,8 +45,9 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     InternId d = discipline(n);
     u.abstol = natureAbstol(d.valid() ? c_.pool.discipline(d).potential : InternId(), 1e-6);
     // A flow-only signal-flow net (LRM 3.6.2.2) has no potential and no balance of flows: nothing to solve.
-    if (d.valid() && !c_.pool.discipline(d).potential.valid() && c_.pool.discipline(d).flow.valid()) u.abstol = INFINITY;
-    if (n < hir_.nets.size() && hir_.nets[n].hasNodeset) {   // LRM 3.6.3.2
+    if (d.valid() && !c_.pool.discipline(d).potential.valid() && c_.pool.discipline(d).flow.valid())
+      u.abstol = INFINITY;
+    if (n < hir_.nets.size() && hir_.nets[n].hasNodeset) {  // LRM 3.6.3.2
       u.hasNodeset = true;
       u.nodeset = hir_.nets[n].nodeset;
     }
@@ -46,7 +59,7 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     u.name = "I(" + shown(f.pos) + (f.neg == kNone32 ? "" : "," + shown(f.neg)) + ")";
     u.pos = netName(f.pos);
     u.neg = netName(f.neg);
-    if (f.port) {   // I(<p>): the runner finds it by "<p>"
+    if (f.port) {  // I(<p>): the runner finds it by "<p>"
       u.name = "I(<" + shown(f.pos) + ">)";
       u.pos = "<" + netName(f.pos) + ">";
     }
@@ -70,7 +83,8 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
   for (const hier::NetSegments& ns : c_.netSegments)
     if (ns.module == name_) segments.emplace(ns.net, &ns);
   auto segmentMin = [&](std::string_view net, bool potential, double& tol) {
-    for (size_t end = net.size(); end != std::string_view::npos && end != 0; end = net.rfind('[', end - 1))   // the net, and the vector it is a bit of
+    for (size_t end = net.size(); end != std::string_view::npos && end != 0;
+         end = net.rfind('[', end - 1))  // the net, and the vector it is a bit of
       for (auto [at, last] = segments.equal_range(net.substr(0, end)); at != last; ++at)
         for (Symbol d : at->second->disciplines)
           if (double t = discAbstol(d, potential); std::isfinite(t)) tol = std::min(tol, t);
@@ -87,7 +101,7 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
   // ddt$k (LRM 4.5.3: "The absolute tolerance ... applies to the output of the ddt
   // operator"): a ddt() whose value is not a term of a contribution is an unknown of the
   // device's equations as a host sees them; numbered in source order, an inlined function's site once.
-  std::vector<std::pair<uint32_t, const AmirModule::DdtSite*>> sites;   // by the call's first token
+  std::vector<std::pair<uint32_t, const AmirModule::DdtSite*>> sites;  // by the call's first token
   for (const AmirModule::DdtSite& s : amir_.ddts)
     if (s.unknown) sites.emplace_back(s.node ? c_.ast.firstToken(NodeId(s.node)) : 0, &s);
   std::ranges::stable_sort(sites, {}, [](const auto& s) { return std::pair(s.first, s.second->node); });
@@ -96,14 +110,18 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
   for (const HParam& hp : hir_.params) {
     DeviceParam p;
     p.name = str(hp.name);
-    p.type = hp.type == Type::Integer || hp.type == Type::Long ? DeviceParam::Integer : hp.type == Type::String ? DeviceParam::String : DeviceParam::Real;
-    if (hp.value.type == Type::String) p.defaultText = p.text = str(hp.value.s);
-    else if (hp.value.isNumeric()) p.defaultValue = p.value = hp.value.asReal();
+    p.type = hp.type == Type::Integer || hp.type == Type::Long ? DeviceParam::Integer
+             : hp.type == Type::String                         ? DeviceParam::String
+                                                               : DeviceParam::Real;
+    if (hp.value.type == Type::String)
+      p.defaultText = p.text = str(hp.value.s);
+    else if (hp.value.isNumeric())
+      p.defaultValue = p.value = hp.value.asReal();
     params_.push_back(std::move(p));
   }
   machine_.paramText.assign(params_.size(), std::string());
   for (size_t i = 0; i < params_.size(); ++i) machine_.paramText[i] = params_[i].text;
-  for (const HAlias& al : hir_.aliases) {   // after the parameters: their indices stay those of hir_.params
+  for (const HAlias& al : hir_.aliases) {  // after the parameters: their indices stay those of hir_.params
     DeviceParam p;
     p.name = str(al.name);
     p.aliasOf = al.param != kNone32 ? str(hir_.params[al.param].name) : str(al.system);
@@ -117,13 +135,19 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
 // nature a ddt() is contributed to, by itself, as a term or a choice, or times a factor that the default card gives.
 void AmirDevice::findChargeSites() {
   const auto& insts = amir_.body.insts;
-  std::vector<double> known(insts.size(), NAN);   // the values that follow from the default card alone
+  std::vector<double> known(insts.size(), NAN);  // the values that follow from the default card alone
   for (size_t i = 0; i < insts.size(); ++i) {
     const ir::Inst& in = insts[i];
-    auto of = [&](uint32_t v) { return v < i ? known[v] : NAN; };
+    auto of = [&](uint32_t v) {
+      return v < i ? known[v] : NAN;
+    };
     switch (static_cast<AOp>(in.op)) {
-      case AOp::Const: if (in.type != Type::String && in.type != Type::Long) known[i] = amir_.consts[in.a]; break;
-      case AOp::Param: if (in.type != Type::String && in.type != Type::Long) known[i] = amir_.paramDefaults[in.a]; break;
+      case AOp::Const:
+        if (in.type != Type::String && in.type != Type::Long) known[i] = amir_.consts[in.a];
+        break;
+      case AOp::Param:
+        if (in.type != Type::String && in.type != Type::Long) known[i] = amir_.paramDefaults[in.a];
+        break;
       case AOp::Neg: known[i] = -of(in.a); break;
       case AOp::Add: known[i] = of(in.a) + of(in.b); break;
       case AOp::Sub: known[i] = of(in.a) - of(in.b); break;
@@ -133,20 +157,24 @@ void AmirDevice::findChargeSites() {
       default: break;
     }
   }
-  std::vector<double> tolerance(insts.size(), 0.0);   // of the value, where it reaches a contribution; 0: it does not
+  std::vector<double> tolerance(insts.size(), 0.0);  // of the value, where it reaches a contribution; 0: it does not
   for (size_t i = insts.size(); i-- > 0;) {
     const ir::Inst& in = insts[i];
     auto reaches = [&](uint32_t v, double tol) {
       if (v < i && tol > 0.0 && (tolerance[v] == 0.0 || tol < tolerance[v])) tolerance[v] = tol;
     };
-    auto flowAbstol = [&](uint32_t pos, uint32_t neg, bool potential) {   // of the branch's discipline
+    auto flowAbstol = [&](uint32_t pos, uint32_t neg, bool potential) {  // of the branch's discipline
       const uint32_t n = pos != kNone32 ? pos : neg;
       const InternId d = n < hir_.nets.size() ? hir_.nets[n].discipline : InternId();
-      const InternId nature = !d.valid() ? InternId() : potential ? c_.pool.discipline(d).potential : c_.pool.discipline(d).flow;
+      const InternId nature = !d.valid()  ? InternId()
+                              : potential ? c_.pool.discipline(d).potential
+                                          : c_.pool.discipline(d).flow;
       const InternId a = nature.valid() ? c_.pool.nature(nature).abstol : InternId();
       return a.valid() ? c_.pool.value(a).asReal() : potential ? 1e-6 : 1e-12;
     };
-    auto over = [&](double tol, uint32_t factor) { return std::isnan(known[factor]) || known[factor] == 0.0 ? tol : tol / std::fabs(known[factor]); };
+    auto over = [&](double tol, uint32_t factor) {
+      return std::isnan(known[factor]) || known[factor] == 0.0 ? tol : tol / std::fabs(known[factor]);
+    };
     switch (static_cast<AOp>(in.op)) {
       case AOp::ContribFlow: reaches(in.c, flowAbstol(in.a, in.b, false)); break;
       case AOp::ContribPotential: reaches(in.c, flowAbstol(in.a, in.b, true)); break;
@@ -165,17 +193,24 @@ void AmirDevice::findChargeSites() {
     const ir::Inst& in = insts[i];
     if (static_cast<AOp>(in.op) == AOp::Ddt) {
       ChargeSite s{ChargeSite::Charge, in.b, tolerance[i]};
-      if (const auto at = std::ranges::lower_bound(amir_.ddts, in.b, {}, &AmirModule::DdtSite::state); at != amir_.ddts.end() && at->state == in.b && !std::isnan(at->abstol)) s.abstol = at->abstol;
+      if (const auto at = std::ranges::lower_bound(amir_.ddts, in.b, {}, &AmirModule::DdtSite::state);
+          at != amir_.ddts.end() && at->state == in.b && !std::isnan(at->abstol))
+        s.abstol = at->abstol;
       sites_.push_back(s);
-    } else if (static_cast<AOp>(in.op) == AOp::CallOp && (static_cast<Builtin>(in.a) == Builtin::Idt || static_cast<Builtin>(in.a) == Builtin::Idtmod)) {
+    } else if (static_cast<AOp>(in.op) == AOp::CallOp &&
+               (static_cast<Builtin>(in.a) == Builtin::Idt || static_cast<Builtin>(in.a) == Builtin::Idtmod)) {
       ChargeSite s{ChargeSite::Integral, in.c, tolerance[i]};
-      const uint32_t which = static_cast<Builtin>(in.a) == Builtin::Idt ? 3 : 4;   // idt(x, ic, assert, abstol), idtmod(x, ic, modulus, offset, abstol)
+      const uint32_t which = static_cast<Builtin>(in.a) == Builtin::Idt
+                                 ? 3
+                                 : 4;  // idt(x, ic, assert, abstol), idtmod(x, ic, modulus, offset, abstol)
       uint32_t cell = in.b;
       for (uint32_t k = 0; k < which && cell != kNone32; ++k) cell = insts[cell].b;
       if (cell != kNone32)
         if (const ir::Inst& a = insts[insts[cell].a]; !(insts[cell].c & argclass::kNull)) {
-          if (static_cast<AOp>(a.op) == AOp::Const) s.abstol = amir_.consts[a.a];
-          else if (static_cast<AOp>(a.op) == AOp::Param) s.abstol = amir_.paramDefaults[a.a];
+          if (static_cast<AOp>(a.op) == AOp::Const)
+            s.abstol = amir_.consts[a.a];
+          else if (static_cast<AOp>(a.op) == AOp::Param)
+            s.abstol = amir_.paramDefaults[a.a];
         }
       sites_.push_back(s);
     } else if (static_cast<AOp>(in.op) == AOp::CallOp) {
@@ -191,7 +226,10 @@ void AmirDevice::findChargeSites() {
   }
   std::ranges::sort(sites_, {}, [](const ChargeSite& s) { return std::pair(s.kind, s.state); });
   // A site inlined twice is one site of the state's number.
-  sites_.erase(std::unique(sites_.begin(), sites_.end(), [](const ChargeSite& a, const ChargeSite& b) { return a.kind == b.kind && a.state == b.state; }), sites_.end());
+  sites_.erase(
+      std::unique(sites_.begin(), sites_.end(),
+                  [](const ChargeSite& a, const ChargeSite& b) { return a.kind == b.kind && a.state == b.state; }),
+      sites_.end());
 }
 
 // Dependent defaults are evaluated again with the overrides in place; ranges are checked.
@@ -199,30 +237,37 @@ void AmirDevice::findChargeSites() {
 // same code a compiled model runs: the given values, the defaults that depend on earlier
 // parameters evaluated again, the ranges checked.
 bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& report) {
-  auto str = [&](Symbol s) { return std::string(c_.strings.str(s)); };
+  auto str = [&](Symbol s) {
+    return std::string(c_.strings.str(s));
+  };
   const size_t n = hir_.params.size();
   std::vector<double> in(n, 0.0);
   std::vector<std::string> textIn(n);
   std::vector<uint8_t> given(n, 0);
   machine_.mfactor = 1.0;
-  machine_.analogInitialPending = true;   // a new card runs the analog initial blocks again (LRM 5.2.1)
+  machine_.analogInitialPending = true;  // a new card runs the analog initial blocks again (LRM 5.2.1)
   for (const ParamSetting& setting : settings)
-    if (setting.name == "$mfactor") machine_.mfactor = setting.value;   // through `aliasparam m = $mfactor`
+    if (setting.name == "$mfactor") machine_.mfactor = setting.value;  // through `aliasparam m = $mfactor`
   for (const ParamSetting& setting : settings)
     for (size_t i = 0; i < n; ++i) {
       const HParam& hp = hir_.params[i];
       if (c_.strings.str(hp.name) != setting.name) continue;
       if (setting.isString != (hp.type == Type::String)) {
-        report += "error: parameter `" + setting.name + "` takes " + (hp.type == Type::String ? "a string" : "a number") + "\n";
+        report += "error: parameter `" + setting.name + "` takes " +
+                  (hp.type == Type::String ? "a string" : "a number") + "\n";
         return false;
       }
       given[i] = 1;
-      if (hp.type == Type::String) textIn[i] = setting.text;
-      else if (hp.type == Type::Long) in[i] = longSlot(realToInt64(setting.value));   // a 64-bit parameter: its bits (Type::Long)
-      else if (hp.type == Type::Integer)   // a whole number keeps its low 32 bits; a fraction is rounded, saturating
-        in[i] = static_cast<double>(setting.value == std::trunc(setting.value) && std::fabs(setting.value) < 9.2e18 ? wrapInt32(static_cast<int64_t>(setting.value))
-                                                                                                                  : realToInt32(setting.value));
-      else in[i] = setting.value;
+      if (hp.type == Type::String)
+        textIn[i] = setting.text;
+      else if (hp.type == Type::Long)
+        in[i] = longSlot(realToInt64(setting.value));  // a 64-bit parameter: its bits (Type::Long)
+      else if (hp.type == Type::Integer)  // a whole number keeps its low 32 bits; a fraction is rounded, saturating
+        in[i] = static_cast<double>(setting.value == std::trunc(setting.value) && std::fabs(setting.value) < 9.2e18
+                                        ? wrapInt32(static_cast<int64_t>(setting.value))
+                                        : realToInt32(setting.value));
+      else
+        in[i] = setting.value;
       break;
     }
   machine_.params = amir_.paramDefaults;
@@ -252,17 +297,23 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
     }
     for (uint32_t i : sm.paramRangeFailures) {
       const HParam& hp = hir_.params[i];
-      std::string shown = hp.type == Type::String ? "\"" + (i < sm.paramText.size() ? sm.paramText[i] : std::string()) + "\""
-                          : hp.type == Type::Long ? std::to_string(longOf(sm.params[i]))
-                          : formatConst(hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(sm.params[i])) : ConstValue::real(sm.params[i]), c_.strings);
-      report += "error[VA0403]: value " + shown + " of parameter `" + str(hp.name) + "` is outside its declared range " + formatRanges(hp, c_.strings) + "\n";
+      std::string shown =
+          hp.type == Type::String ? "\"" + (i < sm.paramText.size() ? sm.paramText[i] : std::string()) + "\""
+          : hp.type == Type::Long
+              ? std::to_string(longOf(sm.params[i]))
+              : formatConst(hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(sm.params[i]))
+                                                     : ConstValue::real(sm.params[i]),
+                            c_.strings);
+      report += "error[VA0403]: value " + shown + " of parameter `" + str(hp.name) +
+                "` is outside its declared range " + formatRanges(hp, c_.strings) + "\n";
     }
     if (!sm.paramRangeFailures.empty()) return false;
     machine_.params = sm.params;
     machine_.paramText = sm.paramText;
   }
   for (size_t i = 0; i < params_.size() && i < n; ++i) {
-    params_[i].value = hir_.params[i].type == Type::Long ? static_cast<double>(longOf(machine_.params[i])) : machine_.params[i];
+    params_[i].value =
+        hir_.params[i].type == Type::Long ? static_cast<double>(longOf(machine_.params[i])) : machine_.params[i];
     params_[i].text = machine_.paramText[i];
     params_[i].given = machine_.paramGiven[i] != 0;
   }
@@ -273,15 +324,17 @@ void AmirDevice::setSimParams(std::span<const SimParam> table) {
   vams_ctx* ctx = &machine_.context();
   vams_ctx_clear_simparams(ctx);
   for (const SimParam& sp : table) {
-    if (sp.isString) vams_ctx_set_simparam_str(ctx, str(sp.name), str(sp.text));
-    else vams_ctx_set_simparam(ctx, str(sp.name), sp.value);
+    if (sp.isString)
+      vams_ctx_set_simparam_str(ctx, str(sp.name), str(sp.text));
+    else
+      vams_ctx_set_simparam(ctx, str(sp.name), sp.value);
   }
 }
 
 void AmirDevice::eval(const DevicePoint& point, DeviceResult& result) {
   MachinePoint p;
   static_cast<DevicePoint&>(p) = point;
-  static_cast<DeviceResult&>(scratch_) = std::move(result);   // reuse the caller's buffers
+  static_cast<DeviceResult&>(scratch_) = std::move(result);  // reuse the caller's buffers
   machine_.eval(p, scratch_);
   result = std::move(static_cast<DeviceResult&>(scratch_));
 }
@@ -303,7 +356,7 @@ bool AmirDevice::noise(const DevicePoint& point, std::vector<NoiseGen>& out, std
     machine_.noiseProbe = kNone32;
     return r.failure.empty();
   };
-  auto sums = [&](const MachineResult& r) {   // per key
+  auto sums = [&](const MachineResult& r) {  // per key
     std::vector<double> list(noise.keys.size(), 0.0);
     for (const MachineResult::Contribution& c : r.contributions)
       if (const uint32_t k = noise.keyOf[c.inst]; k != kNone32) list[k] += c.value;
@@ -328,8 +381,13 @@ bool AmirDevice::noise(const DevicePoint& point, std::vector<NoiseGen>& out, std
     const ir::Inst& site = insts[noise.sources[gen.source]];
     std::vector<uint32_t> cells;
     for (uint32_t cl = site.b; cl != kNone32 && cl < insts.size(); cl = insts[cl].b) cells.push_back(cl);
-    auto num = [&](size_t a) { return a < cells.size() && cells[a] < r.values.size() ? r.values[cells[a]] : 0.0; };
-    auto text = [&](size_t a) { return a < cells.size() && cells[a] < r.values.size() ? std::string(machine_.stringValue(r.values[cells[a]])) : std::string(); };
+    auto num = [&](size_t a) {
+      return a < cells.size() && cells[a] < r.values.size() ? r.values[cells[a]] : 0.0;
+    };
+    auto text = [&](size_t a) {
+      return a < cells.size() && cells[a] < r.values.size() ? std::string(machine_.stringValue(r.values[cells[a]]))
+                                                            : std::string();
+    };
     Builtin b = static_cast<Builtin>(site.a);
     NoiseGen g;
     g.coeff = probed[gen.source][gen.key] - zero[gen.key];
@@ -337,7 +395,7 @@ bool AmirDevice::noise(const DevicePoint& point, std::vector<NoiseGen>& out, std
     g.row = gen.row;
     g.col = gen.col;
     g.source = gen.source;
-    if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog) {   // (name, file | f0, p0, f1, p1, ...)
+    if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog) {  // (name, file | f0, p0, f1, p1, ...)
       g.kind = "table";
       g.name = text(0);
       g.logTable = b == Builtin::NoiseTableLog;
@@ -350,12 +408,12 @@ bool AmirDevice::noise(const DevicePoint& point, std::vector<NoiseGen>& out, std
       std::ranges::sort(points, {}, &std::pair<double, double>::first);
       for (auto& pt : points) pt.second *= c2;
       g.points = std::move(points);
-    } else if (b == Builtin::FlickerNoise) {   // (power, exponent [, name])
+    } else if (b == Builtin::FlickerNoise) {  // (power, exponent [, name])
       g.kind = "flicker";
       g.flicker = c2 * num(0);
       g.ef = num(1);
       g.name = cells.size() > 2 ? text(2) : std::string();
-    } else {   // (power [, name])
+    } else {  // (power [, name])
       g.kind = "thermal";
       g.white = c2 * num(0);
       g.name = cells.size() > 1 ? text(1) : std::string();
@@ -366,7 +424,9 @@ bool AmirDevice::noise(const DevicePoint& point, std::vector<NoiseGen>& out, std
 }
 
 bool AmirDevice::callsLimit() const {
-  return std::ranges::any_of(amir_.body.insts, [](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit; });
+  return std::ranges::any_of(amir_.body.insts, [](const ir::Inst& in) {
+    return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit;
+  });
 }
 
 bool AmirDevice::abstolOf(std::string_view name, double& out) const {

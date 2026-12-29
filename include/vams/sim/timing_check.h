@@ -51,10 +51,10 @@ struct TimingCheckSpec {
   TimingCheckKind kind = TimingCheckKind::Setup;
   EdgeSet refEdges = kAnyEdge, dataEdges = kAnyEdge;
   uint64_t limit = 0;  // $setuphold: setup limit, $recrem: recovery limit, $fullskew: reference-first limit
-  // $setuphold: hold limit, $recrem: removal limit, $fullskew: data-first limit, $nochange: end offset
+  // $setuphold: hold limit, $recrem: removal limit, $fullskew: data-first limit
   uint64_t limit2 = 0;
   uint64_t threshold = 0;                         // $width
-  uint64_t startOffset = 0;                       // $nochange
+  int64_t startOffset = 0, endOffset = 0;         // $nochange: a positive one extends the window (15.3.6)
   bool eventBased = false, remainActive = false;  // $timeskew, $fullskew
   // $setuphold / $recrem whose window was shifted to end or start at the reference (15.5.1): simultaneous events are
   // outside it
@@ -90,6 +90,7 @@ class TimingCheck {
   bool inWindow_ = false;
   uint64_t windowStart_ = 0, windowEnd_ = 0;
   bool windowEndSet_ = false;
+  uint64_t firstData_ = kNever;  // the first data event inside the open window
   // $width: the stamp is consumed by its pulse's end
   bool widthOpen_ = false;
 };

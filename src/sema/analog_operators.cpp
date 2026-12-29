@@ -358,20 +358,28 @@ bool Analyzer::rootsOk(const BuiltinCall& call, size_t arg, const char* name) {
   return ok;
 }
 
-// Whether the filter has a pole at s = 0 or z = 1: no finite gain in DC. True where a coefficient depends on more
-// than constants and parameters; a parameter counts with the value it has here.
+// Whether the filter can have a pole at s = 0 or z = 1: no finite gain in DC. What depends on more than constants can
+// be anything: a card may move a pole there.
 bool Analyzer::poleAtDc(const BuiltinCall& call) {
-  const auto v = constValues((*call.vectors)[1].elems);
-  if (!std::ranges::all_of(v, [](const auto& x) { return x.has_value(); })) return true;
+  const ScratchVec<HExprId>& e = (*call.vectors)[1].elems;
+  ScratchVec<std::optional<double>> v = constValues(e);
+  for (size_t k = 0; k < v.size(); ++k)
+    if (usesParam(e[k])) v[k].reset();
   const bool z = isZiFilter(call.b);
+  const auto canBe = [](const std::optional<double>& x, double value) {
+    return !x || *x == value;
+  };
   if (polesAsRoots(call.b)) {
     for (size_t k = 0; k + 1 < v.size(); k += 2)
-      if (*v[k] == (z ? 1.0 : 0.0) && *v[k + 1] == 0.0) return true;
+      if (canBe(v[k], z ? 1.0 : 0.0) && canBe(v[k + 1], 0.0)) return true;
     return false;
   }
-  if (!z) return *v[0] == 0.0;
+  if (!z) return canBe(v[0], 0.0);
   double sum = 0.0, size = 0.0;
-  for (const auto& x : v) sum += *x, size += std::fabs(*x);
+  for (const auto& x : v) {
+    if (!x) return true;
+    sum += *x, size += std::fabs(*x);
+  }
   return sim::isRoundingOf(sum, size);
 }
 

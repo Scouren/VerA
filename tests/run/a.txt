@@ -1,5 +1,0 @@
-hello 42
-abc
-12 0x1f -7 3.5e1
-zx01 101
-last+

@@ -12,7 +12,7 @@
 
 namespace vams::dig {
 
-struct ProgramStore {   // what a ProgramKernel's Kernel refers to (constructed first)
+struct ProgramStore {  // what a ProgramKernel's Kernel refers to (constructed first)
   elab::Design designStore;
   StringInterner stringStore;
   std::string outStore;
@@ -28,13 +28,14 @@ struct ProgramKernel final : ProgramStore, Kernel {
   };
   DiagList ownDiags;
   DiagList* diagList = &ownDiags;
-  void reportElaboration();   // a run of a mixed design's digital half starts with its elaboration's diagnostics
+  void reportElaboration();  // a run of a mixed design's digital half starts with its elaboration's diagnostics
 
   void report(Severity s, uint32_t node, const std::string& what) override;
   void reportNoProgress(uint32_t node) override;
   bool isStringLiteral(uint32_t node) override { return info.stringLiterals.count(node) != 0; }
   std::string nodeText(uint32_t node) override;
-  std::string scopeText(uint32_t scope) override { return nodeText(scopes[scope].defNode); }   // recorded for the scopes a `$list` may show
+  // recorded for the scopes a `$list` may show
+  std::string scopeText(uint32_t scope) override { return nodeText(scopes[scope].defNode); }
   bool printtimescaleName(uint32_t scope, uint32_t node, uint32_t& found, std::string& name) override;
   bool ensureCompiled(uint32_t routine, uint32_t node) override;
 

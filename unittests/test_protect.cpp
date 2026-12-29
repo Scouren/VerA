@@ -56,7 +56,8 @@ std::string hexEncode(std::string_view bytes) {
   return out;
 }
 
-// CBC with the padding cbcDecrypt expects, over the library's block cipher: one key, or E(k1) D(k2) E(k3) (16 bytes: k3 = k1).
+// CBC with the padding cbcDecrypt expects, over the library's block cipher: one key, or E(k1) D(k2) E(k3) (16 bytes: k3
+// = k1).
 std::string cbcEncrypt(std::string_view key, std::string_view iv, std::string_view plain) {
   std::vector<Des> keys;
   for (size_t at = 0; at + 8 <= key.size(); at += 8)
@@ -66,9 +67,8 @@ std::string cbcEncrypt(std::string_view key, std::string_view iv, std::string_vi
     for (char c : b) v = v << 8 | static_cast<uint8_t>(c);
     return v;
   };
-  std::string data(plain),
-      out(iv.size() == 8 ? 0 : 8,
-          '\0');  // no IV given: a zero block goes first (the reader takes the first block as the IV)
+  // no IV given: a zero block goes first (the reader takes the first block as the IV)
+  std::string data(plain), out(iv.size() == 8 ? 0 : 8, '\0');
   data.append(8 - data.size() % 8, static_cast<char>(8 - data.size() % 8));
   uint64_t chain = iv.size() == 8 ? word(iv) : 0;
   for (size_t at = 0; at < data.size(); at += 8) {
@@ -121,8 +121,8 @@ TEST(protect_uuencode_round_trip) {
 TEST(protect_quoted_printable_rfc2045) {
   CHECK(quotedPrintableDecode("a=3Db") == std::optional<std::string>("a=b"));
   CHECK(quotedPrintableDecode("soft=\nbreak") == std::optional<std::string>("softbreak"));
-  CHECK(quotedPrintableDecode("line  \nnext") ==
-        std::optional<std::string>("line\nnext"));  // trailing blanks are not data
+  // trailing blanks are not data
+  CHECK(quotedPrintableDecode("line  \nnext") == std::optional<std::string>("line\nnext"));
   CHECK(quotedPrintableDecode("x=20\ny") == std::optional<std::string>("x \ny"));
   CHECK(!quotedPrintableDecode("bad=G1"));
 }

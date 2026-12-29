@@ -68,8 +68,8 @@ TEST(item_ids_do_not_depend_on_position) {
   CHECK_EQ(idOf(*a, "x"), idOf(*b, "x"));
   CHECK_EQ(idOf(*a, "y"), idOf(*b, "y"));
   CHECK(idOf(*a, "x") != idOf(*a, "y"));
-  CHECK_EQ(a->items.sigOf(idOf(*a, "x"))->hash,
-           b->items.sigOf(idOf(*b, "x"))->hash);  // a body edit keeps the signature
+  // a body edit keeps the signature
+  CHECK_EQ(a->items.sigOf(idOf(*a, "x"))->hash, b->items.sigOf(idOf(*b, "x"))->hash);
 }
 
 TEST(sema_resolves_and_types) {

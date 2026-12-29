@@ -17,6 +17,7 @@
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
 #include "vams/sim/dist.h"
+#include "vams/sim/format.h"
 #include "vams/sim/logic_format.h"
 
 namespace vams::elab {
@@ -536,6 +537,11 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
       }
       if (p.specparam && ast.mainToken(NodeId(p.node)) > ast.firstToken(NodeId(node)) && scopes[found].kind == ScopeKind::Module)
         err(DiagId::DigParamRule, node).arg(nameText).arg("a specify parameter is declared before it is referenced (IEEE 1364-2005 4.10.3)");
+      if (p.fromSimulator) {
+        err(DiagId::ConstNotConstant, node).arg("the parameter `" + std::string(nameText) + "`, whose value comes from `$simparam`,");
+        return errorExpr(node);
+      }
+      if (comps.size() > used && !paramDimensions(ent.id).empty()) return bindParamElement(scope, ent.id, std::span(comps).subspan(used), node);
       uint32_t c;
       if (p.isReal) c = addRealConst(p.real, node);
       else c = addConst(p.value, p.isSigned, node, static_cast<uint8_t>(p.isString ? EF_String : 0));
@@ -780,6 +786,7 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
       }
     return addRealConst(v, node);
   }
+  if (elabOptions.analogMath && (name == "$param_given" || name == "$port_connected")) return bindHierarchyDetection(scope, node, name);
   // Verilog-AMS 9.13: $arandom and $rdist_* with a constant seed (a paramset statement, a
   // parameter value): the first draw of the call's own seed; the type string ("global",
   // "instance") selects no other stream for one trial (LRM 9.13.1, 9.13.2).
@@ -854,6 +861,7 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
   }
   if (id == kNone32) {
     if (sysTaskId(name) != kNone32) err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression");
+    else if (elabOptions.analogMath && findBuiltin(name) != kNone32) err(DiagId::ConstNotConstant, node).arg("system function `" + std::string(name) + "`");   // of the analog context
     else errTok(DiagId::SemaUnknownFunction, nameTok).arg(name).label("not a system function this simulator knows").help("the function of a VPI application is known with --vpi=<lib.so>");
     return errorExpr(node);
   }
@@ -1192,7 +1200,7 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
   }
 }
 
-std::string Elaborator::unescape(std::string_view literal) const { return unescapeVerilogString(literal); }
+std::string Elaborator::unescape(std::string_view literal) const { return unescapeString(literal); }
 
 // ---- constant expressions ----------------------------------------------------------------------------------
 bool Elaborator::constValue(uint32_t scope, uint32_t node, Value& out, bool quietly, bool* isSigned, bool* isString, uint32_t ctxWidth) {

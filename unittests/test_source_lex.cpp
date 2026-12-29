@@ -65,8 +65,8 @@ TEST(every_keyword_is_found_by_the_perfect_hash) {
     const TokenInfo& ti = kTokenInfo[i];
     if (ti.cls != TokenClass::Keyword) continue;
     CHECK(keywordOrIdentifier(ti.spelling) == static_cast<TokenKind>(i));
-    CHECK(keywordOrIdentifier(std::string(ti.spelling) + "_q") ==
-          TokenKind::Identifier);  // not "x": casex is a keyword
+    // not "x": casex is a keyword
+    CHECK(keywordOrIdentifier(std::string(ti.spelling) + "_q") == TokenKind::Identifier);
   }
 }
 

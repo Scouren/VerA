@@ -114,6 +114,10 @@ bool ParamsetElab::inRange(uint32_t scope, const Param& p) {
   // any, and inside no `exclude`.
   uint32_t spec = ast.rhs(NodeId(p.node));
   if (spec == 0) return true;
+  if (p.fromSimulator) {   // which paramset applies is decided before the run (LRM 6.4.2)
+    err(DiagId::ConstNotConstant, p.node).arg("the parameter `" + std::string(symText(p.name)) + "`, whose range selects among paramsets and whose value comes from `$simparam`,");
+    return false;
+  }
   std::vector<uint32_t> clauses;
   if (kind(spec) == NodeKind::ParamSpec) clauses.assign(ast.list(NodeId(spec)).begin(), ast.list(NodeId(spec)).end());
   else clauses.push_back(spec);
@@ -472,7 +476,6 @@ bool ParamsetElab::externalInstance(uint32_t scope, uint32_t node) {
     }
     std::span<const uint32_t> conns = ast.list(NodeId(b));
     auto made = [&](uint32_t child, const std::vector<uint32_t>& chain) {
-      scopes[child].instNode = b;
       scopes[child].instanceOf = node;
       addItem(Item::ModuleInstance, scope, b, child);
       paramsetChain[child] = chain;

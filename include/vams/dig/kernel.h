@@ -571,7 +571,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 11;
+  constexpr uint64_t kVersion = 12;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_say)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -720,6 +720,7 @@ struct Kernel : elab::ExprEval {
   void (*verifier)(const Kernel&) = nullptr;   // --verify-each: looks at the design and the plan (verify.cpp)
   struct PlanRun {
     std::vector<uint64_t> dirty, armed;           // per unit of the sweep, a bit
+    bool kept = false;                            // Kernel::keepShort: one unit at a time, by `armed`
     std::vector<uint8_t> ran;                     // per unit: an `always` block that has run: from then on what it computes is a function of what it reads
     uint32_t unran = 0;
     std::vector<uint8_t> memberArmed, queued;     // per member; per target of a Sense
@@ -739,6 +740,7 @@ struct Kernel : elab::ExprEval {
       size_t at = 0;                              // its first tile in `state`
       bool in = false, pending = false;           // pending: its next cycle waits in the Nba region ...
       uint32_t fired = 0;                         // ... for these groups
+      std::vector<uint32_t> ext[2];               // the fields that hold what its processes, its logic read from outside
       uint64_t firedAt = 0;                       // the time at which they ran
       bool unknown = false, memories = false;     // a memory has unknown words
       bool unknownInputs[2] = {false, false};     // a `flow`: something it reads from outside has unknown bits (variables, nets)
@@ -751,6 +753,7 @@ struct Kernel : elab::ExprEval {
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
     bool listed = false;                          // some logic keeps its value until what it names changes (Plan::shortList)
+    std::vector<uint8_t> named;                   // per object, if so: Kernel::namedByShort
     bool afterSweep = false;                      // one could not enter for the logic had not settled: when it has
     uint32_t blind = 0;                           // ... and blind
     uint32_t dim = 0;                             // ... and with `unknownInputs`
@@ -868,6 +871,10 @@ struct Kernel : elab::ExprEval {
   void tieKnots(uint32_t net);
   bool aloneIn(uint32_t knot, uint32_t obj) const;
   void keepForLogic(uint32_t obj, uint32_t elem);
+  // Per object: logic of the sweep whose list does not name all that it reads (Plan::shortList) names it. A second change of one before the
+  // logic settles may bring the old value back: that wakes such logic, and a kernel, which compares, would not see it.
+  std::vector<uint8_t> namedByShort() const;
+  std::vector<uint64_t> keepShort();
   CycleRun::Cell cellPlace(uint32_t obj, uint32_t elem) const;
   CycleRun::Cell outPlace(const CycleRun::Net& n) const;
   static CycleRun::Cell elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane);
@@ -895,7 +902,8 @@ struct Kernel : elab::ExprEval {
   void loopLeave();
   std::shared_ptr<vd_fuse> fuse_;                 // the bench's threads as one function (fuse.cpp)
   uint32_t fuseWait_ = 0, fuseBackoff_ = 1, quietWaits_ = 0;
-  std::vector<uint32_t> fuseTask_;                // per code: its task + 1
+  std::vector<uint32_t> fuseTask_;                // per code: its (first) task + 1
+  std::vector<std::vector<uint32_t>> fuseBlocks_; // ... and where a thread of it enters a block that somebody disables
   uint32_t fuse(uint32_t tid);
   bool quickCycle(uint32_t group);
   void findPlain();
@@ -1168,6 +1176,7 @@ struct Kernel : elab::ExprEval {
   char portState(const DumpPorts::Port& p, uint32_t bit, sim::SRange& all);
   void dumpPortsStep();
   void dumpTask(const Instr& in);
+  std::vector<uint32_t> dumpSame() const;
   void dumpStart();
   void dumpStep();
   void dumpValues(bool all, bool resume = false);
@@ -1176,12 +1185,17 @@ struct Kernel : elab::ExprEval {
   // what they were at the last step. The bytes of the state by eights: the variables of each that has some.
   struct DumpWatch {
     std::vector<uint64_t> before;            // the state then, of `words`
-    std::vector<const uint8_t*> words;       // the eights of bytes, of the state or of vals, that have a variable
+    std::vector<const uint8_t*> words;       // the eights of bytes, of the state or of vals, that have a variable (or lie between two that do)
+    std::vector<std::pair<uint32_t, uint32_t>> runs;   // [from, to) of `words`: one behind the other
     std::vector<uint32_t> views;             // CycleRun::outs, one of each view that has a net of the dump
-    Rows<uint32_t> at;                       // per place in `words`: places in dump.vars
+    struct Part {
+      uint64_t mask;                         // which bits of the word are of ...
+      uint32_t var;                          // ... this place in dump.vars
+    };
+    Rows<Part> at;                           // per place in `words`
     std::vector<CycleRun::Cell> cells;       // per variable: where it lies, if at most 64 bits wide
     std::vector<uint32_t> always;            // those that no tile has
-    std::vector<uint64_t> look;              // a bit per variable
+    std::vector<uint64_t> look, changed;     // a bit per variable; of a run of `words`, one for each that has changed
     bool made = false, good = false;         // good: `before` is of the last step
   } dumpWatch;
   void watchDump();

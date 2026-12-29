@@ -21,7 +21,8 @@ using namespace vams;
 namespace fs = std::filesystem;
 
 namespace {
-constexpr unsigned kSure = 8, kCells = 24, kWritten = 6;   // cells of A that every call reads; all of them; cells of V and W
+// cells of A that every call reads; all of them; cells of V and W
+constexpr unsigned kSure = 8, kCells = 24, kWritten = 6;
 
 // double f(A, V, W, N, flags): A is only read, V and W are written, N and A's later cells can be read only if
 // flags says so (bit 0). Bits of flags are the divisor of an integer division behind a test, too.
@@ -46,7 +47,10 @@ class Program {
  private:
   uint32_t below(uint32_t n) { return static_cast<uint32_t>(rng() % n); }
   LLVMBasicBlockRef block() { return LLVMAppendBasicBlockInContext(x.c, fn, ""); }
-  LLVMValueRef any() { return values[values.size() - 1 - below(static_cast<uint32_t>(std::min<size_t>(values.size(), below(4) ? 12 : 200)))]; }
+  LLVMValueRef any() {
+    return values[values.size() - 1 -
+                  below(static_cast<uint32_t>(std::min<size_t>(values.size(), below(4) ? 12 : 200)))];
+  }
   LLVMValueRef cell(unsigned array, unsigned k) {
     LLVMValueRef at = x.ci64(8 * k);
     return k == 0 ? LLVMGetParam(fn, array) : LLVMBuildGEP2(b, x.i8, LLVMGetParam(fn, array), &at, 1, "");
@@ -82,33 +86,39 @@ class Program {
   void statements(int depth, unsigned n) {
     for (unsigned k = 0; k < n; ++k) {
       switch (below(depth > 0 ? 16 : 10)) {
-        case 0: case 1: values.push_back(LLVMBuildFAdd(b, any(), any(), "")); break;
+        case 0:
+        case 1: values.push_back(LLVMBuildFAdd(b, any(), any(), "")); break;
         case 2: values.push_back(LLVMBuildFSub(b, any(), any(), "")); break;
-        case 3: case 4: values.push_back(LLVMBuildFMul(b, any(), any(), "")); break;
+        case 3:
+        case 4: values.push_back(LLVMBuildFMul(b, any(), any(), "")); break;
         case 5: values.push_back(LLVMBuildFDiv(b, any(), any(), "")); break;
         case 6: values.push_back(intrinsic(below(2) ? "llvm.sqrt" : "llvm.fabs", any())); break;
         case 7: values.push_back(load(0, below(kSure))); break;
         case 8: values.push_back(load(1 + below(2), below(kWritten))); break;
         case 9: LLVMSetAlignment(LLVMBuildStore(b, any(), cell(1 + below(2), below(kWritten))), 8); break;
-        case 10: case 11: case 12:
+        case 10:
+        case 11:
+        case 12:
           when(LLVMBuildFCmp(b, LLVMRealOLT, any(), any(), ""), [&] {
             statements(depth - 1, 2 + below(8));
             return any();
           });
           break;
-        case 13:   // memory that may not be there
+        case 13:  // memory that may not be there
           when(readable, [&] {
             values.push_back(load(0, kSure + below(kCells - kSure))), values.push_back(load(3, 0));
             statements(depth - 1, below(4));
             return LLVMBuildFAdd(b, load(3, 0), any(), "");
           });
           break;
-        case 14: {   // a division that traps
+        case 14: {  // a division that traps
           LLVMValueRef d = LLVMBuildLShr(b, LLVMGetParam(fn, 4), x.ci64(1), "");
-          when(condition(d), [&] { return LLVMBuildFAdd(b, LLVMBuildUIToFP(b, LLVMBuildUDiv(b, x.ci64(1000), d, ""), x.f64, ""), any(), ""); });
+          when(condition(d), [&] {
+            return LLVMBuildFAdd(b, LLVMBuildUIToFP(b, LLVMBuildUDiv(b, x.ci64(1000), d, ""), x.f64, ""), any(), "");
+          });
           break;
         }
-        default: {   // three turns of a loop that also stores
+        default: {  // three turns of a loop that also stores
           LLVMBasicBlockRef from = LLVMGetInsertBlock(b), header = block(), out = block(), body = header;
           LLVMValueRef first = any();
           LLVMBuildBr(b, body);
@@ -118,7 +128,9 @@ class Program {
           LLVMSetAlignment(LLVMBuildStore(b, any(), cell(1, below(kWritten))), 8);
           statements(depth - 1, below(8));
           body = LLVMGetInsertBlock(b);
-          LLVMValueRef v1 = LLVMBuildFMul(b, LLVMBuildFAdd(b, v0, load(2, below(kWritten)), ""), LLVMConstReal(x.f64, 0.375), ""), n1 = LLVMBuildAdd(b, n0, x.ci64(1), "");
+          LLVMValueRef v1 = LLVMBuildFMul(b, LLVMBuildFAdd(b, v0, load(2, below(kWritten)), ""),
+                                          LLVMConstReal(x.f64, 0.375), ""),
+                       n1 = LLVMBuildAdd(b, n0, x.ci64(1), "");
           LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, n1, x.ci64(3), ""), header, out);
           std::array<LLVMBasicBlockRef, 2> in{from, body};
           std::array<LLVMValueRef, 2> ns{x.ci64(0), n1}, vs{first, v1};
@@ -163,8 +175,10 @@ TEST(a_new_order_computes_the_same) {
     be::initLlvm();
     LLVMTargetRef triple = nullptr;
     char* message = nullptr;
-    if (LLVMGetTargetFromTriple(target->triple.c_str(), &triple, &message)) return ut::fail(__FILE__, __LINE__, "no target");
-    LLVMTargetMachineRef tm = LLVMCreateTargetMachine(triple, target->triple.c_str(), target->cpu.c_str(), "", LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault);
+    if (LLVMGetTargetFromTriple(target->triple.c_str(), &triple, &message))
+      return ut::fail(__FILE__, __LINE__, "no target");
+    LLVMTargetMachineRef tm = LLVMCreateTargetMachine(triple, target->triple.c_str(), target->cpu.c_str(), "",
+                                                      LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault);
     LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(tm);
     LLVMSetModuleDataLayout(x.mod, layout);
     LLVMDisposeTargetData(layout);
@@ -181,7 +195,8 @@ TEST(a_new_order_computes_the_same) {
     void* lib = dlopen((base + ".so").c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!lib) return ut::fail(__FILE__, __LINE__, dlerror());
     built.emplace_back();
-    for (uint32_t s = 0; s < kPrograms; ++s) built.back().push_back(reinterpret_cast<Fn>(dlsym(lib, std::format("f{}", s).c_str())));
+    for (uint32_t s = 0; s < kPrograms; ++s)
+      built.back().push_back(reinterpret_cast<Fn>(dlsym(lib, std::format("f{}", s).c_str())));
   }
   CHECK(moved.up > 500 && moved.down > 500 && moved.reloads > 1000);
   // The cells of A that a call may not read are on a page that cannot be read.
@@ -204,7 +219,8 @@ TEST(a_new_order_computes_the_same) {
       std::vector<uint64_t> want;
       for (const auto& fns : built) {
         std::array<double, kWritten> v = v0, w = w0;
-        const double r = flags & 1 ? fns[s](a.data(), v.data(), w.data(), a.data() + 3, flags) : fns[s](edge, v.data(), w.data(), nullptr, flags);
+        const double r = flags & 1 ? fns[s](a.data(), v.data(), w.data(), a.data() + 3, flags)
+                                   : fns[s](edge, v.data(), w.data(), nullptr, flags);
         std::vector<uint64_t> got{bitsOf(r)};
         for (double d : v) got.push_back(bitsOf(d));
         for (double d : w) got.push_back(bitsOf(d));

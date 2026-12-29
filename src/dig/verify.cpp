@@ -334,7 +334,9 @@ struct PlanCheck {
         if (x.id < p.made || elems.empty() || std::find(elems.begin(), elems.end(), kNone32) != elems.end()) elems.assign(1, kNone32);
         for (uint32_t elem : elems) reader(u, o, elem, ~uint64_t(0), 0, k.objects[o].width);
       }
-      auto named = [&](uint32_t o, uint32_t) { need(p.shortList[x.id] || mine(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0}), "swept process {} reads `{}`, and does not wait for it", x.id, name(o)); };
+      // (An index outside a variable names it and reads nothing: what is assigned to it may then be gone, Planner::dropDead.)
+      auto unread = [&](uint32_t o) { return std::ranges::any_of(p.unseen, [&](const auto& v) { return v.first == o && v.second == (k.objects[o].width > 63 ? ~uint64_t(0) : (uint64_t(1) << k.objects[o].width) - 1); }); };
+      auto named = [&](uint32_t o, uint32_t) { need(p.shortList[x.id] || mine(o) || unread(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0}), "swept process {} reads `{}`, and does not wait for it", x.id, name(o)); };
       for (const Instr& in : body(x.id).ins) {
         const Args as = argsOf(in.op);
         need(in.op != SOp::AssignNB && as[2] != Arg::Timing, "swept process {} assigns with `<=`", x.id);
@@ -416,18 +418,24 @@ struct PlanCheck {
     for (uint32_t i = 0; i < seen.size(); ++i) need(seen[i] == (p.mode[i] == Plan::Mode::Group || p.mode[i] == Plan::Mode::Exact), "process {} is in no list", i);
     // What a process that is never run waits for: nobody who runs writes it, and no logic but such as reads nothing that is written.
     std::vector<uint8_t> moves(nObj, 0);
+    // (Logic of the plan's own is an assignment: it runs at time 0, and then if something that it waits for changes.)
     std::vector<uint8_t> never(k.codes.size(), 0);
-    for (uint32_t i = 0; i < p.mode.size(); ++i) never[k.processes[i].first] = !Plan::runs(p.mode[i]);
-    for (uint32_t i = 0; i < k.codes.size(); ++i) {
-      if (never[i]) continue;
-      for (const Instr& in : k.codes[i].ins)
+    auto own = [&](uint32_t i) { return i >= p.made && p.mode[i] == Plan::Mode::Sweep; };
+    for (uint32_t i = 0; i < p.mode.size(); ++i) never[k.processes[i].first] = !Plan::runs(p.mode[i]) || own(i);
+    auto runs = [&](uint32_t code) {
+      never[code] = 0;
+      for (const Instr& in : k.codes[code].ins)
         if (writesTo(in.op))
           leaves(in.a, [&](const LVal& l) {
             if (l.obj != kNone32) moves[k.rep(l.obj)] = 1;
           });
-    }
+    };
+    for (uint32_t i = 0; i < k.codes.size(); ++i)
+      if (!never[i]) runs(i);
     for (bool again = true; again;) {
       again = false;
+      for (uint32_t i = p.made; i < p.mode.size(); ++i)
+        if (const uint32_t code = k.processes[i].first; own(i) && never[code] && std::ranges::any_of(waitsFor(i), [&](const auto& s) { return moves[s.first] != 0; })) runs(code), again = true;
       for (const ContAssign& a : k.assigns) {
         bool some = false;
         if (!a.collapsed) eachRead(k, a.expr, [&](uint32_t o, uint32_t) { some = some || moves[k.rep(o)]; }, [](const Expr&) {});

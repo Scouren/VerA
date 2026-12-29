@@ -585,8 +585,9 @@ bool Elaborator::elaborate() {
       for (const Param& p : params)
         if (!p.isLocal && !p.specparam && scopes[p.scope].kind == ScopeKind::Module && scopes[p.scope].path + "." + std::string(symText(p.name)) == name) exists = true;
       Value v;
-      if (collectLateDefparams && exists && constValue(where.first, ast.rhs(NodeId(where.second)), v)) {
-        lateDefparams[name] = PresetDefparam{scopes[where.first].path, where.second, v};
+      const bool asks = asksSimulator(where.first, ast.rhs(NodeId(where.second)));
+      if (collectLateDefparams && exists && (asks || constValue(where.first, ast.rhs(NodeId(where.second)), v))) {
+        lateDefparams[name] = PresetDefparam{scopes[where.first].path, where.second, v, asks};
         continue;
       }
       err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
@@ -684,6 +685,7 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
 uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
   uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
   scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(moduleNode)));
+  scopes[scope].instNode = instNode;
   scopes[scope].library = moduleLibrary.count(moduleNode) ? moduleLibrary[moduleNode] : strings.intern("work");
   scopes[scope].config = pendingConfig;
   scopes[scope].configPath = std::move(pendingConfigPath);
@@ -1633,6 +1635,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     if (preset) {
       v = preset->value;
       valueSigned = true;
+      p.fromSimulator = preset->fromSimulator;
     } else if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
       v.v = LogicVec(32, 0);
     } else if (kind(unwrap(valueNode)) == NodeKind::AssignPattern || kind(unwrap(valueNode)) == NodeKind::PatternRepeat) {
@@ -1640,6 +1643,11 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       // front end's (the flattener copies the pattern); here it has no single value.
       v.isReal = type == TK::KwReal || type == TK::KwRealtime;
       v.v = LogicVec(32, 0);
+    } else if (asksSimulator(valueScope, valueNode)) {
+      p.fromSimulator = true;
+      v.isReal = type != TK::KwString;
+      v.v = LogicVec(32, 0);
+      valueString = type == TK::KwString;
     } else {
       bool savedCtx = paramContext;
       paramContext = !spec;   // a parameter's value cannot use a specparam (4.10.3)
@@ -1957,7 +1965,6 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
         if (!bind(elemName, b, cell)) return;
         pendingArrayCount = n;
         uint32_t child = instantiateModule(cell.module, elemName, scope, b, overrides, scope);
-        scopes[child].instNode = b;
         scopes[child].instanceOf = node;
         scopes[child].arrayIndex = index;
         scopes[child].arrayCount = n;
@@ -1972,7 +1979,6 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
     }
     if (!configured && !bind(instName, b, cell)) return;
     uint32_t child = instantiateModule(cell.module, instName, scope, b, overrides, scope);
-    scopes[child].instNode = b;
     scopes[child].instanceOf = node;
     addItem(Item::ModuleInstance, scope, b, child);
   }

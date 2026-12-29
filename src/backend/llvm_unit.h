@@ -431,6 +431,8 @@ std::vector<uint8_t> instanceParams(const AmirModule& m, const HModule* hir, con
 // mode (vams_model.h eval_small_signal).
 std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
                                                                   const StringInterner& strings);
+// With at least kPointCells unknowns there is a table <name>_point_cells beside it (vams_testbench.jacobian_cells).
+constexpr uint32_t kPointCells = 16;
 std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
                                                             const StringInterner& strings);
 uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a length cell in the state

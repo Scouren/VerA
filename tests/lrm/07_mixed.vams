@@ -1348,3 +1348,110 @@ module one(p); inout p; electrical p; reg [3:0] d; real seen; initial begin d = 
 analog begin V(p) <+ 2*d; if ($abstime > 5n) `C("one", V(p), 18, 1e-9) end endmodule
 module two(q); inout q; electrical q; reg [3:0] d; integer n; initial begin d = 5; #2 d = 7; end
 analog begin V(q) <+ -d; @(d) n = n + 1; if ($abstime > 5n) begin `C("two", V(q), -7, 1e-9) `C("n", n >= 1, 1, 0) end end endmodule
+
+//= parentheses_in_ranges ok
+// 7.3.2: parentheses in the bounds of a vector and in a select of it, in the analog context
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module m(o); inout o; electrical o; parameter integer W = 3; reg [(W-1)*2:0] q; reg [(W-1)*2:(W-3)] r; reg [7:0] mem[0:(W+1)]; integer i, x, y, z, u, v; initial begin q = 5'b10110; r = 5'b01101; mem[1] = 17; mem[2] = 34; i = 1; end
+analog begin x = q[(W-1)*2]; y = q; z = q[(i+1)*2]; u = r[(i+1)*2 -: 2]; v = mem[(i+1)%4][(1)] + mem[(i)][(W+1)]; V(o) <+ y; if ($abstime > 0) begin `C("x",x,1,0) `C("y",y,22,0) `C("z",z,1,0) `C("u",u,1,0) `C("v",v,2,0) end end endmodule
+
+//= parentheses_in_events ok
+// 5.10.4: an event of the digital context whose expression begins with a parenthesis
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,20)
+module m(o); inout o; electrical o; reg clk, en; integer n, k; initial begin clk = 0; en = 1; #11 en = 0; end always #2 clk = ~clk;
+analog begin @(posedge (clk & en)) n = n + 1; @(posedge ((clk) & en) or timer(15n)) k = k + 1; V(o) <+ n; if ($abstime > 19.5n) begin `C("n",n,3,0) `C("k",k,4,0) end end endmodule
+
+//= parentheses_in_assignments ok
+// 7.3.6.1: an assignment of a parenthesised value is an event of the digital half like any other
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,20)
+module m(a); inout a; electrical a; real x, y; integer n, k; initial begin n = 0; k = 0; end always @(x) n = n+1; always @(y) k = k+1; initial #19 begin `D("n",n,5) `D("k",k,5) `D("x",x,5) end
+analog begin V(a) <+ 1; @(timer(2n,4n)) begin x = (x+1.0); y = (y)+(1); end end endmodule
+
+//= parentheses_in_connections ok
+// 6.5.4, 7.8: a parenthesised expression on a discrete port
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module sub(i,o); input i; output o; ddiscrete i; electrical o; analog V(o) <+ i ? 2.0 : 0.5; endmodule
+module m(p); inout p; electrical p; reg a, b; electrical y, z; sub u(((a&b)), y); sub v(.i((a|b)), .o(z)); initial begin a = 1; b = 0; end analog begin V(p) <+ 0; if ($abstime > 0) begin `C("y",V(y),0.5,1e-9) `C("z",V(z),2,1e-9) end end endmodule
+
+//= parentheses_in_wreal ok
+// 3.7: the value a continuous assignment gives a real-valued net
+`timescale 1ns/1ps
+module src(output wreal w, output wreal v, input wreal d); parameter real k = 2.0; real x; initial begin x = 1.0; #5 x = 3.0; end assign w = (x + 1.0) * k; assign v = 4'd3; endmodule
+module m; wreal a, b, c; wreal [(3-1)*1:0] e; src s(a, c, (b)); assign b = (1.5); assign e[(1)*2] = (b)*(2); initial begin #1 `D("a",a,4) `D("b",b,1.5) `D("c",c,3) `D("e",e[2],3) #5 `D("a2",a,8) end endmodule
+
+//= escaped_names ok
+// 2.7.1: `\q ` is the name q, in both contexts
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module m(o); inout o; electrical o; reg \q ; reg [3:0] \a+b ; integer n; real \v ; integer x, y, z; initial begin q = 0; n = 5; \a+b = 9; #0.2 q = 1; end always @(\q ) \n = 7; initial #1 `D("v",v,2.5)
+analog begin x = q; y = \n ; z = \a+b [3]; v = 2.5; V(o) <+ \q + \a+b ; if ($abstime > 0) begin `C("x",x,1,0) `C("y",y,7,0) `C("z",z,1,0) `C("o",V(o),10,1e-9) end end endmodule
+
+//= escaped_connect ok
+// 7.8: a connect module on a net and an instance whose names must be escaped
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+connectmodule d2a(i, o); input i; output o; ddiscrete i; electrical o; analog V(o) <+ i ? 1.5 : 0.0; endmodule
+connectrules r; connect d2a split; endconnectrules
+module drv(\q+ ); output \q+ ; ddiscrete \q+ ; reg \q+ ; initial \q+ = 1; endmodule
+module m(p); inout p; electrical p; electrical \n-1 ; drv \u-1 (\n-1 ); analog begin V(p) <+ 0; I(\n-1 ) <+ V(\n-1 )*1e-6; if ($abstime > 0) `C("n",V(\n-1 ),1.5,1e-9) end endmodule
+
+//= detail_gate ok
+// 7.4.4.2, 7.8.5.1: detailed resolution in a design with primitives on a continuous net
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+//! discipline-resolution detail
+`default_discipline ddiscrete
+connectmodule a2d(i, o); input i; output o; electrical i; ddiscrete o; reg o; initial o = 0; always @(above(V(i)-0.5)) o = 1; endmodule
+connectmodule d2a(i, o); input i; output o; ddiscrete i; electrical o; analog V(o) <+ i ? 1.0 : 0.0; endmodule
+connectrules r; connect a2d; connect d2a; endconnectrules
+module m(p); inout p; electrical p; wire q, b; not g1(q, p); buf g2(b, p); analog V(p) <+ 1.0; initial #2 begin `D("q",q,0) `D("b",b,1) end endmodule
+
+//= implicit_nets ok
+// IEEE 1364-2005 4.5, 7.3: an analog block reads a net that a primitive or a continuous assignment declares
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module m(o); inout o; electrical o; reg a; not g1(q, a); assign w = ~q; initial a = 0; integer x; analog begin x = q; V(o) <+ w; if ($abstime > 0) begin `C("q",x,1,0) `C("w",V(o),0,1e-9) end end endmodule
+
+//= output_reg_vector ok
+// IEEE 1364-2005 12.3.3: the port of `output reg [3:0] q;` is a vector in the analog program too
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module sub(q, p); output reg [3:0] q; inout p; electrical p; initial q = 9; analog V(p) <+ q; endmodule
+module m(o); inout o; electrical o; electrical a; wire [3:0] w; sub u(w, a); analog begin V(o) <+ w; if ($abstime > 0) begin `C("p",V(a),9,1e-9) `C("w",w,9,0) end end endmodule
+
+//= vector_ports_of_top ok
+// IEEE 1364-2005 12.3.3: vector ports of the top module without a discipline, read in an analog block (7.3.2)
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module m(p, a, b, c); inout p; electrical p; output reg [3:0] a; output [0:3] b; reg [0:3] b; output [3:0] c; wire [3:0] c; assign c = a + 1;
+initial begin a = 9; b = 4'b0011; end
+analog begin V(p) <+ a; if ($abstime > 0) begin `C("a",V(p),9,1e-9) `C("b",b,3,0) `C("b3",b[3],1,0) `C("c",c,10,0) end end endmodule
+
+//= net_declaration_assignments ok
+// IEEE 1364-2005 6.1.1: a net declaration assignment is a continuous assignment: it probes, and reads real-valued nets
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; reg [3:0] n; wreal x; assign x = n * 0.5; wreal y = x * 2.0 + 1.0; wire hi = (V(p) > 0.5); initial begin n = 4; #3 `D("y",y,5) `D("hi",hi,1) #4 `D("lo",hi,0) end
+analog V(p) <+ $abstime < 5n ? 1 : 0; endmodule
+
+//= udp_implicit_net ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+primitive inv(o,i); output o; input i; table 0:1; 1:0; endtable endprimitive
+module m(o); inout o; electrical o; reg r; inv g(q, r); initial r = 0; analog begin V(o) <+ q; if ($abstime > 0) `C("q",V(o),1,1e-9) end endmodule

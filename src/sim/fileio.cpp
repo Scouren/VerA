@@ -54,10 +54,14 @@ bool FileTable::view(uint32_t fd, View& out) {
   const File* f = std::as_const(*this).find(fd);
   if (!f) return false;
   const bool plus = f->type.find('+') != std::string::npos;
-  out = View{resolve(f->name, f->type[0] == 'r'), 0, f->type[0] == 'r' || plus, f->type[0] != 'r' || plus, f->type[0] == 'a', f->pending && f->type[0] == 'w'};
+  out = View{
+      resolve(f->name, f->type[0] == 'r'), 0, f->type[0] == 'r' || plus, f->type[0] != 'r' || plus, f->type[0] == 'a',
+      f->pending && f->type[0] == 'w'};
   std::error_code none;
-  if (out.append) out.pos = static_cast<size_t>(std::filesystem::file_size(out.path, none));   // where it writes
-  else if (f->f) out.pos = static_cast<size_t>(std::max(0L, std::ftell(f->f)));
+  if (out.append)
+    out.pos = static_cast<size_t>(std::filesystem::file_size(out.path, none));  // where it writes
+  else if (f->f)
+    out.pos = static_cast<size_t>(std::max(0L, std::ftell(f->f)));
   if (none) out.pos = 0;
   return true;
 }
@@ -67,7 +71,7 @@ bool FileTable::name(uint32_t fd, std::string& out) const {
   if ((vpiChannels && fd == 2) || fd == (kFdBit | 2)) return out = "stderr", true;
   if (vpiChannels && fd == 4) return out = logName, true;
   if (fd == kFdBit) return out = "stdin", true;
-  if (!(fd & kFdBit) && (fd == 0 || (fd & (fd - 1)) != 0)) return false;   // not one channel
+  if (!(fd & kFdBit) && (fd == 0 || (fd & (fd - 1)) != 0)) return false;  // not one channel
   const File* f = find(fd);
   if (!f) return false;
   out = f->name;
@@ -128,10 +132,7 @@ uint32_t FileTable::openMcd(const std::string& name) {
 }
 
 uint32_t FileTable::open(const std::string& name, const std::string& type) {
-  static const char* const kTypes[] = {"r", "rb", "w", "wb", "a", "ab", "r+", "r+b", "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
-  bool known = false;
-  for (const char* t : kTypes) known = known || type == t;
-  if (!known) return 0;
+  if (!isType(type)) return 0;
   const uint32_t fd = reserve(name, type, false);
   if (find(fd)) return fd;
   files_.pop_back();
@@ -217,7 +218,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
 
 void FileTable::flush(uint32_t fd) {
   if (fd == 0 || fd == (kFdBit | 1u) || (!(fd & kFdBit) && (fd & 1u))) flushTranscript();
-  if (log_ && (fd == 0 || (!(fd & kFdBit) && (fd & 4u)))) std::fflush(log_);   // the VPI's log file (mcd 4)
+  if (log_ && (fd == 0 || (!(fd & kFdBit) && (fd & 4u)))) std::fflush(log_);  // the VPI's log file (mcd 4)
   for (File& f : files_)
     if (f.f && (fd == 0 || f.id == fd || (f.isMcd && !(fd & kFdBit) && (f.id & fd)))) std::fflush(f.f);
 }
@@ -268,10 +269,7 @@ int FileTable::seek(uint32_t fd, int64_t offset, int whence) {
 bool FileTable::eof(uint32_t fd) {
   File* f = input(fd);
   if (!f) return true;
-  int c = std::fgetc(f->f);
-  if (c == EOF) return true;
-  std::ungetc(c, f->f);
-  return false;
+  return std::feof(f->f) != 0;
 }
 
 int FileTable::error(uint32_t fd, std::string& message) {
@@ -285,185 +283,6 @@ size_t FileTable::read(uint32_t fd, uint8_t* dst, size_t n) {
   File* f = input(fd);
   if (!f) return 0;
   return std::fread(dst, 1, n, f->f);
-}
-
-// ---- scanning (17.2.4.3) -----------------------------------------------------------------------
-namespace {
-bool isSpace(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
-int skipSpace(CharSource& src) {
-  int c;
-  do c = src.get();
-  while (c >= 0 && isSpace(c));
-  return c;
-}
-int digitValue(int c, unsigned base) {
-  int d = -1;
-  if (c >= '0' && c <= '9') d = c - '0';
-  else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
-  else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
-  return d >= 0 && d < static_cast<int>(base) ? d : -1;
-}
-}  // namespace
-
-int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& widths, std::vector<ScanItem>& items) {
-  int converted = 0;
-  bool anyInput = false;
-  size_t dest = 0;
-  for (size_t i = 0; i < fmt.size(); ++i) {
-    char f = fmt[i];
-    if (isSpace(static_cast<unsigned char>(f))) {
-      int c = skipSpace(src);
-      if (c >= 0) src.unget(c);
-      continue;
-    }
-    if (f != '%') {
-      int c = src.get();
-      if (c < 0) return anyInput || converted ? converted : FileTable::kEof;
-      anyInput = true;
-      if (c != static_cast<unsigned char>(f)) {
-        src.unget(c);
-        return converted;
-      }
-      continue;
-    }
-    ++i;
-    if (i >= fmt.size()) break;
-    bool suppress = false;
-    if (fmt[i] == '*') suppress = true, ++i;
-    size_t maxWidth = 0;
-    while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') maxWidth = maxWidth * 10 + static_cast<size_t>(fmt[i++] - '0');
-    if (i >= fmt.size()) break;
-    char conv = static_cast<char>(fmt[i] >= 'A' && fmt[i] <= 'Z' ? fmt[i] - 'A' + 'a' : fmt[i]);
-    if (conv == '%') {
-      int c = skipSpace(src);
-      if (c < 0) return anyInput || converted ? converted : FileTable::kEof;
-      anyInput = true;
-      if (c != '%') {
-        src.unget(c);
-        return converted;
-      }
-      continue;
-    }
-    uint32_t destWidth = dest < widths.size() ? widths[dest] : 32;
-    ScanItem it;
-    it.conv = conv;
-    if (conv == 'm') {   // the hierarchical name: consumes nothing (the caller fills it in)
-      if (!suppress) items.push_back(it), ++dest, ++converted;
-      continue;
-    }
-    if (conv == 'c') {
-      int c = src.get();
-      if (c < 0) return anyInput || converted ? converted : FileTable::kEof;
-      anyInput = true;
-      it.value = LogicVec(8, static_cast<uint64_t>(c));
-      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
-      continue;
-    }
-    if (conv == 'u' || conv == 'z') {   // raw binary, 2-state (%u) or 4-state (%z), little end first
-      uint32_t w = destWidth ? destWidth : 32;
-      uint32_t words = (w + 31) / 32;
-      LogicVec v(w);
-      bool any = false;
-      for (uint32_t k = 0; k < words; ++k) {
-        uint32_t aw = 0, bw = 0;
-        bool ok = true;
-        for (int b = 0; b < 4 && ok; ++b) {
-          int c = src.get();
-          if (c < 0) ok = false;
-          else aw |= uint32_t(c) << (8 * b);
-        }
-        if (conv == 'z')
-          for (int b = 0; b < 4 && ok; ++b) {
-            int c = src.get();
-            if (c < 0) ok = false;
-            else bw |= uint32_t(c) << (8 * b);
-          }
-        if (!ok) break;
-        any = true;
-        for (uint32_t bit = 0; bit < 32 && k * 32 + bit < w; ++bit) {
-          uint32_t av = aw >> bit & 1, bv = bw >> bit & 1;
-          v.setBit(k * 32 + bit, static_cast<Bit>(av | bv << 1));
-        }
-      }
-      if (!any) return anyInput || converted ? converted : FileTable::kEof;
-      anyInput = true;
-      it.value = std::move(v);
-      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
-      continue;
-    }
-    int c = skipSpace(src);
-    if (c < 0) return anyInput || converted ? converted : FileTable::kEof;
-    anyInput = true;
-    size_t limit = maxWidth ? maxWidth : SIZE_MAX;
-    std::string text;
-    if (conv == 's') {
-      while (c >= 0 && !isSpace(c) && text.size() < limit) text += static_cast<char>(c), c = src.get();
-      if (c >= 0) src.unget(c);
-      it.value = LogicVec::fromString(text);
-      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
-      continue;
-    }
-    if (conv == 'e' || conv == 'f' || conv == 'g' || conv == 't') {
-      auto accept = [&](auto pred) {
-        while (c >= 0 && text.size() < limit && pred(c)) text += static_cast<char>(c), c = src.get();
-      };
-      if (c == '+' || c == '-') text += static_cast<char>(c), c = src.get();
-      accept([](int ch) { return ch >= '0' && ch <= '9'; });
-      if (c == '.' && text.size() < limit) text += '.', c = src.get(), accept([](int ch) { return ch >= '0' && ch <= '9'; });
-      if ((c == 'e' || c == 'E') && text.size() < limit) {
-        text += 'e';
-        c = src.get();
-        if (c == '+' || c == '-') text += static_cast<char>(c), c = src.get();
-        accept([](int ch) { return ch >= '0' && ch <= '9'; });
-      }
-      if (c >= 0) src.unget(c);
-      bool digits = false;
-      for (char ch : text) digits = digits || (ch >= '0' && ch <= '9');
-      if (!digits) return converted;
-      it.isReal = true;
-      it.real = std::strtod(text.c_str(), nullptr);
-      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
-      continue;
-    }
-    if (conv == 'v') {   // three characters, as %v writes them: the value they stand for (17.2.4.3)
-      while (c >= 0 && !isSpace(c) && text.size() < std::min<size_t>(limit, 3)) text += static_cast<char>(c), c = src.get();
-      if (c >= 0) src.unget(c);
-      if (text.size() != 3) return converted;
-      it.value = LogicVec::fromBit(text[2] == '0' ? Bit::Zero : text[2] == '1' ? Bit::One : text[2] == 'Z' ? Bit::Z : Bit::X);
-      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
-      continue;
-    }
-    unsigned base = conv == 'b' ? 2 : conv == 'o' ? 8 : conv == 'h' || conv == 'x' ? 16 : conv == 'd' ? 10 : 0;
-    if (base == 0) {   // an unknown conversion: the scan stops
-      src.unget(c);
-      return converted;
-    }
-    bool negative = false;
-    if (base == 10 && (c == '-' || c == '+')) {
-      negative = c == '-';
-      text += static_cast<char>(c);
-      c = src.get();
-    }
-    std::string digits;
-    while (c >= 0 && text.size() + digits.size() < limit) {
-      bool unknown = c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?';
-      if (digitValue(c, base) < 0 && !unknown && c != '_') break;
-      if (c != '_') digits += static_cast<char>(c);
-      c = src.get();
-    }
-    if (c >= 0) src.unget(c);
-    if (digits.empty()) return converted;
-    LogicVec v;
-    char bad = 0;
-    bool anyX = false, anyZ = false;
-    for (char ch : digits) anyX = anyX || ch == 'x' || ch == 'X', anyZ = anyZ || ch == 'z' || ch == 'Z' || ch == '?';
-    if (base == 10 && (anyX || anyZ)) v = LogicVec::filled(std::max<uint32_t>(destWidth, 1), anyX ? Bit::X : Bit::Z);   // a decimal x or z is every bit (3.5.1)
-    else if (!lv::parseDigits(digits, base, v, bad)) v = LogicVec::filled(32, Bit::X);
-    if (negative) v = lv::neg(lv::resize(v, std::max<uint32_t>(v.width() + 1, 32), false));
-    it.value = std::move(v);
-    if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
-  }
-  return converted;
 }
 
 }  // namespace vams::sim

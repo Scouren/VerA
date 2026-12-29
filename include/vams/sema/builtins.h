@@ -21,11 +21,14 @@ struct BuiltinInfo {
   uint8_t langs;
 };
 inline constexpr BuiltinInfo kBuiltins[] = {
-#define BUILTIN(name, spelling, minArgs, maxArgs, cls, langs) {#name, spelling, minArgs, maxArgs, BuiltinClass::cls, langs},
+#define BUILTIN(name, spelling, minArgs, maxArgs, cls, langs) \
+  {#name, spelling, minArgs, maxArgs, BuiltinClass::cls, langs},
 #include "vams/defs/builtins.def"
 };
 constexpr size_t kNumBuiltins = static_cast<size_t>(Builtin::Count_);
-constexpr const BuiltinInfo& info(Builtin b) { return kBuiltins[idx(b)]; }
+constexpr const BuiltinInfo& info(Builtin b) {
+  return kBuiltins[idx(b)];
+}
 
 namespace detail {
 consteval std::array<StrEntry, kNumBuiltins> builtinEntries() {
@@ -36,16 +39,21 @@ consteval std::array<StrEntry, kNumBuiltins> builtinEntries() {
 consteval bool builtinAritiesValid() {
   for (size_t i = 0; i < kNumBuiltins; ++i) {
     if (kBuiltins[i].minArgs > kBuiltins[i].maxArgs) return false;
-    if (kBuiltins[i].cls == BuiltinClass::Math && kBuiltins[i].maxArgs > 2) return false;   // the AMIR `call` has two operand slots
+    if (kBuiltins[i].cls == BuiltinClass::Math && kBuiltins[i].maxArgs > 2)
+      return false;  // the AMIR `call` has two operand slots
   }
   return true;
 }
 }  // namespace detail
-inline constexpr StaticStringMap<kNumBuiltins> kBuiltinMap{detail::builtinEntries()};   // sorted and de-duplicated at compile time
-static_assert(detail::builtinAritiesValid(), "builtins.def: need minArgs <= maxArgs, and at most 2 arguments for class Math");
+inline constexpr StaticStringMap<kNumBuiltins> kBuiltinMap{
+    detail::builtinEntries()};  // sorted and de-duplicated at compile time
+static_assert(detail::builtinAritiesValid(),
+              "builtins.def: need minArgs <= maxArgs, and at most 2 arguments for class Math");
 
 // Returns kNone32 when `name` is not a built-in.
-constexpr uint32_t findBuiltin(std::string_view name) { return kBuiltinMap.find(name); }
+constexpr uint32_t findBuiltin(std::string_view name) {
+  return kBuiltinMap.find(name);
+}
 
 // The system-function spelling of a mathematical function (LRM 4.3.1, 4.3.2: `$sin`,
 // `$log10`, `$pow`, ...): the built-in it names, or kNone32. `$limexp` is not one
@@ -55,9 +63,14 @@ constexpr uint32_t findMathAlias(std::string_view name) {
   if (name == "$log10") return findBuiltin("log");
   uint32_t b = findBuiltin(name.substr(1));
   if (b == kNone32 || name == "$log") return kNone32;
-  return kBuiltins[b].cls == BuiltinClass::Math || (kBuiltins[b].cls == BuiltinClass::MathN && kBuiltins[b].spelling[0] != '$') ? b : kNone32;
+  return kBuiltins[b].cls == BuiltinClass::Math ||
+                 (kBuiltins[b].cls == BuiltinClass::MathN && kBuiltins[b].spelling[0] != '$')
+             ? b
+             : kNone32;
 }
-constexpr bool isPureMath(Builtin b) { return info(b).cls == BuiltinClass::Math || info(b).cls == BuiltinClass::MathN; }
+constexpr bool isPureMath(Builtin b) {
+  return info(b).cls == BuiltinClass::Math || info(b).cls == BuiltinClass::MathN;
+}
 
 // Value of a Math-class built-in. One implementation, shared by the constant evaluator,
 // the AMIR simplifier and the AMIR interpreter, so all three always agree.
@@ -79,18 +92,18 @@ inline double powSlope(double x, double y, double v) {
 
 // How sema types a call (src/sema/builtins.cpp, builtinSignature).
 enum class ArgKind : uint8_t {
-  Real,       // converted to real
-  Integer,    // converted to integer
-  String,     // a string expression
-  Literal,    // a string literal (ac_stim's analysis name, LRM A.8.2)
-  Tolerance,  // a constant real, or the name of a nature (its abstol): ddt, idt, idtmod (LRM 4.5.4)
-  Seed,       // an integer seed, inout when it is a variable: $random, $rdist_* (LRM 9.13)
-  Any,        // a number or a string, as written
-  Param,      // the name of a parameter ($param_given)
-  Port,       // the name of a port ($port_connected)
-  Access,     // a branch access: V(a,b), I(a,b), V(a) (ddx, $limit)
-  Output,     // a variable the call assigns ($sscanf, $fscanf)
-  OutputString,   // a string variable the call assigns ($fgets, $ferror)
+  Real,          // converted to real
+  Integer,       // converted to integer
+  String,        // a string expression
+  Literal,       // a string literal (ac_stim's analysis name, LRM A.8.2)
+  Tolerance,     // a constant real, or the name of a nature (its abstol): ddt, idt, idtmod (LRM 4.5.4)
+  Seed,          // an integer seed, inout when it is a variable: $random, $rdist_* (LRM 9.13)
+  Any,           // a number or a string, as written
+  Param,         // the name of a parameter ($param_given)
+  Port,          // the name of a port ($port_connected)
+  Access,        // a branch access: V(a,b), I(a,b), V(a) (ddx, $limit)
+  Output,        // a variable the call assigns ($sscanf, $fscanf)
+  OutputString,  // a string variable the call assigns ($fgets, $ferror)
 };
 // Kind of argument `index` of built-in `b`.
 ArgKind builtinArgKind(Builtin b, size_t index);
@@ -101,6 +114,8 @@ size_t randomTypeArg(Builtin b);
 bool builtinReturnsInteger(Builtin b);
 // Does a call of `b` assign variables named as arguments?
 // Does the call assign this argument (so it is not part of the values passed in)?
-constexpr bool isOutput(ArgKind k) { return k == ArgKind::Output || k == ArgKind::OutputString; }
+constexpr bool isOutput(ArgKind k) {
+  return k == ArgKind::Output || k == ArgKind::OutputString;
+}
 
 }  // namespace vams

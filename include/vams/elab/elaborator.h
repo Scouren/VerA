@@ -22,6 +22,7 @@
 #pragma once
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -56,6 +57,7 @@ struct Options {
   // Verilog-AMS: the analog math functions (`pow`, `sqrt`, `ln`, ...) are also functions of
   // digital expressions (LRM 4.3), as the 1364 system functions of the same meaning.
   bool analogMath = false;
+  const std::unordered_set<std::string>* givenAtTop = nullptr;   // Verilog-AMS: the parameters of the top level that the run sets ($param_given)
   uint8_t delayMode = 0;   // --delay-mode: Scope::delayMode of every module, before the directives of the source; 0: these
 };
 
@@ -84,6 +86,7 @@ struct Elaborator {
     std::string scopePath;
     uint32_t assign = 0;
     Value value;
+    bool fromSimulator = false;   // Param::fromSimulator
   };
   std::unordered_map<std::string, PresetDefparam> presetDefparams, lateDefparams;
   bool collectLateDefparams = false;   // else such a defparam is an error ("names no parameter")
@@ -358,6 +361,13 @@ struct Elaborator {
   bool integralIndex(uint32_t index, std::string_view name);   // reports a real one (4.8.1)
   uint32_t selectOf(uint32_t scope, uint32_t base, Dim range, bool hasRange, const std::vector<PathComp>& comps, size_t from, uint32_t rangeNode, uint32_t node,
                     std::string_view name, bool constant);
+  // What Verilog-AMS adds to the constants of the hierarchy (analog_consts.cpp).
+  std::span<const uint32_t> paramDimensions(uint32_t param) const;   // the Ranges of an array parameter (LRM 3.4.4), else none
+  uint32_t bindParamElement(uint32_t scope, uint32_t param, std::span<const PathComp> selects, uint32_t node);
+  uint32_t bindHierarchyDetection(uint32_t scope, uint32_t node, std::string_view name);   // $param_given, $port_connected (LRM 9.19)
+  bool portConnected(uint32_t module, Symbol port);
+  bool asksSimulator(uint32_t scope, uint32_t node);   // whether a parameter's value takes something from $simparam (LRM 9.15)
+  std::optional<bool> simparamInSource;                // whether the source calls it at all
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;   // the declarations an expression reads
   std::string unescape(std::string_view literal) const;
   // System task and function arguments (systf_check.cpp): their number and kinds, and

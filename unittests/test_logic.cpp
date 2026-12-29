@@ -233,8 +233,8 @@ TEST(logic_power_table_5_6) {
   CHECK(p(3, -2) == s8(0));
   // Unsigned operands are never negative; the result wraps to the width of the first.
   CHECK(lv::pow(LogicVec(8, 2), false, LogicVec(8, 10), false) == LogicVec(8, 1024 & 255));
-  CHECK(lv::pow(LogicVec(8, 255), false, LogicVec(8, 255), false) ==
-        LogicVec(8, 255));  // (-1)**odd in two's complement
+  // (-1)**odd in two's complement
+  CHECK(lv::pow(LogicVec(8, 255), false, LogicVec(8, 255), false) == LogicVec(8, 255));
   CHECK(lv::pow(LogicVec(100, 3), false, LogicVec(8, 40), false) ==
         fromU128(100, static_cast<u128>(12157665459056928801ull)));
   CHECK_EQ(str(lv::pow(bits("0000001x"), false, LogicVec(8, 2), false)), "xxxxxxxx");
@@ -404,8 +404,8 @@ TEST(logic_literal_digits_3_5_1) {
   CHECK(lv::parseDigits("x", 10, v, bad) && str(v) == "x");
   CHECK(lv::parseDigits("z_", 10, v, bad) && str(v) == "z");
   CHECK(lv::parseDigits("?", 10, v, bad) && str(v) == "z");
-  CHECK(lv::parseDigits("340282366920938463463374607431768211455", 10, v, bad) &&
-        v == LogicVec::filled(128, Bit::One));  // 2**128 - 1
+  // 2**128 - 1
+  CHECK(lv::parseDigits("340282366920938463463374607431768211455", 10, v, bad) && v == LogicVec::filled(128, Bit::One));
   CHECK(!lv::parseDigits("12", 2, v, bad) && bad == '2');
   CHECK(!lv::parseDigits("8", 8, v, bad) && bad == '8');
   CHECK(!lv::parseDigits("1g", 16, v, bad) && bad == 'g');

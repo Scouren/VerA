@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "vams/sim/scan.h"
 #include "vams/dig/kernel.h"
 
 namespace vams::dig {

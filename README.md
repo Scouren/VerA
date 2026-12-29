@@ -214,7 +214,7 @@ are located inside a step. The rules of the two contexts are `VA14xx`
 
 ### Sema, HIR, AMIR
 
-Sema (`src/sema/sema.cpp`, `Analyzer`) resolves and types one module into HIR
+Sema (`src/sema/analyzer.h`, `Analyzer`: which file has which subject) resolves and types one module into HIR
 (`include/vams/sema/hir.h`) and checks the analog language's rules (`VA03xx`, `VA06xx`).
 Lowering (`src/lower/lower_amir.cpp`) makes AMIR: SSA, a control-flow graph with loops,
 one instruction set (`defs/amir_ops.def`) for arithmetic, contributions, probes and branch
@@ -264,7 +264,7 @@ run-time semantics of Verilog-A(MS) that are not arithmetic: every analog operat
 event function (`vams_op_*`: `idt`, `transition`, `cross`, `laplace_*`, `$table_model`,
 ...), every analog system task and function (`vams_sys_*`: display, files, random
 numbers, `$simparam`, domain errors), the testbench reader (`src/sim/testbench.cpp`), the
-runner (`src/sim/runner.cpp`: Newton with dense LU, transient grids, event location,
+runner (`src/sim/runner.cpp`: Newton with a sparse LU, transient grids, event location,
 breakpoints, ac analysis, noise claims), the mixed-signal runner, and the AST-free pieces
 of the digital simulator (scheduler, net resolution, UDP tables, file I/O, `$display`
 formatting of four-state values, `$random` and the 17.9 distributions). It depends on the
@@ -450,13 +450,13 @@ Three rules run through all of it:
    Nothing else for the lexer: the enum, the perfect hash and the longest-match table are
    regenerated. (Punctuation longer than 4 characters: raise the bound in
    `makePunctTable`, `lex/token.h`.) A token whose meaning sema needs as a symbol or a
-   constant: `EXTEND(token)` in `src/sema/sema.cpp`.
+   constant: `EXTEND(token)` in `src/sema/tokens.cpp`.
 2. An operator also needs one line in `defs/operators.def`: precedence, associativity and
    the HIR operation it means. The Pratt parser picks it up from the table. The digital
    path maps tokens itself (`bindSelf` in `src/elab/bind.cpp`); the analog path takes the
    HIR column, and the operators with `Error` there (shifts, case equality, xnor, the
    reduction operators) are typed by hand in `binaryExpr` and the unary case of `expr`
-   (`src/sema/sema.cpp`).
+   (`src/sema/expressions.cpp`).
 3. If the HIR operation is new, add it (see [an HIR operation](#an-hir-operation)), and
    give it a typing rule in `binaryExpr` / `expr`.
 
@@ -576,7 +576,7 @@ Worked order for a statement, a declaration or an expression form:
    keyword has a parser `case`, it is reported as starting neither (`VA0204`, `VA0205`).
 2. `include/vams/sema/hir.h`: how it is represented once resolved (an `HStmtKind`, a field
    of `HModule`, an `HOp`). `src/sema/hir.cpp`: print it in `dumpStmt` / `dumpModule`.
-3. `src/sema/sema.cpp` (`EXTEND(syntax)`): a `case` in `expr`, `stmt` or `runModule`
+3. `src/sema/` (`EXTEND(syntax)`): a `case` in `expr` (expressions.cpp), `stmt` (statements.cpp) or `runModule` (module.cpp)
    with its checks (`VA03xx`, `VA06xx`, each with its LRM clause in `docs/diag/`). What
    sema has no rule for reaches `Analyzer::unimplemented` (`VA0902`). Many constructs
    need no new IR at all: sema lowers jumps, `disable`, `$monitor` and analog initial
@@ -673,7 +673,7 @@ module is a `hier::TokenPatch`, never a new source location. Tests: `tests/hier/
    `builtinReturnsInteger` (`src/sema/builtins.cpp`). The context rules (an event function
    only in an event expression, only `Math`/`MathN` in constants, nothing analog in
    digital processes, no analog operator under a run-time condition) come from the class,
-   in `builtinCall` (`src/sema/sema.cpp`).
+   in `builtinCall` (`src/sema/calls.cpp`).
 6. The same function in digital code (a Verilog-AMS design's digital half, paramset
    values): the digital elaborator's `elab::Options::analogMath` (`src/elab/bind.cpp`: `pow(x, y)` is
    `$pow(x, y)`, the analog random functions).
@@ -693,7 +693,7 @@ function (`$simparam(...)`) is a row of `builtins.def` (above).
 1. `defs/systasks.def`: one `SYSTASK(Name, "$spelling", minArgs, maxArgs, Kind, Radix,
    Context)` row: name lookup (`findSysTask`), arity, context (`Analog`, `Digital`, `Both`:
    `VA0601`) and "did you mean".
-2. `src/sema/sema.cpp`, `taskEnable` (`EXTEND(systask)`): checks of its arguments; the
+2. `src/sema/system_tasks.cpp`, `taskEnable` (`EXTEND(systask)`): checks of its arguments; the
    `Display` and `Severity` kinds get theirs from `checkDisplayArgs` (`VA0602`-`VA0604`).
 3. What it does: a function of vamssim (`vams_sys_display`, `vams_sys_file`, ...,
    `src/sim/sys_tasks.cpp`) and its row in `runtimeTask` (`runtime_calls.h`). The
@@ -824,10 +824,10 @@ rendered text is pinned by the `.stderr` file next to the test.
 
 * A value type: `base/types.h` (`Type` stays one byte; `Type::Long` is the 64-bit
   integer), `ConstValue`, `InternPool::get` / `value`, the conversions `toReal` / `toInt` /
-  `toType` in `src/sema/sema.cpp`, and its slot representation in
+  `toType` in `src/sema/expressions.cpp`, and its slot representation in
   `include/vams/base/int_semantics.h`.
 * A nature or discipline attribute: the key structs in `base/intern_pool.h`, and
-  `analyzeGlobals` in `src/sema/sema.cpp`.
+  `analyzeGlobals` in `src/sema/disciplines.cpp`.
 
 ### An HIR operation
 
@@ -932,7 +932,7 @@ The ABI and the device contract are one header, `runtime/vams_model.h` (`vams_mo
 `vams_contract`, `vams_env`, `vams_digital`, `vams_mixed`).
 
 1. The member in `vams_model.h` (`EXTEND(abi)`), and its mirror in `emitDescriptor`
-   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (18 today), and
+   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (20 today), and
    for a change of the contract's meaning `VAMS_CONTRACT_VERSION` (a host accepts a model
    only if that string matches exactly; it reads `vamsc-contract-0.18.0` today).
 2. A contract function: `runtime/vams_device.c` (written once for every model;
@@ -1149,7 +1149,7 @@ executable entry, and `tools/conformance/known_via_exe.txt` has none.
 ### Contract library (`--emit=shared`, `--emit=lib`)
 
 The device contract is VerA's, as C data and function pointers: `runtime/vams_model.h`
-(`VAMS_ABI_VERSION` 18, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.18.0"`; a host accepts
+(`VAMS_ABI_VERSION` 20, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.20.0"`; a host accepts
 a model only if the version string matches exactly). A library exports one
 `vams_model_<module>` descriptor per model and the table `vams_models`; the contract's
 functions are written once in `runtime/vams_device.c` (`libvamsdev.a`).
@@ -1286,7 +1286,7 @@ compiler was built in:
 |---|---|---|
 | `libvamsrt.a` | `runtime/vams_main.c` | executables (`main` of a model program) |
 | `libvamstb.a` | `runtime/vams_tb.cpp`, `vams_tb_lib.cpp` | executables (taken only by a program that embeds a testbench) |
-| `libvamsdev.a` | `runtime/vams_device.c`, `vams_batch.c`, `src/gm/` | executables, shared libraries, OSDI libraries |
+| `libvamsdev.a` | `runtime/vams_device.c` (the contract), `vams_owned.c` (what instances share), `vams_limit.c` (`$limit`), `vams_calls.c` (what kernels call), `vams_batch.c`, `src/gm/` | executables, shared libraries, OSDI libraries |
 | `libvamsosdi.a` | `runtime/vams_osdi.c` | OSDI libraries (`libvamssim.a` and `libvamsdev.a` with `--exclude-libs`: only OSDI's symbols are exported) |
 | `libvamsdig.a` | `src/dig/`, parts of `src/elab/`, `runtime/vams_dig_*.cpp` | executables and shared libraries |
 | `libvamssim.a` | `src/sim/` | executables, shared libraries, OSDI libraries (only the members referred to) |
@@ -1455,12 +1455,12 @@ timings move by 10 to 20 % there, so each figure is the best of several interlea
 | 128 chains of 96 tiny modules | 48.5 | 0.43 |
 | 64 16-bit adders out of gates | 116 | 0.29 |
 
-**These designs are ours, and the compiler was tuned on them.** On 80 designs and sizes, most of them not tuned for (`tools/`, and
-Verilator's own small tests read in place), output read every cycle, one thread, the faster of Verilator's g++ and clang++ builds: vamsc
-is faster on 59 and slower on 21, on 5 of them by more than 10 times; the geometric mean of the ratios is 1.62 (December 24; on
-December 22 it was 0.13, with 59 lost). What is slowest: small arithmetic tests, a design full of x, value change dumps (about 0.11).
-Forms that are common in real code and still slow: `q <= #1 d`, a `$dumpvars` in the text even if it never runs, tasks that read
-what they assign, `disable` of the enclosing block, cell-library netlists.
+**These designs are ours, and the compiler was tuned on them.** On 119 designs and sizes, most of them not tuned for (`tests/bench/blocks`, `tools/`,
+and Verilator's own small tests read in place), output read every cycle, one thread, both orders, the faster of Verilator's g++ and clang++ builds: vamsc
+is faster on 100 and slower on 19, on one of them (path delays) by more than 10 times; the geometric mean of the ratios is 2.52 (December 25, load 1 to 6; on December 24
+it was 1.62 on 80 of them, with 21 lost). Seventeen designs written for this race that nobody had tuned for: 1.15 at first sight, 1.51 after general fixes. To a program: vamsc 0.1 to 33 s, most of them
+under 1 s; `verilator --binary` 7 to 27 s. What is slowest: cell-library netlists with path delays, delays in assignments (0.42), value change dumps (0.5 to 0.6),
+`$display` in every cycle (0.39), single bits written to block variables, latches. The table: `docs/notes/digital3.md`.
 
 About the table: all but the first are many copies of one block, which suits SIMD
 lanes, and the bench reads its result at the end. With a bench that reads an output every
@@ -1872,8 +1872,8 @@ run and the benchmark. `tests/README.md` describes every suite, how to write eac
 test, `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (239 unit tests, 553 data-driven
-tests, `--exe-vs-run`: 545 programs and libraries print what `--run` prints, 0 differ, 17 known differences, 47 only compile; the RTLIL
+**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (243 unit tests, 583 data-driven
+tests, `--exe-vs-run`: 604 programs and libraries print what `--run` prints, 0 differ, 17 known differences, 47 only compile; the RTLIL
 checker, eight kinds of random digital designs, ngspice against closed forms, the speed gate) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
 `./check.sh --dev`, which adds the programs of `tests/lrm` (589 cases, each with an expected
 value from the standard or a closed form) through every route, the RTLIL checker, the digital fuzzer

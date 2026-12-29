@@ -18,7 +18,7 @@ namespace vams {
 
 struct FormatArg {
   enum Kind : uint8_t {
-    Null,      // an omitted argument (`,,`): prints one space (LRM 9.4.1)
+    Null,  // an omitted argument (`,,`): prints one space (LRM 9.4.1)
     Integer,
     Real,
     String,
@@ -54,17 +54,17 @@ struct FormatArg {
 };
 
 struct FormatOptions {
-  char radix = 'd';                  // default conversion of an integer with no specifier: d, b, o or h
-  std::string_view hierName;         // %m: hierarchical name of the scope that called the task
-  std::string_view libraryCell;      // %l: "library.cell" of that scope
+  char radix = 'd';              // default conversion of an integer with no specifier: d, b, o or h
+  std::string_view hierName;     // %m: hierarchical name of the scope that called the task
+  std::string_view libraryCell;  // %l: "library.cell" of that scope
 };
 
 // What went wrong while formatting. Never fatal: LRM 9.5.3 asks for a warning and that
 // execution continues.
 struct FormatIssue {
   enum Kind : uint8_t { MissingArgument, ExtraArgument, UnknownConversion, TypeMismatch } kind;
-  char conversion = 0;       // the conversion letter, where one is involved
-  size_t argument = 0;       // index into the argument list, where one is involved
+  char conversion = 0;  // the conversion letter, where one is involved
+  size_t argument = 0;  // index into the argument list, where one is involved
 };
 
 // The display family ($display, $write, $strobe, $monitor, $debug, $fwrite, $swrite):
@@ -76,36 +76,50 @@ void formatDisplay(std::span<const FormatArg> args, const FormatOptions& options
 
 // `$sformat`: `format` is the one format string; `args` are only operands (LRM 9.5.3:
 // "No other arguments are interpreted as format strings").
-void formatString(std::string_view format, std::span<const FormatArg> args, const FormatOptions& options, std::string& out,
-                  std::vector<FormatIssue>* issues = nullptr);
+void formatString(std::string_view format, std::span<const FormatArg> args, const FormatOptions& options,
+                  std::string& out, std::vector<FormatIssue>* issues = nullptr);
 
 // A width or precision of a format, from f[i] on (i is left behind it). More than kMaxFieldWidth
 // is an error in a format literal; at run time it counts as one more than that.
 inline constexpr uint32_t kMaxFieldWidth = 1u << 20;
 inline uint32_t fieldWidth(std::string_view f, size_t& i) {
   uint32_t w = 0;
-  for (; i < f.size() && f[i] >= '0' && f[i] <= '9'; ++i) w = std::min(w * 10 + static_cast<uint32_t>(f[i] - '0'), kMaxFieldWidth + 1);
+  for (; i < f.size() && f[i] >= '0' && f[i] <= '9'; ++i)
+    w = std::min(w * 10 + static_cast<uint32_t>(f[i] - '0'), kMaxFieldWidth + 1);
   return w;
 }
 
 // One conversion of a format string, for checks made at compile time (argument pairing,
 // LRM 9.4.3; operand types; flags).
 struct FormatSpec {
-  size_t begin = 0, end = 0;   // [begin, end) of the specification in the format, `%` included
-  char conversion = 0;         // lower case: d h o b c s e f g r m l t v, `%` for `%%`, 0 = not a conversion
+  size_t begin = 0, end = 0;  // [begin, end) of the specification in the format, `%` included
+  char conversion = 0;        // lower case: d h o b c s e f g r m l t v, `%` for `%%`, 0 = not a conversion
   bool upper = false;
   bool minus = false, plus = false, space = false, zero = false, hash = false;
   bool hasWidth = false, hasPrecision = false;
   uint32_t width = 0, precision = 0;
+  // as printf takes one
+  int givenPrecision() const { return hasPrecision ? static_cast<int>(std::min(precision, kMaxFieldWidth)) : -1; }
   // Does it take an argument? Every conversion but %m, %l and %% does (LRM 9.4.3).
   bool consumes() const { return conversion != 0 && conversion != 'm' && conversion != 'l' && conversion != '%'; }
   bool isReal() const { return conversion == 'e' || conversion == 'f' || conversion == 'g' || conversion == 'r'; }
-  bool isIntegral() const { return conversion == 'd' || conversion == 'h' || conversion == 'o' || conversion == 'b' || conversion == 'c'; }
+  bool isIntegral() const {
+    return conversion == 'd' || conversion == 'h' || conversion == 'o' || conversion == 'b' || conversion == 'c';
+  }
   bool plain() const { return !minus && !plus && !space && !zero && !hash && !hasWidth && !hasPrecision; }
 };
+// The specification that begins at f[at], a `%`: its flags, width and precision, and the letter that ends it in lower
+// case, whether or not it is a conversion (`upper` tells the case). conversion 0: the format ends before the letter.
+FormatSpec readSpec(std::string_view f, size_t at);
 // Every `%...` of `format`, in order. A `%` that starts no known conversion is returned
 // with conversion == 0.
 std::vector<FormatSpec> parseFormat(std::string_view format);
+
+// Parts of a conversion that both formatters have (this one and sim/logic_format.h).
+// `body` in a field of `width` characters, at its left or right end.
+void appendField(std::string& out, std::string_view body, size_t width, bool left, char fill = ' ');
+// C's printf of a real: s.conversion is e, f or g.
+void appendReal(std::string& out, double value, const FormatSpec& s);
 
 // A string literal as written between its quotes -> the characters it denotes: the
 // escapes \n \t \\ \" \v \f \a, \ddd (octal) and \xhh (1364 3.6.2, LRM 2.7).
@@ -125,10 +139,11 @@ struct ScanItem {
 // `hierName` is what %m assigns (it reads no input, LRM 9.5.4.2); `nulIsSpace`: a NUL is
 // white space ($sscanf, 9.5.4.2 a). `ended`: the input ended before the first matching
 // failure or conversion, which the scan tasks report as EOF.
-std::vector<ScanItem> scanFormat(std::string_view input, std::string_view format, size_t* consumed = nullptr, std::string_view hierName = {}, bool nulIsSpace = false,
-                                 bool* ended = nullptr);
+std::vector<ScanItem> scanFormat(std::string_view input, std::string_view format, size_t* consumed = nullptr,
+                                 std::string_view hierName = {}, bool nulIsSpace = false, bool* ended = nullptr);
 
-// "1.5m": a real in engineering notation with the scale factors of LRM 2.6.2 (%r).
-std::string formatEngineering(double value, const FormatSpec* spec = nullptr);
+// "1.5m": a real in engineering notation with the scale factors of LRM 2.6.2 (%r). `precision` is that of %g; -1: none
+// given.
+std::string formatEngineering(double value, int precision = -1);
 
 }  // namespace vams

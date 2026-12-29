@@ -1,0 +1,44 @@
+// Which tokens an expression of the syntax tree is written in: what the rewriters of the token
+// stream (hier/flatten.cpp, mixed/split.cpp) copy, replace and drop. The tree has no node for
+// parentheses, so the tokens of a subtree alone would cut `(a + b) * c` down to `a + b) * c`.
+#pragma once
+#include <cstdint>
+#include <vector>
+
+#include "vams/ast/ast.h"
+#include "vams/lex/token_stream.h"
+
+namespace vams::hier {
+
+struct TokenExtent {   // [first, last]
+  uint32_t first = UINT32_MAX, last = 0;
+};
+
+class TokenExtents {
+ public:
+  TokenExtents(const Ast& ast, const TokenStream& tokens) : ast_(ast), ts_(tokens) {}
+
+  // The tokens of a subtree. Remembered per node: every instance of a module asks for the same ones.
+  TokenExtent subtree(uint32_t node) const;
+  // An expression: its subtree's tokens, widened until every bracket among them has its partner. Parentheses
+  // around the whole of it are not part of it.
+  TokenExtent expression(uint32_t node) const;
+  // The first token from `last` on by which every bracket opened since `first` is closed.
+  uint32_t closedEnd(uint32_t first, uint32_t last) const;
+  // From `first` to the last token before the `,`, the `;` or the closing bracket that ends what stands there.
+  uint32_t operandEnd(uint32_t first) const;
+  // The partner of the opening bracket at `open`.
+  uint32_t matching(uint32_t open) const;
+
+  static bool opens(TokenKind k) {
+    return k == TokenKind::LParen || k == TokenKind::LBracket || k == TokenKind::LBrace || k == TokenKind::AposBrace || k == TokenKind::AttrOpen;
+  }
+  static bool closes(TokenKind k) { return k == TokenKind::RParen || k == TokenKind::RBracket || k == TokenKind::RBrace || k == TokenKind::AttrClose; }
+
+ private:
+  const Ast& ast_;
+  const TokenStream& ts_;
+  mutable std::vector<TokenExtent> subtrees_;   // by node; first == UINT32_MAX: not asked for yet
+};
+
+}  // namespace vams::hier

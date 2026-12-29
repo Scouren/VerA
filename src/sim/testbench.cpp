@@ -23,8 +23,10 @@ std::vector<std::string_view> splitTopLevel(std::string_view s, char sep = ',') 
   size_t start = 0;
   for (size_t i = 0; i < s.size(); ++i) {
     char c = s[i];
-    if (c == '(' || c == '[' || c == '<') ++depth;
-    else if (c == ')' || c == ']' || c == '>') --depth;
+    if (c == '(' || c == '[' || c == '<')
+      ++depth;
+    else if (c == ')' || c == ']' || c == '>')
+      --depth;
     else if (c == sep && depth == 0) {
       parts.push_back(trim(s.substr(start, i - start)));
       start = i + 1;
@@ -41,11 +43,16 @@ bool parseUnknown(std::string_view text, TbUnknown& out, std::string& why) {
   auto isName = [](std::string_view n) {
     if (n.empty()) return false;
     for (char c : n)
-      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '.' || c == '[' || c == ']' || c == '\\')) return false;
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '.' || c == '[' || c == ']' ||
+            c == '\\'))
+        return false;
     return true;
   };
-  auto inner = [&](size_t prefix) { return trim(text.substr(prefix, text.size() - prefix - 1)); };
-  if (text.size() > 3 && (text.starts_with("V(") || text.starts_with("x[")) && (text.back() == ')' || text.back() == ']')) {
+  auto inner = [&](size_t prefix) {
+    return trim(text.substr(prefix, text.size() - prefix - 1));
+  };
+  if (text.size() > 3 && (text.starts_with("V(") || text.starts_with("x[")) &&
+      (text.back() == ')' || text.back() == ']')) {
     std::string_view body = inner(2);
     std::vector<std::string_view> names = splitTopLevel(body);
     if (names.size() != 1) {
@@ -86,7 +93,8 @@ bool parseUnknown(std::string_view text, TbUnknown& out, std::string& why) {
   if (text.starts_with("flowZ28") && text.ends_with("Z29")) {
     std::string plain;
     for (size_t i = 4; i < text.size();) {
-      if (text[i] == 'Z' && i + 2 < text.size() && std::isxdigit(static_cast<unsigned char>(text[i + 1])) && std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+      if (text[i] == 'Z' && i + 2 < text.size() && std::isxdigit(static_cast<unsigned char>(text[i + 1])) &&
+          std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
         plain += static_cast<char>(std::stoi(std::string(text.substr(i + 1, 2)), nullptr, 16));
         i += 3;
       } else {
@@ -112,7 +120,7 @@ bool parseUnknown(std::string_view text, TbUnknown& out, std::string& why) {
 
 bool parseList(std::string_view text, std::vector<double>& out, std::string& why) {
   for (std::string_view item : splitTopLevel(text)) {
-    if (item.empty()) continue;   // empty items are skipped
+    if (item.empty()) continue;  // empty items are skipped
     double v;
     if (!parseTbNumber(item, v)) {
       why = "`" + std::string(item) + "` is not a number";
@@ -129,9 +137,9 @@ bool parseList(std::string_view text, std::vector<double>& out, std::string& why
 
 // Directives only the grading harness reads.
 bool harnessOnly(std::string_view kw) {
-  static constexpr std::string_view kIgnored[] = {"reject", "reject-only", "reject-run", "neighbour", "warn",      "nowarn",    "checks",
-                                                  "exit",   "lrm",         "lrm-reject", "inherited", "inherited-reject", "xfail", "fd-exempt",
-                                                  "stdout", "expect",      "diagnostic"};
+  static constexpr std::string_view kIgnored[] = {
+      "reject",     "reject-only", "reject-run",       "neighbour", "warn",      "nowarn", "checks", "exit",      "lrm",
+      "lrm-reject", "inherited",   "inherited-reject", "xfail",     "fd-exempt", "stdout", "expect", "diagnostic"};
   for (std::string_view k : kIgnored)
     if (k == kw) return true;
   return false;
@@ -172,7 +180,9 @@ bool readNoiseTable(const std::string& file, std::vector<std::pair<double, doubl
       continue;
     }
     size_t end = at;
-    while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end])) && text[end] != '#' && text[end] != ',') ++end;
+    while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end])) && text[end] != '#' &&
+           text[end] != ',')
+      ++end;
     double v = 0.0;
     if (!parseTbNumber(std::string_view(text).substr(at, end - at), v)) {
       why = "the noise_table file `" + file + "` (`" + text.substr(at, end - at) + "` is not a number)";
@@ -197,7 +207,8 @@ bool parseTbNumber(std::string_view text, double& out) {
   static constexpr struct {
     char letter;
     int exponent;
-  } kScale[] = {{'T', 12}, {'G', 9}, {'M', 6}, {'K', 3}, {'k', 3}, {'m', -3}, {'u', -6}, {'n', -9}, {'p', -12}, {'f', -15}, {'a', -18}};
+  } kScale[] = {{'T', 12}, {'G', 9},  {'M', 6},   {'K', 3},   {'k', 3},  {'m', -3},
+                {'u', -6}, {'n', -9}, {'p', -12}, {'f', -15}, {'a', -18}};
   std::string number(text);
   for (const auto& s : kScale)
     if (text.back() == s.letter && text.size() > 1) {
@@ -213,10 +224,408 @@ bool parseTbNumber(std::string_view text, double& out) {
   return r.ec == std::errc() && r.ptr == end && begin != end;
 }
 
+namespace {
+
+// One `//!` line at a time into the testbench: a function per directive, found in kDirectives. `kw_` is the directive's
+// name, `rest_` its operands.
+class DirectiveReader {
+ public:
+  explicit DirectiveReader(Testbench& to) : tb(to) {}
+  bool read(std::string_view kw, std::string_view rest, uint32_t line);
+  bool finish();      // after the last line: what directives need of each other
+  std::string error;  // why a line was refused
+
+ private:
+  Testbench& tb;
+  std::string_view kw, rest;
+  uint32_t lineNo = 0;
+  std::string why;
+
+  bool fail(std::string message) {
+    error = std::move(message);
+    return false;
+  }
+
+  bool parameter(std::string_view item, TbParam& p) {
+    const size_t eq = item.find('=');
+    if (eq == std::string_view::npos) return fail("`" + std::string(kw) + "`: expected NAME = value");
+    p.name = std::string(trim(item.substr(0, eq)));
+    p.line = lineNo;
+    if (p.name.empty()) return fail("`" + std::string(kw) + "`: expected a parameter name before `=`");
+    return parseList(item.substr(eq + 1), p.values, why) || fail("`" + std::string(kw) + " " + p.name + "`: " + why);
+  }
+  bool param() {
+    for (std::string_view item : splitTopLevel(rest)) {
+      TbParam p;
+      if (!parameter(item, p)) return false;
+      if (p.values.size() != 1) return fail("`param " + p.name + "`: expected one value");
+      tb.params.push_back(std::move(p));
+    }
+    return true;
+  }
+  bool psweep() {  // one parameter with a list
+    TbParam p;
+    if (!parameter(rest, p)) return false;
+    tb.sweepOrder.push_back({true, static_cast<uint32_t>(tb.psweeps.size())});
+    tb.psweeps.push_back(std::move(p));
+    return true;
+  }
+
+  bool bias() {
+    for (std::string_view item : splitTopLevel(rest)) {
+      size_t eq = item.find('=');
+      if (eq == std::string_view::npos) return fail("`bias`: expected UNKNOWN = value");
+      TbBinding b;
+      b.line = lineNo;
+      if (!parseUnknown(item.substr(0, eq), b.unknown, why)) return fail("`bias`: " + why);
+      double v;
+      if (!parseTbNumber(item.substr(eq + 1), v))
+        return fail("`bias " + b.unknown.text + "`: `" + std::string(trim(item.substr(eq + 1))) + "` is not a number");
+      b.values.push_back(v);
+      tb.biases.push_back(std::move(b));
+    }
+    return true;
+  }
+
+  bool sweep() {
+    size_t eq = rest.find('=');
+    if (eq == std::string_view::npos) return fail("`" + std::string(kw) + "`: expected UNKNOWN = v1, v2, ...");
+    TbBinding b;
+    b.line = lineNo;
+    if (!parseUnknown(rest.substr(0, eq), b.unknown, why)) return fail("`" + std::string(kw) + "`: " + why);
+    if (!parseList(rest.substr(eq + 1), b.values, why))
+      return fail("`" + std::string(kw) + " " + b.unknown.text + "`: " + why);
+    if (kw == "sweep") {
+      tb.sweepOrder.push_back({false, static_cast<uint32_t>(tb.sweeps.size())});
+      tb.sweeps.push_back(std::move(b));
+    } else {
+      tb.waves.push_back(std::move(b));
+    }
+    return true;
+  }
+
+  bool frequencies() {
+    if (!parseList(rest, tb.frequencies, why)) return fail("`frequencies`: " + why);
+    for (double f : tb.frequencies)
+      if (!std::isfinite(f) || f < 0) return fail("`frequencies`: a frequency is finite and not negative");
+    return true;
+  }
+
+  bool acSweep() {
+    std::vector<std::string_view> words;
+    for (std::string_view w : splitTopLevel(rest, ' '))
+      if (!w.empty()) words.push_back(w);
+    double n = 0, f1 = 0, f2 = 0;
+    if (words.size() != 4 || (words[0] != "dec" && words[0] != "oct" && words[0] != "lin") ||
+        !parseTbNumber(words[1], n) || !parseTbNumber(words[2], f1) || !parseTbNumber(words[3], f2) ||
+        n != std::floor(n) || !(n >= 1 && n <= 1e6) || !(f2 >= f1) || !std::isfinite(f2) ||
+        !(words[0] == "lin" ? f1 >= 0 : f1 > 0))
+      return fail("`acsweep`: expected dec|oct|lin N F1 F2, N points a decade, an octave or in all, F1 <= F2");
+    if (words[0] == "lin") {
+      for (double k = 0; k + 1 < n; ++k) tb.frequencies.push_back(f1 + (f2 - f1) * k / (n - 1));
+    } else {
+      const double base = words[0] == "dec" ? 10.0 : 2.0;
+      for (double k = 0, f = f1; f < f2 * (1 - 1e-9); f = f1 * std::pow(base, ++k / n)) {
+        if (k > 1e6) return fail("`acsweep`: more than a million frequencies");
+        tb.frequencies.push_back(f);
+      }
+    }
+    tb.frequencies.push_back(f2);
+    return true;
+  }
+
+  bool noiseSolution() {
+    TbNoiseSol s;
+    s.line = lineNo;
+    std::vector<std::string_view> words;
+    for (std::string_view w : splitTopLevel(rest, ' '))
+      if (!w.empty()) words.push_back(w);
+    if (words.empty()) return fail("`noisesol`: expected V(p) or V(p,n)");
+    s.head = std::string(words[0]);
+    auto unknown = [&](std::string_view text, std::string& name) {
+      TbUnknown u;
+      if (!parseUnknown(text, u, why)) return false;
+      return name = std::string(text), true;
+    };
+    std::vector<std::string_view> nets;
+    if (words[0].starts_with("V(") && words[0].ends_with(")"))
+      nets = splitTopLevel(words[0].substr(2, words[0].size() - 3));
+    const bool good = nets.size() == 2 ? unknown(nets[0], s.p) && unknown(nets[1], s.n) : unknown(words[0], s.p);
+    if (!good) return fail("`noisesol`: " + why);
+    for (size_t k = 1; k < words.size(); ++k) {
+      const size_t eq = words[k].find('=');
+      const std::string_view key = words[k].substr(0, eq),
+                             value = eq == std::string_view::npos ? std::string_view() : words[k].substr(eq + 1);
+      if (key == "input") {
+        if (!unknown(value, s.input)) return fail("`noisesol`: " + why);
+        continue;
+      }
+      double* to = key == "f"       ? &s.f
+                   : key == "psd"   ? &s.psd
+                   : key == "inpsd" ? &s.inpsd
+                   : key == "total" ? &s.total
+                   : key == "rtol"  ? &s.rtol
+                                    : nullptr;
+      if (!to || !parseTbNumber(value, *to))
+        return fail("`noisesol`: `" + std::string(words[k]) + "`: expected input=, f=, psd=, inpsd=, total= or rtol=");
+      if (key == "f") s.fText = std::string(value);
+    }
+    if (std::isnan(s.f) != (std::isnan(s.psd) && std::isnan(s.inpsd)))
+      return fail("`noisesol`: f= goes with psd= or inpsd=");
+    if (!std::isnan(s.inpsd) && s.input.empty()) return fail("`noisesol`: inpsd= needs input=");
+    tb.noiseSols.push_back(std::move(s));
+    return true;
+  }
+
+  bool acRow() {
+    // acsol (x[,y]) f=F re=R im=I [tol=T];  acdyn (row,col) f=F re=R im=I [tol=T];
+    // acstim (row,col) [name=N] [mag=M] [phase=P]
+    TbAcRow a;
+    a.line = lineNo;
+    a.text = std::string(rest);
+    if (!rest.starts_with("(")) return fail("`" + std::string(kw) + "`: expected `(row,col)`");
+    size_t close = std::string_view::npos, comma = std::string_view::npos;  // names may hold both: `(I(a,b))`
+    int depth = 0;
+    for (size_t i = 0; i < rest.size() && close == std::string_view::npos; ++i) {
+      if (rest[i] == '(')
+        ++depth;
+      else if (rest[i] == ')' && --depth == 0)
+        close = i;
+      else if (rest[i] == ',' && depth == 1 && comma == std::string_view::npos)
+        comma = i;
+    }
+    if (kw == "acsol" && comma == std::string_view::npos) comma = close;
+    if (close == std::string_view::npos || comma == std::string_view::npos || comma > close)
+      return fail("`" + std::string(kw) + "`: expected `(row,col)`");
+    a.row = std::string(trim(rest.substr(1, comma - 1)));
+    if (comma < close) a.col = std::string(trim(rest.substr(comma + 1, close - comma - 1)));
+    a.head = std::string(rest.substr(0, close + 1));
+    bool f = false, re = false, im = false;
+    std::string_view tail = trim(rest.substr(close + 1));
+    while (!tail.empty()) {
+      size_t sp = tail.find_first_of(" \t");
+      std::string_view item = tail.substr(0, sp);
+      tail = sp == std::string_view::npos ? std::string_view() : trim(tail.substr(sp));
+      size_t eq = item.find('=');
+      if (eq == std::string_view::npos)
+        return fail("`" + std::string(kw) + "`: expected KEY=VALUE, found `" + std::string(item) + "`");
+      std::string_view key = item.substr(0, eq), value = item.substr(eq + 1);
+      if (key == "name") {
+        a.name = std::string(value);
+        continue;
+      }
+      double v;
+      if (!parseTbNumber(value, v))
+        return fail("`" + std::string(kw) + "`: `" + std::string(value) + "` is not a number");
+      if (key == "f")
+        a.f = v, f = true, a.fText = std::string(value);
+      else if (key == "re")
+        a.re = v, re = true;
+      else if (key == "im")
+        a.im = v, im = true;
+      else if (key == "tol")
+        a.tol = v, a.tolGiven = true;
+      else if (key == "mag")
+        a.mag = v;
+      else if (key == "phase")
+        a.phase = v;
+      else
+        return fail("`" + std::string(kw) + "`: unknown key `" + std::string(key) + "`");
+    }
+    if (kw != "acstim") {
+      if (!f || !re || !im) return fail("`" + std::string(kw) + "`: expected f=, re= and im=");
+      (kw == "acdyn" ? tb.acdyn : tb.acsol).push_back(std::move(a));
+    } else {
+      tb.acstim.push_back(std::move(a));
+    }
+    return true;
+  }
+
+  bool abstol() {
+    if (rest.empty()) return fail("`abstol`: expected NAME = value");
+    for (std::string_view item : splitTopLevel(rest)) {
+      size_t eq = item.rfind('=');
+      if (eq == std::string_view::npos) return fail("`abstol`: expected NAME = value");
+      std::string name(trim(item.substr(0, eq)));
+      double v;
+      if (name.empty() || !parseTbNumber(item.substr(eq + 1), v))
+        return fail("`abstol " + name + "`: `" + std::string(trim(item.substr(eq + 1))) + "` is not a number");
+      tb.abstols.emplace_back(std::move(name), v);
+    }
+    return true;
+  }
+
+  bool limit() {
+    size_t arrow = rest.find("->");
+    if (arrow == std::string_view::npos)
+      return fail("`limit`: expected [UNKNOWN = value, ...] -> [UNKNOWN = value, ...][, converged = 0 or 1]");
+    Testbench::Limit l;
+    for (bool after : {false, true})
+      for (std::string_view item : splitTopLevel(after ? rest.substr(arrow + 2) : rest.substr(0, arrow))) {
+        if (item.empty()) continue;
+        size_t eq = item.find('=');
+        double v;
+        if (eq == std::string_view::npos || !parseTbNumber(item.substr(eq + 1), v))
+          return fail("`limit`: expected UNKNOWN = value, found `" + std::string(item) + "`");
+        if (after && trim(item.substr(0, eq)) == "converged") {
+          if (v != 0.0 && v != 1.0) return fail("`limit`: `converged` is 0 or 1");
+          l.converged = static_cast<int>(v);
+          continue;
+        }
+        TbBinding b;
+        b.line = lineNo;
+        if (!parseUnknown(item.substr(0, eq), b.unknown, why)) return fail("`limit`: " + why);
+        b.values.push_back(v);
+        (after ? l.want : l.old).push_back(std::move(b));
+      }
+    tb.limits.push_back(std::move(l));
+    return true;
+  }
+
+  bool disciplineResolution() {
+    // LRM 7.4.4's mode, read by connect-module insertion (src/mixed/connect.cpp). A design
+    // the analog runner runs has no discrete half, and for continuous disciplines both
+    // algorithms resolve alike (7.4.5).
+    if (rest != "basic" && rest != "detail") return fail("`discipline-resolution`: expected `basic` or `detail`");
+    return true;
+  }
+
+  bool display() {
+    // `record`: the display tasks of the accepted point reach the transcript through the
+    // host (VerA's record channel). The reference runner's device already shows only the
+    // accepted point's output, and $debug's per iteration (LRM 9.4.6): nothing changes.
+    if (rest != "record") return fail("`display`: expected `record`");
+    return true;
+  }
+
+  bool meta() {
+    tb.metaNamed = true;
+    if (rest != "none") tb.meta.emplace_back(rest);
+    return true;
+  }
+
+  bool noise() {
+    tb.noise.push_back(TbNoise{std::string(trim(rest)), lineNo});
+    return true;
+  }
+
+  bool breakpoints() {
+    // every run stops at the breakpoints of its device: nothing to turn on
+    return true;
+  }
+
+  bool tolerance() {
+    if (!parseTolerance(rest, tb.step, why)) return fail("`tolerance`: " + why);
+    return true;
+  }
+
+  bool solve() {
+    if (!rest.empty()) return fail("`solve` takes no operands");
+    tb.solve = true;
+    return true;
+  }
+
+  bool time() {
+    if (!parseList(rest, tb.times, why)) return fail("`time`: " + why);
+    for (size_t i = 0; i < tb.times.size(); ++i)
+      if (!std::isfinite(tb.times[i]) || tb.times[i] < 0 || (i > 0 && tb.times[i] <= tb.times[i - 1]))
+        return fail("`time`: the grid must be finite, not negative and strictly increasing");
+    return true;
+  }
+
+  bool temperature() {
+    if (!parseTbNumber(rest, tb.temperature)) return fail("`temp`: `" + std::string(rest) + "` is not a number");
+    return true;
+  }
+
+  bool analysis() {
+    size_t s2 = rest.find_first_of(" \t");
+    std::string_view kind = rest.substr(0, s2);
+    static constexpr std::pair<std::string_view, AnalysisKind> kKinds[] = {
+        {"static", AnalysisKind::Static}, {"ic", AnalysisKind::Ic},     {"nodeset", AnalysisKind::Nodeset},
+        {"dc", AnalysisKind::Dc},         {"tran", AnalysisKind::Tran}, {"ac", AnalysisKind::Ac},
+        {"noise", AnalysisKind::Noise}};
+    bool found = false;
+    for (const auto& k : kKinds)
+      if (k.first == kind) {
+        tb.analysis = k.second;
+        found = true;
+      }
+    if (!found)
+      return fail("`analysis`: unknown kind `" + std::string(kind) + "` (static, ic, nodeset, dc, tran, ac, noise)");
+    tb.analysisSet = true;
+    tb.analysisName = s2 == std::string_view::npos ? std::string() : std::string(trim(rest.substr(s2)));
+    return true;
+  }
+
+  bool plusargs() {
+    for (std::string_view word : splitTopLevel(rest, ' '))
+      if (!word.empty()) tb.plusargs.emplace_back(word);
+    return true;
+  }
+
+  bool print() {
+    if (rest == "none")
+      tb.print = TbPrint::None;
+    else if (rest == "residual")
+      tb.print = TbPrint::Residual;
+    else
+      return fail("`print`: expected `none` or `residual`");
+    return true;
+  }
+
+  struct Directive {
+    std::string_view name;
+    bool (DirectiveReader::*read)();
+  };
+  static constexpr Directive kDirectives[] = {
+      {"param", &DirectiveReader::param},         {"psweep", &DirectiveReader::psweep},
+      {"bias", &DirectiveReader::bias},           {"sweep", &DirectiveReader::sweep},
+      {"wave", &DirectiveReader::sweep},          {"frequencies", &DirectiveReader::frequencies},
+      {"acsweep", &DirectiveReader::acSweep},     {"noisesol", &DirectiveReader::noiseSolution},
+      {"acdyn", &DirectiveReader::acRow},         {"acstim", &DirectiveReader::acRow},
+      {"acsol", &DirectiveReader::acRow},         {"abstol", &DirectiveReader::abstol},
+      {"limit", &DirectiveReader::limit},         {"discipline-resolution", &DirectiveReader::disciplineResolution},
+      {"display", &DirectiveReader::display},     {"meta", &DirectiveReader::meta},
+      {"noise", &DirectiveReader::noise},         {"breakpoints", &DirectiveReader::breakpoints},
+      {"tolerance", &DirectiveReader::tolerance}, {"solve", &DirectiveReader::solve},
+      {"time", &DirectiveReader::time},           {"temp", &DirectiveReader::temperature},
+      {"analysis", &DirectiveReader::analysis},   {"plusargs", &DirectiveReader::plusargs},
+      {"print", &DirectiveReader::print},
+  };
+};
+
+bool DirectiveReader::read(std::string_view keyword, std::string_view operands, uint32_t line) {
+  kw = keyword, rest = operands, lineNo = line;
+  if (const auto* d = std::ranges::find(kDirectives, kw, &Directive::name); d != std::end(kDirectives))
+    return (this->*d->read)();
+  if (!notImplemented(kw)) return fail("unknown directive `//! " + std::string(kw) + "`");
+  tb.unsupported.emplace_back(kw);
+  return true;
+}
+
+bool DirectiveReader::finish() {
+  for (const TbAcRow& a : tb.acsol)
+    if (std::ranges::find(tb.frequencies, a.f) == tb.frequencies.end()) tb.frequencies.push_back(a.f);
+  if (!tb.acsol.empty() && !(tb.analysisSet && tb.analysis == AnalysisKind::Ac && tb.solve))
+    return fail("`acsol` needs `analysis ac` and `solve`");
+  for (const TbNoiseSol& s : tb.noiseSols)
+    if (!std::isnan(s.f) && std::ranges::find(tb.frequencies, s.f) == tb.frequencies.end())
+      tb.frequencies.push_back(s.f);
+  if (!tb.noiseSols.empty()) {
+    if (!(tb.analysisSet && tb.analysis == AnalysisKind::Noise && tb.solve) || tb.frequencies.empty())
+      return fail("`noisesol` needs `analysis noise`, `solve` and frequencies");
+    std::ranges::sort(tb.frequencies);
+  }
+  return true;
+}
+
+}  // namespace
+
 std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
   Testbench tb;
   uint32_t lineNo = 0;
-  auto fail = [&](const std::string& message) { return std::unexpected(TbError{lineNo, message}); };
+  DirectiveReader reader(tb);
   for (size_t at = 0; at <= source.size();) {
     size_t nl = source.find('\n', at);
     std::string_view line = trim(source.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at));
@@ -226,257 +635,17 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
     line = trim(line.substr(3));
     if (line.empty()) continue;
     size_t sp = line.find_first_of(" \t");
-    std::string_view kw = line.substr(0, sp), rest = sp == std::string_view::npos ? std::string_view() : trim(line.substr(sp));
+    std::string_view kw = line.substr(0, sp),
+                     rest = sp == std::string_view::npos ? std::string_view() : trim(line.substr(sp));
     if (harnessOnly(kw)) continue;
-    if (kw == "spice") continue;   // the netlist the source is compiled against: read by the compiler (src/hier/spice.cpp)
+    // the netlist the source is compiled against: read by the compiler (src/hier/spice.cpp)
+    if (kw == "spice") continue;
     tb.any = true;
-    std::string why;
-    if (kw == "param" || kw == "psweep") {
-      for (std::string_view item : splitTopLevel(rest)) {
-        // `psweep NAME = v1, v2, ...` is one binding with a list
-        if (kw == "psweep") item = rest;
-        size_t eq = item.find('=');
-        if (eq == std::string_view::npos) return fail("`" + std::string(kw) + "`: expected NAME = value");
-        TbParam p;
-        p.name = std::string(trim(item.substr(0, eq)));
-        p.line = lineNo;
-        if (p.name.empty()) return fail("`" + std::string(kw) + "`: expected a parameter name before `=`");
-        if (!parseList(item.substr(eq + 1), p.values, why)) return fail("`" + std::string(kw) + " " + p.name + "`: " + why);
-        if (kw == "param") {
-          if (p.values.size() != 1) return fail("`param " + p.name + "`: expected one value");
-          tb.params.push_back(std::move(p));
-        } else {
-          tb.sweepOrder.push_back(static_cast<uint32_t>(tb.psweeps.size()) | 0x80000000u);
-          tb.psweeps.push_back(std::move(p));
-          break;
-        }
-      }
-    } else if (kw == "bias") {
-      for (std::string_view item : splitTopLevel(rest)) {
-        size_t eq = item.find('=');
-        if (eq == std::string_view::npos) return fail("`bias`: expected UNKNOWN = value");
-        TbBinding b;
-        b.line = lineNo;
-        if (!parseUnknown(item.substr(0, eq), b.unknown, why)) return fail("`bias`: " + why);
-        double v;
-        if (!parseTbNumber(item.substr(eq + 1), v)) return fail("`bias " + b.unknown.text + "`: `" + std::string(trim(item.substr(eq + 1))) + "` is not a number");
-        b.values.push_back(v);
-        tb.biases.push_back(std::move(b));
-      }
-    } else if (kw == "sweep" || kw == "wave") {
-      size_t eq = rest.find('=');
-      if (eq == std::string_view::npos) return fail("`" + std::string(kw) + "`: expected UNKNOWN = v1, v2, ...");
-      TbBinding b;
-      b.line = lineNo;
-      if (!parseUnknown(rest.substr(0, eq), b.unknown, why)) return fail("`" + std::string(kw) + "`: " + why);
-      if (!parseList(rest.substr(eq + 1), b.values, why)) return fail("`" + std::string(kw) + " " + b.unknown.text + "`: " + why);
-      if (kw == "sweep") {
-        tb.sweepOrder.push_back(static_cast<uint32_t>(tb.sweeps.size()));
-        tb.sweeps.push_back(std::move(b));
-      } else {
-        tb.waves.push_back(std::move(b));
-      }
-    } else if (kw == "frequencies") {
-      if (!parseList(rest, tb.frequencies, why)) return fail("`frequencies`: " + why);
-      for (double f : tb.frequencies)
-        if (!std::isfinite(f) || f < 0) return fail("`frequencies`: a frequency is finite and not negative");
-    } else if (kw == "acsweep") {
-      std::vector<std::string_view> words;
-      for (std::string_view w : splitTopLevel(rest, ' '))
-        if (!w.empty()) words.push_back(w);
-      double n = 0, f1 = 0, f2 = 0;
-      if (words.size() != 4 || (words[0] != "dec" && words[0] != "oct" && words[0] != "lin") || !parseTbNumber(words[1], n) || !parseTbNumber(words[2], f1) || !parseTbNumber(words[3], f2) ||
-          n != std::floor(n) || !(n >= 1 && n <= 1e6) || !(f2 >= f1) || !std::isfinite(f2) || !(words[0] == "lin" ? f1 >= 0 : f1 > 0))
-        return fail("`acsweep`: expected dec|oct|lin N F1 F2, N points a decade, an octave or in all, F1 <= F2");
-      if (words[0] == "lin") {
-        for (double k = 0; k + 1 < n; ++k) tb.frequencies.push_back(f1 + (f2 - f1) * k / (n - 1));
-      } else {
-        const double base = words[0] == "dec" ? 10.0 : 2.0;
-        for (double k = 0, f = f1; f < f2 * (1 - 1e-9); f = f1 * std::pow(base, ++k / n)) {
-          if (k > 1e6) return fail("`acsweep`: more than a million frequencies");
-          tb.frequencies.push_back(f);
-        }
-      }
-      tb.frequencies.push_back(f2);
-    } else if (kw == "noisesol") {
-      TbNoiseSol s;
-      s.line = lineNo;
-      std::vector<std::string_view> words;
-      for (std::string_view w : splitTopLevel(rest, ' '))
-        if (!w.empty()) words.push_back(w);
-      if (words.empty()) return fail("`noisesol`: expected V(p) or V(p,n)");
-      s.head = std::string(words[0]);
-      auto unknown = [&](std::string_view text, std::string& name) {
-        TbUnknown u;
-        if (!parseUnknown(text, u, why)) return false;
-        return name = std::string(text), true;
-      };
-      std::vector<std::string_view> nets;
-      if (words[0].starts_with("V(") && words[0].ends_with(")")) nets = splitTopLevel(words[0].substr(2, words[0].size() - 3));
-      const bool good = nets.size() == 2 ? unknown(nets[0], s.p) && unknown(nets[1], s.n) : unknown(words[0], s.p);
-      if (!good) return fail("`noisesol`: " + why);
-      for (size_t k = 1; k < words.size(); ++k) {
-        const size_t eq = words[k].find('=');
-        const std::string_view key = words[k].substr(0, eq), value = eq == std::string_view::npos ? std::string_view() : words[k].substr(eq + 1);
-        if (key == "input") {
-          if (!unknown(value, s.input)) return fail("`noisesol`: " + why);
-          continue;
-        }
-        double* to = key == "f" ? &s.f : key == "psd" ? &s.psd : key == "inpsd" ? &s.inpsd : key == "total" ? &s.total : key == "rtol" ? &s.rtol : nullptr;
-        if (!to || !parseTbNumber(value, *to)) return fail("`noisesol`: `" + std::string(words[k]) + "`: expected input=, f=, psd=, inpsd=, total= or rtol=");
-        if (key == "f") s.fText = std::string(value);
-      }
-      if (std::isnan(s.f) != (std::isnan(s.psd) && std::isnan(s.inpsd))) return fail("`noisesol`: f= goes with psd= or inpsd=");
-      if (!std::isnan(s.inpsd) && s.input.empty()) return fail("`noisesol`: inpsd= needs input=");
-      tb.noiseSols.push_back(std::move(s));
-    } else if (kw == "acdyn" || kw == "acstim" || kw == "acsol") {
-      // acsol (x[,y]) f=F re=R im=I [tol=T];  acdyn (row,col) f=F re=R im=I [tol=T];  acstim (row,col) [name=N] [mag=M] [phase=P]
-      TbAcRow a;
-      a.line = lineNo;
-      a.text = std::string(rest);
-      if (!rest.starts_with("(")) return fail("`" + std::string(kw) + "`: expected `(row,col)`");
-      size_t close = std::string_view::npos, comma = std::string_view::npos;   // names may hold both: `(I(a,b))`
-      int depth = 0;
-      for (size_t i = 0; i < rest.size() && close == std::string_view::npos; ++i) {
-        if (rest[i] == '(') ++depth;
-        else if (rest[i] == ')' && --depth == 0) close = i;
-        else if (rest[i] == ',' && depth == 1 && comma == std::string_view::npos) comma = i;
-      }
-      if (kw == "acsol" && comma == std::string_view::npos) comma = close;
-      if (close == std::string_view::npos || comma == std::string_view::npos || comma > close) return fail("`" + std::string(kw) + "`: expected `(row,col)`");
-      a.row = std::string(trim(rest.substr(1, comma - 1)));
-      if (comma < close) a.col = std::string(trim(rest.substr(comma + 1, close - comma - 1)));
-      a.head = std::string(rest.substr(0, close + 1));
-      bool f = false, re = false, im = false;
-      std::string_view tail = trim(rest.substr(close + 1));
-      while (!tail.empty()) {
-        size_t sp = tail.find_first_of(" \t");
-        std::string_view item = tail.substr(0, sp);
-        tail = sp == std::string_view::npos ? std::string_view() : trim(tail.substr(sp));
-        size_t eq = item.find('=');
-        if (eq == std::string_view::npos) return fail("`" + std::string(kw) + "`: expected KEY=VALUE, found `" + std::string(item) + "`");
-        std::string_view key = item.substr(0, eq), value = item.substr(eq + 1);
-        if (key == "name") {
-          a.name = std::string(value);
-          continue;
-        }
-        double v;
-        if (!parseTbNumber(value, v)) return fail("`" + std::string(kw) + "`: `" + std::string(value) + "` is not a number");
-        if (key == "f") a.f = v, f = true, a.fText = std::string(value);
-        else if (key == "re") a.re = v, re = true;
-        else if (key == "im") a.im = v, im = true;
-        else if (key == "tol") a.tol = v, a.tolGiven = true;
-        else if (key == "mag") a.mag = v;
-        else if (key == "phase") a.phase = v;
-        else return fail("`" + std::string(kw) + "`: unknown key `" + std::string(key) + "`");
-      }
-      if (kw != "acstim") {
-        if (!f || !re || !im) return fail("`" + std::string(kw) + "`: expected f=, re= and im=");
-        (kw == "acdyn" ? tb.acdyn : tb.acsol).push_back(std::move(a));
-      } else {
-        tb.acstim.push_back(std::move(a));
-      }
-    } else if (kw == "abstol") {
-      if (rest.empty()) return fail("`abstol`: expected NAME = value");
-      for (std::string_view item : splitTopLevel(rest)) {
-        size_t eq = item.rfind('=');
-        if (eq == std::string_view::npos) return fail("`abstol`: expected NAME = value");
-        std::string name(trim(item.substr(0, eq)));
-        double v;
-        if (name.empty() || !parseTbNumber(item.substr(eq + 1), v)) return fail("`abstol " + name + "`: `" + std::string(trim(item.substr(eq + 1))) + "` is not a number");
-        tb.abstols.emplace_back(std::move(name), v);
-      }
-    } else if (kw == "limit") {
-      size_t arrow = rest.find("->");
-      if (arrow == std::string_view::npos) return fail("`limit`: expected [UNKNOWN = value, ...] -> [UNKNOWN = value, ...][, converged = 0 or 1]");
-      Testbench::Limit l;
-      for (bool after : {false, true})
-        for (std::string_view item : splitTopLevel(after ? rest.substr(arrow + 2) : rest.substr(0, arrow))) {
-          if (item.empty()) continue;
-          size_t eq = item.find('=');
-          double v;
-          if (eq == std::string_view::npos || !parseTbNumber(item.substr(eq + 1), v)) return fail("`limit`: expected UNKNOWN = value, found `" + std::string(item) + "`");
-          if (after && trim(item.substr(0, eq)) == "converged") {
-            if (v != 0.0 && v != 1.0) return fail("`limit`: `converged` is 0 or 1");
-            l.converged = static_cast<int>(v);
-            continue;
-          }
-          TbBinding b;
-          b.line = lineNo;
-          if (!parseUnknown(item.substr(0, eq), b.unknown, why)) return fail("`limit`: " + why);
-          b.values.push_back(v);
-          (after ? l.want : l.old).push_back(std::move(b));
-        }
-      tb.limits.push_back(std::move(l));
-    } else if (kw == "discipline-resolution") {
-      // LRM 7.4.4's mode, read by connect-module insertion (src/mixed/connect.cpp). A design
-      // the analog runner runs has no discrete half, and for continuous disciplines both
-      // algorithms resolve alike (7.4.5).
-      if (rest != "basic" && rest != "detail") return fail("`discipline-resolution`: expected `basic` or `detail`");
-    } else if (kw == "display") {
-      // `record`: the display tasks of the accepted point reach the transcript through the
-      // host (VerA's record channel). The reference runner's device already shows only the
-      // accepted point's output, and $debug's per iteration (LRM 9.4.6): nothing changes.
-      if (rest != "record") return fail("`display`: expected `record`");
-    } else if (kw == "meta") {
-      tb.metaNamed = true;
-      if (rest != "none") tb.meta.emplace_back(rest);
-    } else if (kw == "noise") {
-      tb.noise.push_back(TbNoise{std::string(trim(rest)), lineNo});
-    } else if (kw == "breakpoints") {
-      // every run stops at the breakpoints of its device: nothing to turn on
-    } else if (kw == "tolerance") {
-      if (!parseTolerance(rest, tb.step, why)) return fail("`tolerance`: " + why);
-    } else if (kw == "solve") {
-      if (!rest.empty()) return fail("`solve` takes no operands");
-      tb.solve = true;
-    } else if (kw == "time") {
-      if (!parseList(rest, tb.times, why)) return fail("`time`: " + why);
-      for (size_t i = 0; i < tb.times.size(); ++i)
-        if (!std::isfinite(tb.times[i]) || tb.times[i] < 0 || (i > 0 && tb.times[i] <= tb.times[i - 1]))
-          return fail("`time`: the grid must be finite, not negative and strictly increasing");
-    } else if (kw == "temp") {
-      if (!parseTbNumber(rest, tb.temperature)) return fail("`temp`: `" + std::string(rest) + "` is not a number");
-    } else if (kw == "analysis") {
-      size_t s2 = rest.find_first_of(" \t");
-      std::string_view kind = rest.substr(0, s2);
-      static constexpr std::pair<std::string_view, AnalysisKind> kKinds[] = {{"static", AnalysisKind::Static}, {"ic", AnalysisKind::Ic},   {"nodeset", AnalysisKind::Nodeset},
-                                                                              {"dc", AnalysisKind::Dc},         {"tran", AnalysisKind::Tran}, {"ac", AnalysisKind::Ac},
-                                                                              {"noise", AnalysisKind::Noise}};
-      bool found = false;
-      for (const auto& k : kKinds)
-        if (k.first == kind) {
-          tb.analysis = k.second;
-          found = true;
-        }
-      if (!found) return fail("`analysis`: unknown kind `" + std::string(kind) + "` (static, ic, nodeset, dc, tran, ac, noise)");
-      tb.analysisSet = true;
-      tb.analysisName = s2 == std::string_view::npos ? std::string() : std::string(trim(rest.substr(s2)));
-    } else if (kw == "plusargs") {
-      for (std::string_view word : splitTopLevel(rest, ' '))
-        if (!word.empty()) tb.plusargs.emplace_back(word);
-    } else if (kw == "print") {
-      if (rest == "none") tb.print = TbPrint::None;
-      else if (rest == "residual") tb.print = TbPrint::Residual;
-      else return fail("`print`: expected `none` or `residual`");
-    } else if (notImplemented(kw)) {
-      tb.unsupported.emplace_back(kw);
-    } else {
-      return fail("unknown directive `//! " + std::string(kw) + "`");
-    }
+    if (!reader.read(kw, rest, lineNo)) return std::unexpected(TbError{lineNo, reader.error});
   }
-  for (const TbAcRow& a : tb.acsol)
-    if (std::ranges::find(tb.frequencies, a.f) == tb.frequencies.end()) tb.frequencies.push_back(a.f);
-  if (!tb.acsol.empty() && !(tb.analysisSet && tb.analysis == AnalysisKind::Ac && tb.solve)) return fail("`acsol` needs `analysis ac` and `solve`");
-  for (const TbNoiseSol& s : tb.noiseSols)
-    if (!std::isnan(s.f) && std::ranges::find(tb.frequencies, s.f) == tb.frequencies.end()) tb.frequencies.push_back(s.f);
-  if (!tb.noiseSols.empty()) {
-    if (!(tb.analysisSet && tb.analysis == AnalysisKind::Noise && tb.solve) || tb.frequencies.empty()) return fail("`noisesol` needs `analysis noise`, `solve` and frequencies");
-    std::ranges::sort(tb.frequencies);
-  }
+  if (!reader.finish()) return std::unexpected(TbError{lineNo, reader.error});
   return tb;
 }
-
 
 // `//! abstol` (LRM 3.6.1.2, 4.5.3) and `//! meta` (2.9.2): what the device publishes, one
 // verdict line each (VerA's testbench form).
@@ -499,7 +668,8 @@ bool publishedChecks(const Device& device, const Testbench& tb, std::string& out
       why += " (`//! meta`)";
       return false;
     }
-    out += "meta count got=" + std::to_string(rows.size()) + " want=" + std::to_string(tb.meta.size()) + " ok=" + (rows.size() == tb.meta.size() ? "1" : "0") + "\n";
+    out += "meta count got=" + std::to_string(rows.size()) + " want=" + std::to_string(tb.meta.size()) +
+           " ok=" + (rows.size() == tb.meta.size() ? "1" : "0") + "\n";
     for (size_t i = 0; i < rows.size(); ++i) {
       std::string got = rows[i].kind + " " + rows[i].name;
       if (rows[i].hasDesc) got += " desc=\"" + rows[i].desc + "\"";
@@ -510,7 +680,6 @@ bool publishedChecks(const Device& device, const Testbench& tb, std::string& out
   }
   return true;
 }
-
 
 // `//! param NAME__ = v` (VerA's testbench form): the simulator option NAME of LRM 9.15's
 // table 9-27, as `$simparam("NAME")` reads it, not a parameter of the module.

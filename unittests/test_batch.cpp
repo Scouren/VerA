@@ -23,7 +23,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-bool same(double a, double b) { return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b); }
+bool same(double a, double b) {
+  return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
+}
 
 // One instance's environment and everything it points at.
 struct Instance {
@@ -41,7 +43,7 @@ struct Batch {
   std::vector<double> V, P, prev;
   std::vector<double> RES, CHG, JR, JQ, next;
   std::vector<Instance> inst;
-  std::vector<double> cache;   // what the card and the temperature determine (setUp)
+  std::vector<double> cache;  // what the card and the temperature determine (setUp)
 };
 
 // Each instance's cache, with its environment (the given flags, the ports, $mfactor) or without one.
@@ -51,8 +53,10 @@ void setUp(Batch& b, bool envs) {
   for (uint64_t i = 0; i < b.n; ++i) {
     std::vector<double> p(m->num_params + 1), c(m->num_cache + 1);
     for (size_t k = 0; k < m->num_params; ++k) p[k] = b.P[k * b.stride + i];
-    if (envs && m->setup_env) m->setup_env(p.data(), 310.0, c.data(), &b.inst[i].env);
-    else if (m->setup) m->setup(p.data(), 310.0, c.data());
+    if (envs && m->setup_env)
+      m->setup_env(p.data(), 310.0, c.data(), &b.inst[i].env);
+    else if (m->setup)
+      m->setup(p.data(), 310.0, c.data());
     for (size_t k = 0; k < m->num_cache; ++k) b.cache[k * b.stride + i] = c[k];
   }
 }
@@ -61,20 +65,27 @@ Batch make(const vams_model* m, uint64_t n, uint64_t stride, int round) {
   Batch b{m, n, stride, {}, {}, {}, {}, {}, {}, {}, {}, std::vector<Instance>(n), {}};
   std::mt19937_64 rng(100 + round);
   std::uniform_real_distribution<double> bias(-1.2, 1.2), spread(0.8, 1.2);
-  b.V.resize(m->num_nodes * stride), b.P.resize(m->num_params * stride + 1), b.prev.resize(m->num_state * stride + 1), b.next.resize(m->num_state * stride + 1);
+  b.V.resize(m->num_nodes * stride), b.P.resize(m->num_params * stride + 1), b.prev.resize(m->num_state * stride + 1),
+      b.next.resize(m->num_state * stride + 1);
   b.RES.resize(m->num_nodes * stride), b.CHG = b.RES, b.JR.resize(m->num_jac_entries * stride + 1), b.JQ = b.JR;
   for (double& v : b.V) v = bias(rng);
   for (size_t k = 0; k < m->num_params; ++k)
     for (size_t i = 0; i < n; ++i) {
       // round 1: a card for some 20 instances; round 4: one for all; else each its own
-      if (i != 0 && (round == 4 || (round == 1 && i % 20 != 0))) b.P[k * stride + i] = b.P[k * stride + i - 1];
-      else b.P[k * stride + i] = std::string(m->param_names[k]) == "how" ? 1.0 + static_cast<double>(i % 2) : m->param_defaults[k] * spread(rng);
+      if (i != 0 && (round == 4 || (round == 1 && i % 20 != 0)))
+        b.P[k * stride + i] = b.P[k * stride + i - 1];
+      else
+        b.P[k * stride + i] = std::string(m->param_names[k]) == "how" ? 1.0 + static_cast<double>(i % 2)
+                                                                      : m->param_defaults[k] * spread(rng);
     }
-  static constexpr uint8_t kAnalyses[] = {VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_STATIC, VAMS_ANALYSIS_NOISE, VAMS_ANALYSIS_AC, VAMS_ANALYSIS_DC};
+  static constexpr uint8_t kAnalyses[] = {VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_STATIC, VAMS_ANALYSIS_NOISE,
+                                          VAMS_ANALYSIS_AC, VAMS_ANALYSIS_DC};
   for (size_t i = 0; i < n; ++i) {
     Instance& x = b.inst[i];
-    x.step.abstime = 1e-9, x.step.temperature = 310.0, x.step.analysis = kAnalyses[round % 5], x.step.initial_step = round % 2 == 0, x.step.final_step = round % 3 == 0, x.step.iteration = round + 1;
-    if (round >= 2 && i % 11 == 5) x.step.analysis = VAMS_ANALYSIS_IC, x.step.iteration = 9;   // another one than its group
+    x.step.abstime = 1e-9, x.step.temperature = 310.0, x.step.analysis = kAnalyses[round % 5],
+    x.step.initial_step = round % 2 == 0, x.step.final_step = round % 3 == 0, x.step.iteration = round + 1;
+    // another one than its group
+    if (round >= 2 && i % 11 == 5) x.step.analysis = VAMS_ANALYSIS_IC, x.step.iteration = 9;
     x.ctx = vams_ctx_new();
     vams_ctx_set_simparam(x.ctx, {"gmin", 4}, 1e-9);
     if (round != 1) vams_ctx_set_simparam(x.ctx, {"needed", 6}, i % 17 == 3 ? 5.0 : 7.0);
@@ -82,13 +93,20 @@ Batch make(const vams_model* m, uint64_t n, uint64_t stride, int round) {
     x.given.resize(m->num_params + 1), x.ports.resize(m->num_terminals + 1), x.mode.assign(m->num_flows + 1, 7);
     for (uint8_t& g : x.given) g = rng() % 2;
     for (uint8_t& g : x.ports) g = rng() % 2;
-    x.limPrev.resize(m->num_limits + 1), x.limNext = x.limPrev, x.limRhs.resize(m->num_nodes), x.limRhsQ = x.limRhs, x.noise.resize(3 * m->num_noise + 1), x.ac.resize(3 * m->num_ac + 1);
+    x.limPrev.resize(m->num_limits + 1), x.limNext = x.limPrev, x.limRhs.resize(m->num_nodes), x.limRhsQ = x.limRhs,
+                                         x.noise.resize(3 * m->num_noise + 1), x.ac.resize(3 * m->num_ac + 1);
     for (double& v : x.limPrev) v = 3.0 * bias(rng);
     vams_env& e = x.env;
-    e.step = &x.step, e.ctx = x.ctx, e.op_acc = x.acc.data(), e.op_next = x.nxt.data(), e.mfactor = static_cast<double>(i % 4), e.lim_flags = round % 4 == 3 ? VAMS_LIM_INIT : round % 4 == 2 ? 0 : VAMS_LIM_ENABLE;
+    e.step = &x.step, e.ctx = x.ctx, e.op_acc = x.acc.data(), e.op_next = x.nxt.data(),
+    e.mfactor = static_cast<double>(i % 4),
+    e.lim_flags = round % 4 == 3   ? VAMS_LIM_INIT
+                  : round % 4 == 2 ? 0
+                                   : VAMS_LIM_ENABLE;
     if (i % 5 != 4) e.param_given = x.given.data(), e.port_connected = x.ports.data();
     e.lim_prev = x.limPrev.data(), e.domain_errors = i % 13 == 7;
-    if (i % 7 != 6) e.lim_next = x.limNext.data(), e.lim_rhs = x.limRhs.data(), e.lim_rhs_q = x.limRhsQ.data(), e.noise = x.noise.data(), e.ac = x.ac.data(), e.flow_mode = x.mode.data();
+    if (i % 7 != 6)
+      e.lim_next = x.limNext.data(), e.lim_rhs = x.limRhs.data(), e.lim_rhs_q = x.limRhsQ.data(),
+      e.noise = x.noise.data(), e.ac = x.ac.data(), e.flow_mode = x.mode.data();
   }
   return b;
 }
@@ -105,12 +123,15 @@ uint32_t oneByOne(Batch& b, bool envs) {
   const vams_model* m = b.m;
   uint32_t all = 0;
   for (uint64_t i = 0; i < b.n; ++i) {
-    std::vector<double> v(m->num_nodes), p(m->num_params + 1), r(m->num_nodes), q(m->num_nodes), jr(m->num_jac_entries + 1), jq(m->num_jac_entries + 1), s(m->num_state + 1), t(m->num_state + 1), c(m->num_cache + 1);
+    std::vector<double> v(m->num_nodes), p(m->num_params + 1), r(m->num_nodes), q(m->num_nodes),
+        jr(m->num_jac_entries + 1), jq(m->num_jac_entries + 1), s(m->num_state + 1), t(m->num_state + 1),
+        c(m->num_cache + 1);
     for (size_t k = 0; k < m->num_cache; ++k) c[k] = b.cache[k * b.stride + i];
     for (size_t k = 0; k < v.size(); ++k) v[k] = b.V[k * b.stride + i];
     for (size_t k = 0; k < m->num_params; ++k) p[k] = b.P[k * b.stride + i];
     for (size_t k = 0; k < m->num_state; ++k) s[k] = b.prev[k * b.stride + i];
-    all |= m->eval_nodes(v.data(), p.data(), c.data(), 310.0, 1e-9, r.data(), q.data(), jr.data(), jq.data(), s.data(), t.data(), envs ? &b.inst[i].env : nullptr);
+    all |= m->eval_nodes(v.data(), p.data(), c.data(), 310.0, 1e-9, r.data(), q.data(), jr.data(), jq.data(), s.data(),
+                         t.data(), envs ? &b.inst[i].env : nullptr);
     for (size_t k = 0; k < v.size(); ++k) b.RES[k * b.stride + i] = r[k], b.CHG[k * b.stride + i] = q[k];
     for (size_t k = 0; k < m->num_jac_entries; ++k) b.JR[k * b.stride + i] = jr[k], b.JQ[k * b.stride + i] = jq[k];
     for (size_t k = 0; k < m->num_state; ++k) b.next[k * b.stride + i] = t[k];
@@ -126,12 +147,15 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
   std::vector<std::pair<std::string, std::string>> models;
   for (auto [name, text] : kEnvModels) models.emplace_back(name, text);
   for (auto [name, text] : kKernelModels)
-    if (std::string(name) == "kflow" || std::string(name) == "kloop" || std::string(name) == "krare") models.emplace_back(name, text);
-  {   // more conditions of the card than a word of the set-up cache has bits
+    if (std::string(name) == "kflow" || std::string(name) == "kloop" || std::string(name) == "krare")
+      models.emplace_back(name, text);
+  {  // more conditions of the card than a word of the set-up cache has bits
     std::string text = "module kswitches(a, c, g); inout a, c, g; electrical a, c, g; real f; integer k;\n";
     for (int k = 0; k < 140; ++k) text += std::format("  parameter real s{} = 1.0;\n", k);
     text += "  analog begin f = V(a, c); for (k = 0; k < 2 * s1; k = k + 1) f = f * (1.0 + V(g, c));\n";
-    for (int k = 0; k < 140; ++k) text += std::format("    if (s{} > 1.0{}) f = f {} {} * V(g, c) * s{};\n", k, k % 3 ? "" : " && V(g) > 0.0", k % 2 ? "+" : "-", 0.01 * (k + 1), (k + 70) % 140);
+    for (int k = 0; k < 140; ++k)
+      text += std::format("    if (s{} > 1.0{}) f = f {} {} * V(g, c) * s{};\n", k, k % 3 ? "" : " && V(g) > 0.0",
+                          k % 2 ? "+" : "-", 0.01 * (k + 1), (k + 70) % 140);
     models.emplace_back("kswitches", text + "    I(a, c) <+ 1e-3 * f + ddt(1e-12 * f * V(g, c)); end endmodule\n");
   }
   std::vector<std::string> cpus{"native"};
@@ -139,7 +163,8 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
   cpus.push_back("x86-64");
   if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) cpus.push_back("x86-64-v3");
 #endif
-  std::vector<std::pair<bool, std::string>> ways;   // loop: one instance after the other, the batch of what has no lanes
+  // loop: one instance after the other, the batch of what has no lanes
+  std::vector<std::pair<bool, std::string>> ways;
   for (bool loop : {false, true})
     for (const std::string& cpu : cpus) ways.emplace_back(loop, cpu);
   for (const auto& [loop, cpu] : ways)
@@ -156,8 +181,9 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
         ut::fail(__FILE__, __LINE__, name + ": " + (options ? err : options.error()));
         continue;
       }
-      void* handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);   // stays loaded
-      const vams_model* m = handle ? static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + name).c_str())) : nullptr;
+      void* handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);  // stays loaded
+      const vams_model* m =
+          handle ? static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + name).c_str())) : nullptr;
       if (!m || !m->eval_nodes_batch) {
         ut::fail(__FILE__, __LINE__, name + ": no batch");
         continue;
@@ -165,39 +191,51 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
       CHECK(((m->node_form_flags & VAMS_NODES_ONE_BY_ONE) != 0) == loop);
       size_t numbers = 0, back = 0, records = 0, statuses = 0, printed = 0;
       for (int round = 0; round < 6; ++round) {
-        const uint64_t n = round == 5 ? 3 : 150;   // two groups and a part of one; less than a vector
+        const uint64_t n = round == 5 ? 3 : 150;  // two groups and a part of one; less than a vector
         for (bool envs : {true, false}) {
           Batch a = make(m, n, 160, round), b = make(m, n, 160, round);
           setUp(a, envs), setUp(b, envs);
           std::vector<vams_env> list;
           for (Instance& x : b.inst) list.push_back(x.env);
           const uint32_t want = oneByOne(a, envs);
-          const uint32_t got = m->eval_nodes_batch(n, 160, b.V.data(), b.P.data(), b.cache.data(), 310.0, 1e-9, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), b.prev.data(), b.next.data(), envs ? list.data() : nullptr);
+          const uint32_t got = m->eval_nodes_batch(n, 160, b.V.data(), b.P.data(), b.cache.data(), 310.0, 1e-9,
+                                                   b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), b.prev.data(),
+                                                   b.next.data(), envs ? list.data() : nullptr);
           statuses += want != got;
           for (uint64_t i = 0; i < n; ++i) {
             auto rows = [&](const std::vector<double>& x, const std::vector<double>& y, size_t count) {
               for (size_t k = 0; k < count; ++k) numbers += !same(x[k * 160 + i], y[k * 160 + i]);
             };
-            rows(a.RES, b.RES, m->num_nodes), rows(a.CHG, b.CHG, m->num_nodes), rows(a.JR, b.JR, m->num_jac_entries), rows(a.JQ, b.JQ, m->num_jac_entries), rows(a.next, b.next, m->num_state);
+            rows(a.RES, b.RES, m->num_nodes), rows(a.CHG, b.CHG, m->num_nodes), rows(a.JR, b.JR, m->num_jac_entries),
+                rows(a.JQ, b.JQ, m->num_jac_entries), rows(a.next, b.next, m->num_state);
             const Instance &x = a.inst[i], &y = b.inst[i];
             auto equal = [&](const std::vector<double>& p, const std::vector<double>& q) {
               for (size_t k = 0; k < p.size(); ++k) back += !same(p[k], q[k]);
             };
-            equal(x.limNext, y.limNext), equal(x.limRhs, y.limRhs), equal(x.limRhsQ, y.limRhsQ), equal(x.noise, y.noise), equal(x.ac, y.ac);
+            equal(x.limNext, y.limNext), equal(x.limRhs, y.limRhs), equal(x.limRhsQ, y.limRhsQ),
+                equal(x.noise, y.noise), equal(x.ac, y.ac);
             back += x.mode != y.mode;
-            if (envs) back += (x.env.limited != list[i].limited) + !same(x.env.retry_at, list[i].retry_at) + !same(x.env.breakpoint, list[i].breakpoint);
+            if (envs)
+              back += (x.env.limited != list[i].limited) + !same(x.env.retry_at, list[i].retry_at) +
+                      !same(x.env.breakpoint, list[i].breakpoint);
             const vams_outcome p = vams_ctx_outcome(x.ctx), q = vams_ctx_outcome(y.ctx);
-            auto text = [](vams_str s) { return std::string(s.ptr ? s.ptr : "", s.len); };
-            records += p.finish != q.finish || p.stop != q.stop || p.fatal != q.fatal || p.discontinuity != q.discontinuity || p.veto != q.veto || p.errors != q.errors || !same(p.bound_step, q.bound_step) ||
-                       text(vams_ctx_text(x.ctx)) != text(vams_ctx_text(y.ctx)) || text(vams_ctx_failure(x.ctx)) != text(vams_ctx_failure(y.ctx));
+            auto text = [](vams_str s) {
+              return std::string(s.ptr ? s.ptr : "", s.len);
+            };
+            records += p.finish != q.finish || p.stop != q.stop || p.fatal != q.fatal ||
+                       p.discontinuity != q.discontinuity || p.veto != q.veto || p.errors != q.errors ||
+                       !same(p.bound_step, q.bound_step) || text(vams_ctx_text(x.ctx)) != text(vams_ctx_text(y.ctx)) ||
+                       text(vams_ctx_failure(x.ctx)) != text(vams_ctx_failure(y.ctx));
             printed += vams_ctx_text(x.ctx).len != 0;
           }
           release(a), release(b);
         }
       }
       if (numbers + back + records + statuses)
-        ut::fail(__FILE__, __LINE__, std::format("{} for {}: {} doubles differ, {} values in the environments, {} contexts, {} statuses", name, cpu, numbers, back, records, statuses));
-      if (name == "kfet") CHECK(printed > 100);   // evaluations that print are among them
+        ut::fail(__FILE__, __LINE__,
+                 std::format("{} for {}: {} doubles differ, {} values in the environments, {} contexts, {} statuses",
+                             name, cpu, numbers, back, records, statuses));
+      if (name == "kfet") CHECK(printed > 100);  // evaluations that print are among them
     }
   std::error_code ignored;
   fs::remove_all(dir, ignored);

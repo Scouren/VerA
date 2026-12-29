@@ -15,16 +15,20 @@ std::string sformat(std::string_view fmt, std::vector<FormatArg> args, std::vect
   formatString(fmt, args, FormatOptions{}, out, issues);
   return out;
 }
-FormatArg lit(std::string_view s) { return FormatArg::string(s, true); }
+FormatArg lit(std::string_view s) {
+  return FormatArg::string(s, true);
+}
 }  // namespace
 
 TEST(format_decimal_field_is_sized_by_the_operand) {
   // 1364 17.1.1.3: the widest value of the type, leading zeros replaced by spaces.
-  CHECK_EQ(sformat("[%d]", {FormatArg::integer(5)}), std::string("[          5]"));          // 32 bits signed: 11 columns
+  // 32 bits signed: 11 columns
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(5)}), std::string("[          5]"));
   CHECK_EQ(sformat("[%d]", {FormatArg::integer(-42)}), std::string("[        -42]"));
-  CHECK_EQ(sformat("[%d]", {FormatArg::integer(7, 12, false)}), std::string("[   7]"));    // 12 bits: 4095
-  CHECK_EQ(sformat("[%d]", {FormatArg::integer(1, 1, false)}), std::string("[1]"));        // a comparison
-  CHECK_EQ(sformat("[%0d]", {FormatArg::integer(10, 12, false)}), std::string("[10]"));    // %0d overrides the sizing
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(7, 12, false)}), std::string("[   7]"));  // 12 bits: 4095
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(0, 1, true)}), std::string("[ 0]"));      // 1 bit signed: -1
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(1, 1, false)}), std::string("[1]"));      // a comparison
+  CHECK_EQ(sformat("[%0d]", {FormatArg::integer(10, 12, false)}), std::string("[10]"));  // %0d overrides the sizing
 }
 
 TEST(format_integer_conversions_take_c_flags) {
@@ -47,7 +51,7 @@ TEST(format_other_radices_show_the_bit_pattern) {
   CHECK_EQ(sformat("%o", {FormatArg::integer(-5)}), std::string("37777777773"));
   CHECK_EQ(sformat("%b", {FormatArg::integer(-5)}), std::string("11111111111111111111111111111011"));
   CHECK_EQ(sformat("%h", {FormatArg::integer(10, 12, false)}), std::string("00a"));
-  CHECK_EQ(sformat("%x", {FormatArg::integer(4096)}), std::string("00001000"));   // %x is %h
+  CHECK_EQ(sformat("%x", {FormatArg::integer(4096)}), std::string("00001000"));  // %x is %h
 }
 
 TEST(format_real_conversions_are_c_printf) {
@@ -57,7 +61,7 @@ TEST(format_real_conversions_are_c_printf) {
   CHECK_EQ(sformat("%7.2f", {FormatArg::real(-0.5)}), std::string("  -0.50"));
   CHECK_EQ(sformat("%g", {FormatArg::real(0.00025)}), std::string("0.00025"));
   CHECK_EQ(sformat("%.5000f", {FormatArg::real(0.5)}), "0.5" + std::string(4999, '0'));
-  CHECK_EQ(sformat("%g", {FormatArg::integer(3)}), std::string("3"));   // an integer under a real conversion
+  CHECK_EQ(sformat("%g", {FormatArg::integer(3)}), std::string("3"));  // an integer under a real conversion
 }
 
 TEST(format_engineering_notation_uses_scale_factors) {
@@ -69,6 +73,13 @@ TEST(format_engineering_notation_uses_scale_factors) {
   CHECK_EQ(sformat("%r", {FormatArg::real(4.0)}), std::string("4"));
   CHECK_EQ(sformat("%r", {FormatArg::real(0.0)}), std::string("0"));
   CHECK_EQ(sformat("%r", {FormatArg::real(-3e-9)}), std::string("-3n"));
+  // A precision is that of %g, and never writes an exponent beside the scale factor; a width pads.
+  CHECK_EQ(sformat("%.3r", {FormatArg::real(1234.5)}), std::string("1.23K"));
+  CHECK_EQ(sformat("%10.4r|", {FormatArg::real(1.23456e-9)}), std::string("    1.235n|"));
+  CHECK_EQ(sformat("%.2r", {FormatArg::real(470e6)}), std::string("470M"));
+  CHECK_EQ(sformat("%.3r", {FormatArg::real(999.9e3)}), std::string("1M"));
+  CHECK_EQ(sformat("%r", {FormatArg::real(0.9999999999)}), std::string("1"));
+  CHECK_EQ(sformat("%.3r", {FormatArg::real(999.9e12)}), std::string("1e+03T"));  // there is no larger one
 }
 
 TEST(format_conversions_without_an_argument) {
@@ -83,9 +94,11 @@ TEST(format_conversions_without_an_argument) {
 }
 
 TEST(format_strings_and_characters) {
-  CHECK_EQ(sformat("%s|%6s|%-6s|", {FormatArg::string("ab"), FormatArg::string("ab"), FormatArg::string("ab")}), std::string("ab|    ab|ab    |"));
+  CHECK_EQ(sformat("%s|%6s|%-6s|", {FormatArg::string("ab"), FormatArg::string("ab"), FormatArg::string("ab")}),
+           std::string("ab|    ab|ab    |"));
   CHECK_EQ(sformat("%c", {FormatArg::integer(65)}), std::string("A"));
-  CHECK_EQ(sformat("%s", {FormatArg::integer(0x41424344)}), std::string("ABCD"));   // an integral value as characters (1364 3.6)
+  // an integral value as characters (1364 3.6)
+  CHECK_EQ(sformat("%s", {FormatArg::integer(0x41424344)}), std::string("ABCD"));
 }
 
 TEST(format_display_argument_runs) {
@@ -94,11 +107,13 @@ TEST(format_display_argument_runs) {
   // argument without a conversion is printed in its default format.
   CHECK_EQ(display({lit("a=%0d"), FormatArg::integer(1), lit("b=%0d"), FormatArg::integer(2)}), std::string("a=1b=2"));
   CHECK_EQ(display({lit("%s;"), lit("x"), lit("end=%0d"), FormatArg::integer(9)}), std::string("x;end=9"));
-  CHECK_EQ(display({lit("null=["), FormatArg::null(), lit("] bare="), FormatArg::integer(7)}), std::string("null=[ ] bare=          7"));
-  CHECK_EQ(display({FormatArg::real(0.5), FormatArg::string("v")}), std::string("0.5v"));   // a string variable is not a format
+  CHECK_EQ(display({lit("null=["), FormatArg::null(), lit("] bare="), FormatArg::integer(7)}),
+           std::string("null=[ ] bare=          7"));
+  // a string variable is not a format
+  CHECK_EQ(display({FormatArg::real(0.5), FormatArg::string("v")}), std::string("0.5v"));
   FormatOptions hex;
   hex.radix = 'h';
-  CHECK_EQ(display({FormatArg::integer(255)}, hex), std::string("000000ff"));   // $displayh
+  CHECK_EQ(display({FormatArg::integer(255)}, hex), std::string("000000ff"));  // $displayh
 }
 
 TEST(format_reports_mismatches_and_continues) {
@@ -116,7 +131,8 @@ TEST(format_reports_mismatches_and_continues) {
 TEST(format_parse_reports_every_specification) {
   std::vector<FormatSpec> specs = parseFormat("a %5.2f b %% c %-08d %m %q");
   CHECK_EQ(specs.size(), size_t(5));
-  CHECK(specs[0].conversion == 'f' && specs[0].hasWidth && specs[0].width == 5 && specs[0].hasPrecision && specs[0].precision == 2 && specs[0].consumes());
+  CHECK(specs[0].conversion == 'f' && specs[0].hasWidth && specs[0].width == 5 && specs[0].hasPrecision &&
+        specs[0].precision == 2 && specs[0].consumes());
   CHECK(specs[1].conversion == '%' && !specs[1].consumes());
   CHECK(specs[2].conversion == 'd' && specs[2].minus && specs[2].zero && specs[2].width == 8);
   CHECK(specs[3].conversion == 'm' && !specs[3].consumes());

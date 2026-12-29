@@ -22,6 +22,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -506,8 +507,13 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
   // The device contract (runtime/vams_device.c): every descriptor points at its functions.
   plan.libraries.push_back("libvamsdev.a");
   if (kind == EmitKind::Osdi) plan.before.push_back("-Wl,--exclude-libs,libvamssim.a:libvamsdev.a");   // the run-time libraries stay hidden: OSDI's symbols only
-  // The run time of compiled digital Verilog: the digital half of a mixed-signal testbench.
-  if (kind != EmitKind::Osdi) plan.libraries.push_back("libvamsdig.a");
+  // The run time of compiled digital Verilog, for what has a digital half: its code names vd_* and vams_dig_*. Not
+  // beside others: the linker takes the first member with a copy of a C++ library function that something wants, and
+  // one of the digital kernel's brings the whole kernel (0.9 MB in a small analog program).
+  const bool digital = std::ranges::any_of(objects, [](const std::string& object) {
+    return object.contains("vd_") || object.contains("vams_dig");
+  });
+  if (kind != EmitKind::Osdi && digital) plan.libraries.push_back("libvamsdig.a");
   plan.libraries.push_back("libvamssim.a");
   if (kind == EmitKind::Executable) programCxx(plan, options);
   else plan.after = {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};

@@ -48,7 +48,9 @@ Before a run `Kernel::buildPlan` sorts the processes (`VAMSC_DIG_PLAN=0` switche
 
 A thread always finds the logic settled: of the orders that 11.4.2 allows, the one in which nobody sees it halfway. What a unit of
 logic keeps from its last run is one property (`Plan::Keep`: nothing, while a selector is unknown, a latch, a list that leaves something
-out), and whoever wants its value outside its turn asks `Kernel::whenWanted`.
+out), and whoever wants its value although nothing it waits for has changed asks `Kernel::whenWanted`: evaluate it, recall what the component
+holds, or leave it. The generators ask the same of `Design` (`src/backend/digital_design.h`: `holds`, `latch`, `listed`, `sticks`). Logic that writes
+with `<=` and is read by something that keeps a value runs by events (`Planner::staysLate`), because a `<=` writes after all that is active (11.3).
 
 The plan is off for a whole design with a VPI application, driver access of Verilog-AMS, SDF annotation or `$dumpports`. While a `force`
 or a procedural `assign` holds something, the component kernels below are not entered. `VAMSC_DIG_STATS=3` says so.
@@ -88,8 +90,9 @@ A bench that reads the design in every cycle must not bring the whole state back
 in it (`digital_code_loops.cpp`), and a bench of several threads, with `fork` and `disable`, becomes one function with a small
 queue of its own (`digital_fuse.h`, `dig/fuse.h`; what it cannot do leaves to the ordinary body).
 
-The order of logic, groups and cycle within a time step is written once, in `dig/step_order.h`; the event queue carries it out, and
-the loops and the fused benches make code of it.
+The order of logic, groups and cycle within a time step is written once, in `dig/step_order.h` (`logicSettles`, `groupRuns`, `cycleRuns`, `clashes`).
+The event queue carries it out (`KernelStep`, `src/dig/steps.cpp`); a loop of a bench (`ExpressStep`) and a fused bench (`Fuse`) make code
+of it. Change it there and nowhere else: when there were copies, a fused bench woke its waiters in another order than `--run`.
 
 What still runs by events: delays in the design (`assign #1`, path delays), strengths, tristate nets with pulls or switches,
 latches that are arrays, bodies of more than 100,000 instructions.
@@ -104,11 +107,27 @@ latches that are arrays, bodies of more than 100,000 instructions.
 * A program reads vectors of plain structures from its image as they are, and has an allocator of its own (free lists by size); a library
   keeps its host's.
 
+### Where what is
+
+| | |
+|---|---|
+| `src/dig/planner.h` | what the planner knows, and the order of its files: `plan_rewrite.cpp`, `plan_nets.cpp`, `plan_reads.cpp`, `plan_modes.cpp`, `plan.cpp` (who may share a variable), `plan_order.cpp` |
+| `src/dig/planrun.cpp`, `steps.cpp`, `cycle.cpp`, `ondemand.cpp`, `fuse.cpp` | running the plan: marks and the sweep; a time step; components in and out; cells on demand; a fused bench |
+| `src/backend/digital_cycle.cpp` | which components there are, in which form, and their tables for the run time |
+| `src/backend/digital_lanes.h`, `digital_flow.h`, `digital_code.h`, `digital_fuse.h`, `digital_batch.h` | the two forms of a kernel; bodies and expressions; a bench as one function; a library's batch. Each names its files |
+| `src/backend/parity.h` | exclusive ors of five and more bits of one word become a mask and a count of bits |
+
+Some functions stay long on purpose. The operators of the three generators and `Kernel::step` are a `switch` with a case per operator.
+`Kernel::fuse` and `Kernel::clockWindow` are one sequence of conditions under which a fast way may be taken, each with an early way out;
+`Kernel::makeRecipe` is one recursive walk over what a cell depends on; `Planner::lowerTristates` and `splitVectors` rewrite all tables in one
+go. In pieces, the state they share would have to be handed on and the order of the tests would be out of sight.
+
 ## Checking
 
 `vamsc-test --exe-vs-run` runs every source through both ways. `tools/digital_fuzz.py` writes random designs of several kinds; for
 `exprs`, `clocks` and `races` the judge is `tools/verilog_model.py`, which knows only the standard and accepts any order that 11.4.2 allows; for
-the others the event queue alone judges the schedule, and `--run` the program. A reading of 11.4.1 where both are right and may differ: a
+the others the event queue alone judges the schedule, and `--run` the program. `moments` puts all that ordinary Verilog has side by side and lets no
+process read what may change when it wakes, so that the standard leaves one result (`tools/digital_moments.py`). A reading of 11.4.1 where both are right and may differ: a
 declaration's first value and an `always` that begins at time 0.
 
 ## Speed

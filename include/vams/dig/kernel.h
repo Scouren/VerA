@@ -478,7 +478,7 @@ struct MonitorState {
   std::vector<std::shared_ptr<Frame>> frames;
 };
 
-// ---- a compiled program (src/backend/digital_codegen.cpp) ------------------------------------------
+// ---- a compiled program (src/backend/digital_code.h) ------------------------------------------------
 struct Kernel;
 extern "C" {
 struct vd_fuse;
@@ -497,7 +497,7 @@ struct vd_hot {
   uint32_t lazy;  // the components hold everything (CycleRun::hide): vd_touch before a cell of theirs is read
 };
 // A loop of a bench's thread with the kernels of the components in it (the compiler writes it
-// beside the body: digital_codegen.cpp, Express), while the thread is all there is.
+// beside the body: src/backend/digital_code_loops.cpp), while the thread is all there is.
 struct vd_loop {
   uint8_t* state;  // the tiles
   uint64_t* uniforms;

@@ -13,27 +13,35 @@ int32_t Sim::VpiHost::control(int32_t op, va_list ap) {
       s.sched.stop();
       return 1;
     }
-    case vpiSetInteractiveScope: {   // 27.5: the interactive scope; cbInteractiveScopeChange
+    case vpiSetInteractiveScope: {  // 27.5: the interactive scope; cbInteractiveScopeChange
       vpiHandle h = va_arg(ap, vpiHandle);
-      if (!h || !V().valid(h, "vpi_control")) return fail("VPI-CONTROL", "vpi_control: vpiSetInteractiveScope needs a scope handle") ? 1 : 0;
+      if (!h || !V().valid(h, "vpi_control"))
+        return fail("VPI-CONTROL", "vpi_control: vpiSetInteractiveScope needs a scope handle") ? 1 : 0;
       Obj* o = V().obj(h);
-      if (!isScopeType(o->type)) return fail("VPI-CONTROL", "vpi_control: vpiSetInteractiveScope needs a scope (a module, task, function, named block or generate scope)") ? 1 : 0;
+      if (!isScopeType(o->type))
+        return fail("VPI-CONTROL",
+                    "vpi_control: vpiSetInteractiveScope needs a scope (a module, task, function, named block or "
+                    "generate scope)")
+                   ? 1
+                   : 0;
       s.interactiveScope = static_cast<uint32_t>(o->a);
       V().eachCallback([&](vpi::Callback& cb) {
         if (cb.data.reason == cbInteractiveScopeChange) V().fire(cb, o, nullptr, nullptr);
       });
       return 1;
     }
-    case vpiReset: {   // 12.36: stop_value, reset_value, diagnostic_level, as $reset (IEEE 1364-2005 C.7)
+    case vpiReset: {  // 12.36: stop_value, reset_value, diagnostic_level, as $reset (IEEE 1364-2005 C.7)
       int32_t stopValue = va_arg(ap, int32_t), resetValue = va_arg(ap, int32_t), diag = va_arg(ap, int32_t);
-      (void)stopValue;   // no interactive mode: an application that asks goes on at once
+      (void)stopValue;  // no interactive mode: an application that asks goes on at once
       if (V().composite() || !s.resetRun(1, resetValue, diag, s.curScope < s.scopes.size() ? s.curScope : 0))
-        return fail("VPI-CONTROL", "vpi_control: vpiReset restarts only a digital design run on its own (not a mixed-signal run)") ? 1 : 0;
+        return fail("VPI-CONTROL",
+                    "vpi_control: vpiReset restarts only a digital design run on its own (not a mixed-signal run)")
+                   ? 1
+                   : 0;
       s.sched.stop();
       return 1;
     }
-    default:
-      return fail("VPI-CONTROL", "vpi_control: " + std::to_string(op) + " is not an operation") ? 1 : 0;
+    default: return fail("VPI-CONTROL", "vpi_control: " + std::to_string(op) + " is not an operation") ? 1 : 0;
   }
 }
 
@@ -46,7 +54,9 @@ void Sim::vpiCreate() {
   vpi = new VpiHost(*this);
   vpiOn = true;
   fio.vpiChannels = true;
-  fio.toStdout = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); };
+  fio.toStdout = [](std::string_view text) {
+    std::fwrite(text.data(), 1, text.size(), stdout);
+  };
 }
 
 const elab::Elaborator::UserSys* Sim::userSystf(std::string_view name) {
@@ -82,7 +92,8 @@ const elab::Elaborator::UserSys* Sim::userSystf(std::string_view name) {
     return &vpi->userInfo[number];
   }
   // 27.33.3 cbUnresolvedSystf: a name nobody knows; the application may register it now.
-  if (elab::sysTaskId(name) == kNone32 && elab::sysFuncId(name) == kNone32 && vpi->unresolved.insert(std::string(name)).second && Vpi::get().fireUnresolved(std::string(name)))
+  if (elab::sysTaskId(name) == kNone32 && elab::sysFuncId(name) == kNone32 &&
+      vpi->unresolved.insert(std::string(name)).second && Vpi::get().fireUnresolved(std::string(name)))
     return userSystf(name);
   return nullptr;
 }
@@ -130,14 +141,23 @@ void Sim::vpiEndOfCompile() {
   v.attach(vpi);
   // From here on applications bind expressions while others are evaluated.
   exprs.keepOld(), extra.keepOld(), consts.keepOld(), realConsts.keepOld(), lvals.keepOld();
-  if (v.restarting) {   // after vpiReset: the callbacks on objects again, on this run's design
+  if (v.restarting) {  // after vpiReset: the callbacks on objects again, on this run's design
     v.restarting = false;
+    // What the ended run had made for the application alone is gone: expressions it bound, frames, inter-module paths.
+    v.forget([&](const Obj& o) {
+      return o.type == vpiFrame || o.type == vpiInterModPath || o.type == vpiSchedEvent || o.frame ||
+             (vpi->isExprHandle(&o) && o.a >= exprs.size());
+    });
     v.eachCallback([&](vpi::Callback& cb) {
       int32_t r = cb.data.reason;
-      if (r == cbValueChange || r == cbStmt || r == cbForce || r == cbRelease || r == cbAssign || r == cbDeassign || r == cbDisable) vpi->addCallback(cb);
+      if (cb.data.obj && v.obj(cb.data.obj)->freed)
+        cb.removed = true;
+      else if (r == cbValueChange || r == cbStmt || r == cbForce || r == cbRelease || r == cbAssign ||
+               r == cbDeassign || r == cbDisable)
+        vpi->addCallback(cb);
     });
     v.clearError();
-    v.userdata.clear();   // 27.13, 27.31: gone after a reset
+    v.userdata.clear();  // 27.13, 27.31: gone after a reset
     for (VpiHost::Site& st : vpi->sites) st.compiled = true;
     v.fireReason(cbEndOfReset);
     return;
@@ -164,11 +184,11 @@ void Sim::vpiRunError(uint32_t node, const std::string& what) {
   std::string file;
   int32_t line = 0;
   if (node) vpi->where(ast.firstToken(NodeId(node)), file, line);
-  if (Vpi::get().runError(vpiError, "RUN", what, file, line) > 0) errorTaken = true;   // the application took it
+  if (Vpi::get().runError(vpiError, "RUN", what, file, line) > 0) errorTaken = true;  // the application took it
 }
 
 void Sim::vpiStartOfSimulation() {
-  if (Vpi::get().resetRequested) {   // a run after vpiReset: the simulation started once
+  if (Vpi::get().resetRequested) {  // a run after vpiReset: the simulation started once
     Vpi::get().resetRequested = false;
     return;
   }
@@ -177,7 +197,7 @@ void Sim::vpiStartOfSimulation() {
 }
 
 void Sim::vpiEndOfSimulation() {
-  if (Vpi::get().resetRequested) return;   // vpiReset: the run goes on in a new one
+  if (Vpi::get().resetRequested) return;  // vpiReset: the run goes on in a new one
   std::fflush(stdout);
   Vpi::get().fireReason(cbEndOfSimulation);
   std::fflush(stdout);
@@ -193,13 +213,14 @@ Value Sim::vpiCallFunction(uint32_t expr) {
       if (vpi->sites[i].node == e.node && vpi->sites[i].expr != kNone32) site = i;
   const vpi::Systf& f = Vpi::get().systfs()[vpi->userSystf[idx]];
   if (site == kNone32) return Value{LogicVec::filled(e.width, Bit::X), 0.0, f.funcType() == vpiRealFunc};
-  auto zero = [&] {   // 27.32: the value of a call whose calltf puts none
+  auto zero = [&] {  // 27.32: the value of a call whose calltf puts none
     Value z;
     z.isReal = f.funcType() == vpiRealFunc;
     z.v = LogicVec(e.width);
     return z;
   };
-  Value outer = vpi->sites[site].ret;   // of a call this one is inside of (a function that calls itself through the design)
+  Value outer =
+      vpi->sites[site].ret;  // of a call this one is inside of (a function that calls itself through the design)
   vpi->sites[site].ret = zero();
   if (f.d.calltf) {
     vpi->callStack.push_back(site);

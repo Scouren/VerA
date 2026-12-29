@@ -29,7 +29,9 @@ class AmirDevice final : public Device {
   bool acceptWaveforms() override { return machine_.acceptWaveforms(); }
   bool holdsWaveforms() const override { return machine_.holdsWaveforms(); }
   bool chargeSites(std::vector<ChargeSite>& out, std::string&) const override { return out = sites_, true; }
-  bool charges(std::span<double> q, std::span<double> slope) const override { return machine_.charges(sites_, q, slope); }
+  bool charges(std::span<double> q, std::span<double> slope) const override {
+    return machine_.charges(sites_, q, slope);
+  }
   void chargeHistory(std::span<const double> from) override { machine_.chargeHistory(sites_, from); }
   void reset() override { machine_.reset(); }
   bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) override;
@@ -40,7 +42,7 @@ class AmirDevice final : public Device {
   const std::vector<double>& ddtAbstols() const { return ddtAbstol_; }
   const std::vector<uint32_t>& ddtNodes() const { return ddtNode_; }
   AmirMachine& machine() { return machine_; }
-  const MachineResult& lastResult() const { return scratch_; }   // the last evaluation (its trace, if machine().trace)
+  const MachineResult& lastResult() const { return scratch_; }  // the last evaluation (its trace, if machine().trace)
 
  private:
   void findChargeSites();
@@ -48,12 +50,13 @@ class AmirDevice final : public Device {
   const HModule& hir_;
   const AmirModule& amir_;
   AmirMachine machine_;
-  std::unique_ptr<AmirMachine> setup_;   // runs AmirModule::setup for bind
+  std::unique_ptr<AmirMachine> setup_;  // runs AmirModule::setup for bind
   std::string name_;
   std::vector<DeviceUnknown> unknowns_;
   std::vector<DeviceParam> params_;
-  std::vector<double> ddtAbstol_;   // ddt$k: the k-th ddt() off a contribution's spine, in source order (NaN: no tolerance given)
-  std::vector<uint32_t> ddtNode_;   // ... its AST node
+  std::vector<double>
+      ddtAbstol_;  // ddt$k: the k-th ddt() off a contribution's spine, in source order (NaN: no tolerance given)
+  std::vector<uint32_t> ddtNode_;  // ... its AST node
   std::vector<ChargeSite> sites_;
   MachineResult scratch_;
 };

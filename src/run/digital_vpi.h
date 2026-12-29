@@ -56,7 +56,9 @@ using vpi::failObj;
 using vpi::Obj;
 using vpi::Vpi;
 
-inline Vpi& V() { return Vpi::get(); }
+inline Vpi& V() {
+  return Vpi::get();
+}
 
 struct Sim::VpiHost final : vpi::Host {
   Sim& s;
@@ -65,50 +67,53 @@ struct Sim::VpiHost final : vpi::Host {
 
   // c of a handle that is no declared object and no port: what its a and b are.
   enum Kind : uint64_t {
-    kExpr = 1,           // an expression: a = bound expression, b = its scope
-    kBuiltinCall = 2,    // a call of a built-in system function: as kExpr
-    kArrayPorts = 3,     // vpiOperation: the connections of a module array: a = its first element
-    kTargetConcat = 4,   // vpiOperation: a concatenation that is assigned: a = Sim::lvals index
+    kExpr = 1,          // an expression: a = bound expression, b = its scope
+    kBuiltinCall = 2,   // a call of a built-in system function: as kExpr
+    kArrayPorts = 3,    // vpiOperation: the connections of a module array: a = its first element
+    kTargetConcat = 4,  // vpiOperation: a concatenation that is assigned: a = Sim::lvals index
     // a = syntax node, b = scope (isSyntax):
-    kStmt = 5,           // a statement
-    kAlwaysCtl = 6,      // the event control of an `always`: a = the AlwaysBlock
-    kAssignTiming = 8,   // the delay, event or repeat control inside an assignment
-    kEdge = 9,           // `posedge e`: a = its EventExpr
-    kEventOr = 10,       // `e1 or e2`: a = the EventControl
+    kStmt = 5,          // a statement
+    kAlwaysCtl = 6,     // the event control of an `always`: a = the AlwaysBlock
+    kAssignTiming = 8,  // the delay, event or repeat control inside an assignment
+    kEdge = 9,          // `posedge e`: a = its EventExpr
+    kEventOr = 10,      // `e1 or e2`: a = the EventControl
     // vpiOperation, a list:
-    kDelays = 11,        // the delays of a primitive, assignment or net: a = its index, b = which (delaysOf)
-    kPrimPorts = 12,     // the connections of an array of primitives: a = syntax node, b = scope
-    kPathDelays = 13,    // the delays of a module path: a = syntax node, b = scope
-    kCheckLimits = 14,   // the limits of a timing check: a = Sim::timingChecks index
-    kUdp = 30,           // of a UDP definition
-    kModIo = 31,         // of a task or function
-    kEvSel = uint64_t(1) << 40,   // `-> arr[i]` (vpiNamedEvent): a = the reference's node, b = scope; its element is found when it is put
+    kDelays = 11,       // the delays of a primitive, assignment or net: a = its index, b = which (delaysOf)
+    kPrimPorts = 12,    // the connections of an array of primitives: a = syntax node, b = scope
+    kPathDelays = 13,   // the delays of a module path: a = syntax node, b = scope
+    kCheckLimits = 14,  // the limits of a timing check: a = Sim::timingChecks index
+    kUdp = 30,          // of a UDP definition
+    kModIo = 31,        // of a task or function
+    kEvSel =
+        uint64_t(1)
+        << 40,  // `-> arr[i]` (vpiNamedEvent): a = the reference's node, b = scope; its element is found when it is put
   };
 
   // ---- System task and function calls (digital_vpi.cpp) --------------------------------------------------------------
   struct Site {
     uint32_t scope = 0, node = 0, systf = 0;
-    uint32_t expr = kNone32;   // a function call: its bound expression
-    uint32_t args = 0;         // extra -> [n, argument exprs...]
+    uint32_t expr = kNone32;  // a function call: its bound expression
+    uint32_t args = 0;        // extra -> [n, argument exprs...]
     Value ret;
     bool compiled = false;
   };
   std::vector<Site> sites;
-  std::unordered_map<uint64_t, uint32_t> siteOf;   // (scope, node) -> site
-  std::unordered_map<uint32_t, uint32_t> exprSite; // bound expression -> site
+  std::unordered_map<uint64_t, uint32_t> siteOf;    // (scope, node) -> site
+  std::unordered_map<uint32_t, uint32_t> exprSite;  // bound expression -> site
   std::vector<uint32_t> callStack;
-  bool inCompiletf = false;   // the call on top of callStack is in its compiletf, not active
+  bool inCompiletf = false;  // the call on top of callStack is in its compiletf, not active
   // The application's tasks and functions the design calls, numbered as elaboration meets them: the bound tables
   // hold these numbers, so a compiled program's do not hang on the order in which an application registers.
   std::deque<Sim::UserSys> userInfo;
-  std::vector<uint32_t> userSystf;                 // ... their indices in Vpi::systfs
-  std::set<std::string> unresolved;                // names cbUnresolvedSystf was called for
+  std::vector<uint32_t> userSystf;   // ... their indices in Vpi::systfs
+  std::set<std::string> unresolved;  // names cbUnresolvedSystf was called for
 
   // ---- What a handle is: type, name, position (digital_vpi_names.cpp) ------------------------------------------------
   int32_t objType(uint32_t id) const;
   int32_t elemType(uint32_t id) const;
   bool isStringObject(Obj* o) const {
-    return (o->type == vpiStringVar || (o->type == vpiVarSelect && !isExprHandle(o))) && s.objects[o->a].kind == ObjKind::Var && s.objects[o->a].var == VarType::String;
+    return (o->type == vpiStringVar || (o->type == vpiVarSelect && !isExprHandle(o))) &&
+           s.objects[o->a].kind == ObjKind::Var && s.objects[o->a].var == VarType::String;
   }
   std::string textOf(const Obj* o);
   Obj* objHandle(uint32_t id) { return make(objType(id), id); }
@@ -116,11 +121,13 @@ struct Sim::VpiHost final : vpi::Host {
   int32_t scopeType(uint32_t sc) const;
   Obj* scopeHandle(uint32_t sc) { return make(scopeType(sc), sc); }
   bool isObjType(int32_t t) const {
-    return t == vpiNet || t == vpiReg || t == vpiIntegerVar || t == vpiTimeVar || t == vpiRealVar || t == vpiStringVar || t == vpiNamedEvent || t == vpiNetArray ||
-           t == vpiRegArray || t == vpiNamedEventArray || t == vpiVarSelect || t == vpiMemoryWord || t == vpiNetBit || t == vpiRegBit;
+    return t == vpiNet || t == vpiReg || t == vpiIntegerVar || t == vpiTimeVar || t == vpiRealVar ||
+           t == vpiStringVar || t == vpiNamedEvent || t == vpiNetArray || t == vpiRegArray || t == vpiNamedEventArray ||
+           t == vpiVarSelect || t == vpiMemoryWord || t == vpiNetBit || t == vpiRegBit;
   }
   bool isScopeType(int32_t t) const {
-    return t == vpiModule || t == vpiNamedBegin || t == vpiNamedFork || t == vpiTask || t == vpiFunction || t == vpiGenScope;
+    return t == vpiModule || t == vpiNamedBegin || t == vpiNamedFork || t == vpiTask || t == vpiFunction ||
+           t == vpiGenScope;
   }
   // A declared object, an element or a bit of one (a = declaration), not an expression of such a type.
   bool isObject(const Obj* o) const { return isObjType(o->type) && !isExprHandle(o) && !isEvSel(o); }
@@ -131,7 +138,9 @@ struct Sim::VpiHost final : vpi::Host {
   std::string scopeFull(uint32_t sc) const { return s.scopes[sc].path; }
   std::string elemSuffix(uint32_t id, uint32_t elem) const;
   bool elemOf(uint32_t id, std::span<const int64_t> index, uint32_t& elem) const;
-  std::string paramFull(uint32_t p) const { return scopeFull(s.params[p].scope) + "." + std::string(s.symText(s.params[p].name)); }
+  std::string paramFull(uint32_t p) const {
+    return scopeFull(s.params[p].scope) + "." + std::string(s.symText(s.params[p].name));
+  }
   void where(uint32_t tok, std::string& file, int32_t& line) const;
   uint8_t protection(Obj* o) override;
   uint32_t tokenOf(Obj* o) const;
@@ -158,7 +167,7 @@ struct Sim::VpiHost final : vpi::Host {
   uint32_t frameScope(const Obj* o) const { return s.routines[frames_[o->a]->routine].scope; }
   Obj* ofFrame(Obj* frame, Obj* o);
   // While it lives the kernel reads and writes automatic variables in the frame of `o`.
-  std::vector<std::shared_ptr<dig::Frame>>* outside_ = nullptr;   // the thread's own frames meanwhile
+  std::vector<std::shared_ptr<dig::Frame>>* outside_ = nullptr;  // the thread's own frames meanwhile
   bool guarded_ = false;
   const std::vector<std::shared_ptr<dig::Frame>>* runningFrames() const { return guarded_ ? outside_ : s.curFrames; }
   struct InFrame {
@@ -177,16 +186,22 @@ struct Sim::VpiHost final : vpi::Host {
     InFrame& operator=(const InFrame&) = delete;
   };
   bool frameFreed(const Obj* o);
-  void release(Obj* o) override { frames_[o->a] = std::make_shared<dig::Frame>(*frames_[o->a]); }   // no activation's any more
+  void release(Obj* o) override {
+    frames_[o->a] = std::make_shared<dig::Frame>(*frames_[o->a]);
+  }  // no activation's any more
   Obj* frameRelation(int32_t type, Obj* o);
   Obj* handleByName(const std::string& name, Obj* scope) override;
   uint32_t moduleOf(uint32_t sc) const { return s.scopes[sc].module == kNone32 ? sc : s.scopes[sc].module; }
   // The IO declarations of a task or function (26.6.3): vpiIODecl a = its scope, b = the port.
-  const auto* routineOf(uint32_t sc) const { return s.scopes[sc].routine == kNone32 ? nullptr : &s.routines[s.scopes[sc].routine]; }
+  const auto* routineOf(uint32_t sc) const {
+    return s.scopes[sc].routine == kNone32 ? nullptr : &s.routines[s.scopes[sc].routine];
+  }
   std::vector<uint32_t> arrayElements(uint32_t first) const;
   // Loop generate blocks (26.6.44): a member is a generate block with a genvar; its array
   // is every sibling of the same name, the handle (vpiGenScopeArray, first member).
-  bool genMember(uint32_t sc) const { return s.scopes[sc].kind == ScopeKind::GenBlock && s.scopes[sc].genvarName.valid(); }
+  bool genMember(uint32_t sc) const {
+    return s.scopes[sc].kind == ScopeKind::GenBlock && s.scopes[sc].genvarName.valid();
+  }
   std::string genBase(uint32_t sc) const;
   std::vector<uint32_t> genElements(uint32_t member) const;
   Obj* handleByIndex(Obj* o, int32_t index) override;
@@ -199,6 +214,12 @@ struct Sim::VpiHost final : vpi::Host {
   std::unordered_map<uint64_t, uint32_t> boundExpr;
   Obj* nodeExpr(uint32_t scope, uint32_t node);
   Obj* handle(int32_t type, Obj* ref) override;
+  Obj* exprRelation(int32_t type, Obj* ref);
+  Obj* otherRelation(int32_t type, Obj* ref);
+  Obj* scopeRelation(int32_t type, Obj* ref);
+  Obj* objectRelation(int32_t type, Obj* ref);
+  Obj* timingRelation(int32_t type, Obj* ref);
+  Obj* relationFromNull(int32_t type);
   Obj* constHandle(const LogicVec& v, bool isSigned);
   Obj* lvalHandle(uint32_t l, uint32_t scope);
 
@@ -207,7 +228,9 @@ struct Sim::VpiHost final : vpi::Host {
   // c tags a handle's kind, except on nets and variables, where c is an element + 1.
   // A handle of a syntax node: a statement, a timing control (6, 7, 8) or an event expression (9, 10).
   // (c of a port's bit is the bit.)
-  bool isSyntax(const Obj* o) const { return o->c >= kStmt && o->c <= kEventOr && !isObjType(o->type) && o->type != vpiPortBit; }
+  bool isSyntax(const Obj* o) const {
+    return o->c >= kStmt && o->c <= kEventOr && !isObjType(o->type) && o->type != vpiPortBit;
+  }
   bool isStmt(const Obj* o) const { return isSyntax(o) && o->c <= kAlwaysCtl; }
   uint32_t blockScope(uint32_t node, uint32_t inScope) const;
   Obj* stmtHandle(uint32_t node, uint32_t scope);
@@ -281,7 +304,7 @@ struct Sim::VpiHost final : vpi::Host {
     static Mtm all(uint64_t t) { return {t, t, t}; }
     static Mtm of(const Mtm& known, uint64_t inUse) { return known.typ == inUse ? known : all(inUse); }
   };
-  std::map<std::tuple<int32_t, uint64_t, int>, Mtm> putMtm_;   // object type and id, which delay -> what was put
+  std::map<std::tuple<int32_t, uint64_t, int>, Mtm> putMtm_;  // object type and id, which delay -> what was put
   uint64_t constTicks(uint32_t scope, uint32_t node, uint64_t otherwise);
   Mtm written(uint32_t scope, uint32_t node, uint64_t inUse);
   Mtm mtmOf(const Obj* o, int i, Mtm source);
@@ -325,7 +348,9 @@ struct Sim::VpiHost final : vpi::Host {
   // b = 1; the terminals of one: c = 1). Both hold one entry for each instance of an array,
   // in the order of its range: they share the InstanceBody node.
   bool isPrim(const Obj* o) const { return o->type == vpiGate || o->type == vpiSwitch || o->type == vpiUdp; }
-  bool isPass(const Obj* o) const { return ((o->type == vpiSwitch || o->type == vpiSwitchArray) && o->b == 1) || (o->type == vpiPrimTerm && o->c == 1); }
+  bool isPass(const Obj* o) const {
+    return ((o->type == vpiSwitch || o->type == vpiSwitchArray) && o->b == 1) || (o->type == vpiPrimTerm && o->c == 1);
+  }
   uint32_t primNode(const Obj* o) const { return isPass(o) ? s.switches[o->a].node : s.gates[o->a].node; }
   uint32_t primScope(const Obj* o) const { return isPass(o) ? s.switches[o->a].scope : s.gates[o->a].scope; }
   uint32_t primRange(uint32_t body) const;
@@ -334,7 +359,9 @@ struct Sim::VpiHost final : vpi::Host {
   bool primIndex(const Obj* o, int64_t& index);
   static bool isPrimArray(int32_t t) { return t == vpiGateArray || t == vpiSwitchArray || t == vpiUdpArray; }
   Obj* passHandle(uint32_t i) { return make(vpiSwitch, i, 1); }
-  Obj* memberOf(Obj* array, uint32_t i) { return array->b ? passHandle(i) : primHandle(i); }   // an array's handle: a = its first instance, b as there
+  Obj* memberOf(Obj* array, uint32_t i) {
+    return array->b ? passHandle(i) : primHandle(i);
+  }  // an array's handle: a = its first instance, b as there
   Obj* arrayOfPrim(Obj* prim);
   Obj* firstPrim(Obj* array) { return memberOf(array, static_cast<uint32_t>(array->a)); }
   int32_t passType(const Obj* o) const;
@@ -350,14 +377,16 @@ struct Sim::VpiHost final : vpi::Host {
 
   // ---- Ports, drivers and loads (digital_vpi_connections.cpp) --------------------------------------------------------
   // Bits of ports, drivers and loads (26.6.5 to 26.6.8, 26.6.22 to 26.6.24)
-  struct Part {   // bits [lo, lo + width) of a declaration (element `elem` of an array)
+  struct Part {  // bits [lo, lo + width) of a declaration (element `elem` of an array)
     uint32_t obj = 0, elem = 0;
     int64_t lo = 0;
     uint32_t width = 0;
   };
   bool exprParts(uint32_t e, std::vector<Part>& out, bool holes = false);
   static bool meets(const Part& p, int64_t bit) { return bit < 0 || (bit >= p.lo && bit < p.lo + int64_t(p.width)); }
-  bool sameNet(uint32_t a, uint32_t b, bool local) const { return a == kNone32 ? false : local ? a == b : s.rep(a) == s.rep(b); }
+  bool sameNet(uint32_t a, uint32_t b, bool local) const {
+    return a == kNone32 ? false : local ? a == b : s.rep(a) == s.rep(b);
+  }
   bool reads(uint32_t e, uint32_t id, int64_t bit, bool local);
   void lvalParts(uint32_t l, std::vector<Part>& out);
   bool drives(uint32_t l, uint32_t id, int64_t bit, bool local);
@@ -372,11 +401,15 @@ struct Sim::VpiHost final : vpi::Host {
 
   // ---- vpi_iterate (digital_vpi_iterate.cpp) -------------------------------------------------------------------------
   bool iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) override;
+  bool iterateOther(int32_t type, Obj* ref, std::vector<Obj*>& out);
+  bool iterateObject(int32_t type, Obj* ref, std::vector<Obj*>& out);
+  bool callbacksOf(Obj* ref, std::vector<Obj*>& out);
+  bool iterateDesign(int32_t type, std::vector<Obj*>& out);
   bool operands(Obj* ref, std::vector<Obj*>& out);
   bool iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& out);
 
   // ---- vpi_get, vpi_get_str (digital_vpi_properties.cpp) -------------------------------------------------------------
-  bool undefinedProp(int32_t prop, Obj* o);
+  int32_t undefinedProp(int32_t prop, Obj* o);  // reports it
   static int32_t netTypeOf(NetType t);
   // The directives in force where the module of a scope is defined (19.1, 19.2).
   struct Defaults {
@@ -387,6 +420,9 @@ struct Sim::VpiHost final : vpi::Host {
   static int32_t dirOf(PortDir d);
   bool declWord(const Object& ob, TK word) const;
   int32_t get(int32_t prop, Obj* o) override;
+  int32_t exprProperty(int32_t prop, Obj* o);
+  int32_t scopeProperty(int32_t prop, Obj* o);
+  int32_t objectProperty(int32_t prop, Obj* o);
   static int32_t strengthOf(uint8_t st);
   int32_t constType(uint64_t e) const;
   static int32_t opType(EOp op);
@@ -408,27 +444,32 @@ struct Sim::VpiHost final : vpi::Host {
     LogicVec value;
     double real = 0.0;
     uint64_t at = 0;
-    uint32_t serial = 0;   // which put this is: a slot is used again (its event keeps it, and its handle: b = object << 32 | serial)
+    uint32_t serial =
+        0;  // which put this is: a slot is used again (its event keeps it, and its handle: b = object << 32 | serial)
   };
   std::vector<Put> puts;
   std::vector<uint32_t> freePuts;
   uint32_t putSerial = 0;
-  std::unordered_map<uint64_t, std::vector<uint32_t>> livePuts;   // (object, element) -> the puts on it still to come
+  std::unordered_map<uint64_t, std::vector<uint32_t>> livePuts;  // (object, element) -> the puts on it still to come
   static uint64_t putKey(const Put& p) { return (uint64_t(p.obj) << 32) | p.elem; }
-  Put* livePut(uint64_t id, uint32_t serial) { return id < puts.size() && puts[id].live && puts[id].serial == serial ? &puts[id] : nullptr; }
+  Put* livePut(uint64_t id, uint32_t serial) {
+    return id < puts.size() && puts[id].live && puts[id].serial == serial ? &puts[id] : nullptr;
+  }
   void endPut(Put& p);
   bool read(Obj* o, Value& v, bool& isSigned, int32_t& kind);
   static int32_t scalarOf(Bit b) { return b == Bit::Zero ? vpi0 : b == Bit::One ? vpi1 : b == Bit::Z ? vpiZ : vpiX; }
   // Where the strengths of a handle's value are (Sim::netStrength): a net, or a port that is one; false: it is none.
   struct NetBits {
     uint32_t net = 0, elem = 0, first = 0;
-    bool whole = true;   // all its bits, or the one at `first`
+    bool whole = true;  // all its bits, or the one at `first`
   };
   bool netBits(const Obj* o, NetBits& n) const;
   bool format(const Value& v, bool isSigned, int32_t kind, p_vpi_value out, bool cbMemory, const Obj* of);
   void getValue(Obj* o, p_vpi_value out) override;
   bool convert(p_vpi_value in, uint32_t width, bool toReal, bool isSigned, Value& v, bool vectorTarget);
-  uint64_t after(uint64_t ticks) const { return ticks > UINT64_MAX - s.now ? UINT64_MAX : s.now + ticks; }   // time does not wrap
+  uint64_t after(uint64_t ticks) const {
+    return ticks > UINT64_MAX - s.now ? UINT64_MAX : s.now + ticks;
+  }  // time does not wrap
   uint32_t scopeOf(Obj* o) const;
   Obj* putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags) override;
   void trigger(uint32_t id, uint32_t elem);
@@ -441,28 +482,35 @@ struct Sim::VpiHost final : vpi::Host {
   // ---- Callbacks (digital_vpi_callbacks.cpp) -------------------------------------------------------------------------
   // A value-change callback: what it is on, and the value it has seen.
   struct Watch {
-    uint32_t cb = kNone32;               // kNone32: removed
+    uint32_t cb = kNone32;  // kNone32: removed
     Obj* obj = nullptr;
-    std::vector<uint32_t> on;            // the declarations looked at: the object's, or those an expression is made of
+    std::vector<uint32_t> on;  // the declarations looked at: the object's, or those an expression is made of
     Value last;
     bool hasLast = false, hasStrength = false;
-    std::vector<uint8_t> strength;       // format vpiStrengthVal: a change of strength alone counts, too (27.33.1)
-    std::vector<Value> elems;            // an array: every element as last seen
+    bool reading = false;           // the value is being evaluated
+    std::vector<uint8_t> strength;  // format vpiStrengthVal: a change of strength alone counts, too (27.33.1)
+    std::vector<Value> elems;       // an array: every element as last seen
   };
   std::vector<Watch> watches;
   std::vector<uint32_t> freeWatches;
-  std::vector<std::vector<std::pair<uint32_t, uint32_t>>> watching;   // declaration -> (watch, its callback)
+  std::vector<std::vector<std::pair<uint32_t, uint32_t>>> watching;  // declaration -> (watch, its callback)
+  bool madeOf(Obj* obj, std::vector<uint32_t>& on);
+  bool evaluatesFreely(uint32_t e) const;
   void watch(vpi::Callback& cb, Obj* obj, std::vector<uint32_t> on);
   void valueChanged(uint32_t number, uint32_t decl, uint32_t elem);
-  void fireChange(vpi::Callback& cb, Obj* what, Obj* reported, int32_t index, const Value& now, bool isSigned, int32_t kind);
+  void fireChange(vpi::Callback& cb, Obj* what, Obj* reported, int32_t index, const Value& now, bool isSigned,
+                  int32_t kind);
   void eventStatementsDone();
-  std::unordered_map<uint32_t, std::vector<uint32_t>> eventStmtCbs;   // `->` statement node -> its cbValueChange callbacks
-  std::multimap<uint64_t, uint32_t> atStart, readWrite, nbaSynch, atEnd, readOnly;   // due time -> callback
-  std::vector<std::pair<uint32_t, uint64_t>> nextTime;   // cbNextSimTime: (callback, time it was registered at)
-  bool started = false;   // time 0 has begun
-  std::unordered_map<uint32_t, std::vector<uint32_t>> stmtCbs;         // statement node -> cbStmt callbacks
-  std::unordered_map<uint32_t, std::vector<uint32_t>> moduleStmtCbs;   // module scope -> cbStmt callbacks of every statement in it
-  std::vector<std::pair<uint32_t, uint32_t>> pendingEventStmts;   // about to run: their callbacks come after the event (vpiChanged)
+  std::unordered_map<uint32_t, std::vector<uint32_t>>
+      eventStmtCbs;  // `->` statement node -> its cbValueChange callbacks
+  std::multimap<uint64_t, uint32_t> atStart, readWrite, nbaSynch, atEnd, readOnly;  // due time -> callback
+  std::vector<std::pair<uint32_t, uint64_t>> nextTime;          // cbNextSimTime: (callback, time it was registered at)
+  bool started = false;                                         // time 0 has begun
+  std::unordered_map<uint32_t, std::vector<uint32_t>> stmtCbs;  // statement node -> cbStmt callbacks
+  std::unordered_map<uint32_t, std::vector<uint32_t>>
+      moduleStmtCbs;  // module scope -> cbStmt callbacks of every statement in it
+  std::vector<std::pair<uint32_t, uint32_t>>
+      pendingEventStmts;  // about to run: their callbacks come after the event (vpiChanged)
   bool inReadOnly = false, inAtStart = false;
   struct Moment {
     s_vpi_time time{};

@@ -11,9 +11,9 @@ struct CheckForm {
   std::string_view name;
   sim::TimingCheckKind kind;
   uint8_t minArgs, maxArgs;
-  bool hasData;        // the second argument is a data event
-  uint8_t limits;      // how many limits follow the events
-  bool signedLimits;   // limits may be negative ($setuphold, $recrem: 15.5.1)
+  bool hasData;       // the second argument is a data event
+  uint8_t limits;     // how many limits follow the events
+  bool signedLimits;  // limits may be negative ($setuphold, $recrem: 15.5.1)
 };
 constexpr CheckForm kForms[] = {
     {"$setup", sim::TimingCheckKind::Setup, 3, 4, true, 1, false},
@@ -45,9 +45,12 @@ void Sim::bindSpecify(uint32_t scope, uint32_t node) {
   size_t firstPath = paths.size(), firstCheck = timingChecks.size();
   for (uint32_t child : ast.list(NodeId(node))) {
     uint32_t c = unwrap(child);
-    if (kind(c) == NodeKind::TimingCheck) bindTimingCheck(scope, c);
-    else if (kind(c) == NodeKind::PathDecl) bindPath(scope, c, 0, false);
-    else if (kind(c) == NodeKind::PathCond) bindPath(scope, unwrap(ast.rhs(NodeId(c))), ast.lhs(NodeId(c)), ast.lhs(NodeId(c)) == 0);
+    if (kind(c) == NodeKind::TimingCheck)
+      bindTimingCheck(scope, c);
+    else if (kind(c) == NodeKind::PathDecl)
+      bindPath(scope, c, 0, false);
+    else if (kind(c) == NodeKind::PathCond)
+      bindPath(scope, unwrap(ast.rhs(NodeId(c))), ast.lhs(NodeId(c)), ast.lhs(NodeId(c)) == 0);
   }
   pathPulseLimits(scope, node, firstPath);
   negativeTiming = options.negativeTiming;
@@ -55,8 +58,11 @@ void Sim::bindSpecify(uint32_t scope, uint32_t node) {
   // 14.2.4.4: an ifnone path and an unconditional path for the same module path is illegal.
   for (size_t i = firstPath; i < paths.size(); ++i)
     for (size_t k = firstPath; k < paths.size(); ++k)
-      if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive && paths[i].sameTerminals(paths[k]))
-        err(DiagId::DigNotAllowed, paths[i].scope == scope ? node : node).arg("an ifnone path").arg("beside an unconditional path for the same module path (IEEE 1364-2005 14.2.4.4)");
+      if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive &&
+          paths[i].sameTerminals(paths[k]))
+        err(DiagId::DigNotAllowed, paths[i].scope == scope ? node : node)
+            .arg("an ifnone path")
+            .arg("beside an unconditional path for the same module path (IEEE 1364-2005 14.2.4.4)");
 }
 
 // 14.6.1: PATHPULSE$ = (reject [, error]) for every path of the module,
@@ -103,10 +109,14 @@ void Sim::pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath
         auto it = scopes[scope].names.find(tokSym(ast.mainToken(NodeId(n))).v);
         if (it == scopes[scope].names.end() || it->second.kind != Entity::Object) continue;
         PulseStyle& ps = pulseStyles[it->second.id];
-        if (k == TK::KwPulsestyleOnevent) ps.onDetect = false;
-        else if (k == TK::KwPulsestyleOndetect) ps.onDetect = true;
-        else if (k == TK::KwShowcancelled) ps.showCancelled = true;
-        else if (k == TK::KwNoshowcancelled) ps.showCancelled = false;
+        if (k == TK::KwPulsestyleOnevent)
+          ps.onDetect = false;
+        else if (k == TK::KwPulsestyleOndetect)
+          ps.onDetect = true;
+        else if (k == TK::KwShowcancelled)
+          ps.showCancelled = true;
+        else if (k == TK::KwNoshowcancelled)
+          ps.showCancelled = false;
       }
     }
   }
@@ -136,9 +146,11 @@ void Sim::checkPathCondition(uint32_t n) {
   switch (kind(n)) {
     case NodeKind::Unary: {
       TK op = tokKind(ast.mainToken(NodeId(n)));
-      if (op != TK::Tilde && op != TK::Bang && op != TK::Amp && op != TK::TildeAmp && op != TK::Pipe && op != TK::TildePipe && op != TK::Caret &&
-          op != TK::TildeCaret && op != TK::CaretTilde) {
-        err(DiagId::DigNotAllowed, n).arg("the operator `" + std::string(tokText(ast.mainToken(NodeId(n)))) + "`").arg("in a module path condition (IEEE 1364-2005 Table 14-1)");
+      if (op != TK::Tilde && op != TK::Bang && op != TK::Amp && op != TK::TildeAmp && op != TK::Pipe &&
+          op != TK::TildePipe && op != TK::Caret && op != TK::TildeCaret && op != TK::CaretTilde) {
+        err(DiagId::DigNotAllowed, n)
+            .arg("the operator `" + std::string(tokText(ast.mainToken(NodeId(n)))) + "`")
+            .arg("in a module path condition (IEEE 1364-2005 Table 14-1)");
         return;
       }
       checkPathCondition(ast.lhs(NodeId(n)));
@@ -146,17 +158,19 @@ void Sim::checkPathCondition(uint32_t n) {
     }
     case NodeKind::Binary: {
       TK op = tokKind(ast.mainToken(NodeId(n)));
-      if (op != TK::Amp && op != TK::Pipe && op != TK::Caret && op != TK::TildeCaret && op != TK::CaretTilde && op != TK::EqEq && op != TK::NotEq &&
-          op != TK::CaseEq && op != TK::CaseNe && op != TK::AndAnd && op != TK::OrOr) {
-        err(DiagId::DigNotAllowed, n).arg("the operator `" + std::string(tokText(ast.mainToken(NodeId(n)))) + "`").arg("in a module path condition (IEEE 1364-2005 Table 14-1)");
+      if (op != TK::Amp && op != TK::Pipe && op != TK::Caret && op != TK::TildeCaret && op != TK::CaretTilde &&
+          op != TK::EqEq && op != TK::NotEq && op != TK::CaseEq && op != TK::CaseNe && op != TK::AndAnd &&
+          op != TK::OrOr) {
+        err(DiagId::DigNotAllowed, n)
+            .arg("the operator `" + std::string(tokText(ast.mainToken(NodeId(n)))) + "`")
+            .arg("in a module path condition (IEEE 1364-2005 Table 14-1)");
         return;
       }
       checkPathCondition(ast.lhs(NodeId(n)));
       checkPathCondition(ast.rhs(NodeId(n)));
       return;
     }
-    default:
-      return;
+    default: return;
   }
 }
 
@@ -178,11 +192,16 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
   bool seenOutputs = false;
   for (uint32_t c : ast.list(NodeId(node))) {
     switch (kind(c)) {
-      case NodeKind::PathTerms: terms.push_back(c); seenOutputs = terms.size() == 2; break;
+      case NodeKind::PathTerms:
+        terms.push_back(c);
+        seenOutputs = terms.size() == 2;
+        break;
       case NodeKind::Modifier: {
         TK m = tokKind(ast.mainToken(NodeId(c)));
-        if (m == TK::KwPosedge || m == TK::KwNegedge) edge = m == TK::KwPosedge ? 1 : 2;
-        else if (!seenOutputs) polarityBefore = c;
+        if (m == TK::KwPosedge || m == TK::KwNegedge)
+          edge = m == TK::KwPosedge ? 1 : 2;
+        else if (!seenOutputs)
+          polarityBefore = c;
         break;
       }
       case NodeKind::Delay: delayNode = c; break;
@@ -193,17 +212,23 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
   }
   if (terms.size() != 2 || !delayNode) return;
   if (dataSource && polarityBefore) {
-    err(DiagId::DigNotAllowed, polarityBefore).arg("a polarity before the arrow").arg("in an edge-sensitive path: it follows the destination (IEEE 1364-2005 14.2.3)");
+    err(DiagId::DigNotAllowed, polarityBefore)
+        .arg("a polarity before the arrow")
+        .arg("in an edge-sensitive path: it follows the destination (IEEE 1364-2005 14.2.3)");
     return;
   }
   if (ifnone && (edge || dataSource)) {
-    err(DiagId::DigNotAllowed, node).arg("ifnone").arg("on an edge-sensitive path: it names a simple module path (IEEE 1364-2005 14.2.4.4)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("ifnone")
+        .arg("on an edge-sensitive path: it names a simple module path (IEEE 1364-2005 14.2.4.4)");
     return;
   }
   if (cond) checkPathCondition(cond);
   std::span<const uint32_t> ins = ast.list(NodeId(terms[0])), outs = ast.list(NodeId(terms[1]));
   if (!full && (ins.size() != 1 || outs.size() != 1)) {
-    err(DiagId::DigNotAllowed, node).arg("a list of terminals").arg("in a parallel path: it connects one source to one destination (IEEE 1364-2005 14.2.2)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("a list of terminals")
+        .arg("in a parallel path: it connects one source to one destination (IEEE 1364-2005 14.2.2)");
     return;
   }
   // Terminals: ports of the module, inputs (or inouts) as sources, outputs (or inouts) as destinations (14.2.1).
@@ -213,12 +238,19 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     if (comps.empty() || comps[0].isIndex) return false;
     Entity e = lookupLexical(scope, tokSym(comps[0].tok), nullptr);
     if (e.kind != Entity::Object || !objects[e.id].isPort) {
-      err(DiagId::DigNotAllowed, t).arg("`" + std::string(tokText(comps[0].tok)) + "`").arg(source ? "as a module path source: it is an input or inout port (IEEE 1364-2005 14.2.1)" : "as a module path destination: it is an output or inout port (IEEE 1364-2005 14.2.1)");
+      err(DiagId::DigNotAllowed, t)
+          .arg("`" + std::string(tokText(comps[0].tok)) + "`")
+          .arg(source ? "as a module path source: it is an input or inout port (IEEE 1364-2005 14.2.1)"
+                      : "as a module path destination: it is an output or inout port (IEEE 1364-2005 14.2.1)");
       return false;
     }
     PortDir d = objects[e.id].dir;
     if (source ? d == PortDir::Output : d == PortDir::Input) {
-      err(DiagId::DigNotAllowed, t).arg("`" + std::string(tokText(comps[0].tok)) + "`").arg(source ? "as a module path source: it is an input or inout port, not an output (IEEE 1364-2005 14.2.1)" : "as a module path destination: it is an output or inout port, not an input (IEEE 1364-2005 14.2.1)");
+      err(DiagId::DigNotAllowed, t)
+          .arg("`" + std::string(tokText(comps[0].tok)) + "`")
+          .arg(source ? "as a module path source: it is an input or inout port, not an output (IEEE 1364-2005 14.2.1)"
+                      : "as a module path destination: it is an output or inout port, not an input (IEEE 1364-2005 "
+                        "14.2.1)");
       return false;
     }
     obj = e.id;
@@ -226,7 +258,7 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     width = exprs[ex].width;
     return true;
   };
-  auto lowBit = [&](uint32_t ex) -> uint32_t {   // a select has constant bounds (A.7.3)
+  auto lowBit = [&](uint32_t ex) -> uint32_t {  // a select has constant bounds (A.7.3)
     const Expr& e = exprs[ex];
     return e.op == EOp::PartSel ? static_cast<uint32_t>(std::max<int32_t>(static_cast<int32_t>(e.b), 0)) : 0;
   };
@@ -254,25 +286,31 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     outLo.push_back(lowBit(bindSelf(scope, t, false)));
   }
   if (!full && inW[0] != outW[0]) {
-    err(DiagId::DigNotAllowed, node).arg("a parallel path between terminals of different sizes").arg("(IEEE 1364-2005 14.2.2: they have the same number of bits)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("a parallel path between terminals of different sizes")
+        .arg("(IEEE 1364-2005 14.2.2: they have the same number of bits)");
     return;
   }
   if (dataSource && !full && outW[0] != 1 && edge) {
     // `(posedge clk => (q : data))`: q is a vector, a full connection is needed.
-    err(DiagId::DigNotAllowed, node).arg("a vector destination").arg("in a parallel edge-sensitive path (IEEE 1364-2005 14.2.3)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("a vector destination")
+        .arg("in a parallel edge-sensitive path (IEEE 1364-2005 14.2.3)");
     return;
   }
   // The delays: 1, 2, 3, 6 or 12 constant values (14.3.1).
   std::span<const uint32_t> ds = ast.list(NodeId(delayNode));
   size_t n = ds.size();
   if (n != 1 && n != 2 && n != 3 && n != 6 && n != 12) {
-    err(DiagId::DigNotAllowed, delayNode).arg(std::to_string(n) + " delay values").arg("on a module path: it takes 1, 2, 3, 6 or 12 (IEEE 1364-2005 14.3.1)");
+    err(DiagId::DigNotAllowed, delayNode)
+        .arg(std::to_string(n) + " delay values")
+        .arg("on a module path: it takes 1, 2, 3, 6 or 12 (IEEE 1364-2005 14.3.1)");
     return;
   }
   p.delayNode = delayNode;
-  p.node = node;   // VPI hook (src/run/digital_vpi.cpp: module path objects)
+  p.node = node;  // VPI hook (src/run/digital_vpi.cpp: module path objects)
   p.condNode = cond;
-  {   // the delay values as constant expressions, their parameter reads recorded (SDF LABEL, 16.2.4)
+  {  // the delay values as constant expressions, their parameter reads recorded (SDF LABEL, 16.2.4)
     uint32_t errorsBefore = sink().errorCount();
     bool saved = constantContext;
     constantContext = true;
@@ -302,11 +340,13 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     for (uint32_t i = 0; i < outs.size(); ++i) key += std::to_string(outObjs[i]) + ",", form += text(outs[i]) + ",";
     auto [ref, inserted] = pathPortRefs.emplace(key, form);
     if (!inserted && ref->second != form) {
-      err(DiagId::DigNotAllowed, node).arg("this state-dependent path").arg("(IEEE 1364-2005 14.2.4.3: the paths between the same ports reference them in the same way)");
+      err(DiagId::DigNotAllowed, node)
+          .arg("this state-dependent path")
+          .arg("(IEEE 1364-2005 14.2.4.3: the paths between the same ports reference them in the same way)");
       return;
     }
   }
-  if (delayModeDropsPaths(scope)) return;   // checked, then ignored (Annex D.3, D.5, D.6)
+  if (delayModeDropsPaths(scope)) return;  // checked, then ignored (Annex D.3, D.5, D.6)
   for (size_t i = 0; i < outObjs.size(); ++i) {
     uint32_t o = outObjs[i];
     PathRt q = p;
@@ -331,7 +371,9 @@ TimingCond Sim::timingCondition(uint32_t scope, uint32_t node) {
   c.full = bindCondition(scope, node);
   uint32_t n = unwrap(node);
   uint32_t sigNode = n;
-  if (kind(n) == NodeKind::Unary && (tokKind(ast.mainToken(NodeId(n))) == TK::Tilde || tokKind(ast.mainToken(NodeId(n))) == TK::Bang)) sigNode = ast.lhs(NodeId(n));
+  if (kind(n) == NodeKind::Unary &&
+      (tokKind(ast.mainToken(NodeId(n))) == TK::Tilde || tokKind(ast.mainToken(NodeId(n))) == TK::Bang))
+    sigNode = ast.lhs(NodeId(n));
   else if (kind(n) == NodeKind::Binary) {
     TK op = tokKind(ast.mainToken(NodeId(n)));
     if (op == TK::EqEq || op == TK::NotEq || op == TK::CaseEq || op == TK::CaseNe) {
@@ -344,7 +386,8 @@ TimingCond Sim::timingCondition(uint32_t scope, uint32_t node) {
   return c;
 }
 
-bool Sim::timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond, bool& edged) {
+bool Sim::timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond,
+                         bool& edged) {
   edges = sim::kAnyEdge;
   cond = TimingCond{};
   edged = false;
@@ -357,9 +400,12 @@ bool Sim::timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::Edg
       if (k == NodeKind::Modifier) {
         TK m = tokKind(ast.mainToken(NodeId(c)));
         edged = true;
-        if (m == TK::KwPosedge) edges = sim::kPosedge;
-        else if (m == TK::KwNegedge) edges = sim::kNegedge;
-        else edges = sim::kAnyEdge;   // `edge` alone: every transition; refined by its list
+        if (m == TK::KwPosedge)
+          edges = sim::kPosedge;
+        else if (m == TK::KwNegedge)
+          edges = sim::kNegedge;
+        else
+          edges = sim::kAnyEdge;  // `edge` alone: every transition; refined by its list
       } else if (k == NodeKind::EdgeList) {
         sim::EdgeSet set = 0;
         std::string pair;
@@ -373,12 +419,17 @@ bool Sim::timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::Edg
           if (pair.size() == 2) {
             sim::EdgeSet e = sim::edgeDescriptor(pair[0], pair[1]);
             if (!e) {
-              err(DiagId::DigNotAllowed, c).arg("the edge descriptor `" + pair + "`").arg("in a timing check: a descriptor is two different values of 0, 1, x and z (IEEE 1364-2005 15.4)");
+              err(DiagId::DigNotAllowed, c)
+                  .arg("the edge descriptor `" + pair + "`")
+                  .arg(
+                      "in a timing check: a descriptor is two different values of 0, 1, x and z (IEEE 1364-2005 15.4)");
               return false;
             }
             set |= e;
           } else if (pair.size() > 2) {
-            err(DiagId::DigNotAllowed, c).arg("the edge descriptor `" + pair + "`").arg("in a timing check: a descriptor is two characters (IEEE 1364-2005 15.4)");
+            err(DiagId::DigNotAllowed, c)
+                .arg("the edge descriptor `" + pair + "`")
+                .arg("in a timing check: a descriptor is two characters (IEEE 1364-2005 15.4)");
             return false;
           }
         }
@@ -406,7 +457,9 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
   for (const CheckForm& f : kForms)
     if (f.name == name) form = &f;
   if (!form) {
-    err(DiagId::DigNotAllowed, node).arg("`" + name + "`").arg("in a specify block: it is not a timing check (IEEE 1364-2005 15.1)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("`" + name + "`")
+        .arg("in a specify block: it is not a timing check (IEEE 1364-2005 15.1)");
     return;
   }
   std::vector<uint32_t> args;
@@ -414,7 +467,10 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
   // Trailing blank arguments are omitted ones.
   while (!args.empty() && kind(args.back()) == NodeKind::EmptyArg && args.size() > form->minArgs) args.pop_back();
   if (args.size() < form->minArgs || args.size() > form->maxArgs) {
-    err(DiagId::DigBadCall, node).arg(name).arg("it takes " + std::to_string(form->minArgs) + " to " + std::to_string(form->maxArgs) + " arguments (IEEE 1364-2005 15.2, 15.3)");
+    err(DiagId::DigBadCall, node)
+        .arg(name)
+        .arg("it takes " + std::to_string(form->minArgs) + " to " + std::to_string(form->maxArgs) +
+             " arguments (IEEE 1364-2005 15.2, 15.3)");
     return;
   }
   TimingCheckRt rt;
@@ -428,7 +484,8 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
   bool swap = form->kind == sim::TimingCheckKind::Setup;
   uint32_t refArg = swap ? args[1] : args[0], dataArg = swap ? args[0] : args[1];
   if (kind(refArg) == NodeKind::EmptyArg || !timingTerminal(scope, refArg, ref, spec.refEdges, rt.refCond, edged)) {
-    if (kind(refArg) == NodeKind::EmptyArg) err(DiagId::DigBadCall, node).arg(name).arg("the reference event is missing (IEEE 1364-2005 15.2)");
+    if (kind(refArg) == NodeKind::EmptyArg)
+      err(DiagId::DigBadCall, node).arg(name).arg("the reference event is missing (IEEE 1364-2005 15.2)");
     return;
   }
   rt.refExpr = ref;
@@ -443,11 +500,16 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
     at = 2;
   }
   if ((form->kind == sim::TimingCheckKind::Period || form->kind == sim::TimingCheckKind::Width) && !edged) {
-    err(DiagId::DigNotAllowed, args[0]).arg("a reference event without an edge").arg("in `" + name + "`: it is edge-triggered (IEEE 1364-2005 15.3.4, 15.3.5)");
+    err(DiagId::DigNotAllowed, args[0])
+        .arg("a reference event without an edge")
+        .arg("in `" + name + "`: it is edge-triggered (IEEE 1364-2005 15.3.4, 15.3.5)");
     return;
   }
-  if (form->kind == sim::TimingCheckKind::Nochange && (spec.refEdges != sim::kPosedge && spec.refEdges != sim::kNegedge)) {
-    err(DiagId::DigNotAllowed, args[0]).arg("this reference event").arg("in `$nochange`: it is a posedge or a negedge (IEEE 1364-2005 15.3.6)");
+  if (form->kind == sim::TimingCheckKind::Nochange &&
+      (spec.refEdges != sim::kPosedge && spec.refEdges != sim::kNegedge)) {
+    err(DiagId::DigNotAllowed, args[0])
+        .arg("this reference event")
+        .arg("in `$nochange`: it is a posedge or a negedge (IEEE 1364-2005 15.3.6)");
     return;
   }
   // The limits: constant expressions in the module's time unit.
@@ -459,11 +521,15 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
       return false;
     }
     if (kind(v) == NodeKind::TimingEvent) {
-      err(DiagId::DigBadCall, n).arg(name).arg(std::string(what) + " is a constant expression, not an event (IEEE 1364-2005 15.1)");
+      err(DiagId::DigBadCall, n)
+          .arg(name)
+          .arg(std::string(what) + " is a constant expression, not an event (IEEE 1364-2005 15.1)");
       return false;
     }
     if (kind(v) == NodeKind::MinTypMax && tokKind(ast.firstToken(NodeId(v)) - 1) != TK::LParen) {
-      err(DiagId::DigBadCall, n).arg(name).arg(std::string(what) + ": a min:typ:max expression is written in parentheses (IEEE 1364-2005 A.8.3)");
+      err(DiagId::DigBadCall, n)
+          .arg(name)
+          .arg(std::string(what) + ": a min:typ:max expression is written in parentheses (IEEE 1364-2005 A.8.3)");
       return false;
     }
     Value cv;
@@ -486,7 +552,7 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
         err(DiagId::DigBadCall, n).arg(name).arg(std::string(what) + " cannot be negative (IEEE 1364-2005 15.2)");
         return false;
       }
-      d = 0;   // a negative limit without negative timing checks is taken as 0 (15.5.1)
+      d = 0;  // a negative limit without negative timing checks is taken as 0 (15.5.1)
     }
     out = delayTicks(d, scope);
     return true;
@@ -496,7 +562,9 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
     if (at + 1 < args.size()) {
       if (kind(unwrap(args[at + 1])) == NodeKind::EmptyArg) {
         if (at + 2 < args.size()) {
-          err(DiagId::DigBadCall, args[at + 1]).arg(name).arg("the threshold cannot be left out when a notifier follows (IEEE 1364-2005 15.3.4)");
+          err(DiagId::DigBadCall, args[at + 1])
+              .arg(name)
+              .arg("the threshold cannot be left out when a notifier follows (IEEE 1364-2005 15.3.4)");
           return;
         }
       } else if (!limit(args[at + 1], spec.threshold, false, "the threshold")) {
@@ -506,7 +574,9 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
     at += 2;
   } else if (form->kind == sim::TimingCheckKind::Nochange) {
     int64_t s = 0, e = 0;
-    if (!constInt(scope, args[at], s, "the start edge offset") || !constInt(scope, args[at + 1], e, "the end edge offset")) return;
+    if (!constInt(scope, args[at], s, "the start edge offset") ||
+        !constInt(scope, args[at + 1], e, "the end edge offset"))
+      return;
     spec.startOffset = delayTicks(static_cast<double>(std::max<int64_t>(s, 0)), scope);
     spec.limit2 = delayTicks(static_cast<double>(std::max<int64_t>(e, 0)), scope);
     at += 2;
@@ -542,13 +612,19 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
   // $timeskew / $fullskew flags; $setuphold / $recrem conditions and delayed signals.
   if (form->kind == sim::TimingCheckKind::Timeskew || form->kind == sim::TimingCheckKind::Fullskew) {
     int64_t v = 0;
-    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg && constInt(scope, args[at], v, "the event_based_flag")) spec.eventBased = v != 0;
+    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg &&
+        constInt(scope, args[at], v, "the event_based_flag"))
+      spec.eventBased = v != 0;
     ++at;
-    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg && constInt(scope, args[at], v, "the remain_active_flag")) spec.remainActive = v != 0;
+    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg &&
+        constInt(scope, args[at], v, "the remain_active_flag"))
+      spec.remainActive = v != 0;
   } else if (form->kind == sim::TimingCheckKind::Setuphold || form->kind == sim::TimingCheckKind::Recrem) {
-    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg) rt.stampCond = timingCondition(scope, args[at]);
+    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg)
+      rt.stampCond = timingCondition(scope, args[at]);
     ++at;
-    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg) rt.checkCond = timingCondition(scope, args[at]);
+    if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg)
+      rt.checkCond = timingCondition(scope, args[at]);
     ++at;
     // Delayed copies of the signals: without negative timing checks they follow the
     // signals themselves (15.5.1).
@@ -563,7 +639,7 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
       makeContAssign(scope, l, fixWidth(src, std::max(lvals[l].width, exprs[src].width), false), args[at]);
     }
   }
-  if (delayModeDropsChecks(scope)) return;   // Annex D.5, D.6
+  if (delayModeDropsChecks(scope)) return;  // Annex D.5, D.6
   rt.check = sim::TimingCheck(spec);
   rt.name = std::string(tokText(ast.mainToken(NodeId(node))));
   uint32_t id = static_cast<uint32_t>(timingChecks.size());

@@ -15,35 +15,44 @@ std::span<const uint32_t> Elaborator::paramDimensions(uint32_t param) const {
 }
 
 // `p[i]`: the element of the pattern that gives p its value, which another array parameter may have (`.p(q)`).
-uint32_t Elaborator::bindParamElement(uint32_t scope, uint32_t param, std::span<const PathComp> selects, uint32_t node) {
+uint32_t Elaborator::bindParamElement(uint32_t scope, uint32_t param, std::span<const PathComp> selects,
+                                      uint32_t node) {
   const std::string name(symText(params[param].name));
   const auto refuse = [&](const std::string& why) {
     err(DiagId::DigBadSelect, node).arg(name).arg(why);
     return errorExpr(node);
   };
   const std::vector<uint32_t> dims(paramDimensions(param).begin(), paramDimensions(param).end());
-  if (selects.size() != dims.size()) return refuse("the array parameter has " + std::to_string(dims.size()) + " dimension(s); every one needs an index (LRM 3.4.4)");
+  if (selects.size() != dims.size())
+    return refuse("the array parameter has " + std::to_string(dims.size()) +
+                  " dimension(s); every one needs an index (LRM 3.4.4)");
   uint32_t value = unwrap(params[param].valueNode), valueScope = params[param].valueScope;
   for (size_t i = 0; i < dims.size(); ++i) {
     Dim range;
     int64_t index = 0;
-    if (!evalRange(params[param].scope, dims[i], range) || !constInt(scope, selects[i].node, index, "the index of an array parameter")) return errorExpr(node);
-    if (range.offset(index) < 0) return refuse("the index " + std::to_string(index) + " is outside its range (LRM 3.4.4)");
-    const size_t at = range.size() - 1 - static_cast<size_t>(range.offset(index));   // from the left bound
+    if (!evalRange(params[param].scope, dims[i], range) ||
+        !constInt(scope, selects[i].node, index, "the index of an array parameter"))
+      return errorExpr(node);
+    if (range.offset(index) < 0)
+      return refuse("the index " + std::to_string(index) + " is outside its range (LRM 3.4.4)");
+    const size_t at = range.size() - 1 - static_cast<size_t>(range.offset(index));  // from the left bound
     while (value != 0 && i == 0 && (kind(value) == NodeKind::Ident || kind(value) == NodeKind::Member)) {
       std::vector<PathComp> path;
       flattenPath(value, path);
       size_t used = 0;
       const Entity source = resolvePath(valueScope, path, used, nullptr);
-      if (source.kind != Entity::Param || used != path.size() || source.id >= param) return refuse("its value is no assignment pattern (LRM 3.4.4)");
+      if (source.kind != Entity::Param || used != path.size() || source.id >= param)
+        return refuse("its value is no assignment pattern (LRM 3.4.4)");
       param = source.id;
       value = unwrap(params[param].valueNode);
       valueScope = params[param].valueScope;
     }
     const bool repeated = value != 0 && kind(value) == NodeKind::PatternRepeat;
     if (repeated) value = ast.rhs(NodeId(value));
-    const std::span<const uint32_t> elements = value != 0 && kind(value) == NodeKind::AssignPattern ? ast.list(NodeId(value)) : std::span<const uint32_t>();
-    if (elements.empty() || (!repeated && at >= elements.size())) return refuse("its value has no such element (LRM 3.4.4)");
+    const std::span<const uint32_t> elements =
+        value != 0 && kind(value) == NodeKind::AssignPattern ? ast.list(NodeId(value)) : std::span<const uint32_t>();
+    if (elements.empty() || (!repeated && at >= elements.size()))
+      return refuse("its value has no such element (LRM 3.4.4)");
     value = unwrap(elements[at % elements.size()]);
   }
   Value v;
@@ -61,17 +70,23 @@ uint32_t Elaborator::bindHierarchyDetection(uint32_t scope, uint32_t node, std::
   const std::span<const uint32_t> args = ast.list(NodeId(node));
   const uint32_t arg = args.size() == 1 ? unwrap(args[0]) : 0;
   const bool wantsParam = name == "$param_given";
-  const Entity e = arg != 0 && kind(arg) == NodeKind::Ident ? design.lookupLexical(scope, tokSym(ast.mainToken(NodeId(arg)))) : Entity{};
+  const Entity e = arg != 0 && kind(arg) == NodeKind::Ident
+                       ? design.lookupLexical(scope, tokSym(ast.mainToken(NodeId(arg))))
+                       : Entity{};
   const uint32_t module = scopes[scope].module;
   bool yes = false;
   if (wantsParam && e.kind == Entity::Param) {
     const Param& p = params[e.id];
     const bool ofTop = scopes[p.scope].parent == 0;
-    yes = p.source != Param::Default || (ofTop && elabOptions.givenAtTop != nullptr && elabOptions.givenAtTop->contains(std::string(symText(p.name))));
+    yes = p.source != Param::Default || (ofTop && elabOptions.givenAtTop != nullptr &&
+                                         elabOptions.givenAtTop->contains(std::string(symText(p.name))));
   } else if (!wantsParam && e.kind == Entity::Object && objects[e.id].isPort) {
     yes = portConnected(module, objects[e.id].name);
   } else {
-    err(DiagId::DigBadCall, node).arg(name).arg(wantsParam ? "its argument is the name of a parameter (LRM 9.19)" : "its argument is the name of a port (LRM 9.19)");
+    err(DiagId::DigBadCall, node)
+        .arg(name)
+        .arg(wantsParam ? "its argument is the name of a parameter (LRM 9.19)"
+                        : "its argument is the name of a port (LRM 9.19)");
     return errorExpr(node);
   }
   return addConst(LogicVec::fromInt(32, yes), true, node);
@@ -86,14 +101,18 @@ bool Elaborator::portConnected(uint32_t module, Symbol port) {
     if (kind(c) == NodeKind::Range) continue;
     const bool named = kind(c) == NodeKind::PortConn;
     const uint32_t actual = named ? ast.lhs(NodeId(c)) : c;
-    const Symbol of = named ? tokSym(ast.mainToken(NodeId(c))) : position < ports.size() ? ports[position].name : Symbol();
+    const Symbol of = named                     ? tokSym(ast.mainToken(NodeId(c)))
+                      : position < ports.size() ? ports[position].name
+                                                : Symbol();
     ++position;
     if (of == port) return actual != 0 && kind(unwrap(actual)) != NodeKind::EmptyArg;
   }
   return false;
 }
 
-static bool isSimparam(std::string_view name) { return name == "$simparam" || name == "$simparam$str"; }
+static bool isSimparam(std::string_view name) {
+  return name == "$simparam" || name == "$simparam$str";
+}
 
 // The value of such a parameter is no error: the flat module has its expression, and the run its value. An error is
 // only what the hierarchy itself cannot do without: a range, a generate condition (bindName).

@@ -10,14 +10,24 @@ namespace vams::elab {
 
 using TK = TokenKind;
 
+// The directives in force where the module is declared: `timescale (19.8; 1 s / 1 s without one), `unconnected_drive
+// (19.9), those of Annex D.
 void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
-  // The `timescale in force where the module is declared (19.8); 1 s / 1 s without one.
   Scope& s = scopes[scope];
+  if (const auto [first, fresh] = directivesOf.try_emplace(moduleNode, scope); !fresh) {
+    const Scope& known = scopes[first->second];
+    s.timeUnit = known.timeUnit, s.timePrec = known.timePrec, s.hasTimescale = known.hasTimescale;
+    s.unconnectedDrive = known.unconnectedDrive;
+    s.delayMode = known.delayMode, s.triregStrength = known.triregStrength, s.decayTime = known.decayTime;
+    return;
+  }
   s.timeUnit = 0;
   s.timePrec = 0;
   s.hasTimescale = false;
   s.unconnectedDrive = 0;
-  auto annexD = [&] { s.delayMode = 0, s.triregStrength = -1, s.decayTime = -1.0; };
+  auto annexD = [&] {
+    s.delayMode = 0, s.triregStrength = -1, s.decayTime = -1.0;
+  };
   annexD();
   uint32_t tok = ast.mainToken(NodeId(moduleNode));
   for (const TokenStream::Mark& m : ts.marks) {
@@ -56,7 +66,8 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
 bool Elaborator::endlessInstances(uint32_t module, uint32_t parent) const {
   constexpr size_t kMaxDepth = 4000;
   if (instanceStack.size() >= kMaxDepth) return true;
-  if (scopes[parent].kind == ScopeKind::GenBlock || !configs.empty()) return false;   // (a configuration may bind another cell further down)
+  if (scopes[parent].kind == ScopeKind::GenBlock || !configs.empty())
+    return false;  // (a configuration may bind another cell further down)
   for (size_t i = instanceStack.size(); i-- > 0;) {
     if (instanceStack[i].module == module) return true;
     if (instanceStack[i].generated) return false;
@@ -64,7 +75,130 @@ bool Elaborator::endlessInstances(uint32_t module, uint32_t parent) const {
   return false;
 }
 
-uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
+// The parameter value assignment of an instance (12.2.2), checked: for module scope `scope`.
+void Elaborator::takeOverrides(uint32_t scope, Symbol instName, uint32_t overrides, uint32_t overrideScope) {
+  OverrideSet os;
+  os.scope = overrideScope;
+  os.node = overrides;
+  for (uint32_t o : ast.list(NodeId(overrides))) {
+    if (kind(o) == NodeKind::ParamAssign) {
+      for (const auto& [prev, where] : os.named)
+        if (prev == tokSym(ast.mainToken(NodeId(o))))
+          err(DiagId::DigParamRule, o)
+              .arg(tokText(ast.mainToken(NodeId(o))))
+              .arg(
+                  "a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 "
+                  "12.2.2.2)");
+      os.named.emplace_back(tokSym(ast.mainToken(NodeId(o))), o);
+    } else if (kind(o) != NodeKind::Strength)
+      os.ordered.push_back(o);
+  }
+  os.namedUsed.assign(os.named.size(), 0);
+  {
+    uint32_t t = ast.mainToken(NodeId(overrides));
+    if (tokKind(t) == TK::Hash && t + 1 < ts.size() && tokKind(t + 1) != TK::LParen)
+      errTok(DiagId::DigInstanceRule, t)
+          .arg(symText(instName))
+          .arg("a module instance has no delay: parameter values are written `#(...)` (IEEE 1364-2005 A.4.1)");
+  }
+  if (!os.named.empty() && !os.ordered.empty())
+    err(DiagId::DigParamRule, overrides)
+        .arg(symText(instName))
+        .arg("ordered and named parameter overrides cannot be mixed (IEEE 1364-2005 12.2.2)");
+  overrideSets[scope] = std::move(os);
+}
+
+// Parameters that are overridden through their aliases (Verilog-AMS 3.4.7), by the instance or by a defparam: the
+// override becomes one of the parameter itself.
+void Elaborator::resolveAliasedOverrides(uint32_t scope, std::span<const uint32_t> items) {
+  // Verilog-AMS 3.4.7: an override through a parameter alias (`#(.alias(v))`) sets its target.
+  std::vector<std::pair<Symbol, Symbol>> spelled;  // (parameter, the alias the instance's `#()` names it by)
+  std::unordered_set<uint32_t> spelledDirectly;
+  if (auto it = overrideSets.find(scope); it != overrideSets.end())
+    for (const auto& named : it->second.named)
+      if (ast.lhs(NodeId(named.second)) != 0) spelledDirectly.insert(named.first.v);
+  if (auto it = overrideSets.find(scope); it != overrideSets.end())
+    for (uint32_t child : items) {
+      uint32_t u = unwrap(child);
+      if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
+      Symbol alias = tokSym(ast.mainToken(NodeId(u))), target = tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))));
+      bool direct = false;
+      for (auto& named : it->second.named) direct = direct || named.first == target;
+      for (auto& named : it->second.named)
+        if (named.first == alias) {
+          if (direct)
+            err(DiagId::DigParamRule, named.second)
+                .arg(symText(alias))
+                .arg("parameter `" + std::string(symText(target)) +
+                     "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
+          if (ast.lhs(NodeId(named.second)) != 0) spelled.emplace_back(target, alias);
+          named.first = target;
+        }
+    }
+  // One spelling whatever the mechanisms: the instance's `#()` and a defparam (3.4.7).
+  auto oneSpelling = [&](Symbol target, Symbol byDefparam, uint32_t where) {
+    Symbol other;
+    if (byDefparam != target && spelledDirectly.count(target.v)) other = target;
+    for (const auto& [t, alias] : spelled)
+      if (t == target && alias != byDefparam) other = alias;
+    if (other.valid())
+      err(DiagId::DigParamRule, where)
+          .arg(symText(byDefparam))
+          .arg("parameter `" + std::string(symText(target)) + "` is overridden both by the instance (as `" +
+               std::string(symText(other)) + "`) and by a defparam (as `" + std::string(symText(byDefparam)) +
+               "`) (Verilog-AMS 3.4.7)");
+  };
+  for (const auto& [target, alias] : spelled)
+    if (auto t = paramOverrides.find(scopes[scope].path + "." + std::string(symText(target)));
+        t != paramOverrides.end() && t->second.pending())
+      oneSpelling(target, target, t->second.assign);
+  // A defparam through a parameter alias (`defparam u.alias = v`, Verilog-AMS 3.4.7) sets its target.
+  for (uint32_t child : items) {
+    uint32_t u = unwrap(child);
+    if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
+    auto a = paramOverrides.find(scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(u))))));
+    if (a == paramOverrides.end() || !a->second.pending()) continue;
+    std::string target =
+        scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
+    oneSpelling(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u))))), tokSym(ast.mainToken(NodeId(u))), a->second.assign);
+    const DefparamValue value = a->second;
+    a->second.used = true;
+    if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.pending())
+      err(DiagId::DigParamRule, value.assign)
+          .arg(symText(tokSym(ast.mainToken(NodeId(u)))))
+          .arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
+    else
+      paramOverrides[target] = value;
+  }
+}
+
+// What can be said of a module instance once its items are elaborated: its ports have directions, and every override has
+// found its parameter.
+void Elaborator::checkInstance(uint32_t scope) {
+  // Every port needs a direction (12.3.3).
+  for (const PortInfo& p : modulePorts[scope])
+    if (p.obj != kNone32 && !objects[p.obj].portDecl)
+      errTok(DiagId::SemaPortMissingDirection, objects[p.obj].declTok)
+          .arg(symText(objects[p.obj].name))
+          .label("listed as a port here");
+  for (const PortInfo& p : modulePorts[scope])  // ... and so does every name of a port expression (12.3.3)
+    if (p.exprNode && p.obj == kNone32) checkPortExpr(scope, p.exprNode);
+  if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
+    OverrideSet& os = it->second;
+    for (size_t i = 0; i < os.named.size(); ++i)
+      if (!os.namedUsed[i])  // a system parameter (`.$mfactor(2)`, Verilog-AMS 6.3.6) is marked by systemAssigns
+        err(DiagId::ElabUnknownParam, os.named[i].second)
+            .arg(symText(scopes[scope].moduleName))
+            .arg(symText(os.named[i].first));
+    if (os.nextOrdered < os.ordered.size())
+      err(DiagId::DigWarning, os.ordered[os.nextOrdered])
+          .arg("module `" + std::string(symText(scopes[scope].moduleName)) + "` has " + std::to_string(os.nextOrdered) +
+               " parameter(s) to override; the extra value(s) are ignored");
+  }
+}
+
+uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode,
+                                       uint32_t overrides, uint32_t overrideScope) {
   uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
   scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(moduleNode)));
   scopes[scope].instNode = instNode;
@@ -73,7 +207,8 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   scopes[scope].configPath = std::move(pendingConfigPath);
   if (pendingConfig != kNone32) {
     scopeLiblist[scope] = pendingLiblist;
-    scopes[scope].configName = strings.intern(std::string(symText(configs[pendingConfig].library)) + "." + std::string(symText(configs[pendingConfig].name)));
+    scopes[scope].configName = strings.intern(std::string(symText(configs[pendingConfig].library)) + "." +
+                                              std::string(symText(configs[pendingConfig].name)));
   }
   pendingConfig = kNone32;
   pendingConfigPath.clear();
@@ -91,76 +226,9 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   }
   instanceStack.push_back({moduleNode, scopes[parent].kind == ScopeKind::GenBlock});
 
-  if (overrides != 0) {
-    OverrideSet os;
-    os.scope = overrideScope;
-    os.node = overrides;
-    for (uint32_t o : ast.list(NodeId(overrides))) {
-      if (kind(o) == NodeKind::ParamAssign) {
-        for (const auto& [prev, where] : os.named)
-          if (prev == tokSym(ast.mainToken(NodeId(o))))
-            err(DiagId::DigParamRule, o).arg(tokText(ast.mainToken(NodeId(o)))).arg("a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 12.2.2.2)");
-        os.named.emplace_back(tokSym(ast.mainToken(NodeId(o))), o);
-      }
-      else if (kind(o) != NodeKind::Strength) os.ordered.push_back(o);
-    }
-    os.namedUsed.assign(os.named.size(), 0);
-    {
-      uint32_t t = ast.mainToken(NodeId(overrides));
-      if (tokKind(t) == TK::Hash && t + 1 < ts.size() && tokKind(t + 1) != TK::LParen)
-        errTok(DiagId::DigInstanceRule, t).arg(symText(instName)).arg("a module instance has no delay: parameter values are written `#(...)` (IEEE 1364-2005 A.4.1)");
-    }
-    if (!os.named.empty() && !os.ordered.empty())
-      err(DiagId::DigParamRule, overrides).arg(symText(instName)).arg("ordered and named parameter overrides cannot be mixed (IEEE 1364-2005 12.2.2)");
-    overrideSets[scope] = std::move(os);
-  }
-
+  if (overrides != 0) takeOverrides(scope, instName, overrides, overrideScope);
   std::span<const uint32_t> items = ast.list(NodeId(moduleNode));
-  // Verilog-AMS 3.4.7: an override through a parameter alias (`#(.alias(v))`) sets its target.
-  std::vector<std::pair<Symbol, Symbol>> spelled;   // (parameter, the alias the instance's `#()` names it by)
-  std::unordered_set<uint32_t> spelledDirectly;
-  if (auto it = overrideSets.find(scope); it != overrideSets.end())
-    for (const auto& named : it->second.named)
-      if (ast.lhs(NodeId(named.second)) != 0) spelledDirectly.insert(named.first.v);
-  if (auto it = overrideSets.find(scope); it != overrideSets.end())
-    for (uint32_t child : items) {
-      uint32_t u = unwrap(child);
-      if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
-      Symbol alias = tokSym(ast.mainToken(NodeId(u))), target = tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))));
-      bool direct = false;
-      for (auto& named : it->second.named) direct = direct || named.first == target;
-      for (auto& named : it->second.named)
-        if (named.first == alias) {
-          if (direct) err(DiagId::DigParamRule, named.second).arg(symText(alias)).arg("parameter `" + std::string(symText(target)) + "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
-          if (ast.lhs(NodeId(named.second)) != 0) spelled.emplace_back(target, alias);
-          named.first = target;
-        }
-    }
-  // One spelling whatever the mechanisms: the instance's `#()` and a defparam (3.4.7).
-  auto oneSpelling = [&](Symbol target, Symbol byDefparam, uint32_t where) {
-    Symbol other;
-    if (byDefparam != target && spelledDirectly.count(target.v)) other = target;
-    for (const auto& [t, alias] : spelled)
-      if (t == target && alias != byDefparam) other = alias;
-    if (other.valid())
-      err(DiagId::DigParamRule, where).arg(symText(byDefparam)).arg("parameter `" + std::string(symText(target)) + "` is overridden both by the instance (as `" + std::string(symText(other)) + "`) and by a defparam (as `" + std::string(symText(byDefparam)) + "`) (Verilog-AMS 3.4.7)");
-  };
-  for (const auto& [target, alias] : spelled)
-    if (auto t = paramOverrides.find(scopes[scope].path + "." + std::string(symText(target))); t != paramOverrides.end() && t->second.pending()) oneSpelling(target, target, t->second.assign);
-  // A defparam through a parameter alias (`defparam u.alias = v`, Verilog-AMS 3.4.7) sets its target.
-  for (uint32_t child : items) {
-    uint32_t u = unwrap(child);
-    if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
-    auto a = paramOverrides.find(scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(u))))));
-    if (a == paramOverrides.end() || !a->second.pending()) continue;
-    std::string target = scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
-    oneSpelling(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u))))), tokSym(ast.mainToken(NodeId(u))), a->second.assign);
-    if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.pending())
-      err(DiagId::DigParamRule, a->second.assign).arg(symText(tokSym(ast.mainToken(NodeId(u))))).arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
-    else
-      paramOverrides[target] = a->second;
-    a->second.used = true;
-  }
+  resolveAliasedOverrides(scope, items);
   // The system parameters (Verilog-AMS 6.3.6) of an instance of a module: its `#(...)` or
   // the statements of the paramset that selected it, and its defparams.
   if (auto it = overrideSets.find(scope); it != overrideSets.end())
@@ -176,32 +244,20 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   declarePorts(scope, moduleNode);
   elabModuleItems(scope, items, false);
 
-  // Every port needs a direction (12.3.3).
-  for (const PortInfo& p : modulePorts[scope])
-    if (p.obj != kNone32 && !objects[p.obj].portDecl)
-      errTok(DiagId::SemaPortMissingDirection, objects[p.obj].declTok).arg(symText(objects[p.obj].name)).label("listed as a port here");
-  for (const PortInfo& p : modulePorts[scope])   // ... and so does every name of a port expression (12.3.3)
-    if (p.exprNode && p.obj == kNone32) checkPortExpr(scope, p.exprNode);
-  if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
-    OverrideSet& os = it->second;
-    for (size_t i = 0; i < os.named.size(); ++i)
-      if (!os.namedUsed[i])   // a system parameter (`.$mfactor(2)`, Verilog-AMS 6.3.6) is marked by systemAssigns
-        err(DiagId::ElabUnknownParam, os.named[i].second).arg(symText(scopes[scope].moduleName)).arg(symText(os.named[i].first));
-    if (os.nextOrdered < os.ordered.size())
-      err(DiagId::DigWarning, os.ordered[os.nextOrdered])
-          .arg("module `" + std::string(symText(scopes[scope].moduleName)) + "` has " + std::to_string(os.nextOrdered) + " parameter(s) to override; the extra value(s) are ignored");
-  }
+  checkInstance(scope);
   instanceStack.pop_back();
   return scope;
 }
 
 void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
-  if (recursionReported) return;   // each instance of an endless hierarchy would end in the same error
+  if (recursionReported) return;  // each instance of an endless hierarchy would end in the same error
   uint32_t modTok = ast.mainToken(NodeId(node));
   Symbol modName = tokSym(modTok);
   uint32_t overrides = ast.lhs(NodeId(node));
   if (overrides != 0 && kind(overrides) == NodeKind::Delay && moduleDefs.count(tokSym(modTok).v)) {
-    err(DiagId::DigInstanceRule, overrides).arg(symText(tokSym(modTok))).arg("a module instance takes parameter values, not a delay (IEEE 1364-2005 12.1.2)");
+    err(DiagId::DigInstanceRule, overrides)
+        .arg(symText(tokSym(modTok)))
+        .arg("a module instance takes parameter values, not a delay (IEEE 1364-2005 12.1.2)");
     return;
   }
   uint32_t body = ast.rhs(NodeId(node));
@@ -214,10 +270,11 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
   const bool configured = scopes[scope].config != kNone32;
   if (!configured && !moduleDefs.count(modName.v)) {
     if (auto ud = udpDefs.find(modName.v); ud != udpDefs.end()) {
-      addItem(Item::UdpInstance, scope, node, ud->second);   // bound like a gate
+      addItem(Item::UdpInstance, scope, node, ud->second);  // bound like a gate
       return;
     }
-    if (externalInstance(scope, node)) return;   // a client's own kind of definition (a Verilog-AMS paramset, a SPICE model)
+    if (externalInstance(scope, node))
+      return;  // a client's own kind of definition (a Verilog-AMS paramset, a SPICE model)
     errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
     return;
   }
@@ -225,9 +282,12 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
   auto bind = [&](Symbol name, uint32_t b, Cell& cell) {
     bool reported = false;
     cell = bindCell(scope, modName, name, b, reported);
-    if (!cell && !reported) errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
+    if (!cell && !reported)
+      errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
     if (cell.module && configured && overrides != 0 && kind(overrides) == NodeKind::Delay) {
-      err(DiagId::DigInstanceRule, overrides).arg(symText(modName)).arg("a module instance takes parameter values, not a delay (IEEE 1364-2005 12.1.2)");
+      err(DiagId::DigInstanceRule, overrides)
+          .arg(symText(modName))
+          .arg("a module instance takes parameter values, not a delay (IEEE 1364-2005 12.1.2)");
       return false;
     }
     return bool(cell);
@@ -240,7 +300,7 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
     std::span<const uint32_t> conns = ast.list(NodeId(b));
     const bool array = !conns.empty() && kind(conns[0]) == NodeKind::Range;
     Cell cell;
-    if (configured) {   // a configuration may bind it to a primitive (an array: as a whole)
+    if (configured) {  // a configuration may bind it to a primitive (an array: as a whole)
       if (!bind(instName, b, cell)) return;
       if (cell.udp != kNone32) {
         addItem(Item::UdpInstance, scope, node, cell.udp, b);
@@ -248,7 +308,9 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       }
     }
     if (!named) {
-      err(DiagId::DigInstanceRule, b).arg(symText(modName)).arg("an instance of a module needs a name (IEEE 1364-2005 12.1.2)");
+      err(DiagId::DigInstanceRule, b)
+          .arg(symText(modName))
+          .arg("an instance of a module needs a name (IEEE 1364-2005 12.1.2)");
       continue;
     }
     if (array) {
@@ -256,8 +318,12 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       Dim range;
       if (!evalRange(scope, conns[0], range)) continue;
       // The array's name is taken in the scope: by one range only.
-      if (scopes[scope].names.count(instName.v) || !instanceArrays.insert((uint64_t(scope) << 32) | instName.v).second) {
-        errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(instName)).label("already declared in this scope (IEEE 1364-2005 7.1.5, 12.7)");
+      if (scopes[scope].names.count(instName.v) ||
+          !instanceArrays.insert((uint64_t(scope) << 32) | instName.v).second) {
+        errTok(DiagId::SemaRedefinition, nameTok)
+            .arg("instance")
+            .arg(symText(instName))
+            .label("already declared in this scope (IEEE 1364-2005 7.1.5, 12.7)");
         continue;
       }
       uint32_t n = range.size();
@@ -265,7 +331,10 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
         int64_t index = range.left >= range.right ? int64_t(range.left) - k : int64_t(range.left) + k;
         Symbol elemName = strings.intern(std::string(symText(instName)) + "[" + std::to_string(index) + "]");
         if (scopes[scope].names.count(elemName.v)) {
-          errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(elemName)).label("already declared in this scope");
+          errTok(DiagId::SemaRedefinition, nameTok)
+              .arg("instance")
+              .arg(symText(elemName))
+              .label("already declared in this scope");
           continue;
         }
         if (!bind(elemName, b, cell)) return;
@@ -280,7 +349,10 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       continue;
     }
     if (scopes[scope].names.count(instName.v)) {
-      errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(instName)).label("already declared in this scope");
+      errTok(DiagId::SemaRedefinition, nameTok)
+          .arg("instance")
+          .arg(symText(instName))
+          .label("already declared in this scope");
       continue;
     }
     if (!configured && !bind(instName, b, cell)) return;

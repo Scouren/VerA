@@ -24,7 +24,7 @@ bool Sim::VpiHost::exprParts(uint32_t e, std::vector<Part>& out, bool holes) {
       std::vector<Part> base;
       if (!exprParts(x.a, base, holes)) return false;
       int64_t lo = static_cast<int32_t>(x.b);
-      if (x.op != EOp::PartSel) {   // 26.6.6 n: the bits a variable select means now
+      if (x.op != EOp::PartSel) {  // 26.6.6 n: the bits a variable select means now
         int64_t i = 0;
         if (!s.evalInt(x.b, i)) return false;
         const Dim& d = elab::dimAt(s.extra, x.c);
@@ -34,7 +34,9 @@ bool Sim::VpiHost::exprParts(uint32_t e, std::vector<Part>& out, bool holes) {
       std::vector<Part> cut;
       for (size_t i = base.size(); i-- > 0; at += base[i].width) {
         const int64_t from = std::max(lo, at), to = std::min(lo + int64_t(x.width), at + int64_t(base[i].width));
-        if (from < to) cut.insert(cut.begin(), {base[i].obj, base[i].elem, base[i].lo + (from - at), static_cast<uint32_t>(to - from)});
+        if (from < to)
+          cut.insert(cut.begin(),
+                     {base[i].obj, base[i].elem, base[i].lo + (from - at), static_cast<uint32_t>(to - from)});
       }
       out.insert(out.end(), cut.begin(), cut.end());
       return true;
@@ -48,15 +50,47 @@ bool Sim::VpiHost::exprParts(uint32_t e, std::vector<Part>& out, bool holes) {
 bool Sim::VpiHost::reads(uint32_t e, uint32_t id, int64_t bit, bool local) {
   if (e == kNone32) return false;
   std::vector<Part> parts;
-  if (exprParts(e, parts)) return std::ranges::any_of(parts, [&](const Part& p) { return sameNet(p.obj, id, local) && meets(p, bit); });
+  if (exprParts(e, parts))
+    return std::ranges::any_of(parts, [&](const Part& p) { return sameNet(p.obj, id, local) && meets(p, bit); });
   const Expr& x = s.exprs[e];
   switch (x.op) {
     case EOp::Cond: return reads(x.a, id, bit, local) || reads(x.b, id, bit, local) || reads(x.c, id, bit, local);
-    case EOp::Resize: case EOp::ToReal: case EOp::ToVec: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr:
-    case EOp::RedNor: case EOp::RedXor: case EOp::RedXnor: return reads(x.a, id, bit, local);
-    case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::Div: case EOp::Mod: case EOp::Pow: case EOp::BitAnd: case EOp::BitOr: case EOp::BitXor: case EOp::BitXnor:
-    case EOp::LogAnd: case EOp::LogOr: case EOp::Lt: case EOp::Le: case EOp::Gt: case EOp::Ge: case EOp::Eq: case EOp::Ne: case EOp::CaseEq: case EOp::CaseNe:
-    case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr: return reads(x.a, id, bit, local) || reads(x.b, id, bit, local);
+    case EOp::Resize:
+    case EOp::ToReal:
+    case EOp::ToVec:
+    case EOp::Neg:
+    case EOp::BitNot:
+    case EOp::LogNot:
+    case EOp::RedAnd:
+    case EOp::RedNand:
+    case EOp::RedOr:
+    case EOp::RedNor:
+    case EOp::RedXor:
+    case EOp::RedXnor: return reads(x.a, id, bit, local);
+    case EOp::Add:
+    case EOp::Sub:
+    case EOp::Mul:
+    case EOp::Div:
+    case EOp::Mod:
+    case EOp::Pow:
+    case EOp::BitAnd:
+    case EOp::BitOr:
+    case EOp::BitXor:
+    case EOp::BitXnor:
+    case EOp::LogAnd:
+    case EOp::LogOr:
+    case EOp::Lt:
+    case EOp::Le:
+    case EOp::Gt:
+    case EOp::Ge:
+    case EOp::Eq:
+    case EOp::Ne:
+    case EOp::CaseEq:
+    case EOp::CaseNe:
+    case EOp::Shl:
+    case EOp::Shr:
+    case EOp::AShl:
+    case EOp::AShr: return reads(x.a, id, bit, local) || reads(x.b, id, bit, local);
     case EOp::Concat:
       for (uint32_t i = 0; i < s.extra[x.a]; ++i)
         if (reads(s.extra[x.a + 1 + i], id, bit, local)) return true;
@@ -151,7 +185,7 @@ void Sim::VpiHost::portInstances(uint32_t id, int64_t bit, std::vector<Obj*>& ou
         out.push_back(make(vpiPort, c, pb.port));
         continue;
       }
-      uint32_t at = 0;   // the port's bit the part starts at
+      uint32_t at = 0;  // the port's bit the part starts at
       bool any = false;
       for (size_t i = parts.size(); i-- > 0; at += parts[i].width) {
         if (parts[i].obj != id || !meets(parts[i], bit) || at >= width) continue;
@@ -173,13 +207,16 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
   const Object& o = s.objects[id];
   const bool net = o.kind == ObjKind::Net;
   const uint32_t mod = moduleOf(o.scope);
-  auto inside = [&](uint32_t scope) { return !local || moduleOf(scope) == mod; };
+  auto inside = [&](uint32_t scope) {
+    return !local || moduleOf(scope) == mod;
+  };
   auto add = [&](Obj* x) {
     if (std::ranges::find(out, x) == out.end()) out.push_back(x);
   };
   const uint32_t key = s.rep(id);
   if (driver) {
-    if (auto f = activeForce.find(key); f != activeForce.end() && inside(static_cast<uint32_t>(f->second->b))) add(f->second);
+    if (auto f = activeForce.find(key); f != activeForce.end() && inside(static_cast<uint32_t>(f->second->b)))
+      add(f->second);
     if (auto f = activeAssign.find(key); f != activeAssign.end()) add(f->second);
   } else {
     for (auto* m : {&activeForce, &activeAssign})
@@ -188,7 +225,9 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
   }
   for (uint32_t i = 0; i < s.assigns.size(); ++i) {
     const ContAssign& a = s.assigns[i];
-    if (a.isPort || a.srcObj != kNone32 || !inside(a.scope) || !(driver ? drives(a.lval, id, bit, local) : reads(a.expr, id, bit, local))) continue;
+    if (a.isPort || a.srcObj != kNone32 || !inside(a.scope) ||
+        !(driver ? drives(a.lval, id, bit, local) : reads(a.expr, id, bit, local)))
+      continue;
     Obj* whole = make(vpiContAssign, i);
     if (bit < 0 || s.lvals[a.lval].width == 1) {
       add(whole);
@@ -196,7 +235,8 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
     }
     // One bit: the bit of the assignment that drives or reads it, when it can be told.
     std::vector<Part> parts;
-    if (driver) lvalParts(a.lval, parts);
+    if (driver)
+      lvalParts(a.lval, parts);
     else if (!exprParts(a.expr, parts, true)) {
       add(whole);
       continue;
@@ -205,8 +245,9 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
     uint32_t at = 0;
     for (size_t k = parts.size(); k-- > 0; at += parts[k].width)
       if (sameNet(parts[k].obj, id, local) && meets(parts[k], bit))
-        if (uint32_t b = at + static_cast<uint32_t>(bit - parts[k].lo); b < s.lvals[a.lval].width) add(make(vpiContAssignBit, i, b + 1));
-    if (!driver && out.size() == before) add(whole);   // read inside an operation
+        if (uint32_t b = at + static_cast<uint32_t>(bit - parts[k].lo); b < s.lvals[a.lval].width)
+          add(make(vpiContAssignBit, i, b + 1));
+    if (!driver && out.size() == before) add(whole);  // read inside an operation
   }
   for (uint32_t g = 0; g < s.gates.size(); ++g) {
     const Gate& gt = s.gates[g];
@@ -229,13 +270,17 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
     if (!driver && reads(sw.ctl, id, bit, local)) add(make(vpiPrimTerm, w, 3, 1));
   }
   if (!net) return;
-  if (local) {   // 26.6.6 l
+  if (local) {  // 26.6.6 l
     if (auto it = s.modulePorts.find(mod); it != s.modulePorts.end())
       for (uint32_t i = 0; i < it->second.size(); ++i) {
         const PortInfo& p = it->second[i];
-        const bool mine = p.obj == id || std::ranges::any_of(p.parts, [&](const elab::PortPart& q) { return q.obj == id && meets({q.obj, 0, q.lo, q.width}, bit); });
+        const bool mine = p.obj == id || std::ranges::any_of(p.parts, [&](const elab::PortPart& q) {
+                            return q.obj == id && meets({q.obj, 0, q.lo, q.width}, bit);
+                          });
         const PortDir d = o.dir;
-        if (mine && (d == PortDir::Inout || d == (driver ? PortDir::Input : PortDir::Output))) add(bit < 0 || p.obj == kNone32 || o.width == 1 ? make(vpiPort, mod, i) : make(vpiPortBit, mod, i, static_cast<uint64_t>(bit) + 1));
+        if (mine && (d == PortDir::Inout || d == (driver ? PortDir::Input : PortDir::Output)))
+          add(bit < 0 || p.obj == kNone32 || o.width == 1 ? make(vpiPort, mod, i)
+                                                          : make(vpiPortBit, mod, i, static_cast<uint64_t>(bit) + 1));
       }
     std::vector<Obj*> inst;
     portInstances(id, bit, inst);
@@ -255,11 +300,15 @@ void Sim::VpiHost::driversLoads(uint32_t id, int64_t bit, bool driver, bool loca
       const uint32_t low = ports[i].obj;
       std::vector<Part> parts;
       const bool simple = exprParts(e, parts);
-      const bool one = low != kNone32 && s.objects[low].kind == ObjKind::Net && simple && std::ranges::all_of(parts, [&](const Part& q) { return s.objects[q.obj].kind == ObjKind::Net; });
+      const bool one = low != kNone32 && s.objects[low].kind == ObjKind::Net && simple &&
+                       std::ranges::all_of(parts, [&](const Part& q) { return s.objects[q.obj].kind == ObjKind::Net; });
       const bool joined = one && std::ranges::any_of(parts, [&](const Part& q) { return s.rep(q.obj) == s.rep(low); });
       if (joined) continue;
-      const bool below = low != kNone32 && s.objects[low].kind == ObjKind::Net && sameNet(low, id, false), above = reads(e, id, bit, false);
-      if (driver ? (below && d != vpiOutput) || (above && d != vpiInput && simple) : (above && d != vpiOutput && !(simple && parts.size() > 1)) || (below && d != vpiInput)) add(make(vpiPort, sc, i));
+      const bool below = low != kNone32 && s.objects[low].kind == ObjKind::Net && sameNet(low, id, false),
+                 above = reads(e, id, bit, false);
+      if (driver ? (below && d != vpiOutput) || (above && d != vpiInput && simple)
+                 : (above && d != vpiOutput && !(simple && parts.size() > 1)) || (below && d != vpiInput))
+        add(make(vpiPort, sc, i));
     }
 }
 

@@ -42,7 +42,9 @@ size_t testbenchModule(const Compilation& c, const Testbench* tb) {
     for (size_t i = 0; i < c.hir.modules.size(); ++i)
       if (c.hir.modules[i].name == node.moduleName) {
         // a connect module is placed by insertion, never run on its own (LRM 7.6)
-        if (NodeId mn = c.hir.modules[i].node; mn.valid() && c.ast.mainToken(mn) > 0 && c.tokens.kind(c.ast.mainToken(mn) - 1) == TokenKind::KwConnectmodule) continue;
+        if (NodeId mn = c.hir.modules[i].node; mn.valid() && c.ast.mainToken(mn) > 0 &&
+                                               c.tokens.kind(c.ast.mainToken(mn) - 1) == TokenKind::KwConnectmodule)
+          continue;
         top = i;
         for (const HProcess& p : c.hir.modules[i].processes)
           if (p.kind == ProcessKind::Analog) {
@@ -51,8 +53,10 @@ size_t testbenchModule(const Compilation& c, const Testbench* tb) {
           }
       }
   }
-  if (topFit != SIZE_MAX) top = topFit;
-  else if (topAnalog != SIZE_MAX) top = topAnalog;
+  if (topFit != SIZE_MAX)
+    top = topFit;
+  else if (topAnalog != SIZE_MAX)
+    top = topAnalog;
   return top;
 }
 
@@ -69,7 +73,8 @@ std::string mixedSweepRefused(const Compilation& c, size_t module, const Testben
   for (const TbParam& swept : tb.psweeps)
     for (const DeviceParam& p : device.params())
       if (p.name == swept.name && std::ranges::contains(names, p.aliasOf.empty() ? p.name : p.aliasOf))
-        return "a `//! psweep` of `" + swept.name + "`, which the structure of this mixed-signal design depends on (run it once per value with --param)";
+        return "a `//! psweep` of `" + swept.name +
+               "`, which the structure of this mixed-signal design depends on (run it once per value with --param)";
   return {};
 }
 
@@ -96,7 +101,8 @@ void runTimescale(const Compilation& c, size_t module, RunOptions& ro) {
   for (const TokenStream::Mark& m : c.tokens.marks) {
     if (m.token > at) break;
     if (m.kind == TokenStream::Mark::Resetall) ro.timeUnit = ro.timePrecision = 1.0;
-    if (m.kind == TokenStream::Mark::Timescale) ro.timeUnit = std::pow(10.0, m.a), ro.timePrecision = std::pow(10.0, m.b);
+    if (m.kind == TokenStream::Mark::Timescale)
+      ro.timeUnit = std::pow(10.0, m.a), ro.timePrecision = std::pow(10.0, m.b);
   }
 }
 
@@ -104,13 +110,14 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   if (c.options.inputs.empty() || !c.root.valid()) return kRunUsage;
   // A VPI application may carry the testbench: its ` *! ` lines (--vpi-testbench).
   std::string tbText(c.sm.text(c.root));
-  std::vector<std::string> more;   // the banner's later analyses, run one after the other
-  std::vector<vpi::ExternalPoint> external;   // `*! external` points: no solve, the calls only
-  vpi::ExternalHost externalHost;             // ... `*! library`, `*! instances`
+  std::vector<std::string> more;             // the banner's later analyses, run one after the other
+  std::vector<vpi::ExternalPoint> external;  // `*! external` points: no solve, the calls only
+  vpi::ExternalHost externalHost;            // ... `*! library`, `*! instances`
   if (!c.options.vpiTestbench.empty()) {
     const std::string app = readSource(c.options.vpiTestbench).value_or("");
     std::string why;
-    std::vector<std::string> all = c.mixed ? std::vector<std::string>{vpi::bannerTestbench(app, why)} : vpi::bannerTestbenches(app, why);
+    std::vector<std::string> all =
+        c.mixed ? std::vector<std::string>{vpi::bannerTestbench(app, why)} : vpi::bannerTestbenches(app, why);
     if (!why.empty()) {
       err += c.options.vpiTestbench + ": error: " + why;
       return kRunUsage;
@@ -128,13 +135,16 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
       more.assign(all.begin() + 1, all.end());
     }
   }
-  if (c.mixed) return mixed::runMixedDesign(c, options, out, err, c.options.vpiTestbench.empty() ? std::string() : tbText);   // a split mixed-signal design (src/mixed)
+  if (c.mixed)
+    return mixed::runMixedDesign(
+        c, options, out, err,
+        c.options.vpiTestbench.empty() ? std::string() : tbText);  // a split mixed-signal design (src/mixed)
   auto tb = parseTestbench(tbText);
   if (!tb) {
     err += c.options.inputs[0] + ":" + std::to_string(tb.error().line) + ": error: " + tb.error().message + "\n";
     return kRunUsage;
   }
-  if (c.language == Language::Verilog) {   // EXTEND: the digital simulator takes over here
+  if (c.language == Language::Verilog) {  // EXTEND: the digital simulator takes over here
     err += "vamsc: --run: the reference runner executes analog modules; a Verilog design needs the digital simulator\n";
     return kRunUnsupported;
   }
@@ -146,9 +156,12 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
     return kRunUsage;
   }
   for (const HModule& m : c.hir.modules)
-    if (!m.instances.empty()) return runUnsupported(err, "a module hierarchy (instances)");   // EXTEND(hierarchy): a device per instance, one system
+    if (!m.instances.empty())
+      return runUnsupported(err,
+                            "a module hierarchy (instances)");  // EXTEND(hierarchy): a device per instance, one system
   if (auto ok = verifyAmir(c.amir.modules[top]); !ok) {
-    err += "vamsc: internal compiler error: AMIR of module `" + std::string(c.strings.str(c.hir.modules[top].name)) + "` failed verification after `lower`: " + ok.error() + "\n";
+    err += "vamsc: internal compiler error: AMIR of module `" + std::string(c.strings.str(c.hir.modules[top].name)) +
+           "` failed verification after `lower`: " + ok.error() + "\n";
     return 70;
   }
   AmirDevice device(c, top);
@@ -158,18 +171,21 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   // VPI applications (Verilog-AMS clause 12): loaded before the run, seen through its observer.
   std::unique_ptr<RunObserver> vpiHost;
   if (c.options.vpiAccess) {
-    device.machine().trace = true;   // the VPI reads the flows of branches from the contributions
+    device.machine().trace = true;  // the VPI reads the flows of branches from the contributions
     vpiHost = vpi::makeAnalogHost(c, top, &device, 1 + static_cast<int>(more.size()));
     ro.observer = vpiHost.get();
   }
   if (ro.title.empty()) ro.title = std::filesystem::path(c.options.inputs[0]).stem().string();
   if (!vpiHost) {
     const std::vector<std::string> names = structuralParams(c, top);
-    auto structural = [&](const std::string& written) {   // the parameter a testbench names, or its alias
-      return std::ranges::any_of(device.params(), [&](const DeviceParam& p) { return p.name == written && std::ranges::contains(names, p.aliasOf.empty() ? p.name : p.aliasOf); });
+    auto structural = [&](const std::string& written) {  // the parameter a testbench names, or its alias
+      return std::ranges::any_of(device.params(), [&](const DeviceParam& p) {
+        return p.name == written && std::ranges::contains(names, p.aliasOf.empty() ? p.name : p.aliasOf);
+      });
     };
-    if (std::ranges::none_of(tb->psweeps, [&](const TbParam& p) { return structural(p.name); })) return runDevice(device, *tb, ro, out, err);
-    std::vector<std::unique_ptr<Compilation>> units;   // a structure per value of the sweep
+    if (std::ranges::none_of(tb->psweeps, [&](const TbParam& p) { return structural(p.name); }))
+      return runDevice(device, *tb, ro, out, err);
+    std::vector<std::unique_ptr<Compilation>> units;  // a structure per value of the sweep
     std::vector<std::unique_ptr<AmirDevice>> devices;
     ShapeValues given;
     for (const TbParam& p : tb->params)
@@ -191,7 +207,8 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   const sim::SideTranscript goesOut(transcript, out, err);
   if (!external.empty()) {
     std::vector<vpi::ExternalLibrary> libs(1);
-    libs[0] = {vpiHost.get(), device.unknowns(), std::string(device.moduleName()), 0, static_cast<uint32_t>(vpi::analogSiteCount())};
+    libs[0] = {vpiHost.get(), device.unknowns(), std::string(device.moduleName()), 0,
+               static_cast<uint32_t>(vpi::analogSiteCount())};
     // `*! library`: a further design, compiled here with the applications loaded (its calls
     // are sites of its own), with a device and a host of its own.
     std::vector<std::unique_ptr<Compilation>> more;
@@ -218,8 +235,8 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
       }
       devices.push_back(std::make_unique<AmirDevice>(*unit, libTop));
       hosts.push_back(vpi::makeAnalogHost(*unit, libTop, devices.back().get()));
-      libs.push_back({hosts.back().get(), devices.back()->unknowns(), std::string(devices.back()->moduleName()), firstSite,
-                      static_cast<uint32_t>(vpi::analogSiteCount())});
+      libs.push_back({hosts.back().get(), devices.back()->unknowns(), std::string(devices.back()->moduleName()),
+                      firstSite, static_cast<uint32_t>(vpi::analogSiteCount())});
       more.push_back(std::move(unit));
     }
     vpi::runExternalPoints(libs, externalHost.instances, external);
@@ -229,7 +246,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
     return kRunOk;
   }
   int status = runDevice(device, *tb, ro, transcript, err);
-  for (size_t i = 0; i < more.size() && status == kRunOk; ++i) {   // the banner's later analyses
+  for (size_t i = 0; i < more.size() && status == kRunOk; ++i) {  // the banner's later analyses
     auto next = parseTestbench(more[i]);
     if (!next) {
       err += c.options.vpiTestbench + ": error: analysis " + std::to_string(i + 2) + ": " + next.error().message + "\n";
@@ -245,7 +262,8 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
 
 int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal) {
   // A Verilog design runs on the digital reference simulator, which elaborates the syntax tree itself (digital_run.cpp).
-  if (languageFor(options, options.inputs[0]) == Language::Verilog) return runDigital(options, out, err, stderrIsTerminal);
+  if (languageFor(options, options.inputs[0]) == Language::Verilog)
+    return runDigital(options, out, err, stderrIsTerminal);
   // Before semantic analysis: the analog system tasks and functions of the applications are known to it (Verilog-AMS 12.32).
   if (options.vpiAccess && !loadVpiApplications(options, err)) return 1;
   std::vector<std::unique_ptr<Compilation>> units;
@@ -283,7 +301,7 @@ int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::s
 }  // namespace vams
 
 extern "C" int vams_vpi_analog_main(const vams::dig::vd_program*, const char* blob, int argc, char** argv) {
-  return vams::runVpiProgram(blob, argc, argv, [](const vams::Options& o, const vams::VpiProgram&, std::string& out, std::string& err, bool terminal) {
-    return vams::runInputs(o, nullptr, out, err, terminal);
-  });
+  return vams::runVpiProgram(blob, argc, argv,
+                             [](const vams::Options& o, const vams::VpiProgram&, std::string& out, std::string& err,
+                                bool terminal) { return vams::runInputs(o, nullptr, out, err, terminal); });
 }

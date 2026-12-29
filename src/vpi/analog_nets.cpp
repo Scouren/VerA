@@ -20,7 +20,8 @@ std::vector<uint32_t> AnalogHost::portNames(uint32_t inst) {
     if (kindOf(c) == NodeKind::PortList)
       for (uint32_t pn : ast().list(NodeId(c))) {
         uint32_t u = unwrapNode(pn);
-        if (kindOf(u) == NodeKind::Ident) r.push_back(u);
+        if (kindOf(u) == NodeKind::Ident)
+          r.push_back(u);
         else if (kindOf(u) == NodeKind::PortDecl)
           for (uint32_t id : ast().list(NodeId(u)))
             if (kindOf(id) == NodeKind::Ident) r.push_back(id);
@@ -33,7 +34,7 @@ uint32_t AnalogHost::instanceItem(uint32_t inst, uint32_t* body) {
   const uint32_t up = insts_[inst].parent;
   if (up == UINT32_MAX) return 0;
   std::string name = insts_[inst].path.substr(insts_[inst].path.rfind('.') + 1);
-  if (name.ends_with("]")) name.resize(name.rfind('['));   // an element of an array of instances
+  if (name.ends_with("]")) name.resize(name.rfind('['));  // an element of an array of instances
   uint32_t found = 0;
   std::function<void(NodeId)> walk = [&](NodeId n) {
     if (found || ast().kind(n) == NodeKind::AnalogBlock) return;
@@ -44,8 +45,10 @@ uint32_t AnalogHost::instanceItem(uint32_t inst, uint32_t* body) {
       found = n.v;
       if (body) *body = x;
     };
-    if (b && kindOf(b) == NodeKind::InstanceBodies) for (uint32_t x : ast().list(NodeId(b))) check(x);
-    else if (b) check(b);
+    if (b && kindOf(b) == NodeKind::InstanceBodies)
+      for (uint32_t x : ast().list(NodeId(b))) check(x);
+    else if (b)
+      check(b);
   };
   walk(NodeId(moduleNode(up)));
   return found;
@@ -56,7 +59,9 @@ uint32_t AnalogHost::declOf(uint32_t inst, std::string_view name, NodeKind kind)
   for (uint32_t u : itemsOf(inst)) {
     if (kindOf(u) != kind) continue;
     for (uint32_t id : ast().list(NodeId(u)))
-      if ((kindOf(id) == NodeKind::Ident || kindOf(id) == NodeKind::Declarator) && tok(ast().mainToken(NodeId(id))) == name) return id;
+      if ((kindOf(id) == NodeKind::Ident || kindOf(id) == NodeKind::Declarator) &&
+          tok(ast().mainToken(NodeId(id))) == name)
+        return id;
   }
   return 0;
 }
@@ -143,7 +148,8 @@ AnalogHost::NetRef AnalogHost::portNet(uint32_t inst, uint32_t k) {
   std::vector<uint32_t> names = portNames(inst);
   NetRef r;
   r.inst = inst;
-  if (k < names.size() && findLocal(inst, std::string(tok(ast().mainToken(NodeId(names[k])))), r.local, r.bit)) r.flat = locals_[r.local].bits.empty() ? kNone32 : locals_[r.local].bits[0];
+  if (k < names.size() && findLocal(inst, std::string(tok(ast().mainToken(NodeId(names[k])))), r.local, r.bit))
+    r.flat = locals_[r.local].bits.empty() ? kNone32 : locals_[r.local].bits[0];
   return r;
 }
 
@@ -156,7 +162,7 @@ Obj* AnalogHost::portHandle(int32_t type, Obj* ref) {
     case vpiScope: return module(inst);
     case vpiNode: return n.local == kNone32 ? nullptr : netObj(vpiNode, n.local);
     case vpiLowConn: return n.local == kNone32 ? nullptr : netObj(vpiNet, n.local);
-    case vpiHighConn: {   // none: a top module's port, or one left open
+    case vpiHighConn: {  // none: a top module's port, or one left open
       bool byName = false;
       const uint32_t expr = connection(inst, k, byName);
       return expr ? netExpr(expr, insts_[inst].parent) : nullptr;
@@ -181,11 +187,13 @@ int32_t AnalogHost::portDirection(uint32_t inst, uint32_t k) {
   std::function<void(NodeId)> walk = [&](NodeId n) {
     if (ast().kind(n) == NodeKind::PortDecl) {
       for (uint32_t id : ast().list(n))
-        if ((kindOf(id) == NodeKind::Ident || kindOf(id) == NodeKind::Declarator) && tok(ast().mainToken(NodeId(id))) == name) {
+        if ((kindOf(id) == NodeKind::Ident || kindOf(id) == NodeKind::Declarator) &&
+            tok(ast().mainToken(NodeId(id))) == name) {
           const TokenKind d = toks().kind(ast().mainToken(n));
           found = d == TokenKind::KwInput ? vpiInput : d == TokenKind::KwOutput ? vpiOutput : vpiInout;
         }
-    } else if (ast().kind(n) == NodeKind::Attributed || ast().kind(n) == NodeKind::PortList || n.v == moduleNode(inst)) {
+    } else if (ast().kind(n) == NodeKind::Attributed || ast().kind(n) == NodeKind::PortList ||
+               n.v == moduleNode(inst)) {
       ast().forEachChild(n, walk);
     }
   };
@@ -210,7 +218,7 @@ int32_t AnalogHost::portGet(int32_t prop, Obj* o) {
     case vpiConnByName:
       if (bool byName = false; port) return connection(inst, k, byName), byName;
       break;
-    case vpiExplicitName:   // `.name(net)` in the module's header
+    case vpiExplicitName:  // `.name(net)` in the module's header
       if (port) {
         std::vector<uint32_t> names = portNames(inst);
         const uint32_t t = ast().mainToken(NodeId(names[k]));
@@ -243,12 +251,13 @@ int32_t AnalogHost::varGet(int32_t prop, Obj* o) {
   const HVar& v = c_.hir.modules[top_].vars[o->a];
   const bool array = v.isArray && !isVarSel(o);
   switch (prop) {
-    case vpiSize:   // of an array its number of elements
+    case vpiSize:  // of an array its number of elements
       if (array) return static_cast<int32_t>(v.count);
       if (v.type == Type::String) {
         uint32_t cell = 0;
         if (!varCell(o, "vpi_get", cell)) return vpiUndefined;
-        return static_cast<int32_t>(8 * device_->machine().stringValue(device_->machine().acceptedMemory()[cell]).size());
+        return static_cast<int32_t>(8 *
+                                    device_->machine().stringValue(device_->machine().acceptedMemory()[cell]).size());
       }
       return v.type == Type::Integer ? 32 : 64;
     case vpiArray: return array;
@@ -265,20 +274,23 @@ int32_t AnalogHost::varGet(int32_t prop, Obj* o) {
 bool AnalogHost::netIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
   const NetRef n = netRef(ref);
   if (type == vpiBit) {
-    if (whole(n)) for (uint32_t b = 0; b < locals_[n.local].bits.size(); ++b) out.push_back(netObj(ref->type, n.local, static_cast<int32_t>(b)));
+    if (whole(n))
+      for (uint32_t b = 0; b < locals_[n.local].bits.size(); ++b)
+        out.push_back(netObj(ref->type, n.local, static_cast<int32_t>(b)));
     return true;
   }
-  auto isMine = [&](uint32_t flat) {   // the flat net is (a bit of) this one
+  auto isMine = [&](uint32_t flat) {  // the flat net is (a bit of) this one
     if (flat == kNone32) return false;
     if (!whole(n)) return flat == n.flat;
     const std::vector<uint32_t>& bits = locals_[n.local].bits;
     return std::find(bits.begin(), bits.end(), flat) != bits.end();
   };
-  if (ref->type == vpiNode && type == vpiNet) {   // 11.6.5: the nets that meet in it, of every module
+  if (ref->type == vpiNode && type == vpiNet) {  // 11.6.5: the nets that meet in it, of every module
     if (whole(n)) return out.push_back(netObj(vpiNet, n.local)), true;
     for (uint32_t i = 0; i < locals_.size(); ++i)
       for (uint32_t b = 0; b < locals_[i].bits.size(); ++b)
-        if (locals_[i].bits[b] == n.flat && n.flat != kNone32) out.push_back(netObj(vpiNet, i, locals_[i].vector ? static_cast<int32_t>(b) : -1));
+        if (locals_[i].bits[b] == n.flat && n.flat != kNone32)
+          out.push_back(netObj(vpiNet, i, locals_[i].vector ? static_cast<int32_t>(b) : -1));
     return true;
   }
   if (ref->type == vpiNode && type == vpiBranch) {
@@ -287,24 +299,27 @@ bool AnalogHost::netIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
     return true;
   }
   if (ref->type == vpiNet && (type == vpiPort || type == vpiPortInst)) {
-    if (type == vpiPort) {   // the ports of its module it is the low connection of
+    if (type == vpiPort) {  // the ports of its module it is the low connection of
       std::vector<uint32_t> names = portNames(n.inst);
       for (size_t k = 0; k < names.size() && n.local != kNone32; ++k)
-        if (tok(ast().mainToken(NodeId(names[k]))) == locals_[n.local].name) out.push_back(Vpi::get().make(vpiPort, n.inst, k, kPort));
+        if (tok(ast().mainToken(NodeId(names[k]))) == locals_[n.local].name)
+          out.push_back(Vpi::get().make(vpiPort, n.inst, k, kPort));
       return true;
     }
-    for (uint32_t i = 0; i < insts_.size(); ++i) {   // the ports of instances it is the high connection of
+    for (uint32_t i = 0; i < insts_.size(); ++i) {  // the ports of instances it is the high connection of
       if (!isModule(i) || insts_[i].parent == UINT32_MAX || moduleOf(insts_[i].parent) != moduleOf(n.inst)) continue;
       for (size_t k = 0; k < portNames(i).size(); ++k) {
         bool byName = false;
         Obj* high = nullptr;
         if (const uint32_t e = connection(i, static_cast<uint32_t>(k), byName)) high = netExpr(e, insts_[i].parent);
-        if (high && high->type == vpiNet && netRef(high).local == n.local && (n.bit < 0 || netRef(high).bit == n.bit)) out.push_back(Vpi::get().make(vpiPort, i, k, kPort));
+        if (high && high->type == vpiNet && netRef(high).local == n.local && (n.bit < 0 || netRef(high).bit == n.bit))
+          out.push_back(Vpi::get().make(vpiPort, i, k, kPort));
       }
     }
     return true;
   }
-  return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from a " + typeName(ref->type) + " in an analog run");
+  return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from a " + typeName(ref->type) +
+                             " in an analog run");
 }
 
 // vpiParent, vpiIndex, vpiLeftRange, vpiRightRange of a vector of branches or its element:
@@ -335,8 +350,8 @@ Obj* AnalogHost::terminal(Obj* ref, bool positive) {
     return own != kNone32 ? own : n != kNone32 ? n : groundNet_;
   };
   const uint32_t i = static_cast<uint32_t>(ref->a - 1), flat = flatOf(i), inst = branches_[i].inst;
-  if (flat == kNone32) return nullptr;   // the reference node: no net is it
-  if (g)   // a whole vector where the branches run along all of it
+  if (flat == kNone32) return nullptr;  // the reference node: no net is it
+  if (g)                                // a whole vector where the branches run along all of it
     for (uint32_t l = 0; l < locals_.size(); ++l) {
       if (locals_[l].inst != inst || !locals_[l].vector || locals_[l].bits.size() != g->members.size()) continue;
       bool all = true;
@@ -350,7 +365,8 @@ Obj* AnalogHost::terminal(Obj* ref, bool positive) {
 uint32_t AnalogHost::branchNode(uint32_t i) {
   const Branch& br = branches_[i];
   if (!br.name.empty()) {
-    const std::string_view name = br.group != kNone32 ? std::string_view(groups_[br.group].name) : std::string_view(br.name);
+    const std::string_view name =
+        br.group != kNone32 ? std::string_view(groups_[br.group].name) : std::string_view(br.name);
     for (uint32_t u : itemsOf(br.inst)) {
       if (kindOf(u) == NodeKind::BranchArray) u = ast().lhs(NodeId(u));
       if (kindOf(u) == NodeKind::BranchDecl && tok(ast().mainToken(NodeId(u))) == name) return u;
@@ -365,15 +381,17 @@ bool AnalogHost::branchIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
   const BranchGroup* g = groupOf(ref);
   const uint32_t i = static_cast<uint32_t>(ref->a - 1);
   if (type == vpiBit) {
-    if (g) for (uint32_t k : g->members) out.push_back(Vpi::get().make(ref->type, k + 1, ref->b));
+    if (g)
+      for (uint32_t k : g->members) out.push_back(Vpi::get().make(ref->type, k + 1, ref->b));
     return true;
   }
-  if (type == vpiContrib) {   // 11.6.7, 11.6.20
+  if (type == vpiContrib) {  // 11.6.7, 11.6.20
     for (uint32_t k : g ? g->members : std::vector<uint32_t>{i})
       for (const Site& at : contribsOf(k, ref->b)) out.push_back(syn(vpiContrib, at.node, at.scope));
     return true;
   }
-  return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from a " + typeName(ref->type) + " in an analog run");
+  return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from a " + typeName(ref->type) +
+                             " in an analog run");
 }
 
 }  // namespace vams::vpi

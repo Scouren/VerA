@@ -33,24 +33,35 @@ void Elaborator::strengthOf(uint32_t strengthNode, uint8_t& s0, uint8_t& s1) con
 // strength. Reports and returns false when the rule is broken.
 bool Elaborator::checkDriveStrength(uint32_t node, bool single) {
   uint32_t a = ast.lhs(NodeId(node)), b = ast.rhs(NodeId(node));
-  auto level = [&](TK k) { return k == TK::KwSupply0 || k == TK::KwStrong0 || k == TK::KwPull0 || k == TK::KwWeak0 || k == TK::KwHighz0 ? 0
-                                  : k == TK::KwSupply1 || k == TK::KwStrong1 || k == TK::KwPull1 || k == TK::KwWeak1 || k == TK::KwHighz1 ? 1 : -1; };
+  auto level = [&](TK k) {
+    return k == TK::KwSupply0 || k == TK::KwStrong0 || k == TK::KwPull0 || k == TK::KwWeak0 || k == TK::KwHighz0   ? 0
+           : k == TK::KwSupply1 || k == TK::KwStrong1 || k == TK::KwPull1 || k == TK::KwWeak1 || k == TK::KwHighz1 ? 1
+                                                                                                                   : -1;
+  };
   TK ka = tokKind(a), kb = tokKind(b);
   if (ka == TK::KwSmall || ka == TK::KwMedium || ka == TK::KwLarge) {
-    err(DiagId::DigNotAllowed, node).arg("a charge strength").arg("here: only a trireg declaration has one (IEEE 1364-2005 4.4.1)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("a charge strength")
+        .arg("here: only a trireg declaration has one (IEEE 1364-2005 4.4.1)");
     return false;
   }
   if (a == b) {
     if (single) return true;
-    err(DiagId::DigNotAllowed, node).arg("a single strength").arg("here: a drive strength names one for 0 and one for 1 (IEEE 1364-2005 7.9)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("a single strength")
+        .arg("here: a drive strength names one for 0 and one for 1 (IEEE 1364-2005 7.9)");
     return false;
   }
   if (level(ka) < 0 || level(kb) < 0 || level(ka) == level(kb)) {
-    err(DiagId::DigNotAllowed, node).arg("this drive strength").arg("here: a drive strength pairs one 0-strength with one 1-strength (IEEE 1364-2005 7.9)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("this drive strength")
+        .arg("here: a drive strength pairs one 0-strength with one 1-strength (IEEE 1364-2005 7.9)");
     return false;
   }
   if ((ka == TK::KwHighz0 || ka == TK::KwHighz1) && (kb == TK::KwHighz0 || kb == TK::KwHighz1)) {
-    err(DiagId::DigNotAllowed, node).arg("(highz1, highz0)").arg("as a drive strength: both drive strengths cannot be high impedance (IEEE 1364-2005 7.9)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("(highz1, highz0)")
+        .arg("as a drive strength: both drive strengths cannot be high impedance (IEEE 1364-2005 7.9)");
     return false;
   }
   return true;
@@ -71,14 +82,18 @@ uint32_t Elaborator::implicitNet(uint32_t scope, uint32_t nameTok) {
     case TK::KwTrior: type = NetType::Trior; break;
     case TK::KwTrireg: type = NetType::Trireg; break;
     case TK::KwUwire: type = NetType::Uwire; break;
-    default: type = NetType::None; break;   // `default_nettype none
+    default: type = NetType::None; break;  // `default_nettype none
   }
   if (type == NetType::None) {
-    errTok(DiagId::SemaUnknownName, nameTok).arg("net").arg(identName(tokText(nameTok))).label("not declared, and `default_nettype none forbids an implicit net (IEEE 1364-2005 19.2)");
+    errTok(DiagId::SemaUnknownName, nameTok)
+        .arg("net")
+        .arg(identName(tokText(nameTok)))
+        .label("not declared, and `default_nettype none forbids an implicit net (IEEE 1364-2005 19.2)");
     return kNone32;
   }
   uint32_t s = scope;
-  while (scopes[s].kind != ScopeKind::Module && scopes[s].kind != ScopeKind::GenBlock && scopes[s].parent != kNone32) s = scopes[s].parent;
+  while (scopes[s].kind != ScopeKind::Module && scopes[s].kind != ScopeKind::GenBlock && scopes[s].parent != kNone32)
+    s = scopes[s].parent;
   Decl o;
   o.name = tokSym(nameTok);
   o.scope = s;
@@ -108,7 +123,11 @@ void Elaborator::implicitNetsIn(uint32_t scope, uint32_t node) {
       if (e.kind == Entity::None || scopes[found].module != scopes[scope].module) implicitNet(scope, tok);
       // 4.5: the name is an implicit net here, so a later declaration in the same scope declares it twice.
       if (e.kind == Entity::Object && found == scope && !objects[e.id].isPort && objects[e.id].declTok > tok)
-        errTok(DiagId::DigDeclRule, objects[e.id].declTok).arg(tokText(tok)).arg("it is already an implicit net, from its earlier use as a connection or assignment target (IEEE 1364-2005 4.5)");
+        errTok(DiagId::DigDeclRule, objects[e.id].declTok)
+            .arg(tokText(tok))
+            .arg(
+                "it is already an implicit net, from its earlier use as a connection or assignment target (IEEE "
+                "1364-2005 4.5)");
       return;
     }
     case NodeKind::Concat:
@@ -119,8 +138,7 @@ void Elaborator::implicitNetsIn(uint32_t scope, uint32_t node) {
       // A select of an undeclared name is an error the binder reports, not a declaration.
       return;
     }
-    default:
-      return;
+    default: return;
   }
 }
 
@@ -158,8 +176,7 @@ void Elaborator::declareImplicitNets() {
       case Item::ModuleInstance:
         for (const PortBinding& pb : scopes[it.aux].bindings) implicitNetsIn(it.scope, pb.actual);
         break;
-      default:
-        break;
+      default: break;
     }
   }
   for (auto [scope, node] : alsoImplicit) implicitNetsIn(scope, node);
@@ -182,7 +199,9 @@ void Elaborator::bindPorts(uint32_t child) {
   for (size_t i = 0; i < conns.size(); ++i) {
     bool isNamed = kind(conns[i]) == NodeKind::PortConn;
     if (isNamed != named) {
-      err(DiagId::DigInstanceRule, conns[i]).arg(instName).arg("connections by name and by position cannot be mixed (IEEE 1364-2005 12.3.6)");
+      err(DiagId::DigInstanceRule, conns[i])
+          .arg(instName)
+          .arg("connections by name and by position cannot be mixed (IEEE 1364-2005 12.3.6)");
       return;
     }
     if (named) {
@@ -191,7 +210,10 @@ void Elaborator::bindPorts(uint32_t child) {
       for (size_t k = 0; k < ports.size(); ++k)
         if (ports[k].name == pn && pn.v != 0) at = k;
       if (at == ports.size()) {
-        err(DiagId::DigPortRule, conns[i]).arg(symText(pn)).arg("module `" + std::string(symText(sc.moduleName)) + "` has no port with this name (IEEE 1364-2005 12.3.6)");
+        err(DiagId::DigPortRule, conns[i])
+            .arg(symText(pn))
+            .arg("module `" + std::string(symText(sc.moduleName)) +
+                 "` has no port with this name (IEEE 1364-2005 12.3.6)");
         continue;
       }
       if (connected[at]) {
@@ -202,7 +224,11 @@ void Elaborator::bindPorts(uint32_t child) {
       actual[at] = ast.lhs(NodeId(conns[i]));
     } else {
       if (i >= ports.size()) {
-        err(DiagId::ElabPortCount, body).arg(instName).arg(static_cast<long long>(conns.size())).arg(symText(sc.moduleName)).arg(static_cast<long long>(ports.size()));
+        err(DiagId::ElabPortCount, body)
+            .arg(instName)
+            .arg(static_cast<long long>(conns.size()))
+            .arg(symText(sc.moduleName))
+            .arg(static_cast<long long>(ports.size()));
         return;
       }
       connected[i] = 1;

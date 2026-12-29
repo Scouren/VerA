@@ -26,10 +26,14 @@ int32_t AnalogHost::get(int32_t prop, Obj* o) {
   if (o->c == kPar) {
     const HParam& p = c_.hir.modules[top_].params[o->a];
     const uint32_t inst = static_cast<uint32_t>(o->b);
-    if (prop == vpiConstType) return p.type == Type::Real ? vpiRealConst : p.type == Type::String ? vpiStringConst : vpiDecConst;
+    if (prop == vpiConstType)
+      return p.type == Type::Real ? vpiRealConst : p.type == Type::String ? vpiStringConst : vpiDecConst;
     if (prop == vpiLocalParam) return localParam(inst, static_cast<uint32_t>(o->a));
     if (prop == vpiLineNo) return nodeLine(paramDecl(inst, static_cast<uint32_t>(o->a)));
-    if (prop == vpiSize) return p.type == Type::Real ? 64 : p.type == Type::String ? static_cast<int32_t>(8 * c_.strings.str(p.value.s).size()) : 32;
+    if (prop == vpiSize)
+      return p.type == Type::Real     ? 64
+             : p.type == Type::String ? static_cast<int32_t>(8 * c_.strings.str(p.value.s).size())
+                                      : 32;
     if (prop == vpiSigned) return p.type != Type::String;
   }
   if (isConst(o)) {
@@ -43,12 +47,14 @@ int32_t AnalogHost::get(int32_t prop, Obj* o) {
     if (prop == vpiProtected) return 0;
     if (o->type == vpiGenScope && prop == vpiArray) return !in.genvar.empty();
     if (o->type == vpiGenScope && prop == vpiImplicitDecl) return in.unnamed;
-    if (o->type == vpiGenScopeArray && prop == vpiSize) return static_cast<int32_t>(loopBlocks(static_cast<uint32_t>(o->a)).size());
+    if (o->type == vpiGenScopeArray && prop == vpiSize)
+      return static_cast<int32_t>(loopBlocks(static_cast<uint32_t>(o->a)).size());
   }
   if (o->type == vpiModule && prop == vpiTopModule) return insts_[o->a].parent == UINT32_MAX;
   if (o->type == vpiModule && prop == vpiLineNo) return static_cast<int32_t>(insts_[o->a].line);
   if (o->type == vpiModule) {
-    const uint32_t inst = static_cast<uint32_t>(o->a), node = moduleNode(inst), at = node ? ast().firstToken(NodeId(node)) : 0;
+    const uint32_t inst = static_cast<uint32_t>(o->a), node = moduleNode(inst),
+                   at = node ? ast().firstToken(NodeId(node)) : 0;
     switch (prop) {
       case vpiDefLineNo: return nodeLine(node);
       case vpiProtected: return 0;
@@ -69,8 +75,10 @@ int32_t AnalogHost::get(int32_t prop, Obj* o) {
         int32_t drive = vpiHighZ;
         for (const TokenStream::Mark& mk : toks().marks) {
           if (mk.token > at) break;
-          if (mk.kind == TokenStream::Mark::UnconnectedDrive) drive = static_cast<TokenKind>(mk.a) == TokenKind::KwPull0 ? vpiPull0 : vpiPull1;
-          if (mk.kind == TokenStream::Mark::NoUnconnectedDrive || mk.kind == TokenStream::Mark::Resetall) drive = vpiHighZ;
+          if (mk.kind == TokenStream::Mark::UnconnectedDrive)
+            drive = static_cast<TokenKind>(mk.a) == TokenKind::KwPull0 ? vpiPull0 : vpiPull1;
+          if (mk.kind == TokenStream::Mark::NoUnconnectedDrive || mk.kind == TokenStream::Mark::Resetall)
+            drive = vpiHighZ;
         }
         return drive;
       }
@@ -84,7 +92,10 @@ int32_t AnalogHost::get(int32_t prop, Obj* o) {
       case vpiScalar: return !whole(n);
       case vpiVector: return whole(n);
       case vpiImplicitDecl: return n.local != kNone32 && locals_[n.local].implicit;
-      case vpiLineNo: return n.local == kNone32 || locals_[n.local].implicit ? 0 : static_cast<int32_t>(locals_[n.local].line);   // 11.6.8 NOTE 5
+      case vpiLineNo:
+        return n.local == kNone32 || locals_[n.local].implicit
+                   ? 0
+                   : static_cast<int32_t>(locals_[n.local].line);  // 11.6.8 NOTE 5
       case vpiDomain:
         if (o->type == vpiNet) return vpiContinuous;
         break;
@@ -107,7 +118,7 @@ int32_t AnalogHost::get(int32_t prop, Obj* o) {
       case vpiLineNo:
         if (o->type == vpiBranch) return nodeLine(branchNode(i));
         break;
-      case vpiImplicitDecl:   // 5.4.2: a quantity of a branch no declaration names
+      case vpiImplicitDecl:  // 5.4.2: a quantity of a branch no declaration names
         if (o->type == vpiQuantity) return branches_[i].name.empty();
         break;
       case vpiSource:
@@ -123,7 +134,8 @@ int32_t AnalogHost::get(int32_t prop, Obj* o) {
 
 bool AnalogHost::getStr(int32_t prop, Obj* o, std::string& out) {
   if (isSyn(o)) return synGetStr(prop, o, out);
-  if (o->type == vpiAttribute && prop == vpiName) return out = std::string(tok(ast().mainToken(NodeId(static_cast<uint32_t>(o->a))))), true;
+  if (o->type == vpiAttribute && prop == vpiName)
+    return out = std::string(tok(ast().mainToken(NodeId(static_cast<uint32_t>(o->a))))), true;
   if (prop == vpiFile)
     if (uint32_t n = placeOf(o)) return out = nodeFile(n), true;
   if (o->c == kPort && (prop == vpiName || prop == vpiFullName)) {
@@ -135,7 +147,8 @@ bool AnalogHost::getStr(int32_t prop, Obj* o, std::string& out) {
   if (o->type == vpiPortBit) return fail("VPI-PROP", "vpi_get_str: a port bit has no name (11.6.4 NOTE 4)");
   if ((o->c == kVar || isVarSel(o)) && (prop == vpiName || prop == vpiFullName)) {
     std::string name = varName(static_cast<uint32_t>(o->a));
-    if (isVarSel(o)) for (int64_t k : varIndex(o)) name += "[" + std::to_string(k) + "]";
+    if (isVarSel(o))
+      for (int64_t k : varIndex(o)) name += "[" + std::to_string(k) + "]";
     out = prop == vpiName ? name : insts_[o->b].path + "." + name;
     return true;
   }
@@ -180,8 +193,7 @@ bool AnalogHost::getStr(int32_t prop, Obj* o, std::string& out) {
       full = insts_[br.inst].path + "." + name;
       break;
     }
-    case vpiQuantity:
-      return fail("VPI-PROP", "vpi_get_str: a quantity has no name (11.6.7)");
+    case vpiQuantity: return fail("VPI-PROP", "vpi_get_str: a quantity has no name (11.6.7)");
     default: return fail("VPI-PROP", "vpi_get_str: no string property here");
   }
   if (prop == vpiName) return out = name, true;
@@ -212,18 +224,19 @@ double AnalogHost::getReal(int32_t prop, Obj* o) {
     }
     case vpiStartFrequency:
     case vpiEndFrequency:
-      if ((analysis_ == AnalysisKind::Ac || analysis_ == AnalysisKind::AcOp) && lastFreq_ >= 0) return prop == vpiStartFrequency ? firstFreq_ : lastFreq_;
-      fail("VPI-PROP", "vpi_get_real: vpiStartFrequency and vpiEndFrequency are properties of a small-signal analysis (12.18)");
+      if ((analysis_ == AnalysisKind::Ac || analysis_ == AnalysisKind::AcOp) && lastFreq_ >= 0)
+        return prop == vpiStartFrequency ? firstFreq_ : lastFreq_;
+      fail("VPI-PROP",
+           "vpi_get_real: vpiStartFrequency and vpiEndFrequency are properties of a small-signal analysis (12.18)");
       return vpiUndefined;
-    default:
-      fail("VPI-PROP", "vpi_get_real: no real property " + std::to_string(prop));
-      return vpiUndefined;
+    default: fail("VPI-PROP", "vpi_get_real: no real property " + std::to_string(prop)); return vpiUndefined;
   }
 }
 
 void AnalogHost::getAnalogValue(Obj* o, p_vpi_analog_value v) {
   if (o->type != vpiQuantity) {
-    fail("VPI-VALUE", std::string("vpi_get_analog_value: a ") + typeName(o->type) + " is no quantity: read the potential or flow of a branch (12.10)");
+    fail("VPI-VALUE", std::string("vpi_get_analog_value: a ") + typeName(o->type) +
+                          " is no quantity: read the potential or flow of a branch (12.10)");
     return;
   }
   double value, imag = 0.0;
@@ -240,7 +253,7 @@ void AnalogHost::getAnalogValue(Obj* o, p_vpi_analog_value v) {
       v->imaginary.str = vp.analogBuf(number("%e", imag), 1);
       return;
     case vpiDecStrVal:
-    case vpiStringVal:   // Table 12-2: "%g", and the format reads back as vpiDecStrVal
+    case vpiStringVal:  // Table 12-2: "%g", and the format reads back as vpiDecStrVal
       v->format = vpiDecStrVal;
       v->real.str = vp.analogBuf(number("%g", value), 0);
       v->imaginary.str = vp.analogBuf(number("%g", imag), 1);

@@ -20,8 +20,8 @@ namespace fs = std::filesystem;
 struct Spec {
   std::string library;
   std::regex pattern;
-  int rank = 0;   // 0 an explicit file name, 1 a wildcarded file name, 2 a directory (13.2.1.1)
-  size_t incdirs = 0;   // index in Reader::incdirs
+  int rank = 0;        // 0 an explicit file name, 1 a wildcarded file name, 2 a directory (13.2.1.1)
+  size_t incdirs = 0;  // index in Reader::incdirs
 };
 
 std::string normal(const fs::path& p) {
@@ -33,7 +33,7 @@ std::string normal(const fs::path& p) {
 bool makeSpec(const std::string& text, const fs::path& dir, const std::string& library, Spec& out) {
   if (text.empty()) return false;
   bool directory = text.back() == '/';
-  if (text == "..." || text.ends_with("/...")) directory = true;   // every file below
+  if (text == "..." || text.ends_with("/...")) directory = true;  // every file below
   std::string full = normal(fs::path(text).is_absolute() ? fs::path(text) : dir / text);
   if (directory && (full.empty() || full.back() != '/')) full += '/';
   std::string name = directory ? std::string() : fs::path(full).filename().string();
@@ -64,7 +64,7 @@ struct Reader {
   DiagSink& diags;
   std::vector<Spec> specs;
   std::vector<std::string> order;
-  std::vector<std::vector<std::string>> incdirs;   // of each `library` statement
+  std::vector<std::vector<std::string>> incdirs;  // of each `library` statement
   bool ok = true;
   int depth = 0;
 
@@ -94,7 +94,9 @@ struct Reader {
         i = e == std::string::npos ? text.size() : e + 1;
       } else {
         size_t s = i;
-        while (i < text.size() && !std::isspace(static_cast<unsigned char>(text[i])) && text[i] != ';' && text[i] != ',') ++i;
+        while (i < text.size() && !std::isspace(static_cast<unsigned char>(text[i])) && text[i] != ';' &&
+               text[i] != ',')
+          ++i;
         out.push_back(text.substr(s, i - s));
       }
     }
@@ -116,8 +118,10 @@ struct Reader {
     for (const Spec& sp : specs) {
       if (best && sp.rank > best->rank) continue;
       if (!std::regex_match(file, sp.pattern)) continue;
-      if (!best || sp.rank < best->rank) best = &sp, other.clear();
-      else if (sp.library != best->library) other = sp.library;
+      if (!best || sp.rank < best->rank)
+        best = &sp, other.clear();
+      else if (sp.library != best->library)
+        other = sp.library;
     }
     return best;
   }
@@ -151,7 +155,7 @@ struct Reader {
         }
         i += 2;
         size_t n = 0;
-        bool incdir = false, wanted = true;   // wanted: a specification comes next, not `,` or `-incdir`
+        bool incdir = false, wanted = true;  // wanted: a specification comes next, not `,` or `-incdir`
         incdirs.emplace_back();
         for (; i < t.size() && t[i] != ";"; ++i) {
           if (t[i] == "," && !wanted) {
@@ -164,7 +168,9 @@ struct Reader {
           }
           if (!wanted || t[i] == "," || t[i] == "-incdir") {
             if (n == 0) break;
-            fail(path, "in the declaration of library `" + lib + "` found `" + unquote(t[i]) + "`: file_path_specs are separated by single commas, and one `-incdir` may follow them (IEEE 1364-2005 A.1.1)");
+            fail(path, "in the declaration of library `" + lib + "` found `" + unquote(t[i]) +
+                           "`: file_path_specs are separated by single commas, and one `-incdir` may follow them (IEEE "
+                           "1364-2005 A.1.1)");
             return;
           }
           wanted = false;
@@ -182,11 +188,13 @@ struct Reader {
           return;
         }
         if (n == 0) {
-          fail(path, "the declaration of library `" + lib + "` needs a file_path_spec (IEEE 1364-2005 13.2.1, Syntax 13-2)");
+          fail(path,
+               "the declaration of library `" + lib + "` needs a file_path_spec (IEEE 1364-2005 13.2.1, Syntax 13-2)");
           return;
         }
         if (wanted) {
-          fail(path, "the declaration of library `" + lib + "` ends with " + (incdir ? "`-incdir` or a comma" : "a comma") + " (IEEE 1364-2005 A.1.1)");
+          fail(path, "the declaration of library `" + lib + "` ends with " +
+                         (incdir ? "`-incdir` or a comma" : "a comma") + " (IEEE 1364-2005 A.1.1)");
           return;
         }
         if (std::find(order.begin(), order.end(), lib) == order.end()) order.push_back(lib);
@@ -207,7 +215,8 @@ struct Reader {
         i += 3;
         continue;
       }
-      fail(path, "found `" + unquote(t[i]) + "`: a library map holds `library` and `include` statements only (IEEE 1364-2005 13.2.2)");
+      fail(path, "found `" + unquote(t[i]) +
+                     "`: a library map holds `library` and `include` statements only (IEEE 1364-2005 13.2.2)");
       return;
     }
     --depth;
@@ -219,7 +228,10 @@ struct Reader {
 bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& diags) {
   for (const std::string& f : o.libraryFiles) eo.libraryFiles.insert(normal(f));
   if (o.libmap.empty()) {
-    if (!o.liblist.empty()) diags.report(DiagId::DigLibraryMap).arg("<none>").arg("--liblist names libraries of a library map: give one with --libmap (IEEE 1364-2005 13.7.1)");
+    if (!o.liblist.empty())
+      diags.report(DiagId::DigLibraryMap)
+          .arg("<none>")
+          .arg("--liblist names libraries of a library map: give one with --libmap (IEEE 1364-2005 13.7.1)");
     return o.liblist.empty();
   }
   auto map = std::make_shared<Reader>(diags);
@@ -230,7 +242,9 @@ bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& dia
   eo.libraryOrder = r.order;
   for (const std::string& lib : o.liblist) {
     if (lib != "work" && std::find(r.order.begin(), r.order.end(), lib) == r.order.end()) {
-      diags.report(DiagId::DigLibraryMap).arg(o.libmap).arg("no library map declares library `" + lib + "` (IEEE 1364-2005 13.7.1)");
+      diags.report(DiagId::DigLibraryMap)
+          .arg(o.libmap)
+          .arg("no library map declares library `" + lib + "` (IEEE 1364-2005 13.7.1)");
       return false;
     }
     eo.searchOrder.push_back(lib);
@@ -246,7 +260,8 @@ bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& dia
     if (!other.empty()) {
       diags.report(DiagId::DigLibraryMap)
           .arg(o.libmap)
-          .arg("`" + input + "` matches libraries `" + sp->library + "` and `" + other + "` equally well (IEEE 1364-2005 13.2.1.1)");
+          .arg("`" + input + "` matches libraries `" + sp->library + "` and `" + other +
+               "` equally well (IEEE 1364-2005 13.2.1.1)");
       return false;
     }
   }
@@ -255,15 +270,17 @@ bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& dia
 
 // `-incdir` of the library map (Syntax 13-2): the directories `include searches for the
 // source files of that library, before the ones of -I.
-std::unordered_map<std::string, std::vector<std::string>> libraryIncludeDirs(const std::string& libmap, const std::vector<std::string>& inputs) {
+std::unordered_map<std::string, std::vector<std::string>> libraryIncludeDirs(const std::string& libmap,
+                                                                             const std::vector<std::string>& inputs) {
   std::unordered_map<std::string, std::vector<std::string>> out;
   if (libmap.empty()) return out;
-  DiagSink quiet;   // loadLibraryMap reports what is wrong with the map
+  DiagSink quiet;  // loadLibraryMap reports what is wrong with the map
   Reader r(quiet);
   r.read(normal(libmap));
   for (const std::string& input : inputs) {
     std::string file = normal(input), other;
-    if (const Spec* sp = r.match(file, other); sp && !r.incdirs[sp->incdirs].empty()) out[file] = r.incdirs[sp->incdirs];
+    if (const Spec* sp = r.match(file, other); sp && !r.incdirs[sp->incdirs].empty())
+      out[file] = r.incdirs[sp->incdirs];
   }
   return out;
 }
@@ -272,7 +289,8 @@ std::unordered_map<std::string, std::vector<std::string>> libraryIncludeDirs(con
 // instantiated and defined nowhere the file `<dir>/<name><ext>` of the first -y directory
 // that has one (extensions: +libext+, else none and `.v`). Those files' own instances count
 // too, so this repeats until nothing is missing that a directory has.
-std::vector<std::string> findLibraryFiles(const Options& options, const std::function<Options(const std::vector<std::string>&)>& parseOptions) {
+std::vector<std::string> findLibraryFiles(const Options& options,
+                                          const std::function<Options(const std::vector<std::string>&)>& parseOptions) {
   std::vector<std::string> found = options.libraryFiles;
   if (options.libraryDirs.empty()) return found;
   std::vector<std::string> ext = options.libraryExtensions;
@@ -290,8 +308,10 @@ std::vector<std::string> findLibraryFiles(const Options& options, const std::fun
       NodeKind k = c.ast.kind(NodeId(i));
       if (k != NodeKind::Module && k != NodeKind::Primitive && k != NodeKind::Instance) continue;
       std::string name(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(i)))));
-      if (k == NodeKind::Instance) wanted.push_back(name);
-      else defined.insert(name);
+      if (k == NodeKind::Instance)
+        wanted.push_back(name);
+      else
+        defined.insert(name);
     }
     for (const std::string& name : wanted) {
       if (defined.count(name) || !tried.insert(name).second) continue;

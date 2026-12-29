@@ -29,7 +29,7 @@
 
 namespace vams::vpi {
 
-std::string number(const char* fmt, double v);   // with printf's format
+std::string number(const char* fmt, double v);  // with printf's format
 
 class AnalogHost final : public Host, public RunObserver {
  public:
@@ -47,11 +47,12 @@ class AnalogHost final : public Host, public RunObserver {
     bool definition;
   };
   struct Inst {
-    std::string path, module, prefix, file;   // prefix: what the flat names of its own nets start with ("" for the top)
+    std::string path, module, prefix, file;  // prefix: what the flat names of its own nets start with ("" for the top)
     uint32_t parent = UINT32_MAX, line = 0;
-    int32_t type = vpiModule;       // or vpiGenScope, vpiNamedBegin; of a block, `module` is empty and `parent` the scope it is in
-    uint32_t node = 0;              // its declaration (moduleNode)
-    std::string genvar;             // a block of a generate loop: ... and its value
+    int32_t type =
+        vpiModule;       // or vpiGenScope, vpiNamedBegin; of a block, `module` is empty and `parent` the scope it is in
+    uint32_t node = 0;   // its declaration (moduleNode)
+    std::string genvar;  // a block of a generate loop: ... and its value
     int64_t genvarValue = 0;
     bool unnamed = false;
   };
@@ -69,41 +70,44 @@ class AnalogHost final : public Host, public RunObserver {
     int32_t bit = -1;
   };
   // ---- branches (11.6.6) ----
-  struct BranchGroup {   // `branch (bus1, bus2) b;`: a branch per bit
+  struct BranchGroup {  // `branch (bus1, bus2) b;`: a branch per bit
     uint32_t inst = 0;
     std::string name;
-    std::vector<uint32_t> members;   // indices into branches_
+    std::vector<uint32_t> members;  // indices into branches_
     std::vector<int64_t> index;
   };
   struct Branch {
     std::string name;
-    uint32_t pos = kNone32, neg = kNone32;   // flat nets; kNone32 = ground
-    uint32_t ownPos = kNone32, ownNeg = kNone32;   // as declared: a `ground` net too
-    uint32_t group = kNone32;                // the vector it is an element of
-    bool probe = false;                      // unnamed, and only probed
+    uint32_t pos = kNone32, neg = kNone32;        // flat nets; kNone32 = ground
+    uint32_t ownPos = kNone32, ownNeg = kNone32;  // as declared: a `ground` net too
+    uint32_t group = kNone32;                     // the vector it is an element of
+    bool probe = false;                           // unnamed, and only probed
     uint32_t inst = 0;
-    uint32_t rawPos = kNone32, rawNeg = kNone32;   // as the flat module has them (an isolated branch: its own net)
-    uint32_t flowUnknown = kNone32;          // the unknown that is its flow, if any
+    uint32_t rawPos = kNone32, rawNeg = kNone32;  // as the flat module has them (an isolated branch: its own net)
+    uint32_t flowUnknown = kNone32;               // the unknown that is its flow, if any
   };
-  struct ContribAt {                    // where a contribution instruction comes from
-    uint32_t inst = 0, loc = 0;         // the instance; the source position of the statement
-    std::vector<uint32_t> named;        // the declared branch (more than one: of a generate loop's copies)
+  struct ContribAt {              // where a contribution instruction comes from
+    uint32_t inst = 0, loc = 0;   // the instance; the source position of the statement
+    std::vector<uint32_t> named;  // the declared branch (more than one: of a generate loop's copies)
   };
   struct ContribValue {
     bool flow;
     uint32_t pos, neg;
-    double value, re, im;               // re, im: of a small-signal solution
+    double value, re, im;  // re, im: of a small-signal solution
     uint32_t inst, loc;
     std::vector<uint32_t> named;
   };
 
   // ---- the runner: points, callbacks, building the model (analog_host.cpp) ---------------------------------
-  AnalogHost(const Compilation& c, size_t top, AmirDevice* device, int analyses) : c_(c), top_(top), device_(device), analyses_(analyses) { build(); }
-  ~AnalogHost() override {
-    Vpi::get().detachHost(this);
+  AnalogHost(const Compilation& c, size_t top, AmirDevice* device, int analyses)
+      : c_(c), top_(top), device_(device), analyses_(analyses) {
+    build();
   }
-  void begin(const std::string& module, std::span<const DeviceUnknown> unknowns, AnalysisKind analysis, std::vector<double>& times) override;
-  void accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep, const std::vector<double>& x) override;
+  ~AnalogHost() override { Vpi::get().detachHost(this); }
+  void begin(const std::string& module, std::span<const DeviceUnknown> unknowns, AnalysisKind analysis,
+             std::vector<double>& times) override;
+  void accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep,
+                const std::vector<double>& x) override;
   int converged(double time, double dt, AnalysisKind analysis, const std::vector<double>& x) override;
   bool stopRequested() override { return stop_; }
   void smallSignal(double freq, const std::vector<double>& re, const std::vector<double>& im) override;
@@ -119,7 +123,9 @@ class AnalogHost final : public Host, public RunObserver {
   void buildLocals(const HModule& m);
   bool isZero(const HModule& m, HExprId e) const;
   // A net as a node of a branch: kNone32 for ground (a `ground` net, as the machine has it).
-  uint32_t ground(uint32_t n) const { return n == kNone32 || n >= nets_.size() || c_.hir.modules[top_].nets[n].ground ? kNone32 : n; }
+  uint32_t ground(uint32_t n) const {
+    return n == kNone32 || n >= nets_.size() || c_.hir.modules[top_].nets[n].ground ? kNone32 : n;
+  }
   uint32_t node(uint32_t n) const;
   void attributeContributions();
   uint32_t instanceOf(NodeId node) const;
@@ -141,7 +147,9 @@ class AnalogHost final : public Host, public RunObserver {
   // ---- scopes: a module instance, a generate block, a named block of an analog block ----
   // (vpiModule | vpiGenScope | vpiNamedBegin, scope); the blocks of a generate loop together:
   // (vpiGenScopeArray, the first of them).
-  static bool isScope(const Obj* o) { return o && o->c == 0 && (o->type == vpiModule || o->type == vpiGenScope || o->type == vpiNamedBegin); }
+  static bool isScope(const Obj* o) {
+    return o && o->c == 0 && (o->type == vpiModule || o->type == vpiGenScope || o->type == vpiNamedBegin);
+  }
   bool isModule(uint32_t i) const { return insts_[i].type == vpiModule; }
   bool isBlock(uint32_t i) const { return insts_[i].type == vpiNamedBegin; }
   uint32_t moduleOf(uint32_t i) const {
@@ -197,8 +205,13 @@ class AnalogHost final : public Host, public RunObserver {
   std::string localName(uint32_t inst, std::string_view flat) const {
     return std::string(flat.starts_with(insts_[inst].prefix) ? flat.substr(insts_[inst].prefix.size()) : flat);
   }
-  int32_t nodeLine(uint32_t n) const { return n ? static_cast<int32_t>(c_.sm.lineCol(c_.sm.spelling(toks().loc(ast().firstToken(NodeId(n))))).line) : 0; }
-  std::string nodeFile(uint32_t n) const { return n ? std::string(c_.sm.path(c_.sm.fileOf(c_.sm.spelling(toks().loc(ast().firstToken(NodeId(n))))))) : std::string(); }
+  int32_t nodeLine(uint32_t n) const {
+    return n ? static_cast<int32_t>(c_.sm.lineCol(c_.sm.spelling(toks().loc(ast().firstToken(NodeId(n))))).line) : 0;
+  }
+  std::string nodeFile(uint32_t n) const {
+    return n ? std::string(c_.sm.path(c_.sm.fileOf(c_.sm.spelling(toks().loc(ast().firstToken(NodeId(n)))))))
+             : std::string();
+  }
   int32_t timescaleAt(uint32_t at, bool precision) const;
   uint32_t placeOf(Obj* o);
   uint32_t varDecl(Obj* o) {
@@ -214,7 +227,9 @@ class AnalogHost final : public Host, public RunObserver {
   bool netIterate(int32_t type, Obj* ref, std::vector<Obj*>& out);
   Obj* branchObj(uint32_t i) { return Vpi::get().make(vpiBranch, i + 1); }
   Obj* branchGroup(uint32_t g) { return Vpi::get().make(vpiBranch, groups_[g].members[0] + 1, 0, kLocal | g); }
-  const BranchGroup* groupOf(const Obj* o) const { return (o->c & kHigh) == kLocal ? &groups_[o->c & 0xffff'ffffu] : nullptr; }
+  const BranchGroup* groupOf(const Obj* o) const {
+    return (o->c & kHigh) == kLocal ? &groups_[o->c & 0xffff'ffffu] : nullptr;
+  }
   bool bitRelation(int32_t type, const BranchGroup* g, uint32_t i, Obj*& r);
   Obj* terminal(Obj* ref, bool positive);
   uint32_t branchNode(uint32_t i);
@@ -227,7 +242,7 @@ class AnalogHost final : public Host, public RunObserver {
   // expressions, access functions, disciplines. A handle: a = node, b = instance,
   // c = kSyn; a discipline: (vpiDiscipline, its declaration node, 0, kSyn).
   // ======================================================================================
-  static constexpr uint64_t kSyn = 0x53796e00;   // "Syn"
+  static constexpr uint64_t kSyn = 0x53796e00;  // "Syn"
   static bool isSyn(const Obj* o) { return o && o->c == kSyn; }
   // The design as written (a flattened hierarchy keeps it beside the flat one).
   const Ast& ast() const { return c_.sourceAst ? *c_.sourceAst : c_.ast; }
@@ -266,9 +281,10 @@ class AnalogHost final : public Host, public RunObserver {
   Obj* synHandle(int32_t type, Obj* ref);
   void blockStmts(uint32_t block, uint32_t inst, std::vector<Obj*>& out);
   bool synIterate(int32_t type, Obj* ref, std::vector<Obj*>& out);
-  void attrIterateOf(uint32_t decl, std::vector<Obj*>& out) {   // 11.6.2: the attributes a nature or discipline gives
+  void attrIterateOf(uint32_t decl, std::vector<Obj*>& out) {  // 11.6.2: the attributes a nature or discipline gives
     for (uint32_t a : ast().list(NodeId(decl)))
-      if (kindOf(a) == NodeKind::NatureAttr && tok(ast().mainToken(NodeId(a))) != ":") out.push_back(syn(vpiParamAssign, a, 0));
+      if (kindOf(a) == NodeKind::NatureAttr && tok(ast().mainToken(NodeId(a))) != ":")
+        out.push_back(syn(vpiParamAssign, a, 0));
   }
   static int32_t opType(std::string_view op, NodeKind k);
   int32_t synGet(int32_t prop, Obj* o);
@@ -283,7 +299,10 @@ class AnalogHost final : public Host, public RunObserver {
   static constexpr uint64_t kPort = 0x506f7274, kVar = 0x56617200;
   Obj* varObj(uint32_t inst, uint32_t i) {
     const HVar& v = c_.hir.modules[top_].vars[i];
-    return Vpi::get().make(v.type == Type::Integer ? vpiIntegerVar : v.type == Type::String ? vpiStringVar : vpiRealVar, i, inst, kVar);
+    return Vpi::get().make(v.type == Type::Integer  ? vpiIntegerVar
+                           : v.type == Type::String ? vpiStringVar
+                                                    : vpiRealVar,
+                           i, inst, kVar);
   }
   Obj* varByName(uint32_t inst, const std::string& rest);
   uint32_t ownerOf(std::string_view flat) const;
@@ -297,7 +316,8 @@ class AnalogHost final : public Host, public RunObserver {
   void findBlockVars();
   static std::vector<HDim> varDims(const HVar& v);
   // An element (vpiVarSelect, a = variable, b = instance, c = kVarSel | its position).
-  static constexpr uint64_t kVarSel = 0x5673'0000'0000'0000, kConst = 0x436f'0000'0000'0000, kHigh = 0xffff'0000'0000'0000;
+  static constexpr uint64_t kVarSel = 0x5673'0000'0000'0000, kConst = 0x436f'0000'0000'0000,
+                            kHigh = 0xffff'0000'0000'0000;
   Obj* varElement(Obj* var, std::span<const int32_t> index);
   static bool isVarSel(const Obj* o) { return o->type == vpiVarSelect && (o->c & kHigh) == kVarSel; }
   std::vector<int64_t> varIndex(const Obj* sel) const;
@@ -338,36 +358,38 @@ class AnalogHost final : public Host, public RunObserver {
   bool attrsBuilt_ = false;
   const Compilation& c_;
   bool naturesBuilt_ = false;
-  std::map<std::string, bool> access_;   // access function -> it is a flow
-  std::vector<uint32_t> disciplines_;    // discipline declarations
+  std::map<std::string, bool> access_;  // access function -> it is a flow
+  std::vector<uint32_t> disciplines_;   // discipline declarations
   size_t top_;
   AmirDevice* device_;
-  std::vector<Inst> insts_;                // the scopes: module instances, generate blocks, then named blocks
-  std::vector<uint32_t> scopeOf_;          // hier::flatten's instance -> its scope here
+  std::vector<Inst> insts_;        // the scopes: module instances, generate blocks, then named blocks
+  std::vector<uint32_t> scopeOf_;  // hier::flatten's instance -> its scope here
   std::vector<std::string> nets_;
-  std::vector<uint32_t> alias_;   // a net hier::flatten made for an isolated branch -> the net it stands for
-  std::vector<bool> tie_;          // per statement: the 0 V source of an isolated branch
+  std::vector<uint32_t> alias_;  // a net hier::flatten made for an isolated branch -> the net it stands for
+  std::vector<bool> tie_;        // per statement: the 0 V source of an isolated branch
   uint32_t groundNet_ = kNone32;
   std::vector<Branch> branches_;
   std::vector<DeviceUnknown> unknowns_;
   std::vector<double> x_;
   std::vector<ContribValue> contributions_;
-  std::vector<ContribAt> contribAt_;    // per AMIR instruction
+  std::vector<ContribAt> contribAt_;  // per AMIR instruction
   std::vector<Local> locals_;
-  std::vector<std::pair<uint32_t, uint32_t>> home_;   // flat net -> the local net whose name it has (kNone32: none), and which bit
+  std::vector<std::pair<uint32_t, uint32_t>>
+      home_;  // flat net -> the local net whose name it has (kNone32: none), and which bit
   std::vector<BranchGroup> groups_;
-  std::vector<uint32_t> hirBranch_;     // HModule::branches -> branches_
+  std::vector<uint32_t> hirBranch_;  // HModule::branches -> branches_
   double firstFreq_ = 0.0, lastFreq_ = -1.0;
   std::vector<double>* times_ = nullptr;
   std::vector<std::pair<double, uint32_t>> timed_;
   AnalysisKind analysis_ = AnalysisKind::Dc;
   double time_ = 0.0, dt_ = 0.0;
-  bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false, inFinal_ = false, noSolution_ = false;
+  bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false, inFinal_ = false,
+       noSolution_ = false;
   double freq_ = 0.0;
-  bool secondary_ = false;   // an external host's later library: no simulator actions of its own
-  std::vector<double> imag_;   // in a small-signal point: the imaginary parts of the unknowns
-  int analyses_ = 1, run_ = 0;                           // the analyses of the run, and how many began
-  std::vector<std::pair<double, uint32_t>> next_;        // time callbacks for the next analysis
+  bool secondary_ = false;                         // an external host's later library: no simulator actions of its own
+  std::vector<double> imag_;                       // in a small-signal point: the imaginary parts of the unknowns
+  int analyses_ = 1, run_ = 0;                     // the analyses of the run, and how many began
+  std::vector<std::pair<double, uint32_t>> next_;  // time callbacks for the next analysis
   int verdict_ = 0;
 };
 

@@ -34,7 +34,9 @@ int32_t Sim::VpiHost::elemType(uint32_t id) const {
 
 std::string Sim::VpiHost::textOf(const Obj* o) {
   uint64_t id = 0;
-  return lv::toUint64(s.objVal(s.rep(static_cast<uint32_t>(o->a)), o->c ? o->c - 1 : 0), id) ? s.stringOf(static_cast<uint32_t>(id)) : std::string();
+  return lv::toUint64(s.objVal(s.rep(static_cast<uint32_t>(o->a)), o->c ? o->c - 1 : 0), id)
+             ? s.stringOf(static_cast<uint32_t>(id))
+             : std::string();
 }
 
 int32_t Sim::VpiHost::scopeType(uint32_t sc) const {
@@ -56,7 +58,7 @@ std::string Sim::VpiHost::elemSuffix(uint32_t id, uint32_t elem) const {
   std::vector<int64_t> idx(o.dims.size());
   for (size_t d = o.dims.size(); d-- > 0;) {
     uint32_t n = o.dims[d].size();
-    uint32_t pos = rest % n;   // counted from the left bound
+    uint32_t pos = rest % n;  // counted from the left bound
     rest /= n;
     idx[d] = o.dims[d].left <= o.dims[d].right ? o.dims[d].left + pos : o.dims[d].left - pos;
   }
@@ -103,7 +105,7 @@ uint8_t Sim::VpiHost::protection(Obj* o) {
 }
 
 uint32_t Sim::VpiHost::tokenOf(Obj* o) const {
-  if (o->type == vpiOperation && o->c == kDelays) {   // a delay list: where its first delay is
+  if (o->type == vpiOperation && o->c == kDelays) {  // a delay list: where its first delay is
     const uint32_t* d = std::get<0>(delaysOf(static_cast<uint32_t>(o->b), static_cast<uint32_t>(o->a)));
     return d[0] == kNone32 ? 0 : s.ast.firstToken(NodeId(s.exprs[d[0]].node));
   }
@@ -153,7 +155,8 @@ Obj* Sim::VpiHost::member(uint32_t sc, const std::string& name) {
   const Scope& scope = s.scopes[sc];
   if (auto it = scope.names.find(s.strings.intern(name).v); it != scope.names.end() && it->second.kind == Entity::Scope)
     if (const uint32_t c = it->second.id; !(s.hideUnnamedGen && s.scopes[c].unnamedGen)) return scopeHandle(c);
-  if (index.empty() && scope.names.find(s.strings.intern(base).v) == scope.names.end()) {   // an array of instances by its name
+  if (index.empty() &&
+      scope.names.find(s.strings.intern(base).v) == scope.names.end()) {  // an array of instances by its name
     for (uint32_t c : scope.children) {
       const Scope& child = s.scopes[c];
       if (child.kind != ScopeKind::Module || !child.arrayCount || child.arrayPos != 0) continue;
@@ -168,7 +171,7 @@ Obj* Sim::VpiHost::member(uint32_t sc, const std::string& name) {
       for (size_t i = 0; i < pit->second.size(); ++i)
         if (pit->second[i].name.v && pit->second[i].name.v == sym.v) return make(vpiPort, sc, i);
   auto it = s.scopes[sc].names.find(sym.v);
-  if (it == s.scopes[sc].names.end()) {   // a primitive instance, an array of them, one of its elements
+  if (it == s.scopes[sc].names.end()) {  // a primitive instance, an array of them, one of its elements
     std::vector<Obj*> prims;
     iterateScope(vpiPrimitive, sc, prims);
     for (Obj* p : prims) {
@@ -191,18 +194,16 @@ Obj* Sim::VpiHost::member(uint32_t sc, const std::string& name) {
       if (index.size() != nd + 1 || o.kind == ObjKind::Real || o.kind == ObjKind::Event) return nullptr;
       int64_t off = o.range.offset(index[nd]);
       if (off < 0) return nullptr;
-      return make(o.kind == ObjKind::Net ? vpiNetBit : vpiRegBit, id, static_cast<uint64_t>(off) + 1, nd ? elem + 1 : 0);
+      return make(o.kind == ObjKind::Net ? vpiNetBit : vpiRegBit, id, static_cast<uint64_t>(off) + 1,
+                  nd ? elem + 1 : 0);
     }
     case Entity::Param:
       if (!index.empty()) return nullptr;
       return make(s.params[e.id].specparam ? vpiSpecParam : vpiParameter, e.id);
-    case Entity::Scope:
-      return index.empty() ? scopeHandle(e.id) : nullptr;
+    case Entity::Scope: return index.empty() ? scopeHandle(e.id) : nullptr;
     case Entity::Function:
-    case Entity::Task:
-      return index.empty() ? scopeHandle(s.routines[e.id].scope) : nullptr;
-    default:
-      return nullptr;
+    case Entity::Task: return index.empty() ? scopeHandle(s.routines[e.id].scope) : nullptr;
+    default: return nullptr;
   }
 }
 
@@ -219,9 +220,12 @@ Obj* Sim::VpiHost::byPath(const std::string& path) {
       while (i < path.size() && path[i] != ' ') ++i;
       continue;
     }
-    if (path[i] == '[') ++depth;
-    else if (path[i] == ']') --depth;
-    else if (path[i] == '.' && depth == 0) dot = i;
+    if (path[i] == '[')
+      ++depth;
+    else if (path[i] == ']')
+      --depth;
+    else if (path[i] == '.' && depth == 0)
+      dot = i;
   }
   if (dot == std::string::npos) {
     for (uint32_t t : s.topScopes)
@@ -244,7 +248,10 @@ Obj* Sim::VpiHost::frameHandle(const std::shared_ptr<dig::Frame>& frame) {
 std::shared_ptr<dig::Frame> Sim::VpiHost::activeFrame() const {
   const auto* list = runningFrames();
   if (!list || list->empty()) return nullptr;
-  return inScope(callStack.empty() ? s.curScope : sites[callStack.back()].scope, s.routines[list->back()->routine].scope) ? list->back() : nullptr;
+  return inScope(callStack.empty() ? s.curScope : sites[callStack.back()].scope,
+                 s.routines[list->back()->routine].scope)
+             ? list->back()
+             : nullptr;
 }
 
 bool Sim::VpiHost::inScope(uint32_t sc, uint32_t outer) const {
@@ -265,7 +272,8 @@ Obj* Sim::VpiHost::ofFrame(Obj* frame, Obj* o) {
 }
 
 bool Sim::VpiHost::frameFreed(const Obj* o) {
-  return o->frame && o->frame->freed && !fail("VPI-HANDLE", "the frame this variable belongs to was freed (IEEE 1364-2005 26.6.20)");
+  return o->frame && o->frame->freed &&
+         !fail("VPI-HANDLE", "the frame this variable belongs to was freed (IEEE 1364-2005 26.6.20)");
 }
 
 Obj* Sim::VpiHost::frameRelation(int32_t type, Obj* o) {
@@ -273,12 +281,14 @@ Obj* Sim::VpiHost::frameRelation(int32_t type, Obj* o) {
     case vpiScope:
     case vpiTaskFunc: return scopeHandle(frameScope(o));
     case vpiModule: return scopeHandle(moduleOf(frameScope(o)));
-    case vpiParent:   // the activation it was called from; none: not from an automatic one
+    case vpiParent:  // the activation it was called from; none: not from an automatic one
       return frames_[o->a]->caller ? frameHandle(frames_[o->a]->caller) : nullptr;
-    case vpiStmt:   // the statement being executed is the one that calls the application
+    case vpiStmt:  // the statement being executed is the one that calls the application
       if (frames_[o->a] == activeFrame()) return handle(vpiSysTfCall, nullptr);
       return failObj("VPI-REL", "vpi_handle: only the active frame has a statement (IEEE 1364-2005 26.6.20)");
-    default: return failObj("VPI-REL", "vpi_handle: a frame has no relationship " + std::to_string(type) + " (IEEE 1364-2005 26.6.20)");
+    default:
+      return failObj("VPI-REL",
+                     "vpi_handle: a frame has no relationship " + std::to_string(type) + " (IEEE 1364-2005 26.6.20)");
   }
 }
 
@@ -294,14 +304,16 @@ Obj* Sim::VpiHost::handleByName(const std::string& name, Obj* scope) {
   if (Obj* o = byPath(s.scopes[scope->a].path + "." + name)) return o;
   if (name.find('.') != std::string::npos)
     if (Obj* o = byPath(name)) return o;
-  return failObj("VPI-NAME", "vpi_handle_by_name: no object is named `" + name + "` from `" + s.scopes[scope->a].path + "`");
+  return failObj("VPI-NAME",
+                 "vpi_handle_by_name: no object is named `" + name + "` from `" + s.scopes[scope->a].path + "`");
 }
 
 std::vector<uint32_t> Sim::VpiHost::arrayElements(uint32_t first) const {
   std::vector<uint32_t> r;
   const Scope& f = s.scopes[first];
   for (uint32_t c : s.scopes[f.parent].children)
-    if (s.scopes[c].kind == ScopeKind::Module && s.scopes[c].instanceOf == f.instanceOf && s.scopes[c].arrayCount) r.push_back(c);
+    if (s.scopes[c].kind == ScopeKind::Module && s.scopes[c].instanceOf == f.instanceOf && s.scopes[c].arrayCount)
+      r.push_back(c);
   return r;
 }
 
@@ -338,19 +350,23 @@ Obj* Sim::VpiHost::handleByIndex(Obj* o, int32_t index) {
     if (!ob.dims.empty()) {
       uint32_t elem = 0;
       int64_t idx[1] = {i};
-      if (ob.dims.size() != 1 || !elemOf(id, idx, elem)) return failObj("VPI-INDEX", "vpi_handle_by_index: `" + objName(id) + "` has no element " + std::to_string(index));
+      if (ob.dims.size() != 1 || !elemOf(id, idx, elem))
+        return failObj("VPI-INDEX",
+                       "vpi_handle_by_index: `" + objName(id) + "` has no element " + std::to_string(index));
       return elemHandle(id, elem);
     }
-    if (ob.kind == ObjKind::Real || ob.kind == ObjKind::Event) return failObj("VPI-INDEX", "vpi_handle_by_index: a real or an event has no bits");
+    if (ob.kind == ObjKind::Real || ob.kind == ObjKind::Event)
+      return failObj("VPI-INDEX", "vpi_handle_by_index: a real or an event has no bits");
     int64_t off = ob.range.offset(i);
     if (off < 0) return failObj("VPI-INDEX", "vpi_handle_by_index: no bit " + std::to_string(index));
     return make(ob.kind == ObjKind::Net ? vpiNetBit : vpiRegBit, id, static_cast<uint64_t>(off) + 1, 0);
   }
-  if (isObject(o) && o->c && !o->b) {   // a bit of an array element
+  if (isObject(o) && o->c && !o->b) {  // a bit of an array element
     uint32_t id = static_cast<uint32_t>(o->a);
     const Object& ob = s.objects[id];
     int64_t off = ob.range.offset(i);
-    if (off < 0 || ob.kind == ObjKind::Real) return failObj("VPI-INDEX", "vpi_handle_by_index: no bit " + std::to_string(index));
+    if (off < 0 || ob.kind == ObjKind::Real)
+      return failObj("VPI-INDEX", "vpi_handle_by_index: no bit " + std::to_string(index));
     return make(ob.kind == ObjKind::Net ? vpiNetBit : vpiRegBit, id, static_cast<uint64_t>(off) + 1, o->c);
   }
   if (o->type == vpiPort) {

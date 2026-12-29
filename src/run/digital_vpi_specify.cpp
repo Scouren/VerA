@@ -12,9 +12,12 @@ Sim::VpiHost::PathShape Sim::VpiHost::pathShape(uint32_t node) const {
       case NodeKind::PathTerms: terms.push_back(c); break;
       case NodeKind::Modifier: {
         TK m = s.tokKind(s.ast.mainToken(NodeId(c)));
-        if (m == TK::KwPosedge) r.edge = vpiPosedge;
-        else if (m == TK::KwNegedge) r.edge = vpiNegedge;
-        else (terms.size() < 2 ? r.polarity : r.dataPolarity) = m == TK::Minus ? vpiNegative : vpiPositive;
+        if (m == TK::KwPosedge)
+          r.edge = vpiPosedge;
+        else if (m == TK::KwNegedge)
+          r.edge = vpiNegedge;
+        else
+          (terms.size() < 2 ? r.polarity : r.dataPolarity) = m == TK::Minus ? vpiNegative : vpiPositive;
         break;
       }
       case NodeKind::Delay: break;
@@ -52,7 +55,7 @@ Sim::VpiHost::TchkShape Sim::VpiHost::tchkShape(const TimingCheckRt& t) const {
   r.limits = kind == vpiSetupHold || kind == vpiRecrem || kind == vpiFullskew || kind == vpiNoChange ? 2 : 1;
   if (!args.empty()) r.ref = args[0];
   if (events == 2 && args.size() > 1) r.data = args[1];
-  if (kind == vpiSetup) std::swap(r.ref, r.data);   // $setup(data, reference, ...)
+  if (kind == vpiSetup) std::swap(r.ref, r.data);  // $setup(data, reference, ...)
   size_t at = static_cast<size_t>(events + r.limits + (kind == vpiWidth ? 1 : 0));
   if (at < args.size() && s.kind(args[at]) != NodeKind::EmptyArg) r.notifier = args[at];
   return r;
@@ -93,19 +96,32 @@ uint64_t Sim::VpiHost::limitOf(const TimingCheckRt& t, int i) const {
 }
 
 Obj* Sim::VpiHost::handleMulti(int32_t type, Obj* a, Obj* b) {
-  if (type != vpiInterModPath) return failObj("VPI-REL", "vpi_handle_multi: no relationship " + std::to_string(type) + " here (only vpiInterModPath)");
+  if (type != vpiInterModPath)
+    return failObj("VPI-REL",
+                   "vpi_handle_multi: no relationship " + std::to_string(type) + " here (only vpiInterModPath)");
   if (a->type != vpiPort || b->type != vpiPort)
-    return failObj("VPI-ARG", "vpi_handle_multi(vpiInterModPath): the handles are an output port and an input port (Verilog-AMS 12.22)");
+    return failObj(
+        "VPI-ARG",
+        "vpi_handle_multi(vpiInterModPath): the handles are an output port and an input port (Verilog-AMS 12.22)");
   if (get(vpiDirection, a) != vpiOutput || get(vpiDirection, b) != vpiInput)
-    return failObj("VPI-ARG", "vpi_handle_multi(vpiInterModPath): the first port is an output, the second an input (Verilog-AMS 12.22)");
-  if (get(vpiSize, a) != get(vpiSize, b)) return failObj("VPI-ARG", "vpi_handle_multi(vpiInterModPath): the ports are of the same size (Verilog-AMS 12.22)");
+    return failObj(
+        "VPI-ARG",
+        "vpi_handle_multi(vpiInterModPath): the first port is an output, the second an input (Verilog-AMS 12.22)");
+  if (get(vpiSize, a) != get(vpiSize, b))
+    return failObj("VPI-ARG", "vpi_handle_multi(vpiInterModPath): the ports are of the same size (Verilog-AMS 12.22)");
   Obj* ha = handle(vpiHighConn, a);
   Obj* hb = handle(vpiHighConn, b);
-  if (a->a == b->a || !ha || !hb || !isObject(ha) || !isObject(hb) || s.rep(static_cast<uint32_t>(ha->a)) != s.rep(static_cast<uint32_t>(hb->a)))
-    return failObj("VPI-PATH", "vpi_handle_multi(vpiInterModPath): no net joins these ports of two instances, so there is no inter-module path between them");
+  if (a->a == b->a || !ha || !hb || !isObject(ha) || !isObject(hb) ||
+      s.rep(static_cast<uint32_t>(ha->a)) != s.rep(static_cast<uint32_t>(hb->a)))
+    return failObj("VPI-PATH",
+                   "vpi_handle_multi(vpiInterModPath): no net joins these ports of two instances, so there is no "
+                   "inter-module path between them");
   for (uint32_t i = 0; i < interMods.size(); ++i)
-    if (interMods[i].outScope == a->a && interMods[i].outPort == a->b && interMods[i].inScope == b->a && interMods[i].inPort == b->b) return make(vpiInterModPath, i);
-  interMods.push_back(InterMod{static_cast<uint32_t>(a->a), static_cast<uint32_t>(a->b), static_cast<uint32_t>(b->a), static_cast<uint32_t>(b->b)});
+    if (interMods[i].outScope == a->a && interMods[i].outPort == a->b && interMods[i].inScope == b->a &&
+        interMods[i].inPort == b->b)
+      return make(vpiInterModPath, i);
+  interMods.push_back(InterMod{static_cast<uint32_t>(a->a), static_cast<uint32_t>(a->b), static_cast<uint32_t>(b->a),
+                               static_cast<uint32_t>(b->b)});
   return make(vpiInterModPath, interMods.size() - 1);
 }
 
@@ -117,11 +133,15 @@ Obj* Sim::VpiHost::delayExpr(uint32_t scope, uint32_t node) {
 }
 
 bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
-  if (ref->type == vpiIODecl && ref->c == kModIo) {   // 26.6.4: of a module: a = its scope, b = the declaration
+  if (ref->type == vpiIODecl && ref->c == kModIo) {  // 26.6.4: of a module: a = its scope, b = the declaration
     const Object& ob = s.objects[ref->b];
     if (type == vpiExpr) return out = objHandle(static_cast<uint32_t>(ref->b)), true;
     if (type == vpiModule || type == vpiScope) return out = scopeHandle(static_cast<uint32_t>(ref->a)), true;
-    if (type == vpiLeftRange || type == vpiRightRange) return out = ob.hasRange ? constHandle(LogicVec::fromInt(32, type == vpiLeftRange ? ob.range.left : ob.range.right), true) : nullptr, true;
+    if (type == vpiLeftRange || type == vpiRightRange)
+      return out = ob.hasRange
+                       ? constHandle(LogicVec::fromInt(32, type == vpiLeftRange ? ob.range.left : ob.range.right), true)
+                       : nullptr,
+             true;
     return out = failObj("VPI-REL", "vpi_handle: an IO declaration has no relationship " + std::to_string(type)), true;
   }
   switch (ref->type) {
@@ -132,7 +152,11 @@ bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
       if (type == vpiModule) return out = scopeHandle(moduleOf(static_cast<uint32_t>(ref->a))), true;
       if (type == vpiLeftRange || type == vpiRightRange) {
         const Object& ob = s.objects[r->ports[ref->b]];
-        return out = ob.hasRange ? constHandle(LogicVec::fromInt(32, type == vpiLeftRange ? ob.range.left : ob.range.right), true) : nullptr, true;
+        return out =
+                   ob.hasRange
+                       ? constHandle(LogicVec::fromInt(32, type == vpiLeftRange ? ob.range.left : ob.range.right), true)
+                       : nullptr,
+               true;
       }
       return false;
     }
@@ -140,10 +164,12 @@ bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
       const PathRt& p = s.paths[ref->a];
       if (type == vpiModule || type == vpiScope) return out = scopeHandle(moduleOf(p.scope)), true;
       if (type == vpiCondition) return out = p.condNode ? nodeExpr(p.scope, p.condNode) : nullptr, true;
-      if (type == vpiModDataPathIn) return out = pathShape(p.node).data ? make(vpiPathTerm, ref->a, 0, 3) : nullptr, true;
-      if (type == vpiDelay) {   // the delay as written: its first value (Table 14-3 orders the rest)
+      if (type == vpiModDataPathIn)
+        return out = pathShape(p.node).data ? make(vpiPathTerm, ref->a, 0, 3) : nullptr, true;
+      if (type == vpiDelay) {  // the delay as written: its first value (Table 14-3 orders the rest)
         std::span<const uint32_t> list = s.ast.list(NodeId(p.delayNode));
-        if (list.size() > 1) return out = make(vpiOperation, p.delayNode, p.scope, kPathDelays), true;   // 26.3.4: a vpiListOp
+        if (list.size() > 1)
+          return out = make(vpiOperation, p.delayNode, p.scope, kPathDelays), true;  // 26.3.4: a vpiListOp
         return out = list.empty() ? nullptr : delayExpr(p.scope, list[0]), true;
       }
       return false;
@@ -166,7 +192,7 @@ bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
       if (type == vpiModule || type == vpiScope) return out = scopeHandle(moduleOf(t.scope)), true;
       if (type == vpiTchkRefTerm) return out = make(vpiTchkTerm, ref->a, 1), true;
       if (type == vpiTchkDataTerm) return out = sh.data ? make(vpiTchkTerm, ref->a, 2) : nullptr, true;
-      if (type == vpiDelay) {   // the limits as written (26.3.4)
+      if (type == vpiDelay) {  // the limits as written (26.3.4)
         std::vector<uint32_t> l = tchkLimits(t);
         if (l.size() > 1) return out = make(vpiOperation, ref->a, t.scope, kCheckLimits), true;
         return out = l.empty() ? nullptr : delayExpr(t.scope, l[0]), true;
@@ -178,7 +204,7 @@ bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
       const TimingCheckRt& t = s.timingChecks[ref->a];
       if (type == vpiTchk) return out = make(vpiTchk, ref->a), true;
       if (type == vpiModule) return out = scopeHandle(moduleOf(t.scope)), true;
-      if (type == vpiCondition) {   // what follows `&&&`
+      if (type == vpiCondition) {  // what follows `&&&`
         TchkShape sh = tchkShape(t);
         const uint32_t ev = ref->b == 1 ? sh.ref : sh.data;
         uint32_t cond = 0;
@@ -202,7 +228,8 @@ bool Sim::VpiHost::specifyHandle(int32_t type, Obj* ref, Obj*& out) {
 bool Sim::VpiHost::specifyIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
   if (type == vpiIODecl && ref->type == vpiModule) {
     for (uint32_t i = 0; i < s.objects.size(); ++i)
-      if (s.objects[i].scope == ref->a && s.objects[i].portDecl && s.objects[i].dir != PortDir::None) out.push_back(make(vpiIODecl, ref->a, i, kModIo));
+      if (s.objects[i].scope == ref->a && s.objects[i].portDecl && s.objects[i].dir != PortDir::None)
+        out.push_back(make(vpiIODecl, ref->a, i, kModIo));
     return true;
   }
   if (type == vpiIODecl && (ref->type == vpiTask || ref->type == vpiFunction)) {
@@ -210,19 +237,23 @@ bool Sim::VpiHost::specifyIterate(int32_t type, Obj* ref, std::vector<Obj*>& out
       for (uint32_t i = 0; i < r->ports.size(); ++i) out.push_back(make(vpiIODecl, ref->a, i));
     return true;
   }
-  if (ref->type == vpiTchk && type == vpiExpr) {   // 26.6.17 b: the arguments, the events as timing check terms
+  if (ref->type == vpiTchk && type == vpiExpr) {  // 26.6.17 b: the arguments, the events as timing check terms
     const TimingCheckRt& t = s.timingChecks[ref->a];
     TchkShape sh = tchkShape(t);
     for (uint32_t c : s.ast.list(NodeId(t.node))) {
       uint32_t a = s.unwrap(c);
       if (s.kind(a) == NodeKind::EmptyArg) continue;
-      if (a == sh.ref) out.push_back(make(vpiTchkTerm, ref->a, 1));
-      else if (a == sh.data) out.push_back(make(vpiTchkTerm, ref->a, 2));
-      else if (Obj* e = nodeExpr(t.scope, a)) out.push_back(e);
+      if (a == sh.ref)
+        out.push_back(make(vpiTchkTerm, ref->a, 1));
+      else if (a == sh.data)
+        out.push_back(make(vpiTchkTerm, ref->a, 2));
+      else if (Obj* e = nodeExpr(t.scope, a))
+        out.push_back(e);
     }
     return true;
   }
-  if (ref->type != vpiModPath || (type != vpiModPathIn && type != vpiModPathOut && type != vpiModDataPathIn)) return false;
+  if (ref->type != vpiModPath || (type != vpiModPathIn && type != vpiModPathOut && type != vpiModDataPathIn))
+    return false;
   PathShape sh = pathShape(s.paths[ref->a].node);
   if (type == vpiModDataPathIn) {
     if (sh.data) out.push_back(make(vpiPathTerm, ref->a, 0, 3));
@@ -240,9 +271,13 @@ bool Sim::VpiHost::specifyGet(int32_t prop, Obj* o, int32_t& out) {
       const Object& ob = s.objects[r ? r->ports[o->b] : o->b];
       PortDir d = r ? r->portDirs[o->b] : ob.dir;
       switch (prop) {
-        case vpiDirection: return out = d == PortDir::Output ? vpiOutput : d == PortDir::Inout ? vpiInout : vpiInput, true;
+        case vpiDirection:
+          return out = d == PortDir::Output ? vpiOutput : d == PortDir::Inout ? vpiInout : vpiInput, true;
         case vpiSize: return out = static_cast<int32_t>(ob.width), true;
-        case vpiSigned: return out = ob.isSigned || ob.kind == ObjKind::Real || (ob.kind == ObjKind::Var && ob.var == VarType::Integer), true;
+        case vpiSigned:
+          return out =
+                     ob.isSigned || ob.kind == ObjKind::Real || (ob.kind == ObjKind::Var && ob.var == VarType::Integer),
+                 true;
         case vpiScalar: return out = ob.width == 1, true;
         case vpiVector: return out = ob.width > 1, true;
         default: return false;
@@ -280,12 +315,13 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
   int per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
   if (o->type == vpiModPath) {
     if (k != 1 && k != 2 && k != 3 && k != 6 && k != 12) {
-      fail("VPI-DELAY", std::string(routine) + ": a module path has 1, 2, 3, 6 or 12 delays (Verilog-AMS 12.11, 12.29)");
+      fail("VPI-DELAY",
+           std::string(routine) + ": a module path has 1, 2, 3, 6 or 12 delays (Verilog-AMS 12.11, 12.29)");
       return true;
     }
     PathRt& p = s.paths[o->a];
     if (!put) {
-      uint64_t low[12], typical[12], high[12];   // as written, in the order of Table 14-3
+      uint64_t low[12], typical[12], high[12];  // as written, in the order of Table 14-3
       {
         std::vector<uint64_t> a, b, c;
         for (uint32_t n : s.ast.list(NodeId(p.delayNode))) {
@@ -298,7 +334,7 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
       }
       for (int i = 0; i < k; ++i)
         for (int j = 0; j < per; ++j) {
-          int which = d->pulsere_flag ? j / (d->mtm_flag ? 3 : 1) : 0;   // 0 delay, 1 reject, 2 error
+          int which = d->pulsere_flag ? j / (d->mtm_flag ? 3 : 1) : 0;  // 0 delay, 1 reject, 2 error
           uint64_t ticks = p.delay[i];
           const Mtm m = mtmOf(o, i, Mtm::of({low[i], typical[i], high[i]}, ticks));
           if (d->mtm_flag) ticks = j % 3 == 0 ? m.min : j % 3 == 1 ? m.typ : m.max;
@@ -315,15 +351,19 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
       const size_t at = static_cast<size_t>(i);
       v[at] = putTicks(d, static_cast<size_t>(i * per + typ), p.scope, p.delay[i]);
       if (d->pulsere_flag) {
-        rej[at] = putTicks(d, static_cast<size_t>(i * per + stride + typ), p.scope, p.limits.empty() ? p.delay[i] : p.limits[at]);
-        errl[at] = putTicks(d, static_cast<size_t>(i * per + 2 * stride + typ), p.scope, p.limits.empty() ? p.delay[i] : p.limits[12 + at]);
+        rej[at] = putTicks(d, static_cast<size_t>(i * per + stride + typ), p.scope,
+                           p.limits.empty() ? p.delay[i] : p.limits[at]);
+        errl[at] = putTicks(d, static_cast<size_t>(i * per + 2 * stride + typ), p.scope,
+                            p.limits.empty() ? p.delay[i] : p.limits[12 + at]);
       }
     }
     uint64_t d12[12], r12[12], e12[12];
     s.spreadDelays(v, d12);
     if (d->mtm_flag) {
       std::vector<uint64_t> lo(v.size()), hi(v.size());
-      for (int i = 0; i < k; ++i) lo[static_cast<size_t>(i)] = putTicks(d, static_cast<size_t>(i * per), p.scope, p.delay[i]), hi[static_cast<size_t>(i)] = putTicks(d, static_cast<size_t>(i * per + 2), p.scope, p.delay[i]);
+      for (int i = 0; i < k; ++i)
+        lo[static_cast<size_t>(i)] = putTicks(d, static_cast<size_t>(i * per), p.scope, p.delay[i]),
+        hi[static_cast<size_t>(i)] = putTicks(d, static_cast<size_t>(i * per + 2), p.scope, p.delay[i]);
       uint64_t lo12[12], hi12[12];
       s.spreadDelays(lo, lo12), s.spreadDelays(hi, hi12);
       for (int i = 0; i < 12; ++i) putMtm_[{o->type, o->a, i}] = {lo12[i], d12[i], hi12[i]};
@@ -336,7 +376,7 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
     }
     for (uint32_t q : pathGroup(static_cast<uint32_t>(o->a))) {
       PathRt& pq = s.paths[q];
-      if (!d->pulsere_flag && pq.limits.empty()) {   // 27.30: the pulse limits stay what they were: the old delays
+      if (!d->pulsere_flag && pq.limits.empty()) {  // 27.30: the pulse limits stay what they were: the old delays
         pq.limits.assign(pq.delay, pq.delay + 12);
         pq.limits.insert(pq.limits.end(), pq.delay, pq.delay + 12);
       }
@@ -348,7 +388,7 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
     }
     return true;
   }
-  if (o->type == vpiInterModPath) {   // 2 or 3 delays (12.11, 12.29)
+  if (o->type == vpiInterModPath) {  // 2 or 3 delays (12.11, 12.29)
     if (k != 2 && k != 3) {
       fail("VPI-DELAY", std::string(routine) + ": an inter-module path has 2 or 3 delays (Verilog-AMS 12.11, 12.29)");
       return true;
@@ -370,11 +410,12 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
     uint32_t from = s.modulePorts[im.outScope][im.outPort].obj, to = s.modulePorts[im.inScope][im.inPort].obj;
     if (from != kNone32 && to != kNone32)
       for (ContAssign& a : s.assigns)
-        if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 && s.rep(s.lvals[a.lval].obj) == s.rep(to))
+        if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 &&
+            s.rep(s.lvals[a.lval].obj) == s.rep(to))
           s.spreadDelays({im.delay[0], im.delay[1], im.delay[2]}, s.loadDelay(a, from, 0, 0).ticks);
     return true;
   }
-  if (o->type == vpiPort || o->type == vpiPortBit) {   // 26.6.5: the delay of a module's input port (mipd)
+  if (o->type == vpiPort || o->type == vpiPortBit) {  // 26.6.5: the delay of a module's input port (mipd)
     const uint32_t sc = static_cast<uint32_t>(o->a), port = static_cast<uint32_t>(o->b);
     const uint32_t obj = s.modulePorts[sc][port].obj;
     if (k < 1 || k > 3) {
@@ -385,10 +426,13 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
       fail("VPI-DELAY", std::string(routine) + ": only an input or inout port has a delay (IEEE 1364-2005 26.6.5)");
       return true;
     }
-    const uint32_t lo = o->type == vpiPortBit ? static_cast<uint32_t>(o->c - 1) : 0, width = o->type == vpiPortBit ? 1 : 0;
+    const uint32_t lo = o->type == vpiPortBit ? static_cast<uint32_t>(o->c - 1) : 0,
+                   width = o->type == vpiPortBit ? 1 : 0;
     ContAssign* into = nullptr;
     for (ContAssign& a : s.assigns)
-      if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 && s.rep(s.lvals[a.lval].obj) == s.rep(obj) && s.moduleOfScope(s.objects[s.lvals[a.lval].obj].scope) == sc) into = &a;
+      if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 &&
+          s.rep(s.lvals[a.lval].obj) == s.rep(obj) && s.moduleOfScope(s.objects[s.lvals[a.lval].obj].scope) == sc)
+        into = &a;
     if (!into) {
       fail("VPI-DELAY", std::string(routine) + ": nothing is connected to the port, so it has no delay");
       return true;
@@ -402,7 +446,8 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
     }
     const int typ = d->mtm_flag ? 1 : 0;
     std::vector<uint64_t> v;
-    for (int i = 0; i < k; ++i) v.push_back(putTicks(d, static_cast<size_t>(i * per + typ), sc, have ? have->ticks[i] : 0));
+    for (int i = 0; i < k; ++i)
+      v.push_back(putTicks(d, static_cast<size_t>(i * per + typ), sc, have ? have->ticks[i] : 0));
     s.spreadDelays(v, s.loadDelay(*into, kNone32, lo, width).ticks);
     return true;
   }
@@ -410,12 +455,18 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
     TimingCheckRt& t = s.timingChecks[o->a];
     TchkShape sh = tchkShape(t);
     if (k != sh.limits) {
-      fail("VPI-DELAY", std::string(routine) + ": this timing check has " + std::to_string(sh.limits) + " limit" + (sh.limits == 1 ? "" : "s") + " (Verilog-AMS 12.11, 12.29)");
+      fail("VPI-DELAY", std::string(routine) + ": this timing check has " + std::to_string(sh.limits) + " limit" +
+                            (sh.limits == 1 ? "" : "s") + " (Verilog-AMS 12.11, 12.29)");
       return true;
     }
     if (!put) {
       const std::vector<uint32_t> nodes = tchkLimits(t);
-      for (int i = 0; i < k; ++i) setDelay(d, i, mtmOf(o, i, written(t.scope, static_cast<size_t>(i) < nodes.size() ? nodes[static_cast<size_t>(i)] : 0, limitOf(t, i))), t.scope);
+      for (int i = 0; i < k; ++i)
+        setDelay(d, i,
+                 mtmOf(o, i,
+                       written(t.scope, static_cast<size_t>(i) < nodes.size() ? nodes[static_cast<size_t>(i)] : 0,
+                               limitOf(t, i))),
+                 t.scope);
       return true;
     }
     sim::TimingCheckSpec sp = t.check.spec();
@@ -423,9 +474,12 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
     for (int i = 0; i < k; ++i) {
       uint64_t ticks = putTicks(d, static_cast<size_t>(i * per + typ), t.scope, limitOf(t, i));
       notePut(o, i, d, t.scope, ticks, limitOf(t, i));
-      if (tchkType(t) == vpiWidth) sp.limit = ticks;
-      else if (tchkType(t) == vpiNoChange) (i == 0 ? sp.startOffset : sp.limit2) = ticks;
-      else (i == 0 ? sp.limit : sp.limit2) = ticks;
+      if (tchkType(t) == vpiWidth)
+        sp.limit = ticks;
+      else if (tchkType(t) == vpiNoChange)
+        (i == 0 ? sp.startOffset : sp.limit2) = ticks;
+      else
+        (i == 0 ? sp.limit : sp.limit2) = ticks;
     }
     t.check = sim::TimingCheck(sp);
     return true;
@@ -461,10 +515,10 @@ void Sim::VpiHost::specifyTerms(int32_t type, uint32_t id, std::vector<Obj*>& ou
 
 int32_t Sim::VpiHost::tchkType(const TimingCheckRt& t) const {
   std::string_view name = s.tokText(s.ast.mainToken(NodeId(t.node)));
-  static const std::pair<std::string_view, int32_t> kinds[] = {{"$setup", vpiSetup}, {"$hold", vpiHold}, {"$period", vpiPeriod}, {"$width", vpiWidth},
-                                                              {"$skew", vpiSkew}, {"$recovery", vpiRecovery}, {"$nochange", vpiNoChange},
-                                                              {"$setuphold", vpiSetupHold}, {"$fullskew", vpiFullskew}, {"$recrem", vpiRecrem},
-                                                              {"$removal", vpiRemoval}, {"$timeskew", vpiTimeskew}};
+  static const std::pair<std::string_view, int32_t> kinds[] = {
+      {"$setup", vpiSetup},       {"$hold", vpiHold},         {"$period", vpiPeriod},     {"$width", vpiWidth},
+      {"$skew", vpiSkew},         {"$recovery", vpiRecovery}, {"$nochange", vpiNoChange}, {"$setuphold", vpiSetupHold},
+      {"$fullskew", vpiFullskew}, {"$recrem", vpiRecrem},     {"$removal", vpiRemoval},   {"$timeskew", vpiTimeskew}};
   for (const auto& [n, k] : kinds)
     if (n == name) return k;
   return vpiSetup;

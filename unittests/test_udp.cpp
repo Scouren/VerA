@@ -32,7 +32,9 @@ bool takesEdge(const std::string& field, char f, char t) {
     default: return field[0] == '*';
   }
 }
-bool isEdge(const std::string& field) { return field.size() > 1 || std::string("rfpn*").contains(field[0]); }
+bool isEdge(const std::string& field) {
+  return field.size() > 1 || std::string("rfpn*").contains(field[0]);
+}
 
 struct Written {
   std::vector<std::string> fields;
@@ -49,11 +51,15 @@ struct Written {
   }
   bool matches(const std::string& in, char st, int changed, char from) const {
     for (size_t i = 0; i < fields.size(); ++i)
-      if (isEdge(fields[i]) ? static_cast<int>(i) != changed || !takesEdge(fields[i], from, in[i]) : !takes(fields[i][0], in[i])) return false;
+      if (isEdge(fields[i]) ? static_cast<int>(i) != changed || !takesEdge(fields[i], from, in[i])
+                            : !takes(fields[i][0], in[i]))
+        return false;
     return takes(state, st);
   }
 };
-Bit bitOf(char c) { return c == '0' ? Bit::Zero : c == '1' ? Bit::One : Bit::X; }
+Bit bitOf(char c) {
+  return c == '0' ? Bit::Zero : c == '1' ? Bit::One : Bit::X;
+}
 
 struct Case {
   uint32_t inputs;
@@ -61,7 +67,7 @@ struct Case {
   std::vector<Written> rows;
   // The output for `in`: 0 if no entry matches, '!' if two that match disagree.
   char output(const std::string& in, char state, int changed, char from) const {
-    for (const bool edges : {false, true}) {   // level entries first (8.8)
+    for (const bool edges : {false, true}) {  // level entries first (8.8)
       char found = 0;
       for (const Written& r : rows) {
         if ((r.edge() >= 0) != edges || !r.matches(in, state, changed, from)) continue;
@@ -75,7 +81,9 @@ struct Case {
   }
 };
 Case randomCase(std::mt19937& rng) {
-  auto pick = [&](const std::string& of) { return of[rng() % of.size()]; };
+  auto pick = [&](const std::string& of) {
+    return of[rng() % of.size()];
+  };
   Case c{1 + static_cast<uint32_t>(rng() % 4), rng() % 2 != 0, {}};
   const size_t rows = 1 + (rng() % 8 ? rng() % (rng() % 4 ? 8 : 150) : 700);
   const char usual = pick("01x");
@@ -83,7 +91,9 @@ Case randomCase(std::mt19937& rng) {
     Written r;
     const uint32_t edgeAt = c.sequential && rng() % 2 ? static_cast<uint32_t>(rng() % c.inputs) : c.inputs;
     for (uint32_t k = 0; k < c.inputs; ++k)
-      r.fields.push_back(k != edgeAt ? std::string(1, pick("0011x?b")) : rng() % 2 ? std::string(1, pick("rfpn*")) : std::string{'(', pick("01x?b"), pick("01x?b"), ')'});
+      r.fields.push_back(k != edgeAt ? std::string(1, pick("0011x?b"))
+                         : rng() % 2 ? std::string(1, pick("rfpn*"))
+                                     : std::string{'(', pick("01x?b"), pick("01x?b"), ')'});
     if (c.sequential) r.state = pick("01x??b");
     r.out = rng() % 6 ? usual : pick(c.sequential ? "01x-" : "01x");
     c.rows.push_back(std::move(r));
@@ -139,6 +149,6 @@ TEST(UdpTable_names_the_first_conflict) {
   size_t bad = 0;
   std::vector<std::string> rows{"(01)0:?:0", "11:?:1", "r?:0:1", "f1:?:-", "?1:0:0"};
   const std::string why = t.build(2, true, rows, bad);
-  CHECK_EQ(bad, size_t(2));   // `r?:0:1` against entry 1, before `?1:0:0` against entry 2
+  CHECK_EQ(bad, size_t(2));  // `r?:0:1` against entry 1, before `?1:0:0` against entry 2
   CHECK(why.find("entry 1") != std::string::npos);
 }

@@ -26,7 +26,7 @@ uint32_t Elaborator::newScope(ScopeKind kind, Symbol name, uint32_t parent, uint
     s.timePrec = p.timePrec;
     s.path = p.path.empty() ? std::string(symText(name)) : p.path + "." + std::string(symText(name));
     scopes[parent].children.push_back(id);
-    if (kind == ScopeKind::GenBlock && p.config != kNone32) {   // a configuration's names go through generate blocks
+    if (kind == ScopeKind::GenBlock && p.config != kNone32) {  // a configuration's names go through generate blocks
       s.config = p.config;
       s.configPath = p.configPath + " " + std::string(symText(name));
       s.configName = p.configName;
@@ -48,9 +48,7 @@ bool Elaborator::declare(uint32_t scope, Symbol name, Entity e, uint32_t tok, co
 void Elaborator::flattenPath(uint32_t node, std::vector<PathComp>& out) const {
   node = unwrap(node);
   switch (kind(node)) {
-    case NodeKind::Ident:
-      out.push_back(PathComp{false, ast.mainToken(NodeId(node)), 0});
-      break;
+    case NodeKind::Ident: out.push_back(PathComp{false, ast.mainToken(NodeId(node)), 0}); break;
     case NodeKind::Member:
       flattenPath(ast.lhs(NodeId(node)), out);
       out.push_back(PathComp{false, ast.mainToken(NodeId(node)), 0});
@@ -59,8 +57,7 @@ void Elaborator::flattenPath(uint32_t node, std::vector<PathComp>& out) const {
       flattenPath(ast.lhs(NodeId(node)), out);
       out.push_back(PathComp{true, 0, ast.rhs(NodeId(node))});
       break;
-    default:
-      break;
+    default: break;
   }
 }
 
@@ -90,7 +87,8 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
   uint32_t fs = kNone32;
   Entity cur;
   size_t i = 1;
-  if (tokKind(comps[0].tok) == TokenKind::SystemIdentifier) {   // `$root.top...` (Verilog-AMS 6.7): from a top-level module only
+  if (tokKind(comps[0].tok) ==
+      TokenKind::SystemIdentifier) {  // `$root.top...` (Verilog-AMS 6.7): from a top-level module only
     if (comps.size() < 2 || comps[1].isIndex) return Entity{};
     Symbol top = tokSym(comps[1].tok);
     for (uint32_t t : topScopes)
@@ -103,19 +101,24 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
     if (hidden(cur) && comps.size() > 1) cur = Entity{};
     // 12.6: the first of several names is a scope's; an object of that name does not end the
     // search. (`net.potential.abstol` stays the net's: only a scope that holds the next name counts.)
-    if (comps.size() > 1 && !comps[1].isIndex && cur.kind != Entity::None && cur.kind != Entity::Scope && cur.kind != Entity::Task && cur.kind != Entity::Function) {
+    if (comps.size() > 1 && !comps[1].isIndex && cur.kind != Entity::None && cur.kind != Entity::Scope &&
+        cur.kind != Entity::Task && cur.kind != Entity::Function) {
       auto holds = [&](Entity e) {
         if (e.kind == Entity::Task || e.kind == Entity::Function) e = Entity{Entity::Scope, routines[e.id].scope};
         Symbol withIndex;
-        return e.kind == Entity::Scope && e.id && !hidden(e) && (scopes[e.id].names.count(tokSym(comps[1].tok).v) || (indexed(1, withIndex) && scopes[e.id].names.count(withIndex.v)));
+        return e.kind == Entity::Scope && e.id && !hidden(e) &&
+               (scopes[e.id].names.count(tokSym(comps[1].tok).v) ||
+                (indexed(1, withIndex) && scopes[e.id].names.count(withIndex.v)));
       };
       Entity outer;
       for (uint32_t s = fs; s != kNone32 && outer.kind == Entity::None && scopes[s].kind != ScopeKind::Module;) {
         s = scopes[s].parent;
-        if (auto it = scopes[s].names.find(first.v); it != scopes[s].names.end() && holds(it->second)) outer = it->second, fs = s;
+        if (auto it = scopes[s].names.find(first.v); it != scopes[s].names.end() && holds(it->second))
+          outer = it->second, fs = s;
       }
       if (outer.kind == Entity::None)
-        if (const Entity up{Entity::Scope, design.upwardScope(scope, first)}; up.id != kNone32 && holds(up)) outer = up, fs = kNone32;
+        if (const Entity up{Entity::Scope, design.upwardScope(scope, first)}; up.id != kNone32 && holds(up))
+          outer = up, fs = kNone32;
       if (outer.kind != Entity::None) cur = outer;
     }
   }
@@ -135,7 +138,8 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
   }
   // A static task or function is a scope: its items have hierarchical names (12.5).
   auto routineScope = [&](Entity& e) {
-    if ((e.kind == Entity::Task || e.kind == Entity::Function) && i < comps.size() && !comps[i].isIndex && !routines[e.id].automatic && routines[e.id].scope != 0)
+    if ((e.kind == Entity::Task || e.kind == Entity::Function) && i < comps.size() && !comps[i].isIndex &&
+        !routines[e.id].automatic && routines[e.id].scope != 0)
       e = Entity{Entity::Scope, routines[e.id].scope};
   };
   routineScope(cur);
@@ -155,7 +159,7 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
     if (it == sc.names.end()) {
       used = i;
       if (foundScope) *foundScope = cur.id;
-      return Entity{};   // the caller reports which component is missing
+      return Entity{};  // the caller reports which component is missing
     }
     fs = cur.id;
     cur = it->second;
@@ -174,7 +178,9 @@ Entity Elaborator::lookupHier(uint32_t scope, uint32_t node, uint32_t* foundScop
   Entity e = resolvePath(scope, comps, used, foundScope);
   if (e.kind == Entity::None && !quiet) {
     size_t at = std::min(used, comps.size() - 1);
-    err(DiagId::DigHierName, node).arg(pathText(scope, node)).arg("`" + std::string(tokText(comps[at].tok)) + "` is not declared there");
+    err(DiagId::DigHierName, node)
+        .arg(pathText(scope, node))
+        .arg("`" + std::string(tokText(comps[at].tok)) + "` is not declared there");
   }
   return e;
 }
@@ -190,8 +196,10 @@ std::string Elaborator::pathText(uint32_t scope, uint32_t node) {
     }
     Value v;
     int64_t i = 0;
-    if (constValue(scope, c.node, v, true) && !v.isReal && lv::toInt64(v.v, true, i)) s += "[" + std::to_string(i) + "]";
-    else s += "[?]";
+    if (constValue(scope, c.node, v, true) && !v.isReal && lv::toInt64(v.v, true, i))
+      s += "[" + std::to_string(i) + "]";
+    else
+      s += "[?]";
   }
   return s;
 }

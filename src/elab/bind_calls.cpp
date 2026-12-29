@@ -48,23 +48,29 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
     uint32_t found = kNone32;
     ent = lookupLexical(scope, tokSym(nameTok), &found);
     // Inside a function its own name is the result variable; a call of that name recurses.
-    if (ent.kind == Entity::Object && found != kNone32 && scopes[found].kind == ScopeKind::Function && scopes[found].routine != kNone32 &&
-        routines[scopes[found].routine].result == ent.id)
+    if (ent.kind == Entity::Object && found != kNone32 && scopes[found].kind == ScopeKind::Function &&
+        scopes[found].routine != kNone32 && routines[scopes[found].routine].result == ent.id)
       ent = Entity{Entity::Function, scopes[found].routine};
-    if (!built && declareCalledFunction(scope, nameTok, ent.kind == Entity::None ? kNone32 : found)) ent = lookupLexical(scope, tokSym(nameTok), &found);
-    if (ent.kind == Entity::None && elabOptions.analogMath) {   // Verilog-AMS 4.3: `pow(x, y)` is `$pow(x, y)`
+    if (!built && declareCalledFunction(scope, nameTok, ent.kind == Entity::None ? kNone32 : found))
+      ent = lookupLexical(scope, tokSym(nameTok), &found);
+    if (ent.kind == Entity::None && elabOptions.analogMath) {  // Verilog-AMS 4.3: `pow(x, y)` is `$pow(x, y)`
       static constexpr std::pair<std::string_view, std::string_view> kMath[] = {
-          {"pow", "$pow"},   {"sqrt", "$sqrt"},   {"exp", "$exp"},     {"ln", "$ln"},       {"log", "$log10"},  {"floor", "$floor"}, {"ceil", "$ceil"},
-          {"sin", "$sin"},   {"cos", "$cos"},     {"tan", "$tan"},     {"asin", "$asin"},   {"acos", "$acos"},  {"atan", "$atan"},   {"atan2", "$atan2"},
-          {"hypot", "$hypot"}, {"sinh", "$sinh"}, {"cosh", "$cosh"},   {"tanh", "$tanh"},   {"asinh", "$asinh"}, {"acosh", "$acosh"}, {"atanh", "$atanh"}};
+          {"pow", "$pow"},     {"sqrt", "$sqrt"}, {"exp", "$exp"},   {"ln", "$ln"},       {"log", "$log10"},
+          {"floor", "$floor"}, {"ceil", "$ceil"}, {"sin", "$sin"},   {"cos", "$cos"},     {"tan", "$tan"},
+          {"asin", "$asin"},   {"acos", "$acos"}, {"atan", "$atan"}, {"atan2", "$atan2"}, {"hypot", "$hypot"},
+          {"sinh", "$sinh"},   {"cosh", "$cosh"}, {"tanh", "$tanh"}, {"asinh", "$asinh"}, {"acosh", "$acosh"},
+          {"atanh", "$atanh"}};
       for (const auto& [analog, sys] : kMath)
         if (nameText == analog) return bindSysCall(scope, node, constant, sys);
-      if (nameText == "ln1p" || nameText == "expm1") return bindSysCall(scope, node, constant, nameText == "ln1p" ? "$ln1p" : "$expm1");
-      if (nameText == "abs" || nameText == "min" || nameText == "max") {   // Table 4-14: as conditional expressions
+      if (nameText == "ln1p" || nameText == "expm1")
+        return bindSysCall(scope, node, constant, nameText == "ln1p" ? "$ln1p" : "$expm1");
+      if (nameText == "abs" || nameText == "min" || nameText == "max") {  // Table 4-14: as conditional expressions
         std::span<const uint32_t> args = ast.list(NodeId(node));
         bool isAbs = nameText == "abs";
         if (args.size() != (isAbs ? 1u : 2u)) {
-          err(DiagId::DigBadCall, node).arg(nameText).arg(isAbs ? "it takes one argument (LRM 4.3)" : "it takes two arguments (LRM 4.3)");
+          err(DiagId::DigBadCall, node)
+              .arg(nameText)
+              .arg(isAbs ? "it takes one argument (LRM 4.3)" : "it takes two arguments (LRM 4.3)");
           return errorExpr(node);
         }
         uint32_t a = bindSelf(scope, args[0], constant);
@@ -81,7 +87,7 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
         }
         uint32_t zero = real ? addRealConst(0.0, node) : addConst(LogicVec::fromInt(32, 0), true, node);
         Expr cmp;
-        cmp.op = nameText == "max" ? EOp::Gt : EOp::Lt;   // abs: a < 0 ? -a : a; min: a < b ? a : b; max: a > b ? a : b
+        cmp.op = nameText == "max" ? EOp::Gt : EOp::Lt;  // abs: a < 0 ? -a : a; min: a < b ? a : b; max: a > b ? a : b
         cmp.node = node;
         cmp.width = 1;
         uint32_t lhsE = a, rhsE = isAbs ? zero : b;
@@ -121,12 +127,18 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
     }
   }
   if (ent.kind != Entity::Function) {
-    err(DiagId::DigBadCall, node).arg(nameText).arg(ent.kind == Entity::Task ? "a task cannot be called in an expression (IEEE 1364-2005 10.2)" : "it is not a function");
+    err(DiagId::DigBadCall, node)
+        .arg(nameText)
+        .arg(ent.kind == Entity::Task ? "a task cannot be called in an expression (IEEE 1364-2005 10.2)"
+                                      : "it is not a function");
     return errorExpr(node);
   }
   const Routine r = routines[ent.id];
   if (args.size() != r.ports.size()) {
-    err(DiagId::DigBadCall, node).arg(nameText).arg("it has " + std::to_string(r.ports.size()) + " input(s), but " + std::to_string(args.size()) + " argument(s) are given (IEEE 1364-2005 10.4.3)");
+    err(DiagId::DigBadCall, node)
+        .arg(nameText)
+        .arg("it has " + std::to_string(r.ports.size()) + " input(s), but " + std::to_string(args.size()) +
+             " argument(s) are given (IEEE 1364-2005 10.4.3)");
     return errorExpr(node);
   }
   std::vector<uint32_t> bound;
@@ -150,7 +162,8 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
   if (r.result != kNone32) {
     const Decl& res = objects[r.result];
     e.width = res.width;
-    e.flags = static_cast<uint8_t>((res.isSigned ? EF_Signed : 0) | (res.kind == ObjKind::Real ? (EF_Real | EF_Signed) : 0));
+    e.flags =
+        static_cast<uint8_t>((res.isSigned ? EF_Signed : 0) | (res.kind == ObjKind::Real ? (EF_Real | EF_Signed) : 0));
   }
   return addExpr(e);
 }
@@ -160,11 +173,17 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
   std::string_view name = as.empty() ? tokText(nameTok) : as;
   if (const UserSys* u = userSystf(name)) {
     if (!u->isFunction) {
-      err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression (it was registered with vpi_register_systf as vpiSysTask)");
+      err(DiagId::DigBadCall, node)
+          .arg(name)
+          .arg(
+              "a system task has no value; it cannot be used in an expression (it was registered with "
+              "vpi_register_systf as vpiSysTask)");
       return errorExpr(node);
     }
     if (constant) {
-      errTok(DiagId::DigBadCall, nameTok).arg(name).arg("a system function of a VPI application is not a constant function");
+      errTok(DiagId::DigBadCall, nameTok)
+          .arg(name)
+          .arg("a system function of a VPI application is not a constant function");
       return errorExpr(node);
     }
     std::vector<uint32_t> bound;
@@ -207,13 +226,17 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
         Value x;
         if (as.which != which || !constValue(as.scope, as.value, x, true)) continue;
         double d = x.isReal ? x.r : lv::toReal(x.v, true);
-        if (which == 0 || which >= 4) v *= d;
-        else if (which == 3) v = std::fmod(v + d, 360.0);
-        else v += d;
+        if (which == 0 || which >= 4)
+          v *= d;
+        else if (which == 3)
+          v = std::fmod(v + d, 360.0);
+        else
+          v += d;
       }
     return addRealConst(v, node);
   }
-  if (elabOptions.analogMath && (name == "$param_given" || name == "$port_connected")) return bindHierarchyDetection(scope, node, name);
+  if (elabOptions.analogMath && (name == "$param_given" || name == "$port_connected"))
+    return bindHierarchyDetection(scope, node, name);
   // Verilog-AMS 9.13: $arandom and $rdist_* with a constant seed (a paramset statement, a
   // parameter value): the first draw of the call's own seed; the type string ("global",
   // "instance") selects no other stream for one trial (LRM 9.13.1, 9.13.2).
@@ -225,8 +248,11 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
       uint32_t an = unwrap(args[k]);
       if (kind(an) == NodeKind::StringLit) {
         std::string_view t = tokText(ast.mainToken(NodeId(an)));
-        if (k + 1 == args.size() && t != "\"global\"" && t != "\"instance\"") {   // LRM 9.13.1, 9.13.2: type_string
-          err(DiagId::SemaOperatorArgValue, an).arg(name).arg("type_string").arg("shall be \"global\" or \"instance\" (LRM 9.13.2)");
+        if (k + 1 == args.size() && t != "\"global\"" && t != "\"instance\"") {  // LRM 9.13.1, 9.13.2: type_string
+          err(DiagId::SemaOperatorArgValue, an)
+              .arg(name)
+              .arg("type_string")
+              .arg("shall be \"global\" or \"instance\" (LRM 9.13.2)");
           return errorExpr(node);
         }
         if (k + 1 != args.size()) ok = false;
@@ -238,40 +264,65 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
     }
     if (ok) {
       int32_t seed = static_cast<int32_t>(static_cast<int64_t>(a[0]));
-      auto at = [&](size_t k) { return k < a.size() ? a[k] : 0.0; };
-      auto count = [&](size_t k) { return static_cast<int32_t>(at(k)); };
+      auto at = [&](size_t k) {
+        return k < a.size() ? a[k] : 0.0;
+      };
+      auto count = [&](size_t k) {
+        return static_cast<int32_t>(at(k));
+      };
       if (name == "$arandom" && a.size() == 1) return addConst(LogicVec::fromInt(32, dist::random(seed)), true, node);
       double r = 0.0;
       bool known = true;
       bool counted = name == "$rdist_chi_square" || name == "$rdist_t" || name == "$rdist_erlang";
-      if (counted && a.size() >= 2 && (at(1) != std::floor(at(1)) || at(1) < 1 || at(1) > 2147483647.0)) {   // LRM 9.13.2
-        err(DiagId::SemaOperatorArgValue, unwrap(args[1])).arg(name).arg(name == "$rdist_erlang" ? "k" : "degree_of_freedom").arg("shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
+      if (counted && a.size() >= 2 &&
+          (at(1) != std::floor(at(1)) || at(1) < 1 || at(1) > 2147483647.0)) {  // LRM 9.13.2
+        err(DiagId::SemaOperatorArgValue, unwrap(args[1]))
+            .arg(name)
+            .arg(name == "$rdist_erlang" ? "k" : "degree_of_freedom")
+            .arg("shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
         return errorExpr(node);
       }
-      if ((name == "$rdist_exponential" || name == "$rdist_poisson" || name == "$rdist_erlang") && at(a.size() - 1) <= 0) {
-        err(DiagId::SemaOperatorArgValue, unwrap(args[a.size() - 1])).arg(name).arg("mean").arg("shall be greater than 0 (LRM 9.13.2)");
+      if ((name == "$rdist_exponential" || name == "$rdist_poisson" || name == "$rdist_erlang") &&
+          at(a.size() - 1) <= 0) {
+        err(DiagId::SemaOperatorArgValue, unwrap(args[a.size() - 1]))
+            .arg(name)
+            .arg("mean")
+            .arg("shall be greater than 0 (LRM 9.13.2)");
         return errorExpr(node);
       }
-      if (name == "$rdist_uniform" && a.size() == 3) r = dist::uniformR(seed, at(1), at(2));
-      else if (name == "$rdist_normal" && a.size() == 3) r = dist::normalR(seed, at(1), at(2));
-      else if (name == "$rdist_exponential" && a.size() == 2 && at(1) > 0) r = dist::exponentialR(seed, at(1));
-      else if (name == "$rdist_poisson" && a.size() == 2 && at(1) > 0) r = dist::poissonR(seed, at(1));
-      else if (name == "$rdist_chi_square" && a.size() == 2 && count(1) > 0) r = dist::chiSquareR(seed, count(1));
-      else if (name == "$rdist_t" && a.size() == 2 && count(1) > 0) r = dist::tR(seed, count(1));
-      else if (name == "$rdist_erlang" && a.size() == 3 && count(1) > 0 && at(2) > 0) r = dist::erlangR(seed, count(1), at(2));
-      else known = false;
+      if (name == "$rdist_uniform" && a.size() == 3)
+        r = dist::uniformR(seed, at(1), at(2));
+      else if (name == "$rdist_normal" && a.size() == 3)
+        r = dist::normalR(seed, at(1), at(2));
+      else if (name == "$rdist_exponential" && a.size() == 2 && at(1) > 0)
+        r = dist::exponentialR(seed, at(1));
+      else if (name == "$rdist_poisson" && a.size() == 2 && at(1) > 0)
+        r = dist::poissonR(seed, at(1));
+      else if (name == "$rdist_chi_square" && a.size() == 2 && count(1) > 0)
+        r = dist::chiSquareR(seed, count(1));
+      else if (name == "$rdist_t" && a.size() == 2 && count(1) > 0)
+        r = dist::tR(seed, count(1));
+      else if (name == "$rdist_erlang" && a.size() == 3 && count(1) > 0 && at(2) > 0)
+        r = dist::erlangR(seed, count(1), at(2));
+      else
+        known = false;
       if (known) return addRealConst(r, node);
     }
   }
   uint32_t id = sysFuncId(name);
   // Verilog-AMS 9.22: the driver access functions belong to Verilog-AMS (IEEE 1364 does not
   // know them), and only a connect module calls them, on a signal: a net of its own.
-  bool driverAccess = id != kNone32 && id >= static_cast<uint32_t>(Sys::DriverCount) && id <= static_cast<uint32_t>(Sys::ReceiverCount);
+  bool driverAccess =
+      id != kNone32 && id >= static_cast<uint32_t>(Sys::DriverCount) && id <= static_cast<uint32_t>(Sys::ReceiverCount);
   if (driverAccess && !elabOptions.analogMath) id = kNone32;
-  if (!elabOptions.analogMath && (id == static_cast<uint32_t>(Sys::Abstime) || id == static_cast<uint32_t>(Sys::Ln1p) || id == static_cast<uint32_t>(Sys::Expm1))) id = kNone32;   // Verilog-AMS only
+  if (!elabOptions.analogMath && (id == static_cast<uint32_t>(Sys::Abstime) || id == static_cast<uint32_t>(Sys::Ln1p) ||
+                                  id == static_cast<uint32_t>(Sys::Expm1)))
+    id = kNone32;  // Verilog-AMS only
   if (driverAccess && id != kNone32) {
     if (!inConnectModule(scope)) {
-      errTok(DiagId::DigBadCall, nameTok).arg(name).arg("a driver access function can be called only from a connect module (LRM 9.22)");
+      errTok(DiagId::DigBadCall, nameTok)
+          .arg(name)
+          .arg("a driver access function can be called only from a connect module (LRM 9.22)");
       return errorExpr(node);
     }
     std::span<const uint32_t> args = ast.list(NodeId(node));
@@ -282,14 +333,22 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
       if (ent.kind == Entity::Object) obj = ent.id;
     }
     if (sig && (obj == kNone32 || objects[obj].kind != ObjKind::Net || objects[obj].count > 1)) {
-      err(DiagId::DigBadCall, sig).arg(name).arg("its first argument is a signal: a net of the connect module, by its name (LRM 9.22)");
+      err(DiagId::DigBadCall, sig)
+          .arg(name)
+          .arg("its first argument is a signal: a net of the connect module, by its name (LRM 9.22)");
       return errorExpr(node);
     }
   }
   if (id == kNone32) {
-    if (sysTaskId(name) != kNone32) err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression");
-    else if (elabOptions.analogMath && findBuiltin(name) != kNone32) err(DiagId::ConstNotConstant, node).arg("system function `" + std::string(name) + "`");   // of the analog context
-    else errTok(DiagId::SemaUnknownFunction, nameTok).arg(name).label("not a system function this simulator knows").help("the function of a VPI application is known with --vpi=<lib.so>");
+    if (sysTaskId(name) != kNone32)
+      err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression");
+    else if (elabOptions.analogMath && findBuiltin(name) != kNone32)
+      err(DiagId::ConstNotConstant, node).arg("system function `" + std::string(name) + "`");  // of the analog context
+    else
+      errTok(DiagId::SemaUnknownFunction, nameTok)
+          .arg(name)
+          .label("not a system function this simulator knows")
+          .help("the function of a VPI application is known with --vpi=<lib.so>");
     return errorExpr(node);
   }
   const SysInfo& si = kSysTable[id];
@@ -314,10 +373,13 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
     if (sink().errorCount() != before) return errorExpr(node);
   }
   if (id == static_cast<uint32_t>(Sys::Getpattern)) return bound[0];
-  if (id == static_cast<uint32_t>(Sys::Scale)) {   // the time unit of the module the value is declared in over this one's (Annex C.9)
+  if (id == static_cast<uint32_t>(
+                Sys::Scale)) {  // the time unit of the module the value is declared in over this one's (Annex C.9)
     uint32_t arg = unwrap(ast.list(NodeId(node))[0]), found = kNone32;
     if (kind(arg) == NodeKind::Member || kind(arg) == NodeKind::Index) lookupHier(scope, arg, &found, true);
-    auto unitOf = [&](uint32_t s) { return scopes[s].module == kNone32 ? scopes[s].timeUnit : scopes[scopes[s].module].timeUnit; };
+    auto unitOf = [&](uint32_t s) {
+      return scopes[s].module == kNone32 ? scopes[s].timeUnit : scopes[scopes[s].module].timeUnit;
+    };
     bound.push_back(addRealConst(found == kNone32 ? 1.0 : std::pow(10.0, unitOf(found) - unitOf(scope)), node));
   }
   Expr e;

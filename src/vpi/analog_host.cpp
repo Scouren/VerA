@@ -14,7 +14,8 @@
 namespace vams::vpi {
 
 // ---- RunObserver ----
-void AnalogHost::begin(const std::string& module, std::span<const DeviceUnknown> unknowns, AnalysisKind analysis, std::vector<double>& times) {
+void AnalogHost::begin(const std::string& module, std::span<const DeviceUnknown> unknowns, AnalysisKind analysis,
+                       std::vector<double>& times) {
   (void)module;
   unknowns_.assign(unknowns.begin(), unknowns.end());
   analysis_ = analysis;
@@ -29,15 +30,16 @@ void AnalogHost::begin(const std::string& module, std::span<const DeviceUnknown>
     force(at);
   }
   next_.clear();
-  if (secondary_ || run_++ > 0) return;   // another library's host, or a later analysis of the run
+  if (secondary_ || run_++ > 0) return;  // another library's host, or a later analysis of the run
   compileAnalogSites();
-  building_ = true;   // 12.18: no analysis runs yet
+  building_ = true;  // 12.18: no analysis runs yet
   v.fireReason(cbEndOfCompile);
   building_ = false;
   v.fireReason(cbStartOfSimulation);
 }
 
-void AnalogHost::accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep, const std::vector<double>& x) {
+void AnalogHost::accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep,
+                          const std::vector<double>& x) {
   time_ = time;
   dt_ = dt;
   analysis_ = analysis;
@@ -47,7 +49,8 @@ void AnalogHost::accepted(double time, double dt, AnalysisKind analysis, bool in
   if (initialStep) fireAll(acbInitialStep);
   // 12.31.3: the accepted points of a transient follow its initial step (the operating
   // point at its start); an analysis of one point accepts that point.
-  if (!initialStep || finalStep || (analysis != AnalysisKind::Tran && analysis != AnalysisKind::Ic)) fireAll(acbAcceptedPoint);
+  if (!initialStep || finalStep || (analysis != AnalysisKind::Tran && analysis != AnalysisKind::Ic))
+    fireAll(acbAcceptedPoint);
   // acbAbsTime / acbElapsedTime: once, at the point forced for them.
   for (size_t i = 0; i < timed_.size(); ++i) {
     auto [at, id] = timed_[i];
@@ -88,7 +91,9 @@ int AnalogHost::converged(double time, double dt, AnalysisKind analysis, const s
   });
   inConvergence_ = false;
   int verdict = verdict_;
-  if (verdict) time_ = t0, dt_ = dt0, analysis_ = a0, x_ = std::move(x0), contributions_ = std::move(c0);   // the rejected solve leaves no trace
+  if (verdict)
+    time_ = t0, dt_ = dt0, analysis_ = a0, x_ = std::move(x0),
+    contributions_ = std::move(c0);  // the rejected solve leaves no trace
   return verdict;
 }
 
@@ -133,7 +138,7 @@ void AnalogHost::externalPoint(const ExternalPoint& p, uint32_t firstSite, uint3
 }
 
 void AnalogHost::end() {
-  if (secondary_ || run_ < analyses_) return;   // another analysis follows
+  if (secondary_ || run_ < analyses_) return;  // another analysis follows
   Vpi::get().fireReason(cbEndOfSimulation);
   std::fflush(stdout);
   Vpi::get().detach();
@@ -144,15 +149,17 @@ bool AnalogHost::addCallback(Callback& cb) {
     case acbInitialStep:
     case acbFinalStep:
     case acbAcceptedPoint:
-    case acbConvergenceTest:
-      return true;   // found by reason when a point is solved or accepted
+    case acbConvergenceTest: return true;  // found by reason when a point is solved or accepted
     case acbAbsTime:
     case acbElapsedTime: {
       if (!cb.hasTime) return fail("VPI-TIME", "vpi_register_cb: acbAbsTime and acbElapsedTime need a time");
       if (cb.time.type == vpiSimTime)
-        return fail("VPI-TIME", "vpi_register_cb: an analog time callback takes a time in seconds (vpiScaledRealTime or vpiAnalogTime), not a tick count (12.31.3)");
+        return fail("VPI-TIME",
+                    "vpi_register_cb: an analog time callback takes a time in seconds (vpiScaledRealTime or "
+                    "vpiAnalogTime), not a tick count (12.31.3)");
       if (!std::isfinite(cb.time.real) || (cb.data.reason == acbElapsedTime && cb.time.real < 0))
-        return fail("VPI-TIME", "vpi_register_cb: the time of an analog time callback is a finite number of seconds (12.31.3)");
+        return fail("VPI-TIME",
+                    "vpi_register_cb: the time of an analog time callback is a finite number of seconds (12.31.3)");
       // From the final step of an analysis another one follows: the time is the next one's.
       if (inFinal_ && run_ < analyses_) {
         next_.emplace_back(cb.time.real, cb.id);
@@ -165,7 +172,8 @@ bool AnalogHost::addCallback(Callback& cb) {
       return true;
     }
     default:
-      return fail("VPI-REASON", "vpi_register_cb: reason " + std::to_string(cb.data.reason) + " is not supported in an analog run yet");
+      return fail("VPI-REASON", "vpi_register_cb: reason " + std::to_string(cb.data.reason) +
+                                    " is not supported in an analog run yet");
   }
 }
 
@@ -176,7 +184,8 @@ int32_t AnalogHost::control(int32_t op, va_list) {
   }
   if (op == vpiRejectTransientStep || op == vpiTransientFailConverge) {
     if (!inConvergence_) {
-      fail("VPI-CONTROL", std::string("vpi_sim_control: ") + (op == vpiRejectTransientStep ? "vpiRejectTransientStep" : "vpiTransientFailConverge") +
+      fail("VPI-CONTROL", std::string("vpi_sim_control: ") +
+                              (op == vpiRejectTransientStep ? "vpiRejectTransientStep" : "vpiTransientFailConverge") +
                               " acts on a solution awaiting acceptance: call it from acbConvergenceTest (12.36)");
       return 0;
     }
@@ -213,7 +222,8 @@ void AnalogHost::build() {
       in.line = f.line;
       in.file = c_.sm.path(FileId(f.file));
       in.node = c_.sourceAst ? f.node : 0;
-      if (f.generate) in.type = vpiGenScope, in.genvar = f.genvar, in.genvarValue = f.genvarValue, in.unnamed = f.unnamed;
+      if (f.generate)
+        in.type = vpiGenScope, in.genvar = f.genvar, in.genvarValue = f.genvarValue, in.unnamed = f.unnamed;
       scopeOf_[i] = static_cast<uint32_t>(insts_.size());
       insts_.push_back(in);
     };
@@ -223,12 +233,16 @@ void AnalogHost::build() {
       if (i != root && f.inFlat && (f.parent == UINT32_MAX || scopeOf_[f.parent] != UINT32_MAX)) add(i);
     }
     const std::string rootPath = insts_[0].path + ".";
-    for (Inst& in : insts_) in.prefix = in.path.starts_with(rootPath) ? in.path.substr(rootPath.size()) + "." : &in == insts_.data() ? "" : in.path + ".";
+    for (Inst& in : insts_)
+      in.prefix = in.path.starts_with(rootPath) ? in.path.substr(rootPath.size()) + "."
+                  : &in == insts_.data()        ? ""
+                                                : in.path + ".";
   }
   // The named blocks of the analog blocks: each a scope with declarations of its own.
   for (uint32_t u = 0, n = static_cast<uint32_t>(insts_.size()); u < n; ++u) {
     std::function<void(NodeId, uint32_t)> walk = [&](NodeId at, uint32_t scope) {
-      if (ast().kind(at) == NodeKind::Block && !ast().list(at).empty() && kindOf(ast().list(at)[0]) == NodeKind::Label) {
+      if (ast().kind(at) == NodeKind::Block && !ast().list(at).empty() &&
+          kindOf(ast().list(at)[0]) == NodeKind::Label) {
         const std::string name(tok(ast().mainToken(NodeId(ast().list(at)[0]))));
         Inst in;
         in.type = vpiNamedBegin;
@@ -282,7 +296,8 @@ void AnalogHost::build() {
     const size_t at = br.name.empty() || br.name.back() != ']' ? std::string::npos : br.name.rfind('[');
     if (at == std::string::npos) continue;
     const std::string base = br.name.substr(0, at);
-    if (groups_.empty() || groups_.back().inst != br.inst || groups_.back().name != base) groups_.push_back(BranchGroup{br.inst, base, {}, {}});
+    if (groups_.empty() || groups_.back().inst != br.inst || groups_.back().name != base)
+      groups_.push_back(BranchGroup{br.inst, base, {}, {}});
     groups_.back().members.push_back(static_cast<uint32_t>(branches_.size() - 1));
     groups_.back().index.push_back(std::strtol(br.name.c_str() + at + 1, nullptr, 10));
     branches_.back().group = static_cast<uint32_t>(groups_.size() - 1);
@@ -291,7 +306,7 @@ void AnalogHost::build() {
     if (m.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute || tie_[s]) continue;
     HExprId target(m.stmts.at<HModule::SA>(s));
     HOp op = m.op(target);
-    if (m.branchOf(target) != kNone32) continue;   // declared
+    if (m.branchOf(target) != kNone32) continue;  // declared
     if (op != HOp::Potential && op != HOp::Flow) continue;
     Branch br;
     br.ownPos = m.a(target), br.ownNeg = m.b(target);
@@ -299,7 +314,9 @@ void AnalogHost::build() {
     br.pos = node(br.ownPos), br.neg = node(br.ownNeg);
     br.inst = moduleOf(instanceOf(NodeId(m.stmts.at<HModule::SNode>(s))));
     bool dup = false;
-    for (const Branch& b : branches_) dup = dup || (b.name.empty() && b.inst == br.inst && b.pos == br.pos && b.neg == br.neg);   // I(a,b) and I(b,a) are two branches
+    for (const Branch& b : branches_)
+      dup = dup || (b.name.empty() && b.inst == br.inst && b.pos == br.pos &&
+                    b.neg == br.neg);  // I(a,b) and I(b,a) are two branches
     if (!dup) branches_.push_back(br);
   }
   attributeContributions();
@@ -314,7 +331,8 @@ void AnalogHost::buildLocals(const HModule& m) {
     const uint32_t id = static_cast<uint32_t>(locals_.size());
     for (uint32_t b = 0; b < l.bits.size(); ++b) {
       if (l.bits[b] == kNone32) continue;
-      const std::string own = insts_[l.inst].prefix + l.name + (l.vector ? "[" + std::to_string(bitIndex(l, static_cast<int32_t>(b))) + "]" : "");
+      const std::string own = insts_[l.inst].prefix + l.name +
+                              (l.vector ? "[" + std::to_string(bitIndex(l, static_cast<int32_t>(b))) + "]" : "");
       if (nets_[l.bits[b]] == own) home_[l.bits[b]] = {id, b};
       l.bits[b] = alias_[l.bits[b]];
     }
@@ -336,11 +354,12 @@ void AnalogHost::buildLocals(const HModule& m) {
       }
     return;
   }
-  for (uint32_t i = 0; i < nets_.size(); ++i) {   // a vector `x` is the nets x[1], x[0]
+  for (uint32_t i = 0; i < nets_.size(); ++i) {  // a vector `x` is the nets x[1], x[0]
     Local l;
     l.name = nets_[i];
     l.bits = {i};
-    const size_t at = l.name.empty() || l.name.back() != ']' || l.name[0] == '\\' ? std::string::npos : l.name.rfind('[');
+    const size_t at =
+        l.name.empty() || l.name.back() != ']' || l.name[0] == '\\' ? std::string::npos : l.name.rfind('[');
     if (at != std::string::npos) {
       const std::string base = l.name.substr(0, at + 1);
       l.vector = true;
@@ -383,13 +402,15 @@ void AnalogHost::attributeContributions() {
   const HModule& m = c_.hir.modules[top_];
   const ir::Body& body = c_.amir.modules[top_].body;
   contribAt_.assign(body.insts.size(), {});
-  std::multimap<uint32_t, uint32_t> named;   // a statement's node -> the declared branch it contributes to
+  std::multimap<uint32_t, uint32_t> named;  // a statement's node -> the declared branch it contributes to
   for (uint32_t st = 0; st < m.stmts.size(); ++st)
     if (m.stmts.at<HModule::SKind>(st) == HStmtKind::Contribute)
-      if (uint32_t bi = m.branchOf(HExprId(m.stmts.at<HModule::SA>(st))); bi != kNone32 && !m.branches[bi].port) named.emplace(NodeId(m.stmts.at<HModule::SNode>(st)).v, bi);
+      if (uint32_t bi = m.branchOf(HExprId(m.stmts.at<HModule::SA>(st))); bi != kNone32 && !m.branches[bi].port)
+        named.emplace(NodeId(m.stmts.at<HModule::SNode>(st)).v, bi);
   for (uint32_t i = 0; i < body.insts.size(); ++i) {
     AOp op = static_cast<AOp>(body.insts[i].op);
-    if (op != AOp::ContribFlow && op != AOp::ContribPotential && op != AOp::ContribKeyed && op != AOp::ContribIndirect) continue;
+    if (op != AOp::ContribFlow && op != AOp::ContribPotential && op != AOp::ContribKeyed && op != AOp::ContribIndirect)
+      continue;
     const uint32_t node = i < body.origin.size() ? body.origin[i] : 0;
     ContribAt& at = contribAt_[i];
     at.inst = instanceOf(NodeId(node));
@@ -402,7 +423,8 @@ void AnalogHost::attributeContributions() {
 uint32_t AnalogHost::instanceOf(NodeId node) const {
   if (c_.flatOrigins.empty() || !node.v) return 0;
   const uint32_t at = c_.ast.firstToken(node);
-  auto it = std::upper_bound(c_.flatOrigins.begin(), c_.flatOrigins.end(), at, [](uint32_t t, const auto& o) { return t < o.first; });
+  auto it = std::upper_bound(c_.flatOrigins.begin(), c_.flatOrigins.end(), at,
+                             [](uint32_t t, const auto& o) { return t < o.first; });
   if (it == c_.flatOrigins.begin()) return 0;
   const uint32_t i = std::prev(it)->second;
   return i < scopeOf_.size() && scopeOf_[i] != UINT32_MAX ? scopeOf_[i] : 0;
@@ -426,11 +448,11 @@ uint32_t AnalogHost::flowBranch(size_t unknown) {
 void AnalogHost::readContributions() {
   contributions_.clear();
   if (device_)
-    for (const MachineResult::Contribution& k : device_->lastResult().contributions)
-    {
+    for (const MachineResult::Contribution& k : device_->lastResult().contributions) {
       ContribValue v{k.flow, k.pos, k.neg, k.value, 0.0, 0.0, 0, 0, {}};
-      if (k.inst < contribAt_.size()) v.inst = contribAt_[k.inst].inst, v.loc = contribAt_[k.inst].loc, v.named = contribAt_[k.inst].named;
-      if (!imag_.empty() && k.tangent.size() == 2 * (x_.size() + 1)) {   // Y X + the stimulus
+      if (k.inst < contribAt_.size())
+        v.inst = contribAt_[k.inst].inst, v.loc = contribAt_[k.inst].loc, v.named = contribAt_[k.inst].named;
+      if (!imag_.empty() && k.tangent.size() == 2 * (x_.size() + 1)) {  // Y X + the stimulus
         const size_t w = x_.size() + 1;
         v.re = k.tangent[w - 1], v.im = k.tangent[2 * w - 1];
         for (size_t u = 0; u < x_.size(); ++u) {
@@ -459,28 +481,38 @@ double AnalogHost::flow(uint32_t index, bool imaginary) const {
   for (const ContribValue& k : contributions_) {
     if (!k.flow || moduleOf(k.inst) != moduleOf(br.inst)) continue;
     // A declared branch and the unnamed one of the same nets are two (5.4.2).
-    if (k.named.empty() ? !br.name.empty() : std::none_of(k.named.begin(), k.named.end(), [&](uint32_t bi) { return bi < hirBranch_.size() && hirBranch_[bi] == index; })) continue;
+    if (k.named.empty() ? !br.name.empty() : std::none_of(k.named.begin(), k.named.end(), [&](uint32_t bi) {
+          return bi < hirBranch_.size() && hirBranch_[bi] == index;
+        }))
+      continue;
     const uint32_t pos = ground(k.pos), neg = ground(k.neg);
     const double value = imag_.empty() ? k.value : imaginary ? k.im : k.re;
-    if (pos == br.rawPos && neg == br.rawNeg) sum += value;
-    else if (pos == br.rawNeg && neg == br.rawPos) sum -= value;
+    if (pos == br.rawPos && neg == br.rawNeg)
+      sum += value;
+    else if (pos == br.rawNeg && neg == br.rawPos)
+      sum -= value;
   }
   return sum;
 }
 
 bool AnalogHost::valueOf(Obj* o, double& value, bool imaginary) {
-  if (noSolution_) return fail("NOSOLUTION", "vpi_get_analog_value: the host attached no solution (an external host's point, 12.10)");
+  if (noSolution_)
+    return fail("NOSOLUTION", "vpi_get_analog_value: the host attached no solution (an external host's point, 12.10)");
   const std::vector<double>& x = imaginary ? imag_ : x_;
-  auto potential = [&](uint32_t n) { return n == kNone32 || n >= x.size() ? 0.0 : x[n]; };
+  auto potential = [&](uint32_t n) {
+    return n == kNone32 || n >= x.size() ? 0.0 : x[n];
+  };
   if (o->type == vpiNet || o->type == vpiNode) {
     const NetRef n = netRef(o);
     if (whole(n)) return fail("VPI-VALUE", "a vector has no one analog value: take a handle to a bit (vpiBit)");
     return value = potential(n.flat), true;
   }
-  if ((o->type == vpiBranch || o->type == vpiQuantity) && groupOf(o)) return fail("VPI-VALUE", "a vector of branches has no one analog value: take a handle to an element (vpiBit)");
+  if ((o->type == vpiBranch || o->type == vpiQuantity) && groupOf(o))
+    return fail("VPI-VALUE", "a vector of branches has no one analog value: take a handle to an element (vpiBit)");
   const uint32_t i = static_cast<uint32_t>(o->a - 1);
   if (o->type == vpiBranch) return value = flow(i, imaginary), true;
-  if (o->type == vpiQuantity) return value = o->b == 1 ? potential(branches_[i].pos) - potential(branches_[i].neg) : flow(i, imaginary), true;
+  if (o->type == vpiQuantity)
+    return value = o->b == 1 ? potential(branches_[i].pos) - potential(branches_[i].neg) : flow(i, imaginary), true;
   return fail("VPI-VALUE", "this object has no analog value");
 }
 
@@ -506,7 +538,6 @@ void AnalogHost::fireAll(int32_t reason) {
     if (cb.data.reason == reason) fireOne(cb);
   });
 }
-
 
 std::unique_ptr<RunObserver> makeAnalogHost(const Compilation& c, size_t top, AmirDevice* device, int analyses) {
   return std::make_unique<AnalogHost>(c, top, device, analyses);

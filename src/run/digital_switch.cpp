@@ -23,30 +23,42 @@ void Sim::bindSwitch(uint32_t scope, uint32_t node, TK kw) {
   implicitNetsAllowed = true;
   for (uint32_t c : ast.list(NodeId(node))) {
     if (kind(c) == NodeKind::Strength) {
-      err(DiagId::DigNotAllowed, c).arg("a drive strength").arg("on `" + kwText + "`: a pass switch has none (IEEE 1364-2005 7.1)");
+      err(DiagId::DigNotAllowed, c)
+          .arg("a drive strength")
+          .arg("on `" + kwText + "`: a pass switch has none (IEEE 1364-2005 7.1)");
       continue;
     }
     if (kind(c) == NodeKind::Delay) {
       if (!enable) {
-        err(DiagId::DigNotAllowed, c).arg("a delay").arg("on `" + kwText + "`: tran and rtran take no delay (IEEE 1364-2005 7.14)");
+        err(DiagId::DigNotAllowed, c)
+            .arg("a delay")
+            .arg("on `" + kwText + "`: tran and rtran take no delay (IEEE 1364-2005 7.14)");
         continue;
       }
       nDelays = static_cast<uint8_t>(delayExprs(scope, c, delay));
-      if (nDelays > 2) err(DiagId::DigNotAllowed, c).arg("a third delay").arg("on `" + kwText + "`: it takes turn-on and turn-off delays (IEEE 1364-2005 7.14)");
+      if (nDelays > 2)
+        err(DiagId::DigNotAllowed, c)
+            .arg("a third delay")
+            .arg("on `" + kwText + "`: it takes turn-on and turn-off delays (IEEE 1364-2005 7.14)");
       continue;
     }
     if (kind(c) != NodeKind::InstanceBody) continue;
     std::vector<uint32_t> terms;
     uint32_t rangeNode = 0;
     for (uint32_t t : ast.list(NodeId(c))) {
-      if (kind(t) == NodeKind::Range) rangeNode = t;
-      else terms.push_back(t);
+      if (kind(t) == NodeKind::Range)
+        rangeNode = t;
+      else
+        terms.push_back(t);
     }
     size_t want = enable ? 3 : 2;
     bool blank = false;
     for (uint32_t t : terms) blank = blank || kind(t) == NodeKind::EmptyArg || kind(t) == NodeKind::PortConn;
     if (terms.size() != want || blank) {
-      err(DiagId::DigInstanceRule, c).arg(kwText).arg("`" + kwText + "` has " + std::to_string(want) + " terminals, connected by position (IEEE 1364-2005 7.6, 7.7)");
+      err(DiagId::DigInstanceRule, c)
+          .arg(kwText)
+          .arg("`" + kwText + "` has " + std::to_string(want) +
+               " terminals, connected by position (IEEE 1364-2005 7.6, 7.7)");
       continue;
     }
     uint32_t count = 1;
@@ -66,15 +78,22 @@ void Sim::bindSwitch(uint32_t scope, uint32_t node, TK kw) {
       }
       ctl = finish(e);
     }
-    const std::vector<Terminal> ta = lvalBits(la), tb = lvalBits(lb);   // names, selects, concatenations of nets
-    auto net = [](const Terminal& t) { return t.obj != kNone32; };
-    if (ta.empty() || tb.empty() || !std::all_of(ta.begin(), ta.end(), net) || !std::all_of(tb.begin(), tb.end(), net)) {
-      err(DiagId::DigInstanceRule, c).arg(kwText).arg("the inout terminals of a pass switch are nets or constant selects of nets (IEEE 1364-2005 A.3.3)");
+    const std::vector<Terminal> ta = lvalBits(la), tb = lvalBits(lb);  // names, selects, concatenations of nets
+    auto net = [](const Terminal& t) {
+      return t.obj != kNone32;
+    };
+    if (ta.empty() || tb.empty() || !std::all_of(ta.begin(), ta.end(), net) ||
+        !std::all_of(tb.begin(), tb.end(), net)) {
+      err(DiagId::DigInstanceRule, c)
+          .arg(kwText)
+          .arg("the inout terminals of a pass switch are nets or constant selects of nets (IEEE 1364-2005 A.3.3)");
       continue;
     }
     uint32_t wa = static_cast<uint32_t>(ta.size()), wb = static_cast<uint32_t>(tb.size());
     if (count > 1 && ((wa != 1 && wa != count) || (wb != 1 && wb != count))) {
-      err(DiagId::DigInstanceRule, c).arg(kwText).arg("an inout terminal of an array of switches is one bit, or one per switch (IEEE 1364-2005 7.1.6)");
+      err(DiagId::DigInstanceRule, c)
+          .arg(kwText)
+          .arg("an inout terminal of an array of switches is one bit, or one per switch (IEEE 1364-2005 7.1.6)");
       continue;
     }
     if (count == 1 && (wa != 1 || wb != 1) && wa != wb) {
@@ -93,7 +112,7 @@ void Sim::bindSwitch(uint32_t scope, uint32_t node, TK kw) {
       sw.b = tb[wb > 1 ? k : 0];
       if (ctl != kNone32) {
         uint32_t e = ctl;
-        if (exprs[ctl].width > 1) {   // an array of switches takes its bit of the control
+        if (exprs[ctl].width > 1) {  // an array of switches takes its bit of the control
           Expr part;
           part.op = EOp::PartSel;
           part.width = 1;

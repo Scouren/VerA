@@ -9,10 +9,10 @@
 namespace vams::vpi {
 
 namespace {
-struct BannerLine {   // `*! word...` in the banner of an application
+struct BannerLine {  // `*! word...` in the banner of an application
   size_t number;
-  std::string text;   // behind the `*!`
-  std::vector<std::string> words;   // at least one
+  std::string text;                // behind the `*!`
+  std::vector<std::string> words;  // at least one
 };
 std::vector<BannerLine> bannerLines(const std::string& app) {
   std::vector<BannerLine> out;
@@ -33,10 +33,11 @@ std::vector<BannerLine> bannerLines(const std::string& app) {
 }  // namespace
 
 std::vector<std::string> bannerTestbenches(const std::string& app, std::string& err) {
-  std::string common;                  // the lines every analysis shares
-  std::vector<std::string> analyses;   // the lines of each analysis, in order
+  std::string common;                 // the lines every analysis shares
+  std::vector<std::string> analyses;  // the lines of each analysis, in order
   for (auto& [lineNo, text, w] : bannerLines(app)) {
-    if (w[0] == "design" || w[0] == "expect" || w[0] == "library" || w[0] == "instances" || w[0] == "external") continue;
+    if (w[0] == "design" || w[0] == "expect" || w[0] == "library" || w[0] == "instances" || w[0] == "external")
+      continue;
     auto bad = [&](const std::string& why) {
       err += "line " + std::to_string(lineNo) + ": `*! " + text + "`: " + why + "\n";
       return std::vector<std::string>();
@@ -50,13 +51,16 @@ std::vector<std::string> bannerTestbenches(const std::string& app, std::string& 
       lines += "//! analysis static\n//! solve\n";
     } else if (w.size() >= 2 && w[1] == "tran") {
       double start = 0, stop = 0, step = 0;
-      if (w.size() < 4 || w.size() > 5 || !parseTbNumber(w[2], start) || !parseTbNumber(w[3], stop) || (w.size() == 5 && !parseTbNumber(w[4], step)))
+      if (w.size() < 4 || w.size() > 5 || !parseTbNumber(w[2], start) || !parseTbNumber(w[3], stop) ||
+          (w.size() == 5 && !parseTbNumber(w[4], step)))
         return bad("the form is `tran <start> <stop> [<max step>]`");
-      if (!(start >= 0) || !(stop > start) || !(step >= 0)) return bad("a window forward from 0 and a step that is not negative");
+      if (!(start >= 0) || !(stop > start) || !(step >= 0))
+        return bad("a window forward from 0 and a step that is not negative");
       if (step == 0) step = (stop - start) / 50.0;
       double n = std::ceil((stop - start) / step - 1e-9);
       if (!(n <= 1e6)) return bad("more than a million steps");
-      lines += "//! analysis tran\n//! solve\n//! breakpoints\n//! time ";   // a simulator's own steps stop at a timer's time
+      lines +=
+          "//! analysis tran\n//! solve\n//! breakpoints\n//! time ";  // a simulator's own steps stop at a timer's time
       char buf[40];
       for (size_t k = 0; k <= static_cast<size_t>(n); ++k) {
         double t = k == static_cast<size_t>(n) ? stop : start + static_cast<double>(k) * step;
@@ -68,8 +72,10 @@ std::vector<std::string> bannerTestbenches(const std::string& app, std::string& 
       // `ac <fstart> <fstop> <points>`: the operating point, then the small-signal solution
       // at `points` frequencies spaced evenly from fstart to fstop (analog3).
       double f0 = 0, f1 = 0, n = 0;
-      if (!parseTbNumber(w[2], f0) || !parseTbNumber(w[3], f1) || !parseTbNumber(w[4], n)) return bad("the form is `ac <fstart> <fstop> <points>`");
-      if (!(f0 >= 0) || !(f1 >= f0) || !(n >= 1) || n != std::floor(n) || n > 1e5) return bad("frequencies from fstart up to fstop, and a whole number of points from 1");
+      if (!parseTbNumber(w[2], f0) || !parseTbNumber(w[3], f1) || !parseTbNumber(w[4], n))
+        return bad("the form is `ac <fstart> <fstop> <points>`");
+      if (!(f0 >= 0) || !(f1 >= f0) || !(n >= 1) || n != std::floor(n) || n > 1e5)
+        return bad("frequencies from fstart up to fstop, and a whole number of points from 1");
       lines += "//! analysis ac\n//! solve\n//! frequencies ";
       char buf[40];
       for (size_t k = 0; k < static_cast<size_t>(n); ++k) {
@@ -87,10 +93,11 @@ std::vector<std::string> bannerTestbenches(const std::string& app, std::string& 
   return analyses;
 }
 
-void runExternalPoints(std::span<const ExternalLibrary> libs, uint32_t instances, const std::vector<ExternalPoint>& points) {
+void runExternalPoints(std::span<const ExternalLibrary> libs, uint32_t instances,
+                       const std::vector<ExternalPoint>& points) {
   std::vector<double> none;
   AnalysisKind first = points.empty() ? AnalysisKind::Dc : points[0].analysis;
-  for (size_t i = libs.size(); i-- > 0;) {   // the first library's host begins last: it is the run's
+  for (size_t i = libs.size(); i-- > 0;) {  // the first library's host begins last: it is the run's
     auto& h = dynamic_cast<AnalogHost&>(*libs[i].host);
     h.setSecondary(i > 0);
     h.begin(libs[i].module, libs[i].unknowns, first, none);
@@ -119,13 +126,17 @@ ExternalHost bannerExternalHost(const std::string& app, std::string& err) {
   ExternalHost r;
   for (auto& [lineNo, text, w] : bannerLines(app)) {
     if (w[0] == "library") {
-      if (w.size() != 2) err += "line " + std::to_string(lineNo) + ": the form is `*! library <design file>`\n";
-      else r.libraries.push_back(w[1]);
+      if (w.size() != 2)
+        err += "line " + std::to_string(lineNo) + ": the form is `*! library <design file>`\n";
+      else
+        r.libraries.push_back(w[1]);
     } else if (w[0] == "instances") {
       char* end = nullptr;
       long n = w.size() == 2 ? std::strtol(w[1].c_str(), &end, 10) : 0;
-      if (w.size() != 2 || *end || n < 1 || n > 1024) err += "line " + std::to_string(lineNo) + ": the form is `*! instances <count>` (1 to 1024)\n";
-      else r.instances = static_cast<uint32_t>(n);
+      if (w.size() != 2 || *end || n < 1 || n > 1024)
+        err += "line " + std::to_string(lineNo) + ": the form is `*! instances <count>` (1 to 1024)\n";
+      else
+        r.instances = static_cast<uint32_t>(n);
     }
   }
   return r;
@@ -141,8 +152,8 @@ std::vector<ExternalPoint> bannerExternalPoints(const std::string& app, std::str
   for (auto& [lineNo, text, w] : bannerLines(app)) {
     if (w[0] != "external") continue;
     ExternalPoint pt;
-    if (w.size() != 5 || (w[1] != "tran" && w[1] != "ac" && w[1] != "op") || !parseTbNumber(w[2], pt.time) || !parseTbNumber(w[3], pt.dt) ||
-        !parseTbNumber(w[4], pt.freq)) {
+    if (w.size() != 5 || (w[1] != "tran" && w[1] != "ac" && w[1] != "op") || !parseTbNumber(w[2], pt.time) ||
+        !parseTbNumber(w[3], pt.dt) || !parseTbNumber(w[4], pt.freq)) {
       err += "line " + std::to_string(lineNo) + ": the form is `*! external <tran|ac|op> <time> <step> <frequency>`\n";
       return {};
     }

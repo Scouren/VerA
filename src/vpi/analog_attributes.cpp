@@ -27,7 +27,8 @@ const std::vector<uint32_t>* AnalogHost::attrsAt(uint32_t node) {
     auto add = [&](uint32_t t, const std::vector<uint32_t>& specs) {
       if (specs.size() > attrsOwn_[t].size()) attrsOwn_[t] = specs;
       NodeKind k = kindOf(t);
-      if (k == NodeKind::VarDecl || k == NodeKind::PortDecl || k == NodeKind::NetDecl || k == NodeKind::Instance || k == NodeKind::InstanceBodies)
+      if (k == NodeKind::VarDecl || k == NodeKind::PortDecl || k == NodeKind::NetDecl || k == NodeKind::Instance ||
+          k == NodeKind::InstanceBodies)
         ast().forEachChild(NodeId(t), [&](NodeId ch) {
           if (specs.size() > attrsShared_[ch.v].size()) attrsShared_[ch.v] = specs;
         });
@@ -61,15 +62,19 @@ std::vector<AnalogHost::AttrSite> AnalogHost::attrSites(Obj* o) {
     uint32_t inst = static_cast<uint32_t>(o->a);
     r.push_back({moduleNode(inst), inst, true});
     uint32_t up = insts_[inst].parent;
-    if (up != UINT32_MAX) {   // the instantiation in the parent's module
+    if (up != UINT32_MAX) {  // the instantiation in the parent's module
       std::string name = insts_[inst].path.substr(insts_[inst].path.rfind('.') + 1);
       for (uint32_t u : itemsOf(up)) {
         if (kindOf(u) != NodeKind::Instance) continue;
         bool mine = false;
-        auto check = [&](uint32_t b) { mine = mine || (kindOf(b) == NodeKind::InstanceBody && tok(ast().mainToken(NodeId(b))) == name); };
+        auto check = [&](uint32_t b) {
+          mine = mine || (kindOf(b) == NodeKind::InstanceBody && tok(ast().mainToken(NodeId(b))) == name);
+        };
         uint32_t bodies = ast().rhs(NodeId(u));
-        if (bodies && kindOf(bodies) == NodeKind::InstanceBodies) for (uint32_t b : ast().list(NodeId(bodies))) check(b);
-        else if (bodies) check(bodies);
+        if (bodies && kindOf(bodies) == NodeKind::InstanceBodies)
+          for (uint32_t b : ast().list(NodeId(bodies))) check(b);
+        else if (bodies)
+          check(bodies);
         if (mine) r.push_back({u, up, false});
       }
     }
@@ -83,7 +88,8 @@ std::vector<AnalogHost::AttrSite> AnalogHost::attrSites(Obj* o) {
     }
   } else if (o->c == kVar) {
     uint32_t inst = static_cast<uint32_t>(o->b);
-    if (uint32_t d = declOf(inst, varName(static_cast<uint32_t>(o->a)), NodeKind::VarDecl)) r.push_back({d, inst, false});
+    if (uint32_t d = declOf(inst, varName(static_cast<uint32_t>(o->a)), NodeKind::VarDecl))
+      r.push_back({d, inst, false});
   } else if (isSyn(o) && o->type != vpiDiscipline) {
     r.push_back({static_cast<uint32_t>(o->a), static_cast<uint32_t>(o->b), false});
   }
@@ -117,7 +123,9 @@ Obj* AnalogHost::netExpr(uint32_t n, uint32_t inst) {
   std::string name;
   uint32_t local = 0;
   int32_t bit = -1;
-  if (n && (kindOf(n) == NodeKind::Ident || kindOf(n) == NodeKind::Index) && nameOf(n, inst, name) && visibleLocal(inst, name, local, bit)) return netObj(vpiNet, local, bit);
+  if (n && (kindOf(n) == NodeKind::Ident || kindOf(n) == NodeKind::Index) && nameOf(n, inst, name) &&
+      visibleLocal(inst, name, local, bit))
+    return netObj(vpiNet, local, bit);
   return exprObj(n, inst);
 }
 
@@ -144,8 +152,10 @@ bool AnalogHost::constOf(uint32_t n, uint32_t inst, double& v, bool& integer) {
     case NodeKind::Unary: {
       if (!constOf(ast().lhs(NodeId(n)), inst, v, integer)) return false;
       std::string_view op = tok(ast().mainToken(NodeId(n)));
-      if (op == "-") v = -v;
-      else if (op == "!") v = v == 0, integer = true;
+      if (op == "-")
+        v = -v;
+      else if (op == "!")
+        v = v == 0, integer = true;
       return true;
     }
     case NodeKind::Binary: {
@@ -154,12 +164,18 @@ bool AnalogHost::constOf(uint32_t n, uint32_t inst, double& v, bool& integer) {
       if (!constOf(ast().lhs(NodeId(n)), inst, a, ia) || !constOf(ast().rhs(NodeId(n)), inst, b, ib)) return false;
       std::string_view op = tok(ast().mainToken(NodeId(n)));
       integer = ia && ib;
-      if (op == "+") v = a + b;
-      else if (op == "-") v = a - b;
-      else if (op == "*") v = a * b;
-      else if (op == "/") v = integer ? (b == 0 ? 0 : std::trunc(a / b)) : a / b;
-      else if (op == "**") v = std::pow(a, b);
-      else return false;
+      if (op == "+")
+        v = a + b;
+      else if (op == "-")
+        v = a - b;
+      else if (op == "*")
+        v = a * b;
+      else if (op == "/")
+        v = integer ? (b == 0 ? 0 : std::trunc(a / b)) : a / b;
+      else if (op == "**")
+        v = std::pow(a, b);
+      else
+        return false;
       return true;
     }
     case NodeKind::Call: {
@@ -169,10 +185,14 @@ bool AnalogHost::constOf(uint32_t n, uint32_t inst, double& v, bool& integer) {
       double a = 0;
       bool ia = false;
       if (!constOf(args[0], inst, a, ia)) return false;
-      if (f == "$clog2") v = a <= 1 ? 0 : std::ceil(std::log2(a)), integer = true;
-      else if (f == "$rtoi") v = std::trunc(a), integer = true;
-      else if (f == "$itor") v = a, integer = false;
-      else return false;
+      if (f == "$clog2")
+        v = a <= 1 ? 0 : std::ceil(std::log2(a)), integer = true;
+      else if (f == "$rtoi")
+        v = std::trunc(a), integer = true;
+      else if (f == "$itor")
+        v = a, integer = false;
+      else
+        return false;
       return true;
     }
     default: return false;
@@ -180,17 +200,21 @@ bool AnalogHost::constOf(uint32_t n, uint32_t inst, double& v, bool& integer) {
 }
 
 bool AnalogHost::attrIterate(Obj* owner, std::vector<Obj*>& out) {
-  if (owner->type == vpiAttribute) return fail("VPI-REL", "vpi_iterate: an attribute has no relationship 105 (vpiAttribute)");
+  if (owner->type == vpiAttribute)
+    return fail("VPI-REL", "vpi_iterate: an attribute has no relationship 105 (vpiAttribute)");
   std::vector<std::pair<std::string, Obj*>> found;
   for (const AttrSite& site : attrSites(owner)) {
     const std::vector<uint32_t>* specs = attrsAt(site.node);
     if (!specs) continue;
     for (uint32_t sp : *specs) {
       std::string name(tok(ast().mainToken(NodeId(sp))));
-      Obj* a = Vpi::get().make(vpiAttribute, sp, (uint64_t(site.inst) << 1) | (site.definition ? 1 : 0), reinterpret_cast<uint64_t>(owner));
+      Obj* a = Vpi::get().make(vpiAttribute, sp, (uint64_t(site.inst) << 1) | (site.definition ? 1 : 0),
+                               reinterpret_cast<uint64_t>(owner));
       auto it = std::find_if(found.begin(), found.end(), [&](auto& f) { return f.first == name; });
-      if (it != found.end()) it->second = a;
-      else found.emplace_back(name, a);
+      if (it != found.end())
+        it->second = a;
+      else
+        found.emplace_back(name, a);
     }
   }
   for (auto& [name, a] : found) out.push_back(a);
@@ -208,8 +232,10 @@ void AnalogHost::attrValue(Obj* o, p_vpi_value v) {
   switch (v->format) {
     case vpiObjTypeVal:
       v->format = integer ? vpiIntVal : vpiRealVal;
-      if (integer) v->value.integer = static_cast<PLI_INT32>(d);
-      else v->value.real = d;
+      if (integer)
+        v->value.integer = static_cast<PLI_INT32>(d);
+      else
+        v->value.real = d;
       return;
     case vpiIntVal: v->value.integer = static_cast<PLI_INT32>(std::llround(d)); return;
     case vpiRealVal: v->value.real = d; return;

@@ -1,5 +1,6 @@
 // Parameters and what overrides them (IEEE 1364-2005 4.10, 12.2, 12.8): the values of an instance's `#(...)`, defparams in the
 // order of the source text, those that are reached after their targets, and the system parameters of an instance (Verilog-AMS 6.3.6).
+#include <algorithm>
 #include <unordered_set>
 
 #include "vams/elab/elaborator.h"
@@ -15,14 +16,14 @@ using TK = TokenKind;
 // path starts neither at an instance nor at a block of the module it is in (12.8.1).
 bool Elaborator::defparamsReachBack() const {
   if (!ast.mayHave(NodeKind::Defparam)) return false;
-  std::vector<uint32_t> ends;   // the last token of every module, in source order
+  std::vector<uint32_t> ends;  // the last token of every module, in source order
   for (uint32_t child : ast.list(NodeId(0)))
     if (const uint32_t m = unwrap(child); kind(m) == NodeKind::Module) ends.push_back(ast.lastToken(NodeId(m)));
   auto key = [&](uint32_t tok) {
     const auto module = std::ranges::lower_bound(ends, tok) - ends.begin();
     return uint64_t(module) << 32 | tokSym(tok).v;
   };
-  std::unordered_set<uint64_t> own;   // (module, name of an instance or a block)
+  std::unordered_set<uint64_t> own;  // (module, name of an instance or a block)
   for (uint32_t i = 1; i < ast.size(); ++i)
     if (kind(i) == NodeKind::InstanceBody || kind(i) == NodeKind::Label) own.insert(key(ast.mainToken(NodeId(i))));
   for (uint32_t i = 1; i < ast.size(); ++i) {
@@ -36,7 +37,7 @@ bool Elaborator::defparamsReachBack() const {
 // The values of the defparams that are reached after their targets (12.8.1 b). The hierarchy is
 // elaborated on the side with those known so far, until neither one nor a value is new.
 std::unordered_map<std::string, Elaborator::PresetDefparam> Elaborator::settledDefparams() const {
-  constexpr int kRounds = 16;   // a chain of them settles in a few
+  constexpr int kRounds = 16;  // a chain of them settles in a few
   std::unordered_map<std::string, PresetDefparam> known;
   for (int round = 0; round < kRounds; ++round) {
     DiagSink unread;
@@ -60,22 +61,23 @@ constexpr std::string_view kSysNames[] = {"$mfactor", "$xposition", "$yposition"
 }
 
 int Elaborator::systemParamIndex(std::string_view name) {
-  static constexpr std::string_view kNames[] = {"$mfactor", "$xposition", "$yposition", "$angle", "$hflip", "$vflip"};
-  for (int k = 0; k < 6; ++k)
-    if (name == kNames[k]) return k;
-  return -1;
+  const auto at = std::ranges::find(kSysNames, name);
+  return at == std::end(kSysNames) ? -1 : static_cast<int>(at - kSysNames);
 }
 
-void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items, const std::vector<std::pair<Symbol, uint32_t>>& named, uint32_t valueScope, const std::string& path,
-                               bool defparams, std::vector<uint8_t>* used) {
+void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items,
+                               const std::vector<std::pair<Symbol, uint32_t>>& named, uint32_t valueScope,
+                               const std::string& path, bool defparams, std::vector<uint8_t>* used) {
   // The aliases of system parameters the target declares: alias -> which.
   std::vector<std::pair<Symbol, int>> aliases;
   for (uint32_t child : items) {
     uint32_t u = unwrap(child);
     if (kind(u) != NodeKind::AliasParam) continue;
     NodeId t(ast.lhs(NodeId(u)));
-    if (kind(t.v) != NodeKind::Call || tokKind(ast.mainToken(t)) != TK::SystemIdentifier || !ast.list(t).empty()) continue;
-    if (int w = systemParamIndex(tokText(ast.mainToken(t))); w >= 0) aliases.emplace_back(tokSym(ast.mainToken(NodeId(u))), w);
+    if (kind(t.v) != NodeKind::Call || tokKind(ast.mainToken(t)) != TK::SystemIdentifier || !ast.list(t).empty())
+      continue;
+    if (int w = systemParamIndex(tokText(ast.mainToken(t))); w >= 0)
+      aliases.emplace_back(tokSym(ast.mainToken(NodeId(u))), w);
   }
   auto aliasOf = [&](Symbol s) {
     for (const auto& [a, w] : aliases)
@@ -92,15 +94,21 @@ void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items, 
     if (w < 0) {
       if (direct) {
         if (used) (*used)[i] = 1;
-        err(DiagId::DigParamRule, node).arg(tokText(tok)).arg("`" + std::string(tokText(tok)) + "` is not a system parameter of an instance (Verilog-AMS 6.3.6, Table 9-29)");
+        err(DiagId::DigParamRule, node)
+            .arg(tokText(tok))
+            .arg("`" + std::string(tokText(tok)) +
+                 "` is not a system parameter of an instance (Verilog-AMS 6.3.6, Table 9-29)");
       }
       continue;
     }
     if (used) (*used)[i] = 1;
     if (!names[w].empty() && names[w] != tokText(tok))
-      err(DiagId::DigParamRule, node).arg(tokText(tok)).arg("system parameter `" + std::string(kSysNames[w]) + "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
+      err(DiagId::DigParamRule, node)
+          .arg(tokText(tok))
+          .arg("system parameter `" + std::string(kSysNames[w]) +
+               "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
     names[w] = std::string(tokText(tok));
-    if (ast.lhs(NodeId(node)) == 0) continue;   // `.$angle()`: the inherited value
+    if (ast.lhs(NodeId(node)) == 0) continue;  // `.$angle()`: the inherited value
     std::erase_if(out, [&](const SysAssign& a) { return a.which == w; });
     out.push_back(SysAssign{static_cast<uint8_t>(w), ast.lhs(NodeId(node)), valueScope});
   }
@@ -116,9 +124,15 @@ void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items, 
         auto d = paramOverrides.find(path + "." + sp);
         if (d == paramOverrides.end() || !d->second.pending()) continue;
         if (found)
-          err(DiagId::DigParamRule, d->second.assign).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
+          err(DiagId::DigParamRule, d->second.assign)
+              .arg(sp)
+              .arg("system parameter `" + std::string(kSysNames[w]) +
+                   "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
         else if (!names[w].empty() && names[w] != sp)
-          err(DiagId::DigParamRule, d->second.assign).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is overridden both by the instance (as `" + names[w] + "`) and by a defparam (as `" + sp + "`) (Verilog-AMS 3.4.7)");
+          err(DiagId::DigParamRule, d->second.assign)
+              .arg(sp)
+              .arg("system parameter `" + std::string(kSysNames[w]) + "` is overridden both by the instance (as `" +
+                   names[w] + "`) and by a defparam (as `" + sp + "`) (Verilog-AMS 3.4.7)");
         else
           found = &d->second;
       }
@@ -139,7 +153,7 @@ std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
   flattenPath(target, comps);
   if (comps.empty()) return {};
   std::string path = pathText(scope, target);
-  if (tokKind(comps[0].tok) == TokenKind::SystemIdentifier)   // `$root.top....` (A.9.3): from the root
+  if (tokKind(comps[0].tok) == TokenKind::SystemIdentifier)  // `$root.top....` (A.9.3): from the root
     return comps.size() < 3 || path.find('.') == std::string::npos ? std::string() : path.substr(path.find('.') + 1);
   // 12.5: the first component is looked up from this scope upward: a name declared in a
   // scope (a generate block, an instance) or the name of a scope on the way up; failing
@@ -149,11 +163,12 @@ std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
   std::string base = scopes[scope].path;
   bool found = false;
   for (uint32_t s = scope; s != kNone32 && s != 0 && !found; s = scopes[s].parent) {
-    if (itemInstances.count((uint64_t(s) << 32) | first.v) || (s != scope && (scopes[s].names.count(first.v) || scopes[s].names.count(firstIndexed.v)))) {
+    if (itemInstances.count((uint64_t(s) << 32) | first.v) ||
+        (s != scope && (scopes[s].names.count(first.v) || scopes[s].names.count(firstIndexed.v)))) {
       base = scopes[s].path;
       found = true;
     } else if (s == scope && scopes[s].names.count(first.v) && scopes[s].names.at(first.v).kind == Entity::Scope) {
-      found = true;   // a scope declared here (an instance, a generate block): the path leads down
+      found = true;  // a scope declared here (an instance, a generate block): the path leads down
     } else if (scopes[s].name == first || scopes[s].name == firstIndexed) {
       base = scopes[s].parent == 0 || scopes[s].parent == kNone32 ? std::string() : scopes[scopes[s].parent].path;
       found = true;
@@ -178,11 +193,13 @@ void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> ite
       if (kind(n) != NodeKind::Instance) continue;
       uint32_t body = ast.rhs(NodeId(n));
       auto name = [&](uint32_t b) {
-        if (kind(b) == NodeKind::InstanceBody && tokKind(ast.mainToken(NodeId(b))) == TokenKind::Identifier) itemInstances[(uint64_t(scope) << 32) | tokSym(ast.mainToken(NodeId(b))).v] = 1;
+        if (kind(b) == NodeKind::InstanceBody && tokKind(ast.mainToken(NodeId(b))) == TokenKind::Identifier)
+          itemInstances[(uint64_t(scope) << 32) | tokSym(ast.mainToken(NodeId(b))).v] = 1;
       };
       if (kind(body) == NodeKind::InstanceBodies)
         for (uint32_t b : ast.list(NodeId(body))) name(b);
-      else name(body);
+      else
+        name(body);
     }
   };
   instances(instances, items);
@@ -203,7 +220,11 @@ void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> ite
           break;
         }
       if (outside) {
-        err(DiagId::DigParamRule, target).arg(path).arg("a defparam in a generate block or an array of instances cannot change a parameter outside that generate block instance or array element (IEEE 1364-2005 12.2.1)");
+        err(DiagId::DigParamRule, target)
+            .arg(path)
+            .arg(
+                "a defparam in a generate block or an array of instances cannot change a parameter outside that "
+                "generate block instance or array element (IEEE 1364-2005 12.2.1)");
         continue;
       }
       // Of several defparams of one parameter the last in the source text counts, whatever the order in
@@ -213,6 +234,107 @@ void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> ite
       defparamsSeen.push_back(DefparamSeen{scope, a, full});
     }
   }
+}
+
+// The value of a parameter that a declaration, an instance or a defparam gives, evaluated as the declaration's type asks:
+// with a range or an integer type like an assignment to it (4.10.1, 5.4.1), else in the size of the value.
+bool Elaborator::evalParam(const ParamType& type, bool specparam, const ParamSource& from, Param& p, ParamValue& out) {
+  const NodeKind form = kind(unwrap(from.node));
+  if (from.preset) {
+    out.value = from.preset->value;
+    out.isSigned = from.preset->isSigned;
+    out.isString = from.preset->isString;
+    p.fromSimulator = from.preset->fromSimulator;
+  } else if (form == NodeKind::Delay) {  // PATHPULSE$ = (reject, error): not a value
+    out.value.v = LogicVec(32, 0);
+  } else if (form == NodeKind::AssignPattern || form == NodeKind::PatternRepeat) {
+    // An array parameter of an analog module (LRM 3.4.4): its elements are the analog front end's (the flattener copies
+    // the pattern); here it has no single value.
+    out.value.isReal = type.isReal();
+    out.value.v = LogicVec(32, 0);
+  } else if (asksSimulator(from.scope, from.node)) {
+    p.fromSimulator = true;
+    out.isString = type.type == TK::KwString;
+    out.value.isReal = !out.isString;
+    out.value.v = LogicVec(32, 0);
+  } else {
+    const bool saved = paramContext;
+    paramContext = !specparam;  // a parameter's value cannot use a specparam (4.10.3)
+    const bool ok = constValue(from.scope, from.node, out.value, false, &out.isSigned, &out.isString, type.width());
+    paramContext = saved;
+    return ok;
+  }
+  return true;
+}
+
+// Gives the parameter its value, converted to the declared type; without type and range it takes those of the value
+// (4.10.1).
+void Elaborator::storeParam(const ParamType& type, const ParamValue& from, Param& p) {
+  const Value& v = from.value;
+  p.typed = type.isReal() || type.width() != 0;
+  if (type.isReal() || (!p.typed && v.isReal)) {
+    p.isReal = true;
+    p.real = v.isReal ? v.r : lv::toReal(v.v, from.isSigned);
+  } else if (p.typed) {
+    const uint32_t width = type.width();
+    p.hasRange = true;
+    p.range = type.isWord() ? Dim{static_cast<int64_t>(width) - 1, 0} : type.range;
+    p.isSigned =
+        type.isWord() ? type.type == TK::KwInteger : type.isSigned;  // a range: unsigned unless `signed` is written
+    p.value = v.isReal ? lv::fromReal(v.r, width) : lv::resize(v.v, width, from.isSigned);
+  } else {
+    p.value = v.v;
+    p.isSigned = type.isSigned || from.isSigned;  // `signed` alone keeps the range of the value
+    p.isString = from.isString;
+    p.stringType = type.type == TK::KwString;
+    p.range = Dim{static_cast<int64_t>(v.v.width()) - 1, 0};
+  }
+}
+
+// Where the value of parameter `p` comes from (12.2): its declaration, the instance's `#(...)`, or a defparam, which
+// goes before both. Marks what it takes as used.
+Elaborator::ParamSource Elaborator::paramSource(Param& p, bool overridable) {
+  ParamSource from{ast.lhs(NodeId(p.node)), p.scope, nullptr};
+  if (auto it = overrideSets.find(p.scope); it != overrideSets.end() && (overridable || p.isLocal)) {
+    OverrideSet& os = it->second;
+    if (overridable) {
+      if (os.nextOrdered < os.ordered.size())
+        from.node = os.ordered[os.nextOrdered], from.scope = os.scope, p.source = Param::Ordered;
+      ++os.nextOrdered;
+    }
+    for (size_t i = 0; i < os.named.size(); ++i) {
+      if (os.named[i].first != p.name) continue;
+      os.namedUsed[i] = 1;
+      if (!overridable)
+        err(DiagId::DigParamRule, os.named[i].second)
+            .arg(symText(p.name))
+            .arg("a localparam cannot be overridden (IEEE 1364-2005 4.10.2)");
+      else if (const uint32_t v = ast.lhs(NodeId(os.named[i].second)); v != 0)  // `.P()` keeps the default
+        from.node = v, from.scope = os.scope, p.source = Param::Named;
+    }
+  }
+  if (presetDefparams.empty() && paramOverrides.empty()) return from;
+  const std::string full = scopes[p.scope].path + "." + std::string(symText(p.name));
+  auto known = paramOverrides.find(full);
+  if (known != paramOverrides.end() && !known->second.pending()) known = paramOverrides.end();
+  const auto preset = presetDefparams.find(full);
+  if (overridable && preset != presetDefparams.end() &&
+      (known == paramOverrides.end() || laterInText(preset->second.assign, known->second.assign))) {
+    from = {ast.rhs(NodeId(preset->second.assign)), kNone32, &preset->second};  // (its scope: presetScopes)
+    p.source = Param::Defparam;
+    p.presetDefparam = true;
+    presetScopes.push_back({static_cast<uint32_t>(params.size()), preset->second.scopePath});
+  } else if (known != paramOverrides.end() && (p.isLocal || p.specparam)) {
+    err(DiagId::DigParamRule, known->second.assign)
+        .arg(symText(p.name))
+        .arg(std::string("a ") + (p.isLocal ? "localparam" : "specparam") +
+             " cannot be overridden (IEEE 1364-2005 4.10.2)");
+  } else if (known != paramOverrides.end()) {
+    from = {ast.rhs(NodeId(known->second.assign)), known->second.scope, nullptr};
+    p.source = Param::Defparam;
+  }
+  if (known != paramOverrides.end()) known->second.used = true;
+  return from;
 }
 
 void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) {
@@ -226,17 +348,15 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     for (uint32_t c : ast.list(NodeId(scopes[scope].defNode)))
       if (kind(c) == NodeKind::ParamPortList && !ast.list(NodeId(c)).empty()) isLocal = true;
   }
-  TK type = TK::Eof;
-  bool isSigned = false, hasRange = false;
-  Dim range;
+  ParamType type;
   for (uint32_t c : ast.list(NodeId(group))) {
-    if (kind(c) == NodeKind::Modifier) {
-      TK m = tokKind(ast.mainToken(NodeId(c)));
-      if (m == TK::KwSigned) isSigned = true;
-      else if (m != TK::KwUnsigned) type = m;
-    } else if (kind(c) == NodeKind::Range) {
-      hasRange = evalDeclRange(scope, c, range);
-    }
+    if (kind(c) == NodeKind::Range) type.hasRange = evalDeclRange(scope, c, type.range);
+    if (kind(c) != NodeKind::Modifier) continue;
+    const TK m = tokKind(ast.mainToken(NodeId(c)));
+    if (m == TK::KwSigned)
+      type.isSigned = true;
+    else if (m != TK::KwUnsigned)
+      type.type = m;
   }
   // Only the parameters of a module itself can be overridden by its instance; those of a
   // generate block, a task, a function or a named block are local in effect (12.4, 4.10.1).
@@ -251,114 +371,14 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     p.specparam = spec;
     p.node = c;
     p.group = group;
-    uint32_t valueNode = ast.lhs(NodeId(c)), valueScope = scope;
-    if (overridable) {
-      if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
-        OverrideSet& os = it->second;
-        if (os.nextOrdered < os.ordered.size()) valueNode = os.ordered[os.nextOrdered], valueScope = os.scope, p.source = Param::Ordered;
-        ++os.nextOrdered;
-        for (size_t i = 0; i < os.named.size(); ++i)
-          if (os.named[i].first == p.name) {
-            os.namedUsed[i] = 1;
-            uint32_t v = ast.lhs(NodeId(os.named[i].second));
-            if (v != 0) valueNode = v, valueScope = os.scope, p.source = Param::Named;   // `.P()` keeps the default
-          }
-      }
-    }
-    std::string full;   // only a defparam names it
-    if (!presetDefparams.empty() || !paramOverrides.empty()) full = scopes[scope].path + "." + std::string(symText(p.name));
-    const PresetDefparam* preset = nullptr;
-    auto known = paramOverrides.find(full);
-    if (known != paramOverrides.end() && !known->second.pending()) known = paramOverrides.end();
-    if (auto pr = presetDefparams.find(full); overridable && pr != presetDefparams.end() &&
-                                              (known == paramOverrides.end() || laterInText(pr->second.assign, known->second.assign))) {
-      preset = &pr->second;
-      if (known != paramOverrides.end()) known->second.used = true;
-      valueNode = ast.rhs(NodeId(preset->assign));
-      valueScope = kNone32;   // the defparam's scope, once it exists (presetScopes)
-      p.source = Param::Defparam;
-      p.presetDefparam = true;
-      presetScopes.push_back({static_cast<uint32_t>(params.size()), preset->scopePath});
-    } else if (known != paramOverrides.end()) {
-      if (isLocal || spec) {
-        err(DiagId::DigParamRule, known->second.assign).arg(symText(p.name)).arg(std::string("a ") + (isLocal ? "localparam" : "specparam") + " cannot be overridden (IEEE 1364-2005 4.10.2)");
-      } else {
-        valueNode = ast.rhs(NodeId(known->second.assign));
-        valueScope = known->second.scope;
-        p.source = Param::Defparam;
-      }
-      known->second.used = true;
-    }
-    if (overridable == false && isLocal) {
-      if (auto it = overrideSets.find(scope); it != overrideSets.end())
-        for (size_t i = 0; i < it->second.named.size(); ++i)
-          if (it->second.named[i].first == p.name) {
-            it->second.namedUsed[i] = 1;
-            err(DiagId::DigParamRule, it->second.named[i].second).arg(symText(p.name)).arg("a localparam cannot be overridden (IEEE 1364-2005 4.10.2)");
-          }
-    }
-    Value v;
-    bool ok = true, valueSigned = false, valueString = false;
-    if (preset) {
-      v = preset->value;
-      valueSigned = preset->isSigned;
-      valueString = preset->isString;
-      p.fromSimulator = preset->fromSimulator;
-    } else if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
-      v.v = LogicVec(32, 0);
-    } else if (kind(unwrap(valueNode)) == NodeKind::AssignPattern || kind(unwrap(valueNode)) == NodeKind::PatternRepeat) {
-      // An array parameter of an analog module (LRM 3.4.4): its elements are the analog
-      // front end's (the flattener copies the pattern); here it has no single value.
-      v.isReal = type == TK::KwReal || type == TK::KwRealtime;
-      v.v = LogicVec(32, 0);
-    } else if (asksSimulator(valueScope, valueNode)) {
-      p.fromSimulator = true;
-      v.isReal = type != TK::KwString;
-      v.v = LogicVec(32, 0);
-      valueString = type == TK::KwString;
-    } else {
-      bool savedCtx = paramContext;
-      paramContext = !spec;   // a parameter's value cannot use a specparam (4.10.3)
-      // A parameter with a range or an integer type sizes its value like an assignment
-      // to it (4.10.1, 5.4.1); one without takes the size of its value.
-      uint32_t ctx = type == TK::KwInteger ? 32 : type == TK::KwTime ? 64 : (hasRange && type != TK::KwReal && type != TK::KwRealtime) ? range.size() : 0;
-      ok = constValue(valueScope, valueNode, v, false, &valueSigned, &valueString, ctx);   // the sign and string-ness of the final value (4.10.1)
-      paramContext = savedCtx;
-    }
-    if (!ok) v = Value{LogicVec::filled(32, Bit::X), 0.0, false};
-    if (type == TK::KwReal || type == TK::KwRealtime) {
-      p.isReal = true;
-      p.real = v.isReal ? v.r : lv::toReal(v.v, valueSigned);
-      p.typed = true;
-    } else if (type == TK::KwInteger || type == TK::KwTime) {
-      p.typed = true;
-      uint32_t w = type == TK::KwInteger ? 32 : 64;
-      p.isSigned = type == TK::KwInteger;
-      p.range = Dim{static_cast<int64_t>(w) - 1, 0};
-      p.hasRange = true;
-      p.value = v.isReal ? lv::fromReal(v.r, w) : lv::resize(v.v, w, valueSigned);
-    } else if (hasRange) {
-      // A range: that range, unsigned unless `signed` is written.
-      p.typed = true;
-      p.hasRange = true;
-      p.range = range;
-      p.isSigned = isSigned;
-      p.value = v.isReal ? lv::fromReal(v.r, range.size()) : lv::resize(v.v, range.size(), valueSigned);
-    } else if (v.isReal) {
-      p.isReal = true;
-      p.real = v.r;
-    } else {
-      // No type and no range: the type and range of the final value. `signed` alone keeps the range.
-      p.value = v.v;
-      p.isSigned = isSigned || valueSigned;
-      p.isString = valueString;
-      p.stringType = type == TK::KwString;
-      p.range = Dim{static_cast<int64_t>(v.v.width()) - 1, 0};
-    }
+    const ParamSource from = paramSource(p, overridable);
+    ParamValue value;
+    if (!evalParam(type, spec, from, p, value)) value = ParamValue{Value{LogicVec::filled(32, Bit::X), 0.0, false}};
+    storeParam(type, value, p);
     p.resolved = true;
     anyFromSimulator |= p.fromSimulator;
-    p.valueNode = valueNode;
-    p.valueScope = valueScope;
+    p.valueNode = from.node;
+    p.valueScope = from.scope;
     uint32_t id = static_cast<uint32_t>(params.size());
     params.push_back(std::move(p));
     declare(scope, params[id].name, Entity{Entity::Param, id}, nameTok, "parameter");

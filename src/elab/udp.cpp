@@ -61,8 +61,10 @@ void Elaborator::defineUdp(Udp& u) {
       if (k == NodeKind::Declarator) {
         for (uint32_t x : ast.list(NodeId(c)))
           if (kind(x) != NodeKind::Range) {
-            if (dir != TK::KwOutput || !reg) fail(x, "only the `output reg` of a sequential UDP has an initial value (IEEE 1364-2005 8.1.3)");
-            else initValue = x, initNode = c;
+            if (dir != TK::KwOutput || !reg)
+              fail(x, "only the `output reg` of a sequential UDP has an initial value (IEEE 1364-2005 8.1.3)");
+            else
+              initValue = x, initNode = c;
           }
       }
     }
@@ -72,21 +74,24 @@ void Elaborator::defineUdp(Udp& u) {
     switch (kind(c)) {
       case NodeKind::PortList:
         for (uint32_t p : ast.list(NodeId(c))) {
-          if (kind(p) == NodeKind::Ident) ports.push_back(PortRec{tokSym(ast.mainToken(NodeId(p))), p});
-          else if (kind(p) == NodeKind::PortDecl) portDecl(p, true);
-          else fail(p, "a UDP port list holds port names or port declarations (IEEE 1364-2005 8.1.1)");
+          if (kind(p) == NodeKind::Ident)
+            ports.push_back(PortRec{tokSym(ast.mainToken(NodeId(p))), p});
+          else if (kind(p) == NodeKind::PortDecl)
+            portDecl(p, true);
+          else
+            fail(p, "a UDP port list holds port names or port declarations (IEEE 1364-2005 8.1.1)");
         }
         break;
-      case NodeKind::PortDecl:
-        portDecl(c, false);
-        break;
-      case NodeKind::WireDecl: {   // reg q;
+      case NodeKind::PortDecl: portDecl(c, false); break;
+      case NodeKind::WireDecl: {  // reg q;
         for (uint32_t x : ast.list(NodeId(c))) {
           if (kind(x) == NodeKind::Range) fail(x, "a port of a UDP is a scalar (IEEE 1364-2005 8.1.2)");
           if (kind(x) != NodeKind::Ident && kind(x) != NodeKind::Declarator) continue;
           PortRec* p = find(tokSym(ast.mainToken(NodeId(x))));
-          if (!p || p->dir != TK::KwOutput) fail(x, "only the output of a UDP can be declared `reg` (IEEE 1364-2005 8.1.2)");
-          else p->reg = true;
+          if (!p || p->dir != TK::KwOutput)
+            fail(x, "only the output of a UDP can be declared `reg` (IEEE 1364-2005 8.1.2)");
+          else
+            p->reg = true;
           if (kind(x) == NodeKind::Declarator)
             for (uint32_t v : ast.list(NodeId(x)))
               if (kind(v) != NodeKind::Range) initValue = v, initNode = x;
@@ -96,16 +101,16 @@ void Elaborator::defineUdp(Udp& u) {
       case NodeKind::UdpInitial: {
         uint32_t target = ast.lhs(NodeId(c));
         PortRec* p = kind(target) == NodeKind::Ident ? find(tokSym(ast.mainToken(NodeId(target)))) : nullptr;
-        if (!p || p->dir != TK::KwOutput) fail(target, "the initial statement assigns the output (IEEE 1364-2005 8.1.3)");
-        else if (initValue) fail(c, "the output has two initial values (IEEE 1364-2005 8.1.3)");
-        else initValue = ast.rhs(NodeId(c)), initNode = c;
+        if (!p || p->dir != TK::KwOutput)
+          fail(target, "the initial statement assigns the output (IEEE 1364-2005 8.1.3)");
+        else if (initValue)
+          fail(c, "the output has two initial values (IEEE 1364-2005 8.1.3)");
+        else
+          initValue = ast.rhs(NodeId(c)), initNode = c;
         break;
       }
-      case NodeKind::UdpTable:
-        tableNode = c;
-        break;
-      default:
-        break;
+      case NodeKind::UdpTable: tableNode = c; break;
+      default: break;
     }
   }
   if (ports.empty()) {
@@ -113,8 +118,10 @@ void Elaborator::defineUdp(Udp& u) {
     return;
   }
   for (const PortRec& p : ports) {
-    if (p.dir == TK::Eof) fail(p.node, "port `" + std::string(symText(p.name)) + "` has no direction (IEEE 1364-2005 8.1.2)");
-    else if (p.dir == TK::KwInout) fail(p.node, "a UDP has no inout ports (IEEE 1364-2005 8.1.2)");
+    if (p.dir == TK::Eof)
+      fail(p.node, "port `" + std::string(symText(p.name)) + "` has no direction (IEEE 1364-2005 8.1.2)");
+    else if (p.dir == TK::KwInout)
+      fail(p.node, "a UDP has no inout ports (IEEE 1364-2005 8.1.2)");
   }
   if (ports[0].dir != TK::KwOutput) fail(ports[0].node, "the output is the first port of a UDP (IEEE 1364-2005 8.1.1)");
   for (size_t i = 1; i < ports.size(); ++i)
@@ -136,11 +143,15 @@ void Elaborator::defineUdp(Udp& u) {
         uint32_t e = literal(v);
         const LogicVec& c = consts[exprs[e].a];
         uint64_t n = 0;
-        if (k == NodeKind::SizedLit) good = exprs[e].width == 1, b = c.bit(0);
-        else if (lv::toUint64(c, n) && n <= 1) good = true, b = n ? Bit::One : Bit::Zero;
-        else if (c.hasUnknown() && k == NodeKind::BasedLit) good = true, b = Bit::X;
+        if (k == NodeKind::SizedLit)
+          good = exprs[e].width == 1, b = c.bit(0);
+        else if (lv::toUint64(c, n) && n <= 1)
+          good = true, b = n ? Bit::One : Bit::Zero;
+        else if (c.hasUnknown() && k == NodeKind::BasedLit)
+          good = true, b = Bit::X;
       }
-      if (!good || b == Bit::Z) fail(initValue, "the initial value of a UDP is 1'b0, 1'b1, 1'bx, 0 or 1 (IEEE 1364-2005 8.1.3)");
+      if (!good || b == Bit::Z)
+        fail(initValue, "the initial value of a UDP is 1'b0, 1'b1, 1'bx, 0 or 1 (IEEE 1364-2005 8.1.3)");
       u.initial = b == Bit::Z ? Bit::X : b;
       u.hasInitial = true;
     }
@@ -168,7 +179,9 @@ void Elaborator::defineUdp(Udp& u) {
   for (char ch : u.rows[0]) colons += ch == ':';
   if (!ok) return;
   if (u.sequential && colons == 1) {
-    fail(rowNodes[0], "the output is a `reg`, so the UDP is sequential and its entries are `inputs : state : next state` (IEEE 1364-2005 8.1.2, 8.1.6)");
+    fail(rowNodes[0],
+         "the output is a `reg`, so the UDP is sequential and its entries are `inputs : state : next state` (IEEE "
+         "1364-2005 8.1.2, 8.1.6)");
     return;
   }
   if (!u.sequential && colons == 2) {

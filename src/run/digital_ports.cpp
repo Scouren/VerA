@@ -18,30 +18,30 @@ uint32_t Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0,
   d.str0 = s0;
   d.str1 = s1;
   d.scope = driverScope;
-  d.value = LogicVec::filled(l.width, Bit::X);   // a driver outputs x until its first update lands
+  d.value = LogicVec::filled(l.width, Bit::X);  // a driver outputs x until its first update lands
   if (l.obj != kNone32) {
     const Object& o = objects[l.obj];
     if (l.index != kNone32 && !elemIndex(o, l.index, d.elem)) d.obj = kNone32;
     int64_t i = 0;
-  elab::I128 wi = 0;
-  (void)i;
+    elab::I128 wi = 0;
+    (void)i;
     switch (l.op) {
       case LOp::Bit:
-        if (evalIndex(l.a, wi) && o.range.offset(wi) >= 0) d.lo = static_cast<int32_t>(o.range.offset(wi));
-        else d.obj = kNone32;
+        if (evalIndex(l.a, wi) && o.range.offset(wi) >= 0)
+          d.lo = static_cast<int32_t>(o.range.offset(wi));
+        else
+          d.obj = kNone32;
         break;
-      case LOp::Part:
-        d.lo = static_cast<int32_t>(l.a);
-        break;
+      case LOp::Part: d.lo = static_cast<int32_t>(l.a); break;
       case LOp::IdxPart:
         if (evalIndex(l.a, wi)) {
-          d.lo = static_cast<int32_t>(std::clamp<int64_t>(o.range.indexedLow(wi, l.width, l.b != 0), INT32_MIN / 2, INT32_MAX / 2));
+          d.lo = static_cast<int32_t>(
+              std::clamp<int64_t>(o.range.indexedLow(wi, l.width, l.b != 0), INT32_MIN / 2, INT32_MAX / 2));
         } else {
           d.obj = kNone32;
         }
         break;
-      default:
-        break;
+      default: break;
     }
   }
   uint32_t id = static_cast<uint32_t>(drivers.size());
@@ -79,8 +79,13 @@ void Sim::makeContAssign(uint32_t scope, uint32_t lval, uint32_t expr, uint32_t 
 // A vector on an input terminal of a primitive, which is one bit: its least significant bit counts.
 void Sim::wideTerminal(uint32_t node, uint32_t expr) {
   const Expr& e = exprs[expr];
-  if (e.width == 1 || (e.op != EOp::Read && e.op != EOp::PartSel && e.op != EOp::IdxPartSel && e.op != EOp::Concat) || !wideTerminals.insert(node).second) return;
-  err(DiagId::DigWarning, node).arg("a " + std::to_string(e.width) + "-bit expression on a terminal of a primitive, which is one bit: only its least significant bit is connected (IEEE 1364-2005 7.1.6)");
+  if (e.width == 1 || (e.op != EOp::Read && e.op != EOp::PartSel && e.op != EOp::IdxPartSel && e.op != EOp::Concat) ||
+      !wideTerminals.insert(node).second)
+    return;
+  err(DiagId::DigWarning, node)
+      .arg("a " + std::to_string(e.width) +
+           "-bit expression on a terminal of a primitive, which is one bit: only its least significant bit is "
+           "connected (IEEE 1364-2005 7.1.6)");
 }
 
 // A concatenation of scalar nets (Annex C.2).
@@ -94,10 +99,11 @@ bool Sim::onlyScalars(uint32_t lval) const {
 
 void Sim::bindContAssign(uint32_t scope, uint32_t node, uint32_t strengthNode, uint32_t delayNode) {
   bool saved = implicitNetsAllowed;
-  implicitNetsAllowed = true;   // 4.5: an undeclared target is an implicit net
+  implicitNetsAllowed = true;  // 4.5: an undeclared target is an implicit net
   uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), true, false);
   implicitNetsAllowed = saved;
-  getpatternAllowed = kind(unwrap(ast.rhs(NodeId(node)))) == NodeKind::Call && lvals[l].op == LOp::Concat && onlyScalars(l);
+  getpatternAllowed =
+      kind(unwrap(ast.rhs(NodeId(node)))) == NodeKind::Call && lvals[l].op == LOp::Concat && onlyScalars(l);
   uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal, lvals[l].isString);
   getpatternAllowed = false;
   uint8_t s0 = 6, s1 = 6;
@@ -115,8 +121,9 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
   if (from == to) return;
   // 12.3.10.2: the collapsed net takes the type that dominates: a wire or tri gives way to
   // the other net's type.
-  if (objects[to].kind == ObjKind::Net && objects[from].kind == ObjKind::Net && (objects[to].net == NetType::Wire || objects[to].net == NetType::Tri) &&
-      objects[from].net != NetType::Wire && objects[from].net != NetType::Tri && objects[from].net != NetType::None) {
+  if (objects[to].kind == ObjKind::Net && objects[from].kind == ObjKind::Net &&
+      (objects[to].net == NetType::Wire || objects[to].net == NetType::Tri) && objects[from].net != NetType::Wire &&
+      objects[from].net != NetType::Tri && objects[from].net != NetType::None) {
     objects[to].net = objects[from].net;
     if (objects[from].chargeStrength) objects[to].chargeStrength = objects[from].chargeStrength;
   }
@@ -164,9 +171,12 @@ void Sim::collapseInputPorts() {
   };
   for (const Code& c : codes)
     for (const Instr& in : c.ins) {
-      if (in.op == SOp::Force || in.op == SOp::Release || in.op == SOp::ProcAssign || in.op == SOp::Deassign) targets(in.a);
+      if (in.op == SOp::Force || in.op == SOp::Release || in.op == SOp::ProcAssign || in.op == SOp::Deassign)
+        targets(in.a);
       // SDF PORT / INTERCONNECT delays; $dumpports tells a port's drivers inside from those outside (18.4.3.2).
-      if (in.op == SOp::SysTask && (in.a == static_cast<uint32_t>(elab::Sys::SdfAnnotate) || in.a == static_cast<uint32_t>(elab::Sys::Dumpports))) return;
+      if (in.op == SOp::SysTask && (in.a == static_cast<uint32_t>(elab::Sys::SdfAnnotate) ||
+                                    in.a == static_cast<uint32_t>(elab::Sys::Dumpports)))
+        return;
     }
   for (const PortCandidate& pc : inputCandidates) {
     ContAssign& a = assigns[pc.assign];
@@ -174,11 +184,16 @@ void Sim::collapseInputPorts() {
     if (ort(port).alias != kNone32 || port == actual || a.delays || a.drivers.size() != 1) continue;
     const Object& po = objects[port];
     const Object& ao = objects[actual];
-    if (po.kind != ObjKind::Net || (po.net != NetType::Wire && po.net != NetType::Tri) || po.delayNode || !po.dims.empty() || po.chargeStrength) continue;
+    if (po.kind != ObjKind::Net || (po.net != NetType::Wire && po.net != NetType::Tri) || po.delayNode ||
+        !po.dims.empty() || po.chargeStrength)
+      continue;
     if (ao.kind != ObjKind::Net && ao.kind != ObjKind::Var) continue;
-    if (ao.width != po.width || !ao.dims.empty() || overridden[port] || overridden[actual] || hasSpecify(po.scope)) continue;
+    if (ao.width != po.width || !ao.dims.empty() || overridden[port] || overridden[actual] || hasSpecify(po.scope))
+      continue;
     if (port >= objDrivers.size() || objDrivers[port].size() != 1 || objDrivers[port][0] != a.drivers[0]) continue;
-    if ((port < objSwitches.size() && !objSwitches[port].empty()) || (ao.kind == ObjKind::Var && actual < objSwitches.size() && !objSwitches[actual].empty())) continue;
+    if ((port < objSwitches.size() && !objSwitches[port].empty()) ||
+        (ao.kind == ObjKind::Var && actual < objSwitches.size() && !objSwitches[actual].empty()))
+      continue;
     if (portPaths.count(port)) continue;
     // The assignment goes: no driver on the port, no watch on what it read (below).
     objDrivers[port].clear();
@@ -189,7 +204,8 @@ void Sim::collapseInputPorts() {
   }
   // The watches of all of them in one pass: a clock has one per instance.
   if (any)
-    for (std::vector<Watch>& list : watchers) std::erase_if(list, [&](const Watch& w) { return w.kind == Watch::Assign && assigns[w.id].collapsed; });
+    for (std::vector<Watch>& list : watchers)
+      std::erase_if(list, [&](const Watch& w) { return w.kind == Watch::Assign && assigns[w.id].collapsed; });
 }
 
 // Bits [lo, lo + width) of a net lvalue: what one element of an array of instances takes of a
@@ -197,7 +213,7 @@ void Sim::collapseInputPorts() {
 uint32_t Sim::sliceLval(uint32_t l, uint32_t lo, uint32_t width) {
   LVal v = lvals[l];
   if (lo == 0 && width == v.width) return l;
-  if (v.op == LOp::Concat) {   // the parts, most significant first
+  if (v.op == LOp::Concat) {  // the parts, most significant first
     std::vector<uint32_t> parts;
     uint32_t at = v.width;
     for (uint32_t i = 0; i < extra[v.a]; ++i) {
@@ -214,7 +230,7 @@ uint32_t Sim::sliceLval(uint32_t l, uint32_t lo, uint32_t width) {
     extra.push_back(static_cast<uint32_t>(parts.size()));
     extra.append(parts.begin(), parts.end());
   } else if (v.op == LOp::Whole || v.op == LOp::Elem || v.op == LOp::Part) {
-    v.a = v.op == LOp::Part ? v.a + lo : lo;   // a Part's offset is signed: the sum wraps right
+    v.a = v.op == LOp::Part ? v.a + lo : lo;  // a Part's offset is signed: the sum wraps right
     v.op = LOp::Part;
   } else {
     return kNone32;
@@ -266,7 +282,9 @@ void Sim::joinBits(uint32_t scope, uint32_t node, const std::vector<Terminal>& a
 // `.q(q[W-1:0])`, all the bits of a net: the net.
 uint32_t Sim::wholeNet(uint32_t lval) {
   LVal& l = lvals[lval];
-  if (l.op == LOp::Part && !l.isReal && l.a == 0 && l.obj != kNone32 && objects[l.obj].dims.empty() && l.width == objects[l.obj].width) l.op = LOp::Whole;
+  if (l.op == LOp::Part && !l.isReal && l.a == 0 && l.obj != kNone32 && objects[l.obj].dims.empty() &&
+      l.width == objects[l.obj].width)
+    l.op = LOp::Whole;
   return lval;
 }
 
@@ -285,8 +303,10 @@ elab::PortDir Sim::portExpressionDir(uint32_t child, uint32_t exprNode) {
     auto it = scopes[child].names.find(tokSym(ast.mainToken(NodeId(n))).v);
     if (it == scopes[child].names.end() || it->second.kind != Entity::Object) continue;
     const PortDir d = objects[it->second.id].dir;
-    if (dir == PortDir::None) dir = d;
-    else if (d != PortDir::None && d != dir) dir = PortDir::Inout;
+    if (dir == PortDir::None)
+      dir = d;
+    else if (d != PortDir::None && d != dir)
+      dir = PortDir::Inout;
   }
   return dir;
 }
@@ -294,7 +314,8 @@ elab::PortDir Sim::portExpressionDir(uint32_t child, uint32_t exprNode) {
 // An input port left unconnected under `unconnected_drive is pulled (19.9).
 void Sim::pullUnconnected(uint32_t child, const PortInfo& port) {
   const uint8_t pull = scopes[child].unconnectedDrive;
-  if (!pull || port.obj == kNone32 || objects[port.obj].dir != PortDir::Input || objects[port.obj].kind != ObjKind::Net) return;
+  if (!pull || port.obj == kNone32 || objects[port.obj].dir != PortDir::Input || objects[port.obj].kind != ObjKind::Net)
+    return;
   const Bit value = pull == 1 ? Bit::Zero : Bit::One;
   const uint32_t e = addConst(LogicVec::filled(objects[port.obj].width, value), false, port.node);
   makeContAssign(child, wholeLval(port.obj, port.node), e, port.node, 5, 5);
@@ -303,7 +324,8 @@ void Sim::pullUnconnected(uint32_t child, const PortInfo& port) {
 // Verilog-AMS 6.5.7.1: "The sizes of the ports and net must match": a net port joined to a whole net. (IEEE 1364-2005
 // 12.3.9.2 instead pads or truncates; --std=1364-*.) False: they do not, and it was reported.
 bool Sim::portSizesMatch(const PortJoin& j) {
-  if (!options.vamsRules || j.count > 1 || j.port.obj == kNone32 || objects[j.port.obj].kind != ObjKind::Net) return true;
+  if (!options.vamsRules || j.count > 1 || j.port.obj == kNone32 || objects[j.port.obj].kind != ObjKind::Net)
+    return true;
   const uint32_t name = unwrap(j.actual);
   if (kind(name) != NodeKind::Ident) return true;
   auto it = scopes[j.parent].names.find(tokSym(ast.mainToken(NodeId(name))).v);
@@ -312,7 +334,8 @@ bool Sim::portSizesMatch(const PortJoin& j) {
   if (net.kind != ObjKind::Net || net.implicit || net.width == j.width) return true;
   err(DiagId::DigPortRule, j.actual)
       .arg(symText(j.port.name))
-      .arg("the sizes of the port (" + std::to_string(j.width) + " bits) and the net connected to it (" + std::to_string(net.width) +
+      .arg("the sizes of the port (" + std::to_string(j.width) + " bits) and the net connected to it (" +
+           std::to_string(net.width) +
            ") shall match (Verilog-AMS 6.5.7.1; IEEE 1364-2005 12.3.9.2 extends or truncates under --std=1364-2005)");
   return false;
 }
@@ -324,8 +347,9 @@ bool Sim::fitsArray(const PortJoin& j, uint32_t width) {
   if (j.index == 0)
     err(DiagId::DigPortRule, j.actual)
         .arg(symText(j.port.name))
-        .arg("a connection to an array of instances is as wide as the port (" + std::to_string(j.width) + ") or as the port times the array size (" +
-             std::to_string(j.allWidth()) + "), not " + std::to_string(width) + " bits (IEEE 1364-2005 12.1.2)");
+        .arg("a connection to an array of instances is as wide as the port (" + std::to_string(j.width) +
+             ") or as the port times the array size (" + std::to_string(j.allWidth()) + "), not " +
+             std::to_string(width) + " bits (IEEE 1364-2005 12.1.2)");
   return false;
 }
 
@@ -333,14 +357,19 @@ bool Sim::fitsArray(const PortJoin& j, uint32_t width) {
 void Sim::joinInput(const PortJoin& j) {
   const PortInfo& port = j.port;
   const uint32_t self = bindSelf(j.parent, j.actual, false), width = exprs[self].width;
-  const bool realValue = exprs[self].isReal(), unsizedConst = exprs[self].op == EOp::Const && (exprs[self].flags & EF_Unsized);
+  const bool realValue = exprs[self].isReal(),
+             unsizedConst = exprs[self].op == EOp::Const && (exprs[self].flags & EF_Unsized);
   if (!j.real && realValue && j.index == 0) {
-    err(DiagId::DigPortRule, j.actual).arg(symText(port.name)).arg("a real expression cannot be connected to a port: pass it with $realtobits and $bitstoreal (IEEE 1364-2005 12.3.7)");
+    err(DiagId::DigPortRule, j.actual)
+        .arg(symText(port.name))
+        .arg(
+            "a real expression cannot be connected to a port: pass it with $realtobits and $bitstoreal (IEEE 1364-2005 "
+            "12.3.7)");
     return;
   }
   if (!j.real && !realValue && !unsizedConst && !fitsArray(j, width)) return;
   uint32_t e;
-  if (j.count > 1 && !realValue && uint64_t(width) == j.allWidth()) {   // each instance takes its slice (7.1.6)
+  if (j.count > 1 && !realValue && uint64_t(width) == j.allWidth()) {  // each instance takes its slice (7.1.6)
     Expr part;
     part.op = EOp::PartSel;
     part.width = j.width;
@@ -356,16 +385,23 @@ void Sim::joinInput(const PortJoin& j) {
     e = fixWidth(self, std::max(j.width, width), exprs[self].isSigned());
   }
   if (port.obj != kNone32 && objects[port.obj].kind != ObjKind::Net) {
-    err(DiagId::DigPortRule, port.node).arg(symText(port.name)).arg("an input port is a net; it cannot be declared as a variable (IEEE 1364-2005 12.3.3)");
+    err(DiagId::DigPortRule, port.node)
+        .arg(symText(port.name))
+        .arg("an input port is a net; it cannot be declared as a variable (IEEE 1364-2005 12.3.3)");
     return;
   }
-  makeContAssign(j.parent, port.obj != kNone32 ? wholeLval(port.obj, j.actual) : bindLval(j.child, port.exprNode, true, false), e, j.actual);
+  makeContAssign(j.parent,
+                 port.obj != kNone32 ? wholeLval(port.obj, j.actual) : bindLval(j.child, port.exprNode, true, false), e,
+                 j.actual);
   assigns.back().isPort = true;
   // A whole net or vector variable of the port's width, read as it is (no extension; `x[W-1:0]` too): a candidate for
   // collapsing the port onto it (collapseInputPorts).
   const Expr& x = exprs[e];
-  const uint32_t all = x.op == EOp::PartSel && x.b == 0 && exprs[x.a].op == EOp::Read && exprs[x.a].width == x.width ? x.a : e;
-  if (port.obj == kNone32 || j.count > 1 || j.real || e != self || exprs[all].op != EOp::Read || exprs[all].width != j.width) return;
+  const uint32_t all =
+      x.op == EOp::PartSel && x.b == 0 && exprs[x.a].op == EOp::Read && exprs[x.a].width == x.width ? x.a : e;
+  if (port.obj == kNone32 || j.count > 1 || j.real || e != self || exprs[all].op != EOp::Read ||
+      exprs[all].width != j.width)
+    return;
   const Object& act = objects[exprs[all].a];
   if ((act.kind == ObjKind::Net || act.kind == ObjKind::Var) && act.dims.empty() && act.width == j.width && !act.isAuto)
     inputCandidates.push_back(PortCandidate{static_cast<uint32_t>(assigns.size() - 1), port.obj, exprs[all].a});
@@ -386,9 +422,12 @@ void Sim::joinOutput(const PortJoin& j) {
   if (j.count > 1 && uint64_t(lvals[l].width) == j.allWidth())
     if (const uint32_t mine = sliceLval(l, j.sliceAt(), j.width); mine != kNone32) l = mine;
   uint32_t e;
-  if (lvals[l].isReal) e = toRealExpr(src);
-  else if (exprs[src].isReal()) e = toVecExpr(src, lvals[l].width, true);
-  else e = fixWidth(src, std::max(lvals[l].width, exprs[src].width), exprs[src].isSigned());
+  if (lvals[l].isReal)
+    e = toRealExpr(src);
+  else if (exprs[src].isReal())
+    e = toVecExpr(src, lvals[l].width, true);
+  else
+    e = fixWidth(src, std::max(lvals[l].width, exprs[src].width), exprs[src].isSigned());
   makeContAssign(j.parent, l, e, j.actual);
   assigns.back().isPort = true;
   if (port.obj != kNone32) assigns.back().pathOut = port.obj;
@@ -402,12 +441,14 @@ void Sim::joinInout(const PortJoin& j) {
     aliasNets(j.port.obj, lvals[l].obj);
     return;
   }
-  const uint32_t inner = j.port.obj != kNone32 ? wholeLval(j.port.obj, j.port.node) : bindLval(j.child, j.port.exprNode, true, false);
+  const uint32_t inner =
+      j.port.obj != kNone32 ? wholeLval(j.port.obj, j.port.node) : bindLval(j.child, j.port.exprNode, true, false);
   std::vector<Terminal> bits = lvalBits(l);
-  if (j.count > 1 && uint64_t(lvals[l].width) == j.allWidth()) {   // this instance's slice, most significant bit first
+  if (j.count > 1 && uint64_t(lvals[l].width) == j.allWidth()) {  // this instance's slice, most significant bit first
     const size_t from = std::min<size_t>(bits.size(), size_t(j.count - 1 - j.index) * j.width);
     const size_t to = std::min<size_t>(bits.size(), from + j.width);
-    bits = std::vector<Terminal>(bits.begin() + static_cast<std::ptrdiff_t>(from), bits.begin() + static_cast<std::ptrdiff_t>(to));
+    bits = std::vector<Terminal>(bits.begin() + static_cast<std::ptrdiff_t>(from),
+                                 bits.begin() + static_cast<std::ptrdiff_t>(to));
   }
   joinBits(j.child, j.actual, lvalBits(inner), bits);
 }
@@ -415,8 +456,9 @@ void Sim::joinInout(const PortJoin& j) {
 // Whether port and target `l` are a whole net each, of one width.
 bool Sim::isOneNet(const PortJoin& j, uint32_t l) const {
   const LVal& to = lvals[l];
-  return j.port.obj != kNone32 && objects[j.port.obj].kind == ObjKind::Net && j.count <= 1 && to.op == LOp::Whole && to.obj != kNone32 &&
-         objects[to.obj].kind == ObjKind::Net && objects[to.obj].dims.empty() && to.width == j.width;
+  return j.port.obj != kNone32 && objects[j.port.obj].kind == ObjKind::Net && j.count <= 1 && to.op == LOp::Whole &&
+         to.obj != kNone32 && objects[to.obj].kind == ObjKind::Net && objects[to.obj].dims.empty() &&
+         to.width == j.width;
 }
 
 // The connections of a module instance (12.3). The pairing of ports and connections is the elaborator's (Scope::bindings).
@@ -432,7 +474,7 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child) {
       pullUnconnected(child, port);
       continue;
     }
-    if (port.obj == kNone32 && port.exprNode == 0) continue;   // `.name()` in the header: a port with nothing behind it
+    if (port.obj == kNone32 && port.exprNode == 0) continue;  // `.name()` in the header: a port with nothing behind it
     PortJoin j{port, parent, child, actual[i], scopes[child].arrayPos, scopes[child].arrayCount};
     PortDir dir;
     if (port.obj != kNone32) {
@@ -445,9 +487,12 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child) {
     }
     if (!portSizesMatch(j)) continue;
     implicitNetsAllowed = true;
-    if (dir == PortDir::Input) joinInput(j);
-    else if (dir == PortDir::Output) joinOutput(j);
-    else if (dir == PortDir::Inout) joinInout(j);
+    if (dir == PortDir::Input)
+      joinInput(j);
+    else if (dir == PortDir::Output)
+      joinOutput(j);
+    else if (dir == PortDir::Inout)
+      joinInout(j);
     implicitNetsAllowed = savedImplicit;
   }
 }

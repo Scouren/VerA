@@ -15,8 +15,8 @@ void Sim::VpiHost::endPut(Put& p) {
 // Values (27.14, 27.32)
 // The value of a value-carrying handle. False: it has none.
 bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
-  kind = 0;   // 1 integer, 2 time, 3 real, 4 scalar
-  if (isPrim(o)) {   // 26.6.13: a primitive's value is its (first) output's
+  kind = 0;         // 1 integer, 2 time, 3 real, 4 scalar
+  if (isPrim(o)) {  // 26.6.13: a primitive's value is its (first) output's
     Obj t{};
     t.type = vpiPrimTerm, t.a = o->a, t.b = 1, t.c = o->b;
     return read(&t, v, isSigned, kind);
@@ -56,7 +56,7 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
     }
     LogicVec full = s.objVal(id, elem);
     if (ob.kind == ObjKind::Event) {
-      v.v = LogicVec::fromBit(Bit::Z);   // an event has no value
+      v.v = LogicVec::fromBit(Bit::Z);  // an event has no value
       kind = 4;
       return true;
     }
@@ -67,9 +67,12 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
       return true;
     }
     v.v = std::move(full);
-    if (ob.kind == ObjKind::Var && ob.var == VarType::Integer) kind = 1;
-    else if (ob.kind == ObjKind::Var && ob.var == VarType::Time) kind = 2;
-    else if (v.v.width() == 1 && !ob.hasRange) kind = 4;
+    if (ob.kind == ObjKind::Var && ob.var == VarType::Integer)
+      kind = 1;
+    else if (ob.kind == ObjKind::Var && ob.var == VarType::Time)
+      kind = 2;
+    else if (v.v.width() == 1 && !ob.hasRange)
+      kind = 4;
     return true;
   }
   if (o->type == vpiParameter || o->type == vpiSpecParam) {
@@ -84,7 +87,8 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
     }
     return true;
   }
-  if (isExprHandle(o) || o->type == vpiPortBit || o->type == vpiPort || o->type == vpiPrimTerm || (o->type == vpiSysFuncCall && o->c == 0)) {
+  if (isExprHandle(o) || o->type == vpiPortBit || o->type == vpiPort || o->type == vpiPrimTerm ||
+      (o->type == vpiSysFuncCall && o->c == 0)) {
     uint32_t e;
     uint32_t scope;
     if (o->type == vpiSysFuncCall && o->c == 0) {
@@ -105,7 +109,7 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
     }
     if (o->type == vpiPort || o->type == vpiPortBit) {
       const PortInfo& p = s.modulePorts[static_cast<uint32_t>(o->a)][o->b];
-      if (p.obj == kNone32) {   // a port expression
+      if (p.obj == kNone32) {  // a port expression
         const uint32_t sc = static_cast<uint32_t>(o->a), pe = lowExpr(sc, static_cast<uint32_t>(o->b));
         if (pe == kNone32) return fail("VPI-VALUE", "vpi_get_value: a null port has no value");
         uint32_t saved = s.curScope;
@@ -147,8 +151,10 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
     v = s.eval(e);
     s.curScope = saved;
     isSigned = x.isSigned();
-    if (v.isReal) kind = 3;
-    else if (v.v.width() == 1) kind = 4;   // 27.14: a scalar
+    if (v.isReal)
+      kind = 3;
+    else if (v.v.width() == 1)
+      kind = 4;  // 27.14: a scalar
     if (x.op == EOp::SysCall && (x.a & kUserSys)) {
       const vpi::Systf& f = V().systfs()[userSystf[x.a & ~kUserSys]];
       if (f.funcType() == vpiIntFunc) kind = 1;
@@ -156,7 +162,7 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
     }
     return true;
   }
-  if (o->type == vpiContAssign) {   // 26.6.24: the value it drives (its right-hand side at the target's size)
+  if (o->type == vpiContAssign) {  // 26.6.24: the value it drives (its right-hand side at the target's size)
     const ContAssign& a = s.assigns[o->a];
     uint32_t saved = s.curScope;
     s.curScope = a.scope;
@@ -168,14 +174,18 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
     return true;
   }
   if (o->type == vpiSysTaskCall) return fail("VPI-VALUE", "vpi_get_value: a system task call has no value");
-  return fail("VPI-VALUE", std::string("vpi_get_value: a ") + (vpi::typeName(o->type) ? vpi::typeName(o->type) : "object") + " has no value");
+  return fail("VPI-VALUE", std::string("vpi_get_value: a ") +
+                               (vpi::typeName(o->type) ? vpi::typeName(o->type) : "object") + " has no value");
 }
 
 bool Sim::VpiHost::netBits(const Obj* o, NetBits& n) const {
   uint32_t id = kNone32;
-  if (isObject(o)) id = static_cast<uint32_t>(o->a), n = {0, o->c ? static_cast<uint32_t>(o->c - 1) : 0, o->b ? static_cast<uint32_t>(o->b - 1) : 0, o->b == 0};
+  if (isObject(o))
+    id = static_cast<uint32_t>(o->a),
+    n = {0, o->c ? static_cast<uint32_t>(o->c - 1) : 0, o->b ? static_cast<uint32_t>(o->b - 1) : 0, o->b == 0};
   else if (o->type == vpiPort || o->type == vpiPortBit)
-    id = s.modulePorts.at(static_cast<uint32_t>(o->a))[o->b].obj, n = {0, 0, o->c ? static_cast<uint32_t>(o->c - 1) : 0, o->c == 0};
+    id = s.modulePorts.at(static_cast<uint32_t>(o->a))[o->b].obj,
+    n = {0, 0, o->c ? static_cast<uint32_t>(o->c - 1) : 0, o->c == 0};
   if (id == kNone32 || s.objects[id].kind != ObjKind::Net) return false;
   n.net = s.rep(id);
   return true;
@@ -194,9 +204,9 @@ bool Sim::VpiHost::format(const Value& v, bool isSigned, int32_t kind, p_vpi_val
       out->value.real = v.r;
       return true;
     }
-    if (out->format == vpiStringVal) {   // 27.14: a real reads as its decimal string
+    if (out->format == vpiStringVal) {  // 27.14: a real reads as its decimal string
       char buf[40];
-      for (int prec = 1; prec <= 16; ++prec) {   // the shortest text that reads back as the value; at most 16 digits
+      for (int prec = 1; prec <= 16; ++prec) {  // the shortest text that reads back as the value; at most 16 digits
         std::snprintf(buf, sizeof buf, "%.*g", prec, v.r);
         if (std::strtod(buf, nullptr) == v.r) break;
       }
@@ -210,7 +220,7 @@ bool Sim::VpiHost::format(const Value& v, bool isSigned, int32_t kind, p_vpi_val
       }
       return true;
     }
-    bits = lv::fromReal(v.r, 64);   // other formats: the real rounded to an integer
+    bits = lv::fromReal(v.r, 64);  // other formats: the real rounded to an integer
     isSigned = true;
   } else {
     bits = v.v;
@@ -219,7 +229,9 @@ bool Sim::VpiHost::format(const Value& v, bool isSigned, int32_t kind, p_vpi_val
     out->format = kind == 1 ? vpiIntVal : kind == 2 ? vpiTimeVal : kind == 4 ? vpiScalarVal : vpiVectorVal;
   }
   Vpi& vp = V();
-  auto mem = [&](size_t bytes) { return cbMemory ? vp.cbValueMem(bytes) : vp.valueMem(bytes); };
+  auto mem = [&](size_t bytes) {
+    return cbMemory ? vp.cbValueMem(bytes) : vp.valueMem(bytes);
+  };
   auto str = [&](std::string t) -> char* {
     if (cbMemory) {
       char* p = static_cast<char*>(vp.cbValueMem(t.size() + 1));
@@ -284,13 +296,15 @@ bool Sim::VpiHost::format(const Value& v, bool isSigned, int32_t kind, p_vpi_val
       NetBits net;
       const bool isNet = of && netBits(of, net);
       if (isNet)
-        if (auto it = s.netStrength.find((uint64_t(net.net) << 32) | net.elem); it != s.netStrength.end()) packed = &it->second;
+        if (auto it = s.netStrength.find((uint64_t(net.net) << 32) | net.elem); it != s.netStrength.end())
+          packed = &it->second;
       for (uint32_t i = 0; i < n; ++i) {
         Bit bt = i < bits.width() ? bits.bit(i) : Bit::X;
         st[i].logic = scalarOf(bt);
-        int32_t s0 = vpiStrongDrive, s1 = vpiStrongDrive;   // a variable's strength is strong (27.14)
-        if (isNet) {   // a net: the strengths of its 0 and its 1 component (7.10)
-          const sim::SRange r = packed && net.first + i < packed->size() ? sim::unpackRange((*packed)[net.first + i]) : sim::rangeOf(bt, 6, 6);
+        int32_t s0 = vpiStrongDrive, s1 = vpiStrongDrive;  // a variable's strength is strong (27.14)
+        if (isNet) {                                       // a net: the strengths of its 0 and its 1 component (7.10)
+          const sim::SRange r = packed && net.first + i < packed->size() ? sim::unpackRange((*packed)[net.first + i])
+                                                                         : sim::rangeOf(bt, 6, 6);
           s0 = strengthOf(static_cast<uint8_t>(r.lo < 0 ? -r.lo : 0));
           s1 = strengthOf(static_cast<uint8_t>(r.hi > 0 ? r.hi : 0));
         }
@@ -314,8 +328,7 @@ bool Sim::VpiHost::format(const Value& v, bool isSigned, int32_t kind, p_vpi_val
       return true;
     }
     case vpiSuppressVal: return true;
-    default:
-      return fail("VPI-FORMAT", "vpi_get_value: " + std::to_string(out->format) + " is not a value format");
+    default: return fail("VPI-FORMAT", "vpi_get_value: " + std::to_string(out->format) + " is not a value format");
   }
 }
 
@@ -342,7 +355,7 @@ void Sim::VpiHost::getValue(Obj* o, p_vpi_value out) {
     fail("VPI-VALUE", "vpi_get_value: a scheduled event has no value");
     return;
   }
-  if (isObject(o) && s.objects[o->a].kind == ObjKind::Event) {   // 26.6.11
+  if (isObject(o) && s.objects[o->a].kind == ObjKind::Event) {  // 26.6.11
     fail("VPI-VALUE", "vpi_get_value: a named event has no value");
     return;
   }
@@ -351,12 +364,16 @@ void Sim::VpiHost::getValue(Obj* o, p_vpi_value out) {
   if (out->format == vpiStrengthVal) {
     userArray = out->value.strength;
     if (!userArray) {
-      fail("VPI-VALUE", "vpi_get_value: vpiStrengthVal with a NULL strength array: value.strength must point to one element per bit (IEEE 1364-2005 27.14)");
+      fail("VPI-VALUE",
+           "vpi_get_value: vpiStrengthVal with a NULL strength array: value.strength must point to one element per bit "
+           "(IEEE 1364-2005 27.14)");
       return;
     }
   }
   // 27.14: a string constant reads as vpiStringVal or vpiVectorVal; the closest is the string.
-  if (out->format == vpiObjTypeVal && ((o->type == vpiConstant && constType(o->a) == vpiStringConst) || ((o->type == vpiParameter || o->type == vpiSpecParam) && s.params[o->a].isString)))
+  if (out->format == vpiObjTypeVal &&
+      ((o->type == vpiConstant && constType(o->a) == vpiStringConst) ||
+       ((o->type == vpiParameter || o->type == vpiSpecParam) && s.params[o->a].isString)))
     out->format = vpiStringVal;
   if (isStringObject(o)) {
     if (out->format == vpiObjTypeVal) out->format = vpiStringVal;
@@ -388,13 +405,17 @@ bool Sim::VpiHost::convert(p_vpi_value in, uint32_t width, bool toReal, bool isS
     case vpiHexStrVal:
     case vpiDecStrVal: {
       if (!in->value.str) return fail("VPI-VALUE", "vpi_put_value: the string is NULL");
-      unsigned base = in->format == vpiBinStrVal ? 2 : in->format == vpiOctStrVal ? 8 : in->format == vpiHexStrVal ? 16 : 10;
+      unsigned base = in->format == vpiBinStrVal   ? 2
+                      : in->format == vpiOctStrVal ? 8
+                      : in->format == vpiHexStrVal ? 16
+                                                   : 10;
       std::string text = in->value.str;
       bool negative = base == 10 && !text.empty() && text[0] == '-';
       if (negative) text = text.substr(1);
       LogicVec parsed;
       char bad = 0;
-      if (text.empty() || !lv::parseDigits(text, base, parsed, bad)) return fail("VPI-VALUE", "vpi_put_value: `" + std::string(in->value.str) + "` is not a number in this base");
+      if (text.empty() || !lv::parseDigits(text, base, parsed, bad))
+        return fail("VPI-VALUE", "vpi_put_value: `" + std::string(in->value.str) + "` is not a number in this base");
       if (negative) parsed = lv::neg(lv::resize(parsed, std::max<uint32_t>(parsed.width() + 1, width), false));
       if (toReal) {
         v.isReal = true;
@@ -402,7 +423,7 @@ bool Sim::VpiHost::convert(p_vpi_value in, uint32_t width, bool toReal, bool isS
       } else {
         Bit top = parsed.width() ? parsed.bit(parsed.width() - 1) : Bit::Zero;
         LogicVec r = lv::resize(parsed, width, negative);
-        if (!negative && (top == Bit::X || top == Bit::Z))   // an unknown leading digit extends (like a literal)
+        if (!negative && (top == Bit::X || top == Bit::Z))  // an unknown leading digit extends (like a literal)
           for (uint32_t i = parsed.width(); i < width; ++i) r.setBit(i, top);
         v.v = r;
       }
@@ -411,11 +432,15 @@ bool Sim::VpiHost::convert(p_vpi_value in, uint32_t width, bool toReal, bool isS
     case vpiScalarVal: {
       Bit b;
       switch (in->value.scalar) {
-        case vpi0: case vpiL: b = Bit::Zero; break;
-        case vpi1: case vpiH: b = Bit::One; break;
+        case vpi0:
+        case vpiL: b = Bit::Zero; break;
+        case vpi1:
+        case vpiH: b = Bit::One; break;
         case vpiZ: b = Bit::Z; break;
-        case vpiX: case vpiDontCare: b = Bit::X; break;
-        default: return fail("VPI-VALUE", "vpi_put_value: " + std::to_string(in->value.scalar) + " is not a scalar value");
+        case vpiX:
+        case vpiDontCare: b = Bit::X; break;
+        default:
+          return fail("VPI-VALUE", "vpi_put_value: " + std::to_string(in->value.scalar) + " is not a scalar value");
       }
       if (toReal) {
         v.isReal = true;
@@ -442,16 +467,18 @@ bool Sim::VpiHost::convert(p_vpi_value in, uint32_t width, bool toReal, bool isS
       }
       return true;
     case vpiStringVal: {
-      if (toReal) return fail("VPI-VALUE", "vpi_put_value: vpiStringVal cannot be put onto a real (IEEE 1364-2005 27.32)");
+      if (toReal)
+        return fail("VPI-VALUE", "vpi_put_value: vpiStringVal cannot be put onto a real (IEEE 1364-2005 27.32)");
       if (!in->value.str) return fail("VPI-VALUE", "vpi_put_value: the string is NULL");
       std::string t = in->value.str;
       LogicVec r(std::max<uint32_t>(width, 1));
       for (size_t i = 0; i < t.size(); ++i) {
-        size_t charPos = t.size() - 1 - i;   // the last character is the least significant
+        size_t charPos = t.size() - 1 - i;  // the last character is the least significant
         for (uint32_t b = 0; b < 8; ++b) {
           uint64_t at = uint64_t(i) * 8 + b;
           if (at >= width) break;
-          r.setBit(static_cast<uint32_t>(at), ((static_cast<unsigned char>(t[charPos]) >> b) & 1) ? Bit::One : Bit::Zero);
+          r.setBit(static_cast<uint32_t>(at),
+                   ((static_cast<unsigned char>(t[charPos]) >> b) & 1) ? Bit::One : Bit::Zero);
         }
       }
       v.v = lv::resize(r, width, false);
@@ -476,7 +503,8 @@ bool Sim::VpiHost::convert(p_vpi_value in, uint32_t width, bool toReal, bool isS
       return true;
     }
     case vpiStrengthVal: {
-      if (vectorTarget) return fail("VPI-VALUE", "vpi_put_value: vpiStrengthVal cannot be put onto a vector (IEEE 1364-2005 27.32)");
+      if (vectorTarget)
+        return fail("VPI-VALUE", "vpi_put_value: vpiStrengthVal cannot be put onto a vector (IEEE 1364-2005 27.32)");
       if (!in->value.strength) return fail("VPI-VALUE", "vpi_put_value: the strength is NULL");
       s_vpi_value sc;
       sc.format = vpiScalarVal;
@@ -523,13 +551,17 @@ Obj* Sim::VpiHost::putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags)
   int32_t mode = flags & 0xFFF;
   bool returnEvent = (flags & vpiReturnEvent) != 0;
   if (mode == vpiCancelEvent) {
-    if (o->type != vpiSchedEvent) return failObj("VPI-ARG", "vpi_put_value: vpiCancelEvent takes a vpiSchedEvent handle");
-    if (Put* p = livePut(o->a, static_cast<uint32_t>(o->b))) endPut(*p);   // cancelling an event that happened is no error
+    if (o->type != vpiSchedEvent)
+      return failObj("VPI-ARG", "vpi_put_value: vpiCancelEvent takes a vpiSchedEvent handle");
+    if (Put* p = livePut(o->a, static_cast<uint32_t>(o->b)))
+      endPut(*p);  // cancelling an event that happened is no error
     return nullptr;
   }
   if (o->type == vpiSysFuncCall && o->c == 0) {
     Site& st = sites[o->a];
-    if (mode != vpiNoDelay && mode != 0) return failObj("VPI-ARG", "vpi_put_value: the value of a system function is put with vpiNoDelay (IEEE 1364-2005 27.32)");
+    if (mode != vpiNoDelay && mode != 0)
+      return failObj("VPI-ARG",
+                     "vpi_put_value: the value of a system function is put with vpiNoDelay (IEEE 1364-2005 27.32)");
     if (!in) return failObj("VPI-ARG", "vpi_put_value: the value is NULL");
     const vpi::Systf& f = V().systfs()[st.systf];
     bool real = f.funcType() == vpiRealFunc;
@@ -537,40 +569,51 @@ Obj* Sim::VpiHost::putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags)
     if (!convert(in, s.exprs[st.expr].width, real, s.exprs[st.expr].isSigned(), v, true)) return nullptr;
     // Verilog-AMS 12.30: a value put on a function that is not active (its calltf is not
     // running) is ignored.
-    bool active = !inCompiletf && std::find(callStack.begin(), callStack.end(), static_cast<uint32_t>(o->a)) != callStack.end();
+    bool active =
+        !inCompiletf && std::find(callStack.begin(), callStack.end(), static_cast<uint32_t>(o->a)) != callStack.end();
     if (active) st.ret = v;
     return nullptr;
   }
   if (o->type == vpiSysTaskCall) return failObj("VPI-ARG", "vpi_put_value: a system task returns no value");
-  if (o->type == vpiAttribute) return failObj("VPI-ARG", "vpi_put_value: an attribute is a constant (IEEE 1364-2005 26.6.42)");
+  if (o->type == vpiAttribute)
+    return failObj("VPI-ARG", "vpi_put_value: an attribute is a constant (IEEE 1364-2005 26.6.42)");
   if (isEvSel(o)) {
     Obj* el = nullptr;
     if (!evSelElement(o, el)) return nullptr;
     return putValue(el, in, t, flags);
   }
   if (isObject(o) && s.objects[o->a].kind == ObjKind::Event && s.objects[o->a].isAuto)
-    return failObj("VPI-ARG", "vpi_put_value: an event of an automatic task or function lives in an activation frame, which the VPI does not reach (IEEE 1364-2005 26.6.20)");
+    return failObj("VPI-ARG",
+                   "vpi_put_value: an event of an automatic task or function lives in an activation frame, which the "
+                   "VPI does not reach (IEEE 1364-2005 26.6.20)");
   s_vpi_value asNumber;
   if (isStringObject(o) && in && mode != vpiReleaseFlag) {
-    if (in->format != vpiStringVal || !in->value.str) return failObj("VPI-VALUE", "vpi_put_value: a variable of type string takes a vpiStringVal (Verilog-AMS 3.3)");
+    if (in->format != vpiStringVal || !in->value.str)
+      return failObj("VPI-VALUE", "vpi_put_value: a variable of type string takes a vpiStringVal (Verilog-AMS 3.3)");
     asNumber.format = vpiIntVal;
     asNumber.value.integer = static_cast<int32_t>(s.stringId(in->value.str));
     in = &asNumber;
   }
   if (inReadOnly)
-    return failObj("VPI-TIME", "vpi_put_value: no value can be written from a read-only synchronisation callback (IEEE 1364-2005 27.33.2)");
-  if (o->type == vpiParameter || o->type == vpiSpecParam) return failObj("VPI-ARG", "vpi_put_value: a parameter's value cannot be changed (IEEE 1364-2005 27.32)");
-  if (o->type == vpiUdp) {   // 27.32 / Verilog-AMS 12.30: a sequential UDP takes its new state now, whatever its delay
+    return failObj(
+        "VPI-TIME",
+        "vpi_put_value: no value can be written from a read-only synchronisation callback (IEEE 1364-2005 27.33.2)");
+  if (o->type == vpiParameter || o->type == vpiSpecParam)
+    return failObj("VPI-ARG", "vpi_put_value: a parameter's value cannot be changed (IEEE 1364-2005 27.32)");
+  if (o->type == vpiUdp) {  // 27.32 / Verilog-AMS 12.30: a sequential UDP takes its new state now, whatever its delay
     Gate& g = s.gates[o->a];
-    if (g.kind != GateKind::Udp || !s.udps[g.udp].table.sequential()) return failObj("VPI-ARG", "vpi_put_value: only a sequential UDP takes a value");
-    if (mode != vpiNoDelay) return failObj("VPI-ARG", "vpi_put_value: a sequential UDP takes its value with vpiNoDelay (IEEE 1364-2005 27.32)");
+    if (g.kind != GateKind::Udp || !s.udps[g.udp].table.sequential())
+      return failObj("VPI-ARG", "vpi_put_value: only a sequential UDP takes a value");
+    if (mode != vpiNoDelay)
+      return failObj("VPI-ARG",
+                     "vpi_put_value: a sequential UDP takes its value with vpiNoDelay (IEEE 1364-2005 27.32)");
     if (!in) return failObj("VPI-ARG", "vpi_put_value: the value is NULL");
     Value nv;
     if (!convert(in, 1, false, false, nv, false)) return nullptr;
     const Bit b = nv.v.bit(0);
     g.udpState = g.state = b;
     g.hasLast = true;
-    ++g.generation;   // a change still scheduled from before is gone
+    ++g.generation;  // a change still scheduled from before is gone
     s.driveGate(static_cast<uint32_t>(o->a), b);
     return nullptr;
   }
@@ -583,16 +626,18 @@ Obj* Sim::VpiHost::putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags)
   if (isArray(o)) return failObj("VPI-ARG", "vpi_put_value: put a value onto an element of an array");
   uint32_t elem = o->c ? static_cast<uint32_t>(o->c - 1) : 0;
   const bool isEvent = ob.kind == ObjKind::Event;
-  if (isEvent && (mode == vpiNoDelay || mode == 0)) return trigger(id, elem), nullptr;   // 27.32: the named event toggles; no value is needed
+  if (isEvent && (mode == vpiNoDelay || mode == 0))
+    return trigger(id, elem), nullptr;  // 27.32: the named event toggles; no value is needed
   if (!in && !isEvent && mode != vpiReleaseFlag) return failObj("VPI-ARG", "vpi_put_value: the value is NULL");
-  if (mode != vpiNoDelay && mode != vpiInertialDelay && mode != vpiTransportDelay && mode != vpiPureTransportDelay && mode != vpiForceFlag &&
-      mode != vpiReleaseFlag)
+  if (mode != vpiNoDelay && mode != vpiInertialDelay && mode != vpiTransportDelay && mode != vpiPureTransportDelay &&
+      mode != vpiForceFlag && mode != vpiReleaseFlag)
     return failObj("VPI-ARG", "vpi_put_value: " + std::to_string(mode) + " is not a delay mode");
   bool real = ob.kind == ObjKind::Real;
   uint32_t width = o->b ? 1 : ob.width;
   int64_t lo = o->b ? static_cast<int64_t>(o->b - 1) : 0;
   bool vectorTarget = !real && width > 1;
-  if (isEvent && (mode == vpiForceFlag || mode == vpiReleaseFlag)) return failObj("VPI-ARG", "vpi_put_value: a named event cannot be forced (IEEE 1364-2005 9.3.2)");
+  if (isEvent && (mode == vpiForceFlag || mode == vpiReleaseFlag))
+    return failObj("VPI-ARG", "vpi_put_value: a named event cannot be forced (IEEE 1364-2005 9.3.2)");
   Value v;
   // A release gives value_p the value after it (27.32): what it holds before is not read.
   if (!isEvent && mode != vpiReleaseFlag && !convert(in, width, real, ob.isSigned, v, vectorTarget)) return nullptr;
@@ -606,20 +651,27 @@ Obj* Sim::VpiHost::putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags)
       s.endOverride(id, elem, lo, width, true);
     }
     overrideDone(mode == vpiForceFlag ? cbForce : cbRelease, nullptr, o);
-    if (mode == vpiReleaseFlag && in) getValue(o, in);   // 27.32: value_p holds the value after the release
+    if (mode == vpiReleaseFlag && in) getValue(o, in);  // 27.32: value_p holds the value after the release
     return nullptr;
   }
   if (mode == vpiNoDelay) {
     write(id, elem, lo, width, real, v);
-    if (in->format == vpiStrengthVal && ob.kind == ObjKind::Net && ob.width == 1) {   // the strength it says, until a driver changes
-      s.netStrength[(uint64_t(id) << 32) | elem] = {sim::packRange(sim::rangeOf(v.v.bit(0), static_cast<uint8_t>(levelOf(in->value.strength->s0)), static_cast<uint8_t>(levelOf(in->value.strength->s1))))};
+    if (in->format == vpiStrengthVal && ob.kind == ObjKind::Net &&
+        ob.width == 1) {  // the strength it says, until a driver changes
+      s.netStrength[(uint64_t(id) << 32) | elem] = {
+          sim::packRange(sim::rangeOf(v.v.bit(0), static_cast<uint8_t>(levelOf(in->value.strength->s0)),
+                                      static_cast<uint8_t>(levelOf(in->value.strength->s1))))};
       s.strengthChanged(id);
     }
     return nullptr;
   }
-  if (s.objects[id].isAuto) return failObj("VPI-ARG", "vpi_put_value: a value with a delay cannot be put on an automatic variable (IEEE 1364-2005 26.6.20)");
+  if (s.objects[id].isAuto)
+    return failObj(
+        "VPI-ARG",
+        "vpi_put_value: a value with a delay cannot be put on an automatic variable (IEEE 1364-2005 26.6.20)");
   if (!t) return failObj("VPI-ARG", "vpi_put_value: a delay mode needs a time");
-  if (t->type != vpiSimTime && t->type != vpiScaledRealTime) return failObj("VPI-ARG", "vpi_put_value: the delay is vpiSimTime or vpiScaledRealTime");
+  if (t->type != vpiSimTime && t->type != vpiScaledRealTime)
+    return failObj("VPI-ARG", "vpi_put_value: the delay is vpiSimTime or vpiScaledRealTime");
   const uint64_t at = after(ticksOf(t, ob.scope));
   // Inertial: every event scheduled on the object goes; transport: those later than this one. Another bit
   // of the same vector is another object.
@@ -631,12 +683,16 @@ Obj* Sim::VpiHost::putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags)
     }
   Put p;
   p.obj = id, p.elem = elem, p.lo = lo, p.width = width, p.isReal = real, p.at = at, p.event = isEvent;
-  if (real) p.real = v.r;
-  else p.value = v.v;
+  if (real)
+    p.real = v.r;
+  else
+    p.value = v.v;
   p.serial = ++putSerial;
   uint32_t pid = static_cast<uint32_t>(puts.size());
-  if (freePuts.empty()) puts.emplace_back();
-  else pid = freePuts.back(), freePuts.pop_back();
+  if (freePuts.empty())
+    puts.emplace_back();
+  else
+    pid = freePuts.back(), freePuts.pop_back();
   puts[pid] = std::move(p);
   livePuts[putKey(puts[pid])].push_back(pid);
   Event ev;
@@ -689,7 +745,7 @@ void Sim::VpiHost::fillTime(s_vpi_time& t, uint64_t ticks, uint32_t scope) {
 }
 
 void Sim::VpiHost::getTime(Obj* o, p_vpi_time t) {
-  if (o && o->type == vpiTimeQueue) {   // the time of the queue
+  if (o && o->type == vpiTimeQueue) {  // the time of the queue
     fillTime(*t, o->a, kNone32);
     return;
   }

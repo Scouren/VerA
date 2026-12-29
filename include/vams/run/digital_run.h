@@ -16,7 +16,8 @@ namespace vams {
 //   0  the run ended normally        1  compile-time errors (nothing ran)
 //   2  usage error                   3  the run ended with a run-time error
 // `program`: the compiled code of the design, for a program that takes VPI applications (program_vpi.h).
-int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal = false, const dig::vd_program* program = nullptr, uint64_t programHash = 0);
+int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal = false,
+               const dig::vd_program* program = nullptr, uint64_t programHash = 0);
 // Loads the VPI applications of `--vpi`, once, and runs their startup routines (or declares the tasks --vpi-systf
 // names); an analog run does it before semantic analysis (src/vpi/analog_systf.h). False: `err` says why.
 bool loadVpiApplications(const Options& options, std::string& err);
@@ -33,9 +34,11 @@ bool elaborateDigital(Compilation& c);
 Options digitalParseOptions(const Options& options);
 DigitalRunOptions digitalRunOptions(const Options& options, const Options& parsed);
 
-namespace dig {   // src/run/digital_libmap.cpp
-std::unordered_map<std::string, std::vector<std::string>> libraryIncludeDirs(const std::string& libmap, const std::vector<std::string>& inputs);
-std::vector<std::string> findLibraryFiles(const Options& options, const std::function<Options(const std::vector<std::string>&)>& parseOptions);
+namespace dig {  // src/run/digital_libmap.cpp
+std::unordered_map<std::string, std::vector<std::string>> libraryIncludeDirs(const std::string& libmap,
+                                                                             const std::vector<std::string>& inputs);
+std::vector<std::string> findLibraryFiles(const Options& options,
+                                          const std::function<Options(const std::vector<std::string>&)>& parseOptions);
 }  // namespace dig
 
 }  // namespace vams

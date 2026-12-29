@@ -25,8 +25,10 @@ namespace vams::elab {
 using TK = TokenKind;
 
 namespace {
-constexpr char kSep = ' ';   // between the names of a configuration path: no identifier holds a blank
-uint64_t cellKey(Symbol lib, Symbol cell) { return (uint64_t(lib.v) << 32) | cell.v; }
+constexpr char kSep = ' ';  // between the names of a configuration path: no identifier holds a blank
+uint64_t cellKey(Symbol lib, Symbol cell) {
+  return (uint64_t(lib.v) << 32) | cell.v;
+}
 std::string shown(std::string path) {
   std::ranges::replace(path, kSep, '.');
   return path;
@@ -61,7 +63,9 @@ bool Elaborator::cellRef(uint32_t n, Symbol& lib, Symbol& cell) {
   uint32_t l = unwrap(ast.lhs(NodeId(n)));
   lib = tokSym(ast.mainToken(NodeId(l)));
   if (kind(l) != NodeKind::Member) return true;
-  err(DiagId::DigConfigRule, n).arg(shown(pathOf(*this, n))).arg("a cell is written `cell` or `library.cell` (IEEE 1364-2005 13.1.1)");
+  err(DiagId::DigConfigRule, n)
+      .arg(shown(pathOf(*this, n)))
+      .arg("a cell is written `cell` or `library.cell` (IEEE 1364-2005 13.1.1)");
   return false;
 }
 
@@ -73,9 +77,11 @@ void Elaborator::collectConfig(uint32_t node) {
   bool sawDefault = false;
   auto libOk = [&](Symbol lib, uint32_t at) {
     if (lib.v == 0 || libraryDeclared(lib)) return;
-    err(DiagId::DigConfigRule, at).arg(symText(lib)).arg(elabOptions.libraryMap
-        ? "the library map declares no library of this name (IEEE 1364-2005 13.2.1)"
-        : "no library map declares this library: without one every cell is in library `work` (IEEE 1364-2005 13.2.1)");
+    err(DiagId::DigConfigRule, at)
+        .arg(symText(lib))
+        .arg(elabOptions.libraryMap ? "the library map declares no library of this name (IEEE 1364-2005 13.2.1)"
+                                    : "no library map declares this library: without one every cell is in library "
+                                      "`work` (IEEE 1364-2005 13.2.1)");
   };
   for (uint32_t ch : ast.list(NodeId(node))) {
     if (kind(ch) == NodeKind::ConfigDesign) {
@@ -84,7 +90,7 @@ void Elaborator::collectConfig(uint32_t node) {
         if (!cellRef(d, lib, cell)) continue;
         libOk(lib, d);
         c.design.push_back(cell);
-        c.designLibs.push_back(lib.v ? lib : c.library);   // 13.3.1.1: omitted, the library of the config
+        c.designLibs.push_back(lib.v ? lib : c.library);  // 13.3.1.1: omitted, the library of the config
         c.designNodes.push_back(d);
       }
       continue;
@@ -97,9 +103,12 @@ void Elaborator::collectConfig(uint32_t node) {
     std::span<const uint32_t> parts = ast.list(NodeId(ch));
     size_t at = 0;
     if (r.kind != 0 && !parts.empty()) {
-      if (r.kind == 1) r.path = pathOf(*this, parts[0]);
-      else if (!cellRef(parts[0], r.lib, r.cell)) continue;
-      else libOk(r.lib, parts[0]);
+      if (r.kind == 1)
+        r.path = pathOf(*this, parts[0]);
+      else if (!cellRef(parts[0], r.lib, r.cell))
+        continue;
+      else
+        libOk(r.lib, parts[0]);
       at = 1;
     }
     for (; at < parts.size(); ++at) {
@@ -112,7 +121,9 @@ void Elaborator::collectConfig(uint32_t node) {
         }
       } else if (kind(p) == NodeKind::ConfigUse) {
         if (r.kind == 0) {
-          err(DiagId::DigConfigRule, p).arg(symText(c.name)).arg("a default clause pairs with `liblist`, not with `use` (IEEE 1364-2005 13.3.1.2)");
+          err(DiagId::DigConfigRule, p)
+              .arg(symText(c.name))
+              .arg("a default clause pairs with `liblist`, not with `use` (IEEE 1364-2005 13.3.1.2)");
           continue;
         }
         if (!cellRef(ast.lhs(NodeId(p)), r.useLib, r.useCell)) continue;
@@ -122,17 +133,29 @@ void Elaborator::collectConfig(uint32_t node) {
       }
     }
     if (r.kind == 0) {
-      if (sawDefault) err(DiagId::DigConfigRule, ch).arg(symText(c.name)).arg("a configuration has at most one default liblist (IEEE 1364-2005 13.3.1.2: more than one default clause)");
+      if (sawDefault)
+        err(DiagId::DigConfigRule, ch)
+            .arg(symText(c.name))
+            .arg(
+                "a configuration has at most one default liblist (IEEE 1364-2005 13.3.1.2: more than one default "
+                "clause)");
       sawDefault = true;
     }
     if (r.kind == 1 && !c.design.empty()) {
       std::string_view top = std::string_view(r.path).substr(0, r.path.find(kSep));
-      r.matched = std::ranges::none_of(c.design, [&](Symbol s) { return symText(s) == top; });   // reported here
+      r.matched = std::ranges::none_of(c.design, [&](Symbol s) { return symText(s) == top; });  // reported here
       if (r.matched)
-        err(DiagId::DigConfigRule, parts[0]).arg(shown(r.path)).arg("the name in an instance clause starts at a cell of the design statement, and `" + std::string(top) + "` is none (IEEE 1364-2005 13.3.1.3)");
+        err(DiagId::DigConfigRule, parts[0])
+            .arg(shown(r.path))
+            .arg("the name in an instance clause starts at a cell of the design statement, and `" + std::string(top) +
+                 "` is none (IEEE 1364-2005 13.3.1.3)");
     }
     if (r.kind == 2 && r.lib.v != 0 && r.liblist)
-      err(DiagId::DigConfigRule, ch).arg(symText(c.name)).arg("a cell clause with a library name takes `use`, not a liblist: the library name is already given (IEEE 1364-2005 13.3.1.4)");
+      err(DiagId::DigConfigRule, ch)
+          .arg(symText(c.name))
+          .arg(
+              "a cell clause with a library name takes `use`, not a liblist: the library name is already given (IEEE "
+              "1364-2005 13.3.1.4)");
     c.rules.push_back(std::move(r));
   }
   // 13.3.2: below an instance bound to another configuration, that configuration's rules
@@ -142,7 +165,10 @@ void Elaborator::collectConfig(uint32_t node) {
     if (a.kind == 1 && a.use && a.useConfig)
       for (ConfigRule& b : c.rules)
         if (b.kind == 1 && b.path.size() > a.path.size() && b.path.starts_with(a.path + kSep)) {
-          err(DiagId::DigInstanceRule, b.node).arg(shown(b.path)).arg("the instance is inside `" + shown(a.path) + "`, which another config configures (IEEE 1364-2005 13.3.2)");
+          err(DiagId::DigInstanceRule, b.node)
+              .arg(shown(b.path))
+              .arg("the instance is inside `" + shown(a.path) +
+                   "`, which another config configures (IEEE 1364-2005 13.3.2)");
           b.matched = true;
         }
   if (findConfig(c.library, c.name) != kNone32) definedTwice(node, "configuration", c.name);
@@ -151,8 +177,10 @@ void Elaborator::collectConfig(uint32_t node) {
 
 // 13.2.1.1: of several cells of one name in one library the last one counts, with a warning.
 void Elaborator::definedTwice(uint32_t node, const char* what, Symbol name) {
-  sink().report(DiagId::DigWarning, DiagSpan::token(ast.mainToken(NodeId(node))))
-      .arg(std::string(what) + " `" + std::string(symText(name)) + "` is defined again in library `" + std::string(symText(libraryOf(node))) + "`: the last definition is the one used (IEEE 1364-2005 13.2.1.1)");
+  sink()
+      .report(DiagId::DigWarning, DiagSpan::token(ast.mainToken(NodeId(node))))
+      .arg(std::string(what) + " `" + std::string(symText(name)) + "` is defined again in library `" +
+           std::string(symText(libraryOf(node))) + "`: the last definition is the one used (IEEE 1364-2005 13.2.1.1)");
 }
 
 uint32_t Elaborator::findConfig(Symbol lib, Symbol name) const {
@@ -216,12 +244,17 @@ Elaborator::Cell Elaborator::bindCell(uint32_t parent, Symbol modName, Symbol in
     if (!r.use) continue;
     if (r.kind == 1 && namesInstance(r.path, path)) byName = &r, r.matched = true;
     if (r.kind != 2 || r.cell != modName) continue;
-    if (r.lib.v == 0) byCell = &r;
-    else if (found && r.lib == found.library) byLibCell = &r;
+    if (r.lib.v == 0)
+      byCell = &r;
+    else if (found && r.lib == found.library)
+      byLibCell = &r;
   }
   if (const ConfigRule* use = byName ? byName : byLibCell ? byLibCell : byCell) {
     auto fail = [&](const std::string& why) {
-      err(DiagId::DigInstanceRule, at).arg(shown(path)).arg(why).note("the configuration `" + std::string(symText(c.name)) + "` binds it with a use clause");
+      err(DiagId::DigInstanceRule, at)
+          .arg(shown(path))
+          .arg(why)
+          .note("the configuration `" + std::string(symText(c.name)) + "` binds it with a use clause");
       reported = true;
       return Cell{};
     };
@@ -231,9 +264,13 @@ Elaborator::Cell Elaborator::bindCell(uint32_t parent, Symbol modName, Symbol in
     if (!found) {
       // `:config` is needed only when a module or primitive has the same name (13.3.1.6).
       uint32_t sub = findConfig(lib, use->useCell);
-      if (sub == kNone32) return fail(use->useConfig ? "there is no configuration `" + name + "` (IEEE 1364-2005 13.3.2)" : "there is no cell `" + name + "` (IEEE 1364-2005 13.3.1.6)");
+      if (sub == kNone32)
+        return fail(use->useConfig ? "there is no configuration `" + name + "` (IEEE 1364-2005 13.3.2)"
+                                   : "there is no cell `" + name + "` (IEEE 1364-2005 13.3.1.6)");
       const ConfigDef& s = configs[sub];
-      if (s.design.size() != 1) return fail("the design statement of configuration `" + name + "` names " + std::to_string(s.design.size()) + " cells: to bind an instance it names one (IEEE 1364-2005 13.3.2)");
+      if (s.design.size() != 1)
+        return fail("the design statement of configuration `" + name + "` names " + std::to_string(s.design.size()) +
+                    " cells: to bind an instance it names one (IEEE 1364-2005 13.3.2)");
       uint32_t def = designCell(s, 0);
       if (!def) return fail("the design cell of configuration `" + name + "` does not exist");
       configBoundElsewhere.emplace_back(config, path);
@@ -247,7 +284,10 @@ Elaborator::Cell Elaborator::bindCell(uint32_t parent, Symbol modName, Symbol in
     std::string searched;
     for (Symbol l : libs) searched += (searched.empty() ? "`" : ", `") + std::string(symText(l)) + "`";
     if (moduleDefs.count(modName.v) || udpDefs.count(modName.v)) {
-      err(DiagId::DigInstanceRule, at).arg(shown(path)).arg("none of the libraries searched (" + searched + ") holds a cell `" + std::string(symText(modName)) + "` (IEEE 1364-2005 13.3.1.5)");
+      err(DiagId::DigInstanceRule, at)
+          .arg(shown(path))
+          .arg("none of the libraries searched (" + searched + ") holds a cell `" + std::string(symText(modName)) +
+               "` (IEEE 1364-2005 13.3.1.5)");
       reported = true;
     }
     return found;
@@ -267,11 +307,18 @@ void Elaborator::checkConfigRules() {
     if (!active[i]) continue;
     for (const ConfigRule& r : configs[i].rules) {
       if (r.kind != 1 || r.matched) continue;
-      auto inside = std::ranges::find_if(configBoundElsewhere, [&](const auto& b) { return b.first == i && namesInstance(b.second, r.path, true); });
+      auto inside = std::ranges::find_if(
+          configBoundElsewhere, [&](const auto& b) { return b.first == i && namesInstance(b.second, r.path, true); });
       if (inside != configBoundElsewhere.end())
-        err(DiagId::DigInstanceRule, r.node).arg(shown(r.path)).arg("the instance is inside `" + shown(inside->second) + "`, which another config configures (IEEE 1364-2005 13.3.2)");
+        err(DiagId::DigInstanceRule, r.node)
+            .arg(shown(r.path))
+            .arg("the instance is inside `" + shown(inside->second) +
+                 "`, which another config configures (IEEE 1364-2005 13.3.2)");
       else
-        sink().report(DiagId::DigWarning, span(r.node)).arg("the design has no instance `" + shown(r.path) + "`: this instance clause has no effect (IEEE 1364-2005 13.3.1.3)");
+        sink()
+            .report(DiagId::DigWarning, span(r.node))
+            .arg("the design has no instance `" + shown(r.path) +
+                 "`: this instance clause has no effect (IEEE 1364-2005 13.3.1.3)");
     }
   }
 }

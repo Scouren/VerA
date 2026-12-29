@@ -23,12 +23,15 @@ uint32_t Sim::delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3], bo
   uint32_t n = 0;
   for (uint32_t d : ast.list(NodeId(delayNode))) {
     if (n == 3) {
-      err(DiagId::DigNotAllowed, d).arg("a fourth delay value").arg("here: a delay has at most three values (IEEE 1364-2005 7.14)");
+      err(DiagId::DigNotAllowed, d)
+          .arg("a fourth delay value")
+          .arg("here: a delay has at most three values (IEEE 1364-2005 7.14)");
       break;
     }
     uint32_t e = noString(bindSelf(scope, d, false), "as a number");
     out[n] = exprs[e].isReal() ? e : finish(e);
-    if (vpiOn && kind(unwrap(d)) == NodeKind::MinTypMax) mtmDelays[out[n]] = {scope, unwrap(d)};   // VPI hook: vpi_get_delays with mtm_flag
+    if (vpiOn && kind(unwrap(d)) == NodeKind::MinTypMax)
+      mtmDelays[out[n]] = {scope, unwrap(d)};  // VPI hook: vpi_get_delays with mtm_flag
     ++n;
   }
   // Annex D.3 to D.6: gates, continuous assignments and nets of the module.
@@ -36,7 +39,7 @@ uint32_t Sim::delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3], bo
   const uint8_t mode = structural ? scopes[module].delayMode : 0;
   if (mode == 4 || (mode == 1 && hasPaths(module))) {
     n = 0;
-  } else if (mode == 3) {   // one simulation time unit, unless the delay is 0
+  } else if (mode == 3) {  // one simulation time unit, unless the delay is 0
     for (uint32_t i = 0; i < n; ++i) {
       if (isConstExpr(out[i])) {
         Value v = constEval->eval(out[i]);
@@ -52,31 +55,24 @@ uint32_t Sim::delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3], bo
 void Sim::bindItem(uint32_t scope, uint32_t node) {
   switch (kind(node)) {
     case NodeKind::InitialBlock:
-    case NodeKind::AlwaysBlock:
-      compileProcess(scope, node);
-      break;
-    case NodeKind::ContinuousAssign:
-      bindContAssign(scope, node, 0, 0);
-      break;
+    case NodeKind::AlwaysBlock: compileProcess(scope, node); break;
+    case NodeKind::ContinuousAssign: bindContAssign(scope, node, 0, 0); break;
     case NodeKind::AssignGroup: {
       uint32_t strength = 0, delay = 0;
       for (uint32_t c : ast.list(NodeId(node))) {
         if (kind(c) == NodeKind::Strength) {
           strength = c;
           if (!checkDriveStrength(c, false)) return;
-        } else if (kind(c) == NodeKind::Delay) delay = c;
-        else if (kind(c) == NodeKind::ContinuousAssign) bindContAssign(scope, c, strength, delay);
+        } else if (kind(c) == NodeKind::Delay)
+          delay = c;
+        else if (kind(c) == NodeKind::ContinuousAssign)
+          bindContAssign(scope, c, strength, delay);
       }
       break;
     }
-    case NodeKind::GateInst:
-      bindGate(scope, node);
-      break;
-    case NodeKind::SpecifyBlock:
-      bindSpecify(scope, node);
-      break;
-    default:
-      break;
+    case NodeKind::GateInst: bindGate(scope, node); break;
+    case NodeKind::SpecifyBlock: bindSpecify(scope, node); break;
+    default: break;
   }
 }
 
@@ -99,14 +95,14 @@ std::vector<uint32_t> Sim::readsOf(const Code& code, size_t from) const {
       case SOp::Delay:
       case SOp::WaitCond: collectReads(in.b, objs); break;
       case SOp::AssignTemp: collectLvalReads(in.a, objs); break;
-      case SOp::Case:   // the selector; [n, (expression, target) ...]
+      case SOp::Case:  // the selector; [n, (expression, target) ...]
         collectReads(in.a, objs);
         for (uint32_t k = 0; k < extra[in.b]; k += 2) collectReads(extra[in.b + 1 + k], objs);
         break;
       case SOp::SysTask:
         for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + k], objs);
         break;
-      case SOp::CallTask:   // [n, (port, argument) ...]
+      case SOp::CallTask:  // [n, (port, argument) ...]
         for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + 2 * k + 1], objs);
         break;
       default: break;
@@ -151,12 +147,11 @@ void Sim::compileProcess(uint32_t scope, uint32_t node) {
       emit(code, SOp::Jump, scope, node, 0);
       break;
     }
-    case NodeKind::Declarator:   // reg r = value;  (6.2.1: as if by an initial construct)
+    case NodeKind::Declarator:  // reg r = value;  (6.2.1: as if by an initial construct)
       compileInitialValue(scope, node, code);
       emit(code, SOp::EndThread, scope, node);
       break;
-    default:
-      return;
+    default: return;
   }
   codes.push_back(std::move(code));
   processes.emplace_back(static_cast<uint32_t>(codes.size() - 1), scope);
@@ -173,12 +168,14 @@ void Sim::compileInitialValue(uint32_t scope, uint32_t node, Code& code) {
     return;
   }
   const uint32_t to = wholeLval(obj, node);
-  emit(code, SOp::Assign, scope, node, to, bindAssignRhs(scope, value, lvals[to].width, lvals[to].isReal, lvals[to].isString));
+  emit(code, SOp::Assign, scope, node, to,
+       bindAssignRhs(scope, value, lvals[to].width, lvals[to].isReal, lvals[to].isString));
 }
 
 // Verilog-AMS 3.2, 4.2.14: the elements of array `obj` below index[0, level) from an assignment pattern, one assignment
 // each. False after an error.
-bool Sim::assignPattern(uint32_t scope, uint32_t node, uint32_t pattern, uint32_t obj, std::vector<uint32_t>& index, size_t level, Code& code) {
+bool Sim::assignPattern(uint32_t scope, uint32_t node, uint32_t pattern, uint32_t obj, std::vector<uint32_t>& index,
+                        size_t level, Code& code) {
   const elab::Dim dim = objects[obj].dims[level];
   const std::string name(symText(objects[obj].name));
   std::vector<uint32_t> items;
@@ -193,7 +190,10 @@ bool Sim::assignPattern(uint32_t scope, uint32_t node, uint32_t pattern, uint32_
     items.assign(all.begin(), all.end());
   }
   if (items.size() != dim.size()) {
-    err(DiagId::DigDeclRule, pattern).arg(name).arg("its assignment pattern has another number of elements than the array dimension, " + std::to_string(dim.size()) + " (LRM 4.2.14)");
+    err(DiagId::DigDeclRule, pattern)
+        .arg(name)
+        .arg("its assignment pattern has another number of elements than the array dimension, " +
+             std::to_string(dim.size()) + " (LRM 4.2.14)");
     return false;
   }
   const size_t dims = index.size();
@@ -202,7 +202,10 @@ bool Sim::assignPattern(uint32_t scope, uint32_t node, uint32_t pattern, uint32_
     index[level] = addConst(LogicVec::fromInt(32, at), true, items[i]);
     const bool nested = kind(items[i]) == NodeKind::AssignPattern || kind(items[i]) == NodeKind::PatternRepeat;
     if (nested != (level + 1 < dims)) {
-      err(DiagId::DigDeclRule, items[i]).arg(name).arg("its assignment pattern is not nested as the array has dimensions, " + std::to_string(dims) + " (LRM 4.2.14)");
+      err(DiagId::DigDeclRule, items[i])
+          .arg(name)
+          .arg("its assignment pattern is not nested as the array has dimensions, " + std::to_string(dims) +
+               " (LRM 4.2.14)");
       return false;
     }
     if (nested) {
@@ -212,12 +215,15 @@ bool Sim::assignPattern(uint32_t scope, uint32_t node, uint32_t pattern, uint32_
     const uint32_t to = wholeLval(obj, node);
     Value v;
     if (!lvals[to].isString && !constValue(scope, items[i], v, true)) {
-      err(DiagId::ConstNotConstant, items[i]).arg("the declaration assignment of a variable").label("a constant expression is required here (LRM 3.2)");
+      err(DiagId::ConstNotConstant, items[i])
+          .arg("the declaration assignment of a variable")
+          .label("a constant expression is required here (LRM 3.2)");
       return false;
     }
     lvals[to].op = LOp::Elem;
     lvals[to].index = addExtra(index);
-    emit(code, SOp::Assign, scope, node, to, bindAssignRhs(scope, items[i], lvals[to].width, lvals[to].isReal, lvals[to].isString));
+    emit(code, SOp::Assign, scope, node, to,
+         bindAssignRhs(scope, items[i], lvals[to].width, lvals[to].isReal, lvals[to].isString));
   }
   return true;
 }
@@ -234,8 +240,10 @@ void Sim::compileRoutine(uint32_t rid) {
     uint32_t nv = 0, nr = 0;
     for (uint32_t o : routines[rid].autoObjects) {
       const Object& obj = objects[o];
-      if (obj.kind == ObjKind::Real) ort(o).slot = nr, nr += obj.count;
-      else ort(o).slot = nv, nv += obj.count;
+      if (obj.kind == ObjKind::Real)
+        ort(o).slot = nr, nr += obj.count;
+      else
+        ort(o).slot = nv, nv += obj.count;
     }
     rrt(rid).frameVals = nv;
     rrt(rid).frameReals = nr;
@@ -254,12 +262,17 @@ void Sim::compileRoutine(uint32_t rid) {
 
 bool Sim::timingAllowed(uint32_t node, const char* what) {
   if (!inFunction) return true;
-  err(DiagId::DigNotAllowed, node).arg(what).arg("in a function: a function executes in zero simulation time (IEEE 1364-2005 10.4.4)");
+  err(DiagId::DigNotAllowed, node)
+      .arg(what)
+      .arg("in a function: a function executes in zero simulation time (IEEE 1364-2005 10.4.4)");
   return false;
 }
 
 bool Sim::continuousInFunction(uint32_t node) {
-  if (inFunction) err(DiagId::DigNotAllowed, node).arg("a procedural continuous assignment").arg("in a function (IEEE 1364-2005 10.4.4)");
+  if (inFunction)
+    err(DiagId::DigNotAllowed, node)
+        .arg("a procedural continuous assignment")
+        .arg("in a function (IEEE 1364-2005 10.4.4)");
   return inFunction;
 }
 
@@ -269,7 +282,7 @@ uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node) {
   for (uint32_t item : ast.list(NodeId(node))) {
     if (kind(item) != NodeKind::EventExpr) continue;
     TK first = tokKind(ast.mainToken(NodeId(item)));
-    if (first == TK::KwDriverUpdate) {   // Verilog-AMS 9.22.5 (src/dig/driver_access.cpp)
+    if (first == TK::KwDriverUpdate) {  // Verilog-AMS 9.22.5 (src/dig/driver_access.cpp)
       uint32_t counter = driverUpdateItem(scope, item);
       if (counter == kNone32) continue;
       ec.items.push_back(EventItem{readExpr(counter, item), 0});
@@ -282,8 +295,12 @@ uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node) {
     eventContext = it.edge == 0;
     uint32_t e = bindSelf(scope, ast.lhs(NodeId(item)), false);
     eventContext = savedEv;
-    if (!exprs[e].isReal()) e = finish(e);
-    else if (it.edge != 0) err(DiagId::DigNotAllowed, item).arg("an edge of a real expression").arg("in an event control (IEEE 1364-2005 9.7.2)");
+    if (!exprs[e].isReal())
+      e = finish(e);
+    else if (it.edge != 0)
+      err(DiagId::DigNotAllowed, item)
+          .arg("an edge of a real expression")
+          .arg("in an event control (IEEE 1364-2005 9.7.2)");
     it.expr = e;
     std::vector<uint32_t> deps;
     collectReads(e, deps);
@@ -301,9 +318,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
   if (vpi) code.starts.emplace_back(static_cast<uint32_t>(code.ins.size()), node);
   switch (kind(node)) {
     case NodeKind::Block:
-    case NodeKind::ParBlock:
-      compileBlock(scope, node, code);
-      break;
+    case NodeKind::ParBlock: compileBlock(scope, node, code); break;
     case NodeKind::If:
     case NodeKind::IfElse: {
       uint32_t cond = bindCondition(scope, ast.lhs(NodeId(node)));
@@ -321,9 +336,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       }
       break;
     }
-    case NodeKind::Case:
-      compileCase(scope, node, code);
-      break;
+    case NodeKind::Case: compileCase(scope, node, code); break;
     case NodeKind::For: {
       std::span<const uint32_t> parts = ast.list(NodeId(node));
       if (parts.size() != 4) break;
@@ -331,7 +344,9 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       uint32_t top = static_cast<uint32_t>(code.ins.size());
       uint32_t jf = emit(code, SOp::JumpIfNot, scope, node, 0, bindCondition(scope, parts[1]));
       compileStmt(scope, parts[3], code);
-      if (vpi) code.starts.emplace_back(static_cast<uint32_t>(code.ins.size()), node);   // cbStmt: before each increment, too (Table 27-6)
+      if (vpi)
+        code.starts.emplace_back(static_cast<uint32_t>(code.ins.size()),
+                                 node);  // cbStmt: before each increment, too (Table 27-6)
       compileStmt(scope, parts[2], code);
       emit(code, SOp::Jump, scope, node, top);
       code.ins[jf].a = static_cast<uint32_t>(code.ins.size());
@@ -349,7 +364,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       uint32_t count = noString(bindSelf(scope, ast.lhs(NodeId(node)), false), "as a number");
       emit(code, SOp::RepeatBegin, scope, node, 0, exprs[count].isReal() ? count : finish(count));
       uint32_t test = emit(code, SOp::RepeatTest, scope, node);
-      if (vpi) {   // cbStmt: on every iteration after the first (Table 27-6), so these have a place of their own
+      if (vpi) {  // cbStmt: on every iteration after the first (Table 27-6), so these have a place of their own
         const uint32_t body = static_cast<uint32_t>(code.ins.size());
         compileStmt(scope, ast.rhs(NodeId(node)), code);
         const uint32_t again = emit(code, SOp::RepeatTest, scope, node);
@@ -393,9 +408,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       break;
     }
     case NodeKind::Assign:
-    case NodeKind::NonBlockingAssign:
-      compileAssign(scope, node, code);
-      break;
+    case NodeKind::NonBlockingAssign: compileAssign(scope, node, code); break;
     case NodeKind::EventTrigger: {
       if (inFunction) {
         err(DiagId::DigNotAllowed, node).arg("an event trigger").arg("in a function (IEEE 1364-2005 10.4.4)");
@@ -406,7 +419,9 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, false);
       eventContext = savedEv;
       if (lvals[l].obj != kNone32 && objects[lvals[l].obj].kind != ObjKind::Event)
-        err(DiagId::DigNotAllowed, node).arg("triggering `" + std::string(symText(objects[lvals[l].obj].name)) + "`").arg("because it is not a named event (IEEE 1364-2005 9.7.3)");
+        err(DiagId::DigNotAllowed, node)
+            .arg("triggering `" + std::string(symText(objects[lvals[l].obj].name)) + "`")
+            .arg("because it is not a named event (IEEE 1364-2005 9.7.3)");
       emit(code, SOp::Trigger, scope, node, l);
       break;
     }
@@ -414,11 +429,16 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       Entity e = lookupHier(scope, ast.lhs(NodeId(node)), nullptr, false);
       if (e.kind == Entity::Task) e = Entity{Entity::Scope, routines[e.id].scope};
       if (e.kind == Entity::Function) {
-        err(DiagId::DigNotAllowed, node).arg("disabling a function").arg("(IEEE 1364-2005 9.6.2: a task or a named block)");
+        err(DiagId::DigNotAllowed, node)
+            .arg("disabling a function")
+            .arg("(IEEE 1364-2005 9.6.2: a task or a named block)");
         break;
       }
       if (e.kind != Entity::Scope) {
-        if (e.kind != Entity::None) err(DiagId::DigNotAllowed, node).arg("disabling `" + pathText(scope, ast.lhs(NodeId(node))) + "`").arg("because it is not a task or a named block (IEEE 1364-2005 9.6.2)");
+        if (e.kind != Entity::None)
+          err(DiagId::DigNotAllowed, node)
+              .arg("disabling `" + pathText(scope, ast.lhs(NodeId(node))) + "`")
+              .arg("because it is not a task or a named block (IEEE 1364-2005 9.6.2)");
         break;
       }
       emit(code, SOp::Disable, scope, node, e.id);
@@ -432,7 +452,10 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       if (!checkContinuousTarget(l, force, node)) break;
       uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal, lvals[l].isString);
       if (readsAutomatic(e)) {
-        err(DiagId::DigNotAllowed, node).arg(std::string(force ? "a force" : "a procedural continuous assignment") + " that reads an automatic variable").arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
+        err(DiagId::DigNotAllowed, node)
+            .arg(std::string(force ? "a force" : "a procedural continuous assignment") +
+                 " that reads an automatic variable")
+            .arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
         break;
       }
       emit(code, force ? SOp::Force : SOp::ProcAssign, scope, node, l, e);
@@ -447,11 +470,8 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       emit(code, release ? SOp::Release : SOp::Deassign, scope, node, l);
       break;
     }
-    case NodeKind::TaskEnable:
-      compileCall(scope, node, code);
-      break;
-    case NodeKind::Error:
-      break;
+    case NodeKind::TaskEnable: compileCall(scope, node, code); break;
+    case NodeKind::Error: break;
     default:
       err(DiagId::DigUnsupported, node).arg("this statement (`" + std::string(info(kind(node)).dumpName) + "`)");
       break;
@@ -469,7 +489,9 @@ void Sim::compileBlock(uint32_t scope, uint32_t node, Code& code) {
   std::vector<uint32_t> stmts;
   for (uint32_t c : ast.list(NodeId(node))) {
     NodeKind ck = kind(unwrap(c));
-    if (ck == NodeKind::Label || ck == NodeKind::WireDecl || ck == NodeKind::VarDecl || ck == NodeKind::EventDecl || ck == NodeKind::ParamGroup) continue;
+    if (ck == NodeKind::Label || ck == NodeKind::WireDecl || ck == NodeKind::VarDecl || ck == NodeKind::EventDecl ||
+        ck == NodeKind::ParamGroup)
+      continue;
     stmts.push_back(c);
   }
   if (!parallel) {
@@ -487,7 +509,7 @@ void Sim::compileBlock(uint32_t scope, uint32_t node, Code& code) {
   }
   if (enter != kNone32) {
     emit(code, SOp::ScopeLeave, scope, node, inner);
-    code.ins[enter].b = static_cast<uint32_t>(code.ins.size());   // a disable continues after the block
+    code.ins[enter].b = static_cast<uint32_t>(code.ins.size());  // a disable continues after the block
   }
 }
 
@@ -496,12 +518,13 @@ void Sim::compileCase(uint32_t scope, uint32_t node, Code& code) {
   if (items.empty()) return;
   TK kw = tokKind(ast.mainToken(NodeId(node)));
   const std::vector<uint32_t> all = bindCase(scope, node, false);
-  std::vector<std::pair<size_t, uint32_t>> itemExprs;   // (index in `all`, statement)
+  std::vector<std::pair<size_t, uint32_t>> itemExprs;  // (index in `all`, statement)
   uint32_t defaultStmt = 0;
   bool hasDefault = false;
   for (uint32_t item : items.subspan(1)) {
     if (kind(item) == NodeKind::CaseDefault) {
-      if (hasDefault) err(DiagId::DigNotAllowed, item).arg("a second `default`").arg("in a case statement (IEEE 1364-2005 9.5)");
+      if (hasDefault)
+        err(DiagId::DigNotAllowed, item).arg("a second `default`").arg("in a case statement (IEEE 1364-2005 9.5)");
       hasDefault = true;
       defaultStmt = ast.lhs(NodeId(item));
       continue;
@@ -510,7 +533,10 @@ void Sim::compileCase(uint32_t scope, uint32_t node, Code& code) {
     std::span<const uint32_t> parts = ast.list(NodeId(item));
     for (size_t k = 0; k + 1 < parts.size(); ++k) itemExprs.emplace_back(itemExprs.size() + 1, parts.back());
   }
-  uint32_t ci = emit(code, SOp::Case, scope, node, all[0], 0, 0, static_cast<uint8_t>(kw == TK::KwCasez ? 1 : kw == TK::KwCasex ? 2 : 0));
+  uint32_t ci = emit(code, SOp::Case, scope, node, all[0], 0, 0,
+                     static_cast<uint8_t>(kw == TK::KwCasez   ? 1
+                                          : kw == TK::KwCasex ? 2
+                                                              : 0));
   // Bodies in source order; items that share a statement share its code.
   std::vector<uint32_t> table, jumps;
   uint32_t lastStmt = 0, lastTarget = 0;
@@ -549,17 +575,26 @@ bool Sim::checkContinuousTarget(uint32_t l, bool force, uint32_t node) {
   if (constIndex)
     for (uint32_t i = 0; i < extra[lv.index]; ++i) constIndex = constIndex && isConstExpr(extra[lv.index + 1 + i]);
   // A net array element with constant indices is a net too (9.3.2).
-  bool element = !o.dims.empty() && constIndex && (lv.op == LOp::Elem || ((lv.op == LOp::Bit || lv.op == LOp::Part) && (lv.op == LOp::Part || isConstExpr(lv.a))));
-  bool ok = o.kind == ObjKind::Net ? (force && (whole || element || ((lv.op == LOp::Bit || lv.op == LOp::Part) && o.dims.empty() && (lv.op == LOp::Part || isConstExpr(lv.a))))) : whole;
+  bool element =
+      !o.dims.empty() && constIndex &&
+      (lv.op == LOp::Elem || ((lv.op == LOp::Bit || lv.op == LOp::Part) && (lv.op == LOp::Part || isConstExpr(lv.a))));
+  bool ok = o.kind == ObjKind::Net ? (force && (whole || element ||
+                                                ((lv.op == LOp::Bit || lv.op == LOp::Part) && o.dims.empty() &&
+                                                 (lv.op == LOp::Part || isConstExpr(lv.a)))))
+                                   : whole;
   if (!ok) {
     err(DiagId::DigAssignTarget, node)
         .arg(force ? "force or release" : "procedural continuous assignment")
         .arg(symText(o.name))
-        .arg(force ? "not a whole variable, nor a net or a constant select of one (IEEE 1364-2005 9.3.2)" : "not a whole variable: assign names one whole variable or a concatenation of them (IEEE 1364-2005 9.3.1)");
+        .arg(force ? "not a whole variable, nor a net or a constant select of one (IEEE 1364-2005 9.3.2)"
+                   : "not a whole variable: assign names one whole variable or a concatenation of them (IEEE 1364-2005 "
+                     "9.3.1)");
     return false;
   }
   if (o.isAuto) {
-    err(DiagId::DigNotAllowed, node).arg("a procedural continuous assignment to an automatic variable").arg("(IEEE 1364-2005 10.2.3)");
+    err(DiagId::DigNotAllowed, node)
+        .arg("a procedural continuous assignment to an automatic variable")
+        .arg("(IEEE 1364-2005 10.2.3)");
     return false;
   }
   return true;
@@ -586,7 +621,9 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
   if (nb) {
     timingAllowed(node, "a non-blocking assignment");
     if (lvals[l].obj != kNone32 && objects[lvals[l].obj].isAuto)
-      err(DiagId::DigNotAllowed, node).arg("a non-blocking assignment to an automatic variable").arg("(IEEE 1364-2005 10.2.3, 10.4.2)");
+      err(DiagId::DigNotAllowed, node)
+          .arg("a non-blocking assignment to an automatic variable")
+          .arg("(IEEE 1364-2005 10.2.3, 10.4.2)");
   }
   if (timing == 0) {
     emit(code, nb ? SOp::AssignNB : SOp::Assign, scope, node, l, e, kNone32);
@@ -595,7 +632,7 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
   timingAllowed(node, "an intra-assignment timing control");
   // The right-hand side is evaluated first, the timing control runs, then the value is
   // assigned (9.2.1). Non-blocking: the same, without holding the process up (9.2.2).
-  uint32_t tk = 0, a = 0, b = 0;   // kind: 1 delay, 2 event, 3 repeat event
+  uint32_t tk = 0, a = 0, b = 0;  // kind: 1 delay, 2 event, 3 repeat event
   switch (kind(timing)) {
     case NodeKind::Delay: {
       uint32_t d[3];
@@ -607,19 +644,22 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
       tk = 2, a = compileEventControl(scope, timing);
       for (const EventItem& it : eventControls[a].items)
         if (readsAutomatic(it.expr))
-          err(DiagId::DigNotAllowed, timing).arg("an intra-assignment event control that reads an automatic variable").arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
+          err(DiagId::DigNotAllowed, timing)
+              .arg("an intra-assignment event control that reads an automatic variable")
+              .arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
       break;
     case NodeKind::RepeatEvent: {
       uint32_t count = noString(bindSelf(scope, ast.lhs(NodeId(timing)), false), "as a number");
-      tk = 3, a = compileEventControl(scope, ast.rhs(NodeId(timing))), b = exprs[count].isReal() ? count : finish(count);
+      tk = 3, a = compileEventControl(scope, ast.rhs(NodeId(timing))),
+      b = exprs[count].isReal() ? count : finish(count);
       break;
     }
-    default:
-      return;
+    default: return;
   }
   // `x = @* a + b;`, `y = repeat (2) @(*) b;`: the implicit list is what the assignment
   // reads, the right-hand side and the indices of the left (IEEE 1364-2005 9.7.5).
-  if (uint32_t ec = kind(timing) == NodeKind::RepeatEvent ? ast.rhs(NodeId(timing)) : timing; (tk == 2 || tk == 3) && ast.list(NodeId(ec)).empty()) {
+  if (uint32_t ec = kind(timing) == NodeKind::RepeatEvent ? ast.rhs(NodeId(timing)) : timing;
+      (tk == 2 || tk == 3) && ast.list(NodeId(ec)).empty()) {
     std::vector<uint32_t> objs;
     collectReads(e, objs);
     collectLvalReads(l, objs);
@@ -666,7 +706,7 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
       }
       sysTaskArgs = saved;
       uint32_t list = addExtra(bound);
-      if (u->isFunction) {   // a function enabled as a task: called, its value dropped
+      if (u->isFunction) {  // a function enabled as a task: called, its value dropped
         Expr e;
         e.op = EOp::SysCall;
         e.a = kUserSys | u->index;
@@ -691,16 +731,23 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
         // A system function enabled as a task: evaluated, the value dropped.
         uint32_t e = bindSysCall(scope, call, false);
         emit(code, SOp::Eval, scope, node, 0, e);
-        emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0, 1);   // flags 1: pop the temporary
+        emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0,
+             1);  // flags 1: pop the temporary
         return;
       }
-      static constexpr std::string_view kTimingChecks[] = {"$setup", "$hold", "$setuphold", "$recovery", "$removal", "$recrem", "$skew", "$timeskew", "$fullskew", "$period", "$width", "$nochange"};
+      static constexpr std::string_view kTimingChecks[] = {"$setup",    "$hold",   "$setuphold", "$recovery",
+                                                           "$removal",  "$recrem", "$skew",      "$timeskew",
+                                                           "$fullskew", "$period", "$width",     "$nochange"};
       for (std::string_view t : kTimingChecks)
         if (name == t) {
-          errTok(DiagId::DigNotAllowed, nameTok).arg("the timing check `" + std::string(name) + "`").arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
+          errTok(DiagId::DigNotAllowed, nameTok)
+              .arg("the timing check `" + std::string(name) + "`")
+              .arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
           return;
         }
-      errTok(DiagId::DigUnsupported, nameTok).arg("the system task `" + std::string(name) + "`").help("the task of a VPI application is known with --vpi=<lib.so>");
+      errTok(DiagId::DigUnsupported, nameTok)
+          .arg("the system task `" + std::string(name) + "`")
+          .help("the task of a VPI application is known with --vpi=<lib.so>");
       return;
     }
     std::vector<uint32_t> bound;
@@ -716,12 +763,14 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
     checkSystemCall(call, id, bound);
     {
       Sys s = static_cast<Sys>(id);
-      bool monitorLike = s == Sys::Monitor || s == Sys::Monitorb || s == Sys::Monitoro || s == Sys::Monitorh || s == Sys::Fmonitor || s == Sys::Fmonitorb ||
-                         s == Sys::Fmonitoro || s == Sys::Fmonitorh;
+      bool monitorLike = s == Sys::Monitor || s == Sys::Monitorb || s == Sys::Monitoro || s == Sys::Monitorh ||
+                         s == Sys::Fmonitor || s == Sys::Fmonitorb || s == Sys::Fmonitoro || s == Sys::Fmonitorh;
       if (monitorLike)
         for (uint32_t b : bound)
           if (exprs[b].op != EOp::Empty && exprs[b].op != EOp::Scope && readsAutomatic(b)) {
-            err(DiagId::DigNotAllowed, exprs[b].node).arg("an automatic variable in `" + std::string(name) + "`").arg("(IEEE 1364-2005 10.2.3: it may be gone when the monitor looks)");
+            err(DiagId::DigNotAllowed, exprs[b].node)
+                .arg("an automatic variable in `" + std::string(name) + "`")
+                .arg("(IEEE 1364-2005 10.2.3: it may be gone when the monitor looks)");
             break;
           }
     }
@@ -745,7 +794,11 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
     }
   }
   if (ent.kind != Entity::Task) {
-    err(DiagId::DigBadCall, node).arg(nameText).arg(ent.kind == Entity::Function ? "a function is called in an expression; it cannot be enabled like a task (IEEE 1364-2005 10.4.3)" : "it is not a task");
+    err(DiagId::DigBadCall, node)
+        .arg(nameText)
+        .arg(ent.kind == Entity::Function
+                 ? "a function is called in an expression; it cannot be enabled like a task (IEEE 1364-2005 10.4.3)"
+                 : "it is not a task");
     return;
   }
   if (inFunction) {
@@ -754,7 +807,10 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
   }
   const Routine r = routines[ent.id];
   if (args.size() != r.ports.size()) {
-    err(DiagId::DigBadCall, node).arg(nameText).arg("it has " + std::to_string(r.ports.size()) + " port(s), but " + std::to_string(args.size()) + " argument(s) are given (IEEE 1364-2005 10.2.2)");
+    err(DiagId::DigBadCall, node)
+        .arg(nameText)
+        .arg("it has " + std::to_string(r.ports.size()) + " port(s), but " + std::to_string(args.size()) +
+             " argument(s) are given (IEEE 1364-2005 10.2.2)");
     return;
   }
   // [nIn, (port, expr)..., nOut, (port, lval)...]

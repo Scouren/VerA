@@ -249,9 +249,12 @@ void Analyzer::arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& 
   }
   p.type = type;
   p.elems.assign(a.elems.begin(), a.elems.end());
-  for (HExprId e : p.elems) {
+  for (HExprId& e : p.elems) {
     ConstValue value;
     elements.push_back(constValue(e, value) ? convertConst(value, type) : ConstValue{});
+    // An element is an integer, not the literal that gives it: 32'hFFFFFFFF is -1 (IEEE 1364 3.9).
+    if (elements.back().type == Type::Integer && !usesParam(e))
+      e = intImm(static_cast<int32_t>(elements.back().i), m_.nodeOf(e));
   }
   if (!elements.empty()) p.value = elements[0];
 }

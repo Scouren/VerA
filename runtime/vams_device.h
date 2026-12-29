@@ -242,7 +242,7 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
 /* The contract's functions, one table for every model (vams_model.contract points here). */
 extern const vams_contract vams_dev_contract;
 
-/* The kernels' entry for $limit (cfg_kernel.cpp): the value `access` limited at site
+/* The kernels' entry for $limit (src/backend/kernel/): the value `access` limited at site
  * `site` as env says (lim_flags, lim_prev, lim_fns), recorded in env->lim_next. `kind` is
  * vams_lim_kind; args are the arguments after the access. */
 double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs);
@@ -277,7 +277,7 @@ uint32_t vams_dev_evaluated(vams_dev_instance* d, uint32_t status, double t);
 /* For vams_contract.eval, besides VAMS_EVAL_*: a resistive evaluation leaves the reactive limiting right-hand side
  * alone. */
 #define VAMS_DEV_KEEP_LIM_Q 0x80000000u
-/* Which unknowns the rows of a model's matrix can depend on under one card (cfg_kernel.cpp, CardPattern): a program
+/* Which unknowns the rows of a model's matrix can depend on under one card (kernel/card_pattern.h): a program
  * over sets of unknowns, a bit each. Operation k makes set k of earlier ones. The answer: whether the last set is
  * empty, that is, whether every entry behind the first group is 0 for the card in `cache`. No memory: 0. */
 enum vams_dev_set_what {

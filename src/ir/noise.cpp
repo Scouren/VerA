@@ -19,7 +19,8 @@ NoiseStructure noiseStructure(const AmirModule& m, const StringInterner& strings
   auto isNoise = [&](uint32_t i) {
     if (static_cast<AOp>(insts[i].op) != AOp::CallN) return false;
     Builtin b = static_cast<Builtin>(insts[i].a);
-    return b == Builtin::WhiteNoise || b == Builtin::FlickerNoise || b == Builtin::NoiseTable || b == Builtin::NoiseTableLog;
+    return b == Builtin::WhiteNoise || b == Builtin::FlickerNoise || b == Builtin::NoiseTable ||
+           b == Builtin::NoiseTableLog;
   };
   auto keyOf = [&](const ir::Inst& in) -> std::optional<NoiseStructure::Key> {
     switch (static_cast<AOp>(in.op)) {
@@ -29,14 +30,16 @@ NoiseStructure noiseStructure(const AmirModule& m, const StringInterner& strings
       default: return std::nullopt;
     }
   };
-  std::map<std::tuple<bool, uint32_t, uint32_t>, uint32_t> keyAt;   // in plan.keys
-  auto named = [](const NoiseStructure::Key& k) { return std::tuple(k.flow, k.pos, k.neg); };
-  std::vector<uint32_t> sourceAt(n, kNone32);   // in plan.sources
-  std::set<std::pair<uint32_t, uint32_t>> pairs;   // (key, source)
+  std::map<std::tuple<bool, uint32_t, uint32_t>, uint32_t> keyAt;  // in plan.keys
+  auto named = [](const NoiseStructure::Key& k) {
+    return std::tuple(k.flow, k.pos, k.neg);
+  };
+  std::vector<uint32_t> sourceAt(n, kNone32);     // in plan.sources
+  std::set<std::pair<uint32_t, uint32_t>> pairs;  // (key, source)
   std::vector<std::vector<uint32_t>> storesOf(m.memory.size());
   for (uint32_t i = 0; i < n; ++i)
     if (static_cast<AOp>(insts[i].op) == AOp::Store && insts[i].a < storesOf.size()) storesOf[insts[i].a].push_back(i);
-  std::vector<uint32_t> seen(n, kNone32);   // the contribution that came by last
+  std::vector<uint32_t> seen(n, kNone32);  // the contribution that came by last
   for (uint32_t i = 0; i < n; ++i) {
     std::optional<NoiseStructure::Key> key = keyOf(insts[i]);
     if (!key) continue;
@@ -81,14 +84,17 @@ NoiseStructure noiseStructure(const AmirModule& m, const StringInterner& strings
     }
     return r;
   };
-  auto netName = [&](uint32_t net) { return net == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[net])); };
+  auto netName = [&](uint32_t net) {
+    return net == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[net]));
+  };
   for (NoiseStructure::Gen& g : plan.gens) {
     const NoiseStructure::Key& key = plan.keys[g.key];
     if (key.flow) {
       g.row = escape(netName(key.pos));
       g.col = escape(netName(key.neg));
     } else {
-      g.row = g.col = escape("flow(" + netName(key.pos) + (key.neg == kNone32 ? std::string() : "," + netName(key.neg)) + ")");
+      g.row = g.col =
+          escape("flow(" + netName(key.pos) + (key.neg == kNone32 ? std::string() : "," + netName(key.neg)) + ")");
     }
   }
   for (uint32_t i = 0; i < n; ++i)

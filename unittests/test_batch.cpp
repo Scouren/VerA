@@ -1,5 +1,5 @@
 // eval_nodes_batch of modules that read and write vams_env (runtime/vams_batch.c, the group kernels of
-// src/backend/cfg_kernel.cpp) against eval_nodes, instance by instance: the arrays, what goes back into
+// src/backend/kernel/) against eval_nodes, instance by instance: the arrays, what goes back into
 // each environment, and what each context recorded, the text included.
 #include <dlfcn.h>
 #include <unistd.h>

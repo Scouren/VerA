@@ -34,7 +34,7 @@
 namespace vams::be {
 namespace {
 
-constexpr uint64_t kStackFrame = 64 * 1024;   // a larger frame comes from the heap
+constexpr uint64_t kStackFrame = 64 * 1024;  // a larger frame comes from the heap
 
 struct Splitter {
   Splitter(Unit& u, LLVMTargetDataRef t) : x(u), td(t) {}
@@ -45,8 +45,9 @@ struct Splitter {
   // The frame: one slot per value that crosses a cut.
   std::unordered_map<LLVMValueRef, uint64_t> slotOf;
   uint64_t frameSize = 0;
-  LLVMValueRef frame = nullptr;   // the alloca (its size is set at the end)
+  LLVMValueRef frame = nullptr;  // the alloca (its size is set at the end)
   unsigned parts = 0;
+  bool noVectoriser = false;  // F is kept from the SLP vectoriser (kernel/kernels.cpp finishKernel)
 
   uint64_t slot(LLVMValueRef v) {
     auto it = slotOf.find(v);
@@ -111,12 +112,13 @@ struct Splitter {
     x.attr(G, LLVMAttributeFunctionIndex, "nounwind");
     x.attr(G, LLVMAttributeFunctionIndex, "noinline");
     x.attr(G, 1, "noalias");
+    if (noVectoriser) x.attr(G, LLVMAttributeFunctionIndex, kNoVectoriser);
     LLVMValueRef args[] = {frame};
     LLVMBuildCall2(b, fnTy, G, args, 1, "");
     // F's own uses of the run's results: read back after the call.
     LLVMPositionBuilderBefore(b, after);
     for (LLVMValueRef v : outs) {
-      std::vector<std::pair<LLVMValueRef, unsigned>> uses;   // (user, operand) outside the run, in F
+      std::vector<std::pair<LLVMValueRef, unsigned>> uses;  // (user, operand) outside the run, in F
       std::vector<LLVMValueRef> users;
       for (LLVMUseRef u = LLVMGetFirstUse(v); u; u = LLVMGetNextUse(u)) users.push_back(LLVMGetUser(u));
       for (LLVMValueRef user : users) {
@@ -152,10 +154,12 @@ struct Splitter {
     LLVMBuildRetVoid(gb);
     LLVMDisposeBuilder(gb);
   }
-  std::unordered_set<LLVMValueRef> partValues;   // values computed in a part (their slot is written there)
-  std::unordered_map<LLVMValueRef, LLVMValueRef> backOf;   // F's load of such a value -> the value
+  std::unordered_set<LLVMValueRef> partValues;            // values computed in a part (their slot is written there)
+  std::unordered_map<LLVMValueRef, LLVMValueRef> backOf;  // F's load of such a value -> the value
 
   void run(size_t chunk) {
+    noVectoriser = LLVMGetEnumAttributeAtIndex(
+        F, LLVMAttributeFunctionIndex, LLVMGetEnumAttributeKindForName(kNoVectoriser.data(), kNoVectoriser.size()));
     // The frame: a byte array in the entry block, sized once every slot is known.
     LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(F);
     LLVMBuilderRef eb = LLVMCreateBuilderInContext(x.c);
@@ -165,13 +169,13 @@ struct Splitter {
     std::vector<LLVMBasicBlockRef> blocks;
     for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(F); bb; bb = LLVMGetNextBasicBlock(bb)) blocks.push_back(bb);
     for (LLVMBasicBlockRef bb : blocks) {
-      std::vector<LLVMValueRef> seq;   // what may move: not a phi, an alloca or the terminator
+      std::vector<LLVMValueRef> seq;  // what may move: not a phi, an alloca or the terminator
       LLVMValueRef term = LLVMGetBasicBlockTerminator(bb);
       std::unordered_set<LLVMValueRef> storedHere;
       std::vector<std::vector<LLVMValueRef>> runs(1);
       for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) {
         if (i == term) break;
-        if (i == placeholder || LLVMIsAPHINode(i) || LLVMIsAAllocaInst(i)) {   // a barrier
+        if (i == placeholder || LLVMIsAPHINode(i) || LLVMIsAAllocaInst(i)) {  // a barrier
           if (!runs.back().empty()) runs.emplace_back();
           continue;
         }
@@ -191,7 +195,8 @@ struct Splitter {
       LLVMSetAlignment(real, 64);
     } else {
       LLVMTypeRef allocParams[] = {x.i64, x.i64}, freeParams[] = {x.ptr};
-      LLVMTypeRef allocTy = LLVMFunctionType(x.ptr, allocParams, 2, 0), freeTy = LLVMFunctionType(x.voidTy, freeParams, 1, 0);
+      LLVMTypeRef allocTy = LLVMFunctionType(x.ptr, allocParams, 2, 0),
+                  freeTy = LLVMFunctionType(x.voidTy, freeParams, 1, 0);
       LLVMValueRef allocFn = LLVMGetNamedFunction(x.mod, "aligned_alloc"), freeFn = LLVMGetNamedFunction(x.mod, "free");
       if (!allocFn) allocFn = LLVMAddFunction(x.mod, "aligned_alloc", allocTy);
       if (!freeFn) freeFn = LLVMAddFunction(x.mod, "free", freeTy);
@@ -214,17 +219,27 @@ struct Splitter {
 }  // namespace
 
 static bool marked(LLVMValueRef f, std::string_view with) {
-  return LLVMGetStringAttributeAtIndex(f, LLVMAttributeFunctionIndex, with.data(), static_cast<unsigned>(with.size())) != nullptr;
+  return LLVMGetStringAttributeAtIndex(f, LLVMAttributeFunctionIndex, with.data(),
+                                       static_cast<unsigned>(with.size())) != nullptr;
 }
-bool wholeFunction(LLVMValueRef f) { return marked(f, kWholeFunction); }
-bool coldFunction(LLVMValueRef f) { return marked(f, kColdFunction); }
+bool wholeFunction(LLVMValueRef f) {
+  return marked(f, kWholeFunction);
+}
+bool coldFunction(LLVMValueRef f) {
+  return marked(f, kColdFunction);
+}
 
 static constexpr size_t kChunk = 128, kSetupLimit = 3000, kSetupChunk = 1000;
 
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td) {
   std::vector<LLVMValueRef> big;
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
-    if (LLVMGetFirstBasicBlock(f) && !wholeFunction(f) && instructionCount(f) > (marked(f, kSetupFunction) ? kSetupLimit : marked(f, kCycleFunction) ? kCycleLimit : marked(f, kSlowCycleFunction) ? kSlowCycleLimit : kSplitLimit)) big.push_back(f);
+    if (LLVMGetFirstBasicBlock(f) && !wholeFunction(f) &&
+        instructionCount(f) > (marked(f, kSetupFunction)       ? kSetupLimit
+                               : marked(f, kCycleFunction)     ? kCycleLimit
+                               : marked(f, kSlowCycleFunction) ? kSlowCycleLimit
+                                                               : kSplitLimit))
+      big.push_back(f);
   size_t parts = 0;
   for (LLVMValueRef f : big) {
     Splitter s(x, td);
@@ -232,7 +247,9 @@ size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td) {
     size_t len = 0;
     const char* n = LLVMGetValueName2(f, &len);
     s.name = std::string(n ? n : "", len);
-    s.run(marked(f, kSetupFunction) ? kSetupChunk : marked(f, kCycleFunction) || marked(f, kSlowCycleFunction) ? kCycleChunk : kChunk);
+    s.run(marked(f, kSetupFunction)                                    ? kSetupChunk
+          : marked(f, kCycleFunction) || marked(f, kSlowCycleFunction) ? kCycleChunk
+                                                                       : kChunk);
     parts += s.parts;
   }
   return parts;

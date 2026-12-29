@@ -17,7 +17,8 @@ namespace vams {
 namespace {
 
 // `main`: calls `entry` with the code (null of an interpreted design), `blob` and its own arguments.
-ObjectCode compileMain(const char* entry, bool code, const std::string& blob, const CodegenOptions& options, const TargetInfo& target) {
+ObjectCode compileMain(const char* entry, bool code, const std::string& blob, const CodegenOptions& options,
+                       const TargetInfo& target) {
   be::initLlvm();
   be::Unit x(options, target);
   x.tag = "vpi_main";
@@ -25,8 +26,11 @@ ObjectCode compileMain(const char* entry, bool code, const std::string& blob, co
   LLVMTypeRef entryTy = LLVMFunctionType(x.i32, params, 4, 0);
   LLVMValueRef mainFn = LLVMAddFunction(x.mod, "main", LLVMFunctionType(x.i32, mainParams, 2, 0));
   LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, mainFn, "entry"));
-  LLVMValueRef args[] = {code ? LLVMAddGlobal(x.mod, x.i8, "vd_vpi_program") : LLVMConstNull(x.ptr),
-                         x.privateConstant(LLVMConstStringInContext(x.c, blob.data(), static_cast<unsigned>(blob.size()), 1), "vpi_source"), LLVMGetParam(mainFn, 0), LLVMGetParam(mainFn, 1)};
+  LLVMValueRef args[] = {
+      code ? LLVMAddGlobal(x.mod, x.i8, "vd_vpi_program") : LLVMConstNull(x.ptr),
+      x.privateConstant(LLVMConstStringInContext(x.c, blob.data(), static_cast<unsigned>(blob.size()), 1),
+                        "vpi_source"),
+      LLVMGetParam(mainFn, 0), LLVMGetParam(mainFn, 1)};
   LLVMBuildRet(x.b, LLVMBuildCall2(x.b, entryTy, LLVMAddFunction(x.mod, entry, entryTy), args, 4, ""));
   return be::finish(x, IrDump::None, true);
 }
@@ -47,7 +51,8 @@ int compileAnalog(const Options& options, ThreadPool* pool, std::string& out, st
 
 }  // namespace
 
-int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal) {
+int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, std::string& err,
+                    bool stderrIsTerminal) {
   // Every file the front end reads from here on is recorded. What the applications print when they are
   // loaded is the program's to print, which loads them again.
   struct Recording {
@@ -69,16 +74,21 @@ int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, 
   VpiProgram program{options.args, {}, 0};
   for (const std::string& lib : options.vpi) program.applications.push_back(absolutePath(lib).string());
   std::vector<std::string> objects;
-  if (int status = digital ? compileForVpi(options, program.hash, objects, out, err, stderrIsTerminal) : compileAnalog(options, pool, out, err, stderrIsTerminal)) return status;
+  if (int status = digital ? compileForVpi(options, program.hash, objects, out, err, stderrIsTerminal)
+                           : compileAnalog(options, pool, out, err, stderrIsTerminal))
+    return status;
   auto fail = [&](const std::string& why) {
     err += "vamsc: " + why + "\n";
     return 1;
   };
   auto target = resolveTarget(options.codegen);
   if (!target) return fail(target.error());
-  ObjectCode entry = compileMain(digital ? "vams_vpi_main" : "vams_vpi_analog_main", digital, program.write(recording.files), options.codegen, *target);
+  ObjectCode entry = compileMain(digital ? "vams_vpi_main" : "vams_vpi_analog_main", digital,
+                                 program.write(recording.files), options.codegen, *target);
   if (std::string error = compileDeferred(entry, options.codegen, objects); !error.empty()) return fail(error);
-  auto linked = be::linkDigitalProgram(objects, options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output, options.codegen, *target, true);
+  auto linked = be::linkDigitalProgram(
+      objects, options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output,
+      options.codegen, *target, true);
   return linked ? 0 : fail(linked.error());
 }
 

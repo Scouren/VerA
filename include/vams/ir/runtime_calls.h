@@ -123,10 +123,17 @@ inline RuntimeTask runtimeTask(SysTask t) {
     case SysTaskKind::Display: return {"vams_sys_display", vams_sys_display, variant() | radix};
     case SysTaskKind::FileDisplay: return {"vams_sys_fdisplay", vams_sys_fdisplay, variant() | radix};
     case SysTaskKind::Severity:
-      return {"vams_sys_severity", vams_sys_severity, t == SysTask::Fatal ? VAMS_FATAL : t == SysTask::Error ? VAMS_ERROR : t == SysTask::Warning ? VAMS_WARNING : VAMS_INFO};
-    case SysTaskKind::Control: return {"vams_sys_control", vams_sys_control, t == SysTask::Stop ? VAMS_STOP : VAMS_FINISH};
-    case SysTaskKind::FileControl: return {"vams_sys_file", vams_sys_file, t == SysTask::Fflush ? VAMS_FFLUSH : VAMS_FCLOSE};
-    case SysTaskKind::Solver: return {"vams_sys_solver", vams_sys_solver, t == SysTask::BoundStep ? VAMS_BOUND_STEP : VAMS_DISCONTINUITY};
+      return {"vams_sys_severity", vams_sys_severity,
+              t == SysTask::Fatal     ? VAMS_FATAL
+              : t == SysTask::Error   ? VAMS_ERROR
+              : t == SysTask::Warning ? VAMS_WARNING
+                                      : VAMS_INFO};
+    case SysTaskKind::Control:
+      return {"vams_sys_control", vams_sys_control, t == SysTask::Stop ? VAMS_STOP : VAMS_FINISH};
+    case SysTaskKind::FileControl:
+      return {"vams_sys_file", vams_sys_file, t == SysTask::Fflush ? VAMS_FFLUSH : VAMS_FCLOSE};
+    case SysTaskKind::Solver:
+      return {"vams_sys_solver", vams_sys_solver, t == SysTask::BoundStep ? VAMS_BOUND_STEP : VAMS_DISCONTINUITY};
   }
   return {};
 }

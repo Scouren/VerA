@@ -83,7 +83,7 @@ double evalBuiltinN(Builtin b, std::span<const double> args);
 void builtinPartials(Builtin b, std::span<const double> args, double v, std::span<double> partials);
 // d pow(x, y) / dx where v = pow(x, y): one call of pow, not two (it is the dearest function of a compact
 // model). At x == 0, where y v / x is 0 / 0, the limit of y pow(0, y - 1). The interpreter and the kernels
-// (cfg_kernel.cpp powSlope) compute exactly this; autodiff.cpp has it with 0 for an infinite slope.
+// (src/backend/kernel/arithmetic.cpp powSlope) compute exactly this; autodiff.cpp has it with 0 for an infinite slope.
 inline double powSlope(double x, double y, double v) {
   if (y == 2.0) return y * x;
   if (x != 0.0) return y * v / x;

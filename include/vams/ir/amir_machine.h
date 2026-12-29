@@ -42,7 +42,8 @@ struct MachineResult : DeviceResult {
     bool flow;
     uint32_t pos, neg;
     double value;
-    std::vector<double> tangent;      // of a small-signal evaluation: d/d x and d/d stimulus, real parts, then imaginary parts
+    std::vector<double>
+        tangent;  // of a small-signal evaluation: d/d x and d/d stimulus, real parts, then imaginary parts
   };
   struct JacInst {
     uint32_t contribInst, net;
@@ -52,7 +53,7 @@ struct MachineResult : DeviceResult {
   std::vector<double> values;
   std::vector<uint8_t> executed;
   std::vector<Contribution> contributions;
-  std::vector<JacInst> jacInsts;      // the jac_resist / jac_react instructions the autodiff pass emitted
+  std::vector<JacInst> jacInsts;  // the jac_resist / jac_react instructions the autodiff pass emitted
 };
 
 class AmirMachine {
@@ -66,21 +67,21 @@ class AmirMachine {
   size_t numUnknowns() const { return m_.nets.size() + m_.flows.size(); }
   const AmirModule& module() const { return m_; }
 
-  std::vector<double> params;         // the instance's parameter values (starts as the defaults)
-  std::vector<uint8_t> paramGiven;    // per parameter: was it overridden for this instance ($param_given)
-  std::vector<std::string> paramText; // per parameter: the value of a string parameter (else unused)
+  std::vector<double> params;          // the instance's parameter values (starts as the defaults)
+  std::vector<uint8_t> paramGiven;     // per parameter: was it overridden for this instance ($param_given)
+  std::vector<std::string> paramText;  // per parameter: the value of a string parameter (else unused)
   // Parameter set-up (AmirModule::setup): what the card gives (param_in) and, after a run
   // of a set-up module, which parameters param_check refused.
   std::vector<double> paramIn;
   std::vector<std::string> paramTextIn;
   std::vector<uint32_t> paramRangeFailures;
-  double mfactor = 1.0;               // $mfactor: 1 unless the card sets it through an alias
-  std::vector<uint8_t> portConnected; // per net: is this port connected ($port_connected); empty = all are
+  double mfactor = 1.0;                // $mfactor: 1 unless the card sets it through an alias
+  std::vector<uint8_t> portConnected;  // per net: is this port connected ($port_connected); empty = all are
   // `$analog_initial$` (the guard of `analog initial`, LRM 5.2.1): set by reset() and by a
   // new card (AmirDevice::bind), cleared by accept().
   bool analogInitialPending = true;
-  std::string hierName;               // %m: the instance's hierarchical name (default: the module name)
-  bool trace = false;                 // fill the per-instruction part of MachineResult
+  std::string hierName;  // %m: the instance's hierarchical name (default: the module name)
+  bool trace = false;    // fill the per-instruction part of MachineResult
   // A noise call (calln white_noise, flicker_noise, noise_table) whose value is 1 in the
   // next evaluations, every other one 0: what each contribution then changes by is its
   // coefficient (AmirDevice::noise).
@@ -90,7 +91,7 @@ class AmirMachine {
     size_t k = static_cast<size_t>(handle);
     return handle >= 0 && k < strs_.size() ? std::string_view(strs_[k]) : std::string_view();
   }
-  double stringHandle(std::string_view text) {   // ... and the value of a text
+  double stringHandle(std::string_view text) {  // ... and the value of a text
     for (size_t k = 0; k < strs_.size(); ++k)
       if (strs_[k] == text) return static_cast<double>(k);
     strs_.emplace_back(text);
@@ -99,7 +100,7 @@ class AmirMachine {
   // LRM 4.2.4, 4.3.2: a math function outside its domain or a modulus by zero fails the
   // evaluation (the `--run` runners set it; the kernel comparisons compare values there).
   bool domainErrors = false;
-  uint64_t stepLimit = 200'000'000;   // instructions per evaluation, so a loop that never ends is an error
+  uint64_t stepLimit = 200'000'000;  // instructions per evaluation, so a loop that never ends is an error
 
   // What the system tasks and functions act on (runtime/vams_sim.h): the text printed,
   // files, the random sequence, the simulation parameters ($simparam: vams_ctx_set_simparam).
@@ -115,10 +116,14 @@ class AmirMachine {
   void eval(const MachinePoint& p, MachineResult& r);
   // The last evaluated point is a solution of the system: commit the analog operators' state.
   void accept();
-  bool acceptWaveforms();   // Device::acceptWaveforms
+  bool acceptWaveforms();  // Device::acceptWaveforms
   bool holdsWaveforms() const;
-  bool charges(std::span<const ChargeSite> sites, std::span<double> q, std::span<double> slope) const { return readCharges(sites, q_.data(), qAccepted_.data(), opsNext_.data(), ops_.data(), q, slope); }
-  void chargeHistory(std::span<const ChargeSite> sites, std::span<const double> from) { writeHistory(sites, from, qAccepted_.data(), ops_.data()); }
+  bool charges(std::span<const ChargeSite> sites, std::span<double> q, std::span<double> slope) const {
+    return readCharges(sites, q_.data(), qAccepted_.data(), opsNext_.data(), ops_.data(), q, slope);
+  }
+  void chargeHistory(std::span<const ChargeSite> sites, std::span<const double> from) {
+    writeHistory(sites, from, qAccepted_.data(), ops_.data());
+  }
   // Forget all state: the instance as it is before the first point of an analysis.
   void reset();
 
@@ -126,19 +131,19 @@ class AmirMachine {
   struct Impl;
   const AmirModule& m_;
   const StringInterner& names_;
-  std::vector<double> val_, tan_;            // per instruction: its value; its tangent (spanWidth_ columns)
+  std::vector<double> val_, tan_;  // per instruction: its value; its tangent (spanWidth_ columns)
   struct TangentSpan {
-    uint32_t lo, hi;   // the columns [lo, hi) of a tangent that may not be zero
+    uint32_t lo, hi;  // the columns [lo, hi) of a tangent that may not be zero
   };
-  std::vector<TangentSpan> spans_;           // per instruction
+  std::vector<TangentSpan> spans_;  // per instruction
   size_t spanWidth_ = 0;
-  PairTable flowPairs_;                      // the pairs of nets whose branch has a flow unknown ...
-  std::vector<uint32_t> flowOfPair_;         // ... and the first such unknown (AmirModule::flows)
-  std::vector<uint8_t> qSeen_;               // ... it was evaluated
-  bool restart_ = false;                     // acceptWaveforms since the last accept
-  std::vector<double> q_, qAccepted_;        // per ddt state: the charge of this evaluation / of the last accepted point
-  std::vector<uint8_t> qValid_;              // per ddt state: was it evaluated since the last reset
-  std::vector<std::string> strs_;            // string values: constants first, then what was built at run time
+  PairTable flowPairs_;                // the pairs of nets whose branch has a flow unknown ...
+  std::vector<uint32_t> flowOfPair_;   // ... and the first such unknown (AmirModule::flows)
+  std::vector<uint8_t> qSeen_;         // ... it was evaluated
+  bool restart_ = false;               // acceptWaveforms since the last accept
+  std::vector<double> q_, qAccepted_;  // per ddt state: the charge of this evaluation / of the last accepted point
+  std::vector<uint8_t> qValid_;        // per ddt state: was it evaluated since the last reset
+  std::vector<std::string> strs_;      // string values: constants first, then what was built at run time
   // Memory variables: the cells as the last accepted point left them, the cells of the
   // evaluation in progress, and the derivative of each of those.
   std::vector<double> memAccepted_, mem_, memTan_;
@@ -147,12 +152,12 @@ class AmirMachine {
   std::vector<vams_op_state> ops_, opsNext_;
   double tAccepted_ = 0.0, tEval_ = 0.0;
   bool hasAccepted_ = false;
-  vams_ctx ctx_;                             // text, files, random sequence, simulation parameters
+  vams_ctx ctx_;  // text, files, random sequence, simulation parameters
   // Flow sources that are read with flow_probe: (pos, neg) -> the flow contributed in the
   // previous pass over the body, and its derivative (see eval).
   struct Probe {
     uint32_t pos, neg;
-    uint32_t key = kNone32;   // a keyed branch (AmirModule::keyed), else the branch of the nets
+    uint32_t key = kNone32;  // a keyed branch (AmirModule::keyed), else the branch of the nets
     double value = 0.0;
     std::vector<double> tangent;
   };
@@ -160,9 +165,9 @@ class AmirMachine {
   // Per branch-flow unknown: what was contributed to the branch in this pass. Contributions
   // of one kind add up; a contribution of the other kind discards them (LRM 5.6.1.3).
   struct BranchSum {
-    uint8_t mode = 0;   // 0 nothing yet, 1 flow, 2 potential, 3 indirect
+    uint8_t mode = 0;  // 0 nothing yet, 1 flow, 2 potential, 3 indirect
     double value = 0.0;
-    std::vector<double> tangent;   // empty while mode is 0
+    std::vector<double> tangent;  // empty while mode is 0
   };
   std::vector<BranchSum> branch_;
   // Temporaries of one call or row, kept for their memory: the cells of a call's arguments, their

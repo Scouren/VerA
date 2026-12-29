@@ -154,7 +154,7 @@ LRM in all three languages; the digital-only constructs carry `lang::Digital` in
    │                                  runner (src/sim/runner.cpp; mixed: src/sim/mixed_runner.cpp)
    │ opt            src/ir/ src/pass/ simplify (exact) → autodiff (Jacobian) → dce     (passes.def)
    │ emit           src/backend/      per codegen unit, in parallel:
-   │                                    device-model kernels (cfg_kernel.cpp): every AMIR op, loops,
+   │                                    device-model kernels (kernel/): every AMIR op, loops,
    │                                    run-time calls, one SIMD lane per instance (wfv.cpp)
    │                                    OSDI tables (osdi.cpp); compiled digital bodies (digital_codegen.cpp)
    │                                    --emit=rtlil: src/elab → Yosys text (src/rtlil/), no LLVM
@@ -301,7 +301,7 @@ src/run/              run.cpp (`--run` of an analog or mixed design), amir_devic
 src/dig/              the digital kernel (library vamsdig): one for --run and compiled programs
 src/sim/              vamssim: the analog run time, the runners, the digital simulator's AST-free pieces
 src/vpi/              the VPI core (vpi.cpp), the analog and mixed object models, analog system functions
-src/backend/          cfg_kernel.cpp (every device-model kernel), llvm_codegen.cpp (descriptor,
+src/backend/          kernel/ (every device-model kernel), llvm_codegen.cpp (descriptor,
                       drivers), wfv.cpp (one instance per SIMD lane), llvm_split.cpp (huge functions),
                       osdi.cpp, digital_codegen.cpp + digital_exe.cpp (compiled Verilog), rtlil.cpp, link.cpp
 src/driver/           batch pipeline (compilation.cpp), incremental session (session.cpp), options
@@ -435,7 +435,7 @@ Three rules run through all of it:
   its meaning in `AmirMachine` (or in vamssim, if it is not arithmetic) and a `tests/run/`
   transcript; a new digital construct in the kernel (`src/dig`) and a `tests/run/*.v`
   transcript. The compiled paths then follow: the kernels compile every AMIR op, and
-  until one does, `cfgKernelGap` (`src/backend/cfg_kernel.cpp`) names it and the back end
+  until one does, `cfgKernelGap` (`src/backend/kernel/gap.cpp`) names it and the back end
   refuses the module (`VA0902`) instead of compiling something else.
 * **Run-time meanings live in one place** ([design rule 7](#design-rules)): vamssim for
   the analog side (`runtime/vams_sim.h`, tables in `include/vams/ir/runtime_calls.h`),
@@ -659,7 +659,7 @@ module is a `hier::TokenPatch`, never a new source location. Tests: `tests/hier/
      `vams_sys_domain_error` in runner evaluations, and `runDce` pins it
      (`src/ir/amir_passes.cpp`).
 3. A `MathN` row: its value in `evalBuiltinN`, its derivative in `builtinPartials`. The
-   kernels compile it once `cfgCallN` (`src/backend/cfg_kernel.cpp`) lists it.
+   kernels compile it once `cfgCallN` (`src/backend/kernel/gap.cpp`) lists it.
 4. Anything with state, an effect or a run-time query is written once, in vamssim: the C
    function in `runtime/vams_sim.h` and `src/sim/` (`analog_ops.cpp`, `filters.cpp`,
    `sys_tasks.cpp`, `table_model.cpp`, ...), a `case` in `runtimeOp` or `runtimeFn`
@@ -850,7 +850,7 @@ rendered text is pinned by the `.stderr` file next to the test.
    point to the next belongs in the machine with its accepted copy (committed in
    `accept()`, cleared in `reset()`), or, better, in vamssim.
 3. The kernels: its dependence in `CfgDeps::rule` and its value
-   and tangent in `CfgFn::inst` (`src/backend/cfg_kernel.cpp`), mirroring the interpreter
+   and tangent in `KernelEmitter::inst` (`src/backend/kernel/instructions.cpp`), mirroring the interpreter
    operation for operation (the point form must give the same doubles); `cfgKernelGap`
    names it until then.
 4. Folding rules, if any, in `AmirBuilder::simplified` (`src/ir/amir.cpp`). A rule must be
@@ -886,7 +886,7 @@ table. Tests: a FileCheck test using `--passes=…,name` or `--dump-after=name`.
 
 ### The back end: one generator of device-model kernels
 
-`src/backend/cfg_kernel.cpp` (`CfgFn`) compiles the module as lowered, its control-flow
+`src/backend/kernel/` (`KernelEmitter`) compiles the module as lowered, its control-flow
 graph, into every kernel: node form (scalar, resistive, batch), point form, set-up,
 small-signal and noise, for the contract library, OSDI and the GPU. Why there is one and
 what it cost: `docs/notes/one-kernel.md`.
@@ -956,7 +956,7 @@ time per entry ([Machine code](#machine-code-llvm) has the ABI).
 
 * The node table (`cfgNodeTable`), flow rows, port-flow rows, implicit
   unknowns for a `ddt` that cannot be a charge, keyed branches, indirect assignments, all
-  in `cfg_kernel.cpp`.
+  in `src/backend/kernel/`.
 * `--dump=kernel` prints the node table and when each entry is known ("batch: one instance per SIMD
   lane" or "one instance after the other"). The reference for tests is derived from the
   interpreter: `nodeReference` in `tools/vamsc-test/main.cpp`.
@@ -1781,11 +1781,11 @@ event-driven model on 300 copies x 200 cycles and on 233 random designs (0 diffe
 | VPI | `--vpi=app.so` (repeatable), `--vpi-testbench=app.c` | `src/vpi/`, `src/run/digital_vpi.cpp` |
 | Protected envelopes | `--protect-keys=<file>`, `--protect-key=`, `--protect-iv=` | `src/pp/protect.cpp`, `protect_crypto.cpp` |
 | Executables, libraries | `--emit=exe\|lib\|shared\|osdi`, `-O0..3`, `--target-cpu`, `--codegen-units`, `--testbench-device`, `--point-kernel`, `--small-signal` | `src/backend/`, `src/driver/compilation.cpp` |
-| Node form, point form | node form by default; `eval_point` in executables or with `--point-kernel` | `planNodeForm`, `cfg_kernel.cpp`, `compileModels` |
+| Node form, point form | node form by default; `eval_point` in executables or with `--point-kernel` | `src/backend/kernel/kernels.cpp`, `compileModels` |
 | OSDI 0.4 library | `--emit=osdi`; `--osdi-calc=flags\|all`; `build/vamsc-osdi-host` | `src/backend/osdi.cpp`, `runtime/vams_osdi.c`, `runtime/osdi_0_4.h` |
 | Device contract | `--emit=shared`; `build/vamsc-contract-host` | `runtime/vams_model.h`, `runtime/vams_device.c` |
 | Yosys RTLIL text | `--emit=rtlil` (standard output, or `-o`) | `src/rtlil/`; `tools/rtlil_check.py`, `tools/rtlil_yosys.py` |
-| SIMD batch kernels | `<module>_eval_nodes_batch`; `--vector-width=2\|4\|8`, `--no-vector-math` | `cfg_kernel.cpp`, `wfv.cpp` |
+| SIMD batch kernels | `<module>_eval_nodes_batch`; `--vector-width=2\|4\|8`, `--no-vector-math` | `src/backend/kernel/batch.cpp`, `wfv.cpp` |
 | Compile-time / setup-time / run-time split | automatic; `--freeze-params`; `--fast-math` adds reciprocals | `bindingTimes`, `freezeParams`, `reciprocalDivisors` |
 | Exact simplification; fused derivative arithmetic | automatic; `--fast-math` gives up both for the kernels | `AmirBuilder::simplified`, `AmirBuilder::facts`, `ir::kTangent`, `Unit::fp` |
 | Incremental compilation | the object cache (always on); `--watch`, also with `--emit`; `IncrementalSession` as a library | `src/backend/object_cache.cpp`; `query/query_engine.h`, `src/driver/session.cpp` |

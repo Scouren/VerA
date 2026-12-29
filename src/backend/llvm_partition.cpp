@@ -42,7 +42,9 @@ bool isLocal(LLVMValueRef g) {
   LLVMLinkage l = LLVMGetLinkage(g);
   return l == LLVMInternalLinkage || l == LLVMPrivateLinkage;
 }
-bool isDefined(LLVMValueRef f) { return LLVMGetFirstBasicBlock(f) != nullptr; }
+bool isDefined(LLVMValueRef f) {
+  return LLVMGetFirstBasicBlock(f) != nullptr;
+}
 
 template <class Fn>
 void forEachInstruction(LLVMValueRef f, Fn&& fn) {
@@ -86,9 +88,11 @@ class Constants {
 
 // The math library's functions (gm_ir.cpp): every module that calls one has its copy, whatever
 // its size, with what it calls itself.
-bool isMath(LLVMValueRef f) { return nameOf(f).starts_with("vamsc_gm_"); }
-constexpr size_t kHelperSize = 64;      // instructions of the largest function that is copied
-constexpr uint64_t kCopySize = 4096;    // bytes of the largest constant that is copied
+bool isMath(LLVMValueRef f) {
+  return nameOf(f).starts_with("vamsc_gm_");
+}
+constexpr size_t kHelperSize = 64;    // instructions of the largest function that is copied
+constexpr uint64_t kCopySize = 4096;  // bytes of the largest constant that is copied
 
 // One module that takes functions of the unit.
 class Side {
@@ -111,7 +115,8 @@ class Side {
       LLVMRemoveBasicBlockFromParent(bb);
       LLVMAppendExistingBasicBlock(g, bb);
     }
-    for (unsigned i = 0, n = LLVMCountParams(f); i < n; ++i) LLVMReplaceAllUsesWith(LLVMGetParam(f, i), LLVMGetParam(g, i));
+    for (unsigned i = 0, n = LLVMCountParams(f); i < n; ++i)
+      LLVMReplaceAllUsesWith(LLVMGetParam(f, i), LLVMGetParam(g, i));
     LLVMSetLinkage(g, LLVMGetLinkage(f));
     LLVMSetLinkage(f, LLVMExternalLinkage);
     forEachInstruction(g, [&](LLVMValueRef i) { rehome(i); });
@@ -134,13 +139,15 @@ class Side {
     auto it = map_.find(c);
     if (it != map_.end()) return it->second;
     std::vector<LLVMValueRef> ops;
-    for (int k = 0, n = LLVMGetNumOperands(c); k < n; ++k) ops.push_back(constant(LLVMGetOperand(c, static_cast<unsigned>(k))));
+    for (int k = 0, n = LLVMGetNumOperands(c); k < n; ++k)
+      ops.push_back(constant(LLVMGetOperand(c, static_cast<unsigned>(k))));
     LLVMTypeRef ty = LLVMTypeOf(c);
     LLVMValueRef r;
     if (LLVMIsAConstantExpr(c)) {
       LLVMTypeRef elem = LLVMGetGEPSourceElementType(c);
       unsigned n = static_cast<unsigned>(ops.size()) - 1;
-      r = LLVMIsInBounds(c) ? LLVMConstInBoundsGEP2(elem, ops[0], ops.data() + 1, n) : LLVMConstGEP2(elem, ops[0], ops.data() + 1, n);
+      r = LLVMIsInBounds(c) ? LLVMConstInBoundsGEP2(elem, ops[0], ops.data() + 1, n)
+                            : LLVMConstGEP2(elem, ops[0], ops.data() + 1, n);
     } else if (LLVMGetTypeKind(ty) == LLVMStructTypeKind) {
       r = LLVMConstNamedStruct(ty, ops.data(), static_cast<unsigned>(ops.size()));
     } else if (LLVMGetTypeKind(ty) == LLVMArrayTypeKind) {
@@ -170,7 +177,7 @@ class Side {
       for (LLVMAttributeRef a : list) LLVMAddAttributeAtIndex(d, at, a);
     };
     attributes(LLVMAttributeFunctionIndex);
-    for (unsigned i = 0, n = LLVMCountParams(f); i <= n; ++i) attributes(i);   // 0: the return value
+    for (unsigned i = 0, n = LLVMCountParams(f); i <= n; ++i) attributes(i);  // 0: the return value
     if (helpers_.count(f)) copyBody(f, d);
     return d;
   }
@@ -202,7 +209,8 @@ class Side {
     std::unordered_map<LLVMValueRef, LLVMValueRef> local;
     std::unordered_map<LLVMBasicBlockRef, LLVMBasicBlockRef> blocks;
     for (unsigned i = 0, n = LLVMCountParams(from); i < n; ++i) local[LLVMGetParam(from, i)] = LLVMGetParam(to, i);
-    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(from); bb; bb = LLVMGetNextBasicBlock(bb)) blocks[bb] = LLVMAppendBasicBlockInContext(x.c, to, "");
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(from); bb; bb = LLVMGetNextBasicBlock(bb))
+      blocks[bb] = LLVMAppendBasicBlockInContext(x.c, to, "");
     LLVMBuilderRef b = LLVMCreateBuilderInContext(x.c);
     std::vector<std::pair<LLVMValueRef, LLVMValueRef>> phis, others;
     for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(from); bb; bb = LLVMGetNextBasicBlock(bb)) {
@@ -236,8 +244,10 @@ class Side {
       for (int k = 0, n = LLVMGetNumOperands(c); k < n; ++k) {
         LLVMValueRef v = LLVMGetOperand(c, static_cast<unsigned>(k));
         if (!v) continue;
-        if (LLVMValueIsBasicBlock(v)) LLVMSetOperand(c, static_cast<unsigned>(k), LLVMBasicBlockAsValue(blocks[LLVMValueAsBasicBlock(v)]));
-        else if (LLVMValueRef r = mapped(v); r != v) LLVMSetOperand(c, static_cast<unsigned>(k), r);
+        if (LLVMValueIsBasicBlock(v))
+          LLVMSetOperand(c, static_cast<unsigned>(k), LLVMBasicBlockAsValue(blocks[LLVMValueAsBasicBlock(v)]));
+        else if (LLVMValueRef r = mapped(v); r != v)
+          LLVMSetOperand(c, static_cast<unsigned>(k), r);
       }
       rehome(c);
     }
@@ -246,7 +256,9 @@ class Side {
  public:
   // A constant that nobody can tell from its copy: a local, unnamed_addr table or string.
   static bool copyable(LLVMValueRef g, Constants& constants, LLVMTargetDataRef td) {
-    if (!LLVMIsAGlobalVariable(g) || !LLVMGetInitializer(g) || !isLocal(g) || !LLVMIsGlobalConstant(g) || LLVMGetUnnamedAddress(g) != LLVMGlobalUnnamedAddr) return false;
+    if (!LLVMIsAGlobalVariable(g) || !LLVMGetInitializer(g) || !isLocal(g) || !LLVMIsGlobalConstant(g) ||
+        LLVMGetUnnamedAddress(g) != LLVMGlobalUnnamedAddr)
+      return false;
     if (LLVMABISizeOfType(td, LLVMGlobalGetValueType(g)) > kCopySize) return false;
     LLVMValueRef init = LLVMGetInitializer(g);
     Holds h = constants.of(init);
@@ -270,7 +282,7 @@ class Side {
   const std::unordered_set<LLVMValueRef>& helpers_;
   LLVMTargetDataRef td_;
   LLVMModuleRef mod_;
-  std::unordered_map<LLVMValueRef, LLVMValueRef> map_;   // of the unit's module -> of this one
+  std::unordered_map<LLVMValueRef, LLVMValueRef> map_;  // of the unit's module -> of this one
   unsigned copies_ = 0;
 };
 
@@ -280,9 +292,13 @@ ModuleImage imageOf(LLVMModuleRef mod, const Unit& x) {
   ModuleImage im;
   const std::unordered_set<std::string>* runtime = x.opt.services ? &x.opt.services->ltoSymbols : nullptr;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
-    if (isDefined(f)) im.code = true, im.cold = im.cold || coldFunction(f), im.huge = im.huge || (coldFunction(f) && instructionCount(f) > kHugeFunction), im.compact = im.compact || (wholeFunction(f) && instructionCount(f) > kCompactKernel);
+    if (isDefined(f))
+      im.code = true, im.cold = im.cold || coldFunction(f),
+      im.huge = im.huge || (coldFunction(f) && instructionCount(f) > kHugeFunction),
+      im.compact = im.compact || (wholeFunction(f) && instructionCount(f) > kCompactKernel);
     else if (runtime && !im.callsRuntime && runtime->contains(std::string(nameOf(f))))
-      for (LLVMUseRef u = LLVMGetFirstUse(f); u && !im.callsRuntime; u = LLVMGetNextUse(u)) im.callsRuntime = LLVMIsACallInst(LLVMGetUser(u)) != nullptr;
+      for (LLVMUseRef u = LLVMGetFirstUse(f); u && !im.callsRuntime; u = LLVMGetNextUse(u))
+        im.callsRuntime = LLVMIsACallInst(LLVMGetUser(u)) != nullptr;
   }
   LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(mod);
   im.bitcode.assign(LLVMGetBufferStart(bc), LLVMGetBufferSize(bc));
@@ -316,11 +332,11 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
   }
 
   // The direct calls between the unit's functions.
-  std::vector<std::vector<size_t>> calls(fns.size());   // caller -> callees
+  std::vector<std::vector<size_t>> calls(fns.size());  // caller -> callees
   std::vector<uint8_t> called(fns.size(), 0);
   std::vector<size_t> size(fns.size(), 0);
   Constants constants;
-  std::vector<uint8_t> stays(fns.size(), 0);   // names something that cannot be built again in another module
+  std::vector<uint8_t> stays(fns.size(), 0);  // names something that cannot be built again in another module
   for (size_t i = 0; i < fns.size(); ++i)
     forEachInstruction(fns[i], [&](LLVMValueRef inst) {
       ++size[i];
@@ -353,7 +369,8 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
   };
   for (size_t i = 0; i < fns.size(); ++i)
     for (size_t j : calls[i]) {
-      if (helpers.count(fns[j]) || x.parts.count(fns[j]) || coldFunction(fns[i]) != coldFunction(fns[j])) continue;   // (a module with a cold one is compiled quickly, all of it)
+      if (helpers.count(fns[j]) || x.parts.count(fns[j]) || coldFunction(fns[i]) != coldFunction(fns[j]))
+        continue;  // (a module with a cold one is compiled quickly, all of it)
       size_t a = find(i), b = find(j);
       if (a != b) parent[std::max(a, b)] = std::min(a, b);
     }
@@ -368,11 +385,12 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
   {
     size_t filled = 0;
     bool open = false;
-    const bool one = total < kWholeUnit && x.parts.empty();   // all code in one module
+    const bool one = total < kWholeUnit && x.parts.empty();  // all code in one module
     std::vector<uint32_t> of(fns.size(), 0);
     for (size_t i = 0; i < fns.size(); ++i) {
       if (find(i) != i || stays[i] || helpers.count(fns[i])) continue;
-      if ((!one && weight[i] >= kModuleTarget) || coldFunction(fns[i])) {   // a module of its own; what is open ends here
+      if ((!one && weight[i] >= kModuleTarget) ||
+          coldFunction(fns[i])) {  // a module of its own; what is open ends here
         of[i] = ++modules;
         open = false;
         continue;
@@ -380,7 +398,8 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
       if (!open) ++modules, filled = 0, open = true;
       of[i] = modules;
       filled += weight[i];
-      if (!one && (filled >= 2 * kModuleTarget || boundaryAfter(nameOf(fns[i]), weight[i], kModuleTarget))) open = false;
+      if (!one && (filled >= 2 * kModuleTarget || boundaryAfter(nameOf(fns[i]), weight[i], kModuleTarget)))
+        open = false;
     }
     for (size_t i = 0; i < fns.size(); ++i)
       if (!helpers.count(fns[i])) home[i] = of[find(i)];
@@ -391,7 +410,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
   }
 
   // Local symbols that will be used from another module than their own.
-  auto homeOfUser = [&](LLVMValueRef user) -> int64_t {   // -1: a constant (a table, another constant)
+  auto homeOfUser = [&](LLVMValueRef user) -> int64_t {  // -1: a constant (a table, another constant)
     if (!LLVMIsAInstruction(user)) return -1;
     LLVMValueRef f = LLVMGetBasicBlockParent(LLVMGetInstructionParent(user));
     auto it = index.find(f);
@@ -411,7 +430,8 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
   for (size_t i = 0; i < fns.size(); ++i)
     if (isLocal(fns[i]) && !helpers.count(fns[i]) && usedOutside(fns[i], home[i])) share(fns[i]);
   for (LLVMValueRef g = LLVMGetFirstGlobal(x.mod); g; g = LLVMGetNextGlobal(g))
-    if (LLVMGetInitializer(g) && isLocal(g) && LLVMGetLinkage(g) != LLVMAppendingLinkage && !Side::copyable(g, constants, td)) {
+    if (LLVMGetInitializer(g) && isLocal(g) && LLVMGetLinkage(g) != LLVMAppendingLinkage &&
+        !Side::copyable(g, constants, td)) {
       // Used by code directly, or by a constant that code may use.
       bool code = false;
       std::vector<LLVMValueRef> todo{g};
@@ -421,7 +441,8 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
         todo.pop_back();
         for (LLVMUseRef u = LLVMGetFirstUse(v); u && !code; u = LLVMGetNextUse(u)) {
           LLVMValueRef user = LLVMGetUser(u);
-          if (LLVMIsAInstruction(user)) code = homeOfUser(user) != 0;
+          if (LLVMIsAInstruction(user))
+            code = homeOfUser(user) != 0;
           else if (!LLVMIsAGlobalValue(user) || Side::copyable(user, constants, td))
             if (seen.insert(user).second) todo.push_back(user);
         }
@@ -445,12 +466,12 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
     if (!LLVMGetFirstUse(f) && (isDefined(f) ? !code && helpers.count(f) : !code)) LLVMDeleteFunction(f);
     f = next;
   }
-  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f && !code;) {   // declarations only the helpers used
+  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f && !code;) {  // declarations only the helpers used
     LLVMValueRef next = LLVMGetNextFunction(f);
     if (!LLVMGetFirstUse(f) && !isDefined(f)) LLVMDeleteFunction(f);
     f = next;
   }
-  for (bool again = true; again;) {   // constants that were copied; and what they alone pointed to
+  for (bool again = true; again;) {  // constants that were copied; and what they alone pointed to
     again = false;
     for (LLVMValueRef g = LLVMGetFirstGlobal(x.mod); g;) {
       LLVMValueRef next = LLVMGetNextGlobal(g);

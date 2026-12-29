@@ -772,7 +772,7 @@ TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-again-" + std::to_string(getpid()));
   fs::create_directories(dir);
   // Few numbers from the set-up, one block; and many, where those of the card alone are a block of their own.
-  for (const auto [many, heats] : {std::pair(0, false), {48, false}, {0, true}, {48, true}}) {
+  for (const auto& [many, heats] : {std::pair(0, false), {48, false}, {0, true}, {48, true}}) {
     std::string terms;
     for (int k = 1; k <= many; ++k) terms += std::format("    ia = ia + 1e-9 * ((pow(tk / tnom, 0.0{0}) + 1e10 * {0} * is) * V(a, c) + sqrt(w + {0}) * V(a, c) * V(a, c));\n", k);
     const std::string name = std::string("oagain") + (many ? "many" : "") + (heats ? "hot" : ""), pins = heats ? "a, c, t" : "a, c", text =

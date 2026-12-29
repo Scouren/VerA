@@ -27,6 +27,11 @@ struct PassOptions {
   bool explicitList = false;            // --passes=... given
   std::vector<std::string> passes;      // in pipeline order when explicitList
   bool verifyEach = false;              // --verify-each
+#ifdef VAMS_CHECK_PASSES
+  bool verifyResult = true;             // a development build looks at what goes into and comes out of the default passes
+#else
+  bool verifyResult = false;
+#endif
   std::string dumpAfter;                // --dump-after=<pass>
 };
 

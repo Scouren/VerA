@@ -75,6 +75,7 @@ Options optionsFor(const std::string& name, std::string source) {
   o.hasSourceText = true;
   o.sourceText = std::move(source);
   o.includeDirs = {VAMS_STDLIB_DIR};
+  o.passes.verifyResult = false;   // what a development build checks is not what is counted
   return o;
 }
 

@@ -135,6 +135,8 @@ if command -v python3 > /dev/null 2>&1; then
     t python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
   done
   t python3 tools/expression_fuzz.py --vamsc "$dir/vamsc" --seeds 1..40 -j "$jobs"   # analog against digital
+  t python3 tools/kernel_fuzz.py --vamsc-test "$dir/vamsc-test" --seeds 1..12     # kernels against the interpreter, at the edges
+  t python3 tools/analog_fuzz.py --vamsc "$dir/vamsc" --seeds 1..8                # compiled circuits against --run
 else
   echo "skipped: no python3"
 fi

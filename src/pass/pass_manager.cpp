@@ -9,13 +9,13 @@ bool runPasses(AmirModule& m, const PassOptions& options, const StringInterner& 
   auto verify = [&](std::string_view after) {
     auto ok = verifyAmir(m);
     if (ok) return true;
-    diags.report(DiagId::IrVerifyFailed).arg("AMIR of module `" + std::string(strings.str(m.name)) + "`").arg(after).arg(ok.error())
-        .note("this is a compiler bug; `--dump-after=" + std::string(after) + "` shows the IR");
+    diags.report(DiagId::IrVerifyFailed).arg("AMIR of module `" + std::string(strings.str(m.name)) + "`").arg(after).arg(ok.error()).note("this is a compiler bug; `--verify-each` names the pass and `--dump-after=PASS` shows the IR");
     return false;
   };
   if (!options.explicitList && !options.verifyEach && options.dumpAfter.empty()) {   // nobody looks between the passes
+    if (options.verifyResult && !verify("lower")) return false;
     runDefaultPasses(m, ctx);
-    return true;
+    return !options.verifyResult || verify("the default passes");
   }
   if (options.verifyEach && !verify("lower")) return false;
   for (const PassInfo& p : kPasses) {

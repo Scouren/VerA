@@ -513,6 +513,9 @@ struct Sim::VpiHost final : vpi::Host {
   }  // time does not wrap
   uint32_t scopeOf(Obj* o) const;
   Obj* putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags) override;
+  Obj* putResult(Obj* o, p_vpi_value in, int32_t mode);
+  Obj* putState(Obj* o, p_vpi_value in, int32_t mode);
+  Obj* schedulePut(Put&& p, int32_t mode);
   void trigger(uint32_t id, uint32_t elem);
   static uint32_t levelOf(int32_t st);
   void write(uint32_t id, uint32_t elem, int64_t lo, uint32_t width, bool real, const Value& v);

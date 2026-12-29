@@ -32,7 +32,7 @@ namespace vams::be {
 namespace fs = std::filesystem;
 
 namespace {
-constexpr std::string_view kRecordMagic = "vamsc-record-1\n";
+constexpr std::string_view kRecordMagic = "vamsc-record-2\n";
 constexpr time_t kTouchAfter = 3600, kPruneEvery = 3600, kStaleTmp = 3600;
 constexpr time_t kMaxAge = 14 * 24 * 3600;
 
@@ -169,7 +169,12 @@ fs::path ObjectCache::blobPath(const Hash256& hash) const {
   return root_ / "cas" / h.substr(0, 2) / h.substr(2);
 }
 
-// A record: the magic line, its kind, per blob the hash and the size, then the hash of all that.
+// Which key a record is of is part of its check: one that stands in another's place is damaged.
+static Hash256 checkOf(std::string_view body, const Hash256& key) {
+  return Hasher().field(body).field(key.view()).finish();
+}
+
+// A record: the magic line, its kind, per blob the hash and the size, then checkOf() all that.
 bool ObjectCache::get(Kind kind, const Hash256& key, std::vector<std::string>& blobs, std::vector<Blob>* refs) {
   constexpr size_t kPer = 32 + 8;
   Counter& counter = count_[static_cast<size_t>(kind)];
@@ -191,7 +196,7 @@ bool ObjectCache::get(Kind kind, const Hash256& key, std::vector<std::string>& b
       text[kRecordMagic.size()] != static_cast<char>(kind))
     return bad(at);
   std::string_view body(text.data(), text.size() - 32);
-  if (hashOf(body).view() != std::string_view(text).substr(body.size())) return bad(at);
+  if (checkOf(body, key).view() != std::string_view(text).substr(body.size())) return bad(at);
   size_t n = (body.size() - head) / kPer;
   std::vector<std::string> out(n);
   std::vector<Blob> list(n);
@@ -214,11 +219,16 @@ bool ObjectCache::get(Kind kind, const Hash256& key, std::vector<std::string>& b
 
 bool ObjectCache::writeFile(const fs::path& to, std::string_view bytes) {
   static std::atomic<uint64_t> serial{0};  // of the process: it may have several caches open
-  fs::path tmp = root_ / "tmp" / std::format("{}.{}", getpid(), serial++);
-  int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-  if (fd < 0 && errno == EEXIST) {  // a file a crashed process of the same id left
-    ::unlink(tmp.c_str());
+  // A name that is taken belongs to a process that crashed or, where containers share the directory, to one at work that
+  // has the same id: it is left alone (prune() removes what is old).
+  fs::path tmp;
+  int fd = -1;
+  for (int attempt = 0; fd < 0 && attempt < 100; ++attempt) {
+    timespec now{};
+    clock_gettime(CLOCK_REALTIME, &now);
+    tmp = root_ / "tmp" / std::format("{}.{}.{:x}", getpid(), serial++, now.tv_nsec);
     fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0 && errno != EEXIST) break;
   }
   if (fd < 0) return false;
   size_t at = 0;
@@ -258,7 +268,7 @@ void ObjectCache::putRecord(Kind kind, const Hash256& key, std::span<const Blob>
     text.append(b.hash.view());
     text.append(reinterpret_cast<const char*>(&b.size), 8);
   }
-  text.append(hashOf(text).view());
+  text.append(checkOf(text, key).view());
   writeFile(recordPath(key), text);
 }
 

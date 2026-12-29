@@ -524,6 +524,7 @@ struct Elaborator {
   // System task and function arguments (systf_check.cpp): their number and kinds, and
   // the format strings of the display family.
   void checkSystemCall(uint32_t node, uint32_t sysId, const std::vector<uint32_t>& args);
+  void checkLogicArray(uint32_t node, const std::string& name, const std::vector<uint32_t>& args);
   void checkFormat(uint32_t node, const std::string& name, const std::vector<uint32_t>& args, size_t first,
                    bool single);
   bool isVariableArg(uint32_t expr) const;

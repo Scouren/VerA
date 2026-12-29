@@ -96,9 +96,9 @@ struct Systf {
 
 bool isTimeReason(int32_t reason);    // a callback of a time or a region of it (27.33.2)
 bool isActionReason(int32_t reason);  // of the simulator's actions and features (27.33.3): found by a NULL object
-const char* typeName(int32_t type);  // "vpiModule", ... (vpi_get_str(vpiType))
+const char* typeName(int32_t type);   // "vpiModule", ... (vpi_get_str(vpiType))
 const char* typeConstantName(int32_t property, int32_t value);  // 26.3.2: vpiNetType, vpiOpType, ...
-extern volatile std::sig_atomic_t anySignal;  // a signal with a cbSignal callback arrived
+extern volatile std::sig_atomic_t anySignal;                    // a signal with a cbSignal callback arrived
 
 // Reports an error of a routine (vpi_chk_error); the result is what the caller returns.
 bool fail(const std::string& code, const std::string& message);

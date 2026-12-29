@@ -223,6 +223,58 @@ bool Elaborator::formatLiteral(uint32_t expr, std::string& out) const {
   return true;
 }
 
+// Values of type string (Verilog-AMS 3.3) go where a task takes characters: what a format shows, a name, a scanned
+// text, and the variable that receives one.
+static bool takesString(Sys s, size_t argument) {
+  switch (s) {
+#define SHOWN(Base)  \
+  case Sys::Base:    \
+  case Sys::Base##b: \
+  case Sys::Base##o: \
+  case Sys::Base##h:
+    SHOWN(Display) SHOWN(Write) SHOWN(Strobe) SHOWN(Monitor) SHOWN(Swrite) return true;
+    SHOWN(Fdisplay) SHOWN(Fwrite) SHOWN(Fstrobe) SHOWN(Fmonitor) return argument > 0;
+#undef SHOWN
+    case Sys::Sformat:
+    case Sys::Fopen:
+    case Sys::Sscanf:
+    case Sys::TestPlusargs:
+    case Sys::ValuePlusargs: return true;
+    case Sys::Fscanf: return argument > 0;
+    case Sys::Fgets:
+    case Sys::Readmemb:
+    case Sys::Readmemh:
+    case Sys::Dumpfile: return argument == 0;
+    case Sys::Timeformat: return argument == 2;
+    case Sys::Sreadmemb:
+    case Sys::Sreadmemh: return argument >= 3;  // the strings that hold the words (Annex C.10)
+    default: return false;
+  }
+}
+
+// $async$and$array and its like (17.5).
+void Elaborator::checkLogicArray(uint32_t node, const std::string& name, const std::vector<uint32_t>& args) {
+  auto bad = [&](uint32_t at, const char* why) {
+    err(DiagId::DigBadCall, at).arg(name).arg(why);
+  };
+  if (args.size() != 3)
+    return bad(node, "it takes a memory, the input terms and the output terms (IEEE 1364-2005 17.5.1)");
+  if (exprs[args[0]].op != EOp::Read || objects[exprs[args[0]].a].dims.size() != 1)
+    return bad(exprs[args[0]].node, "the first argument is a memory (IEEE 1364-2005 17.5.1)");
+  if (!isVariableArg(args[2]) && !(exprs[args[2]].op == EOp::PartSel && isVariableArg(exprs[args[2]].a)))
+    return bad(exprs[args[2]].node, "the output terms are a variable (IEEE 1364-2005 17.5.1)");
+  auto descending = [&](uint32_t e) {
+    if (exprs[e].op != EOp::Read) return false;
+    const Decl& d = objects[exprs[e].a];
+    return (d.hasRange && d.range.left > d.range.right) || (!d.dims.empty() && d.dims[0].left > d.dims[0].right);
+  };
+  for (uint32_t a : args)
+    if (descending(a))
+      return bad(exprs[a].node,
+                 "the memory, the input terms and the output terms of a logic array are declared in ascending order "
+                 "(IEEE 1364-2005 17.5.3)");
+}
+
 void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<uint32_t>& argsIn) {
   Sys s = static_cast<Sys>(id);
   std::string name(kSysTable[id].name);
@@ -256,40 +308,9 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
   auto noEffect = [&](const std::string& why) {
     err(DiagId::DigWarning, node).arg("`" + name + "` has no effect: " + why);
   };
-  // Values of type string (Verilog-AMS 3.3) go where a task takes characters: what a format
-  // shows, a name, a scanned text, and the variable that receives one.
-  for (size_t i = 0; i < args.size(); ++i) {
-    if (!isString(args[i])) continue;
-    bool ok = false;
-    switch (s) {
-#define SHOWN(Base)  \
-  case Sys::Base:    \
-  case Sys::Base##b: \
-  case Sys::Base##o: \
-  case Sys::Base##h:
-      SHOWN(Display) SHOWN(Write) SHOWN(Strobe) SHOWN(Monitor) SHOWN(Swrite) ok = true;
-      break;
-      SHOWN(Fdisplay) SHOWN(Fwrite) SHOWN(Fstrobe) SHOWN(Fmonitor) ok = i > 0;
-      break;
-#undef SHOWN
-      case Sys::Sformat:
-      case Sys::Fopen:
-      case Sys::Sscanf:
-      case Sys::TestPlusargs:
-      case Sys::ValuePlusargs: ok = true; break;
-      case Sys::Fscanf: ok = i > 0; break;
-      case Sys::Fgets:
-      case Sys::Readmemb:
-      case Sys::Readmemh:
-      case Sys::Dumpfile: ok = i == 0; break;
-      case Sys::Timeformat: ok = i == 2; break;
-      case Sys::Sreadmemb:
-      case Sys::Sreadmemh: ok = i >= 3; break;  // the strings that hold the words (Annex C.10)
-      default: break;
-    }
-    if (!ok)
+  for (size_t i = 0; i < args.size(); ++i)
+    if (isString(args[i]) && !takesString(s, i))
       bad(exprs[args[i]].node, "its argument " + std::to_string(i + 1) + " cannot be a string (Verilog-AMS 3.3)");
-  }
   auto realArg = [&](size_t i) {
     return present(i) && exprs[args[i]].isReal();
   };
@@ -504,30 +525,8 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       return;
     default: break;
   }
-  if (id >= static_cast<uint32_t>(Sys::PlaSyncAndArray) && id <= static_cast<uint32_t>(Sys::PlaAsyncNorPlane)) {
-    if (args.size() != 3)
-      bad(node, "it takes a memory, the input terms and the output terms (IEEE 1364-2005 17.5.1)");
-    else if (exprs[args[0]].op != EOp::Read || objects[exprs[args[0]].a].dims.size() != 1)
-      bad(exprs[args[0]].node, "the first argument is a memory (IEEE 1364-2005 17.5.1)");
-    else if (!isVariableArg(args[2]) && !(exprs[args[2]].op == EOp::PartSel && isVariableArg(exprs[args[2]].a)))
-      bad(exprs[args[2]].node, "the output terms are a variable (IEEE 1364-2005 17.5.1)");
-    else {
-      // Memory, input terms and output terms are declared in ascending order (17.5.3).
-      auto descending = [&](uint32_t e) {
-        if (exprs[e].op != EOp::Read) return false;
-        const Decl& d = objects[exprs[e].a];
-        return (d.hasRange && d.range.left > d.range.right) || (!d.dims.empty() && d.dims[0].left > d.dims[0].right);
-      };
-      for (size_t i = 0; i < 3; ++i)
-        if (descending(args[i])) {
-          bad(exprs[args[i]].node,
-              "the memory, the input terms and the output terms of a logic array are declared in ascending order (IEEE "
-              "1364-2005 17.5.3)");
-          break;
-        }
-    }
-    return;
-  }
+  if (id >= static_cast<uint32_t>(Sys::PlaSyncAndArray) && id <= static_cast<uint32_t>(Sys::PlaAsyncNorPlane))
+    return checkLogicArray(node, name, args);
   uint32_t first = 0;
   if (isDisplay(s, first)) {
     if (first == 1 && args.empty()) {

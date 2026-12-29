@@ -41,9 +41,9 @@ V = 0.70 V: I = 2.3160e-03 A
 
 ```console
 $ vamsc --run --param rs=100 docs/examples/diode.va
-V = 0.50 V: I = 2.4745e-06 A
+V = 0.50 V: I = 2.4621e-06 A
 $ vamsc --emit=exe -O3 -o diode docs/examples/diode.va && ./diode --param rs=100
-V = 0.50 V: I = 2.4745e-06 A
+V = 0.50 V: I = 2.4621e-06 A
 ```
 
 **A library for ngspice** (`pre_osdi diode.osdi` in a `.control` block, or `osdi diode.osdi`), and a look at it without a simulator:

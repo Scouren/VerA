@@ -15,7 +15,7 @@
 
 namespace vams {
 
-enum class Severity : uint8_t { Note, Help, Warning, Error, Fatal };
+enum class Severity : uint8_t { Note, Help, Warning, Error };
 
 enum class DiagId : uint16_t {
 #define DIAG(name, code, severity, stage, group, format) name,
@@ -33,7 +33,9 @@ inline constexpr DiagInfo kDiagInfo[] = {
 #include "vams/defs/diagnostics.def"
 };
 constexpr size_t kNumDiags = static_cast<size_t>(DiagId::Count_);
-constexpr const DiagInfo& info(DiagId id) { return kDiagInfo[idx(id)]; }
+constexpr const DiagInfo& info(DiagId id) {
+  return kDiagInfo[idx(id)];
+}
 
 namespace detail {
 // Table validation, run by the C++ compiler.
@@ -72,7 +74,8 @@ consteval bool diagGroupsOnlyOnWarnings() {
 static_assert(detail::diagCodesWellFormed(), "diagnostics.def: codes must look like VA0123");
 static_assert(detail::diagCodesUniqueAndSorted(), "diagnostics.def: codes must be unique and in ascending order");
 static_assert(detail::diagStagesKnown(), "diagnostics.def: stage must be a name from stages.def or \"driver\"");
-static_assert(detail::diagGroupsOnlyOnWarnings(), "diagnostics.def: every warning needs a group, and only warnings have one");
+static_assert(detail::diagGroupsOnlyOnWarnings(),
+              "diagnostics.def: every warning needs a group, and only warnings have one");
 
 // Where a diagnostic points. Resolved to file coordinates by diag/render.h.
 struct DiagSpan {
@@ -82,7 +85,7 @@ struct DiagSpan {
   static DiagSpan source(SourceRange r) { return DiagSpan{r.begin.raw, r.end.raw, Source}; }
   static DiagSpan tokens(uint32_t first, uint32_t last) { return DiagSpan{first, last, Tokens}; }
   static DiagSpan token(uint32_t t) { return DiagSpan{t, t, Tokens}; }
-  static DiagSpan afterToken(uint32_t t) { return DiagSpan{t, t, AfterToken}; }   // zero width, just past token t
+  static DiagSpan afterToken(uint32_t t) { return DiagSpan{t, t, AfterToken}; }  // zero width, just past token t
   bool valid() const { return kind != None; }
 };
 
@@ -91,20 +94,20 @@ struct Label {
   DiagSpan span;
   std::string text;
 };
-struct SubDiag {   // note: / help: lines, optionally with their own location
+struct SubDiag {  // note: / help: lines, optionally with their own location
   Severity severity = Severity::Note;
   std::string text;
   DiagSpan span;
 };
 struct FixIt {
-  DiagSpan span;   // zero-width = insertion
+  DiagSpan span;  // zero-width = insertion
   std::string replacement;
   Applicability applicability = Applicability::MaybeIncorrect;
 };
 struct Diagnostic {
   DiagId id{};
   Severity severity = Severity::Error;
-  uint32_t seq = 0;   // emission order, the final tie-break when sorting
+  uint32_t seq = 0;  // emission order, the final tie-break when sorting
   std::string message;
   Label primary;
   std::vector<Label> secondary;
@@ -117,7 +120,8 @@ inline constexpr std::string_view kLrmRuleGroups[] = {"contribution-net", "port-
 
 // The warnings the standards suggest without demanding them ("may issue a warning"): given only when asked
 // for by -W<group>, -Werror=<group> or -Wextra (all of them).
-inline constexpr std::string_view kQuietGroups[] = {"keyword-region", "undef", "predefined-macro", "input-contribution", "primitive-shadow", "truncation"};
+inline constexpr std::string_view kQuietGroups[] = {
+    "keyword-region", "undef", "predefined-macro", "input-contribution", "primitive-shadow", "truncation"};
 
 // -W / -Werror / --strict-lrm / --error-limit.
 struct DiagOptions {
@@ -143,8 +147,8 @@ class DiagSink {
     Builder& arg(std::string_view s);
     Builder& arg(long long v);
     Builder& arg(double v);
-    Builder& label(std::string text);                    // text under the primary span
-    Builder& secondary(DiagSpan where, std::string text);    // an additional labelled span
+    Builder& label(std::string text);                      // text under the primary span
+    Builder& secondary(DiagSpan where, std::string text);  // an additional labelled span
     Builder& note(std::string text);
     Builder& help(std::string text);
     Builder& fixit(DiagSpan where, std::string replacement, Applicability a = Applicability::MachineApplicable);
@@ -160,14 +164,15 @@ class DiagSink {
 
   const std::vector<Diagnostic>& all() const { return diags_; }
   std::vector<Diagnostic> take();
-  void truncate(size_t n);                 // forgets the diagnostics after the first n
-  void append(const std::vector<Diagnostic>& ds, bool applyOptions = false);   // replays stored diagnostics (cached queries, worker threads)
+  void truncate(size_t n);  // forgets the diagnostics after the first n
+  void append(const std::vector<Diagnostic>& ds,
+              bool applyOptions = false);  // replays stored diagnostics (cached queries, worker threads)
   // Turns token spans into source positions (render.cpp): before the token stream they index is replaced.
   void pinSpans(const DiagContext& ctx);
   uint32_t errorCount() const { return errors_; }
   uint32_t warningCount() const { return warnings_; }
   bool hasErrors() const { return errors_ != 0; }
-  bool asks(DiagId id) const;              // whether a warning of kQuietGroups is wanted: ask before working it out
+  bool asks(DiagId id) const;  // whether a warning of kQuietGroups is wanted: ask before working it out
 
  private:
   friend class Builder;
@@ -178,9 +183,9 @@ class DiagSink {
 };
 
 std::string formatMessage(std::string_view format, const std::vector<std::string>& args);
-std::string formatReal(double v);                         // shortest round-trip form, stable across platforms
-uint64_t hashDiagnostics(const std::vector<Diagnostic>& ds);   // for query fingerprints
-DiagId diagFromCode(std::string_view code);               // DiagId::Count_ if unknown
-std::string_view explainDiagnostic(std::string_view code);     // embedded docs/diag/<code>.md, empty if unknown
+std::string formatReal(double v);                             // shortest round-trip form, stable across platforms
+uint64_t hashDiagnostics(const std::vector<Diagnostic>& ds);  // for query fingerprints
+DiagId diagFromCode(std::string_view code);                   // DiagId::Count_ if unknown
+std::string_view explainDiagnostic(std::string_view code);    // embedded docs/diag/<code>.md, empty if unknown
 
 }  // namespace vams

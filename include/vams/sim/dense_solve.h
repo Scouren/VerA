@@ -17,9 +17,10 @@ namespace vams {
 struct Contradiction {
   double excess = 0.0;
   size_t equation = 0;
-  bool significant(double size) const { return excess > 1e-9 * (1.0 + size); }   // against the size of the unknowns: rounding
+  // against the size of the unknowns: rounding
+  bool significant(double size) const { return excess > 1e-9 * (1.0 + size); }
 };
-struct DenseWork {   // kept between solves: no allocation once it has its size
+struct DenseWork {  // kept between solves: no allocation once it has its size
   std::vector<double> a, dx;
   std::vector<size_t> pivotRow, equation;
 };
@@ -43,15 +44,17 @@ inline Contradiction solveDense(DenseWork& w, double* b, size_t n) {
     for (size_t r = row + 1; r < n; ++r)
       if (std::fabs(a[r * n + col]) > std::fabs(a[best * n + col])) best = r;
     double pivot = a[best * n + col];
-    if (!(std::fabs(pivot) > 1e-13)) continue;   // no usable pivot: this unknown is not determined
+    if (!(std::fabs(pivot) > 1e-13)) continue;  // no usable pivot: this unknown is not determined
     if (best != row) {
-      std::swap_ranges(a.begin() + static_cast<std::ptrdiff_t>(row * n), a.begin() + static_cast<std::ptrdiff_t>((row + 1) * n), a.begin() + static_cast<std::ptrdiff_t>(best * n));
+      std::swap_ranges(a.begin() + static_cast<std::ptrdiff_t>(row * n),
+                       a.begin() + static_cast<std::ptrdiff_t>((row + 1) * n),
+                       a.begin() + static_cast<std::ptrdiff_t>(best * n));
       std::swap(b[row], b[best]);
       std::swap(equation[row], equation[best]);
     }
     double* p = &a[row * n];
-    size_t lo = 0, hi = n;   // the pivot row's columns that are not zero
-    while (p[lo] == 0.0) ++lo;   // ends at `col` at the latest
+    size_t lo = 0, hi = n;      // the pivot row's columns that are not zero
+    while (p[lo] == 0.0) ++lo;  // ends at `col` at the latest
     while (p[hi - 1] == 0.0) --hi;
     for (size_t c = lo; c < hi; ++c) p[c] /= pivot;
     b[row] /= pivot;
@@ -60,7 +63,7 @@ inline Contradiction solveDense(DenseWork& w, double* b, size_t n) {
       double* q = &a[r * n];
       const double f = q[col];
       if (f == 0.0) continue;
-      const bool finite = std::isfinite(f);   // else 0 * f is no zero
+      const bool finite = std::isfinite(f);  // else 0 * f is no zero
       for (size_t c = finite ? lo : 0, end = finite ? hi : n; c < end; ++c) q[c] -= f * p[c];
       b[r] -= f * b[row];
     }

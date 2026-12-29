@@ -88,6 +88,15 @@ $CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L -c runtime/vams_main.c -o "$out/obj/v
 rm -f "$out/libvamsrt.a"
 ar rcs "$out/libvamsrt.a" "$out/obj/vams_main.o"
 
+# the math functions and the thread pool: members of both run-time archives (CMakeLists.txt says why these flags)
+GM_FLAGS="-O2 -ffp-contract=off -fno-math-errno -fno-trapping-math -fno-exceptions -fno-rtti -fno-stack-protector"
+case "$(uname -m)" in x86_64|amd64) fma="-mavx2 -mfma" ;; *) fma="" ;; esac
+$CXX -std=c++23 $GM_FLAGS -Iruntime -fPIC -fvisibility=hidden -c src/gm/gm.cpp -o "$out/obj/pic_gm.o"
+$CXX -std=c++23 $GM_FLAGS $fma -Iruntime -fPIC -fvisibility=hidden -c src/gm/gm_fma.cpp -o "$out/obj/pic_gm_fma.o"
+$CC -std=c11 -O2 -fPIC -fvisibility=hidden -D_POSIX_C_SOURCE=200809L -c runtime/vams_pool.c -o "$out/obj/vams_pool.o"
+$CXX $FLAGS -fPIC -c src/base/logic.cpp -o "$out/obj/pic_logic.o"
+sharedobjs="$out/obj/pic_gm.o $out/obj/pic_gm_fma.o $out/obj/vams_pool.o"
+
 # 4a. the run-time library of analog operators and system tasks (position-independent: it
 # goes into shared libraries too), and the testbench runner of executables
 simobjs=""
@@ -97,7 +106,7 @@ for src in src/sim/*.cpp; do
   simobjs="$simobjs $obj"
 done
 rm -f "$out/libvamssim.a" "$out/libvamstb.a"
-ar rcs "$out/libvamssim.a" $simobjs
+ar rcs "$out/libvamssim.a" $simobjs $sharedobjs "$out/obj/pic_logic.o"
 $CXX $FLAGS -Iruntime -c runtime/vams_tb.cpp -o "$out/obj/vams_tb.o"
 $CXX $FLAGS -Iruntime -c runtime/vams_tb_lib.cpp -o "$out/obj/vams_tb_lib.o"
 ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o" "$out/obj/vams_tb_lib.o"
@@ -120,9 +129,13 @@ rm -f "$out/libvamsosdi.a"
 ar rcs "$out/libvamsosdi.a" "$out/obj/vams_osdi.o"
 $CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L tests/host/osdi_host.c -o "$out/vamsc-osdi-host" -ldl -lm
 # 4c. the device contract linked into every library and program, and its C test host
-$CC -std=c11 -O2 -fPIC -fvisibility=hidden -D_POSIX_C_SOURCE=200809L -c runtime/vams_device.c -o "$out/obj/vams_device.o"
+devobjs=""
+for part in device owned limit calls batch; do
+  $CC -std=c11 -O2 -fPIC -fvisibility=hidden -D_POSIX_C_SOURCE=200809L -Iruntime -c "runtime/vams_$part.c" -o "$out/obj/vams_$part.o"
+  devobjs="$devobjs $out/obj/vams_$part.o"
+done
 rm -f "$out/libvamsdev.a"
-ar rcs "$out/libvamsdev.a" "$out/obj/vams_device.o"
+ar rcs "$out/libvamsdev.a" $devobjs $sharedobjs
 $CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L tests/host/contract_host.c -o "$out/vamsc-contract-host" -ldl -lm
 
 # 5. the tools

@@ -1,5 +1,4 @@
 //@ dump: tokens
-//@ args: --keep-trivia
-// Comments are not tokens: with or without --keep-trivia the token list is the same.
+// Comments are not tokens.
 a /* one */ b // two
 c

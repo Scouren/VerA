@@ -4,16 +4,20 @@
 
 namespace vams {
 
-bool runPasses(AmirModule& m, const PassOptions& options, const StringInterner& strings, DiagSink& diags, std::string* dump) {
+bool runPasses(AmirModule& m, const PassOptions& options, const StringInterner& strings, DiagSink& diags,
+               std::string* dump) {
   PassContext ctx{diags};
   auto verify = [&](std::string_view after) {
     auto ok = verifyAmir(m);
     if (ok) return true;
-    diags.report(DiagId::IrVerifyFailed).arg("AMIR of module `" + std::string(strings.str(m.name)) + "`").arg(after).arg(ok.error())
+    diags.report(DiagId::IrVerifyFailed)
+        .arg("AMIR of module `" + std::string(strings.str(m.name)) + "`")
+        .arg(after)
+        .arg(ok.error())
         .note("this is a compiler bug; `--dump-after=" + std::string(after) + "` shows the IR");
     return false;
   };
-  if (!options.explicitList && !options.verifyEach && options.dumpAfter.empty()) {   // nobody looks between the passes
+  if (!options.explicitList && !options.verifyEach && options.dumpAfter.empty()) {  // nobody looks between the passes
     runDefaultPasses(m, ctx);
     return true;
   }

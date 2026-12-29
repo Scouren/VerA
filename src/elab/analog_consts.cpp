@@ -108,6 +108,7 @@ bool Elaborator::asksSimulator(uint32_t scope, uint32_t node) {
   const NodeKind k = kind(node);
   if (k == NodeKind::Call && isSimparam(tokText(ast.mainToken(NodeId(node))))) return true;
   if (k == NodeKind::Ident || k == NodeKind::Member) {
+    if (!anyFromSimulator) return false;
     std::vector<PathComp> path;
     flattenPath(node, path);
     size_t used = 0;

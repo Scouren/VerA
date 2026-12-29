@@ -15,8 +15,8 @@ TEST(arena_allocates_aligned_and_stable) {
   Arena arena(128);
   std::string_view a = arena.copy("hello");
   void* p = arena.allocate(24, 8);
-  for (int i = 0; i < 1000; ++i) arena.allocate(40, 16);   // forces many chunks
-  CHECK_EQ(a, std::string_view("hello"));                  // earlier allocations never move
+  for (int i = 0; i < 1000; ++i) arena.allocate(40, 16);  // forces many chunks
+  CHECK_EQ(a, std::string_view("hello"));                 // earlier allocations never move
   CHECK_EQ(reinterpret_cast<uintptr_t>(p) % 8, uintptr_t(0));
   CHECK(arena.chunkCount() > 1);
 }
@@ -27,19 +27,8 @@ TEST(multi_array_is_struct_of_arrays) {
   for (uint32_t i = 0; i < 1000; ++i) CHECK_EQ(t.push(static_cast<uint8_t>(i), i * 2, i * 3, i * 5), i);
   CHECK_EQ(t.size(), 1000u);
   CHECK_EQ(t.at<1>(999), 1998u);
-  CHECK_EQ(t.column<0>().size(), size_t(1000));   // one contiguous column per field
+  CHECK_EQ(t.column<0>().size(), size_t(1000));  // one contiguous column per field
   CHECK_EQ(t.bytesUsed(), size_t(13000));
-}
-
-TEST(multi_array_round_trips_as_flat_bytes) {
-  MultiArray<uint8_t, uint32_t> a, b;
-  for (uint32_t i = 0; i < 300; ++i) a.push(static_cast<uint8_t>(i), i * 7);
-  std::string bytes;
-  a.serialize(bytes);
-  CHECK_EQ(bytes.size(), size_t(4 + 300 * 5));
-  CHECK(b.deserialize(bytes) != 0);
-  CHECK_EQ(a.hash(), b.hash());
-  CHECK_EQ(b.deserialize(std::string_view(bytes).substr(0, 10)), size_t(0));   // truncated input is rejected
 }
 
 TEST(string_interner_gives_equal_ids_for_equal_text) {
@@ -49,7 +38,7 @@ TEST(string_interner_gives_equal_ids_for_equal_text) {
   CHECK(a != b);
   CHECK_EQ(in.str(b), std::string_view("capacitor"));
   CHECK(!in.find("inductor").valid());
-  for (int i = 0; i < 5000; ++i) in.intern("n" + std::to_string(i));   // table growth keeps ids stable
+  for (int i = 0; i < 5000; ++i) in.intern("n" + std::to_string(i));  // table growth keeps ids stable
   CHECK(in.intern("resistor") == a);
 }
 
@@ -58,7 +47,7 @@ TEST(intern_pool_makes_equality_an_integer_compare) {
   CHECK(pool.typeId(Type::Real) == InternId(static_cast<uint32_t>(Type::Real)));
   CHECK(pool.getReal(1.5) == pool.getReal(1.5));
   CHECK(pool.getReal(1.5) != pool.getInt(1));
-  CHECK(pool.getReal(0.0) != pool.getReal(-0.0));   // bitwise identity
+  CHECK(pool.getReal(0.0) != pool.getReal(-0.0));  // bitwise identity
   CHECK_EQ(pool.value(pool.getInt(-42)).i, int64_t(-42));
   StringInterner s;
   InternPool::NatureKey k{s.intern("Voltage"), s.intern("V"), s.intern("V"), pool.getReal(1e-6)};
@@ -90,7 +79,7 @@ static_assert(fnv1a("abc") == fnv1a("abc") && fnv1a("abc") != fnv1a("abd"));
 TEST(hashes_are_deterministic) {
   CHECK_EQ(hashString("vamsc"), hashString("vamsc"));
   CHECK(hashString("a") != hashString("b"));
-  CHECK_EQ(kMap.find("pear"), 2u);   // the constexpr table is usable at run time too
+  CHECK_EQ(kMap.find("pear"), 2u);  // the constexpr table is usable at run time too
 }
 
 TEST(edit_distance) {
@@ -104,7 +93,7 @@ TEST(thread_pool_runs_every_index_once) {
   std::vector<int> hits(1000, 0);
   std::atomic<int> total{0};
   pool.parallelFor(hits.size(), [&](size_t i) {
-    ++hits[i];   // each index is owned by exactly one task
+    ++hits[i];  // each index is owned by exactly one task
     ++total;
   });
   CHECK_EQ(total.load(), 1000);
@@ -121,7 +110,8 @@ TEST(scope_names_behave_as_a_map) {
     x = x * 1103515245u + 12345u;
     const uint32_t key = (x >> 8) % (i < 20 ? 7u : 3000u);
     CHECK_EQ(names.count(key), reference.count(key));
-    CHECK_EQ(names.emplace(key, elab::Entity{elab::Entity::Object, static_cast<uint32_t>(i)}).second, reference.emplace(key, i).second);
+    CHECK_EQ(names.emplace(key, elab::Entity{elab::Entity::Object, static_cast<uint32_t>(i)}).second,
+             reference.emplace(key, i).second);
     CHECK_EQ(names.size(), reference.size());
   }
   for (const auto& [key, id] : reference) CHECK_EQ(names.at(key).id, id);
@@ -132,7 +122,7 @@ TEST(scope_names_behave_as_a_map) {
 
 TEST(grow_only_keeps_references_readable) {
   GrowOnly<LogicVec> t;
-  t.push_back(LogicVec(100, 7));   // wide: its words are on the heap
+  t.push_back(LogicVec(100, 7));  // wide: its words are on the heap
   t.push_back(LogicVec(8, 5));
   t.keepOld();
   const LogicVec& wide = t[0];

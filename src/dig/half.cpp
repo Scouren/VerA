@@ -55,7 +55,7 @@ double KernelHalf::readPlane(uint32_t sig, int plane, uint32_t elem) {
   uint64_t w = (plane == 1 ? v.a()[0] : v.b()[0]) & 0xffffffffu;
   if (v.width() < 32) w &= (uint64_t(1) << v.width()) - 1;
   if (plane == 2 && v.width() == 64 && ((v.a()[0] | v.b()[0]) >> 31) != 0)
-    w |= 0x80000000u;  // a `time` beyond an analog integer: no value (split.cpp, struct Read)
+    w |= 0x80000000u;  // a `time` beyond an analog integer: no value (mixed/splitter.h, struct Read)
   return static_cast<double>(static_cast<int32_t>(w));  // the 32 bits of an analog integer
 }
 

@@ -15,7 +15,8 @@ class LiveInLoops {
  public:
   // `constant`: the number of an expression that has one whatever the inputs are.
   using Constant = std::function<bool(HExprId, double&)>;
-  LiveInLoops(Arena& arena, const HModule& h, Constant constant) : arena_(arena), h_(h), constant_(std::move(constant)), carried_(arena) {}
+  LiveInLoops(Arena& arena, const HModule& h, Constant constant)
+      : arena_(arena), h_(h), constant_(std::move(constant)), carried_(arena) {}
 
   // `live`: what is read after the statement; on return, what is read from its start on.
   void scan(HStmtId s, VarSet& live) {
@@ -57,7 +58,7 @@ class LiveInLoops {
       for (const auto& arg : h_.functions[h_.a(e)].args)
         for (uint32_t k = 0; k < h_.vars[arg.var].count; ++k) {
           const HExprId actual(h_.extra[x + 1 + cell++]);
-          if (arg.dir == PortDir::Output && actual.valid() && h_.op(actual) == HOp::VarRef) continue;   // only written
+          if (arg.dir == PortDir::Output && actual.valid() && h_.op(actual) == HOp::VarRef) continue;  // only written
           reads(actual, live);
         }
     } else if (op == HOp::Call) {
@@ -71,7 +72,8 @@ class LiveInLoops {
   }
 
   void statement(HStmtId s, VarSet& live) {
-    const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v), c = h_.stmts.at<HModule::SC>(s.v);
+    const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v),
+                   c = h_.stmts.at<HModule::SC>(s.v);
     switch (h_.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Error:
       case HStmtKind::SignalAssign:
@@ -104,9 +106,11 @@ class LiveInLoops {
       }
       case HStmtKind::If: {
         double number;
-        if (constant_(HExprId(a), number)) {   // the other arm never runs: what it leaves unassigned does not count
-          if (number != 0.0) statement(HStmtId(b), live);
-          else if (c != kNone32) statement(HStmtId(c), live);
+        if (constant_(HExprId(a), number)) {  // the other arm never runs: what it leaves unassigned does not count
+          if (number != 0.0)
+            statement(HStmtId(b), live);
+          else if (c != kNone32)
+            statement(HStmtId(c), live);
           break;
         }
         VarSet arms[2] = {VarSet(arena_, &live), VarSet(arena_, &live)};

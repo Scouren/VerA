@@ -264,7 +264,7 @@ run-time semantics of Verilog-A(MS) that are not arithmetic: every analog operat
 event function (`vams_op_*`: `idt`, `transition`, `cross`, `laplace_*`, `$table_model`,
 ...), every analog system task and function (`vams_sys_*`: display, files, random
 numbers, `$simparam`, domain errors), the testbench reader (`src/sim/testbench.cpp`), the
-runner (`src/sim/runner.cpp`: Newton with dense LU, transient grids, event location,
+runner (`src/sim/runner.cpp`: Newton with a sparse LU, transient grids, event location,
 breakpoints, ac analysis, noise claims), the mixed-signal runner, and the AST-free pieces
 of the digital simulator (scheduler, net resolution, UDP tables, file I/O, `$display`
 formatting of four-state values, `$random` and the 17.9 distributions). It depends on the
@@ -287,7 +287,7 @@ include/vams/base/    arena, MultiArray (SoA), FlatIndex (SIMD hash table), inte
                       logic.h (four-state vectors: the digital simulator's values)
 include/vams/simd/    the SIMD kernels' interface; src/simd/ is compiled once per instruction set
 include/vams/…        one directory per stage or layer, mirrored by src/…
-src/pp/               preprocessor; protect.cpp, protect_crypto.cpp: protected envelopes (clause 28)
+src/pp/               preprocessor (preprocessor_impl.h: where what is); protect*.cpp: protected envelopes (clause 28)
 src/parser/           one Parser class (parser_impl.h), its productions in five files by area
 src/elab/             the language-neutral elaborator and expression evaluator (IEEE 1364 rules)
 src/hier/             hierarchy flattening, paramsets, SPICE (Annex E)
@@ -339,7 +339,7 @@ to by 32-bit ids, never by pointer.
 | source location | one `u32` across all files; top bit marks a macro-expansion entry | 4 |
 
 `MultiArray<Ts...>` (`base/soa.h`) is struct-of-arrays in one allocation: no padding,
-one contiguous column per field, and every table hashes and serialises as flat bytes.
+one contiguous column per field, and every table hashes as flat bytes.
 Cold data (diagnostics, the macro table, scopes being built) uses ordinary `std::`
 containers; nothing on the hot path does.
 
@@ -414,7 +414,7 @@ Where goals conflict:
 | Conflict | Choice |
 |---|---|
 | incremental reuse vs raw batch speed | same functions; memoisation only in `--watch` sessions |
-| lossless syntax tree vs compact tree | compact SoA tree; comments kept in a side table on request (`--keep-trivia`) |
+| lossless syntax tree vs compact tree | compact SoA tree |
 | rich diagnostics vs speed | store ids, render lazily |
 | declarative tables vs plain tooling | X-macros and `consteval`; one small C++ generator (`tools/gen/`) for embedding the docs |
 | parallelism vs determinism | per-task diagnostic sinks, merged in input order, then sorted by position |
@@ -472,9 +472,12 @@ and re-bless. A word that becomes reserved may be an identifier in an existing t
 
 ### A compiler directive, a `` `pragma ``
 
-1. `defs/tokens.def`: `DIRECTIVE(Name, "spelling", true)`.
-2. `src/pp/preprocessor.cpp`, `Preprocessor::directive`: a `case`. What the directive
-   leaves for later stages is a mark in the token stream (`TokenStream::Mark`:
+`src/pp/` is one class, `Preprocessor` (`preprocessor_impl.h` says which file has what). A
+file and the text of a macro go through the same loop, so a directive works in both.
+
+1. `defs/tokens.def`: `DIRECTIVE(Name, "spelling")`.
+2. `src/pp/preprocessor.cpp`, `Preprocessor::directive`: a `case`, and its function in
+   `src/pp/directives.cpp`. What the directive leaves for later stages is a mark in the token stream (`TokenStream::Mark`:
    `` `default_nettype ``, `` `default_discipline ``, ...; read back with
    `TokenStream::defaultNettype` and the like). A directive that must reach the digital
    elaborator through the flattener: `EXTEND(directive)` in `src/hier/flatten.cpp`.
@@ -487,13 +490,14 @@ Tests: `tests/preproc/` (golden `--dump=pp`; errors in a UI test).
 
 `src/parser/` is one class, `Parser` (`parser_impl.h`: token cursor, tree building,
 error recovery, the synchronisation sets in `namespace parser_sets`), with its
-productions split over five files:
+productions split over six files; `parse.cpp` runs it, on several threads for a large source:
 
 | File | Productions |
 |---|---|
-| `parser.cpp` | compilation unit, natures, disciplines, module header, the module-item dispatch (`parseModuleItemNoAttrs`), branch and discipline net declarations, `paramset` (`parseParamset`) |
+| `parser.cpp` | the cursor and error recovery, the compilation unit, natures, disciplines |
+| `parser_module.cpp` | module header and ports, the module items (`parseModuleItemNoAttrs`), branches, nets with a discipline |
 | `parser_decl.cpp` | attributes, ranges, declarators, strengths, delays, ports, nets and `reg`, variables, events, genvars, parameters (`parseParamAssignment`: dimensions, value ranges), functions, tasks |
-| `parser_inst.cpp` | module and UDP instances, gates, continuous assignments, `defparam`, generate, UDP definitions, specify blocks and timing checks, configurations |
+| `parser_inst.cpp` | `paramset`, module and UDP instances, gates, continuous assignments, `defparam`, generate, UDP definitions, specify blocks and timing checks, configurations |
 | `parser_stmt.cpp` | statements (`parseStatementNoAttrs`), blocks, `case`, loops, event and delay controls, assignments, task enables, jumps, indirect branch assignments |
 | `parser_expr.cpp` | expressions, numbers, concatenations, assignment patterns (`'{...}`), selects, hierarchical names, calls, min:typ:max |
 
@@ -506,7 +510,9 @@ productions split over five files:
 * Two properties make error recovery terminate, and the fuzzer checks them: loops over
   statements stop at every block closer (`parser_sets::kBlockClosers`) and
   `parseStatement` never consumes one; `parseModuleItem` always consumes at least one
-  token. Keep both.
+  token, except at `endmodule` or the start of another top-level item, where every loop
+  over module items stops. Keep both. A token that an error is reported at gets no second
+  one (`Parser::reported`).
 * Node shapes worth knowing before reading or writing a consumer:
   * a declaration is a list: qualifiers first (`Modifier` = one keyword, `Range`,
     `Strength`, `Delay`), then one `Ident` (plain name) or `Declarator` (name with
@@ -780,7 +786,7 @@ applications: `run.py --vpi-apps` ([Conformance](#conformance-suite)).
 
 `include/vams/pp/protect.h`; `src/pp/protect.cpp` (the `` `pragma protect `` expressions,
 the key provider and its JSON reader, the envelope interpreter `protect::Protector`);
-`src/pp/protect_crypto.cpp` (encodings, DES/3DES-CBC, MD5, SHA-1). A new keyword: the
+`src/pp/protect_keys.cpp` (the key provider), `src/pp/protect_crypto.cpp` (encodings, DES/3DES-CBC, MD5, SHA-1). A new keyword: the
 interpreter in `protect.cpp`. A new method or encoding: `protect_crypto.cpp` and its
 dispatch (unknown ones are `VA1503`). Never put decrypted text into a `protect::Problem`
 message. Where the cleartext is hidden: `protect::encodedDataEnd` (lexer),
@@ -926,7 +932,7 @@ The ABI and the device contract are one header, `runtime/vams_model.h` (`vams_mo
 `vams_contract`, `vams_env`, `vams_digital`, `vams_mixed`).
 
 1. The member in `vams_model.h` (`EXTEND(abi)`), and its mirror in `emitDescriptor`
-   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (18 today), and
+   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (20 today), and
    for a change of the contract's meaning `VAMS_CONTRACT_VERSION` (a host accepts a model
    only if that string matches exactly; it reads `vamsc-contract-0.18.0` today).
 2. A contract function: `runtime/vams_device.c` (written once for every model;
@@ -1033,7 +1039,7 @@ Tests: a script in `tests/incremental/` asserting which queries `ran:` and which
 
 To add a column to a table (say, a flags byte per syntax node): change the
 `MultiArray<…>` type and its column enum in the owning struct. Every `push` site stops
-compiling until it supplies the new column; hashing and serialisation follow
+compiling until it supplies the new column; hashing follows
 automatically. Update the `static_assert` on bytes per row next to the struct: it is
 there so that a size change is a decision, not an accident. Then run `vamsc-bench`.
 
@@ -1143,7 +1149,7 @@ executable entry, and `tools/conformance/known_via_exe.txt` has none.
 ### Contract library (`--emit=shared`, `--emit=lib`)
 
 The device contract is VerA's, as C data and function pointers: `runtime/vams_model.h`
-(`VAMS_ABI_VERSION` 18, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.18.0"`; a host accepts
+(`VAMS_ABI_VERSION` 20, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.20.0"`; a host accepts
 a model only if the version string matches exactly). A library exports one
 `vams_model_<module>` descriptor per model and the table `vams_models`; the contract's
 functions are written once in `runtime/vams_device.c` (`libvamsdev.a`).
@@ -1280,7 +1286,7 @@ compiler was built in:
 |---|---|---|
 | `libvamsrt.a` | `runtime/vams_main.c` | executables (`main` of a model program) |
 | `libvamstb.a` | `runtime/vams_tb.cpp`, `vams_tb_lib.cpp` | executables (taken only by a program that embeds a testbench) |
-| `libvamsdev.a` | `runtime/vams_device.c`, `vams_batch.c`, `src/gm/` | executables, shared libraries, OSDI libraries |
+| `libvamsdev.a` | `runtime/vams_device.c` (the contract), `vams_owned.c` (what instances share), `vams_limit.c` (`$limit`), `vams_calls.c` (what kernels call), `vams_batch.c`, `src/gm/` | executables, shared libraries, OSDI libraries |
 | `libvamsosdi.a` | `runtime/vams_osdi.c` | OSDI libraries (`libvamssim.a` and `libvamsdev.a` with `--exclude-libs`: only OSDI's symbols are exported) |
 | `libvamsdig.a` | `src/dig/`, parts of `src/elab/`, `runtime/vams_dig_*.cpp` | executables and shared libraries |
 | `libvamssim.a` | `src/sim/` | executables, shared libraries, OSDI libraries (only the members referred to) |
@@ -1790,9 +1796,9 @@ event-driven model on 300 copies x 200 cycles and on 233 random designs (0 diffe
 | Conformance measurement | `python3 tools/conformance/run.py --vamsc build/vamsc --suite <checkout>` | `tools/conformance/`, `docs/conformance/` |
 | Diagnostics | human (coloured: `--color`, `NO_COLOR`), `--error-format=json\|short`; labels, notes, help, fix-its; macro back-traces, include chains, instantiation traces; "did you mean" | `src/diag/render.cpp`, `diag/diagnostic.h` |
 | Long explanations | `--explain VA0310` | `docs/diag/`, embedded at build time |
-| Warning control | `-Wno-<group>`, `-Werror`, `-Werror=<group>`, `-w`, `--error-limit=N` | `DiagOptions`; groups: `unused`, `macro-redefined`, `unsupported-directive`, `portability`, `no-top`, `digital`, `run`, `hierarchy`, `mixed`, `unregistered-systf` |
+| Warning control | `-Wno-<group>`, `-Werror`, `-Werror=<group>`, `-w`, `--error-limit=N` | `DiagOptions`; groups: `unused`, `macro-redefined`, `portability`, `no-top`, `digital`, `run`, `hierarchy`, `mixed`, `unregistered-systf` |
 | Error recovery | automatic: one run reports all errors | lexer, `parser_impl.h` (`syncStatement`, `parser_sets`), poisoning in sema |
-| Macros | `` `define `` (object- and function-like, the 1800 text forms), `-D` | `src/pp/preprocessor.cpp` |
+| Macros | `` `define `` (object- and function-like, the 1800 text forms), `-D` | `src/pp/macros.cpp` |
 | Language selection | extension, `-x`, aliases, `` `begin_keywords ``, `--std` | `base/language.h`, masks in the tables |
 | Automatic differentiation | default pass; `--eval=…` shows its Jacobian; the interpreter and the kernels differentiate on their own | `src/ir/autodiff.cpp`, `AmirMachine`, `CfgDeps` |
 | IR verification | `--verify-each` (always on in tests) | `ir::verify`, `verifyAst` |
@@ -1866,8 +1872,8 @@ run and the benchmark. `tests/README.md` describes every suite, how to write eac
 test, `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (239 unit tests, 553 data-driven
-tests, `--exe-vs-run`: 545 programs and libraries print what `--run` prints, 0 differ, 17 known differences, 47 only compile; the RTLIL
+**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (243 unit tests, 583 data-driven
+tests, `--exe-vs-run`: 604 programs and libraries print what `--run` prints, 0 differ, 17 known differences, 47 only compile; the RTLIL
 checker, eight kinds of random digital designs, ngspice against closed forms, the speed gate) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
 `./check.sh --dev`, which adds the programs of `tests/lrm` (589 cases, each with an expected
 value from the standard or a closed form) through every route, the RTLIL checker, the digital fuzzer
@@ -2013,7 +2019,7 @@ UI tests, OpenVAF-shaped analog pipeline). Checked item by item:
 | Preprocessor as a pull-based layer | **Differs.** It materialises the token stream: that keeps the SoA arrays, lets raw tokens be cached per file, and makes `--dump=pp` trivial. Macro bodies as token arrays, expansion records, include locations: as recommended. |
 | Hand-written recursive descent + precedence table from `operators.def`; recovery on follow sets with Error nodes and "missing" tokens | **As recommended**, except a missing token is reported with a fix-it rather than inserted into the tree. |
 | Content hash per file; stable ids from (file, item path); item tree as firewall | **As recommended.** |
-| Query engine: memo of value, fingerprint, dependencies, revision; early cut-off; in memory; `serialize()` hook | **As recommended.** |
+| Query engine: memo of value, fingerprint, dependencies, revision; early cut-off; in memory | **As recommended.** |
 | Queries `source, tokens, ast, item_tree, module_sig, const_value, module_hir, module_amir, elaborate` | **As recommended**, plus `preprocessed`, `globals`. `const_value` is keyed by (module, parameter environment) and returns all of the module's parameters; `elaborate` is keyed by unit. |
 | Batch mode as a straight line over the same functions | **As recommended.** |
 | Threading: parallel per file, sequential elaboration, parallel per module; work-stealing pool; diagnostics sorted | **As recommended** in effect. Units compile in parallel; within a unit, semantic analysis, lowering, passes and code generation run per module. Names and literals are resolved in one serial pass first, so the interners are read-only while modules are analysed and ids never depend on scheduling. The pool hands out index chunks from one atomic counter rather than stealing. |
@@ -2040,7 +2046,7 @@ Built with `-std=c++23`. What is used, and for what:
 | Feature | Where |
 |---|---|
 | `consteval` | every table builder; a `throw` inside is the build error |
-| concepts, `requires` | `SoaColumn`, `Query`, `DataflowAnalysis`; the AST visitor needs no base class |
+| concepts, `requires` | `SoaColumn`, `Query`, `DataflowAnalysis` |
 | `std::span`, `std::bit_cast`, `std::source_location`, `[[likely]]`, `<=>`, designated initializers, `constexpr` `std::ranges::sort` | throughout; no hand-written equivalents remain |
 | `std::expected` (C++23) | file loading, option parsing, verifiers, the constant evaluator |
 | `if consteval` (C++23) | `check()`: a failed assertion is a compile error in constant evaluation and an ICE at run time |
@@ -2050,8 +2056,7 @@ Built with `-std=c++23`. What is used, and for what:
 | `std::format` | reports |
 
 C++23 features left out because GCC 13 does not have them, with where they would go:
-explicit object parameters ("deducing `this`") for the visitor; `std::print` instead of
-`fputs(std::format(...))`; `std::ranges::to`; `std::flat_map` for the macro table;
+`std::print` instead of `fputs(std::format(...))`; `std::ranges::to`; `std::flat_map` for the macro table;
 `import std`. C++26 `#embed` would replace `tools/gen/embed_docs.cpp`.
 
 Toolchains: see [Build](#build).

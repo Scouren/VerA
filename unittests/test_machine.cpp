@@ -14,10 +14,13 @@ using namespace vams;
 namespace {
 const char* const kDiode =
     "module diode(a, c);\n  inout a, c;\n  electrical a, c;\n"
-    "  parameter real is = 1e-14 from (0:inf);\n  parameter real rs = 10 from (0:inf);\n  parameter real cj = 1p from [0:inf);\n"
+    "  parameter real is = 1e-14 from (0:inf);\n  parameter real rs = 10 from (0:inf);\n  parameter real cj = 1p from "
+    "[0:inf);\n"
     "  real vd, id;\n"
-    "  analog begin\n    vd = V(a, c);\n    if (vd > 0.3) id = is * (exp(vd / $vt) - 1.0) + vd / rs;\n    else id = vd / rs * tanh(vd) + sqrt(vd * vd + 1e-6);\n"
-    "    I(a, c) <+ id + ddt(cj * vd * vd);\n    I(a) <+ pow(abs(V(a)) + 1.0, 1.5) * min(V(a), V(c)) + max(V(a), 0.1) * sin(V(c));\n  end\nendmodule\n";
+    "  analog begin\n    vd = V(a, c);\n    if (vd > 0.3) id = is * (exp(vd / $vt) - 1.0) + vd / rs;\n    else id = vd "
+    "/ rs * tanh(vd) + sqrt(vd * vd + 1e-6);\n"
+    "    I(a, c) <+ id + ddt(cj * vd * vd);\n    I(a) <+ pow(abs(V(a)) + 1.0, 1.5) * min(V(a), V(c)) + max(V(a), 0.1) "
+    "* sin(V(c));\n  end\nendmodule\n";
 
 MachineResult evalAt(AmirMachine& machine, const std::vector<double>& x, double dt = 0.0) {
   MachinePoint p;
@@ -36,9 +39,10 @@ TEST(machine_jacobian_matches_finite_differences) {
   CHECK(!c->diags.hasErrors());
   const AmirModule& m = c->amir.modules[0];
   for (double dt : {0.0, 1e-9})
-    for (std::vector<double> x : {std::vector<double>{0.6, 0.1}, std::vector<double>{0.15, 0.25}, std::vector<double>{-0.4, 0.3}}) {
+    for (std::vector<double> x :
+         {std::vector<double>{0.6, 0.1}, std::vector<double>{0.15, 0.25}, std::vector<double>{-0.4, 0.3}}) {
       AmirMachine machine(m, c->strings);
-      if (dt > 0.0) {   // history: one accepted point
+      if (dt > 0.0) {  // history: one accepted point
         evalAt(machine, {0.2, 0.05});
         machine.accept();
       }
@@ -54,7 +58,10 @@ TEST(machine_jacobian_matches_finite_differences) {
         for (size_t row = 0; row < n; ++row) {
           double fd = (rp.residual[row] - rm.residual[row]) / (2 * h), ad = r.jacobian[row * n + col];
           double scale = std::max({1.0, std::fabs(fd), std::fabs(ad)});
-          if (std::fabs(fd - ad) > 1e-5 * scale) ut::fail(__FILE__, __LINE__, std::format("d res[{}]/d x[{}]: machine {} vs finite difference {} (dt {})", row, col, ad, fd, dt));
+          if (std::fabs(fd - ad) > 1e-5 * scale)
+            ut::fail(
+                __FILE__, __LINE__,
+                std::format("d res[{}]/d x[{}]: machine {} vs finite difference {} (dt {})", row, col, ad, fd, dt));
         }
       }
     }
@@ -87,34 +94,42 @@ TEST(machine_jacobian_agrees_with_the_autodiff_pass) {
       }
     }
     for (size_t i = 0; i < n; ++i) CHECK(std::fabs(res[i] - r.residual[i]) <= 1e-12 * std::max(1.0, std::fabs(res[i])));
-    for (size_t i = 0; i < n * n; ++i) CHECK(std::fabs(jac[i] - r.jacobian[i]) <= 1e-9 * std::max(1.0, std::fabs(jac[i])));
+    for (size_t i = 0; i < n * n; ++i)
+      CHECK(std::fabs(jac[i] - r.jacobian[i]) <= 1e-9 * std::max(1.0, std::fabs(jac[i])));
   }
 }
 
 TEST(machine_ddt_is_backward_euler_from_the_accepted_point) {
-  auto c = compileText(std::string(kPrelude) + "module cap(a); inout a; electrical a;\n analog I(a) <+ ddt(2.0 * V(a));\nendmodule\n", {"--stop-after=lower"});
+  auto c = compileText(
+      std::string(kPrelude) + "module cap(a); inout a; electrical a;\n analog I(a) <+ ddt(2.0 * V(a));\nendmodule\n",
+      {"--stop-after=lower"});
   AmirMachine machine(c->amir.modules[0], c->strings);
-  auto residual = [&](double v, double dt) { return evalAt(machine, {v}, dt).residual[0]; };
-  CHECK_EQ(residual(1.0, 0.0), 0.0);        // a static solve: no d/dt
-  machine.accept();                         // q = 2
-  MachineResult r = evalAt(machine, {1.5}, 0.5);   // (3 - 2) / 0.5
+  auto residual = [&](double v, double dt) {
+    return evalAt(machine, {v}, dt).residual[0];
+  };
+  CHECK_EQ(residual(1.0, 0.0), 0.0);              // a static solve: no d/dt
+  machine.accept();                               // q = 2
+  MachineResult r = evalAt(machine, {1.5}, 0.5);  // (3 - 2) / 0.5
   CHECK_EQ(r.residual[0], 2.0);
-  CHECK_EQ(r.jacobian[0], 4.0);             // d/dV: 2 / dt
-  CHECK_EQ(residual(1.5, 0.5), 2.0);        // not accepted: the history is unchanged
+  CHECK_EQ(r.jacobian[0], 4.0);       // d/dV: 2 / dt
+  CHECK_EQ(residual(1.5, 0.5), 2.0);  // not accepted: the history is unchanged
   machine.accept();
   CHECK_EQ(residual(1.5, 0.5), 0.0);
   machine.reset();
-  CHECK_EQ(residual(7.0, 0.5), 0.0);        // no history after a reset
+  CHECK_EQ(residual(7.0, 0.5), 0.0);  // no history after a reset
 }
 
 TEST(machine_display_tasks_write_text) {
-  auto c = compileText(std::string(kPrelude) + "module m(a); inout a; electrical a; integer k;\n analog begin k = 3;\n"
-                       "  $strobe(\"last %0d\", k);\n  $display(\"first %g\", V(a));\n  $debug(\"iteration\");\n  $write(\"no newline\");\n"
-                       "  if (V(a) > 2) $finish;\n  I(a) <+ V(a);\n end\nendmodule\n", {"--stop-after=lower"});
+  auto c = compileText(std::string(kPrelude) +
+                           "module m(a); inout a; electrical a; integer k;\n analog begin k = 3;\n"
+                           "  $strobe(\"last %0d\", k);\n  $display(\"first %g\", V(a));\n  $debug(\"iteration\");\n  "
+                           "$write(\"no newline\");\n"
+                           "  if (V(a) > 2) $finish;\n  I(a) <+ V(a);\n end\nendmodule\n",
+                       {"--stop-after=lower"});
   CHECK(!c->diags.hasErrors());
   AmirMachine machine(c->amir.modules[0], c->strings);
   MachineResult r = evalAt(machine, {1.5});
-  CHECK_EQ(r.text, std::string("first 1.5\nno newlinelast 3\n"));   // $strobe at the end of the step
+  CHECK_EQ(r.text, std::string("first 1.5\nno newlinelast 3\n"));  // $strobe at the end of the step
   CHECK_EQ(r.debugText, std::string("iteration\n"));
   CHECK(!r.finish);
   MachineResult above = evalAt(machine, {2.5});
@@ -123,17 +138,19 @@ TEST(machine_display_tasks_write_text) {
 
 TEST(machine_potential_source_gets_a_branch_equation) {
   // V(a,b) <+ 5 with a 1 ohm load from b to ground: unknowns a, b, I(a,b).
-  auto c = compileText(std::string(kPrelude) + "module m(a, b); inout a, b; electrical a, b;\n analog begin V(a, b) <+ 5.0; I(b) <+ V(b); end\nendmodule\n",
-                       {"--stop-after=lower"});
+  auto c = compileText(
+      std::string(kPrelude) +
+          "module m(a, b); inout a, b; electrical a, b;\n analog begin V(a, b) <+ 5.0; I(b) <+ V(b); end\nendmodule\n",
+      {"--stop-after=lower"});
   CHECK(!c->diags.hasErrors());
   const AmirModule& m = c->amir.modules[0];
   CHECK_EQ(m.flows.size(), size_t(1));
   AmirMachine machine(m, c->strings);
   CHECK_EQ(machine.numUnknowns(), size_t(3));
   MachineResult r = evalAt(machine, {7.0, 2.0, 0.25});
-  CHECK_EQ(r.residual[0], 0.25);            // the branch flow leaves a
-  CHECK_EQ(r.residual[1], 2.0 - 0.25);      // and enters b, which also feeds the load
-  CHECK_EQ(r.residual[2], 7.0 - 2.0 - 5.0); // V(a) - V(b) - 5
+  CHECK_EQ(r.residual[0], 0.25);             // the branch flow leaves a
+  CHECK_EQ(r.residual[1], 2.0 - 0.25);       // and enters b, which also feeds the load
+  CHECK_EQ(r.residual[2], 7.0 - 2.0 - 5.0);  // V(a) - V(b) - 5
   CHECK_EQ(r.jacobian[2 * 3 + 0], 1.0);
   CHECK_EQ(r.jacobian[2 * 3 + 1], -1.0);
   CHECK_EQ(r.jacobian[0 * 3 + 2], 1.0);
@@ -146,11 +163,18 @@ TEST(machine_files_are_written_when_the_step_is_accepted) {
   namespace fs = std::filesystem;
   fs::path path = fs::temp_directory_path() / std::format("vamsc_ut_{}.txt", static_cast<long long>(::getpid()));
   fs::remove(path);
-  std::string src = std::string(kPrelude) +
+  std::string src =
+      std::string(kPrelude) +
       "module f(p);\n  inout p;\n  electrical p;\n  integer fd, n, a;\n  real b;\n  string line;\n  analog begin\n"
-      "    fd = $fopen(\"" + path.string() + "\", \"w\");\n    $fdisplay(fd, \"%0d %g\", 42, V(p));\n    $fwrite(fd, \"second\");\n    $fclose(fd);\n"
-      "    fd = $fopen(\"" + path.string() + "\", \"r\");\n    n = $fscanf(fd, \"%d %g\", a, b);\n    n = n + 10 * $fgets(line, fd);\n    n = n + 100 * $fgets(line, fd);\n"
-      "    $strobe(\"n=%0d a=%0d b=%g line=%s eof=%0d\", n, a, b, line, $feof(fd));\n    $fclose(fd);\n    I(p) <+ V(p);\n  end\nendmodule\n";
+      "    fd = $fopen(\"" +
+      path.string() +
+      "\", \"w\");\n    $fdisplay(fd, \"%0d %g\", 42, V(p));\n    $fwrite(fd, \"second\");\n    $fclose(fd);\n"
+      "    fd = $fopen(\"" +
+      path.string() +
+      "\", \"r\");\n    n = $fscanf(fd, \"%d %g\", a, b);\n    n = n + 10 * $fgets(line, fd);\n    n = n + 100 * "
+      "$fgets(line, fd);\n"
+      "    $strobe(\"n=%0d a=%0d b=%g line=%s eof=%0d\", n, a, b, line, $feof(fd));\n    $fclose(fd);\n    I(p) <+ "
+      "V(p);\n  end\nendmodule\n";
   auto c = compileText(src, {"--stop-after=lower"});
   CHECK(!c->diags.hasErrors());
   AmirMachine machine(c->amir.modules[0], c->strings);
@@ -168,9 +192,12 @@ TEST(machine_files_are_written_when_the_step_is_accepted) {
 }
 
 TEST(testbench_directives_are_parsed) {
-  auto tb = parseTestbench("// text\n//! lrm 5.6.1\n  //! bias V(p) = 1.5, n = 0, I(a,b) = 2m\n//! sweep x[q] = 0, 1k, 2.5e-3\n//! psweep r = 1, 2\n"
-                           "//! wave V(in) = 0, 1\n//! time 0, 1n, 2n\n//! temp 350\n//! analysis tran myrun\n//! param is = 1e-14, n = 2\n//! solve\n//! print none\n"
-                           "//! checks 3\n//! bias I(<p>) = 0.5\n");
+  auto tb = parseTestbench(
+      "// text\n//! lrm 5.6.1\n  //! bias V(p) = 1.5, n = 0, I(a,b) = 2m\n//! sweep x[q] = 0, 1k, 2.5e-3\n//! psweep r "
+      "= 1, 2\n"
+      "//! wave V(in) = 0, 1\n//! time 0, 1n, 2n\n//! temp 350\n//! analysis tran myrun\n//! param is = 1e-14, n = "
+      "2\n//! solve\n//! print none\n"
+      "//! checks 3\n//! bias I(<p>) = 0.5\n");
   CHECK(tb.has_value());
   CHECK_EQ(tb->biases.size(), size_t(4));
   CHECK_EQ(tb->biases[0].unknown.a, std::string("p"));
@@ -191,14 +218,14 @@ TEST(testbench_directives_are_parsed) {
 }
 
 TEST(testbench_rejects_what_it_cannot_mean) {
-  CHECK(!parseTestbench("//! biass V(p) = 1\n").has_value());           // an unknown keyword is an error
-  CHECK(!parseTestbench("//! bias V(a,b) = 1\n").has_value());          // a branch potential is not an unknown
-  CHECK(!parseTestbench("//! time 0, 2, 1\n").has_value());             // the grid must increase
+  CHECK(!parseTestbench("//! biass V(p) = 1\n").has_value());   // an unknown keyword is an error
+  CHECK(!parseTestbench("//! bias V(a,b) = 1\n").has_value());  // a branch potential is not an unknown
+  CHECK(!parseTestbench("//! time 0, 2, 1\n").has_value());     // the grid must increase
   CHECK(!parseTestbench("//! bias V(p) = 4q\n").has_value());
   auto later = parseTestbench("//! qsite 0\n");
-  CHECK(later.has_value() && later->unsupported.size() == 1);           // known, but the runner cannot check it yet
+  CHECK(later.has_value() && later->unsupported.size() == 1);  // known, but the runner cannot check it yet
   auto noise = parseTestbench("//! noise none\n");
-  CHECK(noise.has_value() && noise->unsupported.empty() && noise->noise.size() == 1);   // checked against Device::noise
+  CHECK(noise.has_value() && noise->unsupported.empty() && noise->noise.size() == 1);  // checked against Device::noise
   double v = 0;
   CHECK(parseTbNumber("100n", v) && v == 100e-9);
   CHECK(parseTbNumber("-2.5e-3", v) && v == -2.5e-3);

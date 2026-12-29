@@ -23,10 +23,11 @@ class SettlingLoop {
  public:
   // `constant`: the number of an expression that has one whatever the inputs are.
   using Constant = std::function<bool(HExprId, double&)>;
-  SettlingLoop(Arena& arena, const HModule& h, Constant constant) : arena_(arena), h_(h), constant_(std::move(constant)), exposed_(arena), written_(arena) {}
+  SettlingLoop(Arena& arena, const HModule& h, Constant constant)
+      : arena_(arena), h_(h), constant_(std::move(constant)), exposed_(arena), written_(arena) {}
 
   uint32_t counter = kNone32;
-  HExprId bound;          // the counter ends at `bound` + `past`
+  HExprId bound;  // the counter ends at `bound` + `past`
   double past = 0.0;
   // Whether `while (cond) body` is one; then `compare` tells the variables.
   bool of(HExprId cond, HStmtId body) {
@@ -76,11 +77,12 @@ class SettlingLoop {
   }
 
  private:
-  static constexpr uint32_t kWorth = 16, kCall = 8;   // operations of the body per variable compared; of a math function
+  static constexpr uint32_t kWorth = 16, kCall = 8;  // operations of the body per variable compared; of a math function
 
   // Whether some way through `s` assigns nothing of `kept`.
   bool still(HStmtId s, const VarSet& kept) const {
-    const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v), c = h_.stmts.at<HModule::SC>(s.v);
+    const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v),
+                   c = h_.stmts.at<HModule::SC>(s.v);
     switch (h_.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Block:
         for (uint32_t i = 0; i < h_.extra[a]; ++i)
@@ -89,7 +91,7 @@ class SettlingLoop {
       case HStmtKind::Assign:
       case HStmtKind::AssignIndex: return a == counter || !kept.has(a);
       case HStmtKind::If: return c == kNone32 || still(HStmtId(b), kept) || still(HStmtId(c), kept);
-      default: return true;   // a loop may have no turn
+      default: return true;  // a loop may have no turn
     }
   }
   // `counter + 1` (up) or `counter - 1`
@@ -117,9 +119,7 @@ class SettlingLoop {
         if (op == HOp::Error) plain_ = false;
         return;
       case HShape::Unary: return reads(HExprId(h_.a(e)), assigned);
-      case HShape::Binary:
-        reads(HExprId(h_.a(e)), assigned);
-        return reads(HExprId(h_.b(e)), assigned);
+      case HShape::Binary: reads(HExprId(h_.a(e)), assigned); return reads(HExprId(h_.b(e)), assigned);
       case HShape::Special: break;
     }
     const uint32_t x = h_.b(e);
@@ -130,15 +130,17 @@ class SettlingLoop {
     } else if (op == HOp::VarIndex) {
       read(h_.a(e), assigned);
       reads(HExprId(x), assigned);
-    } else if (op == HOp::Call && (info(static_cast<Builtin>(h_.a(e))).cls == BuiltinClass::Math || isPureMath(static_cast<Builtin>(h_.a(e))))) {
+    } else if (op == HOp::Call && (info(static_cast<Builtin>(h_.a(e))).cls == BuiltinClass::Math ||
+                                   isPureMath(static_cast<Builtin>(h_.a(e))))) {
       size_ += kCall;
       for (uint32_t i = 0; i < h_.extra[x]; ++i) reads(HExprId(h_.extra[x + 1 + i]), assigned);
     } else {
-      plain_ = false;   // a function of the source could be looked into: none of the models has one in such a loop
+      plain_ = false;  // a function of the source could be looked into: none of the models has one in such a loop
     }
   }
   void statement(HStmtId s, VarSet& assigned) {
-    const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v), c = h_.stmts.at<HModule::SC>(s.v);
+    const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v),
+                   c = h_.stmts.at<HModule::SC>(s.v);
     switch (h_.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Block:
         for (uint32_t i = 0; i < h_.extra[a] && plain_; ++i) statement(HStmtId(h_.extra[a + 1 + i]), assigned);
@@ -161,7 +163,7 @@ class SettlingLoop {
         assigned.meet(no, std::bit_and<uint64_t>());
         break;
       }
-      case HStmtKind::While: {   // its body may not run; what its later turns read of the first one is assigned by then
+      case HStmtKind::While: {  // its body may not run; what its later turns read of the first one is assigned by then
         reads(HExprId(a), assigned);
         VarSet turn = assigned.copy();
         statement(HStmtId(b), turn);
@@ -175,7 +177,7 @@ class SettlingLoop {
   const HModule& h_;
   Constant constant_;
   HStmtId body_;
-  VarSet exposed_, written_;   // read before the turn assigned it; assigned by a turn
+  VarSet exposed_, written_;  // read before the turn assigned it; assigned by a turn
   uint32_t size_ = 0, counterReads_ = 0;
   bool plain_ = true;
 };

@@ -2,7 +2,7 @@
 
 The files here serve `vamsc --run` and generated programs alike (`libvamssim.a`), so both change together.
 
-## One core for both runners (`vams/sim/runner_core.h`)
+## One core for both runners (`vams/sim/runner_core.h`, `src/sim/runner_core.cpp`)
 * `RunnerCore` has what the analog runner (`runner.cpp`) and the mixed one (`mixed_runner.cpp`) did twice: the unknowns a testbench
   names, the card, an evaluation, Newton's method, the printed point, the observer. A plain base without virtual functions.
 * `$fatal` at an iterate ends the run in both, a solution or not (LRM 9.7.3; tests/mixed/fatal_iterate.vams).
@@ -33,8 +33,11 @@ The files here serve `vamsc --run` and generated programs alike (`libvamssim.a`)
 | mesh 10 x 10 | 102 | 151 M | 35.8 M |
 | 30 RLC sections with switches | 184 | 305 M | 66.9 M |
 
-What is left on large circuits is clearing and scanning the dense Jacobian. Callgrind counts a long `memset` by the byte, so its share
-is overstated.
+After that, clearing and scanning the dense Jacobian was most of a large circuit's time (callgrind counts a long `memset` by the byte, so its
+share is overstated). So a point kernel of at least 16 unknowns (`kPointCells`) lists the elements it can write (`<m>_point_cells`,
+`vams_testbench.jacobian_cells`): with `VAMS_POINT_JACOBIAN_KEPT` it clears those only, and the runner scans those only. The matrix, the
+order of the pivots and the bits stay as they were; while a gmin shunt is added the runner takes the dense way. Ladder of 100 diodes, 200
+points: 745 M -> 70.7 M instructions. `--run` (the interpreter) and `--device=lib|osdi` are still dense.
 
 Checked against the old solver by a trace of every iterate and accepted point: 1,738 fixtures of the Verilog-A and
 Verilog-AMS suites (202 with Newton, 916 solves, 893 of them sparse) and 15 generated circuits of up to 402 unknowns
@@ -61,8 +64,14 @@ indexed by the point).
   (`vams/sim/op_state.h`). Copies between the accepted and the next state move only what is new. The marks are unique numbers,
   no comparison of contents; `vams_op_state` keeps its size. Every history is allocated by `histReserve`.
 * `laplace_*`, `zi_*` take their temporaries from a buffer of the thread.
+* `transition` folds the ramps that have ended into its start value, so its history does not grow with the run.
+* `$table_model` sorts and prepares the points once, in the site's state; a lookup is a binary search (random tables: 56.7 -> 3.9 us, the same bits).
+  Only a spline looks at every isoline; an isoline that is not used cannot raise an extrapolation error.
 * CPU time: absdelay over 4,000 samples 434 -> 18.5 ms per 120,000 evaluations, over 100 10.2 -> 8.0; laplace_nd 87 -> 45 and zi_nd 67 -> 32 per
   300,000. Same bits on random walks with rejected steps, steps back and restored states.
+
+## Files of a model (`src/sim/model_files.cpp`)
+A file is the text of the accepted points and the edits of this one, shared by the states that hold it: 20,000 logged points 123 -> 0.9 s, the same file.
 
 ## VCD
 Values go out eight bits at a step through one kept line: 4,000 times of 17 variables 17.1 -> 5.7 ms, 224,308 -> 10 allocations,

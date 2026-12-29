@@ -18,7 +18,7 @@ class EvcdWriter : public DumpFile {
   uint32_t port(std::string_view name, std::string_view sizeText);  // $var port <size> <n <name> $end
 
   void value(uint32_t port, const std::string& states, const std::string& s0, const std::string& s1);
-  void closeAt(uint64_t t);                      // $vcdclose #t $end (18.3.6.1)
+  void closeAt(uint64_t t);  // $vcdclose #t $end (18.3.6.1)
 
  private:
   struct Port {

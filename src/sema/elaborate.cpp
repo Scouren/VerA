@@ -10,7 +10,7 @@ constexpr uint32_t kMaxHierarchyDepth = 64;
 struct Elaborator {
   const ElabHost& host;
   const Ast& ast;
-  const StringInterner& strings;
+  StringInterner& strings;
   InternPool& pool;
   DiagSink& diags;
   Elaboration& out;
@@ -61,7 +61,7 @@ struct Elaborator {
     if (host.paramValues)
       host.paramValues(m, node.paramEnv, overrides, node.params, issues);
     else
-      evalModuleParams(m, pool, overrides, node.params, issues);
+      evalModuleParams(m, pool, strings, overrides, node.params, issues);
     out.nodes.push_back(node);
     for (const ParamIssue& issue : issues) {
       const HParam& p = m.params[issue.param.v];
@@ -121,7 +121,7 @@ struct Elaborator {
           trace(b, self);
           continue;
         }
-        auto v = evalConst(m, o.value, out.nodes[self].params, pool);
+        auto v = evalConst(m, o.value, out.nodes[self].params, pool, strings);
         if (v) {
           childOverrides.push_back(ParamOverride{o.param, *v});
         } else if (v.error().kind == ConstEvalError::DivByZero) {
@@ -138,7 +138,7 @@ struct Elaborator {
 
 }  // namespace
 
-void elaborate(const ElabHost& host, const Ast& ast, const StringInterner& strings, InternPool& pool,
+void elaborate(const ElabHost& host, const Ast& ast, StringInterner& strings, InternPool& pool,
                const ElabOptions& options, DiagSink& diags, Elaboration& out) {
   out.nodes.clear();
   std::vector<const HModule*> all;

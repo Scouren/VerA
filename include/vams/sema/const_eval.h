@@ -18,9 +18,10 @@ constexpr uint32_t kConstEvalStepLimit = 100000;
 
 // Evaluates `e` with `params` as the values of the module's parameters (indexed by
 // ParamId; only parameters declared before the use need to be present). An error of
-// kind None means "an operand was already diagnosed": the caller stays silent.
+// kind None means "an operand was already diagnosed": the caller stays silent. A string that is computed is
+// interned in `strings`.
 std::expected<ConstValue, ConstEvalError> evalConst(const HModule& m, HExprId e, std::span<const ConstValue> params,
-                                                    const InternPool& pool);
+                                                    const InternPool& pool, StringInterner& strings);
 
 struct ParamOverride {
   Symbol name;
@@ -33,8 +34,9 @@ struct ParamIssue {
 };
 // const_value(module, ParamEnv): every parameter of `m`, in declaration order, with
 // `overrides` replacing defaults. Later parameters may depend on earlier ones.
-void evalModuleParams(const HModule& m, const InternPool& pool, std::span<const ParamOverride> overrides,
-                      std::vector<ConstValue>& out, std::vector<ParamIssue>& issues);
+void evalModuleParams(const HModule& m, const InternPool& pool, StringInterner& strings,
+                      std::span<const ParamOverride> overrides, std::vector<ConstValue>& out,
+                      std::vector<ParamIssue>& issues);
 
 ConstValue convertConst(const ConstValue& v, Type to);
 

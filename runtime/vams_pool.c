@@ -18,7 +18,7 @@ static struct {
   _Atomic(vams_pool_fn*) fn;
   _Atomic(void*) job;
   atomic_uint_fast64_t chunks;
-  atomic_uint limit; /* helpers below this number take part */
+  atomic_uint limit;              /* helpers below this number take part */
   LINE atomic_uint_fast64_t next; /* round << CHUNK_BITS | the next chunk */
   LINE atomic_uint_fast64_t done; /* chunks finished in this round */
   LINE atomic_uint_fast64_t round;
@@ -79,7 +79,8 @@ static void wake_all(void) {
 
 void vams_pool_run(unsigned threads, uint64_t chunks, double work_ns, vams_pool_fn* fn, void* job) {
   if (threads > chunks) threads = (unsigned)chunks;
-  if (threads <= 1 || chunks >> CHUNK_BITS || !(work_ns >= VAMS_POOL_SHARE_NS) || pthread_mutex_trylock(&pool.run) != 0) {
+  if (threads <= 1 || chunks >> CHUNK_BITS || !(work_ns >= VAMS_POOL_SHARE_NS) ||
+      pthread_mutex_trylock(&pool.run) != 0) {
     for (uint64_t c = 0; c < chunks; ++c) fn(job, c);
     return;
   }
@@ -98,7 +99,8 @@ void vams_pool_run(unsigned threads, uint64_t chunks, double work_ns, vams_pool_
   atomic_store(&pool.done, 0);
   atomic_store(&pool.next, round << CHUNK_BITS);
   atomic_store(&pool.round, round);
-  if (atomic_load(&pool.sleeping) != 0) { /* a stream of small jobs is worth it as well: awake, helpers spin from one to the next */
+  /* a stream of small jobs is worth it as well: awake, helpers spin from one to the next */
+  if (atomic_load(&pool.sleeping) != 0) {
     pool.unhelped += work_ns;
     if (work_ns >= VAMS_POOL_WAKE_NS || pool.unhelped >= 4 * VAMS_POOL_WAKE_NS) pool.unhelped = 0.0, wake_all();
   }

@@ -1688,6 +1688,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       p.range = Dim{static_cast<int64_t>(v.v.width()) - 1, 0};
     }
     p.resolved = true;
+    anyFromSimulator |= p.fromSimulator;
     p.valueNode = valueNode;
     p.valueScope = valueScope;
     uint32_t id = static_cast<uint32_t>(params.size());

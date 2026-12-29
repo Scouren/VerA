@@ -66,7 +66,7 @@ HExprId Analyzer::longConst(int64_t v, uint32_t shape, NodeId n) {
 // so does its conversion.
 HExprId Analyzer::fold(HExprId e) {
   if (isError(e) || usesParam(e) || !isConstant(e)) return e;
-  auto r = evalConst(m_, e, paramValues_, c_.pool);
+  auto r = evalConst(m_, e, paramValues_, c_.pool, c_.strings);
   if (!r) return e;
   if (m_.type(e) == Type::Long) return add(HOp::Const, Type::Long, c_.pool.getLong(r->i).v, shapeOf(e), m_.nodeOf(e));
   if (m_.type(e) == Type::Integer && m_.op(e) == HOp::Cvt) return intImm(static_cast<int32_t>(r->i), m_.nodeOf(e));

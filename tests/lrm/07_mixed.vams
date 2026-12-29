@@ -1455,3 +1455,31 @@ analog V(p) <+ $abstime < 5n ? 1 : 0; endmodule
 //! time 0,1n,2n
 primitive inv(o,i); output o; input i; table 0:1; 1:0; endtable endprimitive
 module m(o); inout o; electrical o; reg r; inv g(q, r); initial r = 0; analog begin V(o) <+ q; if ($abstime > 0) `C("q",V(o),1,1e-9) end endmodule
+
+//= negative_bits ok
+// 7.3.2: bits with negative indices
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module m(o); inout o; electrical o; reg [3:-2] d; reg [-3:0] u; integer i, x, y, z, v, w; initial begin d = 6'b101101; u = 4'b1000; i = -2; end
+analog begin x = d[-1]; y = d[-2]; z = d[0:-2]; v = d[i]; w = u[-3]*2 + u[-3:-2]; V(o) <+ x; if ($abstime > 0) begin `C("x",x,0,0) `C("y",y,1,0) `C("z",z,5,0) `C("v",v,1,0) `C("w",w,4,0) end end endmodule
+
+//= wreal_through_wires ok
+// 3.7: "When the two nets connected by a port are of net type wreal and wire/tri, the resulting single net will be assigned as wreal"
+`timescale 1ns/1ps
+module src(o); output o; wreal o; assign o = 2.5; endmodule
+module mid(a, o, b); input a; output o, b; wire b, o; assign b = 1'b1; src s(o); endmodule
+module deep(o); output o; mid m(.a(1'b0), .o(o), .b()); endmodule
+module sink(i); input i; wreal i; real r; initial #2 begin r = i; `D("sink",r,2.5) end endmodule
+module down(i); input i; wire i; sink s(i); initial #2 `D("down",i,2.5) endmodule
+module m; wreal w; wire v, plain; wire other = 1'b1; deep d(w); mid n(plain, v, plain); sink k(v); down e(w); initial #2 begin `D("w",w,2.5) `D("plain",plain,1) end endmodule
+
+//= discipline_beside_regs ok
+// 3.6.2, 7.8: names of a discipline declaration that are variables, several in a row and the last ones
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+connectmodule d2a(i, o); input i; output o; ddiscrete i; electrical o; analog V(o) <+ i ? 1.0 : 0.0; endmodule
+connectrules r; connect d2a; endconnectrules
+module drv(a, b, c); output a, b, c; ddiscrete a, b, c; reg b, c; assign a = 1; initial begin b = 0; c = 1; end endmodule
+module m(p); inout p; electrical p, x, y, z; drv d(x, y, z); analog begin V(p) <+ 0; if ($abstime > 0) begin `C("x",V(x),1,1e-9) `C("y",V(y),0,1e-9) `C("z",V(z),1,1e-9) end end endmodule

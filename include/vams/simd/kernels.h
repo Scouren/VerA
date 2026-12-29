@@ -22,18 +22,20 @@ namespace vams::simd {
 // One bit per source byte; bit i of the text is bit (i % 64) of word i / 64. Each array
 // needs bitmapWords(n) words. Bits at and beyond n are zero.
 struct CharBitmaps {
-  uint64_t* starts;      // where a token can start: the first byte of every run of
-                         // identifier characters, and every byte that is neither an
-                         // identifier character nor white space (' ' \t \n \v \f \r)
-  uint64_t* ident;       // [A-Za-z0-9_$]
-  uint64_t* newline;     // \n
-  uint64_t* starSlash;   // the '*' of every "*/"
+  uint64_t* starts;     // where a token can start: the first byte of every run of
+                        // identifier characters, and every byte that is neither an
+                        // identifier character nor white space (' ' \t \n \f \r)
+  uint64_t* ident;      // [A-Za-z0-9_$]
+  uint64_t* newline;    // \n
+  uint64_t* starSlash;  // the '*' of every "*/"
 };
-constexpr size_t bitmapWords(size_t n) { return n / 64 + 2; }
+constexpr size_t bitmapWords(size_t n) {
+  return n / 64 + 2;
+}
 
 struct Kernels {
-  const char* name;   // "scalar", "sse2", "avx2", "avx512", "native"
-  unsigned bytes;     // register width in bytes (1 for scalar)
+  const char* name;  // "scalar", "sse2", "avx2", "avx512", "native"
+  unsigned bytes;    // register width in bytes (1 for scalar)
 
   // Stage 1 of the lexer: the structural index of text[0, n). Token boundaries become
   // bits, so stage 2 visits tokens by iterating set bits and never looks at white space.
@@ -53,9 +55,9 @@ struct Kernels {
   void (*differ)(const uint64_t* a, const void* b, size_t n, uint64_t* changed);
 };
 
-const Kernels& kernels();                          // best for this CPU; $VAMSC_SIMD=scalar|sse2|avx2|avx512 overrides
+const Kernels& kernels();  // best for this CPU; $VAMSC_SIMD=scalar|sse2|avx2|avx512 overrides
 const Kernels& scalarKernels();
-std::span<const Kernels* const> usableKernels();   // every variant in this build that this CPU can run
+std::span<const Kernels* const> usableKernels();  // every variant in this build that this CPU can run
 // Selects by name; returns false if that variant is not usable here. For tests and --simd.
 bool selectKernels(std::string_view name);
 
@@ -64,7 +66,8 @@ bool selectKernels(std::string_view name);
 inline size_t nextZero(const uint64_t* bitmap, size_t pos) {
   size_t w = pos >> 6;
   uint64_t m = ~bitmap[w] >> (pos & 63);
-  if (m != 0) [[likely]] return pos + static_cast<size_t>(__builtin_ctzll(m));
+  if (m != 0) [[likely]]
+    return pos + static_cast<size_t>(__builtin_ctzll(m));
   do ++w;
   while (bitmap[w] == ~0ull);
   return (w << 6) + static_cast<size_t>(__builtin_ctzll(~bitmap[w]));

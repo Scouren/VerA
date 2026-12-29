@@ -1192,6 +1192,12 @@ struct Planner {
         see(w, e, at == kNone32 || k.exprs[e].width > 64 || k.objects[o].width > 64 ? ~uint64_t(0) : (s.live[o] & maskOf(width)) << at, s);
       }
     }
+    std::map<uint32_t, uint32_t> zeros;   // by width
+    const auto zero = [&](uint32_t width) {
+      const auto [it, isNew] = zeros.try_emplace(width, 0);
+      if (isNew) it->second = w.constant(LogicVec(width, 0));
+      return it->second;
+    };
     for (uint32_t c = 0; c < k.codes.size(); ++c)
       for (uint32_t pc = 0; pc < k.codes[c].ins.size(); ++pc) {
         Instr& in = k.codes[c].ins[pc];
@@ -1208,6 +1214,12 @@ struct Planner {
         if ((l.op != LOp::Whole && l.op != LOp::Elem) || l.width > 64 || k.exprs[in.b].width != l.width) continue;
         const uint64_t live = s.live[k.rep(l.obj)] & maskOf(l.width);
         if (live == maskOf(l.width)) continue;
+        if (const Expr& value = k.exprs[in.b]; value.op == EOp::Const) {
+          LogicVec v = k.consts[value.a];
+          v.a()[0] &= live, v.b()[0] &= live;
+          in.b = w.constant(std::move(v));
+          continue;
+        }
         // The live runs of its bits, zeros between them (`& mask` would make an x of a z).
         std::vector<uint32_t> parts;
         for (uint32_t end = l.width; end;) {   // from the top
@@ -1216,7 +1228,7 @@ struct Planner {
           while (lo && (live >> (lo - 1) & 1) == on) --lo;
           Expr e;
           e.op = EOp::PartSel, e.a = in.b, e.b = lo, e.width = end - lo, e.node = in.node;
-          parts.push_back(on ? w.add(e) : w.constant(LogicVec(end - lo, 0)));
+          parts.push_back(on ? w.add(e) : zero(end - lo));
           end = lo;
         }
         if (parts.size() > 16) continue;

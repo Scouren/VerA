@@ -432,15 +432,18 @@ Obj* Sim::VpiHost::constHandle(const LogicVec& v, bool isSigned) {
   return make(vpiConstant, e, 0, kExpr);
 }
 
+// What an assignment or an output terminal drives.
 Obj* Sim::VpiHost::lvalHandle(uint32_t l, uint32_t scope) {
   const LVal& lv = s.lvals[l];
-  if (lv.op == LOp::Whole && lv.obj != kNone32) return objHandle(lv.obj);
   if (lv.op == LOp::Concat) return make(vpiOperation, l, scope, kTargetConcat);
-  if (lv.obj != kNone32 && lv.op == LOp::Part && lv.width == 1) {
-    const Object& o = s.objects[lv.obj];
-    return make(o.kind == ObjKind::Net ? vpiNetBit : vpiRegBit, lv.obj, uint64_t(lv.a) + 1, 0);
-  }
-  return lv.obj != kNone32 ? objHandle(lv.obj) : nullptr;
+  if (lv.obj == kNone32) return nullptr;
+  if (lv.op == LOp::Whole) return objHandle(lv.obj);
+  std::vector<Part> at;
+  lvalParts(l, at);
+  if (at.empty()) return nullptr;
+  if (lv.op == LOp::Elem) return elemHandle(lv.obj, at[0].elem);
+  if (lv.width == 1) return bitHandle(at[0], 0);
+  return s.kind(lv.node) == NodeKind::RangeSelect ? nodeExpr(scope, lv.node) : objHandle(lv.obj);
 }
 
 }  // namespace vams::dig

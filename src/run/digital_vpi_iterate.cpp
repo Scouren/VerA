@@ -107,6 +107,7 @@ bool Sim::VpiHost::iterateObject(int32_t type, Obj* ref, std::vector<Obj*>& out)
     return true;
   }
   const int64_t bit = ref->b ? static_cast<int64_t>(ref->b) - 1 : o.width == 1 && !o.hasRange ? 0 : -1;
+  Wanted wanted{id, ref->c ? static_cast<int64_t>(ref->c) - 1 : -1, bit};
   if (type == vpiPorts) {  // 26.6.6 to 26.6.8: the ports of its module it is inside; a bit's port bits
     if (auto it = s.modulePorts.find(o.scope); it != s.modulePorts.end())
       for (uint32_t i = 0; i < it->second.size(); ++i) {
@@ -115,7 +116,7 @@ bool Sim::VpiHost::iterateObject(int32_t type, Obj* ref, std::vector<Obj*>& out)
         uint32_t at = 0;
         for (size_t k = p.parts.size(); k-- > 0; at += p.parts[k].width) {
           const elab::PortPart& q = p.parts[k];
-          if (q.obj != id || !meets({q.obj, 0, q.lo, q.width}, bit)) continue;
+          if (q.obj != id || !touches({q.obj, 0, q.lo, q.width}, wanted)) continue;
           out.push_back(bit < 0 || portWidth(o.scope, i) == 1
                             ? make(vpiPort, o.scope, i)
                             : make(vpiPortBit, o.scope, i, at + static_cast<uint64_t>(bit - q.lo) + 1));
@@ -125,13 +126,13 @@ bool Sim::VpiHost::iterateObject(int32_t type, Obj* ref, std::vector<Obj*>& out)
     return true;
   }
   if (type == vpiPortInst) {  // ... and the ports of instances it is connected to
-    portInstances(id, bit, out);
+    portInstances(wanted, out);
     return true;
   }
   if (type == vpiDriver || type == vpiLocalDriver || type == vpiLoad || type == vpiLocalLoad) {
     if (o.kind == ObjKind::Event) return fail("VPI-REL", "vpi_iterate: a named event has no drivers or loads");
-    driversLoads(id, bit, type == vpiDriver || type == vpiLocalDriver, type == vpiLocalDriver || type == vpiLocalLoad,
-                 out);
+    wanted.local = type == vpiLocalDriver || type == vpiLocalLoad;
+    driversLoads(wanted, type == vpiDriver || type == vpiLocalDriver, out);
     return true;
   }
   if ((type == vpiContAssign || type == vpiContAssignBit || type == vpiPrimTerm) && o.kind != ObjKind::Event) {
@@ -140,8 +141,8 @@ bool Sim::VpiHost::iterateObject(int32_t type, Obj* ref, std::vector<Obj*>& out)
                   "vpi_iterate: continuous assignments and primitive terminals are reached from scalars and bits "
                   "(IEEE 1364-2005 26.6.6 c, 26.6.7 b)");
     std::vector<Obj*> all;
-    driversLoads(id, bit, true, false, all);
-    driversLoads(id, bit, false, false, all);
+    driversLoads(wanted, true, all);
+    driversLoads(wanted, false, all);
     for (Obj* x : all)
       if (x->type == type || (type == vpiContAssign && x->type == vpiContAssignBit))
         out.push_back(x->type == type ? x : make(vpiContAssign, x->a));

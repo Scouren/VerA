@@ -384,21 +384,25 @@ struct Sim::VpiHost final : vpi::Host {
     uint32_t width = 0;
   };
   bool exprParts(uint32_t e, std::vector<Part>& out, bool holes = false);
-  static bool meets(const Part& p, int64_t bit) { return bit < 0 || (bit >= p.lo && bit < p.lo + int64_t(p.width)); }
-  bool sameNet(uint32_t a, uint32_t b, bool local) const {
-    return a == kNone32 ? false : local ? a == b : s.rep(a) == s.rep(b);
-  }
-  bool reads(uint32_t e, uint32_t id, int64_t bit, bool local);
+  // What drivers, loads and ports are looked for: a net or variable, one element or bit of it (-1: any), and
+  // whether only by its own name (else by that of every net that is one with it, 12.3.10).
+  struct Wanted {
+    uint32_t obj = 0;
+    int64_t elem = -1, bit = -1;
+    bool local = false;
+  };
+  bool touches(const Part& p, const Wanted& w) const;
+  bool reads(uint32_t e, const Wanted& w);
   void lvalParts(uint32_t l, std::vector<Part>& out);
-  bool drives(uint32_t l, uint32_t id, int64_t bit, bool local);
+  bool drives(uint32_t l, const Wanted& w);
   uint32_t highExpr(uint32_t sc, uint32_t port);
   uint32_t lowExpr(uint32_t sc, uint32_t port);
   uint32_t portWidth(uint32_t sc, uint32_t port);
   int32_t portDirection(uint32_t sc, uint32_t port);
   Obj* bitHandle(const Part& p, int64_t bit);
   Obj* exprBit(uint32_t e, uint32_t bit);
-  void portInstances(uint32_t id, int64_t bit, std::vector<Obj*>& out);
-  void driversLoads(uint32_t id, int64_t bit, bool driver, bool local, std::vector<Obj*>& out);
+  void portInstances(Wanted w, std::vector<Obj*>& out);
+  void driversLoads(const Wanted& w, bool driver, std::vector<Obj*>& out);
 
   // ---- Tables over the design (digital_vpi_index.cpp) -----------------------------------------------------------------
   struct Lists {  // numbers by a key

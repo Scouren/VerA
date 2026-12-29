@@ -131,10 +131,10 @@ bool Sim::VpiHost::read(Obj* o, Value& v, bool& isSigned, int32_t& kind) {
       const Gate& g = s.gates[o->a];
       uint32_t t = static_cast<uint32_t>(o->b - 1);
       if (t < g.outputs.size()) {
-        const LVal& l = s.lvals[g.outputs[t]];
-        if (l.obj == kNone32) return fail("VPI-VALUE", "no value");
-        LogicVec full = s.objVal(s.rep(l.obj), 0);
-        v.v = LogicVec::fromBit(full.bit(l.op == LOp::Part ? l.a : 0));
+        std::vector<Part> at;
+        lvalParts(g.outputs[t], at);
+        if (at.empty()) return fail("VPI-VALUE", "vpi_get_value: the terminal is not connected");
+        v.v = LogicVec::fromBit(s.objVal(s.rep(at[0].obj), at[0].elem).bit(static_cast<uint32_t>(at[0].lo)));
         kind = 4;
         return true;
       }

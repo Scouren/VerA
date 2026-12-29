@@ -151,7 +151,7 @@ struct Sim : elab::ParamsetElab, Kernel {
   uint32_t wholeLval(uint32_t obj, uint32_t node);  // a declaration as a target
   bool udpStrengthAndDelays(uint32_t scope, uint32_t instNode, std::string_view udp, Gate& g);
   void bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t bodyNode, uint32_t udpIndex);
-  uint32_t makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1);
+  void makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1);
   uint32_t currentRoutine = kNone32;  // the routine whose body is being compiled
   bool inFunction = false;            // ... and it is a function: no timing controls (10.4.4)
   uint32_t emit(Code& code, SOp op, uint32_t scope, uint32_t node, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0,

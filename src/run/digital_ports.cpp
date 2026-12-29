@@ -6,54 +6,26 @@
 namespace vams::dig {
 
 // One driver per leaf of a net lvalue, most significant part first. Indices are constant.
-uint32_t Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1) {
-  const LVal l = lvals[lval];
-  if (l.op == LOp::Concat) {
-    for (uint32_t i = 0; i < extra[l.a]; ++i) makeDrivers(extra[l.a + 1 + i], out, s0, s1);
-    return l.width;
+void Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1) {
+  std::vector<ResolvedLval> leaves;
+  resolveLval(lval, leaves);
+  for (const ResolvedLval& r : leaves) {
+    Driver d;
+    d.obj = r.valid ? r.obj : kNone32;
+    d.elem = r.elem;
+    d.lo = static_cast<int32_t>(std::clamp<int64_t>(r.lo, INT32_MIN / 2, INT32_MAX / 2));
+    d.width = r.width;
+    d.str0 = s0;
+    d.str1 = s1;
+    d.scope = driverScope;
+    d.value = LogicVec::filled(r.width, Bit::X);  // a driver outputs x until its first update lands
+    const uint32_t id = static_cast<uint32_t>(drivers.size());
+    drivers.push_back(std::move(d));
+    out.push_back(id);
+    if (!r.valid) continue;
+    if (objDrivers.size() <= r.obj) objDrivers.resize(objects.size());
+    objDrivers[r.obj].push_back(id);
   }
-  Driver d;
-  d.obj = l.obj;
-  d.width = l.width;
-  d.str0 = s0;
-  d.str1 = s1;
-  d.scope = driverScope;
-  d.value = LogicVec::filled(l.width, Bit::X);  // a driver outputs x until its first update lands
-  if (l.obj != kNone32) {
-    const Object& o = objects[l.obj];
-    if (l.index != kNone32 && !elemIndex(o, l.index, d.elem)) d.obj = kNone32;
-    int64_t i = 0;
-    elab::I128 wi = 0;
-    (void)i;
-    switch (l.op) {
-      case LOp::Bit:
-        if (evalIndex(l.a, wi) && o.range.offset(wi) >= 0)
-          d.lo = static_cast<int32_t>(o.range.offset(wi));
-        else
-          d.obj = kNone32;
-        break;
-      case LOp::Part: d.lo = static_cast<int32_t>(l.a); break;
-      case LOp::IdxPart:
-        if (evalIndex(l.a, wi)) {
-          d.lo = static_cast<int32_t>(
-              std::clamp<int64_t>(o.range.indexedLow(wi, l.width, l.b != 0), INT32_MIN / 2, INT32_MAX / 2));
-        } else {
-          d.obj = kNone32;
-        }
-        break;
-      default: break;
-    }
-  }
-  uint32_t id = static_cast<uint32_t>(drivers.size());
-  drivers.push_back(std::move(d));
-  if (drivers[id].obj != kNone32) {
-    uint32_t o = rep(drivers[id].obj);
-    drivers[id].obj = o;
-    if (objDrivers.size() <= o) objDrivers.resize(objects.size());
-    objDrivers[o].push_back(id);
-  }
-  out.push_back(id);
-  return l.width;
 }
 
 void Sim::makeContAssign(uint32_t scope, uint32_t lval, uint32_t expr, uint32_t node, uint8_t s0, uint8_t s1) {

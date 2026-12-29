@@ -488,7 +488,7 @@ bool Sim::VpiHost::specifyDelays(Obj* o, p_vpi_delay d, bool put) {
 void Sim::VpiHost::specifyTerms(int32_t type, uint32_t id, std::vector<Obj*>& out) {
   auto mine = [&](uint32_t scope, uint32_t n) {
     Obj* e = n ? nodeExpr(scope, n) : nullptr;
-    if (e && isExprHandle(e)) return reads(static_cast<uint32_t>(e->a), id, -1, true);
+    if (e && isExprHandle(e)) return reads(static_cast<uint32_t>(e->a), {.obj = id, .local = true});
     return e && isObject(e) && e->a == id;
   };
   const uint32_t sc = s.objects[id].scope;  // the terminals of a specify block are its module's ports and signals

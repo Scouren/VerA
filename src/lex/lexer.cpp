@@ -64,6 +64,19 @@ std::string_view between(const char* from, const char* to) {
   return {from, static_cast<size_t>(to - from)};
 }
 
+// Maximal munch: the row of kPunctTable for the operator at p, kNone32 for a character that only starts
+// a longer one. The candidates for a first character stand with the longest first; the next four
+// bytes are one word (the padding makes the read safe), so each try is a mask and a compare.
+inline uint32_t operatorAt(const char* p) {
+  uint32_t next;
+  std::memcpy(&next, p, 4);
+  if constexpr (std::endian::native != std::endian::little) next = std::byteswap(next);
+  const uint8_t c = static_cast<uint8_t>(*p);
+  for (uint32_t i = kPunctTable.first[c], last = i + kPunctTable.count[c]; i < last; ++i)
+    if ((next & kPunctTable.mask[i]) == kPunctTable.value[i]) return i;
+  return kNone32;
+}
+
 // Lexes the tokens that start in one span of a text. Between two tokens, outside a state table,
 // an edge list and the text of a macro, it remembers nothing but the position: that is what lets a
 // text be lexed in parts (lexInParts).
@@ -80,19 +93,24 @@ class Lexer {
         index_(index),
         diags_(diags),
         whole_(whole),
-        kinds_(kinds),
-        offsets_(offsets) {}
+        rows_{kinds, offsets} {}
 
   // Lexes [from, to). Returns the end of the last token or comment, which can be behind `to`.
   size_t run(size_t from, size_t to);
-  uint32_t count() const { return count_; }
+  uint32_t count() const { return rows_.count; }
   bool gaveUp() const { return gaveUp_; }
 
  private:
-  void add(TokenKind k, const char* start) {
-    kinds_[count_] = k;
-    offsets_[count_++] = offset(start);
-  }
+  struct Rows {
+    TokenKind* kinds;
+    uint32_t* offsets;
+    uint32_t count = 0;
+    void add(TokenKind k, uint32_t offset) {
+      kinds[count] = k;
+      offsets[count++] = offset;
+    }
+  };
+  void add(TokenKind k, const char* start) { rows_.add(k, offset(start)); }
   uint32_t offset(const char* p) const { return static_cast<uint32_t>(p - base_); }
   const char* identEnd(const char* p) const { return base_ + simd::nextZero(index_.ident, offset(p)); }
   const char* lineEnd(const char* p) const { return base_ + simd::nextOne(index_.newline, offset(p), offset(end_)); }
@@ -101,7 +119,7 @@ class Lexer {
   }
 
   // One token or comment each, from its first character on; they return its end.
-  const char* word(const char* p);
+  const char* other(uint8_t cls, const char* p);
   const char* symbols(const char* p);  // nullptr: the state table or edge list ends before p
   const char* number(const char* p);
   const char* string(const char* p);
@@ -112,6 +130,7 @@ class Lexer {
   const char* punctuation(const char* p);
   const char* invalid(const char* p);
 
+  void symbolsAfter(TokenKind kind, const char* end);
   void enterSymbols(const char* at, uint32_t edgeList);
   bool inMacroText(const char* backslash);
 
@@ -123,9 +142,7 @@ class Lexer {
   DiagSink& diags_;
   RawTokens* const whole_;
 
-  TokenKind* kinds_;
-  uint32_t* offsets_;
-  uint32_t count_ = 0;
+  Rows rows_;
   bool gaveUp_ = false;
   // The class table in use, and in an edge list the first token not yet known to be before its
   // `]` (kNone32: in a state table).
@@ -143,9 +160,10 @@ size_t Lexer::run(size_t from, size_t to) {
   size_t tokenEnd = from;
   size_t w = from >> 6;
   uint64_t bits = startsOf(w) & (~0ull << (from & 63));
+  Rows rows = rows_;  // a local copy, which the compiler can keep in registers; steps that add rows work on rows_
   for (;;) {
     while (bits == 0 && w < lastWord) bits = startsOf(++w);
-    if (bits == 0) return tokenEnd;
+    if (bits == 0) break;
     const size_t off = (w << 6) + static_cast<size_t>(std::countr_zero(bits));
     const uint64_t here = bits & -bits;
     bits ^= here;
@@ -156,50 +174,80 @@ size_t Lexer::run(size_t from, size_t to) {
       }
       continue;
     }
+    // The commonest: a character that stands alone, a word, a line comment, an operator, a short number.
     const char* const p = base_ + off;
     const uint8_t c = static_cast<uint8_t>(*p);
     if (kSingle[c] != TokenKind::Eof) {
-      add(kSingle[c], p);
+      rows.add(kSingle[c], static_cast<uint32_t>(off));
       tokenEnd = off + 1;
       continue;
     }
-    const char* tokenStop = nullptr;
-    switch ((*classes_)[c]) {
-      case CC_Alpha: tokenStop = word(p); break;
-      case CC_Digit: tokenStop = number(p); break;
-      case CC_Punct: tokenStop = punctuation(p); break;
-      case CC_Quote: tokenStop = string(p); break;
-      case CC_Dollar: tokenStop = systemName(p); break;
-      case CC_Tick: tokenStop = directiveOrMacro(p); break;
-      case CC_Backslash: tokenStop = backslash(p); break;
-      case CC_Apos: tokenStop = based(p); break;
-      case CC_Symbols: tokenStop = symbols(p); break;
-      default: tokenStop = invalid(p); break;  // (a NUL inside the text too; white space has no bit)
-    }
-    if (gaveUp_) return tokenEnd;
-    if (tokenStop == nullptr) {  // this one again, as an ordinary token
-      bits |= here;
+    const uint8_t cls = (*classes_)[c];
+    if (cls == CC_Alpha) {
+      const char* const end = identEnd(p);
+      const TokenKind kind = keywordAt(p, static_cast<size_t>(end - p));
+      rows.add(kind, static_cast<uint32_t>(off));
+      tokenEnd = offset(end);
+      if (kind != TokenKind::KwTable && kind != TokenKind::KwEdge) [[likely]]
+        continue;
+      rows_ = rows;
+      symbolsAfter(kind, end);
+      rows = rows_;
+      if (gaveUp_) break;
       continue;
     }
-    tokenEnd = offset(tokenStop);
+    if (c == '/' && p[1] == '/') {
+      tokenEnd = offset(lineEnd(p));
+      continue;
+    }
+    if (cls == CC_Punct && c != '/') {
+      if (const uint32_t i = operatorAt(p); i != kNone32) {
+        rows.add(kPunctTable.kinds[i], static_cast<uint32_t>(off));
+        tokenEnd = off + kPunctTable.length[i];
+        continue;
+      }
+    }
+    if (cls == CC_Digit && (off == 0 || p[-1] != '.')) {
+      const char* const end = identEnd(p);
+      if (*end != '.' && end - p <= 8 && allDigits(p, static_cast<size_t>(end - p))) {
+        rows.add(TokenKind::IntLiteral, static_cast<uint32_t>(off));
+        tokenEnd = offset(end);
+        continue;
+      }
+    }
+    rows_ = rows;
+    const char* const end = other(cls, p);
+    rows = rows_;
+    if (end != nullptr)
+      tokenEnd = offset(end);
+    else
+      bits |= here;  // this one again, as an ordinary token
+  }
+  rows_ = rows;
+  return tokenEnd;
+}
+
+const char* Lexer::other(uint8_t cls, const char* p) {
+  switch (cls) {
+    case CC_Digit: return number(p);
+    case CC_Punct: return punctuation(p);
+    case CC_Quote: return string(p);
+    case CC_Dollar: return systemName(p);
+    case CC_Tick: return directiveOrMacro(p);
+    case CC_Backslash: return backslash(p);
+    case CC_Apos: return based(p);
+    case CC_Symbols: return symbols(p);
+    default: return invalid(p);  // (a NUL inside the text too; white space has no bit)
   }
 }
 
 // ---- names and symbols -----------------------------------------------------------------------------
-const char* Lexer::word(const char* p) {
-  const char* const end = identEnd(p);
-  const TokenKind kind = keywordAt(p, static_cast<size_t>(end - p));
-  add(kind, p);
-  if (kind == TokenKind::KwTable) [[unlikely]] {  // `real table;` is a misused keyword: no state table starts with `;`
-    const char* q = end;
-    while (*q == ' ' || *q == '\t') ++q;
-    if (*q != ';') enterSymbols(end, kNone32);
-  } else if (kind == TokenKind::KwEdge) [[unlikely]] {
-    const char* q = end;
-    while (kCharClass[static_cast<uint8_t>(*q)] == CC_Space) ++q;
-    if (*q == '[') enterSymbols(end, count_);
-  }
-  return end;
+// After `table` or `edge`, which ends at `end`: does a state table or an edge list follow?
+void Lexer::symbolsAfter(TokenKind kind, const char* end) {
+  const char* q = end;
+  while (kCharClass[static_cast<uint8_t>(*q)] == CC_Space) ++q;
+  if (kind == TokenKind::KwEdge && *q == '[') enterSymbols(end, rows_.count);
+  if (kind == TokenKind::KwTable && *q != ';') enterSymbols(end, kNone32);  // `real table;` is a misused keyword
 }
 
 // Lexes with kSymbolClass from `at` on. There a run of characters is more than one token: the
@@ -214,17 +262,17 @@ void Lexer::enterSymbols(const char* at, uint32_t edgeList) {
   edgeList_ = edgeList;
   if (perCharacterBound_) return;
   perCharacterBound_ = true;
-  whole_->toks.grow(count_);  // keep the rows written so far across the reallocation
-  whole_->toks.reserve(count_ + static_cast<uint32_t>(end_ - at) + 2);
+  whole_->toks.grow(rows_.count);  // keep the rows written so far across the reallocation
+  whole_->toks.reserve(rows_.count + static_cast<uint32_t>(end_ - at) + 2);
   whole_->toks.clear();
-  kinds_ = whole_->toks.col<RawTokens::Kind>();
-  offsets_ = whole_->toks.col<RawTokens::Offset>();
+  rows_.kinds = whole_->toks.col<RawTokens::Kind>();
+  rows_.offsets = whole_->toks.col<RawTokens::Offset>();
 }
 
 const char* Lexer::symbols(const char* p) {
   const char* const end = identEnd(p);
-  while (edgeList_ < count_ && kinds_[edgeList_] != TokenKind::RBracket) ++edgeList_;
-  const bool listEnds = edgeList_ < count_;
+  while (edgeList_ < rows_.count && rows_.kinds[edgeList_] != TokenKind::RBracket) ++edgeList_;
+  const bool listEnds = edgeList_ < rows_.count;
   const bool tableEnds = edgeList_ == kNone32 && keywordAt(p, static_cast<size_t>(end - p)) == TokenKind::KwEndtable;
   if (listEnds || tableEnds) {
     classes_ = &kCharClass;
@@ -283,9 +331,9 @@ bool Lexer::inMacroText(const char* backslash) {
 
 // ---- numbers and strings ---------------------------------------------------------------------------
 const char* Lexer::number(const char* p) {
-  if (count_ > 0 && p[-1] == '.' && offsets_[count_ - 1] + 1 == offset(p)) [[unlikely]] {
+  if (rows_.count > 0 && p[-1] == '.' && rows_.offsets[rows_.count - 1] + 1 == offset(p)) [[unlikely]] {
     // `.2e-7`: one malformed number, not a point and a number (LRM 2.6.2)
-    --count_;
+    --rows_.count;
     --p;
     const char* const end = scanNumber(p).end;
     const std::string_view text = between(p, end);
@@ -294,11 +342,6 @@ const char* Lexer::number(const char* p) {
         .label("no digit before the decimal point")
         .help("write `0" + std::string(text) + "`");
     add(TokenKind::RealLiteral, p);
-    return end;
-  }
-  // Most numbers are a few digits and nothing else.
-  if (const char* end = identEnd(p); *end != '.' && end - p <= 8 && allDigits(p, static_cast<size_t>(end - p))) {
-    add(TokenKind::IntLiteral, p);
     return end;
   }
   const NumberScan n = scanNumber(p);
@@ -357,7 +400,6 @@ const char* Lexer::string(const char* p) {
 
 // ---- operators, comments and the rest ----------------------------------------------------------------
 const char* Lexer::punctuation(const char* p) {
-  if (p[0] == '/' && p[1] == '/') return lineEnd(p);
   if (p[0] == '/' && p[1] == '*') {
     const char* const close = base_ + simd::nextOne(index_.starSlash, offset(p) + 2, offset(end_));
     if (close < end_) return close + 2;
@@ -366,19 +408,10 @@ const char* Lexer::punctuation(const char* p) {
         .help("close it with `*/`");
     return end_;
   }
-  // Maximal munch: the candidates for this first character, the longest first. The next four
-  // bytes as one word (the padding makes the read safe); a candidate matches when its bytes do.
-  auto byte = [&](size_t i) {
-    return static_cast<uint32_t>(static_cast<uint8_t>(p[i])) << (8 * i);
-  };
-  const uint32_t next = byte(0) | byte(1) | byte(2) | byte(3);
-  const uint8_t c = static_cast<uint8_t>(*p);
-  for (uint32_t i = kPunctTable.first[c], last = i + kPunctTable.count[c]; i < last; ++i)
-    if ((next & kPunctTable.mask[i]) == kPunctTable.value[i]) {
-      add(kPunctTable.kinds[i], p);
-      return p + kPunctTable.length[i];
-    }
-  return invalid(p);  // a character that only starts a longer operator
+  const uint32_t i = operatorAt(p);
+  if (i == kNone32) return invalid(p);
+  add(kPunctTable.kinds[i], p);
+  return p + kPunctTable.length[i];
 }
 
 // Reports once per run of bytes (keeps UTF-8 sequences in one diagnostic).

@@ -1,0 +1,17 @@
+//@ args: --run --verify-each
+// A branch on a constant beside one on the bias: what the bias's arm computes is not there for the statements after it,
+// unless that arm ran. (The pass that removes constant branches once let I(a) read the sine of the arm not taken: 0.)
+// V(a) = 0 takes the other arm: I(a) = sin(3) = 0.14112, d/dV(b) = cos(3) = -0.98999. V(a) = 2: the same I(a).
+//! bias V(b) = 3
+//! sweep V(a) = 0, 2
+`include "disciplines.vams"
+module constant_branch_reuse(a, b);
+  inout a, b;
+  electrical a, b;
+  real y;
+  analog begin
+    y = V(a) > 1.1 ? sin(V(b)) : (0.6 > 0.6 ? V(a) : 1.7);
+    I(b) <+ y;
+    I(a) <+ sin(V(b));
+  end
+endmodule

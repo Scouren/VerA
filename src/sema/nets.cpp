@@ -672,6 +672,15 @@ bool Analyzer::analogOnly() const {
 
 // At the end of the module: what every net has become.
 void Analyzer::finishNets() {
+  if (c_.language == Language::VerilogAMS)
+    // `output [3:0] q;` without a discipline: a vector of wires (IEEE 1364-2005 12.3.3)
+    for (PortRange& pr : portRanges_) {
+      if (pr.used) continue;
+      const auto net = std::ranges::find(m_.nets, pr.name, &HNet::name);
+      if (net == m_.nets.end()) continue;  // a vector already
+      pr.used = true;
+      busify(static_cast<uint32_t>(net - m_.nets.begin()), pr.dim);
+    }
   for (HNet& net : m_.nets) {
     if (net.isPort) checkPort(net);
     defaultDiscipline(net);

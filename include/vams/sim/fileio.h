@@ -31,7 +31,13 @@ class FileTable {
   virtual ~FileTable() { closeAll(); }
   // $fopen(name): a new mcd channel, 0 when none is free or the file cannot be opened.
   uint32_t openMcd(const std::string& name);
-  // $fopen(name, type): "r", "w", "a", "rb", "r+", ...: a file descriptor, 0 on failure.
+  // The types $fopen takes: r, w or a, then nothing, b, +, +b or b+ (Table 17-7).
+  static constexpr bool isType(std::string_view t) {
+    if (t.empty() || (t[0] != 'r' && t[0] != 'w' && t[0] != 'a')) return false;
+    const std::string_view rest = t.substr(1);
+    return rest.empty() || rest == "b" || rest == "+" || rest == "+b" || rest == "b+";
+  }
+  // $fopen(name, type): a file descriptor, 0 on failure.
   uint32_t open(const std::string& name, const std::string& type);
   // A descriptor (or a channel) for a file that opens when it is first used, or by ready(): the
   // analog half of a mixed design opens files at points that may be evaluated again. `again`, one
@@ -56,7 +62,7 @@ class FileTable {
   std::string gets(uint32_t fd, size_t max);   // up to and including a newline; "" at the end or on an error
   int64_t tell(uint32_t fd);             // -1 on an error
   virtual int seek(uint32_t fd, int64_t offset, int whence);   // 0, or -1 on an error
-  bool eof(uint32_t fd);
+  bool eof(uint32_t fd);                 // a read has met the end of the file (17.2.8)
   int error(uint32_t fd, std::string& message);   // 0 when the last operation succeeded
   size_t read(uint32_t fd, uint8_t* dst, size_t n);
   virtual std::string resolve(const std::string& name, bool forRead) const;
@@ -117,6 +123,10 @@ struct ScanItem {
   double real = 0.0;       // %e %f %g %t
   bool isReal = false;
 };
+// The number a decimal text denotes, with a sign bit and at least `width` bits: a signed target or a real gets
+// its value (17.2.4.3 %d, 17.10.2). A single x or z is that in every bit; other text that is no number is x.
+LogicVec signedDecimal(std::string_view digits, bool negative, uint32_t width);
+
 // Scans `src` by `format`. Each conversion that is not suppressed (`%*d`) appends an item;
 // `widths[i]`, when given, is the width of the i-th destination (for %u, %z and %s).
 // Returns the number of items converted, or FileTable::kEof when the input ended before

@@ -112,15 +112,18 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   l.model_size = (at + 15u) & ~15u;
   if (l.model_size == 0) l.model_size = 16;
   at = 0;
-  /* what every iterate touches; the contract's instance begins with that too (vams_dev_layout_of) */
+  /* what few evaluations touch; the contract's instance begins with that too (vams_dev_layout_of) */
+  VAMS_OSDI_AT(inst_slots, sizeof(vams_osdi_slots), 8u);
+  VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
+  /* from its middle on, what every iterate touches */
+  VAMS_OSDI_AT(inst_dev, instance_size, 8u);
   VAMS_OSDI_AT(inst_status, 4u, 4u);
   VAMS_OSDI_AT(inst_flags, 4u, 4u);
   VAMS_OSDI_AT(inst_t_eval, 8u, 8u);
   VAMS_OSDI_AT(inst_bound, 8u, 8u);
   VAMS_OSDI_AT(inst_observed, sizeof(double*), 8u);
   const int told = !(share & VAMS_DEV_NO_CTX) || (share & VAMS_DEV_SIMPARAM);
-  if (told) VAMS_OSDI_AT(inst_published, sizeof(vams_osdi_paras), 8u);
-  VAMS_OSDI_AT(inst_dev, instance_size, 8u);
+  VAMS_OSDI_AT(inst_published, told ? sizeof(vams_osdi_paras) : 0u, 8u); /* (else nobody tells it anything) */
   VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
   VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
   VAMS_OSDI_AT(inst_x, 8u * num_nodes, 8u);
@@ -133,10 +136,6 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   VAMS_OSDI_AT(inst_lim_q, num_states ? 8u * num_nodes : 0u, 8u);
   VAMS_OSDI_AT(inst_jac_q, 8u * num_react, 8u);
   VAMS_OSDI_AT(inst_react_ptr, (uint32_t)sizeof(double*) * num_react, 8u); /* (num_react: with VAMS_DEV_DENSE_REACT the entries with the part, else all) */
-  /* and what few do */
-  if (!told) VAMS_OSDI_AT(inst_published, 0u, 8u); /* nobody tells it anything */
-  VAMS_OSDI_AT(inst_slots, sizeof(vams_osdi_slots), 8u);
-  VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
 #undef VAMS_OSDI_AT
   l.inst_size = (at + 15u) & ~15u;
   return l;

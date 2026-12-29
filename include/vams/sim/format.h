@@ -97,6 +97,7 @@ struct FormatSpec {
   bool minus = false, plus = false, space = false, zero = false, hash = false;
   bool hasWidth = false, hasPrecision = false;
   uint32_t width = 0, precision = 0;
+  int givenPrecision() const { return hasPrecision ? static_cast<int>(std::min(precision, kMaxFieldWidth)) : -1; }   // as printf takes one
   // Does it take an argument? Every conversion but %m, %l and %% does (LRM 9.4.3).
   bool consumes() const { return conversion != 0 && conversion != 'm' && conversion != 'l' && conversion != '%'; }
   bool isReal() const { return conversion == 'e' || conversion == 'f' || conversion == 'g' || conversion == 'r'; }
@@ -128,7 +129,7 @@ struct ScanItem {
 std::vector<ScanItem> scanFormat(std::string_view input, std::string_view format, size_t* consumed = nullptr, std::string_view hierName = {}, bool nulIsSpace = false,
                                  bool* ended = nullptr);
 
-// "1.5m": a real in engineering notation with the scale factors of LRM 2.6.2 (%r).
-std::string formatEngineering(double value, const FormatSpec* spec = nullptr);
+// "1.5m": a real in engineering notation with the scale factors of LRM 2.6.2 (%r). `precision` is that of %g; -1: none given.
+std::string formatEngineering(double value, int precision = -1);
 
 }  // namespace vams

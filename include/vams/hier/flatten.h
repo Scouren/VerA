@@ -117,6 +117,9 @@ void flatten(Compilation& c);
 // module's parameter defaults (flatten() applies them itself; this, for a module alone,
 // whose array dimensions may depend on them).
 void applyTestbenchOverrides(Compilation& c);
+// c.benchParams: the parameters the testbench of this run gives a value. Before the hierarchy is
+// elaborated, whose generate conditions may ask for it with $param_given (LRM 9.19).
+void collectBenchParams(Compilation& c);
 
 void applyTokenPatches(const std::vector<TokenPatch>& patches, TokenValues& values);
 

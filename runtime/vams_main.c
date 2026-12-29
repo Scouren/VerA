@@ -376,8 +376,13 @@ int main(int argc, char** argv) {
     else if (strcmp(arg, "--threads") == 0 && a + 1 < argc) threads = strtol(argv[++a], NULL, 10);
     else if (eq) {
       size_t len = (size_t)(eq - arg);
-      double value = strtod(eq + 1, NULL);
+      char* end = NULL;
+      double value = strtod(eq + 1, &end);
       int found = 0;
+      if (end == eq + 1 || *end) {
+        fprintf(stderr, "%s: `%s`: expected name=number\n", argv[0], arg);
+        return 2;
+      }
       for (uint32_t i = 0; i < nodes; ++i) {
         const char* name = i < nets ? m->net_names[i] : m->node_names[i];
         if (strlen(name) == len && strncmp(name, arg, len) == 0) V[i] = value, found = 1;

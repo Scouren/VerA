@@ -8,6 +8,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -33,6 +34,10 @@ inline void histReserve(vams_op_state* s, uint32_t n) {
   const HistMarks m = histMarks(s);
   const uint32_t cap = std::max<uint32_t>(n, s->hist_cap ? s->hist_cap * 2 : 8);
   s->hist = static_cast<double*>(std::realloc(s->hist, cap * sizeof(double) + sizeof m));
+  if (!s->hist) {   // an operator without its history has no value, and no way to say so
+    std::fputs("out of memory for the history of an analog operator\n", stderr);
+    std::abort();
+  }
   s->hist_cap = cap;
   histMark(s, m);
 }

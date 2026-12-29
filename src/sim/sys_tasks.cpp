@@ -100,7 +100,9 @@ std::string displayName(uint32_t what, bool file) {
 std::string where(const vams_ctx* ctx) { return ctx->reportAt.empty() ? std::string() : " (at " + ctx->reportAt + ")"; }
 
 // ---- files ---------------------------------------------------------------------------------------
-size_t put(std::string& bytes, size_t pos, std::string_view text) {   // the position after it
+// The position after it. A write behind the end leaves a gap of zeros (LRM 9.5.5, C's fseek).
+size_t put(std::string& bytes, size_t pos, std::string_view text) {
+  if (pos > bytes.size() && !text.empty()) bytes.resize(pos, '\0');
   pos = std::min(pos, bytes.size());
   bytes.replace(pos, std::min(text.size(), bytes.size() - pos), text);
   return pos + text.size();
@@ -692,8 +694,8 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   vams_files::Open o;
   o.path = path;
   bool plus = mode.find('+') != std::string_view::npos;
-  char kind = mode.empty() ? 'x' : mode[0];
-  if (kind != 'r' && kind != 'w' && kind != 'a') return 0.0;
+  if (!vams::sim::FileTable::isType(mode)) return 0.0;
+  char kind = mode[0];
   // A "w" of a file the run has emptied before appends, unless this evaluation emptied it
   // (a second "w" in one evaluation empties it again).
   const bool again = kind == 'w' && std::ranges::contains(ctx->truncatedInRun, path) && !std::ranges::contains(ctx->files.truncated, path);
@@ -882,7 +884,7 @@ int32_t intArg(const vams_arg* args, uint32_t nargs, uint32_t k) {
   double x = number(args, nargs, k, 0.0);
   if (!(x >= -2147483648.0)) return INT32_MIN;
   if (!(x <= 2147483647.0)) return INT32_MAX;
-  return static_cast<int32_t>(std::nearbyint(x));
+  return static_cast<int32_t>(std::round(x));   // half away from zero (LRM 4.2.1.1)
 }
 }  // namespace
 

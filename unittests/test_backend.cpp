@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -212,6 +213,29 @@ TEST(an_executable_does_not_embed_the_timing_report) {
   std::string plain = bytes({}), timed = bytes({"--time", "--stats"});
   CHECK(!plain.empty());
   CHECK(plain == timed);
+  fs::remove_all(dir);
+}
+
+TEST(a_program_refuses_a_parameter_that_is_no_number) {
+  // As `vamsc --run --param`: `1k` is not 1 and `abc` is not 0.
+  namespace fs = std::filesystem;
+  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-param-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const std::string bench = "//! bias V(a) = 1\n";
+  for (const std::string& head : {bench, std::string()}) {   // the testbench's program, and the one that evaluates a point
+    const std::string src = (dir / "p.va").string(), exe = (dir / "p").string();
+    std::ofstream(src) << head << kPrelude << "module p(a);\n  inout a;\n  electrical a;\n  parameter real r = 2;\n  analog I(a) <+ V(a)/r;\nendmodule\n";
+    std::string out, err;
+    const std::vector<std::string> args{"--emit=exe", "-O0", "-o", exe, src};
+    CHECK_EQ(runCompiler(parseArgs(args).value(), out, err), 0);
+    auto status = [&](const std::string& value) {
+      const int raw = std::system((exe + (head.empty() ? " r=" : " --param r=") + value + " >/dev/null 2>&1").c_str());
+      return WIFEXITED(raw) ? WEXITSTATUS(raw) : -1;
+    };
+    CHECK_EQ(status("4"), 0);
+    CHECK_EQ(status("1e3"), 0);
+    for (const char* wrong : {"1k", "abc", "", "4x"}) CHECK(status(wrong) > 0);
+  }
   fs::remove_all(dir);
 }
 

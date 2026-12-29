@@ -340,6 +340,13 @@ struct Lowering {
   std::optional<LiveInLoops> carried;   // of a module with a loop: what goes from turn to turn
   unsigned loopDepth = 0;
   unsigned inlineDepth = 0;
+  // What one call of the source may take with the calls it makes. Both bounds are needed: calls
+  // with constant arguments fold to no instruction at all, and still take their time and space.
+  static constexpr size_t kMostInlined = size_t(1) << 22;   // instructions
+  static constexpr size_t kMostCalls = size_t(1) << 18;
+  size_t callStart = 0;   // where that call began
+  size_t callsInlined = 0;
+  bool callTooLarge = false;
 
   // What the loops of statement `s` assign (`inLoop`: the statement is in one).
   void loopAssignments(HStmtId s, bool inLoop, VarSet& into) {
@@ -572,6 +579,16 @@ struct Lowering {
     const HFunction& f = h.functions[h.a(call)];
     uint32_t origin = h.nodeOf(call).v;
     if (inlineDepth > 64) return unimplemented(h.nodeOf(call), "a chain of more than 64 nested analog function calls");
+    // Functions that call others twice double at every level: 25 of them make 2^25 copies of the last one.
+    if (callTooLarge) return b.zero();
+    if (inlineDepth == 0) {
+      callStart = out.body.insts.size();
+      callsInlined = 0;
+    }
+    if (++callsInlined > kMostCalls || out.body.insts.size() - callStart > kMostInlined) {
+      callTooLarge = true;
+      return unimplemented(h.nodeOf(call), "a function call that makes more than 262,144 calls or takes more than 4,194,304 operations, all told");
+    }
     uint32_t x = h.b(call);
     // Arguments are evaluated in the caller's frame, before the callee's storage exists.
     // The call has one actual per cell of each formal (an array formal: one per element).

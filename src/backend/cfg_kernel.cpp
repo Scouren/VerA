@@ -6611,7 +6611,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   plan.likely.assign(m.body.insts.size(), 0);
   const char* patterns = std::getenv("VAMSC_CARD_PATTERN");   // measurement switch: 0: every entry at every evaluation; 1: also in small models
   const bool everyPattern = patterns && patterns[0] == '1';
-  if (plan.count != 0 && weights && (bodySize(m) > kLongModel || everyPattern)) {
+  if (plan.count != 0 && weights && (bodySize(m) > kLongModel || everyPattern || (osdi && !batch && out.table.entries.size() > 8))) {
     defaultCard(m, plan);
     if (osdi && !batch) usualCells(m, plan);
     plan.wantsNarrow = osdi && !batch && split && packs != 0 && !x.target.gpu && !(patterns && patterns[0] == '0');

@@ -131,8 +131,7 @@ void real(const FormatArg& a, const FormatSpec& s, std::string& out) {
   spec += "*.*";
   spec += s.upper ? static_cast<char>(s.conversion - 'a' + 'A') : s.conversion;
   int width = s.hasWidth ? static_cast<int>(std::min<uint32_t>(s.width, 1u << 20)) : 0;
-  int precision = s.hasPrecision ? static_cast<int>(std::min<uint32_t>(s.precision, 1u << 20)) : -1;
-  appendPrintf(out, spec.c_str(), width, precision, realOf(a));
+  appendPrintf(out, spec.c_str(), width, s.givenPrecision(), realOf(a));
 }
 
 void text(std::string_view body, const FormatSpec& s, std::string& out) {
@@ -194,7 +193,7 @@ void convert(const FormatSpec& s, const FormatArg& a, size_t argIndex, const For
     case 'e':
     case 'f':
     case 'g': real(a, s, out); return;
-    case 'r': text(formatEngineering(realOf(a), &s), s, out); return;
+    case 'r': pad(out, formatEngineering(realOf(a), s.givenPrecision()), s); return;
     default: return;
   }
 }
@@ -349,6 +348,31 @@ std::string unescapeString(std::string_view s) {
   return out;
 }
 
+// How much of the front of `s` is a number as %f, %e and %g read it (17.2.4.3): sign, digits with a point,
+// exponent. (strtod would take `inf`, `nan` and hexadecimal numbers, too.)
+static size_t decimalNumber(std::string_view s) {
+  size_t at = 0;
+  auto digits = [&] {
+    const size_t from = at;
+    while (at < s.size() && isDigit(s[at])) ++at;
+    return at - from;
+  };
+  auto sign = [&] {
+    if (at < s.size() && (s[at] == '+' || s[at] == '-')) ++at;
+  };
+  sign();
+  size_t mantissa = digits();
+  if (at < s.size() && s[at] == '.') ++at, mantissa += digits();
+  if (mantissa == 0) return 0;
+  const size_t end = at;
+  if (at < s.size() && (s[at] == 'e' || s[at] == 'E')) {
+    ++at;
+    sign();
+    if (digits() > 0) return at;
+  }
+  return end;
+}
+
 std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t* consumed, std::string_view hierName, bool nulIsSpace, bool* ended) {
   std::vector<ScanItem> items;
   size_t at = 0;
@@ -417,16 +441,14 @@ std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t
           return done();
         }
         item.kind = ScanItem::Integer;
-        item.i = negative ? -static_cast<int64_t>(v) : static_cast<int64_t>(v);
+        item.i = static_cast<int32_t>(static_cast<uint32_t>(negative ? 0 - v : v));   // an `integer` has 32 bits (LRM 3.2)
         break;
       }
       case 'f': case 'e': case 'g': case 'r': {
-        std::string text(in.substr(at, limit - at));
-        char* end = nullptr;
-        double v = std::strtod(text.c_str(), &end);
-        size_t used = static_cast<size_t>(end - text.c_str());
-        if (used == 0) return done();
-        at += used;
+        const std::string text(in.substr(at, decimalNumber(in.substr(at, limit - at))));
+        if (text.empty()) return done();
+        double v = std::strtod(text.c_str(), nullptr);
+        at += text.size();
         if (conv == 'r' && at < limit) {   // a scale factor of LRM 2.6.2
           static const struct {
             char letter;
@@ -465,31 +487,29 @@ std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t
   return items;
 }
 
-std::string formatEngineering(double value, const FormatSpec* spec) {
-  static const struct {
-    int exponent;
+std::string formatEngineering(double value, int precision) {
+  static constexpr struct {
+    double unit;
     const char* symbol;
-  } kScale[] = {{12, "T"}, {9, "G"}, {6, "M"}, {3, "K"}, {0, ""}, {-3, "m"}, {-6, "u"}, {-9, "n"}, {-12, "p"}, {-15, "f"}, {-18, "a"}};
+  } kScale[] = {{1e12, "T"}, {1e9, "G"}, {1e6, "M"}, {1e3, "K"}, {1.0, ""}, {1e-3, "m"}, {1e-6, "u"}, {1e-9, "n"}, {1e-12, "p"}, {1e-15, "f"}, {1e-18, "a"}};
+  constexpr size_t kLast = std::size(kScale) - 1;
   std::string out;
-  int precision = spec && spec->hasPrecision ? static_cast<int>(std::min<uint32_t>(spec->precision, 1u << 20)) : -1;
-  if (value == 0.0 || !std::isfinite(value)) {
+  const double magnitude = std::fabs(value);
+  if (!(magnitude >= 1e-21 && magnitude < 1e15)) {   // zero, no number, or outside the table: plain notation
     appendPrintf(out, "%.*g", precision, value);
     return out;
   }
-  double magnitude = std::fabs(value);
-  for (const auto& s : kScale) {
-    double unit = std::pow(10.0, s.exponent);
-    // The largest scale factor that leaves a mantissa of at least 1 (the smallest one otherwise).
-    if (magnitude >= unit * (1.0 - 1e-12) || s.exponent == -18) {
-      if (magnitude >= 1e15 || magnitude < 1e-21) break;   // outside the table: plain notation
-      double mantissa = value / unit;
-      appendPrintf(out, "%.*g", precision, mantissa);
-      out += s.symbol;
-      return out;
-    }
+  // The largest scale factor that leaves a mantissa of at least 1 (the smallest one otherwise).
+  size_t at = 0;
+  while (at < kLast && magnitude < kScale[at].unit * (1.0 - 1e-12)) ++at;
+  for (;; --at) {
+    const double mantissa = value / kScale[at].unit, size = std::fabs(mantissa);
+    const int whole = size >= 100.0 ? 3 : size >= 10.0 ? 2 : 1;   // digits before the point: %g would write fewer with an exponent
+    out.clear();
+    appendPrintf(out, "%.*g", precision < 0 ? precision : std::max(precision, whole), mantissa);
+    if (at == 0 || std::fabs(std::strtod(out.c_str(), nullptr)) < 1000.0) break;   // else it was rounded up to the next factor
   }
-  appendPrintf(out, "%.*g", precision, value);
-  return out;
+  return out + kScale[at].symbol;
 }
 
 }  // namespace vams

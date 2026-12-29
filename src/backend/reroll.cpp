@@ -25,6 +25,23 @@ bool isLeafOp(AOp op) { return op == AOp::Const || op == AOp::Param || op == AOp
 enum CardKind : uint32_t { CardValue = 0, CardIn = 1, CardGiven = 2, CardMemory = 3 };   // CardMemory: no parameter, a variable in memory (RollInput)
 constexpr uint32_t kCardKindShift = 30;
 
+// The branch flow a contribution goes to the equation of, or kNone32.
+struct FlowOf {
+  uint32_t nets, flows;
+  mutable PairTable pairs;   // (its find() is not const)
+  std::vector<uint32_t> ofPair;
+  explicit FlowOf(const RollInput& in) : nets(in.nets), flows(static_cast<uint32_t>(in.flows.size())), pairs(flows) {
+    for (uint32_t k = 0; k < flows; ++k)
+      if (in.beside.empty() || !in.beside[k])
+        if (pairs.add(in.flows[k].pos, in.flows[k].neg) == ofPair.size()) ofPair.push_back(k);
+  }
+  uint32_t operator()(const ir::Inst& in) const {
+    if (in.a != kNone32 && in.a - nets < flows) return in.a - nets;
+    const uint32_t p = ofPair.empty() ? PairTable::kNone : pairs.find(in.a, in.b);
+    return p == PairTable::kNone ? kNone32 : ofPair[p];
+  }
+};
+
 // ---- components ------------------------------------------------------------------------------
 struct Sets {   // union-find; the smallest member names the set
   std::vector<uint32_t> up;
@@ -61,11 +78,13 @@ class Canon {
   // What an instruction's word says besides its op and type.
   enum : uint32_t { kConst = 0x10000, kCard = 0x20000, kEffect = 0x40000, kOnBranch = 0x80000, kFlow = 0x1000000, kStore = 0x2000000, kAnyReal = 0xffffffffu };
   uint32_t contribs = 0;
+  bool parallel = false;   // two of its flows lie side by side: the class could not tell them apart
   // The effects of one component, in the order of the body; `slot`: RollPlan::slot.
   // An id past the body is a branch flow; `flowOf`: see classify().
   template <class FlowOf>
   void effects(std::span<const uint32_t> ids, std::span<const AmirModule::FlowBranch> branches, const FlowOf& flowOf, std::vector<uint32_t>& slot, std::vector<uint32_t>& flowSlot) {
     contribs = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> between;
     for (uint32_t id : ids) {
       if (id >= body.insts.size()) {
         const uint32_t k = id - static_cast<uint32_t>(body.insts.size());
@@ -74,17 +93,19 @@ class Canon {
         words.push_back(netSlot(branches[k].neg));
         flowSlot[k] = static_cast<uint32_t>(flows.size());
         flows.push_back(k);
+        between.push_back(std::minmax({branches[k].pos, branches[k].neg}));
         continue;
       }
       const ir::Inst& in = body.insts[id];
       const AOp op = static_cast<AOp>(in.op);
       const uint32_t v = op == AOp::ParamSet || op == AOp::ParamCheck ? in.b : in.c;
       value(v);
-      if (op == AOp::ContribPotential || flowOf(in) != kNone32) {   // to a branch whose flow is an unknown
+      if (const uint32_t k = flowOf(in); k != kNone32) {   // to a branch whose flow is an unknown
+        const bool same = in.a == branches[k].pos || in.a == branches[k].neg;   // else RollInput::beside
         words.push_back(in.op | kEffect | kOnBranch);
         words.push_back(operand(v));
-        words.push_back(netSlot(in.a));
-        words.push_back(netSlot(in.b));
+        words.push_back(netSlot(same ? in.a : branches[k].pos));
+        words.push_back(netSlot(same ? in.b : branches[k].neg));
         continue;
       }
       if (op == AOp::ContribFlow && in.a != kNone32 && in.a >= storeNet_) {
@@ -99,6 +120,8 @@ class Canon {
       words.push_back(operand(v));
       slot[id] = contribs++;
     }
+    std::ranges::sort(between);
+    parallel = std::ranges::adjacent_find(between) != between.end();
   }
   // The operand as the class names it (after value()).
   enum Tag : uint32_t { Local = 0, ConstSlot = 1, CardSlot = 2, Sys = 3 };
@@ -326,6 +349,7 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
     canon.start();
     const std::span<const uint32_t> own = effects.subspan(first[c], first[c + 1] - first[c]);
     canon.effects(own, branches, flowOf, plan.slot, plan.flowSlot);
+    if (canon.parallel) return false;
     work += canon.order.size();
     if (work > n * 2 && !always) return false;   // too much would be computed more than once
     std::vector<uint32_t>& same = byHash[hashBytes(canon.words.data(), canon.words.size() * 4)];
@@ -379,15 +403,7 @@ std::optional<RollPlan> planRoll(const RollInput& input, bool always) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), F = static_cast<uint32_t>(input.flows.size());
   if (body.blocks.size() != 1) return std::nullopt;
-  PairTable pairs(F);
-  std::vector<uint32_t> flowOfPair;
-  for (uint32_t k = 0; k < F; ++k)
-    if (pairs.add(input.flows[k].pos, input.flows[k].neg) == flowOfPair.size()) flowOfPair.push_back(k);
-    else return std::nullopt;
-  auto flowOf = [&](const ir::Inst& in) {
-    const uint32_t p = F ? pairs.find(in.a, in.b) : PairTable::kNone;
-    return p == PairTable::kNone ? kNone32 : flowOfPair[p];
-  };
+  const FlowOf flowOf(input);
   // What depends on an unknown ties the contributions that use it together; what does not
   // (parameters, temperature, time, constants) is computed for each component again, as is
   // the difference of two potentials. Contributions to a branch whose flow is an unknown make
@@ -1001,13 +1017,11 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
   // the kind of the last contribution. They all run at every evaluation.
   std::vector<uint8_t> modes(input.flows.size(), 0);
   if (!modes.empty()) {
-    std::unordered_map<uint64_t, uint32_t> flowAt;
-    auto key = [](uint32_t p, uint32_t q) { return uint64_t(std::min(p, q)) << 32 | std::max(p, q); };
-    for (uint32_t f = 0; f < modes.size(); ++f) flowAt[key(input.flows[f].pos, input.flows[f].neg)] = f;
+    const FlowOf flowOf(input);
     for (const ir::Inst& in : m.body.insts)
       if (static_cast<AOp>(in.op) == AOp::ContribFlow || static_cast<AOp>(in.op) == AOp::ContribPotential)
-        if (auto it = flowAt.find(key(in.a, in.b)); it != flowAt.end()) {
-          uint8_t& mode = modes[it->second];   // 4: a constant 0 V and nothing else
+        if (const uint32_t f = flowOf(in); f != kNone32) {
+          uint8_t& mode = modes[f];   // 4: a constant 0 V and nothing else
           const ir::Inst& v = m.body.insts[in.c];
           const bool nought = static_cast<AOp>(v.op) == AOp::Const && m.consts[v.a] == 0.0;
           mode = static_cast<AOp>(in.op) != AOp::ContribPotential ? 1 : nought && (mode < 2 || mode == 4) ? 4 : 2;

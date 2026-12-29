@@ -17,7 +17,8 @@ struct Site {
     vams_step step{};
     step.abstime = t, step.dt = dt, step.analysis = dt > 0.0 ? VAMS_ANALYSIS_TRAN : VAMS_ANALYSIS_DC;
     std::vector<double> partials(args.size());
-    const double v = vams_op_absdelay(&step, &acc, &next, args.data(), static_cast<uint32_t>(args.size()), partials.data());
+    const double v =
+        vams_op_absdelay(&step, &acc, &next, args.data(), static_cast<uint32_t>(args.size()), partials.data());
     vams_op_state_copy(&acc, &next);
     return v;
   }
@@ -30,16 +31,17 @@ TEST(a_delay_starts_from_the_last_static_iterate) {
   Site s;
   for (double x : {1.0, 2.0, 5.0}) CHECK_EQ(s.at(0.0, 0.0, {x, 2.0}), x);
   CHECK_EQ(s.acc.hist_len, 2u);
-  CHECK_EQ(s.at(1.0, 1.0, {7.0, 2.0}), 5.0);   // 2 s back: before the start, its value
+  CHECK_EQ(s.at(1.0, 1.0, {7.0, 2.0}), 5.0);  // 2 s back: before the start, its value
   CHECK_EQ(s.at(2.0, 1.0, {9.0, 2.0}), 5.0);
   CHECK_EQ(s.at(3.0, 1.0, {9.0, 2.0}), 7.0);
-  CHECK_EQ(s.at(3.0, 0.0, {4.0, 2.0}), 4.0);   // the same time again, as a static point: it takes the place, the past stays
+  // the same time again, as a static point: it takes the place, the past stays
+  CHECK_EQ(s.at(3.0, 0.0, {4.0, 2.0}), 4.0);
   CHECK_EQ(s.at(4.0, 1.0, {0.0, 2.0}), 9.0);
 }
 
 // What no delay reaches any more is dropped, and the values are those of the whole history.
 TEST(a_delay_keeps_only_the_history_it_can_reach) {
-  for (bool bounded : {false, true}) {   // the delay fixed at its first value; varying below maxdelay
+  for (bool bounded : {false, true}) {  // the delay fixed at its first value; varying below maxdelay
     Site s;
     std::vector<double> times, values;
     double t = 0.0;
@@ -52,7 +54,7 @@ TEST(a_delay_keeps_only_the_history_it_can_reach) {
       const double got = s.at(t, dt, bounded ? std::vector<double>{x, td, 0.9} : std::vector<double>{x, td});
       times.push_back(t), values.push_back(x);
       double want = x;
-      if (k > 0) {   // over everything there was, as the operator interpolates
+      if (k > 0) {  // over everything there was, as the operator interpolates
         const double tq = t - td;
         want = values[0];
         for (size_t i = 1; tq > times[0] && i < times.size(); ++i) {
@@ -65,8 +67,32 @@ TEST(a_delay_keeps_only_the_history_it_can_reach) {
       longest = std::max(longest, s.acc.hist_len);
     }
     if (wrong) ut::fail(__FILE__, __LINE__, std::format("{} of 5000 delayed values differ", wrong));
-    CHECK(longest < 200);   // at most 0.9 s of steps of 10 to 70 ms, two numbers each
+    CHECK(longest < 200);  // at most 0.9 s of steps of 10 to 70 ms, two numbers each
   }
+}
+
+// A ramp that is over leaves the history, or a clock's 10^5 edges would be copied at every evaluation.
+TEST(a_transition_keeps_only_the_ramps_ahead) {
+  vams_op_state acc{}, next{};
+  uint32_t longest = 0;
+  for (int k = 0; k <= 4000; ++k) {  // a clock of period 2 on a grid of 0.25, delayed by 2.5, edges of 0.5
+    vams_step step{};
+    step.abstime = 0.25 * k, step.dt = k ? 0.25 : 0.0, step.analysis = k ? VAMS_ANALYSIS_TRAN : VAMS_ANALYSIS_DC;
+    const double args[] = {k % 8 >= 4 ? 1.0 : 0.0, 2.5, 0.5, 0.5};
+    const double got = vams_op_transition(&step, &acc, &next, args, 4, nullptr);
+    const int phase = k < 10 ? 0 : (k - 10) % 8;  // of the delayed clock
+    CHECK_EQ(got, k < 14       ? 0.0
+                  : phase == 0 ? 1.0
+                  : phase == 1 ? 0.5
+                  : phase < 4  ? 0.0
+                  : phase == 4 ? 0.0
+                  : phase == 5 ? 0.5
+                               : 1.0);
+    vams_op_state_copy(&acc, &next);
+    longest = std::max(longest, acc.hist_len);
+  }
+  CHECK(longest <= 12);
+  vams_op_state_free(&acc), vams_op_state_free(&next);
 }
 
 // A site shares the accepted history between its states (vams/sim/op_state.h). It answers as one
@@ -92,10 +118,11 @@ TEST(a_shared_delay_history_is_the_copied_one) {
         if (what == 0) vams_op_state_copy(&aside, &next);
         if (what == 1) vams_op_state_copy(&next, &aside);
         vams_op_state_free(&plain);
-        CHECK_EQ(vams_op_absdelay(&step, &acc, &next, args, 2, p), vams_op_absdelay(&step, &plainAcc, &plain, args, 2, q));
+        CHECK_EQ(vams_op_absdelay(&step, &acc, &next, args, 2, p),
+                 vams_op_absdelay(&step, &plainAcc, &plain, args, 2, q));
         CHECK_EQ(p[0], q[0]);
       }
-      if (gen() % 5 == 0) {   // rejected
+      if (gen() % 5 == 0) {  // rejected
         vams_op_state_free(&plain);
         continue;
       }
@@ -105,7 +132,8 @@ TEST(a_shared_delay_history_is_the_copied_one) {
       t = at;
       CHECK_EQ(acc.hist_len, plainAcc.hist_len);
       bool same = true;
-      for (uint32_t k = 0; k < acc.hist_len && k < plainAcc.hist_len; ++k) same = same && acc.hist[k] == plainAcc.hist[k];
+      for (uint32_t k = 0; k < acc.hist_len && k < plainAcc.hist_len; ++k)
+        same = same && acc.hist[k] == plainAcc.hist[k];
       CHECK(same);
     }
     for (vams_op_state* s : {&acc, &next, &aside, &plainAcc}) vams_op_state_free(s);

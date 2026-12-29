@@ -21,7 +21,7 @@ struct Marks {
 }  // namespace
 
 TEST(pool_does_every_chunk_once) {
-  for (double work : {0.0, 1e4, 1e6})   // the caller alone, helpers that are awake, helpers that are woken
+  for (double work : {0.0, 1e4, 1e6})  // the caller alone, helpers that are awake, helpers that are woken
     for (unsigned threads : {1u, 2u, 5u})
       for (uint64_t chunks : {0u, 1u, 3u, 64u}) {
         Marks m(chunks);
@@ -43,13 +43,16 @@ TEST(pool_is_shared_without_waiting) {
           Marks& outer;
           std::atomic<int>& bad;
         } job{outer, bad};
-        vams_pool_run(3, 8, 1e6, [](void* p, uint64_t chunk) {
-          auto& j = *static_cast<Nested*>(p);
-          Marks inner(4);
-          vams_pool_run(3, 4, 1e6, Marks::one, &inner);
-          if (!inner.each(1)) ++j.bad;
-          Marks::one(&j.outer, chunk);
-        }, &job);
+        vams_pool_run(
+            3, 8, 1e6,
+            [](void* p, uint64_t chunk) {
+              auto& j = *static_cast<Nested*>(p);
+              Marks inner(4);
+              vams_pool_run(3, 4, 1e6, Marks::one, &inner);
+              if (!inner.each(1)) ++j.bad;
+              Marks::one(&j.outer, chunk);
+            },
+            &job);
         if (!outer.each(1)) ++bad;
       }
     });

@@ -28,11 +28,12 @@
 namespace vams {
 
 struct RunOptions {
-  std::vector<std::pair<std::string, double>> params;   // --param NAME=VALUE: wins over `//! param`
-  std::string tolerance;                                // --tolerance=OPERANDS: wins over `//! tolerance` (step_control.h)
-  std::string title;                                    // heads the transcript (`=== title ===`): the file stem
-  RunObserver* observer = nullptr;                      // sees the run as it happens (the VPI, src/vpi/analog_host.cpp)
-  double timeUnit = 1.0, timePrecision = 1.0;           // the module's `timescale, in seconds ($simparam, LRM 9.15)
+  std::vector<std::pair<std::string, double>> params;  // --param NAME=VALUE: wins over `//! param`
+  // --tolerance=OPERANDS: wins over `//! tolerance` (step_control.h)
+  std::string tolerance;
+  std::string title;                           // heads the transcript (`=== title ===`): the file stem
+  RunObserver* observer = nullptr;             // sees the run as it happens (the VPI, src/vpi/analog_host.cpp)
+  double timeUnit = 1.0, timePrecision = 1.0;  // the module's `timescale, in seconds ($simparam, LRM 9.15)
 };
 
 // Exit status of a run.
@@ -50,7 +51,7 @@ int runUnsupported(std::string& err, const std::string& what);
 
 // The shortest decimal form that reads back as `v` (what a report names a time or a swept value with).
 std::string formatShortest(double v);
-std::string sci(double v);   // six decimals and a bare exponent: 1.000000e0, -1.000000e-3
+std::string sci(double v);  // six decimals and a bare exponent: 1.000000e0, -1.000000e-3
 // "t = 1e-09", what a report names in a transient (DevicePoint::reportAt), without the heap.
 struct TimeText {
   char text[36];

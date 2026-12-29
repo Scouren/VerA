@@ -964,7 +964,12 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
       models.push_back(LLVMAddGlobal(x.mod, x.i8, ("vams_model_" + top + s.suffix).c_str()));
       others.push_back(x.privateConstant(self(self, &s), ".structure"));
     }
-    std::array<LLVMValueRef, 32> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
+    LLVMValueRef cells = null;
+    if (tb->abstol.size() >= kPointCells) {
+      cells = LLVMAddGlobal(x.mod, x.i32, (top + tb->suffix + "_point_cells").c_str());
+      LLVMSetVisibility(cells, LLVMHiddenVisibility);
+    }
+    std::array<LLVMValueRef, 33> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
                                    tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, x.ci32(tb->cards.size()), x.ci32(static_cast<uint32_t>(tb->structures.size())),
                                    table(x.i32, counts, ".card_settings"), table(x.ptr, names, ".card_names"), table(x.f64, values, ".card_setting_values"),
                                    table(x.f64, cardValues, ".card_values"), run, mixed, x.ci32(static_cast<uint32_t>(aliasNames.size())), x.ci32(static_cast<uint32_t>(tb->given.size())),
@@ -972,7 +977,7 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
                                    table(x.f64, nodesets, ".nodeset"), LLVMConstReal(x.f64, tb->timeUnit), LLVMConstReal(x.f64, tb->timePrecision),
                                    table(x.ptr, givenNames, ".given_names"), table(x.f64, givenValues, ".given_values"), table(x.ptr, models, ".structure_models"),
                                    table(x.ptr, others, ".structures"), x.ci32(static_cast<uint32_t>(tb->set.size())), x.ci32(0),
-                                   x.ci32(static_cast<uint32_t>(tb->charges.size())), x.ci32(0), table(x.i32, chargeSites, ".charge_sites"), table(x.f64, chargeAbstol, ".charge_abstol")};
+                                   x.ci32(static_cast<uint32_t>(tb->charges.size())), x.ci32(0), table(x.i32, chargeSites, ".charge_sites"), table(x.f64, chargeAbstol, ".charge_abstol"), cells};
     return LLVMConstStructInContext(x.c, v.data(), static_cast<unsigned>(v.size()), 0);
   };
   if (topModel && tb) exported(testbench(testbench, tb), "vams_top_testbench");

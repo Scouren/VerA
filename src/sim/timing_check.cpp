@@ -5,7 +5,9 @@
 namespace vams::sim {
 
 EdgeSet edgeDescriptor(char v, char w) {
-  auto idx = [](char c) { return c == '0' ? 0 : c == '1' ? 1 : (c == 'x' || c == 'X' || c == 'z' || c == 'Z') ? 2 : -1; };
+  auto idx = [](char c) {
+    return c == '0' ? 0 : c == '1' ? 1 : (c == 'x' || c == 'X' || c == 'z' || c == 'Z') ? 2 : -1;
+  };
   int a = idx(v), b = idx(w);
   if (a < 0 || b < 0 || a == b) return 0;
   return static_cast<EdgeSet>(1u << (a * 3 + b));
@@ -79,20 +81,20 @@ bool TimingCheck::refEvent(uint64_t t) {
   using K = TimingCheckKind;
   bool v = false;
   switch (spec_.kind) {
-    case K::Setup:     // data is the stamp: (T - limit, T)
+    case K::Setup:  // data is the stamp: (T - limit, T)
     case K::Removal:
       if (spec_.limit > 0) {
         prune(datas_, t, spec_.limit);
         for (uint64_t s : datas_) v = v || (s + spec_.limit > t && s < t);
       }
       break;
-    case K::Hold:      // the reference is the stamp; a data event at the same time already passed: violation
+    case K::Hold:  // the reference is the stamp; a data event at the same time already passed: violation
     case K::Recovery:
       if (spec_.limit > 0 && haveData_ && lastData_ == t) v = true;
       refs_.push_back(t);
       prune(refs_, t, spec_.limit);
       break;
-    case K::Setuphold:   // setup (T - tSU, T]; simultaneous data when only the hold limit is set
+    case K::Setuphold:  // setup (T - tSU, T]; simultaneous data when only the hold limit is set
     case K::Recrem: {
       uint64_t first = spec_.kind == K::Setuphold ? spec_.limit : spec_.limit2;   // setup or removal
       uint64_t second = spec_.kind == K::Setuphold ? spec_.limit2 : spec_.limit;  // hold or recovery
@@ -106,8 +108,7 @@ bool TimingCheck::refEvent(uint64_t t) {
       prune(refs_, t, second);
       break;
     }
-    case K::Skew:
-      break;
+    case K::Skew: break;
     case K::Timeskew:
       active_ = true;
       refFirst_ = true;
@@ -115,7 +116,7 @@ bool TimingCheck::refEvent(uint64_t t) {
       timer_ = spec_.eventBased ? kNever : t + spec_.limit;
       break;
     case K::Fullskew:
-      if (active_ && !refFirst_) {   // the data event came first: this reference checks it
+      if (active_ && !refFirst_) {  // the data event came first: this reference checks it
         if (t - stamp_ > spec_.limit2) v = true;
         if (!spec_.remainActive || !v) active_ = false, timer_ = kNever;
         if (!active_) break;
@@ -125,11 +126,10 @@ bool TimingCheck::refEvent(uint64_t t) {
       stamp_ = t;
       timer_ = spec_.eventBased ? kNever : t + spec_.limit;
       break;
-    case K::Period:   // the same edge is stamp and check (Table 15-11)
+    case K::Period:  // the same edge is stamp and check (Table 15-11)
       if (haveRef_ && t - lastRef_ < spec_.limit) v = true;
       break;
-    default:
-      break;
+    default: break;
   }
   haveRef_ = true;
   lastRef_ = t;
@@ -145,7 +145,7 @@ bool TimingCheck::dataEvent(uint64_t t) {
       datas_.push_back(t);
       prune(datas_, t, spec_.limit);
       break;
-    case K::Hold:      // [s, s + limit)
+    case K::Hold:  // [s, s + limit)
     case K::Recovery:
       if (spec_.limit > 0) {
         prune(refs_, t, spec_.limit);
@@ -160,22 +160,22 @@ bool TimingCheck::dataEvent(uint64_t t) {
         prune(refs_, t, second);
         for (uint64_t s : refs_) v = v || ((spec_.openAtReference ? s < t : s <= t) && t < s + second);
       } else if (first > 0 && haveRef_ && lastRef_ == t && !spec_.openAtReference) {
-        v = true;   // simultaneous, the data event second
+        v = true;  // simultaneous, the data event second
       }
       datas_.push_back(t);
       prune(datas_, t, first);
       break;
     }
-    case K::Skew:   // every data event more than `limit` after the last reference (15.3.1)
+    case K::Skew:  // every data event more than `limit` after the last reference (15.3.1)
       if (haveRef_ && t - lastRef_ > spec_.limit) v = true;
       break;
     case K::Timeskew:
       if (!active_) break;
       if (t - stamp_ > spec_.limit) {
-        v = spec_.eventBased || timer_ == kNever;   // timer-based: reported when the timer ran out
+        v = spec_.eventBased || timer_ == kNever;  // timer-based: reported when the timer ran out
         if (!spec_.remainActive) active_ = false, timer_ = kNever;
       } else {
-        active_ = false;   // satisfied: dormant until the next reference event
+        active_ = false;  // satisfied: dormant until the next reference event
         timer_ = kNever;
       }
       break;
@@ -193,8 +193,7 @@ bool TimingCheck::dataEvent(uint64_t t) {
       stamp_ = t;
       timer_ = spec_.eventBased ? kNever : t + spec_.limit2;
       break;
-    default:
-      break;
+    default: break;
   }
   haveData_ = true;
   lastData_ = t;

@@ -1,5 +1,5 @@
 // The mixed-signal runner (see sim/mixed.h). The analog half is solved as the reference
-// runner solves it (sim/runner.cpp: Newton with dense LU, backward Euler); the time
+// runner solves it (sim/runner_core.h: Newton with a sparse LU, backward Euler); the time
 // points are the declared ones plus the digital event times the coupling asks for.
 //
 // A solution is tentative until the analog time moves on: digital activity at the same
@@ -28,7 +28,8 @@ struct Mixed : RunnerCore {
   AnalogCells& cells;
   const MixedLinks& links;
   const MixedOptions& mixed;
-  Mixed(Device& d, AnalogCells& c, const MixedLinks& l, const Testbench& t, const MixedOptions& o, std::string& outText, std::string& errText)
+  Mixed(Device& d, AnalogCells& c, const MixedLinks& l, const Testbench& t, const MixedOptions& o, std::string& outText,
+        std::string& errText)
       : RunnerCore(d, o, t, outText, errText), cells(c), links(l), mixed(o) {}
 
   std::unique_ptr<DigitalHalf> dig;
@@ -37,20 +38,21 @@ struct Mixed : RunnerCore {
   // ---- the analysis in flight ----
   AnalysisKind analysis = AnalysisKind::Tran;
   double finalTime = 0.0;
-  std::optional<double> acc, prev;   // the tentative solution's time, the last final one's
-  DeviceResult result;               // the tentative solution
-  DeviceResult trial;                // of the evaluations in work
-  std::vector<double> xAcc;          // its unknowns
-  std::vector<uint8_t> fired;        // per flag: the event is delivered to the tentative solution
-  std::vector<uint8_t> pending;      // per flag: the event happened since the last solve
-  bool newPoint = true;              // the next solve is the first after a final solution
-  std::vector<double> lastCount;     // per flag: the digital counter as last seen
-  std::vector<double> lastInput;     // per input: the digital value as last seen
-  std::vector<double> atEvent;       // per input the statement of an explicit D2A event reads: its value after region 1 of the event's cycle
-  std::vector<uint8_t> hits;         // per flag: explicitEvents' scratch
-  double target = 0.0;               // the declared time being worked towards
-  std::vector<double> lastOutput;    // per output: the value last written into the digital half
-  std::vector<double> delivered;     // per event: the analog counter value whose events reached the digital half
+  std::optional<double> acc, prev;  // the tentative solution's time, the last final one's
+  DeviceResult result;              // the tentative solution
+  DeviceResult trial;               // of the evaluations in work
+  std::vector<double> xAcc;         // its unknowns
+  std::vector<uint8_t> fired;       // per flag: the event is delivered to the tentative solution
+  std::vector<uint8_t> pending;     // per flag: the event happened since the last solve
+  bool newPoint = true;             // the next solve is the first after a final solution
+  std::vector<double> lastCount;    // per flag: the digital counter as last seen
+  std::vector<double> lastInput;    // per input: the digital value as last seen
+  // per input the statement of an explicit D2A event reads: its value after region 1 of the event's cycle
+  std::vector<double> atEvent;
+  std::vector<uint8_t> hits;       // per flag: explicitEvents' scratch
+  double target = 0.0;             // the declared time being worked towards
+  std::vector<double> lastOutput;  // per output: the value last written into the digital half
+  std::vector<double> delivered;   // per event: the analog counter value whose events reached the digital half
 
   void publishSimParams() {
     std::vector<SimParam> table = publishedSimParams(tick, tick, module);
@@ -60,7 +62,7 @@ struct Mixed : RunnerCore {
 
   // ---- one solution ---------------------------------------------------------------------------
   PointInfo accInfo;
-  double restart = 0.0;   // the step from the left limit to the discontinuity (leftLimit); 0: none
+  double restart = 0.0;  // the step from the left limit to the discontinuity (leftLimit); 0: none
   // $simparam("iteration") counts within a solution here; $fatal at an iterate that is none does not end the run.
   bool solution(PointInfo& pi, DeviceResult& r) {
     iterations = 0;
@@ -70,17 +72,21 @@ struct Mixed : RunnerCore {
   // ---- the coupling ---------------------------------------------------------------------------
   double inputValue(const MixedLinks::Link& l) {
     if (l.select) return dig->readSelect(l.sig, l.first, l.last, l.plane, l.elem);
-    if (l.plane == 3) return dig->readElement(l.sig, l.elem);   // an element of an array (src/mixed/run.cpp)
+    if (l.plane == 3) return dig->readElement(l.sig, l.elem);  // an element of an array (src/mixed/run.cpp)
     return l.plane ? dig->readPlane(l.sig, l.plane, l.elem) : dig->read(l.sig);
   }
-  double outputValue(const MixedLinks::Link& l, std::span<const double> mem, bool accepted) { return l.text ? dig->textNumber(cells.text(l, accepted)) : mem[l.cell]; }
+  double outputValue(const MixedLinks::Link& l, std::span<const double> mem, bool accepted) {
+    return l.text ? dig->textNumber(cells.text(l, accepted)) : mem[l.cell];
+  }
   void setInputs() {
     std::span<double> mem = cells.accepted();
     const bool anyFired = std::ranges::contains(fired, uint8_t(1));
     for (size_t k = 0; k < links.inputs.size(); ++k) {
       double v = links.inputs[k].atEvent && anyFired ? atEvent[k] : inputValue(links.inputs[k]);
-      if (links.inputs[k].text) cells.setText(links.inputs[k], dig->textOf(v));
-      else if (links.inputs[k].cell < mem.size()) mem[links.inputs[k].cell] = v;
+      if (links.inputs[k].text)
+        cells.setText(links.inputs[k], dig->textOf(v));
+      else if (links.inputs[k].cell < mem.size())
+        mem[links.inputs[k].cell] = v;
     }
     for (size_t k = 0; k < links.flags.size(); ++k)
       if (links.flags[k].cell < mem.size()) mem[links.flags[k].cell] = fired[k] ? 1.0 : 0.0;
@@ -92,9 +98,9 @@ struct Mixed : RunnerCore {
   }
   // After digital activity: did a value or an event the analog block reads change?
   bool digitalChanged() {
-    bool any = std::ranges::contains(pending, uint8_t(1));   // seen in region 1b (explicitEvents)
+    bool any = std::ranges::contains(pending, uint8_t(1));  // seen in region 1b (explicitEvents)
     for (size_t k = 0; k < links.inputs.size(); ++k) {
-      if (links.inputs[k].atEvent) continue;   // no implicit sensitivity (LRM 8.4.3.2)
+      if (links.inputs[k].atEvent) continue;  // no implicit sensitivity (LRM 8.4.3.2)
       double v = inputValue(links.inputs[k]);
       if (!(v == lastInput[k] || (std::isnan(v) && std::isnan(lastInput[k])))) any = true;
       lastInput[k] = v;
@@ -131,7 +137,8 @@ struct Mixed : RunnerCore {
     double t = timeOf(dig->now(), target);
     if (acc) t = timeOf(dig->now(), *acc) == *acc ? *acc : t;
     const bool waiting = std::ranges::contains(pending, uint8_t(1));
-    const bool solved = !newPoint && acc && t <= *acc && std::ranges::contains(fired, uint8_t(1));   // an event of this time is in the tentative solution
+    // an event of this time is in the tentative solution
+    const bool solved = !newPoint && acc && t <= *acc && std::ranges::contains(fired, uint8_t(1));
     if (waiting || solved) {
       for (size_t k = 0; k < hits.size(); ++k) again = again || (hits[k] && (pending[k] || (solved && fired[k])));
       for (size_t k = 0; k < links.inputs.size(); ++k)
@@ -168,7 +175,7 @@ struct Mixed : RunnerCore {
     std::span<double> base = cells.accepted();
     for (uint32_t c : links.latched)
       if (c < with.size() && c < without.size() && !same(with[c], without[c])) base[c] = with[c];
-    evalAt(accInfo, r);   // the same values as with the events, without their statements: the rest is theirs
+    evalAt(accInfo, r);  // the same values as with the events, without their statements: the rest is theirs
     const std::vector<std::string_view> common = linesOf(r.text);
     for (std::string_view line : entriesBeyond<std::string_view>(text, common)) kept.text += line;
     if (ctx) keepFileOps(*ctx, files);
@@ -189,7 +196,7 @@ struct Mixed : RunnerCore {
   static std::vector<std::string_view> linesOf(std::string_view text) {
     std::vector<std::string_view> lines;
     while (!text.empty()) {
-      lines.push_back(text.substr(0, text.find('\n') + 1));   // (no newline: npos + 1 is 0)
+      lines.push_back(text.substr(0, text.find('\n') + 1));  // (no newline: npos + 1 is 0)
       if (lines.back().empty()) lines.back() = text;
       text.remove_prefix(lines.back().size());
     }
@@ -205,7 +212,8 @@ struct Mixed : RunnerCore {
     return k < 0 ? 0 : static_cast<uint64_t>(k);
   }
   double timeOf(uint64_t k, double target) const {
-    const double perSecond = std::round(1.0 / tick);   // a whole number of ticks: 27 ns is 27.0e-9 (LRM 7.3.6.2), not 27 * 1e-9
+    // a whole number of ticks: 27 ns is 27.0e-9 (LRM 7.3.6.2), not 27 * 1e-9
+    const double perSecond = std::round(1.0 / tick);
     double t = tick < 1.0 ? static_cast<double>(k) / perSecond : static_cast<double>(k) * tick;
     return std::fabs(t - target) <= 1e-12 * std::fabs(target) ? target : t;
   }
@@ -226,7 +234,8 @@ struct Mixed : RunnerCore {
     if (prev) return;
     // 8.4.1: the analog initial blocks and the DC point come before the digital initial blocks
     for (size_t k = 0; k < links.outputs.size(); ++k)
-      if (const MixedLinks::Link& l = links.outputs[k]; l.cell < mem.size() && outputValue(l, mem, false) != lastOutput[k]) {
+      if (const MixedLinks::Link& l = links.outputs[k];
+          l.cell < mem.size() && outputValue(l, mem, false) != lastOutput[k]) {
         lastOutput[k] = outputValue(l, mem, false);
         dig->writeNow(l.sig, lastOutput[k], l.elem);
       }
@@ -251,7 +260,8 @@ struct Mixed : RunnerCore {
     if (times.size() >= 2) pi.at.set(t);
     if (!acc || *acc != t) {
       // Start Newton from the last solution, the waves at t.
-      if (!xAcc.empty()) x = controlled() ? xLast : xAcc;   // (under step control xAcc may be a solution that was dropped)
+      // (under step control xAcc may be a solution that was dropped)
+      if (!xAcc.empty()) x = controlled() ? xLast : xAcc;
     }
     for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
     applyWaves(t);
@@ -269,7 +279,7 @@ struct Mixed : RunnerCore {
     }
     DeviceResult& r = trial;
     if (controlled()) {
-      if (restart > 0.0) {   // at the time of the change: from the left limit
+      if (restart > 0.0) {  // at the time of the change: from the left limit
         pi.integral = control.formEuler(restart);
         pi.afresh = true;
         device.chargeHistory(control.history());
@@ -288,7 +298,7 @@ struct Mixed : RunnerCore {
     // the same point again), as the reference runner does.
     if (options.observer && prev && pi.dt > 0 && !std::isfinite(r.retryAt) && depth < 16) {
       int verdict = options.observer->converged(t, pi.dt, pi.analysis, x);
-      if (verdict == 1 && restart > 0.0) verdict = 2;   // no step to halve: the left limit stands
+      if (verdict == 1 && restart > 0.0) verdict = 2;  // no step to halve: the left limit stands
       if (verdict == 1) return attempt(*prev + (t - *prev) / 2, depth + 1);
       if (verdict == 2) return attempt(t, depth + 1);
     }
@@ -312,18 +322,22 @@ struct Mixed : RunnerCore {
   }
   // The tentative solution is final.
   bool finish() {
-    if (!acc || prev == acc) return true;   // none, or it is final already
+    if (!acc || prev == acc) return true;  // none, or it is final already
     // LRM 5.10.2: final_step happens at the end $finish makes, in either half, too.
-    if (!accInfo.finalStep && !result.initialFinish && (result.finish || (dig->finished() && dig->status() == 0 && timeOf(dig->now(), *acc) <= *acc))) {
+    if (!accInfo.finalStep && !result.initialFinish &&
+        (result.finish || (dig->finished() && dig->status() == 0 && timeOf(dig->now(), *acc) <= *acc))) {
       finalTime = *acc;
       if (!solve(*acc)) return false;
     }
     if (result.unknownRead) {
-      out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module + "` uses a digital value that has x or z bits (LRM 7.3.2; `===`, `!==` and `case` may test for them), or a `time` of more than 31 bits\n";
+      out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module +
+             "` uses a digital value that has x or z bits (LRM 7.3.2; `===`, `!==` and `case` may test for them), or a "
+             "`time` of more than 31 bits\n";
       status = kRunFailed;
       return false;
     }
-    const bool stop = !prev || restart > 0.0 || std::isfinite(event) || *acc == nextBreak || result.discontinuity || reset || (control.on() && waveCorner(*acc));
+    const bool stop = !prev || restart > 0.0 || std::isfinite(event) || *acc == nextBreak || result.discontinuity ||
+                      reset || (control.on() && waveCorner(*acc));
     const std::string eventText = std::exchange(kept, Kept{}).text;
     if (!stepOptions.gridText || stop || std::ranges::binary_search(times, *acc)) {
       printValues(accInfo, xAcc);
@@ -342,13 +356,14 @@ struct Mixed : RunnerCore {
     nextBreak = result.breakpoint;
     nextBound = result.boundStep;
     if (options.observer) {
-      options.observer->accepted(accInfo.time, accInfo.dt, accInfo.analysis, accInfo.initialStep, accInfo.finalStep, xAcc);
+      options.observer->accepted(accInfo.time, accInfo.dt, accInfo.analysis, accInfo.initialStep, accInfo.finalStep,
+                                 xAcc);
       if (options.observer->stopRequested()) stopRun = true;
     }
     prev = acc;
     newPoint = true;
     if (result.fatal) {
-      status = result.fatalCode;   // $fatal's finish number (LRM 9.7.3)
+      status = result.fatalCode;  // $fatal's finish number (LRM 9.7.3)
       return false;
     }
     if (result.finish || result.stop) stopRun = true;
@@ -379,7 +394,8 @@ struct Mixed : RunnerCore {
       double at = result.retryAt;
       if (!std::isfinite(at)) break;
       if (!(at > base && at < *acc)) {
-        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(base) + ", " + sci(*acc) + ")\n";
+        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(base) +
+               ", " + sci(*acc) + ")\n";
         status = kRunFailed;
         return false;
       }
@@ -426,11 +442,13 @@ struct Mixed : RunnerCore {
   bool walk(double t, bool digitalAhead) {
     early = digitalAhead;
     bool ok = true;
-    if (control.on())   // ... and one at t with the values before
+    if (control.on())  // ... and one at t with the values before
       while (ok && !stopRun && *acc < t) ok = accept(t);
     while (!control.on() && ok && !stopRun)
-      if (double end = stepEnd(*acc, t, result.breakpoint, result.boundStep); end < t) ok = accept(end);
-      else break;
+      if (double end = stepEnd(*acc, t, result.breakpoint, result.boundStep); end < t)
+        ok = accept(end);
+      else
+        break;
     early = false;
     return ok;
   }
@@ -439,7 +457,8 @@ struct Mixed : RunnerCore {
   // Charges, integrals, delays, ramps and filters go on from it, over the short step to t, with the
   // new value: a restart. The rest of the point (events, variables, its text) is that of the solution
   // at t, which looks back over the whole step.
-  static constexpr double kRestart = 1e-6;   // of the step: short to the waveforms, long enough for the difference of two charges
+  // of the step: short to the waveforms, long enough for the difference of two charges
+  static constexpr double kRestart = 1e-6;
   bool leftLimit(double t) {
     if (restart > 0.0 || !prev || !device.holdsWaveforms()) return true;
     PointInfo pi;
@@ -502,7 +521,7 @@ struct Mixed : RunnerCore {
       }
       if (digitalChanged() && acc) {
         if (!solveAgain()) return false;
-        deliverEvents();   // an event of the solution again at the same time (absdelta's enable, 5.10.3.4)
+        deliverEvents();  // an event of the solution again at the same time (absdelta's enable, 5.10.3.4)
       }
     }
     if (interpolated && acc) readAt(*acc);
@@ -527,7 +546,8 @@ struct Mixed : RunnerCore {
     }
     if (t == *acc)
       for (size_t k = 0; k < links.outputs.size(); ++k)
-        if (const MixedLinks::Link& l = links.outputs[k]; l.cell < now.size() && outputValue(l, now, false) != lastOutput[k]) {
+        if (const MixedLinks::Link& l = links.outputs[k];
+            l.cell < now.size() && outputValue(l, now, false) != lastOutput[k]) {
           lastOutput[k] = outputValue(l, now, false);
           dig->writeNow(l.sig, lastOutput[k], l.elem);
         }
@@ -558,7 +578,8 @@ struct Mixed : RunnerCore {
     return true;
   }
 
-  bool analysisRun() {
+  // A fresh digital half, and nothing solved yet.
+  void startAnalysis() {
     dig = mixed.makeDigital();
     if (vams_ctx* ctx = cells.context()) ctx->shared = dig->files();
     macroFailed = false;
@@ -584,78 +605,82 @@ struct Mixed : RunnerCore {
     for (size_t k = 0; k < links.flags.size(); ++k) lastCount[k] = dig->read(links.flags[k].sig);
     device.reset();
     for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
+  }
+
+  // LRM 8.4.1, 8.4.2: activity at or before the first time settles into its DC point.
+  bool firstPoint(uint64_t horizon, bool sync) {
+    if (sync && !solve(target)) return false;
+    uint64_t k;
+    while (!stopRun && dig->nextTime(k) && k <= horizon) {
+      macroAtAcc = true;
+      dig->runUntil(k);
+      macroAtAcc = false;
+      if (macroFailed) return false;
+      if (dig->finished()) stopRun = true;
+      if (digitalChanged() && acc && !solve(*acc)) return false;
+    }
+    if (stopRun) return true;
+    if ((!acc || *acc != target) && !solve(target)) return false;
+    deliverEvents();
+    return runDigital(horizon);
+  }
+
+  // Up to `target` where the digital half reads the analog one: from event to event, both together.
+  bool inStep(uint64_t horizon) {
+    while (!stopRun && *acc < target) {
+      double tEnd = target;
+      uint64_t k;
+      if (dig->nextTime(k) && k <= horizon) tEnd = std::min(tEnd, std::max(timeOf(k, target), *acc));
+      if (tEnd <= *acc) {  // a digital event at the analog time: run it, then go on
+        const uint64_t here = tickAtOrBefore(*acc);
+        if (!runDigital(here)) return false;
+        const bool more = dig->nextTime(k);
+        if (more && k <= here) continue;
+        tEnd = more && k <= horizon ? std::min(target, timeOf(k, target)) : target;
+      }
+      if (!step(control.on() ? tEnd : stepEnd(*acc, tEnd, result.breakpoint, result.boundStep))) return false;
+    }
+    return true;
+  }
+
+  // Up to `target` where nothing digital reads the analog half: the digital half runs ahead, and the
+  // analog half solves at every time where what it reads changed.
+  bool digitalFirst(uint64_t horizon) {
+    uint64_t k;
+    while (!stopRun && dig->nextTime(k) && k <= horizon) {
+      // Nothing at a later time changes the solution: what it prints and writes comes first,
+      // and a run it ends is over.
+      if (k > tickAtOrBefore(*acc) && acts(result) && !finish()) return false;
+      if (stopRun) return true;
+      dig->runUntil(k);
+      if (macroFailed) return false;
+      const bool over = dig->finished();
+      if (digitalChanged() || over) {  // (LRM 5.10.2: the last point is at the time of $finish)
+        const double t = timeOf(k, target);
+        if (!(t <= *acc ? solveAgain() : acceptChanged(t))) return false;
+      }
+      if (over) stopRun = true;
+    }
+    while (!stopRun && *acc != target)
+      if (!walk(target, false) || (!stopRun && *acc != target && !accept(target))) return false;
+    return true;
+  }
+
+  bool analysisRun() {
+    startAnalysis();
     const Observed observed(*this, analysis, times);
     control.begin(stepOptions, chargeSites, times.front(), times.back());
     event = NAN;
     reset = false;
     lastTime = times.front(), nextBreak = nextBound = INFINITY;
-    bool sync = !links.outputs.empty() || !links.probes.empty() || !links.events.empty();
+    const bool sync = !links.outputs.empty() || !links.probes.empty() || !links.events.empty();
     for (size_t i = 0; i < times.size() && !stopRun; ++i) {
       target = times[i];
-      uint64_t horizon = tickAtOrBefore(target);
-      if (i == 0) {
-        // 8.4.1, 8.4.2: activity at or before the first time settles into its DC point.
-        if (sync && !solve(target)) return false;
-        uint64_t k;
-        while (!stopRun && dig->nextTime(k) && k <= horizon) {
-          macroAtAcc = true;
-          dig->runUntil(k);
-          macroAtAcc = false;
-          if (macroFailed) return false;
-          if (dig->finished()) stopRun = true;
-          if (digitalChanged() && acc && !solve(*acc)) return false;
-        }
-        if (stopRun) break;
-        if (!acc || *acc != target) {
-          if (!solve(target)) return false;
-        }
-        deliverEvents();
-        if (!runDigital(horizon)) return false;
-        continue;
-      }
-      if (sync) {
-        while (!stopRun && *acc < target) {
-          double tEnd = target;
-          uint64_t k;
-          if (dig->nextTime(k) && k <= horizon) tEnd = std::min(tEnd, std::max(timeOf(k, target), *acc));
-          if (tEnd <= *acc) {   // a digital event at the analog time: run it, then go on
-            if (!runDigital(tickAtOrBefore(*acc))) return false;
-            uint64_t k2;
-            if (dig->nextTime(k2) && k2 <= tickAtOrBefore(*acc)) continue;
-            tEnd = target;
-            if (dig->nextTime(k2) && k2 <= horizon) tEnd = std::min(tEnd, timeOf(k2, target));
-          }
-          if (!step(control.on() ? tEnd : stepEnd(*acc, tEnd, result.breakpoint, result.boundStep))) return false;
-        }
-        continue;
-      }
-      // Nothing digital reads the analog half: the digital half runs ahead, and the
-      // analog half solves at every time where what it reads changed.
-      uint64_t k;
-      while (!stopRun && dig->nextTime(k) && k <= horizon) {
-        // Nothing at a later time changes the solution: what it prints and writes comes first,
-        // and a run it ends is over.
-        if (k > tickAtOrBefore(*acc) && acts(result) && !finish()) return false;
-        if (stopRun) break;
-        dig->runUntil(k);
-        if (macroFailed) return false;
-        const bool over = dig->finished();
-        if (digitalChanged() || over) {   // (LRM 5.10.2: the last point is at the time of $finish)
-          double t = timeOf(k, target);
-          if (t <= *acc) {
-            if (!solveAgain()) return false;
-          } else if (!acceptChanged(t)) {
-            return false;
-          }
-        }
-        if (over) stopRun = true;
-      }
-      if (stopRun) break;
-      while (!stopRun && *acc != target)
-        if (!walk(target, false) || (!stopRun && *acc != target && !accept(target))) return false;
+      const uint64_t horizon = tickAtOrBefore(target);
+      if (!(i == 0 ? firstPoint(horizon, sync) : sync ? inStep(horizon) : digitalFirst(horizon))) return false;
     }
     if (acc && !finish()) return false;
-    if (acc) {   // a small-signal analysis around the operating point, with the digital values it has
+    if (acc) {  // a small-signal analysis around the operating point, with the digital values it has
       lastTime = *acc;
       if (analysis == AnalysisKind::AcOp && !stopRun && !smallSignal().acSweep(lastTime)) return false;
     }
@@ -677,25 +702,15 @@ struct Mixed : RunnerCore {
     finalTime = times.back();
     if (int s = controlSteps(); s != kRunOk) return s;
     analysis = tb.analysisSet ? tb.analysis : times.size() >= 2 ? AnalysisKind::Tran : AnalysisKind::Dc;
-    if (analysis == AnalysisKind::Ac && !tb.frequencies.empty()) analysis = AnalysisKind::AcOp;   // the operating point, then the sweep
+    // the operating point, then the sweep
+    if (analysis == AnalysisKind::Ac && !tb.frequencies.empty()) analysis = AnalysisKind::AcOp;
 
     // psweep points: each an analysis of its own (a fresh digital half).
-    size_t points = 1;
-    for (const TbParam& p : tb.psweeps) points *= std::max<size_t>(1, p.values.size());
-    if (points > 4096) return usage("more than 4096 operating points");
+    size_t points = 0;
+    if (const int s = countPoints(points); s != kRunOk) return s;
     if (tb.print == TbPrint::Residual) out += "=== " + options.title + " ===\n";
     for (size_t point = 0; point < points && !stopRun; ++point) {
-      std::vector<std::pair<std::string, double>> psweep;
-      size_t rest = point;
-      std::vector<size_t> digit(tb.psweeps.size());
-      for (size_t col = tb.psweeps.size(); col-- > 0;) {
-        size_t n = std::max<size_t>(1, tb.psweeps[col].values.size());
-        digit[col] = rest % n;
-        rest /= n;
-      }
-      for (size_t col = 0; col < tb.psweeps.size(); ++col)
-        if (!tb.psweeps[col].values.empty()) psweep.emplace_back(tb.psweeps[col].name, tb.psweeps[col].values[digit[col]]);
-      if (!card(psweep)) return status;
+      if (!card(sweptParameters(sweepValues(point)))) return status;
       if (!analysisRun()) return status == kRunOk ? kRunFailed : status;
     }
     if (!stopRun && (!smallSignal().acChecks(lastTime) || !smallSignal().noiseChecks(lastTime))) return status;
@@ -707,8 +722,8 @@ struct Mixed : RunnerCore {
 
 }  // namespace
 
-int runMixed(Device& device, AnalogCells& cells, const MixedLinks& links, const Testbench& tb, const MixedOptions& options, std::string& out,
-             std::string& err) {
+int runMixed(Device& device, AnalogCells& cells, const MixedLinks& links, const Testbench& tb,
+             const MixedOptions& options, std::string& out, std::string& err) {
   Mixed m(device, cells, links, tb, options, out, err);
   return m.run();
 }
@@ -719,7 +734,7 @@ std::string compiledText(std::span<const double> cells, const MixedLinks::Link& 
   return p ? std::string(p, static_cast<size_t>(cells[l.length])) : std::string();
 }
 void setCompiledText(std::span<double> cells, const MixedLinks::Link& l, std::string_view text) {
-  static std::set<std::string, std::less<>> kept;   // the cells point into it: the texts live as long as the program
+  static std::set<std::string, std::less<>> kept;  // the cells point into it: the texts live as long as the program
   auto it = kept.find(text);
   if (it == kept.end()) it = kept.emplace(text).first;
   if (l.cell >= cells.size() || l.length >= cells.size()) return;

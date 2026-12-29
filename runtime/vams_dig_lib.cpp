@@ -23,7 +23,6 @@ void startOnce(Instance& in) {
   in.rt->start();
 }
 
-
 LogicVec fromPlanes(uint32_t width, const uint64_t* a, const uint64_t* b) {
   LogicVec v(width);
   for (uint32_t i = 0; i < v.words(); ++i) v.a()[i] = a[i], v.b()[i] = b[i];
@@ -42,7 +41,8 @@ extern "C" {
 void* vd_lib_create(const vams_digital* d) {
   ProgramKernel* rt = makeKernel(static_cast<const vd_program*>(d->program));
   if (!rt) return nullptr;
-  if (rt->info.elaborationDiags) rt->reportElaboration();   // the digital half of a split design: as `vamsc --run` reports its run
+  // the digital half of a split design: as `vamsc --run` reports its run
+  if (rt->info.elaborationDiags) rt->reportElaboration();
   return new Instance{rt, d, false, {}};
 }
 void vd_lib_destroy(void* p) {
@@ -62,7 +62,8 @@ void vd_lib_set(void* p, uint32_t port, const uint64_t* a, const uint64_t* b, ui
   if (o.kind == ObjKind::Real) {
     double r;
     std::memcpy(&r, a, sizeof r);
-    if (at <= rt.now) rt.writeReal(obj, 0, r);
+    if (at <= rt.now)
+      rt.writeReal(obj, 0, r);
     else {
       Event ev;
       ev.kind = Event::NbaReal, ev.a = obj, ev.real = r;
@@ -106,12 +107,16 @@ void vd_lib_run_until(void* p, uint64_t t) {
   rt.runUntil(t);
   if (rt.finished) rt.checkMonitors();
 }
-uint64_t vd_lib_now(void* p) { return static_cast<Instance*>(p)->rt->now; }
+uint64_t vd_lib_now(void* p) {
+  return static_cast<Instance*>(p)->rt->now;
+}
 int vd_lib_finished(void* p) {
   Kernel& rt = *static_cast<Instance*>(p)->rt;
   return rt.exitCode ? rt.exitCode : rt.finished ? 1 : 0;
 }
-const char* vd_lib_transcript(void* p) { return static_cast<Instance*>(p)->rt->out.c_str(); }
+const char* vd_lib_transcript(void* p) {
+  return static_cast<Instance*>(p)->rt->out.c_str();
+}
 const char* vd_lib_diagnostics(void* p) {
   auto* in = static_cast<Instance*>(p);
   in->diagnostics = renderSorted(in->rt->diagList->diags);

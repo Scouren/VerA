@@ -169,7 +169,9 @@ bool Sim::VpiHost::iterateOther(int32_t type, Obj* ref, std::vector<Obj*>& out) 
         return fail("VPI-REL", "vpi_iterate: a system task or function call iterates vpiArgument");
       if (ref->c == kBuiltinCall) {
         const Expr& x = s.exprs[ref->a];
-        for (uint32_t i = 0; i < s.extra[x.b]; ++i)
+        // (the binder adds arguments of its own to some calls: only those written count)
+        const uint32_t written = static_cast<uint32_t>(s.ast.list(NodeId(x.c)).size());
+        for (uint32_t i = 0; i < std::min(s.extra[x.b], written); ++i)
           out.push_back(exprHandle(s.extra[x.b + 1 + i], static_cast<uint32_t>(ref->b)));
         return true;
       }

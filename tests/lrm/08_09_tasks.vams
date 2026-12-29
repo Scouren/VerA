@@ -283,6 +283,22 @@ module m(p); inout p; electrical p; ps u1(p); ps u2(p); analog begin V(p)<+0; `C
 //= rdist_bad_type reject VA0318 -x verilog-a
 module m(p); inout p; electrical p; integer s; analog I(p)<+$rdist_normal(s,0,1,"whatever"); endmodule
 
+// 9.13 in digital code: a type string only in a paramset; a seed is an integer; means and counts are positive
+//= dig_rdist_type reject VA0806
+module m; integer s; real r; initial begin s=1; r=$rdist_normal(s,0,1,"global"); end endmodule
+
+//= dig_arandom_type reject VA0806
+module m; integer a; initial a=$arandom(1,"instance"); endmodule
+
+//= dig_rdist_real_seed reject VA0806
+module m; real r; initial r=$rdist_normal(1.5,0,1); endmodule
+
+//= dig_rdist_net_seed reject VA0806
+module m; wire [31:0] w; real r; initial r=$rdist_normal(w,0,1); endmodule
+
+//= dig_rdist_arity reject VA0806
+module m; real r; initial r=$rdist_erlang(1,2); endmodule
+
 //= rej_tm_2d_twice reject VA0634 -x verilog-a
 module m(a); inout a; electrical a; real t[0:2][0:1],y[0:2]; analog I(a)<+$table_model(V(a),t,y,"1L"); endmodule
 

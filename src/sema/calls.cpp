@@ -395,8 +395,9 @@ HExprId Analyzer::seedArg(Builtin b, NodeId an, Ctx& c) {
                      "the seed argument of `" + std::string(info(b).spelling) + "` shall be an integer");
   const HOp op = m_.op(e);
   if (!isConstant(e) || op == HOp::VarRef || op == HOp::VarIndex) return e;
-  if (c.mode != Ctx::Analog || c.function != kNone32 || c.dead) return e;
+  if (c.mode != Ctx::Analog || c.dead) return e;
   const uint32_t seed = hiddenVar(Type::Integer, an, kNone32);
+  m_.vars[seed].seedInFunction = c.function != kNone32;
   if (op == HOp::Const || op == HOp::IntImm)
     m_.vars[seed].init = quietConst(e).value();
   else  // of parameters: set when the analysis starts

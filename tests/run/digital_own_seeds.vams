@@ -1,0 +1,84 @@
+//@ args: --run
+// $arandom and $rdist_* in digital code (LRM 9.13): a seed that is a constant or a parameter starts a state of that
+// call, which every evaluation of the call advances; the stream is the one the same variable gives. Each instance has
+// its own; a variable seed is an inout argument. $arandom(7) starts -2146999808, 1181502348, 760705370 (IEEE 1364-2005
+// 17.9.3).
+module source #(parameter integer seed = 7) (input wire go);
+  integer s, drawn;
+  initial s = seed;
+  always @(posedge go) begin
+    drawn = $arandom(seed);
+    $display("%m %0d %b", drawn, drawn === $random(s));
+  end
+endmodule
+
+module digital_own_seeds;
+  reg go;
+  integer i, s, a, b;
+  reg [31:0] r;
+  time t;
+  real x, y;
+  integer ok;
+  source one(go), two(go);
+  source #(.seed(-3)) other(go);
+
+  function integer die(input integer sides);
+    die = $rdist_uniform(11, 0.0, sides);
+  endfunction
+
+  task compare(input real u, input real v);
+    if (u != v) begin
+      ok = 0;
+      $display("differ: %g %g", u, v);
+    end
+  endtask
+
+  initial begin
+    go = 0;
+    ok = 1;
+    for (i = 0; i < 3; i = i + 1) begin
+      #1 go = 1;
+      #1 go = 0;
+    end
+    // Two calls have two states; one call in a loop has one.
+    a = $arandom(7);
+    b = $arandom(7);
+    $display("%0d %0d", a, b);
+    s = 7;
+    r = 7;
+    t = 7;
+    for (i = 0; i < 4; i = i + 1) begin
+      a = $arandom(7);
+      compare(a, $arandom(s));
+      compare(a, $arandom(r));
+      compare(a, $arandom(t));
+    end
+    $display("%0d %0d %0d", s, r, t);
+    // The distributions: the state after a draw is the distribution's own (normal draws pairs).
+    s = 11;
+    for (i = 0; i < 5; i = i + 1) compare($rdist_normal(11, 0.0, 1.0), $rdist_normal(s, 0.0, 1.0));
+    s = 11;
+    for (i = 0; i < 5; i = i + 1) compare($rdist_exponential(11, 2.5), $rdist_exponential(s, 2.5));
+    s = 11;
+    for (i = 0; i < 5; i = i + 1) compare($rdist_poisson(11, 3.5), $rdist_poisson(s, 3.5));
+    s = 11;
+    for (i = 0; i < 5; i = i + 1) compare($rdist_chi_square(11, 4), $rdist_chi_square(s, 4));
+    s = 11;
+    for (i = 0; i < 5; i = i + 1) compare($rdist_t(11, 4), $rdist_t(s, 4));
+    s = 11;
+    for (i = 0; i < 5; i = i + 1) compare($rdist_erlang(11, 2, 3.0), $rdist_erlang(s, 2, 3.0));
+    // The call in a function's body has one state, whoever calls the function.
+    s = 11;
+    for (i = 0; i < 3; i = i + 1) begin
+      a = $rdist_uniform(s, 0.0, 6.0);
+      compare(die(6), a);
+    end
+    a = $rdist_uniform(s, 0.0, 6.0);
+    compare(die(6), a);
+    s = 7;
+    x = $rdist_uniform(s, 0.0, 10.0);
+    $display("%.17g ok=%0d", x, ok);
+    y = $arandom;
+    $finish;
+  end
+endmodule

@@ -76,6 +76,14 @@ constexpr Arity kArity[] = {
     {Sys::DistChiSquare, 2, 2},
     {Sys::DistT, 2, 2},
     {Sys::DistErlang, 3, 3},
+    {Sys::Arandom, 0, 2},
+    {Sys::RdistUniform, 3, 4},
+    {Sys::RdistNormal, 3, 4},
+    {Sys::RdistExponential, 2, 3},
+    {Sys::RdistPoisson, 2, 3},
+    {Sys::RdistChiSquare, 2, 3},
+    {Sys::RdistT, 2, 3},
+    {Sys::RdistErlang, 3, 4},
     {Sys::TestPlusargs, 1, 1},
     {Sys::ValuePlusargs, 2, 2},
     {Sys::Clog2, 1, 1},
@@ -342,6 +350,20 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       if (!isVariableArg(args[0]))
         bad(exprs[args[0]].node,
             "the seed is an inout argument: a reg, integer or time variable (IEEE 1364-2005 17.9.2)");
+      return;
+    case Sys::Arandom:
+    case Sys::RdistUniform:
+    case Sys::RdistNormal:
+    case Sys::RdistExponential:
+    case Sys::RdistPoisson:
+    case Sys::RdistChiSquare:
+    case Sys::RdistT:
+    case Sys::RdistErlang:
+      if (args.size() > drawArguments(id))
+        bad(exprs[args.back()].node, "its type string is only allowed within a paramset (Verilog-AMS 9.13)");
+      else if (!args.empty() && (realArg(0) || !(isVariableArg(args[0]) || isConstExpr(args[0]))))
+        bad(exprs[args[0]].node,
+            "the seed is a reg, integer or time variable, a parameter or an integer constant (Verilog-AMS 9.13)");
       return;
     case Sys::Fopen:
       if (present(1)) {

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace vams::dist {
 namespace {
@@ -174,6 +175,46 @@ int32_t t(int32_t& seed, int32_t degrees, bool& ok) {
 int32_t erlang(int32_t& seed, int32_t k, int32_t mean, bool& ok) {
   ok = k > 0;
   return ok ? roundHalfAway(erlangReal(seed, k, mean)) : 0;
+}
+
+double drawReal(RealDist d, int32_t& seed, double a, double b) {
+  switch (d) {
+    case RealDist::Uniform: return uniformR(seed, a, b);
+    case RealDist::Normal: return normalR(seed, a, b);
+    case RealDist::Exponential: return exponentialR(seed, a);
+    case RealDist::Poisson: return poissonR(seed, a);
+    case RealDist::ChiSquare: return chiSquareR(seed, static_cast<int32_t>(a));
+    case RealDist::T: return tR(seed, static_cast<int32_t>(a));
+    case RealDist::Erlang: return erlangR(seed, static_cast<int32_t>(a), b);
+  }
+  std::unreachable();
+}
+
+DomainError outsideDomain(RealDist d, double a, double b) {
+  constexpr const char* kMeanRule = "shall be greater than 0 (LRM 9.13.2)";
+  const auto isCount = [](double x) {
+    return x >= 1 && x <= 2147483647.0 && x == std::floor(x);
+  };
+  constexpr const char* kCountRule = "shall be an integer: a fractional or out-of-range count (LRM 9.13.2)";
+  switch (d) {
+    case RealDist::Uniform:
+      if (!(a < b)) return {1, "start", "shall be smaller than the end value (LRM 9.13.2)"};
+      return {};
+    case RealDist::Normal: return {};
+    case RealDist::Exponential:
+    case RealDist::Poisson:
+      if (!(a > 0)) return {1, "mean", kMeanRule};
+      return {};
+    case RealDist::ChiSquare:
+    case RealDist::T:
+      if (!isCount(a)) return {1, "degree_of_freedom", kCountRule};
+      return {};
+    case RealDist::Erlang:
+      if (!isCount(a)) return {1, "k", kCountRule};
+      if (!(b > 0)) return {2, "mean", kMeanRule};
+      return {};
+  }
+  std::unreachable();
 }
 
 }  // namespace vams::dist

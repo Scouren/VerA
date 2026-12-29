@@ -23,6 +23,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -1237,6 +1238,7 @@ struct Kernel : elab::ExprEval {
   bool assignToArg(uint32_t expr, const Value& v);  // an output argument of a system task
   uint32_t fdArg(uint32_t expr);
   int32_t hiddenSeed = 0;  // the seed of a `$random` with no argument
+  std::vector<std::optional<int32_t>> ownSeeds;  // of the $arandom and $rdist_* calls with a constant seed, once drawn
   void readmem(const Instr& in, bool hex, bool fromStrings = false);
   // ---- Annex C (annexc.cpp) ----
   bool annexTask(const Instr& in);    // false: not one of its tasks

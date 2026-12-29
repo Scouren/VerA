@@ -171,54 +171,34 @@ double Elaborator::systemParamValue(uint32_t scope, int which) {
 
 // $arandom and $rdist_* of constant arguments in a constant (a paramset statement, a parameter value; LRM 9.13): the
 // first draw of the call's own seed. The type string ("global", "instance") selects no other stream for one trial.
-// kNone32: not such a call.
-uint32_t Elaborator::constantDraw(uint32_t scope, uint32_t node, std::string_view name, bool constant) {
-  if (!constant) {  // each evaluation is another draw
-    err(DiagId::DigUnsupported, node).arg("`" + std::string(name) + "` in the digital context (LRM 9.13)");
-    return errorExpr(node);
-  }
+// kNone32: an argument is missing or not constant.
+uint32_t Elaborator::constantDraw(uint32_t scope, uint32_t node, uint32_t function) {
   std::span<const uint32_t> args = ast.list(NodeId(node));
+  const uint32_t numbers = drawArguments(function);
   auto refuse = [&](uint32_t at, const char* argument, const char* why) {
-    err(DiagId::SemaOperatorArgValue, at).arg(name).arg(argument).arg(why);
+    err(DiagId::SemaOperatorArgValue, at).arg(kSysTable[function].name).arg(argument).arg(why);
     return errorExpr(node);
   };
-  std::vector<double> a;
-  for (size_t k = 0; k < args.size(); ++k) {
-    uint32_t arg = unwrap(args[k]);
-    if (kind(arg) == NodeKind::StringLit) {
-      if (k + 1 != args.size()) return kNone32;
-      std::string_view type = tokText(ast.mainToken(NodeId(arg)));
-      if (type != "\"global\"" && type != "\"instance\"")
-        return refuse(arg, "type_string", "shall be \"global\" or \"instance\" (LRM 9.13.2)");
-      continue;
-    }
+  if (args.size() < numbers || args.size() > numbers + 1) return kNone32;
+  double a[3] = {};
+  for (uint32_t k = 0; k < numbers; ++k) {
     Value v;
-    if (!constValue(scope, arg, v, true)) return kNone32;
-    a.push_back(v.isReal ? v.r : lv::toReal(v.v, true));
+    if (!constValue(scope, args[k], v, true)) return kNone32;
+    a[k] = v.isReal ? v.r : lv::toReal(v.v, true);
   }
-  if (a.empty()) return kNone32;
+  if (args.size() > numbers) {
+    const uint32_t type = unwrap(args[numbers]);
+    const std::string_view text = kind(type) == NodeKind::StringLit ? tokText(ast.mainToken(NodeId(type))) : "";
+    if (text != "\"global\"" && text != "\"instance\"")
+      return refuse(type, "type_string", "shall be \"global\" or \"instance\" (LRM 9.13.2)");
+  }
   int32_t seed = static_cast<int32_t>(static_cast<int64_t>(a[0]));
-  if (name == "$arandom")
-    return a.size() == 1 ? addConst(LogicVec::fromInt(32, dist::random(seed)), true, node) : kNone32;
-  const bool erlang = name == "$rdist_erlang", exponential = name == "$rdist_exponential",
-             poisson = name == "$rdist_poisson", chiSquare = name == "$rdist_chi_square", t = name == "$rdist_t";
-  if ((chiSquare || t || erlang) && a.size() >= 2 && (a[1] != std::floor(a[1]) || a[1] < 1 || a[1] > 2147483647.0))
-    return refuse(unwrap(args[1]), erlang ? "k" : "degree_of_freedom",
-                  "shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
-  if ((exponential || poisson || erlang) && a.back() <= 0)
-    return refuse(unwrap(args[a.size() - 1]), "mean", "shall be greater than 0 (LRM 9.13.2)");
-  std::optional<double> r;
-  if (a.size() == 2) {
-    if (exponential) r = dist::exponentialR(seed, a[1]);
-    if (poisson) r = dist::poissonR(seed, a[1]);
-    if (chiSquare) r = dist::chiSquareR(seed, static_cast<int32_t>(a[1]));
-    if (t) r = dist::tR(seed, static_cast<int32_t>(a[1]));
-  } else if (a.size() == 3) {
-    if (name == "$rdist_uniform") r = dist::uniformR(seed, a[1], a[2]);
-    if (name == "$rdist_normal") r = dist::normalR(seed, a[1], a[2]);
-    if (erlang) r = dist::erlangR(seed, static_cast<int32_t>(a[1]), a[2]);
-  }
-  return r ? addRealConst(*r, node) : kNone32;
+  if (function == static_cast<uint32_t>(Sys::Arandom))
+    return addConst(LogicVec::fromInt(32, dist::random(seed)), true, node);
+  const dist::RealDist d = realDist(function);
+  if (const dist::DomainError wrong = dist::outsideDomain(d, a[1], a[2]); wrong.argument != 0)
+    return refuse(unwrap(args[wrong.argument]), wrong.name, wrong.rule);
+  return addRealConst(dist::drawReal(d, seed, a[1], a[2]), node);
 }
 
 }  // namespace vams::elab

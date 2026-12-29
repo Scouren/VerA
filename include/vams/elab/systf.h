@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "vams/base/config.h"
+#include "vams/sim/dist.h"
 
 namespace vams::elab {
 
@@ -36,8 +37,20 @@ constexpr bool actsOnCall(uint32_t function) {
   auto among = [&](Sys first, Sys last) {
     return function >= static_cast<uint32_t>(first) && function <= static_cast<uint32_t>(last);
   };
-  return among(Sys::Fopen, Sys::Ferror) || among(Sys::Random, Sys::DistErlang) || among(Sys::QInitialize, Sys::QExam) ||
+  return among(Sys::Fopen, Sys::Ferror) || among(Sys::Random, Sys::RdistErlang) || among(Sys::QInitialize, Sys::QExam) ||
          among(Sys::ValuePlusargs, Sys::ValuePlusargs);
+}
+
+// $arandom and $rdist_* (Verilog-AMS 9.13): the number of their arguments without the type string.
+constexpr bool drawsFromAnySeed(uint32_t function) {
+  return function >= static_cast<uint32_t>(Sys::Arandom) && function <= static_cast<uint32_t>(Sys::RdistErlang);
+}
+constexpr dist::RealDist realDist(uint32_t function) {  // of $rdist_*
+  return static_cast<dist::RealDist>(function - static_cast<uint32_t>(Sys::RdistUniform));
+}
+constexpr uint32_t drawArguments(uint32_t function) {
+  if (function == static_cast<uint32_t>(Sys::Arandom)) return 1;
+  return 1 + dist::parameterCount(realDist(function));
 }
 
 }  // namespace vams::elab

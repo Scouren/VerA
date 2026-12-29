@@ -287,6 +287,7 @@ Lowering::FunctionPlace& Lowering::placeOf(uint32_t function) {
   if (f.body.valid()) loopAssignments(f.body, false, looped);
   for (uint32_t k = 0; k < f.numVars; ++k) {
     const uint32_t v = f.firstVar + k;
+    if (h.vars[v].seedInFunction) continue;
     const bool carriedInLoop = looped.has(v) && (!carried || carried->carriedByAny(v));
     place.slots[k] = carriedInLoop || h.vars[v].isArray ? addMemory(v) : kNone32;
     if (place.slots[k] != kNone32) out.memory.back().retained = false;
@@ -363,6 +364,7 @@ uint32_t Lowering::inlineCall(HExprId call) {
   for (uint32_t k = 0; k < f.numVars; ++k) {
     const uint32_t v = f.firstVar + k;
     saved.push_back(Saved{memoryOf[v], vars[v], inMemory[v]});
+    if (h.vars[v].seedInFunction) continue;
     memoryOf[v] = nested && slots[k] != kNone32 ? addMemory(v) : slots[k];
     inMemory[v] = memoryOf[v] != kNone32 && h.vars[v].isArray;
     startVariable(v, origin);

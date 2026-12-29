@@ -175,6 +175,7 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
   const Sig to = net.slice(home(obj), lo, width);
   const bool pulls = type == NetType::Tri0 || type == NetType::Tri1;
   if (ds.empty()) {
+    if (pulls && o.dir == PortDir::Inout) return refuse(o.node, "the pulled inout port `" + nameOf(obj) + "`", "the net outside may have drivers of its own");
     if (pulls && o.dir != PortDir::Input) connects.push_back({to, net.filled(width, type == NetType::Tri0 ? '0' : '1'), obj});
     return;
   }
@@ -520,8 +521,17 @@ void ModuleGen::moduleInstance(uint32_t parent, uint32_t child, uint32_t body) {
     }
     const std::string name = "\\" + (p.name.v ? std::string(sim.symText(p.name)) : "port$" + std::to_string(i + 1));
     net.node = actual[i] ? actual[i] : body;
+    std::vector<elab::PortPart> parts = p.parts;
+    if (p.obj != kNone32) parts = {elab::PortPart{p.obj, 0, width}};
+    auto pullOf = [&](const elab::PortPart& part) {   // the value of an open input: 4.6.5, 19.9
+      const NetType t = decl(part.obj).net;
+      return t == NetType::Tri0 ? '0' : t == NetType::Tri1 ? '1' : pull ? (pull == 1 ? '0' : '1') : 'z';
+    };
     if (actual[i] == 0) {
-      if (pull && dir == PortDir::Input) inst.ports.emplace_back(name, net.filled(width, pull == 1 ? '0' : '1'));
+      std::vector<Sig> values;
+      for (size_t k = parts.size(); k-- > 0;) values.push_back(net.filled(parts[k].width, pullOf(parts[k])));
+      const Sig value = net.concat(values);
+      if (dir == PortDir::Input && !net.isFilled(value, 'z')) inst.ports.emplace_back(name, value);
       continue;
     }
     if (dir == PortDir::Input) {
@@ -530,6 +540,8 @@ void ModuleGen::moduleInstance(uint32_t parent, uint32_t child, uint32_t body) {
       Sig v;
       if (count > 1 && aw == uint64_t(width) * count) v = net.slice(ev(sim.finish(self)), (count - 1 - pos) * width, width);
       else v = net.slice(ev(sim.fixWidth(self, std::max(width, aw), sim.exprs[self].isSigned())), 0, width);
+      if (std::ranges::any_of(parts, [&](const elab::PortPart& part) { return decl(part.obj).net == NetType::Tri0 || decl(part.obj).net == NetType::Tri1; }))
+        pulledInputs.push_back({name.substr(1), v, actual[i]});
       inst.ports.emplace_back(name, v);
       continue;
     }
@@ -625,7 +637,7 @@ void ModuleGen::unknownInstance(uint32_t scope, uint32_t node) {
 
 // ---- ports (12.3.2, 12.3.3) ---------------------------------------------------------------------
 void ModuleGen::ports() {
-  directPort.clear(), extraPorts.clear(), renamed.clear();
+  directPort.clear(), extraPorts.clear(), renamed.clear(), taken.clear();
   uint32_t number = 0;
   const std::vector<elab::PortInfo> infos = sim.modulePorts[M];
   for (size_t i = 0; i < infos.size(); ++i) {
@@ -636,7 +648,7 @@ void ModuleGen::ports() {
       if (decl(p.obj).kind == ObjKind::Real) refuse(p.node, "the port `" + nameOf(p.obj) + "` of type real");
       continue;
     }
-    if (const elab::Entity net = sim.design.member(M, p.name); p.name.v && net.kind == elab::Entity::Object && !directPort.count(net.id)) renamed.insert(net.id);
+    if (const elab::Entity net = sim.design.member(M, p.name); p.name.v && net.kind == elab::Entity::Object && !directPort.count(net.id)) renamed[net.id] = std::string(sim.symText(p.name)) + "$net";
     ExtraPort e;
     e.name = p.name.v ? std::string(sim.symText(p.name)) : "port$" + std::to_string(i + 1);
     e.number = number;
@@ -665,16 +677,70 @@ void ModuleGen::ports() {
     }
     extraPorts.push_back(std::move(e));
   }
+  separateNames();
+}
+
+std::string ModuleGen::unique(const std::string& name) {
+  std::string s = name;
+  for (uint32_t k = 1; !taken.insert(s).second; ++k) s = name + "$" + std::to_string(k);
+  return s;
+}
+
+// The text's names are flat: element 1 of `m` is `m[1]`, `q` of block `g` is `g.q`. An escaped
+// identifier of the source can be the same (3.7.1), and then the other one gets a new name.
+void ModuleGen::separateNames() {
+  const std::span<const uint32_t> own(D.objects.data() + D.objectsAt[M], D.objectsAt[M + 1] - D.objectsAt[M]);
+  auto special = [&](uint32_t obj) { return sim.symText(decl(obj).name).find_first_of(".[") != std::string_view::npos; };
+  if (renamed.empty() && std::ranges::none_of(own, special)) return;   // nearly always
+  auto plain = [&](uint32_t obj) { return decl(obj).scope == M && decl(obj).dims.empty() && !renamed.contains(obj); };
+  for (const ExtraPort& p : extraPorts) taken.insert(p.name);
+  for (uint32_t obj : own)
+    if (plain(obj)) taken.insert(textName(obj));
+  for (uint32_t obj : own) {
+    if (plain(obj)) continue;
+    auto all = [&] {   // its own name and those of its elements
+      std::vector<std::string> names{textName(obj)};
+      for (uint32_t e = 0; !decl(obj).dims.empty() && e < decl(obj).count; ++e) elementName(names.emplace_back(), obj, e);
+      return names;
+    };
+    std::vector<std::string> names = all();
+    for (uint32_t k = 1; std::ranges::any_of(names, [&](const std::string& s) { return taken.contains(s); }); ++k) {
+      renamed[obj] = nameOf(obj) + "$" + std::to_string(k);
+      names = all();
+    }
+    taken.insert(names.begin(), names.end());
+  }
+}
+
+std::unordered_set<uint32_t> ModuleGen::tristateNets() const {
+  std::unordered_set<uint32_t> nets;
+  for (const Cell& c : net.cells)
+    if (c.op == Op::Tribuf)
+      for (const Chunk& x : net.of(c.y)) nets.insert(net.wires[x.wire].obj);
+  for (const Driver& d : drivers_)
+    if (d.kind == Driver::Instance && d.mayZ) nets.insert(d.obj);
+  return nets;
+}
+
+// The pull inside an instance acts where the net it is joined to is let go. RTLIL has no pulls,
+// so such a net has to have a driver that is always on.
+void ModuleGen::checkPulledInputs() {
+  if (pulledInputs.empty()) return;
+  const std::unordered_set<uint32_t> tristate = tristateNets();
+  auto letGo = [&](const Chunk& c) {
+    const uint32_t obj = c.wire == kConstWire ? kNone32 : net.wires[c.wire].obj;
+    if (obj == kNone32) return false;
+    const bool fromOutside = decl(obj).dir == PortDir::Input && directPort.contains(obj);
+    return tristate.contains(obj) || decl(obj).dir == PortDir::Inout || (decl(obj).kind == ObjKind::Net && !fromOutside && ob(obj).drivers.empty());
+  };
+  for (const PulledInput& p : pulledInputs)
+    if (net.mayZ(p.actual) || std::ranges::any_of(net.of(p.actual), letGo))
+      refuse(p.node, "a net that may have no value, joined to the pulled input `" + p.name + "`,", "drive it always, or pull it here");
 }
 
 // Which outputs something inside may leave undriven.
 void ModuleGen::portFlags() {
-  std::unordered_set<uint32_t> tristate;
-  for (const Cell& c : net.cells)
-    if (c.op == Op::Tribuf)
-      for (const Chunk& x : net.of(c.y)) tristate.insert(net.wires[x.wire].obj);
-  for (const Driver& d : drivers_)
-    if (d.kind == Driver::Instance && d.mayZ) tristate.insert(d.obj);
+  const std::unordered_set<uint32_t> tristate = tristateNets();
   const std::vector<elab::PortInfo>& infos = sim.modulePorts[M];
   for (size_t i = 0; i < infos.size(); ++i) {
     bool z = infos[i].obj != kNone32 && tristate.count(infos[i].obj);
@@ -1049,7 +1115,7 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
 // ---- the module -------------------------------------------------------------------------------
 void ModuleGen::build() {
   net.clear();
-  objIndex.clear(), objs.clear(), drivers_.clear(), connects.clear(), instances.clear();
+  objIndex.clear(), objs.clear(), drivers_.clear(), connects.clear(), instances.clear(), pulledInputs.clear();
   stmts.assign(1, Stmt{}), list.clear(), texts.clear(), routineBody.clear();
   memInit.clear(), memPorts.clear(), memVariable.clear(), initVal.clear(), clockedReads.clear();
   restart = failed = false;
@@ -1093,6 +1159,7 @@ void ModuleGen::build() {
     if (!ob(obj).memory) resolve(obj);
   }
   constantDrives();
+  checkPulledInputs();
   // A variable assigned with `=` at a clock edge and read by another process at one: the
   // simulation may read the new value, the netlist reads the old one.
   for (auto [obj, reader] : clockedReads) {

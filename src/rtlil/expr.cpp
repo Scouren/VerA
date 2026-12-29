@@ -399,83 +399,100 @@ Sig ModuleGen::writeAt(Sig old, Offset lo, Sig val, bool bitByBit) {
   return net.concat(out);
 }
 
-void ModuleGen::assign(uint32_t lval, Sig val, bool later, uint32_t node) {
+// The parts of a target from the left, their indices evaluated: before any of them is written.
+void ModuleGen::places(uint32_t lval, bool later, uint32_t node, std::vector<Place>& out) {
   const dig::LVal l = sim.lvals[lval];
   if (l.op == dig::LOp::Concat) {
-    uint32_t at = l.width;
-    for (uint32_t i = 0; i < sim.extra[l.a]; ++i) {
-      const uint32_t part = sim.extra[l.a + 1 + i], w = sim.lvals[part].width;
-      at -= w;
-      assign(part, net.slice(val, at, w), later, node);
-    }
+    for (uint32_t i = 0; i < sim.extra[l.a]; ++i) places(sim.extra[l.a + 1 + i], later, node, out);
     return;
   }
+  Place p;
+  p.width = l.width;
   const uint32_t obj = l.obj;
-  if (obj == kNone32 || !usable(obj, node)) return;
+  if (obj == kNone32 || !usable(obj, node)) return out.push_back(p);
   const Decl& o = decl(obj);
   if (mode == Mode::Expression && !isLocal(obj)) {
     refuse(node, "a function that assigns `" + nameOf(obj) + "`, a variable outside it, called where no process runs,");
-    return;
+    return out.push_back(p);
   }
   if (later && isLocal(obj)) {
     refuse(node, "a non-blocking assignment to `" + std::string(sim.symText(o.name)) + "`, a variable of a task,");
-    return;
+    return out.push_back(p);
   }
-  const uint32_t width = o.width;
   // Which bits of the element.
-  const bool part = l.op != dig::LOp::Whole && l.op != dig::LOp::Elem;
-  Offset bit{net.number(1, 0), false};
-  if (l.op == dig::LOp::Bit) bit = bitOffset(l.a, o.range);
-  else if (l.op == dig::LOp::Part) bit = Offset{net.constant(LogicVec::fromInt(40, static_cast<int32_t>(l.a))), true};
-  else if (l.op == dig::LOp::IdxPart) bit = partOffset(l.a, o.range, l.width, l.b != 0);
+  p.part = l.op != dig::LOp::Whole && l.op != dig::LOp::Elem;
+  if (l.op == dig::LOp::Bit) p.bit = bitOffset(l.a, o.range);
+  else if (l.op == dig::LOp::Part) p.bit = Offset{net.constant(LogicVec::fromInt(40, static_cast<int32_t>(l.a))), true};
+  else if (l.op == dig::LOp::IdxPart) p.bit = partOffset(l.a, o.range, l.width, l.b != 0);
+  // Which element; an index that is unknown or outside its range writes nothing (5.2.2).
+  p.valid = net.bit(true);
+  if (ob(obj).memory) p.element.sig = memoryAddress(obj, l.index, &p.valid);
+  else if (!o.dims.empty()) p.element = elementOffset(obj, l.index, o.dims.size() > 1 ? &p.valid : nullptr);
+  if (!net.isFilled(p.valid, '0') && !(p.element.sig.width && net.hasUnknown(p.element.sig))) p.obj = obj;
+  out.push_back(p);
+}
 
-  if (ob(obj).memory) {
-    Sig valid = net.bit(true);
-    const Sig addr = memoryAddress(obj, l.index, &valid);
-    if (net.isFilled(valid, '0')) return;
-    if (mode == Mode::Initial) {
-      std::string& words = memInit[obj];
-      if (words.empty()) words.assign(size_t(width) * o.count, 'x');
-      uint64_t at = 0;
-      if (net.hasUnknown(addr)) return;
-      if (!net.isConst(addr) || !net.isConst(val) || !lv::toUint64(net.value(addr), at)) {
-        refuse(node, "an initial value of `" + nameOf(obj) + "` that is not a constant");
-        live = false;
-        return;
-      }
-      if (o.dims.size() == 1) at -= static_cast<uint64_t>(std::max<int64_t>(0, std::min(o.dims[0].left, o.dims[0].right)));
-      Sig word = val;
-      if (part) {
-        const uint32_t p = static_cast<uint32_t>(net.bits.size());
-        net.bits.append(words, at * width, width);
-        word = writeAt(net.make({Chunk{kConstWire, p, width}}), bit, val, false);
-      }
-      size_t to = at * width;
-      for (const Chunk& c : net.of(word)) {
-        std::copy_n(net.bits.begin() + c.lo, c.width, words.begin() + static_cast<ptrdiff_t>(to));
-        to += c.width;
-      }
-      return;
-    }
-    if (mode != Mode::Clocked) {
-      toRegisters(obj, node, "is written without a clock");
-      return;
-    }
-    Sig en = net.filled(width, '1'), data = val;
-    if (part) {
-      en = writeAt(net.filled(width, '0'), bit, net.filled(val.width, '1'), false);
-      data = writeAt(net.filled(width, 'x'), bit, val, true);
-    }
-    if (!net.isFilled(valid, '1')) en = net.bitwise(Op::And, en, net.repeat(valid, width));
-    if (!net.isConst(addr)) memVariable[obj] = true;
-    MemWrite w{obj, static_cast<uint32_t>(cur.size()), node, !later};
-    cur.resize(cur.size() + 3);
-    stampOf.resize(cur.size(), 0), slotOf.resize(cur.size(), 0);
-    memWrites.push_back(w);
-    set(w.key, en), set(w.key + 1, addr), set(w.key + 2, data);
+// Where two parts of a concatenation name one bit, the left one wins, as in the simulator.
+void ModuleGen::assign(uint32_t lval, Sig val, bool later, uint32_t node) {
+  std::vector<Place> to;
+  places(lval, later, node, to);
+  uint32_t at = 0;
+  for (size_t i = to.size(); i-- > 0; at += to[i].width) {
+    if (to[i].obj == kNone32) continue;
+    const Sig part = net.slice(val, at, to[i].width);
+    if (!ob(to[i].obj).memory) storeVariable(to[i], part, later);
+    else if (mode == Mode::Initial) storeInitialWord(to[i], part, node);
+    else storeWord(to[i], part, later, node);
+  }
+}
+
+// A word of a memory in an initial block.
+void ModuleGen::storeInitialWord(const Place& p, Sig val, uint32_t node) {
+  const Decl& o = decl(p.obj);
+  std::string& words = memInit[p.obj];
+  if (words.empty()) words.assign(size_t(o.width) * o.count, 'x');
+  uint64_t at = 0;
+  if (!net.isConst(p.element.sig) || !net.isConst(val) || !lv::toUint64(net.value(p.element.sig), at)) {
+    refuse(node, "an initial value of `" + nameOf(p.obj) + "` that is not a constant");
+    live = false;
     return;
   }
+  if (o.dims.size() == 1) at -= static_cast<uint64_t>(std::max<int64_t>(0, std::min(o.dims[0].left, o.dims[0].right)));
+  Sig word = val;
+  if (p.part) {
+    const uint32_t old = static_cast<uint32_t>(net.bits.size());
+    net.bits.append(words, at * o.width, o.width);
+    word = writeAt(net.make({Chunk{kConstWire, old, o.width}}), p.bit, val, false);
+  }
+  size_t to = at * o.width;
+  for (const Chunk& c : net.of(word)) {
+    std::copy_n(net.bits.begin() + c.lo, c.width, words.begin() + static_cast<ptrdiff_t>(to));
+    to += c.width;
+  }
+}
 
+// ... and in a clocked process: a write port.
+void ModuleGen::storeWord(const Place& p, Sig val, bool later, uint32_t node) {
+  if (mode != Mode::Clocked) return toRegisters(p.obj, node, "is written without a clock");
+  const uint32_t width = decl(p.obj).width;
+  Sig en = net.filled(width, '1'), data = val;
+  if (p.part) {
+    en = writeAt(net.filled(width, '0'), p.bit, net.filled(val.width, '1'), false);
+    data = writeAt(net.filled(width, 'x'), p.bit, val, true);
+  }
+  if (!net.isFilled(p.valid, '1')) en = net.bitwise(Op::And, en, net.repeat(p.valid, width));
+  if (!net.isConst(p.element.sig)) memVariable[p.obj] = true;
+  MemWrite w{p.obj, static_cast<uint32_t>(cur.size()), node, !later};
+  cur.resize(cur.size() + 3);
+  stampOf.resize(cur.size(), 0), slotOf.resize(cur.size(), 0);
+  memWrites.push_back(w);
+  set(w.key, en), set(w.key + 1, p.element.sig), set(w.key + 2, data);
+}
+
+void ModuleGen::storeVariable(const Place& p, Sig val, bool later) {
+  const uint32_t obj = p.obj;
+  const Decl& o = decl(obj);
+  const uint32_t width = o.width;
   if (mode == Mode::Clocked && !later && !isLocal(obj)) ob(obj).blockingIn = processId;
   const uint32_t key = obj * 2 + (later ? 1 : 0);
   Sig old;
@@ -487,30 +504,27 @@ void ModuleGen::assign(uint32_t lval, Sig val, bool later, uint32_t node) {
   }
   const bool holes = mode == Mode::Level || (mode == Mode::Clocked && old.width <= 1024);
   if (o.dims.empty()) {
-    set(key, part ? writeAt(old, bit, val, holes && !isLocal(obj)) : val);
+    set(key, p.part ? writeAt(old, p.bit, val, holes && !isLocal(obj)) : val);
     return;
   }
-  Sig valid = net.bit(true);
-  const Offset elem = elementOffset(obj, l.index, o.dims.size() > 1 ? &valid : nullptr);
-  if (net.isFilled(valid, '0') || net.hasUnknown(elem.sig)) return;
   Sig now;
-  if (!part) {
-    now = writeAt(old, scale(elem, width), val, true);
-  } else if (net.isConst(elem.sig)) {
+  if (!p.part) {
+    now = writeAt(old, scale(p.element, width), val, true);
+  } else if (net.isConst(p.element.sig)) {
     int64_t e = 0;
-    if (!net.toInt(elem.sig, elem.sgn, e) || e < 0 || e >= o.count) return;
+    if (!net.toInt(p.element.sig, p.element.sgn, e) || e < 0 || e >= o.count) return;
     const uint32_t at = static_cast<uint32_t>(e) * width;
-    now = net.replace(old, at, writeAt(net.slice(old, at, width), bit, val, holes));
+    now = net.replace(old, at, writeAt(net.slice(old, at, width), p.bit, val, holes));
   } else {
     std::vector<Sig> out;
     for (uint32_t e = 0; e < o.count; ++e) {
       const Sig before = net.slice(old, e * width, width);
-      const Sig is = writeAt(net.bit(false), addTo(elem, -int64_t(e), false), net.bit(true), true);
-      out.push_back(net.mux(is, before, writeAt(before, bit, val, holes)));
+      const Sig is = writeAt(net.bit(false), addTo(p.element, -int64_t(e), false), net.bit(true), true);
+      out.push_back(net.mux(is, before, writeAt(before, p.bit, val, holes)));
     }
     now = net.concat(out);
   }
-  set(key, net.isFilled(valid, '1') ? now : net.mux(valid, old, now));
+  set(key, net.isFilled(p.valid, '1') ? now : net.mux(p.valid, old, now));
 }
 
 }  // namespace vams::rtlil

@@ -1257,7 +1257,10 @@ std::expected<EvalInput, std::string> parseEvalPoint(const AmirModule& m, const 
     size_t eq = item.find('=');
     if (eq == std::string_view::npos) return std::unexpected("expected name=value, got `" + std::string(item) + "`");
     std::string_view name = item.substr(0, eq);
-    double value = std::strtod(std::string(item.substr(eq + 1)).c_str(), nullptr);
+    const std::string written(item.substr(eq + 1));
+    char* end = nullptr;
+    const double value = std::strtod(written.c_str(), &end);
+    if (written.empty() || *end != 0) return std::unexpected("expected a number after `" + std::string(name) + "=`, got `" + written + "`");
     bool found = false;
     for (size_t i = 0; i < m.nets.size(); ++i)
       if (strings.str(m.nets[i]) == name) {

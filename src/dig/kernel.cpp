@@ -289,7 +289,7 @@ void Kernel::checkWaiter(uint32_t wid) {
 void Kernel::strengthChanged(uint32_t obj) {
   obj = rep(obj);
   if (elaborating || obj >= watchers.size()) return;
-  if (vpiWatching) vpiChanged(obj);  // a callback with vpiStrengthVal sees this, too (27.33.1)
+  if (vpiWatching) vpiChanged(obj, kNone32);  // a callback with vpiStrengthVal sees this, too (27.33.1)
   for (const Watch& w : watchers[obj]) {
     if (w.kind == Watch::Assign && assigns[w.id].isPort) {  // it hands the strengths on
       Event ev;

@@ -627,8 +627,9 @@ void Kernel::sdfAnnotate(const Instr& in) {
           raw = v[static_cast<size_t>(which)].d.v;
           field = static_cast<uint64_t>(std::max<int64_t>(raw, 0));
         };
-        limit(m.first, t.rawLimit, m.kind == K::Nochange ? spec.startOffset : spec.limit);
+        limit(m.first, t.rawLimit, spec.limit);
         limit(m.second, t.rawLimit2, spec.limit2);
+        if (m.kind == K::Nochange) spec.startOffset = t.rawLimit, spec.endOffset = t.rawLimit2;
         t.check.setSpec(spec);
         ++count;
       }

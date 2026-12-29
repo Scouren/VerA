@@ -30,7 +30,8 @@ namespace vams::vpi {
 // branches without a flow unknown can be read.
 // `analyses`: how many analyses the run makes, one after the other: cbEndOfCompile and
 // cbStartOfSimulation come with the first, cbEndOfSimulation after the last.
-std::unique_ptr<RunObserver> makeAnalogHost(const Compilation& c, size_t top, AmirDevice* device, int analyses = 1);   // attaches itself to Vpi::get() in begin()
+std::unique_ptr<RunObserver> makeAnalogHost(const Compilation& c, size_t top, AmirDevice* device,
+                                            int analyses = 1);  // attaches itself to Vpi::get() in begin()
 
 // The host of a mixed-signal run (mixed_host.cpp): the analog host of `top` and the digital
 // simulator's host of each analysis's digital half, as one. It is Vpi::get()'s host from
@@ -67,7 +68,8 @@ struct ExternalHost {
   uint32_t instances = 1;
 };
 ExternalHost bannerExternalHost(const std::string& app, std::string& err);
-std::string externalLibraryPath(const std::string& testbench, const std::string& library);   // beside the application's source, or as it is written
+std::string externalLibraryPath(const std::string& testbench,
+                                const std::string& library);  // beside the application's source, or as it is written
 // One design of an external run: its host (makeAnalogHost) and the analog call sites its
 // compilation added, [firstSite, endSite).
 struct ExternalLibrary {
@@ -80,6 +82,7 @@ struct ExternalLibrary {
 // in order and each of its instances in order; while a library's calls run, its host is
 // Vpi::get()'s (its design is what the application sees). The first library's host makes
 // the simulator actions (cbEndOfCompile, cbStartOfSimulation, cbEndOfSimulation).
-void runExternalPoints(std::span<const ExternalLibrary> libs, uint32_t instances, const std::vector<ExternalPoint>& points);
+void runExternalPoints(std::span<const ExternalLibrary> libs, uint32_t instances,
+                       const std::vector<ExternalPoint>& points);
 
 }  // namespace vams::vpi

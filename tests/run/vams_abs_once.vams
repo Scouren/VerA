@@ -1,0 +1,50 @@
+//@ args: --run
+// Verilog-AMS 4.3: `abs`, `min` and `max` in the digital context are functions: each argument is evaluated once, as
+// an integer (a narrower operand is extended by its own sign) or, if one is real, as a real.
+module top;
+  integer i, s, t, x, y, wrong;
+  reg signed [3:0] narrow;
+  reg [3:0] plain;
+  reg [7:0] wide;
+  reg signed [31:0] unknown;
+  real r;
+  function integer next;
+    input dummy;
+    begin
+      i = i + 1;
+      next = -i;
+    end
+  endfunction
+  initial begin
+    wrong = 0;
+    s = 7;
+    t = 7;
+    for (i = 0; i < 200; i = i + 1) begin
+      x = $random(t) % 10;
+      y = $random(t) % 10;
+      if (abs($random(s) % 10) != (x < 0 ? -x : x)) wrong = wrong + 1;
+      if (min($random(s) % 10, 3) != (y < 3 ? y : 3)) wrong = wrong + 1;
+    end
+    $display("wrong %0d (0), same seed %b (1)", wrong, s == t);
+    i = 0;
+    x = abs(next(0));
+    $display("%0d after %0d call (1 after 1)", x, i);
+    x = max(next(0), -7);
+    $display("%0d after %0d calls (-2 after 2)", x, i);
+    r = max(next(0), -3.5);
+    $display("%g after %0d calls (-3 after 3)", r, i);
+    narrow = -3;
+    plain = 9;
+    wide = 1;
+    wide = wide + abs(narrow);
+    $display("%0d (4)", wide);
+    $display("%0d %0d (-3 9)", min(narrow, 1), max(plain, 1));
+    $display("%0d (8)", abs(4'sb1000));
+    r = abs(-2.5);
+    $display("%g %g (2.5 -3)", r, min(narrow, 0.5));
+    unknown = 32'bx;
+    $display("%b (all x)", abs(unknown) === 32'bx);
+    x = abs(min(next(0), next(0)));
+    $display("%0d after %0d calls (5 after 5)", x, i);
+  end
+endmodule

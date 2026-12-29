@@ -393,7 +393,29 @@ bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& 
 
 namespace {
 int compileInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal);
+
+// What the options ask of these inputs that cannot be done; parseArgs has looked at the options alone.
+std::string inputsError(const Options& o) {
+  const bool verilog = languageFor(o, o.inputs[0]) == Language::Verilog, output = o.run || o.emit != EmitKind::None || !o.codegen.gpu.empty();
+  if (o.emit == EmitKind::Osdi && o.codegen.freezeParams) return "--freeze-params cannot be combined with --emit=osdi: an OSDI model takes its parameters from the simulator's netlist";
+  if (verilog && !o.codegen.gpu.empty()) return "--gpu: `" + o.inputs[0] + "` is Verilog; GPU kernels are made of analog modules";
+  if (verilog && output && !o.runParams.empty()) return "--param sets a parameter of an analog module; `" + o.inputs[0] + "` is Verilog, whose top parameters a `defparam` or an instance sets";
+  if (verilog && !o.runTolerance.empty()) return "--tolerance controls the analog time step; `" + o.inputs[0] + "` is Verilog";
+  if (output)
+    for (const std::string& input : o.inputs)
+      if ((languageFor(o, input) == Language::Verilog) != verilog)
+        return "`" + (verilog ? o.inputs[0] : input) + "` is Verilog and `" + (verilog ? input : o.inputs[0]) + "` is not: a run or an output is made of one of them (-x verilog-ams compiles both as Verilog-AMS)";
+  if (std::ifstream file(o.vpiTestbench); !o.vpiTestbench.empty() && !file) return "--vpi-testbench=" + o.vpiTestbench + ": cannot open it";
+  std::error_code ignored;
+  const std::filesystem::path directory = std::filesystem::path(o.output).parent_path();
+  if (!directory.empty() && !std::filesystem::is_directory(directory, ignored)) return "cannot write `" + o.output + "`: there is no directory `" + directory.string() + "`";
+  if (!o.output.empty() && std::filesystem::is_directory(o.output, ignored)) return "cannot write `" + o.output + "`: it is a directory";
+  if (!o.output.empty())
+    for (const std::string& input : o.inputs)
+      if (std::filesystem::equivalent(o.output, input, ignored)) return "`" + input + "` is an input, it cannot be the output (-o) as well";
+  return {};
 }
+}  // namespace
 
 int runCompiler(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
   if (options.help) {
@@ -426,7 +448,6 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   RenderOptions render;
   render.format = options.errorFormat;
   render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
-  if (options.watch) return runWatch(options, render);
   if (!options.simd.empty() && !simd::selectKernels(options.simd)) {
     err += "vamsc: --simd=" + options.simd + ": this build or this CPU has no such kernel set (available:";
     for (const simd::Kernels* k : simd::usableKernels()) err += std::string(" ") + k->name;
@@ -434,10 +455,12 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     return 2;
   }
 
-  if (options.emit == EmitKind::Osdi && options.codegen.freezeParams) {
-    err += "vamsc: --freeze-params cannot be combined with --emit=osdi: an OSDI model takes its parameters from the simulator's netlist\n";
+  if (const std::string why = inputsError(options); !why.empty()) {
+    err += "vamsc: " + why + "\n";
     return 2;
   }
+
+  if (options.watch) return runWatch(options, render);
 
   unsigned jobs = options.jobs == 0 ? std::max(1u, std::thread::hardware_concurrency()) : options.jobs;
   std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;
@@ -583,6 +606,13 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
         else
           for (const InstanceNode& node : c.elab.nodes)
             if (node.parent == kNone32 && std::ranges::contains(names, std::string(c.strings.str(node.moduleName)))) top = c.strings.str(node.moduleName);
+      }
+    }
+    if (std::vector<std::string> sorted = names; options.emit != EmitKind::Executable) {   // a library shows its models by name
+      std::ranges::sort(sorted);
+      if (const auto twice = std::ranges::adjacent_find(sorted); twice != sorted.end()) {
+        err += "vamsc: two inputs define the module `" + *twice + "`: a library holds one of a name\n";
+        return 1;
       }
     }
     TargetInfo target = units[0]->target;

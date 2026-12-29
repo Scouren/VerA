@@ -36,8 +36,8 @@ std::optional<AnalogSystfFound> findAnalogSystf(std::string_view name);
 bool isDigitalSystf(std::string_view name);
 
 struct AnalogSiteArg {
-  std::string text;       // as written
-  int32_t type = 0;       // its VPI object type (vpiRealVar, vpiIntegerVar, vpiConstant, vpiOperation, ...)
+  std::string text;  // as written
+  int32_t type = 0;  // its VPI object type (vpiRealVar, vpiIntegerVar, vpiConstant, vpiOperation, ...)
   bool integer = false, string = false;
   bool omitted = false;
   std::string var;        // a variable argument: its name
@@ -66,14 +66,15 @@ struct StringValues {
   virtual std::string text(double value) = 0;
   virtual double value(const std::string& text) = 0;
 };
-void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<double>& outs, std::vector<double>& partials, StringValues* strings = nullptr);
+void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<double>& outs,
+                     std::vector<double>& partials, StringValues* strings = nullptr);
 
 // compiletf of every site (before cbEndOfCompile).
 void compileAnalogSites();
 
 // The objects of a call while its calltf runs: the call (vpiSysFuncCall/vpiSysTaskCall),
 // its arguments and its derivatives. kSystfTag in Obj::c's low half marks them.
-constexpr uint64_t kSystfTag = 0x5379'7466;   // "Sytf"
+constexpr uint64_t kSystfTag = 0x5379'7466;  // "Sytf"
 bool isSystfObj(const Obj* o);
 // An external host's instance (`*! instances`): the calls of each instance are objects of
 // their own (Obj::c's high half), so each has its own user data (27.31).

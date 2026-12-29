@@ -152,12 +152,10 @@ void Kernel::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
     return;
   }
   r.obj = rep(l.obj);
-  const Object& o = objects[r.obj];
+  const Object& o = objects[l.obj];  // its own ranges: a net joined to it through a port may have others
   if (l.index != kNone32 && !elemIndex(o, l.index, r.elem))
     r.valid = false;  // an invalid index: the write has no effect (5.2.2)
-  int64_t i = 0;
   elab::I128 wi = 0;
-  (void)i;
   switch (l.op) {
     case LOp::Bit:
       if (evalIndex(l.a, wi) && o.range.offset(wi) >= 0)
@@ -266,7 +264,7 @@ void Kernel::changed(uint32_t obj, uint32_t elem, uint64_t mask) {
   if (elaborating || cycle.dry) return;
   if (quiet_ && notifyPlain(obj)) return;
   notify(obj, elem, mask);
-  if (vpiWatching) vpiChanged(obj);
+  if (vpiWatching) vpiChanged(obj, elem);
 }
 
 // ---- functions (10.4) -----------------------------------------------------------------------------------

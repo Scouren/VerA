@@ -42,7 +42,7 @@ bool ExprEval::evalInt(uint32_t expr, int64_t& out) {
 }
 
 bool ExprEval::evalIndex(uint32_t expr, I128& out) {
-  const Expr e = d_.exprs[expr];   // a copy: a constant function binds more expressions while it runs
+  const Expr e = d_.exprs[expr];  // a copy: a constant function binds more expressions while it runs
   if (e.isReal()) {
     int64_t v = 0;
     evalInt(expr, v);
@@ -52,7 +52,7 @@ bool ExprEval::evalIndex(uint32_t expr, I128& out) {
   LogicVec v = evalVec(expr);
   if (v.hasUnknown()) return false;
   bool neg = e.isSigned() && v.msb() == Bit::One;
-  if (neg) v = lv::neg(v);   // the magnitude
+  if (neg) v = lv::neg(v);  // the magnitude
   constexpr I128 kClamp = (I128)1 << 100;
   I128 mag = 0;
   for (uint32_t i = v.width(); i-- > 0;) {
@@ -90,7 +90,7 @@ double ExprEval::evalReal(uint32_t id) {
     case EOp::Read: return readReal(e.a, 0);
     case EOp::ReadElem: {
       uint32_t elem = 0;
-      if (!elemIndex(d_.objects[e.a], e.b, elem)) return 0.0;   // an invalid index of a real array reads 0.0
+      if (!elemIndex(d_.objects[e.a], e.b, elem)) return 0.0;  // an invalid index of a real array reads 0.0
       return readReal(e.a, elem);
     }
     case EOp::ToReal: return lv::toReal(evalVec(e.a), d_.exprs[e.a].isSigned());
@@ -99,7 +99,7 @@ double ExprEval::evalReal(uint32_t id) {
     case EOp::Sub: return evalReal(e.a) - evalReal(e.b);
     case EOp::Mul: return evalReal(e.a) * evalReal(e.b);
     case EOp::Div: return evalReal(e.a) / evalReal(e.b);
-    case EOp::Mod: {   // Verilog-AMS LRM 4.2.4: a - trunc(a / b) * b, the sign of a; exact, as in an analog block
+    case EOp::Mod: {  // Verilog-AMS LRM 4.2.4: a - trunc(a / b) * b, the sign of a; exact, as in an analog block
       const double a = evalReal(e.a), b = evalReal(e.b);
       if (b == 0.0) modulusByZero(e);
       return vams_gm_fmod(a, b);
@@ -109,7 +109,7 @@ double ExprEval::evalReal(uint32_t id) {
       Bit c = evalCond(e.a);
       if (c == Bit::One) return evalReal(e.b);
       if (c == Bit::Zero) return evalReal(e.c);
-      evalReal(e.b);   // an ambiguous condition with real operands: both are evaluated, the result is 0 (5.1.13)
+      evalReal(e.b);  // an ambiguous condition with real operands: both are evaluated, the result is 0 (5.1.13)
       evalReal(e.c);
       return 0.0;
     }
@@ -121,14 +121,15 @@ double ExprEval::evalReal(uint32_t id) {
       Value v = callSystem(id);
       return v.isReal ? v.r : lv::toReal(v.v, true);
     }
-    default:
-      return 0.0;
+    default: return 0.0;
   }
 }
 
 LogicVec ExprEval::evalVec(uint32_t id) {
   const Expr e = d_.exprs[id];
-  auto bit = [&](Bit b) { return LogicVec::fromBit(b); };
+  auto bit = [&](Bit b) {
+    return LogicVec::fromBit(b);
+  };
   switch (e.op) {
     case EOp::Const: return d_.consts[e.a];
     case EOp::RealConst: return lv::fromReal(d_.realConsts[e.a], e.width);
@@ -151,8 +152,7 @@ LogicVec ExprEval::evalVec(uint32_t id) {
       if (off < 0) return bit(Bit::X);
       return bit(evalVec(e.a).bit(static_cast<uint32_t>(off)));
     }
-    case EOp::PartSel:
-      return lv::select(evalVec(e.a), static_cast<int32_t>(e.b), e.width);
+    case EOp::PartSel: return lv::select(evalVec(e.a), static_cast<int32_t>(e.b), e.width);
     case EOp::IdxPartSel: {
       I128 i = 0;
       if (!evalIndex(e.b, i)) return LogicVec::filled(e.width, Bit::X);
@@ -168,7 +168,8 @@ LogicVec ExprEval::evalVec(uint32_t id) {
     }
     case EOp::Repl: return lv::replicate(evalVec(e.b), e.a);
     case EOp::Resolve: {
-      // Per bit: somebody drives a strong 0 or 1; and (a bufif with an unknown enable, a driver with x) somebody may drive one or not.
+      // Per bit: somebody drives a strong 0 or 1; and (a bufif with an unknown enable, a driver with x) somebody may
+      // drive one or not.
       LogicVec r(e.width);
       const uint32_t words = r.words(), n = d_.extra[e.a];
       std::vector<uint64_t> s0(words, 0), s1(words, 0), p0(words, 0), p1(words, 0);
@@ -182,7 +183,8 @@ LogicVec ExprEval::evalVec(uint32_t id) {
             s1[w] |= a & ~b, s0[w] |= ~a & ~b, p0[w] |= a & b, p1[w] |= a & b;
             continue;
           }
-          const uint64_t on = g.a()[w] & ~g.b()[w], dim = g.b()[w], one = a & ~b, zero = ~a & ~b;   // (an input z counts as x)
+          const uint64_t on = g.a()[w] & ~g.b()[w], dim = g.b()[w], one = a & ~b,
+                         zero = ~a & ~b;  // (an input z counts as x)
           s1[w] |= on & one, s0[w] |= on & zero;
           p1[w] |= (on & b) | (dim & ~zero), p0[w] |= (on & b) | (dim & ~one);
         }
@@ -190,7 +192,9 @@ LogicVec ExprEval::evalVec(uint32_t id) {
       for (uint32_t w = 0; w < words; ++w) {
         const uint64_t top = w + 1 == words && e.width % 64 ? (uint64_t(1) << e.width % 64) - 1 : ~uint64_t(0);
         uint64_t one = s1[w] & ~s0[w] & ~p0[w], zero = s0[w] & ~s1[w] & ~p1[w], none = ~(s0[w] | s1[w] | p0[w] | p1[w]);
-        if (e.c == 1 || e.c == 2) (e.c == 1 ? one : zero) = ~(e.c == 1 ? s0[w] | p0[w] : s1[w] | p1[w]), none = 0;   // strong or nothing, over a pull
+        if (e.c == 1 || e.c == 2)
+          (e.c == 1 ? one : zero) = ~(e.c == 1 ? s0[w] | p0[w] : s1[w] | p1[w]),
+                            none = 0;  // strong or nothing, over a pull
         if (e.c == 3) zero = s0[w];
         if (e.c == 4) one = s1[w];
         const uint64_t x = ~(one | zero | none);
@@ -235,9 +239,14 @@ LogicVec ExprEval::evalVec(uint32_t id) {
     case EOp::Ne:
     case EOp::CaseEq:
     case EOp::CaseNe: {
-      if (e.c == 2) {   // real comparison
+      if (e.c == 2) {  // real comparison
         double a = evalReal(e.a), b = evalReal(e.b);
-        bool r = e.op == EOp::Lt ? a < b : e.op == EOp::Le ? a <= b : e.op == EOp::Gt ? a > b : e.op == EOp::Ge ? a >= b : e.op == EOp::Eq ? a == b : a != b;
+        bool r = e.op == EOp::Lt   ? a < b
+                 : e.op == EOp::Le ? a <= b
+                 : e.op == EOp::Gt ? a > b
+                 : e.op == EOp::Ge ? a >= b
+                 : e.op == EOp::Eq ? a == b
+                                   : a != b;
         return bit(r ? Bit::One : Bit::Zero);
       }
       LogicVec a = evalVec(e.a), b = evalVec(e.b);
@@ -258,7 +267,7 @@ LogicVec ExprEval::evalVec(uint32_t id) {
     case EOp::AShl:
     case EOp::AShr: {
       LogicVec a = evalVec(e.a), b = evalVec(e.b);
-      if (b.hasUnknown()) return LogicVec::filled(e.width, Bit::X);   // an x or z in the amount: x (5.1.12)
+      if (b.hasUnknown()) return LogicVec::filled(e.width, Bit::X);  // an x or z in the amount: x (5.1.12)
       uint64_t n = 0;
       if (!lv::toUint64(b, n)) n = UINT64_MAX;
       if (e.op == EOp::Shl || e.op == EOp::AShl) return lv::shl(a, n);
@@ -268,7 +277,7 @@ LogicVec ExprEval::evalVec(uint32_t id) {
       Bit c = evalCond(e.a);
       if (c == Bit::One) return evalVec(e.b);
       if (c == Bit::Zero) return evalVec(e.c);
-      return lv::merge(evalVec(e.b), evalVec(e.c));   // Table 5-21
+      return lv::merge(evalVec(e.b), evalVec(e.c));  // Table 5-21
     }
     case EOp::Resize: return lv::resize(evalVec(e.a), e.width, e.isSigned());
     case EOp::ToVec: return lv::fromReal(evalReal(e.a), e.width);
@@ -282,8 +291,7 @@ LogicVec ExprEval::evalVec(uint32_t id) {
       return v.isReal ? lv::fromReal(v.r, e.width) : lv::resize(v.v, e.width, e.isSigned());
     }
     case EOp::Scope:
-    case EOp::Empty:
-      return LogicVec::filled(e.width ? e.width : 1, Bit::X);
+    case EOp::Empty: return LogicVec::filled(e.width ? e.width : 1, Bit::X);
   }
   return LogicVec::filled(e.width, Bit::X);
 }
@@ -291,8 +299,12 @@ LogicVec ExprEval::evalVec(uint32_t id) {
 bool ExprEval::pureSysCall(const Expr& e, Value& r) {
   Sys id = static_cast<Sys>(e.a);
   uint32_t n = d_.extra[e.b];
-  auto arg = [&](uint32_t i) { return d_.extra[e.b + 1 + i]; };
-  auto present = [&](uint32_t i) { return i < n && d_.exprs[arg(i)].op != EOp::Empty; };
+  auto arg = [&](uint32_t i) {
+    return d_.extra[e.b + 1 + i];
+  };
+  auto present = [&](uint32_t i) {
+    return i < n && d_.exprs[arg(i)].op != EOp::Empty;
+  };
   auto integer = [&](int64_t v) {
     r = Value{};
     r.v = LogicVec::fromInt(32, v);
@@ -313,7 +325,8 @@ bool ExprEval::pureSysCall(const Expr& e, Value& r) {
     case Sys::Rtoi: {
       double d = std::trunc(realArg(0));
       r = Value{};
-      r.v = std::isfinite(d) && std::fabs(d) < 9.2e18 ? LogicVec::fromInt(32, static_cast<int64_t>(d)) : LogicVec::filled(32, Bit::X);
+      r.v = std::isfinite(d) && std::fabs(d) < 9.2e18 ? LogicVec::fromInt(32, static_cast<int64_t>(d))
+                                                      : LogicVec::filled(32, Bit::X);
       return true;
     }
     case Sys::Itor: return real(realArg(0));
@@ -380,8 +393,25 @@ bool ExprEval::pureSysCall(const Expr& e, Value& r) {
     case Sys::Asinh: return real(vams_gm_asinh(realArg(0)));
     case Sys::Acosh: return real(vams_gm_acosh(realArg(0)));
     case Sys::Atanh: return real(vams_gm_atanh(realArg(0)));
-    case Sys::Ln1p: return real(vams_gm_log1p(realArg(0)));    // Verilog-AMS 9.14
+    case Sys::Ln1p: return real(vams_gm_log1p(realArg(0)));  // Verilog-AMS 9.14
     case Sys::Expm1: return real(vams_gm_expm1(realArg(0)));
+    case Sys::Abs:
+    case Sys::Min:
+    case Sys::Max: {  // x < 0 ? -x : x, x < y ? x : y, x > y ? x : y, each argument read once
+      if (e.isReal()) {
+        const double x = realArg(0), y = id == Sys::Abs ? 0.0 : realArg(1);
+        const bool first = id == Sys::Max ? x > y : x < y;
+        return real(id == Sys::Abs ? (first ? -x : x) : first ? x : y);
+      }
+      const LogicVec x = evalVec(arg(0)), y = id == Sys::Abs ? LogicVec(e.width, 0) : evalVec(arg(1));
+      const LogicVec other = id == Sys::Abs ? lv::neg(x) : y;
+      r = Value{};
+      if (x.hasUnknown() || y.hasUnknown()) return r.v = lv::merge(x, other), true;  // Table 5-21
+      const int order = lv::compare(x, y, e.isSigned());
+      const bool takeFirst = id == Sys::Abs ? order >= 0 : id == Sys::Max ? order > 0 : order < 0;
+      r.v = takeFirst ? x : other;
+      return true;
+    }
     default: return false;
   }
 }

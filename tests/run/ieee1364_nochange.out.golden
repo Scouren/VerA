@@ -1,0 +1,55 @@
+none       010 (010)
+extended   1010 (1010)
+shrunk     0110 (0110)
+later      011 (011)
+earlier    10 (10)
+--- diagnostics ---
+warning[VA1201]: timing violation of `$nochange` in top.b0 at time 10
+ --> tests/run/ieee1364_nochange.v:9:5
+  |
+9 |     $nochange(posedge clk, d, from, to, hit);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$nochange` in top.a1 at time 11
+ --> tests/run/ieee1364_nochange.v:9:5
+  |
+9 |     $nochange(posedge clk, d, from, to, hit);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$nochange` in top.e1 at time 13
+ --> tests/run/ieee1364_nochange.v:9:5
+  |
+9 |     $nochange(posedge clk, d, from, to, hit);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$nochange` in top.c1 at time 20
+ --> tests/run/ieee1364_nochange.v:9:5
+  |
+9 |     $nochange(posedge clk, d, from, to, hit);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$nochange` in top.c2 at time 20
+ --> tests/run/ieee1364_nochange.v:9:5
+  |
+9 |     $nochange(posedge clk, d, from, to, hit);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$nochange` in top.f0 at time 20
+ --> tests/run/ieee1364_nochange.v:9:5
+  |
+9 |     $nochange(posedge clk, d, from, to, hit);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$nochange` in top.e2 at time 21
+ --> tests/run/ieee1364_nochange.v:9:5
+  |
+9 |     $nochange(posedge clk, d, from, to, hit);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$nochange` in top.b2 at time 22
+ --> tests/run/ieee1364_nochange.v:9:5
+  |
+9 |     $nochange(posedge clk, d, from, to, hit);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `tests/run/ieee1364_nochange.v`: 8 warnings

@@ -294,7 +294,18 @@ class ModuleGen {
   Offset elementOffset(uint32_t obj, uint32_t indices, Sig* valid);   // in elements, by ascending index
   bool constantIndices(uint32_t indices);
   Sig memoryAddress(uint32_t obj, uint32_t indices, Sig* valid);
+  struct Place {                                     // a part of an assignment's target
+    uint32_t obj = kNone32;                          // kNone32: nothing is written
+    uint32_t width = 0;                              // of the value it takes
+    bool part = false;                               // only some bits of the element, from `bit` on
+    Offset bit, element;                             // `element`: of an array; of a memory the address
+    Sig valid;                                       // 1 bit: the indices are inside their ranges
+  };
+  void places(uint32_t lval, bool later, uint32_t node, std::vector<Place>& out);
   void assign(uint32_t lval, Sig val, bool later, uint32_t node);
+  void storeVariable(const Place& p, Sig val, bool later);
+  void storeWord(const Place& p, Sig val, bool later, uint32_t node);
+  void storeInitialWord(const Place& p, Sig val, uint32_t node);
   Sig writeAt(Sig old, Offset lo, Sig val, bool exactHoles);
 
   // ---- ports ----
@@ -305,9 +316,24 @@ class ModuleGen {
     PortDir dir = PortDir::None;
   };
   std::vector<ExtraPort> extraPorts;
-  std::unordered_set<uint32_t> renamed;              // nets whose name a port of another net has
   void ports();
   void portFlags();
+  std::unordered_set<uint32_t> tristateNets() const;   // declarations with a driver that may let go
+  struct PulledInput {                               // an instance's input of type tri0 or tri1
+    std::string name;
+    Sig actual;
+    uint32_t node = 0;
+  };
+  std::vector<PulledInput> pulledInputs;
+  void checkPulledInputs();
+
+  // ---- names in the text ----
+  std::unordered_map<uint32_t, std::string> renamed;   // declarations whose own name another object has
+  std::unordered_set<std::string> taken;             // names in use; empty: no two can be the same
+  void separateNames();
+  std::string unique(const std::string& name);
+  std::string textName(uint32_t obj) const;          // `q`, `gen[0].q`, or the name in `renamed`
+  void elementName(std::string& out, uint32_t obj, uint32_t elem) const;   // `m[3][1]`
 
   // ---- text (write.cpp) ----
   bool droppable(uint32_t obj) const;                // need not be written when nothing reads it

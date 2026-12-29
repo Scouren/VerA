@@ -65,10 +65,52 @@ TEST(exit_codes) {
 TEST(an_output_that_cannot_be_written_is_an_error) {
   const std::string kWire = "module m(a, y); input a; output y; wire a, y; assign y = a; endmodule\n";
   std::string err;
-  CHECK_EQ(run({"--emit=rtlil", "-o", "/no/such/directory/m.il", "m.v"}, kWire, nullptr, &err), 2);
-  CHECK(err.find("cannot write") != std::string::npos);
+  for (const char* output : {"/no/such/directory/m", "/"})
+    for (const char* kind : {"--emit=rtlil", "--emit=shared", "--dump=ast"}) {
+      CHECK_EQ(run({kind, "-o", output, "m.v"}, kWire, nullptr, &err), 2);
+      CHECK(err.find("cannot write") != std::string::npos);
+    }
   if (std::filesystem::exists("/dev/full"))  // opens, and refuses what is written to it
     CHECK_EQ(run({"--emit=rtlil", "-o", "/dev/full", "m.v"}, kWire), 2);
+}
+
+TEST(an_input_is_never_overwritten) {
+  const std::filesystem::path source = std::filesystem::temp_directory_path() / ("vamsc_input_" + std::to_string(getpid()) + ".v");
+  std::ofstream(source) << "module m; endmodule\n";
+  std::string out, err;
+  CHECK_EQ(runCompiler(parse({"--emit=rtlil", "-o", source.string(), source.string()}), out, err), 2);
+  std::ifstream after(source);
+  std::string line;
+  CHECK(std::getline(after, line) && line == "module m; endmodule");
+  std::filesystem::remove(source);
+}
+
+TEST(option_values_are_checked) {
+  for (const char* bad : {"-jabc", "-j-3", "-j", "-j100000", "--error-limit=abc", "--error-limit=", "--vector-width=3",
+                          "--vector-width=4x", "--codegen-units=-1", "--cache-size=1GB", "--param=r", "--param=r=4k"})
+    CHECK(!parseArgs(std::vector<std::string>{bad, "f.va"}).has_value());
+  CHECK_EQ(parse({"-j", "0", "--vector-width", "8", "--tolerance", "reltol=1e-4", "--run", "f.va"}).runTolerance, std::string("reltol=1e-4"));
+}
+
+TEST(options_that_contradict_each_other_are_refused) {
+  using Args = std::vector<std::string>;
+  for (const Args& bad : {Args{"--run", "--emit=exe"}, Args{"--dump=amir", "--emit=shared"}, Args{"--stop-after=parse", "--emit=exe"},
+                          Args{"--dump=ast", "--run"}, Args{"--param=r=1"}, Args{"--tolerance=reltol=1"}, Args{"-o", "out"},
+                          Args{"--run", "-o", "out"}})
+    CHECK(!parseArgs(bad).has_value());
+}
+
+TEST(options_that_do_not_fit_the_inputs_are_refused) {
+  const std::string kVerilog = "module m; endmodule\n";
+  std::string err;
+  CHECK_EQ(run({"--run", "--param", "n=1", "m.v"}, kVerilog, nullptr, &err), 2);
+  CHECK(err.find("defparam") != std::string::npos);
+  CHECK_EQ(run({"--run", "--tolerance", "reltol=1e-3", "m.v"}, kVerilog), 2);
+  CHECK_EQ(run({"--gpu=nvptx64", "m.v"}, kVerilog), 2);
+  CHECK_EQ(run({"--run", "m.v", "n.va"}, kVerilog, nullptr, &err), 2);
+  CHECK(err.find("-x verilog-ams") != std::string::npos);
+  CHECK_EQ(run({"--run", "--vpi-testbench=/no/such/file.c", "m.va"}, kVerilog), 2);
+  CHECK_EQ(run({"--eval=a=x", "m.va"}, std::string(kPrelude) + "module m(a); inout a; electrical a; analog I(a) <+ V(a); endmodule\n"), 2);
 }
 
 TEST(explain_and_help) {
@@ -236,18 +278,46 @@ TEST(session_agrees_with_the_batch_compiler_after_random_edits) {
   }
 }
 
+struct WatchedDirectory {
+  std::string name = (std::filesystem::temp_directory_path() / "vamsc-ut-watch-XXXXXX").string();
+  std::filesystem::path dir = mkdtemp(name.data());
+  ~WatchedDirectory() {
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+  }
+  std::string write(const char* file, const std::string& text) const {
+    std::ofstream(dir / file) << text;
+    return (dir / file).string();
+  }
+};
+
+TEST(watching_sees_an_include_file_appear) {
+  const WatchedDirectory w;
+  const std::string source = w.write("top.va", "`include \"late.vh\"\nmodule m; real x; `LATE endmodule\n");
+  Watcher watcher(parse({"--watch", source}), RenderOptions{});
+  CHECK_EQ(watcher.build().status, 1);
+  CHECK(!watcher.refreshFromDisk());
+  w.write("late.vh", "`define LATE real y;\n");
+  CHECK(watcher.refreshFromDisk());
+  CHECK_EQ(watcher.build().status, 0);
+}
+
+TEST(watching_verilog_files_takes_them_as_one_unit) {
+  const WatchedDirectory w;
+  const std::string first = w.write("first.v", "`define WIDTH 4\n"), second = w.write("second.v", "module m(output [`WIDTH-1:0] y); assign y = 3; endmodule\n");
+  Watcher watcher(parse({"--watch", first, second}), RenderOptions{});
+  Watcher::Build b = watcher.build();
+  CHECK_EQ(b.status, 0);
+  CHECK(b.diagnostics.empty());
+  w.write("second.v", "module m(output [`WIDTH-1:0] y); assign y = z.z; endmodule\n");
+  CHECK(watcher.refreshFromDisk());
+  CHECK_EQ(watcher.build().status, 1);
+}
+
 // --watch with an output: an edit rebuilds it, and a design with a hierarchy is checked whole.
 TEST(watching_an_input_rebuilds_the_output) {
-  namespace fs = std::filesystem;
-  std::string name = (fs::temp_directory_path() / "vamsc-ut-watch-XXXXXX").string();
-  fs::path dir = mkdtemp(name.data());
-  struct Cleanup {
-    fs::path dir;
-    ~Cleanup() {
-      std::error_code ignored;
-      fs::remove_all(dir, ignored);
-    }
-  } cleanup{dir};
+  const WatchedDirectory watched;
+  const std::filesystem::path& dir = watched.dir;
   const std::string source = (dir / "unit.va").string(), library = (dir / "unit.a").string();
   auto write = [&](const std::string& text) {
     std::ofstream(source) << text;

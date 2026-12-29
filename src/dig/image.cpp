@@ -226,8 +226,8 @@ void fields(A&, TimingCond& c, Fn&& f) {
 template <class A, class Fn>
 void fields(A&, TimingCheckRt& t, Fn&& f) {
   sim::TimingCheckSpec s = t.check.spec();
-  F(s.kind, s.refEdges, s.dataEdges, s.limit, s.limit2, s.threshold, s.startOffset, s.eventBased, s.remainActive,
-    s.openAtReference);
+  F(s.kind, s.refEdges, s.dataEdges, s.limit, s.limit2, s.threshold, s.startOffset, s.endOffset,
+    s.eventBased, s.remainActive, s.openAtReference);
   if constexpr (A::reading) t.check = sim::TimingCheck(s);
   F(t.scope, t.node, t.name, t.refExpr, t.dataExpr, t.refCond, t.dataCond, t.stampCond, t.checkCond, t.notifier,
     t.lastRef, t.lastData);

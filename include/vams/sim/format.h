@@ -8,7 +8,9 @@
 // simulator's to add: give FormatArg a new Kind and handle it in `convert`.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -120,6 +122,10 @@ std::vector<FormatSpec> parseFormat(std::string_view format);
 void appendField(std::string& out, std::string_view body, size_t width, bool left, char fill = ' ');
 // C's printf of a real: s.conversion is e, f or g.
 void appendReal(std::string& out, double value, const FormatSpec& s);
+// A NaN is written without a sign: which one it has depends on the instructions that made it, and is no result.
+inline double printable(double v) {
+  return std::isnan(v) ? std::numeric_limits<double>::quiet_NaN() : v;
+}
 
 // A string literal as written between its quotes -> the characters it denotes: the
 // escapes \n \t \\ \" \v \f \a, \ddd (octal) and \xhh (1364 3.6.2, LRM 2.7).

@@ -101,7 +101,7 @@ bool vams::sim::monitorChanged(vams_ctx* ctx, uint32_t what, const vams_arg* arg
     else if (a.kind == VAMS_ARG_INTEGER)
       key += std::to_string(a.integer);
     else if (a.kind == VAMS_ARG_REAL)
-      key.append(buf, static_cast<size_t>(std::snprintf(buf, sizeof buf, "%.17g", a.real)));
+      key.append(buf, static_cast<size_t>(std::snprintf(buf, sizeof buf, "%.17g", printable(a.real))));
     key += '\x1f';
   }
   for (auto& [s, last] : ctx->files.monitors)

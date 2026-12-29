@@ -1,4 +1,6 @@
 // The display formatter (sim/format.h): every rule with the clause it comes from.
+#include <limits>
+
 #include "helpers.h"
 #include "vams/sim/format.h"
 
@@ -62,6 +64,14 @@ TEST(format_real_conversions_are_c_printf) {
   CHECK_EQ(sformat("%g", {FormatArg::real(0.00025)}), std::string("0.00025"));
   CHECK_EQ(sformat("%.5000f", {FormatArg::real(0.5)}), "0.5" + std::string(4999, '0'));
   CHECK_EQ(sformat("%g", {FormatArg::integer(3)}), std::string("3"));  // an integer under a real conversion
+}
+
+// The interpreter and a compiled program make a NaN with different signs.
+TEST(format_a_nan_has_no_sign) {
+  for (const double nan : {std::numeric_limits<double>::quiet_NaN(), -std::numeric_limits<double>::quiet_NaN()}) {
+    CHECK_EQ(sformat("%g %E %5.1f %r", std::vector(4, FormatArg::real(nan))), std::string("nan NAN   nan nan"));
+    CHECK_EQ(display({FormatArg::real(nan)}), std::string("nan"));
+  }
 }
 
 TEST(format_engineering_notation_uses_scale_factors) {

@@ -1,0 +1,17 @@
+//@ args: --run
+//! bias V(p) = 1
+// What is no number has no sign when it is printed: which one the processor gives it depends on the order of the
+// operands, so the interpreter and a compiled program would differ.
+`include "disciplines.vams"
+module nan_sign(p);
+  inout p;
+  electrical p;
+  real huge, none;
+  analog begin
+    huge = 1e308 * (9.0 + V(p));
+    none = huge - huge;
+    $strobe("%g %e %f %r %5.1g %+g", none, none, none, none, none, none);
+    $strobe("%g %g %g", -none, none * -1.0, 0.0 * huge);
+    I(p) <+ V(p);
+  end
+endmodule

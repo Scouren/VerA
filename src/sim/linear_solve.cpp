@@ -13,19 +13,21 @@ constexpr double kPivot = 1e-10;       // of rows scaled to 1: below, the dense 
 // a solution this many times larger than the scaled right-hand side: nearly singular, though no pivot is small (a chain
 // of gain stages)
 constexpr double kGain = 1e12;
-constexpr uint32_t kSearch = 4;  // columns, and rows, looked at for a pivot: those with the fewest entries
 
 }  // namespace
 
-MatrixScan scanMatrix(std::span<const double> m) {
-  // Counters as wide as the entries, so that the loop runs in vectors.
+MatrixScan scanMatrix(std::span<const double> m, std::span<const uint32_t> cells) {
+  // Counters as wide as the entries, so that the loops run in vectors.
   uint64_t bad = 0, nonZeros = 0;
+  auto count = [&](double v) {
+    nonZeros += v != 0.0 ? 1u : 0u;
+    bad += v - v == 0.0 ? 0u : 1u;  // inf - inf and nan are not 0
+  };
   const double* p = m.data();
-  const size_t n = m.size();
-  for (size_t i = 0; i < n; ++i) {
-    nonZeros += p[i] != 0.0 ? 1u : 0u;
-    bad += p[i] - p[i] == 0.0 ? 0u : 1u;  // inf - inf and nan are not 0
-  }
+  if (cells.empty())
+    for (size_t i = 0, n = m.size(); i < n; ++i) count(p[i]);
+  else
+    for (uint32_t at : cells) count(p[at]);
   return {bad == 0, static_cast<size_t>(nonZeros)};
 }
 
@@ -39,13 +41,14 @@ void LinearSolver::select(std::span<const uint32_t> index, size_t width) {
   other_.clear();
 }
 
-Contradiction LinearSolver::solve(std::span<const double> matrix, const MatrixScan& scan, std::span<double> b) {
+Contradiction LinearSolver::solve(std::span<const double> matrix, const MatrixScan& scan, std::span<double> b,
+                                  std::span<const uint32_t> cells) {
   size_t seen = 0;
   if (known_) {
     for (size_t at : from_) seen += matrix[at] != 0.0;
     for (size_t at : other_) seen += matrix[at] != 0.0;
   }
-  if (!known_ || seen != scan.nonZeros) findPattern(matrix);
+  if (!known_ || seen != scan.nonZeros) findPattern(matrix, cells);
   bool regular = rowId_.size() == colId_.size();
   for (uint32_t r : emptyRow_) regular = regular && b[r] == 0.0;  // else 0 = b: a contradiction
   if (!regular || !scaleRows(matrix)) return dense(matrix, b);
@@ -71,7 +74,7 @@ Contradiction LinearSolver::dense(std::span<const double> matrix, std::span<doub
 // The entries that are not zero now, and those of the pattern so far. An equation without
 // entries (of a ground net, say) and an unknown that no equation names are left out: the
 // rest is numbered through.
-void LinearSolver::findPattern(std::span<const double> matrix) {
+void LinearSolver::findPattern(std::span<const double> matrix, std::span<const uint32_t> cells) {
   std::vector<uint8_t> was(matrix.size(), 0), rowUsed(n_, 0), colUsed(n_, 0);
   for (size_t at : from_) was[at] = 1;
   for (size_t at : other_) was[at] = 1;
@@ -79,17 +82,22 @@ void LinearSolver::findPattern(std::span<const double> matrix) {
   for (uint32_t k = 0; k < n_; ++k) number[index_[k]] = k;
   std::vector<uint32_t> row;
   col_.clear(), from_.clear(), other_.clear();
-  for (size_t at = 0; at < matrix.size(); ++at) {  // index_ ascends: the system's rows come in order
-    if (matrix[at] == 0.0 && !was[at]) continue;
+  auto look = [&](size_t at) {
+    if (matrix[at] == 0.0 && !was[at]) return;
     const size_t r = at / width_;
     const uint32_t i = r < width_ ? number[r] : UINT32_MAX, j = number[at % width_];
     if (i == UINT32_MAX || j == UINT32_MAX) {
       other_.push_back(at);
-      continue;
+      return;
     }
     row.push_back(i), col_.push_back(j), from_.push_back(at);
     rowUsed[i] = colUsed[j] = 1;
-  }
+  };
+  // index_ ascends: the system's rows come in order
+  if (cells.empty())
+    for (size_t at = 0; at < matrix.size(); ++at) look(at);
+  else
+    for (uint32_t at : cells) look(at);
   rowId_.clear(), colId_.clear(), emptyRow_.clear();
   for (uint32_t k = 0; k < n_; ++k) {
     (rowUsed[k] ? rowId_ : emptyRow_).push_back(k);
@@ -131,7 +139,23 @@ bool LinearSolver::scaleRows(std::span<const double> matrix) {
 bool LinearSolver::analyse() {
   ++counts_.analyses;
   const uint32_t n = static_cast<uint32_t>(rowId_.size());
-  constexpr uint32_t kDone = UINT32_MAX;
+  startElimination();
+  rowOf_.resize(n), colOf_.resize(n), stepOfCol_.resize(n);
+  for (uint32_t step = 0; step < n; ++step) {
+    const Pivot pivot = choosePivot();
+    if (pivot.row == kDone) return false;
+    rowOf_[step] = pivot.row;
+    colOf_[step] = pivot.col;
+    stepOfCol_[pivot.col] = step;
+    eliminate(step, pivot);
+  }
+  layOutFactors();
+  return ordered_ = true;
+}
+
+// The active submatrix: everything.
+void LinearSolver::startElimination() {
+  const uint32_t n = static_cast<uint32_t>(rowId_.size());
   rows_.resize(n), cols_.resize(n), lower_.resize(n), upper_.resize(n);
   for (uint32_t k = 0; k < n; ++k) rows_[k].clear(), cols_[k].clear(), lower_[k].clear(), upper_[k].clear();
   for (uint32_t r = 0; r < n; ++r)
@@ -139,100 +163,107 @@ bool LinearSolver::analyse() {
       rows_[r].push_back({col_[p], value_[p]});
       cols_[col_[p]].push_back(r);
     }
-  rowCount_.resize(n), colCount_.resize(n), place_.assign(n, kDone), stepOfCol_.resize(n);
+  rowCount_.resize(n), colCount_.resize(n), place_.assign(n, kDone);
   for (uint32_t k = 0; k < n; ++k) {
     rowCount_[k] = static_cast<uint32_t>(rows_[k].size());
     colCount_[k] = static_cast<uint32_t>(cols_[k].size());
   }
-  rowOf_.resize(n), colOf_.resize(n);
+}
 
-  auto entry = [&](uint32_t r, uint32_t c) {
-    for (const Entry& e : rows_[r])
-      if (e.col == c) return std::fabs(e.value);
-    return 0.0;
-  };
-  auto largest = [&](uint32_t c) {
-    double big = 0.0;
-    for (uint32_t r : cols_[c]) big = std::max(big, entry(r, c));
-    return big;
-  };
-  auto fewest = [&](const std::vector<uint32_t>& count, uint32_t(&found)[kSearch]) {
-    uint32_t used = 0;
-    for (uint32_t k = 0; k < n; ++k) {
-      if (count[k] == kDone || (used == kSearch && count[k] >= count[found[kSearch - 1]])) continue;
-      uint32_t at = used < kSearch ? used++ : kSearch - 1;
-      for (; at > 0 && count[k] < count[found[at - 1]]; --at) found[at] = found[at - 1];
-      found[at] = k;
-    }
-    return used;
-  };
+// Of the active entries: size of (r, c), and the largest of column c.
+double LinearSolver::sizeOf(uint32_t r, uint32_t c) const {
+  for (const Entry& e : rows_[r])
+    if (e.col == c) return std::fabs(e.value);
+  return 0.0;
+}
+double LinearSolver::largestIn(uint32_t c) const {
+  double big = 0.0;
+  for (uint32_t r : cols_[c]) big = std::max(big, sizeOf(r, c));
+  return big;
+}
 
-  for (uint32_t step = 0; step < n; ++step) {
-    uint32_t found[kSearch], pr = kDone, pc = kDone;
-    uint64_t bestCost = UINT64_MAX;
-    double bestSize = 0.0;
-    auto offer = [&](uint32_t r, uint32_t c, double size, double big) {
-      if (!(size >= kThreshold * big) || !(size > kPivot)) return;
-      const uint64_t cost = uint64_t(rowCount_[r] - 1) * (colCount_[c] - 1);
-      if (cost > bestCost || (cost == bestCost && size <= bestSize)) return;
-      bestCost = cost, bestSize = size, pr = r, pc = c;
-    };
-    for (uint32_t k = 0, used = fewest(colCount_, found); k < used; ++k) {
-      const double big = largest(found[k]);
-      for (uint32_t r : cols_[found[k]]) offer(r, found[k], entry(r, found[k]), big);
-    }
-    for (uint32_t k = 0, used = fewest(rowCount_, found); k < used; ++k)
-      for (const Entry& e : rows_[found[k]]) offer(found[k], e.col, std::fabs(e.value), largest(e.col));
-    if (pr == kDone) return false;
-
-    rowOf_[step] = pr;
-    colOf_[step] = pc;
-    stepOfCol_[pc] = step;
-    double pivot = 0.0;
-    for (const Entry& e : rows_[pr]) {
-      std::erase(cols_[e.col], pr);
-      --colCount_[e.col];
-      if (e.col == pc)
-        pivot = e.value;
-      else
-        upper_[step].push_back(e);
-    }
-    for (uint32_t r : cols_[pc]) {
-      std::vector<Entry>& row = rows_[r];
-      uint32_t own = 0;
-      for (uint32_t k = 0; k < row.size(); ++k) {
-        place_[row[k].col] = k;
-        if (row[k].col == pc) own = k;
-      }
-      const double f = row[own].value / pivot;
-      lower_[r].push_back(step);
-      for (const Entry& e : upper_[step]) {
-        if (place_[e.col] != kDone) {
-          row[place_[e.col]].value -= f * e.value;
-        } else {
-          row.push_back({e.col, -f * e.value});
-          cols_[e.col].push_back(r);
-          ++colCount_[e.col];
-        }
-      }
-      for (const Entry& e : row) place_[e.col] = kDone;
-      row.erase(row.begin() + own);
-      rowCount_[r] = static_cast<uint32_t>(row.size());
-    }
-    rowCount_[pr] = colCount_[pc] = kDone;
+// The active rows, or columns, with the fewest entries, those with fewer first.
+uint32_t LinearSolver::fewest(const std::vector<uint32_t>& count, uint32_t (&found)[kSearch]) {
+  uint32_t used = 0;
+  for (uint32_t k = 0; k < count.size(); ++k) {
+    if (count[k] == kDone || (used == kSearch && count[k] >= count[found[kSearch - 1]])) continue;
+    uint32_t at = used < kSearch ? used++ : kSearch - 1;
+    for (; at > 0 && count[k] < count[found[at - 1]]; --at) found[at] = found[at - 1];
+    found[at] = k;
   }
+  return used;
+}
 
-  // The flat arrays, in pivot order.
+// Pivot.row is kDone where no entry looked at is large enough.
+LinearSolver::Pivot LinearSolver::choosePivot() const {
+  Pivot best;
+  uint64_t bestCost = UINT64_MAX;
+  double bestSize = 0.0;
+  auto offer = [&](uint32_t r, uint32_t c, double size, double big) {
+    if (!(size >= kThreshold * big) || !(size > kPivot)) return;
+    const uint64_t cost = uint64_t(rowCount_[r] - 1) * (colCount_[c] - 1);
+    if (cost > bestCost || (cost == bestCost && size <= bestSize)) return;
+    bestCost = cost, bestSize = size, best = {r, c};
+  };
+  uint32_t found[kSearch];
+  for (uint32_t k = 0, used = fewest(colCount_, found); k < used; ++k) {
+    const double big = largestIn(found[k]);
+    for (uint32_t r : cols_[found[k]]) offer(r, found[k], sizeOf(r, found[k]), big);
+  }
+  for (uint32_t k = 0, used = fewest(rowCount_, found); k < used; ++k)
+    for (const Entry& e : rows_[found[k]]) offer(found[k], e.col, std::fabs(e.value), largestIn(e.col));
+  return best;
+}
+
+// The pivot's row goes to `upper_`, its column out of the rows below it, with the entries that fills in.
+void LinearSolver::eliminate(uint32_t step, Pivot at) {
+  double pivot = 0.0;
+  for (const Entry& e : rows_[at.row]) {
+    std::erase(cols_[e.col], at.row);
+    --colCount_[e.col];
+    if (e.col == at.col)
+      pivot = e.value;
+    else
+      upper_[step].push_back(e);
+  }
+  for (uint32_t r : cols_[at.col]) {
+    std::vector<Entry>& row = rows_[r];
+    uint32_t own = 0;
+    for (uint32_t k = 0; k < row.size(); ++k) {
+      place_[row[k].col] = k;
+      if (row[k].col == at.col) own = k;
+    }
+    const double f = row[own].value / pivot;
+    lower_[r].push_back(step);
+    for (const Entry& e : upper_[step]) {
+      if (place_[e.col] != kDone) {
+        row[place_[e.col]].value -= f * e.value;
+      } else {
+        row.push_back({e.col, -f * e.value});
+        cols_[e.col].push_back(r);
+        ++colCount_[e.col];
+      }
+    }
+    for (const Entry& e : row) place_[e.col] = kDone;
+    row.erase(row.begin() + own);
+    rowCount_[r] = static_cast<uint32_t>(row.size());
+  }
+  rowCount_[at.row] = colCount_[at.col] = kDone;
+}
+
+// The flat arrays of refactor(), in pivot order.
+void LinearSolver::layOutFactors() {
+  const uint32_t n = static_cast<uint32_t>(rowId_.size());
   aStart_.assign(1, 0), lStart_.assign(1, 0), uStart_.assign(1, 0);
   aCol_.clear(), aFrom_.clear(), lCol_.clear(), uCol_.clear();
   for (uint32_t i = 0; i < n; ++i) {
     const uint32_t r = rowOf_[i];
     for (uint32_t p = rowStart_[r]; p < rowStart_[r + 1]; ++p)
       aCol_.push_back(stepOfCol_[col_[p]]), aFrom_.push_back(p);
-    for (uint32_t k : lower_[r]) lCol_.push_back(k);
-    const size_t first = uCol_.size();
+    lCol_.insert(lCol_.end(), lower_[r].begin(), lower_[r].end());
+    const auto first = static_cast<std::ptrdiff_t>(uCol_.size());
     for (const Entry& e : upper_[i]) uCol_.push_back(stepOfCol_[e.col]);
-    std::sort(uCol_.begin() + static_cast<std::ptrdiff_t>(first), uCol_.end());
+    std::sort(uCol_.begin() + first, uCol_.end());
     aStart_.push_back(static_cast<uint32_t>(aCol_.size()));
     lStart_.push_back(static_cast<uint32_t>(lCol_.size()));
     uStart_.push_back(static_cast<uint32_t>(uCol_.size()));
@@ -240,7 +271,6 @@ bool LinearSolver::analyse() {
   u_.resize(uCol_.size());
   inverse_.resize(n), y_.resize(n);
   work_.assign(n, 0.0);
-  return ordered_ = true;
 }
 
 // The factors of the scaled entries and the solution, row by row. `b` is written only if

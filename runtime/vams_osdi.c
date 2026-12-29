@@ -490,6 +490,36 @@ void vams_osdi_setup_model(const vams_osdi_module* mod, void* handle, void* mode
   }
 }
 
+/* The collapsed pairs, two per collapsible branch (vams_model.h), as the contract decided. The simulator merges them in
+ * this order, but never two nodes of its own (connected terminals, ground) with each other. Such a short stays a branch:
+ * its current is an unknown, its equation V(a, b) = 0. So the merging is followed here: group[i] is the group's lowest
+ * node, 0 standing for ground, i + 1 for node i. */
+static int collapse_pairs(const vams_osdi_module* mod, void* inst, uint32_t num_terminals) {
+  const vams_model* m = mod->model;
+  const uint32_t nodes = m->num_nodes;
+  bool* collapsed = AT(bool, inst, mod->layout.inst_collapsed);
+  if (!m->num_collapsible) {
+    collapsed[0] = false;
+    return 0;
+  }
+  uint32_t* group = (uint32_t*)malloc(((size_t)nodes + 1) * sizeof(uint32_t));
+  if (!group) return -1;
+  const uint8_t* shorted = AT(uint8_t, dev_of(mod, inst), dev_layout(m).inst_collapsed);
+  for (uint32_t i = 0; i <= nodes; ++i) group[i] = i;
+  for (uint32_t k = 0; k < m->num_collapsible; ++k) {
+    const vams_collapsible* c = &m->collapsible[k];
+    const uint32_t a = group[c->node + 1], b = c->into < nodes ? group[c->into + 1] : 0;
+    const uint32_t into = a < b ? a : b, from = a < b ? b : a;
+    const bool merges = shorted[k] && (a == b || from > num_terminals);
+    collapsed[2 * k] = merges;
+    collapsed[2 * k + 1] = merges || (c->flags & VAMS_COLLAPSE_FLOW);
+    for (uint32_t i = 0; merges && a != b && i <= nodes; ++i)
+      if (group[i] == from) group[i] = into;
+  }
+  free(group);
+  return 0;
+}
+
 uint64_t vams_osdi_hot;
 
 void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* inst, void* model, double temperature,
@@ -548,30 +578,9 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   }
   if (shows) show_values(mod, inst, over, num_over); /* a default may follow an instance's parameter */
   free(over);
-  /* collapsed pairs: two per collapsible branch (vams_model.h), as the contract decided */
-  bool* collapsed = AT(bool, inst, l->inst_collapsed);
-  if (m->num_collapsible) {
-    /* The simulator merges the pairs in this order, but never two nodes of its own (connected
-     * terminals, ground) with each other. Such a short stays a branch: its current is an
-     * unknown, its equation V(a, b) = 0. So the merging is followed here: group[i] is the
-     * group's lowest node, 0 standing for ground, i + 1 for node i. */
-    uint32_t* group = (uint32_t*)malloc(((size_t)nodes + 1) * sizeof(uint32_t));
-    const uint8_t* shorted = AT(uint8_t, dev, dev_layout(m).inst_collapsed);
-    for (uint32_t i = 0; group && i <= nodes; ++i) group[i] = i;
-    for (uint32_t k = 0; group && k < m->num_collapsible; ++k) {
-      const vams_collapsible* c = &m->collapsible[k];
-      const uint32_t a = group[c->node + 1], b = c->into < nodes ? group[c->into + 1] : 0, into = a < b ? a : b,
-                     from = a < b ? b : a;
-      const int merges = shorted[k] && (a == b || from > num_terminals);
-      collapsed[2 * k] = merges != 0;
-      collapsed[2 * k + 1] = merges || (c->flags & VAMS_COLLAPSE_FLOW);
-      if (merges && a != b)
-        for (uint32_t i = 0; i <= nodes; ++i)
-          if (group[i] == from) group[i] = into;
-    }
-    free(group);
-  } else {
-    collapsed[0] = false;
+  if (collapse_pairs(mod, inst, num_terminals) != 0) {
+    refused(handle, res, where, "out of memory\n");
+    return;
   }
   if (told_of_simparams(mod, dev)) {
     AT(vams_osdi_paras, inst, l->inst_published)->id = 0;

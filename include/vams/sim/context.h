@@ -5,10 +5,11 @@
 // Part of `vamssim`: the standard library only.
 #pragma once
 #include <cmath>
-#include <deque>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -19,12 +20,31 @@
 // Files (LRM 9.5). An evaluation may be repeated or discarded (a Newton iteration), so
 // what the model does to files is state like everything else: the content of every file
 // it touched and its open descriptors, as of the last accepted point and as of the
-// evaluation in progress. vams_ctx_accept writes what changed to disk.
+// evaluation in progress. vams_ctx_accept writes what changed to the disk.
 //
 // In a mixed design the digital half's table owns every file (vams_ctx::shared; LRM 9.5.1,
 // 9.5.1.2: one set of descriptors, with one position each). The state here is then a view of
 // it, taken anew by each evaluation, and `log`: what vams_ctx_accept does there.
 struct vams_files {
+  // What is in a file the model has touched: as of the last accepted point, which both states share, and what has been
+  // written since. So neither an evaluation nor an accepted point costs what the file is long.
+  struct Content {
+    struct Edit {
+      size_t pos;
+      std::string bytes;
+      bool empties = false;  // the file is empty before
+    };
+    std::string path;
+    std::shared_ptr<std::string> accepted;
+    std::vector<Edit> edits;
+    size_t size = 0;                      // with the edits
+    std::shared_ptr<std::string> edited;  // text(), once it was asked for since the last edit
+
+    void empty();
+    size_t write(size_t pos, std::string_view text);  // the position after it; a gap before it is zeros (LRM 9.5.5)
+    const std::string& text();                        // with the edits
+    void accept(bool toDisk);                         // the edits are done
+  };
   struct Open {
     std::string path;
     size_t pos = 0;
@@ -42,14 +62,12 @@ struct vams_files {
     bool operator==(const Op&) const = default;
   };
   std::vector<Op> log;
-  std::vector<std::pair<std::string, std::string>> content;  // path -> bytes
-  std::vector<std::pair<int64_t, Open>> open;                // descriptor -> state
-  std::vector<std::string> dirty;                            // paths to write on accept
-  std::vector<std::string> truncated;                        // paths a "w" open emptied in this evaluation
-  int64_t nextFd = 3, nextChannel = 1;
-  int lastError = 0;  // of the last $fopen that failed (for $ferror(0, ...))
-  std::vector<std::pair<uint32_t, std::string>>
-      monitors;  // $monitor site -> what it reported last (its non-time arguments)
+  std::vector<Content> content;
+  std::vector<std::pair<int64_t, Open>> open;  // descriptor -> state
+  std::vector<std::string> truncated;          // paths a "w" open emptied in this evaluation
+  int lastError = 0;                           // of the last $fopen that failed (for $ferror(0, ...))
+  // $monitor site -> what it reported last (its non-time arguments)
+  std::vector<std::pair<uint32_t, std::string>> monitors;
 };
 
 struct vams_ctx {
@@ -75,14 +93,14 @@ struct vams_ctx {
   size_t shownCount = 0;   // calls of this evaluation
   std::vector<std::string> messages;
   bool finish = false, stop = false, fatal = false, discontinuity = false, veto = false;
-  uint8_t fatalCode =
-      1;  // $fatal's finish number as an exit status (9.7.3: "implementation-specific"): 2 for 2, else 1
+  // $fatal's finish number as an exit status (9.7.3: "implementation-specific"): 2 for 2, else 1
+  uint8_t fatalCode = 1;
   std::string fatalText;  // the line $fatal printed
-  bool outsideDomain =
-      false;  // `failure` is a function outside its domain (LRM 4.2.4, 4.3.2): of no account at an iterate that is no solution
+  // `failure` is a function outside its domain (LRM 4.2.4, 4.3.2): of no account at an iterate that is no solution
+  bool outsideDomain = false;
   bool unknownRead = false;  // an analog expression used a discrete value with x or z bits (LRM 7.3.2)
-  bool initialStop = false,
-       initialError = false;  // a task of an analog initial block ended the run (vams_sys_initial_task)
+  // a task of an analog initial block ended the run (vams_sys_initial_task)
+  bool initialStop = false, initialError = false;
   uint32_t errors = 0;
   double boundStep = INFINITY;
   std::string failure;
@@ -103,7 +121,10 @@ struct vams_ctx {
   size_t opens = 0;
 
   // Strings handed out through the C interface: each distinct text once, at a stable address.
-  std::deque<std::string> strings;
+  struct TextHash : std::hash<std::string_view> {
+    using is_transparent = void;
+  };
+  std::unordered_set<std::string, TextHash, std::equal_to<>> strings;
   vams_str intern(std::string_view text);
 };
 

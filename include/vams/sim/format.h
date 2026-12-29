@@ -108,9 +108,18 @@ struct FormatSpec {
   }
   bool plain() const { return !minus && !plus && !space && !zero && !hash && !hasWidth && !hasPrecision; }
 };
+// The specification that begins at f[at], a `%`: its flags, width and precision, and the letter that ends it in lower
+// case, whether or not it is a conversion (`upper` tells the case). conversion 0: the format ends before the letter.
+FormatSpec readSpec(std::string_view f, size_t at);
 // Every `%...` of `format`, in order. A `%` that starts no known conversion is returned
 // with conversion == 0.
 std::vector<FormatSpec> parseFormat(std::string_view format);
+
+// Parts of a conversion that both formatters have (this one and sim/logic_format.h).
+// `body` in a field of `width` characters, at its left or right end.
+void appendField(std::string& out, std::string_view body, size_t width, bool left, char fill = ' ');
+// C's printf of a real: s.conversion is e, f or g.
+void appendReal(std::string& out, double value, const FormatSpec& s);
 
 // A string literal as written between its quotes -> the characters it denotes: the
 // escapes \n \t \\ \" \v \f \a, \ddd (octal) and \xhh (1364 3.6.2, LRM 2.7).

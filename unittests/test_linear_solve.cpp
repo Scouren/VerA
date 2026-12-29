@@ -75,6 +75,31 @@ TEST(sparse_solutions_solve_their_systems) {
 }
 
 // The old order is no order for the new numbers, and an entry appears that was zero so far.
+// A device may name the elements it can write: the solver looks at no other, and finds the same order and the same bits.
+TEST(the_named_elements_are_enough) {
+  std::mt19937_64 gen(2);
+  for (int round = 0; round < 50; ++round) {
+    const uint32_t n = 2 + static_cast<uint32_t>(gen() % 40);
+    System s(n);
+    std::vector<uint32_t> cells;
+    for (uint32_t at = 0; at < n * n; ++at)
+      if (at % (n + 1) == 0 || gen() % 5 == 0) cells.push_back(at);
+    LinearSolver whole, named;
+    whole.select(all(n), n), named.select(all(n), n);
+    for (int step = 0; step < 5; ++step) {
+      for (uint32_t at : cells)  // some come and go
+        s.a[at] = gen() % 4 == 0 && at % (n + 1) != 0 ? 0.0 : static_cast<double>(gen() % 1000 + 1) / 7.0;
+      std::vector<double> x(n, 1.0), y(n, 1.0);
+      const MatrixScan one = scanMatrix(s.a), other = scanMatrix(s.a, cells);
+      CHECK_EQ(one.nonZeros, other.nonZeros);
+      whole.solve(s.a, one, x);
+      named.solve(s.a, other, y, cells);
+      CHECK(x == y);
+    }
+    CHECK_EQ(whole.counts().analyses, named.counts().analyses);
+  }
+}
+
 TEST(sparse_order_follows_the_numbers_and_the_pattern) {
   System s(3);
   s.at(0, 0) = 1.0, s.at(0, 1) = 1.0, s.at(1, 0) = 1.0, s.at(1, 1) = 3.0, s.at(2, 2) = 1.0;

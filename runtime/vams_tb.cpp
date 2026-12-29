@@ -55,8 +55,8 @@ bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std:
         card.texts[i] = s.text;
       else if (isLongParam(m, i))
         card.values[i] = s.value;  // the number (the adapters take its bits: longBits)
-      else if (params[i].type ==
-               DeviceParam::Integer)  // a whole number keeps its low 32 bits; a fraction is rounded, saturating
+      // a whole number keeps its low 32 bits; a fraction is rounded, saturating
+      else if (params[i].type == DeviceParam::Integer)
         card.values[i] =
             s.value == std::trunc(s.value) && std::fabs(s.value) < 9.2e18
                 ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(s.value))))
@@ -139,8 +139,8 @@ bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double
     g.row = gi.row;
     g.col = gi.col;
     g.source = gi.source;
-    if (site.kind == VAMS_NOISE_SITE_TABLE ||
-        site.kind == VAMS_NOISE_SITE_TABLE_LOG) {  // (name, file | f0, p0, f1, p1, ...)
+    // (name, file | f0, p0, f1, p1, ...)
+    if (site.kind == VAMS_NOISE_SITE_TABLE || site.kind == VAMS_NOISE_SITE_TABLE_LOG) {
       g.kind = "table";
       g.name = text(0);
       g.logTable = site.kind == VAMS_NOISE_SITE_TABLE_LOG;
@@ -380,10 +380,12 @@ class CompiledDevice final : public Device {
     setStep(p);
     vams_ctx_set_report_at(ctx_, vams_str{p.reportAt.data(), p.reportAt.size()});
     vams_ctx_set_analysis_name(ctx_, vams_str{p.analysisName.data(), p.analysisName.size()});
-    const bool ss =
-        p.smallSignal != 0 && p.tangents && m_->eval_small_signal;  // an ac analysis: complex tangents (vams_model.h)
-    r.residual.resize(U_);                                          // the kernel clears both
-    r.jacobian.resize(size_t(U_) * (ss ? 2 * (U_ + 1) : U_));
+    // an ac analysis: complex tangents (vams_model.h)
+    const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;
+    r.residual.resize(U_);  // the kernel clears both
+    const size_t elements = size_t(U_) * (ss ? 2 * (U_ + 1) : U_);
+    if (r.jacobianOf != this || r.jacobian.size() != elements) r.jacobian.assign(elements, 0.0);
+    r.jacobianOf = ss ? nullptr : this;
     x_.assign(p.x.begin(), p.x.end());
     x_.resize(U_, 0.0);
     env_.index_name = nullptr;
@@ -401,8 +403,9 @@ class CompiledDevice final : public Device {
         vams_op_state_free(&keep[k]);
       }
     } else {
-      status = m_->eval_point(x_.data(), P_.data(), p.temperature, p.abstime, p.dtInt > 0.0 ? p.dtInt : p.dt, 0,
-                              prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
+      status = m_->eval_point(x_.data(), P_.data(), p.temperature, p.abstime, p.dtInt > 0.0 ? p.dtInt : p.dt,
+                              VAMS_POINT_JACOBIAN_KEPT, prev_.data(), next_.data(), r.residual.data(),
+                              r.jacobian.data(), &env_);
     }
     if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();  // no small-signal evaluation: the runner says so
     r.messages.clear();
@@ -421,6 +424,11 @@ class CompiledDevice final : public Device {
                                         " is outside array `" + env_.index_name + "`"
                                   : std::string("an array index is outside its variable");
     if (!ss) tEval_ = p.abstime;
+  }
+
+  std::span<const uint32_t> jacobianCells() const override {
+    const uint32_t* cells = tb_->jacobian_cells;
+    return cells ? std::span<const uint32_t>(cells + 1, *cells) : std::span<const uint32_t>();
   }
 
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
@@ -610,19 +618,8 @@ bool holdsFirstCard(StructuredDevice& device, const Testbench& tb, const RunOpti
   return device.serves(card) || device.bind(card, why);
 }
 
-}  // namespace
-
-// `./model [--param NAME=VALUE]...`: the run of `vamsc --run model.va [--param ...]`.
-// (`--param` of a parameter the structure depends on, to a value it was not built with: refused before the run.)
-extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
-  std::string out, err;
-  int status = 0;
-  sim::streamTranscript(out);
-  RunOptions ro;
-  ro.title = tb->title;
-  if (tb->time_unit > 0.0)
-    ro.timeUnit = tb->time_unit, ro.timePrecision = tb->time_precision;  // runTimescale, src/run/run.cpp
-  std::string deviceSpec;  // --device=lib:PATH | osdi:PATH: the model of a library instead of the program's own
+// The command line of a program that runs its testbench. False: `wrong` says what is wrong with it.
+bool readArguments(int argc, char** argv, RunOptions& ro, std::string& deviceSpec, std::string& wrong) {
   for (int a = 1; a < argc; ++a) {
     std::string arg = argv[a];
     if (arg.starts_with("--device=")) {
@@ -634,22 +631,42 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
       continue;
     }
     if (arg == "--param" && a + 1 < argc) arg = "--param=" + std::string(argv[++a]);
-    size_t eq = arg.find('=', 8);
-    if (!arg.starts_with("--param=") || eq == std::string::npos) {
-      std::fprintf(stderr,
-                   "usage: %s [--param NAME=VALUE]... [--tolerance=OPERANDS] [--device=lib:LIBRARY.so | "
-                   "--device=osdi:LIBRARY.osdi]\n",
-                   argv[0]);
-      return kRunUsage;
+    if (!arg.starts_with("--param=")) {
+      wrong =
+          "usage: [--param NAME=VALUE]... [--tolerance=OPERANDS] [--device=lib:LIBRARY.so | "
+          "--device=osdi:LIBRARY.osdi]";
+      return false;
     }
-    const char* text = arg.c_str() + eq + 1;
+    const std::string setting = arg.substr(8);
+    const size_t eq = setting.find('=');
+    const char* text = eq == std::string::npos ? "" : setting.c_str() + eq + 1;
     char* end = nullptr;
     const double value = std::strtod(text, &end);
-    if (eq == 8 || end == text || *end != '\0') {  // in the words of vamsc
-      std::fprintf(stderr, "%s: --param expects <name>=<number>, got `%s`\n", argv[0], arg.c_str() + 8);
-      return kRunUsage;
+    if (eq == 0 || end == text || *end != '\0') {  // in the words of vamsc
+      wrong = "--param expects <name>=<number>, got `" + setting + "`";
+      return false;
     }
-    ro.params.emplace_back(arg.substr(8, eq - 8), value);
+    ro.params.emplace_back(setting.substr(0, eq), value);
+  }
+  return true;
+}
+
+}  // namespace
+
+// `./model [--param NAME=VALUE]...`: the run of `vamsc --run model.va [--param ...]`.
+// (`--param` of a parameter the structure depends on, to a value it was not built with: refused before the run.)
+extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
+  std::string out, err;
+  int status = 0;
+  sim::streamTranscript(out);
+  RunOptions ro;
+  ro.title = tb->title;
+  // runTimescale, src/run/run.cpp
+  if (tb->time_unit > 0.0) ro.timeUnit = tb->time_unit, ro.timePrecision = tb->time_precision;
+  std::string deviceSpec, wrong;  // --device=lib:PATH | osdi:PATH: the model of a library instead of the program's own
+  if (!readArguments(argc, argv, ro, deviceSpec, wrong)) {
+    std::fprintf(stderr, "%s: %s\n", argv[0], wrong.c_str());
+    return kRunUsage;
   }
   for (uint32_t k = tb->num_set; k-- > 0;)
     ro.params.insert(ro.params.begin(), {tb->given_names[tb->num_given + k], tb->given_values[tb->num_given + k]});

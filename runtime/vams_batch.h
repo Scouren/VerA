@@ -39,6 +39,10 @@ typedef struct vams_batch_kernel {
 uint32_t vams_dev_batch(const vams_batch_kernel* k, uint64_t n, uint64_t stride, const double* V, const double* P,
                         const double* cache, double temperature, double abstime, double* RES, double* CHG, double* JR,
                         double* JQ, const double* prev, double* next, vams_env* envs);
+/* vams_contract.batch_parallel: eval_nodes_batch in chunks on the pool (vams_pool.h) where the work is worth it. */
+uint32_t vams_dev_batch_parallel(const vams_model* m, uint32_t threads, uint64_t n, uint64_t stride, const double* V,
+                                 const double* P, const double* cache, double temperature, double abstime, double* RES,
+                                 double* CHG, double* JR, double* JQ, const double* prev, double* next, vams_env* envs);
 #ifdef __cplusplus
 }
 #endif

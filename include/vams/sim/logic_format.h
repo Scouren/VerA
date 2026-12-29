@@ -85,8 +85,5 @@ uint32_t decimalFieldWidth(uint32_t width, bool isSigned);
 std::string strengthText(int lo, int hi);
 // A time for %t.
 std::string formatTime(double value, const LogicFormatContext& ctx, bool hasWidth, uint32_t width);
-// The characters a string literal denotes (1364 3.6.2): \n \t \\ \" \ddd, and a `%%`
-// left as it is for the formatter.
-std::string unescapeVerilogString(std::string_view literal);
 
 }  // namespace vams

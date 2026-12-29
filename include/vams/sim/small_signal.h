@@ -34,6 +34,12 @@ struct SmallSignal {
   bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac,
                        AnalysisKind analysis = AnalysisKind::Ac);
   std::vector<size_t> freeUnknowns() const;
+  static void assemble(const std::vector<double>& jac, const std::vector<size_t>& freeIdx, size_t N, bool transposed,
+                       std::vector<double>& a);
+  struct NoiseRun;
+  double noiseDensity(const NoiseRun& run, double f, std::string& lines) const;
+  double noiseGain(const NoiseRun& run, const std::vector<size_t>& freeIdx, size_t u) const;
+  void noiseVerdict(const TbNoiseSol& s, const std::string& what, double got, double want);
   bool index(const std::string& name, size_t& k) const;  // the unknown a directive names
 };
 

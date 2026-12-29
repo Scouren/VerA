@@ -264,7 +264,7 @@ run-time semantics of Verilog-A(MS) that are not arithmetic: every analog operat
 event function (`vams_op_*`: `idt`, `transition`, `cross`, `laplace_*`, `$table_model`,
 ...), every analog system task and function (`vams_sys_*`: display, files, random
 numbers, `$simparam`, domain errors), the testbench reader (`src/sim/testbench.cpp`), the
-runner (`src/sim/runner.cpp`: Newton with dense LU, transient grids, event location,
+runner (`src/sim/runner.cpp`: Newton with a sparse LU, transient grids, event location,
 breakpoints, ac analysis, noise claims), the mixed-signal runner, and the AST-free pieces
 of the digital simulator (scheduler, net resolution, UDP tables, file I/O, `$display`
 formatting of four-state values, `$random` and the 17.9 distributions). It depends on the
@@ -1280,7 +1280,7 @@ compiler was built in:
 |---|---|---|
 | `libvamsrt.a` | `runtime/vams_main.c` | executables (`main` of a model program) |
 | `libvamstb.a` | `runtime/vams_tb.cpp`, `vams_tb_lib.cpp` | executables (taken only by a program that embeds a testbench) |
-| `libvamsdev.a` | `runtime/vams_device.c`, `vams_batch.c`, `src/gm/` | executables, shared libraries, OSDI libraries |
+| `libvamsdev.a` | `runtime/vams_device.c` (the contract), `vams_owned.c` (what instances share), `vams_limit.c` (`$limit`), `vams_calls.c` (what kernels call), `vams_batch.c`, `src/gm/` | executables, shared libraries, OSDI libraries |
 | `libvamsosdi.a` | `runtime/vams_osdi.c` | OSDI libraries (`libvamssim.a` and `libvamsdev.a` with `--exclude-libs`: only OSDI's symbols are exported) |
 | `libvamsdig.a` | `src/dig/`, parts of `src/elab/`, `runtime/vams_dig_*.cpp` | executables and shared libraries |
 | `libvamssim.a` | `src/sim/` | executables, shared libraries, OSDI libraries (only the members referred to) |

@@ -1,5 +1,5 @@
 // The mixed-signal runner (see sim/mixed.h). The analog half is solved as the reference
-// runner solves it (sim/runner.cpp: Newton with dense LU, backward Euler); the time
+// runner solves it (sim/runner_core.h: Newton with a sparse LU, backward Euler); the time
 // points are the declared ones plus the digital event times the coupling asks for.
 //
 // A solution is tentative until the analog time moves on: digital activity at the same
@@ -578,7 +578,8 @@ struct Mixed : RunnerCore {
     return true;
   }
 
-  bool analysisRun() {
+  // A fresh digital half, and nothing solved yet.
+  void startAnalysis() {
     dig = mixed.makeDigital();
     if (vams_ctx* ctx = cells.context()) ctx->shared = dig->files();
     macroFailed = false;
@@ -604,75 +605,79 @@ struct Mixed : RunnerCore {
     for (size_t k = 0; k < links.flags.size(); ++k) lastCount[k] = dig->read(links.flags[k].sig);
     device.reset();
     for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
+  }
+
+  // LRM 8.4.1, 8.4.2: activity at or before the first time settles into its DC point.
+  bool firstPoint(uint64_t horizon, bool sync) {
+    if (sync && !solve(target)) return false;
+    uint64_t k;
+    while (!stopRun && dig->nextTime(k) && k <= horizon) {
+      macroAtAcc = true;
+      dig->runUntil(k);
+      macroAtAcc = false;
+      if (macroFailed) return false;
+      if (dig->finished()) stopRun = true;
+      if (digitalChanged() && acc && !solve(*acc)) return false;
+    }
+    if (stopRun) return true;
+    if ((!acc || *acc != target) && !solve(target)) return false;
+    deliverEvents();
+    return runDigital(horizon);
+  }
+
+  // Up to `target` where the digital half reads the analog one: from event to event, both together.
+  bool inStep(uint64_t horizon) {
+    while (!stopRun && *acc < target) {
+      double tEnd = target;
+      uint64_t k;
+      if (dig->nextTime(k) && k <= horizon) tEnd = std::min(tEnd, std::max(timeOf(k, target), *acc));
+      if (tEnd <= *acc) {  // a digital event at the analog time: run it, then go on
+        const uint64_t here = tickAtOrBefore(*acc);
+        if (!runDigital(here)) return false;
+        const bool more = dig->nextTime(k);
+        if (more && k <= here) continue;
+        tEnd = more && k <= horizon ? std::min(target, timeOf(k, target)) : target;
+      }
+      if (!step(control.on() ? tEnd : stepEnd(*acc, tEnd, result.breakpoint, result.boundStep))) return false;
+    }
+    return true;
+  }
+
+  // Up to `target` where nothing digital reads the analog half: the digital half runs ahead, and the
+  // analog half solves at every time where what it reads changed.
+  bool digitalFirst(uint64_t horizon) {
+    uint64_t k;
+    while (!stopRun && dig->nextTime(k) && k <= horizon) {
+      // Nothing at a later time changes the solution: what it prints and writes comes first,
+      // and a run it ends is over.
+      if (k > tickAtOrBefore(*acc) && acts(result) && !finish()) return false;
+      if (stopRun) return true;
+      dig->runUntil(k);
+      if (macroFailed) return false;
+      const bool over = dig->finished();
+      if (digitalChanged() || over) {  // (LRM 5.10.2: the last point is at the time of $finish)
+        const double t = timeOf(k, target);
+        if (!(t <= *acc ? solveAgain() : acceptChanged(t))) return false;
+      }
+      if (over) stopRun = true;
+    }
+    while (!stopRun && *acc != target)
+      if (!walk(target, false) || (!stopRun && *acc != target && !accept(target))) return false;
+    return true;
+  }
+
+  bool analysisRun() {
+    startAnalysis();
     const Observed observed(*this, analysis, times);
     control.begin(stepOptions, chargeSites, times.front(), times.back());
     event = NAN;
     reset = false;
     lastTime = times.front(), nextBreak = nextBound = INFINITY;
-    bool sync = !links.outputs.empty() || !links.probes.empty() || !links.events.empty();
+    const bool sync = !links.outputs.empty() || !links.probes.empty() || !links.events.empty();
     for (size_t i = 0; i < times.size() && !stopRun; ++i) {
       target = times[i];
-      uint64_t horizon = tickAtOrBefore(target);
-      if (i == 0) {
-        // 8.4.1, 8.4.2: activity at or before the first time settles into its DC point.
-        if (sync && !solve(target)) return false;
-        uint64_t k;
-        while (!stopRun && dig->nextTime(k) && k <= horizon) {
-          macroAtAcc = true;
-          dig->runUntil(k);
-          macroAtAcc = false;
-          if (macroFailed) return false;
-          if (dig->finished()) stopRun = true;
-          if (digitalChanged() && acc && !solve(*acc)) return false;
-        }
-        if (stopRun) break;
-        if (!acc || *acc != target) {
-          if (!solve(target)) return false;
-        }
-        deliverEvents();
-        if (!runDigital(horizon)) return false;
-        continue;
-      }
-      if (sync) {
-        while (!stopRun && *acc < target) {
-          double tEnd = target;
-          uint64_t k;
-          if (dig->nextTime(k) && k <= horizon) tEnd = std::min(tEnd, std::max(timeOf(k, target), *acc));
-          if (tEnd <= *acc) {  // a digital event at the analog time: run it, then go on
-            if (!runDigital(tickAtOrBefore(*acc))) return false;
-            uint64_t k2;
-            if (dig->nextTime(k2) && k2 <= tickAtOrBefore(*acc)) continue;
-            tEnd = target;
-            if (dig->nextTime(k2) && k2 <= horizon) tEnd = std::min(tEnd, timeOf(k2, target));
-          }
-          if (!step(control.on() ? tEnd : stepEnd(*acc, tEnd, result.breakpoint, result.boundStep))) return false;
-        }
-        continue;
-      }
-      // Nothing digital reads the analog half: the digital half runs ahead, and the
-      // analog half solves at every time where what it reads changed.
-      uint64_t k;
-      while (!stopRun && dig->nextTime(k) && k <= horizon) {
-        // Nothing at a later time changes the solution: what it prints and writes comes first,
-        // and a run it ends is over.
-        if (k > tickAtOrBefore(*acc) && acts(result) && !finish()) return false;
-        if (stopRun) break;
-        dig->runUntil(k);
-        if (macroFailed) return false;
-        const bool over = dig->finished();
-        if (digitalChanged() || over) {  // (LRM 5.10.2: the last point is at the time of $finish)
-          double t = timeOf(k, target);
-          if (t <= *acc) {
-            if (!solveAgain()) return false;
-          } else if (!acceptChanged(t)) {
-            return false;
-          }
-        }
-        if (over) stopRun = true;
-      }
-      if (stopRun) break;
-      while (!stopRun && *acc != target)
-        if (!walk(target, false) || (!stopRun && *acc != target && !accept(target))) return false;
+      const uint64_t horizon = tickAtOrBefore(target);
+      if (!(i == 0 ? firstPoint(horizon, sync) : sync ? inStep(horizon) : digitalFirst(horizon))) return false;
     }
     if (acc && !finish()) return false;
     if (acc) {  // a small-signal analysis around the operating point, with the digital values it has
@@ -701,23 +706,11 @@ struct Mixed : RunnerCore {
     if (analysis == AnalysisKind::Ac && !tb.frequencies.empty()) analysis = AnalysisKind::AcOp;
 
     // psweep points: each an analysis of its own (a fresh digital half).
-    size_t points = 1;
-    for (const TbParam& p : tb.psweeps) points *= std::max<size_t>(1, p.values.size());
-    if (points > 4096) return usage("more than 4096 operating points");
+    size_t points = 0;
+    if (const int s = countPoints(points); s != kRunOk) return s;
     if (tb.print == TbPrint::Residual) out += "=== " + options.title + " ===\n";
     for (size_t point = 0; point < points && !stopRun; ++point) {
-      std::vector<std::pair<std::string, double>> psweep;
-      size_t rest = point;
-      std::vector<size_t> digit(tb.psweeps.size());
-      for (size_t col = tb.psweeps.size(); col-- > 0;) {
-        size_t n = std::max<size_t>(1, tb.psweeps[col].values.size());
-        digit[col] = rest % n;
-        rest /= n;
-      }
-      for (size_t col = 0; col < tb.psweeps.size(); ++col)
-        if (!tb.psweeps[col].values.empty())
-          psweep.emplace_back(tb.psweeps[col].name, tb.psweeps[col].values[digit[col]]);
-      if (!card(psweep)) return status;
+      if (!card(sweptParameters(sweepValues(point)))) return status;
       if (!analysisRun()) return status == kRunOk ? kRunFailed : status;
     }
     if (!stopRun && (!smallSignal().acChecks(lastTime) || !smallSignal().noiseChecks(lastTime))) return status;

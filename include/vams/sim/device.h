@@ -146,6 +146,8 @@ struct DeviceResult {
   std::vector<double> residual;  // per equation: 0 at a solution
   // dense, row-major: d residual[row] / d x[col], for this `dt`; empty without tangents
   std::vector<double> jacobian;
+  // The device that left `jacobian` as it is; it may clear only what it wrote. Whoever else changes it clears it whole.
+  const class Device* jacobianOf = nullptr;
   std::string text;                   // $display, $write, $strobe, $monitor output of this evaluation
   std::string debugText;              // $debug output: printed for every iteration (LRM 9.4)
   std::vector<std::string> messages;  // run-time warnings (format/argument mismatch, ...)
@@ -224,6 +226,8 @@ class Device {
   virtual void setSimParams(std::span<const SimParam> table) = 0;
 
   virtual void eval(const DevicePoint& point, DeviceResult& result) = 0;
+  // The elements of DeviceResult::jacobian that can differ from 0, ascending; empty: every one can.
+  virtual std::span<const uint32_t> jacobianCells() const { return {}; }
   // The last evaluated point is a solution: analog operators, variables that keep their
   // value and files commit what that evaluation did.
   virtual void accept() = 0;

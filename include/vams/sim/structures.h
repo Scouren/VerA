@@ -39,6 +39,7 @@ class StructuredDevice final : public Device {
     for (auto& [shape, d] : known_) d->setSimParams(table);
   }
   void eval(const DevicePoint& point, DeviceResult& result) override { now_->eval(point, result); }
+  std::span<const uint32_t> jacobianCells() const override { return now_->jacobianCells(); }
   void accept() override { now_->accept(); }
   bool acceptWaveforms() override { return now_->acceptWaveforms(); }
   bool holdsWaveforms() const override { return now_->holdsWaveforms(); }

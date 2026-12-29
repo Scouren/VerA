@@ -27,7 +27,8 @@ struct MatrixScan {
   bool finite = true;
   size_t nonZeros = 0;
 };
-MatrixScan scanMatrix(std::span<const double> m);
+// `cells`: the elements that can differ from 0, ascending; empty: every one can. Here and below.
+MatrixScan scanMatrix(std::span<const double> m, std::span<const uint32_t> cells = {});
 
 class LinearSolver {
  public:
@@ -35,9 +36,10 @@ class LinearSolver {
   // same system as before keeps its analysis.
   void select(std::span<const uint32_t> index, size_t width);
   void forget() { known_ = ordered_ = false, from_.clear(), other_.clear(); }  // the pattern
-  // Solves matrix[index, index] dx = b in place. `scan` is scanMatrix(matrix); a matrix that is
+  // Solves matrix[index, index] dx = b in place. `scan` is scanMatrix(matrix, cells); a matrix that is
   // not finite goes to the dense solve.
-  Contradiction solve(std::span<const double> matrix, const MatrixScan& scan, std::span<double> b);
+  Contradiction solve(std::span<const double> matrix, const MatrixScan& scan, std::span<double> b,
+                      std::span<const uint32_t> cells = {});
 
   struct Counts {
     uint64_t dense = 0, sparse = 0, analyses = 0;
@@ -45,7 +47,7 @@ class LinearSolver {
   const Counts& counts() const { return counts_; }
 
  private:
-  void findPattern(std::span<const double> matrix);
+  void findPattern(std::span<const double> matrix, std::span<const uint32_t> cells);
   bool scaleRows(std::span<const double> matrix);
   bool analyse();
   bool refactor(std::span<double> b);
@@ -72,11 +74,23 @@ class LinearSolver {
   std::vector<uint32_t> aStart_, aCol_, aFrom_, lStart_, lCol_, uStart_, uCol_;
   std::vector<double> u_, inverse_, work_, y_;
 
-  // analyse()'s active submatrix.
+  // analyse(): the active submatrix, and its steps.
+  static constexpr uint32_t kDone = UINT32_MAX;
+  static constexpr uint32_t kSearch = 4;  // columns, and rows, looked at for a pivot
   struct Entry {
     uint32_t col;
     double value;
   };
+  struct Pivot {
+    uint32_t row = kDone, col = kDone;
+  };
+  void startElimination();
+  double sizeOf(uint32_t r, uint32_t c) const;
+  double largestIn(uint32_t c) const;
+  static uint32_t fewest(const std::vector<uint32_t>& count, uint32_t (&found)[kSearch]);
+  Pivot choosePivot() const;
+  void eliminate(uint32_t step, Pivot at);
+  void layOutFactors();
   std::vector<std::vector<Entry>> rows_, upper_;
   std::vector<std::vector<uint32_t>> cols_, lower_;
   std::vector<uint32_t> rowCount_, colCount_, place_, stepOfCol_;

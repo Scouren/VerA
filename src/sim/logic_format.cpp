@@ -10,57 +10,6 @@
 namespace vams {
 namespace {
 
-struct Spec {
-  char conv = 0;
-  bool minus = false, zero = false, plus = false, space = false, alt = false;
-  bool hasWidth = false, hasPrecision = false;
-  uint32_t width = 0, precision = 0;
-};
-
-// Parses the specification that starts after the `%` at fmt[i]; i is left on the
-// conversion letter. Returns false at the end of the string.
-bool parseSpec(std::string_view fmt, size_t& i, Spec& s) {
-  for (; i < fmt.size(); ++i) {
-    char c = fmt[i];
-    if (c == '-')
-      s.minus = true;
-    else if (c == '+')
-      s.plus = true;
-    else if (c == ' ')
-      s.space = true;
-    else if (c == '#')
-      s.alt = true;
-    else if (c == '0' && !s.hasWidth)
-      s.zero = true;
-    else
-      break;
-  }
-  const size_t from = i;
-  s.width = fieldWidth(fmt, i);
-  s.hasWidth = i > from;
-  if (i < fmt.size() && fmt[i] == '.') {
-    s.hasPrecision = true;
-    s.precision = fieldWidth(fmt, ++i);
-  }
-  if (i >= fmt.size()) return false;
-  s.conv = fmt[i];
-  return true;
-}
-
-void pad(std::string& out, std::string_view text, uint32_t width, bool left, char fill = ' ') {
-  if (text.size() >= width) {
-    out += text;
-    return;
-  }
-  if (left) {
-    out += text;
-    out.append(width - text.size(), ' ');
-  } else {
-    out.append(width - text.size(), fill);
-    out += text;
-  }
-}
-
 std::string stripZeros(std::string digits) {
   size_t k = 0;
   while (k + 1 < digits.size() && digits[k] == '0') ++k;
@@ -94,7 +43,7 @@ struct Formatter {
   }
 
   // The common value: at most 64 bits, none of them x or z, in its own width or (`%0d`) in as many digits as it has.
-  bool known(const LogicVec& v, char conv, bool isSigned, const Spec& s) {
+  bool known(const LogicVec& v, char conv, bool isSigned, const FormatSpec& s) {
     if (s.hasWidth || s.minus || v.width() > 64 || v.width() == 0 || v.b()[0]) return false;
     uint64_t bits = v.a()[0];
     char text[88];
@@ -117,7 +66,7 @@ struct Formatter {
     return true;
   }
 
-  void radix(const LogicArg& a, char conv, const Spec& s) {
+  void radix(const LogicArg& a, char conv, const FormatSpec& s) {
     LogicVec tmp;
     const LogicVec* v = a.vec;
     if (a.kind == LogicArg::Real) {
@@ -143,23 +92,23 @@ struct Formatter {
           std::string body = neg ? digits.substr(1) : digits;
           uint32_t w = s.width > (neg ? 1u : 0u) ? s.width - (neg ? 1 : 0) : 0;
           if (neg) out += '-';
-          pad(out, body, w, false, '0');
+          appendField(out, body, w, false, '0');
         } else {
-          pad(out, digits, s.width, s.minus);
+          appendField(out, digits, s.width, s.minus);
         }
       } else if (s.zero) {
         out += digits;
       } else {
-        pad(out, digits, decimalFieldWidth(v->width(), isSigned), s.minus);
+        appendField(out, digits, decimalFieldWidth(v->width(), isSigned), s.minus);
       }
       return;
     }
     std::string digits = conv == 'b' ? lv::toBinary(*v) : conv == 'o' ? lv::toOctal(*v) : lv::toHex(*v);
     if (s.hasWidth) {
       if (s.minus)
-        pad(out, s.zero ? stripZeros(digits) : digits, s.width, true);
+        appendField(out, s.zero ? stripZeros(digits) : digits, s.width, true);
       else
-        pad(out, digits, s.width, false, s.zero ? '0' : ' ');
+        appendField(out, digits, s.width, false, s.zero ? '0' : ' ');
     } else if (s.zero) {
       out += stripZeros(digits);
     } else {
@@ -167,7 +116,7 @@ struct Formatter {
     }
   }
 
-  void text(const LogicArg& a, const Spec& s) {
+  void text(const LogicArg& a, const FormatSpec& s) {
     std::string chars;
     uint32_t natural = 0;
     if (a.kind == LogicArg::Literal) {
@@ -185,51 +134,30 @@ struct Formatter {
       natural = 1;
     }
     uint32_t width = s.hasWidth ? s.width : s.zero ? 0 : natural;
-    pad(out, chars, width, s.minus);
+    appendField(out, chars, width, s.minus);
   }
 
-  void real(const LogicArg& a, const Spec& s) {
-    double r = a.kind == LogicArg::Real ? a.real : a.kind == LogicArg::Vector ? lv::toReal(*a.vec, a.isSigned) : 0.0;
-    char fmt[32];
-    size_t n = 0;
-    fmt[n++] = '%';
-    if (s.minus) fmt[n++] = '-';
-    if (s.plus) fmt[n++] = '+';
-    if (s.space) fmt[n++] = ' ';
-    if (s.alt) fmt[n++] = '#';
-    if (s.zero && s.hasWidth) fmt[n++] = '0';
-    fmt[n++] = '*';
-    fmt[n++] = '.';
-    fmt[n++] = '*';
-    fmt[n++] = s.conv;
-    fmt[n] = 0;
-    int w = s.hasWidth ? static_cast<int>(std::min<uint32_t>(s.width, 1u << 20)) : 0;
-    int p = s.hasPrecision ? static_cast<int>(std::min<uint32_t>(s.precision, 1u << 20)) : 6;
-    int len = std::snprintf(nullptr, 0, fmt, w, p, r);
-    if (len > 0) {
-      std::string buf(static_cast<size_t>(len) + 1, '\0');
-      std::snprintf(buf.data(), buf.size(), fmt, w, p, r);
-      out.append(buf.data(), static_cast<size_t>(len));
-    }
+  static double realOf(const LogicArg& a) {
+    return a.kind == LogicArg::Real ? a.real : a.kind == LogicArg::Vector ? lv::toReal(*a.vec, a.isSigned) : 0.0;
   }
 
-  void time(const LogicArg& a, const Spec& s) {
+  void time(const LogicArg& a, const FormatSpec& s) {
     if (a.kind == LogicArg::Vector && a.vec && a.vec->hasUnknown()) {  // no time: one letter in the field, as %d
       bool allX = true, allZ = true, anyX = false;
       for (uint32_t i = 0; i < a.vec->width(); ++i) {
         Bit b = a.vec->bit(i);
         allX = allX && b == Bit::X, allZ = allZ && b == Bit::Z, anyX = anyX || b == Bit::X;
       }
-      pad(out,
-          std::string(1, allX   ? 'x'
-                         : allZ ? 'z'
-                         : anyX ? 'X'
-                                : 'Z'),
-          s.hasWidth          ? s.width
-          : s.zero            ? 0
-          : ctx.timeFormatSet ? static_cast<size_t>(std::max(ctx.tfWidth, 0))
-                              : 20,
-          false);
+      appendField(out,
+                  std::string(1, allX   ? 'x'
+                                 : allZ ? 'z'
+                                 : anyX ? 'X'
+                                        : 'Z'),
+                  s.hasWidth          ? s.width
+                  : s.zero            ? 0
+                  : ctx.timeFormatSet ? static_cast<size_t>(std::max(ctx.tfWidth, 0))
+                                      : 20,
+                  false);
       return;
     }
     double t = a.kind == LogicArg::Real ? a.real : a.kind == LogicArg::Vector ? lv::toReal(*a.vec, false) : 0.0;
@@ -256,12 +184,12 @@ struct Formatter {
   }
 
   void plain(const LogicArg& a) {
-    Spec s;
+    FormatSpec s;
     switch (a.kind) {
       case LogicArg::Null: out += ' '; return;
       case LogicArg::Real:
-        s.conv = 'g';
-        real(a, s);
+        s.conversion = 'g';
+        appendReal(out, a.real, s);
         return;
       case LogicArg::Vector:
         if (a.isString) {
@@ -274,104 +202,87 @@ struct Formatter {
     }
   }
 
+  // %u, %z: unformatted data, 32-bit words from the least significant, each little-endian (17.1.1.2). %u has two
+  // states: x and z write 0; %z has a word of `b` bits behind each of `a` bits.
+  void rawData(const LogicVec& v, bool fourState) {
+    auto word = [&](uint32_t bits) {
+      for (int byte = 0; byte < 4; ++byte) out += static_cast<char>(bits >> (8 * byte) & 0xff);
+    };
+    const uint32_t words = std::max<uint32_t>(1, (v.width() + 31) / 32);
+    for (uint32_t k = 0; k < words; ++k) {
+      const bool there = k / 2 < v.words();
+      const auto a = static_cast<uint32_t>(there ? v.a()[k / 2] >> (k % 2 * 32) : 0);
+      const auto b = static_cast<uint32_t>(there ? v.b()[k / 2] >> (k % 2 * 32) : 0);
+      word(fourState ? a : a & ~b);
+      if (fourState) word(b);
+    }
+  }
+
+  void character(const LogicArg& a) {
+    char ch = 0;
+    if (a.kind == LogicArg::Vector) {
+      const std::string all = lv::toChars(*a.vec);
+      ch = all.empty() ? 0 : all.back();
+    } else if (a.kind == LogicArg::Literal) {
+      ch = a.text.empty() ? 0 : a.text.back();
+    } else if (a.kind == LogicArg::Real) {
+      ch = static_cast<char>(static_cast<long long>(a.real));
+    }
+    out += ch;
+  }
+
+  // One conversion that takes an operand. False: it is none.
+  static bool takesOperand(char conversion, bool engineering) {
+    return std::string_view("dbohxcsefgtvuz").find(conversion) != std::string_view::npos ||
+           (conversion == 'r' && engineering);
+  }
+  void convert(const FormatSpec& s, const LogicArg& a) {
+    switch (s.conversion) {
+      case 'd':
+      case 'b':
+      case 'o': radix(a, s.conversion, s); break;
+      case 'h':
+      case 'x': radix(a, 'h', s); break;
+      case 'c': character(a); break;
+      case 's': text(a, s); break;
+      case 'e':
+      case 'f':
+      case 'g': appendReal(out, realOf(a), s); break;
+      case 't': time(a, s); break;
+      case 'r':  // Verilog-AMS 9.4.7: engineering notation, the scale factors of 2.6.2
+        appendField(out, formatEngineering(realOf(a), s.givenPrecision()), s.hasWidth ? s.width : 0, s.minus);
+        break;
+      case 'v': strength(a); break;
+      default:
+        if (a.kind == LogicArg::Vector && a.vec) rawData(*a.vec, s.conversion == 'z');
+        break;
+    }
+  }
+
   // One format string; `next` walks the operands it consumes.
   void run(std::string_view fmt, std::span<const LogicArg> args, size_t& next) {
-    for (size_t i = 0; i < fmt.size(); ++i) {
-      if (fmt[i] != '%') {
-        const size_t to = std::min(fmt.find('%', i), fmt.size());
-        out.append(fmt, i, to - i);
-        i = to - 1;
-        continue;
-      }
-      size_t start = i;
-      ++i;
-      Spec s;
-      if (!parseSpec(fmt, i, s)) {
-        out += fmt.substr(start);
-        return;
-      }
-      char conv = s.conv;
-      char lower = (conv >= 'A' && conv <= 'Z') ? static_cast<char>(conv - 'A' + 'a') : conv;
-      if (lower == '%') {
+    for (size_t at = 0; at < fmt.size();) {
+      const size_t to = std::min(fmt.find('%', at), fmt.size());
+      out.append(fmt, at, to - at);
+      if (to == fmt.size()) return;
+      const FormatSpec s = readSpec(fmt, to);
+      const std::string_view written = fmt.substr(to, s.end - to);
+      at = s.end;
+      if (s.conversion == 0) {
+        out += written;
+      } else if (s.conversion == '%') {
         out += '%';
-        continue;
-      }
-      if (lower == 'm') {
-        pad(out, ctx.hierName, s.hasWidth ? s.width : 0, s.minus);
-        continue;
-      }
-      if (lower == 'l') {
+      } else if (s.conversion == 'm') {
+        appendField(out, ctx.hierName, s.hasWidth ? s.width : 0, s.minus);
+      } else if (s.conversion == 'l') {
         out += ctx.libraryCell;
-        continue;
-      }
-      bool known = lower == 'd' || lower == 'b' || lower == 'o' || lower == 'h' || lower == 'x' || lower == 'c' ||
-                   lower == 's' || lower == 'e' || lower == 'f' || lower == 'g' || lower == 't' || lower == 'v' ||
-                   lower == 'u' || lower == 'z' || (lower == 'r' && ctx.engineering);
-      if (!known) {
-        issue("unknown conversion `" + std::string(fmt.substr(start, i - start + 1)) + "` in a format string");
-        out += fmt.substr(start, i - start + 1);
-        continue;
-      }
-      if (next >= args.size()) {
-        issue("conversion `" + std::string(fmt.substr(start, i - start + 1)) + "` has no argument to display");
-        continue;
-      }
-      const LogicArg& a = args[next++];
-      switch (lower) {
-        case 'd': radix(a, 'd', s); break;
-        case 'b':
-        case 'o': radix(a, lower, s); break;
-        case 'h':
-        case 'x': radix(a, 'h', s); break;
-        case 'c': {
-          char ch = 0;
-          if (a.kind == LogicArg::Vector) {
-            std::string all = lv::toChars(*a.vec);
-            ch = all.empty() ? 0 : all.back();
-          } else if (a.kind == LogicArg::Literal) {
-            ch = a.text.empty() ? 0 : a.text.back();
-          } else if (a.kind == LogicArg::Real) {
-            ch = static_cast<char>(static_cast<long long>(a.real));
-          }
-          out += ch;
-          break;
-        }
-        case 's': text(a, s); break;
-        case 'e':
-        case 'f':
-        case 'g':
-          s.conv = conv;
-          real(a, s);
-          break;
-        case 't': time(a, s); break;
-        case 'r': {  // Verilog-AMS 9.4.7: engineering notation, the scale factors of 2.6.2
-          double r = a.kind == LogicArg::Real     ? a.real
-                     : a.kind == LogicArg::Vector ? lv::toReal(*a.vec, a.isSigned)
-                                                  : 0.0;
-          pad(out, formatEngineering(r, s.hasPrecision ? static_cast<int>(std::min(s.precision, kMaxFieldWidth)) : -1),
-              s.hasWidth ? s.width : 0, s.minus);
-          break;
-        }
-        case 'v': strength(a); break;
-        default:  // %u, %z: unformatted data, 32-bit words from the least significant, each little-endian (17.1.1.2)
-          if (a.kind == LogicArg::Vector && a.vec) {
-            const LogicVec& v = *a.vec;
-            uint32_t words = std::max<uint32_t>(1, (v.width() + 31) / 32);
-            for (uint32_t k = 0; k < words; ++k) {
-              uint32_t aw = 0, bw = 0;
-              for (uint32_t bit = 0; bit < 32 && k * 32 + bit < v.width(); ++bit) {
-                uint32_t b = static_cast<uint32_t>(v.bit(k * 32 + bit));
-                if (lower == 'u')
-                  aw |= (b == 1 ? 1u : 0u) << bit;  // x and z write 0
-                else
-                  aw |= (b & 1u) << bit, bw |= (b >> 1 & 1u) << bit;
-              }
-              for (int byte = 0; byte < 4; ++byte) out += static_cast<char>(aw >> (8 * byte) & 0xff);
-              if (lower == 'z')
-                for (int byte = 0; byte < 4; ++byte) out += static_cast<char>(bw >> (8 * byte) & 0xff);
-            }
-          }
-          break;
+      } else if (!takesOperand(s.conversion, ctx.engineering)) {
+        issue("unknown conversion `" + std::string(written) + "` in a format string");
+        out += written;
+      } else if (next >= args.size()) {
+        issue("conversion `" + std::string(written) + "` has no argument to display");
+      } else {
+        convert(s, args[next++]);
       }
     }
   }
@@ -418,7 +329,8 @@ std::string formatTime(double value, const LogicFormatContext& ctx, bool hasWidt
     std::string all(text, std::to_chars(text, text + sizeof text, static_cast<uint64_t>(scaled)).ptr);
     if (ctx.timeFormatSet) all += ctx.tfSuffix;
     std::string out;
-    pad(out, all, hasWidth ? width : static_cast<uint32_t>(std::max(0, ctx.timeFormatSet ? ctx.tfWidth : 20)), false);
+    appendField(out, all, hasWidth ? width : static_cast<uint32_t>(std::max(0, ctx.timeFormatSet ? ctx.tfWidth : 20)),
+                false);
     return out;
   }
   int len = std::snprintf(nullptr, 0, "%.*f", prec, scaled);
@@ -431,66 +343,7 @@ std::string formatTime(double value, const LogicFormatContext& ctx, bool hasWidt
   if (ctx.timeFormatSet) text += ctx.tfSuffix;
   uint32_t w = hasWidth ? width : static_cast<uint32_t>(std::max(0, ctx.timeFormatSet ? ctx.tfWidth : 20));
   std::string out;
-  pad(out, text, w, false);
-  return out;
-}
-
-std::string unescapeVerilogString(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (size_t i = 0; i < s.size(); ++i) {
-    char c = s[i];
-    if (c != '\\' || i + 1 >= s.size()) {
-      out += c;
-      continue;
-    }
-    char n = s[++i];
-    switch (n) {
-      case 'n': out += '\n'; break;
-      case 't': out += '\t'; break;
-      case '\\': out += '\\'; break;
-      case '"': out += '"'; break;
-      case 'v': out += '\v'; break;
-      case 'f': out += '\f'; break;
-      case 'a': out += '\a'; break;
-      case '\r':
-        if (i + 1 < s.size() && s[i + 1] == '\n')
-          ++i;
-        else
-          out += n;
-        break;
-      case '\n': break;  // a backslash-newline continues the literal
-      case 'x': {
-        unsigned v = 0, k = 0;
-        auto hex = [](char h) {
-          return h >= '0' && h <= '9'   ? h - '0'
-                 : h >= 'a' && h <= 'f' ? h - 'a' + 10
-                 : h >= 'A' && h <= 'F' ? h - 'A' + 10
-                                        : -1;
-        };
-        while (k < 2 && i + 1 < s.size() && hex(s[i + 1]) >= 0) {
-          v = v * 16 + static_cast<unsigned>(hex(s[++i]));
-          ++k;
-        }
-        if (k == 0)
-          out += 'x';
-        else
-          out += static_cast<char>(v);
-        break;
-      }
-      default:
-        if (n >= '0' && n <= '7') {
-          unsigned v = static_cast<unsigned>(n - '0'), k = 1;
-          while (k < 3 && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '7') {
-            v = v * 8 + static_cast<unsigned>(s[++i] - '0');
-            ++k;
-          }
-          out += static_cast<char>(v & 0xff);
-        } else {
-          out += n;  // any other escaped character stands for itself
-        }
-    }
-  }
+  appendField(out, text, w, false);
   return out;
 }
 

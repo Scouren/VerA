@@ -69,6 +69,8 @@
  *                 then the quantity under each ddt() at the last point and a flag
  *   residual[]    out  per row as RES above, with every ddt() a backward-Euler difference
  *                      against the accepted point (and 0 when dt is 0)
+ *   flags         in   0, or VAMS_POINT_JACOBIAN_KEPT: jacobian[] is all zeros or as the last call left it, and the
+ *                      call clears only what a call can write
  *   jacobian[]    out  dense, row-major: d residual[row] / d x[col], for this dt
  *   returns       0, or VAMS_STATUS_* bits
  *
@@ -119,6 +121,8 @@ typedef struct vams_contribution {
 #define VAMS_JAC_REACT 2u  /* ... a reactive part, JQ[k] */
 #define VAMS_JAC_RESIST_TIME(flags) (((flags) >> 4) & 3u) /* VAMS_TIME_* of JR[k] */
 #define VAMS_JAC_REACT_TIME(flags) (((flags) >> 6) & 3u)  /* VAMS_TIME_* of JQ[k] */
+
+#define VAMS_POINT_JACOBIAN_KEPT 1u /* eval_point, flags */
 
 #define VAMS_NODE_TERMINAL 1u  /* node_flags: a port of the module */
 #define VAMS_NODE_RESIST 2u    /* some contribution adds a current to this node's residual */
@@ -832,6 +836,8 @@ typedef struct vams_testbench {
   uint32_t num_charges, reserved3; /* what the model integrates over time (vams/sim/charge_site.h) */
   const uint32_t* charge_sites;    /* [2 * num_charges] per site: its kind, its state */
   const double* charge_abstol;     /* [num_charges] ... its tolerance */
+  /* Null, or the elements of eval_point's Jacobian that can differ from 0: their number, then each, ascending */
+  const uint32_t* jacobian_cells;
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

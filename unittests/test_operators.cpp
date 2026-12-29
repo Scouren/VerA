@@ -34,8 +34,8 @@ TEST(a_delay_starts_from_the_last_static_iterate) {
   CHECK_EQ(s.at(1.0, 1.0, {7.0, 2.0}), 5.0);  // 2 s back: before the start, its value
   CHECK_EQ(s.at(2.0, 1.0, {9.0, 2.0}), 5.0);
   CHECK_EQ(s.at(3.0, 1.0, {9.0, 2.0}), 7.0);
-  CHECK_EQ(s.at(3.0, 0.0, {4.0, 2.0}),
-           4.0);  // the same time again, as a static point: it takes the place, the past stays
+  // the same time again, as a static point: it takes the place, the past stays
+  CHECK_EQ(s.at(3.0, 0.0, {4.0, 2.0}), 4.0);
   CHECK_EQ(s.at(4.0, 1.0, {0.0, 2.0}), 9.0);
 }
 
@@ -69,6 +69,30 @@ TEST(a_delay_keeps_only_the_history_it_can_reach) {
     if (wrong) ut::fail(__FILE__, __LINE__, std::format("{} of 5000 delayed values differ", wrong));
     CHECK(longest < 200);  // at most 0.9 s of steps of 10 to 70 ms, two numbers each
   }
+}
+
+// A ramp that is over leaves the history, or a clock's 10^5 edges would be copied at every evaluation.
+TEST(a_transition_keeps_only_the_ramps_ahead) {
+  vams_op_state acc{}, next{};
+  uint32_t longest = 0;
+  for (int k = 0; k <= 4000; ++k) {  // a clock of period 2 on a grid of 0.25, delayed by 2.5, edges of 0.5
+    vams_step step{};
+    step.abstime = 0.25 * k, step.dt = k ? 0.25 : 0.0, step.analysis = k ? VAMS_ANALYSIS_TRAN : VAMS_ANALYSIS_DC;
+    const double args[] = {k % 8 >= 4 ? 1.0 : 0.0, 2.5, 0.5, 0.5};
+    const double got = vams_op_transition(&step, &acc, &next, args, 4, nullptr);
+    const int phase = k < 10 ? 0 : (k - 10) % 8;  // of the delayed clock
+    CHECK_EQ(got, k < 14       ? 0.0
+                  : phase == 0 ? 1.0
+                  : phase == 1 ? 0.5
+                  : phase < 4  ? 0.0
+                  : phase == 4 ? 0.0
+                  : phase == 5 ? 0.5
+                               : 1.0);
+    vams_op_state_copy(&acc, &next);
+    longest = std::max(longest, acc.hist_len);
+  }
+  CHECK(longest <= 12);
+  vams_op_state_free(&acc), vams_op_state_free(&next);
 }
 
 // A site shares the accepted history between its states (vams/sim/op_state.h). It answers as one

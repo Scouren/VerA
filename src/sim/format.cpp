@@ -35,19 +35,9 @@ void appendPrintf(std::string& out, const char* spec, A... args) {
   out.resize(at + static_cast<size_t>(n));
 }
 
-void pad(std::string& out, const std::string& body, const FormatSpec& s, char fill = ' ') {
-  size_t width = s.hasWidth ? s.width : 0;
-  if (body.size() >= width) {
-    out += body;
-    return;
-  }
-  if (s.minus) {
-    out += body;
-    out.append(width - body.size(), ' ');
-  } else {
-    out.append(width - body.size(), fill);
-    out += body;
-  }
+// The body in the field of its specification, if it has one.
+void pad(std::string& out, std::string_view body, const FormatSpec& s, char fill = ' ') {
+  appendField(out, body, s.hasWidth ? s.width : 0, s.minus, s.minus ? ' ' : fill);
 }
 
 uint64_t maskTo(int64_t v, unsigned bits) {
@@ -134,19 +124,6 @@ void radix(const FormatArg& a, const FormatSpec& s, unsigned bitsPerDigit, std::
     out += digits;
 }
 
-void real(const FormatArg& a, const FormatSpec& s, std::string& out) {
-  std::string spec = "%";
-  if (s.minus) spec += '-';
-  if (s.plus) spec += '+';
-  if (s.space) spec += ' ';
-  if (s.hash) spec += '#';
-  if (s.zero) spec += '0';
-  spec += "*.*";
-  spec += s.upper ? static_cast<char>(s.conversion - 'a' + 'A') : s.conversion;
-  int width = s.hasWidth ? static_cast<int>(std::min<uint32_t>(s.width, 1u << 20)) : 0;
-  appendPrintf(out, spec.c_str(), width, s.givenPrecision(), realOf(a));
-}
-
 void text(std::string_view body, const FormatSpec& s, std::string& out) {
   std::string b(s.hasPrecision ? body.substr(0, s.precision) : body);
   pad(out, b, s);
@@ -159,7 +136,7 @@ void defaultFormat(const FormatArg& a, const FormatOptions& o, std::string& out)
     case FormatArg::String: out += a.s; return;
     case FormatArg::Real:
       plain.conversion = 'g';
-      real(a, plain, out);
+      appendReal(out, realOf(a), plain);
       return;
     case FormatArg::Integer:
       if (o.radix == 'b')
@@ -196,7 +173,7 @@ void convert(const FormatSpec& s, const FormatArg& a, size_t argIndex, const For
       } else if (a.kind == FormatArg::Real) {
         FormatSpec g = s;
         g.conversion = 'g';
-        real(a, g, out);
+        appendReal(out, realOf(a), g);
       } else {  // an integral value as a string: one character per byte, leading NULs dropped
         unsigned bytes = (a.kind == FormatArg::Integer ? a.bits + 7u : 32u) / 8;
         uint64_t v = static_cast<uint64_t>(integerOf(a));
@@ -210,7 +187,7 @@ void convert(const FormatSpec& s, const FormatArg& a, size_t argIndex, const For
       return;
     case 'e':
     case 'f':
-    case 'g': real(a, s, out); return;
+    case 'g': appendReal(out, realOf(a), s); return;
     case 'r': pad(out, formatEngineering(realOf(a), s.givenPrecision()), s); return;
     default: return;
   }
@@ -249,70 +226,66 @@ size_t run(std::string_view format, std::span<const FormatArg> args, size_t next
 
 }  // namespace
 
+void appendField(std::string& out, std::string_view body, size_t width, bool left, char fill) {
+  const size_t blank = width > body.size() ? width - body.size() : 0;
+  if (!left) out.append(blank, fill);
+  out += body;
+  if (left) out.append(blank, ' ');
+}
+
+void appendReal(std::string& out, double value, const FormatSpec& s) {
+  std::string spec = "%";
+  if (s.minus) spec += '-';
+  if (s.plus) spec += '+';
+  if (s.space) spec += ' ';
+  if (s.hash) spec += '#';
+  if (s.zero) spec += '0';
+  spec += "*.*";
+  spec += s.upper ? static_cast<char>(s.conversion - 'a' + 'A') : s.conversion;
+  const int width = s.hasWidth ? static_cast<int>(std::min(s.width, kMaxFieldWidth)) : 0;
+  appendPrintf(out, spec.c_str(), width, s.givenPrecision(), value);
+}
+
+FormatSpec readSpec(std::string_view f, size_t at) {
+  FormatSpec s;
+  s.begin = at++;
+  for (; at < f.size(); ++at) {
+    if (f[at] == '-')
+      s.minus = true;
+    else if (f[at] == '+')
+      s.plus = true;
+    else if (f[at] == ' ')
+      s.space = true;
+    else if (f[at] == '#')
+      s.hash = true;
+    else if (f[at] == '0')
+      s.zero = true;
+    else
+      break;
+  }
+  if (at < f.size() && isDigit(f[at])) {
+    s.hasWidth = true;
+    s.width = fieldWidth(f, at);
+  }
+  if (at < f.size() && f[at] == '.') {
+    s.hasPrecision = true;
+    s.precision = fieldWidth(f, ++at);
+  }
+  s.end = std::min(at + 1, f.size());
+  if (at < f.size()) {
+    s.upper = f[at] >= 'A' && f[at] <= 'Z';
+    s.conversion = s.upper ? static_cast<char>(f[at] - 'A' + 'a') : f[at];
+  }
+  return s;
+}
+
 std::vector<FormatSpec> parseFormat(std::string_view f) {
   std::vector<FormatSpec> specs;
-  for (size_t i = 0; i < f.size(); ++i) {
-    if (f[i] != '%') continue;
-    FormatSpec s;
-    s.begin = i;
-    size_t j = i + 1;
-    for (; j < f.size(); ++j) {
-      if (f[j] == '-')
-        s.minus = true;
-      else if (f[j] == '+')
-        s.plus = true;
-      else if (f[j] == ' ')
-        s.space = true;
-      else if (f[j] == '#')
-        s.hash = true;
-      else if (f[j] == '0')
-        s.zero = true;
-      else
-        break;
-    }
-    if (j < f.size() && isDigit(f[j])) {
-      s.hasWidth = true;
-      s.width = fieldWidth(f, j);
-    }
-    if (j < f.size() && f[j] == '.') {
-      s.hasPrecision = true;
-      s.precision = fieldWidth(f, ++j);
-    }
-    if (j >= f.size()) {  // a lone `%` at the end
-      s.end = f.size();
-      specs.push_back(s);
-      break;
-    }
-    char c = f[j];
-    char lower = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-    s.upper = lower != c;
-    switch (lower) {
-      case 'd':
-      case 'h':
-      case 'o':
-      case 'b':
-      case 'c':
-      case 's':
-      case 'e':
-      case 'f':
-      case 'g':
-      case 'r':
-      case 'm':
-      case 'l':
-      case 't':
-      case 'v': s.conversion = lower; break;
-      case 'x':  // 1364 17.1.1.2: %x is a synonym of %h
-        s.conversion = 'h';
-        break;
-      case '%':
-        s.conversion = '%';
-        s.upper = false;
-        break;
-      default: s.conversion = 0; break;
-    }
-    s.end = j + 1;
+  for (size_t i = f.find('%'); i < f.size(); i = f.find('%', specs.back().end)) {
+    FormatSpec s = readSpec(f, i);
+    if (s.conversion == 'x') s.conversion = 'h';  // 1364 17.1.1.2: %x is a synonym of %h
+    if (std::string_view("dhobcsefgrmltv%").find(s.conversion) == std::string_view::npos) s.conversion = 0;
     specs.push_back(s);
-    i = j;
   }
   return specs;
 }
@@ -388,9 +361,12 @@ std::string unescapeString(std::string_view s) {
   return out;
 }
 
+// ---- scanning -------------------------------------------------------------------------------------------------------
+namespace {
+
 // How much of the front of `s` is a number as %f, %e and %g read it (17.2.4.3): sign, digits with a point,
 // exponent. (strtod would take `inf`, `nan` and hexadecimal numbers, too.)
-static size_t decimalNumber(std::string_view s) {
+size_t decimalNumber(std::string_view s) {
   size_t at = 0;
   auto digits = [&] {
     const size_t from = at;
@@ -413,131 +389,146 @@ static size_t decimalNumber(std::string_view s) {
   return end;
 }
 
+int digitOf(char c) {  // 16: none
+  if (isDigit(c)) return c - '0';
+  const char lower = static_cast<char>(c | 0x20);
+  return lower >= 'a' && lower <= 'f' ? lower - 'a' + 10 : 16;
+}
+
+// The power of ten of a scale factor of LRM 2.6.2; 1: the letter is none.
+double scaleOf(char letter) {
+  switch (letter) {
+    case 'T': return 1e12;
+    case 'G': return 1e9;
+    case 'M': return 1e6;
+    case 'K':
+    case 'k': return 1e3;
+    case 'm': return 1e-3;
+    case 'u': return 1e-6;
+    case 'n': return 1e-9;
+    case 'p': return 1e-12;
+    case 'f': return 1e-15;
+    case 'a': return 1e-18;
+    default: return 1.0;
+  }
+}
+
+struct Scanner {
+  std::string_view in;
+  bool nulIsSpace;
+  size_t at = 0;
+
+  bool space(char c) const { return std::isspace(static_cast<unsigned char>(c)) || (nulIsSpace && c == '\0'); }
+  void skipSpace() {
+    while (at < in.size() && space(in[at])) ++at;
+  }
+  bool literal(char c) {
+    if (at >= in.size() || in[at] != c) return false;
+    ++at;
+    return true;
+  }
+  // The field of a conversion: at most `limit` characters from `at` on. False, with nothing read: it is none.
+  bool integer(int base, size_t limit, ScanItem& item) {
+    const size_t start = at;
+    bool negative = false;
+    if (at < limit && (in[at] == '-' || in[at] == '+')) negative = in[at++] == '-';
+    const size_t first = at;
+    uint64_t v = 0;
+    for (; at < limit; ++at) {
+      if (in[at] == '_' && at > first) continue;
+      const int d = digitOf(in[at]);
+      if (d >= base) break;
+      v = v * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
+    }
+    if (at == first) return at = start, false;
+    item.kind = ScanItem::Integer;
+    item.i = static_cast<int32_t>(static_cast<uint32_t>(negative ? 0 - v : v));  // an `integer` has 32 bits (LRM 3.2)
+    return true;
+  }
+  bool real(bool scaled, size_t limit, ScanItem& item) {
+    const std::string text(in.substr(at, decimalNumber(in.substr(at, limit - at))));
+    if (text.empty()) return false;
+    at += text.size();
+    item.kind = ScanItem::Real;
+    item.r = std::strtod(text.c_str(), nullptr);
+    if (const double scale = scaled && at < limit ? scaleOf(in[at]) : 1.0; scale != 1.0) item.r *= scale, ++at;
+    return true;
+  }
+  bool characters(size_t limit, ScanItem& item) {
+    const size_t start = at;
+    while (at < limit && !space(in[at])) ++at;
+    item.kind = ScanItem::String;
+    item.s = std::string(in.substr(start, at - start));
+    return at > start;
+  }
+  bool character(ScanItem& item) {
+    if (at >= in.size()) return false;
+    item.kind = ScanItem::Integer;
+    item.i = static_cast<unsigned char>(in[at++]);
+    return true;
+  }
+  bool convert(char conversion, size_t width, ScanItem& item) {
+    if (conversion == '\0') return false;  // the format ends here
+    if (conversion == 'c') return character(item);
+    skipSpace();  // "for all descriptors except c, white space leading an input field is ignored"
+    const size_t limit = width ? std::min(in.size(), at + width) : in.size();
+    switch (conversion) {
+      case 'd': return integer(10, limit, item);
+      case 'h':
+      case 'x': return integer(16, limit, item);
+      case 'o': return integer(8, limit, item);
+      case 'b': return integer(2, limit, item);
+      case 'e':
+      case 'f':
+      case 'g': return real(false, limit, item);
+      case 'r': return real(true, limit, item);
+      case 's': return characters(limit, item);
+      default: return false;
+    }
+  }
+};
+
+}  // namespace
+
 std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t* consumed, std::string_view hierName,
                                  bool nulIsSpace, bool* ended) {
   std::vector<ScanItem> items;
-  size_t at = 0;
+  Scanner scanner{in, nulIsSpace};
   bool converted = false;  // a conversion was made (assigned or not)
-  auto space = [nulIsSpace](char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || (nulIsSpace && c == '\0');
-  };
-  auto skipSpace = [&] {
-    while (at < in.size() && space(in[at])) ++at;
-  };
-  auto done = [&] {
-    if (consumed) *consumed = at;
-    if (ended) *ended = !converted && at >= in.size();
-    return items;
-  };
-  for (size_t i = 0; i < f.size(); ++i) {
-    char c = f[i];
-    if (space(c)) {
-      skipSpace();
+  bool good = true;
+  for (size_t i = 0; good && i < f.size(); ++i) {
+    if (scanner.space(f[i])) {
+      scanner.skipSpace();
       continue;
     }
-    if (c != '%') {
-      if (at >= in.size() || in[at] != c) return done();
-      ++at;
+    if (f[i] != '%') {
+      good = scanner.literal(f[i]);
       continue;
     }
-    if (++i >= f.size()) return done();
-    bool suppress = f[i] == '*';
-    if (suppress && ++i >= f.size()) return done();
-    size_t width = 0;
-    while (i < f.size() && isDigit(f[i])) width = width * 10 + static_cast<size_t>(f[i++] - '0');
-    if (i >= f.size()) return done();
-    char conv = f[i] >= 'A' && f[i] <= 'Z' ? static_cast<char>(f[i] - 'A' + 'a') : f[i];
-    if (conv == '%') {
-      skipSpace();
-      if (at >= in.size() || in[at] != '%') return done();
-      ++at;
+    const bool suppress = i + 1 < f.size() && f[i + 1] == '*';
+    i += suppress ? 2 : 1;
+    const size_t width = fieldWidth(f, i);
+    const char conversion = i < f.size() && f[i] >= 'A' && f[i] <= 'Z' ? static_cast<char>(f[i] | 0x20)
+                            : i < f.size()                             ? f[i]
+                                                                       : '\0';
+    if (conversion == '%') {
+      scanner.skipSpace();
+      good = scanner.literal('%');
       continue;
     }
-    if (conv == 'm') {  // the hierarchical name; no input is read (9.5.4.2)
-      ScanItem item;
+    ScanItem item;
+    if (conversion == 'm') {  // the hierarchical name; no input is read (9.5.4.2)
       item.kind = ScanItem::String;
       item.s = std::string(hierName);
-      if (!suppress) items.push_back(std::move(item));
-      converted = true;
-      continue;
+    } else {
+      good = scanner.convert(conversion, width, item);
     }
-    if (conv != 'c') skipSpace();  // "for all descriptors except c, white space leading an input field is ignored"
-    size_t limit = width ? std::min(in.size(), at + width) : in.size();
-    ScanItem item;
-    size_t start = at;
-    switch (conv) {
-      case 'd':
-      case 'h':
-      case 'x':
-      case 'o':
-      case 'b': {
-        int base = conv == 'd' ? 10 : conv == 'o' ? 8 : conv == 'b' ? 2 : 16;
-        bool negative = false;
-        if (at < limit && (in[at] == '-' || in[at] == '+')) negative = in[at++] == '-';
-        size_t digits = at;
-        uint64_t v = 0;
-        for (; at < limit; ++at) {
-          char ch = in[at];
-          int d = isDigit(ch)                                ? ch - '0'
-                  : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10
-                  : ch == '_'                                ? -2
-                                                             : -1;
-          if (d == -2 && at > digits) continue;
-          if (d < 0 || d >= base) break;
-          v = v * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
-        }
-        if (at == digits) {
-          at = start;
-          return done();
-        }
-        item.kind = ScanItem::Integer;
-        // an `integer` has 32 bits (LRM 3.2)
-        item.i = static_cast<int32_t>(static_cast<uint32_t>(negative ? 0 - v : v));
-        break;
-      }
-      case 'f':
-      case 'e':
-      case 'g':
-      case 'r': {
-        const std::string text(in.substr(at, decimalNumber(in.substr(at, limit - at))));
-        if (text.empty()) return done();
-        double v = std::strtod(text.c_str(), nullptr);
-        at += text.size();
-        if (conv == 'r' && at < limit) {  // a scale factor of LRM 2.6.2
-          static const struct {
-            char letter;
-            double scale;
-          } kScale[] = {{'T', 1e12}, {'G', 1e9},  {'M', 1e6},   {'K', 1e3},   {'k', 1e3},  {'m', 1e-3},
-                        {'u', 1e-6}, {'n', 1e-9}, {'p', 1e-12}, {'f', 1e-15}, {'a', 1e-18}};
-          for (const auto& sc : kScale)
-            if (in[at] == sc.letter) {
-              v *= sc.scale;
-              ++at;
-              break;
-            }
-        }
-        item.kind = ScanItem::Real;
-        item.r = v;
-        break;
-      }
-      case 's':
-        while (at < limit && !space(in[at])) ++at;
-        if (at == start) return done();
-        item.kind = ScanItem::String;
-        item.s = std::string(in.substr(start, at - start));
-        break;
-      case 'c':
-        if (at >= in.size()) return done();
-        item.kind = ScanItem::Integer;
-        item.i = static_cast<unsigned char>(in[at++]);
-        break;
-      default: return done();
-    }
+    if (!good) break;
     if (!suppress) items.push_back(std::move(item));
     converted = true;
   }
-  if (consumed) *consumed = at;  // the format is exhausted: no failure
-  if (ended) *ended = false;
+  if (consumed) *consumed = scanner.at;
+  if (ended) *ended = !good && !converted && scanner.at >= in.size();
   return items;
 }
 

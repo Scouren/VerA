@@ -71,9 +71,18 @@ struct TbNoise {
 struct Testbench {
   std::vector<TbParam> params, psweeps;
   std::vector<TbBinding> biases, sweeps, waves;
-  // Sweep columns in source order (`sweep` and `psweep` interleaved): index into `sweeps`
-  // or, with the top bit set, into `psweeps`. The last column varies fastest.
-  std::vector<uint32_t> sweepOrder;
+  // The sweep columns in source order (`sweep` and `psweep` interleaved). The last one varies fastest.
+  struct SweepColumn {
+    bool parameter;  // of psweeps, else of sweeps
+    uint32_t index;
+  };
+  std::vector<SweepColumn> sweepOrder;
+  const std::vector<double>& valuesOf(SweepColumn c) const {
+    return c.parameter ? psweeps[c.index].values : sweeps[c.index].values;
+  }
+  const std::string& nameOf(SweepColumn c) const {
+    return c.parameter ? psweeps[c.index].name : sweeps[c.index].unknown.text;
+  }
   bool solve = false;
   std::vector<double> times;  // empty: one point at t = 0
   // `//! frequencies f1, f2, ...` with `analysis ac`: after each operating point (solved as

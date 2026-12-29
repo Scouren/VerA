@@ -6,7 +6,6 @@
 // its arguments, the step and its own state, so the interpreter and compiled code that
 // call these functions with the same numbers get the same answer.
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -17,7 +16,8 @@
 #include "vams_sim.h"
 #include "vams_gm.h"
 
-using vams::sim::HistMarks, vams::sim::histMark, vams::sim::histMarks, vams::sim::histReserve, vams::sim::histWrite;
+using vams::sim::HistMarks, vams::sim::newContent, vams::sim::histMark, vams::sim::histMarks, vams::sim::histReserve,
+    vams::sim::histWrite;
 
 namespace {
 
@@ -49,13 +49,6 @@ double eventStep(const vams_step* step) {
   return step->event_dt > 0.0 ? step->event_dt : step->dt;
 }
 
-// A number no other content of a history has. Threads take them in blocks.
-uint64_t newContent() {
-  static std::atomic<uint64_t> blocks{0};
-  static constinit thread_local uint64_t next = 0, end = 0;
-  if (next == end) next = (blocks.fetch_add(1, std::memory_order_relaxed) << 20) + 1, end = next + (1u << 20) - 1;
-  return next++;
-}
 void histPush(vams_op_state* s, double v) {
   histReserve(s, s->hist_len + 1);
   s->hist[s->hist_len++] = v;
@@ -226,9 +219,10 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
                      uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double start = arg(args, nargs, 0, 0.0), period = arg(args, nargs, 1, 0.0), enable = arg(args, nargs, 3, 1.0);
+  // of a time reached by adding steps
   auto rounding = [&](double t) {
     return 1e-12 * std::max(std::fabs(start), std::fabs(t));
-  };  // of a time reached by adding steps
+  };
   auto eventsUpTo = [&](double t) -> double {
     if (t < start - rounding(t)) return 0.0;
     return period > 0.0 ? std::floor((t - start) / period + 1e-9) + 1.0 : 1.0;
@@ -426,8 +420,8 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
       accepted = 0;
     }
   }
-  if (step->afresh && moving &&
-      next->hist_len >= 2) {  // under step control: the waveform has a corner or a jump at the accepted point
+  // under step control: the waveform has a corner or a jump at the accepted point
+  if (step->afresh && moving && next->hist_len >= 2) {
     histPush(next, next->hist[next->hist_len - 2]);
     histPush(next, acc->retry_at);
   }
@@ -457,8 +451,9 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   const double t0 = hs[2 * (k - 1)], t1 = hs[2 * k];
   const double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
   if (k + 1 == n) setPartial(partials, nargs, 0, f);  // interpolating towards the current point
+  // a delay that varies
   if (given(args, nargs, 2) && args[1] > 0.0 && args[1] < maxdelay && t1 > t0)
-    setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));  // a delay that varies
+    setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));
   return hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
 }
 
@@ -514,6 +509,10 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
     histPush(next, x);
     next->a = x;
   }
+  // A ramp that is over is only the value the output goes on from: the list keeps those under way and to come.
+  uint32_t over = 0;
+  for (; over < next->hist_len && next->hist[over + 1] <= step->abstime; over += 3) next->b = next->hist[over + 2];
+  if (over) std::memmove(next->hist, next->hist + over, (next->hist_len -= over) * sizeof(double));
   // The corners of the ramps still ahead are breakpoints.
   next->flags = VAMS_OP_DYNAMIC;
   for (uint32_t k = 0; k + 3 <= next->hist_len; k += 3)

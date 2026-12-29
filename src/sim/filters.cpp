@@ -21,54 +21,19 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
-#include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <vector>
 
 #include "vams/sim/op_state.h"
+#include "vams/sim/scratch.h"
 #include "vams_sim.h"
 
 namespace {
 
 using cplx = std::complex<double>;
-
-// The temporaries of one call: a buffer of the thread, taken from the front and given back
-// as a whole when the call ends. What does not fit comes from the heap.
-struct Scratch {
-  static constexpr size_t kBytes = 16384;
-  alignas(std::max_align_t) std::byte bytes[kBytes];
-  size_t used = 0;
-};
-constinit thread_local Scratch scratch{};
-struct ScratchScope {
-  size_t was = scratch.used;
-  ScratchScope() = default;
-  ScratchScope(const ScratchScope&) = delete;
-  ~ScratchScope() { scratch.used = was; }
-};
+using vams::sim::ScratchScope;
 template <class T>
-struct ScratchAlloc {
-  using value_type = T;
-  ScratchAlloc() = default;
-  template <class U>
-  ScratchAlloc(const ScratchAlloc<U>&) {}
-  T* allocate(size_t n) {
-    const size_t size = (n * sizeof(T) + alignof(std::max_align_t) - 1) & ~(alignof(std::max_align_t) - 1);
-    if (n > Scratch::kBytes / sizeof(T) || size > Scratch::kBytes - scratch.used)
-      return std::allocator<T>().allocate(n);
-    T* p = reinterpret_cast<T*>(scratch.bytes + scratch.used);
-    scratch.used += size;
-    return p;
-  }
-  void deallocate(T* p, size_t n) {
-    const auto at = reinterpret_cast<uintptr_t>(p), first = reinterpret_cast<uintptr_t>(scratch.bytes);
-    if (at < first || at >= first + Scratch::kBytes) std::allocator<T>().deallocate(p, n);
-  }
-  friend bool operator==(const ScratchAlloc&, const ScratchAlloc&) { return true; }
-};
-template <class T>
-using Vec = std::vector<T, ScratchAlloc<T>>;  // only below a ScratchScope
+using Vec = vams::sim::ScratchVec<T>;
 
 void clearPartials(double* partials, uint32_t nargs) {
   if (partials)
@@ -480,15 +445,16 @@ int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc
   cplx h;
   switch (op) {
     case VAMS_AC_IDT:
-      if (nargs > 2 && !std::isnan(args[2]) && args[2] != 0.0)
-        return 0;  // held at its initial condition (idt's assert): the large-signal partials
+      // held at its initial condition (idt's assert): the large-signal partials
+      if (nargs > 2 && !std::isnan(args[2]) && args[2] != 0.0) return 0;
       [[fallthrough]];
     case VAMS_AC_IDTMOD:
       if (omega == 0.0) return 0;
       h = 1.0 / cplx(0.0, omega);
       break;
     case VAMS_AC_ABSDELAY: {
-      double td = nargs > 1 && std::isfinite(args[1]) ? std::max(0.0, args[1]) : 0.0;  // as vams_op_absdelay freezes it
+      // as vams_op_absdelay freezes it
+      double td = nargs > 1 && std::isfinite(args[1]) ? std::max(0.0, args[1]) : 0.0;
       if (nargs > 2 && !std::isnan(args[2]))
         td = std::min(td, std::max(0.0, args[2]));
       else if (acc && acc->valid)

@@ -5,6 +5,7 @@
 
 #include "ut.h"
 #include "vams/sim/dist.h"
+#include "vams/sim/format.h"
 #include "vams/sim/logic_format.h"
 
 using namespace vams;
@@ -150,9 +151,9 @@ TEST(strengths_use_the_mnemonics_of_17_1_1_5) {
 }
 
 TEST(escapes_of_a_string_literal) {
-  CHECK_EQ(unescapeVerilogString("a\\nb\\tc\\\\d\\\"e"), "a\nb\tc\\d\"e");
-  CHECK_EQ(unescapeVerilogString("\\101\\7x"), std::string("A\ax"));
-  CHECK_EQ(unescapeVerilogString("100%%"), "100%%");  // left for the formatter
+  CHECK_EQ(unescapeString("a\\nb\\tc\\\\d\\\"e"), "a\nb\tc\\d\"e");
+  CHECK_EQ(unescapeString("\\101\\7x"), std::string("A\ax"));
+  CHECK_EQ(unescapeString("100%%"), "100%%");  // left for the formatter
 }
 
 TEST(random_follows_the_algorithm_of_17_9_3) {

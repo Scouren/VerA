@@ -896,7 +896,7 @@ struct Planner {
   std::vector<Body> bodies;              // per process that has one
   std::vector<Code> flat;                // ... its code with the loops written out
   std::vector<const char*> why;          // per process: it runs by events (VAMSC_DIG_STATS=3)
-  std::vector<uint8_t> latches;          // a process of the sweep that may keep an old value
+  std::vector<Plan::Keep> keeps;         // per process of the sweep: what its text says that it may keep (Plan::keepOf: what of that the kernels can hold)
   std::vector<uint8_t> late;             // ... that writes with `<=`
   std::vector<uint8_t> earlyClock;       // per object: its edges come before anything else happens in their time step (staysLate)
   std::vector<std::vector<Bits>> assignReads, assignWrites;
@@ -1669,7 +1669,7 @@ struct Planner {
       Code f;
       const bool good = w.inlineCalls(c, some) && (!Rewriter::loops(c) || w.expand(c));
       known.resize(k.exprs.size(), -1);
-      // What its functions read of the module does not wake it (Plan::shortList).
+      // What its functions read of the module does not wake it (Plan::Keep::Listed).
       auto outside = [&](const Bits& x) { return !std::binary_search(objs.begin(), objs.end(), x.obj) && std::ranges::none_of(b.writes, [&](const Write& v) { return v.to.obj == x.obj; }); };
       if (!good || !unrollLoops(k, c, f) || !body(f, b) || !writesFirst(f, b) ||
           (std::ranges::any_of(b.reads, [&](const auto& x) { return outside(x.second); }) &&
@@ -1864,7 +1864,7 @@ struct Planner {
         if (r >= kLogic) {
           for (const Bits& w : assignWrites[r - kLogic]) reach(w.obj);
         } else if (p.mode[r] == Plan::Mode::Sweep) {
-          if (latches[r]) return false;   // what it keeps hangs on whether this value came before the others or after them
+          if (keeps[r] != Plan::Keep::Nothing) return false;   // what it keeps hangs on whether this value came before the others or after them
           for (const Write& w : bodies[r].writes) reach(w.to.obj);
         } else if (p.mode[r] != Plan::Mode::Group || !std::ranges::all_of(sense[r], [&](const auto& s) { return k.objects[s.first].kind == ObjKind::Var && earlyClock[s.first]; })) {
           return false;
@@ -2018,7 +2018,7 @@ struct Planner {
 
     // Processes: what their form allows; then what the rest of the design leaves of it.
     p.mode.assign(nProc, Plan::Mode::Thread);
-    bodies.resize(nProc), flat.resize(nProc), latches.assign(nProc, 0), why.assign(nProc, ""), late.assign(nProc, 0), p.shortList.assign(nProc, 0);
+    bodies.resize(nProc), flat.resize(nProc), keeps.assign(nProc, Plan::Keep::Nothing), why.assign(nProc, ""), late.assign(nProc, 0);
     std::vector<std::vector<std::pair<uint32_t, uint8_t>>> sense(nProc);   // (object, edge)
     for (uint32_t i = 0; i < nProc; ++i) {
       if (!(i < k.processIsAlways.size() && k.processIsAlways[i])) continue;
@@ -2054,11 +2054,10 @@ struct Planner {
         p.mode[i] = bodies[i].writes.empty() && !bodies[i].says && k.closed ? Plan::Mode::Never : Plan::Mode::Group;   // (Never: what it writes, nobody sees)
       } else if (levels) {
         bool latch = false, fits = writesFirst(flat[i], bodies[i], kNone32, &latch);
-        latches[i] = latch;
         if (latch) {
           bool really = false;
           writesFirst(flat[i], bodies[i], kNone32, &really, true);
-          latches[i] = really ? 1 : 2;
+          keeps[i] = really ? Plan::Keep::Latch : Plan::Keep::Selector;
         }
         if (!fits) why[i] = "it reads what it writes later";
         if (std::ranges::any_of(bodies[i].writes, [](const Write& w) { return w.nba; })) {
@@ -2075,7 +2074,7 @@ struct Planner {
           if (named) continue;
           auto plain = [&](uint32_t o) { return k.objects[o].count == 1; };
           if (late[i] || !plain(r.obj) || !std::ranges::all_of(sense[i], [&](const auto& s) { return plain(s.first); }) || !std::ranges::all_of(bodies[i].writes, [&](const Write& w) { return plain(w.to.obj); })) fits = false, why[i] = "it reads what it does not wait for";
-          else p.shortList[i] = 1, latches[i] = 1;
+          else keeps[i] = Plan::Keep::Listed;
         }
         if (fits) p.mode[i] = Plan::Mode::Sweep;
       }
@@ -2231,7 +2230,7 @@ struct Planner {
       }
       // Logic that keeps its value until what it names changes (it calls a function that reads more) sees a register change and change back.
       for (uint32_t i = 0; i < nProc; ++i)
-        if (p.shortList[i] && p.mode[i] == Plan::Mode::Sweep &&
+        if (keeps[i] == Plan::Keep::Listed && p.mode[i] == Plan::Mode::Sweep &&
             std::ranges::any_of(sense[i], [&](const auto& s) {
               return std::ranges::any_of(writers[s.first], [&](const auto& w) { return (p.mode[w.first] == Plan::Mode::Group || p.mode[w.first] == Plan::Mode::Sweep) && twice(flat[w.first], bodies[w.first], s.first); });
             }))
@@ -2290,7 +2289,7 @@ struct Planner {
           if (in.op == SOp::AssignNB) in.op = SOp::Assign, in.c = 0;
       for (Write& w : bodies[i].writes) w.nba = false;
     }
-    for (uint32_t i = p.made; i < nProc; ++i) p.shorts = p.shorts || (p.shortList[i] && p.mode[i] == Plan::Mode::Sweep);
+    for (uint32_t i = p.made; i < nProc; ++i) p.shorts = p.shorts || (keeps[i] == Plan::Keep::Listed && p.mode[i] == Plan::Mode::Sweep);
     p.on = true;
     order(sense);
     groups(sense);
@@ -2616,7 +2615,7 @@ struct Planner {
         if (array && !own) n.in.push_back(Bits{r.obj, r.elem, ~uint64_t(0)});
       }
       for (auto& [pc, r] : bodies[i].reads)
-        if (p.shortList[i] && std::ranges::none_of(sense[i], [&](const auto& s) { return s.first == r.obj; }) && std::ranges::none_of(n.out, [&](const Bits& w) { return w.obj == r.obj; })) n.also.push_back(r), p.unnamed.resize(k.objects.size(), 0), p.unnamed[r.obj] = 1;
+        if (keeps[i] == Plan::Keep::Listed && std::ranges::none_of(sense[i], [&](const auto& s) { return s.first == r.obj; }) && std::ranges::none_of(n.out, [&](const Bits& w) { return w.obj == r.obj; })) n.also.push_back(r), p.unnamed.resize(k.objects.size(), 0), p.unnamed[r.obj] = 1;
       nodes.push_back(std::move(n));
     }
     const uint32_t n = static_cast<uint32_t>(nodes.size()), nObj = static_cast<uint32_t>(k.objects.size());
@@ -2683,6 +2682,7 @@ struct Planner {
       for (const Bits& w : nodes[i].out)
         if (p.observed[w.obj] == 1) leads(i);   // (clocks alone: they take their edges from settled logic)
     // An array of which some element is no function of the logic, but keeps its value: evaluated by events, all of it.
+    std::set<uint32_t> gaps;   // processes that write one
     for (uint32_t o = 0; o < nObj; ++o) {
       if (k.objects[o].count == 1 || writers[o].empty()) continue;
       uint32_t covered = 0, was = kNone32;
@@ -2693,18 +2693,26 @@ struct Planner {
       }
       if (!proc || any || covered == k.objects[o].count) continue;
       for (auto& [bits, i] : writers[o])
-        if (nodes[i].unit.proc) latches[nodes[i].unit.id] = 3;
+        if (nodes[i].unit.proc) gaps.insert(nodes[i].unit.id);
     }
-    p.holds.assign(p.mode.size(), 0);
-    for (uint32_t i = 0; i < n; ++i)
-      if (uint8_t l = nodes[i].unit.proc ? latches[nodes[i].unit.id] : 0; l == 1 || l == 2)
-        p.holds[nodes[i].unit.id] = l == 2 && registersAlone(i, nodes, writers) ? 1 : ownLatch(i, nodes, writers) ? 2 : 0;
-    for (uint32_t i = 0; i < n; ++i)
-      if (nodes[i].unit.proc && latches[nodes[i].unit.id] && !p.holds[nodes[i].unit.id]) leads(i);   // it holds a value: not a function of the state (digital_cycle.cpp)
+    // What the kernels cannot hold is evaluated by events, with all that leads to it: it is no function of their state.
+    using Keep = Plan::Keep;
+    std::vector<uint8_t> byEvents(p.mode.size(), 0);
+    p.keepOf.assign(p.mode.size(), Keep::Nothing);
+    for (uint32_t i = 0; i < n; ++i) {
+      if (!nodes[i].unit.proc) continue;
+      const uint32_t id = nodes[i].unit.id;
+      const Keep is = keeps[id];
+      if (is == Keep::Nothing && !gaps.contains(id)) continue;
+      const bool registers = !gaps.contains(id) && is == Keep::Selector && registersAlone(i, nodes, writers);
+      byEvents[id] = !registers && (gaps.contains(id) || !ownLatch(i, nodes, writers));
+      p.keepOf[id] = registers ? Keep::Selector : is == Keep::Listed ? Keep::Listed : byEvents[id] ? Keep::Nothing : Keep::Latch;
+      if (byEvents[id]) leads(i);
+    }
     if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
       for (uint32_t i : todo)
         std::fprintf(stderr, "vamsc digital: `%s` is evaluated by events: %s\n", nodes[i].out.empty() ? "" : std::string(k.symText(k.objects[nodes[i].out[0].obj].name)).c_str(),
-                     nodes[i].unit.proc && latches[nodes[i].unit.id] ? "it holds a value" : "somebody waits for it");
+                     nodes[i].unit.proc && byEvents[nodes[i].unit.id] ? "it holds a value" : "somebody waits for it");
     std::vector<std::vector<uint32_t>> before(todo.empty() ? 0 : total);
     for (uint32_t i = 0; i < before.size(); ++i)
       for (uint32_t j : next[i]) before[j].push_back(i);
@@ -2716,8 +2724,14 @@ struct Planner {
       for (const Bits& w : nodes[i].out)   // ... and with it the rest of the variable: a component takes it from there whole
         for (auto& [bits, j] : writers[w.obj]) leads(j);
     }
-    for (uint32_t i = 0; i < n; ++i)
-      if (queued[i] && nodes[i].unit.proc) p.holds[nodes[i].unit.id] = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      if (!nodes[i].unit.proc) continue;
+      Keep& is = p.keepOf[nodes[i].unit.id];
+      if (queued[i] && is != Keep::Listed) is = Keep::Nothing;
+      if (is != Keep::Listed) continue;
+      p.naming.resize(nObj, 0);
+      for (const auto& [o, edge1] : sense[nodes[i].unit.id]) p.naming[o] = 1;
+    }
     const std::vector<uint8_t> looped = inLoops(next);
     // shapes
     Canon c(k, false);

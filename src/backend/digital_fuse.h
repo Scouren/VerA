@@ -599,7 +599,7 @@ struct Fuse {
     const bool heard = sensed(o), fan = img.plan.toLogic(o);
     if (heard) unless(eq(And(Or(v.b, ob), c64(1)), c64(0)), leave);
     LLVMValueRef changed = nz(Or(LLVMBuildXor(B(), oa, v.a, ""), LLVMBuildXor(B(), ob, v.b, "")));
-    if (var.input != kNone32 && g.named(o)) unless(Not(And(changed, nz(And(get(x.i32, e.unsettled), i32(1u << var.input))))), leave);
+    if (var.input != kNone32 && img.plan.names(o)) unless(Not(And(changed, nz(And(get(x.i32, e.unsettled), i32(1u << var.input))))), leave);
     set(var.a, v.a), set(var.b, v.b);
     if (!heard && var.input == kNone32) return;
     when(changed, [&] {
@@ -636,25 +636,41 @@ struct Fuse {
     }
     set(e.looked, i32(1));
   }
-  // The event of the logic: it goes by the inputs as they are now.
-  void sweep(LLVMBasicBlockRef leave) {
-    known(leave);
-    LLVMBasicBlockRef later = block("later"), now = block("settle"), done = block("settled");
-    LLVMBuildCondBr(B(), nz(get(x.i32, cycleQueued)), later, now);
-    to(later);
-    if (netClocks) unless(eq(get(x.i32, e.unsettled), i32(0)), leave);   // a clock could move between the two halves of a cycle
+  // ---- the steps of step_order.h, as code. What cannot be done here goes back to the kernel with the entry of the ring (`item`). ----
+  using Bool = LLVMValueRef;
+  template <class Then, class Else>
+  void either(Bool c, Then&& then, Else&& other) {
+    LLVMBasicBlockRef yes = block("yes"), no = block("no"), after = block("after");
+    LLVMBuildCondBr(B(), c, yes, no);
+    to(yes);
+    then();
+    br(after);
+    to(no);
+    other();
+    br(after);
+    to(after);
+  }
+  Bool no(Bool c) { return Not(c); }
+  Bool cycleIsToCome() { return nz(get(x.i32, cycleQueued)); }
+  void keepOlderNets() {
+    if (netClocks) unless(eq(get(x.i32, e.unsettled), i32(0)), item);   // a clock could move between the two halves of a cycle
     set(netLater, i32(1));
-    br(done);
-    to(now);
-    inputs(true, false);
-    for (const CycleComponent& c : g.cycles->comps)
-      if (c.clockNets) fireGroups(edges(c, 2), ownGroups());
-    br(done);
-    to(done);
+  }
+  void takeNets() { inputs(true, false); }
+  void settle() {
     for (auto& [o, v] : e.vars)
       if (v.sa) set(v.sa, get(x.i64, v.a)), set(v.sb, get(x.i64, v.b));
     set(e.unsettled, i32(0)), set(sweepQueued, i32(0));
     g.forgetViews(e);
+  }
+  void fireOwnClocks(dig::OwnClocks which) {
+    for (const CycleComponent& c : g.cycles->comps)
+      if (which == dig::kNets ? c.clockNets : c.edges != nullptr) fireGroups(edges(c, which), ownGroups());
+  }
+  // The event of the logic: it goes by the inputs as they are now.
+  void sweep() {
+    known(item);
+    dig::logicSettles(*this);
   }
   struct Moved {
     Val was, is;
@@ -681,12 +697,14 @@ struct Fuse {
       });
     }
   }
-  void beforeReader() {   // Kernel::execute: a thread finds the logic settled
-    if (e.inputs || netClocks) when(nz(get(x.i32, sweepQueued)), [&] { sweep(item); });
+  void settleIfAsked() {   // a thread finds the logic settled, too (Kernel::execute)
+    if (e.inputs || netClocks) when(nz(get(x.i32, sweepQueued)), [&] { sweep(); });
   }
-  void group(uint32_t k) {
-    const dig::Plan::Group& gr = img.plan.groups[k];
-    if (gr.derived) beforeReader();
+  bool clockIsMade(uint32_t k) const { return img.plan.groups[k].derived; }
+  bool kernelsWakeSomebody() const { return !looks.empty(); }
+  bool cycleAsked = false;   // while the code of one group is made: it has asked for the cycle
+  void takeInputs(uint32_t k) {
+    cycleAsked = false;
     unless(eq(get(x.i32, netLater), i32(0)), item);
     when(nz(get(x.i32, runDirty)), [&] {
       unless(eq(get(x.i32, e.pending), i32(0)), item);   // others have run with the older values
@@ -697,16 +715,28 @@ struct Fuse {
     LLVMValueRef p = Or(get(x.i32, e.pending), i32(1u << k));
     for (const CycleComponent& c : g.cycles->comps)
       if (c.check && (c.groups >> k & 1)) unless(eq(comp(c, c.check, {c64(c.tiles), c64(1), c.step ? i32(1u << k) : And(p, i32(c.groups))}), c64(1)), item);
-    for (const CycleComponent& c : g.cycles->comps)   // (Kernel::cycleGroup)
-      if (const uint32_t after = c.ordered & ~((2u << k) - 1); c.ordered >> k & 1 && after) unless(eq(And(p, i32(after)), i32(0)), item);
-    if (const uint32_t others = img.plan.apart & ~(1u << k); img.plan.apart >> k & 1) unless(eq(And(p, i32(others)), i32(0)), item);
+    uint32_t not1 = 0;
+    for (const CycleComponent& c : g.cycles->comps) not1 |= dig::clashes(k, c.ordered, img.plan.apart);
+    if (not1) unless(eq(And(p, i32(not1)), i32(0)), item);
     set(e.pending, p);
+  }
+  void queueCycle() {
+    if (std::exchange(cycleAsked, true)) return;
     when(eq(get(x.i32, cycleQueued), i32(0)), [&] { set(cycleQueued, i32(1)), pushNba(kCycle, Val{}); });
-    for (Task& t : tasks)   // those that no component has, one after the other
-      if (t.target == kMember + k) {
-        br(t.start);
-        to(t.after = block("member"));
-      }
+  }
+  template <class Fn>
+  void eachMember(uint32_t k, Fn&& fn) {   // those that no component has, one after the other
+    for (uint32_t t = 0; t < tasks.size(); ++t) {
+      if (tasks[t].target != kMember + k) continue;
+      const uint32_t place = img.plan.placeOf[tasks[t].process];
+      fn(t, std::ranges::any_of(img.plan.groups[k].batches, [&](const dig::Plan::Batch& b) { return b.alone && place >= b.first && place < b.first + b.count; }));
+    }
+  }
+  void runMember(uint32_t, uint32_t t) {
+    br(tasks[t].start);
+    to(tasks[t].after = block("member"));
+  }
+  void waitAgain(uint32_t k) {
     set(groupQueued, And(get(x.i32, groupQueued), i32(~(1u << k))));
     if (auto it = groupSerial.find(k); it != groupSerial.end()) set(it->second, bump(serial, 1));
   }
@@ -715,58 +745,43 @@ struct Fuse {
     set(counter, n);
     return n;
   }
-  void cycle() {
-    set(cycleQueued, i32(0));
-    LLVMValueRef idle = !g.cycles->closed ? LLVMConstNull(x.i1) : And(eq(get(x.i32, head), get(x.i32, tail)), eq(get(x.i32, nbaTail), i32(0)));
+  Bool nothingElse() {
+    if (!g.cycles->closed) return LLVMConstNull(x.i1);
+    LLVMValueRef idle = And(eq(get(x.i32, head), get(x.i32, tail)), eq(get(x.i32, nbaTail), i32(0)));
     // The groups that the design's own clocks wake are later: they see what was written since these were woken.
-    if (e.inputs && g.cycles->closed) idle = And(idle, eq(Or(get(x.i32, runDirty), get(x.i32, netLater)), i32(0)));
+    return e.inputs ? And(idle, eq(Or(get(x.i32, runDirty), get(x.i32, netLater)), i32(0))) : idle;
+  }
+  void runKernels(Bool alone) {
+    set(cycleQueued, i32(0));
     LLVMValueRef p = get(x.i32, e.pending);
-    bool wakes = false;
-    for (const CycleComponent& c : g.cycles->comps) wakes = wakes || c.wake;
-    if (wakes)
+    if (std::ranges::any_of(g.cycles->comps, [](const CycleComponent& c) { return c.wake != nullptr; }))
       when(nz(get(x.i32, e.looked)), [&] {
         for (const CycleComponent& c : g.cycles->comps)
           if (c.wake) comp(c, c.wake, {});
       });
     set(e.looked, i32(0));
-    bool own = false;
     for (const CycleComponent& c : g.cycles->comps) {
-      own = own || c.edges;
       if (!(c.groups & groupsUsed)) continue;
       LLVMValueRef fired = And(p, i32(c.groups));
       when(nz(fired), [&] {
-        if (!c.step) {
-          comp(c, c.run, {c64(c.tiles), c64(1), fired});
-        } else if (!c.edges) {
-          comp(c, c.step, {fired});
-        } else {
-          LLVMBasicBlockRef all = block("alone"), one = block("one"), done = block("done");
-          LLVMBuildCondBr(B(), idle, all, one);
-          to(all);
-          comp(c, c.step, {fired});   // ... and the groups that its own clocks wake
-          br(done);
-          to(one);
-          comp(c, c.tick, {fired});
-          br(done);
-          to(done);
-        }
+        if (!c.step) comp(c, c.run, {c64(c.tiles), c64(1), fired});
+        else if (!c.edges) comp(c, c.step, {fired});
+        else either(alone, [&] { comp(c, c.step, {fired}); /* ... and the groups that its own clocks wake */ }, [&] { comp(c, c.tick, {fired}); });
       });
     }
     set(e.pending, i32(0));
     set(e.count, add(get(x.i64, e.count), c64(1)));
     g.forgetViews(e);
-    if (e.inputs) when(nz(get(x.i32, netLater)), [&] { set(netLater, i32(0)), inputs(true, true); });
-    if (!looks.empty()) {
-      LLVMValueRef some = nullptr;
-      for (const Look& l : looks) some = some ? Or(some, moved(l).changed) : moved(l).changed;
-      when(some, [&] { push(i32(kLook)); });
-    }
-    if (own)
-      when(Not(idle), [&] {
-        for (const CycleComponent& c : g.cycles->comps)
-          if (c.edges) fireGroups(edges(c, 1), ownGroups());
-        if (netClocks) when(eq(get(x.i32, sweepQueued), i32(0)), [&] { set(sweepQueued, i32(1)), push(i32(kSweep)); });
-      });
+  }
+  void tellWaiters() {
+    LLVMValueRef some = nullptr;
+    for (const Look& l : looks) some = some ? Or(some, moved(l).changed) : moved(l).changed;
+    if (some) when(some, [&] { push(i32(kLook)); });
+  }
+  Bool keptOlderNets() { return e.inputs ? nz(get(x.i32, netLater)) : LLVMConstNull(x.i1); }
+  void takeSettledNets() { set(netLater, i32(0)), inputs(true, true); }
+  void queueLogicForNets() {
+    if (netClocks) when(eq(get(x.i32, sweepQueued), i32(0)), [&] { set(sweepQueued, i32(1)), push(i32(kSweep)); });
   }
 
   // ---- the function ----
@@ -880,11 +895,11 @@ struct Fuse {
     for (uint32_t t = 0; t < tasks.size(); ++t) LLVMAddCase(sw, i32(t), tasks[t].start);
     if (e.inputs || netClocks) {
       on(kSweep, "sweep");
-      sweep(item);
+      sweep();
       br(next);
     }
     on(kCycle, "cycle");
-    cycle();
+    dig::cycleRuns(*this);
     br(next);
     if (!looks.empty()) {
       on(kLook, "look");
@@ -901,7 +916,7 @@ struct Fuse {
     for (uint32_t k = 0; k < 32; ++k)
       if (groupsUsed >> k & 1) {
         on(kGroup + k, "group");
-        group(k);
+        dig::groupRuns(*this, k);
         br(next);
       }
     to(dry);
@@ -989,7 +1004,7 @@ struct Fuse {
     g.xp = &e;
     to(t.start);
     const bool member = t.target != kNone32 && t.target >= kMember;
-    if (!member) beforeReader();
+    if (!member) settleIfAsked();
     LLVMBasicBlockRef end = nullptr;
     if (member) {
       end = t.after;

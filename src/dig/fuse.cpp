@@ -252,15 +252,18 @@ uint32_t Kernel::fuse(uint32_t tid) {
   if (f.running == kNone32) return kNone32;
   if (const uint32_t target = p.tasks[7 * f.running + 1]; target != kNone32) {   // what is left of its body
     planRun.queued[target >= vd_fuse::kMember ? target - vd_fuse::kMember : target] = 1;   // its own writes do not wake it
+    if (!c.queued && std::ranges::any_of(c.comps, &CycleRun::Component::pending)) c.queued = c.due = true;   // (groupRuns: in the middle of a group, before the cycle has its place)
     runBody(processes[p.tasks[7 * f.running]].first, false, f.tasks[f.running].pc);
     if (target >= vd_fuse::kMember) {   // ... and the rest of its group
       const uint32_t group = target - vd_fuse::kMember;
       bool after = false;
       for (const Plan::Batch& b : plan.groups[group].batches)
         for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m) {
+          if (after && !b.alone) queueCycle();
           if (after && !cycleTook(m)) runBody(processes[plan.members[m]].first);
           after = after || plan.members[m] == p.tasks[7 * f.running];
         }
+      queueCycle();
       planRun.queued[group] = 0;
       planRun.serial[group] = ++waiterSerial;
       return kNone32;

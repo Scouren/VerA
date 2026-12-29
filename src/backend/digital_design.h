@@ -63,14 +63,12 @@ struct Design {
   const std::vector<EventItem>& itemsOf(uint32_t proc) const { return k.eventControls[k.codes[k.processes[proc].first].ins[0].a].items; }
   bool isDumped(uint32_t o) const { return o < p.dumped.size() && p.dumped[o]; }
   bool isRead(uint32_t o) const { return p.threadReads[o] || isDumped(o); }   // by others than the kernels
-  bool holds(uint32_t u) const {   // Plan::holds
-    const Plan::Unit& un = p.units[u];
-    return un.proc && un.id < p.holds.size() && p.holds[un.id];
-  }
+  bool holds(uint32_t u) const { return p.keep(u) != Plan::Keep::Nothing; }
   // Logic whose value hangs on what it was: latches, and loops. Of a component that has any (all there is, then: digital_cycle.cpp)
   // the shared logic is evaluated whenever something it reads has changed, as in the sweep and in its order.
   bool settles = false;
-  bool latch(uint32_t u) const { return holds(u) && p.holds[p.units[u].id] == 2; }
+  bool latch(uint32_t u) const { return p.keep(u) == Plan::Keep::Latch || listed(u); }
+  bool listed(uint32_t u) const { return p.keep(u) == Plan::Keep::Listed; }
   bool sticks(uint32_t u) const { return latch(u) || (settles && u < p.loops.size() && p.loops[u]); }
   // What wakes a unit of the logic.
   template <class Fn>
@@ -80,11 +78,11 @@ struct Design {
     for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
       for (uint32_t o : ds) fn(k.rep(o));
   }
-  // ... and what it reads without waiting for it (Plan::shortList; of any such unit: a few too many).
+  // ... and what it reads without waiting for it (Keep::Listed; of any such unit: a few too many).
   template <class Fn>
   void eachNeeded(uint32_t u, Fn&& fn) const {
     eachInput(u, fn);
-    for (uint32_t o = 0; p.shortUnit(u) && o < p.unnamed.size(); ++o)
+    for (uint32_t o = 0; listed(u) && o < p.unnamed.size(); ++o)
       if (p.unnamed[o]) fn(o);
   }
   // The elements an lvalue may write (not a concatenation).
@@ -264,7 +262,7 @@ struct Design {
     const uint32_t n = static_cast<uint32_t>(k.objects.size());
     leads.assign(n, 0);
     bool some = false;   // such logic reads what it does not wait for as well
-    for (uint32_t u = 0; u < p.queuedUnits; ++u) some = some || (p.units[u].id != kNone32 && p.shortUnit(u));
+    for (uint32_t u = 0; u < p.queuedUnits; ++u) some = some || (p.units[u].id != kNone32 && listed(u));
     if (some) std::copy(p.unnamed.begin(), p.unnamed.end(), leads.begin());
     for (uint32_t o = 0; o < n; ++o) {
       for (const Plan::Fan* f = p.objFan.begin(o); f != p.objFan.end(o); ++f) leads[o] = leads[o] || f->unit < p.queuedUnits;
@@ -409,7 +407,7 @@ struct Shape {
       if (unit.proc) {
         code(d.codeOf(unit.id));
         for (const EventItem& i : d.itemsOf(unit.id))
-          if (k.plan.shortUnit(u)) expr(i.expr);
+          if (d.listed(u)) expr(i.expr);
         continue;
       }
       const ContAssign& a = k.assigns[unit.id];

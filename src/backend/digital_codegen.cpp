@@ -32,6 +32,7 @@
 #include "vams/dig/canon.h"
 #include "vams/dig/fuse.h"
 #include "vams/dig/operands.h"
+#include "vams/dig/step_order.h"
 
 namespace vams::be {
 namespace {
@@ -467,11 +468,6 @@ struct Gen {
     std::function<LLVMBasicBlockRef(uint32_t)> leave;            // digital_fuse.h: in place of leaveAt ...
     std::function<void(uint32_t, Val, uint32_t)> write;          // ... and writeExpress
   };
-  std::vector<uint8_t> named_;   // Kernel::namedByShort
-  bool named(uint32_t o) {
-    if (named_.empty()) named_ = img.namedByShort();
-    return named_[o];
-  }
   Express* xp = nullptr;
   bool settledReads = false;                       // the logic reads: the inputs as they were when it settled
   std::vector<std::vector<uint32_t>> netUnits;     // per object: the units of the sweep that drive it
@@ -782,7 +778,7 @@ struct Gen {
     if (s != end) unless(eq0(And(v.b, c64(1))), pc, *back);
     LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
     LLVMValueRef changed = ne0(Or(Xor(oa, v.a), Xor(ob, v.b)));
-    if (var.input != kNone32 && named(o))
+    if (var.input != kNone32 && img.plan.names(o))
       unless(LLVMBuildNot(B(), LLVMBuildAnd(B(), changed, ne0(LLVMBuildZExt(B(), LLVMBuildAnd(B(), get(x.i32, e.unsettled), x.ci32(1u << var.input), ""), x.i64, "")), ""), ""), pc, *back);
     LLVMValueRef woken = nullptr;
     if (s != end) {
@@ -812,92 +808,131 @@ struct Gen {
     if (woken) set(e.pending, LLVMBuildOr(B(), get(x.i32, e.pending), woken, ""));
     set(var.a, v.a), set(var.b, v.b);   // (vals: when the loop is left)
   }
-  // The inputs reach the logic (net), or what the processes read themselves.
-  void settleExpress(bool net) {
-    Express& e = *xp;
+  // The inputs as they are now, for the logic (net) or for what the processes read themselves.
+  void takeInputs(Express& e, bool net) {
     LLVMValueRef us = get(x.ptr, e.uniforms);
     for (uint32_t u = 0; u < cycles->uniformList.size(); ++u) {
       auto it = e.vars.find(cycles->uniformList[u][1]);
       if (it != e.vars.end() && (cycles->uniformList[u][3] != 0) == net) set(at(us, 8 * size_t(u)), get(x.i64, it->second.a));
     }
     set(e.looked, x.ci32(1));
-    if (!net) return;
-    for (auto& [o, v] : e.vars)
-      if (v.sa) set(v.sa, get(x.i64, v.a)), set(v.sb, get(x.i64, v.b));
-    set(e.unsettled, x.ci32(0)), set(e.netFirst, x.ci32(0));
-    forgetViews(e);
   }
+  // The steps of step_order.h for a thread that is all there is: nothing else wakes, so no cycle is ever queued, and what it has woken
+  // is known when it waits.
+  struct ExpressStep {
+    Gen& g;
+    Express& e;
+    LLVMValueRef written = nullptr;   // the inputs written since the logic settled
+    using Bool = LLVMValueRef;
+    LLVMBuilderRef B() const { return g.B(); }
+    LLVMValueRef c32(uint32_t v) const { return g.x.ci32(v); }
+    LLVMValueRef nonzero(LLVMValueRef v) const { return LLVMBuildICmp(B(), LLVMIntNE, v, c32(0), ""); }
+    LLVMValueRef both(LLVMValueRef p, LLVMValueRef q) const { return LLVMBuildAnd(B(), p, q, ""); }
+    LLVMValueRef pending() const { return g.get(g.x.i32, e.pending); }
+    LLVMValueRef call(const CycleComponent& c, LLVMValueRef f, std::vector<LLVMValueRef> more) const {
+      std::vector<LLVMValueRef> args{g.at(g.get(g.x.ptr, e.state), c.at), g.get(g.x.ptr, e.uniforms)};
+      args.insert(args.end(), more.begin(), more.end());
+      return LLVMBuildCall2(B(), LLVMGlobalGetValueType(f), f, args.data(), static_cast<unsigned>(args.size()), "");
+    }
+    template <class Fn>
+    void when(Bool c, Fn&& then) {
+      if (LLVMIsAConstantInt(c)) {
+        if (LLVMConstIntGetZExtValue(c)) then();
+        return;
+      }
+      LLVMBasicBlockRef yes = g.block("when"), after = g.block("after");
+      LLVMBuildCondBr(B(), c, yes, after);
+      LLVMPositionBuilderAtEnd(B(), yes);
+      then();
+      LLVMBuildBr(B(), after);
+      LLVMPositionBuilderAtEnd(B(), after);
+    }
+    template <class Then, class Else>
+    void either(Bool c, Then&&, Else&& other) {   // (cycleIsToCome)
+      (void)c;
+      other();
+    }
+    Bool no(Bool c) { return LLVMBuildNot(B(), c, ""); }
+
+    Bool cycleIsToCome() { return LLVMConstNull(g.x.i1); }
+    void keepOlderNets() {}
+    void takeNets() {
+      written = g.get(g.x.i32, e.unsettled);
+      g.takeInputs(e, true);
+    }
+    void settle() {
+      for (auto& [o, v] : e.vars)
+        if (v.sa) g.set(v.sa, g.get(g.x.i64, v.a)), g.set(v.sb, g.get(g.x.i64, v.b));
+      g.set(e.unsettled, c32(0)), g.set(e.netFirst, c32(0));
+      g.forgetViews(e);
+    }
+    void fireOwnClocks(dig::OwnClocks which) {
+      if (which != dig::kNets || !e.clockInputs) return;   // (those that a cycle moves: CycleComponent::step has gone on with them)
+      when(nonzero(both(written, c32(e.clockInputs))), [&] {
+        for (const CycleComponent& c : g.cycles->comps)
+          if (!c.clockInputs.empty())
+            g.set(e.pending, LLVMBuildOr(B(), pending(), LLVMBuildTrunc(B(), call(c, c.edges, {g.c64(1), g.c64(dig::kNets), c32(0)}), g.x.i32, ""), ""));
+      });
+    }
+
+    template <class Fn>
+    void eachFired(LLVMValueRef groups, Fn&& fn) {   // the components with one of these groups
+      for (const CycleComponent& c : g.cycles->comps) {
+        if (!(c.groups & e.fires) && c.clockInputs.empty()) continue;
+        LLVMValueRef fired = both(groups, c32(c.groups));
+        when(nonzero(fired), [&] { fn(c, fired); });
+      }
+    }
+    Bool nothingElse() { return LLVMConstInt(g.x.i1, 1, 0); }
+    void runKernels(Bool) {
+      LLVMValueRef p = pending();
+      when(nonzero(g.get(g.x.i32, e.looked)), [&] {
+        for (const CycleComponent& c : g.cycles->comps)
+          if (c.wake) call(c, c.wake, {});
+        g.set(e.looked, c32(0));
+      });
+      eachFired(p, [&](const CycleComponent& c, LLVMValueRef fired) {
+        if (c.step) call(c, c.step, {fired});
+        else call(c, c.run, {g.c64(c.tiles), g.c64(1), fired});
+      });
+      g.set(e.count, LLVMBuildAdd(B(), g.get(g.x.i64, e.count), g.c64(1), ""));
+      g.set(e.pending, c32(0));
+      g.forgetViews(e);
+    }
+    void tellWaiters() {}
+    Bool keptOlderNets() { return LLVMConstNull(g.x.i1); }
+    void takeSettledNets() {}
+    void queueLogicForNets() {}
+  };
   // `#ticks`: what the thread has woken since it last waited runs, then time passes.
   void waitExpress(uint64_t ticks, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
     Express& e = *xp;
+    ExpressStep step{*this, e};
     LLVMValueRef now = get(x.i64, e.now);
     LLVMValueRef good = LLVMBuildICmp(B(), LLVMIntULT, c64(ticks), LLVMBuildSub(B(), get(x.i64, e.until), now, ""), "");
     for (auto& [o, v] : e.vars)
       if (v.sa) good = LLVMBuildAnd(B(), good, eq0(get(x.i64, v.b)), "");
     unless(good, pc, back);
-    auto when = [&](LLVMValueRef cond1, auto&& then) {
-      LLVMBasicBlockRef yes = block("when"), after = block("after");
-      LLVMBuildCondBr(B(), cond1, yes, after);
-      LLVMPositionBuilderAtEnd(B(), yes);
-      then();
-      LLVMBuildBr(B(), after);
-      LLVMPositionBuilderAtEnd(B(), after);
-    };
-    auto nonzero = [&](LLVMValueRef v) { return LLVMBuildICmp(B(), LLVMIntNE, v, x.ci32(0), ""); };
-    auto comp = [&](const CycleComponent& c, LLVMValueRef f, std::vector<LLVMValueRef> more) {
-      std::vector<LLVMValueRef> args{at(get(x.ptr, e.state), c.at), get(x.ptr, e.uniforms)};
-      args.insert(args.end(), more.begin(), more.end());
-      return LLVMBuildCall2(B(), LLVMGlobalGetValueType(f), f, args.data(), static_cast<unsigned>(args.size()), "");
-    };
     if (e.inputs) {
-      LLVMValueRef us = get(x.i32, e.unsettled), first = nonzero(get(x.i32, e.netFirst)), none = LLVMBuildNot(B(), nonzero(get(x.i32, e.pending)), "");
-      LLVMValueRef before = LLVMBuildOr(B(), first, none, "");   // the logic settles before the groups that were woken run
+      LLVMValueRef us = get(x.i32, e.unsettled), none = LLVMBuildNot(B(), step.nonzero(step.pending()), "");
+      LLVMValueRef before = LLVMBuildOr(B(), step.nonzero(get(x.i32, e.netFirst)), none, "");   // the logic settles before the groups that were woken run
       if (e.clockInputs)   // else: a clock would move while they have run and not written yet
-        unless(LLVMBuildOr(B(), before, LLVMBuildNot(B(), nonzero(LLVMBuildAnd(B(), us, x.ci32(e.clockInputs), "")), ""), ""), pc, back);
-      when(nonzero(us), [&] { settleExpress(false); });
-      when(LLVMBuildAnd(B(), nonzero(us), before, ""), [&] {
-        settleExpress(true);
-        if (!e.clockInputs) return;
-        when(nonzero(LLVMBuildAnd(B(), us, x.ci32(e.clockInputs), "")), [&] {
-          for (const CycleComponent& c : cycles->comps)
-            if (!c.clockInputs.empty())
-              set(e.pending, LLVMBuildOr(B(), get(x.i32, e.pending), LLVMBuildTrunc(B(), comp(c, c.edges, {c64(1), c64(2), x.ci32(0)}), x.i32, ""), ""));
-        });
-      });
+        unless(LLVMBuildOr(B(), before, LLVMBuildNot(B(), step.nonzero(step.both(us, x.ci32(e.clockInputs))), ""), ""), pc, back);
+      step.when(step.nonzero(us), [&] { takeInputs(e, false); });
+      step.when(step.both(step.nonzero(us), before), [&] { dig::logicSettles(step); });
     }
-    LLVMValueRef p = get(x.i32, e.pending);
-    auto each = [&](bool check) {
-      for (const CycleComponent& c : cycles->comps) {
-        if (!(c.groups & e.fires) && c.clockInputs.empty()) continue;
-        if (check && !c.check) continue;
-        LLVMValueRef fired = LLVMBuildAnd(B(), p, x.ci32(c.groups), "");
-        when(nonzero(fired), [&] {
-          if (check) {
-            unless(LLVMBuildICmp(B(), LLVMIntEQ, comp(c, c.check, {c64(c.tiles), c64(1), fired}), c64(1), ""), pc, back);
-            return;
-          }
-          if (c.step) comp(c, c.step, {fired});
-          else comp(c, c.run, {c64(c.tiles), c64(1), fired});
-        });
-      }
-    };
-    if (img.plan.apart & e.fires) {   // (Kernel::cycleGroup)
-      LLVMValueRef two = LLVMBuildAnd(B(), p, x.ci32(img.plan.apart), "");
-      unless(LLVMBuildICmp(B(), LLVMIntULE, LLVMBuildAnd(B(), two, LLVMBuildSub(B(), two, x.ci32(1), ""), ""), x.ci32(0), ""), pc, back);
+    LLVMValueRef p = step.pending();
+    if (img.plan.apart & e.fires) {   // (clashes: no two of them; the `ordered` ones are not here at all: findExpress)
+      LLVMValueRef two = step.both(p, x.ci32(img.plan.apart));
+      unless(LLVMBuildICmp(B(), LLVMIntULE, step.both(two, LLVMBuildSub(B(), two, x.ci32(1), "")), x.ci32(0), ""), pc, back);
     }
-    when(nonzero(p), [&] {
-      each(true);
-      when(nonzero(get(x.i32, e.looked)), [&] {
-        for (const CycleComponent& c : cycles->comps)
-          if (c.wake) comp(c, c.wake, {});
-        set(e.looked, x.ci32(0));
+    step.when(step.nonzero(p), [&] {
+      step.eachFired(p, [&](const CycleComponent& c, LLVMValueRef fired) {
+        if (c.check) unless(LLVMBuildICmp(B(), LLVMIntEQ, step.call(c, c.check, {c64(c.tiles), c64(1), fired}), c64(1), ""), pc, back);
       });
-      each(false);
-      set(e.count, LLVMBuildAdd(B(), get(x.i64, e.count), c64(1), ""));
-      set(e.pending, x.ci32(0));
-      forgetViews(e);
+      dig::cycleRuns(step);
     });
-    if (e.inputs) when(nonzero(get(x.i32, e.unsettled)), [&] { settleExpress(true); });
+    if (e.inputs) step.when(step.nonzero(get(x.i32, e.unsettled)), [&] { dig::logicSettles(step); });
     set(e.now, LLVMBuildAdd(B(), now, c64(ticks), ""));
     set(e.steps, c64(0));
   }
@@ -2692,8 +2727,8 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   // The library's tag for this layout, by its mangled name (vams::dig::ProgramAbi<layout>::tag).
   LLVMValueRef tag = LLVMAddGlobal(x.mod, x.i8, std::format("_ZN4vams3dig10ProgramAbiILm{}EE3tagE", dig::programLayout()).c_str());
   LLVMValueRef progVals[] = {x.ci64(dig::programLayout()), tag, blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable,
-                             x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers),
-                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), x.ci32(cycles.numEvaluated), x.ci32(cycles.numSays), or0(cycles.evaluated), or0(cycles.says), LLVMConstNull(x.ptr), or0(fusion)};
+                             x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers),
+                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), x.ci32(cycles.numEvaluated), x.ci32(cycles.numSays), or0(cycles.evaluated), or0(cycles.says), or0(fusion)};
   LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, static_cast<unsigned>(std::size(progVals)), 0);
   if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
     LLVMValueRef prog = x.privateConstant(progInit, "vd_program");

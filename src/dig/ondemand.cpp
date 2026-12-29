@@ -255,7 +255,9 @@ void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
       if (staticSlot_[o] == kNone32 || (e == kNone32 && objects[o].count > 1 && cycle.driven.end(o) - cycle.driven.begin(o) > 1)) return;
       for (uint32_t i = e == kNone32 ? 0 : e, n = e == kNone32 ? objects[o].count : e + 1; i < n; ++i) cycle.touched[staticSlot_[o] + i] = cycle.epoch;
     });
-    if (plan.shortUnit(unit)) return eachDriven(unit, [&](uint32_t o, uint32_t) { if (cycle.held.contains(o)) loadHeld(o); });
+    const Wanted how = whenWanted(unit);
+    if (how == Wanted::Leave) return;
+    if (how == Wanted::Recall) return eachDriven(unit, [&](uint32_t o, uint32_t) { if (cycle.held.contains(o)) loadHeld(o); });
     if (!cycle.held.empty())
       for (const Instr& in : codes[processes[u.id].first].ins)
         if (in.op == SOp::Assign && lvals[in.a].obj != kNone32 && cycle.held.contains(rep(lvals[in.a].obj))) loadHeld(rep(lvals[in.a].obj));
@@ -417,9 +419,11 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
     for (size_t i = from.start[row], e = from.start[row + 1]; i < e && good; ++i) {   // (what it reads may tie more knots: the list moves)
       const Plan::Unit& un = plan.units[from.list[i]];
       if (un.proc) {
-        if (plan.shortUnit(from.list[i])) {   // it is as it was when what it waits for changed (as in touchUnit)
-          std::set<uint32_t> outs;
-          eachDriven(from.list[i], [&](uint32_t out1, uint32_t) { outs.insert(out1); });
+        const Wanted how = whenWanted(from.list[i]);   // (as in touchUnit)
+        if (how == Wanted::Leave) continue;
+        std::set<uint32_t> outs;   // (it may keep more than the one that is asked for)
+        eachDriven(from.list[i], [&](uint32_t out1, uint32_t) { outs.insert(out1); });
+        if (how == Wanted::Recall) {
           for (uint32_t net : outs) held(net);
           continue;
         }
@@ -431,8 +435,6 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
             good = good && objects[rep(r)].count == 1;
             if (good) cell(rep(r), 0);
           }
-        std::set<uint32_t> outs;   // (it may keep more than the one that is asked for)
-        eachDriven(from.list[i], [&](uint32_t out1, uint32_t) { outs.insert(out1); });
         for (uint32_t net : outs) held(net);
         s = Step();
         s.kind = Step::Run;
@@ -527,21 +529,13 @@ void Kernel::runRecipe(uint32_t number) {
 }
 
 // The running thread is about to write something the logic reads.
-std::vector<uint8_t> Kernel::namedByShort() const {
-  std::vector<uint8_t> is(objects.size(), 0);
-  for (uint32_t u = 0; u < plan.units.size(); ++u)
-    if (plan.units[u].id != kNone32 && plan.shortUnit(u))
-      for (const std::vector<uint32_t>& ds : eventControls[codes[processes[plan.units[u].id].first].ins[0].a].deps)
-        for (uint32_t o : ds) is[rep(o)] = 1;
-  return is;
-}
 void Kernel::keepForLogic(uint32_t obj, uint32_t elem) {
   if (cycle.dry) return void(cycle.dryWrites.push_back({staticSlot_[obj] + elem, vals[staticSlot_[obj] + elem]}));
   if (cycle.touching || (plan.objFan.begin(obj) == plan.objFan.end(obj) && plan.cellBase[obj] == kNone32)) return;
   const uint32_t slot = staticSlot_[obj] + elem;
   for (const CycleRun::Before& b : cycle.before)
     if (b.slot == slot) {
-      if (cycle.listed && cycle.named[obj]) leaveAll();
+      if (plan.names(obj)) leaveAll();
       return;
     }
   cycle.before.push_back({obj, elem, slot, vals[slot]});
@@ -566,16 +560,8 @@ void Kernel::runDirect() {
   if (plan.late) std::ranges::stable_partition(woken, [&](uint32_t g) { return g != kNone32 && !plan.groups[g].derived; });   // the sweep last
   for (size_t i = 0; i < woken.size() && !finished; ++i) {   // the logic may wake more: the clocks it makes
     const uint32_t g = woken[i];
-    if (g == kNone32 || (plan.groups[g].derived && planRun.sweepQueued)) {
-      woken_ = cycle.hide ? &woken : nullptr;
-      planEvent(sweepEvent_);
-      woken_ = nullptr;
-      if (g == kNone32) continue;
-    }
-    cycleGroup(g, true);
-    if (!cycle.hide || !cycle.says.empty() || cycle.apart[g]) runMembers(g);   // (a clock that the logic makes may wake processes beside the kernels)
-    planRun.queued[g] = 0;
-    planRun.serial[g] = ++waiterSerial;
+    if (g == kNone32) sweepEvent(&woken);
+    else groupEvent(g, &woken);
   }
   if (cycle.queued && !cycle.waits && !finished) cycleEvent();
 }

@@ -23,8 +23,8 @@
 // every change somebody waits for (`observed`) is never written twice in a row there.
 //
 // `vamsc --run` and a compiled program use the same plan (the program reads it from its
-// image), so both run a design in the same order; a program has machine code for groups
-// and sweeps (src/backend/digital_plan_codegen.cpp), the interpreter walks them.
+// image), so both run a design in the same order; a program has kernels for groups and their
+// logic (src/backend/digital_cycle.cpp), run by src/dig/cycle.cpp in the same order.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -121,12 +121,22 @@ struct Plan {
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
-  // While compiling. Per process: 1: logic of the clocked processes' variables alone that keeps its value only while a selector has
-  // unknown bits; 2: a latch. Per unit: it is in a loop of the logic (through latches, mostly).
-  std::vector<uint8_t> holds, loops;
-  std::vector<uint8_t> shortList;    // per process: logic whose event control does not name all that it reads: a latch that opens when what it names changes
-  bool shortUnit(uint32_t u) const { return units[u].proc && units[u].id < shortList.size() && shortList[units[u].id]; }   // it is not to be evaluated for any other reason
-  std::vector<uint8_t> unnamed;      // per object: such logic reads it, and does not name it: a change runs nothing, but the kernels have to have it
+  // What logic keeps from its last run: whether its value is a function of what it reads now. Who wants to evaluate a unit for
+  // another reason than that something it waits for has changed asks Kernel::whenWanted (at run time) or Design::keep (the kernels).
+  enum class Keep : uint8_t {
+    Nothing,    // a function: it may be evaluated at any time, as often as anybody likes
+    Selector,   // it keeps its value only while a selector has unknown bits, and hangs on variables of clocked processes alone
+    Latch,      // it keeps its value on some path: it is evaluated with that value in place, in the order of the sweep
+    Listed,     // its event control does not name all that it reads: its value is that of its last run until what it names changes
+  };
+  std::vector<Keep> keepOf;          // per process of the sweep; evaluated by events: Listed or Nothing
+  Keep keep(uint32_t u) const { return units[u].proc && units[u].id < keepOf.size() ? keepOf[units[u].id] : Keep::Nothing; }
+  std::vector<uint8_t> loops;        // while compiling, per unit: it is in a loop of the logic (through latches, mostly)
+  std::vector<uint8_t> unnamed;      // per object: Listed logic reads it, and does not name it: a change runs nothing, but the kernels have to have it
+  // Per object: Listed logic of the sweep names it. A second change of one before the logic settles may bring the old value back: that
+  // wakes such logic, and a kernel, which compares, would not see it. (Empty: there is none.)
+  std::vector<uint8_t> naming;
+  bool names(uint32_t o) const { return o < naming.size() && naming[o]; }
   // A change of the variable is one for the logic, or for what the kernels know of it.
   bool toLogic(uint32_t o) const { return objFan.begin(o) != objFan.end(o) || (o < unnamed.size() && unnamed[o]); }
   std::vector<std::pair<uint32_t, uint64_t>> unseen;   // variables, or bits of them, that nobody can see (Planner::dropDead): 0 from the start

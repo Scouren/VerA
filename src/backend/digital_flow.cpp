@@ -470,7 +470,7 @@ struct Flow : FlowBody {
       if (un.proc) {
         const Code& code = d.codeOf(un.id);
         for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc) demandInstr(code, code.ins[pc], add);
-        if (k.plan.shortUnit(u))   // it looks at what it waits for, too
+        if (d.listed(u))   // it looks at what it waits for, too
           for (const EventItem& i : d.itemsOf(un.id)) demand(i.expr, add);
       } else {
         demand(k.assigns[un.id].expr, add);
@@ -561,7 +561,7 @@ struct Flow : FlowBody {
       if (packed.count(u)) continue;
       bool apart = logic.empty() || logic.back().cost > 100;
       const std::vector<uint32_t> with = logic.empty() ? std::vector<uint32_t>() : logic.back().units;
-      const bool lists = k.plan.shortUnit(u) || std::ranges::any_of(with, [&](uint32_t v) { return k.plan.shortUnit(v); });   // it reads what another kept, not what that would be now
+      const bool lists = d.listed(u) || std::ranges::any_of(with, [&](uint32_t v) { return d.listed(v); });   // it reads what another kept, not what that would be now
       if ((d.settles || lists) && !apart) {   // in the order of the sweep: together only if none reads another, for all are evaluated before one is stored
         const std::set<uint32_t> mine = keptBelow(u, below, kept);
         apart = std::ranges::any_of(with, [&](uint32_t v) { return mine.count(v) || keptBelow(v, below, kept).count(u); });
@@ -1266,14 +1266,14 @@ struct Flow : FlowBody {
     return f;
   }
 
-  // Logic whose event control does not name all that it reads (Plan::shortList) opens when what it names has another value than the last
+  // Logic whose event control does not name all that it reads (Keep::Listed) opens when what it names has another value than the last
   // time: the state keeps that.
   struct Listed {
     uint32_t expr, at, plane;
   };
   std::map<uint32_t, std::pair<uint32_t, std::vector<Listed>>> shorts;   // unit -> (where the state says that it was not looked at since it began; what it names)
   const std::pair<uint32_t, std::vector<Listed>>* listed(uint32_t u) {
-    if (!k.plan.shortUnit(u)) return nullptr;
+    if (!d.listed(u)) return nullptr;
     auto [it, isNew] = shorts.try_emplace(u);
     if (isNew) {
       it->second.first = more(8, 8);

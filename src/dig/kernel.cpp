@@ -1463,12 +1463,12 @@ void Kernel::driveGate(uint32_t id, Bit v) {
 
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(Event& ev) {
-  const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe || (ev.kind == Event::RunGroup && plan.groups[ev.a].derived);
+  const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe;
   // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
   // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
-  // So does a group whose clock comes from that logic, or changed together with what it reads.
+  // So does a group whose clock comes from that logic (step_order.h).
   // (Not one that begins: `reg a = 0, b = 1; wire c = f(a);` with a function that reads `b` has both.)
-  if (reader && planRun.sweepQueued && !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0)) planEvent(sweepEvent_);
+  if (reader && planRun.sweepQueued && !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0)) sweepEvent();
   if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();   // somebody may look (cycle.cpp)
   switch (ev.kind) {

@@ -12,8 +12,6 @@ namespace vams::dig {
 // The nets have their first values, nothing has run yet.
 void Kernel::startPlan() {
   planRun = PlanRun();
-  hot.dirty = nullptr;
-  hot.sweepDirty = 0;
   if (!plan.on) return;
   PlanRun& r = planRun;
   const size_t targets = plan.groups.size() + plan.exact.size();
@@ -23,7 +21,6 @@ void Kernel::startPlan() {
   r.queued.assign(targets, 0);
   r.armedMembers.assign(plan.groups.size(), 0);
   r.serial.assign(targets, 0);
-  hot.dirty = r.dirty.data();
   for (uint32_t u = 0; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32 && (!plan.units[u].proc || plan.units[u].id >= plan.made)) r.armed[u >> 6] |= uint64_t(1) << (u & 63);
   r.ran.assign(plan.units.size(), 1);
@@ -34,7 +31,6 @@ void Kernel::startPlan() {
   for (uint32_t o = 0; o < objects.size(); ++o)
     for (const Plan::Sense* s = plan.senses.begin(o); s != plan.senses.end(o); ++s)
       if (s->edge) r.last[o] = static_cast<uint8_t>(objVal(o, 0).bit(0));
-  r.generated = program && program->numSweeps;
   if (planThread_.empty()) planThread_.emplace_back();
   r.thread = &planThread_.front();
   startCycles();
@@ -75,6 +71,10 @@ void Kernel::requestSweep() {
     direct_.push_back(kNone32);
     return;
   }
+  queueSweep();
+}
+
+void Kernel::queueSweep() {
   Event ev;
   ev.kind = Event::Sweep;
   schedule(now, std::move(ev), 0);
@@ -90,7 +90,7 @@ void Kernel::mark(uint32_t unit) {
   }
   if (unit >= plan.queuedUnits) {
     planRun.dirty[unit >> 6] |= bit;
-    hot.sweepDirty = 1;
+    planRun.sweepDirty = true;
     requestSweep();
   } else if (!(planRun.dirty[unit >> 6] & bit)) {
     planRun.dirty[unit >> 6] |= bit;
@@ -256,20 +256,16 @@ void Kernel::runSweep() {
   }
   r.inSweep = true;
   const size_t from = plan.queuedUnits / 64;
-  for (bool first = true; hot.sweepDirty && !finished; first = false) {
-    hot.sweepDirty = 0;
+  for (bool first = true; r.sweepDirty && !finished; first = false) {
+    r.sweepDirty = false;
     if (!first) statements += 1000;   // a loop without delay that never settles is a runaway
-    if (r.generated && !r.kept && !r.unarmed && objOverrides.empty() && afterForce_.empty()) {
-      for (uint32_t i = 0; i < program->numSweeps && !finished; ++i) program->sweeps[i](&hot);
-    } else {
-      for (size_t w = from; w < r.dirty.size() && !finished; ++w)
-        for (uint64_t ahead = ~uint64_t(0); (r.dirty[w] & ahead) && !finished;) {
-          unsigned bit = static_cast<unsigned>(std::countr_zero(r.dirty[w] & ahead));
-          r.dirty[w] &= ~(uint64_t(1) << bit);
-          ahead = bit == 63 ? 0 : ~uint64_t(0) << (bit + 1);
-          evalUnit(static_cast<uint32_t>(w * 64 + bit));
-        }
-    }
+    for (size_t w = from; w < r.dirty.size() && !finished; ++w)
+      for (uint64_t ahead = ~uint64_t(0); (r.dirty[w] & ahead) && !finished;) {
+        unsigned bit = static_cast<unsigned>(std::countr_zero(r.dirty[w] & ahead));
+        r.dirty[w] &= ~(uint64_t(1) << bit);
+        ahead = bit == 63 ? 0 : ~uint64_t(0) << (bit + 1);
+        evalUnit(static_cast<uint32_t>(w * 64 + bit));
+      }
     if (statements <= stepBudget) continue;
     for (size_t w = from; w < r.dirty.size() && !finished; ++w)
       if (r.dirty[w]) {
@@ -280,19 +276,6 @@ void Kernel::runSweep() {
       }
   }
   r.inSweep = false;
-}
-
-// The processes of a group that has been woken, but for those that a component runs; of these only what they print.
-void Kernel::runMembers(uint32_t group) {
-  // The components' writes wake somebody only through logic: their place is after those of the processes that wake somebody at once.
-  if (!program || !program->numLeads) queueCycle();
-  for (const Plan::Batch& b : plan.groups[group].batches) {
-    if (!b.alone) queueCycle();
-    for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
-      if (!cycleTook(m)) cycle.group = group, cycle.turn = m, runBody(processes[plan.members[m]].first), cycle.group = kNone32;
-      else if (!cycle.says.empty() && cycle.says[m] != cycle.says[m + 1]) say(m);
-  }
-  queueCycle();
 }
 
 // The system tasks that the next cycle of a component comes to in this process.
@@ -344,42 +327,15 @@ void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
     case Event::Sweep:
-      if (plan.late && !finished) {   // groups that were woken go first
-        bool some = r.starting != 0;
-        for (uint32_t g = 0; g < plan.groups.size(); ++g) some = some || (r.queued[g] && !plan.groups[g].derived);
-        if (some && !woken_) {
-          Event again;
-          again.kind = Event::Sweep;
-          return schedule(now, std::move(again), 0);
-        }
-      }
-      // The cycle that waits has older inputs than a clock that hangs on them must have, or than logic that looks now or not at all.
-      if (const bool now1 = cycle.waits && cycle.listed; cycle.queued && (cycle.hide || now1))
-        for (uint32_t i = 0; i < cycle.comps.size(); ++i)
-          if (cycle.comps[i].in && ((program->components[i].flow & 4) || now1) && !loadExternal(i, true, true)) {
-            leaveCycles(i);   // (all of them: a design with such a clock is one component)
-            return runSweep();
-          }
-      if (cycle.queued) cycle.netLater = true;
-      else if (cycle.active) loadNets();
-      runSweep();
-      if (cycle.hide)
-        fireWoken(ownEdges(2));
-      if (std::exchange(cycle.afterSweep, false))
-        for (uint32_t i = 0; i < cycle.comps.size(); ++i)
-          if (CycleRun::Component& x = cycle.comps[i]; !x.in && !x.wait && !enterCycles(i) && !cycle.afterSweep) x.wait = x.backoff, x.backoff = std::min<uint64_t>(x.backoff * 2, 1024);
+      sweepEvent();
       return;
     case Event::EvalUnit:
       r.dirty[ev.a >> 6] &= ~(uint64_t(1) << (ev.a & 63));
       evalUnit(ev.a);
       return;
-    case Event::RunGroup: {
-      cycleGroup(ev.a);   // the components take most of the processes
-      runMembers(ev.a);
-      r.queued[ev.a] = 0;
-      r.serial[ev.a] = ++waiterSerial;
+    case Event::RunGroup:
+      groupEvent(ev.a);
       return;
-    }
     case Event::Cycle:
       if (!finished && ev.b == cycle.waits) cycleEvent();   // (else it is one that nobody waits for any more)
       return;

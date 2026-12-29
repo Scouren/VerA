@@ -457,8 +457,6 @@ struct vd_hot {
   uint8_t stepping;                  // a program that takes VPI applications: from its next statement on a body is interpreted (Sim::watchStatements); vpiStatement is called
   Kernel* kernel;
   uint32_t xid;                      // the expression whose vd_narrow_fn is called (a function shared by several instances' expressions finds its ids by it)
-  uint64_t* dirty;                   // the static schedule: a bit per unit of the sweep, set when something it reads changed
-  uint32_t sweepDirty;               // ... a unit was marked
   uint32_t lazy;                     // the components hold everything (CycleRun::hide): vd_touch before a cell of theirs is read
 };
 // A loop of a bench's thread with the kernels of the components in it (the compiler writes it
@@ -481,7 +479,6 @@ struct vd_loop {
 typedef int32_t (*vd_code_fn)(vd_hot* h, Thread* th);
 // A narrow expression (at most 64 bits): its two planes into out[0], out[1].
 typedef void (*vd_narrow_fn)(vd_hot* h, uint64_t* out);
-typedef void (*vd_plan_fn)(vd_hot* h);
 // A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
 // `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
 struct vd_field {
@@ -516,8 +513,9 @@ struct vd_component {
   uint32_t mayStop;            // some operation may give x: `cycles` can end early
   uint32_t numUniforms;
   enum : uint32_t { kUnknownInputs = 48 };   // of a flow's state: 8 bytes, not 0 while something it reads from outside has unknown bits
-  uint32_t flow;               // not 0: a kernel that never stops: its variables may have x and z bits (an Unknown field after each).
-                               // + 2: some of its clocks are its own variables, + 4: or nets
+  enum : uint32_t { kFlow = 1, kOwnVariables = 2, kOwnNets = 4, kOwnClocks = kOwnVariables | kOwnNets };
+  uint32_t flow;               // kFlow: a kernel that never stops: its variables may have x and z bits (an Unknown field after each);
+                               // kOwnVariables, kOwnNets: some of its clocks are its own variables, or nets that hang on them
   uint32_t wokenAt;            // Plan::wide: where the state has a bit for each group from the 32nd on that is to run (0: nowhere)
   uint32_t ordered;            // its groups that write one memory: a cycle of several does their writes in the order of the groups
   const uint32_t* uniforms;    // which it reads
@@ -550,8 +548,6 @@ struct vd_program {
   const vd_code_fn* codes;     // per Code (null: interpreted)
   uint32_t numExprs;
   const vd_narrow_fn* exprs;   // per expression the compiler compiled on its own (continuous assignments, event controls); null elsewhere
-  // The static schedule (Plan) as code; null or 0: the kernel walks the tables.
-  uint32_t numSweeps;
   // Components (src/backend/digital_cycle.cpp): the state of the groups and the logic that
   // computes it, as kernels over tiles of lanes; the storage of the kernel (vals) follows.
   uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers;
@@ -563,7 +559,6 @@ struct vd_program {
   uint32_t numEvaluated, numSays;
   const uint32_t* evaluated;   // the `always` blocks among Plan::units that a kernel evaluates
   const vd_say* says;          // the system tasks of the processes that components run, by member and as a member comes to them
-  const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
   const vd_fusion* fusion;     // null: none
 };
 }
@@ -571,7 +566,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 12;
+  constexpr uint64_t kVersion = 13;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_say)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -719,8 +714,8 @@ struct Kernel : elab::ExprEval {
   bool closed = false;          // the design is all there is: no host writes its ports or variables
   void (*verifier)(const Kernel&) = nullptr;   // --verify-each: looks at the design and the plan (verify.cpp)
   struct PlanRun {
-    std::vector<uint64_t> dirty, armed;           // per unit of the sweep, a bit
-    bool kept = false;                            // Kernel::keepShort: one unit at a time, by `armed`
+    std::vector<uint64_t> dirty, armed;           // per unit of the sweep, a bit: something it reads changed; it waits for such a change
+    bool sweepDirty = false;                      // some unit of the sweep is dirty
     std::vector<uint8_t> ran;                     // per unit: an `always` block that has run: from then on what it computes is a function of what it reads
     uint32_t unran = 0;
     std::vector<uint8_t> memberArmed, queued;     // per member; per target of a Sense
@@ -729,7 +724,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> last;                    // per object with a Sense: bit 0 when last looked at
     uint32_t unarmed = 0;                         // processes that have not started
     uint32_t starting = 0;                        // RunMember events that are queued
-    bool sweepQueued = false, inSweep = false, generated = false;
+    bool sweepQueued = false, inSweep = false;
     Thread* thread = nullptr;                     // what a body runs on (none of its own: tid kNone32)
   } planRun;
   std::deque<Thread> planThread_;
@@ -749,11 +744,14 @@ struct Kernel : elab::ExprEval {
       uint64_t tried = 0;                         // the time at which it was last asked to enter, + 1
       bool asksLate = false;                      // clocks of the design's own wake one of its processes that has a system task
       uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
+      void pause() {                              // it could not enter, or had to leave: twice as long the next time
+        wait = backoff;
+        backoff = std::min<uint64_t>(backoff * 2, 1024);
+      }
     };
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
-    bool listed = false;                          // some logic keeps its value until what it names changes (Plan::shortList)
-    std::vector<uint8_t> named;                   // per object, if so: Kernel::namedByShort
+    bool listed = false;                          // some logic keeps its value until what it names changes (Plan::naming)
     bool afterSweep = false;                      // one could not enter for the logic had not settled: when it has
     uint32_t blind = 0;                           // ... and blind
     uint32_t dim = 0;                             // ... and with `unknownInputs`
@@ -763,7 +761,7 @@ struct Kernel : elab::ExprEval {
     bool hide = false;                            // all are in: vals has what somebody has looked at since the last cycle (touch)
     std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
     bool queued = false;                          // the Cycle event is in the queue
-    bool due = false;                             // ... or is about to be (Kernel::runMembers)
+    bool due = false;                             // ... or is about to be (Kernel::queueCycle)
     // `q <= #d`: a cycle is done at once if nothing happens until d has passed: nobody can tell. Else it waits.
     uint64_t delay = 0;                           // Plan::reach
     bool mayEarly = false;                        // nobody waits for what is written
@@ -839,7 +837,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
     std::vector<uint32_t> says;                   // per index in Plan::members: its first in vd_program::says, and one more; empty: none has any
     bool dry = false;                             // Kernel::sayOnly
-    uint32_t group = kNone32, turn = kNone32;     // while Kernel::runMembers runs a process on vals: its group, its index in Plan::members
+    uint32_t group = kNone32, turn = kNone32;     // while Kernel::groupEvent runs a process on vals: its group, its index in Plan::members
     bool told = false;                            // what the processes print has been printed (Kernel::runPendingInCells)
     struct Written {
       uint32_t slot;
@@ -871,10 +869,18 @@ struct Kernel : elab::ExprEval {
   void tieKnots(uint32_t net);
   bool aloneIn(uint32_t knot, uint32_t obj) const;
   void keepForLogic(uint32_t obj, uint32_t elem);
-  // Per object: logic of the sweep whose list does not name all that it reads (Plan::shortList) names it. A second change of one before the
-  // logic settles may bring the old value back: that wakes such logic, and a kernel, which compares, would not see it.
-  std::vector<uint8_t> namedByShort() const;
-  std::vector<uint64_t> keepShort();
+  // May a unit of the sweep be evaluated now? Asked by whoever wants its value although nothing that it waits for has changed: a reader of
+  // a cell (touchUnit, makeRecipe), and the components when they leave (sweepAnew). Everything else goes through `mark`: a change.
+  enum class Wanted : uint8_t {
+    Evaluate,   // yes, with what it may have held in place first (loadHeld): its value then is what it was, or follows from what it reads
+    Recall,     // no: its value is that of its last run, which the component holds
+    Leave,      // no: it has never run, and vals has what its variables began with
+  };
+  Wanted whenWanted(uint32_t unit) const {
+    if (!planRun.ran[unit]) return Wanted::Leave;
+    return plan.keep(unit) == Plan::Keep::Listed ? Wanted::Recall : Wanted::Evaluate;
+  }
+  template <class Fn> void sweepAnew(Fn&& load);
   CycleRun::Cell cellPlace(uint32_t obj, uint32_t elem) const;
   CycleRun::Cell outPlace(const CycleRun::Net& n) const;
   static CycleRun::Cell elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane);
@@ -933,7 +939,9 @@ struct Kernel : elab::ExprEval {
       if (e == expr) return &v;
     return nullptr;
   }
-  void runMembers(uint32_t group);
+  // A time step's work, in the order of step_order.h. `woken`: Kernel::runDirect's list, in place of events.
+  void sweepEvent(std::vector<uint32_t>* woken = nullptr);
+  void groupEvent(uint32_t group, std::vector<uint32_t>* woken = nullptr);
   void queueCycle();
   bool cycleWaits();
   void lookForUnknown(uint32_t comp);
@@ -952,6 +960,7 @@ struct Kernel : elab::ExprEval {
   [[noreturn]] void planMissed(uint32_t obj);   // the plan did not know somebody would watch it: an internal error
   void mark(uint32_t unit);
   void requestSweep();
+  void queueSweep();
   void markReaders(uint32_t obj, uint32_t elem, uint64_t mask);
   void fire(uint32_t target);
   void runBody(uint32_t code, bool interpret = false, uint32_t pc = 1);
@@ -959,11 +968,6 @@ struct Kernel : elab::ExprEval {
   void evalUnit(uint32_t unit);
   void driveWide(const ContAssign& a, const LogicVec& v, uint32_t obj, uint32_t elem, bool tell);
   void planEvent(const Event& ev);
-  const Event sweepEvent_ = [] {
-    Event e;
-    e.kind = Event::Sweep;
-    return e;
-  }();
   void initObject(uint32_t obj);
   void allocateStorage();   // a slot for every non-automatic declaration that has none (a compiled program's layout)
 

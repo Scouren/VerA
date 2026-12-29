@@ -336,7 +336,7 @@ struct PlanCheck {
       }
       // (An index outside a variable names it and reads nothing: what is assigned to it may then be gone, Planner::dropDead.)
       auto unread = [&](uint32_t o) { return std::ranges::any_of(p.unseen, [&](const auto& v) { return v.first == o && v.second == (k.objects[o].width > 63 ? ~uint64_t(0) : (uint64_t(1) << k.objects[o].width) - 1); }); };
-      auto named = [&](uint32_t o, uint32_t) { need(p.shortList[x.id] || mine(o) || unread(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0}), "swept process {} reads `{}`, and does not wait for it", x.id, name(o)); };
+      auto named = [&](uint32_t o, uint32_t) { need(p.keep(u) == Plan::Keep::Listed || mine(o) || unread(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0}), "swept process {} reads `{}`, and does not wait for it", x.id, name(o)); };
       for (const Instr& in : body(x.id).ins) {
         const Args as = argsOf(in.op);
         need(in.op != SOp::AssignNB && as[2] != Arg::Timing, "swept process {} assigns with `<=`", x.id);
@@ -344,7 +344,7 @@ struct PlanCheck {
         if (as[0] == Arg::Expr) eachRead(k, in.a, named, [](const Expr&) {});
         if (as[1] == Arg::Expr) eachRead(k, in.b, named, [](const Expr&) {});
       }
-      if (!p.shortList[x.id] || u < p.queuedUnits) continue;   // what it does not wait for comes before it too, if that goes
+      if (p.keep(u) != Plan::Keep::Listed || u < p.queuedUnits) continue;   // what it does not wait for comes before it too, if that goes
       auto also = [&](uint32_t o, uint32_t) {
         if (mine(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0})) return;
         for (const Writer& w : writers[o])

@@ -2,7 +2,6 @@
 // its memory. Only a program has this file: a library built from a design leaves the memory
 // to its host.
 #include <dlfcn.h>
-#include <pthread.h>
 #include <sys/mman.h>
 
 #include <atomic>
@@ -13,6 +12,7 @@
 
 #include "vams_dig.h"
 #include "vams_model.h"
+#include "vams/base/large_stack.h"
 #include "vams/sim/transcript.h"
 
 // ---- operator new and delete of the program: free lists by size over one reserved range of
@@ -158,13 +158,6 @@ int runThroughLibrary(const ProgramKernel& k, const std::string& spec) {
   return fail("the library has no model `" + top + "`");
 }
 
-struct MainJob {
-  const vd_program* program;
-  int argc;
-  char** argv;
-  int status = 0;
-};
-
 int runProgram(const vd_program* program, int argc, char** argv) {
   ProgramKernel* k = makeKernel(program);
   if (!k) {
@@ -230,22 +223,9 @@ extern "C" {
 // call), so the run gets a stack of its own, as `vamsc --run` does (src/run/digital_run.cpp).
 int vams_dig_main(const vd_program* program, int argc, char** argv) {
   std::set_new_handler(vams::outOfMemory);
-  MainJob job{program, argc, argv};
-  pthread_attr_t attr;
-  pthread_t thread;
-  bool ok = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
-            pthread_create(
-                &thread, &attr,
-                [](void* p) -> void* {
-                  auto& j = *static_cast<MainJob*>(p);
-                  j.status = runProgram(j.program, j.argc, j.argv);
-                  return nullptr;
-                },
-                &job) == 0;
-  pthread_attr_destroy(&attr);
-  if (!ok) return runProgram(program, argc, argv);
-  pthread_join(thread, nullptr);
-  return job.status;
+  int status = 1;
+  vams::onLargeStack([&] { status = runProgram(program, argc, argv); });
+  return status;
 }
 
 }  // extern "C"

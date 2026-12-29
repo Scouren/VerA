@@ -4,7 +4,8 @@
 #include "digital_trial.h"
 
 #include <filesystem>
-#include <pthread.h>
+
+#include "vams/base/large_stack.h"
 
 namespace vams::dig {
 namespace {
@@ -153,34 +154,14 @@ struct Trial final : Sim {
 std::unique_ptr<TrialRun> tryDesign(const Ast& ast, const TokenStream& ts, const SourceManager& sm,
                                     StringInterner& strings, const TokenValues& tokenValues,
                                     const DigitalRunOptions& options, const elab::Options& eo) {
-  struct Job {
-    const Ast& ast;
-    const TokenStream& ts;
-    const SourceManager& sm;
-    StringInterner& strings;
-    const TokenValues& values;
-    const DigitalRunOptions& options;
-    const elab::Options& eo;
-    std::unique_ptr<TrialRun> seen;
-  } job{ast, ts, sm, strings, tokenValues, options, eo, nullptr};
-  // On a stack of its own, as a run (runDigital): calls recurse.
-  pthread_attr_t attr;
-  pthread_t thread;
-  const bool ok = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
-                  pthread_create(
-                      &thread, &attr,
-                      [](void* p) -> void* {
-                        Job& j = *static_cast<Job*>(p);
-                        DiagSink quiet;
-                        std::string out;
-                        Trial t(j.ast, j.ts, j.sm, j.strings, j.values, j.options, quiet, out, j.eo);
-                        if (t.look()) j.seen = std::make_unique<TrialRun>(std::move(t.seen));
-                        return nullptr;
-                      },
-                      &job) == 0;
-  pthread_attr_destroy(&attr);
-  if (ok) pthread_join(thread, nullptr);
-  return std::move(job.seen);
+  std::unique_ptr<TrialRun> seen;
+  onLargeStack([&] {  // as a run (runDigital): calls recurse
+    DiagSink quiet;
+    std::string out;
+    Trial t(ast, ts, sm, strings, tokenValues, options, quiet, out, eo);
+    if (t.look()) seen = std::make_unique<TrialRun>(std::move(t.seen));
+  });
+  return seen;
 }
 
 }  // namespace vams::dig

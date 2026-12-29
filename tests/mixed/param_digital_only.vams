@@ -1,0 +1,10 @@
+//@ args: --run --param W=6
+// --param in a Verilog-AMS design without analog blocks.
+module param_digital_only;
+  parameter integer W = 4;
+  reg [W-1:0] a;
+  initial begin
+    a = ~0;
+    $display("%b", a);
+  end
+endmodule

@@ -2,10 +2,10 @@
 #include "vams/run/digital_run.h"
 
 #include <memory>
-#include <pthread.h>
 
 #include "digital_sim.h"
 #include "vams/base/hash.h"
+#include "vams/base/large_stack.h"
 #include "../vpi/vpi.h"
 #include "vams/dig/image.h"
 #include "vams/driver/compilation.h"
@@ -173,30 +173,9 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
 // per call), so the run gets a stack of its own, large enough for Sim::kMaxCallDepth.
 int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal,
                const dig::vd_program* program, uint64_t programHash) {
-  struct Job {
-    const Options& options;
-    std::string& out;
-    std::string& err;
-    bool tty;
-    const dig::vd_program* program;
-    uint64_t programHash;
-    int result = 1;
-  } job{options, out, err, stderrIsTerminal, program, programHash};
-  pthread_attr_t attr;
-  pthread_t thread;
-  bool ok = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
-            pthread_create(
-                &thread, &attr,
-                [](void* p) -> void* {
-                  Job& j = *static_cast<Job*>(p);
-                  j.result = runDigitalOnThisStack(j.options, j.out, j.err, j.tty, j.program, j.programHash);
-                  return nullptr;
-                },
-                &job) == 0;
-  pthread_attr_destroy(&attr);
-  if (!ok) return runDigitalOnThisStack(options, out, err, stderrIsTerminal, program, programHash);
-  pthread_join(thread, nullptr);
-  return job.result;
+  int status = 1;
+  onLargeStack([&] { status = runDigitalOnThisStack(options, out, err, stderrIsTerminal, program, programHash); });
+  return status;
 }
 
 }  // namespace vams

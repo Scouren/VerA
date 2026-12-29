@@ -298,6 +298,10 @@ int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::s
   bool failed = false;
   for (auto& unit : units) {
     renderCompilationDiagnostics(*unit, render, true, err);
+    if (!unit->usageError.empty()) {
+      err += "vamsc: --run: " + unit->usageError + "\n";
+      return 2;
+    }
     failed = failed || unit->diags.hasErrors();
   }
   if (failed) return 1;

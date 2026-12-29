@@ -30,7 +30,7 @@ class FileTable {
   virtual ~FileTable() { closeAll(); }
   // $fopen(name): a new mcd channel, 0 when none is free or the file cannot be opened.
   uint32_t openMcd(const std::string& name);
-  // The types $fopen takes: r, w or a, then nothing, b, +, +b or b+ (Table 17-7).
+  // The types $fopen takes: r, w or a, then nothing, b, +, +b or b+ (Table 17-7; LRM table 9-24).
   static constexpr bool isType(std::string_view t) {
     if (t.empty() || (t[0] != 'r' && t[0] != 'w' && t[0] != 'a')) return false;
     const std::string_view rest = t.substr(1);

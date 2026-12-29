@@ -5,6 +5,7 @@
 #include "vams/elab/eval.h"
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
+#include "vams/sim/fileio.h"
 #include "vams/sim/format.h"
 
 namespace vams::elab {
@@ -366,18 +367,8 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
             "the seed is a reg, integer or time variable, a parameter or an integer constant (Verilog-AMS 9.13)");
       return;
     case Sys::Fopen:
-      if (present(1)) {
-        std::string t;
-        if (formatLiteral(args[1], t)) {
-          static const char* const kTypes[] = {"r",   "rb", "w",   "wb",  "a",  "ab",  "r+", "r+b",
-                                               "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
-          bool ok = false;
-          for (const char* k : kTypes) ok = ok || t == k;
-          if (!ok)
-            bad(exprs[args[1]].node,
-                "`" + t + "` is not a file type: r, w, a, with b and + (IEEE 1364-2005 Table 17-7)");
-        }
-      }
+      if (std::string t; present(1) && formatLiteral(args[1], t) && !sim::FileTable::isType(t))
+        bad(exprs[args[1]].node, "`" + t + "` is not a file type: r, w, a, with b and + (IEEE 1364-2005 Table 17-7)");
       return;
     case Sys::Fread:
       if (exprs[args[0]].op == EOp::Read && objects[exprs[args[0]].a].dims.size() > 1)

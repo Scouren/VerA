@@ -7,6 +7,7 @@
 #include "vams/base/thread_pool.h"
 #include "vams/elab/systf.h"  // the names of IEEE 1364 clause 17
 #include "vams/sim/device.h"  // kPublishedSimParams: the names $simparam publishes
+#include "vams/sim/fileio.h"
 #include "vams/sim/filters.h"
 #include "vams/source/file_table.h"
 
@@ -449,12 +450,9 @@ bool Analyzer::systemFunctionArgsOk(const BuiltinCall& call, const Ctx& c) {
   std::optional<std::string_view> literal;  // argument 1
   if (call.has(1) && isStringLiteral(HExprId(call.ids[1]))) literal = literalText(HExprId(call.ids[1]));
   switch (call.b) {
-    case Builtin::Fopen: {  // LRM 9.5.1, table 9-24
-      static constexpr std::string_view kModes[] = {"r",   "rb", "w",   "wb",  "a",  "ab",  "r+", "r+b",
-                                                    "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
-      return !literal || std::ranges::contains(kModes, *literal) ||
+    case Builtin::Fopen:  // LRM 9.5.1
+      return !literal || sim::FileTable::isType(*literal) ||
              argError(call, 1, "type", "must be one of table 9-24 (\"r\", \"w\", \"a\", \"r+\", ...)");
-    }
     case Builtin::Limit: return limitArgsOk(call, literal);
     case Builtin::Realtime:  // LRM 9.9: a function of the digital context
       if (c.mode != Ctx::Analog) return true;

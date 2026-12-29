@@ -10,9 +10,6 @@ struct Compilation;
 
 namespace vams::hier {
 
-// Compilation::shapeNames: the parameters the structure of the design depends on (shape_params.cpp).
-void collectShapeNames(Compilation& c);
-
 // Whether a string literal has the name of the scope it stands in, `%m` (LRM 9.4.4).
 inline bool showsScope(std::string_view literal) {
   return literal.find("%m") != std::string_view::npos || literal.find("%M") != std::string_view::npos;

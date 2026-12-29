@@ -1,6 +1,7 @@
 // The parameters that decide the structure of a design (Compilation::shapeNames): those in a generate construct, the
 // range of an array, a bus or an instance array, the head of a genvar loop and the path of an $analog_node_alias,
-// and those the values of these are computed from: through defaults, overrides, defparam, paramsets and aliases. By
+// and those the values of these are computed from: through defaults, overrides, defparam, paramsets and aliases. Of a
+// mixed-signal design also what its digital code reads: it is elaborated once, when the design is compiled. By
 // module and name (`module.name`). A card that changes one is refused; where an expression names something of
 // another module, every parameter of that name counts.
 #include <array>
@@ -20,7 +21,8 @@ using TK = TokenKind;
 
 class ShapeNames {
  public:
-  explicit ShapeNames(Compilation& comp) : c(comp), ast(comp.ast), kinds(comp.ast.nodes.column<Ast::Kind>()) {}
+  ShapeNames(Compilation& comp, bool digital)
+      : c(comp), ast(comp.ast), kinds(comp.ast.nodes.column<Ast::Kind>()), digitalToo(digital) {}
   void collect() {
     readHomes();
     readStructure();
@@ -38,6 +40,7 @@ class ShapeNames {
   Compilation& c;
   const Ast& ast;
   const std::span<const NodeKind> kinds;
+  const bool digitalToo;
   std::map<uint32_t, std::pair<uint32_t, std::string>>
       homes;  // first token -> last token, name: the modules and paramsets
   std::unordered_set<std::string> genvars;
@@ -113,8 +116,26 @@ class ShapeNames {
             if (c.tokens.kind(target) == TK::Identifier && genvars.contains(nameAt(target))) readLoop(n);
           }
           break;
+        case NodeKind::InitialBlock:
+        case NodeKind::AlwaysBlock:
+        case NodeKind::ContinuousAssign:
+        case NodeKind::AssignGroup:
+        case NodeKind::GateInst:
+        case NodeKind::SpecifyBlock:
+        case NodeKind::TaskDecl:
+        case NodeKind::Declarator:  // (its initial value)
+          if (digitalToo) shapedBy(n);
+          break;
+        case NodeKind::FunctionDecl:
+          if (digitalToo && !isAnalogFunction(n)) shapedBy(n);
+          break;
         default: break;
       }
+    });
+  }
+  bool isAnalogFunction(NodeId n) const {
+    return std::ranges::any_of(ast.list(n), [&](uint32_t part) {
+      return ast.kind(NodeId(part)) == NodeKind::Modifier && c.tokens.kind(ast.mainToken(NodeId(part))) == TK::KwAnalog;
     });
   }
   void readCase(NodeId n) {  // the selector and the labels
@@ -176,10 +197,11 @@ class ShapeNames {
 
 }  // namespace
 
-void collectShapeNames(Compilation& c) {
+void collectShapeNames(Compilation& c, bool digital) {
   constexpr std::array kStructural{NodeKind::Range,  NodeKind::GenIf,      NodeKind::GenCase,
                                    NodeKind::GenFor, NodeKind::GenvarDecl, NodeKind::Call};
-  if (std::ranges::any_of(kStructural, [&](NodeKind k) { return c.ast.mayHave(k); })) ShapeNames(c).collect();
+  if (digital || std::ranges::any_of(kStructural, [&](NodeKind k) { return c.ast.mayHave(k); }))
+    ShapeNames(c, digital).collect();
 }
 
 }  // namespace vams::hier

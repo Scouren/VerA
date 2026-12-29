@@ -1,0 +1,14 @@
+//@ exit: 1
+// `default_transition can be used only outside of module definitions (LRM 10.3), in a hierarchy too.
+`include "disciplines.vams"
+module leaf(p);
+  inout p;
+  electrical p;
+  analog I(p) <+ V(p);
+endmodule
+module default_transition_inside(p);
+  inout p;
+  electrical p;
+`default_transition 1n
+  leaf u1(p);
+endmodule

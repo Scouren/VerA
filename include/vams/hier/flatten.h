@@ -121,6 +121,9 @@ void applyTestbenchOverrides(Compilation& c);
 // c.benchParams: the parameters the testbench of this run gives a value. Before the hierarchy is
 // elaborated, whose generate conditions may ask for it with $param_given (LRM 9.19).
 void collectBenchParams(Compilation& c);
+// c.shapeNames: the parameters the structure of the design depends on (shape_params.cpp); `digital`: and those that
+// digital code reads, of a mixed-signal design before it is split.
+void collectShapeNames(Compilation& c, bool digital = false);
 
 void applyTokenPatches(const std::vector<TokenPatch>& patches, TokenValues& values);
 

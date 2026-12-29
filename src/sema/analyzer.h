@@ -238,7 +238,6 @@ class Analyzer {
   void keepAttributes(NodeId item, size_t params, size_t vars);
   void instanceDecl(NodeId n);
   void moduleItem(NodeId n);
-  void checkDirectives(const ModuleView& mv);
   void checkErrorStatements();
   void checkUnusedVariables();
   void checkAttributes(NodeId n);

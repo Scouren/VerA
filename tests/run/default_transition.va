@@ -1,0 +1,37 @@
+//@ args: --run
+// `default_transition (LRM 10.3) holds for the transition filters that follow it in the source, whatever module they
+// stand in and wherever an instance of it is; a transition time in the call comes first.
+//! solve
+//! print none
+//! time 0, 1n, 1.5n, 2n, 3.5n, 5n
+`include "disciplines.vams"
+module before(q);
+  inout q;
+  electrical q;
+  analog V(q) <+ transition($abstime > 0.5n ? 1.0 : 0.0, 0, 1n);
+endmodule
+`default_transition 2n
+module slow(q);
+  inout q;
+  electrical q;
+  analog V(q) <+ transition($abstime > 0.5n ? 1.0 : 0.0);
+endmodule
+`default_transition 1n
+module fast(q);
+  inout q;
+  electrical q;
+  analog V(q) <+ transition($abstime > 0.5n ? 1.0 : 0.0);
+endmodule
+module default_transition(p);
+  inout p;
+  electrical p, a, b, c, d, e;
+  fast u1(a);
+  slow u2(b);
+  before u3(c);
+  fast u4(d);
+  analog begin
+    V(e) <+ transition($abstime > 0.5n ? 1.0 : 0.0, 0, 4n);
+    I(p) <+ V(p);
+    $strobe("%4.1f ns: %.3f %.3f %.3f %.3f %.3f", $abstime * 1e9, V(a), V(b), V(c), V(d), V(e));
+  end
+endmodule

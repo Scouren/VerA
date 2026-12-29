@@ -378,7 +378,8 @@ class CompiledDevice final : public Device {
 
   void eval(const DevicePoint& p, DeviceResult& r) override {
     setStep(p);
-    vams_ctx_set_report_at(ctx_, vams_str{p.reportAt.data(), p.reportAt.size()});
+    ctx_->reportAt = p.reportAt;
+    ctx_->reportTime = p.reportTime;
     vams_ctx_set_analysis_name(ctx_, vams_str{p.analysisName.data(), p.analysisName.size()});
     // an ac analysis: complex tangents (vams_model.h)
     const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;

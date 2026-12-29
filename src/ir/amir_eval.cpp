@@ -325,6 +325,7 @@ struct AmirMachine::Impl {
     step.afresh = p.afresh;
     self.ctx_.hierName = self.hierName;
     self.ctx_.reportAt = p.reportAt;
+    self.ctx_.reportTime = p.reportTime;
     self.ctx_.analysisName = p.analysisName;
     vams_ctx_begin(&self.ctx_, &step);
     branch.resize(m.flows.size());

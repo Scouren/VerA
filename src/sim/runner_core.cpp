@@ -464,7 +464,7 @@ bool RunnerCore::startAfresh(const PointInfo& to, DeviceResult& r) {
     pi.initialStep = pi.finalStep = false;
     pi.time = lastTime + control.after();
     pi.since(pi.time - lastTime);
-    if (pi.at.size) pi.at.set(pi.time);
+    pi.moveTo(pi.time);
     pi.integral = control.formShort();
     pi.afresh = true;
     device.chargeHistory(control.history());

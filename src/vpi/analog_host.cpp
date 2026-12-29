@@ -26,15 +26,6 @@
 namespace vams::vpi {
 namespace {
 
-bool fail(const std::string& code, const std::string& msg) {
-  Vpi::get().error(vpiError, code, msg);
-  return false;
-}
-Obj* failObj(const std::string& code, const std::string& msg) {
-  Vpi::get().error(vpiError, code, msg);
-  return nullptr;
-}
-
 std::string number(const char* fmt, double v) {
   char buf[64];
   std::snprintf(buf, sizeof buf, fmt, v);

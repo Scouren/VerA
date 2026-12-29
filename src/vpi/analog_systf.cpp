@@ -8,14 +8,6 @@ namespace vams::vpi {
 namespace {
 
 Vpi& V() { return Vpi::get(); }
-bool fail(const std::string& code, const std::string& msg) {
-  V().error(vpiError, code, msg);
-  return false;
-}
-Obj* failObj(const std::string& code, const std::string& msg) {
-  V().error(vpiError, code, msg);
-  return nullptr;
-}
 
 struct SiteState {
   AnalogSite site;

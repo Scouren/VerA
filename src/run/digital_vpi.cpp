@@ -32,19 +32,13 @@
 
 namespace vams::dig {
 
+using vpi::fail;
+using vpi::failObj;
 using vpi::Obj;
 using vpi::Vpi;
 
 namespace {
 Vpi& V() { return Vpi::get(); }
-bool fail(const std::string& code, const std::string& msg) {
-  V().error(vpiError, code, msg);
-  return false;
-}
-Obj* failObj(const std::string& code, const std::string& msg) {
-  V().error(vpiError, code, msg);
-  return nullptr;
-}
 }  // namespace
 
 struct Sim::VpiHost final : vpi::Host {
@@ -1916,7 +1910,7 @@ struct Sim::VpiHost final : vpi::Host {
         }
         if (type == vpiHighConn) {
           for (const elab::PortBinding& pb : s.scopes[sc].bindings)
-            if (pb.port == ref->b && pb.actual) return actualHandle(s.scopes[sc].parent, pb.actual);
+            if (pb.port == ref->b && pb.actual) return nodeExpr(s.scopes[sc].parent, pb.actual);
           return nullptr;
         }
         return failObj("VPI-REL", "vpi_handle: a port has no relationship " + std::to_string(type));
@@ -2163,13 +2157,6 @@ struct Sim::VpiHost final : vpi::Host {
       return make(o.kind == ObjKind::Net ? vpiNetBit : vpiRegBit, lv.obj, uint64_t(lv.a) + 1, 0);
     }
     return lv.obj != kNone32 ? objHandle(lv.obj) : nullptr;
-  }
-  Obj* actualHandle(uint32_t scope, uint32_t node) {
-    // A port connection as the parent sees it: bind it once more (quietly) to describe it.
-    s.quiet++;
-    uint32_t e = s.bindSelf(scope, node, false);
-    s.quiet--;
-    return exprHandle(e, scope);
   }
   std::vector<uint32_t> arrayElements(uint32_t first) const {
     std::vector<uint32_t> r;
@@ -2845,7 +2832,7 @@ struct Sim::VpiHost final : vpi::Host {
     if (ref->type == vpiOperation && ref->c == 3) {   // the connections of a module array
       uint32_t first = static_cast<uint32_t>(ref->a);
       for (const elab::PortBinding& pb : s.scopes[first].bindings)
-        if (pb.actual) out.push_back(actualHandle(s.scopes[first].parent, pb.actual));
+        if (pb.actual) out.push_back(nodeExpr(s.scopes[first].parent, pb.actual));
       return true;
     }
     if (ref->type == vpiOperation && ref->c == 4) {   // a concatenation as a target
@@ -3195,7 +3182,7 @@ struct Sim::VpiHost final : vpi::Host {
       undefinedProp(prop, o);
       return vpiUndefined;
     }
-    if isObject(o) {
+    if (isObject(o)) {
       uint32_t id = static_cast<uint32_t>(o->a);
       const Object& ob = s.objects[id];
       bool bit = o->b != 0;
@@ -3917,7 +3904,7 @@ struct Sim::VpiHost final : vpi::Host {
       kind = 4;
       return true;
     }
-    if isObject(o) {
+    if (isObject(o)) {
       uint32_t id = s.rep(static_cast<uint32_t>(o->a));
       const Object& ob = s.objects[static_cast<uint32_t>(o->a)];
       if (isArray(o)) return fail("VPI-VALUE", "vpi_get_value: an array has no value; read its elements");
@@ -4399,7 +4386,7 @@ struct Sim::VpiHost final : vpi::Host {
     if (o->type == vpiInitial || o->type == vpiAlways) return s.design.items[o->a].scope;
     if (o->type == vpiModPath) return s.paths[o->a].scope;
     if (o->type == vpiTchk) return s.timingChecks[o->a].scope;
-    if isObject(o) return s.objects[o->a].scope;
+    if (isObject(o)) return s.objects[o->a].scope;
     if (isScopeType(o->type)) return static_cast<uint32_t>(o->a);
     if (o->type == vpiParameter || o->type == vpiSpecParam) return s.params[o->a].scope;
     if (o->type == vpiPort || o->type == vpiPortBit) return static_cast<uint32_t>(o->a);
@@ -4822,7 +4809,7 @@ struct Sim::VpiHost final : vpi::Host {
     Obj* lhs = stmt ? stmtRelation(vpiLhs, stmt) : nullptr;
     V().clearError();
     if (!lhs) return kNone32;
-    if isObject(lhs) return static_cast<uint32_t>(lhs->a);
+    if (isObject(lhs)) return static_cast<uint32_t>(lhs->a);
     Obj* parent = handle(vpiParent, lhs);
     V().clearError();
     if (parent && isObject(parent)) return static_cast<uint32_t>(parent->a);
@@ -4850,11 +4837,12 @@ struct Sim::VpiHost final : vpi::Host {
         if (obj->type == vpiEventStmt) {   // 27.33.1: each execution of the statement
           eventStmtCbs[static_cast<uint32_t>(obj->a)].push_back(cb.id);
           s.watchStatements();
+          s.vpiWatching = true;   // it runs once the event has changed
           return true;
         }
         std::vector<uint32_t> over;   // the objects an expression is made of
         uint32_t id = 0;
-        if isObject(obj) id = s.rep(static_cast<uint32_t>(obj->a));
+        if (isObject(obj)) id = s.rep(static_cast<uint32_t>(obj->a));
         else if (obj->type == vpiPrimTerm || isPrim(obj)) {
           const uint32_t t = obj->type == vpiPrimTerm ? static_cast<uint32_t>(obj->b - 1) : 0;
           if (isPass(obj)) {
@@ -4872,7 +4860,7 @@ struct Sim::VpiHost final : vpi::Host {
           s.collectReads(static_cast<uint32_t>(obj->a), over);
         }
         if (!over.empty()) {
-        } else if isObject(obj) {
+        } else if (isObject(obj)) {
         } else if (obj->type == vpiPort || obj->type == vpiPortBit) {
           const PortInfo& p = s.modulePorts[static_cast<uint32_t>(obj->a)][obj->b];
           for (const elab::PortPart& q : p.parts) over.push_back(q.obj);

@@ -62,6 +62,15 @@ int32_t Host::control(int32_t, va_list) {
   return 0;
 }
 
+bool fail(const std::string& code, const std::string& message) {
+  Vpi::get().error(vpiError, code, message);
+  return false;
+}
+Obj* failObj(const std::string& code, const std::string& message) {
+  fail(code, message);
+  return nullptr;
+}
+
 // ---- the state -----------------------------------------------------------------------------------------
 Vpi& Vpi::get() {
   static Vpi v;

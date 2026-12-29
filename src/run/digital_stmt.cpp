@@ -666,6 +666,10 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
     collectLvalReads(l, objs);
     implicitEvents(a, std::move(objs), node);
   }
+  if (nb) {
+    emit(code, SOp::AssignNB, scope, node, l, e, addExtra({tk, a, b}));
+    return;
+  }
   emit(code, SOp::Eval, scope, node, 0, e);
   if (tk == 1) {
     emit(code, SOp::Delay, scope, node, 0, a);

@@ -274,8 +274,9 @@ class Gen:
         s += "  integer k, i, sel; reg [31:0] sum, cnt;\n  wire [31:0] qs = q[sel];\n"
         s += "  task show; begin sum = 0; for (k = 0; k < N; k = k + 1) sum = {sum[30:0], sum[31]} ^ q[k]; $display(\"%0t %h %h %h\", $time, sum, q[0], q[N-1]); end endtask\n"
         s += "  task draw; begin s = {s[30:0], s[31] ^ s[21] ^ s[1] ^ s[0]}; d = s[7:0]; en = s[9]; end endtask\n"
+        # (rst last: its edge wakes blocks that read logic behind en and d)
         style = self.pick("windows", "windows", "each", "driven", "watch", "poke", "observe", "observe", "observe")
-        s += "  initial begin\n    clk = 0; rst = 1; en = 0; d = 0; s = 32'h%x; sel = 0; sum = 0; cnt = 0;\n" % (r.getrandbits(32) | 1)
+        s += "  initial begin\n    clk = 0; en = 0; d = 0; s = 32'h%x; sel = 0; sum = 0; cnt = 0; rst = 1;\n" % (r.getrandbits(32) | 1)
         s += "    repeat (3) begin #5 clk = 1; #5 clk = 0; end\n    rst = 0;\n"
         if style == "each":
             s += "    repeat (60) begin draw; #5 clk = 1; #5 clk = 0; show; end\n"

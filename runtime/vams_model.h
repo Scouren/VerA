@@ -69,6 +69,8 @@
  *                 then the quantity under each ddt() at the last point and a flag
  *   residual[]    out  per row as RES above, with every ddt() a backward-Euler difference
  *                      against the accepted point (and 0 when dt is 0)
+ *   flags         in   0, or VAMS_POINT_JACOBIAN_KEPT: jacobian[] is all zeros or as the last call left it, and the
+ *                      call clears only what a call can write
  *   jacobian[]    out  dense, row-major: d residual[row] / d x[col], for this dt
  *   returns       0, or VAMS_STATUS_* bits
  *
@@ -94,13 +96,16 @@ extern "C" {
 #define VAMS_ABI_VERSION 20u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.20.0"   /* follows VAMS_ABI_VERSION */
-#define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
-#define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
-#define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
-#define VAMS_FLAG_TEMPERATURE 8u   /* the model reads the temperature ($temperature, $vt, setup): change it, run instance_init again */
-#define VAMS_FLAG_BATCH_OK 16u     /* eval_nodes_batch evaluates one instance per SIMD lane, without env */
-#define VAMS_FLAG_MFACTOR 32u      /* the model reads $mfactor (and is scaled by it as well, LRM 6.3.6) */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.20.0" /* follows VAMS_ABI_VERSION */
+#define VAMS_FLAG_FROZEN_PARAMS 1u                    /* built with --freeze-params: P is ignored */
+/* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
+#define VAMS_FLAG_NEEDS_ENV 2u
+/* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
+#define VAMS_FLAG_SIMPARAM 4u
+/* the model reads the temperature ($temperature, $vt, setup): change it, run instance_init again */
+#define VAMS_FLAG_TEMPERATURE 8u
+#define VAMS_FLAG_BATCH_OK 16u /* eval_nodes_batch evaluates one instance per SIMD lane, without env */
+#define VAMS_FLAG_MFACTOR 32u  /* the model reads $mfactor (and is scaled by it as well, LRM 6.3.6) */
 
 typedef struct vams_contribution {
   int32_t flow;     /* 1: I(pos, neg) <+ ...   0: V(pos, neg) <+ ... */
@@ -118,25 +123,32 @@ typedef struct vams_contribution {
 #define VAMS_JAC_RESIST_TIME(flags) (((flags) >> 4) & 3u) /* VAMS_TIME_* of JR[k] */
 #define VAMS_JAC_REACT_TIME(flags) (((flags) >> 6) & 3u)  /* VAMS_TIME_* of JQ[k] */
 
-#define VAMS_NODE_TERMINAL 1u /* node_flags: a port of the module */
-#define VAMS_NODE_RESIST 2u   /* some contribution adds a current to this node's residual */
-#define VAMS_NODE_REACT 4u    /* some contribution adds a charge */
-#define VAMS_NODE_FLOW 8u     /* a branch flow (num_nets <= node < num_nets + num_flows) */
+#define VAMS_POINT_JACOBIAN_KEPT 1u /* eval_point, flags */
+
+#define VAMS_NODE_TERMINAL 1u  /* node_flags: a port of the module */
+#define VAMS_NODE_RESIST 2u    /* some contribution adds a current to this node's residual */
+#define VAMS_NODE_REACT 4u     /* some contribution adds a charge */
+#define VAMS_NODE_FLOW 8u      /* a branch flow (num_nets <= node < num_nets + num_flows) */
 #define VAMS_NODE_IMPLICIT 16u /* the time derivative of a ddt() operand (the last num_implicit nodes) */
 
 #define VAMS_NODES_CONST_RESIST 1u /* node_form_flags: no JR entry is VAMS_TIME_BIAS (a linear conductance matrix) */
 #define VAMS_NODES_CONST_REACT 2u  /* no JQ entry is VAMS_TIME_BIAS (linear capacitances) */
 #define VAMS_NODES_ONE_BY_ONE 4u   /* eval_nodes_batch evaluates one instance after the other (no SIMD) */
 
-#define VAMS_PARAM_INTEGER 1u       /* param_info[i].flags: declared `integer` (P[i] still holds it as a double) */
-#define VAMS_PARAM_RANGE 2u         /* declared with a `from` range: lo, hi */
-#define VAMS_PARAM_LO_INCLUSIVE 4u  /* `[lo:` rather than `(lo:` */
+#define VAMS_PARAM_INTEGER 1u      /* param_info[i].flags: declared `integer` (P[i] still holds it as a double) */
+#define VAMS_PARAM_RANGE 2u        /* declared with a `from` range: lo, hi */
+#define VAMS_PARAM_LO_INCLUSIVE 4u /* `[lo:` rather than `(lo:` */
 #define VAMS_PARAM_HI_INCLUSIVE 8u
-#define VAMS_PARAM_STRING 16u       /* a string parameter: P[i] is unused, its text is vams_env.param_text[i] */
-#define VAMS_PARAM_SHAPE 32u        /* the compiled code does not read it (its value was used at compile time: an array bound, a generate construct): a card may not change it */
-#define VAMS_PARAM_STRUCTURE 128u   /* with VAMS_PARAM_SHAPE: the module's structure depends on it (its nets, branches, statements), whether the code reads it or not */
-#define VAMS_PARAM_LONG 64u         /* a 64-bit integer (Type::Long): P[i] and param_defaults[i] hold the bits of its two's complement value
-                                       (memcpy of an int64_t); a card is given, and card_get reports, the number. */
+#define VAMS_PARAM_STRING 16u /* a string parameter: P[i] is unused, its text is vams_env.param_text[i] */
+/* the compiled code does not read it (its value was used at compile time: an array bound, a generate construct): a
+ * card may not change it */
+#define VAMS_PARAM_SHAPE 32u
+/* with VAMS_PARAM_SHAPE: the module's structure depends on it (its nets, branches, statements), whether the code
+ * reads it or not */
+#define VAMS_PARAM_STRUCTURE 128u
+/* a 64-bit integer (Type::Long): P[i] and param_defaults[i] hold the bits of its two's complement value (memcpy of
+ * an int64_t); a card is given, and card_get reports, the number. */
+#define VAMS_PARAM_LONG 64u
 
 typedef struct vams_jacobian_entry {
   uint32_t row, col; /* net indices: d(residual of row) / d(potential of col) */
@@ -149,7 +161,8 @@ typedef struct vams_param_info {
   uint32_t reserved;
 } vams_param_info;
 
-#define VAMS_FLOW_PROBE_ONLY 1u /* flows[k].flags: nothing is contributed to the branch: a short circuit whose current is read */
+/* flows[k].flags: nothing is contributed to the branch: a short circuit whose current is read */
+#define VAMS_FLOW_PROBE_ONLY 1u
 
 typedef struct vams_flow {
   int32_t pos, neg; /* the branch: net indices, -1 is ground */
@@ -166,57 +179,78 @@ struct vams_ctx;
 struct vams_op_state;
 struct vams_step;
 typedef struct vams_env {
-  const struct vams_op_state* op_acc;    /* [num_op_sites] each operator call site at the last accepted point */
-  struct vams_op_state* op_next;         /* [num_op_sites] what this evaluation leaves */
-  const uint8_t* param_given;            /* [num_params] $param_given; null: none was given */
-  const uint8_t* port_connected;         /* [num_terminals] $port_connected; null: every port is */
-  double retry_at;                       /* out: NaN, or an event lies inside the step: accept a point at this time first */
-  double breakpoint;                     /* out: +inf, or the next time at which an operator changes course */
+  const struct vams_op_state* op_acc; /* [num_op_sites] each operator call site at the last accepted point */
+  struct vams_op_state* op_next;      /* [num_op_sites] what this evaluation leaves */
+  const uint8_t* param_given;         /* [num_params] $param_given; null: none was given */
+  const uint8_t* port_connected;      /* [num_terminals] $port_connected; null: every port is */
+  /* out: NaN, or an event lies inside the step: accept a point at this time first */
+  double retry_at;
+  double breakpoint; /* out: +inf, or the next time at which an operator changes course */
   /* ABI 5: what the node kernels exchange with a device-contract host. Every pointer may
    * be null (not wanted / not given); a zero-filled vams_env is a valid one. */
-  double mfactor;                        /* in: $mfactor as the model reads it; 0 reads as 1 */
-  const char* const* param_text;         /* in: [num_params] the value of each string parameter (null entry or table: its default) */
-  uint32_t lim_flags;                    /* in: VAMS_LIM_INIT, VAMS_LIM_ENABLE */
-  uint32_t limited;                      /* out: set to 1 when a $limit moved its argument (the caller clears it) */
-  const double* lim_prev;                /* in: [num_limits] each $limit's value at the previous iterate */
-  double* lim_next;                      /* out: [num_limits] each $limit's value at this one */
-  void* const* lim_fns;                  /* in: [VAMS_LIM_KINDS] the simulator's limiting functions (OSDI), null: the built-in ones */
-  double* lim_rhs;                       /* out: [num_nodes] sum over $limit sites of dRES/dlim * (lim - access) */
-  double* lim_rhs_q;                     /* out: [num_nodes] the same for the charges */
-  double* noise;                         /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker) */
-  double* ac;                            /* out: [3 * num_ac] per AC source: coefficient, magnitude, phase (radians) */
-  double* ac_dyn;                        /* out: [num_ac_dyn] per ac_dyn entry: dRES[row]/d(delayed value) * d(operand)/dx[col] */
-  double* ac_dyn_site;                   /* out: [2 * num_ac_dyn_sites] per absdelay: its delay, the large-signal partial */
-  const char* index_name;                /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
-  double index_value;                    /* out: and that index */
+  double mfactor; /* in: $mfactor as the model reads it; 0 reads as 1 */
+  /* in: [num_params] the value of each string parameter (null entry or table: its default) */
+  const char* const* param_text;
+  uint32_t lim_flags;     /* in: VAMS_LIM_INIT, VAMS_LIM_ENABLE */
+  uint32_t limited;       /* out: set to 1 when a $limit moved its argument (the caller clears it) */
+  const double* lim_prev; /* in: [num_limits] each $limit's value at the previous iterate */
+  double* lim_next;       /* out: [num_limits] each $limit's value at this one */
+  /* in: [VAMS_LIM_KINDS] the simulator's limiting functions (OSDI), null: the built-in ones */
+  void* const* lim_fns;
+  double* lim_rhs;   /* out: [num_nodes] sum over $limit sites of dRES/dlim * (lim - access) */
+  double* lim_rhs_q; /* out: [num_nodes] the same for the charges */
+  /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker) */
+  double* noise;
+  double* ac; /* out: [3 * num_ac] per AC source: coefficient, magnitude, phase (radians) */
+  /* out: [num_ac_dyn] per ac_dyn entry: dRES[row]/d(delayed value) * d(operand)/dx[col] */
+  double* ac_dyn;
+  /* out: [2 * num_ac_dyn_sites] per absdelay: its delay, the large-signal partial */
+  double* ac_dyn_site;
+  /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
+  const char* index_name;
+  double index_value; /* out: and that index */
   /* ABI 7 */
-  uint32_t analog_initial;               /* in: 1 while `analog initial` blocks are to run (LRM 5.2.1): from a new card or a reset
-                                          * until the first accepted point; the hosts of libvamsdev and libvamstb keep it */
-  uint32_t domain_errors;                /* in: 1 for a runner's evaluation (libvamstb): a math function outside its domain or a
+  /* in: 1 while `analog initial` blocks are to run (LRM 5.2.1): from a new card or a reset until the first accepted
+   * point; the hosts of libvamsdev and libvamstb keep it */
+  uint32_t analog_initial;
+  uint32_t domain_errors; /* in: 1 for a runner's evaluation (libvamstb): a math function outside its domain or a
                                           * modulus by zero fails it (vams_sys_domain_error; LRM 4.2.4, 4.3.2) */
   /* What most evaluations look at (ABI 20), side by side. */
-  const struct vams_step* step;          /* where the evaluation is (time, dt, analysis, initial/final step) */
-  struct vams_ctx* ctx;                  /* text, files, random sequence, $simparam; the kernel calls vams_ctx_begin / _end */
-  uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source, 3 indirect, 4 a potential source of a constant 0 V: a short */
-  const double* simparam;                /* in: [vams_model.num_simparams] the value of each vams_model.simparams, or the bits
-                                          * VAMS_SIMPARAM_ABSENT for one the simulator does not have; null: ctx is asked by name */
-  uint32_t ctx_used;                     /* in, out: ctx holds what an evaluation did (text, outcome, files). A kernel begins the context
-                                          * (vams_ctx_begin) only when it does something with it, and clears what an earlier evaluation
-                                          * left. 0 after an evaluation: nothing to look at in ctx. A host that gives an env a context
-                                          * other evaluations have used sets it to 1 */
-  uint32_t untold;                       /* out: the evaluation reached a $strobe or $display whose text an observer makes (OSDI libraries:
-                                          * vams_osdi_module.observe); 0 before it. Beside ctx_used: both are asked in one read */
+  const struct vams_step* step; /* where the evaluation is (time, dt, analysis, initial/final step) */
+  /* text, files, random sequence, $simparam; the kernel calls vams_ctx_begin / _end */
+  struct vams_ctx* ctx;
+  /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source, 3 indirect, 4 a potential source
+   * of a constant 0 V: a short */
+  uint8_t* flow_mode;
+  /* in: [vams_model.num_simparams] the value of each vams_model.simparams, or the bits VAMS_SIMPARAM_ABSENT for one
+   * the simulator does not have; null: ctx is asked by name */
+  const double* simparam;
+  /* in, out: ctx holds what an evaluation did (text, outcome, files). A kernel begins the context (vams_ctx_begin)
+   * only when it does something with it, and clears what an earlier evaluation left. 0 after an evaluation: nothing
+   * to look at in ctx. A host that gives an env a context other evaluations have used sets it to 1 */
+  uint32_t ctx_used;
+  /* out: the evaluation reached a $strobe or $display whose text an observer makes (OSDI libraries:
+   * vams_osdi_module.observe); 0 before it. Beside ctx_used: both are asked in one read */
+  uint32_t untold;
 } vams_env;
 #define VAMS_SIMPARAM_ABSENT 0x7ff8000056414d53ull /* a NaN no arithmetic makes */
 
-#define VAMS_LIM_INIT 1u    /* lim_flags: the first iterate (SPICE's junction initialisation): every $limit returns its seed */
-#define VAMS_LIM_ENABLE 2u  /* limit against lim_prev */
+/* lim_flags: the first iterate (SPICE's junction initialisation): every $limit returns its seed */
+#define VAMS_LIM_INIT 1u
+#define VAMS_LIM_ENABLE 2u /* limit against lim_prev */
 #define VAMS_LIM_KINDS 4u
-enum vams_lim_kind { VAMS_LIM_PNJLIM = 0, VAMS_LIM_FETLIM = 1, VAMS_LIM_LIMVDS = 2, VAMS_LIM_LIMITLOG = 3, VAMS_LIM_NONE = 255 /* a function vamsc does not know: no limiting */ };
+enum vams_lim_kind {
+  VAMS_LIM_PNJLIM = 0,
+  VAMS_LIM_FETLIM = 1,
+  VAMS_LIM_LIMVDS = 2,
+  VAMS_LIM_LIMITLOG = 3,
+  VAMS_LIM_NONE = 255 /* a function vamsc does not know: no limiting */
+};
 
 #define VAMS_STATUS_INDEX 1u     /* an array index was outside its variable (the evaluation went on with 0) */
 #define VAMS_STATUS_UNSETTLED 4u /* a branch flow that is read depends on itself and did not settle in 8 passes */
-#define VAMS_STATUS_RUNAWAY 1024u /* a loop ran past 200000000 instructions: the evaluation was abandoned (AmirMachine::stepLimit) */
+/* a loop ran past 200000000 instructions: the evaluation was abandoned (AmirMachine::stepLimit) */
+#define VAMS_STATUS_RUNAWAY 1024u
 
 /* ---- the device contract (ABI 5) -------------------------------------------------------------
  * What VerA's device contract declares, as C data and function pointers. The functions
@@ -241,15 +275,23 @@ enum vams_lim_kind { VAMS_LIM_PNJLIM = 0, VAMS_LIM_FETLIM = 1, VAMS_LIM_LIMVDS =
  * internal nets, then branch flows, then implicit unknowns; node_flags gives the kind,
  * node_abstol and node_nodeset the per-unknown tables. */
 typedef struct vams_sim_state {
-  double t;              /* time; 0 in a static solve */
-  double dt;             /* step from the last accepted point; 0: a static solve */
-  uint8_t kind;          /* VAMS_SIM_* */
-  uint8_t initial_step;  /* first point of the analysis */
+  double t;             /* time; 0 in a static solve */
+  double dt;            /* step from the last accepted point; 0: a static solve */
+  uint8_t kind;         /* VAMS_SIM_* */
+  uint8_t initial_step; /* first point of the analysis */
   uint8_t final_step;
   uint8_t analog_initial; /* the first evaluation of the analysis (`analog initial`) */
-  uint32_t iteration;    /* Newton iteration, from 1 */
-} vams_sim_state;        /* 24 bytes, iteration at 20: VerA's C layout */
-enum { VAMS_SIM_STATIC = 0, VAMS_SIM_IC = 1, VAMS_SIM_NODESET = 2, VAMS_SIM_DC = 3, VAMS_SIM_TRAN = 4, VAMS_SIM_AC = 5, VAMS_SIM_NOISE = 6 };
+  uint32_t iteration;     /* Newton iteration, from 1 */
+} vams_sim_state;         /* 24 bytes, iteration at 20: VerA's C layout */
+enum {
+  VAMS_SIM_STATIC = 0,
+  VAMS_SIM_IC = 1,
+  VAMS_SIM_NODESET = 2,
+  VAMS_SIM_DC = 3,
+  VAMS_SIM_TRAN = 4,
+  VAMS_SIM_AC = 5,
+  VAMS_SIM_NOISE = 6
+};
 
 #define VAMS_SITE_LTE 1u /* charge_sites[k].flags: takes part in truncation-error control */
 typedef struct vams_charge_site {
@@ -280,17 +322,22 @@ enum { VAMS_NOISE_WHITE = 0, VAMS_NOISE_FLICKER = 1 };
 /* One noise generator: a white_noise / flicker_noise call and the branch it reaches. A call
  * that reaches two branches gives two sources (they are correlated; the table cannot say so). */
 typedef struct vams_noise_source {
-  const char* name;      /* the label of the call, or "noise<k>" */
-  uint32_t pos, neg;     /* nodes; neg == VAMS_GROUND for a source to ground */
-  uint32_t kind;         /* VAMS_NOISE_* */
-  uint32_t site;         /* which call (sources of one call are correlated) */
+  const char* name;  /* the label of the call, or "noise<k>" */
+  uint32_t pos, neg; /* nodes; neg == VAMS_GROUND for a source to ground */
+  uint32_t kind;     /* VAMS_NOISE_* */
+  uint32_t site;     /* which call (sources of one call are correlated) */
 } vams_noise_source;
 /* ABI 11: the noise generators as the reference interpreter reports them (Device::noise,
  * VerA's export form). A generator is a noise call (a source, numbered by first appearance)
  * reaching a branch (a key): flow (pos, neg) by node names, or a potential contribution's
  * flow unknown "flow(pos,neg)" (row == col); names Z-escaped. Its coefficient at a point is
  * what eval_noise's sums[key] changes by when the source is probed (1) rather than not (-1). */
-enum { VAMS_NOISE_SITE_WHITE = 0, VAMS_NOISE_SITE_FLICKER = 1, VAMS_NOISE_SITE_TABLE = 2, VAMS_NOISE_SITE_TABLE_LOG = 3 };
+enum {
+  VAMS_NOISE_SITE_WHITE = 0,
+  VAMS_NOISE_SITE_FLICKER = 1,
+  VAMS_NOISE_SITE_TABLE = 2,
+  VAMS_NOISE_SITE_TABLE_LOG = 3
+};
 typedef struct vams_noise_gen {
   const char* row;
   const char* col;
@@ -306,7 +353,7 @@ typedef struct vams_noise_site {
 } vams_noise_site;
 /* An ac_stim() and the branch it drives. */
 typedef struct vams_ac_source {
-  const char* analysis;  /* its analysis name ("ac") */
+  const char* analysis; /* its analysis name ("ac") */
   uint32_t pos, neg;
 } vams_ac_source;
 /* A frequency-dependent small-signal term (VerA's ac_dyn): absdelay call `site` passes its
@@ -326,40 +373,67 @@ typedef struct vams_opvar {
 } vams_opvar;
 
 /* card_set_host fields: what VerA's Model carries for the host. */
-enum { VAMS_HOST_TEMPERATURE = 0 /* K, 300.15 */, VAMS_HOST_TNOM = 1 /* C, 27 */, VAMS_HOST_RELTOL = 2, VAMS_HOST_ABSTOL = 3, VAMS_HOST_VNTOL = 4,
-       VAMS_HOST_GMIN = 5, VAMS_HOST_SOURCE_SCALE = 6, VAMS_HOST_PORTS = 7 /* port_connected mask, bit i = port i */,
-       VAMS_HOST_DOMAIN_ERRORS = 8 /* ABI 8; 1: a math function outside its domain or a modulus by 0 fails the evaluation (LRM 4.2.4, 4.3.2), as the reference runner has it; default 0 */,
-       VAMS_HOST_FIELDS = 9 };
+enum {
+  VAMS_HOST_TEMPERATURE = 0 /* K, 300.15 */,
+  VAMS_HOST_TNOM = 1 /* C, 27 */,
+  VAMS_HOST_RELTOL = 2,
+  VAMS_HOST_ABSTOL = 3,
+  VAMS_HOST_VNTOL = 4,
+  VAMS_HOST_GMIN = 5,
+  VAMS_HOST_SOURCE_SCALE = 6,
+  VAMS_HOST_PORTS = 7 /* port_connected mask, bit i = port i */,
+  /* ABI 8; 1: a math function outside its domain or a modulus by 0 fails the evaluation (LRM 4.2.4, 4.3.2), as the
+   * reference runner has it; default 0 */
+  VAMS_HOST_DOMAIN_ERRORS = 8,
+  VAMS_HOST_FIELDS = 9
+};
 /* eval_text kinds (ABI 8) */
-enum { VAMS_TEXT_DEBUG = 0 /* what $debug printed (LRM 9.4: every iteration) */, VAMS_TEXT_FAILURE = 1 /* why the evaluation could not be completed */,
-       VAMS_TEXT_MESSAGE = 2 /* run-time warning `index` (format/argument mismatch, ...) */ };
+enum {
+  VAMS_TEXT_DEBUG = 0 /* what $debug printed (LRM 9.4: every iteration) */,
+  VAMS_TEXT_FAILURE = 1 /* why the evaluation could not be completed */,
+  VAMS_TEXT_MESSAGE = 2 /* run-time warning `index` (format/argument mismatch, ...) */
+};
 /* card_prepare, instance_init: 0 or one of these */
-enum { VAMS_CARD_OK = 0, VAMS_CARD_SHAPE = 1, VAMS_CARD_RANGE = 2, VAMS_CARD_TYPE = 3, VAMS_CARD_PORTS = 4, VAMS_CARD_UNPREPARED = 5 };
+enum {
+  VAMS_CARD_OK = 0,
+  VAMS_CARD_SHAPE = 1,
+  VAMS_CARD_RANGE = 2,
+  VAMS_CARD_TYPE = 3,
+  VAMS_CARD_PORTS = 4,
+  VAMS_CARD_UNPREPARED = 5
+};
 /* eval flags */
 #define VAMS_EVAL_RESIST_ONLY 1u /* RES and JR only (CHG, JQ untouched) */
 #define VAMS_EVAL_INIT_LIM 2u    /* every $limit returns its seed (first iterate) */
 #define VAMS_EVAL_LIMIT 4u       /* limit against the previous iterate */
 /* eval result: VAMS_STATUS_* of the kernel, and */
-#define VAMS_STATUS_LIMITED 8u   /* a $limit moved its argument: not converged */
-#define VAMS_STATUS_FATAL 16u    /* $fatal, or the evaluation failed */
-#define VAMS_STATUS_ERROR 32u    /* $error */
-#define VAMS_STATUS_FINISH 64u   /* $finish */
-#define VAMS_STATUS_STOP 128u    /* $stop */
+#define VAMS_STATUS_LIMITED 8u /* a $limit moved its argument: not converged */
+#define VAMS_STATUS_FATAL 16u  /* $fatal, or the evaluation failed */
+#define VAMS_STATUS_ERROR 32u  /* $error */
+#define VAMS_STATUS_FINISH 64u /* $finish */
+#define VAMS_STATUS_STOP 128u  /* $stop */
 #define VAMS_STATUS_DISCONTINUITY 256u
-#define VAMS_STATUS_VETO 512u    /* $discontinuity with a negative degree: this iterate is not a solution (check_convergence says 0) */
+/* $discontinuity with a negative degree: this iterate is not a solution (check_convergence says 0) */
+#define VAMS_STATUS_VETO 512u
 #define VAMS_STATUS_FATAL2 2048u /* with VAMS_STATUS_FATAL: $fatal's finish number was 2 (the run's exit status) */
-#define VAMS_STATUS_TEXT 4096u   /* GPU kernels only (ABI 15): the evaluation called a task that writes text ($strobe, $error, $finish, ...).
-                                  * The text is not there: the same evaluation on the CPU (vams_contract.eval) writes it */
-#define VAMS_STATUS_UNKNOWN 8192u /* with VAMS_HOST_DOMAIN_ERRORS: a digital value with x or z bits was used; an error if this is a solution (LRM 7.3.2) */
-#define VAMS_STATUS_DOMAIN 32768u /* with VAMS_STATUS_FATAL: only a math function outside its domain or a modulus by 0; an error if this is a solution */
-#define VAMS_STATUS_NO_RUN 16384u /* with VAMS_STATUS_FINISH: $finish in an analog initial block, no simulation follows (LRM 9.7.1) */
+/* GPU kernels only (ABI 15): the evaluation called a task that writes text ($strobe, $error, $finish, ...). The text
+ * is not there: the same evaluation on the CPU (vams_contract.eval) writes it */
+#define VAMS_STATUS_TEXT 4096u
+/* with VAMS_HOST_DOMAIN_ERRORS: a digital value with x or z bits was used; an error if this is a solution (LRM
+ * 7.3.2) */
+#define VAMS_STATUS_UNKNOWN 8192u
+/* with VAMS_STATUS_FATAL: only a math function outside its domain or a modulus by 0; an error if this is a solution */
+#define VAMS_STATUS_DOMAIN 32768u
+/* with VAMS_STATUS_FINISH: $finish in an analog initial block, no simulation follows (LRM 9.7.1) */
+#define VAMS_STATUS_NO_RUN 16384u
 enum {
   VAMS_STATE_COMMIT = 0,
   VAMS_STATE_REVERT = 1,
   VAMS_STATE_QUERY = 2,
-  /* At a discontinuity (LRM 8.4.5) the last update is a point just before it: the operators that hold a waveform (absdelay, transition,
-   * idt, slew, laplace_*) take their state from it, events, variables and files do not. The host does the same with its charges,
-   * evaluates the time of the discontinuity with `dt` the short step from there, and commits. Returns 3; a library without it returns 0. */
+  /* At a discontinuity (LRM 8.4.5) the last update is a point just before it: the operators that hold a waveform
+   * (absdelay, transition, idt, slew, laplace_*) take their state from it, events, variables and files do not. The
+   * host does the same with its charges, evaluates the time of the discontinuity with `dt` the short step from
+   * there, and commits. Returns 3; a library without it returns 0. */
   VAMS_STATE_COMMIT_WAVEFORMS = 3
 };
 
@@ -367,50 +441,75 @@ struct vams_model;
 typedef struct vams_contract {
   /* the card: one per model card; many instances may share it */
   void (*card_init)(const struct vams_model* m, void* card);
-  int (*card_set)(void* card, uint32_t param, double value);          /* real or integer; 0, or -1: no such numeric parameter */
-  int (*card_set_text)(void* card, uint32_t param, const char* text); /* string; the text must outlive the card and its instances */
-  void (*card_set_host)(void* card, uint32_t field, double value);    /* VAMS_HOST_* */
-  double (*card_get)(const void* card, uint32_t param);               /* after card_prepare: the value the model uses */
+  /* real or integer; 0, or -1: no such numeric parameter */
+  int (*card_set)(void* card, uint32_t param, double value);
+  /* string; the text must outlive the card and its instances */
+  int (*card_set_text)(void* card, uint32_t param, const char* text);
+  void (*card_set_host)(void* card, uint32_t field, double value); /* VAMS_HOST_* */
+  double (*card_get)(const void* card, uint32_t param);            /* after card_prepare: the value the model uses */
   const char* (*card_get_text)(const void* card, uint32_t param);
   int (*card_given)(const void* card, uint32_t param);
-  uint32_t (*card_prepare)(void* card, char* report, uint32_t size);  /* defaults, shape and range checks; VAMS_CARD_* */
+  /* defaults, shape and range checks; VAMS_CARD_* */
+  uint32_t (*card_prepare)(void* card, char* report, uint32_t size);
   /* the instance */
-  void (*instance_create)(const struct vams_model* m, void* inst);    /* first: the bytes become an instance of m (no parameters bound yet) */
-  int (*instance_set)(void* inst, uint32_t param, double value);      /* an instance override; num_params: $mfactor, num_params + 1: the temperature (K) */
-  int (*instance_set_text)(void* inst, uint32_t param, const char* text); /* a string override; the text must outlive the instance */
-  uint32_t (*instance_init)(void* inst, const void* card, uint32_t connected, char* report, uint32_t size); /* VAMS_CARD_* */
+  /* first: the bytes become an instance of m (no parameters bound yet) */
+  void (*instance_create)(const struct vams_model* m, void* inst);
+  /* an instance override; num_params: $mfactor, num_params + 1: the temperature (K) */
+  int (*instance_set)(void* inst, uint32_t param, double value);
+  /* a string override; the text must outlive the instance */
+  int (*instance_set_text)(void* inst, uint32_t param, const char* text);
+  /* VAMS_CARD_* */
+  uint32_t (*instance_init)(void* inst, const void* card, uint32_t connected, char* report, uint32_t size);
   void (*instance_free)(void* inst);
-  void (*collapse)(const void* inst, uint32_t* target);              /* [num_nodes]: the node that stands for it (itself, the lowest node of its group, VAMS_GROUND) */
+  /* [num_nodes]: the node that stands for it (itself, the lowest node of its group, VAMS_GROUND) */
+  void (*collapse)(const void* inst, uint32_t* target);
   int (*set_simparam)(void* inst, const char* name, double value);
   int (*set_simparam_text)(void* inst, const char* name, const char* text);
-  void (*init_state)(void* inst);                                     /* before the first solve of an analysis */
+  void (*init_state)(void* inst); /* before the first solve of an analysis */
   /* one iterate */
-  uint32_t (*eval)(void* inst, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG, double* JR, double* JQ);
-  void (*limit_rhs)(const void* inst, double* resist, double* react); /* [num_nodes] each, of the last eval; null: not wanted */
-  void (*seed)(const void* inst, double* lim);                        /* [num_limits]: the limited values of the last eval (after VAMS_EVAL_INIT_LIM: the seeds) */
-  void (*advance_iteration)(void* inst);                              /* the last eval's limited values become the previous ones */
-  int (*check_convergence)(const void* inst);                         /* 0: the last eval moved a $limit argument */
+  uint32_t (*eval)(void* inst, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG,
+                   double* JR, double* JQ);
+  /* [num_nodes] each, of the last eval; null: not wanted */
+  void (*limit_rhs)(const void* inst, double* resist, double* react);
+  /* [num_limits]: the limited values of the last eval (after VAMS_EVAL_INIT_LIM: the seeds) */
+  void (*seed)(const void* inst, double* lim);
+  /* the last eval's limited values become the previous ones */
+  void (*advance_iteration)(void* inst);
+  int (*check_convergence)(const void* inst); /* 0: the last eval moved a $limit argument */
   /* the accepted point */
-  double (*update_state)(void* inst, const double* x, vams_sim_state sim); /* NaN: accept; else reject, an event lies inside the step: retry at that time */
-  uint32_t (*state_ctl)(void* inst, uint32_t what);                   /* VAMS_STATE_*: QUERY returns 1 if the last update asked for a rejection */
-  double (*next_breakpoint)(const void* inst, double t);              /* the next time after t at which the model changes course; +inf */
-  double (*bound_step)(const void* inst);                             /* $bound_step of the last eval; +inf */
-  const char* (*display)(const void* inst, uint32_t* length);         /* what the last eval printed ($display, $strobe, ...) */
-  uint32_t (*status)(void* inst, int clear);                          /* VAMS_STATUS_* latched since the last clear */
+  /* NaN: accept; else reject, an event lies inside the step: retry at that time */
+  double (*update_state)(void* inst, const double* x, vams_sim_state sim);
+  /* VAMS_STATE_*: QUERY returns 1 if the last update asked for a rejection */
+  uint32_t (*state_ctl)(void* inst, uint32_t what);
+  /* the next time after t at which the model changes course; +inf */
+  double (*next_breakpoint)(const void* inst, double t);
+  double (*bound_step)(const void* inst); /* $bound_step of the last eval; +inf */
+  /* what the last eval printed ($display, $strobe, ...) */
+  const char* (*display)(const void* inst, uint32_t* length);
+  uint32_t (*status)(void* inst, int clear); /* VAMS_STATUS_* latched since the last clear */
   /* small signal, outputs */
-  void (*noise_psd)(const void* inst, double freq, double* psd);      /* [num_noise] at the last evaluated point (with $mfactor) */
-  void (*ac_stim)(const void* inst, double* mag_phase);               /* [2 * num_ac] */
-  void (*op_vars)(const void* inst, double* values);                  /* [num_opvars] at the last accepted point (without $mfactor) */
-  void (*const_jacobian)(const void* inst, double* JR, double* JQ);   /* the entries that are not VAMS_TIME_BIAS, for this card (others untouched) */
-  void (*ac_dyn)(const void* inst, double omega, double* re, double* im); /* [num_ac_dyn] at the last evaluated point: to add to G + j omega C at ac_dyn[k] (with $mfactor) */
+  /* [num_noise] at the last evaluated point (with $mfactor) */
+  void (*noise_psd)(const void* inst, double freq, double* psd);
+  void (*ac_stim)(const void* inst, double* mag_phase); /* [2 * num_ac] */
+  /* [num_opvars] at the last accepted point (without $mfactor) */
+  void (*op_vars)(const void* inst, double* values);
+  /* the entries that are not VAMS_TIME_BIAS, for this card (others untouched) */
+  void (*const_jacobian)(const void* inst, double* JR, double* JQ);
+  /* [num_ac_dyn] at the last evaluated point: to add to G + j omega C at ac_dyn[k] (with $mfactor) */
+  void (*ac_dyn)(const void* inst, double omega, double* re, double* im);
   /* ABI 8: what a host needs to run a testbench as the reference runner does (vamsc --run) */
-  uint32_t (*instance_rebind)(void* inst, const void* card, char* report, uint32_t size); /* an initialised instance takes the card's (new) values and keeps its
-                                                                                          * state: a parameter sweep inside one analysis; VAMS_CARD_* */
-  void (*set_where)(void* inst, const char* report_at, const char* analysis_name);  /* where the host is: named by $finish, $stop and the severity tasks
-                                                                                      * ("t = 1e-09", "vin = 1.5"; LRM 9.7), and the name of the analysis
-                                                                                      * ($simparam$str("analysis_name")); null: none */
-  const char* (*eval_text)(const void* inst, uint32_t what, uint32_t index, uint32_t* length); /* VAMS_TEXT_* of the last eval; null: none */
-  double (*retry_at)(const void* inst);                                /* of the last eval: NaN, or an event lies inside the step (update_state's answer) */
+  uint32_t (*instance_rebind)(void* inst, const void* card, char* report,
+                              /* an initialised instance takes the card's (new) values and keeps its state: a
+                               * parameter sweep inside one analysis; VAMS_CARD_* */
+                              uint32_t size);
+  void (*set_where)(void* inst, const char* report_at,
+                    /* where the host is: named by $finish, $stop and the severity tasks ("t = 1e-09", "vin = 1.5";
+                     * LRM 9.7), and the name of the analysis ($simparam$str("analysis_name")); null: none */
+                    const char* analysis_name);
+  /* VAMS_TEXT_* of the last eval; null: none */
+  const char* (*eval_text)(const void* inst, uint32_t what, uint32_t index, uint32_t* length);
+  /* of the last eval: NaN, or an event lies inside the step (update_state's answer) */
+  double (*retry_at)(const void* inst);
   /* ABI 9: the instance state (num_state cells; the memory variables first, in declaration
    * order): 0 what the next evaluation starts from (the accepted point's), 1 what the last
    * evaluation left. A host may write cells of 0 between evaluations: the digital half of a
@@ -423,7 +522,8 @@ typedef struct vams_contract {
    * mode 1 the admittance, 2 its static part. The instance's state is not changed; the
    * evaluated state (state(inst, 1)) is undefined until the next eval. VAMS_STATUS_*;
    * VAMS_STATUS_FATAL when the model has no small-signal evaluation. */
-  uint32_t (*small_signal)(void* inst, const double* x, vams_sim_state sim, double freq, uint32_t mode, double* residual, double* jac);
+  uint32_t (*small_signal)(void* inst, const double* x, vams_sim_state sim, double freq, uint32_t mode,
+                           double* residual, double* jac);
   /* ABI 11: eval_noise around x (the point form's unknowns) through the instance's card, state
    * and context, nothing committed; sums[num_noise_keys], args[2 num_noise_cells]
    * (vams_model.eval_noise). VAMS_STATUS_*; FATAL without eval_noise. */
@@ -433,9 +533,9 @@ typedef struct vams_contract {
    * thread); the arguments are eval_nodes_batch's, the result the OR of the chunks'. A model
    * with VAMS_FLAG_NEEDS_ENV runs on one thread unless envs (one per instance) is given. Calls
    * from several threads at once are served one after the other. */
-  uint32_t (*batch_parallel)(const struct vams_model* m, uint32_t threads, uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache,
-                             double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next,
-                             vams_env* envs);
+  uint32_t (*batch_parallel)(const struct vams_model* m, uint32_t threads, uint64_t n, uint64_t stride, const double* V,
+                             const double* P, const double* cache, double temperature, double abstime, double* RES,
+                             double* CHG, double* JR, double* JQ, const double* prev, double* next, vams_env* envs);
 } vams_contract;
 
 /* ABI 14: the node form as GPU kernels (vamsc --gpu=..., docs/gpu/README.md). An image is data for the
@@ -443,8 +543,8 @@ typedef struct vams_contract {
  * (hipModuleLoadData). Its kernels, by name, each launched over a one-dimensional grid of at least
  * n threads, in blocks (work groups) of at most 256; thread i evaluates instance i, threads from n
  * on do nothing:
- *   eval_nodes(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, const uint32_t* card,
- *              double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ,
+ *   eval_nodes(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache,
+ *              const uint32_t* card, double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ,
  *              const double* prev, double* next, uint32_t* status, const vams_lane_env* env)
  *   eval_nodes_resist(the same without CHG and JQ)
  *   setup(uint64_t n, uint64_t stride, const double* P, const uint32_t* card, double temperature,
@@ -463,37 +563,40 @@ typedef struct vams_contract {
  * pointer may be null: an input then has the value named below, an output is not wanted. */
 typedef struct vams_lane_env {
   /* of the launch: the same for every instance (vams_sim_state) */
-  uint32_t analysis;             /* VAMS_SIM_*: analysis(), the names of @(initial_step("tran")) */
-  uint32_t initial_step, final_step, analog_initial;   /* 0 or 1 */
-  int32_t iteration;             /* $simparam("iteration") */
-  uint32_t lim_flags;            /* VAMS_LIM_INIT, VAMS_LIM_ENABLE. The limiting functions are the built-in ones */
-  uint32_t flags;                /* VAMS_LANE_* */
+  uint32_t analysis;                                 /* VAMS_SIM_*: analysis(), the names of @(initial_step("tran")) */
+  uint32_t initial_step, final_step, analog_initial; /* 0 or 1 */
+  int32_t iteration;                                 /* $simparam("iteration") */
+  uint32_t lim_flags; /* VAMS_LIM_INIT, VAMS_LIM_ENABLE. The limiting functions are the built-in ones */
+  uint32_t flags;     /* VAMS_LANE_* */
   uint32_t reserved;
-  const double* simparam;        /* [num_simparams] $simparam by index (vams_model.simparams); NaN or no array: not published */
+  /* [num_simparams] $simparam by index (vams_model.simparams); NaN or no array: not published */
+  const double* simparam;
   /* of the instance i */
   const double* temperature;     /* [i], K; null: the kernel's argument. With a cache: VAMS_LANE_OWN_CACHE */
   const double* mfactor;         /* [i] what $mfactor reads; 0 or null: 1 */
   const uint8_t* param_given;    /* [k * stride + card[i]], as P: $param_given of parameter k; null: none was given */
   const uint8_t* port_connected; /* [k * stride + i], terminal k; null: every port is */
-  const double* lim_prev;        /* [k * stride + i], k < num_limits: each $limit's value at the previous iterate; null: 0 */
-  double* lim_next;              /* ... at this one */
-  double *lim_rhs, *lim_rhs_q;   /* [k * stride + i], k < num_nodes, as in vams_env */
-  double* noise;                 /* [k * stride + i], k < 3 num_noise */
-  double* ac;                    /* [k * stride + i], k < 3 num_ac */
-  double* bound_step;            /* [i]: the smallest $bound_step argument; +inf: none */
-  uint8_t* flow_mode;            /* [k * stride + i], k < num_flows */
+  /* [k * stride + i], k < num_limits: each $limit's value at the previous iterate; null: 0 */
+  const double* lim_prev;
+  double* lim_next;            /* ... at this one */
+  double *lim_rhs, *lim_rhs_q; /* [k * stride + i], k < num_nodes, as in vams_env */
+  double* noise;               /* [k * stride + i], k < 3 num_noise */
+  double* ac;                  /* [k * stride + i], k < 3 num_ac */
+  double* bound_step;          /* [i]: the smallest $bound_step argument; +inf: none */
+  uint8_t* flow_mode;          /* [k * stride + i], k < num_flows */
 } vams_lane_env;
-#define VAMS_LANE_OWN_CACHE 1u   /* flags: instance i's cache is lane i, whatever card says (setup with card and temperatures makes them) */
-#define VAMS_GPU_NEEDS_ENV 1u    /* vams_gpu_image.flags: env must not be null */
-enum { VAMS_GPU_NVPTX64 = 1, VAMS_GPU_AMDGCN = 2 };           /* target */
-enum { VAMS_GPU_PTX = 1, VAMS_GPU_HSACO = 2 };                 /* format */
+/* flags: instance i's cache is lane i, whatever card says (setup with card and temperatures makes them) */
+#define VAMS_LANE_OWN_CACHE 1u
+#define VAMS_GPU_NEEDS_ENV 1u                       /* vams_gpu_image.flags: env must not be null */
+enum { VAMS_GPU_NVPTX64 = 1, VAMS_GPU_AMDGCN = 2 }; /* target */
+enum { VAMS_GPU_PTX = 1, VAMS_GPU_HSACO = 2 };      /* format */
 typedef struct vams_gpu_image {
   uint32_t target, format;
-  const char* cpu;               /* "sm_75": the oldest processor (NVIDIA); "gfx906": the only one (AMD) */
+  const char* cpu; /* "sm_75": the oldest processor (NVIDIA); "gfx906": the only one (AMD) */
   const void* image;
-  uint64_t image_size;           /* bytes, without the NUL that ends a text */
-  const char *eval_nodes, *eval_nodes_resist, *setup;   /* kernel names; setup null: the module has no cache */
-  uint32_t flags, reserved;      /* VAMS_GPU_NEEDS_ENV */
+  uint64_t image_size;                                /* bytes, without the NUL that ends a text */
+  const char *eval_nodes, *eval_nodes_resist, *setup; /* kernel names; setup null: the module has no cache */
+  uint32_t flags, reserved;                           /* VAMS_GPU_NEEDS_ENV */
 } vams_gpu_image;
 
 typedef struct vams_model {
@@ -513,35 +616,39 @@ typedef struct vams_model {
   const vams_param_info* param_info;      /* [num_params] */
   const char* node_form_missing;          /* null, or why eval_nodes is null */
   uint32_t (*eval_nodes)(const double* V, const double* P, const double* cache, double temperature, double abstime,
-                         double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next, vams_env* env);
-  uint32_t (*eval_nodes_resist)(const double* V, const double* P, const double* cache, double temperature, double abstime,
-                                double* RES, double* JR, const double* prev, double* next, vams_env* env);
-  uint32_t (*eval_nodes_batch)(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, double temperature,
-                               double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next,
-                               vams_env* envs /* [n], or null */);
+                         double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next,
+                         vams_env* env);
+  uint32_t (*eval_nodes_resist)(const double* V, const double* P, const double* cache, double temperature,
+                                double abstime, double* RES, double* JR, const double* prev, double* next,
+                                vams_env* env);
+  uint32_t (*eval_nodes_batch)(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache,
+                               double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ,
+                               const double* prev, double* next, vams_env* envs /* [n], or null */);
   /* ABI 4: nodes beyond the nets, instance state, the point form (see above) */
   uint32_t num_nodes, num_flows, num_implicit, num_state;
-  const char* const* node_names;         /* [num_nodes] */
-  const vams_flow* flows;                /* [num_flows] */
-  uint32_t point_num_state, num_op_sites;  /* num_op_sites: length of vams_env.op_acc / op_next */
-  const char* point_form_missing;        /* null, or why eval_point is null */
-  uint32_t (*eval_point)(const double* x, const double* P, double temperature, double abstime, double dt, uint32_t flags,
-                         const double* prev, double* next, double* residual, double* jacobian, vams_env* env);
-  const double* state_init; /* [point_num_state] (its first num_state cells: the node form's) what prev holds after a reset; null: zeros */
+  const char* const* node_names;          /* [num_nodes] */
+  const vams_flow* flows;                 /* [num_flows] */
+  uint32_t point_num_state, num_op_sites; /* num_op_sites: length of vams_env.op_acc / op_next */
+  const char* point_form_missing;         /* null, or why eval_point is null */
+  uint32_t (*eval_point)(const double* x, const double* P, double temperature, double abstime, double dt,
+                         uint32_t flags, const double* prev, double* next, double* residual, double* jacobian,
+                         vams_env* env);
+  /* [point_num_state] (its first num_state cells: the node form's) what prev holds after a reset; null: zeros */
+  const double* state_init;
   /* ABI 5: the device contract (above) */
-  const char* version;                    /* VAMS_CONTRACT_VERSION */
-  const vams_contract* contract;          /* null only in a library built without libvamsdev */
-  uint32_t card_size, instance_size;      /* bytes a host allocates (zeroed, 16-aligned) */
+  const char* version;               /* VAMS_CONTRACT_VERSION */
+  const vams_contract* contract;     /* null only in a library built without libvamsdev */
+  uint32_t card_size, instance_size; /* bytes a host allocates (zeroed, 16-aligned) */
   uint32_t num_charge_sites, num_limits, num_collapsible, num_noise, num_ac, num_opvars;
-  const double* node_abstol;              /* [num_nodes] */
-  const double* node_nodeset;             /* [num_nodes] NaN: none */
+  const double* node_abstol;  /* [num_nodes] */
+  const double* node_nodeset; /* [num_nodes] NaN: none */
   const vams_charge_site* charge_sites;
   const vams_limit_site* limits;
   const vams_collapsible* collapsible;
   const vams_noise_source* noise;
   const vams_ac_source* ac;
   const vams_opvar* opvars;
-  const char* const* param_desc;          /* [num_params] "" if none */
+  const char* const* param_desc; /* [num_params] "" if none */
   const char* const* param_units;
   const char* const* param_text_defaults; /* [num_params] string parameters: the default; others null */
   /* The card from the values given (the module's parameter set-up code): every
@@ -551,11 +658,12 @@ typedef struct vams_model {
    * P[num_params], text[num_params] (string parameters; NUL-terminated, valid while
    * in_text's are) and refused[num_params]. Null: every default is the constant
    * param_defaults holds. Returns 0, or VAMS_STATUS_* bits. */
-  uint32_t (*param_setup)(const double* in, const char* const* in_text, const uint8_t* given, double* P, const char** text, uint8_t* refused);
+  uint32_t (*param_setup)(const double* in, const char* const* in_text, const uint8_t* given, double* P,
+                          const char** text, uint8_t* refused);
   uint32_t num_ac_dyn, num_ac_dyn_sites;
-  const vams_ac_dyn* ac_dyn;              /* [num_ac_dyn] */
+  const vams_ac_dyn* ac_dyn; /* [num_ac_dyn] */
   /* ABI 6 */
-  const struct vams_digital* digital;     /* null, or the event-driven digital model (below) */
+  const struct vams_digital* digital; /* null, or the event-driven digital model (below) */
   /* ABI 10: the small-signal evaluation of an ac analysis around x (the point form's unknowns:
    * nets, then branch flows; U of them), as the reference interpreter has it: residual[U] (that
    * of the point, in the ac analysis env->step names) and jacobian[U][2 (U + 1)]: per row the
@@ -566,8 +674,9 @@ typedef struct vams_model {
    * those operators 0). prev and env as for eval_point (the memory variables, then the string
    * lengths; no ddt history is read or written); next receives what eval_point would leave in
    * the memory cells. Null without a point form, or in an OSDI library. */
-  uint32_t (*eval_small_signal)(const double* x, const double* P, double temperature, double abstime, double omega, uint32_t mode, const double* prev,
-                                double* next, double* residual, double* jacobian, vams_env* env);
+  uint32_t (*eval_small_signal)(const double* x, const double* P, double temperature, double abstime, double omega,
+                                uint32_t mode, const double* prev, double* next, double* residual, double* jacobian,
+                                vams_env* env);
   /* ABI 11: the noise generators (above). eval_noise is eval_point (dt and flags as there; next
    * is scratch) with noise call number `probe` giving 1 (-1: none) and the others their
    * large-signal value; it adds every contribution to a key into sums[num_noise_keys] (zeroed
@@ -577,8 +686,9 @@ typedef struct vams_model {
   uint32_t num_noise_gens, num_noise_keys, num_noise_sites, num_noise_cells;
   const vams_noise_gen* noise_gens;
   const vams_noise_site* noise_sites;
-  uint32_t (*eval_noise)(const double* x, const double* P, double temperature, double abstime, double dt, uint32_t flags, const double* prev, double* next,
-                         double* residual, double* jacobian, vams_env* env, int32_t probe, double* sums, double* args);
+  uint32_t (*eval_noise)(const double* x, const double* P, double temperature, double abstime, double dt,
+                         uint32_t flags, const double* prev, double* next, double* residual, double* jacobian,
+                         vams_env* env, int32_t probe, double* sums, double* args);
   /* ABI 13: what the device publishes besides its unknowns' tolerances. ddt_abstol[k]: the
    * tolerance of the output of the k-th ddt() (source order) whose value is not a term of a
    * contribution (LRM 4.5.3), NaN: none given. meta: the desc/units rows (LRM 2.9.2), 4
@@ -591,13 +701,15 @@ typedef struct vams_model {
   uint32_t num_gpu_images, num_simparams;
   const vams_gpu_image* const* gpu_images;
   const char* gpu_missing;
-  /* ABI 15: the names $simparam reads, in the order of vams_lane_env.simparam and (ABI 16) vams_env.simparam ("iteration" is a
-   * field of vams_lane_env and vams_step). */
+  /* ABI 15: the names $simparam reads, in the order of vams_lane_env.simparam and (ABI 16) vams_env.simparam
+   * ("iteration" is a field of vams_lane_env and vams_step). */
   const char* const* simparams;
-  /* ABI 16: where the contract's functions keep what is in a card and an instance (runtime/vams_device.h); a host has no use for it. */
+  /* ABI 16: where the contract's functions keep what is in a card and an instance (runtime/vams_device.h); a host
+   * has no use for it. */
   const struct vams_dev_layout* dev_layout;
-  /* ABI 16: setup for a model whose cache depends on $param_given, $port_connected or $mfactor as well: a host that gives its
-   * kernels an env calls this one, with that env, instead of setup (which stands for no env). Null: setup is all there is. */
+  /* ABI 16: setup for a model whose cache depends on $param_given, $port_connected or $mfactor as well: a host that
+   * gives its kernels an env calls this one, with that env, instead of setup (which stands for no env). Null: setup
+   * is all there is. */
   uint32_t (*setup_env)(const double* P, double temperature, double* cache, const vams_env* env);
 } vams_model;
 
@@ -637,13 +749,13 @@ static inline int vams_contract_compatible(const vams_model* m) {
  *   diagnostics         the run-time diagnostics so far, rendered as vamsc renders them
  * Times are in units of `tick` seconds (the design's simulation precision). */
 typedef struct vams_digital {
-  const void* program;          /* the design (runtime/vams_dig.h vd_program) */
+  const void* program; /* the design (runtime/vams_dig.h vd_program) */
   double tick;
   uint32_t num_ports, reserved;
   const char* const* port_names;
   const uint32_t* port_width;
-  const uint8_t* port_dir;      /* 1 input, 2 output, 3 inout */
-  const uint32_t* port_decl;    /* the declaration behind the port (the program's numbering) */
+  const uint8_t* port_dir;   /* 1 input, 2 output, 3 inout */
+  const uint32_t* port_decl; /* the declaration behind the port (the program's numbering) */
   void* (*create)(const struct vams_digital* d);
   void (*destroy)(void* inst);
   void (*set)(void* inst, uint32_t port, const uint64_t* a, const uint64_t* b, uint64_t at);
@@ -651,7 +763,7 @@ typedef struct vams_digital {
   int (*next_time)(void* inst, uint64_t* t);
   void (*run_until)(void* inst, uint64_t t);
   uint64_t (*now)(void* inst);
-  int (*finished)(void* inst);   /* $finish ran; 3: a run-time error ended the run */
+  int (*finished)(void* inst); /* $finish ran; 3: a run-time error ended the run */
   const char* (*transcript)(void* inst);
   const char* (*diagnostics)(void* inst);
   /* ABI 12: the two-state batch: n copies of the design, one per SIMD lane (batch_lanes
@@ -677,13 +789,15 @@ typedef struct vams_digital {
 } vams_digital;
 
 typedef struct vams_mixed {
-  const void* program;          /* the digital half: a vd_program */
+  const void* program; /* the digital half: a vd_program */
   uint32_t memory_cells, reserved;
   void* (*session_new)(const void* program);
-  int (*links)(void* session, void* links);                              /* fills a vams::MixedLinks (sim/mixed.h): the links the compiler planned; 0: none */
-  void* (*half_new)(void* session, void* out);                           /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
-  char* (*session_end)(void* session);                                   /* the digital half's diagnostics (malloc'd) */
-  const char* model;            /* ABI 9: the analog model whose memory cells the links name (the analog half's top) */
+  /* fills a vams::MixedLinks (sim/mixed.h): the links the compiler planned; 0: none */
+  int (*links)(void* session, void* links);
+  /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
+  void* (*half_new)(void* session, void* out);
+  char* (*session_end)(void* session); /* the digital half's diagnostics (malloc'd) */
+  const char* model; /* ABI 9: the analog model whose memory cells the links name (the analog half's top) */
 } vams_mixed;
 
 typedef struct vams_testbench {
@@ -703,13 +817,14 @@ typedef struct vams_testbench {
   const double* card_setting_values;
   const double* card_values;
   int (*run)(const struct vams_testbench* tb, const vams_model* m, int argc, char** argv);
-  const vams_mixed* mixed;  /* null, or the digital half of a split mixed-signal design */
+  const vams_mixed* mixed; /* null, or the digital half of a split mixed-signal design */
   uint32_t num_aliases, num_given;
-  const char* const* alias_names;    /* [num_aliases] `aliasparam` names (LRM 3.4.7) ... */
-  const char* const* alias_targets;  /* ... and the parameter (or `$mfactor`) each sets */
-  const char* const* unknown_names;  /* [3 * (num_nets + num_flows)] per unknown: its name, pos and neg as the runner names them */
-  const double* nodeset;             /* [num_nets + num_flows] per unknown: its nodeset, NaN: none */
-  double time_unit, time_precision;  /* the module's `timescale in seconds ($simparam "timeUnit", LRM 9.15) */
+  const char* const* alias_names;   /* [num_aliases] `aliasparam` names (LRM 3.4.7) ... */
+  const char* const* alias_targets; /* ... and the parameter (or `$mfactor`) each sets */
+  /* [3 * (num_nets + num_flows)] per unknown: its name, pos and neg as the runner names them */
+  const char* const* unknown_names;
+  const double* nodeset;            /* [num_nets + num_flows] per unknown: its nodeset, NaN: none */
+  double time_unit, time_precision; /* the module's `timescale in seconds ($simparam "timeUnit", LRM 9.15) */
   /* The values the model was compiled with: num_given for the parameters its structure depends on
    * (VAMS_PARAM_STRUCTURE; the rest have their defaults), then num_set the command line gave (`--param`),
    * which a run starts from. */
@@ -719,15 +834,17 @@ typedef struct vams_testbench {
   const vams_model* const* structure_models;
   const struct vams_testbench* const* structures;
   uint32_t num_set, reserved;
-  uint32_t num_charges, reserved3;   /* what the model integrates over time (vams/sim/charge_site.h) */
-  const uint32_t* charge_sites;      /* [2 * num_charges] per site: its kind, its state */
-  const double* charge_abstol;       /* [num_charges] ... its tolerance */
+  uint32_t num_charges, reserved3; /* what the model integrates over time (vams/sim/charge_site.h) */
+  const uint32_t* charge_sites;    /* [2 * num_charges] per site: its kind, its state */
+  const double* charge_abstol;     /* [num_charges] ... its tolerance */
+  /* Null, or the elements of eval_point's Jacobian that can differ from 0: their number, then each, ascending */
+  const uint32_t* jacobian_cells;
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 
 extern const vams_model* const vams_models[]; /* every model in this library or program */
 extern const uint32_t vams_model_count;
-extern const vams_model* const vams_top;      /* executables only: the model `main` runs */
+extern const vams_model* const vams_top; /* executables only: the model `main` runs */
 /* ABI 9: a library built from a Verilog-AMS design whose top module shares signals between its analog
  * and its digital half also exports that half: `const vams_mixed vams_library_mixed` (look it up with
  * dlsym; absent otherwise). Its links name memory cells of the model `model`, which a host

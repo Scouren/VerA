@@ -34,11 +34,11 @@ class UdpTable {
 
  private:
   struct Row {
-    std::vector<uint8_t> level;   // per input: mask of 0 (1), 1 (2), x (4)
-    int edgeAt = -1;              // the input with the edge, or -1
-    uint16_t edge = 0;            // the transitions it covers: bit from*3+to (0, 1, x = 0, 1, 2)
-    uint8_t state = 7;            // sequential: mask of the current state
-    char out = 'x';               // '0' '1' 'x', or '-' (no change)
+    std::vector<uint8_t> level;  // per input: mask of 0 (1), 1 (2), x (4)
+    int edgeAt = -1;             // the input with the edge, or -1
+    uint16_t edge = 0;           // the transitions it covers: bit from*3+to (0, 1, x = 0, 1, 2)
+    uint8_t state = 7;           // sequential: mask of the current state
+    char out = 'x';              // '0' '1' 'x', or '-' (no change)
   };
   bool matches(const Row& r, std::span<const Bit> in, Bit state) const;
   uint32_t inputs_ = 0;

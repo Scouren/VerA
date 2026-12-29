@@ -5,7 +5,8 @@
 #include "vams/driver/session.h"
 
 // Compiles `text` in memory with the given command-line arguments.
-inline std::unique_ptr<vams::Compilation> compileText(std::string text, std::vector<std::string> args = {}, std::string name = "test.vams") {
+inline std::unique_ptr<vams::Compilation> compileText(std::string text, std::vector<std::string> args = {},
+                                                      std::string name = "test.vams") {
   args.push_back(std::move(name));
   auto options = vams::parseArgs(args);
   CHECK(options.has_value());

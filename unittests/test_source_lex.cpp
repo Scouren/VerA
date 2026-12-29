@@ -6,13 +6,13 @@ using namespace vams;
 TEST(source_locations_decode_lazily) {
   SourceManager sm;
   FileId a = sm.addVirtualFile("a.va", "line one\nline two\n"), b = sm.addVirtualFile("b.va", "x\n");
-  SourceLoc loc = sm.loc(a, 14);   // 't' of "two"
+  SourceLoc loc = sm.loc(a, 14);  // 't' of "two"
   CHECK(sm.fileOf(loc) == a);
   CHECK_EQ(sm.lineCol(loc).line, 2u);
   CHECK_EQ(sm.lineCol(loc).col, 6u);
   CHECK_EQ(sm.lineText(loc), std::string_view("line two"));
   CHECK(sm.fileOf(sm.loc(b, 0)) == b);
-  CHECK(sm.loc(a, 0) != sm.loc(b, 0));   // one address space for all files
+  CHECK(sm.loc(a, 0) != sm.loc(b, 0));  // one address space for all files
 }
 
 TEST(expansion_locations_keep_macro_provenance) {
@@ -23,7 +23,7 @@ TEST(expansion_locations_keep_macro_provenance) {
   CHECK(exp.isExpansion());
   CHECK(sm.spelling(exp) == spelling);
   CHECK(sm.expansion(exp)->callBegin == call);
-  CHECK_EQ(sm.lineCol(exp).line, 1u);   // decodes to where the text is
+  CHECK_EQ(sm.lineCol(exp).line, 1u);  // decodes to where the text is
 }
 
 TEST(replacing_text_keeps_old_locations_decodable) {
@@ -43,7 +43,8 @@ TEST(every_keyword_is_found_by_the_perfect_hash) {
     const TokenInfo& ti = kTokenInfo[i];
     if (ti.cls != TokenClass::Keyword) continue;
     CHECK(keywordOrIdentifier(ti.spelling) == static_cast<TokenKind>(i));
-    CHECK(keywordOrIdentifier(std::string(ti.spelling) + "_q") == TokenKind::Identifier);   // not "x": casex is a keyword
+    // not "x": casex is a keyword
+    CHECK(keywordOrIdentifier(std::string(ti.spelling) + "_q") == TokenKind::Identifier);
   }
 }
 
@@ -69,7 +70,7 @@ TEST(every_punctuation_lexes_as_itself) {
     const TokenInfo& ti = kTokenInfo[i];
     if (ti.cls != TokenClass::Punct) continue;
     std::vector<TokenKind> k = lexKinds(std::string(ti.spelling));
-    CHECK_EQ(k.size(), size_t(2));   // the token and Eof: longest match wins
+    CHECK_EQ(k.size(), size_t(2));  // the token and Eof: longest match wins
     CHECK(k[0] == static_cast<TokenKind>(i));
   }
 }
@@ -77,7 +78,8 @@ TEST(every_punctuation_lexes_as_itself) {
 TEST(lexer_numbers_and_scale_factors) {
   using TK = TokenKind;
   std::vector<TokenKind> k = lexKinds("12 1.5 1e-12 4.7k 10f 1_000");
-  std::vector<TokenKind> want = {TK::IntLiteral, TK::RealLiteral, TK::RealLiteral, TK::RealLiteral, TK::RealLiteral, TK::IntLiteral, TK::Eof};
+  std::vector<TokenKind> want = {TK::IntLiteral,  TK::RealLiteral, TK::RealLiteral, TK::RealLiteral,
+                                 TK::RealLiteral, TK::IntLiteral,  TK::Eof};
   CHECK(k == want);
   CHECK_EQ(parseNumber("4.7k"), 4700.0);
   CHECK_EQ(parseNumber("1_000"), 1000.0);
@@ -90,9 +92,9 @@ TEST(lexer_numbers_and_scale_factors) {
 TEST(lexer_reports_and_recovers) {
   uint32_t errors = 0;
   std::vector<TokenKind> k = lexKinds("a # \x01 \"open\n b /* never closed", &errors);
-  CHECK_EQ(errors, 3u);   // control character, unterminated string, unterminated comment
+  CHECK_EQ(errors, 3u);  // control character, unterminated string, unterminated comment
   CHECK(k.back() == TokenKind::Eof);
-  CHECK(std::ranges::count(k, TokenKind::Identifier) == 2);   // a and b still lexed
+  CHECK(std::ranges::count(k, TokenKind::Identifier) == 2);  // a and b still lexed
 }
 
 TEST(comments_are_trivia_only_when_asked) {
@@ -103,6 +105,6 @@ TEST(comments_are_trivia_only_when_asked) {
   lex(sm, f, LexOptions{}, diags, plain);
   lex(sm, f, LexOptions{.keepTrivia = true}, diags, withTrivia);
   CHECK(plain.trivia.empty());
-  CHECK_EQ(withTrivia.trivia.size(), size_t(4));   // two [begin, end) pairs
+  CHECK_EQ(withTrivia.trivia.size(), size_t(4));  // two [begin, end) pairs
   CHECK_EQ(plain.size(), withTrivia.size());
 }

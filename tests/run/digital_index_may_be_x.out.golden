@@ -8,4 +8,5 @@
 35 00010001 35 35
 45 00010000 45 45
 55 00010001 55 55
+--- diagnostics ---
 $finish in tb at time 600 (time unit 1s)

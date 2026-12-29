@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "vams/sim/scan.h"
 #include "vams/dig/kernel.h"
 #include "vams/sim/dist.h"
 

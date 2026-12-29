@@ -1837,7 +1837,7 @@ class CfgFn {
       temperature = LLVMGetParam(fn, p++);
       abstime = LLVMGetParam(fn, p++);
       dt = LLVMGetParam(fn, p++);
-      mode_ = LLVMGetParam(fn, p++);   // flags: none defined yet; the small-signal mode
+      mode_ = LLVMGetParam(fn, p++);   // flags (VAMS_POINT_*); the small-signal mode
       prev = LLVMGetParam(fn, p++);
       next = LLVMGetParam(fn, p++);
       RES = LLVMGetParam(fn, p++);
@@ -2228,6 +2228,26 @@ class CfgFn {
   }
   bool storedBit(uint32_t id) const { return v_ != Variant::Cache && plan && plan->isBit(id); }
 
+  // Of a point kernel, after emit(): the elements of the Jacobian that it has named, for clearJacobian and a caller.
+  void finishPointCells(const std::string& name) {
+    if (!clearCells_) return;
+    std::ranges::sort(pointCells_);
+    pointCells_.erase(std::ranges::unique(pointCells_).begin(), pointCells_.end());
+    std::vector<LLVMValueRef> list{x.ci32(static_cast<uint32_t>(pointCells_.size()))};
+    for (uint32_t cell : pointCells_) list.push_back(x.ci32(cell));
+    LLVMValueRef table = LLVMAddGlobal(x.mod, LLVMArrayType2(x.i32, list.size()), (name + "_point_cells").c_str());
+    LLVMSetInitializer(table, LLVMConstArray2(x.i32, list.data(), list.size()));
+    LLVMSetGlobalConstant(table, 1);
+    LLVMSetVisibility(table, LLVMHiddenVisibility);
+    LLVMPositionBuilderAtEnd(b, clearCells_);
+    elements(pointCells_.size(), [&](LLVMValueRef k) {
+      LLVMValueRef from = LLVMBuildAdd(b, k, x.ci64(1), "");
+      LLVMValueRef cell = LLVMBuildLoad2(b, x.i32, LLVMBuildGEP2(b, x.i32, table, &from, 1, ""), "");
+      LLVMValueRef wide = LLVMBuildZExt(b, cell, x.i64, "");
+      store(zero, LLVMBuildGEP2(b, x.f64, JR, &wide, 1, ""));
+    });
+    LLVMBuildBr(b, cleared_);
+  }
   void emit() {
     const uint32_t n = static_cast<uint32_t>(body.insts.size());
     val_.assign(n, nullptr);
@@ -2663,6 +2683,7 @@ class CfgFn {
     if (dynSite_) clear(dynSite_, 0, 2 * D.numDyn);
     if (dynDx_) clear(dynDx_, 0, T_->dyn.size());
     if (point()) {
+      if (clearsCells()) return clearJacobian();
       clear(JR, 0, uint64_t(U) * cols());
       return;
     }
@@ -2677,6 +2698,21 @@ class CfgFn {
       if (T_->entries[k].resist) storeAt(zero, JR, k);
       if (reactive() && T_->entries[k].react) storeAt(zero, JQ, T_->reactAt(k));
     }
+  }
+  // eval_point of a circuit: few elements of the Jacobian can differ from 0 (listed in <m>_point_cells: their number, then
+  // each). For a caller whose matrix holds what the last call left (VAMS_POINT_JACOBIAN_KEPT) only they are cleared.
+  bool clearsCells() const { return v_ == Variant::Point && !noise_ && U >= kPointCells; }
+  std::vector<uint32_t> pointCells_;
+  LLVMBasicBlockRef clearCells_ = nullptr, cleared_ = nullptr;
+  void clearJacobian() {
+    LLVMBasicBlockRef whole = block("clear.whole");
+    clearCells_ = block("clear.cells"), cleared_ = block("cleared");
+    LLVMValueRef kept = LLVMBuildAnd(b, mode_, x.ci32(VAMS_POINT_JACOBIAN_KEPT), "");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, kept, x.ci32(0), ""), clearCells_, whole);
+    LLVMPositionBuilderAtEnd(b, whole);
+    clear(JR, 0, uint64_t(U) * U);
+    LLVMBuildBr(b, cleared_);
+    LLVMPositionBuilderAtEnd(b, cleared_);
   }
   // What a lane kernel adds up stays in locals until the end: LLVM does not know that two columns of a batch are
   // different memory (the stride is a parameter), so every term of a sum in an array would be loaded and stored. Not in a
@@ -2711,7 +2747,10 @@ class CfgFn {
         }
   }
   LLVMValueRef jacobian(uint32_t row, uint32_t col) {
-    if (point()) return at(JR, uint64_t(row) * cols() + col);
+    if (point()) {
+      if (clearsCells()) pointCells_.push_back(row * U + col);
+      return at(JR, uint64_t(row) * cols() + col);
+    }
     uint32_t k = entryOf(row, col);
     if (k == kNone32 || !T_->entries[k].resist) {
       fail(std::format("no resistive Jacobian entry ({}, {}) in the pattern", row, col));
@@ -4002,7 +4041,7 @@ class CfgFn {
   // An argument list as vams_arg cells (the interpreter's argOf), compactly: a constant
   // template of the cells (kinds, flags, widths, constants) and, for the cells whose value
   // is computed, the value in this call site's own buffers (numbers, strings) at the
-  // same index; vams_dev_task / vams_dev_call (runtime/vams_device.c) assemble the cells
+  // same index; vams_dev_task / vams_dev_call (runtime/vams_calls.c) assemble the cells
   // and call the library. A flattened hierarchy has thousands of such call sites: a few
   // instructions each instead of tens. Returns the template and the count.
   struct ArgList {
@@ -4056,7 +4095,7 @@ class CfgFn {
           integer = std::bit_cast<int64_t>(m.consts[v->a]);
           real = static_cast<double>(integer);
         } else {
-          dynamic = 3;   // runtime/vams_device.c assemble: num[k] holds the bits
+          dynamic = 3;   // runtime/vams_calls.c put_cell: num[k] holds the bits
           if (!nums) nums = buffer(BufNums, x.f64, cells.size(), "nums");
           storeAt(value(i, cells[k]), nums, k);
         }
@@ -4197,7 +4236,7 @@ class CfgFn {
     }
   }
 
-  // $limit in the node form: vams_dev_limit (runtime/vams_device.c) limits the access as
+  // $limit in the node form: vams_dev_limit (runtime/vams_limit.c) limits the access as
   // the caller asks (vams_env.lim_flags) and keeps the limited value. Derivatives: along
   // every unknown, the access's (the Jacobian is the one of the limited point, as SPICE
   // devices stamp it); along the call's own column, 1, so that the rows' tangents along it
@@ -4505,7 +4544,7 @@ class CfgFn {
     effect(x.ci32(bits));
   }
 
-  // vams_dev_limit with the built-in limiting functions (runtime/vams_device.c), without branches.
+  // vams_dev_limit with the built-in limiting functions (runtime/vams_limit.c), without branches.
   LLVMValueRef deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args, uint32_t n) {
     static constexpr uint32_t kNeeds[VAMS_LIM_KINDS] = {2, 1, 0, 1};
     LLVMValueRef v = access;
@@ -5224,8 +5263,14 @@ class CfgFn {
       if (!f.port || f.pos >= D.nets) continue;
       storeAt(fsub(loadAt(X, row), loadAt(RES, f.pos)), RES, row);
       if (point()) {
-        for (uint32_t u = 0; u < cols(); ++u) store(fneg(load(at(JR, uint64_t(f.pos) * cols() + u))), at(JR, uint64_t(row) * cols() + u));
-        add(at(JR, uint64_t(row) * cols() + row), one, false);
+        std::vector<uint32_t> named;   // the elements of p's row
+        for (uint32_t cell : pointCells_)
+          if (cell / U == f.pos) named.push_back(cell % U);
+        std::ranges::sort(named);
+        named.erase(std::ranges::unique(named).begin(), named.end());
+        for (uint32_t u : named) store(fneg(load(jacobian(f.pos, u))), jacobian(row, u));
+        for (uint32_t u = 0; u < cols() && !clearsCells(); ++u) store(fneg(load(at(JR, uint64_t(f.pos) * cols() + u))), at(JR, uint64_t(row) * cols() + u));
+        add(jacobian(row, row), one, false);
         continue;
       }
       // The node form: the entries of p's row, negated (cfgNodeTable gave the port row the same columns).
@@ -6897,6 +6942,7 @@ std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirM
   point.textDefaults = textDefaults;
   point.strings_ = &strings;
   point.emit();
+  point.finishPointCells(name);
   if (!point.error.empty()) return std::unexpected(point.error);
   finishKernel(x, m, point.fn);
   return point.fn;

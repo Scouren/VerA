@@ -18,19 +18,20 @@ TEST(language_comes_from_extension_x_flag_or_alias) {
   CHECK(languageFor(parse({"a.v"}), "a.v") == Language::Verilog);
   CHECK(languageFor(parse({"a.va"}), "a.va") == Language::VerilogA);
   CHECK(languageFor(parse({"a.vams"}), "a.vams") == Language::VerilogAMS);
-  CHECK(languageFor(parse({"a.txt"}), "a.txt") == Language::VerilogAMS);   // unknown: the superset
-  CHECK(languageFor(parse({"-x", "verilog", "a.vams"}), "a.vams") == Language::Verilog);   // -x wins
+  CHECK(languageFor(parse({"a.txt"}), "a.txt") == Language::VerilogAMS);                  // unknown: the superset
+  CHECK(languageFor(parse({"-x", "verilog", "a.vams"}), "a.vams") == Language::Verilog);  // -x wins
   CHECK(languageFor(parse({"-xverilog-a", "a.v"}), "a.v") == Language::VerilogA);
-  CHECK(languageFor(parse({"a.vams"}, "/usr/bin/vlogc"), "a.vams") == Language::Verilog);   // gcc/g++-style alias
+  CHECK(languageFor(parse({"a.vams"}, "/usr/bin/vlogc"), "a.vams") == Language::Verilog);  // gcc/g++-style alias
   CHECK(languageFor(parse({"a.vams"}, "vac"), "a.vams") == Language::VerilogA);
   CHECK(!parseArgs(std::vector<std::string>{"-x", "vhdl", "a.v"}).has_value());
 }
 
 TEST(options_parse_in_every_spelling) {
-  Options o = parse({"-Iinc", "-I", "inc2", "-DA=1", "-D", "B", "--dump=ast", "--error-format", "json", "-j4", "--passes=simplify,dce", "f.va"});
+  Options o = parse({"-Iinc", "-I", "inc2", "-DA=1", "-D", "B", "--dump=ast", "--error-format", "json", "-j4",
+                     "--passes=simplify,dce", "f.va"});
   CHECK_EQ(o.includeDirs.size(), size_t(2));
   CHECK_EQ(o.defines[0], std::string("A=1"));
-  CHECK(o.stopAfter == Stage::Parse);   // --dump implies the stage
+  CHECK(o.stopAfter == Stage::Parse);  // --dump implies the stage
   CHECK(o.errorFormat == ErrorFormat::Json);
   CHECK_EQ(o.jobs, 4u);
   CHECK_EQ(o.passes.passes.size(), size_t(2));
@@ -38,7 +39,8 @@ TEST(options_parse_in_every_spelling) {
     CHECK(!parseArgs(std::vector<std::string>{bad}).has_value());
 }
 
-static int run(std::vector<std::string> args, const std::string& text, std::string* out = nullptr, std::string* err = nullptr) {
+static int run(std::vector<std::string> args, const std::string& text, std::string* out = nullptr,
+               std::string* err = nullptr) {
   Options o = parse(std::move(args));
   o.hasSourceText = true;
   o.sourceText = text;
@@ -54,7 +56,7 @@ TEST(exit_codes) {
   CHECK_EQ(run({"bad.v"}, "module m; real x endmodule\n"), 1);
   std::string out, err;
   Options none;
-  CHECK_EQ(runCompiler(none, out, err), 2);   // no input
+  CHECK_EQ(runCompiler(none, out, err), 2);  // no input
   Options missing = parse({"/no/such/file.va"});
   CHECK_EQ(runCompiler(missing, out, err), 1);
   CHECK(err.find("VA1001") != std::string::npos);
@@ -65,7 +67,7 @@ TEST(an_output_that_cannot_be_written_is_an_error) {
   std::string err;
   CHECK_EQ(run({"--emit=rtlil", "-o", "/no/such/directory/m.il", "m.v"}, kWire, nullptr, &err), 2);
   CHECK(err.find("cannot write") != std::string::npos);
-  if (std::filesystem::exists("/dev/full"))   // opens, and refuses what is written to it
+  if (std::filesystem::exists("/dev/full"))  // opens, and refuses what is written to it
     CHECK_EQ(run({"--emit=rtlil", "-o", "/dev/full", "m.v"}, kWire), 2);
 }
 
@@ -76,24 +78,26 @@ TEST(explain_and_help) {
   CHECK_EQ(runCompiler(parse({"--explain=VA0000"}), out, err), 2);
   out.clear();
   CHECK_EQ(runCompiler(parse({"--help"}), out, err), 0);
-  for (const DumpInfo& d : kDumps) CHECK(out.find(d.name) != std::string::npos);   // help is generated from the tables
+  for (const DumpInfo& d : kDumps) CHECK(out.find(d.name) != std::string::npos);  // help is generated from the tables
 }
 
 TEST(output_is_identical_for_any_thread_count) {
   std::string src = kPrelude;
   for (int i = 0; i < 40; ++i)
     src += "module m" + std::to_string(i) + "(a, b); inout a, b; electrical a, b; real unused" + std::to_string(i) +
-           ";\n analog I(a, b) <+ " + std::to_string(i + 1) + " * V(a, b) + exp(V(a) / " + std::to_string(i + 2) + ");\nendmodule\n";
+           ";\n analog I(a, b) <+ " + std::to_string(i + 1) + " * V(a, b) + exp(V(a) / " + std::to_string(i + 2) +
+           ");\nendmodule\n";
   std::string out1, err1, out8, err8;
   CHECK_EQ(run({"--dump=amir", "-j1", "many.va"}, src, &out1, &err1), 0);
   CHECK_EQ(run({"--dump=amir", "-j8", "many.va"}, src, &out8, &err8), 0);
   CHECK(out1 == out8);
-  CHECK(err1 == err8);   // 40 warnings, in the same order
+  CHECK(err1 == err8);  // 40 warnings, in the same order
   CHECK(!out1.empty() && err1.find("VA0315") != std::string::npos);
 }
 
 // ---- incremental session -------------------------------------------------------------------------
-static const std::string kTwoModules = std::string(kPrelude) +
+static const std::string kTwoModules =
+    std::string(kPrelude) +
     "module first(a, b); inout a, b; electrical a, b;\n analog I(a, b) <+ 1.0 * V(a, b);\nendmodule\n"
     "module second(a, b); inout a, b; electrical a, b;\n analog I(a, b) <+ 2.0 * V(a, b);\nendmodule\n";
 
@@ -111,7 +115,7 @@ TEST(session_matches_the_batch_compiler) {
   std::string batch;
   run({"--dump=amir", "unit.va"}, kTwoModules, &batch);
   CHECK_EQ(r.errors, 0u);
-  CHECK(r.output == batch);   // same functions, same result
+  CHECK(r.output == batch);  // same functions, same result
 }
 
 TEST(session_rebuilds_nothing_without_a_change) {
@@ -126,12 +130,12 @@ TEST(session_recompiles_only_the_edited_module) {
   BuildResult first = s.build({});
   CHECK_EQ(first.executed(QueryKind::ModuleAmir), 2u);
   std::string edited = kTwoModules;
-  edited.replace(edited.find("2.0"), 3, "5.0");   // an edit inside the body of `second`
+  edited.replace(edited.find("2.0"), 3, "5.0");  // an edit inside the body of `second`
   s.setSource("unit.va", edited);
   BuildResult r = s.build({});
   CHECK_EQ(r.errors, 0u);
-  CHECK_EQ(r.executed(QueryKind::ModuleAmir), 1u);   // `first` was shielded by early cut-off
-  CHECK_EQ(r.executed(QueryKind::Elaborate), 0u);    // the item tree did not change
+  CHECK_EQ(r.executed(QueryKind::ModuleAmir), 1u);  // `first` was shielded by early cut-off
+  CHECK_EQ(r.executed(QueryKind::Elaborate), 0u);   // the item tree did not change
   CHECK(r.output.find("const 5") != std::string::npos && r.output.find("const 2\n") == std::string::npos);
 }
 
@@ -182,15 +186,23 @@ TEST(session_agrees_with_the_batch_compiler_after_random_edits) {
       "parameter real g = 3.0 from (0:inf);\n analog begin\n  I(a, b) <+ g * V(a, b);\n end",
       "real x, y;\n analog begin x = V(a, b); if (x > 0) y = x; I(a, b) <+ ddt(x * y); end",
       "analog I(a, b) <+ transition(V(a, b) > 0 ? 1.0 : 0.0, 0, 1n);",
-      "analog I(a, b) <+ nosuch * V(a, b);",                  // an error
+      "analog I(a, b) <+ nosuch * V(a, b);",  // an error
       "analog V(a, b) <+ I(a, b) * 4.0 + white_noise(1.0, \"n\");",
       "integer k; analog begin for (k = 0; k < 3; k = k + 1) I(a, b) <+ k * V(a, b); end",
       "parameter integer n = 2.5;\n analog I(a, b) <+ n * V(a, b) / 0;",
-      "analog V(a) <+ Temp(b);",                              // another discipline's access function
+      "analog V(a) <+ Temp(b);",  // another discipline's access function
   };
-  static const char* const kBetween[] = {"", "\n\n", "// a comment\n", "`default_transition 1n\n", "`resetall\n", "(* note = 1 *) ", "nature Extra; units = \"x\"; access = E; abstol = 1; endnature\n"};
+  static const char* const kBetween[] = {"",
+                                         "\n\n",
+                                         "// a comment\n",
+                                         "`default_transition 1n\n",
+                                         "`resetall\n",
+                                         "(* note = 1 *) ",
+                                         "nature Extra; units = \"x\"; access = E; abstol = 1; endnature\n"};
   std::mt19937 rng(7);
-  auto pick = [&](size_t n) { return size_t(rng() % n); };
+  auto pick = [&](size_t n) {
+    return size_t(rng() % n);
+  };
   struct Mod {
     int name;
     size_t body, before;
@@ -201,7 +213,8 @@ TEST(session_agrees_with_the_batch_compiler_after_random_edits) {
   auto text = [&] {
     std::string s = kPrelude;
     for (const Mod& m : mods)
-      s += std::string(kBetween[m.before]) + "module m" + std::to_string(m.name) + "(a, b);\n inout a, b; electrical a, b;\n " + kBodies[m.body] + "\nendmodule\n";
+      s += std::string(kBetween[m.before]) + "module m" + std::to_string(m.name) +
+           "(a, b);\n inout a, b; electrical a, b;\n " + kBodies[m.body] + "\nendmodule\n";
     return s;
   };
   for (const char* dump : {"--dump=hir", "--dump=amir"}) {
@@ -217,7 +230,9 @@ TEST(session_agrees_with_the_batch_compiler_after_random_edits) {
       if (!c->diags.hasErrors()) CHECK_EQ(r.output, c->output);
       switch (size_t i = pick(mods.size()); pick(5)) {
         case 0: mods[i].before = pick(std::size(kBetween)); break;
-        case 1: mods.insert(mods.begin() + static_cast<std::ptrdiff_t>(i), {names++, pick(std::size(kBodies)), 0}); break;
+        case 1:
+          mods.insert(mods.begin() + static_cast<std::ptrdiff_t>(i), {names++, pick(std::size(kBodies)), 0});
+          break;
         case 2:
           if (mods.size() > 3) mods.erase(mods.begin() + static_cast<std::ptrdiff_t>(i));
           break;
@@ -226,7 +241,7 @@ TEST(session_agrees_with_the_batch_compiler_after_random_edits) {
       }
       s.setSource("unit.va", text());
     }
-    CHECK(analysed * 2 < modules);   // though a directive or a nature between them touches all that follow
+    CHECK(analysed * 2 < modules);  // though a directive or a nature between them touches all that follow
   }
 }
 
@@ -243,7 +258,9 @@ TEST(watching_an_input_rebuilds_the_output) {
     }
   } cleanup{dir};
   const std::string source = (dir / "unit.va").string(), library = (dir / "unit.a").string();
-  auto write = [&](const std::string& text) { std::ofstream(source) << text; };
+  auto write = [&](const std::string& text) {
+    std::ofstream(source) << text;
+  };
   auto read = [&] {
     std::ifstream in(library, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), {});
@@ -269,8 +286,9 @@ TEST(watching_an_input_rebuilds_the_output) {
   Watcher::Build broken = watcher.build();
   CHECK(!broken.compiled && broken.status == 1 && broken.front.errors == 1);
   // A rule only the whole design shows: the instance connects two incompatible widths.
-  write(std::string(kPrelude) + "module leaf(p); inout [0:1] p; electrical [0:1] p; analog I(p[0]) <+ V(p[0]); endmodule\n"
-                                "module top; electrical [0:2] n; leaf u(n); endmodule\n");
+  write(std::string(kPrelude) +
+        "module leaf(p); inout [0:1] p; electrical [0:1] p; analog I(p[0]) <+ V(p[0]); endmodule\n"
+        "module top; electrical [0:2] n; leaf u(n); endmodule\n");
   CHECK(watcher.refreshFromDisk());
   Watcher::Build design = watcher.build();
   CHECK(design.front.hierarchy && design.compiled && design.status == 1);

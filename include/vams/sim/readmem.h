@@ -13,8 +13,8 @@ namespace vams::sim {
 
 struct ReadmemItem {
   bool isAddress = false;
-  uint64_t address = 0;   // isAddress
-  LogicVec value;         // a data word, sized to the memory's word width
+  uint64_t address = 0;  // isAddress
+  LogicVec value;        // a data word, sized to the memory's word width
   uint32_t line = 1;
 };
 

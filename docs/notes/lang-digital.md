@@ -116,7 +116,8 @@ know nothing about it:
 | run-time pieces (AST-free, `vamssim`) | `include/vams/sim/scheduler.h` | header only | the four regions of a time slot; a client gives `beginSlot`, `execute`, `endOfSlot` |
 | | `include/vams/sim/net.h` | `src/sim/net.cpp` | strength ranges, wired logic, tri0/tri1/supply/trireg (4.6, 7.9-7.13) |
 | | `include/vams/sim/udp.h` | `src/sim/udp.cpp` | UDP tables: checking (8.1.6) and evaluation (8.6) |
-| | `include/vams/sim/fileio.h` | `src/sim/fileio.cpp` | descriptors and mcds, $fgetc/$fgets/$fread/$fseek..., the $fscanf/$sscanf engine (17.2) |
+| | `include/vams/sim/fileio.h` | `src/sim/fileio.cpp` | descriptors and mcds, $fgetc/$fgets/$fread/$fseek... (17.2) |
+| | `include/vams/sim/scan.h` | `src/sim/scan.cpp` | the $fscanf/$sscanf engine (17.2.4.3) |
 | | `include/vams/sim/readmem.h` | `src/sim/readmem.cpp` | $readmemb/$readmemh data files (17.2.8) |
 | | `include/vams/sim/logic_format.h` | `src/sim/logic_format.cpp` | $display formatting of four-state values (17.1.1) |
 | | `include/vams/sim/dist.h` | `src/sim/dist.cpp` | $random and the 17.9 distributions |

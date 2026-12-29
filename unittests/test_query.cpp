@@ -13,7 +13,9 @@ namespace {
 struct Counters {
   int length = 0, parity = 0, report = 0;
 };
-Counters& counters(void* ctx) { return *static_cast<Counters*>(ctx); }
+Counters& counters(void* ctx) {
+  return *static_cast<Counters*>(ctx);
+}
 
 // The toy graph borrows four kinds from queries.def; only the engine is under test.
 struct TextQ {
@@ -59,7 +61,7 @@ TEST(queries_are_memoised) {
   db.setInput<TextQ>(1, "abc");
   CHECK_EQ(db.get<ReportQ>(1), std::string("odd"));
   CHECK_EQ(db.get<ReportQ>(1), std::string("odd"));
-  CHECK_EQ(n.length + n.parity + n.report, 3);   // each ran exactly once
+  CHECK_EQ(n.length + n.parity + n.report, 3);  // each ran exactly once
 }
 
 TEST(a_changed_input_reruns_what_depends_on_it) {
@@ -79,11 +81,11 @@ TEST(early_cutoff_stops_the_cascade) {
   db.setContext(&n);
   db.setInput<TextQ>(1, "abc");
   db.get<ReportQ>(1);
-  db.setInput<TextQ>(1, "abcde");   // length 3 -> 5: parity unchanged
+  db.setInput<TextQ>(1, "abcde");  // length 3 -> 5: parity unchanged
   CHECK_EQ(db.get<ReportQ>(1), std::string("odd"));
   CHECK_EQ(n.length, 2);
-  CHECK_EQ(n.parity, 2);   // had to re-run to find out...
-  CHECK_EQ(n.report, 1);   // ...that nothing downstream needs to
+  CHECK_EQ(n.parity, 2);  // had to re-run to find out...
+  CHECK_EQ(n.report, 1);  // ...that nothing downstream needs to
   CHECK_EQ(db.stats().reused[static_cast<size_t>(QueryKind::Elaborate)], 1u);
 }
 
@@ -109,7 +111,7 @@ TEST(keys_are_independent) {
   db.get<ReportQ>(1);
   db.get<ReportQ>(2);
   db.setInput<TextQ>(2, "xyz");
-  db.get<ReportQ>(1);   // key 1 does not depend on input 2
+  db.get<ReportQ>(1);  // key 1 does not depend on input 2
   CHECK_EQ(n.report, 2);
   CHECK_EQ(db.get<ReportQ>(2), std::string("odd"));
   CHECK_EQ(n.report, 3);

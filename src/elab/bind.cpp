@@ -17,6 +17,7 @@
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
 #include "vams/sim/dist.h"
+#include "vams/sim/format.h"
 #include "vams/sim/logic_format.h"
 
 namespace vams::elab {
@@ -1231,7 +1232,7 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
   }
 }
 
-std::string Elaborator::unescape(std::string_view literal) const { return unescapeVerilogString(literal); }
+std::string Elaborator::unescape(std::string_view literal) const { return unescapeString(literal); }
 
 // ---- constant expressions ----------------------------------------------------------------------------------
 bool Elaborator::constValue(uint32_t scope, uint32_t node, Value& out, bool quietly, bool* isSigned, bool* isString, uint32_t ctxWidth) {

@@ -24,19 +24,20 @@
 // A thread keeps its own lists; what it frees goes to them, whoever made it.
 namespace {
 
-constexpr size_t kRange = size_t(16) << 30, kChunk = size_t(1) << 16, kUnit = 16, kClasses = 65;   // blocks of up to 1024 bytes
+// blocks of up to 1024 bytes
+constexpr size_t kRange = size_t(16) << 30, kChunk = size_t(1) << 16, kUnit = 16, kClasses = 65;
 
 struct Free {
   Free* next;
 };
 struct Lists {
   Free* free[kClasses];
-  char *at[kClasses], *end[kClasses];   // the chunk each size is cut from
+  char *at[kClasses], *end[kClasses];  // the chunk each size is cut from
 };
 thread_local Lists lists;
-std::atomic<char*> base{nullptr};       // null: not asked for yet; (char*)-1: refused
+std::atomic<char*> base{nullptr};  // null: not asked for yet; (char*)-1: refused
 std::atomic<size_t> used{0};
-uint8_t classOf[kRange / kChunk];       // per chunk
+uint8_t classOf[kRange / kChunk];  // per chunk
 
 char* range() {
   char* b = base.load(std::memory_order_acquire);
@@ -75,12 +76,16 @@ void* large(size_t n) {
 // find their way into everything that links it.
 extern "C" {
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-void* vams_dig_new(size_t n) { return large(n); }
-void vams_dig_delete(void* p) noexcept { std::free(p); }
+void* vams_dig_new(size_t n) {
+  return large(n);
+}
+void vams_dig_delete(void* p) noexcept {
+  std::free(p);
+}
 #else
 void* vams_dig_new(size_t n) {
   const size_t c = (n + kUnit - 1) / kUnit;
-  if (c - 1 >= kClasses - 1) return large(n);   // also 0
+  if (c - 1 >= kClasses - 1) return large(n);  // also 0
   Lists& l = lists;
   if (Free* f = l.free[c]) {
     l.free[c] = f->next;
@@ -94,7 +99,7 @@ void* vams_dig_new(size_t n) {
 }
 void vams_dig_delete(void* p) noexcept {
   const size_t at = static_cast<size_t>(static_cast<char*>(p) - base.load(std::memory_order_relaxed));
-  if (at >= kRange) return std::free(p);   // also null, and before there is a range
+  if (at >= kRange) return std::free(p);  // also null, and before there is a range
   Lists& l = lists;
   const size_t c = classOf[at / kChunk];
   auto* f = static_cast<Free*>(p);
@@ -133,7 +138,9 @@ int runThroughLibrary(const ProgramKernel& k, const std::string& spec) {
   for (uint32_t i = 0; i < *count; ++i) {
     const vams_model* m = models[i];
     if (top != m->name) continue;
-    if (!vams_contract_compatible(m)) return fail(std::string("the library's model `") + m->name + "` has another contract version; this program expects " + VAMS_CONTRACT_VERSION);
+    if (!vams_contract_compatible(m))
+      return fail(std::string("the library's model `") + m->name +
+                  "` has another contract version; this program expects " + VAMS_CONTRACT_VERSION);
     const vams_digital* d = m->digital;
     if (!d) return fail(std::string("the library's model `") + m->name + "` is not a digital model");
     void* inst = d->create(d);
@@ -143,7 +150,7 @@ int runThroughLibrary(const ProgramKernel& k, const std::string& spec) {
     std::fputs(d->transcript(inst), stdout);
     std::fflush(stdout);
     std::string err = k.info.prefix + d->diagnostics(inst);
-    d->destroy(inst);   // flushes the files
+    d->destroy(inst);  // flushes the files
     std::fputs(err.c_str(), stderr);
     std::fflush(stderr);
     return status;
@@ -166,10 +173,15 @@ int runProgram(const vd_program* program, int argc, char** argv) {
   }
   std::string device;
   for (int i = 1; i < argc; ++i)
-    if (argv[i][0] == '+') k->plusargs.push_back(argv[i] + 1);
-    else if (std::strncmp(argv[i], "--device=", 9) == 0) device = argv[i] + 9;
+    if (argv[i][0] == '+')
+      k->plusargs.push_back(argv[i] + 1);
+    else if (std::strncmp(argv[i], "--device=", 9) == 0)
+      device = argv[i] + 9;
     else if (std::strncmp(argv[i], "--vpi", 5) == 0) {
-      std::fprintf(stderr, "%s: %s: this program takes no VPI application: compile it with --vpi=<lib.so> or --vpi-access=full\n", argv[0], argv[i]);
+      std::fprintf(
+          stderr,
+          "%s: %s: this program takes no VPI application: compile it with --vpi=<lib.so> or --vpi-access=full\n",
+          argv[0], argv[i]);
       return 2;
     }
   if (!device.empty()) {
@@ -190,7 +202,7 @@ int runProgram(const vd_program* program, int argc, char** argv) {
   };
   k->onStuck = show;
   int status = k->run();
-  while (k->reset.requested) {   // $reset (IEEE 1364-2005 Annex C.7): the design again from time 0
+  while (k->reset.requested) {  // $reset (IEEE 1364-2005 Annex C.7): the design again from time 0
     ProgramKernel* next = makeKernel(program);
     next->plusargs = k->plusargs;
     next->out = std::move(k->out);
@@ -207,7 +219,7 @@ int runProgram(const vd_program* program, int argc, char** argv) {
   show();
 #if defined(__SANITIZE_ADDRESS__)
   delete k;
-#endif   // else its tables go with the program
+#endif  // else its tables go with the program
   return status;
 }
 }  // namespace
@@ -222,11 +234,14 @@ int vams_dig_main(const vd_program* program, int argc, char** argv) {
   pthread_attr_t attr;
   pthread_t thread;
   bool ok = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
-            pthread_create(&thread, &attr, [](void* p) -> void* {
-              auto& j = *static_cast<MainJob*>(p);
-              j.status = runProgram(j.program, j.argc, j.argv);
-              return nullptr;
-            }, &job) == 0;
+            pthread_create(
+                &thread, &attr,
+                [](void* p) -> void* {
+                  auto& j = *static_cast<MainJob*>(p);
+                  j.status = runProgram(j.program, j.argc, j.argv);
+                  return nullptr;
+                },
+                &job) == 0;
   pthread_attr_destroy(&attr);
   if (!ok) return runProgram(program, argc, argv);
   pthread_join(thread, nullptr);

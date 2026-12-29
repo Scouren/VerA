@@ -34,7 +34,11 @@ class Scheduler {
  public:
   void schedule(uint64_t time, Event ev, Region r = Region::Active) {
     Slot& s = queue_[time];
-    (r == Region::Active ? s.active : r == Region::Inactive ? s.inactive : r == Region::Nba ? s.nba : s.postponed).push_back(std::move(ev));
+    (r == Region::Active     ? s.active
+     : r == Region::Inactive ? s.inactive
+     : r == Region::Nba      ? s.nba
+                             : s.postponed)
+        .push_back(std::move(ev));
   }
   uint64_t now() const { return now_; }
   bool empty() const { return queue_.empty(); }

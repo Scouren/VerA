@@ -97,13 +97,27 @@ double erlangReal(int32_t& seed, int32_t k, double mean) {
 
 // The real-valued forms (Verilog-AMS 9.13.2, Table 9-26): the listing's doubles before
 // they are rounded to an integer.
-double uniformR(int32_t& seed, double start, double end) { return uniformReal(seed, start, end); }
-double normalR(int32_t& seed, double mean, double deviation) { return normalReal(seed, mean, deviation); }
-double exponentialR(int32_t& seed, double mean) { return exponentialReal(seed, mean); }
-double poissonR(int32_t& seed, double mean) { return poissonReal(seed, mean); }
-double chiSquareR(int32_t& seed, int32_t degrees) { return chiSquareReal(seed, degrees); }
-double tR(int32_t& seed, int32_t degrees) { return tReal(seed, degrees); }
-double erlangR(int32_t& seed, int32_t k, double mean) { return erlangReal(seed, k, mean); }
+double uniformR(int32_t& seed, double start, double end) {
+  return uniformReal(seed, start, end);
+}
+double normalR(int32_t& seed, double mean, double deviation) {
+  return normalReal(seed, mean, deviation);
+}
+double exponentialR(int32_t& seed, double mean) {
+  return exponentialReal(seed, mean);
+}
+double poissonR(int32_t& seed, double mean) {
+  return poissonReal(seed, mean);
+}
+double chiSquareR(int32_t& seed, int32_t degrees) {
+  return chiSquareReal(seed, degrees);
+}
+double tR(int32_t& seed, int32_t degrees) {
+  return tReal(seed, degrees);
+}
+double erlangR(int32_t& seed, int32_t k, double mean) {
+  return erlangReal(seed, k, mean);
+}
 
 int32_t uniform(int32_t& seed, int32_t start, int32_t end) {
   double r;
@@ -129,9 +143,13 @@ int32_t uniform(int32_t& seed, int32_t start, int32_t end) {
   return static_cast<int32_t>(i);
 }
 
-int32_t random(int32_t& seed) { return uniform(seed, kMin, kMax); }
+int32_t random(int32_t& seed) {
+  return uniform(seed, kMin, kMax);
+}
 
-int32_t normal(int32_t& seed, int32_t mean, int32_t deviation) { return roundHalfAway(normalReal(seed, mean, deviation)); }
+int32_t normal(int32_t& seed, int32_t mean, int32_t deviation) {
+  return roundHalfAway(normalReal(seed, mean, deviation));
+}
 
 int32_t exponential(int32_t& seed, int32_t mean, bool& ok) {
   ok = mean > 0;

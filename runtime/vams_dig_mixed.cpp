@@ -23,7 +23,10 @@ class ProgramHalf final : public KernelHalf {
  public:
   ProgramHalf(Session& s, std::string* out) : k_(makeKernel(s.program)) {
     if (!k_) return;
-    k_->fio.toStdout = [out](std::string_view text) { sim::toTranscript(*out, text); };   // the runner's transcript, in order
+    // the runner's transcript, in order
+    k_->fio.toStdout = [out](std::string_view text) {
+      sim::toTranscript(*out, text);
+    };
     k_->diagList = &s.list;
     k_->reportElaboration();
     k_->start();
@@ -41,7 +44,9 @@ class ProgramHalf final : public KernelHalf {
 using namespace vams::dig;
 
 extern "C" {
-void* vd_mixed_session_new(const void* program) { return new Session{static_cast<const vd_program*>(program), {}}; }
+void* vd_mixed_session_new(const void* program) {
+  return new Session{static_cast<const vd_program*>(program), {}};
+}
 // The links between the two halves (a vams::MixedLinks), as the compiler planned them.
 int vd_mixed_links(void* session, void* links) {
   std::unique_ptr<ProgramKernel> k(makeKernel(static_cast<Session*>(session)->program));

@@ -8,7 +8,9 @@ bool EvcdWriter::open(const std::string& path) {
   return DumpFile::open(path);
 }
 
-void EvcdWriter::scope(std::string_view path) { put("$scope module " + std::string(path) + " $end\n"); }
+void EvcdWriter::scope(std::string_view path) {
+  put("$scope module " + std::string(path) + " $end\n");
+}
 
 uint32_t EvcdWriter::port(std::string_view name, std::string_view sizeText) {
   uint32_t id = static_cast<uint32_t>(ports_.size());

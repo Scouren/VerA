@@ -1,8 +1,8 @@
 # instructions per OSDI iterate, written by `vamsc-bench --write-baseline tests/bench` (tools/vamsc-bench/gate.h)
 osdi/bjt/dc 1024
 osdi/bjt/tran 1118
-osdi/compact/dc 1729
-osdi/compact/tran 2124
+osdi/compact/dc 1728
+osdi/compact/tran 2123
 osdi/coupled/dc 4193
 osdi/coupled/tran 4499
 osdi/mos1/dc 1224
@@ -11,5 +11,5 @@ osdi/mos10/dc 3157
 osdi/mos10/tran 3536
 osdi/mosp60/dc 8194
 osdi/mosp60/tran 9314
-osdi/ops/dc 1404
-osdi/ops/tran 1829
+osdi/ops/dc 1391
+osdi/ops/tran 1816

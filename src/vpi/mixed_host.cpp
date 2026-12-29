@@ -1,7 +1,7 @@
 // The VPI of a mixed-signal run (analog_host.h, makeMixedHost): one host over the two
 // halves of a split design. The analog half is the analog host (analog_host.cpp), made
 // here and fed by the mixed runner through RunObserver; the digital half is the digital
-// simulator's host (src/run/digital_vpi.cpp), which attaches itself when the runner
+// simulator's host (src/run/digital_vpi.h), which attaches itself when the runner
 // builds a digital half for an analysis (Vpi::attach -> adopt) and goes with it (drop).
 //
 // Every handle records the half that made it (Obj::owner, from Vpi::maker): a call on a
@@ -17,11 +17,14 @@
 namespace vams::vpi {
 namespace {
 
-bool analogReason(int32_t r) { return r >= acbInitialStep && r <= acbAcceptedPoint; }
+bool analogReason(int32_t r) {
+  return r >= acbInitialStep && r <= acbAcceptedPoint;
+}
 
 class MixedHost final : public Host, public RunObserver {
  public:
-  MixedHost(std::unique_ptr<RunObserver> analog) : analogObs_(std::move(analog)), analog_(dynamic_cast<Host*>(analogObs_.get())) {
+  MixedHost(std::unique_ptr<RunObserver> analog)
+      : analogObs_(std::move(analog)), analog_(dynamic_cast<Host*>(analogObs_.get())) {
     Vpi::get().setComposite(this);
     Vpi::get().maker = analog_;
   }
@@ -42,12 +45,14 @@ class MixedHost final : public Host, public RunObserver {
   }
 
   // ---- RunObserver: the analog half's events ----
-  void begin(const std::string& module, std::span<const DeviceUnknown> unknowns, AnalysisKind analysis, std::vector<double>& times) override {
+  void begin(const std::string& module, std::span<const DeviceUnknown> unknowns, AnalysisKind analysis,
+             std::vector<double>& times) override {
     As a(this, analog_);
     analogObs_->begin(module, unknowns, analysis, times);
-    Vpi::get().attach(this);   // the analog host attached itself: the composite stays the host
+    Vpi::get().attach(this);  // the analog host attached itself: the composite stays the host
   }
-  void accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep, const std::vector<double>& x) override {
+  void accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep,
+                const std::vector<double>& x) override {
     As a(this, analog_);
     analogObs_->accepted(time, dt, analysis, initialStep, finalStep, x);
   }
@@ -88,7 +93,7 @@ class MixedHost final : public Host, public RunObserver {
         As a(this, of(scope));
         if (Obj* r = of(scope)->handleByName(name, scope); r || of(scope) == analog_) return digitalScope(r);
       }
-      Obj* twin = scopeTwin(scope);   // what only the analog half has: a named block, a branch
+      Obj* twin = scopeTwin(scope);  // what only the analog half has: a named block, a branch
       if (!twin) return nullptr;
       Vpi::get().clearError();
       As a(this, analog_);
@@ -132,7 +137,8 @@ class MixedHost final : public Host, public RunObserver {
         return analog_->iterate(type, twin, out);
       }
       if (type == vpiInternalScope || type == vpiNamedBegin)
-        if (Obj* twin = scopeTwin(ref)) {   // the scopes of both halves: the named blocks of the analog ones after the digital half's
+        if (Obj* twin = scopeTwin(
+                ref)) {  // the scopes of both halves: the named blocks of the analog ones after the digital half's
           {
             As a(this, digital_);
             if (!digital_->iterate(type, ref, out)) return false;
@@ -166,7 +172,9 @@ class MixedHost final : public Host, public RunObserver {
       ok = true;
       for (Obj* o : more) {
         std::string n;
-        if (type == vpiModule && analog_->getStr(vpiFullName, o, n) && std::find(names.begin(), names.end(), n) != names.end()) continue;
+        if (type == vpiModule && analog_->getStr(vpiFullName, o, n) &&
+            std::find(names.begin(), names.end(), n) != names.end())
+          continue;
         out.push_back(o);
       }
     }
@@ -186,7 +194,7 @@ class MixedHost final : public Host, public RunObserver {
     return h->getStr(prop, o, out);
   }
   double getReal(int32_t prop, Obj* o) override {
-    Host* h = o ? of(o) : analog_;   // vpiStartTime ... of the analysis
+    Host* h = o ? of(o) : analog_;  // vpiStartTime ... of the analysis
     As a(this, h);
     return h->getReal(prop, o);
   }
@@ -232,14 +240,14 @@ class MixedHost final : public Host, public RunObserver {
     As a(this, h);
     return h->addCallback(cb);
   }
-  void removeCallback(Callback& cb) override {
+  bool removeCallback(Callback& cb) override {
     Obj* o = cb.data.obj ? Vpi::get().obj(cb.data.obj) : nullptr;
     Host* h = analogReason(cb.data.reason) ? analog_ : o ? of(o) : first();
     As a(this, h);
-    h->removeCallback(cb);
+    return h->removeCallback(cb);
   }
   int32_t control(int32_t op, va_list ap) override {
-    if (op == vpiFinish || op == vpiStop) {   // both halves end
+    if (op == vpiFinish || op == vpiStop) {  // both halves end
       int32_t r = 0;
       for (Host* h : {digital_, analog_}) {
         if (!h) continue;
@@ -273,9 +281,7 @@ class MixedHost final : public Host, public RunObserver {
   };
   // A module of the digital half asked for what only the analog half holds (its branches,
   // nodes): the analog half's module of the same name.
-  Obj* analogTwin(Obj* ref, int32_t type) {
-    return type == vpiBranch || type == vpiNode ? scopeTwin(ref) : nullptr;
-  }
+  Obj* analogTwin(Obj* ref, int32_t type) { return type == vpiBranch || type == vpiNode ? scopeTwin(ref) : nullptr; }
   // The analog half's object for a module or generate block of the digital half.
   Obj* scopeTwin(Obj* ref) {
     if (!digital_ || ref->owner != digital_ || (ref->type != vpiModule && ref->type != vpiGenScope)) return nullptr;
@@ -303,7 +309,9 @@ class MixedHost final : public Host, public RunObserver {
     return twin && twin->type == o->type ? twin : o;
   }
   Obj* variableTwin(Obj* o) {
-    if (!digital_ || !o || o->owner == analog_ || (o->type != vpiRealVar && o->type != vpiIntegerVar && o->type != vpiStringVar && o->type != vpiVarSelect)) return nullptr;
+    if (!digital_ || !o || o->owner == analog_ ||
+        (o->type != vpiRealVar && o->type != vpiIntegerVar && o->type != vpiStringVar && o->type != vpiVarSelect))
+      return nullptr;
     auto [it, fresh] = twins_.try_emplace(o, nullptr);
     if (!fresh) return it->second;
     std::string name;

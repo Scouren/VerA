@@ -23,13 +23,21 @@ enum class Sys : uint32_t {
 struct SysInfo {
   std::string_view name;
   bool isFunction;
-  uint32_t width;       // a function's result width (0: that of its argument)
-  uint8_t flags;        // EF_Signed, EF_Real (elab/design.h)
+  uint32_t width;  // a function's result width (0: that of its argument)
+  uint8_t flags;   // EF_Signed, EF_Real (elab/design.h)
 };
 extern const SysInfo kSysTable[];
 extern const size_t kNumSys;
 
-uint32_t sysTaskId(std::string_view name);   // kNone32 if not a system task
-uint32_t sysFuncId(std::string_view name);   // kNone32 if not a system function
+uint32_t sysTaskId(std::string_view name);  // kNone32 if not a system task
+uint32_t sysFuncId(std::string_view name);  // kNone32 if not a system function
+// Whether every call of the system function does something: reads a file, draws a number, writes an argument.
+constexpr bool actsOnCall(uint32_t function) {
+  auto among = [&](Sys first, Sys last) {
+    return function >= static_cast<uint32_t>(first) && function <= static_cast<uint32_t>(last);
+  };
+  return among(Sys::Fopen, Sys::Ferror) || among(Sys::Random, Sys::DistErlang) || among(Sys::QInitialize, Sys::QExam) ||
+         among(Sys::ValuePlusargs, Sys::ValuePlusargs);
+}
 
 }  // namespace vams::elab

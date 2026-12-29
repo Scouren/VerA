@@ -33,17 +33,37 @@ class UdpTable {
   Bit evalSeq(std::span<const Bit> in, Bit state, int changed, Bit from) const;
 
  private:
-  struct Row {
-    std::vector<uint8_t> level;  // per input: mask of 0 (1), 1 (2), x (4)
+  struct Row {                   // one entry as it is written
+    std::vector<uint8_t> level;  // per input: mask of 0 (1), 1 (2), x (4); 0 at the input with the edge
     int edgeAt = -1;             // the input with the edge, or -1
     uint16_t edge = 0;           // the transitions it covers: bit from*3+to (0, 1, x = 0, 1, 2)
     uint8_t state = 7;           // sequential: mask of the current state
     char out = 'x';              // '0' '1' 'x', or '-' (no change)
+    uint32_t number = 0;
   };
-  bool matches(const Row& r, std::span<const Bit> in, Bit state) const;
+  struct Conflict {
+    uint32_t a = UINT32_MAX, b = 0;  // the numbers of the two entries; a = UINT32_MAX: none
+    char outA = 0, outB = 0;
+  };
+  // The entries without an edge, or those with an edge on one input. For each value of each input, each
+  // current state and each transition there is the set of the entries that take it, one bit an entry: those
+  // that match a change are the intersection of a few sets, 64 entries at a time.
+  struct Group {
+    size_t words = 0;            // of a set
+    std::vector<uint64_t> sets;  // [input * 3 + value], then the kStates states, then the kTransitions
+    std::vector<char> out;       // of each entry
+    const uint64_t* set(size_t i) const { return sets.data() + i * words; }
+    void fill(std::span<const Row* const> rows, uint32_t inputs);
+    Conflict conflict(std::span<const Row* const> rows) const;
+  };
+  static constexpr size_t kStates = 3, kTransitions = 9;
+  static Conflict firstConflict(std::span<const Row* const> rows, uint32_t inputs);
+
+  std::string parse(const std::string& text, Row& row) const;
+  char find(const Group& group, std::span<const Bit> in, Bit state, int changed, int transition) const;
   uint32_t inputs_ = 0;
   bool sequential_ = false;
-  std::vector<Row> rows_;
+  std::vector<Group> groups_;  // 0: level entries; k + 1: an edge on input k
 };
 
 }  // namespace vams::sim

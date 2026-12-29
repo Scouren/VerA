@@ -20,14 +20,16 @@
 namespace vams {
 
 struct VpiProgram {
-  std::vector<std::string> args;           // Options::args
-  std::vector<std::string> applications;   // the ones it was compiled with, unless it is given others
-  uint64_t hash = 0;               // dig::hashTables of a digital design
+  std::vector<std::string> args;          // Options::args
+  std::vector<std::string> applications;  // the ones it was compiled with, unless it is given others
+  uint64_t hash = 0;                      // dig::hashTables of a digital design
   std::string write(const FileTable& files) const;
   void read(const char* blob, FileTable& files);
 };
 // The program's whole run. `run`: runDigital or runInputs, with the options that --run would have.
-int runVpiProgram(const char* blob, int argc, char** argv, const std::function<int(const Options&, const VpiProgram&, std::string& out, std::string& err, bool terminal)>& run);
+int runVpiProgram(const char* blob, int argc, char** argv,
+                  const std::function<int(const Options&, const VpiProgram&, std::string& out, std::string& err,
+                                          bool terminal)>& run);
 
 }  // namespace vams
 

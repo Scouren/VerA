@@ -10,14 +10,19 @@ void Sim::markConnectModules() {
   for (uint32_t s = 0; s < scopes.size(); ++s) connectScope[s] = inConnectModule(s) ? 1 : 0;
   segregateReceivers();
   // A receiver that now reads the connect module's port keeps its port connection.
-  std::erase_if(inputCandidates, [&](const PortCandidate& pc) { return std::ranges::contains(segregatedAssigns, pc.assign); });
-  bindDriverAccess();   // here too: a compiled program writes the variables it watches through the kernel
+  std::erase_if(inputCandidates,
+                [&](const PortCandidate& pc) { return std::ranges::contains(segregatedAssigns, pc.assign); });
+  bindDriverAccess();  // here too: a compiled program writes the variables it watches through the kernel
 }
 
 uint32_t Sim::driverUpdateItem(uint32_t scope, uint32_t item) {
   uint32_t sig = unwrap(ast.lhs(NodeId(item)));
   if (!inConnectModule(scope)) {
-    err(DiagId::DigNotAllowed, item).arg("`driver_update`").arg("outside a connect module: the driver access functions and `driver_update` belong to connect modules (LRM 9.22)");
+    err(DiagId::DigNotAllowed, item)
+        .arg("`driver_update`")
+        .arg(
+            "outside a connect module: the driver access functions and `driver_update` belong to connect modules (LRM "
+            "9.22)");
     return kNone32;
   }
   uint32_t obj = kNone32;
@@ -26,7 +31,9 @@ uint32_t Sim::driverUpdateItem(uint32_t scope, uint32_t item) {
     if (ent.kind == elab::Entity::Object) obj = ent.id;
   }
   if (obj == kNone32 || objects[obj].kind != ObjKind::Net || objects[obj].count > 1) {
-    err(DiagId::DigNotAllowed, sig ? sig : item).arg("this operand of `driver_update`").arg("here: it names a signal, a net of the connect module (LRM 9.22.5)");
+    err(DiagId::DigNotAllowed, sig ? sig : item)
+        .arg("this operand of `driver_update`")
+        .arg("here: it names a signal, a net of the connect module (LRM 9.22.5)");
     return kNone32;
   }
   uint32_t m = scope;

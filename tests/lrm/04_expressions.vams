@@ -492,3 +492,26 @@ analog begin x[0] = 1; V(p) <+ f(1.0) + x[0]; end endmodule
 // LRM 9.15: $simparam returns a real, its default too: no division of integers.
 module m(p); inout p; electrical p; parameter real q = $simparam("no_such_parameter", 1) / 2; real r;
 analog begin r = $simparam("no_such_parameter", 1) / 2; `C("parameter", q, 0.5, 0) `C("analog", r, 0.5, 0) V(p) <+ 0.0; end endmodule
+
+//= inout_assigned_on_some_paths ok -x verilog-a
+//! solve
+// LRM 4.7.2.4: an argument that this execution of the function did not assign is left untouched: not even rounded.
+module m(p); inout p; electrical p; real x, r; integer i, n;
+analog function real maybe; input c; inout k; real c; integer k;
+  begin if (c > 0) k = 5; maybe = k; end endfunction
+analog function real early; input c; inout k; real c; integer k;
+  begin early = 1; if (c > 0) return 2; k = k + 1; end endfunction
+analog function real looped; input c; inout k; real c; integer k, j;
+  begin for (j = 0; j < c; j = j + 1) k = k + 1; looped = k; end endfunction
+analog function real either; input c; inout k; real c; integer k;
+  begin if (c > 0) k = 1; else k = 2; either = k; end endfunction
+analog function real same; input c; inout k; real c; integer k;
+  begin if (c > 0) k = 2; same = 0; end endfunction
+analog begin
+  x = 1.7; r = maybe(0.0, x); `C("not taken", x, 1.7, 0) `C("read inside", r, 2, 0) r = maybe(1.0, x); `C("taken", x, 5, 0)
+  x = 1.7; r = early(1.0, x); `C("returned before", x, 1.7, 0) r = early(0.0, x); `C("went on", x, 3, 0)
+  x = 1.7; r = looped(0.0, x); `C("no turn", x, 1.7, 0) r = looped(3.0, x); `C("three turns", x, 5, 0)
+  x = 1.7; r = either(0.0, x); `C("both arms", x, 2, 0) x = 1.7; r = same(1.0, x); `C("the value it had", x, 2, 0)
+  x = 1.7; n = V(p) > 1; r = maybe(n, x); `C("changing condition", x, 1.7, 0)
+  x = 0.25; for (i = 0; i < 3; i = i + 1) r = maybe(i - 1, x); `C("in a loop", x, 5, 0)
+  V(p) <+ 0.0; end endmodule

@@ -6,6 +6,7 @@
 // That is what makes modules the unit of incremental and parallel compilation.
 #pragma once
 #include <algorithm>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <unordered_map>
@@ -168,6 +169,8 @@ struct HFunction {
   struct Arg {
     uint32_t var;
     PortDir dir;
+    // An inout argument that only some paths of the body assign: the variable that is 1 once one has (LRM 4.7.2.4).
+    uint32_t assigned = kNone32;
   };
   std::vector<Arg> args;               // in declaration order
   uint32_t firstVar = 0, numVars = 0;  // its entries of HModule::vars
@@ -289,6 +292,9 @@ struct HModule {
   Type type(HExprId e) const { return exprs.at<EType>(e.v); }
   uint32_t a(HExprId e) const { return exprs.at<EA>(e.v); }
   uint32_t b(HExprId e) const { return exprs.at<EB>(e.v); }
+  // Calls `f` with every variable that evaluating `e` assigns: `output` and `inout` arguments of analog functions, what
+  // system functions fill ($fgets, $sscanf, ...) and the seeds of random functions.
+  void eachOutput(HExprId e, const std::function<void(uint32_t)>& f) const;
   // The shape of an integer expression (IEEE 1364-2005 5.4.1, 5.5.1): its width in bits, 1 for a
   // comparison and a logical operation, | kSignedShape. It sizes a display field, a
   // concatenation, and in sema the operations on it.

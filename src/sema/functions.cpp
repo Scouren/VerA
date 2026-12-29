@@ -62,6 +62,11 @@ void Analyzer::functionDecl(NodeId n) {
       body = blockOf({setFlag(left, 0, n).v, body.v}, n);
     }
     m_.functions[fi].body = body;
+    for (HFunction::Arg& arg : m_.functions[fi].args) {
+      if (arg.dir != PortDir::Inout || assignedBy(body, arg.var) != Assigned::Sometimes) continue;
+      arg.assigned = hiddenVar(Type::Integer, n, fi);
+      flagAssignments(body, arg.var, arg.assigned);
+    }
   }
   jumps_ = std::move(outer);
   m_.functions[fi].numVars = static_cast<uint32_t>(m_.vars.size()) - firstVar;
@@ -125,6 +130,62 @@ void Analyzer::functionItem(NodeId n, uint32_t fi, size_t mark) {
       break;
     default: unimplemented(n); break;
   }
+}
+
+bool Analyzer::outputs(HExprId e, uint32_t var) const {
+  bool found = false;
+  m_.eachOutput(e, [&](uint32_t v) { found = found || v == var; });
+  return found;
+}
+
+// Whether running `s` assigns `var`.
+Analyzer::Assigned Analyzer::assignedBy(HStmtId s, uint32_t var) const {
+  const uint32_t a = m_.stmts.at<HModule::SA>(s.v), b = m_.stmts.at<HModule::SB>(s.v),
+                 c = m_.stmts.at<HModule::SC>(s.v);
+  switch (m_.stmts.at<HModule::SKind>(s.v)) {
+    case HStmtKind::Block: {
+      Assigned most = Assigned::Never;
+      for (uint32_t i = 0; i < m_.extra[a]; ++i) most = std::max(most, assignedBy(HStmtId(m_.extra[a + 1 + i]), var));
+      return most;
+    }
+    case HStmtKind::Assign: return a == var || outputs(HExprId(b), var) ? Assigned::Always : Assigned::Never;
+    case HStmtKind::AssignIndex:
+      return outputs(HExprId(b), var) || outputs(HExprId(c), var) ? Assigned::Always : Assigned::Never;
+    case HStmtKind::If: {
+      if (outputs(HExprId(a), var)) return Assigned::Always;
+      const Assigned then = assignedBy(HStmtId(b), var);
+      const Assigned other = c != kNone32 ? assignedBy(HStmtId(c), var) : Assigned::Never;
+      return then == other ? then : Assigned::Sometimes;
+    }
+    case HStmtKind::While:
+      if (outputs(HExprId(a), var)) return Assigned::Always;
+      return std::min(assignedBy(HStmtId(b), var), Assigned::Sometimes);
+    default: return Assigned::Never;
+  }
+}
+
+// Sets `flag` after every statement of `s` that assigns `var`.
+void Analyzer::flagAssignments(HStmtId s, uint32_t var, uint32_t flag) {
+  const uint32_t a = m_.stmts.at<HModule::SA>(s.v), b = m_.stmts.at<HModule::SB>(s.v),
+                 c = m_.stmts.at<HModule::SC>(s.v);
+  const HStmtKind kind = m_.stmts.at<HModule::SKind>(s.v);
+  if (kind == HStmtKind::Block) {
+    for (uint32_t i = 0; i < m_.extra[a]; ++i) flagAssignments(HStmtId(m_.extra[a + 1 + i]), var, flag);
+    return;
+  }
+  if ((kind == HStmtKind::If || kind == HStmtKind::While) && !outputs(HExprId(a), var)) {
+    flagAssignments(HStmtId(b), var, flag);
+    if (kind == HStmtKind::If && c != kNone32) flagAssignments(HStmtId(c), var, flag);
+    return;
+  }
+  if (assignedBy(s, var) == Assigned::Never) return;
+  // The statement becomes a block of itself and the flag.
+  const NodeId n(m_.stmts.at<HModule::SNode>(s.v));
+  const HStmtId moved = addStmt(kind, a, b, c, n);
+  const uint32_t both = listOf(std::array{moved.v, addStmt(HStmtKind::Assign, flag, intImm(1, n).v, 0, n).v});
+  m_.stmts.at<HModule::SKind>(s.v) = HStmtKind::Block;
+  m_.stmts.at<HModule::SA>(s.v) = both;
+  m_.stmts.at<HModule::SB>(s.v) = m_.stmts.at<HModule::SC>(s.v) = 0;
 }
 
 // LRM 4.7.1: a function has at least one input, and every formal is declared with a type.

@@ -368,6 +368,10 @@ class Analyzer {
   void formals(NodeId decl, uint32_t fi, size_t mark);
   void functionItem(NodeId n, uint32_t fi, size_t mark);
   void checkFormals(uint32_t fi);
+  enum class Assigned : uint8_t { Never, Sometimes, Always };
+  bool outputs(HExprId e, uint32_t var) const;
+  Assigned assignedBy(HStmtId s, uint32_t var) const;
+  void flagAssignments(HStmtId s, uint32_t var, uint32_t flag);
   bool isVariable(HExprId e, const char* rule, const HFunction& f);
   HExprId scalarActual(NodeId an, const HVar& formal, bool input, const std::string& what, const HFunction& f, Ctx& c);
   HExprId userCall(NodeId n, uint32_t fi, Ctx& c);

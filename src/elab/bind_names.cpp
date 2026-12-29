@@ -14,6 +14,7 @@ bool Elaborator::integralIndex(uint32_t index, std::string_view name) {
   if (exprs[index].isReal()) err(DiagId::DigBadSelect, exprs[index].node).arg(name).arg("an index cannot be a real");
   return !exprs[index].isReal();
 }
+
 // Applies the selects comps[from..] and `rangeNode` to `base`, a vector with `range`.
 uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool hasRange,
                               const std::vector<PathComp>& comps, size_t from, uint32_t rangeNode, uint32_t node,
@@ -46,75 +47,87 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
     e.node = node;
     return addExpr(e);
   }
-  TK op = tokKind(ast.mainToken(NodeId(rangeNode)));
-  uint32_t pair = ast.rhs(NodeId(rangeNode));
-  uint32_t first = ast.extra[pair], second = ast.extra[pair + 1];
-  bool descending = range.left >= range.right;
-  if (op == TK::Colon) {
-    int64_t msb = 0, lsb = 0;
-    {  // bounds beyond 64 bits (known, no x or z): outside every declared range, so the
-      // select reads x in each of its bits (IEEE 1364-2005 5.2.1)
-      Value a, b;
-      bool sa = false, sb = false;
-      ++quiet;
-      bool known = constValue(scope, first, a, false, &sa) && constValue(scope, second, b, false, &sb) && !a.isReal &&
-                   !b.isReal && !a.v.hasUnknown() && !b.v.hasUnknown();
-      --quiet;
-      int64_t ia = 0, ib = 0;
-      if (known && (!lv::toInt64(a.v, sa, ia) || !lv::toInt64(b.v, sb, ib))) {
-        uint32_t wide = std::max(a.v.width(), b.v.width()) + 1;
-        LogicVec ea = lv::resize(a.v, wide, sa), eb = lv::resize(b.v, wide, sb);
-        bool aGreater = lv::compare(ea, eb, true) > 0;
-        int64_t span = 0;
-        if (lv::toInt64(aGreater ? lv::sub(ea, eb) : lv::sub(eb, ea), true, span) && span >= 0 &&
-            span < (int64_t(1) << 26) && (span == 0 || aGreater == descending))
-          return addConst(LogicVec::filled(static_cast<uint32_t>(span) + 1, Bit::X), false, node);
-      }
-    }
-    if (!constInt(scope, first, msb, "a part-select bound") || !constInt(scope, second, lsb, "a part-select bound"))
-      return errorExpr(node);
-    if (msb != lsb && (msb > lsb) != descending) {
-      err(DiagId::DigBadSelect, rangeNode)
-          .arg(name)
-          .arg("the part-select [" + std::to_string(msb) + ":" + std::to_string(lsb) +
-               "] runs against the declared range [" + std::to_string(range.left) + ":" + std::to_string(range.right) +
-               "] (IEEE 1364-2005 5.2.1)");
-      return errorExpr(node);
-    }
-    int64_t lo = range.partLow(lsb);
-    uint64_t w = static_cast<uint64_t>(msb > lsb ? msb - lsb : lsb - msb) + 1;
-    if (w > (1u << 26)) {
-      err(DiagId::DigBadSelect, rangeNode).arg(name).arg("the part-select is too wide");
-      return errorExpr(node);
-    }
-    Expr e;
+  Expr e;
+  e.a = base;
+  e.node = node;
+  if (tokKind(ast.mainToken(NodeId(rangeNode))) == TK::Colon) {
     e.op = EOp::PartSel;
-    e.width = static_cast<uint32_t>(w);
-    e.a = base;
-    e.b = static_cast<uint32_t>(static_cast<int32_t>(std::clamp<int64_t>(lo, INT32_MIN / 2, INT32_MAX / 2)));
-    e.node = node;
+    int32_t low = 0;
+    if (!partSelect(scope, rangeNode, range, name, low, e.width)) return errorExpr(node);
+    e.b = static_cast<uint32_t>(low);
     return addExpr(e);
   }
-  // base +: width, base -: width
+  e.op = EOp::IdxPartSel;
+  bool down = false;
+  if (!indexedSelect(scope, rangeNode, name, constant, e.b, e.width, down)) return errorExpr(node);
+  e.c = static_cast<uint32_t>(extra.size());
+  pushDim(extra, range);
+  extra.push_back(down);
+  return addExpr(e);
+}
+
+// `[msb:lsb]` of a vector with `range` (5.2.1): the offset of its lowest bit and its width. False: reported.
+bool Elaborator::partSelect(uint32_t scope, uint32_t rangeNode, Dim range, std::string_view name, int32_t& low,
+                            uint32_t& width) {
+  constexpr int32_t kOutside = INT32_MIN / 2;
+  constexpr int64_t kMaxWidth = int64_t(1) << 26;
+  const uint32_t pair = ast.rhs(NodeId(rangeNode)), left = ast.extra[pair], right = ast.extra[pair + 1];
+  const bool descending = range.left >= range.right;
+  Value a, b;
+  bool sa = false, sb = false;
+  ++quiet;
+  const bool known = constValue(scope, left, a, false, &sa) && constValue(scope, right, b, false, &sb) && !a.isReal &&
+                     !b.isReal && !a.v.hasUnknown() && !b.v.hasUnknown();
+  --quiet;
+  int64_t msb = 0, lsb = 0;
+  const bool fit = known && lv::toInt64(a.v, sa, msb) && lv::toInt64(b.v, sb, lsb);
+  if (known && !fit) {
+    // Bounds beyond 64 bits are outside every declared range.
+    const uint32_t wide = std::max(a.v.width(), b.v.width()) + 1;
+    const LogicVec wa = lv::resize(a.v, wide, sa), wb = lv::resize(b.v, wide, sb);
+    const bool aGreater = lv::compare(wa, wb, true) > 0;
+    int64_t span = 0;
+    if (lv::toInt64(aGreater ? lv::sub(wa, wb) : lv::sub(wb, wa), true, span) && span >= 0 && span < kMaxWidth &&
+        (span == 0 || aGreater == descending)) {
+      low = kOutside;
+      width = static_cast<uint32_t>(span) + 1;
+      return true;
+    }
+  }
+  if (!fit &&
+      (!constInt(scope, left, msb, "a part-select bound") || !constInt(scope, right, lsb, "a part-select bound")))
+    return false;
+  auto refuse = [&](const std::string& why) {
+    err(DiagId::DigBadSelect, rangeNode).arg(name).arg(why);
+    return false;
+  };
+  if (msb != lsb && (msb > lsb) != descending)
+    return refuse("the part-select [" + std::to_string(msb) + ":" + std::to_string(lsb) +
+                  "] runs against the declared range [" + std::to_string(range.left) + ":" +
+                  std::to_string(range.right) + "] (IEEE 1364-2005 5.2.1)");
+  const I128 size = (msb > lsb ? static_cast<I128>(msb) - lsb : static_cast<I128>(lsb) - msb) + 1;
+  if (size > kMaxWidth) return refuse("the part-select is too wide");
+  low = static_cast<int32_t>(std::clamp<int64_t>(range.partLow(lsb), kOutside, INT32_MAX / 2));
+  width = static_cast<uint32_t>(size);
+  return true;
+}
+
+// `[index +: width]` or `[index -: width]` (`down`). False: reported.
+bool Elaborator::indexedSelect(uint32_t scope, uint32_t rangeNode, std::string_view name, bool constant,
+                               uint32_t& index, uint32_t& width, bool& down) {
+  const uint32_t pair = ast.rhs(NodeId(rangeNode));
   int64_t w = 0;
-  if (!constInt(scope, second, w, "the width of an indexed part-select")) return errorExpr(node);
+  if (!constInt(scope, ast.extra[pair + 1], w, "the width of an indexed part-select")) return false;
   if (w <= 0 || w > (1 << 26)) {
     err(DiagId::DigBadSelect, rangeNode)
         .arg(name)
         .arg("the width of an indexed part-select is a positive constant (IEEE 1364-2005 5.2.1)");
-    return errorExpr(node);
+    return false;
   }
-  Expr e;
-  e.op = EOp::IdxPartSel;
-  e.width = static_cast<uint32_t>(w);
-  e.a = base;
-  e.b = bindExpr(scope, first, 0, constant);
-  if (!integralIndex(e.b, name)) return errorExpr(node);
-  e.c = static_cast<uint32_t>(extra.size());
-  pushDim(extra, range);
-  extra.push_back(op == TK::MinusColon ? 1 : 0);
-  e.node = node;
-  return addExpr(e);
+  width = static_cast<uint32_t>(w);
+  index = bindExpr(scope, ast.extra[pair], 0, constant);
+  down = tokKind(ast.mainToken(NodeId(rangeNode))) == TK::MinusColon;
+  return integralIndex(index, name);
 }
 
 // A name that is declared nowhere: a net of its own where one is implied (4.5), else reported and Entity::None.
@@ -129,7 +142,7 @@ Entity Elaborator::undeclaredName(uint32_t scope, NameUse& u) {
         .arg("`" + std::string(identName(tokText(comps[at].tok))) + "` is not declared there (IEEE 1364-2005 12.5)");
     return {};
   }
-  if (!implicitNetsAllowed || u.constant) {
+  if (!u.impliesNet) {
     errTok(DiagId::SemaUnknownName, comps[0].tok)
         .arg("name")
         .arg(identName(tokText(comps[0].tok)))
@@ -259,35 +272,49 @@ uint32_t Elaborator::bindParam(uint32_t scope, const NameUse& u, uint32_t id) {
   return selectOf(scope, c, range, true, u.comps, u.used, u.rangeNode, node, u.name, u.constant);
 }
 
-uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
-  NameUse u;
+// The path of a name and its part-select; false: `node` is no name.
+bool Elaborator::readUse(uint32_t node, NameUse& u) const {
   u.node = u.path = node;
-  u.constant = constant;
   if (kind(node) == NodeKind::RangeSelect) {
     u.rangeNode = node;
     u.path = unwrap(ast.lhs(NodeId(node)));
   }
   flattenPath(u.path, u.comps);
+  return !u.comps.empty() && !u.comps[0].isIndex;
+}
+
+// What a name stands for; the components after it are indices. Entity::None: reported.
+Entity Elaborator::resolveUse(uint32_t scope, NameUse& u) {
   const std::vector<PathComp>& comps = u.comps;
-  if (comps.empty() || comps[0].isIndex) {
-    err(DiagId::DigBadSelect, node)
-        .arg("this expression")
-        .arg("only a name can be followed by a select (IEEE 1364-2005 5.2.1)");
-    return errorExpr(node);
-  }
   Entity ent = resolvePath(scope, comps, u.used, &u.found);
   if (ent.kind == Entity::None) ent = undeclaredName(scope, u);
-  if (ent.kind == Entity::None) return errorExpr(node);
+  if (ent.kind == Entity::None) return ent;
   for (size_t i = u.used; i < comps.size(); ++i)
     if (!comps[i].isIndex) {
       errTok(DiagId::DigHierName, comps[i].tok)
           .arg(pathText(scope, u.path))
           .arg("`" + std::string(identName(tokText(comps[i - 1].isIndex ? comps[0].tok : comps[i - 1].tok))) +
                "` is not a scope: it has no members");
-      return errorExpr(node);
+      return {};
     }
   size_t last = comps[u.used - 1].isIndex && u.used >= 2 ? u.used - 2 : u.used - 1;
   u.name = identName(tokText(comps[last].tok));
+  return ent;
+}
+
+uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
+  NameUse u;
+  u.constant = constant;
+  u.impliesNet = implicitNetsAllowed && !constant;
+  if (!readUse(node, u)) {
+    err(DiagId::DigBadSelect, node)
+        .arg("this expression")
+        .arg("only a name can be followed by a select (IEEE 1364-2005 5.2.1)");
+    return errorExpr(node);
+  }
+  const Entity ent = resolveUse(scope, u);
+  if (ent.kind == Entity::None) return errorExpr(node);
+  const std::vector<PathComp>& comps = u.comps;
   auto genvar = [&](int64_t value) {
     return selectOf(scope, addConst(LogicVec::fromInt(32, value), true, node), Dim{31, 0}, true, comps, u.used,
                     u.rangeNode, node, u.name, constant);

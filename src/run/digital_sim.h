@@ -88,6 +88,11 @@ struct Sim : elab::ParamsetElab, Kernel {
 
   // ---- digital_expr.cpp ----
   uint32_t bindLval(uint32_t scope, uint32_t node, bool net, bool procedural);
+  uint32_t bindLvalConcat(uint32_t scope, uint32_t node, bool net, bool procedural);
+  bool bindLvalIndex(uint32_t scope, const NameUse& use, const Object& o, bool net, LVal& l);
+  bool bindLvalSelect(uint32_t scope, const NameUse& use, const Object& o, bool net, LVal& l);
+  std::string notAssignable(elab::Entity target, bool net, bool procedural) const;
+  uint32_t addLval(const LVal& l);
   void collectLvalReads(uint32_t lval, std::vector<uint32_t>& objs) const;
 
   // ---- digital_stmt.cpp ----

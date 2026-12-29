@@ -477,7 +477,10 @@ struct Elaborator {
     uint32_t found = kNone32;
     std::string name;
     bool constant = false;
+    bool impliesNet = false;  // a name declared nowhere is a net (4.5)
   };
+  bool readUse(uint32_t node, NameUse& use) const;
+  Entity resolveUse(uint32_t scope, NameUse& use);
   uint32_t bindName(uint32_t scope, uint32_t node, bool constant);
   Entity undeclaredName(uint32_t scope, NameUse& use);
   uint32_t bindObject(uint32_t scope, const NameUse& use, uint32_t id);
@@ -493,6 +496,9 @@ struct Elaborator {
   uint32_t finish(uint32_t expr) {
     return fixWidth(expr, exprs[expr].width, exprs[expr].isSigned());
   }  // a self-determined operand
+  bool partSelect(uint32_t scope, uint32_t rangeNode, Dim range, std::string_view name, int32_t& low, uint32_t& width);
+  bool indexedSelect(uint32_t scope, uint32_t rangeNode, std::string_view name, bool constant, uint32_t& index,
+                     uint32_t& width, bool& down);
   bool integralIndex(uint32_t index, std::string_view name);  // reports a real one (4.8.1)
   uint32_t selectOf(uint32_t scope, uint32_t base, Dim range, bool hasRange, const std::vector<PathComp>& comps,
                     size_t from, uint32_t rangeNode, uint32_t node, std::string_view name, bool constant);

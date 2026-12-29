@@ -126,6 +126,12 @@ void Kernel::startCycles() {
   for (uint32_t g = 0; g < plan.groups.size(); ++g)
     for (const Plan::Batch& b : plan.groups[g].batches)
       for (uint32_t m = b.first; m < b.first + b.count; ++m) cycle.apart[g] |= !cycle.member[m];
+  for (uint32_t g = 0; g < 32 && g < plan.groups.size() && program->numMembers == plan.members.size(); ++g) {
+    if (plan.wide() && g == 31) break;   // (the bit of all the others)
+    bool quick = true;
+    for (uint32_t i = 0; i < cycle.comps.size(); ++i) quick = quick && !((program->components[i].groups >> g & 1) && cycle.comps[i].asksLate);
+    cycle.quick |= uint32_t(quick) << g;
+  }
   findPlain();
 }
 

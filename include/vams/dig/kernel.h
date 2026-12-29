@@ -820,6 +820,7 @@ struct Kernel : elab::ExprEval {
     std::vector<std::vector<Step>> recipes;
     std::vector<uint8_t> plain;                   // per object: Kernel::findPlain
     uint32_t fresh = 0;                           // the groups whose components have loaded what they read from outside as it is
+    uint32_t quick = 0;                           // the groups that quickCycle may run: no clock that it moves can wake what is in no kernel, or prints
     struct Before {
       uint32_t obj, elem, slot;
       LogicVec value;

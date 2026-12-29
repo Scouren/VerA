@@ -628,12 +628,11 @@ bool Kernel::quietWait(uint64_t ticks) {
 // The one group that was woken, whose components read outside what they read the last time.
 bool Kernel::quickCycle(uint32_t group) {
   CycleRun& c = cycle;
-  if (c.queued || (plan.wide() && group >= 31) || !(c.fresh >> group & 1)) return false;
-  if (program->numMembers != plan.members.size()) return false;   // a kernel's own clock may wake what is not in one
+  if (c.queued || group >= 32 || !(c.fresh & c.quick & 1u << group)) return false;
   const uint32_t fired = 1u << group;
   const uint32_t n = static_cast<uint32_t>(c.comps.size());
   for (uint32_t i = 0; i < n; ++i)
-    if ((program->components[i].groups & fired) && (cycleAllowed(i, fired) != 1 || c.comps[i].asksLate)) return false;
+    if ((program->components[i].groups & fired) && cycleAllowed(i, fired) != 1) return false;
   for (uint32_t i = 0; i < n; ++i) {
     if (!(program->components[i].groups & fired)) continue;
     runCycles(i, 1, fired);

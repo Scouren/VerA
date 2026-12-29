@@ -11,95 +11,97 @@
 
 namespace vams::sema {
 
+// A task called as a function, a digital one from an analog block: reported at the call `n`.
+HExprId Analyzer::misusedSystf(NodeId n, bool asTask, const char* why) {
+  const uint32_t tok = ast_.mainToken(n);
+  c_.diags.report(asTask ? DiagId::SemaUnknownSysTask : DiagId::SemaUnknownFunction, DiagSpan::token(tok))
+      .arg(text(tok))
+      .label(why);
+  return errorExpr(n);
+}
+
 // VPI hook: a call of an analog system task or function a loaded application registered
 // (Verilog-AMS 12.32; src/vpi/analog_systf.h has the scheme). A function call is its
 // value; a task enable (`asTask`) is a statement: the call, then each variable argument
 // takes what the application put on it. Returns the call; `outs` gets the task's
 // assignments.
 HExprId Analyzer::userSystf(NodeId n, const vpi::AnalogSystfFound& u, Ctx& c, bool asTask, ScratchVec<uint32_t>* outs) {
-  uint32_t tok = ast_.mainToken(n);
-  std::string_view name = text(tok);
   if (u.function == asTask) {
-    if (asTask)
-      c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok))
-          .arg(name)
-          .label("registered as an analog system function, called as a task (Verilog-AMS 12.32.1)");
-    else
-      c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok))
-          .arg(name)
-          .label("registered as an analog system task, called as a function (Verilog-AMS 12.32.1)");
     for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
-    return errorExpr(n);
+    return misusedSystf(n, asTask,
+                        asTask ? "registered as an analog system function, called as a task (Verilog-AMS 12.32.1)"
+                               : "registered as an analog system task, called as a function (Verilog-AMS 12.32.1)");
   }
+  const uint32_t tok = ast_.mainToken(n);
   vpi::AnalogSite site;
   site.systf = u.index;
   site.function = u.function;
   site.integer = u.integer;
-  site.name = std::string(name);
+  site.name = std::string(text(tok));
   site.module = str(m_.name);
-  SourceLoc loc = c_.ts.loc(tok);
+  const SourceLoc loc = c_.ts.loc(tok);
   site.line = c_.sm.lineCol(loc).line;
   site.file = c_.sm.path(c_.sm.fileOf(c_.sm.spelling(loc)));
   ScratchVec<uint32_t> ids;
   ScratchVec<std::pair<uint32_t, uint32_t>> vars;  // (argument number, variable)
   bool bad = false;
   for (uint32_t a : ast_.list(n)) {
-    NodeId an = unwrap(NodeId(a));
-    vpi::AnalogSiteArg arg;
-    for (uint32_t t = ast_.firstToken(an); t <= ast_.lastToken(an) && t != 0; ++t) arg.text += text(t);
-    if (ast_.kind(an) == NodeKind::EmptyArg) {
-      arg.omitted = true;
-      arg.type = vpiOperation;
-      ids.push_back(toReal(intImm(0, an)).v);
-      site.args.push_back(std::move(arg));
-      continue;
-    }
-    HExprId e = expr(an, c);
+    const NodeId an = unwrap(NodeId(a));
+    const bool omitted = ast_.kind(an) == NodeKind::EmptyArg;
+    const HExprId e = omitted ? realImm(0.0, an) : expr(an, c);
     bad = bad || isError(e);
     if (bad) continue;
-    arg.string = m_.type(e) == Type::String;
-    arg.integer = m_.type(e) == Type::Integer;
-    switch (m_.op(e)) {
-      case HOp::VarRef:
-        arg.type = arg.integer ? vpiIntegerVar : arg.string ? vpiStringVar : vpiRealVar;
-        arg.var = str(m_.vars[m_.a(e)].name);
-        vars.emplace_back(static_cast<uint32_t>(site.args.size() + 1), m_.a(e));
-        break;
-      case HOp::Const:
-      case HOp::IntImm: arg.type = vpiConstant; break;
-      case HOp::ParamRef: arg.type = vpiParameter; break;
-      case HOp::Potential:
-      case HOp::Flow:
-      case HOp::PortFlow: arg.type = vpiAccessFunc; break;
-      default: arg.type = vpiOperation; break;
-    }
-    if (auto v = quietConst(e); v && v->isNumeric()) {
-      arg.constant = true;
-      arg.value = v->asReal();
-    } else if (v && v->type == Type::String) {
-      arg.constant = true;
-      arg.constText = str(v->s);
-    }
     ids.push_back(e.v);
-    site.args.push_back(std::move(arg));
+    site.args.push_back(systfArg(an, omitted ? HExprId() : e));
+    if (m_.op(e) == HOp::VarRef) vars.emplace_back(static_cast<uint32_t>(site.args.size()), m_.a(e));
   }
   if (bad) return errorExpr(n);
-  uint32_t id = vpi::addAnalogSite(std::move(site));
-  auto callOf = [&](int32_t mode, std::span<const uint32_t> args, Type type) {
-    uint32_t x = static_cast<uint32_t>(m_.extra.size());
-    m_.extra.push_back(static_cast<uint32_t>(2 + args.size()));
-    m_.extra.push_back(intImm(static_cast<int32_t>(id), n).v);
-    m_.extra.push_back(intImm(mode, n).v);
-    m_.extra.insert(m_.extra.end(), args.begin(), args.end());
-    return add(HOp::Call, type, static_cast<uint32_t>(Builtin::VpiSystf), x, n);
+  const uint32_t id = vpi::addAnalogSite(std::move(site));
+  auto callSite = [&](int32_t mode, std::span<const uint32_t> args, Type type) {
+    ScratchVec<uint32_t> all{intImm(static_cast<int32_t>(id), n).v, intImm(mode, n).v};
+    all.insert(all.end(), args.begin(), args.end());
+    return callOf(Builtin::VpiSystf, type, all, n);
   };
-  if (!asTask) return callOf(0, ids, u.integer ? Type::Integer : Type::Real);
-  HExprId call = callOf(-1, ids, Type::Real);
+  if (!asTask) return callSite(0, ids, u.integer ? Type::Integer : Type::Real);
+  const HExprId call = callSite(-1, ids, Type::Real);
   if (outs)
-    for (auto [k, var] : vars)
-      outs->push_back(
-          addStmt(HStmtKind::Assign, var, callOf(static_cast<int32_t>(k), {}, m_.vars[var].type).v, 0, n).v);
+    for (auto [k, var] : vars) {
+      const HExprId value = callSite(static_cast<int32_t>(k), {}, m_.vars[var].type);
+      outs->push_back(addStmt(HStmtKind::Assign, var, value.v, 0, n).v);
+    }
   return call;
+}
+
+// What the application can ask about the argument `an`; `e`: its expression, invalid if it is omitted.
+vpi::AnalogSiteArg Analyzer::systfArg(NodeId an, HExprId e) {
+  vpi::AnalogSiteArg arg;
+  for (uint32_t t = ast_.firstToken(an); t <= ast_.lastToken(an) && t != 0; ++t) arg.text += text(t);
+  arg.type = vpiOperation;
+  arg.omitted = !e.valid();
+  if (arg.omitted) return arg;
+  arg.string = m_.type(e) == Type::String;
+  arg.integer = m_.type(e) == Type::Integer;
+  switch (m_.op(e)) {
+    case HOp::VarRef:
+      arg.type = arg.integer ? vpiIntegerVar : arg.string ? vpiStringVar : vpiRealVar;
+      arg.var = str(m_.vars[m_.a(e)].name);
+      break;
+    case HOp::Const:
+    case HOp::IntImm: arg.type = vpiConstant; break;
+    case HOp::ParamRef: arg.type = vpiParameter; break;
+    case HOp::Potential:
+    case HOp::Flow:
+    case HOp::PortFlow: arg.type = vpiAccessFunc; break;
+    default: break;
+  }
+  if (const auto v = quietConst(e); v && (v->isNumeric() || v->type == Type::String)) {
+    arg.constant = true;
+    if (v->type == Type::String)
+      arg.constText = str(v->s);
+    else
+      arg.value = v->asReal();
+  }
+  return arg;
 }
 
 // LRM 2.8.3: a `$name` is a user-defined system task or function unless a standard
@@ -132,17 +134,11 @@ HExprId Analyzer::unregisteredSystf(NodeId n, Ctx& c, bool asTask) {
   bool bad = false;
   for (uint32_t a : ast_.list(n))
     if (NodeId an = unwrap(NodeId(a)); ast_.kind(an) != NodeKind::EmptyArg) bad = isError(expr(an, c)) || bad;
-  if (vpi::isDigitalSystf(name)) {  // registered, but for digital processes (vpi_register_systf)
-    if (asTask)
-      c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok))
-          .arg(name)
-          .label("registered as a digital system task: an analog block cannot call it (Verilog-AMS 12.32)");
-    else
-      c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok))
-          .arg(name)
-          .label("registered as a digital system function: an analog block cannot call it (Verilog-AMS 12.32)");
-    return errorExpr(n);
-  }
+  if (vpi::isDigitalSystf(name))  // registered, but for digital processes (vpi_register_systf)
+    return misusedSystf(
+        n, asTask,
+        asTask ? "registered as a digital system task: an analog block cannot call it (Verilog-AMS 12.32)"
+               : "registered as a digital system function: an analog block cannot call it (Verilog-AMS 12.32)");
   auto d = c_.diags.report(DiagId::SemaUnregisteredSystf, DiagSpan::token(tok));
   d.arg(asTask ? "task" : "function")
       .arg(name)
@@ -189,57 +185,64 @@ HExprId Analyzer::bitsCall(NodeId n, bool toBits, Ctx& c) {
 }
 
 HExprId Analyzer::callExpr(NodeId n, Ctx& c) {
-  uint32_t tok = ast_.mainToken(n);
-  const TK tk = c_.ts.kind(tok);
-  if (!recursiveCalls_.empty() && recursiveCalls_.count(tok)) return errorExpr(n);
-  std::string_view name = calleeName(tok);
-  const Entity* const fe = scope_.find(sym(tok));
-  if (fe && tk == TK::Identifier) {
-    if (fe->kind == Entity::Function) return userCall(n, fe->index, c);
-    if (fe->kind == Entity::Var && c.function != kNone32 &&
-        fe->index == m_.functions[c.function].result) {  // LRM 4.7.1: no recursion
-      c_.diags.report(DiagId::SemaFunctionRule, DiagSpan::token(tok))
-          .arg(text(tok))
-          .arg("it calls itself")
-          .label("a recursive call (LRM 4.7.3)");
-      for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
-      return errorExpr(n);
-    }
+  const uint32_t tok = ast_.mainToken(n);
+  const TK kind = c_.ts.kind(tok);
+  const std::string_view name = calleeName(tok);
+  if (kind == TK::Identifier) {
+    if (recursiveCalls_.count(tok)) return errorExpr(n);
+    if (const Entity* e = scope_.find(sym(tok)))
+      if (const auto r = calledEntity(n, *e, c)) return *r;
   }
-  if (fe && fe->kind == Entity::Param && tk == TK::Identifier) {  // LRM 5.5.1: a parameter hides an access function
-    c_.diags.report(DiagId::SemaWrongContext, span(n))
-        .arg("a call of `" + std::string(name) + "`")
-        .arg("this scope, where `" + std::string(name) + "` names a parameter")
-        .secondary(DiagSpan::token(fe->tok), "the parameter");
-    for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
-    return errorExpr(n);
-  }
-  const bool system = tk == TK::SystemIdentifier;
+  const bool system = kind == TK::SystemIdentifier;
   if (system && c.mode == Ctx::Analog)  // VPI hook: Verilog-AMS 12.32
     if (auto u = vpi::findAnalogSystf(name)) return userSystf(n, *u, c, false);
   if (system && name == "$mx$known") return mixedValue(n, c);
   if (system && (name == "$mx$bit" || name == "$mx$word")) return mixedBits(n, name == "$mx$word", c);
   if (system && c.mode != Ctx::Digital && (name == "$realtobits" || name == "$bitstoreal"))
     return bitsCall(n, name == "$realtobits", c);
+
   const TokenValues::NameInfo known = escaped(tok) ? TokenValues::NameInfo{} : c_.values.name(sym(tok), c_.strings);
-  uint32_t b = known.builtin == TokenValues::NameInfo::kNoBuiltin ? kNone32 : known.builtin;
-  if (b == static_cast<uint32_t>(Builtin::VpiSystf)) b = kNone32;  // made by userSystf only
-  if (b == kNone32) {
-    if (name == "absdelta$a2d")
-      b = static_cast<uint32_t>(
-          Builtin::Absdelta);  // a digital process's absdelta, run by the analog program (src/mixed)
-    else if (known.mathAlias != TokenValues::NameInfo::kNoBuiltin)
-      b = known.mathAlias;  // $sin, $log10, ...: the system-function spelling (LRM 4.3)
-  }
+  constexpr auto kNone = TokenValues::NameInfo::kNoBuiltin;
+  uint32_t b = known.builtin != kNone ? known.builtin : known.mathAlias;  // $sin, $log10, ...: as sin, log (LRM 4.3)
+  if (b == kNone || b == idx(Builtin::VpiSystf)) b = kNone32;             // (that one is made by userSystf only)
+  if (name == "absdelta$a2d")
+    b = idx(Builtin::Absdelta);  // of a digital process, run by the analog program (src/mixed)
   if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
-  if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && !standardSystfName(name))
-    return unregisteredSystf(n, c, false);
-  if (c_.ts.kind(tok) == TK::KwPotential || c_.ts.kind(tok) == TK::KwFlow)
-    return accessExpr(n, c);  // generic access (LRM 5.4.1)
+  if (system && c.mode == Ctx::Analog && !standardSystfName(name)) return unregisteredSystf(n, c, false);
+  // `potential(b)`: generic access (LRM 5.4.1)
+  if (kind == TK::KwPotential || kind == TK::KwFlow || (!system && looksLikeAccess(n, sym(tok))))
+    return accessExpr(n, c);
+  return unknownFunction(n, name, b != kNone32, c);
+}
+
+// The call of a name this module declares; none: the name does not decide it.
+std::optional<HExprId> Analyzer::calledEntity(NodeId n, const Entity& e, Ctx& c) {
+  const uint32_t tok = ast_.mainToken(n);
+  if (e.kind == Entity::Function) return userCall(n, e.index, c);
+  if (e.kind == Entity::Var && c.function != kNone32 && e.index == m_.functions[c.function].result) {
+    c_.diags.report(DiagId::SemaFunctionRule, DiagSpan::token(tok))
+        .arg(text(tok))
+        .arg("it calls itself")
+        .label("a recursive call (LRM 4.7.3)");
+  } else if (e.kind == Entity::Param) {  // LRM 5.5.1: a parameter hides an access function
+    c_.diags.report(DiagId::SemaWrongContext, span(n))
+        .arg("a call of `" + std::string(text(tok)) + "`")
+        .arg("this scope, where `" + std::string(text(tok)) + "` names a parameter")
+        .secondary(DiagSpan::token(e.tok), "the parameter");
+  } else {
+    return std::nullopt;
+  }
+  for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
+  return errorExpr(n);
+}
+
+// A call of nothing this language has here. `otherLanguage`: a built-in, but not of the language compiled.
+HExprId Analyzer::unknownFunction(NodeId n, std::string_view name, bool otherLanguage, const Ctx& c) {
+  const uint32_t tok = ast_.mainToken(n);
   // A system function of a standard that only the digital context has: `$signed` (LRM Table
   // 9-8), or the driver access functions, which connect modules call (LRM 9.22).
-  if (system && c.mode == Ctx::Analog && c_.language != Language::Verilog && b == kNone32 &&
-      (elab::sysFuncId(name) != kNone32 || name.starts_with("$driver_"))) {
+  if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && c_.language != Language::Verilog &&
+      !otherLanguage && (elab::sysFuncId(name) != kNone32 || name.starts_with("$driver_"))) {
     const bool driver = name.starts_with("$driver_") || name == "$receiver_count";
     c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok))
         .arg((driver ? "the driver access function `" : "the digital system function `") + std::string(name) + "`")
@@ -248,251 +251,268 @@ HExprId Analyzer::callExpr(NodeId n, Ctx& c) {
                       : "available in the digital context only (LRM 9.2)");
     return errorExpr(n);
   }
-  if (c_.ts.kind(tok) == TK::SystemIdentifier || !looksLikeAccess(n, sym(tok))) {
-    auto d = c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok));
-    d.arg(name).label("no built-in or access function has this name");
-    std::vector<std::string_view> names;
-    for (const BuiltinInfo& bi : kBuiltins) names.push_back(bi.spelling);
-    std::string guess = closest(name, names);
-    if (b != kNone32)
-      d.note("`" + std::string(name) +
-             "` is a built-in of Verilog-A and Verilog-AMS, but this file is being compiled as " +
-             displayName(c_.language));
-    else if (name == "$limexp")
-      d.help("the Verilog-A 1.0 name `$limexp` no longer exists: write `limexp`");
-    else if (!guess.empty())
-      d.help("did you mean `" + guess + "`?");
-    return errorExpr(n);
+  auto d = c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok));
+  d.arg(name).label("no built-in or access function has this name");
+  std::vector<std::string_view> names;
+  for (const BuiltinInfo& bi : kBuiltins) names.push_back(bi.spelling);
+  if (otherLanguage)
+    d.note("`" + std::string(name) +
+           "` is a built-in of Verilog-A and Verilog-AMS, but this file is being compiled as " +
+           displayName(c_.language));
+  else if (name == "$limexp")
+    d.help("the Verilog-A 1.0 name `$limexp` no longer exists: write `limexp`");
+  else if (const std::string guess = closest(name, names); !guess.empty())
+    d.help("did you mean `" + guess + "`?");
+  return errorExpr(n);
+}
+
+// A call with `got` arguments that takes `least` to `most` (255: any number).
+void Analyzer::wrongCount(NodeId call, std::string_view name, size_t least, size_t most, size_t got) {
+  std::string want = std::to_string(least);
+  if (most == 255)
+    want = "at least " + want;
+  else if (most != least)
+    want += " to " + std::to_string(most);
+  c_.diags.report(DiagId::SemaArgCount, span(call))
+      .arg(name)
+      .arg(want)
+      .arg(static_cast<long long>(got))
+      .label("wrong number of arguments");
+}
+
+// An argument, `at`, that is no `wanted`: reported.
+HExprId Analyzer::wrongType(NodeId at, std::string_view wanted, HExprId got, const std::string& label) {
+  auto d = c_.diags.report(DiagId::SemaTypeMismatch, span(at));
+  d.arg(wanted).arg(aType(m_.type(got)));
+  if (!label.empty()) d.label(label);
+  return errorExpr(at);
+}
+
+// $clog2 (IEEE 1364 17.11.1) and file descriptors (LRM 9.5) take integers, not reals.
+static bool takesNoReal(Builtin b, size_t index) {
+  switch (b) {
+    case Builtin::Clog2:
+    case Builtin::Feof:
+    case Builtin::Ftell:
+    case Builtin::Rewind: return true;
+    case Builtin::Fscanf:
+    case Builtin::Ferror:
+    case Builtin::Fseek: return index == 0;
+    case Builtin::Fgets: return index == 1;
+    default: return false;
   }
-  return accessExpr(n, c);
 }
 
 // One argument of a built-in, typed as builtinArgKind says.
 HExprId Analyzer::builtinArg(Builtin b, size_t index, NodeId an, Ctx& c) {
-  const BuiltinInfo& bi = info(b);
-  switch (builtinArgKind(b, index)) {
+  auto name = [&] {
+    return "`" + std::string(info(b).spelling) + "`";
+  };
+  auto which = [&] {
+    return "argument " + std::to_string(index + 1) + " of " + name();
+  };
+  switch (const ArgKind kind = builtinArgKind(b, index)) {
     case ArgKind::Real: return toReal(expr(an, c));
     case ArgKind::Integer: {
-      HExprId e = expr(an, c);
-      // $clog2 (LRM 9.15... 1364 17.11.1) and file descriptors (9.5) take integers, not reals.
-      bool strict = b == Builtin::Clog2 ||
-                    ((b == Builtin::Fscanf || b == Builtin::Ferror || b == Builtin::Fseek) && index == 0) ||
-                    (b == Builtin::Fgets && index == 1) || b == Builtin::Feof || b == Builtin::Ftell ||
-                    b == Builtin::Rewind;
-      if (strict && !isError(e) && m_.type(e) == Type::Real) {
-        c_.diags.report(DiagId::SemaTypeMismatch, span(an))
-            .arg("an integer")
-            .arg("a real")
-            .label(std::string("argument ") + std::to_string(index + 1) + " of `" + std::string(bi.spelling) +
-                   "` is an integer");
-        return errorExpr(an);
-      }
+      const HExprId e = expr(an, c);
+      if (m_.type(e) == Type::Real && takesNoReal(b, index))
+        return wrongType(an, "an integer", e, which() + " is an integer");
       return toInt(e);
     }
     case ArgKind::Any: return expr(an, c);
-    case ArgKind::Seed: {  // LRM 9.13: the seed argument shall be an integer
-      HExprId e = literalAsInt(expr(an, c));
-      if (!isError(e) && m_.type(e) == Type::Integer && c.mode == Ctx::Analog && c.function == kNone32 && !c.dead) {
-        if (auto v = quietConst(e); v && v->isNumeric() && (m_.op(e) == HOp::Const || m_.op(e) == HOp::IntImm)) {
-          // A seed that is not a variable draws from a hidden one of this call, which
-          // starts at the given value and advances call after call (9.13.2: a constant
-          // seed gives the stream the same variable would).
-          uint32_t h = hiddenVar(Type::Integer, an, kNone32);
-          m_.vars[h].init =
-              ConstValue::integer(static_cast<int64_t>(static_cast<int32_t>(static_cast<int64_t>(v->asReal()))));
-          return add(HOp::VarRef, Type::Integer, h, 0, an);
-        } else if (isConstant(e) && m_.op(e) != HOp::VarRef &&
-                   m_.op(e) != HOp::VarIndex) {  // a parameter: set when the analysis starts
-          uint32_t h = hiddenVar(Type::Integer, an, kNone32);
-          seedInits_.push_back({h, e.v, an});
-          return add(HOp::VarRef, Type::Integer, h, 0, an);
-        }
-      }
-      if (isError(e) || m_.type(e) == Type::Integer) return e;
-      c_.diags.report(DiagId::SemaTypeMismatch, span(an))
-          .arg("an integer")
-          .arg(aType(m_.type(e)))
-          .label(std::string("the seed argument of `") + std::string(bi.spelling) + "` shall be an integer");
-      return errorExpr(an);
-    }
-    case ArgKind::Tolerance: {  // a constant, or a nature whose abstol is meant (LRM 4.5.4)
-      if (ast_.kind(an) == NodeKind::Ident)
-        if (const HGlobals::Decl* d = g_.findNature(sym(ast_.mainToken(an)));
-            d && !scope_.find(sym(ast_.mainToken(an)))) {
-          InternId tol = c_.pool.nature(d->id).abstol;
-          double v = tol.valid() ? c_.pool.value(tol).asReal() : 0.0;
-          return add(HOp::Const, Type::Real, c_.pool.getReal(v).v, 0, an);
-        }
-      HExprId e = toReal(expr(an, c));
-      if (!isError(e) && !isConstant(e)) {
-        c_.diags.report(DiagId::SemaOperatorArgConstant, span(an))
-            .arg(bi.spelling)
-            .arg("abstol")
-            .label("depends on the solution")
-            .help("give a constant, a parameter, or the name of a nature");
-        return errorExpr(an);
-      }
-      return e;
-    }
+    case ArgKind::Seed: return seedArg(b, an, c);
+    case ArgKind::Tolerance: return toleranceArg(b, an, c);
     case ArgKind::Literal:
       if (ast_.kind(an) != NodeKind::StringLit && ast_.kind(an) != NodeKind::Error) {
         c_.diags.report(DiagId::SemaTypeMismatch, span(an))
             .arg("a string literal")
             .arg("an expression")
-            .label(std::string("argument ") + std::to_string(index + 1) + " of `" + std::string(bi.spelling) +
-                   "` names an analysis: write it in quotes");
+            .label(which() + " names an analysis: write it in quotes");
         expr(an, c);
         return errorExpr(an);
       }
       [[fallthrough]];
     case ArgKind::String: {
-      HExprId e = expr(an, c);
-      if (isError(e) || m_.type(e) == Type::String) return e;
-      c_.diags.report(DiagId::SemaTypeMismatch, span(an))
-          .arg("a string")
-          .arg(aType(m_.type(e)))
-          .label(std::string("argument ") + std::to_string(index + 1) + " of `" + std::string(bi.spelling) +
-                 "` is a string");
-      return errorExpr(an);
+      const HExprId e = expr(an, c);
+      return isError(e) || m_.type(e) == Type::String ? e : wrongType(an, "a string", e, which() + " is a string");
     }
     case ArgKind::Param:
-    case ArgKind::Port: {
-      bool wantParam = builtinArgKind(b, index) == ArgKind::Param;
-      const Entity* e = ast_.kind(an) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(an))) : nullptr;
+    case ArgKind::Port: {  // LRM 9.19
+      const bool wantParam = kind == ArgKind::Param;
+      const Entity* e = entityOf(an);
       if (e && wantParam && e->kind == Entity::Param)
         return add(HOp::ParamRef, m_.params[e->index].type, e->index, 0, an);
       if (e && !wantParam && e->kind == Entity::Net && m_.nets[e->index].isPort)
         return add(HOp::NetRef, Type::Integer, e->index, 0, an);
-      if (ast_.kind(an) != NodeKind::Error)  // LRM 9.19
+      if (ast_.kind(an) != NodeKind::Error)
         c_.diags.report(DiagId::SemaNameArgument, span(an))
-            .arg(bi.spelling)
+            .arg(info(b).spelling)
             .arg(wantParam ? "a parameter" : "a port")
             .label(wantParam ? "not the name of a parameter of this module" : "not the name of a port of this module");
       return errorExpr(an);
     }
     case ArgKind::Output:
     case ArgKind::OutputString: {  // a variable the call assigns (LRM 9.5.3, 9.5.4)
-      HExprId e = expr(an, c);
+      const HExprId e = expr(an, c);
       if (isError(e)) return e;
       if (m_.op(e) != HOp::VarRef && m_.op(e) != HOp::VarIndex) {
         c_.diags.report(DiagId::SemaAssignTarget, span(an))
             .arg("expression")
             .arg(text(ast_.mainToken(an)))
-            .label(std::string("`") + std::string(bi.spelling) + "` stores a value here: it must be a variable");
+            .label(name() + " stores a value here: it must be a variable");
         return errorExpr(an);
       }
-      if (builtinArgKind(b, index) == ArgKind::OutputString && m_.type(e) != Type::String) {
-        c_.diags.report(DiagId::SemaTypeMismatch, span(an))
-            .arg("a string variable")
-            .arg(aType(m_.type(e)) + " variable")
-            .label(std::string("`") + std::string(bi.spelling) + "` stores text here");
-        return errorExpr(an);
-      }
-      return e;
+      if (kind == ArgKind::Output || m_.type(e) == Type::String) return e;
+      c_.diags.report(DiagId::SemaTypeMismatch, span(an))
+          .arg("a string variable")
+          .arg(aType(m_.type(e)) + " variable")
+          .label(name() + " stores text here");
+      return errorExpr(an);
     }
-    case ArgKind::Access: {
+    case ArgKind::Access:  // LRM 4.5.6 (ddx), 9.17.3 ($limit)
       if (ast_.kind(an) == NodeKind::Call && builtinNamed(ast_.mainToken(an)) == kNone32 &&
           c_.ts.kind(ast_.mainToken(an)) != TK::SystemIdentifier)
         return accessExpr(an, c);
-      if (ast_.kind(an) != NodeKind::Error)  // LRM 4.5.6 (ddx), 9.17.3 ($limit)
+      if (ast_.kind(an) != NodeKind::Error)
         c_.diags.report(DiagId::SemaAccessArgument, span(an))
-            .arg(bi.spelling)
+            .arg(info(b).spelling)
             .arg(static_cast<long long>(index + 1))
             .label("not a branch access")
             .help("write an access function of a net potential or a branch flow: `V(a)`, `I(a,b)`");
       return errorExpr(an);
-    }
   }
   return errorExpr(an);
 }
 
-// Rules on the arguments of system functions, on constant values (LRM 9.5, 9.17.3).
-bool Analyzer::systemFunctionArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> nodes,
-                                    NodeId call, Ctx& c) {
-  auto lit = [&](size_t k) -> std::optional<std::string_view> {
-    if (k >= ids.size() || !HExprId(ids[k]).valid() || !isStringLiteral(HExprId(ids[k]))) return std::nullopt;
-    return literalText(HExprId(ids[k]));
-  };
-  std::string_view fname = info(b).spelling;
-  switch (b) {
-    case Builtin::Fopen:  // LRM 9.5.1, table 9-24
-      if (auto m = lit(1)) {
-        static constexpr std::string_view kModes[] = {"r",   "rb", "w",   "wb",  "a",  "ab",  "r+", "r+b",
-                                                      "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
-        if (std::find(std::begin(kModes), std::end(kModes), *m) == std::end(kModes)) {
-          c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(nodes[1])))
-              .arg(fname)
-              .arg("type")
-              .arg("must be one of table 9-24 (\"r\", \"w\", \"a\", \"r+\", ...)");
-          return false;
-        }
-      }
-      return true;
-    case Builtin::
-        Limit:  // LRM 9.17.3: $limit(access, "pnjlim", vt, vcrit), $limit(access, "fetlim", vto), or a user function
-      if (ids.size() >= 2 && HExprId(ids[1]).valid() && m_.type(HExprId(ids[1])) != Type::String) {
-        c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(nodes[1])))
-            .arg("a limiting function name (\"pnjlim\", \"fetlim\" or an analog function)")
-            .arg(aType(m_.type(HExprId(ids[1]))));
-        return false;
-      }
-      if (auto f = lit(1)) {
-        size_t want = *f == "pnjlim" ? 4 : *f == "fetlim" ? 3 : 0;
-        if (want && ids.size() < want) {
-          c_.diags.report(DiagId::SemaArgCount, span(call))
-              .arg(std::string(fname) + "(..., \"" + std::string(*f) + "\", ...)")
-              .arg(std::to_string(want))
-              .arg(static_cast<long long>(ids.size()));
-          return false;
-        }
-        // After the function's own arguments: a sign, then the seed, the value the branch
-        // starts from before the first iterate (SPICE's initial junction voltage): no
-        // solution exists yet, so the seed cannot read one.
-        if (want && ids.size() > want + 1 && HExprId(ids[want + 1]).valid() && readsSolution(HExprId(ids[want + 1]))) {
-          c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(nodes[want + 1])))
-              .arg(fname)
-              .arg("seed")
-              .arg(
+// The seed of $random and its kin (LRM 9.13): an integer. One that is not a variable draws from a hidden variable of
+// this call, which starts at the given value and advances call after call (9.13.2: a constant seed gives the stream
+// the same variable would).
+HExprId Analyzer::seedArg(Builtin b, NodeId an, Ctx& c) {
+  const HExprId e = literalAsInt(expr(an, c));
+  if (isError(e)) return e;
+  if (m_.type(e) != Type::Integer)
+    return wrongType(an, "an integer", e,
+                     "the seed argument of `" + std::string(info(b).spelling) + "` shall be an integer");
+  const HOp op = m_.op(e);
+  if (!isConstant(e) || op == HOp::VarRef || op == HOp::VarIndex) return e;
+  if (c.mode != Ctx::Analog || c.function != kNone32 || c.dead) return e;
+  const uint32_t seed = hiddenVar(Type::Integer, an, kNone32);
+  if (op == HOp::Const || op == HOp::IntImm)
+    m_.vars[seed].init = quietConst(e).value();
+  else  // of parameters: set when the analysis starts
+    seedInits_.push_back({seed, e.v, an});
+  return add(HOp::VarRef, Type::Integer, seed, 0, an);
+}
+
+// An absolute tolerance: a constant, or a nature whose abstol is meant (LRM 4.5.4).
+HExprId Analyzer::toleranceArg(Builtin b, NodeId an, Ctx& c) {
+  if (ast_.kind(an) == NodeKind::Ident && !entityOf(an))
+    if (const HGlobals::Decl* d = g_.findNature(sym(ast_.mainToken(an)))) {
+      const InternId abstol = c_.pool.nature(d->id).abstol;
+      return realImm(abstol.valid() ? c_.pool.value(abstol).asReal() : 0.0, an);
+    }
+  const HExprId e = toReal(expr(an, c));
+  if (isError(e) || isConstant(e)) return e;
+  c_.diags.report(DiagId::SemaOperatorArgConstant, span(an))
+      .arg(info(b).spelling)
+      .arg("abstol")
+      .label("depends on the solution")
+      .help("give a constant, a parameter, or the name of a nature");
+  return errorExpr(an);
+}
+
+// ---- rules on the arguments of a call ----
+
+DiagSpan Analyzer::spanOf(const BuiltinCall& call, size_t arg) const {
+  return span(arg < call.args.size() ? NodeId(call.args[arg]) : call.node);
+}
+
+// Argument `arg`, `name` of the call, is not what it must be: reported; false.
+bool Analyzer::argError(const BuiltinCall& call, size_t arg, std::string_view name, const std::string& rule) {
+  c_.diags.report(DiagId::SemaOperatorArgValue, spanOf(call, arg)).arg(info(call.b).spelling).arg(name).arg(rule);
+  return false;
+}
+
+// The value of an argument if it is a constant number, as it was written (before a conversion to integer).
+std::optional<double> Analyzer::constArg(const BuiltinCall& call, size_t arg) {
+  if (!call.has(arg)) return std::nullopt;
+  HExprId e(call.ids[arg]);
+  if (m_.op(e) == HOp::RealToInt) e = HExprId(m_.a(e));
+  const auto v = quietConst(e);
+  return v && v->isNumeric() ? std::optional(v->asReal()) : std::nullopt;
+}
+
+// EXTEND(builtin): rules on the arguments of system functions, on constant values.
+bool Analyzer::systemFunctionArgsOk(const BuiltinCall& call, const Ctx& c) {
+  std::optional<std::string_view> literal;  // argument 1
+  if (call.has(1) && isStringLiteral(HExprId(call.ids[1]))) literal = literalText(HExprId(call.ids[1]));
+  switch (call.b) {
+    case Builtin::Fopen: {  // LRM 9.5.1, table 9-24
+      static constexpr std::string_view kModes[] = {"r",   "rb", "w",   "wb",  "a",  "ab",  "r+", "r+b",
+                                                    "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
+      return !literal || std::ranges::contains(kModes, *literal) ||
+             argError(call, 1, "type", "must be one of table 9-24 (\"r\", \"w\", \"a\", \"r+\", ...)");
+    }
+    case Builtin::Limit: return limitArgsOk(call, literal);
+    case Builtin::Realtime:  // LRM 9.9: a function of the digital context
+      if (c.mode != Ctx::Analog) return true;
+      c_.diags.report(DiagId::SemaWrongContext, span(call.node))
+          .arg("`$realtime`")
+          .arg("the analog context")
+          .help("read `$abstime`");
+      return false;
+    case Builtin::SScanf:
+    case Builtin::Fscanf: return !literal || scanFormatOk(NodeId(call.args[1]), *literal);
+    case Builtin::RdistUniform: {  // LRM 9.13.2
+      const auto start = constArg(call, 1), end = constArg(call, 2);
+      return !start || !end || *start < *end || argError(call, 1, "start", "shall be smaller than the end value");
+    }
+    default: return randomArgsOk(call, c);
+  }
+}
+
+// $limit(access, "pnjlim", vt, vcrit), $limit(access, "fetlim", vto) (LRM 9.17.3); `function` is the literal name.
+bool Analyzer::limitArgsOk(const BuiltinCall& call, std::optional<std::string_view> function) {
+  if (call.has(1) && m_.type(HExprId(call.ids[1])) != Type::String) {
+    wrongType(NodeId(call.args[1]), "a limiting function name (\"pnjlim\", \"fetlim\" or an analog function)",
+              HExprId(call.ids[1]));
+    return false;
+  }
+  const size_t want = function == "pnjlim" ? 4 : function == "fetlim" ? 3 : 0;
+  if (want == 0) return true;
+  if (call.ids.size() < want) {
+    c_.diags.report(DiagId::SemaArgCount, span(call.node))
+        .arg("$limit(..., \"" + std::string(*function) + "\", ...)")
+        .arg(std::to_string(want))
+        .arg(static_cast<long long>(call.ids.size()));
+    return false;
+  }
+  // After the function's own arguments: a sign, then the seed (SPICE's initial junction voltage).
+  const size_t seed = want + 1;
+  return !call.has(seed) || !readsSolution(HExprId(call.ids[seed])) ||
+         argError(call, seed, "seed",
                   "cannot depend on the solution: it is the value the branch starts from, before the first iterate "
                   "(LRM 9.17.3)");
-          return false;
-        }
-      }
-      return true;
-    case Builtin::Realtime:
-      if (c.mode ==
-          Ctx::Analog) {  // LRM 9.9: $realtime is a function of the digital context; analog code reads $abstime
-        c_.diags.report(DiagId::SemaWrongContext, span(call))
-            .arg("`$realtime`")
-            .arg("the analog context")
-            .help("read `$abstime`");
-        return false;
-      }
-      return true;
-    case Builtin::SScanf:
-    case Builtin::Fscanf:  // LRM 9.5.4: the conversions are lower case
-      if (auto f = lit(1)) {
-        for (size_t i = 0; i + 1 < f->size(); ++i) {
-          if ((*f)[i] != '%') continue;
-          size_t j = i + 1;
-          if (j < f->size() && (*f)[j] == '%') {
-            i = j;
-            continue;
-          }
-          if (j < f->size() && (*f)[j] == '*') ++j;
-          while (j < f->size() && (*f)[j] >= '0' && (*f)[j] <= '9') ++j;
-          if (j < f->size() && (*f)[j] >= 'A' && (*f)[j] <= 'Z') {
-            c_.diags.report(DiagId::SemaFormatSpec, span(NodeId(nodes[1])))
-                .arg(std::string(f->substr(i, j - i + 1)))
-                .arg("a scan conversion is lower case (LRM 9.5.4)");
-            return false;
-          }
-          i = j;
-        }
-      }
-      return true;
-    default: return true;
+}
+
+// The conversions of $sscanf and $fscanf are lower case (LRM 9.5.4).
+bool Analyzer::scanFormatOk(NodeId at, std::string_view format) {
+  auto isDigit = [](char ch) {
+    return ch >= '0' && ch <= '9';
+  };
+  for (size_t i = format.find('%'); i < format.size(); i = format.find('%', i)) {
+    size_t end = i + 1;
+    if (end < format.size() && format[end] == '*') ++end;
+    while (end < format.size() && isDigit(format[end])) ++end;
+    if (end < format.size() && format[end] >= 'A' && format[end] <= 'Z') {
+      c_.diags.report(DiagId::SemaFormatSpec, span(at))
+          .arg(std::string(format.substr(i, end - i + 1)))
+          .arg("a scan conversion is lower case (LRM 9.5.4)");
+      return false;
+    }
+    i = end + 1;  // also behind the second of `%%`
   }
+  return true;
 }
 
 // $analog_node_alias(net, "path"), $analog_port_alias(net, "path") (LRM 9.20): the flattener resolves a call it can
@@ -531,15 +551,13 @@ HExprId Analyzer::aliasCall(NodeId n, Builtin b, Ctx& c) {
   if (m_.type(path) != Type::String || (!isStringLiteral(path) && m_.op(path) != HOp::ParamRef))
     return bad(a1, "with a path that is neither a string literal nor a string parameter");
   if (isStringLiteral(path)) {  // a reference to a node that is itself aliased here
-    std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(path))).s);
+    std::string_view t = literalText(path);
     if (const Entity* te = scope_.find(c_.strings.intern(t));
         te && te->kind == Entity::Net && aliasedNets_.count(te->index))
       return bad(a1, "naming `" + std::string(t) + "`, a net that is itself aliased");
   }
   aliasedNets_.insert(e->index);
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(0);
-  return add(HOp::Call, Type::Integer, static_cast<uint32_t>(b), x, n);
+  return callOf(b, Type::Integer, {}, n);
 }
 
 // $simprobe(instance, name [, fallback]) (LRM 9.16): the flattener replaces a call that
@@ -577,10 +595,10 @@ HExprId Analyzer::simprobeCall(NodeId n, Ctx& c) {
 // Erlang's k) is an integer that 32 bits hold, wherever the call is; a mean or count
 // that is not greater than zero is an error where the call surely runs (not in a dead
 // operand, a conditional or a loop: there it fails the run when it does).
-bool Analyzer::randomArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> args, const Ctx& c) {
-  std::string_view fname = info(b).spelling;
+bool Analyzer::randomArgsOk(const BuiltinCall& call, const Ctx& c) {
   size_t countArg = SIZE_MAX, meanArg = SIZE_MAX;
-  switch (b) {
+  const char* count = "degrees of freedom";
+  switch (call.b) {
     case Builtin::RdistExponential:
     case Builtin::RdistPoisson:
     case Builtin::DistExponential:
@@ -590,40 +608,21 @@ bool Analyzer::randomArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::spa
     case Builtin::DistChiSquare:
     case Builtin::DistT: countArg = 1; break;
     case Builtin::RdistErlang:
-    case Builtin::DistErlang: countArg = 1, meanArg = 2; break;
+    case Builtin::DistErlang:
+      countArg = 1;
+      count = "k-stage count";
+      meanArg = 2;
+      break;
     default: return true;
   }
-  bool sure = !c.dead && c.condDepth == 0 && c.provisional == kNone32 && c.loopTok == 0 && c.eventTok == 0;
-  auto value = [&](size_t k) -> std::optional<double> {
-    if (k >= ids.size() || !HExprId(ids[k]).valid()) return std::nullopt;
-    auto v = quietConst(HExprId(ids[k]));
-    if (!v || !v->isNumeric()) return std::nullopt;
-    return v->asReal();
-  };
-  if (auto v = value(countArg)) {
-    const char* what = b == Builtin::RdistErlang || b == Builtin::DistErlang ? "k-stage count" : "degrees of freedom";
-    if (*v != std::floor(*v) || std::fabs(*v) > 2147483647.0) {
-      c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[countArg])))
-          .arg(fname)
-          .arg(what)
-          .arg("shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
-      return false;
-    }
-    if (sure && *v <= 0.0) {
-      c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[countArg])))
-          .arg(fname)
-          .arg(what)
-          .arg("shall be greater than zero (LRM 9.13.2)");
-      return false;
-    }
+  const bool sure = !c.dead && c.condDepth == 0 && c.provisional == kNone32 && c.loopTok == 0 && c.eventTok == 0;
+  if (const auto v = constArg(call, countArg)) {
+    if (*v != std::floor(*v) || std::fabs(*v) > 2147483647.0)
+      return argError(call, countArg, count, "shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
+    if (sure && *v <= 0.0) return argError(call, countArg, count, "shall be greater than zero (LRM 9.13.2)");
   }
-  if (auto v = value(meanArg); v && sure && *v <= 0.0) {
-    c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[meanArg])))
-        .arg(fname)
-        .arg("mean")
-        .arg("shall be greater than zero (LRM 9.13.2)");
-    return false;
-  }
+  if (const auto v = constArg(call, meanArg); v && sure && *v <= 0.0)
+    return argError(call, meanArg, "mean", "shall be greater than zero (LRM 9.13.2)");
   return true;
 }
 
@@ -668,10 +667,7 @@ HExprId Analyzer::limitUserFunction(NodeId n, uint32_t fi, Ctx& c) {
     bad = bad || isError(e) || !numeric(e);
   }
   if (bad || isError(access)) return errorExpr(n);
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(1);
-  m_.extra.push_back(access.v);
-  return add(HOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Limit), x, n);
+  return callOf(Builtin::Limit, Type::Real, {access.v}, n);
 }
 
 // $clog2(n) (LRM 9.14, 1364 17.11.1): the argument is an unsigned number of its own width
@@ -691,16 +687,14 @@ HExprId Analyzer::clog2Call(NodeId n, Ctx& c) {
   if (m_.type(e) == Type::Integer) {
     const HExprId mask = intImm(static_cast<int32_t>(lowMask(width)), n);
     const bool narrow = isSignedShape(shape) && width < 32;
-    return call1(Builtin::Clog2, narrow ? add(HOp::BitAnd, Type::Integer, e.v, mask.v, n) : e, Type::Integer, n);
+    return callOf(Builtin::Clog2, Type::Integer, {(narrow ? add(HOp::BitAnd, Type::Integer, e.v, mask.v, n) : e).v}, n);
   }
   // A Long: its low and high halves, one call (Builtin::Clog2 of two integers); or the
   // width for a signed value wider than 64 bits whose held bits are negative (its high bits are ones).
   const HExprId u = unsignedBits(e);
   const HExprId low = fold(add(HOp::Cvt, Type::Integer, u.v, 0, n)),
                 high = fold(add(HOp::Cvt, Type::Integer, longOp(HOp::Shr, u, longConst(32, 64, n), n).v, 0, n));
-  const uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.insert(m_.extra.end(), {2u, low.v, high.v});
-  const HExprId bits = add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::Clog2), x, n);
+  const HExprId bits = callOf(Builtin::Clog2, Type::Integer, {low.v, high.v}, n);
   if (width <= 64 || !isSignedShape(shape)) return bits;
   const HExprId negative =
       add(HOp::Cvt, Type::Integer, add(HOp::CmpLt, Type::Long, u.v, longConst(0, 64, n).v, n).v, 0, n);
@@ -711,59 +705,83 @@ HExprId Analyzer::clog2Call(NodeId n, Ctx& c) {
 // its argument to zero", its value "generally the DC value": an unknown y of the module's equations, `I(idt$k) <+
 // ddt(V(idt$k)) - x` on an internal net (in DC x = 0 with y free; in time dy/dt = x), and the call is V(idt$k). The
 // contribution is placed before the statement that holds the call (pendingStmts_).
-HExprId Analyzer::builtinCall(NodeId n, Builtin b, Ctx& c) {
-  HExprId r = builtinCallInner(n, b, c);
-  if (b != Builtin::Idt || isError(r) || m_.op(r) != HOp::Call || m_.extra[m_.b(r)] != 1 || c.mode != Ctx::Analog ||
-      c.function != kNone32 || c.initialTok != 0 || c.dead)
-    return r;
-  InternId disc;
-  if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern("electrical"));
-      d && c_.pool.discipline(d->id).continuous)
-    disc = d->id;
-  for (const HGlobals::Decl& d : g_.disciplines)
-    if (!disc.valid() && c_.pool.discipline(d.id).continuous && c_.pool.discipline(d.id).potential.valid() &&
-        c_.pool.discipline(d.id).flow.valid())
-      disc = d.id;
-  if (!disc.valid()) return r;
-  HExprId x = HExprId(m_.extra[m_.b(r) + 1]);
+HExprId Analyzer::idtUnknown(HExprId x, NodeId n) {
   HNet net;
   net.name = c_.strings.intern("idt$" + std::to_string(idtNets_++));
   net.kind = NetKind::Analog;
-  net.discipline = disc;
+  net.discipline = idtDiscipline();
   net.node = n;
-  uint32_t y = static_cast<uint32_t>(m_.nets.size());
+  const uint32_t y = static_cast<uint32_t>(m_.nets.size());
   m_.nets.push_back(net);
-  HExprId vy = add(HOp::Potential, Type::Real, y, kNone32, n);
-  HExprId target = add(HOp::Flow, Type::Real, y, kNone32, n);
-  HExprId value = add(HOp::Sub, Type::Real,
-                      call1(Builtin::Ddt, add(HOp::Potential, Type::Real, y, kNone32, n), Type::Real, n).v, x.v, n);
+  auto potential = [&] {
+    return add(HOp::Potential, Type::Real, y, kNone32, n);
+  };
+  const HExprId result = potential();
+  const HExprId target = add(HOp::Flow, Type::Real, y, kNone32, n);
+  const HExprId rate = callOf(Builtin::Ddt, Type::Real, {potential().v}, n);
   directPairs_.push_back(BranchUse{y, kNone32, n});
   addTarget(target);
+  const HExprId value = add(HOp::Sub, Type::Real, rate.v, x.v, n);
   pendingStmts_.push_back(addStmt(HStmtKind::Contribute, target.v, value.v, 0, n).v);
-  return vy;
+  return result;
 }
 
-HExprId Analyzer::builtinCallInner(NodeId n, Builtin b, Ctx& c) {
-  if (b == Builtin::Limit && ast_.list(n).size() >= 2)
-    if (NodeId fn = unwrap(NodeId(ast_.list(n)[1])); ast_.kind(fn) == NodeKind::Ident)
-      if (const Entity* e = scope_.find(sym(ast_.mainToken(fn))); e && e->kind == Entity::Function)
-        return limitUserFunction(n, e->index, c);
-  if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog) return noiseTableCall(n, b, c);
-  if (b == Builtin::Simprobe) return simprobeCall(n, c);
-  if (b == Builtin::TableModel) return tableModelCall(n, c);
-  if (b == Builtin::AnalogNodeAlias || b == Builtin::AnalogPortAlias) return aliasCall(n, b, c);
-  if (b == Builtin::Clog2 && ast_.list(n).size() == 1 && c.mode != Ctx::Digital) return clog2Call(n, c);
-  if ((b == Builtin::Xposition || b == Builtin::Yposition || b == Builtin::Angle || b == Builtin::Hflip ||
-       b == Builtin::Vflip) &&
-      ast_.list(n).empty())
-    if (uint32_t gp = geometryParam(info(b).spelling); gp != kNone32)
-      return add(HOp::ParamRef, Type::Real, gp, 0, n);  // set by a card through an alias
-  const BuiltinInfo& bi = info(b);
-  uint32_t tok = ast_.mainToken(n);
+// The discipline of the nets of idtUnknown: `electrical`, else the first with a potential and a flow; invalid: none.
+InternId Analyzer::idtDiscipline() const {
+  if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern("electrical"));
+      d && c_.pool.discipline(d->id).continuous)
+    return d->id;
+  for (const HGlobals::Decl& d : g_.disciplines)
+    if (const auto dk = c_.pool.discipline(d.id); dk.continuous && dk.potential.valid() && dk.flow.valid()) return d.id;
+  return {};
+}
+
+// The built-ins whose calls are more than typed arguments; none: `n` is an ordinary call.
+std::optional<HExprId> Analyzer::specialCall(NodeId n, Builtin b, Ctx& c) {
   std::span<const uint32_t> args = ast_.list(n);
-  // Event functions exist only in the event expression of `@(...)` (LRM 5.10).
-  if (bi.cls == BuiltinClass::Event && !c.inEvent) {
-    c_.diags.report(DiagId::SemaEventContext, DiagSpan::token(tok))
+  switch (b) {
+    case Builtin::NoiseTable:
+    case Builtin::NoiseTableLog: return noiseTableCall(n, b, c);
+    case Builtin::Simprobe: return simprobeCall(n, c);
+    case Builtin::TableModel: return tableModelCall(n, c);
+    case Builtin::AnalogNodeAlias:
+    case Builtin::AnalogPortAlias: return aliasCall(n, b, c);
+    case Builtin::Clog2:
+      if (args.size() == 1 && c.mode != Ctx::Digital) return clog2Call(n, c);
+      break;
+    case Builtin::Limit:
+      if (const Entity* e = args.size() >= 2 ? entityOf(unwrap(NodeId(args[1]))) : nullptr;
+          e && e->kind == Entity::Function)
+        return limitUserFunction(n, e->index, c);
+      break;
+    case Builtin::Xposition:
+    case Builtin::Yposition:
+    case Builtin::Angle:
+    case Builtin::Hflip:
+    case Builtin::Vflip:  // set by a card through an alias
+      if (const uint32_t p = geometryParam(info(b).spelling); p != kNone32 && args.empty())
+        return add(HOp::ParamRef, Type::Real, p, 0, n);
+      break;
+    case Builtin::Simparam:
+      // `parameter real minr = $simparam("minr", 1.0e-3)`: a name this simulator does not publish yields its default,
+      // a constant (LRM 9.15); a published one is a simulator option, known only when the simulation runs.
+      if (c.mode == Ctx::Constant && args.size() == 2 && ast_.kind(unwrap(NodeId(args[0]))) == NodeKind::StringLit) {
+        const std::string_view quoted = text(ast_.mainToken(unwrap(NodeId(args[0]))));
+        if (quoted.size() < 2 || !isPublishedSimParam(quoted.substr(1, quoted.size() - 2)))
+          return toReal(expr(unwrap(NodeId(args[1])), c));
+      }
+      break;
+    default: break;
+  }
+  return std::nullopt;
+}
+
+HExprId Analyzer::builtinCall(NodeId n, Builtin b, Ctx& c) {
+  if (const auto special = specialCall(n, b, c)) return *special;
+  const BuiltinInfo& bi = info(b);
+  std::span<const uint32_t> args = ast_.list(n);
+  if (bi.cls == BuiltinClass::Event && !c.inEvent) {  // LRM 5.10
+    c_.diags.report(DiagId::SemaEventContext, DiagSpan::token(ast_.mainToken(n)))
         .arg(bi.spelling)
         .label("not inside the event expression of an `@(...)`")
         .help("write `@(" + std::string(bi.spelling) + "(...)) statement;`");
@@ -772,189 +790,153 @@ HExprId Analyzer::builtinCallInner(NodeId n, Builtin b, Ctx& c) {
     for (uint32_t a : args) expr(NodeId(a), quiet);
     return errorExpr(n);
   }
-  Ctx inner = c;
-  inner.inEvent = false;  // the arguments of an event function are ordinary expressions
-  ScratchVec<uint32_t> ids;
-  bool bad = false;
-  const bool operatorCall = bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event;
-  const bool filter = isFilter(b);
-  ArrayVal vecs[2];
-  bool vecNull[2] = {false, false};
-  for (size_t i = 0; i < args.size(); ++i) {
-    if (filter && (i == 1 || i == 2)) {  // a coefficient or root vector: an array (LRM 4.5.11, A.8.2)
-      ids.push_back(HExprId().v);
-      NodeId an = unwrap(NodeId(args[i]));
-      if (ast_.kind(an) == NodeKind::EmptyArg) {
-        vecNull[i - 1] = true;
-        continue;
-      }
-      if (ast_.kind(an) == NodeKind::Concat || ast_.kind(an) == NodeKind::Replicate) {
-        arrayError(an, "a concatenation is not a coefficient vector",
-                   "write the vector as an assignment pattern `'{...}`");
-        bad = true;
-        continue;
-      }
-      vecs[i - 1] = arrayValue(an, inner);
-      vecs[i - 1].arrayType = Type::Error;  // coefficients of any numeric type
-      if (!fitArray(vecs[i - 1], Type::Real, {static_cast<uint32_t>(vecs[i - 1].elems.size())}, an,
-                    std::string("argument ") + std::to_string(i + 1) + " of `" + std::string(bi.spelling) + "`") ||
-          vecs[i - 1].shape.size() != 1) {
-        if (vecs[i - 1].ok && vecs[i - 1].shape.size() != 1)
-          arrayError(an, "a coefficient vector has one dimension", "not a vector");
-        bad = true;
-      }
-      continue;
-    }
-    if (operatorCall && ast_.kind(NodeId(args[i])) == NodeKind::EmptyArg) {  // `cross(x, , , , en)`: a null argument
-      ids.push_back(HExprId().v);
-      continue;
-    }
-    HExprId e = builtinArg(b, i, NodeId(args[i]), inner);
-    bad = bad || isError(e);
-    ids.push_back(e.v);
-  }
+  BuiltinCall call{n, b, args};
+  const bool ok = callArguments(call, c);
   if (args.size() < bi.minArgs || args.size() > bi.maxArgs) {
-    std::string want = bi.minArgs == bi.maxArgs ? std::to_string(bi.minArgs)
-                       : bi.maxArgs == 255      ? "at least " + std::to_string(bi.minArgs)
-                                                : std::to_string(bi.minArgs) + " to " + std::to_string(bi.maxArgs);
-    c_.diags.report(DiagId::SemaArgCount, span(n))
-        .arg(bi.spelling)
-        .arg(want)
-        .arg(static_cast<long long>(args.size()))
-        .label("wrong number of arguments");
+    wrongCount(n, bi.spelling, bi.minArgs, bi.maxArgs, args.size());
     return errorExpr(n);
   }
-  if (!bad && !systemFunctionArgsOk(b, ids, args, n, c)) return errorExpr(n);
-  if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
-  if (!bad && filter && !filterArgsOk(b, ids, args, vecs, vecNull, n)) return errorExpr(n);
-  if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
-  if (!bad && b == Builtin::Transition) applyDefaultTransition(ids, tok, n);
-  if (!bad && !randomArgsOk(b, ids, args, c)) return errorExpr(n);
-  if (!bad && b == Builtin::RdistUniform && ids.size() >= 3)  // LRM 9.13.2: start below end
-    if (auto lo = quietConst(HExprId(ids[1])), hi = quietConst(HExprId(ids[2]));
-        lo && hi && lo->isNumeric() && hi->isNumeric() && !(lo->asReal() < hi->asReal())) {
-      c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[1])))
-          .arg(bi.spelling)
-          .arg("start")
-          .arg("shall be smaller than the end value");
-      return errorExpr(n);
+  if (ok && !argumentsOk(call, c)) return errorExpr(n);
+  if (!builtinAllowed(call, c) || !ok) return errorExpr(n);
+  if (b == Builtin::Transition) applyDefaultTransition(call.ids, ast_.mainToken(n), n);
+  if (b == Builtin::Idt && args.size() == 1 && c.mode == Ctx::Analog && c.function == kNone32 && c.initialTok == 0 &&
+      !c.dead && idtDiscipline().valid())
+    return idtUnknown(HExprId(call.ids[0]), n);
+  return builtinResult(call);
+}
+
+// Reads the arguments into `call`; false if one is wrong.
+bool Analyzer::callArguments(BuiltinCall& call, const Ctx& c) {
+  const BuiltinClass cls = info(call.b).cls;
+  const bool nullable = cls == BuiltinClass::AnalogOp || cls == BuiltinClass::Event;  // `cross(x, , , , en)`
+  Ctx inner = c;
+  inner.inEvent = false;  // the arguments of an event function are ordinary expressions
+  bool ok = true;
+  for (size_t i = 0; i < call.args.size(); ++i) {
+    const NodeId arg(call.args[i]);
+    const bool isVector = isFilter(call.b) && (i == 1 || i == 2);
+    const bool null = nullable && ast_.kind(isVector ? unwrap(arg) : arg) == NodeKind::EmptyArg;
+    HExprId e;
+    if (isVector && !null) {
+      ok = filterVector(call, i, inner) && ok;
+    } else if (!null) {
+      e = builtinArg(call.b, i, arg, inner);
+      ok = ok && !isError(e);
     }
-  if (!bad) {  // LRM 9.13: the type string of $arandom and $rdist_* ("global", "instance") belongs to a paramset
-    size_t typeArg = randomTypeArg(b);
-    if (typeArg < args.size()) {
-      c_.diags.report(DiagId::SemaWrongContext, span(NodeId(args[typeArg])))
-          .arg("the type string of `" + std::string(bi.spelling) + "`")
-          .arg("a module: it is only allowed within a paramset")
-          .label("\"global\" or \"instance\" selects the random sequence of a paramset");
-      return errorExpr(n);
-    }
+    call.ids.push_back(e.v);
   }
+  return ok;
+}
+
+bool Analyzer::argumentsOk(const BuiltinCall& call, const Ctx& c) {
+  const BuiltinInfo& bi = info(call.b);
+  if (!isPureMath(call.b) && !systemFunctionArgsOk(call, c)) return false;
+  if ((bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event) && !operatorArgsOk(call)) return false;
+  if (isFilter(call.b) && !filterArgsOk(call)) return false;
+  if (isPureMath(call.b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(call.b, call.ids, call.node))
+    return false;
+  // LRM 9.13: the type string of $arandom and $rdist_* ("global", "instance") belongs to a paramset.
+  const size_t typeArg = randomTypeArg(call.b);
+  if (typeArg >= call.args.size()) return true;
+  c_.diags.report(DiagId::SemaWrongContext, spanOf(call, typeArg))
+      .arg("the type string of `" + std::string(bi.spelling) + "`")
+      .arg("a module: it is only allowed within a paramset")
+      .label("\"global\" or \"instance\" selects the random sequence of a paramset");
+  return false;
+}
+
+// EXTEND(builtin): where a new class of built-in may stand. Reports a call that may not be where it is.
+bool Analyzer::builtinAllowed(const BuiltinCall& call, const Ctx& c) {
+  const Builtin b = call.b;
+  const BuiltinInfo& bi = info(b);
+  const uint32_t tok = ast_.mainToken(call.node);
   if (b == Builtin::Limexp && c.mode == Ctx::Constant) {  // LRM 4.3.1: limexp keeps state for the solver
-    c_.diags.report(DiagId::ConstNotConstant, span(n))
+    c_.diags.report(DiagId::ConstNotConstant, span(call.node))
         .arg("`limexp`")
         .label("limexp limits the step of the solver; it is not a constant function")
         .help("write `exp(...)` in a constant expression");
-    return errorExpr(n);
+    return false;
   }
-  // `parameter real minr = $simparam("minr", 1.0e-3)` (HICUM/L2): a name this simulator
-  // does not publish (kPublishedSimParams, sim/device.h) yields its default, a constant (LRM 9.15); a
-  // published one is a simulator option, known only when the simulation runs.
-  if (b == Builtin::Simparam && c.mode == Ctx::Constant && args.size() == 2 &&
-      ast_.kind(unwrap(NodeId(args[0]))) == NodeKind::StringLit) {
-    std::string_view lit = text(ast_.mainToken(unwrap(NodeId(args[0]))));
-    std::string_view nm = lit.size() >= 2 ? lit.substr(1, lit.size() - 2) : lit;
-    if (!isPublishedSimParam(nm)) return expr(unwrap(NodeId(args[1])), c);
+  if (isPureMath(b)) return true;
+  const bool isOperator = bi.cls == BuiltinClass::AnalogOp;
+  const bool ofAnalysis = isOperator || bi.cls == BuiltinClass::Event || bi.cls == BuiltinClass::Noise;
+  auto what = [&] {
+    return (isOperator                      ? "analog operator `"
+            : bi.cls == BuiltinClass::Event ? "event function `"
+            : bi.cls == BuiltinClass::Noise ? "small-signal function `"
+                                            : "system function `") +
+           std::string(bi.spelling) + "`";
+  };
+  if (c.mode == Ctx::Constant) {
+    c_.diags.report(DiagId::ConstNotConstant, span(call.node))
+        .arg(what())
+        .label("its value is only known during simulation");
+    return false;
   }
-  if (!isPureMath(b)) {
-    const char* kind = bi.cls == BuiltinClass::AnalogOp ? "analog operator `"
-                       : bi.cls == BuiltinClass::Event  ? "event function `"
-                       : bi.cls == BuiltinClass::Noise  ? "small-signal function `"
-                                                        : "system function `";
-    auto what = [&] {
-      return std::string(kind) + std::string(bi.spelling) + "`";
-    };  // built only for a diagnostic
-    if (c.mode == Ctx::Constant) {
-      c_.diags.report(DiagId::ConstNotConstant, span(n)).arg(what()).label("its value is only known during simulation");
-      return errorExpr(n);
-    }
-    if (c.mode == Ctx::Digital) {
-      c_.diags.report(DiagId::SemaWrongContext, span(n))
-          .arg(what())
-          .arg("a digital process")
-          .label("only meaningful in an `analog` block");
-      return errorExpr(n);
-    }
-    if ((bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event || bi.cls == BuiltinClass::Noise) &&
-        c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(tok), what()))
-      return errorExpr(n);
-    if (c.function != kNone32 && bi.cls != BuiltinClass::SysFunc &&
-        bi.cls != BuiltinClass::Impure) {  // LRM 4.7.1, 4.5.15
-      c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok))
-          .arg(bi.cls == BuiltinClass::AnalogOp ? "analog operator" : "the function")
-          .arg(bi.spelling)
-          .label("not allowed in the body of an analog function");
-      return errorExpr(n);
-    }
-    if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx &&
-        c.eventTok != 0) {  // LRM 4.5.15
-      c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(tok))
-          .arg("analog operator `" + std::string(bi.spelling) + "`")
-          .arg("an event-controlled statement")
-          .secondary(DiagSpan::token(c.eventTok), "the event control")
-          .note("an analog operator keeps state from one time step to the next and must be evaluated at every one")
-          .help("evaluate it unconditionally into a variable before the event control");
-      return errorExpr(n);
-    }
-    if (b == Builtin::Absdelta &&
-        text(tok) != "absdelta$a2d") {  // LRM 5.10.3.4: digital initial and always blocks only
-      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok))
-          .arg("event function `absdelta`")
-          .arg("an analog block")
-          .label("absdelta samples an analog signal for digital code");
-      return errorExpr(n);
-    }
-    if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.condDepth == 0 &&
-        c.provisional != kNone32)
-      provisionalOps_.push_back(ProvisionalOp{tok, b, c.provisional});  // decided at the end of the module
-    if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.condDepth > 0) {
-      c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok))
-          .arg(bi.spelling)
-          .label("this operator keeps state between time steps")
-          .secondary(DiagSpan::token(c.condTok), "so it must not depend on this condition")
-          .note("an analog operator has to be evaluated on every time step, or its internal state is not updated")
-          .help("evaluate it unconditionally into a variable, then use the variable inside the `if`");
-      return errorExpr(n);
-    }
+  if (c.mode == Ctx::Digital) {
+    c_.diags.report(DiagId::SemaWrongContext, span(call.node))
+        .arg(what())
+        .arg("a digital process")
+        .label("only meaningful in an `analog` block");
+    return false;
   }
-  if (bad) return errorExpr(n);
-  // abs, min and max of integers are integers (LRM 4.3.1, table 4-14).
+  if (ofAnalysis && c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(tok), what())) return false;
+  if (ofAnalysis && c.function != kNone32) {  // LRM 4.7.1, 4.5.15
+    c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok))
+        .arg(isOperator ? "analog operator" : "the function")
+        .arg(bi.spelling)
+        .label("not allowed in the body of an analog function");
+    return false;
+  }
+  if (b == Builtin::Absdelta && text(tok) != "absdelta$a2d") {  // LRM 5.10.3.4: digital initial and always blocks only
+    c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok))
+        .arg("event function `absdelta`")
+        .arg("an analog block")
+        .label("absdelta samples an analog signal for digital code");
+    return false;
+  }
+  const bool keepsState = isOperator && b != Builtin::Limit && b != Builtin::Ddx;
+  return !keepsState || evaluatedAlways(call, c);
+}
+
+// An operator that keeps state is evaluated at every time step (LRM 4.5.15): not under an event, nor under a condition
+// that can change.
+bool Analyzer::evaluatedAlways(const BuiltinCall& call, const Ctx& c) {
+  const uint32_t tok = ast_.mainToken(call.node);
+  if (c.eventTok != 0) {
+    c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(tok))
+        .arg("analog operator `" + std::string(info(call.b).spelling) + "`")
+        .arg("an event-controlled statement")
+        .secondary(DiagSpan::token(c.eventTok), "the event control")
+        .note("an analog operator keeps state from one time step to the next and must be evaluated at every one")
+        .help("evaluate it unconditionally into a variable before the event control");
+    return false;
+  }
+  if (c.condDepth > 0) {
+    c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok))
+        .arg(info(call.b).spelling)
+        .label("this operator keeps state between time steps")
+        .secondary(DiagSpan::token(c.condTok), "so it must not depend on this condition")
+        .note("an analog operator has to be evaluated on every time step, or its internal state is not updated")
+        .help("evaluate it unconditionally into a variable, then use the variable inside the `if`");
+    return false;
+  }
+  if (c.provisional != kNone32)  // decided at the end of the module
+    provisionalOps_.push_back(ProvisionalOp{tok, call.b, c.provisional});
+  return true;
+}
+
+HExprId Analyzer::builtinResult(BuiltinCall& call) {
+  const Builtin b = call.b;
+  if (isFilter(b)) return filterCall(call);
   Type type = builtinReturnsInteger(b) ? Type::Integer : b == Builtin::SimparamStr ? Type::String : Type::Real;
-  if (b == Builtin::Abs || b == Builtin::Min || b == Builtin::Max) {
-    bool allInt = true;
-    for (uint32_t id : ids) allInt = allInt && m_.op(HExprId(id)) == HOp::IntToReal;
-    if (allInt) {
-      for (uint32_t& id : ids) id = m_.a(HExprId(id));  // undo the conversion
-      type = Type::Integer;
-    }
+  // abs, min and max of integers are integers (LRM 4.3.1, table 4-14): without the conversion.
+  if ((b == Builtin::Abs || b == Builtin::Min || b == Builtin::Max) &&
+      std::ranges::all_of(call.ids, [&](uint32_t id) { return m_.op(HExprId(id)) == HOp::IntToReal; })) {
+    for (uint32_t& id : call.ids) id = m_.a(HExprId(id));
+    type = Type::Integer;
   }
-  bool zeroTau = false;
-  if (filter && isZiFilter(b) && ids.size() > 4 && HExprId(ids[4]).valid())
-    if (auto tau = quietConst(HExprId(ids[4])); tau && tau->isNumeric() && tau->asReal() == 0.0) zeroTau = true;
-  if (filter) {  // the vectors flattened: x, length, elements..., length, elements..., the rest
-    ScratchVec<uint32_t> flat{ids[0]};
-    for (int k = 0; k < 2; ++k) {
-      flat.push_back(toReal(intImm(static_cast<int32_t>(vecs[k].elems.size()), n)).v);
-      for (HExprId e : vecs[k].elems) flat.push_back(e.v);
-    }
-    flat.insert(flat.end(), ids.begin() + 3, ids.end());
-    ids = flat;
-  }
-  uint32_t x = static_cast<uint32_t>(m_.extra.size());
-  m_.extra.push_back(static_cast<uint32_t>(ids.size()));
-  m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
-  HExprId call = add(HOp::Call, type, static_cast<uint32_t>(b), x, n);
-  if (zeroTau) ziZeroTau_.insert(call.v);
-  return call;
+  return callOf(b, type, call.ids, call.node);
 }
 
 }  // namespace vams::sema

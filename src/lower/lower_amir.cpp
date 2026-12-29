@@ -330,20 +330,24 @@ uint32_t Lowering::inlineCall(HExprId call) {
     uint32_t var, k;  // the formal, its element k
     PortDir dir;
     HExprId actual;
+    uint32_t assigned;                          // the variable that says whether the call assigned the formal, or none
     uint32_t index = kNone32, value = kNone32;  // of the actual: its element, its value before or after the call
+    uint32_t before = kNone32;                  // of an inout actual: its value as the caller has it
   };
   ArenaVec<Cell> cells(arena);
   const uint32_t firstActual = h.b(call) + 1;
   for (const auto& arg : f.args)
     for (uint32_t k = 0; k < h.vars[arg.var].count; ++k)
-      cells.push_back(Cell{arg.var, k, arg.dir, HExprId(h.extra[firstActual + cells.size()])});
+      cells.push_back(Cell{arg.var, k, arg.dir, HExprId(h.extra[firstActual + cells.size()]), arg.assigned});
   for (Cell& c : cells) {
     if (c.dir != PortDir::Input && h.op(c.actual) == HOp::VarIndex)
       c.index = cellIndex(h.a(c.actual), expr(HExprId(h.b(c.actual))), origin);
     if (c.dir == PortDir::Input)
       c.value = expr(c.actual);
-    else if (c.dir == PortDir::Inout)
-      c.value = converted(readVar(h.a(c.actual), c.index, origin), h.type(c.actual), h.vars[c.var].type, origin);
+    else if (c.dir == PortDir::Inout) {
+      c.before = readVar(h.a(c.actual), c.index, origin);
+      c.value = converted(c.before, h.type(c.actual), h.vars[c.var].type, origin);
+    }
   }
   const auto formalCell = [&](const Cell& c) {
     return h.vars[c.var].isArray ? b.constant(static_cast<double>(c.k), Type::Integer) : kNone32;
@@ -377,6 +381,8 @@ uint32_t Lowering::inlineCall(HExprId call) {
     const bool untouched = c.dir == PortDir::Inout && from != to && !assigns(f.body, c.var);
     const bool returned = c.dir != PortDir::Input && !untouched;
     c.value = returned ? converted(readVar(c.var, formalCell(c), origin), from, to, origin) : kNone32;
+    if (returned && from != to && c.assigned != kNone32)  // assigned on some paths only
+      c.value = b.value(AOp::Select, to, readVar(c.assigned, kNone32, origin), c.value, c.before, origin);
   }
   for (uint32_t k = 0; k < f.numVars; ++k) {
     const uint32_t v = f.firstVar + k;

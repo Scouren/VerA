@@ -38,7 +38,7 @@ struct ElabOptions {
   Symbol top;  // invalid = every module that is not instantiated
 };
 
-void elaborate(const ElabHost& host, const Ast& ast, const StringInterner& strings, InternPool& pool,
+void elaborate(const ElabHost& host, const Ast& ast, StringInterner& strings, InternPool& pool,
                const ElabOptions& options, DiagSink& diags, Elaboration& out);
 void dumpElaboration(const Elaboration& e, const ElabHost& host, const StringInterner& strings, std::string& out);
 

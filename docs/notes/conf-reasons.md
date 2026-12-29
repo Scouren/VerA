@@ -7,7 +7,7 @@ expected diagnostic (`CODE@LINE`) and an edit that makes the source legal; `run.
 **Legal source that was refused**
 * An analog function with `output` or `inout` arguments in a design with a digital process (`VA0809`:
   the rule for digital functions, IEEE 1364 10.4.4, was applied to it). `tests/mixed/function_outputs.vams`.
-* An analog function called above its declaration (LRM 4.7 asks for no order): `itemOrder` in `src/sema/sema.cpp`.
+* An analog function called above its declaration (LRM 4.7 asks for no order): `itemOrder` in `src/sema/functions.cpp`.
   `tests/run/function_order.va`.
 * `wreal x;` in a Verilog-AMS design without other digital content ("cannot find discipline `wreal`").
 

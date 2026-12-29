@@ -44,51 +44,9 @@ void Lowering::loopAssignments(HStmtId s, bool inLoop, VarSet& into) {
   }
 }
 
-// A call inside a loop assigns its `output` arguments there: those of an analog
-// function, the variables a system function fills ($fgets, $sscanf, ...) and the seed
-// of a random function. Calls anywhere in the expression count.
+// A call inside a loop assigns its `output` arguments there. Calls anywhere in the expression count.
 void Lowering::outputsOf(HExprId e, bool inLoop, VarSet& into) {
-  if (!inLoop || !e.valid()) return;
-  HOp op = h.op(e);
-  if (op == HOp::UserCall) {
-    const HFunction& f = h.functions[h.a(e)];
-    uint32_t cell = 0;
-    for (uint32_t i = 0; i < f.args.size(); ++i)
-      for (uint32_t k = 0; k < h.vars[f.args[i].var].count; ++k) {
-        HExprId actual(h.extra[h.b(e) + 1 + cell++]);
-        if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex))
-          into.insert(h.a(actual));
-      }
-  }
-  if (op == HOp::Call) {
-    Builtin bi = static_cast<Builtin>(h.a(e));
-    for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) {
-      HExprId actual(h.extra[h.b(e) + 1 + i]);
-      ArgKind kind = builtinArgKind(bi, i);
-      if ((isOutput(kind) || kind == ArgKind::Seed) && actual.valid() &&
-          (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex))
-        into.insert(h.a(actual));
-    }
-  }
-  switch (op) {
-    case HOp::Call:
-    case HOp::UserCall:
-      for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) outputsOf(HExprId(h.extra[h.b(e) + 1 + i]), inLoop, into);
-      break;
-    case HOp::Select:
-      outputsOf(HExprId(h.a(e)), inLoop, into);
-      outputsOf(HExprId(h.extra[h.b(e)]), inLoop, into);
-      outputsOf(HExprId(h.extra[h.b(e) + 1]), inLoop, into);
-      break;
-    case HOp::VarIndex: outputsOf(HExprId(h.b(e)), inLoop, into); break;
-    default:
-      if (info(op).shape == HShape::Unary) outputsOf(HExprId(h.a(e)), inLoop, into);
-      if (info(op).shape == HShape::Binary) {
-        outputsOf(HExprId(h.a(e)), inLoop, into);
-        outputsOf(HExprId(h.b(e)), inLoop, into);
-      }
-      break;
-  }
+  if (inLoop && e.valid()) h.eachOutput(e, [&](uint32_t var) { into.insert(var); });
 }
 
 // The scalar variables the loop `s` assigns that are SSA values where it stands: `found`

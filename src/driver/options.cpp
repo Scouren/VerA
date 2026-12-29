@@ -1,6 +1,7 @@
 #include "vams/driver/options.h"
 
 #include <algorithm>
+#include <charconv>
 
 namespace vams {
 
@@ -156,6 +157,16 @@ std::string warningGroups() {
   return s;
 }
 
+// A whole number of at most `most` as the value of `flag`; "" or what is wrong with it.
+std::string readNumber(std::string_view flag, std::string_view text, unsigned most, unsigned& out) {
+  unsigned v = 0;
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), v);
+  if (text.empty() || error != std::errc() || end != text.data() + text.size() || v > most)
+    return std::string(flag) + " expects a number from 0 to " + std::to_string(most) + ", got `" + std::string(text) + "`";
+  out = v;
+  return {};
+}
+
 std::expected<GpuTarget, std::string> parseGpuTarget(std::string_view text) {
   GpuTarget g;
   const size_t colon = text.find(':');
@@ -239,7 +250,9 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     } else if (value("-I", nullptr, v)) o.includeDirs.push_back(v);
     else if (value("-D", nullptr, v)) o.defines.push_back(v);
     else if (value("-o", nullptr, v)) o.output = v;
-    else if (value("-j", nullptr, v)) o.jobs = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
+    else if (value("-j", nullptr, v)) {
+      if (std::string why = readNumber("-j", v, 1024, o.jobs); !why.empty()) return std::unexpected(why);
+    }
     else if (value(nullptr, "--top", v)) o.top = v;
     else if (value(nullptr, "--eval", v)) o.evalPoint = v;
     else if (a == "--run") o.run = true;
@@ -285,9 +298,11 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
         return std::unexpected("--param expects <name>=<number>, got `" + v + "`");
       o.runParams.emplace_back(v.substr(0, eq), number);
     }
-    else if (a.starts_with("--tolerance=")) o.runTolerance = a.substr(12);
+    else if (value(nullptr, "--tolerance", v)) o.runTolerance = v;
     else if (value(nullptr, "--explain", v)) o.explain = v;
-    else if (value(nullptr, "--error-limit", v)) o.diag.errorLimit = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+    else if (value(nullptr, "--error-limit", v)) {
+      if (std::string why = readNumber("--error-limit", v, UINT32_MAX, o.diag.errorLimit); !why.empty()) return std::unexpected(why);
+    }
     else if (a == "--freeze-params") o.codegen.freezeParams = true;
     else if (a == "--fast-math") o.codegen.fastMath = true;
     else if (a == "--no-order") o.codegen.order = false;
@@ -299,8 +314,12 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--skip-systasks") o.codegen.skipSysTasks = true;
     else if (a.size() == 3 && a.starts_with("-O") && a[2] >= '0' && a[2] <= '3') o.codegen.optLevel = a[2] - '0';
     else if (value(nullptr, "--target-cpu", v)) o.codegen.cpu = v;
-    else if (value(nullptr, "--vector-width", v)) o.codegen.vectorWidth = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
-    else if (value(nullptr, "--codegen-units", v)) o.codegen.units = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
+    else if (value(nullptr, "--vector-width", v)) {
+      if (v != "2" && v != "4" && v != "8") return std::unexpected("--vector-width expects 2, 4 or 8, got `" + v + "`");
+      o.codegen.vectorWidth = static_cast<unsigned>(v[0] - '0');
+    } else if (value(nullptr, "--codegen-units", v)) {
+      if (std::string why = readNumber("--codegen-units", v, UINT32_MAX, o.codegen.units); !why.empty()) return std::unexpected(why);
+    }
     else if (a == "--no-cache") o.cache.enabled = false;
     else if (a == "--cache-stats") o.cache.stats = true;
     else if (a == "--cache-verify") o.cache.verify = true;
@@ -393,6 +412,12 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
   if (o.vpiAccess) o.args.push_back("--vpi-access=full");
   if (o.vpiAccess && o.emit != EmitKind::None && o.emit != EmitKind::Executable) return std::unexpected("a VPI application (--vpi) runs in `--run` or in a program (--emit=exe), not in a library or another output");
   if (!o.vpiSystf.empty() && o.emit != EmitKind::Executable) return std::unexpected("--vpi-systf needs --emit=exe: it names the tasks of an application that only the program loads");
+  if (o.emit != EmitKind::None && (!o.dump.empty() || !o.passes.dumpAfter.empty() || !o.evalPoint.empty() || o.stopAfterSet))
+    return std::unexpected("--emit writes an output; it cannot be combined with --stop-after, --dump, --dump-after or --eval, which stop before that");
+  if (o.run && (!o.dump.empty() || !o.passes.dumpAfter.empty() || !o.evalPoint.empty()))
+    return std::unexpected("--run cannot be combined with --dump, --dump-after or --eval, which stop before a run");
+  if (!o.output.empty() && o.emit == EmitKind::None && o.codegen.gpu.empty() && o.dump.empty() && o.passes.dumpAfter.empty() && o.evalPoint.empty())
+    return std::unexpected("-o names an output, and nothing asks for one (--emit, --dump, --eval or --gpu does)");
   // --dump=<x> implies stopping after the stage that produces x.
   if (!o.dump.empty() && !o.stopAfterSet)
     for (const DumpInfo& d : kDumps)

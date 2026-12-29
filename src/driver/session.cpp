@@ -19,7 +19,10 @@ struct IncrementalSession::Impl {
   FileId root;
   std::string rootPath;
 
-  // Opens an include file and registers it as an input the first time it is seen.
+  // The include files looked for and not found, by their key as inputs: one may appear.
+  std::unordered_map<uint64_t, std::string> missing;
+
+  // Opens an include file and registers it as an input the first time it is seen, also a missing one.
   FileId open(const std::string& path);
   void registerInput(FileId f);
 };
@@ -155,8 +158,15 @@ struct SourceQ {
 
 void IncrementalSession::Impl::registerInput(FileId f) { db.setInput<SourceQ>(f.v, sm.contentHash(f)); }
 FileId IncrementalSession::Impl::open(const std::string& path) {
-  FileId f = sm.loadFile(path).value_or(FileId());
-  if (f.valid() && !db.hasInput<SourceQ>(f.v)) registerInput(f);
+  const FileId f = sm.loadFile(path).value_or(FileId());
+  if (f.valid()) {
+    if (!db.hasInput<SourceQ>(f.v)) registerInput(f);
+    return f;
+  }
+  const uint64_t key = hashString(path) | uint64_t(1) << 63;   // no FileId
+  missing.emplace(key, path);
+  db.setInput<SourceQ>(key, 0);
+  db.get<SourceQ>(key);
   return f;
 }
 
@@ -545,6 +555,12 @@ bool IncrementalSession::refreshFromDisk() {
     setSource(path, std::move(text));
     changed = true;
   }
+  std::erase_if(s.missing, [&](const auto& entry) {
+    std::string text;
+    if (!readFile(entry.second, text)) return false;
+    s.db.setInput<SourceQ>(entry.first, 1);
+    return changed = true;
+  });
   return changed;
 }
 
@@ -655,10 +671,12 @@ Watcher::Build Watcher::build() {
   b.output = all.output;
   b.diagnostics = all.diagnostics;
   b.status = all.errors ? 1 : 0;
-  // The queries know flat modules. A design with a hierarchy, and every output, is compiled
+  // The queries know flat analog modules. A design with a hierarchy, and every output, is compiled
   // by the batch pipeline, which takes the machine code of each unit that did not change
-  // from the object cache (docs/notes/objcache.md).
-  if (all.errors == 0 && (options_.emit != EmitKind::None || options_.run || all.hierarchy)) {
+  // from the object cache (docs/notes/objcache.md). The files of a Verilog design are one
+  // compilation unit (a macro of the first is known in the second): the batch pipeline has the say.
+  const bool verilog = languageFor(options_, options_.inputs[0]) == Language::Verilog;
+  if (verilog || (all.errors == 0 && (options_.emit != EmitKind::None || options_.run || all.hierarchy))) {
     b.output.clear();
     b.diagnostics.clear();
     b.status = runCompiler(options_, b.output, b.diagnostics);
@@ -673,8 +691,8 @@ int runWatch(const Options& options, const RenderOptions& render) {
     const double start = nowMs();
     Watcher::Build b = watcher.build();
     const BuildResult& r = b.front;
-    std::string status = std::format("[watch] build {}: {} error(s), {} warning(s) in {:.2f} ms; re-ran: {}; reused: {}{}\n", build, r.errors, r.warnings, nowMs() - start,
-                                     r.ranSummary(), r.totalReused(), b.compiled ? b.status == 0 ? "; compiled" : "; not compiled" : "");
+    const std::string result = b.compiled ? b.status == 0 ? "compiled" : "not compiled" : std::format("{} error(s), {} warning(s)", r.errors, r.warnings);
+    const std::string status = std::format("[watch] build {}: {} in {:.2f} ms; re-ran: {}; reused: {}\n", build, result, nowMs() - start, r.ranSummary(), r.totalReused());
     std::fputs(b.output.c_str(), stdout);
     std::fputs(b.diagnostics.c_str(), stderr);
     std::fputs(status.c_str(), stderr);

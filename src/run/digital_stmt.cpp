@@ -311,6 +311,57 @@ uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node) {
   return static_cast<uint32_t>(eventControls.size() - 1);
 }
 
+void Sim::compileTrigger(uint32_t scope, uint32_t node, Code& code) {
+  if (inFunction) {
+    err(DiagId::DigNotAllowed, node).arg("an event trigger").arg("in a function (IEEE 1364-2005 10.4.4)");
+    return;
+  }
+  bool savedEv = eventContext;
+  eventContext = true;
+  uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, false);
+  eventContext = savedEv;
+  if (lvals[l].obj != kNone32 && objects[lvals[l].obj].kind != ObjKind::Event)
+    err(DiagId::DigNotAllowed, node)
+        .arg("triggering `" + std::string(symText(objects[lvals[l].obj].name)) + "`")
+        .arg("because it is not a named event (IEEE 1364-2005 9.7.3)");
+  emit(code, SOp::Trigger, scope, node, l);
+}
+
+void Sim::compileDisable(uint32_t scope, uint32_t node, Code& code) {
+  Entity e = lookupHier(scope, ast.lhs(NodeId(node)), nullptr, false);
+  if (e.kind == Entity::Task) e = Entity{Entity::Scope, routines[e.id].scope};
+  if (e.kind == Entity::Function) {
+    err(DiagId::DigNotAllowed, node).arg("disabling a function").arg("(IEEE 1364-2005 9.6.2: a task or a named block)");
+    return;
+  }
+  if (e.kind != Entity::Scope) {
+    if (e.kind != Entity::None)
+      err(DiagId::DigNotAllowed, node)
+          .arg("disabling `" + pathText(scope, ast.lhs(NodeId(node))) + "`")
+          .arg("because it is not a task or a named block (IEEE 1364-2005 9.6.2)");
+    return;
+  }
+  emit(code, SOp::Disable, scope, node, e.id);
+}
+
+void Sim::compileRepeat(uint32_t scope, uint32_t node, Code& code) {
+  uint32_t count = noString(bindSelf(scope, ast.lhs(NodeId(node)), false), "as a number");
+  emit(code, SOp::RepeatBegin, scope, node, 0, exprs[count].isReal() ? count : finish(count));
+  uint32_t test = emit(code, SOp::RepeatTest, scope, node);
+  if (vpi) {  // cbStmt: on every iteration after the first (Table 27-6), so these have a place of their own
+    const uint32_t body = static_cast<uint32_t>(code.ins.size());
+    compileStmt(scope, ast.rhs(NodeId(node)), code);
+    const uint32_t again = emit(code, SOp::RepeatTest, scope, node);
+    code.starts.emplace_back(static_cast<uint32_t>(code.ins.size()), node);
+    emit(code, SOp::Jump, scope, node, body);
+    code.ins[test].a = code.ins[again].a = static_cast<uint32_t>(code.ins.size());
+    return;
+  }
+  compileStmt(scope, ast.rhs(NodeId(node)), code);
+  emit(code, SOp::Jump, scope, node, test);
+  code.ins[test].a = static_cast<uint32_t>(code.ins.size());
+}
+
 // ---- statements --------------------------------------------------------------------------------------
 void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
   if (node == 0) return;
@@ -360,24 +411,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       code.ins[jf].a = static_cast<uint32_t>(code.ins.size());
       break;
     }
-    case NodeKind::Repeat: {
-      uint32_t count = noString(bindSelf(scope, ast.lhs(NodeId(node)), false), "as a number");
-      emit(code, SOp::RepeatBegin, scope, node, 0, exprs[count].isReal() ? count : finish(count));
-      uint32_t test = emit(code, SOp::RepeatTest, scope, node);
-      if (vpi) {  // cbStmt: on every iteration after the first (Table 27-6), so these have a place of their own
-        const uint32_t body = static_cast<uint32_t>(code.ins.size());
-        compileStmt(scope, ast.rhs(NodeId(node)), code);
-        const uint32_t again = emit(code, SOp::RepeatTest, scope, node);
-        code.starts.emplace_back(static_cast<uint32_t>(code.ins.size()), node);
-        emit(code, SOp::Jump, scope, node, body);
-        code.ins[test].a = code.ins[again].a = static_cast<uint32_t>(code.ins.size());
-        break;
-      }
-      compileStmt(scope, ast.rhs(NodeId(node)), code);
-      emit(code, SOp::Jump, scope, node, test);
-      code.ins[test].a = static_cast<uint32_t>(code.ins.size());
-      break;
-    }
+    case NodeKind::Repeat: compileRepeat(scope, node, code); break;
     case NodeKind::Forever: {
       uint32_t top = static_cast<uint32_t>(code.ins.size());
       compileStmt(scope, ast.lhs(NodeId(node)), code);
@@ -409,41 +443,8 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
     }
     case NodeKind::Assign:
     case NodeKind::NonBlockingAssign: compileAssign(scope, node, code); break;
-    case NodeKind::EventTrigger: {
-      if (inFunction) {
-        err(DiagId::DigNotAllowed, node).arg("an event trigger").arg("in a function (IEEE 1364-2005 10.4.4)");
-        break;
-      }
-      bool savedEv = eventContext;
-      eventContext = true;
-      uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, false);
-      eventContext = savedEv;
-      if (lvals[l].obj != kNone32 && objects[lvals[l].obj].kind != ObjKind::Event)
-        err(DiagId::DigNotAllowed, node)
-            .arg("triggering `" + std::string(symText(objects[lvals[l].obj].name)) + "`")
-            .arg("because it is not a named event (IEEE 1364-2005 9.7.3)");
-      emit(code, SOp::Trigger, scope, node, l);
-      break;
-    }
-    case NodeKind::Disable: {
-      Entity e = lookupHier(scope, ast.lhs(NodeId(node)), nullptr, false);
-      if (e.kind == Entity::Task) e = Entity{Entity::Scope, routines[e.id].scope};
-      if (e.kind == Entity::Function) {
-        err(DiagId::DigNotAllowed, node)
-            .arg("disabling a function")
-            .arg("(IEEE 1364-2005 9.6.2: a task or a named block)");
-        break;
-      }
-      if (e.kind != Entity::Scope) {
-        if (e.kind != Entity::None)
-          err(DiagId::DigNotAllowed, node)
-              .arg("disabling `" + pathText(scope, ast.lhs(NodeId(node))) + "`")
-              .arg("because it is not a task or a named block (IEEE 1364-2005 9.6.2)");
-        break;
-      }
-      emit(code, SOp::Disable, scope, node, e.id);
-      break;
-    }
+    case NodeKind::EventTrigger: compileTrigger(scope, node, code); break;
+    case NodeKind::Disable: compileDisable(scope, node, code); break;
     case NodeKind::ProcAssign:
     case NodeKind::Force: {
       bool force = kind(node) == NodeKind::Force;
@@ -680,99 +681,67 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
   emit(code, SOp::AssignTemp, scope, node, l);
 }
 
-// A task enable: a system task or a user task.
-void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
-  uint32_t call = ast.lhs(NodeId(node));
-  std::span<const uint32_t> args = ast.list(NodeId(call));
-  uint32_t nameTok = ast.mainToken(NodeId(call));
-  if (kind(call) == NodeKind::Call && tokKind(nameTok) == TK::SystemIdentifier) {
-    std::string_view name = tokText(nameTok);
-    if (const UserSys* u = userSystf(name)) {
-      // A system task or function of a VPI application (27.34). Its arguments are bound
-      // but evaluated only when the application reads them (26.6.19).
-      std::vector<uint32_t> bound;
-      bool saved = sysTaskArgs;
-      sysTaskArgs = true;
-      for (uint32_t a : args) {
-        if (kind(unwrap(a)) == NodeKind::EmptyArg) {
-          Expr ex;
-          ex.op = EOp::Empty;
-          ex.node = a;
-          bound.push_back(addExpr(ex));
-          continue;
-        }
-        uint32_t x = noString(bindSelf(scope, a, false), "as an argument of a VPI application's task");
-        bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
-      }
-      sysTaskArgs = saved;
-      uint32_t list = addExtra(bound);
-      if (u->isFunction) {  // a function enabled as a task: called, its value dropped
-        Expr e;
-        e.op = EOp::SysCall;
-        e.a = kUserSys | u->index;
-        e.b = list;
-        e.c = call;
-        e.node = call;
-        e.width = u->width;
-        e.flags = u->flags;
-        uint32_t x = addExpr(e);
-        userCallSite(scope, call, u->index, x);
-        emit(code, SOp::Eval, scope, node, 0, x);
-        emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0, 1);
-        return;
-      }
-      uint32_t site = vpiTaskSite(scope, call, u->index, list);
-      emit(code, SOp::SysTask, scope, node, kUserSys | u->index, list, site);
-      return;
-    }
-    uint32_t id = sysTaskId(name);
-    if (id == kNone32) {
-      if (sysFuncId(name) != kNone32) {
-        // A system function enabled as a task: evaluated, the value dropped.
-        uint32_t e = bindSysCall(scope, call, false);
-        emit(code, SOp::Eval, scope, node, 0, e);
-        emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0,
-             1);  // flags 1: pop the temporary
-        return;
-      }
-      if (checkForm(name)) {
-        errTok(DiagId::DigNotAllowed, nameTok)
-            .arg("the timing check `" + std::string(name) + "`")
-            .arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
-        return;
-      }
+// The value of a function enabled as a task is dropped.
+void Sim::dropValue(uint32_t scope, uint32_t node, uint32_t expr, Code& code) {
+  emit(code, SOp::Eval, scope, node, 0, expr);
+  emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0,
+       1);  // flags 1: pop the temporary
+}
+
+// A system task or function of a VPI application (27.34). Its arguments are bound but evaluated only when the
+// application reads them (26.6.19).
+void Sim::compileUserSystf(uint32_t scope, uint32_t node, const UserSys& u, Code& code) {
+  const uint32_t call = ast.lhs(NodeId(node));
+  if (u.isFunction)
+    return dropValue(scope, node, bindUserSysCall(scope, call, u, tokText(ast.mainToken(NodeId(call))), false), code);
+  const uint32_t list = addExtra(bindSysArgs(scope, call, false, "as an argument of a VPI application's task"));
+  emit(code, SOp::SysTask, scope, node, kUserSys | u.index, list, vpiTaskSite(scope, call, u.index, list));
+}
+
+void Sim::compileSysTask(uint32_t scope, uint32_t node, Code& code) {
+  const uint32_t call = ast.lhs(NodeId(node)), nameTok = ast.mainToken(NodeId(call));
+  const std::string_view name = tokText(nameTok);
+  if (const UserSys* u = userSystf(name)) return compileUserSystf(scope, node, *u, code);
+  const uint32_t id = sysTaskId(name);
+  if (id == kNone32) {
+    if (sysFuncId(name) != kNone32)
+      dropValue(scope, node, bindSysCall(scope, call, false), code);
+    else if (checkForm(name))
+      errTok(DiagId::DigNotAllowed, nameTok)
+          .arg("the timing check `" + std::string(name) + "`")
+          .arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
+    else
       errTok(DiagId::DigUnsupported, nameTok)
           .arg("the system task `" + std::string(name) + "`")
           .help("the task of a VPI application is known with --vpi=<lib.so>");
-      return;
-    }
-    std::vector<uint32_t> bound;
-    bool saved = sysTaskArgs;
-    sysTaskArgs = true;
-    routineArgs = static_cast<Sys>(id) == Sys::List || static_cast<Sys>(id) == Sys::SetScope;
-    for (uint32_t a : args) {
-      uint32_t x = bindSelf(scope, a, false);
-      bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
-    }
-    sysTaskArgs = saved;
-    routineArgs = false;
-    checkSystemCall(call, id, bound);
-    {
-      Sys s = static_cast<Sys>(id);
-      bool monitorLike = s == Sys::Monitor || s == Sys::Monitorb || s == Sys::Monitoro || s == Sys::Monitorh ||
-                         s == Sys::Fmonitor || s == Sys::Fmonitorb || s == Sys::Fmonitoro || s == Sys::Fmonitorh;
-      if (monitorLike)
-        for (uint32_t b : bound)
-          if (exprs[b].op != EOp::Empty && exprs[b].op != EOp::Scope && readsAutomatic(b)) {
-            err(DiagId::DigNotAllowed, exprs[b].node)
-                .arg("an automatic variable in `" + std::string(name) + "`")
-                .arg("(IEEE 1364-2005 10.2.3: it may be gone when the monitor looks)");
-            break;
-          }
-    }
-    emit(code, SOp::SysTask, scope, node, id, addExtra(bound), call);
     return;
   }
+  const Sys task = static_cast<Sys>(id);
+  routineArgs = task == Sys::List || task == Sys::SetScope;
+  const std::vector<uint32_t> bound = bindSysArgs(scope, call, false);
+  routineArgs = false;
+  checkSystemCall(call, id, bound);
+  const bool monitor = task == Sys::Monitor || task == Sys::Monitorb || task == Sys::Monitoro ||
+                       task == Sys::Monitorh || task == Sys::Fmonitor || task == Sys::Fmonitorb ||
+                       task == Sys::Fmonitoro || task == Sys::Fmonitorh;
+  if (monitor)
+    for (uint32_t b : bound)
+      if (exprs[b].op != EOp::Empty && exprs[b].op != EOp::Scope && readsAutomatic(b)) {
+        err(DiagId::DigNotAllowed, exprs[b].node)
+            .arg("an automatic variable in `" + std::string(name) + "`")
+            .arg("(IEEE 1364-2005 10.2.3: it may be gone when the monitor looks)");
+        break;
+      }
+  emit(code, SOp::SysTask, scope, node, id, addExtra(bound), call);
+}
+
+// A task enable: a system task or a user task.
+void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
+  uint32_t call = ast.lhs(NodeId(node));
+  uint32_t nameTok = ast.mainToken(NodeId(call));
+  if (kind(call) == NodeKind::Call && tokKind(nameTok) == TK::SystemIdentifier)
+    return compileSysTask(scope, node, code);
+  std::span<const uint32_t> args = ast.list(NodeId(call));
   Entity ent;
   std::string nameText;
   if (kind(call) == NodeKind::HierCall) {

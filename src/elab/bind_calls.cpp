@@ -32,19 +32,82 @@ bool Elaborator::declareCalledFunction(uint32_t scope, uint32_t nameTok, uint32_
   return false;
 }
 
-uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
-  std::span<const uint32_t> args = ast.list(NodeId(node));
+// `abs(x)`, `min(x, y)`, `max(x, y)` (Verilog-AMS 4.3, Table 4-14): of reals if one is real, else of integers.
+uint32_t Elaborator::bindAbsMinMax(uint32_t scope, uint32_t node, std::string_view name, bool constant) {
+  const std::span<const uint32_t> args = ast.list(NodeId(node));
+  const bool isAbs = name == "abs", isMax = name == "max";
+  if (args.size() != (isAbs ? 1u : 2u)) {
+    err(DiagId::DigBadCall, node)
+        .arg(name)
+        .arg(isAbs ? "it takes one argument (LRM 4.3)" : "it takes two arguments (LRM 4.3)");
+    return errorExpr(node);
+  }
+  std::vector<uint32_t> x;
+  bool real = false, isSigned = true, calls = false;
+  uint32_t width = 32;
+  for (uint32_t a : args) {
+    x.push_back(noString(bindSelf(scope, a, constant), "as a number"));
+    real = real || exprs[x.back()].isReal();
+    isSigned = isSigned && exprs[x.back()].isSigned();
+    width = std::max(width, exprs[x.back()].width);
+    calls = calls || hasCall(a);
+  }
+  for (uint32_t& e : x) e = real ? toRealExpr(e) : fixWidth(e, width, isSigned);
+  Expr r;
+  r.node = node;
+  r.width = real ? 64 : width;
+  r.flags = static_cast<uint8_t>(real ? EF_Real | EF_Signed : isSigned ? EF_Signed : 0);
+  if (calls) {  // an argument that may act, or cost, is evaluated once
+    r.op = EOp::SysCall;
+    r.a = static_cast<uint32_t>(isAbs ? Sys::Abs : isMax ? Sys::Max : Sys::Min);
+    r.b = addExtra(x);
+    r.c = node;
+    return addExpr(r);
+  }
+  // x < 0 ? -x : x, x < y ? x : y, x > y ? x : y
+  Expr other, compare;
+  other.op = EOp::Neg;
+  compare.op = isMax ? EOp::Gt : EOp::Lt;
+  other.node = compare.node = node;
+  other.a = compare.a = x[0];
+  other.width = r.width;
+  other.flags = r.flags;
+  compare.b = !isAbs ? x[1] : real ? addRealConst(0.0, node) : addConst(LogicVec(width, 0), isSigned, node);
+  compare.c = real ? 2 : isSigned ? 1 : 0;
+  compare.width = 1;
+  r.op = EOp::Cond;
+  r.a = addExpr(compare);
+  r.b = isAbs ? addExpr(other) : x[0];
+  r.c = isAbs ? x[0] : x[1];
+  const uint32_t value = addExpr(r);
+  if (real) return value;
+  Expr self = r;  // a function's result: a context extends it, not the operands
+  self.op = EOp::SysCall;
+  self.a = static_cast<uint32_t>(isSigned ? Sys::Signed : Sys::Unsigned);
+  self.b = addExtra(std::vector{value});
+  self.c = node;
+  return addExpr(self);
+}
+
+bool Elaborator::hasCall(uint32_t node) const {
+  if (kind(node) == NodeKind::Call || kind(node) == NodeKind::HierCall) return true;
+  bool any = false;
+  ast.forEachChild(NodeId(node), [&](NodeId child) { any = any || hasCall(child.v); });
+  return any;
+}
+
+// The function a call names, and in `args` its arguments; Entity::None: reported.
+Entity Elaborator::calledFunction(uint32_t scope, uint32_t node, std::string& name, std::span<const uint32_t>& args) {
   Entity ent;
-  uint32_t nameTok = ast.mainToken(NodeId(node));
-  std::string nameText;
   if (kind(node) == NodeKind::HierCall) {
-    if (args.empty()) return errorExpr(node);
+    if (args.empty()) return {};
     ent = lookupHier(scope, args[0], nullptr, false);
-    nameText = pathText(scope, args[0]);
+    name = pathText(scope, args[0]);
     args = args.subspan(1);
-    if (ent.kind == Entity::None) return errorExpr(node);
+    if (ent.kind == Entity::None) return ent;
   } else {
-    nameText = std::string(identName(tokText(nameTok)));
+    const uint32_t nameTok = ast.mainToken(NodeId(node));
+    name = std::string(identName(tokText(nameTok)));
     uint32_t found = kNone32;
     ent = lookupLexical(scope, tokSym(nameTok), &found);
     // Inside a function its own name is the result variable; a call of that name recurses.
@@ -53,100 +116,52 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
       ent = Entity{Entity::Function, scopes[found].routine};
     if (!built && declareCalledFunction(scope, nameTok, ent.kind == Entity::None ? kNone32 : found))
       ent = lookupLexical(scope, tokSym(nameTok), &found);
-    if (ent.kind == Entity::None && elabOptions.analogMath) {  // Verilog-AMS 4.3: `pow(x, y)` is `$pow(x, y)`
-      static constexpr std::pair<std::string_view, std::string_view> kMath[] = {
-          {"pow", "$pow"},     {"sqrt", "$sqrt"}, {"exp", "$exp"},   {"ln", "$ln"},       {"log", "$log10"},
-          {"floor", "$floor"}, {"ceil", "$ceil"}, {"sin", "$sin"},   {"cos", "$cos"},     {"tan", "$tan"},
-          {"asin", "$asin"},   {"acos", "$acos"}, {"atan", "$atan"}, {"atan2", "$atan2"}, {"hypot", "$hypot"},
-          {"sinh", "$sinh"},   {"cosh", "$cosh"}, {"tanh", "$tanh"}, {"asinh", "$asinh"}, {"acosh", "$acosh"},
-          {"atanh", "$atanh"}};
-      for (const auto& [analog, sys] : kMath)
-        if (nameText == analog) return bindSysCall(scope, node, constant, sys);
-      if (nameText == "ln1p" || nameText == "expm1")
-        return bindSysCall(scope, node, constant, nameText == "ln1p" ? "$ln1p" : "$expm1");
-      if (nameText == "abs" || nameText == "min" || nameText == "max") {  // Table 4-14: as conditional expressions
-        std::span<const uint32_t> args = ast.list(NodeId(node));
-        bool isAbs = nameText == "abs";
-        if (args.size() != (isAbs ? 1u : 2u)) {
-          err(DiagId::DigBadCall, node)
-              .arg(nameText)
-              .arg(isAbs ? "it takes one argument (LRM 4.3)" : "it takes two arguments (LRM 4.3)");
-          return errorExpr(node);
-        }
-        uint32_t a = bindSelf(scope, args[0], constant);
-        uint32_t b = isAbs ? kNone32 : bindSelf(scope, args[1], constant);
-        bool real = exprs[a].isReal() || (b != kNone32 && exprs[b].isReal());
-        if (isAbs) {
-          Expr neg;
-          neg.op = EOp::Neg;
-          neg.node = node;
-          neg.a = a;
-          neg.width = exprs[a].width;
-          neg.flags = exprs[a].flags;
-          b = addExpr(neg);
-        }
-        uint32_t zero = real ? addRealConst(0.0, node) : addConst(LogicVec::fromInt(32, 0), true, node);
-        Expr cmp;
-        cmp.op = nameText == "max" ? EOp::Gt : EOp::Lt;  // abs: a < 0 ? -a : a; min: a < b ? a : b; max: a > b ? a : b
-        cmp.node = node;
-        cmp.width = 1;
-        uint32_t lhsE = a, rhsE = isAbs ? zero : b;
-        if (real) {
-          cmp.a = toRealExpr(lhsE);
-          cmp.b = toRealExpr(rhsE);
-          cmp.c = 2;
-        } else {
-          uint32_t w = std::max(exprs[lhsE].width, exprs[rhsE].width);
-          bool sgn = exprs[lhsE].isSigned() && exprs[rhsE].isSigned();
-          cmp.a = fixWidth(lhsE, w, sgn);
-          cmp.b = fixWidth(rhsE, w, sgn);
-          cmp.c = sgn ? 1 : 0;
-        }
-        Expr e;
-        e.op = EOp::Cond;
-        e.node = node;
-        e.a = addExpr(cmp);
-        uint32_t t = isAbs ? b : a, f = isAbs ? a : b;
-        if (real) {
-          e.b = toRealExpr(t);
-          e.c = toRealExpr(f);
-          e.flags = EF_Real | EF_Signed;
-          e.width = 64;
-        } else {
-          e.b = t;
-          e.c = f;
-          e.width = std::max(exprs[t].width, exprs[f].width);
-          e.flags = static_cast<uint8_t>(exprs[t].flags & exprs[f].flags & EF_Signed);
-        }
-        return addExpr(e);
-      }
-    }
-    if (ent.kind == Entity::None) {
-      errTok(DiagId::SemaUnknownFunction, nameTok).arg(nameText).label("no function with this name is visible here");
-      return errorExpr(node);
-    }
+    if (ent.kind == Entity::None) return ent;
   }
-  if (ent.kind != Entity::Function) {
-    err(DiagId::DigBadCall, node)
-        .arg(nameText)
-        .arg(ent.kind == Entity::Task ? "a task cannot be called in an expression (IEEE 1364-2005 10.2)"
-                                      : "it is not a function");
+  if (ent.kind == Entity::Function) return ent;
+  err(DiagId::DigBadCall, node)
+      .arg(name)
+      .arg(ent.kind == Entity::Task ? "a task cannot be called in an expression (IEEE 1364-2005 10.2)"
+                                    : "it is not a function");
+  return {};
+}
+
+uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
+  std::span<const uint32_t> args = ast.list(NodeId(node));
+  const uint32_t errorsBefore = sink().errorCount();
+  std::string name;
+  const Entity ent = calledFunction(scope, node, name, args);
+  if (ent.kind == Entity::None) {
+    if (sink().errorCount() != errorsBefore || kind(node) == NodeKind::HierCall) return errorExpr(node);
+    if (elabOptions.analogMath) {  // Verilog-AMS 4.3: `pow(x, y)` is `$pow(x, y)`
+      static constexpr std::pair<std::string_view, std::string_view> kMath[] = {
+          {"pow", "$pow"},     {"sqrt", "$sqrt"}, {"exp", "$exp"},    {"ln", "$ln"},       {"log", "$log10"},
+          {"floor", "$floor"}, {"ceil", "$ceil"}, {"sin", "$sin"},    {"cos", "$cos"},     {"tan", "$tan"},
+          {"asin", "$asin"},   {"acos", "$acos"}, {"atan", "$atan"},  {"atan2", "$atan2"}, {"hypot", "$hypot"},
+          {"sinh", "$sinh"},   {"cosh", "$cosh"}, {"tanh", "$tanh"},  {"asinh", "$asinh"}, {"acosh", "$acosh"},
+          {"atanh", "$atanh"}, {"ln1p", "$ln1p"}, {"expm1", "$expm1"}};
+      for (const auto& [analog, sys] : kMath)
+        if (name == analog) return bindSysCall(scope, node, constant, sys);
+      if (name == "abs" || name == "min" || name == "max") return bindAbsMinMax(scope, node, name, constant);
+    }
+    errTok(DiagId::SemaUnknownFunction, ast.mainToken(NodeId(node)))
+        .arg(name)
+        .label("no function with this name is visible here");
     return errorExpr(node);
   }
   const Routine r = routines[ent.id];
   if (args.size() != r.ports.size()) {
     err(DiagId::DigBadCall, node)
-        .arg(nameText)
+        .arg(name)
         .arg("it has " + std::to_string(r.ports.size()) + " input(s), but " + std::to_string(args.size()) +
              " argument(s) are given (IEEE 1364-2005 10.4.3)");
     return errorExpr(node);
   }
   std::vector<uint32_t> bound;
-  bool saved = constantContext;
-  constantContext = constant;
+  const bool saved = std::exchange(constantContext, constant);
   for (size_t i = 0; i < args.size(); ++i) {
     if (kind(unwrap(args[i])) == NodeKind::EmptyArg) {
-      err(DiagId::DigBadCall, args[i]).arg(nameText).arg("an argument is missing");
+      err(DiagId::DigBadCall, args[i]).arg(name).arg("an argument is missing");
       constantContext = saved;
       return errorExpr(node);
     }
@@ -168,21 +183,15 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
   return addExpr(e);
 }
 
-// The arguments of a system function: an omitted one is EOp::Empty; scopes and whole arrays may appear.
-std::vector<uint32_t> Elaborator::bindSysArgs(uint32_t scope, uint32_t node, bool constant, bool ofApplication) {
+// The arguments of a system task or function: an omitted one is EOp::Empty; scopes and whole arrays may appear.
+// `noStrings`: where a string is refused.
+std::vector<uint32_t> Elaborator::bindSysArgs(uint32_t scope, uint32_t node, bool constant, const char* noStrings) {
   std::vector<uint32_t> bound;
   const bool saved = std::exchange(sysTaskArgs, true);
   for (uint32_t a : ast.list(NodeId(node))) {
-    if (kind(unwrap(a)) == NodeKind::EmptyArg) {
-      Expr e;
-      e.op = EOp::Empty;
-      e.node = a;
-      bound.push_back(addExpr(e));
-      continue;
-    }
     uint32_t x = bindSelf(scope, a, constant);
-    if (ofApplication) x = noString(x, "as an argument of a VPI application's function");
-    const bool whole = exprs[x].isReal() || (ofApplication && (exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope));
+    if (noStrings) x = noString(x, noStrings);
+    const bool whole = exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope;
     bound.push_back(whole ? x : finish(x));
   }
   sysTaskArgs = saved;
@@ -203,7 +212,7 @@ uint32_t Elaborator::bindUserSysCall(uint32_t scope, uint32_t node, const UserSy
   Expr e;
   e.op = EOp::SysCall;
   e.a = kUserSys | u.index;
-  e.b = addExtra(bindSysArgs(scope, node, false, true));
+  e.b = addExtra(bindSysArgs(scope, node, false, "as an argument of a VPI application's function"));
   e.c = node;
   e.node = node;
   e.width = u.width;
@@ -275,7 +284,7 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
     return errorExpr(node);
   }
   if (driverAccess && !driverAccessAllowed(scope, node, name)) return errorExpr(node);
-  std::vector<uint32_t> bound = bindSysArgs(scope, node, constant, false);
+  std::vector<uint32_t> bound = bindSysArgs(scope, node, constant);
   const uint32_t errorsBefore = sink().errorCount();
   checkSystemCall(node, id, bound);
   if (sink().errorCount() != errorsBefore) return errorExpr(node);

@@ -115,6 +115,19 @@ struct Sim : elab::ParamsetElab, Kernel {
   void bindContAssign(uint32_t scope, uint32_t node, uint32_t strengthNode, uint32_t delayNode);
   void makeContAssign(uint32_t scope, uint32_t lval, uint32_t expr, uint32_t node, uint8_t s0 = 6, uint8_t s1 = 6);
   void bindGate(uint32_t scope, uint32_t node);
+  // What the instances of a gate statement share.
+  struct GateStatement {
+    std::string_view keyword;
+    GateKind gate = GateKind::And;
+    uint32_t delays = 0;
+    uint8_t str0 = 6, str1 = 6;
+    bool pull() const { return gate == GateKind::Pullup || gate == GateKind::Pulldown; }
+    bool mos() const { return gate >= GateKind::Nmos && gate <= GateKind::Rcmos; }
+  };
+  void gateStrength(uint32_t node, GateStatement& statement);
+  bool gateDelays(uint32_t node, const GateStatement& statement);
+  void instanceTerminals(uint32_t body, std::vector<uint32_t>& terms, uint32_t& range) const;
+  void bindGateInstance(uint32_t scope, uint32_t body, const GateStatement& statement);
   // One port and its connection. An array of instances: which element of how many `child` is, counted from the left bound.
   struct PortJoin {
     const elab::PortInfo& port;
@@ -136,6 +149,7 @@ struct Sim : elab::ParamsetElab, Kernel {
   void joinOutput(const PortJoin& j);
   void joinInout(const PortJoin& j);
   uint32_t wholeLval(uint32_t obj, uint32_t node);  // a declaration as a target
+  bool udpStrengthAndDelays(uint32_t scope, uint32_t instNode, std::string_view udp, Gate& g);
   void bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t bodyNode, uint32_t udpIndex);
   uint32_t makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1);
   uint32_t currentRoutine = kNone32;  // the routine whose body is being compiled
@@ -170,6 +184,12 @@ struct Sim : elab::ParamsetElab, Kernel {
   std::vector<Terminal> lvalBits(uint32_t lval);
   void joinBits(uint32_t scope, uint32_t node, const std::vector<Terminal>& a, const std::vector<Terminal>& b);
   void compileCall(uint32_t scope, uint32_t node, Code& code);
+  void compileSysTask(uint32_t scope, uint32_t node, Code& code);
+  void compileUserSystf(uint32_t scope, uint32_t node, const UserSys& u, Code& code);
+  void dropValue(uint32_t scope, uint32_t node, uint32_t expr, Code& code);
+  void compileTrigger(uint32_t scope, uint32_t node, Code& code);
+  void compileDisable(uint32_t scope, uint32_t node, Code& code);
+  void compileRepeat(uint32_t scope, uint32_t node, Code& code);
   void compileAssign(uint32_t scope, uint32_t node, Code& code);
   bool checkContinuousTarget(uint32_t lval, bool force, uint32_t node);
   bool readsAutomatic(uint32_t expr) const;

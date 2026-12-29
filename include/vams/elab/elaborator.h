@@ -437,8 +437,11 @@ struct Elaborator {
   std::unordered_map<uint64_t, uint32_t> extended_;  // (constant, width, extended with its top bit) -> constant
   bool declareCalledFunction(uint32_t scope, uint32_t nameTok, uint32_t found);
   uint32_t bindCall(uint32_t scope, uint32_t node, bool constant);
+  Entity calledFunction(uint32_t scope, uint32_t node, std::string& name, std::span<const uint32_t>& args);
+  uint32_t bindAbsMinMax(uint32_t scope, uint32_t node, std::string_view name, bool constant);
+  bool hasCall(uint32_t node) const;  // whether an expression calls a function
   uint32_t bindSysCall(uint32_t scope, uint32_t node, bool constant, std::string_view as = {});
-  std::vector<uint32_t> bindSysArgs(uint32_t scope, uint32_t node, bool constant, bool ofApplication);
+  std::vector<uint32_t> bindSysArgs(uint32_t scope, uint32_t node, bool constant, const char* noStrings = nullptr);
   bool driverAccessAllowed(uint32_t scope, uint32_t node, std::string_view name);
   double timeScaleRatio(uint32_t scope, uint32_t value);  // $scale
   // System tasks and functions an application registered through the VPI (IEEE 1364-2005

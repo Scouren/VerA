@@ -394,6 +394,23 @@ bool ExprEval::pureSysCall(const Expr& e, Value& r) {
     case Sys::Atanh: return real(vams_gm_atanh(realArg(0)));
     case Sys::Ln1p: return real(vams_gm_log1p(realArg(0)));  // Verilog-AMS 9.14
     case Sys::Expm1: return real(vams_gm_expm1(realArg(0)));
+    case Sys::Abs:
+    case Sys::Min:
+    case Sys::Max: {  // x < 0 ? -x : x, x < y ? x : y, x > y ? x : y, each argument read once
+      if (e.isReal()) {
+        const double x = realArg(0), y = id == Sys::Abs ? 0.0 : realArg(1);
+        const bool first = id == Sys::Max ? x > y : x < y;
+        return real(id == Sys::Abs ? (first ? -x : x) : first ? x : y);
+      }
+      const LogicVec x = evalVec(arg(0)), y = id == Sys::Abs ? LogicVec(e.width, 0) : evalVec(arg(1));
+      const LogicVec other = id == Sys::Abs ? lv::neg(x) : y;
+      r = Value{};
+      if (x.hasUnknown() || y.hasUnknown()) return r.v = lv::merge(x, other), true;  // Table 5-21
+      const int order = lv::compare(x, y, e.isSigned());
+      const bool takeFirst = id == Sys::Abs ? order >= 0 : id == Sys::Max ? order > 0 : order < 0;
+      r.v = takeFirst ? x : other;
+      return true;
+    }
     default: return false;
   }
 }

@@ -1,179 +1,156 @@
 // Primitive instances (IEEE 1364-2005 clauses 7 and 8): gates, switches and UDPs, and arrays of them.
 #include <algorithm>
+#include <unordered_set>
+#include <utility>
 
 #include "digital_sim.h"
 
 namespace vams::dig {
 
-void Sim::bindGate(uint32_t scope, uint32_t node) {
-  TK kw = tokKind(ast.mainToken(NodeId(node)));
-  GateKind gk;
-  switch (kw) {
-    case TK::KwAnd: gk = GateKind::And; break;
-    case TK::KwNand: gk = GateKind::Nand; break;
-    case TK::KwOr: gk = GateKind::Or; break;
-    case TK::KwNor: gk = GateKind::Nor; break;
-    case TK::KwXor: gk = GateKind::Xor; break;
-    case TK::KwXnor: gk = GateKind::Xnor; break;
-    case TK::KwBuf: gk = GateKind::Buf; break;
-    case TK::KwNot: gk = GateKind::Not; break;
-    case TK::KwBufif0: gk = GateKind::Bufif0; break;
-    case TK::KwBufif1: gk = GateKind::Bufif1; break;
-    case TK::KwNotif0: gk = GateKind::Notif0; break;
-    case TK::KwNotif1: gk = GateKind::Notif1; break;
-    case TK::KwPullup: gk = GateKind::Pullup; break;
-    case TK::KwPulldown: gk = GateKind::Pulldown; break;
-    case TK::KwNmos: gk = GateKind::Nmos; break;
-    case TK::KwPmos: gk = GateKind::Pmos; break;
-    case TK::KwRnmos: gk = GateKind::Rnmos; break;
-    case TK::KwRpmos: gk = GateKind::Rpmos; break;
-    case TK::KwCmos: gk = GateKind::Cmos; break;
-    case TK::KwRcmos: gk = GateKind::Rcmos; break;
-    case TK::KwTran:
-    case TK::KwRtran:
-    case TK::KwTranif0:
-    case TK::KwTranif1:
-    case TK::KwRtranif0:
-    case TK::KwRtranif1: bindSwitch(scope, node, kw); return;
-    default:
-      err(DiagId::DigUnsupported, node)
-          .arg("the switch primitive `" + std::string(tokText(ast.mainToken(NodeId(node)))) + "`");
-      return;
+namespace {
+constexpr std::pair<TK, GateKind> kGates[] = {
+    {TK::KwAnd, GateKind::And},       {TK::KwNand, GateKind::Nand},         {TK::KwOr, GateKind::Or},
+    {TK::KwNor, GateKind::Nor},       {TK::KwXor, GateKind::Xor},           {TK::KwXnor, GateKind::Xnor},
+    {TK::KwBuf, GateKind::Buf},       {TK::KwNot, GateKind::Not},           {TK::KwBufif0, GateKind::Bufif0},
+    {TK::KwBufif1, GateKind::Bufif1}, {TK::KwNotif0, GateKind::Notif0},     {TK::KwNotif1, GateKind::Notif1},
+    {TK::KwPullup, GateKind::Pullup}, {TK::KwPulldown, GateKind::Pulldown}, {TK::KwNmos, GateKind::Nmos},
+    {TK::KwPmos, GateKind::Pmos},     {TK::KwRnmos, GateKind::Rnmos},       {TK::KwRpmos, GateKind::Rpmos},
+    {TK::KwCmos, GateKind::Cmos},     {TK::KwRcmos, GateKind::Rcmos}};
+
+// How many terminals an instance takes (7.2 to 7.9), and how many of `given` are outputs.
+struct Terminals {
+  size_t least = 2, most = SIZE_MAX, outputs = 1;
+};
+Terminals terminalsOf(GateKind gate, size_t given) {
+  switch (gate) {
+    case GateKind::Buf:
+    case GateKind::Not: return {2, SIZE_MAX, given == 0 ? 0 : given - 1};
+    case GateKind::Bufif0:
+    case GateKind::Bufif1:
+    case GateKind::Notif0:
+    case GateKind::Notif1:
+    case GateKind::Nmos:
+    case GateKind::Pmos:
+    case GateKind::Rnmos:
+    case GateKind::Rpmos: return {3, 3, 1};
+    case GateKind::Cmos:
+    case GateKind::Rcmos: return {4, 4, 1};
+    case GateKind::Pullup:
+    case GateKind::Pulldown: return {1, 1, 1};
+    default: return {};
   }
-  uint8_t s0 = 6, s1 = 6;
-  if (gk == GateKind::Pullup || gk == GateKind::Pulldown) s0 = s1 = 5;
-  uint32_t delayNode = 0;
-  bool saved = implicitNetsAllowed;
-  implicitNetsAllowed = true;
-  bool mos = gk == GateKind::Nmos || gk == GateKind::Pmos || gk == GateKind::Rnmos || gk == GateKind::Rpmos ||
-             gk == GateKind::Cmos || gk == GateKind::Rcmos;
-  bool pull = gk == GateKind::Pullup || gk == GateKind::Pulldown;
-  std::string kwText(tokText(ast.mainToken(NodeId(node))));
-  std::vector<Symbol> instNames;  // an instance name is used once in the statement (7.1.5)
+}
+}  // namespace
+
+// The terminals of an instance and the range that makes it an array.
+void Sim::instanceTerminals(uint32_t body, std::vector<uint32_t>& terms, uint32_t& range) const {
+  for (uint32_t t : ast.list(NodeId(body)))
+    if (kind(t) == NodeKind::Range)
+      range = t;
+    else
+      terms.push_back(t);
+}
+
+// The drive strengths of a gate statement (7.1, 7.9); an illegal one is reported and ignored.
+void Sim::gateStrength(uint32_t node, GateStatement& g) {
+  if (g.mos()) {
+    err(DiagId::DigNotAllowed, node)
+        .arg("a drive strength")
+        .arg("on `" + std::string(g.keyword) + "`: a MOS switch passes the strength of its input (IEEE 1364-2005 7.1)");
+    return;
+  }
+  if (!checkDriveStrength(node, g.pull())) return;
+  if (!g.pull()) return strengthOf(node, g.str0, g.str1);
+  const bool up = g.gate == GateKind::Pullup;
+  const TK k = tokKind(ast.lhs(NodeId(node)));
+  const bool one =
+      k == TK::KwSupply1 || k == TK::KwStrong1 || k == TK::KwPull1 || k == TK::KwWeak1 || k == TK::KwHighz1;
+  if (ast.lhs(NodeId(node)) == ast.rhs(NodeId(node)) && one != up) {
+    // A.3.2: `pullup (strength1)`, `pulldown (strength0)`.
+    err(DiagId::DigNotAllowed, node)
+        .arg("this strength")
+        .arg("on `" + std::string(g.keyword) + "`: a single strength names the value the gate drives, " +
+             (up ? "a 1-strength" : "a 0-strength") + " (IEEE 1364-2005 A.3.2)");
+    return;
+  }
+  // A pull gate takes the strength of its own direction; the other one is ignored (7.9).
+  constexpr uint8_t kNone = 9;
+  uint8_t zero = kNone, high = kNone;
+  strengthOf(node, zero, high);
+  if (up && high != kNone) g.str1 = high;
+  if (!up && zero != kNone) g.str0 = zero;
+}
+
+// 7.14: two delays (rise, fall) for logic gates, three for three-state gates and MOS switches, none for pullup and
+// pulldown. False: reported.
+bool Sim::gateDelays(uint32_t node, const GateStatement& g) {
+  const bool threeState = g.gate >= GateKind::Bufif0 && g.gate <= GateKind::Notif1;
+  const size_t n = ast.list(NodeId(node)).size(), most = g.pull() ? 0 : threeState || g.mos() ? 3 : 2;
+  if (n <= most) return true;
+  err(DiagId::DigNotAllowed, node)
+      .arg(g.pull() ? std::string("a delay") : std::to_string(n) + " delays")
+      .arg("on `" + std::string(g.keyword) + "` (IEEE 1364-2005 7.14: it takes " + std::to_string(most) + ")");
+  return false;
+}
+
+void Sim::bindGateInstance(uint32_t scope, uint32_t body, const GateStatement& s) {
+  std::vector<uint32_t> terms;
+  uint32_t rangeNode = 0;
+  instanceTerminals(body, terms, rangeNode);
+  const uint32_t nameTok = ast.mainToken(NodeId(body));
+  const std::string name(tokKind(nameTok) == TK::Identifier ? tokText(nameTok) : s.keyword);
+  const Terminals want = terminalsOf(s.gate, terms.size());
+  const bool blank = std::ranges::any_of(
+      terms, [&](uint32_t t) { return kind(t) == NodeKind::EmptyArg || kind(t) == NodeKind::PortConn; });
+  if (terms.size() < want.least || terms.size() > want.most || blank) {
+    err(DiagId::DigInstanceRule, body)
+        .arg(name)
+        .arg(blank ? "every terminal of a gate needs an expression, connected by position (IEEE 1364-2005 7.1)"
+                   : "the gate has " + std::to_string(terms.size()) + " terminal(s); this primitive needs " +
+                         (want.most == SIZE_MAX ? "at least " : "") + std::to_string(want.least) +
+                         " (IEEE 1364-2005 7.2 to 7.9)");
+    return;
+  }
+  Dim range;
+  if (rangeNode && !evalRange(scope, rangeNode, range)) return;
+  const uint32_t count = rangeNode ? static_cast<uint32_t>(range.size()) : 1;
+  for (uint32_t k = 0; k < count; ++k) {
+    Gate g;
+    g.kind = s.gate;
+    g.scope = scope;
+    g.node = body;
+    g.str0 = s.str0;
+    g.str1 = s.str1;
+    bool ok = true;
+    for (size_t t = 0; t < terms.size(); ++t)
+      ok = gateTerminal(g, scope, terms[t], t < want.outputs, count, k, name, s.keyword) && ok;
+    if (!ok) continue;
+    if (s.delays) g.delays = static_cast<uint8_t>(delayExprs(scope, s.delays, g.delay));
+    addGate(std::move(g), scope);
+  }
+}
+
+void Sim::bindGate(uint32_t scope, uint32_t node) {
+  const TK kw = tokKind(ast.mainToken(NodeId(node)));
+  GateStatement s;
+  s.keyword = tokText(ast.mainToken(NodeId(node)));
+  auto gate = std::ranges::find(kGates, kw, &std::pair<TK, GateKind>::first);
+  if (gate == std::end(kGates)) return bindSwitch(scope, node, kw);
+  s.gate = gate->second;
+  if (s.pull()) s.str0 = s.str1 = 5;
+  const bool saved = std::exchange(implicitNetsAllowed, true);
+  std::unordered_set<uint32_t> names;
   for (uint32_t c : ast.list(NodeId(node))) {
-    if (kind(c) == NodeKind::Strength && mos) {
-      err(DiagId::DigNotAllowed, c)
-          .arg("a drive strength")
-          .arg("on `" + kwText + "`: a MOS switch passes the strength of its input (IEEE 1364-2005 7.1)");
-      continue;
-    }
-    if (kind(c) == NodeKind::Strength && !checkDriveStrength(c, pull)) continue;
-    if (kind(c) == NodeKind::Strength && pull && ast.lhs(NodeId(c)) == ast.rhs(NodeId(c))) {
-      // A.3.2: `pullup (strength1)`, `pulldown (strength0)`.
-      TK k = tokKind(ast.lhs(NodeId(c)));
-      bool one = k == TK::KwSupply1 || k == TK::KwStrong1 || k == TK::KwPull1 || k == TK::KwWeak1 || k == TK::KwHighz1;
-      if (one != (gk == GateKind::Pullup)) {
-        err(DiagId::DigNotAllowed, c)
-            .arg("this strength")
-            .arg("on `" + kwText + "`: a single strength names the value the gate drives, " +
-                 (gk == GateKind::Pullup ? "a 1-strength" : "a 0-strength") + " (IEEE 1364-2005 A.3.2)");
-        continue;
-      }
-    }
-    if (kind(c) == NodeKind::Delay) {
-      // 7.14: two delays (rise, fall) for logic gates, three for three-state gates and
-      // MOS switches, none for pullup and pulldown.
-      size_t n = ast.list(NodeId(c)).size();
-      size_t most = pull ? 0
-                    : (gk == GateKind::Bufif0 || gk == GateKind::Bufif1 || gk == GateKind::Notif0 ||
-                       gk == GateKind::Notif1 || mos)
-                        ? 3
-                        : 2;
-      if (n > most) {
-        err(DiagId::DigNotAllowed, c)
-            .arg(pull ? std::string("a delay") : std::to_string(n) + " delays")
-            .arg("on `" + kwText + "` (IEEE 1364-2005 7.14: it takes " + std::to_string(most) + ")");
-        continue;
-      }
-    }
-    if (kind(c) == NodeKind::InstanceBody && tokKind(ast.mainToken(NodeId(c))) == TK::Identifier) {
-      Symbol nm = tokSym(ast.mainToken(NodeId(c)));
-      if (std::find(instNames.begin(), instNames.end(), nm) != instNames.end()) {
-        err(DiagId::DigInstanceRule, c)
-            .arg(tokText(ast.mainToken(NodeId(c))))
-            .arg("the instance name is used twice: an array of instances is one range (IEEE 1364-2005 7.1.5)");
-        continue;
-      }
-      instNames.push_back(nm);
-    }
-    if (kind(c) == NodeKind::Strength) {
-      if (gk == GateKind::Pullup || gk == GateKind::Pulldown) {
-        uint8_t a = 9, b = 9;
-        strengthOf(c, a, b);
-        // A pull gate takes the strength of its own direction; the other one is ignored (7.9).
-        if (gk == GateKind::Pullup && b != 9) s1 = b;
-        if (gk == GateKind::Pulldown && a != 9) s0 = a;
-      } else {
-        strengthOf(c, s0, s1);
-      }
-      continue;
-    }
-    if (kind(c) == NodeKind::Delay) {
-      delayNode = c;
-      continue;
-    }
+    if (kind(c) == NodeKind::Strength) gateStrength(c, s);
+    if (kind(c) == NodeKind::Delay && gateDelays(c, s)) s.delays = c;
     if (kind(c) != NodeKind::InstanceBody) continue;
-    std::vector<uint32_t> terms;
-    uint32_t rangeNode = 0;
-    for (uint32_t t : ast.list(NodeId(c))) {
-      if (kind(t) == NodeKind::Range)
-        rangeNode = t;
-      else
-        terms.push_back(t);
-    }
-    std::string name = tokKind(ast.mainToken(NodeId(c))) == TK::Identifier
-                           ? std::string(tokText(ast.mainToken(NodeId(c))))
-                           : std::string(tokText(ast.mainToken(NodeId(node))));
-    size_t nOut = 1, minTerms = 2, maxTerms = SIZE_MAX;
-    switch (gk) {
-      case GateKind::Buf:
-      case GateKind::Not: nOut = terms.empty() ? 0 : terms.size() - 1; break;
-      case GateKind::Bufif0:
-      case GateKind::Bufif1:
-      case GateKind::Notif0:
-      case GateKind::Notif1:
-      case GateKind::Nmos:
-      case GateKind::Pmos:
-      case GateKind::Rnmos:
-      case GateKind::Rpmos: minTerms = maxTerms = 3; break;
-      case GateKind::Cmos:
-      case GateKind::Rcmos: minTerms = maxTerms = 4; break;
-      case GateKind::Pullup:
-      case GateKind::Pulldown: minTerms = maxTerms = 1; break;
-      default: break;
-    }
-    bool blank = false;
-    for (uint32_t t : terms) blank = blank || kind(t) == NodeKind::EmptyArg || kind(t) == NodeKind::PortConn;
-    if (terms.size() < minTerms || terms.size() > maxTerms || blank) {
+    const uint32_t nameTok = ast.mainToken(NodeId(c));
+    if (tokKind(nameTok) == TK::Identifier && !names.insert(tokSym(nameTok).v).second)
       err(DiagId::DigInstanceRule, c)
-          .arg(name)
-          .arg(blank ? "every terminal of a gate needs an expression, connected by position (IEEE 1364-2005 7.1)"
-                     : "the gate has " + std::to_string(terms.size()) + " terminal(s); this primitive needs " +
-                           (maxTerms == SIZE_MAX ? "at least " + std::to_string(minTerms) : std::to_string(minTerms)) +
-                           " (IEEE 1364-2005 7.2 to 7.9)");
-      continue;
-    }
-    // An array of instances drives and reads bit by bit (7.1.6).
-    uint32_t count = 1;
-    if (rangeNode) {
-      Dim r;
-      if (!evalRange(scope, rangeNode, r)) continue;
-      count = r.size();
-    }
-    for (uint32_t k = 0; k < count; ++k) {
-      Gate g;
-      g.kind = gk;
-      g.scope = scope;
-      g.node = c;
-      g.str0 = s0;
-      g.str1 = s1;
-      bool ok = true;
-      for (size_t t = 0; t < terms.size(); ++t)
-        ok = gateTerminal(g, scope, terms[t], t < nOut, count, k, name, tokText(ast.mainToken(NodeId(node)))) && ok;
-      if (!ok) continue;
-      if (delayNode) g.delays = static_cast<uint8_t>(delayExprs(scope, delayNode, g.delay));
-      addGate(std::move(g), scope);
-    }
+          .arg(tokText(nameTok))
+          .arg("the instance name is used twice: an array of instances is one range (IEEE 1364-2005 7.1.5)");
+    else
+      bindGateInstance(scope, c, s);
   }
   implicitNetsAllowed = saved;
 }
@@ -243,100 +220,70 @@ void Sim::addGate(Gate&& g, uint32_t scope) {
   for (uint32_t o : objs) watch(o, Watch{Watch::Gate, id});
 }
 
+// The strengths and delays of UDP instances: `udp (strong0, weak1) #(1, 2) u (...)`, into `g`. False: reported.
+bool Sim::udpStrengthAndDelays(uint32_t scope, uint32_t instNode, std::string_view udp, Gate& g) {
+  const uint32_t given = ast.lhs(NodeId(instNode));
+  auto refuse = [&](uint32_t node, const char* why) {
+    err(DiagId::DigInstanceRule, node).arg(udp).arg(why);
+    return false;
+  };
+  if (given != 0 && kind(given) == NodeKind::Delay) g.delays = static_cast<uint8_t>(delayExprs(scope, given, g.delay));
+  if (given != 0 && kind(given) == NodeKind::ParamAssigns)
+    for (uint32_t c : ast.list(NodeId(given))) {
+      if (kind(c) == NodeKind::Strength) {
+        strengthOf(c, g.str0, g.str1);
+      } else if (kind(c) == NodeKind::Delay) {
+        g.delays = static_cast<uint8_t>(delayExprs(scope, c, g.delay));
+      } else if (kind(c) == NodeKind::ParamAssign) {
+        return refuse(c, "a UDP has no parameters (IEEE 1364-2005 8.6)");
+      } else if (g.delays < 3) {  // `#(1, 2)` reads as parameter values
+        uint32_t e = noString(bindSelf(scope, c, false), "as a number");
+        g.delay[g.delays++] = exprs[e].isReal() ? e : finish(e);
+      }
+    }
+  return g.delays <= 2 ||
+         refuse(instNode, "a UDP instance takes at most two delays, rise and fall (IEEE 1364-2005 8.6)");
+}
+
 // An instance of a user-defined primitive (8.6): like a gate whose function is the table.
 void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint32_t udpIndex) {
   const elab::Udp& u = udps[udpIndex];
-  std::string udpName(symText(u.name));
+  const std::string udpName(symText(u.name));
   if (kind(body) != NodeKind::InstanceBody) return;
-  // Strength and delays: `udp (strong0, weak1) #(1, 2) u (...)`.
-  uint8_t s0 = 6, s1 = 6;
-  uint32_t delay[3] = {kNone32, kNone32, kNone32};
-  uint8_t nDelays = 0;
-  if (uint32_t l = ast.lhs(NodeId(instNode)); l != 0) {
-    if (kind(l) == NodeKind::Delay) {
-      nDelays = static_cast<uint8_t>(delayExprs(scope, l, delay));
-    } else if (kind(l) == NodeKind::ParamAssigns) {
-      for (uint32_t c : ast.list(NodeId(l))) {
-        if (kind(c) == NodeKind::Strength) {
-          strengthOf(c, s0, s1);
-        } else if (kind(c) == NodeKind::Delay) {
-          nDelays = static_cast<uint8_t>(delayExprs(scope, c, delay));
-        } else if (kind(c) == NodeKind::ParamAssign) {
-          err(DiagId::DigInstanceRule, c).arg(udpName).arg("a UDP has no parameters (IEEE 1364-2005 8.6)");
-          return;
-        } else if (nDelays < 3) {
-          uint32_t e = noString(bindSelf(scope, c, false), "as a number");
-          delay[nDelays++] = exprs[e].isReal() ? e : finish(e);
-        }
-      }
-    }
-  }
-  if (nDelays > 2) {
-    err(DiagId::DigInstanceRule, instNode)
-        .arg(udpName)
-        .arg("a UDP instance takes at most two delays, rise and fall (IEEE 1364-2005 8.6)");
-    return;
-  }
-  if (!u.valid) return;  // its definition was refused
+  Gate gate;
+  if (!udpStrengthAndDelays(scope, instNode, udpName, gate) || !u.valid) return;
+  gate.kind = GateKind::Udp;
+  gate.udp = udpIndex;
+  gate.scope = scope;
+  gate.node = body;
+  gate.state = gate.udpState = u.sequential ? u.initial : Bit::X;
+  gate.lastInputs.assign(u.inputs, Bit::X);
   std::vector<uint32_t> terms;
   uint32_t rangeNode = 0;
-  for (uint32_t t : ast.list(NodeId(body))) {
-    if (kind(t) == NodeKind::Range)
-      rangeNode = t;
-    else
-      terms.push_back(t);
-  }
-  std::string name = tokKind(ast.mainToken(NodeId(body))) == TK::Identifier
-                         ? std::string(tokText(ast.mainToken(NodeId(body))))
-                         : udpName;
+  instanceTerminals(body, terms, rangeNode);
+  const uint32_t nameTok = ast.mainToken(NodeId(body));
+  const std::string name = tokKind(nameTok) == TK::Identifier ? std::string(tokText(nameTok)) : udpName;
+  auto refuse = [&](uint32_t node, const std::string& why) {
+    err(DiagId::DigInstanceRule, node).arg(name).arg(why);
+  };
   for (uint32_t t : terms)
-    if (kind(t) == NodeKind::PortConn) {
-      err(DiagId::DigInstanceRule, t)
-          .arg(name)
-          .arg("the terminals of a UDP instance are connected by position (IEEE 1364-2005 8.6)");
-      return;
-    }
-  if (terms.size() != u.inputs + 1) {
-    err(DiagId::DigInstanceRule, body)
-        .arg(name)
-        .arg("the UDP `" + udpName + "` has " + std::to_string(u.inputs + 1) + " terminal(s), " +
-             std::to_string(terms.size()) + " are connected (IEEE 1364-2005 8.6)");
-    return;
-  }
-  uint32_t count = 1;
-  if (rangeNode) {
-    Dim r;
-    if (!evalRange(scope, rangeNode, r)) return;
-    count = r.size();
-  }
-  bool saved = implicitNetsAllowed;
-  implicitNetsAllowed = true;
+    if (kind(t) == NodeKind::PortConn)
+      return refuse(t, "the terminals of a UDP instance are connected by position (IEEE 1364-2005 8.6)");
+  if (terms.size() != u.inputs + 1)
+    return refuse(body, "the UDP `" + udpName + "` has " + std::to_string(u.inputs + 1) + " terminal(s), " +
+                            std::to_string(terms.size()) + " are connected (IEEE 1364-2005 8.6)");
+  if (std::ranges::any_of(terms, [&](uint32_t t) { return kind(t) == NodeKind::EmptyArg; }))
+    return refuse(body, "every terminal of a UDP instance is an expression (IEEE 1364-2005 8.6, A.5.4)");
+  Dim range;
+  if (rangeNode && !evalRange(scope, rangeNode, range)) return;
+  const uint32_t count = rangeNode ? static_cast<uint32_t>(range.size()) : 1;
+  const bool saved = std::exchange(implicitNetsAllowed, true);
   for (uint32_t k = 0; k < count; ++k) {
-    Gate g;
-    g.kind = GateKind::Udp;
-    g.udp = udpIndex;
-    g.scope = scope;
-    g.node = body;
-    g.str0 = s0;
-    g.str1 = s1;
-    g.delays = nDelays;
-    for (int i = 0; i < 3; ++i) g.delay[i] = delay[i];
-    g.state = u.sequential ? u.initial : Bit::X;
-    g.udpState = g.state;
+    Gate g = gate;
     bool ok = true;
-    for (size_t t = 0; t < terms.size(); ++t) {
-      if (kind(terms[t]) == NodeKind::EmptyArg) {
-        err(DiagId::DigInstanceRule, body)
-            .arg(name)
-            .arg("every terminal of a UDP instance is an expression (IEEE 1364-2005 8.6, A.5.4)");
-        ok = false;
-        break;
-      }
+    for (size_t t = 0; t < terms.size(); ++t)
       ok = gateTerminal(g, scope, terms[t], t == 0, count, k, name, udpName) && ok;
-    }
-    if (!ok) continue;
-    g.lastInputs.assign(g.inputs.size(), Bit::X);
-    addGate(std::move(g), scope);
+    if (ok) addGate(std::move(g), scope);
   }
   implicitNetsAllowed = saved;
 }

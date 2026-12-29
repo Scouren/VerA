@@ -562,9 +562,9 @@ Obj* Sim::VpiHost::putState(Obj* o, p_vpi_value in, int32_t mode) {
   return nullptr;
 }
 
-// Schedules a put; the ones it replaces (27.32) end. Inertial: every one scheduled on the object; transport: those later
+// Schedules a put and gives its number; the ones it replaces (27.32) end. Inertial: every one scheduled on the object; transport: those later
 // than this. Another bit of the same vector is another object.
-Obj* Sim::VpiHost::schedulePut(Put&& p, int32_t mode) {
+uint32_t Sim::VpiHost::schedulePut(Put&& p, int32_t mode) {
   if (auto it = livePuts.find(putKey(p)); it != livePuts.end())
     for (uint32_t other : std::vector<uint32_t>(it->second)) {
       const Put& q = puts[other];
@@ -584,7 +584,7 @@ Obj* Sim::VpiHost::schedulePut(Put&& p, int32_t mode) {
   ev.kind = Event::VpiPut;
   ev.a = pid, ev.b = putSerial;
   s.schedule(now.at, std::move(ev), now.at == s.now ? 1 : 0);
-  return make(vpiSchedEvent, pid, uint64_t(now.obj) << 32 | putSerial);
+  return pid;
 }
 
 Obj* Sim::VpiHost::putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags) {
@@ -689,8 +689,8 @@ Obj* Sim::VpiHost::putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags)
     p.real = v.r;
   else
     p.value = std::move(v.v);
-  Obj* scheduled = schedulePut(std::move(p), mode);
-  return returnEvent ? scheduled : nullptr;
+  const uint32_t number = schedulePut(std::move(p), mode);
+  return returnEvent ? make(vpiSchedEvent, number, uint64_t(id) << 32 | puts[number].serial) : nullptr;
 }
 
 void Sim::VpiHost::trigger(uint32_t id, uint32_t elem) {

@@ -14,18 +14,20 @@ struct Elaborator {
   InternPool& pool;
   DiagSink& diags;
   Elaboration& out;
-  std::vector<Symbol> path;   // modules on the current instantiation path
+  std::vector<Symbol> path;  // modules on the current instantiation path
 
   std::string str(Symbol s) const { return std::string(strings.str(s)); }
   std::string instancePath(uint32_t node) const {
     std::string p;
-    for (uint32_t n = node; n != kNone32; n = out.nodes[n].parent) p = str(out.nodes[n].name) + (p.empty() ? "" : "." + p);
+    for (uint32_t n = node; n != kNone32; n = out.nodes[n].parent)
+      p = str(out.nodes[n].name) + (p.empty() ? "" : "." + p);
     return p;
   }
   // The instantiation trace: attached to every diagnostic raised below a top module.
   void trace(DiagSink::Builder& b, uint32_t node) const {
     if (node == kNone32 || out.nodes[node].parent == kNone32) return;
-    b.note("while elaborating instance `" + instancePath(node) + "` of module `" + str(out.nodes[node].moduleName) + "`");
+    b.note("while elaborating instance `" + instancePath(node) + "` of module `" + str(out.nodes[node].moduleName) +
+           "`");
   }
   std::string closestModule(Symbol name) const {
     std::vector<const HModule*> all;
@@ -42,8 +44,8 @@ struct Elaborator {
     return best;
   }
 
-  void instantiate(const HModule& m, Symbol instName, uint32_t parent, uint32_t depth, const std::vector<ParamOverride>& overrides,
-                   const HInstance* via) {
+  void instantiate(const HModule& m, Symbol instName, uint32_t parent, uint32_t depth,
+                   const std::vector<ParamOverride>& overrides, const HInstance* via) {
     uint32_t self = static_cast<uint32_t>(out.nodes.size());
     InstanceNode node;
     node.name = instName;
@@ -56,18 +58,23 @@ struct Elaborator {
 
     // const_value(module, ParamEnv)
     std::vector<ParamIssue> issues;
-    if (host.paramValues) host.paramValues(m, node.paramEnv, overrides, node.params, issues);
-    else evalModuleParams(m, pool, overrides, node.params, issues);
+    if (host.paramValues)
+      host.paramValues(m, node.paramEnv, overrides, node.params, issues);
+    else
+      evalModuleParams(m, pool, overrides, node.params, issues);
     out.nodes.push_back(node);
     for (const ParamIssue& issue : issues) {
       const HParam& p = m.params[issue.param.v];
-      if (!via || issue.kind != ParamIssue::OutOfRange) continue;   // defaults were already checked by sema
+      if (!via || issue.kind != ParamIssue::OutOfRange) continue;  // defaults were already checked by sema
       DiagSpan where = tokenSpan(ast, via->node);
       for (const HOverride& o : via->overrides)
         if (o.param == p.name) where = tokenSpan(ast, o.node);
       auto b = diags.report(DiagId::ConstOutOfRange, where);
-      b.arg(formatConst(out.nodes[self].params[issue.param.v], strings)).arg(str(p.name)).arg(formatRanges(p, strings))
-          .label("this instance gives the parameter an illegal value").secondary(tokenSpan(ast, p.rangeNode.valid() ? p.rangeNode : p.node), "range declared here");
+      b.arg(formatConst(out.nodes[self].params[issue.param.v], strings))
+          .arg(str(p.name))
+          .arg(formatRanges(p, strings))
+          .label("this instance gives the parameter an illegal value")
+          .secondary(tokenSpan(ast, p.rangeNode.valid() ? p.rangeNode : p.node), "range declared here");
       trace(b, self);
     }
 
@@ -91,8 +98,12 @@ struct Elaborator {
       }
       if (inst.connections.size() != child->portCount()) {
         auto b = diags.report(DiagId::ElabPortCount, tokenSpan(ast, inst.node));
-        b.arg(str(inst.name)).arg(static_cast<long long>(inst.connections.size())).arg(str(child->name)).arg(static_cast<long long>(child->portCount()))
-            .label("wrong number of connections").secondary(tokenSpan(ast, child->node), "module declared here");
+        b.arg(str(inst.name))
+            .arg(static_cast<long long>(inst.connections.size()))
+            .arg(str(child->name))
+            .arg(static_cast<long long>(child->portCount()))
+            .label("wrong number of connections")
+            .secondary(tokenSpan(ast, child->node), "module declared here");
         trace(b, self);
       }
       // Override values are constant expressions of the *parent*, evaluated in its environment.
@@ -105,7 +116,8 @@ struct Elaborator {
           b.arg(str(child->name)).arg(str(o.param)).label("not a parameter of the instantiated module");
           std::string names;
           for (const HParam& p : child->params) names += (names.empty() ? "`" : ", `") + str(p.name) + "`";
-          b.help(names.empty() ? "module `" + str(child->name) + "` has no parameters" : "its parameters are: " + names);
+          b.help(names.empty() ? "module `" + str(child->name) + "` has no parameters"
+                               : "its parameters are: " + names);
           trace(b, self);
           continue;
         }
@@ -134,8 +146,10 @@ void elaborate(const ElabHost& host, const Ast& ast, const StringInterner& strin
   Elaborator e{host, ast, strings, pool, diags, out, {}};
   std::vector<const HModule*> tops;
   if (options.top.valid()) {
-    if (const HModule* m = host.findModule(options.top)) tops.push_back(m);
-    else diags.report(DiagId::ElabUnknownModule).arg(std::string(strings.str(options.top))).note("requested with --top");
+    if (const HModule* m = host.findModule(options.top))
+      tops.push_back(m);
+    else
+      diags.report(DiagId::ElabUnknownModule).arg(std::string(strings.str(options.top))).note("requested with --top");
   } else {
     // A top is a module no *other* module instantiates. One pass over all instances
     // marks the instantiated names in a table indexed by Symbol.
@@ -145,7 +159,7 @@ void elaborate(const ElabHost& host, const Ast& ast, const StringInterner& strin
         if (inst.module != other->name && inst.module.v < instantiated.size()) instantiated[inst.module.v] = 1;
     for (const HModule* m : all)
       if (m->name.v >= instantiated.size() || !instantiated[m->name.v]) tops.push_back(m);
-    if (tops.empty()) tops = all;   // every module is inside a cycle: elaborate each to report it
+    if (tops.empty()) tops = all;  // every module is inside a cycle: elaborate each to report it
   }
   if (tops.empty() && !options.top.valid()) {
     diags.report(DiagId::ElabNoTop).help("declare a module, or pass `--stop-after=sema` to check a header on its own");

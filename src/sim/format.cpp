@@ -52,7 +52,7 @@ uint64_t maskTo(int64_t v, unsigned bits) { return bits >= 64 ? static_cast<uint
 
 // Number of decimal digits of the largest magnitude a `bits`-wide operand can hold.
 unsigned decimalDigits(unsigned bits, bool isSigned) {
-  unsigned valueBits = isSigned && bits > 1 ? bits - 1 : bits;
+  unsigned valueBits = isSigned && bits > 1 ? bits - 1 : bits;   // (of one signed bit: 0 or -1)
   long double max = std::pow(2.0L, static_cast<long double>(valueBits)) - 1.0L;
   unsigned digits = 1;
   while (max >= 10.0L) {
@@ -87,7 +87,7 @@ void decimal(const FormatArg& a, const FormatSpec& s, std::string& out) {
   std::string sign = negative ? "-" : s.plus ? "+" : s.space ? " " : "";
   if (s.hasPrecision && digits.size() < s.precision) digits.insert(0, s.precision - digits.size(), '0');
   if (s.plain()) {   // automatic field: the widest value of the type, sign column included
-    size_t field = decimalDigits(bits, isSigned) + (isSigned && bits > 1 ? 1 : 0);
+    size_t field = decimalDigits(bits, isSigned) + (isSigned ? 1 : 0);
     std::string body = sign + digits;
     if (body.size() < field) out.append(field - body.size(), ' ');
     out += body;

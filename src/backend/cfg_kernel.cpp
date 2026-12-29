@@ -3227,22 +3227,16 @@ class CfgFn {
       if (LLVMValueRef call = keptMath(x, name, a, c)) return call;
     return callMath(x, name, a, c, 1);
   }
-  // fmod of two 32-bit integers, the second a literal: an integer remainder, which LLVM turns into
-  // shifts and multiplications. The result has the sign of `a`, also when it is 0; NaN (an
-  // earlier modulus by 0) stays.
+  // The remainder of two 32-bit integers. By a literal it is an integer remainder, which LLVM turns into
+  // shifts and multiplications. NaN (an earlier modulus by 0) stays; an integer has no -0, which fmod gives.
   LLVMValueRef intModulus(LLVMValueRef a, LLVMValueRef y) {
     LLVMBool lost = 0;
-    const double d = std::fabs(LLVMConstRealGetDouble(y, &lost));   // the divisor's sign does not matter
-    if (!(d >= 1.0 && d < 2147483648.0)) return libm("fmod", a, y);
+    const double d = LLVMIsAConstantFP(y) ? std::fabs(LLVMConstRealGetDouble(y, &lost)) : 0.0;   // the divisor's sign does not matter
+    if (!(d >= 1.0 && d < 2147483648.0)) return LLVMBuildFAdd(b, libm("fmod", a, y), zero, "");
     LLVMValueRef number = LLVMBuildFCmp(b, LLVMRealORD, a, a, "");
     LLVMValueRef n = LLVMBuildFPToSI(b, LLVMBuildSelect(b, number, a, zero, ""), x.i32, "");
     LLVMValueRef rest = LLVMBuildSIToFP(b, LLVMBuildSRem(b, n, x.ci32(static_cast<uint64_t>(d)), ""), x.f64, "");
-    LLVMTypeRef ty = x.f64;
-    const char* name = "llvm.copysign";
-    LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
-    std::array<LLVMValueRef, 2> args{rest, a};
-    std::array<LLVMTypeRef, 2> types{x.f64, x.f64};
-    return LLVMBuildSelect(b, number, LLVMBuildCall2(b, LLVMFunctionType(x.f64, types.data(), 2, 0), f, args.data(), 2, ""), a, "");
+    return LLVMBuildSelect(b, number, rest, a, "");
   }
   LLVMValueRef intrinsic(const char* name, LLVMValueRef v) {
     LLVMTypeRef ty = x.f64;
@@ -3798,7 +3792,7 @@ class CfgFn {
             }
             break;
           case AOp::Div: v = integer ? select(LLVMBuildFCmp(b, LLVMRealOEQ, y, zero, ""), zero, wrap32(intrinsic("llvm.trunc", fdiv(a, y)))) : fdiv(a, y); break;
-          case AOp::Mod: v = integer && LLVMIsAConstantFP(y) ? intModulus(a, y) : libm("fmod", a, y); break;
+          case AOp::Mod: v = integer ? intModulus(a, y) : libm("fmod", a, y); break;
           default: v = !integer ? libm("pow", a, y) : x.target.gpu ? powInt32(a, y) : runtime("vams_dev_pow_int32", x.f64, {a, y}); break;
         }
         if (op == AOp::Div && real && x.opt.fastMath && plan && v_ != Variant::Cache && plan->reciprocalOf(in.b) != kNone32) {   // --fast-math: the last bit may differ

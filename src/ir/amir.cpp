@@ -81,6 +81,7 @@ double evalArith(AOp op, Type type, double x, double y) {
       case AOp::Mul: return wrapInt32(static_cast<double>(wrapInt32(static_cast<int64_t>(x) * static_cast<int64_t>(y))));
       case AOp::Div: return y == 0.0 ? 0.0 : wrapInt32(std::trunc(x / y));
       case AOp::Pow: return static_cast<double>(powInt32(static_cast<int64_t>(x), static_cast<int64_t>(y)));
+      case AOp::Mod: return vams_gm_fmod(x, y) + 0.0;   // an integer has no -0; NaN by 0, a domain error where one is reported
       case AOp::RealToInt: return static_cast<double>(realToInt32(x));
       default: break;
     }

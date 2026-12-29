@@ -60,7 +60,7 @@ struct FlatInstance {
   bool generate = false, unnamed = false;  // a generate block; one without a name (`genblk1`)
   std::string genvar;                      // ... of a loop: its genvar and the value it has there
   int64_t genvarValue = 0;
-  bool inFlat = true;  // the flat module has it (not another top-level module's)
+  bool inFlat = true;                      // the flat module has it (not another top-level module's)
   // Its own nets (LRM 11.6.5, 11.6.8), as its module declares them, and the flat net each is
   // (of a vector: each bit, from `left`). `name` starts with the generate block it is in, if any.
   struct Net {
@@ -68,7 +68,7 @@ struct FlatInstance {
     std::vector<std::string> bits;
     int64_t left = 0, right = 0;
     bool vector = false, implicit = false;
-    uint32_t file = 0, line = 0;  // of the declaration; of an implicit net: its first use
+    uint32_t file = 0, line = 0;           // of the declaration; of an implicit net: its first use
   };
   std::vector<Net> nets;
 };
@@ -87,12 +87,12 @@ struct NetSegments {
 struct FlatBus {
   struct Bit {
     Symbol net;
-    bool element = false;  // net[index], else the scalar net
+    bool element = false;   // net[index], else the scalar net
     int64_t index = 0;
   };
   Symbol module, name;
   int64_t left = 0, right = 0;
-  std::vector<Bit> bits;  // from `left`
+  std::vector<Bit> bits;   // from `left`
 };
 
 // A segment's own nature attribute (`p.potential.abstol` in a child whose `p` has another
@@ -102,13 +102,12 @@ inline constexpr char kSegmentDisciplinePrefix = '\x01';
 
 struct TokenPatch {
   uint32_t tok = 0;
-  uint32_t value = 0;  // Symbol (a name) or InternId (a literal), already interned
+  uint32_t value = 0;   // Symbol (a name) or InternId (a literal), already interned
 };
 
 // Whether `c.ast` has anything only flattening gives meaning to. Never for Verilog.
 bool needsFlattening(const Compilation& c);
-bool needsFlattening(Language language, const Ast& ast, const TokenStream& tokens, const SourceManager& sm,
-                     std::string_view source);
+bool needsFlattening(Language language, const Ast& ast, const TokenStream& tokens, const SourceManager& sm, std::string_view source);
 
 // Elaborates and flattens: on success c.tokens and c.ast are replaced by the flat design
 // and c.tokenPatches holds the patches. On an elaboration error the diagnostics are in

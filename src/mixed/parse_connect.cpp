@@ -15,7 +15,7 @@ using namespace parser_sets;
 using TK = TokenKind;
 
 uint32_t Parser::parseConnectRules() {
-  uint32_t kw = advance();
+  const uint32_t kw = advance();
   requireLang(NodeKind::ConnectRules, kw, "a connectrules declaration");
   if (!at(TK::Identifier)) {
     expect(TK::Identifier);
@@ -23,117 +23,114 @@ uint32_t Parser::parseConnectRules() {
     eat(TK::KwEndconnectrules);
     return addNode(NodeKind::Error, kw);
   }
-  uint32_t name = advance();
-  size_t m = mark();
+  const uint32_t name = advance();
+  const size_t m = mark();
   expectSemi();
-  auto direction = [&](TK k) -> uint32_t {
-    return k == TK::KwInput ? 1 : k == TK::KwOutput ? 2 : k == TK::KwInout ? 3 : 0;
-  };
   while (!at(TK::KwEndconnectrules) && !at(TK::Eof) && !kItemStart.has(peek())) {
-    uint32_t item = pos_;
-    if (!at(TK::KwConnect)) {
-      expected("`connect` (a connectrules item is a connect statement, LRM 7.7)");
-      advance();
-      while (!at(TK::Eof) && !at(TK::Semi) && !at(TK::KwEndconnectrules) && !kItemStart.has(peek())) advance();
-      eat(TK::Semi);
-      continue;
-    }
-    advance();
-    if (!at(TK::Identifier)) {
-      expected("a connect module or a discipline name");
-      while (!at(TK::Eof) && !at(TK::Semi) && !at(TK::KwEndconnectrules) && !kItemStart.has(peek())) advance();
-      eat(TK::Semi);
-      continue;
-    }
-    size_t im = mark();
-    uint32_t first = identNode();
-    if (at(TK::Comma) || at(TK::KwResolveto)) {  // connect_resolution (7.7.2)
-      push(first);
-      while (eat(TK::Comma)) {
-        if (!at(TK::Identifier)) {
-          expected("a discipline name");
-          break;
-        }
-        push(identNode());
-      }
-      uint32_t result = pos_;
-      if (!expect(TK::KwResolveto)) {
-        syncStatement();
-        scratch_.resize(im);
-        continue;
-      }
-      result = pos_;
-      if (at(TK::KwExclude) || at(TK::Identifier))
-        advance();
-      else
-        expected("a discipline name or `exclude`");
-      expectSemi();
-      push(addList(NodeKind::ConnectResolve, result, im));
-      // addList consumed the children pushed since `im`; put the node back into the outer list.
-      continue;
-    }
-    // connect_insertion (7.7.1), mode (7.7.4) and parameters (7.7.3) in their slots.
-    push(first);
-    if (at(TK::KwMerged) || at(TK::KwSplit)) push(modifier());
-    if (at(TK::Hash)) {
-      const uint32_t hash = pos_, assigns = parseParamAssigns();
-      if (ast_.list(NodeId(assigns)).empty())
-        error(DiagId::ParseExpectedToken, hash)
-            .arg("a parameter value in `#(...)`")
-            .arg(describe(hash));  // A.4.1 parameter_value_assignment
-      push(assigns);
-    }
-    if (!at(TK::Semi)) {
-      uint32_t aDir = direction(peek());
-      if (aDir) advance();
-      if (!at(TK::Identifier)) {
-        expected("a discipline name");
-        syncStatement();
-        scratch_.resize(im);
-        continue;
-      }
-      uint32_t a = advance();
-      if (!aDir && at(TK::Semi)) {  // a lone word where the mode goes (7.8.3: merged or split)
-        error(DiagId::ParseExpectedToken, a).arg("a connect_mode: `merged` or `split`").arg(describe(a));
-        advance();
-        scratch_.resize(im);
-        continue;
-      }
-      push(addNode(NodeKind::ConnectPort, a, aDir));
-      if (!expect(TK::Comma)) {
-        syncStatement();
-        scratch_.resize(im);
-        continue;
-      }
-      uint32_t bDir = direction(peek());
-      // A.1.8 connect_port_overrides: none/none, input/output, output/input, inout/inout.
-      uint32_t want = aDir == 1 ? 2 : aDir == 2 ? 1 : aDir;
-      if (bDir != want) {
-        const char* what =
-            want == 0   ? "a discipline name (the first discipline has no direction, so the second has none either)"
-            : want == 1 ? "`input` (after `output`, LRM A.1.8)"
-            : want == 2 ? "`output` (after `input`, LRM A.1.8)"
-                        : "`inout` (after `inout`, LRM A.1.8)";
-        expected(what);
-        syncStatement();
-        scratch_.resize(im);
-        continue;
-      }
-      if (bDir) advance();
-      if (!at(TK::Identifier)) {
-        expected("a discipline name");
-        syncStatement();
-        scratch_.resize(im);
-        continue;
-      }
-      uint32_t b = advance();
-      push(addNode(NodeKind::ConnectPort, b, bDir));
-    }
-    expectSemi();
-    push(addList(NodeKind::ConnectInsert, item, im));
+    const size_t itemMark = mark();
+    if (const uint32_t item = parseConnectItem())
+      push(item);
+    else
+      scratch_.resize(itemMark);
   }
   expect(TK::KwEndconnectrules, kw);
   return addList(NodeKind::ConnectRules, name, m);
+}
+
+// One connect statement; 0 after an error, past what could not be read.
+uint32_t Parser::parseConnectItem() {
+  const auto skipItem = [&](const char* wanted, bool alsoThis) -> uint32_t {
+    expected(wanted);
+    if (alsoThis) advance();
+    while (!at(TK::Eof) && !at(TK::Semi) && !at(TK::KwEndconnectrules) && !kItemStart.has(peek())) advance();
+    eat(TK::Semi);
+    return 0;
+  };
+  const uint32_t item = pos_;
+  if (!at(TK::KwConnect)) return skipItem("`connect` (a connectrules item is a connect statement, LRM 7.7)", true);
+  advance();
+  if (!at(TK::Identifier)) return skipItem("a connect module or a discipline name", false);
+  const size_t m = mark();
+  push(identNode());
+  if (at(TK::Comma) || at(TK::KwResolveto)) return parseConnectResolution(m);
+  return parseConnectInsertion(item, m);
+}
+
+// LRM 7.7.2; the first discipline has been read.
+uint32_t Parser::parseConnectResolution(size_t m) {
+  while (eat(TK::Comma)) {
+    if (!at(TK::Identifier)) {
+      expected("a discipline name");
+      break;
+    }
+    push(identNode());
+  }
+  if (!expect(TK::KwResolveto)) {
+    syncStatement();
+    return 0;
+  }
+  const uint32_t result = pos_;
+  if (at(TK::KwExclude) || at(TK::Identifier))
+    advance();
+  else
+    expected("a discipline name or `exclude`");
+  expectSemi();
+  return addList(NodeKind::ConnectResolve, result, m);
+}
+
+// LRM 7.7.1, with the mode (7.7.4) and the parameters (7.7.3); the connect module has been read.
+uint32_t Parser::parseConnectInsertion(uint32_t item, size_t m) {
+  if (at(TK::KwMerged) || at(TK::KwSplit)) push(modifier());
+  if (at(TK::Hash)) {
+    const uint32_t hash = pos_, assigns = parseParamAssigns();
+    if (ast_.list(NodeId(assigns)).empty())  // A.4.1 parameter_value_assignment
+      error(DiagId::ParseExpectedToken, hash).arg("a parameter value in `#(...)`").arg(describe(hash));
+    push(assigns);
+  }
+  if (!at(TK::Semi) && !parseConnectPorts()) return 0;
+  expectSemi();
+  return addList(NodeKind::ConnectInsert, item, m);
+}
+
+// A.1.8 connect_port_overrides: `[dir] DISC , [dir] DISC`, the directions none and none, input and output, output
+// and input, or inout and inout.
+bool Parser::parseConnectPorts() {
+  enum Direction : uint32_t { kNone, kInput, kOutput, kInout };
+  const auto direction = [&]() -> uint32_t {
+    const TK k = peek();
+    return k == TK::KwInput ? kInput : k == TK::KwOutput ? kOutput : k == TK::KwInout ? kInout : kNone;
+  };
+  const auto fail = [&](const char* wanted) {
+    expected(wanted);
+    syncStatement();
+    return false;
+  };
+  const uint32_t aDir = direction();
+  if (aDir != kNone) advance();
+  if (!at(TK::Identifier)) return fail("a discipline name");
+  const uint32_t a = advance();
+  if (aDir == kNone && at(TK::Semi)) {  // a lone word where the mode goes (7.8.3: merged or split)
+    error(DiagId::ParseExpectedToken, a).arg("a connect_mode: `merged` or `split`").arg(describe(a));
+    advance();
+    return false;
+  }
+  push(addNode(NodeKind::ConnectPort, a, aDir));
+  if (!expect(TK::Comma)) {
+    syncStatement();
+    return false;
+  }
+  const uint32_t bDir = direction();
+  constexpr uint32_t kOpposite[] = {kNone, kOutput, kInput, kInout};
+  constexpr const char* kWanted[] = {
+      "a discipline name (the first discipline has no direction, so the second has none either)",
+      "`input` (after `output`, LRM A.1.8)", "`output` (after `input`, LRM A.1.8)",
+      "`inout` (after `inout`, LRM A.1.8)"};
+  if (bDir != kOpposite[aDir]) return fail(kWanted[kOpposite[aDir]]);
+  if (bDir != kNone) advance();
+  if (!at(TK::Identifier)) return fail("a discipline name");
+  const uint32_t b = advance();
+  push(addNode(NodeKind::ConnectPort, b, bDir));
+  return true;
 }
 
 }  // namespace vams

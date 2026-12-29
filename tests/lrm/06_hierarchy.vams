@@ -799,6 +799,15 @@ module m(p); inout p; electrical p; lib l(); dev #(.name(l.s)) e(p); analog V(p)
 module c #(parameter real a=1) (p); inout p; electrical p; parameter real b=2; analog V(p) <+ a+b; endmodule
 module m(p); inout p; electrical p; c #(1,5) u(p); endmodule
 
+//= bench_value_in_header ok -x verilog-a
+// 6.6, A.1.3: a testbench's value for the last parameter of a parameter port list, one with a range and one without
+//! solve
+//! param v=4
+//! param w=5
+module m #(parameter real u = 2, v = 1 from (0:9), parameter integer w = (1)) (p); inout p; electrical p; electrical n;
+if (v > 3) begin : g analog V(n) <+ v + w; end else begin : h analog V(n) <+ -1; end
+analog begin V(p) <+ 1; `C("n",V(n),9,1e-9) `C("u",u,2,0) end endmodule
+
 //= simparam_default ok -x verilog-a
 // 9.15, 6.6: the value of $simparam is the simulator's: a hierarchy passes it on without asking for it
 //! solve

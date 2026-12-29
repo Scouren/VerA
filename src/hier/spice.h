@@ -7,7 +7,8 @@
 
 namespace vams {
 struct Compilation;
-}
+struct TokenValues;
+}  // namespace vams
 
 namespace vams::hier {
 
@@ -20,5 +21,7 @@ struct SpiceNames {
 bool hasSpiceNetlist(std::string_view source);
 // Splices the SPICE definitions the design needs in front of the root's tokens.
 void addSpiceDefinitions(Compilation& c, SpiceNames& names);
+// The case-insensitive lookup of these names (E.2.1).
+void resolveSpiceNames(Compilation& c, const SpiceNames& names, TokenValues& values);
 
 }  // namespace vams::hier

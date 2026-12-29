@@ -9,7 +9,7 @@ works now. Tests: `tests/lrm/{04,05,06}*.vams`, `07_shared.vams`, `1364_names.v`
   not what a connection makes of `V(d, g)`. `Flattener::accessCall` compares the nets as written: if they differ and the
   flat nets do not (or both are ground), the access names a branch of its own, `branch (n, n) \u.tied(d,g) ;`
   (`TiedBranch`). One direction is declared; an access written the other way is negated.
-* **Parameters the structure depends on**: `collectShapeNames` (src/hier/flatten.cpp) finds them by module and name, over
+* **Parameters the structure depends on**: `collectShapeNames` (src/hier/shape_params.cpp) finds them by module and name, over
   the source as written: generate conditions, genvar loops, ranges, the path of `$analog_node_alias`, and what these are
   computed from. `HParam::shape`, `VAMS_PARAM_STRUCTURE`. A library refuses a card that changes one; `--param` with any
   `--emit` builds the other. A `//! psweep` of one: `StructuredDevice` (sim/structures.h) is a device that chooses by the

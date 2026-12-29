@@ -168,111 +168,126 @@ bool startsWith(std::string_view s, std::string_view p) {
 
 }  // namespace
 
+namespace {
+
+// What a memory variable of the analog program is, by the name the split gave it (splitter.h: the cells of a Read,
+// `mx$f<k>`, ...), and the digital object behind it.
+struct CellName {
+  enum Role : uint8_t { Input, Pieces, Event, Flag, Probe, Own } role = Own;
+  std::string object;
+  uint8_t plane = 0;    // Input: 1, 2 the two planes; 0 a real or a string
+  int offsets = 0;      // Pieces: 1 a range that runs downward, -1 upward
+  bool select = false;  // Input: the bits [first:last] ...
+  int64_t first = 0, last = 0;
+  bool sameTime = false;  // Event: an absdelta
+};
+CellName cellName(const std::string& base) {
+  auto suffix = [&](std::string_view s) {
+    return base.size() > s.size() && base.ends_with(s);
+  };
+  auto without = [&](size_t n) {
+    return base.substr(0, base.size() - n);
+  };
+  auto linked = [&](CellName::Role role, const char* prefix) {
+    return CellName{.role = role, .object = prefix + base.substr(4)};
+  };
+  if (suffix("$mxa")) return {.role = CellName::Input, .object = without(4), .plane = 1};
+  if (suffix("$mxb")) return {.role = CellName::Input, .object = without(4), .plane = 2};
+  if (const size_t at = base.find("$mxo"); at != std::string::npos && at > 0) {  // `$mxoad`, `$mxobu`
+    const std::string_view kind = std::string_view(base).substr(at + 4);
+    return {.role = CellName::Pieces,
+            .object = base.substr(0, at),
+            .plane = uint8_t(kind.starts_with('b') ? 2 : 1),
+            .offsets = kind.ends_with('d') ? 1 : -1,
+            .select = true};
+  }
+  if (const size_t at = base.find("$mxs");
+      at != std::string::npos && at > 0) {  // `$mxsa7_4`, or `$mxs7_4` for both planes
+    CellName c{.role = CellName::Input, .object = base.substr(0, at), .select = true};
+    const char* bits = base.c_str() + at + 4;
+    if (*bits == 'a' || *bits == 'b') c.plane = *bits++ == 'a' ? 1 : 2;
+    char* end = nullptr;
+    c.first = c.last = std::strtoll(bits, &end, 10);
+    if (*end == '_') c.last = std::strtoll(end + 1, nullptr, 10);
+    return c;
+  }
+  if (suffix("$mxd")) return {.role = CellName::Input, .object = without(4)};
+  if (suffix("$mxe")) return {.role = CellName::Event, .object = without(4)};
+  if (base.starts_with("mx$f")) return linked(CellName::Flag, "mx$n");
+  if (base.starts_with("mx$p")) return linked(CellName::Probe, "mx$v");
+  if (base.starts_with("mx$c") || base.starts_with("mx$e")) {
+    CellName c = linked(CellName::Event, "mx$a");
+    c.sameTime = base[3] == 'e';
+    return c;
+  }
+  return {.role = CellName::Own, .object = base};
+}
+
+}  // namespace
+
 // The links of a split design, by the names of the memory variables of the flat analog
 // module `top` (its memory cells), and the digital object each names (`sigs`: scope path,
 // name). One plan for `vamsc --run` and for compiled mixed programs (src/backend).
 void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links,
                    std::vector<std::pair<std::string, std::string>>& sigs) {
-  std::string topName(c.strings.str(c.hir.modules[top].name));
-  auto sig = [&](const std::string& path, const std::string& name) {
-    sigs.emplace_back(path, name);
-    return static_cast<uint32_t>(sigs.size() - 1);
-  };
+  constexpr int kWholeArray = 3;  // the plane of an array read as a whole
+  const std::string topName(c.strings.str(c.hir.modules[top].name));
   const AmirModule& am = c.amir.modules[top];
   uint32_t length =
       am.memoryCells();  // compiled code: the lengths of the strings follow the memory cells (cfg_kernel.cpp, stringCellOf)
   for (const AmirModule::MemoryVar& mv : am.memory) {
-    std::string full(c.strings.str(mv.name));
-    size_t dot = full.rfind('.');
-    std::string rel = dot == std::string::npos ? std::string() : full.substr(0, dot);
+    const std::string full(c.strings.str(mv.name));
+    const size_t dot = full.rfind('.');
+    const std::string rel = dot == std::string::npos ? std::string() : full.substr(0, dot);
     std::string base = dot == std::string::npos ? full : full.substr(dot + 1);
-    std::string path = rel.empty()                                                  ? topName
-                       : c.mixed->joinedTops.contains(rel.substr(0, rel.find('.'))) ? rel
-                                                                                    : topName + "." + rel;
     MixedLinks::Link l;
     l.cell = mv.first;
-    if ((l.text = mv.type == Type::String)) l.length = length, length += mv.count;
-    if ((l.atEvent = base.ends_with("$1b")))
-      base.resize(base.size() - 3);  // read by the statement of an explicit D2A event
+    if ((l.text = mv.type == Type::String)) {
+      l.length = length;
+      length += mv.count;
+    }
+    if ((l.atEvent = base.ends_with(kAtEvent))) base.resize(base.size() - kAtEvent.size());
     if (c.mixed->latched.contains(base))
       for (uint32_t j = 0; j < mv.count; ++j) links.latched.push_back(mv.first + j);
-    if (base.size() > 4 && (base.ends_with("$mxa") || base.ends_with("$mxb"))) {
-      l.sig = sig(path, base.substr(0, base.size() - 4));
-      l.plane = base.ends_with("$mxa") ? 1 : 2;
-      for (uint32_t j = 0; j < mv.count; ++j) {  // an array: per element, from the left bound
-        l.cell = mv.first + j, l.elem = j;
-        links.inputs.push_back(l);
-      }
-    } else if (
-        size_t so = base.find("$mxo");
-        so != std::string::npos &&
-        so > 0) {  // `$mxoad[k]`: 31 bits from offset 31*k; `$mxobd`: their x and z bits; of an array, `[element][k]`
-      const std::string_view at = std::string_view(base).substr(so + 4);
-      l.plane = at.starts_with('b') ? 2 : 1;
-      l.offsets = at.ends_with('d') ? 1 : -1;
-      l.select = true;
-      l.sig = sig(path, base.substr(0, so));
-      l.last = mv.count;  // mixedLinks knows how many elements they are of
-      for (uint32_t j = 0; j < mv.count; ++j) {
-        l.cell = mv.first + j;
-        l.first = j;
-        links.inputs.push_back(l);
-      }
-    } else if (size_t sp = base.find("$mxs"); sp != std::string::npos && sp > 0) {
-      std::string range = base.substr(sp + 4);  // `7_4`, or a plane of these bits: `a7_4`, `b7_4`
-      if (range.starts_with('a') || range.starts_with('b')) {
-        l.plane = range[0] == 'a' ? 1 : 2;
-        range.erase(0, 1);
-      }
-      l.select = true;
-      size_t us = range.find('_');
-      l.sig = sig(path, base.substr(0, sp));
-      l.first = std::strtoll(range.c_str(), nullptr, 10);
-      l.last = us == std::string::npos ? l.first : std::strtoll(range.c_str() + us + 1, nullptr, 10);
-      for (uint32_t j = 0; j < mv.count; ++j) {
-        l.cell = mv.first + j, l.elem = j;
-        links.inputs.push_back(l);
-      }
-    } else if (base.size() > 4 && base.ends_with("$mxd")) {
-      l.sig = sig(path, base.substr(0, base.size() - 4));
-      if (mv.count > 1) {  // a discrete array an analog block indexes: cell j reads element j from the left bound
-        l.plane = 3;
-        for (uint32_t j = 0; j < mv.count; ++j) {
-          l.cell = mv.first + j;
-          l.elem = j;
-          links.inputs.push_back(l);
-          ++l.length;
-        }
-      } else {
-        links.inputs.push_back(l);
-      }
-    } else if (base.size() > 4 && base.ends_with("$mxe")) {
-      l.sig = sig(path, base.substr(0, base.size() - 4));
-      // An event array's counters: cell j counts element j from the left bound, as the
-      // digital kernel stores elements (src/mixed/split.cpp).
+    const CellName name = cellName(base);
+    const bool ownTop = !rel.empty() && c.mixed->joinedTops.contains(rel.substr(0, rel.find('.')));
+    sigs.emplace_back(rel.empty() ? topName : ownTop ? rel : topName + "." + rel, name.object);
+    l.sig = static_cast<uint32_t>(sigs.size() - 1);
+    l.plane = name.plane;
+    l.select = name.select;
+    l.first = name.first;
+    l.last = name.last;
+    l.offsets = name.offsets;
+    l.sameTime = name.sameTime;
+    // Cell j of an array is of element j, from the left bound.
+    auto elements = [&](std::vector<MixedLinks::Link>& to) {
       for (uint32_t j = 0; j < mv.count; ++j) {
         l.cell = mv.first + j;
         l.elem = j;
-        links.events.push_back(l);
+        to.push_back(l);
+        ++l.length;
       }
-    } else if (startsWith(base, "mx$f")) {
-      l.sig = sig(path, "mx$n" + base.substr(4));
-      links.flags.push_back(l);
-    } else if (startsWith(base, "mx$c") || startsWith(base, "mx$e")) {  // mx$e: an absdelta
-      l.sig = sig(path, "mx$a" + base.substr(4));
-      l.sameTime = base[3] == 'e';
-      links.events.push_back(l);
-    } else if (startsWith(base, "mx$p")) {
-      l.sig = sig(path, "mx$v" + base.substr(4));
-      links.probes.push_back(l);
-    } else {
-      l.sig = sig(path, base);
-      for (uint32_t j = 1; j < mv.count; ++j) {  // an array: a cell and a link per element, from the left bound
-        MixedLinks::Link el = l;
-        el.cell = mv.first + j, el.elem = j, el.length = l.length + j;
-        links.outputs.push_back(el);
-      }
-      links.outputs.push_back(l);  // kept only if the digital half has such an object (below)
+    };
+    switch (name.role) {
+      case CellName::Input:
+        if (mv.count > 1 && name.plane == 0 && !name.select)
+          l.plane = kWholeArray;  // a discrete array an analog block indexes
+        elements(links.inputs);
+        break;
+      case CellName::Pieces:  // `[k]`: 31 bits from offset 31*k; of an array, `[element][k]`
+        l.last = mv.count;    // mixedLinks knows how many elements they are of
+        for (uint32_t j = 0; j < mv.count; ++j) {
+          l.cell = mv.first + j;
+          l.first = j;
+          links.inputs.push_back(l);
+        }
+        break;
+      case CellName::Event: elements(links.events); break;
+      case CellName::Flag: links.flags.push_back(l); break;
+      case CellName::Probe: links.probes.push_back(l); break;
+      case CellName::Own:
+        elements(links.outputs);
+        break;  // kept only if the digital half has such an object (keepDigitalOutputs)
     }
   }
 }
@@ -281,16 +296,10 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links,
 // (`found`) and an analog block assigns (MixedDesign::outputs).
 void keepDigitalOutputs(const MixedDesign& md, const std::vector<std::pair<std::string, std::string>>& sigs,
                         const std::function<bool(uint32_t)>& found, MixedLinks& links) {
-  std::vector<MixedLinks::Link> kept;
-  for (const MixedLinks::Link& l : links.outputs) {
-    const std::string& name = sigs[l.sig].second;
-    bool listed = false;
-    for (const auto& [module, names] : md.outputs)
-      for (const std::string& n : names)
-        if (n == name) listed = true;
-    if (listed && found(l.sig)) kept.push_back(l);
-  }
-  links.outputs = std::move(kept);
+  std::unordered_set<std::string_view> assigned;
+  for (const auto& [module, names] : md.outputs) assigned.insert(names.begin(), names.end());
+  std::erase_if(links.outputs,
+                [&](const MixedLinks::Link& l) { return !assigned.contains(sigs[l.sig].second) || !found(l.sig); });
 }
 
 bool sharesDigital(const Compilation& c, const std::string& name) {
@@ -318,8 +327,8 @@ bool ownDigitalModel(const Compilation& c, const std::string& name) {
 int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err,
                    const std::string& testbench) {
   const MixedDesign& md = *c.mixed;
-  auto tb = parseTestbench(testbench.empty() ? std::string(c.sm.text(c.root))
-                                             : testbench);  // a VPI application's banner, if it has one
+  // a VPI application's banner, if it has one
+  auto tb = parseTestbench(testbench.empty() ? std::string(c.sm.text(c.root)) : testbench);
   // A design without analog modules runs on the digital half alone: as for a Verilog
   // design, its `//!` lines say nothing to the run.
   if (!tb && md.analogModules) {

@@ -23,7 +23,6 @@
 namespace vams {
 struct Compilation;
 struct RunOptions;
-class ThreadPool;
 }  // namespace vams
 
 namespace vams::mixed {
@@ -34,8 +33,8 @@ struct MixedDesign;
 bool isMixed(const Compilation& c);
 
 // Whether runPipeline splits `c`: a mixed design, unless a dump of a stage is asked for that
-// can show the modules as they are written (sema takes a small digital subset; `threads` is unused).
-bool wantsSplit(Compilation& c, ThreadPool* threads);
+// can show the modules as they are written (sema takes a small digital subset).
+bool wantsSplit(Compilation& c);
 
 // The mixed-signal rules alone, for a Verilog-AMS design that is not split.
 void check(Compilation& c);

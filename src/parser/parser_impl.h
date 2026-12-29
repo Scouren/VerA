@@ -177,6 +177,10 @@ class Parser {
   uint32_t parseInstance();                         // module or UDP instance(s)
   uint32_t parseParamset();                         // Verilog-AMS paramset ... endparamset (LRM 6.4)
   uint32_t parseConnectRules();                     // Verilog-AMS connectrules ... endconnectrules (LRM 7.7): src/mixed/parse_connect.cpp
+  uint32_t parseConnectItem();
+  uint32_t parseConnectResolution(size_t m);
+  uint32_t parseConnectInsertion(uint32_t item, size_t m);
+  bool parseConnectPorts();
   uint32_t parseInstanceBody(bool nameOptional);
   uint32_t parseParamAssigns();                     // at `#`
   uint32_t parseGateInst();

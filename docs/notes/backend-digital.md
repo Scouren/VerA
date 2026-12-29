@@ -6,7 +6,7 @@ Notes of the `backend-digital` branch, written to be merged into README.md.
 
 `vamsc --run` elaborates a source with a `//!` testbench with the values of `//! param`
 (the first value of each) as the top module's parameter defaults (`addTestbenchOverrides`,
-src/hier/flatten.cpp), so a generate construct or an instance that depends on one is the
+src/hier/testbench_params.cpp), so a generate construct or an instance that depends on one is the
 one the run sees. `--emit=exe` builds a program that runs the same testbench, so it now
 does the same. Fixed: `verilog-a/ch06_hierarchy/{generate_if,generate_case_unsupported,
 generate_implicit_region_unsupported,generate_loop_count_parameter_override}.va` via exe.
@@ -120,7 +120,7 @@ stays for `--cycle-model`.
 
 | File | Hook |
 |---|---|
-| `src/hier/flatten.cpp` | `addTestbenchOverrides` also for `--emit=exe` |
+| `src/hier/testbench_params.cpp` | `addTestbenchOverrides` also for `--emit=exe` |
 | `src/driver/compilation.cpp` | `--emit=exe` of Verilog -> `buildDigitalExecutable` (unless `--cycle-model`) |
 | `src/driver/options.cpp` | `--cycle-model` (sets `CodegenOptions::cycleModel`) |
 | `src/driver/compilation.cpp` | `--emit=shared/lib` of Verilog -> `buildDigitalLibrary`; split design without analog modules -> `buildMixedDigitalOnly`; `addMixedDigital` after `testbenchEmbed` |

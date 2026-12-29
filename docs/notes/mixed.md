@@ -7,7 +7,7 @@ Branch `mixed` owns `src/mixed/`, `src/hier/` (since the analog-hier track finis
 
 A Verilog-AMS design with digital behaviour (processes, continuous assignments,
 primitives, `wire`/`reg` declarations, connect modules or connect rules) is split right
-after parsing (`mixed::split`, `src/mixed/split.cpp`) into two programs, both token
+after parsing (`mixed::split`, `src/mixed/`: splitter.h lists the files) into two programs, both token
 streams with the source locations of the original:
 
     parse -> mixed::split -> analog program  -> hier::flatten -> items -> sema -> AMIR ...

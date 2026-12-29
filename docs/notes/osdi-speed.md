@@ -43,7 +43,7 @@ abi-osdi.md, the math library in mathlib.md.
   (`keepObservedDdx`, src/ir/autodiff.cpp) and takes the tangent the Jacobian has made. Expanded, it is a second
   derivative chain through the model. BSIM-CMG went from 2.32 to 1.54 us.
 
-- **Loops** (src/lower/live.h, `unrolled` in lower_amir.cpp). A variable a loop assigns lives in
+- **Loops** (src/lower/live.h, `unrolled` in constant_loops.cpp). A variable a loop assigns lives in
   memory only if it carries a value into a turn or out of the loop; the temporaries of a body stay
   SSA values, with their own derivatives. A small loop whose count follows from constants (also
   through `if`s on constants: the smoothing macros of HiSIM) is its turns one after the other.

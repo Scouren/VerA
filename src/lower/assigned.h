@@ -206,8 +206,8 @@ class ReadBeforeAssigned {
   bool implied(const Literal& l) const {  // by the conditions around this place
     for (const Literal& p : path_) {
       if (same(l, p) && l.holds == p.holds) return true;
-      if (l.equal && p.equal && l.expr == p.expr && !l.holds && p.holds && l.number != p.number)
-        return true;  // x == 1: x is not 0
+      // x == 1: x is not 0
+      if (l.equal && p.equal && l.expr == p.expr && !l.holds && p.holds && l.number != p.number) return true;
     }
     return false;
   }
@@ -347,8 +347,8 @@ class ReadBeforeAssigned {
         break;
       case HStmtKind::If: {
         reads(HExprId(a), assigned, true);
-        VarSet arms[2] = {VarSet(arena_, &assigned),
-                          VarSet(arena_, &assigned)};  // what each changes: a copy can be as large as the design
+        // what each changes: a copy can be as large as the design
+        VarSet arms[2] = {VarSet(arena_, &assigned), VarSet(arena_, &assigned)};
         // The literals of both arms before either changes a variable they name.
         ArenaVec<Literal> held[2] = {ArenaVec<Literal>(arena_), ArenaVec<Literal>(arena_)};
         bool said[2];

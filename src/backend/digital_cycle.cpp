@@ -2464,7 +2464,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       }
       LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(check != null), x.ci32(static_cast<uint32_t>(e.reads.size())), x.ci32(!flows[i] ? 0 : 1 + (flows[i]->edges ? 2 : 0) + (flows[i]->clockNets ? 4 : 0)), x.ci32(flows[i] ? flows[i]->wokenAt : 0), x.ci32(kinds[i][0]->ordered()),
                           u32Table(x, std::vector<uint32_t>(e.reads.begin(), e.reads.end()), ".uniforms"),
-                          x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU, x.ci64(views.size()),
+                          fs.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU, x.ci64(views.size()),
                           views.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(views[0]), views.data(), views.size()), ".views"),
                           flows[i] ? flows[i]->single : null, flows[i] && flows[i]->edges ? flows[i]->edges : null, flows[i] ? flows[i]->window : null};
       comps.push_back(LLVMConstStructInContext(x.c, v, 21, 0));

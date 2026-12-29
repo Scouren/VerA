@@ -56,21 +56,29 @@ Code (`.text`) and compile time of a library: mosp60 695 -> 621 kB, 0.78; couple
 ## Slower than before, and why
 * **Independent functions of one instance were packed**: planned `eval_nodes_resist` of mosp60.va has 46 vector divisions and 14 calls, ours 128 and 60. It costs that
   entry 1.16 with AVX2 (OSDI in dc 1.15), nothing with AVX-512, and `eval_nodes` of a circuit too small to be re-rolled 1.17 to 1.35 (a ladder of 12 to 16 cells) or
-  1.25 (20 different cells). Open, below.
+  1.25 (20 different cells). Packing them does not pay: below.
 * **Entries of 1 to 10 ns**: resistive evaluation of VCCS, charges_card and osdi_diode 1.08 to 1.15, a set-up up to 1.25 (0.2 to 1 ns): sums start at +0, as in `--run`, and more
   numbers are kept in the set-up.
 * A batch costs a whole vector however few instances it has: one alone takes 1.4 to 2.9 times `eval_nodes`, from three on it is faster. Long models: against `eval_nodes`
   in a loop over the same arrays (`VAMSC_CFG_LANES=0`) lanes take 0.3 to 0.7 of the time with AVX-512 (BSIM4, PSP103; 8 to 8,192 instances), 0.4 to 0.9 with AVX2.
 
-## Open: functions of one instance in one vector
-Accepted as it is; nothing started. A general rule in `CfgFn` would be:
-* Level of a value: the most math calls and divisions on a way to it. Inside one block, calls of the same built-in (and divisions) of one level do not depend on
-  each other. AMIR in a block has no order but its operands', so the block can be emitted level by level, effects last in their own order.
-* 2 or 4 of them become one call of `vamsc_gm_<f>_v2` / `_v4` (gm_ir.cpp has them, with the scalar's bits), where the arguments are bias values anyway. The derivatives
-  need nothing new: each takes its lane of the result, and slopes that are divisions (`1/a`, `0.5/v`) pack the same way.
-* Only where it pays: inserting and extracting cost about 2 instructions per lane, so not for `sqrt`, `abs`, `min`; not across blocks (a rare arm must stay
-  rare); not in lane kernels, which are vectors already.
-* It must be measured on: mosp60 `_resist` and OSDI dc with AVX2 (1.16 -> below 1), ladders of 12 to 16 cells, and the 19 real models, which have few calls of one level in a block.
+## Tried, and not kept: functions of one instance in one vector (December 25)
+A pass over the scalar kernels grouped, inside a block, calls of one function (and quotients) that have as many of them on the way to their operands, and made one call of `vamsc_gm_<f>_v2` / `_v4` of 2 or 4 of them.
+AVX2, `eval_nodes` / `_resist` against without, median of pairs, load 3 to 5:
+
+| | calls, 2 or 4 | calls, 4 only | quotients |
+|---|---|---|---|
+| mosp60 | 1.03 / 1.06 | 1.00 / 1.00 | 1.05 / 1.06 |
+| mos1 | 1.06 / 1.05 | | 1.12 / 1.11 |
+| coupled | | 1.05 / 1.04 | 0.99 / 1.00 |
+| 8, 12, 16 RC-diode cells | 0.85 / 0.82 (12) | 0.89 / 0.91, 0.84 / 0.81, 0.86 / 0.86 | 0.91 / 0.89 (12) |
+| 4 and 8 MOS-like cells | 1.03 / 1.06 (8) | 1.08 / 1.06, 1.02 / 1.05 | 1.02 / 1.00 (8) |
+| 4 and 8 bipolar cells | | 1.07 / 1.17, 0.92 / 0.94 | 1.00 / 1.05, 1.00 / 0.90 |
+
+* mosp60 has hardly any partners: of its 60 calls 8 became 4 pairs. The planned kernel had them because it was one block without branches.
+* Two lanes cost more than two calls: the scalar `exp` is 32 instructions with a table, `vamsc_gm_exp_v2` 128. Scalar calls that do not depend on each other overlap in the processor anyway.
+* What gains is a circuit of cells with nothing but one `exp` each, and no rule told those from the MOS-like and bipolar ones.
+* LLVM's SLP vectoriser with the vector functions declared to it (`vector-function-abi-variant`) and loads of potentials it may not pack: mos1 1.25 / 1.35, mosp60 1.01 / 1.04, 8 cells 0.87 / 0.83; it packed no call.
 
 ## The autodiff pass stays
 `--dump=amir` and `--eval` print its derivatives, `ddx` is lowered with its rules, `check: numeric` tests it, and it is the second, independent derivation the interpreter is

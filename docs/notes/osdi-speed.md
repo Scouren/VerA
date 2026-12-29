@@ -193,6 +193,23 @@ other cards; 19 cells of state). HiSIM2 runs 30 % more instructions than openvaf
 
 `tools/osdi_compare.c --time --instances N,.. [--unlike w,l | card]` times circuits of both compilers in turns.
 
+## The two small diodes with cards of their own (December 28)
+Alone in the first-level cache both are faster than openvaf-r's (DIODE 0.44 / 0.78 in dc / tran, DIODE_CMC 0.85). What lost in a large circuit was lines: an instance and its set-up numbers did not fit
+the second-level cache while openvaf-r's 448 bytes did. Counted, not timed: cachegrind with a cache of 1 MiB, 4,096 instances (CMC 2,048), each its own card, misses per evaluation with its loads (4 or more are the matrix):
+
+| | DIODE dc | tran | DIODE_CMC dc | tran |
+|---|---|---|---|---|
+| before | 21.0 | 23.3 | 36.0 | 38.3 |
+| fields side by side | 17.5 | 19.8 | 33.8 | 36.0 |
+| ... and entries that are 0 | 14.5 | | (had it) | |
+
+* **What every evaluation touches stands side by side**: the few fields of `vams_env` that most kernels look at (ABI 20: another order, at its end), behind them what the callbacks read of `vams_dev_instance`, the first
+  arrays, the status, the unknowns and the matrix. In front are the slots of parameters, the step, operators, limits, texts. The prefetch had asked for the whole head. 2 to 3 lines less.
+* Timed at 1,024 instances against openvaf-r, both orders, median of 3 runs, load 5 (a processor with 1 MiB of second-level cache; the older figures, 1.12 / 1.49, are of one with 2): DIODE 0.71 / 0.93 -> 0.61 / 0.87.
+  **DIODE_CMC gained nothing that can be timed** (1.00 / 1.02 of its own time before) and stays at 1.1 of openvaf-r's: some 22 of its lines are the numbers of its own set-up cache. At 4,096 instances DIODE took 1.12 / 1.24 before;
+  with the new layout no quiet run was had.
+* **Entries that the card makes 0** (`CardPattern`) are left out in small models too, if that saves a line of 8 (DIODE: 0.87 of the time of one instance in dc).
+
 ## Batches (`eval_nodes_batch`)
 
 A lane kernel ran every path of a model, in parts that passed 512-bit values through memory. Now:

@@ -82,21 +82,10 @@ typedef struct vams_dev_layout {
   uint32_t shared_card;
 } vams_dev_layout;
 
-/* The fixed part of an instance; the arrays follow it. What an evaluation reads and writes stands
- * together, here and in the arrays (vams_dev_layout_of); what only set-up or a message needs is at the
- * end of the instance. */
+/* The fixed part of an instance; the arrays follow it. What every evaluation reads and writes stands together: the end of
+ * env (from step on), what follows it here, and the first arrays (vams_dev_layout_of). What only set-up, a
+ * message or a model with operators needs is in front, so that a large circuit leaves it out of the caches. */
 typedef struct vams_dev_instance {
-  /* every evaluation */
-  double temperature, mfactor;
-  double t_accepted, t_eval, bound_step;
-  /* what the kernels read: in the instance or in the shared block; row: null where no kernel reads it */
-  const double *row, *cache;
-  uint32_t has_accepted;
-  uint32_t last_status; /* of the last eval */
-  uint32_t failed;      /* vams_dev_texts.failure says why the last eval could not be completed */
-  uint32_t latch;       /* VAMS_STATUS_* since the last status(clear) */
-  vams_step step;
-  vams_env env;
   /* few */
   const vams_model* m;
   double retry_at, breakpoint;
@@ -109,6 +98,17 @@ typedef struct vams_dev_instance {
   vams_ctx* ctx;                /* null unless the model needs the run-time library */
   struct vams_dev_texts* texts; /* in the instance, or null until there is something to say */
   struct vams_dev_owned* owned; /* VAMS_DEV_SHARE: what the instance has outside itself */
+  vams_step step;
+  vams_env env;
+  /* every evaluation */
+  double temperature, mfactor;
+  double t_accepted, t_eval, bound_step;
+  /* what the kernels read: in the instance or in the shared block; row: null where no kernel reads it */
+  const double *row, *cache;
+  uint32_t has_accepted;
+  uint32_t last_status; /* of the last eval */
+  uint32_t failed;      /* vams_dev_texts.failure says why the last eval could not be completed */
+  uint32_t latch;       /* VAMS_STATUS_* since the last status(clear) */
 } vams_dev_instance;
 typedef struct vams_dev_texts {
   char failure[320];                      /* VAMS_TEXT_FAILURE of the last eval (ABI 8) */

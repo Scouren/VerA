@@ -43,9 +43,22 @@ whole file at each accepted point, over what the digital half had written.
 
 ## Integers in analog code
 
-* Unsigned `/`, `%` and conversion to real: `toLong` at the width of the expression, then 64-bit arithmetic; `udiv` and
-  `umod` (HIR, AMIR, the CFG kernels) where the width is 64. A width of the context wider than the expression's is not
-  given to its operands beyond 32 bits: sized bottom-up, as the suite has it.
+* Width and signedness follow IEEE 1364-2005 5.4 and 5.5 (`src/sema/integers.cpp`): an operation is computed at the shape
+  of its operands, and again from its operands where a wider or an unsigned expression, or an assignment to an integer,
+  gives them another context. `tools/expression_fuzz.py` compares random expressions with digital code, whose rules are
+  implemented apart (`src/elab/bind.cpp`), and run time with parameters.
+* **Decision: is the result of a comparison unsigned?** IEEE 1364-2005 5.5.1: "Comparison results (1, 0) are unsigned,
+  regardless of the operands"; so `x = -5 * (a > b)` is 4294967291 in digital code, and we print that there. The analog
+  text differs: LRM 4.2.1 says the result of a relational or logical operator on reals "is an integer value 0 (false) or
+  1 (true)" (1364 has "a single-bit scalar value" in the same sentence), and its example in 4.2.5 subtracts "zero (0) or
+  one (1)" from `foo` in `foo - (1 < a)`; with an unsigned result, an integer `foo` of 0 would give a real 4294967295. In
+  analog arithmetic the result is therefore an integer value: -5. The LRM says it of real operands only; taking integer
+  operands the same way is our reading, since a model cannot be expected to change sign with the type of `a`.
+  Compared itself, a comparison stays one unsigned bit (1364 5.5.1, LRM 4.2.9: `(a < 0) < a` is 1 for a = -2), as the
+  conformance suite has it (`unsigned_operand_makes_the_expression_unsigned.va`); so it is in a concatenation and a
+  display field.
+* Beyond 32 bits the LRM and 1364 part again: LRM 4.2.9 extends "the smaller operand", which for an operation on
+  integers is its 32-bit value (`(a << k) == 40'h00_FFFF_FFF0`), where 1364 5.4.1 would widen the shift. As the suite has it.
 * More than 64 bits: a concatenation or a literal as an operand is pieces of 32 bits (`wide_`): exact in comparisons, `&&`
   and `||`; with a real it is its value.
 * `a[i] = v` on an integer: the variable with that bit replaced; the index is evaluated once.

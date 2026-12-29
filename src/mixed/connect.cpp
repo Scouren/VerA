@@ -80,14 +80,7 @@ struct Inserter {
 
   // A name: an escaped identifier is the same name as the plain one (`\logic` is `logic`).
   std::string text(uint32_t tok) const {
-    std::string_view t = tokenText(ts, c.sm, tok);
-    if (t.size() > 1 && t[0] == '\\') t.remove_prefix(1);
-    return std::string(t);
-  }
-  std::unordered_map<std::string, std::string> spelled;   // a discipline as its declaration spells it
-  std::string spell(const std::string& disc) const {
-    auto it = spelled.find(disc);
-    return it == spelled.end() ? disc : it->second;
+    return std::string(identName(tokenText(ts, c.sm, tok)));
   }
   NodeKind kind(uint32_t n) const { return ast.kind(NodeId(n)); }
   uint32_t mainTok(uint32_t n) const { return ast.mainToken(NodeId(n)); }
@@ -136,7 +129,6 @@ struct Inserter {
           }
           if (d.dom == Dom::None && natures) d.dom = Dom::Cont;
           discs[text(mainTok(n))] = d;
-          spelled[text(mainTok(n))] = std::string(tokenText(ts, c.sm, mainTok(n)));
           break;
         }
         case NodeKind::Module: {
@@ -411,7 +403,7 @@ struct Inserter {
     return false;
   }
 
-  void resolveScope(hier::HierElab& el, const elab::ObjectsByScope& objects, uint32_t scope) {
+  void resolveScope(hier::HierElab& el, const elab::RowsByScope& objects, uint32_t scope) {
     for (uint32_t ch : el.design.scopes[scope].children) resolveScope(el, objects, ch);
     for (uint32_t obj : objects.of(scope)) {
       const elab::Decl& d = el.design.objects[obj];
@@ -628,6 +620,7 @@ void insertConnectModules(Compilation& c) {
   resolveTokens(t1, c.sm, c.strings, c.pool, values);
   elab::Options eo{c.options.top};
   eo.analogMath = true;
+  eo.givenAtTop = &c.benchParams;
   hier::HierElab el(a1, t1, c.sm, c.strings, values, eo, quiet);
   el.collectParamsets();
   el.elaborate();
@@ -643,10 +636,7 @@ void insertConnectModules(Compilation& c) {
   for (uint32_t obj = 0; obj < d.objects.size(); ++obj) {
     const elab::Decl& o = d.objects[obj];
     Inserter::Seg s;
-    if (o.discipline.valid()) {
-      s.disc = std::string(el.symText(o.discipline));
-      if (s.disc.size() > 1 && s.disc[0] == '\\') s.disc.erase(0, 1);
-    }
+    if (o.discipline.valid()) s.disc = std::string(el.symText(o.discipline));
     else if (auto m = varDisc.find(moduleOf(o.scope)); m != varDisc.end()) {   // `reg q; ddiscrete q;`, `wire q; ddiscrete q;`
       if (auto v = m->second.find(std::string(el.symText(o.name))); v != m->second.end()) s.disc = v->second;
     }
@@ -665,8 +655,7 @@ void insertConnectModules(Compilation& c) {
       uint32_t u = it;
       while (u && a1.kind(NodeId(u)) == NodeKind::Attributed) u = a1.rhs(NodeId(u));
       if (a1.kind(NodeId(u)) != NodeKind::NetDecl) continue;
-      std::string disc(tokenText(t1, c.sm, a1.mainToken(NodeId(u))));
-      if (disc.size() > 1 && disc[0] == '\\') disc.erase(0, 1);
+      const std::string disc(identName(tokenText(t1, c.sm, a1.mainToken(NodeId(u)))));
       if (!ins.discs.count(disc)) continue;
       for (uint32_t ch : a1.list(NodeId(u))) {
         NodeId x(ch);
@@ -788,7 +777,7 @@ void insertConnectModules(Compilation& c) {
           if (a1.kind(NodeId(t)) != NodeKind::Range) terms.push_back(t);
           else if (el.constInt(sc, a1.lhs(NodeId(t)), left, "an instance array bound") && el.constInt(sc, a1.rhs(NodeId(t)), right, "an instance array bound"))
             count = static_cast<uint32_t>(std::min<int64_t>(std::abs(left - right) + 1, 1 << 20));
-        std::string gname = t1.kind(a1.mainToken(NodeId(body))) == TK::Identifier ? std::string(tokenText(t1, c.sm, a1.mainToken(NodeId(body)))) : "prim" + std::to_string(++unnamed);
+        std::string gname = t1.kind(a1.mainToken(NodeId(body))) == TK::Identifier ? std::string(identName(tokenText(t1, c.sm, a1.mainToken(NodeId(body))))) : "prim" + std::to_string(++unnamed);
         std::vector<std::pair<std::string, int>> roles = gateRoles(gk, terms.size());
         for (size_t k = 0; k < terms.size() && k < roles.size(); ++k) {
           const uint32_t base = baseOf(terms[k]);
@@ -805,7 +794,7 @@ void insertConnectModules(Compilation& c) {
       }
     }
   }
-  const elab::ObjectsByScope objectsOf(d);
+  const elab::RowsByScope objectsOf(d.objects, d.scopes.size());
   for (uint32_t top : d.topScopes) ins.resolveScope(el, objectsOf, top);
   if (c.diags.hasErrors()) return;
   // Detail mode (7.4.4.2): a continuous discipline goes down again into the undeclared
@@ -814,6 +803,7 @@ void insertConnectModules(Compilation& c) {
     for (bool changed = true; changed;) {
       changed = false;
       for (const Inserter::Edge& e : ins.edges) {
+        if (e.lower == kNone32) continue;   // a primitive's terminal has its discipline
         Inserter::Seg& up = ins.segs[e.upper];
         Inserter::Seg& low = ins.segs[e.lower];
         if (low.declared || low.behavioral || up.disc.empty() || ins.dom(up.disc) != Dom::Cont || low.disc == up.disc) continue;
@@ -914,60 +904,24 @@ void insertConnectModules(Compilation& c) {
   // Resolved disciplines of nets that had none: declarations, per module definition.
   std::string synth2;
   Rewriter rw(c.tokens, c.sm, synth2);
-  auto lexAll = [&](const std::string& textIn) {   // a few tokens of plain text
-    std::vector<Rewriter::Tok> out;
-    size_t i = 0;
-    while (i < textIn.size()) {
-      char ch = textIn[i];
-      if (ch == ' ') {
-        ++i;
-        continue;
-      }
-      size_t j = i;
-      if (ch == '\\') {   // escaped identifier: up to white space
-        while (j < textIn.size() && textIn[j] != ' ') ++j;
-        out.push_back(rw.ident(textIn.substr(i, j - i)));
-      } else if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_') {
-        while (j < textIn.size() && (std::isalnum(static_cast<unsigned char>(textIn[j])) || textIn[j] == '_' || textIn[j] == '$')) ++j;
-        std::string w = textIn.substr(i, j - i);
-        out.push_back(w == "wire" ? rw.kw(TK::KwWire) : rw.ident(w));
-      } else if (std::isdigit(static_cast<unsigned char>(ch)) || ch == '"') {
-        // parameter values: copied as the original text, re-lexed by kind
-        if (ch == '"') {
-          ++j;
-          while (j < textIn.size() && textIn[j] != '"') ++j;
-          ++j;
-          out.push_back(rw.tok(TK::StringLiteral, textIn.substr(i, j - i)));
-        } else {
-          bool real = false;
-          while (j < textIn.size() && (std::isalnum(static_cast<unsigned char>(textIn[j])) || textIn[j] == '.' ||
-                                       ((textIn[j] == '-' || textIn[j] == '+') && (textIn[j - 1] == 'e' || textIn[j - 1] == 'E')))) {
-            if (!std::isdigit(static_cast<unsigned char>(textIn[j]))) real = true;
-            ++j;
-          }
-          out.push_back(rw.tok(real ? TK::RealLiteral : TK::IntLiteral, textIn.substr(i, j - i)));
-        }
-      } else {
-        TK k = ch == '(' ? TK::LParen : ch == ')' ? TK::RParen : ch == ';' ? TK::Semi : ch == ',' ? TK::Comma : ch == '.' ? TK::Dot : ch == '#' ? TK::Hash : ch == '[' ? TK::LBracket : ch == ']' ? TK::RBracket : ch == ':' ? TK::Colon : ch == '-' ? TK::Minus : TK::Plus;
-        out.push_back(rw.punct(k));
-        j = i + 1;
-      }
-      i = j;
-    }
-    return out;
+  using Toks = std::vector<Rewriter::Tok>;
+  auto append = [](Toks& to, const Toks& with) { to.insert(to.end(), with.begin(), with.end()); };
+  auto appendWidth = [&](Toks& to, uint32_t w) {   // `[w-1:0]`, or nothing for one bit
+    if (w > 1) append(to, {rw.punct(TK::LBracket), rw.intLit(w - 1), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
   };
-  auto append = [](std::vector<Rewriter::Tok>& to, const std::vector<Rewriter::Tok>& with) { to.insert(to.end(), with.begin(), with.end()); };
-  // `[w-1:0] `, or nothing for one bit.
-  auto widthText = [](uint32_t w) { return w > 1 ? "[" + std::to_string(w - 1) + ":0] " : std::string(); };
+  // `<discipline> [w-1:0] <net>;`
   auto lowNet = [&](const std::string& lowDiscName, uint32_t w, const std::string& net) {
-    return lexAll((lowDiscName == "$discrete" ? std::string("wire") : ins.spell(lowDiscName)) + " " + widthText(w) + net + ";");
+    Toks t{lowDiscName == "$discrete" ? rw.kw(TK::KwWire) : rw.ident(lowDiscName)};
+    appendWidth(t, w);
+    append(t, {rw.ident(net), rw.punct(TK::Semi)});
+    return t;
   };
   // `CM #(...) name [w-1:0] (.low(net), .up(<up>));`: the side of the port's domain is `low`.
-  auto connectInstance = [&](const Rule& r, const std::string& name, uint32_t w, const std::string& lowDiscName, const std::string& net, const std::vector<Rewriter::Tok>& up) {
+  auto connectInstance = [&](const Rule& r, const std::string& name, uint32_t w, const std::string& lowDiscName, const std::string& net, const Toks& up) {
     const bool lowCont = ins.dom(lowDiscName) == Dom::Cont;
     const CmPort& lowSide = lowCont ? r.cont : r.disc;
     const CmPort& upSide = lowCont ? r.disc : r.cont;
-    std::vector<Rewriter::Tok> t = lexAll(r.module + " ");
+    Toks t{rw.ident(r.module)};
     if (r.params) {   // the connect statement's `#(...)`, as written
       uint32_t open = c.ast.firstToken(NodeId(r.params));
       while (open > 0 && c.tokens.kind(open) != TK::Hash) --open;
@@ -978,9 +932,12 @@ void insertConnectModules(Compilation& c) {
         else if (c.tokens.kind(k) == TK::RParen && --depth == 0) break;
       }
     }
-    append(t, lexAll(name + " " + widthText(w) + "(." + lowSide.name + "(" + net + "), ." + upSide.name + "("));
+    t.push_back(rw.ident(name));
+    appendWidth(t, w);
+    append(t, {rw.punct(TK::LParen), rw.punct(TK::Dot), rw.ident(lowSide.name), rw.punct(TK::LParen), rw.ident(net), rw.punct(TK::RParen), rw.punct(TK::Comma)});
+    append(t, {rw.punct(TK::Dot), rw.ident(upSide.name), rw.punct(TK::LParen)});
     append(t, up);
-    append(t, lexAll("));"));
+    append(t, {rw.punct(TK::RParen), rw.punct(TK::RParen), rw.punct(TK::Semi)});
     return t;
   };
   struct ModEdits {
@@ -1004,7 +961,7 @@ void insertConnectModules(Compilation& c) {
     if (c.ast.kind(NodeId(n)) == NodeKind::Module) origModule[ins.text(c.ast.mainToken(NodeId(n)))] = n;
   }
   auto origOf = [&](uint32_t a1Module) -> uint32_t {
-    auto it = origModule.find(std::string(tokenText(t1, c.sm, a1.mainToken(NodeId(a1Module)))));
+    auto it = origModule.find(std::string(identName(tokenText(t1, c.sm, a1.mainToken(NodeId(a1Module))))));
     return it == origModule.end() ? 0 : it->second;
   };
   std::set<std::pair<uint32_t, std::string>> declared;   // (module, name)
@@ -1025,7 +982,7 @@ void insertConnectModules(Compilation& c) {
   };
   // `<discipline> [range] <name>;`: the range as the net's declaration has it.
   auto declaration = [&](const std::string& disc, const elab::Decl& o, const std::string& name) {
-    std::vector<Rewriter::Tok> t = lexAll(ins.spell(disc) + " ");
+    Toks t{rw.ident(disc)};
     uint32_t from = kNone32, to = kNone32;
     if (o.hasRange && o.declTok < t1.size()) {   // back from the name to the `[` of its declaration
       uint32_t k = o.declTok;
@@ -1041,7 +998,7 @@ void insertConnectModules(Compilation& c) {
     }
     if (from != kNone32 && to != kNone32)
       for (uint32_t k = from; k <= to; ++k) t.push_back(rw.orig(k));
-    append(t, lexAll(name + ";"));
+    append(t, {rw.ident(name), rw.punct(TK::Semi)});
     return t;
   };
   for (auto& [obj, s] : ins.segs) {
@@ -1050,7 +1007,7 @@ void insertConnectModules(Compilation& c) {
     uint32_t mod = origOf(defNodeOf(o.scope));
     if (!mod) continue;
     std::string name(el.symText(o.name));
-    if (s.disc != "$discrete") c.resolvedNets.insert(Compilation::netKey(c.strings.intern(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(mod)))), o.name));
+    if (s.disc != "$discrete") c.resolvedNets.insert(Compilation::netKey(c.strings.intern(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(mod))))), o.name));
     if (d.scopes[o.scope].kind != elab::ScopeKind::Module) {
       const uint32_t at = s.disc == "$discrete" ? kNone32 : blockPlace(obj);
       if (at != kNone32 && inBlocks.insert({at, name}).second) rw.insertBefore(at, declaration(s.disc, o, name));
@@ -1072,7 +1029,7 @@ void insertConnectModules(Compilation& c) {
       }
       if (!inBlocks.insert({at, in.name}).second) continue;   // another iteration or instance made it already
       std::vector<Rewriter::Tok> with = lowNet(in.lowDisc, w, net);
-      append(with, connectInstance(*in.rule, in.name, w, in.lowDisc, net, lexAll(sig)));
+      append(with, connectInstance(*in.rule, in.name, w, in.lowDisc, net, {rw.ident(sig)}));
       rw.insertBefore(at, with);
       anyInBlock = true;
     } else {
@@ -1081,7 +1038,7 @@ void insertConnectModules(Compilation& c) {
       if (!declared.insert({mod, in.name}).second) continue;   // another instance of the module made it already
       ModEdits& me = byModule[mod];
       append(me.decls, lowNet(in.lowDisc, w, net));
-      append(me.items, connectInstance(*in.rule, in.name, w, in.lowDisc, net, lexAll(sig)));
+      append(me.items, connectInstance(*in.rule, in.name, w, in.lowDisc, net, {rw.ident(sig)}));
     }
     for (size_t ei : in.edges) {
       uint32_t tok = origin[a1.mainToken(NodeId(ins.edges[ei].actual))];

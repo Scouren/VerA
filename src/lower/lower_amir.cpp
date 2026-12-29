@@ -180,8 +180,7 @@ struct Lowering {
         return b.value(AOp::Param, type, h.a(e), kNone32, kNone32, origin);
       case HOp::VarRef:
         return readVar(h.a(e), kNone32, origin);
-      case HOp::IntImm:   // a sized literal without `s` is unsigned
-        if (h.b(e) != 0 && !(h.b(e) & 0x100)) return b.constant(static_cast<double>(h.a(e)), Type::Integer);
+      case HOp::IntImm:
         return b.constant(static_cast<double>(static_cast<int32_t>(h.a(e))), Type::Integer);
       case HOp::VarIndex:
         return readVar(h.a(e), cellIndex(h.a(e), expr(HExprId(h.b(e))), origin), origin);
@@ -341,6 +340,13 @@ struct Lowering {
   std::optional<LiveInLoops> carried;   // of a module with a loop: what goes from turn to turn
   unsigned loopDepth = 0;
   unsigned inlineDepth = 0;
+  // What one call of the source may take with the calls it makes. Both bounds are needed: calls
+  // with constant arguments fold to no instruction at all, and still take their time and space.
+  static constexpr size_t kMostInlined = size_t(1) << 22;   // instructions
+  static constexpr size_t kMostCalls = size_t(1) << 18;
+  size_t callStart = 0;   // where that call began
+  size_t callsInlined = 0;
+  bool callTooLarge = false;
 
   // What the loops of statement `s` assign (`inLoop`: the statement is in one).
   void loopAssignments(HStmtId s, bool inLoop, VarSet& into) {
@@ -379,6 +385,11 @@ struct Lowering {
       default:
         break;
     }
+  }
+  bool assigns(HStmtId s, uint32_t var) {
+    VarSet assigned(arena);
+    if (s.valid()) loopAssignments(s, true, assigned);
+    return assigned.has(var);
   }
   // A call inside a loop assigns its `output` arguments there: those of an analog
   // function, the variables a system function fills ($fgets, $sscanf, ...) and the seed
@@ -548,6 +559,13 @@ struct Lowering {
     else assign(var, value);
   }
 
+  // An integer or real value as a variable of type `to` takes it.
+  uint32_t converted(uint32_t value, Type from, Type to, uint32_t origin) {
+    if (from == Type::Real && to == Type::Integer) return b.value(AOp::RealToInt, to, value, kNone32, kNone32, origin);
+    if (from == Type::Integer && to == Type::Real) return b.value(AOp::IntToReal, to, value, kNone32, kNone32, origin);
+    return value;
+  }
+
   struct FunctionPlace {
     bool known = false;
     uint32_t active = 0;           // calls being inlined
@@ -561,6 +579,16 @@ struct Lowering {
     const HFunction& f = h.functions[h.a(call)];
     uint32_t origin = h.nodeOf(call).v;
     if (inlineDepth > 64) return unimplemented(h.nodeOf(call), "a chain of more than 64 nested analog function calls");
+    // Functions that call others twice double at every level: 25 of them make 2^25 copies of the last one.
+    if (callTooLarge) return b.zero();
+    if (inlineDepth == 0) {
+      callStart = out.body.insts.size();
+      callsInlined = 0;
+    }
+    if (++callsInlined > kMostCalls || out.body.insts.size() - callStart > kMostInlined) {
+      callTooLarge = true;
+      return unimplemented(h.nodeOf(call), "a function call that makes more than 262,144 calls or takes more than 4,194,304 operations, all told");
+    }
     uint32_t x = h.b(call);
     // Arguments are evaluated in the caller's frame, before the callee's storage exists.
     // The call has one actual per cell of each formal (an array formal: one per element).
@@ -576,7 +604,7 @@ struct Lowering {
       PortDir dir = f.args[cells[j].formal].dir;
       if (dir != PortDir::Input && h.op(a) == HOp::VarIndex) actualIndex[j] = cellIndex(h.a(a), expr(HExprId(h.b(a))), origin);
       if (dir == PortDir::Input) actual[j] = expr(a);
-      else if (dir == PortDir::Inout) actual[j] = readVar(h.a(a), actualIndex[j], origin);
+      else if (dir == PortDir::Inout) actual[j] = converted(readVar(h.a(a), actualIndex[j], origin), h.type(a), h.vars[f.args[cells[j].formal].var].type, origin);
     }
     auto formalCell = [&](uint32_t j) { return h.vars[f.args[cells[j].formal].var].isArray ? b.constant(static_cast<double>(cells[j].k), Type::Integer) : kNone32; };
     // Storage of the function's variables: SSA values like the module's, but memory for arrays
@@ -627,8 +655,13 @@ struct Lowering {
     --inlineDepth;
     uint32_t result = readVar(f.result, kNone32, origin);
     ArenaVec<uint32_t> outputs(arena, cells.size(), kNone32);
-    for (uint32_t j = 0; j < cells.size(); ++j)
-      if (f.args[cells[j].formal].dir != PortDir::Input) outputs[j] = readVar(f.args[cells[j].formal].var, formalCell(j), origin);
+    for (uint32_t j = 0; j < cells.size(); ++j) {
+      const HFunction::Arg& arg = f.args[cells[j].formal];
+      if (arg.dir == PortDir::Input) continue;
+      const Type from = h.vars[arg.var].type, to = h.type(HExprId(h.extra[x + 1 + j]));
+      if (arg.dir == PortDir::Inout && from != to && !assigns(f.body, arg.var)) continue;   // left untouched (LRM 4.7.2.4), not rounded
+      outputs[j] = converted(readVar(arg.var, formalCell(j), origin), from, to, origin);
+    }
     for (uint32_t k = 0; k < f.numVars; ++k) {
       memoryOf[f.firstVar + k] = savedSlot[k];
       inMemory[f.firstVar + k] = static_cast<uint8_t>(savedMem[k]);
@@ -1095,50 +1128,13 @@ struct Lowering {
 
   // How a display task formats this argument when no conversion says otherwise
   // (the U operand of `arg`; see argclass in ir/amir.h).
-  // Width | 0x10000 if signed, of a Long expression (as sema recorded it).
-  uint32_t longShape(HExprId e) const {
-    switch (h.op(e)) {
-      case HOp::LongNorm:
-      case HOp::Const: return h.b(e) ? h.b(e) & 0x1ffff : 64 | 0x10000;
-      case HOp::ParamRef: return h.params[h.a(e)].longShape ? h.params[h.a(e)].longShape : 64 | 0x10000;
-      case HOp::Select: {
-        uint32_t x = longShape(HExprId(h.extra[h.b(e)])), y = longShape(HExprId(h.extra[h.b(e) + 1]));
-        return std::max(x & 0xffff, y & 0xffff) | (x & y & 0x10000);
-      }
-      case HOp::Bitcast: return 64;
-      default: return 64 | 0x10000;
-    }
-  }
   uint32_t argClass(HExprId e) const {
-    if (!h.exprShape.empty())
-      if (auto it = h.exprShape.find(e.v); it != h.exprShape.end()) return it->second;   // its bits, unsigned
-    if (h.op(e) == HOp::Call && static_cast<Builtin>(h.a(e)) == Builtin::KnownBits) return argClass(HExprId(h.extra[h.b(e) + 1]));
     switch (h.type(e)) {
       case Type::String: return h.op(e) == HOp::Const ? argclass::kLiteral : 0;
       case Type::Integer:
-        switch (h.op(e)) {
-          // A relational, equality or logical result is one bit (1364 5.1.7 to 5.1.9), so `%d` of it is one column.
-          case HOp::CmpLt:
-          case HOp::CmpLe:
-          case HOp::CmpGt:
-          case HOp::CmpGe:
-          case HOp::CmpEq:
-          case HOp::CmpNe:
-          case HOp::LogAnd:
-          case HOp::LogOr:
-          case HOp::LogNot: return 1;
-          case HOp::IntImm:   // a based literal keeps its own width and signedness
-            if (h.b(e) != 0) return (h.b(e) & 0xff) | ((h.b(e) & 0x100) ? argclass::kSigned : 0);
-            return argclass::kInteger;
-          case HOp::Select: {   // the wider of the two alternatives (1364 5.4.1)
-            uint32_t x = argClass(HExprId(h.extra[h.b(e)])), y = argClass(HExprId(h.extra[h.b(e) + 1]));
-            return (x & argclass::kBitsMask) >= (y & argclass::kBitsMask) ? x : y;
-          }
-          default: return argclass::kInteger;
-        }
-      case Type::Long: {   // its width and signedness (sema: longShape)
-        uint32_t shape = longShape(e);
-        return std::min<uint32_t>(shape & 0xffff, argclass::kBitsMask) | ((shape & 0x10000) ? argclass::kSigned : 0);
+      case Type::Long: {   // a relational, equality or logical result is one bit (1364 5.1.7 to 5.1.9): `%d` of it is one column
+        const uint32_t shape = h.shapeOf(e);
+        return std::min<uint32_t>(HModule::widthOf(shape), argclass::kBitsMask) | ((shape & HModule::kSignedShape) ? argclass::kSigned : 0);
       }
       default:
         if (h.op(e) == HOp::Call && (static_cast<Builtin>(h.a(e)) == Builtin::Abstime || static_cast<Builtin>(h.a(e)) == Builtin::Realtime)) return argclass::kTime;
@@ -1174,7 +1170,7 @@ struct Lowering {
   bool known(HExprId e, double& v, uint32_t var = kNone32, double value = 0.0) const {
     if (!e.valid()) return false;
     const HOp op = h.op(e);
-    if (op == HOp::IntImm) return v = h.b(e) != 0 && !(h.b(e) & 0x100) ? static_cast<double>(h.a(e)) : static_cast<double>(static_cast<int32_t>(h.a(e))), true;
+    if (op == HOp::IntImm) return v = static_cast<double>(static_cast<int32_t>(h.a(e))), true;
     if (op == HOp::Const) {
       const ConstValue c = pool.value(InternId(h.a(e)));
       return (c.type == Type::Real || c.type == Type::Integer) && (v = c.asReal(), true);

@@ -5,7 +5,8 @@
 //! param W = 6
 //! solve
 //! print none
-//! time 0
+//! time 0, 4n
+`timescale 1ns/1ps
 `include "disciplines.vams"
 module child(p);
   inout p;
@@ -29,9 +30,10 @@ module param_both_halves(p);
   initial begin
     a = ~0;
     $display("digital: %b %0d %g", a, W, g);
+    #2 $display("time %0d", $time);  // the directives before the module hold too
   end
   analog begin
     I(p) <+ g * V(p);
-    $strobe("analog: %0d %g", W, g);
+    if ($abstime == 0) $strobe("analog: %0d %g", W, g);
   end
 endmodule

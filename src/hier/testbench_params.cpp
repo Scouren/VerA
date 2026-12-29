@@ -102,8 +102,17 @@ TokenStream withDefaults(Compilation& c, const Defaults& defaults) {
 
   TokenStream joined;
   joined.files = c.tokens.files;
+  joined.markTexts = c.tokens.markTexts;
   uint32_t next = 0;
+  auto mark = c.tokens.marks.begin();  // in the order of the tokens they stand before
+  const auto marksBefore = [&](uint32_t end) {
+    for (; mark != c.tokens.marks.end() && mark->token < end; ++mark) {
+      joined.marks.push_back(*mark);
+      joined.marks.back().token = joined.size();
+    }
+  };
   for (uint32_t t = 0; t < c.tokens.size(); ++t) {
+    marksBefore(t + 1);
     const auto it = defaults.find(t);
     if (it == defaults.end()) {
       joined.toks.push(c.tokens.kind(t), c.tokens.loc(t).raw);
@@ -117,6 +126,7 @@ TokenStream withDefaults(Compilation& c, const Defaults& defaults) {
     ++next;
     t = it->second.last;
   }
+  marksBefore(kNone32);
   return joined;
 }
 }  // namespace
@@ -148,7 +158,7 @@ std::string addTestbenchOverrides(Compilation& c, const std::unordered_set<std::
   if (defaults.empty()) return unknown;
   TokenStream joined = withDefaults(c, defaults);
   c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
-  c.tokens = std::move(joined);  // the marks (`timescale) index tokens: a value is short, keep them
+  c.tokens = std::move(joined);
   c.ast = Ast();
   reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
   return unknown;

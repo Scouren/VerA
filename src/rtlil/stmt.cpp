@@ -381,13 +381,12 @@ ModuleGen::Delta ModuleGen::merge(Sig cond, const Delta& zero, const Delta& one)
   auto value = [&](uint32_t k, Sig v) {
     return v.width ? v : base(k);
   };
-  auto choose = [&](uint32_t k, Sig a, Sig b) {
+  auto choose = [&](Sig a, Sig b) {
     if (a.width != b.width) {  // the address of a memory write one way does not make
       const uint32_t w = std::max(a.width, b.width);
       a = net.isFilled(a, 'x') ? net.filled(w, 'x') : net.extend(a, w, false);
       b = net.isFilled(b, 'x') ? net.filled(w, 'x') : net.extend(b, w, false);
     }
-    (void)k;
     return net.mux(cond, a, b);
   };
   for (const auto& [k, v] : one) {
@@ -395,13 +394,13 @@ ModuleGen::Delta ModuleGen::merge(Sig cond, const Delta& zero, const Delta& one)
       both[slotOf[k]] = 1;
       Sig& z = out[slotOf[k]].second;
       if (!z.width && !v.width) continue;
-      z = choose(k, value(k, z), value(k, v));
+      z = choose(value(k, z), value(k, v));
     } else {
-      out.emplace_back(k, choose(k, get(k), value(k, v)));
+      out.emplace_back(k, choose(get(k), value(k, v)));
     }
   }
   for (size_t i = 0; i < first; ++i)
-    if (!both[i]) out[i].second = choose(out[i].first, value(out[i].first, out[i].second), get(out[i].first));
+    if (!both[i]) out[i].second = choose(value(out[i].first, out[i].second), get(out[i].first));
   return out;
 }
 
@@ -659,10 +658,19 @@ Sig ModuleGen::matches(Sig sel, Sig item, uint8_t kind, uint32_t node) {
 }
 
 namespace {
-// Item patterns: per bit 0, 1 or - (does not matter).
-bool overlap(const std::string& a, const std::string& b) {
-  for (size_t i = 0; i < a.size(); ++i)
-    if (a[i] != '-' && b[i] != '-' && a[i] != b[i]) return false;
+// Item patterns (casePattern): whether no value matches two of them. They differ, so without a
+// bit that does not matter none does.
+bool excludeEachOther(const std::vector<std::string>& ps) {
+  auto overlap = [](const std::string& a, const std::string& b) {
+    for (size_t i = 0; i < a.size(); ++i)
+      if (a[i] != '-' && b[i] != '-' && a[i] != b[i]) return false;
+    return true;
+  };
+  if (std::ranges::none_of(ps, [](const std::string& p) { return p.contains('-'); })) return true;
+  if (ps.size() > 512) return false;  // every pair is looked at
+  for (size_t i = 0; i < ps.size(); ++i)
+    for (size_t k = i + 1; k < ps.size(); ++k)
+      if (overlap(ps[i], ps[k])) return false;
   return true;
 }
 // Whether every value matches one of the patterns, by cutting the space at a bit that some
@@ -685,169 +693,162 @@ bool covers(std::vector<const std::string*> ps, size_t bit, int& budget) {
 }
 }  // namespace
 
-void ModuleGen::execCase(const Stmt& s) {
+// The items that can match, with what is known of all of them.
+ModuleGen::CaseItems ModuleGen::caseItems(const Stmt& s) {
   const uint8_t kind = s.flags & 3;
   const Sig sel = ev(s.a);
-  struct Way {
-    Sig match;
-    Delta delta;
-    bool live = true;
-  };
-  std::vector<Way> ways;
+  CaseItems out;
   std::vector<std::string> patterns;  // of the items, while they are all constant
-  bool constant = !net.isConst(sel), parallel = s.flags & 8, full = false;
-  const size_t mark = log.size();
-  Sig none = net.bit(true);  // no item so far matched
-  uint32_t at = s.b + 1;
-  auto runWay = [&](uint32_t stmt, Sig match, Way& w) {
-    if (s.leaves) path.push_back(match);
-    live = true;
-    exec(stmt);
-    w.delta = collect(mark, true);
-    w.live = live;
-    if (s.leaves) path.pop_back();
-    live = true;
-    net.node = s.node;
-  };
-  // First the matches: whether they exclude each other and leave nothing out.
-  struct Item {
-    Sig match;
-    uint32_t stmt;
-  };
-  std::vector<Item> found;
-  bool always = false;  // an item that matches whatever comes: the rest is dead
   std::unordered_set<std::string> seen;
-  for (uint32_t i = 0; i < list[s.b] && !always; ++i) {
+  bool constant = !net.isConst(sel);
+  uint32_t at = s.b + 1;
+  for (uint32_t i = 0; i < list[s.b] && !out.always; ++i) {
     const uint32_t n = list[at++];
     Sig match = net.bit(false);
     for (uint32_t k = 0; k < n; ++k, ++at) {
       const Sig item = ev(list[at]);
-      if (constant && net.isConst(item)) {
-        std::string p(item.width, '-');
-        bool never = false;
-        for (uint32_t b = 0; b < item.width; ++b) {
-          const char v = net.bitAt(item, b), k = net.bitAt(sel, b);
-          if (k == '0' || k == '1')
-            never = never || (v <= '1' && v != k);  // a bit of the selector that is only an extension
-          else if (v <= '1')
-            p[b] = v;
-          else
-            never = never || !((kind >= 1 && v == 'z') || kind == 2);
-        }
-        if (!never) {
+      constant = constant && net.isConst(item);
+      if (constant) {
+        std::string p = casePattern(sel, item, kind);
+        if (!p.empty()) {
           if (!seen.insert(p).second) continue;  // an earlier item has it
           patterns.push_back(std::move(p));
         }
-      } else {
-        constant = false;
       }
       match = net.orBit(match, matches(sel, item, kind, sim.exprs[list[at]].node));
     }
     const uint32_t stmt = list[at++];
     if (net.isFilled(match, '0')) continue;
-    always = net.isFilled(match, '1');
-    found.push_back({match, stmt});
+    out.always = net.isFilled(match, '1');
+    out.items.push_back({match, stmt});
   }
-  if (constant && !always) {
+  out.exclusive = s.flags & 8;
+  if (constant && !out.always) {
+    std::vector<const std::string*> all;
+    for (const std::string& p : patterns) all.push_back(&p);
     int budget = 1 << 16;
-    std::vector<const std::string*> ps;
-    for (const std::string& p : patterns) ps.push_back(&p);
-    full = !ps.empty() && covers(std::move(ps), 0, budget);
-    if (!parallel) {
-      parallel = true;
-      bool wild = false;
-      for (const std::string& p : patterns) wild = wild || p.find('-') != std::string::npos;
-      if (wild) {
-        parallel = patterns.size() <= 512;
-        for (size_t i = 0; i < patterns.size() && parallel; ++i)
-          for (size_t k = i + 1; k < patterns.size() && parallel; ++k) parallel = !overlap(patterns[i], patterns[k]);
-      }
+    out.exclusive = out.exclusive || excludeEachOther(patterns);
+    out.full = !all.empty() && covers(std::move(all), 0, budget);
+  }
+  return out;
+}
+
+// Per bit of a constant item 0, 1 or - (does not matter); empty: it never matches.
+std::string ModuleGen::casePattern(Sig sel, Sig item, uint8_t kind) const {
+  std::string p(item.width, '-');
+  for (uint32_t b = 0; b < item.width; ++b) {
+    const char v = net.bitAt(item, b), known = net.bitAt(sel, b);
+    if (known == '0' || known == '1') {  // a bit of the selector that is only an extension
+      if (v <= '1' && v != known) return {};
+    } else if (v <= '1') {
+      p[b] = v;
+    } else if (!((kind >= 1 && v == 'z') || kind == 2)) {
+      return {};
     }
   }
-  if (found.empty() || (always && found.size() == 1)) {
-    if (found.empty() && !s.d && (s.flags & 4)) return;
-    exec(found.empty() ? s.c : found[0].stmt);
+  return p;
+}
+
+ModuleGen::Way ModuleGen::execWay(const Stmt& s, uint32_t stmt, Sig match, Sig taken) {
+  const size_t mark = log.size();
+  if (s.leaves) path.push_back(taken);
+  live = true;
+  exec(stmt);
+  Way w{match, collect(mark, true), live};
+  if (s.leaves) path.pop_back();
+  live = true;
+  net.node = s.node;
+  return w;
+}
+
+void ModuleGen::execCase(const Stmt& s) {
+  const CaseItems found = caseItems(s);
+  const bool fullAttribute = s.flags & 4;
+  if (found.items.empty()) {
+    if (s.d || !fullAttribute) exec(s.c);
     return;
   }
-  for (const Item& f : found) {
-    ways.emplace_back();
-    ways.back().match = f.match;
-    runWay(f.stmt, s.leaves && !parallel ? net.andBit(f.match, none) : f.match, ways.back());
+  if (found.always && found.items.size() == 1) return exec(found.items[0].stmt);
+
+  std::vector<Way> ways;
+  Sig none = net.bit(true);  // no item so far matched
+  for (const CaseItems::Item& f : found.items) {
+    ways.push_back(execWay(s, f.stmt, f.match, s.leaves && !found.exclusive ? net.andBit(f.match, none) : f.match));
     if (s.leaves) none = net.andBit(none, net.bitNot(f.match));
   }
   // The way that is taken when nothing matches.
   Way rest;
-  bool anything = false;  // ... is never taken
-  if (always || full) {
+  bool never = false;
+  if (found.always || found.full) {
     rest = std::move(ways.back());
     ways.pop_back();
   } else if (s.d) {
-    runWay(s.c, none, rest);
+    rest = execWay(s, s.c, none, none);
   } else {
-    anything = s.flags & 4;
+    never = fullAttribute;
   }
-  if (!rest.live) anything = true;
-  bool any = rest.live && !(anything && !s.d);
-  for (const Way& w : ways) any = any || w.live;
-  if (!any) {
-    live = false;
-    return;
-  }
-  // One multiplexer per variable that some way assigns.
+  live = (rest.live && !never) || std::ranges::any_of(ways, &Way::live);
+  if (live) mergeWays(ways, rest, never || !rest.live, found.exclusive);
+}
+
+// One multiplexer per variable that some way assigns. `restNever`: no value comes from `rest`.
+void ModuleGen::mergeWays(const std::vector<Way>& ways, const Way& rest, bool restNever, bool exclusive) {
   std::vector<uint32_t> keys;
   std::vector<std::vector<std::pair<uint32_t, Sig>>> of;  // per key: (way, value)
   ++stamp;
-  auto slot = [&](uint32_t k) {
-    if (stampOf[k] != stamp) {
-      stampOf[k] = stamp;
-      slotOf[k] = static_cast<uint32_t>(keys.size());
-      keys.push_back(k);
-      of.emplace_back();
+  auto collectFrom = [&](const Way& way, uint32_t number) {
+    if (!way.live) return;
+    for (const auto& [k, v] : way.delta) {
+      if (stampOf[k] != stamp) {
+        stampOf[k] = stamp;
+        slotOf[k] = static_cast<uint32_t>(keys.size());
+        keys.push_back(k);
+        of.emplace_back();
+      }
+      of[slotOf[k]].emplace_back(number, v);
     }
-    return slotOf[k];
   };
   const uint32_t restWay = static_cast<uint32_t>(ways.size());
-  for (uint32_t w = 0; w < ways.size(); ++w)
-    if (ways[w].live)
-      for (const auto& [k, v] : ways[w].delta) of[slot(k)].emplace_back(w, v);
-  if (rest.live)
-    for (const auto& [k, v] : rest.delta) of[slot(k)].emplace_back(restWay, v);
+  for (uint32_t w = 0; w < restWay; ++w) collectFrom(ways[w], w);
+  collectFrom(rest, restWay);
   Delta out;
   std::vector<Net::Arm> arms;
   for (size_t i = 0; i < keys.size(); ++i) {
     const uint32_t k = keys[i];
     const Sig before = get(k);
-    Sig other = before;
     uint32_t width = before.width;
-    bool given = false;
     for (const auto& [w, v] : of[i]) width = std::max(width, v.width);
     auto fit = [&](Sig v) {
       if (!v.width) v = base(k);
       return v.width == width ? v : net.isFilled(v, 'x') ? net.filled(width, 'x') : net.extend(v, width, false);
     };
-    if (!of[i].empty() && of[i].back().first == restWay) other = of[i].back().second, given = true, of[i].pop_back();
-    if (anything) other = net.filled(width, 'x'), given = true;
+    Sig other = before;
+    bool keeps = true;  // `other` is what the variable had
+    if (of[i].back().first == restWay) {
+      other = of[i].back().second;
+      of[i].pop_back();
+      keeps = false;
+    }
+    if (restNever) {
+      other = net.filled(width, 'x');
+      keeps = false;
+    }
     other = fit(other);
     arms.clear();
-    if (parallel && !given) {  // the ways without an assignment leave what `other` is
-      for (const auto& [w, v] : of[i]) arms.push_back({ways[w].match, fit(v)});
-    } else {
-      size_t next = 0;
-      for (uint32_t w = 0; w < ways.size(); ++w) {
-        Sig v = before;
-        if (next < of[i].size() && of[i][next].first == w) v = of[i][next++].second;
-        if (ways[w].live) arms.push_back({ways[w].match, fit(v)});
-      }
+    size_t next = 0;
+    for (uint32_t w = 0; w < restWay; ++w) {
+      const bool assigns = next < of[i].size() && of[i][next].first == w;
+      const Sig v = assigns ? of[i][next++].second : before;
+      if (ways[w].live && (assigns || !exclusive || !keeps)) arms.push_back({ways[w].match, fit(v)});
     }
     Sig r = other;
-    if (parallel)
+    if (exclusive)
       r = net.pmux(arms, other);
     else
       for (size_t a = arms.size(); a-- > 0;) r = net.mux(arms[a].sel, r, arms[a].val);
     out.emplace_back(k, r);
   }
   apply(out);
-  live = true;
 }
 
 // ---- $readmemb, $readmemh (17.2.8), read when the netlist is made -----------------------------

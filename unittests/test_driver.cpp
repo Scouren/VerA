@@ -125,6 +125,8 @@ TEST(explain_and_help) {
   out.clear();
   CHECK_EQ(runCompiler(parse({"--help"}), out, err), 0);
   for (const DumpInfo& d : kDumps) CHECK(out.find(d.name) != std::string::npos);  // help is generated from the tables
+  for (std::string_view name : optionNames())
+    if (name != "-O1" && name != "-O2") CHECK(out.find(std::string(name)) != std::string::npos);  // `-O0 .. -O3`
 }
 
 TEST(output_is_identical_for_any_thread_count) {

@@ -38,9 +38,7 @@ enum class Op : uint8_t {
   ReduceAnd,
   ReduceOr,
   ReduceXor,
-  ReduceXnor,
   ReduceBool,
-  LogicNot,
   And,
   Or,
   Xor,
@@ -61,7 +59,6 @@ enum class Op : uint8_t {
   Gt,
   Shl,
   Shr,
-  Sshl,
   Sshr,
   Shiftx,
   Mux,    // in: A, B, S
@@ -69,21 +66,20 @@ enum class Op : uint8_t {
   Lut,    // in: A, table (constant)
   Memrd,  // in: ADDR; aux: the memory
   // the rest drives signals of the module (`y`)
-  Tribuf,    // in: A, EN
-  Dff,       // in: CLK, D, EN (width 0: none)
-  Adff,      // in: CLK, D, EN, ARST, ARST_VALUE (constant)
-  Aldff,     // in: CLK, D, EN, ALOAD, AD
-  Dffsr,     // in: CLK, D, EN, SET, CLR
-  Dlatch,    // in: EN, D
-  Dlatchsr,  // in: EN, D, SET, CLR
-  Memwr,     // in: CLK, EN, ADDR, DATA; aux: the memory
+  Tribuf,  // in: A, EN
+  Dff,     // in: CLK, D, EN (width 0: none)
+  Adff,    // in: CLK, D, EN, ARST, ARST_VALUE (constant)
+  Aldff,   // in: CLK, D, EN, ALOAD, AD
+  Dffsr,   // in: CLK, D, EN, SET, CLR
+  Dlatch,  // in: EN, D
+  Memwr,   // in: CLK, EN, ADDR, DATA; aux: the memory
 };
 enum : uint8_t {
-  F_Signed = 1,
-  F_BSigned = 2,
-  F_ClkLow = 4,
-  F_AsyncLow = 8
-};  // the negative edge; ARST or ALOAD active at 0
+  F_Signed = 1,    // operand A
+  F_BSigned = 2,   // operand B
+  F_ClkLow = 4,    // the clock's negative edge
+  F_AsyncLow = 8,  // ARST or ALOAD active at 0
+};
 
 struct Cell {
   Op op = Op::Not;
@@ -217,7 +213,6 @@ class Net {
 
   std::vector<uint32_t> table_;  // open addressing: cell indices
   uint32_t entries_ = 0;
-  std::vector<Chunk> scratch_;
 };
 
 }  // namespace vams::rtlil

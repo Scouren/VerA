@@ -13,20 +13,27 @@ void number(std::string& out, int64_t v) {
 }
 struct CellText {
   const char* type;
-  char kind;  // u: unary, b: binary, or its own
+  enum Kind : uint8_t { Unary, Binary, Mux, Other, Memory, Register } kind;
 };
 constexpr CellText kCells[] = {
-    {"$not", 'u'},         {"$neg", 'u'},         {"$reduce_and", 'u'}, {"$reduce_or", 'u'}, {"$reduce_xor", 'u'},
-    {"$reduce_xnor", 'u'}, {"$reduce_bool", 'u'}, {"$logic_not", 'u'},  {"$and", 'b'},       {"$or", 'b'},
-    {"$xor", 'b'},         {"$xnor", 'b'},        {"$add", 'b'},        {"$sub", 'b'},       {"$mul", 'b'},
-    {"$div", 'b'},         {"$mod", 'b'},         {"$pow", 'b'},        {"$lt", 'b'},        {"$le", 'b'},
-    {"$eq", 'b'},          {"$ne", 'b'},          {"$eqx", 'b'},        {"$nex", 'b'},       {"$ge", 'b'},
-    {"$gt", 'b'},          {"$shl", 'b'},         {"$shr", 'b'},        {"$sshl", 'b'},      {"$sshr", 'b'},
-    {"$shiftx", 'b'},      {"$mux", 'm'},         {"$pmux", 'p'},       {"$lut", 'l'},       {"$memrd", 'r'},
-    {"$tribuf", 't'},      {"$dff", 'f'},         {"$adff", 'f'},       {"$aldff", 'f'},     {"$dffsr", 'f'},
-    {"$dlatch", 'f'},      {"$dlatchsr", 'f'},    {"$memwr", 'w'},
+    {"$not", CellText::Unary},       {"$neg", CellText::Unary},        {"$reduce_and", CellText::Unary},
+    {"$reduce_or", CellText::Unary}, {"$reduce_xor", CellText::Unary}, {"$reduce_bool", CellText::Unary},
+    {"$and", CellText::Binary},      {"$or", CellText::Binary},        {"$xor", CellText::Binary},
+    {"$xnor", CellText::Binary},     {"$add", CellText::Binary},       {"$sub", CellText::Binary},
+    {"$mul", CellText::Binary},      {"$div", CellText::Binary},       {"$mod", CellText::Binary},
+    {"$pow", CellText::Binary},      {"$lt", CellText::Binary},        {"$le", CellText::Binary},
+    {"$eq", CellText::Binary},       {"$ne", CellText::Binary},        {"$eqx", CellText::Binary},
+    {"$nex", CellText::Binary},      {"$ge", CellText::Binary},        {"$gt", CellText::Binary},
+    {"$shl", CellText::Binary},      {"$shr", CellText::Binary},       {"$sshr", CellText::Binary},
+    {"$shiftx", CellText::Binary},   {"$mux", CellText::Mux},          {"$pmux", CellText::Mux},
+    {"$lut", CellText::Other},       {"$memrd", CellText::Memory},     {"$tribuf", CellText::Other},
+    {"$dff", CellText::Register},    {"$adff", CellText::Register},    {"$aldff", CellText::Register},
+    {"$dffsr", CellText::Register},  {"$dlatch", CellText::Register},  {"$memwr", CellText::Memory},
 };
 static_assert(sizeof kCells / sizeof *kCells == static_cast<size_t>(Op::Memwr) + 1);
+bool hasEnable(const Cell& c) {
+  return c.op >= Op::Dff && c.op <= Op::Dffsr && c.in[2].width;
+}
 
 void parameter(std::string& out, const char* name, int64_t v) {
   out += "    parameter \\";
@@ -225,134 +232,105 @@ void ModuleGen::writeSig(std::string& out, Sig s) {
 }
 
 // ---- cells ------------------------------------------------------------------------------------
+void ModuleGen::writeConnect(std::string& out, const char* port, Sig s) {
+  out += "    connect \\";
+  out += port;
+  out += ' ';
+  writeSig(out, s);
+  out += '\n';
+}
+
 void ModuleGen::writeCell(std::string& out, const Cell& c, uint32_t id) {
   const CellText& t = kCells[static_cast<size_t>(c.op)];
-  auto connect = [&](const char* port, Sig s) {
-    out += "    connect \\";
-    out += port;
-    out += ' ';
-    writeSig(out, s);
-    out += '\n';
-  };
-  auto memory = [&] {
-    out += "    parameter \\MEMID ";
-    quoted(out, "\\" + textName(c.aux));
-    out += '\n';
-  };
-  const Sig y = c.out != kNone32 ? Sig{} : c.y;
-  auto output = [&](const char* port) {
-    out += "    connect \\";
-    out += port;
-    out += ' ';
-    if (c.out != kNone32)
-      writeChunk(out, Chunk{c.out, 0, net.wires[c.out].width});
-    else
-      writeSig(out, y);
-    out += "\n  end\n";
-  };
   if (c.op >= Op::Tribuf && c.op != Op::Memwr) writeAttributes(out, c.node, M, "  ");
-  out += "  attribute \\src ";
-  quoted(out, D.source(c.node));
-  out += "\n  cell ";
-  std::string_view type = t.type;
-  const bool enable = c.op >= Op::Dff && c.op <= Op::Dffsr && c.in[2].width;
-  out += type;
-  if (enable) out += 'e';
+  writeSource(out, c.node, "  ");
+  out += "  cell ";
+  out += t.type;
+  if (hasEnable(c)) out += 'e';
   out += ' ';
   out += t.type;
   out += '$';
   number(out, id);
   out += '\n';
-  const bool sgn = c.flags & F_Signed;
   switch (t.kind) {
-    case 'u':
-      parameter(out, "A_SIGNED", sgn);
-      parameter(out, "A_WIDTH", c.in[0].width);
-      parameter(out, "Y_WIDTH", net.wires[c.out].width);
-      connect("A", c.in[0]);
-      return output("Y");
-    case 'b':
-      parameter(out, "A_SIGNED", sgn);
-      parameter(out, "A_WIDTH", c.in[0].width);
-      parameter(out, "B_SIGNED", (c.flags & F_BSigned) != 0);
-      parameter(out, "B_WIDTH", c.in[1].width);
-      parameter(out, "Y_WIDTH", net.wires[c.out].width);
-      connect("A", c.in[0]);
-      connect("B", c.in[1]);
-      return output("Y");
-    case 'm':
-    case 'p':
-      parameter(out, "WIDTH", c.in[0].width);
-      if (t.kind == 'p') parameter(out, "S_WIDTH", c.in[2].width);
-      connect("A", c.in[0]);
-      connect("B", c.in[1]);
-      connect("S", c.in[2]);
-      return output("Y");
-    case 'l':
-      parameter(out, "WIDTH", c.in[0].width);
-      out += "    parameter \\LUT ";
-      writeSig(out, c.in[1]);
-      out += '\n';
-      connect("A", c.in[0]);
-      return output("Y");
-    case 'r':
-      memory();
-      parameter(out, "ABITS", c.in[0].width);
-      parameter(out, "WIDTH", net.wires[c.out].width);
-      parameter(out, "CLK_ENABLE", 0);
-      parameter(out, "CLK_POLARITY", 0);
-      parameter(out, "TRANSPARENT", 0);
-      out += "    connect \\CLK 1'x\n    connect \\EN 1'1\n";
-      connect("ADDR", c.in[0]);
-      return output("DATA");
-    case 't':
-      parameter(out, "WIDTH", c.y.width);
-      connect("A", c.in[0]);
-      connect("EN", c.in[1]);
-      return output("Y");
-    case 'w':
-      memory();
-      parameter(out, "ABITS", c.in[2].width);
-      parameter(out, "WIDTH", c.in[3].width);
-      parameter(out, "CLK_ENABLE", 1);
-      parameter(out, "CLK_POLARITY", (c.flags & F_ClkLow) == 0);
-      parameter(out, "PRIORITY", memPorts[c.aux]++);
-      connect("CLK", c.in[0]);
-      connect("EN", c.in[1]);
-      connect("ADDR", c.in[2]);
-      connect("DATA", c.in[3]);
-      out += "  end\n";
-      return;
-    default: break;
+    case CellText::Memory: writeMemoryPort(out, c); break;
+    case CellText::Register: writeRegister(out, c); break;
+    default: writeLogic(out, c, t.kind); break;
   }
+  out += "  end\n";
+}
+
+void ModuleGen::writeLogic(std::string& out, const Cell& c, uint8_t kind) {
+  const uint32_t width = c.in[0].width;
+  const Sig y = c.out != kNone32 ? net.whole(c.out) : c.y;
+  if (kind == CellText::Unary || kind == CellText::Binary) {
+    parameter(out, "A_SIGNED", (c.flags & F_Signed) != 0);
+    parameter(out, "A_WIDTH", width);
+    if (kind == CellText::Binary) parameter(out, "B_SIGNED", (c.flags & F_BSigned) != 0);
+    if (kind == CellText::Binary) parameter(out, "B_WIDTH", c.in[1].width);
+    parameter(out, "Y_WIDTH", y.width);
+  } else {
+    parameter(out, "WIDTH", width);
+  }
+  if (c.op == Op::Pmux) parameter(out, "S_WIDTH", c.in[2].width);
+  if (c.op == Op::Lut) {
+    out += "    parameter \\LUT ";
+    writeSig(out, c.in[1]);
+    out += '\n';
+  }
+  writeConnect(out, "A", c.in[0]);
+  if (kind == CellText::Binary || kind == CellText::Mux) writeConnect(out, "B", c.in[1]);
+  if (kind == CellText::Mux) writeConnect(out, "S", c.in[2]);
+  if (c.op == Op::Tribuf) writeConnect(out, "EN", c.in[1]);
+  writeConnect(out, "Y", y);
+}
+
+void ModuleGen::writeMemoryPort(std::string& out, const Cell& c) {
+  const bool write = c.op == Op::Memwr;
+  const Sig address = write ? c.in[2] : c.in[0], data = write ? c.in[3] : net.whole(c.out);
+  out += "    parameter \\MEMID ";
+  quoted(out, "\\" + textName(c.aux));
+  out += '\n';
+  parameter(out, "ABITS", address.width);
+  parameter(out, "WIDTH", data.width);
+  parameter(out, "CLK_ENABLE", write);
+  parameter(out, "CLK_POLARITY", write && (c.flags & F_ClkLow) == 0);
+  if (write)
+    parameter(out, "PRIORITY", memPorts[c.aux]++);
+  else
+    parameter(out, "TRANSPARENT", 0);
+  writeConnect(out, "CLK", write ? c.in[0] : net.filled(1, 'x'));
+  writeConnect(out, "EN", write ? c.in[1] : net.bit(true));
+  writeConnect(out, "ADDR", address);
+  writeConnect(out, "DATA", data);
+}
+
+void ModuleGen::writeRegister(std::string& out, const Cell& c) {
   parameter(out, "WIDTH", c.y.width);
   if (c.op == Op::Dlatch) {
     parameter(out, "EN_POLARITY", 1);
-    connect("EN", c.in[0]);
-    connect("D", c.in[1]);
-    return output("Q");
+    writeConnect(out, "EN", c.in[0]);
+    writeConnect(out, "D", c.in[1]);
+    return writeConnect(out, "Q", c.y);
   }
-  parameter(out, "CLK_POLARITY", (c.flags & F_ClkLow) == 0);
-  if (enable) parameter(out, "EN_POLARITY", 1);
   const bool high = (c.flags & F_AsyncLow) == 0;
+  parameter(out, "CLK_POLARITY", (c.flags & F_ClkLow) == 0);
+  if (hasEnable(c)) parameter(out, "EN_POLARITY", 1);
+  if (c.op == Op::Aldff) parameter(out, "ALOAD_POLARITY", high);
+  if (c.op == Op::Dffsr) parameter(out, "SET_POLARITY", 1), parameter(out, "CLR_POLARITY", 1);
   if (c.op == Op::Adff) {
     parameter(out, "ARST_POLARITY", high);
     out += "    parameter \\ARST_VALUE ";
-    writeSig(out, c.in[4].n == 1 ? c.in[4] : net.constant(net.value(c.in[4])));
+    writeSig(out, net.constant(net.value(c.in[4])));  // one piece
     out += '\n';
-  } else if (c.op == Op::Aldff) {
-    parameter(out, "ALOAD_POLARITY", high);
-  } else if (c.op == Op::Dffsr) {
-    parameter(out, "SET_POLARITY", 1);
-    parameter(out, "CLR_POLARITY", 1);
   }
-  connect("CLK", c.in[0]);
-  if (enable) connect("EN", c.in[2]);
-  if (c.op == Op::Adff) connect("ARST", c.in[3]);
-  if (c.op == Op::Aldff) connect("ALOAD", c.in[3]), connect("AD", c.in[4]);
-  if (c.op == Op::Dffsr) connect("SET", c.in[3]), connect("CLR", c.in[4]);
-  connect("D", c.in[1]);
-  output("Q");
+  writeConnect(out, "CLK", c.in[0]);
+  if (hasEnable(c)) writeConnect(out, "EN", c.in[2]);
+  if (c.op == Op::Adff) writeConnect(out, "ARST", c.in[3]);
+  if (c.op == Op::Aldff) writeConnect(out, "ALOAD", c.in[3]), writeConnect(out, "AD", c.in[4]);
+  if (c.op == Op::Dffsr) writeConnect(out, "SET", c.in[3]), writeConnect(out, "CLR", c.in[4]);
+  writeConnect(out, "D", c.in[1]);
+  writeConnect(out, "Q", c.y);
 }
 
 void ModuleGen::writeAttributes(std::string& out, uint32_t node, uint32_t scope, const char* indent) {
@@ -428,6 +406,13 @@ void ModuleGen::writeParameters(std::string& out, const Instance& i) {
 }
 
 // ---- the module -------------------------------------------------------------------------------
+void ModuleGen::writeSource(std::string& out, uint32_t node, const char* indent) {
+  out += indent;
+  out += "attribute \\src ";
+  quoted(out, D.source(node));
+  out += '\n';
+}
+
 void ModuleGen::write(std::string& out) {
   const ModuleInfo& m = D.modules[self];
   const uint32_t def = sim.scopes[M].defNode;
@@ -435,49 +420,63 @@ void ModuleGen::write(std::string& out) {
   writeAttributes(out, def, M, "");
   if (m.top) out += "attribute \\top 1\n";
   if (m.name != m.sourceName) out += "attribute \\hdlname ", quoted(out, m.sourceName), out += '\n';
-  out += "attribute \\src ";
-  quoted(out, D.source(def));
-  out += "\nmodule ";
-  out += m.name;
-  out += '\n';
-  if (m.blackbox)
-    for (uint32_t k = D.paramsAt[M]; k < D.paramsAt[M + 1]; ++k) {
-      const elab::Param& p = sim.params[D.params[k]];
-      if (p.isLocal || p.specparam) continue;
-      out += "  parameter \\";
-      out += sim.symText(p.name);
-      if (!p.isReal && p.source == elab::Param::Default) out += ' ', constant(out, p.value);
+  writeSource(out, def, "");
+  out += "module " + m.name + '\n';
+  if (m.blackbox) {
+    writeBlackBox(out);
+  } else {
+    writeDeclarations(out);
+    writeInternalWires(out);
+    writeMemories(out);
+    for (size_t i = 0; i < net.cells.size(); ++i)
+      if (net.cells[i].live) writeCell(out, net.cells[i], cellNumber[i]);
+    for (const Instance& i : instances) writeInstance(out, i);
+    for (const Connect& c : connects) {
+      if (!c.lhs.width) continue;
+      out += "  connect ";
+      writeSig(out, c.lhs);
+      out += ' ';
+      writeSig(out, c.rhs);
       out += '\n';
     }
+  }
+  out += "end\n";
+}
 
-  // Wires: the declarations, then what the module needs besides.
+void ModuleGen::writeBlackBox(std::string& out) {
+  for (uint32_t k = D.paramsAt[M]; k < D.paramsAt[M + 1]; ++k) {
+    const elab::Param& p = sim.params[D.params[k]];
+    if (p.isLocal || p.specparam) continue;
+    out += "  parameter \\";
+    out += sim.symText(p.name);
+    if (!p.isReal && p.source == elab::Param::Default) out += ' ', constant(out, p.value);
+    out += '\n';
+  }
+  writeDeclarations(out);
+}
+
+// The wires of the source (of a black box its ports), one per element of an array of registers.
+void ModuleGen::writeDeclarations(std::string& out) {
   for (uint32_t i = D.objectsAt[M]; i < D.objectsAt[M + 1]; ++i) {
     const uint32_t obj = D.objects[i];
     const Decl& o = decl(obj);
     const auto port = directPort.find(obj);
-    if (o.kind == ObjKind::Real || o.kind == ObjKind::Event || (m.blackbox && port == directPort.end())) continue;
+    const bool isPort = port != directPort.end();
+    if (o.kind == ObjKind::Real || o.kind == ObjKind::Event || (D.modules[self].blackbox && !isPort)) continue;
     home(obj);
     const Obj& x = ob(obj);
     if (x.memory || x.omitted) continue;
-    LogicVec init;  // of its registers and latches
-    if (auto it = initVal.find(obj); it != initVal.end()) {
-      init = LogicVec::filled(it->second.width(), Bit::X);
-      for (uint32_t d : x.drivers)
-        if (drivers_[d].kind == Driver::Register || drivers_[d].kind == Driver::Latch)
-          for (uint32_t b = 0; b < drivers_[d].val.width; ++b)
-            init.setBit(drivers_[d].lo + b, it->second.bit(drivers_[d].lo + b));
-    }
+    const LogicVec init = initOf(obj);
     for (uint32_t e = 0; e < o.count; ++e) {
       writeAttributes(out, o.node, o.scope, "  ");
       if (init.width()) {
         const LogicVec v = lv::select(init, int64_t(e) * o.width, o.width);
-        bool any = false;
-        for (uint32_t b = 0; b < o.width; ++b) any = any || v.bit(b) == Bit::Zero || v.bit(b) == Bit::One;
-        if (any) out += "  attribute \\init ", constant(out, v), out += '\n';
+        bool known = false;
+        for (uint32_t b = 0; b < o.width; ++b) known = known || v.bit(b) == Bit::Zero || v.bit(b) == Bit::One;
+        if (known) out += "  attribute \\init ", constant(out, v), out += '\n';
       }
-      out += "  attribute \\src ";
-      quoted(out, D.source(o.node ? o.node : def));
-      out += "\n  wire width ";
+      writeSource(out, o.node ? o.node : sim.scopes[M].defNode, "  ");
+      out += "  wire width ";
       number(out, o.width);
       if (o.hasRange) {
         const int64_t low = std::min(o.range.left, o.range.right);
@@ -485,7 +484,7 @@ void ModuleGen::write(std::string& out) {
         if (low != 0) out += " offset ", number(out, low);
       }
       if (o.isSigned) out += " signed";
-      if (port != directPort.end()) {
+      if (isPort) {
         out += o.dir == PortDir::Input ? " input " : o.dir == PortDir::Output ? " output " : " inout ";
         number(out, port->second);
       }
@@ -503,109 +502,102 @@ void ModuleGen::write(std::string& out) {
     number(out, p.number);
     out += " \\" + p.name + "\n";
   }
-  if (m.blackbox) {
-    out += "end\n";
-    return;
+}
+
+// The initial value of the bits of `obj` that are registers or latches; width 0: none.
+LogicVec ModuleGen::initOf(uint32_t obj) {
+  const auto it = initVal.find(obj);
+  if (it == initVal.end()) return {};
+  LogicVec init = LogicVec::filled(it->second.width(), Bit::X);
+  for (uint32_t d : ob(obj).drivers) {
+    const Driver& r = drivers_[d];
+    if (r.kind != Driver::Register && r.kind != Driver::Latch) continue;
+    for (uint32_t b = r.lo; b < r.lo + r.val.width; ++b) init.setBit(b, it->second.bit(b));
   }
-  for (uint32_t w : looseWires) {
-    if (!looseNames.emplace(w, "$wire$" + std::to_string(++D.counter)).second) continue;
+  return init;
+}
+
+// Wires without a declaration, and the outputs of the cells, which get their numbers here.
+void ModuleGen::writeInternalWires(std::string& out) {
+  auto wire = [&](uint32_t w) {
     out += "  wire width ";
     number(out, net.wires[w].width);
-    out += ' ' + looseNames[w] + '\n';
-  }
+    out += ' ';
+    writeChunk(out, Chunk{w, 0, net.wires[w].width});
+    out += '\n';
+  };
+  for (uint32_t w : looseWires)
+    if (looseNames.emplace(w, "$wire$" + std::to_string(++D.counter)).second) wire(w);
   cellNumber.assign(net.cells.size(), 0);
   for (size_t i = 0; i < net.cells.size(); ++i) {
     const Cell& c = net.cells[i];
     if (!c.live) continue;
     cellNumber[i] = ++D.counter;
-    if (c.out == kNone32 || net.wires[c.out].aliasWire != kNone32) continue;
-    out += "  wire width ";
-    number(out, net.wires[c.out].width);
-    out += ' ';
-    writeChunk(out, Chunk{c.out, 0, net.wires[c.out].width});
-    out += '\n';
+    if (c.out != kNone32 && net.wires[c.out].aliasWire == kNone32) wire(c.out);
   }
+}
 
-  // Memories and what they start with.
+void ModuleGen::writeMemories(std::string& out) {
   for (uint32_t i = D.objectsAt[M]; i < D.objectsAt[M + 1]; ++i) {
     const uint32_t obj = D.objects[i];
     if (!ob(obj).memory) continue;
     const Decl& o = decl(obj);
     const int64_t low = o.dims.size() == 1 ? std::max<int64_t>(0, std::min(o.dims[0].left, o.dims[0].right)) : 0;
     writeAttributes(out, o.node, o.scope, "  ");
-    out += "  attribute \\src ";
-    quoted(out, D.source(o.node));
-    out += "\n  memory width ";
+    writeSource(out, o.node, "  ");
+    out += "  memory width ";
     number(out, o.width);
     out += " size ";
     number(out, o.count);
     if (low) out += " offset ", number(out, low);
     out += " \\" + textName(obj) + "\n";
-    auto it = memInit.find(obj);
-    if (it == memInit.end()) continue;
-    const std::string& words = it->second;
-    auto known = [&](uint32_t e) {
-      return words.find_first_not_of('x', size_t(e) * o.width) < size_t(e + 1) * o.width;
-    };
-    uint32_t priority = 0;
-    for (uint32_t e = 0; e < o.count;) {
-      if (!known(e)) {
-        ++e;
-        continue;
-      }
-      uint32_t n = 1;
-      while (e + n < o.count && known(e + n)) ++n;
-      out += "  cell $meminit $meminit$";
-      number(out, ++D.counter);
-      out += "\n    parameter \\MEMID ";
-      quoted(out, "\\" + textName(obj));
-      out += '\n';
-      parameter(out, "ABITS", 32);
-      parameter(out, "WIDTH", o.width);
-      parameter(out, "WORDS", n);
-      parameter(out, "PRIORITY", priority++);
-      out += "    connect \\ADDR ";
-      number(out, low + e);
-      out += "\n    connect \\DATA ";
-      number(out, int64_t(n) * o.width);
-      out += '\'';
-      out.append(words.rend() - static_cast<ptrdiff_t>(size_t(e + n) * o.width),
-                 words.rend() - static_cast<ptrdiff_t>(size_t(e) * o.width));
-      out += "\n  end\n";
-      e += n;
-    }
+    if (const auto it = memInit.find(obj); it != memInit.end()) writeMemoryContents(out, obj, low, it->second);
   }
+}
 
-  for (size_t i = 0; i < net.cells.size(); ++i)
-    if (net.cells[i].live) writeCell(out, net.cells[i], cellNumber[i]);
-  for (const Instance& i : instances) {
-    writeAttributes(out, i.attrNode, M, "  ");
-    out += "  attribute \\src ";
-    quoted(out, D.source(i.node));
-    out += "\n  cell ";
-    out += i.type;
-    out += " \\";
-    out += taken.empty() ? i.name : unique(i.name);
+// One $meminit for each run of words of which something is known.
+void ModuleGen::writeMemoryContents(std::string& out, uint32_t obj, int64_t low, std::string_view words) {
+  const uint32_t width = decl(obj).width, count = decl(obj).count;
+  auto known = [&](uint32_t e) {
+    return words.substr(size_t(e) * width, width).find_first_not_of('x') != std::string_view::npos;
+  };
+  uint32_t priority = 0;
+  for (uint32_t e = 0; e < count; ++e) {
+    uint32_t n = 0;
+    while (e + n < count && known(e + n)) ++n;
+    if (n == 0) continue;
+    out += "  cell $meminit $meminit$";
+    number(out, ++D.counter);
+    out += "\n    parameter \\MEMID ";
+    quoted(out, "\\" + textName(obj));
     out += '\n';
-    writeParameters(out, i);
-    for (const auto& [port, s] : i.ports) {
-      out += "    connect ";
-      out += port;
-      out += ' ';
-      writeSig(out, s);
-      out += '\n';
-    }
-    out += "  end\n";
+    parameter(out, "ABITS", 32);
+    parameter(out, "WIDTH", width);
+    parameter(out, "WORDS", n);
+    parameter(out, "PRIORITY", priority++);
+    out += "    connect \\ADDR ";
+    number(out, low + e);
+    out += "\n    connect \\DATA ";
+    number(out, int64_t(n) * width);
+    out += '\'';
+    const std::string_view bits = words.substr(size_t(e) * width, size_t(n) * width);
+    out.append(bits.rbegin(), bits.rend());
+    out += "\n  end\n";
+    e += n;
   }
-  for (const Connect& c : connects) {
-    if (!c.lhs.width) continue;
-    out += "  connect ";
-    writeSig(out, c.lhs);
-    out += ' ';
-    writeSig(out, c.rhs);
+}
+
+void ModuleGen::writeInstance(std::string& out, const Instance& i) {
+  writeAttributes(out, i.attrNode, M, "  ");
+  writeSource(out, i.node, "  ");
+  out += "  cell " + i.type + " \\" + (taken.empty() ? i.name : unique(i.name)) + '\n';
+  writeParameters(out, i);
+  for (const auto& [port, s] : i.ports) {
+    out += "    connect " + port + ' ';
+    writeSig(out, s);
     out += '\n';
   }
-  out += "end\n";
+  out += "  end\n";
 }
 
 }  // namespace vams::rtlil

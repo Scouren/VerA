@@ -118,7 +118,10 @@ struct Options {
 // message for the user.
 std::expected<Options, std::string> parseArgs(std::span<const std::string> args, std::string_view argv0 = "vamsc");
 std::string usageText();
+std::vector<std::string_view> optionNames();  // every option parseArgs knows, for a test of usageText
 // The language an input is compiled as: -x, else the alias, else the extension.
 Language languageFor(const Options& o, const std::string& path);
+// How diagnostics are shown: --error-format, and --color for a standard error that is a terminal or not.
+RenderOptions renderOptions(const Options& o, bool terminal);
 
 }  // namespace vams

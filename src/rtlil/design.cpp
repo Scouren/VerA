@@ -1,13 +1,10 @@
 // `--emit=rtlil`: the modules of a design, their names, the driver (docs/notes/rtlil.md).
-#include <pthread.h>
+#include <format>
 
-#include <algorithm>
-#include <charconv>
-#include <chrono>
-#include <fstream>
-
+#include "../driver/stage_timer.h"
 #include "gen.h"
 #include "vams/backend/rtlil.h"
+#include "vams/base/large_stack.h"
 #include "vams/driver/compilation.h"
 #include "vams/pp/protect.h"
 #include "vams/run/digital_run.h"
@@ -160,101 +157,65 @@ bool DesignGen::run(std::string& out) {
 namespace vams {
 
 namespace {
-int emitOnThisStack(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
-  Compilation c(digitalParseOptions(options));
-  parseInput(c, nullptr);
-  RenderOptions render;
-  render.format = options.errorFormat;
-  render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
-  auto finish = [&](int status) {
-    renderCompilationDiagnostics(c, render, true, err);
-    return status;
+// The analog blocks of Verilog-AMS source, one per module: refused before the digital elaborator meets them.
+void refuseAnalogBlocks(Compilation& c) {
+  if (!c.ast.mayHave(NodeKind::AnalogBlock)) return;
+  auto unwrap = [&](uint32_t node) {
+    while (c.ast.kind(NodeId(node)) == NodeKind::Attributed) node = c.ast.rhs(NodeId(node));
+    return NodeId(node);
   };
-  if (c.diags.hasErrors()) return finish(1);
+  for (uint32_t child : c.ast.list(NodeId(0))) {
+    const NodeId module = unwrap(child);
+    if (c.ast.kind(module) != NodeKind::Module) continue;
+    for (uint32_t it : c.ast.list(module)) {
+      const NodeId item = unwrap(it);
+      if (c.ast.kind(item) != NodeKind::AnalogBlock) continue;
+      const std::string name(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(module))));
+      c.diags.report(DiagId::SynthRefused, tokenSpan(c.ast, item))
+          .arg("the analog block of module `" + name + "`")
+          .arg("");
+      break;
+    }
+  }
+}
+
+// The text of the design in `c`; false: the diagnostics say why there is none.
+bool rtlilOf(Compilation& c, const Options& options, std::string& text, std::string& err) {
+  parseInput(c, nullptr);
+  if (!c.diags.hasErrors()) refuseAnalogBlocks(c);
+  if (c.diags.hasErrors()) return false;
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
   DigitalRunOptions ro = digitalRunOptions(options, c.options);
   ro.vpi = false;
   ro.elaborateOnly = true;
   ro.analogMath =
       c.options.language != Language::Verilog && languageFor(options, options.inputs[0]) != Language::Verilog;
-  std::string transcript;
   elab::Options eo;  // the elaborator keeps a reference
   eo.top = ro.top;
   eo.analogMath = ro.analogMath;
-  if (!dig::loadLibraryMap(ro, eo, c.diags)) return finish(1);
-  double t0 = 0;
-  const bool timed = options.time;
-  auto now = [] {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  };
-  if (timed) t0 = now();
-  // An analog block is refused by its module, before the digital elaborator meets it.
-  if (c.ast.mayHave(NodeKind::AnalogBlock)) {
-    for (uint32_t child : c.ast.list(NodeId(0))) {
-      while (c.ast.kind(NodeId(child)) == NodeKind::Attributed) child = c.ast.rhs(NodeId(child));
-      if (c.ast.kind(NodeId(child)) != NodeKind::Module) continue;
-      for (uint32_t it : c.ast.list(NodeId(child))) {
-        while (c.ast.kind(NodeId(it)) == NodeKind::Attributed) it = c.ast.rhs(NodeId(it));
-        if (c.ast.kind(NodeId(it)) != NodeKind::AnalogBlock) continue;
-        c.diags.report(DiagId::SynthRefused, tokenSpan(c.ast, NodeId(it)))
-            .arg("the analog block of module `" +
-                 std::string(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(child))))) + "`")
-            .arg("");
-        break;
-      }
-    }
-    if (c.diags.hasErrors()) return finish(1);
-  }
+  if (!dig::loadLibraryMap(ro, eo, c.diags)) return false;
+  const double start = nowMs();
+  std::string transcript;  // nothing runs: stays empty
   rtlil::SynthSim sim(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript, eo);
-  if (!sim.elaborate() || c.diags.hasErrors()) return finish(1);
-  const double t1 = timed ? now() : 0;
-  std::string text;
-  const bool ok = rtlil::DesignGen(sim).run(text);
-  if (timed) {
-    char line[128];
-    std::snprintf(line, sizeof line, "elaboration %.3f ms   RTLIL %.3f ms\n", t1 - t0, now() - t1);
-    err += line;
-  }
-  if (!ok || c.diags.hasErrors()) return finish(1);
-  if (options.output.empty()) {
-    out += text;
-  } else {
-    std::ofstream file(options.output, std::ios::binary);
-    file << text;
-    file.close();  // a full disk shows here
-    if (!file) {
-      finish(2);
-      err += "vamsc: cannot write `" + options.output + "`\n";
-      return 2;
-    }
-  }
-  return finish(0);
+  if (!sim.elaborate() || c.diags.hasErrors()) return false;
+  const double elaborated = nowMs();
+  if (!rtlil::DesignGen(sim).run(text)) return false;
+  if (options.time)
+    err += std::format("elaboration {:.3f} ms   RTLIL {:.3f} ms\n", elaborated - start, nowMs() - elaborated);
+  return true;
 }
 }  // namespace
 
-// Statements are executed recursively, so the work gets a stack of its own, as `--run`.
 int emitRtlil(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
-  struct Job {
-    const Options& options;
-    std::string &out, &err;
-    bool tty;
-    int result = 1;
-  } job{options, out, err, stderrIsTerminal};
-  pthread_attr_t attr;
-  pthread_t thread;
-  const bool ok = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
-                  pthread_create(
-                      &thread, &attr,
-                      [](void* p) -> void* {
-                        Job& j = *static_cast<Job*>(p);
-                        j.result = emitOnThisStack(j.options, j.out, j.err, j.tty);
-                        return nullptr;
-                      },
-                      &job) == 0;
-  pthread_attr_destroy(&attr);
-  if (!ok) return emitOnThisStack(options, out, err, stderrIsTerminal);
-  pthread_join(thread, nullptr);
-  return job.result;
+  int status = 1;
+  onLargeStack([&] {  // statements are executed recursively
+    Compilation c(digitalParseOptions(options));
+    std::string text;
+    const bool ok = rtlilOf(c, options, text, err);
+    renderCompilationDiagnostics(c, renderOptions(options, stderrIsTerminal), true, err);
+    if (ok) status = writeText(options, text, out, err);
+  });
+  return status;
 }
 
 }  // namespace vams

@@ -1,3 +1,6 @@
+// The compiler's stages as memoised queries, and --watch (driver/session.h). In order: the results the
+// queries keep, how a result moves with its module, one struct per query of defs/queries.def,
+// IncrementalSession::build, which asks for them, and the Watcher.
 #include "vams/driver/session.h"
 
 #include <chrono>
@@ -6,6 +9,8 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+
+#include "stage_timer.h"
 
 namespace vams {
 
@@ -32,11 +37,6 @@ namespace {
 using Impl = IncrementalSession::Impl;
 Impl& self(void* context) {
   return *static_cast<Impl*>(context);
-}
-
-double nowMs() {
-  using namespace std::chrono;
-  return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
 // ---- query results. Each carries its own diagnostics (replayed when the memo is
@@ -498,9 +498,8 @@ struct ModuleAmirQ {
 // The IR of a module, its diagnostics moved to where the module stands now. (Its `origin`
 // column keeps the old node ids: only lowering and the passes, which run on fresh ones, and
 // the dumps, which do not print them, read a memo's IR.)
-template <class Q>
-const typename Q::Value& irOf(QueryDb& db, uint64_t module) {
-  auto& r = const_cast<typename Q::Value&>(db.get<Q>(module));
+const AmirResult& irOf(QueryDb& db, uint64_t module) {
+  AmirResult& r = const_cast<AmirResult&>(db.get<ModuleAmirQ>(module));
   const Place& now = placeOf(db, module);
   if (moveDiagnosticsTo(r, now)) r.at = now;
   return r;
@@ -653,7 +652,7 @@ BuildResult IncrementalSession::build(const RenderOptions& render, bool stopAtHi
       }
       if (!all.hasErrors() && wants(Stage::Lower)) {
         for (uint64_t id : modules) {
-          const AmirResult& a = irOf<ModuleAmirQ>(db, id);
+          const AmirResult& a = irOf(db, id);
           all.append(a.diags);
           r.output += a.passDump;
           if (dumping("amir") && !a.module.body.insts.empty()) printAmir(a.module, s.strings, r.output);

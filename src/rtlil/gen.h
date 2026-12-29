@@ -6,13 +6,18 @@
 // ($dff, $adff, $dlatch, $memwr, ...), not RTLIL processes (docs/notes/rtlil.md says why).
 //
 //   design.cpp   which modules there are, their names, the driver of `--emit=rtlil`
-//   module.cpp   declarations, instances, gates, nets and their drivers, clocks and resets
-//   expr.cpp     bound expressions (elab/design.h) to signals, assignment targets
-//   stmt.cpp     statements: branches, loops, tasks, memories, initial blocks
-//   udp.cpp      user-defined primitives
-//   write.cpp    what is live, and the text
-//   net.*        signals and cells: folding, sharing, cofactors, values with holes
+//   module.cpp      one module: its declarations and items, the order of the work
+//   instances.cpp   module instances, ports, names two objects would share
+//   nets.cpp        what drives a net, and the value of several drivers
+//   primitives.cpp  gates, switches, user-defined primitives
+//   process.cpp     `always` and `initial`: latches, registers, clocks and resets, write ports
+//   stmt.cpp        statements: branches, loops, tasks, $readmem
+//   expr.cpp        bound expressions (elab/design.h) to signals, assignment targets
+//   write.cpp       what is live, and the text
+//   net.*           signals and cells: folding, sharing, cofactors, values with holes
 #pragma once
+#include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,6 +37,11 @@ using elab::NetType;
 using elab::ObjKind;
 using elab::PortDir;
 using TK = TokenKind;
+
+inline constexpr uint8_t kStrong = 6, kPull = 5;  // drive strengths (Table 7-7)
+inline bool isWiredLogic(NetType t) {
+  return t == NetType::Wand || t == NetType::Triand || t == NetType::Wor || t == NetType::Trior;
+}
 
 // The simulator's elaborator (every compile-time check of `vamsc --run`), which accepts
 // instances of modules nobody defines: they become black-box cells.
@@ -157,15 +167,27 @@ class ModuleGen {
     Sig val;                  // Value: what it drives; else its width only
     uint32_t cell = kNone32;  // Register, Latch: the cell
     uint32_t node = 0;
-    uint8_t s0 = 6, s1 = 6;  // strengths (7.10)
-    bool mayZ = false;       // Instance: the port inside may be undriven
+    uint8_t s0 = kStrong, s1 = kStrong;  // strengths (7.10)
+    bool mayZ = false;                   // Instance: the port inside may be undriven
   };
   std::vector<Driver> drivers_;
   void drive(Driver d);
-  void driveTarget(uint32_t lval, Sig val, uint32_t node, uint8_t s0 = 6, uint8_t s1 = 6);
+  void driveSignal(Sig to, Sig val, const Driver& like);
   Sig targetSig(uint32_t lval, uint32_t node);  // the wires a net lvalue names, constant selects only
-  void netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vector<uint32_t>& ds);
+  struct Source {                               // a driver of some bits of a net: `val` where `en` is 1
+    Sig val, en;
+    uint8_t strength;
+  };
   void resolve(uint32_t obj);
+  void netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vector<uint32_t>& ds);
+  void conflict(uint32_t obj, const std::vector<uint32_t>& ds, const char* why);
+  bool addSource(const Driver& d, uint32_t lo, uint32_t width, std::vector<Source>& out);
+  Sig wiredLogic(const std::vector<Source>& sources, uint32_t width, bool isAnd);
+  bool mayLetGo(Sig enable) const;
+  template <class F>
+  void forRunsOfEnables(std::span<const Source> sources, uint32_t width, F&& each);
+  void tristate(Sig to, const std::vector<Source>& sources);
+  void constantDrives();
   struct Connect {
     Sig lhs, rhs;
     uint32_t obj;
@@ -180,27 +202,75 @@ class ModuleGen {
   };
   std::vector<Instance> instances;
 
-  // ---- items (module.cpp) ----
+  // ---- items ----
   void build();
   void item(const elab::Item& it);
   void continuousAssign(uint32_t scope, uint32_t node, uint32_t strength);
-  void gate(uint32_t scope, uint32_t node);
+
+  // ---- instances (instances.cpp) ----
+  struct Port {  // of the module an instance is of
+    std::string name;
+    std::vector<elab::PortPart> parts;  // most significant first
+    PortDir dir = PortDir::None;
+    uint32_t width = 0;
+    bool isSigned = false, real = false;
+    bool pulled = false;  // a net of type tri0 or tri1
+    bool mayZ = false;    // the net inside may be undriven
+  };
   void moduleInstance(uint32_t parent, uint32_t child, uint32_t body);
   void unknownInstance(uint32_t scope, uint32_t node);
+  Port portOf(const elab::PortInfo& p, size_t index) const;
+  Sig openPort(const Port& port, uint8_t unconnectedDrive);
+  Sig inputPort(const Port& port, uint32_t parent, uint32_t child, uint32_t actual);
+  Sig outputPort(const Port& port, uint32_t parent, uint32_t child, uint32_t actual);
+  std::optional<uint32_t> sliceOfArray(uint32_t child, uint32_t portWidth, uint32_t width) const;
+
+  // ---- primitives (primitives.cpp) ----
+  void gate(uint32_t scope, uint32_t node);
+  Sig gateValue(TK kind, std::span<const Sig> in);
   void udpInstance(uint32_t scope, uint32_t node, uint32_t body, uint32_t udp);
-  std::vector<std::vector<Sig>> terminals(uint32_t scope, std::span<const uint32_t> terms, size_t outputs,
-                                          uint32_t count);
-  void process(uint32_t scope, uint32_t node);
-  void initialValue(uint32_t scope, uint32_t node, uint32_t obj);
+  std::vector<std::vector<Sig>> terminals(uint32_t scope, uint32_t body, bool lastIsInput);
+
+  // ---- processes (process.cpp) ----
   struct Event {
     Sig sig;
     bool negative = false;
     uint32_t node = 0;
   };
+  struct Clocked {  // the edges of a clocked process
+    uint32_t node = 0;
+    Event clock;
+    std::vector<Event> controls;  // asynchronous sets, resets and loads
+    // Each signal at its value after the edge, and at the other one.
+    std::optional<Net::Cofactor> atEdge;
+    std::vector<Net::Cofactor> active, inactive;
+  };
+  struct AsyncValue {  // what a control puts into a variable
+    Sig on;            // it is active and none with priority over it is
+    size_t event;      // into Clocked::controls
+    Sig value;
+    std::vector<Net::Part> parts;
+  };
+  void process(uint32_t scope, uint32_t node);
+  void initialProcess(uint32_t scope, uint32_t node);
+  void alwaysProcess(uint32_t scope, uint32_t node);
+  void execBody(uint32_t node, uint32_t body);
+  void initialValue(uint32_t scope, uint32_t node, uint32_t obj);
+  void setInitial(uint32_t node, uint32_t obj, Sig value);
+  bool edgesOf(uint32_t scope, uint32_t control, std::vector<Event>& edges);
+  void sensitivity(uint32_t scope, uint32_t control);
+  Net::Hole ownValue(uint32_t obj);  // the bits of `obj` themselves: where a value keeps what is there
   void finishLevel(uint32_t node);
-  void finishClocked(uint32_t node, uint32_t body, std::vector<Event> events);
-  void sensitivity(uint32_t scope, uint32_t node, uint32_t events);
-  void constantDrives();
+  void finishClocked(uint32_t node, uint32_t body, std::vector<Event> edges);
+  std::vector<Sig> firstConditions(uint32_t body);
+  bool splitEdges(Clocked& p, uint32_t body, std::vector<Event> edges, const std::vector<Sig>& finals);
+  Sig atClockEdge(Clocked& p, Sig s);
+  bool asyncValues(Clocked& p, uint32_t obj, Sig& value, std::vector<AsyncValue>& out);
+  void registers(Clocked& p, uint32_t obj, Sig value);
+  bool registerRun(const Clocked& p, uint32_t obj, const Net::Part& sync, const std::vector<AsyncValue>& controls,
+                   uint32_t lo, uint32_t width, Cell& c);
+  bool joinRegister(Cell& a, const Cell& b);
+  bool writePorts(Clocked& p);
 
   // ---- symbolic state (stmt.cpp) ----
   // A key is a declaration * 2, + 1 for what non-blocking assignments will leave in it;
@@ -296,6 +366,25 @@ class ModuleGen {
                   std::unordered_set<uint32_t>& seen);
   void exec(uint32_t stmt);
   void execCase(const Stmt& s);
+  struct CaseItems {
+    struct Item {
+      Sig match;
+      uint32_t stmt;
+    };
+    std::vector<Item> items;  // those that can match, in their order
+    bool always = false;      // the last one matches whatever comes
+    bool exclusive = false;   // no value matches two
+    bool full = false;        // every value matches one
+  };
+  CaseItems caseItems(const Stmt& s);
+  std::string casePattern(Sig sel, Sig item, uint8_t kind) const;
+  struct Way {  // a branch of a `case` that was executed
+    Sig match;
+    Delta delta;
+    bool live = true;  // it reaches the statement after the `case`
+  };
+  Way execWay(const Stmt& s, uint32_t stmt, Sig match, Sig taken);
+  void mergeWays(const std::vector<Way>& ways, const Way& rest, bool restNever, bool exclusive);
   void execLoop(const Stmt& s);
   void readmem(const Stmt& s);
   uint32_t callDepth = 0;
@@ -378,7 +467,19 @@ class ModuleGen {
   void write(std::string& out);
   void writeSig(std::string& out, Sig s);
   void writeChunk(std::string& out, Chunk c);
+  void writeSource(std::string& out, uint32_t node, const char* indent);
+  void writeBlackBox(std::string& out);
+  void writeDeclarations(std::string& out);
+  LogicVec initOf(uint32_t obj);
+  void writeInternalWires(std::string& out);
+  void writeMemories(std::string& out);
+  void writeMemoryContents(std::string& out, uint32_t obj, int64_t low, std::string_view words);
+  void writeInstance(std::string& out, const Instance& i);
+  void writeConnect(std::string& out, const char* port, Sig s);
   void writeCell(std::string& out, const Cell& c, uint32_t number);
+  void writeLogic(std::string& out, const Cell& c, uint8_t kind);
+  void writeMemoryPort(std::string& out, const Cell& c);
+  void writeRegister(std::string& out, const Cell& c);
   void writeAttributes(std::string& out, uint32_t node, uint32_t scope, const char* indent);
   void writeParameters(std::string& out, const Instance& i);
   std::unordered_map<uint32_t, std::string> looseNames;

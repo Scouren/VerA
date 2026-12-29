@@ -106,5 +106,7 @@ int runCommand(const std::function<int(std::string& out, std::string& err, bool 
 // Sorted, rendered diagnostics of a finished compilation, plus the summary line.
 void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, bool summary, std::string& err);
 std::string statsReport(const Compilation& c);
+// Where a text output goes: the file of -o, else `out`. Returns the exit code, 0 or 2 (cannot write).
+int writeText(const Options& options, const std::string& text, std::string& out, std::string& err);
 
 }  // namespace vams

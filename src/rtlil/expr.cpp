@@ -272,7 +272,6 @@ Sig ModuleGen::ev(uint32_t id) {
     case EOp::LogNot: {
       if (isRealOp(e.a)) return constant();
       const Sig a = ev(e.a);
-      if (a.width == 1 || net.isConst(a)) return net.bitNot(net.truth(a));
       return net.bitNot(net.truth(a));
     }
     case EOp::RedAnd: return net.reduce(Op::ReduceAnd, ev(e.a));

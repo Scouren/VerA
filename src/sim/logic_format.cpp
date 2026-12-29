@@ -339,7 +339,7 @@ struct Formatter {
           break;
         case 'r': {   // Verilog-AMS 9.4.7: engineering notation, the scale factors of 2.6.2
           double r = a.kind == LogicArg::Real ? a.real : a.kind == LogicArg::Vector ? lv::toReal(*a.vec, a.isSigned) : 0.0;
-          pad(out, formatEngineering(r), s.hasWidth ? s.width : 0, s.minus);
+          pad(out, formatEngineering(r, s.hasPrecision ? static_cast<int>(std::min(s.precision, kMaxFieldWidth)) : -1), s.hasWidth ? s.width : 0, s.minus);
           break;
         }
         case 'v':

@@ -44,7 +44,8 @@ the body, and that needs no new representation: 1,000 comparators with their dig
 * **Batches** take one circuit per lane over the same tables, so every table entry names a whole vector and nothing is gathered. Before, circuit after circuit was copied out of the batch and back:
   4 to 12 times the time of straight-line lanes. Now, 64 circuits, AVX-512: 0.64 to 1.2 from 48 MOS-like cells, 200 RC cells or 100 sources on, 1.3 to 1.7 for the smallest and the linear ones (24 to 48 RC-diode cells, 80 to
   200 resistors); AVX2 0.66 to 1.45.
-* Refused still: a source of potential beside another branch over the same two nets (LRM 3.12, `keyed` with a flow), a store under a condition.
+* A source of potential beside another branch over the same two nets (LRM 3.12) is told apart by its flow (`RollInput::beside`): what is contributed to it goes to the net that stands for that flow.
+* Refused still: a store under a condition, two sources side by side in one component.
 
 ## Compact models in a circuit (December 25)
 Circuits of EKV 2.6 transistors, straight-line against re-rolled, AVX-512; the bits are the same:

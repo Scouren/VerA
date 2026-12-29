@@ -409,7 +409,7 @@ struct Direct {
   // In a circuit whose instances fill more than the second-level cache, an evaluation waits for its own instance: its
   // lines are asked for at once, from the head to the end of the fixed part, the state it leaves and the first
   // numbers of the set-up cache (those that every evaluation reads come first: SetupPlan).
-  void prefetchInstance(const vams_dev_layout& dev) {
+  void prefetchInstance(const vams_dev_layout& dev, uint64_t head) {   // head: of a vams_dev_instance, from where on it is read
     struct Settings {   // VAMSC_OSDI_PREFETCH=<KiB of instances from which>[,<cells of the set-up cache>[,<1: the state too>]] (measurement switch; 0: none)
       uint64_t fromKiB = 1024, cells = 512, state = 1;
       Settings() {
@@ -436,13 +436,13 @@ struct Direct {
       }
     };
     LLVMValueRef cache = load(x.ptr, bytes(inst, l.inst_dev + offsetof(vams_dev_instance, cache)));
-    lines(inst, 0, l.inst_dev + offsetof(vams_dev_instance, m), false);
+    lines(inst, l.inst_dev + head, l.inst_dev + sizeof(vams_dev_instance), false);
     if (set.state) lines(inst, l.inst_dev + dev.inst_prev, l.inst_dev + dev.inst_lim_prev, true);
     if (t.split()) {
-      lines(inst, l.inst_node_mapping, l.inst_jac + 8ull * t.dense, false);
+      lines(inst, l.inst_status, l.inst_jac + 8ull * t.dense, false);
       lines(inst, l.inst_jac_ptr, l.inst_jac_ptr + 8ull * t.dense, false);
     } else {
-      lines(inst, l.inst_node_mapping, l.inst_q, false);
+      lines(inst, l.inst_status, l.inst_q, false);
     }
     lines(cache, 0, 8 * std::min<uint64_t>(t.early ? t.early : t.cache - t.cardCache, set.cells), false);
     if (t.earlyCard) lines(load(x.ptr, cache), 0, 8 * std::min<uint64_t>(t.earlyCard, set.cells), false);
@@ -490,7 +490,7 @@ struct Direct {
     const bool v05 = x.opt.osdiVersion >= 5;
     if (history && v05) bad = either(bad, any(flags, INITIAL_STEP | FINAL_STEP));
     unless(bad, "ready");
-    prefetchInstance(dev);
+    prefetchInstance(dev, of.use.step || of.use.ctx ? offsetof(vams_dev_instance, step) : offsetof(vams_dev_instance, env) + (limits ? 0 : offsetof(vams_env, step)));
     LLVMValueRef d = bytes(inst, l.inst_dev), env = bytes(d, offsetof(vams_dev_instance, env));
     auto field = [&](size_t offset) { return bytes(d, offset); };
     auto envField = [&](size_t offset) { return bytes(d, offsetof(vams_dev_instance, env) + offset); };

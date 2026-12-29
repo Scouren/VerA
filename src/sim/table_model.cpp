@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
@@ -187,6 +188,16 @@ double lookup(std::vector<Point>& pts, size_t dim, const std::vector<double>& q,
   const size_t N = q.size();
   std::map<double, std::vector<Point>> iso;
   for (Point& p : pts) iso[p.x[dim]].push_back(p);
+  // Only a spline depends on every isoline; the others on the two around q (beyond an end: the two there). What an
+  // isoline that is not used would say of its own extrapolation is no error (9.21.4).
+  const char degree = sch[dim].degree;
+  if (dim + 1 < N && degree != '2' && degree != '3' && iso.size() > 2) {
+    auto from = iso.upper_bound(q[dim]);
+    if (from != iso.begin()) --from;
+    if (std::next(from) == iso.end()) --from;
+    iso.erase(iso.begin(), from);
+    iso.erase(std::next(from, 2), iso.end());
+  }
   std::vector<double> xs, ys;
   std::vector<std::vector<double>> g;   // per isoline: the derivatives with respect to the inner inputs
   for (auto& [x, sub] : iso) {

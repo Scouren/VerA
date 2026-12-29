@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <functional>
 
+#include "../hier/token_extent.h"
 #include "mixed_impl.h"
 #include "vams/driver/compilation.h"
 #include "vams/run/digital.h"
@@ -25,6 +26,11 @@
 namespace vams::mixed {
 
 // ---- the rewriter ---------------------------------------------------------------------------------
+Rewriter::Tok Rewriter::ident(std::string_view name) {
+  if (std::ranges::all_of(name, [](char ch) { return isIdentChar(ch); })) return tok(TK::Identifier, name);
+  return tok(TK::Identifier, "\\" + std::string(name));   // (tok() ends it with a line)
+}
+
 TokenStream Rewriter::build(const std::string& name, std::vector<uint32_t>* origin) {
   struct Pending {
     uint32_t outIndex, offset;
@@ -151,7 +157,7 @@ struct Splitter {
   std::unordered_set<std::string> udps, paramsets;
   std::vector<uint32_t> rootItems;
 
-  std::string text(uint32_t tok) const { return std::string(tokenText(ts, c.sm, tok)); }
+  std::string text(uint32_t tok) const { return std::string(identName(tokenText(ts, c.sm, tok))); }   // `\q ` is the name q (IEEE 1364 3.7.1)
   NodeKind kind(uint32_t n) const { return ast.kind(NodeId(n)); }
   uint32_t mainTok(uint32_t n) const { return ast.mainToken(NodeId(n)); }
   uint32_t lhs(uint32_t n) const { return ast.lhs(NodeId(n)); }
@@ -163,34 +169,10 @@ struct Splitter {
   }
   DiagSink::Builder report(DiagId id, uint32_t node) { return c.diags.report(id, tokenSpan(ast, NodeId(node))); }
 
-  static bool opens(TK k) { return k == TK::LParen || k == TK::LBracket || k == TK::LBrace; }
-  static bool closes(TK k) { return k == TK::RParen || k == TK::RBracket || k == TK::RBrace; }
-  uint32_t matching(uint32_t t) const {   // t at an opener
-    int depth = 0;
-    for (; t + 1 < ts.size(); ++t) {
-      if (opens(ts.kind(t))) ++depth;
-      else if (closes(ts.kind(t)) && --depth == 0) return t;
-    }
-    return t;
-  }
-  // The first token of an expression (the size of a sized literal is a token, not a node).
-  uint32_t exprStart(uint32_t n) const {
-    uint32_t f = ast.firstToken(NodeId(n));
-    if (kind(n) == NodeKind::SizedLit) f = std::min(f, lhs(n));
-    if (kind(n) == NodeKind::Binary || kind(n) == NodeKind::Ternary) f = std::min(f, exprStart(lhs(n)));
-    return f;
-  }
-  // The last token of an expression (closing brackets included).
-  uint32_t exprEnd(uint32_t n) const {
-    uint32_t first = ast.firstToken(NodeId(n)), last = ast.lastToken(NodeId(n));
-    int depth = 0;
-    for (uint32_t t = first; t + 1 < ts.size(); ++t) {
-      if (opens(ts.kind(t))) ++depth;
-      else if (closes(ts.kind(t))) --depth;
-      if (t >= last && depth <= 0) return t;
-    }
-    return last;
-  }
+  hier::TokenExtents extents{ast, ts};
+  uint32_t matching(uint32_t t) const { return extents.matching(t); }
+  uint32_t exprStart(uint32_t n) const { return extents.expression(n).first; }
+  uint32_t exprEnd(uint32_t n) const { return extents.expression(n).last; }
 
   // ---- globals ----
   void readGlobals() {
@@ -215,7 +197,6 @@ struct Splitter {
           }
           if (d == Domain::None && natures) d = Domain::Continuous;
           disciplines[text(mainTok(n))] = d;
-          if (std::string t = text(mainTok(n)); t.size() > 1 && t[0] == '\\') disciplines[t.substr(1)] = d;   // `\logic` is `logic` (IEEE 1364 3.7.1)
           break;
         }
         case NodeKind::Module: {
@@ -375,6 +356,35 @@ struct Splitter {
       default:
         break;
     }
+  }
+
+  // The names that a primitive's terminals or the target of a continuous assignment declare: scalar nets of
+  // the default type (IEEE 1364-2005 4.5). (What only an instance names, discipline resolution declares.)
+  void declareImplicit(ModuleInfo& m, uint32_t item) {
+    std::vector<uint32_t> names;
+    switch (kind(item)) {
+      case NodeKind::ContinuousAssign: lvalues(lhs(item), names); break;
+      case NodeKind::AssignGroup:
+        for (uint32_t ch : list(item))
+          if (kind(ch) == NodeKind::ContinuousAssign) lvalues(lhs(ch), names);
+        break;
+      case NodeKind::Instance:
+        if (!udps.count(text(mainTok(item)))) return;
+        if (const uint32_t body = rhs(item); kind(body) == NodeKind::InstanceBodies)
+          for (uint32_t b : list(body))
+            for (uint32_t terminal : list(b)) lvalues(terminal, names);
+        else
+          for (uint32_t terminal : list(body)) lvalues(terminal, names);
+        break;
+      case NodeKind::GateInst:
+        for (uint32_t body : list(item))
+          if (kind(body) == NodeKind::InstanceBody)
+            for (uint32_t terminal : list(body)) lvalues(terminal, names);
+        break;
+      default: return;
+    }
+    for (uint32_t name : names)
+      if (!m.decls.contains(text(name))) declare(m, name, DeclInfo{});
   }
 
   // ---- walking behaviour ----
@@ -565,8 +575,23 @@ struct Splitter {
         return;
     }
   }
+  // The value of a net declaration assignment, `wire w = a & b;`, `wreal y = 2.0 * x;`: a continuous assignment
+  // (IEEE 1364-2005 6.1.1). `ch`: a child of the declaration; 0: it assigns none.
+  uint32_t netAssignment(uint32_t decl, uint32_t ch) const {
+    const bool net = (kind(decl) == NodeKind::WireDecl && ts.kind(mainTok(decl)) != TK::KwReg) || (kind(decl) == NodeKind::NetDecl && isWrealDecl(decl));
+    if (!net || kind(ch) != NodeKind::Declarator || list(ch).empty() || kind(list(ch).back()) == NodeKind::Range) return 0;
+    return list(ch).back();
+  }
+  bool isWrealDecl(uint32_t u) const { return text(mainTok(u)) == "wreal" && !disciplines.count("wreal"); }
+  bool assignsNets(uint32_t decl) const {
+    return (kind(decl) == NodeKind::WireDecl || kind(decl) == NodeKind::NetDecl) && std::ranges::any_of(list(decl), [&](uint32_t ch) { return netAssignment(decl, ch) != 0; });
+  }
   void walkDigitalItem(ModuleInfo& m, uint32_t n, const Visit* onExpr = nullptr) {
     switch (kind(n)) {
+      case NodeKind::WireDecl:
+      case NodeKind::NetDecl:
+        for (uint32_t ch : list(n)) walk(m, netAssignment(n, ch), 'D', onExpr);
+        return;
       case NodeKind::ContinuousAssign: {
         std::vector<uint32_t> targets;
         lvalues(lhs(n), targets);
@@ -712,7 +737,7 @@ struct Splitter {
       declScope = 0;
       NodeKind k = kind(u);
       if (k == NodeKind::AnalogBlock) m.analog = true;
-      if (isDigitalBehaviour(k)) m.digital = true;
+      if (isDigitalBehaviour(k) || assignsNets(u)) m.digital = true;
       if (k == NodeKind::Instance && udps.count(text(mainTok(u)))) m.digital = true;
       if (k == NodeKind::FunctionDecl || k == NodeKind::TaskDecl) {
         bool analogFn = false;
@@ -728,9 +753,10 @@ struct Splitter {
         else if (k == NodeKind::FunctionDecl) m.digitalFunctions.insert(text(mainTok(u)));
       }
     }
+    for (uint32_t u : all) declareImplicit(m, u);
     for (uint32_t u : all) {
       if (kind(u) == NodeKind::AnalogBlock) walk(m, lhs(u), 'A');
-      else if (isDigitalBehaviour(kind(u))) walkDigitalItem(m, u);
+      else if (isDigitalBehaviour(kind(u)) || assignsNets(u)) walkDigitalItem(m, u);
       else if ((kind(u) == NodeKind::TaskDecl || kind(u) == NodeKind::FunctionDecl) && !list(u).empty()) {
         bool analogFn = false;   // a digital task or function: what its body assigns, the digital half assigns
         for (uint32_t g : list(u))
@@ -742,14 +768,13 @@ struct Splitter {
     uint32_t t = mainTok(m.node);
     int depth = 0;
     for (; t + 1 < ts.size(); ++t) {
-      if (opens(ts.kind(t))) ++depth;
-      else if (closes(ts.kind(t))) --depth;
+      if (hier::TokenExtents::opens(ts.kind(t))) ++depth;
+      else if (hier::TokenExtents::closes(ts.kind(t))) --depth;
       else if (ts.kind(t) == TK::Semi && depth == 0) break;
     }
     m.headerSemi = t;
-    uint32_t from = m.items.empty() ? t : std::max(t, exprEnd(m.items.back()));
-    if (!m.items.empty()) from = std::max(from, ast.lastToken(NodeId(m.items.back())));
-    for (t = from; t + 1 < ts.size() && ts.kind(t) != TK::KwEndmodule; ++t) {
+    if (!m.items.empty()) t = std::max(t, ast.lastToken(NodeId(m.items.back())));
+    for (; t + 1 < ts.size() && ts.kind(t) != TK::KwEndmodule; ++t) {
     }
     m.endTok = t;
   }
@@ -1194,7 +1219,7 @@ struct Splitter {
   std::unordered_map<std::string, int> wrealDrivers;   // of a net, or an element of a vector by its index as written
   std::string spelled(uint32_t n) const {
     std::string s;
-    for (uint32_t t = ast.firstToken(NodeId(n)), e = exprEnd(n); t <= e; ++t) s += text(t);
+    for (uint32_t t = exprStart(n), e = exprEnd(n); t <= e; ++t) s += text(t);
     return s;
   }
   // A format string of the digital context with `%r` (LRM 9.4.7, a Verilog-AMS
@@ -1294,6 +1319,7 @@ struct Splitter {
       } else if (k == NodeKind::WireDecl) {
         for (uint32_t ch : list(u))
           if (kind(ch) == NodeKind::Delay) checkDelay(ch);
+          else checkDigital(m, netAssignment(u, ch), false);
       } else if (k == NodeKind::Instance) {
         if (lhs(u) && (kind(lhs(u)) == NodeKind::Delay || udps.count(text(mainTok(u))))) checkDelay(lhs(u));
         checkInstance(m, u);
@@ -1458,6 +1484,11 @@ struct Splitter {
   void copyRange(Rewriter& rw, std::vector<Rewriter::Tok>& to, uint32_t a, uint32_t b) {
     for (uint32_t t = a; t <= b; ++t) to.push_back(rw.orig(t));
   }
+  void appendRange(Rewriter& rw, std::vector<Rewriter::Tok>& to, uint32_t range) {   // `[l:r]`, as written
+    uint32_t open = ast.firstToken(NodeId(range));
+    while (ts.kind(open) != TK::LBracket) --open;
+    copyRange(rw, to, open, matching(open));
+  }
   TK varTypeFor(const DeclInfo& d) const {
     if (d.kind == DeclInfo::Var && (d.type == TK::KwReal || d.type == TK::KwRealtime)) return TK::KwReal;
     if (isWreal(d)) return TK::KwReal;
@@ -1509,7 +1540,7 @@ struct Splitter {
           blankDigitalConnections(rw, m, u);
           continue;
         }
-        if (k == NodeKind::NetDecl && text(mainTok(u)) == "wreal" && !disciplines.count("wreal")) {
+        if (k == NodeKind::NetDecl && isWrealDecl(u)) {
           rw.drop(a, b);   // a real-valued net: the analog half reads it through its cell
           continue;
         }
@@ -1522,11 +1553,7 @@ struct Splitter {
             if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::Identifier) ownDisc = mainTok(g);
           std::vector<Rewriter::Tok> plain{ownDisc ? rw.orig(ownDisc) : rw.kw(TK::KwWire)};
           for (uint32_t g : list(u))
-            if (kind(g) == NodeKind::Range) {
-              uint32_t open = ast.firstToken(NodeId(g));
-              while (ts.kind(open) != TK::LBracket) --open;
-              copyRange(rw, plain, open, matching(open));
-            }
+            if (kind(g) == NodeKind::Range) appendRange(rw, plain, g);
           const size_t head = plain.size();
           for (uint32_t g : list(u))
             if ((kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) && !withDiscipline.count(text(mainTok(g)))) {
@@ -1557,8 +1584,11 @@ struct Splitter {
           if (variable && digitalOnly) {
             std::vector<Rewriter::Tok> plain{rw.kw(ts.kind(mainTok(u)))};
             for (uint32_t ch : list(u))
+              if (kind(ch) == NodeKind::Range) appendRange(rw, plain, ch);
+            const size_t head = plain.size();
+            for (uint32_t ch : list(u))
               if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) {
-                if (plain.size() > 1) plain.push_back(rw.punct(TK::Comma));
+                if (plain.size() > head) plain.push_back(rw.punct(TK::Comma));
                 plain.push_back(rw.orig(mainTok(ch)));
               }
             plain.push_back(rw.punct(TK::Semi));
@@ -1584,7 +1614,7 @@ struct Splitter {
       }
       // Digital probes and analog events of digital processes: evaluated by the analog program.
       for (const Item& it : items)
-        if (isDigitalBehaviour(kind(it.u)) || isDigitalRoutine(it.u)) linkDigitalItem(rw, m, scopes[it.scope], it.u);
+        if (isDigitalBehaviour(kind(it.u)) || isDigitalRoutine(it.u) || assignsNets(it.u)) linkDigitalItem(rw, m, scopes[it.scope], it.u);
       // Analog variables read by the digital half are made to keep their value (cells).
       for (auto& [name, d] : m.decls)
         if (d.kind == DeclInfo::Var && d.assignedA && (d.readD || c.options.vpiAccess)) {   // with a VPI application: any, it may wait for a change
@@ -1668,13 +1698,13 @@ struct Splitter {
     if (!any) return;
     for (size_t j = 0; j < names.size(); ++j) {
       if (!gone[j]) continue;
-      uint32_t from = ast.firstToken(NodeId(names[j])), to = exprEnd(names[j]);
+      uint32_t from = ast.firstToken(NodeId(names[j])), to = extents.operandEnd(from);
       size_t next = j + 1;
       if (next < names.size()) to = ast.firstToken(NodeId(names[next])) - 1;   // the comma after it
       else {
         size_t prev = j;
         while (prev > 0 && gone[prev - 1]) --prev;
-        if (prev > 0) from = exprEnd(names[prev - 1]) + 1;   // the comma before it
+        if (prev > 0) from = extents.operandEnd(ast.firstToken(NodeId(names[prev - 1]))) + 1;   // the comma before it
       }
       rw.drop(from, to);
     }
@@ -1705,6 +1735,17 @@ struct Splitter {
     return d == m.decls.end() || d->second.kind == DeclInfo::Net;   // undeclared: an implicit net
   }
 
+  // The tokens of each connection in the list of an instance (`last < first`: an empty one).
+  std::vector<hier::TokenExtent> connections(uint32_t body) const {
+    std::vector<hier::TokenExtent> all;
+    uint32_t t = mainTok(body) + 1;
+    while (ts.kind(t) == TK::LBracket) t = matching(t) + 1;   // `u[3:0] (...)`
+    do {
+      all.push_back({t + 1, extents.operandEnd(t + 1)});
+      t = all.back().last + 1;
+    } while (ts.kind(t) == TK::Comma);
+    return all;
+  }
   // In the analog program an instance connects only nets: an expression or a variable
   // there is digital, and the port it connects is read through the digital half.
   void blankDigitalConnections(Rewriter& rw, ModuleInfo& m, uint32_t inst) {
@@ -1716,7 +1757,8 @@ struct Splitter {
       bodies.push_back(r);
     }
     const auto child = moduleIndex.find(text(mainTok(inst)));
-    for (uint32_t body : bodies)
+    for (uint32_t body : bodies) {
+      const std::vector<hier::TokenExtent> written = connections(body);
       for (size_t pos = 0; uint32_t conn : list(body)) {
         if (kind(conn) == NodeKind::Range) continue;
         const uint32_t e = kind(conn) == NodeKind::PortConn ? lhs(conn) : conn;
@@ -1729,8 +1771,10 @@ struct Splitter {
           if (auto d = cm.decls.find(port); d != cm.decls.end()) real = isWreal(d->second);
         }
         if (!real && namesNets(m, e)) continue;
-        rw.drop(ast.firstToken(NodeId(e)), exprEnd(e));
+        if (kind(conn) == NodeKind::PortConn) rw.drop(mainTok(conn) + 2, matching(mainTok(conn) + 1) - 1);   // `.p(` stays
+        else if (at < written.size() && written[at].first <= written[at].last) rw.drop(written[at].first, written[at].last);
       }
+    }
   }
 
   std::map<std::string, std::string> hierIds;   // reading module and path -> the name of its cells
@@ -1821,7 +1865,7 @@ struct Splitter {
   }
 
   // ---- reads of discrete objects in the analog program (LRM 7.3.1, 7.3.2) ----
-  // A read becomes a call that sema.cpp knows, of the value's two planes (a: 1 or x, b: x or z),
+  // A read becomes a call that sema knows (src/sema/four_state.cpp), of the value's two planes (a: 1 or x, b: x or z),
   // cells the runner fills: `d` is `$mx$known(d$mxa, d$mxb, <left>, <right>)`, `r[i]` of an array
   // `$mx$word(0, r$mxa, r$mxb, i, <left>, <right>)`, and bits at a run-time place are `$mx$bit(<lowest>,
   // <how many>, <width>, <cells>...)` and `$mx$word(<how many>, <width>, <cells>..., i, <lowest>)`. x or z
@@ -1858,6 +1902,10 @@ struct Splitter {
       if (!r.d || !discreteRead(*r.d)) return false;
       r.of = &m;
       r.base = r.name = text(mainTok(x));
+      if (r.name.contains('.')) {   // the halves find each other's names by their paths (mixedLinkPlan)
+        report(DiagId::MixedUnsupported, x).arg("an analog block's read of the discrete object `\\" + r.name + " `, whose name has a period,");
+        return false;
+      }
     } else if (kind(x) == NodeKind::Member) {   // a digital object of another scope
       std::string path;
       if (!hierDigital(m, x, r.d, r.of, path)) return false;
@@ -1934,7 +1982,7 @@ struct Splitter {
     const bool array = !dimensionsOf(d).empty();
     if (type != TK::KwInteger || (array && r.index.empty())) {   // a real, a string, a whole array or a part of one: the cells under the selects written
       out = {rw.ident(cell(rw, r, type == TK::KwInteger ? "$mxa" : "$mxd", type))};
-      if (type == TK::KwInteger) cell(rw, r, "$mxb", type);   // sema.cpp finds it by its name (cellElement)
+      if (type == TK::KwInteger) cell(rw, r, "$mxb", type);   // sema finds it by its name (cellElement)
       for (uint32_t s : r.chain) {
         out.push_back(rw.punct(TK::LBracket));
         copyReads(rw, m, kind(s) == NodeKind::RangeSelect ? ast.pairFirst(rhs(s)).v : rhs(s), out);
@@ -2122,8 +2170,7 @@ struct Splitter {
           count.insert(count.end(), {rw.ident(cnt), rw.punct(TK::Assign), rw.ident(cnt), rw.punct(TK::Plus), rw.intLit(1), rw.punct(TK::Semi)});
         }
         const uint32_t from = k == NodeKind::Assign ? exprStart(lhs(n)) : ast.firstToken(NodeId(n));
-        uint32_t semi = k == NodeKind::Assign ? exprEnd(rhs(n)) + 1 : from;
-        while (k == NodeKind::TaskEnable && semi + 1 < ts.size() && ts.kind(semi) != TK::Semi) ++semi;
+        const uint32_t semi = extents.operandEnd(from) + 1;   // (no `;`: an assignment in the head of a loop)
         if (!count.empty() && ts.kind(semi) == TK::Semi && countedAssigns.insert(n).second) {
           count.push_back(rw.kw(TK::KwEnd));
           rw.insertBefore(from, {rw.kw(TK::KwBegin)});
@@ -2238,6 +2285,9 @@ struct Splitter {
     if (!d && !hierDigital(m, ex, d, of, path, true)) return false;   // `u.e`, `g[0].u.q`: the digital program resolves the name
     return d && (d->kind == DeclInfo::Event || discreteRead(*d) || d->kind == DeclInfo::Var);
   }
+  // The tokens of an item of an event control: `posedge d`, `(a + b)`, `initial_step`.
+  uint32_t eventStart(uint32_t item) const { return lhs(item) ? std::min(mainTok(item), exprStart(lhs(item))) : mainTok(item); }
+  uint32_t eventEnd(uint32_t item) const { return lhs(item) ? extents.closedEnd(eventStart(item), exprEnd(lhs(item))) : mainTok(item); }
   void rewriteAnalogEvent(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, uint32_t ctl) {
     std::vector<uint32_t> digitalItems, analogItems;
     for (uint32_t item : list(ctl)) (digitalEventItem(m, item) ? digitalItems : analogItems).push_back(item);
@@ -2256,7 +2306,7 @@ struct Splitter {
       e.processesD.push_back(rw.kw(TK::KwAlways));
       e.processesD.push_back(rw.punct(TK::At));
       e.processesD.push_back(rw.punct(TK::LParen));
-      copyRange(rw, e.processesD, mainTok(item) < ast.firstToken(NodeId(item)) ? mainTok(item) : ast.firstToken(NodeId(item)), lhs(item) ? exprEnd(lhs(item)) : mainTok(item));
+      copyRange(rw, e.processesD, eventStart(item), eventEnd(item));
       e.processesD.push_back(rw.punct(TK::RParen));
       e.processesD.push_back(rw.ident(count));
       e.processesD.push_back(rw.punct(TK::Assign));
@@ -2281,7 +2331,7 @@ struct Splitter {
       for (uint32_t item : analogItems) {
         if (!firstItem) e.preA.push_back(rw.kw(TK::KwOr));
         firstItem = false;
-        copyRange(rw, e.preA, ast.firstToken(NodeId(item)), lhs(item) ? exprEnd(lhs(item)) : mainTok(item));
+        copyRange(rw, e.preA, eventStart(item), eventEnd(item));
       }
       e.preA.push_back(rw.punct(TK::RParen));
       e.preA.push_back(rw.ident(t));
@@ -2403,7 +2453,7 @@ struct Splitter {
   std::vector<Rewriter::Tok> wrealBits(Rewriter& rw, uint32_t range) {
     std::vector<Rewriter::Tok> t{rw.punct(TK::LBracket)};
     if (range) {
-      wrealSpan(rw, t, range, [&] { copyRange(rw, t, ast.firstToken(NodeId(lhs(range))), exprEnd(lhs(range))); });
+      wrealSpan(rw, t, range, [&] { copyRange(rw, t, exprStart(lhs(range)), exprEnd(lhs(range))); });
       t.insert(t.end(), {rw.punct(TK::Star), rw.intLit(64), rw.punct(TK::Plus)});
     }
     t.insert(t.end(), {rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
@@ -2414,7 +2464,7 @@ struct Splitter {
   void wrealSpan(Rewriter& rw, std::vector<Rewriter::Tok>& t, uint32_t range, F&& index) {
     auto bound = [&](uint32_t n) {
       t.push_back(rw.punct(TK::LParen));
-      copyRange(rw, t, ast.firstToken(NodeId(n)), exprEnd(n));
+      copyRange(rw, t, exprStart(n), exprEnd(n));
       t.push_back(rw.punct(TK::RParen));
     };
     auto at = [&] {
@@ -2430,7 +2480,7 @@ struct Splitter {
   // `v[i]` of a vector of wreal: `v[(offset)*64+:64]`.
   std::vector<Rewriter::Tok> wrealElement(Rewriter& rw, uint32_t index, uint32_t range) {
     std::vector<Rewriter::Tok> t{rw.orig(mainTok(lhs(index))), rw.punct(TK::LBracket)};
-    wrealSpan(rw, t, range, [&] { copyRange(rw, t, ast.firstToken(NodeId(rhs(index))), exprEnd(rhs(index))); });
+    wrealSpan(rw, t, range, [&] { copyRange(rw, t, exprStart(rhs(index)), exprEnd(rhs(index))); });
     t.insert(t.end(), {rw.punct(TK::Star), rw.intLit(64), rw.punct(TK::PlusColon), rw.intLit(64), rw.punct(TK::RBracket)});
     return t;
   }
@@ -2450,11 +2500,11 @@ struct Splitter {
     if (!e || kind(e) == NodeKind::EmptyArg) return;
     if (kind(e) == NodeKind::Index && lhs(e) && kind(lhs(e)) == NodeKind::Ident)
       if (DeclInfo* d = find(m, mainTok(lhs(e))); d && d->wrealRange) {
-        rw.replace(ast.firstToken(NodeId(e)), exprEnd(e), wrealElement(rw, e, d->wrealRange));
+        rw.replace(exprStart(e), exprEnd(e), wrealElement(rw, e, d->wrealRange));
         return;
       }
     if (kind(e) == NodeKind::Concat || (lvalueName(e) != kNone32 && [&] { DeclInfo* d = find(m, lvalueName(e)); return !d || d->kind == DeclInfo::Net; }())) return;
-    rw.insertBefore(ast.firstToken(NodeId(e)), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
+    rw.insertBefore(exprStart(e), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
     rw.insertBefore(exprEnd(e) + 1, {rw.punct(TK::RParen)});
   }
   // `input a; wreal a;`: the port declaration takes the 64 bits of the net.
@@ -2513,7 +2563,7 @@ struct Splitter {
         // A real-valued net is a 64-bit net of the digital program: its value is the
         // real's bits ($realtobits on every continuous assignment to it, $bitstoreal on
         // every read; undriven, it reads 0.0).
-        if (kind(u) == NodeKind::NetDecl && text(mainTok(u)) == "wreal" && !disciplines.count("wreal")) {
+        if (kind(u) == NodeKind::NetDecl && isWrealDecl(u)) {
           std::vector<Rewriter::Tok> net{rw.kw(TK::KwWire)};
           uint32_t range = 0;
           for (uint32_t g : list(u))
@@ -2521,10 +2571,9 @@ struct Splitter {
           if (!range) for (const Rewriter::Tok& t : wrealBits(rw, 0)) net.push_back(t);
           rw.replace(mainTok(u), mainTok(u), net);
           if (range) replaceRange(rw, range);
-          for (uint32_t g : list(u))   // `wreal w = 2.5;`: a net declaration assignment of the real's bits
-            if (kind(g) == NodeKind::Declarator && !list(g).empty() && kind(list(g).back()) != NodeKind::Range) {
-              uint32_t v = list(g).back();
-              rw.insertBefore(ast.firstToken(NodeId(v)), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
+          for (uint32_t g : list(u))   // `wreal w = 2.5;`: the real's bits
+            if (const uint32_t v = netAssignment(u, g)) {
+              rw.insertBefore(exprStart(v), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
               rw.insertBefore(exprEnd(v) + 1, {rw.punct(TK::RParen)});
             }
           continue;
@@ -2568,7 +2617,7 @@ struct Splitter {
       for (const Item& it : items) {
         const uint32_t u = it.u;
         const bool routine = isDigitalRoutine(u);
-        if (!isDigitalBehaviour(kind(u)) && !routine) continue;
+        if (!isDigitalBehaviour(kind(u)) && !routine && !assignsNets(u)) continue;
         std::vector<Rewriter::Tok>& decls = scopeDecls[it.scope];
         // continuous assignments to a real-valued net
         std::vector<uint32_t> assigns;
@@ -2587,8 +2636,8 @@ struct Splitter {
             else report(DiagId::MixedRule, from).arg("a vector of real-valued nets (`wreal`) is assigned element by element, or from another one (LRM 3.7)");
             continue;
           }
-          if (range && kind(to) == NodeKind::Index && kind(lhs(to)) == NodeKind::Ident) rw.replace(ast.firstToken(NodeId(to)), exprEnd(to), wrealElement(rw, to, range));
-          rw.insertBefore(ast.firstToken(NodeId(rhs(ca))), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
+          if (range && kind(to) == NodeKind::Index && kind(lhs(to)) == NodeKind::Ident) rw.replace(exprStart(to), exprEnd(to), wrealElement(rw, to, range));
+          rw.insertBefore(exprStart(rhs(ca)), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
           rw.insertBefore(exprEnd(rhs(ca)) + 1, {rw.punct(TK::RParen)});
         }
         Visit visit = [&](uint32_t n) {
@@ -2614,7 +2663,7 @@ struct Splitter {
           }
           if (kind(n) == NodeKind::Index && lhs(n) && kind(lhs(n)) == NodeKind::Ident && !rw.covered(mainTok(lhs(n)))) {
             DeclInfo* d = find(m, mainTok(lhs(n)));
-            if (d && d->wrealRange) rw.replace(ast.firstToken(NodeId(n)), exprEnd(n), wrealValue(rw, wrealElement(rw, n, d->wrealRange)));
+            if (d && d->wrealRange) rw.replace(exprStart(n), exprEnd(n), wrealValue(rw, wrealElement(rw, n, d->wrealRange)));
             return;
           }
           if (auto p = probe.find(n); p != probe.end()) {
@@ -2626,7 +2675,7 @@ struct Splitter {
             decls.push_back(rw.kw(TK::KwEvent));
             decls.push_back(rw.ident(a));
             decls.push_back(rw.punct(TK::Semi));
-            rw.replace(ast.firstToken(NodeId(n)), exprEnd(lhs(n)), {rw.ident(a)});
+            rw.replace(eventStart(n), eventEnd(n), {rw.ident(a)});
           }
         };
         if (routine) walkRoutine(m, u, &visit);

@@ -11,15 +11,15 @@
 namespace vams {
 
 struct InstanceNode {
-  Symbol name;             // instance name (module name for a top)
+  Symbol name;  // instance name (module name for a top)
   Symbol moduleName;
   uint32_t parent = kNone32;
   uint32_t depth = 0;
-  InternId paramEnv;       // interned overrides
+  InternId paramEnv;  // interned overrides
   std::vector<ConstValue> params;
 };
 struct Elaboration {
-  std::vector<InstanceNode> nodes;   // pre-order
+  std::vector<InstanceNode> nodes;  // pre-order
 };
 
 // How elaboration looks modules up. Batch mode answers from the Hir in memory; the
@@ -29,11 +29,13 @@ struct ElabHost {
   std::function<void(std::vector<const HModule*>&)> allModules;
   // Optional: const_value(module, ParamEnv). When unset, parameters are evaluated
   // directly; the incremental session sets it so the result is a memoised query.
-  std::function<void(const HModule&, InternId env, std::span<const ParamOverride>, std::vector<ConstValue>&, std::vector<ParamIssue>&)> paramValues;
+  std::function<void(const HModule&, InternId env, std::span<const ParamOverride>, std::vector<ConstValue>&,
+                     std::vector<ParamIssue>&)>
+      paramValues;
 };
 
 struct ElabOptions {
-  Symbol top;   // invalid = every module that is not instantiated
+  Symbol top;  // invalid = every module that is not instantiated
 };
 
 void elaborate(const ElabHost& host, const Ast& ast, const StringInterner& strings, InternPool& pool,

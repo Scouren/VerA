@@ -50,7 +50,7 @@ module m(p); inout p; electrical p; parameter real a=1; analog a=2; endmodule
 //= rej_par_nodef reject VA0201 -x verilog-a
 module m(p); inout p; electrical p; parameter real a; endmodule
 
-//= rej_range_order reject VA0403 -x verilog-a
+//= rej_range_order reject VA0629 -x verilog-a
 module m(p); inout p; electrical p; parameter real a=1 from [2:0]; endmodule
 
 //= rej_range_out fail -x verilog-a
@@ -294,3 +294,22 @@ module m(p); inout p; electrical p; wire c; ddiscrete c; assign c=1; analog begi
 //= vd3 ok
 //! solve
 module m(p); inout p; electrical p; ddiscrete [1:0] c; wire [1:0] c;  assign c=2; analog begin V(p)<+0;  `C("c",c,2,0) end endmodule
+
+//= rej_range_reversed reject VA0629 -x verilog-a
+// LRM 3.4.2: the first bound shall be smaller than the second.
+module m(p); inout p; electrical p; parameter real a = 1 exclude (5:2); analog V(p) <+ a; endmodule
+
+//= rej_range_empty reject VA0629 -x verilog-a
+module m(p); inout p; electrical p; parameter integer a = 3 from [3:3]; analog V(p) <+ a; endmodule
+
+//= rej_vector_net_too_large reject VA0616 -x verilog-a
+module m(p); inout p; electrical p; electrical [0:2000000000] b; analog V(p) <+ V(b[3]); endmodule
+
+//= rej_array_of_every_integer reject VA0616 -x verilog-a
+module m(p); inout p; electrical p; integer a[-2147483648:2147483647]; analog V(p) <+ a[0]; endmodule
+
+//= rej_output_of_another_type reject VA0308 -x verilog-a
+// LRM 4.7.2.3: the output's value is assigned to the variable passed for it; a real is no string.
+module m(p); inout p; electrical p; string s;
+analog function real f; input a; output b; real a, b; begin b = a; f = a; end endfunction
+analog V(p) <+ f(1.0, s); endmodule

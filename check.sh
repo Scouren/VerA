@@ -134,6 +134,7 @@ if command -v python3 > /dev/null 2>&1; then
   for kind in exprs clocks races benches functions instances designs blocks buses lists; do
     t python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
   done
+  t python3 tools/expression_fuzz.py --vamsc "$dir/vamsc" --seeds 1..40 -j "$jobs"   # analog against digital
 else
   echo "skipped: no python3"
 fi

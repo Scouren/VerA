@@ -454,3 +454,40 @@ module m(); electrical [0:1] x; electrical g; ground g; c #(.k(1)) u[0:1](x,g); 
 //! solve
 //! time 0,1,2,3
 module m(p); inout p; electrical p,x; ground p; analog begin I(x)<+-1; end branch(x,p) s; analog begin if($abstime<1.5) V(s)<+2; else begin I(s)<+V(s)/4; end `C("v",V(s),$abstime<1.5?2:4,1e-9) `C("i",I(s),1,1e-9) end endmodule
+
+//= rej_ddt_after_changing_label reject VA0310 -x verilog-a
+// LRM 4.5.15: the arm runs if V(p) > 0.5, which changes during a simulation, whatever the selector is.
+module m(p); inout p; electrical p; analog case (1) (V(p) > 0.5): V(p) <+ ddt(V(p)); default: V(p) <+ 0.0; endcase endmodule
+
+//= ddt_in_case_of_kept_value ok -x verilog-a
+//! solve
+// LRM 4.5.15: k cannot change its value during a simulation, so it may guard an operator in an if, a case and a ?:.
+module m(p); inout p; electrical p; parameter integer t = 1; integer k; real x, y;
+analog begin k = t; y = 0; x = 0;
+  case (k) 1: x = ddt(2.0) + 1; default: x = 2; endcase
+  y = k ? ddt(2.0) + 3 : 4;
+  `C("case", x, 1, 0) `C("arm", y, 3, 0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= rej_ddt_under_outer_change reject VA0310 -x verilog-a
+// The outer condition changes, the inner one does not.
+module m(p); inout p; electrical p; parameter integer t = 1; integer k, j; real x;
+analog begin k = t; j = t; if (k) begin if (j) x = ddt(V(p)); end k = V(p) > 0.5; V(p) <+ x; end endmodule
+
+//= casez_label_width ok -x verilog-ams
+//! solve
+// IEEE 1364-2005 9.5, 9.5.1: a label is extended to the width of the selector; the bits above it are compared.
+module m(p); inout p; electrical p; integer i, r;
+analog begin i = 32'h391;
+  casez (i) 8'b1zz1_0001: r = 1; 12'b0011_1zz1_0001: r = 2; default: r = 3; endcase
+  `C("the bits above", r, 2, 0)
+  casex (i) 8'bx: r = 1; 8'h9x: r = 4; 12'h39x: r = 2; default: r = 3; endcase
+  `C("casex", r, 2, 0)
+  i = 5;
+  casez (i) 4'dz: r = 1; default: r = 2; endcase
+  `C("a decimal z is every bit", r, 1, 0)
+  casez (40'h123456789a) 40'h12zzzzzz9a: r = 1; default: r = 2; endcase
+  `C("a wide selector", r, 1, 0)
+  V(p) <+ 0.0;
+end endmodule

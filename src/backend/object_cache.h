@@ -49,7 +49,7 @@ class Hasher {
  private:
   alignas(8) std::array<unsigned char, 2048> state_;
 };
-Hash256 hashOf(std::string_view bytes);   // of the bytes alone (the name of a blob)
+Hash256 hashOf(std::string_view bytes);  // of the bytes alone (the name of a blob)
 
 class ObjectCache {
  public:
@@ -61,7 +61,7 @@ class ObjectCache {
 
   // The cache of this run, or null (switched off, or no usable directory: `why`).
   static std::unique_ptr<ObjectCache> open(const CacheOptions& options, std::string& why);
-  ~ObjectCache();   // prunes: hourly, or after a burst (prune)
+  ~ObjectCache();  // prunes: hourly, or after a burst (prune)
 
   // --cache-verify: a hit is compiled again and compared.
   bool verifying() const { return options_.verify; }
@@ -79,7 +79,7 @@ class ObjectCache {
 
   std::filesystem::path ltoDir() const { return root_ / "lto"; }
   uint64_t limitBytes() const { return options_.maxBytes; }
-  std::string statsReport() const;   // --cache-stats: this run's counters, then the directory
+  std::string statsReport() const;  // --cache-stats: this run's counters, then the directory
   void prune(bool force = false);
 
  private:
@@ -89,7 +89,7 @@ class ObjectCache {
   bool writeFile(const std::filesystem::path& to, std::string_view bytes);
 
   CacheOptions options_;
-  std::filesystem::path root_;   // <dir>/v1
+  std::filesystem::path root_;  // <dir>/v1
   struct Counter {
     std::atomic<uint64_t> hits{0}, misses{0};
   };

@@ -17,11 +17,11 @@ namespace vams {
 
 struct ObserverSplit {
   AmirModule whole, lean, observer;
-  std::vector<uint32_t> order;   // whole.memory[k] was memory[order[k]]
-  uint32_t carried = 0;          // cells of the variables that carry a value: the first ones
-  std::vector<uint8_t> reads;    // per instruction: an iterate reads or computes it
-  bool derivatives = false;      // the observer reads a derivative (ddx)
-  bool tells = false;            // the observer makes text (`later`)
+  std::vector<uint32_t> order;  // whole.memory[k] was memory[order[k]]
+  uint32_t carried = 0;         // cells of the variables that carry a value: the first ones
+  std::vector<uint8_t> reads;   // per instruction: an iterate reads or computes it
+  bool derivatives = false;     // the observer reads a derivative (ddx)
+  bool tells = false;           // the observer makes text (`later`)
 };
 // `setup`: per instruction, whether it is computed once per card (its operands are not read by a kernel).
 // `noisy`: per contribution, whether a noise call reaches it.
@@ -30,8 +30,9 @@ struct ObserverSplit {
 // no arguments.
 // Nothing: the observer would need what an evaluation can do once only (an operator with a history, a
 // function with an effect), or the module keeps strings.
-std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vector<uint8_t>& setup, const std::vector<uint8_t>& noisy,
-                                            const std::vector<uint8_t>& storedFirst, const std::vector<uint8_t>& later);
+std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vector<uint8_t>& setup,
+                                            const std::vector<uint8_t>& noisy, const std::vector<uint8_t>& storedFirst,
+                                            const std::vector<uint8_t>& later);
 // The display tasks ($strobe, $display, $write) whose text can be made at the accepted point instead of at every iterate,
 // so that the transcript has the same lines in the same order: the strobes come last (vams_ctx_end), and nothing
 // else in the module may write between lines that move.

@@ -28,7 +28,9 @@ constexpr auto kFails = [] {
 }();
 constexpr auto kBuiltinFails = [] {
   std::array<uint8_t, 256> t{};
-  for (Builtin b : {Builtin::Sqrt, Builtin::Ln, Builtin::Log, Builtin::Ln1p, Builtin::Pow, Builtin::Asin, Builtin::Acos, Builtin::Acosh, Builtin::Atanh}) t[idx(b)] = 2;
+  for (Builtin b : {Builtin::Sqrt, Builtin::Ln, Builtin::Log, Builtin::Ln1p, Builtin::Pow, Builtin::Asin, Builtin::Acos,
+                    Builtin::Acosh, Builtin::Atanh})
+    t[idx(b)] = 2;
   return t;
 }();
 void pinFailing(ir::Body& body) {
@@ -54,12 +56,12 @@ void runAutoDiff(AmirModule& m, PassContext& ctx) {
 
 void runDefaultPasses(AmirModule& m, PassContext& ctx) {
   runFoldBranches(m, ctx);
-  static thread_local AmirModule work;   // its body and constant table: reused from module to module
+  static thread_local AmirModule work;  // its body and constant table: reused from module to module
   differentiate(m, work, ctx.fp);
   pinFailing(work.body);
   ir::removeDeadCode(work.body, kAmirDialect, m.body);
   m.consts.assign(work.consts.begin(), work.consts.end());
-  constexpr size_t kKeptInsts = 1u << 16;   // one huge module does not hold its memory for the rest of the run
+  constexpr size_t kKeptInsts = 1u << 16;  // one huge module does not hold its memory for the rest of the run
   if (work.body.insts.capacity() > kKeptInsts) work = AmirModule();
 }
 

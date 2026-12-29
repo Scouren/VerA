@@ -48,18 +48,20 @@ namespace vams {
 using namespace be;
 namespace {
 
-constexpr unsigned kPtxKernel = 71, kAmdgpuKernel = 91;   // llvm::CallingConv::PTX_Kernel, AMDGPU_KERNEL
+constexpr unsigned kPtxKernel = 71, kAmdgpuKernel = 91;  // llvm::CallingConv::PTX_Kernel, AMDGPU_KERNEL
 
 void initGpuTargets() {
   static std::once_flag once;
   std::call_once(once, [] {
-    if (LLVMInitializeNVPTXTargetInfo && LLVMInitializeNVPTXTarget && LLVMInitializeNVPTXTargetMC && LLVMInitializeNVPTXAsmPrinter) {
+    if (LLVMInitializeNVPTXTargetInfo && LLVMInitializeNVPTXTarget && LLVMInitializeNVPTXTargetMC &&
+        LLVMInitializeNVPTXAsmPrinter) {
       LLVMInitializeNVPTXTargetInfo();
       LLVMInitializeNVPTXTarget();
       LLVMInitializeNVPTXTargetMC();
       LLVMInitializeNVPTXAsmPrinter();
     }
-    if (LLVMInitializeAMDGPUTargetInfo && LLVMInitializeAMDGPUTarget && LLVMInitializeAMDGPUTargetMC && LLVMInitializeAMDGPUAsmPrinter) {
+    if (LLVMInitializeAMDGPUTargetInfo && LLVMInitializeAMDGPUTarget && LLVMInitializeAMDGPUTargetMC &&
+        LLVMInitializeAMDGPUAsmPrinter) {
       LLVMInitializeAMDGPUTargetInfo();
       LLVMInitializeAMDGPUTarget();
       LLVMInitializeAMDGPUTargetMC();
@@ -70,7 +72,8 @@ void initGpuTargets() {
       unsigned major = 0, minor = 0, patch = 0;
       LLVMGetVersion(&major, &minor, &patch);
       const char* own = std::getenv("VAMSC_LLVM_ARGS");
-      if (major <= 23 && !(own && std::strstr(own, "vgpr-regalloc"))) {   // a name LLVM does not know would end the process
+      if (major <= 23 &&
+          !(own && std::strstr(own, "vgpr-regalloc"))) {  // a name LLVM does not know would end the process
         const char* args[] = {"vamsc", "-vgpr-regalloc=basic"};
         LLVMParseCommandLineOptions(2, args, nullptr);
       }
@@ -91,7 +94,7 @@ TargetInfo targetOf(const GpuTarget& g, const TargetInfo& host) {
 // The options the kernels of a GPU are made with.
 CodegenOptions optionsOf(const CodegenOptions& options) {
   CodegenOptions o = options;
-  o.emit = EmitKind::StaticLib;   // nothing hidden by Unit::exported
+  o.emit = EmitKind::StaticLib;  // nothing hidden by Unit::exported
   o.vectorMath = true;
   return o;
 }
@@ -129,7 +132,8 @@ class ImageBuilder {
         missing += (missing.empty() ? "`" : ", `") + std::string(name) + "`";
       }
     }
-    return missing.empty() ? missing : "a GPU kernel calls " + missing + ", which has no device-side body (a compiler bug)";
+    return missing.empty() ? missing
+                           : "a GPU kernel calls " + missing + ", which has no device-side body (a compiler bug)";
   }
 
  private:
@@ -164,22 +168,24 @@ class ImageBuilder {
   void entry(const std::string& name, LLVMValueRef lane, Form form) {
     const bool host = kind_ == GpuTarget::Host;
     std::vector<LLVMTypeRef> types;
-    if (host) types.push_back(x.i64);   // host: (first, count, ...): what threads first .. first + count - 1 do
+    if (host) types.push_back(x.i64);  // host: (first, count, ...): what threads first .. first + count - 1 do
     types.insert(types.end(), {x.i64, x.i64});
-    if (form == Form::Setup) types.insert(types.end(), {x.ptr, x.ptr, x.f64, x.ptr, x.ptr});   // P, card, temperature, temperatures, cache
+    if (form == Form::Setup)
+      types.insert(types.end(), {x.ptr, x.ptr, x.f64, x.ptr, x.ptr});  // P, card, temperature, temperatures, cache
     else {
       types.insert(types.end(), {x.ptr, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr});
-      for (int k = form == Form::Nodes ? 5 : 3; k > 0; --k) types.push_back(x.ptr);   // [CHG,] JR, [JQ,] prev, next
+      for (int k = form == Form::Nodes ? 5 : 3; k > 0; --k) types.push_back(x.ptr);  // [CHG,] JR, [JQ,] prev, next
       types.insert(types.end(), {x.ptr, x.ptr});                                     // status, env
     }
-    LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, types.data(), static_cast<unsigned>(types.size()), 0));
+    LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(),
+                                      LLVMFunctionType(x.voidTy, types.data(), static_cast<unsigned>(types.size()), 0));
     if (!host) LLVMSetFunctionCallConv(fn, kind_ == GpuTarget::Nvptx64 ? kPtxKernel : kAmdgpuKernel);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     entries_.push_back(fn);
     LLVMBasicBlockRef start = block(fn, "entry"), run = block(fn, "instance"), done = block(fn, "done");
     LLVMPositionBuilderAtEnd(b, start);
     LLVMValueRef i, end = nullptr, first = nullptr;
-    unsigned at = 0;   // the first parameter after the counts
+    unsigned at = 0;  // the first parameter after the counts
     if (host) {
       first = LLVMGetParam(fn, 0);
       end = LLVMBuildAdd(b, first, LLVMGetParam(fn, 1), "");
@@ -198,13 +204,16 @@ class ImageBuilder {
     std::vector<LLVMValueRef> args;
     LLVMValueRef status = nullptr, move = nullptr;
     // The lane kernels add i to an address: an array of the cards is moved by card - i.
-    auto moved = [&](LLVMValueRef base, LLVMValueRef by) { return LLVMBuildGEP2(b, x.f64, base, &by, 1, ""); };
+    auto moved = [&](LLVMValueRef base, LLVMValueRef by) {
+      return LLVMBuildGEP2(b, x.f64, base, &by, 1, "");
+    };
     if (form == Form::Setup) {
       LLVMValueRef cards = LLVMGetParam(fn, at), T = LLVMGetParam(fn, at + 2), own = LLVMGetParam(fn, at + 3);
       move = cardShift(fn, LLVMGetParam(fn, at + 1), i);
       args = {moved(cards, move), temperatureOf(fn, own, T, i), LLVMGetParam(fn, at + 4), LLVMConstNull(x.ptr)};
     } else {
-      LLVMValueRef V = LLVMGetParam(fn, at++), P = LLVMGetParam(fn, at++), cache = LLVMGetParam(fn, at++), card = LLVMGetParam(fn, at++), T = LLVMGetParam(fn, at++);
+      LLVMValueRef V = LLVMGetParam(fn, at++), P = LLVMGetParam(fn, at++), cache = LLVMGetParam(fn, at++),
+                   card = LLVMGetParam(fn, at++), T = LLVMGetParam(fn, at++);
       LLVMValueRef env = LLVMGetParam(fn, static_cast<unsigned>(types.size()) - 1);
       status = LLVMGetParam(fn, static_cast<unsigned>(types.size()) - 2);
       move = cardShift(fn, card, i);
@@ -218,7 +227,10 @@ class ImageBuilder {
         return v;
       };
       LLVMValueRef ownT = temperatureOf(fn, field(offsetof(vams_lane_env, temperature), x.ptr, 8), T, i);
-      LLVMValueRef own = LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, field(offsetof(vams_lane_env, flags), x.i32, 4), x.ci32(VAMS_LANE_OWN_CACHE), ""), x.ci32(0), "");
+      LLVMValueRef own = LLVMBuildICmp(
+          b, LLVMIntNE,
+          LLVMBuildAnd(b, field(offsetof(vams_lane_env, flags), x.i32, 4), x.ci32(VAMS_LANE_OWN_CACHE), ""), x.ci32(0),
+          "");
       LLVMValueRef ownMove = LLVMBuildSelect(b, own, x.ci64(0), move, "");
       LLVMBasicBlockRef readEnd = LLVMGetInsertBlock(b);
       LLVMBuildBr(b, go);
@@ -229,14 +241,15 @@ class ImageBuilder {
       LLVMAddIncoming(cacheMove, &move, &here, 1);
       LLVMAddIncoming(cacheMove, &ownMove, &readEnd, 1);
       args = {V, moved(P, move), moved(cache, cacheMove), temperature};
-      const unsigned rest = form == Form::Nodes ? 7 : 5;   // t, RES[, CHG], JR[, JQ], prev, next
+      const unsigned rest = form == Form::Nodes ? 7 : 5;  // t, RES[, CHG], JR[, JQ], prev, next
       for (unsigned k = 0; k < rest; ++k) args.push_back(LLVMGetParam(fn, at++));
       args.push_back(env);
     }
     args.push_back(i);
     args.push_back(stride);
     if (form != Form::Setup) args.push_back(move);
-    LLVMValueRef result = LLVMBuildCall2(b, LLVMGlobalGetValueType(lane), lane, args.data(), static_cast<unsigned>(args.size()), "");
+    LLVMValueRef result =
+        LLVMBuildCall2(b, LLVMGlobalGetValueType(lane), lane, args.data(), static_cast<unsigned>(args.size()), "");
     if (status) {
       LLVMBasicBlockRef write = block(fn, "status"), on = block(fn, "written");
       LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, status, LLVMConstNull(x.ptr), ""), on, write);
@@ -257,7 +270,8 @@ class ImageBuilder {
     LLVMBuildRetVoid(b);
   }
   // A value read from element i of `array`, or `fallback` where there is no array.
-  LLVMValueRef elementOr(LLVMValueRef fn, LLVMValueRef array, LLVMTypeRef ty, LLVMValueRef i, LLVMValueRef fallback, bool shift) {
+  LLVMValueRef elementOr(LLVMValueRef fn, LLVMValueRef array, LLVMTypeRef ty, LLVMValueRef i, LLVMValueRef fallback,
+                         bool shift) {
     LLVMBasicBlockRef here = LLVMGetInsertBlock(b), read = block(fn, "element"), go = block(fn, "have");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, array, LLVMConstNull(x.ptr), ""), go, read);
     LLVMPositionBuilderAtEnd(b, read);
@@ -271,8 +285,12 @@ class ImageBuilder {
     return phi;
   }
   // The distance from lane i to its card's: card[i] - i, or 0 where every instance has its own.
-  LLVMValueRef cardShift(LLVMValueRef fn, LLVMValueRef card, LLVMValueRef i) { return elementOr(fn, card, x.i32, i, x.ci64(0), true); }
-  LLVMValueRef temperatureOf(LLVMValueRef fn, LLVMValueRef own, LLVMValueRef T, LLVMValueRef i) { return elementOr(fn, own, x.f64, i, T, false); }
+  LLVMValueRef cardShift(LLVMValueRef fn, LLVMValueRef card, LLVMValueRef i) {
+    return elementOr(fn, card, x.i32, i, x.ci64(0), true);
+  }
+  LLVMValueRef temperatureOf(LLVMValueRef fn, LLVMValueRef own, LLVMValueRef T, LLVMValueRef i) {
+    return elementOr(fn, own, x.f64, i, T, false);
+  }
   LLVMBasicBlockRef block(LLVMValueRef fn, const char* name) { return LLVMAppendBasicBlockInContext(x.c, fn, name); }
 
   Unit& x;
@@ -286,7 +304,9 @@ std::string linkCodeObject(const std::string& object, std::string& error) {
   namespace fs = std::filesystem;
   const std::string lld = findLld();
   if (lld.empty()) {
-    error = "an AMD GPU image needs the linker `ld.lld` (LLVM's lld), which is not on the PATH ($VAMSC_LD_LLD names another place)";
+    error =
+        "an AMD GPU image needs the linker `ld.lld` (LLVM's lld), which is not on the PATH ($VAMSC_LD_LLD names "
+        "another place)";
     return {};
   }
   std::string dir = (fs::temp_directory_path() / "vamsc-gpu-XXXXXX").string();
@@ -326,7 +346,8 @@ std::string gpuTargetError(const GpuTarget& g) {
   if (nv ? !LLVMInitializeNVPTXTarget : !LLVMInitializeAMDGPUTarget)
     return std::string("this LLVM library was built without the ") + (nv ? "NVPTX" : "AMDGPU") + " target";
   // LLVM only warns about a processor it does not know, and compiles for another one.
-  if (!g.cpu.starts_with(nv ? "sm_" : "gfx") || g.cpu.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+  if (!g.cpu.starts_with(nv ? "sm_" : "gfx") ||
+      g.cpu.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
     return "`" + g.cpu + "` is no " + (nv ? "NVIDIA processor (`sm_75`)" : "AMD processor (`gfx906`)");
   return {};
 }
@@ -334,7 +355,8 @@ std::string gpuTargetError(const GpuTarget& g) {
 std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, const StringInterner& strings) {
   std::vector<GpuGap> gaps;
   auto add = [&](std::string what, uint32_t origin) {
-    if (std::ranges::none_of(gaps, [&](const GpuGap& g) { return g.what == what; })) gaps.push_back({std::move(what), origin});
+    if (std::ranges::none_of(gaps, [&](const GpuGap& g) { return g.what == what; }))
+      gaps.push_back({std::move(what), origin});
   };
   const CodegenOptions o = optionsOf(options);
   bool needsEnv = false;
@@ -348,7 +370,7 @@ std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, 
       case AOp::SysTask:
         if (o.skipSysTasks) break;
         [[fallthrough]];
-      case AOp::CallOp:   // (ScanItem is a part of the $sscanf, $fscanf or $fgets before it, which is named)
+      case AOp::CallOp:  // (ScanItem is a part of the $sscanf, $fscanf or $fgets before it, which is named)
       case AOp::CallN:
         if (static_cast<AOp>(inst.op) == AOp::CallOp && static_cast<Builtin>(inst.a) == Builtin::ScanItem) break;
         if (std::string gap = cfgDeviceGap(m, inst, needsEnv); !gap.empty()) add(std::move(gap), origin);
@@ -366,9 +388,11 @@ std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, 
       const ir::Inst& inst = m.body.insts[i];
       const AOp op = static_cast<AOp>(inst.op);
       const uint32_t origin = i < m.body.origin.size() ? m.body.origin[i] : 0;
-      const bool compares = op == AOp::CmpEq || op == AOp::CmpNe || op == AOp::CmpLt || op == AOp::CmpLe || op == AOp::CmpGt || op == AOp::CmpGe;
+      const bool compares = op == AOp::CmpEq || op == AOp::CmpNe || op == AOp::CmpLt || op == AOp::CmpLe ||
+                            op == AOp::CmpGt || op == AOp::CmpGe;
       if (comparisons && compares && m.body.insts[inst.a].type == Type::String) add("a comparison of strings", origin);
-      if (!comparisons && inst.type == Type::String && op != AOp::Const && op != AOp::Arg) add("a string value", origin);
+      if (!comparisons && inst.type == Type::String && op != AOp::Const && op != AOp::Arg)
+        add("a string value", origin);
     }
   return gaps;
 }
@@ -378,7 +402,8 @@ static bool gpuNeedsEnv(const AmirModule& m, const CodegenOptions& options) {
   bool needs = false;
   for (const ir::Inst& in : m.body.insts) {
     const AOp op = static_cast<AOp>(in.op);
-    if (op == AOp::CallOp || op == AOp::CallN || (op == AOp::SysTask && !options.skipSysTasks)) (void)cfgDeviceGap(m, in, needs);
+    if (op == AOp::CallOp || op == AOp::CallN || (op == AOp::SysTask && !options.skipSysTasks))
+      (void)cfgDeviceGap(m, in, needs);
   }
   return needs;
 }
@@ -390,7 +415,8 @@ std::string gpuGapText(std::span<const GpuGap> gaps) {
 }
 
 // ---- compile -----------------------------------------------------------------------------------
-std::string compileGpuImage(std::span<const ModelInput> models, const StringInterner& strings, const CodegenOptions& options, const GpuTarget& gpu, const TargetInfo& host,
+std::string compileGpuImage(std::span<const ModelInput> models, const StringInterner& strings,
+                            const CodegenOptions& options, const GpuTarget& gpu, const TargetInfo& host,
                             std::string* ir, std::string& error) {
   if (error = gpuTargetError(gpu); !error.empty()) return {};
   const CodegenOptions o = optionsOf(options);
@@ -402,8 +428,12 @@ std::string compileGpuImage(std::span<const ModelInput> models, const StringInte
     error = "LLVM has no target for `" + t.triple + "`: " + takeMessage(message);
     return {};
   }
-  const LLVMCodeGenOptLevel level = o.optLevel <= 0 ? LLVMCodeGenLevelNone : o.optLevel == 1 ? LLVMCodeGenLevelLess : o.optLevel == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
-  LLVMTargetMachineRef tm = LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level, LLVMRelocPIC, LLVMCodeModelDefault);
+  const LLVMCodeGenOptLevel level = o.optLevel <= 0   ? LLVMCodeGenLevelNone
+                                    : o.optLevel == 1 ? LLVMCodeGenLevelLess
+                                    : o.optLevel == 2 ? LLVMCodeGenLevelDefault
+                                                      : LLVMCodeGenLevelAggressive;
+  LLVMTargetMachineRef tm = LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level,
+                                                    LLVMRelocPIC, LLVMCodeModelDefault);
   if (!tm) {
     error = "LLVM made no target machine for `" + t.triple + "`, processor `" + t.cpu + "`";
     return {};
@@ -443,10 +473,19 @@ std::string compileGpuImage(std::span<const ModelInput> models, const StringInte
       return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
     }();
     LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
-    key = Hasher().field("vamsc-gpu-2").field(llvm).field(t.triple).field(t.cpu).field(t.features).field(std::format("O{}", o.optLevel))
-              .field(gpu.kind == GpuTarget::Amdgcn ? fileIdentity(findLld()) : "").field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)}).finish();
+    key = Hasher()
+              .field("vamsc-gpu-2")
+              .field(llvm)
+              .field(t.triple)
+              .field(t.cpu)
+              .field(t.features)
+              .field(std::format("O{}", o.optLevel))
+              .field(gpu.kind == GpuTarget::Amdgcn ? fileIdentity(findLld()) : "")
+              .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)})
+              .finish();
     LLVMDisposeMemoryBuffer(bc);
-    if (cache->get(ObjectCache::Kind::Module, key, known) && known.size() == 1 && !cache->verifying()) return std::move(known[0]);
+    if (cache->get(ObjectCache::Kind::Module, key, known) && known.size() == 1 && !cache->verifying())
+      return std::move(known[0]);
   }
 
   if (o.optLevel > 0) {
@@ -466,7 +505,8 @@ std::string compileGpuImage(std::span<const ModelInput> models, const StringInte
     LLVMDisposeMessage(text);
   }
   LLVMMemoryBufferRef buffer = nullptr;
-  if (LLVMTargetMachineEmitToMemoryBuffer(tm, x.mod, gpu.kind == GpuTarget::Nvptx64 ? LLVMAssemblyFile : LLVMObjectFile, &message, &buffer)) {
+  if (LLVMTargetMachineEmitToMemoryBuffer(tm, x.mod, gpu.kind == GpuTarget::Nvptx64 ? LLVMAssemblyFile : LLVMObjectFile,
+                                          &message, &buffer)) {
     error = "LLVM code generation for a GPU failed: " + takeMessage(message);
     return {};
   }
@@ -483,7 +523,8 @@ std::string compileGpuImage(std::span<const ModelInput> models, const StringInte
 
 // The object that carries one image in a library: `vams_gpu_image_<module>_<k>`, which the
 // module's descriptor points at (llvm_codegen.cpp).
-ObjectCode compileGpuBlob(const ModelInput& in, size_t index, const StringInterner& strings, const CodegenOptions& options, const GpuTarget& gpu, const TargetInfo& host) {
+ObjectCode compileGpuBlob(const ModelInput& in, size_t index, const StringInterner& strings,
+                          const CodegenOptions& options, const GpuTarget& gpu, const TargetInfo& host) {
   ObjectCode code;
   const std::string image = compileGpuImage({&in, 1}, strings, options, gpu, host, nullptr, code.error);
   if (!code.error.empty()) {
@@ -493,13 +534,23 @@ ObjectCode compileGpuBlob(const ModelInput& in, size_t index, const StringIntern
   Unit x(options, host);
   const std::string name(strings.str(in.name()));
   const bool ptx = gpu.kind == GpuTarget::Nvptx64;
-  LLVMValueRef bytes = x.privateConstant(LLVMConstStringInContext(x.c, image.data(), static_cast<unsigned>(image.size()), 0), ".gpu_image");   // NUL-terminated: PTX is text
+  LLVMValueRef bytes =
+      x.privateConstant(LLVMConstStringInContext(x.c, image.data(), static_cast<unsigned>(image.size()), 0),
+                        ".gpu_image");  // NUL-terminated: PTX is text
   LLVMSetAlignment(bytes, 4096);
   LLVMValueRef null = LLVMConstNull(x.ptr);
   const std::unique_ptr<AmirModule> changed = kernelModule(*in.analog, options);
   const bool setup = gpuHasSetup(changed ? *changed : *in.analog, optionsOf(options));
-  std::vector<LLVMValueRef> f{x.ci32(ptx ? VAMS_GPU_NVPTX64 : VAMS_GPU_AMDGCN), x.ci32(ptx ? VAMS_GPU_PTX : VAMS_GPU_HSACO), x.cstring(gpu.cpu), bytes, x.ci64(image.size()),
-                              x.cstring(name + "_gpu_eval_nodes"), x.cstring(name + "_gpu_eval_nodes_resist"), setup ? x.cstring(name + "_gpu_setup") : null, x.ci32(gpuNeedsEnv(*in.analog, options) ? VAMS_GPU_NEEDS_ENV : 0u), x.ci32(0)};
+  std::vector<LLVMValueRef> f{x.ci32(ptx ? VAMS_GPU_NVPTX64 : VAMS_GPU_AMDGCN),
+                              x.ci32(ptx ? VAMS_GPU_PTX : VAMS_GPU_HSACO),
+                              x.cstring(gpu.cpu),
+                              bytes,
+                              x.ci64(image.size()),
+                              x.cstring(name + "_gpu_eval_nodes"),
+                              x.cstring(name + "_gpu_eval_nodes_resist"),
+                              setup ? x.cstring(name + "_gpu_setup") : null,
+                              x.ci32(gpuNeedsEnv(*in.analog, options) ? VAMS_GPU_NEEDS_ENV : 0u),
+                              x.ci32(0)};
   LLVMValueRef init = LLVMConstStructInContext(x.c, f.data(), static_cast<unsigned>(f.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), gpuImageSymbol(name, index).c_str());
   LLVMSetInitializer(g, init);
@@ -509,6 +560,8 @@ ObjectCode compileGpuBlob(const ModelInput& in, size_t index, const StringIntern
   return code;
 }
 
-std::string be::gpuImageSymbol(std::string_view module, size_t index) { return std::format("vams_gpu_image_{}_{}", module, index); }
+std::string be::gpuImageSymbol(std::string_view module, size_t index) {
+  return std::format("vams_gpu_image_{}_{}", module, index);
+}
 
 }  // namespace vams

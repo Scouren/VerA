@@ -25,11 +25,12 @@ enum class AOp : uint8_t {
   None_ = 255
 };
 inline constexpr ir::OpInfo kAmirOps[] = {
-#define AOP(name, mnemonic, a, b, c, flags) {#name, mnemonic, ir::Operand::a, ir::Operand::b, ir::Operand::c, ir::flags},
+#define AOP(name, mnemonic, a, b, c, flags) \
+  {#name, mnemonic, ir::Operand::a, ir::Operand::b, ir::Operand::c, ir::flags},
 #include "vams/defs/amir_ops.def"
 };
 static_assert(static_cast<uint8_t>(AOp::Phi) == ir::kOpPhi && static_cast<uint8_t>(AOp::Br) == ir::kOpBr &&
-              static_cast<uint8_t>(AOp::CondBr) == ir::kOpCondBr && static_cast<uint8_t>(AOp::Ret) == ir::kOpRet,
+                  static_cast<uint8_t>(AOp::CondBr) == ir::kOpCondBr && static_cast<uint8_t>(AOp::Ret) == ir::kOpRet,
               "amir_ops.def must start with Phi, Br, CondBr, Ret");
 inline constexpr auto kAmirTraits = ir::opTraits(kAmirOps, ir::kOpPhi);
 inline constexpr ir::Dialect kAmirDialect{"AMIR", kAmirOps, static_cast<uint8_t>(AOp::Count_), kAmirTraits.data()};
@@ -37,29 +38,29 @@ inline constexpr ir::Dialect kAmirDialect{"AMIR", kAmirOps, static_cast<uint8_t>
 struct AmirModule {
   Symbol name;
   uint64_t stableId = 0;
-  bool domainErrors = false;                 // compiled code reports operands outside a domain (codegen option --domain-errors)
+  bool domainErrors = false;  // compiled code reports operands outside a domain (codegen option --domain-errors)
   ir::Body body;
-  std::vector<double> consts;                // K operands index this table
-  std::vector<Symbol> nets;                  // N operands (same indices as HModule::nets)
-  std::vector<Symbol> params;                // P operands
+  std::vector<double> consts;  // K operands index this table
+  std::vector<Symbol> nets;    // N operands (same indices as HModule::nets)
+  std::vector<Symbol> params;  // P operands
   std::vector<double> paramDefaults;
-  uint32_t numStates = 0;                    // S operands: one slot per ddt site
+  uint32_t numStates = 0;  // S operands: one slot per ddt site
   struct DdtSite {
-    uint32_t state, node;   // its slot; the AST node of the call: one for every inlined or unrolled copy
-    double abstol;          // the tolerance it names (LRM 4.5.3; of a parameter, its default), or NaN
-    bool unknown;           // its value is no term of a contribution, + and - apart: a host sees an unknown of the equations
+    uint32_t state, node;  // its slot; the AST node of the call: one for every inlined or unrolled copy
+    double abstol;         // the tolerance it names (LRM 4.5.3; of a parameter, its default), or NaN
+    bool unknown;  // its value is no term of a contribution, + and - apart: a host sees an unknown of the equations
   };
-  std::vector<DdtSite> ddts;                 // by state; of those that are neither an unknown nor name a tolerance nothing is said
+  std::vector<DdtSite> ddts;  // by state; of those that are neither an unknown nor name a tolerance nothing is said
   // Branch flows that are unknowns of the system, after the net potentials in the
   // unknown vector: unknown number nets.size() + k is the flow of flows[k]. A branch gets
   // one when the module contributes a potential to it (`V(a,b) <+ ...`: the flow is what
   // the branch equation determines) or reads its flow without contributing to it at all
   // (a probe: a short circuit whose current is measured), LRM 5.4.2.
   struct FlowBranch {
-    uint32_t pos = kNone32, neg = kNone32;   // net ids; kNone32 = ground
-    bool probeOnly = false;                  // no contribution anywhere: V(pos, neg) = 0
-    bool port = false;                       // I(<pos>), LRM 5.4.3: the flow into the module through port pos;
-                                             // equation: flow - (the flows the module sends out of pos) = 0
+    uint32_t pos = kNone32, neg = kNone32;  // net ids; kNone32 = ground
+    bool probeOnly = false;                 // no contribution anywhere: V(pos, neg) = 0
+    bool port = false;                      // I(<pos>), LRM 5.4.3: the flow into the module through port pos;
+                                            // equation: flow - (the flows the module sends out of pos) = 0
   };
   std::vector<FlowBranch> flows;
   // Branches told apart by their declaration where several share one pair of nets (two
@@ -67,7 +68,7 @@ struct AmirModule {
   // and flow reads name the entry (contrib_keyed, flow_probe_keyed) instead of the nets.
   struct KeyedBranch {
     uint32_t pos = kNone32, neg = kNone32;
-    uint32_t flow = kNone32;                 // index into flows if its flow is an unknown
+    uint32_t flow = kNone32;  // index into flows if its flow is an unknown
   };
   std::vector<KeyedBranch> keyed;
   // Output variables (LRM 3.2.1: a module-level variable with a desc or units attribute):
@@ -84,9 +85,9 @@ struct AmirModule {
   struct MemoryVar {
     Symbol name;
     Type type = Type::Real;
-    uint32_t first = 0, count = 1;   // its cells in the instance's memory
-    std::vector<double> init;        // what the cells hold before the first point (empty: zeros)
-    bool retained = true;            // false: assigned in every evaluation before it is read (an output variable)
+    uint32_t first = 0, count = 1;  // its cells in the instance's memory
+    std::vector<double> init;       // what the cells hold before the first point (empty: zeros)
+    bool retained = true;           // false: assigned in every evaluation before it is read (an output variable)
   };
   std::vector<MemoryVar> memory;
   uint32_t memoryCells() const { return memory.empty() ? 0 : memory.back().first + memory.back().count; }
@@ -106,11 +107,11 @@ struct AmirModule {
 // The U operand of `arg`: how a display task formats the argument when no conversion
 // says otherwise (1364 17.1.1.3 sizes the field of an integer by the operand's width).
 namespace argclass {
-constexpr uint32_t kBitsMask = 0xff;   // integer operands: width in bits (1 for a comparison, 32 for an `integer`)
-constexpr uint32_t kSigned = 0x100;    // integer operands: signed
-constexpr uint32_t kLiteral = 0x200;   // a string literal: a format string for the arguments after it
-constexpr uint32_t kNull = 0x400;      // an omitted argument (`,,`)
-constexpr uint32_t kTime = 0x800;      // $abstime / $realtime (a $monitor ignores a change of it alone)
+constexpr uint32_t kBitsMask = 0xff;  // integer operands: width in bits (1 for a comparison, 32 for an `integer`)
+constexpr uint32_t kSigned = 0x100;   // integer operands: signed
+constexpr uint32_t kLiteral = 0x200;  // a string literal: a format string for the arguments after it
+constexpr uint32_t kNull = 0x400;     // an omitted argument (`,,`)
+constexpr uint32_t kTime = 0x800;     // $abstime / $realtime (a $monitor ignores a change of it alone)
 constexpr uint32_t kInteger = 32 | kSigned;
 }  // namespace argclass
 struct Amir {
@@ -119,8 +120,8 @@ struct Amir {
 
 // What the simplifier may assume about real arithmetic.
 enum class FpModel : uint8_t {
-  Exact,   // IEEE 754: a rewrite must give the same bits for every input, infinities, NaN and -0.0 included
-  Fast     // the --fast-math permission: no NaN, no infinity, and the sign of a zero does not matter
+  Exact,  // IEEE 754: a rewrite must give the same bits for every input, infinities, NaN and -0.0 included
+  Fast    // the --fast-math permission: no NaN, no infinity, and the sign of a zero does not matter
 };
 
 // Emits AMIR instructions with optional on-the-fly simplification (constant folding and
@@ -150,38 +151,39 @@ class AmirBuilder {
   uint32_t stringConstant(std::string_view text);
   // Value-producing instruction; may return an existing equivalent value. `flags` are
   // ir::Inst::flags of a newly created instruction (ir::kTangent: see ir_core.h).
-  uint32_t value(AOp op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0,
-                 uint16_t flags = 0);
+  uint32_t value(AOp op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32,
+                 uint32_t origin = 0, uint16_t flags = 0);
   // Effects and terminators: always appended.
   uint32_t effect(AOp op, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0);
   uint32_t startBlock(uint32_t p0 = kNone32, uint32_t p1 = kNone32) { return b_.startBlock(p0, p1); }
   uint32_t currentBlock() const { return b_.currentBlock(); }
   ir::Inst& inst(uint32_t id) { return m_.body.insts[id]; }
   bool isConst(uint32_t id, double* v = nullptr) const {
-    if (id >= m_.body.insts.size()) return false;   // kNone32 included
+    if (id >= m_.body.insts.size()) return false;  // kNone32 included
     const ir::Inst& i = m_.body.insts[id];
-    if (static_cast<AOp>(i.op) != AOp::Const || i.type == Type::String) return false;   // a string constant is not a number to fold
+    if (static_cast<AOp>(i.op) != AOp::Const || i.type == Type::String)
+      return false;  // a string constant is not a number to fold
     if (v) *v = m_.consts[i.a];
     return true;
   }
 
   // What is known about a value from its structure alone, for every input.
   enum Fact : uint8_t {
-    kFinite = 1,       // neither an infinity nor a NaN
-    kSignClear = 2,    // if it is not a NaN, its sign bit is clear (so it is not -0.0)
-    kNotNegZero = 4,   // it is not -0.0
-    kBoolean = 8       // it is +0.0 or 1.0
+    kFinite = 1,      // neither an infinity nor a NaN
+    kSignClear = 2,   // if it is not a NaN, its sign bit is clear (so it is not -0.0)
+    kNotNegZero = 4,  // it is not -0.0
+    kBoolean = 8      // it is +0.0 or 1.0
   };
   uint8_t facts(uint32_t id, int depth = 4) const;
 
  private:
   uint32_t simplified(AOp op, Type type, uint32_t& a, uint32_t& b, uint32_t& c, uint16_t flags);
-  uint32_t truth(uint32_t id, uint16_t flags);   // `id != 0` as a boolean value
+  uint32_t truth(uint32_t id, uint16_t flags);  // `id != 0` as a boolean value
   AmirModule& m_;
   ir::Builder b_;
   bool simplify_;
   FpModel fp_;
-  IdTable constIndex_;   // bit pattern of a constant -> its index in m_.consts
+  IdTable constIndex_;  // bit pattern of a constant -> its index in m_.consts
 };
 
 // Value of a unary/binary arithmetic, comparison or logic op. The single definition of
@@ -208,7 +210,7 @@ uint64_t fingerprint(const AmirModule& m);
 // ---- passes (defs/passes.def) --------------------------------------------------------------
 struct PassContext {
   DiagSink& diags;
-  FpModel fp = FpModel::Exact;   // what `simplify` may assume (Fast: only on an explicit --fast-math)
+  FpModel fp = FpModel::Exact;  // what `simplify` may assume (Fast: only on an explicit --fast-math)
 };
 #define PASS(name, cli, enabled) void run##name(AmirModule& m, PassContext& ctx);
 #include "vams/defs/passes.def"
@@ -227,10 +229,10 @@ void freezeParams(AmirModule& m);
 // Param and Temp values once in the generated `setup` function and caches them, and
 // leaves only Bias values in `eval`, the function a simulator calls every iteration.
 enum class BindingTime : uint8_t {
-  Const,   // literals and what folds from them: computed by the compiler
-  Param,   // depends on parameters: known when an instance is set up
-  Temp,    // also depends on temperature: known once per temperature
-  Bias     // depends on potentials, ddt or time: only known inside the iteration
+  Const,  // literals and what folds from them: computed by the compiler
+  Param,  // depends on parameters: known when an instance is set up
+  Temp,   // also depends on temperature: known once per temperature
+  Bias    // depends on potentials, ddt or time: only known inside the iteration
 };
 
 // What keeps `m` from being plain computation (runIfConvert's condition): the first construct
@@ -241,10 +243,10 @@ std::string amirKernelGap(const AmirModule& m);
 // Defines what AMIR means. Used for numeric tests, to check the autodiff pass against
 // finite differences, and as the oracle the C back end is compared with.
 struct EvalInput {
-  std::vector<double> netPotentials;   // indexed like AmirModule::nets
-  std::vector<double> params;          // empty = defaults
-  std::vector<double> ddt;             // value of each ddt state; empty = all zero (DC)
-  double temperature = 300.15;         // kelvin
+  std::vector<double> netPotentials;  // indexed like AmirModule::nets
+  std::vector<double> params;         // empty = defaults
+  std::vector<double> ddt;            // value of each ddt state; empty = all zero (DC)
+  double temperature = 300.15;        // kelvin
   double abstime = 0.0;
 };
 struct EvalOutput {
@@ -259,8 +261,8 @@ struct EvalOutput {
     bool reactive;
     double value;
   };
-  std::vector<double> values;          // per instruction
-  std::vector<uint8_t> executed;       // per instruction
+  std::vector<double> values;     // per instruction
+  std::vector<uint8_t> executed;  // per instruction
   std::vector<Contribution> contributions;
   std::vector<JacEntry> jacobian;
 };
@@ -269,6 +271,7 @@ void evaluate(const AmirModule& m, const EvalInput& in, EvalOutput& out);
 bool checkJacobian(const AmirModule& m, const EvalInput& in, double relTolerance, std::string& report);
 void dumpEval(const AmirModule& m, const EvalInput& in, const StringInterner& strings, std::string& out);
 // "a=1.5,b=0" -> potentials by net name; names that are parameters set parameters.
-std::expected<EvalInput, std::string> parseEvalPoint(const AmirModule& m, const StringInterner& strings, std::string_view text);
+std::expected<EvalInput, std::string> parseEvalPoint(const AmirModule& m, const StringInterner& strings,
+                                                     std::string_view text);
 
 }  // namespace vams

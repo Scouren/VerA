@@ -68,7 +68,8 @@ int run(const std::vector<std::string>& args, const fs::path& dir, const fs::pat
 std::string slurp(const fs::path& p) {
   std::ifstream in(p, std::ios::binary | std::ios::ate);
   std::string text;
-  if (const std::streamoff size = in ? std::streamoff(in.tellg()) : -1; size > 0) {   // in one read: run-time libraries are megabytes
+  if (const std::streamoff size = in ? std::streamoff(in.tellg()) : -1;
+      size > 0) {  // in one read: run-time libraries are megabytes
     text.resize(static_cast<size_t>(size));
     in.seekg(0).read(text.data(), size);
     text.resize(static_cast<size_t>(in.gcount()));
@@ -94,8 +95,10 @@ struct TempDir {
   std::string error;
   TempDir() {
     std::string pattern = (fs::temp_directory_path() / "vamsc-XXXXXX").string();
-    if (mkdtemp(pattern.data())) path = pattern;
-    else error = "cannot create a temporary directory in " + fs::temp_directory_path().string();
+    if (mkdtemp(pattern.data()))
+      path = pattern;
+    else
+      error = "cannot create a temporary directory in " + fs::temp_directory_path().string();
   }
   ~TempDir() {
     std::error_code ignored;
@@ -104,7 +107,9 @@ struct TempDir {
   TempDir(const TempDir&) = delete;
 };
 
-bool isBitcode(std::string_view object) { return object.starts_with("BC\xC0\xDE"); }
+bool isBitcode(std::string_view object) {
+  return object.starts_with("BC\xC0\xDE");
+}
 
 fs::path runtimeDir(const CodegenOptions& options) {
   std::string runtime = options.runtimeDir;
@@ -121,15 +126,18 @@ fs::path runtimeDir(const CodegenOptions& options) {
 // The bytes `ar rcsD` writes: a symbol table, then the objects as unit<k>.o. Empty if an
 // object is not what the table can be read from (then `ar` does it).
 std::string archiveOf(std::span<const std::string> objects) {
-  std::vector<std::pair<size_t, std::string_view>> symbols;   // object, global symbol it defines
+  std::vector<std::pair<size_t, std::string_view>> symbols;  // object, global symbol it defines
   for (size_t k = 0; k < objects.size(); ++k) {
     std::string_view o = objects[k];
     Elf64_Ehdr eh;
-    if (o.size() < sizeof eh || std::memcmp(o.data(), ELFMAG, SELFMAG) != 0 || o[EI_CLASS] != ELFCLASS64 || o[EI_DATA] != ELFDATA2LSB) return {};
+    if (o.size() < sizeof eh || std::memcmp(o.data(), ELFMAG, SELFMAG) != 0 || o[EI_CLASS] != ELFCLASS64 ||
+        o[EI_DATA] != ELFDATA2LSB)
+      return {};
     std::memcpy(&eh, o.data(), sizeof eh);
     auto section = [&](size_t i) {
       Elf64_Shdr sh{};
-      if (eh.e_shoff + (i + 1) * sizeof sh <= o.size()) std::memcpy(&sh, o.data() + eh.e_shoff + i * sizeof sh, sizeof sh);
+      if (eh.e_shoff + (i + 1) * sizeof sh <= o.size())
+        std::memcpy(&sh, o.data() + eh.e_shoff + i * sizeof sh, sizeof sh);
       return sh;
     };
     for (size_t i = 0; i < eh.e_shnum; ++i) {
@@ -137,7 +145,7 @@ std::string archiveOf(std::span<const std::string> objects) {
       if (sh.sh_type != SHT_SYMTAB) continue;
       Elf64_Shdr names = section(sh.sh_link);
       if (sh.sh_offset + sh.sh_size > o.size() || names.sh_offset + names.sh_size > o.size()) return {};
-      for (size_t s = sh.sh_info; s < sh.sh_size / sizeof(Elf64_Sym); ++s) {   // sh_info: the first global one
+      for (size_t s = sh.sh_info; s < sh.sh_size / sizeof(Elf64_Sym); ++s) {  // sh_info: the first global one
         Elf64_Sym sym;
         std::memcpy(&sym, o.data() + sh.sh_offset + s * sizeof sym, sizeof sym);
         if (sym.st_shndx == SHN_UNDEF || sym.st_name >= names.sh_size) continue;
@@ -145,7 +153,9 @@ std::string archiveOf(std::span<const std::string> objects) {
       }
     }
   }
-  auto header = [](const std::string& name, size_t size, const char* mode) { return std::format("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", name, 0, 0, 0, mode, size); };
+  auto header = [](const std::string& name, size_t size, const char* mode) {
+    return std::format("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", name, 0, 0, 0, mode, size);
+  };
   size_t table = 4 + 4 * symbols.size();
   for (auto& [k, s] : symbols) table += s.size() + 1;
   table += table % 2;
@@ -179,9 +189,9 @@ std::string archiveOf(std::span<const std::string> objects) {
 
 // ---- the link ------------------------------------------------------------------------------------
 struct LinkPlan {
-  std::vector<std::string> before;      // -shared
-  std::vector<std::string> libraries;   // run-time libraries, by file name
-  std::vector<std::string> after;       // system libraries and flags
+  std::vector<std::string> before;     // -shared
+  std::vector<std::string> libraries;  // run-time libraries, by file name
+  std::vector<std::string> after;      // system libraries and flags
 };
 
 // Writes `bytes` as the output file, as a linker does: a new file (the old one may be running).
@@ -203,20 +213,23 @@ std::expected<void, std::string> writeOutput(const std::string& output, std::str
 // What the link reads besides the objects and the run-time libraries: the driver, the
 // linkers, the C and C++ libraries (this process has the same ones loaded), the environment.
 std::string toolIdentity(const CodegenOptions& options, const std::string& lld) {
-  std::string s = "cc " + be::fileIdentity(findProgram(options.linker)) + "|ld " + be::fileIdentity(findProgram("ld")) + "|lld " + (lld.empty() ? std::string("-") : be::fileIdentity(lld));
+  std::string s = "cc " + be::fileIdentity(findProgram(options.linker)) + "|ld " + be::fileIdentity(findProgram("ld")) +
+                  "|lld " + (lld.empty() ? std::string("-") : be::fileIdentity(lld));
   std::vector<std::string> loaded;
   dl_iterate_phdr(
       [](dl_phdr_info* info, size_t, void* data) {
         std::string_view path = info->dlpi_name ? info->dlpi_name : "";
         std::string_view name = path.substr(path.rfind('/') + 1);
         for (std::string_view lib : {"libc.so", "libm.so", "libstdc++.so", "ld-linux"})
-          if (name.starts_with(lib)) static_cast<std::vector<std::string>*>(data)->push_back(be::fileIdentity(fs::path(path)));
+          if (name.starts_with(lib))
+            static_cast<std::vector<std::string>*>(data)->push_back(be::fileIdentity(fs::path(path)));
         return 0;
       },
       &loaded);
   std::sort(loaded.begin(), loaded.end());
   for (const std::string& l : loaded) s += "|" + l;
-  for (const char* name : {"LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "LD_RUN_PATH", "LDEMULATION", "SOURCE_DATE_EPOCH", "CCC_OVERRIDE_OPTIONS"})
+  for (const char* name : {"LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "LD_RUN_PATH", "LDEMULATION",
+                           "SOURCE_DATE_EPOCH", "CCC_OVERRIDE_OPTIONS"})
     if (const char* v = std::getenv(name)) s += std::format("|{}={}", name, v);
   return s;
 }
@@ -237,10 +250,13 @@ bool maskedTernlog(std::string_view elf) {
     Elf64_Shdr sh;
     if (eh.e_shoff + (i + 1) * sizeof sh > elf.size()) return false;
     std::memcpy(&sh, elf.data() + eh.e_shoff + i * sizeof sh, sizeof sh);
-    if (sh.sh_type != SHT_PROGBITS || !(sh.sh_flags & SHF_EXECINSTR) || sh.sh_offset + sh.sh_size > elf.size()) continue;
+    if (sh.sh_type != SHT_PROGBITS || !(sh.sh_flags & SHF_EXECINSTR) || sh.sh_offset + sh.sh_size > elf.size())
+      continue;
     const unsigned char* p = reinterpret_cast<const unsigned char*>(elf.data()) + sh.sh_offset;
-    for (uint64_t k = 0; k + 6 < sh.sh_size; ++k)   // EVEX.66.0F3A 25 with a mask register, merging
-      if (p[k] == 0x62 && (p[k + 1] & 0x0f) == 0x03 && (p[k + 2] & 0x07) == 0x05 && (p[k + 3] & 0x07) != 0 && !(p[k + 3] & 0x80) && p[k + 4] == 0x25) return true;
+    for (uint64_t k = 0; k + 6 < sh.sh_size; ++k)  // EVEX.66.0F3A 25 with a mask register, merging
+      if (p[k] == 0x62 && (p[k + 1] & 0x0f) == 0x03 && (p[k + 2] & 0x07) == 0x05 && (p[k + 3] & 0x07) != 0 &&
+          !(p[k + 3] & 0x80) && p[k + 4] == 0x25)
+        return true;
   }
   return false;
 }
@@ -253,18 +269,20 @@ void programCxx(LinkPlan& plan, const CodegenOptions& options) {
 #ifndef VAMS_SANITIZE_LINK
   ObjectCache* cache = options.services ? options.services->cache : nullptr;
   const std::string at = findProgram(options.linker);
-  const Hash256 key = Hasher().field("vamsc-libstdc++-1").field(at.empty() ? options.linker : be::fileIdentity(at)).finish();
+  const Hash256 key =
+      Hasher().field("vamsc-libstdc++-1").field(at.empty() ? options.linker : be::fileIdentity(at)).finish();
   std::vector<std::string> known;
   std::string archive;
   if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1) {
     archive = known[0];
-  } else if (TempDir dir; dir.error.empty() && run({options.linker, "-print-file-name=libstdc++.a"}, dir.path, dir.path / "log") == 0) {
+  } else if (TempDir dir; dir.error.empty() &&
+                          run({options.linker, "-print-file-name=libstdc++.a"}, dir.path, dir.path / "log") == 0) {
     archive = slurp(dir.path / "log");
     while (!archive.empty() && std::isspace(static_cast<unsigned char>(archive.back()))) archive.pop_back();
     if (cache) cache->put(ObjectCache::Kind::Probe, key, archive);
   }
   std::error_code ec;
-  if (archive.starts_with('/') && fs::exists(archive, ec)) {   // a driver without it prints the bare name
+  if (archive.starts_with('/') && fs::exists(archive, ec)) {  // a driver without it prints the bare name
     plan.after.insert(plan.after.end(), {archive, "-static-libgcc", "-Wl,--gc-sections"});
     return;
   }
@@ -274,14 +292,16 @@ void programCxx(LinkPlan& plan, const CodegenOptions& options) {
   plan.after.insert(plan.after.end(), {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"});
 }
 
-std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std::string> given, const std::string& output, const CodegenOptions& options, const TargetInfo& target) {
+std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std::string> given,
+                                      const std::string& output, const CodegenOptions& options,
+                                      const TargetInfo& target) {
   static BackendServices kNone;
   BackendServices& services = options.services ? *options.services : kNone;
   const unsigned jobs = services.threads ? services.threads->size() : 1;
   const fs::path runtime = runtimeDir(options);
   std::error_code ec;
   const std::string absolute = fs::absolute(output, ec).string();
-  std::string driver = options.linker;   // the link runs in its own directory
+  std::string driver = options.linker;  // the link runs in its own directory
   if (driver.find('/') != std::string::npos) driver = fs::absolute(driver, ec).string();
   const std::string lld = services.lld;
 
@@ -295,7 +315,9 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
     WorkQueue queue;
     for (size_t i = 0; i < compiled.size(); ++i)
       if (isBitcode(compiled[i]))
-        queue.add(compiled[i].size(), [&, i] { compiled[i] = be::compileThinBitcode(given[i], target, options.optLevel, services.cache, errors[i]); });
+        queue.add(compiled[i].size(), [&, i] {
+          compiled[i] = be::compileThinBitcode(given[i], target, options.optLevel, services.cache, errors[i]);
+        });
     queue.run(services.threads);
     for (const std::string& e : errors)
       if (!e.empty()) return std::unexpected(e);
@@ -312,7 +334,9 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
     for (const std::string& name : plan.libraries) {
       fs::path lib = runtime / name;
       if (fs::path thin = runtime / "lto" / name; lto && fs::exists(thin, ec)) lib = thin;
-      if (!fs::exists(lib, ec)) return std::unexpected("cannot find the runtime library `" + lib.string() + "` (set --runtime-dir or $VAMSC_RUNTIME_DIR)");
+      if (!fs::exists(lib, ec))
+        return std::unexpected("cannot find the runtime library `" + lib.string() +
+                               "` (set --runtime-dir or $VAMSC_RUNTIME_DIR)");
       libraries.push_back(lib);
     }
     return {};
@@ -325,13 +349,17 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
   std::vector<std::string> known;
   if (cache) {
     Hasher h;
-    h.field("vamsc-link-1").field(toolIdentity(options, lld)).field(lto ? std::format("thinlto O{}", options.optLevel) : "objects");
+    h.field("vamsc-link-1")
+        .field(toolIdentity(options, lld))
+        .field(lto ? std::format("thinlto O{}", options.optLevel) : "objects");
     for (const auto* list : {&plan.before, &plan.after})
       for (const std::string& a : *list) h.field(a.starts_with('/') ? be::fileIdentity(a) : a);
-    for (size_t i = 0; i < libraries.size(); ++i) h.field(plan.libraries[i]).field(be::hashOf(slurp(libraries[i])).view());
+    for (size_t i = 0; i < libraries.size(); ++i)
+      h.field(plan.libraries[i]).field(be::hashOf(slurp(libraries[i])).view());
     for (const std::string& o : objects) h.field(be::hashOf(o).view());
     key = h.finish();
-    if (cache->get(ObjectCache::Kind::Link, key, known) && known.size() == 1 && !cache->verifying()) return writeOutput(output, known[0], true);
+    if (cache->get(ObjectCache::Kind::Link, key, known) && known.size() == 1 && !cache->verifying())
+      return writeOutput(output, known[0], true);
   }
 
   TempDir dir;
@@ -340,19 +368,22 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
     std::vector<std::string> args{driver};
     args.insert(args.end(), plan.before.begin(), plan.before.end());
     args.insert(args.end(), {"-o", absolute});
-    if (withLld) {   // that one, whatever ld.lld the driver would find: LTO and maskedTernlog go by its version
+    if (withLld) {  // that one, whatever ld.lld the driver would find: LTO and maskedTernlog go by its version
       fs::create_symlink(fs::absolute(lld, ec), dir.path / "ld.lld", ec);
       args.insert(args.end(), {"-B./", "-fuse-ld=lld", std::format("-Wl,--threads={}", jobs)});
     }
     if (lto) {
-      args.insert(args.end(), {std::format("-Wl,--lto-O{}", std::min(options.optLevel, 3)), std::format("-Wl,--thinlto-jobs={}", jobs)});
-      if (cache) {   // lld keeps the machine code of every module, its own and the run-time library's
+      args.insert(args.end(), {std::format("-Wl,--lto-O{}", std::min(options.optLevel, 3)),
+                               std::format("-Wl,--thinlto-jobs={}", jobs)});
+      if (cache) {  // lld keeps the machine code of every module, its own and the run-time library's
         args.push_back("-Wl,--thinlto-cache-dir=" + cache->ltoDir().string());
-        args.push_back(std::format("-Wl,--thinlto-cache-policy=prune_after=336h:cache_size_bytes={}", std::max<uint64_t>(cache->limitBytes() / 4, 1)));
+        args.push_back(std::format("-Wl,--thinlto-cache-policy=prune_after=336h:cache_size_bytes={}",
+                                   std::max<uint64_t>(cache->limitBytes() / 4, 1)));
       }
     }
     for (size_t i = 0; i < objects.size(); ++i) {
-      std::string file = std::format("unit{}.o", i);   // a relative name: nothing of the temporary directory gets into the output
+      std::string file =
+          std::format("unit{}.o", i);  // a relative name: nothing of the temporary directory gets into the output
       std::ofstream out(dir.path / file, std::ios::binary);
       out.write(objects[i].data(), static_cast<std::streamsize>(objects[i].size()));
       out.close();
@@ -378,14 +409,15 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
   };
   std::string why;
   bool ok = attempt(!lld.empty(), why), fellBack = false;
-  if (ok && lto && target.avx512 && be::wrongMaskedMerge(lldMajor(lld, cache)) && maskedTernlog(slurp(output))) why = "the code of the link has a masked vpternlog", ok = false;
+  if (ok && lto && target.avx512 && be::wrongMaskedMerge(lldMajor(lld, cache)) && maskedTernlog(slurp(output)))
+    why = "the code of the link has a masked vpternlog", ok = false;
   if (!ok && lto) {
     if (auto done = withoutLto(); !done) return done;
     if (auto found = findLibraries(); !found) return found;
     fellBack = true;
     ok = attempt(!lld.empty(), why);
   }
-  if (!ok && !lld.empty()) {   // a driver that does not know -fuse-ld=lld
+  if (!ok && !lld.empty()) {  // a driver that does not know -fuse-ld=lld
     fellBack = true;
     ok = attempt(false, why);
   }
@@ -407,10 +439,11 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
     if (unsigned v = static_cast<unsigned>(std::strtoul(real.c_str() + at + 6, nullptr, 10))) return v;
   Hash256 key = Hasher().field("vamsc-lld-version-1").field(be::fileIdentity(path)).finish();
   std::vector<std::string> known;
-  if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1) return static_cast<unsigned>(std::strtoul(known[0].c_str(), nullptr, 10));
+  if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1)
+    return static_cast<unsigned>(std::strtoul(known[0].c_str(), nullptr, 10));
   TempDir dir;
   if (!dir.error.empty() || run({path, "--version"}, dir.path, dir.path / "log") != 0) return 0;
-  std::string text = slurp(dir.path / "log");   // LLD 18.1.3 (compatible with GNU linkers)
+  std::string text = slurp(dir.path / "log");  // LLD 18.1.3 (compatible with GNU linkers)
   size_t at = text.find("LLD ");
   unsigned v = at == std::string::npos ? 0 : static_cast<unsigned>(std::strtoul(text.c_str() + at + 4, nullptr, 10));
   if (cache && v != 0) cache->put(ObjectCache::Kind::Probe, key, std::to_string(v));
@@ -428,9 +461,11 @@ std::string findLld() {
     LLVMGetVersion(&major, &minor, &patch);
     const std::string number = std::to_string(major);
     if (Dl_info info{}; dladdr(reinterpret_cast<const void*>(&LLVMGetVersion), &info) && info.dli_fname) {
-      const fs::path lib = fs::path(info.dli_fname).parent_path();   // .../lib or .../lib/x86_64-linux-gnu
-      for (const fs::path& dir : {lib / "../bin", lib / ("../llvm-" + number + "/bin"), lib / ("llvm-" + number + "/bin")})
-        if (std::string at = findProgram((dir / "ld.lld").string()); !at.empty() && lldMajor(at, nullptr) == major) return at;
+      const fs::path lib = fs::path(info.dli_fname).parent_path();  // .../lib or .../lib/x86_64-linux-gnu
+      for (const fs::path& dir :
+           {lib / "../bin", lib / ("../llvm-" + number + "/bin"), lib / ("llvm-" + number + "/bin")})
+        if (std::string at = findProgram((dir / "ld.lld").string()); !at.empty() && lldMajor(at, nullptr) == major)
+          return at;
     }
     std::string own = findProgram("ld.lld-" + number);
     return own.empty() ? findProgram("ld.lld") : own;
@@ -445,7 +480,8 @@ void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices&
   services.lto = LtoMode::Off;
   if (options.lto == LtoMode::Off || options.optLevel < 2 || services.lld.empty()) return;
   if (emit != EmitKind::Executable && emit != EmitKind::SharedLib && emit != EmitKind::Osdi) return;
-  unsigned runtime = static_cast<unsigned>(std::strtoul(slurp(runtimeDir(options) / "lto" / "llvm-version").c_str(), nullptr, 10));
+  unsigned runtime =
+      static_cast<unsigned>(std::strtoul(slurp(runtimeDir(options) / "lto" / "llvm-version").c_str(), nullptr, 10));
   if (runtime == 0) return;
   unsigned ours = 0, minor = 0, patch = 0, lld = lldMajor(services.lld, services.cache);
   LLVMGetVersion(&ours, &minor, &patch);
@@ -470,15 +506,16 @@ std::string defaultOutputName(EmitKind kind, const std::string& firstInput) {
   return stem;
 }
 
-std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::string> objects, const std::string& output,
-                                            const CodegenOptions& options, const TargetInfo& target) {
+std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::string> objects,
+                                            const std::string& output, const CodegenOptions& options,
+                                            const TargetInfo& target) {
   if (kind == EmitKind::StaticLib) {
     if (options.archiver == "ar")
       if (std::string bytes = archiveOf(objects); !bytes.empty()) return writeOutput(output, bytes, false);
     TempDir dir;
     if (!dir.error.empty()) return std::unexpected(dir.error);
     std::error_code ec;
-    if (fs::is_regular_file(output, ec)) fs::remove(output, ec);   // `ar` would add to an existing archive
+    if (fs::is_regular_file(output, ec)) fs::remove(output, ec);  // `ar` would add to an existing archive
     std::string archiver = options.archiver;
     if (archiver.find('/') != std::string::npos) archiver = fs::absolute(archiver, ec).string();
     std::vector<std::string> args{archiver, "rcs", fs::absolute(output, ec).string()};
@@ -486,13 +523,14 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
       args.push_back(std::format("unit{}.o", i));
       std::ofstream out(dir.path / args.back(), std::ios::binary);
       out.write(objects[i].data(), static_cast<std::streamsize>(objects[i].size()));
-      out.close();   // a full disk shows here
+      out.close();  // a full disk shows here
       if (!out) return std::unexpected("cannot write " + (dir.path / args.back()).string());
     }
     int status = run(args, dir.path, dir.path / "link.log");
     if (status == 0) return {};
     if (status < 0) return std::unexpected("cannot run `" + args[0] + "` (needed to produce `" + output + "`)");
-    return std::unexpected(std::format("`{}` failed with status {}:\n{}", args[0], status, slurp(dir.path / "link.log")));
+    return std::unexpected(
+        std::format("`{}` failed with status {}:\n{}", args[0], status, slurp(dir.path / "link.log")));
   }
   LinkPlan plan;
   if (kind == EmitKind::SharedLib || kind == EmitKind::Osdi) plan.before.push_back("-shared");
@@ -502,18 +540,29 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
   // analog operators and system tasks call (runtime/vams_sim.h; C++, hence libstdc++);
   // only the members the kernels refer to are taken.
   if (kind == EmitKind::Osdi) plan.libraries.push_back("libvamsosdi.a");
-  if (kind == EmitKind::Executable) plan.libraries.insert(plan.libraries.end(), {"libvamsrt.a", "libvamstb.a"});   // the testbench runner (runtime/vams_tb.cpp) is taken only by a program that embeds a testbench
+  if (kind == EmitKind::Executable)
+    plan.libraries.insert(
+        plan.libraries.end(),
+        {"libvamsrt.a",
+         "libvamstb.a"});  // the testbench runner (runtime/vams_tb.cpp) is taken only by a program that embeds a testbench
   // The device contract (runtime/vams_device.c): every descriptor points at its functions.
   plan.libraries.push_back("libvamsdev.a");
-  if (kind == EmitKind::Osdi) plan.before.push_back("-Wl,--exclude-libs,libvamssim.a:libvamsdev.a");   // the run-time libraries stay hidden: OSDI's symbols only
+  if (kind == EmitKind::Osdi)
+    plan.before.push_back(
+        "-Wl,--exclude-libs,libvamssim.a:libvamsdev.a");  // the run-time libraries stay hidden: OSDI's symbols only
   // The run time of compiled digital Verilog: the digital half of a mixed-signal testbench.
   if (kind != EmitKind::Osdi) plan.libraries.push_back("libvamsdig.a");
   plan.libraries.push_back("libvamssim.a");
-  if (kind == EmitKind::Executable) programCxx(plan, options);
-  else plan.after = {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
-  if (kind == EmitKind::Executable) plan.after.insert(plan.after.end(), {"-Wl,--push-state,--as-needed", "-ldl", "-Wl,--pop-state"});   // --device=lib|osdi: dlopen
+  if (kind == EmitKind::Executable)
+    programCxx(plan, options);
+  else
+    plan.after = {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
+  if (kind == EmitKind::Executable)
+    plan.after.insert(plan.after.end(),
+                      {"-Wl,--push-state,--as-needed", "-ldl", "-Wl,--pop-state"});  // --device=lib|osdi: dlopen
 #ifdef VAMS_SANITIZE_LINK
-  plan.after.push_back("-fsanitize=address,undefined");   // the runtime's C++ was built with them (./check.sh --sanitize)
+  plan.after.push_back(
+      "-fsanitize=address,undefined");  // the runtime's C++ was built with them (./check.sh --sanitize)
 #endif
   plan.after.push_back("-lm");
   return link(plan, objects, output, options, target);
@@ -522,8 +571,8 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
 namespace be {
 // A compiled digital design: its objects, the run time of compiled digital Verilog
 // (libvamsdig.a, which provides `vams_dig_main`; an object has `main`), vamssim, C++.
-std::expected<void, std::string> linkDigitalProgram(std::span<const std::string> objects, const std::string& output, const CodegenOptions& options,
-                                                    const TargetInfo& target, bool vpi) {
+std::expected<void, std::string> linkDigitalProgram(std::span<const std::string> objects, const std::string& output,
+                                                    const CodegenOptions& options, const TargetInfo& target, bool vpi) {
   LinkPlan plan;
   plan.libraries = {"libvamsdig.a", "libvamssim.a"};
   if (vpi) plan.libraries.insert(plan.libraries.begin(), "libvamsvpi.a");
@@ -531,7 +580,8 @@ std::expected<void, std::string> linkDigitalProgram(std::span<const std::string>
   if (vpi) plan.after.insert(plan.after.end(), {"-Wl,--export-dynamic-symbol=vpi_*", "-ldl"});
   plan.after.push_back("-lm");
 #ifdef VAMS_SANITIZE_LINK
-  plan.after.push_back("-fsanitize=address,undefined");   // the runtime's C++ was built with them (./check.sh --sanitize)
+  plan.after.push_back(
+      "-fsanitize=address,undefined");  // the runtime's C++ was built with them (./check.sh --sanitize)
 #endif
   return link(plan, objects, output, options, target);
 }

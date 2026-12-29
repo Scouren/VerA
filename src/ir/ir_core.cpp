@@ -19,7 +19,8 @@ Builder::Builder(Body& body, const Dialect& dialect, bool cse, size_t expected)
 // The dominators' table goes from builder to builder: thousands of small modules make one allocation.
 static thread_local std::vector<uint32_t> spareAbove, spareBlockAt;
 Builder::~Builder() {
-  if (above_.capacity() > spareAbove.capacity() && above_.capacity() <= 1u << 16) spareAbove = std::move(above_), spareBlockAt = std::move(blockAt_);
+  if (above_.capacity() > spareAbove.capacity() && above_.capacity() <= 1u << 16)
+    spareAbove = std::move(above_), spareBlockAt = std::move(blockAt_);
 }
 
 uint32_t Builder::startBlock(uint32_t pred0, uint32_t pred1) {
@@ -40,7 +41,7 @@ uint32_t Builder::startBlock(uint32_t pred0, uint32_t pred1) {
     for (uint32_t p = pred1; up != p;) {
       uint32_t& later = up > p ? up : p;
       const uint32_t above = above_[later] & ~kDominates;
-      if (above == later) {   // not reached from the entry
+      if (above == later) {  // not reached from the entry
         up = block;
         break;
       }
@@ -65,7 +66,7 @@ uint32_t Builder::startBlock(uint32_t pred0, uint32_t pred1) {
 }
 
 bool Builder::dominated(uint32_t id) const {
-  size_t at = blockAt_[id / kStride];   // an instruction's block in constant time: at most kStride blocks on from here
+  size_t at = blockAt_[id / kStride];  // an instruction's block in constant time: at most kStride blocks on from here
   while (body_.blocks[at + 1].first <= id) ++at;
   return (above_[at] & kDominates) != 0;
 }
@@ -91,7 +92,7 @@ Dominators::Dominators(const Body& body, bool reverse) {
   const uint32_t nb = static_cast<uint32_t>(body.blocks.size()), n = nb + reverse, root = reverse ? nb : 0;
   // The blocks an edge of the walk leads to from v (`forward`), or comes from.
   auto each = [&](uint32_t v, bool forward, auto&& f) {
-    if (v == nb) {   // the virtual exit
+    if (v == nb) {  // the virtual exit
       for (uint32_t k = 0, s[2]; forward && k < nb; ++k)
         if (successors(body, k, s) == 0) f(k);
       return;
@@ -115,14 +116,16 @@ Dominators::Dominators(const Body& body, bool reverse) {
     const uint32_t v = stack.back();
     if (in[v] == kNone32) {
       in[v] = 0;
-      each(v, true, [&](uint32_t w) { if (in[w] == kNone32) stack.push_back(w); });
+      each(v, true, [&](uint32_t w) {
+        if (in[w] == kNone32) stack.push_back(w);
+      });
       continue;
     }
     stack.pop_back();
     if (number[v] == kNone32) number[v] = static_cast<uint32_t>(order.size()), order.push_back(v);
   }
   idom[root] = root;
-  const size_t last = order.size() - 1;   // the root
+  const size_t last = order.size() - 1;  // the root
   for (bool changed = true; changed;) {
     changed = false;
     for (size_t k = last; k-- > 0;) {
@@ -139,8 +142,8 @@ Dominators::Dominators(const Body& body, bool reverse) {
       if (idom[v] != d) idom[v] = d, changed = true;
     }
   }
-  for (size_t k = 0; k < last; ++k) out[idom[order[k]]] += out[order[k]];   // the size of the subtree
-  std::vector<uint32_t>& next = number;                                      // the first number of the next child
+  for (size_t k = 0; k < last; ++k) out[idom[order[k]]] += out[order[k]];  // the size of the subtree
+  std::vector<uint32_t>& next = number;                                    // the first number of the next child
   next[root] = 1;
   for (size_t k = last; k-- > 0;) {
     const uint32_t v = order[k];
@@ -151,15 +154,20 @@ Dominators::Dominators(const Body& body, bool reverse) {
 
 // ---- verifier -----------------------------------------------------------------------------
 std::expected<void, std::string> verify(const Body& body, const Dialect& d, const DialectHooks& hooks) {
-  auto fail = [&](uint32_t inst, const std::string& what) { return std::unexpected(std::string(d.name) + ": %" + std::to_string(inst) + ": " + what); };
-  auto failBody = [&](const std::string& what) { return std::unexpected(std::string(d.name) + ": " + what); };
+  auto fail = [&](uint32_t inst, const std::string& what) {
+    return std::unexpected(std::string(d.name) + ": %" + std::to_string(inst) + ": " + what);
+  };
+  auto failBody = [&](const std::string& what) {
+    return std::unexpected(std::string(d.name) + ": " + what);
+  };
   if (body.blocks.empty()) return failBody("no entry block");
   if (body.origin.size() != body.insts.size()) return failBody("origin table out of sync");
   std::vector<uint32_t> blockOf(body.insts.size(), kNone32);
   uint32_t expectFirst = 0;
   for (uint32_t b = 0; b < body.blocks.size(); ++b) {
     const Block& blk = body.blocks[b];
-    if (blk.first != expectFirst || blk.count == 0) return failBody("block b" + std::to_string(b) + " is empty or not contiguous");
+    if (blk.first != expectFirst || blk.count == 0)
+      return failBody("block b" + std::to_string(b) + " is empty or not contiguous");
     expectFirst += blk.count;
     bool inPhis = true;
     for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
@@ -167,7 +175,8 @@ std::expected<void, std::string> verify(const Body& body, const Dialect& d, cons
       if (inst.op >= d.numOps) return fail(i, "unknown op");
       blockOf[i] = b;
       bool term = (d.info(inst.op).flags & Term) != 0;
-      if (term != (i == blk.first + blk.count - 1)) return fail(i, term ? "terminator in the middle of a block" : "block does not end in a terminator");
+      if (term != (i == blk.first + blk.count - 1))
+        return fail(i, term ? "terminator in the middle of a block" : "block does not end in a terminator");
       if (inst.op == kOpPhi) {
         if (!inPhis) return fail(i, "phi after a non-phi instruction");
         if (blk.pred[0] == kNone32 || blk.pred[1] == kNone32) return fail(i, "phi in a block without two predecessors");
@@ -176,7 +185,8 @@ std::expected<void, std::string> verify(const Body& body, const Dialect& d, cons
       }
     }
     for (uint32_t p : blk.pred)
-      if (p != kNone32 && p >= body.blocks.size()) return failBody("block b" + std::to_string(b) + " has an out-of-range predecessor");
+      if (p != kNone32 && p >= body.blocks.size())
+        return failBody("block b" + std::to_string(b) + " has an out-of-range predecessor");
   }
   if (expectFirst != body.insts.size()) return failBody("instructions outside any block");
   const Dominators dom(body);
@@ -188,8 +198,7 @@ std::expected<void, std::string> verify(const Body& body, const Dialect& d, cons
       Operand kind = slot == 0 ? oi.a : slot == 1 ? oi.b : oi.c;
       uint32_t v = slot == 0 ? inst.a : slot == 1 ? inst.b : inst.c;
       switch (kind) {
-        case Operand::X:
-          break;
+        case Operand::X: break;
         case Operand::O:
           if (v == kNone32) break;
           [[fallthrough]];
@@ -205,10 +214,12 @@ std::expected<void, std::string> verify(const Body& body, const Dialect& d, cons
         }
         case Operand::L:
           if (v >= body.blocks.size()) return fail(i, "branch target out of range");
-          if (body.blocks[v].pred[0] != b && body.blocks[v].pred[1] != b) return fail(i, "branch target b" + std::to_string(v) + " does not list this block as a predecessor");
+          if (body.blocks[v].pred[0] != b && body.blocks[v].pred[1] != b)
+            return fail(i, "branch target b" + std::to_string(v) + " does not list this block as a predecessor");
           break;
         case Operand::R:
-          if (v >= body.insts.size() || !(d.info(body.insts[v].op).flags & Effect)) return fail(i, "instruction reference is not an effect");
+          if (v >= body.insts.size() || !(d.info(body.insts[v].op).flags & Effect))
+            return fail(i, "instruction reference is not an effect");
           break;
         default: {
           uint32_t limit = hooks.limit ? hooks.limit(kind) : kNone32;
@@ -245,11 +256,16 @@ void print(const Body& body, const Dialect& d, const DialectHooks& hooks, int in
         if (kind == Operand::X || ((kind == Operand::O || kind == Operand::U) && v == kNone32)) continue;
         out += first ? " " : ", ";
         first = false;
-        if (kind == Operand::V || kind == Operand::O) out += "%" + std::to_string(v);
-        else if (kind == Operand::L) out += "b" + std::to_string(v);
-        else if (kind == Operand::R) out += "@" + std::to_string(v);
-        else if (hooks.print) hooks.print(kind, v, inst, out);
-        else out += std::to_string(v);
+        if (kind == Operand::V || kind == Operand::O)
+          out += "%" + std::to_string(v);
+        else if (kind == Operand::L)
+          out += "b" + std::to_string(v);
+        else if (kind == Operand::R)
+          out += "@" + std::to_string(v);
+        else if (hooks.print)
+          hooks.print(kind, v, inst, out);
+        else
+          out += std::to_string(v);
       }
       out += "\n";
     }
@@ -277,8 +293,10 @@ void markLive(const Body& body, const uint8_t* traits, uint32_t* remap) {
     for (uint32_t i = n; i-- > 0;) {
       const Inst& inst = insts[i];
       const uint32_t t = traits[inst.op], live = remap[i];
-      const uint32_t a = (t & kRefA) ? std::min(inst.a, n) : n, b = (t & kRefB) ? std::min(inst.b, n) : n, c = (t & kRefC) ? std::min(inst.c, n) : n;
-      forward |= (live != 0) & (((a > i) & (a != n) & (remap[a] == 0)) | ((b > i) & (b != n) & (remap[b] == 0)) | ((c > i) & (c != n) & (remap[c] == 0)));
+      const uint32_t a = (t & kRefA) ? std::min(inst.a, n) : n, b = (t & kRefB) ? std::min(inst.b, n) : n,
+                     c = (t & kRefC) ? std::min(inst.c, n) : n;
+      forward |= (live != 0) & (((a > i) & (a != n) & (remap[a] == 0)) | ((b > i) & (b != n) & (remap[b] == 0)) |
+                                ((c > i) & (c != n) & (remap[c] == 0)));
       remap[a] |= live;
       remap[b] |= live;
       remap[c] |= live;
@@ -288,7 +306,8 @@ void markLive(const Body& body, const uint8_t* traits, uint32_t* remap) {
 // Copies the live instructions of [first, first + count) to `insts` / `origin` from `at`
 // on and turns remap[i] into the new index (kNone32 for a dead one). An instruction is
 // always written; only a live one advances the output.
-uint32_t compact(const Inst* from, const uint32_t* fromOrigin, uint32_t first, uint32_t count, uint32_t* remap, Inst* insts, uint32_t* origin, uint32_t at) {
+uint32_t compact(const Inst* from, const uint32_t* fromOrigin, uint32_t first, uint32_t count, uint32_t* remap,
+                 Inst* insts, uint32_t* origin, uint32_t at) {
   for (uint32_t i = first; i < first + count; ++i) {
     const uint32_t live = remap[i];
     insts[at] = from[i];
@@ -309,7 +328,7 @@ void renumber(Inst* insts, uint32_t count, const uint8_t* traits, const uint32_t
   }
 }
 uint32_t* liveScratch(size_t n) {
-  static thread_local std::vector<uint32_t> remap;   // dce runs once per module
+  static thread_local std::vector<uint32_t> remap;  // dce runs once per module
   if (remap.size() < n + 1) remap.resize(n + 1);
   remap[n] = 0;
   return remap.data();
@@ -324,13 +343,14 @@ uint32_t removeDeadCode(const Body& body, const Dialect& d, Body& out) {
   for (uint32_t i = 0; i < n; ++i) live += remap[i];
   out.insts.clear();
   out.origin.clear();
-  out.insts.resize(live + 1);   // one more: the slot a dead instruction at the end is written to
+  out.insts.resize(live + 1);  // one more: the slot a dead instruction at the end is written to
   out.origin.resize(live + 1);
   out.blocks = body.blocks;
   uint32_t at = 0;
   for (Block& blk : out.blocks) {
     uint32_t first = at;
-    at = compact(body.insts.data(), body.origin.data(), blk.first, blk.count, remap, out.insts.data(), out.origin.data(), at);
+    at = compact(body.insts.data(), body.origin.data(), blk.first, blk.count, remap, out.insts.data(),
+                 out.origin.data(), at);
     blk.first = first;
     blk.count = at - first;
   }
@@ -356,7 +376,8 @@ uint32_t removeDeadCode(Body& body, const Dialect& d) {
   uint32_t at = 0;
   for (Block& blk : body.blocks) {
     uint32_t first = at;
-    at = compact(body.insts.data(), body.origin.data(), blk.first, blk.count, remap, body.insts.data(), body.origin.data(), at);
+    at = compact(body.insts.data(), body.origin.data(), blk.first, blk.count, remap, body.insts.data(),
+                 body.origin.data(), at);
     blk.first = first;
     blk.count = at - first;
   }

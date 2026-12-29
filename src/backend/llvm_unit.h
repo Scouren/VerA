@@ -19,11 +19,11 @@
 #include "vams/ir/noise.h"
 #include "vams/sema/builtins.h"
 
-struct vams_dev_layout;   // runtime/vams_device.h
+struct vams_dev_layout;  // runtime/vams_device.h
 
 namespace vams::be {
 
-void initLlvm();   // initialises the host's LLVM target once (llvm_codegen.cpp)
+void initLlvm();  // initialises the host's LLVM target once (llvm_codegen.cpp)
 // LLVM's remarks and warnings (a loop the vectoriser was asked to vectorise and could not,
 // cfg_kernel.cpp emitVectorLaneLoop) are not the user's business; errors are printed as LLVM
 // prints them.
@@ -49,30 +49,34 @@ struct Unit;
 // The math functions of generated code (gm_ir.cpp): vamsc's own library as LLVM IR in the
 // module that uses it, the same bits as src/gm gives the interpreter, at 1, 2, 4 or 8 lanes.
 // Names as in vams_gm.h without the prefix ("exp", "log", "fmod", ...).
-std::string_view mathName(Builtin b);   // empty: not a library function (a single instruction, or no function of reals)
+std::string_view mathName(Builtin b);  // empty: not a library function (a single instruction, or no function of reals)
 LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes);
 // log of a number known to be positive and not subnormal, for lanes: without what the others need. Targets with fma only.
 inline constexpr std::string_view kLogPositive = "log_positive";
-LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c);   // one lane, a call that keeps the vector registers, or null
-std::string_view mathCallee(std::string_view symbol);   // the function a one-lane callee is ("exp"), or empty
-LLVMValueRef callMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c, unsigned lanes);   // c: null for one argument
-void limitMathInlining(Unit& x);   // before the passes
+LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a,
+                      LLVMValueRef c);                 // one lane, a call that keeps the vector registers, or null
+std::string_view mathCallee(std::string_view symbol);  // the function a one-lane callee is ("exp"), or empty
+LLVMValueRef callMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c,
+                      unsigned lanes);  // c: null for one argument
+void limitMathInlining(Unit& x);        // before the passes
 // sqrt and abs are single instructions at any width: LLVM's intrinsic, else null.
 const char* mathIntrinsic(Builtin b);
 
 // ---- one LLVM module ------------------------------------------------------------------------
 struct Unit {
-  std::string tag = "unit";                  // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
-  std::unordered_set<LLVMValueRef> parts;    // the functions cut out of large ones (llvm_split.cpp)
-  uint32_t terminals = kNone32;   // of the module being emitted, for an OSDI library (cfg_kernel.cpp directBranches); kNone32: not said
-  bool largeBody = false;   // a kernel is compiled `optnone` (cfg_kernel.cpp): the unit's machine code at -O0 too
+  std::string tag = "unit";                // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
+  std::unordered_set<LLVMValueRef> parts;  // the functions cut out of large ones (llvm_split.cpp)
+  uint32_t terminals =
+      kNone32;  // of the module being emitted, for an OSDI library (cfg_kernel.cpp directBranches); kNone32: not said
+  bool largeBody = false;  // a kernel is compiled `optnone` (cfg_kernel.cpp): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
   LLVMContextRef c = LLVMContextCreate();
   LLVMModuleRef mod = LLVMModuleCreateWithNameInContext("vamsc", c);
   LLVMBuilderRef b = LLVMCreateBuilderInContext(c);
-  LLVMTypeRef f64 = LLVMDoubleTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c), i32 = LLVMInt32TypeInContext(c),
-              i64 = LLVMInt64TypeInContext(c), ptr = LLVMPointerTypeInContext(c, 0), voidTy = LLVMVoidTypeInContext(c);
+  LLVMTypeRef f64 = LLVMDoubleTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c),
+              i32 = LLVMInt32TypeInContext(c), i64 = LLVMInt64TypeInContext(c), ptr = LLVMPointerTypeInContext(c, 0),
+              voidTy = LLVMVoidTypeInContext(c);
 
   Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) {
     LLVMSetTarget(mod, t.triple.c_str());
@@ -109,16 +113,20 @@ struct Unit {
     return LLVMBuildShuffleVector(b, v, LLVMGetPoison(vec(lanes)), LLVMConstNull(LLVMVectorType(i32, lanes)), "");
   }
   void attr(LLVMValueRef fn, unsigned index, std::string_view name, uint64_t value = 0) const {
-    LLVMAddAttributeAtIndex(fn, index, LLVMCreateEnumAttribute(c, LLVMGetEnumAttributeKindForName(name.data(), name.size()), value));
+    LLVMAddAttributeAtIndex(
+        fn, index, LLVMCreateEnumAttribute(c, LLVMGetEnumAttributeKindForName(name.data(), name.size()), value));
   }
   void attr(LLVMValueRef fn, std::string_view key, std::string_view value) const {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-                            LLVMCreateStringAttribute(c, key.data(), static_cast<unsigned>(key.size()), value.data(), static_cast<unsigned>(value.size())));
+                            LLVMCreateStringAttribute(c, key.data(), static_cast<unsigned>(key.size()), value.data(),
+                                                      static_cast<unsigned>(value.size())));
   }
   // The value of a Math built-in on `lanes` lanes.
   LLVMValueRef callMath(Builtin bi, LLVMValueRef a, LLVMValueRef c, unsigned lanes) {
-    if (bi == Builtin::Min || bi == Builtin::Max)   // x < y ? x : y, the interpreter's definition; one min/max instruction
-      return LLVMBuildSelect(b, fp(LLVMBuildFCmp(b, bi == Builtin::Min ? LLVMRealOLT : LLVMRealOGT, a, c, "")), a, c, "");
+    if (bi == Builtin::Min ||
+        bi == Builtin::Max)  // x < y ? x : y, the interpreter's definition; one min/max instruction
+      return LLVMBuildSelect(b, fp(LLVMBuildFCmp(b, bi == Builtin::Min ? LLVMRealOLT : LLVMRealOGT, a, c, "")), a, c,
+                             "");
     if (const char* name = mathIntrinsic(bi)) {
       LLVMTypeRef ty = vec(lanes);
       LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
@@ -143,15 +151,20 @@ struct Unit {
   }
   // Which way a branch is expected to go.
   void weigh(LLVMValueRef br, bool yes, uint32_t odds = 2000) const {
-    std::array<LLVMMetadataRef, 3> w{LLVMMDStringInContext2(c, "branch_weights", 14), LLVMValueAsMetadata(ci32(yes ? odds : 1)), LLVMValueAsMetadata(ci32(yes ? 1 : odds))};
-    LLVMSetMetadata(br, LLVMGetMDKindIDInContext(c, "prof", 4), LLVMMetadataAsValue(c, LLVMMDNodeInContext2(c, w.data(), w.size())));
+    std::array<LLVMMetadataRef, 3> w{LLVMMDStringInContext2(c, "branch_weights", 14),
+                                     LLVMValueAsMetadata(ci32(yes ? odds : 1)),
+                                     LLVMValueAsMetadata(ci32(yes ? 1 : odds))};
+    LLVMSetMetadata(br, LLVMGetMDKindIDInContext(c, "prof", 4),
+                    LLVMMetadataAsValue(c, LLVMMDNodeInContext2(c, w.data(), w.size())));
   }
   // The same address, in a register, from where LLVM does not know it.
   LLVMValueRef opaque(LLVMBuilderRef at, LLVMValueRef pointer) const {
-    constexpr std::string_view constraints = "=r,0,~{dirflag},~{fpsr},~{flags}";   // x86 names what every asm changes
+    constexpr std::string_view constraints = "=r,0,~{dirflag},~{fpsr},~{flags}";  // x86 names what every asm changes
     const std::string_view kept = target.triple.starts_with("x86_64") ? constraints : constraints.substr(0, 4);
     LLVMTypeRef arg = ptr, ty = LLVMFunctionType(ptr, &arg, 1, 0);
-    return LLVMBuildCall2(at, ty, LLVMGetInlineAsm(ty, "", 0, kept.data(), kept.size(), 0, 0, LLVMInlineAsmDialectATT, 0), &pointer, 1, "");
+    return LLVMBuildCall2(at, ty,
+                          LLVMGetInlineAsm(ty, "", 0, kept.data(), kept.size(), 0, 0, LLVMInlineAsmDialectATT, 0),
+                          &pointer, 1, "");
   }
   // A table without addresses, laid out as the C structure that reads it (runtime/*.h): one constant of bytes. With an
   // LLVM constant per element LLVM takes twice as long over a design's tables; words of 64 bits are no better than bytes.
@@ -159,7 +172,9 @@ struct Unit {
   LLVMValueRef table(const std::vector<T>& v, const char* name, unsigned align = 64) const {
     static_assert(std::is_trivially_copyable_v<T>);
     if (v.empty()) return LLVMConstNull(ptr);
-    LLVMValueRef g = privateConstant(LLVMConstStringInContext(c, reinterpret_cast<const char*>(v.data()), static_cast<unsigned>(v.size() * sizeof(T)), 1), name);
+    LLVMValueRef g = privateConstant(LLVMConstStringInContext(c, reinterpret_cast<const char*>(v.data()),
+                                                              static_cast<unsigned>(v.size() * sizeof(T)), 1),
+                                     name);
     LLVMSetAlignment(g, align);
     return g;
   }
@@ -172,18 +187,20 @@ struct Unit {
 class Texts {
  public:
   explicit Texts(Unit& unit) : x_(unit) {}
-  uint32_t put(std::string_view s) {   // where it will stand; before the first at()
+  uint32_t put(std::string_view s) {  // where it will stand; before the first at()
     const uint32_t at = static_cast<uint32_t>(bytes_.size());
     bytes_.append(s).push_back('\0');
     return at;
   }
-  LLVMValueRef at(uint32_t text) {   // kNone32: null
+  LLVMValueRef at(uint32_t text) {  // kNone32: null
     if (text == kNone32) return LLVMConstNull(x_.ptr);
-    if (!all_) all_ = x_.privateConstant(LLVMConstStringInContext(x_.c, bytes_.data(), static_cast<unsigned>(bytes_.size()), 1), ".names");
+    if (!all_)
+      all_ = x_.privateConstant(LLVMConstStringInContext(x_.c, bytes_.data(), static_cast<unsigned>(bytes_.size()), 1),
+                                ".names");
     LLVMValueRef offset = x_.ci64(text);
     return LLVMConstInBoundsGEP2(x_.i8, all_, &offset, 1);
   }
-  LLVMValueRef addresses(const std::vector<uint32_t>& texts, const char* name) {   // char* []
+  LLVMValueRef addresses(const std::vector<uint32_t>& texts, const char* name) {  // char* []
     std::vector<LLVMValueRef> e;
     for (uint32_t t : texts) e.push_back(at(t));
     return e.empty() ? LLVMConstNull(x_.ptr) : x_.privateConstant(LLVMConstArray2(x_.ptr, e.data(), e.size()), name);
@@ -196,9 +213,12 @@ class Texts {
 };
 
 // The digital part of a module whose descriptor is made with its analog one.
-inline std::string digitalPartSymbol(const std::string& model) { return "vams_digital_" + model; }
+inline std::string digitalPartSymbol(const std::string& model) {
+  return "vams_digital_" + model;
+}
 // vams_model_<name> with only `digital` (ABI 6) set (llvm_codegen.cpp).
-LLVMValueRef emitDigitalDescriptor(Unit& x, const std::string& name, const StringInterner& strings, LLVMValueRef digital);
+LLVMValueRef emitDigitalDescriptor(Unit& x, const std::string& name, const StringInterner& strings,
+                                   LLVMValueRef digital);
 
 // Verification, the cut and the partition into modules (llvm_compile.cpp): the objects'
 // tasks, or the objects themselves when the cache has them all.
@@ -206,7 +226,8 @@ ObjectCode finish(Unit& x, IrDump dump, bool wantObject);
 // A module in place through `default<O{optLevel}>` to an object, nothing cached (tests).
 std::string compileModuleObject(LLVMModuleRef mod, const TargetInfo& target, int optLevel, std::string& error);
 // A module's ThinLTO bitcode to an object, for a link without LTO.
-std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache, std::string& error);
+std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache,
+                               std::string& error);
 
 size_t instructionCount(LLVMValueRef function);
 // A function with this attribute is never cut into parts (splitLargeFunctions).
@@ -230,14 +251,14 @@ inline constexpr size_t kSlowCycleLimit = 40000;
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own: x.parts). Returns the
 // parts made.
-inline constexpr size_t kSplitLimit = 8000;   // instructions of a function that is not cut
+inline constexpr size_t kSplitLimit = 8000;  // instructions of a function that is not cut
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td);
 // llvm_partition.cpp: the unit as modules, each as bitcode. Image 0 is what stays in the
 // unit's own module. The count and the contents depend on the unit only (never on -j).
 // The measurements behind the numbers (LLVM instructions of a unit) are in docs/notes/objcache.md.
-inline constexpr size_t kModuleTarget = 5000;   // a module of code
-inline constexpr size_t kWholeUnit = 8000;      // a smaller unit: all its code in one module
-inline constexpr size_t kDataApart = 1500;      // a smaller unit: one module, tables and code
+inline constexpr size_t kModuleTarget = 5000;  // a module of code
+inline constexpr size_t kWholeUnit = 8000;     // a smaller unit: all its code in one module
+inline constexpr size_t kDataApart = 1500;     // a smaller unit: one module, tables and code
 // A kernel this long is machine code before the link, in an order of its own (order.cpp), whatever it calls: that the
 // link inlines a few calls of the run-time library into it changed BSIM3 and BSIM4 by less than 1 %.
 inline constexpr size_t kCompactKernel = 4000;
@@ -264,13 +285,13 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 // implicit unknown per ddt state (cfg_kernel.cpp).
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
-  std::vector<uint32_t> implicitNode;         // per implicit unknown: the AST node of its ddt
-  uint32_t cache = 0;                         // numbers the set-up computes (vams_model.num_cache)
-  uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
-  bool oneByOne = false;                      // the batch kernel takes one instance at a time (unless wfv.cpp made vectors of it)
-  std::vector<std::string> names;             // per node
-  std::vector<uint8_t> resist, react;         // per node: does a current / a charge reach its row
-  std::vector<NodeEntry> entries;       // sorted by (row, col)
+  std::vector<uint32_t> implicitNode;  // per implicit unknown: the AST node of its ddt
+  uint32_t cache = 0;                  // numbers the set-up computes (vams_model.num_cache)
+  uint32_t state = 0;                  // doubles of instance state the node kernels read (prev) and write (next)
+  bool oneByOne = false;           // the batch kernel takes one instance at a time (unless wfv.cpp made vectors of it)
+  std::vector<std::string> names;  // per node
+  std::vector<uint8_t> resist, react;  // per node: does a current / a charge reach its row
+  std::vector<NodeEntry> entries;      // sorted by (row, col)
   uint32_t resistEntries = 0, reactEntries = 0;
   // OSDI, a compact model: the entries that are not 0 for the default card come first, `dense` of them, sorted as all
   // are; then the others, sorted too. Bit `narrowBit` of the set-up cache says that the card makes every one of those 0
@@ -283,20 +304,20 @@ struct NodeTable {
   // The device contract's tables (runtime/vams_model.h, ABI 5).
   struct Limit {
     std::string function;
-    uint32_t kind = 255, nargs = 0;   // vams_lim_kind
+    uint32_t kind = 255, nargs = 0;  // vams_lim_kind
   };
-  struct Source {                     // a noise or AC source: a call and the branch it reaches
-    std::string name;                 // noise: the label; AC: the analysis name
-    uint32_t pos = kNone32, neg = kNone32;   // nodes; kNone32 = ground
-    uint32_t kind = 0, site = 0;      // VAMS_NOISE_*; which call (its index among the calls of its kind)
+  struct Source {                           // a noise or AC source: a call and the branch it reaches
+    std::string name;                       // noise: the label; AC: the analysis name
+    uint32_t pos = kNone32, neg = kNone32;  // nodes; kNone32 = ground
+    uint32_t kind = 0, site = 0;            // VAMS_NOISE_*; which call (its index among the calls of its kind)
   };
   struct Collapsible {
     uint32_t node = 0, into = kNone32, flow = 0;
-    bool direct = false;   // the flow needs no unknown (cfg_kernel.cpp directBranches): VAMS_COLLAPSE_FLOW
+    bool direct = false;  // the flow needs no unknown (cfg_kernel.cpp directBranches): VAMS_COLLAPSE_FLOW
   };
   std::vector<Limit> limits;
   std::vector<Source> noise, ac;
-  struct NoiseTerm {   // what a contribution adds to the coefficient of a source of `noise`: its slope by the call
+  struct NoiseTerm {  // what a contribution adds to the coefficient of a source of `noise`: its slope by the call
     uint32_t contribution, call, source;
     bool reversed;
   };
@@ -313,12 +334,16 @@ struct NodeTable {
   std::vector<uint32_t> reactPlace;
   uint32_t reactAt(uint32_t e) const { return reactPlace.empty() ? e : reactPlace[e]; }
   uint32_t reactRoom() const { return static_cast<uint32_t>(reactPlace.empty() ? entries.size() : reactEntries); }
-  bool readsRow = true;    // the kernels read parameters from the row P (false: all they need of the card is in the cache)
-  uint32_t early = 0;      // cache cells that an evaluation reads as a rule: the first ones (0: all)
-  uint32_t cardCache = 0, earlyCard = 0;   // SetupPlan::card, and how many of those (then `early` counts the other block, its pointer included)
-  bool tells = false;      // the observer makes the text of display tasks: an iterate leaves a note (vams_env.untold)
-  bool quiet = false;      // ... and nothing else in an iterate uses the run-time context
-  uint32_t observed = 0;   // cells of the memory an observer writes (CfgNodeKernels::observe), of which `state` are the first; 0: there is none
+  bool readsRow =
+      true;            // the kernels read parameters from the row P (false: all they need of the card is in the cache)
+  uint32_t early = 0;  // cache cells that an evaluation reads as a rule: the first ones (0: all)
+  uint32_t cardCache = 0,
+           earlyCard =
+               0;  // SetupPlan::card, and how many of those (then `early` counts the other block, its pointer included)
+  bool tells = false;  // the observer makes the text of display tasks: an iterate leaves a note (vams_env.untold)
+  bool quiet = false;  // ... and nothing else in an iterate uses the run-time context
+  uint32_t observed =
+      0;  // cells of the memory an observer writes (CfgNodeKernels::observe), of which `state` are the first; 0: there is none
 };
 // The op-vars of the device contract: the scalar numbers among the variables the compiled
 // model keeps in its node form's state. First the output variables (LRM 3.2.1: with a desc or
@@ -353,14 +378,17 @@ std::string describeNodeTable(const NodeTable& t);
 // The OSDI side of one analog module (osdi.cpp): its node, Jacobian and parameter tables
 // and the callbacks, emitted into the module's codegen unit next to the kernels they
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
-std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const ModelInput& in,
-                                                    LLVMValueRef vamsModel, LLVMValueRef observe);
+std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings,
+                                                    const AmirModule& m, const NodeTable& nodes,
+                                                    const vams_dev_layout& devLayout, bool needsEnv,
+                                                    const ModelInput& in, LLVMValueRef vamsModel, LLVMValueRef observe);
 
 // Whether this major version of LLVM (or lld) miscompiles a masked merge of bits for AVX-512
 // (llvm_compile.cpp avoidMaskedMerge). 18 and 20 do, in the same 1,038 of 12,000 random cases, 23 in
 // none; 19, 21 and 22 were not at hand and count as wrong: the way round is right on any.
-constexpr bool wrongMaskedMerge(unsigned major) { return major < 23; }
+constexpr bool wrongMaskedMerge(unsigned major) {
+  return major < 23;
+}
 
 // Whether an opcode is a branch. Up to 22 there is one opcode, 2 (LLVMBr in the headers of the time); LLVM 23 has
 // an unconditional and a conditional one, 70 and 71, and the old name is gone from its headers. How many
@@ -380,8 +408,9 @@ inline bool isBranch(LLVMOpcode op) {
 struct CfgNodeKernels {
   NodeTable table;
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
-  LLVMValueRef setup = nullptr;      // (P, temperature, cache): what the card determines (table.cache numbers); null: nothing
-  LLVMValueRef setupEnv = nullptr;   // the same with a vams_env, if it reads the given flags, the ports or $mfactor
+  LLVMValueRef setup =
+      nullptr;  // (P, temperature, cache): what the card determines (table.cache numbers); null: nothing
+  LLVMValueRef setupEnv = nullptr;  // the same with a vams_env, if it reads the given flags, the ports or $mfactor
   // OSDI: the op-vars and noise arguments on their own (splitObservers), and the module in the order its memory has
   // then; null: every evaluation computes them.
   LLVMValueRef observe = nullptr;
@@ -393,62 +422,69 @@ struct CfgNodeKernels {
 struct GpuLaneKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, setup = nullptr;
 };
-std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name);
+std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
+                                                              const StringInterner& strings, const std::string& name);
 bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options);
 // The instructions of a body without the derivatives of the autodiff pass, which no kernel reads.
 size_t bodySize(const AmirModule& m);
-bool flattened(const AmirModule& m);   // a circuit of hundreds of instances, not a compact model
+bool flattened(const AmirModule& m);  // a circuit of hundreds of instances, not a compact model
 // The module as the kernels compile it: with its parameters as constants (--freeze-params) or the simplifier's inexact
 // folds (--fast-math). Null: as it is.
 std::unique_ptr<AmirModule> kernelModule(const AmirModule& m, const CodegenOptions& options);
-std::string gpuImageSymbol(std::string_view module, size_t index);   // gpu_kernel.cpp
+std::string gpuImageSymbol(std::string_view module, size_t index);  // gpu_kernel.cpp
 // prefetch.cpp: the end of `check` (an open block before `body` in `kernel`'s loop over groups of lanes) asks for
 // a later group's lines of the arrays the kernel reads and writes at [constant * stride + index].
 struct PrefetchLoop {
   LLVMBasicBlockRef check, body;
-  LLVMValueRef instances, index, stride;                   // of the whole batch; the first of this group; of the arrays
+  LLVMValueRef instances, index, stride;  // of the whole batch; the first of this group; of the arrays
 };
 void prefetchColumns(Unit& x, LLVMValueRef kernel, const PrefetchLoop& at);
-std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv);   // a systask, callop or calln
+std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv);  // a systask, callop or calln
 // What the node kernels of a module use of vams_env besides the flags and arrays of numbers.
 struct CfgEnvUse {
-  bool ctx = false;    // the run-time library's context: tasks, $simparam, files, random numbers
-  bool step = false;   // where the evaluation is: the analysis, the first step, whether a point was accepted
-  bool numbers = false;   // $simparam of a constant name with a default: vams_env.simparam, in an OSDI library never more
-  bool ops = false;    // operators with a history: states to commit, breakpoints
+  bool ctx = false;   // the run-time library's context: tasks, $simparam, files, random numbers
+  bool step = false;  // where the evaluation is: the analysis, the first step, whether a point was accepted
+  bool numbers =
+      false;         // $simparam of a constant name with a default: vams_env.simparam, in an OSDI library never more
+  bool ops = false;  // operators with a history: states to commit, breakpoints
 };
 CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks);
-std::vector<std::string> cfgSimparams(const AmirModule& m);                          // the names $simparam reads, "iteration" aside
+std::vector<std::string> cfgSimparams(const AmirModule& m);  // the names $simparam reads, "iteration" aside
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
-std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
-                                                              const std::vector<std::string>& textDefaults, bool cacheSetup, const std::vector<uint8_t>& ownParams = {});
+std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m,
+                                                              const StringInterner& strings, const std::string& name,
+                                                              bool batch, const std::vector<std::string>& textDefaults,
+                                                              bool cacheSetup,
+                                                              const std::vector<uint8_t>& ownParams = {});
 // Per parameter: a simulator's instances have values of their own of it (type = "instance"; without any such
 // attribute, what a transistor's instance line usually gives). A guess that decides a layout only.
 std::vector<uint8_t> instanceParams(const AmirModule& m, const HModule* hir, const StringInterner& strings);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
 // <name>_eval_small_signal: eval_point's signature, `dt` the angular frequency, `flags` the
 // mode (vams_model.h eval_small_signal).
-std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name,
+                                                                  const std::vector<std::string>& textDefaults,
                                                                   const StringInterner& strings);
-std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name,
+                                                            const std::vector<std::string>& textDefaults,
                                                             const StringInterner& strings);
-uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a length cell in the state
+uint32_t stringCells(const AmirModule& m);  // string memory cells: each has a length cell in the state
 // <name>_param_setup(in, in_text, given, P, text, refused): the module's parameter set-up
 // code (AmirModule::setup) compiled: the card's values in, every parameter out (dependent
 // defaults evaluated), refused[i] = 1 for a value outside its range.
 std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
-uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
+uint32_t cfgPointState(const AmirModule& m);  // doubles of state eval_point keeps
 // The noise generators of a module (keys: sums[k] of eval_noise, sources: its probe numbers)
 // and the arguments of the noise calls; eval_noise computes their values at a point.
 struct NoisePlan : NoiseStructure {
-  std::vector<uint32_t> sourceOf;     // per instruction: its source number, or kNone32
+  std::vector<uint32_t> sourceOf;  // per instruction: its source number, or kNone32
   struct Site {
-    uint32_t kind = 0;                // VAMS_NOISE_SITE_*
-    uint32_t firstCell = 0;           // args[2 * cell]: its value (a string: pointer bits, then length)
-    std::vector<uint8_t> isString;    // per argument cell
+    uint32_t kind = 0;              // VAMS_NOISE_SITE_*
+    uint32_t firstCell = 0;         // args[2 * cell]: its value (a string: pointer bits, then length)
+    std::vector<uint8_t> isString;  // per argument cell
   };
-  std::vector<Site> sites;            // per source
+  std::vector<Site> sites;  // per source
   uint32_t cells = 0;
   bool empty() const { return sources.empty(); }
 };
@@ -456,8 +492,10 @@ NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings);
 // <name>_eval_noise (vams_model.eval_noise): the point form with source `probe` 1 (the
 // others as in a large-signal evaluation), sums[k] what the contributions to key k add up
 // to, args[] the noise calls' arguments; the state is read, next is scratch.
-std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
-                                                            const StringInterner& strings, const NoisePlan& plan, uint32_t carried = kNone32);
+std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name,
+                                                            const std::vector<std::string>& textDefaults,
+                                                            const StringInterner& strings, const NoisePlan& plan,
+                                                            uint32_t carried = kNone32);
 // A body so large (a flattened hierarchy) that it gets one copy of its computation: its
 // eval_nodes_resist through eval_nodes (resistThroughNodes) and its eval_nodes_batch one
 // instance after the other through eval_nodes (emitLaneLoop, cfg_kernel.cpp).
@@ -468,16 +506,18 @@ NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings);
 std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks);
 // Masked gather and scatter over `ptrs`, elements aligned to `align`. LLVM 18 to 21 take the
 // alignment as an argument, newer ones as an attribute of the pointers: asked of the LLVM in use.
-LLVMValueRef maskedGather(Unit& x, LLVMBuilderRef b, LLVMTypeRef ty, LLVMValueRef ptrs, unsigned align, LLVMValueRef mask, LLVMValueRef passThrough);
+LLVMValueRef maskedGather(Unit& x, LLVMBuilderRef b, LLVMTypeRef ty, LLVMValueRef ptrs, unsigned align,
+                          LLVMValueRef mask, LLVMValueRef passThrough);
 void maskedScatter(Unit& x, LLVMBuilderRef b, LLVMValueRef value, LLVMValueRef ptrs, unsigned align, LLVMValueRef mask);
 // wfv.cpp: a lane kernel (CfgFn with lanes) computing `lanes` consecutive instances per call,
 // its control-flow graph under masks: the lane kernel's parameters, then the number of
 // valid lanes; returns the statuses or'ed. Null (and why) when it cannot.
 struct LaneBatch {
-  LLVMValueRef fn;                          // the batch function, still without a body
-  std::vector<LLVMValueRef> arguments;      // what the lane kernel's parameters are in it (the lane's: null)
-  LLVMValueRef instances, total;            // to compute; in the whole batch, if this is a part of it
+  LLVMValueRef fn;                      // the batch function, still without a body
+  std::vector<LLVMValueRef> arguments;  // what the lane kernel's parameters are in it (the lane's: null)
+  LLVMValueRef instances, total;        // to compute; in the whole batch, if this is a part of it
 };
-bool vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const LaneBatch& to, std::string& why);   // false: `fn` is of no use
+bool vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const LaneBatch& to,
+                         std::string& why);  // false: `fn` is of no use
 
 }  // namespace vams::be

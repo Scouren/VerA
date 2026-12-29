@@ -16,7 +16,7 @@
 namespace vams::be {
 namespace {
 
-constexpr uint64_t kFromKiB = 2048;   // of the arrays of a batch: a smaller one is in the second-level cache
+constexpr uint64_t kFromKiB = 2048;  // of the arrays of a batch: a smaller one is in the second-level cache
 
 // &base[k * stride + lane] with a constant k: k, else nothing.
 bool column(LLVMValueRef index, LLVMValueRef lane, LLVMValueRef stride, uint64_t& k) {
@@ -38,8 +38,9 @@ bool column(LLVMValueRef index, LLVMValueRef lane, LLVMValueRef stride, uint64_t
 std::unordered_map<LLVMBasicBlockRef, bool> alwaysRun(LLVMValueRef fn, LLVMBasicBlockRef start) {
   std::vector<LLVMBasicBlockRef> blocks;
   std::unordered_map<LLVMBasicBlockRef, uint32_t> index;
-  for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) index[bb] = static_cast<uint32_t>(blocks.size()), blocks.push_back(bb);
-  const uint32_t end = static_cast<uint32_t>(blocks.size());   // a virtual end after every return
+  for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb))
+    index[bb] = static_cast<uint32_t>(blocks.size()), blocks.push_back(bb);
+  const uint32_t end = static_cast<uint32_t>(blocks.size());  // a virtual end after every return
   std::vector<std::vector<uint32_t>> to(end + 1), from(end + 1);
   for (uint32_t k = 0; k < end; ++k) {
     LLVMValueRef t = LLVMGetBasicBlockTerminator(blocks[k]);
@@ -49,7 +50,8 @@ std::unordered_map<LLVMBasicBlockRef, bool> alwaysRun(LLVMValueRef fn, LLVMBasic
     for (uint32_t s : to[k]) from[s].push_back(k);
   }
   constexpr uint32_t kNone = ~0u;
-  std::vector<uint32_t> order(end + 1, kNone), post, up(end + 1, kNone);   // `order`: the number in postorder from the end
+  std::vector<uint32_t> order(end + 1, kNone), post,
+      up(end + 1, kNone);  // `order`: the number in postorder from the end
   std::vector<std::pair<uint32_t, size_t>> stack{{end, 0}};
   std::vector<uint8_t> seen(end + 1, 0);
   seen[end] = 1;
@@ -88,7 +90,7 @@ std::unordered_map<LLVMBasicBlockRef, bool> alwaysRun(LLVMValueRef fn, LLVMBasic
 void prefetchColumns(Unit& x, LLVMValueRef kernel, const PrefetchLoop& at) {
   LLVMBuilderRef b = x.b;
   LLVMBasicBlockRef back = LLVMGetInsertBlock(b);
-  std::map<std::pair<unsigned, uint64_t>, bool> columns;   // (parameter of the kernel, k) -> written
+  std::map<std::pair<unsigned, uint64_t>, bool> columns;  // (parameter of the kernel, k) -> written
   std::unordered_map<LLVMValueRef, unsigned> parameter;
   for (unsigned i = 0; i < LLVMCountParams(kernel); ++i) parameter[LLVMGetParam(kernel, i)] = i;
   const std::unordered_map<LLVMBasicBlockRef, bool> always = alwaysRun(kernel, at.body);
@@ -98,7 +100,8 @@ void prefetchColumns(Unit& x, LLVMValueRef kernel, const PrefetchLoop& at) {
       const LLVMOpcode op = LLVMGetInstructionOpcode(in);
       if (op != LLVMLoad && op != LLVMStore) continue;
       LLVMValueRef p = LLVMGetOperand(in, op == LLVMStore ? 1 : 0);
-      if (!LLVMIsAInstruction(p) || LLVMGetInstructionOpcode(p) != LLVMGetElementPtr || LLVMGetNumOperands(p) != 2) continue;
+      if (!LLVMIsAInstruction(p) || LLVMGetInstructionOpcode(p) != LLVMGetElementPtr || LLVMGetNumOperands(p) != 2)
+        continue;
       auto base = parameter.find(LLVMGetOperand(p, 0));
       uint64_t k = 0;
       if (base == parameter.end() || !column(LLVMGetOperand(p, 1), at.index, at.stride, k)) continue;
@@ -120,7 +123,8 @@ void prefetchColumns(Unit& x, LLVMValueRef kernel, const PrefetchLoop& at) {
   LLVMValueRef later = LLVMBuildAdd(b, at.index, x.ci64(std::max(8u, x.target.vectorWidth)), "");
   for (const auto& [where, written] : columns) {
     LLVMValueRef i = LLVMBuildAdd(b, LLVMBuildMul(b, x.ci64(where.second), at.stride, ""), later, "");
-    std::array<LLVMValueRef, 4> args{LLVMBuildGEP2(b, x.f64, LLVMGetParam(kernel, where.first), &i, 1, ""), x.ci32(written ? 1 : 0), x.ci32(2), x.ci32(1)};
+    std::array<LLVMValueRef, 4> args{LLVMBuildGEP2(b, x.f64, LLVMGetParam(kernel, where.first), &i, 1, ""),
+                                     x.ci32(written ? 1 : 0), x.ci32(2), x.ci32(1)};
     LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, args.data(), 4, "");
   }
   LLVMBuildBr(b, at.body);

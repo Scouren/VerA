@@ -17,12 +17,12 @@ struct NoiseStructure {
     uint32_t pos = 0, neg = 0;
     bool operator==(const Key&) const = default;
   };
-  std::vector<Key> keys;              // the branches generators are on
-  std::vector<uint32_t> keyOf;        // per instruction: the key a contribution adds to, or kNone32
-  std::vector<uint32_t> sources;      // the noise calls, by first appearance
+  std::vector<Key> keys;          // the branches generators are on
+  std::vector<uint32_t> keyOf;    // per instruction: the key a contribution adds to, or kNone32
+  std::vector<uint32_t> sources;  // the noise calls, by first appearance
   struct Gen {
     uint32_t key = 0, source = 0;
-    std::string row, col;             // VerA's names of unknowns: Z and two hex digits for anything but [A-Za-z0-9_]
+    std::string row, col;  // VerA's names of unknowns: Z and two hex digits for anything but [A-Za-z0-9_]
   };
   std::vector<Gen> gens;
 };

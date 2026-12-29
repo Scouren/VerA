@@ -24,20 +24,21 @@ inline constexpr PassInfo kPasses[] = {
 };
 
 struct PassOptions {
-  bool explicitList = false;            // --passes=... given
-  std::vector<std::string> passes;      // in pipeline order when explicitList
-  bool verifyEach = false;              // --verify-each
+  bool explicitList = false;        // --passes=... given
+  std::vector<std::string> passes;  // in pipeline order when explicitList
+  bool verifyEach = false;          // --verify-each
 #ifdef VAMS_CHECK_PASSES
-  bool verifyResult = true;             // a development build looks at what goes into and comes out of the default passes
+  bool verifyResult = true;  // a development build looks at what goes into and comes out of the default passes
 #else
   bool verifyResult = false;
 #endif
-  std::string dumpAfter;                // --dump-after=<pass>
+  std::string dumpAfter;  // --dump-after=<pass>
 };
 
 bool isPassName(std::string_view name);
 // Runs the pipeline on one module. Returns false if verification failed (a VA0901 is
 // reported). `dump` receives the IR after the pass named in options.dumpAfter.
-bool runPasses(AmirModule& m, const PassOptions& options, const StringInterner& strings, DiagSink& diags, std::string* dump);
+bool runPasses(AmirModule& m, const PassOptions& options, const StringInterner& strings, DiagSink& diags,
+               std::string* dump);
 
 }  // namespace vams

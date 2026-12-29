@@ -20,9 +20,11 @@
 #include "gm_tables.h"
 
 // Every function of the library: its name and its number of arguments.
-#define VAMS_GM_FUNCTIONS(X)                                                                                            \
-  X(exp, 1) X(expm1, 1) X(log, 1) X(log10, 1) X(log1p, 1) X(pow, 2) X(fmod, 2) X(sin, 1) X(cos, 1) X(tan, 1) X(asin, 1) \
-  X(acos, 1) X(atan, 1) X(atan2, 2) X(sinh, 1) X(cosh, 1) X(tanh, 1) X(asinh, 1) X(acosh, 1) X(atanh, 1) X(hypot, 2)
+#define VAMS_GM_FUNCTIONS(X)                                                                                  \
+  X(exp, 1)                                                                                                   \
+  X(expm1, 1) X(log, 1) X(log10, 1) X(log1p, 1) X(pow, 2) X(fmod, 2) X(sin, 1) X(cos, 1) X(tan, 1) X(asin, 1) \
+      X(acos, 1) X(atan, 1) X(atan2, 2) X(sinh, 1) X(cosh, 1) X(tanh, 1) X(asinh, 1) X(acosh, 1) X(atanh, 1)  \
+          X(hypot, 2)
 
 #ifndef VAMS_GM_INLINE
 #define VAMS_GM_INLINE
@@ -38,26 +40,27 @@ struct Kernels {
   struct DD {
     F hi, lo;
   };
-  struct Reduced {   // x = n pi / 2 + r + rl
+  struct Reduced {  // x = n pi / 2 + r + rl
     F r, rl;
     I n;
   };
 
-  static constexpr uint64_t kSign = 0x8000000000000000ull, kExpMask = 0x7ff0000000000000ull, kTopMask = 0xfff0000000000000ull;
+  static constexpr uint64_t kSign = 0x8000000000000000ull, kExpMask = 0x7ff0000000000000ull,
+                            kTopMask = 0xfff0000000000000ull;
   static constexpr double kInf = __builtin_inf(), kShift = 0x1.8p52;
   static F nan() { return O::dbl(I(0x7ff8000000000000ull)); }
   static F abs(F x) { return O::abs(x); }
   static I signOf(F x) { return O::bits(x) & I(kSign); }
-  static F withSign(F y, F x) { return O::withSign(y, x); }   // y >= 0 with the sign of x
-  static F orNan(F x, F y) { return O::sel(x == x, y, nan()); }           // y, unless x is no number
+  static F withSign(F y, F x) { return O::withSign(y, x); }      // y >= 0 with the sign of x
+  static F orNan(F x, F y) { return O::sel(x == x, y, nan()); }  // y, unless x is no number
   static F flip(F x, I sign) { return O::dbl(O::bits(x) ^ sign); }
 
-  static F fma(F a, F b, F c) { return O::fma(a, b, c); }       // a b + c
-  static F fnma(F a, F b, F c) { return O::fma(-a, b, c); }     // c - a b
-  static F mulErr(F a, F b, F p) { return O::fma(a, b, -p); }   // a b - p, exact for p = a * b
+  static F fma(F a, F b, F c) { return O::fma(a, b, c); }      // a b + c
+  static F fnma(F a, F b, F c) { return O::fma(-a, b, c); }    // c - a b
+  static F mulErr(F a, F b, F p) { return O::fma(a, b, -p); }  // a b - p, exact for p = a * b
 
   // ---- double-double pieces ----
-  static DD fastTwoSum(F a, F b) {   // |a| >= |b| or a = 0
+  static DD fastTwoSum(F a, F b) {  // |a| >= |b| or a = 0
     F s = a + b;
     return {s, (a - s) + b};
   }
@@ -96,7 +99,7 @@ struct Kernels {
     F kd = fma(x, F(tab::kInvLn2x16), F(kShift));
     I ki = O::bits(kd);
     kd = kd - kShift;
-    F high = fnma(kd, F(tab::kLn2o16Hi), x);   // exact
+    F high = fnma(kd, F(tab::kLn2o16Hi), x);  // exact
     return {kd, tail ? high + fnma(kd, F(tab::kLn2o16Lo), xl) : fnma(kd, F(tab::kLn2o16Lo), high), ki};
   }
   // e^r - 1 + t. The low terms join r at once: one step less to wait for than r^2 expm1Tail(r).
@@ -108,12 +111,15 @@ struct Kernels {
   // One lane on a CPU: a branch (ordinary arguments) and the special cases out of line cost less
   // than carrying both; several lanes, or a GPU's threads, take no branch. The bits are the same.
   static F exp(F x) {
-    return O::branches() ? O::choose(abs(x) <= F(708.0), [&] { return expCore(x, F(0.0), false, false); }, [&] { return O::outOfLine("exp_full", &expFull, x); }) : expFull(x);
+    return O::branches() ? O::choose(
+                               abs(x) <= F(708.0), [&] { return expCore(x, F(0.0), false, false); },
+                               [&] { return O::outOfLine("exp_full", &expFull, x); })
+                         : expFull(x);
   }
-  VAMS_GM_INLINE static F expCore(F x, F xl, bool tail, bool wide) {   // |x| <= 800; not `wide`: 708
+  VAMS_GM_INLINE static F expCore(F x, F xl, bool tail, bool wide) {  // |x| <= 800; not `wide`: 708
     ExpParts e = expReduce(x, xl, tail);
     F r = e.r, T = O::table16(tab::kExpT, e.ki), t = O::table16(tab::kExpTail, e.ki);
-    if (!wide) {   // the result is normal: scale first, the integers are early
+    if (!wide) {  // the result is normal: scale first, the integers are early
       F s = O::dbl(O::bits(T) + ((e.ki & I(~15ull)) << 48));
       return fma(s, expm1Small(r, t), s);
     }
@@ -121,32 +127,38 @@ struct Kernels {
     F m = O::sel(x < F(-745.14), F(0.0), fma(T, expm1Small(r, t), T));
     return O::scale16(m, e.kd, e.ki);
   }
-  static F clampExp(F x) {   // NaN stays
+  static F clampExp(F x) {  // NaN stays
     F y = O::sel(x > F(800.0), F(800.0), x);
     return O::sel(y < F(-800.0), F(-800.0), y);
   }
   static F expFull(F x) { return orNan(x, expCore(clampExp(x), F(0.0), false, true)); }
 
   // ---- log ----
-  struct LogParts {   // x = 2^k z, z c - 1 = r + rl exactly, -ln c = hi + lo, w = k ln2hi + hi exactly
+  struct LogParts {  // x = 2^k z, z c - 1 = r + rl exactly, -ln c = hi + lo, w = k ln2hi + hi exactly
     F w, lo, r, rl, c;
-    F sum;            // r + rl, rounded
-    I e;              // the bits of k << 52
+    F sum;  // r + rl, rounded
+    I e;    // the bits of k << 52
   };
-  VAMS_GM_INLINE static LogParts logReduce(F x, bool subnormal, F kExtra = F(0.0)) {   // x > 0, finite
+  VAMS_GM_INLINE static LogParts logReduce(F x, bool subnormal, F kExtra = F(0.0)) {  // x > 0, finite
     if (subnormal) {
       M tiny = x < F(0x1p-1022);
       x = O::sel(tiny, x * 0x1p54, x);
       kExtra = O::sel(tiny, F(-54.0), kExtra);
     }
     I ix = O::bits(x), t = ix - I(tab::kLogOff), i = t >> 48, e = t & I(kTopMask);
-    F kd = O::exponent(t) + kExtra;   // t >> 52, signed
+    F kd = O::exponent(t) + kExtra;  // t >> 52, signed
     F z = O::dbl(ix - e);
     F c = O::table16(tab::kLogC, i);
     F p = z * c;
-    return {fma(kd, F(tab::kLn2Hi), O::table16(tab::kLogHi, i)), fma(kd, F(tab::kLn2Lo), O::table16(tab::kLogLo, i)), p - 1.0, mulErr(z, c, p), c, fma(z, c, F(-1.0)), e};
+    return {fma(kd, F(tab::kLn2Hi), O::table16(tab::kLogHi, i)),
+            fma(kd, F(tab::kLn2Lo), O::table16(tab::kLogLo, i)),
+            p - 1.0,
+            mulErr(z, c, p),
+            c,
+            fma(z, c, F(-1.0)),
+            e};
   }
-  VAMS_GM_INLINE static F logTail(F r, F r2) {   // (ln(1 + r) - r) / r^2
+  VAMS_GM_INLINE static F logTail(F r, F r2) {  // (ln(1 + r) - r) / r^2
     using tab::kLogP;
     F a = fma(r, F(kLogP[1]), F(kLogP[0])), b = fma(r, F(kLogP[3]), F(kLogP[2])), c = fma(r, F(kLogP[5]), F(kLogP[4]));
     return fma(r, fma(r2 * r2, fma(r2, F(kLogP[6]), c), fma(r2, b, a)), F(-0.5));
@@ -163,16 +175,24 @@ struct Kernels {
   }
   static M ordinaryLog(F x) { return O::normalPositive(x); }
   static F log(F x) {
-    return O::branches() ? O::choose(ordinaryLog(x), [&] { return logCore(x, false); }, [&] { return O::outOfLine("log_full", &logFull, x); }) : logFull(x);
+    return O::branches() ? O::choose(
+                               ordinaryLog(x), [&] { return logCore(x, false); },
+                               [&] { return O::outOfLine("log_full", &logFull, x); })
+                         : logFull(x);
   }
   VAMS_GM_INLINE static F logCore(F x, bool subnormal) {
     DD l = logSum(logReduce(x, subnormal));
     return l.hi + l.lo;
   }
   static F logFull(F x) { return logSpecials(x, logCore(x, true)); }
-  static F logPositive(F x) { return O::sel(x < F(kInf), logCore(x, false), x); }   // x normal and positive, or infinite or a NaN
+  static F logPositive(F x) {
+    return O::sel(x < F(kInf), logCore(x, false), x);
+  }  // x normal and positive, or infinite or a NaN
   static F log10(F x) {
-    return O::branches() ? O::choose(ordinaryLog(x), [&] { return log10Core(x, false); }, [&] { return O::outOfLine("log10_full", &log10Full, x); }) : log10Full(x);
+    return O::branches() ? O::choose(
+                               ordinaryLog(x), [&] { return log10Core(x, false); },
+                               [&] { return O::outOfLine("log10_full", &log10Full, x); })
+                         : log10Full(x);
   }
   VAMS_GM_INLINE static F log10Core(F x, bool subnormal) {
     DD l = logSum(logReduce(x, subnormal));
@@ -184,7 +204,7 @@ struct Kernels {
   VAMS_GM_INLINE static DD logExtra(F x, bool subnormal) {
     using tab::kLogQ;
     LogParts p = logReduce(x, subnormal);
-    DD n{p.sum, (p.r - p.sum) + p.rl};   // rl can be as large as r: then r is 0 or the sum is exact
+    DD n{p.sum, (p.r - p.sum) + p.rl};  // rl can be as large as r: then r is 0 or the sum is exact
     F r = n.hi, t2 = p.w + r, lo2 = (p.w - t2) + r;
     F ar = -0.5 * r, ar2 = r * ar, hi = t2 + ar2;
     F lo3 = mulErr(r, ar, ar2), lo4 = (t2 - hi) + ar2;
@@ -192,7 +212,7 @@ struct Kernels {
     F a = fma(r2, fma(r, F(kLogQ[3]), F(kLogQ[2])), fma(r, F(kLogQ[1]), F(kLogQ[0])));
     F b = fma(r2, fma(r, F(kLogQ[7]), F(kLogQ[6])), fma(r, F(kLogQ[5]), F(kLogQ[4])));
     F q = fma(r4, fma(r4, fma(r, F(kLogQ[9]), F(kLogQ[8])), b), a);
-    F lo = lo4 + fma(r * r2, q, lo3 + (lo2 + (p.lo + fnma(n.lo, r, n.lo))));   // lo4 is the last to be known
+    F lo = lo4 + fma(r * r2, q, lo3 + (lo2 + (p.lo + fnma(n.lo, r, n.lo))));  // lo4 is the last to be known
     return fastTwoSum(hi, lo);
   }
   // ln(1 + w + wl) for w >= 0 or small
@@ -200,9 +220,10 @@ struct Kernels {
     DD u = twoSum(F(1.0), w);
     return withTail(u.hi, u.lo + wl, F(0.0));
   }
-  VAMS_GM_INLINE static LogParts withTail(F u, F ul, F kExtra) {   // ln(u + ul) + kExtra ln 2
+  VAMS_GM_INLINE static LogParts withTail(F u, F ul, F kExtra) {  // ln(u + ul) + kExtra ln 2
     LogParts p = logReduce(u, false, kExtra);
-    F down = O::sel(u < F(0x1p100), O::dbl(I(0x3ff0000000000000ull) - p.e), F(0.0));   // 2^-k; ul is nothing beside 2^100
+    F down =
+        O::sel(u < F(0x1p100), O::dbl(I(0x3ff0000000000000ull) - p.e), F(0.0));  // 2^-k; ul is nothing beside 2^100
     DD r = fastTwoSum(p.r, fma(ul * down, p.c, p.rl));
     p.r = p.sum = r.hi;
     p.rl = r.lo;
@@ -210,13 +231,13 @@ struct Kernels {
   }
   static F log1p(F x) {
     DD l = logSum(log1pReduce(x, F(0.0)));
-    F y = O::dbl(O::bits(l.hi + l.lo) | signOf(x));   // the sign of x, also at -0
+    F y = O::dbl(O::bits(l.hi + l.lo) | signOf(x));  // the sign of x, also at -0
     y = O::sel(x < F(kInf), y, x);
     return O::sel(x > F(-1.0), y, O::sel(x == F(-1.0), F(-kInf), nan()));
   }
 
   // ---- pow ----
-  struct Exponent {   // y ln x = e + el
+  struct Exponent {  // y ln x = e + el
     F e, el;
   };
   VAMS_GM_INLINE static Exponent powLog(F ax, F y, bool subnormal) {
@@ -226,19 +247,28 @@ struct Kernels {
   }
   // x^2 is x * x (gm_ir.cpp knows it of a literal 2).
   static F pow(F x, F y) {
-    if (O::several()) {   // x normal and positive, the result normal (|y| beyond 2^65 only at x = 1: 1)
+    if (O::several()) {  // x normal and positive, the result normal (|y| beyond 2^65 only at x = 1: 1)
       Exponent p = powLog(x, y, false);
       M rare = !(ordinaryLog(x) & (abs(p.e) <= F(708.0)));
-      return O::rareLanes(rare, O::sel(y == F(2.0), x * x, expCore(p.e, p.el, true, false)), "pow_full", &powFull, x, y);
+      return O::rareLanes(rare, O::sel(y == F(2.0), x * x, expCore(p.e, p.el, true, false)), "pow_full", &powFull, x,
+                          y);
     }
     if (!O::branches()) return powFull(x, y);
-    auto full = [&] { return O::outOfLine("pow_full", &powFull, x, y); };
-    return O::choose(y != F(2.0), [&] {
-      return O::choose(ordinaryLog(x) & (abs(y) <= F(0x1p65)), [&] {
-        Exponent p = powLog(x, y, false);
-        return O::choose(abs(p.e) <= F(708.0), [&] { return expCore(p.e, p.el, true, false); }, full);
-      }, full);
-    }, [&] { return x * x; });
+    auto full = [&] {
+      return O::outOfLine("pow_full", &powFull, x, y);
+    };
+    return O::choose(
+        y != F(2.0),
+        [&] {
+          return O::choose(
+              ordinaryLog(x) & (abs(y) <= F(0x1p65)),
+              [&] {
+                Exponent p = powLog(x, y, false);
+                return O::choose(abs(p.e) <= F(708.0), [&] { return expCore(p.e, p.el, true, false); }, full);
+              },
+              full);
+        },
+        [&] { return x * x; });
   }
   static F powFull(F x, F y) {
     F ax = abs(x), ay = abs(y);
@@ -302,15 +332,15 @@ struct Kernels {
     n = O::sel(x < F(0.0), I(4) - n, n);
     return {flip(y.hi, sign), flip(y.lo, sign), n};
   }
-  VAMS_GM_INLINE static Reduced reduceFast(F x) {   // |x| <= kTrigFast
+  VAMS_GM_INLINE static Reduced reduceFast(F x) {  // |x| <= kTrigFast
     F fn = fma(x, F(tab::k2oPi), F(kShift));
     I n = O::bits(fn);
     fn = fn - kShift;
-    F a = fnma(fn, F(tab::kPio2_1), x);   // exact: a multiple of 2^-53 below 1
+    F a = fnma(fn, F(tab::kPio2_1), x);  // exact: a multiple of 2^-53 below 1
     F r = fnma(fn, F(tab::kPio2_2), a);
     return {r, fnma(fn, F(tab::kPio2_3), fnma(fn, F(tab::kPio2_2), a - r)), n};
   }
-  static M largeAngle(F x) { return !(abs(x) <= F(kTrigFast)); }   // or no number
+  static M largeAngle(F x) { return !(abs(x) <= F(kTrigFast)); }  // or no number
   VAMS_GM_INLINE static Reduced reduce(F x) { return O::reduceRare(largeAngle(x), reduceFast(x), x); }
   // sin(r + rl + n pi / 2)
   VAMS_GM_INLINE static F sinCos(const Reduced& q, I n) {
@@ -319,24 +349,32 @@ struct Kernels {
     F r = q.r, z = r * r, z2 = z * z, w = fnma(F(0.5), z, F(1.0));
     // one polynomial with the coefficients of either
     M c = O::odd(n);
-    auto k = [&](unsigned i) { return O::sel(c, F(kCosP[i]), F(kSinP[i])); };
+    auto k = [&](unsigned i) {
+      return O::sel(c, F(kCosP[i]), F(kSinP[i]));
+    };
     F p = fma(z2, fma(z2, fma(z, k(5), k(4)), fma(z, k(3), k(2))), fma(z, k(1), k(0)));
     // sin: r + (r z p + rl w);  cos: w + ((1 - w) - z / 2 + z z p - r rl)
     F base = O::sel(c, w, r), rest = O::sel(c, fnma(r, q.rl, fnma(F(0.5), z, 1.0 - w)), q.rl * w);
     F y = base + fma(z * O::sel(c, z, r), p, rest);
     return flip(y, (n >> 1) << 63);
   }
-  static F unlessInf(F x, F y) { return O::sel(abs(x) < F(kInf), y, nan()); }   // or NaN
+  static F unlessInf(F x, F y) { return O::sel(abs(x) < F(kInf), y, nan()); }  // or NaN
   static F unlessTiny(F x, F y) { return O::sel(abs(x) < F(0x1p-27), x, y); }
   VAMS_GM_INLINE static F sinOf(F x, const Reduced& q) { return unlessTiny(x, sinCos(q, q.n)); }
   VAMS_GM_INLINE static F cosOf(F, const Reduced& q) { return sinCos(q, q.n + I(1)); }
   static F sinFull(F x) { return unlessInf(x, sinOf(x, reduce(x))); }
   static F cosFull(F x) { return unlessInf(x, cosOf(x, reduce(x))); }
   static F tanFull(F x) { return unlessInf(x, tanOf(x, reduce(x))); }
-  static F sin(F x) { return O::several() ? O::rareLanes(largeAngle(x), sinOf(x, reduceFast(x)), "sin_full", &sinFull, x) : sinFull(x); }
-  static F cos(F x) { return O::several() ? O::rareLanes(largeAngle(x), cosOf(x, reduceFast(x)), "cos_full", &cosFull, x) : cosFull(x); }
-  static F tan(F x) { return O::several() ? O::rareLanes(largeAngle(x), tanOf(x, reduceFast(x)), "tan_full", &tanFull, x) : tanFull(x); }
-  VAMS_GM_INLINE static F tanOf(F x, const Reduced& q) {   // with t = tan(r / 2): 2 t / (1 - t^2), or minus its inverse
+  static F sin(F x) {
+    return O::several() ? O::rareLanes(largeAngle(x), sinOf(x, reduceFast(x)), "sin_full", &sinFull, x) : sinFull(x);
+  }
+  static F cos(F x) {
+    return O::several() ? O::rareLanes(largeAngle(x), cosOf(x, reduceFast(x)), "cos_full", &cosFull, x) : cosFull(x);
+  }
+  static F tan(F x) {
+    return O::several() ? O::rareLanes(largeAngle(x), tanOf(x, reduceFast(x)), "tan_full", &tanFull, x) : tanFull(x);
+  }
+  VAMS_GM_INLINE static F tanOf(F x, const Reduced& q) {  // with t = tan(r / 2): 2 t / (1 - t^2), or minus its inverse
     using tab::kTanP;
     F h = 0.5 * q.r, z = h * h, z2 = z * z, z4 = z2 * z2;
     F a = fma(z2, fma(z, F(kTanP[3]), F(kTanP[2])), fma(z, F(kTanP[1]), F(kTanP[0])));
@@ -352,15 +390,16 @@ struct Kernels {
   }
 
   // ---- asin, acos ----
-  VAMS_GM_INLINE static F asinTail(F z) {   // asin s = s + s asinTail(s^2)
+  VAMS_GM_INLINE static F asinTail(F z) {  // asin s = s + s asinTail(s^2)
     using tab::kAsinP;
     F z2 = z * z, z4 = z2 * z2;
     F a = fma(z2, fma(z, F(kAsinP[3]), F(kAsinP[2])), fma(z, F(kAsinP[1]), F(kAsinP[0])));
     F b = fma(z2, fma(z, F(kAsinP[7]), F(kAsinP[6])), fma(z, F(kAsinP[5]), F(kAsinP[4])));
-    F c = fma(z4, fma(z, F(kAsinP[13]), F(kAsinP[12])), fma(z2, fma(z, F(kAsinP[11]), F(kAsinP[10])), fma(z, F(kAsinP[9]), F(kAsinP[8]))));
+    F c = fma(z4, fma(z, F(kAsinP[13]), F(kAsinP[12])),
+              fma(z2, fma(z, F(kAsinP[11]), F(kAsinP[10])), fma(z, F(kAsinP[9]), F(kAsinP[8]))));
     return z * fma(z4, fma(z4, c, b), a);
   }
-  struct AsinParts {   // |x| <= 1/2: asin |x| = s + sl;  above: asin |x| = pi / 2 - 2 (s + sl)
+  struct AsinParts {  // |x| <= 1/2: asin |x| = s + sl;  above: asin |x| = pi / 2 - 2 (s + sl)
     F s, sl;
     M big;
   };
@@ -393,12 +432,15 @@ struct Kernels {
   }
 
   // ---- atan, atan2 ----
-  VAMS_GM_INLINE static F atanSmall(F t, F tl) {   // atan t - t + tl
+  VAMS_GM_INLINE static F atanSmall(F t, F tl) {  // atan t - t + tl
     using tab::kAtanP;
     F z = t * t, z2 = z * z;
-    return fma(t * z, fma(z2, fma(z2, fma(z, F(kAtanP[5]), F(kAtanP[4])), fma(z, F(kAtanP[3]), F(kAtanP[2]))), fma(z, F(kAtanP[1]), F(kAtanP[0]))), tl);
+    return fma(t * z,
+               fma(z2, fma(z2, fma(z, F(kAtanP[5]), F(kAtanP[4])), fma(z, F(kAtanP[3]), F(kAtanP[2]))),
+                   fma(z, F(kAtanP[1]), F(kAtanP[0]))),
+               tl);
   }
-  static I atanInterval(F a) {   // NaN: any
+  static I atanInterval(F a) {  // NaN: any
     a = O::sel(a < F(0.0625), F(0.0625), a);
     a = O::sel(a > F(15.5), F(15.5), a);
     return O::bits(a) >> 51;
@@ -409,9 +451,9 @@ struct Kernels {
     F c = O::table16(tab::kAtanC, i);
     M top = a >= F(12.0);
     F n = O::sel(top, F(-1.0), a - c), d = O::sel(top, a, fma(a, c, F(1.0)));
-    F dl = O::sel(top, F(0.0), fma(a, c, 1.0 - d));   // what d lost
+    F dl = O::sel(top, F(0.0), fma(a, c, 1.0 - d));  // what d lost
     F t = n / d, tl = fnma(t, dl, fnma(t, d, n)) * rcp(d);
-    tl = O::sel(a < F(1e300), tl, F(0.0));   // t is nothing, and rcp(d) no estimate
+    tl = O::sel(a < F(1e300), tl, F(0.0));  // t is nothing, and rcp(d) no estimate
     F y = O::table16(tab::kAtanHi, i) + (t + atanSmall(t, O::table16(tab::kAtanLo, i) + tl));
     return orNan(x, withSign(y, x));
   }
@@ -423,17 +465,17 @@ struct Kernels {
     M inf = mx == F(kInf);
     F b = O::sel(inf, O::sel(ay == F(kInf), F(1.0), F(0.0)), ay * s);
     F a = O::sel(inf, O::sel(ax == F(kInf), F(1.0), F(0.0)), ax * s);
-    a = O::sel(mx == F(0.0), F(1.0), a);   // (0, 0) as (0, 1)
+    a = O::sel(mx == F(0.0), F(1.0), a);  // (0, 0) as (0, 1)
     // which interval b / a is in, from 1/a within 0.3 %; a = 0 or far below b: the last one
     M steep = a * 15.0 < b;
     F ratio = O::sel(steep, F(16.0), b * rcp(O::sel(steep, F(1.0), a)));
     I i = atanInterval(ratio);
     F c = O::table16(tab::kAtanC, i);
     M top = ratio >= F(12.0);
-    F n = O::sel(top, -a, fnma(a, c, b)), d = O::sel(top, b, fma(c, b, a));   // n: b and c a are close, or c = 0
+    F n = O::sel(top, -a, fnma(a, c, b)), d = O::sel(top, b, fma(c, b, a));  // n: b and c a are close, or c = 0
     F t = n / d;
     F tl = fnma(t, d, n) * rcp(d);
-    tl = O::sel(abs(n) > F(0x1p-500), tl, F(0.0));   // t is tiny: right as it is (and t d may be subnormal)
+    tl = O::sel(abs(n) > F(0x1p-500), tl, F(0.0));  // t is tiny: right as it is (and t d may be subnormal)
     F hi = O::table16(tab::kAtanHi, i), lo = t + atanSmall(t, O::table16(tab::kAtanLo, i) + tl);
     DD r = fastTwoSum(hi, lo);
     // x < 0 (or -0): pi - r
@@ -448,7 +490,7 @@ struct Kernels {
   struct Hyper {
     F s, sl, c, cl;
     ExpParts e;
-    F T, u;   // e^a = 2^(k div 16) T (1 + u)
+    F T, u;  // e^a = 2^(k div 16) T (1 + u)
   };
   VAMS_GM_INLINE static Hyper hyper(F a) {
     using tab::kCoshR;
@@ -473,10 +515,11 @@ struct Kernels {
     return h;
   }
   static constexpr double kSinhSmall = 0.35;
-  static F sinhTail(F a) {   // sinh a - a
+  static F sinhTail(F a) {  // sinh a - a
     using tab::kSinhP;
     F z = a * a, z2 = z * z;
-    return (a * z) * fma(z2, fma(z2, F(kSinhP[4]), fma(z, F(kSinhP[3]), F(kSinhP[2]))), fma(z, F(kSinhP[1]), F(kSinhP[0])));
+    return (a * z) *
+           fma(z2, fma(z2, F(kSinhP[4]), fma(z, F(kSinhP[3]), F(kSinhP[2]))), fma(z, F(kSinhP[1]), F(kSinhP[0])));
   }
   static F halfExp(const Hyper& h) { return O::scale16(fma(h.T, h.u, h.T), h.e.kd - 16.0, h.e.ki - I(16)); }
   static F sinh(F x) {
@@ -502,7 +545,7 @@ struct Kernels {
   static F expm1(F x) {
     using tab::kExpm1P;
     F xc = O::sel(x > F(800.0), F(800.0), x);
-    xc = O::sel(xc < F(-44.0), F(-44.0), xc);   // -1 from there on
+    xc = O::sel(xc < F(-44.0), F(-44.0), xc);  // -1 from there on
     ExpParts e = expReduce(xc);
     F T = O::table16(tab::kExpT, e.ki), u = expm1Small(e.r, O::table16(tab::kExpTail, e.ki));
     F s = O::dbl(O::bits(T) + ((e.ki & I(~15ull)) << 48));
@@ -518,7 +561,7 @@ struct Kernels {
   }
 
   // ---- asinh, acosh, atanh: through ln(1 + w), w to double-double ----
-  static F asinh(F x) {   // asinh a = ln(1 + 2 a (a + sqrt(1 + a^2))) / 2, or ln(2 a)
+  static F asinh(F x) {  // asinh a = ln(1 + 2 a (a + sqrt(1 + a^2))) / 2, or ln(2 a)
     F a = abs(x);
     M big = a > F(0x1p30);
     F b = O::sel(big, F(1.0), a);
@@ -531,7 +574,7 @@ struct Kernels {
     F y = (l.hi + l.lo) * O::sel(big, F(1.0), F(0.5));
     return orNan(x, withSign(O::sel(a < F(kInf), y, a), x));
   }
-  static F acosh(F x) {   // acosh x = ln(1 + t + sqrt(t (t + 2))), t = x - 1, or ln(2 x)
+  static F acosh(F x) {  // acosh x = ln(1 + t + sqrt(t (t + 2))), t = x - 1, or ln(2 x)
     M big = x > F(0x1p30);
     F t = O::sel(big, F(1.0), x - 1.0);
     // t (t + 2) = t^2 + 2 t: the larger first
@@ -550,7 +593,7 @@ struct Kernels {
     F xc = O::sel(x < F(kInf), x, F(1.0));
     return withTail(O::sel(big, xc, u.hi), O::sel(big, F(0.0), u.lo + wl), O::sel(big, F(1.0), F(0.0)));
   }
-  static F atanh(F x) {   // ln(1 + 2 a / (1 - a)) / 2
+  static F atanh(F x) {  // ln(1 + 2 a / (1 - a)) / 2
     F a = abs(x);
     F ac = O::sel(a < F(1.0), a, F(0.5));
     DD d = fastTwoSum(F(1.0), -ac);
@@ -565,7 +608,7 @@ struct Kernels {
   static F hypot(F x, F y) {
     F ax = abs(x), ay = abs(y);
     M swap = ay > ax;
-    F a = O::sel(swap, ay, ax), b = O::sel(swap, ax, ay);   // a >= b
+    F a = O::sel(swap, ay, ax), b = O::sel(swap, ax, ay);  // a >= b
     M high = a > F(0x1p500), small = a < F(0x1p-400);
     F s = O::sel(high, F(0x1p-600), O::sel(small, F(0x1p600), F(1.0)));
     F t = O::sel(high, F(0x1p600), O::sel(small, F(0x1p-600), F(1.0)));
@@ -583,19 +626,21 @@ struct Kernels {
 
   // ---- fmod, exact ----
   struct Rem {
-    F a, b, back;   // the remainder so far, the divisor, and the factor that undoes their scaling
+    F a, b, back;  // the remainder so far, the divisor, and the factor that undoes their scaling
   };
-  static F take(F a, F b) {   // a mod b for a < 2^51 b: the quotient rounded may be one too large
-    F q = a / b, t = (q + 0x1p52) - 0x1p52;   // to the nearest integer: up to one too large
+  static F take(F a, F b) {                  // a mod b for a < 2^51 b: the quotient rounded may be one too large
+    F q = a / b, t = (q + 0x1p52) - 0x1p52;  // to the nearest integer: up to one too large
     F r = fnma(t, b, a);
     return O::sel(r < F(0.0), r + b, r);
   }
-  static M remMore(const Rem& s) { return (s.a >= s.b * 0x1p50) | (((s.a < F(0x1p-700)) & (s.a >= s.b)) & (s.back == F(1.0))); }
+  static M remMore(const Rem& s) {
+    return (s.a >= s.b * 0x1p50) | (((s.a < F(0x1p-700)) & (s.a >= s.b)) & (s.back == F(1.0)));
+  }
   static Rem remStep(const Rem& s) {
     // near the subnormals: first both times 2^200; else a loses some 48 bits against b 2^j
     M low = (s.a < F(0x1p-700)) & (s.back == F(1.0)), high = s.a > F(0x1p900);
     I bb = O::bits(O::sel(s.b < F(0x1p-1022), s.b * 0x1p54, s.b));
-    F down = O::sel(high, F(0x1p-200), F(1.0)), up = O::sel(high, F(0x1p200), F(1.0));   // no product overflows
+    F down = O::sel(high, F(0x1p-200), F(1.0)), up = O::sel(high, F(0x1p200), F(1.0));  // no product overflows
     F scaled = O::dbl((bb & I(~kExpMask)) | ((O::bits(s.a) & I(kExpMask)) - I(48ull << 52)));
     F a = take(s.a * down, scaled * down) * up;
     M go = remMore(s);
@@ -605,16 +650,21 @@ struct Kernels {
   static F fmod(F x, F y) {
     if (!O::branches()) return fmodFull(x, y);
     F a = abs(x), b = abs(y);
-    return O::choose(a < b, [&] { return x; }, [&] {
-      return O::choose(((b > F(0x1p-900)) & (a < F(0x1p900))) & (a < b * 0x1p50), [&] { return withSign(take(a, b), x); }, [&] { return O::outOfLine("fmod_full", &fmodFull, x, y); });
-    });
+    return O::choose(
+        a < b, [&] { return x; },
+        [&] {
+          return O::choose(((b > F(0x1p-900)) & (a < F(0x1p900))) & (a < b * 0x1p50),
+                           [&] { return withSign(take(a, b), x); },
+                           [&] { return O::outOfLine("fmod_full", &fmodFull, x, y); });
+        });
   }
   static F fmodFull(F x, F y) {
     F a = abs(x), b = abs(y);
     M good = ((a < F(kInf)) & (b > F(0.0))) & (y == y), less = a < b;
     M divide = good & !less, high = b > F(0x1p900);
     F down = O::sel(high, F(0x1p-200), F(1.0));
-    Rem s{O::sel(divide, a, F(0.0)) * down, O::sel(divide, b, F(1.0)) * down, O::sel(divide & high, F(0x1p200), F(1.0))};
+    Rem s{O::sel(divide, a, F(0.0)) * down, O::sel(divide, b, F(1.0)) * down,
+          O::sel(divide & high, F(0x1p200), F(1.0))};
     s = O::remLoop(s);
     F r = O::sel(less, a, take(s.a, s.b) * s.back);
     return O::sel(good, withSign(r, x), nan());

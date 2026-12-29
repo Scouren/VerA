@@ -68,14 +68,16 @@ class Numbers {
   }
 
  private:
-  size_t at(const void* p) const { return (reinterpret_cast<uintptr_t>(p) >> 4) * 0x9E3779B97F4A7C15ull >> 20 & (slot_.size() - 1); }
+  size_t at(const void* p) const {
+    return (reinterpret_cast<uintptr_t>(p) >> 4) * 0x9E3779B97F4A7C15ull >> 20 & (slot_.size() - 1);
+  }
   std::vector<std::pair<const void*, uint32_t>> slot_;
 };
 
 // Lists of numbers, one per key, in one array.
 struct Lists {
   std::vector<uint32_t> first, item;
-  template <class Each>   // each(add): calls add(key, value), the same both times
+  template <class Each>  // each(add): calls add(key, value), the same both times
   void build(size_t keys, const Each& each) {
     first.assign(keys + 1, 0);
     each([&](uint32_t k, uint32_t) { ++first[k + 1]; });
@@ -133,7 +135,7 @@ class Best {
     }
   }
   bool has(uint32_t i) const { return key_[i + size_] != kOff; }
-  std::pair<int64_t, uint32_t> top(uint32_t lo, uint32_t hi) const {   // of [lo, hi)
+  std::pair<int64_t, uint32_t> top(uint32_t lo, uint32_t hi) const {  // of [lo, hi)
     int64_t best = kOff;
     size_t node = 0;
     std::array<size_t, 64> right;
@@ -165,7 +167,8 @@ constexpr uint32_t kLongBlock = 3000;
 
 class Order {
  public:
-  Order(LLVMValueRef f, LLVMTargetDataRef td, const Machine& machine, const OrderOptions& options) : f_(f), td_(td), m_(machine), o_(options) {}
+  Order(LLVMValueRef f, LLVMTargetDataRef td, const Machine& machine, const OrderOptions& options)
+      : f_(f), td_(td), m_(machine), o_(options) {}
 
   // Whether anything moved.
   bool run(OrderStats* stats) {
@@ -197,10 +200,12 @@ class Order {
     for (LLVMBasicBlockRef b : blocks_)
       for (LLVMValueRef i = LLVMGetFirstInstruction(b); i; i = LLVMGetNextInstruction(i)) where.add(i, k++);
     for (uint32_t i = 0; i < n_; ++i) {
-      if (!ins_[i]) continue;   // a load whose uses all have one of their own
+      if (!ins_[i]) continue;  // a load whose uses all have one of their own
       if (where.of(ins_[i]) == kNone32) return "an instruction is gone";
-      if (kind_[i] != Kind::Free && LLVMGetInstructionParent(ins_[i]) != blocks_[block_[i]]) return "an instruction with an effect left its block";
-      if (kind_[i] == Kind::Free && fixedAbove_[i] && item_[i] && !dominates(block_[i], way_[placed_[i]])) return "an instruction moved up that must not";
+      if (kind_[i] != Kind::Free && LLVMGetInstructionParent(ins_[i]) != blocks_[block_[i]])
+        return "an instruction with an effect left its block";
+      if (kind_[i] == Kind::Free && fixedAbove_[i] && item_[i] && !dominates(block_[i], way_[placed_[i]]))
+        return "an instruction moved up that must not";
       for (uint32_t s : memory_.of(i))
         if (where.of(ins_[i]) > where.of(ins_[s])) return "two accesses to memory changed places";
     }
@@ -235,7 +240,7 @@ class Order {
         stack.pop_back();
       }
     }
-    if (post.size() != all.size()) return false;   // LLVM's passes leave no unreachable block
+    if (post.size() != all.size()) return false;  // LLVM's passes leave no unreachable block
     for (size_t k = post.size(); k-- > 0;) blocks_.push_back(all[post[k]]);
     Numbers number(blocks_.size());
     for (uint32_t b = 0; b < blocks_.size(); ++b) number.add(blocks_[b], b);
@@ -243,7 +248,8 @@ class Order {
     ins_.reserve(count), op_.reserve(count), block_.reserve(count);
     for (uint32_t b = 0; b < blocks_.size(); ++b) {
       first_.push_back(static_cast<uint32_t>(ins_.size()));
-      for (LLVMValueRef i = LLVMGetFirstInstruction(blocks_[b]); i; i = LLVMGetNextInstruction(i)) ins_.push_back(i), op_.push_back(LLVMGetInstructionOpcode(i)), block_.push_back(b);
+      for (LLVMValueRef i = LLVMGetFirstInstruction(blocks_[b]); i; i = LLVMGetNextInstruction(i))
+        ins_.push_back(i), op_.push_back(LLVMGetInstructionOpcode(i)), block_.push_back(b);
     }
     n_ = static_cast<uint32_t>(ins_.size());
     first_.push_back(n_);
@@ -253,11 +259,20 @@ class Order {
     for (uint32_t i = 0; i < n_; ++i) {
       useFirst_.push_back(static_cast<uint32_t>(uses_.size()));
       switch (op_[i]) {
-        case LLVMInvoke: case LLVMCallBr: case LLVMIndirectBr: case LLVMResume: case LLVMLandingPad: case LLVMCleanupRet: case LLVMCatchRet: case LLVMCatchPad: case LLVMCleanupPad:
+        case LLVMInvoke:
+        case LLVMCallBr:
+        case LLVMIndirectBr:
+        case LLVMResume:
+        case LLVMLandingPad:
+        case LLVMCleanupRet:
+        case LLVMCatchRet:
+        case LLVMCatchPad:
+        case LLVMCleanupPad:
         case LLVMCatchSwitch: return false;
         case LLVMPHI:
           for (unsigned k = 0, e = LLVMCountIncoming(ins_[i]); k < e; ++k)
-            if (LLVMValueRef v = LLVMGetIncomingValue(ins_[i], k); LLVMIsAInstruction(v)) uses_.push_back({id.of(v), number.of(LLVMGetIncomingBlock(ins_[i], k))});
+            if (LLVMValueRef v = LLVMGetIncomingValue(ins_[i], k); LLVMIsAInstruction(v))
+              uses_.push_back({id.of(v), number.of(LLVMGetIncomingBlock(ins_[i], k))});
           continue;
         case LLVMCall:
           if (LLVMGetTailCallKind(ins_[i]) == LLVMTailCallKindMustTail) return false;
@@ -307,7 +322,7 @@ class Order {
       uint32_t at = in_[b] + 1;
       for (uint32_t k : kids_.of(b)) in_[k] = at, at += size[k];
     }
-    if (!fromEnd(succ_, pred_, ipdom_)) return false;   // a loop without an end
+    if (!fromEnd(succ_, pred_, ipdom_)) return false;  // a loop without an end
     always_.assign(nb, 0);
     for (uint32_t b = 0; b != kNone32; b = ipdom_[b]) always_[b] = 1;
     // Loops: the header of the innermost one a block is in. Outer headers come first.
@@ -316,7 +331,7 @@ class Order {
       std::vector<uint32_t> body;
       for (uint32_t u : pred_.of(h)) {
         if (u < h) continue;
-        if (!dominates(h, u)) return false;   // a cycle that can be entered past its header: none of the models has one
+        if (!dominates(h, u)) return false;  // a cycle that can be entered past its header: none of the models has one
         body.push_back(u);
       }
       if (body.empty()) continue;
@@ -331,7 +346,8 @@ class Order {
   }
   // The nearest block on every way from a block to the end (kNone32: the end itself). `range`: numbers that say
   // which blocks are on every way: b is for a if a's first number is in b's range.
-  static bool fromEnd(const Lists& succ, const Lists& pred, std::vector<uint32_t>& ipdom, std::vector<std::pair<uint32_t, uint32_t>>* range = nullptr) {
+  static bool fromEnd(const Lists& succ, const Lists& pred, std::vector<uint32_t>& ipdom,
+                      std::vector<std::pair<uint32_t, uint32_t>>* range = nullptr) {
     const uint32_t nb = static_cast<uint32_t>(succ.first.size()) - 1;
     // Node 0 is the end of the function; the blocks after it, in postorder of the graph turned round.
     std::vector<uint32_t> post{kNone32}, at(nb, kNone32), order;
@@ -375,18 +391,21 @@ class Order {
   uint32_t common(uint32_t a, uint32_t b) const {
     while (a != b) {
       if (depth_[a] < depth_[b]) std::swap(a, b);
-      if (depth_[a] > depth_[b]) a = depth_[jump_[a]] >= depth_[b] ? jump_[a] : idom_[a];
-      else if (jump_[a] != jump_[b]) a = jump_[a], b = jump_[b];
-      else a = idom_[a], b = idom_[b];
+      if (depth_[a] > depth_[b])
+        a = depth_[jump_[a]] >= depth_[b] ? jump_[a] : idom_[a];
+      else if (jump_[a] != jump_[b])
+        a = jump_[a], b = jump_[b];
+      else
+        a = idom_[a], b = idom_[b];
     }
     return a;
   }
 
   // --- what an instruction is ----------------------------------------------------------------------
-  struct Place {   // an address: offset `at` into `base`
+  struct Place {  // an address: offset `at` into `base`
     LLVMValueRef base = nullptr;
     int64_t at = 0;
-    bool known = true;   // the offset
+    bool known = true;  // the offset
   };
   Place placeOf(LLVMValueRef p) const {
     Place r;
@@ -408,8 +427,10 @@ class Order {
           if (t != LLVMArrayTypeKind && t != LLVMVectorTypeKind) return {p, 0, false};
           ty = LLVMGetElementType(ty);
         }
-        if (LLVMIsAConstantInt(x)) r.at += LLVMConstIntGetSExtValue(x) * static_cast<int64_t>(LLVMABISizeOfType(td_, ty));
-        else r.known = false;
+        if (LLVMIsAConstantInt(x))
+          r.at += LLVMConstIntGetSExtValue(x) * static_cast<int64_t>(LLVMABISizeOfType(td_, ty));
+        else
+          r.known = false;
       }
       p = LLVMGetOperand(p, 0);
     }
@@ -417,10 +438,10 @@ class Order {
     return r;
   }
   // An array of its own: nothing else in the function reaches it.
-  enum class Array : uint8_t { Unknown, Own, Fixed };   // Fixed: and nobody writes it while the function runs
+  enum class Array : uint8_t { Unknown, Own, Fixed };  // Fixed: and nobody writes it while the function runs
   struct Base {
     Array is = Array::Unknown;
-    int64_t from = 0, to = 0;   // readable whatever way is taken
+    int64_t from = 0, to = 0;  // readable whatever way is taken
     bool any = false;
   };
   Base& baseOf(LLVMValueRef v) {
@@ -428,24 +449,29 @@ class Order {
     Base& b = it->second;
     if (!fresh) return b;
     if (LLVMIsAArgument(v)) {
-      static const unsigned noalias = kind("noalias"), readonly = kind("readonly"), readnone = kind("readnone"), readable = kind("dereferenceable");
+      static const unsigned noalias = kind("noalias"), readonly = kind("readonly"), readnone = kind("readnone"),
+                            readable = kind("dereferenceable");
       unsigned k = 0;
       while (LLVMGetParam(f_, k) != v) ++k;
-      auto attribute = [&](unsigned id) { return LLVMGetEnumAttributeAtIndex(f_, k + 1, id); };
+      auto attribute = [&](unsigned id) {
+        return LLVMGetEnumAttributeAtIndex(f_, k + 1, id);
+      };
       if (attribute(noalias)) b.is = attribute(readonly) || attribute(readnone) ? Array::Fixed : Array::Own;
-      if (LLVMAttributeRef a = attribute(readable)) b.to = static_cast<int64_t>(LLVMGetEnumAttributeValue(a)), b.any = true;
+      if (LLVMAttributeRef a = attribute(readable))
+        b.to = static_cast<int64_t>(LLVMGetEnumAttributeValue(a)), b.any = true;
     } else if (LLVMIsAAllocaInst(v)) {
       b.is = Array::Own;
     } else if (LLVMIsAGlobalVariable(v)) {
       b.is = LLVMIsGlobalConstant(v) ? Array::Fixed : Array::Own;
-      if (LLVMGetInitializer(v)) b.to = static_cast<int64_t>(LLVMABISizeOfType(td_, LLVMGlobalGetValueType(v))), b.any = true;
+      if (LLVMGetInitializer(v))
+        b.to = static_cast<int64_t>(LLVMABISizeOfType(td_, LLVMGlobalGetValueType(v))), b.any = true;
     }
     return b;
   }
   static unsigned kind(std::string_view name) { return LLVMGetEnumAttributeKindForName(name.data(), name.size()); }
 
   struct Callee {
-    bool pure = false, above = true;   // above: may be executed where it was not
+    bool pure = false, above = true;  // above: may be executed where it was not
     int latency = 4;
   };
   const Callee& calleeOf(LLVMValueRef call) {
@@ -453,11 +479,15 @@ class Order {
     auto [it, fresh] = callees_.try_emplace(f);
     Callee& c = it->second;
     if (!fresh || !LLVMIsAFunction(f)) return c;
-    static const unsigned memory = kind("memory"), nounwind = kind("nounwind"), willreturn = kind("willreturn"), convergent = kind("convergent"), noundef = kind("noundef");
-    auto has = [&](LLVMAttributeIndex at, unsigned id) { return LLVMGetEnumAttributeAtIndex(f, at, id); };
+    static const unsigned memory = kind("memory"), nounwind = kind("nounwind"), willreturn = kind("willreturn"),
+                          convergent = kind("convergent"), noundef = kind("noundef");
+    auto has = [&](LLVMAttributeIndex at, unsigned id) {
+      return LLVMGetEnumAttributeAtIndex(f, at, id);
+    };
     LLVMAttributeRef touches = has(LLVMAttributeFunctionIndex, memory);
-    c.pure = touches && LLVMGetEnumAttributeValue(touches) == 0 && has(LLVMAttributeFunctionIndex, nounwind) && has(LLVMAttributeFunctionIndex, willreturn) &&
-             !has(LLVMAttributeFunctionIndex, convergent) && LLVMGetTypeKind(LLVMGetReturnType(LLVMGlobalGetValueType(f))) != LLVMVoidTypeKind;
+    c.pure = touches && LLVMGetEnumAttributeValue(touches) == 0 && has(LLVMAttributeFunctionIndex, nounwind) &&
+             has(LLVMAttributeFunctionIndex, willreturn) && !has(LLVMAttributeFunctionIndex, convergent) &&
+             LLVMGetTypeKind(LLVMGetReturnType(LLVMGlobalGetValueType(f))) != LLVMVoidTypeKind;
     for (unsigned i = 0, e = LLVMCountParams(f); i <= e; ++i) c.above = c.above && !has(i, noundef);
     size_t len = 0;
     const char* s = LLVMGetValueName2(f, &len);
@@ -465,8 +495,9 @@ class Order {
     return c;
   }
 
-  bool lanes() const {   // a kernel for a vector of instances (cfg_kernel.cpp)
-    LLVMAttributeRef a = LLVMGetStringAttributeAtIndex(f_, LLVMAttributeFunctionIndex, kWholeFunction.data(), static_cast<unsigned>(kWholeFunction.size()));
+  bool lanes() const {  // a kernel for a vector of instances (cfg_kernel.cpp)
+    LLVMAttributeRef a = LLVMGetStringAttributeAtIndex(f_, LLVMAttributeFunctionIndex, kWholeFunction.data(),
+                                                       static_cast<unsigned>(kWholeFunction.size()));
     unsigned len = 0;
     const char* text = a ? LLVMGetStringAttributeValue(a, &len) : "";
     return std::string_view(text, len) == "lanes";
@@ -497,9 +528,12 @@ class Order {
           Base& b = baseOf(p.base);
           const bool plain = !LLVMGetVolatile(v) && LLVMGetOrdering(v) == LLVMAtomicOrderingNotAtomic;
           if (plain && p.known) seen(i, p, b, LLVMTypeOf(v));
-          if (!plain || b.is != Array::Fixed) kind_[i] = Kind::Local;
-          else if (!p.known || LLVMHasMetadata(v)) fixedAbove_[i] = 1;
-          else loads.push_back(i);
+          if (!plain || b.is != Array::Fixed)
+            kind_[i] = Kind::Local;
+          else if (!p.known || LLVMHasMetadata(v))
+            fixedAbove_[i] = 1;
+          else
+            loads.push_back(i);
           break;
         }
         case LLVMStore: {
@@ -516,17 +550,50 @@ class Order {
             kind_[i] = Kind::Local, latency_[i] = 1;
           } else {
             fixedAbove_[i] = !c.above;
-            for (unsigned k = 0, e = LLVMGetNumArgOperands(v); k <= e && !fixedAbove_[i]; ++k) fixedAbove_[i] = LLVMGetCallSiteEnumAttribute(v, k, noundef) != nullptr;
+            for (unsigned k = 0, e = LLVMGetNumArgOperands(v); k <= e && !fixedAbove_[i]; ++k)
+              fixedAbove_[i] = LLVMGetCallSiteEnumAttribute(v, k, noundef) != nullptr;
           }
           break;
         }
-        case LLVMAdd: case LLVMSub: case LLVMMul: case LLVMShl: case LLVMLShr: case LLVMAShr: case LLVMAnd: case LLVMOr: case LLVMXor: case LLVMGetElementPtr: case LLVMTrunc:
-        case LLVMZExt: case LLVMSExt: case LLVMPtrToInt: case LLVMIntToPtr: case LLVMAddrSpaceCast: case LLVMICmp: case LLVMFCmp: case LLVMFPToUI: case LLVMFPToSI: break;
-        case LLVMFNeg: case LLVMFAdd: case LLVMFSub: case LLVMFMul: case LLVMFDiv: case LLVMFRem: case LLVMUIToFP: case LLVMSIToFP: case LLVMFPTrunc: case LLVMFPExt: case LLVMBitCast:
-        case LLVMSelect: case LLVMExtractElement: case LLVMInsertElement: case LLVMShuffleVector: case LLVMExtractValue: case LLVMInsertValue: case LLVMFreeze:
-          real_[i] = isReal(LLVMTypeOf(v));
-          break;
-        default: kind_[i] = Kind::Local;   // what traps, and what nobody thought of
+        case LLVMAdd:
+        case LLVMSub:
+        case LLVMMul:
+        case LLVMShl:
+        case LLVMLShr:
+        case LLVMAShr:
+        case LLVMAnd:
+        case LLVMOr:
+        case LLVMXor:
+        case LLVMGetElementPtr:
+        case LLVMTrunc:
+        case LLVMZExt:
+        case LLVMSExt:
+        case LLVMPtrToInt:
+        case LLVMIntToPtr:
+        case LLVMAddrSpaceCast:
+        case LLVMICmp:
+        case LLVMFCmp:
+        case LLVMFPToUI:
+        case LLVMFPToSI: break;
+        case LLVMFNeg:
+        case LLVMFAdd:
+        case LLVMFSub:
+        case LLVMFMul:
+        case LLVMFDiv:
+        case LLVMFRem:
+        case LLVMUIToFP:
+        case LLVMSIToFP:
+        case LLVMFPTrunc:
+        case LLVMFPExt:
+        case LLVMBitCast:
+        case LLVMSelect:
+        case LLVMExtractElement:
+        case LLVMInsertElement:
+        case LLVMShuffleVector:
+        case LLVMExtractValue:
+        case LLVMInsertValue:
+        case LLVMFreeze: real_[i] = isReal(LLVMTypeOf(v)); break;
+        default: kind_[i] = Kind::Local;  // what traps, and what nobody thought of
       }
     }
     for (uint32_t i : loads) {
@@ -541,8 +608,10 @@ class Order {
   void seen(uint32_t i, const Place& p, Base& b, LLVMTypeRef ty) {
     if (!always_[block_[i]] || b.is == Array::Unknown) return;
     const int64_t end = p.at + static_cast<int64_t>(LLVMStoreSizeOfType(td_, ty));
-    if (!b.any) b.from = p.at, b.to = end, b.any = true;
-    else b.from = std::min(b.from, p.at), b.to = std::max(b.to, end);
+    if (!b.any)
+      b.from = p.at, b.to = end, b.any = true;
+    else
+      b.from = std::min(b.from, p.at), b.to = std::max(b.to, end);
   }
 
   // --- blocks: their order, and what is sure to run ---------------------------------------------------
@@ -557,7 +626,9 @@ class Order {
     likely_.assign(nb, kNone32);
     for (uint32_t b = 0; b < nb; ++b)
       if (succ_.of(b).size() > 1) likely_[b] = weighed(b);
-    auto taken = [&](uint32_t b, uint32_t s) { return likely_[b] == kNone32 || likely_[b] == s; };
+    auto taken = [&](uint32_t b, uint32_t s) {
+      return likely_[b] == kNone32 || likely_[b] == s;
+    };
     rare_.assign(nb, 1), rare_[0] = 0;
     for (uint32_t b = 0; b < nb; ++b)
       for (uint32_t s : succ_.of(b))
@@ -578,7 +649,9 @@ class Order {
     sure_.assign(nb, 0);
     for (uint32_t k = 1; k < nb; ++k) {
       const uint32_t above = idom_[way_[k]];
-      sure_[k] = ends && range[way_[k]].first <= range[above].first && range[above].first < range[way_[k]].second ? sure_[in_[above]] : k;
+      sure_[k] = ends && range[way_[k]].first <= range[above].first && range[above].first < range[way_[k]].second
+                     ? sure_[in_[above]]
+                     : k;
     }
     item_.assign(n_, 0);
     for (uint32_t i = 0; i < n_; ++i) item_[i] = kind_[i] != Kind::Pinned, items_ += item_[i];
@@ -587,11 +660,13 @@ class Order {
   uint32_t weighed(uint32_t b) const {
     const auto ss = succ_.of(b);
     static constexpr std::string_view kProf = "prof";
-    LLVMValueRef md = LLVMGetMetadata(ins_[first_[b + 1] - 1], LLVMGetMDKindIDInContext(LLVMGetModuleContext(LLVMGetGlobalParent(f_)), kProf.data(), kProf.size()));
+    LLVMValueRef md = LLVMGetMetadata(
+        ins_[first_[b + 1] - 1],
+        LLVMGetMDKindIDInContext(LLVMGetModuleContext(LLVMGetGlobalParent(f_)), kProf.data(), kProf.size()));
     if (!md) return kNone32;
     std::vector<LLVMValueRef> x(LLVMGetMDNodeNumOperands(md));
     LLVMGetMDNodeOperands(md, x.data());
-    if (x.size() <= ss.size()) return kNone32;   // the name, perhaps "expected", then a number for each
+    if (x.size() <= ss.size()) return kNone32;  // the name, perhaps "expected", then a number for each
     unsigned long long total = 0, most = 0;
     uint32_t best = kNone32;
     for (size_t k = 0; k < ss.size(); ++k) {
@@ -603,7 +678,7 @@ class Order {
     }
     return most * kOdds > total * (kOdds - 1) ? best : kNone32;
   }
-  static constexpr unsigned kOdds = 10;   // one in so many goes elsewhere: still certain enough
+  static constexpr unsigned kOdds = 10;  // one in so many goes elsewhere: still certain enough
 
   // --- what waits for what ---------------------------------------------------------------------------
   // Accesses of one block that must keep their order: `add(before, after)`.
@@ -614,10 +689,12 @@ class Order {
       std::vector<uint32_t> loads;
     };
     struct KeyHash {
-      size_t operator()(const std::pair<LLVMValueRef, int64_t>& k) const { return std::hash<const void*>()(k.first) * 31 + static_cast<size_t>(k.second) * 0x9E3779B97F4A7C15ull; }
+      size_t operator()(const std::pair<LLVMValueRef, int64_t>& k) const {
+        return std::hash<const void*>()(k.first) * 31 + static_cast<size_t>(k.second) * 0x9E3779B97F4A7C15ull;
+      }
     };
     std::unordered_map<std::pair<LLVMValueRef, int64_t>, Cell, KeyHash> cells;
-    std::vector<uint32_t> since;   // the last access that is apart from nothing
+    std::vector<uint32_t> since;  // the last access that is apart from nothing
     uint32_t wall = kNone32;
     for (uint32_t i = first_[b]; i < first_[b + 1]; ++i) {
       if (kind_[i] != Kind::Local) continue;
@@ -668,7 +745,7 @@ class Order {
   // need; what only a rare block needs is not urgent for the others.
   void heights() {
     height_.assign(n_, 0);
-    for (int turn = looped_ ? 2 : 1; turn-- > 0;) {   // the second time with what the next turn of a loop needs
+    for (int turn = looped_ ? 2 : 1; turn-- > 0;) {  // the second time with what the next turn of a loop needs
       for (uint32_t i = n_; i-- > 0;) {
         int64_t h = 0;
         for (uint32_t u : users_.of(i))
@@ -688,7 +765,7 @@ class Order {
   // The first and the last block an instruction may stand in.
   void places() {
     earliest_.assign(n_, 0), latest_.assign(n_, 0);
-    std::vector<uint32_t> last(n_, kNone32);   // the block that dominates every use
+    std::vector<uint32_t> last(n_, kNone32);  // the block that dominates every use
     for (const Use& u : uses_)
       if (item_[u.def]) last[u.def] = last[u.def] == kNone32 ? u.block : common(last[u.def], u.block);
     for (uint32_t i = 0; i < n_; ++i) {
@@ -699,7 +776,8 @@ class Order {
       if (last[i] != kNone32) latest_[i] = std::max(home, within(last[i], loop_[block_[i]]));
       if (fixedAbove_[i]) continue;
       earliest_[i] = sure_[home];
-      if (const uint32_t header = loop_[block_[i]]; header != kNone32) earliest_[i] = std::max(earliest_[i], in_[header]);
+      if (const uint32_t header = loop_[block_[i]]; header != kNone32)
+        earliest_[i] = std::max(earliest_[i], in_[header]);
       for (uint32_t u = useFirst_[i]; u < useFirst_[i + 1]; ++u)
         if (const uint32_t d = uses_[u].def; !item_[d]) earliest_[i] = std::max(earliest_[i], in_[block_[d]]);
     }
@@ -710,7 +788,9 @@ class Order {
     const uint32_t len = static_cast<uint32_t>(way_.size());
     // Places in the trees: by the loop, the last block, then as in the source; the arithmetic of real numbers
     // apart. What may stand in block k are the places from start[k] to stop[k], what must are those to own[k].
-    auto unit = [&](uint32_t i) { return real_[i] && op_[i] != LLVMLoad ? 1u : 0u; };
+    auto unit = [&](uint32_t i) {
+      return real_[i] && op_[i] != LLVMLoad ? 1u : 0u;
+    };
     Lists byLast, byLoop;
     byLast.build(len, [&](const auto& add) {
       for (uint32_t b : way_)
@@ -734,21 +814,24 @@ class Order {
       }
       for (uint32_t k : blocks) {
         const auto next = std::ranges::lower_bound(blocks, to_[k]);
-        for (unsigned c : {0u, 1u}) stop[k][c] = next == blocks.end() ? static_cast<uint32_t>(of[c].size()) : start[*next][c];
+        for (unsigned c : {0u, 1u})
+          stop[k][c] = next == blocks.end() ? static_cast<uint32_t>(of[c].size()) : start[*next][c];
       }
     }
-    std::array<Best, 2> urgent{Best(of[0].size()), Best(of[1].size())}, sparing{Best(of[0].size()), Best(of[1].size())}, waiting{Best(of[0].size()), Best(of[1].size())};
+    std::array<Best, 2> urgent{Best(of[0].size()), Best(of[1].size())}, sparing{Best(of[0].size()), Best(of[1].size())},
+        waiting{Best(of[0].size()), Best(of[1].size())};
     // The longest way of what comes after a block and cannot stand in it.
     std::vector<int64_t> anchored(len, 0), beyond(len, 0);
     for (uint32_t i = 0; i < n_; ++i)
       if (item_[i]) anchored[earliest_[i]] = std::max(anchored[earliest_[i]], height_[i]);
     for (uint32_t b = len; b-- > 0;)
       for (uint32_t s : succ_.of(b))
-        if (s > b && rare_[s] <= rare_[b]) beyond[in_[b]] = std::max({beyond[in_[b]], anchored[in_[s]], beyond[in_[s]]});
-    std::vector<int64_t> ends(len, 0);   // the clock at the end of a block
+        if (s > b && rare_[s] <= rare_[b])
+          beyond[in_[b]] = std::max({beyond[in_[b]], anchored[in_[s]], beyond[in_[s]]});
+    std::vector<int64_t> ends(len, 0);  // the clock at the end of a block
     // Numbers alive: uses left, by what is scheduled and at the end of a block (terminators, phis, loops).
     std::vector<uint32_t> usesLeft(n_, 0), left(n_, 0);
-    std::vector<int32_t> frees(n_, 0);   // operands that die with it
+    std::vector<int32_t> frees(n_, 0);  // operands that die with it
     Lists atEnd;
     atEnd.build(len, [&](const auto& add) {
       for (uint32_t i = 0; i < n_; ++i)
@@ -764,11 +847,11 @@ class Order {
     std::vector<uint8_t> alive(n_, 0), done(n_, 0);
     int live = 0;
     const int limit = o_.live > 0 ? o_.live : m_.registers;
-    auto key = [&](uint32_t i) {   // for few numbers alive: first what frees most, then the longest way
+    auto key = [&](uint32_t i) {  // for few numbers alive: first what frees most, then the longest way
       const int64_t grows = (real_[i] && usesLeft[i] ? 1 : 0) - frees[i];
       return (int64_t{64} - grows) * (int64_t{1} << 40) + height_[i];
     };
-    auto lastUse = [&](uint32_t d) {   // one use of d is left
+    auto lastUse = [&](uint32_t d) {  // one use of d is left
       if (!real_[d]) return;
       for (uint32_t u : users_.of(d))
         if (item_[u] && !done[u]) {
@@ -778,8 +861,10 @@ class Order {
         }
     };
     auto used = [&](uint32_t d) {
-      if (--usesLeft[d] == 1) lastUse(d);
-      else if (usesLeft[d] == 0 && alive[d]) alive[d] = 0, --live;
+      if (--usesLeft[d] == 1)
+        lastUse(d);
+      else if (usesLeft[d] == 0 && alive[d])
+        alive[d] = 0, --live;
     };
     for (uint32_t d = 0; d < n_; ++d)
       if (usesLeft[d] == 1) lastUse(d);
@@ -788,7 +873,7 @@ class Order {
     std::vector<int64_t> ready(n_, 0);
     using Wait = std::pair<int64_t, uint32_t>;
     std::priority_queue<Wait, std::vector<Wait>, std::greater<>> wait;
-    std::vector<std::vector<uint32_t>> from(len);   // what may stand from a block on
+    std::vector<std::vector<uint32_t>> from(len);  // what may stand from a block on
     int64_t now = 0;
     auto offer = [&](uint32_t i) {
       if (ready[i] > now) return waiting[unit(i)].set(spot[i], height_[i]), wait.push({ready[i], i});
@@ -821,7 +906,8 @@ class Order {
           };
           uint32_t i = pick(stop[k]);
           // Too many numbers alive: ahead of its time only what adds none.
-          if (tight && i != kNone32 && latest_[i] != k && (real_[i] && usesLeft[i] ? 1 : 0) > frees[i]) i = pick(must[k]);
+          if (tight && i != kNone32 && latest_[i] != k && (real_[i] && usesLeft[i] ? 1 : 0) > frees[i])
+            i = pick(must[k]);
           if (i == kNone32 || (latest_[i] != k && height_[i] < beyond[k])) {
             // Nothing that is worth holding up what stands behind this block. So its own, waiting for operands or
             // not: the processor looks ahead. But not further than it does: then that filling after all.
@@ -829,9 +915,12 @@ class Order {
             if (i != kNone32) i = pick(must[k]);
             if (i == kNone32) {
               const auto a = waiting[0].top(start[k][0], must[k][0]), r = waiting[1].top(start[k][1], must[k][1]);
-              if (a.second != kNone32 || r.second != kNone32) i = a.first >= r.first ? of[0][a.second] : of[1][r.second];
-              if (i != kNone32 && ready[i] > now + m_.window && fill != kNone32) i = fill;
-              else if (i != kNone32) now = std::max(now, ready[i] - m_.window);
+              if (a.second != kNone32 || r.second != kNone32)
+                i = a.first >= r.first ? of[0][a.second] : of[1][r.second];
+              if (i != kNone32 && ready[i] > now + m_.window && fill != kNone32)
+                i = fill;
+              else if (i != kNone32)
+                now = std::max(now, ready[i] - m_.window);
             }
           }
           if (i == kNone32) break;
@@ -846,8 +935,10 @@ class Order {
             if (!item_[s]) return;
             ready[s] = std::max(ready[s], std::max(now, ready[i]) + latency_[i]);
             if (--left[s] == 0) {
-              if (earliest_[s] > k) from[earliest_[s]].push_back(s);
-              else offer(s);
+              if (earliest_[s] > k)
+                from[earliest_[s]].push_back(s);
+              else
+                offer(s);
             }
           };
           for (uint32_t s : users_.of(i)) tell(s);
@@ -856,7 +947,7 @@ class Order {
         }
         ++now;
         if (any || own[k] == 0) continue;
-        if (wait.empty()) return false;   // a cycle: there is none, and if there were nothing has moved yet
+        if (wait.empty()) return false;  // a cycle: there is none, and if there were nothing has moved yet
         now = std::max(now, wait.top().first);
       }
       ends[k] = now;
@@ -881,7 +972,7 @@ class Order {
       for (uint32_t i = from; i < to; ++i)
         if (!item_[i] && op_[i] != LLVMPHI) line.push_back(i);
     }
-    Lists at;   // per number, where along the line it is used
+    Lists at;  // per number, where along the line it is used
     at.build(n_, [&](const auto& add) {
       for (uint32_t t = 0; t < line.size(); ++t)
         for (uint32_t u = useFirst_[line[t]]; u < useFirst_[line[t] + 1]; ++u)
@@ -890,7 +981,9 @@ class Order {
     std::vector<uint32_t> next(n_, 0), held;
     std::vector<uint8_t> stored(n_, 0), in(n_, 0);
     size_t moves = 0;
-    auto after = [&](uint32_t d) { return next[d] < at.of(d).size() ? at.of(d)[next[d]] : kNone32; };
+    auto after = [&](uint32_t d) {
+      return next[d] < at.of(d).size() ? at.of(d)[next[d]] : kNone32;
+    };
     auto hold = [&](uint32_t d) {
       if (static_cast<int>(held.size()) >= m_.registers) {
         const auto out = std::ranges::max_element(held, {}, after);
@@ -921,7 +1014,7 @@ class Order {
         if (item_[i]) LLVMInstructionRemoveFromParent(ins_[i]);
     LLVMBuilderRef b = LLVMCreateBuilderInContext(LLVMGetModuleContext(LLVMGetGlobalParent(f_)));
     struct Copy {
-      LLVMValueRef load = nullptr;   // the last one, and where it was last used
+      LLVMValueRef load = nullptr;  // the last one, and where it was last used
       uint32_t block = kNone32;
       size_t at = 0;
     };
@@ -943,7 +1036,8 @@ class Order {
           const uint32_t d = uses_[u].def;
           if (!again(d)) continue;
           Copy& c = copy[d];
-          if (c.block != k || at - c.at > static_cast<size_t>(o_.reload)) c.load = LLVMInstructionClone(ins_[d]), put(c.load, d), ++reloads_;
+          if (c.block != k || at - c.at > static_cast<size_t>(o_.reload))
+            c.load = LLVMInstructionClone(ins_[d]), put(c.load, d), ++reloads_;
           c.block = k, c.at = at;
           if (c.load == ins_[d]) continue;
           for (unsigned x = 0, e = static_cast<unsigned>(LLVMGetNumOperands(ins_[i])); x < e; ++x)
@@ -960,7 +1054,7 @@ class Order {
   bool again(uint32_t i) const { return op_[i] == LLVMLoad && kind_[i] == Kind::Free && real_[i]; }
 
   struct Use {
-    uint32_t def, block;   // where the value has to be there: a phi's at the end of the block it comes from
+    uint32_t def, block;  // where the value has to be there: a phi's at the end of the block it comes from
   };
   LLVMValueRef f_;
   LLVMTargetDataRef td_;
@@ -968,19 +1062,19 @@ class Order {
   const OrderOptions& o_;
   uint32_t n_ = 0;
   std::vector<LLVMBasicBlockRef> blocks_;
-  std::vector<uint32_t> first_, block_, useFirst_;   // first_[b]: b's first instruction
+  std::vector<uint32_t> first_, block_, useFirst_;  // first_[b]: b's first instruction
   std::vector<LLVMValueRef> ins_;
   std::vector<LLVMOpcode> op_;
   std::vector<Use> uses_;
   Lists succ_, pred_, kids_, users_, memory_;
-  std::vector<uint32_t> idom_, depth_, jump_, in_, out_, ipdom_, loop_;   // loop_[b]: the header of its innermost loop
+  std::vector<uint32_t> idom_, depth_, jump_, in_, out_, ipdom_, loop_;  // loop_[b]: the header of its innermost loop
   std::vector<uint8_t> always_, rare_;
   std::unordered_map<LLVMValueRef, Base> bases_;
   std::unordered_map<LLVMValueRef, Callee> callees_;
   std::vector<Kind> kind_;
   std::vector<int> latency_;
   std::vector<uint8_t> fixedAbove_, real_, item_;
-  std::vector<uint32_t> way_, up_, to_, sure_, likely_;   // way_[k]: the block filled as number k (tour)
+  std::vector<uint32_t> way_, up_, to_, sure_, likely_;  // way_[k]: the block filled as number k (tour)
   size_t items_ = 0, reloads_ = 0;
   bool looped_ = false;
   std::vector<int64_t> height_;
@@ -991,7 +1085,9 @@ class Order {
 }  // namespace
 
 int Machine::call(std::string_view name) const {
-  auto is = [&](std::string_view s) { return name.find(s) != std::string_view::npos; };
+  auto is = [&](std::string_view s) {
+    return name.find(s) != std::string_view::npos;
+  };
   if (name.starts_with("llvm.")) {
     if (is(".sqrt")) return sqrt;
     if (is(".fma") || is(".fmuladd")) return fma;
@@ -1002,17 +1098,28 @@ int Machine::call(std::string_view name) const {
 }
 int Machine::latency(LLVMOpcode op) const {
   switch (op) {
-    case LLVMFAdd: case LLVMFSub: return add;
+    case LLVMFAdd:
+    case LLVMFSub: return add;
     case LLVMFMul: return mul;
     case LLVMFDiv: return div;
     case LLVMFRem: return 40;
     case LLVMFCmp: return compare;
     case LLVMLoad: return load;
     case LLVMMul: return 3;
-    case LLVMUDiv: case LLVMSDiv: case LLVMURem: case LLVMSRem: return 14;
-    case LLVMUIToFP: case LLVMSIToFP: case LLVMFPToUI: case LLVMFPToSI: return 5;
-    case LLVMInsertElement: case LLVMExtractElement: case LLVMShuffleVector: return 2;
-    case LLVMStore: case LLVMGetElementPtr: case LLVMBitCast: return 0;
+    case LLVMUDiv:
+    case LLVMSDiv:
+    case LLVMURem:
+    case LLVMSRem: return 14;
+    case LLVMUIToFP:
+    case LLVMSIToFP:
+    case LLVMFPToUI:
+    case LLVMFPToSI: return 5;
+    case LLVMInsertElement:
+    case LLVMExtractElement:
+    case LLVMShuffleVector: return 2;
+    case LLVMStore:
+    case LLVMGetElementPtr:
+    case LLVMBitCast: return 0;
     default: return 1;
   }
 }
@@ -1026,17 +1133,29 @@ Machine machineOf(const TargetInfo& t) {
     return false;
   };
   // uops.info and the vendors' optimisation manuals; 256-bit vectors and scalars.
-  if (any({"alderlake", "raptorlake", "meteorlake", "arrowlake", "lunarlake", "pantherlake", "sapphirerapids", "emeraldrapids", "graniterapids", "diamondrapids", "novalake"}))
+  if (any({"alderlake", "raptorlake", "meteorlake", "arrowlake", "lunarlake", "pantherlake", "sapphirerapids",
+           "emeraldrapids", "graniterapids", "diamondrapids", "novalake"}))
     m = {.add = 3, .mul = 4, .fma = 4, .div = 14, .sqrt = 18, .compare = 4, .load = 6, .issue = 6, .reals = 3};
   else if (any({"znver"}))
     m = {.add = 3, .mul = 3, .fma = 4, .div = 13, .sqrt = 20, .compare = 4, .load = 7, .issue = 6, .reals = 4};
   else if (t.triple.starts_with("aarch64") || t.triple.starts_with("arm64"))
-    m = {.add = 2, .mul = 3, .fma = 4, .div = 13, .sqrt = 16, .compare = 3, .load = 5, .issue = 6, .reals = 4, .registers = 32};
+    m = {.add = 2,
+         .mul = 3,
+         .fma = 4,
+         .div = 13,
+         .sqrt = 16,
+         .compare = 3,
+         .load = 5,
+         .issue = 6,
+         .reals = 4,
+         .registers = 32};
   if (t.avx512) m.registers = 32;
   return m;
 }
 
-std::string OrderOptions::text() const { return on ? std::format("order-2 {} {}", live, reload) : "order0"; }
+std::string OrderOptions::text() const {
+  return on ? std::format("order-2 {} {}", live, reload) : "order0";
+}
 
 std::string orderModule(LLVMModuleRef mod, const TargetInfo& target, const OrderOptions& options, OrderStats* stats) {
   if (!options.on) return {};
@@ -1047,11 +1166,13 @@ std::string orderModule(LLVMModuleRef mod, const TargetInfo& target, const Order
     Order order(f, td, machine, options);
     if (!order.run(stats)) continue;
     if (options.check)
-      if (std::string wrong = order.check(); !wrong.empty()) return "the order of a kernel's instructions: " + wrong + " (a compiler bug)";
+      if (std::string wrong = order.check(); !wrong.empty())
+        return "the order of a kernel's instructions: " + wrong + " (a compiler bug)";
   }
   if (options.check) {
     char* message = nullptr;
-    if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message)) return "the LLVM IR of a kernel in its new order is invalid (a compiler bug): " + takeMessage(message);
+    if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message))
+      return "the LLVM IR of a kernel in its new order is invalid (a compiler bug): " + takeMessage(message);
     LLVMDisposeMessage(message);
   }
   return {};

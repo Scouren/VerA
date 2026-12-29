@@ -40,7 +40,7 @@ constexpr time_t kMaxAge = 14 * 24 * 3600;
 bool readFile(const fs::path& path, std::string& out, struct stat* info = nullptr) {
   int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
-  struct stat st{};
+  struct stat st {};
   bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
   if (ok) {
     out.resize(static_cast<size_t>(st.st_size));
@@ -73,7 +73,9 @@ std::string Hash256::hex() const {
 #if __has_include(<llvm-c/blake3.h>) && !defined(VAMS_LLVM_FORCE_DECLS)
 static_assert(sizeof(llvm_blake3_hasher) <= 2048);
 #endif
-Hasher::Hasher() { llvm_blake3_hasher_init(reinterpret_cast<llvm_blake3_hasher*>(state_.data())); }
+Hasher::Hasher() {
+  llvm_blake3_hasher_init(reinterpret_cast<llvm_blake3_hasher*>(state_.data()));
+}
 Hasher& Hasher::field(std::string_view s) {
   uint64_t n = s.size();
   llvm_blake3_hasher_update(reinterpret_cast<llvm_blake3_hasher*>(state_.data()), &n, sizeof n);
@@ -82,7 +84,8 @@ Hasher& Hasher::field(std::string_view s) {
 }
 Hash256 Hasher::finish() const {
   Hash256 h;
-  llvm_blake3_hasher_finalize(reinterpret_cast<const llvm_blake3_hasher*>(state_.data()), h.bytes.data(), h.bytes.size());
+  llvm_blake3_hasher_finalize(reinterpret_cast<const llvm_blake3_hasher*>(state_.data()), h.bytes.data(),
+                              h.bytes.size());
   return h;
 }
 Hash256 hashOf(std::string_view bytes) {
@@ -102,12 +105,14 @@ std::unique_ptr<ObjectCache> ObjectCache::open(const CacheOptions& options, std:
   }
   std::unique_ptr<ObjectCache> c(new ObjectCache(options));
   fs::path dir = options.dir;
-  const bool own = dir.empty();   // the per-user directory: nobody else may write to it
+  const bool own = dir.empty();  // the per-user directory: nobody else may write to it
   if (own) {
     const char* xdg = std::getenv("XDG_CACHE_HOME");
     const char* home = std::getenv("HOME");
-    if (xdg && xdg[0] == '/') dir = fs::path(xdg) / "vamsc";   // a relative path is invalid (XDG base directory specification)
-    else if (home && home[0] == '/') dir = fs::path(home) / ".cache" / "vamsc";
+    if (xdg && xdg[0] == '/')
+      dir = fs::path(xdg) / "vamsc";  // a relative path is invalid (XDG base directory specification)
+    else if (home && home[0] == '/')
+      dir = fs::path(home) / ".cache" / "vamsc";
     else {
       why = "neither $XDG_CACHE_HOME nor $HOME is set";
       return nullptr;
@@ -116,12 +121,12 @@ std::unique_ptr<ObjectCache> ObjectCache::open(const CacheOptions& options, std:
   std::error_code ec;
   if (!fs::exists(dir, ec)) {
     fs::create_directories(dir.parent_path(), ec);
-    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {   // EEXIST: another vamsc was faster
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {  // EEXIST: another vamsc was faster
       why = "cannot create " + dir.string();
       return nullptr;
     }
   }
-  struct stat st{};
+  struct stat st {};
   if (::stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
     why = dir.string() + " is not a directory";
     return nullptr;
@@ -140,7 +145,9 @@ std::unique_ptr<ObjectCache> ObjectCache::open(const CacheOptions& options, std:
   return c;
 }
 
-ObjectCache::~ObjectCache() { prune(); }
+ObjectCache::~ObjectCache() {
+  prune();
+}
 
 void ObjectCache::mismatch(std::string what) {
   std::lock_guard<std::mutex> lock(mismatchLock_);
@@ -149,7 +156,7 @@ void ObjectCache::mismatch(std::string what) {
 std::vector<std::string> ObjectCache::mismatches() const {
   std::lock_guard<std::mutex> lock(mismatchLock_);
   std::vector<std::string> out = mismatches_;
-  std::sort(out.begin(), out.end());   // found by several threads
+  std::sort(out.begin(), out.end());  // found by several threads
   return out;
 }
 
@@ -170,17 +177,19 @@ bool ObjectCache::get(Kind kind, const Hash256& key, std::vector<std::string>& b
     ++counter.misses;
     return false;
   };
-  auto bad = [&](const fs::path& p) {   // damaged: gone, so that the next build writes it again
+  auto bad = [&](const fs::path& p) {  // damaged: gone, so that the next build writes it again
     ++damaged_;
     ::unlink(p.c_str());
     return miss();
   };
   fs::path at = recordPath(key);
   std::string text;
-  struct stat st{};
+  struct stat st {};
   if (!readFile(at, text, &st)) return miss();
   const size_t head = kRecordMagic.size() + 1;
-  if (text.size() < head + kPer + 32 || (text.size() - head - 32) % kPer != 0 || !text.starts_with(kRecordMagic) || text[kRecordMagic.size()] != static_cast<char>(kind)) return bad(at);
+  if (text.size() < head + kPer + 32 || (text.size() - head - 32) % kPer != 0 || !text.starts_with(kRecordMagic) ||
+      text[kRecordMagic.size()] != static_cast<char>(kind))
+    return bad(at);
   std::string_view body(text.data(), text.size() - 32);
   if (hashOf(body).view() != std::string_view(text).substr(body.size())) return bad(at);
   size_t n = (body.size() - head) / kPer;
@@ -190,8 +199,8 @@ bool ObjectCache::get(Kind kind, const Hash256& key, std::vector<std::string>& b
     std::memcpy(list[i].hash.bytes.data(), body.data() + head + i * kPer, 32);
     std::memcpy(&list[i].size, body.data() + head + i * kPer + 32, 8);
     fs::path p = blobPath(list[i].hash);
-    struct stat bs{};
-    if (!readFile(p, out[i], &bs)) return miss();   // evicted
+    struct stat bs {};
+    if (!readFile(p, out[i], &bs)) return miss();  // evicted
     if (out[i].size() != list[i].size || !(hashOf(out[i]) == list[i].hash)) return bad(p);
     touch(p, bs);
     readBytes_ += out[i].size();
@@ -204,10 +213,10 @@ bool ObjectCache::get(Kind kind, const Hash256& key, std::vector<std::string>& b
 }
 
 bool ObjectCache::writeFile(const fs::path& to, std::string_view bytes) {
-  static std::atomic<uint64_t> serial{0};   // of the process: it may have several caches open
+  static std::atomic<uint64_t> serial{0};  // of the process: it may have several caches open
   fs::path tmp = root_ / "tmp" / std::format("{}.{}", getpid(), serial++);
   int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-  if (fd < 0 && errno == EEXIST) {   // a file a crashed process of the same id left
+  if (fd < 0 && errno == EEXIST) {  // a file a crashed process of the same id left
     ::unlink(tmp.c_str());
     fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
   }
@@ -216,25 +225,29 @@ bool ObjectCache::writeFile(const fs::path& to, std::string_view bytes) {
   while (at < bytes.size()) {
     ssize_t n = ::write(fd, bytes.data() + at, bytes.size() - at);
     if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) break;   // a full disk, a quota
+    if (n <= 0) break;  // a full disk, a quota
     at += static_cast<size_t>(n);
   }
   bool ok = ::close(fd) == 0 && at == bytes.size();
-  if (ok && ::rename(tmp.c_str(), to.c_str()) != 0) {   // most often: the first entry of its subdirectory
+  if (ok && ::rename(tmp.c_str(), to.c_str()) != 0) {  // most often: the first entry of its subdirectory
     ::mkdir(to.parent_path().c_str(), 0700);
     ok = ::rename(tmp.c_str(), to.c_str()) == 0;
   }
-  if (!ok) ::unlink(tmp.c_str());
-  else writtenBytes_ += bytes.size();
+  if (!ok)
+    ::unlink(tmp.c_str());
+  else
+    writtenBytes_ += bytes.size();
   return ok;
 }
 
 ObjectCache::Blob ObjectCache::putBlob(std::string_view bytes) {
   Blob b{hashOf(bytes), bytes.size()};
   fs::path p = blobPath(b.hash);
-  struct stat st{};
-  if (::stat(p.c_str(), &st) == 0 && static_cast<uint64_t>(st.st_size) == b.size) touch(p, st);
-  else writeFile(p, bytes);
+  struct stat st {};
+  if (::stat(p.c_str(), &st) == 0 && static_cast<uint64_t>(st.st_size) == b.size)
+    touch(p, st);
+  else
+    writeFile(p, bytes);
   return b;
 }
 
@@ -256,21 +269,24 @@ void ObjectCache::putRecord(Kind kind, const Hash256& key, std::span<const Blob>
 // Runs when a build ends, at most once an hour per directory and in one process at a time.
 void ObjectCache::prune(bool force) {
   fs::path stamp = root_ / "stamp";
-  struct stat st{};
+  struct stat st {};
   const time_t now = time(nullptr);
   if (uint64_t units = (writtenBytes_ + 65535) / 65536; units != 0)
     if (int fd = ::open(stamp.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600); fd >= 0) {
       const bool existed = ::fstat(fd, &st) == 0;
       const timespec keep[2] = {st.st_atim, st.st_mtim};
       std::string share(std::min<uint64_t>(units, 1 << 20), '\0');
-      if (::write(fd, share.data(), share.size()) > 0 && existed) futimens(fd, keep);   // the time stays that of the last prune
+      if (::write(fd, share.data(), share.size()) > 0 && existed)
+        futimens(fd, keep);  // the time stays that of the last prune
       ::close(fd);
     }
   const uint64_t burst = std::max<uint64_t>(options_.maxBytes / 4 / 65536, 1);
-  if (!force && ::stat(stamp.c_str(), &st) == 0 && st.st_mtime + kPruneEvery > now && static_cast<uint64_t>(st.st_size) < burst) return;
+  if (!force && ::stat(stamp.c_str(), &st) == 0 && st.st_mtime + kPruneEvery > now &&
+      static_cast<uint64_t>(st.st_size) < burst)
+    return;
   int fd = ::open(stamp.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0) return;
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {   // another vamsc is at it
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {  // another vamsc is at it
     ::close(fd);
     return;
   }
@@ -285,8 +301,9 @@ void ObjectCache::prune(bool force) {
   uint64_t total = 0;
   std::error_code ec;
   for (const char* sub : {"ac", "cas"})
-    for (fs::recursive_directory_iterator it(root_ / sub, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-      struct stat es{};
+    for (fs::recursive_directory_iterator it(root_ / sub, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+      struct stat es {};
       if (::lstat(it->path().c_str(), &es) != 0 || !S_ISREG(es.st_mode)) continue;
       if (es.st_mtime + kMaxAge < now) {
         ::unlink(it->path().c_str());
@@ -298,11 +315,12 @@ void ObjectCache::prune(bool force) {
     }
   ec.clear();
   for (fs::directory_iterator it(root_ / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
-    struct stat es{};
+    struct stat es {};
     if (::lstat(it->path().c_str(), &es) == 0 && es.st_mtime + kStaleTmp < now) ::unlink(it->path().c_str());
   }
   if (total > options_.maxBytes) {
-    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.used != b.used ? a.used < b.used : a.path < b.path; });
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry& a, const Entry& b) { return a.used != b.used ? a.used < b.used : a.path < b.path; });
     for (const Entry& e : entries) {
       if (total <= options_.maxBytes) break;
       if (::unlink(e.path.c_str()) == 0) total -= std::min(total, e.size);
@@ -313,27 +331,34 @@ void ObjectCache::prune(bool force) {
 }
 
 std::string ObjectCache::statsReport() const {
-  auto of = [&](Kind k) -> const Counter& { return count_[static_cast<size_t>(k)]; };
-  auto row = [&](const char* what, Kind k) { return std::format("  {:<8} {:>6} hits {:>6} misses\n", what, of(k).hits.load(), of(k).misses.load()); };
+  auto of = [&](Kind k) -> const Counter& {
+    return count_[static_cast<size_t>(k)];
+  };
+  auto row = [&](const char* what, Kind k) {
+    return std::format("  {:<8} {:>6} hits {:>6} misses\n", what, of(k).hits.load(), of(k).misses.load());
+  };
   std::string s = "object cache " + root_.parent_path().string() + ":\n";
   s += row("units", Kind::Unit) + row("modules", Kind::Module) + row("links", Kind::Link);
-  s += std::format("  read {} bytes, wrote {} bytes, {} damaged entries dropped\n", readBytes_.load(), writtenBytes_.load(), damaged_.load());
+  s += std::format("  read {} bytes, wrote {} bytes, {} damaged entries dropped\n", readBytes_.load(),
+                   writtenBytes_.load(), damaged_.load());
   uint64_t bytes = 0, files = 0;
   std::error_code ec;
-  for (fs::recursive_directory_iterator it(root_, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-    struct stat es{};
+  for (fs::recursive_directory_iterator it(root_, fs::directory_options::skip_permission_denied, ec), end;
+       !ec && it != end; it.increment(ec)) {
+    struct stat es {};
     if (::lstat(it->path().c_str(), &es) != 0 || !S_ISREG(es.st_mode)) continue;
     bytes += static_cast<uint64_t>(es.st_blocks) * 512;
     ++files;
   }
-  s += std::format("  holds {} files, {:.1f} MiB on disk (limit {} MiB)\n", files, static_cast<double>(bytes) / 1048576.0, options_.maxBytes / 1048576);
+  s += std::format("  holds {} files, {:.1f} MiB on disk (limit {} MiB)\n", files,
+                   static_cast<double>(bytes) / 1048576.0, options_.maxBytes / 1048576);
   return s;
 }
 
 std::string fileIdentity(const fs::path& path) {
   std::error_code ec;
   fs::path real = fs::canonical(path, ec);
-  struct stat st{};
+  struct stat st {};
   if (ec || ::stat(real.c_str(), &st) != 0) return "missing:" + path.string();
   return std::format("{}:{}:{}.{}", real.string(), st.st_size, st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
 }
@@ -360,7 +385,9 @@ std::string imageIdentity(const void* address) {
           const char* p = reinterpret_cast<const char*>(info->dlpi_addr + ph.p_vaddr);
           const char* end = p + ph.p_memsz;
           const size_t align = ph.p_align == 8 ? 8 : 4;
-          auto up = [&](size_t n) { return (n + align - 1) / align * align; };
+          auto up = [&](size_t n) {
+            return (n + align - 1) / align * align;
+          };
           while (p + sizeof(ElfW(Nhdr)) <= end) {
             ElfW(Nhdr) note;
             std::memcpy(&note, p, sizeof note);
@@ -369,7 +396,8 @@ std::string imageIdentity(const void* address) {
             if (desc + note.n_descsz > end) break;
             if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 && std::memcmp(name, "GNU", 4) == 0) {
               query.id = "build-id:";
-              for (size_t k = 0; k < note.n_descsz; ++k) query.id += std::format("{:02x}", static_cast<unsigned char>(desc[k]));
+              for (size_t k = 0; k < note.n_descsz; ++k)
+                query.id += std::format("{:02x}", static_cast<unsigned char>(desc[k]));
               return 1;
             }
             p = desc + up(note.n_descsz);
@@ -383,7 +411,7 @@ std::string imageIdentity(const void* address) {
   if (dladdr(address, &info) == 0 || !info.dli_fname) return "unknown";
   std::error_code ec;
   fs::path file = info.dli_fname;
-  if (!fs::exists(file, ec)) file = "/proc/self/exe";   // the program itself: argv[0]
+  if (!fs::exists(file, ec)) file = "/proc/self/exe";  // the program itself: argv[0]
   return fileIdentity(file);
 }
 

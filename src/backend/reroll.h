@@ -29,35 +29,36 @@ struct RollClass {
   // then the constants that differ between its components (`tables`). Its branch flows that are
   // unknowns are sub.flows, whose contributions stand on the nets of the branch.
   AmirModule sub;
-  std::vector<uint8_t> loads, stores;   // per variable of sub.memory
+  std::vector<uint8_t> loads, stores;  // per variable of sub.memory
   uint32_t inputs = 0, cards = 0, tables = 0, contribs = 0, count = 0;
   // Per component, one after the other: what stands in the place of each. An unknown is a
   // net, or behind the nets a branch flow.
-  std::vector<uint32_t> net, card, flow, state, memory;   // memory: sub.memory.size() variables each
+  std::vector<uint32_t> net, card, flow, state, memory;  // memory: sub.memory.size() variables each
   std::vector<double> constant;
 };
 struct RollPlan {
   std::vector<RollClass> classes;
-  std::vector<uint32_t> classOf, indexOf;   // per component, in the order of the body
+  std::vector<uint32_t> classOf, indexOf;  // per component, in the order of the body
   // Per contribution of the body: its component; and which contribution of the class it is.
   std::vector<uint32_t> component, slot;
-  std::vector<uint32_t> flowComponent, flowSlot;   // the same for every branch flow
+  std::vector<uint32_t> flowComponent, flowSlot;  // the same for every branch flow
 };
 // The body to be cut up: one block (runIfConvert).
 struct RollInput {
-  const AmirModule& m;                             // nets: those of the module, then one for each of `flows`, by which the body reads it
-  std::span<const AmirModule::FlowBranch> flows;   // the branch flows that are unknowns
-  uint32_t nets = 0;                               // without those of the flows
-  std::span<const uint8_t> beside = {};            // per flow (or empty): another branch lies beside it (LRM 3.12), and what is contributed to it goes to its net
+  const AmirModule& m;  // nets: those of the module, then one for each of `flows`, by which the body reads it
+  std::span<const AmirModule::FlowBranch> flows;  // the branch flows that are unknowns
+  uint32_t nets = 0;                              // without those of the flows
+  std::span<const uint8_t> beside =
+      {};  // per flow (or empty): another branch lies beside it (LRM 3.12), and what is contributed to it goes to its net
   // The variables. The body has none: behind the flows' nets stands one per variable, a contribution to which is the
   // store; behind the parameters one per variable, which is its value at the last accepted point.
   std::span<const AmirModule::MemoryVar> memory = {};
-  uint32_t params = kNone32;                       // without those of the variables
+  uint32_t params = kNone32;  // without those of the variables
   uint32_t storeNet() const { return nets + static_cast<uint32_t>(flows.size()); }
 };
 // A body smaller than 2,000 / lanes instructions stays straight-line code, whose compilation takes a second at most. A branch flow
 // that is an unknown counts 8: LLVM's time for straight-line code grows with the square of their number.
-size_t rollSize(const AmirModule& m);   // bodySize and the flows
+size_t rollSize(const AmirModule& m);  // bodySize and the flows
 // Whether the kernels over tables of `lanes` components at a time are as fast as the straight-line ones: the size times the
 // lanes filled is 2,000, and filled are two thirds of the lanes, or from 4,096 instructions on, where straight-line code is
 // slow, one half (docs/notes/hierarchy.md has the measurements).
@@ -68,21 +69,23 @@ std::optional<RollPlan> planRoll(const RollInput& in, bool always = false);
 
 // What cfg_kernel.cpp makes of a class: internal functions.
 struct ClassKernels {
-  LLVMValueRef setup = nullptr;   // <m>_setup_env for one instance of a struct of arrays: (P, temperature, cache, env, instance, stride)
+  LLVMValueRef setup =
+      nullptr;  // <m>_setup_env for one instance of a struct of arrays: (P, temperature, cache, env, instance, stride)
   LLVMValueRef nodes = nullptr;   // as eval_nodes_batch
   LLVMValueRef resist = nullptr;  // as eval_nodes_batch without CHG and JQ
   uint32_t numCache = 0;
-  uint32_t rows = 0;                          // nodes of the class: nets, flows, ddt()s that are unknowns
-  std::vector<uint32_t> implicit;             // ... the ddt()s: their states
+  uint32_t rows = 0;               // nodes of the class: nets, flows, ddt()s that are unknowns
+  std::vector<uint32_t> implicit;  // ... the ddt()s: their states
   std::vector<NodeEntry> entries;
-  std::vector<uint8_t> hasResist, hasReact;   // per node: is there a current, a charge (the others are not written)
+  std::vector<uint8_t> hasResist, hasReact;  // per node: is there a current, a charge (the others are not written)
 };
 // `matrix`: false: `nodes` and `resist` leave JR and JQ alone.
-std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& sub, const StringInterner& strings, const std::string& name, bool matrix = true);
+std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& sub, const StringInterner& strings,
+                                             const std::string& name, bool matrix = true);
 // What the kernels of the whole module fill.
 struct RollTarget {
-  std::span<const NodeEntry> entries;   // sorted by row, then column
-  uint32_t nets = 0, flows = 0, implicit = 0, state = 0;   // state: cells of memory
+  std::span<const NodeEntry> entries;                     // sorted by row, then column
+  uint32_t nets = 0, flows = 0, implicit = 0, state = 0;  // state: cells of memory
   uint32_t size() const { return nets + flows + implicit; }
 };
 struct RolledKernels {
@@ -91,30 +94,34 @@ struct RolledKernels {
 };
 // The kernels of `m` over the tables of `plan`, with the interface of the straight-line ones. `noiseSources`: RolledNoise, or null.
 // Null when the sums cannot be made in the order of the body within a bounded buffer.
-std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& in, const RollTarget& target, const RollPlan& plan, const StringInterner& strings, const std::string& name, LLVMValueRef noiseSources, bool batch);
+std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& in, const RollTarget& target, const RollPlan& plan,
+                                        const StringInterner& strings, const std::string& name,
+                                        LLVMValueRef noiseSources, bool batch);
 
 // The noise of the module the same way, one component after the other, as it is asked for a few times per operating point.
 // In the body to be cut up a noise call is read like the potential of a net behind the unknowns, one per source of the
 // NoisePlan. Its effects are flows into the nets behind these: what each argument cell receives (a string, whose text is in the
 // module: 1 where the call runs, else 0), the value of every contribution that has a key, and its slopes.
 struct NoiseBody {
-  std::vector<uint32_t> contributions;                  // instructions of the module
-  std::vector<std::pair<uint32_t, uint32_t>> slopes;    // (which of `contributions`, by which source)
+  std::vector<uint32_t> contributions;                // instructions of the module
+  std::vector<std::pair<uint32_t, uint32_t>> slopes;  // (which of `contributions`, by which source)
 };
 struct RolledNoise {
-  LLVMValueRef eval = nullptr;      // <m>_eval_noise
-  LLVMValueRef sources = nullptr;   // (V, P, temperature, abstime, prev, noise): vams_env.noise at V
-  LLVMValueRef observe = nullptr;   // OSDI: the same as CfgNodeKernels::observe
+  LLVMValueRef eval = nullptr;     // <m>_eval_noise
+  LLVMValueRef sources = nullptr;  // (V, P, temperature, abstime, prev, noise): vams_env.noise at V
+  LLVMValueRef observe = nullptr;  // OSDI: the same as CfgNodeKernels::observe
 };
 // Null: a text that is not known here, or too many values for the stack.
-std::optional<RolledNoise> emitRolledNoise(Unit& x, const RollInput& in, const RollPlan& plan, const NoiseBody& own, const AmirModule& m, const NoisePlan& noise, const NodeTable& table, const StringInterner& strings, const std::string& name);
+std::optional<RolledNoise> emitRolledNoise(Unit& x, const RollInput& in, const RollPlan& plan, const NoiseBody& own,
+                                           const AmirModule& m, const NoisePlan& noise, const NodeTable& table,
+                                           const StringInterner& strings, const std::string& name);
 
 // Parameter set-up code (AmirModule::setup) the same way: a class computes, from parameters
 // alone, the value of each contribution of `sub` into values[slot[contribution]].
 struct ClassValues {
-  LLVMValueRef setup = nullptr;   // ClassKernels::setup
-  uint32_t count = 0;             // values
-  std::vector<uint32_t> slot;     // per contribution; kNone32: the constant 1
+  LLVMValueRef setup = nullptr;  // ClassKernels::setup
+  uint32_t count = 0;            // values
+  std::vector<uint32_t> slot;    // per contribution; kNone32: the constant 1
 };
 std::optional<ClassValues> emitClassValues(Unit& x, const AmirModule& sub, const std::string& name);
 // <name>_param_setup, or null: the module's set-up code is not of that kind.

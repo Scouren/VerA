@@ -491,7 +491,52 @@ bool Elaborator::selectTops(std::vector<uint32_t>& tops, uint32_t& active) {
   return true;
 }
 
+// Whether a defparam of the design may name what is elaborated before the hierarchy reaches it: its
+// path starts neither at an instance nor at a block of the module it is in (12.8.1).
+bool Elaborator::defparamsReachBack() const {
+  if (!ast.mayHave(NodeKind::Defparam)) return false;
+  std::vector<uint32_t> ends;   // the last token of every module, in source order
+  for (uint32_t child : ast.list(NodeId(0)))
+    if (const uint32_t m = unwrap(child); kind(m) == NodeKind::Module) ends.push_back(ast.lastToken(NodeId(m)));
+  auto key = [&](uint32_t tok) {
+    const auto module = std::ranges::lower_bound(ends, tok) - ends.begin();
+    return uint64_t(module) << 32 | tokSym(tok).v;
+  };
+  std::unordered_set<uint64_t> own;   // (module, name of an instance or a block)
+  for (uint32_t i = 1; i < ast.size(); ++i)
+    if (kind(i) == NodeKind::InstanceBody || kind(i) == NodeKind::Label) own.insert(key(ast.mainToken(NodeId(i))));
+  for (uint32_t i = 1; i < ast.size(); ++i) {
+    if (kind(i) != NodeKind::Defparam) continue;
+    for (uint32_t assign : ast.list(NodeId(i)))
+      if (!own.contains(key(ast.firstToken(NodeId(assign))))) return true;
+  }
+  return false;
+}
+
+// The values of the defparams that are reached after their targets (12.8.1 b). The hierarchy is
+// elaborated on the side with those known so far, until neither one nor a value is new.
+std::unordered_map<std::string, Elaborator::PresetDefparam> Elaborator::settledDefparams() const {
+  constexpr int kRounds = 16;   // a chain of them settles in a few
+  std::unordered_map<std::string, PresetDefparam> known;
+  for (int round = 0; round < kRounds; ++round) {
+    DiagSink unread;
+    Elaborator side(ast, ts, sm, strings, values, elabOptions, unread);
+    side.presetDefparams = known;
+    side.collectLateDefparams = true;
+    side.elaborate();
+    auto same = [&](const auto& late) {
+      auto at = known.find(late.first);
+      return at != known.end() && at->second.assign == late.second.assign && at->second.value == late.second.value;
+    };
+    const bool settled = std::ranges::all_of(side.lateDefparams, same);
+    known = std::move(side.lateDefparams);
+    if (settled) break;
+  }
+  return known;
+}
+
 bool Elaborator::elaborate() {
+  if (!collectLateDefparams && presetDefparams.empty() && defparamsReachBack()) presetDefparams = settledDefparams();
   collectDefinitions();
   newScope(ScopeKind::Root, Symbol(0), kNone32, 0);
   std::vector<uint32_t> tops;
@@ -578,19 +623,21 @@ bool Elaborator::elaborate() {
       }
   if (!movedDefparam)
     for (auto& [name, where] : paramOverrides) {
-      if (where.second == 0 || presetDefparams.count(name)) continue;
+      if (!where.pending() || (presetDefparams.count(name) && !collectLateDefparams)) continue;
       // A target elaborated before the defparam was reached: its value for the next
       // elaboration (12.8.1 b). A target that is no parameter stays an error.
       bool exists = false;
       for (const Param& p : params)
         if (!p.isLocal && !p.specparam && scopes[p.scope].kind == ScopeKind::Module && scopes[p.scope].path + "." + std::string(symText(p.name)) == name) exists = true;
-      Value v;
-      const bool asks = asksSimulator(where.first, ast.rhs(NodeId(where.second)));
-      if (collectLateDefparams && exists && (asks || constValue(where.first, ast.rhs(NodeId(where.second)), v))) {
-        lateDefparams[name] = PresetDefparam{scopes[where.first].path, where.second, v, asks};
+      PresetDefparam late{scopes[where.scope].path, where.assign};
+      const uint32_t valueNode = ast.rhs(NodeId(where.assign));
+      late.fromSimulator = asksSimulator(where.scope, valueNode);
+      if (collectLateDefparams && exists &&
+          (late.fromSimulator || constValue(where.scope, valueNode, late.value, false, &late.isSigned, &late.isString))) {
+        lateDefparams[name] = std::move(late);
         continue;
       }
-      err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
+      err(DiagId::DigParamRule, where.assign).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
     }
   // 19.8: it is an error if some modules have a `timescale and others do not.
   {
@@ -681,6 +728,20 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
   }
 }
 
+// Whether instantiating `module` in `parent` does not end: it is inside an instance of itself and no
+// generate construct in between could have left the instance out; or the instances are nested deeper than
+// any design is. A recursive module that a generate condition ends is legal (12.4).
+bool Elaborator::endlessInstances(uint32_t module, uint32_t parent) const {
+  constexpr size_t kMaxDepth = 4000;
+  if (instanceStack.size() >= kMaxDepth) return true;
+  if (scopes[parent].kind == ScopeKind::GenBlock || !configs.empty()) return false;   // (a configuration may bind another cell further down)
+  for (size_t i = instanceStack.size(); i-- > 0;) {
+    if (instanceStack[i].module == module) return true;
+    if (instanceStack[i].generated) return false;
+  }
+  return false;
+}
+
 // ---- module instances ---------------------------------------------------------------------------------
 uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
   uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
@@ -702,11 +763,12 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   scopes[scope].automatic = false;
   if (parent != 0 && parent != kNone32) scopes[parent].names.emplace(instName.v, Entity{Entity::Scope, scope});
   applyTimescale(scope, moduleNode);
-  if (instanceStack.size() > 200) {
+  if (endlessInstances(moduleNode, parent)) {
     err(DiagId::ElabRecursiveInstance, instNode ? instNode : moduleNode).arg(symText(scopes[scope].moduleName));
+    recursionReported = true;
     return scope;
   }
-  instanceStack.push_back(moduleNode);
+  instanceStack.push_back({moduleNode, scopes[parent].kind == ScopeKind::GenBlock});
 
   if (overrides != 0) {
     OverrideSet os;
@@ -763,20 +825,20 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
       err(DiagId::DigParamRule, where).arg(symText(byDefparam)).arg("parameter `" + std::string(symText(target)) + "` is overridden both by the instance (as `" + std::string(symText(other)) + "`) and by a defparam (as `" + std::string(symText(byDefparam)) + "`) (Verilog-AMS 3.4.7)");
   };
   for (const auto& [target, alias] : spelled)
-    if (auto t = paramOverrides.find(scopes[scope].path + "." + std::string(symText(target))); t != paramOverrides.end() && t->second.second != 0) oneSpelling(target, target, t->second.second);
+    if (auto t = paramOverrides.find(scopes[scope].path + "." + std::string(symText(target))); t != paramOverrides.end() && t->second.pending()) oneSpelling(target, target, t->second.assign);
   // A defparam through a parameter alias (`defparam u.alias = v`, Verilog-AMS 3.4.7) sets its target.
   for (uint32_t child : items) {
     uint32_t u = unwrap(child);
     if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
     auto a = paramOverrides.find(scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(u))))));
-    if (a == paramOverrides.end() || a->second.second == 0) continue;
+    if (a == paramOverrides.end() || !a->second.pending()) continue;
     std::string target = scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
-    oneSpelling(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u))))), tokSym(ast.mainToken(NodeId(u))), a->second.second);
-    if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.second != 0)
-      err(DiagId::DigParamRule, a->second.second).arg(symText(tokSym(ast.mainToken(NodeId(u))))).arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
+    oneSpelling(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u))))), tokSym(ast.mainToken(NodeId(u))), a->second.assign);
+    if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.pending())
+      err(DiagId::DigParamRule, a->second.assign).arg(symText(tokSym(ast.mainToken(NodeId(u))))).arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
     else
       paramOverrides[target] = a->second;
-    a->second.second = 0;
+    a->second.used = true;
   }
   // The system parameters (Verilog-AMS 6.3.6) of an instance of a module: its `#(...)` or
   // the statements of the paramset that selected it, and its defparams.
@@ -921,24 +983,24 @@ void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items, 
       std::vector<std::string> spellings{std::string(kSysNames[w])};
       for (const auto& [a, aw] : aliases)
         if (aw == w) spellings.emplace_back(symText(a));
-      const std::pair<uint32_t, uint32_t>* found = nullptr;
+      const DefparamValue* found = nullptr;
       for (const std::string& sp : spellings) {
         auto d = paramOverrides.find(path + "." + sp);
-        if (d == paramOverrides.end() || d->second.second == 0) continue;
+        if (d == paramOverrides.end() || !d->second.pending()) continue;
         if (found)
-          err(DiagId::DigParamRule, d->second.second).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
+          err(DiagId::DigParamRule, d->second.assign).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
         else if (!names[w].empty() && names[w] != sp)
-          err(DiagId::DigParamRule, d->second.second).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is overridden both by the instance (as `" + names[w] + "`) and by a defparam (as `" + sp + "`) (Verilog-AMS 3.4.7)");
+          err(DiagId::DigParamRule, d->second.assign).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is overridden both by the instance (as `" + names[w] + "`) and by a defparam (as `" + sp + "`) (Verilog-AMS 3.4.7)");
         else
           found = &d->second;
       }
       for (const std::string& sp : spellings)
-        if (auto d = paramOverrides.find(path + "." + sp); d != paramOverrides.end() && d->second.second != 0) {
+        if (auto d = paramOverrides.find(path + "." + sp); d != paramOverrides.end() && d->second.pending()) {
           if (found && &d->second == found) {
             std::erase_if(out, [&](const SysAssign& a) { return a.which == w; });
-            out.push_back(SysAssign{static_cast<uint8_t>(w), ast.rhs(NodeId(d->second.second)), d->second.first});
+            out.push_back(SysAssign{static_cast<uint8_t>(w), ast.rhs(NodeId(d->second.assign)), d->second.scope});
           }
-          d->second.second = 0;   // used
+          d->second.used = true;
         }
     }
   if (!out.empty()) sysAssigns[scope] = std::move(out);
@@ -1016,7 +1078,10 @@ void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> ite
         err(DiagId::DigParamRule, target).arg(path).arg("a defparam in a generate block or an array of instances cannot change a parameter outside that generate block instance or array element (IEEE 1364-2005 12.2.1)");
         continue;
       }
-      paramOverrides[full] = {scope, a};
+      // Of several defparams of one parameter the last in the source text counts, whatever the order in
+      // which the hierarchy reaches them (12.2.1).
+      auto [at, first] = paramOverrides.try_emplace(full, DefparamValue{scope, a});
+      if (!first && !laterInText(at->second.assign, a)) at->second = DefparamValue{scope, a};
       defparamsSeen.push_back(DefparamSeen{scope, a, full});
     }
   }
@@ -1603,24 +1668,26 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     std::string full;   // only a defparam names it
     if (!presetDefparams.empty() || !paramOverrides.empty()) full = scopes[scope].path + "." + std::string(symText(p.name));
     const PresetDefparam* preset = nullptr;
-    if (auto pr = presetDefparams.find(full); pr != presetDefparams.end() && overridable && (paramOverrides.find(full) == paramOverrides.end() || paramOverrides[full].second == 0)) {
+    auto known = paramOverrides.find(full);
+    if (known != paramOverrides.end() && !known->second.pending()) known = paramOverrides.end();
+    if (auto pr = presetDefparams.find(full); overridable && pr != presetDefparams.end() &&
+                                              (known == paramOverrides.end() || laterInText(pr->second.assign, known->second.assign))) {
       preset = &pr->second;
+      if (known != paramOverrides.end()) known->second.used = true;
       valueNode = ast.rhs(NodeId(preset->assign));
       valueScope = kNone32;   // the defparam's scope, once it exists (presetScopes)
       p.source = Param::Defparam;
       p.presetDefparam = true;
       presetScopes.push_back({static_cast<uint32_t>(params.size()), preset->scopePath});
-    } else if (auto it = paramOverrides.find(full); it != paramOverrides.end() && it->second.second != 0) {
+    } else if (known != paramOverrides.end()) {
       if (isLocal || spec) {
-        err(DiagId::DigParamRule, it->second.second).arg(symText(p.name)).arg(std::string("a ") + (isLocal ? "localparam" : "specparam") + " cannot be overridden (IEEE 1364-2005 4.10.2)");
+        err(DiagId::DigParamRule, known->second.assign).arg(symText(p.name)).arg(std::string("a ") + (isLocal ? "localparam" : "specparam") + " cannot be overridden (IEEE 1364-2005 4.10.2)");
       } else {
-        valueNode = ast.rhs(NodeId(it->second.second));
-        valueScope = it->second.first;
+        valueNode = ast.rhs(NodeId(known->second.assign));
+        valueScope = known->second.scope;
         p.source = Param::Defparam;
       }
-      it->second.second = 0;   // used
-    } else if (!overridable && !isLocal && !spec) {
-      // a parameter declared in a generate block or a named block
+      known->second.used = true;
     }
     if (overridable == false && isLocal) {
       if (auto it = overrideSets.find(scope); it != overrideSets.end())
@@ -1634,7 +1701,8 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     bool ok = true, valueSigned = false, valueString = false;
     if (preset) {
       v = preset->value;
-      valueSigned = true;
+      valueSigned = preset->isSigned;
+      valueString = preset->isString;
       p.fromSimulator = preset->fromSimulator;
     } else if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
       v.v = LogicVec(32, 0);
@@ -1891,6 +1959,7 @@ void Elaborator::declareBlockItems(uint32_t scope, uint32_t node) {
 
 // ---- instances (12.1) ------------------------------------------------------------------------------------------
 void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
+  if (recursionReported) return;   // each instance of an endless hierarchy would end in the same error
   uint32_t modTok = ast.mainToken(NodeId(node));
   Symbol modName = tokSym(modTok);
   uint32_t overrides = ast.lhs(NodeId(node));
@@ -2144,27 +2213,22 @@ void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
     case NodeKind::GenCase: {
       std::span<const uint32_t> items = ast.list(NodeId(node));
       if (items.empty()) break;
-      Value sel;
-      if (!constValue(scope, items[0], sel)) break;
+      const uint32_t errors = sink().errorCount();
+      const bool saved = constantContext;
+      constantContext = true;
+      const std::vector<uint32_t> bound = bindCase(scope, node, true);
+      constantContext = saved;
+      Value selector, value;
+      if (sink().errorCount() != errors || !evalConst(bound[0], selector)) break;
       uint32_t chosen = 0, dflt = 0;
-      for (size_t i = 1; i < items.size() && !chosen; ++i) {
-        if (kind(items[i]) == NodeKind::CaseDefault) {
-          dflt = ast.lhs(NodeId(items[i]));
-          continue;
-        }
-        if (kind(items[i]) != NodeKind::CaseItem) continue;
-        std::span<const uint32_t> parts = ast.list(NodeId(items[i]));
-        for (size_t k = 0; k + 1 < parts.size() && !chosen; ++k) {
-          Value m;
-          if (!constValue(scope, parts[k], m)) continue;
-          bool eq;
-          if (sel.isReal || m.isReal) {
-            eq = (sel.isReal ? sel.r : lv::toReal(sel.v, true)) == (m.isReal ? m.r : lv::toReal(m.v, true));
-          } else {
-            uint32_t w = std::max(sel.v.width(), m.v.width());
-            eq = lv::caseEq(lv::resize(sel.v, w, false), lv::resize(m.v, w, false));
-          }
-          if (eq) chosen = parts.back();
+      size_t next = 1;
+      for (uint32_t item : items.subspan(1)) {
+        if (kind(item) == NodeKind::CaseDefault) dflt = ast.lhs(NodeId(item));
+        if (kind(item) != NodeKind::CaseItem) continue;
+        std::span<const uint32_t> parts = ast.list(NodeId(item));
+        for (size_t k = 0; k + 1 < parts.size(); ++k) {
+          const uint32_t e = bound[next++];
+          if (!chosen && evalConst(e, value) && (selector.isReal ? selector.r == value.r : lv::caseEq(selector.v, value.v))) chosen = parts.back();
         }
       }
       if (!chosen) chosen = dflt;

@@ -322,6 +322,30 @@ uint32_t Elaborator::bindCondition(uint32_t scope, uint32_t node) {
   return exprs[e].isReal() ? e : finish(e);
 }
 
+std::vector<uint32_t> Elaborator::bindCase(uint32_t scope, uint32_t node, bool constant) {
+  std::vector<uint32_t> all;
+  std::span<const uint32_t> items = ast.list(NodeId(node));
+  if (items.empty()) return all;
+  all.push_back(bindSelf(scope, items[0], constant));
+  for (uint32_t item : items.subspan(1)) {
+    if (kind(item) != NodeKind::CaseItem) continue;
+    std::span<const uint32_t> parts = ast.list(NodeId(item));   // the expressions, then the statement
+    for (size_t k = 0; k + 1 < parts.size(); ++k) all.push_back(bindSelf(scope, parts[k], constant));
+  }
+  if (std::ranges::any_of(all, [&](uint32_t e) { return isString(e); }))   // equal strings have equal numbers
+    for (uint32_t& e : all) e = toStringExpr(e);
+  // All are sized to the widest and signed only when all of them are; with a real one all are real.
+  bool real = false, isSigned = true;
+  uint32_t width = 1;
+  for (uint32_t e : all) {
+    real = real || exprs[e].isReal();
+    isSigned = isSigned && exprs[e].isSigned();
+    width = std::max(width, exprs[e].width);
+  }
+  for (uint32_t& e : all) e = real ? toRealExpr(e) : fixWidth(e, width, isSigned);
+  return all;
+}
+
 // ---- names, selects (5.2) ------------------------------------------------------------------------------
 bool Elaborator::integralIndex(uint32_t index, std::string_view name) {
   if (exprs[index].isReal()) err(DiagId::DigBadSelect, exprs[index].node).arg(name).arg("an index cannot be a real");
@@ -591,6 +615,26 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
 }
 
 
+// A constant expression (a parameter, a range) may call a function that is written after it, in one of the
+// generate blocks around it or in its module (10.4.5): declares it, unless `found`, a scope further in,
+// has the name.
+bool Elaborator::declareCalledFunction(uint32_t scope, uint32_t nameTok, uint32_t found) {
+  for (uint32_t s = scope; s != kNone32 && s != found; s = scopes[s].parent) {
+    const ScopeKind k = scopes[s].kind;
+    if (k == ScopeKind::Root) break;
+    if (k == ScopeKind::Module || (k == ScopeKind::GenBlock && kind(scopes[s].defNode) == NodeKind::GenBlock)) {
+      for (uint32_t child : ast.list(NodeId(scopes[s].defNode))) {
+        const uint32_t f = unwrap(child);
+        if (kind(f) != NodeKind::FunctionDecl || tokSym(ast.mainToken(NodeId(f))) != tokSym(nameTok)) continue;
+        declareRoutine(s, f, RoutineKind::Function);
+        return true;
+      }
+    }
+    if (k == ScopeKind::Module) break;
+  }
+  return false;
+}
+
 // ---- calls ------------------------------------------------------------------------------------------------
 uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
   std::span<const uint32_t> args = ast.list(NodeId(node));
@@ -611,19 +655,7 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
     if (ent.kind == Entity::Object && found != kNone32 && scopes[found].kind == ScopeKind::Function && scopes[found].routine != kNone32 &&
         routines[scopes[found].routine].result == ent.id)
       ent = Entity{Entity::Function, scopes[found].routine};
-    if (ent.kind == Entity::None && scopes[scope].module != kNone32) {
-      // A function of the module declared after its use, called from a constant
-      // expression (a parameter, a range) elaborated before it: declare it now.
-      uint32_t m = scopes[scope].module;
-      for (uint32_t child : ast.list(NodeId(scopes[m].defNode))) {
-        uint32_t f = unwrap(child);
-        if (kind(f) == NodeKind::FunctionDecl && tokSym(ast.mainToken(NodeId(f))) == tokSym(nameTok)) {
-          declareRoutine(m, f, RoutineKind::Function);
-          ent = lookupLexical(scope, tokSym(nameTok), &found);
-          break;
-        }
-      }
-    }
+    if (!built && declareCalledFunction(scope, nameTok, ent.kind == Entity::None ? kNone32 : found)) ent = lookupLexical(scope, tokSym(nameTok), &found);
     if (ent.kind == Entity::None && elabOptions.analogMath) {   // Verilog-AMS 4.3: `pow(x, y)` is `$pow(x, y)`
       static constexpr std::pair<std::string_view, std::string_view> kMath[] = {
           {"pow", "$pow"},   {"sqrt", "$sqrt"},   {"exp", "$exp"},     {"ln", "$ln"},       {"log", "$log10"},  {"floor", "$floor"}, {"ceil", "$ceil"},
@@ -1213,13 +1245,19 @@ bool Elaborator::constValue(uint32_t scope, uint32_t node, Value& out, bool quie
   if (ok) {
     if (isSigned) *isSigned = exprs[e].isSigned();
     if (isString) *isString = (exprs[e].flags & EF_String) != 0;
-    bool savedFailed = constEval->failed;
-    constEval->failed = false;
-    out = constEval->eval(e);
-    ok = !constEval->failed && sink().errorCount() == errorsBefore;
-    constEval->failed = savedFailed;
+    ok = evalConst(e, out);
   }
   if (quietly) --quiet;
+  return ok;
+}
+
+bool Elaborator::evalConst(uint32_t expr, Value& out) {
+  const uint32_t errorsBefore = sink().errorCount();
+  const bool savedFailed = constEval->failed;
+  constEval->failed = false;
+  out = constEval->eval(expr);
+  const bool ok = !constEval->failed && sink().errorCount() == errorsBefore;
+  constEval->failed = savedFailed;
   return ok;
 }
 

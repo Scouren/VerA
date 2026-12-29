@@ -267,7 +267,7 @@ uint32_t ParamsetElab::instantiateParamset(Symbol name, const std::vector<uint32
     // A defparam of `inst.p` (LRM 6.4.3) overrides the paramset's parameter p.
     uint32_t defparams = 0;
     for (uint32_t pn : own)
-      if (auto d = paramOverrides.find(instPath + "." + std::string(symText(Symbol(pn)))); d != paramOverrides.end() && d->second.second != 0) {
+      if (auto d = paramOverrides.find(instPath + "." + std::string(symText(Symbol(pn)))); d != paramOverrides.end() && d->second.pending()) {
         bool byInstance = false;
         for (const auto& [n, node] : cnamed) byInstance = byInstance || n.v == pn;
         defparams += !byInstance;
@@ -303,7 +303,7 @@ uint32_t ParamsetElab::instantiateParamset(Symbol name, const std::vector<uint32
     }
     // A candidate that is not selected uses no defparam: what its parameters may change is put
     // back afterwards.
-    std::vector<std::pair<std::string, std::optional<std::pair<uint32_t, uint32_t>>>> undo;
+    std::vector<std::pair<std::string, std::optional<DefparamValue>>> undo;
     auto remember = [&](Symbol param) {
       std::string full = instPath + "." + std::string(symText(param));
       auto d = paramOverrides.find(full);
@@ -323,9 +323,9 @@ uint32_t ParamsetElab::instantiateParamset(Symbol name, const std::vector<uint32
       uint32_t u = unwrap(it);
       if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
       auto a = paramOverrides.find(instPath + "." + std::string(symText(tokSym(ast.mainToken(NodeId(u))))));
-      if (a == paramOverrides.end() || a->second.second == 0) continue;
+      if (a == paramOverrides.end() || !a->second.pending()) continue;
       std::string target = instPath + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
-      if (auto t = paramOverrides.find(target); t == paramOverrides.end() || t->second.second == 0) paramOverrides[target] = a->second;
+      if (auto t = paramOverrides.find(target); t == paramOverrides.end() || !t->second.pending()) paramOverrides[target] = a->second;
     }
     size_t firstParam = params.size();
     for (uint32_t it : items) {
@@ -388,24 +388,24 @@ uint32_t ParamsetElab::instantiateParamset(Symbol name, const std::vector<uint32
       if (ast.lhs(NodeId(node)) == 0) continue;
       Symbol other = n == targetSym ? aliasSym : n == aliasSym ? targetSym : Symbol();
       if (!other.valid()) continue;
-      if (auto dp = paramOverrides.find(instPath + "." + std::string(symText(other))); dp != paramOverrides.end() && dp->second.second != 0)
-        err(DiagId::DigParamRule, dp->second.second).arg(symText(other)).arg("parameter `" + std::string(symText(targetSym)) + "` is overridden both by the instance (as `" + std::string(symText(n)) + "`) and by a defparam (as `" + std::string(symText(other)) + "`) (Verilog-AMS 3.4.7)");
+      if (auto dp = paramOverrides.find(instPath + "." + std::string(symText(other))); dp != paramOverrides.end() && dp->second.pending())
+        err(DiagId::DigParamRule, dp->second.assign).arg(symText(other)).arg("parameter `" + std::string(symText(targetSym)) + "` is overridden both by the instance (as `" + std::string(symText(n)) + "`) and by a defparam (as `" + std::string(symText(other)) + "`) (Verilog-AMS 3.4.7)");
     }
     auto a = paramOverrides.find(instPath + "." + std::string(symText(aliasSym)));
-    if (a == paramOverrides.end() || a->second.second == 0) continue;
+    if (a == paramOverrides.end() || !a->second.pending()) continue;
     std::string target = instPath + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
-    if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.second != 0 && t->second.second != a->second.second)
-      err(DiagId::DigParamRule, a->second.second).arg(symText(tokSym(ast.mainToken(NodeId(u))))).arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
-    else if (t == paramOverrides.end() || t->second.second == 0) paramOverrides[target] = a->second;
-    a->second.second = 0;
+    if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.pending() && t->second.assign != a->second.assign)
+      err(DiagId::DigParamRule, a->second.assign).arg(symText(tokSym(ast.mainToken(NodeId(u))))).arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
+    else if (t == paramOverrides.end() || !t->second.pending()) paramOverrides[target] = a->second;
+    a->second.used = true;
   }
   for (size_t k = c.firstParam; k < c.endParam; ++k) {
     const Param& p = params[k];
     if (p.scope != c.scope) continue;
     auto d = paramOverrides.find(instPath + "." + std::string(symText(p.name)));
-    if (d == paramOverrides.end() || d->second.second == 0) continue;
-    if (p.isLocal) err(DiagId::HierRule, d->second.second).arg("`" + std::string(symText(p.name)) + "` is a localparam of the paramset `" + std::string(symText(name)) + "` and cannot be overridden (LRM 6.4.3)");
-    d->second.second = 0;
+    if (d == paramOverrides.end() || !d->second.pending()) continue;
+    if (p.isLocal) err(DiagId::HierRule, d->second.assign).arg("`" + std::string(symText(p.name)) + "` is a localparam of the paramset `" + std::string(symText(name)) + "` and cannot be overridden (LRM 6.4.3)");
+    d->second.used = true;
   }
   // The range of a paramset parameter is written low bound first (LRM 3.4.2).
   for (size_t k = c.firstParam; k < c.endParam; ++k) {

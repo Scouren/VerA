@@ -86,10 +86,15 @@ struct Elaborator {
     std::string scopePath;
     uint32_t assign = 0;
     Value value;
-    bool fromSimulator = false;   // Param::fromSimulator
+    bool isSigned = false, isString = false;   // of the value, for a parameter without a type
+    bool fromSimulator = false;                // Param::fromSimulator
   };
   std::unordered_map<std::string, PresetDefparam> presetDefparams, lateDefparams;
-  bool collectLateDefparams = false;   // else such a defparam is an error ("names no parameter")
+  // False: elaborate() finds them itself, elaborating plain modules on the side. A client whose hierarchy
+  // has more than modules (paramsets, SPICE models) sets it and does the rounds.
+  bool collectLateDefparams = false;
+  bool defparamsReachBack() const;
+  std::unordered_map<std::string, PresetDefparam> settledDefparams() const;
 
   Design design;
   const Ast& ast;
@@ -275,7 +280,13 @@ struct Elaborator {
     uint32_t node = 0;
   };
   std::unordered_map<uint32_t, OverrideSet> overrideSets;                          // module scope -> overrides given by its instance
-  std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> paramOverrides;   // full name -> (scope, DefparamAssign) from defparam
+  struct DefparamValue {
+    uint32_t scope = 0, assign = 0;   // where the DefparamAssign is evaluated, and it
+    bool used = false;                // a parameter took it
+    bool pending() const { return !used; }
+  };
+  std::unordered_map<std::string, DefparamValue> paramOverrides;   // by the target's full name
+  bool laterInText(uint32_t a, uint32_t b) const { return ast.mainToken(NodeId(a)) > ast.mainToken(NodeId(b)); }
   // The system parameters of an instance (Verilog-AMS 6.3.6, 9.18): per module or paramset
   // scope, the values its instance (`#(.$angle(90))`), a defparam (`defparam u.$angle = 90`,
   // over the instance's) or the paramset statements above it (`.$angle = 90;`) give,
@@ -293,7 +304,13 @@ struct Elaborator {
   void systemAssigns(uint32_t scope, std::span<const uint32_t> items, const std::vector<std::pair<Symbol, uint32_t>>& named, uint32_t valueScope, const std::string& path,
                      bool defparams, std::vector<uint8_t>* used);
   std::vector<std::pair<uint32_t, std::string>> presetScopes;                      // a parameter set by a preset defparam -> the defparam's scope path
-  std::vector<uint32_t> instanceStack;                                             // module nodes being instantiated (recursion check)
+  struct NestedInstance {
+    uint32_t module = 0;      // its node
+    bool generated = false;   // the instance is in a generate block
+  };
+  std::vector<NestedInstance> instanceStack;   // the instances being elaborated, each inside the one before
+  bool recursionReported = false;
+  bool endlessInstances(uint32_t module, uint32_t parent) const;
   std::vector<int64_t> genvarVals;                                                 // genvar id -> value while its loop is evaluated
   std::vector<uint8_t> genvarLive;
   std::unordered_map<uint64_t, uint32_t> genConstructOf;   // (scope, block name) -> the generate construct naming it (12.4.2)
@@ -319,12 +336,16 @@ struct Elaborator {
   std::unordered_set<uint32_t> warned_;   // right-hand sides the lint `truncation` has named: once, not per instance
   uint32_t bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal, bool lhsString = false);   // right-hand side in an assignment context
   uint32_t bindCondition(uint32_t scope, uint32_t node);
+  // The expressions of a case statement or a generate-case (9.5, 12.4.2) in one context: the selector, then
+  // those of the items in source order.
+  std::vector<uint32_t> bindCase(uint32_t scope, uint32_t node, bool constant);
   // A constant expression's value; optionally whether it is signed and whether it is a string.
   bool replicationInConcat = false;   // the Replicate being bound is an operand of a concatenation (5.1.14)
   // When set, the binder records (constant expression, parameter) for every parameter read
   // it folds into a constant: a client can refresh the constant when the parameter changes.
   std::vector<std::pair<uint32_t, uint32_t>>* paramConstsOut = nullptr;
   bool constValue(uint32_t scope, uint32_t node, Value& out, bool quietly = false, bool* isSigned = nullptr, bool* isString = nullptr, uint32_t ctxWidth = 0);
+  bool evalConst(uint32_t expr, Value& out);   // a bound constant expression; false: an error was reported
   bool constInt(uint32_t scope, uint32_t node, int64_t& out, const char* what);
   bool isConstExpr(uint32_t expr, bool (*pure)(uint32_t function) = nullptr) const;   // `pure`: the system functions that count
   uint32_t literal(uint32_t node);
@@ -334,6 +355,7 @@ struct Elaborator {
   std::vector<uint32_t> literalOf_;    // per syntax node: its row of literals_, or kNone32
   std::vector<Expr> literals_;
   std::unordered_map<uint64_t, uint32_t> extended_;   // (constant, width, extended with its top bit) -> constant
+  bool declareCalledFunction(uint32_t scope, uint32_t nameTok, uint32_t found);
   uint32_t bindCall(uint32_t scope, uint32_t node, bool constant);
   uint32_t bindSysCall(uint32_t scope, uint32_t node, bool constant, std::string_view as = {});
   // System tasks and functions an application registered through the VPI (IEEE 1364-2005

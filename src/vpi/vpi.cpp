@@ -366,6 +366,7 @@ vpiHandle Vpi::registerCb(p_cb_data d) {
     error(vpiError, "VPI-ARG", "vpi_register_cb: signal " + std::to_string(d->index) + " (the index field) cannot be caught (IEEE 1364-2005 27.33.3)");
     return nullptr;
   }
+  if (!simple && d->obj && !valid(d->obj, "vpi_register_cb")) return nullptr;
   Callback* raw = cb.get();
   cbs_.push_back(std::move(cb));
   raw->handle = make(vpiCallback, raw->id);

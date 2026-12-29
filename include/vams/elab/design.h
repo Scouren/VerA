@@ -357,6 +357,7 @@ struct Value {
   LogicVec v;
   double r = 0.0;
   bool isReal = false;
+  bool operator==(const Value&) const = default;
 };
 
 // ---- the design ----------------------------------------------------------------------------------------

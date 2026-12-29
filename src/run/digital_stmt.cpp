@@ -546,37 +546,21 @@ void Sim::compileCase(uint32_t scope, uint32_t node, Code& code) {
   std::span<const uint32_t> items = ast.list(NodeId(node));
   if (items.empty()) return;
   TK kw = tokKind(ast.mainToken(NodeId(node)));
-  // Every expression of the statement is sized to the widest of them, and they are signed
-  // only when all of them are (9.5).
-  std::vector<uint32_t> all;
+  const std::vector<uint32_t> all = bindCase(scope, node, false);
   std::vector<std::pair<size_t, uint32_t>> itemExprs;   // (index in `all`, statement)
-  all.push_back(bindSelf(scope, items[0], false));
   uint32_t defaultStmt = 0;
   bool hasDefault = false;
-  for (size_t i = 1; i < items.size(); ++i) {
-    if (kind(items[i]) == NodeKind::CaseDefault) {
-      if (hasDefault) err(DiagId::DigNotAllowed, items[i]).arg("a second `default`").arg("in a case statement (IEEE 1364-2005 9.5)");
+  for (uint32_t item : items.subspan(1)) {
+    if (kind(item) == NodeKind::CaseDefault) {
+      if (hasDefault) err(DiagId::DigNotAllowed, item).arg("a second `default`").arg("in a case statement (IEEE 1364-2005 9.5)");
       hasDefault = true;
-      defaultStmt = ast.lhs(NodeId(items[i]));
+      defaultStmt = ast.lhs(NodeId(item));
       continue;
     }
-    if (kind(items[i]) != NodeKind::CaseItem) continue;
-    std::span<const uint32_t> parts = ast.list(NodeId(items[i]));
-    for (size_t k = 0; k + 1 < parts.size(); ++k) {
-      itemExprs.emplace_back(all.size(), parts.back());
-      all.push_back(bindSelf(scope, parts[k], false));
-    }
+    if (kind(item) != NodeKind::CaseItem) continue;
+    std::span<const uint32_t> parts = ast.list(NodeId(item));
+    for (size_t k = 0; k + 1 < parts.size(); ++k) itemExprs.emplace_back(itemExprs.size() + 1, parts.back());
   }
-  if (std::ranges::any_of(all, [&](uint32_t e) { return isString(e); }))   // equal strings have equal numbers
-    for (uint32_t& e : all) e = toStringExpr(e);
-  bool real = false, sgn = true;
-  uint32_t width = 1;
-  for (uint32_t e : all) {
-    real = real || exprs[e].isReal();
-    sgn = sgn && exprs[e].isSigned();
-    width = std::max(width, exprs[e].width);
-  }
-  for (uint32_t& e : all) e = real ? toRealExpr(e) : fixWidth(e, width, sgn);
   uint32_t ci = emit(code, SOp::Case, scope, node, all[0], 0, 0, static_cast<uint8_t>(kw == TK::KwCasez ? 1 : kw == TK::KwCasex ? 2 : 0));
   // Bodies in source order; items that share a statement share its code.
   std::vector<uint32_t> table, jumps;

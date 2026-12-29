@@ -15,7 +15,7 @@ namespace vams::elab {
 using TK = TokenKind;
 
 namespace {
-enum Mode : int { kSelf, kCond, kRhs, kLhs, kCase, kCaseSigned };   // kCase: the width of all expressions of a case statement
+enum Mode : int { kSelf, kCond, kRhs, kLhs };
 constexpr uint64_t kStepBudget = 50'000'000;
 constexpr size_t kMaxDepth = 1000;
 }  // namespace
@@ -139,8 +139,7 @@ uint32_t ConstEval::bound(uint32_t scope, uint32_t node, uint32_t ctxWidth, bool
     case kSelf: e = el_.bindExpr(scope, node, 0, false); break;
     case kCond: e = el_.bindCondition(scope, node); break;
     case kRhs: e = el_.bindAssignRhs(scope, node, ctxWidth, ctxReal); break;
-    case kLhs: e = el_.bindSelf(scope, node, false); break;
-    default: e = el_.fixWidth(el_.bindSelf(scope, node, false), ctxWidth, mode == kCaseSigned); break;
+    default: e = el_.bindSelf(scope, node, false); break;
   }
   if (el_.sink().errorCount() != before) {
     failed = true;   // reported by the binder; not cached, so a later evaluation reports it again
@@ -148,6 +147,21 @@ uint32_t ConstEval::bound(uint32_t scope, uint32_t node, uint32_t ctxWidth, bool
   }
   cache_.emplace(key, e);
   return e;
+}
+
+// The expressions of a case statement, bound together: the selector, then those of the items in order.
+const std::vector<uint32_t>& ConstEval::boundCase(uint32_t scope, uint32_t node) {
+  auto [at, fresh] = cases_.try_emplace(std::pair(scope, node));
+  if (!fresh) return at->second;
+  const uint32_t before = el_.sink().errorCount();
+  at->second = el_.bindCase(scope, node, false);
+  if (el_.sink().errorCount() != before) {
+    failed = true;   // reported by the binder; not kept, so a later evaluation reports it again
+    cases_.erase(at);
+    static const std::vector<uint32_t> none;
+    return none;
+  }
+  return at->second;
 }
 
 uint32_t ConstEval::lhsWidth(uint32_t scope, uint32_t lhs, bool& isReal) {
@@ -324,45 +338,26 @@ ConstEval::Flow ConstEval::exec(uint32_t scope, uint32_t stmt) {
       std::span<const uint32_t> items = ast.list(id);
       if (items.empty()) return Flow::Normal;
       TK how = el_.tokKind(ast.mainToken(id));
-      // Every expression of the statement is sized to the largest of them, and they are signed only when
-      // all of them are (9.5).
-      uint32_t w = 0;
-      bool real = false, sgn = true;
-      auto self = [&](uint32_t n) {
-        uint32_t e = bound(scope, n, 0, false, kLhs);
-        w = std::max(w, d_.exprs[e].width);
-        real = real || d_.exprs[e].isReal();
-        sgn = sgn && d_.exprs[e].isSigned();
-      };
-      self(items[0]);
-      for (size_t i = 1; i < items.size(); ++i)
-        if (el_.kind(items[i]) == NodeKind::CaseItem) {
-          std::span<const uint32_t> parts = ast.list(NodeId(items[i]));
-          for (size_t k = 0; k + 1 < parts.size(); ++k) self(parts[k]);
-        }
+      const std::vector<uint32_t>& exprs = boundCase(scope, stmt);
       if (failed) return Flow::Fail;
-      auto valueOf = [&](uint32_t n) { return eval(bound(scope, n, real ? 0 : w, false, real ? kSelf : sgn ? kCaseSigned : kCase)); };
-      Value sel = valueOf(items[0]);
-      uint32_t dflt = 0;
-      for (size_t i = 1; i < items.size() && !failed; ++i) {
-        if (el_.kind(items[i]) == NodeKind::CaseDefault) {
-          dflt = ast.lhs(NodeId(items[i]));
-          continue;
-        }
-        if (el_.kind(items[i]) != NodeKind::CaseItem) continue;
-        std::span<const uint32_t> parts = ast.list(NodeId(items[i]));
+      const Value selector = eval(exprs[0]);
+      size_t next = 1;
+      uint32_t otherwise = 0;
+      for (uint32_t item : items.subspan(1)) {
+        if (el_.kind(item) == NodeKind::CaseDefault) otherwise = ast.lhs(NodeId(item));
+        if (el_.kind(item) != NodeKind::CaseItem) continue;
+        std::span<const uint32_t> parts = ast.list(NodeId(item));
         for (size_t k = 0; k + 1 < parts.size(); ++k) {
-          Value m = valueOf(parts[k]);
+          const Value value = eval(exprs[next++]);
+          if (failed) return Flow::Fail;
           bool match;
-          if (sel.isReal || m.isReal) match = (sel.isReal ? sel.r : lv::toReal(sel.v, false)) == (m.isReal ? m.r : lv::toReal(m.v, false));
-          else if (how == TK::KwCasez) match = lv::caseMatch(sel.v, m.v, true, false);
-          else if (how == TK::KwCasex) match = lv::caseMatch(sel.v, m.v, true, true);
-          else match = lv::caseEq(sel.v, m.v);
+          if (selector.isReal) match = selector.r == value.r;
+          else if (how == TK::KwCase) match = lv::caseEq(selector.v, value.v);
+          else match = lv::caseMatch(selector.v, value.v, true, how == TK::KwCasex);
           if (match) return exec(scope, parts.back());
         }
       }
-      if (failed) return Flow::Fail;
-      return exec(scope, dflt);
+      return failed ? Flow::Fail : exec(scope, otherwise);
     }
     case NodeKind::For: {
       std::span<const uint32_t> parts = ast.list(id);

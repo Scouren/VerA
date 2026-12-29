@@ -336,48 +336,10 @@ struct Planner {
 
   void observe();
 
-  // The logic that node i reads comes from variables of clocked processes, which nobody else writes: then it is
-  // evaluated for every value they take, one after the other, and a kernel can keep its value as it keeps theirs.
-  void findClocked();
-  // A latch that the kernels can hold: variables, of its own, that no thread writes once it has waited.
-  template <class Nodes, class Writers>
-  bool ownLatch(uint32_t i, const Nodes& nodes, const Writers& writers) {
-    findClocked();
-    for (const Bits& w : nodes[i].out) {
-      if (k.objects[w.obj].count != 1 || (clocked[w.obj] & 2)) return false;
-      for (auto& [bits, j] : writers[w.obj])
-        if (j != i) return false;
-    }
-    return !nodes[i].out.empty();
-  }
-  template <class Nodes, class Writers>
-  bool registersAlone(uint32_t i, const Nodes& nodes, const Writers& writers) {
-    findClocked();
-    for (const Bits& w : nodes[i].out) {
-      if (k.objects[w.obj].count != 1 || k.objects[w.obj].width > 64) return false;
-      for (auto& [bits, j] : writers[w.obj])
-        if (j != i) return false;
-    }
-    std::set<uint32_t> seen{i};
-    std::vector<uint32_t> todo{i};
-    while (!todo.empty()) {
-      const uint32_t at = todo.back();
-      todo.pop_back();
-      for (const Bits& r : nodes[at].in) {
-        if (writers[r.obj].empty() && clocked[r.obj] != 1) return false;
-        for (auto& [bits, j] : writers[r.obj])
-          if (seen.insert(j).second) todo.push_back(j);
-      }
-    }
-    return true;
-  }
-  std::vector<uint8_t> clocked;  // per variable: 1 a clocked process writes it, 2 somebody else
-  // The nodes of a graph from which some way leads back (Tarjan's components, without recursion).
-  static std::vector<uint8_t> inLoops(const std::vector<std::vector<uint32_t>>& next);
-
   // The units: those with an event each in the order they were bound, then the others in dependency
   // order (longest path from the inputs; a loop is entered at its first member), equal shapes
   // of one level next to each other.
+  struct Order;  // plan_order.cpp
   void order();
 
   void groups();

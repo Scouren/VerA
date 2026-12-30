@@ -39,7 +39,7 @@ def cli():
             try:
                 r = subprocess.run(command, cwd=where, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=o.seconds)
                 text = r.stdout.decode(errors="replace")
-                if r.returncode < 0 or r.returncode > 3:
+                if r.returncode not in (0, 1, 2, 3, 77):  # (77: a directive the runner does not have)
                     why = f"exit status {r.returncode}"
                 elif m := FINDING.search(text):
                     why = m.group(0)

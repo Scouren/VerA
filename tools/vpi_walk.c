@@ -11,7 +11,7 @@
 
 #include "vpi_user.h"
 
-enum { kMostObjects = 6000, kTable = 1 << 15 };
+enum { kMostObjects = 2500, kTable = 1 << 15 };
 static const int kRanges[][2] = {{1, 140}, {600, 760}}; /* the numbers of vpi_user.h: types and properties */
 
 static uint64_t seen[kTable];

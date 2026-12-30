@@ -52,12 +52,16 @@ uint32_t tilesOf(const vd_component& c) {
 }  // namespace
 
 namespace {
-Kernel* running = nullptr;  // whose kernels run (a program has one)
+thread_local Kernel* running = nullptr;  // whose code runs on this thread (a library has several), for vd_stuck
+}
+
+void Kernel::runsHere() {
+  running = this;
 }
 
 void Kernel::startCycles() {
   cycle = CycleRun();
-  running = this;
+  runsHere();
   if (!plan.on || !program || !program->numComponents) return;
   const char* e = std::getenv("VAMSC_DIG_CYCLES");
   if (e && e[0] == '0') return;
@@ -490,6 +494,7 @@ void Kernel::unhide() {
 // not behind: whoever changed it had it settled first, and a cycle after that settles itself.)
 void Kernel::settleForReaders() {
   if (!cycle.stale || cycle.hide) return;
+  runsHere();
   const bool queued = std::exchange(planRun.sweepQueued, true);  // no event for it
   settleCycles();
   if (planRun.sweepDirty) runSweep();

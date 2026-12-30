@@ -222,6 +222,7 @@ struct Flow : FlowBody {
   uint32_t actWords() const { return (places1() + 63) / 64; }
   void layout();
   std::vector<std::vector<uint32_t>> views;  // of `c.outs`, by index
+  std::vector<uint8_t> rests;                // per view: what it hangs on rests in most cycles
   void cutViews();
   void layoutViews(const std::function<uint32_t(uint64_t)>& room);
   void unlessMoved(LLVMBasicBlockRef go);

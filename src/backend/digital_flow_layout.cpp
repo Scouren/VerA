@@ -553,8 +553,20 @@ void Flow::cutViews() {
         break;
       }
   }
-  for (View& v : found)
-    if (!v.outs.empty()) views.push_back(std::move(v.outs));
+  for (View& v : found) {
+    if (v.outs.empty()) continue;
+    views.push_back(std::move(v.outs));
+    // It is asked for once a cycle at the most, that is every other step.
+    bool often = !k.seen || v.hangsOn == Below{kNone32};
+    if (!often) {
+      std::vector<uint64_t> moved(k.seen->words);
+      for (uint32_t o : v.hangsOn) k.seen->add(moved, o);
+      uint32_t steps = 0;
+      for (uint64_t w : moved) steps += static_cast<uint32_t>(std::popcount(w));
+      often = 3 * steps > k.seen->slots;
+    }
+    rests.push_back(!often);
+  }
 }
 
 uint32_t Flow::more(uint32_t bytes, uint32_t align) {

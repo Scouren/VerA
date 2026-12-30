@@ -1235,7 +1235,10 @@ LLVMValueRef Flow::viewFunction(uint32_t part) {
   }
   LLVMBuildRet(B(), x.ci64(1));
   to(start);
-  unlessMoved(go);
+  if (rests[part])
+    unlessMoved(go);
+  else
+    LLVMBuildBr(B(), go);
   std::swap(kept1, wires);
   inView = false;
   LLVMValueRef f = end();

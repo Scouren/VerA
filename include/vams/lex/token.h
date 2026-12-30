@@ -44,17 +44,16 @@ constexpr bool isKeyword(TokenKind k) {
 // (Keywords and punctuation by their spelling: lex/token_tables.h.)
 
 // ---- operators -------------------------------------------------------------------------------
-struct BinaryOpInfo {
-  uint8_t precedence = 0;  // 0 = not a binary operator
-  bool rightAssoc = false;
-};
-consteval std::array<BinaryOpInfo, kNumTokens> makeBinaryOps() {
-  std::array<BinaryOpInfo, kNumTokens> t{};
-#define BINOP(tok, prec, rassoc, hop) t[idx(TokenKind::tok)] = BinaryOpInfo{prec, rassoc};
+// The precedence of each binary operator; 0 = not a binary operator.
+consteval std::array<uint8_t, kNumTokens> makeBinaryPrecedence() {
+  std::array<uint8_t, kNumTokens> t{};
+#define BINOP(tok, prec, rassoc, hop)                                           \
+  if (rassoc) throw "operators.def: the parser has left-associative operators"; \
+  t[idx(TokenKind::tok)] = prec;
 #include "vams/defs/operators.def"
   return t;
 }
-inline constexpr auto kBinaryOps = makeBinaryOps();
+inline constexpr auto kBinaryPrecedence = makeBinaryPrecedence();
 consteval std::array<bool, kNumTokens> makePrefixOps() {
   std::array<bool, kNumTokens> t{};
   t[idx(TokenKind::Plus)] = true;

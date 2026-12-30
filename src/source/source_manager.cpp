@@ -105,11 +105,6 @@ SourceLoc SourceManager::loc(FileId file, uint32_t offset) const {
   return SourceLoc{seg.base + (offset < seg.size ? offset : seg.size)};
 }
 
-SourceLoc SourceManager::spelling(SourceLoc loc) const {
-  for (int guard = 0; loc.isExpansion() && guard < 64; ++guard) loc = expansions_[loc.raw & 0x7FFFFFFFu].spelling;
-  return loc;
-}
-
 const ExpansionInfo* SourceManager::expansion(SourceLoc loc) const {
   if (!loc.isExpansion()) return nullptr;
   uint32_t i = loc.raw & 0x7FFFFFFFu;
@@ -121,10 +116,8 @@ SourceLoc SourceManager::makeExpansion(SourceLoc spell, SourceRange call, Source
   return SourceLoc{0x80000000u | static_cast<uint32_t>(expansions_.size() - 1)};
 }
 
-const SourceManager::Segment& SourceManager::segmentOf(uint32_t raw) const {
+const SourceManager::Segment& SourceManager::findSegment(uint32_t raw) const {
   VAMS_ASSERT(!segments_.empty());
-  const Segment& cached = segments_[lastSegment_.load(std::memory_order_relaxed)];
-  if (raw >= cached.base && raw <= cached.base + cached.size) return cached;
   size_t lo = 0, hi = segments_.size();
   while (hi - lo > 1) {
     size_t mid = (lo + hi) / 2;
@@ -133,7 +126,7 @@ const SourceManager::Segment& SourceManager::segmentOf(uint32_t raw) const {
     else
       hi = mid;
   }
-  lastSegment_.store(static_cast<uint32_t>(lo), std::memory_order_relaxed);
+  lastSegment_.store(&segments_[lo], std::memory_order_relaxed);
   return segments_[lo];
 }
 
@@ -147,13 +140,6 @@ uint32_t SourceManager::offsetOf(SourceLoc loc) const {
   const Segment& seg = segmentOf(loc.raw);
   uint32_t off = loc.raw - seg.base;
   return off < seg.size ? off : seg.size;
-}
-
-const char* SourceManager::ptr(SourceLoc loc) const {
-  loc = spelling(loc);
-  const Segment& seg = segmentOf(loc.raw);
-  uint32_t off = loc.raw - seg.base;
-  return seg.text.data() + (off < seg.size ? off : seg.size);
 }
 
 SourceManager::TextSpan SourceManager::textSpan(SourceLoc loc) const {

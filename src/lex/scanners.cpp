@@ -141,14 +141,14 @@ TimescaleScan scanTimescale(const char* p) {
 }
 
 uint32_t tokenLength(TokenKind k, const char* p) {
+  if (k == TokenKind::Identifier) return *p == '\\' ? static_cast<uint32_t>(scanEscaped(p) - p) : identLength(p);
   const TokenInfo& ti = info(k);
   if (!ti.spelling.empty()) return static_cast<uint32_t>(ti.spelling.size());
   switch (k) {
-    case TokenKind::Identifier: return static_cast<uint32_t>((*p == '\\' ? scanEscaped(p) : scanIdent(p)) - p);
     case TokenKind::BasedLiteral: return static_cast<uint32_t>(scanBased(p).end - p);
     case TokenKind::NumberBase: return p[1] == 's' || p[1] == 'S' ? 3 : 2;
     case TokenKind::UdpSymbol: return 1;
-    case TokenKind::SystemIdentifier: return static_cast<uint32_t>(scanIdent(p + 1) - p);
+    case TokenKind::SystemIdentifier: return identLength(p);  // the `$` too
     case TokenKind::TickIdentifier:
       return static_cast<uint32_t>((p[1] == '\\' ? scanEscaped(p + 1) : scanIdent(p + 1)) - p);
     case TokenKind::IntLiteral:

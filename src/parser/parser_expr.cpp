@@ -56,14 +56,14 @@ uint32_t Parser::parseBinaryFrom(uint32_t lhs, uint8_t minPrec) {
   if (lhs == 0) lhs = parseUnary();
   for (;;) {
     TK k = peek();
-    BinaryOpInfo op = kBinaryOps[idx(k)];
-    if (op.precedence == 0 || op.precedence < minPrec) break;
+    const uint8_t precedence = kBinaryPrecedence[idx(k)];
+    if (precedence < minPrec) break;                  // (0: no binary operator; minPrec is at least 1)
     if (k == TK::AndAndAnd && inTimingCheck_) break;  // there it ends the event and starts its condition
     if (!enter(pos_)) break;                          // a chain a+b+c+... is a left-deep tree: each link counts
     ++entered;
     uint32_t opTok = advance();
     uint32_t attrs = parseAttributes();
-    uint8_t next = static_cast<uint8_t>(op.rightAssoc ? op.precedence : op.precedence + 1);
+    const uint8_t next = static_cast<uint8_t>(precedence + 1);  // they associate to the left
     uint32_t rhs;
     if (k == TK::AndAndAnd) {
       // `a &&& b` in an expression is `a && (&b)`: the third `&` is a reduction operator on

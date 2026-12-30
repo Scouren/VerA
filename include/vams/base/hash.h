@@ -41,19 +41,27 @@ constexpr uint64_t hashCombine(uint64_t a, uint64_t b) {
 // function on every machine. The split is by length only, so a hash is always a pure
 // function of (bytes, seed).
 constexpr size_t kBulkHashBytes = 128;
+template <class T>
+uint64_t loadWord(const unsigned char* p) {
+  T w;
+  std::memcpy(&w, p, sizeof w);
+  return w;
+}
 inline uint64_t hashBytes(const void* data, size_t n, uint64_t seed = 0) {
   if (n >= kBulkHashBytes) return simd::kernels().hash(data, n, seed);
   const unsigned char* p = static_cast<const unsigned char*>(data);
   uint64_t h = seed ^ (static_cast<uint64_t>(n) * kFnvPrime);
   while (n >= 8) {
-    uint64_t w;
-    std::memcpy(&w, p, 8);
-    h = mix64(h ^ w);
+    h = mix64(h ^ loadWord<uint64_t>(p));
     p += 8;
     n -= 8;
   }
+  // The last 0 to 7 bytes as a little-endian number: two halves that overlap, or three bytes that may be the same one.
   uint64_t tail = 0;
-  if (n) std::memcpy(&tail, p, n);
+  if (n >= 4)
+    tail = loadWord<uint32_t>(p) | loadWord<uint32_t>(p + n - 4) << (8 * (n - 4));
+  else if (n != 0)
+    tail = p[0] | uint64_t(p[n / 2]) << (8 * (n / 2)) | uint64_t(p[n - 1]) << (8 * (n - 1));
   return mix64(h ^ tail ^ (static_cast<uint64_t>(n) << 56));
 }
 

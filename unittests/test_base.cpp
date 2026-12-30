@@ -79,6 +79,18 @@ static_assert(fnv1a("abc") == fnv1a("abc") && fnv1a("abc") != fnv1a("abd"));
 TEST(hashes_are_deterministic) {
   CHECK_EQ(hashString("vamsc"), hashString("vamsc"));
   CHECK(hashString("a") != hashString("b"));
+  // Every length below the bulk kernel: the definition, a word at a time with the last one zero-extended.
+  unsigned char text[136];
+  for (size_t i = 0; i < sizeof text; ++i) text[i] = static_cast<unsigned char>(i * 37 + 11);
+  for (size_t n = 0; n < kBulkHashBytes; ++n) {
+    uint64_t h = 5 ^ (n * kFnvPrime);
+    for (size_t at = 0; at <= n; at += 8) {
+      uint64_t w = 0;
+      std::memcpy(&w, text + 1 + at, std::min<size_t>(8, n - at));
+      h = mix64(h ^ w ^ (n - at < 8 ? uint64_t(n - at) << 56 : 0));
+    }
+    CHECK_EQ(hashBytes(text + 1, n, 5), h);
+  }
   CHECK_EQ(kMap.find("pear"), 2u);  // the constexpr table is usable at run time too
 }
 

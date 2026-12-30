@@ -51,14 +51,14 @@ class StringInterner {
 
  private:
   uint32_t lookup(std::string_view s, uint64_t h) const {
-    return index_.find(h, [&](uint32_t i) { return hashes_[i] == h && strs_[i] == s; });
+    return index_.find(h, [&](uint32_t i) { return strs_[i] == s; });
   }
 
   bool frozen_ = false;
   Arena arena_;
   std::vector<std::string_view> strs_;
-  std::vector<uint64_t> hashes_;
-  FlatIndex index_;  // hash -> symbol; the strings themselves are the keys
+  std::vector<uint64_t> hashes_;  // for index_, when it grows
+  FlatIndex index_;               // hash -> symbol; the strings themselves are the keys
 };
 
 // Direct-mapped scope: Symbol -> T with O(1) lookup and O(entries) reset. Symbols are

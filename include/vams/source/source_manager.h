@@ -5,6 +5,7 @@
 // Line/column are never computed while lexing; they are derived lazily (binary search
 // in a per-file line table) only when a diagnostic is actually rendered.
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -59,11 +60,17 @@ class SourceManager {
   SourceLoc loc(FileId file, uint32_t offset) const;
 
   // Decoding. Each accepts file and expansion locations alike.
-  SourceLoc spelling(SourceLoc loc) const;
+  SourceLoc spelling(SourceLoc loc) const {  // (that of an expansion is a file location: makeExpansion)
+    return loc.isExpansion() ? expansions_[loc.raw & 0x7FFFFFFFu].spelling : loc;
+  }
   const ExpansionInfo* expansion(SourceLoc loc) const;
   FileId fileOf(SourceLoc loc) const;
   uint32_t offsetOf(SourceLoc loc) const;
-  const char* ptr(SourceLoc loc) const;
+  const char* ptr(SourceLoc loc) const {
+    const uint32_t raw = spelling(loc).raw;
+    const Segment& seg = segmentOf(raw);
+    return seg.text.data() + std::min(raw - seg.base, seg.size);
+  }
   // The contiguous run of file locations around `loc` (which must not be an expansion
   // location): raw location r in [base, base + size] is the character data[r - base].
   // Lets a loop over a token column decode locations with a subtract and a compare.
@@ -119,7 +126,11 @@ class SourceManager {
     };
     std::vector<LineDirective> lines;  // in source order
   };
-  const Segment& segmentOf(uint32_t raw) const;
+  const Segment& segmentOf(uint32_t raw) const {
+    const Segment* last = lastSegment_.load(std::memory_order_relaxed);
+    return last != nullptr && raw - last->base <= last->size ? *last : findSegment(raw);
+  }
+  const Segment& findSegment(uint32_t raw) const;
   const std::vector<uint32_t>& lineStarts(const Segment& seg) const;
   uint32_t newSegment(FileId file, std::string text);
 
@@ -128,9 +139,9 @@ class SourceManager {
   std::vector<ExpansionInfo> expansions_;
   uint32_t nextBase_ = 1;
   bool hasProtected_ = false;
-  // One-entry cache: lookups cluster in one file. Atomic because decoding is done from
-  // several threads at once (parallel sema); a stale value only costs a binary search.
-  mutable std::atomic<uint32_t> lastSegment_{0};
+  // One-entry cache, null before the first lookup: lookups cluster in one file. Atomic because decoding is
+  // done from several threads at once (parallel sema); a stale value only costs a binary search.
+  mutable std::atomic<const Segment*> lastSegment_{nullptr};
   mutable std::mutex lineTableMutex_;  // guards the lazy construction of Segment::lineStarts
 };
 

@@ -48,22 +48,27 @@ NumberScan scanNumber(const char* p) {
   return r;
 }
 
+// 16 characters at a time (the text is padded) up to one that means something: a quote, a backslash or an end.
 StringScan scanString(const char* p) {
   ++p;  // opening quote
   const char* continued = nullptr;
-  while (*p != '\0' && *p != '"' && *p != '\n') {
-    if (*p == '\\') {
-      if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {  // continued on the next line (IEEE 1800 5.9; not LRM 2.6)
-        if (!continued) continued = p;
-        p += p[1] == '\n' ? 2 : 3;
-        continue;
-      }
-      if (p[1] != '\0') ++p;
+  for (;;) {
+    const Bytes16 c = load16(p);
+    const uint32_t stops =
+        bits16((c == uint8_t{'"'}) | (c == uint8_t{'\\'}) | (c == uint8_t{'\n'}) | (c == uint8_t{0}));
+    if (stops == 0) {
+      p += 16;
+      continue;
     }
-    ++p;
+    p += std::countr_zero(stops);
+    if (*p != '\\') return StringScan{p + (*p == '"'), *p == '"', continued};
+    if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {  // continued on the next line (IEEE 1800 5.9; not LRM 2.6)
+      if (!continued) continued = p;
+      p += p[1] == '\n' ? 2 : 3;
+    } else {
+      p += p[1] != '\0' ? 2 : 1;
+    }
   }
-  if (*p == '"') return StringScan{p + 1, true, continued};
-  return StringScan{p, false, continued};
 }
 
 BasedScan scanBased(const char* p) {

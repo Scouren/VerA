@@ -94,6 +94,17 @@ The order of logic, groups and cycle within a time step is written once, in `dig
 The event queue carries it out (`KernelStep`, `src/dig/steps.cpp`); a loop of a bench (`ExpressStep`) and a fused bench (`Fuse`) make code
 of it. Change it there and nowhere else: when there were copies, a fused bench woke its waiters in another order than `--run`.
 
+### Output
+
+A call that prints is read at its first execution (`ShownCall`, `src/dig/display.cpp`): its formats become pieces (`LogicFormat`, `src/sim/logic_format.cpp`), which are
+appended to one text. A program evaluates the arguments itself where it can and hands them over (`vd_show`, `Kernel::Given`), so a loop of a bench
+that prints stays in its fast form; the kernels do the same with what a process of theirs prints (`vd_say`). A `$sformat` whose format is no constant is read every time.
+
+A dump (`src/dig/dump.cpp`, the lines: `vcd.cpp`) compares the state of the kernels with what it was at the end of the last time step, by vectors, and takes the changed
+values from there (`dump_values.cpp`); when some component is out of its kernel, each variable is compared with the last value written. A thread that is all there is
+sees to the end of its time steps itself (`Kernel::dumpsInPassing`), also from within its loops (`vd_dump`). Digits of all bases: `src/base/digits.cpp`; a dump's
+lines: `dumpLines` of `src/simd`.
+
 What still runs by events: delays in the design (`assign #1`, path delays), strengths, tristate nets with pulls or switches,
 latches that are arrays, bodies of more than 100,000 instructions.
 
@@ -145,4 +156,4 @@ ones, 40 of Verilator's own tests):
 | slower | path delays (`netlist` 0.0006), `assign #1` (0.42), dumps (0.54 to 0.63), a mesh of routers (0.52), latches (0.62), single bits of block variables (`eccmem` 0.50) |
 | compile time | below Verilator's with g++ but for `idle:256` (33 s against 23) and `mix:3:120` |
 
-`tools/digital_speed.py` counts instructions of 58 programs in `check.sh` (`tests/bench/digital-*.txt`).
+`tools/digital_speed.py` counts instructions of 33 programs, short and long, in `check.sh` (`tests/bench/digital-*.txt`).

@@ -6,6 +6,7 @@
 #include "vams/base/static_table.h"
 #include "vams/base/thread_pool.h"
 #include "vams/lex/lexer.h"
+#include "vams/lex/token_tables.h"
 #include "vams/sema/builtins.h"
 #include "vams/sema/sema.h"
 #include "vams/sim/format.h"

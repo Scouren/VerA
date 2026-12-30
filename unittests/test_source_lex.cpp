@@ -1,5 +1,6 @@
 // source/ and lex/: locations, the token tables, the lexer.
 #include "helpers.h"
+#include "vams/lex/token_tables.h"
 
 using namespace vams;
 

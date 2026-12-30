@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "preprocessor_impl.h"
+#include "vams/lex/token_tables.h"
 
 namespace vams {
 

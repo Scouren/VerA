@@ -11,13 +11,13 @@
 //     one by one; clear() empties the table and keeps its memory).
 //
 // The group probe is inlined everywhere, so it uses the baseline register width
-// (VecN<uint8_t, 16> is one SSE2 or NEON register); no dispatch is involved.
+// (base/bytes16.h); no dispatch is involved.
 #pragma once
 #include <cstring>
 #include <vector>
 
+#include "vams/base/bytes16.h"
 #include "vams/base/config.h"
-#include "vams/base/simd.h"
 
 namespace vams {
 
@@ -59,12 +59,12 @@ class FlatIndex {
     if (ctrl_.empty()) return kAbsent;
     uint8_t tag = static_cast<uint8_t>(h & 0x7F);
     for (size_t g = (h >> 7) & groupMask_;; g = (g + 1) & groupMask_) {
-      Group c = simd::load<Group>(ctrl_.data() + g * kGroup);
-      for (uint64_t m = simd::bits(c == tag); m != 0; m &= m - 1) {
-        uint32_t payload = slots_[g * kGroup + static_cast<size_t>(__builtin_ctzll(m))];
+      const Bytes16 c = load16(ctrl_.data() + g * kGroup);
+      for (uint32_t m = bits16(c == tag); m != 0; m &= m - 1) {
+        uint32_t payload = slots_[g * kGroup + static_cast<size_t>(__builtin_ctz(m))];
         if (eq(payload)) return payload;
       }
-      if (simd::bits(c == kEmpty) != 0) return kAbsent;  // an empty slot ends the probe sequence
+      if (bits16(c == kEmpty) != 0) return kAbsent;  // an empty slot ends the probe sequence
     }
   }
 
@@ -78,15 +78,14 @@ class FlatIndex {
   }
 
  private:
-  using Group = simd::VecN<uint8_t, 16>;
   static constexpr size_t kGroup = 16;
   static constexpr uint8_t kEmpty = 0x80;
 
   void place(uint64_t h, uint32_t payload) {
     for (size_t g = (h >> 7) & groupMask_;; g = (g + 1) & groupMask_) {
-      uint64_t empty = simd::bits(simd::load<Group>(ctrl_.data() + g * kGroup) == kEmpty);
+      uint32_t empty = bits16(load16(ctrl_.data() + g * kGroup) == kEmpty);
       if (empty == 0) continue;
-      size_t slot = g * kGroup + static_cast<size_t>(__builtin_ctzll(empty));
+      size_t slot = g * kGroup + static_cast<size_t>(__builtin_ctz(empty));
       ctrl_[slot] = static_cast<uint8_t>(h & 0x7F);
       slots_[slot] = payload;
       return;

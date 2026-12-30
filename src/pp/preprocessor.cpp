@@ -7,6 +7,7 @@
 #include <cstring>
 #include <tuple>
 
+#include "vams/lex/token_tables.h"
 #include "vams/simd/kernels.h"
 #include "vams/source/file_table.h"
 

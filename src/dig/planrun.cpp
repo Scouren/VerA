@@ -79,35 +79,44 @@ void Kernel::queueSweep() {
 }
 
 void Kernel::mark(uint32_t unit) {
-  uint64_t bit = uint64_t(1) << (unit & 63);
   if (!isArmed(unit)) return;
-  if (cycle.hide && unit >= plan.queuedUnits) {
+  if (unit < plan.queuedUnits) {
+    if (!netlist.woken.test(netlist.units + unit)) wakeElements(netlist.units + unit, 1, true);
+    return;
+  }
+  if (cycle.hide) {
     if (!planRun.unran || !cycle.wakes[unit]) return requestSweep();  // evaluated when somebody looks (Kernel::touch)
     for (uint32_t i = 0; i < cycle.comps.size(); ++i)
       if (cycle.comps[i].in) leaveCycles(i);  // an `always` block that has never run is about to: in the sweep
   }
-  if (unit >= plan.queuedUnits) {
-    planRun.dirty[unit >> 6] |= bit;
-    planRun.sweepDirty = true;
-    requestSweep();
-  } else if (!(planRun.dirty[unit >> 6] & bit)) {
-    planRun.dirty[unit >> 6] |= bit;
-    schedule(now, {.kind = Event::EvalUnit, .a = unit});
-  }
+  planRun.dirty[unit >> 6] |= uint64_t(1) << (unit & 63);
+  planRun.sweepDirty = true;
+  requestSweep();
 }
 
 // Marks what reads a change. An element (dig/netlist.h) gives everything that reads its net a turn, whatever bits have
 // changed: a unit with events of its own gets its event, and the sweep comes, though none of its units need be dirty.
 void Kernel::markReaders(uint32_t obj, const Change& c) {
+  if (netlist.fans[obj].units) return;  // (they are among the calls: Kernel::wakeReaders)
   const uint64_t mask = c.mask && objects[obj].width <= 64 ? c.mask << c.lo : ~uint64_t(0);
   const uint32_t turns = c.element ? plan.queuedUnits : 0;
+  uint32_t first = 0, count = 0;  // units that follow each other, to be woken together
+  auto wakeThem = [&] {
+    if (count) wakeElements(netlist.units + first, std::exchange(count, 0), true);
+  };
   auto tell = [&](const Plan::Fan& f, bool changed) {
-    if ((changed && f.mask & mask) || f.unit < turns)
-      mark(f.unit);
-    else if (turns && isArmed(f.unit))
-      requestSweep();
+    const bool reads = changed && f.mask & mask;
+    if (!isArmed(f.unit) || !(reads || turns)) return;
+    if (f.unit >= plan.queuedUnits) {
+      wakeThem();
+      return reads ? mark(f.unit) : requestSweep();
+    }
+    if (f.unit != first + count) wakeThem();
+    if (!count) first = f.unit;
+    ++count;
   };
   for (const Plan::Fan *f = plan.objFan.begin(obj), *e = plan.objFan.end(obj); f != e; ++f) tell(*f, true);
+  wakeThem();
   if (cycle.active && obj < plan.unnamed.size() && plan.unnamed[obj]) requestSweep();
   if (obj < plan.cellBase.size() && plan.cellBase[obj] != kNone32) {
     const uint32_t base = plan.cellBase[obj], one = base + c.elem;
@@ -115,6 +124,7 @@ void Kernel::markReaders(uint32_t obj, const Change& c) {
     for (uint32_t i = all ? base : one, last = all ? base + objects[obj].count - 1 : one; i <= last; ++i)
       for (const Plan::Fan *f = plan.cellFan.begin(i), *e = plan.cellFan.end(i); f != e; ++f)
         tell(*f, c.elem == kNone32 || i == one);
+    wakeThem();
   }
   if (c.element && !turns && sweepReads(obj)) requestSweep();
 }
@@ -197,6 +207,8 @@ void Kernel::runBody(uint32_t code, bool interpret, uint32_t pc) {
 }
 
 void Kernel::evalUnit(uint32_t unit) {
+  const uint32_t number = netlist.units + unit;
+  if (netlist.elements[number].form != Element::General) return evalSwept(number);
   const Plan::Unit& u = plan.units[unit];
   if (u.proc) {
     if (!afterForce_.empty()) std::erase(afterForce_, unit);
@@ -204,43 +216,31 @@ void Kernel::evalUnit(uint32_t unit) {
     runBody(processes[u.id].first);
     return;
   }
-  if (const uint32_t e = netlist.ofAssign[u.id]; e != kNone32) return evalSwept(e);
-  if (uint8_t& times = netlist.timesSwept[u.id]; times < Netlist::kOften && ++times == Netlist::kOften)
-    if (addSwept(u.id)) return evalSwept(netlist.ofAssign[u.id]);
+  const uint8_t often = unit < plan.queuedUnits || cycle.comps.empty() ? Netlist::kOften : Netlist::kKernels;
+  if (uint8_t& times = netlist.elements[number].times; times < often && ++times == often && giveForm(number))
+    return evalSwept(number);
   const ContAssign& a = assigns[u.id];
   if (plan.delays.on && !settled_ && (a.delays || pathDelayed(a))) return evalAssign(u.id);
   curScope = a.scope;
   curFrames = nullptr;
-  driveUnit(a, evalNarrow(a.expr));
+  if (lvals[a.lval].width > 64) return driveWide(a, evalVec(a.expr), kNone32, 0, true);
+  driveUnit(a, lowPlanes(a.expr));
 }
 
-// The value of an assignment of the sweep reaches what it drives.
-void Kernel::driveUnit(const ContAssign& a, const LogicVec& v) {
-  if (lvals[a.lval].width > 64) return driveWide(a, v, kNone32, 0, true);
-  uint64_t va = v.a()[0], vb = v.b()[0];
-  uint32_t pos = lvals[a.lval].width;
+// The value of an assignment of the sweep, of at most 64 bits, reaches what it drives.
+void Kernel::driveUnit(const ContAssign& a, Planes v) {
+  const uint32_t width = lvals[a.lval].width;
+  uint32_t pos = width;
   for (uint32_t d : a.drivers) {  // most significant first; each its own bits of its net
     const Driver& dr = drivers[d];
     pos -= dr.width;
-    if (!objOverrides.empty() && driveHeld(d, v, pos)) continue;
-    const uint64_t m = dr.width >= 64 ? ~uint64_t(0) : (uint64_t(1) << dr.width) - 1;
-    const uint32_t obj = rep(dr.obj);
+    if (!objOverrides.empty() && driveHeld(d, LogicVec(width, v.a, v.b), pos)) continue;
+    const uint32_t obj = rep(dr.obj), lo = static_cast<uint32_t>(dr.lo);  // (inside the net: Planner::assignOk)
     LogicVec& cur = objVal(obj, dr.elem);
-    if (!cur.isInline()) {
-      LogicVec next = cur;
-      lv::assignPart(next, dr.lo, lv::select(lv::resize(v, lvals[a.lval].width, false), pos, dr.width));
-      if (next == cur) continue;
-      cur = std::move(next);
-      changed(obj, {dr.elem});
-      continue;
-    }
-    uint64_t na = (cur.a()[0] & ~(m << dr.lo)) | ((va >> pos & m) << dr.lo),
-             nb = (cur.b()[0] & ~(m << dr.lo)) | ((vb >> pos & m) << dr.lo);
-    uint64_t diff = (na ^ cur.a()[0]) | (nb ^ cur.b()[0]);
-    if (!diff) continue;
-    cur.a()[0] = na;
-    cur.b()[0] = nb;
-    changed(obj, {dr.elem, 0, diff});
+    const Planes diff = differing(cur, lo, dr.width, {v.a >> pos, v.b >> pos});
+    if (!(diff.a | diff.b)) continue;
+    flipBits(cur, lo, dr.width, diff);
+    changed(obj, {dr.elem, lo, diff.a | diff.b});
   }
 }
 
@@ -338,10 +338,6 @@ void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
     case Event::Sweep: sweepEvent(); return;
-    case Event::EvalUnit:
-      r.dirty[ev.a >> 6] &= ~(uint64_t(1) << (ev.a & 63));
-      evalUnit(ev.a);
-      return;
     case Event::RunGroup: groupEvent(ev.a); return;
     case Event::Cycle:
       if (!finished && ev.b == cycle.waits) cycleEvent();  // (else it is one that nobody waits for any more)

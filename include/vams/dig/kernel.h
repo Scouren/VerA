@@ -1136,8 +1136,9 @@ struct Kernel : elab::ExprEval {
   FlatCode flat;
   void makeNetlist();
   void dissolveNetlist();
+  uint32_t nodeOf(uint32_t element) const;
   void takePending(uint32_t element);
-  bool addSwept(uint32_t assign);
+  bool giveForm(uint32_t element);
   bool arrived(const ContAssign& a);
   const WaitPlace& waitPlace(uint32_t eventControl, size_t item);
   Planes evalFlat(uint32_t first);                          // flat_expr.cpp
@@ -1147,6 +1148,12 @@ struct Kernel : elab::ExprEval {
     if (!o.wide) return {cell.inlineA() >> o.shift & mask, cell.inlineB() >> o.shift & mask};
     const uint64_t* const a = cell.a() + o.word;
     return {a[0] >> o.shift & mask, a[cell.words()] >> o.shift & mask};
+  }
+  Planes bitAt(const Operand& o) const {
+    const LogicVec& cell = vals[o.cell];
+    if (!o.wide) return {cell.inlineA() >> o.shift & 1, cell.inlineB() >> o.shift & 1};
+    const uint64_t* const a = cell.a() + o.word;
+    return {a[0] >> o.shift & 1, a[cell.words()] >> o.shift & 1};
   }
   void wakeElements(uint32_t first, uint32_t count, bool stale);
   void wakeReaders(uint32_t obj, const Change& c);
@@ -1159,7 +1166,11 @@ struct Kernel : elab::ExprEval {
   void freeNet(uint32_t obj);
   double& objReal(uint32_t obj, uint32_t elem);
   void assign(uint32_t lval, const Value& v);
-  bool takesWrite(uint32_t obj, uint32_t elem);
+  // Does a write of a variable or net have an effect? One held by assign or force ignores procedural writes (9.3).
+  bool takesWrite(uint32_t obj, uint32_t elem) {
+    return !(overrideWriting || !objOverrides.empty() || !accessVarWatch.empty()) || takesWriteNow(obj, elem);
+  }
+  bool takesWriteNow(uint32_t obj, uint32_t elem);
   void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v);
   void writeNarrow(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, Planes v);
   void writeReal(uint32_t obj, uint32_t elem, double r);
@@ -1185,19 +1196,15 @@ struct Kernel : elab::ExprEval {
   void runUntil(
       uint64_t horizon);  // after start(): every time slot at times <= horizon, without the VPI (a host steps the run)
   void schedule(uint64_t time, const Event& ev, sim::Region region = sim::Region::Active) {
-    if (quiet_) [[unlikely]]
-      endQuiet();
-    if (!direct_.empty()) [[unlikely]]
-      flushDirect();
-    sched.schedule(time, ev, region);
+    eventsAt(time, region).push() = ev;
   }
-  // The active events of a time, to look at the last one before another goes there.
-  EventQueue<Event>::List& eventsAt(uint64_t time) {
+  // The events of a region of a time, to look at the last one before another goes there.
+  EventQueue<Event>::List& eventsAt(uint64_t time, sim::Region region = sim::Region::Active) {
     if (quiet_) [[unlikely]]
       endQuiet();
     if (!direct_.empty()) [[unlikely]]
       flushDirect();
-    return sched.list(time);
+    return sched.list(time, region);
   }
   // The values of events that are wider than 64 bits; a place is used again with its memory.
   struct WideValues {
@@ -1239,7 +1246,7 @@ struct Kernel : elab::ExprEval {
   uint64_t vecDelayTicks(LogicVec v, bool isSigned, uint32_t scope);  // a vector delay value in ticks (9.7.1)
   void delayThread(Thread& th, uint32_t tid, uint64_t ticks, uint32_t nextPc);
   void evalAssign(uint32_t id);
-  void driveUnit(const ContAssign& a, const LogicVec& v);
+  void driveUnit(const ContAssign& a, Planes v);
   void driveAssign(uint32_t id, const LogicVec& v);
   void udpInputs(Gate& g);
   void evalGate(uint32_t id);
@@ -1259,8 +1266,10 @@ struct Kernel : elab::ExprEval {
   void runTimeError(uint32_t node, const std::string& what);
   LogicVec eventIndex(uint32_t expr);  // the element indices of @(arr[i]) of a named event array
   void runTimeWarning(uint32_t node, const std::string& what);
-  bool compiledVec(uint32_t expr, LogicVec& out);  // through the program's function for the expression, if any
-  LogicVec evalNarrow(uint32_t expr);              // compiledVec, else flat, else evalVec
+  bool compiledValue(uint32_t expr, Planes& v);  // by the program's function for the expression, if it has one
+  bool fastValue(uint32_t expr, Planes& v);      // ... or by its flat operations
+  LogicVec evalNarrow(uint32_t expr);            // ... or by the tree
+  Planes lowPlanes(uint32_t expr);               // the lowest 64 bits
   Value value(uint32_t expr);
   bool condition(uint32_t expr);
   std::unordered_map<uint64_t, std::vector<uint8_t>>

@@ -201,14 +201,14 @@ void Kernel::assign(uint32_t lval, const Value& v) {
   }
 }
 
-// Does a write of a variable or net have an effect? One held by assign or force ignores procedural writes (9.3).
-bool Kernel::takesWrite(uint32_t obj, uint32_t elem) {
-  if (overrideWriting) [[unlikely]]
+// Kernel::takesWrite, when something is forced or counted, or an override writes.
+bool Kernel::takesWriteNow(uint32_t obj, uint32_t elem) {
+  if (overrideWriting)
     overrideWriting = false;
   else if (!objOverrides.empty() && objects[obj].kind != ObjKind::Net && variableHeld(obj, elem))
     return false;
-  if (!accessVarWatch.empty()) [[unlikely]]  // Verilog-AMS 9.22.5: an assignment is a driver update, a new value or not
-    if (auto it = accessVarWatch.find(obj); it != accessVarWatch.end()) bumpDriverUpdates(it->second);
+  if (auto it = accessVarWatch.find(obj); it != accessVarWatch.end())
+    bumpDriverUpdates(it->second);  // Verilog-AMS 9.22.5: an assignment is a driver update, a new value or not
   return true;
 }
 
@@ -228,20 +228,18 @@ void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& 
 void Kernel::writeNarrow(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, Planes v) {
   if (!takesWrite(obj, elem)) return;
   LogicVec& cur = objVal(obj, elem);
-  if (lo < 0) {
-    if (lo + width <= 0) return;
-    v = {v.a >> -lo, v.b >> -lo};
-    width += lo, lo = 0;
+  if (lo < 0 || lo + width > cur.width()) [[unlikely]] {
+    if (lo + width <= 0 || lo >= cur.width()) return;
+    const uint32_t below = lo < 0 ? static_cast<uint32_t>(-lo) : 0;
+    v = {v.a >> below, v.b >> below};
+    lo += below, width = static_cast<uint32_t>(std::min<int64_t>(width - below, cur.width() - lo));
   }
-  if (lo >= cur.width()) return;
-  width = std::min<int64_t>(width, cur.width() - lo);
-  const uint64_t mask = lowBits(width);
-  const uint64_t a = bitsAt(cur.a(), lo, width) ^ (v.a & mask), b = bitsAt(cur.b(), lo, width) ^ (v.b & mask);
-  if (!(a | b)) return;
-  if (hot.lazy || cycle.dry) keepForLogic(obj, elem);
-  flipBits(cur.a(), lo, width, a);
-  flipBits(cur.b(), lo, width, b);
-  changedIn(obj, {elem, static_cast<uint32_t>(lo), a | b});
+  const Planes diff = differing(cur, lo, width, v);
+  if (!(diff.a | diff.b)) return;
+  if (hot.lazy || cycle.dry) [[unlikely]]
+    keepForLogic(obj, elem);
+  flipBits(cur, lo, width, diff);
+  changedIn(obj, {elem, static_cast<uint32_t>(lo), diff.a | diff.b});
 }
 
 void Kernel::writeReal(uint32_t obj, uint32_t elem, double r) {

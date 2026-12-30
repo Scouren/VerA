@@ -51,5 +51,14 @@ inline void flipBits(uint64_t* words, uint64_t lo, uint32_t width, uint64_t diff
   *w ^= diff << at;
   if (at + width > 64) w[1] ^= diff >> (64 - at);
 }
+// The same of both planes: which bits of `v` differ from those of `cur` from `lo` on, and these inverted.
+inline Planes differing(const LogicVec& cur, uint64_t lo, uint32_t width, Planes v) {
+  const uint64_t mask = lowBits(width);
+  return {bitsAt(cur.a(), lo, width) ^ (v.a & mask), bitsAt(cur.b(), lo, width) ^ (v.b & mask)};
+}
+inline void flipBits(LogicVec& cur, uint64_t lo, uint32_t width, Planes diff) {
+  flipBits(cur.a(), lo, width, diff.a);
+  flipBits(cur.b(), lo, width, diff.b);
+}
 
 }  // namespace vams::dig

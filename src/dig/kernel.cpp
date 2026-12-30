@@ -94,13 +94,13 @@ uint32_t Kernel::WideValues::put(const LogicVec& v) {
 void Kernel::scheduleWrite(uint64_t time, uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v,
                            sim::Region region) {
   // (Bits that lie that far outside the variable are dropped there or here.)
-  Event ev{.kind = Event::Nba, .a = obj, .b = elem};
+  Event& ev = eventsAt(time, region).push();
+  ev = {.kind = Event::Nba, .a = obj, .b = elem};
   ev.lo = static_cast<int32_t>(std::clamp<int64_t>(lo, INT32_MIN, INT32_MAX));
   if (v.isInline())
-    ev.width = static_cast<uint8_t>(v.width()), ev.x = v.a()[0], ev.y = v.b()[0];
+    ev.width = static_cast<uint8_t>(v.width()), ev.x = v.inlineA(), ev.y = v.inlineB();
   else
     ev.x = wideValues.put(v);
-  schedule(time, ev, region);
 }
 
 LogicVec Kernel::writtenValue(const Event& ev) const {
@@ -214,7 +214,8 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
       w.isReal = true;
       w.lastReal = evalReal(expr);
     } else {
-      if (!compiledVec(expr, w.last)) w.last = evalVec(expr);
+      Planes v;
+      w.last = compiledValue(expr, v) ? LogicVec(exprs[expr].width, v.a, v.b) : evalVec(expr);
       w.lastIndex = eventIndex(expr);
       if (!w.lastIndex.width() && program && expr < program->numExprs) w.fn = program->exprs[expr];
     }
@@ -800,27 +801,30 @@ int Kernel::runCode(Thread& th) {
 }
 
 // The value of an expression through the function the program has for it, if any.
-bool Kernel::compiledVec(uint32_t expr, LogicVec& v) {
+bool Kernel::compiledValue(uint32_t expr, Planes& v) {
   if (!program || expr >= program->numExprs || !program->exprs[expr]) return false;
   uint64_t w[2];
   hot.xid = expr;
   program->exprs[expr](&hot, w);
-  const uint32_t width = exprs[expr].width;
-  if (v.width() != width) v = LogicVec(width);
-  if (width) {
-    v.a()[0] = w[0];
-    v.b()[0] = w[1];
-  }
+  v = {w[0], w[1]};
   return true;
 }
-
-LogicVec Kernel::evalNarrow(uint32_t expr) {
-  LogicVec v;
-  if (compiledVec(expr, v)) return v;
+bool Kernel::fastValue(uint32_t expr, Planes& v) {
+  if (compiledValue(expr, v)) return true;
   const uint32_t ops = hot.lazy ? kNone32 : flat.of(*this, expr);
-  if (ops == kNone32) return evalVec(expr);
-  const Planes planes = evalFlat(ops);
-  return LogicVec(exprs[expr].width, planes.a, planes.b);
+  if (ops == kNone32) return false;
+  v = evalFlat(ops);
+  return true;
+}
+LogicVec Kernel::evalNarrow(uint32_t expr) {
+  Planes v;
+  return fastValue(expr, v) ? LogicVec(exprs[expr].width, v.a, v.b) : evalVec(expr);
+}
+Planes Kernel::lowPlanes(uint32_t expr) {
+  Planes v;
+  if (fastValue(expr, v)) return v;
+  const LogicVec whole = evalVec(expr);
+  return {whole.a()[0], whole.b()[0]};
 }
 Value Kernel::value(uint32_t expr) {
   return exprs[expr].isReal() ? eval(expr) : Value{evalNarrow(expr)};
@@ -1181,8 +1185,8 @@ void Kernel::evalAssign(uint32_t id) {
   ContAssign& a = assigns[id];
   curScope = a.scope;
   curFrames = nullptr;
-  LogicVec v;
-  if (!compiledVec(a.expr, v)) v = evalVec(a.expr);  // the program's function for it, if it has one
+  Planes planes;  // by the program's function for it, if it has one
+  LogicVec v = compiledValue(a.expr, planes) ? LogicVec(exprs[a.expr].width, planes.a, planes.b) : evalVec(a.expr);
   uint32_t width = lvals[a.lval].width;
   if (v.width() != width) v = lv::resize(v, width, false);
   if (pathDelayed(a)) {
@@ -1210,7 +1214,7 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
   ContAssign& a = assigns[id];
   if (plan.delays.on && plan.swept[id]) {
     movedAt_ = now;
-    return driveUnit(a, v);
+    return lvals[a.lval].width > 64 ? driveWide(a, v, kNone32, 0, true) : driveUnit(a, {v.a()[0], v.b()[0]});
   }
   int64_t pos = lvals[a.lval].width;
   std::vector<uint32_t> touched;  // the drivers first: resolving a net can re-enter through notifications
@@ -1219,7 +1223,7 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
     pos -= dr.width;
     if (dr.obj == kNone32) continue;
     const bool whole = v.width() == dr.width;
-    if (netlist.outputs[d].mode != Output::General) {  // (alone on its net among these: NetlistMaker::markTwice)
+    if (netlist.outputOf(d).mode != Output::General) {  // (alone on its net among these: NetlistMaker::markTwice)
       drive(d, whole ? v : lv::select(v, pos, dr.width));
       continue;
     }
@@ -1450,7 +1454,7 @@ void Kernel::driveGate(uint32_t id, Bit v) {
     Driver& dr = drivers[d];
     if (dr.obj == kNone32) continue;
     LogicVec nv = LogicVec::fromBit(v);
-    if (netlist.outputs[d].mode != Output::General) {
+    if (netlist.outputOf(d).mode != Output::General) {
       drive(d, nv);
       continue;
     }
@@ -1494,7 +1498,8 @@ void Kernel::execute(const Event& ev) {
   if (reader && planRun.sweepQueued && !(plan.delays.on && planRun.unarmed) &&
       !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0))
     sweepEvent();
-  if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit &&
+  const bool unit = ev.kind == Event::Evaluate && ev.a >= netlist.units;
+  if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && !unit &&
       (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();  // somebody may look (cycle.cpp)
   switch (ev.kind) {
@@ -1559,7 +1564,6 @@ void Kernel::execute(const Event& ev) {
       if (vpiOn) vpiExecute(ev);
       return;
     case Event::Sweep:
-    case Event::EvalUnit:
     case Event::RunGroup:
     case Event::Cycle:
     case Event::RunMember:

@@ -20,16 +20,43 @@ struct ElementRun {
   using Events = EventQueue<Event>::List;
   Kernel& k;
   Events* active;  // the events of now; none: the sweep evaluates, and Kernel::changed says who is told, if anybody
-  // Where the last arrival went: many have the same delay.
-  uint64_t arrivalTime = ~uint64_t(0);
-  Events* arrivals = nullptr;
+  bool ofPlan = false;  // it is units of the static schedule that run
+  // Elements that follow each other are collected here, and get one event: at the end, or before anything else is
+  // scheduled (`flush`).
+  struct Range {
+    uint32_t first = 0, count = 0;
+    bool add(uint32_t element) {  // false: it does not follow the last one
+      if (first + count != element || !count) return false;
+      ++count;
+      return true;
+    }
+  };
+  Range woken;  // to have a turn: they read what has changed
+  Range sent;   // whose values arrive at `arrivalTime`, not now, with an event of this generation
+  uint64_t arrivalTime = 0, generation = 0;
 
-  explicit ElementRun(Kernel& kernel) : k(kernel), active(&kernel.eventsAt(kernel.now)) {}
-  ElementRun(Kernel& kernel, std::nullptr_t) : k(kernel), active(nullptr) {}
+  explicit ElementRun(Kernel& kernel, uint32_t element = 0)
+      : k(kernel), active(&kernel.eventsAt(kernel.now)), ofPlan(element >= kernel.netlist.units) {}
+  ElementRun(Kernel& kernel, std::nullptr_t) : k(kernel), active(nullptr), ofPlan(true) {}
+  ElementRun(const ElementRun&) = delete;
+  VAMS_OFTEN ~ElementRun() { flush(); }
 
-  // Elements [first, first + count) follow those of the last event there, if it is of the same kind: it is for them, too.
-  VAMS_OFTEN static Event& append(Events& to, Event::Kind kind, uint32_t first, uint32_t count) {
-    if (Event* last = to.last(); last && last->kind == kind && last->a + last->b == first) {
+  VAMS_OFTEN void flush() {
+    if (woken.count) flushWoken();
+    if (sent.count) flushSent();
+  }
+  VAMS_RARE void flushWoken() { wakeRange(woken.first, std::exchange(woken.count, 0), All); }
+  VAMS_RARE void flushSent() {
+    append(k.eventsAt(arrivalTime), Event::Drive, sent.first, std::exchange(sent.count, 0)).x = generation;
+  }
+
+  // Elements [first, first + count) follow those of the last event there, if it is of the same kind: it is for them,
+  // too.
+  static bool extends(const Event* last, Event::Kind kind, uint32_t first) {
+    return last && last->kind == kind && last->a + last->b == first;
+  }
+  static Event& append(Events& to, Event::Kind kind, uint32_t first, uint32_t count) {
+    if (Event* last = to.last(); extends(last, kind, first)) {
       last->b += count;
       return *last;
     }
@@ -40,24 +67,19 @@ struct ElementRun {
 
   // ---- waking ----
   // Elements [first, first + count) get a turn each, unless they have one: all of them behind what waits now.
-  VAMS_OFTEN void wake(uint32_t first, uint32_t count, bool stale) {
-    if (count != 1) return wakeRange(first, count, stale);
-    Netlist& n = k.netlist;
-    const uint64_t bit = uint64_t(1) << first % 64;
-    uint64_t& woken = n.woken.words[first / 64];
-    if (stale) n.stale.words[first / 64] |= bit;
-    if (woken & bit) return;
-    woken |= bit;
-    append(*active, Event::Evaluate, first, 1);
-  }
-
-  VAMS_RARE void wakeRange(uint32_t first, uint32_t count, bool stale) {
+  enum Whom : uint8_t {
+    All,     // and they are evaluated
+    Turns,   // ... if they are stale
+    Readers  // only those that are stale
+  };
+  VAMS_RARE void wakeRange(uint32_t first, uint32_t count, Whom whom) {
     Netlist& n = k.netlist;
     const uint32_t end = first + count;
     for (uint32_t at = first; at < end;) {
       const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
-      const uint64_t range = lowBits(stop - at) << at % 64;
-      if (stale) n.stale.words[w] |= range;
+      uint64_t range = lowBits(stop - at) << at % 64;
+      if (whom == All) n.stale.words[w] |= range;
+      if (whom == Readers) range &= n.stale.words[w];
       uint64_t fresh = range & ~n.woken.words[w];
       n.woken.words[w] |= range;
       while (fresh) {
@@ -89,17 +111,19 @@ struct ElementRun {
 
   // Tells what the netlist knows to hang on the object, in the order of its list.
   VAMS_OFTEN void wakeReaders(uint32_t obj, const FanOut& f, Change c) {
-    if (!f.count) return;
-    if (f.count == 1 && f.only.kind == Call::Wake && f.row == kNone32) return wake(f.only.first, f.only.count, true);
-    wakeAll(obj, f, c);
+    if (!f.one) return wakeAll(obj, f, c);
+    if (woken.add(f.only.first)) return;
+    if (woken.count) flushWoken();
+    woken = {f.only.first, 1};
   }
   VAMS_RARE void wakeAll(uint32_t obj, const FanOut& f, Change c) {
+    flush();
     const bool exact = f.row != kNone32 && c.elem != kNone32 && c.mask;
     if (exact) markStale(obj, f, c);
     for (uint32_t i = f.first; i < f.first + f.count; ++i) {
       const Call call = k.netlist.calls[i];
-      if (call.kind == Call::Wake)
-        wake(call.first, call.count, !exact);
+      if (call.kind == Call::Wake || call.kind == Call::Units)
+        wakeRange(call.first, call.count, !exact ? All : call.kind == Call::Wake || c.element ? Turns : Readers);
       else
         tell(call);
     }
@@ -118,44 +142,63 @@ struct ElementRun {
   VAMS_OFTEN void evaluate(uint32_t first, uint32_t count) {
     Netlist& n = k.netlist;
     const uint32_t end = first + count;
-    for (uint32_t at = first; at < end;) {
+    for (uint32_t at = first; at < end && !k.finished;) {
       const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
-      uint64_t range = lowBits(stop - at) << at % 64;
-      while (const uint64_t due = n.stale.words[w] & range) {
-        const uint64_t lowest = due & (0 - due), done = range & (lowest | (lowest - 1));
-        n.woken.words[w] &= ~done;
-        n.stale.words[w] &= ~lowest;
-        range &= ~done;
-        evaluate(w * 64 + static_cast<uint32_t>(std::countr_zero(due)));
-        if (k.finished) return;
+      const uint64_t range = lowBits(stop - at) << at % 64, due = n.stale.words[w] & range;
+      if ((due & ~n.calm.words[w]) || k.hot.lazy) {
+        evaluateInTurn(w, range);
+      } else {
+        n.woken.words[w] &= ~range;
+        n.stale.words[w] &= ~range;
+        for (uint64_t left = due; left; left &= left - 1)
+          evaluate(w * 64 + static_cast<uint32_t>(std::countr_zero(left)));
+        if (woken.count) flushWoken();  // (some may be in the next word)
       }
-      n.woken.words[w] &= ~range;
       at = stop;
     }
   }
+  VAMS_RARE void evaluateInTurn(uint32_t w, uint64_t range) {
+    Netlist& n = k.netlist;
+    while (const uint64_t due = n.stale.words[w] & range) {
+      const uint64_t lowest = due & (0 - due), done = range & (lowest | (lowest - 1));
+      n.woken.words[w] &= ~done;
+      n.stale.words[w] &= ~lowest;
+      range &= ~done;
+      evaluateNow(w * 64 + static_cast<uint32_t>(std::countr_zero(due)));
+      flush();
+      if (k.finished) return;
+    }
+    n.woken.words[w] &= ~range;
+  }
 
   VAMS_OFTEN Planes value(const Element& e) {
-    return e.form == Element::Direct && !k.hot.lazy ? direct(e) : otherValue(e);
+    if (k.hot.lazy) [[unlikely]]
+      return lazyValue(e);
+    return e.form == Element::Bit ? bitValue(e) : otherValue(e);
   }
-  VAMS_OFTEN Planes direct(const Element& e) const {
-    const uint64_t mask = lowBits(e.width);
-    Planes v = k.valueAt(e.x, e.width);
-    if (e.op >= FlatOp::And) {
-      const Planes y = k.valueAt(e.y, e.width);
-      v = e.op == FlatOp::And ? bitAnd(v, y) : e.op == FlatOp::Or ? bitOr(v, y) : bitXor(v, y);
-    } else if (e.op == FlatOp::Input) {
-      v.a |= v.b;
+  VAMS_OFTEN Planes bitValue(const Element& e) const {
+    const Planes x = k.bitAt(e.x);
+    uint64_t planes = x.a | x.b << 1;
+    if (e.two) {
+      const Planes y = k.bitAt(e.y);
+      planes |= y.a << 2 | y.b << 3;
     }
-    if (e.invert) v.a = (~v.a | v.b) & mask;
-    return v;
+    const uint32_t value = e.truth >> planes;
+    return {value & 1, value >> 16 & 1};
+  }
+  // The components are ahead of what it reads: by the way that asks them.
+  VAMS_RARE Planes lazyValue(const Element& e) {
+    if (e.form == Element::Table) return tabled(e);
+    const LogicVec v = e.gate ? LogicVec::fromBit(k.gateValue(k.gates[e.id])) : k.evalNarrow(k.assigns[e.id].expr);
+    return {v.inlineA(), v.inlineB()};
   }
   VAMS_RARE Planes otherValue(const Element& e) {
-    if (e.form == Element::Table) return tabled(e);
-    if (k.hot.lazy) {  // the components are ahead of what it reads: by the way that asks them
-      const LogicVec v = e.gate ? LogicVec::fromBit(k.gateValue(k.gates[e.id])) : k.evalNarrow(k.assigns[e.id].expr);
-      return {v.inlineA(), v.inlineB()};
+    if (e.form == Element::Direct) {
+      const Planes x = k.valueAt(e.x, e.width);
+      return combined(e, x, e.op >= FlatOp::And ? k.valueAt(e.y, e.width) : x);
     }
     if (e.form == Element::Flat) return k.evalFlat(e.x.cell);
+    if (e.form == Element::Table) return tabled(e);
     const ContAssign& a = k.assigns[e.id];
     k.curScope = a.scope;
     k.curFrames = nullptr;
@@ -213,35 +256,51 @@ struct ElementRun {
     return {uint64_t(p.state) & 1, uint64_t(p.state) >> 1};
   }
 
+  VAMS_RARE void evaluateNow(uint32_t number) {
+    if (k.netlist.elements[number].form == Element::General) return evaluateGeneral(number);
+    evaluate(number);
+  }
   VAMS_OFTEN void evaluate(uint32_t number) {
     const Element& e = k.netlist.elements[number];
-    if (e.form == Element::General) return e.gate ? k.evalGate(e.id) : k.evalAssign(e.id);
     const Planes v = value(e);
-    if (!e.delayed) return drive(e, v);
+    if (!e.delayed) return drive(number, v);
     Pending& p = k.netlist.pending[number];
-    if (p.any && p.value == v) return;  // on its way, or there
+    if (p.value == v && p.any) return;  // on its way, or there
     // Which delay (6.1.3): of a vector, to 0 from anything else is a fall, all z a turn-off, the rest a rise.
-    uint64_t to = (v.a & 1) | (v.b & 1) << 1;
-    if (e.vector) to = !v.a && v.b == lowBits(e.width) ? 2 : (v.a | v.b) ? 1 : 0;
+    uint64_t to = v.a | v.b << 1;
+    if (e.vector) [[unlikely]]
+      to = !v.a && v.b == lowBits(e.width) ? 2 : (v.a | v.b) ? 1 : 0;
     p.value = v;
     p.any = true;
-    const uint64_t time = k.now + e.delay[to];
-    if (time != arrivalTime) arrivals = &k.eventsAt(time), arrivalTime = time;
-    Event& arrival = append(*arrivals, Event::Drive, number, 1);
-    if (arrival.b == 1) arrival.x = ++k.netlist.generation;
-    p.generation = arrival.x;
+    send(number, k.now + e.delay[to]);
+    p.generation = generation;
+  }
+  // The value of an element is to arrive at `time`, with the event whose generation is then in `generation`.
+  VAMS_OFTEN void send(uint32_t number, uint64_t time) {
+    if (time != arrivalTime || !sent.add(number)) sendAnew(number, time);
+  }
+  VAMS_RARE void sendAnew(uint32_t number, uint64_t time) {
+    flush();
+    const Event* last = k.eventsAt(time).last();
+    generation = extends(last, Event::Drive, number) ? last->x : ++k.netlist.generation;
+    sent = {number, 1}, arrivalTime = time;
+    if (time == k.now) flushSent();  // (what others schedule for now comes behind it)
+  }
+
+  VAMS_RARE void evaluateGeneral(uint32_t number) {
+    const Element& e = k.netlist.elements[number];
+    if (ofPlan) return k.evalUnit(number - k.netlist.units);
+    e.gate ? k.evalGate(e.id) : k.evalAssign(e.id);
   }
 
   // The delayed values of elements arrive, but for those that others have overtaken.
   VAMS_OFTEN void arrive(const Event ev) {
     for (uint32_t i = ev.a; i < ev.a + ev.b && !k.finished; ++i) {
-      const Element& e = k.netlist.elements[i];
-      if (e.form == Element::General) {
-        arriveGeneral(e, ev.x);
-        continue;
-      }
       const Pending& p = k.netlist.pending[i];
-      if (p.generation == ev.x) drive(e, p.value);
+      if (p.generation == ev.x) [[likely]]
+        drive(i, p.value);
+      else if (const Element& e = k.netlist.elements[i]; e.form == Element::General)
+        arriveGeneral(e, ev.x);
     }
   }
   VAMS_RARE void arriveGeneral(const Element& e, uint64_t generation) {  // an annotation has made it so in the meantime
@@ -253,46 +312,42 @@ struct ElementRun {
   }
 
   // ---- driving ----
-  VAMS_OFTEN void drive(const Element& e, Planes v) {
-    if (e.driver != kNone32)
-      drive(e.driver, v);
+  // The value of an element reaches its nets.
+  VAMS_OFTEN void drive(uint32_t number, Planes v) {
+    const Output& out = k.netlist.outputs[number];
+    if (out.mode == Output::Alone)
+      write(out, v);
     else
-      driveAll(e, v);
+      driveOthers(k.netlist.elements[number], v);
   }
-  VAMS_RARE void driveAll(const Element& e, Planes v) {
+  VAMS_RARE void driveOthers(const Element& e, Planes v) {
     if (e.gate) {  // every output the same
-      for (uint32_t d : k.gates[e.id].outDrivers)
-        if (k.drivers[d].obj != kNone32) drive(d, v);
+      for (uint32_t d : k.gates[e.id].outDrivers) driveNet(d, v);
       return;
     }
     // (No two drivers are on one net: NetlistMaker::markTwice.)
     uint32_t lo = e.width;
     for (uint32_t d : k.assigns[e.id].drivers) {
       lo -= k.drivers[d].width;
-      if (k.drivers[d].obj == kNone32) continue;
       const uint64_t mask = lowBits(k.drivers[d].width);
-      drive(d, Planes{v.a >> lo & mask, v.b >> lo & mask});
+      driveNet(d, Planes{v.a >> lo & mask, v.b >> lo & mask});
     }
   }
-
   // Driver `d`, of at most 64 bits, gives its net a value.
-  VAMS_OFTEN void drive(uint32_t d, Planes v) {
-    const Output& out = k.netlist.outputs[d];
-    if (out.mode == Output::Alone)
-      write(out, v);
-    else
-      driveOthers(d, v);
-  }
-  VAMS_RARE void driveOthers(uint32_t d, Planes v) {
-    if (Output& out = k.netlist.outputs[d]; out.mode == Output::Shared) {
+  void driveNet(uint32_t d, Planes v) {
+    Driver& dr = k.drivers[d];
+    if (dr.obj == kNone32) return;
+    Output& out = k.netlist.outputOf(d);
+    if (out.mode == Output::Alone) return write(out, v);
+    if (out.mode == Output::Shared) {
       if (out.value == v) return;
       out.value = v;
       return write(out, resolved(out));
     }
-    Driver& dr = k.drivers[d];
     const LogicVec whole(dr.width, v.a, v.b);
     if (whole == dr.value) return;
     dr.value = whole;
+    flush();
     k.resolveNet(d);
   }
 
@@ -302,7 +357,7 @@ struct ElementRun {
     uint64_t one = out.value.a & ~out.value.b, zero = ~out.value.a & ~out.value.b & mask, x = out.value.a & out.value.b;
     for (uint32_t i = out.firstOther; i < out.firstOther + out.others; ++i) {
       const Overlap& o = k.netlist.overlaps[i];
-      const Output& other = k.netlist.outputs[o.driver];
+      const Output& other = k.netlist.outputs[o.output];
       const uint64_t a = other.value.a, b = other.value.b;
       one |= shiftedBy(a & ~b, o.shift);
       zero |= shiftedBy(~a & ~b & lowBits(other.width), o.shift);
@@ -313,34 +368,35 @@ struct ElementRun {
   }
 
   VAMS_OFTEN void write(const Output& out, Planes v) {
+    if (!out.mask || k.hot.lazy) [[unlikely]]
+      return writeWide(out, v);
     LogicVec& cur = k.vals[out.cell];
-    if (!cur.isInline() || k.hot.lazy) return writeWide(out, v);
-    const uint64_t a = v.a << out.lo ^ cur.inlineA(), b = v.b << out.lo ^ cur.inlineB();
-    const uint64_t mask = lowBits(out.width) << out.lo, diff = (a | b) & mask;
-    if (!diff) return;
-    cur.inlineA() ^= a & mask;
-    cur.inlineB() ^= b & mask;
-    written(out, diff >> out.lo);
+    const uint64_t a = (v.a << out.lo ^ cur.inlineA()) & out.mask, b = (v.b << out.lo ^ cur.inlineB()) & out.mask;
+    if (!(a | b)) return;
+    cur.inlineA() ^= a;
+    cur.inlineB() ^= b;
+    written(out, (a | b) >> out.lo);
   }
   VAMS_RARE void writeWide(const Output& out, Planes v) {
-    if (k.hot.lazy) k.touch(out.net, out.elem);
+    if (k.hot.lazy) {
+      flush();
+      k.touch(out.net, out.elem);
+    }
     LogicVec& cur = k.vals[out.cell];
-    const uint64_t mask = lowBits(out.width);
-    const uint64_t a = bitsAt(cur.a(), out.lo, out.width) ^ (v.a & mask);
-    const uint64_t b = bitsAt(cur.b(), out.lo, out.width) ^ (v.b & mask);
-    if (!(a | b)) return;
-    flipBits(cur.a(), out.lo, out.width, a);
-    flipBits(cur.b(), out.lo, out.width, b);
-    written(out, a | b);
+    const Planes diff = differing(cur, out.lo, out.width, v);
+    if (!(diff.a | diff.b)) return;
+    flipBits(cur, out.lo, out.width, diff);
+    written(out, diff.a | diff.b);
   }
   VAMS_OFTEN void written(const Output& out, uint64_t diff) {
     const FanOut& f = k.netlist.fans[out.net];
     if (f.planned || f.waited || !active) return tellAll(out, diff);
     k.cycle.fresh = 0;
-    wakeReaders(out.net, f, Change{out.elem, out.lo, diff, true});
+    if (f.count) wakeReaders(out.net, f, Change{out.elem, out.lo, diff, !ofPlan});
   }
   VAMS_RARE void tellAll(const Output& out, uint64_t diff) {
-    k.changed(out.net, Change{out.elem, out.lo, diff, active != nullptr});
+    flush();
+    k.changed(out.net, Change{out.elem, out.lo, diff, !ofPlan});
   }
 };
 #undef VAMS_OFTEN
@@ -349,20 +405,24 @@ struct ElementRun {
 }  // namespace
 
 void Kernel::wakeElements(uint32_t first, uint32_t count, bool stale) {
-  ElementRun(*this).wake(first, count, stale);
+  ElementRun(*this).wakeRange(first, count, stale ? ElementRun::All : ElementRun::Turns);
 }
 void Kernel::wakeReaders(uint32_t obj, const Change& c) {
   if (netlist.fans[obj].count) ElementRun(*this).wakeReaders(obj, netlist.fans[obj], c);
 }
 void Kernel::evaluate(uint32_t first, uint32_t count) {
   if ((netlist.evaluated += count) > eventBudget) [[unlikely]] {
-    const Element& e = netlist.elements[first];
-    reportNoProgress(e.gate ? gates[e.id].node : assigns[e.id].node);
+    reportNoProgress(nodeOf(first));
     exitCode = 3;
     finished = true;
     return;
   }
-  ElementRun(*this).evaluate(first, count);
+  ElementRun(*this, first).evaluate(first, count);
+}
+uint32_t Kernel::nodeOf(uint32_t element) const {
+  const Element& e = netlist.elements[element];
+  if (e.id == kNone32) return codes[processes[plan.units[element - netlist.units].id].first].ins[0].node;
+  return e.gate ? gates[e.id].node : assigns[e.id].node;
 }
 // ... of an assignment of the sweep; with a delay only when the design is not settled in one step (settled.cpp).
 void Kernel::evalSwept(uint32_t number) {
@@ -371,22 +431,22 @@ void Kernel::evalSwept(uint32_t number) {
   if (e.delayed && !settled_)
     run.evaluate(number);
   else
-    run.drive(e, run.value(e));
+    run.drive(number, run.value(e));
 }
 void Kernel::arrive(const Event& ev) {
   if (plan.delays.on) movedAt_ = now;
-  ElementRun(*this).arrive(ev);
+  ElementRun(*this, ev.a).arrive(ev);
 }
 
 // Driver `d`, of any width, gives its net a value.
 void Kernel::drive(uint32_t d, const LogicVec& v) {
-  const Output& out = netlist.outputs[d];
+  const Output& out = netlist.outputOf(d);
   if (out.mode == Output::General) {
     if (v == drivers[d].value) return;
     drivers[d].value = v;
     return resolveNet(d);
   }
-  if (out.width) return ElementRun(*this).drive(d, Planes{v.inlineA(), v.inlineB()});
+  if (out.width) return ElementRun(*this).driveNet(d, {v.inlineA(), v.inlineB()});
   LogicVec& cur = objVal(out.net, out.elem);
   LogicVec next = cur;
   lv::assignPart(next, out.lo, v);
@@ -397,7 +457,7 @@ void Kernel::drive(uint32_t d, const LogicVec& v) {
 
 // What a driver gives its net.
 LogicVec Kernel::driven(uint32_t d) {
-  const Output* out = netlist.made ? &netlist.outputs[d] : nullptr;
+  const Output* out = netlist.made ? &netlist.outputOf(d) : nullptr;
   if (!out || out->mode == Output::General) return drivers[d].value;
   if (out->mode == Output::Alone) return lv::select(objVal(out->net, out->elem), out->lo, drivers[d].width);
   return LogicVec(drivers[d].width, out->value.a, out->value.b);
@@ -408,16 +468,17 @@ LogicVec Kernel::driven(uint32_t d) {
 void Kernel::holdNet(uint32_t obj) {
   if (!netlist.made || obj >= objDrivers.size()) return;
   for (uint32_t d : objDrivers[obj]) {
-    if (netlist.outputs[d].mode == Output::General) continue;
+    Output& out = netlist.outputOf(d);
+    if (out.mode == Output::General) continue;
     drivers[d].value = driven(d);
-    netlist.outputs[d].mode = Output::General;
+    out.mode = Output::General;
   }
 }
 // The last force on it has ended, and the net has the value of its drivers.
 void Kernel::freeNet(uint32_t obj) {
   if (!netlist.made || obj >= objDrivers.size()) return;
   for (uint32_t d : objDrivers[obj]) {
-    Output& out = netlist.outputs[d];
+    Output& out = netlist.outputOf(d);
     out.mode = out.free;
     if (out.mode == Output::Shared) out.value = {drivers[d].value.inlineA(), drivers[d].value.inlineB()};
   }

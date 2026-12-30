@@ -97,7 +97,7 @@ TEST(flat_expressions_have_the_value_of_the_tree) {
     for (int round = 0; round < 300; ++round) {
       for (LogicVec& v : sim.vals) v = anything(random, v.width());
       for (const Element& e : sim.netlist.elements) {
-        if (operations[e.id] == kNone32) continue;
+        if (e.id == kNone32 || operations[e.id] == kNone32) continue;
         ++flat;
         const Planes got = sim.evalFlat(operations[e.id]);
         const LogicVec want = sim.evalVec(sim.assigns[e.id].expr);

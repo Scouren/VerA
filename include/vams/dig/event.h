@@ -29,7 +29,6 @@ struct Event {
     VpiMarker,      // nothing: makes a time slot exist for a VPI time callback
     // the static schedule (dig/plan.h, planrun.cpp)
     Sweep,      // the marked units of the combinational logic
-    EvalUnit,   // a = unit: one of the first Plan::queuedUnits
     RunGroup,   // a = group: the clocked processes one edge woke
     Cycle,      // the components' cycle: what the groups that ran write (a compiled program); b = the wait it is for
     RunMember,  // a = index in Plan::members: one of them, while the others have not started yet; b = group

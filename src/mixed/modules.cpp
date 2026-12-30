@@ -721,7 +721,10 @@ void Splitter::mergeWrealNets() {
     d.discipline = "wreal";
     wrealVector(d);
   };
-  for (bool changed = true; changed;) {
+  bool changed = std::ranges::any_of(modules, [&](const ModuleInfo& m) {  // whether there is any
+    return std::ranges::any_of(m.decls, [&](const auto& decl) { return isWreal(decl.second); });
+  });
+  while (changed) {
     changed = false;
     std::unordered_map<DeclInfo*, const DeclInfo*> down;  // a port -> the real-valued net on it, null: another net
     for (ModuleInfo& m : modules)

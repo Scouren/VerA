@@ -111,6 +111,7 @@ void Elaborator::takeOverrides(uint32_t scope, Symbol instName, uint32_t overrid
 // Parameters that are overridden through their aliases (Verilog-AMS 3.4.7), by the instance or by a defparam: the
 // override becomes one of the parameter itself.
 void Elaborator::resolveAliasedOverrides(uint32_t scope, std::span<const uint32_t> items) {
+  if (!ast.mayHave(NodeKind::AliasParam)) return;
   // Verilog-AMS 3.4.7: an override through a parameter alias (`#(.alias(v))`) sets its target.
   std::vector<std::pair<Symbol, Symbol>> spelled;  // (parameter, the alias the instance's `#()` names it by)
   std::unordered_set<uint32_t> spelledDirectly;    // asked for only where there are defparams
@@ -238,10 +239,9 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
     systemAssigns(scope, items, {}, scope, scopes[scope].path, true, nullptr);
   registerDefparams(scope, items);
   // The module_parameter_port_list comes first: a port's range may use its parameters (12.1).
-  for (uint32_t child : items)
-    if (kind(child) == NodeKind::ParamPortList)
-      for (uint32_t g : ast.list(NodeId(child)))
-        if (kind(g) == NodeKind::ParamGroup) declareParams(scope, g, true);
+  if (!items.empty() && kind(items[0]) == NodeKind::ParamPortList)
+    for (uint32_t g : ast.list(NodeId(items[0])))
+      if (kind(g) == NodeKind::ParamGroup) declareParams(scope, g, true);
   declarePorts(scope, moduleNode);
   elabModuleItems(scope, items, false);
 

@@ -71,6 +71,7 @@ void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items,
                                const std::string& path, bool defparams, std::vector<uint8_t>* used) {
   // The aliases of system parameters the target declares: alias -> which.
   std::vector<std::pair<Symbol, int>> aliases;
+  if (!ast.mayHave(NodeKind::AliasParam)) items = {};
   for (uint32_t child : items) {
     uint32_t u = unwrap(child);
     if (kind(u) != NodeKind::AliasParam) continue;
@@ -347,8 +348,8 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
   // With a module_parameter_port_list, a `parameter` of the body is a local parameter
   // (4.10.1).
   if (!inPortList && !isLocal && !spec && scopes[scope].kind == ScopeKind::Module) {
-    for (uint32_t c : ast.list(NodeId(scopes[scope].defNode)))
-      if (kind(c) == NodeKind::ParamPortList && !ast.list(NodeId(c)).empty()) isLocal = true;
+    const std::span<const uint32_t> items = ast.list(NodeId(scopes[scope].defNode));  // (the list is the first of them)
+    isLocal = !items.empty() && kind(items[0]) == NodeKind::ParamPortList && !ast.list(NodeId(items[0])).empty();
   }
   ParamType type;
   for (uint32_t c : ast.list(NodeId(group))) {

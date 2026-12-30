@@ -170,10 +170,9 @@ class AmirMachine {
     std::vector<double> tangent;  // empty while mode is 0
   };
   std::vector<BranchSum> branch_;
-  // Temporaries of one call or row, kept for their memory: the cells of a call's arguments, their
-  // values, the derivatives by them; the row of a flow unknown.
+  // Temporaries of one call, kept for their memory: the cells of its arguments, their values, the derivatives by them.
   std::vector<uint32_t> callCells_;
-  std::vector<double> callArgs_, callPartials_, unitRow_;
+  std::vector<double> callArgs_, callPartials_;
   friend struct Impl;
 };
 

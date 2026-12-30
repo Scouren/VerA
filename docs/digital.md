@@ -95,7 +95,8 @@ The event queue carries it out (`KernelStep`, `src/dig/steps.cpp`); a loop of a 
 of it. Change it there and nowhere else: when there were copies, a fused bench woke its waiters in another order than `--run`.
 
 What still runs by events: strengths, tristate nets with pulls or switches, latches that are arrays, bodies of more than 100,000
-instructions, and designs with delays that do not fit the next section.
+instructions, clocked primitives without a delay whose output wakes something beside a `<=` or is there for a `#0` (`udp_plan.cpp`), and designs with
+delays that do not fit the next section.
 
 ### Delays of the design
 

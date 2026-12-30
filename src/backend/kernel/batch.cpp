@@ -233,9 +233,7 @@ void LaneLoop::sameCard(LLVMValueRef i) {
     });
     any = LLVMBuildLoad2(b, bitsTy, sumAt, "");
   }
-  constexpr std::string_view reduce = "llvm.vector.reduce.or";
-  LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(reduce.data(), reduce.size()), &bitsTy, 1);
-  LLVMValueRef bits = LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, &any, 1, "");
+  LLVMValueRef bits = x.intrinsic("llvm.vector.reduce.or", {any});
   LLVMBuildStore(b, LLVMBuildICmp(b, LLVMIntEQ, bits, x.ci64(0), ""), heldAt);
 }
 

@@ -613,11 +613,7 @@ Val Gen::ex(uint32_t id) {
         truth(v, one, zero);
       } else {
         LLVMValueRef known = eq0(v.b);
-        LLVMTypeRef ty = vt;
-        LLVMValueRef ctpop = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctpop", 10), &ty, 1);
-        LLVMValueRef args[] = {v.a};
-        LLVMValueRef pop = LLVMBuildCall2(B(), LLVMFunctionType(x.i64, &ty, 1, 0), ctpop, args, 1, "");
-        LLVMValueRef odd = ne0(And(pop, cv(1)));
+        LLVMValueRef odd = ne0(And(x.intrinsic("llvm.ctpop", {v.a}), cv(1)));
         one = And(known, odd);
         zero = And(known, Not(odd));
       }

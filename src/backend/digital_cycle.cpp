@@ -284,8 +284,8 @@ struct Components {
   Unit& x;
   const dig::Kernel& k;
   // For tests, VAMSC_DIG_FLOW: 0 lanes alone, 2 no lanes; 3, 4: digital_flow.h.
-  const char* env = std::getenv("VAMSC_DIG_FLOW");
-  const bool mayFlow = !(env && env[0] == '0'), onlyFlow = env && env[0] >= '2';
+  const char test = testSwitch("VAMSC_DIG_FLOW");
+  const bool mayFlow = test != '0', onlyFlow = test >= '2';
   const bool tell = std::getenv("VAMSC_DIG_STATS");
 
   std::map<uint32_t, std::string> refused;  // process -> why it is out

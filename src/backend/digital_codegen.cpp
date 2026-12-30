@@ -52,8 +52,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     std::fprintf(stderr, "vamsc digital components:%s\n", cycles.note.c_str());
   // Bodies and expression functions grouped by Canon key: a group of several is one function
   // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.
-  const char* shareEnv = std::getenv("VAMSC_DIG_SHARE");
-  bool share = !(shareEnv && shareEnv[0] == '0');
+  const bool share = testSwitch("VAMSC_DIG_SHARE") != '0';
   struct Member {
     uint32_t id;
     std::vector<uint32_t> table;  // its ids (Canon::table)
@@ -247,8 +246,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     // ABI 12: the two-state batch, when the design allows it (BatchGen).
     {
       BatchGen bg(x, image);
-      const char* off = std::getenv("VAMSC_DIG_BATCH");
-      bool ok = !(off && off[0] == '0') && bg.analyse(*model);
+      bool ok = testSwitch("VAMSC_DIG_BATCH") != '0' && bg.analyse(*model);
       if (!ok && bg.why.empty()) bg.why = "turned off";
       std::vector<LLVMValueRef> portWord;
       if (ok)

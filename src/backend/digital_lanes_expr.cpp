@@ -77,12 +77,7 @@ LLVMValueRef Emitter::fromBool(LLVMValueRef v) {
 LLVMValueRef Emitter::any(LLVMValueRef bits) {
   if (W == 1) return bits;
   if (W <= 64) return LLVMBuildICmp(B(), LLVMIntNE, bits, none(), "");
-  const char* name = "llvm.vector.reduce.or";
-  LLVMTypeRef ty = bitTy;
-  LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1),
-               args[] = {bits};
-  return LLVMBuildICmp(B(), LLVMIntNE, LLVMBuildCall2(B(), LLVMFunctionType(x.i64, &ty, 1, 0), f, args, 1, ""),
-                       x.ci64(0), "");
+  return LLVMBuildICmp(B(), LLVMIntNE, x.intrinsic("llvm.vector.reduce.or", {bits}), x.ci64(0), "");
 }
 
 LLVMValueRef Emitter::lane(uint64_t v) const {
@@ -580,11 +575,8 @@ V Emitter::ex(uint32_t id, uint32_t need) {
         const V v = ex(a, from);
         LLVMValueRef unk = v.b ? nonzero(v.b, from) : nullptr;
         if (from == 1) return resized(arith(lane(0), unk, w), need);
-        LLVMTypeRef params[] = {laneTy, x.i1};
-        LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctlz", 9), params, 1),
-                     args[] = {LLVMBuildSub(B(), v.a, lane(1), ""), LLVMConstInt(x.i1, 0, 0)};
-        LLVMValueRef n =
-            LLVMBuildSub(B(), lane(T), LLVMBuildCall2(B(), LLVMFunctionType(laneTy, params, 2, 0), f, args, 2, ""), "");
+        LLVMValueRef less1 = LLVMBuildSub(B(), v.a, lane(1), "");
+        LLVMValueRef n = LLVMBuildSub(B(), lane(T), x.intrinsic("llvm.ctlz", {less1, LLVMConstInt(x.i1, 0, 0)}), "");
         return resized(arith(selPlane(nonzero(v.a, from), n, lane(0), T), unk, w), need);
       }
       if (need <= from) return ex(a, need);
@@ -694,13 +686,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
         truth(v, one, z);
       } else {
         LLVMValueRef odd = v.a;
-        if (wo > 1) {
-          LLVMTypeRef ty = laneTy;
-          LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctpop", 10), &ty, 1),
-                       args[] = {v.a};
-          odd = fromBool(
-              LLVMBuildTrunc(B(), LLVMBuildCall2(B(), LLVMFunctionType(ty, &ty, 1, 0), f, args, 1, ""), boolTy, ""));
-        }
+        if (wo > 1) odd = fromBool(LLVMBuildTrunc(B(), x.intrinsic("llvm.ctpop", {v.a}), boolTy, ""));
         LLVMValueRef unk = v.b ? nonzero(v.b, wo) : nullptr;
         return boolean1(inv ? Not(odd) : odd, unk);
       }
@@ -790,10 +776,7 @@ LLVMValueRef Emitter::laneBit(uint32_t id) {
   for (auto& [v, m] : bits) {
     LLVMValueRef x1;
     if (std::popcount(m) >= 3) {
-      LLVMTypeRef ty = laneTy;
-      LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctpop", 10), &ty, 1),
-                   args[] = {LLVMBuildAnd(B(), v, lane(m), "")};
-      x1 = LLVMBuildCall2(B(), LLVMFunctionType(ty, &ty, 1, 0), f, args, 1, "");
+      x1 = x.intrinsic("llvm.ctpop", {LLVMBuildAnd(B(), v, lane(m), "")});
     } else {
       x1 = lane(0);
       for (uint64_t left = m; left; left &= left - 1)

@@ -603,12 +603,10 @@ V FlowBody::ex(uint32_t id) {
       LLVMValueRef unk = unknownIn(v);
       if (v.w == 1) return orX(num(w, 0), unk, w);
       LLVMTypeRef t = LLVMTypeOf(v.a);
-      LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctlz", 9), &t, 1),
-                   args[] = {LLVMBuildSub(B(), v.a, LLVMConstInt(t, 1, 0), ""), LLVMConstInt(x.i1, 0, 0)};
-      LLVMTypeRef params[] = {t, x.i1};
+      LLVMValueRef less1 = LLVMBuildSub(B(), v.a, LLVMConstInt(t, 1, 0), "");
       const uint32_t bits = LLVMGetIntTypeWidth(t);
-      LLVMValueRef n = LLVMBuildSub(B(), LLVMConstInt(t, bits, 0),
-                                    LLVMBuildCall2(B(), LLVMFunctionType(t, params, 2, 0), f, args, 2, ""), "");
+      LLVMValueRef n =
+          LLVMBuildSub(B(), LLVMConstInt(t, bits, 0), x.intrinsic("llvm.ctlz", {less1, LLVMConstInt(x.i1, 0, 0)}), "");
       n = sel(nonzero(v.a), n, LLVMConstNull(t));
       return orX(fit(n, bits, w), unk, w);
     }
@@ -727,12 +725,7 @@ V FlowBody::ex(uint32_t id) {
       LLVMValueRef one, z;
       if (e.op == EOp::RedXor || e.op == EOp::RedXnor) {
         LLVMValueRef odd = v.a;
-        if (v.w > 1) {
-          LLVMTypeRef t = ty(v.w);
-          LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctpop", 10), &t, 1),
-                       args[] = {v.a};
-          odd = LLVMBuildTrunc(B(), LLVMBuildCall2(B(), LLVMFunctionType(t, &t, 1, 0), f, args, 1, ""), x.i1, "");
-        }
+        if (v.w > 1) odd = LLVMBuildTrunc(B(), x.intrinsic("llvm.ctpop", {v.a}), x.i1, "");
         return orX(inv ? Not(odd, 1) : odd, unknownIn(v), 1);
       }
       if (e.op == EOp::RedAnd || e.op == EOp::RedNand) {

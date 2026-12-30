@@ -610,12 +610,8 @@ LLVMValueRef Flow::stepFunction(bool logicOnly) {
     LLVMBuildBr(B(), done);
     to(done);
   };
-  LLVMTypeRef one[] = {x.i64};
-  LLVMValueRef cttz = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.cttz", 9), one, 1);
   auto lowest = [&](LLVMValueRef m) {
-    LLVMTypeRef ps[] = {x.i64, x.i1};
-    LLVMValueRef args[] = {m, num(1, 1)};
-    return LLVMBuildCall2(B(), LLVMFunctionType(x.i64, ps, 2, 0), cttz, args, 2, "");
+    return x.intrinsic("llvm.cttz", {m, num(1, 1)});
   };
   auto less = [&](LLVMValueRef m) {
     return And(m, LLVMBuildSub(B(), m, x.ci64(1), ""));

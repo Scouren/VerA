@@ -41,9 +41,7 @@ LLVMValueRef KernelEmitter::intModulus(LLVMValueRef a, LLVMValueRef y) {
 }
 
 LLVMValueRef KernelEmitter::intrinsic(const char* name, LLVMValueRef v) {
-  LLVMTypeRef ty = x.f64;
-  LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
-  return x.fp(LLVMBuildCall2(b, LLVMFunctionType(ty, &ty, 1, 0), f, &v, 1, ""));
+  return x.fp(x.intrinsic(name, {v}));
 }
 
 LLVMValueRef KernelEmitter::select(LLVMValueRef c, LLVMValueRef a, LLVMValueRef e) {
@@ -458,13 +456,7 @@ LLVMValueRef KernelEmitter::clog2(LLVMValueRef low, LLVMValueRef high) {
   };
   LLVMValueRef n = LLVMBuildOr(b, half(low), LLVMBuildShl(b, half(high), x.ci64(32), ""), "");
   LLVMValueRef below = LLVMBuildSub(b, n, x.ci64(1), "");
-  LLVMTypeRef types[1] = {x.i64};
-  const char* name = "llvm.ctlz";
-  LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), types, 1);
-  LLVMTypeRef params[2] = {x.i64, x.i1};
-  LLVMValueRef args[2] = {below, LLVMConstInt(x.i1, 0, 0)};
-  LLVMValueRef width =
-      LLVMBuildSub(b, x.ci64(64), LLVMBuildCall2(b, LLVMFunctionType(x.i64, params, 2, 0), f, args, 2, ""), "");
+  LLVMValueRef width = LLVMBuildSub(b, x.ci64(64), x.intrinsic("llvm.ctlz", {below, LLVMConstInt(x.i1, 0, 0)}), "");
   return LLVMBuildUIToFP(b, select(LLVMBuildICmp(b, LLVMIntUGT, n, x.ci64(1), ""), width, x.ci64(0)), x.f64, "");
 }
 

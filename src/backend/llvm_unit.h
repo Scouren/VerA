@@ -138,17 +138,19 @@ struct Unit {
                             LLVMCreateStringAttribute(c, key.data(), static_cast<unsigned>(key.size()), value.data(),
                                                       static_cast<unsigned>(value.size())));
   }
+  // LLVM's intrinsic `name` for the type of its first argument.
+  LLVMValueRef intrinsic(std::string_view name, std::vector<LLVMValueRef> args) const {
+    LLVMTypeRef over = LLVMTypeOf(args[0]);
+    LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(name.data(), name.size()), &over, 1);
+    return LLVMBuildCall2(b, LLVMGlobalGetValueType(fn), fn, args.data(), static_cast<unsigned>(args.size()), "");
+  }
   // The value of a Math built-in on `lanes` lanes.
   LLVMValueRef callMath(Builtin bi, LLVMValueRef a, LLVMValueRef c, unsigned lanes) {
     if (bi == Builtin::Min ||
         bi == Builtin::Max)  // x < y ? x : y, the interpreter's definition; one min/max instruction
       return LLVMBuildSelect(b, fp(LLVMBuildFCmp(b, bi == Builtin::Min ? LLVMRealOLT : LLVMRealOGT, a, c, "")), a, c,
                              "");
-    if (const char* name = mathIntrinsic(bi)) {
-      LLVMTypeRef ty = vec(lanes);
-      LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
-      return fp(LLVMBuildCall2(b, LLVMFunctionType(ty, &ty, 1, 0), fn, &a, 1, ""));
-    }
+    if (const char* name = mathIntrinsic(bi)) return fp(intrinsic(name, {a}));
     if (mathName(bi).empty()) ice("codegen: built-in without a math implementation");
     return be::callMath(*this, mathName(bi), a, c, lanes);
   }

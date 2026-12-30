@@ -67,8 +67,7 @@ struct Flow : FlowBody {
   using FlowBody::FlowBody;
   static constexpr uint32_t kWhole = 1200;  // a component that costs more is cut into parts
   std::string name;
-  const char test = std::getenv("VAMSC_DIG_FLOW") ? std::getenv("VAMSC_DIG_FLOW")[0]
-                                                  : 0;  // 3: the slow version alone; 4: everything in parts
+  const char test = testSwitch("VAMSC_DIG_FLOW");  // 3: the slow version alone; 4: everything in parts
   bool split = false;
   std::vector<Part> parts;  // the logic first, in the order of evaluation
   uint32_t numLogic = 0;

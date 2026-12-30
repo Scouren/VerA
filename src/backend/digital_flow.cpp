@@ -244,12 +244,12 @@ void Flow::joinBusy(std::vector<Part>& ps, bool must) {
   }
   const bool one = !must && saved < price;
   std::vector<Part> left;
-  const char* tell = std::getenv("VAMSC_DIG_STATS");
+  const bool tell = testSwitch("VAMSC_DIG_STATS") == '4';
   for (size_t i = 0; i < ps.size(); ++i) {
     Part& p = ps[i];
     const Load& l = loads[i];
     const double apart = one ? HUGE_VAL : costApart(l);
-    if (tell && tell[0] == '4')
+    if (tell)
       std::fprintf(stderr, "  part of %u (%zu processes): cost %.0f, missed %.2f, runs in %.2f%s\n", p.cost,
                    p.procs.size(), l.cost, l.missed, l.share, l.cost <= apart ? ": busy" : "");
     if (l.cost > apart) {
@@ -487,7 +487,7 @@ FlowKernel Flow::make(const std::string& prefix) {
     }
     return f;
   };
-  if (const char* e = std::getenv("VAMSC_DIG_STATS"); e && e[0] == '4') tellLayout();
+  if (testSwitch("VAMSC_DIG_STATS") == '4') tellLayout();
   if (k.plan.wide()) out.wokenAt = more(8 * ((numBeyond() + 63) / 64), 8);
   if (split)
     pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64), dimAt = more(8 * actWords(), 64),

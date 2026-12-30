@@ -1,7 +1,7 @@
 # Handoff: what is left, and how to build and test step by step
 
-State of December 30, 2026. The zip is a git clone with its history. Branches: `main` (all checks passed), `lost` and `event-queue` (work in progress, last commits may say
-WIP). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
+State of December 30, 2026. The zip is a git clone with its history. Branches: `main` (all checks passed) and `event-queue`
+(work in progress: not verified, do not merge it as it is). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
 the top of the checkout to use it).
 
 ## 1. First build on a new machine
@@ -53,26 +53,29 @@ Two references judge a program: `build/vamsc --run`, and the event queue alone (
 Each item says where it starts and when it is done.
 
 ### A. In progress
-1. **Event queue: let it win where it is faster** (`event-queue`, `handoff/event-queue.md`). Today a design whose logic goes through delays is still put on the static schedule, which now costs
-   more than the queue: `tests/bench/events` toggles 120 M instructions against 59 M, gates_unit 148 against 106, gates_mixed 153 against 104, bus_bits 148 against 84. Start: `src/dig/plan*.cpp`.
-   Done when no design there is slower than with `VAMSC_DIG_PLAN=0`.
-2. **Event queue: 200 instructions a toggle** with a wire and a cell instance per gate (940 now; 289 on a shared wire). Ports that only rename bits become part of the net; one path for
-   marks and wakes; native code per element in programs. Also `cycles fifo:16` (+5.5 %) and `start obs-cells:24` (+4.4 %), which the new queue cost.
-3. **Designs lost to Verilator** (`lost`, `handoff/lost.md`): value change dumps, clkdiv (0.73 of its speed), noc:4 (0.44). Then the whole race, `tools/digital_race.py`, on a quiet machine;
-   the table in `docs/performance.md` is of December 25. Done when the table is new and each lost design has its cause written down.
+1. **Event queue, next step: build and verify branch `event-queue`** (39ab4bb8, WIP). It has only been compiled in part and compared on some random designs; its commit message and section 7 of
+   `handoff/event-queue.md` say what is checked, what is not, and what to suspect. Checks: section 2, then `tools/digital_kinds.sh` against a copy of `main`'s build. It puts logic that waits for
+   delays on the queue's own path (`toggles`: 1,212 thousand instructions a step -> 290; a wire and a cell per gate: 940 a toggle -> about half), but makes `gates_unit` 20 % worse: the
+   cause is written down as step 2 there.
+2. **Event queue: 200 instructions a toggle**, and win back `cycles fifo:16` (+5.5 %) and `start obs-cells:24` (+4.4 %), which the new queue cost. Steps 3 to 7 of the same section.
+   Done when no design of `tests/bench/events` is slower than with `VAMSC_DIG_PLAN=0`.
+3. **Designs lost to Verilator** (`handoff/lost.md`; branch `lost` is merged). 42 of 123 designs were raced on December 30, all known losses among them: 9 lost. Ratios, above 1 we win: xr:128 0.47,
+   math_clog2 0.52, clkdiv 0.65, vcd-idle 0.70, vcd-rv32 0.87, noc:4 0.89, vcd-fir 0.90, eccmem 0.90, wallace 0.98. Next: the whole race on a quiet machine (`tools/digital_race.py`; delete its
+   `--dir` first, for Verilator's programs are built for the machine), then what the note says is left.
+4. **`cycles obs-idle:8` +9 %** (31 instructions a cycle) since the last merge of `lost`: find out why.
 
 ### B. Not started
-4. **Build and check on 64-bit ARM** (section 1), if that is where it is to run.
-5. **Threads**: digital programs can use several (`src/dig/cycle.cpp`, `include/vams/dig/workers.h`), and it is opt-in because only two cores were ever there to measure. Measure from 4 cores
+5. **Build and check on 64-bit ARM** (section 1), if that is where it is to run.
+6. **Threads**: digital programs can use several (`src/dig/cycle.cpp`, `include/vams/dig/workers.h`), but only when
+   told: `VAMSC_DIG_THREADS=8 ./program`; batches of device models: `VAMS_THREADS`. Two cores were all there was to measure. Measure from 4 cores
    up, then set the default by the size of the design.
-6. **Compiled Verilog beside a VPI application**: `--vpi` turns the schedule and the kernels off for the whole design. Steps V4 to V7 of `handoff/vpi.md`.
-7. **GPU kernels on a GPU**: their code is checked, none has ever run (`docs/gpu`).
-8. **`$save` and `$restart`** are accepted and warn that they do nothing.
-9. **HICUM/L2**: the weights of its branches (`docs/performance.md`).
+7. **Compiled Verilog beside a VPI application**: `--vpi` turns the schedule and the kernels off for the whole design. Steps V4 to V7 of `handoff/vpi.md`.
+8. **GPU kernels on a GPU**: their code is checked, none has ever run (`docs/gpu`).
+9. **`$save` and `$restart`** are accepted and warn that they do nothing.
+10. **HICUM/L2**: the weights of its branches (`docs/performance.md`).
 
 ### C. Small
 * `--fast-math` changes PSP103 by up to 2e-6 (relative): cause not looked for.
-* `cycles obs-idle:8` takes 9 % more instructions (31 a cycle) since round 15, which made latches and dumps faster.
 * `--run` of analog testbenches takes about 5 % more instructions than its old baseline.
 * Small signal of a circuit of 1,024 transistors takes 79 ms, most of it probably clearing a dense matrix.
 * Batches of re-rolled circuits near the threshold are up to 1.7 times slower than straight-line code.

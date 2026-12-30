@@ -580,7 +580,9 @@ HExprId Analyzer::shiftOrCaseEquality(NodeId n, TK tok, Ctx& c) {
 }
 
 // x ** y, pow(x, y) with constant operands: x < 0 needs an integral y, x = 0 a non-negative y (LRM 4.3.1).
+// Not of a parameter's value: a card can give another one, and an `if` may keep this one away.
 bool Analyzer::powDomainOk(HExprId l, HExprId r, NodeId n, const char* name) {
+  if (usesParam(l) || usesParam(r)) return true;
   auto x = quietConst(l), y = quietConst(r);
   if (!x || !y || !x->isNumeric() || !y->isNumeric()) return true;
   double a = x->asReal(), b = y->asReal();
@@ -598,7 +600,7 @@ bool Analyzer::powDomainOk(HExprId l, HExprId r, NodeId n, const char* name) {
 // A pure mathematical function of constant arguments outside its domain (LRM 4.3).
 bool Analyzer::mathDomainOk(Builtin b, const ScratchVec<uint32_t>& ids, NodeId n) {
   if (b == Builtin::Pow) return ids.size() < 2 || powDomainOk(HExprId(ids[0]), HExprId(ids[1]), n, "pow");
-  if (ids.size() != 1) return true;
+  if (ids.size() != 1 || usesParam(HExprId(ids[0]))) return true;  // (a parameter: as in powDomainOk)
   auto v = quietConst(HExprId(ids[0]));
   if (!v || !v->isNumeric()) return true;
   double x = v->asReal();

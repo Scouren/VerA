@@ -384,7 +384,8 @@ bool Analyzer::sliceCells(NodeId n, uint32_t var, const ScratchVec<NodeId>& idxN
 }
 
 // An element of an array parameter: the element's own expression for constant
-// indices, else a selection among the elements (0 outside the array).
+// indices, else a selection among the elements (0 outside the array): also by a parameter, whose value a card can change
+// and an `if` may keep away, but for where a constant is asked for.
 HExprId Analyzer::paramElement(NodeId n, uint32_t pi, const ScratchVec<NodeId>& idxNodes, Ctx& c) {
   const HParam& p = m_.params[pi];
   if (!rankOk(p.dims.size(), idxNodes.size(), n, p.name, "parameter array")) return errorExpr(n);
@@ -395,7 +396,8 @@ HExprId Analyzer::paramElement(NodeId n, uint32_t pi, const ScratchVec<NodeId>& 
     const HExprId e = arrayIndex(idxNodes[k], "parameter array", p.name, c);
     if (isError(e)) return e;
     idx.push_back(e);
-    const auto v = isConstant(e) ? quietConst(e) : std::nullopt;
+    const bool fixed = isConstant(e) && (c.mode == Ctx::Constant || !usesParam(e));
+    const auto v = fixed ? quietConst(e) : std::nullopt;
     allConst = allConst && v;
     if (!v) continue;
     const int64_t cell = p.dims[k].cell(v->i);

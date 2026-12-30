@@ -1,0 +1,31 @@
+=== guarded_parameter ===
+--- point 0 ---
+  x[a] = 1.000000e0
+  x[b] = 0.000000e0
+n =           0: last = 0, root = 0, phi = 0.5
+  res[a] = 5.000000e-1
+    d res[a]/d x[a] = 5.000000e-1
+    d res[a]/d x[b] = -5.000000e-1
+  res[b] = -5.000000e-1
+    d res[b]/d x[a] = -5.000000e-1
+    d res[b]/d x[b] = 5.000000e-1
+--- point 1 ---
+  x[a] = 1.000000e0
+  x[b] = 0.000000e0
+n =           1: last = 1, root = 0, phi = 0.5
+  res[a] = 1.500000e0
+    d res[a]/d x[a] = 1.500000e0
+    d res[a]/d x[b] = -1.500000e0
+  res[b] = -1.500000e0
+    d res[b]/d x[a] = -1.500000e0
+    d res[b]/d x[b] = 1.500000e0
+--- point 2 ---
+  x[a] = 1.000000e0
+  x[b] = 0.000000e0
+n =           4: last = 4, root = 3.4641, phi = 0.5
+  res[a] = 7.964102e0
+    d res[a]/d x[a] = 7.964102e0
+    d res[a]/d x[b] = -7.964102e0
+  res[b] = -7.964102e0
+    d res[b]/d x[a] = -7.964102e0
+    d res[b]/d x[b] = 7.964102e0

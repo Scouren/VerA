@@ -109,8 +109,18 @@ struct Flow : FlowBody {
     bool net = false, outside = false;                 // outside: hangs on inputs
     uint32_t last = 0;                                 // where the state keeps what it was
     std::vector<std::pair<uint32_t, uint8_t>> senses;  // (group, edge)
+    uint32_t window = kNone32;                         // of `windows`
   };
   std::vector<Clock> clocks;
+  // Clocks whose values lie side by side in the state, a byte each, and in the same order their unknown bits and what
+  // they were: one comparison of vectors looks at all of them.
+  struct ClockWindow {
+    uint32_t at = 0, plane = 0, last = 0, bytes = 0;
+    bool net = false;
+  };
+  std::vector<ClockWindow> windows;
+  void seatClocks(uint32_t lasts, const std::function<uint32_t(uint64_t)>& room);
+  LLVMValueRef lookAtWindow(uint32_t window);
   uint32_t influences = 0;  // the groups after which a clock can have changed
   // What the clock `o` hangs on, over the nets, by the bits that are read of each: `fn(object)`.
   template <class Fn>
@@ -337,6 +347,7 @@ struct Flow : FlowBody {
   // Which groups the design's own clocks wake: what they are against what they were. `which`: 1 the
   // registers, 2 the logic, 3 both.
   // Of a design with latches or loops: first all the shared logic, which is right from then on.
+  void lookAtClock(const Clock& clock, Body& mine, LLVMValueRef mask);
   LLVMValueRef edgesFunction(LLVMValueRef wake, LLVMValueRef logic);
   // The inputs that are not what they were mark who reads them; and the start.
   LLVMValueRef wakeFunction(LLVMValueRef undo);

@@ -10,12 +10,55 @@ using namespace vams;
 using namespace vams::dig;
 
 namespace {
-const char* const kOperators[] = {
-    "a & b", "a | b", "a ^ b", "a ~^ b", "~a", "-a", "a + b", "a - b", "a * b", "a / b", "&a", "|a", "^a", "~&a", "~|a",
-    "~^a", "!a", "a && b", "a || c", "a < b", "a <= b", "a > b", "a >= b", "a == b", "a != b", "a === b", "a !== b",
-    "c ? a : b", "s < t", "s >= t", "s >>> c", "a >>> c", "a << c", "a >> c", "{a, c}", "{c, b}", "{3{c}}", "s", "c",
-    "$signed(c) + s", "wide[70:62]", "wide[99]", "wide[63:0]", "a[0]", "m[2]", "m[c]", "a[c]", "~&{a, c} | ^wide",
-    "(a ^ b) & (c ? ~a : s)"};
+const char* const kOperators[] = {"a & b",
+                                  "a | b",
+                                  "a ^ b",
+                                  "a ~^ b",
+                                  "~a",
+                                  "-a",
+                                  "a + b",
+                                  "a - b",
+                                  "a * b",
+                                  "a / b",
+                                  "&a",
+                                  "|a",
+                                  "^a",
+                                  "~&a",
+                                  "~|a",
+                                  "~^a",
+                                  "!a",
+                                  "a && b",
+                                  "a || c",
+                                  "a < b",
+                                  "a <= b",
+                                  "a > b",
+                                  "a >= b",
+                                  "a == b",
+                                  "a != b",
+                                  "a === b",
+                                  "a !== b",
+                                  "c ? a : b",
+                                  "s < t",
+                                  "s >= t",
+                                  "s >>> c",
+                                  "a >>> c",
+                                  "a << c",
+                                  "a >> c",
+                                  "{a, c}",
+                                  "{c, b}",
+                                  "{3{c}}",
+                                  "s",
+                                  "c",
+                                  "$signed(c) + s",
+                                  "wide[70:62]",
+                                  "wide[99]",
+                                  "wide[63:0]",
+                                  "a[0]",
+                                  "m[2]",
+                                  "m[c]",
+                                  "a[c]",
+                                  "~&{a, c} | ^wide",
+                                  "(a ^ b) & (c ? ~a : s)"};
 
 LogicVec anything(std::mt19937_64& random, uint32_t width) {
   LogicVec v(width);
@@ -52,12 +95,12 @@ TEST(flat_expressions_have_the_value_of_the_tree) {
     for (int round = 0; round < 300; ++round) {
       for (LogicVec& v : sim.vals) v = anything(random, v.width());
       for (const Element& e : sim.netlist.elements) {
-        if (e.form != Element::Flat) continue;
+        const uint32_t operations = sim.flat.of(sim, sim.assigns[e.id].expr);
+        if (operations == kNone32) continue;
         ++flat;
-        const Planes got = sim.evalFlat(e.ops);
+        const Planes got = sim.evalFlat(operations);
         const LogicVec want = sim.evalVec(sim.assigns[e.id].expr);
-        if (got.a != want.a()[0] || got.b != want.b()[0])
-          std::printf("width %u: %s\n", width, kOperators[e.id]);
+        if (got.a != want.a()[0] || got.b != want.b()[0]) std::printf("width %u: %s\n", width, kOperators[e.id]);
         CHECK(got.a == want.a()[0] && got.b == want.b()[0]);
       }
     }

@@ -10,7 +10,7 @@ struct Event {
   enum Kind : uint8_t {
     Resume,       // a = thread; x = its generation
     Evaluate,     // elements [a, a + b) of the netlist, one after the other (dig/netlist.h)
-    Drive,        // a = element, x = generation: its last value reaches the net
+    Drive,        // elements [a, a + b), x = generation: their last values reach the nets
     DriveAssign,  // a = continuous assignment, x = generation: likewise, of one that is evaluated the general way
     DriveGate,    // a = gate, x = generation: likewise
     DrivePath,    // a = continuous assignment behind module paths; x = generation; y: value and changed bits (PathMove)

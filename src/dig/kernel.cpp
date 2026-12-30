@@ -1593,7 +1593,12 @@ struct SlotClient {
     if (s.finished) s.sched.stop();
   }
   void execute(const Event& ev) {
-    s.execute(ev);
+    if (ev.kind == Event::Evaluate && !s.cycle.stale)
+      s.evaluate(ev.a, ev.b);
+    else if (ev.kind == Event::Drive && !s.cycle.stale)
+      s.driveArrived(ev);
+    else
+      s.execute(ev);
     if (s.finished) s.sched.stop();
   }
   bool readWrite() {

@@ -37,29 +37,29 @@ struct Element {
   enum Form : uint8_t {
     General,   // Kernel::evalAssign or evalGate: strengths, module paths, wide or real values, delays that vary
     Direct,    // `op` of x and y, as most gates and port connections are; Load: x alone
-    Flat,      // `ops`
+    Flat,      // operations of Kernel::flat
     Compiled,  // `fn`, of a program
   };
   vd_narrow_fn fn = nullptr;
-  uint32_t ops = kNone32;
   uint32_t id = 0;            // the assignment or gate
   uint32_t driver = kNone32;  // the only one it has, else none
-  Operand x, y;
-  uint8_t width = 1;  // of the value
+  Operand x, y;               // Flat: x.cell is its first operation
+  uint8_t width = 1;          // of the value
   Form form = General;
   FlatOp::Kind op = FlatOp::Load;
-  bool invert = false;  // Direct: ... of that, inverted
+  bool invert : 1 = false;  // Direct: ... of that, inverted
   bool gate : 1 = false;
   bool delayed : 1 = false;
   bool vector : 1 = false;  // a delay goes by the vector as a whole (6.1.3)
   // By what the value becomes: 0, 1 (or a vector), z, x. In ticks.
   std::array<uint32_t, 4> delay = {};
 };
+static_assert(sizeof(Element) == 64);
 
 // The value on its way, or the last that arrived.
 struct Pending {
   Planes value = {};
-  uint64_t generation = 0;  // an event of another one has been overtaken (inertial delay)
+  uint64_t generation = 0;  // of the event that brings it: any other has been overtaken (inertial delay)
   bool any = false;         // there has been one
 };
 
@@ -121,6 +121,7 @@ struct Netlist {
   bool exact = true;  // evaluate only what reads a changed bit (not with a VPI application, nor driver access)
   std::vector<Element> elements;
   std::vector<Pending> pending;  // per element
+  uint64_t generation = 0;       // the last one given
   Bits woken, stale;             // per element: it has a turn in the queue; it reads what has changed
   std::vector<uint32_t> ofAssign, ofGate;
   std::vector<FanOut> fans;  // per object

@@ -30,26 +30,33 @@ uint64_t exchangeBits(uint64_t* words, uint32_t lo, uint32_t width, uint64_t val
 // The way of a value from element to element, as one piece of code for the compiler: a design with delays is little else.
 struct ElementRun {
   Kernel& k;
-  Netlist& n = k.netlist;
+
+  // Elements [first, first + count) follow those of the last event there, if it is of the same kind: it is for them, too.
+  static Event& append(EventQueue<Event>::List& to, Event::Kind kind, uint32_t first, uint32_t count) {
+    if (Event* last = to.last(); last && last->kind == kind && last->a + last->b == first) {
+      last->b += count;
+      return *last;
+    }
+    to.push({.kind = kind, .a = first, .b = count});
+    return *to.last();
+  }
 
   // ---- waking ----
   // Elements [first, first + count) get a turn each, unless they have one: all of them behind what waits now.
   void wake(uint32_t first, uint32_t count, bool stale) {
     if (count != 1) return wakeRange(first, count, stale);
+    Netlist& n = k.netlist;
     const uint64_t bit = uint64_t(1) << first % 64;
     uint64_t& woken = n.woken.words[first / 64];
     if (stale) n.stale.words[first / 64] |= bit;
     if (woken & bit) return;
     woken |= bit;
-    k.schedule(k.now, {.kind = Event::Evaluate, .a = first, .b = 1});
+    append(k.eventsAt(k.now), Event::Evaluate, first, 1);
   }
 
   void wakeRange(uint32_t first, uint32_t count, bool stale) {
-    uint32_t from = first, length = 0;  // those that get a turn, not in the queue yet
-    auto flush = [&] {
-      if (length) k.schedule(k.now, {.kind = Event::Evaluate, .a = from, .b = length});
-      length = 0;
-    };
+    Netlist& n = k.netlist;
+    EventQueue<Event>::List& events = k.eventsAt(k.now);
     const uint32_t end = first + count;
     for (uint32_t at = first; at < end;) {
       const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
@@ -60,17 +67,16 @@ struct ElementRun {
       while (fresh) {
         const uint32_t bit = static_cast<uint32_t>(std::countr_zero(fresh));
         const uint32_t run = static_cast<uint32_t>(std::countr_one(fresh >> bit));
-        if (!length || from + length != w * 64 + bit) flush(), from = w * 64 + bit;
-        length += run;
+        append(events, Event::Evaluate, w * 64 + bit, run);
         fresh &= ~(lowBits(run) << bit);
       }
       at = stop;
     }
-    flush();
   }
 
   // Marks the elements that read bits which have changed.
   void markStale(uint32_t obj, const FanOut& f, const Change& c) {
+    Netlist& n = k.netlist;
     auto markRow = [&](uint32_t row) {
       for (uint32_t i = n.readers.start[row], end = n.readers.start[row + 1]; i < end; ++i)
         n.stale.set(n.readers.list[i]);
@@ -92,7 +98,7 @@ struct ElementRun {
     const bool exact = f.row != kNone32 && c.elem != kNone32 && c.mask;
     if (exact) markStale(obj, f, c);
     for (uint32_t i = f.first; i < f.first + f.count; ++i) {
-      const Call call = n.calls[i];
+      const Call call = k.netlist.calls[i];
       if (call.kind == Call::Wake)
         wake(call.first, call.count, !exact);
       else
@@ -111,6 +117,7 @@ struct ElementRun {
   // The turn of elements [first, first + count), one after the other: what one of them sets off finds those behind it
   // still waiting, and those before it not.
   void evaluate(uint32_t first, uint32_t count) {
+    Netlist& n = k.netlist;
     if (count == 1) {
       const uint64_t bit = uint64_t(1) << first % 64, due = n.stale.words[first / 64] & bit;
       n.woken.words[first / 64] &= ~bit;
@@ -165,21 +172,23 @@ struct ElementRun {
   }
 
   void evaluate(uint32_t number) {
-    const Element& e = n.elements[number];
+    const Element& e = k.netlist.elements[number];
     if (e.form == Element::General) return e.gate ? k.evalGate(e.id) : k.evalAssign(e.id);
     const Planes v = k.hot.lazy                  ? asked(e)
                      : e.form == Element::Direct ? direct(e)
-                     : e.form == Element::Flat   ? k.evalFlat(e.ops)
+                     : e.form == Element::Flat   ? k.evalFlat(e.x.cell)
                                                  : compiled(e);
     if (!e.delayed) return drive(e, v);
-    Pending& p = n.pending[number];
+    Pending& p = k.netlist.pending[number];
     if (p.any && p.value == v) return;  // on its way, or there
     // Which delay (6.1.3): of a vector, to 0 from anything else is a fall, all z a turn-off, the rest a rise.
     uint64_t to = (v.a & 1) | (v.b & 1) << 1;
     if (e.vector) to = !v.a && v.b == lowBits(e.width) ? 2 : (v.a | v.b) ? 1 : 0;
     p.value = v;
     p.any = true;
-    k.schedule(k.now + e.delay[to], {.kind = Event::Drive, .a = number, .x = ++p.generation});
+    Event& arrival = append(k.eventsAt(k.now + e.delay[to]), Event::Drive, number, 1);
+    if (arrival.b == 1) arrival.x = ++k.netlist.generation;
+    p.generation = arrival.x;
   }
 
   // ---- driving ----
@@ -202,7 +211,7 @@ struct ElementRun {
 
   // Driver `d`, of at most 64 bits, gives its net a value.
   void drive(uint32_t d, const Planes& v) {
-    Output& out = n.outputs[d];
+    Output& out = k.netlist.outputs[d];
     if (out.mode == Output::Alone) return write(out, v);
     if (out.mode == Output::Shared) {
       if (out.value == v) return;
@@ -221,8 +230,8 @@ struct ElementRun {
     const uint64_t mask = lowBits(out.width);
     uint64_t one = out.value.a & ~out.value.b, zero = ~out.value.a & ~out.value.b & mask, x = out.value.a & out.value.b;
     for (uint32_t i = out.firstOther; i < out.firstOther + out.others; ++i) {
-      const Overlap& o = n.overlaps[i];
-      const Output& other = n.outputs[o.driver];
+      const Overlap& o = k.netlist.overlaps[i];
+      const Output& other = k.netlist.outputs[o.driver];
       const uint64_t a = other.value.a, b = other.value.b;
       one |= shiftedBy(a & ~b, o.shift);
       zero |= shiftedBy(~a & ~b & lowBits(other.width), o.shift);
@@ -251,7 +260,7 @@ struct ElementRun {
       if (!diff) return;
     }
     const Change change{out.elem, out.lo, diff, true};
-    const FanOut& f = n.fans[out.net];
+    const FanOut& f = k.netlist.fans[out.net];
     if (f.planned || f.waited) return k.changed(out.net, change);
     k.cycle.fresh = 0;
     wakeReaders(out.net, f, change);
@@ -270,16 +279,18 @@ void Kernel::evaluate(uint32_t first, uint32_t count) {
   ElementRun{*this}.evaluate(first, count);
 }
 
-// The delayed value of an element arrives, unless another one has overtaken it.
+// The delayed values of elements arrive, but for those that others have overtaken.
 void Kernel::driveArrived(const Event& ev) {
-  const Element& e = netlist.elements[ev.a];
-  if (e.form != Element::General) {
-    const Pending& p = netlist.pending[ev.a];
-    if (p.generation == ev.x) ElementRun{*this}.drive(e, p.value);
-  } else if (e.gate) {  // (an annotation has made it so in the meantime)
-    if (gates[e.id].generation == ev.x) driveGate(e.id, gates[e.id].state);
-  } else {
-    if (assigns[e.id].generation == ev.x) driveAssign(e.id, assigns[e.id].last);
+  for (uint32_t i = ev.a; i < ev.a + ev.b && !finished; ++i) {
+    const Element& e = netlist.elements[i];
+    if (e.form != Element::General) {
+      const Pending& p = netlist.pending[i];
+      if (p.generation == ev.x) ElementRun{*this}.drive(e, p.value);
+    } else if (e.gate) {  // (an annotation has made it so in the meantime)
+      if (gates[e.id].generation == ev.x) driveGate(e.id, gates[e.id].state);
+    } else {
+      if (assigns[e.id].generation == ev.x) driveAssign(e.id, assigns[e.id].last);
+    }
   }
 }
 

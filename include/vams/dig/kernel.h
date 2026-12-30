@@ -1152,6 +1152,14 @@ struct Kernel : elab::ExprEval {
       flushDirect();
     sched.schedule(time, ev, region);
   }
+  // The active events of a time, to look at the last one before another goes there.
+  EventQueue<Event>::List& eventsAt(uint64_t time) {
+    if (quiet_) [[unlikely]]
+      endQuiet();
+    if (!direct_.empty()) [[unlikely]]
+      flushDirect();
+    return sched.list(time);
+  }
   // The values of events that are wider than 64 bits; a place is used again with its memory.
   struct WideValues {
     std::deque<LogicVec> values;  // (a deque: a value that is being written stays where it is)

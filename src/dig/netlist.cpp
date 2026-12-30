@@ -189,8 +189,7 @@ struct NetlistMaker {
   }
   void gateForm(Element& e, const Gate& g) {
     if (!constantDelays(e, g.delay, g.delays, g.scope)) return;
-    e.ops = k.flat.compileGate(k, e.id);
-    if (e.ops != kNone32) flatForm(e);
+    flatForm(e, k.flat.compileGate(k, e.id));
   }
   void assignForm(Element& e, const ContAssign& a) {
     const uint32_t width = k.lvals[a.lval].width;
@@ -200,15 +199,18 @@ struct NetlistMaker {
     if (!constantDelays(e, a.delay, a.delays, a.scope)) return;
     e.width = static_cast<uint8_t>(width);
     e.vector = width > 1;
-    e.ops = k.flat.compile(k, a.expr);
-    if (e.ops != kNone32) {
-      flatForm(e);
-    } else if (k.program && a.expr < k.program->numExprs && k.program->exprs[a.expr]) {
+    if (flatForm(e, k.flat.of(k, a.expr))) return;
+    if (k.program && a.expr < k.program->numExprs && k.program->exprs[a.expr]) {
       e.form = Element::Compiled;
       e.fn = k.program->exprs[a.expr];
     }
   }
-  void flatForm(Element& e) { e.form = k.flat.direct(e.ops, e) ? Element::Direct : Element::Flat; }
+  bool flatForm(Element& e, uint32_t operations) {
+    if (operations == kNone32) return false;
+    e.form = k.flat.direct(operations, e) ? Element::Direct : Element::Flat;
+    if (e.form == Element::Flat) e.x.cell = operations;
+    return true;
+  }
   // 6.1.3, 7.14: a delay by what the value becomes; false: it is not known before.
   bool constantDelays(Element& e, const uint32_t (&delay)[3], uint8_t count, uint32_t scope) {
     if (!count) return true;

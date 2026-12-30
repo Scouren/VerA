@@ -188,7 +188,7 @@ Waiter& Kernel::addWaiter(uint32_t tid, uint32_t expr, uint8_t edge) {
   w.serial = ++waiterSerial;
   w.isReal = false;
   w.fn = nullptr;
-  w.place = nullptr;
+  w.place = {};
   if (!(w.frames.empty() && th.frames.empty())) w.frames = th.frames;
   th.waiters.push_back(wid);
   return w;
@@ -207,7 +207,7 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
     if (w.edge == 4) {
       // (whatever changes)
     } else if (place && place[i].width && !hot.lazy) {
-      w.place = place + i;
+      w.place = place[i];
       const Planes v = valueAt(place[i].bits, place[i].width);
       w.last = LogicVec(place[i].width, v.a, v.b);
     } else if (exprs[expr].isReal()) {
@@ -250,10 +250,10 @@ void Kernel::checkWaiter(uint32_t wid) {
       if (w.frames[i]->routine == notifyRoutine) mine = w.frames[i].get();
     if (mine != notifyFrame) return;
   }
-  if ((w.place || (w.fn && w.last.width())) && !hot.lazy) {  // at most 64 bits, and no event of an array
+  if ((w.place.width || (w.fn && w.last.width())) && !hot.lazy) {  // at most 64 bits, and no event of an array
     Planes v;
-    if (w.place) {
-      v = valueAt(w.place->bits, w.place->width);
+    if (w.place.width) {
+      v = valueAt(w.place.bits, w.place.width);
     } else {
       uint64_t planes[2];
       hot.xid = w.expr;

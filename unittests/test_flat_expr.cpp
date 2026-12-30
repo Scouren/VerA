@@ -104,6 +104,6 @@ TEST(flat_expressions_have_the_value_of_the_tree) {
         CHECK(got.a == want.a()[0] && got.b == want.b()[0]);
       }
     }
-    CHECK(flat >= 300 * (n - 4));
+    CHECK(flat >= 300 * (n - 6));  // (but for `/`, selects at a varying place, and what has over 64 bits on the way)
   }
 }

@@ -410,7 +410,7 @@ struct alignas(64) Waiter {
   bool live = false;
   bool isReal = false;
   void (*fn)(vd_hot*, uint64_t*) = nullptr;  // the program's function for expr (at most 64 bits), or null
-  const struct WaitPlace* place = nullptr;   // or where its bits lie
+  WaitPlace place;                           // or where its bits lie
   LogicVec last;
   LogicVec lastIndex;  // @(arr[i]) of a named event array: the element waited on (9.7.3)
   double lastReal = 0.0;

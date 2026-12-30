@@ -17,6 +17,8 @@
 // (library vamsdig, which may include only vams/dig, vams/elab/{design,eval,systf}.h,
 // vams/sim and vams/base headers: CMakeLists.txt checks it).
 #pragma once
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -258,6 +260,7 @@ struct Gate {
   std::vector<Bit> lastInputs;  // a UDP: the input values it last saw (edge detection)
   bool hasLast = false;
   Symbol name;
+  std::vector<WaitPlace> inputPlaces;  // of `inputs` (Kernel::placeOf), or empty
 };
 
 struct Terminal {  // one bit of a net
@@ -1250,6 +1253,10 @@ struct Kernel : elab::ExprEval {
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);
+  Bit inputOf(Gate& g, size_t i) {
+    if (g.inputPlaces.empty()) g.inputPlaces.resize(g.inputs.size());
+    return evalPlaced(g.inputs[i], g.inputPlaces[i]).bit(0);
+  }
   const uint8_t* netBitStrength(uint32_t expr,
                                 int64_t bit = 0);  // null: not a net's bit, or all its drivers are strong
   bool passStrength(uint32_t expr, const LogicVec& v, int64_t lo, Driver& dr);
@@ -1259,6 +1266,12 @@ struct Kernel : elab::ExprEval {
   static constexpr double kOneTick =
       5e-324;  // as a delay: one simulation time unit, whatever the module's (`delay_mode_unit)
   uint64_t delayTicks(double amount, uint32_t scope) const;
+  mutable std::array<double, 32> tenTo_{};  // the powers of ten that delayTicks has asked for: 0 for one that it has not
+  double tenTo(int exponent) const {
+    if (exponent < 0 || exponent >= static_cast<int>(tenTo_.size())) return std::pow(10.0, exponent);
+    double& p = tenTo_[static_cast<size_t>(exponent)];
+    return p != 0.0 ? p : p = std::pow(10.0, exponent);
+  }
   uint64_t delayOf(uint32_t expr, uint32_t scope);
   uint64_t vecDelayTicks(LogicVec v, bool isSigned, uint32_t scope);  // a vector delay value in ticks (9.7.1)
   void delayThread(Thread& th, uint32_t tid, uint64_t ticks, uint32_t nextPc);

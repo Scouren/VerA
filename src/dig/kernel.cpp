@@ -48,8 +48,8 @@ uint64_t Kernel::delayTicks(double amount, uint32_t scope) const {
   if (!(amount > 0.0)) return 0;
   if (amount == kOneTick) return 1;
   const Scope& s = scopes[scope];
-  double inPrec = std::round(amount * std::pow(10.0, s.timeUnit - s.timePrec));  // in units of the module's precision
-  double ticks = inPrec * std::pow(10.0, s.timePrec - precision);
+  double inPrec = std::round(amount * tenTo(s.timeUnit - s.timePrec));  // in units of the module's precision
+  double ticks = inPrec * tenTo(s.timePrec - precision);
   if (ticks >= 18446744073709551615.0) return UINT64_MAX / 2;
   return static_cast<uint64_t>(std::llround(ticks));
 }
@@ -1248,7 +1248,7 @@ void Kernel::udpInputs(Gate& g) {
     return b == Bit::Z ? Bit::X : b;
   };
   for (size_t i = 0; i < g.inputs.size(); ++i) {
-    Bit was = g.lastInputs[i], is = evalVec(g.inputs[i]).bit(0);
+    Bit was = g.lastInputs[i], is = inputOf(g, i);
     g.lastInputs[i] = is;
     if (norm(was) != norm(is))
       g.udpState = udps[g.udp].table.evalSeq(g.lastInputs, g.udpState, static_cast<int>(i), was);
@@ -1265,14 +1265,14 @@ Bit Kernel::gateValue(Gate& g) {
       udpInputs(g);
     } else {
       std::vector<Bit> cur(g.inputs.size());
-      for (size_t i = 0; i < g.inputs.size(); ++i) cur[i] = evalVec(g.inputs[i]).bit(0);
+      for (size_t i = 0; i < g.inputs.size(); ++i) cur[i] = inputOf(g, i);
       g.udpState = t.evalComb(cur);
       g.lastInputs = std::move(cur);
     }
     return g.udpState;
   }
   auto in = [&](size_t i) {
-    Bit b = evalVec(g.inputs[i]).bit(0);
+    Bit b = inputOf(g, i);
     return b == Bit::Z ? Bit::X : b;
   };
   switch (g.kind) {
@@ -1315,14 +1315,14 @@ Bit Kernel::gateValue(Gate& g) {
     case GateKind::Rnmos:
     case GateKind::Pmos:
     case GateKind::Rpmos: {
-      Bit data = evalVec(g.inputs[0]).bit(0), ctl = in(1);
+      Bit data = inputOf(g, 0), ctl = in(1);
       bool activeHigh = g.kind == GateKind::Nmos || g.kind == GateKind::Rnmos;
       if (ctl == Bit::X) return data == Bit::Z ? Bit::Z : Bit::X;
       return ((ctl == Bit::One) == activeHigh) ? data : Bit::Z;
     }
     case GateKind::Cmos:
     case GateKind::Rcmos: {
-      Bit data = evalVec(g.inputs[0]).bit(0), n = in(1), p = in(2);
+      Bit data = inputOf(g, 0), n = in(1), p = in(2);
       if (n == Bit::One || p == Bit::Zero) return data;
       if (n == Bit::Zero && p == Bit::One) return Bit::Z;
       return data == Bit::Z ? Bit::Z : Bit::X;
@@ -1426,7 +1426,7 @@ void Kernel::evalGate(uint32_t id) {
     // 7.10.2 (Table 7-?): an unknown control with a known data value drives L or H, a range
     // from the gate's strength down to high impedance on one side only.
     g.outStrength = 0xFF;
-    Bit data = evalVec(g.inputs[0]).bit(0), ctl = evalVec(g.inputs[1]).bit(0);
+    Bit data = inputOf(g, 0), ctl = inputOf(g, 1);
     if (g.kind == GateKind::Notif0 || g.kind == GateKind::Notif1) data = lv::invert(data);
     if (v == Bit::X && (ctl == Bit::X || ctl == Bit::Z) && (data == Bit::Zero || data == Bit::One))
       g.outStrength = sim::packRange(data == Bit::One ? sim::SRange{0, static_cast<int8_t>(g.str1)}

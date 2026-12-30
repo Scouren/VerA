@@ -106,7 +106,8 @@ sees to the end of its time steps itself (`Kernel::dumpsInPassing`), also from w
 lines: `dumpLines` of `src/simd`.
 
 What still runs by events: strengths, tristate nets with pulls or switches, latches that are arrays, bodies of more than 100,000
-instructions, and designs with delays that do not fit the next section.
+instructions, clocked primitives without a delay whose output wakes something beside a `<=` or is there for a `#0` (`udp_plan.cpp`), and designs with
+delays that do not fit the next section.
 
 ### Delays of the design
 

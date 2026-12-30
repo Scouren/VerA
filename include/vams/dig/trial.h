@@ -21,9 +21,12 @@ struct TrialRun {
   };
   std::map<std::array<uint32_t, 3>, Statement> statements;  // by scope, node, operation
 
+  // The plan of the program may have made variables that of the run did not: nothing is known about those.
+  bool knows(uint32_t object) const { return (size_t(object) + 1) * words <= moved.size(); }
   // The steps in which `object` had an edge: 0 any change, 1 posedge, 2 negedge.
   std::vector<uint64_t> edges(uint32_t object, uint8_t edge) const {
     std::vector<uint64_t> r(words);
+    if (!knows(object)) return r;
     for (uint32_t i = 0; i < words; ++i) {
       const uint64_t m = moved[size_t(object) * words + i], h = high[size_t(object) * words + i];
       r[i] = edge == 0 ? m : edge == 1 ? m & h : m & ~h;
@@ -31,6 +34,7 @@ struct TrialRun {
     return r;
   }
   void add(std::vector<uint64_t>& to, uint32_t object) const {
+    if (!knows(object)) return;
     for (uint32_t i = 0; i < words; ++i) to[i] |= moved[size_t(object) * words + i];
   }
   // Of the intervals between the steps in `edges`: how many, and in how many of them something of `moves` happened.

@@ -25,9 +25,6 @@ uint64_t load64(const uint8_t* p) {
   std::memcpy(&v, p, 8);
   return v;
 }
-uint64_t lowBits(uint32_t n) {
-  return n >= 64 ? ~uint64_t(0) : (uint64_t(1) << n) - 1;
-}
 
 }  // namespace
 

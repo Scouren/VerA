@@ -143,6 +143,7 @@ struct Netlist {
   std::vector<Element> elements;
   std::vector<Pending> pending;  // per element
   uint64_t generation = 0;       // the last one given
+  uint64_t evaluated = 0;        // in this time step: more than Kernel::eventBudget are a loop without time
   Bits woken, stale;             // per element: it has a turn in the queue; it reads what has changed
   std::vector<uint32_t> ofAssign, ofGate;
   // An assignment of the sweep (dig/plan.h) becomes an element when it has been evaluated kOften times: most are so

@@ -90,11 +90,11 @@ bool Kernel::assignToArg(uint32_t expr, const Value& v) {
       std::string s;
       for (char c : lv::toChars(v.isReal ? lv::fromReal(v.r, 64) : v.v))
         if (c != '\0') s += c;
-      writeBits(rep(objId), elem, 0, LogicVec(32, stringId(s)), true);
+      writeBits(rep(objId), elem, 0, LogicVec(32, stringId(s)));
       return;
     }
     LogicVec bits = v.isReal ? lv::fromReal(v.r, width) : lv::resize(v.v, width, false);
-    writeBits(rep(objId), elem, lo, bits, true);
+    writeBits(rep(objId), elem, lo, bits);
   };
   switch (e.op) {
     case EOp::Read: store(e.a, 0, 0, objects[rep(e.a)].width); return true;

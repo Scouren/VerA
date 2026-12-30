@@ -184,9 +184,9 @@ void Kernel::assign(uint32_t lval, const Value& v) {
     if (r.isReal)
       writeReal(r.obj, r.elem, v.isReal ? v.r : lv::toReal(v.v, true));
     else if (!v.isReal && v.v.width() == r.width)
-      writeBits(r.obj, r.elem, r.lo, v.v, true);
+      writeBits(r.obj, r.elem, r.lo, v.v);
     else
-      writeBits(r.obj, r.elem, r.lo, v.isReal ? lv::fromReal(v.r, r.width) : lv::resize(v.v, r.width, false), true);
+      writeBits(r.obj, r.elem, r.lo, v.isReal ? lv::fromReal(v.r, r.width) : lv::resize(v.v, r.width, false));
     return;
   }
   // A concatenation: the rightmost target takes the least significant bits (9.2).
@@ -196,36 +196,52 @@ void Kernel::assign(uint32_t lval, const Value& v) {
   int64_t pos = 0;
   for (size_t i = parts.size(); i-- > 0;) {
     const ResolvedLval& r = parts[i];
-    if (r.valid && !r.isReal) writeBits(r.obj, r.elem, r.lo, lv::select(whole, pos, r.width), true);
+    if (r.valid && !r.isReal) writeBits(r.obj, r.elem, r.lo, lv::select(whole, pos, r.width));
     pos += r.width;
   }
 }
 
-void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool) {
-  const Object& o = objects[obj];
-  // A variable held by assign or force ignores procedural writes (9.3).
+// Does a write of a variable or net have an effect? One held by assign or force ignores procedural writes (9.3).
+bool Kernel::takesWrite(uint32_t obj, uint32_t elem) {
   if (overrideWriting) [[unlikely]]
     overrideWriting = false;
-  else if (!objOverrides.empty() && o.kind != ObjKind::Net && variableHeld(obj, elem))
-    return;
+  else if (!objOverrides.empty() && objects[obj].kind != ObjKind::Net && variableHeld(obj, elem))
+    return false;
   if (!accessVarWatch.empty()) [[unlikely]]  // Verilog-AMS 9.22.5: an assignment is a driver update, a new value or not
     if (auto it = accessVarWatch.find(obj); it != accessVarWatch.end()) bumpDriverUpdates(it->second);
+  return true;
+}
+
+void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v) {
+  if (v.isInline()) return writeNarrow(obj, elem, lo, v.width(), {v.inlineA(), v.inlineB()});
+  if (!takesWrite(obj, elem)) return;
   LogicVec& cur = objVal(obj, elem);
-  uint64_t diff = 0;  // of a wide variable: any bit
-  if (lo == 0 && v.width() == cur.width()) {
-    if (cur == v) return;
-    if (hot.lazy || cycle.dry) keepForLogic(obj, elem);
-    if (cur.isInline()) diff = (cur.a()[0] ^ v.a()[0]) | (cur.b()[0] ^ v.b()[0]);
-    cur = v;
-  } else {
-    LogicVec next = cur;
-    lv::assignPart(next, lo, v);
-    if (next == cur) return;
-    if (hot.lazy || cycle.dry) keepForLogic(obj, elem);
-    if (cur.isInline()) diff = (cur.a()[0] ^ next.a()[0]) | (cur.b()[0] ^ next.b()[0]);
-    cur = std::move(next);
+  LogicVec next = cur;
+  lv::assignPart(next, lo, v);
+  if (next == cur) return;
+  if (hot.lazy || cycle.dry) keepForLogic(obj, elem);
+  cur = std::move(next);
+  changedIn(obj, {elem});
+}
+
+// ... of at most 64 bits; those outside the variable are lost (5.2.1).
+void Kernel::writeNarrow(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, Planes v) {
+  if (!takesWrite(obj, elem)) return;
+  LogicVec& cur = objVal(obj, elem);
+  if (lo < 0) {
+    if (lo + width <= 0) return;
+    v = {v.a >> -lo, v.b >> -lo};
+    width += lo, lo = 0;
   }
-  changedIn(obj, {elem, 0, diff});
+  if (lo >= cur.width()) return;
+  width = std::min<int64_t>(width, cur.width() - lo);
+  const uint64_t mask = lowBits(width);
+  const uint64_t a = bitsAt(cur.a(), lo, width) ^ (v.a & mask), b = bitsAt(cur.b(), lo, width) ^ (v.b & mask);
+  if (!(a | b)) return;
+  if (hot.lazy || cycle.dry) keepForLogic(obj, elem);
+  flipBits(cur.a(), lo, width, a);
+  flipBits(cur.b(), lo, width, b);
+  changedIn(obj, {elem, static_cast<uint32_t>(lo), a | b});
 }
 
 void Kernel::writeReal(uint32_t obj, uint32_t elem, double r) {

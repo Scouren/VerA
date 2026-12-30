@@ -108,8 +108,8 @@ LogicVec Kernel::writtenValue(const Event& ev) const {
 }
 
 void Kernel::nbaWrite(const Event& ev) {
-  if (ev.width) return writeBits(ev.a, ev.b, ev.lo, LogicVec(ev.width, ev.x, ev.y), true);
-  writeBits(ev.a, ev.b, ev.lo, wideValues.values[ev.x], true);
+  if (ev.width) return writeNarrow(ev.a, ev.b, ev.lo, ev.width, {ev.x, ev.y});
+  writeBits(ev.a, ev.b, ev.lo, wideValues.values[ev.x]);
   wideValues.free.push_back(static_cast<uint32_t>(ev.x));
 }
 
@@ -645,7 +645,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
           writeReal(extra[in.b + 1 + 2 * i], 0, args[i].isReal ? args[i].r : lv::toReal(args[i].v, true));
         else
           writeBits(extra[in.b + 1 + 2 * i], 0, 0,
-                    args[i].isReal ? lv::fromReal(args[i].r, p.width) : lv::resize(args[i].v, p.width, false), true);
+                    args[i].isReal ? lv::fromReal(args[i].r, p.width) : lv::resize(args[i].v, p.width, false));
       }
       th.calls.push_back(ce);
       th.scopes.push_back(se);
@@ -1592,7 +1592,7 @@ struct SlotClient {
   Kernel& s;
   void beginSlot(uint64_t t) {
     s.now = t;
-    s.statements = 0;
+    s.statements = s.netlist.evaluated = 0;
     s.stepBudget = s.eventBudget;
     if (s.vpiOn) s.vpiBeginSlot();  // the VPI of a mixed-signal run (as run()'s)
     if (s.finished) s.sched.stop();
@@ -1730,7 +1730,7 @@ void Kernel::start() {
     Kernel& s;
     void beginSlot(uint64_t t) {
       s.now = t;
-      s.statements = 0;
+      s.statements = s.netlist.evaluated = 0;
       s.stepBudget = s.eventBudget;
     }
     void execute(const Event& ev) { s.execute(ev); }

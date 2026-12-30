@@ -8,23 +8,8 @@
 namespace vams::dig {
 namespace {
 
-uint64_t lowBits(uint32_t width) {
-  return width >= 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1;
-}
 uint64_t shiftedBy(uint64_t v, int32_t by) {
   return by >= 0 ? v << by : v >> -by;
-}
-
-// `width` bits of a plane of a net, from bit `lo` on, replaced by `value`: which of them were different.
-uint64_t exchangeBits(uint64_t* words, uint32_t lo, uint32_t width, uint64_t value) {
-  uint64_t* w = words + lo / 64;
-  const uint32_t at = lo % 64, first = std::min(width, 64 - at);
-  const uint64_t mask = lowBits(first) << at, next = value << at & mask, diff = (*w ^ next) & mask;
-  *w ^= diff;
-  if (first == width) return diff >> at;
-  const uint64_t rest = lowBits(width - first), diff2 = (w[1] ^ value >> first) & rest;
-  w[1] ^= diff2;
-  return diff >> at | diff2 << first;
 }
 
 // The way of a value from element to element. A design with delays is little else, so the common case of each step is
@@ -340,8 +325,13 @@ struct ElementRun {
   VAMS_RARE void writeWide(const Output& out, Planes v) {
     if (k.hot.lazy) k.touch(out.net, out.elem);
     LogicVec& cur = k.vals[out.cell];
-    const uint64_t diff = exchangeBits(cur.a(), out.lo, out.width, v.a) | exchangeBits(cur.b(), out.lo, out.width, v.b);
-    if (diff) written(out, diff);
+    const uint64_t mask = lowBits(out.width);
+    const uint64_t a = bitsAt(cur.a(), out.lo, out.width) ^ (v.a & mask);
+    const uint64_t b = bitsAt(cur.b(), out.lo, out.width) ^ (v.b & mask);
+    if (!(a | b)) return;
+    flipBits(cur.a(), out.lo, out.width, a);
+    flipBits(cur.b(), out.lo, out.width, b);
+    written(out, a | b);
   }
   VAMS_OFTEN void written(const Output& out, uint64_t diff) {
     const FanOut& f = k.netlist.fans[out.net];
@@ -365,6 +355,13 @@ void Kernel::wakeReaders(uint32_t obj, const Change& c) {
   if (netlist.fans[obj].count) ElementRun(*this).wakeReaders(obj, netlist.fans[obj], c);
 }
 void Kernel::evaluate(uint32_t first, uint32_t count) {
+  if ((netlist.evaluated += count) > eventBudget) [[unlikely]] {
+    const Element& e = netlist.elements[first];
+    reportNoProgress(e.gate ? gates[e.id].node : assigns[e.id].node);
+    exitCode = 3;
+    finished = true;
+    return;
+  }
   ElementRun(*this).evaluate(first, count);
 }
 // ... of an assignment of the sweep; with a delay only when the design is not settled in one step (settled.cpp).

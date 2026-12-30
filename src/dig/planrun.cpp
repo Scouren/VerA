@@ -119,9 +119,6 @@ void Kernel::markReaders(uint32_t obj, const Change& c) {
   if (c.element && !turns && sweepReads(obj)) requestSweep();
 }
 
-bool Kernel::isArmed(uint32_t unit) const {
-  return planRun.armed[unit >> 6] >> (unit & 63) & 1;
-}
 bool Kernel::sweepReads(uint32_t obj) {
   FanOut& f = netlist.fans[obj];
   if (f.swept != FanOut::kNotAsked) return f.swept == FanOut::kYes;

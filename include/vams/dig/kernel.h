@@ -1063,7 +1063,7 @@ struct Kernel : elab::ExprEval {
   void requestSweep();
   void queueSweep();
   void markReaders(uint32_t obj, const Change& c);
-  bool isArmed(uint32_t unit) const;
+  bool isArmed(uint32_t unit) const { return planRun.armed[unit >> 6] >> (unit & 63) & 1; }
   bool sweepReads(uint32_t obj);
   void fire(uint32_t target);
   void runBody(uint32_t code, bool interpret = false, uint32_t pc = 1);
@@ -1159,7 +1159,9 @@ struct Kernel : elab::ExprEval {
   void freeNet(uint32_t obj);
   double& objReal(uint32_t obj, uint32_t elem);
   void assign(uint32_t lval, const Value& v);
-  void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool procedural);
+  bool takesWrite(uint32_t obj, uint32_t elem);
+  void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v);
+  void writeNarrow(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, Planes v);
   void writeReal(uint32_t obj, uint32_t elem, double r);
   void changed(uint32_t obj, const Change& change = {});
   void changedIn(uint32_t obj, const Change& change = {});  // changed(), for a variable that may be automatic

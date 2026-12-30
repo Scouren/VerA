@@ -654,7 +654,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 13;
+  constexpr uint64_t kVersion = 14;
   uint64_t h = kVersion;
   for (uint64_t v :
        {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_say)),
@@ -961,6 +961,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> wakesBy;  // per object: ... a change of it
   } cycle;
   void startCycles();
+  void runsHere();  // compiled code that this thread runs from here on is this kernel's
   bool enterCycles(uint32_t comp);
   bool mayEnter();
   void firstRun(uint32_t unit);
@@ -970,6 +971,20 @@ struct Kernel : elab::ExprEval {
                     // force): they come back when it ends (mayReturn)
   void mayReturn();
   void unhide();
+  // The delays of the design (Plan::delays, settled.cpp). While `settled_` everything has its value after the last
+  // change, whatever time it takes to get there, and nobody asks when: neither module paths nor timing checks are told.
+  bool settled_ = false;
+  uint64_t movedAt_ = 0;                         // when something with a delay, or a timing check, was last at work
+  uint32_t settleWait_ = 0, settleBackoff_ = 1;  // wake-ups to let pass before the next enterSettled that may succeed
+  bool settles();
+  void enterSettled();
+  bool settledStep();
+  bool wakeSettled(uint32_t woken);
+  void unsettle();
+  uint32_t passedOn(const std::vector<uint32_t>& ownerOf, uint32_t o) const;  // ownerOf: per driver, its assignment
+  bool pathDelayed(const ContAssign& a) const {  // a module path delays what leaves through its output port (14)
+    return a.pathOut != kNone32 && !a.pathInside && !a.delays && portPaths.contains(a.pathOut);
+  }
   void loadHeld(uint32_t obj);              // such a net into vals: what its logic, evaluated next, may leave
   void touch(uint32_t obj, uint32_t elem);  // brings a cell up to date (while `hide`)
   void touchUnit(uint32_t unit, uint32_t obj, uint32_t elem);  // obj kNone32: all it drives
@@ -1224,6 +1239,7 @@ struct Kernel : elab::ExprEval {
   uint64_t vecDelayTicks(LogicVec v, bool isSigned, uint32_t scope);  // a vector delay value in ticks (9.7.1)
   void delayThread(Thread& th, uint32_t tid, uint64_t ticks, uint32_t nextPc);
   void evalAssign(uint32_t id);
+  void driveUnit(const ContAssign& a, const LogicVec& v);
   void driveAssign(uint32_t id, const LogicVec& v);
   void udpInputs(Gate& g);
   void evalGate(uint32_t id);
@@ -1316,7 +1332,8 @@ struct Kernel : elab::ExprEval {
   // pass over.
   bool dumping() const { return dump.requested && (!dump.started || !dump.off || plan.shows); }
   // ... or the thread that is all there is can see to it itself (skipAhead, quietWait, vd_dump).
-  bool dumpsInPassing() const { return !dumping() || (dump.started && !plan.shows); }
+  // Not of a design with delays: its kernels have the values before they arrive (settled.cpp).
+  bool dumpsInPassing() const { return !dumping() || (dump.started && !plan.shows && !plan.delays.on); }
   VcdWriter vcd;
   // $dumpports (18.3): one extended VCD file per call.
   struct DumpPorts {

@@ -87,6 +87,7 @@ uint64_t Sim::VpiHost::ticksOf(const s_vpi_time* t, uint32_t scope) {
 // the smaller is the third.
 Sim::VpiHost::Mtm Sim::VpiHost::delayAt(const Obj* o, const uint32_t* d, uint8_t n, uint32_t scope, int i) {
   auto own = [&](int k) {
+    if (d[k] == kNone32) return Mtm::all(0);  // a trireg net with a charge decay time alone (Annex D.1)
     const uint64_t inUse = s.delayOf(d[k], scope);
     const auto node = s.mtmDelays.find(d[k]);
     return mtmOf(o, k,

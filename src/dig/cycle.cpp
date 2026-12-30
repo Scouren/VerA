@@ -52,12 +52,16 @@ uint32_t tilesOf(const vd_component& c) {
 }  // namespace
 
 namespace {
-Kernel* running = nullptr;  // whose kernels run (a program has one)
+thread_local Kernel* running = nullptr;  // whose code runs on this thread (a library has several), for vd_stuck
+}
+
+void Kernel::runsHere() {
+  running = this;
 }
 
 void Kernel::startCycles() {
   cycle = CycleRun();
-  running = this;
+  runsHere();
   if (!plan.on || !program || !program->numComponents) return;
   const char* e = std::getenv("VAMSC_DIG_CYCLES");
   if (e && e[0] == '0') return;
@@ -480,6 +484,7 @@ void Kernel::unhide() {
     for (auto& [o, at] : cycle.held) loadHeld(o);
     cycle.stale = false;
   });
+  if (settled_) unsettle();
   for (CycleRun::Before& b : before) {  // ... and what was written since is still to come
     std::swap(vals[b.slot], b.value);
     markReaders(b.obj, b.elem, ~uint64_t(0));
@@ -490,6 +495,7 @@ void Kernel::unhide() {
 // not behind: whoever changed it had it settled first, and a cycle after that settles itself.)
 void Kernel::settleForReaders() {
   if (!cycle.stale || cycle.hide) return;
+  runsHere();
   const bool queued = std::exchange(planRun.sweepQueued, true);  // no event for it
   settleCycles();
   if (planRun.sweepDirty) runSweep();
@@ -497,13 +503,13 @@ void Kernel::settleForReaders() {
 }
 
 // Component i goes back to vals, for `wait` runs of its groups and twice as long the next time.
-// Those that lead to watched variables go together: the order of their events is one.
+// Those that lead to watched variables go together: the order of their events is one. So do all of a design with delays.
 void Kernel::leaveCycles(uint32_t i) {
   unhide();
   settleForReaders();
   for (uint32_t j = 0; j < cycle.comps.size(); ++j) {
     CycleRun::Component& x = cycle.comps[j];
-    if (!x.in || (j != i && !(x.leads && cycle.comps[i].leads))) continue;
+    if (!x.in || (j != i && !plan.delays.on && !(x.leads && cycle.comps[i].leads))) continue;
     x.in = false;  // first: a process that writes a variable of the component with `=` would make it leave again
     --cycle.active;
     if (x.pending) runPendingInCells(j);

@@ -286,7 +286,8 @@ bool Sim::VpiHost::operands(Obj* ref, std::vector<Obj*>& out) {
   }
   if (ref->type == vpiOperation && ref->c == kDelays) {  // the delays of a primitive or continuous assignment
     auto [d, n, sc] = delaysOf(static_cast<uint32_t>(ref->b), static_cast<uint32_t>(ref->a));
-    for (uint8_t i = 0; i < n; ++i) out.push_back(exprHandle(d[i], sc));
+    for (uint8_t i = 0; i < n; ++i)
+      if (d[i] != kNone32) out.push_back(exprHandle(d[i], sc));  // (a trireg net may have a decay time alone)
     return true;
   }
   if (ref->type == vpiOperation && ref->c == kPathDelays) {  // the delays of a module path

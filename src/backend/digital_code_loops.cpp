@@ -82,6 +82,17 @@ struct Gen::ExpressStep {
       when(nonzero(fired), [&] { fn(c, fired); });
     }
   }
+  LLVMValueRef oneOf(LLVMValueRef v, uint32_t mask) const {  // ... of these bits at most
+    LLVMValueRef mine = both(v, c32(mask));
+    return LLVMBuildICmp(B(), LLVMIntEQ, both(mine, LLVMBuildSub(B(), mine, c32(1), "")), c32(0), "");
+  }
+  void unlessStopped(LLVMValueRef groups, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
+    eachFired(groups, [&](const CycleComponent& c, LLVMValueRef fired) {
+      if (!c.check) return;
+      g.unless(LLVMBuildICmp(B(), LLVMIntEQ, call(c, c.check, {g.c64(c.tiles), g.c64(1), fired}), g.c64(1), ""), pc,
+               back);
+    });
+  }
   Bool nothingElse() { return LLVMConstInt(g.x.i1, 1, 0); }
   void runKernels(Bool) {
     LLVMValueRef p = pending();
@@ -194,8 +205,9 @@ bool Gen::canDo(uint32_t code, uint32_t pc) {
   switch (in.op) {
     case dig::SOp::Delay:
       return img.exprs[in.b].op == EOp::Const &&
-             const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope) >
-                 reach();  // (what a cycle writes with `<= #d` is written in that time)
+             (img.plan.delays.on ||  // (settleExpress looks at the time)
+              const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope) >
+                  reach());  // (what a cycle writes with `<= #d` is written in that time)
     case dig::SOp::Assign: return canWrite(img.lvals[in.a]) && canExpress(in.b);
     case dig::SOp::Show:
       return true;  // (nobody dumps while the threads are one function, or a loop has the kernels in it)
@@ -242,9 +254,13 @@ std::vector<Gen::Express> Gen::findExpress(uint32_t code) {
       continue;
     }
     Express e;
-    e.first = from, e.last = to;
+    e.code = code, e.first = from, e.last = to;
     all.push_back(std::move(e));
   }
+  if (img.plan.delays.on && std::ranges::any_of(cycles->comps, [](const CycleComponent& c) {
+        return c.edges && c.check;  // (Kernel::settles)
+      }))
+    return {};
   const bool tell = std::getenv("VAMSC_DIG_STATS");
   std::erase_if(all, [&](Express& e) {
     uint32_t waits = 0, others = 0;
@@ -267,7 +283,7 @@ std::vector<Gen::Express> Gen::findExpress(uint32_t code) {
     std::set<uint32_t> read;
     for (const auto& u : cycles->uniformList) read.insert(u[1]);
     for (uint32_t o : written)
-      if (img.plan.toLogic(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
+      if (img.plan.goesBy(o) || img.plan.toLogic(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
     for (uint32_t o : written) {
       if (!e.vars.count(o)) e.vars[o], e.objs.push_back(o);
       for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s)
@@ -450,11 +466,11 @@ void Gen::writeExpress(uint32_t o, Val v, uint32_t vw, uint32_t pc, const std::v
   set(var.a, v.a), set(var.b, v.b);  // (vals: when the loop is left)
 }
 
-void Gen::takeInputs(Express& e, bool net) {
+void Gen::takeInputs(Express& e, bool net, uint32_t which) {
   LLVMValueRef us = get(x.ptr, e.uniforms);
   for (uint32_t u = 0; u < cycles->uniformList.size(); ++u) {
     auto it = e.vars.find(cycles->uniformList[u][1]);
-    if (it != e.vars.end() && (cycles->uniformList[u][3] != 0) == net)
+    if (it != e.vars.end() && (cycles->uniformList[u][3] != 0) == net && which >> it->second.input & 1)
       set(at(us, 8 * size_t(u)), get(x.i64, it->second.a));
   }
   set(e.looked, x.ci32(1));
@@ -468,6 +484,16 @@ void Gen::waitExpress(uint64_t ticks, uint32_t pc, const std::vector<LLVMBasicBl
   for (auto& [o, v] : e.vars)
     if (v.sa) good = LLVMBuildAnd(B(), good, eq0(get(x.i64, v.b)), "");
   unless(good, pc, back);
+  if (img.plan.delays.on) {
+    LLVMValueRef some = LLVMBuildOr(B(), get(x.i32, e.unsettled), step.pending(), "");
+    if (ticks <= img.plan.delays.looks ||
+        std::min(untilClock(e.code, pc + 1), UINT64_MAX - ticks) + ticks <= img.plan.delays.reach)
+      unless(LLVMBuildNot(B(), step.nonzero(some), ""), pc, back);
+    settleExpress(pc, back);
+    set(e.now, LLVMBuildAdd(B(), now, c64(ticks), ""));
+    set(e.steps, c64(0));
+    return;
+  }
   if (e.inputs) {
     LLVMValueRef us = get(x.i32, e.unsettled), none = LLVMBuildNot(B(), step.nonzero(step.pending()), "");
     LLVMValueRef before = LLVMBuildOr(B(), step.nonzero(get(x.i32, e.netFirst)), none,
@@ -479,17 +505,10 @@ void Gen::waitExpress(uint64_t ticks, uint32_t pc, const std::vector<LLVMBasicBl
     step.when(step.both(step.nonzero(us), before), [&] { dig::logicSettles(step); });
   }
   LLVMValueRef p = step.pending();
-  if (img.plan.apart & e.fires) {  // (clashes: no two of them; the `ordered` ones are not here at all: findExpress)
-    LLVMValueRef two = step.both(p, x.ci32(img.plan.apart));
-    unless(LLVMBuildICmp(B(), LLVMIntULE, step.both(two, LLVMBuildSub(B(), two, x.ci32(1), "")), x.ci32(0), ""), pc,
-           back);
-  }
+  if (img.plan.apart & e.fires)  // (clashes: no two of them; the `ordered` ones are not here at all: findExpress)
+    unless(step.oneOf(p, img.plan.apart), pc, back);
   step.when(step.nonzero(p), [&] {
-    step.eachFired(p, [&](const CycleComponent& c, LLVMValueRef fired) {
-      if (c.check)
-        unless(LLVMBuildICmp(B(), LLVMIntEQ, step.call(c, c.check, {c64(c.tiles), c64(1), fired}), c64(1), ""), pc,
-               back);
-    });
+    step.unlessStopped(p, pc, back);
     dig::cycleRuns(step);
   });
   if (e.inputs) step.when(step.nonzero(get(x.i32, e.unsettled)), [&] { dig::logicSettles(step); });
@@ -514,6 +533,116 @@ void Gen::showDump(Express& e, LLVMValueRef moved) {
   LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_dump"), args[] = {h, get(x.i64, e.now), moved};
   if (!f) f = LLVMAddFunction(x.mod, "vd_dump", ty);
   LLVMBuildCall2(B(), ty, f, args, 3, "");
+}
+
+// The least time in which a thread that is at statement `pc` may move a clock of a design with delays, or do what cannot
+// be told.
+uint64_t Gen::untilClock(uint32_t code, uint32_t pc) const {
+  const std::vector<dig::Instr>& ins = img.codes[code].ins;
+  std::vector<uint64_t> at(ins.size(), UINT64_MAX);
+  std::vector<uint32_t> todo;
+  uint64_t least = UINT64_MAX;
+  auto go = [&](uint32_t to, uint64_t when) {
+    if (to < at.size() && when < std::min(at[to], least)) at[to] = when, todo.push_back(to);
+  };
+  go(pc, 0);
+  while (!todo.empty()) {
+    const uint32_t i = todo.back();
+    const uint64_t now = at[i];
+    todo.pop_back();
+    const dig::Instr& in = ins[i];
+    bool moves = false;
+    switch (in.op) {
+      case dig::SOp::Assign:
+      case dig::SOp::AssignNB:
+      case dig::SOp::Trigger:
+        eachTarget(in.a, [&](uint32_t o) { moves = moves || (img.plan.delays.root[o] & dig::Plan::Delays::kClock); });
+        break;
+      case dig::SOp::SysTask: moves = !dig::prints(in); break;
+      case dig::SOp::Jump: go(in.a, now); continue;
+      case dig::SOp::JumpIfNot:
+      case dig::SOp::RepeatTest: go(in.a, now); break;
+      case dig::SOp::Case:
+        for (uint32_t k = 0; k < img.extra[in.b]; k += 2) go(img.extra[in.b + 2 + k], now);
+        go(in.c, now);
+        continue;
+      case dig::SOp::Delay: {
+        const bool constant = img.exprs[in.b].op == EOp::Const || img.exprs[in.b].op == EOp::RealConst;
+        go(i + 1, now + (constant ? const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope) : 0));
+        continue;
+      }
+      case dig::SOp::Fork:
+        for (uint32_t k = 0; k < img.extra[in.a]; ++k) go(img.extra[in.a + 1 + k], now);
+        go(in.b, now);
+        continue;
+      case dig::SOp::EndThread:  // (of a branch: the thread with the `fork` goes on)
+        moves = std::ranges::any_of(ins, [](const dig::Instr& f) { return f.op == dig::SOp::Fork; });
+        if (!moves) continue;
+        break;
+      case dig::SOp::WaitEvent:
+      case dig::SOp::WaitCond:
+      case dig::SOp::RepeatBegin:
+      case dig::SOp::ScopeEnter:
+      case dig::SOp::ScopeLeave:
+      case dig::SOp::Show:
+      case dig::SOp::Eval: break;
+      default: moves = true;
+    }
+    if (moves)
+      least = std::min(least, now);
+    else
+      go(i + 1, now);
+  }
+  return least;
+}
+
+uint32_t Gen::rootInputs(const Express& e, uint8_t is) const {
+  uint32_t mask = 0;
+  for (auto& [o, v] : e.vars)
+    if (v.input != kNone32 && (img.plan.delays.root[o] & is)) mask |= 1u << v.input;
+  return mask;
+}
+
+// Kernel::settledStep as code: the delays of the design are over before the thread goes on. The clock first, with the
+// other inputs as they were; then those.
+void Gen::settleExpress(uint32_t pc, const std::vector<LLVMBasicBlockRef>& back, LLVMValueRef runDirty) {
+  using Delays = dig::Plan::Delays;
+  Express& e = *xp;
+  ExpressStep step{*this, e};
+  LLVMValueRef changed = get(x.i32, e.unsettled), woken = step.pending();
+  auto some = [&](LLVMValueRef v, uint32_t mask) {
+    return step.nonzero(step.both(v, x.ci32(mask)));
+  };
+  const uint32_t clocks = rootInputs(e, Delays::kClock), overLogic = rootInputs(e, Delays::kOverLogic),
+                 early = rootInputs(e, Delays::kEarly);
+  if (std::popcount(clocks) > 1) unless(step.oneOf(changed, clocks), pc, back);
+  if (img.plan.apart & e.fires) unless(step.oneOf(woken, img.plan.apart), pc, back);
+  if (early) {
+    LLVMValueRef logicFirst = LLVMBuildAnd(B(), step.nonzero(woken), step.nonzero(get(x.i32, e.netFirst)), "");
+    LLVMValueRef late = LLVMBuildOr(B(), some(changed, overLogic), logicFirst, "");
+    unless(LLVMBuildNot(B(), LLVMBuildAnd(B(), some(changed, early), late, ""), ""), pc, back);
+  }
+  if (!runDirty) {
+    step.unlessStopped(woken, pc, back);
+    step.when(step.nonzero(changed), [&] { takeInputs(e, false); });
+  }
+  if (overLogic)
+    step.when(some(changed, overLogic), [&] {
+      if (runDirty)  // what these read themselves is what it is now
+        step.when(step.nonzero(get(x.i32, runDirty)), [&] {
+          unless(LLVMBuildNot(B(), step.nonzero(woken), ""), pc, back);
+          takeInputs(e, false);
+          set(runDirty, x.ci32(0));
+        });
+      step.written = changed;
+      takeInputs(e, true, clocks);
+      step.fireOwnClocks(dig::kNets);
+    });
+  step.when(step.nonzero(step.pending()), [&] { step.runKernels(nullptr); });
+  step.when(step.nonzero(changed), [&] {
+    takeInputs(e, true);
+    step.settle();
+  });
 }
 
 void Gen::viewExpress(const CyclePlace& p, LLVMValueRef tile) {

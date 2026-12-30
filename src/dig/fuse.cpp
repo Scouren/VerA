@@ -131,7 +131,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
       f.tasks[t].serial = planRun.serial[target];
   for (uint32_t g = 0; g < plan.groups.size() && g < 32; ++g) f.groupSerial[g] = planRun.serial[g];
   f.running = taskOf(threads[tid]);
-  f.sweepQueued = f.cycleQueued = f.netLater = f.groupQueued = 0;
+  f.sweepQueued = f.cycleQueued = f.netLater = f.groupQueued = f.passed = 0;
   f.serial = waiterSerial, f.seq = seq;
   vd_loop& l = f.loop;
   l.state = c.state, l.uniforms = c.uniforms;
@@ -265,12 +265,16 @@ uint32_t Kernel::fuse(uint32_t tid) {
   for (uint32_t i = 0; i < p.inputs; ++i) {  // written since the logic settled
     if (!(l.unsettled >> i & 1)) continue;
     const uint32_t o = p.objs[i];
-    if (plan.objFan.begin(o) == plan.objFan.end(o) && plan.cellBase[o] == kNone32) continue;
+    if (!plan.goesBy(o)) continue;
     LogicVec was(objects[o].width);
     was.a()[0] = l.before[2 * i], was.b()[0] = l.before[2 * i + 1];
     c.before.push_back({o, 0, staticSlot_[o], std::move(was)});
   }
   planRun.sweepQueued = f.sweepQueued;
+  if (plan.delays.on && (f.passed || l.pending)) {  // (digital_fuse_settled.cpp) what has been noted is to be done now
+    leaveAll();
+    if (f.passed && planRun.sweepQueued) sweepEvent();
+  }
   if (f.running == kNone32) return kNone32;
   if (const uint32_t target = p.tasks[7 * f.running + 1]; target != kNone32) {  // what is left of its body
     planRun.queued[target >= vd_fuse::kMember ? target - vd_fuse::kMember : target] =

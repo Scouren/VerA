@@ -226,8 +226,8 @@ void fields(A&, TimingCond& c, Fn&& f) {
 template <class A, class Fn>
 void fields(A&, TimingCheckRt& t, Fn&& f) {
   sim::TimingCheckSpec s = t.check.spec();
-  F(s.kind, s.refEdges, s.dataEdges, s.limit, s.limit2, s.threshold, s.startOffset, s.endOffset,
-    s.eventBased, s.remainActive, s.openAtReference);
+  F(s.kind, s.refEdges, s.dataEdges, s.limit, s.limit2, s.threshold, s.startOffset, s.endOffset, s.eventBased,
+    s.remainActive, s.openAtReference);
   if constexpr (A::reading) t.check = sim::TimingCheck(s);
   F(t.scope, t.node, t.name, t.refExpr, t.dataExpr, t.refCond, t.dataCond, t.stampCond, t.checkCond, t.notifier,
     t.lastRef, t.lastData);
@@ -279,10 +279,14 @@ void fields(A&, Rows<T>& r, Fn&& f) {
   F(r.start, r.list);
 }
 template <class A, class Fn>
+void fields(A&, Plan::Delays& d, Fn&& f) {
+  F(d.on, d.reach, d.looks, d.quiet, d.root);
+}
+template <class A, class Fn>
 void fields(A&, Plan& p, Fn&& f) {
-  F(p.on, p.shows, p.late, p.shorts, p.keepOf, p.unnamed, p.naming, p.unseen, p.apart, p.made, p.madeObjects, p.units,
-    p.queuedUnits, p.batches, p.objFan, p.cellBase, p.cellFan, p.groups, p.members, p.exact, p.senses, p.clocks,
-    p.placeOf, p.mode, p.swept, p.observed, p.threadReads, p.midReads, p.dumped);
+  F(p.on, p.delays, p.shows, p.late, p.shorts, p.keepOf, p.unnamed, p.naming, p.unseen, p.apart, p.made, p.madeObjects,
+    p.units, p.queuedUnits, p.batches, p.objFan, p.cellBase, p.cellFan, p.groups, p.members, p.exact, p.senses,
+    p.clocks, p.placeOf, p.mode, p.swept, p.observed, p.threadReads, p.midReads, p.dumped);
 }
 template <class A, class Fn>
 void fields(A&, DiagSite& d, Fn&& f) {

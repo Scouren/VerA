@@ -148,12 +148,17 @@ struct PlanCheck {
   const Kernel& k;
   const Plan& p;
   const uint32_t nObj, nUnits;
+  std::vector<uint32_t> ownerOf;  // per driver: its assignment
 
   explicit PlanCheck(const Kernel& kernel)
       : k(kernel),
         p(kernel.plan),
         nObj(static_cast<uint32_t>(kernel.objects.size())),
-        nUnits(static_cast<uint32_t>(kernel.plan.units.size())) {}
+        nUnits(static_cast<uint32_t>(kernel.plan.units.size())),
+        ownerOf(kernel.drivers.size(), kNone32) {
+    for (uint32_t i = 0; i < k.assigns.size(); ++i)
+      for (uint32_t d : k.assigns[i].drivers) ownerOf[d] = i;
+  }
 
   std::string_view name(uint32_t o) const { return k.symText(k.objects[o].name); }
   // The bits of a variable as a change of it and a reader of it name them (Plan::Fan).
@@ -243,7 +248,9 @@ struct PlanCheck {
          "process {} is no `always @(...)`", proc);
     for (const EventItem& it : k.eventControls[c.ins[0].a].items) {
       need(k.exprs[it.expr].op == EOp::Read, "process {} waits for an expression", proc);
-      s.emplace_back(k.rep(k.exprs[it.expr].a), it.edge == 1 || it.edge == 2 ? it.edge : uint8_t(0));
+      const uint32_t o = k.rep(k.exprs[it.expr].a);
+      const uint8_t edge = it.edge == 1 || it.edge == 2 ? it.edge : uint8_t(0);
+      s.emplace_back(edge && p.delays.on ? k.passedOn(ownerOf, o) : o, edge);
     }
     std::sort(s.begin(), s.end());
     s.erase(std::unique(s.begin(), s.end()), s.end());

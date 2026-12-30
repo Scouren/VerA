@@ -780,7 +780,7 @@ struct Tables {
         if (in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { out.derived[k.rep(l.obj)] = 1; });
     }
     for (uint32_t o = 0; o < k.objects.size(); ++o)  // the logic reads them
-      if (k.plan.toLogic(o) || k.plan.cellBase[o] != kNone32) out.derived[o] |= 2;
+      if (k.plan.toLogic(o) || k.plan.goesBy(o)) out.derived[o] |= 2;
   }
   void tables() {
     const Uniforms& uniforms = from.uniforms;

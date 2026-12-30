@@ -30,8 +30,8 @@ void Kernel::startPlan() {
   for (uint32_t i = 0; i < plan.mode.size() && i < plan.made; ++i) r.unarmed += plan.mode[i] != Plan::Mode::Thread;
   r.last.assign(objects.size(), 0);
   for (uint32_t o = 0; o < objects.size(); ++o)
-    for (const Plan::Sense* s = plan.senses.begin(o); s != plan.senses.end(o); ++s)
-      if (s->edge) r.last[o] = static_cast<uint8_t>(objVal(o, 0).bit(0));
+    if (plan.senses.begin(o) != plan.senses.end(o) && objects[o].kind != ObjKind::Real)
+      r.last[o] = static_cast<uint8_t>(objVal(o, 0).bit(0));
   if (planThread_.empty()) planThread_.emplace_back();
   r.thread = &planThread_.front();
   startCycles();
@@ -203,10 +203,15 @@ void Kernel::evalUnit(uint32_t unit) {
     return;
   }
   const ContAssign& a = assigns[u.id];
+  if (plan.delays.on && !settled_ && (a.delays || pathDelayed(a))) return evalAssign(u.id);
   curScope = a.scope;
   curFrames = nullptr;
-  if (lvals[a.lval].width > 64) return driveWide(a, evalNarrow(a.expr), kNone32, 0, true);
-  LogicVec v = evalNarrow(a.expr);
+  driveUnit(a, evalNarrow(a.expr));
+}
+
+// The value of an assignment of the sweep reaches what it drives.
+void Kernel::driveUnit(const ContAssign& a, const LogicVec& v) {
+  if (lvals[a.lval].width > 64) return driveWide(a, v, kNone32, 0, true);
   uint64_t va = v.a()[0], vb = v.b()[0];
   uint32_t pos = lvals[a.lval].width;
   for (uint32_t d : a.drivers) {  // most significant first; each its own bits of its net

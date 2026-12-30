@@ -109,12 +109,15 @@ struct FanOut {
   uint8_t shift = 0;
   bool planned = false;  // the static schedule wants to hear of it
   bool waited = false;   // something waits that is not in `calls`
+  // Whether an assignment of the sweep reads it: asked for the first time that an element changes it.
+  enum : uint8_t { kNotAsked, kNo, kYes } swept = kNotAsked;
 };
 
 // Where the expression of an event control lies, if it is at most 64 bits at a constant place; else width 0.
 struct WaitPlace {
+  static constexpr uint8_t kNotAsked = 0xFF;
   Operand bits;
-  uint8_t width = 0;
+  uint8_t width = kNotAsked;
 };
 
 // A user-defined primitive (clause 8) with inputs at constant places. Values are two bits each, z as x.
@@ -142,7 +145,11 @@ struct Netlist {
   uint64_t generation = 0;       // the last one given
   Bits woken, stale;             // per element: it has a turn in the queue; it reads what has changed
   std::vector<uint32_t> ofAssign, ofGate;
-  std::vector<FanOut> fans;  // per object
+  // An assignment of the sweep (dig/plan.h) becomes an element when it has been evaluated kOften times: most are so
+  // only until the kernels have them.
+  static constexpr uint8_t kOften = 8;
+  std::vector<uint8_t> timesSwept;  // per assignment, up to that
+  std::vector<FanOut> fans;         // per object
   std::vector<Call> calls;
   Rows<uint32_t> readers;
   std::vector<Output> outputs;  // per driver
@@ -150,7 +157,7 @@ struct Netlist {
   std::vector<Primitive> primitives;
   std::vector<Operand> inputs;  // of the primitives, one bit each
   std::vector<UdpAnswers> tables;
-  Rows<WaitPlace> waitPlaces;  // per event control, per item
+  std::vector<std::vector<WaitPlace>> waitPlaces;  // per event control, per item
 };
 
 // Bits of a net or variable that have changed: those of `mask` from `lo` on, in one element.

@@ -188,7 +188,7 @@ Waiter& Kernel::addWaiter(uint32_t tid, uint32_t expr, uint8_t edge) {
   w.serial = ++waiterSerial;
   w.isReal = false;
   w.fn = nullptr;
-  w.place = {};
+  w.place.width = 0;
   if (!(w.frames.empty() && th.frames.empty())) w.frames = th.frames;
   th.waiters.push_back(wid);
   return w;
@@ -203,13 +203,13 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
     const uint32_t expr = ec.items[i].expr;
     Waiter& w = addWaiter(tid, expr, ec.items[i].edge);
     const uint32_t wid = th.waiters.back();
-    const WaitPlace* place = netlist.waitPlaces.begin(ecId);
+    const WaitPlace place = w.edge == 4 || hot.lazy ? WaitPlace{{}, 0} : waitPlace(ecId, i);
     if (w.edge == 4) {
       // (whatever changes)
-    } else if (place && place[i].width && !hot.lazy) {
-      w.place = place[i];
-      const Planes v = valueAt(place[i].bits, place[i].width);
-      w.last = LogicVec(place[i].width, v.a, v.b);
+    } else if (place.width) {
+      w.place = place;
+      const Planes v = valueAt(place.bits, place.width);
+      w.last = LogicVec(place.width, v.a, v.b);
     } else if (exprs[expr].isReal()) {
       w.isReal = true;
       w.lastReal = evalReal(expr);
@@ -303,8 +303,10 @@ void Kernel::strengthChanged(uint32_t obj) {
   if (elaborating || obj >= watchers.size()) return;
   if (vpiWatching) vpiChanged(obj, kNone32);  // a callback with vpiStrengthVal sees this, too (27.33.1)
   for (const Watch& w : watchers[obj]) {
-    if (w.kind == Watch::Assign && assigns[w.id].isPort)  // it hands the strengths on
-      wakeElements(netlist.ofAssign[w.id], 1, true);
+    if (w.kind == Watch::Assign && assigns[w.id].isPort) {  // it hands the strengths on: a turn beside the one it has
+      netlist.stale.set(netlist.ofAssign[w.id]);
+      schedule(now, {.kind = Event::Evaluate, .a = netlist.ofAssign[w.id], .b = 1});
+    }
     if (w.kind == Watch::Gate) wakeElements(netlist.ofGate[w.id], 1, true);
   }
 }
@@ -333,7 +335,9 @@ void Kernel::notify(uint32_t obj, const Change& change, bool sweepToo) {
       }
     }
   }
-  wakeReaders(obj, change);
+  const FanOut& fan = netlist.fans[obj];
+  if (fan.count) wakeReaders(obj, change);
+  if (sense == senseEnd && !fan.waited) return;
   auto fireBefore = [&](uint32_t serial) {  // the targets that began to wait before `serial`
     for (const Plan::Sense* s = sense; s != senseEnd; ++s)
       if (edges[s->edge] && planRun.serial[s->target] < serial) fire(s->target);
@@ -345,7 +349,7 @@ void Kernel::notify(uint32_t obj, const Change& change, bool sweepToo) {
   // Those whose wait has ended leave the list on the way. (Not under another notify: it may be in the middle of it.)
   const bool tidy = ++notifyDepth_ == 1;
   const size_t n = watchers[obj].size();
-  size_t kept = netlist.fans[obj].dynamic;
+  size_t kept = fan.dynamic;
   for (size_t i = kept; i < n; ++i) {
     const Watch w = watchers[obj][i];
     bool stays = true;

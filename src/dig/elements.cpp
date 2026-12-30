@@ -34,12 +34,13 @@ uint64_t exchangeBits(uint64_t* words, uint32_t lo, uint32_t width, uint64_t val
 struct ElementRun {
   using Events = EventQueue<Event>::List;
   Kernel& k;
-  Events& active;  // the events of now
+  Events* active;  // the events of now; none: the sweep evaluates, and Kernel::changed says who is told, if anybody
   // Where the last arrival went: many have the same delay.
   uint64_t arrivalTime = ~uint64_t(0);
   Events* arrivals = nullptr;
 
-  explicit ElementRun(Kernel& kernel) : k(kernel), active(kernel.eventsAt(kernel.now)) {}
+  explicit ElementRun(Kernel& kernel) : k(kernel), active(&kernel.eventsAt(kernel.now)) {}
+  ElementRun(Kernel& kernel, std::nullptr_t) : k(kernel), active(nullptr) {}
 
   // Elements [first, first + count) follow those of the last event there, if it is of the same kind: it is for them, too.
   VAMS_OFTEN static Event& append(Events& to, Event::Kind kind, uint32_t first, uint32_t count) {
@@ -62,7 +63,7 @@ struct ElementRun {
     if (stale) n.stale.words[first / 64] |= bit;
     if (woken & bit) return;
     woken |= bit;
-    append(active, Event::Evaluate, first, 1);
+    append(*active, Event::Evaluate, first, 1);
   }
 
   VAMS_RARE void wakeRange(uint32_t first, uint32_t count, bool stale) {
@@ -77,7 +78,7 @@ struct ElementRun {
       while (fresh) {
         const uint32_t bit = static_cast<uint32_t>(std::countr_zero(fresh));
         const uint32_t run = static_cast<uint32_t>(std::countr_one(fresh >> bit));
-        append(active, Event::Evaluate, w * 64 + bit, run);
+        append(*active, Event::Evaluate, w * 64 + bit, run);
         fresh &= ~(lowBits(run) << bit);
       }
       at = stop;
@@ -148,6 +149,9 @@ struct ElementRun {
     }
   }
 
+  VAMS_OFTEN Planes value(const Element& e) {
+    return e.form == Element::Direct && !k.hot.lazy ? direct(e) : otherValue(e);
+  }
   VAMS_OFTEN Planes direct(const Element& e) const {
     const uint64_t mask = lowBits(e.width);
     Planes v = k.valueAt(e.x, e.width);
@@ -227,7 +231,7 @@ struct ElementRun {
   VAMS_OFTEN void evaluate(uint32_t number) {
     const Element& e = k.netlist.elements[number];
     if (e.form == Element::General) return e.gate ? k.evalGate(e.id) : k.evalAssign(e.id);
-    const Planes v = e.form == Element::Direct && !k.hot.lazy ? direct(e) : otherValue(e);
+    const Planes v = value(e);
     if (!e.delayed) return drive(e, v);
     Pending& p = k.netlist.pending[number];
     if (p.any && p.value == v) return;  // on its way, or there
@@ -341,11 +345,13 @@ struct ElementRun {
   }
   VAMS_OFTEN void written(const Output& out, uint64_t diff) {
     const FanOut& f = k.netlist.fans[out.net];
-    if (f.planned || f.waited) return tellAll(out, diff);
+    if (f.planned || f.waited || !active) return tellAll(out, diff);
     k.cycle.fresh = 0;
     wakeReaders(out.net, f, Change{out.elem, out.lo, diff, true});
   }
-  VAMS_RARE void tellAll(const Output& out, uint64_t diff) { k.changed(out.net, Change{out.elem, out.lo, diff, true}); }
+  VAMS_RARE void tellAll(const Output& out, uint64_t diff) {
+    k.changed(out.net, Change{out.elem, out.lo, diff, active != nullptr});
+  }
 };
 #undef VAMS_OFTEN
 #undef VAMS_RARE
@@ -361,7 +367,17 @@ void Kernel::wakeReaders(uint32_t obj, const Change& c) {
 void Kernel::evaluate(uint32_t first, uint32_t count) {
   ElementRun(*this).evaluate(first, count);
 }
+// ... of an assignment of the sweep; with a delay only when the design is not settled in one step (settled.cpp).
+void Kernel::evalSwept(uint32_t number) {
+  ElementRun run(*this, nullptr);
+  const Element& e = netlist.elements[number];
+  if (e.delayed && !settled_)
+    run.evaluate(number);
+  else
+    run.drive(e, run.value(e));
+}
 void Kernel::arrive(const Event& ev) {
+  if (plan.delays.on) movedAt_ = now;
   ElementRun(*this).arrive(ev);
 }
 

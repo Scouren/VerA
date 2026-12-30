@@ -1063,6 +1063,8 @@ struct Kernel : elab::ExprEval {
   void requestSweep();
   void queueSweep();
   void markReaders(uint32_t obj, const Change& c);
+  bool isArmed(uint32_t unit) const;
+  bool sweepReads(uint32_t obj);
   void fire(uint32_t target);
   void runBody(uint32_t code, bool interpret = false, uint32_t pc = 1);
   void runSweep();
@@ -1134,6 +1136,10 @@ struct Kernel : elab::ExprEval {
   FlatCode flat;
   void makeNetlist();
   void dissolveNetlist();
+  void takePending(uint32_t element);
+  bool addSwept(uint32_t assign);
+  bool arrived(const ContAssign& a);
+  const WaitPlace& waitPlace(uint32_t eventControl, size_t item);
   Planes evalFlat(uint32_t first);                          // flat_expr.cpp
   Planes valueAt(const Operand& o, uint32_t width) const {  // bits of a cell
     const LogicVec& cell = vals[o.cell];
@@ -1145,6 +1151,7 @@ struct Kernel : elab::ExprEval {
   void wakeElements(uint32_t first, uint32_t count, bool stale);
   void wakeReaders(uint32_t obj, const Change& c);
   void evaluate(uint32_t first, uint32_t count);
+  void evalSwept(uint32_t element);
   void arrive(const Event& ev);
   void drive(uint32_t driver, const LogicVec& v);
   LogicVec driven(uint32_t driver);

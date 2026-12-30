@@ -80,7 +80,7 @@ void Kernel::queueSweep() {
 
 void Kernel::mark(uint32_t unit) {
   uint64_t bit = uint64_t(1) << (unit & 63);
-  if (!(planRun.armed[unit >> 6] & bit)) return;
+  if (!isArmed(unit)) return;
   if (cycle.hide && unit >= plan.queuedUnits) {
     if (!planRun.unran || !cycle.wakes[unit]) return requestSweep();  // evaluated when somebody looks (Kernel::touch)
     for (uint32_t i = 0; i < cycle.comps.size(); ++i)
@@ -96,20 +96,43 @@ void Kernel::mark(uint32_t unit) {
   }
 }
 
+// Marks what reads a change. An element (dig/netlist.h) gives everything that reads its net a turn, whatever bits have
+// changed: a unit with events of its own gets its event, and the sweep comes, though none of its units need be dirty.
 void Kernel::markReaders(uint32_t obj, const Change& c) {
   const uint64_t mask = c.mask && objects[obj].width <= 64 ? c.mask << c.lo : ~uint64_t(0);
-  // A unit with events of its own has its turn whatever bits of a net an element has changed: so it is in the queue
-  // without a plan (dig/netlist.h).
-  const uint32_t anyway = c.element ? plan.queuedUnits : 0;
-  for (const Plan::Fan *f = plan.objFan.begin(obj), *e = plan.objFan.end(obj); f != e; ++f)
-    if (f->mask & mask || f->unit < anyway) mark(f->unit);
+  const uint32_t turns = c.element ? plan.queuedUnits : 0;
+  auto tell = [&](const Plan::Fan& f, bool changed) {
+    if ((changed && f.mask & mask) || f.unit < turns)
+      mark(f.unit);
+    else if (turns && isArmed(f.unit))
+      requestSweep();
+  };
+  for (const Plan::Fan *f = plan.objFan.begin(obj), *e = plan.objFan.end(obj); f != e; ++f) tell(*f, true);
   if (cycle.active && obj < plan.unnamed.size() && plan.unnamed[obj]) requestSweep();
-  if (obj >= plan.cellBase.size() || plan.cellBase[obj] == kNone32) return;
-  const uint32_t base = plan.cellBase[obj], one = base + c.elem;
-  const bool all = c.elem == kNone32 || anyway;
-  for (uint32_t i = all ? base : one, last = all ? base + objects[obj].count - 1 : one; i <= last; ++i)
-    for (const Plan::Fan *f = plan.cellFan.begin(i), *e = plan.cellFan.end(i); f != e; ++f)
-      if ((f->mask & mask && (c.elem == kNone32 || i == one)) || f->unit < anyway) mark(f->unit);
+  if (obj < plan.cellBase.size() && plan.cellBase[obj] != kNone32) {
+    const uint32_t base = plan.cellBase[obj], one = base + c.elem;
+    const bool all = c.elem == kNone32 || turns;
+    for (uint32_t i = all ? base : one, last = all ? base + objects[obj].count - 1 : one; i <= last; ++i)
+      for (const Plan::Fan *f = plan.cellFan.begin(i), *e = plan.cellFan.end(i); f != e; ++f)
+        tell(*f, c.elem == kNone32 || i == one);
+  }
+  if (c.element && !turns && sweepReads(obj)) requestSweep();
+}
+
+bool Kernel::isArmed(uint32_t unit) const {
+  return planRun.armed[unit >> 6] >> (unit & 63) & 1;
+}
+bool Kernel::sweepReads(uint32_t obj) {
+  FanOut& f = netlist.fans[obj];
+  if (f.swept != FanOut::kNotAsked) return f.swept == FanOut::kYes;
+  auto some = [&](const Rows<Plan::Fan>& rows, uint32_t row) {
+    return std::any_of(rows.begin(row), rows.end(row), [&](const Plan::Fan& r) { return !plan.units[r.unit].proc; });
+  };
+  bool reads = some(plan.objFan, obj);
+  if (obj < plan.cellBase.size() && plan.cellBase[obj] != kNone32)
+    for (uint32_t i = 0; i < objects[obj].count && !reads; ++i) reads = some(plan.cellFan, plan.cellBase[obj] + i);
+  f.swept = reads ? FanOut::kYes : FanOut::kNo;
+  return reads;
 }
 
 // An edge list occurred: its group or process runs, unless it already will (it is not waiting).
@@ -184,6 +207,9 @@ void Kernel::evalUnit(uint32_t unit) {
     runBody(processes[u.id].first);
     return;
   }
+  if (const uint32_t e = netlist.ofAssign[u.id]; e != kNone32) return evalSwept(e);
+  if (uint8_t& times = netlist.timesSwept[u.id]; times < Netlist::kOften && ++times == Netlist::kOften)
+    if (addSwept(u.id)) return evalSwept(netlist.ofAssign[u.id]);
   const ContAssign& a = assigns[u.id];
   if (plan.delays.on && !settled_ && (a.delays || pathDelayed(a))) return evalAssign(u.id);
   curScope = a.scope;

@@ -267,7 +267,7 @@ void Kernel::strobe(const Event& ev) {
     fd = fdArg(extra[ev.b + 1]);
     first = 1;
   }
-  display(fd, formatArgs(ev.a, ev.b, first, static_cast<uint32_t>(ev.lo), ev.width) + "\n");
+  display(fd, formatArgs(ev.a, ev.b, first, static_cast<uint32_t>(ev.lo), static_cast<uint32_t>(ev.x)) + "\n");
 }
 
 // 17.1.3: a monitor displays at the end of a time step in which one of its arguments,
@@ -371,13 +371,8 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
         return;
       case 1: display(fd, formatArgs(in.a, in.b, first, in.scope, in.node)); return;
       case 2: {
-        Event ev;
-        ev.kind = Event::Strobe;
-        ev.a = in.a;
-        ev.b = in.b;
-        ev.lo = in.scope;
-        ev.width = in.node;
-        schedule(now, std::move(ev), 3);
+        schedule(now, {.kind = Event::Strobe, .a = in.a, .b = in.b, .lo = static_cast<int32_t>(in.scope), .x = in.node},
+                 sim::Region::Postponed);
         return;
       }
       case 3: {

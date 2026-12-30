@@ -58,12 +58,7 @@ void Kernel::switchControl(uint32_t id) {
   if (sw.delays > 1 && state == 2) d = std::min(delayOf(sw.delay[0], sw.scope), delayOf(sw.delay[1], sw.scope));
   sw.pendingState = state;
   sw.hasPending = true;
-  Event ev;
-  ev.kind = Event::SwitchState;
-  ev.a = id;
-  ev.b = state;
-  ev.gen = ++sw.generation;
-  schedule(now + d, std::move(ev), 0);
+  schedule(now + d, {.kind = Event::SwitchState, .a = id, .b = state, .x = ++sw.generation});
 }
 
 void Kernel::applySwitchState(uint32_t id, uint8_t state) {

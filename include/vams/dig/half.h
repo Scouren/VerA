@@ -41,11 +41,7 @@ class KernelHalf : public DigitalHalf {
   void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) override;
   void setMacroProcess(std::function<bool()> fn) override { k_->macroProcess = std::move(fn); }
   void setExplicitEvents(std::function<bool()> fn) override { k_->explicitEvents = std::move(fn); }
-  void touch(uint64_t at) override {
-    Event ev;
-    ev.kind = Event::VpiMarker;
-    k_->schedule(std::max(at, k_->now), std::move(ev), 0);
-  }
+  void touch(uint64_t at) override { k_->schedule(std::max(at, k_->now), {.kind = Event::VpiMarker}); }
   sim::FileTable* files() override { return &k_->fio; }
 
  protected:

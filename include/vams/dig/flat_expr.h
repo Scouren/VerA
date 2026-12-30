@@ -1,0 +1,85 @@
+// Expressions of at most 64 bits as a flat list of operations on (value, unknown) planes: what the event queue
+// evaluates in place of the tree (elab/eval.h), to the same value. An operation works on a small stack of planes:
+// `at` is its result and first operand, at + 1 and at + 2 are the others. A select at a constant place of a net or
+// variable, however wide, is one load. Whatever has no operation here is one `Tree`: that part by ExprEval::evalVec.
+#pragma once
+#include <cstdint>
+#include <vector>
+
+#include "vams/base/config.h"
+#include "vams/base/logic.h"
+
+namespace vams::dig {
+
+struct Kernel;
+
+struct Planes {  // as LogicVec's: 0 is 00, 1 is 10, z is 01, x is 11 (a, b)
+  uint64_t a, b;
+  bool operator==(const Planes&) const = default;
+};
+
+struct FlatOp {
+  enum Kind : uint8_t {
+    End,       // the value is that of the bottom of the stack
+    Load,      // the bits `mask` of cell `arg`, `shift` down
+    LoadWide,  // `shift` bits of cell `arg` from bit `mask` on
+    Const,     // FlatCode::consts[arg]
+    Tree,      // expression `arg`
+    // one operand
+    Input,  // as an input of a gate: z is x
+    Not,
+    Mask,    // its low bits
+    Shift,   // `shift` down
+    Extend,  // from `shift` bits, by the sign
+    Repeat,  // `arg` copies of `shift` bits
+    Neg,
+    LogNot,
+    RedAnd,
+    RedOr,
+    RedXor,
+    Invert,  // of one bit
+    // two operands
+    And,
+    Or,
+    Xor,
+    Join,  // the first above `shift` bits of the second
+    LogAnd,
+    LogOr,
+    Add,
+    Sub,
+    Mul,
+    Eq,
+    CaseEq,
+    Less,        // unsigned
+    LessSigned,  // of `shift` bits
+    ShiftLeft,
+    ShiftRight,
+    ShiftSigned,  // of `shift` bits
+    // three
+    Cond,
+  };
+  Kind kind = End;
+  uint8_t at = 0, shift = 0;
+  uint32_t arg = 0;
+  uint64_t mask = 0;  // of the result
+};
+
+struct FlatCode {
+  static constexpr uint32_t kDepth = 16;  // of the stack
+  std::vector<FlatOp> ops;
+  std::vector<Planes> consts;
+
+  // The operations for an expression, or for a gate over its inputs; kNone32: it takes the tree.
+  uint32_t compile(Kernel& k, uint32_t expr);
+  uint32_t compileGate(Kernel& k, uint32_t gate);
+};
+
+// The bits of a net or variable that an expression reads: those of one element, or `whole`.
+struct ReadBits {
+  uint32_t obj = 0, elem = 0, lo = 0, width = 0;
+  bool whole = true;
+};
+// ... all of them. False: it calls something, and may have another value without a change.
+bool readBits(Kernel& k, uint32_t expr, std::vector<ReadBits>& out);
+
+}  // namespace vams::dig

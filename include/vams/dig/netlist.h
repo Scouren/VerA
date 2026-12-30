@@ -1,0 +1,128 @@
+// The netlist as the event queue runs it: who is told when a net or variable changes, what each continuous assignment
+// and gate evaluates, and where its value goes. Made once, before the run, from the kernel's tables (src/dig/netlist.cpp);
+// src/dig/elements.cpp runs it.
+//
+// An *element* is a continuous assignment or a gate. Elements that read the same variable have numbers one behind the
+// other, so a change wakes ranges of them, and one event stands for a range: for as many events in a row, one an
+// element, as the queue of clause 11 has. An element that is woken by a change of bits it does not read keeps the turn
+// that this gives it (nobody can tell from the order that there are ranges) but is not evaluated: the bits `woken` and
+// `stale` say the two things.
+#pragma once
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "vams/base/config.h"
+#include "vams/dig/flat_expr.h"
+#include "vams/dig/plan.h"
+
+namespace vams::dig {
+
+extern "C" {
+struct vd_hot;
+typedef void (*vd_narrow_fn)(vd_hot* h, uint64_t* out);
+}
+
+// A set of small numbers.
+struct Bits {
+  std::vector<uint64_t> words;
+  void assign(size_t n) { words.assign(n / 64 + 1, 0); }
+  bool test(uint32_t i) const { return words[i / 64] >> i % 64 & 1; }
+  void set(uint32_t i) { words[i / 64] |= uint64_t(1) << i % 64; }
+  void reset(uint32_t i) { words[i / 64] &= ~(uint64_t(1) << i % 64); }
+};
+
+// What is evaluated, and after how long its value arrives.
+struct Element {
+  enum Form : uint8_t {
+    General,   // Kernel::evalAssign or evalGate: strengths, module paths, wide or real values, delays that vary
+    Flat,      // `ops`
+    Compiled,  // `fn`, of a program
+  };
+  vd_narrow_fn fn = nullptr;
+  uint32_t ops = kNone32;
+  uint32_t id = 0;            // the assignment or gate
+  uint32_t driver = kNone32;  // the only one it has, else none
+  uint32_t width = 1;         // of the value
+  Form form = General;
+  bool gate = false;
+  bool delayed = false;
+  bool vector = false;  // a delay goes by the vector as a whole (6.1.3)
+  // By what the value becomes: 1 (or a vector), 0, z, x. In ticks.
+  std::array<uint64_t, 4> delay = {};
+};
+
+// The value on its way, or the last that arrived.
+struct Pending {
+  Planes value = {};
+  uint64_t generation = 0;  // an event of another one has been overtaken (inertial delay)
+  bool any = false;         // there has been one
+};
+
+// Where a driver of at most 64 bits puts its value.
+struct Output {
+  enum Mode : uint8_t {
+    General,  // Driver::value, then Kernel::resolveNet: strengths, net types, forces, net delays
+    Alone,    // nobody else drives these bits: they are the driver's
+    Shared,   // strong drivers that all have their value here: 0, 1 or x by 4.6.1
+  };
+  Planes value = {};  // Shared: what this one drives
+  uint32_t net = kNone32, elem = 0, cell = 0;
+  uint32_t lo = 0;
+  uint32_t firstOther = 0, others = 0;  // Shared: in Netlist::overlaps
+  uint8_t width = 0;
+  Mode mode = General;
+  Mode free = General;  // ... while no force holds the net
+};
+
+struct Overlap {  // another driver with bits of an output's range
+  uint32_t driver = 0;
+  int32_t shift = 0;  // where its first bit is in the range
+};
+
+// Whom a change of one object concerns, in the order in which they began to watch.
+struct FanOut {
+  uint32_t first = 0, count = 0;  // in Netlist::calls
+  uint32_t dynamic = 0;           // the first of Kernel::watchers that is not in `calls`: waiters and their like
+  // Which elements read the changed bits: rows of Netlist::readers, one per 2^shift bits of each element of an array,
+  // then one of those that read much of it, whatever changes. No rows: all of them do.
+  uint32_t row = kNone32;
+  uint32_t rowsPerElem = 0;
+  uint8_t shift = 0;
+};
+struct Call {
+  enum Kind : uint8_t {
+    Wake,   // elements [first, first + count)
+    Input,  // gate `first`, a sequential primitive: its state goes from one input change to the next (8.4)
+    Timing,
+    Path,
+    Switch,
+  };
+  uint32_t first = 0;
+  uint32_t count : 28 = 0;
+  uint32_t kind : 4 = Wake;
+};
+
+struct Netlist {
+  bool made = false;
+  bool exact = true;  // evaluate only what reads a changed bit (not with a VPI application, nor driver access)
+  std::vector<Element> elements;
+  std::vector<Pending> pending;  // per element
+  Bits woken, stale;             // per element: it has a turn in the queue; it reads what has changed
+  std::vector<uint32_t> ofAssign, ofGate;
+  std::vector<FanOut> fans;  // per object
+  std::vector<Call> calls;
+  Rows<uint32_t> readers;
+  std::vector<Output> outputs;  // per driver
+  std::vector<Overlap> overlaps;
+};
+
+// Bits of a net or variable that have changed: those of `mask` from `lo` on, in one element.
+struct Change {
+  uint32_t elem = kNone32;  // kNone32: any of them
+  uint32_t lo = 0;
+  uint64_t mask = 0;     // 0: any
+  bool element = false;  // an element has done it
+};
+
+}  // namespace vams::dig

@@ -45,20 +45,16 @@ void Kernel::startPlan() {
 void Kernel::startMade() {
   PlanRun& r = planRun;
   for (uint32_t i = plan.made; plan.on && i < plan.mode.size(); ++i) {
-    Event ev;
     const uint32_t place = plan.placeOf[i];
     if (plan.mode[i] == Plan::Mode::Group) {
       uint32_t g = 0;
       while (place >= plan.groups[g].batches.back().first + plan.groups[g].batches.back().count) ++g;
-      ev.kind = Event::RunMember, ev.a = place, ev.b = g;
+      schedule(0, {.kind = Event::RunMember, .a = place, .b = g});
       ++r.starting;
     } else if (plan.mode[i] == Plan::Mode::Exact) {
-      ev.kind = Event::RunExact, ev.a = place;
+      schedule(0, {.kind = Event::RunExact, .a = place});
       r.queued[plan.groups.size() + place] = 1;
-    } else {
-      continue;
     }
-    schedule(0, std::move(ev), 0);
   }
 }
 
@@ -79,9 +75,7 @@ void Kernel::requestSweep() {
 }
 
 void Kernel::queueSweep() {
-  Event ev;
-  ev.kind = Event::Sweep;
-  schedule(now, std::move(ev), 0);
+  schedule(now, {.kind = Event::Sweep});
 }
 
 void Kernel::mark(uint32_t unit) {
@@ -98,27 +92,24 @@ void Kernel::mark(uint32_t unit) {
     requestSweep();
   } else if (!(planRun.dirty[unit >> 6] & bit)) {
     planRun.dirty[unit >> 6] |= bit;
-    Event ev;
-    ev.kind = Event::EvalUnit;
-    ev.a = unit;
-    schedule(now, std::move(ev), 0);
+    schedule(now, {.kind = Event::EvalUnit, .a = unit});
   }
 }
 
-void Kernel::markReaders(uint32_t obj, uint32_t elem, uint64_t mask) {
+void Kernel::markReaders(uint32_t obj, const Change& c) {
+  const uint64_t mask = c.mask && objects[obj].width <= 64 ? c.mask << c.lo : ~uint64_t(0);
+  // A unit with events of its own has its turn whatever bits of a net an element has changed: so it is in the queue
+  // without a plan (dig/netlist.h).
+  const uint32_t anyway = c.element ? plan.queuedUnits : 0;
   for (const Plan::Fan *f = plan.objFan.begin(obj), *e = plan.objFan.end(obj); f != e; ++f)
-    if (f->mask & mask) mark(f->unit);
+    if (f->mask & mask || f->unit < anyway) mark(f->unit);
   if (cycle.active && obj < plan.unnamed.size() && plan.unnamed[obj]) requestSweep();
-  if (obj < plan.cellBase.size() && plan.cellBase[obj] != kNone32) {
-    uint32_t row = plan.cellBase[obj], n = 1;
-    if (elem == kNone32)
-      n = objects[obj].count;
-    else
-      row += elem;
-    for (uint32_t i = row; i < row + n; ++i)
-      for (const Plan::Fan *f = plan.cellFan.begin(i), *e = plan.cellFan.end(i); f != e; ++f)
-        if (f->mask & mask) mark(f->unit);
-  }
+  if (obj >= plan.cellBase.size() || plan.cellBase[obj] == kNone32) return;
+  const uint32_t base = plan.cellBase[obj], one = base + c.elem;
+  const bool all = c.elem == kNone32 || anyway;
+  for (uint32_t i = all ? base : one, last = all ? base + objects[obj].count - 1 : one; i <= last; ++i)
+    for (const Plan::Fan *f = plan.cellFan.begin(i), *e = plan.cellFan.end(i); f != e; ++f)
+      if ((f->mask & mask && (c.elem == kNone32 || i == one)) || f->unit < anyway) mark(f->unit);
 }
 
 // An edge list occurred: its group or process runs, unless it already will (it is not waiting).
@@ -129,13 +120,10 @@ void Kernel::fire(uint32_t target) {
     r.queued[target] = 1;
     return;
   }
-  Event ev;
   if (target >= plan.groups.size()) {
     if (r.queued[target] || !r.serial[target]) return;
     r.queued[target] = 1;
-    ev.kind = Event::RunExact;
-    ev.a = target - static_cast<uint32_t>(plan.groups.size());
-    schedule(now, std::move(ev), 0);
+    schedule(now, {.kind = Event::RunExact, .a = target - static_cast<uint32_t>(plan.groups.size())});
     return;
   }
   if (segment_ && cycle.hide && !cycle.apart[target] && !cycle.queued && !program->numLeads && sched.idleNow()) {
@@ -148,21 +136,15 @@ void Kernel::fire(uint32_t target) {
   if (r.armedMembers[target] == end - first) {
     if (r.queued[target]) return;
     r.queued[target] = 1;
-    ev.kind = Event::RunGroup;
-    ev.a = target;
-    schedule(now, std::move(ev), 0);
+    schedule(now, {.kind = Event::RunGroup, .a = target});
     return;
   }
   for (uint32_t m = first; m < end; ++m) {  // time 0: some have not started
     if (!r.memberArmed[m]) continue;
     r.memberArmed[m] = 0;
     --r.armedMembers[target];
-    Event one;
-    one.kind = Event::RunMember;
-    one.a = m;
-    one.b = target;
     ++r.starting;
-    schedule(now, std::move(one), 0);
+    schedule(now, {.kind = Event::RunMember, .a = m, .b = target});
   }
 }
 
@@ -226,7 +208,7 @@ void Kernel::driveUnit(const ContAssign& a, const LogicVec& v) {
       lv::assignPart(next, dr.lo, lv::select(lv::resize(v, lvals[a.lval].width, false), pos, dr.width));
       if (next == cur) continue;
       cur = std::move(next);
-      changed(obj, dr.elem);
+      changed(obj, {dr.elem});
       continue;
     }
     uint64_t na = (cur.a()[0] & ~(m << dr.lo)) | ((va >> pos & m) << dr.lo),
@@ -235,7 +217,7 @@ void Kernel::driveUnit(const ContAssign& a, const LogicVec& v) {
     if (!diff) continue;
     cur.a()[0] = na;
     cur.b()[0] = nb;
-    changed(obj, dr.elem, diff);
+    changed(obj, {dr.elem, 0, diff});
   }
 }
 
@@ -254,7 +236,7 @@ void Kernel::driveWide(const ContAssign& a, const LogicVec& value, uint32_t obj,
     lv::assignPart(next, dr.lo, lv::select(v, pos, dr.width));
     if (next == cur) continue;
     cur = std::move(next);
-    if (tell) changed(o, dr.elem);
+    if (tell) changed(o, {dr.elem});
   }
 }
 

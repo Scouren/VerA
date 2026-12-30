@@ -31,7 +31,9 @@
 #include "vams/base/config.h"
 #include "vams/base/interner.h"
 #include "vams/base/logic.h"
+#include "vams/dig/event.h"
 #include "vams/dig/event_queue.h"
+#include "vams/dig/netlist.h"
 #include "vams/dig/workers.h"
 #include "vams/dig/plan.h"
 #include "vams/elab/design.h"
@@ -193,7 +195,6 @@ struct ContAssign {
   uint32_t delay[3] = {kNone32, kNone32, kNone32};  // rise, fall, turn-off (exprs)
   uint8_t delays = 0;
   uint8_t str0 = 6, str1 = 6;
-  bool pending = false;  // an evaluation is scheduled
   bool isReal = false;
   uint64_t generation = 0;  // cancels a scheduled update (inertial delay)
   LogicVec last;            // the value last scheduled or driven
@@ -249,7 +250,6 @@ struct Gate {
   uint8_t delays = 0;
   uint8_t str0 = 6, str1 = 6;
   uint32_t udp = kNone32;
-  bool pending = false;
   uint64_t generation = 0;
   Bit state = Bit::X;  // the last scheduled output
   Bit udpState = Bit::X;
@@ -421,46 +421,6 @@ struct Watch {  // who to tell when an object changes
   enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla, Override, PathSource } kind;
   uint32_t id;
   uint32_t serial = 0;  // Waiter, Override: the registration it belongs to (a slot is reused)
-};
-
-struct Event {
-  enum Kind : uint8_t {
-    Resume,       // a = thread; gen
-    EvalAssign,   // a = continuous assignment
-    EvalGate,     // a = gate
-    DriveAssign,  // a = continuous assignment; gen; value
-    DrivePath,    // a = continuous assignment behind module paths; gen; value = the bits, then a mask of the ones it
-                  // changes
-    DriveGate,    // a = gate; gen; value (per-bit strengths in the low byte for 1-bit outputs)
-    Nba,          // lval resolved: obj, elem, lo, width; value
-    NbaReal,
-    Strobe,  // a = system task id; b = extra -> its arguments; lo = scope; width = syntax node
-    Finish,
-    TimingTimer,    // a = timing check; gen
-    SwitchState,    // a = switch; b = its new conduction state; gen
-    PlaEval,        // a = asynchronous logic array
-    OverrideEval,   // a = procedural continuous assignment or force; b = its serial
-    NetUpdate,      // a = net; b = element; gen; value: the net's value after its net delay
-    NetDecay,       // a = trireg net; b = element; gen: its stored charge decays to x (7.14.2)
-    TimingDelayed,  // a = timing check; b = 0 reference, 1 data; lo = from * 4 + to; width = condition: a delayed
-                    // signal's transition (15.5.1)
-    VpiPut,         // a = scheduled vpi_put_value (digital_vpi.cpp)
-    VpiMarker,      // nothing: makes a time slot exist for a VPI time callback
-    // the static schedule (dig/plan.h, planrun.cpp)
-    Sweep,      // the marked units of the combinational logic
-    EvalUnit,   // a = unit: one of the first Plan::queuedUnits
-    RunGroup,   // a = group: the clocked processes one edge woke
-    Cycle,      // the components' cycle: what the groups that ran write (a compiled program)
-    RunMember,  // a = index in Plan::members: one of them, while the others have not started yet
-    RunExact,   // a = index in Plan::exact
-    Arm,        // a = process: it starts, and waits for its event control
-  } kind = Resume;
-  uint32_t a = 0, b = 0;
-  int64_t lo = 0;
-  uint32_t width = 0;
-  uint64_t gen = 0;
-  LogicVec value;
-  double real = 0.0;
 };
 
 struct MonitorState {
@@ -1067,7 +1027,7 @@ struct Kernel : elab::ExprEval {
   void mark(uint32_t unit);
   void requestSweep();
   void queueSweep();
-  void markReaders(uint32_t obj, uint32_t elem, uint64_t mask);
+  void markReaders(uint32_t obj, const Change& c);
   void fire(uint32_t target);
   void runBody(uint32_t code, bool interpret = false, uint32_t pc = 1);
   void runSweep();
@@ -1134,28 +1094,34 @@ struct Kernel : elab::ExprEval {
   LogicVec& objValSlow(uint32_t obj, uint32_t elem);
   std::vector<uint32_t>
       staticSlot_;  // per object: its first cell in vals (a ready, non-automatic, non-real declaration), else kNone32
-  // A continuous assignment the kernel runs without the general machinery: its expression
-  // compiled (at most 64 bits), no delay, no module path, one strong driver of a whole
-  // element of a plain net that nothing else drives (built by start(); see fastAssign).
-  struct FastAssign {
-    vd_narrow_fn fn = nullptr;  // null: the general path
-    uint32_t driver = 0, net = 0, cell = 0, drivers = 0;
-    uint32_t scope = 0, expr = 0;
-  };
-  std::vector<FastAssign> fastAssigns_;
-  std::vector<uint8_t> assignPending_;  // per continuous assignment: an evaluation is scheduled (ContAssign::pending,
-                                        // kept here: notify() reads it per change)
-  void buildFastAssigns();
-  bool fastAssign(uint32_t id);
+  // The assignments and gates as the event queue runs them (dig/netlist.h; netlist.cpp makes it, elements.cpp runs it).
+  Netlist netlist;
+  FlatCode flat;
+  void makeNetlist();
+  void dissolveNetlist();
+  Planes evalFlat(uint32_t first);  // flat_expr.cpp
+  void wakeElements(uint32_t first, uint32_t count, bool stale);
+  void wakeReaders(uint32_t obj, const Change& c);
+  void markStale(const FanOut& f, const Change& c);
+  void evaluate(uint32_t first, uint32_t count);
+  Planes narrowValue(const Element& e);
+  void evalElement(uint32_t number);
+  void driveArrived(const Event& ev);
+  void driveElement(const Element& e, const Planes& v);
+  void drive(uint32_t driver, const Planes& v);
+  void drive(uint32_t driver, const LogicVec& v);
+  LogicVec driven(uint32_t driver);
+  Planes resolved(const Output& out) const;
+  void writeNet(const Output& out, const Planes& v);
+  void holdNet(uint32_t obj);
+  void freeNet(uint32_t obj);
   double& objReal(uint32_t obj, uint32_t elem);
   void assign(uint32_t lval, const Value& v);
   void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool procedural);
   void writeReal(uint32_t obj, uint32_t elem, double r);
-  void changed(uint32_t obj, uint32_t elem = kNone32,
-               uint64_t mask = ~uint64_t(0));  // element (kNone32: any) and bits that changed
-  void changedIn(uint32_t obj, uint32_t elem = kNone32,
-                 uint64_t mask = ~uint64_t(0));  // changed(), for a variable that may be automatic
-  Frame* notifyFrame = nullptr;                  // while an automatic variable's change is notified: its activation
+  void changed(uint32_t obj, const Change& change = {});
+  void changedIn(uint32_t obj, const Change& change = {});  // changed(), for a variable that may be automatic
+  Frame* notifyFrame = nullptr;  // while an automatic variable's change is notified: its activation
   uint32_t notifyRoutine = 0;
   Value callFunction(uint32_t routine, uint32_t argList, uint32_t node);
   struct ResolvedLval {
@@ -1173,13 +1139,22 @@ struct Kernel : elab::ExprEval {
   void start();  // run() is start() and the scheduler until no event is left
   void runUntil(
       uint64_t horizon);  // after start(): every time slot at times <= horizon, without the VPI (a host steps the run)
-  void schedule(uint64_t time, Event&& ev, int region = 0) {
+  void schedule(uint64_t time, const Event& ev, sim::Region region = sim::Region::Active) {
     if (quiet_) [[unlikely]]
       endQuiet();
     if (!direct_.empty()) [[unlikely]]
       flushDirect();
-    sched.schedule(time, std::move(ev), static_cast<sim::Region>(region));
-  }  // 0 active, 1 inactive, 2 nba, 3 postponed
+    sched.schedule(time, ev, region);
+  }
+  // The values of events that are wider than 64 bits; a place is used again with its memory.
+  struct WideValues {
+    std::deque<LogicVec> values;  // (a deque: a value that is being written stays where it is)
+    std::vector<uint32_t> free;
+    uint32_t put(const LogicVec& v);
+  } wideValues;
+  void scheduleWrite(uint64_t time, uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, sim::Region region);
+  LogicVec writtenValue(const Event& ev) const;
+  void nbaWrite(const Event& ev);
   uint32_t spawnThread(uint32_t code, uint32_t pc, uint32_t scope);
   void runThread(uint32_t t);
   int runCode(Thread& th);  // the thread's compiled body (or step) until it stops (0) or the budget is spent (2)
@@ -1188,11 +1163,11 @@ struct Kernel : elab::ExprEval {
   void endThread(uint32_t tid);
   void registerWait(uint32_t tid, uint32_t eventControl);
   void registerCondWait(uint32_t tid, uint32_t cond);
-  void notify(uint32_t obj, uint32_t elem = kNone32, uint64_t mask = ~uint64_t(0));
+  void notify(uint32_t obj, const Change& change, bool sweepToo = true);
   void strengthChanged(uint32_t obj);
   void checkWaiter(uint32_t wid);
   void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);
-  void execute(Event& ev);
+  void execute(const Event& ev);
   void strobe(const Event& ev);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
@@ -1428,6 +1403,9 @@ struct Kernel : elab::ExprEval {
   void activePaths(uint32_t port, std::vector<uint32_t>& active);
   bool pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit from, Bit to, uint64_t& at, uint32_t& chosen,
                  uint64_t& delay);
+  struct PathMove {  // the bits `mask` of a path-delayed output change to those of `value`
+    LogicVec value, mask;
+  };
   void evalPath(uint32_t assign, const LogicVec& v);
   void evalLoad(uint32_t assign, const LogicVec& v);
   LoadDelay& loadDelay(ContAssign& a, uint32_t src, uint32_t lo, uint32_t width);  // made if it is not there
@@ -1443,7 +1421,10 @@ struct Kernel : elab::ExprEval {
   }
   void splitPath(uint32_t id);
   void negativeTimingDelays(size_t first, size_t last);
+  void schedulePath(uint64_t time, uint32_t assign, uint64_t generation, const PathMove& m);
+  PathMove pathMove(const Event& ev) const;
   void drivePath(const Event& ev);
+  void drivePath(uint32_t assign, uint64_t generation, const PathMove& m);
   bool timingCondTrue(const TimingCond& c);
   void timingEvent(uint32_t id);
   void timingTransition(uint32_t id, bool data, Bit from, Bit to, bool cond);
@@ -1453,6 +1434,7 @@ struct Kernel : elab::ExprEval {
   // A condition's text with its scalar constants in one form: 1'b1, 1'B1, 'b1 and 1 are the same (A.7.5.3).
   static std::string normalCondition(const std::string& text);
   void sdfAnnotate(const Instr& in);  // $sdf_annotate (clause 16)
+  void annotate(const Instr& in);
 
   // ---- what the run asks of the syntax tree (Sim answers from the tree, a program from
   // what the compiler recorded) ----

@@ -172,7 +172,6 @@ void Kernel::evalPath(uint32_t id, const LogicVec& v) {
 }
 
 LoadDelay& Kernel::loadDelay(ContAssign& a, uint32_t src, uint32_t lo, uint32_t width) {
-  fastAssigns_.clear();  // the general path from now on
   a.sdfDelay = true;
   for (LoadDelay& l : a.loads)
     if (l.src == src && l.lo == lo && l.width == width) return l;
@@ -196,7 +195,7 @@ void Kernel::evalLoad(uint32_t id, const LogicVec& v) {
     if (rep(l.src) == net)  // the port and the net are one (12.3.10): what this instance drives onto it
       for (uint32_t d : objDrivers[net])
         if (within(drivers[d].scope, objects[l.src].scope)) {
-          now = drivers[d].value;
+          now = driven(d);
           break;
         }
     moved[i] = l.last.width() != 0 && !(l.last == now);
@@ -239,14 +238,14 @@ void Kernel::sendDelayed(uint32_t id, const LogicVec& v, PulseStyle ps, Choose&&
   const uint64_t gen = ++a.generation;
   struct Group {  // the bits that change together
     uint64_t at;
-    LogicVec value;  // w bits, then the mask
+    PathMove move;
   };
   std::vector<Group> groups;
   auto emit = [&](uint64_t when, uint32_t bit, Bit b) {
     auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.at == when; });
-    if (it == groups.end()) it = groups.insert(it, Group{when, LogicVec::filled(2 * w, Bit::Zero)});
-    it->value.setBit(bit, b);
-    it->value.setBit(w + bit, Bit::One);
+    if (it == groups.end()) it = groups.insert(it, Group{when, {LogicVec(w), LogicVec(w)}});
+    it->move.value.setBit(bit, b);
+    it->move.mask.setBit(bit, Bit::One);
   };
   for (uint32_t i = 0; i < w; ++i) {
     Bit from = a.last.bit(i), to = v.bit(i);
@@ -297,29 +296,50 @@ void Kernel::sendDelayed(uint32_t id, const LogicVec& v, PulseStyle ps, Choose&&
   }
   a.last = v;
   for (Group& g : groups) {
-    Event ev;
-    ev.kind = Event::DrivePath;
-    ev.a = id;
-    ev.gen = gen;
-    ev.value = std::move(g.value);
     if (g.at == now)
-      drivePath(ev);
+      drivePath(id, gen, g.move);
     else
-      schedule(g.at, std::move(ev), 0);
+      schedulePath(g.at, id, gen, g.move);
   }
 }
 
+// Up to 21 bits lie in the event (both planes of the value, then the mask), more are two wide values.
+static constexpr uint32_t kPathBits = 21;
+void Kernel::schedulePath(uint64_t time, uint32_t id, uint64_t gen, const PathMove& m) {
+  Event ev{.kind = Event::DrivePath, .a = id, .x = gen};
+  const uint32_t w = m.value.width();
+  if (w <= kPathBits) {
+    ev.width = static_cast<uint8_t>(w);
+    ev.y = m.value.a()[0] | m.value.b()[0] << kPathBits | m.mask.a()[0] << 2 * kPathBits;
+  } else {
+    ev.y = wideValues.put(m.value) | uint64_t(wideValues.put(m.mask)) << 32;
+  }
+  schedule(time, ev);
+}
+
+Kernel::PathMove Kernel::pathMove(const Event& ev) const {
+  if (!ev.width) return {wideValues.values[ev.y & 0xffffffff], wideValues.values[ev.y >> 32]};
+  const uint64_t bits = (uint64_t(1) << ev.width) - 1;
+  return {LogicVec(ev.width, ev.y & bits, ev.y >> kPathBits & bits), LogicVec(ev.width, ev.y >> 2 * kPathBits & bits)};
+}
+
 void Kernel::drivePath(const Event& ev) {
-  ContAssign& a = assigns[ev.a];
-  const uint32_t w = ev.value.width() / 2;
+  drivePath(ev.a, ev.x, pathMove(ev));
+  if (ev.width) return;
+  wideValues.free.push_back(static_cast<uint32_t>(ev.y));
+  wideValues.free.push_back(static_cast<uint32_t>(ev.y >> 32));
+}
+
+void Kernel::drivePath(uint32_t id, uint64_t gen, const PathMove& m) {
+  ContAssign& a = assigns[id];
   LogicVec v = a.driven;
-  for (uint32_t i = 0; i < w; ++i)
-    if (ev.value.bit(w + i) == Bit::One && ev.gen >= a.pathBits[i].alive) {
-      v.setBit(i, ev.value.bit(i));
+  for (uint32_t i = 0; i < v.width(); ++i)
+    if (m.mask.bit(i) == Bit::One && gen >= a.pathBits[i].alive) {
+      v.setBit(i, m.value.bit(i));
       if (a.pathBits[i].at <= now) a.pathBits[i].active = false;
     }
   a.driven = v;
-  driveAssign(ev.a, v);
+  driveAssign(id, v);
 }
 
 // One path of vectors becomes a path for each pair of its bits: SDF gives them delays of their own.
@@ -408,13 +428,8 @@ void Kernel::timingEvent(uint32_t id) {
   // A negative timing check reads delayed copies of its signals (15.5.1): their
   // transitions reach it later.
   auto later = [&](bool data, Bit f, Bit to2, bool c, uint64_t d) {
-    Event ev;
-    ev.kind = Event::TimingDelayed;
-    ev.a = id;
-    ev.b = data ? 1 : 0;
-    ev.lo = static_cast<int64_t>(static_cast<uint32_t>(f) * 4 + static_cast<uint32_t>(to2));
-    ev.width = c ? 1 : 0;
-    schedule(now + d, std::move(ev), 0);
+    const uint32_t edge = static_cast<uint32_t>(f) * 4 + static_cast<uint32_t>(to2);
+    schedule(now + d, {.kind = Event::TimingDelayed, .a = id, .b = data, .lo = static_cast<int32_t>(edge), .x = c});
   };
   if (transition(t.refExpr, t.lastRef, t.seenRef, from, to)) {
     bool c = cond(t.refCond) && cond(t.checkCond);
@@ -450,11 +465,7 @@ void Kernel::armTimingTimer(uint32_t id) {
   uint64_t d = t.check.deadline();
   if (d == sim::TimingCheck::kNever || d == t.timerAt) return;
   t.timerAt = d;
-  Event ev;
-  ev.kind = Event::TimingTimer;
-  ev.a = id;
-  ev.gen = ++t.timerGen;
-  schedule(d, std::move(ev), 0);
+  schedule(d, {.kind = Event::TimingTimer, .a = id, .x = ++t.timerGen});
 }
 
 void Kernel::timingTimer(uint32_t id, uint64_t gen) {

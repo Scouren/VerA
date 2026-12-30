@@ -203,10 +203,15 @@ void Kernel::evalUnit(uint32_t unit) {
     return;
   }
   const ContAssign& a = assigns[u.id];
+  if (plan.delays.on && !settled_ && (a.delays || pathDelayed(a))) return evalAssign(u.id);
   curScope = a.scope;
   curFrames = nullptr;
-  if (lvals[a.lval].width > 64) return driveWide(a, evalNarrow(a.expr), kNone32, 0, true);
-  LogicVec v = evalNarrow(a.expr);
+  driveUnit(a, evalNarrow(a.expr));
+}
+
+// The value of an assignment of the sweep reaches what it drives.
+void Kernel::driveUnit(const ContAssign& a, const LogicVec& v) {
+  if (lvals[a.lval].width > 64) return driveWide(a, v, kNone32, 0, true);
   uint64_t va = v.a()[0], vb = v.b()[0];
   uint32_t pos = lvals[a.lval].width;
   for (uint32_t d : a.drivers) {  // most significant first; each its own bits of its net

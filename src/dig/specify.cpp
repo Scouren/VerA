@@ -61,6 +61,7 @@ bool Kernel::pathDelayValues(PathRt& p) {
 
 void Kernel::pathSourceChanged(uint32_t id) {
   PathRt& p = paths[id];
+  movedAt_ = now;
   curFrames = nullptr;
   for (size_t i = 0; i < p.srcExprs.size(); ++i) {
     LogicVec v = evalVec(p.srcExprs[i]);
@@ -376,6 +377,7 @@ bool Kernel::timingCondTrue(const TimingCond& c) {
 // A signal of a timing check changed: tell the check about the transition.
 void Kernel::timingEvent(uint32_t id) {
   TimingCheckRt& t = timingChecks[id];
+  movedAt_ = now;
   uint32_t savedScope = curScope;
   curScope = t.scope;
   curFrames = nullptr;

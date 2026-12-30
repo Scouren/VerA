@@ -1,0 +1,24 @@
+#0   0 0
+#0.0 1 0
+divided 0: 1 0 x
+divided 1: 0 1 1
+divided 0: 1 1 1
+divided 1: 0 1 1
+divided 0: 1 1 1
+divided 1: 0 1 1
+shift 0 0xx
+      x x
+shift 0 00x
+      0 0
+shift 0 000
+      0 0
+shift 1 100
+      0 0
+shift 1 110
+      1 1
+shift 0 011
+      1 1
+shift 0 001
+      0 0
+shift 1 100
+      0 0

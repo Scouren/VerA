@@ -17,6 +17,7 @@
 #include <array>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <ranges>
 
 #include "vams/dig/rewrite.h"
@@ -300,6 +301,142 @@ struct Lowering {
            std::ranges::any_of(objs, [&](uint32_t o) { return k.rep(o) >= moves.size() || moves[k.rep(o)]; });
   }
 
+  // ---- whether a clocked primitive may be a process ----
+  // The primitive gives its output the new value at once, the process with the `<=` of the moment. That is the same
+  // unless something in between can tell: `#0` goes on before any `<=`, and what an output wakes takes the old values
+  // of what a `<=` writes. So the outputs are followed as far as they come without a delay.
+  // Who reads an object among the processes: logic (it runs on every change of what it reads), others.
+  struct Readers {
+    bool wakes = false, reads = false;  // a process that is not logic waits for it; ... reads it
+    std::vector<uint32_t> logic;        // the code of each
+  };
+  std::vector<Readers> readers;  // per object
+  std::vector<uint8_t> met;      // per object: an output comes as far
+  std::vector<uint32_t> todo;
+  void meet(uint32_t o) {
+    if (o != kNone32 && !std::exchange(met[k.rep(o)], 1)) todo.push_back(k.rep(o));
+  }
+  void meetDrivers(const std::vector<uint32_t>& drivers) {
+    for (uint32_t d : drivers) meet(k.drivers[d].obj);
+  }
+
+  // The value of a delay's expression, where a variable has one value all the time.
+  std::optional<double> alwaysIs(uint32_t expr, int depth = 0) {
+    const Expr& e = k.exprs[expr];
+    if (e.op == EOp::Const && !k.consts[e.a].hasUnknown()) return lv::toReal(k.consts[e.a], e.isSigned());
+    if (e.op == EOp::RealConst) return k.realConsts[e.a];
+    if (e.op == EOp::Read && k.objects[k.rep(e.a)].kind == ObjKind::Var && depth < 8) {
+      if (values.empty()) findValues();
+      const uint32_t o = k.rep(e.a);
+      if (k.closed && k.objects[o].dims.empty() && begun[o] && values[o].size() == 1 && values[o][0] != kNone32)
+        return alwaysIs(values[o][0], depth + 1);
+    }
+    if (e.op == EOp::ToReal || (e.op == EOp::Resize && e.width >= k.exprs[e.a].width)) return alwaysIs(e.a, depth);
+    if (e.isReal() && (e.op == EOp::Mul || e.op == EOp::Div)) {
+      const std::optional<double> x = alwaysIs(e.a, depth), y = alwaysIs(e.b, depth);
+      if (x && y) return e.op == EOp::Mul ? *x * *y : *x / *y;
+    }
+    return std::nullopt;
+  }
+  bool mayBeZero(uint32_t delay, uint32_t scope) {
+    const std::optional<double> d = alwaysIs(delay);
+    return !d || !k.delayTicks(*d, scope);
+  }
+  bool delayed(const ContAssign& a) {
+    if (k.pathDelayed(a))
+      return std::ranges::all_of(k.portPaths.at(a.pathOut),
+                                 [&](uint32_t id) { return std::ranges::all_of(k.paths[id].delay, std::identity{}); });
+    return a.delays && std::none_of(a.delay, a.delay + a.delays, [&](uint32_t d) { return mayBeZero(d, a.scope); });
+  }
+
+  void findReaders(uint32_t code) {
+    const Code& c = k.codes[code];
+    std::vector<uint32_t> reads, writes, waits;
+    w.eachExpr(c, [&](uint32_t e) { k.collectReads(e, reads); }, [&](uint32_t l) { w.lvalObjs(l, writes); });
+    bool logic = !c.ins.empty() && c.ins[0].op == SOp::WaitEvent;
+    for (size_t pc = 0; pc < c.ins.size(); ++pc) {
+      if (c.ins[pc].op == SOp::WaitCond) k.collectReads(c.ins[pc].b, waits);
+      if (c.ins[pc].op != SOp::WaitEvent) continue;
+      const EventControl& ec = k.eventControls[c.ins[pc].a];
+      logic = logic && !pc && std::ranges::none_of(ec.items, [](const EventItem& i) { return i.edge & 3; });
+      for (const std::vector<uint32_t>& d : ec.deps) waits.insert(waits.end(), d.begin(), d.end());
+    }
+    for (std::vector<uint32_t>* v : {&reads, &writes, &waits}) {
+      for (uint32_t& o : *v) o = k.rep(o);
+      std::ranges::sort(*v);
+    }
+    logic = logic && std::ranges::all_of(reads, [&](uint32_t o) {
+              return std::ranges::binary_search(waits, o) || std::ranges::binary_search(writes, o);
+            });
+    for (uint32_t o : waits)
+      if (logic)
+        readers[o].logic.push_back(code);
+      else
+        readers[o].wakes = true;
+    for (uint32_t o : reads) readers[o].reads |= !logic;
+  }
+  // Whether a primitive that reads `o` can tell (`any`: whoever samples it can); it passes a change on, or not.
+  bool gateTells(const Gate& g, uint32_t o, bool any) {
+    if (g.kind == GateKind::Udp && k.udps[g.udp].table.sequential()) {
+      const Clocked& c = look(g.udp, 0);
+      for (uint32_t i = 0; i < g.inputs.size(); ++i) {
+        std::vector<uint32_t> objs;
+        k.collectReads(g.inputs[i], objs);
+        if ((any || !c.good || (c.edges[i] && !c.levels)) &&
+            std::ranges::any_of(objs, [&](uint32_t x) { return k.rep(x) == o; }))
+          return true;
+      }
+      if (!c.levels) return false;
+    }
+    if (!g.delays || std::any_of(g.delay, g.delay + g.delays, [&](uint32_t d) { return mayBeZero(d, g.scope); }))
+      meetDrivers(g.outDrivers);
+    return false;
+  }
+  bool someoneTells(uint32_t o, bool any) {
+    const Readers& r = readers[o];
+    if (r.wakes || (any && r.reads) || (o < k.objSwitches.size() && !k.objSwitches[o].empty())) return true;
+    for (uint32_t code : r.logic) {
+      std::vector<uint32_t> writes;
+      w.eachExpr(k.codes[code], [](uint32_t) {}, [&](uint32_t l) { w.lvalObjs(l, writes); });
+      for (uint32_t x : writes) meet(x);
+    }
+    if (o >= k.watchers.size()) return false;
+    for (const Watch& x : k.watchers[o]) {
+      if (x.kind == Watch::Switch || x.kind == Watch::Pla) return true;
+      if (x.kind == Watch::Gate && gateTells(k.gates[x.id], o, any)) return true;
+      if (x.kind == Watch::Assign && !delayed(k.assigns[x.id])) meetDrivers(k.assigns[x.id].drivers);
+    }
+    return false;
+  }
+
+  // Asked once, of all clocked primitives: with some of them processes and some not, one would take what the other has
+  // written already.
+  std::optional<bool> fits;
+  bool clockedFit() {
+    if (!fits) fits = !someoneTells();
+    return *fits;
+  }
+  bool someoneTells() {
+    bool later = false, zero = false;  // some `<=`; some `#` that may be `#0`
+    for (const Code& c : k.codes)
+      for (const Instr& in : c.ins) {
+        later = later || in.op == SOp::AssignNB;
+        zero = zero || (in.op == SOp::Delay && mayBeZero(in.b, in.scope));
+      }
+    if (!later && !zero) return false;
+    met.assign(k.objects.size(), 0), readers.assign(k.objects.size(), {});
+    for (const auto& [code, scope] : k.processes) findReaders(code);
+    for (const Gate& g : k.gates)
+      if (g.kind == GateKind::Udp && k.udps[g.udp].table.sequential() && !g.delays && !look(g.udp, 0).levels)
+        meetDrivers(g.outDrivers);
+    while (!todo.empty()) {
+      const uint32_t o = todo.back();
+      todo.pop_back();
+      if (someoneTells(o, zero)) return true;
+    }
+    return false;
+  }
+
   // ---- new text ----
   uint32_t expr(EOp op, uint32_t a, uint32_t b, uint32_t c, uint32_t node) {
     Expr e;
@@ -548,7 +685,7 @@ struct Lowering {
     for (uint32_t i = 0; i < n && i < 32; ++i)
       if (isKnown(g.inputs[i])) sure |= 1u << i;
     const Clocked& c = look(g.udp, sure);
-    if (!c.good) return false;
+    if (!c.good || (!c.levels && !clockedFit())) return false;
     std::vector<uint32_t> listed;  // the inputs whose edges count ...
     for (uint32_t i = 0; i < n; ++i) {
       if (!c.edges[i] || c.levels) continue;

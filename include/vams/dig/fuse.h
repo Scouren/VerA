@@ -32,6 +32,7 @@ struct vd_fuse {
   };
   uint32_t running;  // the task that runs, or all ones
   uint32_t sweepQueued, cycleQueued, netLater, groupQueued;
+  uint32_t passed;  // (Plan::delays) the logic was to settle at this time, and the groups of loop.pending to run
   uint32_t head, tail, nbaTail;
   uint64_t serial, seq;
   uint64_t groupSerial[32];

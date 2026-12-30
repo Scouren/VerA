@@ -935,6 +935,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> wakesBy;  // per object: ... a change of it
   } cycle;
   void startCycles();
+  void runsHere();  // compiled code that this thread runs from here on is this kernel's
   bool enterCycles(uint32_t comp);
   bool mayEnter();
   void firstRun(uint32_t unit);

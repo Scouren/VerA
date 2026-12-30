@@ -1671,6 +1671,7 @@ struct SlotClient {
 // run's digital half, a model of the device contract library).
 void Kernel::runUntil(uint64_t horizon) {
   SlotClient client{*this};
+  runsHere();
   if (!finished) sched.runUntil(client, horizon);
 }
 

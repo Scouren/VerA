@@ -6,7 +6,7 @@ cycles cpu:1 226335
 start cpu:16 2486990
 cycles cpu:16 1224335
 start fifo:16 3018574
-cycles fifo:16 3470695
+cycles fifo:16 3662227
 start gates:16 18861136
 cycles gates:16 320335
 start small:16 24686271
@@ -49,7 +49,7 @@ start obs-tri:8 1052623
 cycles obs-tri:8 821835
 start obs-latch:8 1118641
 cycles obs-latch:8 4289758
-start obs-cells:24 17815694
+start obs-cells:24 18601613
 cycles obs-cells:24 1785165
 start log-fir:16 1395574
 cycles log-fir:16 3491504

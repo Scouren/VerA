@@ -152,8 +152,12 @@ bool Kernel::pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit fr
 // The value behind an output port changed: every bit takes its own path to the outside.
 void Kernel::evalPath(uint32_t id, const LogicVec& v) {
   const uint32_t port = assigns[id].pathOut;
-  std::vector<uint32_t> active;
-  activePaths(port, active);
+  const std::vector<uint32_t>& all = portPaths.at(port);
+  std::vector<uint32_t> some;
+  const bool conditions =
+      std::ranges::any_of(all, [&](uint32_t p) { return paths[p].cond != kNone32 || paths[p].ifnone; });
+  if (conditions) activePaths(port, some);
+  const std::vector<uint32_t>& active = conditions ? some : all;
   PulseStyle ps;
   if (auto it = pulseStyles.find(port); it != pulseStyles.end()) ps = it->second;
   sendDelayed(id, v, ps, [&](uint32_t bit, Bit from, Bit to, uint64_t& at, uint64_t& reject, uint64_t& error) {

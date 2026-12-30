@@ -454,18 +454,13 @@ void Kernel::sweepAnew(Fn&& load) {
   PlanRun& r = planRun;
   const bool queued = std::exchange(r.sweepQueued, true);
   const std::vector<uint64_t> armed = r.armed;
-  auto each = [&](auto&& fn) {
-    for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
-      if (plan.units[u].id != kNone32) fn(u, whenWanted(u) == Wanted::Evaluate);
-  };
-  each([&](uint32_t u, bool may) {
-    if (!may) r.armed[u >> 6] &= ~(uint64_t(1) << (u & 63));
-  });
+  for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+    if (plan.units[u].id != kNone32 && whenWanted(u) != Wanted::Evaluate) r.armed[u >> 6] &= ~(uint64_t(1) << (u & 63));
   load();
-  each([&](uint32_t u, bool may) {
-    if (may) mark(u);
-  });
-  if (planRun.sweepDirty) runSweep();
+  VAMS_DASSERT(!cycle.hide);  // (then nothing would be marked: Kernel::mark)
+  for (size_t w = plan.queuedUnits / 64; w < r.armed.size(); ++w)
+    r.dirty[w] |= r.armed[w], r.sweepDirty |= r.armed[w] != 0;
+  if (r.sweepDirty) runSweep();
   r.armed = armed, r.sweepQueued = queued;
 }
 

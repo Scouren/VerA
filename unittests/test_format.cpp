@@ -1,8 +1,13 @@
 // The display formatter (sim/format.h): every rule with the clause it comes from.
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 #include "helpers.h"
 #include "vams/sim/format.h"
+#include "vams/sim/runner.h"
 
 using namespace vams;
 
@@ -201,4 +206,24 @@ TEST(scan_reads_engineering_notation) {
   CHECK_EQ(items.size(), size_t{2});
   CHECK_EQ(items[0].r, 1500.0);
   CHECK_EQ(items[1].r, 2e-3);
+}
+
+// A transcript's numbers are "%.6e" with a short exponent.
+TEST(sci_is_printf_with_a_short_exponent) {
+  CHECK_EQ(sci(0.0), std::string("0.000000e0"));
+  CHECK_EQ(sci(-1.5e-7), std::string("-1.500000e-7"));
+  CHECK_EQ(sci(2.5e123), std::string("2.500000e123"));
+  uint64_t bits = 88172645463325252ull;
+  int differ = 0;
+  for (int k = 0; k < 20000; ++k) {
+    bits ^= bits << 13, bits ^= bits >> 7, bits ^= bits << 17;
+    const double v = k % 2 ? std::bit_cast<double>(bits) : (10000005 + 10.0 * k) / (1 << k % 20);  // ties, too
+    if (!std::isfinite(v)) continue;
+    char text[64];
+    std::snprintf(text, sizeof text, "%.6e", v);
+    const std::string s(text);
+    const size_t e = s.find('e');
+    differ += sci(v) != s.substr(0, e + 1) + std::to_string(std::atoi(s.c_str() + e + 1));
+  }
+  CHECK_EQ(differ, 0);
 }

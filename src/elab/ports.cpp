@@ -187,14 +187,13 @@ void Elaborator::bindPorts(uint32_t child) {
   Scope& sc = scopes[child];
   const std::vector<PortInfo>& ports = modulePorts[child];
   uint32_t body = sc.instNode;
-  std::vector<uint32_t> conns;
-  conns.reserve(ast.list(NodeId(body)).size());
-  for (uint32_t c : ast.list(NodeId(body)))
-    if (kind(c) != NodeKind::Range) conns.push_back(c);
-  std::vector<uint32_t> actual(ports.size(), 0);
-  std::vector<uint8_t> connected(ports.size(), 0);
+  std::span<const uint32_t> conns = ast.list(NodeId(body));
+  if (!conns.empty() && kind(conns[0]) == NodeKind::Range) conns = conns.subspan(1);
+  constexpr uint32_t kUnconnected = kNone32;  // until a connection names it (perhaps with a blank: 0)
+  std::vector<PortBinding> bindings(ports.size());
+  for (uint32_t i = 0; i < ports.size(); ++i) bindings[i] = PortBinding{i, kUnconnected};
   // `m u ();` connects nothing: one blank by position is no connection at all.
-  if (conns.size() == 1 && kind(conns[0]) == NodeKind::EmptyArg && ports.size() != 1) conns.clear();
+  if (conns.size() == 1 && kind(conns[0]) == NodeKind::EmptyArg && ports.size() != 1) conns = {};
   bool named = !conns.empty() && kind(conns[0]) == NodeKind::PortConn;
   for (size_t i = 0; i < conns.size(); ++i) {
     bool isNamed = kind(conns[i]) == NodeKind::PortConn;
@@ -216,12 +215,11 @@ void Elaborator::bindPorts(uint32_t child) {
                  "` has no port with this name (IEEE 1364-2005 12.3.6)");
         continue;
       }
-      if (connected[at]) {
+      if (bindings[at].actual != kUnconnected) {
         err(DiagId::DigPortRule, conns[i]).arg(symText(pn)).arg("the port is connected twice (IEEE 1364-2005 12.3.6)");
         continue;
       }
-      connected[at] = 1;
-      actual[at] = ast.lhs(NodeId(conns[i]));
+      bindings[at].actual = ast.lhs(NodeId(conns[i]));
     } else {
       if (i >= ports.size()) {
         err(DiagId::ElabPortCount, body)
@@ -231,12 +229,12 @@ void Elaborator::bindPorts(uint32_t child) {
             .arg(static_cast<long long>(ports.size()));
         return;
       }
-      connected[i] = 1;
-      actual[i] = kind(conns[i]) == NodeKind::EmptyArg ? 0 : conns[i];
+      bindings[i].actual = kind(conns[i]) == NodeKind::EmptyArg ? 0 : conns[i];
     }
   }
-  sc.bindings.reserve(sc.bindings.size() + ports.size());
-  for (uint32_t i = 0; i < ports.size(); ++i) sc.bindings.push_back(PortBinding{i, actual[i]});
+  for (PortBinding& b : bindings)
+    if (b.actual == kUnconnected) b.actual = 0;
+  sc.bindings = std::move(bindings);
 }
 
 }  // namespace vams::elab

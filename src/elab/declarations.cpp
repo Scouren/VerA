@@ -116,6 +116,7 @@ void Elaborator::declarePorts(uint32_t scope, uint32_t moduleNode) {
   for (size_t i = 0; i < children.size() && i < 2; ++i)
     if (kind(children[i]) == NodeKind::PortList) portList = children[i];
   if (portList == 0) return;
+  ports.reserve(ast.list(NodeId(portList)).size());
   auto placeholder = [&](uint32_t tok) -> uint32_t {
     Symbol name = tokSym(tok);
     if (auto it = scopes[scope].names.find(name.v);

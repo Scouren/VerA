@@ -256,8 +256,8 @@ class Flattener : FlatWriter {
   uint32_t psModule_ = kNone32;          // walking a paramset's statements: the module instance (`.name`)
   std::multiset<uint32_t> liveGenvars_;  // genvars that index an analog `for` being collected
   std::set<std::pair<uint32_t, uint32_t>> usedGenvars_;  // (scope, genvar) read by analog behaviour
-  std::unordered_map<uint64_t, uint32_t> declByTok_;     // (scope, name token) -> the module-level variable it declares
   std::string blockPath_;  // `.a.b`: the named blocks around the statement being collected
+  bool declaresVariable(uint32_t scope, uint32_t tok) const;
   Emit entityEmitter(elab::Entity e, uint32_t found, Symbol orig);
   bool inFunction(uint32_t scope) const;
   void resolveIdent(uint32_t scope, uint32_t tok);

@@ -659,7 +659,7 @@ void Splitter::wrealVector(DeclInfo& d) const {
 // The first token of a module item: a task, function, branch or alias declaration starts at
 // its keyword (`task`, `analog function`, `branch`, ...), which its node's tokens may not include.
 uint32_t Splitter::itemFirst(uint32_t raw) const {
-  uint32_t first = ast.firstToken(NodeId(raw));
+  uint32_t first = extents.subtree(raw).first;
   NodeKind k = kind(raw);
   if (k == NodeKind::TaskDecl || k == NodeKind::FunctionDecl) {
     uint32_t t = first;

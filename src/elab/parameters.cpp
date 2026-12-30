@@ -185,6 +185,7 @@ std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
 }
 
 void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> items) {
+  if (!ast.mayHave(NodeKind::Defparam)) return;
   // The instances of the scope are names of it before they are elaborated: a defparam finds them
   // first, not what the scopes around it call the same (12.5, 12.7).
   auto instances = [&](auto&& self, std::span<const uint32_t> list) -> void {

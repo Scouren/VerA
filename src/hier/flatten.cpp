@@ -53,9 +53,6 @@ void Flattener::indexHierarchy() {
   paramsOf_ = elab::RowsByScope(d.params, d.scopes.size());
   for (const auto& [child, chain] : el.paramsetChain)
     for (uint32_t ps : chain) psModuleOf_[ps] = child;
-  for (uint32_t o = 0; o < d.objects.size(); ++o)
-    if (d.objects[o].kind != elab::ObjKind::Net && !inRoutine(d.objects[o].scope))
-      declByTok_[(uint64_t(d.objects[o].scope) << 32) | d.objects[o].declTok] = o;
 }
 
 // Every instance is a copy of its module's tokens: refuse a design whose flat form

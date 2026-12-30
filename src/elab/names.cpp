@@ -24,7 +24,10 @@ uint32_t Elaborator::newScope(ScopeKind kind, Symbol name, uint32_t parent, uint
     s.automatic = p.automatic;
     s.timeUnit = p.timeUnit;
     s.timePrec = p.timePrec;
-    s.path = p.path.empty() ? std::string(symText(name)) : p.path + "." + std::string(symText(name));
+    const std::string_view own = symText(name);
+    s.path.reserve(p.path.size() + 1 + own.size());
+    if (!p.path.empty()) s.path.append(p.path).push_back('.');
+    s.path += own;
     scopes[parent].children.push_back(id);
     if (kind == ScopeKind::GenBlock && p.config != kNone32) {  // a configuration's names go through generate blocks
       s.config = p.config;

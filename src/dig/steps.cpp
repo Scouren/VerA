@@ -125,7 +125,9 @@ void Kernel::sweepEvent(std::vector<uint32_t>* woken) {
     for (uint32_t i = 0; i < cycle.comps.size(); ++i)
       if (cycle.comps[i].in && ((program->components[i].flow & vd_component::kOwnNets) || looksNow) &&
           !loadExternal(i, true, true)) {
-        leaveCycles(i);  // (all of them: a design with such a clock is one component)
+        cycle.netLater = true;  // (Kernel::runPendingInCells: those that wait go by the older nets)
+        leaveCycles(i);         // (all of them: a design with such a clock is one component)
+        cycle.netLater = false;
         runSweep();
         woken_ = nullptr;
         return;

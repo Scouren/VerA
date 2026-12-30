@@ -108,6 +108,11 @@ struct AmirMachine::Impl {
   double omega = 0.0;
   uint8_t ss = 0;    // DevicePoint::smallSignal
   vams_step step{};  // where this evaluation is, as the run-time library sees it
+  // Of the machine's tables, which keep their size during an evaluation (set by begin): per instruction its value, the
+  // columns of its tangent that may not be 0, and its tangent, a row of nT.
+  double* val = nullptr;
+  AmirMachine::TangentSpan* spans = nullptr;
+  double* rows = nullptr;
   std::vector<BranchSum>& branch = self.branch_;
   std::vector<Probe> probeSums = {};                     // per probes_ entry: the flow contributed in this pass
   std::vector<double> phiValues = {}, phiTangents = {};  // of the block that begins (phis)
@@ -135,25 +140,24 @@ struct AmirMachine::Impl {
   // not zero, and those of neighbouring nets are close together, so each row has a span
   // that covers them: loops over a tangent run over its span, and what is outside it is 0.
   using Span = AmirMachine::TangentSpan;
-  const double* T(uint32_t i) const { return self.tan_.data() + size_t(i) * nT; }
-  Span spanOf(uint32_t i) const { return self.spans_[i]; }
+  const double* T(uint32_t i) const { return rows + size_t(i) * nT; }
+  Span spanOf(uint32_t i) const { return spans[i]; }
   // A row holds what the instruction wrote when it last ran, in this evaluation or an earlier one: who writes one
   // clears it, and nobody reads the row of an instruction that has not run (SSA). An instruction that may write
   // nothing clears its row then, too.
   Span all() const { return Span{0, static_cast<uint32_t>(nT)}; }
   double* writeT(uint32_t i, Span s) {  // the row, to be written inside `s`: zero there and outside
     clearT(i);
-    self.spans_[i] = s;
-    return self.tan_.data() + size_t(i) * nT;
+    spans[i] = s;
+    return rows + size_t(i) * nT;
   }
   double* overwriteT(uint32_t i, Span s) {  // ... by one who writes every column of `s`: they are not zero before
-    if (const Span old = self.spans_[i]; old.lo != s.lo || old.hi != s.hi) return writeT(i, s);
-    return self.tan_.data() + size_t(i) * nT;
+    if (const Span old = spans[i]; old.lo != s.lo || old.hi != s.hi) return writeT(i, s);
+    return rows + size_t(i) * nT;
   }
   [[gnu::always_inline]] void clearT(uint32_t i) {
-    Span& s = self.spans_[i];
-    std::fill(self.tan_.begin() + static_cast<std::ptrdiff_t>(size_t(i) * nT + s.lo),
-              self.tan_.begin() + static_cast<std::ptrdiff_t>(size_t(i) * nT + s.hi), 0.0);
+    Span& s = spans[i];
+    std::fill(rows + size_t(i) * nT + s.lo, rows + size_t(i) * nT + s.hi, 0.0);
     s = Span{0, 0};
   }
   static Span both(Span x, Span y) {
@@ -162,7 +166,7 @@ struct AmirMachine::Impl {
 
   // Whether value `id` is not 0. The bits of a 64-bit integer are no number: those of 1 << 63 are -0.0.
   bool truth(uint32_t id) const {
-    const double v = self.val_[id];
+    const double v = val[id];
     return m.body.insts[id].type == Type::Long ? longOf(v) != 0 : v != 0.0;
   }
 
@@ -181,7 +185,7 @@ struct AmirMachine::Impl {
       out.kind = VAMS_ARG_NULL;
       return out;
     }
-    double v = self.val_[cell];
+    double v = val[cell];
     switch (a.type) {
       case Type::String: {
         std::string_view text = stringOf(cell);
@@ -228,7 +232,6 @@ struct AmirMachine::Impl {
   // the run-time library (ir/runtime_calls.h names the function).
   void callImpure(uint32_t i, const ir::Inst& inst, const std::vector<uint32_t>& cells) {
     Builtin b = static_cast<Builtin>(inst.a);
-    std::vector<double>& val = self.val_;
     vams_ctx* ctx = &self.ctx_;
     if (b == Builtin::ScanItem) {
       uint32_t k = cells.empty() ? 0 : static_cast<uint32_t>(val[cells[0]]);
@@ -309,6 +312,7 @@ struct AmirMachine::Impl {
   void begin() {
     const size_t n = m.body.insts.size();
     self.val_.assign(n, 0.0);
+    val = self.val_.data();
     beginTangents(tangents ? n : 0);  // a module without nets has rows without columns
     beginResult(n);
     self.mem_ = self.memAccepted_;
@@ -326,15 +330,17 @@ struct AmirMachine::Impl {
       pr.tangent.assign(tangents ? nT : 0, 0.0);
     }
   }
-  void beginTangents(size_t rows) {
+  void beginTangents(size_t count) {
     ss = tangents ? p.smallSignal : 0;
     W = nU + 1;
     nT = ss ? 2 * W : nU;
     omega = 2.0 * M_PI * p.freq;
-    if (self.spans_.size() == rows && self.tan_.size() == rows * nT && self.spanWidth_ == nT) return;
-    self.tan_.assign(rows * nT, 0.0);
-    self.spans_.assign(rows, Span{0, 0});
-    self.spanWidth_ = nT;
+    if (self.spans_.size() != count || self.tan_.size() != count * nT || self.spanWidth_ != nT) {
+      self.tan_.assign(count * nT, 0.0);
+      self.spans_.assign(count, Span{0, 0});
+      self.spanWidth_ = nT;
+    }
+    rows = self.tan_.data(), spans = self.spans_.data();
   }
   void beginResult(size_t n) {
     r.residual.assign(nU, 0.0);
@@ -408,7 +414,6 @@ struct AmirMachine::Impl {
   // The phis of a block read their inputs together, before any of them is written. The first instruction behind them.
   [[gnu::always_inline]] uint32_t phis(const ir::Block& blk, uint32_t prev) {
     const std::vector<ir::Inst>& insts = m.body.insts;
-    std::vector<double>& val = self.val_;
     uint32_t end = blk.first;
     while (end < blk.first + blk.count && insts[end].op == ir::kOpPhi) ++end;
     if (end == blk.first) return end;
@@ -435,7 +440,6 @@ struct AmirMachine::Impl {
   // EXTEND(amir-op): run-time meaning of a new op that is no branch.
   // (This, phis() and arithmetic() are part of the loop in run(): calls of them cost a tenth of the time.)
   [[gnu::always_inline]] void execute(uint32_t i, const ir::Inst& inst) {
-    std::vector<double>& val = self.val_;
     const AOp op = static_cast<AOp>(inst.op);
     switch (op) {
       case AOp::Phi:
@@ -548,7 +552,7 @@ struct AmirMachine::Impl {
   }
 
   void readPotential(uint32_t i, const ir::Inst& inst) {
-    self.val_[i] = potential(inst.a) - potential(inst.b);
+    val[i] = potential(inst.a) - potential(inst.b);
     if (!tangents) return;
     const bool a = inst.a != kNone32 && inst.a < nU, b = inst.b != kNone32 && inst.b < nU;
     Span s{0, 0};
@@ -568,7 +572,6 @@ struct AmirMachine::Impl {
   }
   // Backward Euler from the last accepted point; a static solve has no d/dt.
   void ddt(uint32_t i, const ir::Inst& inst) {
-    std::vector<double>& val = self.val_;
     if (p.ddtGiven) {  // the caller supplies d/dt
       if (tangents) clearT(i);
       val[i] = inst.b < p.ddtOverride.size() ? p.ddtOverride[inst.b] : 0.0;
@@ -587,7 +590,6 @@ struct AmirMachine::Impl {
     }
   }
   void call(uint32_t i, const ir::Inst& inst) {
-    std::vector<double>& val = self.val_;
     const Builtin b = static_cast<Builtin>(inst.a);
     const double x = val[inst.b], y = inst.c == kNone32 ? 0.0 : val[inst.c];
     if (!(inst.flags & ir::kTangent)) domainCheck(b, x, y);
@@ -604,7 +606,7 @@ struct AmirMachine::Impl {
     const uint32_t k = static_cast<AOp>(inst.op) == AOp::FlowProbe ? probeOf(inst.a, inst.b, sign) : probeOfKey(inst.a);
     if (k == kNone32) return;
     const Probe& pr = self.probes_[k];
-    self.val_[i] = sign * pr.value;
+    val[i] = sign * pr.value;
     if (!tangents) return;
     if (pr.tangent.size() != nT) return clearT(i);
     double* to = overwriteT(i, all());
@@ -613,17 +615,17 @@ struct AmirMachine::Impl {
   void load(uint32_t i, const ir::Inst& inst) {
     const size_t cell = memoryCell(inst);
     if (cell == SIZE_MAX) {  // outside the array: the element type's default, 0 or "" (1800 7.4.6)
-      self.val_[i] = inst.type == Type::String ? static_cast<double>(internString("")) : 0.0;
+      val[i] = inst.type == Type::String ? static_cast<double>(internString("")) : 0.0;
       if (tangents) clearT(i);
       return;
     }
-    self.val_[i] = self.mem_[cell];
+    val[i] = self.mem_[cell];
     if (tangents) std::copy_n(self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT), nT, overwriteT(i, all()));
   }
   void store(const ir::Inst& inst) {
     const size_t cell = memoryCell(inst);
     if (cell == SIZE_MAX) return;
-    self.mem_[cell] = self.val_[inst.c];
+    self.mem_[cell] = val[inst.c];
     if (tangents) std::copy_n(T(inst.c), nT, self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT));
   }
   double textValue(const std::vector<std::string>& texts, uint32_t param) {
@@ -633,14 +635,14 @@ struct AmirMachine::Impl {
   void setParam(const ir::Inst& inst) {
     if (inst.a >= self.params.size()) return;
     if (m.body.insts[inst.b].type != Type::String)
-      self.params[inst.a] = self.val_[inst.b];
+      self.params[inst.a] = val[inst.b];
     else if (inst.a < self.paramText.size())
       self.paramText[inst.a] = std::string(stringOf(inst.b));
   }
   // + - * / % ** of two reals or integers: the value has one shared definition (arith.h); the derivative is here.
   [[gnu::always_inline]] void arithmetic(uint32_t i, const ir::Inst& inst) {
-    const double x = self.val_[inst.a], y = self.val_[inst.b];
-    double& v = self.val_[i];
+    const double x = val[inst.a], y = val[inst.b];
+    double& v = val[i];
     if (inst.type != Type::Real) {
       if (inst.type != Type::Long && !(inst.flags & ir::kTangent)) checkOperands(static_cast<AOp>(inst.op), x, y);
       v = evalArith(static_cast<AOp>(inst.op), inst.type, x, y);
@@ -669,7 +671,7 @@ struct AmirMachine::Impl {
   void moduloOrPower(uint32_t i, const ir::Inst& inst, double x, double y) {
     const AOp op = static_cast<AOp>(inst.op);
     if (!(inst.flags & ir::kTangent)) checkOperands(op, x, y);
-    const double v = self.val_[i] = evalArith(op, Type::Real, x, y);
+    const double v = val[i] = evalArith(op, Type::Real, x, y);
     if (!tangents) return;
     if (op == AOp::Mod)
       lin(i, inst.a, 1.0, inst.b, -std::trunc(x / y));
@@ -696,7 +698,7 @@ struct AmirMachine::Impl {
     auto bits = [](double v) {
       return std::bit_cast<uint64_t>(v);
     };
-    bool equal = bits(self.val_[a]) == bits(self.val_[b]);
+    bool equal = bits(val[a]) == bits(val[b]);
     for (size_t u = 0; tangents && equal && u < nT; ++u) equal = bits(T(a)[u]) == bits(T(b)[u]);
     return equal;
   }
@@ -705,13 +707,13 @@ struct AmirMachine::Impl {
   size_t memoryCell(const ir::Inst& inst) {
     const AmirModule::MemoryVar& mv = m.memory[inst.a];
     if (inst.b == kNone32) return mv.first;
-    double index = self.val_[inst.b];
+    double index = val[inst.b];
     if (!(index >= 0 && index < mv.count)) return SIZE_MAX;  // a store there is dropped, a load reads the default
     return mv.first + static_cast<size_t>(index);
   }
 
   std::string_view stringOf(uint32_t cell) const {
-    size_t id = static_cast<size_t>(self.val_[cell]);
+    size_t id = static_cast<size_t>(val[cell]);
     return id < self.strs_.size() ? std::string_view(self.strs_[id]) : std::string_view();
   }
 
@@ -738,7 +740,6 @@ struct AmirMachine::Impl {
     return r;
   }
   void vpiSystf(uint32_t i, const std::vector<uint32_t>& cells) {
-    std::vector<double>& val = self.val_;
     if (tangents) clearT(i);
     if (cells.size() < 2) return;
     uint32_t site = static_cast<uint32_t>(val[cells[0]]);
@@ -777,12 +778,11 @@ struct AmirMachine::Impl {
   void callN(uint32_t i, const ir::Inst& inst) {
     Builtin b = static_cast<Builtin>(inst.a);
     if (i == self.noiseProbe) {
-      self.val_[i] = 1.0;
+      val[i] = 1.0;
       return;
     }
     std::vector<uint32_t>& cells = self.callCells_;
     collectArgs(inst.b, cells);
-    std::vector<double>& val = self.val_;
     auto arg = [&](size_t k, double fallback) {
       return k < cells.size() ? val[cells[k]] : fallback;
     };
@@ -830,7 +830,7 @@ struct AmirMachine::Impl {
 
   void pureCall(uint32_t i, const ir::Inst& inst, const std::vector<uint32_t>& cells) {
     const Builtin b = static_cast<Builtin>(inst.a);
-    std::vector<double>&val = self.val_, &args = self.callArgs_, &partials = self.callPartials_;
+    std::vector<double>&args = self.callArgs_, &partials = self.callPartials_;
     args.clear();
     partials.assign(cells.size(), 0.0);
     for (uint32_t c : cells) args.push_back(val[c]);
@@ -858,7 +858,6 @@ struct AmirMachine::Impl {
 
   // ac_stim("name", mag, phase): the name is a string literal.
   void acStim(uint32_t i, const std::vector<uint32_t>& cells) {
-    std::vector<double>& val = self.val_;
     const std::string_view text = cells.empty() ? std::string_view() : stringOf(cells[0]);
     const vams_str name{text.data(), text.size()};
     const double args[2] = {cells.size() > 1 ? val[cells[1]] : std::nan(""),
@@ -890,7 +889,6 @@ struct AmirMachine::Impl {
     Builtin b = static_cast<Builtin>(inst.a);
     std::vector<uint32_t>& cells = self.callCells_;
     collectArgs(inst.b, cells);
-    std::vector<double>& val = self.val_;
     if (b == Builtin::TableModel) {  // Impure with a state slot (the captured data) and a derivative
       std::vector<vams_arg> args = argsOf(cells);
       std::vector<double> partials(cells.size(), 0.0);
@@ -987,13 +985,13 @@ struct AmirMachine::Impl {
   }
 
   void traceContribution(uint32_t i, const ir::Inst& inst, bool flow, uint32_t pos, uint32_t neg) {
-    MachineResult::Contribution k{i, flow, pos, neg, self.val_[inst.c], {}};
+    MachineResult::Contribution k{i, flow, pos, neg, val[inst.c], {}};
     if (ss) k.tangent.assign(T(inst.c), T(inst.c) + nT);
     r.contributions.push_back(std::move(k));
   }
   // A contribution to the branch (pos, neg). A flow leaves `pos` and enters `neg`.
   void contribute(uint32_t i, const ir::Inst& inst, bool flow) {
-    double v = self.val_[inst.c];
+    double v = val[inst.c];
     if (self.trace) traceContribution(i, inst, flow, inst.a, inst.b);
     const double* t = tangents ? T(inst.c) : nullptr;
     const Span s = tangents ? spanOf(inst.c) : Span{0, 0};
@@ -1022,7 +1020,7 @@ struct AmirMachine::Impl {
   // An indirect branch assignment (LRM 5.6.7): `value` (f - g) is the equation of the
   // branch's flow unknown (mode 3); the flow enters the node equations like any other.
   void contributeIndirect(uint32_t i, const ir::Inst& inst) {
-    double v = self.val_[inst.c];
+    double v = val[inst.c];
     if (self.trace) traceContribution(i, inst, false, inst.a, inst.b);
     const double* t = tangents ? T(inst.c) : nullptr;
     const Span s = tangents ? spanOf(inst.c) : Span{0, 0};
@@ -1044,7 +1042,7 @@ struct AmirMachine::Impl {
   void contributeKeyed(uint32_t i, const ir::Inst& inst) {
     const AmirModule::KeyedBranch& kb = m.keyed[inst.a];
     bool flow = inst.b != 0;
-    double v = self.val_[inst.c];
+    double v = val[inst.c];
     if (self.trace) traceContribution(i, inst, flow, kb.pos, kb.neg);
     const double* t = tangents ? T(inst.c) : nullptr;
     const Span s = tangents ? spanOf(inst.c) : Span{0, 0};

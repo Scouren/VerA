@@ -41,6 +41,9 @@ class LogicVec {
     init();
     if (width) a()[0] = value & mask0();
   }
+  LogicVec(uint32_t width, uint64_t planeA, uint64_t planeB) : width_(width), w_{planeA, planeB} {  // at most 64 bits
+    VAMS_DASSERT(width <= 64 && !((planeA | planeB) & ~mask0()));
+  }
   LogicVec(const LogicVec& o) : width_(o.width_) {
     if (isInline()) {
       w_[0] = o.w_[0];
@@ -90,6 +93,10 @@ class LogicVec {
   uint32_t width() const { return width_; }
   uint32_t words() const { return (width_ + 63) >> 6; }
   bool isInline() const { return width_ <= 64; }
+  uint64_t& inlineA() { return w_[0]; }  // the planes of a vector that is known to be inline
+  uint64_t& inlineB() { return w_[1]; }
+  uint64_t inlineA() const { return w_[0]; }
+  uint64_t inlineB() const { return w_[1]; }
   const uint64_t* a() const { return isInline() ? &w_[0] : heap(); }
   const uint64_t* b() const { return isInline() ? &w_[1] : heap() + words(); }
   uint64_t* a() { return isInline() ? &w_[0] : heap(); }

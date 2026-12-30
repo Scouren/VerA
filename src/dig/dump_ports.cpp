@@ -181,7 +181,7 @@ char Kernel::portState(const DumpPorts::Port& p, uint32_t k, sim::SRange& all) {
         const Driver& dr = drivers[di];
         const int64_t at = int64_t(k) - dr.lo;
         if (dr.elem != 0 || at < 0 || at >= int64_t(dr.width)) continue;
-        Bit b = dr.value.bit(static_cast<uint32_t>(at));
+        Bit b = driven(di).bit(static_cast<uint32_t>(at));
         sim::SRange r = !dr.strength.empty()
                             ? sim::unpackRange(dr.strength[dr.strength.size() == 1 ? 0 : static_cast<size_t>(at)])
                             : sim::rangeOf(b, dr.str0, dr.str1);

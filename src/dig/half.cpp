@@ -84,19 +84,12 @@ void KernelHalf::write(uint32_t sig, double v, uint64_t at, uint32_t elem) {
   if (obj == kNone32) return;
   obj = k_->rep(obj);
   const elab::Decl& o = k_->objects[obj];
-  Event ev;
-  ev.a = obj;
-  ev.b = elem;
-  if (o.kind == elab::ObjKind::Real) {
-    ev.kind = Event::NbaReal;
-    ev.real = v;
-  } else {
-    ev.kind = Event::Nba;
-    ev.lo = 0;
-    ev.width = o.width;
-    ev.value = LogicVec::fromInt(o.width, static_cast<int64_t>(std::llround(v)));
-  }
-  k_->schedule(std::max(at, k_->now), std::move(ev), 0);
+  at = std::max(at, k_->now);
+  if (o.kind == elab::ObjKind::Real)
+    k_->schedule(at, Event::writeReal(obj, elem, v));
+  else
+    k_->scheduleWrite(at, obj, elem, 0, LogicVec::fromInt(o.width, static_cast<int64_t>(std::llround(v))),
+                      sim::Region::Active);
 }
 
 void KernelHalf::writeNow(uint32_t sig, double v, uint32_t elem) {
@@ -119,14 +112,7 @@ void KernelHalf::trigger(uint32_t sig, uint64_t at, uint32_t elem) {
   lv::toUint64(k_->objVal(obj, elem), cur);
   uint64_t& next = nextCount_[(uint64_t(elem) << 32) | obj];
   next = std::max(next, cur) + 1;
-  Event ev;
-  ev.kind = Event::Nba;
-  ev.a = obj;
-  ev.b = elem;
-  ev.lo = 0;
-  ev.width = 32;
-  ev.value = LogicVec::fromInt(32, static_cast<int64_t>(next & 0xffffffffu));
-  k_->schedule(std::max(at, k_->now), std::move(ev), 0);
+  k_->scheduleWrite(std::max(at, k_->now), obj, elem, 0, LogicVec(32, next), sim::Region::Active);
 }
 
 }  // namespace vams::dig

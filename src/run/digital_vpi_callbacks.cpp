@@ -252,9 +252,7 @@ bool Sim::VpiHost::addCallback(vpi::Callback& cb) {
        : r == cbReadOnlySynch  ? readOnly
                                : atStart)
           .emplace(at, cb.id);
-      Event ev;
-      ev.kind = Event::VpiMarker;
-      s.schedule(at, std::move(ev), 0);
+      s.schedule(at, {.kind = Event::VpiMarker});
       return true;
     }
     case cbNextSimTime:

@@ -279,20 +279,22 @@ Value Kernel::driverAccessCall(const Expr& e) {
   Bit next = state;
   sched.forEachPending([&](uint64_t t, const Event& ev) {
     Bit b = Bit::X;
-    if (d.srcVar != kNone32 && ev.kind == Event::Nba && ev.a == d.srcVar && ev.b == 0 && ev.lo <= int64_t(at) &&
-        ev.lo + int64_t(ev.width) > int64_t(at))
-      b = ev.value.bit(static_cast<uint32_t>(int64_t(at) - ev.lo));
-    else if (d.srcVar == kNone32 && d.assign != kNone32 && ev.kind == Event::DriveAssign && ev.a == d.assign &&
-             ev.gen == assigns[d.assign].generation)
-      b = assigns[d.assign].drivers.size() == 1 && ev.value.width() > at ? ev.value.bit(at) : Bit::X;
-    else if (d.srcVar == kNone32 && d.assign != kNone32 && ev.kind == Event::DrivePath && ev.a == d.assign &&
-             at < ev.value.width() / 2 && ev.value.bit(ev.value.width() / 2 + at) == Bit::One &&
-             ev.gen >= assigns[d.assign].pathBits[at].alive)
-      b = ev.value.bit(at);
-    else if (d.gate != kNone32 && ev.kind == Event::DriveGate && ev.a == d.gate && ev.gen == gates[d.gate].generation)
-      b = ev.value.width() ? ev.value.bit(0) : Bit::X;
-    else
+    const ContAssign* a = d.srcVar == kNone32 && d.assign != kNone32 ? &assigns[d.assign] : nullptr;
+    if (d.srcVar != kNone32 && ev.kind == Event::Nba && ev.a == d.srcVar && ev.b == 0) {
+      const LogicVec v = writtenValue(ev);
+      if (ev.lo > int64_t(at) || ev.lo + int64_t(v.width()) <= int64_t(at)) return;
+      b = v.bit(static_cast<uint32_t>(int64_t(at) - ev.lo));
+    } else if (a && ev.kind == Event::DriveAssign && ev.a == d.assign && ev.x == a->generation) {
+      b = a->drivers.size() == 1 ? a->last.bit(at) : Bit::X;
+    } else if (a && ev.kind == Event::DrivePath && ev.a == d.assign) {
+      const PathMove m = pathMove(ev);
+      if (at >= m.mask.width() || m.mask.bit(at) != Bit::One || ev.x < a->pathBits[at].alive) return;
+      b = m.value.bit(at);
+    } else if (d.gate != kNone32 && ev.kind == Event::DriveGate && ev.a == d.gate && ev.x == gates[d.gate].generation) {
+      b = gates[d.gate].state;
+    } else {
       return;
+    }
     if (!pending || t < when) {
       pending = true;
       when = t;

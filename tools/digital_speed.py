@@ -7,7 +7,7 @@
 The program of 2010 cycles must also print, and dump, what `vamsc --run` does.
 
 Two counts per design of `vamsc-bench --source dig-...`: `start`, a run of 10 cycles, and `cycles`,
-what 2000 more cost. For the transients below: points of the runner instead of cycles. A count is the same whatever the machine is doing; the target CPU is fixed.
+what 2000 more cost; `events`: 50 steps of the netlists and benches in tests/bench/events, on the event queue alone. For the transients below: points of the runner instead of cycles. A count is the same whatever the machine is doing; the target CPU is fixed.
 Another version of LLVM gives other counts, so the baseline is that of the build's type and version:
 tests/bench/digital-<type>-llvm<version>.txt.
 """
@@ -29,6 +29,8 @@ OUTPUT = ["log-fir:16", "vcd-rv32", "vcd-fir:8", "vcd-idle:8"]
 # Analog and mixed transients (src/sim/runner.cpp, mixed_runner.cpp) of small models: what a point costs beside them. `tran-tol`: under
 # `//! tolerance`, with steps of 1 ns at the most.
 TRANSIENTS = ["tran-rc", "tran-ladder", "tran-mixed", "tran-tol"]
+# What the event queue does (tests/bench/events/NAME.v), whatever the static schedule takes from it.
+EVENTS = ["toggles", "gates_unit", "gates_mixed", "bus_bits", "tristate", "cells", "threads", "named", "nba_delay", "memory", "wide_net"]
 WRONG = []   # designs whose program printed something else than --run
 
 
@@ -57,6 +59,11 @@ endmodule
         ", ".join(nets), digital if design == "tran-mixed" else "", "\n    ".join(body), nets[-1])
 
 
+def events(root, design, steps):
+    with open(os.path.join(root, "tests", "bench", "events", design + ".v")) as f:
+        return f"`define N {steps}\n" + f.read()
+
+
 def changes(dump):
     """A value change dump but for its date, once."""
     if not os.path.exists(dump):
@@ -66,19 +73,24 @@ def changes(dump):
     return text
 
 
-def count(build, tmp, design, cycles):
+def count(build, tmp, design, cycles, queue_alone=False):
     v, exe = os.path.join(tmp, "d.vams" if design in TRANSIENTS else "d.v"), os.path.join(tmp, "d")
     with open(v, "w") as f:
         if design in TRANSIENTS:
             f.write(transient(design, cycles))
+            source = ["true"]
+        elif queue_alone:
+            f.write(events(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), design, cycles))
             source = ["true"]
         elif design in UNTUNED + OUTPUT or design.removeprefix("obs-").startswith(("rv32", "mix")):
             source = [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "digital_rtl.py"), f"{design}:{cycles}"]
         else:
             source = [build + "/vamsc-bench", "--source", f"dig-{design}:{cycles}"]
         subprocess.run(source, check=True, stdout=f)
-    subprocess.run([build + "/vamsc", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True)
     env = {k: x for k, x in os.environ.items() if not k.startswith("VAMSC_DIG_")}
+    if queue_alone:
+        env["VAMSC_DIG_PLAN"] = "0"
+    subprocess.run([build + "/vamsc", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True, env=env)
     r = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", exe], check=True, capture_output=True, text=True, env=env, cwd=tmp)
     dump = os.path.join(tmp, "dump.vcd")
     shown = r.stdout + changes(dump)
@@ -118,6 +130,8 @@ def main():
             start = count(a.build, tmp, d, 10)
             now[f"start {d}"] = start
             now[f"cycles {d}"] = count(a.build, tmp, d, 2010) - start
+        for d in EVENTS:
+            now[f"events {d}"] = count(a.build, tmp, d, 60, True) - count(a.build, tmp, d, 10, True)
     if WRONG:
         return 1
     if a.write_baseline:

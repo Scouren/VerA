@@ -38,6 +38,7 @@ uint32_t Kernel::addOverride(OverrideRt ov, size_t at) {
       if (watchers.size() <= o) watchers.resize(objects.size());
       if (!notifyDepth_) dropStale(o);
       watchers[o].push_back(Watch{Watch::Override, id, ov.serial});
+      noteWatches(o);
     }
   }
   std::vector<uint32_t>& list = objOverrides[ov.obj];
@@ -48,9 +49,7 @@ uint32_t Kernel::addOverride(OverrideRt ov, size_t at) {
 }
 
 void Kernel::scheduleOverride(uint32_t id, uint32_t serial) {
-  Event ev;
-  ev.kind = Event::OverrideEval, ev.a = id, ev.b = serial;
-  schedule(now, std::move(ev), 0);
+  schedule(now, {.kind = Event::OverrideEval, .a = id, .b = serial});
 }
 
 // The assigns, or the forces, on bits [lo, lo + width) of an element end there. On a net the
@@ -111,6 +110,7 @@ void Kernel::startOverride(const Instr& in, bool force) {
 // A new assign replaces the variable's assign; a new force the force on the same bits.
 void Kernel::startOverride(OverrideRt ov) {
   if (plan.on && objects[ov.obj].kind == ObjKind::Net && !objOverrides.contains(ov.obj)) keepDrivers(ov.obj);
+  if (objects[ov.obj].kind == ObjKind::Net) holdNet(ov.obj);
   cutOverrides(ov.obj, ov.elem, ov.lo, ov.width, ov.force);
   const uint32_t id = addOverride(std::move(ov), SIZE_MAX);
   applyOverride(id, overrides[id].serial);
@@ -167,6 +167,7 @@ void Kernel::endOverride(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width
   if (objOverrides.empty()) mayReturn();
   if (objects[obj].kind == ObjKind::Net) {
     resolveNet(obj, elem);  // the drivers' value returns at once (9.3.2)
+    if (!objOverrides.contains(obj)) freeNet(obj);
   } else if (force) {
     // A released variable keeps its value, unless an assign is active: that takes over.
     if (auto it = objOverrides.find(obj); it != objOverrides.end())

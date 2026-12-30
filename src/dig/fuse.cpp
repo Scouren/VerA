@@ -91,7 +91,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
   sched.forEachPending([&](uint64_t time, const Event& ev) {
     if (ev.kind != Event::Resume) return void(good = false);
     const Thread& th = threads[ev.a];
-    if (th.gen != ev.gen || th.state == ThreadState::Done) return;  // nothing happens then
+    if (th.gen != ev.x || th.state == ThreadState::Done) return;  // nothing happens then
     const uint32_t t = taskOf(th);
     if (threadOf[t] != ev.a || f.tasks[t].waits || f.tasks[t].time != UINT64_MAX) return void(good = false);
     --waiting;
@@ -171,8 +171,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
     if (uint32_t& i = threadOf[t]; p.tasks[7 * t + 4] != kNone32 && (i == kNone32) != (f.tasks[t].pc == kNone32)) {
       const uint32_t code = processes[p.tasks[7 * t]].first;
       if (i == kNone32)
-        i = spawnThread(code, f.tasks[t].pc, codes[code].ins[f.tasks[t].pc].scope), threads[i].tid = i,
-        ++threads[i].gen;
+        i = spawnThread(code, f.tasks[t].pc), threads[i].tid = i, ++threads[i].gen;
       else
         threads[i].parent = kNone32, endThread(i), i = kNone32;
     }
@@ -211,53 +210,41 @@ uint32_t Kernel::fuse(uint32_t tid) {
         registerWait(threadOf[w.task], at);
       }
   }
-  auto resume = [&](uint32_t t, uint64_t time, int region) {
-    Event ev;
-    if (const uint32_t target = p.tasks[7 * t + 1]; target != kNone32) {
-      ev.kind = Event::RunExact;
-      ev.a = target - static_cast<uint32_t>(plan.groups.size());
-      planRun.queued[target] = 1;
-    } else {
-      ev.kind = Event::Resume;
-      ev.a = threadOf[t];
-      ev.gen = threads[threadOf[t]].gen;
-    }
-    schedule(time, std::move(ev), region);
+  using sim::Region;
+  auto resume = [&](uint32_t t, uint64_t time, Region region) {
+    const uint32_t target = p.tasks[7 * t + 1];
+    if (target == kNone32) return schedule(time, Event::resume(threadOf[t], threads[threadOf[t]].gen), region);
+    planRun.queued[target] = 1;
+    schedule(time, {.kind = Event::RunExact, .a = target - static_cast<uint32_t>(plan.groups.size())}, region);
   };
-  auto put = [&](const vd_fuse::Item& i, int region) {
+  auto put = [&](const vd_fuse::Item& i, Region region) {
     if (i.code < 32) return resume(i.code, now, region);
     if (i.code == 34) {  // each of them has an event of its own here
       for (uint32_t n = 0; n < p.numLooks; ++n) mark(p.looks[n]);
       return;
     }
-    Event ev;
-    if (i.code == 32) {
-      ev.kind = Event::Sweep;
-    } else if (i.code == 33) {
-      ev.kind = Event::Cycle;
+    if (i.code == 32) return schedule(now, {.kind = Event::Sweep}, region);
+    if (i.code == 33) {
       c.queued = true;
-    } else if (i.code < 128) {
-      ev.kind = Event::Nba;
-      ev.a = p.nba[i.code - 64];
-      ev.b = 0;
-      ev.width = objects[ev.a].width;
-      ev.value = LogicVec(ev.width);
-      ev.value.a()[0] = i.a, ev.value.b()[0] = i.b;
-    } else {
-      ev.kind = Event::RunGroup;
-      ev.a = i.code - 128;
-      planRun.queued[ev.a] = 1;
+      return schedule(now, {.kind = Event::Cycle}, region);
     }
-    schedule(now, std::move(ev), region);
+    if (i.code < 128) {
+      const uint32_t obj = p.nba[i.code - 64];
+      LogicVec v(objects[obj].width);
+      v.a()[0] = i.a, v.b()[0] = i.b;
+      return scheduleWrite(now, obj, 0, 0, v, region);
+    }
+    planRun.queued[i.code - 128] = 1;
+    schedule(now, {.kind = Event::RunGroup, .a = i.code - 128}, region);
   };
   settleLeads(false);  // (nobody is to be told: the function has done that)
-  for (uint32_t i = f.head; i < f.tail; ++i) put(f.active[i], 0);
-  for (uint32_t i = 0; i < f.nbaTail; ++i) put(f.nba[i], 2);
+  for (uint32_t i = f.head; i < f.tail; ++i) put(f.active[i], Region::Active);
+  for (uint32_t i = 0; i < f.nbaTail; ++i) put(f.nba[i], Region::Nba);
   std::vector<uint32_t> later;
   for (uint32_t t = 0; t < p.numTasks; ++t)
     if (f.tasks[t].time != UINT64_MAX) later.push_back(t);
   std::sort(later.begin(), later.end(), [&](uint32_t x, uint32_t y) { return f.tasks[x].seq < f.tasks[y].seq; });
-  for (uint32_t t : later) resume(t, f.tasks[t].time, 0);
+  for (uint32_t t : later) resume(t, f.tasks[t].time, Region::Active);
   c.netLater = f.netLater;
   for (uint32_t i = 0; i < c.comps.size(); ++i)
     if (const uint32_t fired = l.pending & program->components[i].groups)

@@ -580,10 +580,8 @@ uint32_t Sim::VpiHost::schedulePut(Put&& p, int32_t mode) {
   puts[pid] = std::move(p);
   const Put& now = puts[pid];
   livePuts[putKey(now)].push_back(pid);
-  Event ev;
-  ev.kind = Event::VpiPut;
-  ev.a = pid, ev.b = putSerial;
-  s.schedule(now.at, std::move(ev), now.at == s.now ? 1 : 0);
+  s.schedule(now.at, {.kind = Event::VpiPut, .a = pid, .b = putSerial},
+             now.at == s.now ? sim::Region::Inactive : sim::Region::Active);
   return pid;
 }
 

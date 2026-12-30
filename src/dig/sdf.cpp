@@ -128,7 +128,12 @@ std::string Kernel::normalCondition(const std::string& text) {
 }
 
 void Kernel::sdfAnnotate(const Instr& in) {
-  fastAssigns_.clear();  // an annotation may give continuous assignments delays: the general path from now on
+  dissolveNetlist();  // it goes by delays and paths
+  annotate(in);
+  makeNetlist();
+}
+
+void Kernel::annotate(const Instr& in) {
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) {
     return extra[in.b + 1 + i];

@@ -293,7 +293,7 @@ bool Kernel::cycleWaits() {
   };
   for (const CycleRun::Component& x : c.comps)
     if (x.pending) delays(x, least, most);
-  if (!most || (c.mayEarly && sched.idleNow() && (!sched.nextAfterNow(next) || next > now + c.delay) &&
+  if (!most || (c.mayEarly && !dumping() && sched.idleNow() && (!sched.nextAfterNow(next) || next > now + c.delay) &&
                 (!sleep_ || sleep_ > c.delay)))
     return false;       // (sleep_: the thread that has just stopped goes on then)
   if (least != most) {  // those without a delay go on

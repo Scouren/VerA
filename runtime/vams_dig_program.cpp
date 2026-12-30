@@ -166,6 +166,7 @@ int runProgram(const vd_program* program, int argc, char** argv) {
           stderr,
           "%s: %s: this program takes no VPI application: compile it with --vpi=<lib.so> or --vpi-access=full\n",
           argv[0], argv[i]);
+      delete k;
       return 2;
     }
   if (!device.empty()) {

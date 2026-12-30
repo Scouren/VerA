@@ -25,8 +25,8 @@ read every cycle, vamsc is faster on 100 and slower on 19; the geometric mean of
 comparison that nobody had tuned for it was 1.15 at first sight, 1.51 after general fixes.
 
 **Where vamsc loses**: designs with delays that stay on the event queue ([digital.md](digital.md), "Delays of the design"; the others went from 1,065,320 instructions
-a cycle to 3,005 on a cell-library netlist with path delays, where Verilator, which ignores them, takes 1,746, and from 10,461 to 64 on assignments with delays), value change dumps (0.5
-to 0.6), `$display` in every cycle (0.39), single bits written to block variables, latches.
+a cycle to 1,106 on a cell-library netlist with path delays, where Verilator, which ignores the delays, takes 1,746, and from 10,461 to 64 on assignments with delays), value change dumps (0.61
+to 0.91 on three designs, December 30; half of the time of the last is the system's, which writes the file), single bits written to block variables, latches.
 
 To build a program vamsc takes 0.1 to 33 s, mostly under 1 s; `verilator --binary` 7 to 27 s. Again: `tools/digital_race.py`.
 

@@ -101,8 +101,27 @@ void differScalar(const uint64_t* a, const void* b, size_t n, uint64_t* changed)
     changed[i / 64] |= uint64_t(a[i] != word(static_cast<const unsigned char*>(b) + 8 * i)) << i % 64;
 }
 
+char* dumpLinesScalar(char* to, DumpLine* lines, const DumpPlace* places, uint64_t which) {
+  for (size_t i = 0; i < 64; ++i) {
+    if (!(which >> i & 1)) continue;
+    DumpLine& v = lines[i];
+    const uint64_t mask = ~uint64_t(0) >> (64 - v.width);
+    v.a = word(places[i].a) >> places[i].shift & mask;
+    v.b = word(places[i].b) >> places[i].shift & mask;
+    uint32_t digits = v.b ? dumpDigits(v.a, v.b, v.width) : 1;
+    if (!v.b)
+      while (digits < 64 && v.a >> digits) ++digits;
+    if (v.width != 1) *to++ = 'b';
+    while (digits-- > 0) *to++ = "01zx"[(v.a >> digits & 1) | (v.b >> digits & 1) << 1];
+    if (v.width != 1) *to++ = ' ';
+    for (uint32_t k = 0; k < v.tailSize; ++k) *to++ = v.tail[k];
+  }
+  return to;
+}
+
 const Kernels kScalar = {"scalar",         1,          classifyScalar,   countByteScalar,
-                         lineStartsScalar, hashScalar, findEitherScalar, differScalar};
+                         lineStartsScalar, hashScalar, findEitherScalar, differScalar,
+                         dumpLinesScalar};
 
 }  // namespace
 

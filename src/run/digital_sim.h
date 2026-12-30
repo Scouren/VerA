@@ -43,8 +43,6 @@
 #include "vams/sim/scheduler.h"
 #include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
-#include "vams/sim/vcd.h"
-#include "vams/sim/evcd.h"
 #include "vams/sema/sema.h"
 #include "vams/dig/kernel.h"
 

@@ -288,6 +288,47 @@ bool Flow::steady(uint32_t u) {
   return steadyUnit[u] = good;
 }
 
+// Where the state keeps what the clocks were: beside each other as their values are, or a byte each from `lasts` on.
+void Flow::seatClocks(uint32_t lasts, const std::function<uint32_t(uint64_t)>& room) {
+  constexpr uint32_t kWorth = 3, kWidest = 64;  // clocks of a window; bytes
+  // Where the value and the unknown bit of a clock lie, if it has a byte of its own that is up to date.
+  auto seat = [&](const Clock& x1) -> std::optional<std::pair<uint32_t, uint32_t>> {
+    if (k.objects[x1.obj].width != 1) return std::nullopt;
+    if (!x1.net) {
+      const uint32_t r = regOf[c.refN.at(Ref{x1.obj, 0})];
+      return r == kNone32 ? std::nullopt : std::optional(std::pair(regs[r].at, regs[r].plane));
+    }
+    if (d.drivers[x1.obj].size() != 1 || !clocking.count(d.drivers[x1.obj][0])) return std::nullopt;
+    const uint32_t u = d.drivers[x1.obj][0];
+    const std::vector<Driver> all = given(u);
+    for (size_t i = 0; i < all.size(); ++i)
+      if (k.rep(all[i].obj) == x1.obj && all[i].width == 1) return std::pair(wires[u][i], wires[u][i] + wirePlanes);
+    return std::nullopt;
+  };
+  std::map<std::tuple<bool, uint32_t>, std::vector<std::pair<uint32_t, uint32_t>>> near;  // (offset, clock)
+  std::vector<uint32_t> plane(clocks.size(), 0);
+  for (uint32_t i = 0; i < clocks.size(); ++i) {
+    clocks[i].last = lasts + i;
+    if (const auto s = seat(clocks[i])) {
+      near[{clocks[i].net, s->first / kWidest}].emplace_back(s->first % kWidest, i);
+      plane[i] = s->second;
+    }
+  }
+  for (auto& [where, mine] : near) {
+    if (mine.size() < kWorth) continue;
+    std::ranges::sort(mine);
+    ClockWindow w;
+    const uint32_t first = mine.front().first, end1 = mine.back().first + 1;
+    for (w.bytes = 16; first / w.bytes != (end1 - 1) / w.bytes;) w.bytes *= 2;
+    const uint32_t from = first / w.bytes * w.bytes;
+    w.net = std::get<0>(where), w.at = std::get<1>(where) * kWidest + from;
+    w.plane = plane[mine[0].second] - (first - from), w.last = room(w.bytes);
+    for (auto& [at, i] : mine)
+      clocks[i].last = w.last + at - from, clocks[i].window = static_cast<uint32_t>(windows.size());
+    windows.push_back(w);
+  }
+}
+
 void Flow::layout() {
   const size_t nr = c.refs.size();
   regOf.assign(nr, kNone32), memOf.assign(nr, kNone32);
@@ -365,8 +406,8 @@ void Flow::layout() {
   }
   const uint32_t lasts = clocks.empty() ? 0 : room(clocks.size() + 1);
   movedAt = lasts + static_cast<uint32_t>(clocks.size());
-  for (Clock& x1 : clocks) {
-    x1.last = lasts + static_cast<uint32_t>(&x1 - clocks.data());
+  seatClocks(lasts, room);
+  for (const Clock& x1 : clocks) {
     out.fields.push_back(Field{vd_field::Last, x1.last, 1, 2, 1, c.refN.at(Ref{x1.obj, 0}), 0, {}});
   }
   for (uint32_t r = 0; r < nr; ++r) {

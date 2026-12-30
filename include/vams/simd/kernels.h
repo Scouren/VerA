@@ -33,6 +33,31 @@ constexpr size_t bitmapWords(size_t n) {
   return n / 64 + 2;
 }
 
+// A variable of a value change dump (IEEE 1364-2005 18.2.1), of 1 to 64 bits.
+struct DumpLine {
+  uint64_t a = 0, b = 0;  // its last value: two bit-planes (base/logic.h)
+  char tail[8] = {};      // what stands behind the value: its code and the end of the line
+  uint32_t width = 1;
+  uint8_t tailSize = 0;
+};
+// Where its value is now: in the eight bytes at `a` and at `b`, from bit `shift` on, all of it.
+struct DumpPlace {
+  const uint8_t *a = nullptr, *b = nullptr;
+  uint32_t shift = 0;
+};
+constexpr size_t kDumpLine = 80;  // room for a line, and what is written too many on the way
+
+// How many digits of a value with unknown bits stand (Table 18-2): a 0 before 0 or 1 goes, an x before x, a z before z.
+inline uint32_t dumpDigits(uint64_t a, uint64_t b, uint32_t width) {
+  const uint64_t x = a << (64 - width), z = b << (64 - width);
+  const uint64_t top = x >> 63, dim = z >> 63;
+  if (top && !dim) return width;
+  const uint64_t other = (x ^ (0 - top)) | (z ^ (0 - dim));  // bits that differ from the first
+  const uint32_t run = other ? static_cast<uint32_t>(__builtin_clzll(other)) : width;
+  if (run >= width) return 1;
+  return width - run + static_cast<uint32_t>(top | dim | (z << run >> 63));
+}
+
 struct Kernels {
   const char* name;  // "scalar", "sse2", "avx2", "avx512", "native"
   unsigned bytes;    // register width in bytes (1 for scalar)
@@ -53,6 +78,9 @@ struct Kernels {
   size_t (*findEither)(const uint8_t* bytes, size_t from, size_t n, uint8_t a, uint8_t b);
   // Bit i of `changed` (n / 64 + 1 words): whether the i-th of n words of eight bytes differs.
   void (*differ)(const uint64_t* a, const void* b, size_t n, uint64_t* changed);
+  // The lines of the variables i with a bit in `which`, with their values at places[i], which lines[i] then has too: from
+  // `to` on, which has room for kDumpLine characters each. Returns their end.
+  char* (*dumpLines)(char* to, DumpLine* lines, const DumpPlace* places, uint64_t which);
 };
 
 const Kernels& kernels();  // best for this CPU; $VAMSC_SIMD=scalar|sse2|avx2|avx512 overrides

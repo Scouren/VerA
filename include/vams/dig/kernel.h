@@ -33,13 +33,14 @@
 #include "vams/base/logic.h"
 #include "vams/dig/event.h"
 #include "vams/dig/event_queue.h"
+#include "vams/dig/evcd.h"
 #include "vams/dig/netlist.h"
-#include "vams/dig/workers.h"
 #include "vams/dig/plan.h"
+#include "vams/dig/vcd.h"
+#include "vams/dig/workers.h"
 #include "vams/elab/design.h"
 #include "vams/elab/eval.h"
 #include "vams/elab/systf.h"
-#include "vams/sim/evcd.h"
 #include "vams/sim/fileio.h"
 #include "vams/sim/logic_format.h"
 #include "vams/sim/net.h"
@@ -49,7 +50,6 @@
 #include "vams/sim/scheduler.h"
 #include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
-#include "vams/sim/vcd.h"
 
 namespace vams::dig {
 
@@ -423,15 +423,41 @@ struct Watch {  // who to tell when an object changes
   uint32_t serial = 0;  // Waiter, Override: the registration it belongs to (a slot is reused)
 };
 
+// "10ns" for -8: a time unit or precision, a power of ten in seconds, as the source writes it (19.8).
+std::string unitText(int exponent);
+
+struct DisplayCall {        // of a task that prints
+  uint32_t task = 0;        // Sys
+  uint32_t args = kNone32;  // extra -> [n, exprs...]
+  uint32_t scope = 0, node = 0;
+};
+struct DisplayKind;
+// ... as it is printed: read at its first execution (display.cpp).
+struct ShownCall {
+  struct Operand {  // what is evaluated each time
+    uint32_t expr;
+    uint32_t argument;                                        // of the task
+    uint32_t shown;                                           // in `args`
+    enum How : uint8_t { Object, Vector, Real, String } how;  // Object: a whole one; String: of the type string
+  };
+  std::vector<Operand> operands;
+  uint64_t wanted = 0,
+           wantedLate = 0;     // the arguments that are operands, a bit each: the first 64, and some behind them
+  std::vector<LogicArg> args;  // of `line`: the values are filled in each time
+  LogicFormat line;
+  LogicFormatContext context;
+  uint32_t format = kNone32;              // $sformat: the format, an expression
+  bool sameFormat = false, made = false;  // ... a constant; `line` is there
+  std::vector<std::string> literals;
+  std::vector<LogicVec> constants;
+  std::string hierName, libraryCell;
+};
+
 struct MonitorState {
   bool active = false, enabled = true;
-  uint32_t sysTask = 0;
-  uint32_t args = kNone32;  // extra -> [n, exprs...]
-  uint32_t firstArg = 0;    // 1 when the first argument is the file descriptor ($fmonitor)
+  DisplayCall call;
+  uint32_t firstArg = 0;  // 1 when the first argument is the file descriptor ($fmonitor)
   uint32_t fd = 1;
-  uint32_t scope = 0;
-  uint32_t node = 0;
-  std::vector<Value> last;  // the values last displayed
   std::vector<Value> seen;  // the values at the last change seen during the step
   bool changed = false;     // an argument changed value during this step (even if it changed back)
   uint32_t serial = 0;      // the watches registered for this monitor
@@ -466,9 +492,9 @@ struct vd_loop {
   uint64_t cycles, steps;        // edges the kernels ran; statements since the last delay
   uint32_t pending;              // groups whose edge has come: they run when the thread waits
   uint32_t unsettled, netFirst;  // which of the inputs were written since then; before the first of those edges
-  uint32_t pad;
-  int32_t* seed;         // of `$random` without an argument
-  const uint32_t* objs;  // the variables the loop writes: first the `inputs` the design reads
+  uint32_t dumps;                // a value change dump looks at the end of every time step (vd_dump)
+  int32_t* seed;                 // of `$random` without an argument
+  const uint32_t* objs;          // the variables the loop writes: first the `inputs` the design reads
   uint32_t inputs, count;
   uint64_t before[2 * 32];  // per input: the value the logic goes by
 };
@@ -555,8 +581,8 @@ struct vd_component {
 struct vd_say {
   uint32_t member, comp;  // index in Plan::members
   uint32_t on, pc;        // the byte; the statement (all ones: the process has some, and Kernel::sayOnly finds which)
-  uint32_t numArgs, pad;
-  const uint32_t* args;  // (expression, offset of its value, of its unknown bits, width)
+  uint32_t values, pad;   // where the values of its arguments lie: Kernel::Given
+  uint64_t given;
 };
 struct vd_fusion;  // vams/dig/fuse.h
 struct vd_program {
@@ -1003,12 +1029,16 @@ struct Kernel : elab::ExprEval {
   }  // its `check` finds system tasks
   void sayOnly(uint32_t member);
   void say(uint32_t member);
-  std::vector<std::pair<uint32_t, LogicVec>> given_;  // the values of the arguments of the system task that `say` does
-  const LogicVec* given(uint32_t expr) const {
-    for (const auto& [e, v] : given_)
-      if (e == expr) return &v;
-    return nullptr;
-  }
+  // Values of arguments of the task that prints next, evaluated by the program: bit i of `which`: the i-th is there. They
+  // lie one after the other, each as its plane a and then its plane b, in words.
+  struct Given {
+    uint64_t which = 0;
+    const uint64_t* values = nullptr;
+    bool has(size_t argument) const { return argument < 64 && which >> argument & 1; }
+    const uint64_t* take(size_t argument, uint32_t width) {  // in their order; null: not there
+      return has(argument) ? std::exchange(values, values + 2 * ((size_t(width) + 63) / 64)) : nullptr;
+    }
+  } given_;
   // A time step's work, in the order of step_order.h. `woken`: Kernel::runDirect's list, in place of events.
   void sweepEvent(std::vector<uint32_t>* woken = nullptr);
   void groupEvent(uint32_t group, std::vector<uint32_t>* woken = nullptr);
@@ -1184,7 +1214,6 @@ struct Kernel : elab::ExprEval {
   void checkWaiter(uint32_t wid);
   void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);
   void execute(const Event& ev);
-  void strobe(const Event& ev);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);
@@ -1228,23 +1257,31 @@ struct Kernel : elab::ExprEval {
   std::unordered_map<uint64_t, std::vector<uint8_t>>
       netStrength;  // (obj, elem) -> per-bit strength of the resolved value
 
+  // ---- display.cpp ----
+  bool displayTask(const Instr& in);
+  void strobe(const Event& ev);
+  std::string_view displayText(const DisplayCall& c, const DisplayKind& k);
+  void readCall(ShownCall& s, const DisplayCall& c, const DisplayKind& k);
+  void readOperand(ShownCall& s, uint32_t x, uint32_t i);
+  void evalOperands(const ShownCall& s, const Given& given, size_t base);
+  void fillArguments(ShownCall& s, Given given, size_t base);
+  void fillSeldom(ShownCall& s);
+  std::unordered_map<uint64_t, ShownCall> shown_;  // by scope and argument list; an entry stays where it is
+  std::vector<Value> shownValues_;                 // of the operands of the calls under way, up to shownTop_
+  size_t shownTop_ = 0;
+  TextBuffer shownText_;
+  void startMonitor(const DisplayCall& c, bool file, uint32_t fd);
+  bool monitorValues(MonitorState& m);
+  void monitorTouched(uint32_t which, uint32_t serial);
+  void showMonitor(MonitorState& m);
+  void checkMonitors();
+  uint32_t monitorSerial = 0;
+
   // ---- systf.cpp, files.cpp ----
   void execSysTask(const Instr& in, Thread* th);
-  // The text the display-family task `sysId` prints for the arguments from `first` on.
-  std::unordered_map<uint32_t, std::string>
-      literals_;  // of constants that are texts in a format: their characters (the entries stay where they are)
-  std::string formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node,
-                         bool sformat = false);
   double scaledTime(uint32_t scope) const;  // $realtime in the scope's unit
-  void display(uint32_t fd, const std::string& text);
   void flushFiles();
   void endRun(int32_t level, bool stop, uint32_t scope);  // $finish, $stop
-  void checkMonitors();
-  bool monitorDue(MonitorState& m, std::string& text);
-  bool monitorValues(MonitorState& m,
-                     std::vector<Value>& cur);  // evaluates the arguments; true if they differ from m.seen
-  void monitorTouched(uint32_t which, uint32_t serial);
-  uint32_t monitorSerial = 0;
   std::string stringArg(uint32_t expr);
   // The strings of the type string (Verilog-AMS 3.3): a variable holds a number, equal
   // strings have equal numbers, 0 is the empty one.
@@ -1282,8 +1319,8 @@ struct Kernel : elab::ExprEval {
   Value fileFunction(const Expr& e);  // $fgetc ... $ferror
 
   // ---- dump.cpp ----
-  struct DumpVar {
-    uint32_t obj = 0, vcd = 0;
+  struct DumpVar {  // the i-th is the variable i of `vcd`
+    uint32_t obj = 0;
     uint64_t events = 0;  // an event's trigger count when it was last looked at
   };
   struct DumpState {
@@ -1298,7 +1335,11 @@ struct Kernel : elab::ExprEval {
   // The end of every time step matters: something is written there, or a dump goes on later that shows what the kernels
   // pass over.
   bool dumping() const { return dump.requested && (!dump.started || !dump.off || plan.shows); }
-  sim::VcdWriter vcd;
+  // ... or the thread that is all there is can see to it itself (skipAhead, quietWait, vd_dump).
+  // Not of a design with delays, or that writes with `<= #d`: its kernels have the values before their time (settled.cpp,
+  // cycleWaits).
+  bool dumpsInPassing() const { return !dumping() || (dump.started && !plan.shows && !plan.delays.on && !cycle.delay); }
+  VcdWriter vcd;
   // $dumpports (18.3): one extended VCD file per call.
   struct DumpPorts {
     std::string file;
@@ -1308,7 +1349,7 @@ struct Kernel : elab::ExprEval {
       PortDir dir;
     };
     std::vector<Port> ports;
-    std::unique_ptr<sim::EvcdWriter> w = std::make_unique<sim::EvcdWriter>();
+    std::unique_ptr<EvcdWriter> w = std::make_unique<EvcdWriter>();
     bool started = false, off = false;
     uint64_t limit = 0;
   };
@@ -1324,27 +1365,43 @@ struct Kernel : elab::ExprEval {
   void dumpStart();
   void dumpStep();
   void dumpValues(bool all, bool resume = false);
-  void dumpValue(DumpVar& v, bool all, bool resume);
-  // While every component is in (CycleRun::hide): which variables may have changed, by the places of the tiles that
-  // differ from what they were at the last step. The bytes of the state by eights: the variables of each that has some.
+  // Which variables of the dump have changed (dump_values.cpp). Sets of them have a bit for each, in blocks of 64.
   struct DumpWatch {
-    std::vector<uint64_t> before;  // the state then, of `words`
-    std::vector<const uint8_t*>
-        words;  // the eights of bytes, of the state or of vals, that have a variable (or lie between two that do)
-    std::vector<std::pair<uint32_t, uint32_t>> runs;  // [from, to) of `words`: one behind the other
-    std::vector<uint32_t> views;                      // CycleRun::outs, one of each view that has a net of the dump
-    struct Part {
-      uint64_t mask;  // which bits of the word are of ...
-      uint32_t var;   // ... this place in dump.vars
+    std::vector<uint64_t> look;            // they have something to write: a scratch set
+    std::vector<uint64_t> others;          // real, an event, or wider than 64 bits
+    std::vector<VcdWriter::Place> stored;  // where the values of the rest are, in vals
+    // While every component is in (CycleRun::hide):
+    bool made = false, good = false;     // what follows is there; and `before` is of the last step
+    uint32_t epoch = 0;                  // ... and of this CycleRun::epoch: the state changes with it
+    std::vector<VcdWriter::Place> held;  // where the values are
+    std::vector<uint64_t> always;        // no place is known: they are looked at in every step
+    std::vector<uint64_t> apart;         // `others` and `always`
+    std::vector<uint32_t> outside;       // they are in vals, not in the state
+    std::vector<uint32_t> views;         // CycleRun::outs, one of each view that has a net of the dump
+    struct Run {                         // words of the state that lie one behind the other
+      const uint8_t* at;
+      uint32_t first, words;  // `first`: in `before` and `parts`
     };
-    Rows<Part> at;                        // per place in `words`
-    std::vector<CycleRun::Cell> cells;    // per variable: where it lies, if at most 64 bits wide
-    std::vector<uint32_t> always;         // those that no tile has
-    std::vector<uint64_t> look, changed;  // a bit per variable; of a run of `words`, one for each that has changed
-    bool made = false, good = false;      // good: `before` is of the last step
+    std::vector<Run> runs;
+    std::vector<uint64_t> before, changed;  // the words then; of a run, a bit for each that is another
+    struct Part {
+      uint32_t word;  // of the state
+      uint32_t var;
+      uint64_t mask;  // which bits of the word are its
+    };
+    Rows<Part> parts;  // by word
   } dumpWatch;
-  void watchDump();
-  bool dumpFromTiles();
+  void startDumpWatch();
+  void writeDump(const std::vector<VcdWriter::Place>& places, const std::vector<uint64_t>& apart, bool all,
+                 bool resume);
+  void dumpOne(uint32_t var, bool all, bool resume);
+  void lookAtAll(bool all);
+  bool lookAtState();
+  void compareState();
+  CycleRun::Cell dumpPlace(uint32_t obj, bool& inState);
+  void findDumpPlaces();
+  static void addDumpParts(std::vector<DumpWatch::Part>& parts, uint64_t from, uint32_t width, uint32_t var);
+  void makeDumpRuns(std::vector<DumpWatch::Part>& parts);
   void dumpSection(const char* keyword);
   // The variables that `$dumpvars` with these scopes, each with its levels below, and objects selects (18.1.2); `want`:
   // per scope.

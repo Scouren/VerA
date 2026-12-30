@@ -75,7 +75,7 @@ for source in $(find src -name '*.cpp' ! -path src/simd/kernels.cpp | sort); do
   esac
   case "$source" in
     src/gm/*) ;;
-    src/sim/* | src/base/logic.cpp) sim="$sim $name" ;;
+    src/sim/* | src/base/logic.cpp | src/base/digits.cpp) sim="$sim $name" ;;
     src/dig/* | src/elab/design.cpp | src/elab/eval.cpp | src/elab/systf.cpp | src/simd/dispatch.cpp) dig="$dig $name" ;;
     src/backend/* | src/rtlil/* | src/driver/compilation.cpp | src/driver/emit.cpp | src/driver/output.cpp | src/driver/session.cpp) back="$back $name" ;;
     *) front="$front $name" ;;

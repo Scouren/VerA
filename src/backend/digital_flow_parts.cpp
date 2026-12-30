@@ -439,7 +439,7 @@ void Flow::findTasks(Part& p, uint32_t pi) {
   for (uint32_t pc = 1; pc + 1 < flat.ins.size() && each; ++pc) {
     const Instr& in = flat.ins[pc];
     if (in.op != SOp::SysTask) continue;
-    FlowKernel::Say s{pi, 0, 0, {}};
+    FlowKernel::Say s{pi, 0, 0, 0, {}};
     while (s.pc < code.ins.size() &&
            !(code.ins[s.pc].op == SOp::SysTask && code.ins[s.pc].b == in.b && code.ins[s.pc].node == in.node))
       ++s.pc;
@@ -455,8 +455,9 @@ void Flow::findTasks(Part& p, uint32_t pi) {
       std::vector<uint32_t> objs;
       k.collectReads(e, objs);
       if (objs.empty()) continue;
-      each = writes && !(k.exprs[e].flags & elab::EF_StrId) && known(e);
-      s.args.push_back({e, 0, 0, k.exprs[e].width});
+      each = writes && i < 64 && !(k.exprs[e].flags & elab::EF_StrId) && known(e);
+      s.given |= uint64_t(1) << i % 64;
+      s.args.push_back({e, 0});
     }
     all.push_back(std::move(s)), pcs.push_back(pc);
   }
@@ -464,13 +465,10 @@ void Flow::findTasks(Part& p, uint32_t pi) {
   if (!each && std::getenv("VAMSC_DIG_STATS"))
     std::fprintf(stderr, "vamsc digital: process %u: the interpreter finds the values of its system tasks\n", pi);
   p.says.push_back(pi);
-  if (!each || all.size() > 256) all.assign(1, FlowKernel::Say{pi, 0, kNone32, {}}), pcs.assign(1, 0);
+  if (!each || all.size() > 256) all.assign(1, FlowKernel::Say{pi, 0, kNone32, 0, {}}), pcs.assign(1, 0);
   for (size_t i = 0; i < all.size(); ++i) {
     all[i].on = more(1, 1);
-    for (auto& a : all[i].args) {
-      const uint32_t size = cellBytes(a[3]);
-      a[1] = more(size, std::min(8u, size)), a[2] = more(size, std::min(8u, size));
-    }
+    for (auto& [e, at] : all[i].args) at = more(16 * ((k.exprs[e].width + 63) / 64), 8);  // (without gaps)
     p.tasks.push_back(out.says.size()), flatPc[out.says.size()] = pcs[i];
     out.says.push_back(std::move(all[i]));
   }
@@ -805,6 +803,101 @@ LLVMValueRef Flow::tickFunction(LLVMValueRef fast, LLVMValueRef other) {
   return f;
 }
 
+// The clocks of a window: which groups their edges wake, as bits of `fired`; those beyond it are noted in the state.
+LLVMValueRef Flow::lookAtWindow(uint32_t window) {
+  const ClockWindow& w = windows[window];
+  LLVMTypeRef bytes = LLVMVectorType(x.i8, w.bytes), bits = LLVMIntTypeInContext(x.c, w.bytes);
+  auto all = [&](uint64_t v) {
+    return LLVMConstVector(std::vector<LLVMValueRef>(w.bytes, LLVMConstInt(x.i8, v, 0)).data(), w.bytes);
+  };
+  auto read = [&](uint32_t at) {
+    LLVMValueRef v = load(bytes, bytePtr(st, at));
+    LLVMSetAlignment(v, 1);
+    return v;
+  };
+  std::vector<LLVMValueRef> mine(w.bytes, LLVMConstNull(x.i8));
+  // A group's bit of the result is a clock's bit moved by a distance: the clocks of one distance go at once.
+  std::map<std::tuple<uint32_t, uint8_t, int>, uint64_t> woken;  // (word, edge, distance) -> clocks; word 0: the result
+  for (const Clock& x1 : clocks) {
+    if (x1.window != window) continue;
+    const int at = static_cast<int>(x1.last - w.last);
+    mine[static_cast<size_t>(at)] = LLVMConstInt(x.i8, 3, 0);
+    for (auto& [g, edge] : x1.senses) {
+      const uint32_t word = beyond(g) ? 1 + (g - 31) / 64 : 0, bit = beyond(g) ? (g - 31) % 64 : bitOf(g);
+      woken[{word, edge, static_cast<int>(bit) - at}] |= uint64_t(1) << at;
+    }
+  }
+  LLVMValueRef was = read(w.last), now = And(Or(And(read(w.at), all(1)), LLVMBuildShl(B(), read(w.plane), all(1), "")),
+                                             LLVMConstVector(mine.data(), w.bytes));
+  auto bitsOf1 = [&](LLVMValueRef v) {
+    return LLVMBuildZExtOrBitCast(B(), LLVMBuildBitCast(B(), v, bits, ""), x.i64, "");
+  };
+  LLVMBasicBlockRef still = LLVMGetInsertBlock(B()), moved = block(), done = block();
+  LLVMValueRef diff = cmp(LLVMIntNE, now, was);
+  LLVMBuildCondBr(B(), cmp(LLVMIntNE, bitsOf1(diff), x.ci64(0)), moved, done);
+  to(moved);
+  LLVMSetAlignment(LLVMBuildStore(B(), now, bytePtr(st, w.last)), 1);
+  auto is = [&](LLVMValueRef v, uint64_t bit) {
+    return cmp(LLVMIntEQ, v, all(bit));
+  };
+  LLVMValueRef edges = And(diff, cmp(LLVMIntULT, And(now, was), all(2)));  // Table 9-2: x to z is no edge
+  LLVMValueRef by[3] = {bitsOf1(diff), bitsOf1(And(edges, Or(is(was, 0), is(now, 1)))),
+                        bitsOf1(And(edges, Or(is(was, 1), is(now, 0))))};
+  std::map<uint32_t, LLVMValueRef> words;
+  for (auto& [to1, clocks1] : woken) {
+    const auto& [word, edge, by1] = to1;
+    LLVMValueRef v = And(by[edge == 1 || edge == 2 ? edge : 0], x.ci64(clocks1));
+    if (by1)
+      v = by1 > 0 ? LLVMBuildShl(B(), v, x.ci64(static_cast<uint64_t>(by1)), "")
+                  : LLVMBuildLShr(B(), v, x.ci64(static_cast<uint64_t>(-by1)), "");
+    words[word] = words.count(word) ? Or(words[word], v) : v;
+  }
+  LLVMValueRef fired = words.count(0) ? LLVMBuildTrunc(B(), words[0], x.i32, "") : x.ci32(0);
+  for (auto& [word, v] : words) {
+    if (!word) continue;
+    LLVMValueRef p = wokenPtr(31 + 64 * (word - 1));
+    store(Or(load(x.i64, p), v), p);
+    fired = Or(fired, sel(nonzero(v), x.ci32(1u << 31), x.ci32(0)));
+  }
+  LLVMBasicBlockRef end1 = LLVMGetInsertBlock(B());
+  LLVMBuildBr(B(), done);
+  to(done);
+  LLVMValueRef phi = LLVMBuildPhi(B(), x.i32, "");
+  LLVMValueRef in[] = {x.ci32(0), fired};
+  LLVMBasicBlockRef from[] = {still, end1};
+  LLVMAddIncoming(phi, in, from, 2);
+  return phi;
+}
+
+// One clock by itself, whatever makes it: the groups that it wakes are added to `mask`.
+void Flow::lookAtClock(const Clock& x1, Body& mine, LLVMValueRef mask) {
+  nets.clear(), evaluated.clear(), evaluating.clear();
+  body = &mine;
+  if (x1.net) evaluateHere();
+  V v = readRef(x1.obj, 0, 0, 1);
+  body = nullptr;
+  LLVMValueRef now = LLVMBuildZExt(B(), v.a, x.i8, ""), was = load(x.i8, bytePtr(st, x1.last));
+  if (v.b) now = Or(now, up(LLVMBuildZExt(B(), v.b, x.i8, ""), 1));
+  when(cmp(LLVMIntNE, now, was), [&] {
+    store(now, bytePtr(st, x1.last));
+    auto is = [&](LLVMValueRef p, uint64_t bit) {
+      return cmp(LLVMIntEQ, p, LLVMConstInt(x.i8, bit, 0));
+    };
+    LLVMValueRef both = And(cmp(LLVMIntUGE, now, LLVMConstInt(x.i8, 2, 0)),
+                            cmp(LLVMIntUGE, was, LLVMConstInt(x.i8, 2, 0)));  // Table 9-2: x to z is no edge
+    LLVMValueRef rises = And(Or(is(was, 0), is(now, 1)), Not(both, 1)),
+                 falls = And(Or(is(was, 1), is(now, 0)), Not(both, 1));
+    LLVMValueRef m = load(x.i32, mask);
+    for (auto& [g, edge] : x1.senses) {
+      LLVMValueRef is1 = edge == 1 ? rises : edge == 2 ? falls : num(1, 1);
+      m = Or(m, sel(is1, x.ci32(1u << bitOf(g)), x.ci32(0)));
+      if (beyond(g))
+        store(Or(load(x.i64, wokenPtr(g)), sel(is1, x.ci64(uint64_t(1) << (g - 31) % 64), x.ci64(0))), wokenPtr(g));
+    }
+    store(m, mask);
+  });
+}
+
 LLVMValueRef Flow::edgesFunction(LLVMValueRef wake, LLVMValueRef logic) {
   slow = true, trial = true;
   forgetNeeds();
@@ -823,58 +916,32 @@ LLVMValueRef Flow::edgesFunction(LLVMValueRef wake, LLVMValueRef logic) {
     });
   places();
   LLVMValueRef which = LLVMGetParam(fn, 3), mask = cell(x.i32, x.ci32(0));
+  LLVMValueRef registers = nonzero(And(which, x.ci64(1))), logicToo = nonzero(And(which, x.ci64(2)));
   Body mine;
   mine.where = InNet;
-  // Those that shared logic makes (Flow::clocking) come last, and are looked at only if one of them has changed.
-  std::vector<Clock> turn(clocks);
-  const auto quiet = std::stable_partition(turn.begin(), turn.end(), [&](const Clock& x1) {
-    return !d.settles || !x1.net ||
-           !std::ranges::all_of(d.drivers[x1.obj], [&](uint32_t u) { return clocking.count(u); });
-  });
-  LLVMBasicBlockRef end1 = nullptr;
-  for (auto at1 = turn.begin(); at1 != turn.end(); ++at1) {
-    const Clock& x1 = *at1;
-    if (at1 == quiet) {
-      LLVMBasicBlockRef go1 = block();
-      end1 = block("still");
-      LLVMValueRef q = bytePtr(st, movedAt);
-      LLVMBuildCondBr(B(), And(nonzero(And(which, x.ci64(2))), cmp(LLVMIntNE, load(x.i8, q), LLVMConstNull(x.i8))), go1,
-                      end1);
-      to(go1);
-      store(LLVMConstNull(x.i8), q);
-    }
-    LLVMBasicBlockRef look = block(), moved = block(), done = block();
-    LLVMBuildCondBr(B(), nonzero(And(which, x.ci64(x1.net ? 2 : 1))), look, done);
-    to(look);
-    nets.clear(), evaluated.clear(), evaluating.clear();
-    body = &mine;
-    if (x1.net) evaluateHere();
-    V v = readRef(x1.obj, 0, 0, 1);
-    body = nullptr;
-    LLVMValueRef now = LLVMBuildZExt(B(), v.a, x.i8, ""), was = load(x.i8, bytePtr(st, x1.last));
-    if (v.b) now = Or(now, up(LLVMBuildZExt(B(), v.b, x.i8, ""), 1));
-    LLVMBuildCondBr(B(), cmp(LLVMIntNE, now, was), moved, done);
-    to(moved);
-    store(now, bytePtr(st, x1.last));
-    auto is = [&](LLVMValueRef p, uint64_t bit) {
-      return cmp(LLVMIntEQ, p, LLVMConstInt(x.i8, bit, 0));
-    };
-    LLVMValueRef both = And(cmp(LLVMIntUGE, now, LLVMConstInt(x.i8, 2, 0)),
-                            cmp(LLVMIntUGE, was, LLVMConstInt(x.i8, 2, 0)));  // Table 9-2: x to z is no edge
-    LLVMValueRef rises = And(Or(is(was, 0), is(now, 1)), Not(both, 1)),
-                 falls = And(Or(is(was, 1), is(now, 0)), Not(both, 1));
-    LLVMValueRef m = load(x.i32, mask);
-    for (auto& [g, edge] : x1.senses) {
-      LLVMValueRef is1 = edge == 1 ? rises : edge == 2 ? falls : num(1, 1);
-      m = Or(m, sel(is1, x.ci32(1u << bitOf(g)), x.ci32(0)));
-      if (beyond(g))
-        store(Or(load(x.i64, wokenPtr(g)), sel(is1, x.ci64(uint64_t(1) << (g - 31) % 64), x.ci64(0))), wokenPtr(g));
-    }
-    store(m, mask);
-    LLVMBuildBr(B(), done);
-    to(done);
+  const auto shared = [&](const Clock& x1) {  // what makes it is evaluated when it changes (Flow::clocking)
+    return x1.net && d.settles && std::ranges::all_of(d.drivers[x1.obj], [&](uint32_t u) { return clocking.count(u); });
+  };
+  const auto look = [&](bool those, LLVMValueRef onlyIf) {
+    for (const Clock& x1 : clocks)
+      if (x1.window == kNone32 && shared(x1) == those)
+        when(onlyIf ? onlyIf : x1.net ? logicToo : registers, [&] { lookAtClock(x1, mine, mask); });
+  };
+  const auto lookAtWindows = [&](bool net) {
+    for (uint32_t i = 0; i < windows.size(); ++i)
+      if (windows[i].net == net) store(Or(load(x.i32, mask), lookAtWindow(i)), mask);
+  };
+  look(false, nullptr);
+  if (std::ranges::any_of(windows, [](const ClockWindow& w) { return !w.net; }))
+    when(registers, [&] { lookAtWindows(false); });
+  if (std::ranges::any_of(clocks, shared)) {
+    LLVMValueRef moved = bytePtr(st, movedAt);
+    when(And(logicToo, cmp(LLVMIntNE, load(x.i8, moved), LLVMConstNull(x.i8))), [&] {
+      store(LLVMConstNull(x.i8), moved);
+      look(true, num(1, 1));
+      lookAtWindows(true);
+    });
   }
-  if (end1) LLVMBuildBr(B(), end1), to(end1);
   LLVMBuildRet(B(), LLVMBuildZExt(B(), load(x.i32, mask), x.i64, ""));
   if (!d.settles) std::swap(none, wires);
   LLVMValueRef f = end();

@@ -90,6 +90,67 @@ bool Planner::sharesNets() const {
   return false;
 }
 
+// Places of one bit side by side whose gates are switched by the same signals, `bufif1 g[7:0](bus, data, on)`, are one
+// place: its drivers then have a value of many bits. The drivers of each place, bit by bit from the lowest.
+std::vector<Planner::Shared> Planner::sideBySide(const Rewriter& w, const Places& places,
+                                                 const std::vector<uint32_t>& gateOf,
+                                                 const std::vector<uint8_t>& pull) const {
+  auto switched = [&](const std::vector<uint32_t>& drivers) {
+    std::vector<uint32_t> text;
+    for (uint32_t d : drivers) {
+      if (gateOf[d] == kNone32) return std::vector<uint32_t>();
+      const Gate& g = k.gates[gateOf[d]];
+      text.push_back(static_cast<uint32_t>(g.kind)), spell(w, g.inputs[1], text);
+    }
+    return text;
+  };
+  std::vector<Shared> all;
+  std::vector<uint32_t> last;
+  for (auto& [at, drivers] : places) {
+    const auto [elem, lo, width] = at;
+    std::vector<uint32_t> text = width == 1 ? switched(drivers) : std::vector<uint32_t>();
+    if (!text.empty() && text == last && all.back().elem == elem && all.back().width < 64 &&
+        all.back().lo + static_cast<int32_t>(all.back().width) == lo &&
+        pull[static_cast<uint32_t>(lo)] == pull[static_cast<uint32_t>(all.back().lo)])
+      ++all.back().width, all.back().drivers.push_back(drivers);
+    else
+      all.push_back({elem, lo, width, {drivers}});
+    last = std::move(text);
+  }
+  return all;
+}
+
+// The values of one bit that gates drive on bits side by side, the lowest first, as one.
+uint32_t Planner::joined(Rewriter& w, const std::vector<uint32_t>& bits) {
+  if (bits.size() == 1) return bits[0];
+  Expr all = k.exprs[bits[0]];  // bits of one variable one after the other are a part of it
+  uint32_t of = kNone32;
+  int64_t from = 0;
+  for (size_t i = 0; i < bits.size(); ++i) {
+    const Expr& e = k.exprs[bits[i]];
+    elab::I128 v = 0;
+    bool constant = false;
+    const bool part = e.op == EOp::PartSel || (e.op == EOp::BitSel && constIndex(e.b, v, constant));
+    const int64_t at = !part                  ? -1
+                       : e.op == EOp::PartSel ? static_cast<int32_t>(e.b)
+                                              : elab::dimAt(k.extra, e.c).offset(v);
+    if (at < 0 || k.exprs[e.a].op != EOp::Read || (i && (k.exprs[e.a].a != of || at != from + int64_t(i)))) {
+      of = kNone32;
+      break;
+    }
+    if (!i) of = k.exprs[e.a].a, from = at;
+  }
+  if (of != kNone32 && uint64_t(from) + bits.size() <= k.objects[of].width) {
+    all.op = EOp::PartSel, all.b = static_cast<uint32_t>(from), all.c = 0;
+  } else {
+    all.op = EOp::Concat, all.a = static_cast<uint32_t>(k.extra.size()), all.b = all.c = 0;
+    k.extra.push_back(static_cast<uint32_t>(bits.size()));
+    for (size_t i = bits.size(); i-- > 0;) k.extra.push_back(bits[i]);
+  }
+  all.width = static_cast<uint32_t>(bits.size()), all.flags = 0;
+  return w.add(all);
+}
+
 void Planner::lowerTristates() {
   ranged.assign(k.objects.size(), 0), resolved.assign(k.objects.size(), 0);
   if (!sharesNets()) return;
@@ -174,7 +235,7 @@ void Planner::lowerTristates() {
         (!plain && !wired && t.net != NetType::Tri0 && t.net != NetType::Tri1) || !cell(o) || k.netDelays.count(o) ||
         (o < k.objSwitches.size() && !k.objSwitches[o].empty()))
       continue;
-    std::map<std::tuple<uint32_t, int32_t, uint32_t>, std::vector<uint32_t>> places;  // (element, bits) -> drivers
+    Places places;
     bool all = true, some = !plain;
     // What pulls it, bit by bit: 1 to 1, 2 to 0.
     std::vector<uint8_t> pull(t.width, t.net == NetType::Tri1 ? 1 : t.net == NetType::Tri0 ? 2 : 0);
@@ -229,25 +290,29 @@ void Planner::lowerTristates() {
         k.assigns[ownerOf[d]].collapsed = true, k.assigns[ownerOf[d]].drivers.clear();
       k.drivers[d].obj = kNone32;
     }
-    for (auto& [at, same] : places) {
-      const auto [elem, lo, width] = at;
+    for (const Shared& at : sideBySide(w, places, gateOf, pull)) {
+      const auto& [elem, lo, width, drivers] = at;
+      const std::vector<uint32_t>& same = drivers[0];
       if (same.size() == 1 && gateOf[same[0]] == kNone32 && !pulled && !wired) continue;
       std::vector<uint32_t> list, reads;
       uint32_t scope = t.scope, node = 0;
-      for (uint32_t d : same) {
-        if (const uint32_t g = gateOf[d]; g != kNone32) {
-          const Gate& gate = k.gates[g];
+      for (size_t i = 0; i < same.size(); ++i) {
+        const uint32_t d = same[i];
+        if (gateOf[d] != kNone32) {
+          const Gate gate = k.gates[gateOf[d]];
           auto inverted = [&](uint32_t e) {
             Expr n;
-            n.op = EOp::BitNot, n.width = 1, n.a = e, n.node = gate.node;
+            n.op = EOp::BitNot, n.width = k.exprs[e].width, n.a = e, n.node = gate.node;
             return w.add(n);
           };
+          std::vector<uint32_t> values;
+          for (const std::vector<uint32_t>& bit : drivers)
+            values.push_back(k.gates[gateOf[bit[i]]].inputs[0]), gone[gateOf[bit[i]]] = 1;
           const bool inv = gate.kind == GateKind::Notif0 || gate.kind == GateKind::Notif1,
                      low = gate.kind == GateKind::Bufif0 || gate.kind == GateKind::Notif0;
-          const uint32_t v = gate.inputs[0], en = gate.inputs[1];
+          const uint32_t v = joined(w, values), en = gate.inputs[1];
           list.push_back(inv ? inverted(v) : v), list.push_back(low ? inverted(en) : en);
           scope = gate.scope, node = gate.node;
-          gone[g] = 1;
           continue;
         }
         const ContAssign& a = k.assigns[ownerOf[d]];
@@ -262,8 +327,9 @@ void Planner::lowerTristates() {
         none.op = EOp::Empty;
         list.push_back(w.read(own, 0, node)), list.push_back(w.add(none));
       }
-      for (uint32_t d : same)
-        if (gateOf[d] != kNone32) std::erase(k.objDrivers[o], d);
+      for (const std::vector<uint32_t>& bit : drivers)
+        for (uint32_t d : bit)
+          if (gateOf[d] != kNone32) std::erase(k.objDrivers[o], d);
       Expr r;
       r.op = EOp::Resolve, r.width = width, r.a = static_cast<uint32_t>(k.extra.size()), r.node = node,
       r.c = wired ? wired : pull[static_cast<uint32_t>(lo)];

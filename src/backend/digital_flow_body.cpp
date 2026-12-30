@@ -472,10 +472,11 @@ void FlowBody::run(const Code& code, LLVMValueRef enable) {
         if (asked) {
           auto it = asked->find(pc);
           const FlowKernel::Say& s = *(it == asked->end() ? asked->at(0) : it->second);
-          for (const auto& [e, a, b, w] : s.args) {
+          for (const auto& [e, at] : s.args) {
             const V v = decided(ex(e));
-            storeCell(v.a, bytePtr(st, a), w);
-            storeCell(v.b ? v.b : num(w, 0), bytePtr(st, b), w);
+            const uint32_t w = k.exprs[e].width;
+            storeWords(v.a, bytePtr(st, at), w);
+            storeWords(v.b ? v.b : num(w, 0), bytePtr(st, at + 8 * ((w + 63) / 64)), w);
           }
           storeCell(num(1, 1), bytePtr(st, s.on), 1);
         }
@@ -490,7 +491,7 @@ void FlowBody::run(const Code& code, LLVMValueRef enable) {
           LLVMTypeRef params[] = {x.i32}, type = LLVMFunctionType(x.voidTy, params, 1, 0);
           LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_stuck"), args[] = {x.ci32(in.node)};
           LLVMBuildCall2(B(), type, f ? f : LLVMAddFunction(x.mod, "vd_stuck", type), args, 1, "");
-          LLVMBuildUnreachable(B());
+          LLVMBuildBr(B(), arrive(pc + 1));  // (in a library: out of the loop, the run is over)
         } else {
           LLVMBuildBr(B(), arrive(in.a));
         }

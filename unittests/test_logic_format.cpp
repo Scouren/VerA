@@ -21,6 +21,22 @@ LogicVec bits(std::string_view s) {
   return v;
 }
 
+std::string timeText(double value, const LogicFormatContext& ctx, bool hasWidth, uint32_t width) {
+  std::string out;
+  appendTime(out, value, ctx, hasWidth, width);
+  return out;
+}
+
+// The line of a call that is read and printed at once.
+std::string shown(std::span<const LogicArg> args, const LogicFormatContext& ctx,
+                  std::vector<std::string>* issues = nullptr) {
+  const LogicFormat f = LogicFormat::ofDisplay(args, ctx);
+  TextBuffer out;
+  f.append(args, ctx, out);
+  if (issues) *issues = f.issues;
+  return std::string(out.view());
+}
+
 std::string show(std::string_view format, const std::vector<LogicArg>& operands, char radix = 'd') {
   std::vector<LogicArg> args;
   args.push_back(LogicArg::literal(format));
@@ -28,9 +44,7 @@ std::string show(std::string_view format, const std::vector<LogicArg>& operands,
   LogicFormatContext ctx;
   ctx.radix = radix;
   ctx.hierName = "top.u1";
-  std::string out;
-  formatLogic(args, ctx, out);
-  return out;
+  return shown(args, ctx);
 }
 
 }  // namespace
@@ -78,13 +92,21 @@ TEST(radix_conversions_keep_leading_zeros_unless_asked) {
            "f 17 1111");
   LogicVec zero(12, 0);
   CHECK_EQ(show("%0h", {LogicArg::vector(zero, false)}), "0");
+  // The same call for other values.
+  const LogicVec one = bits("1"), unknown = bits("x");
+  std::vector<LogicArg> again = {LogicArg::literal("%b%0d%%"), LogicArg::vector(one, false),
+                                 LogicArg::vector(v, false)};
+  const LogicFormat line = LogicFormat::ofDisplay(again, {});
+  TextBuffer twice;
+  line.append(again, {}, twice);
+  again[1] = LogicArg::vector(unknown, false), again[2] = LogicArg::vector(zero, false);
+  line.append(again, {}, twice);
+  CHECK_EQ(twice.view(), "115%x0%");
   // Default radix of the b/o/h task variants.
-  std::string out;
   LogicFormatContext ctx;
   ctx.radix = 'h';
   std::vector<LogicArg> args = {LogicArg::vector(v, false), LogicArg{}, LogicArg::vector(v, false)};
-  formatLogic(args, ctx, out);
-  CHECK_EQ(out, "00f 00f");  // a null argument is one space
+  CHECK_EQ(shown(args, ctx), "00f 00f");  // a null argument is one space
 }
 
 TEST(strings_and_characters) {
@@ -98,12 +120,10 @@ TEST(strings_and_characters) {
   CHECK_EQ(show("[%s]", {LogicArg::literal("lit")}), "[lit]");
   LogicVec c(8, 'Q');
   CHECK_EQ(show("%c%%%m", {LogicArg::vector(c, false)}), "Q%top.u1");
-  // A string parameter with no conversion is text, not a number.
-  std::string out;
-  LogicFormatContext ctx;
-  std::vector<LogicArg> args = {LogicArg::vector(wide, false, true)};
-  formatLogic(args, ctx, out);
-  CHECK_EQ(out, "ab");
+  // The value of a string variable is text, whatever is in it.
+  std::vector<LogicArg> args = {LogicArg::literal("ab%d")};
+  args[0].verbatim = true;
+  CHECK_EQ(shown(args, {}), "ab%d");
 }
 
 TEST(reals_and_missing_arguments) {
@@ -117,9 +137,7 @@ TEST(reals_and_missing_arguments) {
   std::vector<std::string> issues;
   std::vector<LogicArg> args = {LogicArg::literal("a=%d b=%d"), LogicArg::vector(v, false)};
   LogicFormatContext ctx;
-  std::string out;
-  formatLogic(args, ctx, out, &issues);
-  CHECK_EQ(out, "a=  3 b=");
+  CHECK_EQ(shown(args, ctx, &issues), "a=  3 b=");
   CHECK_EQ(issues.size(), size_t(1));
 }
 
@@ -129,12 +147,12 @@ TEST(times_are_scaled_by_timeformat) {
   LogicFormatContext ctx;
   ctx.timeUnit = -9;
   ctx.precision = -11;
-  CHECK_EQ(formatTime(1.25, ctx, false, 0), "                 125");
-  CHECK_EQ(formatTime(1.25, ctx, true, 0), "125");
+  CHECK_EQ(timeText(1.25, ctx, false, 0), "                 125");
+  CHECK_EQ(timeText(1.25, ctx, true, 0), "125");
   ctx.timeFormatSet = true;
   ctx.tfUnit = -9, ctx.tfPrecision = 2, ctx.tfWidth = 10, ctx.tfSuffix = " ns";
-  CHECK_EQ(formatTime(1.25, ctx, false, 0), "   1.25 ns");
-  CHECK_EQ(formatTime(1.25, ctx, true, 0), "1.25 ns");
+  CHECK_EQ(timeText(1.25, ctx, false, 0), "   1.25 ns");
+  CHECK_EQ(timeText(1.25, ctx, true, 0), "1.25 ns");
 }
 
 TEST(strengths_use_the_mnemonics_of_17_1_1_5) {

@@ -563,7 +563,10 @@ void Kernel::runPendingInCells(uint32_t i) {
     cycle.still = still;
   };
   std::vector<std::pair<uint32_t, LogicVec>> later;  // (what does not follow from the inputs alone: Plan::Keep)
+  // What waits for the sweep does so still when both are over: a block may wait for a change that they undo and make.
+  std::vector<uint64_t> dirty;
   if (cycle.netLater) {  // the logic has settled on newer inputs since they ran: back to theirs for a moment
+    if (std::exchange(planRun.sweepDirty, false)) dirty.assign(planRun.dirty.size(), 0), dirty.swap(planRun.dirty);
     for (auto& [o, at] : cycle.held) {
       for (uint32_t e = 0; e < objects[o].count; ++e) later.emplace_back(staticSlot_[o] + e, vals[staticSlot_[o] + e]);
       loadHeld(o);
@@ -600,6 +603,8 @@ void Kernel::runPendingInCells(uint32_t i) {
   if (!cycle.netLater) return;
   for (auto& [slot, v] : later) vals[slot] = std::move(v);
   sweepAll();
+  for (size_t w = 0; w < dirty.size(); ++w) planRun.dirty[w] |= dirty[w];
+  planRun.sweepDirty = planRun.sweepDirty || !dirty.empty();
   for (uint32_t o = 0; o < objects.size();
        ++o)  // a clock that a change still to be told of moved: the sweeps here were silent
     if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 &&
@@ -857,14 +862,17 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
 }  // namespace vams::dig
 
 // A `while` in a kernel (digital_flow_body.h) that has made more turns than a time step may have statements: the run
-// ends as it does under `--run`, from where it is.
+// ends as it does under `--run`, from where it is. A library must not end its host: the kernel goes on behind the loop,
+// what it still computes is not looked at, and the host learns it from vd_lib_finished.
 extern "C" void vd_stuck(uint32_t node) {
   using namespace vams::dig;
   Kernel& k = *running;
+  if (k.finished) return;
   k.reportNoProgress(node);
   k.exitCode = 3;
   k.finished = true;
   k.flushFiles();
-  if (k.onStuck) k.onStuck();
+  if (!k.onStuck) return;
+  k.onStuck();
   std::_Exit(3);
 }

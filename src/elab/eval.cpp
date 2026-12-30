@@ -183,8 +183,8 @@ LogicVec ExprEval::evalVec(uint32_t id) {
             s1[w] |= a & ~b, s0[w] |= ~a & ~b, p0[w] |= a & b, p1[w] |= a & b;
             continue;
           }
-          const uint64_t on = g.a()[w] & ~g.b()[w], dim = g.b()[w], one = a & ~b,
-                         zero = ~a & ~b;  // (an input z counts as x)
+          const uint64_t on = -(g.a()[0] & ~g.b()[0] & 1), dim = -(g.b()[0] & 1), one = a & ~b,  // (one enable for all)
+              zero = ~a & ~b;  // (an input z counts as x)
           s1[w] |= on & one, s0[w] |= on & zero;
           p1[w] |= (on & b) | (dim & ~zero), p0[w] |= (on & b) | (dim & ~one);
         }

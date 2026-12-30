@@ -2,6 +2,7 @@
 // generator: src/backend/digital_codegen.cpp). Each is the kernel doing what `step` does
 // for the instruction the generated code compiled the rest of.
 #include <cmath>
+#include <utility>
 
 #include "vams/dig/kernel.h"
 
@@ -26,6 +27,18 @@ int32_t vd_step(vd_hot* h, Thread* th) {
 int32_t vd_window(vd_hot* h, Thread* th) {
   return h->kernel->cycle.active && h->kernel->clockWindow(*th, th->code) ? 1 : 0;
 }
+// A task that prints at once, with the values of its arguments `given` (Kernel::Given).
+void vd_show(vd_hot* h, uint32_t code, uint32_t pc, uint64_t given, const uint64_t* values) {
+  if (h->kernel->cycle.told) return;  // (it has been: Kernel::step)
+  h->kernel->given_ = {given, values};
+  h->kernel->displayTask(h->kernel->codes[code].ins[pc]);
+}
+// ... in a loop that has the kernels in it: the time is `now`.
+void vd_show_at(vd_hot* h, uint32_t code, uint32_t pc, uint64_t given, const uint64_t* values, uint64_t now) {
+  const uint64_t was = std::exchange(h->kernel->now, now);
+  vd_show(h, code, pc, given, values);
+  h->kernel->now = was;
+}
 // A cell the components may be ahead of is about to be read (vd_hot::lazy).
 void vd_touch(vd_hot* h, uint32_t obj, uint64_t elem) {
   h->kernel->touch(obj, static_cast<uint32_t>(elem));
@@ -47,6 +60,15 @@ void vd_repeat_begin(vd_hot*, Thread* th, uint64_t a, uint64_t b) {
 vd_loop* vd_loop_enter(vd_hot* h, const uint32_t* objs, uint32_t inputs, uint32_t count) {
   Kernel& k = *h->kernel;
   return k.quiet_ && k.cycle.hide ? k.loopEnter(objs, inputs, count) : nullptr;
+}
+// The end of a time step of such a loop, if vd_loop::dumps. What the loop has written is in vals; `moved`: a kernel or the
+// logic may have run in this step.
+void vd_dump(vd_hot* h, uint64_t now, uint32_t moved) {
+  Kernel& k = *h->kernel;
+  const uint64_t was = std::exchange(k.now, now);
+  k.cycle.epoch += moved != 0;
+  k.dumpStep();
+  k.now = was;
 }
 void vd_loop_leave(vd_hot* h) {
   h->kernel->loopLeave();

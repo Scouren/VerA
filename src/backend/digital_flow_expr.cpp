@@ -166,6 +166,11 @@ void FlowBody::storeCell(LLVMValueRef v, LLVMValueRef p, uint32_t w) {
   LLVMSetAlignment(LLVMBuildStore(B(), v, p), std::min(8u, cellBytes(w)));
 }
 
+void FlowBody::storeWords(LLVMValueRef v, LLVMValueRef p, uint32_t w) {
+  if (w < 64 && ty(w) != x.i64) v = LLVMBuildZExt(B(), v, x.i64, "");
+  storeCell(v, p, std::max(w, 64u));
+}
+
 void FlowBody::giveUp(LLVMValueRef when) {
   if (zero(when)) return;
   stops = true;

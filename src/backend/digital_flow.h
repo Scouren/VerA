@@ -97,7 +97,16 @@ struct Flow : FlowBody {
     double cost = 0, missed = 0;  // of a run
     double share = 1;             // of the cycles in which it has to run
   };
-  Load loadOf(const Part& p);
+  // What a part reads, over the logic below it.
+  struct Below {
+    std::vector<uint32_t> units;
+    std::vector<uint64_t> first,
+        all;  // the turns of the trial run in which something of it changed; first: of what the
+              // part reads in (nearly) every run
+  };
+  Below below(const std::vector<std::set<uint32_t>>& objs);
+  // `ps` together: a unit that several of them read is evaluated once, so each bears a part of its cost.
+  std::vector<Load> loadsOf(const std::vector<const Part*>& ps);
 
   // ---- clocks of the design's own ----
   uint32_t bitOf(uint32_t group) const { return k.plan.bitOf(group); }  // in `fired`

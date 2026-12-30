@@ -732,19 +732,12 @@ struct AmirMachine::Impl {
   // (src/vpi/analog_systf.h): (site, mode, arguments...). Mode 0 calls a function, -1 a
   // task; mode k > 0 reads argument k of the task's last call, as the application put it.
   // The tangent of each output is the application's partials times the arguments' tangents.
-  struct SystfResult {
-    std::vector<double> outs, tan;  // tan: (1 + n) x nT
-  };
-  static std::map<uint32_t, SystfResult>& systfResults() {
-    static std::map<uint32_t, SystfResult> r;
-    return r;
-  }
   void vpiSystf(uint32_t i, const std::vector<uint32_t>& cells) {
     if (tangents) clearT(i);
     if (cells.size() < 2) return;
     uint32_t site = static_cast<uint32_t>(val[cells[0]]);
     int32_t mode = static_cast<int32_t>(val[cells[1]]);
-    SystfResult& r = systfResults()[site];
+    AmirMachine::SystfResult& r = self.systf_[site];
     if (mode > 0) {
       size_t k = static_cast<size_t>(mode);
       val[i] = k < r.outs.size() ? r.outs[k] : 0.0;

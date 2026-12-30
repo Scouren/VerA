@@ -64,8 +64,11 @@ struct NetlistMaker {
     // No event is for an element and a unit: they are not neighbours, nor in one word of 64.
     if (!n.elements.empty()) n.elements.resize((n.elements.size() / 64 + 1) * 64, Element{.id = kNone32});
     n.units = static_cast<uint32_t>(n.elements.size());
-    if (k.plan.on)
-      for (const Plan::Unit& u : k.plan.units) n.elements.emplace_back().id = u.proc ? kNone32 : u.id;
+    if (k.plan.on) {
+      n.elements.resize(n.units + k.plan.units.size());
+      Element* const e = n.elements.data() + n.units;
+      for (size_t u = 0; u < k.plan.units.size(); ++u) e[u].id = k.plan.units[u].proc ? kNone32 : k.plan.units[u].id;
+    }
     if (n.made) return;  // (the elements have the numbers they had, and what waits for them stands)
     n.woken.assign(n.elements.size());
     n.stale.assign(n.elements.size());
@@ -168,18 +171,17 @@ struct NetlistMaker {
   }
   void placeOutputs() {
     n.placeOf.assign(k.drivers.size(), kNone32);
-    n.outputs.assign(n.elements.size(), {});
-    for (uint32_t i = 0; i < n.elements.size(); ++i) {
-      const std::span<const uint32_t> drivers = driversOf(n.elements[i]);
-      if (drivers.size() == 1 && k.drivers[drivers[0]].obj != kNone32)
-        n.placeOf[drivers[0]] = i;
-      else
-        n.outputs[i].mode = Output::Several;
-    }
-    uint32_t places = static_cast<uint32_t>(n.outputs.size());
+    const uint32_t elements = static_cast<uint32_t>(n.elements.size());
+    for (uint32_t i = 0; i < elements; ++i)
+      if (const std::span<const uint32_t> d = driversOf(n.elements[i]); d.size() == 1 && k.drivers[d[0]].obj != kNone32)
+        n.placeOf[d[0]] = i;
+    uint32_t places = elements;
     for (uint32_t& place : n.placeOf)
       if (place == kNone32) place = places++;
-    n.outputs.resize(places);
+    n.outputs.assign(places, {});
+    for (uint32_t i = 0; i < elements; ++i)
+      n.outputs[i].mode = Output::Several;  // ... but for those that are a driver's:
+    for (const uint32_t place : n.placeOf) n.outputs[place].mode = Output::General;
   }
   static void placeOutput(Output& out, uint32_t net, uint32_t cell, const Driver& d, bool narrow) {
     out.net = net, out.elem = d.elem, out.cell = cell;

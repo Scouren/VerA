@@ -12,6 +12,7 @@
 // `ddt`). `eval` reads that state and prepares the next; `accept` commits it when the
 // simulator has accepted the point.
 #pragma once
+#include <map>
 #include <span>
 #include <string>
 #include <vector>
@@ -172,6 +173,10 @@ class AmirMachine {
   std::vector<BranchSum> branch_;
   // Temporaries of one call, kept for their memory: the cells of its arguments, their values, the derivatives by them.
   std::vector<uint32_t> callCells_;
+  struct SystfResult {              // the last call of a VPI application's system task or function
+    std::vector<double> outs, tan;  // tan: a row of the tangent per output
+  };
+  std::map<uint32_t, SystfResult> systf_;  // by site
   std::vector<double> callArgs_, callPartials_;
   friend struct Impl;
 };

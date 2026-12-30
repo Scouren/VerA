@@ -22,8 +22,10 @@ namespace vams::dig {
 template <class Event>
 class EventQueue {
  public:
+  // A time that has passed is now: processes that waited for their delay run later than their edge, with its time
+  // (Kernel::now), and what they wake is woken now.
   void schedule(uint64_t time, Event ev, sim::Region r = sim::Region::Active) {
-    Slot& s = slots_[slotFor(time)];
+    Slot& s = slots_[slotFor(std::max(time, now_))];
     (r == sim::Region::Active     ? s.active
      : r == sim::Region::Inactive ? s.inactive
      : r == sim::Region::Nba      ? s.nba

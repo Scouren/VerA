@@ -53,7 +53,7 @@ class Flattener : FlatWriter {
   const bool groundsInSource_ = inSource(TK::KwGround), systemNamesInSource_ = inSource(TK::SystemIdentifier);
 
   // What a hierarchical name names in a scope, without a message: the entity, the scope it was found in, the
-  // components of the name and how many of them led to it (the rest are selects).
+  // components of the name and how many of them led to it (the rest are selects); of a simple name none and 0.
   struct Resolved {
     elab::Entity entity;
     uint32_t found = kNone32;
@@ -147,8 +147,10 @@ class Flattener : FlatWriter {
   Symbol bitSym(const Alias& t) const;
   std::string netName(uint32_t obj) const { return std::string(c.strings.str(netSym(obj))); }
   NetRef netRef(const Alias& t) const { return NetRef{netSym(t.obj), t.index}; }
-  mutable std::vector<Symbol> netSyms_;                // per object: its flat name under topPath_, once asked for
-  mutable std::vector<uint32_t> named_;                // the objects that have one
+  Symbol paramSym(uint32_t param) const;
+  Symbol flatSymAt(size_t at, uint32_t scope, Symbol name) const;
+  mutable std::vector<Symbol> flatSyms_;               // per object, then per parameter: its flat name under topPath_
+  mutable std::vector<uint32_t> named_;                // those that were asked for
   mutable std::unordered_map<uint32_t, NetRef> bits_;  // what bitSym() made a name for
   mutable std::string scratchName_;
   // vector ports named as such in this flat module although their bits are different nets
@@ -392,7 +394,7 @@ class Flattener : FlatWriter {
   RowsByTop<decltype(portFlowIso_)::value_type> portFlows_;
   RowsByTop<CondTie> ties_;
   void groupByTop();
-  void studyBranches();
+  bool studyBranches(TokenStream& behaviour, std::vector<TokenPatch>& behaviourPatches);
   void addedDeclarations();
   Symbol potentialAccessOf(uint32_t obj) const;
   void potentialSource(Symbol access, NetRef a, NetRef b, double volts, uint32_t loc);

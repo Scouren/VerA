@@ -32,7 +32,7 @@ FlatWriter::Emit Flattener::entityEmitter(elab::Entity e, uint32_t found, Symbol
       }
       return nameEmitter(netSym(e.id));
     }
-    case elab::Entity::Param: return nameEmitter(flatSym(d.params[e.id].scope, d.params[e.id].name));
+    case elab::Entity::Param: return nameEmitter(paramSym(e.id));
     case elab::Entity::Genvar: {  // a genvar as the index of an analog `for` (unrolled): an integer of the flat module
       if (recordSources_) usedGenvars_.insert({found, orig.v});
       return Emit{Emit::Name, flatSym(found, orig), 0};

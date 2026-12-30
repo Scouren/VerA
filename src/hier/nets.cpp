@@ -8,6 +8,10 @@ namespace vams::hier {
 
 Flattener::Resolved Flattener::resolveQuietly(uint32_t node, uint32_t scope) {
   Resolved r;
+  if (ast.kind(NodeId(node)) == NodeKind::Ident) {  // most of them: a name declared here has nothing left to select
+    r.entity = d.lookupLexical(scope, el.tokSym(ast.mainToken(NodeId(node))), &r.found);
+    if (r.entity.kind != elab::Entity::None) return r;
+  }
   el.flattenPath(node, r.comps);
   ++el.quiet;
   r.entity = el.resolvePath(scope, r.comps, r.used, &r.found);
@@ -186,9 +190,17 @@ bool Flattener::ownBits(uint32_t obj) const {  // a vector some of whose bits ar
 }
 
 Symbol Flattener::netSym(uint32_t obj) const {
-  if (netSyms_.empty()) netSyms_.resize(d.objects.size());
-  Symbol& s = netSyms_[obj];
-  if (!s.valid()) s = flatSym(d.objects[obj].scope, d.objects[obj].name), named_.push_back(obj);
+  return flatSymAt(obj, d.objects[obj].scope, d.objects[obj].name);
+}
+
+Symbol Flattener::paramSym(uint32_t param) const {
+  return flatSymAt(d.objects.size() + param, d.params[param].scope, d.params[param].name);
+}
+
+Symbol Flattener::flatSymAt(size_t at, uint32_t scope, Symbol name) const {
+  if (flatSyms_.empty()) flatSyms_.resize(d.objects.size() + d.params.size());
+  Symbol& s = flatSyms_[at];
+  if (!s.valid()) s = flatSym(scope, name), named_.push_back(static_cast<uint32_t>(at));
   return s;
 }
 

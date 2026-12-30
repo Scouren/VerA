@@ -125,7 +125,7 @@ void Flattener::params(uint32_t scope, uint32_t group, uint32_t item) {
     if (item) declAttributes(item);
     emitRange(headA, headB);
     repl_.clear();
-    name(flatSym(scope, prm.name), nameTok);
+    name(paramSym(e.id), nameTok);
     // An array parameter's dimensions (LRM 3.4.4), as declared: `[l:r]...` after the name.
     for (uint32_t t = nameTok + 1; t < ts.size() && ts.kind(t) == TK::LBracket;) {
       const uint32_t end = extents_.matching(t);
@@ -147,7 +147,7 @@ void Flattener::params(uint32_t scope, uint32_t group, uint32_t item) {
       // A paramset's or instance's value naming a parameter hierarchically (`h01_lib.tox`,
       // LRM 6.7.1:1002) is the elaborated value: the flat module has no such name.
       bool hier = false;
-      if (prm.source != elab::Param::Default && prm.source != elab::Param::Defparam) {
+      if (prm.source != elab::Param::Default && prm.source != elab::Param::Defparam && ast.mayHave(NodeKind::Member)) {
         std::function<void(uint32_t)> scan = [&](uint32_t x) {
           if (hier || x == 0) return;
           if (ast.kind(NodeId(x)) == NodeKind::Member) {
@@ -285,13 +285,9 @@ void Flattener::walkInstance(uint32_t scope, uint32_t node, Pass pass) {
     if (pass == Pass::Behaviour) copyNode(node, scope, extents_.itemStart(node), extents_.itemEnd(node));
     return;
   }
-  uint32_t body = ast.rhs(n);
-  std::vector<uint32_t> bodies;
-  if (ast.kind(NodeId(body)) == NodeKind::InstanceBodies)
-    for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);
-  else
-    bodies.push_back(body);
-  for (uint32_t b : bodies) {
+  const uint32_t body = ast.rhs(n);
+  const bool several = ast.kind(NodeId(body)) == NodeKind::InstanceBodies;
+  for (uint32_t b : several ? ast.list(NodeId(body)) : std::span(&body, 1)) {
     auto it = byInst_.find((uint64_t(scope) << 32) | b);
     if (it == byInst_.end()) continue;
     for (uint32_t child : it->second) {

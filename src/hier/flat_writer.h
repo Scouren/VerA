@@ -91,6 +91,7 @@ class FlatWriter {
     std::copy_n(ts.toks.col<TokenStream::Kind>() + first, end - first, out_->toks.col<TokenStream::Kind>() + at);
     std::copy_n(ts.toks.col<TokenStream::Loc>() + first, end - first, out_->toks.col<TokenStream::Loc>() + at);
   }
+  void append(const TokenStream& tokens, const std::vector<TokenPatch>& patches);  // what was written elsewhere
   void name(Symbol s, uint32_t locTok) {
     uint32_t t = push(TK::Identifier, locTok);
     patches_->push_back(TokenPatch{t, s.v});

@@ -20,6 +20,8 @@ TokenExtent TokenExtents::subtree(uint32_t node) const {
 }
 
 TokenExtent TokenExtents::expression(uint32_t node) const {
+  if (expressions_.empty()) expressions_.resize(ast_.size());
+  if (expressions_[node].first != UINT32_MAX) return expressions_[node];
   TokenExtent e = subtree(node);
   int depth = 0, lowest = 0;
   for (uint32_t t = e.first; t <= e.last; ++t) {
@@ -36,7 +38,7 @@ TokenExtent TokenExtents::expression(uint32_t node) const {
       ++missing;
   }
   e.last = closedEnd(e.first, e.last);
-  return e;
+  return expressions_[node] = e;
 }
 
 uint32_t TokenExtents::closedEnd(uint32_t first, uint32_t last) const {

@@ -1391,7 +1391,7 @@ struct Kernel : elab::ExprEval {
       uint32_t viewed;
     };
     std::vector<View> views;
-    struct Run {                         // words of the state that lie one behind the other
+    struct Run {  // words of the state that lie one behind the other
       const uint8_t* at;
       uint32_t first, words;  // `first`: in `before` and `parts`
     };

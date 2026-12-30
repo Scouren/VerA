@@ -51,7 +51,8 @@ struct Fuse {
     std::vector<LLVMBasicBlockRef> bb, out;
     LLVMBasicBlockRef start = nullptr;
     LLVMValueRef pc = nullptr, waits = nullptr, time = nullptr, seq = nullptr, serial = nullptr, queued = nullptr,
-                 join = nullptr;  // allocas
+                 join = nullptr,
+                 clear = nullptr;  // allocas; clear: so long after `time` it moves no clock (untilClock)
     std::vector<LLVMValueRef> loops;
     bool delays = false;
   };
@@ -226,6 +227,20 @@ struct Fuse {
   void takeSettledNets() { set(netLater, i32(0)), inputs(true, true); }
   void queueLogicForNets();
 
+  // ---- a design with delays (digital_fuse_settled.cpp) ----
+  bool delayed() const { return img.plan.delays.on; }
+  LLVMValueRef passed = nullptr;  // the logic has settled at this time, as far as it has no delay: who looks at it now
+                                  // is not to see the kernels' state
+  LLVMBasicBlockRef quit = nullptr;  // leaves with nothing in work
+  bool looksAfterUpdates();
+  int clocksByEvent =
+      -1;  // what waits for an event, not for a time, may move a clock too soon after it (-1: not asked)
+  uint64_t stillAfter(const Task& t, uint32_t pc);
+  void logicPasses();
+  void groupIsWoken(uint32_t k);
+  void beforeUpdates();
+  void settleBefore(LLVMValueRef first);
+
   // ---- the function ----
   LLVMValueRef at(size_t off) { return g.at(f, off); }
   LLVMValueRef taskAt(uint32_t t, size_t off);
@@ -239,7 +254,7 @@ struct Fuse {
         fn(x.i64, e.steps, at(l + offsetof(L, steps)));
     fn(x.i32, e.pending, at(l + offsetof(L, pending))), fn(x.i32, e.unsettled, at(l + offsetof(L, unsettled)));
     fn(x.i32, sweepQueued, at(offsetof(F, sweepQueued))), fn(x.i32, cycleQueued, at(offsetof(F, cycleQueued))),
-        fn(x.i32, netLater, at(offsetof(F, netLater)));
+        fn(x.i32, netLater, at(offsetof(F, netLater))), fn(x.i32, passed, at(offsetof(F, passed)));
     fn(x.i32, groupQueued, at(offsetof(F, groupQueued))), fn(x.i64, serial, at(offsetof(F, serial))),
         fn(x.i64, seq, at(offsetof(F, seq)));
     fn(x.i32, running, at(offsetof(F, running)));

@@ -563,7 +563,7 @@ void Kernel::runRecipe(uint32_t number) {
 // The running thread is about to write something the logic reads.
 void Kernel::keepForLogic(uint32_t obj, uint32_t elem) {
   if (cycle.dry) return void(cycle.dryWrites.push_back({staticSlot_[obj] + elem, vals[staticSlot_[obj] + elem]}));
-  if (cycle.touching || (plan.objFan.begin(obj) == plan.objFan.end(obj) && plan.cellBase[obj] == kNone32)) return;
+  if (cycle.touching || !plan.goesBy(obj)) return;
   const uint32_t slot = staticSlot_[obj] + elem;
   for (const CycleRun::Before& b : cycle.before)
     if (b.slot == slot) {
@@ -587,6 +587,10 @@ void Kernel::flushDirect() {
 
 // The thread has stopped, and nothing but what it woke is waiting.
 void Kernel::runDirect() {
+  if (settled_) {
+    if (settledStep()) return;
+    leaveAll();
+  }
   std::vector<uint32_t> woken;
   woken.swap(direct_);
   if (plan.late)
@@ -774,7 +778,7 @@ void Kernel::loopLeave() {
     if (!(l.unsettled >> i & 1)) continue;
     c.fresh = 0;
     const uint32_t o = l.objs[i];
-    if (plan.objFan.begin(o) == plan.objFan.end(o) && plan.cellBase[o] == kNone32) continue;
+    if (!plan.goesBy(o)) continue;
     LogicVec was(objects[o].width);
     was.a()[0] = l.before[2 * i], was.b()[0] = l.before[2 * i + 1];
     c.before.push_back({o, 0, staticSlot_[o], std::move(was)});

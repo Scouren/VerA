@@ -5,7 +5,7 @@
 // The conditions are the ones under which nobody can tell the plan from the event queue
 // (every one is checked here, on the bound tables, before anything runs):
 //
-//   assignment in the sweep   no delay, plain net, one strong driver per bit, no real
+//   assignment in the sweep   no delay (but: plan_delays.cpp), plain net, one strong driver per bit, no real
 //   `always` in the sweep     woken by any change of everything it reads; forward jumps only; blocking
 //                             writes of variables that nothing else writes, none read before it is
 //                             written: running it once more or once less cannot show
@@ -58,9 +58,7 @@ bool Planner::mayPlan() {
 
 bool Planner::assignOk(uint32_t id) {
   const ContAssign& a = k.assigns[id];
-  if (a.collapsed || a.delays || a.sdfDelay || a.isReal ||
-      (a.pathOut != kNone32 && !a.pathInside && !k.portPaths.empty()))
-    return false;
+  if (a.collapsed || a.sdfDelay || a.isReal || (hasDelay(a) && !(delays && delayFits(a)))) return false;
   if (k.lvals[a.lval].width > kWidest || !fusable(a.expr)) return false;
   if (a.isPort && readsWeak(a.expr) == 1) return false;  // it has strengths to pass on
   for (uint32_t d : a.drivers) {
@@ -194,7 +192,7 @@ bool Planner::unseen(uint32_t obj, uint32_t by, const Users& users) {
   const auto wakes = [&](uint32_t r) {
     return std::ranges::any_of(sense[r], [&](const auto& s) { return seen.contains(s.first); });
   };
-  if (std::ranges::none_of(seen, [&](uint32_t o) { return p.observed[o]; })) return apart.merge(with), true;
+  if (std::ranges::none_of(seen, [&](uint32_t o) { return p.observed[o] == 2; })) return apart.merge(with), true;
   for (uint32_t r = 0; r < p.mode.size(); ++r) {
     if (p.mode[r] != Plan::Mode::Group || !wakes(r)) continue;
     if (r == by || !other(r)) return false;
@@ -338,6 +336,14 @@ void Planner::join() {
   }
 }
 
+// What runs in which way, and in which order.
+void Planner::schedule() {
+  chooseModes();
+  p.on = true;
+  order();
+  groups();
+}
+
 void Planner::build() {
   p = Plan();
   if (!possible()) return;
@@ -348,11 +354,18 @@ void Planner::build() {
   lowerTristates();
   k.watchers.resize(k.objects.size());
   known.assign(k.exprs.size(), -1);
-  // What runs in which way, and in which order.
-  chooseModes();
-  p.on = true;
-  order();
-  groups();
+  delays = someDelay();
+  if (delays) {
+    const auto text = k.codes;
+    const Plan before = p;
+    schedule();
+    if (const char* why = takeDelays()) {
+      if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
+        std::fprintf(stderr, "vamsc digital: the design's delays are left to the event queue: %s\n", why);
+      k.codes = text, p = before, delays = false;
+    }
+  }
+  if (!delays) schedule();
   std::vector<uint32_t> groupOf(p.members.size());
   for (uint32_t g = 0; g < p.groups.size(); ++g)
     for (const Plan::Batch& b : p.groups[g].batches)
@@ -449,9 +462,10 @@ void Planner::observe() {
   p.observed.assign(nObj, 0);
   for (uint32_t o = 0; o < nObj && o < k.watchers.size(); ++o)
     for (const Watch& w : k.watchers[o])
-      if (w.kind != Watch::Assign || !p.swept[w.id]) {
+      if (delays && (w.kind == Watch::PathSource || w.kind == Watch::Timing))
+        p.observed[k.rep(o)] = p.observed[k.rep(o)] == 1 ? 1 : 3;
+      else if (w.kind != Watch::Assign || !p.swept[w.id])
         p.observed[k.rep(o)] = 1;
-      }
   std::vector<uint32_t> objs;
   auto scan = [&](const Code& c) {
     for (const Instr& in : c.ins) {
@@ -489,7 +503,7 @@ void Planner::observe() {
   for (uint32_t i = 0; i < k.processes.size(); ++i) {
     if (p.mode[i] == Plan::Mode::Sweep || !Plan::runs(p.mode[i])) continue;
     for (auto& [o, e] : sense[i])
-      if (p.mode[i] == Plan::Mode::Exact || (p.mode[i] == Plan::Mode::Group && !p.observed[o]))
+      if (p.mode[i] == Plan::Mode::Exact || (p.mode[i] == Plan::Mode::Group && p.observed[o] != 1))
         p.observed[o] = p.mode[i] == Plan::Mode::Exact ? 1 : 2;
     if (p.mode[i] == Plan::Mode::Group) continue;
     one.ins.clear();

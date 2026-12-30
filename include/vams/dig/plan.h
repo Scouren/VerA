@@ -8,7 +8,7 @@
 //     whose body cannot suspend and writes only by non-blocking assignment, or variables no
 //     other process reads): one change, one event, one loop over the group's instances;
 //     their non-blocking writes are one event of the Nba region;
-//   * the *sweep* is the combinational logic (continuous assignments without a delay, and
+//   * the *sweep* is the combinational logic (continuous assignments, and
 //     `always @*` blocks that are functions of what they read): units in dependency order
 //     with a dirty bit each. A change marks the units that read the changed bits; one event
 //     evaluates the marked units in that order, each at most once unless there is a loop
@@ -95,6 +95,7 @@ struct Plan {
   // the design makes itself; what one of them wakes writes later again, and only if all have one delay is the order of
   // all that the kernel's.
   uint64_t reach(bool own) const {
+    if (delays.on) return delays.reach;
     uint64_t least = ~uint64_t(0), most = 0, made = 0;
     for (const Group& g : groups) least = std::min(least, g.delay), most = std::max(most, g.delay), made += g.derived;
     return !own || !most ? most : least == most ? most * (1 + made) : ~uint64_t(0);
@@ -121,6 +122,21 @@ struct Plan {
   };
   std::vector<Clock> clocks;
 
+  // Units of the sweep with a delay (`assign #1`, module paths), which the kernels take as logic without one
+  // (src/dig/plan_delays.cpp, settled.cpp).
+  struct Delays {
+    enum Root : uint8_t {
+      kClock = 1,      // it wakes clocked processes: no two of these may change at one time
+      kOverLogic = 2,  // ... some of them over logic, after a delay perhaps
+      kEarly = 4,      // what hangs on it may change before all processes that are woken with it have read that
+    };
+    bool on = false;
+    uint64_t reach = 0;         // everything that a change starts, timing checks too, is over after so long
+    uint64_t looks = 0;         // ... and whatever the bench looks at has its value: no clock may move before the other
+    uint64_t quiet = 0;         // so long after the last change nothing remembers when it was
+    std::vector<uint8_t> root;  // per variable from outside: the above
+  } delays;
+
   std::vector<uint32_t> placeOf;  // per process: its index in `members`, `units` or `exact` ...
   enum class Mode : uint8_t {
     Thread,
@@ -134,7 +150,8 @@ struct Plan {
   std::vector<Mode> mode;      // ... by this
   std::vector<uint8_t> swept;  // per continuous assignment: a unit of the sweep
   std::vector<uint8_t>
-      observed;  // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
+      observed;  // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it;
+                 // 3: nobody but a module path or a timing check (Plan::delays)
   // What logic keeps from its last run: whether its value is a function of what it reads now. Who wants to evaluate a
   // unit for another reason than that something it waits for has changed asks Kernel::whenWanted (at run time) or
   // Design::keep (the kernels).
@@ -160,7 +177,12 @@ struct Plan {
   // A change of the variable is one for the logic, or for what the kernels know of it.
   bool toLogic(uint32_t o) const { return objFan.begin(o) != objFan.end(o) || (o < unnamed.size() && unnamed[o]); }
   std::vector<std::pair<uint32_t, uint64_t>>
-      unseen;          // variables, or bits of them, that nobody can see (Planner::dropDead): 0 from the start
+      unseen;  // variables, or bits of them, that nobody can see (Planner::dropDead): 0 from the start
+  // What the logic goes by until it settles again is the value before the last change (Kernel::keepForLogic); of a clock
+  // of a design with delays it is asked, too.
+  bool goesBy(uint32_t o) const {
+    return objFan.begin(o) != objFan.end(o) || cellBase[o] != kNone32 || (delays.on && delays.root[o]);
+  }
   uint32_t apart = 0;  // groups (bitOf) of which one writes with `=` what another reads: right in the kernels only if
                        // they come at different times
   std::vector<uint8_t> threadReads;  // per object: a thread, a task or a function may read it

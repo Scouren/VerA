@@ -94,8 +94,27 @@ The order of logic, groups and cycle within a time step is written once, in `dig
 The event queue carries it out (`KernelStep`, `src/dig/steps.cpp`); a loop of a bench (`ExpressStep`) and a fused bench (`Fuse`) make code
 of it. Change it there and nowhere else: when there were copies, a fused bench woke its waiters in another order than `--run`.
 
-What still runs by events: delays in the design (`assign #1`, path delays), strengths, tristate nets with pulls or switches,
-latches that are arrays, bodies of more than 100,000 instructions.
+What still runs by events: strengths, tristate nets with pulls or switches, latches that are arrays, bodies of more than 100,000
+instructions, and designs with delays that do not fit the next section.
+
+### Delays of the design
+
+`assign #1 y = a;`, gates with delays and module paths (clause 14) are events on the queue. In the kernels they are logic without a delay, and a
+time step is done at once, to its end (`Kernel::settledStep`, `src/dig/settled.cpp`; as code: `Gen::settleExpress`, `digital_fuse_settled.cpp`): the
+clocked processes take what was there before the clock moved, then the logic gets its last values. That is right when nobody can tell:
+
+* *Now*: nothing is on its way, and nothing happens for longer than the longest way through the design plus the largest limit of a timing check
+  (`Plan::Delays::reach`). In a loop of a bench or a fused bench it is enough that no clock moves in that time and that whatever the bench looks at
+  has arrived (`looks`): `@(posedge clk) #1 a = ...` is common. Else the step is left to the events, from the state before it; module paths and timing
+  checks then find that everything has been as it is for long (`Kernel::unsettle`).
+* *At all* (`src/dig/plan_delays.cpp`, once, by the times at which a change of each input arrives): every edge that wakes a clocked process, asynchronous sets
+  and resets and the edges of sequential primitives too, comes over one way of the logic, so no pulse can; what such a process reads changes later than its
+  latest clock arrives; every timing check keeps its distance.
+
+Refused, with the reason under `VAMSC_DIG_STATS=3`: latches, waiting for a delayed net (event controls, `$monitor`, named events that such logic triggers), clocks out
+of registers or of several ways, `$skew` and its kin, net delays, switches, loops through delays. Dumps, forces and VPI keep the events while they are there. Two inputs that both wake
+something and change at one time, or an input that may overtake the clock it changes with, send that one step to the events. While a design with delays runs by events, none of
+it is in a kernel.
 
 ### Decisions that were tried the other way
 
@@ -111,7 +130,7 @@ latches that are arrays, bodies of more than 100,000 instructions.
 
 | | |
 |---|---|
-| `src/dig/planner.h` | what the planner knows, and the order of its files: `plan_rewrite.cpp`, `plan_nets.cpp`, `plan_reads.cpp`, `plan_modes.cpp`, `plan.cpp` (who may share a variable), `plan_order.cpp` |
+| `src/dig/planner.h` | what the planner knows, and the order of its files: `plan_rewrite.cpp`, `plan_nets.cpp`, `plan_reads.cpp`, `plan_modes.cpp`, `plan.cpp` (who may share a variable), `plan_order.cpp`, `plan_delays.cpp` |
 | `src/dig/planrun.cpp`, `steps.cpp`, `cycle.cpp`, `ondemand.cpp`, `fuse.cpp` | running the plan: marks and the sweep; a time step; components in and out; cells on demand; a fused bench |
 | `src/backend/digital_cycle.cpp` | which components there are, in which form, and their tables for the run time |
 | `src/backend/digital_lanes.h`, `digital_flow.h`, `digital_code.h`, `digital_fuse.h`, `digital_batch.h` | the two forms of a kernel; bodies and expressions; a bench as one function; a library's batch. Each names its files |
@@ -127,7 +146,8 @@ go. In pieces, the state they share would have to be handed on and the order of 
 `vamsc-test --exe-vs-run` runs every source through both ways. `tools/digital_fuzz.py` writes random designs of several kinds; for
 `exprs`, `clocks` and `races` the judge is `tools/verilog_model.py`, which knows only the standard and accepts any order that 11.4.2 allows; for
 the others the event queue alone judges the schedule, and `--run` the program. `moments` puts all that ordinary Verilog has side by side and lets no
-process read what may change when it wakes, so that the standard leaves one result (`tools/digital_moments.py`). A reading of 11.4.1 where both are right and may differ: a
+process read what may change when it wakes, so that the standard leaves one result (`tools/digital_moments.py`). `delays` writes netlists of cells with
+specify blocks beside RTL with `#d`, looked at before and behind every arrival (`tools/digital_delays.py`). A reading of 11.4.1 where both are right and may differ: a
 declaration's first value and an `always` that begins at time 0.
 
 ## Speed
@@ -142,7 +162,7 @@ ones, 40 of Verilator's own tests):
 | best | `uart_d1` 75, `tb_uart` 12.7, `math_vliw` 11.2 |
 | processors | `rv32` 48 ns a cycle against 103, four of them 241 against 326, `cpu8` 16 against 60 |
 | 60 different blocks, 3 clocks (`mix:1:60`) | 132 ns against 517 |
-| slower | path delays (`netlist` 0.0006), `assign #1` (0.42), dumps (0.54 to 0.63), a mesh of routers (0.52), latches (0.62), single bits of block variables (`eccmem` 0.50) |
+| slower | path delays (`netlist` 0.0006) and `assign #1` (0.42), both before they had kernels, dumps (0.54 to 0.63), a mesh of routers (0.52), latches (0.62), single bits of block variables (`eccmem` 0.50) |
 | compile time | below Verilator's with g++ but for `idle:256` (33 s against 23) and `mix:3:120` |
 
 `tools/digital_speed.py` counts instructions of 58 programs in `check.sh` (`tests/bench/digital-*.txt`).

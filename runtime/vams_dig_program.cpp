@@ -75,14 +75,6 @@ void* large(size_t n) {
 // in the module that has `main` (src/backend/digital_codegen.cpp). In this library they would
 // find their way into everything that links it.
 extern "C" {
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-void* vams_dig_new(size_t n) {
-  return large(n);
-}
-void vams_dig_delete(void* p) noexcept {
-  std::free(p);
-}
-#else
 void* vams_dig_new(size_t n) {
   const size_t c = (n + kUnit - 1) / kUnit;
   if (c - 1 >= kClasses - 1) return large(n);  // also 0
@@ -106,7 +98,6 @@ void vams_dig_delete(void* p) noexcept {
   f->next = l.free[c];
   l.free[c] = f;
 }
-#endif
 }
 
 using namespace vams;

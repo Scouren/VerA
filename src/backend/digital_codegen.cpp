@@ -293,6 +293,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   }
   LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
 
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)  // a sanitizer has them itself
   // The program's operator new and delete (runtime/vams_dig_program.cpp says what they do).
   auto forward = [&](const char* name, const char* to, LLVMTypeRef result, std::vector<LLVMTypeRef> params,
                      unsigned passed) {
@@ -308,6 +309,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   forward("_Znwm", "vams_dig_new", x.ptr, {x.i64}, 1);
   forward("_ZdlPv", "vams_dig_delete", x.voidTy, {x.ptr}, 1);
   forward("_ZdlPvm", "vams_dig_delete", x.voidTy, {x.ptr, x.i64}, 1);
+#endif
 
   LLVMTypeRef mainParams[] = {x.i32, x.ptr};
   LLVMValueRef mainFn = LLVMAddFunction(x.mod, "main", LLVMFunctionType(x.i32, mainParams, 2, 0));

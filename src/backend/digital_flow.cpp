@@ -515,7 +515,7 @@ FlowKernel Flow::make(const std::string& prefix) {
   out.single = !edges ? out.run : runFunction("_single", false, wake, tick, edges, out.check);
   out.window = windowFunction(wake, tick, edges);
   out.edges = edges;
-  for (uint32_t p = 0; p < numViews(); ++p) out.views.push_back(viewFunction(p));
+  for (uint32_t p = 0; p < views.size(); ++p) out.views.push_back(viewFunction(p));
   out.bytes = static_cast<uint32_t>((stateEnd + 63) / 64 * 64);
   out.parts = static_cast<uint32_t>(parts.size()), out.logic = numLogic;
   for (const Clock& x1 : clocks) out.clockNets = out.clockNets || x1.net;

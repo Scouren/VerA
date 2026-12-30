@@ -217,12 +217,14 @@ struct Flow : FlowBody {
     kInputsWere = 56
   };
   uint32_t regBytes = 0, actAt = 0;
-  std::vector<Field> views;
   uint32_t firstPlace() const { return (numLogic + 63) / 64 * 64; }  // of the processes' parts; the logic comes first
   uint32_t places1() const { return firstPlace() + static_cast<uint32_t>(parts.size()) - numLogic; }
   uint32_t actWords() const { return (places1() + 63) / 64; }
   void layout();
-  uint32_t numViews() const { return std::min<uint32_t>(static_cast<uint32_t>(c.outs.size()), 16); }
+  std::vector<std::vector<uint32_t>> views;  // of `c.outs`, by index
+  void cutViews();
+  void layoutViews(const std::function<uint32_t(uint64_t)>& room);
+  void unlessMoved(LLVMBasicBlockRef go);
   uint32_t regsAt = 0;
   uint64_t stateEnd = 0;  // (logs and copies of the inputs come after it, found while the code is made)
   uint32_t more(uint32_t bytes, uint32_t align);

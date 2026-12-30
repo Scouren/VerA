@@ -1373,7 +1373,13 @@ struct Kernel : elab::ExprEval {
     std::vector<uint64_t> always;        // no place is known: they are looked at in every step
     std::vector<uint64_t> apart;         // `others` and `always`
     std::vector<uint32_t> outside;       // they are in vals, not in the state
-    std::vector<uint32_t> views;         // CycleRun::outs, one of each view that has a net of the dump
+    struct View {                        // that has a net of the dump: a call of Kernel::view, made ready
+      const vd_cycle_fn* run;            // by whether a memory has unknown words
+      uint8_t* tile;
+      const bool* unknown;
+      uint32_t viewed;
+    };
+    std::vector<View> views;
     struct Run {                         // words of the state that lie one behind the other
       const uint8_t* at;
       uint32_t first, words;  // `first`: in `before` and `parts`

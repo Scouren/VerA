@@ -27,7 +27,8 @@ uint32_t Elaborator::literal(uint32_t node) {
   if (literalOf_.empty()) literalOf_.assign(ast.size(), kNone32);
   if (const uint32_t at = literalOf_[node]; at != kNone32) return addExpr(Expr(literals_[at]));
   const uint32_t errors = sink().errorCount(), e = readLiteral(node);
-  if (!quiet && sink().errorCount() == errors)
+  // (a sized one may have a warning, which `quiet` hides: it is read again)
+  if (sink().errorCount() == errors && !(quiet && kind(node) == NodeKind::SizedLit))
     literalOf_[node] = static_cast<uint32_t>(literals_.size()), literals_.push_back(exprs[e]);
   return e;
 }

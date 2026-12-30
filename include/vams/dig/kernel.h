@@ -32,12 +32,13 @@
 #include "vams/base/interner.h"
 #include "vams/base/logic.h"
 #include "vams/dig/event_queue.h"
-#include "vams/dig/workers.h"
+#include "vams/dig/evcd.h"
 #include "vams/dig/plan.h"
+#include "vams/dig/vcd.h"
+#include "vams/dig/workers.h"
 #include "vams/elab/design.h"
 #include "vams/elab/eval.h"
 #include "vams/elab/systf.h"
-#include "vams/sim/evcd.h"
 #include "vams/sim/fileio.h"
 #include "vams/sim/logic_format.h"
 #include "vams/sim/net.h"
@@ -47,7 +48,6 @@
 #include "vams/sim/scheduler.h"
 #include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
-#include "vams/sim/vcd.h"
 
 namespace vams::dig {
 
@@ -463,6 +463,9 @@ struct Event {
   double real = 0.0;
 };
 
+// "10ns" for -8: a time unit or precision, a power of ten in seconds, as the source writes it (19.8).
+std::string unitText(int exponent);
+
 struct DisplayCall {        // of a task that prints
   uint32_t task = 0;        // Sys
   uint32_t args = kNone32;  // extra -> [n, exprs...]
@@ -530,8 +533,8 @@ struct vd_loop {
   uint32_t pending;              // groups whose edge has come: they run when the thread waits
   uint32_t unsettled, netFirst;  // which of the inputs were written since then; before the first of those edges
   uint32_t pad;
-  int32_t* seed;         // of `$random` without an argument
-  const uint32_t* objs;  // the variables the loop writes: first the `inputs` the design reads
+  int32_t* seed;                 // of `$random` without an argument
+  const uint32_t* objs;          // the variables the loop writes: first the `inputs` the design reads
   uint32_t inputs, count;
   uint64_t before[2 * 32];  // per input: the value the logic goes by
 };
@@ -1296,8 +1299,8 @@ struct Kernel : elab::ExprEval {
   Value fileFunction(const Expr& e);  // $fgetc ... $ferror
 
   // ---- dump.cpp ----
-  struct DumpVar {
-    uint32_t obj = 0, vcd = 0;
+  struct DumpVar {  // the i-th is the variable i of `vcd`
+    uint32_t obj = 0;
     uint64_t events = 0;  // an event's trigger count when it was last looked at
   };
   struct DumpState {
@@ -1312,7 +1315,7 @@ struct Kernel : elab::ExprEval {
   // The end of every time step matters: something is written there, or a dump goes on later that shows what the kernels
   // pass over.
   bool dumping() const { return dump.requested && (!dump.started || !dump.off || plan.shows); }
-  sim::VcdWriter vcd;
+  VcdWriter vcd;
   // $dumpports (18.3): one extended VCD file per call.
   struct DumpPorts {
     std::string file;
@@ -1322,7 +1325,7 @@ struct Kernel : elab::ExprEval {
       PortDir dir;
     };
     std::vector<Port> ports;
-    std::unique_ptr<sim::EvcdWriter> w = std::make_unique<sim::EvcdWriter>();
+    std::unique_ptr<EvcdWriter> w = std::make_unique<EvcdWriter>();
     bool started = false, off = false;
     uint64_t limit = 0;
   };
@@ -1338,27 +1341,43 @@ struct Kernel : elab::ExprEval {
   void dumpStart();
   void dumpStep();
   void dumpValues(bool all, bool resume = false);
-  void dumpValue(DumpVar& v, bool all, bool resume);
-  // While every component is in (CycleRun::hide): which variables may have changed, by the places of the tiles that
-  // differ from what they were at the last step. The bytes of the state by eights: the variables of each that has some.
+  // Which variables of the dump have changed (dump_values.cpp). Sets of them have a bit for each, in blocks of 64.
   struct DumpWatch {
-    std::vector<uint64_t> before;  // the state then, of `words`
-    std::vector<const uint8_t*>
-        words;  // the eights of bytes, of the state or of vals, that have a variable (or lie between two that do)
-    std::vector<std::pair<uint32_t, uint32_t>> runs;  // [from, to) of `words`: one behind the other
-    std::vector<uint32_t> views;                      // CycleRun::outs, one of each view that has a net of the dump
-    struct Part {
-      uint64_t mask;  // which bits of the word are of ...
-      uint32_t var;   // ... this place in dump.vars
+    std::vector<uint64_t> look;            // they have something to write: a scratch set
+    std::vector<uint64_t> others;          // real, an event, or wider than 64 bits
+    std::vector<VcdWriter::Place> stored;  // where the values of the rest are, in vals
+    // While every component is in (CycleRun::hide):
+    bool made = false, good = false;     // what follows is there; and `before` is of the last step
+    uint32_t epoch = 0;                  // ... and of this CycleRun::epoch: the state changes with it
+    std::vector<VcdWriter::Place> held;  // where the values are
+    std::vector<uint64_t> always;        // no place is known: they are looked at in every step
+    std::vector<uint64_t> apart;         // `others` and `always`
+    std::vector<uint32_t> outside;       // they are in vals, not in the state
+    std::vector<uint32_t> views;         // CycleRun::outs, one of each view that has a net of the dump
+    struct Run {                         // words of the state that lie one behind the other
+      const uint8_t* at;
+      uint32_t first, words;  // `first`: in `before` and `parts`
     };
-    Rows<Part> at;                        // per place in `words`
-    std::vector<CycleRun::Cell> cells;    // per variable: where it lies, if at most 64 bits wide
-    std::vector<uint32_t> always;         // those that no tile has
-    std::vector<uint64_t> look, changed;  // a bit per variable; of a run of `words`, one for each that has changed
-    bool made = false, good = false;      // good: `before` is of the last step
+    std::vector<Run> runs;
+    std::vector<uint64_t> before, changed;  // the words then; of a run, a bit for each that is another
+    struct Part {
+      uint32_t word;  // of the state
+      uint32_t var;
+      uint64_t mask;  // which bits of the word are its
+    };
+    Rows<Part> parts;  // by word
   } dumpWatch;
-  void watchDump();
-  bool dumpFromTiles();
+  void startDumpWatch();
+  void writeDump(const std::vector<VcdWriter::Place>& places, const std::vector<uint64_t>& apart, bool all,
+                 bool resume);
+  void dumpOne(uint32_t var, bool all, bool resume);
+  void lookAtAll(bool all);
+  bool lookAtState();
+  void compareState();
+  CycleRun::Cell dumpPlace(uint32_t obj, bool& inState);
+  void findDumpPlaces();
+  static void addDumpParts(std::vector<DumpWatch::Part>& parts, uint64_t from, uint32_t width, uint32_t var);
+  void makeDumpRuns(std::vector<DumpWatch::Part>& parts);
   void dumpSection(const char* keyword);
   // The variables that `$dumpvars` with these scopes, each with its levels below, and objects selects (18.1.2); `want`:
   // per scope.

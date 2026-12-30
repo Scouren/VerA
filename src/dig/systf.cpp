@@ -10,8 +10,7 @@
 
 namespace vams::dig {
 
-namespace {
-std::string timeUnitText(int exponent) {
+std::string unitText(int exponent) {
   static const char* const kUnits[] = {"s", "ms", "us", "ns", "ps", "fs"};
   int group = exponent > 0 ? 0 : (-exponent + 2) / 3;
   if (group > 5) group = 5;
@@ -19,7 +18,6 @@ std::string timeUnitText(int exponent) {
   std::string s = rest <= 0 ? "1" : rest == 1 ? "10" : "100";
   return s + kUnits[group];
 }
-}  // namespace
 
 double Kernel::scaledTime(uint32_t scope) const {
   int unit = scope < scopes.size() ? scopes[scope].timeUnit : 0;
@@ -66,7 +64,7 @@ void Kernel::endRun(int32_t level, bool stop, uint32_t scope) {
   if (vamsFormats || level == 0) return;
   char t[64];
   std::snprintf(t, sizeof t, "%.15g", static_cast<double>(now) * std::pow(10.0, precision - scopes[scope].timeUnit));
-  std::string unit = timeUnitText(scopes[scope].timeUnit);  // `10ns`: the time counts tens of them
+  std::string unit = unitText(scopes[scope].timeUnit);  // `10ns`: the time counts tens of them
   endText = std::string(stop ? "$stop" : "$finish") + " in " + scopes[scope].path + " at time " + t + " (time unit " +
             unit + ")\n";
 }
@@ -204,8 +202,8 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
       }
       while (scopes[scope].kind != ScopeKind::Module && scopes[scope].parent != kNone32) scope = scopes[scope].parent;
       if (name.empty()) name = scopes[scope].path;
-      fio.write(1, "Time scale of (" + name + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " +
-                       timeUnitText(scopes[scope].timePrec) + "\n");
+      fio.write(1, "Time scale of (" + name + ") is " + unitText(scopes[scope].timeUnit) + " / " +
+                       unitText(scopes[scope].timePrec) + "\n");
       return;
     }
     case Sys::Readmemb:

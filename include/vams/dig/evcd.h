@@ -7,9 +7,9 @@
 // the 0 and 1 components of each bit (18.4.3.2, digits 0 to 7). A port is written only
 // when what it reports changed, or always inside a section.
 #pragma once
-#include "vams/sim/vcd.h"
+#include "vams/dig/vcd.h"
 
-namespace vams::sim {
+namespace vams::dig {
 
 class EvcdWriter : public DumpFile {
  public:
@@ -28,4 +28,4 @@ class EvcdWriter : public DumpFile {
   std::vector<Port> ports_;
 };
 
-}  // namespace vams::sim
+}  // namespace vams::dig

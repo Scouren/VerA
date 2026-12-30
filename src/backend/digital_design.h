@@ -14,6 +14,7 @@
 #include "digital_gen.h"
 #include "llvm_unit.h"
 #include "vams/dig/canon.h"
+#include "vams/dig/trial.h"
 
 namespace vams::be::cyc {
 
@@ -49,6 +50,7 @@ struct Design {
   std::vector<uint32_t> place;                       // per process: its index in Plan::members
   std::vector<uint8_t> leads;                        // per object: a unit evaluated by events reads it
   std::vector<uint8_t> noisy;                        // per object: an `always` the components do not run writes it
+  std::vector<uint32_t> clocks;                      // the objects whose edges wake a group
   const std::map<uint32_t, std::string>& out;        // the processes that are not to be in a component, and why
 
   Design(const Kernel& kernel, const std::map<uint32_t, std::string>& refused)
@@ -65,6 +67,19 @@ struct Design {
   }
   const std::vector<EventItem>& itemsOf(uint32_t proc) const {
     return k.eventControls[k.codes[k.processes[proc].first].ins[0].a].items;
+  }
+  // After a trial run: the steps of it in which something woke the group.
+  const std::vector<uint64_t>& wokenIn(uint32_t group) {
+    if (woken_.empty()) {
+      woken_.assign(p.groups.size(), std::vector<uint64_t>(k.seen->words));
+      for (uint32_t o : clocks)
+        for (const Plan::Sense* s = p.senses.begin(o); s != p.senses.end(o); ++s) {
+          if (s->target >= p.groups.size()) continue;
+          const std::vector<uint64_t> e = k.seen->edges(o, s->edge);
+          for (uint32_t w = 0; w < e.size(); ++w) woken_[s->target][w] |= e[w];
+        }
+    }
+    return woken_[group];
   }
   bool isDumped(uint32_t o) const { return o < p.dumped.size() && p.dumped[o]; }
   bool isRead(uint32_t o) const { return p.threadReads[o] || isDumped(o); }  // by others than the kernels
@@ -300,16 +315,19 @@ struct Design {
         for (uint32_t e = 0; e < k.objects[o].count; ++e)
           for (const Plan::Fan* f = p.cellFan.begin(p.cellBase[o] + e); f != p.cellFan.end(p.cellBase[o] + e); ++f)
             leads[o] = leads[o] || f->unit < p.queuedUnits;
+      if (std::any_of(p.senses.begin(o), p.senses.end(o),
+                      [&](const Plan::Sense& s) { return s.target < p.groups.size(); }))
+        clocks.push_back(o);
     }
+    std::vector<uint8_t> constantUnit(p.queuedUnits, 0);
+    for (const Plan::Batch& b : p.batches)
+      for (uint32_t u = b.first; b.constant && u < std::min(b.first + b.count, p.queuedUnits); ++u) constantUnit[u] = 1;
     place.assign(k.processes.size(), kNone32);
     cls.assign(n, Class::Ext), memory.assign(n, 0), rom.assign(n, 0), drivers.resize(n);
     for (uint32_t u = 0; u < p.units.size(); ++u) {
       const Plan::Unit& unit = p.units[u];
       if (unit.id == kNone32) continue;
-      bool constantUnit = false;
-      if (u < p.queuedUnits)
-        for (const Plan::Batch& b : p.batches)
-          constantUnit = constantUnit || (b.constant && u >= b.first && u < b.first + b.count);
+      const bool isNet = u >= p.queuedUnits || constantUnit[u];
       std::set<uint32_t> outs;
       if (unit.proc) {
         const Code& c = codeOf(unit.id);
@@ -319,8 +337,8 @@ struct Design {
         for (uint32_t d : k.assigns[unit.id].drivers) outs.insert(k.rep(k.drivers[d].obj));
       }
       for (uint32_t o : outs) {
-        if (u >= p.queuedUnits || constantUnit) cls[o] = Class::Net;
-        drivers[o].push_back(u >= p.queuedUnits || constantUnit ? u : kNone32);
+        if (isNet) cls[o] = Class::Net;
+        drivers[o].push_back(isNet ? u : kNone32);
       }
     }
     for (uint32_t o = 0; o < n; ++o)
@@ -376,6 +394,9 @@ struct Design {
       if (cls[o] == Class::Ext) rom[o] = 1, cls[o] = Class::State;
     }
   }
+
+ private:
+  std::vector<std::vector<uint64_t>> woken_;  // per group: wokenIn, all of them made at the first call
 };
 
 // One component, walked in the order the code generator walks it: `key` is its shape, the lists
@@ -424,12 +445,8 @@ struct Shape {
       if (k.plan.units[u].id != kNone32 && d.sticks(u))
         for (const Driver& r : d.drivenBy(u))
           if (d.cls[k.rep(r.obj)] == Class::Net) netOf(k.rep(r.obj), r.elem, r.lo, r.width);
-    for (uint32_t o = 0; o < k.objects.size(); ++o)
-      for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-        if (d.cls[o] == Class::Net && s->target < k.plan.groups.size()) {
-          netOf(o, 0, 0, k.objects[o].width);
-          break;
-        }
+    for (uint32_t o : d.clocks)
+      if (d.cls[o] == Class::Net) netOf(o, 0, 0, k.objects[o].width);
   }
   // Bits [lo, lo + w) of a net: the units that drive them.
   void net(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) { netOf(o, elem, lo, w); }

@@ -252,7 +252,6 @@ struct Flow : FlowBody {
   void arrange();
 
   // ---- functions ----
-  void places();  // of the registers, for the function that has begun
   // What part p computes; false: it met something unknown, and nothing has changed.
   LLVMValueRef partFunction(Part& p, uint32_t number, bool isSlow, bool isTrial);
   LLVMValueRef shadowPtr(const Part& p, uint32_t r, bool plane);

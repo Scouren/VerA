@@ -149,6 +149,15 @@ LLVMValueRef FlowBody::bytePtr(LLVMValueRef p, uint64_t off) {
   return LLVMBuildInBoundsGEP2(B(), x.i8, p, &i, 1, "");
 }
 
+LLVMValueRef FlowBody::home(LLVMValueRef& address, uint32_t at) {
+  if (address) return address;
+  LLVMBasicBlockRef was = LLVMGetInsertBlock(B());
+  to(allocas);  // (everything sees it there)
+  address = bytePtr(st, at);
+  to(was);
+  return address;
+}
+
 LLVMValueRef FlowBody::loadCell(LLVMValueRef p, uint32_t w) {
   LLVMTypeRef t = intTy(8 * cellBytes(w));
   LLVMValueRef v = load(t, p);
@@ -205,9 +214,9 @@ V FlowBody::readRef(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
 
 V FlowBody::loadReg(uint32_t r) {
   reads.regs.insert(r);
-  if (checked) return V{loadCell(cur[r], regs[r].w), nullptr, regs[r].w, nonzero(loadCell(curB[r], regs[r].w))};
-  V v{loadCell(cur[r], regs[r].w), slow ? loadCell(curB[r], regs[r].w) : nullptr, regs[r].w};
-  if (!slow && v.w > kWideV && !mineRegs.contains(r)) v.mem = cur[r];
+  if (checked) return V{loadCell(cur(r), regs[r].w), nullptr, regs[r].w, nonzero(loadCell(curB(r), regs[r].w))};
+  V v{loadCell(cur(r), regs[r].w), slow ? loadCell(curB(r), regs[r].w) : nullptr, regs[r].w};
+  if (!slow && v.w > kWideV && !mineRegs.contains(r)) v.mem = cur(r);
   return v;
 }
 

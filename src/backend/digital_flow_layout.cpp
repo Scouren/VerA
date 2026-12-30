@@ -370,8 +370,8 @@ void Flow::seatClocks(uint32_t lasts, const std::function<uint32_t(uint64_t)>& r
 void Flow::layout() {
   const size_t nr = c.refs.size();
   regOf.assign(nr, kNone32), memOf.assign(nr, kNone32);
-  std::vector<uint32_t> partOf(nr, 0);  // per ref: who writes it
-  std::vector<uint8_t> written(nr, 0);
+  const uint32_t nobody = static_cast<uint32_t>(parts.size());
+  std::vector<uint32_t> writer(nr, nobody);  // per ref: the part
   for (uint32_t i = 0; i < parts.size(); ++i)
     for (uint32_t pi : parts[i].procs)
       for (const Instr& in : d.codeOf(pi).ins)
@@ -379,20 +379,21 @@ void Flow::layout() {
           d.leaves(in.a, [&](const LVal& l) {
             const uint32_t o = k.rep(l.obj);
             if (d.memory[o] || d.cls[o] != Class::State) return;
-            d.eachElement(l, [&](uint32_t elem) { partOf[refOf(o, elem)] = i, written[refOf(o, elem)] = 1; });
+            d.eachElement(l, [&](uint32_t elem) { writer[refOf(o, elem)] = i; });
           });
   uint32_t at = 64;
   actAt = at, at += (8 * actWords() + 63) / 64 * 64;
   uint64_t end = at;
   const uint32_t base = at;
-  auto place = [&](uint32_t p, bool changes) {
+  std::vector<std::vector<uint32_t>> registersOf(parts.size() + 1);  // per part, and what nobody writes
+  for (uint32_t r = 0; r < nr; ++r)
+    if (d.cls[c.refs[r].obj] == Class::State && c.refs[r].elem != kNone32) registersOf[writer[r]].push_back(r);
+  for (uint32_t p = 0; p <= nobody; ++p) {
+    const bool changes = p != nobody;
     if (changes) parts[p].from = at;
     for (uint32_t bytes : {64u, 8u, 4u, 2u, 1u})  // the wide ones first: all lie at multiples of their size
-      for (uint32_t r = 0; r < nr; ++r) {
+      for (uint32_t r : registersOf[p]) {
         const Ref& ref = c.refs[r];
-        if (d.cls[ref.obj] != Class::State || ref.elem == kNone32 ||
-            (changes ? !written[r] || partOf[r] != p : written[r]))
-          continue;
         const uint32_t w = k.objects[ref.obj].width, size = cellBytes(w);
         if (bytes == 64 ? size <= 8 : size != bytes) continue;
         if (k.objects[ref.obj].kind == elab::ObjKind::Real) throw Refuse{"a real variable"};
@@ -403,9 +404,7 @@ void Flow::layout() {
       }
     if (changes) parts[p].to = at;
     at = (at + 63) / 64 * 64;
-  };
-  for (uint32_t p = 0; p < parts.size(); ++p) place(p, true);
-  place(0, false);  // what nobody writes
+  }
   regBytes = at - base;
   regsAt = base;
   for (Reg& r : regs) {

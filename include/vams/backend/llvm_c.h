@@ -478,6 +478,7 @@ LLVMValueRef LLVMIsACallInst(LLVMValueRef Val);
 LLVMValueRef LLVMIsAGlobalValue(LLVMValueRef Val);
 LLVMValueRef LLVMIsAGlobalVariable(LLVMValueRef Val);
 LLVMValueRef LLVMIsAConstantExpr(LLVMValueRef Val);
+LLVMValueRef LLVMIsAConstantDataArray(LLVMValueRef Val);
 LLVMValueRef LLVMIsABlockAddress(LLVMValueRef Val);
 LLVMBool LLVMIsConstant(LLVMValueRef Val);
 LLVMOpcode LLVMGetConstOpcode(LLVMValueRef ConstantVal);

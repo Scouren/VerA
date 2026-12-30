@@ -121,15 +121,9 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     anySharedExpr = anySharedExpr || !isCode;
   }
   if (anyShared) {
-    auto u32s = [&](const std::vector<uint32_t>& v, const char* name) {
-      std::vector<LLVMValueRef> e;
-      e.reserve(v.size());
-      for (uint32_t w : v) e.push_back(x.ci32(w));
-      return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), name);
-    };
-    g.relData = u32s(data, "vd_rel_data");
-    g.relCode = u32s(codeOff, "vd_rel_code");
-    if (anySharedExpr) g.relExpr = u32s(exprOff, "vd_rel_expr");
+    g.relData = x.table(data, "vd_rel_data", 4);
+    g.relCode = x.table(codeOff, "vd_rel_code", 4);
+    if (anySharedExpr) g.relExpr = x.table(exprOff, "vd_rel_expr", 4);
   }
   std::vector<LLVMValueRef> groupFn(groups.size(), nullptr);
   uint32_t sharedCodes = 0, sharedExprs = 0;

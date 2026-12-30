@@ -323,8 +323,8 @@ void FlowBody::write(uint32_t lval, V v, bool nba) {
     V now = merge(
         l, o,
         [&] {
-          return slow ? V{loadCell(next[r], w), loadCell(nextB[r], w), w}
-                      : V{loadCell(next[r], w), nullptr, w, nextB[r] ? load(x.i1, nextB[r]) : nullptr};
+          return slow ? V{loadCell(next(r), w), loadCell(nextB(r), w), w}
+                      : V{loadCell(next(r), w), nullptr, w, besideB[r] ? load(x.i1, besideB[r]) : nullptr};
         },
         v, valid, bits);
     if (!full(valid)) {  // an index that names no bit writes nothing
@@ -356,13 +356,13 @@ void FlowBody::giveVar(uint32_t i, V now) {
 void FlowBody::writeReg(uint32_t r, V v) {
   if (onWrite) onWrite(r, v);
   wrote[r] = 1;
-  storeCell(v.a, next[r], v.w);
+  storeCell(v.a, next(r), v.w);
   if (slow) {
-    storeCell(v.b ? v.b : num(v.w, 0), nextB[r], v.w);
+    storeCell(v.b ? v.b : num(v.w, 0), nextB(r), v.w);
     return;
   }
-  if (v.u && !nextB[r]) nextB[r] = cell(x.i1, num(1, 0)), stops = true;
-  if (nextB[r]) store(v.u ? v.u : num(1, 0), nextB[r]);
+  if (v.u && !besideB[r]) besideB[r] = cell(x.i1, num(1, 0)), stops = true;
+  if (besideB[r]) store(v.u ? v.u : num(1, 0), besideB[r]);
 }
 
 std::vector<V> FlowBody::fixedItems(const std::vector<uint32_t>& t) {
@@ -570,7 +570,7 @@ void FlowBody::begin(const std::string& name, LLVMTypeRef result, std::vector<LL
   allocas = block("entry");
   first = block("start");
   to(first);
-  for (auto* v : {&cur, &curB, &next, &nextB}) v->assign(regs.size(), nullptr);
+  for (auto* v : {&homes, &homesB, &beside, &besideB}) v->assign(regs.size(), nullptr);
   old.assign(regs.size(), V{}), wrote.assign(regs.size(), 0);
   nets.clear(), evaluated.clear(), evaluating.clear(), sites.clear(), direct.clear();
   reads = Reads();
@@ -589,7 +589,7 @@ void FlowBody::check() {
   if (!stops || slow) return;
   LLVMValueRef bad = load(x.i1, bail);
   for (uint32_t r = 0; r < regs.size(); ++r)
-    if (nextB[r]) bad = Or(bad, load(x.i1, nextB[r]));
+    if (besideB[r]) bad = Or(bad, load(x.i1, besideB[r]));
   LLVMBasicBlockRef stop = block("stop"), go = block("go");
   LLVMBuildCondBr(B(), bad, stop, go);
   to(stop);

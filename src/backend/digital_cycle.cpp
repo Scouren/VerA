@@ -167,13 +167,6 @@ constexpr size_t kCompact =
 
 constexpr double kFlowCall = 60;  // to come to a component and to leave it
 
-LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name) {
-  if (v.empty()) return LLVMConstNull(x.ptr);
-  std::vector<LLVMValueRef> e;
-  for (uint32_t i : v) e.push_back(x.ci32(i));
-  return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), name);
-}
-
 // What the kernels run of a design they never let go of: each a `flow` (which takes x and z), nobody else writes what
 // they hold, and no two clocks wake them. Outside them it runs until the design has settled for the first time: the
 // interpreter does, and it gets no machine code. All other code keeps its own, and so does the logic of nets no view
@@ -197,6 +190,8 @@ void idle(const Design& d, const std::map<uint32_t, uint32_t>& captured, const s
   const auto leaves = [&](const Instr& in) {
     return dumps(in) && (k.plan.shows || static_cast<Sys>(in.a) >= Sys::Dumpports);
   };  // a dump that the kernels do not go on under (Kernel::enterCycles)
+  std::vector<uint8_t> thread(k.codes.size(), 0);  // it is a process, not a task's body
+  for (const auto& [code, scope] : k.processes) thread[code] = 1;
   for (uint32_t c = 0; c < k.codes.size() && alone; ++c) {
     if (mine[c]) continue;
     const std::vector<Instr>& ins = k.codes[c].ins;
@@ -209,8 +204,7 @@ void idle(const Design& d, const std::map<uint32_t, uint32_t>& captured, const s
       return in.op == SOp::Delay || in.op == SOp::WaitEvent || in.op == SOp::WaitCond || in.op == SOp::CallTask ||
              in.op == SOp::Fork || (in.op == SOp::AssignNB && in.c != kNone32);
     });
-    const bool thread = std::ranges::any_of(k.processes, [&](const auto& p) { return p.first == c; });
-    if (thread && !waits) continue;
+    if (thread[c] && !waits) continue;
     for (const Instr& in : ins) {
       if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger)
         written(in.a);
@@ -226,7 +220,7 @@ void idle(const Design& d, const std::map<uint32_t, uint32_t>& captured, const s
   }
   // Two clocks at one time, and a write between: the second group would find other inputs than the first.
   std::set<uint32_t> clocks, groups;
-  for (uint32_t o = 0; o < k.objects.size(); ++o)
+  for (uint32_t o : d.clocks)
     for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
       if (s->target < k.plan.groups.size() && d.cls[o] == Class::Ext) clocks.insert(o), groups.insert(s->target);
   alone = alone && (clocks.size() < 2 || groups.size() < 2) && !k.plan.apart;
@@ -418,7 +412,7 @@ struct Components {
   void findOwnClocks() {
     Design& d = *design;
     ownClocks = d.settles;  // (every change of what a latch reads is looked at, as for such a clock)
-    for (uint32_t o = 0; o < k.objects.size(); ++o)
+    for (uint32_t o : d.clocks)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s) {
         if (s->target >= k.plan.groups.size()) continue;
         const bool own = d.cls[o] == Class::State || d.cls[o] == Class::Net;
@@ -648,7 +642,7 @@ struct Tables {
                    i32(f.kind == vd_field::Bits ? f.width
                        : ofView                 ? f.row
                                                 : f.depth),
-                   u32Table(x, slots, ".slots"), u32Table(x, objs, ".objs"), array(consts, ".consts")});
+                   x.table(slots, ".slots", 4), x.table(objs, ".objs", 4), array(consts, ".consts")});
   }
   void component(size_t i) {
     Emitter& e = *from.emitters[i];
@@ -679,7 +673,7 @@ struct Tables {
                             i32(form),
                             i32(flow ? flow->wokenAt : 0),
                             i32(ordered),
-                            u32Table(x, uniforms, ".uniforms"),
+                            x.table(uniforms, ".uniforms", 4),
                             array(fields, ".fields"),
                             fn.run,
                             fn.check,
@@ -762,7 +756,7 @@ struct Tables {
           out.leadList.emplace_back(r.obj, r.elem);
         }
     out.numLeads = sizeOf(table) / 3;
-    out.leads = u32Table(x, table, "vd_leads");
+    out.leads = x.table(table, "vd_leads", 4);
   }
   // CycleTables::derived: what the program's other code reads through the kernel (Kernel::touch), and what it writes
   // through it.
@@ -801,11 +795,11 @@ struct Tables {
     out.numUniforms = sizeOf(us);
     if (!us.empty()) out.uniforms = array(us, "vd_uniforms");
     out.numCaptured = sizeOf(holders) / 2;
-    out.captured = u32Table(x, holders, "vd_captured");
+    out.captured = x.table(holders, "vd_captured", 4);
     out.numMembers = sizeOf(members) / 2;
-    out.members = u32Table(x, members, "vd_members");
+    out.members = x.table(members, "vd_members", 4);
     out.numEvaluated = sizeOf(evaluated);
-    out.evaluated = u32Table(x, std::vector<uint32_t>(evaluated.begin(), evaluated.end()), "vd_evaluated");
+    out.evaluated = x.table(std::vector<uint32_t>(evaluated.begin(), evaluated.end()), "vd_evaluated", 4);
     out.uniformList = uniforms.list;
     if (!d.settles) return;
     for (CycleComponent& c : out.comps)  // whatever its logic reads

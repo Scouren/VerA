@@ -11,13 +11,6 @@
 
 namespace vams::be::cyc {
 
-void Flow::places() {
-  for (uint32_t r = 0; r < regs.size(); ++r) {
-    cur[r] = next[r] = bytePtr(st, regs[r].at);
-    if (slow) curB[r] = nextB[r] = bytePtr(st, regs[r].plane);
-  }
-}
-
 LLVMValueRef Flow::partFunction(Part& p, uint32_t number, bool isSlow, bool isTrial) {
   slow = isSlow, trial = isTrial;
   mineRegs = std::set<uint32_t>(p.regs.begin(), p.regs.end());
@@ -26,7 +19,6 @@ LLVMValueRef Flow::partFunction(Part& p, uint32_t number, bool isSlow, bool isTr
   settleNeeds();
   if (split && isTrial && isSlow) findGuard(p);
   begin(std::format("{}_{}{}", name, number, isSlow ? "_slow" : ""), x.i1, {});
-  places();
   LLVMBasicBlockRef mine = block();
   to(mine);
   bail = cell(x.i1, num(1, 0));
@@ -38,14 +30,14 @@ LLVMValueRef Flow::partFunction(Part& p, uint32_t number, bool isSlow, bool isTr
     if (!slow && p.stops[0] && bytes) copy(p.from, backup = more(bytes, 64), bytes);
     for (uint32_t r : p.shadows) {
       LLVMTypeRef t = intTy(8 * cellBytes(regs[r].w));
-      auto beside = [&](LLVMValueRef from) {
+      auto copyOf = [&](LLVMValueRef from) {
         LLVMValueRef q = cell(t, nullptr), v = load(t, from);
         LLVMSetAlignment(v, std::min(8u, cellBytes(regs[r].w)));
         store(v, q);
         return q;
       };
-      next[r] = beside(cur[r]);
-      if (slow) nextB[r] = beside(curB[r]);
+      beside[r] = copyOf(cur(r));
+      if (slow) besideB[r] = copyOf(curB(r));
     }
     uint32_t n = 0;
     siteCells = [&, n](uint32_t mem, bool) mutable {
@@ -72,7 +64,7 @@ LLVMValueRef Flow::partFunction(Part& p, uint32_t number, bool isSlow, bool isTr
       };
     }
     onWrite = [&, waits](uint32_t r, V v) {
-      if (!waits.count(r)) changes1(r, v, next[r], slow ? nextB[r] : nullptr);
+      if (!waits.count(r)) changes1(r, v, next(r), slow ? nextB(r) : nullptr);
     };
   }
   for (uint32_t pi : p.procs) {
@@ -94,7 +86,7 @@ LLVMValueRef Flow::partFunction(Part& p, uint32_t number, bool isSlow, bool isTr
   if (stops && !slow) {
     LLVMValueRef bad = load(x.i1, bail);
     for (uint32_t r = 0; r < regs.size(); ++r)
-      if (nextB[r]) bad = Or(bad, load(x.i1, nextB[r]));
+      if (besideB[r]) bad = Or(bad, load(x.i1, besideB[r]));
     LLVMBasicBlockRef stop = block("stop"), go = block("go");
     LLVMBuildCondBr(B(), bad, stop, go);
     to(stop);
@@ -113,13 +105,13 @@ LLVMValueRef Flow::partFunction(Part& p, uint32_t number, bool isSlow, bool isTr
       LLVMValueRef any1 = nullptr;
       for (const Site& s : lateSites) any1 = Or(any1, loadCell(s.on, 1));
       for (uint32_t r : p.shadows) {
-        any1 = Or(any1, cmp(LLVMIntNE, loadCell(next[r], regs[r].w), loadCell(cur[r], regs[r].w)));
-        if (slow) any1 = Or(any1, cmp(LLVMIntNE, loadCell(nextB[r], regs[r].w), loadCell(curB[r], regs[r].w)));
+        any1 = Or(any1, cmp(LLVMIntNE, loadCell(next(r), regs[r].w), loadCell(cur(r), regs[r].w)));
+        if (slow) any1 = Or(any1, cmp(LLVMIntNE, loadCell(nextB(r), regs[r].w), loadCell(curB(r), regs[r].w)));
       }
       when(any1, [&] {
         for (uint32_t r : p.shadows) {
-          storeCell(loadCell(next[r], regs[r].w), shadowPtr(p, r, false), regs[r].w);
-          if (slow) storeCell(loadCell(nextB[r], regs[r].w), shadowPtr(p, r, true), regs[r].w);
+          storeCell(loadCell(next(r), regs[r].w), shadowPtr(p, r, false), regs[r].w);
+          if (slow) storeCell(loadCell(nextB(r), regs[r].w), shadowPtr(p, r, true), regs[r].w);
         }
         putBit(pendAt, p, num(1, 1));
         if (slow) putBit(murkyAt, p, num(1, 1));
@@ -165,8 +157,8 @@ void Flow::settleDim(const Part& p) {
   };
   std::set<uint32_t> mine(p.reads.regs.begin(), p.reads.regs.end());
   mine.insert(p.regs.begin(), p.regs.end());
-  for (uint32_t r : mine) plane(curB[r], regs[r].w);
-  for (uint32_t r : p.shadows) plane(nextB[r], regs[r].w);
+  for (uint32_t r : mine) plane(curB(r), regs[r].w);
+  for (uint32_t r : p.shadows) plane(nextB(r), regs[r].w);
   auto wire = [&](uint32_t u) {
     const std::vector<Driver> all = given(u);
     for (size_t i = 0; i < all.size(); ++i) plane(bytePtr(st, wires.at(u)[i] + wirePlanes), all[i].width);
@@ -232,15 +224,14 @@ void Flow::markChanges() {
 LLVMValueRef Flow::commitFunction(Part& p, uint32_t number, bool isSlow) {
   slow = isSlow;
   begin(std::format("{}_{}_commit{}", name, number, isSlow ? "_slow" : ""), x.voidTy, {});
-  places();
   accs.clear();
   top = first;
   for (uint32_t r : p.shadows) {
     const uint32_t w = regs[r].w;
     V v{loadCell(shadowPtr(p, r, false), w), slow ? loadCell(shadowPtr(p, r, true), w) : nullptr, w};
-    changes1(r, v, cur[r], slow ? curB[r] : nullptr);
-    storeCell(v.a, cur[r], w);
-    if (slow) storeCell(v.b, curB[r], w), storeCell(num(w, 0), shadowPtr(p, r, true), w);
+    changes1(r, v, cur(r), slow ? curB(r) : nullptr);
+    storeCell(v.a, cur(r), w);
+    if (slow) storeCell(v.b, curB(r), w), storeCell(num(w, 0), shadowPtr(p, r, true), w);
   }
   for (const Part::Log& l : p.log) {
     const Site s = siteOfLog(l);
@@ -303,7 +294,6 @@ LLVMValueRef Flow::logicFunction(Part& p, uint32_t number, bool isSlow, bool isT
   for (uint32_t u : p.units) needHere(u);
   settleNeeds();
   begin(std::format("{}_{}{}", name, number, isSlow ? "_slow" : ""), x.i1, {});
-  places();
   bail = cell(x.i1, num(1, 0));
   accs.clear();
   if (p.open.obj != kNone32 && d.cls[p.open.obj] == Class::Ext) {  // closed latches: nothing changes
@@ -494,9 +484,6 @@ LLVMValueRef Flow::askFunction(Part& p, uint32_t number, bool isSlow) {
   asked = nullptr;
   settleNeeds();
   begin(std::format("{}_{}_ask{}", name, number, isSlow ? "_slow" : ""), x.i1, {});
-  slow = true;
-  places();  // of the unknown bits, too
-  slow = isSlow;
   bail = cell(x.i1, num(1, 0));
   checked = split && !slow;  // the arguments may be of registers that the part itself does not read: it is not told
                              // when these have unknown bits
@@ -938,7 +925,6 @@ LLVMValueRef Flow::edgesFunction(LLVMValueRef wake, LLVMValueRef logic) {
       call(wake);
       if (logic) call(logic, {x.ci32(0)});
     });
-  places();
   LLVMValueRef which = LLVMGetParam(fn, 3), mask = cell(x.i32, x.ci32(0));
   LLVMValueRef registers = nonzero(And(which, x.ci64(1))), logicToo = nonzero(And(which, x.ci64(2)));
   Body mine;
@@ -1193,7 +1179,6 @@ LLVMValueRef Flow::viewFunction(uint32_t part) {
       if (c.drives(u, c.refs[f->ref].obj, c.refs[f->ref].elem, 0, f->width)) needHere(u);
   settleNeeds();
   begin(std::format("{}_view_{}", name, part), x.i64, {x.i64, x.i64, x.i32});
-  places();
   const LLVMBasicBlockRef start = LLVMGetInsertBlock(B()), go = block("go");
   to(go);
   // While no register has an unknown bit: without their planes, unless one comes from elsewhere.

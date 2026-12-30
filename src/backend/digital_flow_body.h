@@ -103,11 +103,17 @@ struct FlowBody {
 
   // ---- the function being generated ----
   LLVMValueRef fn = nullptr, st = nullptr, uni = nullptr;
-  LLVMBasicBlockRef allocas = nullptr;    // ends when the function is done
-  std::vector<LLVMValueRef> cur, curB;    // per register: where its value of this cycle is, and its unknown bits (slow)
-  std::vector<LLVMValueRef> next, nextB;  // ... and that of the next one (the same place, or another); fast: nextB is a
-                                          // flag, made when some are unknown
-  struct Reads {                          // what the function depends on
+  LLVMBasicBlockRef allocas = nullptr;      // ends when the function is done
+  std::vector<LLVMValueRef> homes, homesB;  // per register: its address in the state and that of its unknown bits, made
+                                            // for a function that asks
+  LLVMValueRef cur(uint32_t r) { return home(homes[r], regs[r].at); }  // where its value of this cycle is
+  LLVMValueRef curB(uint32_t r) { return home(homesB[r], regs[r].plane); }
+  // ... another place for the next one's; fast: besideB is a flag, made when some bits are unknown
+  std::vector<LLVMValueRef> beside, besideB;
+  LLVMValueRef next(uint32_t r) { return beside[r] ? beside[r] : cur(r); }
+  LLVMValueRef nextB(uint32_t r) { return besideB[r] ? besideB[r] : curB(r); }  // (slow)
+  LLVMValueRef home(LLVMValueRef& address, uint32_t at);
+  struct Reads {  // what the function depends on
     std::set<uint32_t> regs, mems, inputs /* Uniforms */, wires /* units */;
   } reads;
   std::map<uint32_t, std::vector<uint32_t>> wires;  // units whose values are kept in the state, a place per driver

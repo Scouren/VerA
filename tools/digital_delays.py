@@ -180,7 +180,7 @@ class Netlist:
 
 
 def source(seed):
-    return undelayed(seed) if seed % 8 == 7 else delayed(seed)
+    return undelayed(seed) if seed % 8 == 7 else logic(seed) if seed % 8 == 3 else delayed(seed)
 
 
 def delayed(seed):
@@ -267,6 +267,29 @@ def delayed(seed):
               f"      {look if r.random() < .7 else ''} {reset}\n    end\n")
     s += f"    #{half * 9:.6f} {look} {notes} $finish;\n  end\nendmodule\n"
     return "`timescale 1ns/1fs\n" + s
+
+
+def logic(seed):
+    """Delayed logic alone, no register anywhere: some changes come when all has arrived, some long before."""
+    n = Netlist(seed)
+    r = n.r
+    ins = [f"i{k}" for k in range(r.randint(2, 6))]
+    nets = list(ins)
+    for _ in range(r.randint(3, 25)):
+        nets.append(n.gate(nets[-12:]))
+    if r.random() < .8:                           # without module paths
+        n.mods = [m.split("\n  specify")[0] + "\nendmodule" for m in n.mods]
+    w = r.choice([4, 40, 90])
+    n.body.append(f"wire [{w - 1}:0] y, z; assign #{n.d()} y = ~v ^ {{{', '.join(nets[-3:])}}}; assign #({n.d()}, {n.d()}) z = v & (y << 1);")
+    outs = nets[len(ins):] + ["y", "z"]
+    waits = [f"#{r.uniform(.5, 4):.6f}" for _ in range(3)] + [f"#{r.uniform(0, .4):.6f}" for _ in range(r.choice([0, 0, 1, 3]))]
+    look = f"$display(\"%0t %b\", $time, {{{', '.join(outs)}}});"
+    body = "\n    ".join(f"{r.choice([f'{x} = $random(seed);' for x in ins] + ['v = {v, v} ^ $random(seed);'])} {r.choice(waits)}; "
+                         f"{look if r.random() < .6 else ''}" for _ in range(r.randint(3, 9)))
+    strobe = r.choice(["", "", "", "  initial #20 $monitor(\"m %b\", y);\n", f"  always @(i0) $display(\"i0 %b\", {outs[0]});\n"])
+    return ("`timescale 1ns/1fs\n" + "\n".join(n.mods) + f"\nmodule top;\n  reg {', '.join(ins)}; reg [{w - 1}:0] v; integer k, seed;\n  "
+            + "\n  ".join(n.body) + f"\n{strobe}  initial begin\n    seed = {seed}; v = 0; {{{', '.join(ins)}}} = 0;\n"
+            f"    for (k = 0; k < 40; k = k + 1) begin\n    {body}\n    end\n    #9 {look}\n  end\nendmodule\n")
 
 
 UDPS = """primitive uff(q, d, c); output q; reg q; input d, c; table 0 r : ? : 0; 1 r : ? : 1; ? n : ? : -; * ? : ? : -; endtable endprimitive

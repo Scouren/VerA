@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "vams/base/thread_pool.h"
+#include "vams/lex/token_tables.h"
 #include "vams/pp/protect.h"
 #include "vams/simd/kernels.h"
 

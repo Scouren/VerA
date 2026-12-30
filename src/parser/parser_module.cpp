@@ -1,6 +1,7 @@
 // Parser: a module's header and its items (IEEE 1364-2005 A.1.2 to A.1.4, Verilog-AMS LRM A.1).
 // parseModuleItemNoAttrs says which function reads which item.
 #include "parser_impl.h"
+#include "vams/lex/token_tables.h"
 
 namespace vams {
 

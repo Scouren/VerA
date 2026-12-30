@@ -160,9 +160,15 @@ void Flow::findShared() {
       if (i % 64 == 0) logic.emplace_back(), logic.back().cost = 1u << 20;  // (nothing else joins it)
       logic.back().units.push_back(us[i]), packed.insert(us[i]);
     }
+  const size_t words = logic.size();
   for (uint32_t u : chosen) {
     if (packed.count(u)) continue;
-    bool apart = logic.empty() || logic.back().cost > 100;
+    const Enable open = enableOf(u);
+    if (Part* q = open.obj == kNone32 ? nullptr : latchesBefore(logic, words, u, open, below, kept)) {
+      q->units.push_back(u), q->cost += unitCost(u) + 1;
+      continue;
+    }
+    bool apart = logic.empty() || logic.back().cost > 100 || open.obj != kNone32 || logic.back().open.obj != kNone32;
     const std::vector<uint32_t> with = logic.empty() ? std::vector<uint32_t>() : logic.back().units;
     const bool lists = d.listed(u) || std::ranges::any_of(with, [&](uint32_t v) {
                          return d.listed(v);
@@ -176,9 +182,41 @@ void Flow::findShared() {
     if (apart) logic.emplace_back();
     logic.back().units.push_back(u);
     logic.back().cost += unitCost(u) + 1;
+    logic.back().open = open;
   }
   numLogic = static_cast<uint32_t>(logic.size());
   parts.insert(parts.begin(), std::make_move_iterator(logic.begin()), std::make_move_iterator(logic.end()));
+}
+
+// `always @* if (clk) q = ...`: the clock, if it is one bit, and which way.
+Enable Flow::enableOf(uint32_t u) const {
+  const Plan::Unit& un = k.plan.units[u];
+  if (!un.proc || !d.latch(u) || d.listed(u)) return {};
+  const Code& code = d.codeOf(un.id);
+  const Instr& in = code.ins[1];
+  if (in.op != SOp::JumpIfNot || in.a + 1 != code.ins.size()) return {};
+  Enable is{kNone32, true};
+  uint32_t id = in.b;
+  for (; k.exprs[id].width == 1 && (k.exprs[id].op == EOp::BitNot || k.exprs[id].op == EOp::LogNot); id = k.exprs[id].a)
+    is.high = !is.high;
+  const Expr& e = k.exprs[id];
+  if (e.op == EOp::Read && e.width == 1 && k.objects[k.rep(e.a)].width == 1) is.obj = k.rep(e.a);
+  return is;
+}
+
+// The part, one of the last few, whose latches are open when latch `u` is, if it may join them: all of a part is
+// evaluated before one is stored, and nothing may move past what it reads.
+Part* Flow::latchesBefore(std::vector<Part>& logic, size_t from, uint32_t u, const Enable& open,
+                          std::map<uint32_t, std::set<uint32_t>>& below, const std::set<uint32_t>& kept) {
+  constexpr size_t kBack = 8;
+  const std::set<uint32_t> mine = keptBelow(u, below, kept);
+  for (size_t i = logic.size(); i-- > from && logic.size() - i <= kBack;) {
+    Part& q = logic[i];
+    if (std::ranges::any_of(q.units, [&](uint32_t v) { return mine.count(v) || keptBelow(v, below, kept).count(u); }))
+      return nullptr;
+    if (q.open == open && q.cost <= 100) return &q;
+  }
+  return nullptr;
 }
 
 std::set<uint32_t> Flow::keptBelow(uint32_t u, std::map<uint32_t, std::set<uint32_t>>& below,
@@ -422,36 +460,113 @@ void Flow::layout() {
     out.fields.push_back(Field{vd_field::Memory, static_cast<uint32_t>(m.at), m.stride, m.w, m.depth, r, 0, {}});
     out.fields.push_back(Field{vd_field::Unknown, static_cast<uint32_t>(m.plane), m.stride, m.w, m.depth, r, 0, {}});
   }
-  // The nets of a view lie together, the widest first, and so do their unknown bits: a dump compares all of them at
-  // every step.
-  for (uint32_t i = 0, to = 0; i < c.outs.size(); i = to) {
-    auto partOf = [&](uint32_t j) {
-      return static_cast<uint32_t>(uint64_t(j) * numViews() / c.outs.size());
-    };
-    auto width = [&](uint32_t j) {
-      return k.objects[c.refs[c.outs[j]].obj].width;
-    };
-    const uint32_t part = partOf(i);
-    while (to < c.outs.size() && partOf(to) == part) ++to;
-    std::vector<uint32_t> order(to - i), at(to - i);
-    std::iota(order.begin(), order.end(), i);
-    std::ranges::stable_sort(order, std::greater<>{}, [&](uint32_t j) { return cellBytes(width(j)); });
-    uint32_t bytes = 0;
-    for (uint32_t j : order) at[j - i] = bytes, bytes += cellBytes(width(j));
-    const uint32_t values = room(bytes), planes = room(bytes);
-    for (uint32_t j = i; j < to; ++j) {
-      out.fields.push_back(
-          Field{vd_field::Out, values + at[j - i], cellBytes(width(j)), width(j), 1, c.outs[j], part, {}});
-      out.fields.push_back(
-          Field{vd_field::OutX, planes + at[j - i], cellBytes(width(j)), width(j), 1, c.outs[j], part, {}});
-    }
-  }
+  layoutViews(room);
   // For Kernel::enterCycles: begin afresh, with the slow version, one cycle at a time.
   for (uint32_t h : {kUnknown, kHold, kFresh}) {
     out.fields.push_back(Field{vd_field::Const, h, 8, 64, 1, kNone32, 0, {}});
     out.fields.back().row = 1;
   }
   stateEnd = end;
+}
+
+// The nets of a view lie together, the widest first, and so do their unknown bits: a dump compares all of them at every
+// step.
+void Flow::layoutViews(const std::function<uint32_t(uint64_t)>& room) {
+  cutViews();
+  auto width = [&](uint32_t j) {
+    return k.objects[c.refs[c.outs[j]].obj].width;
+  };
+  std::vector<uint32_t> at(c.outs.size());
+  uint32_t bytes = 0;
+  for (std::vector<uint32_t>& view : views) {
+    std::ranges::stable_sort(view, std::greater<>{}, [&](uint32_t j) { return cellBytes(width(j)); });
+    for (uint32_t j : view) {
+      const uint32_t size = cellBytes(width(j)), align = std::min(size, 64u);
+      at[j] = (bytes + align - 1) / align * align, bytes = at[j] + size;
+    }
+  }
+  const uint32_t values = room(bytes), planes = room(bytes);
+  for (uint32_t view = 0; view < views.size(); ++view)
+    for (uint32_t j : views[view]) {
+      const uint32_t w = width(j);
+      out.fields.push_back(Field{vd_field::Out, values + at[j], cellBytes(w), w, 1, c.outs[j], view, {}});
+      out.fields.push_back(Field{vd_field::OutX, planes + at[j], cellBytes(w), w, 1, c.outs[j], view, {}});
+    }
+}
+
+// What nobody but somebody outside looks at, a dump for the most part: nets that hang on the same registers and inputs
+// are one view, which then rests as long as these do (viewFunction).
+void Flow::cutViews() {
+  constexpr size_t kMostBelow = 256, kMostViews = 1024;
+  constexpr uint32_t kSmall = 40;  // a view that costs less joins one that hangs on more
+  using Below = std::vector<uint32_t>;
+  std::map<uint32_t, Below> below;  // per unit: what is no net under it; {kNone32}: a lot
+  auto under = [&](uint32_t u, auto&& self) -> const Below& {
+    auto [it, isNew] = below.try_emplace(u);
+    if (!isNew) return it->second;
+    std::set<uint32_t> all;
+    d.eachInput(u, [&](uint32_t o) {
+      const bool net = d.cls[o] == Class::Net;
+      if (!net || std::ranges::any_of(d.drivers[o], [&](uint32_t v) { return d.sticks(v); })) all.insert(o);
+      if (net && all.size() <= kMostBelow)
+        for (uint32_t v : d.drivers[o])
+          if (v != u) {
+            const Below& more = self(v, self);
+            all.insert(more.begin(), more.end());
+          }
+    });
+    below[u] = all.size() > kMostBelow || all.contains(kNone32) ? Below{kNone32} : Below(all.begin(), all.end());
+    return below[u];
+  };
+  struct View {
+    Below hangsOn;
+    uint32_t cost = 0;
+    std::vector<uint32_t> outs;
+  };
+  std::vector<View> found;
+  std::map<std::pair<Below, uint32_t>, uint32_t> numberOf;
+  for (uint32_t j = 0; j < c.outs.size(); ++j) {
+    const Ref& r = c.refs[c.outs[j]];
+    std::set<uint32_t> all;
+    uint32_t price = 0;
+    for (uint32_t u : d.drivers[r.obj])
+      if (c.drives(u, r.obj, r.elem, 0, k.objects[r.obj].width)) {
+        const Below& b = under(u, under);
+        all.insert(b.begin(), b.end()), price += unitCost(u);
+      }
+    Below key(all.begin(), all.end());
+    uint32_t place = 0;
+    if (key.size() > kMostBelow || all.contains(kNone32) || found.size() >= kMostViews)
+      key = {kNone32}, place = static_cast<uint32_t>(uint64_t(j) * 16 / c.outs.size());
+    auto [it, isNew] = numberOf.try_emplace({key, place}, static_cast<uint32_t>(found.size()));
+    if (isNew) found.push_back({key, 0, {}});
+    found[it->second].cost += price, found[it->second].outs.push_back(j);
+  }
+  for (size_t i = 0; i < found.size(); ++i) {
+    if (found[i].cost >= kSmall) continue;
+    for (size_t n = 0; n < found.size(); ++n)
+      if (n != i && !found[n].outs.empty() && found[n].hangsOn != Below{kNone32} &&
+          std::ranges::includes(found[n].hangsOn, found[i].hangsOn)) {
+        found[n].cost += found[i].cost;
+        found[n].outs.insert(found[n].outs.end(), found[i].outs.begin(), found[i].outs.end());
+        found[i].outs.clear();
+        break;
+      }
+  }
+  for (View& v : found) {
+    if (v.outs.empty()) continue;
+    views.push_back(std::move(v.outs));
+    // It is asked for once a cycle at the most, that is every other step.
+    bool often = !k.seen || v.hangsOn == Below{kNone32};
+    if (!often) {
+      std::vector<uint64_t> moved(k.seen->words);
+      for (uint32_t o : v.hangsOn) k.seen->add(moved, o);
+      uint32_t steps = 0;
+      for (uint64_t w : moved) steps += static_cast<uint32_t>(std::popcount(w));
+      often = 3 * steps > k.seen->slots;
+    }
+    rests.push_back(!often);
+  }
 }
 
 uint32_t Flow::more(uint32_t bytes, uint32_t align) {

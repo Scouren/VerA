@@ -274,14 +274,14 @@ TEST(an_edit_compiles_what_it_changed) {
   std::string dir = "--cache-dir=" + (d / "c");
   write(src, library(kModels));
   Counts cold;
-  build(src, d / "out.a", {"--emit=lib", dir}, &cold);
+  build(src, d / "out.a", {"--emit=lib", dir, "-j8"}, &cold);
   CHECK(cold.moduleMisses >= 8);
   // Each edit against the cache as the first build left it and the edits before it.
   auto misses = [&](const std::string& text) {
     write(src, text);
     Counts c;
     std::string cached = build(src, d / "out.a", {"--emit=lib", dir}, &c);
-    CHECK(cached == build(src, d / "plain.a", {"--emit=lib", "--no-cache"}));
+    CHECK(cached == build(src, d / "plain.a", {"--emit=lib", "--no-cache", "-j8"}));
     return c.moduleMisses;
   };
   CHECK_EQ(misses("// a comment\n" + library(kModels)), 0);

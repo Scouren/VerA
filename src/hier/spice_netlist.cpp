@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "vams/lex/token.h"
+#include "vams/lex/token_tables.h"
 #include "vams/source/file_table.h"
 
 namespace vams::hier {

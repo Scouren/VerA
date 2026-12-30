@@ -2,6 +2,7 @@
 // disciplines. See parser_impl.h for how the productions are split over files.
 #include "parser_impl.h"
 #include "vams/base/stack_limit.h"
+#include "vams/lex/token_tables.h"
 
 namespace vams {
 

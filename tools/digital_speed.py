@@ -12,6 +12,7 @@ Another version of LLVM gives other counts, so the baseline is that of the build
 tests/bench/digital-<type>-llvm<version>.txt.
 """
 import argparse
+import concurrent.futures
 import os
 import re
 import shutil
@@ -73,7 +74,12 @@ def changes(dump):
     return text
 
 
-def count(build, tmp, design, cycles, queue_alone=False):
+def count(build, design, cycles, queue_alone=False):
+    with tempfile.TemporaryDirectory() as tmp:
+        return count_in(tmp, build, design, cycles, queue_alone)
+
+
+def count_in(tmp, build, design, cycles, queue_alone):
     v, exe = os.path.join(tmp, "d.vams" if design in TRANSIENTS else "d.v"), os.path.join(tmp, "d")
     with open(v, "w") as f:
         if design in TRANSIENTS:
@@ -106,6 +112,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", required=True)
     ap.add_argument("--write-baseline", action="store_true")
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count())
     a = ap.parse_args()
     a.build = os.path.abspath(a.build)
     if not shutil.which("valgrind"):
@@ -124,14 +131,16 @@ def main():
     if not a.write_baseline and not os.path.exists(path):
         print(f"digital speed: skipped, no baseline for {kind} with LLVM {llvm} ({os.path.relpath(path, root)}): --write-baseline records one")
         return 0
+    # Counts, not times: they can be taken beside each other.
     now = {}
-    with tempfile.TemporaryDirectory() as tmp:
-        for d in DESIGNS + UNTUNED + OUTPUT + TRANSIENTS:
-            start = count(a.build, tmp, d, 10)
-            now[f"start {d}"] = start
-            now[f"cycles {d}"] = count(a.build, tmp, d, 2010) - start
-        for d in EVENTS:
-            now[f"events {d}"] = count(a.build, tmp, d, 60, True) - count(a.build, tmp, d, 10, True)
+    with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
+        timed = [(d, pool.submit(count, a.build, d, 10), pool.submit(count, a.build, d, 2010)) for d in DESIGNS + UNTUNED + OUTPUT + TRANSIENTS]
+        queued = [(d, pool.submit(count, a.build, d, 10, True), pool.submit(count, a.build, d, 60, True)) for d in EVENTS]
+        for d, short, long in timed:
+            now[f"start {d}"] = short.result()
+            now[f"cycles {d}"] = long.result() - short.result()
+        for d, short, long in queued:
+            now[f"events {d}"] = long.result() - short.result()
     if WRONG:
         return 1
     if a.write_baseline:

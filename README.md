@@ -9,17 +9,23 @@ circuit simulator, or a netlist for synthesis. One driver, one front end, one LL
 * **Conform**: of the VAMS Conformance Suite 1,273 of 1,274 Verilog, 2,043 of 2,065 Verilog-A and 729 of 739 Verilog-AMS sources pass, and each other one is
   explained in [docs/conformance](docs/conformance/README.md).
 
+What is left to do, and how to build and test step by step: [HANDOFF.md](HANDOFF.md).
+
 Contents: [Install](#install) · [Use](#use) · [How it works](#how-it-works) · [Where to change what](#where-to-change-what) · [Speed](#speed) · [Limits](#limits) ·
 [Documents](#documents)
 
 ## Install
 
-Needed: Linux on x86-64, GCC 13 or Clang 19 (or later), CMake, and the LLVM shared library, version 18 to 23 (`libLLVM`; its headers are optional). Ninja and
+Needed: Linux on x86-64 (64-bit ARM is prepared for, and nobody has tried it), GCC 13 or Clang 19 (or later), CMake, and the LLVM shared library, version 18 to 23 (`libLLVM`; its headers are optional). Ninja and
 lld are used when they are there. At run time `cc` links what vamsc produces. Python 3 runs the checks.
 
     cmake -S . -B build -G Ninja && cmake --build build      # build/vamsc
     ./check.sh                                               # the same build, then every check
     ./build.sh                                               # without CMake: the compiler and its libraries, in build-plain/
+
+With Nix, `nix develop` has all of it (GCC 13, LLVM 23), and `nix build` or `nix profile install .` makes and installs the package. For a Debian package, or an
+installation elsewhere, configure with `-DVAMS_INSTALL=ON -DCMAKE_INSTALL_PREFIX=/usr`, then `cpack -G DEB` in the build directory or `cmake --install build`: only a
+compiler configured so finds its libraries where they are installed. A tag `vX.Y.Z` publishes that Debian package (`.github/workflows/package.yml`).
 
 `-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so` chooses one of several LLVMs. LLVM 23 gives the best code; versions below 23 miscompile a pattern that vamsc works around
 ([docs/backend.md](docs/backend.md)).

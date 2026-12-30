@@ -487,6 +487,32 @@ void Analyzer::checkAttrSpec(NodeId spec) {
 
 namespace vams {
 
+void HModule::takeExact(HModule& from) {
+  name = from.name;
+  node = from.node;
+  stableId = from.stableId;
+  auto take = [](auto& to, auto& have) {
+    to.assign(std::make_move_iterator(have.begin()), std::make_move_iterator(have.end()));
+    have.clear();
+  };
+  take(nets, from.nets);
+  take(params, from.params);
+  take(vars, from.vars);
+  take(branches, from.branches);
+  take(instances, from.instances);
+  take(processes, from.processes);
+  take(functions, from.functions);
+  take(aliases, from.aliases);
+  take(accessBranch, from.accessBranch);
+  exprShape = std::move(from.exprShape);
+  from.exprShape.clear();
+  take(extra, from.extra);
+  exprs.assignExact(from.exprs);
+  from.exprs.clear();
+  stmts.assignExact(from.stmts);
+  from.stmts.clear();
+}
+
 void analyzeModule(SemaContext& ctx, const HGlobals& globals, NodeId moduleNode, uint64_t stableId, HModule& out) {
   ScratchScope scratch;
   // The module is built in tables that every module of the thread reuses, then copied into

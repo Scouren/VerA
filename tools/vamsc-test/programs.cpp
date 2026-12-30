@@ -33,7 +33,7 @@ Outcome runProgram(const Config& cfg, const fs::path& path, const TestSpec& t, c
   for (const char* mode : {"", " --batch 37"}) {
     std::string run =
         std::format("{0}/model{1}{2} > {0}/out{3}.txt 2> {0}/err.txt", dir.string(), mode, args, *mode ? "-batch" : "");
-    if (std::system(run.c_str()) != 0)
+    if (runInShell(run) != 0)
       return fail(std::string("    the compiled program failed") + (*mode ? " in batch mode" : "") + ":\n" +
                   readFile(dir / "err.txt"));
   }
@@ -82,7 +82,7 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     // batch kernel against it inside the program). With a ddt() that is an unknown it is
     // compared with the interpreter below only.
     for (bool batch : {false, true}) {
-      int status = exitStatus(std::system(nodesRun(batch).c_str()));
+      int status = exitStatus(runInShell(nodesRun(batch)));
       if (status != 0)
         return fail(std::format("    `--nodes{}` failed with status {}:\n{}", batch ? " --batch" : "", status,
                                 readFile(dir / "err.txt")));
@@ -120,7 +120,7 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     auto build = parseArgs(buildArgs);
     std::string out, err;
     if (!build || runCompiler(*build, out, err) != 0) return fail("    cannot build the testbench executable:\n" + err);
-    int status = exitStatus(std::system(std::format("cd '{0}' && ./model > out.txt 2> err.txt", dir.string()).c_str()));
+    int status = exitStatus(runInShell(std::format("cd '{0}' && ./model > out.txt 2> err.txt", dir.string())));
     std::string exeOut = readFile(dir / "out.txt"), exeErr = readFile(dir / "err.txt");
     fs::remove_all(dir);
     if (status != runStatus || exeOut != runOut || exeErr != runErr)
@@ -268,7 +268,7 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
       }
       std::string run = std::format("'{0}' '{1}/model.osdi' --raw --device '{2}'{3} > '{1}/out.txt' 2> '{1}/err.txt'",
                                     host, dir.string(), c.strings.str(m.name), hostArgs);
-      if (int status = exitStatus(std::system(run.c_str())); status != 0)
+      if (int status = exitStatus(runInShell(run)); status != 0)
         return fail(std::format("    the OSDI host failed with status {}:\n{}", status, readFile(dir / "err.txt")));
       if (const std::string nodes = readFile(dir / "out.txt");
           m.flows.empty() && amirKernelGap(m).empty() && netsOnly(nodes, m)) {
@@ -299,7 +299,7 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
     for (const std::string& w : splitWords(t.run)) args += " '" + w + "'";
     std::string run =
         std::format("'{0}' '{1}/model.osdi'{2} > '{1}/out.txt' 2> '{1}/err.txt'", host, dir.string(), args);
-    int status = exitStatus(std::system(run.c_str())), want = t.exitCode >= 0 ? t.exitCode : 0;
+    int status = exitStatus(runInShell(run)), want = t.exitCode >= 0 ? t.exitCode : 0;
     if (status != want)
       return fail(std::format("    the OSDI host exited with status {} (expected {}):\n{}{}", status, want,
                               readFile(dir / "out.txt"), readFile(dir / "err.txt")));
@@ -319,7 +319,7 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
 Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev,
                std::set<std::string>& used, int& blessed) {
   static int compilerAvailable = -1;
-  if (compilerAvailable < 0) compilerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
+  if (compilerAvailable < 0) compilerAvailable = runInShell("cc --version > /dev/null 2>&1") == 0;
   if (!compilerAvailable)
     return {Outcome::Skip, "    no C compiler driver (`cc`) on PATH to build the VPI application\n"};
   std::string vamsc;
@@ -348,7 +348,7 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
         "cc -std=c99 -Wall -Wno-pedantic -shared -fPIC -I '{0}/include/vams/vpi' -I '{1}' '{2}' -o '{3}' > "
         "'{4}/cc.txt' 2>&1",
         root.string(), (root / path.parent_path()).string(), src.string(), lib.string(), dir.string());
-    if (std::system(build.c_str()) != 0) return fail("    cannot build " + app + ":\n" + readFile(dir / "cc.txt"));
+    if (runInShell(build) != 0) return fail("    cannot build " + app + ":\n" + readFile(dir / "cc.txt"));
     libs += " '--vpi=" + lib.string() + "'";
   }
   std::string args, keys;  // keys: what a program has to be given again
@@ -369,8 +369,8 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
          std::format(
              "{} --emit=exe -o '{}/program' 2> cc.txt || {{ s=$?; cat cc.txt >&2; exit $s; }}; cd '{}' && ./program{}",
              compiler, away.string(), away.string(), keys)}}) {
-    int status = exitStatus(
-            std::system(std::format("({}) > '{}/out.txt' 2> '{}/err.txt'", cmd, dir.string(), dir.string()).c_str())),
+    int status =
+            exitStatus(runInShell(std::format("({}) > '{}/out.txt' 2> '{}/err.txt'", cmd, dir.string(), dir.string()))),
         want = t.exitCode >= 0 ? t.exitCode : 0;
     std::string out = readFile(dir / "out.txt"), err = readFile(dir / "err.txt");
     if (status != want)

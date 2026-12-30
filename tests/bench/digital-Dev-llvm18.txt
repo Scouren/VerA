@@ -6,7 +6,7 @@ cycles cpu:1 221505
 start cpu:16 3315659
 cycles cpu:16 1204336
 start fifo:16 3618390
-cycles fifo:16 3976829
+cycles fifo:16 4164784
 start gates:16 23510330
 cycles gates:16 320336
 start small:16 30539708

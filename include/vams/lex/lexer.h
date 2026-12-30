@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "vams/base/simd.h"
+#include "vams/base/bytes16.h"
 #include "vams/base/soa.h"
 #include "vams/diag/diagnostic.h"
 #include "vams/lex/token.h"
@@ -36,8 +36,8 @@ consteval std::array<uint8_t, 256> makeCharTable() {
   for (size_t c = 'A'; c <= 'Z'; ++c) t[c] = CC_Alpha;
   t['_'] = CC_Alpha;
   for (size_t c = '0'; c <= '9'; ++c) t[c] = CC_Digit;
-  for (size_t c = 1; c < 256; ++c)  // every character that starts a PUNCT in tokens.def
-    if (kPunctTable.count[c] != 0) t[c] = CC_Punct;
+  for (const TokenInfo& token : kTokenInfo)  // every character that starts a PUNCT in tokens.def
+    if (token.cls == TokenClass::Punct) t[static_cast<uint8_t>(token.spelling[0])] = CC_Punct;
   t['"'] = CC_Quote;
   t['`'] = CC_Tick;
   t['$'] = CC_Dollar;
@@ -102,12 +102,11 @@ inline std::string_view identName(std::string_view tokenText) {
 // scanIdent for text that is followed by padding (source text is: kSourcePadding), 16
 // characters at a time: how many identifier characters stand at p.
 inline uint32_t identLength(const char* p) {
-  using V = simd::VecN<uint8_t, 16>;
   for (uint32_t n = 0;; n += 16) {
-    const V c = simd::load<V>(p + n);
-    const auto ident = (((c | uint8_t{0x20}) - uint8_t{'a'}) < uint8_t{26}) || ((c - uint8_t{'0'}) < uint8_t{10}) ||
-                       (c == uint8_t{'_'}) || (c == uint8_t{'$'});
-    const uint64_t other = ~simd::bits(ident) & 0xFFFF;
+    const Bytes16 c = load16(p + n);
+    const auto ident = (((c | uint8_t{0x20}) - uint8_t{'a'}) < uint8_t{26}) | ((c - uint8_t{'0'}) < uint8_t{10}) |
+                       (c == uint8_t{'_'}) | (c == uint8_t{'$'});
+    const uint32_t other = ~bits16(ident) & 0xFFFF;
     if (other != 0) [[likely]]
       return n + static_cast<uint32_t>(std::countr_zero(other));
   }

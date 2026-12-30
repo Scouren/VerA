@@ -17,6 +17,14 @@ struct Planes {  // as LogicVec's: 0 is 00, 1 is 10, z is 01, x is 11 (a, b)
   uint64_t a, b;
   bool operator==(const Planes&) const = default;
 };
+inline Bit bitOf(const Planes& v) {  // the lowest
+  return static_cast<Bit>((v.a & 1) | (v.b & 1) << 1);
+}
+// Table 9-2: 1 posedge, 2 negedge.
+constexpr bool isEdge(uint8_t edge, Bit from, Bit to) {
+  const Bit off = edge == 1 ? Bit::Zero : Bit::One, on = edge == 1 ? Bit::One : Bit::Zero;
+  return (from == off && to != off) || (from != on && to == on);
+}
 
 inline Planes bitAnd(const Planes& x, const Planes& y) {
   const uint64_t some = (x.a | x.b) & (y.a | y.b);  // neither is a 0
@@ -81,13 +89,28 @@ struct FlatCode {
   static constexpr uint32_t kDepth = 16;  // of the stack
   std::vector<FlatOp> ops;
   std::vector<Planes> consts;
+  std::vector<uint32_t> known;  // per expression: 0 not asked for, 1 none, else its operations + 2
 
   // The operations for an expression, or for a gate over its inputs; kNone32: it takes the tree.
   uint32_t compile(Kernel& k, uint32_t expr);
   uint32_t compileGate(Kernel& k, uint32_t gate);
+  uint32_t of(Kernel& k, uint32_t expr) {  // compiled the first time
+    if (expr < known.size() && known[expr]) return known[expr] == 1 ? kNone32 : known[expr] - 2;
+    return find(k, expr);
+  }
+  uint32_t find(Kernel& k, uint32_t expr);
   // Whether the operations from `first` on are one, of one or two loads, inverted perhaps: then as an element has them.
   bool direct(uint32_t first, struct Element& e) const;
 };
+
+// Bits of a net or variable, at a constant place and within one word of it.
+struct Operand {
+  uint32_t cell = 0;  // in Kernel::vals
+  uint32_t word = 0;
+  uint8_t shift = 0;
+  bool wide = false;  // the cell has more than 64 bits
+};
+bool operandOf(Kernel& k, uint32_t expr, Operand& out);  // false: it is no such thing
 
 // The bits of a net or variable that an expression reads: those of one element, or `whole`.
 struct ReadBits {

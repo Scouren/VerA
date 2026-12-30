@@ -36,6 +36,7 @@ struct NetlistMaker {
     for (uint32_t e = 0; e < n.elements.size(); ++e) makeElement(e);
     listCalls();
     listReaders();
+    findWaitPlaces();
     n.made = true;
   }
 
@@ -270,6 +271,19 @@ struct NetlistMaker {
         return;
       }
     n.calls.push_back({element, 1, Call::Wake});
+  }
+
+  void findWaitPlaces() {
+    n.waitPlaces = {};
+    n.waitPlaces.start.push_back(0);
+    for (const EventControl& ec : k.eventControls) {
+      for (const EventItem& item : ec.items) {
+        WaitPlace p;
+        if (!general && operandOf(k, item.expr, p.bits)) p.width = static_cast<uint8_t>(k.exprs[item.expr].width);
+        n.waitPlaces.list.push_back(p);
+      }
+      n.waitPlaces.start.push_back(static_cast<uint32_t>(n.waitPlaces.list.size()));
+    }
   }
 
   // ---- who reads which bits ----

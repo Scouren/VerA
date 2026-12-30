@@ -32,14 +32,6 @@ struct Bits {
   void reset(uint32_t i) { words[i / 64] &= ~(uint64_t(1) << i % 64); }
 };
 
-// Bits of a net or variable, at a constant place and within one word of it.
-struct Operand {
-  uint32_t cell = 0;  // in Kernel::vals
-  uint32_t word = 0;
-  uint8_t shift = 0;
-  bool wide = false;  // the cell has more than 64 bits
-};
-
 // What is evaluated, and after how long its value arrives.
 struct Element {
   enum Form : uint8_t {
@@ -118,6 +110,12 @@ struct FanOut {
   bool waited = false;   // something waits that is not in `calls`
 };
 
+// Where the expression of an event control lies, if it is at most 64 bits at a constant place; else width 0.
+struct WaitPlace {
+  Operand bits;
+  uint8_t width = 0;
+};
+
 struct Netlist {
   bool made = false;
   bool exact = true;  // evaluate only what reads a changed bit (not with a VPI application, nor driver access)
@@ -130,6 +128,7 @@ struct Netlist {
   Rows<uint32_t> readers;
   std::vector<Output> outputs;  // per driver
   std::vector<Overlap> overlaps;
+  Rows<WaitPlace> waitPlaces;  // per event control, per item
 };
 
 // Bits of a net or variable that have changed: those of `mask` from `lo` on, in one element.

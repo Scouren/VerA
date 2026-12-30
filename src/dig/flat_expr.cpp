@@ -259,6 +259,22 @@ bool readBits(Kernel& k, uint32_t expr, std::vector<ReadBits>& out) {
   }
 }
 
+uint32_t FlatCode::find(Kernel& k, uint32_t expr) {
+  if (known.size() < k.exprs.size()) known.resize(k.exprs.size(), 0);
+  const uint32_t first = compile(k, expr);
+  known[expr] = first == kNone32 ? 1 : first + 2;
+  return first;
+}
+
+bool operandOf(Kernel& k, uint32_t expr, Operand& out) {
+  ReadBits r;
+  const uint32_t width = k.exprs[expr].width;
+  if (k.exprs[expr].isReal() || !width || width > 64 || !constantPlace(k, expr, 0, width, r)) return false;
+  if (k.staticSlot_[r.obj] == kNone32 || r.lo % 64 + width > 64) return false;
+  out = {k.staticSlot_[r.obj] + r.elem, r.lo / 64, static_cast<uint8_t>(r.lo % 64), k.objects[r.obj].width > 64};
+  return true;
+}
+
 uint32_t FlatCode::compile(Kernel& k, uint32_t expr) {
   Compiler c{k, *this};
   const size_t first = ops.size();
@@ -326,7 +342,7 @@ namespace {
 uint64_t ones(const Planes& v) {  // the bits that are 1
   return v.a & ~v.b;
 }
-Planes bitOf(Bit b) {
+Planes planesOf(Bit b) {
   return {static_cast<uint64_t>(b) & 1, static_cast<uint64_t>(b) >> 1};
 }
 Bit truth(const Planes& v) {
@@ -383,7 +399,9 @@ Planes Kernel::evalFlat(uint32_t first) {
       }
       case FlatOp::Const: x = flat.consts[op->arg]; break;
       case FlatOp::Tree: {
+        const size_t place = static_cast<size_t>(op - flat.ops.data());
         const LogicVec v = evalVec(op->arg);
+        op = flat.ops.data() + place;  // (a function that it calls may have added others)
         x = {v.a()[0], v.b()[0]};
         break;
       }
@@ -402,20 +420,20 @@ Planes Kernel::evalFlat(uint32_t first) {
         break;
       }
       case FlatOp::Neg: x = x.b ? unknown(mask) : Planes{(0 - x.a) & mask, 0}; break;
-      case FlatOp::LogNot: x = bitOf(lv::invert(truth(x))); break;
+      case FlatOp::LogNot: x = planesOf(lv::invert(truth(x))); break;
       case FlatOp::RedAnd: {
         const bool zero = (~x.a & ~x.b & mask) != 0;
         x = {!zero, !zero && x.b};
         break;
       }
-      case FlatOp::RedOr: x = bitOf(truth(x)); break;
+      case FlatOp::RedOr: x = planesOf(truth(x)); break;
       case FlatOp::RedXor: x = x.b ? unknown(1) : Planes{static_cast<uint64_t>(std::popcount(x.a) & 1), 0}; break;
       case FlatOp::And: x = bitAnd(x, y); break;
       case FlatOp::Or: x = bitOr(x, y); break;
       case FlatOp::Xor: x = bitXor(x, y); break;
       case FlatOp::Join: x = {x.a << op->shift | y.a, x.b << op->shift | y.b}; break;
-      case FlatOp::LogAnd: x = bitOf(lv::logAnd(truth(x), truth(y))); break;
-      case FlatOp::LogOr: x = bitOf(lv::logOr(truth(x), truth(y))); break;
+      case FlatOp::LogAnd: x = planesOf(lv::logAnd(truth(x), truth(y))); break;
+      case FlatOp::LogOr: x = planesOf(lv::logOr(truth(x), truth(y))); break;
       case FlatOp::Add: x = x.b | y.b ? unknown(mask) : Planes{(x.a + y.a) & mask, 0}; break;
       case FlatOp::Sub: x = x.b | y.b ? unknown(mask) : Planes{(x.a - y.a) & mask, 0}; break;
       case FlatOp::Mul: x = x.b | y.b ? unknown(mask) : Planes{(x.a * y.a) & mask, 0}; break;

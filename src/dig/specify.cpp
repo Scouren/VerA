@@ -70,10 +70,7 @@ void Kernel::pathSourceChanged(uint32_t id) {
     bool first = p.srcLast[i].width() == 0;
     p.srcLast[i] = v;
     if (p.edge) {  // of a vector: its least significant bit (14.2.3)
-      Bit f = old.bit(0), t = v.bit(0);
-      bool pos = (f == Bit::Zero && t != Bit::Zero) || (f != Bit::One && t == Bit::One);
-      bool neg = (f == Bit::One && t != Bit::One) || (f != Bit::Zero && t == Bit::Zero);
-      if (!(p.edge == 1 ? pos : neg)) continue;
+      if (!isEdge(p.edge, old.bit(0), v.bit(0))) continue;
     }
     if (!p.full && !p.edge && p.srcTime.size() > 1) {
       for (uint32_t b = 0; b < p.srcTime.size(); ++b)

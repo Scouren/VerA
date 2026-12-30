@@ -136,20 +136,14 @@ struct ElementRun {
     }
   }
 
-  Planes load(const Operand& o, uint64_t mask) const {
-    const LogicVec& cell = k.vals[o.cell];
-    if (!o.wide) return {cell.inlineA() >> o.shift & mask, cell.inlineB() >> o.shift & mask};
-    const uint64_t* const a = cell.a() + o.word;
-    return {a[0] >> o.shift & mask, a[cell.words()] >> o.shift & mask};
-  }
   Planes direct(const Element& e) const {
     const uint64_t mask = lowBits(e.width);
-    Planes v = load(e.x, mask);
+    Planes v = k.valueAt(e.x, e.width);
     switch (e.op) {
       case FlatOp::Input: v.a |= v.b; break;
-      case FlatOp::And: v = bitAnd(v, load(e.y, mask)); break;
-      case FlatOp::Or: v = bitOr(v, load(e.y, mask)); break;
-      case FlatOp::Xor: v = bitXor(v, load(e.y, mask)); break;
+      case FlatOp::And: v = bitAnd(v, k.valueAt(e.y, e.width)); break;
+      case FlatOp::Or: v = bitOr(v, k.valueAt(e.y, e.width)); break;
+      case FlatOp::Xor: v = bitXor(v, k.valueAt(e.y, e.width)); break;
       default: break;
     }
     if (e.invert) v.a = (~v.a | v.b) & mask;

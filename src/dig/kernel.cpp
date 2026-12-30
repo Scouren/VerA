@@ -172,72 +172,64 @@ void Kernel::endThread(uint32_t tid) {
   }
 }
 
+// A registration of thread `tid`, until it goes on; `edge`: Waiter::edge.
+Waiter& Kernel::addWaiter(uint32_t tid, uint32_t expr, uint8_t edge) {
+  Thread& th = threads[tid];
+  uint32_t wid = static_cast<uint32_t>(waiters.size());
+  if (freeWaiters.empty())
+    waiters.emplace_back();
+  else
+    wid = freeWaiters.back(), freeWaiters.pop_back();
+  Waiter& w = waiters[wid];
+  w.thread = tid;
+  w.expr = expr;
+  w.edge = edge;
+  w.live = true;
+  w.serial = ++waiterSerial;
+  w.isReal = false;
+  w.fn = nullptr;
+  w.place = nullptr;
+  if (!(w.frames.empty() && th.frames.empty())) w.frames = th.frames;
+  th.waiters.push_back(wid);
+  return w;
+}
+
 void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
   Thread& th = threads[tid];
   const EventControl& ec = eventControls[ecId];
   std::vector<std::shared_ptr<Frame>>* saved = curFrames;
   curFrames = &th.frames;
   for (size_t i = 0; i < ec.items.size(); ++i) {
-    uint32_t wid;
-    if (!freeWaiters.empty()) {
-      wid = freeWaiters.back();
-      freeWaiters.pop_back();
+    const uint32_t expr = ec.items[i].expr;
+    Waiter& w = addWaiter(tid, expr, ec.items[i].edge);
+    const uint32_t wid = th.waiters.back();
+    const WaitPlace* place = netlist.waitPlaces.begin(ecId);
+    if (w.edge == 4) {
+      // (whatever changes)
+    } else if (place && place[i].width && !hot.lazy) {
+      w.place = place + i;
+      const Planes v = valueAt(place[i].bits, place[i].width);
+      w.last = LogicVec(place[i].width, v.a, v.b);
+    } else if (exprs[expr].isReal()) {
+      w.isReal = true;
+      w.lastReal = evalReal(expr);
     } else {
-      wid = static_cast<uint32_t>(waiters.size());
-      waiters.emplace_back();
+      if (!compiledVec(expr, w.last)) w.last = evalVec(expr);
+      w.lastIndex = eventIndex(expr);
+      if (!w.lastIndex.width() && program && expr < program->numExprs) w.fn = program->exprs[expr];
     }
-    Waiter& w = waiters[wid];
-    w.thread = tid;
-    w.gen = th.gen;
-    w.expr = ec.items[i].expr;
-    w.edge = ec.items[i].edge;
-    w.live = true;
-    w.serial = ++waiterSerial;
-    w.isReal = exprs[w.expr].isReal();
-    w.fn = !w.isReal && program && w.expr < program->numExprs ? program->exprs[w.expr] : nullptr;
-    if (!(w.frames.empty() && th.frames.empty())) w.frames = th.frames;
-    if (w.edge != 4) {
-      if (w.isReal)
-        w.lastReal = evalReal(w.expr);
-      else if (!compiledVec(w.expr, w.last))
-        w.last = evalVec(w.expr);
-      if (exprs[w.expr].op == EOp::ReadElem)
-        w.lastIndex = eventIndex(w.expr);
-      else if (w.lastIndex.width())
-        w.lastIndex = LogicVec();
-    }
-    th.waiters.push_back(wid);
     for (uint32_t o : ec.deps[i]) watch(o, Watch{Watch::Waiter, wid, w.serial});
   }
   curFrames = saved;
 }
 
 void Kernel::registerCondWait(uint32_t tid, uint32_t cond) {
-  Thread& th = threads[tid];
-  uint32_t wid;
-  if (!freeWaiters.empty()) {
-    wid = freeWaiters.back();
-    freeWaiters.pop_back();
-  } else {
-    wid = static_cast<uint32_t>(waiters.size());
-    waiters.emplace_back();
-  }
-  Waiter& w = waiters[wid];
-  w.thread = tid;
-  w.gen = th.gen;
-  w.expr = cond;
-  w.edge = 3;
-  w.fn = nullptr;
-  w.live = true;
-  w.serial = ++waiterSerial;
-  w.isReal = false;
-  w.frames = th.frames;
-  th.waiters.push_back(wid);
+  const uint32_t serial = addWaiter(tid, cond, 3).serial, wid = threads[tid].waiters.back();
   std::vector<uint32_t> deps;
   collectReads(cond, deps);
   std::sort(deps.begin(), deps.end());
   deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
-  for (uint32_t o : deps) watch(o, Watch{Watch::Waiter, wid, w.serial});
+  for (uint32_t o : deps) watch(o, Watch{Watch::Waiter, wid, serial});
 }
 
 // The indices of a select of a named event array (empty for anything else), as one vector.
@@ -258,19 +250,19 @@ void Kernel::checkWaiter(uint32_t wid) {
       if (w.frames[i]->routine == notifyRoutine) mine = w.frames[i].get();
     if (mine != notifyFrame) return;
   }
-  if (w.fn && (w.edge == 1 || w.edge == 2) &&
-      w.last.width() != 0) {  // an edge of a compiled expression: bit 0 of its planes
-    uint64_t v[2];
-    hot.xid = w.expr;
-    w.fn(&hot, v);
-    Bit from = w.last.bit(0), to = static_cast<Bit>((v[0] & 1) | ((v[1] & 1) << 1));
-    w.last.a()[0] = v[0];
-    w.last.b()[0] = v[1];
-    bool rising = (from == Bit::Zero && to != Bit::Zero) || (from != Bit::One && to == Bit::One);
-    bool falling = (from == Bit::One && to != Bit::One) || (from != Bit::Zero && to == Bit::Zero);
-    if (from == to) rising = falling = false;
-    if ((from == Bit::X || from == Bit::Z) && (to == Bit::X || to == Bit::Z)) rising = falling = false;
-    if (w.edge == 1 ? rising : falling) wake(w.thread);
+  if ((w.place || (w.fn && w.last.width())) && !hot.lazy) {  // at most 64 bits, and no event of an array
+    Planes v;
+    if (w.place) {
+      v = valueAt(w.place->bits, w.place->width);
+    } else {
+      uint64_t planes[2];
+      hot.xid = w.expr;
+      w.fn(&hot, planes);
+      v = {planes[0], planes[1]};
+    }
+    const Planes was{w.last.inlineA(), w.last.inlineB()};
+    w.last.inlineA() = v.a, w.last.inlineB() = v.b;
+    if (w.edge ? isEdge(w.edge, bitOf(was), bitOf(v)) : v != was) wake(w.thread);
     return;
   }
   std::vector<std::shared_ptr<Frame>>* saved = curFrames;
@@ -279,14 +271,13 @@ void Kernel::checkWaiter(uint32_t wid) {
   if (w.edge == 4) {
     fire = true;
   } else if (w.edge == 3) {
-    fire = evalCond(w.expr) == Bit::One;
+    fire = condition(w.expr);
   } else if (w.isReal) {
     double r = evalReal(w.expr);
     fire = r != w.lastReal;
     w.lastReal = r;
   } else {
-    LogicVec v;
-    if (!compiledVec(w.expr, v)) v = evalVec(w.expr);
+    LogicVec v = evalNarrow(w.expr);
     if (w.edge == 0) {
       fire = !(v == w.last);
       // 9.7.3: @(arr[i]) waits on one element of a named event array; a change of i
@@ -297,13 +288,7 @@ void Kernel::checkWaiter(uint32_t wid) {
         w.lastIndex = std::move(idx);
       }
     } else {
-      Bit from = w.last.bit(0), to = v.bit(0);
-      bool rising = (from == Bit::Zero && to != Bit::Zero) || (from != Bit::One && to == Bit::One);
-      bool falling = (from == Bit::One && to != Bit::One) || (from != Bit::Zero && to == Bit::Zero);
-      if (from == to) rising = falling = false;
-      // x <-> z is no edge.
-      if ((from == Bit::X || from == Bit::Z) && (to == Bit::X || to == Bit::Z)) rising = falling = false;
-      fire = w.edge == 1 ? rising : falling;
+      fire = isEdge(w.edge, w.last.bit(0), v.bit(0));
     }
     w.last = std::move(v);
   }
@@ -354,45 +339,48 @@ void Kernel::notify(uint32_t obj, const Change& change, bool sweepToo) {
       if (edges[s->edge] && planRun.serial[s->target] < serial) fire(s->target);
   };
   uint32_t fired = 0;
-  bool stale = false;
-  ++notifyDepth_;
+  auto waits = [&](const Watch& w) {
+    return waiters[w.id].live && waiters[w.id].serial == w.serial;
+  };
+  // Those whose wait has ended leave the list on the way. (Not under another notify: it may be in the middle of it.)
+  const bool tidy = ++notifyDepth_ == 1;
   const size_t n = watchers[obj].size();
-  for (size_t i = netlist.fans[obj].dynamic; i < n; ++i) {
+  size_t kept = netlist.fans[obj].dynamic;
+  for (size_t i = kept; i < n; ++i) {
     const Watch w = watchers[obj][i];
+    bool stays = true;
     switch (w.kind) {
       case Watch::Waiter:
-        if (!waiters[w.id].live || waiters[w.id].serial != w.serial) {
-          stale = true;
-          break;
+        if ((stays = waits(w))) {
+          if (sense != senseEnd && w.serial > fired) fireBefore(fired = w.serial);
+          checkWaiter(w.id);
+          stays = waits(w);
         }
-        if (sense != senseEnd && w.serial > fired) fireBefore(fired = w.serial);
-        checkWaiter(w.id);
         break;
       case Watch::Monitor: monitorTouched(w.id, w.serial); break;
       case Watch::Override:
-        if (overrides[w.id].serial != w.serial)
-          stale = true;
-        else if (!std::exchange(overrides[w.id].pending, true))
-          scheduleOverride(w.id, w.serial);
+        stays = overrides[w.id].serial == w.serial;
+        if (stays && !std::exchange(overrides[w.id].pending, true)) scheduleOverride(w.id, w.serial);
         break;
       case Watch::PathSource:
         if (!settled_) pathSourceChanged(w.id);
         break;
       case Watch::Pla:
-        if (!plas[w.id].pending) {
-          plas[w.id].pending = true;
-          schedule(now, {.kind = Event::PlaEval, .a = w.id});
-        }
+        if (!std::exchange(plas[w.id].pending, true)) schedule(now, {.kind = Event::PlaEval, .a = w.id});
         break;
       case Watch::Assign:
       case Watch::Gate:
       case Watch::Timing:
       case Watch::Switch: break;  // (of the netlist)
     }
+    if (stays && tidy) watchers[obj][kept++] = w;
   }
   if (sense != senseEnd) fireBefore(UINT32_MAX);
-  // (Not under another notify: it may be in the middle of this list.)
-  if (--notifyDepth_ == 0 && stale) dropStale(obj);
+  --notifyDepth_;
+  if (!tidy || kept == n) return;
+  std::vector<Watch>& list = watchers[obj];
+  list.erase(list.begin() + static_cast<std::ptrdiff_t>(kept), list.begin() + static_cast<std::ptrdiff_t>(n));
+  noteWatches(obj);
 }
 
 // disable <task or named block> (9.6.2): every thread executing inside it leaves it.
@@ -458,6 +446,37 @@ void Kernel::scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicV
   }
 }
 
+// lval <= [timing] expr, evaluated now (9.2.2); the thread goes on.
+void Kernel::assignLater(const Thread& th, const Instr& in) {
+  const Value v = value(in.b);
+  std::vector<ResolvedLval> resolved;
+  resolveLval(in.a, resolved);
+  std::vector<Thread::NbaPart> parts;
+  for (const ResolvedLval& r : resolved)
+    parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
+  LogicVec bits = v.isReal ? lv::fromReal(v.r, lvals[in.a].width) : v.v;
+  const double real = v.isReal                                               ? v.r
+                      : std::ranges::any_of(parts, &Thread::NbaPart::isReal) ? lv::toReal(v.v, exprs[in.b].isSigned())
+                                                                             : 0.0;
+  if (in.c == kNone32) return scheduleNba(parts, bits, real, now);
+  const uint32_t kind = extra[in.c + 1], timing = extra[in.c + 2], count = extra[in.c + 3];
+  if (kind == 1) return scheduleNba(parts, bits, real, now + delayOf(timing, in.scope));
+  // An event control: a detached thread waits for it, then schedules the update.
+  int64_t repeat = 1;
+  if (kind == 3 && !evalInt(count, repeat)) repeat = 0;
+  if (repeat <= 0) return scheduleNba(parts, bits, real, now);
+  const uint32_t helper = spawnThread(th.code, th.pc);
+  Thread& h = threads[helper];
+  h.detached = true;
+  h.frames = th.frames;
+  h.nbaParts = std::move(parts);
+  h.nbaValue = std::move(bits);
+  h.nbaReal = real;
+  h.nbaEvent = timing;
+  h.nbaRepeat = repeat;
+  registerWait(helper, timing);
+}
+
 // One instruction. Returns false when the thread stops: suspended, ended, or the run is over.
 bool Kernel::step(Thread& th, uint32_t tid) {
   if (th.pc >= codes[th.code].ins.size()) {
@@ -481,49 +500,14 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       if (cycle.hide || cycle.dry) return ++th.pc, true;  // nobody dumps
       [[fallthrough]];
     case SOp::Assign: {
-      Value v = eval(in.b);
-      assign(in.a, v);
+      assign(in.a, value(in.b));
       ++th.pc;
       return !finished;
     }
-    case SOp::AssignNB: {
-      Value v = eval(in.b);
-      std::vector<ResolvedLval> resolved;
-      resolveLval(in.a, resolved);
-      std::vector<Thread::NbaPart> parts;
-      for (const ResolvedLval& r : resolved)
-        parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
-      LogicVec bits = v.isReal ? lv::fromReal(v.r, lvals[in.a].width) : v.v;
-      double real = v.isReal ? v.r : lv::toReal(v.v, exprs[in.b].isSigned());
+    case SOp::AssignNB:
       ++th.pc;
-      if (in.c == kNone32) {
-        scheduleNba(parts, bits, real, now);
-        return true;
-      }
-      uint32_t tk = extra[in.c + 1], a = extra[in.c + 2], b = extra[in.c + 3];
-      if (tk == 1) {
-        scheduleNba(parts, bits, real, now + delayOf(a, in.scope));
-        return true;
-      }
-      // An event control: a detached thread waits for it, then schedules the update.
-      int64_t repeat = 1;
-      if (tk == 3 && !evalInt(b, repeat)) repeat = 0;
-      if (repeat <= 0) {
-        scheduleNba(parts, bits, real, now);
-        return true;
-      }
-      uint32_t helper = spawnThread(th.code, th.pc);
-      Thread& h = threads[helper];
-      h.detached = true;
-      h.frames = th.frames;
-      h.nbaParts = std::move(parts);
-      h.nbaValue = std::move(bits);
-      h.nbaReal = real;
-      h.nbaEvent = a;
-      h.nbaRepeat = repeat;
-      registerWait(helper, a);
+      assignLater(th, in);
       return true;
-    }
     case SOp::Eval:
       th.temps.push_back(eval(in.b));
       ++th.pc;
@@ -539,7 +523,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       if ((in.flags & 1) && !th.temps.empty()) th.temps.pop_back();
       th.pc = in.a;
       return true;
-    case SOp::JumpIfNot: th.pc = evalCond(in.b) == Bit::One ? th.pc + 1 : in.a; return !finished;
+    case SOp::JumpIfNot: th.pc = condition(in.b) ? th.pc + 1 : in.a; return !finished;
     case SOp::Case: {
       uint32_t n = extra[in.b];
       uint32_t target = in.c;
@@ -551,9 +535,9 @@ bool Kernel::step(Thread& th, uint32_t tid) {
             break;
           }
       } else {
-        LogicVec sel = evalVec(in.a);
+        LogicVec sel = evalNarrow(in.a);
         for (uint32_t i = 0; i < n; i += 2) {
-          LogicVec item = evalVec(extra[in.b + 1 + i]);
+          LogicVec item = evalNarrow(extra[in.b + 1 + i]);
           bool match = in.flags == 0 ? lv::caseEq(sel, item) : lv::caseMatch(sel, item, true, in.flags == 2);
           if (match) {
             target = extra[in.b + 2 + i];
@@ -592,7 +576,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       registerWait(tid, in.a);
       return false;
     case SOp::WaitCond:
-      if (evalCond(in.b) == Bit::One) {
+      if (condition(in.b)) {
         ++th.pc;
         return true;
       }
@@ -601,15 +585,13 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       registerCondWait(tid, in.b);  // the pc stays: the condition is looked at again on wake-up
       return false;
     case SOp::Trigger: {
-      std::vector<ResolvedLval> r;
-      resolveLval(in.a, r);
       ++th.pc;
-      if (r.empty() || !r[0].valid) return true;
-      const Object& o = objects[r[0].obj];
-      if (o.kind != ObjKind::Event) return true;
-      LogicVec& count = objVal(r[0].obj, r[0].elem);
-      count = lv::add(count, LogicVec(32, 1));
-      changedIn(r[0].obj);
+      if (lvals[in.a].op == LOp::Concat) return true;
+      const ResolvedLval r = resolveLeaf(in.a);
+      if (!r.valid || objects[r.obj].kind != ObjKind::Event) return true;
+      uint64_t& count = objVal(r.obj, r.elem).inlineA();  // of the times it has been triggered, in 32 bits
+      count = (count + 1) & 0xffffffff;
+      changedIn(r.obj);
       return true;
     }
     case SOp::CallTask: {
@@ -831,7 +813,16 @@ bool Kernel::compiledVec(uint32_t expr, LogicVec& v) {
 LogicVec Kernel::evalNarrow(uint32_t expr) {
   LogicVec v;
   if (compiledVec(expr, v)) return v;
-  return evalVec(expr);
+  const uint32_t ops = hot.lazy ? kNone32 : flat.of(*this, expr);
+  if (ops == kNone32) return evalVec(expr);
+  const Planes planes = evalFlat(ops);
+  return LogicVec(exprs[expr].width, planes.a, planes.b);
+}
+Value Kernel::value(uint32_t expr) {
+  return exprs[expr].isReal() ? eval(expr) : Value{evalNarrow(expr)};
+}
+bool Kernel::condition(uint32_t expr) {  // x and z are not true (9.4)
+  return exprs[expr].isReal() ? evalReal(expr) != 0.0 : lv::truth(evalNarrow(expr)) == Bit::One;
 }
 
 void Kernel::runThread(uint32_t tid) {

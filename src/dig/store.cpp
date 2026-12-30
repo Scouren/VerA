@@ -142,15 +142,15 @@ double& Kernel::objReal(uint32_t id, uint32_t elem) {
 // ---- writing -----------------------------------------------------------------------------------------
 void Kernel::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
   const LVal l = lvals[lval];
-  if (l.op == LOp::Concat) {
-    for (uint32_t i = 0; i < extra[l.a]; ++i) resolveLval(extra[l.a + 1 + i], out);
-    return;
-  }
+  if (l.op != LOp::Concat) return out.push_back(resolveLeaf(lval));
+  for (uint32_t i = 0; i < extra[l.a]; ++i) resolveLval(extra[l.a + 1 + i], out);
+}
+
+// ... of one that is no concatenation.
+Kernel::ResolvedLval Kernel::resolveLeaf(uint32_t lval) {
+  const LVal l = lvals[lval];
   ResolvedLval r{l.obj, 0, 0, l.width, l.obj != kNone32, l.isReal};
-  if (!r.valid) {
-    out.push_back(r);
-    return;
-  }
+  if (!r.valid) return r;
   r.obj = rep(l.obj);
   const Object& o = objects[l.obj];  // its own ranges: a net joined to it through a port may have others
   if (l.index != kNone32 && !elemIndex(o, l.index, r.elem))
@@ -173,23 +173,20 @@ void Kernel::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
       break;
     default: break;
   }
-  out.push_back(r);
+  return r;
 }
 
 void Kernel::assign(uint32_t lval, const Value& v) {
   const LVal& l = lvals[lval];
   if (l.op != LOp::Concat) {
-    std::vector<ResolvedLval> one;
-    resolveLval(lval, one);
-    const ResolvedLval& r = one[0];
+    const ResolvedLval r = resolveLeaf(lval);
     if (!r.valid) return;
     if (r.isReal)
       writeReal(r.obj, r.elem, v.isReal ? v.r : lv::toReal(v.v, true));
+    else if (!v.isReal && v.v.width() == r.width)
+      writeBits(r.obj, r.elem, r.lo, v.v, true);
     else
-      writeBits(
-          r.obj, r.elem, r.lo,
-          v.isReal ? lv::fromReal(v.r, r.width) : (v.v.width() == r.width ? v.v : lv::resize(v.v, r.width, false)),
-          true);
+      writeBits(r.obj, r.elem, r.lo, v.isReal ? lv::fromReal(v.r, r.width) : lv::resize(v.v, r.width, false), true);
     return;
   }
   // A concatenation: the rightmost target takes the least significant bits (9.2).

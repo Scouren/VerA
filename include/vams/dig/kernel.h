@@ -410,8 +410,8 @@ struct alignas(64) Waiter {
   bool live = false;
   bool isReal = false;
   void (*fn)(vd_hot*, uint64_t*) = nullptr;  // the program's function for expr (at most 64 bits), or null
+  const struct WaitPlace* place = nullptr;   // or where its bits lie
   LogicVec last;
-  uint64_t gen = 0;
   LogicVec lastIndex;  // @(arr[i]) of a named event array: the element waited on (9.7.3)
   double lastReal = 0.0;
   std::vector<std::shared_ptr<Frame>> frames;  // the frames the expression reads (automatic variables)
@@ -1104,7 +1104,14 @@ struct Kernel : elab::ExprEval {
   FlatCode flat;
   void makeNetlist();
   void dissolveNetlist();
-  Planes evalFlat(uint32_t first);  // flat_expr.cpp
+  Planes evalFlat(uint32_t first);                          // flat_expr.cpp
+  Planes valueAt(const Operand& o, uint32_t width) const {  // bits of a cell
+    const LogicVec& cell = vals[o.cell];
+    const uint64_t mask = ~uint64_t(0) >> (64 - width);
+    if (!o.wide) return {cell.inlineA() >> o.shift & mask, cell.inlineB() >> o.shift & mask};
+    const uint64_t* const a = cell.a() + o.word;
+    return {a[0] >> o.shift & mask, a[cell.words()] >> o.shift & mask};
+  }
   void wakeElements(uint32_t first, uint32_t count, bool stale);
   void wakeReaders(uint32_t obj, const Change& c);
   void evaluate(uint32_t first, uint32_t count);
@@ -1129,6 +1136,7 @@ struct Kernel : elab::ExprEval {
     bool valid, isReal;
   };
   void resolveLval(uint32_t lval, std::vector<ResolvedLval>& out);
+  ResolvedLval resolveLeaf(uint32_t lval);
   Value evalSysCall(const Expr& e);
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const { design.collectReads(expr, objs); }
 
@@ -1159,7 +1167,9 @@ struct Kernel : elab::ExprEval {
   bool step(Thread& th, uint32_t tid);
   void wake(uint32_t tid);
   void endThread(uint32_t tid);
+  Waiter& addWaiter(uint32_t tid, uint32_t expr, uint8_t edge);
   void registerWait(uint32_t tid, uint32_t eventControl);
+  void assignLater(const Thread& th, const Instr& in);
   void registerCondWait(uint32_t tid, uint32_t cond);
   void notify(uint32_t obj, const Change& change, bool sweepToo = true);
   void strengthChanged(uint32_t obj);
@@ -1204,7 +1214,9 @@ struct Kernel : elab::ExprEval {
   LogicVec eventIndex(uint32_t expr);  // the element indices of @(arr[i]) of a named event array
   void runTimeWarning(uint32_t node, const std::string& what);
   bool compiledVec(uint32_t expr, LogicVec& out);  // through the program's function for the expression, if any
-  LogicVec evalNarrow(uint32_t expr);              // compiledVec, else evalVec
+  LogicVec evalNarrow(uint32_t expr);              // compiledVec, else flat, else evalVec
+  Value value(uint32_t expr);
+  bool condition(uint32_t expr);
   std::unordered_map<uint64_t, std::vector<uint8_t>>
       netStrength;  // (obj, elem) -> per-bit strength of the resolved value
 

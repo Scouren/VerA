@@ -28,11 +28,15 @@ NumberScan scanNumber(const char* p) {
     r.end = p;
     return r;
   }
+  if (!isIdentChar(*p)) [[likely]] {  // no exponent, no scale factor
+    r.end = p;
+    return r;
+  }
   if ((*p == 'e' || *p == 'E') && (isDigit(p[1]) || ((p[1] == '+' || p[1] == '-') && isDigit(p[2])))) {
     r.isReal = true;
     p += 2;
     while (isDigit(*p) || *p == '_') ++p;  // an unsigned_number, as the other two parts (A.8.7)
-  } else if (*p != '\0' && std::strchr("TGMKkmunpfa", *p) && !isIdentChar(p[1])) {
+  } else if (std::strchr("TGMKkmunpfa", *p) && !isIdentChar(p[1])) {
     r.isReal = true;  // SI scale factor: 1k, 4.7u, 10f
     ++p;
   }

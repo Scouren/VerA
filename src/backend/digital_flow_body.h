@@ -221,7 +221,7 @@ struct FlowBody {
         return demand(e.a, unitOf);
       case EOp::BitSel: {
         int64_t at;
-        if (Design::constant(k, e.b, at) && c.direct(e.a, o, elem))
+        if (d.constant(e.b, at) && c.direct(e.a, o, elem))
           return net(o, elem, at == INT64_MIN ? -1 : elab::dimAt(k.extra, e.c).offset(at), 1);
         return demand(e.a, unitOf), demand(e.b, unitOf);
       }
@@ -418,8 +418,7 @@ struct FlowBody {
     // What the arms do.
     uint32_t end = kNone32, lval = kNone32;
     auto constant = [&](uint32_t pc, uint64_t& v) {  // what the arm at pc assigns
-      if (pc + 1 >= code.ins.size() || code.ins[pc].op != SOp::Assign || !Design::value(k, code.ins[pc].b, v))
-        return false;
+      if (pc + 1 >= code.ins.size() || code.ins[pc].op != SOp::Assign || !d.value(code.ins[pc].b, v)) return false;
       const LVal& l = k.lvals[code.ins[pc].a];
       if (l.op != LOp::Whole || l.index != kNone32 || l.width > 64 || l.width != k.objects[k.rep(l.obj)].width)
         return false;
@@ -520,7 +519,7 @@ struct FlowBody {
     std::set<uint64_t> seen;
     for (uint32_t i = 0; i < t[0] && plain; i += 2) {
       uint64_t v;
-      if (!Design::value(k, t[1 + i], v)) {
+      if (!d.value(t[1 + i], v)) {
         // An item with x or z bits: never equal to a known selector (casez, casex: a mask).
         plain = in.flags == 0 && k.exprs[t[1 + i]].op == EOp::Const;
         continue;

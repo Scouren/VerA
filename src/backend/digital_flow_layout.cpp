@@ -285,7 +285,7 @@ bool Flow::steady(uint32_t u) {
       case EOp::BitSel:
       case EOp::IdxPartSel: {
         int64_t at;
-        good = good && Design::constant(k, e.b, at) && at != INT64_MIN;
+        good = good && d.constant(e.b, at) && at != INT64_MIN;
         return self(e.a, self);
       }
       case EOp::Div:

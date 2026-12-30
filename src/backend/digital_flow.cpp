@@ -172,8 +172,7 @@ void Flow::eachBits(uint32_t id, const std::function<void(uint32_t, uint32_t, ui
   if (e.op == EOp::Read || e.op == EOp::ReadElem) fn(k.rep(e.a), 0, k.objects[k.rep(e.a)].width);
   int64_t lo = static_cast<int32_t>(e.b);
   uint64_t v = 0;
-  if (e.op == EOp::BitSel)
-    lo = Design::value(k, e.b, v) ? elab::dimAt(k.extra, e.c).offset(static_cast<int64_t>(v)) : -1;
+  if (e.op == EOp::BitSel) lo = d.value(e.b, v) ? elab::dimAt(k.extra, e.c).offset(static_cast<int64_t>(v)) : -1;
   if ((e.op == EOp::BitSel || e.op == EOp::PartSel) && k.exprs[e.a].op == EOp::Read && lo >= 0 &&
       lo + int64_t(e.width) <= int64_t(k.exprs[e.a].width))
     return fn(k.rep(k.exprs[e.a].a), static_cast<uint32_t>(lo), e.width);

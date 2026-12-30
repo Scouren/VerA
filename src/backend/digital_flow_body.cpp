@@ -212,7 +212,7 @@ V FlowBody::merge(const LVal& l, uint32_t o, const std::function<V()>& old, V v,
   if (l.op == LOp::Whole || l.op == LOp::Elem) return v;
   int64_t at = static_cast<int32_t>(l.a);
   bool fixed = l.op == LOp::Part;
-  if (!fixed && Design::constant(k, l.a, at)) {
+  if (!fixed && d.constant(l.a, at)) {
     at = at == INT64_MIN ? -1 : l.op == LOp::Bit ? x1.range.offset(at) : x1.range.indexedLow(at, l.width, l.b != 0);
     fixed = true;
   }

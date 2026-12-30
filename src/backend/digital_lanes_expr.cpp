@@ -507,7 +507,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
     case EOp::BitSel: {
       int64_t at;
       const Dim m = elab::dimAt(k.extra, e.c);
-      const bool fixed = Design::constant(k, e.b, at) && !variesIn(e.b);
+      const bool fixed = d.constant(e.b, at) && !variesIn(e.b);
       if (fixed) {
         const int64_t lo = at == INT64_MIN ? -1 : m.offset(at);
         if (const uint32_t* i = constantOf(e.a); i && lo >= 0) return constPart(*i, static_cast<uint32_t>(lo), 1);
@@ -523,7 +523,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
       const bool down = k.extra[e.c + 4] != 0;
       int64_t at;
       V v = ex(e.a, k.exprs[e.a].width);
-      if (Design::constant(k, e.b, at) && !variesIn(e.b))
+      if (d.constant(e.b, at) && !variesIn(e.b))
         return at == INT64_MIN ? unknown(need) : resized(bitsOf(v, m.indexedLow(at, w, down), w), need);
       // The lowest index of the part: the base (+:), or w - 1 below it (-:).
       Dim base = m;
@@ -778,7 +778,7 @@ LLVMValueRef Emitter::laneBit(uint32_t id) {
       return nullptr;
     if (e.op == EOp::PartSel)
       at = static_cast<int32_t>(e.b);
-    else if (!Design::constant(k, e.b, at) || variesIn(e.b) || at == INT64_MIN)
+    else if (!d.constant(e.b, at) || variesIn(e.b) || at == INT64_MIN)
       return nullptr;
     else
       at = elab::dimAt(k.extra, e.c).offset(at);

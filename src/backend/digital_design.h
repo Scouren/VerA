@@ -166,10 +166,18 @@ struct Design {
     }
     return out1;
   }
-  static bool constant(const Kernel& k, uint32_t e, int64_t& v) {
-    std::vector<uint32_t> objs;
-    k.collectReads(e, objs);
-    if (!objs.empty()) return false;
+  // Whether an expression reads a variable or a net. (The same ones are asked about again and again.)
+  bool reads(uint32_t e) const {
+    if (e >= reads_.size()) reads_.resize(k.exprs.size(), Reads::NotAsked);
+    if (reads_[e] == Reads::NotAsked) {
+      std::vector<uint32_t> objs;
+      k.collectReads(e, objs);
+      reads_[e] = objs.empty() ? Reads::Nothing : Reads::Something;
+    }
+    return reads_[e] == Reads::Something;
+  }
+  bool constant(uint32_t e, int64_t& v) const {
+    if (reads(e)) return false;
     elab::I128 i = 0;
     if (!const_cast<Kernel&>(k).evalIndex(e, i) || i > INT32_MAX || i < INT32_MIN) {
       v = INT64_MIN;  // no such element
@@ -179,14 +187,10 @@ struct Design {
     return true;
   }
   // The value of an expression that reads nothing and has no x or z bit.
-  static bool value(const Kernel& k, uint32_t e, uint64_t& v) {
+  bool value(uint32_t e, uint64_t& v) const {
     const Expr& x = k.exprs[e];
     if (x.isReal() || x.width > 64) return false;
-    if (x.op != EOp::Const) {
-      std::vector<uint32_t> objs;
-      k.collectReads(e, objs);
-      if (!objs.empty()) return false;
-    }
+    if (x.op != EOp::Const && reads(e)) return false;
     LogicVec r = x.op == EOp::Const ? k.consts[x.a] : const_cast<Kernel&>(k).evalVec(e);
     if (r.hasUnknown()) return false;
     v = r.a()[0];
@@ -194,9 +198,8 @@ struct Design {
   }
   // The element a list of constant indices selects. false: some index varies.
   bool element(uint32_t o, uint32_t list, uint32_t& elem) const {
-    std::vector<uint32_t> objs;
-    for (uint32_t i = 0; i < k.extra[list]; ++i) k.collectReads(k.extra[list + 1 + i], objs);
-    if (!objs.empty()) return false;
+    for (uint32_t i = 0; i < k.extra[list]; ++i)
+      if (reads(k.extra[list + 1 + i])) return false;
     if (!const_cast<Kernel&>(k).elemIndex(k.objects[o], list, elem)) elem = kNone32 - 1;  // none
     return true;
   }
@@ -418,6 +421,8 @@ struct Design {
   }
 
  private:
+  enum class Reads : uint8_t { NotAsked, Nothing, Something };
+  mutable std::vector<Reads> reads_;          // per expression
   std::vector<std::vector<uint64_t>> woken_;  // per group: wokenIn, all of them made at the first call
   std::map<uint32_t, std::vector<std::vector<uint32_t>>> driversOfBit_;  // driversOf; empty: a process drives it
 };
@@ -551,7 +556,7 @@ struct Shape {
     u32(0xFFFF0002u);
     u32(e.width);
     uint64_t known;
-    if (Design::value(k, id, known)) {  // a constant expression: its value may differ
+    if (d.value(id, known)) {  // a constant expression: its value may differ
       u32(0xFFFF0012u);
       constN[id] = static_cast<uint32_t>(consts.size());
       consts.push_back(known);
@@ -587,7 +592,7 @@ struct Shape {
       case EOp::BitSel: {
         dim(e.c);
         int64_t at;
-        if (direct(e.a, o, elem) && d.cls[o] == Class::Net && Design::constant(k, e.b, at)) {
+        if (direct(e.a, o, elem) && d.cls[o] == Class::Net && d.constant(e.b, at)) {
           int64_t lo = at == INT64_MIN ? -1 : elab::dimAt(k.extra, e.c).offset(at);
           return read(o, elem, lo, 1);
         }

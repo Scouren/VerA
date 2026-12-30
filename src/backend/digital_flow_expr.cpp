@@ -524,7 +524,7 @@ V FlowBody::ex(uint32_t id) {
   const uint32_t w = e.width;
   uint32_t o, elem;
   uint64_t known;
-  if (Design::value(k, id, known)) return lit(known, w);
+  if (d.value(id, known)) return lit(known, w);
   switch (e.op) {
     case EOp::Const: {
       const LogicVec& v = k.consts[e.a];
@@ -546,7 +546,7 @@ V FlowBody::ex(uint32_t id) {
     case EOp::BitSel: {
       const Dim m = elab::dimAt(k.extra, e.c);
       int64_t at;
-      if (Design::constant(k, e.b, at)) {
+      if (d.constant(e.b, at)) {
         const int64_t lo = at == INT64_MIN ? -1 : m.offset(at);
         return c.direct(e.a, o, elem) ? readRef(o, elem, lo, 1) : bitsOf(ex(e.a), lo, 1);
       }
@@ -559,7 +559,7 @@ V FlowBody::ex(uint32_t id) {
       const bool dn = k.extra[e.c + 4] != 0;
       int64_t at;
       V v = ex(e.a);
-      if (Design::constant(k, e.b, at)) return at == INT64_MIN ? unknown(w) : bitsOf(v, m.indexedLow(at, w, dn), w);
+      if (d.constant(e.b, at)) return at == INT64_MIN ? unknown(w) : bitsOf(v, m.indexedLow(at, w, dn), w);
       Dim base = m;  // the lowest index of the part: the base (+:), or w - 1 below it (-:)
       const int64_t s = dn ? int64_t(w) - 1 : 0;
       base.left += s, base.right += s;

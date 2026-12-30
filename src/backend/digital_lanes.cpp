@@ -20,7 +20,7 @@ V Emitter::merge(const LVal& l, uint32_t o, V old, V v, LLVMValueRef mask, V* fi
   }
   int64_t at = static_cast<int32_t>(l.a);
   bool fixed = l.op == LOp::Part;
-  if (!fixed && Design::constant(k, l.a, at) && !variesIn(l.a)) {
+  if (!fixed && d.constant(l.a, at) && !variesIn(l.a)) {
     at = at == INT64_MIN ? -1 : l.op == LOp::Bit ? x1.range.offset(at) : x1.range.indexedLow(at, l.width, l.b != 0);
     fixed = true;
   }
@@ -347,7 +347,7 @@ bool Emitter::follow(Item& it, Leaf& leaf, Context& where) {
       }
       case EOp::BitSel: {
         int64_t at;
-        if (!Design::constant(k, e.b, at) || variesIn(e.b)) return true;
+        if (!d.constant(e.b, at) || variesIn(e.b)) return true;
         at = at == INT64_MIN ? -1 : elab::dimAt(k.extra, e.c).offset(at);
         if (at < 0 || at >= int64_t(k.exprs[e.a].width)) fail();
         it = Item{e.a, static_cast<uint32_t>(at)};

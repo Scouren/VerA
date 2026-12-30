@@ -38,6 +38,7 @@ uint32_t Kernel::addOverride(OverrideRt ov, size_t at) {
       if (watchers.size() <= o) watchers.resize(objects.size());
       if (!notifyDepth_) dropStale(o);
       watchers[o].push_back(Watch{Watch::Override, id, ov.serial});
+      noteWatches(o);
     }
   }
   std::vector<uint32_t>& list = objOverrides[ov.obj];

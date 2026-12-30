@@ -27,138 +27,253 @@ uint64_t exchangeBits(uint64_t* words, uint32_t lo, uint32_t width, uint64_t val
   return diff >> at | diff2 << first;
 }
 
-}  // namespace
+// The way of a value from element to element, as one piece of code for the compiler: a design with delays is little else.
+struct ElementRun {
+  Kernel& k;
+  Netlist& n = k.netlist;
 
-// ---- waking ---------------------------------------------------------------------------------------------
-// Elements [first, first + count) get a turn each, unless they have one: all of them behind what waits now.
-void Kernel::wakeElements(uint32_t first, uint32_t count, bool stale) {
-  uint64_t *const woken = netlist.woken.words.data(), *const read = netlist.stale.words.data();
-  if (count == 1) {
+  // ---- waking ----
+  // Elements [first, first + count) get a turn each, unless they have one: all of them behind what waits now.
+  void wake(uint32_t first, uint32_t count, bool stale) {
+    if (count != 1) return wakeRange(first, count, stale);
     const uint64_t bit = uint64_t(1) << first % 64;
-    if (stale) read[first / 64] |= bit;
-    if (woken[first / 64] & bit) return;
-    woken[first / 64] |= bit;
-    schedule(now, {.kind = Event::Evaluate, .a = first, .b = 1});
-    return;
+    uint64_t& woken = n.woken.words[first / 64];
+    if (stale) n.stale.words[first / 64] |= bit;
+    if (woken & bit) return;
+    woken |= bit;
+    k.schedule(k.now, {.kind = Event::Evaluate, .a = first, .b = 1});
   }
-  uint32_t from = first, length = 0;  // those that get a turn, not in the queue yet
-  auto flush = [&] {
-    if (length) schedule(now, {.kind = Event::Evaluate, .a = from, .b = length});
-    length = 0;
-  };
-  const uint32_t end = first + count;
-  for (uint32_t at = first; at < end;) {
-    const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
-    const uint64_t range = lowBits(stop - at) << at % 64;
-    if (stale) read[w] |= range;
-    uint64_t fresh = range & ~woken[w];
-    woken[w] |= range;
-    while (fresh) {
-      const uint32_t bit = static_cast<uint32_t>(std::countr_zero(fresh));
-      const uint32_t n = static_cast<uint32_t>(std::countr_one(fresh >> bit));
-      if (!length || from + length != w * 64 + bit) flush(), from = w * 64 + bit;
-      length += n;
-      fresh &= ~(lowBits(n) << bit);
+
+  void wakeRange(uint32_t first, uint32_t count, bool stale) {
+    uint32_t from = first, length = 0;  // those that get a turn, not in the queue yet
+    auto flush = [&] {
+      if (length) k.schedule(k.now, {.kind = Event::Evaluate, .a = from, .b = length});
+      length = 0;
+    };
+    const uint32_t end = first + count;
+    for (uint32_t at = first; at < end;) {
+      const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
+      const uint64_t range = lowBits(stop - at) << at % 64;
+      if (stale) n.stale.words[w] |= range;
+      uint64_t fresh = range & ~n.woken.words[w];
+      n.woken.words[w] |= range;
+      while (fresh) {
+        const uint32_t bit = static_cast<uint32_t>(std::countr_zero(fresh));
+        const uint32_t run = static_cast<uint32_t>(std::countr_one(fresh >> bit));
+        if (!length || from + length != w * 64 + bit) flush(), from = w * 64 + bit;
+        length += run;
+        fresh &= ~(lowBits(run) << bit);
+      }
+      at = stop;
     }
-    at = stop;
+    flush();
   }
-  flush();
-}
 
-// Bits of an object have changed: marks the elements that read them.
-void Kernel::markStale(const FanOut& f, const Change& c) {
-  Netlist& n = netlist;
-  auto markRow = [&](uint32_t row) {
-    for (uint32_t i = n.readers.start[row], end = n.readers.start[row + 1]; i < end; ++i)
-      n.stale.set(n.readers.list[i]);
-  };
-  const uint32_t base = f.row + c.elem * f.rowsPerElem;
-  for (uint64_t mask = c.mask; mask;) {
-    const uint32_t row = (c.lo + static_cast<uint32_t>(std::countr_zero(mask))) >> f.shift;
-    markRow(base + row);
-    const uint64_t behind = ((uint64_t(row) + 1) << f.shift) - c.lo;  // the first bit of the next row
-    mask = behind >= 64 ? 0 : mask & ~lowBits(static_cast<uint32_t>(behind));
+  // Marks the elements that read bits which have changed.
+  void markStale(uint32_t obj, const FanOut& f, const Change& c) {
+    auto markRow = [&](uint32_t row) {
+      for (uint32_t i = n.readers.start[row], end = n.readers.start[row + 1]; i < end; ++i)
+        n.stale.set(n.readers.list[i]);
+    };
+    const uint32_t base = f.row + c.elem * f.rowsPerElem;
+    for (uint64_t mask = c.mask; mask;) {
+      const uint32_t row = (c.lo + static_cast<uint32_t>(std::countr_zero(mask))) >> f.shift;
+      markRow(base + row);
+      const uint64_t behind = ((uint64_t(row) + 1) << f.shift) - c.lo;  // the first bit of the next row
+      mask = behind >= 64 ? 0 : mask & ~lowBits(static_cast<uint32_t>(behind));
+    }
+    markRow(f.row + k.objects[obj].count * f.rowsPerElem);  // (those that read much of it)
   }
-}
 
-// Tells what the netlist knows to hang on the object, in the order of its list.
-void Kernel::wakeReaders(uint32_t obj, const Change& c) {
-  const FanOut f = netlist.fans[obj];
-  if (!f.count) return;
-  const bool exact = f.row != kNone32 && c.elem != kNone32 && c.mask;
-  if (exact) {
-    markStale(f, c);
-    const uint32_t anyBit = f.row + objects[obj].count * f.rowsPerElem;
-    for (const uint32_t *r = netlist.readers.begin(anyBit), *end = netlist.readers.end(anyBit); r != end; ++r)
-      netlist.stale.set(*r);
-  }
-  for (uint32_t i = f.first; i < f.first + f.count; ++i) {
-    const Call call = netlist.calls[i];
-    switch (call.kind) {
-      case Call::Wake: wakeElements(call.first, call.count, !exact); break;
-      case Call::Input: udpInputs(gates[call.first]); break;
-      case Call::Timing:
-        if (!settled_) timingEvent(call.first);
-        break;
-      case Call::Path:
-        if (!settled_) pathSourceChanged(call.first);
-        break;
-      case Call::Switch: switchControl(call.first); break;
+  // Tells what the netlist knows to hang on the object, in the order of its list.
+  void wakeReaders(uint32_t obj, const FanOut& f, const Change& c) {
+    if (!f.count) return;
+    if (f.count == 1 && f.only.kind == Call::Wake && f.row == kNone32) return wake(f.only.first, f.only.count, true);
+    const bool exact = f.row != kNone32 && c.elem != kNone32 && c.mask;
+    if (exact) markStale(obj, f, c);
+    for (uint32_t i = f.first; i < f.first + f.count; ++i) {
+      const Call call = n.calls[i];
+      if (call.kind == Call::Wake)
+        wake(call.first, call.count, !exact);
+      else
+        tell(call);
     }
   }
-}
-
-// ---- evaluating -----------------------------------------------------------------------------------------
-// The turn of elements [first, first + count), one after the other: what one of them sets off finds those behind it
-// still waiting, and those before it not.
-void Kernel::evaluate(uint32_t first, uint32_t count) {
-  Netlist& n = netlist;
-  const uint32_t end = first + count;
-  for (uint32_t at = first; at < end;) {
-    const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
-    uint64_t range = lowBits(stop - at) << at % 64;
-    while (const uint64_t due = n.stale.words[w] & range) {
-      const uint32_t bit = static_cast<uint32_t>(std::countr_zero(due));
-      const uint64_t done = range & lowBits(bit + 1);
-      n.woken.words[w] &= ~done;
-      n.stale.words[w] &= ~(uint64_t(1) << bit);
-      range &= ~done;
-      evalElement(w * 64 + bit);
-      if (finished) return;
-    }
-    n.woken.words[w] &= ~range;
-    at = stop;
+  void tell(const Call& call) {
+    if (call.kind == Call::Input) k.udpInputs(k.gates[call.first]);
+    if (call.kind == Call::Switch) k.switchControl(call.first);
+    if (k.settled_) return;
+    if (call.kind == Call::Timing) k.timingEvent(call.first);
+    if (call.kind == Call::Path) k.pathSourceChanged(call.first);
   }
-}
 
-Planes Kernel::narrowValue(const Element& e) {
-  if (hot.lazy) [[unlikely]] {  // the components are ahead of what it reads: by the way that asks them
-    const LogicVec v = e.gate ? LogicVec::fromBit(gateValue(gates[e.id])) : evalNarrow(assigns[e.id].expr);
+  // ---- evaluating ----
+  // The turn of elements [first, first + count), one after the other: what one of them sets off finds those behind it
+  // still waiting, and those before it not.
+  void evaluate(uint32_t first, uint32_t count) {
+    if (count == 1) {
+      const uint64_t bit = uint64_t(1) << first % 64, due = n.stale.words[first / 64] & bit;
+      n.woken.words[first / 64] &= ~bit;
+      n.stale.words[first / 64] ^= due;
+      if (due) evaluate(first);
+      return;
+    }
+    const uint32_t end = first + count;
+    for (uint32_t at = first; at < end;) {
+      const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
+      uint64_t range = lowBits(stop - at) << at % 64;
+      while (const uint64_t due = n.stale.words[w] & range) {
+        const uint32_t bit = static_cast<uint32_t>(std::countr_zero(due));
+        const uint64_t done = range & lowBits(bit + 1);
+        n.woken.words[w] &= ~done;
+        n.stale.words[w] &= ~(uint64_t(1) << bit);
+        range &= ~done;
+        evaluate(w * 64 + bit);
+        if (k.finished) return;
+      }
+      n.woken.words[w] &= ~range;
+      at = stop;
+    }
+  }
+
+  Planes load(const Operand& o, uint64_t mask) const {
+    const LogicVec& cell = k.vals[o.cell];
+    if (!o.wide) return {cell.inlineA() >> o.shift & mask, cell.inlineB() >> o.shift & mask};
+    const uint64_t* const a = cell.a() + o.word;
+    return {a[0] >> o.shift & mask, a[cell.words()] >> o.shift & mask};
+  }
+  Planes direct(const Element& e) const {
+    const uint64_t mask = lowBits(e.width);
+    Planes v = load(e.x, mask);
+    switch (e.op) {
+      case FlatOp::Input: v.a |= v.b; break;
+      case FlatOp::And: v = bitAnd(v, load(e.y, mask)); break;
+      case FlatOp::Or: v = bitOr(v, load(e.y, mask)); break;
+      case FlatOp::Xor: v = bitXor(v, load(e.y, mask)); break;
+      default: break;
+    }
+    if (e.invert) v.a = (~v.a | v.b) & mask;
+    return v;
+  }
+  Planes compiled(const Element& e) const {
+    const ContAssign& a = k.assigns[e.id];
+    k.curScope = a.scope;
+    k.curFrames = nullptr;
+    k.hot.xid = a.expr;
+    uint64_t v[2];
+    e.fn(&k.hot, v);
+    return {v[0], v[1]};
+  }
+  // The components are ahead of what it reads: by the way that asks them.
+  Planes asked(const Element& e) const {
+    const LogicVec v = e.gate ? LogicVec::fromBit(k.gateValue(k.gates[e.id])) : k.evalNarrow(k.assigns[e.id].expr);
     return {v.inlineA(), v.inlineB()};
   }
-  if (e.form == Element::Flat) return evalFlat(e.ops);
-  const ContAssign& a = assigns[e.id];
-  curScope = a.scope;
-  curFrames = nullptr;
-  hot.xid = a.expr;
-  uint64_t v[2];
-  e.fn(&hot, v);
-  return {v[0], v[1]};
-}
 
-void Kernel::evalElement(uint32_t number) {
-  const Element& e = netlist.elements[number];
-  if (e.form == Element::General) return e.gate ? evalGate(e.id) : evalAssign(e.id);
-  const Planes v = narrowValue(e);
-  if (!e.delayed) return driveElement(e, v);
-  Pending& p = netlist.pending[number];
-  if (p.any && p.value == v) return;  // on its way, or there
-  // Which delay (6.1.3): of a vector, to 0 from anything else is a fall, all z a turn-off, the rest a rise.
-  uint32_t to = static_cast<uint32_t>((v.a & 1) | (v.b & 1) << 1);
-  if (e.vector) to = !v.a && v.b == lowBits(e.width) ? 2 : (v.a | v.b) ? 1 : 0;
-  p.value = v;
-  p.any = true;
-  schedule(now + e.delay[to], {.kind = Event::Drive, .a = number, .x = ++p.generation});
+  void evaluate(uint32_t number) {
+    const Element& e = n.elements[number];
+    if (e.form == Element::General) return e.gate ? k.evalGate(e.id) : k.evalAssign(e.id);
+    const Planes v = k.hot.lazy                  ? asked(e)
+                     : e.form == Element::Direct ? direct(e)
+                     : e.form == Element::Flat   ? k.evalFlat(e.ops)
+                                                 : compiled(e);
+    if (!e.delayed) return drive(e, v);
+    Pending& p = n.pending[number];
+    if (p.any && p.value == v) return;  // on its way, or there
+    // Which delay (6.1.3): of a vector, to 0 from anything else is a fall, all z a turn-off, the rest a rise.
+    uint64_t to = (v.a & 1) | (v.b & 1) << 1;
+    if (e.vector) to = !v.a && v.b == lowBits(e.width) ? 2 : (v.a | v.b) ? 1 : 0;
+    p.value = v;
+    p.any = true;
+    k.schedule(k.now + e.delay[to], {.kind = Event::Drive, .a = number, .x = ++p.generation});
+  }
+
+  // ---- driving ----
+  void drive(const Element& e, const Planes& v) {
+    if (e.driver != kNone32) return drive(e.driver, v);
+    if (e.gate) {  // every output the same
+      for (uint32_t d : k.gates[e.id].outDrivers)
+        if (k.drivers[d].obj != kNone32) drive(d, v);
+      return;
+    }
+    // (No two drivers are on one net: NetlistMaker::markTwice.)
+    uint32_t lo = e.width;
+    for (uint32_t d : k.assigns[e.id].drivers) {
+      lo -= k.drivers[d].width;
+      if (k.drivers[d].obj == kNone32) continue;
+      const uint64_t mask = lowBits(k.drivers[d].width);
+      drive(d, Planes{v.a >> lo & mask, v.b >> lo & mask});
+    }
+  }
+
+  // Driver `d`, of at most 64 bits, gives its net a value.
+  void drive(uint32_t d, const Planes& v) {
+    Output& out = n.outputs[d];
+    if (out.mode == Output::Alone) return write(out, v);
+    if (out.mode == Output::Shared) {
+      if (out.value == v) return;
+      out.value = v;
+      return write(out, resolved(out));
+    }
+    Driver& dr = k.drivers[d];
+    const LogicVec whole(dr.width, v.a, v.b);
+    if (whole == dr.value) return;
+    dr.value = whole;
+    k.resolveNet(d);
+  }
+
+  // Several strong drivers of the bits of `out` (4.6.1): equal values stand, different ones are x, z yields.
+  Planes resolved(const Output& out) const {
+    const uint64_t mask = lowBits(out.width);
+    uint64_t one = out.value.a & ~out.value.b, zero = ~out.value.a & ~out.value.b & mask, x = out.value.a & out.value.b;
+    for (uint32_t i = out.firstOther; i < out.firstOther + out.others; ++i) {
+      const Overlap& o = n.overlaps[i];
+      const Output& other = n.outputs[o.driver];
+      const uint64_t a = other.value.a, b = other.value.b;
+      one |= shiftedBy(a & ~b, o.shift);
+      zero |= shiftedBy(~a & ~b & lowBits(other.width), o.shift);
+      x |= shiftedBy(a & b, o.shift);
+    }
+    x = (x | (one & zero)) & mask;
+    return {(one & mask) | x, x | (~(one | zero) & mask)};
+  }
+
+  void write(const Output& out, const Planes& v) {
+    if (k.hot.lazy) [[unlikely]]
+      k.touch(out.net, out.elem);
+    LogicVec& cur = k.vals[out.cell];
+    uint64_t diff;
+    if (cur.isInline()) {
+      const uint64_t a = v.a << out.lo ^ cur.inlineA(), b = v.b << out.lo ^ cur.inlineB();
+      const uint64_t mask = lowBits(out.width) << out.lo;
+      diff = (a | b) & mask;
+      if (!diff) return;
+      cur.inlineA() ^= a & mask;
+      cur.inlineB() ^= b & mask;
+      diff >>= out.lo;
+    } else {
+      diff = exchangeBits(cur.a(), out.lo, out.width, v.a);
+      diff |= exchangeBits(cur.b(), out.lo, out.width, v.b);
+      if (!diff) return;
+    }
+    const Change change{out.elem, out.lo, diff, true};
+    const FanOut& f = n.fans[out.net];
+    if (f.planned || f.waited) return k.changed(out.net, change);
+    k.cycle.fresh = 0;
+    wakeReaders(out.net, f, change);
+  }
+};
+
+}  // namespace
+
+void Kernel::wakeElements(uint32_t first, uint32_t count, bool stale) {
+  ElementRun{*this}.wake(first, count, stale);
+}
+void Kernel::wakeReaders(uint32_t obj, const Change& c) {
+  ElementRun{*this}.wakeReaders(obj, netlist.fans[obj], c);
+}
+void Kernel::evaluate(uint32_t first, uint32_t count) {
+  ElementRun{*this}.evaluate(first, count);
 }
 
 // The delayed value of an element arrives, unless another one has overtaken it.
@@ -166,7 +281,7 @@ void Kernel::driveArrived(const Event& ev) {
   const Element& e = netlist.elements[ev.a];
   if (e.form != Element::General) {
     const Pending& p = netlist.pending[ev.a];
-    if (p.generation == ev.x) driveElement(e, p.value);
+    if (p.generation == ev.x) ElementRun{*this}.drive(e, p.value);
   } else if (e.gate) {  // (an annotation has made it so in the meantime)
     if (gates[e.id].generation == ev.x) driveGate(e.id, gates[e.id].state);
   } else {
@@ -174,52 +289,15 @@ void Kernel::driveArrived(const Event& ev) {
   }
 }
 
-// ---- driving --------------------------------------------------------------------------------------------
-void Kernel::driveElement(const Element& e, const Planes& v) {
-  if (e.driver != kNone32) return drive(e.driver, v);
-  if (e.gate) {  // every output the same
-    for (uint32_t d : gates[e.id].outDrivers)
-      if (drivers[d].obj != kNone32) drive(d, v);
-    return;
-  }
-  // (No two drivers are on one net: NetlistMaker::markTwice.)
-  const std::vector<uint32_t>& list = assigns[e.id].drivers;
-  uint32_t lo = e.width;
-  for (uint32_t d : list) {
-    lo -= drivers[d].width;
-    if (drivers[d].obj == kNone32) continue;
-    const uint64_t mask = lowBits(drivers[d].width);
-    drive(d, Planes{v.a >> lo & mask, v.b >> lo & mask});
-  }
-}
-
-// Driver `d`, of at most 64 bits, gives its net a value.
-void Kernel::drive(uint32_t d, const Planes& v) {
-  Output& out = netlist.outputs[d];
-  switch (out.mode) {
-    case Output::Alone: return writeNet(out, v);
-    case Output::Shared:
-      if (out.value == v) return;
-      out.value = v;
-      return writeNet(out, resolved(out));
-    case Output::General: {
-      const LogicVec whole(drivers[d].width, v.a, v.b);
-      if (whole == drivers[d].value) return;
-      drivers[d].value = whole;
-      return resolveNet(drivers[d].obj, drivers[d].elem);
-    }
-  }
-}
-
-// ... of any width.
+// Driver `d`, of any width, gives its net a value.
 void Kernel::drive(uint32_t d, const LogicVec& v) {
-  Output& out = netlist.outputs[d];
+  const Output& out = netlist.outputs[d];
   if (out.mode == Output::General) {
     if (v == drivers[d].value) return;
     drivers[d].value = v;
-    return resolveNet(drivers[d].obj, drivers[d].elem);
+    return resolveNet(d);
   }
-  if (out.width) return drive(d, Planes{v.inlineA(), v.inlineB()});
+  if (out.width) return ElementRun{*this}.drive(d, Planes{v.inlineA(), v.inlineB()});
   LogicVec& cur = objVal(out.net, out.elem);
   LogicVec next = cur;
   lv::assignPart(next, out.lo, v);
@@ -234,42 +312,6 @@ LogicVec Kernel::driven(uint32_t d) {
   if (!out || out->mode == Output::General) return drivers[d].value;
   if (out->mode == Output::Alone) return lv::select(objVal(out->net, out->elem), out->lo, drivers[d].width);
   return LogicVec(drivers[d].width, out->value.a, out->value.b);
-}
-
-// Several strong drivers of the bits of `out` (4.6.1): equal values stand, different ones are x, z yields.
-Planes Kernel::resolved(const Output& out) const {
-  uint64_t one = out.value.a & ~out.value.b, zero = ~out.value.a & ~out.value.b & lowBits(out.width);
-  uint64_t x = out.value.a & out.value.b;
-  for (uint32_t i = out.firstOther; i < out.firstOther + out.others; ++i) {
-    const Overlap& o = netlist.overlaps[i];
-    const Output& other = netlist.outputs[o.driver];
-    const uint64_t a = other.value.a, b = other.value.b;
-    one |= shiftedBy(a & ~b, o.shift);
-    zero |= shiftedBy(~a & ~b & lowBits(other.width), o.shift);
-    x |= shiftedBy(a & b, o.shift);
-  }
-  const uint64_t mask = lowBits(out.width);
-  x = (x | (one & zero)) & mask;
-  return {(one & mask) | x, x | (~(one | zero) & mask)};
-}
-
-void Kernel::writeNet(const Output& out, const Planes& v) {
-  if (hot.lazy) [[unlikely]]
-    touch(out.net, out.elem);
-  LogicVec& cur = vals[out.cell];
-  uint64_t diff;
-  if (cur.isInline()) {
-    const uint64_t mask = lowBits(out.width);
-    diff = ((cur.inlineA() >> out.lo ^ v.a) | (cur.inlineB() >> out.lo ^ v.b)) & mask;
-    if (!diff) return;
-    cur.inlineA() = (cur.inlineA() & ~(mask << out.lo)) | v.a << out.lo;
-    cur.inlineB() = (cur.inlineB() & ~(mask << out.lo)) | v.b << out.lo;
-  } else {
-    diff = exchangeBits(cur.a(), out.lo, out.width, v.a);
-    diff |= exchangeBits(cur.b(), out.lo, out.width, v.b);
-    if (!diff) return;
-  }
-  changed(out.net, Change{out.elem, out.lo, diff, true});
 }
 
 // ---- forces ---------------------------------------------------------------------------------------------

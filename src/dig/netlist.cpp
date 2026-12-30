@@ -70,7 +70,8 @@ struct NetlistMaker {
       uint32_t& number = (gate ? n.ofGate : n.ofAssign)[id];
       if (number != kNone32 || (!gate && !isElement(id))) return;
       number = static_cast<uint32_t>(n.elements.size());
-      n.elements.push_back({.id = id, .gate = gate});
+      Element& e = n.elements.emplace_back();
+      e.id = id, e.gate = gate;
     };
     for (uint32_t o = 0; o < objects(); ++o)
       eachElementAt(o, [&](uint32_t id, bool gate) {
@@ -188,7 +189,7 @@ struct NetlistMaker {
   void gateForm(Element& e, const Gate& g) {
     if (!constantDelays(e, g.delay, g.delays, g.scope)) return;
     e.ops = k.flat.compileGate(k, e.id);
-    if (e.ops != kNone32) e.form = Element::Flat;
+    if (e.ops != kNone32) flatForm(e);
   }
   void assignForm(Element& e, const ContAssign& a) {
     const uint32_t width = k.lvals[a.lval].width;
@@ -196,16 +197,17 @@ struct NetlistMaker {
     if (a.isPort && std::ranges::any_of(a.drivers, [&](uint32_t d) { return n.outputs[d].mode == Output::General; }))
       return;  // it may hand on strengths
     if (!constantDelays(e, a.delay, a.delays, a.scope)) return;
-    e.width = width;
+    e.width = static_cast<uint8_t>(width);
     e.vector = width > 1;
     e.ops = k.flat.compile(k, a.expr);
     if (e.ops != kNone32) {
-      e.form = Element::Flat;
+      flatForm(e);
     } else if (k.program && a.expr < k.program->numExprs && k.program->exprs[a.expr]) {
       e.form = Element::Compiled;
       e.fn = k.program->exprs[a.expr];
     }
   }
+  void flatForm(Element& e) { e.form = k.flat.direct(e.ops, e) ? Element::Direct : Element::Flat; }
   // 6.1.3, 7.14: a delay by what the value becomes; false: it is not known before.
   bool constantDelays(Element& e, const uint32_t (&delay)[3], uint8_t count, uint32_t scope) {
     if (!count) return true;
@@ -217,8 +219,10 @@ struct NetlistMaker {
     }
     if (count < 2) d[1] = d[0];
     if (count < 3) d[2] = std::min(d[0], d[1]);
+    if (std::max({d[0], d[1], d[2]}) > UINT32_MAX) return false;
     e.delayed = true;
-    e.delay = {d[1], d[0], d[2], std::min({d[0], d[1], d[2]})};
+    const uint64_t by[4] = {d[1], d[0], d[2], std::min({d[0], d[1], d[2]})};
+    for (size_t i = 0; i < 4; ++i) e.delay[i] = static_cast<uint32_t>(by[i]);
     return true;
   }
 
@@ -232,7 +236,16 @@ struct NetlistMaker {
       f.dynamic = staticWatches(o);
       for (uint32_t i = 0; i < f.dynamic; ++i) addCall(f, k.watchers[o][i]);
       f.count = static_cast<uint32_t>(n.calls.size()) - f.first;
+      if (f.count == 1) f.only = n.calls.back();
+      f.waited = k.watchers[o].size() > f.dynamic;
+      f.planned = k.plan.on && wantedByPlan(o);
     }
+  }
+  bool wantedByPlan(uint32_t o) const {
+    const Plan& p = k.plan;
+    return p.objFan.begin(o) != p.objFan.end(o) || (o < p.cellBase.size() && p.cellBase[o] != kNone32) ||
+           (o < p.unnamed.size() && p.unnamed[o]) || p.senses.begin(o) != p.senses.end(o) ||
+           (o < k.cycle.captured.size() && k.cycle.captured[o]);
   }
   void addCall(const FanOut& f, const Watch& w) {
     switch (w.kind) {
@@ -303,9 +316,12 @@ struct NetlistMaker {
     f.row = first, f.rowsPerElem = perElem(), f.shift = static_cast<uint8_t>(shift);
     return o.count * f.rowsPerElem + 1;
   }
+  // False: its value can be another one though none of these bits has changed. That of a MOS switch or of a port goes by
+  // strengths too, and of those a net with a delay says nothing.
   bool elementReads(const Element& e, std::vector<ReadBits>& reads) {
-    if (!e.gate) return readBits(k, k.assigns[e.id].expr, reads);
-    bool pure = true;
+    if (!e.gate)
+      return readBits(k, k.assigns[e.id].expr, reads) && !(e.form == Element::General && k.assigns[e.id].isPort);
+    bool pure = k.gates[e.id].kind < GateKind::Nmos || k.gates[e.id].kind > GateKind::Rcmos;
     for (uint32_t in : k.gates[e.id].inputs) pure = readBits(k, in, reads) && pure;
     return pure;
   }

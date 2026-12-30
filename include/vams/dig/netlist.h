@@ -32,10 +32,19 @@ struct Bits {
   void reset(uint32_t i) { words[i / 64] &= ~(uint64_t(1) << i % 64); }
 };
 
+// Bits of a net or variable, at a constant place and within one word of it.
+struct Operand {
+  uint32_t cell = 0;  // in Kernel::vals
+  uint32_t word = 0;
+  uint8_t shift = 0;
+  bool wide = false;  // the cell has more than 64 bits
+};
+
 // What is evaluated, and after how long its value arrives.
 struct Element {
   enum Form : uint8_t {
     General,   // Kernel::evalAssign or evalGate: strengths, module paths, wide or real values, delays that vary
+    Direct,    // `op` of x and y, as most gates and port connections are; Load: x alone
     Flat,      // `ops`
     Compiled,  // `fn`, of a program
   };
@@ -43,13 +52,16 @@ struct Element {
   uint32_t ops = kNone32;
   uint32_t id = 0;            // the assignment or gate
   uint32_t driver = kNone32;  // the only one it has, else none
-  uint32_t width = 1;         // of the value
+  Operand x, y;
+  uint8_t width = 1;  // of the value
   Form form = General;
-  bool gate = false;
-  bool delayed = false;
-  bool vector = false;  // a delay goes by the vector as a whole (6.1.3)
-  // By what the value becomes: 1 (or a vector), 0, z, x. In ticks.
-  std::array<uint64_t, 4> delay = {};
+  FlatOp::Kind op = FlatOp::Load;
+  bool invert = false;  // Direct: ... of that, inverted
+  bool gate : 1 = false;
+  bool delayed : 1 = false;
+  bool vector : 1 = false;  // a delay goes by the vector as a whole (6.1.3)
+  // By what the value becomes: 0, 1 (or a vector), z, x. In ticks.
+  std::array<uint32_t, 4> delay = {};
 };
 
 // The value on its way, or the last that arrived.
@@ -81,15 +93,6 @@ struct Overlap {  // another driver with bits of an output's range
 };
 
 // Whom a change of one object concerns, in the order in which they began to watch.
-struct FanOut {
-  uint32_t first = 0, count = 0;  // in Netlist::calls
-  uint32_t dynamic = 0;           // the first of Kernel::watchers that is not in `calls`: waiters and their like
-  // Which elements read the changed bits: rows of Netlist::readers, one per 2^shift bits of each element of an array,
-  // then one of those that read much of it, whatever changes. No rows: all of them do.
-  uint32_t row = kNone32;
-  uint32_t rowsPerElem = 0;
-  uint8_t shift = 0;
-};
 struct Call {
   enum Kind : uint8_t {
     Wake,   // elements [first, first + count)
@@ -101,6 +104,18 @@ struct Call {
   uint32_t first = 0;
   uint32_t count : 28 = 0;
   uint32_t kind : 4 = Wake;
+};
+struct FanOut {
+  Call only;                      // if there is one
+  uint32_t first = 0, count = 0;  // in Netlist::calls
+  uint32_t dynamic = 0;           // the first of Kernel::watchers that is not in `calls`: waiters and their like
+  // Which elements read the changed bits: rows of Netlist::readers, one per 2^shift bits of each element of an array,
+  // then one of those that read much of it, whatever changes. No rows: all of them do.
+  uint32_t row = kNone32;
+  uint32_t rowsPerElem = 0;
+  uint8_t shift = 0;
+  bool planned = false;  // the static schedule wants to hear of it
+  bool waited = false;   // something waits that is not in `calls`
 };
 
 struct Netlist {

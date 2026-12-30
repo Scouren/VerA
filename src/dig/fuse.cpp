@@ -171,8 +171,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
     if (uint32_t& i = threadOf[t]; p.tasks[7 * t + 4] != kNone32 && (i == kNone32) != (f.tasks[t].pc == kNone32)) {
       const uint32_t code = processes[p.tasks[7 * t]].first;
       if (i == kNone32)
-        i = spawnThread(code, f.tasks[t].pc, codes[code].ins[f.tasks[t].pc].scope), threads[i].tid = i,
-        ++threads[i].gen;
+        i = spawnThread(code, f.tasks[t].pc), threads[i].tid = i, ++threads[i].gen;
       else
         threads[i].parent = kNone32, endThread(i), i = kNone32;
     }

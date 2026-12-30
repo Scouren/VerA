@@ -694,6 +694,10 @@ struct Kernel : elab::ExprEval {
       return (w.kind == Watch::Waiter && (!waiters[w.id].live || waiters[w.id].serial != w.serial)) ||
              (w.kind == Watch::Override && overrides[w.id].serial != w.serial);
     });
+    noteWatches(obj);
+  }
+  void noteWatches(uint32_t obj) {
+    if (netlist.made) netlist.fans[obj].waited = watchers[obj].size() > netlist.fans[obj].dynamic;
   }
   void watch(uint32_t obj, Watch w) {
     obj = rep(obj);
@@ -707,6 +711,7 @@ struct Kernel : elab::ExprEval {
       if (list.size() > list.capacity() / 2) list.reserve(2 * list.capacity());
     }
     list.push_back(w);
+    noteWatches(obj);
   }
 
   // ---- state ----
@@ -1102,17 +1107,10 @@ struct Kernel : elab::ExprEval {
   Planes evalFlat(uint32_t first);  // flat_expr.cpp
   void wakeElements(uint32_t first, uint32_t count, bool stale);
   void wakeReaders(uint32_t obj, const Change& c);
-  void markStale(const FanOut& f, const Change& c);
   void evaluate(uint32_t first, uint32_t count);
-  Planes narrowValue(const Element& e);
-  void evalElement(uint32_t number);
   void driveArrived(const Event& ev);
-  void driveElement(const Element& e, const Planes& v);
-  void drive(uint32_t driver, const Planes& v);
   void drive(uint32_t driver, const LogicVec& v);
   LogicVec driven(uint32_t driver);
-  Planes resolved(const Output& out) const;
-  void writeNet(const Output& out, const Planes& v);
   void holdNet(uint32_t obj);
   void freeNet(uint32_t obj);
   double& objReal(uint32_t obj, uint32_t elem);
@@ -1155,7 +1153,7 @@ struct Kernel : elab::ExprEval {
   void scheduleWrite(uint64_t time, uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, sim::Region region);
   LogicVec writtenValue(const Event& ev) const;
   void nbaWrite(const Event& ev);
-  uint32_t spawnThread(uint32_t code, uint32_t pc, uint32_t scope);
+  uint32_t spawnThread(uint32_t code, uint32_t pc);
   void runThread(uint32_t t);
   int runCode(Thread& th);  // the thread's compiled body (or step) until it stops (0) or the budget is spent (2)
   bool step(Thread& th, uint32_t tid);
@@ -1191,6 +1189,17 @@ struct Kernel : elab::ExprEval {
   void evalGate(uint32_t id);
   void driveGate(uint32_t id, Bit v);
   void resolveNet(uint32_t obj, uint32_t elem);
+  void resolveNet(uint32_t driver);
+  void resolveNets(const std::vector<uint32_t>& changedDrivers);
+  void resolveBits(uint32_t obj, uint32_t elem, uint32_t lo, uint32_t width);
+  bool bitByBit(uint32_t obj, uint32_t elem) const;
+  // Per object whose drivers have strengths: the drivers of each bit of each element (made when first needed).
+  struct BitDriver {
+    uint32_t driver = 0, bit = 0;
+  };
+  std::vector<uint32_t> bitDriversOf_;  // index in bitDrivers_ + 1, 0: none made
+  std::vector<Rows<BitDriver>> bitDrivers_;
+  const Rows<BitDriver>& bitDrivers(uint32_t obj);
   void runTimeError(uint32_t node, const std::string& what);
   LogicVec eventIndex(uint32_t expr);  // the element indices of @(arr[i]) of a named event array
   void runTimeWarning(uint32_t node, const std::string& what);

@@ -12,18 +12,10 @@ uint64_t lowBits(uint32_t width) {
   return width >= 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1;
 }
 
-// A value that no change of anything can change.
-bool isConstant(const Kernel& k, uint32_t expr) {
-  const Expr& e = k.exprs[expr];
-  switch (e.op) {
-    case EOp::Const: return true;
-    case EOp::Resize:
-    case EOp::Neg: return isConstant(k, e.a);
-    case EOp::Add:
-    case EOp::Sub:
-    case EOp::Mul: return isConstant(k, e.a) && isConstant(k, e.b);
-    default: return false;
-  }
+bool isConstant(Kernel& k, uint32_t expr) {
+  if (k.exprs[expr].op == EOp::Const) return true;
+  std::vector<ReadBits> reads;
+  return readBits(k, expr, reads) && reads.empty();
 }
 
 // Whether `expr` is [lo, lo + width) of one element of a net or variable: which?
@@ -304,6 +296,30 @@ uint32_t FlatCode::compileGate(Kernel& k, uint32_t gate) {
   return c.finish(first, done);
 }
 
+bool FlatCode::direct(uint32_t first, Element& e) const {
+  auto operand = [&](const FlatOp& op, Operand& to) {
+    if (op.kind == FlatOp::Load) {
+      to = {op.arg, 0, op.shift, false};
+      return op.mask == lowBits(e.width);
+    }
+    if (op.kind != FlatOp::LoadWide || op.mask % 64 + op.shift > 64) return false;
+    to = {op.arg, static_cast<uint32_t>(op.mask / 64), static_cast<uint8_t>(op.mask % 64), true};
+    return op.shift == e.width;
+  };
+  const FlatOp* op = ops.data() + first;
+  if (!operand(*op++, e.x)) return false;
+  e.op = FlatOp::Load;
+  if (op->kind == FlatOp::Input) {
+    e.op = (op++)->kind;
+  } else if (op->kind == FlatOp::Load || op->kind == FlatOp::LoadWide) {
+    if (!operand(*op++, e.y)) return false;
+    if (op->kind != FlatOp::And && op->kind != FlatOp::Or && op->kind != FlatOp::Xor) return false;
+    e.op = (op++)->kind;
+  }
+  e.invert = op->kind == FlatOp::Not || op->kind == FlatOp::Invert;
+  return op[e.invert].kind == FlatOp::End;
+}
+
 // ---- running ------------------------------------------------------------------------------------------
 namespace {
 
@@ -394,21 +410,9 @@ Planes Kernel::evalFlat(uint32_t first) {
       }
       case FlatOp::RedOr: x = bitOf(truth(x)); break;
       case FlatOp::RedXor: x = x.b ? unknown(1) : Planes{static_cast<uint64_t>(std::popcount(x.a) & 1), 0}; break;
-      case FlatOp::And: {
-        const uint64_t some = (x.a | x.b) & (y.a | y.b);  // neither is a 0
-        x = {some, some & ~(ones(x) & ones(y))};
-        break;
-      }
-      case FlatOp::Or: {
-        const uint64_t some = x.a | x.b | y.a | y.b;
-        x = {some, some & ~(ones(x) | ones(y))};
-        break;
-      }
-      case FlatOp::Xor: {
-        const uint64_t b = x.b | y.b;
-        x = {(x.a ^ y.a) | b, b};
-        break;
-      }
+      case FlatOp::And: x = bitAnd(x, y); break;
+      case FlatOp::Or: x = bitOr(x, y); break;
+      case FlatOp::Xor: x = bitXor(x, y); break;
       case FlatOp::Join: x = {x.a << op->shift | y.a, x.b << op->shift | y.b}; break;
       case FlatOp::LogAnd: x = bitOf(lv::logAnd(truth(x), truth(y))); break;
       case FlatOp::LogOr: x = bitOf(lv::logOr(truth(x), truth(y))); break;

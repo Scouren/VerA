@@ -28,6 +28,7 @@ class EventQueue {
  public:
   // (A time that has passed counts as now.)
   void schedule(uint64_t time, const Event& ev, sim::Region r = sim::Region::Active) {
+    if (time <= now_ && running_ != kNone) return slots_[running_].region[static_cast<size_t>(r)].items.push_back(ev);
     slots_[slotFor(std::max(time, now_))].region[static_cast<size_t>(r)].items.push_back(ev);
   }
   uint64_t now() const { return now_; }

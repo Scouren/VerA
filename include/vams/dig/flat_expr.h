@@ -18,6 +18,19 @@ struct Planes {  // as LogicVec's: 0 is 00, 1 is 10, z is 01, x is 11 (a, b)
   bool operator==(const Planes&) const = default;
 };
 
+inline Planes bitAnd(const Planes& x, const Planes& y) {
+  const uint64_t some = (x.a | x.b) & (y.a | y.b);  // neither is a 0
+  return {some, some & ~(x.a & ~x.b & y.a & ~y.b)};
+}
+inline Planes bitOr(const Planes& x, const Planes& y) {
+  const uint64_t some = x.a | x.b | y.a | y.b;
+  return {some, some & ~((x.a & ~x.b) | (y.a & ~y.b))};
+}
+inline Planes bitXor(const Planes& x, const Planes& y) {
+  const uint64_t b = x.b | y.b;
+  return {(x.a ^ y.a) | b, b};
+}
+
 struct FlatOp {
   enum Kind : uint8_t {
     End,       // the value is that of the bottom of the stack
@@ -72,6 +85,8 @@ struct FlatCode {
   // The operations for an expression, or for a gate over its inputs; kNone32: it takes the tree.
   uint32_t compile(Kernel& k, uint32_t expr);
   uint32_t compileGate(Kernel& k, uint32_t gate);
+  // Whether the operations from `first` on are one, of one or two loads, inverted perhaps: then as an element has them.
+  bool direct(uint32_t first, struct Element& e) const;
 };
 
 // The bits of a net or variable that an expression reads: those of one element, or `whole`.

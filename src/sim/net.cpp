@@ -15,6 +15,9 @@ SRange rangeOf(Bit v, uint8_t s0, uint8_t s1) {
 }
 
 SRange combine(SRange a, SRange b, NetKind type) {
+  constexpr SRange kNothing{0, 0};
+  if (b == kNothing) return a;
+  if (a == kNothing) return b;
   int lo = 8, hi = -8;
   auto add = [&](int p) {
     lo = std::min(lo, p);

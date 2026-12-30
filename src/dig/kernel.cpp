@@ -114,7 +114,7 @@ void Kernel::nbaWrite(const Event& ev) {
 }
 
 // ---- threads ----------------------------------------------------------------------------------------
-uint32_t Kernel::spawnThread(uint32_t code, uint32_t pc, uint32_t scope) {
+uint32_t Kernel::spawnThread(uint32_t code, uint32_t pc) {
   uint32_t id;
   if (!freeThreads.empty()) {
     id = freeThreads.back();
@@ -512,7 +512,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
         scheduleNba(parts, bits, real, now);
         return true;
       }
-      uint32_t helper = spawnThread(th.code, th.pc, in.scope);
+      uint32_t helper = spawnThread(th.code, th.pc);
       Thread& h = threads[helper];
       h.detached = true;
       h.frames = th.frames;
@@ -709,7 +709,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       std::vector<ScopeEntry> inherited = th.scopes;
       for (ScopeEntry& s : inherited) s.inherited = true;
       for (uint32_t i = 0; i < n; ++i) {
-        uint32_t child = spawnThread(th.code, extra[in.a + 1 + i], in.scope);
+        uint32_t child = spawnThread(th.code, extra[in.a + 1 + i]);
         Thread& c = threads[child];
         c.parent = tid;
         c.frames = threads[tid].frames;
@@ -1078,6 +1078,83 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
   changed(obj);
 }
 
+// Driver `d` has a new value or strength: its bits of the net are resolved again.
+void Kernel::resolveNet(uint32_t d) {
+  const Driver& dr = drivers[d];
+  const uint32_t obj = rep(dr.obj);
+  if (dr.width > 64 || dr.lo < 0 || dr.lo + dr.width > objects[obj].width || !bitByBit(obj, dr.elem))
+    return resolveNet(obj, dr.elem);
+  resolveBits(obj, dr.elem, static_cast<uint32_t>(dr.lo), dr.width);
+}
+
+// Whether each bit of a net goes by its own drivers alone, and all bits have been resolved with their strengths.
+bool Kernel::bitByBit(uint32_t obj, uint32_t elem) const {
+  const Object& o = objects[obj];
+  return o.kind == ObjKind::Net && o.net != NetType::Trireg && !elaborating && objOverrides.empty() &&
+         !(obj < objSwitches.size() && !objSwitches[obj].empty()) && !netDelays.contains(obj) &&
+         netStrength.contains((uint64_t(obj) << 32) | elem);
+}
+
+const Rows<Kernel::BitDriver>& Kernel::bitDrivers(uint32_t obj) {
+  if (bitDriversOf_.size() < objects.size()) bitDriversOf_.resize(objects.size(), 0);
+  if (const uint32_t made = bitDriversOf_[obj]) return bitDrivers_[made - 1];
+  const Object& o = objects[obj];
+  Rows<BitDriver> rows;
+  rows.start.assign(size_t(o.count) * o.width + 1, 0);
+  auto each = [&](auto&& fn) {  // fn(row, driver, its bit)
+    for (uint32_t d : objDrivers[obj]) {
+      const Driver& dr = drivers[d];
+      for (uint32_t i = 0; i < dr.width && dr.elem < o.count; ++i)
+        if (const int64_t at = int64_t(dr.lo) + i; at >= 0 && at < int64_t(o.width))
+          fn(size_t(dr.elem) * o.width + static_cast<size_t>(at), d, i);
+    }
+  };
+  each([&](size_t row, uint32_t, uint32_t) { ++rows.start[row + 1]; });
+  for (size_t i = 1; i < rows.start.size(); ++i) rows.start[i] += rows.start[i - 1];
+  rows.list.resize(rows.start.back());
+  std::vector<uint32_t> at(rows.start.begin(), rows.start.end() - 1);
+  each([&](size_t row, uint32_t d, uint32_t bit) { rows.list[at[row]++] = {d, bit}; });
+  bitDrivers_.push_back(std::move(rows));
+  bitDriversOf_[obj] = static_cast<uint32_t>(bitDrivers_.size());
+  return bitDrivers_.back();
+}
+
+// What resolveNet does, for at most 64 bits of a net with strengths (bitByBit).
+void Kernel::resolveBits(uint32_t obj, uint32_t elem, uint32_t lo, uint32_t width) {
+  const Object& o = objects[obj];
+  const Rows<BitDriver>& of = bitDrivers(obj);
+  const sim::NetKind kind = netKind(o.net);
+  std::vector<uint8_t>& strength = netStrength.find((uint64_t(obj) << 32) | elem)->second;
+  LogicVec& cur = objVal(obj, elem);
+  uint64_t diff = 0;
+  bool strengthOnly = false;
+  std::array<sim::SRange, 64> some;
+  std::vector<sim::SRange> many;  // (more drivers than that on one bit)
+  for (uint32_t i = 0; i < width; ++i) {
+    const uint32_t row = elem * o.width + lo + i, n = of.start[row + 1] - of.start[row];
+    if (n > some.size()) many.resize(n);
+    sim::SRange* const ranges = n > some.size() ? many.data() : some.data();
+    for (uint32_t k = 0; k < n; ++k) {
+      const auto [d, bit] = of.list[of.start[row] + k];
+      const Driver& dr = drivers[d];
+      ranges[k] =
+          dr.strength.empty() ? sim::rangeOf(dr.value.bit(bit), dr.str0, dr.str1) : sim::unpackRange(dr.strength[bit]);
+    }
+    const sim::SRange r = sim::resolveBit({ranges, n}, kind, Bit::X, 0);
+    const uint8_t packed = sim::packRange(r);
+    strengthOnly = strengthOnly || strength[lo + i] != packed;
+    strength[lo + i] = packed;
+    const Bit value = sim::valueOf(r);
+    if (value == cur.bit(lo + i)) continue;
+    cur.setBit(lo + i, value);
+    diff |= uint64_t(1) << i;
+  }
+  if (diff)
+    changed(obj, {elem, lo, diff, true});
+  else if (strengthOnly)
+    strengthChanged(obj);
+}
+
 // 6.1.3, 7.14: which of the rise, fall and turn-off delays a change takes.
 uint64_t Kernel::pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                            const LogicVec* fromV, const LogicVec* toV) {
@@ -1141,8 +1218,7 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
     return driveUnit(a, v);
   }
   int64_t pos = lvals[a.lval].width;
-  // Collect the nets first: resolving one can re-enter through notifications.
-  std::vector<std::pair<uint32_t, uint32_t>> touched;
+  std::vector<uint32_t> touched;  // the drivers first: resolving a net can re-enter through notifications
   for (uint32_t d : a.drivers) {
     Driver& dr = drivers[d];
     pos -= dr.width;
@@ -1156,9 +1232,9 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
     const bool strengths = a.isPort && passStrength(a.expr, v, pos, dr);
     if (slice == dr.value && !strengths) continue;
     dr.value = std::move(slice);
-    touched.emplace_back(dr.obj, dr.elem);
+    touched.push_back(d);
   }
-  for (auto& [obj, elem] : touched) resolveNet(obj, elem);
+  resolveNets(touched);
 }
 
 // A sequential UDP sees its input changes in the order they happen, each from the state the last
@@ -1374,7 +1450,7 @@ void Kernel::evalGate(uint32_t id) {
 
 void Kernel::driveGate(uint32_t id, Bit v) {
   const Gate& g = gates[id];
-  std::vector<std::pair<uint32_t, uint32_t>> touched;
+  std::vector<uint32_t> touched;
   for (uint32_t d : g.outDrivers) {
     Driver& dr = drivers[d];
     if (dr.obj == kNone32) continue;
@@ -1393,9 +1469,23 @@ void Kernel::driveGate(uint32_t id, Bit v) {
     }
     if (nv == dr.value && !strengthChanged) continue;
     dr.value = std::move(nv);
-    touched.emplace_back(dr.obj, dr.elem);
+    touched.push_back(d);
   }
-  for (auto& [obj, elem] : touched) resolveNet(obj, elem);
+  resolveNets(touched);
+}
+
+// Several drivers of one assignment or gate have changed. Two on the same net are one change of it.
+void Kernel::resolveNets(const std::vector<uint32_t>& changedDrivers) {
+  for (uint32_t d : changedDrivers) {
+    const uint32_t obj = rep(drivers[d].obj);
+    const auto same = [&](uint32_t other) {
+      return other != d && rep(drivers[other].obj) == obj;
+    };
+    if (std::ranges::any_of(changedDrivers, same))
+      resolveNet(obj, drivers[d].elem);
+    else
+      resolveNet(d);
+  }
 }
 
 // ---- the main loop ------------------------------------------------------------------------------------
@@ -1647,12 +1737,11 @@ void Kernel::start() {
   } settle{*this};
   if (settleFirst) sched.run(settle, 0);
   for (uint32_t i = 0; i < processes.size() && i < plan.made; ++i) {
-    auto [code, scope] = processes[i];
     if (plan.on && plan.mode[i] != Plan::Mode::Thread) {
       schedule(0, {.kind = Event::Arm, .a = i});
       continue;
     }
-    uint32_t t = spawnThread(code, 0, scope);
+    const uint32_t t = spawnThread(processes[i].first, 0);
     ++threads[t].gen;
     schedule(0, Event::resume(t, threads[t].gen));
   }

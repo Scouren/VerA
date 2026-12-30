@@ -372,7 +372,9 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
         }
         break;
       case Watch::Monitor: monitorTouched(w.id, w.serial); break;
-      case Watch::Timing: timingEvent(w.id); break;
+      case Watch::Timing:
+        if (!settled_) timingEvent(w.id);
+        break;
       case Watch::Switch: switchControl(w.id); break;
       case Watch::Override:
         if (overrides[w.id].serial != w.serial)
@@ -380,7 +382,9 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
         else if (!std::exchange(overrides[w.id].pending, true))
           scheduleOverride(w.id, w.serial);
         break;
-      case Watch::PathSource: pathSourceChanged(w.id); break;
+      case Watch::PathSource:
+        if (!settled_) pathSourceChanged(w.id);
+        break;
       case Watch::Pla:
         if (!plas[w.id].pending) {
           plas[w.id].pending = true;
@@ -863,6 +867,7 @@ void Kernel::runThread(uint32_t tid) {
   }
   const bool fused = program && program->fusion;
   for (;;) {
+    if (plan.delays.on && !settled_) enterSettled();
     if (fused && cycle.hide) {
       tid = fuse(tid);  // as far as that goes: it may be another thread that goes on, or none
       if (tid == kNone32) break;
@@ -1211,8 +1216,8 @@ void Kernel::evalAssign(uint32_t id) {
   if (!compiledVec(a.expr, v)) v = evalVec(a.expr);  // the program's function for it, if it has one
   uint32_t width = lvals[a.lval].width;
   if (v.width() != width) v = lv::resize(v, width, false);
-  if (a.pathOut != kNone32 && !a.pathInside && a.delays == 0 && !portPaths.empty() && portPaths.count(a.pathOut)) {
-    evalPath(id, v);  // a module path delays what leaves through its output port (14)
+  if (pathDelayed(a)) {
+    evalPath(id, v);
     return;
   }
   if (a.delays == 0 && !a.sdfDelay) {
@@ -1239,6 +1244,10 @@ void Kernel::evalAssign(uint32_t id) {
 
 void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
   ContAssign& a = assigns[id];
+  if (plan.delays.on && plan.swept[id]) {
+    movedAt_ = now;
+    return driveUnit(a, v);
+  }
   int64_t pos = lvals[a.lval].width;
   if (a.drivers.size() == 1) {  // one driver: no list of nets to collect
     Driver& dr = drivers[a.drivers[0]];
@@ -1513,7 +1522,9 @@ void Kernel::execute(Event& ev) {
   // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
   // So does a group whose clock comes from that logic (step_order.h).
   // (Not one that begins: `reg a = 0, b = 1; wire c = f(a);` with a function that reads `b` has both.)
-  if (reader && planRun.sweepQueued && !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0))
+  // Nor before the clocked processes of cells have begun to wait: `reg rn = 0;` resets them at time 0 over their ports.
+  if (reader && planRun.sweepQueued && !(plan.delays.on && planRun.unarmed) &&
+      !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0))
     sweepEvent();
   if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit &&
       (ev.kind != Event::RunGroup || cycle.apart[ev.a]))

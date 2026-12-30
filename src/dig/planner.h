@@ -9,6 +9,7 @@
 //   4. the modes                 plan_modes.cpp     group, sweep, exact, thread: until nothing changes any more
 //                                plan.cpp           who may share a variable with whom
 //   5. the order                 plan_order.cpp     units of the sweep, groups, who marks and who wakes whom
+//   6. delays of the design      plan_delays.cpp    whether the kernels can do without them; if not: 4 and 5 again
 #pragma once
 #include <algorithm>
 #include <bit>
@@ -260,6 +261,14 @@ struct Planner {
   void simplify();
   bool known1(uint32_t id, uint64_t& v) const;  // the value of a constant without x or z that fits
 
+  // ---- delays: `assign #1`, module paths (plan_delays.cpp) ----
+  bool delays = false;  // assignments with a delay are units of the sweep, too
+  bool hasDelay(const ContAssign& a) const;
+  bool delayFits(const ContAssign& a) const;
+  bool someDelay() const;
+  struct Arrivals;
+  const char* takeDelays();  // Plan::delays; or why not
+
   // ---- which way everything runs (plan_modes.cpp) ----
   void chooseModes();
   bool drivenOnce(uint32_t o) const;
@@ -271,6 +280,7 @@ struct Planner {
   // What runs beside the plan: threads, tasks and functions.
   std::vector<uint8_t> isProcCode;    // per code: a process's (else a task's or a function's)
   std::vector<uint8_t> threadWrites;  // per object
+  std::vector<uint8_t> writtenLater;  // ... not only before the thread has waited for the first time
   void targets(uint32_t lval, std::vector<uint32_t>& out) const;
   std::vector<uint32_t> written(const Code& c, size_t first = 0) const;
   bool comesBack(const Code& c) const;
@@ -325,6 +335,7 @@ struct Planner {
   // open; it is that of the processes that are run one by one).
   void join();
 
+  void schedule();
   void build();
 
   // An `always` whose event control names only what nothing writes after time 0 has settled: the inputs of a module

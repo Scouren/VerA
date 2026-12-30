@@ -111,6 +111,7 @@ struct KernelStep {
 
 // The event of the logic.
 void Kernel::sweepEvent(std::vector<uint32_t>* woken) {
+  if (settled_) leaveAll();
   if (plan.late && !finished &&
       !(cycle.hide && woken)) {  // logic that writes with `<=`: the groups that were woken go first
     bool some = planRun.starting != 0;
@@ -142,6 +143,7 @@ void Kernel::sweepEvent(std::vector<uint32_t>* woken) {
 
 // Group g has been woken.
 void Kernel::groupEvent(uint32_t g, std::vector<uint32_t>* woken) {
+  if (settled_) leaveAll();
   KernelStep step{*this, woken};
   groupRuns(step, g);
 }
@@ -162,7 +164,7 @@ void Kernel::cycleEvent() {
 // A group ran. The components that take their processes in it compute their cycle in the Nba
 // region; the processes of the others (Component::in false) run on vals now.
 void Kernel::cycleGroup(uint32_t group, bool direct) {
-  if (cycle.comps.empty()) return;
+  if (cycle.comps.empty() || plan.delays.on) return;  // (settledStep)
   bool any = false;
   if (cycle.waits) {  // a cycle still waits for its delay, and this one would see its registers as they are, or go
                       // together with it

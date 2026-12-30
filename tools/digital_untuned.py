@@ -21,6 +21,8 @@ crypto and mix. Each is written as such a circuit is usually written, with the c
     xr:N         most state is x for ever
     chk:N[:P]    fifos with checks as they are written in RTL: $display and $finish under conditions that do not come true, a message every
                  P cycles (0: never), a module that nobody uses, a tied-off input
+    cells:N      a mapped netlist of N bits, an instance a line: a carry chain, a multiplexer, flip-flops, an LFSR out of library
+                 cells with module paths and timing checks
 
 All are free of races.
 """
@@ -437,7 +439,27 @@ module fifo #(parameter ME=0) (input clk, input rst, input [63:0] s, input tie, 
 endmodule
 """ + HEAD + rnd64() + f"  wire [31:0] a [0:{n-1}]; genvar i; generate for (i = 0; i < {n}; i = i + 1) begin : u fifo #(i) x(clk, rst, s, 1'b0, a[i]); end endgenerate\n  assign q = a[sel % {n}];\nendmodule\n", n
 
-KINDS = dict(ooo=ooo, noc=noc, fir=fir, mem=mem, xbar=xbar, tri=tri, latch=latch, idle=idle, busy=busy, chain=chain, wide=wide, rom=rom, wallace=wallace, func=func, xr=xr, chk=chk)
+CELLS = """`timescale 1ns/1ps
+module inv(input A, output Y); not (Y, A); specify (A => Y) = (0.02, 0.03); endspecify endmodule
+module xo2(input A, input B, output Y); xor (Y, A, B); specify (A => Y) = (0.07, 0.06); (B => Y) = (0.07, 0.06); endspecify endmodule
+module mx2(input A, input B, input S, output Y); assign Y = S ? B : A; specify (A => Y) = 0.06; (B => Y) = 0.06; (S => Y) = 0.08; endspecify endmodule
+module fa(input A, input B, input C, output S, output O); xor (S, A, B, C); assign O = A & B | A & C | B & C;
+  specify (A, B, C *> S) = (0.11, 0.12); (A, B *> O) = (0.10, 0.10); (C => O) = (0.07, 0.07); endspecify endmodule
+module dff(input D, input CK, input RN, output Q); reg q; buf (Q, q); always @(posedge CK or negedge RN) if (!RN) q <= 1'b0; else q <= D;
+  specify (CK => Q) = (0.12, 0.13); (RN => Q) = (0.1, 0.1); $setup(D, posedge CK, 0.05); $hold(posedge CK, D, 0.02); endspecify endmodule
+"""
+
+def cells(n):
+    r = random.Random(7)
+    text = [f"  wire rn; inv u0(rst, rn); wire [{n-1}:0] a, l, x, s, d; wire [{n}:0] c; assign c[0] = l[7];"]
+    for i in range(n):
+        far = lambda: r.randrange(n)
+        text.append(f"  xo2 x{i}(a[{far()}], l[{i}], x[{i}]); fa f{i}(a[{i}], l[{far()}], c[{i}], s[{i}], c[{i+1}]);\n"
+                    f"  mx2 m{i}(s[{i}], x[{i}], l[{n//2}], d[{i}]); dff a{i}(d[{i}], clk, rn, a[{i}]);\n"
+                    + (f"  dff l{i}(l[{i-1}], clk, rn, l[{i}]);" if i else f"  wire t, z; xo2 t0(l[{n-1}], l[{n//2}], t); inv t1(t, z); dff l0(z, clk, rn, l[0]);"))
+    return CELLS + HEAD + "\n".join(text) + "\n  assign q = a ^ {l, sel[0]};\nendmodule\n", n
+
+KINDS = dict(cells=cells, ooo=ooo, noc=noc, fir=fir, mem=mem, xbar=xbar, tri=tri, latch=latch, idle=idle, busy=busy, chain=chain, wide=wide, rom=rom, wallace=wallace, func=func, xr=xr, chk=chk)
 
 
 def source(part, rtl):

@@ -85,55 +85,72 @@ uint32_t Flow::unitCost(uint32_t u) const {
   return un.proc ? cost(d.codeOf(un.id)) : cost(k.assigns[un.id].expr);
 }
 
-Flow::Load Flow::loadOf(const Part& p) {
-  Load l;
-  std::vector<uint64_t> first(k.seen->words), all(k.seen->words), edges(k.seen->words);
-  std::set<uint32_t> units, objs[2];
+Flow::Below Flow::below(const std::vector<std::set<uint32_t>>& objs) {
+  Below is{{}, std::vector<uint64_t>(k.seen->words), std::vector<uint64_t>(k.seen->words)};
   std::vector<uint32_t> todo;
-  double often = 0;
-  auto from = [&](uint32_t expr, uint32_t which) {
-    eachRead(k, expr, [&](uint32_t o, uint32_t) { objs[which].insert(k.rep(o)); }, [](const Expr&) {});
-  };
-  for (uint32_t pi : p.procs) {
-    const Code& code = d.codeOf(pi);
-    const Weight w =
-        weigh(code, [&](const Instr& in, double share) { from(in.op == SOp::Case ? in.a : in.b, share < 0.97); });
-    l.cost += w.cost, l.missed += w.missed, often = std::max(often, w.often);
-  }
-  std::set<uint32_t> done;
   for (uint32_t which = 0; which < 2; ++which)
     for (uint32_t o : objs[which]) {
-      k.seen->add(all, o);
-      if (!which) k.seen->add(first, o);
+      k.seen->add(is.all, o);
+      if (!which) k.seen->add(is.first, o);
       todo.push_back(o);
     }
-  while (!todo.empty()) {  // the logic below
+  std::set<uint32_t> done, units;
+  while (!todo.empty()) {
     const uint32_t o = todo.back();
     todo.pop_back();
     if (!done.insert(o).second || d.cls[o] != Class::Net) continue;
     for (uint32_t u : d.drivers[o]) {
-      if (units.insert(u).second) {
-        const Plan::Unit& un = k.plan.units[u];
-        if (un.proc) {
-          const Weight w = weigh(d.codeOf(un.id), [](const Instr&, double) {});
-          l.cost += w.cost, l.missed += w.missed;
-        } else {
-          l.cost += unitCost(u);
-        }
-      }
+      units.insert(u);
       d.eachInput(u, [&](uint32_t r) { todo.push_back(k.rep(r)); });
     }
   }
-  for (uint32_t o = 0; o < k.objects.size(); ++o)
-    for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-      if (s->target == p.group) {
-        const std::vector<uint64_t> e = k.seen->edges(o, s->edge);
-        for (uint32_t i = 0; i < edges.size(); ++i) edges[i] |= e[i];
-      }
-  const auto [n, with] = k.seen->share(edges, all);
-  const auto [n1, with1] = k.seen->share(edges, first);
-  if (n >= 8) l.share = std::min(double(with) / n, double(with1) / n + often);
-  return l;
+  is.units.assign(units.begin(), units.end());
+  return is;
+}
+
+std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps) {
+  std::vector<Load> loads(ps.size());
+  std::vector<Below> belows;
+  std::vector<double> often(ps.size(), 0);
+  std::vector<uint32_t> readers(k.plan.units.size(), 0);
+  for (size_t i = 0; i < ps.size(); ++i) {
+    std::vector<std::set<uint32_t>> objs(2);
+    auto from = [&](uint32_t expr, uint32_t which) {
+      eachRead(k, expr, [&](uint32_t o, uint32_t) { objs[which].insert(k.rep(o)); }, [](const Expr&) {});
+    };
+    for (uint32_t pi : ps[i]->procs) {
+      const Weight w = weigh(
+          d.codeOf(pi), [&](const Instr& in, double share) { from(in.op == SOp::Case ? in.a : in.b, share < 0.97); });
+      loads[i].cost += w.cost, loads[i].missed += w.missed, often[i] = std::max(often[i], w.often);
+    }
+    belows.push_back(below(objs));
+    for (uint32_t u : belows.back().units) ++readers[u];
+  }
+  std::vector<Weight> logic(readers.size());  // each reader's part of a unit
+  for (uint32_t u = 0; u < readers.size(); ++u) {
+    if (!readers[u]) continue;
+    const Plan::Unit& un = k.plan.units[u];
+    if (un.proc)
+      logic[u] = weigh(d.codeOf(un.id), [](const Instr&, double) {});
+    else
+      logic[u].cost = unitCost(u);
+    logic[u].cost /= readers[u], logic[u].missed /= readers[u];
+  }
+  for (size_t i = 0; i < ps.size(); ++i) {
+    Load& l = loads[i];
+    for (uint32_t u : belows[i].units) l.cost += logic[u].cost, l.missed += logic[u].missed;
+    std::vector<uint64_t> edges(k.seen->words);
+    for (uint32_t o = 0; o < k.objects.size(); ++o)
+      for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
+        if (s->target == ps[i]->group) {
+          const std::vector<uint64_t> e = k.seen->edges(o, s->edge);
+          for (uint32_t w = 0; w < edges.size(); ++w) edges[w] |= e[w];
+        }
+    const auto [n, with] = k.seen->share(edges, belows[i].all);
+    const auto [n1, with1] = k.seen->share(edges, belows[i].first);
+    if (n >= 8) l.share = std::min(double(with) / n, double(with1) / n + often[i]);
+  }
+  return loads;
 }
 
 void Flow::eachBits(uint32_t id, const std::function<void(uint32_t, uint32_t, uint32_t)>& fn) const {
@@ -193,11 +210,11 @@ void Flow::findClocks() {
 
 void Flow::joinBusy(std::vector<Part>& ps, bool must) {
   std::map<uint32_t, uint32_t> into;  // group -> its busy part
-  std::vector<Load> loads;
+  std::vector<const Part*> each;
+  for (const Part& p : ps) each.push_back(&p);
+  const std::vector<Load> loads = loadsOf(each);
   double saved = 0;
-  for (const Part& p : ps) {
-    loads.push_back(loadOf(p));
-    const Load& l = loads.back();
+  for (const Load& l : loads) {
     saved += std::max(0.0, l.cost - l.share * (l.cost + kPart) - 2 - std::min(l.share, 1 - l.share) * kMissed);
   }
   const bool one = !must && saved < kSplit;
@@ -234,15 +251,15 @@ std::pair<double, double> Flow::costs() {
   whole.group = c.procs[0].second;
   for (auto& [pi, g] : c.procs) text += cost(d.codeOf(pi)), needProcess(pi), whole.procs.push_back(pi);
   for (uint32_t u : inputsFirst) text += unitCost(u);
-  const Load one = loadOf(whole);
+  const Load one = loadsOf({&whole})[0];
   double best = one.cost + kMissed * one.missed, apart = 0;
   cut();
   if (split) {
+    std::vector<const Part*> each;
     for (const Part& p : parts)
-      if (!p.procs.empty()) {
-        const Load l = loadOf(p);
-        apart += 2 + l.share * (l.cost + kPart + kMissed * l.missed) + std::min(l.share, 1 - l.share) * kMissed;
-      }
+      if (!p.procs.empty()) each.push_back(&p);
+    for (const Load& l : loadsOf(each))
+      apart += 2 + l.share * (l.cost + kPart + kMissed * l.missed) + std::min(l.share, 1 - l.share) * kMissed;
     best = std::min(best, apart);
   }
   return {

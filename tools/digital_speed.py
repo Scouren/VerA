@@ -23,7 +23,7 @@ DESIGNS = ["lfsr:512", "cpu:1", "cpu:16", "fifo:16", "gates:16", "small:16", "so
            "obs-lfsr:512", "obs-cpu:1", "obs-gates:16", "drv-cpu:16",
            "rv32:1", "obs-rv32:1", "mix:1:20"]   # tools/digital_rtl.py
 # Designs nobody tuned the compiler for (tools/digital_untuned.py): one of each cause that kept them out of the kernels.
-UNTUNED = ["obs-ooo:8", "obs-noc:2", "obs-xbar:4:64", "obs-func:4", "obs-fir:8", "obs-rom:64", "obs-idle:8", "obs-chk:4", "log-chk:4:1", "obs-tri:8", "obs-latch:8"]
+UNTUNED = ["obs-ooo:8", "obs-noc:2", "obs-xbar:4:64", "obs-func:4", "obs-fir:8", "obs-rom:64", "obs-idle:8", "obs-chk:4", "log-chk:4:1", "obs-tri:8", "obs-latch:8", "obs-cells:24"]
 # What a line of $display costs, and a value change dump of everything (src/dig/display.cpp, dump_values.cpp).
 OUTPUT = ["log-fir:16", "vcd-rv32", "vcd-fir:8", "vcd-idle:8"]
 # Analog and mixed transients (src/sim/runner.cpp, mixed_runner.cpp) of small models: what a point costs beside them. `tran-tol`: under

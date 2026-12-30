@@ -82,14 +82,14 @@ struct Trial final : Sim {
   }
   bool mute = false;  // something is left that could reach a file
 
-  uint64_t at_ = ~uint64_t(0);  // the time of `slot`
+  uint64_t at_ = ~uint64_t(0);  // the time of `slot`; what a design with delays does for so long after it is part of it
   void vpiChanged(uint32_t obj, uint32_t) override {
     spend();
     if (at_ == ~uint64_t(0))
-      seen.moved.assign(size_t(seen.words) * objects.size(), 0), seen.high = seen.moved;  // (the plan has made some)
-    else if (at_ != now)
-      ++slot;
-    at_ = now;
+      seen.moved.assign(size_t(seen.words) * objects.size(), 0), seen.high = seen.moved,  // (the plan has made some)
+          at_ = now;
+    else if (now - at_ > (plan.delays.on ? plan.delays.reach : 0))
+      ++slot, at_ = now;
     if (slot >= seen.slots) finished = true;
     if (finished || (size_t(obj) + 1) * seen.words > seen.moved.size()) return;
     const size_t at = size_t(obj) * seen.words + slot / 64;

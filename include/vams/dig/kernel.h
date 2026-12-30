@@ -1157,7 +1157,7 @@ struct Kernel : elab::ExprEval {
   }
   void wakeElements(uint32_t first, uint32_t count, bool stale);
   void wakeReaders(uint32_t obj, const Change& c);
-  void evaluate(uint32_t first, uint32_t count);
+  void evaluate(const Event& ev);
   void evalSwept(uint32_t element);
   void arrive(const Event& ev);
   void drive(uint32_t driver, const LogicVec& v);

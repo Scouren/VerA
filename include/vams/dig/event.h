@@ -8,11 +8,12 @@ namespace vams::dig {
 
 struct Event {
   enum Kind : uint8_t {
-    Resume,       // a = thread; x = its generation
-    Evaluate,     // elements [a, a + b) of the netlist, one after the other (dig/netlist.h)
-    Drive,        // elements [a, a + b), x = generation: their last values reach the nets
-    DriveAssign,  // a = continuous assignment, x = generation: likewise, of one that is evaluated the general way
-    DriveGate,    // a = gate, x = generation: likewise
+    Resume,        // a = thread; x = its generation
+    Evaluate,      // elements [a, a + b) of the netlist, one after the other (dig/netlist.h)
+    EvaluateSome,  // ... of the 64 from a on, a multiple of 64, those whose bit is set in x, from the lowest on
+    Drive,         // elements [a, a + b), x = generation: their last values reach the nets
+    DriveAssign,   // a = continuous assignment, x = generation: likewise, of one that is evaluated the general way
+    DriveGate,     // a = gate, x = generation: likewise
     DrivePath,    // a = continuous assignment behind module paths; x = generation; y: value and changed bits (PathMove)
     Nba,          // a = object, b = element, lo; the value of `width` bits in x and y (0: a wide one, number x)
     NbaReal,      // a = object, b = element; x = the bits of the real value
@@ -45,6 +46,7 @@ struct Event {
   static Event writeReal(uint32_t obj, uint32_t elem, double value) {
     return {.kind = NbaReal, .a = obj, .b = elem, .x = std::bit_cast<uint64_t>(value)};
   }
+  bool evaluates() const { return kind == Evaluate || kind == EvaluateSome; }
   double real() const { return std::bit_cast<double>(x); }
 };
 static_assert(sizeof(Event) == 32);

@@ -119,8 +119,15 @@ struct Call {
   uint32_t count : 28 = 0;
   uint32_t kind : 4 = Wake;
 };
+// The calls of an object with rows of readers, by words of 64 elements: those of a word that are told one after the
+// other in the order of their numbers get their turn together.
+struct TurnWord {
+  uint64_t some = 0;   // of the word; 0: a call of another kind
+  uint32_t word = 0;   // or the place of that call in Netlist::calls
+  bool units = false;  // as Call::Units: when only those have a turn that read what has changed
+};
 struct FanOut {
-  Call only;                      // if there is one
+  Call only;                      // if there is one; with rows: [first, first + count) in Netlist::turns
   uint32_t first = 0, count = 0;  // in Netlist::calls
   uint32_t dynamic = 0;           // the first of Kernel::watchers that is not in `calls`: waiters and their like
   // Which elements read the changed bits: rows of Netlist::readers, one per 2^shift bits of each element of an array,
@@ -178,6 +185,7 @@ struct Netlist {
   static constexpr uint8_t kOften = 8, kKernels = 32;
   std::vector<FanOut> fans;  // per object
   std::vector<Call> calls;
+  std::vector<TurnWord> turns;
   Rows<uint32_t> readers;
   // Those of the elements with one driver, by the element's number, then the others.
   std::vector<Output> outputs;

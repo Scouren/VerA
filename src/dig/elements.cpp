@@ -60,6 +60,20 @@ struct ElementRun {
     e = {.kind = kind, .a = first, .b = count};
     return e;
   }
+  // The elements of word `w` whose bits are set in `some` get their turn, from the lowest on.
+  void appendTurns(uint32_t w, uint64_t some) {
+    const uint32_t lowest = static_cast<uint32_t>(std::countr_zero(some));
+    if (const uint64_t from = some >> lowest; !(from & (from + 1))) {  // neighbours
+      append(*active, Event::Evaluate, w * 64 + lowest, static_cast<uint32_t>(std::popcount(some)));
+      return;
+    }
+    if (Event* last = active->last();
+        last && last->kind == Event::EvaluateSome && last->a == w * 64 && last->x < (some & (0 - some))) {
+      last->x |= some;  // all of them come behind those that the last event is for
+      return;
+    }
+    active->push() = {.kind = Event::EvaluateSome, .a = w * 64, .x = some};
+  }
 
   // ---- waking ----
   VAMS_OFTEN void wake(uint32_t first, uint32_t count) {
@@ -81,26 +95,19 @@ struct ElementRun {
   }
   // Elements [first, first + count) get a turn each, unless they have one: all of them behind what waits now.
   enum Whom : uint8_t {
-    All,     // and they are evaluated
-    Turns,   // ... if they are stale
-    Readers  // only those that are stale
+    All,   // and they are evaluated
+    Turns  // ... if they are stale
   };
   VAMS_RARE void wakeRange(uint32_t first, uint32_t count, Whom whom) {
     Netlist& n = k.netlist;
     const uint32_t end = first + count;
     for (uint32_t at = first; at < end;) {
       const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
-      uint64_t range = lowBits(stop - at) << at % 64;
+      const uint64_t range = lowBits(stop - at) << at % 64;
       if (whom == All) n.stale.words[w] |= range;
-      if (whom == Readers) range &= n.stale.words[w];
-      uint64_t fresh = range & ~n.woken.words[w];
+      const uint64_t fresh = range & ~n.woken.words[w];
       n.woken.words[w] |= range;
-      while (fresh) {
-        const uint32_t bit = static_cast<uint32_t>(std::countr_zero(fresh));
-        const uint32_t run = static_cast<uint32_t>(std::countr_one(fresh >> bit));
-        append(*active, Event::Evaluate, w * 64 + bit, run);
-        fresh &= ~(lowBits(run) << bit);
-      }
+      if (fresh) appendTurns(w, fresh);
       at = stop;
     }
   }
@@ -127,20 +134,33 @@ struct ElementRun {
     f.one ? wake(f.only.first, 1) : wakeAll(obj, f, c);
   }
   VAMS_RARE void wakeAll(uint32_t obj, const FanOut& f, Change c) {
-    const bool exact = f.row != kNone32 && c.elem != kNone32 && c.mask;
-    if (exact) markStale(obj, f, c);
+    if (f.row != kNone32 && c.elem != kNone32 && c.mask) return wakeByRows(obj, f, c);
     for (uint32_t i = f.first; i < f.first + f.count; ++i) {
       const Call call = k.netlist.calls[i];
-      const bool turn = call.kind == Call::Wake || call.kind == Call::Units;
-      if (turn && !exact) {
+      if (call.kind == Call::Wake || call.kind == Call::Units) {
         wake(call.first, call.count);
         continue;
       }
       flush();
-      if (turn)
-        wakeRange(call.first, call.count, call.kind == Call::Wake || c.element ? Turns : Readers);
-      else
-        tell(call);
+      tell(call);
+    }
+  }
+  // ... when it is known which elements read the changed bits. The others get their turn, too, in the order of the list.
+  void wakeByRows(uint32_t obj, const FanOut& f, const Change& c) {
+    Netlist& n = k.netlist;
+    markStale(obj, f, c);
+    flush();
+    for (uint32_t i = f.only.first, end = i + f.only.count; i < end; ++i) {
+      const TurnWord t = n.turns[i];
+      if (!t.some) {
+        tell(n.calls[t.word]);
+        flush();
+        continue;
+      }
+      uint64_t& have = n.woken.words[t.word];
+      const uint64_t get = t.units && !c.element ? t.some & n.stale.words[t.word] : t.some, fresh = get & ~have;
+      have |= get;
+      if (fresh) appendTurns(t.word, fresh);
     }
   }
   VAMS_RARE void tell(Call call) {
@@ -155,22 +175,22 @@ struct ElementRun {
   // The turn of elements [first, first + count), one after the other: what one of them sets off finds those behind it
   // still waiting, and those before it not.
   VAMS_OFTEN void evaluate(uint32_t first, uint32_t count) {
-    Netlist& n = k.netlist;
     const uint32_t end = first + count;
     for (uint32_t at = first; at < end && !k.finished;) {
       const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
-      const uint64_t range = lowBits(stop - at) << at % 64, due = n.stale.words[w] & range;
-      if ((due & ~n.calm.words[w]) || k.hot.lazy) {
-        evaluateInTurn(w, range);
-      } else {
-        n.woken.words[w] &= ~range;
-        n.stale.words[w] &= ~range;
-        for (uint64_t left = due; left; left &= left - 1)
-          evaluate(w * 64 + static_cast<uint32_t>(std::countr_zero(left)));
-        if (woken.count) flushWoken();  // (some may be in the next word)
-      }
+      evaluateWord(w, lowBits(stop - at) << at % 64);
       at = stop;
     }
+  }
+  // ... of those of word `w` whose bits are set in `range`.
+  VAMS_OFTEN void evaluateWord(uint32_t w, uint64_t range) {
+    Netlist& n = k.netlist;
+    const uint64_t due = n.stale.words[w] & range;
+    if ((due & ~n.calm.words[w]) || k.hot.lazy) return evaluateInTurn(w, range);
+    n.woken.words[w] &= ~range;
+    n.stale.words[w] &= ~range;
+    for (uint64_t left = due; left; left &= left - 1) evaluate(w * 64 + static_cast<uint32_t>(std::countr_zero(left)));
+    if (woken.count) flushWoken();  // (some may be in the next word)
   }
   VAMS_RARE void evaluateInTurn(uint32_t w, uint64_t range) {
     Netlist& n = k.netlist;
@@ -428,14 +448,16 @@ void Kernel::wakeElements(uint32_t first, uint32_t count, bool stale) {
 void Kernel::wakeReaders(uint32_t obj, const Change& c) {
   if (netlist.fans[obj].count) ElementRun(*this).wakeReaders(obj, netlist.fans[obj], c);
 }
-void Kernel::evaluate(uint32_t first, uint32_t count) {
-  if ((netlist.evaluated += count) > eventBudget) [[unlikely]] {
-    reportNoProgress(nodeOf(first));
+void Kernel::evaluate(const Event& ev) {
+  const bool some = ev.kind == Event::EvaluateSome;
+  if ((netlist.evaluated += some ? static_cast<uint32_t>(std::popcount(ev.x)) : ev.b) > eventBudget) [[unlikely]] {
+    reportNoProgress(nodeOf(some ? ev.a + static_cast<uint32_t>(std::countr_zero(ev.x)) : ev.a));
     exitCode = 3;
     finished = true;
     return;
   }
-  ElementRun(*this, first).evaluate(first, count);
+  ElementRun run(*this, ev.a);
+  some ? run.evaluateWord(ev.a / 64, ev.x) : run.evaluate(ev.a, ev.b);
 }
 uint32_t Kernel::nodeOf(uint32_t element) const {
   const Element& e = netlist.elements[element];

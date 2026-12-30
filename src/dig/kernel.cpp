@@ -1498,7 +1498,7 @@ void Kernel::execute(const Event& ev) {
   if (reader && planRun.sweepQueued && !(plan.delays.on && planRun.unarmed) &&
       !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0))
     sweepEvent();
-  const bool unit = ev.kind == Event::Evaluate && ev.a >= netlist.units;
+  const bool unit = ev.evaluates() && ev.a >= netlist.units;
   if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && !unit &&
       (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();  // somebody may look (cycle.cpp)
@@ -1509,7 +1509,8 @@ void Kernel::execute(const Event& ev) {
       runThread(ev.a);
       return;
     }
-    case Event::Evaluate: evaluate(ev.a, ev.b); return;
+    case Event::Evaluate:
+    case Event::EvaluateSome: evaluate(ev); return;
     case Event::Drive: arrive(ev); return;
     case Event::DriveAssign:
       if (assigns[ev.a].generation == ev.x) driveAssign(ev.a, assigns[ev.a].last);
@@ -1602,8 +1603,8 @@ struct SlotClient {
     if (s.finished) s.sched.stop();
   }
   void execute(const Event& ev) {
-    if (ev.kind == Event::Evaluate && !s.cycle.stale)
-      s.evaluate(ev.a, ev.b);
+    if (ev.evaluates() && !s.cycle.stale)
+      s.evaluate(ev);
     else if (ev.kind == Event::Drive && !s.cycle.stale)
       s.arrive(ev);
     else

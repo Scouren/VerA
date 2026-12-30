@@ -56,7 +56,8 @@ struct NetlistMaker {
     n.made = true;
   }
   void addUnits() {
-    if (!n.elements.empty()) n.elements.emplace_back().id = kNone32;  // (so no event is for an element and a unit)
+    // No event is for an element and a unit: they are not neighbours, nor in one word of 64.
+    if (!n.elements.empty()) n.elements.resize((n.elements.size() / 64 + 1) * 64, Element{.id = kNone32});
     n.units = static_cast<uint32_t>(n.elements.size());
     if (k.plan.on)
       for (const Plan::Unit& u : k.plan.units) n.elements.emplace_back().id = u.proc ? kNone32 : u.id;
@@ -407,6 +408,7 @@ struct NetlistMaker {
 
   void listReaders() {
     n.readers = {};
+    n.turns.clear();
     if (!n.exact) return;
     uint32_t rows = 0;
     for (uint32_t o = 0; o < objects(); ++o) rows += giveRows(o, rows);
@@ -449,6 +451,28 @@ struct NetlistMaker {
         if (r.obj == obj) addUses(element, r, !pure);
     }
   }
+  void listTurns(FanOut& f) {
+    const uint32_t from = static_cast<uint32_t>(n.turns.size());
+    for (uint32_t i = f.first; i < f.first + f.count; ++i) {
+      const Call& call = n.calls[i];
+      if (call.kind > Call::Units) {
+        n.turns.push_back({.word = i});
+        continue;
+      }
+      const bool units = call.kind == Call::Units;
+      for (uint32_t at = call.first, end = call.first + call.count; at < end;) {
+        const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
+        const uint64_t some = lowBits(stop - at) << at % 64;
+        if (n.turns.size() > from && n.turns.back().word == w && n.turns.back().units == units && n.turns.back().some &&
+            n.turns.back().some < (some & (0 - some)))
+          n.turns.back().some |= some;
+        else
+          n.turns.push_back({some, w, units});
+        at = stop;
+      }
+    }
+    f.only = {from, static_cast<uint32_t>(n.turns.size()) - from};
+  }
   // The rows of an object that many read, about two a reader; how many.
   uint32_t giveRows(uint32_t obj, uint32_t first) {
     FanOut& f = n.fans[obj];
@@ -466,6 +490,7 @@ struct NetlistMaker {
     while (uint64_t(o.count) * perElem() > 64 + 2 * uint64_t(readers) && perElem() > 1) ++shift;
     if (uint64_t(o.count) * perElem() > (uint64_t(1) << 28)) return 0;
     f.one = false;
+    listTurns(f);
     f.row = first, f.rowsPerElem = perElem(), f.shift = static_cast<uint8_t>(shift);
     return o.count * f.rowsPerElem + 1;
   }

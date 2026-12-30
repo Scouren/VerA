@@ -180,6 +180,17 @@ struct Planner {
   // none: a few comparisons a driver.)
   static bool plainNet(NetType t);
   bool sharesNets() const;
+  // Of a net: (element, lowest bit, bits) -> its drivers there.
+  using Places = std::map<std::tuple<uint32_t, int32_t, uint32_t>, std::vector<uint32_t>>;
+  struct Shared {
+    uint32_t elem;
+    int32_t lo;
+    uint32_t width;
+    std::vector<std::vector<uint32_t>> drivers;
+  };
+  std::vector<Shared> sideBySide(const Rewriter& w, const Places& places, const std::vector<uint32_t>& gateOf,
+                                 const std::vector<uint8_t>& pull) const;
+  uint32_t joined(Rewriter& w, const std::vector<uint32_t>& bits);
   void lowerTristates();
   // A constant driver weaker than strong: 1 it pulls to 1, 2 to 0, -1 a vector (pullOf); 0: it is none.
   int8_t pulls(uint32_t d, const std::vector<uint32_t>& gateOf, const std::vector<uint32_t>& ownerOf);

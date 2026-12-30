@@ -74,6 +74,8 @@ struct ModuleInfo {
   std::vector<uint8_t> portMayZ;  // per port: something inside may leave it undriven
 };
 
+void quoted(std::string& out, std::string_view s);  // appends s as RTLIL writes a string
+
 struct DesignGen {
   explicit DesignGen(SynthSim& s) : sim(s) {}
   SynthSim& sim;
@@ -91,7 +93,7 @@ struct DesignGen {
     return sim.scopes[scope].kind == elab::ScopeKind::Module ? scope : sim.scopes[scope].module;
   }
   bool hasAttribute(uint32_t node, std::string_view name) const;
-  const std::string& source(uint32_t node);  // `file.v:12.3-12.20`
+  const std::string& source(uint32_t node);  // `"file.v:12.3-12.20"`, as it is written (quoted)
   uint32_t counter = 0;                      // of the names of cells
   // The state of a process by declaration (ModuleGen::cur): one table for all modules, left
   // empty by each process.

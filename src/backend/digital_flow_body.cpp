@@ -191,18 +191,16 @@ void FlowBody::evaluateAt(uint32_t pc) {
     for (uint32_t u : it->second) unit(u);
 }
 
-std::set<Ref> FlowBody::assignedBy(const Instr& in) const {
-  std::set<Ref> own;
+void FlowBody::assignedBy(const Instr& in, std::set<Ref>& all) const {
   d.leaves(in.a, [&](const LVal& l) {
-    if (const uint32_t o = k.rep(l.obj); !d.memory[o]) d.eachElement(l, [&](uint32_t e) { own.insert(Ref{o, e}); });
+    if (const uint32_t o = k.rep(l.obj); !d.memory[o]) d.eachElement(l, [&](uint32_t e) { all.insert(Ref{o, e}); });
   });
-  return own;
 }
 
 std::set<Ref> FlowBody::assigned(const Code& code) const {
   std::set<Ref> own;
   for (const Instr& in : code.ins)
-    if (in.op == SOp::Assign) own.merge(assignedBy(in));
+    if (in.op == SOp::Assign) assignedBy(in, own);
   return own;
 }
 
@@ -453,9 +451,10 @@ void FlowBody::run(const Code& code, LLVMValueRef enable) {
     if (loop != loopEnds.end()) {  // the second time there is what the first has left
       loopsEnd = std::max(loopsEnd, loop->second);
       for (uint32_t i = pc; i < loop->second; ++i) {
-        if (code.ins[i].op == SOp::Assign)
-          for (const Ref& w : assignedBy(code.ins[i]))
-            if (const int v = varOf(w); v >= 0) me.now[static_cast<size_t>(v)] = Some;
+        std::set<Ref> writes;
+        if (code.ins[i].op == SOp::Assign) assignedBy(code.ins[i], writes);
+        for (const Ref& w : writes)
+          if (const int v = varOf(w); v >= 0) me.now[static_cast<size_t>(v)] = Some;
         if (code.ins[i].op == SOp::AssignNB && !asked) eachReg(code.ins[i].a, [&](uint32_t r) { wrote[r] = 1; });
       }
     }

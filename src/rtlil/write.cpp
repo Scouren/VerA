@@ -42,6 +42,15 @@ void parameter(std::string& out, const char* name, int64_t v) {
   number(out, v);
   out += '\n';
 }
+void constant(std::string& out, const LogicVec& v) {
+  int64_t small = 0;
+  if (v.width() == 32 && lv::toInt64(v, true, small) && small >= 0) return number(out, small);
+  number(out, v.width());
+  out += '\'';
+  for (uint32_t i = v.width(); i-- > 0;) out += bitChar(v.bit(i));
+}
+}  // namespace
+
 void quoted(std::string& out, std::string_view s) {
   out += '"';
   for (char c : s) {
@@ -59,14 +68,6 @@ void quoted(std::string& out, std::string_view s) {
   }
   out += '"';
 }
-void constant(std::string& out, const LogicVec& v) {
-  int64_t small = 0;
-  if (v.width() == 32 && lv::toInt64(v, true, small) && small >= 0) return number(out, small);
-  number(out, v.width());
-  out += '\'';
-  for (uint32_t i = v.width(); i-- > 0;) out += bitChar(v.bit(i));
-}
-}  // namespace
 
 // ---- live -------------------------------------------------------------------------------------
 bool ModuleGen::droppable(uint32_t obj) const {
@@ -409,7 +410,7 @@ void ModuleGen::writeParameters(std::string& out, const Instance& i) {
 void ModuleGen::writeSource(std::string& out, uint32_t node, const char* indent) {
   out += indent;
   out += "attribute \\src ";
-  quoted(out, D.source(node));
+  out += D.source(node);
   out += '\n';
 }
 

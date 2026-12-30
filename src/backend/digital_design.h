@@ -8,6 +8,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -80,6 +81,27 @@ struct Design {
         }
     }
     return woken_[group];
+  }
+  // The units that may drive bits [lo, lo + w) of `o`: `drivers`, or for one bit of a net put together from many pieces
+  // those of its pieces that are there (Shape::drives has the last word).
+  std::span<const uint32_t> driversOf(uint32_t o, int64_t lo, uint32_t w) {
+    constexpr size_t kMany = 8;
+    const uint32_t width = k.objects[o].width;
+    const std::vector<uint32_t>& all = drivers[o];
+    if (all.size() <= kMany || w != 1 || k.objects[o].count != 1 || lo < 0 || lo >= int64_t(width)) return all;
+    auto [it, isNew] = driversOfBit_.try_emplace(o);
+    std::vector<std::vector<uint32_t>>& bits = it->second;
+    if (isNew && std::ranges::none_of(all, [&](uint32_t u) { return p.units[u].proc; })) {
+      bits.resize(width);
+      for (uint32_t u : all)
+        for (uint32_t x : k.assigns[p.units[u].id].drivers) {
+          const Driver& r = k.drivers[x];
+          if (k.rep(r.obj) != o) continue;
+          for (int64_t b = std::max<int64_t>(r.lo, 0); b < std::min<int64_t>(int64_t(r.lo) + r.width, width); ++b)
+            if (std::vector<uint32_t>& us = bits[static_cast<size_t>(b)]; us.empty() || us.back() != u) us.push_back(u);
+        }
+    }
+    return bits.empty() ? all : bits[static_cast<size_t>(lo)];
   }
   bool isDumped(uint32_t o) const { return o < p.dumped.size() && p.dumped[o]; }
   bool isRead(uint32_t o) const { return p.threadReads[o] || isDumped(o); }  // by others than the kernels
@@ -397,6 +419,7 @@ struct Design {
 
  private:
   std::vector<std::vector<uint64_t>> woken_;  // per group: wokenIn, all of them made at the first call
+  std::map<uint32_t, std::vector<std::vector<uint32_t>>> driversOfBit_;  // driversOf; empty: a process drives it
 };
 
 // One component, walked in the order the code generator walks it: `key` is its shape, the lists
@@ -455,7 +478,7 @@ struct Shape {
     u64(static_cast<uint64_t>(lo)), u32(w);
     if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width))
       lo = 0, w = k.objects[o].width;  // beyond its ends: the emitters take bits of the whole
-    for (uint32_t u : d.drivers[o]) {
+    for (uint32_t u : d.driversOf(o, lo, w)) {
       if (!drives(u, o, elem, lo, w)) continue;
       auto [it, isNew] = unitN.try_emplace(u, static_cast<uint32_t>(unitN.size()));
       u32(0xFFFF0010u), u32(it->second);

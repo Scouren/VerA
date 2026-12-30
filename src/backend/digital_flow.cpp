@@ -94,17 +94,20 @@ Flow::Below Flow::below(const std::vector<std::set<uint32_t>>& objs) {
       if (!which) k.seen->add(is.first, o);
       todo.push_back(o);
     }
-  std::set<uint32_t> done, units;
+  Bits done(k.objects.size() / 64 + 1), units(k.plan.units.size() / 64 + 1);
   while (!todo.empty()) {
     const uint32_t o = todo.back();
     todo.pop_back();
-    if (!done.insert(o).second || d.cls[o] != Class::Net) continue;
-    for (uint32_t u : d.drivers[o]) {
-      units.insert(u);
-      d.eachInput(u, [&](uint32_t r) { todo.push_back(k.rep(r)); });
-    }
+    if (!addBit(done, o) || d.cls[o] != Class::Net) continue;
+    for (uint32_t u : d.drivers[o])
+      if (addBit(units, u))
+        d.eachInput(u, [&](uint32_t r) {
+          if (!hasBit(done, r)) todo.push_back(r);
+        });
   }
-  is.units.assign(units.begin(), units.end());
+  for (uint32_t w = 0; w < units.size(); ++w)
+    for (uint64_t left = units[w]; left; left &= left - 1)
+      is.units.push_back(64 * w + static_cast<uint32_t>(std::countr_zero(left)));
   return is;
 }
 
@@ -113,10 +116,11 @@ std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps, double
   std::vector<Below> belows;
   std::vector<double> often(ps.size(), 0);
   struct Logic {
-    uint32_t readers = 0;  // of `ps`
-    Weight own;            // what its only reader pays for it
+    uint32_t unit = 0, readers = 0;  // of `ps`
+    Weight own;                      // what its only reader pays for it
   };
-  std::map<uint32_t, Logic> logic;  // the units below any of them
+  std::vector<Logic> logic;                                // the units below any of them
+  std::vector<uint32_t> at(k.plan.units.size(), kNone32);  // ... where a unit is in it
   for (size_t i = 0; i < ps.size(); ++i) {
     std::vector<std::set<uint32_t>> objs(2);
     auto from = [&](uint32_t expr, uint32_t which) {
@@ -128,15 +132,22 @@ std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps, double
       loads[i].cost += w.cost, loads[i].missed += w.missed, often[i] = std::max(often[i], w.often);
     }
     belows.push_back(below(objs));
-    for (uint32_t u : belows.back().units) ++logic[u].readers;
+    for (uint32_t u : belows.back().units) {
+      if (at[u] == kNone32) at[u] = static_cast<uint32_t>(logic.size()), logic.push_back({u, 0, {}});
+      ++logic[at[u]].readers;
+    }
   }
-  for (auto& [u, l] : logic) {
+  if (common) {  // (its total is made in the order of the units)
+    std::ranges::sort(logic, {}, &Logic::unit);
+    for (uint32_t i = 0; i < logic.size(); ++i) at[logic[i].unit] = i;
+  }
+  for (Logic& l : logic) {
     if (l.readers > 1 && !common) continue;
-    const Plan::Unit& un = k.plan.units[u];
+    const Plan::Unit& un = k.plan.units[l.unit];
     if (un.proc)
       l.own = weigh(d.codeOf(un.id), [](const Instr&, double) {});
     else
-      l.own.cost = unitCost(u);
+      l.own.cost = unitCost(l.unit);
     if (l.readers == 1) continue;
     *common += l.own.cost + kMissed * l.own.missed;
     l.own = Weight();
@@ -144,7 +155,7 @@ std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps, double
   for (size_t i = 0; i < ps.size(); ++i) {
     Load& l = loads[i];
     for (uint32_t u : belows[i].units) {
-      const Weight& w = logic.at(u).own;
+      const Weight& w = logic[at[u]].own;
       l.cost += w.cost, l.missed += w.missed;
     }
     l.units = std::move(belows[i].units);

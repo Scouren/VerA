@@ -196,7 +196,7 @@ struct FlowBody {
     auto net = [&](uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
       if (d.cls[o] != Class::Net) return;
       if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) lo = 0, w = k.objects[o].width;
-      for (uint32_t u : d.drivers[o])
+      for (uint32_t u : d.driversOf(o, lo, w))
         if (c.drives(u, o, elem, lo, w)) unitOf(u, o, elem);
     };
     auto list = [&](uint32_t at) {
@@ -314,7 +314,7 @@ struct FlowBody {
   // needHere: what several of these read stands before all of them, not where the first one comes to it.
   void evaluateHere();
   void evaluateAt(uint32_t pc);  // of the running text
-  std::set<Ref> assignedBy(const Instr& in) const;
+  void assignedBy(const Instr& in, std::set<Ref>& all) const;
   std::set<Ref> assigned(const Code& code) const;  // with =
   // ---- expressions ----
   // Index expression e as a distance from the end the count starts at, 64 bits: a word (`words`)

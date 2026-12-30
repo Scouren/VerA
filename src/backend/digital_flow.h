@@ -19,6 +19,15 @@ inline void setBit(Bits& b, uint32_t i) {
   b[i / 64] |= uint64_t(1) << i % 64;
 }
 
+inline bool hasBit(const Bits& b, uint32_t i) {
+  return b[i / 64] >> i % 64 & 1;
+}
+inline bool addBit(Bits& b, uint32_t i) {  // false: it was there
+  const uint64_t was = b[i / 64];
+  b[i / 64] |= uint64_t(1) << i % 64;
+  return b[i / 64] != was;
+}
+
 struct Enable {  // of a latch: this bit, when it is 1 (`high`) or 0
   uint32_t obj = kNone32;
   bool high = true;

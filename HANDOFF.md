@@ -58,7 +58,8 @@ the whole compiler for shorter paths. `main` has none of it yet. The compiler's 
 1. **The gate fails on one count**, `cycles obs-fir:8`: 569,090 -> 594,658, over the limit by 0.5 %. No program is slower a cycle: the count is a run of 2010 cycles less one of 10, and
    the short run became cheaper. Record it (`tools/digital_speed.py --build build --write-baseline`) or count between two long runs.
 2. **A core library for a circuit simulator** (`--emit=core`, in place of VerA): LLVM IR as text, without a target, that Zig 0.17.1 compiles. The contract is the simulator's
-   `docs/MODEL_COMPILER.md`. First: `$simparam` as a parameter's default, and code behind an `if` that is evaluated with the defaults (`ln(0)` in mos1, `a[n - 1]` in vsource) is refused.
+   `docs/MODEL_COMPILER.md`. Done: `$simparam` as a parameter's default, and no error for what an `if` keeps away from the defaults; its 59 models compile unchanged. Next: the output itself,
+   `layout`, the card entries and `linearize` for resistor and the controlled sources, against VerA's on 200 random cards. LLVM 22 reads constants as 0x<16 digits> only, not f0x or +inf.
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
 4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of vamsc (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
    again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind;

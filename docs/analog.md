@@ -78,7 +78,7 @@ with Q = 100 over 20 periods 0.18 / 0.036 in 797 / 1,763; a ring oscillator 0.05
 | `limexp` (4.5.13) | the exponential, at every converged point |
 | an unknown `$name` (2.8.3) | legal; warning `VA0636`; a function is 0, a task does nothing |
 | `$fatal(n)` | exit status 2 for n = 2, else 1 |
-| `$simparam` | the names the runner publishes are one list (`kPublishedSimParams`); a constant expression may use only the default of another name |
+| `$simparam` | the names the runner publishes are one list (`kPublishedSimParams`). In a parameter's default a number of that list is a parameter of the module, `$simparam.tnom`, which the runner or the host gives when a card is set up (`Analyzer::declareSimParams`); another name gives its second argument |
 | `analog initial` | runs again until the first accepted point; what it assigns stays; its strobes are dropped when it ends the run |
 | op-variables a bias did not assign | keep their last value (3.2) |
 | two instances' sources over the same nets | parallel branches; a probe from outside reads the sum |

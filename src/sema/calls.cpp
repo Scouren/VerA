@@ -827,7 +827,10 @@ std::optional<HExprId> Analyzer::specialCall(NodeId n, Builtin b, Ctx& c) {
       break;
     case Builtin::Simparam:
       // `parameter real minr = $simparam("minr", 1.0e-3)`: a name this simulator does not publish yields its default,
-      // a constant (LRM 9.15); a published one is a simulator option, known only when the simulation runs.
+      // a constant (LRM 9.15); a published number is a parameter that the simulator gives (declareSimParams).
+      if (const PublishedSimParam* s = c.mode == Ctx::Constant ? simulatorNumber(n) : nullptr)
+        if (const uint32_t p = geometryParam(std::string(kSimParamPrefix) + std::string(s->name)); p != kNone32)
+          return add(HOp::ParamRef, Type::Real, p, 0, n);
       if (c.mode == Ctx::Constant && args.size() == 2 && ast_.kind(unwrap(NodeId(args[0]))) == NodeKind::StringLit) {
         const std::string_view quoted = text(ast_.mainToken(unwrap(NodeId(args[0]))));
         if (quoted.size() < 2 || !isPublishedSimParam(quoted.substr(1, quoted.size() - 2)))

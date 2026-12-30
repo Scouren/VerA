@@ -240,6 +240,27 @@ static uint32_t compute_card(const vams_model* m, const double* in, const char* 
   return result;
 }
 
+/* The simulator parameters (LRM 9.15) a host gives with its card. */
+static const struct {
+  const char* name;
+  uint32_t field;
+} host_simparams[] = {{"gmin", VAMS_HOST_GMIN},     {"reltol", VAMS_HOST_RELTOL},
+                      {"abstol", VAMS_HOST_ABSTOL}, {"vntol", VAMS_HOST_VNTOL},
+                      {"tnom", VAMS_HOST_TNOM},     {"sourceScaleFactor", VAMS_HOST_SOURCE_SCALE}};
+enum { HOST_SIMPARAMS = sizeof host_simparams / sizeof *host_simparams };
+/* ... those that the default of a parameter reads: parameters of the model, `$simparam.tnom`, unless the card gives them.
+ * A cell of `given` is 2 where the host has given it: the next card_prepare asks again. */
+enum { GIVEN_BY_HOST = 2 };
+static void parameters_of_host(vams_dev_card* c, double* values, uint8_t* given) {
+  static const char prefix[] = "$simparam.";
+  for (uint32_t i = 0; i < c->m->num_params; ++i) {
+    if (given[i] == 1 || strncmp(c->m->param_names[i], prefix, sizeof prefix - 1) != 0) continue;
+    for (uint32_t j = 0; j < HOST_SIMPARAMS; ++j)
+      if (strcmp(c->m->param_names[i] + sizeof prefix - 1, host_simparams[j].name) == 0)
+        values[i] = c->host[host_simparams[j].field], given[i] = GIVEN_BY_HOST;
+  }
+}
+
 /* Prepare the card: (dependent defaults: the descriptor holds constants, see the notes),
  * shape, type and range checks. The first problem's code is returned; every problem is
  * reported. */
@@ -247,9 +268,10 @@ static uint32_t card_prepare(void* card, char* report, uint32_t size) {
   vams_dev_card* c = (vams_dev_card*)card;
   const vams_model* m = c->m;
   vams_dev_layout l = layout_of(m);
-  const double* values = AT(double, card, l.card_values);
-  const uint8_t* given = AT(uint8_t, card, l.card_given);
+  double* values = AT(double, card, l.card_values);
+  uint8_t* given = AT(uint8_t, card, l.card_given);
   if (report && size) report[0] = 0;
+  parameters_of_host(c, values, given);
   uint32_t result = VAMS_CARD_OK;
   for (uint32_t i = 0; i < m->num_params; ++i) {
     uint32_t r = check_value(m, i, values[i], given[i], report, size);
@@ -488,14 +510,6 @@ static void make_env(vams_dev_instance* d, const vams_dev_card* c, const vams_de
   e->breakpoint = INFINITY;
 }
 
-/* The simulator parameters (LRM 9.15) a host gives with its card. */
-static const struct {
-  const char* name;
-  uint32_t field;
-} host_simparams[] = {{"gmin", VAMS_HOST_GMIN},     {"reltol", VAMS_HOST_RELTOL},
-                      {"abstol", VAMS_HOST_ABSTOL}, {"vntol", VAMS_HOST_VNTOL},
-                      {"tnom", VAMS_HOST_TNOM},     {"sourceScaleFactor", VAMS_HOST_SOURCE_SCALE}};
-enum { HOST_SIMPARAMS = sizeof host_simparams / sizeof *host_simparams };
 static double* simparam_cells(vams_dev_instance* d, const vams_model* m, const vams_dev_layout* l) {
   double* table = AT(double, d, l->inst_simparam);
   const uint64_t absent = VAMS_SIMPARAM_ABSENT;

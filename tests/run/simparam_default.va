@@ -1,0 +1,21 @@
+//@ check: golden
+//@ args: --run
+// A default that reads `$simparam` (LRM 9.15, 3.4): the simulator's value when the card is set up, also for the defaults
+// that depend on it; a name that the simulator does not publish gives the second argument.
+//! param tnom__ = 50
+//! bias V(a) = 1, V(b) = 0
+//! psweep scaled = 1, 2
+`include "disciplines.vams"
+module simparam_default(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real tnom = $simparam("tnom");
+  parameter real tk = tnom + 273.15;
+  parameter real gmin = $simparam("gmin", 1e-9) from [0:inf);
+  parameter real other = $simparam("nobody", 7.0);
+  parameter real scaled = 1.0;
+  analog begin
+    I(a, b) <+ scaled * (gmin + 1e-3 * tk) * V(a, b);
+    $strobe("tnom=%g tk=%g gmin=%g other=%g given=%d", tnom, tk, gmin, other, $param_given(tnom));
+  end
+endmodule

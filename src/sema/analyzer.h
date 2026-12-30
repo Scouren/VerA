@@ -42,6 +42,10 @@
 #include "vams/sema/const_eval.h"
 #include "vams/sema/sema.h"
 
+namespace vams {
+struct PublishedSimParam;  // sim/device.h
+}
+
 namespace vams::sema {
 
 using TK = TokenKind;
@@ -349,6 +353,8 @@ class Analyzer {
   bool paramInit_ = false;  // ... of a parameter of the module
   uint32_t geometryParam(std::string_view name) const;
   uint32_t declareGeometryParam(std::string_view name, NodeId where);
+  const PublishedSimParam* simulatorNumber(NodeId call) const;
+  void declareSimParams(NodeId init);
   void aliasDecl(NodeId n);
   void localParamGroup(NodeId g, size_t mark, Symbol block);
   void paramGroup(NodeId n);

@@ -50,22 +50,34 @@ TokenStream Rewriter::build(const std::string& name, std::vector<uint32_t>* orig
     }
     if (origin) origin->push_back(t.synth ? kNone32 : t.v);
   };
+  auto ins = ins_.begin();
+  auto repl = repl_.begin();
   for (uint32_t t = 0; t < in_.size();) {
+    while (ins != ins_.end() && ins->first < t) ++ins;  // (an edit inside a replaced range is dropped)
+    while (repl != repl_.end() && repl->first < t) ++repl;
     newIndex[t] = out.size();
-    if (auto it = ins_.find(t); it != ins_.end())
-      for (const Tok& k : it->second) emit(k);
-    if (auto it = repl_.find(t); it != repl_.end()) {
-      for (const Tok& k : it->second.with) emit(k);
-      uint32_t end = std::max(it->second.end, t);
-      for (uint32_t u = t + 1; u <= end && u < in_.size(); ++u) newIndex[u] = out.size();
-      t = end + 1;
+    if (ins != ins_.end() && ins->first == t) {
+      for (const Tok& k : ins->second) emit(k);
+      ++ins;
+    }
+    if (repl != repl_.end() && repl->first == t) {
+      for (const Tok& k : repl->second.with) emit(k);
+      const uint32_t end = std::min(std::max(repl->second.end, t) + 1, in_.size());
+      std::fill(newIndex.begin() + t + 1, newIndex.begin() + end, out.size());
+      t = end;
       continue;
     }
-    if (in_.kind(t) == TK::Eof && t + 1 == in_.size()) {
-      // a trailing Eof stays last, after anything inserted before it
-    }
-    emit(orig(t));
-    ++t;
+    // Up to the next edit the tokens are copied as they are.
+    uint32_t next = in_.size();
+    if (ins != ins_.end()) next = std::min(next, ins->first);
+    if (repl != repl_.end()) next = std::min(next, repl->first);
+    const uint32_t at = out.toks.grow(next - t);
+    std::copy_n(in_.toks.col<TokenStream::Kind>() + t, next - t, out.toks.col<TokenStream::Kind>() + at);
+    std::copy_n(in_.toks.col<TokenStream::Loc>() + t, next - t, out.toks.col<TokenStream::Loc>() + at);
+    for (uint32_t u = t + 1; u < next; ++u) newIndex[u] = at + (u - t);
+    if (origin)
+      for (uint32_t u = t; u < next; ++u) origin->push_back(u);
+    t = next;
   }
   newIndex[in_.size()] = out.size();
   if (!synth_.empty() || pending.empty()) {

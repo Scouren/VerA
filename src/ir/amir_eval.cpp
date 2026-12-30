@@ -989,6 +989,18 @@ struct AmirMachine::Impl {
     if (ss) k.tangent.assign(T(inst.c), T(inst.c) + nT);
     r.contributions.push_back(std::move(k));
   }
+  // A contribution to a branch that has its flow as an unknown goes into the equation of that unknown, k. One of another
+  // kind (BranchSum::mode) discards those before it.
+  [[gnu::always_inline]] void intoBranch(uint32_t k, uint8_t mode, double sign, double v, const double* t, Span s) {
+    BranchSum& bs = branch[k];
+    if (bs.mode != mode) {
+      bs.mode = mode;
+      bs.value = 0.0;
+      bs.tangent.assign(tangents ? nT : 0, 0.0);
+    }
+    bs.value += sign * v;
+    for (size_t u = s.lo; u < s.hi; ++u) bs.tangent[u] += sign * t[u];
+  }
   // A contribution to the branch (pos, neg). A flow leaves `pos` and enters `neg`.
   void contribute(uint32_t i, const ir::Inst& inst, bool flow) {
     double v = val[inst.c];
@@ -996,19 +1008,7 @@ struct AmirMachine::Impl {
     const double* t = tangents ? T(inst.c) : nullptr;
     const Span s = tangents ? spanOf(inst.c) : Span{0, 0};
     double sign = 1.0;
-    if (uint32_t k = flowOf(inst.a, inst.b, sign); k != kNone32) {
-      // The branch has its flow as an unknown: the contribution goes into its branch equation.
-      BranchSum& bs = branch[k];
-      uint8_t mode = flow ? 1 : 2;
-      if (bs.mode != mode) {
-        bs.mode = mode;
-        bs.value = 0.0;
-        bs.tangent.assign(tangents ? nT : 0, 0.0);
-      }
-      bs.value += sign * v;
-      for (size_t u = s.lo; u < s.hi; ++u) bs.tangent[u] += sign * t[u];
-      return;
-    }
+    if (uint32_t k = flowOf(inst.a, inst.b, sign); k != kNone32) return intoBranch(k, flow ? 1 : 2, sign, v, t, s);
     if (!flow) return;  // lowering gives every potential-contributed branch a flow unknown
     stamp(inst.a, inst.b, v, t, s);
     if (uint32_t k = probeOf(inst.a, inst.b, sign); k != kNone32) {
@@ -1027,14 +1027,7 @@ struct AmirMachine::Impl {
     double sign = 1.0;
     uint32_t k = flowOf(inst.a, inst.b, sign);
     if (k == kNone32) return;  // lowering gives every indirectly assigned branch a flow unknown
-    BranchSum& bs = branch[k];
-    if (bs.mode != 3) {
-      bs.mode = 3;
-      bs.value = 0.0;
-      bs.tangent.assign(tangents ? nT : 0, 0.0);
-    }
-    bs.value += v;
-    for (size_t u = s.lo; u < s.hi; ++u) bs.tangent[u] += t[u];
+    intoBranch(k, 3, 1.0, v, t, s);
   }
 
   // A contribution to a keyed branch: its branch equation if its flow is an unknown,
@@ -1046,18 +1039,7 @@ struct AmirMachine::Impl {
     if (self.trace) traceContribution(i, inst, flow, kb.pos, kb.neg);
     const double* t = tangents ? T(inst.c) : nullptr;
     const Span s = tangents ? spanOf(inst.c) : Span{0, 0};
-    if (kb.flow != kNone32) {
-      BranchSum& bs = branch[kb.flow];
-      uint8_t mode = flow ? 1 : 2;
-      if (bs.mode != mode) {
-        bs.mode = mode;
-        bs.value = 0.0;
-        bs.tangent.assign(tangents ? nT : 0, 0.0);
-      }
-      bs.value += v;
-      for (size_t u = s.lo; u < s.hi; ++u) bs.tangent[u] += t[u];
-      return;
-    }
+    if (kb.flow != kNone32) return intoBranch(kb.flow, flow ? 1 : 2, 1.0, v, t, s);
     if (!flow) return;
     stamp(kb.pos, kb.neg, v, t, s);
     if (uint32_t k = probeOfKey(inst.a); k != kNone32) {

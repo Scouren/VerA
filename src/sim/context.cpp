@@ -1,6 +1,7 @@
 // The context of a model's evaluations (vams/sim/context.h, runtime/vams_sim.h): what an evaluation starts from, what it
 // leaves, what is kept of it when its point is accepted, and what the simulator tells the model.
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -41,6 +42,11 @@ void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
   r.errors = ctx.errors;
   r.boundStep = ctx.boundStep;
   if (r.failure.empty()) r.failure = ctx.failure;
+}
+
+std::string vams::timeText(double t) {
+  char text[40] = "t = ";
+  return std::string(text, std::to_chars(text + 4, text + sizeof text, t).ptr);
 }
 
 extern "C" {
@@ -134,6 +140,7 @@ void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell
 }
 void vams_ctx_set_report_at(vams_ctx* ctx, vams_str at) {
   ctx->reportAt = view(at);
+  ctx->reportTime = NAN;
 }
 void vams_ctx_set_analysis_name(vams_ctx* ctx, vams_str name) {
   // (called at every evaluation, mostly without a name)

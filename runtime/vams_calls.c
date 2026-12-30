@@ -254,3 +254,25 @@ vams_str vams_dev_call_str(vams_sys_str_fn* fn, vams_ctx* ctx, const vams_arg* t
   if (cells != local) free(cells);
   return r;
 }
+
+void vams_dev_failed_checks(vams_env* env, uint32_t n, const uint8_t* fn, const double* failed) {
+  /* operands outside the domain of each function (vams_sys_domain_error says which function it was) */
+  static const double outside[][2] = {
+      [VAMS_DOMAIN_SQRT] = {-1.0, 0.0}, [VAMS_DOMAIN_LN] = {-1.0, 0.0},    [VAMS_DOMAIN_LOG] = {-1.0, 0.0},
+      [VAMS_DOMAIN_LN1P] = {-2.0, 0.0}, [VAMS_DOMAIN_POW] = {0.0, -1.0},   [VAMS_DOMAIN_ASIN] = {2.0, 0.0},
+      [VAMS_DOMAIN_ACOS] = {2.0, 0.0},  [VAMS_DOMAIN_ACOSH] = {0.0, 0.0},  [VAMS_DOMAIN_ATANH] = {2.0, 0.0},
+      [VAMS_DOMAIN_MOD] = {1.0, 0.0},   [VAMS_DOMAIN_UNKNOWN] = {0.0, 1.0}};
+  if (!env || !env->ctx) return;
+  if (env->ctx_used) { /* what an earlier evaluation left */
+    vams_ctx_begin(env->ctx, env->step);
+    env->ctx_used = 0;
+  }
+  if (!env->domain_errors) return;
+  double any = 0.0;
+  for (uint32_t k = 0; k < n; ++k) any += failed[k];
+  if (any == 0.0) return;
+  vams_dev_ctx_use(env);
+  for (uint32_t k = 0; k < n; ++k)
+    if (failed[k] != 0.0) vams_sys_domain_error(env->ctx, fn[k], outside[fn[k]][0], outside[fn[k]][1]);
+  vams_ctx_end(env->ctx);
+}

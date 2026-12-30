@@ -243,106 +243,130 @@ struct Class {
   RollClass out;
 };
 
-// The class as a module, from its first component.
-void buildSub(const AmirModule& m, Class& c) {
-  const ir::Body& body = m.body;
-  RollClass& r = c.out;
-  const size_t slots = c.consts.size();
-  auto bitsOf = [&](uint32_t id) {
-    return std::bit_cast<uint64_t>(m.consts[body.insts[id].a]);
-  };
-  std::vector<uint32_t> tableOf(slots, kNone32);
-  for (size_t k = 0; k < slots; ++k)
-    for (uint32_t i = 1; i < r.count && tableOf[k] == kNone32; ++i)
-      if (bitsOf(c.constIds[i * slots + k]) != bitsOf(c.constIds[k])) tableOf[k] = r.tables++;
-  for (uint32_t i = 0; r.tables && i < r.count; ++i)
+// The class as a module, from the words of its first component, which name every operand as the class does.
+class SubModule {
+ public:
+  SubModule(const AmirModule& module, Class& cls)
+      : m(module),
+        c(cls),
+        r(cls.out),
+        constTable(findTables()),
+        idOf(cls.order.size()),
+        loaded(r.loads.size(), kNone32),
+        b(declare(), false, FpModel::Exact, cls.order.size() + cls.consts.size() + 8) {}
+
+  void build() {
+    for (size_t k = 0; k < c.consts.size(); ++k) {
+      const ir::Inst& in = m.body.insts[c.consts[k]];
+      constOf.push_back(constTable[k] == kNone32 ? b.constant(m.consts[in.a], in.type)
+                                                 : b.value(AOp::Param, in.type, r.cards + constTable[k]));
+    }
+    for (uint32_t k = 0; k < r.loads.size(); ++k)  // first of all: before any store
+      if (r.loads[k]) loaded[k] = b.value(AOp::Load, static_cast<Type>(r.loads[k] - 1), k);
+    while (at < c.words.size()) entry(word());
+    b.effect(AOp::Ret);
+  }
+
+ private:
+  // A constant that is not the same in every component becomes a parameter: which one, else kNone32.
+  std::vector<uint32_t> findTables() {
+    const size_t slots = c.consts.size();
+    auto valueOf = [&](uint32_t component, size_t slot) {
+      return m.consts[m.body.insts[c.constIds[component * slots + slot]].a];
+    };
+    auto bitsOf = [&](uint32_t component, size_t slot) {
+      return std::bit_cast<uint64_t>(valueOf(component, slot));
+    };
+    std::vector<uint32_t> table(slots, kNone32);
     for (size_t k = 0; k < slots; ++k)
-      if (tableOf[k] != kNone32) r.constant.push_back(m.consts[body.insts[c.constIds[i * slots + k]].a]);
-  AmirModule& sub = r.sub;
-  sub.name = m.name;
-  sub.nets.assign(r.inputs + r.contribs, m.name);
-  sub.params.assign(r.cards + r.tables, m.name);
-  sub.paramDefaults.assign(r.cards + r.tables, 0.0);
-  for (uint32_t k = 0; k < r.loads.size(); ++k)
-    sub.memory.push_back(
-        AmirModule::MemoryVar{m.name, r.loads[k] ? static_cast<Type>(r.loads[k] - 1) : Type::Real, k, 1, {}});
-  AmirBuilder b(sub, false, FpModel::Exact, c.order.size() + slots + 8);
-  std::vector<uint32_t> idOf(c.order.size()), constOf(slots);
-  uint32_t contribs = 0;
-  for (size_t k = 0; k < slots; ++k) {
-    const ir::Inst& in = body.insts[c.consts[k]];
-    constOf[k] = tableOf[k] == kNone32 ? b.constant(m.consts[in.a], in.type)
-                                       : b.value(AOp::Param, in.type, r.cards + tableOf[k]);
+      for (uint32_t i = 1; i < r.count && table[k] == kNone32; ++i)
+        if (bitsOf(i, k) != bitsOf(0, k)) table[k] = r.tables++;
+    for (uint32_t i = 0; r.tables && i < r.count; ++i)
+      for (size_t k = 0; k < slots; ++k)
+        if (table[k] != kNone32) r.constant.push_back(valueOf(i, k));
+    return table;
   }
-  // The words, read back: they name every operand as the class does.
-  size_t w = 0;
-  std::vector<Type> cardType;
-  std::vector<uint32_t> loaded(r.loads.size(), kNone32);  // first of all: before any store
-  for (uint32_t k = 0; k < r.loads.size(); ++k)
-    if (r.loads[k]) loaded[k] = b.value(AOp::Load, static_cast<Type>(r.loads[k] - 1), k);
-  auto operandOf = [&](uint32_t code) {
+  AmirModule& declare() {
+    AmirModule& sub = r.sub;
+    sub.name = m.name;
+    sub.nets.assign(r.inputs + r.contribs, m.name);
+    sub.params.assign(r.cards + r.tables, m.name);
+    sub.paramDefaults.assign(r.cards + r.tables, 0.0);
+    for (uint32_t k = 0; k < r.loads.size(); ++k) {
+      const Type type = r.loads[k] ? static_cast<Type>(r.loads[k] - 1) : Type::Real;
+      sub.memory.push_back(AmirModule::MemoryVar{m.name, type, k, 1, {}});
+    }
+    return sub;
+  }
+
+  uint32_t word() { return c.words[at++]; }
+  uint32_t operand() {
+    const uint32_t code = word();
     if (code == kNone32) return kNone32;
-    const uint32_t at = code & ((1u << Canon::kTagShift) - 1);
+    const uint32_t k = code & ((1u << Canon::kTagShift) - 1);
     switch (code >> Canon::kTagShift) {
-      case Canon::ConstSlot: return constOf[at];
+      case Canon::ConstSlot: return constOf[k];
       case Canon::CardSlot:
-        return at & Canon::kVariable ? loaded[at & ~Canon::kVariable] : b.value(AOp::Param, cardType[at], at);
-      case Canon::Sys: return b.value(AOp::SysQuery, Type::Real, at);
-      default: return idOf[at];
+        return k & Canon::kVariable ? loaded[k & ~Canon::kVariable] : b.value(AOp::Param, cardType[k], k);
+      case Canon::Sys: return b.value(AOp::SysQuery, Type::Real, k);
+      default: return idOf[k];
     }
-  };
-  size_t local = 0;
-  while (w < c.words.size()) {
-    const uint32_t head = c.words[w++];
-    const AOp op = static_cast<AOp>(head & 0xff);
-    const Type type = static_cast<Type>(head >> 8 & 0xff);
-    if (head & Canon::kFlow) {
-      const uint32_t pos = c.words[w++], neg = c.words[w++];
-      sub.flows.push_back(AmirModule::FlowBranch{pos, neg, (head & 1) != 0});
-      continue;
-    }
-    if (head & Canon::kConst) {
-      w += c.words[w] == Canon::kAnyReal ? 1 : 2;
-      continue;
-    }
-    if ((head & Canon::kCard) && (head >> 20 & 3) == CardMemory) {
-      ++w;
-      continue;
-    }
-    if (head & Canon::kCard) {
-      cardType.push_back(type);
-      continue;
-    }
-    if (head & Canon::kEffect) {
-      const uint32_t value = operandOf(c.words[w++]);
-      if (head & Canon::kStore) {
-        b.effect(AOp::Store, c.words[w++], kNone32, value);
-        continue;
-      }
-      if (head & Canon::kOnBranch) {
-        const uint32_t pos = c.words[w++], neg = c.words[w++];
-        b.effect(op, pos, neg, value);
-        continue;
-      }
-      b.effect(AOp::ContribFlow, r.inputs + contribs++, kNone32, value);
-      continue;
-    }
-    const ir::OpInfo& oi = kAmirOps[idx(op)];
-    std::array<uint32_t, 3> v{kNone32, kNone32, kNone32};
-    int at = 0;
-    for (ir::Operand kind : {oi.a, oi.b, oi.c}) {
-      if (kind == ir::Operand::N || kind == ir::Operand::B || kind == ir::Operand::U)
-        v[at] = c.words[w++];
-      else if (isValue(kind))
-        v[at] = operandOf(c.words[w++]);
-      else if (kind == ir::Operand::S)
-        v[at] = sub.numStates++;
-      ++at;
-    }
-    idOf[local++] = b.value(op, type, v[0], v[1], v[2]);
   }
-  b.effect(AOp::Ret);
-}
+  void entry(uint32_t head) {
+    if (head & Canon::kFlow) {
+      const uint32_t pos = word(), neg = word();
+      r.sub.flows.push_back(AmirModule::FlowBranch{pos, neg, (head & 1) != 0});
+    } else if (head & Canon::kConst) {
+      at += c.words[at] == Canon::kAnyReal ? 1 : 2;
+    } else if (head & Canon::kCard) {
+      if ((head >> 20 & 3) == CardMemory)
+        ++at;
+      else
+        cardType.push_back(typeOf(head));
+    } else if (head & Canon::kEffect) {
+      effect(head);
+    } else {
+      value(head);
+    }
+  }
+  void effect(uint32_t head) {
+    const uint32_t value = operand();
+    if (head & Canon::kStore) {
+      b.effect(AOp::Store, word(), kNone32, value);
+    } else if (head & Canon::kOnBranch) {
+      const uint32_t pos = word(), neg = word();
+      b.effect(opOf(head), pos, neg, value);
+    } else {
+      b.effect(AOp::ContribFlow, r.inputs + contribs++, kNone32, value);
+    }
+  }
+  void value(uint32_t head) {
+    const ir::OpInfo& oi = kAmirOps[idx(opOf(head))];
+    std::array<uint32_t, 3> v{kNone32, kNone32, kNone32};
+    const std::array kinds{oi.a, oi.b, oi.c};
+    for (size_t k = 0; k < kinds.size(); ++k) {
+      if (kinds[k] == ir::Operand::N || kinds[k] == ir::Operand::B || kinds[k] == ir::Operand::U)
+        v[k] = word();
+      else if (isValue(kinds[k]))
+        v[k] = operand();
+      else if (kinds[k] == ir::Operand::S)
+        v[k] = r.sub.numStates++;
+    }
+    idOf[local++] = b.value(opOf(head), typeOf(head), v[0], v[1], v[2]);
+  }
+  static AOp opOf(uint32_t head) { return static_cast<AOp>(head & 0xff); }
+  static Type typeOf(uint32_t head) { return static_cast<Type>(head >> 8 & 0xff); }
+
+  const AmirModule& m;
+  Class& c;
+  RollClass& r;
+  size_t at = 0;                              // the next word
+  uint32_t local = 0, contribs = 0;           // values, contributions so far
+  std::vector<uint32_t> constTable, constOf;  // per constant of the class: its table, its value in `sub`
+  std::vector<uint32_t> idOf, loaded;         // per value of the component; per variable
+  std::vector<Type> cardType;
+  AmirBuilder b;
+};
 
 }  // namespace
 
@@ -393,7 +417,7 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
     k.constIds.insert(k.constIds.end(), canon.consts.begin(), canon.consts.end());
   }
   for (Class& c : classes) {
-    buildSub(m, c);
+    SubModule(m, c).build();
     plan.classes.push_back(std::move(c.out));
   }
   return true;
@@ -410,88 +434,126 @@ bool worthRolling(const RollPlan& plan, size_t size, uint32_t lanes) {
   }
   return filled * 20 >= vectors * lanes * (size < 4096 ? 13 : 9) && size * filled >= 2000 * vectors;
 }
-std::optional<RollPlan> planRoll(const RollInput& input, bool always) {
-  const AmirModule& m = input.m;
-  const ir::Body& body = m.body;
-  const uint32_t n = static_cast<uint32_t>(body.insts.size()), F = static_cast<uint32_t>(input.flows.size());
-  if (body.blocks.size() != 1) return std::nullopt;
-  const FlowOf flowOf(input);
-  // What depends on an unknown ties the contributions that use it together; what does not
-  // (parameters, temperature, time, constants) is computed for each component again, as is
-  // the difference of two potentials. Contributions to a branch whose flow is an unknown make
-  // one equation, and a variable that is stored ties its store and all that reads it. The flows stand behind the
-  // instructions, and the variables behind them.
-  const uint32_t M = static_cast<uint32_t>(input.memory.size()), firstStore = M ? input.storeNet() : kNone32,
-                 firstLoad = M ? input.params : kNone32;
-  std::vector<uint8_t> moving(n, 0), stored(M, 0);
-  Sets sets(n + F + M);
-  auto storeOf = [&](const ir::Inst& in) {
-    return static_cast<AOp>(in.op) == AOp::ContribFlow && in.a != kNone32 && in.a >= firstStore ? in.a - firstStore
-                                                                                                : kNone32;
-  };
-  for (uint32_t i = 0; i < n; ++i)
-    if (const uint32_t v = storeOf(body.insts[i]); v != kNone32) stored[v] = 1, sets.join(i, n + F + v);
-  for (uint32_t i = 0; i < n; ++i) {
-    const ir::Inst& in = body.insts[i];
-    const ir::OpInfo& oi = kAmirOps[in.op];
-    const AOp op = static_cast<AOp>(in.op);
-    if (op == AOp::FlowUnknown)
-      return std::nullopt;  // the body reads flows as nets (RollInput): the key does not name one
-    if (op == AOp::Param && in.a >= firstLoad && in.a != kNone32 && stored[in.a - firstLoad])
-      moving[i] = 1, sets.join(i, n + F + in.a - firstLoad);
-    if (op == AOp::Potential || op == AOp::JacResist || op == AOp::JacReact)
-      continue;  // the kernels make their own derivatives
-    auto use = [&](ir::Operand kind, uint32_t v) {
-      if (!isValue(kind) || v == kNone32) return;
-      const bool potential = static_cast<AOp>(body.insts[v].op) == AOp::Potential;
-      if (!moving[v] && !potential) return;
-      if (oi.flags & ir::Pure) moving[i] = 1;
-      if (!potential) sets.join(i, v);
-    };
-    use(oi.a, in.a);
-    use(oi.b, in.b);
-    use(oi.c, in.c);
-    if (op == AOp::ContribFlow || op == AOp::ContribPotential) {
-      const uint32_t k = flowOf(in);
-      if (k != kNone32)
-        sets.join(i, n + k);
-      else if (op == AOp::ContribPotential)
-        return std::nullopt;
-    } else if (!(oi.flags & ir::Pure) && op != AOp::Ret) {
-      return std::nullopt;
+namespace {
+
+// Cuts a body into components: what depends on an unknown ties the contributions that use it together; what does not
+// (parameters, temperature, time, constants) is computed for each component again, as is the difference of two
+// potentials. Contributions to a branch whose flow is an unknown make one equation, and a variable that is stored ties
+// its store and all that reads it.
+class Components {
+ public:
+  explicit Components(const RollInput& in)
+      : input(in),
+        body(in.m.body),
+        n(static_cast<uint32_t>(in.m.body.insts.size())),
+        F(static_cast<uint32_t>(in.flows.size())),
+        M(static_cast<uint32_t>(in.memory.size())),
+        firstStore(M ? in.storeNet() : kNone32),
+        firstLoad(M ? in.params : kNone32),
+        flowOf(in),
+        sets(n + F + M) {}
+
+  bool make(bool always, RollPlan& plan) {
+    if (!tie()) return false;
+    plan.component.assign(n, kNone32);
+    plan.slot.assign(n, kNone32);
+    plan.flowComponent.assign(F, kNone32);
+    plan.flowSlot.assign(F, kNone32);
+    number(plan);
+    if (effects.empty()) return false;
+    return classify(input.m, first, effects, input.flows, &flowOf, always, plan, firstLoad, firstStore);
+  }
+
+ private:
+  // The members of `sets`: instructions, behind them the flows, and behind those the variables.
+  uint32_t flow(uint32_t k) const { return n + k; }
+  uint32_t variable(uint32_t v) const { return n + F + v; }
+  AOp opOf(uint32_t i) const { return static_cast<AOp>(body.insts[i].op); }
+  bool isStore(uint32_t i) const {
+    return opOf(i) == AOp::ContribFlow && body.insts[i].a != kNone32 && body.insts[i].a >= firstStore;
+  }
+
+  // False: an instruction that no component can have.
+  bool tie() {
+    std::vector<uint8_t> moving(n, 0);  // depends on an unknown, or on a variable that is stored
+    std::vector<uint8_t> stored(M, 0);
+    for (uint32_t i = 0; i < n; ++i)
+      if (isStore(i)) {
+        const uint32_t v = body.insts[i].a - firstStore;
+        stored[v] = 1;
+        sets.join(i, variable(v));
+      }
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = body.insts[i];
+      const AOp op = opOf(i);
+      const ir::OpInfo& oi = kAmirOps[in.op];
+      const bool pure = (oi.flags & ir::Pure) != 0;
+      if (op == AOp::FlowUnknown) return false;  // the body reads flows as nets (RollInput): the key does not name one
+      if (op == AOp::Param && in.a >= firstLoad && in.a != kNone32 && stored[in.a - firstLoad]) {
+        moving[i] = 1;
+        sets.join(i, variable(in.a - firstLoad));
+      }
+      if (op == AOp::Potential || op == AOp::JacResist || op == AOp::JacReact)
+        continue;  // the kernels make their own derivatives
+      auto use = [&](ir::Operand kind, uint32_t v) {
+        if (!isValue(kind) || v == kNone32) return;
+        const bool potential = opOf(v) == AOp::Potential;
+        if (!moving[v] && !potential) return;
+        if (pure) moving[i] = 1;
+        if (!potential) sets.join(i, v);
+      };
+      use(oi.a, in.a);
+      use(oi.b, in.b);
+      use(oi.c, in.c);
+      if (op == AOp::ContribFlow || op == AOp::ContribPotential) {
+        const uint32_t k = flowOf(in);
+        if (k == kNone32 && op == AOp::ContribPotential) return false;
+        if (k != kNone32) sets.join(i, flow(k));
+      } else if (!pure && op != AOp::Ret) {
+        return false;
+      }
     }
+    return true;
   }
-  RollPlan plan;
-  plan.component.assign(n, kNone32);
-  plan.slot.assign(n, kNone32);
-  plan.flowComponent.assign(F, kNone32);
-  plan.flowSlot.assign(F, kNone32);
-  std::vector<uint32_t> compOfSet(n + F, kNone32), first;  // first: per component, where its effects begin
-  uint32_t comps = 0;
-  auto isEffect = [&](uint32_t i) {
-    return i >= n || static_cast<AOp>(body.insts[i].op) == AOp::ContribFlow ||
-           static_cast<AOp>(body.insts[i].op) == AOp::ContribPotential;
-  };
-  auto component = [&](uint32_t i) -> uint32_t& {
-    return i < n ? plan.component[i] : plan.flowComponent[i - n];
-  };
-  for (uint32_t i = 0; i < n + F; ++i) {
-    if (!isEffect(i)) continue;
-    uint32_t& c = compOfSet[sets.find(i)];
-    if (c == kNone32) c = comps++, first.push_back(0);
-    component(i) = c;
-    ++first[c];
-  }
-  if (comps == 0) return std::nullopt;
-  first.push_back(0);
-  std::exclusive_scan(first.begin(), first.end(), first.begin(), 0u);
-  std::vector<uint32_t> effects(first.back());
-  {
+
+  // Numbers the components in the order of the body, and lists the effects of each.
+  void number(RollPlan& plan) {
+    auto isEffect = [&](uint32_t i) {
+      return i >= n || opOf(i) == AOp::ContribFlow || opOf(i) == AOp::ContribPotential;
+    };
+    auto component = [&](uint32_t i) -> uint32_t& {
+      return i < n ? plan.component[i] : plan.flowComponent[i - n];
+    };
+    std::vector<uint32_t> ofSet(n + F, kNone32);
+    for (uint32_t i = 0; i < n + F; ++i) {
+      if (!isEffect(i)) continue;
+      uint32_t& c = ofSet[sets.find(i)];
+      if (c == kNone32) c = static_cast<uint32_t>(first.size()), first.push_back(0);
+      component(i) = c;
+      ++first[c];
+    }
+    first.push_back(0);
+    std::exclusive_scan(first.begin(), first.end(), first.begin(), 0u);
+    effects.resize(first.back());
     std::vector<uint32_t> at(first.begin(), first.end() - 1);
     for (uint32_t i = 0; i < n + F; ++i)
       if (isEffect(i)) effects[at[component(i)]++] = i;
   }
-  if (!classify(m, first, effects, input.flows, &flowOf, always, plan, firstLoad, firstStore)) return std::nullopt;
+
+  const RollInput& input;
+  const ir::Body& body;
+  const uint32_t n, F, M;  // instructions, flows, variables
+  const uint32_t firstStore, firstLoad;
+  const FlowOf flowOf;
+  Sets sets;
+  std::vector<uint32_t> first, effects;  // effects[first[c]] ...: of component c
+};
+
+}  // namespace
+
+std::optional<RollPlan> planRoll(const RollInput& input, bool always) {
+  RollPlan plan;
+  if (input.m.body.blocks.size() != 1 || !Components(input).make(always, plan)) return std::nullopt;
   return plan;
 }
 

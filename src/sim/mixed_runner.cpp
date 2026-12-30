@@ -257,7 +257,7 @@ struct Mixed : RunnerCore {
     pi.initialStep = first;
     pi.finalStep = t == finalTime;
     pi.analysis = analysis == AnalysisKind::Tran && first ? AnalysisKind::Ic : analysis;
-    if (times.size() >= 2) pi.at.set(t);
+    if (times.size() >= 2) pi.reportTime = t;
     if (!acc || *acc != t) {
       // Start Newton from the last solution, the waves at t.
       // (under step control xAcc may be a solution that was dropped)
@@ -411,7 +411,7 @@ struct Mixed : RunnerCore {
       PointInfo to;
       to.time = t;
       to.analysis = analysis;
-      if (times.size() >= 2) to.at.set(t);
+      if (times.size() >= 2) to.reportTime = t;
       x = xAcc;
       clearFlags();
       if (!startAfresh(to, trial)) return false;
@@ -466,7 +466,7 @@ struct Mixed : RunnerCore {
     if (!(pi.time > *prev) || !(pi.time < t)) return true;
     pi.since(pi.time - *prev);
     pi.analysis = analysis;
-    if (times.size() >= 2) pi.at.set(t);
+    if (times.size() >= 2) pi.reportTime = t;
     if (!xAcc.empty()) x = xAcc;
     for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
     applyWaves(pi.time);

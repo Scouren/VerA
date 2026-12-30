@@ -42,11 +42,7 @@ struct ModuleConfig {
   bool bitcode = false;  // the result is ThinLTO bitcode (link.cpp), not machine code
   OrderOptions order;    // of compact kernels, after the passes (order.cpp)
   std::string text() const {
-    static const std::string llvm = [] {  // LLVM itself: its version, its build, its command line
-      const char* extra = std::getenv("VAMSC_LLVM_ARGS");
-      return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
-    }();
-    return std::format("vamsc-module-4|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvm, target.llvmVersion,
+    return std::format("vamsc-module-4|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
                        target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object", order.text());
   }
@@ -56,18 +52,6 @@ OrderOptions orderOptions(const CodegenOptions& o) {
   OrderOptions r;
   r.on = o.order && o.optLevel >= 2;
   return r;
-}
-
-std::string runPasses(LLVMModuleRef mod, const char* pipeline, LLVMTargetMachineRef tm) {
-  std::string error;
-  LLVMPassBuilderOptionsRef pbo = LLVMCreatePassBuilderOptions();
-  if (LLVMErrorRef err = LLVMRunPasses(mod, pipeline, tm, pbo)) {
-    char* text = LLVMGetErrorMessage(err);
-    error = std::string("LLVM optimisation failed: ") + text;
-    LLVMDisposeErrorMessage(text);
-  }
-  LLVMDisposePassBuilderOptions(pbo);
-  return error;
 }
 
 // The passes over generated code, and what LLVM leaves undone in it.
@@ -80,17 +64,6 @@ std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetM
   if (error.empty()) error = runPasses(mod, pipeline.c_str(), tm);
   if (error.empty()) foldParity(mod);
   return error;
-}
-
-LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel level, std::string& error) {
-  LLVMTargetRef target = nullptr;
-  char* message = nullptr;
-  if (LLVMGetTargetFromTriple(t.triple.c_str(), &target, &message)) {
-    error = "LLVM has no target for `" + t.triple + "`: " + takeMessage(message);
-    return nullptr;
-  }
-  return LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level, LLVMRelocPIC,
-                                 LLVMCodeModelDefault);
 }
 
 // LLVM before 23 selects a masked vpternlog with its constant inverted for
@@ -256,11 +229,7 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
   if (LLVMParseBitcodeInContext2(c, buffer, &mod)) {
     error = "LLVM could not read a module back (a compiler bug)";
   } else {
-    char* message = nullptr;
-    if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message))
-      error = "the LLVM IR of a module is invalid (a compiler bug): " + takeMessage(message);
-    else
-      LLVMDisposeMessage(message);
+    error = invalidity(mod, "the LLVM IR of a module");
     LLVMTargetMachineRef tm = error.empty() ? targetMachine(cfg.target, cfg.level, error) : nullptr;
     if (tm) {
       if (cfg.bitcode) {
@@ -351,133 +320,200 @@ void alignWideFrames(Unit& x) {
   }
 }
 
+// A target machine and its data layout.
+struct Target {
+  LLVMTargetMachineRef tm;
+  LLVMTargetDataRef layout;
+  Target(const TargetInfo& t, LLVMCodeGenOptLevel level, std::string& error)
+      : tm(targetMachine(t, level, error)), layout(tm ? LLVMCreateTargetDataLayout(tm) : nullptr) {}
+  ~Target() {
+    if (!tm) return;
+    LLVMDisposeTargetData(layout);
+    LLVMDisposeTargetMachine(tm);
+  }
+  Target(const Target&) = delete;
+};
+
+// How the unit is compiled, for its key: with LTO also which modules leave as bitcode.
+std::string configText(const Unit& x, bool lto) {
+  const int opt = x.opt.optLevel;
+  std::string text =
+      ModuleConfig{x.target, codeGenLevel(opt), std::format("O{}", opt), lto, orderOptions(x.opt)}.text();
+  if (!lto) return text;
+  const BackendServices& services = *x.opt.services;
+  std::vector<std::string> names(services.ltoSymbols.begin(), services.ltoSymbols.end());
+  std::ranges::sort(names);
+  text += services.lto == LtoMode::All ? "|all" : "|auto";
+  for (const std::string& n : names) text += "," + n;
+  return text;
+}
+
+// The unit as emitted, for the record of what became of it. The cut and the partition are
+// vamsc's own code, so the key holds vamsc's build.
+Hash256 unitKey(const Unit& x, bool lto) {
+  static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
+  LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
+  const Hash256 key = Hasher()
+                          .field("vamsc-unit-2")
+                          .field(self)
+                          .field(configText(x, lto))
+                          .field(x.tag)
+                          .field(x.largeBody ? "large" : "")
+                          .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)})
+                          .finish();
+  LLVMDisposeMemoryBuffer(bc);
+  return key;
+}
+
+size_t instructionsOf(LLVMModuleRef mod) {
+  size_t total = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) total += instructionCount(f);
+  return total;
+}
+
+ModuleConfig configOf(const Unit& x, const ModuleImage& image, LLVMCodeGenOptLevel level, bool lto) {
+  const int opt = x.opt.optLevel;
+  ModuleConfig cfg{x.target, level, opt > 0 ? std::format("default<O{}>", std::min(opt, 3)) : "", false,
+                   orderOptions(x.opt)};
+  if (!image.code) cfg.pipeline = "globaldce";
+  if (image.cold && opt > 0) {
+    cfg.level = LLVMCodeGenLevelNone;
+    cfg.pipeline =
+        image.huge ? "function(sroa,early-cse,simplifycfg)" : "default<O1>";  // (even that takes more than its size)
+    cfg.order.on = false;
+  } else if (image.code && lto && (x.opt.services->lto == LtoMode::All || (image.callsRuntime && !image.compact))) {
+    cfg.bitcode = true;
+    cfg.pipeline = std::format("thinlto-pre-link<O{}>,embed-bitcode<thinlto;emit-summary>", std::min(opt, 3));
+  }
+  return cfg;
+}
+
+// --dump=llvm-opt: one module, in place.
+void optimizeForDump(Unit& x, LLVMTargetMachineRef tm, bool wantObject, ObjectCode& out) {
+  const int opt = x.opt.optLevel;
+  if (opt > 0) out.error = optimise(x.mod, std::format("default<O{}>", std::min(opt, 3)), tm);
+  out.ir = textOf(x.mod);
+  if (wantObject && out.error.empty()) out.objects.push_back(emitObject(x.mod, tm, out.error));
+}
+
 }  // namespace
+
+// ---- LLVM's parts of a compilation (llvm_unit.h) ----
+
+LLVMCodeGenOptLevel be::codeGenLevel(int optLevel) {
+  return optLevel <= 0   ? LLVMCodeGenLevelNone
+         : optLevel == 1 ? LLVMCodeGenLevelLess
+         : optLevel == 2 ? LLVMCodeGenLevelDefault
+                         : LLVMCodeGenLevelAggressive;
+}
+
+LLVMTargetMachineRef be::targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel level, std::string& error) {
+  LLVMTargetRef target = nullptr;
+  char* message = nullptr;
+  if (LLVMGetTargetFromTriple(t.triple.c_str(), &target, &message)) {
+    error = "LLVM has no target for `" + t.triple + "`: " + takeMessage(message);
+    return nullptr;
+  }
+  LLVMTargetMachineRef tm = LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level,
+                                                    LLVMRelocPIC, LLVMCodeModelDefault);
+  if (!tm) error = "LLVM made no target machine for `" + t.triple + "`, processor `" + t.cpu + "`";
+  return tm;
+}
+
+std::string be::runPasses(LLVMModuleRef mod, const char* pipeline, LLVMTargetMachineRef tm) {
+  std::string error;
+  LLVMPassBuilderOptionsRef pbo = LLVMCreatePassBuilderOptions();
+  if (LLVMErrorRef err = LLVMRunPasses(mod, pipeline, tm, pbo)) {
+    char* text = LLVMGetErrorMessage(err);
+    error = std::string("LLVM optimisation failed: ") + text;
+    LLVMDisposeErrorMessage(text);
+  }
+  LLVMDisposePassBuilderOptions(pbo);
+  return error;
+}
+
+std::string be::invalidity(LLVMModuleRef mod, std::string_view what) {
+  char* message = nullptr;
+  if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message))
+    return std::string(what) + " is invalid (a compiler bug): " + takeMessage(message);
+  LLVMDisposeMessage(message);
+  return {};
+}
+
+std::string be::textOf(LLVMModuleRef mod) {
+  char* text = LLVMPrintModuleToString(mod);
+  std::string out = text;
+  LLVMDisposeMessage(text);
+  return out;
+}
+
+const std::string& be::llvmIdentity() {
+  static const std::string identity = [] {
+    const char* extra = std::getenv("VAMSC_LLVM_ARGS");
+    return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
+  }();
+  return identity;
+}
 
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   ObjectCode out;
   const int opt = x.opt.optLevel;
-  LLVMCodeGenOptLevel level = opt <= 0   ? LLVMCodeGenLevelNone
-                              : opt == 1 ? LLVMCodeGenLevelLess
-                              : opt == 2 ? LLVMCodeGenLevelDefault
-                                         : LLVMCodeGenLevelAggressive;
-  LLVMTargetMachineRef tm = targetMachine(x.target, level, out.error);
-  if (!tm) return out;
-  LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(tm);
-  LLVMSetModuleDataLayout(x.mod, layout);
-  struct Cleanup {
-    LLVMTargetMachineRef& tm;
-    LLVMTargetDataRef layout;
-    ~Cleanup() {
-      LLVMDisposeTargetData(layout);
-      LLVMDisposeTargetMachine(tm);
-    }
-  } cleanup{tm, layout};
-  auto print = [&] {
-    char* text = LLVMPrintModuleToString(x.mod);
-    out.ir = text;
-    LLVMDisposeMessage(text);
-  };
-  auto valid = [&](const char* what) {
-    char* message = nullptr;
-    if (LLVMVerifyModule(x.mod, LLVMReturnStatusAction, &message)) {
-      out.error = std::string(what) + " is invalid (a compiler bug): " + takeMessage(message);
-      return false;
-    }
-    LLVMDisposeMessage(message);
-    return true;
-  };
+  LLVMCodeGenOptLevel level = codeGenLevel(opt);
+  const Target target(x.target, level, out.error);
+  if (!target.tm) return out;
+  LLVMSetModuleDataLayout(x.mod, target.layout);
   limitMathInlining(x);
   alignWideFrames(x);
-  if (dump == IrDump::Emitted) print();
-  const bool images = wantObject && dump != IrDump::Optimized;  // else: one module, in place, for the dump
+  if (dump == IrDump::Emitted) out.ir = textOf(x.mod);
+  const bool images = wantObject && dump != IrDump::Optimized;
 
-  // The unit as emitted, if the cache knows what became of it. The cut and the partition are
-  // vamsc's own code, so the key holds vamsc's build; a unit of one module needs no record of
-  // its own (its module's key is as good).
-  BackendServices* services = x.opt.services;
+  const BackendServices* services = x.opt.services;
   ObjectCache* cache = images && services ? services->cache : nullptr;
   const bool lto =
       images && services && services->lto != LtoMode::Off && opt >= 2 &&
       (x.opt.emit == EmitKind::Executable || x.opt.emit == EmitKind::SharedLib || x.opt.emit == EmitKind::Osdi);
   std::shared_ptr<UnitRecord> record;
-  if (cache) {
-    size_t total = 0;
-    for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) total += instructionCount(f);
-    if (total >= kDataApart) {
-      static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
-      ModuleConfig cfg{x.target, level, std::format("O{}", opt), lto, orderOptions(x.opt)};
-      std::string ltoKey;
-      if (lto) {  // which modules leave as bitcode
-        std::vector<std::string> names(services->ltoSymbols.begin(), services->ltoSymbols.end());
-        std::sort(names.begin(), names.end());
-        ltoKey = services->lto == LtoMode::All ? "all" : "auto";
-        for (const std::string& n : names) ltoKey += "," + n;
-      }
-      LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
-      Hash256 key = Hasher()
-                        .field("vamsc-unit-1")
-                        .field(self)
-                        .field(cfg.text())
-                        .field(x.tag)
-                        .field(x.largeBody ? "large" : "")
-                        .field(ltoKey)
-                        .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)})
-                        .finish();
-      LLVMDisposeMemoryBuffer(bc);
-      record = std::make_shared<UnitRecord>();
-      std::vector<std::string> objects;
-      if (cache->get(ObjectCache::Kind::Unit, key, objects, &record->old) && !cache->verifying()) {
-        out.objects = std::move(objects);
-        return out;
-      }
-      record->cache = cache;
-      record->key = key;
+  if (cache && instructionsOf(x.mod) >= kDataApart) {  // (a unit of one module needs none: its module's key is as good)
+    record = std::make_shared<UnitRecord>();
+    record->cache = cache;
+    record->key = unitKey(x, lto);
+    std::vector<std::string> objects;
+    if (cache->get(ObjectCache::Kind::Unit, record->key, objects, &record->old) && !cache->verifying()) {
+      out.objects = std::move(objects);
+      return out;
     }
   }
 
-  if (!valid("the generated LLVM IR")) return out;
+  if (out.error = invalidity(x.mod, "the generated LLVM IR"); !out.error.empty()) return out;
   // A function too large for LLVM to compile in linear time is cut into parts (llvm_split.cpp).
-  if (splitLargeFunctions(x, layout) != 0 && !valid("the LLVM IR of a function cut into parts")) return out;
-  // A function left too large by the cut (thousands of small blocks: no long run to cut) in a
-  // unit with an unoptimised body: machine code at -O0 for the unit, as before the cut.
-  if (x.largeBody && opt > 0 && level != LLVMCodeGenLevelNone && largestFunction(x.mod) > kSplitLimit * 4)
-    level = LLVMCodeGenLevelNone;
-  const std::string pipeline = opt > 0 ? std::format("default<O{}>", std::min(opt, 3)) : std::string();
-
+  if (splitLargeFunctions(x, target.layout) != 0) {
+    out.error = invalidity(x.mod, "the LLVM IR of a function cut into parts");
+    if (!out.error.empty()) return out;
+  }
   if (!images) {
-    if (dump != IrDump::Optimized) return out;
-    if (!pipeline.empty()) out.error = optimise(x.mod, pipeline, tm);
-    print();
-    if (wantObject && out.error.empty()) out.objects.push_back(emitObject(x.mod, tm, out.error));
+    if (dump == IrDump::Optimized) optimizeForDump(x, target.tm, wantObject, out);
     return out;
   }
+  // A function left too large by the cut (thousands of small blocks: no long run to cut) in a
+  // unit with an unoptimised body: machine code at -O0 for the unit, as before the cut.
+  if (x.largeBody && opt > 0 && largestFunction(x.mod) > kSplitLimit * 4) level = LLVMCodeGenLevelNone;
 
-  std::vector<ModuleImage> modules = partitionUnit(x, layout);
+  std::vector<ModuleImage> modules = partitionUnit(x, target.layout);
   out.objects.resize(modules.size());
   if (record) {
     record->blobs.resize(modules.size());
     record->missing = modules.size();
   }
   for (size_t i = 0; i < modules.size(); ++i) {
-    ModuleConfig cfg{x.target, level, modules[i].code ? pipeline : std::string("globaldce"), false,
-                     orderOptions(x.opt)};
-    if (modules[i].cold && opt > 0) {
-      cfg.level = LLVMCodeGenLevelNone;
-      cfg.pipeline = modules[i].huge ? "function(sroa,early-cse,simplifycfg)"
-                                     : "default<O1>";  // (even that takes more than its size)
-      cfg.order.on = false;
-    } else if (modules[i].code && lto &&
-               (services->lto == LtoMode::All || (modules[i].callsRuntime && !modules[i].compact))) {
-      cfg.bitcode = true;
-      cfg.pipeline = std::format("thinlto-pre-link<O{}>,embed-bitcode<thinlto;emit-summary>", std::min(opt, 3));
-    }
-    out.deferred.push_back({modules[i].bitcode.size(), [image = std::move(modules[i].bitcode), cfg = std::move(cfg),
-                                                        cache, record, i](std::string& error) {
-                              ObjectCache::Blob ref;
-                              std::string object = compileImage(image, cfg, cache, ref, error);
-                              if (record && error.empty()) record->set(i, ref);
-                              return object;
-                            }});
+    ModuleConfig cfg = configOf(x, modules[i], level, lto);
+    const size_t size = modules[i].bitcode.size();
+    out.deferred.push_back(
+        {size, [image = std::move(modules[i].bitcode), cfg = std::move(cfg), cache, record, i](std::string& error) {
+           ObjectCache::Blob ref;
+           std::string object = compileImage(image, cfg, cache, ref, error);
+           if (record && error.empty()) record->set(i, ref);
+           return object;
+         }});
   }
   return out;
 }
@@ -502,11 +538,7 @@ std::string be::compileModuleObject(LLVMModuleRef mod, const TargetInfo& target,
   LLVMSetModuleDataLayout(mod, layout);
   LLVMDisposeTargetData(layout);
   std::string object;
-  char* message = nullptr;
-  if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message))
-    error = "invalid LLVM IR: " + takeMessage(message);
-  else
-    LLVMDisposeMessage(message);
+  error = invalidity(mod, "the LLVM IR of a table");
   if (error.empty()) error = runPasses(mod, std::format("default<O{}>", optLevel).c_str(), tm);
   if (error.empty()) object = emitObject(mod, tm, error);
   LLVMDisposeTargetMachine(tm);

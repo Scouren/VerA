@@ -139,3 +139,8 @@ double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access
   if (env && env->lim_next) env->lim_next[site] = v;
   return v;
 }
+
+double vams_dev_limited(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args,
+                        uint32_t nargs) {
+  return env->lim_next ? env->lim_next[site] : vams_dev_limit(env, site, kind, access, args, nargs);
+}

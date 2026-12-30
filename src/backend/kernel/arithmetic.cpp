@@ -352,23 +352,6 @@ KernelEmitter::Math KernelEmitter::math(Builtin bi, LLVMValueRef a, LLVMValueRef
       r.v = intrinsic("llvm.fabs", a);
       d([&] { r.dx = select(greater(a, zero), one, c(-1.0)); });
       break;
-    case Builtin::Pow:
-      r.v = libm("pow", a, y);
-      d([&] {
-        r.dx = powSlope(a, y, r.v);
-        if (second) r.dy = select(greater(a, zero), fmul(r.v, libm("log", a)), zero);
-      });
-      break;
-    case Builtin::Min:
-    case Builtin::Max: {
-      LLVMValueRef first = bi == Builtin::Min ? less(a, y) : greater(a, y);
-      r.v = select(first, a, y);
-      d([&] {
-        r.dx = select(first, one, zero);
-        r.dy = fsub(one, r.dx);
-      });
-      break;
-    }
     case Builtin::Sinh:
       r.v = libm("sinh", a);
       d([&] { r.dx = libm("cosh", a); });
@@ -384,21 +367,6 @@ KernelEmitter::Math KernelEmitter::math(Builtin bi, LLVMValueRef a, LLVMValueRef
     case Builtin::Acos:
       r.v = libm("acos", a);
       d([&] { r.dx = fdiv(c(-1.0), intrinsic("llvm.sqrt", fsub(one, fmul(a, a)))); });
-      break;
-    case Builtin::Atan2:
-      r.v = libm("atan2", a, y);
-      d([&] {
-        r.dx = fdiv(y, fadd(fmul(a, a), fmul(y, y)));
-        r.dy = fdiv(fneg(a), fadd(fmul(a, a), fmul(y, y)));
-      });
-      break;
-    case Builtin::Hypot:
-      r.v = libm("hypot", a, y);
-      d([&] {
-        LLVMValueRef nonZero = LLVMBuildFCmp(b, LLVMRealUNE, r.v, zero, "");
-        r.dx = select(nonZero, fdiv(a, r.v), zero);
-        r.dy = select(nonZero, fdiv(y, r.v), zero);
-      });
       break;
     case Builtin::Asinh:
       r.v = libm("asinh", a);
@@ -422,22 +390,12 @@ KernelEmitter::Math KernelEmitter::math(Builtin bi, LLVMValueRef a, LLVMValueRef
       r.v = libm("expm1", a);
       d([&] { r.dx = fadd(r.v, one); });
       break;
-    case Builtin::Clog2: {  // ceil(log2(n)) of an unsigned number, 32 bits in a (and its high 32 in y); 0 for 0 and 1
-      auto half = [&](LLVMValueRef v) {
-        return LLVMBuildZExt(b, LLVMBuildTrunc(b, bits(v), x.i32, ""), x.i64, "");
-      };
-      LLVMValueRef n = LLVMBuildOr(b, half(a), LLVMBuildShl(b, half(y), x.ci64(32), ""), "");
-      LLVMValueRef below = LLVMBuildSub(b, n, x.ci64(1), "");
-      LLVMTypeRef types[1] = {x.i64};
-      const char* name = "llvm.ctlz";
-      LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), types, 1);
-      LLVMTypeRef params[2] = {x.i64, x.i1};
-      LLVMValueRef args[2] = {below, LLVMConstInt(x.i1, 0, 0)};
-      LLVMValueRef width =
-          LLVMBuildSub(b, x.ci64(64), LLVMBuildCall2(b, LLVMFunctionType(x.i64, params, 2, 0), f, args, 2, ""), "");
-      r.v = LLVMBuildUIToFP(b, select(LLVMBuildICmp(b, LLVMIntUGT, n, x.ci64(1), ""), width, x.ci64(0)), x.f64, "");
-      break;
-    }
+    case Builtin::Clog2: r.v = clog2(a, y); break;
+    case Builtin::Pow:
+    case Builtin::Min:
+    case Builtin::Max:
+    case Builtin::Atan2:
+    case Builtin::Hypot: return math2(bi, a, y, derivatives, second);
     case Builtin::Rtoi: r.v = intrinsic("llvm.trunc", a); break;
     case Builtin::KnownBits: r.v = a; break;
     case Builtin::Itor:
@@ -447,6 +405,67 @@ KernelEmitter::Math KernelEmitter::math(Builtin bi, LLVMValueRef a, LLVMValueRef
     default: r.v = zero; break;  // not a pure function: cfgKernelGap keeps these out
   }
   return r;
+}
+
+// The functions of two arguments.
+KernelEmitter::Math KernelEmitter::math2(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second) {
+  Math r;
+  auto d = [&](auto&& make) {
+    if (derivatives) make();
+  };
+  switch (bi) {
+    case Builtin::Pow:
+      r.v = libm("pow", a, y);
+      d([&] {
+        r.dx = powSlope(a, y, r.v);
+        if (second) r.dy = select(greater(a, zero), fmul(r.v, libm("log", a)), zero);
+      });
+      break;
+    case Builtin::Min:
+    case Builtin::Max: {
+      LLVMValueRef first = bi == Builtin::Min ? less(a, y) : greater(a, y);
+      r.v = select(first, a, y);
+      d([&] {
+        r.dx = select(first, one, zero);
+        r.dy = fsub(one, r.dx);
+      });
+      break;
+    }
+    case Builtin::Atan2:
+      r.v = libm("atan2", a, y);
+      d([&] {
+        r.dx = fdiv(y, fadd(fmul(a, a), fmul(y, y)));
+        r.dy = fdiv(fneg(a), fadd(fmul(a, a), fmul(y, y)));
+      });
+      break;
+    case Builtin::Hypot:
+      r.v = libm("hypot", a, y);
+      d([&] {
+        LLVMValueRef nonZero = LLVMBuildFCmp(b, LLVMRealUNE, r.v, zero, "");
+        r.dx = select(nonZero, fdiv(a, r.v), zero);
+        r.dy = select(nonZero, fdiv(y, r.v), zero);
+      });
+      break;
+    default: break;
+  }
+  return r;
+}
+
+// ceil(log2(n)) of an unsigned number of 64 bits, given as two of 32; 0 for 0 and 1.
+LLVMValueRef KernelEmitter::clog2(LLVMValueRef low, LLVMValueRef high) {
+  auto half = [&](LLVMValueRef v) {
+    return LLVMBuildZExt(b, LLVMBuildTrunc(b, bits(v), x.i32, ""), x.i64, "");
+  };
+  LLVMValueRef n = LLVMBuildOr(b, half(low), LLVMBuildShl(b, half(high), x.ci64(32), ""), "");
+  LLVMValueRef below = LLVMBuildSub(b, n, x.ci64(1), "");
+  LLVMTypeRef types[1] = {x.i64};
+  const char* name = "llvm.ctlz";
+  LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), types, 1);
+  LLVMTypeRef params[2] = {x.i64, x.i1};
+  LLVMValueRef args[2] = {below, LLVMConstInt(x.i1, 0, 0)};
+  LLVMValueRef width =
+      LLVMBuildSub(b, x.ci64(64), LLVMBuildCall2(b, LLVMFunctionType(x.i64, params, 2, 0), f, args, 2, ""), "");
+  return LLVMBuildUIToFP(b, select(LLVMBuildICmp(b, LLVMIntUGT, n, x.ci64(1), ""), width, x.ci64(0)), x.f64, "");
 }
 
 LLVMValueRef KernelEmitter::flagNumber(uint32_t i, LLVMValueRef flag) {

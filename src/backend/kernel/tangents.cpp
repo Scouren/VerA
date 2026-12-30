@@ -85,6 +85,50 @@ LLVMValueRef KernelEmitter::addVector(LLVMValueRef a, LLVMValueRef c, bool minus
   return minus ? fsub(a, c) : fadd(a, c);
 }
 
+// Whether this kernel computes derivatives of value i (what the set-up kept has none).
+bool KernelEmitter::differentiates(uint32_t i) const {
+  return live_[i] && tanNeeded_[i] && !(plan && plan->cached(i) && !plan->isWarm(i));
+}
+
+// The unknowns `present` in groups of at most w, each those that most values depend on together.
+std::vector<std::vector<uint32_t>> KernelEmitter::laneGroups(const std::vector<uint32_t>& present, unsigned w) const {
+  const size_t n = present.size();
+  std::unordered_map<uint32_t, size_t> index;
+  for (size_t k = 0; k < n; ++k) index[present[k]] = k;
+  std::vector<uint32_t> together(n * n, 0);  // values that depend on both
+  std::vector<size_t> on;
+  for (uint32_t i = 0; i < body.insts.size(); ++i) {
+    if (!differentiates(i)) continue;
+    on.clear();
+    for (uint32_t u : D.dep[i]) on.push_back(index.at(u));
+    for (size_t u : on)
+      for (size_t v : on) ++together[u * n + v];
+  }
+  std::vector<std::vector<uint32_t>> groups;
+  std::vector<uint8_t> taken(n, 0);
+  for (size_t left = n; left != 0;) {
+    size_t first = n;
+    for (size_t k = 0; k < n; ++k)
+      if (!taken[k] && (first == n || together[k * n + k] > together[first * n + first])) first = k;
+    std::vector<size_t> own{first};
+    taken[first] = 1, --left;
+    while (own.size() < w && left != 0) {
+      size_t best = n;
+      uint64_t most = 0;
+      for (size_t k = 0; k < n; ++k) {
+        uint64_t sum = 0;
+        for (size_t o : own) sum += together[k * n + o];
+        if (!taken[k] && (best == n || sum > most)) best = k, most = sum;
+      }
+      own.push_back(best), taken[best] = 1, --left;
+    }
+    std::ranges::sort(own);
+    groups.emplace_back();
+    for (size_t k : own) groups.back().push_back(present[k]);
+  }
+  return groups;
+}
+
 // Which unknowns share a vector: all of them if they fit, else those most values depend on together.
 void KernelEmitter::chooseTangentLanes() {
   W_ = 0;
@@ -93,7 +137,7 @@ void KernelEmitter::chooseTangentLanes() {
   std::vector<uint32_t> uses(cols, 0);
   uint64_t scalars = 0;
   for (uint32_t i = 0; i < body.insts.size(); ++i) {
-    if (!live_[i] || !tanNeeded_[i] || (plan && plan->cached(i) && !plan->isWarm(i))) continue;
+    if (!differentiates(i)) continue;
     for (uint32_t u : D.dep[i]) ++uses[u];
     scalars += D.dep[i].size();
   }
@@ -106,42 +150,8 @@ void KernelEmitter::chooseTangentLanes() {
   unsigned w = std::min(4u, x.target.vectorWidth);
   while (w > 2 && w / 2 >= present.size()) w /= 2;
   if (w < 2) return;
-  std::vector<std::vector<uint32_t>> members;
-  if (present.size() <= w) {
-    members.push_back(present);
-  } else {
-    std::vector<uint32_t> index(cols, kNone32);
-    for (uint32_t k = 0; k < present.size(); ++k) index[present[k]] = k;
-    const size_t n = present.size();
-    std::vector<uint32_t> together(n * n, 0);
-    for (uint32_t i = 0; i < body.insts.size(); ++i) {
-      if (!live_[i] || !tanNeeded_[i]) continue;
-      for (uint32_t u : D.dep[i])
-        for (uint32_t v : D.dep[i]) ++together[size_t(index[u]) * n + index[v]];
-    }
-    std::vector<uint8_t> taken(n, 0);
-    for (size_t left = n; left != 0;) {
-      size_t first = n;
-      for (size_t k = 0; k < n; ++k)
-        if (!taken[k] && (first == n || together[k * n + k] > together[first * n + first])) first = k;
-      std::vector<size_t> own{first};
-      taken[first] = 1, --left;
-      while (own.size() < w && left != 0) {
-        size_t best = n;
-        uint64_t most = 0;
-        for (size_t k = 0; k < n; ++k) {
-          uint64_t sum = 0;
-          for (size_t o : own) sum += together[k * n + o];
-          if (!taken[k] && (best == n || sum > most)) best = k, most = sum;
-        }
-        own.push_back(best), taken[best] = 1, --left;
-      }
-      std::ranges::sort(own);
-      std::vector<uint32_t> list;
-      for (size_t k : own) list.push_back(present[k]);
-      members.push_back(std::move(list));
-    }
-  }
+  std::vector<std::vector<uint32_t>> members{present};
+  if (present.size() > w) members = laneGroups(present, w);
   place_.assign(cols, 0);
   for (size_t g = 0; g < members.size(); ++g)
     for (size_t k = 0; k < members[g].size(); ++k) place_[members[g][k]] = static_cast<uint32_t>(g * w + k);

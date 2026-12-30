@@ -317,6 +317,7 @@ TEST(a_gpu_thread_has_the_limits_sources_and_tasks_of_eval_nodes) {
           m->setup(p.data(), T, c.data());
         uint32_t st = m->eval_nodes(v.data(), p.data(), c.data(), T, 1e-9, r.data(), q.data(), jr.data(), jq.data(),
                                     s.data(), t.data(), &e);
+        if (m->eval_nodes_noise) m->eval_nodes_noise(v.data(), p.data(), c.data(), T, 1e-9, s.data(), &e);
         // the bits vams_contract.eval adds (runtime/vams_device.c run)
         const vams_outcome o = vams_ctx_outcome(ctx);
         st |= (e.limited ? VAMS_STATUS_LIMITED : 0) | (o.fatal || vams_ctx_failure(ctx).len ? VAMS_STATUS_FATAL : 0) |

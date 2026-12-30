@@ -108,7 +108,9 @@ struct AmirMachine::Impl {
   uint8_t ss = 0;    // DevicePoint::smallSignal
   vams_step step{};  // where this evaluation is, as the run-time library sees it
   std::vector<BranchSum>& branch = self.branch_;
-  std::vector<Probe> probeSums = {};  // per probes_ entry: the flow contributed in this pass
+  std::vector<Probe> probeSums = {};                     // per probes_ entry: the flow contributed in this pass
+  std::vector<double> phiValues = {}, phiTangents = {};  // of the block that begins (phis)
+  std::vector<AmirMachine::TangentSpan> phiSpans = {};
 
   // The flow unknown of branch (pos, neg): its index and the sign with which (pos, neg)
   // reads it (a branch may be written in either direction). kNone32 if it has none.
@@ -139,7 +141,7 @@ struct AmirMachine::Impl {
     return self.tan_.data() + size_t(i) * nT;
   }
   double* writeT(uint32_t i) { return writeT(i, Span{0, static_cast<uint32_t>(nT)}); }
-  void clearT(uint32_t i) {
+  [[gnu::always_inline]] void clearT(uint32_t i) {
     Span& s = self.spans_[i];
     std::fill(self.tan_.begin() + static_cast<std::ptrdiff_t>(size_t(i) * nT + s.lo),
               self.tan_.begin() + static_cast<std::ptrdiff_t>(size_t(i) * nT + s.hi), 0.0);
@@ -271,9 +273,58 @@ struct AmirMachine::Impl {
 
   void run() {
     const ir::Body& body = m.body;
-    const size_t n = body.insts.size();
-    std::vector<double>& val = self.val_;
-    val.assign(n, 0.0);
+    begin();
+    uint32_t block = 0, prev = kNone32;
+    uint64_t steps = 0;
+    while (block != kNone32) {
+      const ir::Block& blk = body.blocks[block];
+      uint32_t next = kNone32;
+      for (uint32_t i = phis(blk, prev); i < blk.first + blk.count; ++i) {
+        const ir::Inst& inst = body.insts[i];
+        if (self.trace) r.executed[i] = 1;
+        // An instruction in a loop runs more than once: its tangent starts from zero every
+        // time (several operations add into it).
+        if (tangents) clearT(i);
+        if (++steps > self.stepLimit) {
+          r.failure = "evaluation did not finish within " + std::to_string(self.stepLimit) +
+                      " instructions (a loop that never ends?)";
+          return;
+        }
+        switch (static_cast<AOp>(inst.op)) {
+          case AOp::Br: next = inst.a; break;
+          case AOp::CondBr: next = truth(inst.a) ? inst.b : inst.c; break;
+          case AOp::Ret: finishRun(); return;
+          default: execute(i, inst); break;
+        }
+      }
+      prev = block;
+      block = next;
+    }
+    finishRun();
+  }
+
+  // Everything as it is before the first instruction: tables of this size, results empty, state from the accepted point.
+  void begin() {
+    const size_t n = m.body.insts.size();
+    self.val_.assign(n, 0.0);
+    beginTangents(n);
+    beginResult(n);
+    self.mem_ = self.memAccepted_;
+    self.memTan_.assign(tangents ? self.mem_.size() * nT : 0, 0.0);
+    for (size_t k = 0; k < self.ops_.size(); ++k) {
+      vams_op_state_copy(&self.opsNext_[k], &self.ops_[k]);
+      self.opsNext_[k].flags = 0;  // requests are per evaluation
+    }
+    beginContext();
+    branch.resize(m.flows.size());
+    for (BranchSum& bs : branch) bs.mode = 0, bs.value = 0.0, bs.tangent.clear();
+    probeSums = self.probes_;
+    for (Probe& pr : probeSums) {
+      pr.value = 0.0;
+      pr.tangent.assign(tangents ? nT : 0, 0.0);
+    }
+  }
+  void beginTangents(size_t n) {
     ss = tangents ? p.smallSignal : 0;
     W = nU + 1;
     nT = ss ? 2 * W : nU;
@@ -286,6 +337,8 @@ struct AmirMachine::Impl {
     } else if (tangents) {  // an instruction this evaluation does not reach has a zero tangent
       for (uint32_t i = 0; i < n; ++i) clearT(i);
     }
+  }
+  void beginResult(size_t n) {
     r.residual.assign(nU, 0.0);
     r.jacobian.assign(tangents ? nU * nT : 0, 0.0);
     r.text.clear();
@@ -300,15 +353,11 @@ struct AmirMachine::Impl {
     r.contributions.clear();
     r.jacInsts.clear();
     if (self.trace) r.executed.assign(n, 0);
-    self.mem_ = self.memAccepted_;
-    self.memTan_.assign(tangents ? self.mem_.size() * nT : 0, 0.0);
-    for (size_t k = 0; k < self.ops_.size(); ++k) {
-      vams_op_state_copy(&self.opsNext_[k], &self.ops_[k]);
-      self.opsNext_[k].flags = 0;  // requests are per evaluation
-    }
     r.retryAt = NAN;
     r.breakpoint = INFINITY;
     r.limited = false;
+  }
+  void beginContext() {
     self.tEval_ = p.abstime;
     step.abstime = p.abstime;
     step.dt = p.dt;
@@ -325,323 +374,308 @@ struct AmirMachine::Impl {
     step.afresh = p.afresh;
     self.ctx_.hierName = self.hierName;
     self.ctx_.reportAt = p.reportAt;
+    self.ctx_.reportTime = p.reportTime;
     self.ctx_.analysisName = p.analysisName;
     vams_ctx_begin(&self.ctx_, &step);
-    branch.resize(m.flows.size());
-    for (BranchSum& bs : branch) bs.mode = 0, bs.value = 0.0, bs.tangent.clear();
-    probeSums = self.probes_;
-    for (Probe& pr : probeSums) {
-      pr.value = 0.0;
-      pr.tangent.assign(tangents ? nT : 0, 0.0);
+  }
+
+  // d(out)/dx = ka * d(a)/dx + kb * d(b)/dx
+  void lin(uint32_t out, uint32_t a, double ka, uint32_t b = kNone32, double kb = 0.0) {
+    if (!tangents) return;
+    clearT(out);
+    const Span s = b == kNone32 ? spanOf(a) : both(spanOf(a), spanOf(b));
+    double* to = writeT(out, s);
+    const double* ta = T(a);
+    // A zero tangent stays zero whatever the slope: an infinite or NaN slope must not
+    // reach a column the operand does not depend on.
+    if (b == kNone32) {
+      for (size_t u = s.lo; u < s.hi; ++u) to[u] = ta[u] != 0.0 ? ka * ta[u] : 0.0;
+    } else {
+      const double* tb = T(b);
+      for (size_t u = s.lo; u < s.hi; ++u)
+        to[u] = (ta[u] != 0.0 ? ka * ta[u] : 0.0) + (tb[u] != 0.0 ? kb * tb[u] : 0.0);
     }
-
-    // d(out)/dx = ka * d(a)/dx + kb * d(b)/dx
-    auto lin = [&](uint32_t out, uint32_t a, double ka, uint32_t b = kNone32, double kb = 0.0) {
-      if (!tangents) return;
-      clearT(out);
-      const Span s = b == kNone32 ? spanOf(a) : both(spanOf(a), spanOf(b));
-      double* to = writeT(out, s);
-      const double* ta = T(a);
-      // A zero tangent stays zero whatever the slope: an infinite or NaN slope must not
-      // reach a column the operand does not depend on.
-      if (b == kNone32) {
-        for (size_t u = s.lo; u < s.hi; ++u) to[u] = ta[u] != 0.0 ? ka * ta[u] : 0.0;
-      } else {
-        const double* tb = T(b);
-        for (size_t u = s.lo; u < s.hi; ++u)
-          to[u] = (ta[u] != 0.0 ? ka * ta[u] : 0.0) + (tb[u] != 0.0 ? kb * tb[u] : 0.0);
-      }
-    };
-
-    // d(a / b) = (da - v * db) * (1 / b), the form of autodiff.cpp and the compiled kernels
-    auto quotient = [&](uint32_t out, uint32_t a, uint32_t b, double v, double y) {
-      if (!tangents) return;
-      clearT(out);
-      const Span s = both(spanOf(a), spanOf(b));
-      double* to = writeT(out, s);
-      const double *ta = T(a), *tb = T(b), r = 1.0 / y;
-      for (size_t u = s.lo; u < s.hi; ++u) {
-        const double t = tb[u] != 0.0 ? ta[u] - v * tb[u] : ta[u];
-        to[u] = t != 0.0 ? r * t : 0.0;
-      }
-    };
-
-    uint32_t block = 0, prev = kNone32;
-    uint64_t steps = 0;
-    std::vector<double> phiValues, phiTangents;
-    std::vector<Span> phiSpans;
-    for (;;) {
-      const ir::Block& blk = body.blocks[block];
-      uint32_t next = kNone32;
-      uint32_t i = blk.first;
-      // The phis of a block read their inputs together, before any of them is written.
-      uint32_t phiEnd = i;
-      while (phiEnd < blk.first + blk.count && body.insts[phiEnd].op == ir::kOpPhi) ++phiEnd;
-      if (phiEnd != i) {
-        phiValues.clear();
-        phiTangents.clear();
-        phiSpans.clear();
-        for (uint32_t k = i; k < phiEnd; ++k) {
-          uint32_t src = blk.pred[0] == prev ? body.insts[k].a : body.insts[k].b;
-          phiValues.push_back(val[src]);
-          if (tangents) {
-            phiSpans.push_back(spanOf(src));
-            phiTangents.insert(phiTangents.end(), T(src) + phiSpans.back().lo, T(src) + phiSpans.back().hi);
-          }
-        }
-        const double* from = phiTangents.data();
-        for (uint32_t k = i; k < phiEnd; ++k) {
-          val[k] = phiValues[k - i];
-          if (tangents) {
-            const Span s = phiSpans[k - i];
-            clearT(k);
-            std::copy_n(from, s.hi - s.lo, writeT(k, s) + s.lo);
-            from += s.hi - s.lo;
-          }
-          if (self.trace) r.executed[k] = 1;
-        }
-        i = phiEnd;
-      }
-      for (; i < blk.first + blk.count; ++i) {
-        const ir::Inst& inst = body.insts[i];
-        AOp op = static_cast<AOp>(inst.op);
-        if (self.trace) r.executed[i] = 1;
-        // An instruction in a loop runs more than once: its tangent starts from zero every
-        // time (several cases below add into it).
-        if (tangents) clearT(i);
-        if (++steps > self.stepLimit) {
-          r.failure = "evaluation did not finish within " + std::to_string(self.stepLimit) +
-                      " instructions (a loop that never ends?)";
-          return;
-        }
-        // EXTEND(amir-op): run-time meaning of a new non-arithmetic op.
-        switch (op) {
-          case AOp::Phi: break;  // handled above
-          case AOp::Br: next = inst.a; break;
-          case AOp::CondBr: next = truth(inst.a) ? inst.b : inst.c; break;
-          case AOp::Ret: finishRun(); return;
-          case AOp::Const: val[i] = m.consts[inst.a]; break;
-          case AOp::Param:
-            if (inst.type == Type::String)
-              val[i] = static_cast<double>(internString(
-                  inst.a < self.paramText.size() ? std::string_view(self.paramText[inst.a]) : std::string_view()));
-            else
-              val[i] = inst.a < self.params.size() ? self.params[inst.a] : m.paramDefaults[inst.a];
-            break;
-          case AOp::Potential:
-            val[i] = potential(inst.a) - potential(inst.b);
-            if (tangents) {
-              Span s{0, 0};
-              if (inst.a != kNone32 && inst.a < nU) s = Span{inst.a, inst.a + 1};
-              if (inst.b != kNone32 && inst.b < nT) s = both(s, Span{inst.b, inst.b + 1});
-              double* to = writeT(i, s);
-              if (inst.a != kNone32 && inst.a < nU) to[inst.a] += 1.0;
-              if (inst.b != kNone32 && inst.b < nT) to[inst.b] -= 1.0;
-            }
-            break;
-          case AOp::SysQuery:
-            switch (static_cast<Builtin>(inst.a)) {
-              case Builtin::Temperature: val[i] = p.temperature; break;
-              case Builtin::Vt: val[i] = vams_sys_vt(p.temperature); break;
-              case Builtin::Abstime: val[i] = p.abstime; break;
-              default: val[i] = 0.0; break;
-            }
-            break;
-          case AOp::Ddt:
-            if (p.ddtGiven) {  // legacy: the caller supplies d/dt
-              val[i] = inst.b < p.ddtOverride.size() ? p.ddtOverride[inst.b] : 0.0;
-              break;
-            }
-            // Backward Euler from the last accepted point; a static solve has no d/dt.
-            self.q_[inst.b] = val[inst.a];
-            self.qSeen_[inst.b] = 1;
-            if (ss) {  // small signal: j omega times the operand (nothing in the static part)
-              acGain(i, inst.a, ss == 1 ? 0.0 : 0.0, ss == 1 ? omega : 0.0);
-              break;
-            }
-            if (p.dt > 0.0 && self.qValid_[inst.b]) {
-              const double h = p.dtInt > 0.0 ? p.dtInt : p.dt;
-              val[i] = (val[inst.a] - self.qAccepted_[inst.b]) / h;
-              lin(i, inst.a, 1.0 / h);
-            }
-            break;
-          case AOp::Select: {
-            uint32_t chosen = truth(inst.a) ? inst.b : inst.c;
-            val[i] = val[chosen];
-            lin(i, chosen, 1.0);
-            break;
-          }
-          case AOp::Call: {
-            Builtin b = static_cast<Builtin>(inst.a);
-            double x = val[inst.b], y = inst.c == kNone32 ? 0.0 : val[inst.c];
-            if (!(inst.flags & ir::kTangent)) domainCheck(b, x, y);
-            val[i] = evalBuiltin(b, x, y);
-            if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
-            if (tangents && inst.type == Type::Real) {
-              double args[2] = {x, y}, d[2] = {0.0, 0.0};
-              builtinPartials(b, args, val[i], d);
-              lin(i, inst.b, d[0], inst.c, d[1]);
-            }
-            break;
-          }
-          case AOp::ContribFlow:
-          case AOp::ContribPotential: contribute(i, inst, op == AOp::ContribFlow); break;
-          case AOp::ContribIndirect: contributeIndirect(i, inst); break;
-          case AOp::JacResist:
-          case AOp::JacReact:
-            if (self.trace)
-              r.jacInsts.push_back(MachineResult::JacInst{inst.a, inst.b, op == AOp::JacReact, val[inst.c]});
-            break;
-          case AOp::FlowUnknown: {
-            size_t at = m.nets.size() + inst.a;
-            val[i] = at < p.x.size() ? p.x[at] : 0.0;
-            if (tangents) writeT(i, Span{static_cast<uint32_t>(at), static_cast<uint32_t>(at) + 1})[at] = 1.0;
-            break;
-          }
-          case AOp::ContribKeyed: contributeKeyed(i, inst); break;
-          case AOp::FlowProbeKeyed:
-          case AOp::FlowProbe: {  // what the previous pass over the body contributed to the branch (see eval)
-            double sign = 1.0;
-            uint32_t k = op == AOp::FlowProbe ? probeOf(inst.a, inst.b, sign) : probeOfKey(inst.a);
-            if (k == kNone32) break;
-            const Probe& pr = self.probes_[k];
-            val[i] = sign * pr.value;
-            if (tangents && pr.tangent.size() == nT) {
-              double* to = writeT(i);
-              for (size_t u = 0; u < nT; ++u) to[u] = sign * pr.tangent[u];
-            }
-            break;
-          }
-          case AOp::Arg:
-            val[i] = val[inst.a];
-            lin(i, inst.a, 1.0);
-            break;
-          case AOp::Load: {
-            size_t cell = memoryCell(inst);
-            if (cell == SIZE_MAX) {  // outside the array: the element type's default, 0 or "" (1800 7.4.6)
-              val[i] = inst.type == Type::String ? static_cast<double>(internString("")) : 0.0;
-              break;
-            }
-            val[i] = self.mem_[cell];
-            if (tangents) std::copy_n(self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT), nT, writeT(i));
-            break;
-          }
-          case AOp::Store: {
-            size_t cell = memoryCell(inst);
-            if (cell == SIZE_MAX) break;
-            self.mem_[cell] = val[inst.c];
-            if (tangents) std::copy_n(T(inst.c), nT, self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT));
-            break;
-          }
-          case AOp::CallN: callN(i, inst); break;
-          case AOp::CallOp: callOp(i, inst); break;
-          case AOp::SysTask: sysTask(inst); break;
-          // Parameter set-up code (AmirModule::setup).
-          case AOp::ParamIn:
-            if (inst.type == Type::String)
-              val[i] = static_cast<double>(internString(
-                  inst.a < self.paramTextIn.size() ? std::string_view(self.paramTextIn[inst.a]) : std::string_view()));
-            else
-              val[i] = inst.a < self.paramIn.size() ? self.paramIn[inst.a] : 0.0;
-            break;
-          case AOp::ParamSet:
-            if (inst.a < self.params.size()) {
-              if (m.body.insts[inst.b].type == Type::String) {
-                if (inst.a < self.paramText.size()) self.paramText[inst.a] = std::string(stringOf(inst.b));
-              } else {
-                self.params[inst.a] = val[inst.b];
-              }
-            }
-            break;
-          case AOp::ParamCheck:
-            if (val[inst.b] == 0.0) self.paramRangeFailures.push_back(inst.a);
-            break;
-          // Arithmetic: the value has one shared definition (evalArith); the derivative is here.
-          case AOp::Neg:
-            val[i] = evalArith(op, inst.type, val[inst.a], 0.0);
-            lin(i, inst.a, -1.0);
-            break;
-          case AOp::IntToReal:
-            val[i] = evalArith(op, inst.type, val[inst.a], 0.0);
-            lin(i, inst.a, 1.0);
-            break;
-          case AOp::Add:
-          case AOp::Sub:
-          case AOp::Mul:
-          case AOp::Div:
-          case AOp::Mod:
-          case AOp::Pow: {
-            double x = val[inst.a], y = val[inst.b];
-            if (op == AOp::Mod && self.domainErrors && inst.type != Type::Long && !(inst.flags & ir::kTangent))
-              vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
-            if (op == AOp::Pow && inst.type != Type::Long && !(inst.flags & ir::kTangent))
-              domainCheck(Builtin::Pow, x, y);
-            double v = val[i] = evalArith(op, inst.type, x, y);
-            if (!tangents || inst.type != Type::Real) break;
-            switch (op) {
-              case AOp::Add: lin(i, inst.a, 1.0, inst.b, 1.0); break;
-              case AOp::Sub: lin(i, inst.a, 1.0, inst.b, -1.0); break;
-              case AOp::Mul: lin(i, inst.a, y, inst.b, x); break;
-              case AOp::Div: quotient(i, inst.a, inst.b, v, y); break;
-              case AOp::Mod: lin(i, inst.a, 1.0, inst.b, -std::trunc(x / y)); break;
-              default: lin(i, inst.a, powSlope(x, y, v), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0); break;
-            }
-            break;
-          }
-          // Piecewise-constant results: no derivative.
-          case AOp::LogNot:
-          case AOp::BitNot:
-          case AOp::RealToInt:
-          case AOp::CmpLt:
-          case AOp::CmpLe:
-          case AOp::CmpGt:
-          case AOp::CmpGe:
-          case AOp::CmpEq:
-          case AOp::CmpNe:
-            if (m.body.insts[inst.a].type == Type::String) {  // strings compare by their characters
-              int order = stringOf(inst.a).compare(stringOf(inst.b));
-              val[i] = op == AOp::CmpLt   ? order < 0
-                       : op == AOp::CmpLe ? order <= 0
-                       : op == AOp::CmpGt ? order > 0
-                       : op == AOp::CmpGe ? order >= 0
-                       : op == AOp::CmpEq ? order == 0
-                                          : order != 0;
-              break;
-            }
-            val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]);
-            break;
-          case AOp::LogAnd:
-          case AOp::LogOr:
-          case AOp::BitAnd:
-          case AOp::BitOr:
-          case AOp::BitXor:
-          case AOp::Shl:
-          case AOp::LShr:
-          case AOp::AShr:
-          case AOp::UDiv:
-          case AOp::UMod: val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]); break;
-          case AOp::Cvt:
-            val[i] = evalConvert(body.insts[inst.a].type, inst.type, val[inst.a]);
-            break;  // no derivative: an integer on one side
-          case AOp::Bitcast: val[i] = val[inst.a]; break;
-          case AOp::Same: {
-            bool same = std::bit_cast<uint64_t>(val[inst.a]) == std::bit_cast<uint64_t>(val[inst.b]);
-            for (size_t u = 0; tangents && same && u < nT; ++u)
-              same = std::bit_cast<uint64_t>(T(inst.a)[u]) == std::bit_cast<uint64_t>(T(inst.b)[u]);
-            val[i] = same;
-            break;
-          }
-          case AOp::Count_:
-          case AOp::None_: break;
-        }
-      }
-      if (next == kNone32) {
-        finishRun();
-        return;
-      }
-      prev = block;
-      block = next;
+  }
+  // d(a / b) = (da - v * db) * (1 / b), the form of autodiff.cpp and the compiled kernels
+  void quotient(uint32_t out, uint32_t a, uint32_t b, double v, double y) {
+    if (!tangents) return;
+    clearT(out);
+    const Span s = both(spanOf(a), spanOf(b));
+    double* to = writeT(out, s);
+    const double *ta = T(a), *tb = T(b), reciprocal = 1.0 / y;
+    for (size_t u = s.lo; u < s.hi; ++u) {
+      const double t = tb[u] != 0.0 ? ta[u] - v * tb[u] : ta[u];
+      to[u] = t != 0.0 ? reciprocal * t : 0.0;
     }
+  }
+
+  // The phis of a block read their inputs together, before any of them is written. The first instruction behind them.
+  [[gnu::always_inline]] uint32_t phis(const ir::Block& blk, uint32_t prev) {
+    const std::vector<ir::Inst>& insts = m.body.insts;
+    std::vector<double>& val = self.val_;
+    uint32_t end = blk.first;
+    while (end < blk.first + blk.count && insts[end].op == ir::kOpPhi) ++end;
+    if (end == blk.first) return end;
+    phiValues.clear(), phiTangents.clear(), phiSpans.clear();
+    for (uint32_t k = blk.first; k < end; ++k) {
+      const uint32_t src = blk.pred[0] == prev ? insts[k].a : insts[k].b;
+      phiValues.push_back(val[src]);
+      if (!tangents) continue;
+      phiSpans.push_back(spanOf(src));
+      phiTangents.insert(phiTangents.end(), T(src) + phiSpans.back().lo, T(src) + phiSpans.back().hi);
+    }
+    const double* from = phiTangents.data();
+    for (uint32_t k = blk.first; k < end; ++k) {
+      val[k] = phiValues[k - blk.first];
+      if (self.trace) r.executed[k] = 1;
+      if (!tangents) continue;
+      const Span s = phiSpans[k - blk.first];
+      clearT(k);
+      std::copy_n(from, s.hi - s.lo, writeT(k, s) + s.lo);
+      from += s.hi - s.lo;
+    }
+    return end;
+  }
+
+  // EXTEND(amir-op): run-time meaning of a new op that is no branch.
+  // (This, phis() and arithmetic() are part of the loop in run(): calls of them cost a tenth of the time.)
+  [[gnu::always_inline]] void execute(uint32_t i, const ir::Inst& inst) {
+    std::vector<double>& val = self.val_;
+    const AOp op = static_cast<AOp>(inst.op);
+    switch (op) {
+      case AOp::Phi:
+      case AOp::Br:
+      case AOp::CondBr:
+      case AOp::Ret:
+      case AOp::Count_:
+      case AOp::None_: break;  // run() and phis() do them
+      case AOp::Const: val[i] = m.consts[inst.a]; break;
+      case AOp::Param:
+        if (inst.type == Type::String)
+          val[i] = textValue(self.paramText, inst.a);
+        else
+          val[i] = inst.a < self.params.size() ? self.params[inst.a] : m.paramDefaults[inst.a];
+        break;
+      case AOp::Potential: readPotential(i, inst); break;
+      case AOp::SysQuery: val[i] = sysQuery(static_cast<Builtin>(inst.a)); break;
+      case AOp::Ddt: ddt(i, inst); break;
+      case AOp::Select: {
+        const uint32_t chosen = truth(inst.a) ? inst.b : inst.c;
+        val[i] = val[chosen];
+        lin(i, chosen, 1.0);
+        break;
+      }
+      case AOp::Call: call(i, inst); break;
+      case AOp::ContribFlow:
+      case AOp::ContribPotential: contribute(i, inst, op == AOp::ContribFlow); break;
+      case AOp::ContribIndirect: contributeIndirect(i, inst); break;
+      case AOp::ContribKeyed: contributeKeyed(i, inst); break;
+      case AOp::JacResist:
+      case AOp::JacReact:
+        if (self.trace) r.jacInsts.push_back(MachineResult::JacInst{inst.a, inst.b, op == AOp::JacReact, val[inst.c]});
+        break;
+      case AOp::FlowUnknown: {
+        const size_t at = m.nets.size() + inst.a;
+        val[i] = at < p.x.size() ? p.x[at] : 0.0;
+        if (tangents) writeT(i, Span{static_cast<uint32_t>(at), static_cast<uint32_t>(at) + 1})[at] = 1.0;
+        break;
+      }
+      case AOp::FlowProbeKeyed:
+      case AOp::FlowProbe: probeFlow(i, inst); break;
+      case AOp::Arg:
+        val[i] = val[inst.a];
+        lin(i, inst.a, 1.0);
+        break;
+      case AOp::Load: load(i, inst); break;
+      case AOp::Store: store(inst); break;
+      case AOp::CallN: callN(i, inst); break;
+      case AOp::CallOp: callOp(i, inst); break;
+      case AOp::SysTask: sysTask(inst); break;
+      // Parameter set-up code (AmirModule::setup).
+      case AOp::ParamIn:
+        if (inst.type == Type::String)
+          val[i] = textValue(self.paramTextIn, inst.a);
+        else
+          val[i] = inst.a < self.paramIn.size() ? self.paramIn[inst.a] : 0.0;
+        break;
+      case AOp::ParamSet: setParam(inst); break;
+      case AOp::ParamCheck:
+        if (val[inst.b] == 0.0) self.paramRangeFailures.push_back(inst.a);
+        break;
+      // Arithmetic: the value has one shared definition (evalArith); the derivative is here.
+      case AOp::Neg:
+        val[i] = evalArith(op, inst.type, val[inst.a], 0.0);
+        lin(i, inst.a, -1.0);
+        break;
+      case AOp::IntToReal:
+        val[i] = evalArith(op, inst.type, val[inst.a], 0.0);
+        lin(i, inst.a, 1.0);
+        break;
+      case AOp::Add:
+      case AOp::Sub:
+      case AOp::Mul:
+      case AOp::Div:
+      case AOp::Mod:
+      case AOp::Pow: arithmetic(i, inst); break;
+      // Piecewise-constant results: no derivative.
+      case AOp::CmpLt:
+      case AOp::CmpLe:
+      case AOp::CmpGt:
+      case AOp::CmpGe:
+      case AOp::CmpEq:
+      case AOp::CmpNe:
+        if (m.body.insts[inst.a].type == Type::String) {
+          val[i] = compareTexts(op, stringOf(inst.a), stringOf(inst.b));
+          break;
+        }
+        [[fallthrough]];
+      case AOp::LogNot:
+      case AOp::BitNot:
+      case AOp::RealToInt:
+      case AOp::LogAnd:
+      case AOp::LogOr:
+      case AOp::BitAnd:
+      case AOp::BitOr:
+      case AOp::BitXor:
+      case AOp::Shl:
+      case AOp::LShr:
+      case AOp::AShr:
+      case AOp::UDiv:
+      case AOp::UMod: val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]); break;
+      case AOp::Cvt:
+        val[i] = evalConvert(m.body.insts[inst.a].type, inst.type, val[inst.a]);
+        break;  // no derivative: an integer on one side
+      case AOp::Bitcast: val[i] = val[inst.a]; break;
+      case AOp::Same: val[i] = same(inst.a, inst.b); break;
+      case AOp::Turn:
+        if (tangents) writeT(i, Span{inst.c, inst.c + 1})[inst.c] = T(inst.a)[inst.b];
+        break;
+    }
+  }
+
+  void readPotential(uint32_t i, const ir::Inst& inst) {
+    self.val_[i] = potential(inst.a) - potential(inst.b);
+    if (!tangents) return;
+    const bool a = inst.a != kNone32 && inst.a < nU, b = inst.b != kNone32 && inst.b < nU;
+    Span s{0, 0};
+    if (a) s = Span{inst.a, inst.a + 1};
+    if (b) s = both(s, Span{inst.b, inst.b + 1});
+    double* to = writeT(i, s);
+    if (a) to[inst.a] += 1.0;
+    if (b) to[inst.b] -= 1.0;
+  }
+  double sysQuery(Builtin what) const {
+    switch (what) {
+      case Builtin::Temperature: return p.temperature;
+      case Builtin::Vt: return vams_sys_vt(p.temperature);
+      case Builtin::Abstime: return p.abstime;
+      default: return 0.0;
+    }
+  }
+  // Backward Euler from the last accepted point; a static solve has no d/dt.
+  void ddt(uint32_t i, const ir::Inst& inst) {
+    std::vector<double>& val = self.val_;
+    if (p.ddtGiven) {  // the caller supplies d/dt
+      val[i] = inst.b < p.ddtOverride.size() ? p.ddtOverride[inst.b] : 0.0;
+      return;
+    }
+    self.q_[inst.b] = val[inst.a];
+    self.qSeen_[inst.b] = 1;
+    if (ss) {  // small signal: j omega times the operand (nothing in the static part)
+      acGain(i, inst.a, 0.0, ss == 1 ? omega : 0.0);
+    } else if (p.dt > 0.0 && self.qValid_[inst.b]) {
+      const double h = p.dtInt > 0.0 ? p.dtInt : p.dt;
+      val[i] = (val[inst.a] - self.qAccepted_[inst.b]) / h;
+      lin(i, inst.a, 1.0 / h);
+    }
+  }
+  void call(uint32_t i, const ir::Inst& inst) {
+    std::vector<double>& val = self.val_;
+    const Builtin b = static_cast<Builtin>(inst.a);
+    const double x = val[inst.b], y = inst.c == kNone32 ? 0.0 : val[inst.c];
+    if (!(inst.flags & ir::kTangent)) domainCheck(b, x, y);
+    val[i] = evalBuiltin(b, x, y);
+    if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
+    if (!tangents || inst.type != Type::Real) return;
+    double args[2] = {x, y}, d[2] = {0.0, 0.0};
+    builtinPartials(b, args, val[i], d);
+    lin(i, inst.b, d[0], inst.c, d[1]);
+  }
+  // What the previous pass over the body contributed to the branch (see eval).
+  void probeFlow(uint32_t i, const ir::Inst& inst) {
+    double sign = 1.0;
+    const uint32_t k = static_cast<AOp>(inst.op) == AOp::FlowProbe ? probeOf(inst.a, inst.b, sign) : probeOfKey(inst.a);
+    if (k == kNone32) return;
+    const Probe& pr = self.probes_[k];
+    self.val_[i] = sign * pr.value;
+    if (!tangents || pr.tangent.size() != nT) return;
+    double* to = writeT(i);
+    for (size_t u = 0; u < nT; ++u) to[u] = sign * pr.tangent[u];
+  }
+  void load(uint32_t i, const ir::Inst& inst) {
+    const size_t cell = memoryCell(inst);
+    if (cell == SIZE_MAX) {  // outside the array: the element type's default, 0 or "" (1800 7.4.6)
+      self.val_[i] = inst.type == Type::String ? static_cast<double>(internString("")) : 0.0;
+      return;
+    }
+    self.val_[i] = self.mem_[cell];
+    if (tangents) std::copy_n(self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT), nT, writeT(i));
+  }
+  void store(const ir::Inst& inst) {
+    const size_t cell = memoryCell(inst);
+    if (cell == SIZE_MAX) return;
+    self.mem_[cell] = self.val_[inst.c];
+    if (tangents) std::copy_n(T(inst.c), nT, self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT));
+  }
+  double textValue(const std::vector<std::string>& texts, uint32_t param) {
+    return static_cast<double>(
+        internString(param < texts.size() ? std::string_view(texts[param]) : std::string_view()));
+  }
+  void setParam(const ir::Inst& inst) {
+    if (inst.a >= self.params.size()) return;
+    if (m.body.insts[inst.b].type != Type::String)
+      self.params[inst.a] = self.val_[inst.b];
+    else if (inst.a < self.paramText.size())
+      self.paramText[inst.a] = std::string(stringOf(inst.b));
+  }
+  // + - * / % ** of two reals or integers.
+  [[gnu::always_inline]] void arithmetic(uint32_t i, const ir::Inst& inst) {
+    const AOp op = static_cast<AOp>(inst.op);
+    const double x = self.val_[inst.a], y = self.val_[inst.b];
+    if (inst.type != Type::Long && !(inst.flags & ir::kTangent)) {
+      if (op == AOp::Mod && self.domainErrors) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
+      if (op == AOp::Pow) domainCheck(Builtin::Pow, x, y);
+    }
+    const double v = self.val_[i] = evalArith(op, inst.type, x, y);
+    if (!tangents || inst.type != Type::Real) return;
+    switch (op) {
+      case AOp::Add: lin(i, inst.a, 1.0, inst.b, 1.0); break;
+      case AOp::Sub: lin(i, inst.a, 1.0, inst.b, -1.0); break;
+      case AOp::Mul: lin(i, inst.a, y, inst.b, x); break;
+      case AOp::Div: quotient(i, inst.a, inst.b, v, y); break;
+      case AOp::Mod: lin(i, inst.a, 1.0, inst.b, -std::trunc(x / y)); break;
+      default: lin(i, inst.a, powSlope(x, y, v), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0); break;
+    }
+  }
+  static bool compareTexts(AOp op, std::string_view a, std::string_view b) {  // by their characters
+    const int order = a.compare(b);
+    switch (op) {
+      case AOp::CmpLt: return order < 0;
+      case AOp::CmpLe: return order <= 0;
+      case AOp::CmpGt: return order > 0;
+      case AOp::CmpGe: return order >= 0;
+      case AOp::CmpEq: return order == 0;
+      default: return order != 0;
+    }
+  }
+  // Whether two values have the same bits, derivatives included.
+  bool same(uint32_t a, uint32_t b) const {
+    auto bits = [](double v) {
+      return std::bit_cast<uint64_t>(v);
+    };
+    bool equal = bits(self.val_[a]) == bits(self.val_[b]);
+    for (size_t u = 0; tangents && equal && u < nT; ++u) equal = bits(T(a)[u]) == bits(T(b)[u]);
+    return equal;
   }
 
   // The memory cell a load or store addresses (SIZE_MAX if the index is outside the variable).
@@ -728,25 +762,7 @@ struct AmirMachine::Impl {
     auto arg = [&](size_t k, double fallback) {
       return k < cells.size() ? val[cells[k]] : fallback;
     };
-    if (isPureMath(b)) {
-      std::vector<double>&args = self.callArgs_, &partials = self.callPartials_;
-      args.clear();
-      partials.assign(cells.size(), 0.0);
-      for (uint32_t c : cells) args.push_back(val[c]);
-      domainCheck(b, args.empty() ? 0.0 : args[0], args.size() > 1 ? args[1] : 0.0);
-      val[i] = evalBuiltinN(b, args);
-      if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
-      if (!tangents || inst.type != Type::Real) return;
-      builtinPartials(b, args, val[i], partials);
-      double* to = writeT(i);
-      for (size_t k = 0; k < cells.size(); ++k) {
-        if (partials[k] == 0.0) continue;
-        const double* from = T(cells[k]);
-        for (size_t u = 0; u < nT; ++u)
-          if (from[u] != 0.0) to[u] += partials[k] * from[u];
-      }
-      return;
-    }
+    if (isPureMath(b)) return pureCall(i, inst, cells);
     switch (b) {
       case Builtin::VpiSystf: vpiSystf(i, cells); return;
       case Builtin::Vt: val[i] = vams_sys_vt(arg(0, p.temperature)); return;
@@ -781,32 +797,49 @@ struct AmirMachine::Impl {
       case Builtin::Yposition:
       case Builtin::Angle: val[i] = 0.0; return;
       // Small-signal sources: zero in every large-signal analysis (LRM 4.6.3, 4.6.4).
-      case Builtin::AcStim: {  // ("name", mag, phase): the name is a string literal
-        std::string_view name = cells.empty() ? std::string_view() : stringOf(cells[0]);
-        double args[2] = {cells.size() > 1 ? val[cells[1]] : std::nan(""),
-                          cells.size() > 2 ? val[cells[2]] : std::nan("")};
-        val[i] = vams_op_ac_stim(&step, vams_str{name.data(), name.size()}, args, 2);
-        if (ss) {  // small signal: the phasor mag e^(j phase) in the stimulus column
-          double re = 0.0, im = 0.0;
-          if (vams_op_ac_phasor(&step, vams_str{name.data(), name.size()}, args, 2, &re, &im)) {
-            double* to = writeT(i);
-            to[nU] = re;
-            to[W + nU] = im;
-          }
-          return;
-        }
-        if (tangents && cells.size() > 1 && val[i] != 0.0) {  // d/d mag = cos(phase)
-          double k = vams_gm_cos(cells.size() > 2 ? val[cells[2]] : 0.0);
-          const double* from = T(cells[1]);
-          double* to = writeT(i);
-          for (size_t u = 0; u < nT; ++u)
-            if (from[u] != 0.0) to[u] += k * from[u];
-        }
-        return;
-      }
+      case Builtin::AcStim: acStim(i, cells); return;
       case Builtin::WhiteNoise: val[i] = vams_op_white_noise(&step, nullptr, 0); return;
       case Builtin::FlickerNoise: val[i] = vams_op_flicker_noise(&step, nullptr, 0); return;
       default: val[i] = 0.0; return;
+    }
+  }
+
+  void pureCall(uint32_t i, const ir::Inst& inst, const std::vector<uint32_t>& cells) {
+    const Builtin b = static_cast<Builtin>(inst.a);
+    std::vector<double>&val = self.val_, &args = self.callArgs_, &partials = self.callPartials_;
+    args.clear();
+    partials.assign(cells.size(), 0.0);
+    for (uint32_t c : cells) args.push_back(val[c]);
+    domainCheck(b, args.empty() ? 0.0 : args[0], args.size() > 1 ? args[1] : 0.0);
+    val[i] = evalBuiltinN(b, args);
+    if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
+    if (!tangents || inst.type != Type::Real) return;
+    builtinPartials(b, args, val[i], partials);
+    double* to = writeT(i);
+    for (size_t k = 0; k < cells.size(); ++k)
+      if (partials[k] != 0.0) addScaled(to, partials[k], T(cells[k]));
+  }
+  void addScaled(double* to, double k, const double* from) const {
+    for (size_t u = 0; u < nT; ++u)
+      if (from[u] != 0.0) to[u] += k * from[u];
+  }
+
+  // ac_stim("name", mag, phase): the name is a string literal.
+  void acStim(uint32_t i, const std::vector<uint32_t>& cells) {
+    std::vector<double>& val = self.val_;
+    const std::string_view text = cells.empty() ? std::string_view() : stringOf(cells[0]);
+    const vams_str name{text.data(), text.size()};
+    const double args[2] = {cells.size() > 1 ? val[cells[1]] : std::nan(""),
+                            cells.size() > 2 ? val[cells[2]] : std::nan("")};
+    val[i] = vams_op_ac_stim(&step, name, args, 2);
+    if (ss) {  // small signal: the phasor mag e^(j phase) in the stimulus column
+      double re = 0.0, im = 0.0;
+      if (!vams_op_ac_phasor(&step, name, args, 2, &re, &im)) return;
+      double* to = writeT(i);
+      to[nU] = re;
+      to[W + nU] = im;
+    } else if (tangents && cells.size() > 1 && val[i] != 0.0) {  // d/d mag = cos(phase)
+      addScaled(writeT(i), vams_gm_cos(cells.size() > 2 ? val[cells[2]] : 0.0), T(cells[1]));
     }
   }
 
@@ -1260,7 +1293,8 @@ std::expected<EvalInput, std::string> parseEvalPoint(const AmirModule& m, const 
     const std::string written(item.substr(eq + 1));
     char* end = nullptr;
     const double value = std::strtod(written.c_str(), &end);
-    if (written.empty() || *end != 0) return std::unexpected("expected a number after `" + std::string(name) + "=`, got `" + written + "`");
+    if (written.empty() || *end != 0)
+      return std::unexpected("expected a number after `" + std::string(name) + "=`, got `" + written + "`");
     bool found = false;
     for (size_t i = 0; i < m.nets.size(); ++i)
       if (strings.str(m.nets[i]) == name) {

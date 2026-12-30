@@ -112,7 +112,7 @@ void KernelEmitter::allocate() {
       if (reactive()) limQ_ = array(U, "lim_rhs_q");
       for (uint32_t k = 0; k < D.numLimits; ++k) delta_.push_back(slot());
     }
-    if (part != Part::Lean) noiseBuf_ = array(3 * T_->noise.size(), "noise");
+    if (part != Part::Lean && D.numNoise) noiseBuf_ = array(3 * T_->noise.size(), "noise");
     noiseAt_ = SourceIndex(T_->noise), acAt_ = SourceIndex(T_->ac);
     if (D.numDyn) {
       dynCoef_ = array(uint64_t(U) * D.numDyn, "dyn_coef");

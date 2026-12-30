@@ -1,6 +1,7 @@
 // The reference runner (see sim/runner.h for what it does). It knows a device only
 // through sim/device.h.
 #include "vams/sim/runner.h"
+#include "vams/sim/format.h"
 #include "vams/sim/runner_core.h"
 #include "vams/sim/transcript.h"
 
@@ -76,7 +77,7 @@ struct Runner : RunnerCore {
         if (!at(b, index, sign)) return false;
         double got = sign * x[index], want = b.values[0];
         bool ok = std::fabs(got - want) <= 1e-9 * std::max(std::fabs(want), std::fabs(got));
-        std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", got, want, ok ? 1 : 0);
+        std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", printable(got), want, ok ? 1 : 0);
         out += tag + b.unknown.text + buf;
       }
       if (l.converged >= 0) {
@@ -117,7 +118,7 @@ struct Runner : RunnerCore {
     pi.since(pi.time - lastTime);
     if (pi.time != way.to.time) {
       pi.finalStep = false;
-      if (pi.at.size) pi.at.set(pi.time);
+      pi.moveTo(pi.time);
     }
     if (way.controlled) formStep(pi);
     applyWaves(pi.time);
@@ -278,7 +279,7 @@ struct Runner : RunnerCore {
       pi.analysis = analysis == AnalysisKind::Tran && k == 0 ? AnalysisKind::Ic
                     : acSweep                                ? AnalysisKind::AcOp
                                                              : analysis;
-      if (grid) pi.at.set(pi.time);
+      if (grid) pi.reportTime = pi.time;
       applyWaves(pi.time);
       if (!advance(pi)) return false;
       if (acSweep && !stopRun && !smallSignal().acSweep(pi.time)) return false;
@@ -319,17 +320,6 @@ struct Runner : RunnerCore {
 int runUnsupported(std::string& err, const std::string& what) {
   err += "vamsc: --run: " + what + " is not supported by the reference runner yet\n";
   return kRunUnsupported;
-}
-
-void TimeText::set(double t) {
-  text[0] = 't', text[1] = ' ', text[2] = '=', text[3] = ' ';
-  char* end = text + 4;
-  if (std::isfinite(t)) {
-    end = std::to_chars(end, text + sizeof text, t).ptr;  // as formatShortest: at most 24 characters
-  } else {
-    for (char c : formatShortest(t)) *end++ = c;
-  }
-  size = static_cast<uint8_t>(end - text);
 }
 
 std::string sci(double v) {

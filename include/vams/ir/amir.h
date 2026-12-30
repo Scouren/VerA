@@ -190,6 +190,10 @@ class AmirBuilder {
 
  private:
   uint32_t simplified(AOp op, Type type, uint32_t& a, uint32_t& b, uint32_t& c, uint16_t flags);
+  uint32_t tested(uint32_t id) const;
+  uint32_t simplifiedSelect(Type type, uint32_t a, uint32_t b, uint32_t c, uint16_t flags);
+  uint32_t simplifiedArith(AOp op, Type type, uint32_t a, uint32_t b, const double* ka, const double* kb,
+                           uint16_t flags);
   uint32_t truth(uint32_t id, uint16_t flags);  // `id != 0` as a boolean value
   AmirModule& m_;
   ir::Builder b_;

@@ -30,8 +30,8 @@ void Kernel::startPlan() {
   for (uint32_t i = 0; i < plan.mode.size() && i < plan.made; ++i) r.unarmed += plan.mode[i] != Plan::Mode::Thread;
   r.last.assign(objects.size(), 0);
   for (uint32_t o = 0; o < objects.size(); ++o)
-    for (const Plan::Sense* s = plan.senses.begin(o); s != plan.senses.end(o); ++s)
-      if (s->edge) r.last[o] = static_cast<uint8_t>(objVal(o, 0).bit(0));
+    if (plan.senses.begin(o) != plan.senses.end(o) && objects[o].kind != ObjKind::Real)
+      r.last[o] = static_cast<uint8_t>(objVal(o, 0).bit(0));
   if (planThread_.empty()) planThread_.emplace_back();
   r.thread = &planThread_.front();
   startCycles();

@@ -243,7 +243,7 @@ void appendReal(std::string& out, double value, const FormatSpec& s) {
   spec += "*.*";
   spec += s.upper ? static_cast<char>(s.conversion - 'a' + 'A') : s.conversion;
   const int width = s.hasWidth ? static_cast<int>(std::min(s.width, kMaxFieldWidth)) : 0;
-  appendPrintf(out, spec.c_str(), width, s.givenPrecision(), value);
+  appendPrintf(out, spec.c_str(), width, s.givenPrecision(), printable(value));
 }
 
 FormatSpec readSpec(std::string_view f, size_t at) {
@@ -542,7 +542,7 @@ std::string formatEngineering(double value, int precision) {
   std::string out;
   const double magnitude = std::fabs(value);
   if (!(magnitude >= 1e-21 && magnitude < 1e15)) {  // zero, no number, or outside the table: plain notation
-    appendPrintf(out, "%.*g", precision, value);
+    appendPrintf(out, "%.*g", precision, printable(value));
     return out;
   }
   // The largest scale factor that leaves a mantissa of at least 1 (the smallest one otherwise).

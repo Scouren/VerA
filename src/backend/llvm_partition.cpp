@@ -306,6 +306,223 @@ ModuleImage imageOf(LLVMModuleRef mod, const Unit& x) {
   return im;
 }
 
+// The unit as modules: read what calls what, group, place each group in a module, move.
+class Partition {
+ public:
+  Partition(Unit& unit, LLVMTargetDataRef td) : x(unit), td_(td) {}
+
+  std::vector<ModuleImage> run() {
+    listFunctions();
+    std::vector<ModuleImage> out;
+    if (!fns_.empty() && total_ >= kDataApart) {  // (a smaller unit gains nothing from more modules than one)
+      readCalls();
+      findHelpers();
+      placeGroups();
+      if (modules_ > 0) {
+        shareSymbols();
+        out = moveFunctions();
+        dropUnused();
+      }
+    }
+    out.insert(out.begin(), imageOf(x.mod, x));
+    return out;
+  }
+
+ private:
+  struct Function {
+    LLVMValueRef fn;
+    size_t size;                     // instructions
+    std::vector<size_t> calls = {};  // the unit's functions it calls directly
+    bool called = false;
+    bool stays = false;   // names something that cannot be built again in another module
+    bool helper = false;  // every module that calls it gets a copy
+    uint32_t home = 0;    // the module it goes to; 0: it stays
+  };
+
+  void listFunctions() {
+    for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
+      if (isDefined(f)) {
+        index_[f] = fns_.size();
+        fns_.push_back({f, instructionCount(f)});
+        total_ += fns_.back().size;
+      }
+  }
+
+  void readCalls() {
+    for (Function& f : fns_)
+      forEachInstruction(f.fn, [&](LLVMValueRef inst) {
+        for (int k = 0, n = LLVMGetNumOperands(inst); k < n; ++k) {
+          LLVMValueRef v = LLVMGetOperand(inst, static_cast<unsigned>(k));
+          if (v && LLVMIsConstant(v) && constants_.of(v) == Holds::Fixed) f.stays = true;
+        }
+        if (LLVMGetInstructionOpcode(inst) != LLVMCall) return;
+        LLVMValueRef callee = LLVMGetCalledValue(inst);
+        if (auto it = callee ? index_.find(callee) : index_.end(); it != index_.end()) {
+          f.calls.push_back(it->second);
+          fns_[it->second].called = true;
+        }
+      });
+  }
+
+  void findHelpers() {
+    for (Function& f : fns_) {
+      const bool small = !f.stays && f.size <= kHelperSize && !x.parts.count(f.fn) && f.calls.empty();
+      f.helper = isMath(f.fn) || (small && f.called && LLVMGetLinkage(f.fn) == LLVMInternalLinkage);
+      if (f.helper) helpers_.insert(f.fn);
+    }
+  }
+
+  // Which group each function belongs to, by the group's first function: so the order of the groups is the unit's.
+  std::vector<size_t> groups() const {
+    std::vector<size_t> parent(fns_.size());  // union-find
+    for (size_t i = 0; i < fns_.size(); ++i) parent[i] = i;
+    auto find = [&](size_t i) {
+      while (parent[i] != i) i = parent[i] = parent[parent[i]];
+      return i;
+    };
+    for (size_t i = 0; i < fns_.size(); ++i)
+      for (size_t j : fns_[i].calls) {
+        // (a module with a cold function is compiled quickly, all of it)
+        if (fns_[j].helper || x.parts.count(fns_[j].fn) || coldFunction(fns_[i].fn) != coldFunction(fns_[j].fn))
+          continue;
+        const size_t a = find(i), b = find(j);
+        if (a != b) parent[std::max(a, b)] = std::min(a, b);
+      }
+    for (size_t i = 0; i < fns_.size(); ++i) parent[i] = find(i);
+    return parent;
+  }
+
+  void placeGroups() {
+    const std::vector<size_t> group = groups();
+    std::vector<size_t> weight(fns_.size(), 0);  // per group, as `stays`
+    std::vector<uint8_t> stays(fns_.size(), 0);
+    for (size_t i = 0; i < fns_.size(); ++i) {
+      weight[group[i]] += fns_[i].size;
+      if (fns_[i].stays) stays[group[i]] = 1;
+    }
+    const bool one = total_ < kWholeUnit && x.parts.empty();  // all code in one module
+    size_t filled = 0;
+    bool open = false;  // the last module takes another group
+    for (size_t i = 0; i < fns_.size(); ++i) {
+      Function& f = fns_[i];
+      if (f.helper) continue;
+      if (group[i] != i) {
+        f.home = fns_[group[i]].home;
+        continue;
+      }
+      if (stays[i]) continue;
+      if ((!one && weight[i] >= kModuleTarget) || coldFunction(f.fn)) {  // a module of its own; what is open ends here
+        f.home = ++modules_;
+        open = false;
+        continue;
+      }
+      if (!open) ++modules_, filled = 0, open = true;
+      f.home = modules_;
+      filled += weight[i];
+      if (!one && (filled >= 2 * kModuleTarget || boundaryAfter(nameOf(f.fn), weight[i], kModuleTarget))) open = false;
+    }
+  }
+
+  // The module that uses a symbol by `user`. kConstant: another constant does, or a helper, which goes to many.
+  static constexpr int64_t kConstant = -1;
+  int64_t homeOfUser(LLVMValueRef user) const {
+    if (!LLVMIsAInstruction(user)) return kConstant;
+    auto it = index_.find(LLVMGetBasicBlockParent(LLVMGetInstructionParent(user)));
+    if (it == index_.end()) return 0;
+    const Function& f = fns_[it->second];
+    return f.helper ? kConstant : f.home;
+  }
+  bool usedOutside(const Function& f) const {
+    for (LLVMUseRef u = LLVMGetFirstUse(f.fn); u; u = LLVMGetNextUse(u))
+      if (homeOfUser(LLVMGetUser(u)) != f.home) return true;
+    return false;
+  }
+  // Used by code that moves, directly or by a constant that is copied with it.
+  bool usedByMovedCode(LLVMValueRef g) {
+    std::vector<LLVMValueRef> todo{g};
+    std::unordered_set<LLVMValueRef> seen;
+    while (!todo.empty()) {
+      LLVMValueRef v = todo.back();
+      todo.pop_back();
+      for (LLVMUseRef u = LLVMGetFirstUse(v); u; u = LLVMGetNextUse(u)) {
+        LLVMValueRef user = LLVMGetUser(u);
+        if (LLVMIsAInstruction(user)) {
+          if (homeOfUser(user) != 0) return true;
+        } else if (!LLVMIsAGlobalValue(user) || Side::copyable(user, constants_, td_)) {
+          if (seen.insert(user).second) todo.push_back(user);
+        }
+      }
+    }
+    return false;
+  }
+  void share(LLVMValueRef g) {
+    std::string name = std::format("vamsc.{}.{}", x.tag, nameOf(g));
+    LLVMSetValueName2(g, name.c_str(), name.size());
+    LLVMSetLinkage(g, LLVMExternalLinkage);
+    LLVMSetVisibility(g, LLVMHiddenVisibility);
+  }
+  // Local symbols that will be used from another module than their own.
+  void shareSymbols() {
+    for (const Function& f : fns_)
+      if (isLocal(f.fn) && !f.helper && usedOutside(f)) share(f.fn);
+    for (LLVMValueRef g = LLVMGetFirstGlobal(x.mod); g; g = LLVMGetNextGlobal(g)) {
+      if (!LLVMGetInitializer(g) || !isLocal(g) || LLVMGetLinkage(g) == LLVMAppendingLinkage) continue;
+      if (!Side::copyable(g, constants_, td_) && usedByMovedCode(g)) share(g);
+    }
+  }
+
+  std::vector<ModuleImage> moveFunctions() {
+    std::vector<ModuleImage> images;
+    for (uint32_t m = 1; m <= modules_; ++m) {
+      Side side(x, constants_, helpers_, td_);
+      for (const Function& f : fns_)
+        if (f.home == m) side.take(f.fn);
+      images.push_back(imageOf(side.module(), x));
+    }
+    return images;
+  }
+
+  // What only the functions that left had used goes too: the unit's own module, and with it its key, does not
+  // depend on their code.
+  void dropUnused() {
+    if (std::ranges::none_of(fns_, [](const Function& f) { return f.home == 0 && !f.helper; })) {
+      dropFunctions([&](LLVMValueRef f) { return !isDefined(f) || helpers_.count(f); });
+      dropFunctions([](LLVMValueRef f) { return !isDefined(f); });  // what only the helpers called
+    }
+    while (dropGlobals()) {  // what a dropped constant alone pointed to is dropped next
+    }
+  }
+  template <class Fn>
+  void dropFunctions(const Fn& which) {
+    for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f;) {
+      LLVMValueRef next = LLVMGetNextFunction(f);
+      if (!LLVMGetFirstUse(f) && which(f)) LLVMDeleteFunction(f);
+      f = next;
+    }
+  }
+  bool dropGlobals() {
+    bool any = false;
+    for (LLVMValueRef g = LLVMGetFirstGlobal(x.mod); g;) {
+      LLVMValueRef next = LLVMGetNextGlobal(g);
+      if (!LLVMGetFirstUse(g) && (isLocal(g) || !LLVMGetInitializer(g)) && LLVMGetLinkage(g) != LLVMAppendingLinkage) {
+        LLVMDeleteGlobal(g);
+        any = true;
+      }
+      g = next;
+    }
+    return any;
+  }
+
+  Unit& x;
+  LLVMTargetDataRef td_;
+  Constants constants_;
+  std::vector<Function> fns_;
+  std::unordered_map<LLVMValueRef, size_t> index_;  // into fns_
+  std::unordered_set<LLVMValueRef> helpers_;
+  size_t total_ = 0;      // instructions
+  uint32_t modules_ = 0;  // besides the unit's own
+};
+
 }  // namespace
 
 size_t instructionCount(LLVMValueRef f) {
@@ -315,176 +532,7 @@ size_t instructionCount(LLVMValueRef f) {
 }
 
 std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
-  std::vector<ModuleImage> out;
-  std::vector<LLVMValueRef> fns;
-  std::unordered_map<LLVMValueRef, size_t> index;
-  size_t total = 0;
-  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
-    if (isDefined(f)) {
-      index[f] = fns.size();
-      fns.push_back(f);
-      total += instructionCount(f);
-    }
-  // One module: nothing to gain from more.
-  if (fns.empty() || total < kDataApart) {
-    out.push_back(imageOf(x.mod, x));
-    return out;
-  }
-
-  // The direct calls between the unit's functions.
-  std::vector<std::vector<size_t>> calls(fns.size());  // caller -> callees
-  std::vector<uint8_t> called(fns.size(), 0);
-  std::vector<size_t> size(fns.size(), 0);
-  Constants constants;
-  std::vector<uint8_t> stays(fns.size(), 0);  // names something that cannot be built again in another module
-  for (size_t i = 0; i < fns.size(); ++i)
-    forEachInstruction(fns[i], [&](LLVMValueRef inst) {
-      ++size[i];
-      for (int k = 0, n = LLVMGetNumOperands(inst); k < n; ++k) {
-        LLVMValueRef v = LLVMGetOperand(inst, static_cast<unsigned>(k));
-        if (v && LLVMIsConstant(v) && constants.of(v) == Holds::Fixed) stays[i] = 1;
-      }
-      if (LLVMGetInstructionOpcode(inst) != LLVMCall) return;
-      LLVMValueRef callee = LLVMGetCalledValue(inst);
-      if (auto it = callee ? index.find(callee) : index.end(); it != index.end()) {
-        calls[i].push_back(it->second);
-        called[it->second] = 1;
-      }
-    });
-  std::unordered_set<LLVMValueRef> helpers;
-  for (size_t i = 0; i < fns.size(); ++i) {
-    if (isMath(fns[i])) {
-      helpers.insert(fns[i]);
-      continue;
-    }
-    if (stays[i] || size[i] > kHelperSize || x.parts.count(fns[i]) || !calls[i].empty()) continue;
-    if (called[i] && LLVMGetLinkage(fns[i]) == LLVMInternalLinkage) helpers.insert(fns[i]);
-  }
-  // Groups: union-find; the root is the group's first function, so the order is the module's.
-  std::vector<size_t> parent(fns.size());
-  for (size_t i = 0; i < fns.size(); ++i) parent[i] = i;
-  auto find = [&](size_t i) {
-    while (parent[i] != i) i = parent[i] = parent[parent[i]];
-    return i;
-  };
-  for (size_t i = 0; i < fns.size(); ++i)
-    for (size_t j : calls[i]) {
-      if (helpers.count(fns[j]) || x.parts.count(fns[j]) || coldFunction(fns[i]) != coldFunction(fns[j]))
-        continue;  // (a module with a cold one is compiled quickly, all of it)
-      size_t a = find(i), b = find(j);
-      if (a != b) parent[std::max(a, b)] = std::min(a, b);
-    }
-  std::vector<size_t> weight(fns.size(), 0);
-  for (size_t i = 0; i < fns.size(); ++i) {
-    weight[find(i)] += size[i];
-    if (stays[i]) stays[find(i)] = 1;
-  }
-  // home[i]: the module function i goes to; 0: it stays.
-  std::vector<uint32_t> home(fns.size(), 0);
-  uint32_t modules = 0;
-  {
-    size_t filled = 0;
-    bool open = false;
-    const bool one = total < kWholeUnit && x.parts.empty();  // all code in one module
-    std::vector<uint32_t> of(fns.size(), 0);
-    for (size_t i = 0; i < fns.size(); ++i) {
-      if (find(i) != i || stays[i] || helpers.count(fns[i])) continue;
-      if ((!one && weight[i] >= kModuleTarget) ||
-          coldFunction(fns[i])) {  // a module of its own; what is open ends here
-        of[i] = ++modules;
-        open = false;
-        continue;
-      }
-      if (!open) ++modules, filled = 0, open = true;
-      of[i] = modules;
-      filled += weight[i];
-      if (!one && (filled >= 2 * kModuleTarget || boundaryAfter(nameOf(fns[i]), weight[i], kModuleTarget)))
-        open = false;
-    }
-    for (size_t i = 0; i < fns.size(); ++i)
-      if (!helpers.count(fns[i])) home[i] = of[find(i)];
-  }
-  if (modules == 0) {
-    out.push_back(imageOf(x.mod, x));
-    return out;
-  }
-
-  // Local symbols that will be used from another module than their own.
-  auto homeOfUser = [&](LLVMValueRef user) -> int64_t {  // -1: a constant (a table, another constant)
-    if (!LLVMIsAInstruction(user)) return -1;
-    LLVMValueRef f = LLVMGetBasicBlockParent(LLVMGetInstructionParent(user));
-    auto it = index.find(f);
-    return it == index.end() ? 0 : helpers.count(f) ? -1 : home[it->second];
-  };
-  auto share = [&](LLVMValueRef g) {
-    std::string name = std::format("vamsc.{}.{}", x.tag, nameOf(g));
-    LLVMSetValueName2(g, name.c_str(), name.size());
-    LLVMSetLinkage(g, LLVMExternalLinkage);
-    LLVMSetVisibility(g, LLVMHiddenVisibility);
-  };
-  auto usedOutside = [&](LLVMValueRef g, int64_t own) {
-    for (LLVMUseRef u = LLVMGetFirstUse(g); u; u = LLVMGetNextUse(u))
-      if (int64_t h = homeOfUser(LLVMGetUser(u)); h != own) return true;
-    return false;
-  };
-  for (size_t i = 0; i < fns.size(); ++i)
-    if (isLocal(fns[i]) && !helpers.count(fns[i]) && usedOutside(fns[i], home[i])) share(fns[i]);
-  for (LLVMValueRef g = LLVMGetFirstGlobal(x.mod); g; g = LLVMGetNextGlobal(g))
-    if (LLVMGetInitializer(g) && isLocal(g) && LLVMGetLinkage(g) != LLVMAppendingLinkage &&
-        !Side::copyable(g, constants, td)) {
-      // Used by code directly, or by a constant that code may use.
-      bool code = false;
-      std::vector<LLVMValueRef> todo{g};
-      std::unordered_set<LLVMValueRef> seen;
-      while (!todo.empty() && !code) {
-        LLVMValueRef v = todo.back();
-        todo.pop_back();
-        for (LLVMUseRef u = LLVMGetFirstUse(v); u && !code; u = LLVMGetNextUse(u)) {
-          LLVMValueRef user = LLVMGetUser(u);
-          if (LLVMIsAInstruction(user))
-            code = homeOfUser(user) != 0;
-          else if (!LLVMIsAGlobalValue(user) || Side::copyable(user, constants, td))
-            if (seen.insert(user).second) todo.push_back(user);
-        }
-      }
-      if (code) share(g);
-    }
-
-  std::vector<ModuleImage> sides;
-  for (uint32_t m = 1; m <= modules; ++m) {
-    Side side(x, constants, helpers, td);
-    for (size_t i = 0; i < fns.size(); ++i)
-      if (home[i] == m) side.take(fns[i]);
-    sides.push_back(imageOf(side.module(), x));
-  }
-  // What only the functions that left had used goes too: the unit's own module, and with it
-  // its key, does not depend on their code.
-  bool code = false;
-  for (size_t i = 0; i < fns.size(); ++i) code = code || (home[i] == 0 && !helpers.count(fns[i]));
-  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f;) {
-    LLVMValueRef next = LLVMGetNextFunction(f);
-    if (!LLVMGetFirstUse(f) && (isDefined(f) ? !code && helpers.count(f) : !code)) LLVMDeleteFunction(f);
-    f = next;
-  }
-  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f && !code;) {  // declarations only the helpers used
-    LLVMValueRef next = LLVMGetNextFunction(f);
-    if (!LLVMGetFirstUse(f) && !isDefined(f)) LLVMDeleteFunction(f);
-    f = next;
-  }
-  for (bool again = true; again;) {  // constants that were copied; and what they alone pointed to
-    again = false;
-    for (LLVMValueRef g = LLVMGetFirstGlobal(x.mod); g;) {
-      LLVMValueRef next = LLVMGetNextGlobal(g);
-      if (!LLVMGetFirstUse(g) && (isLocal(g) || !LLVMGetInitializer(g)) && LLVMGetLinkage(g) != LLVMAppendingLinkage) {
-        LLVMDeleteGlobal(g);
-        again = true;
-      }
-      g = next;
-    }
-  }
-  out.push_back(imageOf(x.mod, x));
-  for (ModuleImage& im : sides) out.push_back(std::move(im));
-  return out;
+  return Partition(x, td).run();
 }
 
 // A boundary after `name` with a probability of weight / target: groups of about `target`

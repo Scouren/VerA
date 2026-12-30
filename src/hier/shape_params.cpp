@@ -82,12 +82,17 @@ class ShapeNames {
     if (c.shapeNames.insert(home + "." + name).second) work.push_back(home + "." + name);
   }
   // `n` decides the structure, or the value of a parameter that does.
-  void shapedBy(NodeId n) {
+  // `digitalCode`: but for the arguments of cross, above, timer and absdelta, which the analog half evaluates.
+  void shapedBy(NodeId n, bool digitalCode = false) {
     if (!n.valid()) return;
     const std::string home = homeOf(n);
     for (uint32_t t = ast.firstToken(n), last = ast.lastToken(n); t <= last; ++t) {
       if (c.tokens.kind(t) != TK::Identifier) continue;
       const std::string name = nameAt(t);
+      if (digitalCode && t < last && c.tokens.kind(t + 1) == TK::LParen && isMonitor(name)) {
+        t = closingParen(t + 1, last);
+        continue;
+      }
       if (t == 0 || c.tokens.kind(t - 1) != TK::Dot) {
         shaped(home, name);
         continue;
@@ -95,6 +100,18 @@ class ShapeNames {
       readParams();
       for (auto [it, end] = declared.equal_range(name); it != end; ++it) shaped(it->second, name);
     }
+  }
+
+  static bool isMonitor(std::string_view name) {
+    return name == "cross" || name == "above" || name == "timer" || name == "absdelta";
+  }
+  uint32_t closingParen(uint32_t open, uint32_t last) const {
+    uint32_t t = open;
+    for (int depth = 0; t < last; ++t) {
+      if (c.tokens.kind(t) == TK::LParen) ++depth;
+      if (c.tokens.kind(t) == TK::RParen && --depth == 0) break;
+    }
+    return t;
   }
 
   void readStructure() {
@@ -124,10 +141,10 @@ class ShapeNames {
         case NodeKind::SpecifyBlock:
         case NodeKind::TaskDecl:
         case NodeKind::Declarator:  // (its initial value)
-          if (digitalToo) shapedBy(n);
+          if (digitalToo) shapedBy(n, true);
           break;
         case NodeKind::FunctionDecl:
-          if (digitalToo && !isAnalogFunction(n)) shapedBy(n);
+          if (digitalToo && !isAnalogFunction(n)) shapedBy(n, true);
           break;
         default: break;
       }

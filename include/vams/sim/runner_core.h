@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <limits>
 #include <vector>
 
 #include "vams/sim/device.h"
@@ -101,14 +102,19 @@ struct RunnerCore {
     AnalysisKind analysis = AnalysisKind::Dc;
     bool initialStep = false, finalStep = false;
     int iteration = 0;  // the Newton iteration, from 1 ($simparam("iteration"))
-    TimeText at;        // what a report names: "t = 1e-09" on a time grid, else empty
+    double reportTime = std::numeric_limits<double>::quiet_NaN();  // on a time grid: `time` (DevicePoint::reportTime)
+    void moveTo(double t) {                                        // the same point at another time
+      time = t;
+      if (!std::isnan(reportTime)) reportTime = t;
+    }
     void since(double d) { dt = step = d; }
   };
   std::string swept;  // what a report names in a dc sweep: "drive = 1.375", else empty
 
   [[gnu::always_inline]] void evalAt(const PointInfo& pi, DeviceResult& r) {
     DevicePoint p;
-    p.reportAt = {pi.at.size ? pi.at.text : swept.data(), pi.at.size + swept.size()};  // one of the two is empty
+    p.reportAt = swept;
+    p.reportTime = pi.reportTime;
     p.x = x;
     p.temperature = tb.temperature;
     p.abstime = pi.time;
@@ -181,11 +187,11 @@ struct RunnerCore {
   // contradicts the others at an iterate do so everywhere.
   bool linear(PointInfo& pi, const DeviceResult& r);
 
-  int iterations = 0;             // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
+  int iterations = 0;  // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
   // The unknowns no directive holds. Without `//! solve` only the nets sema has added: a testbench cannot give those.
   std::vector<uint32_t> freeIdx;
-  std::vector<double> b;          // the Newton step
-  std::vector<double> good;       // the last iterate with a usable residual
+  std::vector<double> b;     // the Newton step
+  std::vector<double> good;  // the last iterate with a usable residual
   LinearSolver solver;
   void allHeld() {  // once the directives that hold unknowns are read
     freeIdx.clear();

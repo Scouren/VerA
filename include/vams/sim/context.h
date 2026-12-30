@@ -7,6 +7,7 @@
 #include <cmath>
 #include <memory>
 #include <span>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -74,6 +75,7 @@ struct vams_ctx {
   vams_step step{};
   // What the simulator told the model.
   std::string hierName, libraryCell, reportAt, analysisName;
+  double reportTime = std::numeric_limits<double>::quiet_NaN();  // not NaN: a report names this time, not reportAt
   std::vector<std::pair<std::string, double>> simparams;
   uint64_t simparamsId = 0;  // a 64-bit hash of them (vams_ctx_simparams_id)
   std::vector<std::pair<std::string, std::string>> simparamStrings;
@@ -156,4 +158,6 @@ struct DeviceResult;
 // the runner: one reading of the context for the interpreter and for compiled devices.
 // `messages` is appended to; a failure already in `r` is kept.
 void takeOutcome(const vams_ctx& ctx, DeviceResult& r);
+// "t = 1e-09": a time as reports name it, in the shortest form that reads back.
+std::string timeText(double t);
 }  // namespace vams

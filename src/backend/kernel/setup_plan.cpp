@@ -57,98 +57,123 @@ void EntryTimes::tell(NodeTable& t) const {
   }
 }
 
+namespace {
+
+// The body's values with every parameter at its default, where they follow from that.
+struct UsualValues {
+  const AmirModule& m;
+  const SetupPlan& p;
+  std::vector<double> v;
+  std::vector<uint8_t> known;
+
+  UsualValues(const AmirModule& module, const SetupPlan& plan)
+      : m(module), p(plan), v(module.body.insts.size(), 0.0), known(module.body.insts.size(), 0) {}
+  void set(uint32_t i, double x) { v[i] = x, known[i] = 1; }
+  void copy(uint32_t i, uint32_t from) {
+    if (known[from]) set(i, v[from]);
+  }
+  void visit(uint32_t i);
+  void phi(uint32_t i, const ir::Inst& in);
+};
+
+void UsualValues::visit(uint32_t i) {
+  const ir::Inst& in = m.body.insts[i];
+  const AOp op = static_cast<AOp>(in.op);
+  auto has = [&](uint32_t k) {
+    return k < i && known[k];
+  };
+  switch (op) {
+    case AOp::Const:
+      if (in.type != Type::String) set(i, m.consts[in.a]);
+      break;
+    case AOp::Param:
+      if (in.type != Type::String && in.a < m.paramDefaults.size()) set(i, m.paramDefaults[in.a]);
+      break;
+    case AOp::SysQuery:
+      if (static_cast<Builtin>(in.a) == Builtin::Temperature)
+        set(i, 300.15);
+      else if (static_cast<Builtin>(in.a) == Builtin::Vt)
+        set(i, kBoltzmann * 300.15 / kCharge);
+      break;
+    case AOp::Potential:
+      if (p.isWarm(i)) set(i, 0.0);
+      break;
+    case AOp::Phi: return phi(i, in);
+    case AOp::Select:
+      if (has(in.a) && has(v[in.a] != 0.0 ? in.b : in.c)) set(i, v[v[in.a] != 0.0 ? in.b : in.c]);
+      break;
+    case AOp::LogAnd:  // one side may be enough
+      if ((has(in.a) && v[in.a] == 0.0) || (has(in.b) && v[in.b] == 0.0))
+        set(i, 0.0);
+      else if (has(in.a) && has(in.b))
+        set(i, 1.0);
+      break;
+    case AOp::LogOr:
+      if ((has(in.a) && v[in.a] != 0.0) || (has(in.b) && v[in.b] != 0.0))
+        set(i, 1.0);
+      else if (has(in.a) && has(in.b))
+        set(i, 0.0);
+      break;
+    case AOp::Neg:
+    case AOp::LogNot:
+    case AOp::BitNot:
+    case AOp::IntToReal:
+    case AOp::RealToInt:
+      if (has(in.a)) set(i, evalArith(op, in.type, v[in.a], 0.0));
+      break;
+    case AOp::Add:
+    case AOp::Sub:
+    case AOp::Mul:
+    case AOp::Div:
+    case AOp::Mod:
+    case AOp::Pow:
+    case AOp::CmpLt:
+    case AOp::CmpLe:
+    case AOp::CmpGt:
+    case AOp::CmpGe:
+    case AOp::CmpEq:
+    case AOp::CmpNe:
+      if (has(in.a) && has(in.b) && m.body.insts[in.a].type != Type::Long && m.body.insts[in.b].type != Type::Long &&
+          m.body.insts[in.a].type != Type::String)
+        set(i, evalArith(op, in.type, v[in.a], v[in.b]));
+      break;
+    case AOp::Call:
+      if (has(in.b) && (in.c == kNone32 || has(in.c)))
+        set(i, evalBuiltin(static_cast<Builtin>(in.a), v[in.b], in.c == kNone32 ? 0.0 : v[in.c]));
+      break;
+    case AOp::CallN:
+      if (const Builtin f = static_cast<Builtin>(in.a); f == Builtin::ParamGiven)
+        set(i, 0.0);
+      else if (f == Builtin::PortConnected || f == Builtin::Mfactor)
+        set(i, 1.0);
+      break;
+    default: break;  // not known
+  }
+}
+
+void UsualValues::phi(uint32_t i, const ir::Inst& in) {
+  if (!p.is[i] && !p.isWarm(i)) return;
+  const uint32_t cond = p.decides[i];
+  uint32_t from = in.a != kNone32 ? in.a : in.b;
+  if (cond != kNone32) {
+    if (cond >= i || !known[cond]) return;
+    from = (v[cond] != 0.0) == (p.whenTrue[i] != 0) ? in.b : in.a;
+  }
+  if (from < i) copy(i, from);
+}
+
+}  // namespace
+
 void defaultCard(const AmirModule& m, SetupPlan& p) {
   const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
   p.likely.assign(n, 0);
-  std::vector<double> v(n, 0.0);
-  std::vector<uint8_t> known(n, 0);
+  UsualValues usual(m, p);
   for (uint32_t i = 0; i < n; ++i) {
     const ir::Inst& in = m.body.insts[i];
-    const AOp op = static_cast<AOp>(in.op);
-    auto has = [&](uint32_t k) {
-      return k < i && known[k];
-    };
-    auto set = [&](double x) {
-      v[i] = x, known[i] = 1;
-    };
-    switch (op) {
-      case AOp::Const:
-        if (in.type != Type::String) set(m.consts[in.a]);
-        break;
-      case AOp::Param:
-        if (in.type != Type::String && in.a < m.paramDefaults.size()) set(m.paramDefaults[in.a]);
-        break;
-      case AOp::SysQuery:
-        if (static_cast<Builtin>(in.a) == Builtin::Temperature)
-          set(300.15);
-        else if (static_cast<Builtin>(in.a) == Builtin::Vt)
-          set(kBoltzmann * 300.15 / kCharge);
-        break;
-      case AOp::Potential:
-        if (p.isWarm(i)) set(0.0);
-        break;
-      case AOp::Phi:
-        if ((p.is[i] || p.isWarm(i)) && p.decides[i] == kNone32 && has(in.a != kNone32 ? in.a : in.b))
-          set(v[in.a != kNone32 ? in.a : in.b]);
-        else if ((p.is[i] || p.isWarm(i)) && p.decides[i] != kNone32 && has(p.decides[i]))
-          if (const uint32_t from = (v[p.decides[i]] != 0.0) == (p.whenTrue[i] != 0) ? in.b : in.a; has(from))
-            set(v[from]);
-        break;
-      case AOp::Select:
-        if (has(in.a) && has(v[in.a] != 0.0 ? in.b : in.c)) set(v[v[in.a] != 0.0 ? in.b : in.c]);
-        break;
-      case AOp::LogAnd:  // one side may be enough
-        if ((has(in.a) && v[in.a] == 0.0) || (has(in.b) && v[in.b] == 0.0))
-          set(0.0);
-        else if (has(in.a) && has(in.b))
-          set(1.0);
-        break;
-      case AOp::LogOr:
-        if ((has(in.a) && v[in.a] != 0.0) || (has(in.b) && v[in.b] != 0.0))
-          set(1.0);
-        else if (has(in.a) && has(in.b))
-          set(0.0);
-        break;
-      case AOp::Neg:
-      case AOp::LogNot:
-      case AOp::BitNot:
-      case AOp::IntToReal:
-      case AOp::RealToInt:
-        if (has(in.a)) set(evalArith(op, in.type, v[in.a], 0.0));
-        break;
-      case AOp::Add:
-      case AOp::Sub:
-      case AOp::Mul:
-      case AOp::Div:
-      case AOp::Mod:
-      case AOp::Pow:
-      case AOp::CmpLt:
-      case AOp::CmpLe:
-      case AOp::CmpGt:
-      case AOp::CmpGe:
-      case AOp::CmpEq:
-      case AOp::CmpNe:
-        if (has(in.a) && has(in.b) && m.body.insts[in.a].type != Type::Long && m.body.insts[in.b].type != Type::Long &&
-            m.body.insts[in.a].type != Type::String)
-          set(evalArith(op, in.type, v[in.a], v[in.b]));
-        break;
-      case AOp::Call:
-        if (has(in.b) && (in.c == kNone32 || has(in.c)))
-          set(evalBuiltin(static_cast<Builtin>(in.a), v[in.b], in.c == kNone32 ? 0.0 : v[in.c]));
-        break;
-      case AOp::CallN:
-        if (const Builtin f = static_cast<Builtin>(in.a); f == Builtin::ParamGiven)
-          set(0.0);
-        else if (f == Builtin::PortConnected || f == Builtin::Mfactor)
-          set(1.0);
-        break;
-      case AOp::CondBr:
-        if (has(in.a)) p.likely[i] = v[in.a] != 0.0 ? 1 : 2;
-        break;
-      default: break;  // not known
-    }
+    usual.visit(i);
+    if (static_cast<AOp>(in.op) == AOp::CondBr && usual.known[in.a]) p.likely[i] = usual.v[in.a] != 0.0 ? 1 : 2;
   }
-  p.usualValue = std::move(v), p.usualKnown = std::move(known);
+  p.usualValue = std::move(usual.v), p.usualKnown = std::move(usual.known);
 }
 
 void usualCells(const AmirModule& m, SetupPlan& p) {

@@ -161,6 +161,16 @@ TEST(a_damaged_cache_entry_is_a_miss) {
       write(p.string(), bytes);
     });
   }
+  // A whole record in another's place, as a mix-up of files would leave it.
+  auto other = hashOf("other");
+  cache->put(Kind::Module, key, "the object's bytes");
+  const std::vector<fs::path> own = filesIn(d.path / "c" / "v1" / "ac");
+  CHECK_EQ(own.size(), 1u);
+  const std::string record = own.empty() ? "" : slurp(own[0].string());
+  cache->put(Kind::Module, other, "another object's bytes");
+  for (const fs::path& p : filesIn(d.path / "c" / "v1" / "ac")) write(p.string(), record);
+  CHECK(cache->get(Kind::Module, key, got) && got[0] == "the object's bytes");
+  CHECK(!cache->get(Kind::Module, other, got));
   cache->put(Kind::Module, key, "the object's bytes");  // and it recovers
   CHECK(cache->get(Kind::Module, key, got));
   CHECK(filesIn(d.path / "c" / "v1" / "tmp").empty());

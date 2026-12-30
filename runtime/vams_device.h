@@ -39,11 +39,13 @@ typedef struct vams_dev_counts {
  * Instances of one model that differ in their geometry still share what follows from its card alone (card_cache): a
  * block of its own then, whose address stands in the cell before the others'. */
 #define VAMS_DEV_SHARE 1u
-#define VAMS_DEV_SHARE_ROW 2u    /* the kernels read parameters from the row */
-#define VAMS_DEV_NO_CTX 4u       /* no kernel does anything with the run-time library's context */
-#define VAMS_DEV_SIMPARAM 32u    /* ... but one reads numbers of the simulator's: vams_env.simparam alone */
-#define VAMS_DEV_DENSE_REACT 16u /* JQ has the entries with a reactive part only, in their order */
-#define VAMS_DEV_OBSERVED 8u     /* the noise arguments belong to an observer (vams_osdi_module.observe) */
+#define VAMS_DEV_SHARE_ROW 2u     /* the kernels read parameters from the row */
+#define VAMS_DEV_NO_CTX 4u        /* no kernel does anything with the run-time library's context */
+#define VAMS_DEV_SIMPARAM 32u     /* ... but one reads numbers of the simulator's: vams_env.simparam alone */
+#define VAMS_DEV_DENSE_REACT 16u  /* JQ has the entries with a reactive part only, in their order */
+#define VAMS_DEV_OBSERVED 8u      /* the noise arguments belong to an observer (vams_osdi_module.observe) */
+#define VAMS_DEV_NOISE_LATER 64u  /* ... to vams_model.eval_nodes_noise: the instance keeps the point for it */
+#define VAMS_DEV_NOISE_STATE 128u /* ... which reads what the last accepted point left */
 
 /* Byte offsets inside a card and an instance. */
 typedef struct vams_dev_layout {
@@ -67,6 +69,7 @@ typedef struct vams_dev_layout {
   uint32_t inst_res, inst_chg;            /* double[nodes]: scratch of update_state, const_jacobian */
   uint32_t inst_jr, inst_jq;              /* double[entries] */
   uint32_t inst_noise, inst_ac;           /* double[3 * noise], double[3 * ac] */
+  uint32_t inst_noise_at;                 /* double[nodes]: the last point evaluated (VAMS_DEV_NOISE_LATER) */
   uint32_t inst_flow_mode;                /* uint8_t[flows] */
   uint32_t inst_collapsed;                /* uint8_t[collapsible] */
   uint32_t inst_ports;                    /* uint8_t[terminals] */
@@ -94,6 +97,7 @@ typedef struct vams_dev_instance {
   uint32_t where_new; /* the context has not heard of report_at and analysis_name yet */
   uint32_t reject;    /* the last update_state asked to reject the step */
   uint32_t connected;
+  uint32_t noise_due; /* inst_noise is not that of the last point yet */
   const void* card;
   vams_ctx* ctx;                /* null unless the model needs the run-time library */
   struct vams_dev_texts* texts; /* in the instance, or null until there is something to say */
@@ -216,6 +220,7 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   }
   VAMS_DEV_ARRAY(inst_flow_mode, own * c->flows);
   VAMS_DEV_ARRAY(inst_noise, (c->share & VAMS_DEV_OBSERVED) ? 0u : 24u * c->noise);
+  VAMS_DEV_ARRAY(inst_noise_at, (c->share & VAMS_DEV_NOISE_LATER) ? 8u * c->nodes : 0u);
   VAMS_DEV_ARRAY(inst_ac, 24u * c->ac);
   VAMS_DEV_ARRAY(inst_op_acc, sizeof(vams_op_state) * c->op_sites);
   VAMS_DEV_ARRAY(inst_op_next, sizeof(vams_op_state) * c->op_sites);
@@ -246,10 +251,16 @@ extern const vams_contract vams_dev_contract;
  * `site` as env says (lim_flags, lim_prev, lim_fns), recorded in env->lim_next. `kind` is
  * vams_lim_kind; args are the arguments after the access. */
 double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs);
+/* ... in eval_nodes_noise: the value the evaluation had. */
+double vams_dev_limited(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs);
 
 /* What the kernels call for the language's own arithmetic. */
 double vams_dev_pow_int32(double x, double y);
 int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb);
+
+/* The end of eval_point of a circuit made of loops (src/backend/reroll_point.cpp): `failed[k]` is not 0 where check k,
+ * of fn[k] (VAMS_DOMAIN_*), failed; vams_sys_domain_error is told if env asks for that. */
+void vams_dev_failed_checks(vams_env* env, uint32_t n, const uint8_t* fn, const double* failed);
 
 /* System tasks and functions with an effect, from a constant template of their cells. */
 void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n,

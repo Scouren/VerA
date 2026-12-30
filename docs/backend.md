@@ -16,7 +16,9 @@ Every kernel comes from the control-flow graph as lowering made it: the point fo
 node form (what a simulator stamps, for libraries), its resistive slice, the batch, set-up, small signal, noise, and the GPU's.
 
 * **The point form gives the interpreter's bits.** `Unit::fp` sets no floating-point flag; `--fast-math` sets all of them and
-  gives that up. LLVM's `contract` on derivatives would gain 0 to 6 %, and would make the Jacobian depend on the CPU.
+  gives that up, but not for `src/gm`, comparisons and selections: NaN and infinity stay usable as marks (`retry_at`, an argument not given). Five
+  models at 200 points: nothing becomes NaN; the largest relative change is 3e-14 in
+  three, 4e-11 in EKV and 2e-6 in PSP 103 (not looked into). LLVM's `contract` on derivatives would gain 0 to 6 %, and would make the Jacobian depend on the CPU.
 * **Derivatives** are carried forward, one tangent per unknown a value can depend on (`CfgDeps`), in vectors of 4 lanes along the unknowns. The
   autodiff pass (`src/ir/autodiff.cpp`) serves `--dump=amir`, `--eval` and `ddx` only: it is the second, independent derivation.
 * **`ddt`**: one that enters contributions linearly, with factors and conditions the card decides, is a node charge (`CfgDeps::classifyDdt`);
@@ -27,6 +29,11 @@ node form (what a simulator stamps, for libraries), its resistive slice, the bat
 * **Entries a card makes 0** (`CardPattern`): the sparsity for the default card comes first in the descriptor; the rest is skipped at run time.
 * **Loops that have settled** (`src/lower/settle.h`): a Newton loop without `break` stops when a turn left its variables the same bits. HiSIM2 0.42.
 * **Observers** (`src/ir/observers.cpp`): op-variables, noise arguments and `$strobe` text are computed when somebody asks for them.
+* **Noise in a contract library** is an entry of its own, `eval_nodes_noise` (`splitNoise`); no evaluation contains it, nor the checks of its operands.
+  An instance keeps its last point and computes at `noise_psd`, or before something changes that the evaluation had: a commit (if the noise reads the state), the
+  card, `$simparam`, a small-signal evaluation. With domain errors asked for, every evaluation computes it, as the interpreter does. A *call* of it at the end of
+  `eval_nodes`, never taken, cost PSP 103 a tenth of its time (another order of the whole kernel): so the host calls. Models whose noise only an evaluation can tell
+  (an operator with a history, a string variable, a loop until settled) and GPU kernels compute it always.
 
 ### Batches
 
@@ -48,7 +55,17 @@ Terms are added in the order of the body, so the sums have the same bits. A body
 | EKV 2.6 transistors | 24 | 12.9 / 2.2 | 185 / 7.1 |
 | | 1,024 | 199 / 10.6 | |
 
-Not rolled: a store under a condition, port branches, the point form, small-signal and noise kernels of the point form. `VAMSC_REROLL=0` switches it off.
+**The point form and small signal** (`reroll_point.cpp`) are `eval_nodes_resist` of a module made for it, into a dense matrix, so there is one set of loops. A `ddt` becomes
+the backward-Euler difference on variables in memory; in small signal it is 0 with slopes along further nets, which stand for the imaginary parts of the
+columns (`AOp::Turn`, made there only). Checked operands leave marks, `ac_stim` is a variable that the wrapper fills. What the card decides stands in a cache
+(`point_setup`, `point_num_cache`: more than 0 tells that it was rolled).
+
+| point form and small signal beside the node form, EKV 2.6 | compile, CPU s | library, MB | `eval_point`, us | small signal, us |
+|---|---:|---:|---:|---:|
+| 64, straight-line / rolled | 23.9 / 6.9 | 12.3 / 2.9 | 1,353 / 101 | 1,483 / 130 |
+| 1,024, straight-line / rolled | no end: 155 s, then out of memory at 5.8 GB / 33.8 | - / 25.0 | - / 1,430 (matrix kept, `VAMS_POINT_JACOBIAN_KEPT`) | - / 79,000, most of it to clear the dense matrix |
+
+Not rolled: a store under a condition, port branches; in small signal a `ddt` of a `ddt`. `VAMSC_REROLL=0` switches it off.
 
 ### An order of our own (`order.cpp`)
 
@@ -63,7 +80,8 @@ form for 2, 4 and 8 lanes and LLVM IR. The constant folder, the interpreter, eve
 CPU. `fma` is written in the algorithm; below x86-64-v3 it is emulated (ten times slower, same bits). A NaN result is always the same NaN.
 
 * Largest error seen (a million points in each of 40 ranges against 113 bits): 0.81 ulp; `exp` 0.54, `ln` 0.61, `pow` 0.55. glibc's vector library
-  allows itself 4. Check with `tools/measure/gm_ulp.c` and `vamsc-gm` after a change; the tables come from `tools/gen/gm_tables.py`.
+  allows itself 4. `vamsc-gm` compares every width of every instruction set with the native library, also a few units beside each threshold of the code (2,000,000
+  points a function: no bit differs). Check with it and `tools/measure/gm_ulp.c` after a change; the tables come from `tools/gen/gm_tables.py`.
 * Against glibc: scalar `exp` 0.67, `pow` 0.91, `ln` 1.11 of the time; 8 lanes `exp` 0.66 to 0.99, `pow` 0.76; slower in lanes: `tan` 1.6, `hypot` 2.2.
 
 ## LLVM
@@ -87,7 +105,7 @@ The back end uses LLVM's C API, versions 18 to 23, and asks the loaded library f
 | link | the inputs + the tool | the linker |
 
 Configuration is LLVM's version, the resolved CPU, the pipeline and the options. The front end and the emission of IR always run (0.1 s for 200 models),
-so no key can miss a language feature. A unit ends where a model's own name and size say so (`boundaryAfter`), so an edit stays local. `--cache-verify`
+so no key can miss a language feature. A record's check covers its key, and a temporary file belongs to who made it: containers that share the directory have equal process numbers. A unit ends where a model's own name and size say so (`boundaryAfter`), so an edit stays local. `--cache-verify`
 compiles again and compares. The cache is `~/.cache/vamsc`, at most 1 GiB.
 
 `--lto=auto` inlines the run-time library into kernels that call it (ThinLTO through lld; the libraries exist as bitcode in `<build>/lto`).
@@ -116,6 +134,7 @@ of it LLVM's scheduler). What needs the run-time library is refused by name (`VA
 | `VAMSC_CFG_LANES=0` | batches one instance after the other |
 | `VAMSC_CARD_PATTERN=0`, `VAMSC_WARM=0`, `VAMSC_SETTLED_LOOPS=0`, `VAMSC_TOLD_LATER=0` | without the rule of that name |
 | `VAMSC_OSDI_GENERAL=1` | the OSDI callbacks of `runtime/vams_osdi.c` instead of the emitted ones |
+| `VAMSC_EAGER_NOISE=1` | the noise in every evaluation of a contract library |
 | `VAMSC_OSDI_EAGER=1` | op-variables, noise arguments and all state at every evaluation |
 | `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module |
 

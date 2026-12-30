@@ -54,6 +54,7 @@ What a circuit simulator stamps, per node instead of per contribution:
 * `CHG[node]`: the charge behind the `ddt` terms. The simulator differentiates: row k is `RES[k] + d/dt CHG[k] = 0`.
 * `jac_entries[k] = {row, col, flags}`, sorted: `JR[k]` is dRES/dV (if `VAMS_JAC_RESIST`), `JQ[k]` dCHG/dV (if `VAMS_JAC_REACT`), each with the time it is known:
   constant, by the card, by the temperature, by the bias.
+* `eval_nodes_noise` fills `vams_env.noise` for the point just evaluated; `eval_nodes`, `_resist` and `_batch` leave it alone. Through the contract: `noise_psd`.
 * `$mfactor` multiplies every row.
 
 `vamsc --dump=kernel model.va` prints it for a model:

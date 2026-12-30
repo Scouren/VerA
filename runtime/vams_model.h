@@ -64,6 +64,7 @@
  * itself. Unknowns: the nets, then the branch flows (num_nets + num_flows of them; no
  * implicit ones).
  *   x[]           in   the unknowns
+ *   cache         in   point_num_cache numbers, which point_setup has filled for these P and temperature
  *   dt            in   step from the last accepted point; 0 is a static solve
  *   prev, next    the instance state as above, point_num_state doubles: the variables,
  *                 then the quantity under each ddt() at the last point and a flag
@@ -84,6 +85,8 @@
  * tables), which only tests called.
  * ABI 19: vams_step and vams_testbench have what step control needs (vams/sim/step_control.h).
  * ABI 20: vams_env has its fields in another order.
+ * ABI 21: the noise of the node form is computed where a host asks for it (eval_nodes_noise), not at every evaluation;
+ * the point form has a set-up cache (point_setup).
  */
 #ifndef VAMS_MODEL_H
 #define VAMS_MODEL_H
@@ -93,10 +96,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 20u
+#define VAMS_ABI_VERSION 21u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.20.0" /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.21.0" /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u                    /* built with --freeze-params: P is ignored */
 /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_NEEDS_ENV 2u
@@ -199,7 +202,8 @@ typedef struct vams_env {
   void* const* lim_fns;
   double* lim_rhs;   /* out: [num_nodes] sum over $limit sites of dRES/dlim * (lim - access) */
   double* lim_rhs_q; /* out: [num_nodes] the same for the charges */
-  /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker) */
+  /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker), by vams_model.eval_nodes_noise at the
+   * points where a host wants them */
   double* noise;
   double* ac; /* out: [3 * num_ac] per AC source: coefficient, magnitude, phase (radians) */
   /* out: [num_ac_dyn] per ac_dyn entry: dRES[row]/d(delayed value) * d(operand)/dx[col] */
@@ -488,7 +492,7 @@ typedef struct vams_contract {
   const char* (*display)(const void* inst, uint32_t* length);
   uint32_t (*status)(void* inst, int clear); /* VAMS_STATUS_* latched since the last clear */
   /* small signal, outputs */
-  /* [num_noise] at the last evaluated point (with $mfactor) */
+  /* [num_noise] at the last evaluated point (with $mfactor): computed at the first call after an evaluation, in inst */
   void (*noise_psd)(const void* inst, double freq, double* psd);
   void (*ac_stim)(const void* inst, double* mag_phase); /* [2 * num_ac] */
   /* [num_opvars] at the last accepted point (without $mfactor) */
@@ -630,9 +634,9 @@ typedef struct vams_model {
   const vams_flow* flows;                 /* [num_flows] */
   uint32_t point_num_state, num_op_sites; /* num_op_sites: length of vams_env.op_acc / op_next */
   const char* point_form_missing;         /* null, or why eval_point is null */
-  uint32_t (*eval_point)(const double* x, const double* P, double temperature, double abstime, double dt,
-                         uint32_t flags, const double* prev, double* next, double* residual, double* jacobian,
-                         vams_env* env);
+  uint32_t (*eval_point)(const double* x, const double* P, const double* cache, double temperature, double abstime,
+                         double dt, uint32_t flags, const double* prev, double* next, double* residual,
+                         double* jacobian, vams_env* env);
   /* [point_num_state] (its first num_state cells: the node form's) what prev holds after a reset; null: zeros */
   const double* state_init;
   /* ABI 5: the device contract (above) */
@@ -674,9 +678,9 @@ typedef struct vams_model {
    * those operators 0). prev and env as for eval_point (the memory variables, then the string
    * lengths; no ddt history is read or written); next receives what eval_point would leave in
    * the memory cells. Null without a point form, or in an OSDI library. */
-  uint32_t (*eval_small_signal)(const double* x, const double* P, double temperature, double abstime, double omega,
-                                uint32_t mode, const double* prev, double* next, double* residual, double* jacobian,
-                                vams_env* env);
+  uint32_t (*eval_small_signal)(const double* x, const double* P, const double* cache, double temperature,
+                                double abstime, double omega, uint32_t mode, const double* prev, double* next,
+                                double* residual, double* jacobian, vams_env* env);
   /* ABI 11: the noise generators (above). eval_noise is eval_point (dt and flags as there; next
    * is scratch) with noise call number `probe` giving 1 (-1: none) and the others their
    * large-signal value; it adds every contribution to a key into sums[num_noise_keys] (zeroed
@@ -711,6 +715,16 @@ typedef struct vams_model {
    * gives its kernels an env calls this one, with that env, instead of setup (which stands for no env). Null: setup
    * is all there is. */
   uint32_t (*setup_env)(const double* P, double temperature, double* cache, const vams_env* env);
+  /* ABI 21: env->noise, for the point that eval_nodes or eval_nodes_resist has just evaluated with this env and these
+   * arguments (a $limit has the value it left in env->lim_next). Those leave env->noise alone, and the batch too. Null:
+   * there is no noise, or only an evaluation can tell it: then they fill env->noise where that is not null. Operands that
+   * only the noise has are checked here (env->domain_errors). */
+  void (*eval_nodes_noise)(const double* V, const double* P, const double* cache, double temperature, double abstime,
+                           const double* prev, vams_env* env);
+  /* ABI 21: the `cache` of eval_point and eval_small_signal, as setup's of eval_nodes: what a circuit of repeated
+   * components computes once per card and temperature. Null: the cache is empty, and they read none. */
+  void (*point_setup)(const double* P, double temperature, double* cache);
+  uint32_t point_num_cache, reserved1;
 } vams_model;
 
 /* A good stride for the arrays of a batch of n instances: at least n rounded up to whole vectors, as

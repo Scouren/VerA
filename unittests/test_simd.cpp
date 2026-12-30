@@ -67,6 +67,33 @@ TEST(simd_every_kernel_variant_matches_the_scalar_reference) {
       for (size_t w = 0; w <= n / 64; ++w) CHECK_EQ(one[w], two[w]);
     }
   }
+  // Lines of a value change dump: variables of every width, anywhere in a word, with unknown bits or without.
+  for (int round = 0; round < 500; ++round) {
+    std::vector<uint8_t> state(1024);
+    for (uint8_t& v : state) v = static_cast<uint8_t>(rng() % 3 ? rng() : rng() % 2 * 255);
+    const std::vector<uint8_t> zeros(8);
+    std::vector<simd::DumpLine> lines(64);
+    std::vector<simd::DumpPlace> places(64);
+    for (size_t i = 0; i < 64; ++i) {
+      lines[i].width = static_cast<uint32_t>(rng() % 4 ? rng() % 64 + 1 : 1);
+      lines[i].tailSize = static_cast<uint8_t>(rng() % 6 + 2);
+      for (uint8_t k = 0; k < lines[i].tailSize; ++k) lines[i].tail[k] = static_cast<char>('!' + rng() % 90);
+      places[i] = {&state[rng() % 1016], rng() % 2 ? &state[rng() % 1016] : zeros.data(),
+                   static_cast<uint32_t>(rng() % (65 - lines[i].width))};
+    }
+    const uint64_t which = uint64_t(rng()) << 32 | rng();
+    std::vector<char> want(64 * simd::kDumpLine), got(64 * simd::kDumpLine);
+    std::vector<simd::DumpLine> after = lines;
+    const size_t size =
+        static_cast<size_t>(ref.dumpLines(want.data(), after.data(), places.data(), which) - want.data());
+    for (const simd::Kernels* k : simd::usableKernels()) {
+      std::vector<simd::DumpLine> now = lines;
+      const char* const end = k->dumpLines(got.data(), now.data(), places.data(), which);
+      CHECK_EQ(std::string_view(got.data(), static_cast<size_t>(end - got.data())),
+               std::string_view(want.data(), size));
+      for (size_t i = 0; i < 64; ++i) CHECK(now[i].a == after[i].a && now[i].b == after[i].b);
+    }
+  }
   // A long input: many stripes, so the hash's periodic scramble is exercised.
   std::string big = randomText(rng, 70000);
   for (const simd::Kernels* k : simd::usableKernels())

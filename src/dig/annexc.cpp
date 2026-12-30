@@ -41,7 +41,7 @@ bool Kernel::resetRun(int32_t stop, int32_t value, int32_t diagnostics, uint32_t
   if (diagnostics != 0) {
     char t[64];
     std::snprintf(t, sizeof t, "%.15g", scaledTime(scope));
-    display(1, "$reset in " + scopes[scope].path + " at time " + t + "\n");
+    fio.write(1, "$reset in " + scopes[scope].path + " at time " + t + "\n");
   }
   if (stop == 0) {  // interactive mode follows the reset: a batch run has none and ends, as at $stop
     finished = true;
@@ -173,7 +173,7 @@ bool Kernel::annexTask(const Instr& in) {
     case Sys::SetScope: interactiveScope = exprs[arg(0)].a; return true;
     case Sys::List: {
       uint32_t scope = present(0) ? exprs[arg(0)].a : currentScope();
-      display(1, "Listing of " + scopes[scope].path + ":\n" + scopeText(scope));
+      fio.write(1, "Listing of " + scopes[scope].path + ":\n" + scopeText(scope));
       return true;
     }
     case Sys::Showscopes: {
@@ -191,7 +191,7 @@ bool Kernel::annexTask(const Instr& in) {
         }
       };
       show(show, top);
-      display(1, text);
+      fio.write(1, text);
       return true;
     }
     case Sys::Showvars: {
@@ -209,7 +209,7 @@ bool Kernel::annexTask(const Instr& in) {
         text += "Variable of " + scopes[objects[e->a].scope].path + ":\n";
         showVariable(e->a, text);
       }
-      display(1, text);
+      fio.write(1, text);
       return true;
     }
     case Sys::Sreadmemb:

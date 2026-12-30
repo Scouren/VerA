@@ -145,6 +145,7 @@ struct FlowBody {
   LLVMValueRef bytePtr(LLVMValueRef p, uint64_t off);
   LLVMValueRef loadCell(LLVMValueRef p, uint32_t w);  // from the state
   void storeCell(LLVMValueRef v, LLVMValueRef p, uint32_t w);
+  void storeWords(LLVMValueRef v, LLVMValueRef p, uint32_t w);  // in 64 bits at least (Kernel::Given)
   void giveUp(LLVMValueRef when);
 
   // ---- reading ----

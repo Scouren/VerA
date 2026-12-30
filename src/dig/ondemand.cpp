@@ -646,7 +646,7 @@ bool Kernel::notifyPlain(uint32_t obj) {
 
 // Until when nothing is scheduled, now that the running thread goes on at `now`.
 void Kernel::beginQuiet() {
-  quiet_ = cycle.hide && !vpiOn && free_ && !dumping();
+  quiet_ = cycle.hide && !vpiOn && free_ && dumpsInPassing();
   if (quiet_ && !sched.nextAfterNow(quietUntil_)) quietUntil_ = UINT64_MAX;
 }
 
@@ -663,6 +663,7 @@ bool Kernel::quietWait(uint64_t ticks) {
     segment_ = true;
     if (!quiet_ || finished || planRun.sweepQueued || !direct_.empty()) return false;
   }
+  dumpStep();
   now += ticks;
   statements = 0;
   return true;
@@ -749,6 +750,7 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   l.uniforms = c.uniforms;
   l.now = now, l.until = quietUntil_;
   l.cycles = l.steps = 0;
+  l.dumps = dumping();
   l.seed = &hiddenSeed;
   l.objs = objs, l.inputs = inputs, l.count = count;
   return &l;

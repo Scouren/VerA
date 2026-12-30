@@ -1,5 +1,6 @@
 // Four-state logic vectors: the operators of IEEE 1364-2005 clause 5 (see base/logic.h).
 #include "vams/base/logic.h"
+#include "vams/base/digits.h"
 
 #include <algorithm>
 #include <cmath>
@@ -80,11 +81,6 @@ int cmpWords(const u64* x, const u64* y, uint32_t n) {
     if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
   return 0;
 }
-bool zeroWords(const u64* x, uint32_t n) {
-  for (uint32_t i = 0; i < n; ++i)
-    if (x[i]) return false;
-  return true;
-}
 void mulWords(u64* r, const u64* x, const u64* y, uint32_t n) {  // low n words of the product
   std::vector<u64> t(n, 0);
   for (uint32_t i = 0; i < n; ++i) {
@@ -118,31 +114,13 @@ bool signBit(const LogicVec& v) {
   return v.width() && ((v.a()[(v.width() - 1) >> 6] >> ((v.width() - 1) & 63)) & 1);
 }
 
-// The classification 17.1.1.5 uses for one printed digit: all bits x, all z, some x, some z.
-char unknownDigit(const LogicVec& v, uint32_t lo, uint32_t n) {
-  uint32_t xs = 0, zs = 0;
-  for (uint32_t i = 0; i < n; ++i) {
-    Bit b = v.bit(lo + i);
-    xs += b == Bit::X;
-    zs += b == Bit::Z;
-  }
-  if (xs == 0 && zs == 0) return 0;
-  if (xs == n) return 'x';
-  if (zs == n) return 'z';
-  return xs ? 'X' : 'Z';
-}
-
-std::string digitsPow2(const LogicVec& v, unsigned bitsPerDigit) {
-  uint32_t w = v.width();
-  if (w == 0) return "0";
-  uint32_t nd = (w + bitsPerDigit - 1) / bitsPerDigit;
-  std::string s(nd, '0');
-  for (uint32_t d = 0; d < nd; ++d) {
-    uint32_t lo = d * bitsPerDigit, n = std::min<uint32_t>(bitsPerDigit, w - lo);
-    char c = unknownDigit(v, lo, n);
-    if (!c) c = "0123456789abcdef"[getBits(v.a(), lo, n)];
-    s[nd - 1 - d] = c;
-  }
+// All digits of `each` bits.
+std::string digitsPow2(const LogicVec& v, uint32_t each) {
+  if (v.width() == 0) return "0";
+  const uint32_t n = (v.width() + each - 1) / each;
+  std::string s(n + digits::kSlack, '0');
+  digits::power2(s.data(), v.a(), v.b(), v.width(), each, n);
+  s.resize(n);
   return s;
 }
 
@@ -575,11 +553,7 @@ LogicVec fromReal(double r, uint32_t width) {
 
 // ---- text ----------------------------------------------------------------------------------------
 std::string toBinary(const LogicVec& v) {
-  uint32_t w = v.width();
-  if (w == 0) return "0";
-  std::string s(w, '0');
-  for (uint32_t i = 0; i < w; ++i) s[w - 1 - i] = bitChar(v.bit(i));
-  return s;
+  return digitsPow2(v, 1);
 }
 std::string toOctal(const LogicVec& v) {
   return digitsPow2(v, 3);
@@ -588,39 +562,14 @@ std::string toHex(const LogicVec& v) {
   return digitsPow2(v, 4);
 }
 std::string toDecimal(const LogicVec& v, bool sgn) {
-  uint32_t w = v.width();
-  if (w == 0) return "0";
-  if (char c = unknownDigit(v, 0, w)) return std::string(1, c);
-  bool negative = sgn && signBit(v);
+  if (v.width() == 0) return "0";
+  if (const char c = digits::unknown(v.a(), v.b(), v.width())) return std::string(1, c);
+  const bool negative = sgn && signBit(v);
   LogicVec m = negative ? neg(v) : v;
-  std::string digits;
-  if (w <= 64) {
-    digits = std::to_string(m.a()[0]);
-  } else {
-    // Repeated division of the word array by 10**18.
-    std::vector<u64> words(m.a(), m.a() + m.words());
-    const u64 chunk = 1000000000000000000ull;
-    std::vector<u64> parts;
-    while (!zeroWords(words.data(), static_cast<uint32_t>(words.size()))) {
-      u128 rem = 0;
-      for (size_t i = words.size(); i-- > 0;) {
-        u128 cur = (rem << 64) | words[i];
-        words[i] = static_cast<u64>(cur / chunk);
-        rem = cur % chunk;
-      }
-      parts.push_back(static_cast<u64>(rem));
-    }
-    if (parts.empty()) {
-      digits = "0";
-    } else {
-      digits = std::to_string(parts.back());
-      for (size_t i = parts.size() - 1; i-- > 0;) {
-        std::string p = std::to_string(parts[i]);
-        digits += std::string(18 - p.size(), '0') + p;
-      }
-    }
-  }
-  return negative ? "-" + digits : digits;
+  std::string s(digits::decimalRoom(v.width()) + 1, '\0');
+  char *const end = s.data() + s.size(), *at = digits::decimal(end, m.a(), m.words());
+  if (negative) *--at = '-';
+  return {at, end};
 }
 std::string toChars(const LogicVec& v) {
   std::string s;

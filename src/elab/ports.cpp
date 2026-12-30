@@ -188,9 +188,9 @@ void Elaborator::bindPorts(uint32_t child) {
   const std::vector<PortInfo>& ports = modulePorts[child];
   uint32_t body = sc.instNode;
   std::vector<uint32_t> conns;
+  conns.reserve(ast.list(NodeId(body)).size());
   for (uint32_t c : ast.list(NodeId(body)))
     if (kind(c) != NodeKind::Range) conns.push_back(c);
-  std::string instName(symText(sc.name));
   std::vector<uint32_t> actual(ports.size(), 0);
   std::vector<uint8_t> connected(ports.size(), 0);
   // `m u ();` connects nothing: one blank by position is no connection at all.
@@ -200,7 +200,7 @@ void Elaborator::bindPorts(uint32_t child) {
     bool isNamed = kind(conns[i]) == NodeKind::PortConn;
     if (isNamed != named) {
       err(DiagId::DigInstanceRule, conns[i])
-          .arg(instName)
+          .arg(symText(sc.name))
           .arg("connections by name and by position cannot be mixed (IEEE 1364-2005 12.3.6)");
       return;
     }
@@ -225,7 +225,7 @@ void Elaborator::bindPorts(uint32_t child) {
     } else {
       if (i >= ports.size()) {
         err(DiagId::ElabPortCount, body)
-            .arg(instName)
+            .arg(symText(sc.name))
             .arg(static_cast<long long>(conns.size()))
             .arg(symText(sc.moduleName))
             .arg(static_cast<long long>(ports.size()));
@@ -235,6 +235,7 @@ void Elaborator::bindPorts(uint32_t child) {
       actual[i] = kind(conns[i]) == NodeKind::EmptyArg ? 0 : conns[i];
     }
   }
+  sc.bindings.reserve(sc.bindings.size() + ports.size());
   for (uint32_t i = 0; i < ports.size(); ++i) sc.bindings.push_back(PortBinding{i, actual[i]});
 }
 

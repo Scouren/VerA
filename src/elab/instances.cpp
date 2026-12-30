@@ -113,8 +113,8 @@ void Elaborator::takeOverrides(uint32_t scope, Symbol instName, uint32_t overrid
 void Elaborator::resolveAliasedOverrides(uint32_t scope, std::span<const uint32_t> items) {
   // Verilog-AMS 3.4.7: an override through a parameter alias (`#(.alias(v))`) sets its target.
   std::vector<std::pair<Symbol, Symbol>> spelled;  // (parameter, the alias the instance's `#()` names it by)
-  std::unordered_set<uint32_t> spelledDirectly;
-  if (auto it = overrideSets.find(scope); it != overrideSets.end())
+  std::unordered_set<uint32_t> spelledDirectly;    // asked for only where there are defparams
+  if (auto it = overrideSets.find(scope); it != overrideSets.end() && !paramOverrides.empty())
     for (const auto& named : it->second.named)
       if (ast.lhs(NodeId(named.second)) != 0) spelledDirectly.insert(named.first.v);
   if (auto it = overrideSets.find(scope); it != overrideSets.end())
@@ -135,6 +135,7 @@ void Elaborator::resolveAliasedOverrides(uint32_t scope, std::span<const uint32_
           named.first = target;
         }
     }
+  if (paramOverrides.empty()) return;
   // One spelling whatever the mechanisms: the instance's `#()` and a defparam (3.4.7).
   auto oneSpelling = [&](Symbol target, Symbol byDefparam, uint32_t where) {
     Symbol other;
@@ -260,13 +261,8 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
         .arg("a module instance takes parameter values, not a delay (IEEE 1364-2005 12.1.2)");
     return;
   }
-  uint32_t body = ast.rhs(NodeId(node));
-  std::vector<uint32_t> bodies;
-  if (kind(body) == NodeKind::InstanceBodies) {
-    for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);
-  } else {
-    bodies.push_back(body);
-  }
+  const uint32_t body = ast.rhs(NodeId(node));
+  const std::span bodies = kind(body) == NodeKind::InstanceBodies ? ast.list(NodeId(body)) : std::span(&body, 1);
   const bool configured = scopes[scope].config != kNone32;
   if (!configured && !moduleDefs.count(modName.v)) {
     if (auto ud = udpDefs.find(modName.v); ud != udpDefs.end()) {

@@ -11,6 +11,7 @@ the top of the checkout to use it).
     cmake --build build
     build/vamsc --run docs/examples/diode.va
 
+* **Nix**: `nix develop` instead of the first line; it has GCC 13 and LLVM 23, which the baselines in `tests/bench` are for.
 * **LLVM** 18 to 23; only the shared library is needed. 23 makes the fastest programs (packages: apt.llvm.org). Choose with `-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so`.
 * **Processor.** The SIMD code is written once against portable vector types (`include/vams/base/simd.h`, `src/simd/kernels.cpp`), and kernels are LLVM vectors of the target's width, so
   neither names a processor. x86-64 adds variants chosen at start-up and a few faster instructions behind a test of the target. 64-bit ARM has its branch in CMakeLists.txt, `src/gm`

@@ -266,7 +266,8 @@ TEST(a_mixed_program_refuses_a_parameter_its_digital_half_has_read) {
   fs::path dir = fs::temp_directory_path() / ("vamsc-ut-mixed-param-" + std::to_string(getpid()));
   fs::create_directories(dir);
   const std::string src = (dir / "p.vams").string(), exe = (dir / "p").string();
-  std::ofstream(src) << "//! solve\n//! time 0\n" << kPrelude
+  std::ofstream(src) << "//! solve\n//! time 0\n"
+                     << kPrelude
                      << "module p(a);\n  inout a;\n  electrical a;\n  parameter integer W = 4;\n"
                         "  parameter real r = 2;\n  reg [W-1:0] q;\n  initial q = W;\n"
                         "  analog I(a) <+ V(a)/r + W * q[0];\nendmodule\n";
@@ -745,6 +746,41 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
     CHECK_EQ(viaLibrary, viaRun);
     CHECK(viaRun.find('x') != std::string::npos);
   }
+  dlclose(handle);
+  fs::remove_all(dir);
+}
+
+// A loop without an end in a library: the instance is finished with 3, a run-time error; the host and the other instances
+// go on.
+TEST(an_endless_loop_in_a_digital_library_ends_its_instance_only) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-spin-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const std::string lib = (dir / "spin.so").string(), path = (dir / "spin.v").string();
+  std::ofstream(path) << "module spin(input clk, input go, output reg [7:0] q);\n  reg [7:0] n;\n  initial q = 0;\n"
+                         "  always @(posedge clk) begin\n    n = 1;\n    while (go && n != 0) n = n | 1;\n"
+                         "    q <= q + n;\n  end\nendmodule\n";
+  std::string out, err;
+  const std::vector<std::string> args{"--emit=shared", "-w", "-o", lib, path};
+  CHECK_EQ(runCompiler(parseArgs(args).value(), out, err), 0);
+  void* handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+  CHECK(handle != nullptr);
+  if (!handle) return;
+  const vams_digital* d = static_cast<const vams_model*>(dlsym(handle, "vams_model_spin"))->digital;
+  void* inst[2] = {d->create(d), d->create(d)};
+  const uint64_t none = 0, one = 1;
+  auto cycle = [&](void* i, uint64_t t, const uint64_t& go) {
+    d->set(i, 0, &none, &none, t), d->set(i, 1, &go, &none, t), d->run_until(i, t);
+    d->set(i, 0, &one, &none, t + 1), d->run_until(i, t + 1);
+  };
+  for (uint64_t t = 0; t < 8; t += 2) cycle(inst[0], t, t == 4 ? one : none), cycle(inst[1], t, none);
+  uint64_t a = 0, b = 0;
+  d->get(inst[1], 2, &a, &b);
+  CHECK_EQ(d->finished(inst[0]), 3);
+  CHECK_EQ(d->finished(inst[1]), 0);
+  CHECK_EQ(a, 4u);
+  CHECK(std::string(d->diagnostics(inst[0])).size() > 0);
+  for (void* i : inst) d->destroy(i);
   dlclose(handle);
   fs::remove_all(dir);
 }

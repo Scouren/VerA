@@ -862,14 +862,17 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
 }  // namespace vams::dig
 
 // A `while` in a kernel (digital_flow_body.h) that has made more turns than a time step may have statements: the run
-// ends as it does under `--run`, from where it is.
+// ends as it does under `--run`, from where it is. A library must not end its host: the kernel goes on behind the loop,
+// what it still computes is not looked at, and the host learns it from vd_lib_finished.
 extern "C" void vd_stuck(uint32_t node) {
   using namespace vams::dig;
   Kernel& k = *running;
+  if (k.finished) return;
   k.reportNoProgress(node);
   k.exitCode = 3;
   k.finished = true;
   k.flushFiles();
-  if (k.onStuck) k.onStuck();
+  if (!k.onStuck) return;
+  k.onStuck();
   std::_Exit(3);
 }

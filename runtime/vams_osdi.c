@@ -142,7 +142,8 @@ static void out_of_range(OsdiInitInfo* res, uint32_t id) {
   res->num_errors += 1;
 }
 
-/* The simulator's limiting functions by vams_lim_kind (null: the built-in ones). */
+/* The simulator's limiting functions by vams_lim_kind (null: the built-in ones). Set up by every model, on any
+ * thread, always to the same values. */
 static void* lim_fns[VAMS_LIM_KINDS];
 static void find_lim_fns(void) {
   static const char* const names[VAMS_LIM_KINDS] = {"pnjlim", "fetlim", "limvds", "limitlog"};
@@ -150,7 +151,7 @@ static void find_lim_fns(void) {
   for (uint32_t k = 0; k < vams_osdi_lim_table_len; ++k)
     for (uint32_t j = 0; j < VAMS_LIM_KINDS; ++j)
       if (vams_osdi_lim_table[k].name && strcmp(vams_osdi_lim_table[k].name, names[j]) == 0)
-        lim_fns[j] = vams_osdi_lim_table[k].func_ptr;
+        __atomic_store_n(&lim_fns[j], vams_osdi_lim_table[k].func_ptr, __ATOMIC_RELAXED);
 }
 
 static void* card_of(const vams_osdi_module* mod, void* model) {

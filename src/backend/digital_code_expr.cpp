@@ -763,8 +763,11 @@ Val Gen::ex(uint32_t id) {
           s1 = Or(s1, one), s0 = Or(s0, nil), p0 = Or(p0, x1), p1 = Or(p1, x1);
           continue;
         }
-        const Val g = ex(en);  // (one bit)
-        LLVMValueRef on = And(g.a, LLVMBuildXor(B(), g.b, cv(1), "")), dim = g.b;
+        const Val g = ex(en);  // (one bit, for all of the value)
+        auto spread = [&](LLVMValueRef bit) {
+          return And(LLVMBuildSub(B(), zero, bit, ""), all);
+        };
+        LLVMValueRef on = spread(And(g.a, LLVMBuildXor(B(), g.b, cv(1), ""))), dim = spread(g.b);
         s1 = Or(s1, And(on, one)), s0 = Or(s0, And(on, nil));
         p1 = Or(p1, Or(And(on, v.b), And(dim, Not1(nil)))), p0 = Or(p0, Or(And(on, v.b), And(dim, Not1(one))));
       }

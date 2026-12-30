@@ -18,6 +18,5 @@ module top;
     cfg = 1;
     #1 $display("%0t %b %b", $time, q[4], u[4].x.a);
     #20 $display("%0t %b %b", $time, q[4], u[4].x.a);
-    $finish;
   end
 endmodule

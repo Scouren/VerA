@@ -134,6 +134,8 @@ it is in a kernel.
   and selected, were slower on `rv32`: spills, and work that a branch skips.
 * A kernel is cut into functions late (from 150,000 instructions on). Cut at 8,000, as analog models are, every value that crosses a cut goes
   through memory: `ooo:16` 7,862 instructions a cycle instead of 2,875.
+* A packed bus (`addr[i * 32 +: 32] <= ...`) stays one variable. One variable for each word gained nothing: `axixbar` 1,555
+  instructions a cycle instead of 1,536.
 * Long loops are not written out: a body of at most 4,096 statements after unrolling, else the loop stays.
 * A program reads vectors of plain structures from its image as they are, and has an allocator of its own (free lists by size); a library
   keeps its host's.

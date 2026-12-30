@@ -1,5 +1,6 @@
 // Module instances (IEEE 1364-2005 12.1) and arrays of them (7.1.5): what an instance is bound to, its parameters and
 // ports, then the items of its module.
+#include <algorithm>
 #include <bit>
 
 #include "vams/elab/elaborator.h"
@@ -75,25 +76,42 @@ bool Elaborator::endlessInstances(uint32_t module, uint32_t parent) const {
   return false;
 }
 
+void Elaborator::OverrideSet::sortNames() {
+  byName.resize(named.size());
+  for (uint32_t i = 0; i < byName.size(); ++i) byName[i] = i;
+  std::ranges::sort(byName, {}, [&](uint32_t i) { return std::pair(named[i].first.v, i); });
+}
+
+std::span<const uint32_t> Elaborator::OverrideSet::of(Symbol name) const {
+  return std::ranges::equal_range(byName, name.v, {}, [&](uint32_t i) { return named[i].first.v; });
+}
+
 // The parameter value assignment of an instance (12.2.2), checked: for module scope `scope`.
 void Elaborator::takeOverrides(uint32_t scope, Symbol instName, uint32_t overrides, uint32_t overrideScope) {
   OverrideSet os;
   os.scope = overrideScope;
   os.node = overrides;
   for (uint32_t o : ast.list(NodeId(overrides))) {
-    if (kind(o) == NodeKind::ParamAssign) {
-      for (const auto& [prev, where] : os.named)
-        if (prev == tokSym(ast.mainToken(NodeId(o))))
-          err(DiagId::DigParamRule, o)
-              .arg(tokText(ast.mainToken(NodeId(o))))
-              .arg(
-                  "a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 "
-                  "12.2.2.2)");
+    if (kind(o) == NodeKind::ParamAssign)
       os.named.emplace_back(tokSym(ast.mainToken(NodeId(o))), o);
-    } else if (kind(o) != NodeKind::Strength)
+    else if (kind(o) != NodeKind::Strength)
       os.ordered.push_back(o);
   }
   os.namedUsed.assign(os.named.size(), 0);
+  os.sortNames();
+  const auto nameOf = [&](uint32_t i) {
+    return os.named[i].first.v;
+  };
+  const bool twice = std::ranges::adjacent_find(os.byName, {}, nameOf) != os.byName.end();
+  for (uint32_t i = 0; twice && i < os.named.size(); ++i)
+    for (uint32_t earlier : os.of(os.named[i].first)) {
+      if (earlier >= i) break;
+      err(DiagId::DigParamRule, os.named[i].second)
+          .arg(tokText(ast.mainToken(NodeId(os.named[i].second))))
+          .arg(
+              "a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 "
+              "12.2.2.2)");
+    }
   {
     uint32_t t = ast.mainToken(NodeId(overrides));
     if (tokKind(t) == TK::Hash && t + 1 < ts.size() && tokKind(t + 1) != TK::LParen)
@@ -134,6 +152,7 @@ void Elaborator::resolveAliasedOverrides(uint32_t scope, std::span<const uint32_
                      "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
           if (ast.lhs(NodeId(named.second)) != 0) spelled.emplace_back(target, alias);
           named.first = target;
+          it->second.sortNames();
         }
     }
   if (paramOverrides.empty()) return;

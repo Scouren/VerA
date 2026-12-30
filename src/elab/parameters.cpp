@@ -305,8 +305,7 @@ Elaborator::ParamSource Elaborator::paramSource(Param& p, bool overridable) {
         from.node = os.ordered[os.nextOrdered], from.scope = os.scope, p.source = Param::Ordered;
       ++os.nextOrdered;
     }
-    for (size_t i = 0; i < os.named.size(); ++i) {
-      if (os.named[i].first != p.name) continue;
+    for (uint32_t i : os.of(p.name)) {
       os.namedUsed[i] = 1;
       if (!overridable)
         err(DiagId::DigParamRule, os.named[i].second)

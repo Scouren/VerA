@@ -301,6 +301,7 @@ uint32_t ParamsetElab::candidateScope(const Use& u, uint32_t paramset, const std
     os.named = named;
     os.ordered = u.ordered;
     os.namedUsed.assign(named.size(), 0);
+    os.sortNames();
     overrideSets[scope] = std::move(os);
   }
   std::vector<uint32_t> groups;

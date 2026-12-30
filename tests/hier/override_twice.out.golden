@@ -1,0 +1,33 @@
+--- diagnostics ---
+error[VA0812]: parameter `z`: a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 12.2.2.2)
+  --> tests/hier/override_twice.va:15:25
+   |
+15 |   leaf #(.z(5), .a(6), .z(7), .z(8), .a(9)) u1(p);
+   |                         ^^^
+
+error[VA0812]: parameter `z`: a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 12.2.2.2)
+  --> tests/hier/override_twice.va:15:32
+   |
+15 |   leaf #(.z(5), .a(6), .z(7), .z(8), .a(9)) u1(p);
+   |                                ^^^
+
+error[VA0812]: parameter `z`: a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 12.2.2.2)
+  --> tests/hier/override_twice.va:15:32
+   |
+15 |   leaf #(.z(5), .a(6), .z(7), .z(8), .a(9)) u1(p);
+   |                                ^^^
+
+error[VA0812]: parameter `a`: a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 12.2.2.2)
+  --> tests/hier/override_twice.va:15:39
+   |
+15 |   leaf #(.z(5), .a(6), .z(7), .z(8), .a(9)) u1(p);
+   |                                       ^^^
+
+error[VA0812]: parameter `b`: parameter `a` is overridden both directly and through its alias (Verilog-AMS 3.4.7)
+  --> tests/hier/override_twice.va:16:11
+   |
+16 |   leaf #(.b(5), .a(6)) u2(p);
+   |           ^^^
+
+error: `tests/hier/override_twice.va`: 5 errors
+note: run `vamsc --explain VA0812` for a detailed explanation of the first error

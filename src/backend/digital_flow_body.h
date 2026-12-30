@@ -196,7 +196,7 @@ struct FlowBody {
     auto net = [&](uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
       if (d.cls[o] != Class::Net) return;
       if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) lo = 0, w = k.objects[o].width;
-      for (uint32_t u : d.driversOf(o, lo, w))
+      for (uint32_t u : d.driversOf(o, elem, lo, w))
         if (c.drives(u, o, elem, lo, w)) unitOf(u, o, elem);
     };
     auto list = [&](uint32_t at) {

@@ -12,9 +12,11 @@ namespace vams::be::cyc {
 
 void Flow::findViewed() {
   forgetNeeds();
-  for (uint32_t i : c.outs)
-    for (uint32_t u : d.drivers[c.refs[i].obj])
-      if (c.drives(u, c.refs[i].obj, c.refs[i].elem, 0, k.objects[c.refs[i].obj].width)) needHere(u);
+  for (uint32_t i : c.outs) {
+    const auto [obj, elem] = c.refs[i];
+    for (uint32_t u : d.driversOf(obj, elem, 0, k.objects[obj].width))
+      if (c.drives(u, obj, elem, 0, k.objects[obj].width)) needHere(u);
+  }
   for (const Clock& x1 : clocks)
     for (uint32_t u : d.drivers[x1.obj])
       if (x1.net) needHere(u), clocking.insert(u);
@@ -485,12 +487,14 @@ void Flow::layoutViews(const std::function<uint32_t(uint64_t)>& room) {
     }
   }
   const uint32_t values = room(bytes), planes = room(bytes);
-  for (uint32_t view = 0; view < views.size(); ++view)
+  for (uint32_t view = 0; view < views.size(); ++view) {
+    viewFields.push_back(out.fields.size());
     for (uint32_t j : views[view]) {
       const uint32_t w = width(j);
       out.fields.push_back(Field{vd_field::Out, values + at[j], cellBytes(w), w, 1, c.outs[j], view, {}});
       out.fields.push_back(Field{vd_field::OutX, planes + at[j], cellBytes(w), w, 1, c.outs[j], view, {}});
     }
+  }
 }
 
 // What nobody but somebody outside looks at, a dump for the most part: nets that hang on the same registers and inputs
@@ -528,7 +532,7 @@ void Flow::cutViews() {
     const Ref& r = c.refs[c.outs[j]];
     std::set<uint32_t> all;
     uint32_t price = 0;
-    for (uint32_t u : d.drivers[r.obj])
+    for (uint32_t u : d.driversOf(r.obj, r.elem, 0, k.objects[r.obj].width))
       if (c.drives(u, r.obj, r.elem, 0, k.objects[r.obj].width)) {
         const Below& b = under(u, under);
         all.insert(b.begin(), b.end()), price += unitCost(u);

@@ -222,7 +222,7 @@ V Emitter::readRef(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
 V Emitter::netBits(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
   if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width))
     return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);
-  for (uint32_t u : d.driversOf(o, lo, w))
+  for (uint32_t u : d.driversOf(o, elem, lo, w))
     if (c.drives(u, o, elem, lo, w)) unit(u);
   return joined(*this, piecesWithin(nets[Ref{o, elem}], lo, w), lo, w);
 }

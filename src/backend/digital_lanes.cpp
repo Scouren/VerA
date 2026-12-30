@@ -314,7 +314,7 @@ bool Emitter::follow(Item& it, Leaf& leaf, Context& where) {
         }
         where = InNet;
         uint32_t from = kNone32;
-        for (uint32_t u : d.driversOf(o, bit, 1))
+        for (uint32_t u : d.driversOf(o, elem, bit, 1))
           if (c.drives(u, o, elem, bit, 1)) from = u;
         if (from == kNone32) fail("undriven");
         const Plan::Unit& un = k.plan.units[from];

@@ -1168,11 +1168,12 @@ LLVMValueRef Flow::viewFunction(uint32_t part) {
     if (d.sticks(u) || (d.settles && d.holds(u))) kept1.emplace(u, at1);
   std::swap(kept1, wires);
   std::vector<const Field*> mine;
-  for (const Field& f : out.fields)
-    if (f.kind == vd_field::Out && f.row == part) mine.push_back(&f);
-  for (const Field* f : mine)
-    for (uint32_t u : d.drivers[c.refs[f->ref].obj])
-      if (c.drives(u, c.refs[f->ref].obj, c.refs[f->ref].elem, 0, f->width)) needHere(u);
+  for (size_t i = 0; i < views[part].size(); ++i) mine.push_back(&out.fields[viewFields[part] + 2 * i]);
+  for (const Field* f : mine) {
+    const auto [obj, elem] = c.refs[f->ref];
+    for (uint32_t u : d.driversOf(obj, elem, 0, f->width))
+      if (c.drives(u, obj, elem, 0, f->width)) needHere(u);
+  }
   settleNeeds();
   begin(std::format("{}_view_{}", name, part), x.i64, {x.i64, x.i64, x.i32});
   const LLVMBasicBlockRef start = LLVMGetInsertBlock(B()), go = block("go");

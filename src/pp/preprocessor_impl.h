@@ -41,7 +41,8 @@ class Preprocessor {
   struct MacroDef {
     SourceLoc nameLoc;
     bool functionLike = false;
-    bool plain = true;  // no formal, no `" and no ``: the text is used as it stands
+    bool plain = true;   // no formal, no `" and no ``: the text is used as it stands
+    bool joins = false;  // there is a `` in the text, outside `"..`"
     bool expanding = false;
     std::span<const std::string_view> formals = {};
     uint32_t n = 0;  // tokens
@@ -135,13 +136,8 @@ class Preprocessor {
     uint32_t last = 0;                              // the `)`
   };
   bool readArguments(const Seq& s, uint32_t i, std::string_view name, const MacroDef& def, Arguments& args);
-  struct Text {  // the tokens a macro call is replaced by
-    std::vector<TK> kinds;
-    std::vector<uint32_t> locs;
-    std::vector<uint8_t> flags;
-    void clear() { kinds.clear(), locs.clear(), flags.clear(); }
-    void add(TK k, uint32_t loc, uint8_t flag) { kinds.push_back(k), locs.push_back(loc), flags.push_back(flag); }
-  };
+  // The tokens a macro call is replaced by: kind, location, Seq::Flag.
+  using Text = MultiArray<TK, uint32_t, uint8_t>;
   void substitute(const Seq& s, const MacroDef& def, const Arguments& args, Text& out);
   size_t quoted(const Seq& s, const MacroDef& def, const Arguments& args, size_t t, Text& out);
   void joinPasted(Text& text);
@@ -211,6 +207,7 @@ class Preprocessor {
   };
   std::unordered_map<std::string_view, MacroDef*, NameHash> macros_;  // (the names stand in the source texts)
   Arena macroMemory_;
+  Arguments arguments_;       // of the call at hand, until its text is made; kept for reuse
   std::deque<Text> texts_;    // of the calls being expanded, innermost last; kept for reuse
   size_t expanding_ = 0;      // how many of them
   uint64_t macroTokens_ = 0;  // made by macros so far

@@ -279,15 +279,15 @@ uint32_t Preprocessor::endConditional(const Seq& s, uint32_t i) {
 }
 
 // ---- the output ----------------------------------------------------------------------------------
-// Appends the tokens [from, to), none of which is a directive or a macro call. From a file: two
-// bulk column copies (the location column is one add per token) instead of a push per token.
+// Appends the tokens [from, to), none of which is a directive or a macro call: two bulk column copies
+// (in the location column of a file's tokens one add each) instead of a push per token.
 void Preprocessor::copyRun(const Seq& s, uint32_t from, uint32_t to) {
   const KeywordSet& words = keywords_.back();
   const uint32_t count = to - from;
   // Verilog: a `<+` is two tokens there (see emit); such a run goes token by token.
   const bool contributions = opts_.language == Language::Verilog &&
                              std::memchr(s.kinds + from, static_cast<int>(TK::Contrib), count) != nullptr;
-  if (s.inMacro() || contributions) {
+  if (contributions) {
     for (uint32_t t = from; t < to; ++t) emit(words.as[idx(s.kinds[t])], mapLoc(s, t));
     return;
   }
@@ -299,7 +299,10 @@ void Preprocessor::copyRun(const Seq& s, uint32_t from, uint32_t to) {
   } else {
     for (uint32_t t = 0; t < count; ++t) kinds[t] = words.as[idx(s.kinds[from + t])];
   }
-  for (uint32_t t = 0; t < count; ++t) locs[t] = s.base + s.locs[from + t];
+  if (s.inMacro())
+    for (uint32_t t = 0; t < count; ++t) locs[t] = mapLoc(s, from + t).raw;
+  else
+    for (uint32_t t = 0; t < count; ++t) locs[t] = s.base + s.locs[from + t];
 }
 
 // `<+` is one token only where the language has contributions; in Verilog `a<+b` is `a < +b`.

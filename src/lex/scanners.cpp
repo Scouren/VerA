@@ -154,7 +154,7 @@ uint32_t tokenLength(TokenKind k, const char* p) {
     case TokenKind::UdpSymbol: return 1;
     case TokenKind::SystemIdentifier: return identLength(p);  // the `$` too
     case TokenKind::TickIdentifier:
-      return static_cast<uint32_t>((p[1] == '\\' ? scanEscaped(p + 1) : scanIdent(p + 1)) - p);
+      return 1 + (p[1] == '\\' ? static_cast<uint32_t>(scanEscaped(p + 1) - (p + 1)) : identLength(p + 1));
     case TokenKind::IntLiteral:
     case TokenKind::RealLiteral: return static_cast<uint32_t>(scanNumber(p).end - p);
     case TokenKind::StringLiteral: return static_cast<uint32_t>(scanString(p).end - p);

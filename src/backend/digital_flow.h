@@ -19,9 +19,16 @@ inline void setBit(Bits& b, uint32_t i) {
   b[i / 64] |= uint64_t(1) << i % 64;
 }
 
+struct Enable {  // of a latch: this bit, when it is 1 (`high`) or 0
+  uint32_t obj = kNone32;
+  bool high = true;
+  bool operator==(const Enable&) const = default;
+};
+
 struct Part {
   uint32_t group = kNone32;  // of its processes; kNone32: logic
   uint32_t scope = 0, cost = 0;
+  Enable open;  // logic: all of its units are latches with this enable
   std::vector<uint32_t> procs, units, regs;
   uint32_t from = 0, to = 0;      // its registers' bytes
   uint32_t place = 0;             // its turn: a bit of the marks
@@ -181,6 +188,9 @@ struct Flow : FlowBody {
   // state (its value compared with what it was, stored, and those who read it marked).
   void findShared();
   // The units with a place that the evaluation of u reads (itself, too, in a loop of one).
+  Enable enableOf(uint32_t u) const;
+  Part* latchesBefore(std::vector<Part>& logic, size_t from, uint32_t u, const Enable& open,
+                      std::map<uint32_t, std::set<uint32_t>>& below, const std::set<uint32_t>& kept);
   static std::set<uint32_t> keptBelow(uint32_t u, std::map<uint32_t, std::set<uint32_t>>& below,
                                       const std::set<uint32_t>& kept);
   // A unit that may keep its value is evaluated for every value of what it reads, if that changes with the cycles
@@ -207,12 +217,15 @@ struct Flow : FlowBody {
     kInputsWere = 56
   };
   uint32_t regBytes = 0, actAt = 0;
-  std::vector<Field> views;
   uint32_t firstPlace() const { return (numLogic + 63) / 64 * 64; }  // of the processes' parts; the logic comes first
   uint32_t places1() const { return firstPlace() + static_cast<uint32_t>(parts.size()) - numLogic; }
   uint32_t actWords() const { return (places1() + 63) / 64; }
   void layout();
-  uint32_t numViews() const { return std::min<uint32_t>(static_cast<uint32_t>(c.outs.size()), 16); }
+  std::vector<std::vector<uint32_t>> views;  // of `c.outs`, by index
+  std::vector<uint8_t> rests;                // per view: what it hangs on rests in most cycles
+  void cutViews();
+  void layoutViews(const std::function<uint32_t(uint64_t)>& room);
+  void unlessMoved(LLVMBasicBlockRef go);
   uint32_t regsAt = 0;
   uint64_t stateEnd = 0;  // (logs and copies of the inputs come after it, found while the code is made)
   uint32_t more(uint32_t bytes, uint32_t align);

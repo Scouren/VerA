@@ -1,0 +1,114 @@
+1 0 02
+1 0 82
+0 1 25
+1 1 6b
+1 0 25
+1 0 0a
+1 0 c9
+1 1 8a
+1 0 07
+0 1 04
+1 0 8f
+1 1 86
+1 0 82
+1 1 0d
+$var reg 8 J held [7:0] $end
+$var wire 8 K seen [7:0] $end
+$var reg 1 L z $end
+$var wire 1 M zz $end
+$var wire 1 N still $end
+$upscope $end
+$scope module e $end
+$var wire 1 ! clk $end
+$var wire 1 " rst $end
+$var wire 8 # t [7:0] $end
+$var wire 8 $ d [7:0] $end
+$var reg 8 O r [7:0] $end
+$var wire 1 P go $end
+$var wire 8 Q sum [7:0] $end
+$var wire 8 R twice [7:0] $end
+$var wire 8 S mix [7:0] $end
+$var wire 1 T odd $end
+$var reg 8 U held [7:0] $end
+$var wire 8 V seen [7:0] $end
+$var reg 1 W z $end
+$var wire 1 X zz $end
+$var wire 1 Y still $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0!
+1"
+b0 #
+b1 $
+0%
+bx &
+bx '
+bx (
+bx )
+1*
+x+
+bx ,
+1-
+bx .
+bx0 /
+bx 0
+x1
+bx 2
+bx 3
+x4
+x5
+06
+bx 7
+bx 8
+09
+bx :
+bx0 ;
+bx <
+x=
+bx >
+bx ?
+x@
+xA
+1B
+bx C
+bx D
+0E
+bx F
+bx0 G
+bx H
+xI
+bx J
+bx K
+xL
+xM
+0N
+bx O
+0P
+bx Q
+bx0 R
+bx S
+xT
+bx U
+bx V
+xW
+xX
+1Y
+$end
+#5
+1!
+1+
+b0 ,
+b1 .
+b0 /
+b0 0
+01
+b0 2
+b0 3
+04
+05
+b0 7
+b1 8
+2870 lines, caddc1c0

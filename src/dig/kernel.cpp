@@ -1475,13 +1475,16 @@ void Kernel::evalGate(uint32_t id) {
                                                       : sim::SRange{static_cast<int8_t>(-int(g.str0)), 0});
     mos = true;  // the strength is part of what changes
   }
-  if (g.delays == 0) {
+  // A flip-flop from a library gives its new value after what its clock has woken with it: whoever takes the value at
+  // the same clock takes the old one, in whatever order they stand (11.4.2 leaves it open).
+  const bool behind = g.kind == GateKind::Udp && udps[g.udp].table.sequential();
+  if (g.delays == 0 && !behind) {
     driveGate(id, v);
     return;
   }
   if (g.hasLast && g.state == v && (!mos || g.lastStrength == g.outStrength)) return;
   g.lastStrength = g.outStrength;
-  uint64_t d = pickDelay(g.delay, g.delays, g.scope, g.state, v, false, nullptr, nullptr);
+  uint64_t d = g.delays ? pickDelay(g.delay, g.delays, g.scope, g.state, v, false, nullptr, nullptr) : 0;
   g.state = v;
   g.hasLast = true;
   ++g.generation;

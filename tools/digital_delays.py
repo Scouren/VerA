@@ -27,6 +27,7 @@ class Netlist:
         self.mods, self.body, self.n = [], [], 0
         self.scale = r.choice([1, 1, 1, 3])      # slower cells: the period does not always do
         self.notifiers = []
+        self.quick = ["clk"]                     # registers without a delay behind them
         self.clean = r.random() < .6             # every register holds its value a while after the clock
         self.exotic = r.random() < .35           # constructs that keep the design out of the settled steps
 
@@ -111,6 +112,8 @@ class Netlist:
             dl = f"#{self.d()} " if self.clean else r.choice(["", f"#{self.d()} "])
             by = f" or negedge {rst}" if rst else ""
             self.body.append(f"reg {q}; always @(posedge {ck}{by}) {f'if (!{rst}) {q} <= {dl}1' + chr(39) + 'b0; else ' if rst else ''}{q} <= {dl}{d};")
+            if not dl:
+                self.quick.append(q)
             return q
         cell, udp = self.net("ff"), form > .8
         ports = ["D", "CK"] + (["RN"] if rst else [])
@@ -177,6 +180,10 @@ class Netlist:
 
 
 def source(seed):
+    return undelayed(seed) if seed % 8 == 7 else delayed(seed)
+
+
+def delayed(seed):
     n = Netlist(seed)
     r = n.r
     same = r.random() < .5                        # inputs may change with the clock: then all of them have a delay
@@ -213,7 +220,8 @@ def source(seed):
     out = f"{{{', '.join(outs)}{words}}}"
     ow = 200
     ports = ["clk", "rst_n"] + ins
-    s = "\n".join(n.mods) + f"\nmodule chip({', '.join(ports)}, o); input {', '.join(ports)}; output [{ow - 1}:0] o;\n  " + "\n  ".join(n.body) + f"\n  assign o = {out};\nendmodule\n"
+    quick = [x for x in n.quick] + (["cnt"] if words and not n.clean else [])
+    s = "\n".join(n.mods) + f"\nmodule chip({', '.join(ports)}, o, f); input {', '.join(ports)}; output [{ow - 1}:0] o; output [63:0] f;\n  " + "\n  ".join(n.body) + f"\n  assign o = {out}, f = {{{', '.join(quick)}}};\nendmodule\n"
 
     # ---- the bench ----
     half = r.choice([1.2, 2.5, 5, 5, 12]) * r.uniform(.9, 1.1)
@@ -221,9 +229,9 @@ def source(seed):
     def rnd():
         return f"{{{', '.join(ins)}}} = $random(seed);"
     look = f'$display("%0t %h%s", $time, o, "");'.replace("%s", "").replace(', ""', "")
-    style = r.choice(["scan", "scan", "plain", "plain", "rare", "threads"])
+    style = r.choice(["scan", "scan", "plain", "plain", "rare", "threads", "threads", "offset"])
     notes = f'$display("N %b", {{{", ".join(n.notifiers)}}});' if n.notifiers else ""
-    s += f"`default_nettype wire\nmodule top;\n  reg clk{r.choice(['', ' = 0'])}, rst_n{r.choice(['', ' = 0', ' = 1'])}; reg {', '.join(ins)}; wire [{ow - 1}:0] o; integer k, seed; real at;\n  chip dut({', '.join(ports)}, o);\n"
+    s += f"`default_nettype wire\nmodule top;\n  reg clk{r.choice(['', ' = 0'])}, rst_n{r.choice(['', ' = 0', ' = 1'])}; reg {', '.join(ins)}; wire [{ow - 1}:0] o; wire [63:0] f; integer k, seed; real at;\n  chip dut({', '.join(ports)}, o, f);\n"
     s += f"  initial begin\n    seed = {seed + 1}; clk = 0; rst_n = {r.choice(['0', '0', '1'])}; {rnd()} at = 0;\n    #{half * 3:.6f} rst_n = 1; #{half:.6f};\n"
     h = f"{half:.6f}"
     change = rnd() if r.random() < .8 else f"if (k % 5 == 0) {rnd()}"
@@ -241,6 +249,13 @@ def source(seed):
         s += f"  always @({r.choice(['posedge', 'negedge'])} clk) {r.choice(['', f'#{r.uniform(0, half * .9):.6f} '])}{look}\n  always @(o) if (k === 99) k = 98;\n" if r.random() < .15 else \
              f"  always @({r.choice(['posedge', 'negedge'])} clk) {r.choice(['', f'#{r.uniform(0, half * .9):.6f} '])}{look}\n"
         return "`timescale 1ns/1fs\n// prints\n" + s + "endmodule\n"
+    elif style == "offset":                       # inputs a while after the clock, while its changes are on their way
+        a, b = sorted([r.uniform(0, half * .9), r.uniform(0, half * 1.8)])
+        s += f"    #{turns * 2 * half:.6f} {look} {notes} $finish;\n  end\n  initial begin #{half * 5:.6f}; forever #{h} clk = ~clk; end\n"
+        s += f"  always @(posedge clk) begin #{a:.6f} {rnd()} $display(\"F %0t %h\", $time, f); #{b - a:.6f} $display(\"F %0t %h\", $time, f); {rnd() if r.random() < .3 else ''} end\n"
+        if r.random() < .5:
+            s += f"  always @({r.choice(['posedge', 'negedge'])} clk) if ($time > 0) $display(\"%h\", o);\n"
+        return "`timescale 1ns/1fs\n// prints\n" + s + "endmodule\n"
     else:
         when = "" if style == "plain" else f"if (k % {r.choice([7, 11])} == 3) "
         early = f"{when}begin #{r.uniform(0, half):.6f} {look} end" if r.random() < .5 else f"{when}{look}"
@@ -252,6 +267,52 @@ def source(seed):
               f"      {look if r.random() < .7 else ''} {reset}\n    end\n")
     s += f"    #{half * 9:.6f} {look} {notes} $finish;\n  end\nendmodule\n"
     return "`timescale 1ns/1fs\n" + s
+
+
+UDPS = """primitive uff(q, d, c); output q; reg q; input d, c; table 0 r : ? : 0; 1 r : ? : 1; ? n : ? : -; * ? : ? : -; endtable endprimitive
+primitive uffr(q, d, c, r); output q; reg q; input d, c, r; table 0 r 1 : ? : 0; 1 r 1 : ? : 1; ? n ? : ? : -; * ? ? : ? : -; ? ? 0 : ? : 0; ? ? r : ? : -; endtable endprimitive
+module ff(D, CK, RN, Q); input D, CK, RN; output Q; uff (Q, D, CK); endmodule
+module ffr(D, CK, RN, Q); input D, CK, RN; output Q; uffr (Q, D, CK, RN); endmodule
+"""
+
+
+def undelayed(seed):
+    """Flip-flops from a library without delays, beside registers: dividers whose output is a clock, looks after `#0`.
+    What the divided clock takes comes from registers written with `<=` alone, for nothing else is certain."""
+    r = random.Random(seed)
+    ins, body, wires = ["i0", "i1", "i2"], [], []
+    def flops(clock, sources, count, tag, divides):
+        """(registers, cells) of one clock; `divides`: some cell toggles, a clock for others."""
+        regs = [f"{tag}r{k}" for k in range(r.randint(1, 4))]
+        cells = [f"{tag}u{k}" for k in range(count)]
+        def data(more):
+            a, b = r.choices(sources + more, k=2)
+            return r.choice([a, f"~{a}", f"{a} ^ {b}", f"{a} & {b}", f"({a} ? {b} : ~{b})"])
+        for x in regs:
+            body.append(f"reg {x}; always @(posedge {clock}{r.choice(['', ' or negedge rst_n'])}) {{}}")
+            head = "if (!rst_n) " + f"{x} <= 0; else " if "negedge" in body[-1] else ""
+            body[-1] = body[-1].replace("{}", f"{head}{x} <= {data(regs + cells)};")
+        for k, x in enumerate(cells):
+            wires.append(x)
+            d = f"~{x}" if divides and k == 0 else data(regs + cells)
+            body.append(f"wire {x}; {'ffr' if k == 0 or r.random() < .6 else 'ff'} u{x}({d}, {clock}, rst_n, {x});")
+        return regs, cells
+    regs, cells = flops("clk", ins, r.randint(1, 5), "a", True)
+    nets = regs + cells
+    if r.random() < .6:
+        slow = r.choice([cells[0], "gated"])
+        if slow == "gated":
+            body.append(f"wire gated; assign gated = {cells[0]} & ~i0;" if r.random() < .3 else f"wire gated; buf (gated, {cells[0]});")
+        more, others = flops(slow, regs, r.randint(0, 3), "b", False)
+        nets += more + others
+    look = f"$display(\"%0t %b\", $time, {{{', '.join(nets)}}});"
+    names = "".join(f"wire {x}; " for x in wires)
+    text = "\n  ".join(b.replace(f"wire {x}; ", "", 1) if (x := b.split(";")[0][5:]) in wires else b for b in body)
+    wait = r.choice(["", "#0", "#0", "#1", "#(at)", "#(one)"])
+    return (f"{UDPS}module top;\n  reg clk, rst_n, i0, i1, i2; integer k, seed; real at; real one = 1;\n  {names}\n  {text}\n"
+            f"  initial begin\n    seed = {seed}; at = 0; clk = 0; rst_n = 0; {{i0, i1, i2}} = 0; #3 rst_n = 1;\n"
+            f"    for (k = 0; k < 60; k = k + 1) begin\n      #2 {{i0, i1, i2}} = $random(seed); #3 clk = 1; {wait} {look if wait else ''} #5 clk = 0;\n"
+            f"      {look} if (k == 30) begin #1 rst_n = 0; {r.choice(['', '#0 ' + look])} #1 rst_n = 1; end\n    end\n  end\nendmodule\n")
 
 
 if __name__ == "__main__":

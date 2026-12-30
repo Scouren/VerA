@@ -27,7 +27,8 @@ class EventQueue {
   static_assert(std::is_trivially_copyable_v<Event>);
 
  public:
-  // (A time that has passed counts as now.)
+  // An event for a time that has passed is one for now: processes that waited for `<= #d` run late when their component
+  // leaves its kernel, at the time of their edge (cycle.cpp), and what they wake is woken now.
   void schedule(uint64_t time, const Event& ev, sim::Region r = sim::Region::Active) { list(time, r).push() = ev; }
 
   // The events of a region, in the order in which they run.

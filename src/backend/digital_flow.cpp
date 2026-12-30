@@ -108,7 +108,7 @@ Flow::Below Flow::below(const std::vector<std::set<uint32_t>>& objs) {
   return is;
 }
 
-std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps) {
+std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps, double* common) {
   std::vector<Load> loads(ps.size());
   std::vector<Below> belows;
   std::vector<double> often(ps.size(), 0);
@@ -126,7 +126,7 @@ std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps) {
     belows.push_back(below(objs));
     for (uint32_t u : belows.back().units) ++readers[u];
   }
-  std::vector<Weight> logic(readers.size());  // each reader's part of a unit
+  std::vector<Weight> logic(readers.size());
   for (uint32_t u = 0; u < readers.size(); ++u) {
     if (!readers[u]) continue;
     const Plan::Unit& un = k.plan.units[u];
@@ -134,11 +134,14 @@ std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps) {
       logic[u] = weigh(d.codeOf(un.id), [](const Instr&, double) {});
     else
       logic[u].cost = unitCost(u);
-    logic[u].cost /= readers[u], logic[u].missed /= readers[u];
+    if (readers[u] == 1) continue;
+    if (common) *common += logic[u].cost + kMissed * logic[u].missed;
+    logic[u] = Weight();
   }
   for (size_t i = 0; i < ps.size(); ++i) {
     Load& l = loads[i];
     for (uint32_t u : belows[i].units) l.cost += logic[u].cost, l.missed += logic[u].missed;
+    l.units = std::move(belows[i].units);
     std::vector<uint64_t> edges(k.seen->words);
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
@@ -213,17 +216,30 @@ void Flow::joinBusy(std::vector<Part>& ps, bool must) {
   std::vector<const Part*> each;
   for (const Part& p : ps) each.push_back(&p);
   const std::vector<Load> loads = loadsOf(each);
-  double saved = 0;
-  for (const Load& l : loads) {
-    saved += std::max(0.0, l.cost - l.share * (l.cost + kPart) - 2 - std::min(l.share, 1 - l.share) * kMissed);
+  // What it costs to let a part run only when it must.
+  auto costApart = [](const Load& l) {
+    return l.share * (l.cost + kPart) + 2 + std::min(l.share, 1 - l.share) * kMissed;
+  };
+  // Logic that parts read which do not run together is kept and compared, unit by unit.
+  double saved = 0, price = kSplit;
+  constexpr uint32_t kSeveral = kNone32 - 1;
+  std::vector<uint32_t> reader(k.plan.units.size(), kNone32);  // the part, or the group of those that are one
+  for (uint32_t i = 0; i < ps.size(); ++i) {
+    const bool apart = loads[i].cost > costApart(loads[i]);
+    if (apart) saved += loads[i].cost - costApart(loads[i]);
+    const uint32_t by = apart ? static_cast<uint32_t>(k.plan.groups.size()) + i : ps[i].group;
+    for (uint32_t u : loads[i].units) {
+      if (reader[u] == kNone32) reader[u] = by;
+      if (reader[u] != by && reader[u] != kSeveral) reader[u] = kSeveral, price += kWire;
+    }
   }
-  const bool one = !must && saved < kSplit;
+  const bool one = !must && saved < price;
   std::vector<Part> left;
   const char* tell = std::getenv("VAMSC_DIG_STATS");
   for (size_t i = 0; i < ps.size(); ++i) {
     Part& p = ps[i];
     const Load& l = loads[i];
-    const double apart = one ? HUGE_VAL : l.share * (l.cost + kPart) + 2 + std::min(l.share, 1 - l.share) * kMissed;
+    const double apart = one ? HUGE_VAL : costApart(l);
     if (tell && tell[0] == '4')
       std::fprintf(stderr, "  part of %u (%zu processes): cost %.0f, missed %.2f, runs in %.2f%s\n", p.cost,
                    p.procs.size(), l.cost, l.missed, l.share, l.cost <= apart ? ": busy" : "");
@@ -258,7 +274,7 @@ std::pair<double, double> Flow::costs() {
     std::vector<const Part*> each;
     for (const Part& p : parts)
       if (!p.procs.empty()) each.push_back(&p);
-    for (const Load& l : loadsOf(each))
+    for (const Load& l : loadsOf(each, &apart))
       apart += 2 + l.share * (l.cost + kPart + kMissed * l.missed) + std::min(l.share, 1 - l.share) * kMissed;
     best = std::min(best, apart);
   }

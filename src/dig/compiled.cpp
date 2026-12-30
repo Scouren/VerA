@@ -2,6 +2,7 @@
 // generator: src/backend/digital_codegen.cpp). Each is the kernel doing what `step` does
 // for the instruction the generated code compiled the rest of.
 #include <cmath>
+#include <utility>
 
 #include "vams/dig/kernel.h"
 
@@ -25,6 +26,18 @@ int32_t vd_step(vd_hot* h, Thread* th) {
 // cycles later (Kernel::clockWindow).
 int32_t vd_window(vd_hot* h, Thread* th) {
   return h->kernel->cycle.active && h->kernel->clockWindow(*th, th->code) ? 1 : 0;
+}
+// A task that prints at once, with the values of its arguments `given` (Kernel::Given).
+void vd_show(vd_hot* h, uint32_t code, uint32_t pc, uint64_t given, const uint64_t* values) {
+  if (h->kernel->cycle.told) return;  // (it has been: Kernel::step)
+  h->kernel->given_ = {given, values};
+  h->kernel->displayTask(h->kernel->codes[code].ins[pc]);
+}
+// ... in a loop that has the kernels in it: the time is `now`.
+void vd_show_at(vd_hot* h, uint32_t code, uint32_t pc, uint64_t given, const uint64_t* values, uint64_t now) {
+  const uint64_t was = std::exchange(h->kernel->now, now);
+  vd_show(h, code, pc, given, values);
+  h->kernel->now = was;
 }
 // A cell the components may be ahead of is about to be read (vd_hot::lazy).
 void vd_touch(vd_hot* h, uint32_t obj, uint64_t elem) {

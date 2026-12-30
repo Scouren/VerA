@@ -292,17 +292,8 @@ void Kernel::say(uint32_t member) {
     const uint8_t* tile = cycle.state + cycle.comps[s.comp].at;
     if (!tile[s.on]) continue;
     if (s.pc == kNone32) return sayOnly(member);
-    given_.clear();
-    for (uint32_t j = 0; j < s.numArgs; ++j) {
-      const uint32_t* a = s.args + 4 * size_t(j);
-      const size_t bytes = a[3] <= 8 ? 1 : a[3] <= 16 ? 2 : a[3] <= 32 ? 4 : 8 * ((size_t(a[3]) + 63) / 64);
-      LogicVec v(a[3]);
-      std::memcpy(v.a(), tile + a[1], bytes);
-      std::memcpy(v.b(), tile + a[2], bytes);
-      given_.emplace_back(a[0], std::move(v));
-    }
+    given_ = {s.given, reinterpret_cast<const uint64_t*>(tile + s.values)};
     execSysTask(codes[processes[plan.members[member]].first].ins[s.pc], nullptr);
-    given_.clear();
   }
 }
 

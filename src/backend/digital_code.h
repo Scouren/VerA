@@ -48,8 +48,8 @@ struct Gen {
   LLVMValueRef h = nullptr, th = nullptr;  // the current function's parameters
   LLVMValueRef fn = nullptr;
   std::vector<int8_t> ok;  // per expression: compiled natively (1), not (0), unknown (-1)
-  LLVMTypeRef fromRealTy, timeTy, realtimeTy, delayTy, delayRealTy, nbaBitsTy, nbaRealTy;
-  LLVMValueRef fromRealFn, timeFn, realtimeFn, delayFn, delayRealFn, nbaBitsFn, nbaRealFn;
+  LLVMTypeRef fromRealTy, timeTy, realtimeTy, delayTy, delayRealTy, nbaBitsTy, nbaRealTy, showTy, showAtTy;
+  LLVMValueRef fromRealFn, timeFn, realtimeFn, delayFn, delayRealFn, nbaBitsFn, nbaRealFn, showFn, showAtFn;
   LLVMTypeRef stepTy, windowTy, waitTy, repeatTy, touchTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy,
       assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
   LLVMValueRef stepFn, windowFn, waitFn, repeatFn, touchFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn,
@@ -94,6 +94,8 @@ struct Gen {
     delayFn = decl("vd_delay", x.voidTy, {x.ptr, x.ptr, x.i64, x.i64, x.i32, x.i32, x.i32, x.i32}, delayTy);
     delayRealFn = decl("vd_delay_real", x.voidTy, {x.ptr, x.ptr, x.f64, x.i32, x.i32}, delayRealTy);
     nbaBitsFn = decl("vd_nba_bits", x.voidTy, {x.ptr, x.i32, x.i64, x.i64, x.i32, x.i32, x.i64}, nbaBitsTy);
+    showFn = decl("vd_show", x.voidTy, {x.ptr, x.i32, x.i32, x.i64, x.ptr}, showTy);
+    showAtFn = decl("vd_show_at", x.voidTy, {x.ptr, x.i32, x.i32, x.i64, x.ptr, x.i64}, showAtTy);
     nbaRealFn = decl("vd_nba_real", x.voidTy, {x.ptr, x.i32, x.f64}, nbaRealTy);
   }
 
@@ -312,6 +314,10 @@ struct Gen {
   // After an instruction that went on to `pc` (Sim::step returned true; `checkFinished`:
   // it returned !finished; `back`: to an earlier statement): stop when the run is over, report a runaway, else go on.
   void cont(uint32_t pc, LLVMBasicBlockRef target, bool checkFinished, bool back);
+  // $display, $write and their kin: whether the code can evaluate those of its arguments (bit i of `given`: the i-th) that
+  // the kernel cannot, which knows no variables in a loop that has the kernels in it; and the code that does so.
+  bool canPrint(const dig::Instr& in, bool inLoop, uint64_t& given);
+  void print(uint32_t code, uint32_t pc, uint64_t given);
   // Whether evaluating it can end the run: a function it calls, or an error at run time.
   bool mayFinish(uint32_t id) const;
   std::map<uint32_t, std::set<uint32_t>> comesBack;  // per code: where the fused benches leave it (digital_fuse.h)

@@ -2,10 +2,9 @@
 // `$sformat`, `$swrite`, `$fwrite`, ... (IEEE 1364-2005 17.1.1; LRM VAMS-2023 9.4, 9.5.3).
 //
 // One engine for every simulator in the tree. It takes arguments that are already
-// evaluated, so it knows nothing about AMIR or how a value was computed: the
-// analog reference interpreter and the digital simulator both build a FormatArg list
-// and call it. Four-state vectors (%b %h %o %v %t on x/z values) are the digital
-// simulator's to add: give FormatArg a new Kind and handle it in `convert`.
+// evaluated, so it knows nothing about AMIR or how a value was computed. The four-state operands of
+// digital code have a formatter of their own (sim/logic_format.h), whose field rules differ: `%5h` is
+// the shortest number here and all digits there.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -117,7 +116,9 @@ FormatSpec readSpec(std::string_view f, size_t at);
 // with conversion == 0.
 std::vector<FormatSpec> parseFormat(std::string_view format);
 
-// Parts of a conversion that both formatters have (this one and sim/logic_format.h).
+// Parts of a conversion that both formatters have (this one and sim/logic_format.h); so are the digits (base/digits.h).
+// A decimal field as wide as the largest value of `width` bits needs, its sign included (1364 17.1.1.3).
+uint32_t decimalFieldWidth(uint32_t width, bool isSigned);
 // `body` in a field of `width` characters, at its left or right end.
 void appendField(std::string& out, std::string_view body, size_t width, bool left, char fill = ' ');
 // C's printf of a real: s.conversion is e, f or g.

@@ -463,15 +463,38 @@ struct Event {
   double real = 0.0;
 };
 
+struct DisplayCall {        // of a task that prints
+  uint32_t task = 0;        // Sys
+  uint32_t args = kNone32;  // extra -> [n, exprs...]
+  uint32_t scope = 0, node = 0;
+};
+struct DisplayKind;
+// ... as it is printed: read at its first execution (display.cpp).
+struct ShownCall {
+  struct Operand {  // what is evaluated each time
+    uint32_t expr;
+    uint32_t argument;                                        // of the task
+    uint32_t shown;                                           // in `args`
+    enum How : uint8_t { Object, Vector, Real, String } how;  // Object: a whole one; String: of the type string
+  };
+  std::vector<Operand> operands;
+  uint64_t wanted = 0,
+           wantedLate = 0;     // the arguments that are operands, a bit each: the first 64, and some behind them
+  std::vector<LogicArg> args;  // of `line`: the values are filled in each time
+  LogicFormat line;
+  LogicFormatContext context;
+  uint32_t format = kNone32;              // $sformat: the format, an expression
+  bool sameFormat = false, made = false;  // ... a constant; `line` is there
+  std::vector<std::string> literals;
+  std::vector<LogicVec> constants;
+  std::string hierName, libraryCell;
+};
+
 struct MonitorState {
   bool active = false, enabled = true;
-  uint32_t sysTask = 0;
-  uint32_t args = kNone32;  // extra -> [n, exprs...]
-  uint32_t firstArg = 0;    // 1 when the first argument is the file descriptor ($fmonitor)
+  DisplayCall call;
+  uint32_t firstArg = 0;  // 1 when the first argument is the file descriptor ($fmonitor)
   uint32_t fd = 1;
-  uint32_t scope = 0;
-  uint32_t node = 0;
-  std::vector<Value> last;  // the values last displayed
   std::vector<Value> seen;  // the values at the last change seen during the step
   bool changed = false;     // an argument changed value during this step (even if it changed back)
   uint32_t serial = 0;      // the watches registered for this monitor
@@ -595,8 +618,8 @@ struct vd_component {
 struct vd_say {
   uint32_t member, comp;  // index in Plan::members
   uint32_t on, pc;        // the byte; the statement (all ones: the process has some, and Kernel::sayOnly finds which)
-  uint32_t numArgs, pad;
-  const uint32_t* args;  // (expression, offset of its value, of its unknown bits, width)
+  uint32_t values, pad;   // where the values of its arguments lie: Kernel::Given
+  uint64_t given;
 };
 struct vd_fusion;  // vams/dig/fuse.h
 struct vd_program {
@@ -1023,12 +1046,16 @@ struct Kernel : elab::ExprEval {
   }  // its `check` finds system tasks
   void sayOnly(uint32_t member);
   void say(uint32_t member);
-  std::vector<std::pair<uint32_t, LogicVec>> given_;  // the values of the arguments of the system task that `say` does
-  const LogicVec* given(uint32_t expr) const {
-    for (const auto& [e, v] : given_)
-      if (e == expr) return &v;
-    return nullptr;
-  }
+  // Values of arguments of the task that prints next, evaluated by the program: bit i of `which`: the i-th is there. They
+  // lie one after the other, each as its plane a and then its plane b, in words.
+  struct Given {
+    uint64_t which = 0;
+    const uint64_t* values = nullptr;
+    bool has(size_t argument) const { return argument < 64 && which >> argument & 1; }
+    const uint64_t* take(size_t argument, uint32_t width) {  // in their order; null: not there
+      return has(argument) ? std::exchange(values, values + 2 * ((size_t(width) + 63) / 64)) : nullptr;
+    }
+  } given_;
   // A time step's work, in the order of step_order.h. `woken`: Kernel::runDirect's list, in place of events.
   void sweepEvent(std::vector<uint32_t>* woken = nullptr);
   void groupEvent(uint32_t group, std::vector<uint32_t>* woken = nullptr);
@@ -1178,7 +1205,6 @@ struct Kernel : elab::ExprEval {
   void checkWaiter(uint32_t wid);
   void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);
   void execute(Event& ev);
-  void strobe(const Event& ev);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);
@@ -1208,23 +1234,31 @@ struct Kernel : elab::ExprEval {
   std::unordered_map<uint64_t, std::vector<uint8_t>>
       netStrength;  // (obj, elem) -> per-bit strength of the resolved value
 
+  // ---- display.cpp ----
+  bool displayTask(const Instr& in);
+  void strobe(const Event& ev);
+  std::string_view displayText(const DisplayCall& c, const DisplayKind& k);
+  void readCall(ShownCall& s, const DisplayCall& c, const DisplayKind& k);
+  void readOperand(ShownCall& s, uint32_t x, uint32_t i);
+  void evalOperands(const ShownCall& s, const Given& given, size_t base);
+  void fillArguments(ShownCall& s, Given given, size_t base);
+  void fillSeldom(ShownCall& s);
+  std::unordered_map<uint64_t, ShownCall> shown_;  // by scope and argument list; an entry stays where it is
+  std::vector<Value> shownValues_;                 // of the operands of the calls under way, up to shownTop_
+  size_t shownTop_ = 0;
+  TextBuffer shownText_;
+  void startMonitor(const DisplayCall& c, bool file, uint32_t fd);
+  bool monitorValues(MonitorState& m);
+  void monitorTouched(uint32_t which, uint32_t serial);
+  void showMonitor(MonitorState& m);
+  void checkMonitors();
+  uint32_t monitorSerial = 0;
+
   // ---- systf.cpp, files.cpp ----
   void execSysTask(const Instr& in, Thread* th);
-  // The text the display-family task `sysId` prints for the arguments from `first` on.
-  std::unordered_map<uint32_t, std::string>
-      literals_;  // of constants that are texts in a format: their characters (the entries stay where they are)
-  std::string formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node,
-                         bool sformat = false);
   double scaledTime(uint32_t scope) const;  // $realtime in the scope's unit
-  void display(uint32_t fd, const std::string& text);
   void flushFiles();
   void endRun(int32_t level, bool stop, uint32_t scope);  // $finish, $stop
-  void checkMonitors();
-  bool monitorDue(MonitorState& m, std::string& text);
-  bool monitorValues(MonitorState& m,
-                     std::vector<Value>& cur);  // evaluates the arguments; true if they differ from m.seen
-  void monitorTouched(uint32_t which, uint32_t serial);
-  uint32_t monitorSerial = 0;
   std::string stringArg(uint32_t expr);
   // The strings of the type string (Verilog-AMS 3.3): a variable holds a number, equal
   // strings have equal numbers, 0 is the empty one.
@@ -1237,7 +1271,7 @@ struct Kernel : elab::ExprEval {
   std::vector<const std::string*> stringTable{&stringNumbers.begin()->first};
   bool assignToArg(uint32_t expr, const Value& v);  // an output argument of a system task
   uint32_t fdArg(uint32_t expr);
-  int32_t hiddenSeed = 0;  // the seed of a `$random` with no argument
+  int32_t hiddenSeed = 0;                        // the seed of a `$random` with no argument
   std::vector<std::optional<int32_t>> ownSeeds;  // of the $arandom and $rdist_* calls with a constant seed, once drawn
   void readmem(const Instr& in, bool hex, bool fromStrings = false);
   // ---- Annex C (annexc.cpp) ----
@@ -1458,7 +1492,7 @@ struct Kernel : elab::ExprEval {
   bool vpiWatching = false;  // some value-change callback is registered
   virtual Value vpiCallFunction(uint32_t expr);
   virtual void vpiCallTask(const Instr& in);
-  virtual void vpiChanged(uint32_t obj, uint32_t elem) { (void)obj, (void)elem; }   // elem: kNone32: any
+  virtual void vpiChanged(uint32_t obj, uint32_t elem) { (void)obj, (void)elem; }  // elem: kNone32: any
   virtual void vpiBeginSlot() {}
   virtual bool vpiReadWrite() { return false; }  // true: callbacks ran (they may have scheduled events)
   virtual bool vpiSynch(bool) { return false; }  // cbNBASynch, or (true) cbAtEndOfSimTime: as vpiReadWrite

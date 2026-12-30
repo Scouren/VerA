@@ -666,7 +666,8 @@ struct FlowKernel {
   LLVMValueRef check = nullptr;                    // vd_component's; null: no system tasks
   struct Say {                                     // a system task of a process (vd_say)
     uint32_t process, on, pc;                      // pc: in its code; kNone32: any of them, the interpreter finds out
-    std::vector<std::array<uint32_t, 4>> args;     // (expression, place of its value and of its unknown bits, width)
+    uint64_t given = 0;                            // which of its arguments the state has ...
+    std::vector<std::array<uint32_t, 2>> args;     // ... (expression, place of its two planes)
   };
   std::vector<Say> says;
   LLVMValueRef wake = nullptr, step = nullptr, tick = nullptr;  // for a loop that has it inlined (CycleComponent)

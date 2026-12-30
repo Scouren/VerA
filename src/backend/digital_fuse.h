@@ -7,7 +7,7 @@
 // known here, so a write puts them in the ring directly, in the order in which they began to wait
 // (Kernel::notify). The variables the threads write are values of this function.
 //
-// Whatever it cannot do (a system task, an x on a clock or an input, an event of somebody else) it
+// Whatever it cannot do (a system task but $display and its kin, an x on a clock or an input, an event of somebody else) it
 // leaves to the kernel: what waits goes back to the queue (Kernel::fuse, src/dig/fuse.cpp), and the
 // thread goes on in its ordinary body.
 #pragma once

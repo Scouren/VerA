@@ -1160,6 +1160,11 @@ void Fuse::body(Task& t) {
         go(i, in.c);
         break;
       }
+      case SOp::SysTask:
+        for (uint32_t k = 0; k < img.extra[in.b]; ++k) look(img.extra[in.b + 1 + k]);
+        if (uint64_t given; g.canPrint(in, true, given)) g.print(t.code, i, given);
+        br(target(t, i + 1));
+        break;
       default: br(leave);
     }
     e.leave = nullptr, e.write = nullptr;

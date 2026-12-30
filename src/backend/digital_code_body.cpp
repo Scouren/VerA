@@ -192,6 +192,52 @@ bool Gen::mayFinish(uint32_t id) const {
   return some;
 }
 
+bool Gen::canPrint(const dig::Instr& in, bool inLoop, uint64_t& given) {
+  using elab::Sys;
+  const Sys task = static_cast<Sys>(in.a);
+  const bool file = task >= Sys::Fdisplay && task <= Sys::Fwriteh;
+  const uint32_t n = img.extra[in.b];
+  given = 0;
+  if ((in.a & elab::kUserSys) || rel || n > 64 || (!file && !(task >= Sys::Display && task <= Sys::Writeh)))
+    return false;
+  for (uint32_t i = 0; i < n; ++i) {
+    const uint32_t id = img.extra[in.b + 1 + i];
+    const Expr& e = img.exprs[id];
+    if (e.op == EOp::Empty || e.op == EOp::Scope || e.op == EOp::Const) continue;
+    bool pure = true, reads = false;  // it calls nothing but the clock; it looks at a variable
+    dig::eachRead(
+        img, id, [&](uint32_t, uint32_t) { reads = true; },
+        [&](const Expr& c) {
+          const Sys f = static_cast<Sys>(c.a);
+          pure = pure && c.op == EOp::SysCall &&
+                 (f == Sys::Time || f == Sys::Stime || f == Sys::Realtime || f == Sys::Signed || f == Sys::Unsigned);
+        });
+    if (!e.isReal() && !(e.flags & elab::EF_StrId) && narrow(id) && (inLoop ? pure && canExpress(id) : compiled(id)))
+      given |= uint64_t(1) << i;
+    else if (!pure || (reads && inLoop))
+      return false;
+  }
+  return true;
+}
+
+void Gen::print(uint32_t code, uint32_t pc, uint64_t given) {
+  const dig::Instr& in = img.codes[code].ins[pc];
+  LLVMValueRef values = LLVMConstNull(x.ptr);
+  if (given) values = slotOf(LLVMArrayType2(x.i64, 2 * static_cast<uint64_t>(std::popcount(given))), "shown");
+  size_t to = 0;
+  for (uint32_t i = 0; i < img.extra[in.b]; ++i) {
+    if (!(given >> i & 1)) continue;
+    const Val v = ex(img.extra[in.b + 1 + i]);
+    set(at(values, to), v.a), set(at(values, to + 8), v.b);
+    to += 16;
+  }
+  LLVMValueRef args[] = {h, x.ci32(code), x.ci32(pc), c64(given), values, xp ? get(x.i64, xp->now) : nullptr};
+  if (xp)
+    LLVMBuildCall2(B(), showAtTy, showAtFn, args, 6, "");
+  else
+    LLVMBuildCall2(B(), showTy, showFn, args, 5, "");
+}
+
 bool Gen::clockHead(uint32_t code, uint32_t pc) const {
   if (clocks)
     for (const dig::Plan::Clock& c : img.plan.clocks)
@@ -501,6 +547,19 @@ LLVMValueRef Gen::body(uint32_t k, const Canon* shared) {
              mayFinish(in.b) || l.isReal || !narrow(in.b) || (l.op == dig::LOp::Concat) || (l.index != kNone32) ||
                  ((l.op == dig::LOp::Bit || l.op == dig::LOp::IdxPart) && mayFinish(l.a)),
              false);
+        ++compiledInstrs;
+        continue;
+      }
+      case dig::SOp::SysTask: {
+        uint64_t given;
+        if (!canPrint(in, xp != nullptr, given)) break;
+        count();
+        setScope(in.scope);
+        print(k, i, given);
+        bool stops = false;
+        for (uint32_t a = 0; a < img.extra[in.b]; ++a)
+          stops = stops || (given >> a & 1 && mayFinish(img.extra[in.b + 1 + a]));
+        cont(i + 1, target(i + 1), stops, false);
         ++compiledInstrs;
         continue;
       }

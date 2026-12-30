@@ -211,6 +211,10 @@ bool Gen::canDo(uint32_t code, uint32_t pc) {
           return false;
       return true;
     }
+    case dig::SOp::SysTask: {
+      uint64_t given;
+      return canPrint(in, true, given);
+    }
     default: return false;
   }
 }

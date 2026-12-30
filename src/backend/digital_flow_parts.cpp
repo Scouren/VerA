@@ -439,7 +439,7 @@ void Flow::findTasks(Part& p, uint32_t pi) {
   for (uint32_t pc = 1; pc + 1 < flat.ins.size() && each; ++pc) {
     const Instr& in = flat.ins[pc];
     if (in.op != SOp::SysTask) continue;
-    FlowKernel::Say s{pi, 0, 0, {}};
+    FlowKernel::Say s{pi, 0, 0, 0, {}};
     while (s.pc < code.ins.size() &&
            !(code.ins[s.pc].op == SOp::SysTask && code.ins[s.pc].b == in.b && code.ins[s.pc].node == in.node))
       ++s.pc;
@@ -455,8 +455,9 @@ void Flow::findTasks(Part& p, uint32_t pi) {
       std::vector<uint32_t> objs;
       k.collectReads(e, objs);
       if (objs.empty()) continue;
-      each = writes && !(k.exprs[e].flags & elab::EF_StrId) && known(e);
-      s.args.push_back({e, 0, 0, k.exprs[e].width});
+      each = writes && i < 64 && !(k.exprs[e].flags & elab::EF_StrId) && known(e);
+      s.given |= uint64_t(1) << i % 64;
+      s.args.push_back({e, 0});
     }
     all.push_back(std::move(s)), pcs.push_back(pc);
   }
@@ -464,13 +465,10 @@ void Flow::findTasks(Part& p, uint32_t pi) {
   if (!each && std::getenv("VAMSC_DIG_STATS"))
     std::fprintf(stderr, "vamsc digital: process %u: the interpreter finds the values of its system tasks\n", pi);
   p.says.push_back(pi);
-  if (!each || all.size() > 256) all.assign(1, FlowKernel::Say{pi, 0, kNone32, {}}), pcs.assign(1, 0);
+  if (!each || all.size() > 256) all.assign(1, FlowKernel::Say{pi, 0, kNone32, 0, {}}), pcs.assign(1, 0);
   for (size_t i = 0; i < all.size(); ++i) {
     all[i].on = more(1, 1);
-    for (auto& a : all[i].args) {
-      const uint32_t size = cellBytes(a[3]);
-      a[1] = more(size, std::min(8u, size)), a[2] = more(size, std::min(8u, size));
-    }
+    for (auto& [e, at] : all[i].args) at = more(16 * ((k.exprs[e].width + 63) / 64), 8);  // (without gaps)
     p.tasks.push_back(out.says.size()), flatPc[out.says.size()] = pcs[i];
     out.says.push_back(std::move(all[i]));
   }

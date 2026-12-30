@@ -33,6 +33,7 @@ struct NetlistMaker {
     number();
     findSpecialNets();
     makeOutputs();
+    n.primitives.clear(), n.inputs.clear(), n.tables.clear();
     for (uint32_t e = 0; e < n.elements.size(); ++e) makeElement(e);
     listCalls();
     listReaders();
@@ -132,6 +133,8 @@ struct NetlistMaker {
           special[o] = 1;
   }
 
+  static uint32_t knownOrX(Bit b) { return b == Bit::Z ? 3 : static_cast<uint32_t>(b); }
+
   void makeOutputs() {
     n.outputs.assign(k.drivers.size(), {});
     n.overlaps.clear();
@@ -189,7 +192,32 @@ struct NetlistMaker {
   }
   void gateForm(Element& e, const Gate& g) {
     if (!constantDelays(e, g.delay, g.delays, g.scope)) return;
+    if (g.kind == GateKind::Udp) return tableForm(e, g);
     flatForm(e, k.flat.compileGate(k, e.id));
+  }
+  void tableForm(Element& e, const Gate& g) {
+    Primitive p;
+    p.firstInput = static_cast<uint32_t>(n.inputs.size());
+    if (g.inputs.size() > UdpAnswers::kInputs) return;
+    for (uint32_t in : g.inputs) {
+      Operand o;
+      if (k.exprs[in].width != 1 || !operandOf(k, in, o)) return n.inputs.resize(p.firstInput);
+      n.inputs.push_back(o);
+    }
+    p.inputs = static_cast<uint8_t>(g.inputs.size());
+    p.sequential = k.udps[g.udp].table.sequential();
+    const auto at = std::ranges::find(n.tables, g.udp, &UdpAnswers::udp);
+    p.table = static_cast<uint32_t>(at - n.tables.begin());
+    if (at == n.tables.end())
+      n.tables.push_back({g.udp, std::vector<uint8_t>(size_t(1) << (2 * p.inputs + (p.sequential ? 7 : 0)), 0xFF)});
+    p.state = static_cast<uint8_t>(g.udpState);
+    for (size_t i = 0; i < g.lastInputs.size(); ++i) p.seen |= knownOrX(g.lastInputs[i]) << 2 * i;
+    e.form = Element::Table;
+    e.x.cell = static_cast<uint32_t>(n.primitives.size());
+    // A flip-flop from a library gives its new value after what its clock has woken with it: whoever takes the value at
+    // the same clock takes the old one, in whatever order they stand (11.4.2 leaves it open).
+    e.delayed = e.delayed || p.sequential;
+    n.primitives.push_back(p);
   }
   void assignForm(Element& e, const ContAssign& a) {
     const uint32_t width = k.lvals[a.lval].width;
@@ -257,7 +285,7 @@ struct NetlistMaker {
         return;
       case Watch::Gate:
         if (k.gates[w.id].kind == GateKind::Udp && k.udps[k.gates[w.id].udp].table.sequential())
-          n.calls.push_back({w.id, 1, Call::Input});
+          n.calls.push_back({n.ofGate[w.id], 1, Call::Input});
         addWake(f, n.ofGate[w.id]);
         return;
       case Watch::Timing: n.calls.push_back({w.id, 1, Call::Timing}); return;
@@ -390,6 +418,11 @@ void Kernel::dissolveNetlist() {
     if (e.form == Element::General) continue;
     if (e.gate) {
       Gate& g = gates[e.id];
+      if (e.form == Element::Table) {
+        const Primitive& u = netlist.primitives[e.x.cell];
+        g.udpState = static_cast<Bit>(u.state);
+        for (size_t j = 0; j < g.lastInputs.size(); ++j) g.lastInputs[j] = static_cast<Bit>(u.seen >> 2 * j & 3);
+      }
       g.state = static_cast<Bit>(p.value.a | p.value.b << 1), g.hasLast = p.any, g.generation = p.generation;
     } else {
       ContAssign& a = assigns[e.id];

@@ -106,7 +106,7 @@ struct ElementRun {
     }
   }
   void tell(const Call& call) {
-    if (call.kind == Call::Input) k.udpInputs(k.gates[call.first]);
+    if (call.kind == Call::Input) inputChanged(k.netlist.elements[call.first]);
     if (call.kind == Call::Switch) k.switchControl(call.first);
     if (k.settled_) return;
     if (call.kind == Call::Timing) k.timingEvent(call.first);
@@ -171,10 +171,59 @@ struct ElementRun {
     return {v.inlineA(), v.inlineB()};
   }
 
+  // ---- primitives ----
+  uint32_t inputsNow(const Element& e, const Primitive& p) const {
+    uint32_t v = 0;
+    for (uint32_t i = 0; i < p.inputs; ++i) {
+      if (k.hot.lazy) [[unlikely]]
+        k.evalVec(k.gates[e.id].inputs[i]);  // (brings the cell up to date)
+      const Planes bit = k.valueAt(k.netlist.inputs[p.firstInput + i], 1);
+      v |= static_cast<uint32_t>(bit.a | bit.b | bit.b << 1) << 2 * i;
+    }
+    return v;
+  }
+  // The table's answer for these inputs; of a sequential one, when input `changed` was `from` before (8.4).
+  uint8_t answer(const Primitive& p, uint32_t inputs, uint32_t changed = 0, uint32_t from = 0) {
+    UdpAnswers& t = k.netlist.tables[p.table];
+    const uint32_t state = p.sequential ? p.state : 0;
+    uint8_t& known = t.next[inputs | (state | changed << 2 | from << 5) << 2 * p.inputs];
+    if (known != UdpAnswers::kNotAsked) return known;
+    std::array<Bit, UdpAnswers::kInputs> in{};
+    for (uint32_t i = 0; i < p.inputs; ++i) in[i] = static_cast<Bit>(inputs >> 2 * i & 3);
+    const std::span<const Bit> values(in.data(), p.inputs);
+    const sim::UdpTable& table = k.udps[t.udp].table;
+    known = static_cast<uint8_t>(p.sequential ? table.evalSeq(values, static_cast<Bit>(p.state),
+                                                              static_cast<int>(changed), static_cast<Bit>(from))
+                                              : table.evalComb(values));
+    return known;
+  }
+  // A sequential primitive goes from one input change to the next, each from the state that the last one left (8.4): it
+  // looks at every change of an input, and takes those that one write makes together in the order of its terminals.
+  void inputChanged(const Element& e) {
+    if (e.form != Element::Table) return k.udpInputs(k.gates[e.id]);
+    Primitive& p = k.netlist.primitives[e.x.cell];
+    const uint32_t now = inputsNow(e, p);
+    for (uint32_t i = 0; i < p.inputs && p.seen != now; ++i) {
+      const uint32_t mask = 3u << 2 * i, from = (p.seen & mask) >> 2 * i;
+      if (!((p.seen ^ now) & mask)) continue;
+      p.seen = (p.seen & ~mask) | (now & mask);
+      p.state = answer(p, p.seen, i, from);
+    }
+  }
+  Planes tabled(const Element& e) {
+    Primitive& p = k.netlist.primitives[e.x.cell];
+    if (p.sequential)
+      inputChanged(e);
+    else
+      p.state = answer(p, inputsNow(e, p));
+    return {uint64_t(p.state) & 1, uint64_t(p.state) >> 1};
+  }
+
   void evaluate(uint32_t number) {
     const Element& e = k.netlist.elements[number];
     if (e.form == Element::General) return e.gate ? k.evalGate(e.id) : k.evalAssign(e.id);
-    const Planes v = k.hot.lazy                  ? asked(e)
+    const Planes v = e.form == Element::Table    ? tabled(e)
+                     : k.hot.lazy                ? asked(e)
                      : e.form == Element::Direct ? direct(e)
                      : e.form == Element::Flat   ? k.evalFlat(e.x.cell)
                                                  : compiled(e);

@@ -39,6 +39,7 @@ struct Element {
     Direct,    // `op` of x and y, as most gates and port connections are; Load: x alone
     Flat,      // operations of Kernel::flat
     Compiled,  // `fn`, of a program
+    Table,     // a user-defined primitive: x.cell is its place in Netlist::primitives
   };
   vd_narrow_fn fn = nullptr;
   uint32_t id = 0;            // the assignment or gate
@@ -88,7 +89,7 @@ struct Overlap {  // another driver with bits of an output's range
 struct Call {
   enum Kind : uint8_t {
     Wake,   // elements [first, first + count)
-    Input,  // gate `first`, a sequential primitive: its state goes from one input change to the next (8.4)
+    Input,  // element `first`, a sequential primitive: its state goes from one input change to the next (8.4)
     Timing,
     Path,
     Switch,
@@ -116,6 +117,23 @@ struct WaitPlace {
   uint8_t width = 0;
 };
 
+// A user-defined primitive (clause 8) with inputs at constant places. Values are two bits each, z as x.
+struct Primitive {
+  uint32_t firstInput = 0;  // in Netlist::inputs
+  uint32_t table = 0;       // in Netlist::tables
+  uint32_t seen = 0;        // its inputs when it last looked, the first in the lowest bits
+  uint8_t inputs = 0;
+  uint8_t state = 3;  // its output
+  bool sequential = false;
+};
+// What a primitive's table has said, by all that it goes by: asked once each.
+struct UdpAnswers {
+  static constexpr uint32_t kInputs = 5;  // no more: 2 bits each, then of a sequential one state, input and old value
+  static constexpr uint8_t kNotAsked = 0xFF;
+  uint32_t udp = 0;
+  std::vector<uint8_t> next;
+};
+
 struct Netlist {
   bool made = false;
   bool exact = true;  // evaluate only what reads a changed bit (not with a VPI application, nor driver access)
@@ -129,6 +147,9 @@ struct Netlist {
   Rows<uint32_t> readers;
   std::vector<Output> outputs;  // per driver
   std::vector<Overlap> overlaps;
+  std::vector<Primitive> primitives;
+  std::vector<Operand> inputs;  // of the primitives, one bit each
+  std::vector<UdpAnswers> tables;
   Rows<WaitPlace> waitPlaces;  // per event control, per item
 };
 

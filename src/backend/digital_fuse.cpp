@@ -321,7 +321,11 @@ bool Fuse::plan() {
     if (tell) std::fprintf(stderr, "vamsc digital: the bench's threads are not one function: %s\n", why);
     return false;
   };
-  if (img.plan.reach(false)) return no("updates that wait (`<= #d`)");
+  if (!delayed() && img.plan.reach(false)) return no("updates that wait (`<= #d`)");
+  if (delayed() &&  // (Kernel::settles)
+      (std::ranges::any_of(c->others, [&](const auto& o) { return img.plan.groups[o.second].derived; }) ||
+       std::ranges::any_of(c->comps, [](const CycleComponent& k) { return k.edges && k.check; })))
+    return no("a design with delays, not all of it in kernels");
   if (img.plan.late) return no("logic that writes with <=");
   if (c->numLeads && !findLooks()) return no("somebody waits for more of the design than a register behind a port");
   uint32_t waits = 0, exact = 0;
@@ -383,7 +387,7 @@ bool Fuse::plan() {
   std::set<uint32_t> read, runs;
   for (const auto& u : c->uniformList) read.insert(u[1]), (u[3] ? void() : void(runs.insert(u[1])));
   auto fan = [&](uint32_t o) {
-    return img.plan.toLogic(o);
+    return img.plan.toLogic(o) || (delayed() && img.plan.goesBy(o));
   };
   for (uint32_t o : written)
     if (fan(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
@@ -796,12 +800,12 @@ LLVMValueRef Fuse::make() {
   f = LLVMGetParam(fn, 1);
   LLVMBasicBlockRef entry = block("entry");
   to(entry);
-  next = block("next"), save = block("save"), item = block("item");
+  next = block("next"), save = block("save"), item = block("item"), quit = block("quit");
   g.openExpress(e);  // (its blocks: none)
   act = g.slotOf(x.ptr, "act"), nba = g.slotOf(x.ptr, "nba"), head = g.slotOf(x.i32, "head"),
   tail = g.slotOf(x.i32, "tail"), nbaTail = g.slotOf(x.i32, "nbatail");
   sweepQueued = g.slotOf(x.i32, "sweep"), cycleQueued = g.slotOf(x.i32, "cycle"),
-  netLater = g.slotOf(x.i32, "netlater"), runDirty = g.slotOf(x.i32, "rundirty"),
+  netLater = g.slotOf(x.i32, "netlater"), passed = g.slotOf(x.i32, "passed"), runDirty = g.slotOf(x.i32, "rundirty"),
   groupQueued = g.slotOf(x.i32, "gqueued");
   serial = g.slotOf(x.i64, "serial"), seq = g.slotOf(x.i64, "seq"), running = g.slotOf(x.i32, "running");
   for (uint32_t k = 0; k < 32; ++k)
@@ -809,6 +813,7 @@ LLVMValueRef Fuse::make() {
   for (Task& t : tasks) {
     t.pc = g.slotOf(x.i32, "pc"), t.waits = g.slotOf(x.i32, "waits"), t.queued = g.slotOf(x.i32, "queued");
     if (!t.forks.empty()) t.join = g.slotOf(x.i32, "join");
+    if (delayed()) t.clear = g.slotOf(x.i64, "clear"), set(t.clear, c64(0));
     t.time = g.slotOf(x.i64, "time"), t.seq = g.slotOf(x.i64, "seq"), t.serial = g.slotOf(x.i64, "serial");
     for (int i = 0; i < t.most; ++i) t.loops.push_back(g.slotOf(x.i64, "loop"));
     t.start = block("task");
@@ -858,12 +863,14 @@ LLVMValueRef Fuse::make() {
   for (uint32_t t = 0; t < tasks.size(); ++t) LLVMAddCase(sw, i32(t), tasks[t].start);
   if (e.inputs || netClocks) {
     on(kSweep, "sweep");
-    sweep();
+    delayed() ? logicPasses() : sweep();
     br(next);
   }
-  on(kCycle, "cycle");
-  dig::cycleRuns(*this);
-  br(next);
+  if (!delayed()) {
+    on(kCycle, "cycle");
+    dig::cycleRuns(*this);
+    br(next);
+  }
   if (!looks.empty()) {
     on(kLook, "look");
     look();
@@ -882,13 +889,14 @@ LLVMValueRef Fuse::make() {
   for (uint32_t k = 0; k < 32; ++k)
     if (groupsUsed >> k & 1) {
       on(kGroup + k, "group");
-      dig::groupRuns(*this, k);
+      delayed() ? groupIsWoken(k) : dig::groupRuns(*this, k);
       br(next);
     }
   to(dry);
   set(head, i32(0)), set(tail, i32(0));
   LLVMBuildCondBr(B(), nz(get(x.i32, nbaTail)), flip, later);
   to(flip);
+  if (delayed()) beforeUpdates();
   LLVMValueRef a0 = get(x.ptr, act);
   set(act, get(x.ptr, nba)), set(nba, a0), set(tail, get(x.i32, nbaTail)), set(nbaTail, i32(0));
   br(next);
@@ -896,6 +904,9 @@ LLVMValueRef Fuse::make() {
   advance();
 
   to(many);
+  set(running, i32(kNone32));
+  br(save);
+  to(quit);
   set(running, i32(kNone32));
   br(save);
   to(item);  // the entry that was taken is still to do
@@ -934,6 +945,7 @@ void Fuse::advance() {
     times.push_back(get(x.i64, tasks[t].time));
     first = sel(LLVMBuildICmp(B(), LLVMIntULT, times.back(), first, ""), times.back(), first);
   }
+  if (delayed()) settleBefore(first);
   LLVMBasicBlockRef over = block("over");
   unless(LLVMBuildICmp(B(), LLVMIntULT, first, c64(UINT64_MAX), ""), over);
   set(e.now, first), set(e.steps, c64(0));
@@ -972,7 +984,7 @@ void Fuse::body(Task& t) {
   g.xp = &e;
   to(t.start);
   const bool member = t.target != kNone32 && t.target >= kMember;
-  if (!member) settleIfAsked();
+  if (!member) delayed() ? logicPasses() : settleIfAsked();
   LLVMBasicBlockRef end = nullptr;
   if (member) {
     end = t.after;
@@ -1026,12 +1038,13 @@ void Fuse::body(Task& t) {
     auto look = [&](uint32_t expr) {  // it reads what the components compute, but they have older inputs than the logic
       bool state = false;
       dig::eachRead(img, expr, [&](uint32_t o, uint32_t) { state = state || g.isDerived(o); }, [](const Expr&) {});
-      if (state && e.inputs) unless(eq(get(x.i32, netLater), i32(0)), leave);
+      if (state && e.inputs) unless(eq(get(x.i32, delayed() ? passed : netLater), i32(0)), leave);
     };
     switch (in.op) {
       case SOp::Delay:
         set(t.time, add(get(x.i64, e.now), c64(const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope))));
         set(t.seq, bump(seq, 1)), set(t.pc, i32(i + 1));
+        if (delayed()) set(t.clear, c64(stillAfter(t, i + 1)));
         br(next);
         break;
       case SOp::WaitEvent:

@@ -1,5 +1,5 @@
 // The planner (planner.h): gates and nets with several drivers become assignments, where nobody can tell: a gate
-// without a delay is the function that it computes (7.2, 7.3); `en ? d : 'bz` beside others, pulls and wired nets are
+// is the function that it computes, after the same delay (7.2, 7.3); `en ? d : 'bz` beside others, pulls and wired nets are
 // one EOp::Resolve per net (4.6, 7.10).
 #include <algorithm>
 #include <bit>
@@ -24,8 +24,8 @@ void Planner::lowerGates() {
   std::vector<Gate> rest;
   for (uint32_t i = 0; i < k.gates.size(); ++i) {
     Gate& g = k.gates[i];
-    bool logic = g.kind <= GateKind::Not && g.delays == 0 && g.str0 == 6 && g.str1 == 6 &&
-                 g.outputs.size() == g.outDrivers.size() && !g.inputs.empty();
+    bool logic = g.kind <= GateKind::Not && g.str0 == 6 && g.str1 == 6 && g.outputs.size() == g.outDrivers.size() &&
+                 !g.inputs.empty();
     for (uint32_t e : g.inputs) logic = logic && k.exprs[e].width == 1;
     if (!logic) {
       now[i] = kept++;
@@ -47,6 +47,7 @@ void Planner::lowerGates() {
     for (size_t o = 0; o < g.outputs.size(); ++o) {
       ContAssign a;
       a.lval = g.outputs[o], a.expr = e, a.scope = g.scope, a.node = g.node;
+      std::copy(std::begin(g.delay), std::end(g.delay), a.delay), a.delays = g.delays;
       a.drivers.push_back(g.outDrivers[o]);
       const uint32_t id = static_cast<uint32_t>(k.assigns.size());
       k.assigns.push_back(std::move(a));

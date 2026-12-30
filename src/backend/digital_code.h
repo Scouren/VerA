@@ -162,7 +162,7 @@ struct Gen {
   // an event of somebody else in the way) it leaves to the ordinary body, at that statement.
   const CycleTables* cycles = nullptr;
   struct Express {
-    uint32_t first = 0, last = 0;  // the statements it has
+    uint32_t code = 0, first = 0, last = 0;  // the statements it has
     struct Var {
       LLVMValueRef a = nullptr, b = nullptr;    // allocas: the thread's value (in vals when the loop is left)
       LLVMValueRef sa = nullptr, sb = nullptr;  // of an input: the value the logic goes by
@@ -244,7 +244,11 @@ struct Gen {
   void writeExpress(uint32_t o, Val v, uint32_t vw, uint32_t pc,
                     const std::vector<LLVMBasicBlockRef>* back);  // back: null where e.write does it
   // The inputs as they are now, for the logic (net) or for what the processes read themselves.
-  void takeInputs(Express& e, bool net);
+  void takeInputs(Express& e, bool net, uint32_t which = ~0u);  // which: inputs, a bit each
+  uint64_t untilClock(uint32_t code, uint32_t pc) const;
+  uint32_t rootInputs(const Express& e, uint8_t is) const;  // ... those of this kind (Plan::Delays::Root)
+  // runDirty: who runs the threads has given the woken groups their inputs; since then (this is not 0) they have changed.
+  void settleExpress(uint32_t pc, const std::vector<LLVMBasicBlockRef>& back, LLVMValueRef runDirty = nullptr);
   struct ExpressStep;
   // `#ticks`: what the thread has woken since it last waited runs, then time passes.
   void waitExpress(uint64_t ticks, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back);

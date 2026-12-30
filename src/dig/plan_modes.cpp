@@ -63,8 +63,8 @@ void Planner::sweepAssigns() {
         if (ownerOf[d] != kNone32 && std::exchange(p.swept[ownerOf[d]], 0)) again = true;
     }
   }
-  assignReads.resize(k.assigns.size());
-  assignWrites.resize(k.assigns.size());
+  assignReads.assign(k.assigns.size(), {});
+  assignWrites.assign(k.assigns.size(), {});
   for (uint32_t i = 0; i < k.assigns.size(); ++i) {
     if (!p.swept[i]) continue;
     const ContAssign& a = k.assigns[i];
@@ -113,7 +113,7 @@ void Planner::classify(uint32_t i) {
     const bool edge = it.edge == 1 || it.edge == 2;
     edges = edges && edge;
     levels = levels && !edge;
-    const std::pair<uint32_t, uint8_t> s{o, edge ? it.edge : uint8_t(0)};
+    const std::pair<uint32_t, uint8_t> s{edge && delays ? k.passedOn(ownerOf, o) : o, edge ? it.edge : uint8_t(0)};
     if (!std::ranges::contains(sense[i], s)) sense[i].push_back(s);
   }
   why[i] = !variables ? "it waits for an expression, or for part of a variable"
@@ -221,13 +221,14 @@ void Planner::eachBeside(Fn&& fn) const {  // fn(code, whether it is a routine: 
 // Plan::threadReads and midReads, and threadWrites.
 void Planner::findThreads() {
   const size_t nObj = k.objects.size();
-  threadWrites.assign(nObj, 0);
+  threadWrites.assign(nObj, 0), writtenLater.assign(nObj, 0);
   p.threadReads.assign(nObj, 0);
   p.midReads.assign(nObj, 0);
   bool someBack = false;
   eachBeside([&](const Code& c, bool) { someBack = someBack || comesBack(c); });
   eachBeside([&](const Code& c, bool routine) {
     for (uint32_t o : written(c)) threadWrites[o] = 1;
+    for (uint32_t o : written(c, routine ? 0 : afterWait(c))) writtenLater[o] = 1;
     markReads(c, p.threadReads);
     if (!(routine ? someBack : comesBack(c))) return;
     markReads(c, p.midReads);
@@ -238,7 +239,7 @@ void Planner::findThreads() {
   std::vector<uint32_t> objs;
   for (const TimingCheckRt& t : k.timingChecks)  // a violation toggles its notifier (15.5)
     if (t.notifier != kNone32) targets(t.notifier, objs);
-  for (uint32_t o : objs) threadWrites[o] = p.threadReads[o] = p.midReads[o] = 1;
+  for (uint32_t o : objs) threadWrites[o] = writtenLater[o] = p.threadReads[o] = p.midReads[o] = 1;
   objs.clear();
   for (uint32_t i = 0; i < p.mode.size(); ++i)  // $strobe reads its arguments at the end of the time step
     if (p.mode[i] != Mode::Thread && bodies[i].says)
@@ -415,9 +416,9 @@ void Planner::chooseModes() {
   if (tells()) tellAssigns();
   const size_t n = k.processes.size();
   p.mode.assign(n, Mode::Thread);
-  bodies.resize(n);
-  flat.resize(n);
-  sense.resize(n);
+  bodies.assign(n, {});
+  flat.assign(n, {});
+  sense.assign(n, {});
   keeps.assign(n, Keep::Nothing);
   why.assign(n, "");
   late.assign(n, 0);

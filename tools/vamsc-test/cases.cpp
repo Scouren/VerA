@@ -47,6 +47,7 @@ struct Case {
   std::string code() const { return kind() == "reject" && head.size() > 2 ? head[2] : ""; }
   size_t firstOption() const { return kind() == "reject" ? 3 : 2; }
   bool alone() const { return head.size() > firstOption() && head[firstOption()] == "alone"; }
+  bool runs() const { return kind() == "ok" || kind() == "fail" || kind() == "run"; }
 };
 
 // One program on its way through a route.
@@ -86,10 +87,10 @@ bool CaseRun::buildLibrary(const std::string& library) {
            0;
   // An archive, linked into a library as a host would link it.
   if (compile({"--testbench-device", "--emit=lib", "-O1", "-o", library + ".a"})) return false;
-  code = std::system(std::format("c++ -shared -o {0} -Wl,--whole-archive {0}.a -Wl,--no-whole-archive "
-                                 "{1}/libvamsdev.a {1}/libvamsdig.a {1}/libvamssim.a -lm > {2}/out.txt 2>&1",
-                                 library, fs::path(VAMS_VAMSC).parent_path().string(), dir.string())
-                         .c_str());
+  code =
+      runInShell(std::format("c++ -shared -o {0} -Wl,--whole-archive {0}.a -Wl,--no-whole-archive "
+                             "{1}/libvamsdev.a {1}/libvamsdig.a {1}/libvamssim.a -lm > {2}/out.txt 2>&1",
+                             library, fs::path(VAMS_VAMSC).parent_path().string(), dir.string()));
   if (code) out += readFile(dir / "out.txt");
   return code == 0;
 }
@@ -105,7 +106,7 @@ bool CaseRun::throughRoute() {
   if (code)  // OSDI has no digital half
     return !(route == "osdi" && out.find("error[VA0902]") != std::string::npos &&
              (out.find("digital") != std::string::npos || out.find("without analog modules") != std::string::npos));
-  code = exitStatus(std::system(std::format("{} > {}/out.txt 2>&1 < /dev/null", command, dir.string()).c_str()));
+  code = exitStatus(runInShell(std::format("{} > {}/out.txt 2>&1 < /dev/null", command, dir.string())));
   out = readFile(dir / "out.txt");
   // Its testbench is a mixed-signal or a digital one.
   return code != 70 || (out.find("no OSDI route") == std::string::npos &&
@@ -154,30 +155,45 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
       (cases.empty() ? prelude : cases.back().text) += line + "\n";
   }
   if (cases.empty()) return fail("    no `//=` program\n");
+  std::erase_if(cases, [&](const Case& c) {
+    if (!only.empty() && c.name().find(only) == std::string::npos) return true;
+    if (route != "run" && (!c.runs() || c.kind() == "run")) return true;
+    // OSDI has no small-signal sources: every solution is 0.
+    return route == "osdi" && c.text.find("//! acsol") != std::string::npos;
+  });
   std::map<std::string, bool> known = knownToDiffer(path, route);
   const fs::path dir = fs::temp_directory_path() / std::format("vamsc-cases-{}", getpid());
-  fs::create_directories(dir);
-  for (const Case& c : cases) {
-    const std::string name = c.name(), kind = c.kind();
-    const bool runs = kind == "ok" || kind == "fail" || kind == "run";
-    if (!only.empty() && name.find(only) == std::string::npos) continue;
-    if (route != "run" && (!runs || kind == "run")) continue;
-    // OSDI has no small-signal sources: every solution is 0.
-    if (route == "osdi" && c.text.find("//! acsol") != std::string::npos) continue;
-    CaseRun run{t.args, c, route, dir, dir / (name + path.extension().string())};
+  auto place = [&](size_t i) {
+    return dir / std::to_string(i);
+  };
+  inProcesses(cases.size(), [&](size_t i) {
+    const Case& c = cases[i];
+    fs::create_directories(place(i));
+    CaseRun run{t.args, c, route, place(i), place(i) / (c.name() + path.extension().string())};
     writeFile(run.file, (c.alone() ? "" : prelude) + expandGrids(c.text));
-    if (!runs || route == "run")
-      run.compile(runs ? std::vector<std::string>{"--run"} : std::vector<std::string>{});
-    else if (!run.throughRoute())
-      continue;
-    const bool good = isAsExpected(c, run.code, run.out);
+    bool judged = true;
+    if (!c.runs() || route == "run")
+      run.compile(c.runs() ? std::vector<std::string>{"--run"} : std::vector<std::string>{});
+    else
+      judged = run.throughRoute();
+    std::string verdict = !judged ? "nothing like it" : isAsExpected(c, run.code, run.out) ? "good" : "";
+    if (verdict.empty())
+      verdict = std::format("    {}: expected {}{}, status {}\n", c.name(), c.kind(),
+                            c.code().empty() ? "" : " " + c.code(), run.code) +
+                excerpt(run.out);
+    writeFile(place(i) / "verdict", verdict);
+  });
+  for (size_t i = 0; i < cases.size(); ++i) {
+    const std::string name = cases[i].name();
+    std::string verdict = readFile(place(i) / "verdict");
+    if (verdict.empty()) verdict = "    " + name + ": the compiler ended the test\n";
+    if (verdict == "nothing like it") continue;
+    const bool good = verdict == "good";
     if (auto k = known.find(name); k != known.end()) {
       k->second = true;
       if (good) report += "    " + name + ": listed in tests/lrm/routes.known, but works: remove the line\n";
     } else if (!good) {
-      report += std::format("    {}: expected {}{}, status {}\n", name, kind, c.code().empty() ? "" : " " + c.code(),
-                            run.code) +
-                excerpt(run.out);
+      report += verdict;
     }
   }
   fs::remove_all(dir);

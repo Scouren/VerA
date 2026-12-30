@@ -95,6 +95,23 @@ struct Totals {
       }
     }
   }
+  // For another process: what it has counted, and its output, which is this one's standard output.
+  std::string packed() const {
+    std::string s = std::format("{} {} {} {}\n", passed, failed, skipped, blessed);
+    for (const std::string& file : used) s += file + "\n";
+    return s;
+  }
+  // ... of one test file.
+  void add(const fs::path& path, const std::string& packed) {
+    const std::vector<std::string> lines = splitLines(packed);
+    int n[4] = {};
+    if (lines.empty() || std::sscanf(lines[0].c_str(), "%d %d %d %d", &n[0], &n[1], &n[2], &n[3]) != 4)
+      return add(path, "", fail("    the test ended before its result was there: the compiler has crashed\n"));
+    passed += n[0], failed += n[1], skipped += n[2], blessed += n[3];
+    auto& [good, bad] = perSuite[path.parent_path().generic_string()];
+    good += n[0], bad += n[1];
+    used.insert(lines.begin() + 1, lines.end());
+  }
   void print(bool bless) const {
     for (const auto& [suite, counts] : perSuite)
       std::cout << std::format("{:<22} {:>3} passed{}\n", suite, counts.first,
@@ -138,6 +155,25 @@ void runFile(const Command& cmd, const fs::path& path, Totals& totals) {
   if (base.revisions.empty()) return totals.add(path, "", runTest(cmd, path, base, "", totals));
   for (const std::string& rev : base.revisions)
     totals.add(path, rev, runTest(cmd, path, parseSpec(source, rev), rev, totals));
+}
+
+void runBesideEachOther(const Command& cmd, const std::vector<fs::path>& tests, Totals& totals) {
+  const fs::path results = fs::temp_directory_path() / std::format("vamsc-test-results-{}", getpid());
+  fs::create_directories(results);
+  inProcesses(tests.size(), [&](size_t i) {
+    const std::string name = (results / std::to_string(i)).string();
+    if (!std::freopen((name + ".out").c_str(), "w", stdout)) return;
+    const ScratchRoot scratch;  // its own: a test may write files
+    Totals own;
+    runFile(cmd, tests[i], own);
+    writeFile(name, own.packed());
+  });
+  for (size_t i = 0; i < tests.size(); ++i) {
+    const std::string name = (results / std::to_string(i)).string();
+    std::cout << readFile(name + ".out");
+    totals.add(tests[i], readFile(name));
+  }
+  fs::remove_all(results);
 }
 
 constexpr const char* kUsage =
@@ -189,14 +225,16 @@ int main(int argc, char** argv) {
     std::cerr << "vamsc-test: `" << cmd.cfg.root << "` is not the project root (no tests/ directory)\n";
     return 2;
   }
-  const ScratchRoot scratch;  // ... but not in it: a test may write files
+  std::vector<fs::path> tests = findTests();
+  std::erase_if(tests, [&](const fs::path& p) { return !p.generic_string().contains(cmd.cfg.filter); });
   Totals totals;
-  for (const fs::path& path : findTests()) {
-    if (!path.generic_string().contains(cmd.cfg.filter)) continue;
-    if (cmd.cfg.list)
-      std::cout << path.generic_string() << "\n";
-    else
-      runFile(cmd, path, totals);
+  if (cmd.cfg.list) {
+    for (const fs::path& path : tests) std::cout << path.generic_string() << "\n";
+  } else if (cmd.route != "run") {  // (the programs of each file are compiled beside each other)
+    const ScratchRoot scratch;      // ... but not in it: a test may write files
+    for (const fs::path& path : tests) runFile(cmd, path, totals);
+  } else {
+    runBesideEachOther(cmd, tests, totals);
   }
   if (cmd.cfg.list) return 0;
   if (cmd.cfg.filter.empty()) totals.checkStale(cmd.cfg.bless);

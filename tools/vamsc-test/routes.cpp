@@ -111,7 +111,7 @@ bool Source::readArguments(const TestSpec& t) {
 Transcript Source::shell(const std::string& where, const std::string& command) const {
   const fs::path in = dir / where;
   const std::string line = std::format("cd {} && {{ {}; }} > out.txt 2> err.txt", quote(in.string()), command);
-  const int status = exitStatus(std::system(line.c_str()));
+  const int status = exitStatus(runInShell(line));
   return {status, readFile(in / "out.txt"), readFile(in / "err.txt")};
 }
 

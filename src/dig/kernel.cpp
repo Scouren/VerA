@@ -1501,7 +1501,7 @@ void Kernel::execute(const Event& ev) {
       return;
     }
     case Event::Evaluate: evaluate(ev.a, ev.b); return;
-    case Event::Drive: driveArrived(ev); return;
+    case Event::Drive: arrive(ev); return;
     case Event::DriveAssign:
       if (assigns[ev.a].generation == ev.x) driveAssign(ev.a, assigns[ev.a].last);
       return;
@@ -1596,7 +1596,7 @@ struct SlotClient {
     if (ev.kind == Event::Evaluate && !s.cycle.stale)
       s.evaluate(ev.a, ev.b);
     else if (ev.kind == Event::Drive && !s.cycle.stale)
-      s.driveArrived(ev);
+      s.arrive(ev);
     else
       s.execute(ev);
     if (s.finished) s.sched.stop();

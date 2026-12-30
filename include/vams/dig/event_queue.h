@@ -28,7 +28,7 @@ class EventQueue {
 
  public:
   // (A time that has passed counts as now.)
-  void schedule(uint64_t time, const Event& ev, sim::Region r = sim::Region::Active) { list(time, r).push(ev); }
+  void schedule(uint64_t time, const Event& ev, sim::Region r = sim::Region::Active) { list(time, r).push() = ev; }
 
   // The events of a region, in the order in which they run.
   struct List {
@@ -40,9 +40,10 @@ class EventQueue {
     ~List() { delete[] items; }
     bool done() const { return head == size; }
     Event* last() const { return done() ? nullptr : items + size - 1; }
-    void push(const Event& ev) {
-      if (size == capacity) grow();
-      items[size++] = ev;
+    Event& push() {
+      if (size == capacity) [[unlikely]]
+        grow();
+      return items[size++];
     }
     void clear() { head = size = 0; }
     void take(List& from) {  // this one is empty: it becomes `from`
@@ -50,7 +51,7 @@ class EventQueue {
       std::swap(items, from.items), std::swap(capacity, from.capacity);
       std::swap(head, from.head), std::swap(size, from.size);
     }
-    void grow() {
+    [[gnu::noinline]] void grow() {
       capacity = std::max<uint32_t>(16, capacity * 2);
       Event* const more = new Event[capacity];
       std::copy(items, items + size, more);

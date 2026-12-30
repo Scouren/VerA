@@ -667,6 +667,7 @@ bool lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const S
   // Lowering emits what the source says; the `simplify` pass cleans up. That keeps
   // `--passes=none --dump=amir` an honest picture of the lowering.
   Lowering l(arena, h, ast, pool, strings, diags, out);
+  out.body.insts.reserve(h.exprs.size() + h.stmts.size()), out.body.origin.reserve(h.exprs.size() + h.stmts.size());
   l.classifyBranches();
   l.placeVariables();
   l.vars.assign(h.vars.size(), l.b.zero());  // a variable that is always assigned before it is read needs no storage

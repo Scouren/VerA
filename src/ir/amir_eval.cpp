@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 
+#include "arith.h"
 #include "vams/base/int_semantics.h"
 #include "vams/ir/amir.h"
 #include "vams/ir/amir_machine.h"
@@ -496,7 +497,6 @@ struct AmirMachine::Impl {
       case AOp::ParamCheck:
         if (val[inst.b] == 0.0) self.paramRangeFailures.push_back(inst.a);
         break;
-      // Arithmetic: the value has one shared definition (evalArith); the derivative is here.
       case AOp::Neg:
         val[i] = evalArith(op, inst.type, val[inst.a], 0.0);
         lin(i, inst.a, -1.0);
@@ -637,24 +637,48 @@ struct AmirMachine::Impl {
     else if (inst.a < self.paramText.size())
       self.paramText[inst.a] = std::string(stringOf(inst.b));
   }
-  // + - * / % ** of two reals or integers.
+  // + - * / % ** of two reals or integers: the value has one shared definition (arith.h); the derivative is here.
   [[gnu::always_inline]] void arithmetic(uint32_t i, const ir::Inst& inst) {
-    const AOp op = static_cast<AOp>(inst.op);
     const double x = self.val_[inst.a], y = self.val_[inst.b];
-    if (inst.type != Type::Long && !(inst.flags & ir::kTangent)) {
-      if (op == AOp::Mod && self.domainErrors) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
-      if (op == AOp::Pow) domainCheck(Builtin::Pow, x, y);
+    double& v = self.val_[i];
+    if (inst.type != Type::Real) {
+      if (inst.type != Type::Long && !(inst.flags & ir::kTangent)) checkOperands(static_cast<AOp>(inst.op), x, y);
+      v = evalArith(static_cast<AOp>(inst.op), inst.type, x, y);
+      return;
     }
-    const double v = self.val_[i] = evalArith(op, inst.type, x, y);
-    if (!tangents || inst.type != Type::Real) return;
-    switch (op) {
-      case AOp::Add: lin(i, inst.a, 1.0, inst.b, 1.0); break;
-      case AOp::Sub: lin(i, inst.a, 1.0, inst.b, -1.0); break;
-      case AOp::Mul: lin(i, inst.a, y, inst.b, x); break;
-      case AOp::Div: quotient(i, inst.a, inst.b, v, y); break;
-      case AOp::Mod: lin(i, inst.a, 1.0, inst.b, -std::trunc(x / y)); break;
-      default: lin(i, inst.a, powSlope(x, y, v), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0); break;
+    switch (static_cast<AOp>(inst.op)) {
+      case AOp::Add:
+        v = arith(AOp::Add, Type::Real, x, y);
+        lin(i, inst.a, 1.0, inst.b, 1.0);
+        break;
+      case AOp::Sub:
+        v = arith(AOp::Sub, Type::Real, x, y);
+        lin(i, inst.a, 1.0, inst.b, -1.0);
+        break;
+      case AOp::Mul:
+        v = arith(AOp::Mul, Type::Real, x, y);
+        lin(i, inst.a, y, inst.b, x);
+        break;
+      case AOp::Div:
+        v = arith(AOp::Div, Type::Real, x, y);
+        quotient(i, inst.a, inst.b, v, y);
+        break;
+      default: moduloOrPower(i, inst, x, y); break;
     }
+  }
+  void moduloOrPower(uint32_t i, const ir::Inst& inst, double x, double y) {
+    const AOp op = static_cast<AOp>(inst.op);
+    if (!(inst.flags & ir::kTangent)) checkOperands(op, x, y);
+    const double v = self.val_[i] = evalArith(op, Type::Real, x, y);
+    if (!tangents) return;
+    if (op == AOp::Mod)
+      lin(i, inst.a, 1.0, inst.b, -std::trunc(x / y));
+    else
+      lin(i, inst.a, powSlope(x, y, v), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0);
+  }
+  void checkOperands(AOp op, double x, double y) {
+    if (op == AOp::Mod && self.domainErrors) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
+    if (op == AOp::Pow) domainCheck(Builtin::Pow, x, y);
   }
   static bool compareTexts(AOp op, std::string_view a, std::string_view b) {  // by their characters
     const int order = a.compare(b);

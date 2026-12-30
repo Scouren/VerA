@@ -91,14 +91,15 @@ TEST(flat_expressions_have_the_value_of_the_tree) {
     CHECK(sim.elaborate());
     sim.start();
     CHECK(sim.netlist.elements.size() >= n);
+    std::vector<uint32_t> operations;
+    for (const ContAssign& a : sim.assigns) operations.push_back(sim.flat.compile(sim, a.expr));
     size_t flat = 0;
     for (int round = 0; round < 300; ++round) {
       for (LogicVec& v : sim.vals) v = anything(random, v.width());
       for (const Element& e : sim.netlist.elements) {
-        const uint32_t operations = sim.flat.of(sim, sim.assigns[e.id].expr);
-        if (operations == kNone32) continue;
+        if (operations[e.id] == kNone32) continue;
         ++flat;
-        const Planes got = sim.evalFlat(operations);
+        const Planes got = sim.evalFlat(operations[e.id]);
         const LogicVec want = sim.evalVec(sim.assigns[e.id].expr);
         if (got.a != want.a()[0] || got.b != want.b()[0]) std::printf("width %u: %s\n", width, kOperators[e.id]);
         CHECK(got.a == want.a()[0] && got.b == want.b()[0]);

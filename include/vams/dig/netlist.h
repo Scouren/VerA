@@ -147,7 +147,7 @@ struct Netlist {
   std::vector<uint32_t> ofAssign, ofGate;
   // An assignment of the sweep (dig/plan.h) becomes an element when it has been evaluated kOften times: most are so
   // only until the kernels have them.
-  static constexpr uint8_t kOften = 8;
+  static constexpr uint8_t kOften = 32;
   std::vector<uint8_t> timesSwept;  // per assignment, up to that
   std::vector<FanOut> fans;         // per object
   std::vector<Call> calls;

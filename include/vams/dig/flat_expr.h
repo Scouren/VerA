@@ -89,13 +89,17 @@ struct FlatCode {
   static constexpr uint32_t kDepth = 16;  // of the stack
   std::vector<FlatOp> ops;
   std::vector<Planes> consts;
-  std::vector<uint32_t> known;  // per expression: 0 not asked for, 1 none, else its operations + 2
+  // Per expression: how often it was asked for, up to kOften; then kNone, or its operations + kOften + 1. Most that
+  // are evaluated from their tree are so once or twice, in `initial`.
+  std::vector<uint32_t> known;
+  static constexpr uint32_t kOften = 8, kNone = kNone32;
 
   // The operations for an expression, or for a gate over its inputs; kNone32: it takes the tree.
   uint32_t compile(Kernel& k, uint32_t expr);
   uint32_t compileGate(Kernel& k, uint32_t gate);
-  uint32_t of(Kernel& k, uint32_t expr) {  // compiled the first time
-    if (expr < known.size() && known[expr]) return known[expr] == 1 ? kNone32 : known[expr] - 2;
+  // The operations for an expression that is evaluated once more; kNone32: it takes the tree this time.
+  uint32_t of(Kernel& k, uint32_t expr) {
+    if (expr < known.size() && known[expr] > kOften) return known[expr] == kNone ? kNone32 : known[expr] - kOften - 1;
     return find(k, expr);
   }
   uint32_t find(Kernel& k, uint32_t expr);

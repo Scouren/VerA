@@ -51,7 +51,12 @@ bool ExprEval::evalIndex(uint32_t expr, I128& out) {
   }
   LogicVec v = evalVec(expr);
   if (v.hasUnknown()) return false;
-  bool neg = e.isSigned() && v.msb() == Bit::One;
+  const bool neg = e.isSigned() && v.msb() == Bit::One;
+  if (v.isInline()) {
+    const uint64_t above = neg && v.width() < 64 ? ~uint64_t(0) << v.width() : 0;
+    out = neg ? static_cast<I128>(static_cast<int64_t>(v.inlineA() | above)) : static_cast<I128>(v.inlineA());
+    return true;
+  }
   if (neg) v = lv::neg(v);  // the magnitude
   constexpr I128 kClamp = (I128)1 << 100;
   I128 mag = 0;

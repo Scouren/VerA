@@ -261,8 +261,9 @@ bool readBits(Kernel& k, uint32_t expr, std::vector<ReadBits>& out) {
 
 uint32_t FlatCode::find(Kernel& k, uint32_t expr) {
   if (known.size() < k.exprs.size()) known.resize(k.exprs.size(), 0);
+  if (known[expr] < kOften && ++known[expr] < kOften) return kNone32;
   const uint32_t first = compile(k, expr);
-  known[expr] = first == kNone32 ? 1 : first + 2;
+  known[expr] = first == kNone32 ? kNone : first + kOften + 1;
   return first;
 }
 

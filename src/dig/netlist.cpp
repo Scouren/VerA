@@ -247,7 +247,7 @@ struct NetlistMaker {
     if (!constantDelays(e, a.delay, a.delays, a.scope)) return;
     e.width = static_cast<uint8_t>(width);
     e.vector = width > 1;
-    if (flatForm(e, k.flat.of(k, a.expr))) return;
+    if (flatForm(e, k.flat.compile(k, a.expr))) return;
     if (k.program && a.expr < k.program->numExprs && k.program->exprs[a.expr]) {
       e.form = Element::Compiled;
       e.fn = k.program->exprs[a.expr];
@@ -434,6 +434,7 @@ bool Kernel::addSwept(uint32_t id) {
     out.lo = static_cast<uint32_t>(dr.lo), out.width = static_cast<uint8_t>(dr.width);
     out.free = Output::Alone;  // (the sweep writes its nets, whatever they are)
     out.mode = objOverrides.contains(obj) ? Output::General : Output::Alone;
+    n.fans[obj].planned = true;
   }
   const uint32_t number = static_cast<uint32_t>(n.elements.size());
   Element& e = n.elements.emplace_back();

@@ -21,19 +21,15 @@ struct ElementRun {
   Kernel& k;
   Events* active;  // the events of now; none: the sweep evaluates, and Kernel::changed says who is told, if anybody
   bool ofPlan = false;  // it is units of the static schedule that run
-  // Elements that follow each other are collected here, and get one event: at the end, or before anything else is
-  // scheduled (`flush`).
+  // Elements that follow each other and are to have a turn, for they read what has changed: they are collected, and get
+  // it before anything else is scheduled (`flush`).
   struct Range {
     uint32_t first = 0, count = 0;
-    bool add(uint32_t element) {  // false: it does not follow the last one
-      if (first + count != element || !count) return false;
-      ++count;
-      return true;
-    }
-  };
-  Range woken;  // to have a turn: they read what has changed
-  Range sent;   // whose values arrive at `arrivalTime`, not now, with an event of this generation
-  uint64_t arrivalTime = 0, generation = 0;
+  } woken;
+  // The last event for values that arrive later, while no other can have come behind it.
+  Event* sent = nullptr;
+  Events* arrivals = nullptr;  // the events of `arrivalTime`
+  uint64_t arrivalTime = 0;
 
   explicit ElementRun(Kernel& kernel, uint32_t element = 0)
       : k(kernel), active(&kernel.eventsAt(kernel.now)), ofPlan(element >= kernel.netlist.units) {}
@@ -43,11 +39,11 @@ struct ElementRun {
 
   VAMS_OFTEN void flush() {
     if (woken.count) flushWoken();
-    if (sent.count) flushSent();
+    sent = nullptr;
   }
-  VAMS_RARE void flushWoken() { wakeRange(woken.first, std::exchange(woken.count, 0), All); }
-  VAMS_RARE void flushSent() {
-    append(k.eventsAt(arrivalTime), Event::Drive, sent.first, std::exchange(sent.count, 0)).x = generation;
+  VAMS_RARE void flushWoken() {
+    const uint32_t count = std::exchange(woken.count, 0);
+    count == 1 ? wakeOne(woken.first) : wakeRange(woken.first, count, All);
   }
 
   // Elements [first, first + count) follow those of the last event there, if it is of the same kind: it is for them,
@@ -66,6 +62,23 @@ struct ElementRun {
   }
 
   // ---- waking ----
+  VAMS_OFTEN void wake(uint32_t first, uint32_t count) {
+    if (woken.first + woken.count == first && woken.count) {
+      woken.count += count;
+      return;
+    }
+    if (woken.count) flushWoken();
+    woken = {first, count};
+  }
+  void wakeOne(uint32_t element) {
+    Netlist& n = k.netlist;
+    const uint64_t bit = uint64_t(1) << element % 64;
+    uint64_t& turns = n.woken.words[element / 64];
+    n.stale.words[element / 64] |= bit;
+    if (turns & bit) return;
+    turns |= bit;
+    append(*active, Event::Evaluate, element, 1);
+  }
   // Elements [first, first + count) get a turn each, unless they have one: all of them behind what waits now.
   enum Whom : uint8_t {
     All,     // and they are evaluated
@@ -111,19 +124,21 @@ struct ElementRun {
 
   // Tells what the netlist knows to hang on the object, in the order of its list.
   VAMS_OFTEN void wakeReaders(uint32_t obj, const FanOut& f, Change c) {
-    if (!f.one) return wakeAll(obj, f, c);
-    if (woken.add(f.only.first)) return;
-    if (woken.count) flushWoken();
-    woken = {f.only.first, 1};
+    f.one ? wake(f.only.first, 1) : wakeAll(obj, f, c);
   }
   VAMS_RARE void wakeAll(uint32_t obj, const FanOut& f, Change c) {
-    flush();
     const bool exact = f.row != kNone32 && c.elem != kNone32 && c.mask;
     if (exact) markStale(obj, f, c);
     for (uint32_t i = f.first; i < f.first + f.count; ++i) {
       const Call call = k.netlist.calls[i];
-      if (call.kind == Call::Wake || call.kind == Call::Units)
-        wakeRange(call.first, call.count, !exact ? All : call.kind == Call::Wake || c.element ? Turns : Readers);
+      const bool turn = call.kind == Call::Wake || call.kind == Call::Units;
+      if (turn && !exact) {
+        wake(call.first, call.count);
+        continue;
+      }
+      flush();
+      if (turn)
+        wakeRange(call.first, call.count, call.kind == Call::Wake || c.element ? Turns : Readers);
       else
         tell(call);
     }
@@ -159,6 +174,7 @@ struct ElementRun {
   }
   VAMS_RARE void evaluateInTurn(uint32_t w, uint64_t range) {
     Netlist& n = k.netlist;
+    flush();
     while (const uint64_t due = n.stale.words[w] & range) {
       const uint64_t lowest = due & (0 - due), done = range & (lowest | (lowest - 1));
       n.woken.words[w] &= ~done;
@@ -272,19 +288,21 @@ struct ElementRun {
       to = !v.a && v.b == lowBits(e.width) ? 2 : (v.a | v.b) ? 1 : 0;
     p.value = v;
     p.any = true;
-    send(number, k.now + e.delay[to]);
-    p.generation = generation;
+    p.generation = send(number, k.now + e.delay[to]);
   }
-  // The value of an element is to arrive at `time`, with the event whose generation is then in `generation`.
-  VAMS_OFTEN void send(uint32_t number, uint64_t time) {
-    if (time != arrivalTime || !sent.add(number)) sendAnew(number, time);
+  // The value of an element is to arrive at `time`: the generation of the event that brings it.
+  VAMS_OFTEN uint64_t send(uint32_t number, uint64_t time) {
+    if (!sent || time != arrivalTime || sent->a + sent->b != number) return sendAnew(number, time);
+    ++sent->b;
+    return sent->x;
   }
-  VAMS_RARE void sendAnew(uint32_t number, uint64_t time) {
-    flush();
-    const Event* last = k.eventsAt(time).last();
-    generation = extends(last, Event::Drive, number) ? last->x : ++k.netlist.generation;
-    sent = {number, 1}, arrivalTime = time;
-    if (time == k.now) flushSent();  // (what others schedule for now comes behind it)
+  VAMS_RARE uint64_t sendAnew(uint32_t number, uint64_t time) {
+    if (time == k.now) flush();
+    if (!arrivals || time != arrivalTime) arrivals = &k.eventsAt(time), arrivalTime = time;
+    Event& e = append(*arrivals, Event::Drive, number, 1);
+    if (e.b == 1) e.x = ++k.netlist.generation;
+    sent = time == k.now ? nullptr : &e;  // (what others schedule for now may come behind it)
+    return e.x;
   }
 
   VAMS_RARE void evaluateGeneral(uint32_t number) {

@@ -102,26 +102,23 @@ void Flattener::declAttributes(uint32_t item) {
 
 void Flattener::params(uint32_t scope, uint32_t group, uint32_t item) {
   NodeId g(group);
-  std::span<const uint32_t> parts = ast.list(g);
-  uint32_t firstDecl = 0;
-  for (uint32_t p : parts)
-    if (ast.kind(NodeId(p)) == NodeKind::ParamDecl) {
-      firstDecl = p;
-      break;
-    }
-  if (!firstDecl) return;
-  uint32_t headA = ast.mainToken(g), headB = ast.mainToken(NodeId(firstDecl)) - 1;
-  for (uint32_t p : parts) {
-    NodeId pd(p);
-    if (ast.kind(pd) != NodeKind::ParamDecl) continue;
+  // The header, `parameter real [range]`, and the declarations it is of.
+  const std::span<const uint32_t> parts = ast.list(g);
+  const auto isDecl = [&](uint32_t p) {
+    return ast.kind(NodeId(p)) == NodeKind::ParamDecl;
+  };
+  const auto head = static_cast<size_t>(std::ranges::find_if(parts, isDecl) - parts.begin());
+  if (head == parts.size()) return;
+  uint32_t headA = ast.mainToken(g), headB = ast.mainToken(NodeId(parts[head])) - 1;
+  for (uint32_t p : parts.subspan(head)) {
+    if (!isDecl(p)) continue;
+    const NodeId pd(p);
     uint32_t nameTok = ast.mainToken(pd);
     elab::Entity e = d.member(scope, el.tokSym(nameTok));
     if (e.kind != elab::Entity::Param) continue;  // the elaborator reported it
     const elab::Param& prm = d.params[e.id];
-    // The header: `parameter real [range]`.
     repl_.clear();
-    for (uint32_t h : parts)
-      if (ast.kind(NodeId(h)) != NodeKind::ParamDecl) collect(h, scope);
+    for (uint32_t h : parts.first(head)) collect(h, scope);
     if (item) declAttributes(item);
     emitRange(headA, headB);
     repl_.clear();

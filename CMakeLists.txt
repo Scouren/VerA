@@ -93,8 +93,8 @@ add_custom_target(vams_gen DEPENDS ${GEN_DIR}/vams_diag_explain.inc)
 # The reference runner, the testbench reader, the display formatter and the semantics of
 # the analog operators and system tasks (runtime/vams_sim.h, include/vams/sim/). Both the
 # compiler (its interpreter) and an emitted executable link it, so it may use the C and
-# C++ standard libraries, its own headers and the two header-only, standard-library-only
-# base headers vams/base/logic.h (four-state vectors, src/base/logic.cpp) and vams/base/config.h. That rule is checked here.
+# C++ standard libraries, its own headers and three base headers that need no more than the standard library:
+# vams/base/logic.h (four-state vectors, src/base/logic.cpp), digits.h (src/base/digits.cpp) and config.h. That rule is checked here.
 # The math functions (src/gm, runtime/vams_gm.h): one object, a member of every run-time
 # library that calls them. No contraction and no errno: its bits are the same on every CPU,
 # and the same as those of the LLVM IR the back end makes of the same template.
@@ -110,8 +110,8 @@ file(GLOB VAMSSIM_HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/include/vams/sim
 foreach(file ${VAMSSIM_SOURCES} ${VAMSSIM_HEADERS} ${CMAKE_SOURCE_DIR}/runtime/vams_sim.h)
   file(STRINGS ${file} quoted_includes REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
   foreach(line ${quoted_includes})
-    if(NOT line MATCHES "\"(vams/sim/[a-z_]+\\.h|vams_sim\\.h|vams/base/logic\\.h|vams/base/config\\.h|vams_gm\\.h)\"")
-      message(FATAL_ERROR "${file}: `${line}`: vamssim may include only vams/sim/*.h, vams_sim.h, vams_gm.h, vams/base/{logic,config}.h and the standard library")
+    if(NOT line MATCHES "\"(vams/sim/[a-z_]+\\.h|vams_sim\\.h|vams/base/(logic|digits|config)\\.h|vams_gm\\.h)\"")
+      message(FATAL_ERROR "${file}: `${line}`: vamssim may include only vams/sim/*.h, vams_sim.h, vams_gm.h, vams/base/{logic,digits,config}.h and the standard library")
     endif()
   endforeach()
 endforeach()
@@ -119,7 +119,7 @@ endforeach()
 add_library(vamspool OBJECT runtime/vams_pool.c)
 set_target_properties(vamspool PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 # The four-state operators are here too (files are read into four-state values): vamsdig finds them in vamssim.
-add_library(vamssim STATIC ${VAMSSIM_SOURCES} ${CMAKE_SOURCE_DIR}/src/base/logic.cpp $<TARGET_OBJECTS:vamsgm> $<TARGET_OBJECTS:vamspool>)
+add_library(vamssim STATIC ${VAMSSIM_SOURCES} ${CMAKE_SOURCE_DIR}/src/base/logic.cpp ${CMAKE_SOURCE_DIR}/src/base/digits.cpp $<TARGET_OBJECTS:vamsgm> $<TARGET_OBJECTS:vamspool>)
 vams_pch(vamssim)
 target_include_directories(vamssim PUBLIC include runtime)
 set_target_properties(vamssim PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
@@ -131,7 +131,7 @@ list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/sim/")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/gm/")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/dig/")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/elab/(design|eval|systf)\\.cpp$")
-list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/base/logic\\.cpp$")
+list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/base/(logic|digits)\\.cpp$")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/dispatch\\.cpp$")
 
 # --- vamsdig: the digital simulator's run time, without the syntax tree ------------------

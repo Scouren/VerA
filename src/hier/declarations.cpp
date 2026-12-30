@@ -389,11 +389,12 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
       if (pass == Pass::Decls && ts.kind(ast.mainToken(n) - 1) != TK::Comma) {
         repl_.clear();
         collect(node, scope);
-        for (uint32_t t = ast.mainToken(n) + 2;
-             t < extents_.itemEnd(node) && ts.kind(t) == TK::Identifier && ts.kind(t - 1) == TK::Comma; t += 2)
+        const uint32_t end = extents_.itemEnd(node);
+        for (uint32_t t = ast.mainToken(n) + 2; t < end && ts.kind(t) == TK::Identifier && ts.kind(t - 1) == TK::Comma;
+             t += 2)
           resolveIdent(scope, t);
         if (isTopScope && ast.kind(n) == NodeKind::VarDecl) declAttributes(item);
-        emitRange(extents_.itemStart(node), extents_.itemEnd(node));
+        emitRange(extents_.itemStart(node), end);
         repl_.clear();
       }
       return;

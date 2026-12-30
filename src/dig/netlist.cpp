@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <span>
 
 #include "vams/dig/kernel.h"
 
@@ -37,7 +38,11 @@ struct NetlistMaker {
   void make() {
     n.exact = !general;
     n.elements.clear(), n.primitives.clear(), n.inputs.clear(), n.tables.clear();
-    n.waitPlaces.assign(k.eventControls.size(), {});
+    n.waitPlaces = {};
+    for (const EventControl& ec : k.eventControls) {
+      n.waitPlaces.start.push_back(static_cast<uint32_t>(n.waitPlaces.list.size()));
+      n.waitPlaces.list.resize(n.waitPlaces.list.size() + ec.items.size());
+    }
     n.ofAssign.assign(k.assigns.size(), kNone32);
     n.ofGate.assign(k.gates.size(), kNone32);
     const bool some = anyElement();
@@ -157,15 +162,15 @@ struct NetlistMaker {
           special[o] = 1;
   }
 
-  const std::vector<uint32_t>& driversOf(const Element& e) const {
-    static const std::vector<uint32_t> none;
-    return e.id == kNone32 ? none : e.gate ? k.gates[e.id].outDrivers : k.assigns[e.id].drivers;
+  std::span<const uint32_t> driversOf(const Element& e) const {
+    if (e.id == kNone32) return {};
+    return e.gate ? k.gates[e.id].outDrivers : k.assigns[e.id].drivers;
   }
   void placeOutputs() {
     n.placeOf.assign(k.drivers.size(), kNone32);
     n.outputs.assign(n.elements.size(), {});
     for (uint32_t i = 0; i < n.elements.size(); ++i) {
-      const std::vector<uint32_t>& drivers = driversOf(n.elements[i]);
+      const std::span<const uint32_t> drivers = driversOf(n.elements[i]);
       if (drivers.size() == 1 && k.drivers[drivers[0]].obj != kNone32)
         n.placeOf[drivers[0]] = i;
       else
@@ -353,12 +358,16 @@ struct NetlistMaker {
       if (f.count == 1) f.only = n.calls.back();
       f.one = f.count == 1 && f.only.kind <= Call::Units && f.only.count == 1;
       f.waited = k.watchers[o].size() > f.dynamic;
-      f.planned = k.plan.on && (n.units || k.plan.queuedUnits) && wantedByPlan(o);
+      if (!k.plan.on) continue;
+      f.marks = !f.units && marksUnits(o);
+      f.sensed = k.plan.senses.begin(o) != k.plan.senses.end(o);
+      f.planned = (n.units || k.plan.queuedUnits) && wantedByPlan(o);
     }
   }
   // All that the static schedule has for a net or variable is turns for assignments: then they are among its calls.
   bool onlyTurns(uint32_t o) const {
     const Plan& p = k.plan;
+    if (!p.queuedUnits) return false;
     const bool isArray = k.objects[o].count != 1 || (o < p.cellBase.size() && p.cellBase[o] != kNone32);
     return p.on && n.exact && !isArray && p.senses.begin(o) == p.senses.end(o) &&
            !(o < p.unnamed.size() && p.unnamed[o]) && !(o < k.cycle.captured.size() && k.cycle.captured[o]) &&
@@ -366,12 +375,14 @@ struct NetlistMaker {
            std::all_of(p.objFan.begin(o), p.objFan.end(o),
                        [&](const Plan::Fan& f) { return f.unit < p.queuedUnits && !p.units[f.unit].proc; });
   }
-  bool wantedByPlan(uint32_t o) const {
+  bool marksUnits(uint32_t o) const {
     const Plan& p = k.plan;
-    if (n.fans[o].units) return false;
     return p.objFan.begin(o) != p.objFan.end(o) || (o < p.cellBase.size() && p.cellBase[o] != kNone32) ||
-           (o < p.unnamed.size() && p.unnamed[o]) || p.senses.begin(o) != p.senses.end(o) ||
-           (o < k.cycle.captured.size() && k.cycle.captured[o]);
+           (o < p.unnamed.size() && p.unnamed[o]);
+  }
+  bool wantedByPlan(uint32_t o) const {
+    const FanOut& f = n.fans[o];
+    return !f.units && (f.marks || f.sensed || (o < k.cycle.captured.size() && k.cycle.captured[o]));
   }
   void addCall(const FanOut& f, const Watch& w) {
     switch (w.kind) {
@@ -524,7 +535,7 @@ struct NetlistMaker {
 void Kernel::makeNetlist() {
   NetlistMaker(*this).make();
   netlist.pending.assign(netlist.elements.size(), {});
-  for (uint32_t i = 0; i < netlist.elements.size(); ++i) takePending(i);
+  for (uint32_t i = 0; i < netlist.units; ++i) takePending(i);
 }
 
 // What is on its way from an element, as its assignment or gate says it.
@@ -589,16 +600,12 @@ bool Kernel::arrived(const ContAssign& a) {
   return true;
 }
 
-// Where item `item` of an event control lies.
-const WaitPlace& Kernel::waitPlace(uint32_t eventControl, size_t item) {
-  std::vector<WaitPlace>& places = netlist.waitPlaces[eventControl];
-  const std::vector<EventItem>& items = eventControls[eventControl].items;
-  if (places.empty()) places.resize(items.size());
-  WaitPlace& p = places[item];
-  if (p.width != WaitPlace::kNotAsked) return p;
-  const uint32_t expr = items[item].expr;
-  p.width = netlist.exact && operandOf(*this, expr, p.bits) ? static_cast<uint8_t>(exprs[expr].width) : 0;
-  return p;
+void Kernel::findPlace(uint32_t expr, WaitPlace& p) {
+  const Expr& e = exprs[expr];
+  if (e.op == EOp::Read && objects[e.a].kind == ObjKind::Event && staticSlot_[rep(e.a)] != kNone32)
+    p.bits = {.cell = staticSlot_[rep(e.a)]}, p.width = netlist.exact ? 32 : 0;  // (how often it has been triggered)
+  else
+    p.width = netlist.exact && operandOf(*this, expr, p.bits) ? static_cast<uint8_t>(e.width) : 0;
 }
 
 // The tables that the netlist was made from are about to change (SDF annotation): they get what only it knows. It is

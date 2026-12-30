@@ -99,6 +99,7 @@ void Kernel::mark(uint32_t unit) {
 void Kernel::markReaders(uint32_t obj, const Change& c) {
   if (netlist.fans[obj].units) return;  // (they are among the calls: Kernel::wakeReaders)
   const uint64_t mask = c.mask && objects[obj].width <= 64 ? c.mask << c.lo : ~uint64_t(0);
+  if (!plan.queuedUnits && !(cycle.hide && planRun.unran)) return markSwept(obj, c, mask);
   const uint32_t turns = c.element ? plan.queuedUnits : 0;
   uint32_t first = 0, count = 0;  // units that follow each other, to be woken together
   auto wakeThem = [&] {
@@ -127,6 +128,31 @@ void Kernel::markReaders(uint32_t obj, const Change& c) {
     wakeThem();
   }
   if (c.element && !turns && sweepReads(obj)) requestSweep();
+}
+
+// ... when all of them are the sweep's. While the kernels have the logic (CycleRun::hide) none is marked: it is evaluated
+// when somebody looks (Kernel::touch).
+void Kernel::markSwept(uint32_t obj, const Change& c, uint64_t mask) {
+  PlanRun& r = planRun;
+  const uint64_t marks = cycle.hide ? 0 : ~uint64_t(0);
+  auto markAll = [&](const Plan::Fan* f, const Plan::Fan* end) {
+    uint64_t read = 0;
+    for (; f != end; ++f) {
+      const uint64_t unit = uint64_t((f->mask & mask) != 0) << f->unit % 64 & r.armed[f->unit / 64];
+      r.dirty[f->unit / 64] |= unit & marks;
+      read |= unit;
+    }
+    return read != 0;
+  };
+  bool read = markAll(plan.objFan.begin(obj), plan.objFan.end(obj));
+  if (obj < plan.cellBase.size() && plan.cellBase[obj] != kNone32) {
+    const uint32_t base = plan.cellBase[obj], first = c.elem == kNone32 ? base : base + c.elem;
+    read |=
+        markAll(plan.cellFan.begin(first), plan.cellFan.end(c.elem == kNone32 ? base + objects[obj].count - 1 : first));
+  }
+  r.sweepDirty |= read && marks;
+  if (read || (cycle.active && obj < plan.unnamed.size() && plan.unnamed[obj]) || (c.element && sweepReads(obj)))
+    requestSweep();
 }
 
 bool Kernel::sweepReads(uint32_t obj) {

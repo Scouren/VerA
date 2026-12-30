@@ -199,11 +199,12 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
   const EventControl& ec = eventControls[ecId];
   std::vector<std::shared_ptr<Frame>>* saved = curFrames;
   curFrames = &th.frames;
+  WaitPlace* const places = netlist.waitPlaces.list.data() + netlist.waitPlaces.start[ecId];
   for (size_t i = 0; i < ec.items.size(); ++i) {
     const uint32_t expr = ec.items[i].expr;
     Waiter& w = addWaiter(tid, expr, ec.items[i].edge);
     const uint32_t wid = th.waiters.back();
-    const WaitPlace place = w.edge == 4 || hot.lazy ? WaitPlace{{}, 0} : waitPlace(ecId, i);
+    const WaitPlace place = w.edge == 4 || hot.lazy ? WaitPlace{{}, 0} : placeOf(expr, places[i]);
     if (w.edge == 4) {
       // (whatever changes)
     } else if (place.width) {
@@ -321,27 +322,28 @@ void Kernel::notify(uint32_t obj, const Change& change, bool sweepToo) {
   cycle.fresh = 0;
   if (cycle.active && cycle.captured[obj]) [[unlikely]]
     capturedWrite(obj, change.elem);
-  const Plan::Sense *sense = nullptr, *senseEnd = nullptr;
-  bool edges[3] = {true, false, false};  // any change, rising, falling
-  if (plan.on) {
-    if (sweepToo) markReaders(obj, change);
-    sense = plan.senses.begin(obj), senseEnd = plan.senses.end(obj);
-    if (cycle.still) senseEnd = sense;
-    if (sense != senseEnd && objects[obj].kind != ObjKind::Real) {
-      Bit from = static_cast<Bit>(planRun.last[obj]), to = objVal(obj, 0).bit(0);
-      planRun.last[obj] = static_cast<uint8_t>(to);
-      if (from != to && !((from == Bit::X || from == Bit::Z) && (to == Bit::X || to == Bit::Z))) {  // Table 9-2
-        edges[1] = from == Bit::Zero || to == Bit::One;
-        edges[2] = from == Bit::One || to == Bit::Zero;
-      }
-    }
-  }
   const FanOut& fan = netlist.fans[obj];
+  if (sweepToo && fan.marks) markReaders(obj, change);
+  const uint8_t edges = fan.sensed && !cycle.still ? edgesNow(obj) : 0;
   if (fan.count) wakeReaders(obj, change);
-  if (sense == senseEnd && !fan.waited) return;
+  if (edges || fan.waited) tellWaiters(obj, edges);
+}
+
+// Which of Plan::Sense::edge a change of `obj` is, a bit each. (It is one: bit 0 is set.)
+uint8_t Kernel::edgesNow(uint32_t obj) {
+  if (objects[obj].kind == ObjKind::Real) return 1;
+  const Bit from = static_cast<Bit>(planRun.last[obj]), to = objVal(obj, 0).bit(0);
+  planRun.last[obj] = static_cast<uint8_t>(to);
+  return static_cast<uint8_t>(1 | isEdge(1, from, to) << 1 | isEdge(2, from, to) << 2);
+}
+
+// ... the processes of the schedule that wait for one of `edges` (0: none does), and the waiters.
+void Kernel::tellWaiters(uint32_t obj, uint8_t edges) {
+  const FanOut& fan = netlist.fans[obj];
+  const Plan::Sense *const sense = plan.senses.begin(obj), *const senseEnd = edges ? plan.senses.end(obj) : sense;
   auto fireBefore = [&](uint32_t serial) {  // the targets that began to wait before `serial`
     for (const Plan::Sense* s = sense; s != senseEnd; ++s)
-      if (edges[s->edge] && planRun.serial[s->target] < serial) fire(s->target);
+      if ((edges >> s->edge & 1) && planRun.serial[s->target] < serial) fire(s->target);
   };
   uint32_t fired = 0;
   auto waits = [&](const Watch& w) {

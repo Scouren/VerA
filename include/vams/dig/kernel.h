@@ -320,6 +320,7 @@ struct PathRt {                           // a module path (14.2): its delays by
                                   // of a vector `=>` path
   static constexpr uint64_t kNever = UINT64_MAX;
   std::vector<LogicVec> srcLast;
+  std::vector<WaitPlace> srcPlaces;  // of srcExprs (Kernel::placeOf), or empty
 };
 struct TimingCond {  // a `&&&` condition (15.6): the conditioning signal decides about x
   uint32_t full = kNone32, sig = kNone32;
@@ -335,6 +336,7 @@ struct TimingCheckRt {  // a system timing check (clause 15) and what the simula
   TimingCond stampCond, checkCond;  // $setuphold / $recrem condition arguments
   uint32_t notifier = kNone32;      // lval
   LogicVec lastRef, lastData;
+  WaitPlace refPlace, dataPlace;  // Kernel::placeOf
   bool seenRef = false, seenData = false;
   uint64_t timerAt = sim::TimingCheck::kNever, timerGen = 0;
   // Negative timing checks (15.5): the limits as written (ticks, signed), the signals
@@ -1063,6 +1065,7 @@ struct Kernel : elab::ExprEval {
   void requestSweep();
   void queueSweep();
   void markReaders(uint32_t obj, const Change& c);
+  void markSwept(uint32_t obj, const Change& c, uint64_t mask);
   bool isArmed(uint32_t unit) const { return planRun.armed[unit >> 6] >> (unit & 63) & 1; }
   bool sweepReads(uint32_t obj);
   void fire(uint32_t target);
@@ -1140,7 +1143,19 @@ struct Kernel : elab::ExprEval {
   void takePending(uint32_t element);
   bool giveForm(uint32_t element);
   bool arrived(const ContAssign& a);
-  const WaitPlace& waitPlace(uint32_t eventControl, size_t item);
+  void findPlace(uint32_t expr, WaitPlace& p);
+  // Where an expression lies that is asked for again and again, and has `p` to remember it.
+  const WaitPlace& placeOf(uint32_t expr, WaitPlace& p) {
+    if (p.width == WaitPlace::kNotAsked) [[unlikely]]
+      findPlace(expr, p);
+    return p;
+  }
+  // ... its value.
+  LogicVec evalPlaced(uint32_t expr, WaitPlace& p) {
+    if (!placeOf(expr, p).width || hot.lazy) return evalVec(expr);
+    const Planes v = valueAt(p.bits, p.width);
+    return LogicVec(p.width, v.a, v.b);
+  }
   Planes evalFlat(uint32_t first);                          // flat_expr.cpp
   Planes valueAt(const Operand& o, uint32_t width) const {  // bits of a cell
     const LogicVec& cell = vals[o.cell];
@@ -1226,6 +1241,8 @@ struct Kernel : elab::ExprEval {
   void assignLater(const Thread& th, const Instr& in);
   void registerCondWait(uint32_t tid, uint32_t cond);
   void notify(uint32_t obj, const Change& change, bool sweepToo = true);
+  uint8_t edgesNow(uint32_t obj);
+  void tellWaiters(uint32_t obj, uint8_t edges);
   void strengthChanged(uint32_t obj);
   void checkWaiter(uint32_t wid);
   void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);

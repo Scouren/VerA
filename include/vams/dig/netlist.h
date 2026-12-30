@@ -138,6 +138,8 @@ struct FanOut {
   bool one : 1 = false;      // `only` is all there is: a turn for one element, whatever bits have changed
   bool units : 1 = false;    // the static schedule's readers are among the calls, first
   bool planned : 1 = false;  // it wants to hear of it in other ways
+  bool marks : 1 = false;    // ... Kernel::markReaders has something to mark
+  bool sensed : 1 = false;   // ... a group or an exact process waits for it
   bool waited : 1 = false;   // something waits that is not in `calls`
   // Whether an assignment of the sweep reads it: asked for the first time that an element changes it.
   enum : uint8_t { kNotAsked, kNo, kYes } swept = kNotAsked;
@@ -195,7 +197,7 @@ struct Netlist {
   std::vector<Primitive> primitives;
   std::vector<Operand> inputs;  // of the primitives, one bit each
   std::vector<UdpAnswers> tables;
-  std::vector<std::vector<WaitPlace>> waitPlaces;  // per event control, per item
+  Rows<WaitPlace> waitPlaces;  // per event control: of its items (Kernel::placeOf)
 };
 
 // Bits of a net or variable that have changed: those of `mask` from `lo` on, in one element.

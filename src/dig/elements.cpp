@@ -16,11 +16,12 @@ uint64_t shiftedBy(uint64_t v, int32_t by) {
 // inline, in registers, and what is rare is a function of its own (VAMS_RARE), which keeps the registers free here.
 #define VAMS_OFTEN [[gnu::always_inline]]
 #define VAMS_RARE [[gnu::noinline]]
-struct ElementRun {
+// `Sweeps`: the sweep evaluates, and Kernel::changed says who is told, if anybody.
+template <bool Sweeps>
+struct ElementRunOf {
   using Events = EventQueue<Event>::List;
   Kernel& k;
-  Events* active;  // the events of now; none: the sweep evaluates, and Kernel::changed says who is told, if anybody
-  bool ofPlan = false;  // it is units of the static schedule that run
+  const bool ofPlan = false;  // it is units of the static schedule that run
   // Elements that follow each other and are to have a turn, for they read what has changed: they are collected, and get
   // it before anything else is scheduled (`flush`).
   struct Range {
@@ -31,11 +32,10 @@ struct ElementRun {
   Events* arrivals = nullptr;  // the events of `arrivalTime`
   uint64_t arrivalTime = 0;
 
-  explicit ElementRun(Kernel& kernel, uint32_t element = 0)
-      : k(kernel), active(&kernel.eventsAt(kernel.now)), ofPlan(element >= kernel.netlist.units) {}
-  ElementRun(Kernel& kernel, std::nullptr_t) : k(kernel), active(nullptr), ofPlan(true) {}
-  ElementRun(const ElementRun&) = delete;
-  VAMS_OFTEN ~ElementRun() { flush(); }
+  explicit ElementRunOf(Kernel& kernel, uint32_t element = 0)
+      : k(kernel), ofPlan(Sweeps || element >= kernel.netlist.units) {}
+  ElementRunOf(const ElementRunOf&) = delete;
+  VAMS_OFTEN ~ElementRunOf() { flush(); }
 
   VAMS_OFTEN void flush() {
     if (woken.count) flushWoken();
@@ -60,19 +60,21 @@ struct ElementRun {
     e = {.kind = kind, .a = first, .b = count};
     return e;
   }
+  Events& now() { return k.eventsAt(k.now); }
   // The elements of word `w` whose bits are set in `some` get their turn, from the lowest on.
   void appendTurns(uint32_t w, uint64_t some) {
     const uint32_t lowest = static_cast<uint32_t>(std::countr_zero(some));
     if (const uint64_t from = some >> lowest; !(from & (from + 1))) {  // neighbours
-      append(*active, Event::Evaluate, w * 64 + lowest, static_cast<uint32_t>(std::popcount(some)));
+      append(now(), Event::Evaluate, w * 64 + lowest, static_cast<uint32_t>(std::bit_width(from)));
       return;
     }
-    if (Event* last = active->last();
+    Events& active = now();
+    if (Event* last = active.last();
         last && last->kind == Event::EvaluateSome && last->a == w * 64 && last->x < (some & (0 - some))) {
       last->x |= some;  // all of them come behind those that the last event is for
       return;
     }
-    active->push() = {.kind = Event::EvaluateSome, .a = w * 64, .x = some};
+    active.push() = {.kind = Event::EvaluateSome, .a = w * 64, .x = some};
   }
 
   // ---- waking ----
@@ -91,7 +93,7 @@ struct ElementRun {
     n.stale.words[element / 64] |= bit;
     if (turns & bit) return;
     turns |= bit;
-    append(*active, Event::Evaluate, element, 1);
+    append(now(), Event::Evaluate, element, 1);
   }
   // Elements [first, first + count) get a turn each, unless they have one: all of them behind what waits now.
   enum Whom : uint8_t {
@@ -427,8 +429,9 @@ struct ElementRun {
     written(out, diff.a | diff.b);
   }
   VAMS_OFTEN void written(const Output& out, uint64_t diff) {
+    if constexpr (Sweeps) return k.changed(out.net, Change{out.elem, out.lo, diff, false});
     const FanOut& f = k.netlist.fans[out.net];
-    if (f.planned || f.waited || !active) return tellAll(out, diff);
+    if (f.planned || f.waited) return tellAll(out, diff);
     k.cycle.fresh = 0;
     if (f.count) wakeReaders(out.net, f, Change{out.elem, out.lo, diff, !ofPlan});
   }
@@ -437,6 +440,7 @@ struct ElementRun {
     k.changed(out.net, Change{out.elem, out.lo, diff, !ofPlan});
   }
 };
+using ElementRun = ElementRunOf<false>;
 #undef VAMS_OFTEN
 #undef VAMS_RARE
 
@@ -466,7 +470,7 @@ uint32_t Kernel::nodeOf(uint32_t element) const {
 }
 // ... of an assignment of the sweep; with a delay only when the design is not settled in one step (settled.cpp).
 void Kernel::evalSwept(uint32_t number) {
-  ElementRun run(*this, nullptr);
+  ElementRunOf<true> run(*this);
   const Element& e = netlist.elements[number];
   if (e.delayed && !settled_)
     run.evaluate(number);

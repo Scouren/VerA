@@ -169,11 +169,8 @@ static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real, ui
                        sim::Region::Nba);
     return;
   }
-  std::vector<Kernel::ResolvedLval> resolved;
-  rt.resolveLval(lval, resolved);
   std::vector<Thread::NbaPart> parts;
-  for (const Kernel::ResolvedLval& r : resolved)
-    parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
+  rt.resolveLval(lval, parts);
   rt.scheduleNba(parts, bits, real, rt.now + ticks);
 }
 void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn,

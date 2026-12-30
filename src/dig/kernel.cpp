@@ -438,7 +438,7 @@ void Kernel::disableScope(uint32_t scope, uint32_t byThread) {
 }
 
 // ---- executing statements ------------------------------------------------------------------------------
-void Kernel::scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time) {
+void Kernel::scheduleNba(std::span<const Thread::NbaPart> parts, const LogicVec& value, double real, uint64_t time) {
   // The rightmost target takes the least significant bits.
   int64_t pos = 0;
   for (size_t i = parts.size(); i-- > 0;) {
@@ -455,16 +455,18 @@ void Kernel::scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicV
 
 // lval <= [timing] expr, evaluated now (9.2.2); the thread goes on.
 void Kernel::assignLater(const Thread& th, const Instr& in) {
-  const Value v = value(in.b);
-  std::vector<ResolvedLval> resolved;
-  resolveLval(in.a, resolved);
-  std::vector<Thread::NbaPart> parts;
-  for (const ResolvedLval& r : resolved)
-    parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
-  LogicVec bits = v.isReal ? lv::fromReal(v.r, lvals[in.a].width) : v.v;
+  Value v = value(in.b);
+  std::vector<ResolvedLval> several;
+  ResolvedLval one{};
+  std::span<const ResolvedLval> parts(&one, 1);
+  if (lvals[in.a].op == LOp::Concat)
+    resolveLval(in.a, several), parts = several;
+  else
+    one = resolveLeaf(in.a);
   const double real = v.isReal                                               ? v.r
                       : std::ranges::any_of(parts, &Thread::NbaPart::isReal) ? lv::toReal(v.v, exprs[in.b].isSigned())
                                                                              : 0.0;
+  LogicVec bits = v.isReal ? lv::fromReal(v.r, lvals[in.a].width) : std::move(v.v);
   if (in.c == kNone32) return scheduleNba(parts, bits, real, now);
   const uint32_t kind = extra[in.c + 1], timing = extra[in.c + 2], count = extra[in.c + 3];
   if (kind == 1) return scheduleNba(parts, bits, real, now + delayOf(timing, in.scope));
@@ -476,7 +478,7 @@ void Kernel::assignLater(const Thread& th, const Instr& in) {
   Thread& h = threads[helper];
   h.detached = true;
   h.frames = th.frames;
-  h.nbaParts = std::move(parts);
+  h.nbaParts.assign(parts.begin(), parts.end());
   h.nbaValue = std::move(bits);
   h.nbaReal = real;
   h.nbaEvent = timing;

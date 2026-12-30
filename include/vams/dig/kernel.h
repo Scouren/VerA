@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -1197,12 +1198,7 @@ struct Kernel : elab::ExprEval {
   Frame* notifyFrame = nullptr;  // while an automatic variable's change is notified: its activation
   uint32_t notifyRoutine = 0;
   Value callFunction(uint32_t routine, uint32_t argList, uint32_t node);
-  struct ResolvedLval {
-    uint32_t obj, elem;
-    int64_t lo;
-    uint32_t width;
-    bool valid, isReal;
-  };
+  using ResolvedLval = Thread::NbaPart;
   void resolveLval(uint32_t lval, std::vector<ResolvedLval>& out);
   ResolvedLval resolveLeaf(uint32_t lval);
   Value evalSysCall(const Expr& e);
@@ -1248,7 +1244,7 @@ struct Kernel : elab::ExprEval {
   void tellWaiters(uint32_t obj, uint8_t edges);
   void strengthChanged(uint32_t obj);
   void checkWaiter(uint32_t wid);
-  void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);
+  void scheduleNba(std::span<const Thread::NbaPart> parts, const LogicVec& value, double real, uint64_t time);
   void execute(const Event& ev);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
@@ -1297,10 +1293,11 @@ struct Kernel : elab::ExprEval {
   void runTimeError(uint32_t node, const std::string& what);
   LogicVec eventIndex(uint32_t expr);  // the element indices of @(arr[i]) of a named event array
   void runTimeWarning(uint32_t node, const std::string& what);
-  bool compiledValue(uint32_t expr, Planes& v);  // by the program's function for the expression, if it has one
-  bool fastValue(uint32_t expr, Planes& v);      // ... or by its flat operations
-  LogicVec evalNarrow(uint32_t expr);            // ... or by the tree
-  Planes lowPlanes(uint32_t expr);               // the lowest 64 bits
+  // (Both are inline in kernel.cpp, which alone asks for them.)
+  [[gnu::always_inline]] inline bool compiledValue(uint32_t expr, Planes& v);  // by the program's function, if any
+  [[gnu::always_inline]] inline bool fastValue(uint32_t expr, Planes& v);      // ... or by its flat operations
+  LogicVec evalNarrow(uint32_t expr);                                          // ... or by the tree
+  Planes lowPlanes(uint32_t expr);                                             // the lowest 64 bits
   Value value(uint32_t expr);
   bool condition(uint32_t expr);
   std::unordered_map<uint64_t, std::vector<uint8_t>>

@@ -117,7 +117,7 @@ Value Kernel::countDrivers(const Expr& e) {
         const Driver& d = drivers[di];
         int64_t at = bit - d.lo;
         if (d.elem != 0 || at < 0 || at >= int64_t(d.width)) continue;
-        switch (d.value.bit(static_cast<uint32_t>(at))) {
+        switch (driven(di).bit(static_cast<uint32_t>(at))) {
           case Bit::Zero: ++counts[2]; break;
           case Bit::One: ++counts[3]; break;
           case Bit::X: ++counts[4]; break;

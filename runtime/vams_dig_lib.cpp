@@ -64,11 +64,8 @@ void vd_lib_set(void* p, uint32_t port, const uint64_t* a, const uint64_t* b, ui
     std::memcpy(&r, a, sizeof r);
     if (at <= rt.now)
       rt.writeReal(obj, 0, r);
-    else {
-      Event ev;
-      ev.kind = Event::NbaReal, ev.a = obj, ev.real = r;
-      rt.schedule(at, std::move(ev), 0);
-    }
+    else
+      rt.schedule(at, Event::writeReal(obj, 0, r));
     return;
   }
   LogicVec v = fromPlanes(o.width, a, b);
@@ -76,9 +73,7 @@ void vd_lib_set(void* p, uint32_t port, const uint64_t* a, const uint64_t* b, ui
     rt.writeBits(obj, 0, 0, v, true);
     return;
   }
-  Event ev;
-  ev.kind = Event::Nba, ev.a = obj, ev.lo = 0, ev.width = o.width, ev.value = std::move(v);
-  rt.schedule(at, std::move(ev), 0);
+  rt.scheduleWrite(at, obj, 0, 0, v, sim::Region::Active);
 }
 void vd_lib_get(void* p, uint32_t port, uint64_t* a, uint64_t* b) {
   auto* in = static_cast<Instance*>(p);

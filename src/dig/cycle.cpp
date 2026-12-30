@@ -385,7 +385,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell)
       if (cell.a()[0] == (v >> b & 1) && !cell.b()[0]) continue;
       cell.a()[0] = v >> b & 1;
       cell.b()[0] = 0;
-      if (tell) markReaders(f.objs[size_t(lane) * f.depth + b], 0, 1);
+      if (tell) markReaders(f.objs[size_t(lane) * f.depth + b], {0, 0, 1});
     }
     return;
   }
@@ -396,7 +396,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell)
     if (!std::memcmp(cell.a(), a, f.bytes) && !std::memcmp(cell.b(), b, f.bytes)) continue;
     std::memcpy(cell.a(), a, f.bytes);
     std::memcpy(cell.b(), b, f.bytes);
-    if (tell) markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], ~uint64_t(0));
+    if (tell) markReaders(f.objs[lane], {f.slots[lane] + r - staticSlot_[f.objs[lane]]});
   }
   for (uint32_t r = 0; !wide(f) && r < f.depth; ++r) {
     uint64_t a = readElem(tile, f, c.tileLanes, r, lane % c.tileLanes),
@@ -406,7 +406,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell)
     if (!diff) continue;
     cell.a()[0] = a;
     cell.b()[0] = b;
-    if (tell) markReaders(f.objs[lane], f.slots[lane] + r - staticSlot_[f.objs[lane]], diff);
+    if (tell) markReaders(f.objs[lane], {f.slots[lane] + r - staticSlot_[f.objs[lane]], 0, diff});
   }
 }
 
@@ -487,7 +487,7 @@ void Kernel::unhide() {
   if (settled_) unsettle();
   for (CycleRun::Before& b : before) {  // ... and what was written since is still to come
     std::swap(vals[b.slot], b.value);
-    markReaders(b.obj, b.elem, ~uint64_t(0));
+    markReaders(b.obj, {b.elem});
   }
 }
 
@@ -609,7 +609,7 @@ void Kernel::runPendingInCells(uint32_t i) {
        ++o)  // a clock that a change still to be told of moved: the sweeps here were silent
     if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 &&
         planRun.last[o] != static_cast<uint8_t>(vals[staticSlot_[o]].bit(0)))
-      notify(o, 0, 0);
+      notify(o, {}, false);
 }
 
 // Whether a memory still has a word with x or z bits: the kernel then looks at two planes.

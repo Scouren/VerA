@@ -229,9 +229,7 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
 
 void Kernel::queueCycle() {
   if (!std::exchange(cycle.due, false)) return;
-  Event ev;
-  ev.kind = Event::Cycle;
-  schedule(now, std::move(ev), 2);
+  schedule(now, {.kind = Event::Cycle}, sim::Region::Nba);
 }
 
 uint32_t Kernel::groupBit(uint32_t i, uint32_t group) {
@@ -307,9 +305,7 @@ bool Kernel::cycleWaits() {
     return false;
   }
   c.waits = ++c.waitSerial ? c.waitSerial : ++c.waitSerial;
-  Event ev;
-  ev.kind = Event::Cycle, ev.b = c.waits;
-  schedule(now + most, std::move(ev), 2);
+  schedule(now + most, {.kind = Event::Cycle, .b = c.waits}, sim::Region::Nba);
   return true;
 }
 

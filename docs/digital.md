@@ -35,6 +35,25 @@ know of the source goes through virtual functions (`report`, `nodeText`), which 
 The run gets a stack of 512 MB, because functions and tasks recurse on it. `VAMSC_DIG_STATS=1` prints how a run or a
 compilation went; 3 says why something is done by events.
 
+### The event queue
+
+What the static schedule does not take, and everything with `VAMSC_DIG_PLAN=0`, is run by events of 32 plain bytes (`dig/event.h`). `dig/event_queue.h` keeps a slot per time: a wheel of
+4,096 ticks for what comes soon, a heap for the rest. A value of more than 64 bits waits in `Kernel::wideValues`.
+
+Before the run `src/dig/netlist.cpp` makes a table of *elements*, the assignments and gates (`dig/netlist.h` describes it), and `src/dig/elements.cpp` runs it:
+
+* **What is evaluated.** Expressions of at most 64 bits are flat lists of operations (`dig/flat_expr.h`), where a select at a constant place, of however wide a vector, is one load; most gates and port connections are
+  not even a list. The statements that `--run` interprets use the same lists. What has no operation is evaluated from the tree.
+* **Where it goes.** A driver whose bits nobody else drives writes them into the net. Strong drivers that overlap are resolved over their own bits. Nets with strengths, pulls, wired logic, net delays, switches or a
+  force go through `Kernel::resolveNet`, bit by bit where only bits have changed.
+* **Who is told.** Elements that read one object have consecutive numbers, so one event wakes a range of them, and one event brings the values of a range. Of these only those that read a changed bit are evaluated. The others
+  keep the turn that they are given, because if their own bits change before it comes, it is their place in the queue.
+
+The last point is a promise: the order of events within a time step is the one that an event per evaluation would give, also where 11.4.2 leaves it open. `tools/digital_fuzz.py --kind events` writes designs that print it. With a VPI application,
+and with driver access of Verilog-AMS, every element is evaluated the general way, as `Element::General` is.
+
+An overtaken value (inertial delay, 6.1.3) stays in the queue and does nothing when its time comes: taking it out could take out a time step that `$monitor`, a dump or the VPI would have seen.
+
 ### The static schedule
 
 Before a run `Kernel::buildPlan` sorts the processes (`VAMSC_DIG_PLAN=0` switches it off):

@@ -190,8 +190,8 @@ void fields(A&, PathBit& b, Fn&& f) {
 }
 template <class A, class Fn>
 void fields(A&, ContAssign& c, Fn&& f) {
-  F(c.lval, c.expr, c.scope, c.node, c.drivers, c.delay[0], c.delay[1], c.delay[2], c.delays, c.str0, c.str1, c.pending,
-    c.isReal, c.generation);
+  F(c.lval, c.expr, c.scope, c.node, c.drivers, c.delay[0], c.delay[1], c.delay[2], c.delays, c.str0, c.str1, c.isReal,
+    c.generation);
   F(c.last, c.hasLast, c.isPort, c.collapsed, c.srcObj, c.pathOut, c.pathInside, c.sdfDelay, c.loads);
   F(c.pathBits, c.driven);
 }
@@ -199,8 +199,7 @@ template <class A, class Fn>
 void fields(A&, Gate& g, Fn&& f) {
   F(g.kind, g.scope, g.node, g.outputs, g.outDrivers, g.inputs, g.delay[0], g.delay[1], g.delay[2], g.delays, g.str0,
     g.str1);
-  F(g.udp, g.pending, g.generation, g.state, g.udpState, g.outStrength, g.lastStrength, g.lastInputs, g.hasLast,
-    g.name);
+  F(g.udp, g.generation, g.state, g.udpState, g.outStrength, g.lastStrength, g.lastInputs, g.hasLast, g.name);
 }
 template <class A, class Fn>
 void fields(A&, Terminal& t, Fn&& f) {
@@ -426,9 +425,9 @@ void image(A& a, Kernel& k, ProgramInfo& info) {
   auto f = [&](auto&... xs) {
     (io(a, xs), ...);
   };
-  uint32_t magic = 0x56444935;  // "VDI5"
+  uint32_t magic = 0x56444936;  // "VDI6"
   f(magic);
-  if (magic != 0x56444935) {
+  if (magic != 0x56444936) {
     if constexpr (A::reading) a.ok = false;
     return;
   }

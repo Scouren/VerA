@@ -577,12 +577,11 @@ void Kernel::keepForLogic(uint32_t obj, uint32_t elem) {
 void Kernel::flushDirect() {
   std::vector<uint32_t> woken;
   woken.swap(direct_);
-  for (uint32_t g : woken) {
-    Event ev;
-    ev.kind = g == kNone32 ? Event::Sweep : Event::RunGroup;
-    ev.a = g == kNone32 ? 0 : g;
-    sched.schedule(now, std::move(ev), sim::Region::Active);
-  }
+  for (uint32_t g : woken)
+    if (g == kNone32)
+      sched.schedule(now, {.kind = Event::Sweep});
+    else
+      sched.schedule(now, {.kind = Event::RunGroup, .a = g});
 }
 
 // The thread has stopped, and nothing but what it woke is waiting.

@@ -161,19 +161,12 @@ static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real, ui
   const LVal& l = rt.lvals[lval];
   if (l.op == LOp::Whole && l.index == kNone32 &&
       l.obj != kNone32) {  // a whole variable: one update, nothing to resolve
-    Event ev;
-    ev.a = rt.rep(l.obj);
-    ev.b = 0;
-    ev.lo = 0;
-    ev.width = l.width;
-    if (l.isReal) {
-      ev.kind = Event::NbaReal;
-      ev.real = real;
-    } else {
-      ev.kind = Event::Nba;
-      ev.value = bits.width() == l.width ? bits : lv::select(bits, 0, l.width);
-    }
-    rt.schedule(rt.now + ticks, std::move(ev), 2);
+    const uint32_t obj = rt.rep(l.obj);
+    if (l.isReal)
+      rt.schedule(rt.now + ticks, Event::writeReal(obj, 0, real), sim::Region::Nba);
+    else
+      rt.scheduleWrite(rt.now + ticks, obj, 0, 0, bits.width() == l.width ? bits : lv::select(bits, 0, l.width),
+                       sim::Region::Nba);
     return;
   }
   std::vector<Kernel::ResolvedLval> resolved;

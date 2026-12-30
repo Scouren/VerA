@@ -211,13 +211,8 @@ bool Kernel::displayTask(const Instr& in) {
     case DisplayKind::Display:
     case DisplayKind::Write: fio.write(fd, displayText(c, k)); break;
     case DisplayKind::Strobe: {
-      Event ev;
-      ev.kind = Event::Strobe;
-      ev.a = in.a;
-      ev.b = in.b;
-      ev.lo = in.scope;
-      ev.width = in.node;
-      schedule(now, std::move(ev), 3);
+      schedule(now, {.kind = Event::Strobe, .a = in.a, .b = in.b, .lo = static_cast<int32_t>(in.scope), .x = in.node},
+               sim::Region::Postponed);
       break;
     }
     case DisplayKind::Monitor: startMonitor(c, k.file, fd); break;
@@ -237,7 +232,7 @@ bool Kernel::displayTask(const Instr& in) {
 }
 
 void Kernel::strobe(const Event& ev) {
-  const DisplayCall c{ev.a, ev.b, static_cast<uint32_t>(ev.lo), ev.width};
+  const DisplayCall c{ev.a, ev.b, static_cast<uint32_t>(ev.lo), static_cast<uint32_t>(ev.x)};
   DisplayKind k{};
   if (!displayKind(static_cast<Sys>(c.task), k) || (k.file && extra[c.args] == 0)) return;
   const uint32_t fd = k.file ? fdArg(extra[c.args + 1]) : 1;

@@ -129,6 +129,8 @@ void Kernel::unsettle() {
     curScope = a.scope;
     a.last = lv::resize(evalNarrow(a.expr), lvals[a.lval].width, false);
     a.driven = a.last, a.hasLast = true;
+    ++a.generation;
+    if (netlist.ofAssign[id] != kNone32) takePending(netlist.ofAssign[id]);
     a.pathBits.assign(a.last.width(), PathBit{});
   }
   for (PathRt& p : paths) {

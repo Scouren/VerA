@@ -1332,8 +1332,9 @@ struct Kernel : elab::ExprEval {
   // pass over.
   bool dumping() const { return dump.requested && (!dump.started || !dump.off || plan.shows); }
   // ... or the thread that is all there is can see to it itself (skipAhead, quietWait, vd_dump).
-  // Not of a design with delays: its kernels have the values before they arrive (settled.cpp).
-  bool dumpsInPassing() const { return !dumping() || (dump.started && !plan.shows && !plan.delays.on); }
+  // Not of a design with delays, or that writes with `<= #d`: its kernels have the values before their time (settled.cpp,
+  // cycleWaits).
+  bool dumpsInPassing() const { return !dumping() || (dump.started && !plan.shows && !plan.delays.on && !cycle.delay); }
   VcdWriter vcd;
   // $dumpports (18.3): one extended VCD file per call.
   struct DumpPorts {

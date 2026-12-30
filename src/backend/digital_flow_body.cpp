@@ -491,7 +491,7 @@ void FlowBody::run(const Code& code, LLVMValueRef enable) {
           LLVMTypeRef params[] = {x.i32}, type = LLVMFunctionType(x.voidTy, params, 1, 0);
           LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_stuck"), args[] = {x.ci32(in.node)};
           LLVMBuildCall2(B(), type, f ? f : LLVMAddFunction(x.mod, "vd_stuck", type), args, 1, "");
-          LLVMBuildUnreachable(B());
+          LLVMBuildBr(B(), arrive(pc + 1));  // (in a library: out of the loop, the run is over)
         } else {
           LLVMBuildBr(B(), arrive(in.a));
         }

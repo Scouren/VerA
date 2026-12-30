@@ -50,3 +50,7 @@ A program made without these options contains none of this and refuses `--vpi`; 
 Tests: `tests/vpi` (`check: vpi`; `check.h` is the self-check of the applications), each as a run and as a program;
 `unittests/test_vpi_program.cpp`. The conformance suite's own applications: `run.py --vpi-apps`, which compiles and runs them without a
 network (`docs/conformance/README.md`).
+
+`python3 tools/vpi_walk.py --vamsc build/vamsc [--filter F] [--every N]` loads an application into the sources of `tests/run` and
+`tests/mixed` that asks every object for every property, relation, value and delay, and expects answers or errors, never a crash. It
+takes hours on a sanitizer build (`--every 3`).

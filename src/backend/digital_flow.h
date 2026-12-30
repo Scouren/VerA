@@ -349,7 +349,7 @@ struct Flow : FlowBody {
     LLVMTypeRef type = LLVMFunctionType(x.voidTy, &x.i32, 1, 0);
     LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_stuck"), args[] = {x.ci32(node)};
     LLVMBuildCall2(B(), type, f ? f : LLVMAddFunction(x.mod, "vd_stuck", type), args, 1, "");
-    LLVMBuildUnreachable(B());
+    LLVMBuildBr(B(), over);
     to(over);
   }
   void lookForUnknown();  // is anything left that the fast version could not hold?

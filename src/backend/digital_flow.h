@@ -96,6 +96,7 @@ struct Flow : FlowBody {
   struct Load {
     double cost = 0, missed = 0;  // of a run
     double share = 1;             // of the cycles in which it has to run
+    std::vector<uint32_t> units;  // of the logic below it
   };
   // What a part reads, over the logic below it.
   struct Below {
@@ -105,8 +106,9 @@ struct Flow : FlowBody {
               // part reads in (nearly) every run
   };
   Below below(const std::vector<std::set<uint32_t>>& objs);
-  // `ps` together: a unit that several of them read is evaluated once, so each bears a part of its cost.
-  std::vector<Load> loadsOf(const std::vector<const Part*>& ps);
+  // `ps` together, each with the logic that it alone reads. What several read is evaluated when it changes, whoever of
+  // them runs: `common`, if not null, gets its cost.
+  std::vector<Load> loadsOf(const std::vector<const Part*>& ps, double* common = nullptr);
 
   // ---- clocks of the design's own ----
   uint32_t bitOf(uint32_t group) const { return k.plan.bitOf(group); }  // in `fired`
@@ -158,11 +160,12 @@ struct Flow : FlowBody {
   // ---- parts ----
   // A part of its own is worth its price if it rests in enough of the cycles: what is marked and asked when it runs
   // costs about as much as kPart instructions, a branch taken the wrong way kMissed. The others are one; and all are,
-  // if what they save does not pay for the turns of a component in parts (kSplit).
+  // if what they save does not pay for the turns of a component in parts (kSplit) and for the logic between them (kWire
+  // a unit).
   static constexpr size_t kMostCode = 100000;  // instructions of one part: LLVM's time grows faster than that
   static constexpr uint32_t kMostJoined =
       12000;  // the text of the busy processes that are one part: some 50,000 instructions
-  static constexpr double kPart = 50, kMissed = 80, kChosen = 1.5, kSplit = 200, kMemory = 160;
+  static constexpr double kPart = 50, kWire = 6, kMissed = 80, kChosen = 1.5, kSplit = 200, kMemory = 160;
   void joinBusy(std::vector<Part>& ps, bool must);
   // What a cycle costs: this program, and the same with every statement carried out and the values chosen afterwards
   // (the lanes' code with one lane: no branch to miss, but all of the text each time).

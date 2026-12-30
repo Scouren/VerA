@@ -1,7 +1,6 @@
 # Handoff: what is left, and how to build and test step by step
 
-State of December 30, 2026. The zip is a git clone with its history. Branches: `main` (all checks passed) and `event-queue`
-(work in progress: not verified, do not merge it as it is). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
+State of December 30, 2026. The zip is a git clone with its history. Branches: `main` (all checks passed) and `ideal` (section 3 A). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
 the top of the checkout to use it).
 
 ## 1. First build on a new machine
@@ -54,16 +53,19 @@ Two references judge a program: `build/vamsc --run`, and the event queue alone (
 Each item says where it starts and when it is done.
 
 ### A. In progress
-1. **Event queue, next step: build and verify branch `event-queue`** (39ab4bb8, WIP). It has only been compiled in part and compared on some random designs; its commit message and section 7 of
-   `handoff/event-queue.md` say what is checked, what is not, and what to suspect. Checks: section 2, then `tools/digital_kinds.sh` against a copy of `main`'s build. It puts logic that waits for
-   delays on the queue's own path (`toggles`: 1,212 thousand instructions a step -> 290; a wire and a cell per gate: 940 a toggle -> about half), but makes `gates_unit` 20 % worse: the
-   cause is written down as step 2 there.
-2. **Event queue: 200 instructions a toggle**, and win back `cycles fifo:16` (+5.5 %) and `start obs-cells:24` (+4.4 %), which the new queue cost. Steps 3 to 7 of the same section.
-   Done when no design of `tests/bench/events` is slower than with `VAMSC_DIG_PLAN=0`.
-3. **Designs lost to Verilator** (`handoff/lost.md`; branch `lost` is merged). 42 of 123 designs were raced on December 30, all known losses among them: 9 lost. Ratios, above 1 we win: xr:128 0.47,
+Branch `ideal` has everything of December 30: the event queue (steps 1 and 2 of `handoff/event-queue.md`), faster builds and checks, the flake and packages, and a pass over
+the whole compiler for shorter paths. `main` has none of it yet. The compiler's stages take 15.9 % fewer instructions than main's (hierarchy -25.5 %), all else is unchanged.
+1. **The gate fails on one count**, `cycles obs-fir:8`: 569,090 -> 594,658, over the limit by 0.5 %. No program is slower a cycle: the count is a run of 2010 cycles less one of 10, and
+   the short run became cheaper. Record it (`tools/digital_speed.py --build build --write-baseline`) or count between two long runs.
+2. **A core library for a circuit simulator** (`--emit=core`, in place of VerA): LLVM IR as text, without a target, that Zig 0.17.1 compiles. The contract is the simulator's
+   `docs/MODEL_COMPILER.md`. First: `$simparam` as a parameter's default, and code behind an `if` that is evaluated with the defaults (`ln(0)` in mos1, `a[n - 1]` in vsource) is refused.
+3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
+4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of vamsc (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
+   again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind;
+   the small-signal kernel clears a dense matrix at every call (`reroll_point.cpp`).
+5. **Designs lost to Verilator** (`handoff/lost.md`). 42 of 123 designs were raced on December 30, all known losses among them: 9 lost. Ratios, above 1 we win: xr:128 0.47,
    math_clog2 0.52, clkdiv 0.65, vcd-idle 0.70, vcd-rv32 0.87, noc:4 0.89, vcd-fir 0.90, eccmem 0.90, wallace 0.98. Next: the whole race on a quiet machine (`tools/digital_race.py`; delete its
    `--dir` first, for Verilator's programs are built for the machine), then what the note says is left.
-4. **`cycles obs-idle:8` +9 %** (31 instructions a cycle) since the last merge of `lost`: find out why.
 
 ### B. Not started
 5. **Build and check on 64-bit ARM** (section 1), if that is where it is to run.

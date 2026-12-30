@@ -178,13 +178,14 @@ static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real, ui
 }
 void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn,
                  uint64_t ticks) {  // `lval <= #ticks value`
-  LogicVec v(width);
-  v.a()[0] = a;
-  v.b()[0] = b;
   Kernel& k = *h->kernel;
   const LVal& l = k.lvals[lval];
+  LogicVec v(width);
+  v.inlineA() = a, v.inlineB() = b;
   bool real =
       l.isReal || l.op == LOp::Concat || (l.obj != kNone32 && k.objects[k.rep(l.obj)].kind == elab::ObjKind::Real);
+  if (!real && l.op == LOp::Whole && l.index == kNone32 && l.obj != kNone32 && width == l.width)
+    return k.scheduleWrite(k.now + ticks, k.rep(l.obj), 0, 0, v, sim::Region::Nba);
   nba(k, lval, v, real ? lv::toReal(v, sgn != 0) : 0.0, ticks);  // the real value only for a real target
 }
 void vd_nba_real(vd_hot* h, uint32_t lval, double r) {

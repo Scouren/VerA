@@ -94,43 +94,7 @@ void Kernel::mark(uint32_t unit) {
   requestSweep();
 }
 
-// Marks what reads a change. An element (dig/netlist.h) gives everything that reads its net a turn, whatever bits have
-// changed: a unit with events of its own gets its event, and the sweep comes, though none of its units need be dirty.
-void Kernel::markReaders(uint32_t obj, const Change& c) {
-  if (netlist.fans[obj].units) return;  // (they are among the calls: Kernel::wakeReaders)
-  const uint64_t mask = c.mask && objects[obj].width <= 64 ? c.mask << c.lo : ~uint64_t(0);
-  if (!plan.queuedUnits && !(cycle.hide && planRun.unran)) return markSwept(obj, c, mask);
-  const uint32_t turns = c.element ? plan.queuedUnits : 0;
-  uint32_t first = 0, count = 0;  // units that follow each other, to be woken together
-  auto wakeThem = [&] {
-    if (count) wakeElements(netlist.units + first, std::exchange(count, 0), true);
-  };
-  auto tell = [&](const Plan::Fan& f, bool changed) {
-    const bool reads = changed && f.mask & mask;
-    if (!isArmed(f.unit) || !(reads || turns)) return;
-    if (f.unit >= plan.queuedUnits) {
-      wakeThem();
-      return reads ? mark(f.unit) : requestSweep();
-    }
-    if (f.unit != first + count) wakeThem();
-    if (!count) first = f.unit;
-    ++count;
-  };
-  for (const Plan::Fan *f = plan.objFan.begin(obj), *e = plan.objFan.end(obj); f != e; ++f) tell(*f, true);
-  wakeThem();
-  if (cycle.active && obj < plan.unnamed.size() && plan.unnamed[obj]) requestSweep();
-  if (obj < plan.cellBase.size() && plan.cellBase[obj] != kNone32) {
-    const uint32_t base = plan.cellBase[obj], one = base + c.elem;
-    const bool all = c.elem == kNone32 || turns;
-    for (uint32_t i = all ? base : one, last = all ? base + objects[obj].count - 1 : one; i <= last; ++i)
-      for (const Plan::Fan *f = plan.cellFan.begin(i), *e = plan.cellFan.end(i); f != e; ++f)
-        tell(*f, c.elem == kNone32 || i == one);
-    wakeThem();
-  }
-  if (c.element && !turns && sweepReads(obj)) requestSweep();
-}
-
-// ... when all of them are the sweep's. While the kernels have the logic (CycleRun::hide) none is marked: it is evaluated
+// Kernel::markReaders when all of them are the sweep's. While the kernels have the logic (CycleRun::hide) none is marked: it is evaluated
 // when somebody looks (Kernel::touch).
 void Kernel::markSwept(uint32_t obj, const Change& c, uint64_t mask) {
   PlanRun& r = planRun;

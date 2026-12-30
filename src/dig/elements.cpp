@@ -452,6 +452,38 @@ void Kernel::wakeElements(uint32_t first, uint32_t count, bool stale) {
 void Kernel::wakeReaders(uint32_t obj, const Change& c) {
   if (netlist.fans[obj].count) ElementRun(*this).wakeReaders(obj, netlist.fans[obj], c);
 }
+// Marks what of the static schedule reads a change. An element (dig/netlist.h) gives everything that reads its net a
+// turn, whatever bits have changed: a unit with events of its own gets its event, and the sweep comes, though none of its
+// units need be dirty.
+void Kernel::markReaders(uint32_t obj, const Change& c) {
+  if (netlist.fans[obj].units) return;  // (they are among the calls: Kernel::wakeReaders)
+  const uint64_t mask = c.mask && objects[obj].width <= 64 ? c.mask << c.lo : ~uint64_t(0);
+  if (!plan.queuedUnits && !(cycle.hide && planRun.unran)) return markSwept(obj, c, mask);
+  const uint32_t turns = c.element ? plan.queuedUnits : 0;
+  ElementRun run(*this);
+  auto tell = [&](const Plan::Fan* f, const Plan::Fan* end, bool changed) {
+    for (; f != end; ++f) {
+      const bool reads = changed && f->mask & mask;
+      if (!(reads || turns) || !isArmed(f->unit)) continue;
+      if (f->unit < plan.queuedUnits) {
+        run.wake(netlist.units + f->unit, 1);
+        continue;
+      }
+      run.flush();
+      reads ? mark(f->unit) : requestSweep();
+    }
+    run.flush();
+  };
+  tell(plan.objFan.begin(obj), plan.objFan.end(obj), true);
+  if (cycle.active && obj < plan.unnamed.size() && plan.unnamed[obj]) requestSweep();
+  if (obj < plan.cellBase.size() && plan.cellBase[obj] != kNone32) {
+    const uint32_t base = plan.cellBase[obj], one = base + c.elem;
+    const bool all = c.elem == kNone32 || turns;
+    for (uint32_t i = all ? base : one, last = all ? base + objects[obj].count - 1 : one; i <= last; ++i)
+      tell(plan.cellFan.begin(i), plan.cellFan.end(i), c.elem == kNone32 || i == one);
+  }
+  if (c.element && !turns && sweepReads(obj)) requestSweep();
+}
 void Kernel::evaluate(const Event& ev) {
   const bool some = ev.kind == Event::EvaluateSome;
   if ((netlist.evaluated += some ? static_cast<uint32_t>(std::popcount(ev.x)) : ev.b) > eventBudget) [[unlikely]] {

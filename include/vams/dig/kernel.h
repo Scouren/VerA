@@ -1266,7 +1266,8 @@ struct Kernel : elab::ExprEval {
   static constexpr double kOneTick =
       5e-324;  // as a delay: one simulation time unit, whatever the module's (`delay_mode_unit)
   uint64_t delayTicks(double amount, uint32_t scope) const;
-  mutable std::array<double, 32> tenTo_{};  // the powers of ten that delayTicks has asked for: 0 for one that it has not
+  mutable std::array<double, 32>
+      tenTo_{};  // the powers of ten that delayTicks has asked for: 0 for one that it has not
   double tenTo(int exponent) const {
     if (exponent < 0 || exponent >= static_cast<int>(tenTo_.size())) return std::pow(10.0, exponent);
     double& p = tenTo_[static_cast<size_t>(exponent)];

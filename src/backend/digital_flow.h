@@ -19,9 +19,16 @@ inline void setBit(Bits& b, uint32_t i) {
   b[i / 64] |= uint64_t(1) << i % 64;
 }
 
+struct Enable {  // of a latch: this bit, when it is 1 (`high`) or 0
+  uint32_t obj = kNone32;
+  bool high = true;
+  bool operator==(const Enable&) const = default;
+};
+
 struct Part {
   uint32_t group = kNone32;  // of its processes; kNone32: logic
   uint32_t scope = 0, cost = 0;
+  Enable open;  // logic: all of its units are latches with this enable
   std::vector<uint32_t> procs, units, regs;
   uint32_t from = 0, to = 0;      // its registers' bytes
   uint32_t place = 0;             // its turn: a bit of the marks
@@ -181,6 +188,9 @@ struct Flow : FlowBody {
   // state (its value compared with what it was, stored, and those who read it marked).
   void findShared();
   // The units with a place that the evaluation of u reads (itself, too, in a loop of one).
+  Enable enableOf(uint32_t u) const;
+  Part* latchesBefore(std::vector<Part>& logic, size_t from, uint32_t u, const Enable& open,
+                      std::map<uint32_t, std::set<uint32_t>>& below, const std::set<uint32_t>& kept);
   static std::set<uint32_t> keptBelow(uint32_t u, std::map<uint32_t, std::set<uint32_t>>& below,
                                       const std::set<uint32_t>& kept);
   // A unit that may keep its value is evaluated for every value of what it reads, if that changes with the cycles

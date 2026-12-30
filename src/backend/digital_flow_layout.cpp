@@ -160,9 +160,15 @@ void Flow::findShared() {
       if (i % 64 == 0) logic.emplace_back(), logic.back().cost = 1u << 20;  // (nothing else joins it)
       logic.back().units.push_back(us[i]), packed.insert(us[i]);
     }
+  const size_t words = logic.size();
   for (uint32_t u : chosen) {
     if (packed.count(u)) continue;
-    bool apart = logic.empty() || logic.back().cost > 100;
+    const Enable open = enableOf(u);
+    if (Part* q = open.obj == kNone32 ? nullptr : latchesBefore(logic, words, u, open, below, kept)) {
+      q->units.push_back(u), q->cost += unitCost(u) + 1;
+      continue;
+    }
+    bool apart = logic.empty() || logic.back().cost > 100 || open.obj != kNone32 || logic.back().open.obj != kNone32;
     const std::vector<uint32_t> with = logic.empty() ? std::vector<uint32_t>() : logic.back().units;
     const bool lists = d.listed(u) || std::ranges::any_of(with, [&](uint32_t v) {
                          return d.listed(v);
@@ -176,9 +182,41 @@ void Flow::findShared() {
     if (apart) logic.emplace_back();
     logic.back().units.push_back(u);
     logic.back().cost += unitCost(u) + 1;
+    logic.back().open = open;
   }
   numLogic = static_cast<uint32_t>(logic.size());
   parts.insert(parts.begin(), std::make_move_iterator(logic.begin()), std::make_move_iterator(logic.end()));
+}
+
+// `always @* if (clk) q = ...`: the clock, if it is one bit, and which way.
+Enable Flow::enableOf(uint32_t u) const {
+  const Plan::Unit& un = k.plan.units[u];
+  if (!un.proc || !d.latch(u) || d.listed(u)) return {};
+  const Code& code = d.codeOf(un.id);
+  const Instr& in = code.ins[1];
+  if (in.op != SOp::JumpIfNot || in.a + 1 != code.ins.size()) return {};
+  Enable is{kNone32, true};
+  uint32_t id = in.b;
+  for (; k.exprs[id].width == 1 && (k.exprs[id].op == EOp::BitNot || k.exprs[id].op == EOp::LogNot); id = k.exprs[id].a)
+    is.high = !is.high;
+  const Expr& e = k.exprs[id];
+  if (e.op == EOp::Read && e.width == 1 && k.objects[k.rep(e.a)].width == 1) is.obj = k.rep(e.a);
+  return is;
+}
+
+// The part, one of the last few, whose latches are open when latch `u` is, if it may join them: all of a part is
+// evaluated before one is stored, and nothing may move past what it reads.
+Part* Flow::latchesBefore(std::vector<Part>& logic, size_t from, uint32_t u, const Enable& open,
+                          std::map<uint32_t, std::set<uint32_t>>& below, const std::set<uint32_t>& kept) {
+  constexpr size_t kBack = 8;
+  const std::set<uint32_t> mine = keptBelow(u, below, kept);
+  for (size_t i = logic.size(); i-- > from && logic.size() - i <= kBack;) {
+    Part& q = logic[i];
+    if (std::ranges::any_of(q.units, [&](uint32_t v) { return mine.count(v) || keptBelow(v, below, kept).count(u); }))
+      return nullptr;
+    if (q.open == open && q.cost <= 100) return &q;
+  }
+  return nullptr;
 }
 
 std::set<uint32_t> Flow::keptBelow(uint32_t u, std::map<uint32_t, std::set<uint32_t>>& below,

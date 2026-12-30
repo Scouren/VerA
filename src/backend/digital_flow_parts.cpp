@@ -306,6 +306,17 @@ LLVMValueRef Flow::logicFunction(Part& p, uint32_t number, bool isSlow, bool isT
   places();
   bail = cell(x.i1, num(1, 0));
   accs.clear();
+  if (p.open.obj != kNone32 && d.cls[p.open.obj] == Class::Ext) {  // closed latches: nothing changes
+    const V v = readRef(p.open.obj, 0, 0, 1);
+    LLVMValueRef closed = p.open.high ? Not(v.a, 1) : v.a;
+    for (LLVMValueRef unknown : {v.b, v.u})
+      if (unknown) closed = And(closed, Not(unknown, 1));
+    LLVMBasicBlockRef shut = block("shut"), look = block();
+    LLVMBuildCondBr(B(), closed, shut, look);
+    to(shut);
+    LLVMBuildRet(B(), num(1, 1));
+    to(look);
+  }
   const bool bits = p.cost >= 1u << 20;  // findShared: single bits
   if (bits && !p.wordAt) p.wordAt = more(8, 8);
   LLVMValueRef word = nullptr;
@@ -816,17 +827,23 @@ LLVMValueRef Flow::lookAtWindow(uint32_t window) {
     return v;
   };
   std::vector<LLVMValueRef> mine(w.bytes, LLVMConstNull(x.i8));
-  // A group's bit of the result is a clock's bit moved by a distance: the clocks of one distance go at once.
-  std::map<std::tuple<uint32_t, uint8_t, int>, uint64_t> woken;  // (word, edge, distance) -> clocks; word 0: the result
+  // A group's bit of the result is a clock's bit moved by a distance: the clocks of one distance go at once. A clock that
+  // wakes many gives all of theirs.
+  constexpr int kMany = 3;
+  std::map<std::tuple<uint32_t, uint8_t, int>, uint64_t> wakes;  // (word, edge, clock) -> groups; word 0: the result
+  std::map<std::tuple<uint32_t, uint8_t, int>, uint64_t> woken;  // (word, edge, distance) -> clocks
   for (const Clock& x1 : clocks) {
     if (x1.window != window) continue;
     const int at = static_cast<int>(x1.last - w.last);
     mine[static_cast<size_t>(at)] = LLVMConstInt(x.i8, 3, 0);
-    for (auto& [g, edge] : x1.senses) {
-      const uint32_t word = beyond(g) ? 1 + (g - 31) / 64 : 0, bit = beyond(g) ? (g - 31) % 64 : bitOf(g);
-      woken[{word, edge, static_cast<int>(bit) - at}] |= uint64_t(1) << at;
-    }
+    for (auto& [g, edge] : x1.senses)
+      wakes[{beyond(g) ? 1 + (g - 31) / 64 : 0, edge, at}] |= uint64_t(1) << (beyond(g) ? (g - 31) % 64 : bitOf(g));
   }
+  for (auto& [from, groups] : wakes)
+    for (uint64_t left = std::popcount(groups) < kMany ? groups : 0; left; left &= left - 1) {
+      const auto [word, edge, at] = from;
+      woken[{word, edge, std::countr_zero(left) - at}] |= uint64_t(1) << at;
+    }
   LLVMValueRef was = read(w.last), now = And(Or(And(read(w.at), all(1)), LLVMBuildShl(B(), read(w.plane), all(1), "")),
                                              LLVMConstVector(mine.data(), w.bytes));
   auto bitsOf1 = [&](LLVMValueRef v) {
@@ -850,6 +867,13 @@ LLVMValueRef Flow::lookAtWindow(uint32_t window) {
     if (by1)
       v = by1 > 0 ? LLVMBuildShl(B(), v, x.ci64(static_cast<uint64_t>(by1)), "")
                   : LLVMBuildLShr(B(), v, x.ci64(static_cast<uint64_t>(-by1)), "");
+    words[word] = words.count(word) ? Or(words[word], v) : v;
+  }
+  for (auto& [from, groups] : wakes) {
+    if (std::popcount(groups) < kMany) continue;
+    const auto [word, edge, at] = from;
+    LLVMValueRef on = And(down(by[edge == 1 || edge == 2 ? edge : 0], static_cast<uint32_t>(at)), x.ci64(1)),
+                 v = And(LLVMBuildSub(B(), x.ci64(0), on, ""), x.ci64(groups));
     words[word] = words.count(word) ? Or(words[word], v) : v;
   }
   LLVMValueRef fired = words.count(0) ? LLVMBuildTrunc(B(), words[0], x.i32, "") : x.ci32(0);

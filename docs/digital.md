@@ -174,7 +174,7 @@ ones, 40 of Verilator's own tests):
 | best | `uart_d1` 75, `tb_uart` 12.7, `math_vliw` 11.2 |
 | processors | `rv32` 48 ns a cycle against 103, four of them 241 against 326, `cpu8` 16 against 60 |
 | 60 different blocks, 3 clocks (`mix:1:60`) | 132 ns against 517 |
-| slower | path delays (`netlist` 0.0006) and `assign #1` (0.42), both before they had kernels, dumps (0.54 to 0.63), a mesh of routers (0.52), latches (0.62), single bits of block variables (`eccmem` 0.50) |
+| slower | path delays (`netlist` 0.0006) and `assign #1` (0.42), both before they had kernels, dumps (0.61 to 0.91, December 30; what is left is mostly nets that only the dump looks at, and the file), a mesh of routers (0.52), latches (0.62), single bits of block variables (`eccmem` 0.50) |
 | compile time | below Verilator's with g++ but for `idle:256` (33 s against 23) and `mix:3:120` |
 
 `tools/digital_speed.py` counts instructions of 33 programs, short and long, in `check.sh` (`tests/bench/digital-*.txt`).

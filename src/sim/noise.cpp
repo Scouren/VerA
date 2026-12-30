@@ -5,13 +5,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <numeric>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
-#include "vams/sim/linear_solve.h"
 #include "vams/sim/small_signal.h"
 
 namespace vams {
@@ -201,13 +199,10 @@ bool SmallSignal::noiseSweep(double time) {
   if (!placesOf(gens, unknowns, places, why))
     return status = runUnsupported(err, "the noise generator on `" + why + "` of module `" + module + "`"), false;
 
-  std::vector<uint32_t> all(2 * n);  // of the real system of twice the size
-  std::iota(all.begin(), all.end(), 0u);
-  LinearSolver solver;
-  solver.select(all, 2 * n);
+  RealSystem system(N, freeIdx, true);
   const std::vector<double> zeros(tb.noiseSols.size(), 0.0);
   NoiseRun run{gens, places, {}, std::vector<double>(N), std::vector<double>(N), zeros, zeros};
-  std::vector<double> a, z(2 * n);
+  std::vector<double> z(2 * n);
   auto unknownOf = [&](const TbNoiseSol& s, const std::string& of, const std::string& name, size_t& u) {
     if (index(netOf(name), u)) return true;
     status = usage("line " + std::to_string(s.line) + ": `noisesol" + of + "`: module `" + module +
@@ -225,8 +220,7 @@ bool SmallSignal::noiseSweep(double time) {
         return false;
       }
     if (!smallSignalEval(time, f, 1, run.jac, AnalysisKind::Noise)) return false;
-    assemble(run.jac, freeIdx, N, true, a);
-    const MatrixScan scan = scanMatrix(a);
+    system.assemble(run.jac);
     if (tb.print == TbPrint::Residual) out += "--- noise f = " + formatShortest(f) + " ---\n";
     for (size_t k = 0; k < tb.noiseSols.size(); ++k) {
       const TbNoiseSol& s = tb.noiseSols[k];
@@ -238,7 +232,7 @@ bool SmallSignal::noiseSweep(double time) {
         if (auto it = std::ranges::find(freeIdx, u); it != freeIdx.end())  // (a held one has no noise)
           z[static_cast<size_t>(it - freeIdx.begin())] += name == &s.p ? 1.0 : -1.0;
       }
-      solver.solve(a, scan, z);
+      system.solve(z);
       std::ranges::fill(run.re, 0.0), std::ranges::fill(run.im, 0.0);
       for (size_t j = 0; j < n; ++j) run.re[freeIdx[j]] = z[j], run.im[freeIdx[j]] = z[n + j];
 

@@ -9,7 +9,6 @@
 #include <numeric>
 
 #include "vams/sim/filters.h"
-#include "vams/sim/linear_solve.h"
 
 namespace vams {
 
@@ -34,6 +33,7 @@ bool SmallSignal::smallSignalEval(double time, double f, uint8_t mode, std::vect
   p.freq = f;
   p.iteration = 1;
   DeviceResult r;
+  r.jacobian = std::move(jac);  // for its memory
   device.eval(p, r);
   if (!r.failure.empty()) {
     out += "error: " + r.failure + "\n";
@@ -61,22 +61,51 @@ bool SmallSignal::index(const std::string& name, size_t& k) const {
   return false;
 }
 
-// The complex system Y (or its transpose) of the unknowns `freeIdx` as a real one of twice the size.
-void SmallSignal::assemble(const std::vector<double>& jac, const std::vector<size_t>& freeIdx, size_t N,
-                           bool transposed, std::vector<double>& a) {
-  const size_t W = N + 1, n = freeIdx.size();
-  a.assign(4 * n * n, 0.0);
-  for (size_t i = 0; i < n; ++i) {
-    const double* row = jac.data() + freeIdx[i] * 2 * W;
-    for (size_t j = 0; j < n; ++j) {
-      const double re = row[freeIdx[j]], im = row[W + freeIdx[j]];
-      const size_t r = transposed ? j : i, c = transposed ? i : j;
-      a[r * 2 * n + c] = re;
-      a[r * 2 * n + n + c] = -im;
-      a[(n + r) * 2 * n + c] = im;
-      a[(n + r) * 2 * n + n + c] = re;
+SmallSignal::RealSystem::RealSystem(size_t unknowns, const std::vector<size_t>& free, bool transposed)
+    : free_(free), columns_(unknowns + 1), n_(free.size()), transposed_(transposed), a_(4 * n_ * n_, 0.0) {
+  std::vector<uint32_t> all(2 * n_);
+  std::iota(all.begin(), all.end(), 0u);
+  solver_.select(all, 2 * n_);
+}
+
+void SmallSignal::RealSystem::assemble(const std::vector<double>& jac) {
+  const size_t n = n_, width = 2 * columns_;
+  uint64_t set = 0, known = 0;  // as wide as the elements: the loop runs in vectors
+  for (size_t row : free_)
+    for (const double *p = jac.data() + row * width, *end = p + width; p != end; ++p) set += *p != 0.0 ? 1u : 0u;
+  for (uint32_t at : known_) known += jac[at] != 0.0 ? 1u : 0u;
+  if (set != known) findElements(jac);
+  for (const Element e : elements_) {
+    const double* row = jac.data() + free_[e.row] * width;
+    const double re = row[free_[e.column]], im = row[columns_ + free_[e.column]];
+    const size_t r = transposed_ ? e.column : e.row, c = transposed_ ? e.row : e.column;
+    a_[r * 2 * n + c] = re;
+    a_[r * 2 * n + n + c] = -im;
+    a_[(n + r) * 2 * n + c] = im;
+    a_[(n + r) * 2 * n + n + c] = re;
+  }
+  scan_ = scanMatrix(a_, cells_);
+}
+
+// An element of `jac` is not 0 for the first time. (Its 2^32 elements would take 32 GB: 32 bits number them.)
+void SmallSignal::RealSystem::findElements(const std::vector<double>& jac) {
+  const size_t n = n_, width = 2 * columns_;
+  std::vector<uint8_t> seen(jac.size(), 0);
+  for (uint32_t at : known_) seen[at] = 1;
+  known_.clear(), elements_.clear(), cells_.clear();
+  for (uint32_t i = 0; i < n; ++i) {
+    const size_t row = free_[i] * width;
+    for (size_t at = row; at < row + width; ++at)
+      if (seen[at] |= jac[at] != 0.0; seen[at]) known_.push_back(static_cast<uint32_t>(at));
+    for (uint32_t j = 0; j < n; ++j) {
+      if (!seen[row + free_[j]] && !seen[row + columns_ + free_[j]]) continue;
+      elements_.push_back({i, j});
+      const size_t r = transposed_ ? j : i, c = transposed_ ? i : j;
+      for (const size_t at : {r * 2 * n + c, r * 2 * n + n + c, (n + r) * 2 * n + c, (n + r) * 2 * n + n + c})
+        cells_.push_back(static_cast<uint32_t>(at));
     }
   }
+  std::ranges::sort(cells_);
 }
 
 // An ac analysis at each `//! frequencies` value around the accepted operating point: the
@@ -85,21 +114,17 @@ bool SmallSignal::acSweep(double time) {
   const size_t N = x.size(), W = N + 1;
   const std::vector<size_t> freeIdx = freeUnknowns();
   const size_t n = freeIdx.size();
-  std::vector<uint32_t> all(2 * n);  // of the real system of twice the size
-  std::iota(all.begin(), all.end(), 0u);
-  LinearSolver solver;
-  solver.select(all, 2 * n);
+  RealSystem system(N, freeIdx, false);
+  std::vector<double> jac, b(2 * n);
   for (double f : tb.frequencies) {
-    std::vector<double> jac;
     if (!smallSignalEval(time, f, 1, jac)) return false;
-    std::vector<double> a, b(2 * n);
-    assemble(jac, freeIdx, N, false, a);
+    system.assemble(jac);
     for (size_t i = 0; i < n; ++i) {
       const double* row = jac.data() + freeIdx[i] * 2 * W;
       b[i] = -row[N];
       b[n + i] = -row[W + N];
     }
-    solver.solve(a, scanMatrix(a), b);
+    system.solve(b);
     std::vector<double> re(N, 0.0), im(N, 0.0);
     for (size_t j = 0; j < n; ++j) re[freeIdx[j]] = b[j], im[freeIdx[j]] = b[n + j];
     if (tb.print == TbPrint::Residual) {

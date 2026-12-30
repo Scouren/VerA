@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 
 namespace vams {
 namespace {
@@ -163,10 +164,11 @@ void LinearSolver::startElimination() {
       rows_[r].push_back({col_[p], value_[p]});
       cols_[col_[p]].push_back(r);
     }
-  rowCount_.resize(n), colCount_.resize(n), place_.assign(n, kDone);
+  place_.assign(n, kDone);
+  rowCounts_.clear(), colCounts_.clear();
   for (uint32_t k = 0; k < n; ++k) {
-    rowCount_[k] = static_cast<uint32_t>(rows_[k].size());
-    colCount_[k] = static_cast<uint32_t>(cols_[k].size());
+    rowCounts_.add(static_cast<uint32_t>(rows_[k].size()));
+    colCounts_.add(static_cast<uint32_t>(cols_[k].size()));
   }
 }
 
@@ -182,18 +184,6 @@ double LinearSolver::largestIn(uint32_t c) const {
   return big;
 }
 
-// The active rows, or columns, with the fewest entries, those with fewer first.
-uint32_t LinearSolver::fewest(const std::vector<uint32_t>& count, uint32_t (&found)[kSearch]) {
-  uint32_t used = 0;
-  for (uint32_t k = 0; k < count.size(); ++k) {
-    if (count[k] == kDone || (used == kSearch && count[k] >= count[found[kSearch - 1]])) continue;
-    uint32_t at = used < kSearch ? used++ : kSearch - 1;
-    for (; at > 0 && count[k] < count[found[at - 1]]; --at) found[at] = found[at - 1];
-    found[at] = k;
-  }
-  return used;
-}
-
 // Pivot.row is kDone where no entry looked at is large enough.
 LinearSolver::Pivot LinearSolver::choosePivot() const {
   Pivot best;
@@ -201,17 +191,16 @@ LinearSolver::Pivot LinearSolver::choosePivot() const {
   double bestSize = 0.0;
   auto offer = [&](uint32_t r, uint32_t c, double size, double big) {
     if (!(size >= kThreshold * big) || !(size > kPivot)) return;
-    const uint64_t cost = uint64_t(rowCount_[r] - 1) * (colCount_[c] - 1);
+    const uint64_t cost = uint64_t(rowCounts_.count[r] - 1) * (colCounts_.count[c] - 1);
     if (cost > bestCost || (cost == bestCost && size <= bestSize)) return;
     bestCost = cost, bestSize = size, best = {r, c};
   };
-  uint32_t found[kSearch];
-  for (uint32_t k = 0, used = fewest(colCount_, found); k < used; ++k) {
-    const double big = largestIn(found[k]);
-    for (uint32_t r : cols_[found[k]]) offer(r, found[k], sizeOf(r, found[k]), big);
+  for (const auto& [entries, c] : colCounts_.order | std::views::take(kSearch)) {
+    const double big = largestIn(c);
+    for (uint32_t r : cols_[c]) offer(r, c, sizeOf(r, c), big);
   }
-  for (uint32_t k = 0, used = fewest(rowCount_, found); k < used; ++k)
-    for (const Entry& e : rows_[found[k]]) offer(found[k], e.col, std::fabs(e.value), largestIn(e.col));
+  for (const auto& [entries, r] : rowCounts_.order | std::views::take(kSearch))
+    for (const Entry& e : rows_[r]) offer(r, e.col, std::fabs(e.value), largestIn(e.col));
   return best;
 }
 
@@ -220,7 +209,6 @@ void LinearSolver::eliminate(uint32_t step, Pivot at) {
   double pivot = 0.0;
   for (const Entry& e : rows_[at.row]) {
     std::erase(cols_[e.col], at.row);
-    --colCount_[e.col];
     if (e.col == at.col)
       pivot = e.value;
     else
@@ -241,14 +229,14 @@ void LinearSolver::eliminate(uint32_t step, Pivot at) {
       } else {
         row.push_back({e.col, -f * e.value});
         cols_[e.col].push_back(r);
-        ++colCount_[e.col];
       }
     }
     for (const Entry& e : row) place_[e.col] = kDone;
     row.erase(row.begin() + own);
-    rowCount_[r] = static_cast<uint32_t>(row.size());
+    rowCounts_.set(r, static_cast<uint32_t>(row.size()));
   }
-  rowCount_[at.row] = colCount_[at.col] = kDone;
+  rowCounts_.set(at.row, kDone), colCounts_.set(at.col, kDone);
+  for (const Entry& e : upper_[step]) colCounts_.set(e.col, static_cast<uint32_t>(cols_[e.col].size()));
 }
 
 // The flat arrays of refactor(), in pivot order.

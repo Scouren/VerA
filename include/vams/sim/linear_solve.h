@@ -15,7 +15,9 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "vams/sim/dense_solve.h"
@@ -87,13 +89,29 @@ class LinearSolver {
   void startElimination();
   double sizeOf(uint32_t r, uint32_t c) const;
   double largestIn(uint32_t c) const;
-  static uint32_t fewest(const std::vector<uint32_t>& count, uint32_t (&found)[kSearch]);
+  // The active rows, or columns, by how many active entries they have: (that number, the row).
+  struct ByCount {
+    std::vector<uint32_t> count;  // kDone: not active
+    std::set<std::pair<uint32_t, uint32_t>> order;
+    void clear() { count.clear(), order.clear(); }
+    void add(uint32_t entries) {
+      order.emplace_hint(order.end(), entries, static_cast<uint32_t>(count.size()));
+      count.push_back(entries);
+    }
+    void set(uint32_t k, uint32_t entries) {
+      if (count[k] == entries) return;
+      auto node = order.extract({count[k], k});
+      count[k] = node.value().first = entries;
+      if (entries != kDone) order.insert(std::move(node));
+    }
+  };
   Pivot choosePivot() const;
   void eliminate(uint32_t step, Pivot at);
   void layOutFactors();
   std::vector<std::vector<Entry>> rows_, upper_;
   std::vector<std::vector<uint32_t>> cols_, lower_;
-  std::vector<uint32_t> rowCount_, colCount_, place_, stepOfCol_;
+  ByCount rowCounts_, colCounts_;
+  std::vector<uint32_t> place_, stepOfCol_;
 
   DenseWork dense_;
 };

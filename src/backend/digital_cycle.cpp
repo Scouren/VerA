@@ -816,10 +816,8 @@ struct Tables {
     std::ranges::stable_sort(says, {}, [](const auto& s) { return std::get<0>(s); });
     std::vector<LLVMValueRef> tasks;
     for (const auto& [member, comp, s] : says) {
-      std::vector<uint32_t> args;
-      for (const auto& a : s->args) args.insert(args.end(), a.begin(), a.end());
-      tasks.push_back(record(
-          {i32(member), i32(comp), i32(s->on), i32(s->pc), i32(sizeOf(s->args)), i32(0), u32Table(x, args, ".args")}));
+      const uint32_t values = s->args.empty() ? 0 : s->args.front()[1];
+      tasks.push_back(record({i32(member), i32(comp), i32(s->on), i32(s->pc), i32(values), i32(0), x.ci64(s->given)}));
     }
     out.numSays = sizeOf(tasks);
     if (!tasks.empty()) out.says = array(tasks, "vd_says");

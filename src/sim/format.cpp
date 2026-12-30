@@ -11,6 +11,8 @@
 //     printed in the default format (decimal for integers, %g for reals).
 #include "vams/sim/format.h"
 
+#include "vams/base/digits.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -44,18 +46,6 @@ uint64_t maskTo(int64_t v, unsigned bits) {
   return bits >= 64 ? static_cast<uint64_t>(v) : static_cast<uint64_t>(v) & ((uint64_t(1) << bits) - 1);
 }
 
-// Number of decimal digits of the largest magnitude a `bits`-wide operand can hold.
-unsigned decimalDigits(unsigned bits, bool isSigned) {
-  unsigned valueBits = isSigned && bits > 1 ? bits - 1 : bits;  // (of one signed bit: 0 or -1)
-  long double max = std::pow(2.0L, static_cast<long double>(valueBits)) - 1.0L;
-  unsigned digits = 1;
-  while (max >= 10.0L) {
-    max /= 10.0L;
-    ++digits;
-  }
-  return digits;
-}
-
 int64_t integerOf(const FormatArg& a) {
   switch (a.kind) {
     case FormatArg::Integer: return a.i;
@@ -81,15 +71,13 @@ void decimal(const FormatArg& a, const FormatSpec& s, std::string& out) {
   uint64_t magnitude = negative   ? uint64_t(0) - static_cast<uint64_t>(v)
                        : isSigned ? static_cast<uint64_t>(v)
                                   : maskTo(v, bits);
-  std::string digits = std::to_string(magnitude);
+  char text[digits::kDecimal];
+  char* const end = text + sizeof text;
+  std::string digits(digits::decimal(end, magnitude), end);
   std::string sign = negative ? "-" : s.plus ? "+" : s.space ? " " : "";
   if (s.hasPrecision && digits.size() < s.precision) digits.insert(0, s.precision - digits.size(), '0');
   if (s.plain()) {  // automatic field: the widest value of the type, sign column included
-    size_t field = decimalDigits(bits, isSigned) + (isSigned ? 1 : 0);
-    std::string body = sign + digits;
-    if (body.size() < field) out.append(field - body.size(), ' ');
-    out += body;
-    return;
+    return appendField(out, sign + digits, decimalFieldWidth(bits, isSigned), false);
   }
   if (s.zero && s.hasWidth && !s.minus && !s.hasPrecision) {  // C: zeros go after the sign
     size_t width = s.width;
@@ -107,12 +95,13 @@ void radix(const FormatArg& a, const FormatSpec& s, unsigned bitsPerDigit, std::
                                                 : 32;
   if (bits == 0) bits = 1;
   uint64_t v = maskTo(integerOf(a), bits);
-  static const char kLower[] = "0123456789abcdef", kUpper[] = "0123456789ABCDEF";
-  const char* alphabet = s.upper && bitsPerDigit == 4 ? kUpper : kLower;
+  const uint64_t none = 0;
   unsigned full = (bits + bitsPerDigit - 1) / bitsPerDigit;
-  std::string digits;
-  for (unsigned d = 0; d < full; ++d)
-    digits.insert(digits.begin(), alphabet[(v >> (d * bitsPerDigit)) & ((1u << bitsPerDigit) - 1)]);
+  std::string digits(full + digits::kSlack, '0');
+  digits::power2(digits.data(), &v, &none, bits, bitsPerDigit, full);
+  digits.resize(full);
+  if (s.upper && bitsPerDigit == 4)
+    for (char& c : digits) c = static_cast<char>(std::toupper(c));
   bool minimal = s.zero && !s.hasWidth;  // %0h
   if (minimal || s.hasWidth) {
     size_t first = digits.find_first_not_of('0');
@@ -225,6 +214,16 @@ size_t run(std::string_view format, std::span<const FormatArg> args, size_t next
 }
 
 }  // namespace
+
+uint32_t decimalFieldWidth(uint32_t width, bool isSigned) {
+  if (width == 0) return 1;
+  // The number of digits of 2**n - 1 (and of 2**n) is floor(n * log10(2)) + 1.
+  auto digits = [](uint32_t n) {
+    return static_cast<uint32_t>(std::floor(n * 0.30102999566398119521)) + 1;
+  };
+  if (!isSigned) return digits(width);
+  return digits(width - 1) + 1;
+}
 
 void appendField(std::string& out, std::string_view body, size_t width, bool left, char fill) {
   const size_t blank = width > body.size() ? width - body.size() : 0;

@@ -8,6 +8,7 @@
 // <experimental/simd> (which takes care of that itself) and C headers, every helper is
 // in the unnamed namespace, and no std:: algorithm is called.
 #include <cstring>
+#include <utility>
 
 #include "vams/base/simd.h"
 #include "vams/simd/kernels.h"
@@ -129,6 +130,57 @@ void differ(const uint64_t* a, const void* b, size_t n, uint64_t* changed) {
   }
 }
 
+// ---- lines of a value change dump --------------------------------------------------------------------
+using Text = uint8_t [[gnu::vector_size(W)]];
+
+// Of the W bits from bit 63 down: a lane for each, 1 or 0. In every eight lanes the byte that has their bits, and then
+// one of its bits.
+template <size_t... lane>
+[[gnu::always_inline]] inline void spread(uint64_t bits, Text& to, std::index_sequence<lane...>) {
+  using Words = uint64_t [[gnu::vector_size(W)]];
+  const uint64_t first = __builtin_bswap64(bits);  // the upper eight bits in the lowest byte
+  const Text all = reinterpret_cast<Text>(Words{} + first);
+  constexpr Text one = {static_cast<uint8_t>(128 >> lane % 8)...};
+  const Text bytes = __builtin_shufflevector(all, all, (lane / 16 * 16 + lane / 8)...);
+  to = reinterpret_cast<Text>((bytes & one) != 0) & 1;
+}
+
+// The characters of the upper n bits, and some more: 0 1 z x are (a, b) = 00 10 01 11.
+[[gnu::always_inline]] inline void bitText(char* to, uint64_t a, uint64_t b, uint32_t n) {
+  constexpr auto lanes = std::make_index_sequence<W>();
+  for (size_t at = 0; at < n; at += W) {
+    Text one, dim, text;
+    spread(a << at, one, lanes);
+    text = one + '0';
+    if (b) {
+      spread(b << at, dim, lanes);
+      text += dim * ('z' - '0') - (dim & one) * ('z' + 1 - 'x');
+    }
+    std::memcpy(to + at, &text, W);
+  }
+}
+
+char* dumpLines(char* to, DumpLine* lines, const DumpPlace* places, uint64_t which) {
+  for (; which; which &= which - 1) {
+    const size_t i = ctz(which);
+    DumpLine& v = lines[i];
+    const uint32_t above = 64 - v.width;
+    uint64_t a, b;
+    std::memcpy(&a, places[i].a, 8), std::memcpy(&b, places[i].b, 8);
+    v.a = a = a >> places[i].shift << above >> above;
+    v.b = b = b >> places[i].shift << above >> above;
+    const uint32_t digits = b ? dumpDigits(a, b, v.width) : 64 - static_cast<uint32_t>(__builtin_clzll(a | 1));
+    const bool vector = v.width != 1;
+    *to = 'b', to += vector;
+    bitText(to, a << (64 - digits), b << (64 - digits), digits);
+    to += digits;
+    *to = ' ', to += vector;
+    std::memcpy(to, v.tail, sizeof v.tail);
+    to += v.tailSize;
+  }
+  return to;
+}
+
 // ---- content hash ------------------------------------------------------------------------------
 // Eight independent 64-bit lanes over 64-byte stripes, in the style of XXH3's long-input
 // loop: each lane adds a 32x32->64 product of (data ^ key) and the raw word of the next
@@ -179,7 +231,14 @@ uint64_t hash(const void* data, size_t n, uint64_t seed) {
 }  // namespace
 
 extern const Kernels VAMS_CAT(kKernels_, VAMS_SIMD_VARIANT);
-const Kernels VAMS_CAT(kKernels_, VAMS_SIMD_VARIANT) = {
-    VAMS_STR(VAMS_SIMD_VARIANT), static_cast<unsigned>(W), classify, countByte, lineStarts, hash, findEither, differ};
+const Kernels VAMS_CAT(kKernels_, VAMS_SIMD_VARIANT) = {VAMS_STR(VAMS_SIMD_VARIANT),
+                                                        static_cast<unsigned>(W),
+                                                        classify,
+                                                        countByte,
+                                                        lineStarts,
+                                                        hash,
+                                                        findEither,
+                                                        differ,
+                                                        dumpLines};
 
 }  // namespace vams::simd

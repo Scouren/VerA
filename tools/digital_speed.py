@@ -4,7 +4,7 @@
     tools/digital_speed.py --build build                 # fails when a design needs over 4 % more
     tools/digital_speed.py --build build --write-baseline
 
-The program of 2010 cycles must also print what `vamsc --run` prints.
+The program of 2010 cycles must also print, and dump, what `vamsc --run` does.
 
 Two counts per design of `vamsc-bench --source dig-...`: `start`, a run of 10 cycles, and `cycles`,
 what 2000 more cost. For the transients below: points of the runner instead of cycles. A count is the same whatever the machine is doing; the target CPU is fixed.
@@ -24,6 +24,8 @@ DESIGNS = ["lfsr:512", "cpu:1", "cpu:16", "fifo:16", "gates:16", "small:16", "so
            "rv32:1", "obs-rv32:1", "mix:1:20"]   # tools/digital_rtl.py
 # Designs nobody tuned the compiler for (tools/digital_untuned.py): one of each cause that kept them out of the kernels.
 UNTUNED = ["obs-ooo:8", "obs-noc:2", "obs-xbar:4:64", "obs-func:4", "obs-fir:8", "obs-rom:64", "obs-idle:8", "obs-chk:4", "log-chk:4:1", "obs-tri:8", "obs-latch:8"]
+# What a line of $display costs, and a value change dump of everything (src/dig/display.cpp, dump_values.cpp).
+OUTPUT = ["log-fir:16", "vcd-rv32", "vcd-fir:8", "vcd-idle:8"]
 # Analog and mixed transients (src/sim/runner.cpp, mixed_runner.cpp) of small models: what a point costs beside them. `tran-tol`: under
 # `//! tolerance`, with steps of 1 ns at the most.
 TRANSIENTS = ["tran-rc", "tran-ladder", "tran-mixed", "tran-tol"]
@@ -55,24 +57,35 @@ endmodule
         ", ".join(nets), digital if design == "tran-mixed" else "", "\n    ".join(body), nets[-1])
 
 
+def changes(dump):
+    """A value change dump but for its date, once."""
+    if not os.path.exists(dump):
+        return ""
+    text = open(dump).read().split("$end", 1)[1]
+    os.remove(dump)
+    return text
+
+
 def count(build, tmp, design, cycles):
     v, exe = os.path.join(tmp, "d.vams" if design in TRANSIENTS else "d.v"), os.path.join(tmp, "d")
     with open(v, "w") as f:
         if design in TRANSIENTS:
             f.write(transient(design, cycles))
             source = ["true"]
-        elif design in UNTUNED or design.removeprefix("obs-").startswith(("rv32", "mix")):
+        elif design in UNTUNED + OUTPUT or design.removeprefix("obs-").startswith(("rv32", "mix")):
             source = [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "digital_rtl.py"), f"{design}:{cycles}"]
         else:
             source = [build + "/vamsc-bench", "--source", f"dig-{design}:{cycles}"]
         subprocess.run(source, check=True, stdout=f)
     subprocess.run([build + "/vamsc", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True)
     env = {k: x for k, x in os.environ.items() if not k.startswith("VAMSC_DIG_")}
-    r = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", exe], check=True, capture_output=True, text=True, env=env)
+    r = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", exe], check=True, capture_output=True, text=True, env=env, cwd=tmp)
+    dump = os.path.join(tmp, "dump.vcd")
+    shown = r.stdout + changes(dump)
     if cycles > 10:   # the large designs beside the reference, once
-        want = subprocess.run([build + "/vamsc", "-w", "--run", v], check=True, capture_output=True, text=True, env=env).stdout
-        if r.stdout != want:
-            print(f"  {design}: the program does not print what --run prints ({len(r.stdout)} and {len(want)} characters)  WRONG")
+        want = subprocess.run([build + "/vamsc", "-w", "--run", v], check=True, capture_output=True, text=True, env=env, cwd=tmp).stdout + changes(dump)
+        if shown != want:
+            print(f"  {design}: the program does not print what --run prints ({len(shown)} and {len(want)} characters)  WRONG")
             WRONG.append(design)
     return int(re.search(r"Collected : (\d+)", r.stderr).group(1))
 
@@ -82,6 +95,7 @@ def main():
     ap.add_argument("--build", required=True)
     ap.add_argument("--write-baseline", action="store_true")
     a = ap.parse_args()
+    a.build = os.path.abspath(a.build)
     if not shutil.which("valgrind"):
         print("skipped: no valgrind")
         return 0
@@ -100,7 +114,7 @@ def main():
         return 0
     now = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for d in DESIGNS + UNTUNED + TRANSIENTS:
+        for d in DESIGNS + UNTUNED + OUTPUT + TRANSIENTS:
             start = count(a.build, tmp, d, 10)
             now[f"start {d}"] = start
             now[f"cycles {d}"] = count(a.build, tmp, d, 2010) - start

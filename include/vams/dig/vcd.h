@@ -1,9 +1,9 @@
 // Value change dump files (IEEE 1364-2005 clause 18.2): the four-state format.
 //
 // The writer knows nothing about the design: the client declares scopes and variables
-// (in the order they are to appear), ends the definitions, and then reports values. A
-// value is written only when it differs from the last one written for that variable
-// (or always, inside a $dumpvars / $dumpall / $dumpon section).
+// (in the order they are to appear), ends the definitions, and then reports values. It keeps the
+// last value written for each variable; what is reported again is written only inside a
+// $dumpvars / $dumpall / $dumpon section.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -13,8 +13,9 @@
 #include <vector>
 
 #include "vams/base/logic.h"
+#include "vams/simd/kernels.h"
 
-namespace vams::sim {
+namespace vams::dig {
 
 // The file of a dump, plain or extended (evcd.h): its size limit, its header.
 class DumpFile {
@@ -23,7 +24,7 @@ class DumpFile {
   bool isOpen() const { return f_ != nullptr; }
   void close();
   void flush();
-  void header(std::string_view date, std::string_view version, std::string_view timescale);  // 18.2.3
+  void header(std::string_view version, std::string_view timescale);  // 18.2.3
   void upscope();
   void endDefinitions();
   void time(uint64_t t);                        // `#t`, written before the next value of a new time
@@ -37,6 +38,15 @@ class DumpFile {
   bool open(const std::string& path);
   void put(std::string_view s);
   void line(const std::string& s);
+  // Room for n characters (at most kBuffer) that go to the file as they are; wrote() says up to where.
+  char* room(size_t n) {
+    if (used_ + n > kBuffer) write();
+    return buffer_.get() + used_;
+  }
+  void wrote(const char* end) {
+    const size_t n = static_cast<size_t>(end - buffer_.get()) - used_;
+    used_ += n, size_ += n;
+  }
   void stamp();
   void write();  // what `buffer_` holds, to the file
   std::FILE* f_ = nullptr;
@@ -60,41 +70,29 @@ class VcdWriter : public DumpFile {
                uint32_t as = kNew);
 
   // ---- value changes (18.2.1) ----
-  void value(uint32_t var, const LogicVec& v) {  // vector or scalar
-    if (inSection_ || !vars_[var].written || !(vars_[var].last == v)) change(vars_[var], v);
-  }
-  void bits(uint32_t var, uint64_t a, uint64_t b) {  // ... of at most 64 bits
-    if (Var& v = vars_[var]; inSection_ || !v.written || ((v.last.a()[0] ^ a) | (v.last.b()[0] ^ b)))
-      changeBits(v, a, b);
-  }
+  // Variables of at most 64 bits, by blocks of 64: those of `which`, a bit each, have changed (or a section has all), and
+  // their values are at `places[0]` and behind it.
+  using Place = simd::DumpPlace;
+  void changes(uint32_t block, const Place* places, uint64_t which);
+  // The last value of such a variable.
+  const simd::DumpLine& last(uint32_t var) const { return lines_[var]; }
+  void value(uint32_t var, const LogicVec& v);  // of any width
   void real(uint32_t var, double r);
   void event(uint32_t var);
   void unknown(uint32_t var);  // x (in a $dumpoff section)
-  void comment(std::string_view text);
-
-  uint64_t size() const { return size_; }
-
   // %.16g (18.2.1).
   static std::string realText(double r);
 
  private:
-  struct Var;
-  void change(Var& var, const LogicVec& v);
-  void changeBits(Var& var, uint64_t a, uint64_t b);
-  [[gnu::noinline]] void changeSlowly(Var& var, uint64_t a, uint64_t b);
-  struct Var {
-    std::string code;
-    char tail[8] = {};  // the code and the end of the line
-    uint8_t tailSize = 0;
-    uint32_t width = 1;
-    Kind kind = Kind::Vector;
-    bool written = false;
-    LogicVec last;
-    double lastReal = 0.0;
-  };
-  std::string codeFor(uint32_t n) const;
-  std::vector<Var> vars_;
+  static std::string codeFor(uint32_t n);
+  std::string code(uint32_t var) const { return {lines_[var].tail, lines_[var].tailSize - size_t(1)}; }
+  using DumpFile::write;
+  void write(simd::DumpLine* lines, const Place* places, uint64_t which);
+  void writeWide(const simd::DumpLine& var, const LogicVec& v);
+  std::vector<simd::DumpLine> lines_;  // of a wider variable, `a` is its place in wide_; of a real, its bits
+  std::vector<Kind> kinds_;
+  std::vector<LogicVec> wide_;
   std::string text_;  // of the line at work
 };
 
-}  // namespace vams::sim
+}  // namespace vams::dig

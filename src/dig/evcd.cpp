@@ -1,7 +1,7 @@
-// Extended value change dump files (sim/evcd.h).
-#include "vams/sim/evcd.h"
+// Extended value change dump files (dig/evcd.h).
+#include "vams/dig/evcd.h"
 
-namespace vams::sim {
+namespace vams::dig {
 
 bool EvcdWriter::open(const std::string& path) {
   ports_.clear();
@@ -40,4 +40,4 @@ void EvcdWriter::closeAt(uint64_t t) {
   close();
 }
 
-}  // namespace vams::sim
+}  // namespace vams::dig

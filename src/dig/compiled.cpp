@@ -61,6 +61,15 @@ vd_loop* vd_loop_enter(vd_hot* h, const uint32_t* objs, uint32_t inputs, uint32_
   Kernel& k = *h->kernel;
   return k.quiet_ && k.cycle.hide ? k.loopEnter(objs, inputs, count) : nullptr;
 }
+// The end of a time step of such a loop, if vd_loop::dumps. What the loop has written is in vals; `moved`: a kernel or the
+// logic may have run in this step.
+void vd_dump(vd_hot* h, uint64_t now, uint32_t moved) {
+  Kernel& k = *h->kernel;
+  const uint64_t was = std::exchange(k.now, now);
+  k.cycle.epoch += moved != 0;
+  k.dumpStep();
+  k.now = was;
+}
 void vd_loop_leave(vd_hot* h) {
   h->kernel->loopLeave();
 }

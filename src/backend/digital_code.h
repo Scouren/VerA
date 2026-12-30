@@ -65,6 +65,9 @@ struct Gen {
     if (k.plan.on)
       for (uint32_t i = 0; i < k.processes.size(); ++i)
         staticCode[k.processes[i].first] = k.plan.mode[i] != dig::Plan::Mode::Thread;
+    for (const dig::Code& c : k.codes)
+      for (const dig::Instr& in : c.ins)
+        dumps = dumps || (in.op == dig::SOp::SysTask && in.a == static_cast<uint32_t>(elab::Sys::Dumpvars));
     auto decl = [&](const char* name, LLVMTypeRef ret, std::initializer_list<LLVMTypeRef> params, LLVMTypeRef& ty) {
       std::vector<LLVMTypeRef> p(params);
       ty = LLVMFunctionType(ret, p.data(), static_cast<unsigned>(p.size()), 0);
@@ -250,6 +253,9 @@ struct Gen {
   struct ExpressStep;
   // `#ticks`: what the thread has woken since it last waited runs, then time passes.
   void waitExpress(uint64_t ticks, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back);
+  void storeExpress(Express& e);
+  bool dumps = false;  // the design has a $dumpvars
+  void showDump(Express& e, LLVMValueRef moved);
   void viewExpress(const CyclePlace& p, LLVMValueRef tile);
   Val loadPlace(const CyclePlace& p, LLVMValueRef offset, LLVMValueRef shift);
   // A cell of the design in an express loop.

@@ -373,10 +373,7 @@ LLVMBasicBlockRef Gen::leaveAt(uint32_t pc, const std::vector<LLVMBasicBlockRef>
   set(at(p, offsetof(dig::vd_loop, pending)), get(x.i32, e.pending));
   set(at(p, offsetof(dig::vd_loop, unsettled)), get(x.i32, e.unsettled));
   set(at(p, offsetof(dig::vd_loop, netFirst)), get(x.i32, e.netFirst));
-  for (auto& [o, v] : e.vars) {
-    LLVMValueRef cell = cellOf(o);
-    set(cell, get(x.i64, v.a)), set(at(cell, 8), get(x.i64, v.b));
-  }
+  storeExpress(e);
   for (auto& [o, v] : e.vars)
     if (v.sa) {
       set(at(p, offsetof(dig::vd_loop, before) + 16 * size_t(v.input)), get(x.i64, v.sa));
@@ -466,7 +463,7 @@ void Gen::takeInputs(Express& e, bool net) {
 void Gen::waitExpress(uint64_t ticks, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
   Express& e = *xp;
   ExpressStep step{*this, e};
-  LLVMValueRef now = get(x.i64, e.now);
+  LLVMValueRef now = get(x.i64, e.now), moved = LLVMBuildOr(B(), step.pending(), get(x.i32, e.unsettled), "");
   LLVMValueRef good = LLVMBuildICmp(B(), LLVMIntULT, c64(ticks), LLVMBuildSub(B(), get(x.i64, e.until), now, ""), "");
   for (auto& [o, v] : e.vars)
     if (v.sa) good = LLVMBuildAnd(B(), good, eq0(get(x.i64, v.b)), "");
@@ -496,8 +493,27 @@ void Gen::waitExpress(uint64_t ticks, uint32_t pc, const std::vector<LLVMBasicBl
     dig::cycleRuns(step);
   });
   if (e.inputs) step.when(step.nonzero(get(x.i32, e.unsettled)), [&] { dig::logicSettles(step); });
+  if (dumps)
+    step.when(step.nonzero(get(x.i32, at(get(x.ptr, e.e), offsetof(dig::vd_loop, dumps)))),
+              [&] { showDump(e, moved); });
   set(e.now, LLVMBuildAdd(B(), now, c64(ticks), ""));
   set(e.steps, c64(0));
+}
+
+// The variables of the loop, to where the kernel has them.
+void Gen::storeExpress(Express& e) {
+  for (auto& [o, v] : e.vars) {
+    LLVMValueRef cell = cellOf(o);
+    set(cell, get(x.i64, v.a)), set(at(cell, 8), get(x.i64, v.b));
+  }
+}
+
+void Gen::showDump(Express& e, LLVMValueRef moved) {
+  storeExpress(e);
+  LLVMTypeRef params[] = {x.ptr, x.i64, x.i32}, ty = LLVMFunctionType(x.voidTy, params, 3, 0);
+  LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_dump"), args[] = {h, get(x.i64, e.now), moved};
+  if (!f) f = LLVMAddFunction(x.mod, "vd_dump", ty);
+  LLVMBuildCall2(B(), ty, f, args, 3, "");
 }
 
 void Gen::viewExpress(const CyclePlace& p, LLVMValueRef tile) {

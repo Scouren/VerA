@@ -1596,12 +1596,13 @@ void Kernel::execute(Event& ev) {
 // The running thread is all there is: time goes on to where it wakes up, in the same call.
 bool Kernel::skipAhead(uint64_t ticks) {
   uint64_t next;
-  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dumping() ||
-      !dumpPorts.empty())
+  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() ||
+      !dumpsInPassing() || !dumpPorts.empty())
     return false;
   if (sched.nextAfterNow(next) && next <= now + ticks) return false;
   if (cycle.stale && !cycle.hide)
     settleForReaders();  // the thread goes on without an event: it may look (Kernel::execute)
+  dumpStep();
   quiet_ = false;
   now += ticks;
   sched.advance(now);

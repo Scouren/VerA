@@ -532,7 +532,7 @@ struct vd_loop {
   uint64_t cycles, steps;        // edges the kernels ran; statements since the last delay
   uint32_t pending;              // groups whose edge has come: they run when the thread waits
   uint32_t unsettled, netFirst;  // which of the inputs were written since then; before the first of those edges
-  uint32_t pad;
+  uint32_t dumps;                // a value change dump looks at the end of every time step (vd_dump)
   int32_t* seed;                 // of `$random` without an argument
   const uint32_t* objs;          // the variables the loop writes: first the `inputs` the design reads
   uint32_t inputs, count;
@@ -1315,6 +1315,8 @@ struct Kernel : elab::ExprEval {
   // The end of every time step matters: something is written there, or a dump goes on later that shows what the kernels
   // pass over.
   bool dumping() const { return dump.requested && (!dump.started || !dump.off || plan.shows); }
+  // ... or the thread that is all there is can see to it itself (skipAhead, quietWait, vd_dump).
+  bool dumpsInPassing() const { return !dumping() || (dump.started && !plan.shows); }
   VcdWriter vcd;
   // $dumpports (18.3): one extended VCD file per call.
   struct DumpPorts {

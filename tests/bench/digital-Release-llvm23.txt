@@ -40,7 +40,7 @@ cycles obs-fir:8 569090
 start obs-rom:64 1536765
 cycles obs-rom:64 533571
 start obs-idle:8 3907440
-cycles obs-idle:8 685167
+cycles obs-idle:8 748102
 start obs-chk:4 883537
 cycles obs-chk:4 817062
 start log-chk:4:1 1000176

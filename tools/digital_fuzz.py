@@ -40,6 +40,7 @@ clocks  several clocks, gated and derived ones, asynchronous resets, memories, w
         from outside in mid-cycle: without a race, so the transcript is known
 races   blocks and a bench that write with `=` what others read at the same edge: every printed state
         must be one that some order of 11.4.2 gives
+formats every task that prints, with random formats and values (tools/digital_formats.py)
 
 --vpi runs the designs with a VPI application (tests/vpi/inputs/observe.c) that hashes every object now and then
 and is told of value changes and statements: a program compiled for applications against --run.
@@ -439,17 +440,20 @@ APPLICATION = None   # --vpi: tests/vpi/inputs/observe.c, built
 REASONS = (7, 5, 6, 9, 30, 31)   # cbReadOnlySynch, cbAtStartOfSimTime, cbReadWriteSynch, cbAfterDelay, cbNBASynch, cbAtEndOfSimTime
 
 
-MODELLED = ("exprs", "clocks", "races")
+MODELLED = ("exprs", "clocks", "races", "formats")
 
 
 def modelled(job):
     """One design of verilog_model.py through every route: `--run`, the event queue, the program."""
+    import digital_formats
     import verilog_model as vm
     seed, vamsc, keep, programs, kind = job
     if kind == "exprs":
         src, want = vm.program(seed)
     elif kind == "clocks":
         src, want = vm.Clocks(seed).program()
+    elif kind == "formats":
+        src, want = digital_formats.Formats(seed).program()
     else:
         races = vm.Races(seed)
         src, want = races.source(), None
@@ -485,7 +489,7 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "constructs", "exprs", "clocks", "races", "lists", "moments"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "constructs", "exprs", "clocks", "races", "formats", "lists", "moments"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--vpi", action="store_true", help="with a VPI application that looks at everything (needs cc): the program against --run")
     ap.add_argument("--verbose", action="store_true")

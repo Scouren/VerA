@@ -316,7 +316,7 @@ void Kernel::strengthChanged(uint32_t obj) {
 // their thread would have been: before every waiter registered after them. Then the netlist, then the waiters.
 void Kernel::notify(uint32_t obj, const Change& change, bool sweepToo) {
   obj = rep(obj);
-  if (obj >= watchers.size() || cycle.touching) return;
+  if (obj >= netlist.fans.size() || cycle.touching) return;  // (none yet: a constant function while the plan is made)
   cycle.fresh = 0;
   if (cycle.active && cycle.captured[obj]) [[unlikely]]
     capturedWrite(obj, change.elem);

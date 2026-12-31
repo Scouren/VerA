@@ -293,6 +293,27 @@ TEST(a_core_device_gives_an_element_the_same_bits_wherever_a_batch_is_cut) {
   }
 }
 
+// `finish` computes once what the card decides, `$param_given` among it; not `$mfactor`: instances of one card may differ in it.
+TEST(a_core_device_keeps_the_multiplier_out_of_its_card) {
+  Core d("many", R"(module many(a, c); inout a, c; electrical a, c; parameter real r = 4.0 from (0:inf); parameter real s = 1.0;
+    real each, g;
+    analog begin
+      each = ($mfactor > 1.5) ? 10.0 : 1.0;
+      g = ($param_given(s) ? 100.0 : 1.0) * sqrt(r) * exp(-r) * ($port_connected(c) ? 1.0 : 0.0);
+      I(a, c) <+ each * g * tanh(V(a, c));
+    end endmodule)");
+  if (!d.at) return;
+  for (const bool given : {false, true}) {
+    if (given) d.set("s", 1.0);
+    d.finish();
+    const auto out = d.run("linearize", {{0.5, 0.5, 0.5}, {0.0, 0.0, 0.0}, {1.0, 3.0, 1.0}}, d.at->linearize_count, 0, 3);
+    const double one = (given ? 100.0 : 1.0) * 2.0 * std::exp(-4.0) * std::tanh(0.5);
+    CHECK(near(out[0][0], one));
+    CHECK(near(out[0][1], 30.0 * one));
+    CHECK(near(out[0][2], one));
+  }
+}
+
 // The elements of a parameter array are set one by one, by either name; the time is a field of its own.
 TEST(a_core_device_takes_the_elements_of_an_array_and_the_time) {
   Core d("tape", R"(module tape(a, c); inout a, c; electrical a, c;

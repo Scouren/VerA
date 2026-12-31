@@ -409,7 +409,8 @@ bool SetupPlanner::computable(uint32_t i, bool atStart) {
     }
     case AOp::CallN: {
       const Builtin f = static_cast<Builtin>(in.a);
-      bool ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor ||
+      bool ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected ||
+                (f == Builtin::Mfactor && !o.shared) ||
                 f == Builtin::Vt || f == Builtin::Temperature;
       for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c, i, atStart);
       return ok;

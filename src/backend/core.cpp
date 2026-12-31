@@ -64,6 +64,8 @@ class CoreModel {
   std::expected<void, std::string> kernels();
   void unknowns();
   void outputs();
+  std::string storeSteps(const std::vector<uint32_t>& from, const std::vector<uint32_t>& columns, const std::vector<uint32_t>& rowOf,
+                         uint32_t rows) const;
   void sources();
   void parameters();
   void shorts();
@@ -139,6 +141,13 @@ void CoreModel::unknowns() {
   set("nodes", t.size()), set("unknowns", nodeOf.size()), set("flows", flows);
   set("terminals", portCount(in.hir, t.nets));
   table("nodeOf", numbers("i32", nodeOf));
+  std::string& gather = values["gatherSteps"];
+  for (uint32_t u = 0; u < nodeOf.size(); ++u)
+    gather += std::format(
+        "  %column.at{0} = getelementptr ptr, ptr %columns, i32 {0}\n  %column{0} = load ptr, ptr %column.at{0}\n"
+        "  %value.at{0} = getelementptr double, ptr %column{0}, i64 %e\n  %value{0} = load double, ptr %value.at{0}\n"
+        "  %x.at{0} = getelementptr double, ptr %x, i32 {1}\n  store double %value{0}, ptr %x.at{0}\n",
+        u, nodeOf[u]);
 }
 
 // The lists of outputs, and for each the place of its value in what the kernel writes: RES, CHG, JR, JQ side by side.
@@ -186,10 +195,72 @@ void CoreModel::outputs() {
   set("partials", rowOf.size()), set("room", 2 * size_t(n) + 2 * size_t(entries));
   table("outputs", arrayOf("[3 x i8]", list));
   table("stamps", arrayOf("[3 x i8]", stamps));
-  table("from", numbers("i32", from));
-  table("columns", numbers("i32", columns));
-  table("rowOf", numbers("i32", rowOf));
   table("pattern", numbers("i64", pattern));
+  values["storeSteps"] = storeSteps(from, columns, rowOf, static_cast<uint32_t>(rows.size()));
+}
+
+// core.store as straight code: `from` has the place of each output in %out, the conductances' columns and rows stand beside. Eight
+// sums side by side tell what is not finite: one alone would be a chain as long as the outputs are many.
+std::string CoreModel::storeSteps(const std::vector<uint32_t>& from, const std::vector<uint32_t>& columns,
+                                  const std::vector<uint32_t>& rowOf, uint32_t rows) const {
+  const auto partials = static_cast<uint32_t>(columns.size()), count = static_cast<uint32_t>(from.size());
+  std::string text;
+  std::array<std::string, 8> sums;
+  uint32_t watched = 0;
+  auto scaled = [&](const std::string& way, uint32_t k) {
+    text += std::format("  %{0}raw.at{1} = getelementptr double, ptr %out, i32 {2}\n  %{0}raw{1} = load double, ptr %{0}raw.at{1}\n"
+                        "  %{0}v{1} = fmul double %m, %{0}raw{1}\n", way, k, from[k]);
+    return std::format("%{}v{}", way, k);
+  };
+  auto store = [&](const std::string& way, uint32_t k, const std::string& value) {
+    std::string& sum = sums[watched++ % sums.size()];
+    text += std::format("  %{0}column.at{1} = getelementptr ptr, ptr %columns, i32 {1}\n  %{0}column{1} = load ptr, ptr %{0}column.at{1}\n"
+                        "  %{0}into{1} = getelementptr double, ptr %{0}column{1}, i64 %to\n  store double {2}, ptr %{0}into{1}\n"
+                        "  %{0}none{1} = fmul double {2}, 0.0\n  %{0}seen{1} = fadd double {3}, %{0}none{1}\n",
+                        way, k, value, sum);
+    sum = std::format("%{}seen{}", way, k);
+  };
+  auto total = [&](const std::string& way) {
+    for (size_t k = 1; k < sums.size(); ++k)
+      text += std::format("  %{0}all{1} = fadd double {2}, {3}\n", way, k, k == 1 ? sums[0] : std::format("%{}all{}", way, k - 1), sums[k]);
+    return std::format("%{}all{}", way, sums.size() - 1);
+  };
+  std::string first[2];
+  for (const bool carried : {false, true}) {
+    const std::string way = carried ? "c." : "h.";
+    text += carried ? "there:\n" : "here:\n";
+    sums.fill("0.0"), watched = 0;
+    std::vector<uint8_t> stepped(nodeOf.size(), 0);
+    for (uint32_t u : columns)
+      if (carried && !stepped[u]++)
+        text += std::format(
+            "  %there.at.at{0} = getelementptr ptr, ptr %iterate, i32 {0}\n  %there.at{0} = load ptr, ptr %there.at.at{0}\n"
+            "  %there.e{0} = getelementptr double, ptr %there.at{0}, i64 %e\n  %there{0} = load double, ptr %there.e{0}\n"
+            "  %here.at{0} = getelementptr double, ptr %x, i32 {1}\n  %here{0} = load double, ptr %here.at{0}\n"
+            "  %way{0} = fsub double %there{0}, %here{0}\n",
+            u, nodeOf[u]);
+    for (uint32_t r = 0; r < rows; ++r) {
+      std::string f = scaled(way, r);
+      for (uint32_t p = 0; p < partials; ++p) {
+        if (rowOf[p] != r) continue;
+        const std::string g = scaled(way, rows + p);
+        store(way, rows + p, g);
+        if (!carried) continue;
+        text += std::format("  %share{0} = fmul double {1}, %way{2}\n  %sum{0} = fadd double {3}, %share{0}\n", p, g, columns[p], f);
+        f = std::format("%sum{}", p);
+      }
+      store(way, r, f);
+    }
+    first[carried] = total(way);
+    text += "  br label %joined\n";
+  }
+  text += std::format("joined:\n  %first = phi double [ {}, %here ], [ {}, %there ]\n  br i1 %static, label %done, label %rest\nrest:\n",
+                      first[0], first[1]);
+  sums.fill("0.0"), sums[0] = "%first", watched = 1;
+  for (uint32_t k = rows + partials; k < count; ++k) store("r.", k, scaled("r.", k));
+  const std::string last = total("r.");
+  return text + std::format("  br label %done\ndone:\n  %sum = phi double [ %first, %joined ], [ {}, %rest ]\n"
+                            "  %bad = fcmp uno double %sum, 0.0\n  ret i1 %bad\n", last);
 }
 
 // The noise generators: one per call and branch. The rows of one call are one source.

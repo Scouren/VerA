@@ -559,12 +559,15 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
 }
 
 // What a GPU's kernels take from a set-up cache: that of the library's kernels (vams_model.num_cache), where it needs no
-// environment. Not in a long model: hundreds of numbers for every instance.
-static SetupPlan gpuPlan(const AmirModule& m, const CfgDeps& deps, const CodegenOptions& options) {
-  if (bodySize(m) > kLongModel || flattened(m)) return {};
-  SetupPlan plan =
-      planSetup(m, deps, {.domainChecks = cfgNeedsEnv(m, options.skipSysTasks), .skipSysTasks = options.skipSysTasks});
-  return plan.env ? SetupPlan() : plan;
+// environment. Not in a long model: hundreds of numbers for every instance. `core`: a device of --emit=core has them in its card,
+// one for all its instances, and `finish` gives the set-up the given flags.
+static SetupPlan gpuPlan(const AmirModule& m, const CfgDeps& deps, const CodegenOptions& options, bool core = false) {
+  if (!core && (bodySize(m) > kLongModel || flattened(m))) return {};
+  SetupPlan plan = planSetup(m, deps,
+                             {.domainChecks = cfgNeedsEnv(m, options.skipSysTasks) && !core,
+                              .skipSysTasks = options.skipSysTasks,
+                              .shared = core});
+  return plan.env && !core ? SetupPlan() : plan;
 }
 
 bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options) {
@@ -628,7 +631,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     times.tell(out.table);
   }
   const NodeTable& table = out.table;
-  const SetupPlan plan = gpuPlan(m, deps, x.opt);
+  const SetupPlan plan = gpuPlan(m, deps, x.opt, x.core);
   out.cache = plan.count;
   if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup_lane")))
     return std::unexpected("the set-up of a GPU's kernels");

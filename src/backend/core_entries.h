@@ -223,7 +223,9 @@ setup:
   ${setup}
   ; a model that stops at its first evaluation refuses its card, whatever the bias
   call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
-  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, ptr @core.fieldValues, ptr %card, ptr %out, ptr %next, ptr null, ptr null, ptr null, i32 ${analysisDc}, i1 false)
+  %env = alloca [${envSize} x i8], align 8
+  call void @core.prepare(ptr %env, ptr @core.fieldValues, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
+  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, ptr @core.fieldValues, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
   %stops = and i32 %status, ${refusing}
   %good.card = icmp eq i32 %stops, 0
   %answer = select i1 %good.card, i8 0, i8 4
@@ -320,7 +322,9 @@ evaluate:
 none:
   ret i64 0
 run:
-  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, ptr @core.fieldValues, ptr %card, ptr %out, ptr %next, ptr null, ptr %modes, ptr null, i32 ${analysisDc}, i1 false)
+  %env = alloca [${envSize} x i8], align 8
+  call void @core.prepare(ptr %env, ptr @core.fieldValues, ptr %card, ptr null, ptr %modes, ptr null, i32 ${analysisDc})
+  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, ptr @core.fieldValues, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
   br label %short
 short:
   %s = phi i32 [ 0, %run ], [ %s.next, %joined ]
@@ -471,12 +475,8 @@ done:
 }
 
 ; ---- evaluations -------------------------------------------------------------------------------
-; One device at `x`, a value per node: RES, CHG, JR and JQ side by side in `out`. `static`: RES and JR alone.
-define internal i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %noise, ptr %modes, ptr %limits, i32 %analysis, i1 %static) alwaysinline {
-entry:
-  %env = alloca [${envSize} x i8], align 8
-  %time.at = getelementptr double, ptr %fields, i32 1
-  %time = load double, ptr %time.at
+; What an evaluation is told besides its point: the same for all elements of a chunk. `%fields`: the multiplier, then the time.
+define internal void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr %noise, ptr %modes, ptr %limits, i32 %analysis) alwaysinline {
   call void @llvm.memset.p0.i64(ptr align 8 %env, i8 0, i64 ${envSize}, i1 false)
   %analysis.at = getelementptr i8, ptr %env, i64 ${envAnalysis}
   store i32 %analysis, ptr %analysis.at
@@ -494,6 +494,14 @@ entry:
   store ptr %modes, ptr %modes.at
   %limits.at = getelementptr i8, ptr %env, i64 ${envLimits}
   store ptr %limits, ptr %limits.at
+  ret void
+}
+
+; One device at `x`, a value per node: RES, CHG, JR and JQ side by side in `out`. `static`: RES and JR alone.
+define internal i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 %static) alwaysinline {
+entry:
+  %time.at = getelementptr double, ptr %fields, i32 1
+  %time = load double, ptr %time.at
   %T.at = getelementptr double, ptr %card, i32 ${temperature}
   %T = load double, ptr %T.at
   %cache = getelementptr double, ptr %card, i32 ${cache}
@@ -509,28 +517,11 @@ all:
   ret i32 %all.status
 }
 
-; The point, the fields and the state of element `e` from the columns; the multiplier. `%fields`: it, then the time (0 where the
-; model does not read it).
+; Element `e` from the columns: the point, the fields (the time is 0 where the model does not read it) and the first `states`
+; cells of its state; the multiplier. Before the first element `%state` has every variable's first value (@core.cells).
 define internal double @core.gather(ptr %columns, i64 %e, ptr %x, ptr %state, i32 %states, ptr %fields) alwaysinline {
 entry:
-  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
-  br label %point
-point:
-  %u = phi i32 [ 0, %entry ], [ %u.next, %one ]
-  %more = icmp ult i32 %u, ${unknowns}
-  br i1 %more, label %one, label %field
-one:
-  %column.at = getelementptr ptr, ptr %columns, i32 %u
-  %column = load ptr, ptr %column.at
-  %value.at = getelementptr double, ptr %column, i64 %e
-  %value = load double, ptr %value.at
-  %node.at = getelementptr i32, ptr @core.nodeOf, i32 %u
-  %node = load i32, ptr %node.at
-  %x.at = getelementptr double, ptr %x, i32 %node
-  store double %value, ptr %x.at
-  %u.next = add i32 %u, 1
-  br label %point
-field:
+${gatherSteps}
   %m.column.at = getelementptr ptr, ptr %columns, i32 ${unknowns}
   %m.column = load ptr, ptr %m.column.at
   %m.value.at = getelementptr double, ptr %m.column, i64 %e
@@ -580,15 +571,68 @@ define internal i32 @core.flags(i32 %status) alwaysinline {
   ret i32 %flags
 }
 
+; The outputs of element `e` times the multiplier, the currents carried from `x` to the iterate if there is one, into element
+; `to` of a column each. `static`: currents and conductances alone. Whether one is not finite: an infinity or a NaN times 0 is a NaN.
+define internal i1 @core.store(ptr %out, ptr %columns, i64 %to, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static) alwaysinline {
+entry:
+  %stays = icmp eq ptr %iterate, null
+  br i1 %stays, label %here, label %there
+${storeSteps}
+}
+
+; The same for outputs that share columns: each goes where `places` says, added to what an output before has put there.
+define internal i1 @core.store.shared(ptr %row, ptr %columns, ptr %places, i64 %e, i32 %count) alwaysinline {
+entry:
+  br label %next
+next:
+  %o = phi i32 [ 0, %entry ], [ %o.next, %written ]
+  %stores = phi i32 [ 0, %entry ], [ %stores.next, %written ]
+  %bad = phi i1 [ false, %entry ], [ %bad.next, %written ]
+  %more = icmp ult i32 %o, %count
+  br i1 %more, label %one, label %done
+one:
+  %row.at = getelementptr double, ptr %row, i32 %o
+  %value = load double, ptr %row.at
+  %size = call double @llvm.fabs.f64(double %value)
+  %infinite = fcmp uge double %size, 0x7FF0000000000000
+  %bad.next = or i1 %bad, %infinite
+  %place.at = getelementptr i16, ptr %places, i32 %o
+  %place.short = load i16, ptr %place.at
+  %place = zext i16 %place.short to i32
+  %column.at = getelementptr ptr, ptr %columns, i32 %place
+  %column = load ptr, ptr %column.at
+  %into = getelementptr double, ptr %column, i64 %e
+  %is.first = icmp eq i32 %place, %stores
+  br i1 %is.first, label %new, label %added
+new:
+  store double %value, ptr %into
+  br label %written
+added:
+  %already = load double, ptr %into
+  %together = fadd double %already, %value
+  store double %together, ptr %into
+  br label %written
+written:
+  %is.new = zext i1 %is.first to i32
+  %stores.next = add i32 %stores, %is.new
+  %o.next = add i32 %o, 1
+  br label %next
+done:
+  ret i1 %bad
+}
+
 define internal i32 @core.linearize(ptr %chunk, i32 %count, i1 %static) alwaysinline {
 entry:
+  %env = alloca [${envSize} x i8], align 8
   %fields = alloca [2 x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
   %out = alloca [${room} x double], align 8
   %row = alloca [${outputs} x double], align 8
+  %rows = alloca [${outputs} x ptr], align 8
   call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
   %outputs.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 1
   %card.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 2
   %first.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 3
@@ -602,109 +646,42 @@ entry:
   %end = load i64, ptr %end.at
   %iterate = load ptr, ptr %iterate.at
   %places = load ptr, ptr %places.at
-  %at.iterate = icmp ne ptr %iterate, null
   %own.columns = icmp eq ptr %places, null
-  br label %element
+  call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
+  br i1 %own.columns, label %element, label %point.at
+point.at:
+  ; a row of its own for one element, read back where the places say
+  %p = phi i32 [ 0, %entry ], [ %p.next, %point.at ]
+  %p.from = getelementptr double, ptr %row, i32 %p
+  %p.to = getelementptr ptr, ptr %rows, i32 %p
+  store ptr %p.from, ptr %p.to
+  %p.next = add i32 %p, 1
+  %p.more = icmp ult i32 %p.next, %count
+  br i1 %p.more, label %point.at, label %element
 element:
-  %e = phi i64 [ %first, %entry ], [ %e.next, %stored ]
-  %flags = phi i32 [ 0, %entry ], [ %flags.next, %stored ]
+  %e = phi i64 [ %first, %entry ], [ %first, %point.at ], [ %e.next, %stored ]
+  %flags = phi i32 [ 0, %entry ], [ 0, %point.at ], [ %flags.next, %stored ]
   %more = icmp ult i64 %e, %end
   br i1 %more, label %evaluate, label %done
 evaluate:
   %m.given = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr null, ptr null, ptr null, i32 ${analysisDc}, i1 %static)
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 %static)
   %ended = call i32 @core.flags(i32 %status)
   %flags.ended = or i32 %flags, %ended
   ; no solve may take what a failed evaluation left
   %fails = and i32 %status, ${failed}
   %usable = icmp eq i32 %fails, 0
   %m = select i1 %usable, double %m.given, double 0x7FF8000000000000
-  br label %scale
-scale:
-  %i = phi i32 [ 0, %evaluate ], [ %i.next, %scale.one ]
-  %i.more = icmp ult i32 %i, %count
-  br i1 %i.more, label %scale.one, label %scaled
-scale.one:
-  %from.at = getelementptr i32, ptr @core.from, i32 %i
-  %from = load i32, ptr %from.at
-  %raw.at = getelementptr double, ptr %out, i32 %from
-  %raw = load double, ptr %raw.at
-  %scaled.value = fmul double %m, %raw
-  %row.at = getelementptr double, ptr %row, i32 %i
-  store double %scaled.value, ptr %row.at
-  %i.next = add i32 %i, 1
-  br label %scale
-scaled:
-  br i1 %at.iterate, label %carry, label %store
-carry:
-  %p = phi i32 [ 0, %scaled ], [ %p.next, %carry.one ]
-  %p.more = icmp ult i32 %p, ${partials}
-  br i1 %p.more, label %carry.one, label %store
-carry.one:
-  %g.place = add i32 %p, ${rows}
-  %g.at = getelementptr double, ptr %row, i32 %g.place
-  %g = load double, ptr %g.at
-  %unknown.at = getelementptr i32, ptr @core.columns, i32 %p
-  %unknown = load i32, ptr %unknown.at
-  %iterate.column.at = getelementptr ptr, ptr %iterate, i32 %unknown
-  %iterate.column = load ptr, ptr %iterate.column.at
-  %iterate.value.at = getelementptr double, ptr %iterate.column, i64 %e
-  %iterate.value = load double, ptr %iterate.value.at
-  %node.at = getelementptr i32, ptr @core.nodeOf, i32 %unknown
-  %node = load i32, ptr %node.at
-  %x.at = getelementptr double, ptr %x, i32 %node
-  %x.value = load double, ptr %x.at
-  %distance = fsub double %iterate.value, %x.value
-  %share = fmul double %g, %distance
-  %f.place.at = getelementptr i32, ptr @core.rowOf, i32 %p
-  %f.place = load i32, ptr %f.place.at
-  %f.at = getelementptr double, ptr %row, i32 %f.place
-  %f = load double, ptr %f.at
-  %f.carried = fadd double %f, %share
-  store double %f.carried, ptr %f.at
-  %p.next = add i32 %p, 1
-  br label %carry
-store:
-  %o = phi i32 [ 0, %scaled ], [ 0, %carry ], [ %o.next, %written ]
-  %stores = phi i32 [ 0, %scaled ], [ 0, %carry ], [ %stores.next, %written ]
-  %bad = phi i1 [ false, %scaled ], [ false, %carry ], [ %bad.next, %written ]
-  %o.more = icmp ult i32 %o, %count
-  br i1 %o.more, label %store.one, label %stored
-store.one:
-  %value.at = getelementptr double, ptr %row, i32 %o
-  %value = load double, ptr %value.at
-  %size = call double @llvm.fabs.f64(double %value)
-  %infinite = fcmp uge double %size, 0x7FF0000000000000
-  %bad.next = or i1 %bad, %infinite
-  br i1 %own.columns, label %place.own, label %place.given
-place.given:
-  %place.at = getelementptr i16, ptr %places, i32 %o
-  %place.short = load i16, ptr %place.at
-  %place.wide = zext i16 %place.short to i32
-  br label %placed
-place.own:
-  br label %placed
-placed:
-  %place = phi i32 [ %place.wide, %place.given ], [ %o, %place.own ]
-  %column.at = getelementptr ptr, ptr %columns, i32 %place
-  %column = load ptr, ptr %column.at
-  %into = getelementptr double, ptr %column, i64 %e
-  %is.first = icmp eq i32 %place, %stores
-  br i1 %is.first, label %new, label %added
-new:
-  store double %value, ptr %into
-  br label %written
-added:
-  %already = load double, ptr %into
-  %sum = fadd double %already, %value
-  store double %sum, ptr %into
-  br label %written
-written:
-  %is.new = zext i1 %is.first to i32
-  %stores.next = add i32 %stores, %is.new
-  %o.next = add i32 %o, 1
-  br label %store
+  br i1 %own.columns, label %own, label %shared
+own:
+  %bad.own = call i1 @core.store(ptr %out, ptr %columns, i64 %e, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
+  br label %stored
+shared:
+  %bad.row = call i1 @core.store(ptr %out, ptr %rows, i64 0, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
+  %bad.shared = call i1 @core.store.shared(ptr %row, ptr %columns, ptr %places, i64 %e, i32 %count)
+  br label %stored
 stored:
+  %bad = phi i1 [ %bad.own, %own ], [ %bad.shared, %shared ]
   %bad.flag = zext i1 %bad to i32
   %flags.next = or i32 %flags.ended, %bad.flag
   %e.next = add i64 %e, 1
@@ -724,6 +701,7 @@ define i32 @${symbol}linearize_static(ptr %chunk) {
 
 define i32 @${symbol}accept(ptr %chunk) {
 entry:
+  %env = alloca [${envSize} x i8], align 8
   %fields = alloca [2 x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
@@ -739,6 +717,8 @@ entry:
   %card = load ptr, ptr %card.at
   %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
+  call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
   %remembers = icmp ne i32 ${state}, 0
   br i1 %remembers, label %element, label %nothing
 nothing:
@@ -750,7 +730,7 @@ element:
   br i1 %more, label %evaluate, label %done
 evaluate:
   %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr null, ptr null, ptr null, i32 ${analysisDc}, i1 false)
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
   %ended = call i32 @core.flags(i32 %status)
   %flags.next = or i32 %flags, %ended
   br label %store
@@ -779,6 +759,7 @@ done:
 ; Per generator its density at 1 Hz, then per generator its exponent. The kernel gives a coefficient, a power, an exponent.
 define i32 @${symbol}noise(ptr %chunk) {
 entry:
+  %env = alloca [${envSize} x i8], align 8
   %fields = alloca [2 x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
@@ -795,6 +776,8 @@ entry:
   %card = load ptr, ptr %card.at
   %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
+  call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr %terms, ptr null, ptr null, i32 ${analysisNoise})
   %any = icmp ne i32 ${generators}, 0
   br i1 %any, label %element, label %nothing
 nothing:
@@ -807,7 +790,7 @@ element:
 evaluate:
   call void @llvm.memset.p0.i64(ptr align 8 %terms, i8 0, i64 ${generatorsBytes}, i1 false)
   %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %terms, ptr null, ptr null, i32 ${analysisNoise}, i1 false)
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
   %ended = call i32 @core.flags(i32 %status)
   br label %store
 store:

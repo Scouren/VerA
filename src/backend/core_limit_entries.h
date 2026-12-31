@@ -323,6 +323,7 @@ define internal void @core.start(ptr %s, ptr %args, i32 %node, i32 %from, i32 %s
 ; ---- the entries --------------------------------------------------------------------------------
 define i32 @${symbol}limit(ptr %chunk) {
 entry:
+  %env = alloca [${envSize} x i8], align 8
   %fields = alloca [2 x double], align 8
   %nodes = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
@@ -344,6 +345,8 @@ entry:
   %card = load ptr, ptr %card.at
   %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
+  call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr %args, i32 ${analysisDc})
   %before = getelementptr ptr, ptr %inputs, i32 ${unknowns}
   br label %element
 element:
@@ -355,7 +358,7 @@ evaluate:
   ; the arguments are those of the point before; its columns, then the fields, are what an evaluation takes
   %m = call double @core.gather(ptr %before, i64 %e, ptr %nodes, ptr %state, i32 0, ptr %fields)
   call void @llvm.memset.p0.i64(ptr align 8 %args, i8 0, i64 ${limitSitesBytes}, i1 false)
-  %status = call i32 @core.evaluate(ptr %nodes, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr null, ptr null, ptr %args, i32 ${analysisDc}, i1 false)
+  %status = call i32 @core.evaluate(ptr %nodes, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
   br label %copy
 copy:
   %u = phi i32 [ 0, %evaluate ], [ %u.next, %copy.one ]
@@ -408,6 +411,7 @@ done:
 
 define i32 @${symbol}seed(ptr %chunk) {
 entry:
+  %env = alloca [${envSize} x i8], align 8
   %fields = alloca [2 x double], align 8
   store [2 x double] zeroinitializer, ptr %fields
   %nodes = alloca [${nodes} x double], align 8
@@ -425,6 +429,7 @@ entry:
   %card = load ptr, ptr %card.at
   %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
+  call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr %args, i32 ${analysisDc})
   %m.column = load ptr, ptr %inputs
   br label %element
 element:
@@ -437,7 +442,7 @@ evaluate:
   store double %m, ptr %fields
   call void @llvm.memset.p0.i64(ptr align 8 %args, i8 0, i64 ${limitSitesBytes}, i1 false)
   call void @llvm.memset.p0.i64(ptr align 8 %s, i8 0, i64 ${pointsBytes}, i1 false)
-  %status = call i32 @core.evaluate(ptr %nodes, ptr @core.cells, ptr %fields, ptr %card, ptr %out, ptr %next, ptr null, ptr null, ptr %args, i32 ${analysisDc}, i1 false)
+  %status = call i32 @core.evaluate(ptr %nodes, ptr @core.cells, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
 ${seedSteps}  br label %store
 store:
   %rest = phi i64 [ ${seeds}, %evaluate ], [ %rest.next, %store.one ]

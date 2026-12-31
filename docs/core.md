@@ -14,7 +14,7 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 | Entry | |
 |---|---|
 | `layout` | constant data: how many unknowns, rows, charge sites, state cells; the order of `linearize`'s outputs; the noise generators; which unknowns are flows |
-| `initialize`, `set`, `set_simparam`, `finish` | a card: doubles without a pointer, copied by `memcpy`. `finish` computes dependent defaults and what the card and temperature decide, and checks ranges; finished again it is the same |
+| `initialize`, `set`, `set_simparam`, `finish` | a card: doubles without a pointer, copied by `memcpy`. `finish` computes dependent defaults, checks ranges, and computes once everything of the model that the card and the temperature decide: `linearize` reads it from the card. Finished again it is the same |
 | `value`, `same`, `instance` | a parameter as the model uses it; whether two cards are one; an instance's field by name: `mfactor` and, in a model that reads it, `$abstime` |
 | `collapse` | per unknown the lowest one that this card's shorts join it with; a bit for each at ground |
 | `dc_pattern` | per row the unknowns its current can depend on, and what the card joins them with |
@@ -31,6 +31,7 @@ The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an
 * **A row has a current** only if something but a charge adds to it. **Charge sites** are the rows' charges; one whose charge is another's with the sign turned shares its site.
 * **`c * ddt(v)` with a `c` that depends on the bias** has no charge that is a function of the potentials. The charge is kept in the state: `q = q_before + c (v - v_before)`, as SPICE integrates
   such a capacitance (`core_charges.cpp`). Where the derivative enters anything but contributions, it stays an unknown.
+* **`$mfactor` is no number of the card**: instances of one card may differ in it, and what depends on it is computed at every evaluation.
 * **State** is what a variable keeps from one point to the next and somebody reads there, not each variable that is assigned.
 * **Set by name**, letters of any case: `set` parameters, their aliases and the elements of parameter arrays (`c[3]`, also as `cZ5b3Z5d`); `set_simparam` what `$simparam` reads, also in a parameter's default, and `$temperature` in kelvin. Status 1 there: the
   model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
@@ -87,7 +88,8 @@ The kernel's text has `layout`, `dc_pattern`, `linearize`, `linearize_static`, `
 How (`src/backend/straight/`): the module's control flow is run on the cards with expressions for values (`walk.cpp`), decisions of the card taken and written down, those of the bias as choices, loops
 unrolled. The expressions are a graph where equal ones are one (`graph.cpp`). Unknowns that the cards short become one, and potentials are taken against the reference (`kernel.cpp`). The partials come
 by eliminating the vertices with the fewest products first (`partials.cpp`); each partial carries the choices it has passed, so that what an arm not taken computes, infinity or no number, meets no
-zero. For that every value knows under which choices the source computes it. The clamps of `$limit` are choices too (`limit.cpp`). `emit.cpp` writes the nodes in the order in which a machine with an endless window would begin them, which is a fifth of the time. No name of a
+zero. For that every value knows under which choices the source computes it. The clamps of `$limit` are choices too (`limit.cpp`). `emit.cpp` writes the nodes in the order in which a machine with an endless window would begin them: a processor looks some 200
+instructions ahead, less than one chain of roots, divisions and exponentials takes, and in the order of the outputs one chain stands behind the other. It is a fifth of the time for the same arithmetic. No name of a
 module, a parameter or a node stands in any of it.
 
 ## How it is made

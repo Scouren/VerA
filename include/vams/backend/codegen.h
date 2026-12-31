@@ -78,6 +78,7 @@ struct CodegenOptions {
   bool fastMath = false;       // --fast-math
   bool order = true;  // --no-order: a compact model's kernel keeps the order LLVM's passes left (src/backend/order.cpp)
   bool coreValues = false;      // --values: of a device of --emit=core the operating-point values alone
+  uint64_t coreSource = 0;      // of the files it is made of, as they stand: the same for a device and its values
   bool vectorMath = true;       // --no-vector-math: math functions once per lane in vector code (the same results)
   bool freezeParams = false;    // --freeze-params
   unsigned units = 0;           // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)

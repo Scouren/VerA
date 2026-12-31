@@ -359,6 +359,31 @@ AmirModule withoutEffects(const AmirModule& m, const std::vector<uint8_t>& gone)
   return part;
 }
 
+std::optional<AmirModule> withoutLimits(const AmirModule& m) {
+  std::vector<uint32_t> is(m.body.insts.size());
+  bool any = false;
+  for (uint32_t i = 0; i < is.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    const bool limits =
+        static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit && in.b != kNone32;
+    is[i] = limits ? is[m.body.insts[in.b].a] : i;  // (an argument stands before the call)
+    any = any || limits;
+  }
+  if (!any || !startsWithZero(m)) return std::nullopt;
+  AmirModule plain = copyOf(m);
+  for (uint32_t i = 0; i < is.size(); ++i) {
+    ir::Inst& in = plain.body.insts[i];
+    if (is[i] != i) {
+      clear(m, in);
+      continue;
+    }
+    const ir::OpInfo& info = kAmirOps[in.op];
+    for (const auto& [kind, v] : {std::pair(info.a, &in.a), std::pair(info.b, &in.b), std::pair(info.c, &in.c)})
+      if ((kind == ir::Operand::V || kind == ir::Operand::O) && *v < is.size()) *v = is[*v];
+  }
+  return plain;
+}
+
 std::optional<AmirModule> onlyWith(const AmirModule& m, const std::vector<uint8_t>& setup,
                                    const std::vector<uint8_t>& kept) {
   if (!startsWithZero(m)) return std::nullopt;

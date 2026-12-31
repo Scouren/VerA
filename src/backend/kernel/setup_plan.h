@@ -219,6 +219,7 @@ struct PlanOptions {
   std::vector<uint8_t> settled = {};  // SetupPlan::settled
   bool shared = false;                // a card of --emit=core: it has what $simparam reads, and serves many instances:
                                       // $mfactor is no number of it
+  std::vector<uint32_t> reads = {};   // values that another module of the same instructions reads besides
   uint32_t warmth = 0;                // the least work that makes values of a potential worth cells; 0: none
 };
 SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, const PlanOptions& options);

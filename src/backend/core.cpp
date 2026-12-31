@@ -613,7 +613,13 @@ std::expected<CoreText, std::string> CoreModel::make() {
   for (const auto& [intrinsic, declaration] : kCoreIntrinsics)
     if (!LLVMGetNamedFunction(x.mod, intrinsic.data())) out += declaration;
   out += tables + filled(kCoreEntries) + filled(limited.steps.empty() ? kCoreNoLimits : kCoreLimitEntries);
+  // The values of a device are made of the same files with other macros, and read its card and its state: a symbol of both holds them
+  // together.
+  const uint64_t card =
+      fnv1a(std::format("{} {} {}", values.at("words"), values.at("state"), values.at("nodes")), x.opt.coreSource);
+  values["cardSymbol"] = std::format("{}card_{:016x}", values.at("symbol"), card);
   if (x.opt.coreValues) return CoreText{valuesAlone(std::move(out)), {}};
+  out += std::format("\n@{} = constant i8 0\n", values.at("cardSymbol"));
   // The kernels of the model refer to a symbol that tells this source and this compiler from all others.
   facts.made = std::format("{}made_{:016x}", values.at("symbol"), fnv1a(out));
   out += std::format("\n@{} = constant i8 0\n", facts.made);

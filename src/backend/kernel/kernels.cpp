@@ -562,12 +562,14 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
 // What a GPU's kernels take from a set-up cache: that of the library's kernels (vams_model.num_cache), where it needs no
 // environment. Not in a long model: hundreds of numbers for every instance. `core`: a device of --emit=core has them in its card,
 // one for all its instances, and `finish` gives the set-up the given flags.
-static SetupPlan gpuPlan(const AmirModule& m, const CfgDeps& deps, const CodegenOptions& options, bool core = false) {
+static SetupPlan gpuPlan(const AmirModule& m, const CfgDeps& deps, const CodegenOptions& options, bool core = false,
+                         std::vector<uint32_t> reads = {}) {
   if (!core && (bodySize(m) > kLongModel || flattened(m))) return {};
   SetupPlan plan = planSetup(m, deps,
                              {.domainChecks = cfgNeedsEnv(m, options.skipSysTasks) && !core,
                               .skipSysTasks = options.skipSysTasks,
-                              .shared = core});
+                              .shared = core,
+                              .reads = std::move(reads)});
   return plan.env && !core ? SetupPlan() : plan;
 }
 
@@ -680,8 +682,12 @@ static std::string emitCheck(Unit& x, const AmirModule& m, const CfgDeps& D, con
   return lane.error;
 }
 
-std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
+std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& given,
                                                               const StringInterner& strings, const std::string& name) {
+  // The entry `limit` of a device of --emit=core asks what the calls of $limit are given; the points it makes are what all others get,
+  // and there $limit is its argument. As a call it has a derivative of its own (CfgDeps::Aux::Limit), a lane more in every slope.
+  const std::optional<AmirModule> limited = x.core ? withoutLimits(given) : std::nullopt;
+  const AmirModule& m = limited ? *limited : given;
   CfgDeps deps(m, true);
   if (x.core) deps.direct = directBranches(m, deps, x.terminals);
   GpuLaneKernels out;
@@ -730,23 +736,33 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
   }
   const AmirModule& quiet = split ? split->quiet : body;
   const CfgDeps& own = split ? *quietDeps : deps;
-  const SetupPlan plan = gpuPlan(quiet, own, x.opt, x.core);
+  std::vector<uint32_t> limitsRead;
+  auto isLimit = [](const ir::Inst& in) {
+    return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit;
+  };
+  if (limited)
+    for (const ir::Inst& in : given.body.insts)
+      if (isLimit(in)) eachOperand(in, [&](uint32_t v) { limitsRead.push_back(v); });
+  SetupPlan plan = gpuPlan(quiet, own, x.opt, x.core, std::move(limitsRead));
+  for (uint32_t i = 0; limited && i < plan.is.size(); ++i)
+    if (isLimit(given.body.insts[i])) plan.is[i] = 0;  // (a constant stands in its place)
   out.cache = plan.count;
   if (plan.count && !(out.setup = emitLaneSetup(x, quiet, own, table, plan, name + "_setup_lane")))
     return std::unexpected("the set-up of a GPU's kernels");
   // What is asked between the evaluations reads a part of the body.
-  auto partOf = [&](const char* suffix, LLVMValueRef& fn, auto&& isKept) -> std::string {
-    std::vector<uint8_t> kept(quiet.body.insts.size(), 0);
-    for (uint32_t i = 0; i < kept.size(); ++i) kept[i] = isKept(quiet.body.insts[i]);
+  auto partOf = [&](const char* suffix, LLVMValueRef& fn, auto&& isKept, const AmirModule& of, const CfgDeps& itsDeps,
+                    const NodeTable& itsTable) -> std::string {
+    std::vector<uint8_t> kept(of.body.insts.size(), 0);
+    for (uint32_t i = 0; i < kept.size(); ++i) kept[i] = isKept(of.body.insts[i]);
     if (std::ranges::none_of(kept, std::identity())) return "";
     const std::optional<AmirModule> part =
-        onlyWith(quiet, plan.count ? plan.is : std::vector<uint8_t>(kept.size(), 0), kept);
+        onlyWith(of, plan.count ? plan.is : std::vector<uint8_t>(kept.size(), 0), kept);
     if (!part) return "";
     const bool slopes = std::ranges::any_of(part->body.insts, [](const ir::Inst& in) {
       return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx;
     });
-    const CfgDeps seen(own, {}, *part, !slopes);
-    KernelEmitter lane(x, *part, seen, &table, Variant::NodesResist, name + suffix, true, nullptr,
+    const CfgDeps seen(itsDeps, {}, *part, !slopes);
+    KernelEmitter lane(x, *part, seen, &itsTable, Variant::NodesResist, name + suffix, true, nullptr,
                        KernelEmitter::Device::Gpu);
     lane.plan = plan.count ? &plan : nullptr, lane.whole = &m;
     lane.textDefaults.resize(m.params.size());
@@ -755,19 +771,24 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     return lane.error;
   };
   if (x.core) {
-    auto isLimit = [](const ir::Inst& in) {
-      return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit;
-    };
+    if (limited) {
+      CfgDeps all(given, true);
+      all.direct = directBranches(given, all, x.terminals);
+      const NodeTable withLimits = cfgNodeTable(given, all, strings);
+      if (std::string error = partOf("_limits_lane", out.limits, isLimit, given, all, withLimits); !error.empty())
+        return std::unexpected(error);
+    }
     auto isState = [](const ir::Inst& in) {
       return static_cast<AOp>(in.op) == AOp::Store || static_cast<AOp>(in.op) == AOp::SysTask;
     };
-    if (std::string error = partOf("_limits_lane", out.limits, isLimit); !error.empty()) return std::unexpected(error);
-    if (std::string error = partOf("_states_lane", out.states, isState); !error.empty()) return std::unexpected(error);
+    if (std::string error = partOf("_states_lane", out.states, isState, quiet, own, table); !error.empty())
+      return std::unexpected(error);
     auto isValue = [&](const ir::Inst& in) {
       return x.opt.coreValues && static_cast<AOp>(in.op) == AOp::Store &&
              std::ranges::contains(quiet.outputs, in.a, &AmirModule::OutputVar::memory);
     };
-    if (std::string error = partOf("_values_lane", out.values, isValue); !error.empty()) return std::unexpected(error);
+    if (std::string error = partOf("_values_lane", out.values, isValue, quiet, own, table); !error.empty())
+      return std::unexpected(error);
   }
   for (const bool resist : {false, true}) {
     KernelEmitter lane(x, quiet, own, &table, resist ? Variant::NodesResist : Variant::Nodes,

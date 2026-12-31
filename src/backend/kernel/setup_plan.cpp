@@ -483,6 +483,7 @@ void SetupPlanner::whatTheKernelsRead() {
       p.slot[v] = 0;
     }
   };
+  for (uint32_t v : o.reads) readAt(v, blockOf[v], false);
   for (uint32_t i = 0; i < n; ++i) {
     const ir::Inst& in = body.insts[i];
     const AOp op = opOf(i);

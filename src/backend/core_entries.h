@@ -892,8 +892,12 @@ done:
 
 // --values: what the model names of itself at a point (its output variables), a text of its own.
 inline constexpr std::string_view kCoreValues = R"(
+; Only the device made of the same files has the symbol: another one does not link.
+@${cardSymbol} = external constant i8
+
 define i32 @${symbol}values(ptr %chunk) {
 entry:
+  %made = load volatile i8, ptr @${cardSymbol}
   %env = alloca [${envSize} x i8], align 8
   %fields = alloca [3 x double], align 8
   %x = alloca [${nodes} x double], align 8

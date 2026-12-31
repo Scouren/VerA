@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <random>
 #include <set>
 #include <tuple>
@@ -30,7 +31,7 @@ namespace {
 // A device with its card, one element at a time.
 struct Core {
   void* library = nullptr;
-  std::string name, messages, modelText, kernelText;
+  std::string name, messages, modelText, kernelText, valuesText;
   const vams_core_layout* at = nullptr;
   std::vector<double> card, state;
 
@@ -38,9 +39,9 @@ struct Core {
   T* entry(const char* what) const {
     return reinterpret_cast<T*>(dlsym(library, ("vera_v14_" + name + "__" + what).c_str()));
   }
-  // With `shape`, a file's text: a kernel for it is made too and stands in the same library.
+  // With `shape`, a file's text, a kernel for it stands in the same library; with `values`, options, what --values makes with them.
   Core(const std::string& module, const std::string& text, const std::string& shape = "",
-       const std::string& option = "")
+       const std::vector<std::string>& values = {})
       : name(module) {
     const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-core-" + module + "-" + std::to_string(getpid()));
     fs::create_directories(dir);
@@ -49,34 +50,32 @@ struct Core {
     std::ofstream(source) << kPrelude << text;
     std::ofstream(cards) << shape;
     std::string objects;
-    for (const bool kernel : {false, true}) {
-      if (kernel && shape.empty()) continue;
+    std::string* const texts[] = {&modelText, &kernelText, &valuesText};
+    for (size_t part = 0; part < 3; ++part) {
+      if ((part == 1 && shape.empty()) || (part == 2 && values.empty())) continue;
       std::vector<std::string> args{"--color=never", "--emit=core", "-o", ir, source};
-      if (kernel) args.insert(args.begin(), "--shape=" + cards);
-      if (!option.empty()) args.insert(args.begin(), option);
+      if (part == 1) args.insert(args.begin(), "--shape=" + cards);
+      if (part == 2) args.insert(args.begin(), values.begin(), values.end());
       std::string out, error;
       if (runCompiler(*parseArgs(args), out, messages) != 0) {
         ut::fail(__FILE__, __LINE__, messages);
         return;
       }
       std::ifstream file(ir);
-      (kernel ? kernelText : modelText).assign(std::istreambuf_iterator<char>(file), {});
-      const std::string made = coreObject(kernel ? kernelText : modelText, *resolveTarget(CodegenOptions{}), 2, error);
+      texts[part]->assign(std::istreambuf_iterator<char>(file), {});
+      const std::string made = coreObject(*texts[part], *resolveTarget(CodegenOptions{}), 2, error);
       if (!error.empty()) {
         ut::fail(__FILE__, __LINE__, error);
         return;
       }
-      std::ofstream(object + (kernel ? "k" : ""), std::ios::binary) << made;
-      objects += " '" + object + (kernel ? "k'" : "'");
+      std::ofstream(object + std::to_string(part), std::ios::binary) << made;
+      objects += " '" + object + std::to_string(part) + "'";
     }
     CHECK_EQ(std::system(("cc -shared -Wl,--no-undefined -o '" + shared + "'" + objects + " -lm").c_str()), 0);
     library = dlopen(shared.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (library) at = entry<const vams_core_layout>("layout");
     fs::remove_all(dir);
-    if (!at && option != "--values") {  // (a text without the device)
-      ut::fail(__FILE__, __LINE__, "no layout");
-      return;
-    }
+    if (!at) ut::fail(__FILE__, __LINE__, "no layout");
     if (!at) return;
     card.resize(at->prepared_words);
     state.assign(at->state_defaults, at->state_defaults + at->state_count);
@@ -471,19 +470,30 @@ TEST(a_core_device_keeps_a_slope_from_point_to_point) {
   CHECK(near(1e3 * d.one("accept", {0.5, 0.0, 0.4, 1.0, 0.0}, 1)[0], 0.8));
 }
 
-// `names` and `values`, a text of their own: nothing of the device is seen in it.
+// `names` and `values`, a text of their own, made of the same files with other macros: nothing of the device is seen in it, and no other
+// device links with it.
 TEST(a_core_device_hands_out_its_output_variables) {
-  Core d("slope2", "module slope2" + kSlope), v("slope3", "module slope3" + kSlope, "", "--values");
-  if (!d.at || !v.library) return;
+  std::string source = "module slope2" + kSlope;
+  source.replace(source.find("real held"), 0,
+                 "\n`ifdef INSIDE\n(* desc = \"twice\", units = \"S\" *) real two;\n`endif\n");
+  source.replace(source.find(" own = 2.0;"), 0, "\n`ifdef INSIDE\n two = 2.0 * gm;\n`endif\n");
+  Core d("slope2", source, "", {"--values", "-DINSIDE"});
+  if (!d.at) return;
   d.finish();
-  CHECK(v.entry<void>("linearize") == nullptr);
-  CHECK(d.entry<void>("values") == nullptr);
-  const vams_core_names* names = v.entry<const vams_core_names>("names");
-  CHECK(names && names->count == 2);
-  if (!names || names->count != 2) return;
-  v.card = d.card;
-  const std::vector<double> given = v.one("values", {0.5, 0.0, 0.4, 3.0, 0.0}, 2);  // three devices side by side
-  for (uint32_t k = 0; k < 2; ++k) CHECK(near(given[k], std::string(names->list[k]) == "gm" ? 3.0 * 0.0008 : 0.4));
+  CHECK(!d.valuesText.contains("define i32 @vera_v14_slope2__linearize") && !d.modelText.contains("slope2__values"));
+  auto symbol = [](const std::string& text) {
+    const size_t at = text.find("slope2__card_");
+    return at == std::string::npos ? "" : text.substr(at, 29);
+  };
+  CHECK(!symbol(d.modelText).empty() && symbol(d.modelText) == symbol(d.valuesText));
+  const Core other("slope2", source + " // changed");
+  CHECK(symbol(other.modelText) != symbol(d.modelText));
+  const vams_core_names* names = d.entry<const vams_core_names>("names");
+  CHECK(names && names->count == 3);
+  if (!names || names->count != 3) return;
+  const std::vector<double> given = d.one("values", {0.5, 0.0, 0.4, 3.0, 0.0}, 3);  // three devices side by side
+  const std::map<std::string, double> right{{"gm", 3.0 * 0.0008}, {"v", 0.4}, {"two", 6.0 * 0.0008}};
+  for (uint32_t k = 0; k < 3; ++k) CHECK(near(given[k], right.at(names->list[k])));
 }
 
 // `@(initial_step)` that sets a variable from the card, and nothing else sets it: every evaluation may. Else the device is refused.

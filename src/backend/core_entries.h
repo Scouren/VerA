@@ -274,15 +274,17 @@ answer:
   ret i8 0
 }
 
-; The same bits in every word, but for the given flags no kernel reads.
+; Whether two finished cards are one: the same bits in every value, whichever of them were given. Where a model asks what was given,
+; the cards are one if all that it works out of them is the same.
 define zeroext i1 @${symbol}same(ptr %a, ptr %b) {
 entry:
   br label %next
 next:
   %k = phi i32 [ 0, %entry ], [ %k.next, %word ]
   %so.far = phi i1 [ true, %entry ], [ %same, %word ]
+  %flags.far = phi i1 [ true, %entry ], [ %flags, %word ]
   %more = icmp ult i32 %k, ${words}
-  br i1 %more, label %word, label %done
+  br i1 %more, label %word, label %values
 word:
   %a.at = getelementptr i64, ptr %a, i32 %k
   %b.at = getelementptr i64, ptr %b, i32 %k
@@ -294,14 +296,44 @@ word:
   %slot = select i1 %is.flags, i32 %flag.word, i32 0
   %read.at = getelementptr i64, ptr @core.givenRead, i32 %slot
   %read = load i64, ptr %read.at
-  %mask = select i1 %is.flags, i64 %read, i64 -1
+  %noise.at = getelementptr i64, ptr @core.givenNoise, i32 %slot
+  %noise = load i64, ptr %noise.at
+  %mask = select i1 %is.flags, i64 %noise, i64 -1
   %counts = and i64 %differs, %mask
   %equal = icmp eq i64 %counts, 0
   %same = and i1 %so.far, %equal
+  %read.mask = select i1 %is.flags, i64 %read, i64 0
+  %read.differs = and i64 %differs, %read.mask
+  %read.equal = icmp eq i64 %read.differs, 0
+  %flags = and i1 %flags.far, %read.equal
   %k.next = add i32 %k, 1
   br label %next
-done:
-  ret i1 %so.far
+values:
+  br i1 %so.far, label %asked, label %no
+asked:
+  br i1 %flags.far, label %yes, label %work
+work:
+  %a.cache = alloca [${cacheRoom} x double], align 8
+  %b.cache = alloca [${cacheRoom} x double], align 8
+  call void @core.setup(ptr %a, ptr %a.cache)
+  call void @core.setup(ptr %b, ptr %b.cache)
+  br label %number
+number:
+  %c = phi i32 [ 0, %work ], [ %c.next, %compare ]
+  %c.more = icmp ult i32 %c, ${cacheNumbers}
+  br i1 %c.more, label %compare, label %yes
+compare:
+  %a.number.at = getelementptr i64, ptr %a.cache, i32 %c
+  %b.number.at = getelementptr i64, ptr %b.cache, i32 %c
+  %a.number = load i64, ptr %a.number.at
+  %b.number = load i64, ptr %b.number.at
+  %c.next = add i32 %c, 1
+  %one = icmp eq i64 %a.number, %b.number
+  br i1 %one, label %number, label %no
+yes:
+  ret i1 true
+no:
+  ret i1 false
 }
 
 define zeroext i8 @${symbol}instance(ptr %fields, ptr %name, i64 %length, double %value) {
@@ -869,6 +901,79 @@ stored:
   %bad.flag = zext i1 %bad to i32
   %flags.ended = or i32 %flags, %ended
   %flags.next = or i32 %flags.ended, %bad.flag
+  %e.next = add i64 %e, 1
+  br label %element
+done:
+  ret i32 %flags
+}
+)";
+
+// --values: what the model names of itself at a point (its output variables), a text of its own.
+inline constexpr std::string_view kCoreValues = R"(
+define i32 @${symbol}values(ptr %chunk) {
+entry:
+  %env = alloca [${envSize} x i8], align 8
+  %fields = alloca [2 x double], align 8
+  %x = alloca [${nodes} x double], align 8
+  %state = alloca [${cells} x double], align 8
+  %next = alloca [${cells} x double], align 8
+  %out = alloca [${room} x double], align 8
+  %cache = alloca [${cacheRoom} x double], align 8
+  call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
+  %outputs.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 1
+  %card.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 2
+  %first.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 3
+  %end.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 4
+  %inputs = load ptr, ptr %chunk
+  %columns = load ptr, ptr %outputs.at
+  %card = load ptr, ptr %card.at
+  %first = load i64, ptr %first.at
+  %end = load i64, ptr %end.at
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
+  call void @core.setup(ptr %card, ptr %cache)
+  call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
+  %any = icmp ne i32 ${valueCount}, 0
+  br i1 %any, label %element, label %nothing
+nothing:
+  ret i32 0
+element:
+  %e = phi i64 [ %first, %entry ], [ %e.next, %stored ]
+  %flags = phi i32 [ 0, %entry ], [ %flags.next, %stored ]
+  %more = icmp ult i64 %e, %end
+  br i1 %more, label %evaluate, label %done
+evaluate:
+  %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
+  %part.time.at = getelementptr double, ptr %fields, i32 1
+  %part.time = load double, ptr %part.time.at
+  %part.T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %part.T = load double, ptr %part.T.at
+  %part.conductance = getelementptr double, ptr %out, i32 ${nodes}
+  %status = ${evaluateValues}
+  %ended = call i32 @core.flags(i32 %status)
+  %flags.next = or i32 %flags, %ended
+  br label %store
+store:
+  %v = phi i32 [ 0, %evaluate ], [ %v.next, %store.one ]
+  %v.more = icmp ult i32 %v, ${valueCount}
+  br i1 %v.more, label %store.one, label %stored
+store.one:
+  %cell.at = getelementptr i32, ptr @core.valueCells, i32 %v
+  %cell.number = load i32, ptr %cell.at
+  %value.at = getelementptr double, ptr %next, i32 %cell.number
+  %value = load double, ptr %value.at
+  ; a current, a conductance, a charge or a capacitance is that of all devices side by side
+  %adds.at = getelementptr i8, ptr @core.valueAdds, i32 %v
+  %adds.byte = load i8, ptr %adds.at
+  %adds = icmp ne i8 %adds.byte, 0
+  %together = fmul double %m, %value
+  %given = select i1 %adds, double %together, double %value
+  %column.at = getelementptr ptr, ptr %columns, i32 %v
+  %column = load ptr, ptr %column.at
+  %into = getelementptr double, ptr %column, i64 %e
+  store double %given, ptr %into
+  %v.next = add i32 %v, 1
+  br label %store
+stored:
   %e.next = add i64 %e, 1
   br label %element
 done:

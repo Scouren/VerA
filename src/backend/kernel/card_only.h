@@ -29,6 +29,7 @@ struct CardOnly {
   bool atInitialStep;                 // of an evaluation in which initial_step is true
   std::shared_ptr<CardOnly> initial;  // that view, for settled()
   std::vector<uint32_t> storedOnce;   // per memory variable: the value of its only store, or kNone32
+  bool simparams = false;             // the card has what $simparam reads (--emit=core)
   bool freshState = false;            // at the initial step the variables hold their initial values (an OSDI instance)
   explicit CardOnly(const AmirModule& module, bool initialStep = false)
       : m(module), memo(module.body.insts.size(), -1), atInitialStep(initialStep) {}
@@ -49,7 +50,8 @@ struct CardOnly {
 
 // The phis of variables that an `@(initial_step)` sets from the card for good (CardOnly::settled).
 // `freshState`: whenever that event is true, no point has been accepted since the state was set to its initial values.
-std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState);
+// `simparams`: CardOnly::simparams.
+std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState, bool simparams = false);
 
 // The module without the variables that only seem to keep a value: `if (flsh == 0) t = f(card); else t = g(V);`, or no
 // else at all. The card decides whether an evaluation assigns the variable. If it does, nothing reads what the last one

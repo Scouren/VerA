@@ -468,6 +468,9 @@ struct GpuLaneKernels {
   // For --emit=core: like `resist`, for the arguments of the $limit calls, and for the state after a point (and the tasks that say
   // something then), alone. Null: `nodes` does it.
   LLVMValueRef limits = nullptr, states = nullptr;
+  LLVMValueRef values = nullptr;  // ... and for the output variables, with CodegenOptions::coreValues
+  std::optional<std::vector<uint32_t>>
+      noiseGiven;  // the parameters whose given flag `noise` reads; none: by a computed number
   // For --emit=core: per unknown the unknowns that its current depends on at rest with a card, a program over sets of them
   // (CardPattern) that reads what the set-up computed. kNone32: all that the table declares.
   std::vector<vams_dev_set_op> restOps;

@@ -12,6 +12,7 @@
 #include <iterator>
 #include <random>
 #include <set>
+#include <tuple>
 #include <regex>
 #include <string>
 #include <vector>
@@ -38,7 +39,9 @@ struct Core {
     return reinterpret_cast<T*>(dlsym(library, ("vera_v14_" + name + "__" + what).c_str()));
   }
   // With `shape`, a file's text: a kernel for it is made too and stands in the same library.
-  Core(const std::string& module, const std::string& text, const std::string& shape = "") : name(module) {
+  Core(const std::string& module, const std::string& text, const std::string& shape = "",
+       const std::string& option = "")
+      : name(module) {
     const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-core-" + module + "-" + std::to_string(getpid()));
     fs::create_directories(dir);
     const std::string source = (dir / "m.va").string(), ir = (dir / "m.ll").string(), object = (dir / "m.o").string(),
@@ -50,6 +53,7 @@ struct Core {
       if (kernel && shape.empty()) continue;
       std::vector<std::string> args{"--color=never", "--emit=core", "-o", ir, source};
       if (kernel) args.insert(args.begin(), "--shape=" + cards);
+      if (!option.empty()) args.insert(args.begin(), option);
       std::string out, error;
       if (runCompiler(*parseArgs(args), out, messages) != 0) {
         ut::fail(__FILE__, __LINE__, messages);
@@ -69,10 +73,11 @@ struct Core {
     library = dlopen(shared.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (library) at = entry<const vams_core_layout>("layout");
     fs::remove_all(dir);
-    if (!at) {
+    if (!at && option != "--values") {  // (a text without the device)
       ut::fail(__FILE__, __LINE__, "no layout");
       return;
     }
+    if (!at) return;
     card.resize(at->prepared_words);
     state.assign(at->state_defaults, at->state_defaults + at->state_count);
     entry<vams_core_initialize>("initialize")(card.data());
@@ -451,6 +456,105 @@ TEST(a_core_device_says_what_bounds_a_step_and_what_a_row_hangs_on) {
   }
 }
 
+// What stands between two evaluations reads a slope that only an evaluation has: through a $limit no pass can write it down.
+const std::string kSlope =
+    "(a, c); inout a, c; electrical a, c, i; (* desc = \"slope\", units = \"S\" *) real gm; (* desc = \"point\", units "
+    "= \"V\" *) real v;"
+    " (* desc = \"no unit\" *) real own; real held, id; analog begin v = $limit(V(i, c), \"pnjlim\", 0.025, 0.6);\n"
+    " id = 1e-3 * v * v; gm = ddx(id, V(i)); own = 2.0; held = 0.5 * $prev(gm) + 0.5 * gm;\n"
+    " I(i, c) <+ id + 1e-6 * held * V(i, c); I(a, i) <+ V(a, i); end endmodule";
+TEST(a_core_device_keeps_a_slope_from_point_to_point) {
+  Core d("slope", "module slope" + kSlope);
+  if (!d.at) return;
+  d.finish();
+  CHECK_EQ(int(d.at->state_count), 1);
+  CHECK(near(1e3 * d.one("accept", {0.5, 0.0, 0.4, 1.0, 0.0}, 1)[0], 0.8));
+}
+
+// `names` and `values`, a text of their own: nothing of the device is seen in it.
+TEST(a_core_device_hands_out_its_output_variables) {
+  Core d("slope2", "module slope2" + kSlope), v("slope3", "module slope3" + kSlope, "", "--values");
+  if (!d.at || !v.library) return;
+  d.finish();
+  CHECK(v.entry<void>("linearize") == nullptr);
+  CHECK(d.entry<void>("values") == nullptr);
+  const vams_core_names* names = v.entry<const vams_core_names>("names");
+  CHECK(names && names->count == 2);
+  if (!names || names->count != 2) return;
+  v.card = d.card;
+  const std::vector<double> given = v.one("values", {0.5, 0.0, 0.4, 3.0, 0.0}, 2);  // three devices side by side
+  for (uint32_t k = 0; k < 2; ++k) CHECK(near(given[k], std::string(names->list[k]) == "gm" ? 3.0 * 0.0008 : 0.4));
+}
+
+// `@(initial_step)` that sets a variable from the card, and nothing else sets it: every evaluation may. Else the device is refused.
+TEST(a_core_device_sets_itself_up_at_the_initial_step) {
+  Core d("start", R"(module start(a, c); inout a, c; electrical a, c; parameter real g = 2.0; real k, kind;
+    analog begin
+      @(initial_step) begin if (g > 1.0) k = g * $simparam("scale", 3.0); else k = 1.0; kind = 5.0; end
+      @(timer(1n)) ;
+      I(a, c) <+ (k + kind) * V(a, c);
+    end endmodule)");
+  if (!d.at) return;
+  CHECK(d.messages.contains("VA0910"));
+  CHECK_EQ(int(d.at->state_count), 0);
+  d.finish();
+  CHECK(near(d.one("linearize", {0.5, 0.0, 1.0}, d.at->linearize_count)[0], 5.5));
+  for (const char* other :
+       {"@(initial_step) k = 1.0; k = k + V(a, c); I(a, c) <+ k;",
+        "@(initial_step) k = V(a, c); I(a, c) <+ k * V(a, c);", "@(timer(1n)) k = 1.0; I(a, c) <+ k * V(a, c);"}) {
+    const fs::path source = fs::temp_directory_path() / ("vamsc-ut-event-" + std::to_string(getpid()) + ".va");
+    std::ofstream(source) << kPrelude << "module other(a, c); inout a, c; electrical a, c; real k; analog begin "
+                          << other << " end endmodule";
+    std::string out, err;
+    CHECK(runCompiler(*parseArgs(std::vector<std::string>{"--color=never", "--emit=core", source.string()}), out,
+                      err) != 0);
+    CHECK(err.contains("VA0908"));
+    fs::remove(source);
+  }
+}
+
+// Two cards are one by their values, whichever of them were given, and where the model asks that, by what it makes of it.
+TEST(two_core_cards_are_one_by_what_they_are) {
+  for (const auto& [name, use, one] :
+       {std::tuple<std::string, std::string, bool>{"plain", "p", true},
+        {"asks", "($param_given(p) ? 100.0 : 1.0) * p", false},
+        {"asks_alike", "($param_given(p) ? p : 4.0)", true},
+        {"noise_asks", "p; I(a, c) <+ white_noise($param_given(p) ? 1.0 : 2.0)", false}}) {
+    Core d(name, "module " + name +
+                     "(a, c); inout a, c; electrical a, c; parameter real p = 4.0; analog begin I(a, c) <+ V(a, c) * " +
+                     use + "; end endmodule");
+    if (!d.at) return;
+    auto same = [&](const std::vector<double>& a, const std::vector<double>& b) {
+      return d.entry<bool(const double*, const double*)>("same")(a.data(), b.data());
+    };
+    d.finish();
+    const std::vector<double> left = d.card;
+    d.set("p", 4.0), d.finish();
+    CHECK_EQ(same(left, d.card), one);
+    d.set("p", 5.0), d.finish();
+    CHECK(!same(left, d.card));
+    CHECK(same(d.card, d.card));
+  }
+}
+
+// The generators stand in the order of the source: those of one name are told apart by it.
+TEST(a_core_device_has_its_noise_in_the_order_of_the_source) {
+  Core d("order", R"(module order(a, b, c); inout a, b, c; electrical a, b, c; parameter integer sel = 1;
+    analog begin
+      I(b, c) <+ 1e-3 * V(b, c) + white_noise(1.0, "r");
+      if (sel) I(a, c) <+ white_noise(2.0, "r"); else I(a, b) <+ white_noise(3.0, "r");
+      I(a, b) <+ white_noise(4.0, "r");
+      I(a, c) <+ 1e-3 * V(a, c) + white_noise(5.0, "r");
+    end endmodule)");
+  if (!d.at) return;
+  d.finish();
+  const uint32_t n = d.at->generator_count;
+  CHECK_EQ(n, 5u);
+  const std::vector<double> density = d.one("noise", {0.0, 0.0, 0.0, 1.0}, 2 * n);
+  const double expected[] = {1.0, 2.0, 0.0, 4.0, 5.0};
+  for (uint32_t k = 0; k < std::min(n, 5u); ++k) CHECK_EQ(density[k], expected[k]);
+}
+
 // `finish` leaves the words behind the card alone: a card that kernels alone read does not have them.
 TEST(a_core_device_finishes_a_card_without_the_words_of_prepare) {
   Core d("two", R"(module two(a, c); inout a, c; electrical a, c; parameter real r = 4.0 from (0:inf); parameter integer bad = 0;
@@ -459,12 +563,14 @@ TEST(a_core_device_finishes_a_card_without_the_words_of_prepare) {
       I(a, c) <+ exp(-r) * sqrt(r) * tanh(V(a, c) / r) + white_noise(exp(-r), "n");
     end endmodule)");
   if (!d.at) return;
-  CHECK(d.at->prepared_words > d.at->word_count);
+  CHECK(d.at->prepared_words > d.at->word_count + 1);
   std::fill(d.card.begin() + d.at->word_count, d.card.end(), -7.0);
   CHECK_EQ(int(d.entry<vams_core_finish>("finish")(d.card.data())), 0);
   const std::vector<double> noise = d.one("noise", {0.5, 0.0, 1.0}, 2);
   CHECK(near(noise[0], std::exp(-4.0)));
   for (size_t k = d.at->word_count; k < d.card.size(); ++k) CHECK_EQ(d.card[k], -7.0);
+  d.finish();
+  CHECK_EQ(d.card[d.at->word_count], -7.0);  // (the caller's, also after `prepare`)
   d.set("bad", 1);
   CHECK(d.entry<vams_core_finish>("finish")(d.card.data()) != 0);
 }

@@ -15,13 +15,14 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 |---|---|
 | `layout` | constant data: how many unknowns, rows, charge sites, state cells; the order of `linearize`'s outputs; the noise generators; which unknowns are flows |
 | `initialize`, `set`, `set_simparam`, `finish` | a card: doubles without a pointer, copied by `memcpy`. `finish` computes dependent defaults and checks ranges; finished again it is the same |
-| `prepare` | what the card, the temperature and what `$simparam` reads decide of the whole model's evaluations, computed once into words behind the card's own: `prepared_words` of the layout instead of `word_count`. Before `linearize`, `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words |
-| `value`, `same`, `instance` | a parameter as the model uses it; whether two cards are one; an instance's field by name: `mfactor` and, in a model that reads it, `$abstime` |
+| `prepare` | what the card, the temperature and what `$simparam` reads decide of the whole model's evaluations, computed once into `card[word_count + 1 ..]`, where a kernel has its table (the word between is the simulator's): `prepared_words` of the layout in all. Before `linearize`, `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words |
+| `value`, `same`, `instance` | a parameter as the model uses it; whether two cards are one, by their values, whichever of them were given (where a model asks that, by what it works out of it); an instance's field by name: `mfactor` and, in a model that reads it, `$abstime` |
 | `collapse` | per unknown the lowest one that this card's shorts join it with; a bit for each at ground |
 | `dc_pattern` | per row the unknowns its current depends on with this card, and what the card joins them with: a gate without leakage has none |
 | `linearize`, `linearize_static` | currents, partials, charges and theirs, times `mfactor`; at an `iterate` the currents carried there. `_static`: the first two |
 | `accept` | the state after a point. Nothing else changes it |
-| `noise` | per generator its density at 1 Hz, then its exponent |
+| `noise` | per generator its density at 1 Hz, then its exponent, in the order of the source |
+| `names`, `values` | the output variables of the source that state a unit (`(* desc = "...", units = "S" *) real gm;`) and an evaluation that writes them: currents, charges, powers and their slopes are those of all `mfactor` devices. With `--values` alone, an object of its own, so that no evaluation of a run carries them: `vamsc --emit=core --values -DINSIDE ...` |
 | `limit` | from an iterate and the point before, the point that the calls of `$limit` allow |
 | `seed` | where a cold start begins, for the unknowns of `seeds` |
 
@@ -41,9 +42,11 @@ The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an
 * **State** is what a variable keeps from one point to the next and somebody reads there, not each variable that is assigned.
 * **Set by name**, letters of any case: `set` parameters, their aliases and the elements of parameter arrays (`c[3]`, also as `cZ5b3Z5d`); `set_simparam` what `$simparam` reads, also in a parameter's default, and `$temperature` in kelvin. Status 1 there: the
   model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
-* **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. Every port counts as connected.
+* **Events**: an `@(initial_step)` that sets variables from the card, and nothing else sets them, runs at every evaluation. A `timer` that does nothing is left out with a warning (`VA0910`): the device cannot
+  ask for a point in time.
+* **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. So what a source has under `analysis("tran")` never runs. Every port counts as connected.
 * **Text is dropped**: `$strobe` and its kind say nothing. A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`, which runs that part of the module and nothing else.
-* **Refused by name** (`VA0908`): what needs the run-time library, and `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters. An
+* **Refused by name** (`VA0908`): what needs the run-time library, any other `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters. An
   unknown `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0.
 
 ## Limits

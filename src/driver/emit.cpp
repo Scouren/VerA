@@ -177,7 +177,8 @@ void emitGpuImage(Compilation& c, std::span<const ModelInput> models, std::span<
 
 // --emit=core: the text of the one device.
 void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenOptions& codegen) {
-  const std::string module(c.strings.str(models[0].name())),
+  ModelInput device = models[0];
+  const std::string module(c.strings.str(device.name())),
       name = c.options.coreName.empty() ? module : c.options.coreName;
   auto refuse = [&](DiagSpan at, const std::string& why) {
     c.diags.report(DiagId::CoreRefused, at).arg(module).arg(why);
@@ -185,7 +186,12 @@ void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenO
   if (models.size() > 1) return refuse({}, "the source has more than one device (`--top` chooses one)");
   if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
     return refuse({}, "`" + name + "` is no name of a symbol (`--name` gives one)");
-  if (const std::vector<GpuGap> gaps = coreGaps(models[0], codegen, c.strings); !gaps.empty()) {
+  std::vector<GpuGap> timers;
+  const std::unique_ptr<AmirModule> withoutEvents = coreModule(*device.analog, timers);
+  if (withoutEvents) device.analog = withoutEvents.get();
+  for (const GpuGap& g : timers)
+    c.diags.report(DiagId::CoreNoTimer, g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}).arg(g.what);
+  if (const std::vector<GpuGap> gaps = coreGaps(device, codegen, c.strings); !gaps.empty()) {
     for (const GpuGap& g : gaps)
       refuse(g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}, "it uses " + g.what);
     return;
@@ -194,13 +200,13 @@ void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenO
     const size_t number = static_cast<size_t>(models[0].analog - c.amir.modules.data());
     const auto shape = shapeOf(c, number, c.options.coreShape);
     if (!shape) return refuse({}, shape.error());
-    if (const auto kernel = compileCoreKernel(models[0], c.strings, codegen, c.target, *shape))
+    if (const auto kernel = compileCoreKernel(device, c.strings, codegen, c.target, *shape))
       c.output += kernel->ir;
     else
       refuse(kernel.error().origin ? tokenSpan(c.ast, NodeId(kernel.error().origin)) : DiagSpan{}, "no kernel for the shape: " + kernel.error().what);
     return;
   }
-  const auto text = compileCore(models[0], c.strings, codegen, c.target, name);
+  const auto text = compileCore(device, c.strings, codegen, c.target, name);
   if (!text) return refuse({}, text.error());
   c.output += text->ir;
   for (const GpuGap& g : text->unlimited)

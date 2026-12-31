@@ -99,8 +99,11 @@ std::string usageText() {
       "                         core    a device for a circuit simulator, as LLVM IR text (docs/core.md), on standard\n"
       "                                 output (or the file -o names)\n"
       "  --name=<name>          --emit=core: the model's name in the symbols (default: the module's)\n"
-      "  --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this file;\n"
+      "  --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this "
+      "file;\n"
       "                         with --gpu=nvptx64 the kernel's image for a graphics card\n"
+      "  --values               --emit=core: the operating-point values alone (`names`, `values`), an object of their "
+      "own\n"
       "  -o <file>              output file\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
       "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
@@ -294,6 +297,10 @@ constexpr Flag kFlags[] = {
     {"--version",
      [](Options& o) {
        o.version = true;
+     }},
+    {"--values",
+     [](Options& o) {
+       o.codegen.coreValues = true;
      }},
     {"--verify-each",
      [](Options& o) {
@@ -676,6 +683,8 @@ Problem combinationProblem(const Options& o) {
     return "-o names an output, and nothing asks for one (--emit, --dump, --eval or --gpu does)";
   if (!o.runParams.empty() && !o.run && !emits) return "--param needs --run or --emit";
   if (!o.runTolerance.empty() && !o.run) return "--tolerance needs --run";
+  if (o.codegen.coreValues && (o.emit != EmitKind::Core || !o.coreShape.empty()))
+    return "--values belongs to --emit=core without --shape";
   if (o.codegen.gpu.empty()) return {};
 
   if (o.emit == EmitKind::Core)

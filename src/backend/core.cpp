@@ -65,6 +65,7 @@ class CoreModel {
   std::expected<void, std::string> kernels();
   void unknowns();
   void outputs();
+  std::string valuesAlone(std::string text_);
   std::string restSteps(const std::vector<uint64_t>& pattern) const;
   std::string storeSteps(const std::vector<uint32_t>& from, const std::vector<uint32_t>& columns, const std::vector<uint32_t>& rowOf,
                          uint32_t rows) const;
@@ -388,8 +389,10 @@ void CoreModel::parameters() {
   else
     std::ranges::fill(reads, uint8_t(255));
   set("parameters", n), set("given", givenAt), set("givenWords", temperatureAt - givenAt);
-  set("temperature", temperatureAt), set("simparams", simparamAt), set("cache", cacheAt), set("words", words.size());
-  set("preparedWords", cacheAt + lanes.cache), set("cacheRoom", std::max(lanes.cache, 1u));
+  set("temperature", temperatureAt), set("simparams", simparamAt), set("words", words.size());
+  // Between the card and what `prepare` writes a word is the simulator's, as before a kernel's table.
+  set("cache", cacheAt + 1), set("preparedWords", cacheAt + 1 + lanes.cache);
+  set("cacheRoom", std::max(lanes.cache, 1u)), set("cacheNumbers", lanes.cache);
   if (readsTime) fields.push_back(entry("$abstime", 1));
   set("names", names.size()), set("fieldNames", fields.size()), set("fields", readsTime ? 2 : 1);
   values["reads.time"] = readsTime ? "true" : "false";
@@ -400,6 +403,10 @@ void CoreModel::parameters() {
   table("simulator", arrayOf("%core.name", simulator));
   table("about", arrayOf("%core.parameter", info_));
   table("givenRead", numbers("i8", reads));
+  std::ranges::fill(reads, uint8_t(lanes.noise && !lanes.noiseGiven ? 255 : 0));  // (none: by a computed number)
+  if (lanes.noiseGiven)
+    for (uint32_t k : *lanes.noiseGiven) reads[k] = 255;
+  table("givenNoise", numbers("i8", reads));
 }
 
 // The branches that a card can make a short.
@@ -491,6 +498,37 @@ void CoreModel::layout() {
       boundingText(facts.bounding), v("outputs"), v("stamps"), v("preparedWords"));
 }
 
+// --values: `names` and `values`, and of the device in `text` only what they call: nothing else can be seen from outside.
+std::string CoreModel::valuesAlone(std::string text_) {
+  tables.clear();  // (they stand in `text_`)
+  std::vector<std::string> names, cells, adds;
+  for (const AmirModule::OutputVar& o : m.outputs) {
+    const AmirModule::MemoryVar& v = m.memory[o.memory];
+    if (v.count != 1 || v.type == Type::String || !o.units.valid()) continue;
+    const std::string_view units = strings.str(o.units);
+    names.push_back(text(strings.str(o.name))), cells.push_back(std::format("i32 {}", v.first));
+    // Devices side by side add up their currents, charges, powers and the slopes of them.
+    constexpr std::string_view kAddsUp[] = {"A", "S", "A/V", "mho", "C", "coul", "F", "W"};
+    adds.push_back(std::format("i8 {}", std::ranges::contains(kAddsUp, units) ? 1 : 0));
+  }
+  set("valueCount", names.size());
+  std::string out;
+  for (size_t at = 0; at < text_.size();) {
+    const size_t end = std::min(text_.find('\n', at), text_.size() - 1) + 1;
+    std::string line = text_.substr(at, end - at);
+    if (line.contains("@" + values.at("symbol")))
+      for (const std::string_view seen : {"define ", " = constant "})
+        if (const size_t k = line.find(seen); k != std::string::npos && (k == 0 || seen[0] == ' '))
+          line.insert(k + seen.size() - (seen[0] == ' ' ? 9 : 0), "internal ");
+    out += line, at = end;
+  }
+  table("valueCells", arrayOf("i32", cells)), table("valueAdds", arrayOf("i8", adds)),
+      table("valueNames", arrayOf("ptr", names));
+  return out + tables + filled(kCoreValues) +
+         std::format("\n@{}names = constant {{ i32, ptr }} {{ i32 {}, ptr @core.valueNames }}\n", values.at("symbol"),
+                     names.size());
+}
+
 std::expected<CoreText, std::string> CoreModel::make() {
   if (auto ok = kernels(); !ok) return std::unexpected(ok.error());
   if (lanes.table.size() > kMost || m.params.size() + lanes.cache > 60000)
@@ -552,6 +590,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
   };
   values["evaluateLimits"] = part(lanes.limits, "model_limits_lane", "%state");
   values["evaluateSeed"] = part(lanes.limits, "model_limits_lane", "@core.cells");
+  values["evaluateValues"] = part(lanes.values, "model_values_lane", "%state");
   values["evaluateStates"] = part(lanes.states, "model_states_lane", "%state");
   values["setup"] =
       lanes.setup ? "call void @model_setup_lane(ptr %card, double %T, ptr %cache, ptr null, i64 0, i64 1)" : "";
@@ -564,6 +603,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
   for (const auto& [intrinsic, declaration] : kCoreIntrinsics)
     if (!LLVMGetNamedFunction(x.mod, intrinsic.data())) out += declaration;
   out += tables + filled(kCoreEntries) + filled(limited.steps.empty() ? kCoreNoLimits : kCoreLimitEntries);
+  if (x.opt.coreValues) return CoreText{valuesAlone(std::move(out)), {}};
   // The kernels of the model refer to a symbol that tells this source and this compiler from all others.
   facts.made = std::format("{}made_{:016x}", values.at("symbol"), fnv1a(out));
   out += std::format("\n@{} = constant i8 0\n", facts.made);

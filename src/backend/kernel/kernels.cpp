@@ -52,6 +52,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -711,7 +712,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     noise.textDefaults.resize(m.params.size());
     noise.emit();
     if (!noise.error.empty()) return std::unexpected(noise.error);
-    out.noise = noise.fn;
+    out.noise = noise.fn, out.noiseGiven = cfgGiven(split ? split->noise : m);
   }
   const AmirModule& quiet = split ? split->quiet : m;
   const CfgDeps& own = split ? *quietDeps : deps;
@@ -737,7 +738,10 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     const std::optional<AmirModule> part =
         onlyWith(quiet, plan.count ? plan.is : std::vector<uint8_t>(kept.size(), 0), kept);
     if (!part) return "";
-    const CfgDeps seen(own, {}, *part, true);
+    const bool slopes = std::ranges::any_of(part->body.insts, [](const ir::Inst& in) {
+      return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx;
+    });
+    const CfgDeps seen(own, {}, *part, !slopes);
     KernelEmitter lane(x, *part, seen, &table, Variant::NodesResist, name + suffix, true, nullptr,
                        KernelEmitter::Device::Gpu);
     lane.plan = plan.count ? &plan : nullptr, lane.whole = &m;
@@ -755,6 +759,11 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     };
     if (std::string error = partOf("_limits_lane", out.limits, isLimit); !error.empty()) return std::unexpected(error);
     if (std::string error = partOf("_states_lane", out.states, isState); !error.empty()) return std::unexpected(error);
+    auto isValue = [&](const ir::Inst& in) {
+      return x.opt.coreValues && static_cast<AOp>(in.op) == AOp::Store &&
+             std::ranges::contains(quiet.outputs, in.a, &AmirModule::OutputVar::memory);
+    };
+    if (std::string error = partOf("_values_lane", out.values, isValue); !error.empty()) return std::unexpected(error);
   }
   if (x.core) {
     if (table.size() <= 64) {

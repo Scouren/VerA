@@ -77,6 +77,7 @@ struct CodegenOptions {
   unsigned vectorWidth = 0;    // --vector-width: doubles per vector; 0 = the widest the CPU has
   bool fastMath = false;       // --fast-math
   bool order = true;  // --no-order: a compact model's kernel keeps the order LLVM's passes left (src/backend/order.cpp)
+  bool coreValues = false;      // --values: of a device of --emit=core the operating-point values alone
   bool vectorMath = true;       // --no-vector-math: math functions once per lane in vector code (the same results)
   bool freezeParams = false;    // --freeze-params
   unsigned units = 0;           // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)
@@ -315,6 +316,10 @@ struct CoreText {
   std::string ir;
   std::vector<GpuGap> unlimited;  // the calls of $limit that limit nothing, and why
 };
+// The module without the events that --emit=core has no place for and that nothing is lost with: an `@(initial_step)` that sets
+// variables from the card for good (every evaluation may), and a timer that does nothing but ask for a point at its times (`told`).
+// Null: it has none of them.
+std::unique_ptr<AmirModule> coreModule(const AmirModule& m, std::vector<GpuGap>& told);
 // --emit=core: the module as LLVM IR text that needs no library, its symbols `vera_v14_<name>__*` (docs/core.md). The
 // error: what it uses that this output has no place for.
 std::expected<CoreText, std::string> compileCore(const ModelInput& in, const StringInterner& strings,

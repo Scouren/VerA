@@ -81,7 +81,7 @@ bool CardOnly::operator()(uint32_t i) {
     case AOp::CallN: {
       Builtin b = static_cast<Builtin>(in.a);
       if (!isPureMath(b) && b != Builtin::ParamGiven && b != Builtin::PortConnected && b != Builtin::Vt &&
-          b != Builtin::Temperature)
+          b != Builtin::Temperature && !(simparams && b == Builtin::Simparam && numberWithDefault(m, in)))
         break;
       ok = true;
       for (uint32_t c = in.b; c != kNone32 && ok; c = m.body.insts[c].b) ok = (*this)(c);
@@ -133,7 +133,9 @@ bool CardOnly::settled(uint32_t i, const ir::Inst& in) {
     }
   }
   if (!event) return false;
-  if (!initial) initial = std::make_shared<CardOnly>(m, true), initial->on = on, initial->freshState = freshState;
+  if (!initial)
+    initial = std::make_shared<CardOnly>(m, true), initial->on = on, initial->freshState = freshState,
+    initial->simparams = simparams;
   return (*initial)(in.a);
 }
 
@@ -158,10 +160,10 @@ bool CardOnly::chooses(uint32_t i) {
   return true;
 }
 
-std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState) {
+std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState, bool simparams) {
   std::vector<uint8_t> is(m.body.insts.size(), 0);
   CardOnly cardOnly(m);
-  cardOnly.freshState = freshState;
+  cardOnly.freshState = freshState, cardOnly.simparams = simparams;
   for (uint32_t i = 0; i < is.size(); ++i)
     if (const ir::Inst& in = m.body.insts[i]; in.op == ir::kOpPhi) is[i] = cardOnly.settled(i, in);
   return is;

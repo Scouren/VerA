@@ -177,6 +177,12 @@ KernelEmitter::Cell KernelEmitter::memoryCell(uint32_t i, const ir::Inst& in) {
   cell.fixed = mv.first;
   if (in.b == kNone32) return cell;
   LLVMValueRef index = value(i, in.b);
+  if (isInt32(in.b)) {
+    index = int32(index);
+    cell.inBounds = LLVMBuildICmp(b, LLVMIntULT, index, x.ci32(mv.count), "");
+    cell.dynamic = LLVMBuildZExt(b, LLVMBuildSelect(b, cell.inBounds, index, x.ci32(0), ""), x.i64, "");
+    return cell;
+  }
   cell.inBounds = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOGE, index, zero, ""),
                                less(index, c(static_cast<double>(mv.count))), "");
   cell.dynamic = LLVMBuildFPToUI(b, select(cell.inBounds, index, zero), x.i64, "");

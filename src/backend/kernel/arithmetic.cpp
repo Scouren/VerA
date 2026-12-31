@@ -59,6 +59,13 @@ LLVMValueRef KernelEmitter::wrap32(LLVMValueRef v) {
   return select(fits, w, zero);
 }
 
+// The i32 that v, a double, was made of, or is.
+LLVMValueRef KernelEmitter::int32(LLVMValueRef v) {
+  if (LLVMIsAInstruction(v) && LLVMGetInstructionOpcode(v) == LLVMSIToFP && LLVMTypeOf(LLVMGetOperand(v, 0)) == x.i32)
+    return LLVMGetOperand(v, 0);
+  return LLVMBuildFPToSI(b, v, x.i32, "");
+}
+
 // bitsOperand of evalArith: NaN gives 0, values beyond 64 bits saturate.
 LLVMValueRef KernelEmitter::bits(LLVMValueRef v) {
   return saturated(v, x.i64);

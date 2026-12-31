@@ -416,6 +416,14 @@ class KernelEmitter {
   };
   std::vector<ElementRun> runs_;  // per instruction that is one, of two and more
   std::vector<uint8_t> wild_;     // --emit=core: per instruction, an integer that may be NaN or beyond 32 bits
+  // --emit=core: whether v is an integer that is one of 32 bits. Such values are added, compared, carried round loops and used as
+  // indices as an i32 (int32); the double beside it (val_) is made of that and vanishes where nobody reads it.
+  bool isInt32(uint32_t v) const {
+    return x.core && !wild_.empty() && v < wild_.size() && body.insts[v].type == Type::Integer && !wild_[v];
+  }
+  LLVMValueRef int32(LLVMValueRef v);
+  LLVMValueRef ofInt32(LLVMValueRef v) { return LLVMBuildSIToFP(b, v, x.f64, ""); }
+  std::unordered_map<uint32_t, LLVMValueRef> wholePhi_;  // the phis of such values
   static std::vector<uint8_t> wildIntegers(const AmirModule& of, const std::vector<AmirModule>& setUp);
   void readIntegers();
   void findElementRuns();

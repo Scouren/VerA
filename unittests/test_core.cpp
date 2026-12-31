@@ -654,6 +654,37 @@ TEST(a_core_device_stops_where_the_card_or_the_point_does) {
   CHECK_EQ(int(d.entry<vams_core_finish>("finish")(d.card.data())), 4);
 }
 
+// Integers that follow a voltage are kept as such: they wrap at 32 bits, and an index outside an array reads nothing.
+TEST(a_core_device_counts_with_integers) {
+  Core d(
+      "counts",
+      R"(module counts(a, c); inout a, c; electrical a, c; parameter integer most = 2147483647; parameter integer wide = 65537;
+    integer k, s, j, t[0:3]; real sum;
+    analog begin
+      if (V(a, c) > 0.5) k = most; else k = wide;
+      s = 0;
+      for (j = 0; j < 4; j = j + 1) t[j] = k + j;
+      for (j = k; j != k + 3; j = j + 1) s = s + 1;
+      sum = 1e-3 * (k + 1) + 1e-6 * (k * k) + 1e-9 * (-k - 3) + s;
+      if (k + 1 < k) sum = sum + 0.5;
+      sum = sum + 1e-2 * t[k - most + 2] + t[k - most - 1] / 8;
+      I(a, c) <+ sum;
+    end endmodule)");
+  if (!d.at) return;
+  d.finish();
+  auto expected = [](int32_t k) {
+    auto wrap = [](int64_t v) {
+      return static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(v)));
+    };
+    const int64_t at = static_cast<int32_t>(static_cast<uint32_t>(int64_t(k) - 2147483647 + 2));
+    const double cell = at >= 0 && at < 4 ? wrap(int64_t(k) + at) : 0.0;
+    return 1e-3 * wrap(int64_t(k) + 1) + 1e-6 * wrap(int64_t(k) * k) + 1e-9 * wrap(-int64_t(k) - 3) + 3.0 +
+           (wrap(int64_t(k) + 1) < k ? 0.5 : 0.0) + 1e-2 * cell;
+  };
+  CHECK(near(d.one("linearize", {1.0, 0.0, 1.0}, d.at->linearize_count)[0], expected(2147483647)));
+  CHECK(near(d.one("linearize", {0.0, 0.0, 1.0}, d.at->linearize_count)[0], expected(65537)));
+}
+
 // A $simparam without a default is an error where the simulator says nothing: `finish` refuses the card where the card alone decides
 // that it is read, an evaluation says so where a voltage does.
 TEST(a_core_device_wants_the_numbers_it_has_no_default_for) {

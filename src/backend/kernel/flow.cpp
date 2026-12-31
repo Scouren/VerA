@@ -312,14 +312,17 @@ void KernelEmitter::emitBlock(uint32_t k, const std::vector<LLVMBasicBlockRef>& 
   bool terminated = false;
   uint32_t phiEnd = blk.first;
   while (phiEnd < blk.first + blk.count && body.insts[phiEnd].op == ir::kOpPhi) ++phiEnd;
+  auto afterPhis = [&] {
+    for (uint32_t p = blk.first; p < phiEnd; ++p) {
+      if (const auto whole = wholePhi_.find(p); whole != wholePhi_.end()) val_[p] = ofInt32(whole->second);
+      for (size_t u = 0; u < tan_[p].size(); ++u)
+        if (isTurned(p, u)) tan_[p][u] = opposite(tan_[p][turned_[p][u]]);
+      readCached(p), spillStore(p);
+    }
+  };
   for (uint32_t i = blk.first; i < blk.first + blk.count && !terminated; ++i) {
     const ir::Inst& in = body.insts[i];
-    if (i == phiEnd)
-      for (uint32_t p = blk.first; p < phiEnd; ++p) {  // after the group of phis
-        for (size_t u = 0; u < tan_[p].size(); ++u)
-          if (isTurned(p, u)) tan_[p][u] = opposite(tan_[p][turned_[p][u]]);
-        readCached(p), spillStore(p);
-      }
+    if (i == phiEnd) afterPhis();
     if (i >= phiEnd && readCached(i)) {
       if (domainChecks_ && domainChecked(in)) checkDomain(i, in);
       spillStore(i);
@@ -328,7 +331,10 @@ void KernelEmitter::emitBlock(uint32_t k, const std::vector<LLVMBasicBlockRef>& 
     switch (static_cast<AOp>(in.op)) {
       case AOp::Phi:
         if (!live_[i] || (plan && plan->cached(i))) break;
-        val_[i] = LLVMBuildPhi(b, in.type == Type::String ? strTy : x.f64, "");
+        if (isInt32(i) && isInt32(in.a) && isInt32(in.b))
+          val_[i] = wholePhi_[i] = LLVMBuildPhi(b, x.i32, "");
+        else
+          val_[i] = LLVMBuildPhi(b, in.type == Type::String ? strTy : x.f64, "");
         if (W_)
           vectors(i, [&](uint32_t) { return LLVMBuildPhi(b, x.vec(W_), ""); });
         else if (tanNeeded_[i])
@@ -371,8 +377,7 @@ void KernelEmitter::emitBlock(uint32_t k, const std::vector<LLVMBasicBlockRef>& 
         break;
     }
   }
-  if (phiEnd == blk.first + blk.count && !terminated)
-    for (uint32_t p = blk.first; p < phiEnd; ++p) readCached(p), spillStore(p);
+  if (phiEnd == blk.first + blk.count && !terminated) afterPhis();
   if (!terminated) {  // a block that runs off its end ends the evaluation
     last_[k] = LLVMGetInsertBlock(b);
     LLVMBuildBr(b, finish_);
@@ -396,7 +401,12 @@ void KernelEmitter::joinPhis() {
         }
         auto pre = phiIn_.find({i, side});
         LLVMValueRef v = pre != phiIn_.end() ? pre->second[0] : value(i, source);
-        LLVMAddIncoming(val_[i], &v, &from, 1);
+        LLVMValueRef phi = val_[i];
+        if (const auto whole = wholePhi_.find(i); whole != wholePhi_.end()) {
+          LLVMPositionBuilderBefore(b, LLVMGetBasicBlockTerminator(from));
+          phi = whole->second, v = int32(v);
+        }
+        LLVMAddIncoming(phi, &v, &from, 1);
         for (uint32_t g = 0; W_ && g < vec_[i].size(); ++g) {
           if (!vec_[i][g]) continue;
           LLVMValueRef t = pre != phiIn_.end() ? orZeros(pre->second[1 + g]) : orZeros(vectorOf(source, g));

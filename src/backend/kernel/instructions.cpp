@@ -226,7 +226,7 @@ void KernelEmitter::findElementRuns() {
 void KernelEmitter::choose(uint32_t i, const ir::Inst& in) {
   if (isRun(i)) {  // side by side in the card: one load
     const ElementRun& run = runs_[i];
-    LLVMValueRef index = LLVMBuildSExt(b, LLVMBuildFPToSI(b, value(i, run.index), x.i32, ""), x.i64, ""),
+    LLVMValueRef index = LLVMBuildSExt(b, int32(value(i, run.index)), x.i64, ""),
                  place = LLVMBuildSub(b, index, x.ci64(run.number), ""),
                  inside = LLVMBuildICmp(b, LLVMIntULT, place, x.ci64(run.count), ""),
                  at = LLVMBuildSelect(b, inside, place, x.ci64(0), "");
@@ -387,6 +387,13 @@ void KernelEmitter::arithmetic(uint32_t i, const ir::Inst& in) {
   if (op == AOp::Pow && !(in.flags & ir::kTangent)) domain(Builtin::Pow, a, y);  // the interpreter never runs that
 
   const bool integer = in.type == Type::Integer;  // 32-bit two's complement (evalArith, base/int_semantics.h)
+  if (integer && isInt32(in.a) && isInt32(in.b) && (op == AOp::Add || op == AOp::Sub || op == AOp::Mul)) {
+    LLVMValueRef p = int32(a), q = int32(y);
+    val_[i] = ofInt32(op == AOp::Add   ? LLVMBuildAdd(b, p, q, "")
+                      : op == AOp::Sub ? LLVMBuildSub(b, p, q, "")
+                                       : LLVMBuildMul(b, p, q, ""));
+    return;
+  }
   switch (op) {
     case AOp::Add: v = integer ? wrap32(fadd(a, y)) : fadd(a, y); break;
     case AOp::Sub: v = integer ? wrap32(fsub(a, y)) : fsub(a, y); break;
@@ -465,6 +472,16 @@ void KernelEmitter::compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p)
                          : p == LLVMRealOGT ? LLVMIntSGT
                                             : LLVMIntSGE;
     val_[i] = number(LLVMBuildICmp(b, q, order, x.ci32(0), ""));
+    return;
+  }
+  if (isInt32(in.a) && isInt32(in.b)) {
+    const LLVMIntPredicate q = p == LLVMRealOLT   ? LLVMIntSLT
+                               : p == LLVMRealOLE ? LLVMIntSLE
+                               : p == LLVMRealOGT ? LLVMIntSGT
+                               : p == LLVMRealOGE ? LLVMIntSGE
+                               : p == LLVMRealOEQ ? LLVMIntEQ
+                                                  : LLVMIntNE;
+    val_[i] = flagNumber(i, LLVMBuildICmp(b, q, int32(value(i, in.a)), int32(value(i, in.b)), ""));
     return;
   }
   // An integer against a constant, as a `case` is made of: of such comparisons LLVM makes a table of jumps, of numbers not.

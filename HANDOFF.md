@@ -67,10 +67,12 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    (`xl = 1` is a transistor of one metre; with `tmexp = 2` the model's own exponential overflows): compare with the last version before you look for a fault. Left, in this order:
    a) *`--emit=core` without libLLVM*: it uses 146 functions of LLVM's C API and no optimiser. A small library that writes text would do, judged by the texts byte for byte; then Zig can build the
    program (328 of 331 sources compile as they are; about 142 places depend on the order in which GCC evaluates arguments, and have to state it).
-   b) *Shapes found from many cards*: the simulator's session lists 723 cards that no kernel takes, mos1 without junction capacitance, mos2 with `nfs=0` and `vmax` and PSP103's default card
-   first. The first card that nobody takes, alone in a shape file, gives a kernel; what its `admit` takes is done; and so on. A tool in `tools/` is what is missing.
-   c) *An accepted card in `admit`*: 10,400 to 13,200 instructions for BSIM4 (VerA 0.23: 2,800). A refused one costs 315.
-   d) L-UTSOI's currents are off by 4e-10, cause not looked for. The AMD images have run on no card.
+   b) *Shapes found from many cards*: `tools/core_shapes.py` finds them. For the 481 cards of the simulator that no kernel took it makes 58 shapes in all, and four serve 21,113 of
+   the 21,482 devices: mos1 (0.43 of the whole model's cycles), mos2 (0.68), two of PSP103 (0.57). They agree with their models on the real cards to 1e-12, but for one card of gummel_poon
+   (4.8e-7 in a conductance, cause not looked for) and one of BSIM4 (5.7e-12). The simulator's session takes them after its measurements with e2eae10c (public dd5cf04f).
+   c) `limits_by_card` of the layout is never set: it goes with version 15, both sides agree.
+   d) *An accepted card in `admit`*: 10,400 to 13,200 instructions for BSIM4 (VerA 0.23: 2,800). A refused one costs 315.
+   e) L-UTSOI's currents are off by 4e-10, cause not looked for. The AMD images have run on no card.
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
 4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of VerA (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
    again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind.

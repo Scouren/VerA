@@ -141,6 +141,8 @@ parsed again, verified, and searched for calls without a body.
   within 1e-12 of the largest number of its plane, or within ten times what the model moves by with the last place of its inputs; each width, `mixed` and parts of a chunk by bits.
 * `tools/core_card.py LIBRARY.so MODEL KERNEL KERNEL.shape KERNEL.ptx`: the image on an NVIDIA card beside the host's `window`, bit for bit. On an RTX 3070, 17 of the simulator's shapes, 20 random windows
   each, 1.9 million numbers: none differs.
+* `tools/core_shapes.py MODEL.va CARDS OUT --cc "zig cc"`: shapes for cards that no kernel takes. The first card gives one; what the `admit` of its kernel takes is served; and so on, the
+  card with the most devices first. Hold each kernel to its model with `tools/core_kernel.py` before it is used.
 * `tools/core_compare.py MODEL.va OURS.so THEIRS.so [--idle]`: a device beside another compiler's on random cards, points and iterates, along accepted points. Against VerA 0.23.0, 200 cards of 20 points:
   `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits. On 40 random cards near the defaults (four parameters or so
   by up to a factor of 2) of 8 points, the 52 of the simulator's models that come out and take their default card: currents within 1e-12, but for `hisimsotb` (2e-9), one of 1e-27 A of `hfet1`, and cards of

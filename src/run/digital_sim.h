@@ -86,6 +86,7 @@ struct Sim : elab::ParamsetElab, Kernel {
   void bindNetInit(const elab::Item& item);
   void checkPathDestinations();
   void delayPathPorts();
+  void checkDrivenInputs();
   void checkUwires();
   void bindNetDelays();
 

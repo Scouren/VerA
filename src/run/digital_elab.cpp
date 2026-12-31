@@ -209,6 +209,32 @@ void Sim::delayPathPorts() {
   }
 }
 
+// An input port that its own module drives is not turned into an inout, which 12.3.8 allows, so it asks for a warning: the
+// value stays inside. A pull is a common way to say what an open input is.
+void Sim::checkDrivenInputs() {
+  std::unordered_set<uint32_t> pulls, told;
+  for (const dig::Gate& g : gates)
+    if (g.kind == dig::GateKind::Pullup || g.kind == dig::GateKind::Pulldown)
+      pulls.insert(g.outDrivers.begin(), g.outDrivers.end());
+  for (uint32_t i = 0; i < objDrivers.size(); ++i) {
+    const Object& o = objects[i];
+    if (!o.isPort || o.dir != elab::PortDir::Input || objDrivers[i].size() < 2 ||
+        inConnectModule(o.scope))  // (its input port is where it gives the receivers their value: Verilog-AMS 9.22)
+      continue;
+    const uint32_t parent = scopes[moduleOfScope(o.scope)].parent;
+    if (parent == kNone32) continue;
+    const uint32_t outside = moduleOfScope(parent);
+    const bool inside = std::ranges::any_of(
+        objDrivers[i], [&](uint32_t d) { return moduleOfScope(drivers[d].scope) != outside && !pulls.contains(d); });
+    if (inside && told.insert(o.declTok).second)
+      errTok(DiagId::DigWarning, o.declTok)
+          .arg("the input port `" + std::string(symText(o.name)) +
+               "` is driven by its own module too: the net outside does not see it (IEEE 1364-2005 12.3.8; an `inout` "
+               "port "
+               "does both)");
+  }
+}
+
 // A uwire net has one driver (4.6.5).
 void Sim::checkUwires() {
   for (uint32_t i = 0; i < objects.size() && i < objDrivers.size(); ++i) {
@@ -305,6 +331,7 @@ void Sim::bindBehaviour() {
   }
   for (uint32_t r = 0; r < routines.size(); ++r)
     if (!routines[r].analog) compileRoutine(r);
+  checkDrivenInputs();
   markConnectModules();  // before the input ports collapse: receiver segregation rewires some (Verilog-AMS 9.22.6)
   collapseInputPorts();
   checkPathDestinations();

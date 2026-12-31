@@ -18,7 +18,7 @@ module resistor(p, n);
   parameter real r = 1.0;
   parameter real tc1 = 0.0;
   parameter real tc2 = 0.0;
-  analog I(p, n) <+ V(p, n) / (r * (1.0 + tc1 * $temperature + tc2 * $temperature * $temperature));
+  analog flow(p, n) <+ potential(p, n) / (r * (1.0 + tc1 * $temperature + tc2 * $temperature * $temperature));
 endmodule
 
 // capacitor | p, n | c, ic | V = (1/c)*integral(I) + ic
@@ -32,7 +32,7 @@ module capacitor(p, n);
   inout p, n; electrical p, n;
   parameter real c = 1.0;
   parameter real ic = 0.0;
-  analog I(p, n) <+ ddt(c * V(p, n));
+  analog flow(p, n) <+ ddt(c * potential(p, n));
 endmodule
 module capacitor$uic(p, n);
   inout p, n; electrical p, n;
@@ -40,8 +40,8 @@ module capacitor$uic(p, n);
   parameter real ic = 0.0;
   real i;
   analog begin
-    i = ddt(c * V(p, n));
-    I(p, n) <+ analysis("ic") ? 1.0e18 * c * (V(p, n) - ic) : i;
+    i = ddt(c * potential(p, n));
+    flow(p, n) <+ analysis("ic") ? 1.0e18 * c * (potential(p, n) - ic) : i;
   end
 endmodule
 
@@ -49,7 +49,7 @@ module inductor(p, n);
   inout p, n; electrical p, n;
   parameter real l = 1.0;
   parameter real ic = 0.0;
-  analog V(p, n) <+ ddt(l * I(p, n));
+  analog potential(p, n) <+ ddt(l * flow(p, n));
 endmodule
 module inductor$uic(p, n);
   inout p, n; electrical p, n;
@@ -57,8 +57,8 @@ module inductor$uic(p, n);
   parameter real ic = 0.0;
   real i;
   analog begin
-    i = idt(V(p, n) / l, ic);
-    I(p, n) <+ analysis("static") && !analysis("ic") ? 1.0e18 / l * V(p, n) : i;
+    i = idt(potential(p, n) / l, ic);
+    flow(p, n) <+ analysis("static") && !analysis("ic") ? 1.0e18 / l * potential(p, n) : i;
   end
 endmodule
 
@@ -82,7 +82,7 @@ module iexp(p, n);
     else if (t <= td1) v = val1 - (val1 - dc) * exp((td0 - t) / tau0);
     else v = val0 - (val0 - at1) * exp((td1 - t) / tau1);
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v + ac_stim("ac", mag, phase);
+    flow(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -106,7 +106,7 @@ module vexp(p, n);
     else if (t <= td1) v = val1 - (val1 - dc) * exp((td0 - t) / tau0);
     else v = val0 - (val0 - at1) * exp((td1 - t) / tau1);
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v + ac_stim("ac", mag, phase);
+    potential(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -129,7 +129,7 @@ module ipwl(p, n);
     for (i = 0; i + 3 < nwave; i = i + 2)
       if (t >= wave[i] && t < wave[i + 2]) v = wave[i + 1] + (wave[i + 3] - wave[i + 1]) * (t - wave[i]) / (wave[i + 2] - wave[i]);
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v + ac_stim("ac", mag, phase);
+    flow(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -148,7 +148,7 @@ module vpwl(p, n);
     for (i = 0; i + 3 < nwave; i = i + 2)
       if (t >= wave[i] && t < wave[i + 2]) v = wave[i + 1] + (wave[i + 3] - wave[i + 1]) * (t - wave[i]) / (wave[i + 2] - wave[i]);
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v + ac_stim("ac", mag, phase);
+    potential(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -176,7 +176,7 @@ module ipulse(p, n);
     else if (t < t0 + rise + width + fall) v = val1 + (val0 - val1) * (t - (t0 + rise + width)) / fall;
     else v = val0;
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v + ac_stim("ac", mag, phase);
+    flow(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -204,7 +204,7 @@ module vpulse(p, n);
     else if (t < t0 + rise + width + fall) v = val1 + (val0 - val1) * (t - (t0 + rise + width)) / fall;
     else v = val0;
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v + ac_stim("ac", mag, phase);
+    potential(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -235,7 +235,7 @@ module isine(p, n);
     v = offset + ampl * (1.0 - ammodindex * cos(2.0 * 3.141592653589793 * ammodfreq * t - ammodphase)) * (1.0 - damp * t)
         * cos(2.0 * 3.141592653589793 * freq * (1.0 - fmmodindex * cos(2.0 * 3.141592653589793 * fmmodfreq * t)) * t - sinephase);
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v + ac_stim("ac", mag, phase);
+    flow(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -263,7 +263,7 @@ module vsine(p, n);
     v = offset + ampl * (1.0 - ammodindex * cos(2.0 * 3.141592653589793 * ammodfreq * t - ammodphase)) * (1.0 - damp * t)
         * cos(2.0 * 3.141592653589793 * freq * (1.0 - fmmodindex * cos(2.0 * 3.141592653589793 * fmmodfreq * t)) * t - sinephase);
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v + ac_stim("ac", mag, phase);
+    potential(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -285,15 +285,15 @@ module tline(t1, b1, t2, b2);
   electrical e1, e2;
   analog begin
     if (delay > 0.0) begin
-      V(e1) <+ keep * absdelay(2.0 * V(t2, b2) - V(e2), wait_);
-      V(e2) <+ keep * absdelay(2.0 * V(t1, b1) - V(e1), wait_);
+      potential(e1) <+ keep * absdelay(2.0 * potential(t2, b2) - potential(e2), wait_);
+      potential(e2) <+ keep * absdelay(2.0 * potential(t1, b1) - potential(e1), wait_);
     end
     else begin
-      V(e1) <+ keep * (2.0 * V(t2, b2) - V(e2));
-      V(e2) <+ keep * (2.0 * V(t1, b1) - V(e1));
+      potential(e1) <+ keep * (2.0 * potential(t2, b2) - potential(e2));
+      potential(e2) <+ keep * (2.0 * potential(t1, b1) - potential(e1));
     end
-    I(t1, b1) <+ (V(t1, b1) - V(e1)) / z0;
-    I(t2, b2) <+ (V(t2, b2) - V(e2)) / z0;
+    flow(t1, b1) <+ (potential(t1, b1) - potential(e1)) / z0;
+    flow(t2, b2) <+ (potential(t2, b2) - potential(e2)) / z0;
   end
 endmodule
 
@@ -301,14 +301,14 @@ endmodule
 module vccs(sink, src, ps, ns);
   inout sink, src, ps, ns; electrical sink, src, ps, ns;
   parameter real gm = 0.0;
-  analog I(sink, src) <+ gm * V(ps, ns);
+  analog flow(sink, src) <+ gm * potential(ps, ns);
 endmodule
 
 // vcvs | p, n, ps, ns | gain | V(p, n) = gain*V(ps, ns)
 module vcvs(p, n, ps, ns);
   inout p, n, ps, ns; electrical p, n, ps, ns;
   parameter real gain = 0.0;
-  analog V(p, n) <+ gain * V(ps, ns);
+  analog potential(p, n) <+ gain * potential(ps, ns);
 endmodule
 
 // ---------------------------------------------------------------------------------------
@@ -395,19 +395,19 @@ module diode(a, c);
     cjt = area * cjo * (1.0 + m * (4.0e-4 * (tk - tnom - 273.15) + 1.0 - vjt / vj));
     vcrit = vtn * ln(vtn / (1.4142135623730951 * ist));
 
-    v = $limit(V(ai, c), "pnjlim", vtn, vcrit);
+    v = $limit(potential(ai, c), "pnjlim", vtn, vcrit);
     idif = ist * (semi_exp(v / vtn) - 1.0);
     ibd = bv > 0.0 ? area * ibv * (semi_exp(-(bv + v) / vt) - semi_exp(-bv / vt)) : 0.0;
     id = idif - ibd;
-    I(ai, c) <+ id + $simparam("gmin", 1.0e-12) * v;
-    I(ai, c) <+ ddt(tt * idif + cjt * semi_dep(v, vjt, m, fc));
-    I(ai, c) <+ white_noise(2.0 * 1.602176634e-19 * abs(id), "shot");
-    I(ai, c) <+ flicker_noise(kf * pow(abs(id), af), 1.0, "flicker");
+    flow(ai, c) <+ id + $simparam("gmin", 1.0e-12) * v;
+    flow(ai, c) <+ ddt(tt * idif + cjt * semi_dep(v, vjt, m, fc));
+    flow(ai, c) <+ white_noise(2.0 * 1.602176634e-19 * abs(id), "shot");
+    flow(ai, c) <+ flicker_noise(kf * pow(abs(id), af), 1.0, "flicker");
     if (rs > 0.0) begin
-      I(a, ai) <+ V(a, ai) * area / rs;
-      I(a, ai) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
+      flow(a, ai) <+ potential(a, ai) * area / rs;
+      flow(a, ai) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
     end
-    else V(a, ai) <+ 0.0;
+    else potential(a, ai) <+ 0.0;
   end
 endmodule
 
@@ -534,15 +534,15 @@ module bjt(c, b, e, s);
     gmin = $simparam("gmin", 1.0e-12);
 
     if (type > 0) begin
-      vbe = $limit(V(bi, ei), "pnjlim", nf * vt, nf * vt * ln(nf * vt / (1.4142135623730951 * ist)));
-      vbc = $limit(V(bi, ci), "pnjlim", nr * vt, nr * vt * ln(nr * vt / (1.4142135623730951 * ist)));
+      vbe = $limit(potential(bi, ei), "pnjlim", nf * vt, nf * vt * ln(nf * vt / (1.4142135623730951 * ist)));
+      vbc = $limit(potential(bi, ci), "pnjlim", nr * vt, nr * vt * ln(nr * vt / (1.4142135623730951 * ist)));
     end
     else begin
-      vbe = $limit(V(ei, bi), "pnjlim", nf * vt, nf * vt * ln(nf * vt / (1.4142135623730951 * ist)));
-      vbc = $limit(V(ci, bi), "pnjlim", nr * vt, nr * vt * ln(nr * vt / (1.4142135623730951 * ist)));
+      vbe = $limit(potential(ei, bi), "pnjlim", nf * vt, nf * vt * ln(nf * vt / (1.4142135623730951 * ist)));
+      vbc = $limit(potential(ci, bi), "pnjlim", nr * vt, nr * vt * ln(nr * vt / (1.4142135623730951 * ist)));
     end
-    vbx = type * V(b, ci);
-    vcs = type * V(s, ci);
+    vbx = type * potential(b, ci);
+    vcs = type * potential(s, ci);
     ife = ist * (semi_exp(vbe / (nf * vt)) - 1.0);
     irc = ist * (semi_exp(vbc / (nr * vt)) - 1.0);
     ile = isek * (semi_exp(vbe / (ne * vt)) - 1.0);
@@ -555,30 +555,30 @@ module bjt(c, b, e, s);
     itf1 = ife / qb;
     if (tdf > 0.0) begin
       // y1 = itf1 - y2 - (td/3)*dy2/dt, y2 = td*dy1/dt, both in units of 1 uA per volt
-      I(y1) <+ 1.0e-6 * (V(y1) + V(y2)) + ddt(1.0e-6 * tdf / 3.0 * V(y2)) - itf1;
-      I(y2) <+ 1.0e-6 * V(y2) - ddt(1.0e-6 * tdf * V(y1));
-      itf1 = 1.0e-6 * V(y1);
+      flow(y1) <+ 1.0e-6 * (potential(y1) + potential(y2)) + ddt(1.0e-6 * tdf / 3.0 * potential(y2)) - itf1;
+      flow(y2) <+ 1.0e-6 * potential(y2) - ddt(1.0e-6 * tdf * potential(y1));
+      itf1 = 1.0e-6 * potential(y1);
     end
     else begin
-      V(y1) <+ 0.0;
-      V(y2) <+ 0.0;
+      potential(y1) <+ 0.0;
+      potential(y2) <+ 0.0;
     end
     icc = itf1 - irc / qb;
     icb = irc / brt + ilc;
     ibb = ife / bft + ile + icb;
-    I(ci, ei) <+ type * icc;
-    I(bi, ei) <+ type * (ife / bft + ile + gmin * vbe);
-    I(bi, ci) <+ type * (icb + gmin * vbc);
+    flow(ci, ei) <+ type * icc;
+    flow(bi, ei) <+ type * (ife / bft + ile + gmin * vbe);
+    flow(bi, ci) <+ type * (icb + gmin * vbc);
 
     tfe = tf;
     if (xtf > 0.0 && vbe > 0.0) begin
       w = itf > 0.0 ? ife / (ife + area * itf) : 1.0;
       tfe = tf * (1.0 + xtf * w * w * (vtf > 0.0 ? semi_exp(vbc / (1.44 * vtf)) : 1.0));
     end
-    I(bi, ei) <+ ddt(type * (tfe * ife / qb + cjet * semi_dep(vbe, vjet, mje, fc)));
-    I(bi, ci) <+ ddt(type * (tr * irc + xcjc * cjct * semi_dep(vbc, vjct, mjc, fc)));
-    I(b, ci) <+ ddt(type * (1.0 - xcjc) * cjct * semi_dep(vbx, vjct, mjc, fc));
-    I(s, ci) <+ ddt(type * cjst * semi_dep(vcs, vjst, mjs, 0.0));
+    flow(bi, ei) <+ ddt(type * (tfe * ife / qb + cjet * semi_dep(vbe, vjet, mje, fc)));
+    flow(bi, ci) <+ ddt(type * (tr * irc + xcjc * cjct * semi_dep(vbc, vjct, mjc, fc)));
+    flow(b, ci) <+ ddt(type * (1.0 - xcjc) * cjct * semi_dep(vbx, vjct, mjc, fc));
+    flow(s, ci) <+ ddt(type * cjst * semi_dep(vcs, vjst, mjs, 0.0));
 
     if (rb > 0.0) begin
       if (irb > 0.0 && ibb > 1.0e-9 * area * irb) begin
@@ -587,25 +587,25 @@ module bjt(c, b, e, s);
         rbb = (rbmin + 3.0 * (rb - rbmin) * (tan(z) - z) / (z * tan(z) * tan(z))) / area;
       end
       else rbb = irb > 0.0 ? rb / area : (rbmin + (rb - rbmin) / qb) / area;
-      I(b, bi) <+ V(b, bi) / rbb;
-      I(b, bi) <+ white_noise(4.0 * 1.602176634e-19 * vt / rbb, "rb");
+      flow(b, bi) <+ potential(b, bi) / rbb;
+      flow(b, bi) <+ white_noise(4.0 * 1.602176634e-19 * vt / rbb, "rb");
     end
-    else V(b, bi) <+ 0.0;
+    else potential(b, bi) <+ 0.0;
     if (rc > 0.0) begin
-      I(c, ci) <+ V(c, ci) * area / rc;
-      I(c, ci) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rc, "rc");
+      flow(c, ci) <+ potential(c, ci) * area / rc;
+      flow(c, ci) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rc, "rc");
     end
-    else V(c, ci) <+ 0.0;
+    else potential(c, ci) <+ 0.0;
     if (re > 0.0) begin
-      I(e, ei) <+ V(e, ei) * area / re;
-      I(e, ei) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / re, "re");
+      flow(e, ei) <+ potential(e, ei) * area / re;
+      flow(e, ei) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / re, "re");
     end
-    else V(e, ei) <+ 0.0;
-    if (!$port_connected(s)) V(s) <+ 0.0;
+    else potential(e, ei) <+ 0.0;
+    if (!$port_connected(s)) potential(s) <+ 0.0;
 
-    I(ci, ei) <+ white_noise(2.0 * 1.602176634e-19 * abs(icc - icb), "ic");
-    I(bi, ei) <+ white_noise(2.0 * 1.602176634e-19 * abs(ibb), "ib");
-    I(bi, ei) <+ flicker_noise(kf * pow(abs(ibb), af), 1.0, "flicker");
+    flow(ci, ei) <+ white_noise(2.0 * 1.602176634e-19 * abs(icc - icb), "ic");
+    flow(bi, ei) <+ white_noise(2.0 * 1.602176634e-19 * abs(ibb), "ib");
+    flow(bi, ei) <+ flicker_noise(kf * pow(abs(ibb), af), 1.0, "flicker");
   end
 endmodule
 
@@ -736,16 +736,16 @@ module mosfet(d, g, s, b);
     iss = (js > 0.0 && ad > 0.0 && as > 0.0 ? js * as : is) * sat;
 
     if (type > 0) begin
-      vg = $limit(V(g, si), "fetlim", vton);
-      vds = $limit(V(di, si), "vdslim");
-      vbs = $limit(V(b, si), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * iss)));
-      vbd = $limit(V(b, di), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * isd)));
+      vg = $limit(potential(g, si), "fetlim", vton);
+      vds = $limit(potential(di, si), "vdslim");
+      vbs = $limit(potential(b, si), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * iss)));
+      vbd = $limit(potential(b, di), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * isd)));
     end
     else begin
-      vg = $limit(V(si, g), "fetlim", vton);
-      vds = $limit(V(si, di), "vdslim");
-      vbs = $limit(V(si, b), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * iss)));
-      vbd = $limit(V(di, b), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * isd)));
+      vg = $limit(potential(si, g), "fetlim", vton);
+      vds = $limit(potential(si, di), "vdslim");
+      vbs = $limit(potential(si, b), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * iss)));
+      vbd = $limit(potential(di, b), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * isd)));
     end
 
     // The channel, seen from the end that is the source.
@@ -762,11 +762,11 @@ module mosfet(d, g, s, b);
     bb = max(von - vd, 0.0);
     id = 0.5 * beta * (a * a - bb * bb) * (1.0 + lambda * vd);
     gm = beta * (a - bb) * (1.0 + lambda * vd);
-    I(di, si) <+ type * side * id;
+    flow(di, si) <+ type * side * id;
     ibs = iss * (semi_exp(vbs / vt) - 1.0);
     ibd = isd * (semi_exp(vbd / vt) - 1.0);
-    I(b, si) <+ type * (ibs + gmin * vbs);
-    I(b, di) <+ type * (ibd + gmin * vbd);
+    flow(b, si) <+ type * (ibs + gmin * vbs);
+    flow(b, di) <+ type * (ibd + gmin * vbd);
 
     // Gate charges, the gate's being minus the sum of the others.
     qbk = 0.0;
@@ -783,27 +783,27 @@ module mosfet(d, g, s, b);
         qs = qch - qd;
       end
     end
-    I(di, g) <+ ddt(type * qd);
-    I(si, g) <+ ddt(type * qs);
-    I(b, g) <+ ddt(type * qbk);
-    I(g, si) <+ ddt(cgso * w * V(g, si));
-    I(g, di) <+ ddt(cgdo * w * V(g, di));
-    I(g, b) <+ ddt(cgbo * leff * V(g, b));
-    I(b, si) <+ ddt(type * ((cbs > 0.0 ? cbs : cj * as) * cft * semi_dep(vbs, pbt, mj, fc) + cjsw * ps * csw * semi_dep(vbs, pbt, mjsw, fc)));
-    I(b, di) <+ ddt(type * ((cbd > 0.0 ? cbd : cj * ad) * cft * semi_dep(vbd, pbt, mj, fc) + cjsw * pd * csw * semi_dep(vbd, pbt, mjsw, fc)));
+    flow(di, g) <+ ddt(type * qd);
+    flow(si, g) <+ ddt(type * qs);
+    flow(b, g) <+ ddt(type * qbk);
+    flow(g, si) <+ ddt(cgso * w * potential(g, si));
+    flow(g, di) <+ ddt(cgdo * w * potential(g, di));
+    flow(g, b) <+ ddt(cgbo * leff * potential(g, b));
+    flow(b, si) <+ ddt(type * ((cbs > 0.0 ? cbs : cj * as) * cft * semi_dep(vbs, pbt, mj, fc) + cjsw * ps * csw * semi_dep(vbs, pbt, mjsw, fc)));
+    flow(b, di) <+ ddt(type * ((cbd > 0.0 ? cbd : cj * ad) * cft * semi_dep(vbd, pbt, mj, fc) + cjsw * pd * csw * semi_dep(vbd, pbt, mjsw, fc)));
 
     if (rdr > 0.0) begin
-      I(d, di) <+ V(d, di) / rdr;
-      I(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt / rdr, "rd");
+      flow(d, di) <+ potential(d, di) / rdr;
+      flow(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt / rdr, "rd");
     end
-    else V(d, di) <+ 0.0;
+    else potential(d, di) <+ 0.0;
     if (rsr > 0.0) begin
-      I(s, si) <+ V(s, si) / rsr;
-      I(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt / rsr, "rs");
+      flow(s, si) <+ potential(s, si) / rsr;
+      flow(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt / rsr, "rs");
     end
-    else V(s, si) <+ 0.0;
-    I(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
-    I(di, si) <+ flicker_noise(kf * pow(id, af) / (cox * leff * leff), 1.0, "flicker");
+    else potential(s, si) <+ 0.0;
+    flow(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
+    flow(di, si) <+ flicker_noise(kf * pow(id, af) / (cox * leff * leff), 1.0, "flicker");
   end
 endmodule
 
@@ -878,12 +878,12 @@ module jfet(d, g, s);
     vcrit = vt * ln(vt / (1.4142135623730951 * ist));
     gmin = $simparam("gmin", 1.0e-12);
     if (type > 0) begin
-      vgs = $limit(V(g, si), "pnjlim", vt, vcrit);
-      vgd = $limit(V(g, di), "pnjlim", vt, vcrit);
+      vgs = $limit(potential(g, si), "pnjlim", vt, vcrit);
+      vgd = $limit(potential(g, di), "pnjlim", vt, vcrit);
     end
     else begin
-      vgs = $limit(V(si, g), "pnjlim", vt, vcrit);
-      vgd = $limit(V(di, g), "pnjlim", vt, vcrit);
+      vgs = $limit(potential(si, g), "pnjlim", vt, vcrit);
+      vgd = $limit(potential(di, g), "pnjlim", vt, vcrit);
     end
     vds = vgs - vgd;
     side = vds >= 0.0 ? 1.0 : -1.0;
@@ -893,23 +893,23 @@ module jfet(d, g, s);
     bb = max(vgt - vd, 0.0);
     id = bt * (a * a - bb * bb) * (1.0 + lambda * vd);
     gm = 2.0 * bt * (a - bb) * (1.0 + lambda * vd);
-    I(di, si) <+ type * side * id;
-    I(g, si) <+ type * (ist * (semi_exp(vgs / vt) - 1.0) + gmin * vgs);
-    I(g, di) <+ type * (ist * (semi_exp(vgd / vt) - 1.0) + gmin * vgd);
-    I(g, si) <+ ddt(type * cgs * cft * semi_dep(vgs, pbt, 0.5, fc));
-    I(g, di) <+ ddt(type * cgd * cft * semi_dep(vgd, pbt, 0.5, fc));
+    flow(di, si) <+ type * side * id;
+    flow(g, si) <+ type * (ist * (semi_exp(vgs / vt) - 1.0) + gmin * vgs);
+    flow(g, di) <+ type * (ist * (semi_exp(vgd / vt) - 1.0) + gmin * vgd);
+    flow(g, si) <+ ddt(type * cgs * cft * semi_dep(vgs, pbt, 0.5, fc));
+    flow(g, di) <+ ddt(type * cgd * cft * semi_dep(vgd, pbt, 0.5, fc));
     if (rd > 0.0) begin
-      I(d, di) <+ V(d, di) * area / rd;
-      I(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rd, "rd");
+      flow(d, di) <+ potential(d, di) * area / rd;
+      flow(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rd, "rd");
     end
-    else V(d, di) <+ 0.0;
+    else potential(d, di) <+ 0.0;
     if (rs > 0.0) begin
-      I(s, si) <+ V(s, si) * area / rs;
-      I(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
+      flow(s, si) <+ potential(s, si) * area / rs;
+      flow(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
     end
-    else V(s, si) <+ 0.0;
-    I(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
-    I(di, si) <+ flicker_noise(kf * pow(id, af), 1.0, "flicker");
+    else potential(s, si) <+ 0.0;
+    flow(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
+    flow(di, si) <+ flicker_noise(kf * pow(id, af), 1.0, "flicker");
   end
 endmodule
 
@@ -990,12 +990,12 @@ module mesfet(d, g, s);
     vcrit = vt * ln(vt / (1.4142135623730951 * ist));
     gmin = $simparam("gmin", 1.0e-12);
     if (type > 0) begin
-      vgs = $limit(V(g, si), "pnjlim", vt, vcrit);
-      vgd = $limit(V(g, di), "pnjlim", vt, vcrit);
+      vgs = $limit(potential(g, si), "pnjlim", vt, vcrit);
+      vgd = $limit(potential(g, di), "pnjlim", vt, vcrit);
     end
     else begin
-      vgs = $limit(V(si, g), "pnjlim", vt, vcrit);
-      vgd = $limit(V(di, g), "pnjlim", vt, vcrit);
+      vgs = $limit(potential(si, g), "pnjlim", vt, vcrit);
+      vgd = $limit(potential(di, g), "pnjlim", vt, vcrit);
     end
     vds = vgs - vgd;
     side = vds >= 0.0 ? 1.0 : -1.0;
@@ -1005,9 +1005,9 @@ module mesfet(d, g, s);
     k = alpha * vd < 3.0 ? 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k) : 1.0;
     id = bt * a * a / (1.0 + b * a) * k * (1.0 + lambda * vd);
     gm = bt * a * (2.0 + b * a) / ((1.0 + b * a) * (1.0 + b * a)) * k * (1.0 + lambda * vd);
-    I(di, si) <+ type * side * id;
-    I(g, si) <+ type * (ist * (semi_exp(vgs / vt) - 1.0) + gmin * vgs);
-    I(g, di) <+ type * (ist * (semi_exp(vgd / vt) - 1.0) + gmin * vgd);
+    flow(di, si) <+ type * side * id;
+    flow(g, si) <+ type * (ist * (semi_exp(vgs / vt) - 1.0) + gmin * vgs);
+    flow(g, di) <+ type * (ist * (semi_exp(vgd / vt) - 1.0) + gmin * vgd);
     sq = sqrt(vds * vds + 1.0 / (alpha * alpha));
     v1 = 0.5 * (vgs + vgd + sq);
     v2 = 0.5 * (vgs + vgd - sq);
@@ -1017,20 +1017,20 @@ module mesfet(d, g, s);
     q1 = cgs * cft * q1;
     q2 = cgd * cft * v2;
     share = 0.5 * (1.0 + vds / sq);
-    I(g, si) <+ ddt(type * (share * q1 + (1.0 - share) * q2));
-    I(g, di) <+ ddt(type * ((1.0 - share) * q1 + share * q2));
+    flow(g, si) <+ ddt(type * (share * q1 + (1.0 - share) * q2));
+    flow(g, di) <+ ddt(type * ((1.0 - share) * q1 + share * q2));
     if (rd > 0.0) begin
-      I(d, di) <+ V(d, di) * area / rd;
-      I(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rd, "rd");
+      flow(d, di) <+ potential(d, di) * area / rd;
+      flow(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rd, "rd");
     end
-    else V(d, di) <+ 0.0;
+    else potential(d, di) <+ 0.0;
     if (rs > 0.0) begin
-      I(s, si) <+ V(s, si) * area / rs;
-      I(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
+      flow(s, si) <+ potential(s, si) * area / rs;
+      flow(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
     end
-    else V(s, si) <+ 0.0;
-    I(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
-    I(di, si) <+ flicker_noise(kf * pow(id, af), 1.0, "flicker");
+    else potential(s, si) <+ 0.0;
+    flow(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
+    flow(di, si) <+ flicker_noise(kf * pow(id, af), 1.0, "flicker");
   end
 endmodule
 
@@ -1058,7 +1058,7 @@ module spice$vsin(p, n);
     t = t < td ? 0.0 : t - td;
     v = vo + va * exp(-theta * t) * sin(2.0 * 3.141592653589793 * freq * t + ph);
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v + ac_stim("ac", mag, phase);
+    potential(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 module spice$isin(p, n);
@@ -1078,7 +1078,7 @@ module spice$isin(p, n);
     t = t < td ? 0.0 : t - td;
     v = vo + va * exp(-theta * t) * sin(2.0 * 3.141592653589793 * freq * t + ph);
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v + ac_stim("ac", mag, phase);
+    flow(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -1106,7 +1106,7 @@ module spice$vpulse(p, n);
     else if (t < tr + pw + tf) v = v2 + (v1 - v2) * (t - tr - pw) / tf;
     else v = v1;
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v + ac_stim("ac", mag, phase);
+    potential(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 module spice$ipulse(p, n);
@@ -1132,7 +1132,7 @@ module spice$ipulse(p, n);
     else if (t < tr + pw + tf) v = v2 + (v1 - v2) * (t - tr - pw) / tf;
     else v = v1;
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v + ac_stim("ac", mag, phase);
+    flow(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -1155,7 +1155,7 @@ module spice$vexp(p, n);
     if (t > td1) v = v + (v2 - v1) * (1.0 - exp((td1 - t) / tau1));
     if (td2 >= 0.0 && t > td2) v = v + (v1 - v2) * (1.0 - exp((td2 - t) / tau2));
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v + ac_stim("ac", mag, phase);
+    potential(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 module spice$iexp(p, n);
@@ -1176,7 +1176,7 @@ module spice$iexp(p, n);
     if (t > td1) v = v + (v2 - v1) * (1.0 - exp((td1 - t) / tau1));
     if (td2 >= 0.0 && t > td2) v = v + (v1 - v2) * (1.0 - exp((td2 - t) / tau2));
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v + ac_stim("ac", mag, phase);
+    flow(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -1196,7 +1196,7 @@ module spice$vsffm(p, n);
     t = $abstime;
     v = vo + va * sin(2.0 * 3.141592653589793 * fc * t + mdi * sin(2.0 * 3.141592653589793 * fs * t));
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v + ac_stim("ac", mag, phase);
+    potential(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 module spice$isffm(p, n);
@@ -1214,6 +1214,6 @@ module spice$isffm(p, n);
     t = $abstime;
     v = vo + va * sin(2.0 * 3.141592653589793 * fc * t + mdi * sin(2.0 * 3.141592653589793 * fs * t));
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v + ac_stim("ac", mag, phase);
+    flow(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule

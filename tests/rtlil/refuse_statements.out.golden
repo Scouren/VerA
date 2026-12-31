@@ -121,6 +121,12 @@ error[VA1600]: the bidirectional switch `tran` cannot be written as RTLIL
 29 |   tran (io, w);
    |   ^^^^^^^^^^^
 
+warning[VA0815]: the input port `d` is driven by its own module too: the net outside does not see it (IEEE 1364-2005 12.3.8; an `inout` port does both)
+  --> tests/rtlil/refuse_statements.v:32:27
+   |
+32 | module refuse_other(input d);
+   |                           ^
+
 error[VA1600]: `d2`, which has 2 drivers, cannot be written as RTLIL
   --> tests/rtlil/refuse_statements.v:34:18
    |
@@ -140,5 +146,5 @@ error[VA1600]: the trireg net `t` cannot be written as RTLIL: it keeps a charge
 36 |   trireg t;
    |   ^^^^^^^^
 
-error: `tests/rtlil/refuse_statements.v`: 23 errors
+error: `tests/rtlil/refuse_statements.v`: 23 errors, 1 warning
 note: run `vamsc --explain VA1600` for a detailed explanation of the first error

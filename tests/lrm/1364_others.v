@@ -54,7 +54,7 @@ module t;
 endmodule
 
 //= keywords_with_comments ok
-// 19.11, 2.3: comments and line ends stand between any two tokens
+// 19.11, 3.3: comments and line ends stand between any two tokens
 `begin_keywords /* a */  // b
 /* c */ "1364-2001" module t;
   reg uwire;
@@ -131,6 +131,37 @@ module t;
     #1 `C("y", y, 1'b0) release x;
     a = 1;
     #1 `C("x", x, 1'b1) `C("y", y, 1'b1)
+  end
+endmodule
+
+//= forced_net_and_an_inout_port ok
+// 9.3.2, 12.3.8: port and net are one net, forced as one, whether all of the net or a part of it is connected
+module d
+    (input en,
+     input [1 : 0] v,
+     inout [1 : 0] b);
+  assign b = en ? v : 2'bz;
+endmodule
+module t;
+  reg en;
+  reg [1 : 0] v;
+  wire [1 : 0] w;
+  wire [3 : 0] p;
+  d a(en,
+      v,
+      w);
+  d c(en,
+      v,
+      p[2 : 1]);
+  initial begin
+    en = 1;
+    v = 2'b10;
+    force w = 2'b01;
+    force p = 4'b0011;
+    #1 `C("whole", a.b, 2'b01) `C("part", c.b, 2'b01) release w;
+    release p;
+    #1 `C("whole", a.b, 2'b10) `C("part", c.b, 2'b10) force c.b = 2'b01;
+    #1 `C("net", p, 4'bz01z)
   end
 endmodule
 
@@ -231,4 +262,33 @@ module t;
       reg b;
     end
   endgenerate
+endmodule
+
+//= rej_input_port_driven_inside reject VA0815 -Werror=digital
+// 12.3.8: the port is not turned into an inout, so there is a warning
+module m
+    (input a);
+  assign a = 1'b0;
+endmodule
+module t;
+  wire w;
+  m u(w);
+  initial
+    #1 `C("w", w, 1'bz)
+endmodule
+
+//= input_port_with_a_pull ok -Werror=digital
+// 7.8: what an open input is
+module m
+    (input a,
+     output b);
+  pullup(a);
+  assign b = a;
+endmodule
+module t;
+  wire w, x;
+  m u(w,
+      x);
+  initial
+    #1 `C("x", x, 1'b1)
 endmodule

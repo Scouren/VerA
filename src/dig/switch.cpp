@@ -110,6 +110,24 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
     }
     v.val = v.own;
   }
+  // An inout port and the net it is connected to are one net: a force of either is one of both.
+  for (bool more = !objOverrides.empty(); more;) {
+    more = false;
+    for (uint32_t s : sws) {
+      const SwitchRt& sw = switches[s];
+      if (!sw.isPort || sw.a.lo < 0 || sw.b.lo < 0) continue;
+      Vec &a = vecs[indexOf(rep(sw.a.obj), sw.a.elem)], &b = vecs[indexOf(rep(sw.b.obj), sw.b.elem)];
+      const size_t i = static_cast<size_t>(sw.a.lo), j = static_cast<size_t>(sw.b.lo);
+      if (i >= a.own.size() || j >= b.own.size()) continue;
+      const auto spread = [&](Vec& from, size_t f, Vec& to, size_t t) {
+        if (from.forced.empty() || !from.forced[f] || (!to.forced.empty() && to.forced[t])) return;
+        to.forced.resize(to.own.size());
+        to.own[t] = to.val[t] = from.own[f], to.forced[t] = 1;
+        more = true;
+      };
+      spread(a, i, b, j), spread(b, j, a, i);
+    }
+  }
   // Relaxation: a value through a conducting switch joins the other side's. A second pass
   // shares the charge of trireg nets among the bits no driver reaches (7.13.2): only those
   // bits change in it.

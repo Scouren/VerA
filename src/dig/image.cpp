@@ -209,7 +209,7 @@ template <class A, class Fn>
 void fields(A&, SwitchRt& s, Fn&& f) {
   F(s.a, s.b, s.ctl, s.enable, s.activeHigh, s.resistive, s.state, s.pendingState, s.hasPending, s.delay[0], s.delay[1],
     s.delay[2]);
-  F(s.delays, s.generation, s.scope, s.node);
+  F(s.delays, s.generation, s.scope, s.node, s.isPort);
 }
 template <class A, class Fn>
 void fields(A&, PathRt& p, Fn&& f) {

@@ -330,3 +330,13 @@ module m(p); inout p; electrical p; t x(p); endmodule
 
 //= rej_range reject VA0403
 module m(p); inout p; electrical p; diode #(.n(0)) x(p,p); endmodule
+
+//= own_electrical ok alone -x verilog-a
+// E.3.2: a primitive reads the potential and the flow of the discipline it is connected to, whatever that calls them (3.6.1.2)
+//! print none
+//! solve
+nature Tension; units = "V"; access = Vx; abstol = 1u; endnature
+nature Courant; units = "A"; access = Ix; abstol = 1p; endnature
+discipline electrical; potential Tension; flow Courant; enddiscipline
+module t; electrical a, g; ground g; resistor #(.r(1k)) r1(a, g); capacitor #(.c(1n)) c1(a, g);
+  analog begin Vx(a, g) <+ 2.0; $strobe("ok=%0d %g", abs(Ix(r1.p, r1.n) - 2.0e-3) < 1e-12, Ix(r1.p, r1.n)); end endmodule

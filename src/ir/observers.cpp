@@ -352,6 +352,13 @@ std::optional<AmirModule> onlyEffects(const AmirModule& m, const std::vector<uin
   return part;
 }
 
+AmirModule withoutEffects(const AmirModule& m, const std::vector<uint8_t>& gone) {
+  AmirModule part = copyOf(m);
+  for (uint32_t i = 0; startsWithZero(m) && i < gone.size(); ++i)
+    if (gone[i]) clear(m, part.body.insts[i]);
+  return part;
+}
+
 std::optional<AmirModule> onlyWith(const AmirModule& m, const std::vector<uint8_t>& setup,
                                    const std::vector<uint8_t>& kept) {
   if (!startsWithZero(m)) return std::nullopt;

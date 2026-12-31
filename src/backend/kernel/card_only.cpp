@@ -169,6 +169,61 @@ std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState, bool simp
   return is;
 }
 
+std::vector<uint8_t> reachedByThePoint(const AmirModule& m) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  ControlDeps on(m.body);
+  std::vector<uint8_t> is(insts.size(), 0), variable = storedFirst(m);
+  for (uint8_t& v : variable) v = !v;  // one that is not stored first has what the last point left
+  auto runsByIt = [&](uint32_t block) {
+    return std::ranges::any_of(on.of(block), [&](uint32_t a) {
+      const ir::Inst& last = insts[m.body.blocks[a].first + m.body.blocks[a].count - 1];
+      return static_cast<AOp>(last.op) == AOp::CondBr && is[last.a];
+    });
+  };
+  auto comes = [&](const ir::Inst& in) -> bool {
+    bool by = false;
+    eachOperand(in, [&](uint32_t v) { by = by || is[v]; });
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Potential:
+      case AOp::FlowUnknown:
+      case AOp::FlowProbe:
+      case AOp::FlowProbeKeyed:
+      case AOp::CallOp:
+      case AOp::Ddt: return true;
+      case AOp::SysQuery:
+        return static_cast<Builtin>(in.a) != Builtin::Temperature && static_cast<Builtin>(in.a) != Builtin::Vt;
+      case AOp::CallN: {
+        const Builtin b = static_cast<Builtin>(in.a);
+        return by || !(isPureMath(b) || b == Builtin::ParamGiven || b == Builtin::PortConnected || b == Builtin::Vt ||
+                       b == Builtin::Temperature || b == Builtin::Simparam);
+      }
+      case AOp::Load: return by || variable[in.a];
+      default: return by;
+    }
+  };
+  for (bool more = true; more;) {  // (a mark is never taken back)
+    more = false;
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
+      const ir::Block& b = m.body.blocks[k];
+      const bool runs = runsByIt(k);
+      for (uint32_t i = b.first; i < b.first + b.count; ++i) {
+        const ir::Inst& in = insts[i];
+        uint8_t* mark = &is[i];
+        bool now = comes(in);
+        if (static_cast<AOp>(in.op) == AOp::Store) mark = &variable[in.a], now = now || runs;
+        if (in.op == ir::kOpPhi)
+          for (uint32_t from : b.pred)
+            if (from != kNone32 && !now) {
+              const ir::Inst& last = insts[m.body.blocks[from].first + m.body.blocks[from].count - 1];
+              now = runsByIt(from) || (static_cast<AOp>(last.op) == AOp::CondBr && is[last.a]);
+            }
+        if (now && !*mark) *mark = 1, more = true;
+      }
+    }
+  }
+  return is;
+}
+
 std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m) {
   const auto& insts = m.body.insts;
   const uint32_t n = static_cast<uint32_t>(insts.size());

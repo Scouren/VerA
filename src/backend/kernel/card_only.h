@@ -59,6 +59,11 @@ std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState, bool simp
 // afresh with every card (OSDI). Null: there is none.
 std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m);
 
+// Per instruction of a device of --emit=core whether a potential, a flow, the state, the time or the instance can reach it: by a
+// value, by what decides between values, round loops and through variables. CardOnly asks the opposite of what stands in the set-up and
+// says no to all that goes round a loop.
+std::vector<uint8_t> reachedByThePoint(const AmirModule& m);
+
 // Per memory variable: every evaluation stores it whole before it loads it (what a loop computes in): it carries nothing
 // from one evaluation to the next.
 std::vector<uint8_t> storedFirst(const AmirModule& m);

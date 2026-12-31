@@ -610,6 +610,40 @@ TEST(a_core_device_has_its_noise_in_the_order_of_the_source) {
   for (uint32_t k = 0; k < std::min(n, 5u); ++k) CHECK_EQ(density[k], expected[k]);
 }
 
+// A card that the model stops at by itself is refused by `finish`, also where a loop finds it out, and no evaluation asks again. What a
+// voltage or the state decides an evaluation says.
+TEST(a_core_device_stops_where_the_card_or_the_point_does) {
+  Core d(
+      "stops",
+      R"(module stops(a, c); inout a, c; electrical a, c; parameter real x = 2.0; parameter integer watch = 0; real r, sum, last; integer k;
+    analog begin
+      r = 1.0; k = 0;
+      while (abs(r * r - x) > 1e-9 && k < 50) begin r = 0.5 * (r + x / r); k = k + 1; end
+      if (r > 3.0) $fatal(0, "the root is too large");
+      if (V(a, c) > 5.0) $fatal(0, "burnt");
+      last = V(a, c);
+      if (watch && $prev(last) > 1.0) $fatal(0, "it was above 1 V");
+      I(a, c) <+ r * V(a, c);
+    end endmodule)");
+  if (!d.at) return;
+  auto flags = [&](double v, double before) {
+    uint32_t said = 99;
+    std::vector<double> in{v, 0.0, 1.0};
+    in.insert(in.end(), d.at->state_count, before);
+    const double i = d.one("linearize", in, d.at->linearize_count, &said)[0];
+    if (said == 0) CHECK(std::fabs(i - std::sqrt(2.0) * v) < 1e-8);
+    return said;
+  };
+  d.finish();
+  CHECK_EQ(flags(1.0, 9.0), 0u);
+  CHECK_EQ(flags(6.0, 0.0) & 2u, 2u);
+  d.set("watch", 1), d.finish();
+  CHECK_EQ(flags(0.5, 0.0), 0u);
+  CHECK_EQ(flags(0.5, 2.0) & 2u, 2u);
+  d.set("x", 16.0);
+  CHECK_EQ(int(d.entry<vams_core_finish>("finish")(d.card.data())), 4);
+}
+
 // `finish` leaves the words behind the card alone: a card that kernels alone read does not have them.
 TEST(a_core_device_finishes_a_card_without_the_words_of_prepare) {
   Core d("two", R"(module two(a, c); inout a, c; electrical a, c; parameter real r = 4.0 from (0:inf); parameter integer bad = 0;

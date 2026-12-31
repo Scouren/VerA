@@ -694,6 +694,26 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     times.tell(out.table);
   }
   const NodeTable& table = out.table;
+  // A card at which the model calls $fatal or $error by itself is refused by `finish` (emitCheck): no evaluation has to ask again.
+  std::optional<AmirModule> asked;
+  if (x.core) {
+    const std::vector<uint32_t> blockOf = blocksOf(m.body);
+    const std::vector<uint8_t> reached = reachedByThePoint(m);
+    ControlDeps on(m.body);
+    auto byTheCard = [&](uint32_t block) {
+      return std::ranges::none_of(on.of(block), [&](uint32_t a) {
+        const ir::Inst& last = m.body.insts[m.body.blocks[a].first + m.body.blocks[a].count - 1];
+        return static_cast<AOp>(last.op) == AOp::CondBr && reached[last.a];
+      });
+    };
+    std::vector<uint8_t> gone(m.body.insts.size(), 0);
+    for (uint32_t i = 0; i < gone.size(); ++i)
+      if (const ir::Inst& in = m.body.insts[i]; static_cast<AOp>(in.op) == AOp::SysTask)
+        gone[i] = (static_cast<SysTask>(in.a) == SysTask::Fatal || static_cast<SysTask>(in.a) == SysTask::Error) &&
+                  byTheCard(blockOf[i]);
+    if (std::ranges::contains(gone, 1)) asked = withoutEffects(m, gone);
+  }
+  const AmirModule& body = asked ? *asked : m;
   // The densities of the noise are for the few points where a simulator asks.
   std::optional<NoiseSplit> split;
   std::optional<CfgDeps> quietDeps;
@@ -703,18 +723,18 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
       if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
         noisy[i] = std::ranges::any_of(
             deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
-    split = splitNoise(m, std::vector<uint8_t>(m.body.insts.size(), 0), noisy);
+    split = splitNoise(body, std::vector<uint8_t>(m.body.insts.size(), 0), noisy);
     if (split) quietDeps.emplace(split->quiet, true), quietDeps->direct = deps.direct;
     const CfgDeps seen = split ? CfgDeps(deps, {}, split->noise, !split->derivatives) : deps;
-    KernelEmitter noise(x, split ? split->noise : m, seen, &table, Variant::NodesResist, name + "_noise_lane", true,
+    KernelEmitter noise(x, split ? split->noise : body, seen, &table, Variant::NodesResist, name + "_noise_lane", true,
                         nullptr, KernelEmitter::Device::Gpu);
     if (split) noise.part = KernelEmitter::Part::Noise, noise.whole = &m;
     noise.textDefaults.resize(m.params.size());
     noise.emit();
     if (!noise.error.empty()) return std::unexpected(noise.error);
-    out.noise = noise.fn, out.noiseGiven = cfgGiven(split ? split->noise : m);
+    out.noise = noise.fn, out.noiseGiven = cfgGiven(split ? split->noise : body);
   }
-  const AmirModule& quiet = split ? split->quiet : m;
+  const AmirModule& quiet = split ? split->quiet : body;
   const CfgDeps& own = split ? *quietDeps : deps;
   const SetupPlan plan = gpuPlan(quiet, own, x.opt, x.core);
   out.cache = plan.count;

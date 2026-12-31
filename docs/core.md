@@ -48,7 +48,7 @@ The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an
 * **`idt(x, ic)`** is an unknown y of its own with `y - ic` in its row where the instance field `$static` is not 0, else `-x`; its charge is y in both. The simulator sets the field to 1 where time stands still (an
   operating point, a DC sweep, the start of a transient) and to 0 where it runs, which every small-signal analysis does too. Without an `ic` there is no such field: the row is `-x` with the charge y. The Laplace
   filters are nets in the same way, `absdelay` and `idtmod` are refused.
-* **Text is dropped**: `$strobe` and its kind say nothing. A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`, which runs that part of the module and nothing else.
+* **Text is dropped**: `$strobe` and its kind say nothing. A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`, which runs that part of the module and nothing else; what the card alone decides of them no evaluation asks again.
 * **Refused by name** (`VA0908`): what needs the run-time library, any other `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters. An
   unknown `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0.
 

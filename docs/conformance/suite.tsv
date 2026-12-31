@@ -1,0 +1,92 @@
+gnucap-modelgen/dump_disciplines.0.vams	run exited 1
+gnucap-modelgen/dump_evt.vams	run exited 1
+ispras-1364/test_12_03_07_1.v	run exited 1: error[VA0808]: port `net_r`: the net or variable declaration differs from it
+ispras-1364/test_17_08_00_1.v	run exited 1: error[VA0808]: port `net_r`: the net or variable declaration differs from it
+ivtest/ivltests/always3.1.10A.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.1A.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.2C.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.2D.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.2G.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.2H.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.2I.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.3D.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.3E.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.3F.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.3G.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.3H.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.3J.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.9A.v	stderr lacks "E1100"
+ivtest/ivltests/always3.1.9B.v	stderr lacks "E1100"
+ivtest/ivltests/array_index_real_fail.v	ran cleanly; expected a rejection
+ivtest/ivltests/br1000.v	run crashed (signal)
+ivtest/ivltests/br1029a.v	stdout differs from br1029a.gold
+ivtest/ivltests/br1029b.v	stdout differs from br1029a.gold
+ivtest/ivltests/br960a.v	stdout differs from br960a.gold
+ivtest/ivltests/br960b.v	stdout differs from br960b.gold
+ivtest/ivltests/br960c.v	stdout differs from br960c.gold
+ivtest/ivltests/br960d.v	stdout differs from br960d.gold
+ivtest/ivltests/br_gh127c.v	stdout differs from br_gh127c.gold
+ivtest/ivltests/br_gh127f.v	stdout differs from br_gh127f.gold
+ivtest/ivltests/br_gh1591a.v	run exited 1: warning[VA1101]: the macro text form `"`, `\`"` or ``` `` ``` (IEEE 1800-201
+ivtest/ivltests/br_gh1591b.v	no PASSED line
+ivtest/ivltests/br_gh1591c.v	no PASSED line
+ivtest/ivltests/br_ml20190806a.v	no PASSED line
+ivtest/ivltests/cast_int.v	no PASSED line
+ivtest/ivltests/decl_before_use1.v	ran cleanly; expected a rejection
+ivtest/ivltests/decl_before_use3.v	ran cleanly; expected a rejection
+ivtest/ivltests/decl_before_use5.v	ran cleanly; expected a rejection
+ivtest/ivltests/delay_var.v	stdout differs from delay_var.gold
+ivtest/ivltests/fmonitor2.v	stdout differs from fmonitor2-vvp-stdout.gold
+ivtest/ivltests/fread.v	no PASSED line
+ivtest/ivltests/fscanf_u.v	no PASSED line
+ivtest/ivltests/fscanf_u_warn.v	stdout differs from fscanf_u_warn.gold
+ivtest/ivltests/fscanf_z.v	no PASSED line
+ivtest/ivltests/fscanf_z_warn.v	stdout differs from fscanf_z_warn.gold
+ivtest/ivltests/gate_instance_hierarchy_shadow_fail.v	ran cleanly; expected a rejection
+ivtest/ivltests/localparam_type.v	stdout differs from parameter_type-vvp-stdout.gold
+ivtest/ivltests/monitor4.v	stdout differs from monitor4-vvp-stdout.gold
+ivtest/ivltests/no_timescale_in_module.v	ran cleanly; expected a rejection
+ivtest/ivltests/parameter_type.v	stdout differs from parameter_type-vvp-stdout.gold
+ivtest/ivltests/pr1002a.v	stdout differs from pr1002a.gold
+ivtest/ivltests/pr1026.v	stdout differs from pr1026.gold
+ivtest/ivltests/pr1701890.v	stdout differs from pr1701890-vvp-stdout.gold
+ivtest/ivltests/pr1703120.v	stdout differs from pr1703120.gold
+ivtest/ivltests/pr1861212a.v	stdout differs from pr1861212.gold
+ivtest/ivltests/pr1985582.v	stdout differs from pr1985582.gold
+ivtest/ivltests/pr2043585.v	stdout differs from pr2043585.gold
+ivtest/ivltests/pr243.v	stdout differs from pr243.gold
+ivtest/ivltests/pr2728812a.v	no PASSED line
+ivtest/ivltests/pr2792897.v	no PASSED line
+ivtest/ivltests/pr2986528.v	no PASSED line
+ivtest/ivltests/pr584.v	stdout differs from pr584.gold
+ivtest/ivltests/pr596.v	stdout differs from pr596.gold
+ivtest/ivltests/pv_wr_fn_vec4.v	run exited 1: error[VA0201]: expected an identifier, found keyword `reg`
+ivtest/ivltests/queue_stat.v	stdout differs from queue_stat.gold
+ivtest/ivltests/readmem-error.v	run exited 3: warning[VA1201]: `$readmemb`: cannot open ``
+ivtest/ivltests/scanf4.v	stdout differs from scanf4.gold
+openvaf/integration_tests/BSIMBULK/bsimbulk.va	run exited 1
+openvaf/openvaf/test_data/syn_ui/begin_keywords.va	run exited 1
+sv-tests/chapter-5/5.6.4--compiler-directives-pragma.sv	run exited 1: error[VA1506]: protected envelope: `end` without a `begin` before it (IEEE 1
+va-models/bsim6/vacode/bsim6.0.va	run exited 1
+va-models/bsimbulk/vacode/bsimbulk.va	run exited 1
+va-models/bsimbulk/vacode/bsimbulk106.va	run exited 1
+va-models/bsimbulk/vacode/bsimbulk107.va	run exited 1
+verilog-a/annex_d_standard_definitions/user_declared_electrical.va	run exited 1
+verilog-a/ch03_data_types/integer_conversion_saturates.va	2 of 3 assertion(s) reported ok=0
+verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch05_analog_behavior/timer_changed_effectful_nested_function_input_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch05_analog_behavior/timer_changed_effectful_random_function_input_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch09_system_tasks/display_argument_runs.va	3 of 4 assertion(s) reported ok=0
+verilog-a/ch09_system_tasks/numeric_string_arithmetic_width_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch09_system_tasks/numeric_string_mixed_width_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch09_system_tasks/numeric_string_negation_width_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch09_system_tasks/numeric_string_width_rejected.va	ran cleanly; expected a rejection
+verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic.va	ran cleanly; expected a rejection
+verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic_default.va	ran cleanly; expected a rejection
+verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va	ran cleanly; expected a rejection
+verilog-a/exhaustive/bit_conversions.va	1 of 8 assertion(s) reported ok=0
+verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va	ran cleanly; expected a rejection
+verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va	ran cleanly; expected a rejection
+verilog/05_expressions/native_wide_index_bound_limit.v	ran cleanly; expected a rejection

@@ -9,8 +9,9 @@ and the two share no code; where these documents mean that one they say "VerA 0.
 * **Run**: `vera --run` simulates Verilog on an event-driven four-state kernel, and analog or mixed testbenches with Newton's method, transients, ac and noise.
 * **Compile**: `--emit=exe` makes a program that prints the same. Both are compared byte for byte on every testbench in `tests/`.
 * **Export**: `--emit=osdi` for ngspice and other OSDI simulators, `--emit=shared` for a C interface of our own, `--emit=rtlil` for Yosys.
-* **Conform**: of the VAMS Conformance Suite 1,273 of 1,274 Verilog, 2,043 of 2,065 Verilog-A and 729 of 739 Verilog-AMS sources pass, and each other one is
-  explained in [docs/conformance](docs/conformance/README.md).
+* **Conform**: of the VAMS Conformance Suite 1,273 of 1,274 Verilog, 2,044 of 2,065 Verilog-A and 730 of 739 Verilog-AMS sources pass by a judge that also asks for the reason
+  of a refusal ([docs/conformance](docs/conformance/README.md)). By the suite's own, with the tests of Icarus Verilog and five other projects, 6,642 of 6,754 do; each other one is explained in
+  [suite.md](docs/conformance/suite.md).
 
 What is left to do, and how to build and test step by step: [HANDOFF.md](HANDOFF.md).
 

@@ -15,7 +15,7 @@ CODE_DIRS = ("src", "include", "runtime", "tools", "tests", "unittests", "stdlib
 FOREIGN_OPTIONS = {"--binary", "--exclude-libs", "--gc-sections"}
 # Names that are explained as examples or belong to other programs and standards.
 FOREIGN_NAMES = {"read_verilog", "read_rtlil", "memory_dff", "pre_osdi", "begin_protected",
-                 "__VERA__", "k_stage"}
+                 "k_stage"}
 FILE = re.compile(r"^[\w.*{},/+-]+\.(?:cpp|h|c|py|sh|def|md|va|vams|v|tsv|txt|known|inc|a|dynlist)$")
 NAME = re.compile(r"^(?:\w+::)*[A-Za-z_]\w*(?:\(\))?$")
 
@@ -47,8 +47,8 @@ def words():
 
 @functools.cache
 def suite():
-    """The conformance suite's files, which are not here; the baseline names them."""
-    rows = open(os.path.join(ROOT, "docs/conformance/baseline.tsv")).read().split("\n")
+    """The conformance suite's files, which are not here; the baselines name them."""
+    rows = "".join(open(os.path.join(ROOT, "docs/conformance", f)).read() for f in ("baseline.tsv", "suite.tsv")).split("\n")
     return "\n".join(r.split("\t", 1)[0] for r in rows)
 
 

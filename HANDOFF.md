@@ -57,38 +57,26 @@ December 30 brought the event queue (steps 1 and 2 of `handoff/event-queue.md`),
 its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
 1. **The speed baseline was written anew** (`digital-Release-llvm23.txt`; the owner's yes). One count rose by more than 1 %, `cycles obs-fir:8` +4.5 %: a run of 2010 cycles less one of 10,
    and the short run became cheaper; no cycle costs more. 59 fell, and the 11 of the event queue are held for the first time.
-2. **The new device output, `--emit=core`**: LLVM IR as text, without a target, that Zig 0.17.1 compiles, for the owner's circuit simulator, in place of VerA. The contract is the
-   simulator's `docs/MODEL_COMPILER.md`. **It replaces the device output there is** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
-   `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass, **and not before devices of the new one have `$strobe` text, `absdelay` and mixed-signal
-   designs** (the owner, December 31; how is being settled with the simulator's session: messages by a table and records, delays as unknowns with `$static`, events by `accept`, then the digital half).
-   `--emit=osdi` stays (the owner). **The name becomes VerA, the licence is Apache 2.0** (the owner, December 31). The history is public as a branch of VerA's repository, with the owner as the only author: the same commits under other hashes than
-   those of the checkout they were made in. Done (on `main` since December 31, `docs/core.md`): the output with
-   limits, cold starts, noise and state; `$prev`; `$abstime`; 61 of 61 of the simulator's models come out, compared with VerA's by `tools/core_compare.py`; **kernels by shape** (`--shape`,
-   `src/backend/straight/`), held to their models by `tools/core_kernel.py`. Whole models compute once in `prepare` what the card decides, and take 0.78 of VerA's cycles in the
-   mean of 55 (`limit` and `linearize`; 1.94 at first). Over 1.02: vbic 1.08, r2_cmc 1.08, juncap200 1.04. A kernel's `window` runs on the host and, as an image, on an NVIDIA card
-   (`--gpu=nvptx64`) with the host's bits; the one for AMD (`--gpu=amdgcn`) no card has run. **The finished set for the simulator's switch is `build-core/e6dfb895`** (made by
-   `build-ref/core-set`, ignored by git; gate passed; no line of code differs from `ea7309f3`, only the layouts: `return_row`, and `constant` of `isource` and `vsource`); until the switch is on the simulator's main no other follows, but for a fault. L-UTSOI's currents are off by 4e-10, cause not looked for.
-   **After the switch**, in this order (agreed with the simulator's session):
-   a) *Shapes found from many cards.* No kernel admits 744 of the corpus's 3,178 cards: mos1 470 (no junction capacitance), mos2 116 (`nfs=0`; 65 of them with `vmax`), diode 79 (`rs=0`, or no
-   `cjo`), bsim4va 33 (no `ad`, `as` with resistances or a body network), mos3 28 (`xj=0`), gummel_poon 7, psp103 6 (without `lov`). It needs no change of the compiler: the first card that nobody
-   takes, alone in a shape file, gives a kernel; what its `admit` takes is done; and so on. Tried on 900 made-up cards of mos1, mos2 and diode: 26 shapes (2, 8, 16), no card
-   left, 26 s on one thread, nearly all of it Zig. Six of the kernels compared with their models: within 1e-12 but for one card of mos2 with `vmax`, whose
-   oxide was 1 m thick (`tox=1`, by the check's random settings): there the closed form of the quartic has 1 to 6 % of error in doubles, in model and kernel alike, against 50 digits. A tool in
-   `tools/` is what is missing, and the cards. The simulator's session takes a shape for the devices it serves, and where its kernel needs at most two thirds of the whole model's cycles.
-   b) *`admit`* is what reading a layout with thousands of unlike cards costs: 10,500 to 11,300 instructions for BSIM4 (VerA's 2,800), for it works the set-up out again before it looks. First
-   what hangs on parameters alone, and out at the first no.
-   c) *The order of a small kernel's operations* by a line in the shape file (see below), and `limit` of whole models, 1.18 to 1.32 of VerA's in mos1, 2, 3, 6 and 9.
-   **What made whole models slow** and was found late, because default cards and a disturbed clock hid it: the derivatives of `$limit` calls in evaluations, a check of every output for
-   being finite, integers kept as doubles, `$simparam` without a default taken for no number of the card, and the branch-free `pow`. Count cycles, with cards like those in use.
-   **Small kernels**: `gummel_poon_npn_plain` stands at 1.16 of VerA's cycles at a width of 8, the others measured at 1.02 or less. What did not help: leaves read as late as possible;
-   a bound on how far ahead `schedule` goes (bipolars 5 to 17 % faster, `diode_power`, `diode_zener` and three bipolars 15 to 23 % slower at a width of 4; a simulated window of
-   48 to 224 operations does not tell which is which).
+2. **The device output for the owner's circuit simulator, `--emit=core`** (`docs/core.md`): LLVM IR as text that Zig 0.17.1 compiles. The simulator takes it since December 31, from the branch
+   `vera-cpp` of VerA's repository. **It replaces the device output there was** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
+   `runtime/vams_device.c`) and its GPU images (`--gpu`) go, **but not before the new one has `$strobe` text, `absdelay` and mixed-signal designs** (the owner, December 31). How was settled with
+   the simulator's session, in this order: messages by a table and records; delays as unknowns with `$static`; events by `accept`; the digital half. Each needs its draft in `docs/core.md`,
+   read by that session, before it is built. `--emit=osdi` stays (the owner).
+   Whole models evaluate four elements at once (0.44 of the cycles of one at a time, 57 models; one or two elements as before), kernels by shape take about 0.9 of what they took on December 30.
+   Judged by `tools/core_compare.py` and `tools/core_kernel.py`; the latter says WRONG for some 16 of 50 shapes at any seed, by 1e-12 to 1e-8 and on made-up cards alone
+   (`xl = 1` is a transistor of one metre; with `tmexp = 2` the model's own exponential overflows): compare with the last version before you look for a fault. Left, in this order:
+   a) *`--emit=core` without libLLVM*: it uses 146 functions of LLVM's C API and no optimiser. A small library that writes text would do, judged by the texts byte for byte; then Zig can build the
+   program (328 of 331 sources compile as they are; about 142 places depend on the order in which GCC evaluates arguments, and have to state it).
+   b) *Shapes found from many cards*: the simulator's session lists 723 cards that no kernel takes, mos1 without junction capacitance, mos2 with `nfs=0` and `vmax` and PSP103's default card
+   first. The first card that nobody takes, alone in a shape file, gives a kernel; what its `admit` takes is done; and so on. A tool in `tools/` is what is missing.
+   c) *An accepted card in `admit`*: 10,400 to 13,200 instructions for BSIM4 (VerA 0.23: 2,800). A refused one costs 315.
+   d) L-UTSOI's currents are off by 4e-10, cause not looked for. The AMD images have run on no card.
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
 4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of VerA (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
-   again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind;
-   the small-signal kernel clears a dense matrix at every call (`reroll_point.cpp`).
+   again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind.
 5. **Designs lost to Verilator** (`handoff/lost.md`). 42 of 123 designs were raced on December 30, all known losses among them: 9 lost. Ratios, above 1 we win: xr:128 0.47,
-   math_clog2 0.52, clkdiv 0.65, vcd-idle 0.70, vcd-rv32 0.87, noc:4 0.89, vcd-fir 0.90, eccmem 0.90, wallace 0.98. Next: the whole race on a quiet machine (`tools/digital_race.py`; delete its
+   math_clog2 0.52, clkdiv 0.65, vcd-idle 0.70, vcd-rv32 0.87, noc:4 0.89, vcd-fir 0.90, eccmem 0.90, wallace 0.98. Since then most of them take fewer instructions (eccmem a third, a `clog2`
+   by hand a sixth), not raced again. Next: the whole race on a quiet machine (`tools/digital_race.py`; delete its
    `--dir` first, for Verilator's programs are built for the machine), then what the note says is left.
 
 ### B. Not started
@@ -104,10 +92,13 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
 ### C. Small
 * `--fast-math` changes PSP103 by up to 2e-6 (relative): cause not looked for.
 * `--run` of analog testbenches takes about 5 % more instructions than its old baseline.
-* Small signal of a circuit of 1,024 transistors takes 79 ms, most of it probably clearing a dense matrix.
+* The small-signal kernel of a circuit without repeated parts clears a dense matrix at every frequency (`reroll_point.cpp` does not any more).
+* HiSIM2 as an OSDI library takes 48 % longer to compile for its kernel without charges, which saves it 1 % (`kernels.cpp` `kLongModel`): no rule was found that leaves such models out.
+* `pnjlimds` and `fetlimds`, names of `$limit` that no OSDI simulator knows, limit nothing in OSDI libraries.
+* At time 0 `initial` can run before an `always @` of another module waits. The standard allows it (1364-2005 11.4.2); Icarus lets every `always` wait first, and nine of its tests count on that.
 * Batches of re-rolled circuits near the threshold are up to 1.7 times slower than straight-line code.
 * Long functions: `main` of `tests/host/contract_host.c`, `ModuleGen::ev`, `ModuleGen::compile`, `Kernel::fuse`, `clockWindow`; `tools/conformance/run.py` has 1,600 lines.
-* Conformance: 33 of 4,078 sources do not pass; `docs/conformance` has the reason of each.
+* Conformance: `docs/conformance/suite.md` says of each test that fails who is right. Ours to mend is one: the name of a gate does not hide a module instance from `i.p`.
 
 ### D. Tried or weighed, and dropped
 * One body of code for equal parts of a design: 26 % less compile time, 8 % slower programs. Words of a packed bus as variables: no gain. (`lost.md`)

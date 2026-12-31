@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds the compiler and its run-time libraries without CMake: a C++23 compiler, a C compiler
-# and the LLVM shared library are all it takes. For work on vamsc use CMake (./check.sh).
+# and the LLVM shared library are all it takes. For work on VerA use CMake (./check.sh).
 #
-#   ./build.sh                                  build-plain/vamsc
+#   ./build.sh                                  build-plain/vera
 #   CXX=clang++ CC=clang OPT=-O1 ./build.sh     another compiler, another optimisation level
 #   LLVM_LIB=/path/libLLVM.so ./build.sh        this LLVM (version 18 or newer)
 #   LLVM_INCLUDE=/path/include ./build.sh       ... and its headers (default: none, our own declarations)
@@ -85,7 +85,7 @@ for source in runtime/*.c runtime/*.cpp; do
   hidden=$(case "$source" in *.c) echo -fvisibility=hidden ;; esac)
   compile "$(name_of "$source")" "$source" $hidden
 done
-compile tools_vamsc tools/vamsc/main.cpp "-DVAMS_STDLIB_DIR='\"$root/stdlib\"'"
+compile tools_vera tools/vera/main.cpp "-DVAMS_STDLIB_DIR='\"$root/stdlib\"'"
 [ ! -s "$out/jobs" ] || tr '\n' '\0' < "$out/jobs" | xargs -0 -n 1 -P "$jobs" sh -c
 
 for variant in $variants; do dig="$dig simd_$variant"; done
@@ -98,6 +98,6 @@ archive vamsdig $dig
 archive vamsosdi runtime_vams_osdi
 archive vamsdev runtime_vams_device runtime_vams_owned runtime_vams_limit runtime_vams_calls runtime_vams_batch $shared
 archive vamsvpi $front
-$CXX $OPT -pthread -o "$out/vamsc" $(objects tools_vamsc $back) "$out/libvamsvpi.a" "$out/libvamsdig.a" "$out/libvamssim.a" \
+$CXX $OPT -pthread -o "$out/vera" $(objects tools_vera $back) "$out/libvamsvpi.a" "$out/libvamsdig.a" "$out/libvamssim.a" \
   "$LLVM_LIB" "-Wl,-rpath,$(dirname "$LLVM_LIB")" -Wl,--dynamic-list=src/vpi/vpi.dynlist -ldl
-echo "built: $out/vamsc"
+echo "built: $out/vera"

@@ -614,7 +614,7 @@ class Runner:
         self.env = dict(os.environ, NO_COLOR="1", LC_ALL="C")
         self.cc = os.environ.get("CC", "cc")
         self.vpi_include = os.path.join(os.path.dirname(os.path.abspath(vera)), "..", "include", "vams", "vpi")
-        self.isolate = []          # --vpi-apps: ["unshare", "-n", "--"] (no network for the applications)
+        self.isolate = []          # --vpi-apps: ["unshare", "-rn", "--"] (no network for the applications)
         self.vpi_log = None        # --vpi-log: a directory for each application's full output
 
     def base_argv(self, path, lang, files, home=None):
@@ -860,7 +860,7 @@ class Runner:
         program compiled from the design (docs/vpi.md,
         "Running the suite's VPI applications"); both steps run in a scratch
         directory of their own, under the timeout and address-space limit of
-        every other run, without a network (unshare -n). Returns
+        every other run, without a network (unshare -rn). Returns
         (RunOutcome or None, why): None with `why` when it could not be run."""
         with self.lock:
             if ("vpi", cpath) in self.run_memo:
@@ -1309,9 +1309,9 @@ def run_suite(args, only=None):
         if not os.path.isfile(os.path.join(runner.vpi_include, "vpi_user.h")):
             sys.exit("run.py: --vpi-apps: no vpi_user.h in %s (give --vpi-include)" % runner.vpi_include)
         # The applications get no network: every build and run is inside a new network namespace.
-        if subprocess.call(["unshare", "-n", "--", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
-            sys.exit("run.py: --vpi-apps needs `unshare -n` (a network namespace) to run the suite's applications")
-        runner.isolate = ["unshare", "-n", "--"]
+        if subprocess.call(["unshare", "-rn", "--", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
+            sys.exit("run.py: --vpi-apps needs `unshare -rn` (a network namespace) to run the suite's applications")
+        runner.isolate = ["unshare", "-rn", "--"]
         if args.vpi_log:
             os.makedirs(args.vpi_log, exist_ok=True)
             runner.vpi_log = os.path.abspath(args.vpi_log)

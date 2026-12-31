@@ -14,6 +14,8 @@ here the legal twin that the fixture names must be accepted too, and the first d
 
 | File | |
 |---|---|
+| `suite.md` | the other view: the suite's own harness, also over the tests of six other projects, and who is right where a test fails |
+| `tools/conformance/suite.sh`, `suite.conf` | that harness with this compiler |
 | `baseline.tsv` | one line per fixture: `path language clause expected got verdict code stage message feature blockers detail` |
 | `reasons.tsv` | our own table for the reject fixtures without a usable legal twin: the rule, the diagnostic it must give, a legal twin ("The reason for a refusal") |
 | `gaps.tsv` | every gap group of the gap list, the small ones included |
@@ -54,7 +56,7 @@ breaks. That is what `--compare` does.
 ## How the suite says what it expects
 
 Read from `$SUITE/harness/conform.c`, the suite's `README.md`, `$SUITE/tools/*.conf`, `$SUITE/tools/report.py`, `$SUITE/tools/coverage.py`
-and VerA's guide to testbenches.
+and VerA 0.23's guide to testbenches.
 
 **Layout.** `tests/<language>/<chapter>/<fixture>`. The language is the directory, not the extension:
 `$SUITE/tests/verilog` (IEEE 1364-2005 by clause, `03_lexical_conventions` ... `A_formal_syntax`, `pli`),
@@ -74,13 +76,13 @@ application, a `.sp` file a deck, wherever they are filed. `external/*.manifest`
 | `//! lrm 4.5.7`, `//! lrm 4.5.7:2` | the LRM clause, or the clause's n-th normative sentence (`$SUITE/spec/vams.tsv`) | coverage only |
 | `//! inherited IEEE 1364-2005 9.7.4` | the 1364 clause (`$SUITE/spec/ieee1364.tsv`, headings) | coverage only |
 | `//! lrm-reject ...`, `//! inherited-reject ...` | the clause whose prohibition a rejection test checks | coverage only |
-| `//! reject NOTE`, `//! reject-only NOTE` | **illegal input**: the tool must refuse it with a diagnostic (exit 1..125; a crash or timeout fails). NOTE is VerA's error code (`E0361`) or a piece of VerA's message; the harness does not match it | harness |
+| `//! reject NOTE`, `//! reject-only NOTE` | **illegal input**: the tool must refuse it with a diagnostic (exit 1..125; a crash or timeout fails). NOTE is VerA 0.23's error code (`E0361`) or a piece of VerA 0.23's message; the harness does not match it | harness |
 | `//! neighbour FILE` | the legal twin of a rejection test: the same source without the mistake | nobody (run.py uses it) |
 | `//! reject-run NOTE` | compiles; the **run** must fail | harness |
 | `//! exit N`, `//! exit any`, `//! checks N`, `//! stdout TEXT`, `//! diagnostic`, `//! expect stdout GOLD`, `//! expect vcd OUT == GOLD` | what the run must exit with and print | harness |
 | `<stem>.expected.txt`, `<stem>.expected.stderr.txt` | the run's stdout, byte for byte; text its stderr must contain | harness |
 | `` `CHECK(name, got, want, tol) `` and `CHECKR/CHECKX/CHECKI/CHECKEQ` (`check.vh`) | **numeric expectation**: a `$strobe` that prints `name got=G want=W ok=1\|0`. No line may say `ok=0`, at least one `ok=` must print | harness |
-| `//! bias V(a) = v`, `param`, `temp`, `sweep`, `psweep`, `solve`, `time`, `wave`, `analysis`, `noise`, `acdyn`, `spice`, ... | the testbench: the operating points at which the tool must evaluate the model so that the `$strobe`s run (VerA's `--run` vocabulary) | the tool |
+| `//! bias V(a) = v`, `param`, `temp`, `sweep`, `psweep`, `solve`, `time`, `wave`, `analysis`, `noise`, `acdyn`, `spice`, ... | the testbench: the operating points at which the tool must evaluate the model so that the `$strobe`s run (VerA 0.23's `--run` vocabulary) | the tool |
 | `//@ files A.v B.v`, `//@ std 1364-2001`, `//@ libmap`, `//@ liblist`, `//@ protect-keys`, `//@ negative-timing` | how to invoke the tool: more sources, the keyword set, clause 13 libraries, clause 28 keys | the tool, through `CONFORM_*` variables |
 | `<deck>.expected.json` | a SPICE deck's oracle: plots, columns, tolerances | `$SUITE/tools/rawcheck.py` |
 
@@ -118,7 +120,7 @@ run stops before code generation), and it is **executed**:
     vera -x <language> -I ... --run <fixture> [<//@ files>...]        (in a scratch directory, stderr merged
                                                                        into stdout for the analog languages)
 
-The run is the tool adapter the suite's `$SUITE/tools/vera.conf` describes for VerA: one `run` stage per language.
+The run is the tool adapter the suite's `$SUITE/tools/vera.conf` describes for VerA 0.23: one `run` stage per language.
 Its exit status and transcript are judged by a transcription of `$SUITE/harness/conform.c`'s `run_test` and `judge_output`:
 the status must be the one `//! exit` names (0 by default, any 1..125 for `reject-run`), the transcript must
 hold no `ok=0`, at least one `ok=` where the source has self-checks, exactly `//! checks N` of them, every
@@ -151,7 +153,7 @@ compiled program.
 * *Testbench directives the runner lacks.* `qsite` and `seed` (`notImplemented` in `src/sim/testbench.cpp`), and
   `limit` of a model that calls `$limit` (below). A fixture that uses one ends with status 77 and is
   `accepted-unverified`, never a pass.
-* *The reason for a refusal the suite names a twin for.* `//! reject` notes are VerA's codes and message text; they
+* *The reason for a refusal the suite names a twin for.* `//! reject` notes are VerA 0.23's codes and message text; they
   cannot be matched against VerA's. The legal twin stands in for them. Where there is no twin, see the next section.
 * *`//@` lines.* `files`, `std`, `libmap`, `liblist`, `protect-keys` and `negative-timing` become VerA options
   (`at_options` in `run.py`); any other `//@` line is noted in `detail` and the fixture runs without it.
@@ -205,7 +207,7 @@ so there is no rule to check, and the refusal is a limit of VerA.
   are built and run (the baseline was made with it). The 1,110 SPICE decks are `unsupported`: they are netlists for a
   simulator.
 
-## VerA, the reference, on the same suite
+## VerA 0.23, the reference, on the same suite
 
 The suite's README gives VerA 0.23.0 3585 of 3585 Verilog, 2402 of 2403 Verilog-A and 753 of 753 Verilog-AMS rows (2026-12-15, with the external
 manifests), so the suite is a complete target and its fixtures say what "run" means.
@@ -217,9 +219,9 @@ One row per language as the suite's own report files a fixture (`$SUITE/tools/re
 
 | language | total | pass | of them by our table | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Verilog-A | 2065 | 2043 | 185 | 0 | 5 | 17 | 0 | 0 | 0 |
+| Verilog-A | 2065 | 2044 | 185 | 0 | 5 | 16 | 0 | 0 | 0 |
 | Verilog | 1274 | 1273 | 79 | 0 | 0 | 1 | 0 | 0 | 0 |
-| Verilog-AMS | 739 | 729 | 52 | 7 | 0 | 3 | 0 | 0 | 0 |
+| Verilog-AMS | 739 | 730 | 52 | 7 | 0 | 2 | 0 | 0 | 0 |
 | SPICE | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 
 By the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:
@@ -229,9 +231,9 @@ By the directory a fixture is filed under, with VPI applications (`.c`) and SPIC
 | netlist | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 | spice | 91 | 84 | 5 | 7 | 0 | 0 | 0 | 0 | 0 |
 | verilog | 1232 | 1231 | 79 | 0 | 0 | 1 | 0 | 0 | 0 |
-| verilog-a | 2065 | 2043 | 185 | 0 | 5 | 17 | 0 | 0 | 0 |
+| verilog-a | 2065 | 2044 | 185 | 0 | 5 | 16 | 0 | 0 | 0 |
 | verilog-ams | 570 | 568 | 47 | 0 | 0 | 2 | 0 | 0 | 0 |
-| vpi | 120 | 119 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| vpi | 120 | 120 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 What the 3958 fixtures VerA can be given expect, and what VerA did:
 
@@ -239,7 +241,7 @@ What the 3958 fixtures VerA can be given expect, and what VerA did:
 |---|---:|---:|---:|---:|---:|
 | accept | 0 | 0 | 0 | 0 | 0 |
 | run | 2580 | 2579 | 1 | 0 | 0 |
-| reject | 1365 | 21 | 1344 | 0 | 0 |
+| reject | 1365 | 20 | 1345 | 0 | 0 |
 | reject-run | 13 | 13 | 0 | 0 | 0 |
 
 ### By chapter
@@ -261,7 +263,7 @@ What the 3958 fixtures VerA can be given expect, and what VerA did:
 | verilog-a/ch06_hierarchy | 288 | 288 | 24 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/ch08_scheduling | 18 | 18 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/ch09_system_tasks | 364 | 351 | 23 | 0 | 5 | 8 | 0 | 0 | 0 |
-| verilog-a/ch10_directives | 112 | 111 | 30 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-a/ch10_directives | 112 | 112 | 30 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/combined | 22 | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/exhaustive | 45 | 44 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 | verilog-ams/annex_a_syntax | 73 | 73 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -279,7 +281,7 @@ What the 3958 fixtures VerA can be given expect, and what VerA did:
 | verilog-ams/ch08_scheduling | 23 | 23 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch09_system_tasks | 48 | 48 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch10_directives | 19 | 19 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch11_vpi | 58 | 57 | 2 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-ams/ch11_vpi | 58 | 58 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch12_vpi_routines | 60 | 60 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/digital | 24 | 24 | 5 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog/03_lexical_conventions | 60 | 60 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -330,14 +332,13 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 1 more group(s) with fewer than 3 fixtures each (1 legal fixtures in all): see `gaps.tsv`.
 
 
-**Illegal input accepted (16 fixtures): checks VerA does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (15 fixtures): checks VerA does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
 | verilog-a/ch09_system_tasks | 8 | LRM 9.14 (3), LRM 9.4 (2), LRM 9.5 (1) | `verilog-a/ch09_system_tasks/display_argument_runs.va`<br>`verilog-a/ch09_system_tasks/numeric_string_width_rejected.va` |
 | verilog-a/ch05_analog_behavior | 5 | - | `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va`<br>`verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` |
-| verilog-a/ch03_data_types | 1 | LRM 4.2 (1), LRM 3.4 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
-| verilog-a/ch10_directives | 1 | LRM 10.5 (1) | `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` |
+| verilog-a/ch03_data_types | 1 | LRM 3.4 (1), LRM 4.2 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
 | verilog-a/exhaustive | 1 | - | `verilog-a/exhaustive/bit_conversions.va` |
 
 ### Verilog
@@ -368,15 +369,15 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 <!-- generated:end -->
 
-## Fixtures that pin a VerA implementation limit (not mirrored)
+## Fixtures that pin a VerA 0.23 implementation limit (not mirrored)
 
-These fixtures expect a rejection that their own header calls a limit of VerA (the
+These fixtures expect a rejection that their own header calls a limit of VerA 0.23 (the
 reference compiler), not a rule of the language. VerA accepts the source and gives it
 its LRM meaning, so the suite counts them as failures; that is intended.
 
 | fixture | why it is not mirrored |
 |---|---|
-| `verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va` | its header names the refusal a limit of VerA: a primitive's terminal on an element of a vector net is legal, and VerA compiles it |
+| `verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va` | its header names the refusal a limit of VerA 0.23: a primitive's terminal on an element of a vector net is legal, and VerA compiles it |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va` | LRM 5.10.3.3 allows a `timer` whose argument calls a function with an effect and reads a variable the event's statement changes: the call runs once per evaluation, and the period is computed again from the new value at the next one |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` | the same, with the input assigned a literal before the event |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va` | the same, with a function that writes a file |
@@ -388,12 +389,11 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | `verilog-a/ch09_system_tasks/numeric_string_mixed_width_rejected.va` | `%s` of a choice between an 8-bit and a 64-bit value: 64 bits (5.4.1) |
 | `verilog-a/ch09_system_tasks/numeric_string_negation_width_rejected.va` | `%s` of a negated 64-bit value: computed at 64 bits |
 | `verilog-a/ch09_system_tasks/numeric_string_width_rejected.va` | `%s` of a 64-bit parameter: the parameter keeps the width of its value |
-| `verilog-a/ch06_hierarchy/paramset_outer_defparam_shape.va` | the paramset is selected by its string range (`from '{"low"}`); the host's refusal to change the selection at run time is VerA's (this one is a legal fixture and passes) |
+| `verilog-a/ch06_hierarchy/paramset_outer_defparam_shape.va` | the paramset is selected by its string range (`from '{"low"}`); the host's refusal to change the selection at run time is VerA 0.23's (this one is a legal fixture and passes) |
 | `verilog/05_expressions/native_wide_index_bound_limit.v` | a part-select bound of 2^64 is outside the declared range: the select reads x (IEEE 1364 5.2.1), not an error |
-| `verilog/pli/event_array.c` | VerA refuses automatic VPI event references (26.6.20 activation frames); not run here without `--vpi-apps`, and not changed by this audit |
+| `verilog/pli/event_array.c` | VerA 0.23 refuses automatic VPI event references (26.6.20 activation frames); not run here without `--vpi-apps`, and not changed by this audit |
 | `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so VerA refuses it as out of range (VA0622) instead of drawing with another count |
-| `verilog-ams/ch11_vpi/vlog_info.c` | it checks that `vpi_get_vlog_info` names the product "VerA" (LRM 12.17: `product` is the tool's own name); VerA says `vera`, and the application stops at its first failed check |
-| `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` | its header calls the refusal an engine limit of VerA, "not a rule of the LRM": VerA evaluates `assign hi = V(a) > 0.5` again at every solution that moves `V(a)` (LRM 7.3.6.3, IEEE 1364 6.1) |
+| `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` | its header calls the refusal an engine limit of VerA 0.23, "not a rule of the LRM": VerA evaluates `assign hi = V(a) > 0.5` again at every solution that moves `V(a)` (LRM 7.3.6.3, IEEE 1364 6.1) |
 | `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va` | the fixture asks for a refusal because its own compiler cannot hold 128'h8000000000000000; VerA holds it and gives 63, the value the fixture says IEEE 1364 17.11.1 requires; its row in `baseline.tsv` is therefore `fail` |
 | `verilog-a/ch09_system_tasks/reject_clog2_wide_widening.va` | VerA's own limit too: an operation on an integer of more than 64 bits (VA0902) |
 
@@ -402,20 +402,19 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | fixture | why VerA keeps its behaviour |
 |---|---|
 | `verilog-a/annex_d_standard_definitions/user_declared_electrical.va` | the source includes `check.vh`, which includes `disciplines.vams` (its `DISCIPLINES_VAMS` guard is not defined first), and then declares `discipline electrical` again. `` `include `` inserts the file's text (IEEE 1364 19.5, LRM 10.1), and discipline names share one scope and are unique (LRM 3.13.1): the second declaration is VA0301. The fixture assumes a per-file duplicate rule |
-| `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` | it tests VerA's tool macro `__VERA__`. LRM 10.5 asks each simulator for a predefined macro of its own; VerA's is `__VERA__`, and it does not define another tool's |
 | `verilog-a/ch09_system_tasks/display_argument_runs.va` | `$sformat` takes only its second argument as a format (LRM 9.5.3); the fixture formats later string arguments as formats too |
 | `verilog-a/ch03_data_types/integer_conversion_saturates.va` (rows 2-3), `verilog-a/exhaustive/bit_conversions.va` ("round trip of a negative") | they need integer variables wider than 32 bits; an `integer` is 32 bits and wraps (LRM 3.2, `integer_overflow_wrap.va`) |
 
-## Testbench directives that assert VerA's device contract (not implemented)
+## Testbench directives that assert VerA 0.23's device contract (not implemented)
 
 Seven `spice/limit_*.va` fixtures (`//! seed`, and `//! limit` on a model that calls `$limit`) assert the numbers of
-two hooks of VerA's compiled device (`limit(x, old)`, `seed()`): VerA's limiting algorithms under names of its own
+two hooks of VerA 0.23's compiled device (`limit(x, old)`, `seed()`): VerA 0.23's limiting algorithms under names of its own
 (`"pnjlimds"`, `"fetlimds"`), one limited junction per channel, and a branch seed turned into node values along a
 spanning tree from the lowest seeded port. LRM 9.17.3 leaves all of it to the simulator ("the simulator is responsible
 for determining if limiting should be applied and what the return value is"), and names `"pnjlim"` and `"fetlim"` only.
 VerA's runners apply no limiting (every `$limit` returns its access function, which 9.17.3 allows), so they have
 nothing to compare with those numbers: status 77, `accepted-unverified`. To verify them the runner would have to
-contain a copy of VerA's design that no run uses. What of these fixtures is a rule of the language is checked: a
+contain a copy of VerA 0.23's design that no run uses. What of these fixtures is a rule of the language is checked: a
 `$limit` seed that reads the solution is VA0622.
 
 `//! limit` on a model **without** a `$limit` call is implemented (`limitChecks`, `src/sim/runner.cpp`): it asks what

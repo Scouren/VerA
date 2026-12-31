@@ -4,7 +4,7 @@ build-*/
 *.a
 *.so
 __pycache__/
-/vamsc.log
+/vera.log
 /v.1
 /callgrind.out.*
 /result

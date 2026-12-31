@@ -11,7 +11,7 @@ singletons included, as TSV.
 
 The report has three parts: the score tables, the gap list and the bug list.
 
-The gap list groups the legal fixtures vera refused by the language feature
+The gap list groups the legal fixtures VerA refused by the language feature
 its FIRST diagnostic stands for. run.py has already reduced each diagnostic to
 a key that is the same for every fixture hitting the same gap (`feature`
 column). FEATURES below merges keys that are one feature seen through several
@@ -256,7 +256,7 @@ def report(rows, min_count):
     w("\nBy the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:\n")
     w(score_table(rows, lambda r: r["language"], "suite language"))
     tally = collections.Counter((r["expected"], r["got"].split(":")[0]) for r in judged)
-    w("\nWhat the %d fixtures vera can be given expect, and what vera did:\n" % len(judged))
+    w("\nWhat the %d fixtures VerA can be given expect, and what VerA did:\n" % len(judged))
     w("| expected | fixtures | accepted | refused | crashed | timed out |")
     w("|---|---:|---:|---:|---:|---:|")
     for e in ("accept", "run", "reject", "reject-run"):
@@ -269,7 +269,7 @@ def report(rows, min_count):
     w("\n## Bugs to fix first: crashes, hangs and internal errors\n")
     bugs = [r for r in rows if r["verdict"] in ("crash", "timeout")]
     if not bugs:
-        w("None: vera neither crashed, hung nor reported an internal error on any fixture.\n")
+        w("None: VerA neither crashed, hung nor reported an internal error on any fixture.\n")
     else:
         w("%d fixture(s). `SUITE` is the suite checkout; run from the vera tree.\n" % len(bugs))
         for r in bugs:
@@ -281,7 +281,7 @@ def report(rows, min_count):
             w("\n      " + command(r, emit) + "\n")
 
     w("## The gap list\n")
-    w("Legal fixtures vera refused, grouped by the feature its **first** diagnostic stands for, most fixtures "
+    w("Legal fixtures VerA refused, grouped by the feature its **first** diagnostic stands for, most fixtures "
       "first. `legal` counts the legal fixtures; `+reject` counts the `//! reject` fixtures refused at the same "
       "gap (they are `rejected-unverified`: refused, but for the gap, not for the rule they test). A fixture is "
       "counted once, under its first diagnostic, so a group's count is the number of fixtures that get *past this "
@@ -310,7 +310,7 @@ def report(rows, min_count):
         w("%d legal fixtures refused, in %d groups; %d reject fixtures refused at one of the same gaps, %d refused "
           "with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin "
           "compiles).\n" % (nlegal, len(ranked), sum(len(g["reject"]) for _, g in ranked), len(other)))
-        w("| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vera says |")
+        w("| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | VerA says |")
         w("|---:|---:|---:|---|---|---|---|")
         for i, (name, g) in enumerate(ranked, 1):
             ex = examples(g)
@@ -327,7 +327,7 @@ def report(rows, min_count):
             w("\n%d more group(s) with fewer than %d fixtures each (%d legal fixtures in all): see `gaps.tsv`.\n"
               % (len(tail), min_count, sum(len(g["legal"]) for _, g in tail)))
         accepted = [r for r in sect if r["verdict"] == "fail" and r["got"] == "accepted"]
-        w("\n**Illegal input accepted (%d fixtures): checks vera does not make.** Each is a rule of its own; by "
+        w("\n**Illegal input accepted (%d fixtures): checks VerA does not make.** Each is a rule of its own; by "
           "chapter, with the clauses cited:\n" % len(accepted))
         if accepted:
             w("| chapter | fixtures | clauses cited (fixtures) | two examples |")

@@ -159,13 +159,14 @@ bool RunnerCore::card(const std::vector<std::pair<std::string, double>>& psweep)
   for (const auto& [name, v] : options.params)
     if (!set(name, v)) return status = kRunUsage, false;
   // What a default reads by `$simparam` is a parameter that the simulator gives (Analyzer::declareSimParams).
-  std::vector<SimParam> table = publishedSimParams(0.0, 0.0, module);
-  applySimParamOverrides(tb, table);
-  for (const DeviceParam& dp : device.params())
+  std::vector<SimParam> table;  // made for the first such parameter
+  for (const DeviceParam& dp : device.params()) {
+    if (!dp.name.starts_with(kSimParamPrefix)) continue;
+    if (table.empty()) table = publishedSimParams(0.0, 0.0, module), applySimParamOverrides(tb, table);
     for (const SimParam& sp : table)
-      if (dp.name.starts_with(kSimParamPrefix) && dp.name.substr(kSimParamPrefix.size()) == sp.name &&
-          sp.value != dp.defaultValue)
+      if (dp.name.substr(kSimParamPrefix.size()) == sp.name && sp.value != dp.defaultValue)
         settings.push_back({.name = dp.name, .value = sp.value});
+  }
   std::string report;
   if (!device.bind(settings, report)) {
     out += report;

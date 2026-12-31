@@ -13,25 +13,20 @@
 namespace vams::dig::planning {
 
 void Planner::lowerGates() {
-  std::vector<uint32_t> now(k.gates.size(), kNone32);
-  uint32_t kept = 0;
+  std::vector<uint8_t> lowered(k.gates.size(), 0);
   auto add = [&](EOp op, uint32_t a, uint32_t b, uint32_t node) {
     Expr e;
     e.op = op, e.width = 1, e.a = a, e.b = b, e.node = node;
     k.exprs.push_back(e);
     return static_cast<uint32_t>(k.exprs.size() - 1);
   };
-  std::vector<Gate> rest;
   for (uint32_t i = 0; i < k.gates.size(); ++i) {
-    Gate& g = k.gates[i];
+    const Gate& g = k.gates[i];
     bool logic = g.kind <= GateKind::Not && g.str0 == 6 && g.str1 == 6 && g.outputs.size() == g.outDrivers.size() &&
                  !g.inputs.empty();
     for (uint32_t e : g.inputs) logic = logic && k.exprs[e].width == 1;
-    if (!logic) {
-      now[i] = kept++;
-      rest.push_back(std::move(g));
-      continue;
-    }
+    if (!logic) continue;
+    lowered[i] = 1;
     bool one = g.kind == GateKind::Buf || g.kind == GateKind::Not;
     EOp op = g.kind == GateKind::And || g.kind == GateKind::Nand ? EOp::BitAnd
              : g.kind == GateKind::Or || g.kind == GateKind::Nor ? EOp::BitOr
@@ -58,14 +53,7 @@ void Planner::lowerGates() {
       for (uint32_t r : objs) k.watch(r, Watch{Watch::Assign, id});
     }
   }
-  const bool all = rest.size() == k.gates.size();
-  k.gates = std::move(rest);
-  if (all) return;
-  for (std::vector<Watch>& ws : k.watchers) {
-    std::erase_if(ws, [&](const Watch& w) { return w.kind == Watch::Gate && now[w.id] == kNone32; });
-    for (Watch& w : ws)
-      if (w.kind == Watch::Gate) w.id = now[w.id];
-  }
+  dropGates(lowered);
 }
 
 bool Planner::plainNet(NetType t) {
@@ -260,7 +248,7 @@ void Planner::lowerTristates() {
       std::vector<uint32_t>& same = places[{dr.elem, dr.lo, dr.width}];
       same.push_back(d);
       some = some || same.size() > 1 || gateOf[d] != kNone32;
-      all = all && dr.elem < t.count;
+      all = all && dr.elem < t.count && dr.lo >= 0 && uint64_t(dr.lo) + dr.width <= t.width;
     }
     if (!some || !all) continue;
     std::tuple<uint32_t, int64_t> end{0, 0};

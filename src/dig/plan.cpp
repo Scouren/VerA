@@ -153,7 +153,7 @@ std::set<uint32_t> Planner::behind(uint32_t r, const Users& users, bool clocksTo
         found.insert(who);
       else
         for (const auto& [pc, b] : bodies[who].reads) todo.push_back(b.obj);
-    for (uint32_t d : o < k.objDrivers.size() ? k.objDrivers[o] : std::vector<uint32_t>())
+    for (uint32_t d : driversOf(o))
       if (ownerOf[d] != kNone32)
         for (const Bits& b : assignReads[ownerOf[d]]) todo.push_back(b.obj);
   }
@@ -381,35 +381,15 @@ void Planner::never() {
   auto move = [&](uint32_t o) {
     return o != kNone32 && !std::exchange(moves[k.rep(o)], 1);
   };
-  auto target = [&](uint32_t lval, auto&& self) -> bool {
-    const LVal& l = k.lvals[lval];
-    if (l.op != LOp::Concat) return move(l.obj);
+  auto writes = [&](const Code& c) {
     bool some = false;
-    for (uint32_t i = 0; i < k.extra[l.a]; ++i) some = self(k.extra[l.a + 1 + i], self) || some;
+    for (uint32_t o : written(c)) some = move(o) || some;
     return some;
   };
   std::vector<uint32_t> objs;
-  auto given = [&](uint32_t list) {  // to a system task or function: it may write them
-    objs.clear();
-    for (uint32_t i = 0; i < k.extra[list]; ++i) k.collectReads(k.extra[list + 1 + i], objs);
-    bool some = false;
-    for (uint32_t o : objs) some = move(o) || some;
-    return some;
-  };
-  auto writes = [&](const Code& c) {
-    bool some = false;
-    for (const Instr& in : c.ins) {
-      if (writesTo(in.op)) some = target(in.a, target) || some;
-      if (in.op == SOp::CallTask)
-        for (uint32_t at = in.b + 1 + 2 * k.extra[in.b], i = 0; i < k.extra[at]; ++i)
-          some = target(k.extra[at + 2 + 2 * i], target) || some;
-      if (in.op == SOp::SysTask) some = given(in.b) || some;
-    }
-    return some;
-  };
-  for (const Expr& e : k.exprs)
+  for (const Expr& e : k.exprs)  // what is given to a system function: it may write it
     if (e.op == EOp::SysCall && static_cast<Sys>(e.a) != Sys::Signed && static_cast<Sys>(e.a) != Sys::Unsigned)
-      given(e.b);
+      for (uint32_t i = 0; i < k.extra[e.b]; ++i) k.collectReads(k.extra[e.b + 1 + i], objs);
   std::set<uint32_t> routines;
   for (const elab::Routine& r : k.routines) routines.insert(r.scope);
   for (uint32_t o = 0; o < moves.size() && !routines.empty();
@@ -417,7 +397,8 @@ void Planner::never() {
     for (uint32_t s = k.objects[o].scope; s != kNone32 && !moves[k.rep(o)]; s = k.scopes[s].parent)
       if (routines.contains(s)) move(o);
   for (const TimingCheckRt& t : k.timingChecks)
-    if (t.notifier != kNone32) target(t.notifier, target);
+    if (t.notifier != kNone32) targets(t.notifier, objs);
+  for (uint32_t o : objs) move(o);
   std::vector<uint8_t> quiet(p.mode.size(), 0);
   for (uint32_t i = 0; i < p.mode.size(); ++i) {
     quiet[i] = p.mode[i] != Plan::Mode::Thread && !sense[i].empty() &&

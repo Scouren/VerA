@@ -240,19 +240,12 @@ struct Planner::Order {
       for (uint32_t pi = 0; pi < p.mode.size(); ++pi) thread = thread || k.processes[pi].first == c;
       if (thread && !waits) continue;  // an `initial` that has written before the first clock
       for (const Instr& in : k.codes[c].ins) {
-        std::vector<uint32_t> ls;
-        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp) ls.push_back(in.a);
+        std::vector<uint32_t> to;
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp) planner.targets(in.a, to);
         if (in.op == SOp::CallTask)
           for (uint32_t at = in.b + 1 + 2 * k.extra[in.b], j = 0; j < k.extra[at]; ++j)
-            ls.push_back(k.extra[at + 2 + 2 * j]);
-        auto mark1 = [&](uint32_t l, auto&& self) -> void {
-          const LVal& v = k.lvals[l];
-          if (v.op == LOp::Concat)
-            for (uint32_t j = 0; j < k.extra[v.a]; ++j) self(k.extra[v.a + 1 + j], self);
-          else if (v.obj != kNone32)
-            clocked[k.rep(v.obj)] |= 2;
-        };
-        for (uint32_t l : ls) mark1(l, mark1);
+            planner.targets(k.extra[at + 2 + 2 * j], to);
+        for (uint32_t o : to) clocked[o] |= 2;
         if (in.op == SOp::SysTask && ((in.a & kUserSys) || in.a > static_cast<uint32_t>(Sys::Strobeh))) {
           std::vector<uint32_t> objs;
           for (uint32_t j = 0; j < k.extra[in.b]; ++j) k.collectReads(k.extra[in.b + 1 + j], objs);

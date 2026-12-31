@@ -484,6 +484,7 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
         s = Step();
         s.kind = Step::Store;
         s.slot = staticSlot_[rep(dr.obj)] + dr.elem;
+        good = good && vals[s.slot].isInline();  // (another net of the knot may be wide: touchUnit writes that)
         s.cell = vals[s.slot].a();
         s.pos = pos;
         s.lo = dr.lo;

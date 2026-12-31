@@ -755,7 +755,8 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
       if (program->uniforms[program->components[i].uniforms[j]].obj == clock->obj) return false;
     if (!loadExternal(i, false, false) || (once[i] != kNone32 && !cycleAllowed(i, once[i]))) return false;
     lookForUnknown(i);
-    if (c.comps[i].unknown && !program->components[i].flow) n = std::min(n, cycle.span *= 2);
+    if (c.comps[i].unknown && !program->components[i].flow)
+      n = std::min(n, cycle.span = std::min(2 * cycle.span, uint64_t(1) << 20));
   }
   bool say = false;  // some look for system tasks before every cycle
   for (uint32_t i = 0; i < c.comps.size(); ++i) {

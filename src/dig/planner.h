@@ -15,6 +15,7 @@
 #include <bit>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -292,6 +293,9 @@ struct Planner {
   std::vector<uint8_t> isProcCode;    // per code: a process's (else a task's or a function's)
   std::vector<uint8_t> threadWrites;  // per object
   std::vector<uint8_t> writtenLater;  // ... not only before the thread has waited for the first time
+  std::span<const uint32_t> driversOf(uint32_t o) const {
+    return o < k.objDrivers.size() ? std::span<const uint32_t>(k.objDrivers[o]) : std::span<const uint32_t>();
+  }
   void targets(uint32_t lval, std::vector<uint32_t>& out) const;
   std::vector<uint32_t> written(const Code& c, size_t first = 0) const;
   bool comesBack(const Code& c) const;

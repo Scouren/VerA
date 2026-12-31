@@ -900,8 +900,8 @@ struct Kernel : elab::ExprEval {
     };
     std::vector<Before> before;  // cells the logic reads that were written since it settled: what it still goes by
     bool touching = false;
-    uint64_t span =
-        32;  // the last window with unknown words: twice as long the next time, then they are looked for again
+    // The last window with unknown words: twice as long the next time, up to the longest there is; then they are looked for again.
+    uint64_t span = 32;
     uint64_t entered = 0, single = 0, windowed = 0, stopped = 0;  // VAMSC_DIG_STATS
     uint8_t* state = nullptr;                                     // the tiles of every component, 64-byte aligned
     size_t bytes = 0;

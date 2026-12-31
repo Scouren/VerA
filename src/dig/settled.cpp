@@ -85,6 +85,10 @@ bool Kernel::settledStep() {
   if (clocks)
     for (const CycleRun::Before& b : c.before)
       if (!(plan.delays.root[b.obj] & Delays::kClock)) others.push_back(b);
+  // What is no number is not loaded, and once the clock has moved it is too late to say so.
+  if (std::ranges::any_of(others, [&](const CycleRun::Before& b) { return vals[b.slot].hasUnknown(); }))
+    for (uint32_t i = 0; i < c.comps.size(); ++i)
+      if (!loadExternal(i, true, false)) return false;
   auto swapOthers = [&] {
     for (CycleRun::Before& b : others) std::swap(vals[b.slot], b.value);
   };

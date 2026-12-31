@@ -260,7 +260,7 @@ struct Planner::Arrivals {
       if (k.objects[o].scope != scope || seen.size() > 1000) return false;
       objs.clear();
       if (k.objects[o].isPort && o != k.rep(port)) return false;  // an input without a path
-      for (uint32_t d : o < k.objDrivers.size() ? k.objDrivers[o] : std::vector<uint32_t>())
+      for (uint32_t d : planner.driversOf(o))
         if (planner.ownerOf[d] != kNone32) k.collectReads(k.assigns[planner.ownerOf[d]].expr, objs);
       for (uint32_t i : inScope[scope])
         if (std::ranges::any_of(planner.bodies[i].writes, [&](const Write& w) { return w.to.obj == o; })) {

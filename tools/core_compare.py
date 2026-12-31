@@ -22,7 +22,7 @@ COLUMN = C.POINTER(F64)
 class Layout(C.Structure):
     _fields_ = [("version", U32), ("layout_bytes", U32), ("chunk_bytes", U32), ("name", C.c_char_p), ("unknowns", U8), ("terminals", U8),
                 ("rows", U8), ("sites", U8), ("fields", U8), ("generators", U8), ("omitted_count", U8), ("limits", C.c_bool),
-                ("limits_by_card", C.c_bool), ("constant", C.c_bool), ("reference", U8), ("floating", U64), ("coupling", U64 * 4),
+                ("limits_by_card", C.c_bool), ("constant", C.c_bool), ("reference", U8), ("return_row", U8), ("floating", U64), ("coupling", U64 * 4),
                 ("flows", U64), ("seeds", U64), ("words", U32), ("states", U32), ("bounding", U8 * 3), ("outputs", U32), ("stamps", U32), ("prepared", U32),
                 ("output", C.POINTER(U8 * 3)), ("stamp", C.POINTER(U8 * 3)), ("generator", P), ("omitted", P),
                 ("field_defaults", COLUMN), ("field_names", P), ("state_defaults", COLUMN)]

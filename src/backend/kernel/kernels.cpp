@@ -578,7 +578,7 @@ bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options) {
 }
 
 // What the rows of the nets are made of: `resist` only where something adds a current, not for a sum of `ddt`s alone; and
-// which charges are another's with the sign turned (the two ends of a capacitor).
+// which charges are another's with the sign turned (the two ends of a capacitor); and where most of them return to.
 static void currentsAndTwins(const AmirModule& m, const CfgDeps& D, GpuLaneKernels& out) {
   auto onlyCharge = [&](auto& self, uint32_t v) -> bool {
     const ir::Inst& in = m.body.insts[v];
@@ -610,7 +610,10 @@ static void currentsAndTwins(const AmirModule& m, const CfgDeps& D, GpuLaneKerne
     }
   }
   out.twin.assign(D.nets, kNone32);
+  int64_t most = 0;
   for (uint32_t net = 0; net < D.nets; ++net) {
+    const int64_t returns = std::ranges::count(charges[net], true, &std::pair<uint32_t, bool>::second);
+    if (returns >= most && returns) out.returnNet = returns > most ? net : kNone32, most = returns;
     out.table.resist[net] = current[net];
     for (auto& [contribution, minus] : charges[net]) minus = !minus;
     for (uint32_t other = 0; other < net && !charges[net].empty(); ++other)

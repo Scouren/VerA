@@ -49,6 +49,9 @@ typedef struct vams_core_layout {
   uint8_t unknown_count, terminal_count, row_count, site_count, field_count, generator_count, omitted_count;
   uint8_t limits, limits_by_card, constant;
   uint8_t reference;
+  uint8_t
+      return_row; /* the unknown that most of the source's contributions of a charge name second, I(g, s) <+ ddt(...), before a
+                         card merges any; VAMS_CORE_NO_ROW: none does, or two have the most */
   uint64_t floating;
   uint64_t coupling[4];
   uint64_t flows, seeds;

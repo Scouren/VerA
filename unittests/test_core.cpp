@@ -500,6 +500,27 @@ TEST(a_core_device_says_what_bounds_a_step_and_what_a_row_hangs_on) {
   }
 }
 
+// Where a transistor's charges return to, whatever the card has of them and whatever its currents do. Two that have as many: none.
+TEST(a_core_device_says_where_its_charges_return_to) {
+  const std::pair<std::string, int> cases[] = {
+      {"I(g, i) <+ ddt(q); I(d, i) <+ 1e-3 * V(g, i) - 2.0 * ddt(q); if (mid) I(b, i) <+ ddt(q); I(b, d) <+ ddt(q);",
+       4},
+      {"I(g, i) <+ ddt(q); I(b, d) <+ ddt(q); I(g, d) <+ 1e-3 * V(g, d); I(b, d) <+ 1e-3 * V(b, d);", 255},
+      {"I(g, s) <+ ddt(q); I(g, d) <+ ddt(q); I(g, b) <+ ddt(q); I(i, b) <+ ddt(q);", 3},
+      {"I(g) <+ ddt(q); I(d) <+ ddt(q); I(b, s) <+ ddt(q);", 2},
+      {"I(g) <+ ddt(q); I(d, i) <+ 1e-3 * V(d, i);", 255},
+  };
+  for (size_t k = 0; k < std::size(cases); ++k) {
+    const std::string name = std::format("returns{}", k);
+    Core d(name, "module " + name +
+                     "(d, g, s, b); inout d, g, s, b; electrical d, g, s, b, i; parameter integer mid = 0; real q;\n"
+                     " analog begin q = 1e-15 * V(g, d); I(i, s) <+ V(i, s); " +
+                     cases[k].first + " end endmodule");
+    if (!d.at) return;
+    CHECK_EQ(int(d.at->return_row), cases[k].second);
+  }
+}
+
 // What stands between two evaluations reads a slope that only an evaluation has: through a $limit no pass can write it down.
 const std::string kSlope =
     "(a, c); inout a, c; electrical a, c, i; (* desc = \"slope\", units = \"S\" *) real gm; (* desc = \"point\", units "
@@ -921,7 +942,7 @@ const std::string kTransistor = R"(module mos(d, g, s, b); inout d, g, s, b; ele
     I(b, di) <+ ddt(qj);
     cgs = 1e-14 * (1.0 + ddx(id, V(g)));
     held = 0.5 * $prev(cgs) + 0.5 * cgs;
-    I(g, s) <+ ddt(held * V(g, s));
+    I(g, s) <+ ddt(held * V(g, s)); I(g, di) <+ ddt(1e-16 * V(g, s));
     if (rd > 0.0) I(d, di) <+ V(d, di) / rd; else V(d, di) <+ 0.0;
   end endmodule)";
 const std::string kTransistorShape = R"(model mos
@@ -977,6 +998,8 @@ TEST(a_kernel_by_shape_is_its_model) {
   if (!k.at) return ut::fail(__FILE__, __LINE__, "no kernel");
   CHECK_EQ(int(k.at->unknown_count), 4);
   CHECK_EQ(int(k.at->reference), 2);
+  CHECK_EQ(int(m.at->return_row), 4);
+  CHECK_EQ(int(k.at->return_row), 0);  // the card has `di` at the drain
   CHECK_EQ(int(k.at->state_count), 1);
   const size_t words = m.at->word_count;
   auto admit = [&] {

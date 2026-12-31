@@ -492,13 +492,14 @@ void CoreModel::layout() {
   auto v = [&](const char* key) -> const std::string& {
     return values.at(key);
   };
+  if (lanes.returnNet != kNone32) facts.returnRow = unknown(lanes.returnNet);
   std::string counts;
   for (const std::string& c : {v("unknowns"), v("terminals"), v("rows"), v("sites"), v("fields"), v("generators"),
                                std::string("0"), std::string(limited.steps.empty() ? "0" : "1"), std::string("0"),
-                               std::string(linear ? "1" : "0"), std::string("255")})
+                               std::string(linear ? "1" : "0"), std::string("255"), std::to_string(facts.returnRow)})
     counts += (counts.empty() ? "i8 " : ", i8 ") + c;
   tables += std::format(
-      "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [11 x i8] [{}], i64 0, [4 x i64] "
+      "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [12 x i8] [{}], i64 0, [4 x i64] "
       "zeroinitializer, "
       "i64 {}, i64 {}, i32 {}, i32 {}, {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
       "ptr @core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "

@@ -27,6 +27,7 @@ struct CoreFacts {
   std::vector<Generator> generators;
   std::vector<uint32_t> cellOf;  // per state: its cell of the memory
   std::vector<double> state;     // its first value
+  uint8_t returnRow = 255;       // vams_core_layout.return_row
   std::array<uint32_t, 3> bounding{kNone32, kNone32, kNone32};        // boundingStates: by the number of a state
   std::vector<std::pair<uint32_t, uint32_t>> conductive, capacitive;  // the partials the model declares: row and column
 };

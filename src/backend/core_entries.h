@@ -9,7 +9,7 @@ inline constexpr std::string_view kCoreTypes = R"(
 %core.name = type { ptr, i64, i32 }
 %core.parameter = type { double, double, i32 }
 %core.generator = type { ptr, i8, i8, i8, i8 }
-%core.layout = type { i32, i32, i32, ptr, [11 x i8], i64, [4 x i64], i64, i64, i32, i32, [3 x i8], i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr }
+%core.layout = type { i32, i32, i32, ptr, [12 x i8], i64, [4 x i64], i64, i64, i32, i32, [3 x i8], i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr }
 %core.chunk = type { ptr, ptr, ptr, i64, i64, i32, ptr, ptr, ptr }
 )";
 

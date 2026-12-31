@@ -234,12 +234,12 @@ class CoreKernel {
     for (uint32_t u = 0; u < place.size(); ++u)
       if (facts.seeds >> u & 1 && place[u] != 255) seeds |= uint64_t(1) << place[u];
     std::string counts;
-    for (const size_t c :
-         {size_t(n), size_t(k.terminals), k.currents.size(), k.charges.size(), size_t(facts.fields), generators.size(),
-          size_t(0), size_t(facts.limits), size_t(0), size_t(0), size_t(k.reference)})
+    for (const size_t c : {size_t(n), size_t(k.terminals), k.currents.size(), k.charges.size(), size_t(facts.fields),
+                           generators.size(), size_t(0), size_t(facts.limits), size_t(0), size_t(0),
+                           size_t(k.reference), size_t(facts.returnRow == 255 ? 255 : place[facts.returnRow])})
       counts += std::format("{}i8 {}", counts.empty() ? "" : ", ", c);
     tables += std::format(
-        "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [11 x i8] [{}], i64 {}, [4 x i64] [i64 {}, "
+        "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [12 x i8] [{}], i64 {}, [4 x i64] [i64 {}, "
         "i64 {}, i64 {}, "
         "i64 {}], i64 0, i64 {}, i32 {}, i32 {}, {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
         "ptr "

@@ -593,6 +593,8 @@ void maskedScatter(Unit& x, LLVMBuilderRef b, LLVMValueRef value, LLVMValueRef p
 // wfv.cpp: a lane kernel (CfgFn with lanes) computing `lanes` consecutive instances per call,
 // its control-flow graph under masks: the lane kernel's parameters, then the number of
 // valid lanes; returns the statuses or'ed. Null (and why) when it cannot.
+// The name of the block of a kernel that ends an evaluation whose loops do not: `status` says so, and nothing that comes after it is asked for.
+inline constexpr const char* kRunawayBlock = "runaway";
 struct LaneBatch {
   LLVMValueRef fn;                      // the batch function, still without a body
   std::vector<LLVMValueRef> arguments;  // what the lane kernel's parameters are in it (the lane's: null)

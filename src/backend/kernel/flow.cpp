@@ -346,7 +346,8 @@ void KernelEmitter::emitBlock(uint32_t k, const std::vector<LLVMBasicBlockRef>& 
         break;
       case AOp::Br:
         if (in.a <= k) backEdge(k, in.a);
-        else if (loopHead(in.a)) enterLoop();
+        else if (loopHead(in.a))
+          enterLoop(in.a);
         phiInputs(k, in.a);
         last_[k] = LLVMGetInsertBlock(b);
         LLVMBuildBr(b, first[in.a]);
@@ -354,7 +355,9 @@ void KernelEmitter::emitBlock(uint32_t k, const std::vector<LLVMBasicBlockRef>& 
         break;
       case AOp::CondBr: {
         if (in.b <= k || in.c <= k) backEdge(k, std::min(in.b, in.c));
-        else if (loopHead(in.b) || loopHead(in.c)) enterLoop();
+        else
+          for (uint32_t to : {in.b, in.c})
+            if (loopHead(to)) enterLoop(to);
         LLVMValueRef cond = in.b == in.c ? nullptr : truth(i, in.a);
         phiInputs(k, in.b);
         if (in.c != in.b) phiInputs(k, in.c);
@@ -591,7 +594,11 @@ bool KernelEmitter::loopHead(uint32_t k) const {
 // Before a loop. What a loop has counted is where the next one starts, and to know a range of that count LLVM's
 // ScalarEvolution goes back through all loops before it, more than one way per loop: twelve loops one after the other
 // took a minute. In a body with many loops each starts from a count LLVM does not follow.
-void KernelEmitter::enterLoop() {
+void KernelEmitter::enterLoop(uint32_t head) {
+  if (LLVMValueRef own = ownSteps(head)) {
+    LLVMBuildStore(b, x.ci64(0), own);
+    return;
+  }
   constexpr uint32_t kFollowed = 4;
   if (loops_ == kNone32) {
     loops_ = 0;
@@ -600,15 +607,30 @@ void KernelEmitter::enterLoop() {
   if (loops_ > kFollowed) LLVMBuildStore(b, x.opaque(b, LLVMBuildLoad2(b, x.i64, steps_, "")), steps_);
 }
 
+// Elements side by side that share a card share the turns of the loops that the card decides, but not of the others: there each
+// loop counts for itself. Null: all count together.
+LLVMValueRef KernelEmitter::ownSteps(uint32_t head) {
+  if (!x.core || !dense_) return nullptr;
+  LLVMValueRef& count = stepsOf_[head];
+  if (!count) {
+    LLVMBasicBlockRef here = LLVMGetInsertBlock(b);
+    LLVMPositionBuilderBefore(b, steps_);
+    count = LLVMBuildAlloca(b, x.i64, "steps");
+    LLVMPositionBuilderAtEnd(b, here);
+  }
+  return count;
+}
+
 // A back edge from block k to block `to`: the loop's instructions are counted, as the
 // interpreter counts every instruction it runs; past its limit the evaluation ends with
 // VAMS_STATUS_RUNAWAY ("evaluation did not finish within ... instructions").
 void KernelEmitter::backEdge(uint32_t k, uint32_t to) {
   uint64_t n = 0;
   for (uint32_t j = to; j <= k; ++j) n += body.blocks[j].count;
-  LLVMValueRef s = LLVMBuildAdd(b, LLVMBuildLoad2(b, x.i64, steps_, ""), x.ci64(n), "");
-  LLVMBuildStore(b, s, steps_);
-  LLVMBasicBlockRef stop = block("runaway"), go = block("loop");
+  LLVMValueRef own = ownSteps(to), steps = own ? own : steps_;
+  LLVMValueRef s = LLVMBuildAdd(b, LLVMBuildLoad2(b, x.i64, steps, ""), x.ci64(n), "");
+  LLVMBuildStore(b, s, steps);
+  LLVMBasicBlockRef stop = block(kRunawayBlock), go = block("loop");
   LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, s, x.ci64(kStepLimit), ""), stop, go);
   LLVMPositionBuilderAtEnd(b, stop);
   store(LLVMBuildOr(b, LLVMBuildLoad2(b, x.i32, status, ""), x.ci32(VAMS_STATUS_RUNAWAY), ""), status);

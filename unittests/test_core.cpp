@@ -349,6 +349,56 @@ TEST(a_core_device_gives_an_element_the_same_bits_wherever_a_batch_is_cut) {
 
 // Four elements go side by side, three as four, the others alone: the bits are the same, whichever way a branch goes in each, with outputs in
 // columns of their own or shared, at the iterate or carried there.
+// The elements of a chunk by sevens (four and three; at the end two) and one at a time: the same bits, on the card as it is.
+static void sameInPieces(Core& d) {
+  constexpr size_t n = 23;
+  const size_t u = d.at->unknown_count, states = d.at->state_count;
+  auto columns = [&](size_t count, double by) {
+    std::vector<std::vector<double>> to(count, std::vector<double>(n));
+    for (size_t k = 0; k < count; ++k)
+      for (size_t i = 0; i < n; ++i) to[k][i] = by * std::sin(double(1 + k) * double(i + 3));
+    return to;
+  };
+  std::vector<std::vector<double>> in = columns(u, 0.9), state = columns(states, 1e-12), there = columns(u, 0.8);
+  in.push_back(std::vector<double>(n, 2.0)), in.insert(in.end(), state.begin(), state.end());
+  std::vector<std::vector<double>> points = there;
+  points.insert(points.end(), in.begin(), in.end());
+  std::vector<uint16_t> places;  // each second output into the column of the one before
+  for (uint32_t k = 0; k < d.at->linearize_count; ++k) places.push_back(static_cast<uint16_t>(k / 2));
+  for (const char* what : {"linearize", "linearize_static", "limit", "accept"})
+    for (const bool elsewhere : {false, true}) {
+      const bool evaluates = what[0] == 'l' && what[2] == 'n';
+      if (elsewhere && !evaluates) continue;
+      std::vector<std::vector<std::vector<double>>> results;
+      uint32_t flags[2] = {0, 0};
+      for (const size_t piece : {size_t(1), size_t(7)}) {  // 7: four and three; the last: two
+        std::vector<std::vector<double>> to(std::max<size_t>(d.at->linearize_count, u), std::vector<double>(n, -7.0));
+        std::vector<const double*> from, iterate;
+        std::vector<double*> out;
+        for (const auto& c : what[2] == 'm' ? points : in) from.push_back(c.data());
+        for (const auto& c : there) iterate.push_back(c.data());
+        for (auto& c : to) out.push_back(c.data());
+        for (size_t first = 0; first < n; first += piece) {
+          const vams_core_chunk chunk{from.data(),
+                                      out.data(),
+                                      d.card.data(),
+                                      first,
+                                      std::min(n, first + piece),
+                                      8,
+                                      elsewhere ? iterate.data() : nullptr,
+                                      elsewhere ? places.data() : nullptr,
+                                      nullptr};
+          flags[results.size()] |= d.entry<vams_core_evaluate>(what)(&chunk);
+        }
+        results.push_back(std::move(to));
+      }
+      CHECK_EQ(flags[0], flags[1]);
+      for (size_t k = 0; k < results[0].size(); ++k)
+        for (size_t i = 0; i < n; ++i)
+          CHECK_EQ(std::bit_cast<uint64_t>(results[0][k][i]), std::bit_cast<uint64_t>(results[1][k][i]));
+    }
+}
+
 TEST(a_core_device_evaluates_four_elements_as_one_alone) {
   Core d("four",
          R"(module four(a, c); inout a, c; electrical a, c, i; parameter real mode = 1.0; real v, x, y; integer k;
@@ -360,56 +410,51 @@ TEST(a_core_device_evaluates_four_elements_as_one_alone) {
       I(a, i) <+ V(a, i) * 1e-2;
     end endmodule)");
   if (!d.at) return;
-  constexpr size_t n = 23;
-  const size_t u = d.at->unknown_count, states = d.at->state_count;
-  CHECK(states != 0 && d.at->limits != 0);
-  for (const double mode : {0.0, 1.0}) {
-    d.set("mode", mode), d.finish();
-    auto columns = [&](size_t count, double by) {
-      std::vector<std::vector<double>> to(count, std::vector<double>(n));
-      for (size_t k = 0; k < count; ++k)
-        for (size_t i = 0; i < n; ++i) to[k][i] = by * std::sin(double(1 + k) * double(i + 3));
-      return to;
-    };
-    std::vector<std::vector<double>> in = columns(u, 0.9), state = columns(states, 1e-12), there = columns(u, 0.8);
-    in.push_back(std::vector<double>(n, 2.0)), in.insert(in.end(), state.begin(), state.end());
-    std::vector<std::vector<double>> points = there;
-    points.insert(points.end(), in.begin(), in.end());
-    std::vector<uint16_t> places;  // each second output into the column of the one before
-    for (uint32_t k = 0; k < d.at->linearize_count; ++k) places.push_back(static_cast<uint16_t>(k / 2));
-    for (const char* what : {"linearize", "linearize_static", "limit", "accept"})
-      for (const bool elsewhere : {false, true}) {
-        const bool evaluates = what[0] == 'l' && what[2] == 'n';
-        if (elsewhere && !evaluates) continue;
-        std::vector<std::vector<std::vector<double>>> results;
-        uint32_t flags[2] = {0, 0};
-        for (const size_t piece : {size_t(1), size_t(7)}) {  // 7: four and three; the last: two
-          std::vector<std::vector<double>> to(std::max<size_t>(d.at->linearize_count, u), std::vector<double>(n, -7.0));
-          std::vector<const double*> from, iterate;
-          std::vector<double*> out;
-          for (const auto& c : what[2] == 'm' ? points : in) from.push_back(c.data());
-          for (const auto& c : there) iterate.push_back(c.data());
-          for (auto& c : to) out.push_back(c.data());
-          for (size_t first = 0; first < n; first += piece) {
-            const vams_core_chunk chunk{from.data(),
-                                        out.data(),
-                                        d.card.data(),
-                                        first,
-                                        std::min(n, first + piece),
-                                        8,
-                                        elsewhere ? iterate.data() : nullptr,
-                                        elsewhere ? places.data() : nullptr,
-                                        nullptr};
-            flags[results.size()] |= d.entry<vams_core_evaluate>(what)(&chunk);
-          }
-          results.push_back(std::move(to));
-        }
-        CHECK_EQ(flags[0], flags[1]);
-        for (size_t k = 0; k < results[0].size(); ++k)
-          for (size_t i = 0; i < n; ++i)
-            CHECK_EQ(std::bit_cast<uint64_t>(results[0][k][i]), std::bit_cast<uint64_t>(results[1][k][i]));
-      }
+  CHECK(d.at->state_count != 0 && d.at->limits != 0);
+  for (const double mode : {0.0, 1.0}) d.set("mode", mode), d.finish(), sameInPieces(d);
+}
+
+// A program in the card, as a source that is an expression has it: every element takes the same way through the loop and through the
+// choice in it, so there is nothing to select but where the bias has a say (op 4, op 5).
+TEST(a_core_device_runs_the_program_of_its_card_once_for_four_elements) {
+  const std::string source = R"(module tape(a, c); inout a, c; electrical a, c; parameter integer n = 0 from [0:8];
+    parameter integer op[0:7] = '{8{0}}; parameter integer arg[0:7] = '{8{0}}; parameter real num[0:3] = '{0.5, 1.5, -2.0, 0.0};
+    (* vera_scratch *) real st[0:3]; real r; integer k, sp, j;
+    analog begin
+      sp = 0;
+      for (k = 0; k < n; k = k + 1)
+        case (op[k])
+          0: begin st[sp] = num[arg[k]]; sp = sp + 1; end
+          1: begin st[sp] = V(a, c); sp = sp + 1; end
+          2: begin sp = sp - 1; st[sp - 1] = st[sp - 1] + st[sp]; end
+          3: begin sp = sp - 1; st[sp - 1] = st[sp - 1] * st[sp]; end
+          4: st[sp - 1] = (st[sp - 1] < 0.0) ? -st[sp - 1] : exp(st[sp - 1]);
+          5: begin j = 0; r = st[sp - 1]; while (j < 9 && r > 0.1) begin r = 0.5 * r; j = j + 1; end st[sp - 1] = r + j; end
+          default: begin r = st[sp - 1]; for (j = 1; j < arg[k]; j = j + 1) r = r * st[sp - 1]; st[sp - 1] = r; end
+        endcase
+      I(a, c) <+ (sp == 0) ? 0.0 : st[0];
+    end endmodule)";
+  Core d("tape", source);
+  if (!d.at) return;
+  const std::vector<std::vector<std::pair<int, int>>> programs{
+      {},
+      {{1, 0}},
+      {{1, 0}, {0, 1}, {3, 0}, {4, 0}},
+      {{1, 0}, {5, 0}, {1, 0}, {2, 0}},
+      {{1, 0}, {6, 3}, {0, 2}, {1, 0}, {3, 0}, {2, 0}, {4, 0}, {5, 0}}};
+  for (const auto& program : programs) {
+    d.set("n", static_cast<double>(program.size()));
+    for (size_t k = 0; k < program.size(); ++k)
+      d.set(std::format("opZ5b{}Z5d", k), program[k].first), d.set(std::format("argZ5b{}Z5d", k), program[k].second);
+    d.finish(), sameInPieces(d);
   }
+  const size_t from = d.modelText.find("define internal i32 @model_four(");
+  if (from == std::string::npos) return ut::fail(__FILE__, __LINE__, "no @model_four");
+  const std::string four = d.modelText.substr(from, d.modelText.find("\n}\n", from) - from);
+  CHECK(four.find("masked.gather") == std::string::npos);  // one place of the tape and of the stack
+  size_t selects = 0;
+  for (size_t at = 0; (at = four.find("select <4 x i1>", at)) != std::string::npos; ++at) ++selects;
+  CHECK(selects < 100);  // (239 when every operation was worked out for every element)
 }
 
 // `finish` computes once what the card decides, `$param_given` among it; not `$mfactor`: instances of one card may differ in it.

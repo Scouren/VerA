@@ -147,7 +147,8 @@ class KernelEmitter {
   void computeLiveness();
   void findNeededTangents();
   bool loopHead(uint32_t k) const;  // whether an edge leads back to block k
-  void enterLoop();
+  void enterLoop(uint32_t head);
+  LLVMValueRef ownSteps(uint32_t head);
   void backEdge(uint32_t k, uint32_t to);
   void fail(const std::string& why) {
     if (error.empty()) error = why;
@@ -637,6 +638,8 @@ class KernelEmitter {
   // Locals.
   LLVMValueRef status = nullptr, passes = nullptr;
   LLVMValueRef steps_ = nullptr;  // instructions run in loops (AmirMachine::stepLimit)
+  std::map<uint32_t, LLVMValueRef>
+      stepsOf_;                   // ... by the block the loop begins with, where each counts for itself (ownSteps)
   uint32_t loops_ = kNone32;      // of the body, once counted
   LLVMValueRef memory = nullptr;  // the body's variables
   std::vector<MemVar> mem_;

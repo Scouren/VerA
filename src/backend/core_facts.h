@@ -1,0 +1,63 @@
+// What the two outputs of --emit=core share: the whole model (core.cpp) and a kernel of it by shape (core_kernel.cpp).
+#pragma once
+#include <format>
+#include <map>
+
+#include "core_limit.h"
+#include "llvm_unit.h"
+
+namespace vams::be {
+
+// What a kernel has to know of its model's text.
+struct CoreFacts {
+  std::string made;  // the symbol only a text of this source by this compiler defines
+  uint32_t words = 0, given = 0, temperature = 0, simparams = 0;  // the card's size, and where it has what (core.cpp)
+  uint32_t fields = 1;
+  uint64_t seeds = 0;
+  bool limits = false;
+  std::vector<LimitStep> limitPlan;
+  std::vector<uint32_t> nodeOf;  // per unknown: its net, or behind the nets the flow of a branch
+  struct Generator {
+    std::string name;
+    uint8_t row, back;
+    bool flicker;
+    uint8_t first;
+  };
+  std::vector<Generator> generators;
+  std::vector<uint32_t> cellOf;  // per state: its cell of the memory
+  std::vector<double> state;     // its first value
+};
+// A unit for a machine nobody has: what every one can compile. (A Unit refers to its options and its target.)
+struct CoreMachine {
+  CodegenOptions options;
+  TargetInfo target;
+  CoreMachine(const CodegenOptions& o, const TargetInfo& host);
+};
+struct CoreUnit : private CoreMachine, Unit {
+  CoreUnit(const CodegenOptions& o, const TargetInfo& host)
+      : CoreMachine(o, host), Unit(CoreMachine::options, CoreMachine::target) {
+    core = true;
+  }
+};
+std::expected<CoreText, std::string> makeCore(const ModelInput& in, const StringInterner& strings,
+                                              const CodegenOptions& options, const TargetInfo& host,
+                                              const std::string& name, CoreFacts* facts);
+
+// core_text.cpp. `number`: a double as LLVM IR writes it, with its type.
+std::string number(double v);
+std::string arrayOf(std::string_view type, const std::vector<std::string>& elements);
+template <class T>
+std::string numbers(std::string_view type, const std::vector<T>& values) {
+  std::vector<std::string> e;
+  for (const T& v : values)
+    if constexpr (std::is_same_v<T, double>)
+      e.push_back(number(v));
+    else
+      e.push_back(std::format("{} {}", type, v));
+  return arrayOf(type, e);
+}
+std::string coreFilled(std::string_view text, const std::map<std::string, std::string>& values);  // ${key}
+std::string portableIr(std::string_view printed);
+std::string mistakeInIr(const std::string& text);  // why it is no module on its own, or empty
+
+}  // namespace vams::be

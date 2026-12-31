@@ -44,15 +44,16 @@ class Library:
     def __init__(self, path, model):
         self.path, lib = path, C.CDLL(path)
         for self.version in (14, 13):
-            if hasattr(lib, f"vera_v{self.version}_{model}__finish"):
+            if hasattr(lib, f"vera_v{self.version}_{model}__layout"):
                 break
         self.entry = lambda name: getattr(lib, f"vera_v{self.version}_{model}__{name}")
         self.at = Layout.in_dll(lib, f"vera_v{self.version}_{model}__layout")
         self.card = (F64 * max(self.at.words, 1))()
         for name in ("set", "value", "finish", "instance", "set_simparam"):
-            if self.version == 14 or name != "set_simparam":
+            if hasattr(lib, f"vera_v{self.version}_{model}__{name}"):  # (a kernel has no cards of its own)
                 self.entry(name).restype = U8
-        self.entry("collapse").restype = U64
+        if hasattr(lib, f"vera_v{self.version}_{model}__collapse"):
+            self.entry("collapse").restype = U64
         self.generators = [Generator.from_address(self.at.generator + k * C.sizeof(Generator)) for k in range(self.at.generators)]
 
     def set(self, name, value):

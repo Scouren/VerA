@@ -98,6 +98,7 @@ struct Options {
   std::string vpiTestbench;
   EmitKind emit = EmitKind::None;  // --emit=exe|lib|shared; none = check only, no output file
   std::string coreName;            // --name: the model in the symbols of --emit=core
+  std::string coreShape;           // --shape: the file with the cards of a kernel
   CacheOptions cache;              // --cache-dir, --no-cache, --cache-size, --cache-verify, --cache-stats
   CodegenOptions codegen;          // -O, --target-cpu, --vector-width, ...
   std::string simd;                // --simd: the compiler's own SIMD kernels (default: best for this CPU)

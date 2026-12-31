@@ -18,4 +18,7 @@ int linkUnits(std::span<const std::unique_ptr<Compilation>> units, const Options
 // Whether the source has `//!` lines: a testbench, which --run runs and a program contains.
 bool hasTestbench(const Compilation& c);
 
+// The shape in file `path`, its cards finished by module number `module` (shape.cpp).
+std::expected<CoreShape, std::string> shapeOf(const Compilation& c, size_t module, const std::string& path);
+
 }  // namespace vams

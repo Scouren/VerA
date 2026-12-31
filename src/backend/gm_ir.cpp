@@ -430,7 +430,10 @@ struct Entry {
 #define VAMS_GM_ENTRY1(fn) {#fn, 1, &IrK::fn, nullptr},
 #define VAMS_GM_ENTRY2(fn) {#fn, 2, nullptr, &IrK::fn},
 #define VAMS_GM_ENTRY(fn, args) VAMS_GM_ENTRY##args(fn)
-const Entry kEntries[] = {VAMS_GM_FUNCTIONS(VAMS_GM_ENTRY){kLogPositive, 1, &IrK::logPositive, nullptr}};
+const Entry kEntries[] = {VAMS_GM_FUNCTIONS(VAMS_GM_ENTRY){kLogPositive, 1, &IrK::logPositive, nullptr},
+                          {kExpStraight, 1, &IrK::expStraight, nullptr},
+                          {kLogStraight, 1, &IrK::logStraight, nullptr},
+                          {kLogStraightPositive, 1, &IrK::logStraightPositive, nullptr}};
 
 constexpr std::string_view kNative = "vams_gm_", kNativeFma = "vams_gm_fma_";
 
@@ -489,7 +492,7 @@ LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes) {
                   [&](LLVMValueRef fn) {
                     // Two lanes (packs of the scalar kernels): a call costs what the inlined copy does, and the
                     // copies cost compile time. Wide vectors: see limitMathInlining.
-                    if (lanes == 2) x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
+                    if (lanes == 2 && !name.contains("straight")) x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
                     IrF a = IrF::of(LLVMGetParam(fn, 0));
                     return (e.args == 1 ? e.one(a) : e.two(a, IrF::of(LLVMGetParam(fn, 1)))).v;
                   });

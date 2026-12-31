@@ -190,6 +190,16 @@ void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenO
       refuse(g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}, "it uses " + g.what);
     return;
   }
+  if (!c.options.coreShape.empty()) {
+    const size_t number = static_cast<size_t>(models[0].analog - c.amir.modules.data());
+    const auto shape = shapeOf(c, number, c.options.coreShape);
+    if (!shape) return refuse({}, shape.error());
+    if (const auto kernel = compileCoreKernel(models[0], c.strings, codegen, c.target, *shape))
+      c.output += kernel->ir;
+    else
+      refuse(kernel.error().origin ? tokenSpan(c.ast, NodeId(kernel.error().origin)) : DiagSpan{}, "no kernel for the shape: " + kernel.error().what);
+    return;
+  }
   const auto text = compileCore(models[0], c.strings, codegen, c.target, name);
   if (!text) return refuse({}, text.error());
   c.output += text->ir;

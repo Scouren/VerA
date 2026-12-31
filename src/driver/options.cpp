@@ -99,6 +99,7 @@ std::string usageText() {
       "                         core    a device for a circuit simulator, as LLVM IR text (docs/core.md), on standard\n"
       "                                 output (or the file -o names)\n"
       "  --name=<name>          --emit=core: the model's name in the symbols (default: the module's)\n"
+      "  --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this file\n"
       "  -o <file>              output file\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
       "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
@@ -436,6 +437,7 @@ constexpr Valued kValued[] = {
      }},
     {"", "--top", store<&Options::top>},
     {"", "--name", store<&Options::coreName>},
+    {"", "--shape", store<&Options::coreShape>},
     {"", "--eval", store<&Options::evalPoint>},
     {"", "--delay-mode",
      [](Options& o, const std::string& v) {

@@ -320,6 +320,23 @@ struct CoreText {
 std::expected<CoreText, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
                                                  const CodegenOptions& options, const TargetInfo& host,
                                                  const std::string& name);
+// A straight-line kernel of the device for a few cards that decide alike (src/backend/straight).
+struct CoreShape {
+  std::string model, kernel;  // the names in the symbols
+  std::string reference;      // a terminal, or none
+  bool units = false;         // fold values of 0, 1 and -1 too, not decisions alone
+  struct Card {
+    std::vector<double> params;  // finished
+    std::vector<uint8_t> given;
+    double temperature = 300.15;
+    std::vector<std::pair<std::string, double>> simulator;  // what $simparam answers
+    std::vector<std::pair<std::string, double>> settings;   // as the file has them
+  };
+  std::vector<Card> cards;
+};
+// `origin` of an error: its place in the source, 0 for none.
+std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const StringInterner& strings,
+                                                  const CodegenOptions& options, const TargetInfo& host, const CoreShape& shape);
 // What a module uses that this output has no place for.
 std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options, const StringInterner& strings);
 // The object of such a text, by the LLVM vamsc runs with: what the simulator does with its own (for tests).

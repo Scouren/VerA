@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -26,7 +27,7 @@ namespace {
 // A device with its card, one element at a time.
 struct Core {
   void* library = nullptr;
-  std::string name, messages;
+  std::string name, messages, modelText, kernelText;
   const vams_core_layout* at = nullptr;
   std::vector<double> card, state;
 
@@ -34,27 +35,35 @@ struct Core {
   T* entry(const char* what) const {
     return reinterpret_cast<T*>(dlsym(library, ("vera_v14_" + name + "__" + what).c_str()));
   }
-  Core(const std::string& module, const std::string& text) : name(module) {
+  // With `shape`, a file's text: a kernel for it is made too and stands in the same library.
+  Core(const std::string& module, const std::string& text, const std::string& shape = "") : name(module) {
     const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-core-" + module + "-" + std::to_string(getpid()));
     fs::create_directories(dir);
     const std::string source = (dir / "m.va").string(), ir = (dir / "m.ll").string(), object = (dir / "m.o").string(),
-                      shared = (dir / "m.so").string();
+                      shared = (dir / "m.so").string(), cards = (dir / "m.shape").string();
     std::ofstream(source) << kPrelude << text;
-    std::string out, error;
-    const auto options = parseArgs(std::vector<std::string>{"--color=never", "--emit=core", "-o", ir, source});
-    if (runCompiler(*options, out, messages) != 0) {
-      ut::fail(__FILE__, __LINE__, messages);
-      return;
+    std::ofstream(cards) << shape;
+    std::string objects;
+    for (const bool kernel : {false, true}) {
+      if (kernel && shape.empty()) continue;
+      std::vector<std::string> args{"--color=never", "--emit=core", "-o", ir, source};
+      if (kernel) args.insert(args.begin(), "--shape=" + cards);
+      std::string out, error;
+      if (runCompiler(*parseArgs(args), out, messages) != 0) {
+        ut::fail(__FILE__, __LINE__, messages);
+        return;
+      }
+      std::ifstream file(ir);
+      (kernel ? kernelText : modelText).assign(std::istreambuf_iterator<char>(file), {});
+      const std::string made = coreObject(kernel ? kernelText : modelText, *resolveTarget(CodegenOptions{}), 2, error);
+      if (!error.empty()) {
+        ut::fail(__FILE__, __LINE__, error);
+        return;
+      }
+      std::ofstream(object + (kernel ? "k" : ""), std::ios::binary) << made;
+      objects += " '" + object + (kernel ? "k'" : "'");
     }
-    std::ifstream file(ir);
-    const std::string made =
-        coreObject({std::istreambuf_iterator<char>(file), {}}, *resolveTarget(CodegenOptions{}), 2, error);
-    if (!error.empty()) {
-      ut::fail(__FILE__, __LINE__, error);
-      return;
-    }
-    std::ofstream(object, std::ios::binary) << made;
-    CHECK_EQ(std::system(("cc -shared -Wl,--no-undefined -o '" + shared + "' '" + object + "' -lm").c_str()), 0);
+    CHECK_EQ(std::system(("cc -shared -Wl,--no-undefined -o '" + shared + "'" + objects + " -lm").c_str()), 0);
     library = dlopen(shared.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (library) at = entry<const vams_core_layout>("layout");
     fs::remove_all(dir);
@@ -301,4 +310,210 @@ TEST(a_core_device_takes_the_elements_of_an_array_and_the_time) {
   d.finish();
   const std::vector<double> out = d.one("linearize", {2.0, 0.0, 1.0, 0.25}, d.at->linearize_count);
   CHECK(near(out[0], 2.0 * (1.0 + 50.0 + 300.0) + 0.25));
+}
+
+// ---- kernels by shape ---------------------------------------------------------------------------
+// A transistor with what a straight line has to get right: ends that swap, regions with a root, a logarithm and powers in their
+// arms, a root that two regions compute, a loop, a resistance that the card shorts, a junction under $limit, the slope of a
+// charge, a value kept.
+const std::string kTransistor = R"(module mos(d, g, s, b); inout d, g, s, b; electrical d, g, s, b, di;
+  parameter real vt0 = 0.4; parameter real kp = 1e-3; parameter real n = 1.4 from [1:inf); parameter real alpha = 1.7;
+  parameter real mj = 0.4; parameter real pj = 0.8; parameter real cj = 1e-13; parameter real is = 1e-15; parameter real rd = 0.0;
+  parameter real lam = 0.05; parameter integer parts = 3 from [1:8]; parameter integer type = 1 from [-1:1];
+  real vds, vgs, vgt, vsat, id, ut, turn, vj, qj, sum, cgs, held; integer k;
+  analog begin
+    ut = $vt; turn = 1.0;
+    vds = type * V(di, s); vgs = type * V(g, s);
+    if (vds < 0.0) begin turn = -1.0; vgs = vgs - vds; vds = -vds; end
+    vgt = vgs - vt0;
+    if (vgt > 0.0 && vds > 0.0) begin
+      vsat = sqrt(vgt) * pow(vgt, alpha - 1.0) / (1.0 + lam);
+      if (vds < vsat) id = kp * vgt * (2.0 - vds / vsat) * vds / vsat;
+      else id = kp * vgt * (1.0 + lam * ln(1.0 + (vds - vsat) / vsat));
+    end else id = kp * ut * exp(vgt / (n * ut)) * (1.0 - exp(-vds / ut));
+    sum = 0.0;
+    for (k = 1; k <= parts; k = k + 1) sum = sum + tanh(vgs * k) / k;
+    I(di, s) <+ type * turn * id;
+    I(d, g) <+ 1e-9 * sum;
+    // One root in two places, of a negative number where neither is.
+    if (vgs > 0.4 && vds > 0.4) I(di, s) <+ 1e-6 * sqrt(vds * vgs - 0.1);
+    if (vgs > 1.0 && vds > 0.2) I(di, s) <+ 1e-6 * sqrt(vds * vgs - 0.1) * vgs;
+    vj = $limit(V(b, s), "pnjlim", ut, ut * ln(ut / (sqrt(2.0) * is)));
+    I(b, s) <+ is * (limexp(vj / ut) - 1.0) + 1e-12 * V(b, s);
+    if (vj < 0.5 * pj) qj = cj * pj / (1.0 - mj) * (1.0 - pow(1.0 - vj / pj, 1.0 - mj));
+    else qj = cj * pj / (1.0 - mj) * (1.0 - pow(0.5, 1.0 - mj)) + cj * pow(0.5, -mj) * (vj - 0.5 * pj);
+    I(b, s) <+ ddt(qj);
+    cgs = 1e-14 * (1.0 + ddx(id, V(g)));
+    held = 0.5 * $prev(cgs) + 0.5 * cgs;
+    I(g, s) <+ ddt(held * V(g, s));
+    if (rd > 0.0) I(d, di) <+ V(d, di) / rd; else V(d, di) <+ 0.0;
+  end endmodule)";
+const std::string kTransistorShape = R"(model mos
+kernel mos_n
+reference s
+flags
+
+card
+temperature 300.15
+p type 1
+p kp 0.002
+
+card
+temperature 350
+p kp 0.001
+p vt0 0.35
+p alpha 1.5
+)";
+
+// Every output of the kernel beside the model's, by the kernel's unknowns: d, g, s, b, for di is d on these cards.
+struct Planes {
+  double f[4] = {}, q[4] = {}, g[4][4] = {}, c[4][4] = {};
+};
+Planes planesOf(const vams_core_layout& at, const std::vector<std::vector<double>>& out, size_t e) {
+  Planes p;
+  auto place = [](uint8_t u) { return u == 4 ? 0 : u; };
+  for (uint32_t k = 0; k < at.linearize_count; ++k) {
+    const auto [plane, row, column] = at.outputs[k];
+    if (plane == 0) p.f[place(row)] += out[k][e];
+    if (plane == 1) p.g[place(row)][place(column)] += out[k][e];
+    for (uint32_t s = 0; plane > 1 && s < at.q_stamp_count; ++s)
+      if (const auto& to = at.q_stamps[s]; to.site == row)
+        (plane == 2 ? p.q[place(to.row)] : p.c[place(to.row)][place(column)]) += to.minus ? -out[k][e] : out[k][e];
+  }
+  if (at.reference == 255) return p;
+  for (uint8_t r = at.reference, i = 0; i < 4; ++i)
+    for (uint8_t j = 0; j < 4; ++j)
+      if (i != r && j != r) p.g[i][r] -= p.g[i][j], p.c[i][r] -= p.c[i][j];
+  for (uint8_t r = at.reference, i = 0; i < 4; ++i) {
+    if (i == r) continue;
+    p.f[r] -= p.f[i], p.c[r][r] -= p.c[i][r];  // (the stamps have put the other partials of the charges there)
+    for (uint8_t j = 0; j < 4; ++j) p.g[r][j] -= p.g[i][j];
+  }
+  return p;
+}
+
+TEST(a_kernel_by_shape_is_its_model) {
+  Core m("mos", kTransistor, kTransistorShape);
+  if (!m.at) return;
+  Core k = m;
+  k.name = "mos_n", k.at = m.entry<const vams_core_layout>("layout");
+  k.at = k.entry<const vams_core_layout>("layout");
+  if (!k.at) return ut::fail(__FILE__, __LINE__, "no kernel");
+  CHECK_EQ(int(k.at->unknown_count), 4);
+  CHECK_EQ(int(k.at->reference), 2);
+  CHECK_EQ(int(k.at->state_count), 1);
+  const size_t words = m.at->word_count;
+  auto admit = [&] {
+    k.card = m.card;
+    k.card.resize(words + 1 + k.at->word_count);
+    return k.entry<vams_core_admit>("admit")(k.card.data(), k.card.data() + words + 1);
+  };
+  CHECK_EQ(int(k.entry<vams_core_example>("example")(m.card.data())), 0);
+  CHECK(admit());
+
+  std::mt19937_64 rng(7);
+  constexpr size_t n = 203;
+  const double ties[] = {0.0, 0.35, 0.7, 1.2};
+  auto compare = [&](const char* card) {
+    std::vector<std::vector<double>> x(4, std::vector<double>(n)), in;
+    for (auto& column : x)
+      for (size_t e = 0; e < n; ++e) column[e] = e % 2 ? ties[rng() % 4] : std::uniform_real_distribution(-1.5, 1.5)(rng);
+    const std::vector<double> times(n, 2.0), before(n, 1.5e-14);
+    const auto whole = m.run("linearize", {x[0], x[1], x[2], x[3], x[0], times, before}, m.at->linearize_count, 0, n);
+    in = {x[0], x[1], x[2], x[3], times, before};
+    const auto ours = k.run("linearize", in, k.at->linearize_count, 0, n);
+    for (size_t e = 0; e < n; ++e) {
+      const Planes a = planesOf(*k.at, ours, e), b = planesOf(*m.at, whole, e);
+      double most[4] = {};
+      for (int i = 0; i < 4; ++i) {
+        most[0] = std::max(most[0], std::fabs(b.f[i])), most[1] = std::max(most[1], std::fabs(b.q[i]));
+        for (int j = 0; j < 4; ++j)
+          most[2] = std::max(most[2], std::fabs(b.g[i][j])), most[3] = std::max(most[3], std::fabs(b.c[i][j]));
+      }
+      for (int i = 0; i < 4; ++i) {
+        const auto is = [&](double p, double q, double size) { return std::fabs(p - q) <= 1e-12 * size + 1e-25; };
+        bool same = is(a.f[i], b.f[i], most[0]) && is(a.q[i], b.q[i], most[1]);
+        for (int j = 0; j < 4; ++j) same = same && is(a.g[i][j], b.g[i][j], most[2]) && is(a.c[i][j], b.c[i][j], most[3]);
+        if (!same)
+          return ut::fail(__FILE__, __LINE__, std::format("{}: row {} at {} {} {} {}", card, i, x[0][e], x[1][e], x[2][e], x[3][e]));
+      }
+    }
+    // Any width, and a card a lane, have the bits of one element alone.
+    std::vector<double> lanes(4 * size_t(k.at->word_count) + 4);
+    double* mixed = lanes.data() + (32 - reinterpret_cast<uintptr_t>(lanes.data()) % 32) % 32 / 8;
+    for (size_t w = 0; w < 4 * size_t(k.at->word_count); ++w) mixed[w] = k.card[words + 1 + w / 4];
+    for (const uint32_t width : {2u, 4u, 8u, 0u}) {
+      std::vector<std::vector<double>> to(k.at->linearize_count, std::vector<double>(n, -7.0));
+      std::vector<const double*> from;
+      std::vector<double*> out;
+      for (const auto& c : in) from.push_back(c.data());
+      for (auto& c : to) out.push_back(c.data());
+      const size_t first = 3, end = width ? n - 2 : 6;
+      const vams_core_chunk chunk{from.data(), out.data(), k.card.data(), first, end, width ? width : 4, nullptr, nullptr, width ? nullptr : mixed};
+      CHECK_EQ(k.entry<vams_core_evaluate>("linearize")(&chunk), 0u);
+      for (size_t c = 0; c < to.size(); ++c)
+        for (size_t e = 0; e < n; ++e)
+          CHECK_EQ(std::bit_cast<uint64_t>(to[c][e]), std::bit_cast<uint64_t>(e < first || e >= end ? -7.0 : ours[c][e]));
+    }
+    // The state after a point, and the limited junction.
+    const auto after = m.run("accept", {x[0], x[1], x[2], x[3], x[0], times, before}, 1, 0, n), own = k.run("accept", in, 1, 0, n);
+    const auto limited = m.run("limit", {x[0], x[1], x[2], x[3], x[0], x[1], x[2], x[3], x[0], x[1], times}, 5, 0, n);
+    const auto kept = k.run("limit", {x[0], x[1], x[2], x[3], x[1], x[2], x[3], x[0], times}, 4, 0, n);
+    for (size_t e = 0; e < n; ++e) {
+      CHECK(std::fabs(after[0][e] - own[0][e]) <= 1e-12 * std::fabs(after[0][e]));
+      for (int u = 0; u < 4; ++u) CHECK(near(limited[u][e], kept[u][e]));
+    }
+  };
+  compare("the shape's card");
+  auto card = [&](std::vector<std::pair<const char*, double>> settings) {
+    m.entry<vams_core_initialize>("initialize")(m.card.data());
+    for (const auto& [name, v] : settings) m.set(name, v);
+    m.finish();
+    return admit();
+  };
+  CHECK(card({{"kp", 5e-3}, {"cj", 3e-13}, {"alpha", 1.9}, {"n", 2.0}}));
+  compare("a card with other numbers");
+  CHECK(card({{"mj", 0.0}}) == false);     // no card of the shape has a whole exponent
+  CHECK(card({{"rd", 10.0}}) == false);    // an unknown more
+  CHECK(card({{"parts", 4.0}}) == false);  // a turn of the loop more
+  CHECK(card({{"type", -1.0}}));           // a number like others, without `units`
+  compare("the other type");
+}
+
+// Nothing in the compiler knows a name: a device with other names has the same kernel but for them.
+TEST(a_kernel_by_shape_does_not_know_the_names) {
+  const std::pair<const char*, const char*> renamed[] = {{"mos", "abc"}, {"vt0", "zz1"}, {"alpha", "qwert"}, {"parts", "gmins"}, {"pj", "uv"}, {"vgt", "vds2"}};
+  auto other = [&](std::string text) {
+    for (const auto& [from, to] : renamed) text = std::regex_replace(text, std::regex("\\b" + std::string(from) + "(?=\\b|_n)"), to);
+    return text;
+  };
+  const Core a("mos", kTransistor, kTransistorShape), b("abc", other(kTransistor), other(kTransistorShape));
+  auto plain = [&](const std::string& text, const std::string& module) {
+    std::string t = std::regex_replace(text, std::regex("@core\\.text[^\n]*\n|made_[0-9a-f]{16}"), "");
+    return std::regex_replace(t, std::regex(module + "(?=_|,)"), "NAME");
+  };
+  CHECK(!a.kernelText.empty() && plain(a.kernelText, "mos") == plain(b.kernelText, "abc"));
+}
+
+// What has no straight line is refused by its name.
+TEST(a_shape_without_a_kernel_says_why) {
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-shape-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  auto said = [&](const std::string& text, const std::string& shape) {
+    std::ofstream(dir / "m.va") << kPrelude << text;
+    std::ofstream(dir / "m.shape") << shape;
+    std::string out, err;
+    const auto options = parseArgs(std::vector<std::string>{"--color=never", "--emit=core", "--shape=" + (dir / "m.shape").string(), "-o",
+                                                            (dir / "m.ll").string(), (dir / "m.va").string()});
+    CHECK(runCompiler(*options, out, err) != 0);
+    return err;
+  };
+  const std::string shape = "model m\nkernel m_k\nreference c\nunits\ncard\np r 0.0\ncard\np r 1.0\n";
+  const std::string head = "module m(a, c); inout a, c; electrical a, c; parameter real r = 1.0; ";
+  CHECK(said(head + "analog V(a, c) <+ 2.0; endmodule", shape).contains("a voltage source or an inductance"));
+  CHECK(said(head + "analog if (r > 0.5) V(a, c) <+ 0.0; else I(a, c) <+ V(a, c); endmodule", shape).contains("between a potential and a flow"));
+  CHECK(said(head + "integer k; analog for (k = 0; k < V(a, c); k = k + 1) I(a, c) <+ r; endmodule", shape).contains("loop"));
+  CHECK(said(head + "analog I(a, c) <+ r * V(a, c); endmodule", "model m\nkernel m_k\ncard\np q 1.0\n").contains("no parameter `q`"));
+  CHECK(said(head + "analog I(a, c) <+ r * V(a, c); endmodule", "model m\nkernel m_k\ncard\np r one\n").contains("m.shape:4: `p` takes"));
+  fs::remove_all(dir);
 }

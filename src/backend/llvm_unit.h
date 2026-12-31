@@ -60,6 +60,9 @@ std::string_view mathName(Builtin b);  // empty: not a library function (a singl
 LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes);
 // log of a number known to be positive and not subnormal, for lanes: without what the others need. Targets with fma only.
 inline constexpr std::string_view kLogPositive = "log_positive";
+// Without tables and without most special cases, within 1.1 ulp (gm_kernels.h): for kernels by shape.
+inline constexpr std::string_view kExpStraight = "exp_straight", kLogStraight = "log_straight",
+                                  kLogStraightPositive = "log_straight_positive";
 LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a,
                       LLVMValueRef c);                 // one lane, a call that keeps the vector registers, or null
 std::string_view mathCallee(std::string_view symbol);  // the function a one-lane callee is ("exp"), or empty

@@ -13,7 +13,7 @@
 // A card is doubles: the parameters, a byte per parameter for "given" (whole words of them), the temperature, what
 // $simparam reads, then what the set-up computes.
 //
-// The text names no machine, and older versions of LLVM read it: `portable` takes out what depends on either.
+// The text names no machine, and older versions of LLVM read it: `portableIr` takes out what depends on either.
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -23,12 +23,14 @@
 #include "../../runtime/vams_device.h"
 #include "../../runtime/vams_model.h"
 #include "core_entries.h"
+#include "core_facts.h"
 #include "core_limit.h"
 #include "core_limit_entries.h"
 #include "descriptor.h"
 #include "kernel/card_only.h"
 #include "kernel/deps.h"
 #include "llvm_unit.h"
+#include "vams/base/hash.h"
 #include "vams/sim/device.h"
 
 namespace vams {
@@ -48,28 +50,6 @@ struct Simparam {
 constexpr Simparam kSimparams[] = {{"gmin", 1e-12}, {"reltol", 1e-3}, {"abstol", 1e-12},
                                    {"vntol", 1e-6}, {"tnom", 27.0},   {"sourceScaleFactor", 1.0}};
 
-std::string number(double v) {
-  return std::format("double 0x{:016X}", std::bit_cast<uint64_t>(v));
-}
-
-// The text of LLVM's constant `[n x type] [...]`, one element for an empty list: a table always has an address.
-std::string arrayOf(std::string_view type, const std::vector<std::string>& elements) {
-  if (elements.empty()) return std::format("[1 x {}] zeroinitializer", type);
-  std::string text = std::format("[{} x {}] [", elements.size(), type);
-  for (size_t k = 0; k < elements.size(); ++k) text += (k ? ", " : "") + elements[k];
-  return text + "]";
-}
-template <class T>
-std::string numbers(std::string_view type, const std::vector<T>& values) {
-  std::vector<std::string> e;
-  for (const T& v : values)
-    if constexpr (std::is_same_v<T, double>)
-      e.push_back(number(v));
-    else
-      e.push_back(std::format("{} {}", type, v));
-  return arrayOf(type, e);
-}
-
 class CoreModel {
  public:
   CoreModel(Unit& unit, const ModelInput& input, const AmirModule& module, const StringInterner& interner,
@@ -78,6 +58,7 @@ class CoreModel {
 
   // The whole text, or an error.
   std::expected<CoreText, std::string> make();
+  CoreFacts facts;  // after make()
 
  private:
   std::expected<void, std::string> kernels();
@@ -88,7 +69,7 @@ class CoreModel {
   void shorts();
   void limits();
   void layout();
-  std::string filled(std::string_view text) const;
+  std::string filled(std::string_view text) const { return coreFilled(text, values); }
 
   void set(const std::string& key, uint64_t v) { values[key] = std::to_string(v); }
   void table(const std::string& name_, const std::string& constant) {
@@ -220,6 +201,7 @@ void CoreModel::sources() {
     const bool flicker = s.kind == VAMS_NOISE_FLICKER,
                shared = std::ranges::count(noise, s.site, &NodeTable::Source::site) > 1;
     const uint32_t row = s.pos == kNone32 ? s.neg : s.pos, back = s.pos == kNone32 ? kNone32 : s.neg;
+    facts.generators.push_back({s.name, unknown(row), unknown(back), flicker, static_cast<uint8_t>(first)});
     list.push_back(std::format("%core.generator {{ {}, i8 {}, i8 {}, i8 {}, i8 {} }}", text(s.name), unknown(row),
                                unknown(back), flicker ? 1 : 0, first));
     kinds.push_back(std::format("i8 {}", (flicker ? 1 : 0) | (shared ? 2 : 0)));
@@ -258,6 +240,8 @@ void CoreModel::parameters() {
   const uint32_t givenAt = n, temperatureAt = n + (n + 7) / 8, simparamAt = temperatureAt + 1,
                  cacheAt = simparamAt + static_cast<uint32_t>(asked.size());
   words.resize(cacheAt + lanes.cache, 0.0);
+  facts.words = static_cast<uint32_t>(words.size());
+  facts.given = givenAt, facts.temperature = temperatureAt, facts.simparams = simparamAt, facts.fields = readsTime ? 2 : 1;
   words[temperatureAt] = 300.15;
   // What the simulator says: by the name, into the word that $simparam reads, the parameter that a default reads, or both.
   // The index: the word, and in the upper half the parameter's number plus 1.
@@ -313,6 +297,7 @@ void CoreModel::limits() {
   set("points", n + 1), set("pointsBytes", 8 * (uint64_t(n) + 1)), set("seeds", limited.seeds);
   values["limitSteps"] = limited.steps, values["seedSteps"] = limited.seedSteps;
   if (!limited.steps.empty()) mathFunction(x, "log", 1);
+  facts.seeds = limited.seeds, facts.limits = !limited.steps.empty(), facts.limitPlan = limited.plan;
 }
 
 void CoreModel::layout() {
@@ -328,6 +313,7 @@ void CoreModel::layout() {
       if (v.retained && !written[k]) cellOf.push_back(v.first + j), state.push_back(cells[v.first + j]);
     }
   }
+  facts.cellOf = cellOf, facts.state = state;
   set("state", state.size()), set("cells", cells.size());
   table("cells", numbers("double", cells));
   table("cellOf", numbers("i32", cellOf));
@@ -352,78 +338,6 @@ void CoreModel::layout() {
       "}}\n",
       v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(), v("outputs"),
       v("stamps"));
-}
-
-// The entries with this model's values in them.
-std::string CoreModel::filled(std::string_view rest) const {
-  std::string out;
-  for (size_t at; (at = rest.find("${")) != std::string_view::npos;) {
-    const size_t end = rest.find('}', at);
-    out += rest.substr(0, at);
-    out += values.at(std::string(rest.substr(at + 2, end - at - 2)));
-    rest.remove_prefix(end + 1);
-  }
-  return out.append(rest);
-}
-
-// What LLVM prints, without the machine it was made for, and with constants as every version reads them: LLVM 23 writes
-// `f0x3FF0...`, `+inf` and `+qnan` where the ones before have the bits alone.
-std::string portable(std::string_view printed) {
-  static constexpr std::pair<std::string_view, std::string_view> kSpelled[] = {{"+inf", "0x7FF0000000000000"},
-                                                                               {"-inf", "0xFFF0000000000000"},
-                                                                               {"+qnan", "0x7FF8000000000000"},
-                                                                               {"-qnan", "0xFFF8000000000000"},
-                                                                               {"f0x", "0x"}};
-  std::string out;
-  while (!printed.empty()) {
-    const size_t end = std::min(printed.find('\n'), printed.size());
-    std::string_view line = printed.substr(0, end);
-    printed.remove_prefix(std::min(end + 1, printed.size()));
-    if (line.starts_with(';') || line.starts_with("target ") || line.starts_with("source_filename") ||
-        line.starts_with("attributes #"))
-      continue;
-    bool quoted = false;
-    for (size_t i = 0; i < line.size();) {
-      quoted ^= line[i] == '"';
-      const bool word = !quoted && i > 0 && (line[i - 1] == ' ' || line[i - 1] == '(');
-      if (word && line[i] == '#') {  // a group of attributes
-        while (i < line.size() && line[i] != ' ') ++i;
-        continue;
-      }
-      const auto* spelled =
-          word ? std::ranges::find_if(kSpelled, [&](const auto& s) { return line.substr(i).starts_with(s.first); })
-               : std::end(kSpelled);
-      if (spelled != std::end(kSpelled))
-        out += spelled->second, i += spelled->first.size();
-      else
-        out += line[i++];
-    }
-    out += '\n';
-  }
-  return out;
-}
-
-// Parses and verifies the whole; everything called has a body.
-std::string mistakeIn(const std::string& text) {
-  LLVMContextRef context = LLVMContextCreate();
-  LLVMMemoryBufferRef buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(text.data(), text.size(), "core");
-  LLVMModuleRef mod = nullptr;
-  char* message = nullptr;
-  std::string error;
-  if (LLVMParseIRInContext(context, buffer, &mod, &message))
-    error = "the text of --emit=core is no LLVM IR (a compiler bug): " + takeMessage(message);
-  else
-    error = invalidity(mod, "the text of --emit=core");
-  for (LLVMValueRef f = error.empty() ? LLVMGetFirstFunction(mod) : nullptr; f && error.empty();
-       f = LLVMGetNextFunction(f)) {
-    size_t length = 0;
-    const char* called = LLVMGetValueName2(f, &length);
-    if (!LLVMGetFirstBasicBlock(f) && !std::string_view(called, length).starts_with("llvm."))
-      error = "--emit=core calls `" + std::string(called, length) + "`, which has no body (a compiler bug)";
-  }
-  if (mod) LLVMDisposeModule(mod);
-  LLVMContextDispose(context);
-  return error;
 }
 
 std::expected<CoreText, std::string> CoreModel::make() {
@@ -470,11 +384,15 @@ std::expected<CoreText, std::string> CoreModel::make() {
     if (LLVMGetFirstBasicBlock(f)) LLVMSetLinkage(f, LLVMInternalLinkage);
   if (std::string error = invalidity(x.mod, "the LLVM IR of a kernel"); !error.empty()) return std::unexpected(error);
   std::string out = std::format("; model {}, made by vamsc --emit=core, interface version {}\n", name, kVersion);
-  out += portable(textOf(x.mod)) + std::string(kCoreTypes);
+  out += portableIr(textOf(x.mod)) + std::string(kCoreTypes);
   for (const auto& [intrinsic, declaration] : kCoreIntrinsics)
     if (!LLVMGetNamedFunction(x.mod, intrinsic.data())) out += declaration;
   out += tables + filled(kCoreEntries) + filled(limited.steps.empty() ? kCoreNoLimits : kCoreLimitEntries);
-  if (std::string error = mistakeIn(out); !error.empty()) return std::unexpected(error);
+  // The kernels of the model refer to a symbol that tells this source and this compiler from all others.
+  facts.made = std::format("{}made_{:016x}", values.at("symbol"), fnv1a(out));
+  out += std::format("\n@{} = constant i8 0\n", facts.made);
+  if (std::string error = mistakeInIr(out); !error.empty()) return std::unexpected(error);
+  facts.nodeOf = nodeOf;
   return CoreText{std::move(out), std::move(limited.dropped)};
 }
 
@@ -507,26 +425,35 @@ std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options
   return gaps;
 }
 
+be::CoreMachine::CoreMachine(const CodegenOptions& o, const TargetInfo& host) : options(o), target(host) {
+  initLlvm();
+  options.emit = EmitKind::StaticLib;  // nothing hidden by Unit::exported
+  options.vectorMath = true;
+  target.vectorWidth = 1;
+  target.gpu = target.fma = true;
+  target.avx2 = target.avx512 = false;
+}
+
 std::expected<CoreText, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
                                                  const CodegenOptions& options, const TargetInfo& host,
                                                  const std::string& name) {
-  initLlvm();
-  CodegenOptions o = options;
-  o.emit = EmitKind::StaticLib;  // nothing hidden by Unit::exported
-  o.vectorMath = true;
-  TargetInfo t = host;
-  t.vectorWidth = 1;
-  t.gpu = t.fma = true;
-  t.avx2 = t.avx512 = false;
-  Unit x(o, t);
-  x.core = true;
+  return be::makeCore(in, strings, options, host, name, nullptr);
+}
+
+std::expected<CoreText, std::string> be::makeCore(const ModelInput& in, const StringInterner& strings,
+                                                  const CodegenOptions& o, const TargetInfo& host, const std::string& name,
+                                                  CoreFacts* facts) {
+  CoreUnit x(o, host);
   const uint32_t nets = static_cast<uint32_t>(in.analog->nets.size());
   x.terminals =
       o.testbenchDevice ? nets : portCount(in.hir, nets);  // (a testbench knows the source's unknowns: no net merges)
   const std::unique_ptr<AmirModule> active = withoutIdleState(*in.analog);
   const AmirModule& module = active ? *active : *in.analog;
   const std::unique_ptr<AmirModule> charged = o.testbenchDevice ? nullptr : withChargePaths(module);
-  return CoreModel(x, in, charged ? *charged : module, strings, name).make();
+  CoreModel model(x, in, charged ? *charged : module, strings, name);
+  auto text = model.make();
+  if (facts) *facts = std::move(model.facts);
+  return text;
 }
 
 std::string coreObject(const std::string& text, const TargetInfo& target, int optLevel, std::string& error) {

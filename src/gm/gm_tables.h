@@ -48,6 +48,18 @@ inline constexpr double kLogLo[16] = {
     0x1.47c5e768fa309p-46, -0x1.980267c7e09e4p-45, 0x0.0p+0, 0x1.965c36e09f5fep-44,
     0x1.a89401fa71733p-46, -0x1.27023eb68981cp-46, -0x1.d4bc4595412b6p-45, 0x1.1ef78ce2d07f2p-44,
 };
+// Without a table: e^r = 1 + r + r^2 P(r) for |r| <= ln 2 / 2, and ln((1 + s) / (1 - s)) = 2 s + s z R(z) with z = s^2 for
+// |s| <= 3 - 2 sqrt 2. Interpolated at the zeros of the Chebyshev polynomials: 1.5e-17 and 1e-18 off.
+inline constexpr double kLn2 = 0x1.62e42fefa39efp-1, kLn2Rest = 0x1.abc9e3b39803fp-56, kInvLn2 = 0x1.71547652b82fep+0;
+inline constexpr uint64_t kRootHalf = 0x3fe6a09e667f3bcd;
+inline constexpr double kExpStraight[10] = {
+    0x1.0000000000001p-1,  0x1.5555555555556p-3,  0x1.5555555553d4fp-5,  0x1.11111111109adp-7,  0x1.6c16c17893833p-10,
+    0x1.a01a01a7c8d47p-13, 0x1.a019b8ef67c6cp-16, 0x1.71de0d9c145d0p-19, 0x1.2891a8c1d838dp-22, 0x1.af38d53857513p-26,
+};
+inline constexpr double kLogStraight[7] = {
+    0x1.5555555555558p-1, 0x1.9999999995273p-2, 0x1.2492492dfd86cp-2, 0x1.c71c62d5e53e0p-3,
+    0x1.7462b91b8df65p-3, 0x1.39fdcceb4bb45p-3, 0x1.2b5f68a50d903p-3,
+};
 inline constexpr double kLn2Hi = 0x1.62e42fefa3800p-1;
 inline constexpr double kLn2Lo = 0x1.ef35793c76800p-45;
 inline constexpr double kLogP[7] = {   // ln(1 + r) = r - r^2 / 2 + r^3 P(r)

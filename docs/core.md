@@ -49,16 +49,59 @@ limits nothing, and is named (`VA0909`); solutions are the same. `linearize` tak
 
 A cold start: the branches with a value to begin at, and the junctions at their critical voltage, from ground or the lowest port at 0 V.
 
+## Kernels by shape
+
+    vamsc --emit=core --shape=bsim4va_bench.shape -o bsim4va_bench.ll bsim4va.va
+
+A model asks at every call what its card answered long ago. A *shape* is a few cards that answer alike; for it `--shape` makes a **kernel**: the model as one straight line, without a branch, a table
+or a loop, on 1, 2, 4 or 8 elements at a time. BSIM4 with its charges and all partials is 1,507 operations, PSP103 3,560, BSIM-CMG on ASAP7's cards 2,181.
+
+    model bsim4va          the model, as --name gave it
+    kernel bsim4va_bench   the kernel's name in the symbols
+    reference s            the terminal without a row and a column: minus the others' sum
+    units                  numbers of the card that are 0, 1 or -1 on all cards are folded; `flags`: decisions alone,
+                           among them that an exponent is a small whole or half number
+    card                   then its lines, a card or more
+    temperature 300.15     kelvin
+    gmin 1e-12             what $simparam answers, by its name
+    p toxe 1.8e-9          a parameter
+
+The cards are finished by the model's own set-up code. A shape made of one card serves almost nobody: take two that differ in all that varies in a circuit.
+
+The kernel's text has `layout`, `dc_pattern`, `linearize`, `linearize_static`, `accept`, `limit`, `seed` and `noise` under its own name, over the unknowns that the shape leaves, and
+
+| | |
+|---|---|
+| `example` | writes a card of the shape, finished: the model's words |
+| `admit` | from a finished card the kernel's table, and whether the kernel is this card's |
+
+* **`admit` takes every decision and every folded number anew.** One differs: false. So a kernel refuses cards that it could serve, and serves none that it was not made for.
+* **The table** stands one word behind the model's card (`card[words + 1 ..]`). With `mixed` it has four numbers an entry, a card a lane.
+* **It links with its model**: the noise, the cold start and the pattern at DC are the model's own at the merged unknowns' potentials. The symbol `vera_v14_<model>__made_<hash>` stands for the source
+  and the compiler; a kernel asks for the one it was made with, so another model's text fails at the link.
+* **The numbers are the model's by a tolerance**, not to the bit: 0 times anything is 0, divisors share a reciprocal, products go into sums (`fma`), the exponential and the logarithm are ones
+  without a table, within 1.1 ulp. The bits are the same at every width and in every lane. A voltage that is no number makes every current one that is none.
+* **Refused by name**: a loop or an index that depends on the bias, a voltage source, an inductance, a branch that the bias switches between a potential and a flow, a flow that is read before all
+  of it is contributed, `$fatal` where the shape reaches it.
+
+How (`src/backend/straight/`): the module's control flow is run on the cards with expressions for values (`walk.cpp`), decisions of the card taken and written down, those of the bias as choices, loops
+unrolled. The expressions are a graph where equal ones are one (`graph.cpp`). Unknowns that the cards short become one, and potentials are taken against the reference (`kernel.cpp`). The partials come
+by eliminating the vertices with the fewest products first (`partials.cpp`); each partial carries the choices it has passed, so that what an arm not taken computes, infinity or no number, meets no
+zero. For that every value knows under which choices the source computes it. The clamps of `$limit` are choices too (`limit.cpp`). `emit.cpp` writes the nodes in the order in which a machine with an endless window would begin them, which is a fifth of the time. No name of a
+module, a parameter or a node stands in any of it.
+
 ## How it is made
 
 `src/backend/core.cpp`. The kernels are those a GPU's thread has (`emitGpuLaneKernels`: no run-time library), made by LLVM's builder and printed. The entries are written by hand as IR over
-tables (`core_entries.h`, `core_limit_entries.h`), once for every model; which nodes a limit moves is decided in `core_limit.cpp`. `portable` takes out of the print what names a machine or what LLVM 22 does not read (`f0x...`, `+inf`). The whole is
+tables (`core_entries.h`, `core_limit_entries.h`), once for every model; which nodes a limit moves is decided in `core_limit.cpp`. `portableIr` (`core_text.cpp`) takes out of the print what names a machine or what LLVM 22 does not read (`f0x...`, `+inf`). The whole is
 parsed again, verified, and searched for calls without a body.
 
 ## Held to
 
 * `vamsc-test --exe-vs-run`: every testbench of `tests/` whose module this output takes, driven through it (`./model --device=core:...`), has the numbers of `--run`.
-* `unittests/test_core.cpp`: limits beside SPICE's rules written out, charges along accepted points, a batch in parts.
+* `unittests/test_core.cpp`: limits beside SPICE's rules written out, charges along accepted points, a batch in parts; a kernel beside its model; the same kernel from a device with other names.
+* `tools/core_kernel.py LIBRARY.so MODEL KERNEL KERNEL.shape`: a kernel beside `linearize` of its model on 5,000 points, half of them with ties, and on random cards near the shape's that `admit` takes:
+  within 1e-12 of the largest number of its plane, or within ten times what the model moves by with the last place of its inputs; each width, `mixed` and parts of a chunk by bits.
 * `tools/core_compare.py MODEL.va OURS.so THEIRS.so`: a device beside another compiler's on random cards, points and iterates, along accepted points. Against VerA 0.23.0, 200 cards of 20 points:
   `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits. On 40 cards near the defaults of 8 points, the 50 of the simulator's models that
   come out and take their default card: currents within 2e-13 (most of them 1e-15), L-UTSOI's within 4e-10, charges and partials the same but for the rounding of what cancels; limited points and

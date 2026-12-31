@@ -82,6 +82,10 @@ typedef uint8_t vams_core_set(double* card, const char* name, size_t length,
 typedef uint8_t vams_core_finish(double* card);
 typedef uint8_t vams_core_value(const double* card, const char* name, size_t length, double* into);
 typedef uint64_t vams_core_collapse(const double* card, uint8_t* roots);
+/* A kernel's (--shape), beside its layout, its evaluations and dc_pattern. `example`: a finished card it was made for, the
+ * model's words. `admit`: whether it is the card's kernel, and its table; an evaluation finds the table one word behind the card. */
+typedef uint8_t vams_core_example(double* card);
+typedef bool vams_core_admit(const double* card, double* table);
 typedef void vams_core_dc_pattern(const double* card, uint64_t* rows);
 typedef uint32_t vams_core_evaluate(
     const vams_core_chunk* chunk); /* linearize, linearize_static, seed, limit, accept, noise */

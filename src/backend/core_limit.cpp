@@ -20,10 +20,9 @@
 namespace vams::be {
 namespace {
 
-enum Algorithm : uint32_t { kPnjlim, kFetlim, kLimvds, kSteplim, kPnjlimds, kFetlimds };
 struct Known {
   std::string_view name;
-  Algorithm is;
+  LimitAlgorithm is;
   uint32_t arguments;
 };
 constexpr Known kKnown[] = {{"pnjlim", kPnjlim, 2},    {"fetlim", kFetlim, 1},   {"limvds", kLimvds, 0},
@@ -31,7 +30,7 @@ constexpr Known kKnown[] = {{"pnjlim", kPnjlim, 2},    {"fetlim", kFetlim, 1},  
                             {"fetlimds", kFetlimds, 1}};
 
 struct Site {
-  Algorithm is;
+  LimitAlgorithm is;
   uint32_t number;              // of the call, in the order of the module: where its arguments stand
   uint32_t first, second;       // V(first, second), unknowns
   uint32_t sign = 0, seed = 0;  // which argument, from 1; 0: none
@@ -134,6 +133,14 @@ class Plan {
         "  call void @core.clamp(ptr %x, ptr %old, ptr %args, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i64 {}, double "
         "{})\n",
         uint32_t(s.is), s.first, s.second, s.number, s.sign, moved, direction);
+    out.plan.push_back({.kind = LimitStep::Clamp,
+                        .first = s.first,
+                        .second = s.second,
+                        .sign = s.sign,
+                        .algorithm = s.is,
+                        .site = s.number,
+                        .moved = moved,
+                        .direction = direction[0] == '-' ? -1.0 : 1.0});
     out.pnjlim |= s.is == kPnjlim;
     if (!again) ties.edges.emplace_back(s.first, s.second);
   }
@@ -165,6 +172,17 @@ class Plan {
                        p.source->second, p.drain->second, p.source->number, p.drain->number, p.channel->number,
                        p.source->sign, p.channel->sign);
   }
+  static LimitStep stepOf(LimitStep::Kind kind, const Pair& p) {
+    return {.kind = kind,
+            .first = p.source->first,
+            .sign = p.source->sign,
+            .source = p.source->second,
+            .drain = p.drain->second,
+            .sourceSite = p.source->number,
+            .drainSite = p.drain->number,
+            .channelSite = p.channel->number,
+            .channelSign = p.channel->sign};
+  }
   void ladder(Site& s) {
     const auto p = pairOf(s);
     s.used = true;
@@ -174,6 +192,7 @@ class Plan {
     if ((held >> source & 1) || (held >> drain & 1))
       return drop(s, "the ends of its channel are no nodes of the device's own");
     out.steps += "  call void @core.ladder(ptr %x, ptr %old, ptr %args, " + nodes(*p) + ")\n";
+    out.plan.push_back(stepOf(LimitStep::Ladder, *p));
     ties.edges.emplace_back(p->source->first, source);
     ties.edges.emplace_back(source, drain);
   }
@@ -183,6 +202,7 @@ class Plan {
     if (!p) return drop(s, "`pnjlimds` limits both legs of a bulk, with `limvds` on the channel between them");
     p->source->used = p->drain->used = true;
     out.steps += "  call void @core.rung(ptr %x, ptr %cur, ptr %old, ptr %args, " + nodes(*p) + ")\n";
+    out.plan.push_back(stepOf(LimitStep::Rung, *p));
     out.pnjlim = true;
   }
 

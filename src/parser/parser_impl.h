@@ -93,7 +93,7 @@ class Parser {
   std::pair<uint32_t, uint32_t> commit(size_t m) {  // moves scratch_[m..] into ast.extra
     uint32_t b = static_cast<uint32_t>(ast_.extra.size());
     ast_.extra.insert(ast_.extra.end(), scratch_.begin() + static_cast<std::ptrdiff_t>(m), scratch_.end());
-    scratch_.resize(m);
+    scratch_.erase(scratch_.begin() + static_cast<std::ptrdiff_t>(m), scratch_.end());
     return {b, static_cast<uint32_t>(ast_.extra.size())};
   }
   uint32_t addList(NodeKind k, uint32_t mainTok, size_t m) {
@@ -258,9 +258,13 @@ class Parser {
   uint32_t parseExpr();
   uint32_t parseBinary(uint8_t minPrec);
   uint32_t parseBinaryFrom(uint32_t lhs, uint8_t minPrec);
-  uint32_t parseUnary();
+  uint32_t parseTernary(uint32_t cond);  // at `?`
+  uint32_t parseUnary() { return kPrefixOps[idx(peek())] ? parsePrefixed() : parsePrimary(); }
+  uint32_t parsePrefixed();  // a unary operator and its operand
   uint32_t parsePrimary();
-  uint32_t parsePostfix(uint32_t base);  // selects, members and calls after a name
+  [[gnu::cold]] uint32_t noExpression();  // the report, and an Error node
+  uint32_t parsePostfix(uint32_t base);   // selects, members and calls after a name, if there are any
+  uint32_t parseSelects(uint32_t base);
   uint32_t parseNumber();
   uint32_t baseWithoutDigits(uint32_t tok);
   void badSize(uint32_t tok);
@@ -297,7 +301,7 @@ class Parser {
 // Synchronisation sets, built at compile time.
 namespace parser_sets {
 using TK = TokenKind;
-// What can continue a name: anything else ends it (Parser::parsePostfix).
+// What can continue a name: anything else ends it (Parser::parseSelects).
 inline constexpr TokenSet kPostfixStart{TK::Dot, TK::LBracket, TK::LParen, TK::AttrOpen};
 inline constexpr TokenSet kItemStart{TK::KwModule,    TK::KwMacromodule, TK::KwNature,   TK::KwDiscipline,
                                      TK::KwPrimitive, TK::KwConfig,      TK::KwParamset, TK::KwConnectmodule};
@@ -331,5 +335,10 @@ inline constexpr TokenSet kGateKw{
     TK::KwRnmos,   TK::KwRpmos,    TK::KwCmos,     TK::KwRcmos,  TK::KwTran,    TK::KwRtran, TK::KwTranif0,
     TK::KwTranif1, TK::KwRtranif0, TK::KwRtranif1, TK::KwPullup, TK::KwPulldown};
 }  // namespace parser_sets
+
+// Most names stand alone.
+inline uint32_t Parser::parsePostfix(uint32_t base) {
+  return parser_sets::kPostfixStart.has(peek()) ? parseSelects(base) : base;
+}
 
 }  // namespace vams

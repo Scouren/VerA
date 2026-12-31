@@ -4,6 +4,8 @@
 
 #include <algorithm>
 
+#include "vams/sim/device.h"  // kPublishedSimParams
+
 namespace vams::sema {
 
 // The parameter that holds a geometry system parameter of this module (`$xposition`,
@@ -35,6 +37,35 @@ uint32_t Analyzer::declareGeometryParam(std::string_view name, NodeId where) {
   m_.params.push_back(p);
   paramValues_.push_back(p.value);
   return index;
+}
+
+// `$simparam("tnom")` with the name of a number that the simulator publishes; else null.
+const PublishedSimParam* Analyzer::simulatorNumber(NodeId call) const {
+  if (ast_.kind(call) != NodeKind::Call || text(ast_.mainToken(call)) != "$simparam") return nullptr;
+  const std::span<const uint32_t> args = ast_.list(call);
+  if (args.empty() || ast_.kind(unwrap(NodeId(args[0]))) != NodeKind::StringLit) return nullptr;
+  const std::string_view quoted = text(ast_.mainToken(unwrap(NodeId(args[0]))));
+  for (const PublishedSimParam& p : kPublishedSimParams)
+    if (p.kind == PublishedSimParam::Number && quoted.size() > 2 && quoted.substr(1, quoted.size() - 2) == p.name)
+      return &p;
+  return nullptr;
+}
+
+// `parameter real tnom = $simparam("tnom")` (LRM 9.15): the value is the simulator's, known when a card is set up. It is
+// a parameter of the module, `$simparam.tnom`, that the simulator gives and this default reads like any other before it.
+void Analyzer::declareSimParams(NodeId init) {
+  if (const PublishedSimParam* s = simulatorNumber(init)) {
+    const std::string name = std::string(kSimParamPrefix) + std::string(s->name);
+    if (geometryParam(name) != kNone32) return;
+    HParam& p = m_.params.emplace_back();
+    p.name = c_.strings.intern(name);
+    p.node = p.rangeNode = init;
+    p.init = realImm(s->value, init);
+    p.value = ConstValue::real(s->value);
+    paramValues_.push_back(p.value);
+    return;
+  }
+  ast_.forEachChild(init, [&](NodeId child) { declareSimParams(child); });
 }
 
 // aliasparam name = target;  (LRM 3.4.7)
@@ -183,6 +214,7 @@ void Analyzer::declareParam(NodeId n, const ParamForm& form) {
   paramInit_ = ofModule;
   const ParamDeclView v{ast_, n};
   const uint32_t nameTok = v.nameToken();
+  if (v.init().valid()) declareSimParams(v.init());
   const uint32_t index = static_cast<uint32_t>(m_.params.size());
   HParam& p = m_.params.emplace_back();  // in place: nothing below adds a parameter
   p.name = sym(nameTok);

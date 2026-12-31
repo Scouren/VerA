@@ -244,6 +244,28 @@ TEST(outputs_do_not_depend_on_the_cache_or_the_threads) {
   same(dig, {"--emit=shared"});
 }
 
+TEST(a_large_table_is_part_of_a_units_key) {  // hashed beside the bitcode: a design's image holds its texts
+  Dir d;
+  const std::string src = d / "d.v", dir = "--cache-dir=" + (d / "c");
+  auto design = [](const char* text) {
+    std::string s = "module top;\n  reg clk = 0;\n  integer k;\n";
+    for (int i = 0; i < 24; ++i)
+      s += std::format("  reg [31:0] r{0} = {0};\n  always @(posedge clk) r{0} <= (r{0} * {1}) ^ (r{0} >> {2});\n", i,
+                       2 * i + 3, i % 7 + 1);
+    return s + "  initial begin for (k = 0; k < 9; k = k + 1) begin #5 clk = 1; #5 clk = 0; end $display(\"" + text +
+           " %h\", r7); end\nendmodule\n";
+  };
+  Counts first, second;
+  write(src, design("one text"));
+  const std::string one = build(src, d / "out", {"--emit=exe", dir}, &first);
+  write(src, design("another!"));
+  const std::string other = build(src, d / "out", {"--emit=exe", dir}, &second);
+  CHECK_EQ(first.unitMisses, 1);
+  CHECK_EQ(second.unitHits, 0);
+  CHECK(one != other);
+  CHECK(other == build(src, d / "out", {"--emit=exe", "--no-cache"}));
+}
+
 TEST(cache_verify_finds_a_wrong_entry) {
   Dir d;
   std::string src = d / "one.va", dir = "--cache-dir=" + (d / "c");
@@ -274,14 +296,14 @@ TEST(an_edit_compiles_what_it_changed) {
   std::string dir = "--cache-dir=" + (d / "c");
   write(src, library(kModels));
   Counts cold;
-  build(src, d / "out.a", {"--emit=lib", dir}, &cold);
+  build(src, d / "out.a", {"--emit=lib", dir, "-j8"}, &cold);
   CHECK(cold.moduleMisses >= 8);
   // Each edit against the cache as the first build left it and the edits before it.
   auto misses = [&](const std::string& text) {
     write(src, text);
     Counts c;
     std::string cached = build(src, d / "out.a", {"--emit=lib", dir}, &c);
-    CHECK(cached == build(src, d / "plain.a", {"--emit=lib", "--no-cache"}));
+    CHECK(cached == build(src, d / "plain.a", {"--emit=lib", "--no-cache", "-j8"}));
     return c.moduleMisses;
   };
   CHECK_EQ(misses("// a comment\n" + library(kModels)), 0);

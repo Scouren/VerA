@@ -48,8 +48,8 @@ uint64_t Kernel::delayTicks(double amount, uint32_t scope) const {
   if (!(amount > 0.0)) return 0;
   if (amount == kOneTick) return 1;
   const Scope& s = scopes[scope];
-  double inPrec = std::round(amount * std::pow(10.0, s.timeUnit - s.timePrec));  // in units of the module's precision
-  double ticks = inPrec * std::pow(10.0, s.timePrec - precision);
+  double inPrec = std::round(amount * tenTo(s.timeUnit - s.timePrec));  // in units of the module's precision
+  double ticks = inPrec * tenTo(s.timePrec - precision);
   if (ticks >= 18446744073709551615.0) return UINT64_MAX / 2;
   return static_cast<uint64_t>(std::llround(ticks));
 }
@@ -94,13 +94,13 @@ uint32_t Kernel::WideValues::put(const LogicVec& v) {
 void Kernel::scheduleWrite(uint64_t time, uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v,
                            sim::Region region) {
   // (Bits that lie that far outside the variable are dropped there or here.)
-  Event ev{.kind = Event::Nba, .a = obj, .b = elem};
+  Event& ev = eventsAt(time, region).push();
+  ev = {.kind = Event::Nba, .a = obj, .b = elem};
   ev.lo = static_cast<int32_t>(std::clamp<int64_t>(lo, INT32_MIN, INT32_MAX));
   if (v.isInline())
-    ev.width = static_cast<uint8_t>(v.width()), ev.x = v.a()[0], ev.y = v.b()[0];
+    ev.width = static_cast<uint8_t>(v.width()), ev.x = v.inlineA(), ev.y = v.inlineB();
   else
     ev.x = wideValues.put(v);
-  schedule(time, ev, region);
 }
 
 LogicVec Kernel::writtenValue(const Event& ev) const {
@@ -108,8 +108,8 @@ LogicVec Kernel::writtenValue(const Event& ev) const {
 }
 
 void Kernel::nbaWrite(const Event& ev) {
-  if (ev.width) return writeBits(ev.a, ev.b, ev.lo, LogicVec(ev.width, ev.x, ev.y), true);
-  writeBits(ev.a, ev.b, ev.lo, wideValues.values[ev.x], true);
+  if (ev.width) return writeNarrow(ev.a, ev.b, ev.lo, ev.width, {ev.x, ev.y});
+  writeBits(ev.a, ev.b, ev.lo, wideValues.values[ev.x]);
   wideValues.free.push_back(static_cast<uint32_t>(ev.x));
 }
 
@@ -199,11 +199,12 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
   const EventControl& ec = eventControls[ecId];
   std::vector<std::shared_ptr<Frame>>* saved = curFrames;
   curFrames = &th.frames;
+  WaitPlace* const places = netlist.waitPlaces.list.data() + netlist.waitPlaces.start[ecId];
   for (size_t i = 0; i < ec.items.size(); ++i) {
     const uint32_t expr = ec.items[i].expr;
     Waiter& w = addWaiter(tid, expr, ec.items[i].edge);
     const uint32_t wid = th.waiters.back();
-    const WaitPlace place = w.edge == 4 || hot.lazy ? WaitPlace{{}, 0} : waitPlace(ecId, i);
+    const WaitPlace place = w.edge == 4 || hot.lazy ? WaitPlace{{}, 0} : placeOf(expr, places[i]);
     if (w.edge == 4) {
       // (whatever changes)
     } else if (place.width) {
@@ -214,7 +215,8 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
       w.isReal = true;
       w.lastReal = evalReal(expr);
     } else {
-      if (!compiledVec(expr, w.last)) w.last = evalVec(expr);
+      Planes v;
+      w.last = compiledValue(expr, v) ? LogicVec(exprs[expr].width, v.a, v.b) : evalVec(expr);
       w.lastIndex = eventIndex(expr);
       if (!w.lastIndex.width() && program && expr < program->numExprs) w.fn = program->exprs[expr];
     }
@@ -320,27 +322,28 @@ void Kernel::notify(uint32_t obj, const Change& change, bool sweepToo) {
   cycle.fresh = 0;
   if (cycle.active && cycle.captured[obj]) [[unlikely]]
     capturedWrite(obj, change.elem);
-  const Plan::Sense *sense = nullptr, *senseEnd = nullptr;
-  bool edges[3] = {true, false, false};  // any change, rising, falling
-  if (plan.on) {
-    if (sweepToo) markReaders(obj, change);
-    sense = plan.senses.begin(obj), senseEnd = plan.senses.end(obj);
-    if (cycle.still) senseEnd = sense;
-    if (sense != senseEnd && objects[obj].kind != ObjKind::Real) {
-      Bit from = static_cast<Bit>(planRun.last[obj]), to = objVal(obj, 0).bit(0);
-      planRun.last[obj] = static_cast<uint8_t>(to);
-      if (from != to && !((from == Bit::X || from == Bit::Z) && (to == Bit::X || to == Bit::Z))) {  // Table 9-2
-        edges[1] = from == Bit::Zero || to == Bit::One;
-        edges[2] = from == Bit::One || to == Bit::Zero;
-      }
-    }
-  }
   const FanOut& fan = netlist.fans[obj];
+  if (sweepToo && fan.marks) markReaders(obj, change);
+  const uint8_t edges = fan.sensed && !cycle.still ? edgesNow(obj) : 0;
   if (fan.count) wakeReaders(obj, change);
-  if (sense == senseEnd && !fan.waited) return;
+  if (edges || fan.waited) tellWaiters(obj, edges);
+}
+
+// Which of Plan::Sense::edge a change of `obj` is, a bit each. (It is one: bit 0 is set.)
+uint8_t Kernel::edgesNow(uint32_t obj) {
+  if (objects[obj].kind == ObjKind::Real) return 1;
+  const Bit from = static_cast<Bit>(planRun.last[obj]), to = objVal(obj, 0).bit(0);
+  planRun.last[obj] = static_cast<uint8_t>(to);
+  return static_cast<uint8_t>(1 | isEdge(1, from, to) << 1 | isEdge(2, from, to) << 2);
+}
+
+// ... the processes of the schedule that wait for one of `edges` (0: none does), and the waiters.
+void Kernel::tellWaiters(uint32_t obj, uint8_t edges) {
+  const FanOut& fan = netlist.fans[obj];
+  const Plan::Sense *const sense = plan.senses.begin(obj), *const senseEnd = edges ? plan.senses.end(obj) : sense;
   auto fireBefore = [&](uint32_t serial) {  // the targets that began to wait before `serial`
     for (const Plan::Sense* s = sense; s != senseEnd; ++s)
-      if (edges[s->edge] && planRun.serial[s->target] < serial) fire(s->target);
+      if ((edges >> s->edge & 1) && planRun.serial[s->target] < serial) fire(s->target);
   };
   uint32_t fired = 0;
   auto waits = [&](const Watch& w) {
@@ -435,7 +438,7 @@ void Kernel::disableScope(uint32_t scope, uint32_t byThread) {
 }
 
 // ---- executing statements ------------------------------------------------------------------------------
-void Kernel::scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time) {
+void Kernel::scheduleNba(std::span<const Thread::NbaPart> parts, const LogicVec& value, double real, uint64_t time) {
   // The rightmost target takes the least significant bits.
   int64_t pos = 0;
   for (size_t i = parts.size(); i-- > 0;) {
@@ -452,16 +455,18 @@ void Kernel::scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicV
 
 // lval <= [timing] expr, evaluated now (9.2.2); the thread goes on.
 void Kernel::assignLater(const Thread& th, const Instr& in) {
-  const Value v = value(in.b);
-  std::vector<ResolvedLval> resolved;
-  resolveLval(in.a, resolved);
-  std::vector<Thread::NbaPart> parts;
-  for (const ResolvedLval& r : resolved)
-    parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
-  LogicVec bits = v.isReal ? lv::fromReal(v.r, lvals[in.a].width) : v.v;
+  Value v = value(in.b);
+  std::vector<ResolvedLval> several;
+  ResolvedLval one{};
+  std::span<const ResolvedLval> parts(&one, 1);
+  if (lvals[in.a].op == LOp::Concat)
+    resolveLval(in.a, several), parts = several;
+  else
+    one = resolveLeaf(in.a);
   const double real = v.isReal                                               ? v.r
                       : std::ranges::any_of(parts, &Thread::NbaPart::isReal) ? lv::toReal(v.v, exprs[in.b].isSigned())
                                                                              : 0.0;
+  LogicVec bits = v.isReal ? lv::fromReal(v.r, lvals[in.a].width) : std::move(v.v);
   if (in.c == kNone32) return scheduleNba(parts, bits, real, now);
   const uint32_t kind = extra[in.c + 1], timing = extra[in.c + 2], count = extra[in.c + 3];
   if (kind == 1) return scheduleNba(parts, bits, real, now + delayOf(timing, in.scope));
@@ -473,7 +478,7 @@ void Kernel::assignLater(const Thread& th, const Instr& in) {
   Thread& h = threads[helper];
   h.detached = true;
   h.frames = th.frames;
-  h.nbaParts = std::move(parts);
+  h.nbaParts.assign(parts.begin(), parts.end());
   h.nbaValue = std::move(bits);
   h.nbaReal = real;
   h.nbaEvent = timing;
@@ -645,7 +650,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
           writeReal(extra[in.b + 1 + 2 * i], 0, args[i].isReal ? args[i].r : lv::toReal(args[i].v, true));
         else
           writeBits(extra[in.b + 1 + 2 * i], 0, 0,
-                    args[i].isReal ? lv::fromReal(args[i].r, p.width) : lv::resize(args[i].v, p.width, false), true);
+                    args[i].isReal ? lv::fromReal(args[i].r, p.width) : lv::resize(args[i].v, p.width, false));
       }
       th.calls.push_back(ce);
       th.scopes.push_back(se);
@@ -800,27 +805,30 @@ int Kernel::runCode(Thread& th) {
 }
 
 // The value of an expression through the function the program has for it, if any.
-bool Kernel::compiledVec(uint32_t expr, LogicVec& v) {
+bool Kernel::compiledValue(uint32_t expr, Planes& v) {
   if (!program || expr >= program->numExprs || !program->exprs[expr]) return false;
   uint64_t w[2];
   hot.xid = expr;
   program->exprs[expr](&hot, w);
-  const uint32_t width = exprs[expr].width;
-  if (v.width() != width) v = LogicVec(width);
-  if (width) {
-    v.a()[0] = w[0];
-    v.b()[0] = w[1];
-  }
+  v = {w[0], w[1]};
   return true;
 }
-
-LogicVec Kernel::evalNarrow(uint32_t expr) {
-  LogicVec v;
-  if (compiledVec(expr, v)) return v;
+bool Kernel::fastValue(uint32_t expr, Planes& v) {
+  if (compiledValue(expr, v)) return true;
   const uint32_t ops = hot.lazy ? kNone32 : flat.of(*this, expr);
-  if (ops == kNone32) return evalVec(expr);
-  const Planes planes = evalFlat(ops);
-  return LogicVec(exprs[expr].width, planes.a, planes.b);
+  if (ops == kNone32) return false;
+  v = evalFlat(ops);
+  return true;
+}
+LogicVec Kernel::evalNarrow(uint32_t expr) {
+  Planes v;
+  return fastValue(expr, v) ? LogicVec(exprs[expr].width, v.a, v.b) : evalVec(expr);
+}
+Planes Kernel::lowPlanes(uint32_t expr) {
+  Planes v;
+  if (fastValue(expr, v)) return v;
+  const LogicVec whole = evalVec(expr);
+  return {whole.a()[0], whole.b()[0]};
 }
 Value Kernel::value(uint32_t expr) {
   return exprs[expr].isReal() ? eval(expr) : Value{evalNarrow(expr)};
@@ -1181,8 +1189,8 @@ void Kernel::evalAssign(uint32_t id) {
   ContAssign& a = assigns[id];
   curScope = a.scope;
   curFrames = nullptr;
-  LogicVec v;
-  if (!compiledVec(a.expr, v)) v = evalVec(a.expr);  // the program's function for it, if it has one
+  Planes planes;  // by the program's function for it, if it has one
+  LogicVec v = compiledValue(a.expr, planes) ? LogicVec(exprs[a.expr].width, planes.a, planes.b) : evalVec(a.expr);
   uint32_t width = lvals[a.lval].width;
   if (v.width() != width) v = lv::resize(v, width, false);
   if (pathDelayed(a)) {
@@ -1210,7 +1218,7 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
   ContAssign& a = assigns[id];
   if (plan.delays.on && plan.swept[id]) {
     movedAt_ = now;
-    return driveUnit(a, v);
+    return lvals[a.lval].width > 64 ? driveWide(a, v, kNone32, 0, true) : driveUnit(a, {v.a()[0], v.b()[0]});
   }
   int64_t pos = lvals[a.lval].width;
   std::vector<uint32_t> touched;  // the drivers first: resolving a net can re-enter through notifications
@@ -1219,7 +1227,7 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
     pos -= dr.width;
     if (dr.obj == kNone32) continue;
     const bool whole = v.width() == dr.width;
-    if (netlist.outputs[d].mode != Output::General) {  // (alone on its net among these: NetlistMaker::markTwice)
+    if (netlist.outputOf(d).mode != Output::General) {  // (alone on its net among these: NetlistMaker::markTwice)
       drive(d, whole ? v : lv::select(v, pos, dr.width));
       continue;
     }
@@ -1242,7 +1250,7 @@ void Kernel::udpInputs(Gate& g) {
     return b == Bit::Z ? Bit::X : b;
   };
   for (size_t i = 0; i < g.inputs.size(); ++i) {
-    Bit was = g.lastInputs[i], is = evalVec(g.inputs[i]).bit(0);
+    Bit was = g.lastInputs[i], is = inputOf(g, i);
     g.lastInputs[i] = is;
     if (norm(was) != norm(is))
       g.udpState = udps[g.udp].table.evalSeq(g.lastInputs, g.udpState, static_cast<int>(i), was);
@@ -1259,14 +1267,14 @@ Bit Kernel::gateValue(Gate& g) {
       udpInputs(g);
     } else {
       std::vector<Bit> cur(g.inputs.size());
-      for (size_t i = 0; i < g.inputs.size(); ++i) cur[i] = evalVec(g.inputs[i]).bit(0);
+      for (size_t i = 0; i < g.inputs.size(); ++i) cur[i] = inputOf(g, i);
       g.udpState = t.evalComb(cur);
       g.lastInputs = std::move(cur);
     }
     return g.udpState;
   }
   auto in = [&](size_t i) {
-    Bit b = evalVec(g.inputs[i]).bit(0);
+    Bit b = inputOf(g, i);
     return b == Bit::Z ? Bit::X : b;
   };
   switch (g.kind) {
@@ -1309,14 +1317,14 @@ Bit Kernel::gateValue(Gate& g) {
     case GateKind::Rnmos:
     case GateKind::Pmos:
     case GateKind::Rpmos: {
-      Bit data = evalVec(g.inputs[0]).bit(0), ctl = in(1);
+      Bit data = inputOf(g, 0), ctl = in(1);
       bool activeHigh = g.kind == GateKind::Nmos || g.kind == GateKind::Rnmos;
       if (ctl == Bit::X) return data == Bit::Z ? Bit::Z : Bit::X;
       return ((ctl == Bit::One) == activeHigh) ? data : Bit::Z;
     }
     case GateKind::Cmos:
     case GateKind::Rcmos: {
-      Bit data = evalVec(g.inputs[0]).bit(0), n = in(1), p = in(2);
+      Bit data = inputOf(g, 0), n = in(1), p = in(2);
       if (n == Bit::One || p == Bit::Zero) return data;
       if (n == Bit::Zero && p == Bit::One) return Bit::Z;
       return data == Bit::Z ? Bit::Z : Bit::X;
@@ -1420,7 +1428,7 @@ void Kernel::evalGate(uint32_t id) {
     // 7.10.2 (Table 7-?): an unknown control with a known data value drives L or H, a range
     // from the gate's strength down to high impedance on one side only.
     g.outStrength = 0xFF;
-    Bit data = evalVec(g.inputs[0]).bit(0), ctl = evalVec(g.inputs[1]).bit(0);
+    Bit data = inputOf(g, 0), ctl = inputOf(g, 1);
     if (g.kind == GateKind::Notif0 || g.kind == GateKind::Notif1) data = lv::invert(data);
     if (v == Bit::X && (ctl == Bit::X || ctl == Bit::Z) && (data == Bit::Zero || data == Bit::One))
       g.outStrength = sim::packRange(data == Bit::One ? sim::SRange{0, static_cast<int8_t>(g.str1)}
@@ -1450,7 +1458,7 @@ void Kernel::driveGate(uint32_t id, Bit v) {
     Driver& dr = drivers[d];
     if (dr.obj == kNone32) continue;
     LogicVec nv = LogicVec::fromBit(v);
-    if (netlist.outputs[d].mode != Output::General) {
+    if (netlist.outputOf(d).mode != Output::General) {
       drive(d, nv);
       continue;
     }
@@ -1494,7 +1502,8 @@ void Kernel::execute(const Event& ev) {
   if (reader && planRun.sweepQueued && !(plan.delays.on && planRun.unarmed) &&
       !(plan.shorts && now == 0 && ev.kind == Event::Resume && threads[ev.a].pc == 0))
     sweepEvent();
-  if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit &&
+  const bool unit = ev.evaluates() && ev.a >= netlist.units;
+  if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && !unit &&
       (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();  // somebody may look (cycle.cpp)
   switch (ev.kind) {
@@ -1504,7 +1513,8 @@ void Kernel::execute(const Event& ev) {
       runThread(ev.a);
       return;
     }
-    case Event::Evaluate: evaluate(ev.a, ev.b); return;
+    case Event::Evaluate:
+    case Event::EvaluateSome: evaluate(ev); return;
     case Event::Drive: arrive(ev); return;
     case Event::DriveAssign:
       if (assigns[ev.a].generation == ev.x) driveAssign(ev.a, assigns[ev.a].last);
@@ -1559,7 +1569,6 @@ void Kernel::execute(const Event& ev) {
       if (vpiOn) vpiExecute(ev);
       return;
     case Event::Sweep:
-    case Event::EvalUnit:
     case Event::RunGroup:
     case Event::Cycle:
     case Event::RunMember:
@@ -1592,14 +1601,14 @@ struct SlotClient {
   Kernel& s;
   void beginSlot(uint64_t t) {
     s.now = t;
-    s.statements = 0;
+    s.statements = s.netlist.evaluated = 0;
     s.stepBudget = s.eventBudget;
     if (s.vpiOn) s.vpiBeginSlot();  // the VPI of a mixed-signal run (as run()'s)
     if (s.finished) s.sched.stop();
   }
   void execute(const Event& ev) {
-    if (ev.kind == Event::Evaluate && !s.cycle.stale)
-      s.evaluate(ev.a, ev.b);
+    if (ev.evaluates() && !s.cycle.stale)
+      s.evaluate(ev);
     else if (ev.kind == Event::Drive && !s.cycle.stale)
       s.arrive(ev);
     else
@@ -1730,7 +1739,7 @@ void Kernel::start() {
     Kernel& s;
     void beginSlot(uint64_t t) {
       s.now = t;
-      s.statements = 0;
+      s.statements = s.netlist.evaluated = 0;
       s.stepBudget = s.eventBudget;
     }
     void execute(const Event& ev) { s.execute(ev); }

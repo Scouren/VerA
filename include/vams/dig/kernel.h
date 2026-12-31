@@ -17,6 +17,8 @@
 // (library vamsdig, which may include only vams/dig, vams/elab/{design,eval,systf}.h,
 // vams/sim and vams/base headers: CMakeLists.txt checks it).
 #pragma once
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -24,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -258,6 +261,7 @@ struct Gate {
   std::vector<Bit> lastInputs;  // a UDP: the input values it last saw (edge detection)
   bool hasLast = false;
   Symbol name;
+  std::vector<WaitPlace> inputPlaces;  // of `inputs` (Kernel::placeOf), or empty
 };
 
 struct Terminal {  // one bit of a net
@@ -320,6 +324,7 @@ struct PathRt {                           // a module path (14.2): its delays by
                                   // of a vector `=>` path
   static constexpr uint64_t kNever = UINT64_MAX;
   std::vector<LogicVec> srcLast;
+  std::vector<WaitPlace> srcPlaces;  // of srcExprs (Kernel::placeOf), or empty
 };
 struct TimingCond {  // a `&&&` condition (15.6): the conditioning signal decides about x
   uint32_t full = kNone32, sig = kNone32;
@@ -335,6 +340,7 @@ struct TimingCheckRt {  // a system timing check (clause 15) and what the simula
   TimingCond stampCond, checkCond;  // $setuphold / $recrem condition arguments
   uint32_t notifier = kNone32;      // lval
   LogicVec lastRef, lastData;
+  WaitPlace refPlace, dataPlace;  // Kernel::placeOf
   bool seenRef = false, seenData = false;
   uint64_t timerAt = sim::TimingCheck::kNever, timerGen = 0;
   // Negative timing checks (15.5): the limits as written (ticks, signed), the signals
@@ -1063,7 +1069,8 @@ struct Kernel : elab::ExprEval {
   void requestSweep();
   void queueSweep();
   void markReaders(uint32_t obj, const Change& c);
-  bool isArmed(uint32_t unit) const;
+  void markSwept(uint32_t obj, const Change& c, uint64_t mask);
+  bool isArmed(uint32_t unit) const { return planRun.armed[unit >> 6] >> (unit & 63) & 1; }
   bool sweepReads(uint32_t obj);
   void fire(uint32_t target);
   void runBody(uint32_t code, bool interpret = false, uint32_t pc = 1);
@@ -1136,10 +1143,23 @@ struct Kernel : elab::ExprEval {
   FlatCode flat;
   void makeNetlist();
   void dissolveNetlist();
+  uint32_t nodeOf(uint32_t element) const;
   void takePending(uint32_t element);
-  bool addSwept(uint32_t assign);
+  bool giveForm(uint32_t element);
   bool arrived(const ContAssign& a);
-  const WaitPlace& waitPlace(uint32_t eventControl, size_t item);
+  void findPlace(uint32_t expr, WaitPlace& p);
+  // Where an expression lies that is asked for again and again, and has `p` to remember it.
+  const WaitPlace& placeOf(uint32_t expr, WaitPlace& p) {
+    if (p.width == WaitPlace::kNotAsked) [[unlikely]]
+      findPlace(expr, p);
+    return p;
+  }
+  // ... its value.
+  LogicVec evalPlaced(uint32_t expr, WaitPlace& p) {
+    if (!placeOf(expr, p).width || hot.lazy) return evalVec(expr);
+    const Planes v = valueAt(p.bits, p.width);
+    return LogicVec(p.width, v.a, v.b);
+  }
   Planes evalFlat(uint32_t first);                          // flat_expr.cpp
   Planes valueAt(const Operand& o, uint32_t width) const {  // bits of a cell
     const LogicVec& cell = vals[o.cell];
@@ -1148,9 +1168,15 @@ struct Kernel : elab::ExprEval {
     const uint64_t* const a = cell.a() + o.word;
     return {a[0] >> o.shift & mask, a[cell.words()] >> o.shift & mask};
   }
+  Planes bitAt(const Operand& o) const {
+    const LogicVec& cell = vals[o.cell];
+    if (!o.wide) return {cell.inlineA() >> o.shift & 1, cell.inlineB() >> o.shift & 1};
+    const uint64_t* const a = cell.a() + o.word;
+    return {a[0] >> o.shift & 1, a[cell.words()] >> o.shift & 1};
+  }
   void wakeElements(uint32_t first, uint32_t count, bool stale);
   void wakeReaders(uint32_t obj, const Change& c);
-  void evaluate(uint32_t first, uint32_t count);
+  void evaluate(const Event& ev);
   void evalSwept(uint32_t element);
   void arrive(const Event& ev);
   void drive(uint32_t driver, const LogicVec& v);
@@ -1159,19 +1185,20 @@ struct Kernel : elab::ExprEval {
   void freeNet(uint32_t obj);
   double& objReal(uint32_t obj, uint32_t elem);
   void assign(uint32_t lval, const Value& v);
-  void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool procedural);
+  // Does a write of a variable or net have an effect? One held by assign or force ignores procedural writes (9.3).
+  bool takesWrite(uint32_t obj, uint32_t elem) {
+    return !(overrideWriting || !objOverrides.empty() || !accessVarWatch.empty()) || takesWriteNow(obj, elem);
+  }
+  bool takesWriteNow(uint32_t obj, uint32_t elem);
+  void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v);
+  void writeNarrow(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, Planes v);
   void writeReal(uint32_t obj, uint32_t elem, double r);
   void changed(uint32_t obj, const Change& change = {});
   void changedIn(uint32_t obj, const Change& change = {});  // changed(), for a variable that may be automatic
   Frame* notifyFrame = nullptr;  // while an automatic variable's change is notified: its activation
   uint32_t notifyRoutine = 0;
   Value callFunction(uint32_t routine, uint32_t argList, uint32_t node);
-  struct ResolvedLval {
-    uint32_t obj, elem;
-    int64_t lo;
-    uint32_t width;
-    bool valid, isReal;
-  };
+  using ResolvedLval = Thread::NbaPart;
   void resolveLval(uint32_t lval, std::vector<ResolvedLval>& out);
   ResolvedLval resolveLeaf(uint32_t lval);
   Value evalSysCall(const Expr& e);
@@ -1183,19 +1210,15 @@ struct Kernel : elab::ExprEval {
   void runUntil(
       uint64_t horizon);  // after start(): every time slot at times <= horizon, without the VPI (a host steps the run)
   void schedule(uint64_t time, const Event& ev, sim::Region region = sim::Region::Active) {
-    if (quiet_) [[unlikely]]
-      endQuiet();
-    if (!direct_.empty()) [[unlikely]]
-      flushDirect();
-    sched.schedule(time, ev, region);
+    eventsAt(time, region).push() = ev;
   }
-  // The active events of a time, to look at the last one before another goes there.
-  EventQueue<Event>::List& eventsAt(uint64_t time) {
+  // The events of a region of a time, to look at the last one before another goes there.
+  EventQueue<Event>::List& eventsAt(uint64_t time, sim::Region region = sim::Region::Active) {
     if (quiet_) [[unlikely]]
       endQuiet();
     if (!direct_.empty()) [[unlikely]]
       flushDirect();
-    return sched.list(time);
+    return sched.list(time, region);
   }
   // The values of events that are wider than 64 bits; a place is used again with its memory.
   struct WideValues {
@@ -1217,13 +1240,19 @@ struct Kernel : elab::ExprEval {
   void assignLater(const Thread& th, const Instr& in);
   void registerCondWait(uint32_t tid, uint32_t cond);
   void notify(uint32_t obj, const Change& change, bool sweepToo = true);
+  uint8_t edgesNow(uint32_t obj);
+  void tellWaiters(uint32_t obj, uint8_t edges);
   void strengthChanged(uint32_t obj);
   void checkWaiter(uint32_t wid);
-  void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);
+  void scheduleNba(std::span<const Thread::NbaPart> parts, const LogicVec& value, double real, uint64_t time);
   void execute(const Event& ev);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);
+  Bit inputOf(Gate& g, size_t i) {
+    if (g.inputPlaces.empty()) g.inputPlaces.resize(g.inputs.size());
+    return evalPlaced(g.inputs[i], g.inputPlaces[i]).bit(0);
+  }
   const uint8_t* netBitStrength(uint32_t expr,
                                 int64_t bit = 0);  // null: not a net's bit, or all its drivers are strong
   bool passStrength(uint32_t expr, const LogicVec& v, int64_t lo, Driver& dr);
@@ -1233,11 +1262,18 @@ struct Kernel : elab::ExprEval {
   static constexpr double kOneTick =
       5e-324;  // as a delay: one simulation time unit, whatever the module's (`delay_mode_unit)
   uint64_t delayTicks(double amount, uint32_t scope) const;
+  mutable std::array<double, 32>
+      tenTo_{};  // the powers of ten that delayTicks has asked for: 0 for one that it has not
+  double tenTo(int exponent) const {
+    if (exponent < 0 || exponent >= static_cast<int>(tenTo_.size())) return std::pow(10.0, exponent);
+    double& p = tenTo_[static_cast<size_t>(exponent)];
+    return p != 0.0 ? p : p = std::pow(10.0, exponent);
+  }
   uint64_t delayOf(uint32_t expr, uint32_t scope);
   uint64_t vecDelayTicks(LogicVec v, bool isSigned, uint32_t scope);  // a vector delay value in ticks (9.7.1)
   void delayThread(Thread& th, uint32_t tid, uint64_t ticks, uint32_t nextPc);
   void evalAssign(uint32_t id);
-  void driveUnit(const ContAssign& a, const LogicVec& v);
+  void driveUnit(const ContAssign& a, Planes v);
   void driveAssign(uint32_t id, const LogicVec& v);
   void udpInputs(Gate& g);
   void evalGate(uint32_t id);
@@ -1257,8 +1293,11 @@ struct Kernel : elab::ExprEval {
   void runTimeError(uint32_t node, const std::string& what);
   LogicVec eventIndex(uint32_t expr);  // the element indices of @(arr[i]) of a named event array
   void runTimeWarning(uint32_t node, const std::string& what);
-  bool compiledVec(uint32_t expr, LogicVec& out);  // through the program's function for the expression, if any
-  LogicVec evalNarrow(uint32_t expr);              // compiledVec, else flat, else evalVec
+  // (Both are inline in kernel.cpp, which alone asks for them.)
+  [[gnu::always_inline]] inline bool compiledValue(uint32_t expr, Planes& v);  // by the program's function, if any
+  [[gnu::always_inline]] inline bool fastValue(uint32_t expr, Planes& v);      // ... or by its flat operations
+  LogicVec evalNarrow(uint32_t expr);                                          // ... or by the tree
+  Planes lowPlanes(uint32_t expr);                                             // the lowest 64 bits
   Value value(uint32_t expr);
   bool condition(uint32_t expr);
   std::unordered_map<uint64_t, std::vector<uint8_t>>

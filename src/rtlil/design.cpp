@@ -35,12 +35,13 @@ const std::string& DesignGen::source(uint32_t node) {
   };
   const uint32_t last = sim.ast.lastToken(NodeId(node));
   const SourceLoc a = loc(sim.ast.firstToken(NodeId(node))), b = loc(last);
-  if (sim.sm.protectedEnvelope(a).valid()) return it->second = "protected";
+  if (sim.sm.protectedEnvelope(a).valid()) return it->second = "\"protected\"";
   const LineCol from = sim.sm.lineCol(a), to = sim.sm.lineCol(b);
   std::string s = sim.sm.path(sim.sm.fileOf(a)) + ":" + std::to_string(from.line) + "." + std::to_string(from.col);
   if (sim.sm.fileOf(a) == sim.sm.fileOf(b))
     s += "-" + std::to_string(to.line) + "." + std::to_string(to.col + sim.tokText(last).size());
-  return it->second = std::move(s);
+  quoted(it->second, s);
+  return it->second;
 }
 
 void DesignGen::index() {

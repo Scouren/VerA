@@ -103,11 +103,17 @@ struct FlowBody {
 
   // ---- the function being generated ----
   LLVMValueRef fn = nullptr, st = nullptr, uni = nullptr;
-  LLVMBasicBlockRef allocas = nullptr;    // ends when the function is done
-  std::vector<LLVMValueRef> cur, curB;    // per register: where its value of this cycle is, and its unknown bits (slow)
-  std::vector<LLVMValueRef> next, nextB;  // ... and that of the next one (the same place, or another); fast: nextB is a
-                                          // flag, made when some are unknown
-  struct Reads {                          // what the function depends on
+  LLVMBasicBlockRef allocas = nullptr;      // ends when the function is done
+  std::vector<LLVMValueRef> homes, homesB;  // per register: its address in the state and that of its unknown bits, made
+                                            // for a function that asks
+  LLVMValueRef cur(uint32_t r) { return home(homes[r], regs[r].at); }  // where its value of this cycle is
+  LLVMValueRef curB(uint32_t r) { return home(homesB[r], regs[r].plane); }
+  // ... another place for the next one's; fast: besideB is a flag, made when some bits are unknown
+  std::vector<LLVMValueRef> beside, besideB;
+  LLVMValueRef next(uint32_t r) { return beside[r] ? beside[r] : cur(r); }
+  LLVMValueRef nextB(uint32_t r) { return besideB[r] ? besideB[r] : curB(r); }  // (slow)
+  LLVMValueRef home(LLVMValueRef& address, uint32_t at);
+  struct Reads {  // what the function depends on
     std::set<uint32_t> regs, mems, inputs /* Uniforms */, wires /* units */;
   } reads;
   std::map<uint32_t, std::vector<uint32_t>> wires;  // units whose values are kept in the state, a place per driver
@@ -190,7 +196,7 @@ struct FlowBody {
     auto net = [&](uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
       if (d.cls[o] != Class::Net) return;
       if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) lo = 0, w = k.objects[o].width;
-      for (uint32_t u : d.drivers[o])
+      for (uint32_t u : d.driversOf(o, elem, lo, w))
         if (c.drives(u, o, elem, lo, w)) unitOf(u, o, elem);
     };
     auto list = [&](uint32_t at) {
@@ -215,7 +221,7 @@ struct FlowBody {
         return demand(e.a, unitOf);
       case EOp::BitSel: {
         int64_t at;
-        if (Design::constant(k, e.b, at) && c.direct(e.a, o, elem))
+        if (d.constant(e.b, at) && c.direct(e.a, o, elem))
           return net(o, elem, at == INT64_MIN ? -1 : elab::dimAt(k.extra, e.c).offset(at), 1);
         return demand(e.a, unitOf), demand(e.b, unitOf);
       }
@@ -308,7 +314,7 @@ struct FlowBody {
   // needHere: what several of these read stands before all of them, not where the first one comes to it.
   void evaluateHere();
   void evaluateAt(uint32_t pc);  // of the running text
-  std::set<Ref> assignedBy(const Instr& in) const;
+  void assignedBy(const Instr& in, std::set<Ref>& all) const;
   std::set<Ref> assigned(const Code& code) const;  // with =
   // ---- expressions ----
   // Index expression e as a distance from the end the count starts at, 64 bits: a word (`words`)
@@ -412,8 +418,7 @@ struct FlowBody {
     // What the arms do.
     uint32_t end = kNone32, lval = kNone32;
     auto constant = [&](uint32_t pc, uint64_t& v) {  // what the arm at pc assigns
-      if (pc + 1 >= code.ins.size() || code.ins[pc].op != SOp::Assign || !Design::value(k, code.ins[pc].b, v))
-        return false;
+      if (pc + 1 >= code.ins.size() || code.ins[pc].op != SOp::Assign || !d.value(code.ins[pc].b, v)) return false;
       const LVal& l = k.lvals[code.ins[pc].a];
       if (l.op != LOp::Whole || l.index != kNone32 || l.width > 64 || l.width != k.objects[k.rep(l.obj)].width)
         return false;
@@ -514,7 +519,7 @@ struct FlowBody {
     std::set<uint64_t> seen;
     for (uint32_t i = 0; i < t[0] && plain; i += 2) {
       uint64_t v;
-      if (!Design::value(k, t[1 + i], v)) {
+      if (!d.value(t[1 + i], v)) {
         // An item with x or z bits: never equal to a known selector (casez, casex: a mask).
         plain = in.flags == 0 && k.exprs[t[1 + i]].op == EOp::Const;
         continue;

@@ -105,7 +105,7 @@ void Kernel::readmem(const Instr& in, bool hex, bool fromStrings) {
       if (o.kind == ObjKind::Real)
         writeReal(mem, elem * inner, lv::toReal(it.value, false));
       else
-        writeBits(mem, elem * inner, 0, it.value, true);
+        writeBits(mem, elem * inner, 0, it.value);
     }
     ++words;
     if (addr == finish)
@@ -232,7 +232,7 @@ Value Kernel::fileFunction(const Expr& e) {
           if (off < 0) continue;
           LogicVec w;
           if (!readWord(o.width, w)) break;
-          writeBits(mem, d.size() - 1 - static_cast<uint32_t>(off), 0, w, true);
+          writeBits(mem, d.size() - 1 - static_cast<uint32_t>(off), 0, w);
         }
       } else {
         LogicVec w;

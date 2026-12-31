@@ -77,12 +77,7 @@ LLVMValueRef Emitter::fromBool(LLVMValueRef v) {
 LLVMValueRef Emitter::any(LLVMValueRef bits) {
   if (W == 1) return bits;
   if (W <= 64) return LLVMBuildICmp(B(), LLVMIntNE, bits, none(), "");
-  const char* name = "llvm.vector.reduce.or";
-  LLVMTypeRef ty = bitTy;
-  LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1),
-               args[] = {bits};
-  return LLVMBuildICmp(B(), LLVMIntNE, LLVMBuildCall2(B(), LLVMFunctionType(x.i64, &ty, 1, 0), f, args, 1, ""),
-                       x.ci64(0), "");
+  return LLVMBuildICmp(B(), LLVMIntNE, x.intrinsic("llvm.vector.reduce.or", {bits}), x.ci64(0), "");
 }
 
 LLVMValueRef Emitter::lane(uint64_t v) const {
@@ -227,7 +222,7 @@ V Emitter::readRef(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
 V Emitter::netBits(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
   if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width))
     return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);
-  for (uint32_t u : d.drivers[o])
+  for (uint32_t u : d.driversOf(o, elem, lo, w))
     if (c.drives(u, o, elem, lo, w)) unit(u);
   return joined(*this, piecesWithin(nets[Ref{o, elem}], lo, w), lo, w);
 }
@@ -507,7 +502,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
     case EOp::BitSel: {
       int64_t at;
       const Dim m = elab::dimAt(k.extra, e.c);
-      const bool fixed = Design::constant(k, e.b, at) && !variesIn(e.b);
+      const bool fixed = d.constant(e.b, at) && !variesIn(e.b);
       if (fixed) {
         const int64_t lo = at == INT64_MIN ? -1 : m.offset(at);
         if (const uint32_t* i = constantOf(e.a); i && lo >= 0) return constPart(*i, static_cast<uint32_t>(lo), 1);
@@ -523,7 +518,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
       const bool down = k.extra[e.c + 4] != 0;
       int64_t at;
       V v = ex(e.a, k.exprs[e.a].width);
-      if (Design::constant(k, e.b, at) && !variesIn(e.b))
+      if (d.constant(e.b, at) && !variesIn(e.b))
         return at == INT64_MIN ? unknown(need) : resized(bitsOf(v, m.indexedLow(at, w, down), w), need);
       // The lowest index of the part: the base (+:), or w - 1 below it (-:).
       Dim base = m;
@@ -580,11 +575,8 @@ V Emitter::ex(uint32_t id, uint32_t need) {
         const V v = ex(a, from);
         LLVMValueRef unk = v.b ? nonzero(v.b, from) : nullptr;
         if (from == 1) return resized(arith(lane(0), unk, w), need);
-        LLVMTypeRef params[] = {laneTy, x.i1};
-        LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctlz", 9), params, 1),
-                     args[] = {LLVMBuildSub(B(), v.a, lane(1), ""), LLVMConstInt(x.i1, 0, 0)};
-        LLVMValueRef n =
-            LLVMBuildSub(B(), lane(T), LLVMBuildCall2(B(), LLVMFunctionType(laneTy, params, 2, 0), f, args, 2, ""), "");
+        LLVMValueRef less1 = LLVMBuildSub(B(), v.a, lane(1), "");
+        LLVMValueRef n = LLVMBuildSub(B(), lane(T), x.intrinsic("llvm.ctlz", {less1, LLVMConstInt(x.i1, 0, 0)}), "");
         return resized(arith(selPlane(nonzero(v.a, from), n, lane(0), T), unk, w), need);
       }
       if (need <= from) return ex(a, need);
@@ -694,13 +686,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
         truth(v, one, z);
       } else {
         LLVMValueRef odd = v.a;
-        if (wo > 1) {
-          LLVMTypeRef ty = laneTy;
-          LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctpop", 10), &ty, 1),
-                       args[] = {v.a};
-          odd = fromBool(
-              LLVMBuildTrunc(B(), LLVMBuildCall2(B(), LLVMFunctionType(ty, &ty, 1, 0), f, args, 1, ""), boolTy, ""));
-        }
+        if (wo > 1) odd = fromBool(LLVMBuildTrunc(B(), x.intrinsic("llvm.ctpop", {v.a}), boolTy, ""));
         LLVMValueRef unk = v.b ? nonzero(v.b, wo) : nullptr;
         return boolean1(inv ? Not(odd) : odd, unk);
       }
@@ -778,7 +764,7 @@ LLVMValueRef Emitter::laneBit(uint32_t id) {
       return nullptr;
     if (e.op == EOp::PartSel)
       at = static_cast<int32_t>(e.b);
-    else if (!Design::constant(k, e.b, at) || variesIn(e.b) || at == INT64_MIN)
+    else if (!d.constant(e.b, at) || variesIn(e.b) || at == INT64_MIN)
       return nullptr;
     else
       at = elab::dimAt(k.extra, e.c).offset(at);
@@ -790,10 +776,7 @@ LLVMValueRef Emitter::laneBit(uint32_t id) {
   for (auto& [v, m] : bits) {
     LLVMValueRef x1;
     if (std::popcount(m) >= 3) {
-      LLVMTypeRef ty = laneTy;
-      LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctpop", 10), &ty, 1),
-                   args[] = {LLVMBuildAnd(B(), v, lane(m), "")};
-      x1 = LLVMBuildCall2(B(), LLVMFunctionType(ty, &ty, 1, 0), f, args, 1, "");
+      x1 = x.intrinsic("llvm.ctpop", {LLVMBuildAnd(B(), v, lane(m), "")});
     } else {
       x1 = lane(0);
       for (uint64_t left = m; left; left &= left - 1)

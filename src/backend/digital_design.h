@@ -8,12 +8,14 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "digital_gen.h"
 #include "llvm_unit.h"
 #include "vams/dig/canon.h"
+#include "vams/dig/trial.h"
 
 namespace vams::be::cyc {
 
@@ -49,6 +51,7 @@ struct Design {
   std::vector<uint32_t> place;                       // per process: its index in Plan::members
   std::vector<uint8_t> leads;                        // per object: a unit evaluated by events reads it
   std::vector<uint8_t> noisy;                        // per object: an `always` the components do not run writes it
+  std::vector<uint32_t> clocks;                      // the objects whose edges wake a group
   const std::map<uint32_t, std::string>& out;        // the processes that are not to be in a component, and why
 
   Design(const Kernel& kernel, const std::map<uint32_t, std::string>& refused)
@@ -65,6 +68,43 @@ struct Design {
   }
   const std::vector<EventItem>& itemsOf(uint32_t proc) const {
     return k.eventControls[k.codes[k.processes[proc].first].ins[0].a].items;
+  }
+  // After a trial run: the steps of it in which something woke the group.
+  const std::vector<uint64_t>& wokenIn(uint32_t group) {
+    if (woken_.empty()) {
+      woken_.assign(p.groups.size(), std::vector<uint64_t>(k.seen->words));
+      for (uint32_t o : clocks)
+        for (const Plan::Sense* s = p.senses.begin(o); s != p.senses.end(o); ++s) {
+          if (s->target >= p.groups.size()) continue;
+          const std::vector<uint64_t> e = k.seen->edges(o, s->edge);
+          for (uint32_t w = 0; w < e.size(); ++w) woken_[s->target][w] |= e[w];
+        }
+    }
+    return woken_[group];
+  }
+  // The units that may drive bits [lo, lo + w) of an element of `o`: `drivers`, or those of them that drive this element
+  // of an array, or this one bit of a net put together from many pieces (Shape::drives has the last word).
+  std::span<const uint32_t> driversOf(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
+    constexpr size_t kMany = 8;
+    const std::vector<uint32_t>& all = drivers[o];
+    const bool array = k.objects[o].count != 1;
+    const uint32_t places = array ? k.objects[o].count : k.objects[o].width;
+    const int64_t place = array ? elem : lo;
+    if (all.size() <= kMany || (!array && w != 1) || place < 0 || place >= int64_t(places)) return all;
+    auto [it, isNew] = driversAt_.try_emplace(o);
+    std::vector<std::vector<uint32_t>>& at = it->second;
+    if (isNew && std::ranges::none_of(all, [&](uint32_t u) { return p.units[u].proc; })) {
+      at.resize(places);
+      for (uint32_t u : all)
+        for (uint32_t x : k.assigns[p.units[u].id].drivers) {
+          const Driver& r = k.drivers[x];
+          if (k.rep(r.obj) != o) continue;
+          const int64_t from = array ? r.elem : r.lo, to = from + (array ? 1 : int64_t(r.width));
+          for (int64_t i = std::max<int64_t>(from, 0); i < std::min<int64_t>(to, places); ++i)
+            if (std::vector<uint32_t>& us = at[static_cast<size_t>(i)]; us.empty() || us.back() != u) us.push_back(u);
+        }
+    }
+    return at.empty() ? all : at[static_cast<size_t>(place)];
   }
   bool isDumped(uint32_t o) const { return o < p.dumped.size() && p.dumped[o]; }
   bool isRead(uint32_t o) const { return p.threadReads[o] || isDumped(o); }  // by others than the kernels
@@ -129,10 +169,18 @@ struct Design {
     }
     return out1;
   }
-  static bool constant(const Kernel& k, uint32_t e, int64_t& v) {
-    std::vector<uint32_t> objs;
-    k.collectReads(e, objs);
-    if (!objs.empty()) return false;
+  // Whether an expression reads a variable or a net. (The same ones are asked about again and again.)
+  bool reads(uint32_t e) const {
+    if (e >= reads_.size()) reads_.resize(k.exprs.size(), Reads::NotAsked);
+    if (reads_[e] == Reads::NotAsked) {
+      std::vector<uint32_t> objs;
+      k.collectReads(e, objs);
+      reads_[e] = objs.empty() ? Reads::Nothing : Reads::Something;
+    }
+    return reads_[e] == Reads::Something;
+  }
+  bool constant(uint32_t e, int64_t& v) const {
+    if (reads(e)) return false;
     elab::I128 i = 0;
     if (!const_cast<Kernel&>(k).evalIndex(e, i) || i > INT32_MAX || i < INT32_MIN) {
       v = INT64_MIN;  // no such element
@@ -142,14 +190,10 @@ struct Design {
     return true;
   }
   // The value of an expression that reads nothing and has no x or z bit.
-  static bool value(const Kernel& k, uint32_t e, uint64_t& v) {
+  bool value(uint32_t e, uint64_t& v) const {
     const Expr& x = k.exprs[e];
     if (x.isReal() || x.width > 64) return false;
-    if (x.op != EOp::Const) {
-      std::vector<uint32_t> objs;
-      k.collectReads(e, objs);
-      if (!objs.empty()) return false;
-    }
+    if (x.op != EOp::Const && reads(e)) return false;
     LogicVec r = x.op == EOp::Const ? k.consts[x.a] : const_cast<Kernel&>(k).evalVec(e);
     if (r.hasUnknown()) return false;
     v = r.a()[0];
@@ -157,9 +201,8 @@ struct Design {
   }
   // The element a list of constant indices selects. false: some index varies.
   bool element(uint32_t o, uint32_t list, uint32_t& elem) const {
-    std::vector<uint32_t> objs;
-    for (uint32_t i = 0; i < k.extra[list]; ++i) k.collectReads(k.extra[list + 1 + i], objs);
-    if (!objs.empty()) return false;
+    for (uint32_t i = 0; i < k.extra[list]; ++i)
+      if (reads(k.extra[list + 1 + i])) return false;
     if (!const_cast<Kernel&>(k).elemIndex(k.objects[o], list, elem)) elem = kNone32 - 1;  // none
     return true;
   }
@@ -300,16 +343,19 @@ struct Design {
         for (uint32_t e = 0; e < k.objects[o].count; ++e)
           for (const Plan::Fan* f = p.cellFan.begin(p.cellBase[o] + e); f != p.cellFan.end(p.cellBase[o] + e); ++f)
             leads[o] = leads[o] || f->unit < p.queuedUnits;
+      if (std::any_of(p.senses.begin(o), p.senses.end(o),
+                      [&](const Plan::Sense& s) { return s.target < p.groups.size(); }))
+        clocks.push_back(o);
     }
+    std::vector<uint8_t> constantUnit(p.queuedUnits, 0);
+    for (const Plan::Batch& b : p.batches)
+      for (uint32_t u = b.first; b.constant && u < std::min(b.first + b.count, p.queuedUnits); ++u) constantUnit[u] = 1;
     place.assign(k.processes.size(), kNone32);
     cls.assign(n, Class::Ext), memory.assign(n, 0), rom.assign(n, 0), drivers.resize(n);
     for (uint32_t u = 0; u < p.units.size(); ++u) {
       const Plan::Unit& unit = p.units[u];
       if (unit.id == kNone32) continue;
-      bool constantUnit = false;
-      if (u < p.queuedUnits)
-        for (const Plan::Batch& b : p.batches)
-          constantUnit = constantUnit || (b.constant && u >= b.first && u < b.first + b.count);
+      const bool isNet = u >= p.queuedUnits || constantUnit[u];
       std::set<uint32_t> outs;
       if (unit.proc) {
         const Code& c = codeOf(unit.id);
@@ -319,8 +365,8 @@ struct Design {
         for (uint32_t d : k.assigns[unit.id].drivers) outs.insert(k.rep(k.drivers[d].obj));
       }
       for (uint32_t o : outs) {
-        if (u >= p.queuedUnits || constantUnit) cls[o] = Class::Net;
-        drivers[o].push_back(u >= p.queuedUnits || constantUnit ? u : kNone32);
+        if (isNet) cls[o] = Class::Net;
+        drivers[o].push_back(isNet ? u : kNone32);
       }
     }
     for (uint32_t o = 0; o < n; ++o)
@@ -376,6 +422,12 @@ struct Design {
       if (cls[o] == Class::Ext) rom[o] = 1, cls[o] = Class::State;
     }
   }
+
+ private:
+  enum class Reads : uint8_t { NotAsked, Nothing, Something };
+  mutable std::vector<Reads> reads_;          // per expression
+  std::vector<std::vector<uint64_t>> woken_;  // per group: wokenIn, all of them made at the first call
+  std::map<uint32_t, std::vector<std::vector<uint32_t>>> driversAt_;  // driversOf; empty: a process drives it
 };
 
 // One component, walked in the order the code generator walks it: `key` is its shape, the lists
@@ -424,12 +476,8 @@ struct Shape {
       if (k.plan.units[u].id != kNone32 && d.sticks(u))
         for (const Driver& r : d.drivenBy(u))
           if (d.cls[k.rep(r.obj)] == Class::Net) netOf(k.rep(r.obj), r.elem, r.lo, r.width);
-    for (uint32_t o = 0; o < k.objects.size(); ++o)
-      for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-        if (d.cls[o] == Class::Net && s->target < k.plan.groups.size()) {
-          netOf(o, 0, 0, k.objects[o].width);
-          break;
-        }
+    for (uint32_t o : d.clocks)
+      if (d.cls[o] == Class::Net) netOf(o, 0, 0, k.objects[o].width);
   }
   // Bits [lo, lo + w) of a net: the units that drive them.
   void net(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) { netOf(o, elem, lo, w); }
@@ -438,7 +486,7 @@ struct Shape {
     u64(static_cast<uint64_t>(lo)), u32(w);
     if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width))
       lo = 0, w = k.objects[o].width;  // beyond its ends: the emitters take bits of the whole
-    for (uint32_t u : d.drivers[o]) {
+    for (uint32_t u : d.driversOf(o, elem, lo, w)) {
       if (!drives(u, o, elem, lo, w)) continue;
       auto [it, isNew] = unitN.try_emplace(u, static_cast<uint32_t>(unitN.size()));
       u32(0xFFFF0010u), u32(it->second);
@@ -511,7 +559,7 @@ struct Shape {
     u32(0xFFFF0002u);
     u32(e.width);
     uint64_t known;
-    if (Design::value(k, id, known)) {  // a constant expression: its value may differ
+    if (d.value(id, known)) {  // a constant expression: its value may differ
       u32(0xFFFF0012u);
       constN[id] = static_cast<uint32_t>(consts.size());
       consts.push_back(known);
@@ -547,7 +595,7 @@ struct Shape {
       case EOp::BitSel: {
         dim(e.c);
         int64_t at;
-        if (direct(e.a, o, elem) && d.cls[o] == Class::Net && Design::constant(k, e.b, at)) {
+        if (direct(e.a, o, elem) && d.cls[o] == Class::Net && d.constant(e.b, at)) {
           int64_t lo = at == INT64_MIN ? -1 : elab::dimAt(k.extra, e.c).offset(at);
           return read(o, elem, lo, 1);
         }

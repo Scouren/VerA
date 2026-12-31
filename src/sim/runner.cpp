@@ -325,14 +325,13 @@ int runUnsupported(std::string& err, const std::string& what) {
 std::string sci(double v) {
   if (std::isnan(v)) return "nan";
   if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
-  char buf[64];
-  std::snprintf(buf, sizeof buf, "%.6e", v);
-  std::string s(buf);
-  size_t e = s.find('e');
-  if (e == std::string::npos) return s;
-  std::string mantissa = s.substr(0, e);
-  int exponent = std::atoi(s.c_str() + e + 1);
-  return mantissa + "e" + std::to_string(exponent);
+  char buf[32];  // "%.6e", but the exponent without `+` and leading zeros
+  const char* const end = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::scientific, 6).ptr;
+  char* to = std::find(buf, buf + sizeof buf, 'e') + 1;
+  const char* from = to + 1;
+  if (*to == '-') ++to;
+  while (from + 1 < end && *from == '0') ++from;
+  return std::string(buf, std::copy(from, end, to));
 }
 
 std::string formatShortest(double v) {

@@ -385,7 +385,7 @@ class CompiledDevice final : public Device {
     const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;
     r.residual.resize(U_);  // the kernel clears both
     const size_t elements = size_t(U_) * (ss ? 2 * (U_ + 1) : U_);
-    if (r.jacobianOf != this || r.jacobian.size() != elements) r.jacobian.assign(elements, 0.0);
+    if ((!ss && r.jacobianOf != this) || r.jacobian.size() != elements) r.jacobian.assign(elements, 0.0);
     r.jacobianOf = ss ? nullptr : this;
     x_.assign(p.x.begin(), p.x.end());
     x_.resize(U_, 0.0);

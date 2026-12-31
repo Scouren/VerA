@@ -23,6 +23,10 @@ lld are used when they are there. At run time `cc` links what vamsc produces. Py
     ./check.sh                                               # the same build, then every check
     ./build.sh                                               # without CMake: the compiler and its libraries, in build-plain/
 
+With Nix, `nix develop` has all of it (GCC 13, LLVM 23), and `nix build` or `nix profile install .` makes and installs the package. For a Debian package, or an
+installation elsewhere, configure with `-DVAMS_INSTALL=ON -DCMAKE_INSTALL_PREFIX=/usr`, then `cpack -G DEB` in the build directory or `cmake --install build`: only a
+compiler configured so finds its libraries where they are installed. A tag `vX.Y.Z` publishes that Debian package (`.github/workflows/package.yml`).
+
 `-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so` chooses one of several LLVMs. LLVM 23 gives the best code; versions below 23 miscompile a pattern that vamsc works around
 ([docs/backend.md](docs/backend.md)).
 

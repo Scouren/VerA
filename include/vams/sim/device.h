@@ -106,6 +106,8 @@ inline constexpr PublishedSimParam kPublishedSimParams[] = {
     {"instance", PublishedSimParam::ModuleName, 0.0},
     {"path", PublishedSimParam::ModuleName, 0.0},
 };
+// The parameter of a module that holds what `$simparam("tnom")` gives a parameter's default: `$simparam.tnom`.
+inline constexpr std::string_view kSimParamPrefix = "$simparam.";
 constexpr bool isPublishedSimParam(std::string_view name) {
   for (const PublishedSimParam& p : kPublishedSimParams)
     if (p.name == name) return true;

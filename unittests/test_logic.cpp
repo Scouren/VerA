@@ -318,6 +318,31 @@ TEST(logic_concatenation_and_selects_5_1_14_5_2) {
   CHECK_EQ(str(d), "1101x1z1");
 }
 
+// Fields of every kind of place: across words, from and to the middle of one, partly outside.
+TEST(logic_fields_match_the_bits_one_by_one) {
+  std::mt19937_64 rng(5);
+  auto random = [&](uint32_t width) {
+    LogicVec v(width);
+    for (uint32_t i = 0; i < width; ++i) v.setBit(i, static_cast<Bit>(rng() & 3));
+    return v;
+  };
+  for (int round = 0; round < 20000; ++round) {
+    const LogicVec from = random(static_cast<uint32_t>(rng() % 330)), to = random(static_cast<uint32_t>(rng() % 330));
+    const int64_t lo = static_cast<int64_t>(rng() % 400) - 60;
+    const LogicVec part = lv::select(from, lo, to.width());
+    LogicVec bit(to.width()), assigned = to, want = to;
+    for (uint32_t i = 0; i < to.width(); ++i) {
+      const int64_t at = lo + i;
+      bit.setBit(i, at < 0 || at >= from.width() ? Bit::X : from.bit(static_cast<uint32_t>(at)));
+    }
+    CHECK(part == bit);
+    lv::assignPart(assigned, lo, from);
+    for (uint32_t i = 0; i < from.width(); ++i)
+      if (lo + i >= 0 && lo + i < to.width()) want.setBit(static_cast<uint32_t>(lo + i), from.bit(i));
+    CHECK(assigned == want);
+  }
+}
+
 TEST(logic_conditional_merge_table_5_21) {
   const char* rows[4] = {"0xxx", "x1xx", "xxxx", "xxxx"};  // ?: with an ambiguous condition
   checkTable(rows, [](const LogicVec& a, const LogicVec& b) { return lv::merge(a, b); });

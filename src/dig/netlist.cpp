@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <span>
 
 #include "vams/dig/kernel.h"
 
@@ -20,8 +21,10 @@ struct NetlistMaker {
   const bool general;  // everything by the general way: something looks at drivers (Verilog-AMS 9.22), or writes nets
   const std::vector<FanOut> was = {};  // of the netlist before, if there was one: what is static stays so
 
-  // An element beside those of `make`: of an assignment of the sweep, whose outputs are known.
+  // The form of an element beside those of `make`: of an assignment of the static schedule, whose outputs are known.
   static void makeElement(Kernel& k, uint32_t number) { NetlistMaker(k, k.netlist.exact).makeElement(number); }
+  static void findCalm(Kernel& k, uint32_t number) { NetlistMaker(k, true).findCalm(number); }
+  static bool wantedByPlan(Kernel& k, uint32_t obj) { return NetlistMaker(k, true).wantedByPlan(obj); }
   NetlistMaker(Kernel& kernel, bool exact) : k(kernel), n(kernel.netlist), general(!exact) {}
 
   explicit NetlistMaker(Kernel& kernel)
@@ -35,21 +38,40 @@ struct NetlistMaker {
   void make() {
     n.exact = !general;
     n.elements.clear(), n.primitives.clear(), n.inputs.clear(), n.tables.clear();
-    n.outputs.assign(k.drivers.size(), {});
-    n.timesSwept.assign(k.assigns.size(), 0);
-    n.waitPlaces.assign(k.eventControls.size(), {});
+    n.waitPlaces = {};
+    for (const EventControl& ec : k.eventControls) {
+      n.waitPlaces.start.push_back(static_cast<uint32_t>(n.waitPlaces.list.size()));
+      n.waitPlaces.list.resize(n.waitPlaces.list.size() + ec.items.size());
+    }
     n.ofAssign.assign(k.assigns.size(), kNone32);
     n.ofGate.assign(k.gates.size(), kNone32);
-    if (anyElement()) {
-      number();
+    const bool some = anyElement();
+    if (some) number();
+    addUnits();
+    placeOutputs();
+    if (some) {
       findSpecialNets();
       makeOutputs();
-      for (uint32_t e = 0; e < n.elements.size(); ++e) makeElement(e);
+      for (uint32_t e = 0; e < n.units; ++e) makeElement(e);
     }
     listCalls();
-    if (!n.elements.empty()) listReaders();
-    n.elements.reserve(k.assigns.size() + k.gates.size());  // (addSwept may come while an element is evaluated)
+    if (some || k.plan.queuedUnits) listReaders();
+    n.calm.assign(n.elements.size());
+    for (uint32_t e = 0; e < n.units; ++e) findCalm(e);
     n.made = true;
+  }
+  void addUnits() {
+    // No event is for an element and a unit: they are not neighbours, nor in one word of 64.
+    if (!n.elements.empty()) n.elements.resize((n.elements.size() / 64 + 1) * 64, Element{.id = kNone32});
+    n.units = static_cast<uint32_t>(n.elements.size());
+    if (k.plan.on) {
+      n.elements.resize(n.units + k.plan.units.size());
+      Element* const e = n.elements.data() + n.units;
+      for (size_t u = 0; u < k.plan.units.size(); ++u) e[u].id = k.plan.units[u].proc ? kNone32 : k.plan.units[u].id;
+    }
+    if (n.made) return;  // (the elements have the numbers they had, and what waits for them stands)
+    n.woken.assign(n.elements.size());
+    n.stale.assign(n.elements.size());
   }
 
   // ---- numbers ----
@@ -94,9 +116,6 @@ struct NetlistMaker {
       });
     for (uint32_t i = 0; i < assigns; ++i) add(i, false);
     for (uint32_t i = 0; i < k.gates.size(); ++i) add(i, true);
-    if (n.made) return;  // (the elements have the numbers they had, and what waits for them stands)
-    n.woken.assign(n.elements.size());
-    n.stale.assign(n.elements.size());
   }
 
   // ---- where values go ----
@@ -146,6 +165,31 @@ struct NetlistMaker {
           special[o] = 1;
   }
 
+  std::span<const uint32_t> driversOf(const Element& e) const {
+    if (e.id == kNone32) return {};
+    return e.gate ? k.gates[e.id].outDrivers : k.assigns[e.id].drivers;
+  }
+  void placeOutputs() {
+    n.placeOf.assign(k.drivers.size(), kNone32);
+    const uint32_t elements = static_cast<uint32_t>(n.elements.size());
+    for (uint32_t i = 0; i < elements; ++i)
+      if (const std::span<const uint32_t> d = driversOf(n.elements[i]); d.size() == 1 && k.drivers[d[0]].obj != kNone32)
+        n.placeOf[d[0]] = i;
+    uint32_t places = elements;
+    for (uint32_t& place : n.placeOf)
+      if (place == kNone32) place = places++;
+    n.outputs.assign(places, {});
+    for (uint32_t i = 0; i < elements; ++i)
+      n.outputs[i].mode = Output::Several;  // ... but for those that are a driver's:
+    for (const uint32_t place : n.placeOf) n.outputs[place].mode = Output::General;
+  }
+  static void placeOutput(Output& out, uint32_t net, uint32_t cell, const Driver& d, bool narrow) {
+    out.net = net, out.elem = d.elem, out.cell = cell;
+    out.lo = static_cast<uint32_t>(d.lo);
+    out.width = static_cast<uint8_t>(d.width <= 64 ? d.width : 0);
+    out.mask = narrow ? lowBits(d.width) << out.lo : 0;
+  }
+
   static uint32_t knownOrX(Bit b) { return b == Bit::Z ? 3 : static_cast<uint32_t>(b); }
 
   void makeOutputs() {
@@ -181,10 +225,8 @@ struct NetlistMaker {
     if (elem >= k.objects[obj].count || (end - i > 1 && (!narrow || end - i > kManyDrivers))) return end;
     for (size_t at = i; at < end; ++at) {
       const Driver& d = k.drivers[list[at]];
-      Output& out = n.outputs[list[at]];
-      out.net = obj, out.elem = elem, out.cell = k.staticSlot_[obj] + elem;
-      out.lo = static_cast<uint32_t>(d.lo);
-      out.width = static_cast<uint8_t>(d.width <= 64 ? d.width : 0);
+      Output& out = n.outputOf(list[at]);
+      placeOutput(out, obj, k.staticSlot_[obj] + elem, d, k.objects[obj].width <= 64);
       out.mode = out.free = end - i > 1 ? Output::Shared : Output::Alone;
       if (out.mode == Output::Alone) continue;
       out.value = {d.value.inlineA(), d.value.inlineB()};
@@ -192,7 +234,7 @@ struct NetlistMaker {
       for (size_t j = i; j < end; ++j) {
         const Driver& other = k.drivers[list[j]];
         if (j != at && other.lo < d.lo + int64_t(d.width) && d.lo < other.lo + int64_t(other.width))
-          n.overlaps.push_back({list[j], other.lo - d.lo});
+          n.overlaps.push_back({n.placeOf[list[j]], other.lo - d.lo});
       }
       out.others = static_cast<uint32_t>(n.overlaps.size()) - out.firstOther;
     }
@@ -202,9 +244,7 @@ struct NetlistMaker {
   // ---- what is evaluated ----
   void makeElement(uint32_t number) {
     Element& e = n.elements[number];
-    const std::vector<uint32_t>& drivers = e.gate ? k.gates[e.id].outDrivers : k.assigns[e.id].drivers;
-    if (drivers.size() == 1 && k.drivers[drivers[0]].obj != kNone32) e.driver = drivers[0];
-    if (general) return;
+    if (general || e.id == kNone32) return;
     if (e.gate)
       gateForm(e, k.gates[e.id]);
     else
@@ -242,7 +282,7 @@ struct NetlistMaker {
   void assignForm(Element& e, const ContAssign& a) {
     const uint32_t width = k.lvals[a.lval].width;
     if (a.isReal || a.sdfDelay || k.pathDelayed(a) || width > 64 || k.exprs[a.expr].width != width) return;
-    if (a.isPort && std::ranges::any_of(a.drivers, [&](uint32_t d) { return n.outputs[d].mode == Output::General; }))
+    if (a.isPort && std::ranges::any_of(a.drivers, [&](uint32_t d) { return n.outputOf(d).mode == Output::General; }))
       return;  // it may hand on strengths
     if (!constantDelays(e, a.delay, a.delays, a.scope)) return;
     e.width = static_cast<uint8_t>(width);
@@ -257,7 +297,33 @@ struct NetlistMaker {
     if (operations == kNone32) return false;
     e.form = k.flat.direct(operations, e) ? Element::Direct : Element::Flat;
     if (e.form == Element::Flat) e.x.cell = operations;
+    if (e.form == Element::Direct && e.width == 1) bitForm(e);
     return true;
+  }
+  void bitForm(Element& e) {
+    uint32_t truth = 0;
+    for (uint32_t i = 0; i < 16; ++i) {
+      const Planes v = combined(e, {i & 1, i >> 1 & 1}, {i >> 2 & 1, i >> 3});
+      truth |= static_cast<uint32_t>(v.a | v.b << 16) << i;
+    }
+    e.form = Element::Bit, e.two = e.op >= FlatOp::And, e.truth = truth;
+  }
+  // Netlist::calm. (What the static schedule wants to hear of may wake anything, and evaluate it, too.)
+  void findCalm(uint32_t number) {
+    const Element& e = n.elements[number];
+    if (e.form == Element::General || e.form == Element::Compiled) return;
+    if (!e.delayed) {
+      const Output& out = n.outputs[number];
+      if (out.mode != Output::Alone && out.mode != Output::Shared) return;
+      const FanOut& f = n.fans[out.net];
+      if (f.planned) return;
+      for (uint32_t i = f.first; i < f.first + f.count; ++i) {
+        const Call& c = n.calls[i];
+        if (c.kind > Call::Units || (c.first / 64 <= number / 64 && number / 64 <= (c.first + c.count - 1) / 64))
+          return;
+      }
+    }
+    n.calm.set(number);
   }
   // 6.1.3, 7.14: a delay by what the value becomes; false: it is not known before.
   bool constantDelays(Element& e, const uint32_t (&delay)[3], uint8_t count, uint32_t scope) {
@@ -285,28 +351,50 @@ struct NetlistMaker {
       FanOut& f = n.fans[o];
       f.first = static_cast<uint32_t>(n.calls.size());
       f.dynamic = staticWatches(o);
+      f.units = onlyTurns(o);
+      if (f.units)
+        for (const Plan::Fan *u = k.plan.objFan.begin(o), *e = k.plan.objFan.end(o); u != e; ++u)
+          addWake(f, n.units + u->unit, k.objects[o].width <= 64 ? Call::Units : Call::Wake);
       for (uint32_t i = 0; i < f.dynamic; ++i) addCall(f, k.watchers[o][i]);
       f.count = static_cast<uint32_t>(n.calls.size()) - f.first;
       if (f.count == 1) f.only = n.calls.back();
+      f.one = f.count == 1 && f.only.kind <= Call::Units && f.only.count == 1;
       f.waited = k.watchers[o].size() > f.dynamic;
-      f.planned = k.plan.on && !n.elements.empty() && wantedByPlan(o);
+      if (!k.plan.on) continue;
+      f.marks = !f.units && marksUnits(o);
+      f.sensed = k.plan.senses.begin(o) != k.plan.senses.end(o);
+      f.planned = (n.units || k.plan.queuedUnits) && wantedByPlan(o);
     }
   }
-  bool wantedByPlan(uint32_t o) const {
+  // All that the static schedule has for a net or variable is turns for assignments: then they are among its calls.
+  bool onlyTurns(uint32_t o) const {
+    const Plan& p = k.plan;
+    if (!p.queuedUnits) return false;
+    const bool isArray = k.objects[o].count != 1 || (o < p.cellBase.size() && p.cellBase[o] != kNone32);
+    return p.on && n.exact && !isArray && p.senses.begin(o) == p.senses.end(o) &&
+           !(o < p.unnamed.size() && p.unnamed[o]) && !(o < k.cycle.captured.size() && k.cycle.captured[o]) &&
+           p.objFan.begin(o) != p.objFan.end(o) &&
+           std::all_of(p.objFan.begin(o), p.objFan.end(o),
+                       [&](const Plan::Fan& f) { return f.unit < p.queuedUnits && !p.units[f.unit].proc; });
+  }
+  bool marksUnits(uint32_t o) const {
     const Plan& p = k.plan;
     return p.objFan.begin(o) != p.objFan.end(o) || (o < p.cellBase.size() && p.cellBase[o] != kNone32) ||
-           (o < p.unnamed.size() && p.unnamed[o]) || p.senses.begin(o) != p.senses.end(o) ||
-           (o < k.cycle.captured.size() && k.cycle.captured[o]);
+           (o < p.unnamed.size() && p.unnamed[o]);
+  }
+  bool wantedByPlan(uint32_t o) const {
+    const FanOut& f = n.fans[o];
+    return !f.units && (f.marks || f.sensed || (o < k.cycle.captured.size() && k.cycle.captured[o]));
   }
   void addCall(const FanOut& f, const Watch& w) {
     switch (w.kind) {
       case Watch::Assign:
-        if (n.ofAssign[w.id] != kNone32) addWake(f, n.ofAssign[w.id]);
+        if (n.ofAssign[w.id] != kNone32) addWake(f, n.ofAssign[w.id], Call::Wake);
         return;
       case Watch::Gate:
         if (k.gates[w.id].kind == GateKind::Udp && k.udps[k.gates[w.id].udp].table.sequential())
           n.calls.push_back({n.ofGate[w.id], 1, Call::Input});
-        addWake(f, n.ofGate[w.id]);
+        addWake(f, n.ofGate[w.id], Call::Wake);
         return;
       case Watch::Timing: n.calls.push_back({w.id, 1, Call::Timing}); return;
       case Watch::PathSource: n.calls.push_back({w.id, 1, Call::Path}); return;
@@ -314,13 +402,13 @@ struct NetlistMaker {
       default: return;  // (begins to watch during the run)
     }
   }
-  void addWake(const FanOut& f, uint32_t element) {
+  void addWake(const FanOut& f, uint32_t element, Call::Kind kind) {
     if (n.calls.size() > f.first)
-      if (Call& last = n.calls.back(); last.kind == Call::Wake && last.first + last.count == element) {
+      if (Call& last = n.calls.back(); last.kind == kind && last.first + last.count == element) {
         ++last.count;
         return;
       }
-    n.calls.push_back({element, 1, Call::Wake});
+    n.calls.push_back({element, 1, kind});
   }
 
   // ---- who reads which bits ----
@@ -333,16 +421,19 @@ struct NetlistMaker {
 
   void listReaders() {
     n.readers = {};
+    n.turns.clear();
     if (!n.exact) return;
     uint32_t rows = 0;
     for (uint32_t o = 0; o < objects(); ++o) rows += giveRows(o, rows);
     if (!rows) return;
     std::vector<ReadBits> reads;
-    for (uint32_t e = 0; e < n.elements.size(); ++e) {
+    for (uint32_t e = 0; e < n.units; ++e) {
+      if (n.elements[e].id == kNone32) continue;
       reads.clear();
       const bool pure = elementReads(n.elements[e], reads);
       for (const ReadBits& r : reads) addUses(e, r, !pure);
     }
+    for (uint32_t o = 0; o < objects(); ++o) addUnitUses(o, reads);
     n.readers.start.assign(rows + 1, 0);
     n.readers.list.resize(uses.size());
     for (const Use& u : uses) ++n.readers.start[u.row + 1];
@@ -350,20 +441,69 @@ struct NetlistMaker {
     std::vector<uint32_t> at(n.readers.start.begin(), n.readers.start.end() - 1);
     for (const Use& u : uses) n.readers.list[at[u.row]++] = u.element;
   }
+  // Whether a unit that has its turn from this object only does so for some of the bits.
+  bool someBits(uint32_t obj) const {
+    const Plan& p = k.plan;
+    return n.fans[obj].units && k.objects[obj].width <= 64 &&
+           std::any_of(p.objFan.begin(obj), p.objFan.end(obj),
+                       [&](const Plan::Fan& f) { return ~f.mask & lowBits(k.objects[obj].width); });
+  }
+  void addUnitUses(uint32_t obj, std::vector<ReadBits>& reads) {
+    const FanOut& f = n.fans[obj];
+    if (f.row == kNone32 || !f.units) return;
+    for (const Plan::Fan *u = k.plan.objFan.begin(obj), *e = k.plan.objFan.end(obj); u != e; ++u) {
+      const uint32_t element = n.units + u->unit;
+      if (k.objects[obj].width <= 64) {  // by the bits that the schedule says: they decide on the turns
+        for (uint64_t bits = u->mask & lowBits(k.objects[obj].width); bits; bits &= bits - 1)
+          uses.push_back({f.row + static_cast<uint32_t>(std::countr_zero(bits)), element});
+        continue;
+      }
+      reads.clear();
+      const bool pure = readBits(k, k.assigns[n.elements[element].id].expr, reads);
+      for (const ReadBits& r : reads)
+        if (r.obj == obj) addUses(element, r, !pure);
+    }
+  }
+  void listTurns(FanOut& f) {
+    const uint32_t from = static_cast<uint32_t>(n.turns.size());
+    for (uint32_t i = f.first; i < f.first + f.count; ++i) {
+      const Call& call = n.calls[i];
+      if (call.kind > Call::Units) {
+        n.turns.push_back({.word = i});
+        continue;
+      }
+      const bool units = call.kind == Call::Units;
+      for (uint32_t at = call.first, end = call.first + call.count; at < end;) {
+        const uint32_t w = at / 64, stop = std::min(end, (w + 1) * 64);
+        const uint64_t some = lowBits(stop - at) << at % 64;
+        if (n.turns.size() > from && n.turns.back().word == w && n.turns.back().units == units && n.turns.back().some &&
+            n.turns.back().some < (some & (0 - some)))
+          n.turns.back().some |= some;
+        else
+          n.turns.push_back({some, w, units});
+        at = stop;
+      }
+    }
+    f.only = {from, static_cast<uint32_t>(n.turns.size()) - from};
+  }
   // The rows of an object that many read, about two a reader; how many.
   uint32_t giveRows(uint32_t obj, uint32_t first) {
     FanOut& f = n.fans[obj];
     const Object& o = k.objects[obj];
     uint32_t readers = 0;
     for (uint32_t i = f.first; i < f.first + f.count; ++i)
-      if (n.calls[i].kind == Call::Wake) readers += n.calls[i].count;
-    if (readers <= kFewReaders || o.kind == ObjKind::Real || o.isAuto || uint64_t(o.count) * o.width < 2) return 0;
+      if (n.calls[i].kind <= Call::Units) readers += n.calls[i].count;
+    if ((readers <= kFewReaders && !someBits(obj)) || o.kind == ObjKind::Real || o.isAuto ||
+        uint64_t(o.count) * o.width < 2)
+      return 0;
     uint32_t shift = 0;
     auto perElem = [&] {
       return ((o.width - 1) >> shift) + 1;
     };
     while (uint64_t(o.count) * perElem() > 64 + 2 * uint64_t(readers) && perElem() > 1) ++shift;
     if (uint64_t(o.count) * perElem() > (uint64_t(1) << 28)) return 0;
+    f.one = false;
+    listTurns(f);
     f.row = first, f.rowsPerElem = perElem(), f.shift = static_cast<uint8_t>(shift);
     return o.count * f.rowsPerElem + 1;
   }
@@ -396,9 +536,8 @@ struct NetlistMaker {
 
 void Kernel::makeNetlist() {
   NetlistMaker(*this).make();
-  netlist.pending.reserve(netlist.elements.capacity());
   netlist.pending.assign(netlist.elements.size(), {});
-  for (uint32_t i = 0; i < netlist.elements.size(); ++i) takePending(i);
+  for (uint32_t i = 0; i < netlist.units; ++i) takePending(i);
 }
 
 // What is on its way from an element, as its assignment or gate says it.
@@ -417,39 +556,36 @@ void Kernel::takePending(uint32_t number) {
   if (p.any) p.value = {a.last.inlineA(), a.last.inlineB()};
 }
 
-// An assignment of the sweep becomes an element, which nobody wakes: Kernel::evalUnit evaluates it. False: it has no
-// other form than the general one, or its value is still on its way.
-bool Kernel::addSwept(uint32_t id) {
+// The assignment of a unit gets a form. False: there is none but the general one, or its value is still on its way.
+bool Kernel::giveForm(uint32_t number) {
   Netlist& n = netlist;
+  Element& e = n.elements[number];
+  const uint32_t id = e.id;
   ContAssign& a = assigns[id];
   for (uint32_t d : a.drivers) {
     const Driver& dr = drivers[d];
     if (dr.obj == kNone32) continue;
     const uint32_t obj = rep(dr.obj);
     if (dr.width > 64 || dr.lo < 0 || dr.lo + dr.width > objects[obj].width || dr.elem >= objects[obj].count ||
-        staticSlot_[obj] == kNone32 || n.outputs[d].free == Output::Shared)
+        staticSlot_[obj] == kNone32 || n.outputOf(d).free == Output::Shared)
       return false;
-    Output& out = n.outputs[d];
-    out.net = obj, out.elem = dr.elem, out.cell = staticSlot_[obj] + dr.elem;
-    out.lo = static_cast<uint32_t>(dr.lo), out.width = static_cast<uint8_t>(dr.width);
+    Output& out = n.outputOf(d);
+    NetlistMaker::placeOutput(out, obj, staticSlot_[obj] + dr.elem, dr, objects[obj].width <= 64);
     out.free = Output::Alone;  // (the sweep writes its nets, whatever they are)
     out.mode = objOverrides.contains(obj) ? Output::General : Output::Alone;
-    n.fans[obj].planned = true;
+    n.fans[obj].planned = NetlistMaker::wantedByPlan(*this, obj);
   }
-  const uint32_t number = static_cast<uint32_t>(n.elements.size());
-  Element& e = n.elements.emplace_back();
-  e.id = id;
   NetlistMaker::makeElement(*this, number);
-  const bool general = e.form == Element::General;
-  if (general || (e.delayed && !arrived(a))) {
-    if (!general) n.timesSwept[id] = 0;  // another time
-    n.elements.pop_back();
+  if (e.form == Element::General) return false;
+  if (e.delayed && !arrived(a)) {
+    e = Element();  // another time
+    e.id = id;
     return false;
   }
   ++a.generation;  // (an event that is still there brings what the net has)
-  n.pending.emplace_back();
   takePending(number);
   n.ofAssign[id] = number;
+  NetlistMaker::findCalm(*this, number);
   return true;
 }
 // The nets have the last value of the assignment.
@@ -466,16 +602,12 @@ bool Kernel::arrived(const ContAssign& a) {
   return true;
 }
 
-// Where item `item` of an event control lies.
-const WaitPlace& Kernel::waitPlace(uint32_t eventControl, size_t item) {
-  std::vector<WaitPlace>& places = netlist.waitPlaces[eventControl];
-  const std::vector<EventItem>& items = eventControls[eventControl].items;
-  if (places.empty()) places.resize(items.size());
-  WaitPlace& p = places[item];
-  if (p.width != WaitPlace::kNotAsked) return p;
-  const uint32_t expr = items[item].expr;
-  p.width = netlist.exact && operandOf(*this, expr, p.bits) ? static_cast<uint8_t>(exprs[expr].width) : 0;
-  return p;
+void Kernel::findPlace(uint32_t expr, WaitPlace& p) {
+  const Expr& e = exprs[expr];
+  if (e.op == EOp::Read && objects[e.a].kind == ObjKind::Event && staticSlot_[rep(e.a)] != kNone32)
+    p.bits = {.cell = staticSlot_[rep(e.a)]}, p.width = netlist.exact ? 32 : 0;  // (how often it has been triggered)
+  else
+    p.width = netlist.exact && operandOf(*this, expr, p.bits) ? static_cast<uint8_t>(e.width) : 0;
 }
 
 // The tables that the netlist was made from are about to change (SDF annotation): they get what only it knows. It is
@@ -483,7 +615,7 @@ const WaitPlace& Kernel::waitPlace(uint32_t eventControl, size_t item) {
 void Kernel::dissolveNetlist() {
   if (!netlist.made) return;
   for (uint32_t d = 0; d < drivers.size(); ++d)
-    if (netlist.outputs[d].mode != Output::General) drivers[d].value = driven(d);
+    if (netlist.outputOf(d).mode != Output::General) drivers[d].value = driven(d);
   for (uint32_t i = 0; i < netlist.elements.size(); ++i) {
     const Element& e = netlist.elements[i];
     const Pending& p = netlist.pending[i];

@@ -128,3 +128,14 @@ bus_bits 27.5 M -> 280 k, gates_unit 6.31 M -> 0.94 M, gates_mixed 11.4 M -> 0.7
 **How it is checked**: tools/digital_kinds.sh OLD NEW FROM TO --dump [--exe] compares two builds on every kind, with the
 plan and without (tools/digital_against.py is one kind). The old build is a copy of main's vamsc with its libraries,
 `gen`, `lto` and `llvm_version*` beside it. tools/digital_count.py says where the instructions of a step go.
+
+## 8. After the pass over the kernel on Dec 30 (44fa6f32 to cbe2e913)
+
+- `notify` asks `FanOut` (marks, sensed) once; `markSwept` marks the sweep's units in one loop; `markReaders` collects units with events of their own in `ElementRun`.
+  `Sweeps` is a template parameter of `ElementRunOf`: tested at run time it cost toggles 3 to 4 %.
+- What is read again and again has its place kept (`Kernel::placeOf`): event controls, named events, module path sources, signals of timing checks, inputs of general gates.
+  By `evalNarrow` instead, cells got 5 % worse: for a plain read the flat code costs more than the tree.
+- Instructions a step, 32112e83 -> now: queue alone: named 1,192 k -> 956 k, cells 3,618 k -> 3,192 k, tristate 728 k -> 510 k, nba_delay 1,830 k -> 1,599 k; with the plan:
+  gates_unit 1,195 k -> 1,100 k, nba_delay 745 k -> 670 k.
+- Left: `timingEvent` and `pathSourceChanged` (cells: 170 to 190 instructions a call), a registration made and dropped at every wait, `std::deque<Thread>` (a node per thread: an
+  out-of-line index at each access), the image reader (a check per scalar: a tenth to a sixth of the start of large designs).

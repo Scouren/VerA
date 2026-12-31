@@ -1,5 +1,6 @@
 // Module instances (IEEE 1364-2005 12.1) and arrays of them (7.1.5): what an instance is bound to, its parameters and
 // ports, then the items of its module.
+#include <algorithm>
 #include <bit>
 
 #include "vams/elab/elaborator.h"
@@ -75,25 +76,42 @@ bool Elaborator::endlessInstances(uint32_t module, uint32_t parent) const {
   return false;
 }
 
+void Elaborator::OverrideSet::sortNames() {
+  byName.resize(named.size());
+  for (uint32_t i = 0; i < byName.size(); ++i) byName[i] = i;
+  std::ranges::sort(byName, {}, [&](uint32_t i) { return std::pair(named[i].first.v, i); });
+}
+
+std::span<const uint32_t> Elaborator::OverrideSet::of(Symbol name) const {
+  return std::ranges::equal_range(byName, name.v, {}, [&](uint32_t i) { return named[i].first.v; });
+}
+
 // The parameter value assignment of an instance (12.2.2), checked: for module scope `scope`.
 void Elaborator::takeOverrides(uint32_t scope, Symbol instName, uint32_t overrides, uint32_t overrideScope) {
   OverrideSet os;
   os.scope = overrideScope;
   os.node = overrides;
   for (uint32_t o : ast.list(NodeId(overrides))) {
-    if (kind(o) == NodeKind::ParamAssign) {
-      for (const auto& [prev, where] : os.named)
-        if (prev == tokSym(ast.mainToken(NodeId(o))))
-          err(DiagId::DigParamRule, o)
-              .arg(tokText(ast.mainToken(NodeId(o))))
-              .arg(
-                  "a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 "
-                  "12.2.2.2)");
+    if (kind(o) == NodeKind::ParamAssign)
       os.named.emplace_back(tokSym(ast.mainToken(NodeId(o))), o);
-    } else if (kind(o) != NodeKind::Strength)
+    else if (kind(o) != NodeKind::Strength)
       os.ordered.push_back(o);
   }
   os.namedUsed.assign(os.named.size(), 0);
+  os.sortNames();
+  const auto nameOf = [&](uint32_t i) {
+    return os.named[i].first.v;
+  };
+  const bool twice = std::ranges::adjacent_find(os.byName, {}, nameOf) != os.byName.end();
+  for (uint32_t i = 0; twice && i < os.named.size(); ++i)
+    for (uint32_t earlier : os.of(os.named[i].first)) {
+      if (earlier >= i) break;
+      err(DiagId::DigParamRule, os.named[i].second)
+          .arg(tokText(ast.mainToken(NodeId(os.named[i].second))))
+          .arg(
+              "a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 "
+              "12.2.2.2)");
+    }
   {
     uint32_t t = ast.mainToken(NodeId(overrides));
     if (tokKind(t) == TK::Hash && t + 1 < ts.size() && tokKind(t + 1) != TK::LParen)
@@ -111,10 +129,11 @@ void Elaborator::takeOverrides(uint32_t scope, Symbol instName, uint32_t overrid
 // Parameters that are overridden through their aliases (Verilog-AMS 3.4.7), by the instance or by a defparam: the
 // override becomes one of the parameter itself.
 void Elaborator::resolveAliasedOverrides(uint32_t scope, std::span<const uint32_t> items) {
+  if (!ast.mayHave(NodeKind::AliasParam)) return;
   // Verilog-AMS 3.4.7: an override through a parameter alias (`#(.alias(v))`) sets its target.
   std::vector<std::pair<Symbol, Symbol>> spelled;  // (parameter, the alias the instance's `#()` names it by)
-  std::unordered_set<uint32_t> spelledDirectly;
-  if (auto it = overrideSets.find(scope); it != overrideSets.end())
+  std::unordered_set<uint32_t> spelledDirectly;    // asked for only where there are defparams
+  if (auto it = overrideSets.find(scope); it != overrideSets.end() && !paramOverrides.empty())
     for (const auto& named : it->second.named)
       if (ast.lhs(NodeId(named.second)) != 0) spelledDirectly.insert(named.first.v);
   if (auto it = overrideSets.find(scope); it != overrideSets.end())
@@ -133,8 +152,10 @@ void Elaborator::resolveAliasedOverrides(uint32_t scope, std::span<const uint32_
                      "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
           if (ast.lhs(NodeId(named.second)) != 0) spelled.emplace_back(target, alias);
           named.first = target;
+          it->second.sortNames();
         }
     }
+  if (paramOverrides.empty()) return;
   // One spelling whatever the mechanisms: the instance's `#()` and a defparam (3.4.7).
   auto oneSpelling = [&](Symbol target, Symbol byDefparam, uint32_t where) {
     Symbol other;
@@ -237,10 +258,9 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
     systemAssigns(scope, items, {}, scope, scopes[scope].path, true, nullptr);
   registerDefparams(scope, items);
   // The module_parameter_port_list comes first: a port's range may use its parameters (12.1).
-  for (uint32_t child : items)
-    if (kind(child) == NodeKind::ParamPortList)
-      for (uint32_t g : ast.list(NodeId(child)))
-        if (kind(g) == NodeKind::ParamGroup) declareParams(scope, g, true);
+  if (!items.empty() && kind(items[0]) == NodeKind::ParamPortList)
+    for (uint32_t g : ast.list(NodeId(items[0])))
+      if (kind(g) == NodeKind::ParamGroup) declareParams(scope, g, true);
   declarePorts(scope, moduleNode);
   elabModuleItems(scope, items, false);
 
@@ -260,13 +280,8 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
         .arg("a module instance takes parameter values, not a delay (IEEE 1364-2005 12.1.2)");
     return;
   }
-  uint32_t body = ast.rhs(NodeId(node));
-  std::vector<uint32_t> bodies;
-  if (kind(body) == NodeKind::InstanceBodies) {
-    for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);
-  } else {
-    bodies.push_back(body);
-  }
+  const uint32_t body = ast.rhs(NodeId(node));
+  const std::span bodies = kind(body) == NodeKind::InstanceBodies ? ast.list(NodeId(body)) : std::span(&body, 1);
   const bool configured = scopes[scope].config != kNone32;
   if (!configured && !moduleDefs.count(modName.v)) {
     if (auto ud = udpDefs.find(modName.v); ud != udpDefs.end()) {

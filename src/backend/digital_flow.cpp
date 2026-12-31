@@ -94,17 +94,20 @@ Flow::Below Flow::below(const std::vector<std::set<uint32_t>>& objs) {
       if (!which) k.seen->add(is.first, o);
       todo.push_back(o);
     }
-  std::set<uint32_t> done, units;
+  Bits done(k.objects.size() / 64 + 1), units(k.plan.units.size() / 64 + 1);
   while (!todo.empty()) {
     const uint32_t o = todo.back();
     todo.pop_back();
-    if (!done.insert(o).second || d.cls[o] != Class::Net) continue;
-    for (uint32_t u : d.drivers[o]) {
-      units.insert(u);
-      d.eachInput(u, [&](uint32_t r) { todo.push_back(k.rep(r)); });
-    }
+    if (!addBit(done, o) || d.cls[o] != Class::Net) continue;
+    for (uint32_t u : d.drivers[o])
+      if (addBit(units, u))
+        d.eachInput(u, [&](uint32_t r) {
+          if (!hasBit(done, r)) todo.push_back(r);
+        });
   }
-  is.units.assign(units.begin(), units.end());
+  for (uint32_t w = 0; w < units.size(); ++w)
+    for (uint64_t left = units[w]; left; left &= left - 1)
+      is.units.push_back(64 * w + static_cast<uint32_t>(std::countr_zero(left)));
   return is;
 }
 
@@ -112,7 +115,12 @@ std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps, double
   std::vector<Load> loads(ps.size());
   std::vector<Below> belows;
   std::vector<double> often(ps.size(), 0);
-  std::vector<uint32_t> readers(k.plan.units.size(), 0);
+  struct Logic {
+    uint32_t unit = 0, readers = 0;  // of `ps`
+    Weight own;                      // what its only reader pays for it
+  };
+  std::vector<Logic> logic;                                // the units below any of them
+  std::vector<uint32_t> at(k.plan.units.size(), kNone32);  // ... where a unit is in it
   for (size_t i = 0; i < ps.size(); ++i) {
     std::vector<std::set<uint32_t>> objs(2);
     auto from = [&](uint32_t expr, uint32_t which) {
@@ -124,31 +132,34 @@ std::vector<Flow::Load> Flow::loadsOf(const std::vector<const Part*>& ps, double
       loads[i].cost += w.cost, loads[i].missed += w.missed, often[i] = std::max(often[i], w.often);
     }
     belows.push_back(below(objs));
-    for (uint32_t u : belows.back().units) ++readers[u];
+    for (uint32_t u : belows.back().units) {
+      if (at[u] == kNone32) at[u] = static_cast<uint32_t>(logic.size()), logic.push_back({u, 0, {}});
+      ++logic[at[u]].readers;
+    }
   }
-  std::vector<Weight> logic(readers.size());
-  for (uint32_t u = 0; u < readers.size(); ++u) {
-    if (!readers[u]) continue;
-    const Plan::Unit& un = k.plan.units[u];
+  if (common) {  // (its total is made in the order of the units)
+    std::ranges::sort(logic, {}, &Logic::unit);
+    for (uint32_t i = 0; i < logic.size(); ++i) at[logic[i].unit] = i;
+  }
+  for (Logic& l : logic) {
+    if (l.readers > 1 && !common) continue;
+    const Plan::Unit& un = k.plan.units[l.unit];
     if (un.proc)
-      logic[u] = weigh(d.codeOf(un.id), [](const Instr&, double) {});
+      l.own = weigh(d.codeOf(un.id), [](const Instr&, double) {});
     else
-      logic[u].cost = unitCost(u);
-    if (readers[u] == 1) continue;
-    if (common) *common += logic[u].cost + kMissed * logic[u].missed;
-    logic[u] = Weight();
+      l.own.cost = unitCost(l.unit);
+    if (l.readers == 1) continue;
+    *common += l.own.cost + kMissed * l.own.missed;
+    l.own = Weight();
   }
   for (size_t i = 0; i < ps.size(); ++i) {
     Load& l = loads[i];
-    for (uint32_t u : belows[i].units) l.cost += logic[u].cost, l.missed += logic[u].missed;
+    for (uint32_t u : belows[i].units) {
+      const Weight& w = logic[at[u]].own;
+      l.cost += w.cost, l.missed += w.missed;
+    }
     l.units = std::move(belows[i].units);
-    std::vector<uint64_t> edges(k.seen->words);
-    for (uint32_t o = 0; o < k.objects.size(); ++o)
-      for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-        if (s->target == ps[i]->group) {
-          const std::vector<uint64_t> e = k.seen->edges(o, s->edge);
-          for (uint32_t w = 0; w < edges.size(); ++w) edges[w] |= e[w];
-        }
+    const std::vector<uint64_t>& edges = d.wokenIn(ps[i]->group);
     const auto [n, with] = k.seen->share(edges, belows[i].all);
     const auto [n1, with1] = k.seen->share(edges, belows[i].first);
     if (n >= 8) l.share = std::min(double(with) / n, double(with1) / n + often[i]);
@@ -161,8 +172,7 @@ void Flow::eachBits(uint32_t id, const std::function<void(uint32_t, uint32_t, ui
   if (e.op == EOp::Read || e.op == EOp::ReadElem) fn(k.rep(e.a), 0, k.objects[k.rep(e.a)].width);
   int64_t lo = static_cast<int32_t>(e.b);
   uint64_t v = 0;
-  if (e.op == EOp::BitSel)
-    lo = Design::value(k, e.b, v) ? elab::dimAt(k.extra, e.c).offset(static_cast<int64_t>(v)) : -1;
+  if (e.op == EOp::BitSel) lo = d.value(e.b, v) ? elab::dimAt(k.extra, e.c).offset(static_cast<int64_t>(v)) : -1;
   if ((e.op == EOp::BitSel || e.op == EOp::PartSel) && k.exprs[e.a].op == EOp::Read && lo >= 0 &&
       lo + int64_t(e.width) <= int64_t(k.exprs[e.a].width))
     return fn(k.rep(k.exprs[e.a].a), static_cast<uint32_t>(lo), e.width);
@@ -176,13 +186,12 @@ void Flow::findClocks() {
     for (const Instr& in : d.codeOf(pi).ins)
       if (in.op == SOp::AssignNB || in.op == SOp::Assign)
         d.leaves(in.a, [&](const LVal& l) { writer[k.rep(l.obj)] |= 1u << bitOf(g), writers[k.rep(l.obj)].insert(g); });
-  for (uint32_t o = 0; o < k.objects.size(); ++o) {
+  for (uint32_t o : d.clocks) {
     if (d.cls[o] != Class::State && d.cls[o] != Class::Net) continue;
     Clock x1;
     x1.obj = o, x1.net = d.cls[o] == Class::Net;
     for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
       if (s->target < k.plan.groups.size()) x1.senses.emplace_back(s->target, s->edge);
-    if (x1.senses.empty()) continue;
     if (k.objects[o].count != 1) throw Refuse{"a clock that is an array"};
     behind(o, [&](uint32_t obj) {
       if (auto it = writer.find(obj); it != writer.end()) influences |= it->second;
@@ -235,12 +244,12 @@ void Flow::joinBusy(std::vector<Part>& ps, bool must) {
   }
   const bool one = !must && saved < price;
   std::vector<Part> left;
-  const char* tell = std::getenv("VAMSC_DIG_STATS");
+  const bool tell = testSwitch("VAMSC_DIG_STATS") == '4';
   for (size_t i = 0; i < ps.size(); ++i) {
     Part& p = ps[i];
     const Load& l = loads[i];
     const double apart = one ? HUGE_VAL : costApart(l);
-    if (tell && tell[0] == '4')
+    if (tell)
       std::fprintf(stderr, "  part of %u (%zu processes): cost %.0f, missed %.2f, runs in %.2f%s\n", p.cost,
                    p.procs.size(), l.cost, l.missed, l.share, l.cost <= apart ? ": busy" : "");
     if (l.cost > apart) {
@@ -478,7 +487,7 @@ FlowKernel Flow::make(const std::string& prefix) {
     }
     return f;
   };
-  if (const char* e = std::getenv("VAMSC_DIG_STATS"); e && e[0] == '4') tellLayout();
+  if (testSwitch("VAMSC_DIG_STATS") == '4') tellLayout();
   if (k.plan.wide()) out.wokenAt = more(8 * ((numBeyond() + 63) / 64), 8);
   if (split)
     pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64), dimAt = more(8 * actWords(), 64),

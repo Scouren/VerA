@@ -7,37 +7,11 @@
 #include <vector>
 
 #include "vams/base/config.h"
-#include "vams/base/logic.h"
+#include "vams/dig/planes.h"
 
 namespace vams::dig {
 
 struct Kernel;
-
-struct Planes {  // as LogicVec's: 0 is 00, 1 is 10, z is 01, x is 11 (a, b)
-  uint64_t a, b;
-  bool operator==(const Planes&) const = default;
-};
-inline Bit bitOf(const Planes& v) {  // the lowest
-  return static_cast<Bit>((v.a & 1) | (v.b & 1) << 1);
-}
-// Table 9-2: 1 posedge, 2 negedge.
-constexpr bool isEdge(uint8_t edge, Bit from, Bit to) {
-  const Bit off = edge == 1 ? Bit::Zero : Bit::One, on = edge == 1 ? Bit::One : Bit::Zero;
-  return (from == off && to != off) || (from != on && to == on);
-}
-
-inline Planes bitAnd(const Planes& x, const Planes& y) {
-  const uint64_t some = (x.a | x.b) & (y.a | y.b);  // neither is a 0
-  return {some, some & ~(x.a & ~x.b & y.a & ~y.b)};
-}
-inline Planes bitOr(const Planes& x, const Planes& y) {
-  const uint64_t some = x.a | x.b | y.a | y.b;
-  return {some, some & ~((x.a & ~x.b) | (y.a & ~y.b))};
-}
-inline Planes bitXor(const Planes& x, const Planes& y) {
-  const uint64_t b = x.b | y.b;
-  return {(x.a ^ y.a) | b, b};
-}
 
 struct FlatOp {
   enum Kind : uint8_t {

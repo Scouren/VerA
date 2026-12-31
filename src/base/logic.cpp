@@ -34,13 +34,28 @@ inline void putBits(u64* p, uint64_t pos, unsigned n, u64 v) {
   }
 }
 void blit(u64* dst, uint64_t dpos, const u64* src, uint64_t spos, uint64_t n) {
-  while (n) {
-    unsigned k = n > 64 ? 64 : static_cast<unsigned>(n);
+  auto field = [&](uint64_t bits) {
+    const unsigned k = static_cast<unsigned>(bits);
     putBits(dst, dpos, k, getBits(src, spos, k));
     dpos += k;
     spos += k;
     n -= k;
+  };
+  if (n > 64) {
+    if (dpos & 63) field(64 - (dpos & 63));  // up to a word of dst, then whole words
+    u64* const to = dst + (dpos >> 6);
+    const u64* const from = src + (spos >> 6);
+    const uint64_t words = n >> 6;
+    const unsigned o = static_cast<unsigned>(spos & 63);
+    if (o == 0)
+      std::copy_n(from, words, to);
+    else
+      for (uint64_t w = 0; w < words; ++w) to[w] = from[w] >> o | from[w + 1] << (64 - o);
+    dpos += words * 64;
+    spos += words * 64;
+    n &= 63;
   }
+  if (n != 0) field(n);
 }
 void fillBits(u64* dst, uint64_t pos, uint64_t n, bool one) {
   while (n) {
@@ -174,9 +189,11 @@ LogicVec resize(const LogicVec& v, uint32_t width, bool sgn) {
 // ---- bit-wise -------------------------------------------------------------------------------
 LogicVec bitNot(const LogicVec& v) {
   LogicVec r(v.width());
+  const u64 *va = v.a(), *vb = v.b();
+  u64 *ra = r.a(), *rb = r.b();
   for (uint32_t i = 0, n = v.words(); i < n; ++i) {
-    r.b()[i] = v.b()[i];
-    r.a()[i] = ~v.a()[i] | v.b()[i];
+    rb[i] = vb[i];
+    ra[i] = ~va[i] | vb[i];
   }
   r.normalize();
   return r;
@@ -184,12 +201,14 @@ LogicVec bitNot(const LogicVec& v) {
 LogicVec bitAnd(const LogicVec& x, const LogicVec& y) {
   VAMS_DASSERT(x.width() == y.width());
   LogicVec r(x.width());
+  const u64 *xa = x.a(), *xb = x.b(), *ya = y.a(), *yb = y.b();
+  u64 *ra = r.a(), *rb = r.b();
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
-    u64 one = x.a()[i] & ~x.b()[i] & y.a()[i] & ~y.b()[i];
-    u64 zero = (~x.a()[i] & ~x.b()[i]) | (~y.a()[i] & ~y.b()[i]);
+    u64 one = xa[i] & ~xb[i] & ya[i] & ~yb[i];
+    u64 zero = (~xa[i] & ~xb[i]) | (~ya[i] & ~yb[i]);
     u64 unk = ~(one | zero);
-    r.a()[i] = one | unk;
-    r.b()[i] = unk;
+    ra[i] = one | unk;
+    rb[i] = unk;
   }
   r.normalize();
   return r;
@@ -197,12 +216,14 @@ LogicVec bitAnd(const LogicVec& x, const LogicVec& y) {
 LogicVec bitOr(const LogicVec& x, const LogicVec& y) {
   VAMS_DASSERT(x.width() == y.width());
   LogicVec r(x.width());
+  const u64 *xa = x.a(), *xb = x.b(), *ya = y.a(), *yb = y.b();
+  u64 *ra = r.a(), *rb = r.b();
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
-    u64 one = (x.a()[i] & ~x.b()[i]) | (y.a()[i] & ~y.b()[i]);
-    u64 zero = ~x.a()[i] & ~x.b()[i] & ~y.a()[i] & ~y.b()[i];
+    u64 one = (xa[i] & ~xb[i]) | (ya[i] & ~yb[i]);
+    u64 zero = ~xa[i] & ~xb[i] & ~ya[i] & ~yb[i];
     u64 unk = ~(one | zero);
-    r.a()[i] = one | unk;
-    r.b()[i] = unk;
+    ra[i] = one | unk;
+    rb[i] = unk;
   }
   r.normalize();
   return r;
@@ -210,10 +231,12 @@ LogicVec bitOr(const LogicVec& x, const LogicVec& y) {
 LogicVec bitXor(const LogicVec& x, const LogicVec& y) {
   VAMS_DASSERT(x.width() == y.width());
   LogicVec r(x.width());
+  const u64 *xa = x.a(), *xb = x.b(), *ya = y.a(), *yb = y.b();
+  u64 *ra = r.a(), *rb = r.b();
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
-    u64 unk = x.b()[i] | y.b()[i];
-    r.a()[i] = (x.a()[i] ^ y.a()[i]) | unk;
-    r.b()[i] = unk;
+    u64 unk = xb[i] | yb[i];
+    ra[i] = (xa[i] ^ ya[i]) | unk;
+    rb[i] = unk;
   }
   r.normalize();
   return r;
@@ -221,10 +244,12 @@ LogicVec bitXor(const LogicVec& x, const LogicVec& y) {
 LogicVec bitXnor(const LogicVec& x, const LogicVec& y) {
   VAMS_DASSERT(x.width() == y.width());
   LogicVec r(x.width());
+  const u64 *xa = x.a(), *xb = x.b(), *ya = y.a(), *yb = y.b();
+  u64 *ra = r.a(), *rb = r.b();
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
-    u64 unk = x.b()[i] | y.b()[i];
-    r.a()[i] = ~(x.a()[i] ^ y.a()[i]) | unk;
-    r.b()[i] = unk;
+    u64 unk = xb[i] | yb[i];
+    ra[i] = ~(xa[i] ^ ya[i]) | unk;
+    rb[i] = unk;
   }
   r.normalize();
   return r;
@@ -369,10 +394,11 @@ Bit le(const LogicVec& x, const LogicVec& y, bool sgn) {
 }
 Bit eq(const LogicVec& x, const LogicVec& y) {
   VAMS_DASSERT(x.width() == y.width());
+  const u64 *xa = x.a(), *xb = x.b(), *ya = y.a(), *yb = y.b();
   bool unknown = false;
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
-    u64 unk = x.b()[i] | y.b()[i];
-    if ((x.a()[i] ^ y.a()[i]) & ~unk) return Bit::Zero;  // two known bits differ
+    u64 unk = xb[i] | yb[i];
+    if ((xa[i] ^ ya[i]) & ~unk) return Bit::Zero;  // two known bits differ
     unknown |= unk != 0;
   }
   return unknown ? Bit::X : Bit::One;
@@ -383,13 +409,14 @@ bool caseEq(const LogicVec& x, const LogicVec& y) {
 }
 bool caseMatch(const LogicVec& x, const LogicVec& y, bool zDontCare, bool xDontCare) {
   VAMS_DASSERT(x.width() == y.width());
+  const u64 *xa = x.a(), *xb = x.b(), *ya = y.a(), *yb = y.b();
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
     u64 dont = 0;
     if (xDontCare)
-      dont = x.b()[i] | y.b()[i];
+      dont = xb[i] | yb[i];
     else if (zDontCare)
-      dont = (~x.a()[i] & x.b()[i]) | (~y.a()[i] & y.b()[i]);
-    if (((x.a()[i] ^ y.a()[i]) | (x.b()[i] ^ y.b()[i])) & ~dont) return false;
+      dont = (~xa[i] & xb[i]) | (~ya[i] & yb[i]);
+    if (((xa[i] ^ ya[i]) | (xb[i] ^ yb[i])) & ~dont) return false;
   }
   return true;
 }
@@ -473,10 +500,12 @@ void assignPart(LogicVec& dst, int64_t lo, const LogicVec& src) {
 LogicVec merge(const LogicVec& x, const LogicVec& y) {
   VAMS_DASSERT(x.width() == y.width());
   LogicVec r(x.width());
+  const u64 *xa = x.a(), *xb = x.b(), *ya = y.a(), *yb = y.b();
+  u64 *ra = r.a(), *rb = r.b();
   for (uint32_t i = 0, n = x.words(); i < n; ++i) {
-    u64 unk = x.b()[i] | y.b()[i] | (x.a()[i] ^ y.a()[i]);
-    r.a()[i] = x.a()[i] | unk;
-    r.b()[i] = unk;
+    u64 unk = xb[i] | yb[i] | (xa[i] ^ ya[i]);
+    ra[i] = xa[i] | unk;
+    rb[i] = unk;
   }
   r.normalize();
   return r;

@@ -1,5 +1,6 @@
 // source/ and lex/: locations, the token tables, the lexer.
 #include "helpers.h"
+#include "vams/lex/token_tables.h"
 
 using namespace vams;
 
@@ -138,4 +139,30 @@ TEST(lexer_reports_and_recovers) {
   CHECK_EQ(errors, 3u);  // control character, unterminated string, unterminated comment
   CHECK(k.back() == TokenKind::Eof);
   CHECK(std::ranges::count(k, TokenKind::Identifier) == 2);  // a and b still lexed
+}
+
+// scanString against a loop over the characters: every length, and what can stand in a string at every place.
+TEST(strings_end_where_a_loop_over_them_ends) {
+  auto plain = [](const char* p) {
+    const char* continued = nullptr;
+    for (++p; *p != '\0' && *p != '"' && *p != '\n'; ++p) {
+      if (*p != '\\') continue;
+      if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {
+        if (!continued) continued = p;
+        p += p[1] == '\n' ? 1 : 2;
+      } else if (p[1] != '\0') {
+        ++p;
+      }
+    }
+    return StringScan{*p == '"' ? p + 1 : p, *p == '"', continued};
+  };
+  for (const std::string_view what : {"", "\"", "\\\"", "\\", "\n", "\\\n", "\\\r\n", "\r", "\\\\", "\\\\\""})
+    for (const std::string_view end : {"\" x", "", "\n\"", "\\"})
+      for (size_t length = 0; length <= 97; ++length)
+        for (size_t at = 0; at <= length; at += 1 + length / 12) {
+          std::string text = "\"" + std::string(at, 'a');
+          text.append(what).append(length - at, 'b').append(end).append(kSourcePadding, '\0');
+          const StringScan got = scanString(text.data()), want = plain(text.data());
+          CHECK(got.end == want.end && got.terminated == want.terminated && got.continued == want.continued);
+        }
 }

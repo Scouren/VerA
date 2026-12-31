@@ -52,7 +52,14 @@ class EventQueue {
       std::swap(items, from.items), std::swap(capacity, from.capacity);
       std::swap(head, from.head), std::swap(size, from.size);
     }
+    // There is no place behind the last one: those before the first are used again when they are half of all (a loop
+    // without time never empties its list), else the list gets longer.
     [[gnu::noinline]] void grow() {
+      if (head && head >= capacity / 2) {
+        std::copy(items + head, items + size, items);
+        size -= std::exchange(head, 0);
+        return;
+      }
       capacity = std::max<uint32_t>(16, capacity * 2);
       Event* const more = new Event[capacity];
       std::copy(items, items + size, more);

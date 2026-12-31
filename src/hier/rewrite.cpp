@@ -32,7 +32,7 @@ FlatWriter::Emit Flattener::entityEmitter(elab::Entity e, uint32_t found, Symbol
       }
       return nameEmitter(netSym(e.id));
     }
-    case elab::Entity::Param: return nameEmitter(flatSym(d.params[e.id].scope, d.params[e.id].name));
+    case elab::Entity::Param: return nameEmitter(paramSym(e.id));
     case elab::Entity::Genvar: {  // a genvar as the index of an analog `for` (unrolled): an integer of the flat module
       if (recordSources_) usedGenvars_.insert({found, orig.v});
       return Emit{Emit::Name, flatSym(found, orig), 0};
@@ -212,6 +212,18 @@ void Flattener::collectBlock(uint32_t node, uint32_t scope) {
   blockPath_.resize(around);
 }
 
+// Whether name token `tok` declares a variable of `scope`, a module or a generate block (not one of a named block in it).
+bool Flattener::declaresVariable(uint32_t scope, uint32_t tok) const {
+  if (inRoutine(scope)) return false;
+  auto declares = [&](uint32_t o) {
+    return d.objects[o].declTok == tok && d.objects[o].scope == scope && d.objects[o].kind != elab::ObjKind::Net;
+  };
+  const elab::Entity e = d.member(scope, el.tokSym(tok));
+  if (e.kind != elab::Entity::Object) return false;
+  if (d.objects[e.id].scope == scope) return declares(e.id);
+  return std::ranges::any_of(objectsOf_.of(scope), declares);  // a paramset variable of that name hides it
+}
+
 // The names a declaration declares are its own (a paramset variable of the same name hides a module's from outside only).
 void Flattener::collectVariables(uint32_t node, uint32_t scope) {
   const NodeId n(node);
@@ -219,11 +231,9 @@ void Flattener::collectVariables(uint32_t node, uint32_t scope) {
   // a module's from outside only).
   for (uint32_t ch : ast.list(n)) {
     NodeId x(ch);
-    auto own = declByTok_.find((uint64_t(scope) << 32) | ast.mainToken(x));
-    if ((ast.kind(x) == NodeKind::Ident || ast.kind(x) == NodeKind::Declarator) && !inRoutine(scope) &&
-        own != declByTok_.end()) {
-      uint32_t tok = ast.mainToken(x);
-      replaceToken(tok, nameUnless(el.tokSym(tok), flatSym(d.objects[own->second].scope, el.tokSym(tok))));
+    if (const uint32_t tok = ast.mainToken(x);
+        (ast.kind(x) == NodeKind::Ident || ast.kind(x) == NodeKind::Declarator) && declaresVariable(scope, tok)) {
+      replaceToken(tok, nameUnless(el.tokSym(tok), flatSym(scope, el.tokSym(tok))));
       if (ast.kind(x) == NodeKind::Declarator) ast.forEachChild(x, [&](NodeId g) { collect(g.v, scope); });
     } else {
       collect(ch, scope);

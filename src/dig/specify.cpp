@@ -63,15 +63,13 @@ void Kernel::pathSourceChanged(uint32_t id) {
   PathRt& p = paths[id];
   movedAt_ = now;
   curFrames = nullptr;
+  p.srcPlaces.resize(p.srcExprs.size());
   for (size_t i = 0; i < p.srcExprs.size(); ++i) {
-    LogicVec v = evalVec(p.srcExprs[i]);
-    LogicVec old = p.srcLast[i].width() ? p.srcLast[i] : LogicVec::filled(v.width(), Bit::X);
-    if (p.srcLast[i].width() && v == old) continue;
-    bool first = p.srcLast[i].width() == 0;
-    p.srcLast[i] = v;
-    if (p.edge) {  // of a vector: its least significant bit (14.2.3)
-      if (!isEdge(p.edge, old.bit(0), v.bit(0))) continue;
-    }
+    const LogicVec v = evalPlaced(p.srcExprs[i], p.srcPlaces[i]), old = std::exchange(p.srcLast[i], v);
+    const bool first = old.width() == 0;
+    if (!first && v == old) continue;
+    // of a vector: its least significant bit (14.2.3)
+    if (p.edge && !isEdge(p.edge, first ? Bit::X : old.bit(0), v.bit(0))) continue;
     if (!p.full && !p.edge && p.srcTime.size() > 1) {
       for (uint32_t b = 0; b < p.srcTime.size(); ++b)
         if (first || v.bit(b) != old.bit(b)) p.srcTime[b] = now;
@@ -85,6 +83,7 @@ void Kernel::pathSourceChanged(uint32_t id) {
 // when no conditional path between the same terminals is among them.
 void Kernel::activePaths(uint32_t port, std::vector<uint32_t>& active) {
   const std::vector<uint32_t>& all = portPaths.at(port);
+  active.reserve(all.size());
   uint32_t savedScope = curScope;
   size_t conditional = 0;  // the first `conditional` ones
   for (uint32_t id : all) {
@@ -153,8 +152,12 @@ bool Kernel::pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit fr
 // The value behind an output port changed: every bit takes its own path to the outside.
 void Kernel::evalPath(uint32_t id, const LogicVec& v) {
   const uint32_t port = assigns[id].pathOut;
-  std::vector<uint32_t> active;
-  activePaths(port, active);
+  const std::vector<uint32_t>& all = portPaths.at(port);
+  std::vector<uint32_t> some;
+  const bool conditions =
+      std::ranges::any_of(all, [&](uint32_t p) { return paths[p].cond != kNone32 || paths[p].ifnone; });
+  if (conditions) activePaths(port, some);
+  const std::vector<uint32_t>& active = conditions ? some : all;
   PulseStyle ps;
   if (auto it = pulseStyles.find(port); it != pulseStyles.end()) ps = it->second;
   sendDelayed(id, v, ps, [&](uint32_t bit, Bit from, Bit to, uint64_t& at, uint64_t& reject, uint64_t& error) {
@@ -346,6 +349,7 @@ void Kernel::splitPath(uint32_t id) {
   auto piece = [&](size_t src, uint32_t bit, bool allBits, uint32_t dstBit) {
     PathRt p = whole;
     p.full = true;
+    p.srcPlaces.clear();
     p.dstLo = whole.dstLo + dstBit, p.dstWidth = 1;
     p.srcs = {whole.srcs[src]};
     p.srcTime = {whole.srcTime.size() > 1 ? whole.srcTime[dstBit] : whole.srcTime[0]};
@@ -403,19 +407,19 @@ void Kernel::timingEvent(uint32_t id) {
   };
   // The transition of a terminal: a scalar's bit; any change of a vector is one
   // transition (15.7), its edge read from the least significant bit.
-  auto transition = [&](uint32_t expr, LogicVec& last, bool& seen, Bit& from, Bit& to) -> bool {
-    LogicVec v = evalVec(expr);
-    LogicVec old = seen ? last : LogicVec::filled(v.width(), Bit::X);
+  auto transition = [&](uint32_t expr, WaitPlace& place, LogicVec& last, bool& seen, Bit& from, Bit& to) -> bool {
+    LogicVec v = evalPlaced(expr, place);
     if (seen && v == last) return false;
-    seen = true;
-    last = v;
     auto norm = [](Bit b) {
       return b == Bit::Z ? Bit::X : b;
     };
-    from = norm(old.bit(0));
+    from = norm(seen ? last.bit(0) : Bit::X);
     to = norm(v.bit(0));
+    const bool asBefore = !seen && v == LogicVec::filled(v.width(), Bit::X);
+    seen = true;
+    last = std::move(v);
     if (from != to) return true;
-    if (v.width() == 1 || v == old) return false;
+    if (last.width() == 1 || asBefore) return false;
     from = Bit::Zero, to = Bit::One;  // a vector changed in another bit
     return true;
   };
@@ -428,14 +432,14 @@ void Kernel::timingEvent(uint32_t id) {
     const uint32_t edge = static_cast<uint32_t>(f) * 4 + static_cast<uint32_t>(to2);
     schedule(now + d, {.kind = Event::TimingDelayed, .a = id, .b = data, .lo = static_cast<int32_t>(edge), .x = c});
   };
-  if (transition(t.refExpr, t.lastRef, t.seenRef, from, to)) {
+  if (transition(t.refExpr, t.refPlace, t.lastRef, t.seenRef, from, to)) {
     bool c = cond(t.refCond) && cond(t.checkCond);
     if (t.refDelay)
       later(false, from, to, c, t.refDelay);
     else
       violation = t.check.reference(now, from, to, c) || violation;
   }
-  if (t.dataExpr != kNone32 && transition(t.dataExpr, t.lastData, t.seenData, from, to)) {
+  if (t.dataExpr != kNone32 && transition(t.dataExpr, t.dataPlace, t.lastData, t.seenData, from, to)) {
     bool c = cond(t.dataCond) && cond(t.stampCond);
     if (t.dataDelay)
       later(true, from, to, c, t.dataDelay);

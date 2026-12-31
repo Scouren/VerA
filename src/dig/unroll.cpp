@@ -17,6 +17,16 @@ constexpr size_t kMaxInstrs = 4096;  // that loops may make of a body; a long bo
 struct Known final : elab::ExprEval {  // evaluates over the known variables
   const Kernel& k;
   std::map<uint32_t, LogicVec> vars;
+  uint64_t ever = 0;  // bit o % 64 for each variable o that has been in `vars`: most that are written never were
+  bool may(uint32_t obj) const { return ever >> obj % 64 & 1; }
+  void learn(uint32_t obj, LogicVec v) {
+    ever |= uint64_t(1) << obj % 64;
+    vars[obj] = std::move(v);
+  }
+  void forget(const std::vector<uint32_t>& written) {
+    for (uint32_t o : written)
+      if (may(o)) vars.erase(o);
+  }
   explicit Known(const Kernel& kernel) : ExprEval(kernel.design), k(kernel) {}
   LogicVec readObject(uint32_t obj, uint32_t) override { return vars.at(k.rep(obj)); }
   double readReal(uint32_t, uint32_t) override { return 0.0; }
@@ -36,7 +46,7 @@ struct Known final : elab::ExprEval {  // evaluates over the known variables
     };
     switch (x.op) {
       case EOp::Const: return true;
-      case EOp::Read: return vars.count(k.rep(x.a)) != 0;
+      case EOp::Read: return may(k.rep(x.a)) && vars.contains(k.rep(x.a));
       case EOp::Neg:
       case EOp::BitNot:
       case EOp::LogNot:
@@ -114,8 +124,8 @@ struct Unroller {
     }
   }
   void forget(uint32_t from, uint32_t to) {
-    for (uint32_t pc = from; pc < to; ++pc)
-      for (uint32_t o : writes[pc]) env.vars.erase(o);
+    if (env.vars.empty()) return;
+    for (uint32_t pc = from; pc < to; ++pc) env.forget(writes[pc]);
   }
   // The turns of the loop [pc, end], one after the other. False: their number is not known, or too large.
   bool turns(uint32_t pc, uint32_t end) {
@@ -142,13 +152,16 @@ struct Unroller {
   // Copies [from, to); a jump to `to` goes to what follows the copy.
   bool range(uint32_t from, uint32_t to) {
     std::vector<uint32_t> at(to - from + 1, kNone32);
-    std::vector<std::pair<uint32_t, uint32_t>> forward;  // (source, target) of the jumps copied so far
+    // Per target of the jumps copied so far, the first one: what is written from there on is not known at the target.
+    std::vector<uint32_t> source(to - from + 1, kNone32);
+    auto jump = [&](uint32_t pc, uint32_t target) {
+      source[target - from] = std::min(source[target - from], pc);
+    };
     const size_t begin = out.ins.size();
     std::vector<std::pair<size_t, uint32_t>> cases;  // copies of a Case: its table is relocated below
     for (uint32_t pc = from; pc < to;) {
       if (made > kMaxInstrs) return false;
-      for (auto& [s, t] : forward)
-        if (t == pc) forget(s, pc);
+      if (source[pc - from] != kNone32) forget(source[pc - from], pc);
       at[pc - from] = static_cast<uint32_t>(out.ins.size());
       const Instr in = c.ins[pc];
       if (back[pc]) {  // a loop: [pc] is its test, [back] its jump back
@@ -174,7 +187,7 @@ struct Unroller {
           forget(pc, end);
         }
         for (size_t i = leavingWere; i < leaving.size(); ++i)
-          if (leaving[i].second <= to) forward.emplace_back(pc, leaving[i].second);
+          if (leaving[i].second <= to) jump(pc, leaving[i].second);
         pc = end + 1;
         continue;
       }
@@ -193,16 +206,16 @@ struct Unroller {
             break;
           }
           if (in.a <= pc || in.a > to) return false;
-          forward.emplace_back(pc, in.a);
+          jump(pc, in.a);
           out.ins.push_back(now(in));
           break;
         case SOp::Case: {
           if (in.c <= pc || in.c > to) return false;
-          forward.emplace_back(pc, in.c);
+          jump(pc, in.c);
           for (uint32_t i = 0; i < k.extra[in.b]; i += 2) {
             uint32_t t = k.extra[in.b + 2 + i];
             if (t <= pc || t > to) return false;
-            forward.emplace_back(pc, t);
+            jump(pc, t);
           }
           cases.emplace_back(out.ins.size(), pc);
           out.ins.push_back(now(in));
@@ -215,22 +228,21 @@ struct Unroller {
           LogicVec v;
           if (known) v = lv::resize(env.evalVec(in.b), l.width, false);
           const Instr mine = now(in);
-          for (uint32_t o : writes[pc]) env.vars.erase(o);
-          if (known) env.vars[k.rep(l.obj)] = std::move(v);
+          env.forget(writes[pc]);
+          if (known) env.learn(k.rep(l.obj), std::move(v));
           out.ins.push_back(mine);
           break;
         }
         default: {
           const Instr mine = now(in);
-          for (uint32_t o : writes[pc]) env.vars.erase(o);
+          env.forget(writes[pc]);
           out.ins.push_back(mine);
           break;
         }
       }
       ++pc;
     }
-    for (auto& [s, t] : forward)
-      if (t == to) forget(s, to);
+    if (source[to - from] != kNone32) forget(source[to - from], to);
     at[to - from] = static_cast<uint32_t>(out.ins.size());
     // Copies of inner loops jump inside themselves and are relocated already: only this range's own.
     for (uint32_t pc = from; pc < to; ++pc) {

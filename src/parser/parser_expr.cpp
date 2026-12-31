@@ -10,16 +10,18 @@ using TK = TokenKind;
 uint32_t Parser::parseExpr() {
   uint32_t t = pos_;
   if (!enter(t)) return addNode(NodeKind::Error, t);
-  uint32_t cond = parseBinary(1);
-  if (at(TK::Question)) {
-    uint32_t q = advance();
-    uint32_t attrs = parseAttributes();
-    uint32_t a = parseExpr();
-    uint32_t b = expect(TK::Colon) ? parseExpr() : addNode(NodeKind::Error, pos_);
-    cond = sideAttributes(attrs, addNode(NodeKind::Ternary, q, cond, addPair(a, b)));
-  }
+  uint32_t e = parseBinary(1);
+  if (at(TK::Question)) e = parseTernary(e);
   leave();
-  return cond;
+  return e;
+}
+
+uint32_t Parser::parseTernary(uint32_t cond) {
+  uint32_t q = advance();
+  uint32_t attrs = parseAttributes();
+  uint32_t a = parseExpr();
+  uint32_t b = expect(TK::Colon) ? parseExpr() : addNode(NodeKind::Error, pos_);
+  return sideAttributes(attrs, addNode(NodeKind::Ternary, q, cond, addPair(a, b)));
 }
 
 // expression [: expression : expression]        (min:typ:max, A.8.3)
@@ -56,14 +58,14 @@ uint32_t Parser::parseBinaryFrom(uint32_t lhs, uint8_t minPrec) {
   if (lhs == 0) lhs = parseUnary();
   for (;;) {
     TK k = peek();
-    BinaryOpInfo op = kBinaryOps[idx(k)];
-    if (op.precedence == 0 || op.precedence < minPrec) break;
+    const uint8_t precedence = kBinaryPrecedence[idx(k)];
+    if (precedence < minPrec) break;                  // (0: no binary operator; minPrec is at least 1)
     if (k == TK::AndAndAnd && inTimingCheck_) break;  // there it ends the event and starts its condition
     if (!enter(pos_)) break;                          // a chain a+b+c+... is a left-deep tree: each link counts
     ++entered;
     uint32_t opTok = advance();
     uint32_t attrs = parseAttributes();
-    uint8_t next = static_cast<uint8_t>(op.rightAssoc ? op.precedence : op.precedence + 1);
+    const uint8_t next = static_cast<uint8_t>(precedence + 1);  // they associate to the left
     uint32_t rhs;
     if (k == TK::AndAndAnd) {
       // `a &&& b` in an expression is `a && (&b)`: the third `&` is a reduction operator on
@@ -79,8 +81,7 @@ uint32_t Parser::parseBinaryFrom(uint32_t lhs, uint8_t minPrec) {
   return lhs;
 }
 
-uint32_t Parser::parseUnary() {
-  if (!kPrefixOps[idx(peek())]) return parsePrimary();
+uint32_t Parser::parsePrefixed() {
   uint32_t op = advance();
   if (!enter(op)) return addNode(NodeKind::Error, op);
   uint32_t attrs = parseAttributes();
@@ -220,8 +221,8 @@ void Parser::parseCallArgs(uint32_t open) {
 }
 
 // What may follow a name: .member, [index], [msb:lsb], [base+:width], [base-:width], (arguments).
-uint32_t Parser::parsePostfix(uint32_t base) {
-  while (kPostfixStart.has(k_[pos_])) {
+uint32_t Parser::parseSelects(uint32_t base) {
+  while (kPostfixStart.has(peek())) {
     if (at(TK::Dot)) {
       const TK name = peek(1), then = peek(2);
       const bool member = name == TK::Identifier ||
@@ -284,6 +285,11 @@ uint32_t Parser::parseLvalue() {
   return parsePostfix(addNode(NodeKind::Ident, advance()));
 }
 
+uint32_t Parser::noExpression() {
+  error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
+  return addNode(NodeKind::Error, pos_);
+}
+
 uint32_t Parser::parsePrimary() {
   switch (peek()) {
     case TK::IntLiteral:
@@ -304,13 +310,11 @@ uint32_t Parser::parsePrimary() {
         advance();
         return addNode(NodeKind::Ident, advance());
       }
-      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
-      return addNode(NodeKind::Error, pos_);
+      return noExpression();
     case TK::KwPotential:
     case TK::KwFlow:  // generic access functions, potential(b) and flow(a, b) (LRM 5.4.1)
       if (analogLang() && peek(1) == TK::LParen) return parsePostfix(addNode(NodeKind::Ident, advance()));
-      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
-      return addNode(NodeKind::Error, pos_);
+      return noExpression();
     case TK::SystemIdentifier: {
       if (atRootName()) return parsePostfix(addNode(NodeKind::Ident, advance()));
       uint32_t name = advance();
@@ -336,17 +340,14 @@ uint32_t Parser::parsePrimary() {
         expect(TK::Gt, name);
         return addNode(NodeKind::PortBranch, name, index);
       }
-      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
-      return addNode(NodeKind::Error, pos_);
+      return noExpression();
     case TK::LParen: {
       uint32_t open = advance();
       uint32_t e = parseMinTypMax();
       expect(TK::RParen, open);
       return e;
     }
-    default:
-      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
-      return addNode(NodeKind::Error, pos_);
+    default: return noExpression();
   }
 }
 

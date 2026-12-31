@@ -348,21 +348,50 @@ std::string configText(const Unit& x, bool lto) {
   return text;
 }
 
+// The numbers and bytes of the unit's large tables (a design's image, its names), out of the module while this lives:
+// LLVM's writer of bitcode spends a hundred instructions on every element, the hash three on a byte.
+class TablesApart {
+ public:
+  explicit TablesApart(LLVMModuleRef mod) {
+    constexpr size_t kLarge = 1024;  // bytes
+    for (LLVMValueRef g = LLVMGetFirstGlobal(mod); g; g = LLVMGetNextGlobal(g)) {
+      LLVMValueRef init = LLVMGetInitializer(g);
+      size_t size = 0;
+      if (!init || !LLVMIsAConstantDataArray(init)) continue;
+      const char* bytes = LLVMGetAsString(init, &size);
+      if (size < kLarge) continue;
+      taken_.push_back({g, init, {bytes, size}});
+      LLVMSetInitializer(g, LLVMGetPoison(LLVMTypeOf(init)));
+    }
+  }
+  ~TablesApart() {
+    for (const Table& t : taken_) LLVMSetInitializer(t.variable, t.init);
+  }
+  TablesApart(const TablesApart&) = delete;
+  void hash(Hasher& h) const {
+    for (const Table& t : taken_) h.field(t.bytes);
+  }
+
+ private:
+  struct Table {
+    LLVMValueRef variable, init;
+    std::string_view bytes;
+  };
+  std::vector<Table> taken_;
+};
+
 // The unit as emitted, for the record of what became of it. The cut and the partition are
 // vamsc's own code, so the key holds vamsc's build.
 Hash256 unitKey(const Unit& x, bool lto) {
   static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
+  Hasher h;
+  h.field("vamsc-unit-3").field(self).field(configText(x, lto)).field(x.tag).field(x.largeBody ? "large" : "");
+  const TablesApart tables(x.mod);
+  tables.hash(h);
   LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
-  const Hash256 key = Hasher()
-                          .field("vamsc-unit-2")
-                          .field(self)
-                          .field(configText(x, lto))
-                          .field(x.tag)
-                          .field(x.largeBody ? "large" : "")
-                          .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)})
-                          .finish();
+  h.field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)});
   LLVMDisposeMemoryBuffer(bc);
-  return key;
+  return h.finish();
 }
 
 size_t instructionsOf(LLVMModuleRef mod) {

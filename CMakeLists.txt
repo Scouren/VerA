@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(vamsc LANGUAGES C CXX)
+project(vamsc VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,18 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION
   add_compile_options(-D__cpp_concepts=202002L -Wno-builtin-macro-redefined)
 endif()
 find_package(Threads REQUIRED)
+
+# Where the compiler looks for what it needs at run time: here, or with VAMS_INSTALL where `cmake --install` puts it
+# (at the end of this file). An installed vamsc needs VAMS_INSTALL=ON; the tests need it off.
+option(VAMS_INSTALL "Build a compiler that finds its libraries below CMAKE_INSTALL_PREFIX" OFF)
+include(GNUInstallDirs)
+if(VAMS_INSTALL)
+  set(VAMS_RUNTIME_DIR ${CMAKE_INSTALL_FULL_LIBDIR}/vamsc)
+  set(VAMS_STDLIB_DIR ${CMAKE_INSTALL_FULL_DATADIR}/vamsc/stdlib)
+else()
+  set(VAMS_RUNTIME_DIR ${CMAKE_BINARY_DIR})
+  set(VAMS_STDLIB_DIR ${CMAKE_SOURCE_DIR}/stdlib)
+endif()
 
 # --- build speed ------------------------------------------------------------------------
 # lld links the compiler and the test tools several times faster than GNU ld. The runtime
@@ -303,7 +315,7 @@ add_library(vamsrt STATIC runtime/vams_main.c)
 set_target_properties(vamsrt PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 target_compile_definitions(vamsrt PRIVATE _POSIX_C_SOURCE=200809L)
 # (Of the one file that uses it: the objects of the others are the same in every build directory, and a compile cache can share them.)
-set_property(SOURCE src/backend/link.cpp APPEND PROPERTY COMPILE_DEFINITIONS VAMS_RUNTIME_DIR="${CMAKE_BINARY_DIR}")
+set_property(SOURCE src/backend/link.cpp APPEND PROPERTY COMPILE_DEFINITIONS VAMS_RUNTIME_DIR="${VAMS_RUNTIME_DIR}")
 add_dependencies(vams vamsrt)
 # The testbench of an executable built from a source with `//!` lines (C++: the reference
 # runner of vamssim over the compiled model).
@@ -437,7 +449,7 @@ add_dependencies(vamsc-gm vamsdev)
 target_compile_definitions(vamsc-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc")
 add_dependencies(vamsc-test vamsc-osdi-host vamsc)
 # The driver finds disciplines.vams / constants.vams without -I.
-target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib")
+target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${VAMS_STDLIB_DIR}")
 # The speed gate (tools/vamsc-bench/gate.h) has a baseline per build type, compiler and LLVM.
 target_compile_definitions(vamsc-bench PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib" VAMS_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
   $<$<BOOL:${VAMS_SANITIZE}>:VAMS_SANITIZE>)
@@ -491,3 +503,24 @@ foreach(tool vamsc vamsc-test)
     target_link_libraries(${tool} PRIVATE ${CMAKE_DL_LIBS})
   endif()
 endforeach()
+
+# --- installation: `cmake --install`, `cpack -G DEB` (configured with -DVAMS_INSTALL=ON) ------
+install(TARGETS vamsc vamsc-osdi-host RUNTIME)
+install(TARGETS vamsrt vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/vamsc)
+if(VAMS_LTO_READY)
+  install(DIRECTORY ${VAMS_LTO_DIR} DESTINATION ${CMAKE_INSTALL_LIBDIR}/vamsc PATTERN "*.bc*" EXCLUDE PATTERN "*.tmp" EXCLUDE)
+endif()
+install(DIRECTORY stdlib DESTINATION ${CMAKE_INSTALL_DATADIR}/vamsc)
+install(FILES runtime/vams_model.h include/vams/vpi/vpi_user.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vamsc)
+
+set(CPACK_PACKAGE_NAME vamsc)
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Compiler for Verilog, Verilog-A and Verilog-AMS")
+set(CPACK_PACKAGING_INSTALL_PREFIX ${CMAKE_INSTALL_PREFIX})
+set(CPACK_STRIP_FILES ON)
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "vamsc")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)   # libLLVM, libstdc++
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "g++")  # it links what vamsc makes
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "lld")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+include(CPack)

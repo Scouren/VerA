@@ -52,10 +52,13 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     std::fprintf(stderr, "vamsc digital components:%s\n", cycles.note.c_str());
   // Bodies and expression functions grouped by Canon key: a group of several is one function
   // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.
-  const char* shareEnv = std::getenv("VAMSC_DIG_SHARE");
-  bool share = !(shareEnv && shareEnv[0] == '0');
+  const bool share = testSwitch("VAMSC_DIG_SHARE") != '0';
+  struct Member {
+    uint32_t id;
+    std::vector<uint32_t> table;  // its ids (Canon::table)
+  };
   struct Group {
-    std::vector<uint32_t> members;
+    std::vector<Member> members;
     std::unique_ptr<Canon> canon;  // the first member's
   };
   std::vector<Group> groups;
@@ -70,9 +73,11 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
       c->code(id);
     else
       c->expr(id);
+    std::vector<uint32_t> table;
+    c->table(table);
     auto [it, isNew] = byKey.try_emplace(c->key, static_cast<uint32_t>(groups.size()));
     if (isNew) groups.push_back(Group{{}, std::move(c)});
-    groups[it->second].members.push_back(id);
+    groups[it->second].members.push_back({id, std::move(table)});
     return it->second;
   };
   auto idle = [](const std::vector<uint8_t>& of, size_t i) {
@@ -95,41 +100,24 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   if (share)
     for (uint32_t id = 0; id < image.exprs.size(); ++id)
       if (wanted[id]) exprGroup[id] = classify(id, false);
-  // The tables: per member of a group of several, its ids (Canon::table of its own canon).
+  // The tables: per member of a group of several, its ids.
   std::vector<uint32_t> data{0}, codeOff(image.codes.size(), 0), exprOff;
   bool anyShared = false, anySharedExpr = false;
   for (const Group& gr : groups) {
     if (gr.members.size() < 2) continue;
     bool isCode = gr.canon->key[0] != 'X';
     if (!isCode && exprOff.empty()) exprOff.assign(image.exprs.size(), 0);
-    for (uint32_t m : gr.members) {
-      Canon c(image);
-      if (isCode) c.marks = &cycles.derived;
-      c.key.push_back(gr.canon->key[0]);
-      if (isCode)
-        c.code(m);
-      else
-        c.expr(m);
-      if (c.key != gr.canon->key) {
-        std::fprintf(stderr, "vamsc: internal error: digital codegen: a shared body's key is not reproducible\n");
-        std::abort();
-      }
-      (isCode ? codeOff : exprOff)[m] = static_cast<uint32_t>(data.size());
-      c.table(data);
+    for (const Member& m : gr.members) {
+      (isCode ? codeOff : exprOff)[m.id] = static_cast<uint32_t>(data.size());
+      data.insert(data.end(), m.table.begin(), m.table.end());
     }
     anyShared = true;
     anySharedExpr = anySharedExpr || !isCode;
   }
   if (anyShared) {
-    auto u32s = [&](const std::vector<uint32_t>& v, const char* name) {
-      std::vector<LLVMValueRef> e;
-      e.reserve(v.size());
-      for (uint32_t w : v) e.push_back(x.ci32(w));
-      return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), name);
-    };
-    g.relData = u32s(data, "vd_rel_data");
-    g.relCode = u32s(codeOff, "vd_rel_code");
-    if (anySharedExpr) g.relExpr = u32s(exprOff, "vd_rel_expr");
+    g.relData = x.table(data, "vd_rel_data", 4);
+    g.relCode = x.table(codeOff, "vd_rel_code", 4);
+    if (anySharedExpr) g.relExpr = x.table(exprOff, "vd_rel_expr", 4);
   }
   std::vector<LLVMValueRef> groupFn(groups.size(), nullptr);
   uint32_t sharedCodes = 0, sharedExprs = 0;
@@ -174,15 +162,15 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
     const bool hot = LLVMGetStringAttributeAtIndex(f, LLVMAttributeFunctionIndex, kCycleFunction.data(),
                                                    static_cast<unsigned>(kCycleFunction.size()));
-    if (const size_t size = instructionCount(f);
-        !coldFunction(f) && size > kMostBody && size * LLVMCountBasicBlocks(f) > (hot ? 300'000'000 : 40'000'000))
+    const size_t size = instructionCount(f);
+    if (!coldFunction(f) && size > kMostBody && size * LLVMCountBasicBlocks(f) > (hot ? 300'000'000 : 40'000'000))
       x.attr(f, kColdFunction, "");
     // The nets of a value change dump are as many as the design has: beside what it costs to write their changes, how
     // they are computed is little.
     size_t length;
     if (!image.plan.dumped.empty() && !coldFunction(f) &&
         std::string_view(LLVMGetValueName2(f, &length)).find("_view_") != std::string_view::npos &&
-        instructionCount(f) > kMostBody / 8)
+        size > kMostBody / 8)
       x.attr(f, kColdFunction, "");
   }
 
@@ -258,8 +246,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     // ABI 12: the two-state batch, when the design allows it (BatchGen).
     {
       BatchGen bg(x, image);
-      const char* off = std::getenv("VAMSC_DIG_BATCH");
-      bool ok = !(off && off[0] == '0') && bg.analyse(*model);
+      bool ok = testSwitch("VAMSC_DIG_BATCH") != '0' && bg.analyse(*model);
       if (!ok && bg.why.empty()) bg.why = "turned off";
       std::vector<LLVMValueRef> portWord;
       if (ok)

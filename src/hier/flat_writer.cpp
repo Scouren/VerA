@@ -5,6 +5,13 @@
 
 namespace vams::hier {
 
+void FlatWriter::append(const TokenStream& tokens, const std::vector<TokenPatch>& patches) {
+  const uint32_t at = out_->toks.grow(tokens.size());
+  std::copy_n(tokens.toks.col<TokenStream::Kind>(), tokens.size(), out_->toks.col<TokenStream::Kind>() + at);
+  std::copy_n(tokens.toks.col<TokenStream::Loc>(), tokens.size(), out_->toks.col<TokenStream::Loc>() + at);
+  for (const TokenPatch& p : patches) patches_->push_back(TokenPatch{at + p.tok, p.value});
+}
+
 void FlatWriter::net(NetRef n, uint32_t locTok) {
   name(n.net, locTok);
   if (n.index == kWhole) return;

@@ -71,6 +71,7 @@ void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items,
                                const std::string& path, bool defparams, std::vector<uint8_t>* used) {
   // The aliases of system parameters the target declares: alias -> which.
   std::vector<std::pair<Symbol, int>> aliases;
+  if (!ast.mayHave(NodeKind::AliasParam)) items = {};
   for (uint32_t child : items) {
     uint32_t u = unwrap(child);
     if (kind(u) != NodeKind::AliasParam) continue;
@@ -185,6 +186,7 @@ std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
 }
 
 void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> items) {
+  if (!ast.mayHave(NodeKind::Defparam)) return;
   // The instances of the scope are names of it before they are elaborated: a defparam finds them
   // first, not what the scopes around it call the same (12.5, 12.7).
   auto instances = [&](auto&& self, std::span<const uint32_t> list) -> void {
@@ -303,8 +305,7 @@ Elaborator::ParamSource Elaborator::paramSource(Param& p, bool overridable) {
         from.node = os.ordered[os.nextOrdered], from.scope = os.scope, p.source = Param::Ordered;
       ++os.nextOrdered;
     }
-    for (size_t i = 0; i < os.named.size(); ++i) {
-      if (os.named[i].first != p.name) continue;
+    for (uint32_t i : os.of(p.name)) {
       os.namedUsed[i] = 1;
       if (!overridable)
         err(DiagId::DigParamRule, os.named[i].second)
@@ -346,8 +347,8 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
   // With a module_parameter_port_list, a `parameter` of the body is a local parameter
   // (4.10.1).
   if (!inPortList && !isLocal && !spec && scopes[scope].kind == ScopeKind::Module) {
-    for (uint32_t c : ast.list(NodeId(scopes[scope].defNode)))
-      if (kind(c) == NodeKind::ParamPortList && !ast.list(NodeId(c)).empty()) isLocal = true;
+    const std::span<const uint32_t> items = ast.list(NodeId(scopes[scope].defNode));  // (the list is the first of them)
+    isLocal = !items.empty() && kind(items[0]) == NodeKind::ParamPortList && !ast.list(NodeId(items[0])).empty();
   }
   ParamType type;
   for (uint32_t c : ast.list(NodeId(group))) {

@@ -149,6 +149,15 @@ LLVMValueRef FlowBody::bytePtr(LLVMValueRef p, uint64_t off) {
   return LLVMBuildInBoundsGEP2(B(), x.i8, p, &i, 1, "");
 }
 
+LLVMValueRef FlowBody::home(LLVMValueRef& address, uint32_t at) {
+  if (address) return address;
+  LLVMBasicBlockRef was = LLVMGetInsertBlock(B());
+  to(allocas);  // (everything sees it there)
+  address = bytePtr(st, at);
+  to(was);
+  return address;
+}
+
 LLVMValueRef FlowBody::loadCell(LLVMValueRef p, uint32_t w) {
   LLVMTypeRef t = intTy(8 * cellBytes(w));
   LLVMValueRef v = load(t, p);
@@ -205,9 +214,9 @@ V FlowBody::readRef(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
 
 V FlowBody::loadReg(uint32_t r) {
   reads.regs.insert(r);
-  if (checked) return V{loadCell(cur[r], regs[r].w), nullptr, regs[r].w, nonzero(loadCell(curB[r], regs[r].w))};
-  V v{loadCell(cur[r], regs[r].w), slow ? loadCell(curB[r], regs[r].w) : nullptr, regs[r].w};
-  if (!slow && v.w > kWideV && !mineRegs.contains(r)) v.mem = cur[r];
+  if (checked) return V{loadCell(cur(r), regs[r].w), nullptr, regs[r].w, nonzero(loadCell(curB(r), regs[r].w))};
+  V v{loadCell(cur(r), regs[r].w), slow ? loadCell(curB(r), regs[r].w) : nullptr, regs[r].w};
+  if (!slow && v.w > kWideV && !mineRegs.contains(r)) v.mem = cur(r);
   return v;
 }
 
@@ -235,7 +244,7 @@ V FlowBody::external(uint32_t o, uint32_t elem) {
 V FlowBody::netBitsZ(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
   if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width))
     return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);
-  for (uint32_t u : d.drivers[o])
+  for (uint32_t u : d.driversOf(o, elem, lo, w))
     if (c.drives(u, o, elem, lo, w)) unit(u);
   std::vector<Seg> parts = piecesWithin(nets[Ref{o, elem}], lo, w);
   if (parts.size() == 1 && parts[0].lo <= lo && parts[0].lo + parts[0].v.w >= lo + w)
@@ -515,7 +524,7 @@ V FlowBody::ex(uint32_t id) {
   const uint32_t w = e.width;
   uint32_t o, elem;
   uint64_t known;
-  if (Design::value(k, id, known)) return lit(known, w);
+  if (d.value(id, known)) return lit(known, w);
   switch (e.op) {
     case EOp::Const: {
       const LogicVec& v = k.consts[e.a];
@@ -537,7 +546,7 @@ V FlowBody::ex(uint32_t id) {
     case EOp::BitSel: {
       const Dim m = elab::dimAt(k.extra, e.c);
       int64_t at;
-      if (Design::constant(k, e.b, at)) {
+      if (d.constant(e.b, at)) {
         const int64_t lo = at == INT64_MIN ? -1 : m.offset(at);
         return c.direct(e.a, o, elem) ? readRef(o, elem, lo, 1) : bitsOf(ex(e.a), lo, 1);
       }
@@ -550,7 +559,7 @@ V FlowBody::ex(uint32_t id) {
       const bool dn = k.extra[e.c + 4] != 0;
       int64_t at;
       V v = ex(e.a);
-      if (Design::constant(k, e.b, at)) return at == INT64_MIN ? unknown(w) : bitsOf(v, m.indexedLow(at, w, dn), w);
+      if (d.constant(e.b, at)) return at == INT64_MIN ? unknown(w) : bitsOf(v, m.indexedLow(at, w, dn), w);
       Dim base = m;  // the lowest index of the part: the base (+:), or w - 1 below it (-:)
       const int64_t s = dn ? int64_t(w) - 1 : 0;
       base.left += s, base.right += s;
@@ -594,12 +603,10 @@ V FlowBody::ex(uint32_t id) {
       LLVMValueRef unk = unknownIn(v);
       if (v.w == 1) return orX(num(w, 0), unk, w);
       LLVMTypeRef t = LLVMTypeOf(v.a);
-      LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctlz", 9), &t, 1),
-                   args[] = {LLVMBuildSub(B(), v.a, LLVMConstInt(t, 1, 0), ""), LLVMConstInt(x.i1, 0, 0)};
-      LLVMTypeRef params[] = {t, x.i1};
+      LLVMValueRef less1 = LLVMBuildSub(B(), v.a, LLVMConstInt(t, 1, 0), "");
       const uint32_t bits = LLVMGetIntTypeWidth(t);
-      LLVMValueRef n = LLVMBuildSub(B(), LLVMConstInt(t, bits, 0),
-                                    LLVMBuildCall2(B(), LLVMFunctionType(t, params, 2, 0), f, args, 2, ""), "");
+      LLVMValueRef n =
+          LLVMBuildSub(B(), LLVMConstInt(t, bits, 0), x.intrinsic("llvm.ctlz", {less1, LLVMConstInt(x.i1, 0, 0)}), "");
       n = sel(nonzero(v.a), n, LLVMConstNull(t));
       return orX(fit(n, bits, w), unk, w);
     }
@@ -718,12 +725,7 @@ V FlowBody::ex(uint32_t id) {
       LLVMValueRef one, z;
       if (e.op == EOp::RedXor || e.op == EOp::RedXnor) {
         LLVMValueRef odd = v.a;
-        if (v.w > 1) {
-          LLVMTypeRef t = ty(v.w);
-          LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.ctpop", 10), &t, 1),
-                       args[] = {v.a};
-          odd = LLVMBuildTrunc(B(), LLVMBuildCall2(B(), LLVMFunctionType(t, &t, 1, 0), f, args, 1, ""), x.i1, "");
-        }
+        if (v.w > 1) odd = LLVMBuildTrunc(B(), x.intrinsic("llvm.ctpop", {v.a}), x.i1, "");
         return orX(inv ? Not(odd, 1) : odd, unknownIn(v), 1);
       }
       if (e.op == EOp::RedAnd || e.op == EOp::RedNand) {

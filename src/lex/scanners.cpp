@@ -28,11 +28,15 @@ NumberScan scanNumber(const char* p) {
     r.end = p;
     return r;
   }
+  if (!isIdentChar(*p)) [[likely]] {  // no exponent, no scale factor
+    r.end = p;
+    return r;
+  }
   if ((*p == 'e' || *p == 'E') && (isDigit(p[1]) || ((p[1] == '+' || p[1] == '-') && isDigit(p[2])))) {
     r.isReal = true;
     p += 2;
     while (isDigit(*p) || *p == '_') ++p;  // an unsigned_number, as the other two parts (A.8.7)
-  } else if (*p != '\0' && std::strchr("TGMKkmunpfa", *p) && !isIdentChar(p[1])) {
+  } else if (std::strchr("TGMKkmunpfa", *p) && !isIdentChar(p[1])) {
     r.isReal = true;  // SI scale factor: 1k, 4.7u, 10f
     ++p;
   }
@@ -44,22 +48,27 @@ NumberScan scanNumber(const char* p) {
   return r;
 }
 
+// 16 characters at a time (the text is padded) up to one that means something: a quote, a backslash or an end.
 StringScan scanString(const char* p) {
   ++p;  // opening quote
   const char* continued = nullptr;
-  while (*p != '\0' && *p != '"' && *p != '\n') {
-    if (*p == '\\') {
-      if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {  // continued on the next line (IEEE 1800 5.9; not LRM 2.6)
-        if (!continued) continued = p;
-        p += p[1] == '\n' ? 2 : 3;
-        continue;
-      }
-      if (p[1] != '\0') ++p;
+  for (;;) {
+    const Bytes16 c = load16(p);
+    const uint32_t stops =
+        bits16((c == uint8_t{'"'}) | (c == uint8_t{'\\'}) | (c == uint8_t{'\n'}) | (c == uint8_t{0}));
+    if (stops == 0) {
+      p += 16;
+      continue;
     }
-    ++p;
+    p += std::countr_zero(stops);
+    if (*p != '\\') return StringScan{p + (*p == '"'), *p == '"', continued};
+    if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {  // continued on the next line (IEEE 1800 5.9; not LRM 2.6)
+      if (!continued) continued = p;
+      p += p[1] == '\n' ? 2 : 3;
+    } else {
+      p += p[1] != '\0' ? 2 : 1;
+    }
   }
-  if (*p == '"') return StringScan{p + 1, true, continued};
-  return StringScan{p, false, continued};
 }
 
 BasedScan scanBased(const char* p) {
@@ -141,16 +150,16 @@ TimescaleScan scanTimescale(const char* p) {
 }
 
 uint32_t tokenLength(TokenKind k, const char* p) {
+  if (k == TokenKind::Identifier) return *p == '\\' ? static_cast<uint32_t>(scanEscaped(p) - p) : identLength(p);
   const TokenInfo& ti = info(k);
   if (!ti.spelling.empty()) return static_cast<uint32_t>(ti.spelling.size());
   switch (k) {
-    case TokenKind::Identifier: return static_cast<uint32_t>((*p == '\\' ? scanEscaped(p) : scanIdent(p)) - p);
     case TokenKind::BasedLiteral: return static_cast<uint32_t>(scanBased(p).end - p);
     case TokenKind::NumberBase: return p[1] == 's' || p[1] == 'S' ? 3 : 2;
     case TokenKind::UdpSymbol: return 1;
-    case TokenKind::SystemIdentifier: return static_cast<uint32_t>(scanIdent(p + 1) - p);
+    case TokenKind::SystemIdentifier: return identLength(p);  // the `$` too
     case TokenKind::TickIdentifier:
-      return static_cast<uint32_t>((p[1] == '\\' ? scanEscaped(p + 1) : scanIdent(p + 1)) - p);
+      return 1 + (p[1] == '\\' ? static_cast<uint32_t>(scanEscaped(p + 1) - (p + 1)) : identLength(p + 1));
     case TokenKind::IntLiteral:
     case TokenKind::RealLiteral: return static_cast<uint32_t>(scanNumber(p).end - p);
     case TokenKind::StringLiteral: return static_cast<uint32_t>(scanString(p).end - p);

@@ -301,6 +301,7 @@ uint32_t ParamsetElab::candidateScope(const Use& u, uint32_t paramset, const std
     os.named = named;
     os.ordered = u.ordered;
     os.namedUsed.assign(named.size(), 0);
+    os.sortNames();
     overrideSets[scope] = std::move(os);
   }
   std::vector<uint32_t> groups;
@@ -340,22 +341,29 @@ const Elaborator::DefparamValue* ParamsetElab::pendingDefparam(const std::string
   return d == paramOverrides.end() || !d->second.pending() ? nullptr : &d->second;
 }
 
-// Whether the instance can use `paramset` (LRM 6.4.2, rules 1 to 3), which leads to `module`; if so, what ranks it.
-std::optional<ParamsetElab::Candidate> ParamsetElab::candidate(const Use& u, uint32_t paramset, uint32_t module) {
-  // Rule 1: every overridden parameter is a parameter (not a localparam) of the paramset.
-  std::unordered_set<uint32_t> own, aliased;
-  uint32_t count = 0;
+// What paramset `paramset` declares: read once, thousands of instances may ask.
+const ParamsetElab::Declared& ParamsetElab::declared(uint32_t paramset) {
+  auto [at, fresh] = declared_.try_emplace(paramset);
+  Declared& d = at->second;
+  if (!fresh) return d;
   for (uint32_t it : ast.list(NodeId(paramset))) {
     uint32_t g = unwrap(it);
     if (kind(g) != NodeKind::ParamGroup || tokKind(ast.mainToken(NodeId(g))) != TK::KwParameter) continue;
     for (uint32_t pd : ast.list(NodeId(g)))
       if (kind(pd) == NodeKind::ParamDecl) {
-        own.insert(tokSym(ast.mainToken(NodeId(pd))).v);
-        ++count;
+        d.own.insert(tokSym(ast.mainToken(NodeId(pd))).v);
+        ++d.count;
       }
   }
-  const std::vector<Alias> aliases = aliasesOf(paramset);
-  for (const Alias& a : aliases) aliased.insert(a.name.v);
+  d.aliases = aliasesOf(paramset);
+  for (const Alias& a : d.aliases) d.aliased.insert(a.name.v);
+  return d;
+}
+
+// Whether the instance can use `paramset` (LRM 6.4.2, rules 1 to 3), which leads to `module`; if so, what ranks it.
+std::optional<ParamsetElab::Candidate> ParamsetElab::candidate(const Use& u, uint32_t paramset, uint32_t module) {
+  // Rule 1: every overridden parameter is a parameter (not a localparam) of the paramset.
+  const auto& [own, aliased, count, aliases] = declared(paramset);
   const Overrides named = throughAliases(u, aliases);
   if (u.ordered.size() > count) return std::nullopt;
   for (const auto& [n, node] : named)
@@ -425,6 +433,7 @@ std::optional<ParamsetElab::Candidate> ParamsetElab::select(const Use& u, const 
 // The defparams the selected paramset takes are used (LRM 6.4.3). A parameter is set by its name or by an alias, not
 // both, whatever the mechanisms (LRM 3.4.7).
 void ParamsetElab::takeDefparams(const Use& u, const Candidate& c) {
+  if (paramOverrides.empty()) return;
   for (const Alias& a : aliasesOf(c.paramset)) {
     if (!a.target.valid()) continue;
     const std::string target(symText(a.target)), viaAlias = u.pathOf(symText(a.name)), direct = u.pathOf(target);
@@ -545,13 +554,8 @@ bool ParamsetElab::externalInstance(uint32_t scope, uint32_t node) {
   if (it == paramsets.end()) return false;
   uint32_t overrides = ast.lhs(NodeId(node));
   if (overrides && kind(overrides) != NodeKind::ParamAssigns) overrides = 0;
-  uint32_t body = ast.rhs(NodeId(node));
-  std::vector<uint32_t> bodies;
-  if (kind(body) == NodeKind::InstanceBodies)
-    for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);
-  else
-    bodies.push_back(body);
-  for (uint32_t b : bodies) {
+  const uint32_t body = ast.rhs(NodeId(node));
+  for (uint32_t b : kind(body) == NodeKind::InstanceBodies ? ast.list(NodeId(body)) : std::span(&body, 1)) {
     if (kind(b) != NodeKind::InstanceBody) continue;
     uint32_t nameTok = ast.mainToken(NodeId(b));
     if (tokKind(nameTok) != TK::Identifier) {

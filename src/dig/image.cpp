@@ -338,6 +338,12 @@ void io(A& a, T& v) {
         a.ok = false;
         return;
       }
+      if (w && w <= 64) {
+        uint64_t planes[2];
+        a.raw(planes);
+        v = LogicVec(w, planes[0], planes[1]);
+        return;
+      }
       v = LogicVec(w);
     }
     for (uint32_t i = 0; i < v.words(); ++i) a.raw(v.a()[i]);

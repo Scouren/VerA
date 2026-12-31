@@ -1,0 +1,17 @@
+//@ exit: 1
+// A parameter given a value twice by one instance (IEEE 1364-2005 12.2.2.2), by its name or by an alias
+// (LRM 3.4.7): one message for each earlier one, in the order they are written.
+`include "disciplines.vams"
+module leaf(p);
+  inout p;
+  electrical p;
+  parameter real z = 1, a = 2;
+  aliasparam b = a;
+  analog I(p) <+ z * a * V(p);
+endmodule
+module override_twice(p);
+  inout p;
+  electrical p;
+  leaf #(.z(5), .a(6), .z(7), .z(8), .a(9)) u1(p);
+  leaf #(.b(5), .a(6)) u2(p);
+endmodule

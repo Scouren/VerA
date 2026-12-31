@@ -53,9 +53,6 @@ void Flattener::indexHierarchy() {
   paramsOf_ = elab::RowsByScope(d.params, d.scopes.size());
   for (const auto& [child, chain] : el.paramsetChain)
     for (uint32_t ps : chain) psModuleOf_[ps] = child;
-  for (uint32_t o = 0; o < d.objects.size(); ++o)
-    if (d.objects[o].kind != elab::ObjKind::Net && !inRoutine(d.objects[o].scope))
-      declByTok_[(uint64_t(d.objects[o].scope) << 32) | d.objects[o].declTok] = o;
 }
 
 // Every instance is a copy of its module's tokens: refuse a design whose flat form
@@ -132,34 +129,41 @@ void Flattener::writeTop(uint32_t top) {
   if (auto j = joins_.find(top); j != joins_.end()) joined_ = j->second;
   writer_[top] = top;
   for (uint32_t t : joined_) writer_[t] = top;
-  for (uint32_t obj : named_) netSyms_[obj] = Symbol();
+  for (uint32_t at : named_) flatSyms_[at] = Symbol();
   named_.clear();
   bits_.clear();
   usedBuses_.clear();
+  const size_t studied = origins.size();
 
-  studyBranches();
+  TokenStream behaviour;
+  std::vector<TokenPatch> behaviourPatches;
+  const bool asStudied = studyBranches(behaviour, behaviourPatches);
   const uint32_t moduleNode = d.scopes[top].defNode;
   topHeader(moduleNode);
   walkFlat(Pass::Params);
   walkFlat(Pass::Nets);
   addedDeclarations();
   walkFlat(Pass::Decls);
-  quietDiags_ = true;
-  walkFlat(Pass::Behaviour);
-  quietDiags_ = false;
+  if (asStudied) {
+    for (size_t i = studied; i < origins.size(); ++i) origins[i].first += out_->size();
+    append(behaviour, behaviourPatches);
+  } else {
+    origins.resize(studied);
+    quietDiags_ = true;
+    walkFlat(Pass::Behaviour);
+    quietDiags_ = false;
+  }
   driveUnconnectedPorts();
   tieAddedNets();
   tellSegmentsAndBuses();
   push(TK::KwEndmodule, extents_.forward(lastToken(NodeId(moduleNode)), TK::KwEndmodule));
 }
 
-// A first walk of the behaviour collects the contributions for the rules across instances; its tokens
-// are thrown away, and the walk that writes them reports nothing again.
-void Flattener::studyBranches() {
-  TokenStream scratch;
-  std::vector<TokenPatch> scratchPatches;
-  TokenStream* const out = std::exchange(out_, &scratch);
-  std::vector<TokenPatch>* const patches = std::exchange(patches_, &scratchPatches);
+// A first walk of the behaviour, into `behaviour`, collects the contributions for the rules across instances. True:
+// they change nothing in what was written. Else a second walk writes it, and reports nothing again.
+bool Flattener::studyBranches(TokenStream& behaviour, std::vector<TokenPatch>& behaviourPatches) {
+  TokenStream* const out = std::exchange(out_, &behaviour);
+  std::vector<TokenPatch>* const patches = std::exchange(patches_, &behaviourPatches);
   sources_.clear();
   accesses_.clear();
   iso_.clear();
@@ -173,6 +177,7 @@ void Flattener::studyBranches() {
   out_ = out;
   patches_ = patches;
   crossInstanceRules();
+  return iso_.empty() && writerContributes_.empty();  // all that accessCall() reads of the contributions
 }
 
 // The nets and branches that only the flat module has: those of isolated and tied branches, and the grounds

@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -50,6 +51,13 @@ class ParamsetElab : public Elaborator {
   struct Alias {
     Symbol name, target;
   };
+  struct Declared {
+    std::unordered_set<uint32_t> own, aliased;  // the names of its parameters (no localparam) and of its aliases
+    uint32_t count = 0;                         // its parameters
+    std::vector<Alias> aliases;
+  };
+  std::unordered_map<uint32_t, Declared> declared_;  // by paramset
+  const Declared& declared(uint32_t paramset);
   struct Candidate {
     uint32_t paramset = 0;
     uint32_t scope = kNone32;  // its scope, parameters evaluated under the overrides

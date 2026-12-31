@@ -19,6 +19,15 @@ inline void setBit(Bits& b, uint32_t i) {
   b[i / 64] |= uint64_t(1) << i % 64;
 }
 
+inline bool hasBit(const Bits& b, uint32_t i) {
+  return b[i / 64] >> i % 64 & 1;
+}
+inline bool addBit(Bits& b, uint32_t i) {  // false: it was there
+  const uint64_t was = b[i / 64];
+  b[i / 64] |= uint64_t(1) << i % 64;
+  return b[i / 64] != was;
+}
+
 struct Enable {  // of a latch: this bit, when it is 1 (`high`) or 0
   uint32_t obj = kNone32;
   bool high = true;
@@ -58,8 +67,7 @@ struct Flow : FlowBody {
   using FlowBody::FlowBody;
   static constexpr uint32_t kWhole = 1200;  // a component that costs more is cut into parts
   std::string name;
-  const char test = std::getenv("VAMSC_DIG_FLOW") ? std::getenv("VAMSC_DIG_FLOW")[0]
-                                                  : 0;  // 3: the slow version alone; 4: everything in parts
+  const char test = testSwitch("VAMSC_DIG_FLOW");  // 3: the slow version alone; 4: everything in parts
   bool split = false;
   std::vector<Part> parts;  // the logic first, in the order of evaluation
   uint32_t numLogic = 0;
@@ -222,6 +230,7 @@ struct Flow : FlowBody {
   uint32_t actWords() const { return (places1() + 63) / 64; }
   void layout();
   std::vector<std::vector<uint32_t>> views;  // of `c.outs`, by index
+  std::vector<size_t> viewFields;            // per view: where its fields begin, two for each of these (Out, OutX)
   std::vector<uint8_t> rests;                // per view: what it hangs on rests in most cycles
   void cutViews();
   void layoutViews(const std::function<uint32_t(uint64_t)>& room);
@@ -252,7 +261,6 @@ struct Flow : FlowBody {
   void arrange();
 
   // ---- functions ----
-  void places();  // of the registers, for the function that has begun
   // What part p computes; false: it met something unknown, and nothing has changed.
   LLVMValueRef partFunction(Part& p, uint32_t number, bool isSlow, bool isTrial);
   LLVMValueRef shadowPtr(const Part& p, uint32_t r, bool plane);

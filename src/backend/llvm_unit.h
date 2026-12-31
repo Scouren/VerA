@@ -2,6 +2,7 @@
 // osdi.cpp: the OSDI 0.4 interface): one LLVM module with its context, builder and the
 // handful of types and helpers every emitter needs. Not a public header.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -90,6 +91,7 @@ struct Unit {
   LLVMTypeRef f64 = LLVMDoubleTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c),
               i32 = LLVMInt32TypeInContext(c), i64 = LLVMInt64TypeInContext(c), ptr = LLVMPointerTypeInContext(c, 0),
               voidTy = LLVMVoidTypeInContext(c);
+  mutable std::vector<std::pair<std::string, unsigned>> kinds;  // of attributes: LLVM looks a name up in all it knows
 
   Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) {
     LLVMSetTarget(mod, t.triple.c_str());
@@ -126,13 +128,21 @@ struct Unit {
     return LLVMBuildShuffleVector(b, v, LLVMGetPoison(vec(lanes)), LLVMConstNull(LLVMVectorType(i32, lanes)), "");
   }
   void attr(LLVMValueRef fn, unsigned index, std::string_view name, uint64_t value = 0) const {
-    LLVMAddAttributeAtIndex(
-        fn, index, LLVMCreateEnumAttribute(c, LLVMGetEnumAttributeKindForName(name.data(), name.size()), value));
+    auto known = std::ranges::find(kinds, name, &std::pair<std::string, unsigned>::first);
+    if (known == kinds.end())
+      known = kinds.emplace(known, name, LLVMGetEnumAttributeKindForName(name.data(), name.size()));
+    LLVMAddAttributeAtIndex(fn, index, LLVMCreateEnumAttribute(c, known->second, value));
   }
   void attr(LLVMValueRef fn, std::string_view key, std::string_view value) const {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
                             LLVMCreateStringAttribute(c, key.data(), static_cast<unsigned>(key.size()), value.data(),
                                                       static_cast<unsigned>(value.size())));
+  }
+  // LLVM's intrinsic `name` for the type of its first argument.
+  LLVMValueRef intrinsic(std::string_view name, std::vector<LLVMValueRef> args) const {
+    LLVMTypeRef over = LLVMTypeOf(args[0]);
+    LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(name.data(), name.size()), &over, 1);
+    return LLVMBuildCall2(b, LLVMGlobalGetValueType(fn), fn, args.data(), static_cast<unsigned>(args.size()), "");
   }
   // The value of a Math built-in on `lanes` lanes.
   LLVMValueRef callMath(Builtin bi, LLVMValueRef a, LLVMValueRef c, unsigned lanes) {
@@ -140,11 +150,7 @@ struct Unit {
         bi == Builtin::Max)  // x < y ? x : y, the interpreter's definition; one min/max instruction
       return LLVMBuildSelect(b, fp(LLVMBuildFCmp(b, bi == Builtin::Min ? LLVMRealOLT : LLVMRealOGT, a, c, "")), a, c,
                              "");
-    if (const char* name = mathIntrinsic(bi)) {
-      LLVMTypeRef ty = vec(lanes);
-      LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
-      return fp(LLVMBuildCall2(b, LLVMFunctionType(ty, &ty, 1, 0), fn, &a, 1, ""));
-    }
+    if (const char* name = mathIntrinsic(bi)) return fp(intrinsic(name, {a}));
     if (mathName(bi).empty()) ice("codegen: built-in without a math implementation");
     return be::callMath(*this, mathName(bi), a, c, lanes);
   }
@@ -175,9 +181,8 @@ struct Unit {
     constexpr std::string_view constraints = "=r,0,~{dirflag},~{fpsr},~{flags}";  // x86 names what every asm changes
     const std::string_view kept = target.triple.starts_with("x86_64") ? constraints : constraints.substr(0, 4);
     LLVMTypeRef arg = LLVMTypeOf(value), ty = LLVMFunctionType(arg, &arg, 1, 0);
-    return LLVMBuildCall2(at, ty,
-                          LLVMGetInlineAsm(ty, "", 0, kept.data(), kept.size(), 0, 0, LLVMInlineAsmDialectATT, 0),
-                          &value, 1, "");
+    return LLVMBuildCall2(
+        at, ty, LLVMGetInlineAsm(ty, "", 0, kept.data(), kept.size(), 0, 0, LLVMInlineAsmDialectATT, 0), &value, 1, "");
   }
   // A table without addresses, laid out as the C structure that reads it (runtime/*.h): one constant of bytes. With an
   // LLVM constant per element LLVM takes twice as long over a design's tables; words of 64 bits are no better than bytes.

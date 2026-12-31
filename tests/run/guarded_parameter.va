@@ -1,0 +1,26 @@
+//@ check: golden
+//@ args: --run
+//@ exit: 0
+// What an `if` keeps away from a function or an array is no error, though the parameters' defaults would be outside:
+// a card can give other values (LRM 3.4: a parameter's value is known when the module is instantiated).
+//! bias V(a) = 1, V(b) = 0
+//! psweep n = 0, 1, 4
+`include "disciplines.vams"
+module guarded(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real nsub = 0.0 from [0:inf);
+  parameter integer n = 0 from [0:4];
+  parameter real t[0:3] = '{1.0, 2.0, 3.0, 4.0};
+  real phi, last, root;
+  analog begin
+    phi = 0.5;
+    last = 0.0;
+    root = 0.0;
+    if ($param_given(nsub) && nsub * 1.0e6 > 1.45e16) phi = ln(nsub * 1.0e6 / 1.45e16);
+    if (n > 0) last = t[n - 1];
+    if (n > 0) root = sqrt(n - 1) + pow(n - 1.0, 0.5);
+    I(a, b) <+ (phi + last + root) * V(a, b);
+    $strobe("n = %d: last = %g, root = %g, phi = %g", n, last, root, phi);
+  end
+endmodule

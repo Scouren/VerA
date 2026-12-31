@@ -302,11 +302,7 @@ LLVMValueRef BatchGen::ones() {
 }
 
 LLVMValueRef BatchGen::any(LLVMValueRef m) {
-  LLVMTypeRef ty = LLVMTypeOf(m);
-  const char* name = "llvm.vector.reduce.or";
-  LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
-  LLVMValueRef args[] = {m};
-  return LLVMBuildCall2(B(), LLVMFunctionType(x.i1, &ty, 1, 0), f, args, 1, "");
+  return x.intrinsic("llvm.vector.reduce.or", {m});
 }
 
 void BatchGen::put(uint32_t o, LLVMValueRef nv, LLVMValueRef mask) {

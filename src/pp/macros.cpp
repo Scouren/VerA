@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "preprocessor_impl.h"
+#include "vams/lex/token_tables.h"
 
 namespace vams {
 
@@ -69,6 +70,10 @@ uint32_t Preprocessor::define(const Seq& s, uint32_t i) {
       formal[k] = f == formals.end() ? kNone32 : static_cast<uint32_t>(f - formals.begin());
     }
     def->formal = formal;
+    for (uint32_t k = 0, quotes = 0; k < n; ++k) {
+      quotes += kinds[k] == TK::MacroQuote;
+      def->joins |= kinds[k] == TK::MacroPaste && quotes % 2 == 0;
+    }
   }
   MacroDef*& slot = macros_[name];
   if (slot)
@@ -213,15 +218,18 @@ uint32_t Preprocessor::expandCall(const Seq& s, uint32_t i) {
                   : "did you mean `" + guess + "`?");
     return i;
   }
-  Arguments args{.of = {}, .last = i};
+  Arguments& args = arguments_;
+  args.of.clear();
+  args.last = i;
   if (def->functionLike && !readArguments(s, i, name, *def, args)) return args.last;
+  const uint32_t last = args.last;
   if (def->expanding || s.from.depth >= kMaxMacroDepth) {
     diags_.report(DiagId::PpRecursiveMacro, span(s, i))
         .arg(name)
         .label("recursive use")
         .secondary(spanAt(def->nameLoc.raw, TK::Identifier), "macro defined here")
         .note("macros are expanded by text substitution, so a macro can never refer to itself");
-    return args.last;
+    return last;
   }
   if (expanding_ == texts_.size()) texts_.emplace_back();
   Text& substituted = texts_[expanding_];
@@ -234,19 +242,18 @@ uint32_t Preprocessor::expandCall(const Seq& s, uint32_t i) {
         .arg(static_cast<long long>(kMaxMacroTokens))
         .label("in the expansion of this macro")
         .secondary(spanAt(def->nameLoc.raw, TK::Identifier), "macro defined here");
-    return args.last;
+    return last;
   }
   Expansion from{.macro = def, .call = {}, .depth = s.from.depth + 1};
   from.call.begin = mapLoc(s, i);
-  from.call.end = SourceLoc{s.loc(args.last) + static_cast<uint32_t>(text(s, args.last).size())};
+  from.call.end = SourceLoc{s.loc(last) + static_cast<uint32_t>(text(s, last).size())};
   ++expanding_;
   def->expanding = true;
   scan(def->plain ? Seq{def->kinds, def->locs, def->n, 0, def->flags, from}
-                  : Seq{substituted.kinds.data(), substituted.locs.data(),
-                        static_cast<uint32_t>(substituted.kinds.size()), 0, substituted.flags.data(), from});
+                  : Seq{substituted.col<0>(), substituted.col<1>(), substituted.size(), 0, substituted.col<2>(), from});
   def->expanding = false;
   --expanding_;
-  return args.last;
+  return last;
 }
 
 // ( actual {, actual} ) after the macro name at i. A comma inside parentheses, braces or brackets
@@ -265,9 +272,12 @@ bool Preprocessor::readArguments(const Seq& s, uint32_t i, std::string_view name
   };
   if (kindAt(s, i + 1) != TK::LParen)
     return wrongCount(0, "used without an argument list", "macro defined with parameters here");
+  static constexpr TokenSet kSeparators{TK::LParen,   TK::RParen, TK::LBrace,   TK::AposBrace,
+                                        TK::LBracket, TK::RBrace, TK::RBracket, TK::Comma};
   uint32_t parens = 1, brackets = 0, first = i + 2, t = first;
   for (; t < s.n && s.kinds[t] != TK::Eof; ++t) {
     const TK k = s.kinds[t];
+    if (!kSeparators.has(k)) continue;
     if (k == TK::LParen)
       ++parens;
     else if (k == TK::RParen && --parens == 0)
@@ -297,22 +307,22 @@ bool Preprocessor::readArguments(const Seq& s, uint32_t i, std::string_view name
 // The text of `def` with the actual arguments in place of the formals.
 void Preprocessor::substitute(const Seq& s, const MacroDef& def, const Arguments& args, Text& out) {
   out.clear();
-  bool joins = false;
-  for (size_t t = 0; t < def.n && !tooManyTokens(); ++t) {
-    if (def.kinds[t] == TK::MacroQuote) {
-      t = quoted(s, def, args, t, out);
-    } else if (def.formal[t] == kNone32) {
-      out.add(def.kinds[t], def.locs[t], def.flags[t]);
-      joins = joins || def.kinds[t] == TK::MacroPaste;
-      ++macroTokens_;
+  uint64_t made = macroTokens_;
+  for (uint32_t t = 0; t < def.n && made <= kMaxMacroTokens; ++t) {
+    if (const uint32_t formal = def.formal[t]; formal != kNone32) {
+      const auto [first, last] = args.of[formal];
+      uint8_t flags = Seq::FromArgument | def.flags[t];
+      for (uint32_t a = first; a < last; ++a, flags = Seq::FromArgument) out.push(s.kinds[a], s.loc(a), flags);
+      made += last - first;
+    } else if (def.kinds[t] == TK::MacroQuote) {
+      t = static_cast<uint32_t>(quoted(s, def, args, t, out));
     } else {
-      const auto [first, last] = args.of[def.formal[t]];
-      for (uint32_t a = first; a < last; ++a)
-        out.add(s.kinds[a], s.loc(a), Seq::FromArgument | (a == first ? def.flags[t] : 0));
-      macroTokens_ += last - first;
+      out.push(def.kinds[t], def.locs[t], def.flags[t]);
+      ++made;
     }
   }
-  if (joins) joinPasted(out);
+  macroTokens_ = made;
+  if (def.joins) joinPasted(out);
 }
 
 // `"...`" from token t on: a string literal of the text up to the closing `", formals substituted
@@ -348,15 +358,17 @@ size_t Preprocessor::quoted(const Seq& s, const MacroDef& def, const Arguments& 
 // `` joins the tokens on its two sides into one (IEEE 1800-2017 22.5.1).
 void Preprocessor::joinPasted(Text& text) {
   Text joined;
-  for (size_t t = 0; t < text.kinds.size(); ++t) {
-    if (text.kinds[t] != TK::MacroPaste) {
-      joined.add(text.kinds[t], text.locs[t], text.flags[t]);
+  for (uint32_t t = 0; t < text.size(); ++t) {
+    if (text.at<0>(t) != TK::MacroPaste) {
+      joined.push(text.at<0>(t), text.at<1>(t), text.at<2>(t));
       continue;
     }
-    if (joined.kinds.empty() || t + 1 == text.kinds.size() || text.kinds[t + 1] == TK::MacroPaste) continue;
-    std::string both(textAt(joined.locs.back(), joined.kinds.back()));
-    both += textAt(text.locs[t + 1], text.kinds[t + 1]);
-    joined.kinds.pop_back(), joined.locs.pop_back(), joined.flags.pop_back();
+    if (joined.empty() || t + 1 == text.size() || text.at<0>(t + 1) == TK::MacroPaste) continue;
+    const uint32_t before = joined.size() - 1;
+    std::string both(textAt(joined.at<1>(before), joined.at<0>(before)));
+    both += textAt(text.at<1>(t + 1), text.at<0>(t + 1));
+    joined.clear();
+    joined.grow(before);  // all but the last row, as they are
     lexText(both, joined);
     ++t;
   }
@@ -369,7 +381,7 @@ void Preprocessor::lexText(const std::string& text, Text& out) {
   const RawTokens& raw = host_.tokens(file);
   const uint32_t base = sm_.loc(file, 0).raw;
   for (uint32_t t = 0; t + 1 < raw.size(); ++t)
-    out.add(raw.toks.at<RawTokens::Kind>(t), base + raw.toks.at<RawTokens::Offset>(t), 0);
+    out.push(raw.toks.at<RawTokens::Kind>(t), base + raw.toks.at<RawTokens::Offset>(t), 0);
 }
 
 // The name closest to `name`, for "did you mean"; "" if none is close. (Among equals the last in

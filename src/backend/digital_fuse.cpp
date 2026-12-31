@@ -1264,11 +1264,6 @@ void Fuse::disable(Task& t, uint32_t pc, LLVMBasicBlockRef leave) {
 }
 
 LLVMValueRef Fuse::table(LLVMValueRef fn) {
-  auto u32s = [&](const std::vector<uint32_t>& v, const char* name) {
-    std::vector<LLVMValueRef> c;
-    for (uint32_t i : v) c.push_back(i32(i));
-    return v.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.i32, c.data(), c.size()), name);
-  };
   std::vector<uint32_t> ts, points, units;
   for (const Look& l : looks) units.push_back(l.unit);
   for (const Task& t : tasks) {
@@ -1290,11 +1285,11 @@ LLVMValueRef Fuse::table(LLVMValueRef fn) {
                       i32(static_cast<uint32_t>(e.objs.size())),
                       i32(e.inputs),
                       i32(static_cast<uint32_t>(nbaVars.size())),
-                      u32s(ts, ".tasks"),
-                      u32s(points, ".points"),
-                      u32s(e.objs, ".written"),
-                      u32s(nbaVars, ".nba"),
-                      u32s(units, ".looks"),
+                      x.table(ts, ".tasks", 4),
+                      x.table(points, ".points", 4),
+                      x.table(e.objs, ".written", 4),
+                      x.table(nbaVars, ".nba", 4),
+                      x.table(units, ".looks", 4),
                       i32(static_cast<uint32_t>(units.size())),
                       i32(0)};
   return x.privateConstant(LLVMConstStructInContext(x.c, v, 12, 0), "vd_fusion");

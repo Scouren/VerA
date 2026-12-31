@@ -191,18 +191,16 @@ void FlowBody::evaluateAt(uint32_t pc) {
     for (uint32_t u : it->second) unit(u);
 }
 
-std::set<Ref> FlowBody::assignedBy(const Instr& in) const {
-  std::set<Ref> own;
+void FlowBody::assignedBy(const Instr& in, std::set<Ref>& all) const {
   d.leaves(in.a, [&](const LVal& l) {
-    if (const uint32_t o = k.rep(l.obj); !d.memory[o]) d.eachElement(l, [&](uint32_t e) { own.insert(Ref{o, e}); });
+    if (const uint32_t o = k.rep(l.obj); !d.memory[o]) d.eachElement(l, [&](uint32_t e) { all.insert(Ref{o, e}); });
   });
-  return own;
 }
 
 std::set<Ref> FlowBody::assigned(const Code& code) const {
   std::set<Ref> own;
   for (const Instr& in : code.ins)
-    if (in.op == SOp::Assign) own.merge(assignedBy(in));
+    if (in.op == SOp::Assign) assignedBy(in, own);
   return own;
 }
 
@@ -214,7 +212,7 @@ V FlowBody::merge(const LVal& l, uint32_t o, const std::function<V()>& old, V v,
   if (l.op == LOp::Whole || l.op == LOp::Elem) return v;
   int64_t at = static_cast<int32_t>(l.a);
   bool fixed = l.op == LOp::Part;
-  if (!fixed && Design::constant(k, l.a, at)) {
+  if (!fixed && d.constant(l.a, at)) {
     at = at == INT64_MIN ? -1 : l.op == LOp::Bit ? x1.range.offset(at) : x1.range.indexedLow(at, l.width, l.b != 0);
     fixed = true;
   }
@@ -323,8 +321,8 @@ void FlowBody::write(uint32_t lval, V v, bool nba) {
     V now = merge(
         l, o,
         [&] {
-          return slow ? V{loadCell(next[r], w), loadCell(nextB[r], w), w}
-                      : V{loadCell(next[r], w), nullptr, w, nextB[r] ? load(x.i1, nextB[r]) : nullptr};
+          return slow ? V{loadCell(next(r), w), loadCell(nextB(r), w), w}
+                      : V{loadCell(next(r), w), nullptr, w, besideB[r] ? load(x.i1, besideB[r]) : nullptr};
         },
         v, valid, bits);
     if (!full(valid)) {  // an index that names no bit writes nothing
@@ -356,13 +354,13 @@ void FlowBody::giveVar(uint32_t i, V now) {
 void FlowBody::writeReg(uint32_t r, V v) {
   if (onWrite) onWrite(r, v);
   wrote[r] = 1;
-  storeCell(v.a, next[r], v.w);
+  storeCell(v.a, next(r), v.w);
   if (slow) {
-    storeCell(v.b ? v.b : num(v.w, 0), nextB[r], v.w);
+    storeCell(v.b ? v.b : num(v.w, 0), nextB(r), v.w);
     return;
   }
-  if (v.u && !nextB[r]) nextB[r] = cell(x.i1, num(1, 0)), stops = true;
-  if (nextB[r]) store(v.u ? v.u : num(1, 0), nextB[r]);
+  if (v.u && !besideB[r]) besideB[r] = cell(x.i1, num(1, 0)), stops = true;
+  if (besideB[r]) store(v.u ? v.u : num(1, 0), besideB[r]);
 }
 
 std::vector<V> FlowBody::fixedItems(const std::vector<uint32_t>& t) {
@@ -453,9 +451,10 @@ void FlowBody::run(const Code& code, LLVMValueRef enable) {
     if (loop != loopEnds.end()) {  // the second time there is what the first has left
       loopsEnd = std::max(loopsEnd, loop->second);
       for (uint32_t i = pc; i < loop->second; ++i) {
-        if (code.ins[i].op == SOp::Assign)
-          for (const Ref& w : assignedBy(code.ins[i]))
-            if (const int v = varOf(w); v >= 0) me.now[static_cast<size_t>(v)] = Some;
+        std::set<Ref> writes;
+        if (code.ins[i].op == SOp::Assign) assignedBy(code.ins[i], writes);
+        for (const Ref& w : writes)
+          if (const int v = varOf(w); v >= 0) me.now[static_cast<size_t>(v)] = Some;
         if (code.ins[i].op == SOp::AssignNB && !asked) eachReg(code.ins[i].a, [&](uint32_t r) { wrote[r] = 1; });
       }
     }
@@ -570,7 +569,7 @@ void FlowBody::begin(const std::string& name, LLVMTypeRef result, std::vector<LL
   allocas = block("entry");
   first = block("start");
   to(first);
-  for (auto* v : {&cur, &curB, &next, &nextB}) v->assign(regs.size(), nullptr);
+  for (auto* v : {&homes, &homesB, &beside, &besideB}) v->assign(regs.size(), nullptr);
   old.assign(regs.size(), V{}), wrote.assign(regs.size(), 0);
   nets.clear(), evaluated.clear(), evaluating.clear(), sites.clear(), direct.clear();
   reads = Reads();
@@ -589,7 +588,7 @@ void FlowBody::check() {
   if (!stops || slow) return;
   LLVMValueRef bad = load(x.i1, bail);
   for (uint32_t r = 0; r < regs.size(); ++r)
-    if (nextB[r]) bad = Or(bad, load(x.i1, nextB[r]));
+    if (besideB[r]) bad = Or(bad, load(x.i1, besideB[r]));
   LLVMBasicBlockRef stop = block("stop"), go = block("go");
   LLVMBuildCondBr(B(), bad, stop, go);
   to(stop);

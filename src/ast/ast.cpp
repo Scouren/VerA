@@ -1,15 +1,33 @@
 #include "vams/ast/ast.h"
 
+#include <algorithm>
+
 namespace vams {
 
+// The first of the present children, 0 if there is none.
+static uint32_t firstChild(const Ast& ast, NodeId n) {
+  const NodeInfo& ni = info(ast.kind(n));
+  const uint32_t lhs = ast.lhs(n), rhs = ast.rhs(n);
+  if (ni.lhs == Slot::RB) return lhs < rhs ? ast.extra[lhs] : 0;
+  auto first = [&](Slot s, uint32_t v) {
+    if (s == Slot::P) return ast.extra[v] != 0 ? ast.extra[v] : ast.extra[v + 1];
+    return s == Slot::N ? v : 0;
+  };
+  const uint32_t left = first(ni.lhs, lhs);
+  return left != 0 ? left : first(ni.rhs, rhs);
+}
+
+// The children stand in source order, so only the first one can start before its node (verifyAst checks it).
 uint32_t Ast::firstToken(NodeId n) const {
-  if (kind(n) == NodeKind::SizedLit) return lhs(n);  // `8'hFF`: the size token comes first
   uint32_t best = mainToken(n);
-  forEachChild(n, [&](NodeId c) {
-    uint32_t t = firstToken(c);
-    if (t < best) best = t;
-  });
-  return best;
+  for (;;) {
+    if (kind(n) == NodeKind::SizedLit) return std::min(best, lhs(n));  // `8'hFF`: the size token comes first
+    if (kind(n) == NodeKind::Attributed)  // `a + (* attribute *) b`: they are in the middle
+      return std::min({best, firstToken(lhsNode(n)), firstToken(rhsNode(n))});
+    n = NodeId(firstChild(*this, n));
+    if (n.v == 0) return best;
+    best = std::min(best, mainToken(n));
+  }
 }
 
 uint32_t Ast::lastToken(NodeId n) const {
@@ -86,6 +104,11 @@ std::expected<void, std::string> verifyAst(const Ast& ast, uint32_t tokenCount) 
         seen[c.v] = 1;
     });
     if (!ok) return fail(i, "child is out of range, is the root, or has two parents");
+  }
+  for (uint32_t i = 0; i < ast.size(); ++i) {
+    bool ordered = true;
+    ast.forEachChild(NodeId(i), [&](NodeId c) { ordered &= ast.firstToken(NodeId(i)) <= ast.firstToken(c); });
+    if (!ordered) return fail(i, "a child starts before the first one");
   }
   return {};
 }

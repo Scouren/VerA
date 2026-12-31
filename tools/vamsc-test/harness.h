@@ -7,6 +7,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -93,7 +94,16 @@ Outcome compareOrBless(const Config& cfg, const fs::path& expectedPath, const st
                        std::set<std::string>& used, int& blessed);
 fs::path expectationPath(const fs::path& test, const std::string& revision, const std::string& kind);
 
+// ---- processes ----------------------------------------------------------------------------------
+// fn(0) to fn(n - 1), each in a process of its own (the compiler may crash, or change what belongs to the process), as
+// many at a time as there are processors, or $VAMSC_TEST_JOBS; within such a process, one after the other. What they
+// find they leave in files.
+void inProcesses(size_t n, const std::function<void(size_t)>& fn);
+
 // ---- programs ---------------------------------------------------------------------------------
+// std::system, but with the `sh` of the PATH: where /bin is a file system in user space (envfs, on NixOS), tests that all
+// start /bin/sh wait for each other.
+int runInShell(const std::string& command);
 int exitStatus(int waitStatus);
 bool haveLinker();               // a C compiler driver (`cc`) on the path
 extern const Outcome kNoLinker;  // what a test that needs one gives without it

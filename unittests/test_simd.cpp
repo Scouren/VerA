@@ -8,6 +8,7 @@
 #include "helpers.h"
 #include "vams/base/flat_index.h"
 #include "vams/base/thread_pool.h"
+#include "vams/lex/token_tables.h"
 #include "vams/simd/kernels.h"
 
 using namespace vams;
@@ -207,4 +208,19 @@ TEST(source_text_is_padded_and_line_tables_use_the_kernels) {
   CHECK_EQ(sm.lineCol(sm.loc(f, 4)).line, 2u);
   CHECK_EQ(sm.lineCol(sm.loc(f, 9)).line, 4u);
   CHECK_EQ(sm.lineCol(sm.loc(f, 11)).col, 3u);
+}
+
+TEST(sixteen_bytes_say_which_of_them_match) {
+  std::mt19937 rng(7);
+  for (int round = 0; round < 2000; ++round) {
+    uint8_t bytes[16];
+    for (uint8_t& b : bytes) b = static_cast<uint8_t>(rng() % 4 ? rng() % 3 : rng());
+    const uint8_t wanted = static_cast<uint8_t>(rng() % 3);
+    uint32_t same = 0, below = 0;
+    for (uint32_t i = 0; i < 16; ++i) same |= uint32_t(bytes[i] == wanted) << i, below |= uint32_t(bytes[i] < 0x80) << i;
+    const Bytes16 v = load16(bytes);
+    CHECK_EQ(bits16(v == wanted), same);
+    CHECK_EQ(bits16Portable(v == wanted), same);  // what processors other than x86-64 run
+    CHECK_EQ(bits16(v < uint8_t{0x80}), below);
+  }
 }

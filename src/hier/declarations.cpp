@@ -102,30 +102,27 @@ void Flattener::declAttributes(uint32_t item) {
 
 void Flattener::params(uint32_t scope, uint32_t group, uint32_t item) {
   NodeId g(group);
-  std::span<const uint32_t> parts = ast.list(g);
-  uint32_t firstDecl = 0;
-  for (uint32_t p : parts)
-    if (ast.kind(NodeId(p)) == NodeKind::ParamDecl) {
-      firstDecl = p;
-      break;
-    }
-  if (!firstDecl) return;
-  uint32_t headA = ast.mainToken(g), headB = ast.mainToken(NodeId(firstDecl)) - 1;
-  for (uint32_t p : parts) {
-    NodeId pd(p);
-    if (ast.kind(pd) != NodeKind::ParamDecl) continue;
+  // The header, `parameter real [range]`, and the declarations it is of.
+  const std::span<const uint32_t> parts = ast.list(g);
+  const auto isDecl = [&](uint32_t p) {
+    return ast.kind(NodeId(p)) == NodeKind::ParamDecl;
+  };
+  const auto head = static_cast<size_t>(std::ranges::find_if(parts, isDecl) - parts.begin());
+  if (head == parts.size()) return;
+  uint32_t headA = ast.mainToken(g), headB = ast.mainToken(NodeId(parts[head])) - 1;
+  for (uint32_t p : parts.subspan(head)) {
+    if (!isDecl(p)) continue;
+    const NodeId pd(p);
     uint32_t nameTok = ast.mainToken(pd);
     elab::Entity e = d.member(scope, el.tokSym(nameTok));
     if (e.kind != elab::Entity::Param) continue;  // the elaborator reported it
     const elab::Param& prm = d.params[e.id];
-    // The header: `parameter real [range]`.
     repl_.clear();
-    for (uint32_t h : parts)
-      if (ast.kind(NodeId(h)) != NodeKind::ParamDecl) collect(h, scope);
+    for (uint32_t h : parts.first(head)) collect(h, scope);
     if (item) declAttributes(item);
     emitRange(headA, headB);
     repl_.clear();
-    name(flatSym(scope, prm.name), nameTok);
+    name(paramSym(e.id), nameTok);
     // An array parameter's dimensions (LRM 3.4.4), as declared: `[l:r]...` after the name.
     for (uint32_t t = nameTok + 1; t < ts.size() && ts.kind(t) == TK::LBracket;) {
       const uint32_t end = extents_.matching(t);
@@ -147,7 +144,7 @@ void Flattener::params(uint32_t scope, uint32_t group, uint32_t item) {
       // A paramset's or instance's value naming a parameter hierarchically (`h01_lib.tox`,
       // LRM 6.7.1:1002) is the elaborated value: the flat module has no such name.
       bool hier = false;
-      if (prm.source != elab::Param::Default && prm.source != elab::Param::Defparam) {
+      if (prm.source != elab::Param::Default && prm.source != elab::Param::Defparam && ast.mayHave(NodeKind::Member)) {
         std::function<void(uint32_t)> scan = [&](uint32_t x) {
           if (hier || x == 0) return;
           if (ast.kind(NodeId(x)) == NodeKind::Member) {
@@ -285,13 +282,9 @@ void Flattener::walkInstance(uint32_t scope, uint32_t node, Pass pass) {
     if (pass == Pass::Behaviour) copyNode(node, scope, extents_.itemStart(node), extents_.itemEnd(node));
     return;
   }
-  uint32_t body = ast.rhs(n);
-  std::vector<uint32_t> bodies;
-  if (ast.kind(NodeId(body)) == NodeKind::InstanceBodies)
-    for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);
-  else
-    bodies.push_back(body);
-  for (uint32_t b : bodies) {
+  const uint32_t body = ast.rhs(n);
+  const bool several = ast.kind(NodeId(body)) == NodeKind::InstanceBodies;
+  for (uint32_t b : several ? ast.list(NodeId(body)) : std::span(&body, 1)) {
     auto it = byInst_.find((uint64_t(scope) << 32) | b);
     if (it == byInst_.end()) continue;
     for (uint32_t child : it->second) {
@@ -396,11 +389,12 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
       if (pass == Pass::Decls && ts.kind(ast.mainToken(n) - 1) != TK::Comma) {
         repl_.clear();
         collect(node, scope);
-        for (uint32_t t = ast.mainToken(n) + 2;
-             t < extents_.itemEnd(node) && ts.kind(t) == TK::Identifier && ts.kind(t - 1) == TK::Comma; t += 2)
+        const uint32_t end = extents_.itemEnd(node);
+        for (uint32_t t = ast.mainToken(n) + 2; t < end && ts.kind(t) == TK::Identifier && ts.kind(t - 1) == TK::Comma;
+             t += 2)
           resolveIdent(scope, t);
         if (isTopScope && ast.kind(n) == NodeKind::VarDecl) declAttributes(item);
-        emitRange(extents_.itemStart(node), extents_.itemEnd(node));
+        emitRange(extents_.itemStart(node), end);
         repl_.clear();
       }
       return;

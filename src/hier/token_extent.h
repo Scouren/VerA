@@ -21,7 +21,7 @@ class TokenExtents {
   // The tokens of a subtree. Remembered per node: every instance of a module asks for the same ones.
   TokenExtent subtree(uint32_t node) const;
   // An expression: its subtree's tokens, widened until every bracket among them has its partner. Parentheses
-  // around the whole of it are not part of it.
+  // around the whole of it are not part of it. Remembered per node.
   TokenExtent expression(uint32_t node) const;
   // The first token from `last` on by which every bracket opened since `first` is closed.
   uint32_t closedEnd(uint32_t first, uint32_t last) const;
@@ -53,7 +53,7 @@ class TokenExtents {
   uint32_t caseEnd(uint32_t t) const;  // from a `case` to its `endcase`
   const Ast& ast_;
   const TokenStream& ts_;
-  mutable std::vector<TokenExtent> subtrees_;  // by node; first == UINT32_MAX: not asked for yet
+  mutable std::vector<TokenExtent> subtrees_, expressions_;  // by node; first == UINT32_MAX: not asked for yet
 };
 
 }  // namespace vams::hier

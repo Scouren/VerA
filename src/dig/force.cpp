@@ -148,7 +148,7 @@ void Kernel::applyOverride(uint32_t id, uint32_t serial) {
   if (ov.isReal)
     writeReal(ov.obj, ov.elem, ov.real);
   else
-    writeBits(ov.obj, ov.elem, ov.lo, ov.value, true);
+    writeBits(ov.obj, ov.elem, ov.lo, ov.value);
 }
 
 void Kernel::endOverride(const Instr& in, bool force) {

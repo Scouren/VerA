@@ -659,7 +659,7 @@ void Splitter::wrealVector(DeclInfo& d) const {
 // The first token of a module item: a task, function, branch or alias declaration starts at
 // its keyword (`task`, `analog function`, `branch`, ...), which its node's tokens may not include.
 uint32_t Splitter::itemFirst(uint32_t raw) const {
-  uint32_t first = ast.firstToken(NodeId(raw));
+  uint32_t first = extents.subtree(raw).first;
   NodeKind k = kind(raw);
   if (k == NodeKind::TaskDecl || k == NodeKind::FunctionDecl) {
     uint32_t t = first;
@@ -721,7 +721,10 @@ void Splitter::mergeWrealNets() {
     d.discipline = "wreal";
     wrealVector(d);
   };
-  for (bool changed = true; changed;) {
+  bool changed = std::ranges::any_of(modules, [&](const ModuleInfo& m) {  // whether there is any
+    return std::ranges::any_of(m.decls, [&](const auto& decl) { return isWreal(decl.second); });
+  });
+  while (changed) {
     changed = false;
     std::unordered_map<DeclInfo*, const DeclInfo*> down;  // a port -> the real-valued net on it, null: another net
     for (ModuleInfo& m : modules)

@@ -116,8 +116,11 @@ void Kernel::compareState() {
     if (std::exchange(cycle.viewed[v.viewed], cycle.epoch) != cycle.epoch)
       v.run[*v.unknown](v.tile, cycle.uniforms, 1, 1, 0);
   const auto differ = simd::kernels().differ;
+  const DumpWatch::Part* const parts = w.parts.list.data();
+  uint64_t* const look = w.look.data();
   for (const DumpWatch::Run& r : w.runs) {
     uint64_t* const before = w.before.data() + r.first;
+    const uint32_t* const start = w.parts.start.data() + r.first;
     differ(before, r.at, r.words, w.changed.data());
     for (uint32_t block = 0; block < (r.words + 63) / 64; ++block)
       for (uint64_t bits = w.changed[block]; bits; bits &= bits - 1) {
@@ -125,8 +128,8 @@ void Kernel::compareState() {
         uint64_t is;
         std::memcpy(&is, r.at + 8 * size_t(word), 8);
         const uint64_t other = is ^ std::exchange(before[word], is);
-        for (const DumpWatch::Part *p = w.parts.begin(r.first + word), *e = w.parts.end(r.first + word); p != e; ++p)
-          w.look[p->var / 64] |= uint64_t((other & p->mask) != 0) << p->var % 64;
+        for (const DumpWatch::Part *p = parts + start[word], *e = parts + start[word + 1]; p != e; ++p)
+          look[p->var / 64] |= uint64_t((other & p->mask) != 0) << p->var % 64;
       }
   }
 }

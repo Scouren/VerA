@@ -8,10 +8,6 @@
 namespace vams::dig {
 namespace {
 
-uint64_t lowBits(uint32_t width) {
-  return width >= 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1;
-}
-
 bool isConstant(Kernel& k, uint32_t expr) {
   if (k.exprs[expr].op == EOp::Const) return true;
   std::vector<ReadBits> reads;
@@ -351,13 +347,6 @@ Bit truth(const Planes& v) {
 }
 Planes unknown(uint64_t mask) {
   return {mask, mask};
-}
-// `width` bits of `words` from `lo` on.
-uint64_t bitsAt(const uint64_t* words, uint64_t lo, uint32_t width) {
-  const uint64_t at = lo & 63, *w = words + (lo >> 6);
-  uint64_t v = *w >> at;
-  if (at + width > 64) v |= w[1] << (64 - at);
-  return v & lowBits(width);
 }
 int64_t signedValue(uint64_t v, uint32_t width) {
   return static_cast<int64_t>(v << (64 - width)) >> (64 - width);

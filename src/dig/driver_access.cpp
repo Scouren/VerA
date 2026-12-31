@@ -227,7 +227,7 @@ void Kernel::bumpDriverUpdates(const std::vector<uint32_t>& counters) {
   for (uint32_t c : counters) {
     int64_t n = 0;
     lv::toInt64(objVal(c, 0), true, n);
-    writeBits(c, 0, 0, LogicVec::fromInt(32, n + 1), true);
+    writeBits(c, 0, 0, LogicVec::fromInt(32, n + 1));
   }
 }
 

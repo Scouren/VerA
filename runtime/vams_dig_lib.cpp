@@ -70,7 +70,7 @@ void vd_lib_set(void* p, uint32_t port, const uint64_t* a, const uint64_t* b, ui
   }
   LogicVec v = fromPlanes(o.width, a, b);
   if (at <= rt.now) {
-    rt.writeBits(obj, 0, 0, v, true);
+    rt.writeBits(obj, 0, 0, v);
     return;
   }
   rt.scheduleWrite(at, obj, 0, 0, v, sim::Region::Active);

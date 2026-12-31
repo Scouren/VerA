@@ -350,6 +350,9 @@ struct Elaborator {
     std::vector<uint8_t> namedUsed;
     uint32_t nextOrdered = 0;
     uint32_t node = 0;
+    std::vector<uint32_t> byName;  // the indexes of `named`, by name; of one name, as written (sortNames)
+    void sortNames();              // after every change of a name: a model card gives hundreds
+    std::span<const uint32_t> of(Symbol name) const;
   };
   std::unordered_map<uint32_t, OverrideSet> overrideSets;  // module scope -> overrides given by its instance
   struct DefparamValue {

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "vams/sim/linear_solve.h"
 #include "vams/sim/runner.h"
 
 namespace vams {
@@ -34,9 +35,30 @@ struct SmallSignal {
   bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac,
                        AnalysisKind analysis = AnalysisKind::Ac);
   std::vector<size_t> freeUnknowns() const;
+  // The complex system Y (or its transpose) of the free unknowns as a real one of twice the size, kept from frequency
+  // to frequency. Few of its elements are ever not 0; only they are written, scanned and solved.
+  class RealSystem {
+   public:
+    RealSystem(size_t unknowns, const std::vector<size_t>& free, bool transposed);
+    void assemble(const std::vector<double>& jac);  // of smallSignalEval
+    void solve(std::span<double> b) { solver_.solve(a_, scan_, b, cells_); }
+
+   private:
+    struct Element {
+      uint32_t row, column;  // in `free_`
+    };
+    void findElements(const std::vector<double>& jac);
+    const std::vector<size_t>& free_;
+    const size_t columns_, n_;  // of `jac`, a part: the unknowns and the stimulus; the free unknowns
+    const bool transposed_;
+    std::vector<uint32_t> known_;    // of `jac`, in the rows of free unknowns: what was not 0 at some frequency
+    std::vector<Element> elements_;  // of Y: those of `known_`
+    std::vector<uint32_t> cells_;    // where they are in a_, ascending
+    std::vector<double> a_;          // 2 n x 2 n: [Re -Im; Im Re]
+    MatrixScan scan_;
+    LinearSolver solver_;
+  };
   void withoutOwnNets(std::vector<double>& jac) const;
-  static void assemble(const std::vector<double>& jac, const std::vector<size_t>& freeIdx, size_t N, bool transposed,
-                       std::vector<double>& a);
   struct NoiseRun;
   double noiseDensity(const NoiseRun& run, double f, std::string& lines) const;
   double noiseGain(const NoiseRun& run, const std::vector<size_t>& freeIdx, size_t u) const;

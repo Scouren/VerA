@@ -203,6 +203,8 @@ int main(int argc, char** argv) {
       seed = std::strtoull(argv[i + 1], nullptr, 10);
   }
   std::filesystem::current_path(root);
+  // Inputs read the standard input ($fgetc, `-`): they find its end, not whatever this was started with, which may never end.
+  if (!std::freopen("/dev/null", "r", stdin)) return 2;
 
   // Seeds: every test source and standard header. Dictionary: every keyword, operator,
   // directive and built-in, taken from the same tables the compiler is built from.
@@ -216,6 +218,7 @@ int main(int argc, char** argv) {
       ss << in.rdbuf();
       corpus.push_back(ss.str());
     }
+  std::ranges::sort(corpus);  // (a directory has no order of its own: the same seed is to give the same inputs)
   for (const TokenInfo& t : kTokenInfo)
     if (!t.spelling.empty()) dictionary.emplace_back(t.spelling);
   for (const std::string_view directive : kDirectives) dictionary.push_back("`" + std::string(directive));

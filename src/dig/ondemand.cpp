@@ -25,9 +25,6 @@ uint64_t load64(const uint8_t* p) {
   std::memcpy(&v, p, 8);
   return v;
 }
-uint64_t lowBits(uint32_t n) {
-  return n >= 64 ? ~uint64_t(0) : (uint64_t(1) << n) - 1;
-}
 
 }  // namespace
 
@@ -88,21 +85,17 @@ void Kernel::view(const CycleRun::Net& n) {
 // Per object, and per cell, the units that drive it: made when the first net is asked for.
 void Kernel::findDrivers() {
   auto rows = [&](Rows<uint32_t>& r, size_t n, auto&& each) {  // in the order of the sweep, each unit once
+    std::vector<std::pair<uint32_t, uint32_t>> found;          // (row, unit)
+    std::vector<uint32_t> at(n, kNone32);                      // the last unit of a row, then where its next one goes
     r.start.assign(n + 1, 0);
-    std::vector<uint32_t> last(n, kNone32);
-    auto all = [&](auto&& take) {
-      std::fill(last.begin(), last.end(), kNone32);
-      for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
-        if (plan.units[u].id != kNone32)
-          each(u, [&](uint32_t row) {
-            if (std::exchange(last[row], u) != u) take(row, u);
-          });
-    };
-    all([&](uint32_t row, uint32_t) { ++r.start[row + 1]; });
-    for (size_t i = 0; i < n; ++i) r.start[i + 1] += r.start[i];
-    r.list.resize(r.start[n]);
-    std::vector<uint32_t> at(r.start.begin(), r.start.end() - 1);
-    all([&](uint32_t row, uint32_t u) { r.list[at[row]++] = u; });
+    for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+      if (plan.units[u].id != kNone32)
+        each(u, [&](uint32_t row) {
+          if (std::exchange(at[row], u) != u) found.emplace_back(row, u), ++r.start[row + 1];
+        });
+    for (size_t i = 0; i < n; ++i) at[i] = r.start[i], r.start[i + 1] += r.start[i];
+    r.list.resize(found.size());
+    for (const auto& [row, u] : found) r.list[at[row]++] = u;
   };
   rows(cycle.driven, objects.size(),
        [&](uint32_t u, auto&& put) { eachDriven(u, [&](uint32_t o, uint32_t) { put(o); }); });

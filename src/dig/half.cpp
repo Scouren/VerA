@@ -100,7 +100,7 @@ void KernelHalf::writeNow(uint32_t sig, double v, uint32_t elem) {
   if (k_->objects[obj].kind == elab::ObjKind::Real)
     k_->writeReal(obj, elem, v);
   else
-    k_->writeBits(obj, elem, 0, LogicVec::fromInt(k_->objects[obj].width, static_cast<int64_t>(std::llround(v))), true);
+    k_->writeBits(obj, elem, 0, LogicVec::fromInt(k_->objects[obj].width, static_cast<int64_t>(std::llround(v))));
 }
 
 void KernelHalf::trigger(uint32_t sig, uint64_t at, uint32_t elem) {

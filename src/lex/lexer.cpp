@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "vams/base/thread_pool.h"
+#include "vams/lex/token_tables.h"
 #include "vams/pp/protect.h"
 #include "vams/simd/kernels.h"
 
@@ -64,15 +65,23 @@ std::string_view between(const char* from, const char* to) {
   return {from, static_cast<size_t>(to - from)};
 }
 
+// An operator goes on with characters that start one. (The macro text forms begin with a backtick: directiveOrMacro.)
+static_assert(std::ranges::all_of(kTokenInfo, [](const TokenInfo& t) {
+  return t.cls != TokenClass::Punct || t.spelling[0] == '`' || std::ranges::all_of(t.spelling.substr(1), [](char c) {
+           return kCharClass[static_cast<uint8_t>(c)] == CC_Punct;
+         });
+}));
 // Maximal munch: the row of kPunctTable for the operator at p, kNone32 for a character that only starts
 // a longer one. The candidates for a first character stand with the longest first; the next four
-// bytes are one word (the padding makes the read safe), so each try is a mask and a compare.
+// bytes are one word (the padding makes the read safe), so each try is a mask and a compare. Before
+// a name, a number or a blank only the last one can match, that of one character.
 inline uint32_t operatorAt(const char* p) {
   uint32_t next;
   std::memcpy(&next, p, 4);
   if constexpr (std::endian::native != std::endian::little) next = std::byteswap(next);
   const uint8_t c = static_cast<uint8_t>(*p);
-  for (uint32_t i = kPunctTable.first[c], last = i + kPunctTable.count[c]; i < last; ++i)
+  const uint32_t first = kPunctTable.first[c], last = first + kPunctTable.count[c];
+  for (uint32_t i = kCharClass[static_cast<uint8_t>(p[1])] == CC_Punct ? first : last - 1; i < last; ++i)
     if ((next & kPunctTable.mask[i]) == kPunctTable.value[i]) return i;
   return kNone32;
 }
@@ -138,7 +147,7 @@ class Lexer {
   const FileId file_;
   const char* const base_;
   const char* const end_;
-  const simd::CharBitmaps& index_;
+  const simd::CharBitmaps index_;
   DiagSink& diags_;
   RawTokens* const whole_;
 

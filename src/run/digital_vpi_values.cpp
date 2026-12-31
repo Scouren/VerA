@@ -722,7 +722,7 @@ void Sim::VpiHost::write(uint32_t id, uint32_t elem, int64_t lo, uint32_t width,
     s.changed(id);
     return;
   }
-  s.writeBits(id, elem, lo, lv::resize(v.v, width, false), true);
+  s.writeBits(id, elem, lo, lv::resize(v.v, width, false));
 }
 
 // Delays and time (27.8, 27.16, 27.29)

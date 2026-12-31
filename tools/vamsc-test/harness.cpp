@@ -1,9 +1,15 @@
 // Files, the `//@` lines of a test, and the comparison with an expectation file (harness.h).
 #include "harness.h"
 
+#include <unistd.h>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+#include <spawn.h>
 #include <sys/wait.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -193,12 +199,23 @@ bool sameValue(double got, double want, double scale, double tolerance) {
   return std::fabs(got - want) <= tolerance * std::max({scale, std::fabs(got), std::fabs(want)});
 }
 
+int runInShell(const std::string& command) {
+  std::string sh = "sh", option = "-c", text = command;
+  char* const argv[] = {sh.data(), option.data(), text.data(), nullptr};
+  pid_t pid = 0;
+  int status = 0;
+  if (posix_spawnp(&pid, "sh", nullptr, nullptr, argv, environ) != 0) return -1;
+  while (waitpid(pid, &status, 0) < 0)
+    if (errno != EINTR) return -1;
+  return status;
+}
+
 int exitStatus(int waitStatus) {
   return WIFEXITED(waitStatus) ? WEXITSTATUS(waitStatus) : -1;
 }
 
 bool haveLinker() {
-  static const bool have = std::system("cc --version > /dev/null 2>&1") == 0;
+  static const bool have = runInShell("cc --version > /dev/null 2>&1") == 0;
   return have;
 }
 const Outcome kNoLinker{Outcome::Skip, "    no C compiler driver (`cc`) on PATH to link with\n"};
@@ -206,4 +223,30 @@ const Outcome kNoLinker{Outcome::Skip, "    no C compiler driver (`cc`) on PATH 
 bool isTestSource(const fs::path& p) {
   std::string ext = p.extension().string();
   return ext == ".v" || ext == ".va" || ext == ".vams";
+}
+
+void inProcesses(size_t n, const std::function<void(size_t)>& fn) {
+  static bool within = false;
+  const char* asked = std::getenv("VAMSC_TEST_JOBS");
+  const size_t jobs =
+      asked ? static_cast<size_t>(std::max(1, std::atoi(asked))) : std::max(1u, std::thread::hardware_concurrency());
+  size_t running = 0;
+  for (size_t i = 0; i < n || running;) {
+    if (i == n || running == jobs) {
+      if (wait(nullptr) > 0) --running;
+      continue;
+    }
+    std::cout.flush();
+    std::fflush(nullptr);
+    const pid_t pid = within ? -1 : fork();
+    if (pid == 0) within = true;
+    if (pid <= 0) fn(i);  // (here, too, if there can be no other process)
+    if (pid == 0) {
+      std::cout.flush();
+      std::fflush(nullptr);
+      _exit(0);
+    }
+    running += pid > 0;
+    ++i;
+  }
 }

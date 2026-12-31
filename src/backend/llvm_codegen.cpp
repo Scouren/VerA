@@ -247,8 +247,8 @@ std::expected<void, ObjectCode> ModelEmitter::emit(std::vector<OsdiModel>& osdiM
   return {};
 }
 
-// $limit with an analog function, or with a name that no simulator has a function for (vams_lim_kind): nobody limits, and the call is
-// its first argument. Kept, it cost every iterate a cell of the simulator's state, a call and a right-hand side of zeros.
+// $limit with an analog function, or with a name that stands for no function (limitKind): nobody limits, and the call is its first
+// argument. Kept, it cost every iterate a cell of the simulator's state, a call and a right-hand side of zeros.
 void ModelEmitter::dropUnknownLimits() {
   const AmirModule& m = *in.analog;
   std::vector<uint8_t> unknown(m.body.insts.size(), 0);

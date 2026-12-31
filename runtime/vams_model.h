@@ -312,7 +312,8 @@ typedef struct vams_charge_site {
 typedef struct vams_limit_site {
   const char* function; /* as written: "pnjlim", ... */
   uint32_t kind;        /* vams_lim_kind */
-  uint32_t nargs;       /* arguments after the access */
+  uint32_t
+      nargs; /* arguments after the access: the function's own, then a sign, then the value a cold start begins at */
 } vams_limit_site;
 
 #define VAMS_GROUND 0xffffffffu

@@ -25,6 +25,9 @@ since 0.2 take it). An OSDI callback is not told which descriptor it belongs to,
   commits nothing. ngspice sets `CALC_OP` in every evaluation, so that flag says nothing there.
 * **Text** (`$strobe`) goes to `osdi_log` for accepted points.
 * **`num_states`** counts the cells of `$limit` only; other state lives in the instance.
+* **`$limit`** calls the simulator's `pnjlim`, `fetlim`, `limvds` and `limitlog`. A sign behind the function's own arguments turns the voltages into its frame before the call and the result back, for the
+  simulators' functions know NMOS and NPN devices only: without it `limvds` holds a PMOS transistor at -0.5 V for good. Then may follow the value that a cold start begins at. `pnjlimds` and `fetlimds`, the
+  names that `--emit=core` has for the legs of a transistor ([core.md](core.md)), are the same functions here, each leg for itself. A name that nobody knows limits nothing.
 * **A card or instance value the structure depends on** is refused, with the `--param` that builds the other library.
 * **Parameter ids**: 0 to n-1 the parameters per instance, n `$mfactor`, then the parameters per model, then op-variables.
 * **Instances share** what card, geometry and temperature decide (equal blocks are found by content and counted). OSDI has no call that

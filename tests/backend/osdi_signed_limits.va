@@ -1,0 +1,33 @@
+//@ check: osdi
+//@ run: d=5 g=3 b=-2 dp=-5 gp=-3 bp=2 --limit 3
+// $limit with a sign and a value to begin at behind the function's own arguments: a clamp runs in the frame of the sign, so that a
+// PMOS transistor at the opposite voltages is limited as the NMOS one (its currents are the opposite ones in every iterate), and
+// both arrive. Without the sign `limvds` holds the P channel at -0.5 V for good. `...ds` are the names for the legs of a transistor.
+`include "disciplines.vams"
+module signed_limits(d, g, b, dp, gp, bp);
+  inout d, g, b, dp, gp, bp;
+  electrical d, g, b, dp, gp, bp;
+  parameter real vth = 0.7, k = 1m;
+  real n[1:4], p[1:4];
+  analog function real channel;
+    input vgs, vgd, vds, vbs, vth, k;
+    real vgs, vgd, vds, vbs, vth, k, on, off;
+    begin
+      on = max(vgs - vth, 0.0);
+      off = max(vgd - vth, 0.0);
+      channel = k * (on * on - off * off) * (1.0 + 0.01 * vds) + 1n * (exp(vbs / 0.1) - 1.0);
+    end
+  endfunction
+  analog begin
+    n[1] = $limit(V(g), "fetlimds", vth, 1.0, vth);
+    n[2] = $limit(V(g, d), "fetlimds", vth, 1.0);
+    n[3] = $limit(V(d), "limvds", 1.0, 0.1);
+    n[4] = $limit(V(b), "pnjlimds", $vt, 0.6, 1.0, -1.0);
+    p[1] = -$limit(V(gp), "fetlimds", vth, -1.0, vth);
+    p[2] = -$limit(V(gp, dp), "fetlimds", vth, -1.0);
+    p[3] = -$limit(V(dp), "limvds", -1.0, 0.1);
+    p[4] = -$limit(V(bp), "pnjlimds", $vt, 0.6, -1.0, -1.0);
+    I(d) <+ channel(n[1], n[2], n[3], n[4], vth, k);
+    I(dp) <+ -channel(p[1], p[2], p[3], p[4], vth, k);
+  end
+endmodule

@@ -103,6 +103,9 @@ double vams_dev_limitlog(bool init, bool* check, double vnew, double vold, doubl
   return vnew;
 }
 
+/* Behind the function's own arguments a call may have a sign, in whose frame it limits (SPICE's `type`: a PMOS transistor is
+ * limited as an NMOS one of the opposite voltages), and the value that a cold start begins at (NaN: the voltage itself). A channel
+ * is limited in the frame it was in, for source and drain change places. So does --emit=core (docs/core.md). */
 double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs) {
   double v = access;
   if (env && (env->lim_flags & (VAMS_LIM_INIT | VAMS_LIM_ENABLE)) && kind < VAMS_LIM_KINDS) {
@@ -111,6 +114,11 @@ double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access
     double old = env->lim_prev ? env->lim_prev[site] : 0.0;
     void* f = env->lim_fns ? env->lim_fns[kind] : NULL;
     if (nargs >= needs[kind]) {
+      const uint32_t more = nargs - needs[kind];
+      double sign = more > 0 && args[needs[kind]] < 0.0 ? -1.0 : 1.0;
+      if (more > 0 && kind == VAMS_LIM_LIMVDS && !init && old != 0.0) sign = old < 0.0 ? -1.0 : 1.0;
+      const double vnew = sign * access;
+      old *= sign;
       /* the simulator's function if it gave one (an object pointer converted as POSIX allows) */
       vams_dev_pnjlim_fn* pnj = vams_dev_pnjlim;
       vams_dev_fetlim_fn* fet = vams_dev_fetlim;
@@ -126,13 +134,18 @@ double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access
         else
           memcpy(&lg, &f, sizeof f);
       }
-      switch (kind) {
-        case VAMS_LIM_PNJLIM: v = pnj(init, &check, access, old, args[0], args[1]); break;
-        case VAMS_LIM_FETLIM: v = fet(init, &check, access, old, args[0]); break;
-        case VAMS_LIM_LIMVDS: v = vds(init, &check, access, old); break;
-        default: v = lg(init, &check, access, old, args[0]); break;
+      if (init && more > 1) {
+        v = args[needs[kind] + 1];
+        check = !isnan(v);
+      } else {
+        switch (kind) {
+          case VAMS_LIM_PNJLIM: v = pnj(init, &check, vnew, old, args[0], args[1]); break;
+          case VAMS_LIM_FETLIM: v = fet(init, &check, vnew, old, args[0]); break;
+          case VAMS_LIM_LIMVDS: v = vds(init, &check, vnew, old); break;
+          default: v = lg(init, &check, vnew, old, args[0]); break;
+        }
       }
-      if (isnan(v)) v = access;
+      v = isnan(v) ? access : sign * v;
       if (check || v != access) env->limited = 1;
     }
   }

@@ -213,9 +213,8 @@ LLVMValueRef KernelEmitter::deviceLimit(uint32_t site, uint32_t kind, LLVMValueR
     LLVMPositionBuilderAtEnd(b, on);
     return access;
   }
-  static constexpr uint32_t kNeeds[VAMS_LIM_KINDS] = {2, 1, 0, 1};
   LLVMValueRef v = access;
-  if (kind < VAMS_LIM_KINDS && n >= kNeeds[kind]) {
+  if (kind < VAMS_LIM_KINDS && n >= kLimitTakes[kind]) {
     LLVMValueRef flags = laneWord(offsetof(vams_lane_env, lim_flags));
     auto has = [&](uint32_t bit) {
       return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, flags, x.ci32(bit), ""), x.ci32(0), "");
@@ -223,11 +222,25 @@ LLVMValueRef KernelEmitter::deviceLimit(uint32_t site, uint32_t kind, LLVMValueR
     LLVMValueRef init = has(VAMS_LIM_INIT), any = has(VAMS_LIM_INIT | VAMS_LIM_ENABLE);
     LLVMValueRef old = laneInput(offsetof(vams_lane_env, lim_prev), zero,
                                  [&](LLVMValueRef a) { return load(laneAt(x.f64, a, x.ci64(site))); });
-    auto [limited, seed, moved] = limitFunction(kind, access, old, args);
+    const uint32_t takes = kLimitTakes[kind];  // then a sign and a value to begin at: vams_dev_limit
+    LLVMValueRef sign = nullptr, vnew = access;
+    if (n > takes) {
+      sign = select(less(loadAt(args, takes), zero), c(-1.0), one);
+      if (kind == VAMS_LIM_LIMVDS)
+        sign = select(init, sign, select(less(old, zero), c(-1.0), select(greater(old, zero), one, sign)));
+      vnew = fmul(sign, access), old = fmul(sign, old);
+    }
+    auto [limited, seed, moved] = limitFunction(kind, vnew, old, args);
+    LLVMValueRef begins = init;
+    if (n > takes + 1) {
+      seed = loadAt(args, takes + 1);
+      begins = LLVMBuildAnd(b, init, LLVMBuildFCmp(b, LLVMRealORD, seed, seed, ""), "");
+      moved = LLVMBuildAnd(b, moved, LLVMBuildNot(b, init, ""), "");
+    }
     LLVMValueRef r = select(init, seed, limited);
-    moved = LLVMBuildOr(b, init, moved, "");
+    moved = LLVMBuildOr(b, begins, moved, "");
     LLVMValueRef nan = LLVMBuildFCmp(b, LLVMRealUNO, r, r, "");
-    r = select(nan, access, r);
+    r = select(nan, access, sign ? fmul(sign, r) : r);
     moved = LLVMBuildOr(b, moved, LLVMBuildFCmp(b, LLVMRealUNE, r, access, ""), "");
     v = select(any, r, access);
     effect(select(LLVMBuildAnd(b, any, moved, ""), x.ci32(VAMS_STATUS_LIMITED), x.ci32(0)));

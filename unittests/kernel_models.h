@@ -64,6 +64,16 @@ inline const char* const kKernelModels[][2] = {
 // What needs more of its caller than the numbers (vams_env on a CPU, vams_lane_env on a GPU):
 // $limit, noise and AC sources, the instance's and the simulator's parameters, the analysis, tasks.
 inline const char* const kEnvModels[][2] = {
+    // $limit with a sign and a value to begin at; the sign differs from instance to instance (`how`: 1 or 2)
+    {"ksigned",
+     "module ksigned(d, g, s, b); inout d, g, s, b; electrical d, g, s, b; parameter real how = 1.5, vto = 0.7;\n"
+     "  real ty, vgs, vgd, vds, vbs; analog begin ty = how > 1.5 ? -1.0 : 1.0;\n"
+     "    vgs = $limit(V(g, s), \"fetlimds\", vto, ty, vto + 0.1); vgd = $limit(V(g, d), \"fetlimds\", vto, ty);\n"
+     "    vds = $limit(V(d, s), \"limvds\", ty, 0.1); vbs = $limit(V(b, s), \"pnjlim\", $vt, 0.6, ty) + $limit(V(b, "
+     "d), "
+     "\"pnjlimds\", $vt, 0.6);\n"
+     "    I(d, s) <+ 1e-3 * vgs * tanh(vds) + 1e-6 * vgd; I(b, s) <+ 1e-14 * (limexp(vbs / $vt) - 1.0); end "
+     "endmodule\n"},
     {"kbjt",
      "module kbjt(c, b, e, t); inout c, b, e, t; electrical c, b, e, t, bi;\n"
      "  parameter real is = 1e-15 from (0:inf); parameter real bf = 80.0 from (0:inf); parameter real rb = 25.0; "

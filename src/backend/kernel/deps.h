@@ -156,6 +156,8 @@ bool numberWithDefault(const AmirModule& m, const ir::Inst& in);
 bool numberOrError(const AmirModule& m, const ir::Inst& in);
 
 uint32_t limitKind(std::string_view f);
+// How many arguments the function takes, by vams_lim_kind. A call may have two more: a sign and a value to begin at (vams_dev_limit).
+inline constexpr uint32_t kLimitTakes[VAMS_LIM_KINDS] = {2, 1, 0, 1};
 
 // The branch a contribution reaches, as the rows of a source: a flow contribution to a
 // branch without a flow unknown: (pos, neg); a contribution to a branch whose flow is

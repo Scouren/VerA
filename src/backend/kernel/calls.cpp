@@ -335,27 +335,33 @@ void KernelEmitter::limit(uint32_t i, const std::vector<uint32_t>& cells) {
   const CfgDeps::AuxCol& a = D.auxCol(col);
   const NodeTable::Limit& site = T_->limits[a.index];
   LLVMValueRef access = cells.empty() ? zero : value(i, cells[0]);
-  const uint32_t n = cells.size() > 2 ? static_cast<uint32_t>(cells.size() - 2) : 0;
-  // the function's own entry, its arguments in registers
+  std::vector<LLVMValueRef> given;
+  for (uint32_t k = 2; k < cells.size(); ++k) {
+    const ir::Inst& c = body.insts[cells[k]];
+    const bool omitted = c.a == kNone32 || c.type == Type::String;
+    given.push_back(omitted ? LLVMConstReal(x.f64, std::nan("")) : value(i, cells[k]));
+  }
   static constexpr const char* kLimit[VAMS_LIM_KINDS] = {"vams_dev_limit_pnjlim", "vams_dev_limit_fetlim",
                                                          "vams_dev_limit_limvds", "vams_dev_limit_limitlog"};
-  static constexpr uint32_t kTakes[VAMS_LIM_KINDS] = {2, 1, 0, 1};
-  auto argument = [&](uint32_t k) {
-    const ir::Inst& c = body.insts[cells[k + 2]];
-    const bool omitted = c.a == kNone32 || c.type == Type::String;
-    return omitted ? LLVMConstReal(x.f64, std::nan("")) : value(i, cells[k + 2]);
-  };
-  if (needsEnv_ && !repeats() && site.kind < VAMS_LIM_KINDS && n >= kTakes[site.kind]) {
+  const uint32_t takes = site.kind < VAMS_LIM_KINDS ? kLimitTakes[site.kind] : 0;
+  // A leg of a transistor that names no value to begin at begins at the voltage itself: the other leg and the channel have theirs.
+  if (!x.core && (site.function == "pnjlimds" || site.function == "fetlimds") && given.size() >= takes) {
+    if (given.size() == takes) given.push_back(one);
+    if (given.size() == takes + 1) given.push_back(LLVMConstReal(x.f64, std::nan("")));
+  }
+  const uint32_t n = static_cast<uint32_t>(given.size());
+  if (needsEnv_ && !repeats() && site.kind < VAMS_LIM_KINDS &&
+      n == takes) {  // the function's own entry, its arguments in registers
     LLVMValueRef where = x.ci32(a.index);
     const char* f = kLimit[site.kind];
-    switch (kTakes[site.kind]) {
+    switch (takes) {
       case 0: return limitedTo(i, cells, access, runtime(f, x.f64, {env, where, access}));
-      case 1: return limitedTo(i, cells, access, runtime(f, x.f64, {env, where, access, argument(0)}));
-      default: return limitedTo(i, cells, access, runtime(f, x.f64, {env, where, access, argument(0), argument(1)}));
+      case 1: return limitedTo(i, cells, access, runtime(f, x.f64, {env, where, access, given[0]}));
+      default: return limitedTo(i, cells, access, runtime(f, x.f64, {env, where, access, given[0], given[1]}));
     }
   }
   LLVMValueRef args = buffer(BufArgs, x.f64, std::max(n, 1u), "limit_args");
-  for (uint32_t k = 0; k < n; ++k) storeAt(argument(k), args, k);
+  for (uint32_t k = 0; k < n; ++k) storeAt(given[k], args, k);
   LLVMValueRef lim = device_ ? deviceLimit(a.index, site.kind, access, args, n)
                              : runtime(repeats() ? "vams_dev_limited" : "vams_dev_limit", x.f64,
                                        {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});

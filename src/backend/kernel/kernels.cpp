@@ -693,12 +693,34 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     times.tell(out.table);
   }
   const NodeTable& table = out.table;
-  const SetupPlan plan = gpuPlan(m, deps, x.opt, x.core);
+  // The densities of the noise are for the few points where a simulator asks.
+  std::optional<NoiseSplit> split;
+  std::optional<CfgDeps> quietDeps;
+  if (x.core && !table.noise.empty()) {
+    std::vector<uint8_t> noisy(m.body.insts.size(), 0);
+    for (uint32_t i = 0; i < noisy.size(); ++i)
+      if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
+        noisy[i] = std::ranges::any_of(
+            deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
+    split = splitNoise(m, std::vector<uint8_t>(m.body.insts.size(), 0), noisy);
+    if (split) quietDeps.emplace(split->quiet, true), quietDeps->direct = deps.direct;
+    const CfgDeps seen = split ? CfgDeps(deps, {}, split->noise, !split->derivatives) : deps;
+    KernelEmitter noise(x, split ? split->noise : m, seen, &table, Variant::NodesResist, name + "_noise_lane", true,
+                        nullptr, KernelEmitter::Device::Gpu);
+    if (split) noise.part = KernelEmitter::Part::Noise, noise.whole = &m;
+    noise.textDefaults.resize(m.params.size());
+    noise.emit();
+    if (!noise.error.empty()) return std::unexpected(noise.error);
+    out.noise = noise.fn;
+  }
+  const AmirModule& quiet = split ? split->quiet : m;
+  const CfgDeps& own = split ? *quietDeps : deps;
+  const SetupPlan plan = gpuPlan(quiet, own, x.opt, x.core);
   out.cache = plan.count;
-  if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup_lane")))
+  if (plan.count && !(out.setup = emitLaneSetup(x, quiet, own, table, plan, name + "_setup_lane")))
     return std::unexpected("the set-up of a GPU's kernels");
   for (const bool resist : {false, true}) {
-    KernelEmitter lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes,
+    KernelEmitter lane(x, quiet, own, &table, resist ? Variant::NodesResist : Variant::Nodes,
                        name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), true, nullptr,
                        KernelEmitter::Device::Gpu);
     lane.plan = plan.count ? &plan : nullptr;

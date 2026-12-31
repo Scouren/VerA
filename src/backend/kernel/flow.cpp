@@ -177,6 +177,7 @@ void KernelEmitter::emit() {
   LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry");
   entry_ = entry;
   LLVMPositionBuilderAtEnd(b, entry);
+  readIntegers();
   computeLiveness();
   computeSpills();
   chooseTangentLanes();
@@ -437,7 +438,7 @@ void KernelEmitter::computeSpills() {
       if (blk.pred[1] != kNone32) use(in.b, blk.pred[1], kNone32);
       continue;
     }
-    eachOperand(in, [&](uint32_t v) { use(v, blockOf[i], i); });
+    eachRead(i, [&](uint32_t v) { use(v, blockOf[i], i); });
   }
 }
 
@@ -496,7 +497,7 @@ void KernelEmitter::computeLiveness() {
     const uint32_t i = work.back();
     work.pop_back();
     if (plan && plan->cached(i) && !checked(body.insts[i])) continue;  // read, not computed
-    eachOperand(body.insts[i], mark);
+    eachRead(i, mark);
   }
   findNeededTangents();
 }

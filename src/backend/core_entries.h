@@ -792,8 +792,10 @@ entry:
   %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
-  %cache = alloca [${cacheRoom} x double], align 8  ; the card may be a kernel's, which has none
-  call void @core.setup(ptr %card, ptr %cache)
+  %T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %T = load double, ptr %T.at
+  %time.at = getelementptr double, ptr %fields, i32 1
+  %conductance = getelementptr double, ptr %out, i32 ${nodes}
   call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr %terms, ptr null, ptr null, i32 ${analysisNoise})
   %any = icmp ne i32 ${generators}, 0
   br i1 %any, label %element, label %nothing
@@ -807,7 +809,8 @@ element:
 evaluate:
   call void @llvm.memset.p0.i64(ptr align 8 %terms, i8 0, i64 ${generatorsBytes}, i1 false)
   %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 false)
+  %time = load double, ptr %time.at
+  %status = ${noise}
   %ended = call i32 @core.flags(i32 %status)
   br label %store
 store:

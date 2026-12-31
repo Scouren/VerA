@@ -100,7 +100,8 @@ module, a parameter or a node stands in any of it.
 
 ## How it is made
 
-`src/backend/core.cpp`. The kernels are those a GPU's thread has (`emitGpuLaneKernels`: no run-time library), made by LLVM's builder and printed. The entries are written by hand as IR over
+`src/backend/core.cpp`. The kernels are those a GPU's thread has (`emitGpuLaneKernels`: no run-time library), made by LLVM's builder and printed, with
+derivatives four in a vector, the noise in a kernel of its own (`linearize` computes none), a slice that only asks what a card shorts or refuses, and one load for an element of a parameter array. The entries are written by hand as IR over
 tables (`core_entries.h`, `core_limit_entries.h`), once for every model; which nodes a limit moves is decided in `core_limit.cpp`. `portableIr` (`core_text.cpp`) takes out of the print what names a machine or what LLVM 22 does not read (`f0x...`, `+inf`). The whole is
 parsed again, verified, and searched for calls without a body.
 

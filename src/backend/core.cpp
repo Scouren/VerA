@@ -456,6 +456,10 @@ std::expected<CoreText, std::string> CoreModel::make() {
                                               "%conductance, ptr @core.cells, ptr %next, ptr %env, i64 0, i64 1, i64 0)",
                                               std::string_view(check, length))
                                 : "add i32 0, 0";
+  values["noise"] =
+      lanes.noise ? "call i32 @model_noise_lane(ptr %x, ptr %card, ptr null, double %T, double %time, ptr %out, ptr "
+                    "%conductance, ptr %state, ptr %next, ptr %env, i64 0, i64 1, i64 0)"
+                  : "add i32 0, 0";
   values["setup"] =
       lanes.setup ? "call void @model_setup_lane(ptr %card, double %T, ptr %cache, ptr null, i64 0, i64 1)" : "";
 

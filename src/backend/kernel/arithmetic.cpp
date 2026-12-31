@@ -61,11 +61,16 @@ LLVMValueRef KernelEmitter::wrap32(LLVMValueRef v) {
 
 // bitsOperand of evalArith: NaN gives 0, values beyond 64 bits saturate.
 LLVMValueRef KernelEmitter::bits(LLVMValueRef v) {
-  LLVMTypeRef types[2] = {x.i64, x.f64};
+  return saturated(v, x.i64);
+}
+
+// Rounded to 0; NaN gives 0, and what does not fit the end of the type.
+LLVMValueRef KernelEmitter::saturated(LLVMValueRef v, LLVMTypeRef to) {
+  LLVMTypeRef types[2] = {to, x.f64};
   const char* name = "llvm.fptosi.sat";
   LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), types, 2);
   LLVMTypeRef param = x.f64;
-  return LLVMBuildCall2(b, LLVMFunctionType(x.i64, &param, 1, 0), f, &v, 1, "");
+  return LLVMBuildCall2(b, LLVMFunctionType(to, &param, 1, 0), f, &v, 1, "");
 }
 
 // realToInt32: rounded half away from zero, saturating, NaN 0 (as a double). An integer has no -0, which -0.3 rounds to.

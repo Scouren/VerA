@@ -39,6 +39,7 @@ void KernelEmitter::startValues() {
   spilled_.assign(n, 0);
   valSlot_.assign(n, nullptr);
   tanSlot_.assign(n, {});
+  readIntegers();
 }
 
 // <m>_setup_env(P, temperature, cache, env): the plan's values, straight through.

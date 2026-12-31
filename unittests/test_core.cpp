@@ -336,6 +336,49 @@ TEST(a_core_device_declares_no_partial_that_is_always_0) {
   }
 }
 
+// A `case` over an element of a parameter array, as an interpreter of formulas has it: every number in range, one outside.
+TEST(a_core_device_reads_an_array_by_a_computed_number) {
+  Core d(
+      "pick",
+      R"(module pick(a, c); inout a, c; electrical a, c; parameter integer at = 0; parameter integer by = 0; parameter integer what[0:5] = '{3, 1, 4, 1, 5, 9};
+    parameter real much[2:7] = '{0.5, 1.5, 2.5, 3.5, 4.5, 5.5}; real f; integer k;
+    analog begin
+      f = 0.0;
+      for (k = at; k < at + 2; k = k + 1)
+        case (what[k])
+          1: f = f + 10.0 * much[k + 2];
+          3: f = f + 100.0;
+          4: f = f - V(a, c) * much[k + 2];
+          9: f = f + 1000.0;
+          default: f = f + 0.25;
+        endcase
+      case (at % by)
+        0: f = f + 1.0e4;
+        1: f = f + 2.0e4;
+        2: f = f + 3.0e4;
+        -1: f = f + 4.0e4;
+      endcase
+      f = f + 1.0e5 * what[at % by];
+      I(a, c) <+ f * V(a, c);
+    end endmodule)");
+  if (!d.at) return;
+  const double what[] = {3, 1, 4, 1, 5, 9}, much[] = {0.5, 1.5, 2.5, 3.5, 4.5, 5.5}, v = 0.7;
+  for (int at = -1; at < 6; ++at) {
+    d.set("at", at), d.finish();
+    double f = 0.0;
+    for (int k = at; k < at + 2; ++k) {
+      const bool in = k >= 0 && k < 6;  // (outside: the element is 0)
+      const double w = in ? what[k] : 0.0, m = in ? much[k] : 0.0;
+      f += w == 1 ? 10.0 * m : w == 3 ? 100.0 : w == 4 ? -v * m : w == 9 ? 1000.0 : 0.25;
+    }
+    for (int by : {0, 3}) {  // (by 0: neither a case nor an element)
+      d.set("by", by), d.finish();
+      const double rest = by == 0 ? 0.0 : at % 3 < 0 ? 4.0e4 : 1.0e4 * (at % 3 + 1) + 1.0e5 * what[at % 3];
+      CHECK(near(d.one("linearize", {v, 0.0, 1.0}, d.at->linearize_count)[0], (f + rest) * v));
+    }
+  }
+}
+
 // `finish` leaves the words behind the card alone: a card that kernels alone read does not have them.
 TEST(a_core_device_finishes_a_card_without_the_words_of_prepare) {
   Core d("two", R"(module two(a, c); inout a, c; electrical a, c; parameter real r = 4.0 from (0:inf); parameter integer bad = 0;

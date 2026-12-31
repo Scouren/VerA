@@ -455,6 +455,8 @@ struct GpuLaneKernels {
   // nothing of the kind. What it writes: a number per node, then one per entry.
   LLVMValueRef check = nullptr;
   uint32_t checkNodes = 0, checkEntries = 0;
+  // For --emit=core: like `resist`, for the noise alone, which `nodes` and `resist` do not compute then. It reads no cache.
+  LLVMValueRef noise = nullptr;
   std::vector<uint8_t> idle;  // for --emit=core: per entry of the table, its resistive value is 0 for every card and point
 };
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,

@@ -366,6 +366,7 @@ class KernelEmitter {
   LLVMValueRef select(LLVMValueRef c, LLVMValueRef a, LLVMValueRef e);
   LLVMValueRef wrap32(LLVMValueRef v);
   LLVMValueRef bits(LLVMValueRef v);
+  LLVMValueRef saturated(LLVMValueRef v, LLVMTypeRef to);
   LLVMValueRef realToInt32(LLVMValueRef v);
   bool longArith(uint32_t i, const ir::Inst& in);
   LLVMValueRef powInt32(LLVMValueRef a, LLVMValueRef y);
@@ -403,6 +404,26 @@ class KernelEmitter {
   LLVMValueRef sysQuery(Builtin what);
   void copyOf(uint32_t i, uint32_t a);
   void choose(uint32_t i, const ir::Inst& in);
+  // An element of a parameter array by a number that is computed: `i == k ? p : i == k + 1 ? p + 1 : ... : rest`, which
+  // Lowering::elementOfList makes of it (--emit=core alone has a parameter an element).
+  struct ElementRun {
+    uint32_t index = kNone32, number = 0, param = 0, count = 0, rest = kNone32;
+  };
+  std::vector<ElementRun> runs_;  // per instruction that is one, of two and more
+  std::vector<uint8_t> wild_;     // --emit=core: per instruction, an integer that may be NaN or beyond 32 bits
+  static std::vector<uint8_t> wildIntegers(const AmirModule& of, const std::vector<AmirModule>& setUp);
+  void readIntegers();
+  void findElementRuns();
+  // Whether instruction i is read with one load.
+  bool isRun(uint32_t i) const { return i < runs_.size() && runs_[i].count >= 4 && D.dep[i].empty(); }
+  // The operands whose values instruction i reads.
+  template <class F>
+  void eachRead(uint32_t i, F&& f) const {
+    if (isRun(i))
+      f(runs_[i].index), f(runs_[i].rest);
+    else
+      eachOperand(body.insts[i], f);
+  }
   void call(uint32_t i, const ir::Inst& in);
   void negate(uint32_t i, const ir::Inst& in);
   LLVMValueRef converted(LLVMValueRef v, Type from, Type to);

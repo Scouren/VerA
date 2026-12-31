@@ -96,6 +96,9 @@ The kernel's text has `layout`, `dc_pattern`, `linearize`, `linearize_static`, `
 
 * **For a graphics card**, `--gpu=nvptx64[:sm_75]` beside `--shape` gives the image as a text of its own: one entry `<kernel>_window`, `vams_core_window_args` by value with pointers into global
   memory, element = `ctaid.x * 128 + tid.x`, everything inlined, no contraction that is not written. It has the bits of the host's `window`.
+  `--gpu=amdgcn` gives the same for AMD's cards: an `amdgpu_kernel` with the arguments as its one parameter, a struct; element = `workgroup.id.x * 128 + workitem.id.x`, launched in groups of 128.
+  A test runs both images on a processor, with the bits of the host's; NVIDIA's has run on a card, **AMD's has not yet**. `zig cc -target amdgcn-amdhsa` of Zig 0.17.1 refuses every text
+  (it names both wave sizes); its Clang takes it: `zig clang --target=amdgcn-amd-amdhsa -mcpu=gfx1100 -nogpulib -O3 -c`.
 * **What `admit` asks**: a decision of the card between two ways to meet the bias, a number that was folded, a turn of a loop. One differs: false. A decision between two numbers (`if (x < 34) y = exp(x);`,
   a clamp, whether a parameter was given) is none of the shape: `admit` works out both and the table gets what this card chooses. It refuses also a card with an entry that is no finite number where the
   shape's cards have one, and one at which the kernel has no number at a fixed point.

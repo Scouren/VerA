@@ -29,10 +29,51 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// The image of a kernel for a graphics card as an entry `<name>` that a processor runs, `void(args, element)`: the text with the card's four
+// words replaced, the calling convention, the address space and the two numbers of a thread.
+std::string onProcessor(std::string text, const std::string& name) {
+  auto replace = [&](const char* what, const std::string& by) {
+    text = std::regex_replace(text, std::regex(what), by);
+  };
+  replace("target triple = [^\n]*\n", "");
+  replace(" addrspace\\(1\\)", "");
+  replace("declare [^\n]*@llvm\\.(amdgcn|nvvm)[^\n]*\n", "");
+  replace("@llvm\\.amdgcn\\.workitem\\.id\\.x|@llvm\\.nvvm\\.read\\.ptx\\.sreg\\.tid\\.x", "@card.in");
+  replace("@llvm\\.amdgcn\\.workgroup\\.id\\.x|@llvm\\.nvvm\\.read\\.ptx\\.sreg\\.ctaid\\.x", "@card.group");
+  replace("define (amdgpu_kernel|ptx_kernel) void @[a-z0-9_]*\\(", "define internal void @card.kernel(");
+  const size_t open = text.find('{', text.find("@card.kernel(")), close = text.find('}', open);
+  const std::string args = text.substr(open, close + 1 - open);
+  const bool byAddress = text.contains("ptr byval(");
+  return text + std::format(R"(
+@number = internal global i64 0
+define internal i32 @card.in() {{
+  %e = load i64, ptr @number
+  %in = urem i64 %e, 128
+  %r = trunc i64 %in to i32
+  ret i32 %r
+}}
+define internal i32 @card.group() {{
+  %e = load i64, ptr @number
+  %group = udiv i64 %e, 128
+  %r = trunc i64 %group to i32
+  ret i32 %r
+}}
+define void @{}(ptr %args, i64 %element) {{
+  store i64 %element, ptr @number
+  {}
+  ret void
+}}
+)",
+                            name,
+                            byAddress
+                                ? std::format("call void @card.kernel(ptr byval({}) align 8 %args)", args)
+                                : std::format("%all = load {0}, ptr %args\n  call void @card.kernel({0} %all)", args));
+}
+
 // A device with its card, one element at a time.
 struct Core {
   void* library = nullptr;
-  std::string name, messages, modelText, kernelText, valuesText;
+  std::string name, messages, modelText, kernelText, valuesText, amdText, nvidiaText;
   const vams_core_layout* at = nullptr;
   std::vector<double> card, state;
 
@@ -40,9 +81,10 @@ struct Core {
   T* entry(const char* what) const {
     return reinterpret_cast<T*>(dlsym(library, ("vera_v14_" + name + "__" + what).c_str()));
   }
-  // With `shape`, a file's text, a kernel for it stands in the same library; with `values`, options, what --values makes with them.
+  // With `shape`, a file's text, a kernel for it stands in the same library, with `images` its images for graphics cards too
+  // (onProcessor); with `values`, options, what --values makes with them.
   Core(const std::string& module, const std::string& text, const std::string& shape = "",
-       const std::vector<std::string>& values = {})
+       const std::vector<std::string>& values = {}, bool images = false)
       : name(module) {
     const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-core-" + module + "-" + std::to_string(getpid()));
     fs::create_directories(dir);
@@ -51,11 +93,12 @@ struct Core {
     std::ofstream(source) << kPrelude << text;
     std::ofstream(cards) << shape;
     std::string objects;
-    std::string* const texts[] = {&modelText, &kernelText, &valuesText};
-    for (size_t part = 0; part < 3; ++part) {
-      if ((part == 1 && shape.empty()) || (part == 2 && values.empty())) continue;
+    std::string* const texts[] = {&modelText, &kernelText, &valuesText, &amdText, &nvidiaText};
+    for (size_t part = 0; part < 5; ++part) {
+      if ((part == 1 && shape.empty()) || (part == 2 && values.empty()) || (part > 2 && !images)) continue;
       std::vector<std::string> args{"--color=never", "--emit=core", "-o", ir, source};
-      if (part == 1) args.insert(args.begin(), "--shape=" + cards);
+      if (part != 0 && part != 2) args.insert(args.begin(), "--shape=" + cards);
+      if (part > 2) args.insert(args.begin(), part == 3 ? "--gpu=amdgcn" : "--gpu=nvptx64");
       if (part == 2) args.insert(args.begin(), values.begin(), values.end());
       std::string out, error;
       if (runCompiler(*parseArgs(args), out, messages) != 0) {
@@ -64,6 +107,7 @@ struct Core {
       }
       std::ifstream file(ir);
       texts[part]->assign(std::istreambuf_iterator<char>(file), {});
+      if (part > 2) *texts[part] = onProcessor(std::move(*texts[part]), part == 3 ? "window_amd" : "window_nvidia");
       const std::string made = coreObject(*texts[part], *resolveTarget(CodegenOptions{}), 2, error);
       if (!error.empty()) {
         ut::fail(__FILE__, __LINE__, error);
@@ -1048,10 +1092,11 @@ TEST(a_kernel_by_shape_is_its_model) {
   CHECK(card({{"flat", 1e-200}}) == false);            // no number at any point
 }
 
-// A window of steps, on the host: each instance and step limited from its last point, evaluated, carried back to the iterate.
+// A window of steps, on the host: each instance and step limited from its last point, evaluated, carried back to the iterate. The images for
+// graphics cards do the same, bit for bit.
 TEST(a_kernel_by_shape_does_a_window_of_steps) {
   const std::string text = std::regex_replace(kTransistor, std::regex("held = [^;]*;"), "held = cgs;");
-  Core m("mos", text, kTransistorShape);
+  Core m("mos", text, kTransistorShape, {}, true);
   if (!m.at) return;
   Core k = m;
   k.name = "mos_n", k.at = k.entry<const vams_core_layout>("layout");
@@ -1077,10 +1122,35 @@ TEST(a_kernel_by_shape_does_a_window_of_steps) {
   const uint32_t outputs = at.linearize_count;
   std::vector<double> cells(size_t(outputs) * kInstances * kLanes, -7.0);
   std::vector<float> partials(size_t(outputs) * kInstances * kLanes, -7.0f);
-  const vams_core_window_args args{x.data(), last.data(), slot.data(), seed.data(), limited.data(), cells.data(), partials.data(),
-                                   rows.data(), multiplier.data(), card.data(), k.card.data() + words + 1, kFirst, 0, 0,
-                                   kInstances, kLanes, kLive, kSlots};
-  for (size_t e = 0; e < kInstances * kLanes + 2; ++e) k.entry<vams_core_window>("window")(&args, e);
+  std::vector<std::vector<std::vector<double>>> results;
+  vams_core_window_args args{x.data(),
+                             last.data(),
+                             slot.data(),
+                             seed.data(),
+                             limited.data(),
+                             cells.data(),
+                             partials.data(),
+                             rows.data(),
+                             multiplier.data(),
+                             card.data(),
+                             k.card.data() + words + 1,
+                             kFirst,
+                             0,
+                             0,
+                             kInstances,
+                             kLanes,
+                             kLive,
+                             kSlots};
+  for (const char* card : {"window_amd", "window_nvidia", ""}) {  // (the host's last: its results are looked at below)
+    std::ranges::fill(cells, -7.0), std::ranges::fill(partials, -7.0f), std::ranges::fill(limited, 0), last = before;
+    auto* const window =
+        *card ? reinterpret_cast<vams_core_window*>(dlsym(k.library, card)) : k.entry<vams_core_window>("window");
+    for (size_t e = 0; e < kInstances * kLanes + 2; ++e) window(&args, e);
+    results.push_back({cells, last, std::vector<double>(partials.begin(), partials.end()),
+                       std::vector<double>(limited.begin(), limited.end())});
+  }
+  CHECK(results[0] == results[2]);
+  CHECK(results[1] == results[2]);
 
   std::vector<uint32_t> moved(kLanes, 0);
   for (uint32_t i = 0; i < kInstances; ++i)

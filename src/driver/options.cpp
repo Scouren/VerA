@@ -101,7 +101,7 @@ std::string usageText() {
       "  --name=<name>          --emit=core: the model's name in the symbols (default: the module's)\n"
       "  --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this "
       "file;\n"
-      "                         with --gpu=nvptx64 the kernel's image for a graphics card\n"
+      "                         with --gpu=nvptx64 or --gpu=amdgcn the kernel's image for a graphics card\n"
       "  --values               --emit=core: the operating-point values alone (`names`, `values`), an object of their "
       "own\n"
       "  -o <file>              output file\n"
@@ -691,9 +691,10 @@ Problem combinationProblem(const Options& o) {
   if (o.codegen.gpu.empty()) return {};
 
   if (o.emit == EmitKind::Core)
-    return !o.coreShape.empty() && o.codegen.gpu.size() == 1 && o.codegen.gpu[0].kind == GpuTarget::Nvptx64
+    return !o.coreShape.empty() && o.codegen.gpu.size() == 1 && o.codegen.gpu[0].kind != GpuTarget::Host
                ? ""
-               : "--emit=core has code for a graphics card of a kernel alone: --shape, and --gpu=nvptx64";
+               : "--emit=core has code for a graphics card of a kernel alone: --shape, and --gpu=nvptx64 or "
+                 "--gpu=amdgcn";
   const bool host = std::ranges::contains(o.codegen.gpu, GpuTarget::Host, &GpuTarget::kind);
   if (emits && !library)
     return "--gpu makes a GPU image, or with --emit=shared or --emit=lib a library that holds images; it has no "

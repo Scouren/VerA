@@ -28,7 +28,8 @@ class CoreKernel {
   // The image for a graphics card: one module, one entry, everything in it.
   std::string image(const CodegenOptions& options, const TargetInfo& host) const {
     TargetInfo card = host;
-    card.triple = "nvptx64-nvidia-cuda", card.cpu = options.gpu[0].cpu, card.features = "";
+    card.triple = options.gpu[0].kind == GpuTarget::Amdgcn ? "amdgcn-amd-amdhsa" : "nvptx64-nvidia-cuda";
+    card.cpu = options.gpu[0].cpu, card.features = "";
     CoreUnit unit(options, card);
     StraightCode code(unit, k, {facts.given, facts.temperature, facts.simparams}, facts.fields);
     if (!code.hasWindow())
@@ -37,8 +38,8 @@ class CoreKernel {
     if (std::string error = invalidity(unit.mod, "the LLVM IR of a kernel"); !error.empty()) throw Refused(error, 0);
     std::string out = std::format(
         "; the window of kernel {} of model {} for a graphics card, made by vamsc --emit=core\n"
-        "target triple = \"nvptx64-nvidia-cuda\"\n",
-        shape.kernel, shape.model);
+        "target triple = \"{}\"\n",
+        shape.kernel, shape.model, card.triple);
     // A call would hand its numbers over through memory.
     std::string text = portableIr(textOf(unit.mod));
     for (size_t at = 0; (at = text.find("define internal ", at)) != std::string::npos; ++at)

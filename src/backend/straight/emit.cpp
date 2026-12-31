@@ -124,7 +124,7 @@ std::vector<NodeRef> StraightCode::schedule(std::span<const NodeRef> outputs) co
         if (o != kNone32 && place[o] == kNone32) work.emplace_back(o, false);
     }
   }
-  if (x.target.triple.starts_with("nvptx")) return order;  // a card has threads for that, and pays for every live value
+  if (x.target.isCard()) return order;                     // a card has threads for that, and pays for every live value
   constexpr double per = 4.0;                              // operations that begin in a cycle
   // How many operations a node is, and after how many cycles its value is there: a 2020 x86-64's, to about a half. (Twice or
   // half of `per`, or other numbers for an exponential, move the time of a kernel by 2 %; no order at all, by 25 %.)
@@ -335,11 +335,16 @@ LLVMValueRef StraightCode::window(const std::string& name, unsigned threads) {
   std::array<LLVMTypeRef, 18> fields;
   std::fill_n(fields.begin(), 11, global), std::fill(fields.begin() + 11, fields.end(), i32);
   const LLVMTypeRef args = LLVMStructTypeInContext(x.c, fields.data(), 18, 0);
-  std::array<LLVMTypeRef, 2> types{x.ptr, i64};
+  const bool amd = threads && x.target.triple.starts_with("amdgcn");
+  // An AMD kernel takes the arguments themselves, one struct; the others an address of them.
+  std::array<LLVMTypeRef, 2> types{amd ? args : x.ptr, i64};
   const LLVMValueRef fn =
       LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, types.data(), threads ? 1 : 2, 0));
   if (!threads) LLVMSetLinkage(fn, LLVMInternalLinkage);
-  if (threads) {
+  if (amd) {
+    constexpr unsigned kAmdGpuKernel = 91;  // llvm::CallingConv::AMDGPU_KERNEL
+    LLVMSetFunctionCallConv(fn, kAmdGpuKernel);
+  } else if (threads) {
     constexpr unsigned kPtxKernel = 71;  // llvm::CallingConv::PTX_Kernel
     LLVMSetFunctionCallConv(fn, kPtxKernel);
     LLVMAddAttributeAtIndex(fn, 1, LLVMCreateTypeAttribute(x.c, LLVMGetEnumAttributeKindForName("byval", 5), args));
@@ -372,8 +377,9 @@ LLVMValueRef StraightCode::window(const std::string& name, unsigned threads) {
     Slots
   };
   auto arg = [&](unsigned f) {
-    LLVMValueRef v =
-        LLVMBuildLoad2(b, f < FirstPoint ? global : i32, LLVMBuildStructGEP2(b, args, LLVMGetParam(fn, 0), f, ""), "");
+    LLVMValueRef all = LLVMGetParam(fn, 0), v = amd ? LLVMBuildExtractValue(b, all, f, "")
+                                                    : LLVMBuildLoad2(b, f < FirstPoint ? global : i32,
+                                                                     LLVMBuildStructGEP2(b, args, all, f, ""), "");
     return f < FirstPoint ? v : LLVMBuildZExt(b, v, i64, "");
   };
   auto at = [&](LLVMTypeRef type, LLVMValueRef base, LLVMValueRef index) {
@@ -397,8 +403,9 @@ LLVMValueRef StraightCode::window(const std::string& name, unsigned threads) {
       LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(what.data(), what.size()), nullptr, 0);
       return LLVMBuildZExt(b, LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, nullptr, 0, ""), i64, "");
     };
-    element =
-        add(mul(special("llvm.nvvm.read.ptx.sreg.ctaid.x"), x.ci64(threads)), special("llvm.nvvm.read.ptx.sreg.tid.x"));
+    LLVMValueRef in = special(amd ? "llvm.amdgcn.workitem.id.x" : "llvm.nvvm.read.ptx.sreg.tid.x"),
+                 group = special(amd ? "llvm.amdgcn.workgroup.id.x" : "llvm.nvvm.read.ptx.sreg.ctaid.x");
+    element = add(mul(group, x.ci64(threads)), in);
   }
   const LLVMValueRef lanes = arg(Lanes), instances = arg(Instances), instance = LLVMBuildUDiv(b, element, lanes, ""),
                      lane = LLVMBuildURem(b, element, lanes, "");

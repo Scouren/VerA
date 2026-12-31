@@ -505,7 +505,7 @@ LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes) {
                     // copies cost compile time. Wide vectors: see limitMathInlining.
                     if (lanes == 2 && !name.contains("straight")) x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
                     // One lane on a processor branches where the library does; a card's threads run the special cases too.
-                    cur->branches = x.core && lanes == 1 && !x.target.triple.starts_with("nvptx");
+                    cur->branches = x.core && lanes == 1 && !x.target.isCard();
                     IrF a = IrF::of(LLVMGetParam(fn, 0));
                     return (e.args == 1 ? e.one(a) : e.two(a, IrF::of(LLVMGetParam(fn, 1)))).v;
                   });

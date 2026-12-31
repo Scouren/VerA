@@ -114,6 +114,9 @@ struct TargetInfo {
   std::string triple, cpu, features, llvmVersion;
   unsigned vectorWidth = 2;  // doubles per vector for batch kernels
   bool avx2 = false, avx512 = false, fma = false, gpu = false;
+  bool isCard() const {
+    return triple.starts_with("nvptx") || triple.starts_with("amdgcn");
+  }  // (`gpu`: also the lanes of a host)
 };
 std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& options);
 // The node form of a module: what a circuit simulator stamps. A contribution

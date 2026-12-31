@@ -35,7 +35,7 @@ def design(kind, seed):
 
 
 def run(command, cwd, env):
-    """Status, output, dump without its date, errors."""
+    """Status, output, dump without its date and the name of the program, errors."""
     try:
         p = subprocess.run(["prlimit", "--as=3000000000"] + command, cwd=cwd, capture_output=True, timeout=90,
                            env={**os.environ, **env})
@@ -44,7 +44,7 @@ def run(command, cwd, env):
     dump, path = b"", os.path.join(cwd, "d.vcd")
     if os.path.exists(path):
         with open(path, "rb") as f:
-            dump = f.read().split(b"$end", 1)[-1]
+            dump = f.read().split(b"$end", 2)[-1]
         os.remove(path)
     return p.returncode, p.stdout, dump, p.stderr
 

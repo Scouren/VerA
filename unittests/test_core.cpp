@@ -347,6 +347,71 @@ TEST(a_core_device_gives_an_element_the_same_bits_wherever_a_batch_is_cut) {
   }
 }
 
+// Four elements go side by side, three as four, the others alone: the bits are the same, whichever way a branch goes in each, with outputs in
+// columns of their own or shared, at the iterate or carried there.
+TEST(a_core_device_evaluates_four_elements_as_one_alone) {
+  Core d("four",
+         R"(module four(a, c); inout a, c; electrical a, c, i; parameter real mode = 1.0; real v, x, y; integer k;
+    analog begin
+      v = $limit(V(i, c), "pnjlim", 0.02585, 0.6);
+      if (mode > 0.5) x = exp(min(v / 0.02585, 40.0)); else x = v;
+      if (v > 0.3) begin y = 0.0; for (k = 0; k < 3; k = k + 1) y = y + v / (1.0 + k); end else y = sqrt(1.0 + v * v);
+      I(i, c) <+ 1e-14 * (x - 1.0) * y + 1e-12 * (1.0 + v * v) * ddt(v);
+      I(a, i) <+ V(a, i) * 1e-2;
+    end endmodule)");
+  if (!d.at) return;
+  constexpr size_t n = 23;
+  const size_t u = d.at->unknown_count, states = d.at->state_count;
+  CHECK(states != 0 && d.at->limits != 0);
+  for (const double mode : {0.0, 1.0}) {
+    d.set("mode", mode), d.finish();
+    auto columns = [&](size_t count, double by) {
+      std::vector<std::vector<double>> to(count, std::vector<double>(n));
+      for (size_t k = 0; k < count; ++k)
+        for (size_t i = 0; i < n; ++i) to[k][i] = by * std::sin(double(1 + k) * double(i + 3));
+      return to;
+    };
+    std::vector<std::vector<double>> in = columns(u, 0.9), state = columns(states, 1e-12), there = columns(u, 0.8);
+    in.push_back(std::vector<double>(n, 2.0)), in.insert(in.end(), state.begin(), state.end());
+    std::vector<std::vector<double>> points = there;
+    points.insert(points.end(), in.begin(), in.end());
+    std::vector<uint16_t> places;  // each second output into the column of the one before
+    for (uint32_t k = 0; k < d.at->linearize_count; ++k) places.push_back(static_cast<uint16_t>(k / 2));
+    for (const char* what : {"linearize", "linearize_static", "limit", "accept"})
+      for (const bool elsewhere : {false, true}) {
+        const bool evaluates = what[0] == 'l' && what[2] == 'n';
+        if (elsewhere && !evaluates) continue;
+        std::vector<std::vector<std::vector<double>>> results;
+        uint32_t flags[2] = {0, 0};
+        for (const size_t piece : {size_t(1), size_t(7)}) {  // 7: four and three; the last: two
+          std::vector<std::vector<double>> to(std::max<size_t>(d.at->linearize_count, u), std::vector<double>(n, -7.0));
+          std::vector<const double*> from, iterate;
+          std::vector<double*> out;
+          for (const auto& c : what[2] == 'm' ? points : in) from.push_back(c.data());
+          for (const auto& c : there) iterate.push_back(c.data());
+          for (auto& c : to) out.push_back(c.data());
+          for (size_t first = 0; first < n; first += piece) {
+            const vams_core_chunk chunk{from.data(),
+                                        out.data(),
+                                        d.card.data(),
+                                        first,
+                                        std::min(n, first + piece),
+                                        8,
+                                        elsewhere ? iterate.data() : nullptr,
+                                        elsewhere ? places.data() : nullptr,
+                                        nullptr};
+            flags[results.size()] |= d.entry<vams_core_evaluate>(what)(&chunk);
+          }
+          results.push_back(std::move(to));
+        }
+        CHECK_EQ(flags[0], flags[1]);
+        for (size_t k = 0; k < results[0].size(); ++k)
+          for (size_t i = 0; i < n; ++i)
+            CHECK_EQ(std::bit_cast<uint64_t>(results[0][k][i]), std::bit_cast<uint64_t>(results[1][k][i]));
+      }
+  }
+}
+
 // `finish` computes once what the card decides, `$param_given` among it; not `$mfactor`: instances of one card may differ in it.
 TEST(a_core_device_keeps_the_multiplier_out_of_its_card) {
   Core d("many", R"(module many(a, c); inout a, c; electrical a, c; parameter real r = 4.0 from (0:inf); parameter real s = 1.0;

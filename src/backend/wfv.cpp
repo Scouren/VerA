@@ -258,7 +258,7 @@ struct Wfv {
       case Ptr::Uniform: {
         LLVMValueRef s = LLVMBuildLoad2(b, p.elem, p.p, "");
         LLVMSetAlignment(s, 1);
-        return splat(s);
+        return s;
       }
       case Ptr::Lanes:
       case Ptr::Private: {
@@ -304,6 +304,7 @@ struct Wfv {
 
   // A phi outside a loop head: per lane, the input of the edge the lane came by.
   LLVMValueRef blendPhi(LLVMValueRef phi, uint32_t k) {
+    if (LLVMValueRef v = sharedPhi(phi, k)) return v;
     LLVMValueRef r = nullptr;
     for (unsigned i = 0, n = LLVMCountIncoming(phi); i < n; ++i) {
       uint32_t from = index[LLVMGetIncomingBlock(phi, i)];
@@ -315,8 +316,184 @@ struct Wfv {
     return r ? r : LLVMGetPoison(vecTy(LLVMTypeOf(phi)));
   }
 
+  // ---- what all lanes share ----
+  // Values computed from the arguments alone (a card, a set-up cache), and the branches they decide; dominators of the blocks, and
+  // of the graph turned round without its back edges.
+  std::unordered_set<LLVMValueRef> shared;
+  std::vector<uint32_t> idomOf,
+      splitOf;  // splitOf: the block whose lanes are a block's, for all paths from there meet in it; or kNone32
+  bool isShared(LLVMValueRef v) const {
+    return LLVMIsAConstant(v) || (LLVMIsAArgument(v) && v != laneArg) || shared.contains(v);
+  }
+  bool sharesValue(LLVMValueRef in) {
+    const LLVMOpcode op = LLVMGetInstructionOpcode(in);
+    switch (op) {
+      case LLVMLoad: {
+        const LLVMTypeKind k = LLVMGetTypeKind(LLVMTypeOf(in));
+        return (k == LLVMDoubleTypeKind || k == LLVMIntegerTypeKind) && isShared(LLVMGetOperand(in, 0));
+      }
+      case LLVMCall: {
+        LLVMValueRef callee = LLVMGetCalledValue(in);
+        if (!LLVMIsAFunction(callee) || LLVMGetTypeKind(LLVMTypeOf(in)) != LLVMDoubleTypeKind) return false;
+        size_t len = 0;
+        const char* nm = LLVMGetValueName2(callee, &len);
+        const std::string_view name(nm, len);
+        if (!name.starts_with("vamsc_gm_") && !name.starts_with("llvm.f") && !name.starts_with("llvm.sqrt") &&
+            !name.starts_with("llvm.copysign"))
+          return false;
+        for (unsigned i = 0, n = LLVMGetNumArgOperands(in); i < n; ++i)
+          if (!isShared(LLVMGetOperand(in, i))) return false;
+        return true;
+      }
+      case LLVMFNeg:
+      case LLVMAdd:
+      case LLVMSub:
+      case LLVMMul:
+      case LLVMShl:
+      case LLVMLShr:
+      case LLVMAShr:
+      case LLVMAnd:
+      case LLVMOr:
+      case LLVMXor:
+      case LLVMFAdd:
+      case LLVMFSub:
+      case LLVMFMul:
+      case LLVMFDiv:
+      case LLVMICmp:
+      case LLVMFCmp:
+      case LLVMSelect:
+      case LLVMTrunc:
+      case LLVMZExt:
+      case LLVMSExt:
+      case LLVMFPToUI:
+      case LLVMFPToSI:
+      case LLVMUIToFP:
+      case LLVMSIToFP:
+      case LLVMBitCast:
+      case LLVMGetElementPtr:
+        for (int i = 0, n = LLVMGetNumOperands(in); i < n; ++i)
+          if (!isShared(LLVMGetOperand(in, static_cast<unsigned>(i)))) return false;
+        return true;
+      default: return false;
+    }
+  }
+  static std::vector<uint32_t> dominatorsOf(const std::vector<std::vector<uint32_t>>& from,
+                                            const std::vector<std::vector<uint32_t>>& to, uint32_t root) {
+    std::vector<uint32_t> post, number(from.size(), kNone32), idom(from.size(), kNone32);
+    std::vector<std::pair<uint32_t, uint32_t>> stack{{root, 0}};
+    std::vector<uint8_t> seen(from.size(), 0);
+    seen[root] = 1;
+    while (!stack.empty()) {
+      auto& [k, at] = stack.back();
+      if (at < from[k].size()) {
+        const uint32_t next = from[k][at++];
+        if (!seen[next]) seen[next] = 1, stack.push_back({next, 0});
+      } else {
+        number[k] = static_cast<uint32_t>(post.size()), post.push_back(k), stack.pop_back();
+      }
+    }
+    idom[root] = root;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (size_t i = post.size() - 1; i-- > 0;) {
+        const uint32_t k = post[i];
+        uint32_t d = kNone32;
+        for (uint32_t p : to[k]) {
+          if (idom[p] == kNone32) continue;
+          uint32_t a = d == kNone32 ? p : d, c = p;
+          while (a != c)
+            if (number[a] < number[c])
+              a = idom[a];
+            else
+              c = idom[c];
+          d = a;
+        }
+        if (d != idom[k]) idom[k] = d, changed = true;
+      }
+    }
+    return idom;
+  }
+  void findShared() {
+    for (LLVMBasicBlockRef bb : blocks)  // (operands stand before their uses, but for phis, which are not shared)
+      for (LLVMValueRef in = LLVMGetFirstInstruction(bb); in; in = LLVMGetNextInstruction(in))
+        if (sharesValue(in)) shared.insert(in);
+    idomOf = dominatorsOf(succ, pred, 0);
+    const uint32_t n = static_cast<uint32_t>(blocks.size());
+    std::vector<std::vector<uint32_t>> down(n + 1), up(n + 1);  // block n: the end, of a turn too
+    for (uint32_t k = 0; k < n; ++k) {
+      auto edgeTo = [&](uint32_t t) {
+        down[k].push_back(t), up[t].push_back(k);
+      };
+      for (uint32_t t : succ[k]) edgeTo(isBack(k, t) ? n : t);
+      if (succ[k].empty()) edgeTo(n);
+    }
+    const std::vector<uint32_t> after = dominatorsOf(up, down, n);  // the next block that all paths come through
+    std::vector<uint32_t> left(n + 1, kNone32);                     // ... and how many of them there are up to the end
+    left[n] = 0;
+    std::vector<uint32_t> chain;
+    for (uint32_t k = 0; k < n; ++k) {
+      for (uint32_t p = k; p != kNone32 && left[p] == kNone32; p = after[p]) chain.push_back(p);
+      for (; !chain.empty(); chain.pop_back())
+        if (const uint32_t p = after[chain.back()]; p != kNone32) left[chain.back()] = left[p] + 1;
+    }
+    splitOf.assign(n, kNone32);
+    for (uint32_t k = 1; k < n; ++k) {
+      const uint32_t d = idomOf[k];
+      if (headerOf[k] >= 0 || d == kNone32 || innermost[d] != innermost[k] || left[k] == kNone32) continue;
+      uint32_t p = d;
+      while (p != kNone32 && left[p] != kNone32 && left[p] > left[k]) p = after[p];
+      if (p == k) splitOf[k] = d;
+    }
+  }
+  bool dominates(uint32_t d, uint32_t k) const {
+    while (k != d && k != 0 && idomOf[k] != kNone32) k = idomOf[k];
+    return k == d;
+  }
+  // The condition of the branch at the end of `k`, if all lanes share it, else null.
+  LLVMValueRef sharedCondition(uint32_t k) const {
+    LLVMValueRef t = LLVMGetBasicBlockTerminator(blocks[k]);
+    if (succ[k].size() != 2 || LLVMGetNumSuccessors(t) != 2) return nullptr;
+    LLVMValueRef c = LLVMGetCondition(t);
+    return isShared(c) && !LLVMIsAConstant(c) ? c : nullptr;
+  }
+  // A phi where the two sides of a shared branch meet: a value of all lanes or the other.
+  LLVMValueRef sharedPhi(LLVMValueRef phi, uint32_t k) {
+    const uint32_t d = splitOf[k];
+    if (d == kNone32 || LLVMCountIncoming(phi) != 2) return nullptr;
+    LLVMValueRef c = sharedCondition(d);
+    if (!c) return nullptr;
+    const uint32_t yes = index[LLVMGetSuccessor(LLVMGetBasicBlockTerminator(blocks[d]), 0)],
+                   no = index[LLVMGetSuccessor(LLVMGetBasicBlockTerminator(blocks[d]), 1)];
+    auto side = [&](uint32_t from) -> int {
+      if (from == d) return yes == k ? 1 : no == k ? 0 : -1;
+      if (yes != k && pred[yes].size() == 1 && dominates(yes, from)) return 1;
+      if (no != k && pred[no].size() == 1 && dominates(no, from)) return 0;
+      return -1;
+    };
+    const int a = side(index[LLVMGetIncomingBlock(phi, 0)]), e = side(index[LLVMGetIncomingBlock(phi, 1)]);
+    if (a < 0 || e < 0 || a == e) return nullptr;
+    LLVMValueRef v = vec(LLVMGetIncomingValue(phi, 0)), w = vec(LLVMGetIncomingValue(phi, 1));
+    return LLVMBuildSelect(b, scalarOf(c), a ? v : w, a ? w : v, "");
+  }
+  bool scalarInstruction(LLVMValueRef in) {
+    const LLVMOpcode op = LLVMGetInstructionOpcode(in);
+    if (op == LLVMGetElementPtr || op == LLVMLoad) return false;  // address(), loadVec() know them
+    LLVMValueRef own = LLVMInstructionClone(in);
+    for (int i = 0, n = LLVMGetNumOperands(in); i < n; ++i) {
+      LLVMValueRef v = LLVMGetOperand(in, static_cast<unsigned>(i));
+      if (LLVMIsAConstant(v)) continue;
+      LLVMValueRef to = scalarOf(v);
+      if (!to) return refuse("a value used before it is computed");
+      LLVMSetOperand(own, static_cast<unsigned>(i), to);
+    }
+    LLVMInsertIntoBuilder(b, own);
+    vmap[in] = own, shapes[in] = Shape::Uniform;
+    return true;
+  }
+
   bool instruction(LLVMValueRef in, LLVMValueRef m) {
     LLVMOpcode op = LLVMGetInstructionOpcode(in);
+    if (shared.contains(in) && scalarInstruction(in)) return true;
     auto opnd = [&](unsigned i) {
       return LLVMGetOperand(in, i);
     };
@@ -474,6 +651,7 @@ struct Wfv {
     if (LLVMGetTypeKind(ty) == LLVMPointerTypeKind) return refuse("a load of a pointer");
     p.elem = ty;
     vmap[in] = loadVec(p, m);
+    if (p.kind == Ptr::Uniform) shapes[in] = Shape::Uniform;
     return true;
   }
 
@@ -492,6 +670,16 @@ struct Wfv {
 
   bool call(LLVMValueRef in, LLVMValueRef m) {
     LLVMValueRef callee = LLVMGetCalledValue(in);
+    if (LLVMIsAInlineAsm(callee) && LLVMGetNumArgOperands(in) == 1 && isInt(LLVMTypeOf(in))) {  // Unit::opaque
+      LLVMValueRef of = LLVMGetArgOperand(in, 0), v = vec(of), r = LLVMGetPoison(LLVMTypeOf(v));
+      LLVMTypeRef arg = LLVMTypeOf(of), type = LLVMFunctionType(LLVMTypeOf(in), &arg, 1, 0);
+      for (unsigned j = 0; j < W; ++j) {
+        LLVMValueRef one = LLVMBuildExtractElement(b, v, x.ci32(j), "");
+        r = LLVMBuildInsertElement(b, r, LLVMBuildCall2(b, type, callee, &one, 1, ""), x.ci32(j), "");
+      }
+      vmap[in] = r;
+      return true;
+    }
     if (!LLVMIsAFunction(callee)) return refuse("an indirect call");
     size_t len = 0;
     const char* nm = LLVMGetValueName2(callee, &len);
@@ -610,6 +798,7 @@ struct Wfv {
   }
 
   LLVMValueRef entryMask(uint32_t k) {
+    if (const uint32_t d = splitOf[k]; d != kNone32) return mask[d];
     LLVMValueRef m = nullptr;
     for (uint32_t p : pred[k]) {
       if (isBack(p, k)) continue;
@@ -673,7 +862,8 @@ struct Wfv {
   // A compact model runs a tenth of its blocks: its card switches the rest off, for every lane alike. So the units
   // (blocks, and loops as wholes) are laid out with what a unit dominates right after it, and the units i .. guard[i],
   // where one side of a branch leads to them and they cost enough, are run only if some lane goes there.
-  static constexpr uint64_t kNoGuard = ~uint64_t(0), kSkipCost = 50;
+  static constexpr uint64_t kNoGuard = ~uint64_t(0), kSkipCost = 50,
+                            kSharedCost = 1;  // (a branch of the card is the same at every call)
   using Unit1 = std::pair<bool, uint32_t>;  // a loop, or a block
   std::vector<uint8_t> unitBlocks(const Unit1& u) const {
     if (u.first) return loops[u.second].in;
@@ -767,7 +957,8 @@ struct Wfv {
       for (auto& [top, left] : open) --left;
       if (size[u] > 1 && idom[u] != kNone32) open.push_back({u, size[u] - 1});
       while (!open.empty() && open.back().second == 0) open.pop_back();
-      if (idom[u] != kNone32 && edges[u] == 1 && succ[only[u]].size() == 2 && total[u] >= kSkipCost)
+      if (idom[u] != kNone32 && edges[u] == 1 && succ[only[u]].size() == 2 &&
+          total[u] >= (sharedCondition(only[u]) ? kSharedCost : kSkipCost))
         guard[at] = at + size[u] - 1;
       for (uint32_t v : down[u])
         if (--waiting[v] == 0) ready.push_back(v);
@@ -784,7 +975,18 @@ struct Wfv {
     skips = true;
     const uint32_t h = units[from].first ? loops[units[from].second].header : units[from].second;
     Skip s{last, LLVMGetInsertBlock(b), nullptr, std::vector<uint8_t>(blocks.size(), 0)};
-    LLVMValueRef any = anyLane(entryMask(h));
+    LLVMValueRef any = nullptr;
+    uint32_t before = kNone32;
+    for (uint32_t p : pred[h])
+      if (!isBack(p, h)) before = p;
+    LLVMValueRef c = sharedCondition(before);
+    if (c && splitOf[h] == kNone32) {  // all lanes there take it, or none
+      any = scalarOf(c);
+      if (index[LLVMGetSuccessor(LLVMGetBasicBlockTerminator(blocks[before]), 0)] != h) any = LLVMBuildNot(b, any, "");
+      edge[{before, h}] = mask[before];
+    } else {
+      any = anyLane(entryMask(h));
+    }
     LLVMBasicBlockRef body = newBlock("some");
     s.join = newBlock("on");
     LLVMBuildCondBr(b, any, body, s.join);
@@ -975,6 +1177,8 @@ struct Wfv {
     if (!graph()) return false;
     const unsigned np = LLVMCountParams(F);
     if (np < 2) return refuse("a lane kernel without lane and stride");
+    laneArg = LLVMGetParam(F, np - 2);
+    findShared();
     if (headerOf[0] >= 0) return refuse("a loop at the entry");
     V = to.fn;
     laneArg = LLVMGetParam(F, np - 2);
@@ -1008,7 +1212,10 @@ struct Wfv {
     twoWays(before, x.ci32(0), entry, status, next);
     LLVMValueRef latch = LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, later, to.instances, ""), group, done);
     if (skips) keepInLoop(latch);
-    prefetchColumns(x, V, {group, kernel, to.total, first, vmap.at(strideArg)});
+    if (to.total)
+      prefetchColumns(x, V, {group, kernel, to.total, first, vmap.at(strideArg)});
+    else
+      LLVMPositionBuilderAtEnd(b, group), LLVMBuildBr(b, kernel);
     LLVMPositionBuilderAtEnd(b, done);
     LLVMValueRef r = LLVMBuildPhi(b, x.i32, "result");
     twoWays(r, x.ci32(0), entry, status, next);
@@ -1051,7 +1258,7 @@ struct Wfv {
     // had; a loop could keep the padding busy for long.
     LLVMValueRef valid = LLVMBuildICmp(b, LLVMIntULT, laneIds(x.i64), splat(count), "");
     mask.assign(blocks.size(), nullptr);
-    mask[0] = loops.empty() ? LLVMConstAllOnes(LLVMTypeOf(valid)) : valid;
+    mask[0] = loops.empty() || !to.total ? LLVMConstAllOnes(LLVMTypeOf(valid)) : valid;
     if (!block(0) || !region(-1)) return false;  // (the order puts the entry block first: no edge goes into it)
     LLVMValueRef own = LLVMBuildSelect(b, valid, LLVMBuildLoad2(b, statuses, result, ""), LLVMConstNull(statuses), "");
     ends.push_back(intrinsic("llvm.vector.reduce.or", {statuses}, {own}, x.i32));

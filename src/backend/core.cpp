@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <map>
 
 #include "../../runtime/vams_core.h"
@@ -24,9 +25,11 @@
 #include "../../runtime/vams_model.h"
 #include "kernel/card_pattern.h"
 #include "core_entries.h"
+#include "core_four_entries.h"
 #include "core_facts.h"
 #include "core_limit.h"
 #include "core_limit_entries.h"
+#include "core_limit_four.h"
 #include "descriptor.h"
 #include "kernel/card_only.h"
 #include "kernel/deps.h"
@@ -60,6 +63,12 @@ double be::simparamStandard(std::string_view name) {
 
 namespace {
 
+// What the entries call a value of one element, and of four side by side.
+constexpr std::string_view kKind[] = {"double", "<4 x double>"};
+std::string ofFour(double v) {
+  return std::format("<{0}, {0}, {0}, {0}>", number(v));
+}
+
 class CoreModel : CoreTables {
  public:
   CoreModel(Unit& unit, const ModelInput& input, const AmirModule& module, const StringInterner& interner,
@@ -76,8 +85,8 @@ class CoreModel : CoreTables {
   void outputs();
   std::string valuesAlone(std::string text_);
   std::string restSteps(const std::vector<uint64_t>& pattern) const;
-  std::string storeSteps(const std::vector<uint32_t>& from, const std::vector<uint32_t>& columns, const std::vector<uint32_t>& rowOf,
-                         uint32_t rows) const;
+  std::string storeSteps(const std::vector<uint32_t>& from, const std::vector<uint32_t>& columns,
+                         const std::vector<uint32_t>& rowOf, uint32_t rows, bool four, bool row) const;
   void sources();
   void parameters();
   void shorts();
@@ -87,10 +96,23 @@ class CoreModel : CoreTables {
 
   void set(const std::string& key, uint64_t v) { values[key] = std::to_string(v); }
   // A name that is looked for: in small letters.
-  std::string entry(std::string_view s, uint32_t index) {
+  struct Name {
+    std::string small;
+    uint32_t index;
+  };
+  static Name entry(std::string_view s, uint32_t index) {
     std::string small(s);
     for (char& ch : small) ch = static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
-    return std::format("%core.name {{ {}, i64 {}, i32 {} }}", text(small), small.size(), index);
+    return {std::move(small), index};
+  }
+  // The table that core.find halves.
+  std::string sorted(std::vector<Name> names) {
+    std::ranges::stable_sort(names, {},
+                             [](const Name& n) { return std::pair(n.small.size(), std::string_view(n.small)); });
+    std::vector<std::string> list;
+    for (const Name& n : names)
+      list.push_back(std::format("%core.name {{ {}, i64 {}, i32 {} }}", text(n.small), n.small.size(), n.index));
+    return arrayOf("%core.name", list);
   }
   uint8_t unknown(uint32_t node) const { return node < unknownOf.size() ? unknownOf[node] : uint8_t(255); }
 
@@ -146,13 +168,16 @@ void CoreModel::unknowns() {
   set("nodes", t.size()), set("unknowns", nodeOf.size()), set("flows", flows);
   set("terminals", portCount(in.hir, t.nets));
   table("nodeOf", numbers("i32", nodeOf));
-  std::string& gather = values["gatherSteps"];
-  for (uint32_t u = 0; u < nodeOf.size(); ++u)
-    gather += std::format(
-        "  %column.at{0} = getelementptr ptr, ptr %columns, i32 {0}\n  %column{0} = load ptr, ptr %column.at{0}\n"
-        "  %value.at{0} = getelementptr double, ptr %column{0}, i64 %e\n  %value{0} = load double, ptr %value.at{0}\n"
-        "  %x.at{0} = getelementptr double, ptr %x, i32 {1}\n  store double %value{0}, ptr %x.at{0}\n",
-        u, nodeOf[u]);
+  for (const bool four : {false, true}) {
+    std::string& gather = values[four ? "fourGatherSteps" : "gatherSteps"];
+    for (uint32_t u = 0; u < nodeOf.size(); ++u)
+      gather += std::format(
+          "  %column.at{0} = getelementptr ptr, ptr %{2}, i32 {0}\n  %column{0} = load ptr, ptr %column.at{0}\n"
+          "  %value.at{0} = getelementptr double, ptr %column{0}, i64 %e\n  %value{0} = load {3}, ptr %value.at{0}, "
+          "align 8\n"
+          "  %x.at{0} = getelementptr {3}, ptr %x, i32 {1}\n  store {3} %value{0}, ptr %x.at{0}, align {4}\n",
+          u, nodeOf[u], four ? "inputs" : "columns", kKind[four], four ? 32 : 8);
+  }
 }
 
 // The lists of outputs, and for each the place of its value in what the kernel writes: RES, CHG, JR, JQ side by side.
@@ -204,7 +229,10 @@ void CoreModel::outputs() {
   table("outputs", arrayOf("[3 x i8]", list));
   table("stamps", arrayOf("[3 x i8]", stamps));
   values["restSteps"] = restSteps(pattern);
-  values["storeSteps"] = storeSteps(from, columns, rowOf, static_cast<uint32_t>(rows.size()));
+  for (const bool four : {false, true})
+    for (const bool row : {false, true})
+      values[std::string(four ? "four" : "one") + (row ? "RowSteps" : "StoreSteps")] =
+          storeSteps(from, columns, rowOf, static_cast<uint32_t>(rows.size()), four, row);
 }
 
 // Per unknown the set its current depends on at rest, of the declared one `pattern`, into %own: the program of
@@ -256,21 +284,30 @@ std::string CoreModel::restSteps(const std::vector<uint64_t>& pattern) const {
 }
 
 // core.store as straight code: `from` has the place of each output in %out, the conductances' columns and rows stand beside.
+// `four`: of four elements, core.four.store. `row`: into places side by side, not into columns (core.store.row).
 std::string CoreModel::storeSteps(const std::vector<uint32_t>& from, const std::vector<uint32_t>& columns,
-                                  const std::vector<uint32_t>& rowOf, uint32_t rows) const {
+                                  const std::vector<uint32_t>& rowOf, uint32_t rows, bool four, bool row) const {
+  const std::string_view type = kKind[four], near = four ? ", align 32" : "", far = four ? ", align 8" : "";
   const auto partials = static_cast<uint32_t>(columns.size()), count = static_cast<uint32_t>(from.size());
   std::string text;
   auto scaled = [&](const std::string& way, uint32_t k) {
-    text += std::format("  %{0}raw.at{1} = getelementptr double, ptr %out, i32 {2}\n  %{0}raw{1} = load double, ptr %{0}raw.at{1}\n"
-                        "  %{0}v{1} = fmul double %m, %{0}raw{1}\n", way, k, from[k]);
+    text += std::format(
+        "  %{0}raw.at{1} = getelementptr {3}, ptr %out, i32 {2}\n  %{0}raw{1} = load {3}, ptr %{0}raw.at{1}{4}\n"
+        "  %{0}v{1} = fmul {3} %m, %{0}raw{1}\n",
+        way, k, from[k], type, near);
     return std::format("%{}v{}", way, k);
   };
   auto store = [&](const std::string& way, uint32_t k, const std::string& value) {
+    if (row) {
+      text += std::format("  %{0}into{1} = getelementptr {3}, ptr %row, i32 {1}\n  store {3} {2}, ptr %{0}into{1}{4}\n",
+                          way, k, value, type, near);
+      return;
+    }
     text += std::format(
         "  %{0}column.at{1} = getelementptr ptr, ptr %columns, i32 {1}\n  %{0}column{1} = load ptr, ptr "
         "%{0}column.at{1}\n"
-        "  %{0}into{1} = getelementptr double, ptr %{0}column{1}, i64 %to\n  store double {2}, ptr %{0}into{1}\n",
-        way, k, value);
+        "  %{0}into{1} = getelementptr double, ptr %{0}column{1}, i64 %to\n  store {3} {2}, ptr %{0}into{1}{4}\n",
+        way, k, value, type, far);
   };
   for (const bool carried : {false, true}) {
     const std::string way = carried ? "c." : "h.";
@@ -279,11 +316,13 @@ std::string CoreModel::storeSteps(const std::vector<uint32_t>& from, const std::
     for (uint32_t u : columns)
       if (carried && !stepped[u]++)
         text += std::format(
-            "  %there.at.at{0} = getelementptr ptr, ptr %iterate, i32 {0}\n  %there.at{0} = load ptr, ptr %there.at.at{0}\n"
-            "  %there.e{0} = getelementptr double, ptr %there.at{0}, i64 %e\n  %there{0} = load double, ptr %there.e{0}\n"
-            "  %here.at{0} = getelementptr double, ptr %x, i32 {1}\n  %here{0} = load double, ptr %here.at{0}\n"
-            "  %way{0} = fsub double %there{0}, %here{0}\n",
-            u, nodeOf[u]);
+            "  %there.at.at{0} = getelementptr ptr, ptr %iterate, i32 {0}\n  %there.at{0} = load ptr, ptr "
+            "%there.at.at{0}\n"
+            "  %there.e{0} = getelementptr double, ptr %there.at{0}, i64 %e\n  %there{0} = load {2}, ptr "
+            "%there.e{0}{4}\n"
+            "  %here.at{0} = getelementptr {2}, ptr %x, i32 {1}\n  %here{0} = load {2}, ptr %here.at{0}{3}\n"
+            "  %way{0} = fsub {2} %there{0}, %here{0}\n",
+            u, nodeOf[u], type, near, far);
     for (uint32_t r = 0; r < rows; ++r) {
       std::string f = scaled(way, r);
       for (uint32_t p = 0; p < partials; ++p) {
@@ -291,7 +330,8 @@ std::string CoreModel::storeSteps(const std::vector<uint32_t>& from, const std::
         const std::string g = scaled(way, rows + p);
         store(way, rows + p, g);
         if (!carried) continue;
-        text += std::format("  %share{0} = fmul double {1}, %way{2}\n  %sum{0} = fadd double {3}, %share{0}\n", p, g, columns[p], f);
+        text += std::format("  %share{0} = fmul {4} {1}, %way{2}\n  %sum{0} = fadd {4} {3}, %share{0}\n", p, g,
+                            columns[p], f, type);
         f = std::format("%sum{}", p);
       }
       store(way, r, f);
@@ -327,7 +367,8 @@ void CoreModel::parameters() {
   const uint32_t n = static_cast<uint32_t>(m.params.size());
   const std::vector<std::string> asked = cfgSimparams(m);
   const std::vector<vams_param_info> about = paramInfo(m, in.hir, paramSetup != nullptr);
-  std::vector<std::string> names, info_, fields{entry("mfactor", 0), entry("$mfactor", 0)}, simulator;
+  std::vector<Name> names, fields{entry("mfactor", 0), entry("$mfactor", 0)}, simulator;
+  std::vector<std::string> info_;
   std::vector<double> words = m.paramDefaults;
   auto isHidden = [&](uint32_t i) {
     return strings.str(m.params[i]).starts_with(kSimParamPrefix);
@@ -386,16 +427,17 @@ void CoreModel::parameters() {
     const size_t column = facts.fieldNames.size();
     fields.push_back(entry(called, static_cast<uint32_t>(column)));
     titles.push_back(text(called)), facts.fieldNames.emplace_back(called), facts.fieldValues.push_back(standard);
-    values["fieldSteps"] += std::format(
-        "  %field.column.at{0} = getelementptr ptr, ptr %m.column.at, i32 {0}\n  %field.column{0} = load ptr, ptr "
-        "%field.column.at{0}\n"
-        "  %field.value.at{0} = getelementptr double, ptr %field.column{0}, i64 %e\n  %field.value{0} = load double, "
-        "ptr %field.value.at{0}\n"
-        "  %field.at{0} = getelementptr double, ptr %fields, i32 {1}\n  store double %field.value{0}, ptr "
-        "%field.at{0}\n",
-        column, place);
+    for (const bool four : {false, true})
+      values[four ? "fourFieldSteps" : "fieldSteps"] += std::format(
+          "  %field.column.at{0} = getelementptr ptr, ptr %m.column.at, i32 {0}\n  %field.column{0} = load ptr, ptr "
+          "%field.column.at{0}\n"
+          "  %field.value.at{0} = getelementptr double, ptr %field.column{0}, i64 %e\n  %field.value{0} = load {2}, "
+          "ptr %field.value.at{0}, align 8\n"
+          "  %field.at{0} = getelementptr {2}, ptr %fields, i32 {1}\n  store {2} %field.value{0}, ptr "
+          "%field.at{0}, align {3}\n",
+          column, place, kKind[four], four ? 32 : 8);
   };
-  values["fieldSteps"];
+  values["fieldSteps"], values["fourFieldSteps"];
   if (readsTime) field("$abstime", kCoreTime, 0.0);
   if (readsStatic) field(kStaticField, kCoreStatic, 1.0);
   table("fieldValues", numbers("double", facts.fieldValues));
@@ -405,9 +447,9 @@ void CoreModel::parameters() {
   set("names", names.size()), set("fieldNames", fields.size()), set("fields", facts.fields);
   set("simulator", simulator.size());
   table("defaults", numbers("double", words));
-  table("names", arrayOf("%core.name", names));
-  table("fields", arrayOf("%core.name", fields));
-  table("simulator", arrayOf("%core.name", simulator));
+  table("names", sorted(names));
+  table("fields", sorted(fields));
+  table("simulator", sorted(simulator));
   table("about", arrayOf("%core.parameter", info_));
   table("givenRead", numbers("i8", reads));
   std::ranges::fill(reads, uint8_t(lanes.noise && !lanes.noiseGiven ? 255 : 0));  // (none: by a computed number)
@@ -601,19 +643,56 @@ std::expected<CoreText, std::string> CoreModel::make() {
   values["setup"] =
       lanes.setup ? "call void @model_setup_lane(ptr %card, double %T, ptr %cache, ptr null, i64 0, i64 1)" : "";
 
+  const bool fours = lanes.four != nullptr;
+  auto four = [&](const char* called) {
+    return std::format(
+        "call i32 @{}(ptr %x, ptr %card, ptr %cache, double %T, ptr %out, ptr %charge, ptr %conductance, ptr "
+        "%capacitance, "
+        "ptr %state, ptr %next, ptr %fields, ptr %statuses, ptr null)",
+        called);
+  };
+  const bool limitsInFours = lanes.fourLimits && !limited.steps.empty();
+  if (limitsInFours) {
+    mathFunction(x, "log", 4);
+    std::string steps = values.at("limitSteps");
+    for (size_t at = 0; (at = steps.find("@core.", at)) != std::string::npos; at += 10) steps.insert(at + 6, "four.");
+    values["fourLimitSteps"] = steps;
+    set("limitArguments", 5 * uint64_t(limited.sites)), set("fourArgumentsBytes", 160 * uint64_t(limited.sites));
+    set("fourPointsBytes", 32 * (uint64_t(nodeOf.size()) + 1));
+    for (const char* v : {"2", "3", "4", "0.5", "3.5", "-0.5", "-1"})
+      values[std::string("four") + v] = ofFour(std::stod(v));
+  }
+  values["four1"] = ofFour(1.0);
+  set("fourNodesBytes", 32 * uint64_t(lanes.table.size()));
+  if (fours) {
+    values["evaluateFour"] = four("model_four"),
+    values["evaluateFourStatic"] = four(lanes.fourResist ? "model_four_resist" : "model_four");
+    values["fourNaN"] = ofFour(std::numeric_limits<double>::quiet_NaN());
+    set("fourInputs", nodeOf.size() + facts.fields + facts.state.size());
+  }
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
     if (LLVMGetFirstBasicBlock(f)) LLVMSetLinkage(f, LLVMInternalLinkage);
   if (std::string error = invalidity(x.mod, "the LLVM IR of a kernel"); !error.empty()) return std::unexpected(error);
+  // The outputs of an element that share columns, one after the other: without a loop where they are few, for its end is a branch that is
+  // missed at every element.
+  constexpr size_t kFewOutputs = 48;
+  values["sharedLoop"] = std::stoull(values.at("outputs")) <= kFewOutputs ? ", !llvm.loop !900000" : "";
   std::string out = std::format("; model {}, made by vamsc --emit=core, interface version {}\n", name, kVersion);
   out += portableIr(textOf(x.mod)) + std::string(kCoreTypes);
   for (const auto& [intrinsic, declaration] : kCoreIntrinsics)
     if (!LLVMGetNamedFunction(x.mod, intrinsic.data())) out += declaration;
-  out += tables + filled(kCoreEntries) + filled(limited.steps.empty() ? kCoreNoLimits : kCoreLimitEntries);
+  if (limitsInFours && !LLVMGetNamedFunction(x.mod, "llvm.fabs.v4f64"))
+    out += "declare <4 x double> @llvm.fabs.v4f64(<4 x double>)\n";
+  out += tables + filled(kCoreEntries) + filled(fours ? kCoreFour : kCoreOne) +
+         filled(lanes.fourStates && !facts.state.empty() ? kCoreAcceptFour : kCoreAcceptOne) +
+         filled(limited.steps.empty() ? kCoreNoLimits : kCoreLimitEntries);
+  if (!limited.steps.empty()) out += filled(limitsInFours ? kCoreLimitFour : kCoreLimitOne);
   // The values of a device are made of the same files with other macros, and read its card and its state: a symbol of both holds them
   // together.
   const uint64_t card =
       fnv1a(std::format("{} {} {}", values.at("words"), values.at("state"), values.at("nodes")), x.opt.coreSource);
   values["cardSymbol"] = std::format("{}card_{:016x}", values.at("symbol"), card);
+  out += "\n!900000 = distinct !{!900000, !900001}\n!900001 = !{!\"llvm.loop.unroll.full\"}\n";
   if (x.opt.coreValues) return CoreText{valuesAlone(std::move(out)), {}};
   out += std::format("\n@{} = constant i8 0\n", values.at("cardSymbol"));
   // The kernels of the model refer to a symbol that tells this source and this compiler from all others.

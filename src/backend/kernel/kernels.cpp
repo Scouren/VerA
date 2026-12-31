@@ -686,6 +686,35 @@ static std::string emitCheck(Unit& x, const AmirModule& m, const CfgDeps& D, con
   return lane.error;
 }
 
+// GpuLaneKernels::four of the lane kernel `lane` (KernelEmitter::Device::Batch); null: it cannot be.
+static LLVMValueRef fourLanes(Unit& x, LLVMValueRef lane, bool resist, const std::string& name) {
+  std::array<LLVMTypeRef, 13> types;
+  types.fill(x.ptr), types[3] = x.f64;
+  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, types.data(), types.size(), 0));
+  auto given = [&](unsigned k) {
+    return LLVMGetParam(fn, k);
+  };
+  LLVMValueRef none = LLVMConstNull(x.ptr), four = x.ci64(4);
+  std::vector<LLVMValueRef> to{given(0), given(1), given(2), given(3), LLVMConstReal(x.f64, 0.0),
+                               given(4), given(5), given(6), given(7), given(8),
+                               given(9), none,     four,     x.ci64(0)};
+  if (resist) to.erase(to.begin() + 8), to.erase(to.begin() + 6);  // no charges
+  for (const GroupField& f : kGroupFields)
+    to.push_back(f.offset == offsetof(vams_lane_env, analysis)   ? x.ci32(VAMS_SIM_DC)
+                 : f.word                                        ? x.ci32(0)
+                 : f.offset == offsetof(vams_lane_env, mfactor)  ? given(10)
+                 : f.offset == kStatusField                      ? given(11)
+                 : f.offset == offsetof(vams_lane_env, lim_next) ? given(12)
+                                                                 : none);
+  to.insert(to.end(), {nullptr, four});
+  for (unsigned k = 0; k < types.size(); ++k)
+    if (types[k] == x.ptr) x.attr(fn, k + 1, "noalias");
+  std::string why;
+  if (vectorizeLaneKernel(x, lane, 4, {fn, std::move(to), four, nullptr}, why)) return fn;
+  LLVMDeleteFunction(fn);
+  return nullptr;
+}
+
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& given,
                                                               const StringInterner& strings, const std::string& name) {
   // The entry `limit` of a device of --emit=core asks what the calls of $limit are given; the points it makes are what all others get,
@@ -755,7 +784,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     return std::unexpected("the set-up of a GPU's kernels");
   // What is asked between the evaluations reads a part of the body.
   auto partOf = [&](const char* suffix, LLVMValueRef& fn, auto&& isKept, const AmirModule& of, const CfgDeps& itsDeps,
-                    const NodeTable& itsTable) -> std::string {
+                    const NodeTable& itsTable, LLVMValueRef* four = nullptr) -> std::string {
     std::vector<uint8_t> kept(of.body.insts.size(), 0);
     for (uint32_t i = 0; i < kept.size(); ++i) kept[i] = isKept(of.body.insts[i]);
     if (std::ranges::none_of(kept, std::identity())) return "";
@@ -772,6 +801,17 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     lane.textDefaults.resize(m.params.size());
     lane.emit();
     fn = lane.fn;
+    if (four && lane.error.empty() && cfgGroups(*part, seen, x.opt.skipSysTasks, true)) {
+      KernelEmitter group(x, *part, seen, &itsTable, Variant::NodesResist, name + suffix + "_of_four", true, nullptr,
+                          KernelEmitter::Device::Batch);
+      group.plan = lane.plan, group.whole = &m, group.leavesState = four == &out.fourStates;
+      group.textDefaults.resize(m.params.size());
+      group.emit();
+      *four = group.error.empty()
+                  ? fourLanes(x, group.fn, true, name + (four == &out.fourStates ? "_four_states" : "_four_limits"))
+                  : nullptr;
+      if (!LLVMGetFirstUse(group.fn)) LLVMDeleteFunction(group.fn);
+    }
     return lane.error;
   };
   if (x.core) {
@@ -779,13 +819,15 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
       CfgDeps all(given, true);
       all.direct = directBranches(given, all, x.terminals);
       const NodeTable withLimits = cfgNodeTable(given, all, strings);
-      if (std::string error = partOf("_limits_lane", out.limits, isLimit, given, all, withLimits); !error.empty())
+      if (std::string error = partOf("_limits_lane", out.limits, isLimit, given, all, withLimits, &out.fourLimits);
+          !error.empty())
         return std::unexpected(error);
     }
     auto isState = [](const ir::Inst& in) {
       return static_cast<AOp>(in.op) == AOp::Store || static_cast<AOp>(in.op) == AOp::SysTask;
     };
-    if (std::string error = partOf("_states_lane", out.states, isState, quiet, own, table); !error.empty())
+    if (std::string error = partOf("_states_lane", out.states, isState, quiet, own, table, &out.fourStates);
+        !error.empty())
       return std::unexpected(error);
     auto isValue = [&](const ir::Inst& in) {
       return x.opt.coreValues && static_cast<AOp>(in.op) == AOp::Store &&
@@ -805,6 +847,19 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     if (!lane.error.empty()) return std::unexpected(lane.error);
     (resist ? out.resist : out.nodes) = lane.fn;
   }
+  if (x.core && cfgGroups(quiet, own, x.opt.skipSysTasks, true))
+    for (const bool resist : {false, true}) {
+      if (resist && bodySize(quiet) > kManySums) break;  // as long to compile as all else, for operating points alone
+      KernelEmitter lane(x, quiet, own, &table, resist ? Variant::NodesResist : Variant::Nodes, name + "_lane_of_four",
+                         true, nullptr, KernelEmitter::Device::Batch);
+      lane.plan = plan.count ? &plan : nullptr;
+      lane.leavesState = !out.states;
+      lane.textDefaults.resize(m.params.size());
+      lane.emit();
+      (resist ? out.fourResist : out.four) =
+          lane.error.empty() ? fourLanes(x, lane.fn, resist, name + (resist ? "_four_resist" : "_four")) : nullptr;
+      if (!LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
+    }
   if (x.core) {
     if (table.size() <= 64) {
       CardPattern pattern(quiet, own, plan);

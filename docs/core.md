@@ -28,6 +28,9 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 | `limit` | from an iterate and the point before, the point that the calls of `$limit` allow |
 | `seed` | where a cold start begins, for the unknowns of `seeds` |
 
+`linearize`, `linearize_static`, `limit` and `accept` take the elements of a chunk four at a time and three as four, whatever its `width`, and one or two alone, with the same bits (but where an
+evaluation is lost: beside a current that is no number a partial may be 0 in one and no number in the other). An element of many of one card costs about half of one alone.
+
 The evaluating entries return flags: 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, 8 `$finish` or `$stop`. No entry looks whether its outputs are
 finite, for that took small devices a fifth of their time; in a kernel one potential that is no number makes all currents no numbers.
 
@@ -125,7 +128,7 @@ module, a parameter or a node stands in any of it.
 ## How it is made
 
 `src/backend/core.cpp`. The kernels are those a GPU's thread has (`emitGpuLaneKernels`: no run-time library), made by LLVM's builder and printed, with
-derivatives four in a vector, the noise in a kernel of its own (`linearize` computes none), slices that only ask what a card shorts or refuses, what the `$limit` calls read, what state a point leaves, and one load for an element of a parameter array. The entries are written by hand as IR over
+derivatives four in a vector, or four elements in a vector (`wfv.cpp`: every branch of the bias under a mask, those of the card as branches; `core_four_entries.h`, `core_limit_four.h`), the noise in a kernel of its own (`linearize` computes none), slices that only ask what a card shorts or refuses, what the `$limit` calls read, what state a point leaves, and one load for an element of a parameter array. The entries are written by hand as IR over
 tables (`core_entries.h`, `core_limit_entries.h`), once for every model; which nodes a limit moves is decided in `core_limit.cpp`. `portableIr` (`core_text.cpp`) takes out of the print what names a machine or what LLVM 22 does not read (`f0x...`, `+inf`). The whole is
 parsed again, verified, and searched for calls without a body.
 

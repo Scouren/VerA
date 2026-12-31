@@ -20,8 +20,9 @@ LLVMValueRef KernelEmitter::address(LLVMValueRef base, uint64_t element) {
   return LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
 }
 
-// In a lane kernel: one of the contract's arrays (a struct of arrays).
+// In a lane kernel: one of the contract's arrays (a struct of arrays). The elements that --emit=core evaluates side by side have one card.
 bool KernelEmitter::soa(LLVMValueRef base) const {
+  if (x.core && dense_ && (base == P || base == cache)) return false;
   return lanes_ && base &&
          (base == X || base == P || base == RES || base == CHG || base == JR || base == JQ || base == prev ||
           base == next || base == cache);
@@ -43,14 +44,16 @@ void KernelEmitter::store(LLVMValueRef v, LLVMValueRef ptr) {
 }
 
 void KernelEmitter::copy(LLVMValueRef to, uint64_t toAt, LLVMValueRef from, uint64_t fromAt, uint64_t count) {
-  if (count != 0 && (soa(to) || soa(from)))
+  if (x.core && dense_)  // no loop: what LLVM sees element by element it keeps in registers
+    for (uint64_t k = 0; k < count; ++k) store(loadAt(from, fromAt + k), at(to, toAt + k));
+  else if (count != 0 && (soa(to) || soa(from)))
     elements(count, [&](LLVMValueRef k) { store(load(element(from, fromAt, k)), element(to, toAt, k)); });
   else if (count != 0)
     LLVMBuildMemCpy(b, at(to, toAt), 8, at(from, fromAt), 8, x.ci64(8 * count));
 }
 
 void KernelEmitter::clear(LLVMValueRef base, uint64_t first, uint64_t count) {
-  if (local_.contains(base)) {
+  if (local_.contains(base) || (x.core && dense_)) {
     for (uint64_t k = first; k < first + count; ++k) store(zero, at(base, k));
     return;
   }

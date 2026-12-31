@@ -321,7 +321,8 @@ define internal void @core.start(ptr %s, ptr %args, i32 %node, i32 %from, i32 %s
 }
 
 ; ---- the entries --------------------------------------------------------------------------------
-define i32 @${symbol}limit(ptr %chunk) {
+; The elements from %first on, one after the other (core_limit_four.h has the entry).
+define internal i32 @core.limit(ptr %chunk, i64 %first) {
 entry:
   %env = alloca [${envSize} x i8], align 8
   %fields = alloca [3 x double], align 8
@@ -338,12 +339,10 @@ entry:
   call void @llvm.memset.p0.i64(ptr align 8 %old, i8 0, i64 ${pointsBytes}, i1 false)
   %outputs.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 1
   %card.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 2
-  %first.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 3
   %end.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 4
   %inputs = load ptr, ptr %chunk
   %columns = load ptr, ptr %outputs.at
   %card = load ptr, ptr %card.at
-  %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
   %cache = getelementptr double, ptr %card, i32 ${cache}

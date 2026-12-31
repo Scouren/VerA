@@ -298,16 +298,17 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
   return true;
 }
 
-bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks) {
+bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks, bool core) {
   if (testSwitch("VAMSC_CFG_LANES") == '0') return false;
-  if (flattened(m) || D.numDyn || !cfgGiven(m)) return false;
+  if ((flattened(m) && !core) || D.numDyn || (!core && !cfgGiven(m))) return false;
   bool needsEnv = false;
   for (const ir::Inst& in : m.body.insts) {
     const AOp op = static_cast<AOp>(in.op);
     if ((op == AOp::CallOp || op == AOp::CallN || (op == AOp::SysTask && !skipSysTasks)) &&
         !cfgDeviceGap(m, in, needsEnv).empty())
       return false;
-    if (op == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::PortConnected && constantIndex(m, in) == kNone32)
+    if (!core && op == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::PortConnected &&
+        constantIndex(m, in) == kNone32)
       return false;
     if (op != AOp::SysTask && in.type == Type::String && op != AOp::Const && op != AOp::Arg) return false;
     if ((op == AOp::CmpEq || op == AOp::CmpNe || op == AOp::CmpLt || op == AOp::CmpLe || op == AOp::CmpGt ||

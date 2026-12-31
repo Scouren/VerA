@@ -36,25 +36,35 @@ define i32 @${symbol}limit(ptr %chunk) {
 inline constexpr std::string_view kCoreEntries = R"(
 
 ; ---- names -------------------------------------------------------------------------------------
-; The index beside a name, in letters of any case; -1: there is none.
+; The index beside a name, in letters of any case; -1: there is none. The table is in the order of the names' lengths, then of their bytes; the first
+; of equal ones counts.
 define internal i32 @core.find(ptr %table, i32 %count, ptr %name, i64 %length) {
 entry:
   br label %next
 next:
-  %k = phi i32 [ 0, %entry ], [ %k.next, %other ]
-  %more = icmp ult i32 %k, %count
-  br i1 %more, label %try, label %none
-try:
+  %low = phi i32 [ 0, %entry ], [ %low.above, %above ], [ %low, %below ]
+  %left = phi i32 [ %count, %entry ], [ %left.above, %above ], [ %half, %below ]
+  %found = phi i32 [ -1, %entry ], [ %found, %above ], [ %found.below, %below ]
+  %more = icmp ne i32 %left, 0
+  br i1 %more, label %look, label %done
+look:
+  %half = lshr i32 %left, 1
+  %k = add i32 %low, %half
   %known = getelementptr %core.name, ptr %table, i32 %k
   %known.length.at = getelementptr %core.name, ptr %known, i32 0, i32 1
   %known.length = load i64, ptr %known.length.at
-  %text = load ptr, ptr %known
   %fits = icmp eq i64 %known.length, %length
-  br i1 %fits, label %letter, label %other
+  br i1 %fits, label %text.of, label %other.length
+other.length:
+  %shorter = icmp ult i64 %known.length, %length
+  br i1 %shorter, label %above, label %below
+text.of:
+  %text = load ptr, ptr %known
+  br label %letter
 letter:
-  %j = phi i64 [ 0, %try ], [ %j.next, %equal ]
+  %j = phi i64 [ 0, %text.of ], [ %j.next, %equal ]
   %all = icmp eq i64 %j, %length
-  br i1 %all, label %found, label %compare
+  br i1 %all, label %same.name, label %compare
 compare:
   %given.at = getelementptr i8, ptr %name, i64 %j
   %given = load i8, ptr %given.at
@@ -70,14 +80,22 @@ equal:
   %j.next = add i64 %j, 1
   br label %letter
 other:
-  %k.next = add i32 %k, 1
-  br label %next
-found:
+  %before = icmp ult i8 %wanted, %folded
+  br i1 %before, label %above, label %below
+same.name:
   %index.at = getelementptr %core.name, ptr %known, i32 0, i32 2
   %index = load i32, ptr %index.at
-  ret i32 %index
-none:
-  ret i32 -1
+  br label %below
+above:
+  %low.above = add i32 %k, 1
+  %behind = add i32 %half, 1
+  %left.above = sub i32 %left, %behind
+  br label %next
+below:
+  %found.below = phi i32 [ %found, %other.length ], [ %found, %other ], [ %index, %same.name ]
+  br label %next
+done:
+  ret i32 %found
 }
 
 ; ---- the card ----------------------------------------------------------------------------------
@@ -620,7 +638,14 @@ define internal void @core.store(ptr %out, ptr %columns, i64 %to, double %m, ptr
 entry:
   %stays = icmp eq ptr %iterate, null
   br i1 %stays, label %here, label %there
-${storeSteps}
+${oneStoreSteps}
+}
+; ... into a row of its own, output after output.
+define internal void @core.store.row(ptr %out, ptr %row, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static) alwaysinline {
+entry:
+  %stays = icmp eq ptr %iterate, null
+  br i1 %stays, label %here, label %there
+${oneRowSteps}
 }
 
 ; The same for outputs that share columns: each goes where `places` says, added to what an output before has put there.
@@ -655,12 +680,13 @@ written:
   %is.new = zext i1 %is.first to i32
   %stores.next = add i32 %stores, %is.new
   %o.next = add i32 %o, 1
-  br label %next
+  br label %next${sharedLoop}
 done:
   ret void
 }
 
-define internal i32 @core.linearize(ptr %chunk, i32 %count, i1 %static) alwaysinline {
+; The elements from %first on, one after the other (core_four_entries.h has the entries).
+define internal i32 @core.linearize(ptr %chunk, i32 %count, i1 %static, i64 %first) alwaysinline {
 entry:
   %env = alloca [${envSize} x i8], align 8
   %fields = alloca [3 x double], align 8
@@ -669,38 +695,26 @@ entry:
   %next = alloca [${cells} x double], align 8
   %out = alloca [${room} x double], align 8
   %row = alloca [${outputs} x double], align 8
-  %rows = alloca [${outputs} x ptr], align 8
   call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
   %outputs.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 1
   %card.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 2
-  %first.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 3
   %end.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 4
   %iterate.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 6
   %places.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 7
   %inputs = load ptr, ptr %chunk
   %columns = load ptr, ptr %outputs.at
   %card = load ptr, ptr %card.at
-  %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
   %iterate = load ptr, ptr %iterate.at
   %places = load ptr, ptr %places.at
   %own.columns = icmp eq ptr %places, null
   %cache = getelementptr double, ptr %card, i32 ${cache}
   call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
-  br i1 %own.columns, label %element, label %point.at
-point.at:
-  ; a row of its own for one element, read back where the places say
-  %p = phi i32 [ 0, %entry ], [ %p.next, %point.at ]
-  %p.from = getelementptr double, ptr %row, i32 %p
-  %p.to = getelementptr ptr, ptr %rows, i32 %p
-  store ptr %p.from, ptr %p.to
-  %p.next = add i32 %p, 1
-  %p.more = icmp ult i32 %p.next, %count
-  br i1 %p.more, label %point.at, label %element
+  br label %element
 element:
-  %e = phi i64 [ %first, %entry ], [ %first, %point.at ], [ %e.next, %stored ]
-  %flags = phi i32 [ 0, %entry ], [ 0, %point.at ], [ %flags.next, %stored ]
+  %e = phi i64 [ %first, %entry ], [ %e.next, %stored ]
+  %flags = phi i32 [ 0, %entry ], [ %flags.next, %stored ]
   %more = icmp ult i64 %e, %end
   br i1 %more, label %evaluate, label %done
 evaluate:
@@ -717,7 +731,7 @@ own:
   call void @core.store(ptr %out, ptr %columns, i64 %e, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
   br label %stored
 shared:
-  call void @core.store(ptr %out, ptr %rows, i64 0, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
+  call void @core.store.row(ptr %out, ptr %row, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
   call void @core.store.shared(ptr %row, ptr %columns, ptr %places, i64 %e, i32 %count)
   br label %stored
 stored:
@@ -727,16 +741,8 @@ done:
   ret i32 %flags
 }
 
-define i32 @${symbol}linearize(ptr %chunk) {
-  %flags = call i32 @core.linearize(ptr %chunk, i32 ${outputs}, i1 false)
-  ret i32 %flags
-}
-define i32 @${symbol}linearize_static(ptr %chunk) {
-  %flags = call i32 @core.linearize(ptr %chunk, i32 ${static}, i1 true)
-  ret i32 %flags
-}
-
-define i32 @${symbol}accept(ptr %chunk) {
+; The elements from %first on, one after the other (core_four_entries.h has the entry).
+define internal i32 @core.accept(ptr %chunk, i64 %first) {
 entry:
   %env = alloca [${envSize} x i8], align 8
   %fields = alloca [3 x double], align 8
@@ -747,12 +753,10 @@ entry:
   call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
   %outputs.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 1
   %card.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 2
-  %first.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 3
   %end.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 4
   %inputs = load ptr, ptr %chunk
   %columns = load ptr, ptr %outputs.at
   %card = load ptr, ptr %card.at
-  %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
   %cache = getelementptr double, ptr %card, i32 ${cache}

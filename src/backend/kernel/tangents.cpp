@@ -132,15 +132,19 @@ std::vector<std::vector<uint32_t>> KernelEmitter::laneGroups(const std::vector<u
 // Which unknowns share a vector: all of them if they fit, else those most values depend on together.
 void KernelEmitter::chooseTangentLanes() {
   W_ = 0;
-  // (a device of --emit=core is a GPU's kernel for one thread, but its arrays have a stride of 1 and a CPU's vectors)
-  if (point() || setup() || ((lanes_ || device_) && !x.core) || noise_ || unwieldy(m)) return;
+  // (a device of --emit=core is a GPU's kernel for one thread, but its arrays have a stride of 1 and a CPU's vectors; four elements at once
+  // have a lane each)
+  if (point() || setup() || ((lanes_ || device_) && (!x.core || dense_)) || noise_ || unwieldy(m)) return;
   const uint32_t cols = D.unknowns + static_cast<uint32_t>(D.aux.size());
   std::vector<uint32_t> uses(cols, 0);
-  uint64_t scalars = 0;
+  uint64_t scalars = 0, apart = 0;  // apart: without those that are another's with the sign turned
+  findTurned();
   for (uint32_t i = 0; i < body.insts.size(); ++i) {
     if (!differentiates(i)) continue;
     for (uint32_t u : D.dep[i]) ++uses[u];
     scalars += D.dep[i].size();
+    apart += turned_.empty() || turned_[i].empty() ? D.dep[i].size()
+                                                   : static_cast<uint64_t>(std::ranges::count(turned_[i], kNone32));
   }
   std::vector<uint32_t> present;
   for (uint32_t u = 0; u < cols; ++u)
@@ -174,9 +178,9 @@ void KernelEmitter::chooseTangentLanes() {
     for (uint32_t g = 0; g < members.size(); ++g) vectors += inGroup(D.dep[i], g);
   }
   groups_ = static_cast<uint32_t>(members.size());
-  if (scalars * 10 < vectors * 18)
+  if (scalars * 10 < vectors * 18 || apart * 10 < vectors * 13)
     W_ = 0;  // too few unknowns per value: what a vector saves goes into the moves in and out
-  if (W_) vec_.assign(body.insts.size(), {});
+  if (W_) vec_.assign(body.insts.size(), {}), turned_.clear();
 }
 
 bool KernelEmitter::isTurned(uint32_t i, size_t k) const {
@@ -184,7 +188,7 @@ bool KernelEmitter::isTurned(uint32_t i, size_t k) const {
 }
 
 void KernelEmitter::findTurned() {
-  if (!lanes_ || W_ || point() || D.flows || D.implicit) return;
+  if (!lanes_ || W_ || point() || (!x.core && (D.flows || D.implicit))) return;
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
   turned_.assign(n, {});
   const auto isValue = [](ir::Operand k) {

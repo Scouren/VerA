@@ -478,6 +478,11 @@ struct GpuLaneKernels {
   // For --emit=core: like `resist`, for the arguments of the $limit calls, and for the state after a point (and the tasks that say
   // something then), alone. Null: `nodes` does it.
   LLVMValueRef limits = nullptr, states = nullptr;
+  // For --emit=core: `nodes` and `resist` of four elements of one card, in vectors (wfv.cpp); null: it has something that vectors cannot do
+  // (`fourResist`: or `four` does it, in a long model).
+  // (x, card, cache, temperature, RES, CHG, JR, JQ, state, next, fields, statuses): of an array element k of lane j at [4 k + j].
+  // `fourLimits`, `fourStates`: so for `limits`, with where the arguments go behind the statuses, and `states`.
+  LLVMValueRef four = nullptr, fourResist = nullptr, fourLimits = nullptr, fourStates = nullptr;
   LLVMValueRef values = nullptr;  // ... and for the output variables, with CodegenOptions::coreValues
   std::optional<std::vector<uint32_t>>
       noiseGiven;  // the parameters whose given flag `noise` reads; none: by a computed number
@@ -584,7 +589,8 @@ void maskedScatter(Unit& x, LLVMBuilderRef b, LLVMValueRef value, LLVMValueRef p
 struct LaneBatch {
   LLVMValueRef fn;                      // the batch function, still without a body
   std::vector<LLVMValueRef> arguments;  // what the lane kernel's parameters are in it (the lane's: null)
-  LLVMValueRef instances, total;        // to compute; in the whole batch, if this is a part of it
+  LLVMValueRef instances,
+      total;  // to compute; in the whole batch, if this is a part of it (null: whole groups, all of it)
 };
 bool vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const LaneBatch& to,
                          std::string& why);  // false: `fn` is of no use

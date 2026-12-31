@@ -480,7 +480,8 @@ std::string_view mathName(Builtin b) {
 std::string_view mathCallee(std::string_view symbol) {
   for (std::string_view prefix : {kNativeFma, kNative})
     if (symbol.starts_with(prefix)) return symbol.substr(prefix.size());
-  if (symbol == laneName(kLogPositive, 1)) return kLogPositive;
+  for (const Entry& e : kEntries)
+    if (symbol == laneName(e.name, 1)) return e.name;
   return {};
 }
 

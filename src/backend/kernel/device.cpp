@@ -18,6 +18,8 @@ void KernelEmitter::enterDevice() {
   bound_ = slot();
   store(x.ci32(0), effects_);
   given_ = cfgGiven(m).value_or(std::vector<uint32_t>());
+  if (x.core && dense_)  // elements side by side may be at different times
+    abstime = load(laneAt(x.f64, groupField_.at(offsetof(vams_lane_env, mfactor)), x.ci64(kCoreTime)));
   for (const ir::Inst& in : body.insts)
     usesBound_ = usesBound_ || (static_cast<AOp>(in.op) == AOp::SysTask && !x.opt.skipSysTasks &&
                                 static_cast<SysTask>(in.a) == SysTask::BoundStep);
@@ -95,6 +97,16 @@ void KernelEmitter::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_
     case Builtin::ParamGiven:
     case Builtin::PortConnected: {
       const bool card = bi == Builtin::ParamGiven;
+      if (dense_ && x.core) {  // the card's flags, behind its parameters; every port counts as connected
+        val_[i] = one;
+        if (!card) return;
+        const uint32_t which = constantIndex(m, in);
+        if (which == kNone32) return fail("a computed parameter number");
+        val_[i] =
+            number(LLVMBuildICmp(b, LLVMIntNE, LLVMBuildLoad2(b, x.i8, bytes(P, 8ull * m.params.size() + which), ""),
+                                 LLVMConstInt(x.i8, 0, 0), ""));
+        return;
+      }
       LLVMValueRef k = LLVMBuildFPToUI(b, arg(0), x.i64, "");
       if (dense_) {  // a number per flag that is read (cfgGiven: the index is a constant)
         if (card) k = x.ci64(static_cast<uint64_t>(std::ranges::find(given_, constantIndex(m, in)) - given_.begin()));
@@ -183,6 +195,13 @@ void KernelEmitter::deviceTask(SysTask t, const std::vector<uint32_t>& cells) {
 // vams_dev_limit with the built-in limiting functions (runtime/vams_limit.c), without branches.
 LLVMValueRef KernelEmitter::deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args,
                                         uint32_t n) {
+  if (x.core && dense_) {
+    LLVMValueRef next = groupField_.at(offsetof(vams_lane_env, lim_next));
+    store(one, laneAt(x.f64, next, x.ci64(5 * site)));
+    for (uint32_t k = 0; k < std::min(n, 4u); ++k)
+      store(loadAt(args, k), laneAt(x.f64, next, x.ci64(5 * site + 1 + k)));
+    return access;
+  }
   if (x.core) {  // the entries `limit` and `seed` read there: 1, then the first four arguments
     LLVMValueRef next = loadField(env, offsetof(vams_lane_env, lim_next), x.ptr);
     LLVMBasicBlockRef write = block("limit_args"), on = block("limit");

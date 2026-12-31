@@ -481,6 +481,7 @@ void KernelEmitter::copyOut() {
           break;
         }
     if (usesBound_ || dense_) outs.push_back({bound_, offsetof(vams_lane_env, bound_step), 1, false});
+    if (dense_ && x.core) return;  // nobody asks for them
     if (dense_) {
       for (const Out& o : outs)
         for (uint64_t k = 0; k < o.count; ++k)

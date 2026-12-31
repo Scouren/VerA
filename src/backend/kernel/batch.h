@@ -35,7 +35,8 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
 // The same for a module that reads or writes vams_env: its lane kernel has arrays in its place (a
 // vams_group_fn), and vams_dev_batch moves them from and to the environments, unless it does
 // something no array says (operators with a history, strings, files, random numbers: cfgDeviceGap).
-bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks);
+// `core`: a device of --emit=core, whose card has the given flags and whose ports are all connected.
+bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks, bool core = false);
 
 // <m>_eval_nodes_batch through vams_dev_batch: the group function and what it needs to know of the module.
 LLVMValueRef emitGroupBatch(Unit& x, const AmirModule& m, const CfgDeps& D, const NodeTable& t, LLVMValueRef group,

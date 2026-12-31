@@ -375,6 +375,8 @@ LLVMBasicBlockRef LLVMGetSuccessor(LLVMValueRef Term, unsigned i);
 LLVMValueRef LLVMGetCondition(LLVMValueRef Branch);
 LLVMValueRef LLVMGetCalledValue(LLVMValueRef Instr);
 unsigned LLVMGetNumArgOperands(LLVMValueRef Instr);
+LLVMValueRef LLVMGetArgOperand(LLVMValueRef Funclet, unsigned i);
+LLVMValueRef LLVMIsAInlineAsm(LLVMValueRef Val);
 void LLVMSetTailCall(LLVMValueRef CallInst, LLVMBool IsTailCall);
 LLVMTypeKind LLVMGetTypeKind(LLVMTypeRef Ty);
 unsigned LLVMGetIntTypeWidth(LLVMTypeRef IntegerTy);

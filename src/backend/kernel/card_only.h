@@ -65,6 +65,9 @@ std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m);
 std::vector<uint8_t> reachedByThePoint(const AmirModule& m);
 // Per block whether the card alone decides that it runs, by the same reading.
 std::vector<uint8_t> blocksOfTheCard(const AmirModule& m);
+// Whether one evaluation says all there is to say of such a device: every contribution is a straight line in the potentials and flows with
+// a card, and nothing of the point decides whether the model stops or how often a loop runs.
+bool straightInThePoint(const AmirModule& m);
 
 // Per memory variable: every evaluation stores it whole before it loads it (what a loop computes in): it carries nothing
 // from one evaluation to the next.

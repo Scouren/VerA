@@ -500,6 +500,61 @@ TEST(a_core_device_says_what_bounds_a_step_and_what_a_row_hangs_on) {
   }
 }
 
+// `constant`: a simulator evaluates such a device at 0 and never again. So it is no word for a current that jumps between two straight
+// lines, nor for a model that stops at a voltage; one that stops by its card, or only says something, keeps it.
+TEST(a_core_device_is_constant_only_if_one_evaluation_says_it_all) {
+  const std::string line = " I(p, n) <+ 1e-3 * V(p, n) + ddt(1e-15 * V(p, n));";
+  const std::pair<std::string, bool> cases[] = {
+      {line, true},
+      {"if (most > 3.0) $fatal(0, \"card\");" + line, true},
+      {"if (V(p, n) > most) $strobe(\"point\");" + line, true},
+      {"V(p, i) <+ 0.0; I(i, n) <+ 3.0 * I(p, i);", true},
+      {"V(p, n) <+ ddt(1e-6 * I(p, n));", true},
+      {"if (V(p, n) > most) $fatal(0, \"point\");" + line, false},
+      {"if (V(p, n) > most) $finish;" + line, false},
+      {"if (V(p, n) > most) $stop;" + line, false},
+      {"if ($abstime > most) $fatal(0, \"time\");" + line, false},
+      {"if ($mfactor > 5.0) $fatal(0, \"instance\");" + line, false},
+      {"I(p, n) <+ V(p, n) > most ? 1e-3 : 0.0;" + line, false},
+      {"x = 0.0; if (V(p, n) > most) x = 1e-3; I(p, n) <+ x;" + line, false},
+      {"if (V(p, n) > most) I(p, n) <+ 1e-3;" + line, false},
+      {"j = V(p, n); I(p, n) <+ 1e-3 * j;" + line, false},
+      {"I(p, n) <+ ddt(V(p, n) > most ? 1e-15 : 0.0);" + line, false},
+      {"V(p, n) <+ 1e3 * I(p, n) + (I(p, n) > 1e-3 ? 1.0 : 0.0);", false},
+      {"x = V(p, n); while (x > 0.0) x = x - 1e-9;" + line, false},
+  };
+  for (size_t k = 0; k < std::size(cases); ++k) {
+    const auto& [text, constant] = cases[k];
+    const std::string name = std::format("once{}", k);
+    Core d(name, "module " + name +
+                     "(p, n); inout p, n; electrical p, n, i; parameter real most = 1.0; real x; integer j;\n"
+                     " analog begin " +
+                     text + " end endmodule");
+    if (!d.at) return;
+    if ((d.at->constant != 0) != constant) ut::fail(__FILE__, __LINE__, text);
+    if (!constant) continue;
+    d.finish();
+    // By its word: the value at 0 and the partials, at any other point.
+    const uint32_t n = d.at->unknown_count;
+    std::vector<double> x(n + 1, 0.0);
+    x[n] = 1.0;
+    const std::vector<double> rest = d.one("linearize", x, d.at->linearize_count);
+    for (uint32_t u = 0; u < n; ++u) x[u] = 3.0 + 7.0 * u;
+    uint32_t flags = 1;
+    const std::vector<double> there = d.one("linearize", x, d.at->linearize_count, &flags);
+    CHECK_EQ(flags, 0u);
+    for (uint32_t o = 0; o < d.at->linearize_count; ++o) {
+      const vams_core_output& out = d.at->outputs[o];
+      double value = rest[o];
+      if (out.plane == VAMS_CORE_F || out.plane == VAMS_CORE_Q)
+        for (uint32_t g = 0; g < d.at->linearize_count; ++g)
+          if (d.at->outputs[g].plane == out.plane + 1 && d.at->outputs[g].row == out.row)
+            value += rest[g] * x[d.at->outputs[g].column];
+      CHECK(near(there[o], value));
+    }
+  }
+}
+
 // Where a transistor's charges return to, whatever the card has of them and whatever its currents do. Two that have as many: none.
 TEST(a_core_device_says_where_its_charges_return_to) {
   const std::pair<std::string, int> cases[] = {

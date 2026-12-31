@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "card_only.h"
+#include "setup_plan.h"
 
 namespace vams::be {
 
@@ -236,6 +237,59 @@ std::vector<uint8_t> blocksOfTheCard(const AmirModule& m) {
       return static_cast<AOp>(last.op) == AOp::CondBr && reached[last.a];
     });
   return is;
+}
+
+bool straightInThePoint(const AmirModule& m) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  const std::vector<uint8_t> reached = reachedByThePoint(m), byTheCard = blocksOfTheCard(m);
+  std::vector<uint8_t> straight(insts.size(), 1);
+  auto isStraight = [&](uint32_t block, const ir::Inst& in) {
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Potential:
+      case AOp::FlowUnknown: return true;
+      case AOp::CallN:  // (a noise is 0 but where it is asked for)
+        return static_cast<Builtin>(in.a) == Builtin::WhiteNoise ||
+               static_cast<Builtin>(in.a) == Builtin::FlickerNoise ||
+               static_cast<Builtin>(in.a) == Builtin::NoiseTable ||
+               static_cast<Builtin>(in.a) == Builtin::NoiseTableLog;
+      case AOp::Neg:
+      case AOp::Ddt: return straight[in.a] != 0;
+      case AOp::Add:
+      case AOp::Sub: return in.type == Type::Real && straight[in.a] && straight[in.b];
+      case AOp::Mul: return (!reached[in.a] && straight[in.b]) || (!reached[in.b] && straight[in.a]);
+      case AOp::Div: return !reached[in.b] && straight[in.a];
+      case AOp::Select: return !reached[in.a] && straight[in.b] && straight[in.c];
+      case AOp::Phi: {
+        bool all = true;
+        eachOperand(in, [&](uint32_t v) { all = all && straight[v]; });
+        for (uint32_t from : m.body.blocks[block].pred) {
+          if (from == kNone32) continue;
+          const ir::Inst& last = insts[m.body.blocks[from].first + m.body.blocks[from].count - 1];
+          all = all && byTheCard[from] && !(static_cast<AOp>(last.op) == AOp::CondBr && reached[last.a]);
+        }
+        return all;
+      }
+      default: return false;
+    }
+  };
+  const std::vector<uint32_t> blockOf = blocksOf(m.body);
+  for (bool more = true; more;) {  // (a mark is never given back)
+    more = false;
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (straight[i] && reached[i] && !isStraight(blockOf[i], insts[i])) straight[i] = 0, more = true;
+  }
+  for (uint32_t i = 0; i < insts.size(); ++i) {
+    const ir::Inst& in = insts[i];
+    const auto task = static_cast<SysTask>(in.a);
+    const bool adds = isContribution(static_cast<AOp>(in.op)),
+               stops = static_cast<AOp>(in.op) == AOp::SysTask &&
+                       (task == SysTask::Fatal || task == SysTask::Finish || task == SysTask::Stop);
+    if ((adds || stops) && !byTheCard[blockOf[i]]) return false;
+    if (adds && !straight[in.c]) return false;
+  }
+  for (uint32_t k = 0; k < m.body.blocks.size(); ++k)  // the head of a loop that too many rounds may end
+    if (m.body.blocks[k].pred[1] != kNone32 && m.body.blocks[k].pred[1] >= k && !byTheCard[k]) return false;
+  return true;
 }
 
 std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m) {

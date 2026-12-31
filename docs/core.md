@@ -41,6 +41,8 @@ finite, for that took small devices a fifth of their time; in a kernel one poten
 * **A partial is declared where it can be something**: the equation of a branch that only potentials are contributed to, one of them always, has no place for its own flow.
 * **`bounding_states`**: the three states that a step is bounded by. A model that adds up a gate's charges from point to point keeps them in its state and gives each to a `ddt`, alone or beside other terms;
   the sum at a node would hide them. Where a model does not have exactly three such states: 255.
+* **`constant`**: 1 if one evaluation at 0 says it all: with a card each output is that value and the partials times the unknowns, and the flags are the same at every point. A current that jumps where a voltage passes a
+  limit, or a `$fatal` there, makes it 0; `$strobe` and `$error` do not.
 * **`return_row`**: the unknown that most of the source's contributions of a charge name second (`I(g, s) <+ ddt(q)` counts for `s`), whatever the card does with them; 255 where none does or two have the most. A MOS model's
   source: the node whose charge is what the others lack, by which SPICE bounds no step. A kernel says its own number of the unknown that the card joins it with.
 * **A slope at the end of a domain is 0**, `sqrt` at 0 V, a power below 1 there, `asin` at 1: a circuit starts at 0 V.

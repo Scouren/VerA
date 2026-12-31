@@ -481,6 +481,7 @@ struct GpuLaneKernels {
   std::vector<uint64_t> restSets;
   std::vector<uint32_t> restRows;
   std::vector<uint8_t> idle;  // for --emit=core: per entry of the table, its resistive value is 0 for every card and point
+  bool straight = false;      // for --emit=core: straightInThePoint
 };
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
                                                               const StringInterner& strings, const std::string& name);

@@ -63,8 +63,12 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    limits, cold starts, noise and state; `$prev`; `$abstime`; 61 of 61 of the simulator's models come out, compared with VerA's by `tools/core_compare.py`; **kernels by shape** (`--shape`,
    `src/backend/straight/`), held to their models by `tools/core_kernel.py`. Whole models compute once in `prepare` what the card decides, and take 0.88 of VerA's cycles in the
    mean (1.94 before); `finish` and `collapse` 0.28 of VerA's instructions. A kernel's `window` runs on the host and, as an image (`--gpu=nvptx64`), on an
-   NVIDIA card with the host's bits. Next: shapes found from many cards; `names` and `values`; a file
-   of dependencies. L-UTSOI's currents are off by 4e-10, cause not looked for.
+   NVIDIA card with the host's bits. The finished set for a switch is `build-core/9170fc80` (made by `build-ref/core-set`, ignored by git; gate passed); after it came only
+   `--depfile`. Next: shapes found from many cards. L-UTSOI's currents are off by 4e-10, cause not looked for.
+   **Seven small kernels (bipolars, old MOS levels) stand up to 1.13 over VerA's cycles**, and this did not help: leaves read as late as possible (1.00 at a width of 8); a bound on how far
+   ahead `schedule` goes (bipolars 5 to 17 % faster, `diode_power`, `diode_zener` and three bipolars 15 to 23 % slower at a width of 4; a simulated window of 48 to 224 operations
+   does not tell which is which); the check that all outputs are finite as a sum (1 %). Without that check, which VerA's kernels do not have, the bipolars run in 0.81 to 0.88 of
+   their time at a width of 8.
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
 4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of vamsc (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
    again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind;

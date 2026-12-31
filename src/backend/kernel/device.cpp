@@ -17,7 +17,6 @@ void KernelEmitter::enterDevice() {
   effects_ = LLVMBuildAlloca(b, x.i32, "effects");
   bound_ = slot();
   store(x.ci32(0), effects_);
-  simparams_ = cfgSimparams(m);
   given_ = cfgGiven(m).value_or(std::vector<uint32_t>());
   for (const ir::Inst& in : body.insts)
     usesBound_ = usesBound_ || (static_cast<AOp>(in.op) == AOp::SysTask && !x.opt.skipSysTasks &&
@@ -113,9 +112,11 @@ void KernelEmitter::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_
         val_[i] = LLVMBuildSIToFP(b, laneWord(offsetof(vams_lane_env, iteration)), x.f64, "");
         return;
       }
-      const uint64_t k = static_cast<uint64_t>(std::ranges::find(simparams_, name) - simparams_.begin());
-      LLVMValueRef v =
-          laneInput(offsetof(vams_lane_env, simparam), c(std::nan("")), [&](LLVMValueRef a) { return loadAt(a, k); });
+      const std::vector<std::string> names = cfgSimparams(m);
+      const uint64_t k = static_cast<uint64_t>(std::ranges::find(names, name) - names.begin());
+      LLVMValueRef v = x.core ? loadAt(P, CoreCard(m.params.size()).simparams + k)
+                              : laneInput(offsetof(vams_lane_env, simparam), c(std::nan("")),
+                                          [&](LLVMValueRef a) { return loadAt(a, k); });
       LLVMValueRef absent = LLVMBuildFCmp(b, LLVMRealUNO, v, v, "");
       if (cells.size() > 1)
         val_[i] = select(absent, omitted(1) ? zero : arg(1), v);

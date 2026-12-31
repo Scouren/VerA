@@ -15,7 +15,7 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 |---|---|
 | `layout` | constant data: how many unknowns, rows, charge sites, state cells; the order of `linearize`'s outputs; the noise generators; which unknowns are flows |
 | `initialize`, `set`, `set_simparam`, `finish` | a card: doubles without a pointer, copied by `memcpy`. `finish` computes dependent defaults and checks ranges; finished again it is the same |
-| `prepare` | what the card and the temperature decide of the whole model's evaluations, computed once into words behind the card's own: `prepared_words` of the layout instead of `word_count`. Before `linearize`, `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words |
+| `prepare` | what the card, the temperature and what `$simparam` reads decide of the whole model's evaluations, computed once into words behind the card's own: `prepared_words` of the layout instead of `word_count`. Before `linearize`, `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words |
 | `value`, `same`, `instance` | a parameter as the model uses it; whether two cards are one; an instance's field by name: `mfactor` and, in a model that reads it, `$abstime` |
 | `collapse` | per unknown the lowest one that this card's shorts join it with; a bit for each at ground |
 | `dc_pattern` | per row the unknowns its current can depend on, and what the card joins them with |
@@ -32,6 +32,7 @@ The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an
 * **A row has a current** only if something but a charge adds to it. **Charge sites** are the rows' charges; one whose charge is another's with the sign turned shares its site.
 * **`c * ddt(v)` with a `c` that depends on the bias** has no charge that is a function of the potentials. The charge is kept in the state: `q = q_before + c (v - v_before)`, as SPICE integrates
   such a capacitance (`core_charges.cpp`). Where the derivative enters anything but contributions, it stays an unknown.
+* **What `$simparam` reads is a number of the card**, like a parameter: after `set_simparam` (another `gmin`) come `finish` and `prepare` again.
 * **`$mfactor` is no number of the card**: instances of one card may differ in it, and what depends on it is computed at every evaluation.
 * **A partial is declared where it can be something**: the equation of a branch that only potentials are contributed to, one of them always, has no place for its own flow.
 * **State** is what a variable keeps from one point to the next and somebody reads there, not each variable that is assigned.

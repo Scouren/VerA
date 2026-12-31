@@ -570,22 +570,6 @@ uint32_t acOpOf(Builtin b) {
   }
 }
 
-std::vector<uint32_t> argCellsOf(const AmirModule& m, const ir::Inst& in) {
-  std::vector<uint32_t> cells;
-  for (uint32_t cell = in.b; cell != kNone32 && cell < m.body.insts.size(); cell = m.body.insts[cell].b)
-    cells.push_back(cell);
-  return cells;
-}
-
-std::optional<std::string> constantText(const AmirModule& m, uint32_t cell) {
-  const ir::Inst& a = m.body.insts[cell];
-  if (a.a == kNone32) return std::nullopt;
-  const ir::Inst& v = m.body.insts[a.a];
-  if (static_cast<AOp>(v.op) != AOp::Const || v.type != Type::String) return std::nullopt;
-  size_t k = static_cast<size_t>(m.consts[v.a]);
-  return k < m.strings.size() ? std::optional<std::string>(m.strings[k]) : std::nullopt;
-}
-
 uint32_t limitKind(std::string_view f) {
   if (f == "pnjlim") return VAMS_LIM_PNJLIM;
   if (f == "fetlim") return VAMS_LIM_FETLIM;

@@ -587,7 +587,6 @@ class KernelEmitter {
   LLVMValueRef cardCache_ = nullptr;                     // the block of SetupPlan::card
   LLVMValueRef warmCard_ = nullptr, warmOwn_ = nullptr;  // where this evaluation reads the warm cells
   std::vector<uint32_t> given_;                          // device: the parameters param_given has a row for
-  std::vector<std::string> simparams_;
 
   LLVMValueRef zero = nullptr, one = nullptr;
   LLVMTypeRef strTy = nullptr;  // {pointer, length}, as vams_str

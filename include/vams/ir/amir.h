@@ -102,7 +102,18 @@ struct AmirModule {
   // and then `ret`. It is run once per card; the main body's `param P` reads the values it
   // set. Strings are handles as in the main body. See docs/analog.md.
   std::vector<AmirModule> setup;
+  // Of a part of a module (ir/observers.h): cfgSimparams of the whole, whose numbers the simulator's table has.
+  std::vector<std::string> simparams;
 };
+
+// The cells of a call's argument chain, in source order.
+std::vector<uint32_t> argCellsOf(const AmirModule& m, const ir::Inst& in);
+
+// The text of an argument cell that is a string constant, or nullopt.
+std::optional<std::string> constantText(const AmirModule& m, uint32_t cell);
+
+// The names $simparam reads, "iteration" aside: the places of the simulator's table.
+std::vector<std::string> cfgSimparams(const AmirModule& m);
 
 // each(v) for every value an instruction reads, in the order of its operands (not what a `jac` entry refers to).
 template <class F>

@@ -74,9 +74,9 @@ class Library:
 
     def simulator(self, name, value):
         if self.version == 13:
-            self.set(name if name[0] == "$" else "$" + name, value)
+            return self.set(name if name[0] == "$" else "$" + name, value)
         else:
-            self.entry("set_simparam")(self.card, name.encode(), C.c_size_t(len(name)), F64(value))
+            return self.entry("set_simparam")(self.card, name.encode(), C.c_size_t(len(name)), F64(value))
 
     def collapse(self):
         roots = (U8 * self.at.unknowns)()
@@ -263,6 +263,11 @@ def main():
     wrong = 0
     for lib in pair:
         lib.nets = n
+        lib.entry("initialize")(lib.card)
+    # What else the source asks the simulator, where both have it: a number each, to tell them apart. (`--dump=pp` has a token a line.)
+    text = open(a.parameters or a.source, encoding="utf-8", errors="replace").read()
+    asked = sorted(set(re.findall(r'\$simparam\b[^"]{0,200}"(\w+)"', text)) - {"gmin", "tnom", "iteration"})
+    asked = [name for name in asked if not any([lib.simulator(name, 1.0) for lib in pair])]
     for what in ("unknowns", "terminals", "flows", "constant", "states"):
         ours, theirs = (getattr(lib.at, what) for lib in pair)
         if ours != theirs:
@@ -277,6 +282,7 @@ def main():
                 value = default * 10 ** rng.uniform(-a.decades, a.decades) if default and rng.random() < 0.9 else rng.choice([0.0, 1.0, rng.uniform(-1, 1)])
                 settings.append((name, float(round(value)) if kind == "integer" else value))
         simulator = [("$temperature", rng.uniform(250, 400)), ("tnom", rng.uniform(0, 50)), ("gmin", 10 ** rng.uniform(-15, -9))] if card else []
+        simulator += [(name, 10 ** rng.uniform(-2, 1)) for name in asked if card]
         answers = []
         for lib in pair:
             lib.entry("initialize")(lib.card)

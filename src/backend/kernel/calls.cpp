@@ -559,7 +559,8 @@ void KernelEmitter::callN(uint32_t i, const ir::Inst& in) {
   Builtin bi = static_cast<Builtin>(in.a);
   const std::vector<uint32_t> cells = cellsOf(in);
   if (isPureMath(bi)) return pureCall(i, in, cells);
-  if (device_ && callNNeedsEnv(bi) && D.auxOf[i] == kNone32) return deviceCall(i, bi, cells);
+  const bool inCard = x.core && bi == Builtin::Simparam;  // (which the set-up reads too)
+  if ((device_ || inCard) && callNNeedsEnv(bi) && D.auxOf[i] == kNone32) return deviceCall(i, bi, cells);
   switch (bi) {
     case Builtin::Analysis: {
       auto [names, n] = stringArray(i, cells);

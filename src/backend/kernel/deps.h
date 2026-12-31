@@ -150,11 +150,8 @@ std::vector<uint32_t> stringCellOf(const AmirModule& m);
 // (vams_op_ac_gain, runtime/vams_sim.h), or VAMS_AC_NONE.
 uint32_t acOpOf(Builtin b);
 
-// The cells of a call's argument chain, in source order.
-std::vector<uint32_t> argCellsOf(const AmirModule& m, const ir::Inst& in);
-
-// The text of an argument cell that is a string constant, or nullopt.
-std::optional<std::string> constantText(const AmirModule& m, uint32_t cell);
+// $simparam("name", number): the simulator's table answers it, with the default where that has no such name.
+bool numberWithDefault(const AmirModule& m, const ir::Inst& in);
 
 uint32_t limitKind(std::string_view f);
 

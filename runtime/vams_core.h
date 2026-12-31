@@ -105,7 +105,8 @@ typedef uint8_t vams_core_set(double* card, const char* name, size_t length,
 typedef uint8_t vams_core_finish(double* card);
 /* What the card decides of the whole model's evaluations, into the words behind the card's own: before `linearize`,
  * `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words;
- * nor do `finish`, `collapse`, `dc_pattern`, `seed` and `noise`. */
+ * nor do `finish`, `collapse`, `dc_pattern`, `seed` and `noise`. After `set` and `set_simparam` (gmin, the temperature): `finish`
+ * and `prepare` again. */
 typedef void vams_core_prepare(double* card);
 typedef uint8_t vams_core_value(const double* card, const char* name, size_t length, double* into);
 typedef uint64_t vams_core_collapse(const double* card, uint8_t* roots);

@@ -217,7 +217,8 @@ struct PlanOptions {
   bool packed = false;                // conditions as bits
   bool cardCells = false;             // the parameters the kernels read have cells too
   std::vector<uint8_t> settled = {};  // SetupPlan::settled
-  bool shared = false;                // a card serves many instances: $mfactor is no number of it
+  bool shared = false;                // a card of --emit=core: it has what $simparam reads, and serves many instances:
+                                      // $mfactor is no number of it
   uint32_t warmth = 0;                // the least work that makes values of a potential worth cells; 0: none
 };
 SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, const PlanOptions& options);

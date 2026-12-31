@@ -6,6 +6,7 @@
 
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -315,6 +316,30 @@ TEST(a_core_device_keeps_the_multiplier_out_of_its_card) {
     CHECK(near(out[0][1], 30.0 * one));
     CHECK(near(out[0][2], one));
   }
+}
+
+// What $simparam reads is a number of the card. The noise and what `finish` asks are kernels of a part of the module, which
+// reads some of the names: each has the number that the whole gives it.
+TEST(a_core_device_reads_what_the_simulator_says_by_its_name) {
+  Core d("names", R"(module names(a, c); inout a, c; electrical a, c; parameter real big = 10.0; real g;
+    analog begin
+      g = $simparam("gmin", 1.0) * exp(big);
+      if ($simparam("scale", 1.0) > big) $fatal(0, "too large");
+      I(a, c) <+ g * V(a, c) + white_noise($simparam("tnom", 5.0), "n");
+    end endmodule)");
+  if (!d.at) return;
+  auto say = [&](const char* name, double v) {
+    CHECK_EQ(int(d.entry<vams_core_set>("set_simparam")(d.card.data(), name, std::strlen(name), v)), 0);
+  };
+  say("scale", 7.0);  // (gmin as it is before the simulator says otherwise)
+  for (const double gmin : {1e-12, 1e-3}) {
+    if (gmin == 1e-3) say("gmin", gmin), say("tnom", 25.0);
+    d.finish();
+    CHECK(near(d.one("linearize", {1.0, 0.0, 1.0}, d.at->linearize_count)[0] / (gmin * std::exp(10.0)), 1.0));
+    CHECK(near(d.one("noise", {1.0, 0.0, 1.0}, 2)[0], gmin == 1e-3 ? 25.0 : 27.0));
+  }
+  say("scale", 70.0);
+  CHECK_EQ(int(d.entry<vams_core_finish>("finish")(d.card.data())), 4);
 }
 
 // A place in the matrix is declared where some card and point can put a number: not for a voltage source's own current in its own

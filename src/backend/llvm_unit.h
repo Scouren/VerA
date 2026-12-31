@@ -446,6 +446,13 @@ struct CfgNodeKernels {
 // The node form for the instance `lane` of a struct of arrays, for a GPU's thread (internal functions): nodes and resist
 // end with (env, lane, stride, the distance to the card's lane), env a vams_lane_env; setup is (P, temperature, cache, env,
 // lane, stride), or null: they read no cache.
+// Where a card of --emit=core has what stands behind its parameters.
+struct CoreCard {
+  uint32_t given, temperature,
+      simparams;  // a byte per parameter; kelvin; a number per name of cfgSimparams, NaN: not said
+  explicit CoreCard(size_t parameters)
+      : given(static_cast<uint32_t>(parameters)), temperature(given + (given + 7) / 8), simparams(temperature + 1) {}
+};
 struct GpuLaneKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, setup = nullptr;
   NodeTable table;
@@ -486,7 +493,6 @@ struct CfgEnvUse {
   bool ops = false;  // operators with a history: states to commit, breakpoints
 };
 CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks);
-std::vector<std::string> cfgSimparams(const AmirModule& m);  // the names $simparam reads, "iteration" aside
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m,

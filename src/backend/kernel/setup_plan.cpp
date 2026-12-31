@@ -412,7 +412,10 @@ bool SetupPlanner::computable(uint32_t i, bool atStart) {
       bool ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected ||
                 (f == Builtin::Mfactor && !o.shared) ||
                 f == Builtin::Vt || f == Builtin::Temperature;
-      for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c, i, atStart);
+      uint32_t c = in.b;
+      if (f == Builtin::Simparam && o.shared && numberWithDefault(m, in))
+        ok = true, c = body.insts[c].b;  // a number of the card; behind the name, the one where the simulator says none
+      for (; c != kNone32 && ok; c = body.insts[c].b) ok = known(c, i, atStart);
       return ok;
     }
     case AOp::CallOp: return atStart && static_cast<Builtin>(in.a) == Builtin::InitialStep && in.b == kNone32;

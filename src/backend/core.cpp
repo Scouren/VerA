@@ -308,8 +308,8 @@ void CoreModel::parameters() {
     if (a.param == kNone32 && a.system.valid() && strings.str(a.system) == "$mfactor")
       fields.push_back(entry(strings.str(a.name), 0));
   }
-  const uint32_t givenAt = n, temperatureAt = n + (n + 7) / 8, simparamAt = temperatureAt + 1,
-                 cacheAt = simparamAt + static_cast<uint32_t>(asked.size());
+  const auto [givenAt, temperatureAt, simparamAt] = CoreCard(n);
+  const uint32_t cacheAt = simparamAt + static_cast<uint32_t>(asked.size());
   words.resize(cacheAt, 0.0);
   facts.words = static_cast<uint32_t>(words.size());
   facts.given = givenAt, facts.temperature = temperatureAt, facts.simparams = simparamAt, facts.fields = readsTime ? 2 : 1;

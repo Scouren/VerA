@@ -8,19 +8,19 @@
 
 | Tests | Pass | Fail | Skipped |
 |---|---:|---:|---:|
-| the suite's own: Verilog | 1,273 | | |
-| ... Verilog-A | 2,049 | 1 | |
-| ... Verilog-AMS | 646 | | |
-| ... netlists | 84 | | 20 |
+| the suite's own: Verilog | 1,280 | | |
+| ... Verilog-A | 2,056 | 1 | |
+| ... Verilog-AMS | 650 | | |
+| ... netlists and their devices | 91 | | 13 |
 | Icarus Verilog (ivtest) | 1,816 | 17 | |
 | sv-tests, the Verilog part | 130 | | |
 | ISP RAS, 1364-2005 | 325 | 2 | |
 | OpenVAF | 65 | | |
 | gnucap-modelgen | 195 | | |
 | VA-Models | 92 | | |
-| **all 6,715** | **6,675** | **20** | **20** |
+| **all 6,733** | **6,700** | **20** | **13** |
 
-(VerA 0.24.0, December 31, 2026; the suite after `0e39405`, without the tests that asked for what no clause asks: "What was wrong in the suite" below.)
+(VerA 0.24.0, December 31, 2026; the suite at `2325298`, without the tests that asked for what no clause asks: "What was wrong in the suite" below.)
 
 None of the 20 is a fault: 18 want one of several answers that the standard allows, 2 are examples of the standard that break its own rule. What VerA does there, and what the standard says, is in
 [standard.md](../standard.md). `suite.tsv` is the list, to compare a later run with.
@@ -37,7 +37,7 @@ None of the 20 is a fault: 18 want one of several answers that the standard allo
 | ivtest `br_gh127c`, `br_gh127f` | a port that is driven from the wrong side as an `inout` | a warning, the other way the standard has |
 | `integer_conversion_saturates` | more than 32 bits in an `integer` | 2147483647 |
 | ispras `test_12_03_07_1`, `test_17_08_00_1` | `output net_r;` beside `wire [64:1] net_r` | refused, as 12.3.3 has it |
-| 20 skipped | decks of a netlist language (13), a testbench line that `--run` has not (7) | not ours to run, and ours to build |
+| 13 skipped | decks of a netlist language | for a circuit simulator, not a compiler |
 
 ## What was wrong in the suite
 

@@ -3,6 +3,10 @@
 Merged up to ca2b43fe. Everything below runs on one thread. Times: a shared machine with two cores, load 5 to 13 (differences under 1.3x are not safe).
 Instruction counts: callgrind, `--target-cpu=x86-64-v3`, (long run - short run) / cycles; they do not hang on the load and are the better measure.
 
+**Since then (December 31), counted and not raced again**: words built bit by bit are put together (`src/backend/bits.cpp`), LLVM knows the range of a register, lines of a
+dump have no loop. Instructions a cycle: eccmem 986 -> 351, `clog2` by hand 893 -> 147, obs-noc:4 13,811 -> 10,218, vcd-fir:16 14,035 -> 12,993, vcd-idle:64 45,444 -> 39,503,
+vcd-rv32 9,276 -> 9,096; geometric mean of 59 designs 0.93. As they were: obs-xr, clkdiv, obs-wallace. What it takes: up to 15 % more to compile.
+
 ## 1. The race of today, as far as it got
 
 42 of 123 designs, with the program of 146971d7 (without the new event queue, which came with ca2b43fe). Geometric mean 2.02; 9 lost. All that was

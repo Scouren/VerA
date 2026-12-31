@@ -204,11 +204,11 @@ function(vams_simd_variant name)
 endfunction()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
   vams_simd_variant(sse2)
-  vams_simd_variant(avx2 -mavx2 -mbmi -mbmi2 -mpopcnt)
+  vams_simd_variant(avx2 -mavx2 -mbmi -mbmi2 -mlzcnt -mpopcnt)
   # Clang older than 19 with libstdc++ 13 cannot compile 512-bit byte comparisons of
   # <experimental/simd>; probe instead of assuming.
   include(CheckCXXSourceCompiles)
-  set(VAMS_AVX512_FLAGS -mavx512f -mavx512bw -mavx512vl -mavx512dq -mbmi -mbmi2 -mpopcnt)
+  set(VAMS_AVX512_FLAGS -mavx512f -mavx512bw -mavx512vl -mavx512dq -mbmi -mbmi2 -mlzcnt -mpopcnt)
   string(REPLACE ";" " " CMAKE_REQUIRED_FLAGS "-std=c++23;${VAMS_AVX512_FLAGS}")
   check_cxx_source_compiles("#include <experimental/simd>
     int main() { std::experimental::native_simd<unsigned char> a(1), b(2); return (int)(a < b).__to_bitset().to_ullong(); }" VAMS_SIMD_AVX512_COMPILES)

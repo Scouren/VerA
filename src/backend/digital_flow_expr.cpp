@@ -162,6 +162,12 @@ LLVMValueRef FlowBody::loadCell(LLVMValueRef p, uint32_t w) {
   LLVMTypeRef t = intTy(8 * cellBytes(w));
   LLVMValueRef v = load(t, p);
   LLVMSetAlignment(v, std::min(8u, cellBytes(w)));
+  if (w < 8 * cellBytes(w) && w < 64) {  // storeCell leaves the bits above w clear: LLVM cannot know
+    LLVMMetadataRef bounds[] = {LLVMValueAsMetadata(LLVMConstInt(t, 0, 0)),
+                                LLVMValueAsMetadata(LLVMConstInt(t, uint64_t(1) << w, 0))};
+    LLVMSetMetadata(v, LLVMGetMDKindIDInContext(x.c, "range", 5),
+                    LLVMMetadataAsValue(x.c, LLVMMDNodeInContext2(x.c, bounds, 2)));
+  }
   if (w == 1) return LLVMBuildTrunc(B(), v, x.i1, "");
   return t == ty(w) ? v : LLVMBuildZExt(B(), v, ty(w), "");
 }

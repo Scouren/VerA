@@ -155,12 +155,12 @@ const std::vector<const Kernels*>& usable() {
 #endif
 #ifdef VAMS_SIMD_HAVE_AVX2
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi") && __builtin_cpu_supports("bmi2") &&
-        __builtin_cpu_supports("popcnt"))
+        __builtin_cpu_supports("lzcnt") && __builtin_cpu_supports("popcnt"))
       v.push_back(&kKernels_avx2);
 #endif
 #ifdef VAMS_SIMD_HAVE_AVX512
     if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") &&
-        __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("bmi2"))
+        __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("lzcnt"))
       v.push_back(&kKernels_avx512);
 #endif
 #endif

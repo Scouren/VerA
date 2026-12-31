@@ -133,30 +133,33 @@ void differ(const uint64_t* a, const void* b, size_t n, uint64_t* changed) {
 // ---- lines of a value change dump --------------------------------------------------------------------
 using Text = uint8_t [[gnu::vector_size(W)]];
 
-// Of the W bits from bit 63 down: a lane for each, 1 or 0. In every eight lanes the byte that has their bits, and then
-// one of its bits.
-template <size_t... lane>
-[[gnu::always_inline]] inline void spread(uint64_t bits, Text& to, std::index_sequence<lane...>) {
+// Digits [at, at + W) of a word, from bit 63 down: a lane for each, all its bits those of the digit. In every eight lanes the byte that has their bits, and
+// then one of its bits.
+template <size_t at, size_t... lane>
+[[gnu::always_inline]] inline Text spread(uint64_t bits, std::index_sequence<lane...>) {
   using Words = uint64_t [[gnu::vector_size(W)]];
-  const uint64_t first = __builtin_bswap64(bits);  // the upper eight bits in the lowest byte
-  const Text all = reinterpret_cast<Text>(Words{} + first);
+  const Text all = reinterpret_cast<Text>(Words{} + bits);
   constexpr Text one = {static_cast<uint8_t>(128 >> lane % 8)...};
-  const Text bytes = __builtin_shufflevector(all, all, (lane / 16 * 16 + lane / 8)...);
-  to = reinterpret_cast<Text>((bytes & one) != 0) & 1;
+  const Text bytes = __builtin_shufflevector(all, all, (lane / 16 * 16 + 7 - (at + lane) / 8 % 8)...);
+  return reinterpret_cast<Text>((bytes & one) == one);
 }
 
-// The characters of the upper n bits, and some more: 0 1 z x are (a, b) = 00 10 01 11.
+// The characters of the upper n bits, and more: 0 1 z x are (a, b) = 00 10 01 11. A line in three has over 32 digits, and no order tells which: with
+// registers of 32 bytes all 64 are written, which costs less than the wrong guesses of a loop that ends by n.
+template <size_t at = 0>
 [[gnu::always_inline]] inline void bitText(char* to, uint64_t a, uint64_t b, uint32_t n) {
-  constexpr auto lanes = std::make_index_sequence<W>();
-  for (size_t at = 0; at < n; at += W) {
-    Text one, dim, text;
-    spread(a << at, one, lanes);
-    text = one + '0';
+  if constexpr (at < 64) {
+    if (W < 32 && at >= n) return;
+    constexpr auto lanes = std::make_index_sequence<W>();
+    const Text one = spread<at>(a, lanes);
+    Text text = '0' - one;
     if (b) {
-      spread(b << at, dim, lanes);
-      text += dim * ('z' - '0') - (dim & one) * ('z' + 1 - 'x');
+      const Text dim = spread<at>(b, lanes);
+      constexpr uint8_t kZ = 'z' - '0', kX = 'z' + 1 - 'x';
+      text += (dim & kZ) - (dim & one & kX);
     }
     std::memcpy(to + at, &text, W);
+    bitText<at + W>(to, a, b, n);
   }
 }
 
@@ -167,8 +170,9 @@ char* dumpLines(char* to, DumpLine* lines, const DumpPlace* places, uint64_t whi
     const uint32_t above = 64 - v.width;
     uint64_t a, b;
     std::memcpy(&a, places[i].a, 8), std::memcpy(&b, places[i].b, 8);
-    v.a = a = a >> places[i].shift << above >> above;
-    v.b = b = b >> places[i].shift << above >> above;
+    const uint64_t its = ~uint64_t(0) >> above;
+    v.a = a = a >> places[i].shift & its;
+    v.b = b = b >> places[i].shift & its;
     const uint32_t digits = b ? dumpDigits(a, b, v.width) : 64 - static_cast<uint32_t>(__builtin_clzll(a | 1));
     const bool vector = v.width != 1;
     *to = 'b', to += vector;

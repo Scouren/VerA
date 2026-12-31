@@ -382,6 +382,37 @@ LLVMValueRef FlowBody::matches(uint8_t kind, V s, V v) {
   return Not(nonzero(And(Or(Xor(s.a, v.a), Xor(sb, vb)), Not(dont, s.w))), 1);
 }
 
+namespace {
+// Whether the loop that ends at `pc` (dig::backJump) cannot go on for ever: `while (v != 0) begin ... v = v >> 1; end`, as in the clogb2 of IEEE 1364-2005 10.4.5.
+// Without a count of its turns LLVM knows it (LoopIdiomRecognize) and counts the zeros instead.
+bool shiftsToZero(const dig::Kernel& k, const Code& code, uint32_t pc) {
+  const uint32_t test = code.ins[pc].a;
+  const auto zero = [&](uint32_t e) {
+    return k.exprs[e].op == EOp::Const && k.consts[k.exprs[e].a].isZero();
+  };
+  uint32_t e = dig::selector(k, code.ins[test].b);
+  if (const Expr& x = k.exprs[e]; ((x.op == EOp::Ne || x.op == EOp::Gt) && zero(x.b)) || x.op == EOp::RedOr)
+    e = dig::selector(k, x.a);
+  if (k.exprs[e].op != EOp::Read) return false;
+  const uint32_t v = k.rep(k.exprs[e].a);
+  bool shifted = false;
+  for (uint32_t i = test + 1; i < pc; ++i) {
+    const Instr& in = code.ins[i];
+    if (in.op != SOp::Assign) return false;
+    const LVal& l = k.lvals[in.a];
+    if (l.op == LOp::Concat) return false;
+    if (k.rep(l.obj) != v) continue;
+    const Expr& by = k.exprs[in.b];
+    if (l.op != LOp::Whole || l.index != kNone32 || shifted || by.op != EOp::Shr || by.width != l.width ||
+        k.exprs[by.a].op != EOp::Read || k.rep(k.exprs[by.a].a) != v || k.exprs[by.b].op != EOp::Const ||
+        k.consts[k.exprs[by.b].a].hasUnknown() || zero(by.b))
+      return false;
+    shifted = true;
+  }
+  return shifted;
+}
+}  // namespace
+
 void FlowBody::run(const Code& code, LLVMValueRef enable) {
   const size_t n = code.ins.size();
   Body& me = *body;
@@ -481,7 +512,9 @@ void FlowBody::run(const Code& code, LLVMValueRef enable) {
         }
         break;
       case SOp::Jump:
-        if (in.a < pc) {
+        if (in.a < pc && shiftsToZero(k, code, pc)) {
+          LLVMBuildBr(B(), blocks[in.a]);
+        } else if (in.a < pc) {
           LLVMValueRef turns = cell(x.i64, x.ci64(0)), n1 = LLVMBuildAdd(B(), load(x.i64, turns), x.ci64(1), "");
           store(n1, turns);
           LLVMBasicBlockRef stuck = block("stuck");

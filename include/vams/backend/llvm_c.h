@@ -433,6 +433,11 @@ unsigned LLVMCountBasicBlocks(LLVMValueRef Fn);
 LLVMBasicBlockRef LLVMGetFirstBasicBlock(LLVMValueRef Fn);
 LLVMBasicBlockRef LLVMGetNextBasicBlock(LLVMBasicBlockRef BB);
 LLVMValueRef LLVMGetNextInstruction(LLVMValueRef Inst);
+LLVMValueRef LLVMGetPreviousInstruction(LLVMValueRef Inst);
+LLVMValueRef LLVMGetLastInstruction(LLVMBasicBlockRef BB);
+LLVMValueRef LLVMIsATerminatorInst(LLVMValueRef Inst);
+LLVMValueRef LLVMBuildFreeze(LLVMBuilderRef, LLVMValueRef Val, const char* Name);
+LLVMContextRef LLVMGetTypeContext(LLVMTypeRef Ty);
 char* LLVMGetErrorMessage(LLVMErrorRef Err);
 void LLVMDisposeErrorMessage(char* ErrMsg);
 // Instructions and uses (llvm_split.cpp: functions cut into parts)

@@ -20,6 +20,7 @@
 #include "llvm_unit.h"
 #include "object_cache.h"
 #include "order.h"
+#include "bits.h"
 #include "parity.h"
 
 namespace vams {
@@ -42,7 +43,7 @@ struct ModuleConfig {
   bool bitcode = false;  // the result is ThinLTO bitcode (link.cpp), not machine code
   OrderOptions order;    // of compact kernels, after the passes (order.cpp)
   std::string text() const {
-    return std::format("vamsc-module-5|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
+    return std::format("vamsc-module-6|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
                        target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object", order.text());
   }
@@ -54,12 +55,18 @@ OrderOptions orderOptions(const CodegenOptions& o) {
   return r;
 }
 
-// The passes over generated code, and what LLVM leaves undone in it.
+// The passes over generated code, and what LLVM leaves undone in it: that needs the code as LLVM's first passes leave it. They are those that its
+// pipeline begins with, in its order, so that they find little to do the second time.
 std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetMachineRef tm) {
   std::string error;
-  if (hasParity(mod)) {
-    error = runPasses(mod, "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg)", tm);
-    if (error.empty()) foldParity(mod);
+  const bool parity = hasParity(mod), bits = hasBits(mod);
+  if (parity || bits) {
+    error = runPasses(mod, "function(simplifycfg,sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg)", tm);
+    if (error.empty() && parity) foldParity(mod);
+    if (error.empty() && bits) foldBits(mod);
+#ifdef VAMS_CHECK_PASSES
+    if (error.empty()) error = invalidity(mod, "the LLVM IR of rewritten bits");
+#endif
   }
   if (error.empty()) error = runPasses(mod, pipeline.c_str(), tm);
   if (error.empty()) foldParity(mod);

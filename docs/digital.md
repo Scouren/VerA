@@ -168,6 +168,7 @@ it is in a kernel.
 | `src/backend/digital_cycle.cpp` | which components there are, in which form, and their tables for the run time |
 | `src/backend/digital_lanes.h`, `digital_flow.h`, `digital_code.h`, `digital_fuse.h`, `digital_batch.h` | the two forms of a kernel; bodies and expressions; a bench as one function; a library's batch. Each names its files |
 | `src/backend/parity.h` | exclusive ors of five and more bits of one word become a mask and a count of bits |
+| `src/backend/bits.h` (`bits.cpp`, `bit_tables.cpp`) | words that the source builds bit by bit (decoders, scramblers, CRCs, priority encoders) become operations on whole words, and what is long and hangs on at most nine bits (an arbiter) a table |
 
 Some functions stay long on purpose. The operators of the three generators and `Kernel::step` are a `switch` with a case per operator.
 `Kernel::fuse` and `Kernel::clockWindow` are one sequence of conditions under which a fast way may be taken, each with an early way out;

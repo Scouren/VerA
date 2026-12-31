@@ -1,6 +1,6 @@
 # Handoff: what is left, and how to build and test step by step
 
-State of December 30, 2026. The zip is a git clone with its history. Branch: `main` (all checks passed). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
+State of December 31, 2026. The zip is a git clone with its history. Branch: `main` (all checks passed). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
 the top of the checkout to use it).
 
 ## 1. First build on a new machine
@@ -59,7 +59,9 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    and the short run became cheaper; no cycle costs more. 59 fell, and the 11 of the event queue are held for the first time.
 2. **The new device output, `--emit=core`**: LLVM IR as text, without a target, that Zig 0.17.1 compiles, for the owner's circuit simulator, in place of VerA. The contract is the
    simulator's `docs/MODEL_COMPILER.md`. **It replaces the device output there is** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
-   `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass; OSDI stays. Done (branch `core`, `docs/core.md`): the output with
+   `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass, **and not before devices of the new one have `$strobe` text, `absdelay` and mixed-signal
+   designs** (the owner, December 31; how is being settled with the simulator's session: messages by a table and records, delays as unknowns with `$static`, events by `accept`, then the digital half).
+   `--emit=osdi` stays (the owner). Done (on `main` since December 31, `docs/core.md`): the output with
    limits, cold starts, noise and state; `$prev`; `$abstime`; 61 of 61 of the simulator's models come out, compared with VerA's by `tools/core_compare.py`; **kernels by shape** (`--shape`,
    `src/backend/straight/`), held to their models by `tools/core_kernel.py`. Whole models compute once in `prepare` what the card decides, and take 0.78 of VerA's cycles in the
    mean of 55 (`limit` and `linearize`; 1.94 at first). Over 1.02: vbic 1.08, r2_cmc 1.08, juncap200 1.04. A kernel's `window` runs on the host and, as an image, on an NVIDIA card

@@ -51,7 +51,6 @@ class StraightCode {
   LLVMValueRef load(LLVMTypeRef type, LLVMValueRef from);
   LLVMValueRef any(LLVMValueRef mask, unsigned width);
   std::vector<NodeRef> schedule(std::span<const NodeRef> outputs) const;
-  void planFusion();
 
   Unit& x;
   LLVMBuilderRef b;

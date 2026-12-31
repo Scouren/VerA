@@ -46,41 +46,13 @@ LLVMValueRef function(Unit& x, Builtin f, LLVMValueRef a, LLVMValueRef c, unsign
 
 StraightCode::StraightCode(Unit& unit, const StraightKernel& kernel, const CardPlaces& card, uint32_t fields)
     : x(unit), b(unit.b), k(kernel), g(kernel.g), card_(card), fields_(fields) {
-  planFusion();
+  fused_ = k.fused();
   // The table's entries are numbered before any code is made: the same in the host's text and in a graphics card's.
   for (const auto& outputs : {k.outputs(true), k.accepted, k.limited})
     for (NodeRef r : schedule(outputs))
       if (g[r].uniform && !(g[r].op == AOp::Const && g[r].leaf == Leaf::None) &&
           entry_.try_emplace(r, static_cast<uint32_t>(table_.size())).second)
         table_.push_back(r);
-}
-
-// One plan for all bodies, so that they agree to the bit: a product with one reader in all of them together goes into the sum
-// that reads it.
-void StraightCode::planFusion() {
-  std::vector<uint32_t> uses(g.size(), 0);
-  std::vector<uint8_t> seen(g.size(), 0);
-  std::vector<NodeRef> work = k.outputs(true);
-  work.insert(work.end(), k.accepted.begin(), k.accepted.end());
-  work.insert(work.end(), k.limited.begin(), k.limited.end());
-  for (NodeRef n : work) ++uses[n];
-  while (!work.empty()) {
-    const NodeRef n = work.back();
-    work.pop_back();
-    if (seen[n] || g[n].uniform || g[n].leaf != Leaf::None) continue;
-    seen[n] = 1;
-    for (NodeRef o : {g[n].a, g[n].b, g[n].c})
-      if (o != kNone32) ++uses[o], work.push_back(o);
-  }
-  fused_.assign(g.size(), 0);
-  for (NodeRef n = 0; n < g.size(); ++n) {
-    if (!seen[n] || (g[n].op != AOp::Add && g[n].op != AOp::Sub)) continue;
-    for (NodeRef o : {g[n].b, g[n].a})
-      if (!g[o].uniform && g[o].op == AOp::Mul && g[o].leaf == Leaf::None && uses[o] == 1) {
-        fused_[o] = 1;
-        break;
-      }
-  }
 }
 
 StraightCode::Columns StraightCode::begin(const std::string& name) {

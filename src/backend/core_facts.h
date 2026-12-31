@@ -56,6 +56,14 @@ std::expected<CoreText, std::string> makeCore(const ModelInput& in, const String
                                               const CodegenOptions& options, const TargetInfo& host,
                                               const std::string& name, CoreFacts* facts);
 
+// The private constants of a text, `@core.<name>`.
+struct CoreTables {
+  std::string tables;
+  uint32_t texts = 0;
+  void table(std::string_view name, std::string_view constant);
+  std::string text(std::string_view s);  // the address of a string of its own
+};
+
 // What `$simparam(name)` reads in a card before the simulator says otherwise; NaN: it has to say.
 double simparamStandard(std::string_view name);
 

@@ -214,27 +214,45 @@ std::vector<NodeRef> StraightKernel::outputs(bool reactive) const {
   return out;
 }
 
-StraightKernel::Count StraightKernel::count(bool reactive) const {
-  Count c;
-  std::vector<uint32_t> uses(g.size(), 0);
+StraightKernel::Read StraightKernel::read(std::vector<NodeRef> work) const {
+  Read r{{}, std::vector<uint32_t>(g.size(), 0)};
   std::vector<uint8_t> seen(g.size(), 0);
-  std::vector<NodeRef> work = outputs(reactive), body;
-  for (NodeRef n : work) ++uses[n];
+  for (NodeRef n : work) ++r.uses[n];
   while (!work.empty()) {
     const NodeRef n = work.back();
     work.pop_back();
     if (seen[n] || g[n].uniform || g[n].leaf != Leaf::None) continue;
-    seen[n] = 1, body.push_back(n);
+    seen[n] = 1, r.body.push_back(n);
     for (NodeRef o : {g[n].a, g[n].b, g[n].c})
-      if (o != kNone32) ++uses[o], work.push_back(o);
+      if (o != kNone32) ++r.uses[o], work.push_back(o);
   }
-  auto loneProduct = [&](NodeRef n) {
-    return !g[n].uniform && g[n].op == AOp::Mul && uses[n] == 1;
-  };
-  for (NodeRef n : body) switch (g[n].op) {
+  return r;
+}
+
+std::vector<uint8_t> StraightKernel::fused() const {
+  std::vector<NodeRef> all = outputs(true);
+  all.insert(all.end(), accepted.begin(), accepted.end());
+  all.insert(all.end(), limited.begin(), limited.end());
+  const Read r = read(std::move(all));
+  std::vector<uint8_t> is(g.size(), 0);
+  for (NodeRef n : r.body) {
+    if (g[n].op != AOp::Add && g[n].op != AOp::Sub) continue;
+    for (NodeRef o : {g[n].b, g[n].a})
+      if (!g[o].uniform && g[o].op == AOp::Mul && g[o].leaf == Leaf::None && r.uses[o] == 1) {
+        is[o] = 1;
+        break;
+      }
+  }
+  return is;
+}
+
+StraightKernel::Count StraightKernel::count(bool reactive) const {
+  Count c;
+  const std::vector<uint8_t> within = fused();
+  for (NodeRef n : read(outputs(reactive)).body) switch (g[n].op) {
       case AOp::Add:
-      case AOp::Sub: loneProduct(g[n].a) || loneProduct(g[n].b) ? (++c.fused, --c.products) : ++c.sums; break;
-      case AOp::Mul: ++c.products; break;
+      case AOp::Sub: ++(within[g[n].a] || within[g[n].b] ? c.fused : c.sums); break;
+      case AOp::Mul: c.products += !within[n]; break;
       case AOp::Neg: ++c.sums; break;
       case AOp::Div: ++c.divisions; break;
       case AOp::Select: ++c.selects; break;

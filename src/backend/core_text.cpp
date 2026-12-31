@@ -11,6 +11,17 @@ std::string number(double v) {
   return std::format("double 0x{:016X}", std::bit_cast<uint64_t>(v));
 }
 
+void CoreTables::table(std::string_view name, std::string_view constant) {
+  tables += std::format("@core.{} = private unnamed_addr constant {}, align 8\n", name, constant);
+}
+std::string CoreTables::text(std::string_view s) {
+  std::string bytes;
+  for (const char ch : s) bytes += std::format("\\{:02X}", static_cast<unsigned char>(ch));
+  tables +=
+      std::format("@core.text{} = private unnamed_addr constant [{} x i8] c\"{}\\00\"\n", texts, s.size() + 1, bytes);
+  return std::format("ptr @core.text{}", texts++);
+}
+
 // The text of LLVM's constant `[n x type] [...]`, one element for an empty list: a table always has an address.
 std::string arrayOf(std::string_view type, const std::vector<std::string>& elements) {
   if (elements.empty()) return std::format("[1 x {}] zeroinitializer", type);

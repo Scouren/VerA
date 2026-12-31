@@ -34,7 +34,7 @@ struct StraightKernel {
   std::vector<uint32_t> states;                                      // which of `carried` it reads, by their number
   std::vector<NodeRef> accepted;                                     // per state: its value after the point
   std::vector<std::array<NodeRef, 5>> limits;                        // Walked::limits
-  std::vector<NodeRef> limited;  // per unknown the point to evaluate at (limitPoint); empty: the model limits it
+  std::vector<NodeRef> limited;  // per unknown the point to evaluate at (limitPoint); empty: the model has no $limit
 
   // What a point costs: the operations of all currents, charges and partials, with sums of products fused.
   struct Count {
@@ -46,7 +46,16 @@ struct StraightKernel {
     std::string text() const;
   };
   Count count(bool reactive) const;
+  // Per node whether it is a product that the one sum that reads it takes in. One plan for all bodies, so that they agree to the bit.
+  std::vector<uint8_t> fused() const;
   std::vector<NodeRef> outputs(bool reactive) const;  // in the order of a layout
+
+ private:
+  struct Read {
+    std::vector<NodeRef> body;   // what is computed at a point for some outputs
+    std::vector<uint32_t> uses;  // per node how often it is read there
+  };
+  Read read(std::vector<NodeRef> outputs) const;
 };
 
 // Throws Refused.

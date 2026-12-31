@@ -18,7 +18,7 @@ namespace vams {
 using namespace be;
 namespace {
 
-class CoreKernel {
+class CoreKernel : CoreTables {
  public:
   CoreKernel(const CoreShape& s, const CoreFacts& f, StraightKernel& kernel) : shape(s), facts(f), k(kernel) {
     for (const uint32_t node : facts.nodeOf) place.push_back(node < k.place.size() ? k.place[node] : uint8_t(255));
@@ -72,7 +72,6 @@ class CoreKernel {
                                  {"modelSeeds", facts.seeds},
                                  {"modelRest", rest},
                                  {"modelInputs", all + rest},
-                                 {"limitInputs", 2 * all + facts.fields},
                                  {"ownLimitInputs", 2 * n + facts.fields},
                                  {"densities", 2 * generators},
                                  {"densityRoom", std::max(2 * generators, 1u)}})
@@ -89,17 +88,6 @@ class CoreKernel {
   }
 
  private:
-  void table(const std::string& name, const std::string& constant) {
-    tables += std::format("@core.{} = private unnamed_addr constant {}, align 8\n", name, constant);
-  }
-  std::string text(std::string_view s) {
-    std::string bytes;
-    for (const char ch : s) bytes += std::format("\\{:02X}", static_cast<unsigned char>(ch));
-    tables +=
-        std::format("@core.text{} = private unnamed_addr constant [{} x i8] c\"{}\\00\"\n", texts, s.size() + 1, bytes);
-    return std::format("ptr @core.text{}", texts++);
-  }
-
   void bodies(Unit& x) {
     StraightCode code(x, k, {facts.given, facts.temperature, facts.simparams}, facts.fields);
     struct {
@@ -257,8 +245,6 @@ class CoreKernel {
   std::vector<uint8_t> place;  // per unknown of the model: the kernel's, or 255 at ground
   uint32_t words = 0;          // of the table
   std::map<std::string, std::string> values;
-  std::string tables;
-  uint32_t texts = 0;
 };
 
 }  // namespace

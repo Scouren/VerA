@@ -60,7 +60,7 @@ double be::simparamStandard(std::string_view name) {
 
 namespace {
 
-class CoreModel {
+class CoreModel : CoreTables {
  public:
   CoreModel(Unit& unit, const ModelInput& input, const AmirModule& module, const StringInterner& interner,
             const std::string& symbol)
@@ -86,17 +86,6 @@ class CoreModel {
   std::string filled(std::string_view text) const { return coreFilled(text, values); }
 
   void set(const std::string& key, uint64_t v) { values[key] = std::to_string(v); }
-  void table(const std::string& name_, const std::string& constant) {
-    tables += std::format("@core.{} = private unnamed_addr constant {}, align 8\n", name_, constant);
-  }
-  // The address of a text of its own.
-  std::string text(std::string_view s) {
-    std::string bytes;
-    for (const char ch : s) bytes += std::format("\\{:02X}", static_cast<unsigned char>(ch));
-    tables +=
-        std::format("@core.text{} = private unnamed_addr constant [{} x i8] c\"{}\\00\"\n", texts, s.size() + 1, bytes);
-    return std::format("ptr @core.text{}", texts++);
-  }
   // A name that is looked for: in small letters.
   std::string entry(std::string_view s, uint32_t index) {
     std::string small(s);
@@ -117,7 +106,6 @@ class CoreModel {
   std::vector<uint32_t> nodeOf;    // per unknown
 
   std::map<std::string, std::string> values;  // ${key} of the entries
-  std::string tables;
   // An instance field of its own then, behind the multiplier: elements side by side may be at different times.
   const bool readsTime = std::ranges::any_of(m.body.insts, [](const ir::Inst& i) {
     return static_cast<AOp>(i.op) == AOp::SysQuery && static_cast<Builtin>(i.a) == Builtin::Abstime;
@@ -129,7 +117,6 @@ class CoreModel {
     return std::ranges::any_of(cells, [&](uint32_t c) { return constantText(m, c) == kStaticField; });
   });
   CoreLimits limited;
-  uint32_t texts = 0;
 };
 
 std::expected<void, std::string> CoreModel::kernels() {

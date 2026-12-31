@@ -264,7 +264,7 @@ uint32_t Parser::parseGenerateRegion() {
           .arg("a module_or_generate_item")
           .arg(describe(pos_))
           .label("a generate region holds no such item (A.1.4: it is a non_port_module_item)");
-    if (at(TK::KwBegin))
+    if (at(TK::KwBegin) && !analogLang())  // (an error there: VA1303)
       warn(DiagId::ParseNotInLrm, pos_)
           .arg("a generate block without an `if`, `case` or `for`")
           .label("(IEEE 1364-2005 A.4.2, 12.4)");

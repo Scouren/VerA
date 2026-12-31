@@ -76,6 +76,7 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
   struct Vec {
     uint32_t obj, elem;
     std::vector<sim::SRange> own, val;
+    std::vector<uint8_t> forced;  // per bit, where the net has a force: it keeps that value, and passes it on (9.3.2)
   };
   std::vector<Vec> vecs;
   auto indexOf = [&](uint32_t o, uint32_t e) -> size_t {
@@ -84,7 +85,7 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
     return SIZE_MAX;
   };
   std::vector<uint32_t> sws;
-  vecs.push_back(Vec{rep(obj0), elem0, {}, {}});
+  vecs.push_back(Vec{rep(obj0), elem0, {}, {}, {}});
   for (size_t q = 0; q < vecs.size(); ++q) {
     uint32_t o = vecs[q].obj;
     if (o >= objSwitches.size()) continue;
@@ -95,11 +96,18 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
       if (!((a.obj == o && a.elem == vecs[q].elem) || (b.obj == o && b.elem == vecs[q].elem))) continue;
       sws.push_back(s);
       for (const Terminal& t : {a, b})
-        if (indexOf(t.obj, t.elem) == SIZE_MAX) vecs.push_back(Vec{t.obj, t.elem, {}, {}});
+        if (indexOf(t.obj, t.elem) == SIZE_MAX) vecs.push_back(Vec{t.obj, t.elem, {}, {}, {}});
     }
   }
   for (Vec& v : vecs) {
     v.own = ownRanges(v.obj, v.elem);
+    if (const auto it = objOverrides.find(v.obj); it != objOverrides.end()) {
+      v.forced.resize(v.own.size());
+      for (uint32_t id : it->second)
+        if (const OverrideRt& f = overrides[id]; f.force && f.elem == v.elem && f.value.width() == f.width)
+          for (uint32_t i = 0; i < f.width; ++i)
+            v.own[f.lo + i] = sim::rangeOf(f.value.bit(i), 6, 6), v.forced[f.lo + i] = 1;
+    }
     v.val = v.own;
   }
   // Relaxation: a value through a conducting switch joins the other side's. A second pass
@@ -120,7 +128,10 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
         sim::SRange fa = vecs[ia].val[pa], fb = vecs[ib].val[pb];
         sim::SRange nb = sim::combine(vecs[ib].val[pb], passThrough(fa, sw.resistive, maybe), sim::NetKind::Wire);
         sim::SRange na = sim::combine(vecs[ia].val[pa], passThrough(fb, sw.resistive, maybe), sim::NetKind::Wire);
-        bool mayB = !chargePass || floating[ib][pb], mayA = !chargePass || floating[ia][pa];
+        const auto open = [&](size_t v, int64_t bit) {
+          return (!chargePass || floating[v][bit]) && (vecs[v].forced.empty() || !vecs[v].forced[bit]);
+        };
+        const bool mayB = open(ib, pb), mayA = open(ia, pa);
         if (mayB && !(nb == vecs[ib].val[pb])) vecs[ib].val[pb] = nb, changed = true;
         if (mayA && !(na == vecs[ia].val[pa])) vecs[ia].val[pa] = na, changed = true;
       }

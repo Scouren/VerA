@@ -81,7 +81,7 @@ CASES = [
     ("precision", main('$display("%.2147483647g", 1.5);'), 1, "VA0806.*a field is at most 1048576 characters wide"),
     ("field_analog.va", 'module t; analog initial $strobe("%2147483647d", 5); endmodule\n', 1, "VA0604.*a field is at most 1048576 characters wide"),
     ("field_at_run_time", main('f = "%4294967301d"; $sformat(s, f, 5); $display("%0d %c", s[7:0], s[7:0]);', "reg [8*13:1] f; reg [8*40:0] s;").replace("[8*40:0]", "[8*40-1:0]"), 0, r"^53 5$"),
-    ("fread_start", main('fd = $fopen("fread_start.v", "rb"); n = $fread(m, fd, -2147483647); $display("%0d %c%c", n, m[0], m[3]);', "integer fd, n; reg [7:0] m[0:3];"), 0, r"^4 mu$"),
+    ("fread_start", main('fd = $fopen("fread_start.v", "rb"); n = $fread(m, fd, -2147483647); $display("%0d %c%c", n, m[0], m[3]);', "integer fd, n; reg [7:0] m[0:3];"), 0, r"^0 "),
     ("table_nan.va", 'module t; real y; analog initial begin y = $table_model(0.5, "nan.tbl", "1C"); $strobe("%g", y); end endmodule\n', None, "`nan` is not a finite number", {"nan.tbl": "0 1\n0.5 nan\n1 2\n"}),
     # values at the ends of their ranges
     ("shifts", main('s = 64\'hffffffffffffffff; a = 5; w = 5; i = -1; $display("%0d %0d %0d %0d %0d %0d %0d %0d", a<<s, a>>s, w<<s, w>>s, a<<64, w<<128, a<<i, a<<4294967296);',

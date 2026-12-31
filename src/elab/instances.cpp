@@ -106,6 +106,8 @@ void Elaborator::takeOverrides(uint32_t scope, Symbol instName, uint32_t overrid
   for (uint32_t i = 0; twice && i < os.named.size(); ++i)
     for (uint32_t earlier : os.of(os.named[i].first)) {
       if (earlier >= i) break;
+      if (ast.lhs(NodeId(os.named[earlier].second)) == 0 || ast.lhs(NodeId(os.named[i].second)) == 0)
+        continue;  // `.P()` assigns nothing
       err(DiagId::DigParamRule, os.named[i].second)
           .arg(tokText(ast.mainToken(NodeId(os.named[i].second))))
           .arg(

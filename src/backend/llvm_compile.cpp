@@ -442,8 +442,7 @@ ModuleConfig configOf(const Unit& x, const ModuleImage& image, LLVMCodeGenOptLev
 
 // --dump=llvm-opt: one module, in place.
 void optimizeForDump(Unit& x, LLVMTargetMachineRef tm, bool wantObject, ObjectCode& out) {
-  const int opt = x.opt.optLevel;
-  if (opt > 0) out.error = optimise(x.mod, std::format("default<O{}>", std::min(opt, 3)), tm);
+  if (const std::string passes = pipelineOf(x); !passes.empty()) out.error = optimise(x.mod, passes, tm);
   out.ir = textOf(x.mod);
   if (wantObject && out.error.empty()) out.objects.push_back(emitObject(x.mod, tm, out.error));
 }

@@ -116,6 +116,44 @@ module t;
   end
 endmodule
 
+//= forced_net_beside_a_tran ok
+// 9.3.2, 7.6: the force stands for the drivers of its net, so the net behind the switch has two that disagree
+module t;
+  reg a;
+  wire x, y;
+  assign (weak1, weak0) x = a;
+  assign y = a;
+  tran(x, y);
+  initial begin
+    a = 1;
+    #1 `C("y", y, 1'b1) force x = 1'b0;
+    #1 `C("x", x, 1'b0) `C("y", y, 1'bx) a = 0;
+    #1 `C("y", y, 1'b0) release x;
+    a = 1;
+    #1 `C("x", x, 1'b1) `C("y", y, 1'b1)
+  end
+endmodule
+
+//= parameter_named_without_a_value ok
+// 12.2.2.2: `.P()` leaves the default, so the parameter is not assigned twice
+module m
+    #(parameter P = 1);
+endmodule
+module t;
+  m #(.P(),
+      .P(2))
+  u();
+  m #(.P(3),
+      .P())
+  v();
+  m #(.P(),
+      .P())
+  w();
+  initial begin
+    `C("u", u.P, 2) `C("v", v.P, 3) `C("w", w.P, 1)
+  end
+endmodule
+
 //= rej_gate_instance_as_a_value reject VA0311
 module t;
   integer g1;

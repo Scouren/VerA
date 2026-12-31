@@ -220,6 +220,7 @@ void Kernel::annotate(const Instr& in) {
     std::string m = upper(stringArg(arg(6)));
     from = m == "FROM_MINIMUM" ? 0 : m == "FROM_TYPICAL" ? 1 : m == "FROM_MAXIMUM" ? 2 : 3;
   }
+  int grid = precision;  // values are rounded to this power of ten: a delay to the precision of its module (19.8)
   auto value = [&](const SNode& r) -> Value3 {
     std::string a;
     for (const SNode& k : r.kids) a += k.atom;
@@ -233,8 +234,8 @@ void Kernel::annotate(const Instr& in) {
     }
     const std::string& pick = parts[parts.size() == 3 ? static_cast<size_t>(from == 3 ? mtm : from) : 0];
     if (pick.empty()) return {};
-    return Value3{false,
-                  std::llround(std::strtod(pick.c_str(), nullptr) * scale[mtm] * unit / std::pow(10.0, precision))};
+    const double steps = std::round(std::strtod(pick.c_str(), nullptr) * scale[mtm] * unit / std::pow(10.0, grid));
+    return Value3{false, std::llround(steps * std::pow(10.0, grid - precision))};
   };
   auto values = [&](const SNode& e, size_t first) {
     std::vector<DelVal> out;
@@ -675,8 +676,10 @@ void Kernel::annotate(const Instr& in) {
       for (const SNode& sec : cell.kids) {
         std::string kind = upper(sec.head());
         if (kind == "TIMINGCHECK") {
+          grid = scopes[scope].timePrec;
           for (const SNode& e : sec.kids)
             if (e.list) checkEntry(scope, e);
+          grid = precision;
           if (!negativeTiming) continue;
           size_t first = 0;
           while (first < timingChecks.size() && timingChecks[first].scope != scope) ++first;
@@ -693,8 +696,11 @@ void Kernel::annotate(const Instr& in) {
               if (!e.list) continue;
               if (kind == "LABEL")
                 labelEntry(scope, e, m == "INCREMENT");
-              else
+              else {
+                grid = scopes[scope].timePrec;
                 delayEntry(scope, e, m == "INCREMENT");
+                grid = precision;
+              }
             }
           }
         }

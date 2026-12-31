@@ -269,6 +269,12 @@ bool LogicFormat::simple(const FormatSpec& s, const LogicArg& a, Piece& p) {
 // The conversion s of args[arg].
 void LogicFormat::add(const FormatSpec& s, std::span<const LogicArg> args, size_t arg, const LogicFormatContext& ctx) {
   const LogicArg& a = args[arg];
+  if (a.kind == LogicArg::Literal && !a.whole.empty()) {  // the vector it is (IEEE 1364-2005 5.2.3)
+    const LogicVec v = LogicVec::fromString(a.whole);
+    LogicArg vector = LogicArg::vector(v, false);
+    vector.constant = true;
+    return add(s, {&vector, 1}, 0, ctx);
+  }
   strengths = strengths || s.conversion == 'v', times = times || s.conversion == 't';
   const bool fixed = a.constant || a.kind == LogicArg::Null || (a.kind == LogicArg::Literal && !a.verbatim);
   if (fixed && s.conversion != 't') {

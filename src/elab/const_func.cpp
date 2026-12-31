@@ -100,6 +100,10 @@ Value ConstEval::callFunction(const Expr& e) {
   out.isReal = result && result->kind == ObjKind::Real;
   if (!out.isReal) out.v = LogicVec::filled(result ? result->width : 1, Bit::X);
   if (failed) return out;
+  if (!frames_.empty() && el_.kind(el_.unwrap(e.node)) == NodeKind::HierCall) {
+    fail(e.node, "a constant function has no hierarchical reference (IEEE 1364-2005 10.4.5)");
+    return out;
+  }
   uint32_t savedCall = callNode_;
   callNode_ = e.node;
   if (frames_.size() >= kMaxDepth || stackNearlyGone()) {

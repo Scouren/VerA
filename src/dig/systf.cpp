@@ -123,6 +123,18 @@ bool Kernel::assignToArg(uint32_t expr, const Value& v) {
       return true;
     }
     case EOp::Resize: return assignToArg(e.a, v);
+    case EOp::Concat: {  // the output terms of a logic array (17.5.1), the most significant first
+      const LogicVec bits = lv::resize(v.isReal ? lv::fromReal(v.r, e.width) : v.v, e.width, false);
+      bool all = true;
+      for (uint32_t i = 0, below = e.width; i < extra[e.a]; ++i) {
+        const uint32_t part = extra[e.a + 1 + i];
+        below -= exprs[part].width;
+        Value one;
+        one.v = lv::select(bits, below, exprs[part].width);
+        all = assignToArg(part, one) && all;
+      }
+      return all;
+    }
     default: return false;
   }
 }

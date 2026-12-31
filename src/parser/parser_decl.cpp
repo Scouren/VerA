@@ -164,6 +164,8 @@ uint32_t Parser::parsePortDecl(bool inHeader) {
     push(modifier());
   if (lang_ == Language::VerilogA && (kNetTypeKw.has(peek()) || at(TK::KwReg)))
     requireLang(NodeKind::WireDecl, pos_, "a net type or `reg` in a port declaration");
+  const bool variable = k_[dir] == TK::KwOutput &&
+                        (at(TK::KwReg) || at(TK::KwInteger) || at(TK::KwTime) || at(TK::KwReal) || at(TK::KwRealtime));
   if (kNetTypeKw.has(peek()) || at(TK::KwReg) || at(TK::KwInteger) || at(TK::KwTime) || at(TK::KwReal) ||
       at(TK::KwRealtime))
     push(modifier());
@@ -185,6 +187,10 @@ uint32_t Parser::parsePortDecl(bool inHeader) {
       break;
     }
     uint32_t name = advance();
+    if (at(TK::Assign) && !variable)  // A.2.1.2: only `output reg`, `output integer` and `output time` have a value
+      warn(DiagId::ParseNotInLrm, pos_)
+          .arg("a value for a port that is no `output` variable")
+          .label("(IEEE 1364-2005 A.2.1.2)");
     if (eat(TK::Assign)) {
       size_t dm = mark();
       push(parseExpr());

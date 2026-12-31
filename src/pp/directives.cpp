@@ -72,12 +72,11 @@ uint32_t Preprocessor::beginKeywords(const Seq& s, uint32_t i) {
   // The region is open whatever is wrong with it: its `end_keywords is not an error too.
   keywords_.push_back(keywords_.back());
   keywords_.back().opened = s.loc(i);
-  const uint32_t last = lastOnLine(s, i);
   if (insideModule())
-    return broken(s, i, i, "it is written outside a module (IEEE 1364-2005 19.11)", std::min(i + 1, last));
-  if (last == i || s.kinds[i + 1] != TK::StringLiteral) {
+    return broken(s, i, i, "it is written outside a module (IEEE 1364-2005 19.11)", std::min(i + 1, lastOnLine(s, i)));
+  if (kindAt(s, i + 1) != TK::StringLiteral) {  // (on the next line too: no rule keeps the two on one)
     expected(s, i, "a version string such as \"VAMS-2.4\"", "begin_keywords");
-    return last;
+    return lastOnLine(s, i);
   }
   const std::string_view version = unquoted(text(s, i + 1));
   Language language;

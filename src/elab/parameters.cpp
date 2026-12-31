@@ -391,4 +391,29 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
   }
 }
 
+// Those of a specify block: one may use another that stands further down (4.10.3 asks only those outside of one to be declared before
+// they are referenced). So each group waits for the groups whose names it has.
+void Elaborator::declareSpecparams(uint32_t scope, uint32_t block) {
+  std::vector<uint32_t> groups;
+  std::unordered_map<uint32_t, uint32_t> groupOf;  // by the name of a parameter
+  for (uint32_t s : ast.list(NodeId(block))) {
+    if (kind(unwrap(s)) != NodeKind::ParamGroup) continue;
+    for (uint32_t c : ast.list(NodeId(unwrap(s))))
+      if (kind(c) == NodeKind::ParamDecl)
+        groupOf.emplace(tokSym(ast.mainToken(NodeId(c))).v, static_cast<uint32_t>(groups.size()));
+    groups.push_back(unwrap(s));
+  }
+  std::vector<uint8_t> begun(groups.size(), 0);
+  auto declareOne = [&](uint32_t g, auto&& self) -> void {
+    if (std::exchange(begun[g], 1)) return;
+    for (uint32_t t = ast.firstToken(NodeId(groups[g])); t <= ast.lastToken(NodeId(groups[g])); ++t)
+      if (tokKind(t) == TK::Identifier)
+        if (const auto at = groupOf.find(tokSym(t).v); at != groupOf.end()) self(at->second, self);
+    const size_t before = params.size();
+    declareParams(scope, groups[g], false);
+    for (size_t p = before; p < params.size(); ++p) params[p].inSpecify = true;
+  };
+  for (uint32_t g = 0; g < groups.size(); ++g) declareOne(g, declareOne);
+}
+
 }  // namespace vams::elab

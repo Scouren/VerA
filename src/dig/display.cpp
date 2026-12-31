@@ -73,7 +73,7 @@ void Kernel::readCall(ShownCall& s, const DisplayCall& c, const DisplayKind& k) 
     s.sameFormat = exprs[s.format].op == EOp::Const && !(exprs[s.format].flags & EF_StrId);
   }
   // (nothing moves: LogicArg points there)
-  s.args.reserve(n), s.operands.reserve(n), s.literals.reserve(n), s.constants.reserve(n);
+  s.args.reserve(n), s.operands.reserve(n), s.literals.reserve(2 * size_t(n)), s.constants.reserve(n);
   for (uint32_t i = first; i < n; ++i) readOperand(s, extra[c.args + 1 + i], i);
 }
 
@@ -90,8 +90,11 @@ void Kernel::readOperand(ShownCall& s, uint32_t x, uint32_t i) {
   }
   if (e.op == EOp::Const && !(e.flags & EF_StrId)) {
     if ((e.flags & EF_String) && e.node && isStringLiteral(e.node))  // a parameter that holds one is a number (17.1.1)
-      a = LogicArg::literal(s.literals.emplace_back(withoutNuls(consts[e.a])));
-    else
+    {
+      const std::string& whole = s.literals.emplace_back(lv::toChars(consts[e.a]));
+      a = LogicArg::literal(whole);
+      if (whole.contains('\0')) a.whole = whole, a.text = s.literals.emplace_back(withoutNuls(consts[e.a]));
+    } else
       a = LogicArg::vector(s.constants.emplace_back(consts[e.a]), e.isSigned()), a.constant = true;
     return;
   }

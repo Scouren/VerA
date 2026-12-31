@@ -334,7 +334,10 @@ bool ExprEval::pureSysCall(const Expr& e, Value& r) {
                                                       : LogicVec::filled(32, Bit::X);
       return true;
     }
-    case Sys::Itor: return real(realArg(0));
+    case Sys::Itor: {  // of an integer: a real is converted to one first (17.8, 4.8.2)
+      const double d = realArg(0);
+      return real(!d_.exprs[arg(0)].isReal() ? d : std::isfinite(d) ? std::round(d) : 0.0);
+    }
     case Sys::Realtobits: {
       double d = realArg(0);
       uint64_t bits;

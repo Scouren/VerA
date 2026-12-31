@@ -50,8 +50,7 @@ void Kernel::readmem(const Instr& in, bool hex, bool fromStrings) {
     runTimeWarning(in.node, "`" + task + "`: the address range [" + std::to_string(start) + ":" +
                                 std::to_string(finish) + "] is outside the memory [" + std::to_string(d.left) + ":" +
                                 std::to_string(d.right) + "] (IEEE 1364-2005 17.2.8)");
-    start = std::clamp(start, lo, hi);
-    finish = std::clamp(finish, lo, hi);
+    return;
   }
   std::string text;
   if (fromStrings) {
@@ -226,7 +225,14 @@ Value Kernel::fileFunction(const Expr& e) {
         const Object& o = objects[mem];
         const Dim d = o.dims[0];
         int64_t lo = std::min(d.left, d.right), hi = std::max(d.left, d.right);
-        int64_t start = std::max(present(2) ? intArg(2) : lo, lo), count = present(3) ? intArg(3) : hi - start + 1;
+        const int64_t start = present(2) ? intArg(2) : lo;
+        int64_t count = present(3) ? intArg(3) : hi - start + 1;
+        if (start < lo || start > hi) {
+          runTimeWarning(e.node, "`$fread`: the start address " + std::to_string(start) + " is outside the memory [" +
+                                     std::to_string(d.left) + ":" + std::to_string(d.right) +
+                                     "] (IEEE 1364-2005 17.2.4.4)");
+          return integer(0);
+        }
         for (int64_t a = start; a <= hi && count > 0; ++a, --count) {
           int64_t off = d.offset(a);
           if (off < 0) continue;

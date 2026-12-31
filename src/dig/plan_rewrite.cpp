@@ -808,7 +808,7 @@ void Planner::simplify() {
                                [&](uint32_t i) { return !k.exprs[k.extra[e.a + 1 + i]].width; }))
         continue;
       std::vector<uint32_t> parts(k.extra.begin() + e.a + 1, k.extra.begin() + e.a + 1 + k.extra[e.a]);
-      if (!std::erase_if(parts, [&](uint32_t x) { return !k.exprs[x].width && !w.hasCall(x); })) continue;
+      if (!std::erase_if(parts, [&](uint32_t x) { return !k.exprs[x].width && !draws(w, x); })) continue;
       k.exprs[id].a = static_cast<uint32_t>(k.extra.size());
       k.extra.push_back(static_cast<uint32_t>(parts.size()));
       k.extra.append(parts.begin(), parts.end());

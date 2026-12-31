@@ -270,7 +270,12 @@ void Elaborator::checkLogicArray(uint32_t node, const std::string& name, const s
     return bad(node, "it takes a memory, the input terms and the output terms (IEEE 1364-2005 17.5.1)");
   if (exprs[args[0]].op != EOp::Read || objects[exprs[args[0]].a].dims.size() != 1)
     return bad(exprs[args[0]].node, "the first argument is a memory (IEEE 1364-2005 17.5.1)");
-  if (!isVariableArg(args[2]) && !(exprs[args[2]].op == EOp::PartSel && isVariableArg(exprs[args[2]].a)))
+  auto variable = [&](uint32_t e, auto&& self) -> bool {
+    if (exprs[e].op != EOp::Concat) return isVariableArg(e);
+    return std::ranges::all_of(std::span(extra).subspan(exprs[e].a + 1, extra[exprs[e].a]),
+                               [&](uint32_t part) { return self(part, self); });
+  };
+  if (!variable(args[2], variable))
     return bad(exprs[args[2]].node, "the output terms are a variable (IEEE 1364-2005 17.5.1)");
   auto descending = [&](uint32_t e) {
     if (exprs[e].op != EOp::Read) return false;

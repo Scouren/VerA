@@ -138,7 +138,8 @@ struct Param {
   uint32_t scope = 0;
   bool isLocal = false, isReal = false, isSigned = false, isString = false,
        stringType = false;  // stringType: `parameter string`
-  bool hasRange = false, typed = false, resolved = false, specparam = false;
+  bool hasRange = false, typed = false, resolved = false, specparam = false,
+       inSpecify = false;  // (inSpecify: of a specify block)
   // its value comes from $simparam (LRM 9.15): not known here, `value` and `real` say nothing
   bool fromSimulator = false;
   // set by a defparam reached after it (Elaborator::presetDefparams): its value is the elaborated one
@@ -166,6 +167,7 @@ struct Entity {
     Genvar,       // id: genvar (its value exists only while its loop is elaborated)
     GenvarValue,  // id: the generate-loop block (Scope) that holds the value of this iteration
     Branch,       // id: Branch (Verilog-AMS)
+    Primitive,    // id: the syntax node: an instance of a gate, a switch or a UDP, which has nothing in it to name
   } kind = None;
   uint32_t id = 0;
 };

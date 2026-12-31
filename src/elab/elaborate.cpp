@@ -443,7 +443,9 @@ bool Elaborator::elaborate() {
   uint32_t active = kNone32;
   if (!selectTops(tops, active)) return false;
   if (tops.empty()) {
-    if (!strictTop) {  // an analog design may be all paramset targets and testbench cells
+    if (!strictTop || (moduleDefs.empty() &&
+                       elabOptions.top.empty())) {  // an analog design may be all paramset targets and testbench
+                                                    // cells, a library file all primitives
       sink().report(DiagId::ElabNoTop);
       return !diags.hasErrors();
     }
@@ -564,7 +566,10 @@ void Elaborator::elabItem(uint32_t scope, uint32_t item, bool inGenerate) {
       break;
     case NodeKind::ContinuousAssign:
     case NodeKind::AssignGroup: addItem(Item::Assign, scope, node); break;
-    case NodeKind::GateInst: addItem(Item::Gate, scope, node); break;
+    case NodeKind::GateInst:
+      for (uint32_t body : ast.list(NodeId(node))) declarePrimitive(scope, body);
+      addItem(Item::Gate, scope, node);
+      break;
     case NodeKind::NetDecl:  // Verilog-AMS: nets of a discipline
       declareData(scope, node);
       break;
@@ -580,8 +585,7 @@ void Elaborator::elabItem(uint32_t scope, uint32_t item, bool inGenerate) {
     }
     case NodeKind::AnalogBlock: addItem(Item::Analog, scope, node); break;
     case NodeKind::SpecifyBlock:
-      for (uint32_t s : ast.list(NodeId(node)))
-        if (kind(unwrap(s)) == NodeKind::ParamGroup) declareParams(scope, unwrap(s), false);
+      declareSpecparams(scope, node);
       addItem(Item::Specify, scope, node);
       break;
     default:  // kept for a consumer, which reports what it cannot handle

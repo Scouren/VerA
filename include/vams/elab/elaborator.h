@@ -163,6 +163,7 @@ struct Elaborator {
 
   // ---- scopes and names (names.cpp) ----
   uint32_t newScope(ScopeKind kind, Symbol name, uint32_t parent, uint32_t defNode);
+  void declarePrimitive(uint32_t scope, uint32_t body);
   bool declare(uint32_t scope, Symbol name, Entity e, uint32_t tok, const char* what);
   Entity lookupLexical(uint32_t scope, Symbol name, uint32_t* foundScope) const {
     return design.lookupLexical(scope, name, foundScope);
@@ -234,6 +235,7 @@ struct Elaborator {
   // resolved when their scope was opened: checked again after elaboration (12.8.2)
   std::vector<DefparamSeen> defparamsSeen;
   void declareParams(uint32_t scope, uint32_t group, bool inPortList);
+  void declareSpecparams(uint32_t scope, uint32_t block);
   struct ParamType {  // what a parameter declaration says of its type
     TokenKind type = TokenKind::Eof;
     bool isSigned = false, hasRange = false;

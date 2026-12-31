@@ -1,0 +1,170 @@
+//@ check: cases
+// IEEE 1364-2005: rules that the suites of other compilers asked for and ours had not. Every expected value follows from the clause, not from a run.
+`define C(n, g, w) $display("%s ok=%0d got=%0h want=%0h", n, (g) === (w), (g), (w));
+
+//= logic_array_of_scalars ok
+// 17.5.1, the clause's own example: the output terms are a concatenation of variables
+module t;
+  reg a1, a2;
+  reg b1, b2;
+  reg [1 : 2] mem[1 : 2];
+  initial begin
+    mem[1] = 2'b10;
+    mem[2] = 2'b11;
+    a1 = 1;
+    a2 = 0;
+    $async$and$array(mem, {a1, a2}, {b1, b2});
+    #1 `C("b", {b1, b2}, 2'b10) a2 = 1;
+    #1 `C("b", {b1, b2}, 2'b11)
+  end
+endmodule
+
+//= literal_with_nul_characters ok
+// 5.2.3: a string is the vector of its characters, a NUL one of them
+module t;
+  reg [8 * 24 - 1 : 0] s;
+  initial begin
+    $sformat(s, "%x:%0x:%s", "\000a\000b", "\000a\000b", "\000a\000b");
+    `C("s", s, "00610062:610062: a b")
+  end
+endmodule
+
+//= zero_replication_is_evaluated ok
+// 5.1.14: the operand of a replication is evaluated exactly once, also where its constant is zero
+module t;
+  integer seed, was;
+  reg [7 : 0] w;
+  initial begin
+    seed = 1;
+    was = seed;
+    w = {{0{$random(seed)}}, 8'd5};
+    `C("w", w, 8'd5) `C("ran", seed != was, 1'b1)
+  end
+endmodule
+
+//= specparam_further_down ok
+// 4.10.3: only outside a specify block a specparam is declared before it is referenced
+module t;
+  specify
+    specparam value = 2 * delay;
+    specparam delay = 21;
+  endspecify
+  initial
+    `C("value", value, 42)
+endmodule
+
+//= keywords_with_comments ok
+// 19.11, 2.3: comments and line ends stand between any two tokens
+`begin_keywords /* a */  // b
+/* c */ "1364-2001" module t;
+  reg uwire;
+  initial begin
+    uwire = 1;
+    `C("uwire", uwire, 1'b1)
+  end
+endmodule
+`end_keywords
+
+//= itor_of_a_real ok
+// 17.8, 4.8.2: the argument is an integer: a real is rounded to one
+module t;
+  real r;
+  initial begin
+    r = 10.5;
+    `C("up", $rtoi($itor(r)), 11) `C("down", $rtoi($itor(-1.4) * 10), -10)
+  end
+endmodule
+
+//= gate_instance_further_down ok
+// 4.11: until the instance is declared, its name is that of a scope around
+module t;
+  parameter g1 = 23;
+  generate
+    if (1) begin : b
+      wire o;
+      initial
+        #1 `C("g1", g1, 23) and g1(o,
+                                     1'b1,
+                                     1'b1);
+    end
+  endgenerate
+endmodule
+
+//= rej_gate_instance_as_a_value reject VA0311
+module t;
+  integer g1;
+  generate
+    if (1) begin : b
+      wire o;
+      and g1(o,
+             1'b1,
+             1'b1);
+      initial
+        $display(g1);
+    end
+  endgenerate
+endmodule
+
+//= rej_udp_instance_as_a_value reject VA0311
+primitive inv
+    (o, i);
+  output o;
+  input i;
+  table
+    0 : 1;
+    1 : 0;
+  endtable
+endprimitive
+module t;
+  integer u;
+  generate
+    if (1) begin : b
+      wire o;
+      inv u(o,
+            1'b1);
+      initial
+        $display(u);
+    end
+  endgenerate
+endmodule
+
+//= rej_array_of_one_gate_with_two_bits reject VA0813
+// 7.1.6: one bit per instance, also where there is one
+module t;
+  reg [1 : 0] in;
+  wire o;
+  buf b[0 : 0](o, in[1 : 0]);
+endmodule
+
+//= rej_hierarchical_call_in_a_constant_function reject VA0806
+// 10.4.5
+module t;
+  function integer f
+      (input integer i);
+    f = i + 1;
+  endfunction
+endmodule
+module top;
+  t t();
+  function integer g
+      (input integer i);
+    g = t.f(i);
+  endfunction
+  localparam p = g(1);
+endmodule
+
+//= rej_value_of_an_input_port reject VA0208 -Werror=lrm
+// A.2.1.2: only an `output` variable has one
+module t
+    (input [31 : 0] x = 1);
+endmodule
+
+//= rej_bare_generate_block reject VA0208 -Werror=lrm
+// A.4.2, 12.4
+module t;
+  generate
+    begin : a
+      reg b;
+    end
+  endgenerate
+endmodule

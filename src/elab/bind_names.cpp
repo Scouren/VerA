@@ -251,7 +251,7 @@ uint32_t Elaborator::bindParam(uint32_t scope, const NameUse& u, uint32_t id) {
     return errorExpr(node);
   }
   if (p.specparam && ast.mainToken(NodeId(p.node)) > ast.firstToken(NodeId(node)) &&
-      scopes[u.found].kind == ScopeKind::Module)
+      scopes[u.found].kind == ScopeKind::Module && !p.inSpecify)
     err(DiagId::DigParamRule, node)
         .arg(u.name)
         .arg("a specify parameter is declared before it is referenced (IEEE 1364-2005 4.10.3)");
@@ -287,6 +287,9 @@ bool Elaborator::readUse(uint32_t node, NameUse& u) const {
 Entity Elaborator::resolveUse(uint32_t scope, NameUse& u) {
   const std::vector<PathComp>& comps = u.comps;
   Entity ent = resolvePath(scope, comps, u.used, &u.found);
+  if (ent.kind == Entity::Primitive && u.used == 1 && ast.mainToken(NodeId(ent.id)) > comps[0].tok)
+    ent = design.lookupLexical(scopes[u.found].parent, tokSym(comps[0].tok),
+                               &u.found);  // it stands further down: not yet its name
   if (ent.kind == Entity::None) ent = undeclaredName(scope, u);
   if (ent.kind == Entity::None) return ent;
   for (size_t i = u.used; i < comps.size(); ++i)
@@ -340,6 +343,9 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
     case Entity::Scope:
       if (sysTaskArgs && !selected) return scopeExpr(ent.id);
       err(DiagId::SemaNotAValue, node).arg("scope").arg(u.name).label("a module instance or block has no value");
+      return errorExpr(node);
+    case Entity::Primitive:
+      err(DiagId::SemaNotAValue, node).arg("instance").arg(u.name).label("an instance of a primitive has no value");
       return errorExpr(node);
     case Entity::Function:
     case Entity::Task:

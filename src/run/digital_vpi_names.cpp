@@ -171,7 +171,8 @@ Obj* Sim::VpiHost::member(uint32_t sc, const std::string& name) {
       for (size_t i = 0; i < pit->second.size(); ++i)
         if (pit->second[i].name.v && pit->second[i].name.v == sym.v) return make(vpiPort, sc, i);
   auto it = s.scopes[sc].names.find(sym.v);
-  if (it == s.scopes[sc].names.end()) {  // a primitive instance, an array of them, one of its elements
+  if (it == s.scopes[sc].names.end() ||
+      it->second.kind == Entity::Primitive) {  // a primitive instance, an array of them, one of its elements
     std::vector<Obj*> prims;
     iterateScope(vpiPrimitive, sc, prims);
     for (Obj* p : prims) {

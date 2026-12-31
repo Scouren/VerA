@@ -123,7 +123,7 @@ void Sim::bindGateInstance(uint32_t scope, uint32_t body, const GateStatement& s
     g.str1 = s.str1;
     bool ok = true;
     for (size_t t = 0; t < terms.size(); ++t)
-      ok = gateTerminal(g, scope, terms[t], t < want.outputs, count, k, name, s.keyword) && ok;
+      ok = gateTerminal(g, scope, terms[t], t < want.outputs, rangeNode != 0, count, k, name, s.keyword) && ok;
     if (!ok) continue;
     if (s.delays) g.delays = static_cast<uint8_t>(delayExprs(scope, s.delays, g.delay));
     addGate(std::move(g), scope);
@@ -155,9 +155,9 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
   implicitNetsAllowed = saved;
 }
 
-// One terminal of gate `k` of `count` (an array of instances drives and reads bit by bit, 7.1.6) of
+// One terminal of gate `k` of `count` (`array`: with a range, be it of one; an array of instances drives and reads bit by bit, 7.1.6) of
 // instance `name` of a gate or of the UDP `of`. False: refused.
-bool Sim::gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, uint32_t count, uint32_t k,
+bool Sim::gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, bool array, uint32_t count, uint32_t k,
                        const std::string& name, std::string_view of) {
   const bool udp = g.kind == GateKind::Udp;
   if (output) {
@@ -184,7 +184,8 @@ bool Sim::gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, uint
     return false;
   }
   e = finish(e);
-  if (count > 1 && exprs[e].width != 1 && exprs[e].width != count) {
+  const bool unsized = count == 1 && exprs[e].op == EOp::Const && (exprs[e].flags & EF_Unsized);
+  if (array && exprs[e].width != 1 && exprs[e].width != count && !unsized) {
     if (k == 0)
       err(DiagId::DigInstanceRule, term)
           .arg(name)
@@ -193,7 +194,7 @@ bool Sim::gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, uint
     return false;
   }
   // A wider expression: its slice for an array of instances, else its least significant bit.
-  if (count == 1) wideTerminal(term, e);
+  if (!array) wideTerminal(term, e);
   if (exprs[e].width != 1) {
     Expr part;
     part.op = EOp::PartSel;
@@ -282,7 +283,7 @@ void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint
     Gate g = gate;
     bool ok = true;
     for (size_t t = 0; t < terms.size(); ++t)
-      ok = gateTerminal(g, scope, terms[t], t == 0, count, k, name, udpName) && ok;
+      ok = gateTerminal(g, scope, terms[t], t == 0, rangeNode != 0, count, k, name, udpName) && ok;
     if (ok) addGate(std::move(g), scope);
   }
   implicitNetsAllowed = saved;

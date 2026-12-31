@@ -285,6 +285,7 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
   const bool configured = scopes[scope].config != kNone32;
   if (!configured && !moduleDefs.count(modName.v)) {
     if (auto ud = udpDefs.find(modName.v); ud != udpDefs.end()) {
+      for (uint32_t b : bodies) declarePrimitive(scope, b);
       addItem(Item::UdpInstance, scope, node, ud->second);  // bound like a gate
       return;
     }
@@ -318,6 +319,7 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
     if (configured) {  // a configuration may bind it to a primitive (an array: as a whole)
       if (!bind(instName, b, cell)) return;
       if (cell.udp != kNone32) {
+        declarePrimitive(scope, b);
         addItem(Item::UdpInstance, scope, node, cell.udp, b);
         continue;
       }

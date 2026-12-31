@@ -772,7 +772,7 @@ void Splitter::analyseAll() {
   bool ordinary = false;
   for (const ModuleInfo& m : modules)
     if (!m.connectModule) ordinary = true;
-  if (!modules.empty() && !ordinary)
+  if (!modules.empty() && !ordinary && (c.options.run || c.options.emit != EmitKind::None))
     c.diags.report(DiagId::MixedRule, DiagSpan::token(mainTok(modules[0].node)))
         .arg(
             "the source has no module to elaborate: a connect module is instantiated by the connect module insertion "

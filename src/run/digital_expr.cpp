@@ -60,6 +60,7 @@ std::string Sim::notAssignable(Entity target, bool net, bool procedural) const {
     case Entity::Genvar:
     case Entity::GenvarValue: return "a genvar";
     case Entity::Scope: return "a scope";
+    case Entity::Primitive: return "an instance of a primitive";
     default: return "a task or function";
   }
   const ObjKind k = objects[target.id].kind;

@@ -40,6 +40,8 @@ struct LogicArg {
   const uint64_t *a = nullptr, *b = nullptr;
   double real = 0.0;
   std::string_view text;  // Literal: its characters, escapes already replaced
+  std::string_view
+      whole;  // ... and with the NUL characters that `text` lacks: what a conversion takes. Empty: there is none
   // %v: one strength range per bit, packed as (lo + 7) | (hi + 7) << 4 on the scale
   // -7 (supply 0) ... 0 (high impedance) ... +7 (supply 1); null: a strong drive of the value.
   const uint8_t* strength = nullptr;

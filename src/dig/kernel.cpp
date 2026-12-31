@@ -474,6 +474,7 @@ void Kernel::assignLater(const Thread& th, const Instr& in) {
   int64_t repeat = 1;
   if (kind == 3 && !evalInt(count, repeat)) repeat = 0;
   if (repeat <= 0) return scheduleNba(parts, bits, real, now);
+  statements += 64;  // (a runaway makes one of these each time, and they stay)
   const uint32_t helper = spawnThread(th.code, th.pc);
   Thread& h = threads[helper];
   h.detached = true;

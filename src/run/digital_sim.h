@@ -110,7 +110,7 @@ struct Sim : elab::ParamsetElab, Kernel {
                      size_t level, Code& code);
   void compileRoutine(uint32_t routineId);
   void wideTerminal(uint32_t node, uint32_t expr);
-  bool gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, uint32_t count, uint32_t k,
+  bool gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, bool array, uint32_t count, uint32_t k,
                     const std::string& name, std::string_view of);
   void addGate(Gate&& g, uint32_t scope);
   std::set<uint32_t> wideTerminals;  // warned about

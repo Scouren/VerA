@@ -41,6 +41,13 @@ uint32_t Elaborator::newScope(ScopeKind kind, Symbol name, uint32_t parent, uint
   return id;
 }
 
+// The name of an instance of a gate or of a UDP hides one of the scopes around it (4.11, 12.6). Used twice in a scope it is told where the
+// instance is bound.
+void Elaborator::declarePrimitive(uint32_t scope, uint32_t body) {
+  if (kind(body) != NodeKind::InstanceBody || tokKind(ast.mainToken(NodeId(body))) != TokenKind::Identifier) return;
+  scopes[scope].names.emplace(tokSym(ast.mainToken(NodeId(body))).v, Entity{Entity::Primitive, body});
+}
+
 bool Elaborator::declare(uint32_t scope, Symbol name, Entity e, uint32_t tok, const char* what) {
   auto [it, inserted] = scopes[scope].names.emplace(name.v, e);
   if (inserted) return true;

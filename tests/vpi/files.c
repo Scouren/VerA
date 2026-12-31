@@ -16,7 +16,8 @@ static PLI_INT32 places(PLI_BYTE8 *u) {
   place("files.here");
   place("files.u.y");
   m = vpi_handle_by_name((PLI_BYTE8 *)"files.u", NULL);
-  printf("%s of %s\n", vpi_get_str(vpiDefName, m), strrchr(vpi_get_str(vpiDefFile, m), '/') + 1);
+  printf("%s of ", vpi_get_str(vpiDefName, m)); /* (each call may use the last one's memory) */
+  printf("%s\n", strrchr(vpi_get_str(vpiDefFile, m), '/') + 1);
   done("files");
   return 0;
 }

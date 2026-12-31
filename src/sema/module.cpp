@@ -503,6 +503,7 @@ void HModule::takeExact(HModule& from) {
   take(processes, from.processes);
   take(functions, from.functions);
   take(aliases, from.aliases);
+  take(previous, from.previous);
   take(accessBranch, from.accessBranch);
   exprShape = std::move(from.exprShape);
   from.exprShape.clear();

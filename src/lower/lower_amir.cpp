@@ -704,7 +704,9 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
                                 : p.value.isNumeric()      ? p.value.asReal()
                                                            : 0.0);
   }
-  if (lowerBody(h, ast, pool, strings, diags, out)) expandDdx(out);
+  const bool differentiates = lowerBody(h, ast, pool, strings, diags, out);
+  if (!h.previous.empty()) lowerPrevious(out, h.previous);
+  if (differentiates) expandDdx(out);
   if (paramSetup) lowerParamSetup(h, ast, pool, strings, diags, out);
 }
 

@@ -865,6 +865,7 @@ HExprId Analyzer::builtinCall(NodeId n, Builtin b, Ctx& c) {
   if (ok && !argumentsOk(call, c)) return errorExpr(n);
   if (!builtinAllowed(call, c) || !ok) return errorExpr(n);
   if (b == Builtin::Transition) applyDefaultTransition(call.ids, ast_.mainToken(n), n);
+  if (b == Builtin::Prev) m_.previous.push_back(c_.strings.intern("$prev" + std::to_string(m_.previous.size())));
   if (c.mode == Ctx::Analog && c.function == kNone32 && c.initialTok == 0 && !c.never && ownDiscipline().valid()) {
     if (b == Builtin::Idt && args.size() == 1) return idtUnknown(HExprId(call.ids[0]), n);
     if (isFilter(b) && poleAtDc(call)) return filterUnknown(call);

@@ -242,6 +242,7 @@ struct HModule {
   std::vector<HProcess> processes;
   std::vector<HFunction> functions;
   std::vector<HAlias> aliases;
+  std::vector<Symbol> previous;  // names for the variables of $prev, one a call
   // Potential and Flow expressions written on a named branch (`I(br)`): expression id ->
   // index into branches. An access on nets (`I(a, b)`) is the unnamed branch of the pair.
   std::vector<std::pair<uint32_t, uint32_t>> accessBranch;

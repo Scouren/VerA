@@ -215,6 +215,8 @@ std::expected<void, std::string> verifyAmir(const AmirModule& m);
 // `callop ddx` as the derivative's own instructions, where autodiff has a rule for every
 // operation in between (autodiff.cpp); part of lowering.
 void expandDdx(AmirModule& m);
+// `calln $prev` as variables that keep a value (previous.cpp), named by `names`, a name per call; part of lowering.
+void lowerPrevious(AmirModule& m, std::span<const Symbol> names);
 // Nets for what OSDI cannot express otherwise (osdi_nets.cpp): a noise call that reaches more than one
 // branch, idt, the Laplace filters; with a `padeOrder`, absdelay as a filter of that order. Before the
 // passes; the number of nets added.

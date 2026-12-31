@@ -4,8 +4,8 @@
     tools/core_compare.py MODEL.va OURS.so THEIRS.so [--cards 200] [--points 20] [--seed 1] [--tolerance 1e-12]
 
 Both get the same parameters, temperature, multiplier and point. Compared: whether `set` or
-`finish` refuses a card, what it collapses, the current and charge of every row, every partial, the currents carried to another point, and the noise,
-along a line of accepted points. Unknowns are matched by their order, so the
+`finish` refuses a card, what it collapses, the current and charge of every row, every partial, the currents carried to another point, the noise,
+the limited point and the start of a cold one, along a line of accepted points. Unknowns are matched by their order, so the
 two must have the same. Rows and columns that a card merges are added up first. Prints the largest difference of each
 kind, relative to the larger of the two values (not of those 15 decades below the largest of the point); the exit status is 1 when one is over the tolerance."""
 import argparse
@@ -88,6 +88,14 @@ class Library:
     def start(self):
         self.state = [self.at.state_defaults[k] for k in range(self.at.states)]
 
+    def limited(self, x, before, m):
+        """The nets of the point `limit` makes of x, and those where a cold start begins."""
+        nets = self.nets
+        point = self.run("limit", x + before + [m][:self.at.fields], self.at.unknowns)[0] if self.at.limits else x
+        start = self.run("seed", [m][:self.at.fields], self.at.unknowns)[0] if self.at.seeds else []
+        return {**{("L", u, 0): v for u, v in enumerate(point[:nets])},
+                **{("S", u, 0): v for u, v in enumerate(start[:nets]) if self.at.seeds >> u & 1 and v}}
+
     def accept(self, x, m):
         self.state, _ = self.run("accept", x + [m][:self.at.fields] + self.state, self.at.states)
 
@@ -139,7 +147,7 @@ class Library:
         """`device` and `noise` without the flows whose own equation gives them, `a I + f(V) + ddt q(V) = 0`: one device has an
         unknown for a branch's flow where the other adds the branch's current to its nodes. The point is one where they hold."""
         x = list(x)
-        flows = [u for u in range(self.at.unknowns) if self.at.flows >> u & 1 and roots[u] == u]
+        flows = [u for u in range(self.nets, self.at.unknowns) if roots[u] == u]
         for _ in range(3 if flows else 1):
             parts = self.device(x, m, roots, iterate)
             gone, rows = [], {}
@@ -185,6 +193,22 @@ class Library:
         return {k: v for k, v in total.items() if v}
 
 
+def joined(first, second):
+    """The groups of nets that two devices make together, each by its lowest net; None: at ground."""
+    up = list(range(len(first) + 1))  # the last: ground
+
+    def root(k):
+        while up[k] != k:
+            k = up[k]
+        return k
+
+    for groups in (first, second):
+        for k, r in enumerate(groups):
+            a, b = root(k), root(len(first) if r is None else r)
+            up[a if b == len(first) or b < a and a != len(first) else b] = b if b == len(first) or b < a and a != len(first) else a
+    return [None if root(k) == len(first) else root(k) for k in range(len(first))]
+
+
 def parameters(path):
     text = re.sub(r"//[^\n]*|/\*.*?\*/", "", open(path, encoding="utf-8", errors="replace").read(), flags=re.S)
     out = []
@@ -219,16 +243,17 @@ def main():
     pair = [Library(path, model) for path in a.libraries]
     rng, names = random.Random(a.seed), parameters(a.parameters or a.source)
     nets = [lib.at.unknowns - lib.at.flows.bit_count() for lib in pair]
-    n = nets[0]
+    n = min(nets)  # (an unknown of an operator counts as a net's in one, as a flow in the other)
     wrong = 0
+    for lib in pair:
+        lib.nets = n
     for what in ("unknowns", "terminals", "flows", "constant", "states"):
         ours, theirs = (getattr(lib.at, what) for lib in pair)
         if ours != theirs:
             print(f"{model}: {what}: {ours} and {theirs}")
-    if nets[0] != nets[1] or pair[0].at.terminals != pair[1].at.terminals:
-        print(f"{model}: {nets[0]} and {nets[1]} nets")
+    if pair[0].at.terminals != pair[1].at.terminals:
         return 1
-    worst, refused, merged = {}, 0, 0
+    worst, refused, merged, others = {}, 0, 0, 0
     for card in range(a.cards):
         settings = []
         for name, kind, default in names:
@@ -249,7 +274,11 @@ def main():
             answers.append((any(said) or status != 0, lib.collapse() if status == 0 else None))
         # (which net stands for a group is a matter of taste: the groups are the same)
         groups = [None if roots is None else [None if r is None else roots.index(r) for r in roots[:n]] for _, roots in answers]
-        if answers[0][0] != answers[1][0] or groups[0] != groups[1]:
+        apart = None not in groups and groups[0] != groups[1]  # one merges what the other keeps: at points that suit both
+        if apart:
+            others += 1
+            groups = [joined(*groups)] * 2
+        if answers[0][0] != answers[1][0]:
             print(f"{model}: card {card} {settings}: {answers[0]} and {answers[1]}")
             wrong += 1
             continue
@@ -266,11 +295,18 @@ def main():
             iterate = [v + rng.uniform(-0.1, 0.1) for v in x]
             sides = []
             for lib, (_, roots) in zip(pair, answers):
+                if apart:
+                    roots = groups[0] + roots[n:]
                 rest = [0.0] * (lib.at.unknowns - n)
                 parts, at = lib.reduced(x + rest, m, roots, iterate + rest)
                 # rows and columns by their group, so that both have the same names
                 name = lambda u: groups[0][u] if u is not None and 0 <= u < n else u
-                sides.append({(k[0], name(k[1]), name(k[2]) if k[0] in "GC" else k[2]) if k[0] != "N" else k: v for k, v in parts.items()})
+                before = [0.0 if r is None else -2 * a.volts + 4 * a.volts * random.Random(f"{card} {point} {r}").random() for r in groups[0]]
+                if apart:  # (what is left of the flows through the merged ones is the one's own)
+                    parts = {k: v for k, v in parts.items() if k[0] == "N" or k[1] < n and (k[0] not in "GC" or k[2] < n)}
+                far = [3 * v for v in x]
+                parts.update(lib.limited(far + rest, before + rest, m))
+                sides.append({(k[0], name(k[1]), name(k[2]) if k[0] in "GC" else k[2]) if k[0] not in "NLS" else k: v for k, v in parts.items()})
                 lib.accept(at, m)
             largest = {}
             for side in sides:
@@ -285,7 +321,7 @@ def main():
                     worst[key[0]] = d, card, point, key, ours, theirs
                 if a.verbose and d > a.tolerance:
                     print(f"  card {card} point {point} {key}: {ours!r} {theirs!r}")
-    print(f"{model}: {a.cards} cards ({refused} refused by both, {merged} with merged unknowns), {a.points} points each: " +
+    print(f"{model}: {a.cards} cards ({refused} refused by both, {merged} with merged unknowns, {others} merged otherwise by the other), {a.points} points each: " +
           ", ".join(f"{kind} {w[0]:.1e}" for kind, w in sorted(worst.items())))
     for kind, w in sorted(worst.items()):
         if w[0] > a.tolerance:

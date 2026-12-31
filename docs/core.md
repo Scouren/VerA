@@ -21,13 +21,16 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 | `linearize`, `linearize_static` | currents, partials, charges and theirs, times `mfactor`; at an `iterate` the currents carried there. `_static`: the first two |
 | `accept` | the state after a point. Nothing else changes it |
 | `noise` | per generator its density at 1 Hz, then its exponent |
-| `seed`, `limit` | nothing yet: a model with `$limit` is refused |
+| `limit` | from an iterate and the point before, the point that the calls of `$limit` allow |
+| `seed` | where a cold start begins, for the unknowns of `seeds` |
 
 The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, 8 `$finish` or `$stop`.
 
 * **Unknowns**: the ports, the internal nets, one per branch flow that is an unknown, one per `ddt` that is no charge of a node. The flow of a branch that the card alone
   switches between a short and a current is none (`directBranches`, as in OSDI libraries).
 * **A row has a current** only if something but a charge adds to it. **Charge sites** are the rows' charges; one whose charge is another's with the sign turned shares its site.
+* **`c * ddt(v)` with a `c` that depends on the bias** has no charge that is a function of the potentials. The charge is kept in the state: `q = q_before + c (v - v_before)`, as SPICE integrates
+  such a capacitance (`core_charges.cpp`). Where the derivative enters anything but contributions, it stays an unknown.
 * **State** is what a variable keeps from one point to the next and somebody reads there, not each variable that is assigned.
 * **Set by name**, letters of any case: `set` parameters and their aliases; `set_simparam` what `$simparam` reads, also in a parameter's default, and `$temperature` in kelvin. Status 1 there: the
   model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
@@ -36,16 +39,27 @@ The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an
 * **Refused by name** (`VA0908`): what needs the run-time library, and `$abstime`, `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters. An
   unknown `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0.
 
+## Limits
+
+The clamps are ngspice's: `pnjlim`, `fetlim`, `limvds`, `steplim`. A call has the algorithm's arguments, then a sign (the clamp runs in its frame, as SPICE's `type`), then the value a cold start
+begins at. The arguments are those the model computes at the point before. In the order of the source each call moves the second node of its branch with all that the calls before have tied to
+it, or the first one's side where a port hangs on the second. Ports stay, but for the bulk of a MOS transistor. `fetlimds` on both gate legs, `limvds` on the channel and `pnjlimds` on both bulk
+legs are one ladder, as in SPICE's loads: the leg that conducted is limited, then the channel, then the leg of the bulk that conducts now. A call that no point can meet beside the ones before it
+limits nothing, and is named (`VA0909`); solutions are the same. `linearize` takes `$limit` for its first argument: it is given the limited point.
+
+A cold start: the branches with a value to begin at, and the junctions at their critical voltage, from ground or the lowest port at 0 V.
+
 ## How it is made
 
 `src/backend/core.cpp`. The kernels are those a GPU's thread has (`emitGpuLaneKernels`: no run-time library), made by LLVM's builder and printed. The entries are written by hand as IR over
-tables (`core_entries.h`), once for every model. `portable` takes out of the print what names a machine or what LLVM 22 does not read (`f0x...`, `+inf`). The whole is
+tables (`core_entries.h`, `core_limit_entries.h`), once for every model; which nodes a limit moves is decided in `core_limit.cpp`. `portable` takes out of the print what names a machine or what LLVM 22 does not read (`f0x...`, `+inf`). The whole is
 parsed again, verified, and searched for calls without a body.
 
 ## Held to
 
 * `vamsc-test --exe-vs-run`: every testbench of `tests/` whose module this output takes, driven through it (`./model --device=core:...`), has the numbers of `--run`.
+* `unittests/test_core.cpp`: limits beside SPICE's rules written out, charges along accepted points, a batch in parts.
 * `tools/core_compare.py MODEL.va OURS.so THEIRS.so`: a device beside another compiler's on random cards, points and iterates, along accepted points. Against VerA 0.23.0, 200 cards of 20 points:
-  `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits; noise differs by 2e-16. On 30 milder cards of 8 points: the currents of
-  BSIM-CMG, BSIM-IMG, BSIMSOI DD and FD, HICUM/L2, MEXTRAM, PSP 103 and 104 (also with self-heating), JUNCAP, MOSVAR, ASM-ESD, R2 and R3 agree to 2e-13, L-UTSOI's to 4e-10. Small
-  partials differ more (cancellation; not looked into one by one).
+  `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits. On 40 cards near the defaults of 8 points, the 50 of the simulator's models that
+  come out and take their default card: currents within 2e-13 (most of them 1e-15), L-UTSOI's within 4e-10, charges and partials the same but for the rounding of what cancels; limited points and
+  cold starts the same bits, but for `vdmos`, whose third limit no point meets.

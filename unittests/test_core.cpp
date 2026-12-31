@@ -1,0 +1,286 @@
+// Devices of --emit=core (src/backend/core*.cpp), compiled here by vamsc's own LLVM and called as a simulator does: the limited
+// point and the cold start beside SPICE's rules written out as in its loads, charges kept from point to point, a batch in parts.
+// That the numbers are those of --run: vamsc-test --exe-vs-run, route core.
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <bit>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "../runtime/vams_core.h"
+#include "helpers.h"
+#include "kernel_models.h"
+#include "vams/backend/codegen.h"
+
+using namespace vams;
+namespace fs = std::filesystem;
+
+namespace {
+
+// A device with its card, one element at a time.
+struct Core {
+  void* library = nullptr;
+  std::string name, messages;
+  const vams_core_layout* at = nullptr;
+  std::vector<double> card, state;
+
+  template <class T>
+  T* entry(const char* what) const {
+    return reinterpret_cast<T*>(dlsym(library, ("vera_v14_" + name + "__" + what).c_str()));
+  }
+  Core(const std::string& module, const std::string& text) : name(module) {
+    const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-core-" + module + "-" + std::to_string(getpid()));
+    fs::create_directories(dir);
+    const std::string source = (dir / "m.va").string(), ir = (dir / "m.ll").string(), object = (dir / "m.o").string(),
+                      shared = (dir / "m.so").string();
+    std::ofstream(source) << kPrelude << text;
+    std::string out, error;
+    const auto options =
+        parseArgs(std::vector<std::string>{"--color=never", "--emit=core", "-o", ir, source});
+    if (runCompiler(*options, out, messages) != 0) {
+      ut::fail(__FILE__, __LINE__, messages);
+      return;
+    }
+    std::ifstream file(ir);
+    const std::string made =
+        coreObject({std::istreambuf_iterator<char>(file), {}}, *resolveTarget(CodegenOptions{}), 2, error);
+    if (!error.empty()) {
+      ut::fail(__FILE__, __LINE__, error);
+      return;
+    }
+    std::ofstream(object, std::ios::binary) << made;
+    CHECK_EQ(std::system(("cc -shared -Wl,--no-undefined -o '" + shared + "' '" + object + "' -lm").c_str()), 0);
+    library = dlopen(shared.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (library) at = entry<const vams_core_layout>("layout");
+    fs::remove_all(dir);
+    if (!at) {
+      ut::fail(__FILE__, __LINE__, "no layout");
+      return;
+    }
+    card.resize(at->word_count);
+    state.assign(at->state_defaults, at->state_defaults + at->state_count);
+    entry<vams_core_initialize>("initialize")(card.data());
+  }
+  void set(const std::string& parameter, double v) {
+    CHECK_EQ(int(entry<vams_core_set>("set")(card.data(), parameter.data(), parameter.size(), v)), 0);
+  }
+  void finish() { CHECK_EQ(int(entry<vams_core_finish>("finish")(card.data())), 0); }
+
+  // `inputs` of n elements, a column each, elements [first, end) of them.
+  std::vector<std::vector<double>> run(const char* what, const std::vector<std::vector<double>>& inputs, size_t outputs,
+                                       size_t first, size_t end, uint32_t* flags = nullptr) const {
+    std::vector<std::vector<double>> to(outputs, std::vector<double>(end, -7.0));
+    std::vector<const double*> in;
+    std::vector<double*> out;
+    for (const auto& c : inputs) in.push_back(c.data());
+    for (auto& c : to) out.push_back(c.data());
+    const vams_core_chunk chunk{in.data(), out.data(), card.data(), first, end, 1, nullptr, nullptr, nullptr};
+    const uint32_t said = entry<vams_core_evaluate>(what)(&chunk);
+    if (flags) *flags = said;
+    return to;
+  }
+  std::vector<double> one(const char* what, const std::vector<double>& inputs, size_t outputs,
+                          uint32_t* flags = nullptr) const {
+    std::vector<std::vector<double>> columns;
+    for (double v : inputs) columns.push_back({v});
+    std::vector<double> to;
+    for (const auto& c : run(what, columns, outputs, 0, 1, flags)) to.push_back(c[0]);
+    return to;
+  }
+  std::vector<double> limit(std::vector<double> now, const std::vector<double>& before,
+                            uint32_t* flags = nullptr) const {
+    now.insert(now.end(), before.begin(), before.end());
+    now.push_back(1.0);
+    return one("limit", now, at->unknown_count, flags);
+  }
+  // The charge of a site, or its partial.
+  double charge(const std::vector<double>& outputs, uint8_t plane, uint8_t site, uint8_t column = 0) const {
+    for (uint32_t k = 0; k < at->linearize_count; ++k)
+      if (at->outputs[k].plane == plane && at->outputs[k].row == site && at->outputs[k].column == column)
+        return outputs[k];
+    return NAN;
+  }
+};
+
+// ngspice's devsup.c, as its text has them.
+double pnjlim(double vnew, double vold, double vt, double vcrit) {
+  if (vnew > vcrit && std::fabs(vnew - vold) > vt + vt) {
+    if (vold <= 0) return vt * std::log(vnew / vt);
+    const double arg = (vnew - vold) / vt;
+    return arg > 0 ? vold + vt * (2 + std::log(arg - 2)) : vold - vt * (2 + std::log(2 - arg));
+  }
+  if (vnew < 0) return std::max(vnew, vold > 0 ? -vold - 1 : 2 * vold - 1);
+  return vnew;
+}
+double fetlim(double vnew, double vold, double vto) {
+  const double high = std::fabs(2 * (vold - vto)) + 2, low = high / 2 + 2, vtox = vto + 3.5, delv = vnew - vold;
+  if (vold >= vto) {
+    if (vold >= vtox) {
+      if (delv <= 0) return vnew >= vtox ? (-delv > low ? vold - low : vnew) : std::max(vnew, vto + 2);
+      return delv >= high ? vold + high : vnew;
+    }
+    return delv <= 0 ? std::max(vnew, vto - .5) : std::min(vnew, vto + 4);
+  }
+  if (delv <= 0) return -delv > high ? vold - high : vnew;
+  if (vnew <= vto + .5) return delv > low ? vold + low : vnew;
+  return vto + .5;
+}
+double limvds(double vnew, double vold) {
+  if (vold >= 3.5) return vnew > vold ? std::min(vnew, 3 * vold + 2) : vnew < 3.5 ? std::max(vnew, 2.0) : vnew;
+  return vnew > vold ? std::min(vnew, 4.0) : std::max(vnew, -.5);
+}
+bool near(double a, double b) {
+  return std::fabs(a - b) <= 1e-12 * std::max({1.0, std::fabs(a), std::fabs(b)});
+}
+
+}  // namespace
+
+TEST(a_core_device_limits_a_junction_at_its_own_node) {
+  Core d("junction", R"(module junction(a, c); inout a, c; electrical a, c, i; branch (a, i) r;
+    parameter real rs = 10.0; parameter real crit = 0.7;
+    real v;
+    analog begin
+      v = $limit(V(i, c), "pnjlim", 0.026, crit);
+      I(i, c) <+ 1e-14 * (exp(min(v / 0.026, 80.0)) - 1.0);
+      if (rs > 0.0) I(r) <+ V(r) / rs; else V(r) <+ 0.0;
+    end endmodule)");
+  if (!d.at) return;
+  d.finish();
+  CHECK_EQ(int(d.at->limits), 1);
+  CHECK_EQ(d.at->seeds, uint64_t(4));
+  CHECK_EQ(d.one("seed", {1.0}, 3)[2], 0.7);
+  std::mt19937_64 rng(1);
+  std::uniform_real_distribution<double> v(-3.0, 3.0);
+  for (int k = 0; k < 500; ++k) {
+    const std::vector<double> now{v(rng), v(rng), v(rng)}, before{v(rng), v(rng), v(rng)};
+    uint32_t flags = 0;
+    const std::vector<double> to = d.limit(now, before, &flags);
+    CHECK(to[0] == now[0] && to[1] == now[1]);  // the ports stay
+    const double want = pnjlim(now[2] - now[1], before[2] - before[1], 0.026, 0.7);
+    CHECK(near(to[2] - to[1], want));
+    CHECK_EQ(flags, to[2] == now[2] ? 0u : VAMS_CORE_LIMITED);
+  }
+}
+
+TEST(a_core_device_limits_a_mos_transistor_as_spice_loads_it) {
+  for (const double type : {1.0, -1.0}) {
+    Core d(
+        "mos",
+        R"(module mos(d, g, s, b); inout d, g, s, b; electrical d, g, s, b, di, si; branch (d, di) rd; branch (s, si) rs;
+      parameter integer kind = 1; parameter real vto = 0.6;
+      real vgs, vgd, vds, vbs, vbd, von;
+      analog begin
+        von = kind * vto;
+        vgs = kind * $limit(V(g, si), "fetlimds", von, kind, von);
+        vgd = kind * $limit(V(g, di), "fetlimds", von, kind);
+        vds = kind * $limit(V(di, si), "limvds", kind, 0.1);
+        vbs = kind * $limit(V(b, si), "pnjlimds", 0.026, 0.8, kind, -1.0);
+        vbd = kind * $limit(V(b, di), "pnjlimds", 0.026, 0.8, kind);
+        I(di, si) <+ kind * 1e-4 * (vgs * vgs - vgd * vgd);
+        I(b, si) <+ kind * 1e-14 * exp(min(vbs, 1.0) / 0.026);
+        I(b, di) <+ kind * 1e-14 * exp(min(vbd, 1.0) / 0.026);
+        I(rd) <+ V(rd) * 1e-2; I(rs) <+ V(rs) * 1e-2;
+      end endmodule)");
+    if (!d.at) return;
+    d.set("KIND", type);
+    d.finish();
+    const double von = type * 0.6;
+    const std::vector<double> s = d.one("seed", {1.0}, 6);  // d g s b di si
+    CHECK_EQ(d.at->seeds, uint64_t(0b111010));
+    CHECK(near(type * (s[1] - s[5]), von) && near(type * (s[4] - s[5]), 0.1) && near(type * (s[3] - s[5]), -1.0));
+    std::mt19937_64 rng(2);
+    std::uniform_real_distribution<double> v(-6.0, 6.0);
+    for (int k = 0; k < 2000; ++k) {
+      std::vector<double> now(6), before(6);
+      for (double& x : now) x = v(rng);
+      for (double& x : before) x = v(rng);
+      const std::vector<double> to = d.limit(now, before);
+      // mos1load.c
+      auto across = [&](const std::vector<double>& x, int a, int c) {
+        return type * (x[a] - x[c]);
+      };
+      double vgs = across(now, 1, 5), vds = across(now, 4, 5), vbs = across(now, 3, 5), vgd = vgs - vds,
+             vbd = vbs - vds;
+      const double vgso = across(before, 1, 5), vdso = across(before, 4, 5), vbso = across(before, 3, 5);
+      if (vdso >= 0) {
+        vgs = fetlim(vgs, vgso, von), vds = limvds(vgs - vgd, vdso), vgd = vgs - vds;
+      } else {
+        vgd = fetlim(vgd, vgso - vdso, von), vds = -limvds(-(vgs - vgd), -vdso), vgs = vgd + vds;
+      }
+      vbs = vds >= 0 ? pnjlim(vbs, vbso, 0.026, 0.8) : pnjlim(vbd, vbso - vdso, 0.026, 0.8) + vds;
+      CHECK(near(across(to, 1, 5), vgs) && near(across(to, 4, 5), vds) && near(across(to, 3, 5), vbs));
+      CHECK(to[0] == now[0] && to[1] == now[1] && to[2] == now[2]);
+    }
+  }
+}
+
+TEST(a_core_device_names_the_limit_that_no_point_meets) {
+  Core d("three", R"(module three(d, g, s); inout d, g, s; electrical d, g, s, di, si;
+    real vgs, vgd, vds;
+    analog begin
+      vgs = $limit(V(g, si), "fetlim", 0.5);
+      vgd = $limit(V(g, di), "fetlim", 0.5);
+      vds = $limit(V(di, si), "limvds");
+      I(di, si) <+ 1e-3 * vds * (vgs + vgd);
+      I(d, di) <+ V(d, di); I(s, si) <+ V(s, si);
+    end endmodule)");
+  if (!d.at) return;
+  CHECK(d.messages.find("warning[VA0909]") != std::string::npos);
+  CHECK(d.messages.find("m.va:") != std::string::npos);  // the third
+  d.finish();
+  const std::vector<double> now{0, 9, 0, -8, 1}, before{0, 1, 0, 0.3, 0.2}, to = d.limit(now, before);
+  CHECK(near(to[1] - to[4], fetlim(8, 0.8, 0.5)) && near(to[1] - to[3], fetlim(17, 0.7, 0.5)));
+}
+
+// I <+ c(v) ddt(v): no unknown for the derivative; the charge grows by c(v) dv from one accepted point to the next, and only there.
+TEST(a_core_device_keeps_the_charge_of_a_capacitance_that_depends_on_the_bias) {
+  Core d("meyer", R"(module meyer(a, c); inout a, c; electrical a, c;
+    analog I(a, c) <+ 2.0 * (1.0 + V(a, c) * V(a, c)) * ddt(V(a, c)) + 1e-3 * V(a, c); endmodule)");
+  if (!d.at) return;
+  d.finish();
+  CHECK_EQ(int(d.at->unknown_count), 2);
+  CHECK_EQ(int(d.at->site_count), 1);
+  CHECK_EQ(d.at->state_count, 2u);
+  double was = 0.0, q = 0.0;
+  for (const double v : {0.5, 1.5, 1.0, -2.0}) {
+    std::vector<double> in{v, 0.0, 1.0};
+    in.insert(in.end(), d.state.begin(), d.state.end());
+    const double c = 2.0 * (1.0 + v * v), now = q + c * (v - was);
+    for (int again = 0; again < 2; ++again) {  // an evaluation leaves nothing behind
+      const std::vector<double> out = d.one("linearize", in, d.at->linearize_count);
+      CHECK(near(d.charge(out, VAMS_CORE_Q, 0), now));
+      CHECK(near(d.charge(out, VAMS_CORE_C, 0, 0), c + 4.0 * v * (v - was)));
+    }
+    d.state = d.one("accept", in, d.at->state_count);
+    q = now, was = v;
+  }
+}
+
+TEST(a_core_device_gives_an_element_the_same_bits_wherever_a_batch_is_cut) {
+  Core d("cut", R"(module cut(a, c); inout a, c; electrical a, c; parameter real g = 1e-3; aliasparam cond = g;
+    analog begin I(a, c) <+ g * tanh(V(a, c)) + white_noise(g * exp(V(a, c)), "n"); I(a, c) <+ ddt(1e-12 * V(a, c) * V(a, c)); end
+    endmodule)");
+  if (!d.at) return;
+  d.set("cond", 2e-3);
+  d.finish();
+  constexpr size_t n = 37;
+  std::vector<std::vector<double>> in(3, std::vector<double>(n));
+  for (size_t i = 0; i < n; ++i)
+    in[0][i] = 0.1 * double(i) - 1.7, in[1][i] = 0.01 * double(i), in[2][i] = 1.0 + double(i % 3);
+  for (const char* what : {"linearize", "noise"}) {
+    const size_t outputs = what[0] == 'l' ? d.at->linearize_count : 2;
+    const auto whole = d.run(what, in, outputs, 0, n);
+    for (size_t first = 0; first < n; first += 5) {
+      const auto part = d.run(what, in, outputs, first, std::min(n, first + 5));
+      for (size_t k = 0; k < outputs; ++k)
+        for (size_t i = first; i < std::min(n, first + 5); ++i)
+          CHECK_EQ(std::bit_cast<uint64_t>(part[k][i]), std::bit_cast<uint64_t>(whole[k][i]));
+    }
+  }
+}

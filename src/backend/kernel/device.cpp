@@ -176,6 +176,17 @@ void KernelEmitter::deviceTask(SysTask t, const std::vector<uint32_t>& cells) {
 // vams_dev_limit with the built-in limiting functions (runtime/vams_limit.c), without branches.
 LLVMValueRef KernelEmitter::deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args,
                                         uint32_t n) {
+  if (x.core) {  // the entries `limit` and `seed` read there: 1, then the first four arguments
+    LLVMValueRef next = loadField(env, offsetof(vams_lane_env, lim_next), x.ptr);
+    LLVMBasicBlockRef write = block("limit_args"), on = block("limit");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMConstNull(x.ptr), ""), on, write);
+    LLVMPositionBuilderAtEnd(b, write);
+    storeAt(one, next, 5 * site);
+    for (uint32_t k = 0; k < std::min(n, 4u); ++k) storeAt(loadAt(args, k), next, 5 * site + 1 + k);
+    LLVMBuildBr(b, on);
+    LLVMPositionBuilderAtEnd(b, on);
+    return access;
+  }
   static constexpr uint32_t kNeeds[VAMS_LIM_KINDS] = {2, 1, 0, 1};
   LLVMValueRef v = access;
   if (kind < VAMS_LIM_KINDS && n >= kNeeds[kind]) {

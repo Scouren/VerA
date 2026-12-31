@@ -190,10 +190,11 @@ void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenO
       refuse(g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}, "it uses " + g.what);
     return;
   }
-  if (auto text = compileCore(models[0], c.strings, codegen, c.target, name))
-    c.output += *text;
-  else
-    refuse({}, text.error());
+  const auto text = compileCore(models[0], c.strings, codegen, c.target, name);
+  if (!text) return refuse({}, text.error());
+  c.output += text->ir;
+  for (const GpuGap& g : text->unlimited)
+    c.diags.report(DiagId::CoreUnlimited, g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}).arg(g.what);
 }
 
 // ---- the tasks --------------------------------------------------------------------------------

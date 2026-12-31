@@ -615,12 +615,11 @@ static void currentsAndTwins(const AmirModule& m, const CfgDeps& D, GpuLaneKerne
 
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
                                                               const StringInterner& strings, const std::string& name) {
-  const bool core = x.terminals != kNone32;  // --emit=core
   CfgDeps deps(m, true);
-  if (core) deps.direct = directBranches(m, deps, x.terminals);
+  if (x.core) deps.direct = directBranches(m, deps, x.terminals);
   GpuLaneKernels out;
   out.table = cfgNodeTable(m, deps, strings);
-  if (core) {
+  if (x.core) {
     CardOnly cardOnly(m);
     EntryTimes times(
         m, deps, looseValues(m, blocksOf(m.body), ir::Dominators(m.body, false)),
@@ -643,7 +642,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     if (!lane.error.empty()) return std::unexpected(lane.error);
     (resist ? out.resist : out.nodes) = lane.fn;
   }
-  if (core) currentsAndTwins(m, deps, out);
+  if (x.core) currentsAndTwins(m, deps, out);
   return out;
 }
 

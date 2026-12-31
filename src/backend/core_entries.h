@@ -19,8 +19,19 @@ inline constexpr std::string_view kCoreIntrinsics[][2] = {
     {"llvm.memset.p0.i64", "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n"},
     {"llvm.trunc.f64", "declare double @llvm.trunc.f64(double)\n"},
     {"llvm.fabs.f64", "declare double @llvm.fabs.f64(double)\n"},
+    {"llvm.cttz.i64", "declare i64 @llvm.cttz.i64(i64, i1)\n"},
     {"llvm.copysign.f64", "declare double @llvm.copysign.f64(double, double)\n"},
 };
+
+// Of a device without $limit.
+inline constexpr std::string_view kCoreNoLimits = R"(
+define i32 @${symbol}seed(ptr %chunk) {
+  ret i32 0
+}
+define i32 @${symbol}limit(ptr %chunk) {
+  ret i32 0
+}
+)";
 
 inline constexpr std::string_view kCoreEntries = R"(
 
@@ -212,7 +223,7 @@ setup:
   ${setup}
   ; a model that stops at its first evaluation refuses its card, whatever the bias
   call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
-  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, double 1.0, ptr %card, ptr %out, ptr %next, ptr null, ptr null, i32 ${analysisDc}, i1 false)
+  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, double 1.0, ptr %card, ptr %out, ptr %next, ptr null, ptr null, ptr null, i32 ${analysisDc}, i1 false)
   %stops = and i32 %status, ${refusing}
   %good.card = icmp eq i32 %stops, 0
   %answer = select i1 %good.card, i8 0, i8 4
@@ -309,7 +320,7 @@ evaluate:
 none:
   ret i64 0
 run:
-  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, double 1.0, ptr %card, ptr %out, ptr %next, ptr null, ptr %modes, i32 ${analysisDc}, i1 false)
+  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, double 1.0, ptr %card, ptr %out, ptr %next, ptr null, ptr %modes, ptr null, i32 ${analysisDc}, i1 false)
   br label %short
 short:
   %s = phi i32 [ 0, %run ], [ %s.next, %joined ]
@@ -461,7 +472,7 @@ done:
 
 ; ---- evaluations -------------------------------------------------------------------------------
 ; One device at `x`, a value per node: RES, CHG, JR and JQ side by side in `out`. `static`: RES and JR alone.
-define internal i32 @core.evaluate(ptr %x, ptr %state, double %m, ptr %card, ptr %out, ptr %next, ptr %noise, ptr %modes, i32 %analysis, i1 %static) alwaysinline {
+define internal i32 @core.evaluate(ptr %x, ptr %state, double %m, ptr %card, ptr %out, ptr %next, ptr %noise, ptr %modes, ptr %limits, i32 %analysis, i1 %static) alwaysinline {
 entry:
   %env = alloca [${envSize} x i8], align 8
   %m.own = alloca double, align 8
@@ -481,6 +492,8 @@ entry:
   store ptr %noise, ptr %noise.at
   %modes.at = getelementptr i8, ptr %env, i64 ${envModes}
   store ptr %modes, ptr %modes.at
+  %limits.at = getelementptr i8, ptr %env, i64 ${envLimits}
+  store ptr %limits, ptr %limits.at
   %T.at = getelementptr double, ptr %card, i32 ${temperature}
   %T = load double, ptr %T.at
   %cache = getelementptr double, ptr %card, i32 ${cache}
@@ -497,7 +510,7 @@ all:
 }
 
 ; The point, the multiplier and the state of element `e` from the columns.
-define internal double @core.gather(ptr %columns, i64 %e, ptr %x, ptr %state) alwaysinline {
+define internal double @core.gather(ptr %columns, i64 %e, ptr %x, ptr %state, i32 %states) alwaysinline {
 entry:
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
   br label %point
@@ -525,7 +538,7 @@ field:
   br label %cell
 cell:
   %s = phi i32 [ 0, %field ], [ %s.next, %cell.one ]
-  %s.more = icmp ult i32 %s, ${state}
+  %s.more = icmp ult i32 %s, %states
   br i1 %s.more, label %cell.one, label %done
 cell.one:
   %s.column.at = getelementptr ptr, ptr %state.columns, i32 %s
@@ -584,8 +597,8 @@ element:
   %more = icmp ult i64 %e, %end
   br i1 %more, label %evaluate, label %done
 evaluate:
-  %m.given = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, double %m.given, ptr %card, ptr %out, ptr %next, ptr null, ptr null, i32 ${analysisDc}, i1 %static)
+  %m.given = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state})
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, double %m.given, ptr %card, ptr %out, ptr %next, ptr null, ptr null, ptr null, i32 ${analysisDc}, i1 %static)
   %ended = call i32 @core.flags(i32 %status)
   %flags.ended = or i32 %flags, %ended
   ; no solve may take what a failed evaluation left
@@ -694,12 +707,6 @@ define i32 @${symbol}linearize_static(ptr %chunk) {
   %flags = call i32 @core.linearize(ptr %chunk, i32 ${static}, i1 true)
   ret i32 %flags
 }
-define i32 @${symbol}seed(ptr %chunk) {
-  ret i32 0
-}
-define i32 @${symbol}limit(ptr %chunk) {
-  ret i32 0
-}
 
 define i32 @${symbol}accept(ptr %chunk) {
 entry:
@@ -727,8 +734,8 @@ element:
   %more = icmp ult i64 %e, %end
   br i1 %more, label %evaluate, label %done
 evaluate:
-  %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, double %m, ptr %card, ptr %out, ptr %next, ptr null, ptr null, i32 ${analysisDc}, i1 false)
+  %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state})
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, double %m, ptr %card, ptr %out, ptr %next, ptr null, ptr null, ptr null, i32 ${analysisDc}, i1 false)
   %ended = call i32 @core.flags(i32 %status)
   %flags.next = or i32 %flags, %ended
   br label %store
@@ -783,8 +790,8 @@ element:
   br i1 %more, label %evaluate, label %done
 evaluate:
   call void @llvm.memset.p0.i64(ptr align 8 %terms, i8 0, i64 ${generatorsBytes}, i1 false)
-  %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, double %m, ptr %card, ptr %out, ptr %next, ptr %terms, ptr null, i32 ${analysisNoise}, i1 false)
+  %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state})
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, double %m, ptr %card, ptr %out, ptr %next, ptr %terms, ptr null, ptr null, i32 ${analysisNoise}, i1 false)
   %ended = call i32 @core.flags(i32 %status)
   br label %store
 store:

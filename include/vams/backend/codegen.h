@@ -311,11 +311,15 @@ struct GpuGap {
 std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, const StringInterner& strings);
 std::string gpuGapText(std::span<const GpuGap> gaps);
 
+struct CoreText {
+  std::string ir;
+  std::vector<GpuGap> unlimited;  // the calls of $limit that limit nothing, and why
+};
 // --emit=core: the module as LLVM IR text that needs no library, its symbols `vera_v14_<name>__*` (docs/core.md). The
 // error: what it uses that this output has no place for.
-std::expected<std::string, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
-                                                    const CodegenOptions& options, const TargetInfo& host,
-                                                    const std::string& name);
+std::expected<CoreText, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
+                                                 const CodegenOptions& options, const TargetInfo& host,
+                                                 const std::string& name);
 // What a module uses that this output has no place for.
 std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options, const StringInterner& strings);
 // The object of such a text, by the LLVM vamsc runs with: what the simulator does with its own (for tests).

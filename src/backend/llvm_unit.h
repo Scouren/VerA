@@ -82,6 +82,7 @@ struct Unit {
   std::unordered_set<LLVMValueRef> parts;  // the functions cut out of large ones (llvm_split.cpp)
   uint32_t terminals = kNone32;  // of the module being emitted, for an OSDI library and --emit=core
                                  // (kernel/node_table.cpp directBranches); kNone32: not said
+  bool core = false;       // for --emit=core: $limit gives its arguments, not a limited value (KernelEmitter::deviceLimit)
   bool largeBody = false;  // a kernel is compiled `optnone` (kernel/): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;

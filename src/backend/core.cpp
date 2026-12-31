@@ -23,6 +23,8 @@
 #include "../../runtime/vams_device.h"
 #include "../../runtime/vams_model.h"
 #include "core_entries.h"
+#include "core_limit.h"
+#include "core_limit_entries.h"
 #include "descriptor.h"
 #include "kernel/card_only.h"
 #include "kernel/deps.h"
@@ -36,7 +38,7 @@ namespace {
 constexpr uint32_t kVersion = VAMS_CORE_VERSION;  // of the interface: part of every symbol
 static_assert(sizeof(vams_core_layout) == 176 && sizeof(vams_core_chunk) == 72 &&
               offsetof(vams_core_layout, outputs) == 120);
-constexpr uint32_t kMost = 64;  // unknowns and charge sites: a bit each in 64
+constexpr uint32_t kMost = 63;  // unknowns and charge sites: a bit each in 64, and one for ground
 
 struct Simparam {
   std::string_view name;
@@ -75,7 +77,7 @@ class CoreModel {
       : x(unit), in(input), m(module), strings(interner), name(symbol) {}
 
   // The whole text, or an error.
-  std::expected<std::string, std::string> make();
+  std::expected<CoreText, std::string> make();
 
  private:
   std::expected<void, std::string> kernels();
@@ -84,8 +86,9 @@ class CoreModel {
   void sources();
   void parameters();
   void shorts();
+  void limits();
   void layout();
-  std::string filled() const;
+  std::string filled(std::string_view text) const;
 
   void set(const std::string& key, uint64_t v) { values[key] = std::to_string(v); }
   void table(const std::string& name_, const std::string& constant) {
@@ -120,6 +123,7 @@ class CoreModel {
 
   std::map<std::string, std::string> values;  // ${key} of the entries
   std::string tables;
+  CoreLimits limited;
   uint32_t texts = 0;
 };
 
@@ -127,7 +131,6 @@ std::expected<void, std::string> CoreModel::kernels() {
   auto made = emitGpuLaneKernels(x, m, strings, "model");
   if (!made) return std::unexpected(made.error());
   lanes = std::move(*made);
-  if (!lanes.table.limits.empty()) return std::unexpected("`$limit` is not implemented yet");
   if (!m.setup.empty()) {
     auto setup = emitCfgSetupKernel(x, m.setup[0], "model");
     if (!setup) return std::unexpected(setup.error());
@@ -290,6 +293,16 @@ void CoreModel::shorts() {
   table("shorts", arrayOf("[4 x i32]", list));
 }
 
+// What `limit` and `seed` do.
+void CoreModel::limits() {
+  const uint32_t n = static_cast<uint32_t>(nodeOf.size());
+  limited = planCoreLimits(m, unknownOf, n, portCount(in.hir, lanes.table.nets));
+  set("limitSites", limited.sites), set("limitSitesBytes", 40 * uint64_t(limited.sites));
+  set("points", n + 1), set("pointsBytes", 8 * (uint64_t(n) + 1)), set("seeds", limited.seeds);
+  values["limitSteps"] = limited.steps, values["seedSteps"] = limited.seedSteps;
+  if (!limited.steps.empty()) mathFunction(x, "log", 1);
+}
+
 void CoreModel::layout() {
   const NodeTable& t = lanes.table;
   // A variable that every evaluation writes before it reads it carries nothing from one point to the next.
@@ -314,23 +327,23 @@ void CoreModel::layout() {
     return values.at(key);
   };
   std::string counts;
-  for (const std::string& c :
-       {v("unknowns"), v("terminals"), v("rows"), v("sites"), std::string("1"), v("generators"), std::string("0"),
-        std::string("0"), std::string("0"), std::string(linear ? "1" : "0"), std::string("255")})
+  for (const std::string& c : {v("unknowns"), v("terminals"), v("rows"), v("sites"), std::string("1"), v("generators"),
+                               std::string("0"), std::string(limited.steps.empty() ? "0" : "1"), std::string("0"),
+                               std::string(linear ? "1" : "0"), std::string("255")})
     counts += (counts.empty() ? "i8 " : ", i8 ") + c;
   tables += std::format(
       "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [11 x i8] [{}], i64 0, [4 x i64] "
       "zeroinitializer, "
-      "i64 {}, i64 0, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, ptr @core.outputs, "
+      "i64 {}, i64 {}, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, ptr @core.outputs, "
       "ptr @core.stamps, ptr @core.generators, ptr @core.one, ptr @core.one, ptr @core.fieldNames, ptr @core.state "
       "}}\n",
-      v("symbol"), kVersion, text(name), counts, v("flows"), v("words"), state.size(), v("outputs"), v("stamps"));
+      v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(), v("outputs"),
+      v("stamps"));
 }
 
 // The entries with this model's values in them.
-std::string CoreModel::filled() const {
+std::string CoreModel::filled(std::string_view rest) const {
   std::string out;
-  std::string_view rest = kCoreEntries;
   for (size_t at; (at = rest.find("${")) != std::string_view::npos;) {
     const size_t end = rest.find('}', at);
     out += rest.substr(0, at);
@@ -400,10 +413,10 @@ std::string mistakeIn(const std::string& text) {
   return error;
 }
 
-std::expected<std::string, std::string> CoreModel::make() {
+std::expected<CoreText, std::string> CoreModel::make() {
   if (auto ok = kernels(); !ok) return std::unexpected(ok.error());
   if (lanes.table.size() > kMost || m.params.size() + lanes.cache > 60000)
-    return std::unexpected("it has more than 64 unknowns, or a card of more than 60,000 numbers");
+    return std::unexpected("it has more than 63 unknowns, or a card of more than 60,000 numbers");
   if (!lanes.table.ac.empty() || !lanes.table.dyn.empty())
     return std::unexpected("it has a source or a delay of small signals");
   values["symbol"] = std::format("vera_v{}_{}__", kVersion, name);
@@ -412,6 +425,7 @@ std::expected<std::string, std::string> CoreModel::make() {
   sources();
   parameters();
   shorts();
+  limits();
   layout();
   for (const auto& [key, field] : {std::pair{"envSize", sizeof(vams_lane_env)},
                                    {"envAnalysis", offsetof(vams_lane_env, analysis)},
@@ -419,6 +433,7 @@ std::expected<std::string, std::string> CoreModel::make() {
                                    {"envMfactor", offsetof(vams_lane_env, mfactor)},
                                    {"envGiven", offsetof(vams_lane_env, param_given)},
                                    {"envNoise", offsetof(vams_lane_env, noise)},
+                                   {"envLimits", offsetof(vams_lane_env, lim_next)},
                                    {"envModes", offsetof(vams_lane_env, flow_mode)}})
     set(key, field);
   for (const char* key : {"parameters", "givenWords", "nodes", "words", "cells"})
@@ -445,9 +460,9 @@ std::expected<std::string, std::string> CoreModel::make() {
   out += portable(textOf(x.mod)) + std::string(kCoreTypes);
   for (const auto& [intrinsic, declaration] : kCoreIntrinsics)
     if (!LLVMGetNamedFunction(x.mod, intrinsic.data())) out += declaration;
-  out += tables + filled();
+  out += tables + filled(kCoreEntries) + filled(limited.steps.empty() ? kCoreNoLimits : kCoreLimitEntries);
   if (std::string error = mistakeIn(out); !error.empty()) return std::unexpected(error);
-  return out;
+  return CoreText{std::move(out), std::move(limited.dropped)};
 }
 
 }  // namespace
@@ -480,9 +495,9 @@ std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options
   return gaps;
 }
 
-std::expected<std::string, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
-                                                    const CodegenOptions& options, const TargetInfo& host,
-                                                    const std::string& name) {
+std::expected<CoreText, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
+                                                 const CodegenOptions& options, const TargetInfo& host,
+                                                 const std::string& name) {
   initLlvm();
   CodegenOptions o = options;
   o.emit = EmitKind::StaticLib;  // nothing hidden by Unit::exported
@@ -492,11 +507,14 @@ std::expected<std::string, std::string> compileCore(const ModelInput& in, const 
   t.gpu = t.fma = true;
   t.avx2 = t.avx512 = false;
   Unit x(o, t);
+  x.core = true;
   const uint32_t nets = static_cast<uint32_t>(in.analog->nets.size());
   x.terminals =
       o.testbenchDevice ? nets : portCount(in.hir, nets);  // (a testbench knows the source's unknowns: no net merges)
   const std::unique_ptr<AmirModule> active = withoutIdleState(*in.analog);
-  return CoreModel(x, in, active ? *active : *in.analog, strings, name).make();
+  const AmirModule& module = active ? *active : *in.analog;
+  const std::unique_ptr<AmirModule> charged = o.testbenchDevice ? nullptr : withChargePaths(module);
+  return CoreModel(x, in, charged ? *charged : module, strings, name).make();
 }
 
 std::string coreObject(const std::string& text, const TargetInfo& target, int optLevel, std::string& error) {

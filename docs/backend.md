@@ -94,6 +94,9 @@ The back end uses LLVM's C API, versions 18 to 23, and asks the loaded library f
 * **Huge functions**: LLVM is superlinear in the length of a block. Flattened circuits are cut into parts (`llvm_split.cpp`), compact models never
   (it made HICUM three times slower), set-up code from 3,000 instructions on.
 * **Frames with 64-byte slots are aligned** (`alignWideFrames`): 3 to 10 % of a batch.
+* **What LLVM is not asked to do.** The image of a design stands beside the bitcode, not in it (`ModuleImage::Table`): a hundred instructions a byte saved.
+  Set-up code is cold and gets three passes, not `default<O1>`. Models have a pass order of our own (`pipelineOf`). Together, instructions of a whole compilation:
+  PSP103 and BSIM4 -42 %, BSIM3 -30 %, a small diode -10 %, designs -1 to -16 %; a model's run within 0.3 %, its results the same bits.
 * **`$VAMSC_LLVM_ARGS`** hands LLVM its own options (`-time-passes`).
 
 ## What is compiled again (`object_cache.cpp`)
@@ -125,6 +128,8 @@ of it LLVM's scheduler). What needs the run-time library is refused by name (`VA
 * **Eight tangent lanes**: a compact model has 4 to 10 unknowns.
 * **A simulation of the processor** to choose between orders: it did not predict the measurements.
 * **A second, simpler generator for modules without branches**: it was wrong for a `ddt` switched by the bias, and nobody could say when it was faster.
+
+* **Our own pass order for designs too**: 8 to 23 % less to compile, and no slower on average over 20 designs, but single ones lost up to 12 % of their cycles.
 
 ## Switches for measuring
 

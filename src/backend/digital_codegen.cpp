@@ -40,6 +40,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
                                  const DigitalModelSpec* model) {
   initLlvm();
   Unit x(options, target);
+  x.digital = true;
   x.tag = model ? model->name : programName ? programName : "program";
   Gen g(x, image);
   g.findDraws();

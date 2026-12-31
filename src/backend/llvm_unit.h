@@ -87,6 +87,7 @@ struct Unit {
   uint32_t terminals = kNone32;  // of the module being emitted, for an OSDI library and --emit=core
                                  // (kernel/node_table.cpp directBranches); kNone32: not said
   bool core = false;       // for --emit=core: $limit gives its arguments, not a limited value (KernelEmitter::deviceLimit)
+  bool digital = false;    // the kernel and the processes of a design
   bool largeBody = false;  // a kernel is compiled `optnone` (kernel/): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
@@ -289,11 +290,16 @@ inline constexpr size_t kDataApart = 1500;     // a smaller unit: one module, ta
 // link inlines a few calls of the run-time library into it changed BSIM3 and BSIM4 by less than 1 %.
 inline constexpr size_t kCompactKernel = 4000;
 struct ModuleImage {
+  // The bytes of a large string (a design's image). They are beside the bitcode, where the variable is poison: LLVM's
+  // writer and reader of bitcode spend a hundred instructions on every one of them.
+  struct Table {
+    std::string variable, bytes;
+  };
   std::string bitcode;
+  std::vector<Table> tables;
   bool code = false;          // has functions (else: tables only)
   bool callsRuntime = false;  // calls a function of services->ltoSymbols
   bool cold = false;          // a kColdFunction
-  bool huge = false;          // ... of more than 40,000 instructions
   bool compact = false;       // has the kernel of a compact model, longer than kCompactKernel
 };
 std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td);

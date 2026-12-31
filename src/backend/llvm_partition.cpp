@@ -286,7 +286,27 @@ class Side {
   unsigned copies_ = 0;
 };
 
-constexpr size_t kHugeFunction = 40000;
+// The module as bitcode, its large strings beside it (ModuleImage::Table).
+void writeImage(LLVMModuleRef mod, ModuleImage& im) {
+  constexpr size_t kLarge = 1024;                            // bytes
+  std::vector<std::pair<LLVMValueRef, LLVMValueRef>> apart;  // variable, initialiser
+  for (LLVMValueRef g = LLVMGetFirstGlobal(mod); g; g = LLVMGetNextGlobal(g)) {
+    LLVMValueRef init = LLVMGetInitializer(g);
+    if (!init || !LLVMIsAConstantDataArray(init) || nameOf(g).empty()) continue;
+    LLVMTypeRef element = LLVMGetElementType(LLVMTypeOf(init));
+    if (LLVMGetTypeKind(element) != LLVMIntegerTypeKind || LLVMGetIntTypeWidth(element) != 8) continue;
+    size_t size = 0;
+    const char* bytes = LLVMGetAsString(init, &size);
+    if (size < kLarge) continue;
+    im.tables.push_back({std::string(nameOf(g)), std::string(bytes, size)});
+    apart.push_back({g, init});
+    LLVMSetInitializer(g, LLVMGetPoison(LLVMTypeOf(init)));
+  }
+  LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(mod);
+  im.bitcode.assign(LLVMGetBufferStart(bc), LLVMGetBufferSize(bc));
+  LLVMDisposeMemoryBuffer(bc);
+  for (auto [variable, init] : apart) LLVMSetInitializer(variable, init);
+}
 
 ModuleImage imageOf(LLVMModuleRef mod, const Unit& x) {
   ModuleImage im;
@@ -294,15 +314,12 @@ ModuleImage imageOf(LLVMModuleRef mod, const Unit& x) {
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
     if (isDefined(f))
       im.code = true, im.cold = im.cold || coldFunction(f),
-      im.huge = im.huge || (coldFunction(f) && instructionCount(f) > kHugeFunction),
       im.compact = im.compact || (wholeFunction(f) && instructionCount(f) > kCompactKernel);
     else if (runtime && !im.callsRuntime && runtime->contains(std::string(nameOf(f))))
       for (LLVMUseRef u = LLVMGetFirstUse(f); u && !im.callsRuntime; u = LLVMGetNextUse(u))
         im.callsRuntime = LLVMIsACallInst(LLVMGetUser(u)) != nullptr;
   }
-  LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(mod);
-  im.bitcode.assign(LLVMGetBufferStart(bc), LLVMGetBufferSize(bc));
-  LLVMDisposeMemoryBuffer(bc);
+  writeImage(mod, im);
   return im;
 }
 

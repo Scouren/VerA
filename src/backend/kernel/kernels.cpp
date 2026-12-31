@@ -426,6 +426,7 @@ class NodeKernels {
     compute.emitCache();
     x.attr(compute.fn, kSetupFunction, "");
     if (long_) x.attr(compute.fn, LLVMAttributeFunctionIndex, kNoVectoriser);
+    if (long_) x.attr(compute.fn, kColdFunction, "");  // once per instance and card, and a third of LLVM's time at -O2
     // <m>_setup(P, temperature, cache): the same without an environment
     std::array<LLVMTypeRef, 3> types{x.ptr, x.f64, x.ptr};
     out.setup = LLVMAddFunction(x.mod, (name + "_setup").c_str(), LLVMFunctionType(x.voidTy, types.data(), 3, 0));

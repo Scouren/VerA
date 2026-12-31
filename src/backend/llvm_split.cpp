@@ -48,6 +48,7 @@ struct Splitter {
   LLVMValueRef frame = nullptr;  // the alloca (its size is set at the end)
   unsigned parts = 0;
   bool noVectoriser = false;  // F is kept from the SLP vectoriser (kernel/kernels.cpp finishKernel)
+  bool coldSetup = false;     // F is a set-up and cold: so are its parts (those of a digital kernel are its hot code)
 
   uint64_t slot(LLVMValueRef v) {
     auto it = slotOf.find(v);
@@ -123,6 +124,7 @@ struct Splitter {
     x.attr(part, LLVMAttributeFunctionIndex, "noinline");
     x.attr(part, 1, "noalias");
     if (noVectoriser) x.attr(part, LLVMAttributeFunctionIndex, kNoVectoriser);
+    if (coldSetup) x.attr(part, kColdFunction, "");
     LLVMBuildCall2(x.b, type, part, &frame, 1, "");
     return part;
   }
@@ -260,6 +262,7 @@ size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td) {
     size_t len = 0;
     const char* n = LLVMGetValueName2(f, &len);
     s.name = std::string(n ? n : "", len);
+    s.coldSetup = marked(f, kSetupFunction) && coldFunction(f);
     s.run(marked(f, kSetupFunction)                                    ? kSetupChunk
           : marked(f, kCycleFunction) || marked(f, kSlowCycleFunction) ? kCycleChunk
                                                                        : kChunk);

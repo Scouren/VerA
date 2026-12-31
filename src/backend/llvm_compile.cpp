@@ -42,7 +42,7 @@ struct ModuleConfig {
   bool bitcode = false;  // the result is ThinLTO bitcode (link.cpp), not machine code
   OrderOptions order;    // of compact kernels, after the passes (order.cpp)
   std::string text() const {
-    return std::format("vamsc-module-4|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
+    return std::format("vamsc-module-5|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
                        target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object", order.text());
   }
@@ -219,16 +219,20 @@ struct ModuleTimer {
   }
 };
 
-std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std::string& error) {
+std::string compileFresh(const ModuleImage& image, const ModuleConfig& cfg, std::string& error) {
   ModuleTimer timer;
   LLVMContextRef c = LLVMContextCreate();
   quietDiagnostics(c);
-  LLVMMemoryBufferRef buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(image.data(), image.size(), "vamsc");
+  LLVMMemoryBufferRef buffer =
+      LLVMCreateMemoryBufferWithMemoryRangeCopy(image.bitcode.data(), image.bitcode.size(), "vamsc");
   LLVMModuleRef mod = nullptr;
   std::string object;
   if (LLVMParseBitcodeInContext2(c, buffer, &mod)) {
     error = "LLVM could not read a module back (a compiler bug)";
   } else {
+    for (const ModuleImage::Table& t : image.tables)
+      LLVMSetInitializer(LLVMGetNamedGlobal(mod, t.variable.c_str()),
+                         LLVMConstStringInContext(c, t.bytes.data(), static_cast<unsigned>(t.bytes.size()), 1));
     error = invalidity(mod, "the LLVM IR of a module");
     LLVMTargetMachineRef tm = error.empty() ? targetMachine(cfg.target, cfg.level, error) : nullptr;
     if (tm) {
@@ -256,10 +260,13 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
 }
 
 // The object of an image, from the cache or from LLVM; `ref`: what the cache calls it.
-std::string compileImage(const std::string& image, const ModuleConfig& cfg, ObjectCache* cache, ObjectCache::Blob& ref,
+std::string compileImage(const ModuleImage& image, const ModuleConfig& cfg, ObjectCache* cache, ObjectCache::Blob& ref,
                          std::string& error) {
   if (!cache) return compileFresh(image, cfg, error);
-  Hash256 key = Hasher().field(cfg.text()).field(image).finish();
+  Hasher hasher;
+  hasher.field(cfg.text()).field(image.bitcode);
+  for (const ModuleImage::Table& t : image.tables) hasher.field(t.variable).field(t.bytes);
+  const Hash256 key = hasher.finish();
   std::vector<std::string> known;
   std::vector<ObjectCache::Blob> refs;
   bool hit = cache->get(ObjectCache::Kind::Module, key, known, &refs) && known.size() == 1;
@@ -400,15 +407,31 @@ size_t instructionsOf(LLVMModuleRef mod) {
   return total;
 }
 
+// The passes over a module of code. For models it is LLVM's order without what is paid for again and again in
+// generated code: InstCombine twice instead of eight times, no loop vectoriser (kernels are vectors already), no passes
+// over the whole module but the last. By these names in LLVM 18 to 23; measurements: docs/backend.md.
+std::string pipelineOf(const Unit& x) {
+  if (x.opt.optLevel <= 0) return {};
+  if (x.digital) return std::format("default<O{}>", std::min(x.opt.optLevel, 3));
+  return "cgscc(devirt<4>(inline,function-attrs,function<eager-inv;no-rerun>("
+         "sroa,early-cse<memssa>,jump-threading,correlated-propagation,simplifycfg,instcombine<no-verify-fixpoint>,"
+         "reassociate,loop-mssa(licm),sroa,gvn,sccp,bdce,jump-threading,correlated-propagation,adce,dse,simplifycfg))),"
+         "function(loop-mssa(loop-rotate,licm),"
+         "simplifycfg<bonus-inst-threshold=1;forward-switch-cond;switch-range-to-icmp;switch-to-lookup;no-keep-loops;"
+         "hoist-common-insts;sink-common-insts>,"
+         "slp-vectorizer,vector-combine,instcombine<no-verify-fixpoint>,loop-unroll,sroa,loop-sink,instsimplify,"
+         "div-rem-pairs,simplifycfg),globaldce";
+}
+
 ModuleConfig configOf(const Unit& x, const ModuleImage& image, LLVMCodeGenOptLevel level, bool lto) {
   const int opt = x.opt.optLevel;
-  ModuleConfig cfg{x.target, level, opt > 0 ? std::format("default<O{}>", std::min(opt, 3)) : "", false,
-                   orderOptions(x.opt)};
+  ModuleConfig cfg{x.target, level, pipelineOf(x), false, orderOptions(x.opt)};
   if (!image.code) cfg.pipeline = "globaldce";
   if (image.cold && opt > 0) {
     cfg.level = LLVMCodeGenLevelNone;
-    cfg.pipeline =
-        image.huge ? "function(sroa,early-cse,simplifycfg)" : "default<O1>";  // (even that takes more than its size)
+    // default<O1> takes four times as long as the code generation after it, and more than its size for a long function;
+    // what it gains is 7 % of a set-up.
+    cfg.pipeline = "function(sroa,early-cse,simplifycfg)";
     cfg.order.on = false;
   } else if (image.code && lto && (x.opt.services->lto == LtoMode::All || (image.callsRuntime && !image.compact))) {
     cfg.bitcode = true;
@@ -537,7 +560,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     ModuleConfig cfg = configOf(x, modules[i], level, lto);
     const size_t size = modules[i].bitcode.size();
     out.deferred.push_back(
-        {size, [image = std::move(modules[i].bitcode), cfg = std::move(cfg), cache, record, i](std::string& error) {
+        {size, [image = std::move(modules[i]), cfg = std::move(cfg), cache, record, i](std::string& error) {
            ObjectCache::Blob ref;
            std::string object = compileImage(image, cfg, cache, ref, error);
            if (record && error.empty()) record->set(i, ref);
@@ -581,7 +604,9 @@ std::string be::compileThinBitcode(const std::string& bitcode, const TargetInfo&
   ModuleConfig cfg{target, options.optLevel >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault,
                    std::format("default<O{}>", std::min(options.optLevel, 3)), false, orderOptions(options)};
   ObjectCache::Blob ref;
-  return compileImage(bitcode, cfg, cache, ref, error);
+  ModuleImage image;
+  image.bitcode = bitcode;
+  return compileImage(image, cfg, cache, ref, error);
 }
 
 }  // namespace vams

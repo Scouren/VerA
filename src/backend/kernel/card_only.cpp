@@ -81,7 +81,8 @@ bool CardOnly::operator()(uint32_t i) {
     case AOp::CallN: {
       Builtin b = static_cast<Builtin>(in.a);
       if (!isPureMath(b) && b != Builtin::ParamGiven && b != Builtin::PortConnected && b != Builtin::Vt &&
-          b != Builtin::Temperature && !(simparams && b == Builtin::Simparam && numberWithDefault(m, in)))
+          b != Builtin::Temperature &&
+          !(simparams && b == Builtin::Simparam && (numberWithDefault(m, in) || numberOrError(m, in))))
         break;
       ok = true;
       for (uint32_t c = in.b; c != kNone32 && ok; c = m.body.insts[c].b) ok = (*this)(c);
@@ -195,7 +196,8 @@ std::vector<uint8_t> reachedByThePoint(const AmirModule& m) {
       case AOp::CallN: {
         const Builtin b = static_cast<Builtin>(in.a);
         return by || !(isPureMath(b) || b == Builtin::ParamGiven || b == Builtin::PortConnected || b == Builtin::Vt ||
-                       b == Builtin::Temperature || b == Builtin::Simparam);
+                       b == Builtin::Temperature ||
+                       (b == Builtin::Simparam && (numberWithDefault(m, in) || numberOrError(m, in))));
       }
       case AOp::Load: return by || variable[in.a];
       default: return by;
@@ -221,6 +223,18 @@ std::vector<uint8_t> reachedByThePoint(const AmirModule& m) {
       }
     }
   }
+  return is;
+}
+
+std::vector<uint8_t> blocksOfTheCard(const AmirModule& m) {
+  const std::vector<uint8_t> reached = reachedByThePoint(m);
+  ControlDeps on(m.body);
+  std::vector<uint8_t> is(m.body.blocks.size(), 0);
+  for (uint32_t k = 0; k < is.size(); ++k)
+    is[k] = std::ranges::none_of(on.of(k), [&](uint32_t a) {
+      const ir::Inst& last = m.body.insts[m.body.blocks[a].first + m.body.blocks[a].count - 1];
+      return static_cast<AOp>(last.op) == AOp::CondBr && reached[last.a];
+    });
   return is;
 }
 

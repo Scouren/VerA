@@ -43,8 +43,22 @@ column:
   br label %next
 probe:
   ; numbers that make no sense (a junction of no depth) can pass every condition and leave the bodies no number at any point
-  %bad = call i1 @kernel.transient.1(ptr %table, ptr @core.probe, ptr %columns, i64 0) noinline
-  %good = xor i1 %bad, true
+  %ignored = call i1 @kernel.transient.1(ptr %table, ptr @core.probe, ptr %columns, i64 0) noinline
+  br label %ask
+ask:
+  %o = phi i32 [ 0, %probe ], [ %o.next, %ask.one ]
+  %sum = phi double [ 0.0, %probe ], [ %sum.next, %ask.one ]
+  %o.more = icmp ult i32 %o, ${outputs}
+  br i1 %o.more, label %ask.one, label %asked
+ask.one:
+  %made.at = getelementptr double, ptr %out, i32 %o
+  %number = load double, ptr %made.at
+  %none = fmul double %number, 0.0  ; or no number where it is infinite or none
+  %sum.next = fadd double %sum, %none
+  %o.next = add i32 %o, 1
+  br label %ask
+asked:
+  %good = fcmp ord double %sum, 0.0
   ret i1 %good
 no:
   ret i1 false
@@ -148,7 +162,7 @@ done:
 
 ; ---- evaluations -------------------------------------------------------------------------------
 ; A body over the chunk's elements, `width` at a time; what is left over at the least width that holds it, beside copies of
-; the last element. With `mixed` the table has a card a lane, four of them. Whether an output is not finite.
+; the last element. With `mixed` the table has a card a lane, four of them. Whether a body limited an element.
 define internal i1 @core.run(ptr %chunk, ptr %bodies, ptr %of.four, i32 %inputs, i32 %outputs, ptr %held, ptr %made, ptr %in, ptr %out) alwaysinline {
 entry:
   %outputs.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 1

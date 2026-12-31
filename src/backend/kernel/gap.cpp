@@ -149,6 +149,11 @@ bool numberWithDefault(const AmirModule& m, const ir::Inst& in) {
          !(second.c != kNone32 && (second.c & argclass::kNull));
 }
 
+bool numberOrError(const AmirModule& m, const ir::Inst& in) {
+  const std::vector<uint32_t> cells = argCellsOf(m, in);
+  return cells.size() == 1 && constantText(m, cells[0]).value_or("iteration") != "iteration";
+}
+
 CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
   CfgEnvUse use;
   for (const ir::Inst& in : m.body.insts) {

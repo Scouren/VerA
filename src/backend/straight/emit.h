@@ -13,7 +13,7 @@ struct CardPlaces {
 };
 
 // A body is `i1(ptr table, ptr in, ptr out, i64 at)`: it reads elements at .. at + width of the columns `in` (the unknowns, the
-// fields, the state), writes those of `out`, and says whether one it wrote is not finite. With `mixed` the table has a vector for
+// fields, the state), writes those of `out`, and says whether it limited one. With `mixed` the table has a vector for
 // each number, one value an element.
 class StraightCode {
  public:

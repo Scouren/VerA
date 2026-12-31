@@ -320,26 +320,12 @@ LLVMValueRef StraightCode::body(const std::string& name, Of of, std::span<const 
     LLVMBuildRet(b, moved ? any(moved, lanes) : LLVMConstInt(x.i1, 0, 0));
     return fn;
   }
-  // An infinity or a NaN times 0 is a NaN, which stays one in the sum. It begins with the unknowns (Leaf::Taint).
-  // Four sums side by side: one alone would be the longest chain of a small model.
-  LLVMValueRef zero = x.constF(0.0, lanes);
-  std::array<LLVMValueRef, 4> sums;
-  sums.fill(zero);
-  uint32_t terms = 0;
-  auto total = [&] {
-    return LLVMBuildFAdd(b, LLVMBuildFAdd(b, sums[0], sums[1], ""), LLVMBuildFAdd(b, sums[2], sums[3], ""), "");
-  };
-  auto watch = [&](LLVMValueRef v) {
-    LLVMValueRef& sum = sums[terms++ % 4];
-    sum = x.intrinsic("llvm.fma", {v, zero, sum});
-  };
-  for (uint32_t u = 0; u < n; ++u) watch(read(u));
-  taint = total();
-  values(outputs, lanes, from, [&](uint32_t i, LLVMValueRef v) {
-    write(i, v);
-    if (!g[outputs[i]].uniform) watch(v);
-  });
-  LLVMBuildRet(b, any(LLVMBuildFCmp(b, LLVMRealUNO, total(), zero, ""), lanes));
+  // (Whether the outputs are finite nobody asks: docs/core.md.)
+  std::vector<LLVMValueRef> unknowns;
+  for (uint32_t u = 0; u < n; ++u) unknowns.push_back(read(u));
+  taint = taintOf(unknowns, lanes);
+  values(outputs, lanes, from, write);
+  LLVMBuildRet(b, LLVMConstInt(x.i1, 0, 0));
   return fn;
 }
 

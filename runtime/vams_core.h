@@ -25,7 +25,7 @@ enum {
   VAMS_CORE_STRUCTURE = 6       /* a value the structure depends on: another library (vamsc --param) */
 };
 /* the flags an evaluation returns, of all its elements */
-#define VAMS_CORE_NOT_FINITE 1u /* an output is NaN or infinite */
+/* (1 was: an output is not finite. No entry looks for that: it took small devices a fifth of their time) */
 #define VAMS_CORE_FATAL 2u      /* $fatal, or an evaluation that could not be completed: its outputs are NaN */
 #define VAMS_CORE_LIMITED 4u    /* a point was limited */
 #define VAMS_CORE_FINISH 8u     /* $finish or $stop */

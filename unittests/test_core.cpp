@@ -644,6 +644,51 @@ TEST(a_core_device_stops_where_the_card_or_the_point_does) {
   CHECK_EQ(int(d.entry<vams_core_finish>("finish")(d.card.data())), 4);
 }
 
+// A $simparam without a default is an error where the simulator says nothing: `finish` refuses the card where the card alone decides
+// that it is read, an evaluation says so where a voltage does.
+TEST(a_core_device_wants_the_numbers_it_has_no_default_for) {
+  Core d(
+      "wants",
+      R"(module wants(a, c); inout a, c; electrical a, c; parameter integer deep = 0; parameter integer far = 0; real g;
+    analog begin
+      g = exp($simparam("tnom") / 100.0);
+      if (deep) g = g * exp($simparam("depth"));
+      if (far && V(a, c) > 2.0) g = $simparam("distance");
+      I(a, c) <+ g * V(a, c);
+    end endmodule)");
+  if (!d.at) return;
+  auto refused = [&] {
+    return int(d.entry<vams_core_finish>("finish")(d.card.data()));
+  };
+  auto tell = [&](const char* name, double v) {
+    CHECK_EQ(int(d.entry<vams_core_set>("set_simparam")(d.card.data(), name, std::strlen(name), v)), 0);
+  };
+  auto at = [&](double v, uint32_t* flags) {
+    d.entry<vams_core_prepare>("prepare")(d.card.data());
+    return d.one("linearize", {v, 0.0, 1.0}, d.at->linearize_count, flags)[0];
+  };
+  uint32_t flags = 9;
+  CHECK_EQ(refused(), 0);
+  CHECK(near(at(3.0, &flags), 3.0 * std::exp(0.27)));
+  CHECK_EQ(flags, 0u);
+  d.set("deep", 1);
+  CHECK_EQ(refused(), 4);
+  tell("depth", 0.5);
+  CHECK_EQ(refused(), 0);
+  CHECK(near(at(3.0, &flags), 3.0 * std::exp(0.77)));
+  CHECK_EQ(flags, 0u);
+  d.set("far", 1);
+  CHECK_EQ(refused(), 0);
+  at(1.0, &flags);
+  CHECK_EQ(flags, 0u);
+  at(3.0, &flags);
+  CHECK_EQ(flags & 2u, 2u);
+  tell("distance", 0.25);
+  CHECK_EQ(refused(), 0);
+  CHECK(near(at(3.0, &flags), 0.75));
+  CHECK_EQ(flags, 0u);
+}
+
 // `finish` leaves the words behind the card alone: a card that kernels alone read does not have them.
 TEST(a_core_device_finishes_a_card_without_the_words_of_prepare) {
   Core d("two", R"(module two(a, c); inout a, c; electrical a, c; parameter real r = 4.0 from (0:inf); parameter integer bad = 0;
@@ -867,6 +912,26 @@ TEST(a_kernel_by_shape_is_its_model) {
   };
   CHECK(card({{"kp", 5e-3}, {"cj", 3e-13}, {"alpha", 1.9}, {"n", 2.0}}));
   compare("a card with other numbers");
+  // Nobody is told of an output that is no number, so a potential that is none has to show in every current, where an exponential that
+  // ends at some number would hide it.
+  for (const double none : {std::nan(""), HUGE_VAL, -HUGE_VAL})
+    for (size_t u = 0; u < 4; ++u)
+      for (const uint32_t width : {1u, 4u, 8u}) {
+        std::vector<std::vector<double>> in(6, std::vector<double>(8, 0.6)),
+            to(k.at->linearize_count, std::vector<double>(8, 0.0));
+        in[u][5] = none;
+        std::vector<const double*> from;
+        std::vector<double*> out;
+        for (const auto& c : in) from.push_back(c.data());
+        for (auto& c : to) out.push_back(c.data());
+        const vams_core_chunk chunk{from.data(), out.data(), k.card.data(), 0, 8, width, nullptr, nullptr, nullptr};
+        for (const char* entry : {"linearize", "linearize_static"}) {
+          CHECK_EQ(k.entry<vams_core_evaluate>(entry)(&chunk), 0u);
+          for (size_t c = 0; c < to.size(); ++c)
+            for (size_t e = 0; e < 8 && k.at->outputs[c].plane == VAMS_CORE_F; ++e)
+              CHECK(std::isfinite(to[c][e]) == (e != 5));
+        }
+      }
   CHECK(card({{"mj", 0.0}}) == false);     // no card of the shape has a whole exponent
   CHECK(card({{"rd", 10.0}}) == false);    // an unknown more
   CHECK(card({{"parts", 4.0}}) == false);  // a turn of the loop more

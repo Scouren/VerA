@@ -160,11 +160,11 @@ class Pair:
         if k.at.states == whole.at.states:
             for s in own:
                 inputs[-k.at.states + s] = [v[s] for v in states]
-        theirs, flags = self.run(whole, "linearize", inputs, whole.at.outputs)
+        theirs, _ = self.run(whole, "linearize", inputs, whole.at.outputs)
         given = self.inputs(k, None, x, m, states)
-        ours, mine = self.run(k, "linearize", given, k.at.outputs)
-        if mine & 1 and not flags & 1:
-            self.fail(f"{what}: flags", f"{mine} for the model's {flags}")
+        ours, flags = self.run(k, "linearize", given, k.at.outputs)
+        if flags:
+            self.fail(f"{what}: flags", str(flags))
         masks = {"G": k.at.coupling[0:2], "C": k.at.coupling[2:4]}
         nudged, ours_nudged = [], []
 

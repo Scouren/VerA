@@ -648,7 +648,7 @@ static std::vector<uint8_t> idleEntries(const AmirModule& m, const CfgDeps& D, c
 }
 
 // GpuLaneKernels::check: the module without all that is neither a contribution to a branch with an unknown of its own nor a call
-// of $fatal or $error.
+// of $fatal or $error nor a $simparam that somebody has to answer.
 static std::string emitCheck(Unit& x, const AmirModule& m, const CfgDeps& D, const StringInterner& strings,
                              const std::string& name, GpuLaneKernels& out) {
   std::vector<uint8_t> kept(m.body.insts.size(), 0);
@@ -658,7 +658,8 @@ static std::string emitCheck(Unit& x, const AmirModule& m, const CfgDeps& D, con
     const AOp op = static_cast<AOp>(in.op);
     kept[i] = (isContribution(op) && D.branchOf(in) != kNone32) ||
               (op == AOp::SysTask && !x.opt.skipSysTasks &&
-               (static_cast<SysTask>(in.a) == SysTask::Fatal || static_cast<SysTask>(in.a) == SysTask::Error));
+               (static_cast<SysTask>(in.a) == SysTask::Fatal || static_cast<SysTask>(in.a) == SysTask::Error)) ||
+              (op == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::Simparam && numberOrError(m, in));
     any |= kept[i] != 0;
   }
   if (!any) return "";
@@ -698,19 +699,12 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
   std::optional<AmirModule> asked;
   if (x.core) {
     const std::vector<uint32_t> blockOf = blocksOf(m.body);
-    const std::vector<uint8_t> reached = reachedByThePoint(m);
-    ControlDeps on(m.body);
-    auto byTheCard = [&](uint32_t block) {
-      return std::ranges::none_of(on.of(block), [&](uint32_t a) {
-        const ir::Inst& last = m.body.insts[m.body.blocks[a].first + m.body.blocks[a].count - 1];
-        return static_cast<AOp>(last.op) == AOp::CondBr && reached[last.a];
-      });
-    };
+    const std::vector<uint8_t> byTheCard = blocksOfTheCard(m);
     std::vector<uint8_t> gone(m.body.insts.size(), 0);
     for (uint32_t i = 0; i < gone.size(); ++i)
       if (const ir::Inst& in = m.body.insts[i]; static_cast<AOp>(in.op) == AOp::SysTask)
         gone[i] = (static_cast<SysTask>(in.a) == SysTask::Fatal || static_cast<SysTask>(in.a) == SysTask::Error) &&
-                  byTheCard(blockOf[i]);
+                  byTheCard[blockOf[i]];
     if (std::ranges::contains(gone, 1)) asked = withoutEffects(m, gone);
   }
   const AmirModule& body = asked ? *asked : m;

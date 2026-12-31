@@ -615,8 +615,8 @@ define internal i32 @core.flags(i32 %status) alwaysinline {
 }
 
 ; The outputs of element `e` times the multiplier, the currents carried from `x` to the iterate if there is one, into element
-; `to` of a column each. `static`: currents and conductances alone. Whether one is not finite: an infinity or a NaN times 0 is a NaN.
-define internal i1 @core.store(ptr %out, ptr %columns, i64 %to, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static) alwaysinline {
+; `to` of a column each. `static`: currents and conductances alone. 
+define internal void @core.store(ptr %out, ptr %columns, i64 %to, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static) alwaysinline {
 entry:
   %stays = icmp eq ptr %iterate, null
   br i1 %stays, label %here, label %there
@@ -624,21 +624,17 @@ ${storeSteps}
 }
 
 ; The same for outputs that share columns: each goes where `places` says, added to what an output before has put there.
-define internal i1 @core.store.shared(ptr %row, ptr %columns, ptr %places, i64 %e, i32 %count) alwaysinline {
+define internal void @core.store.shared(ptr %row, ptr %columns, ptr %places, i64 %e, i32 %count) alwaysinline {
 entry:
   br label %next
 next:
   %o = phi i32 [ 0, %entry ], [ %o.next, %written ]
   %stores = phi i32 [ 0, %entry ], [ %stores.next, %written ]
-  %bad = phi i1 [ false, %entry ], [ %bad.next, %written ]
   %more = icmp ult i32 %o, %count
   br i1 %more, label %one, label %done
 one:
   %row.at = getelementptr double, ptr %row, i32 %o
   %value = load double, ptr %row.at
-  %size = call double @llvm.fabs.f64(double %value)
-  %infinite = fcmp uge double %size, 0x7FF0000000000000
-  %bad.next = or i1 %bad, %infinite
   %place.at = getelementptr i16, ptr %places, i32 %o
   %place.short = load i16, ptr %place.at
   %place = zext i16 %place.short to i32
@@ -661,7 +657,7 @@ written:
   %o.next = add i32 %o, 1
   br label %next
 done:
-  ret i1 %bad
+  ret void
 }
 
 define internal i32 @core.linearize(ptr %chunk, i32 %count, i1 %static) alwaysinline {
@@ -711,23 +707,20 @@ evaluate:
   %m.given = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
   %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 %static)
   %ended = call i32 @core.flags(i32 %status)
-  %flags.ended = or i32 %flags, %ended
+  %flags.next = or i32 %flags, %ended
   ; no solve may take what a failed evaluation left
   %fails = and i32 %status, ${failed}
   %usable = icmp eq i32 %fails, 0
   %m = select i1 %usable, double %m.given, double 0x7FF8000000000000
   br i1 %own.columns, label %own, label %shared
 own:
-  %bad.own = call i1 @core.store(ptr %out, ptr %columns, i64 %e, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
+  call void @core.store(ptr %out, ptr %columns, i64 %e, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
   br label %stored
 shared:
-  %bad.row = call i1 @core.store(ptr %out, ptr %rows, i64 0, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
-  %bad.shared = call i1 @core.store.shared(ptr %row, ptr %columns, ptr %places, i64 %e, i32 %count)
+  call void @core.store(ptr %out, ptr %rows, i64 0, double %m, ptr %iterate, i64 %e, ptr %x, i1 %static)
+  call void @core.store.shared(ptr %row, ptr %columns, ptr %places, i64 %e, i32 %count)
   br label %stored
 stored:
-  %bad = phi i1 [ %bad.own, %own ], [ %bad.shared, %shared ]
-  %bad.flag = zext i1 %bad to i32
-  %flags.next = or i32 %flags.ended, %bad.flag
   %e.next = add i64 %e, 1
   br label %element
 done:
@@ -850,7 +843,6 @@ evaluate:
   br label %store
 store:
   %k = phi i32 [ 0, %evaluate ], [ %k.next, %store.one ]
-  %bad = phi i1 [ false, %evaluate ], [ %bad.next, %store.one ]
   %k.more = icmp ult i32 %k, ${generators}
   br i1 %k.more, label %store.one, label %stored
 store.one:
@@ -877,9 +869,6 @@ store.one:
   %density = select i1 %silent, double 0.0, double %product
   %signed = call double @llvm.copysign.f64(double %density, double %coefficient)
   %given = select i1 %shared, double %signed, double %density
-  %size = call double @llvm.fabs.f64(double %given)
-  %infinite = fcmp uge double %size, 0x7FF0000000000000
-  %bad.next = or i1 %bad, %infinite
   %column.at = getelementptr ptr, ptr %columns, i32 %k
   %column = load ptr, ptr %column.at
   %into = getelementptr double, ptr %column, i64 %e
@@ -893,9 +882,7 @@ store.one:
   %k.next = add i32 %k, 1
   br label %store
 stored:
-  %bad.flag = zext i1 %bad to i32
-  %flags.ended = or i32 %flags, %ended
-  %flags.next = or i32 %flags.ended, %bad.flag
+  %flags.next = or i32 %flags, %ended
   %e.next = add i64 %e, 1
   br label %element
 done:

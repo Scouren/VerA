@@ -28,7 +28,8 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 | `limit` | from an iterate and the point before, the point that the calls of `$limit` allow |
 | `seed` | where a cold start begins, for the unknowns of `seeds` |
 
-The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, 8 `$finish` or `$stop`.
+The evaluating entries return flags: 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, 8 `$finish` or `$stop`. No entry looks whether its outputs are
+finite, for that took small devices a fifth of their time; in a kernel one potential that is no number makes all currents no numbers.
 
 * **Unknowns**: the ports, the internal nets, one per branch flow that is an unknown, one per `ddt` that is no charge of a node. The flow of a branch that the card alone
   switches between a short and a current is none (`directBranches`, as in OSDI libraries).

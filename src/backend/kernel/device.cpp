@@ -126,7 +126,8 @@ void KernelEmitter::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_
       if (cells.size() > 1)
         val_[i] = select(absent, omitted(1) ? zero : arg(1), v);
       else {  // no such parameter and no default: the evaluation cannot be used
-        effect(select(absent, x.ci32(VAMS_STATUS_FATAL), x.ci32(0)));
+        if (effects_)
+          effect(select(absent, x.ci32(VAMS_STATUS_FATAL), x.ci32(0)));  // (none: a set-up; `finish` has asked)
         val_[i] = select(absent, zero, v);
       }
       return;

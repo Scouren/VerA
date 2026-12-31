@@ -152,6 +152,8 @@ uint32_t acOpOf(Builtin b);
 
 // $simparam("name", number): the simulator's table answers it, with the default where that has no such name.
 bool numberWithDefault(const AmirModule& m, const ir::Inst& in);
+// `in`: a $simparam of a constant name (not the iteration's) that is an error where the simulator says nothing.
+bool numberOrError(const AmirModule& m, const ir::Inst& in);
 
 uint32_t limitKind(std::string_view f);
 

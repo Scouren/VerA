@@ -178,7 +178,7 @@ define internal double @core.sign(ptr %args, i32 %site, i32 %k) alwaysinline {
   ret double %sign
 }
 
-define internal void @core.clamp(ptr %x, ptr %old, ptr %args, i32 %algorithm, i32 %first, i32 %second, i32 %site, i32 %sign.k, i64 %moved, double %direction) {
+define internal void @core.clamp(ptr %x, ptr %old, ptr %args, i32 %algorithm, i32 %first, i32 %second, i32 %site, i32 %sign.k, i64 %moved, double %direction) alwaysinline {
 entry:
   %ran = call double @core.argument(ptr %args, i32 %site, i32 0)
   %did = fcmp une double %ran, 0.0

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../../ir/domain.h"
+#include "card_only.h"
 #include "setup_plan.h"
 
 namespace vams::be {
@@ -323,6 +324,7 @@ class SetupPlanner {
   const std::vector<uint32_t> blockOf = blocksOf(body);
   const ir::Dominators dom{body, false};
   const std::vector<uint8_t> loose = looseValues(m, blockOf, dom);  // none of these
+  const std::vector<uint8_t> byTheCard = o.shared ? blocksOfTheCard(m) : std::vector<uint8_t>();
   const std::vector<uint8_t>* warming = nullptr;  // the values that follow from a potential besides (choosePivot)
   std::vector<uint8_t> seen = std::vector<uint8_t>(n, 0);                // a kernel reads it
   std::vector<uint32_t> blockDepth = std::vector<uint32_t>(n, kNone32);  // SetupPlan::depth
@@ -415,6 +417,8 @@ bool SetupPlanner::computable(uint32_t i, bool atStart) {
       uint32_t c = in.b;
       if (f == Builtin::Simparam && o.shared && numberWithDefault(m, in))
         ok = true, c = body.insts[c].b;  // a number of the card; behind the name, the one where the simulator says none
+      if (f == Builtin::Simparam && o.shared && byTheCard[blockOf[i]] && numberOrError(m, in))
+        return true;  // `finish` refuses a card without it (kernels.cpp emitCheck)
       for (; c != kNone32 && ok; c = body.insts[c].b) ok = known(c, i, atStart);
       return ok;
     }

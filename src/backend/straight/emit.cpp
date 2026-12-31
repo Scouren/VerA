@@ -42,6 +42,30 @@ LLVMValueRef function(Unit& x, Builtin f, LLVMValueRef a, LLVMValueRef c, unsign
   }
 }
 
+// The nodes that `outputs` hang on, operands first, in the order in which the outputs need them.
+std::vector<NodeRef> asNeeded(const Graph& g, std::span<const NodeRef> outputs) {
+  std::vector<NodeRef> order;
+  std::vector<uint8_t> there(g.size(), 0);
+  std::vector<std::pair<NodeRef, bool>> work;
+  for (NodeRef root : outputs) {
+    work.emplace_back(root, false);
+    while (!work.empty()) {
+      const auto [r, ready] = work.back();
+      work.pop_back();
+      if (there[r]) continue;
+      const bool leaf = g[r].uniform || g[r].leaf != Leaf::None;
+      if (ready || leaf) {
+        there[r] = 1, order.push_back(r);
+        continue;
+      }
+      work.emplace_back(r, true);
+      for (NodeRef o : {g[r].c, g[r].b, g[r].a})
+        if (o != kNone32 && !there[o]) work.emplace_back(o, false);
+    }
+  }
+  return order;
+}
+
 }  // namespace
 
 StraightCode::StraightCode(Unit& unit, const StraightKernel& kernel, const CardPlaces& card, uint32_t fields)
@@ -49,7 +73,7 @@ StraightCode::StraightCode(Unit& unit, const StraightKernel& kernel, const CardP
   fused_ = k.fused();
   // The table's entries are numbered before any code is made: the same in the host's text and in a graphics card's.
   for (const auto& outputs : {k.outputs(true), k.accepted, k.limited})
-    for (NodeRef r : schedule(outputs))
+    for (NodeRef r : asNeeded(g, outputs))
       if (g[r].uniform && !(g[r].op == AOp::Const && g[r].leaf == Leaf::None) &&
           entry_.try_emplace(r, static_cast<uint32_t>(table_.size())).second)
         table_.push_back(r);
@@ -75,28 +99,11 @@ LLVMValueRef StraightCode::element(LLVMValueRef columns, uint32_t column, LLVMVa
 
 // The nodes of a body in the order they are written. What a processor cannot do is look far ahead (some 200 instructions), and a
 // chain of roots, divisions and exponentials keeps it waiting while other chains stand further down. So the order is the one in
-// which a machine without that limit would begin them: of what is ready, first what the outputs ask for first.
+// which a machine without that limit would begin them: of what is ready, first what has the longest way to go to an output.
 std::vector<NodeRef> StraightCode::schedule(std::span<const NodeRef> outputs) const {
-  std::vector<NodeRef> order;  // as the outputs need them
-  std::vector<uint32_t> place(g.size(), kNone32);
-  std::vector<std::pair<NodeRef, bool>> work;
-  for (NodeRef root : outputs) {
-    work.emplace_back(root, false);
-    while (!work.empty()) {
-      const auto [r, ready] = work.back();
-      work.pop_back();
-      if (place[r] != kNone32) continue;
-      const bool leaf = g[r].uniform || g[r].leaf != Leaf::None;
-      if (ready || leaf) {
-        place[r] = static_cast<uint32_t>(order.size()), order.push_back(r);
-        continue;
-      }
-      work.emplace_back(r, true);
-      for (NodeRef o : {g[r].c, g[r].b, g[r].a})
-        if (o != kNone32 && place[o] == kNone32) work.emplace_back(o, false);
-    }
-  }
+  std::vector<NodeRef> order = asNeeded(g, outputs);
   if (x.target.isCard()) return order;                     // a card has threads for that, and pays for every live value
+  std::vector<uint32_t> place(g.size(), kNone32);
   constexpr double per = 4.0;                              // operations that begin in a cycle
   // How many operations a node is, and after how many cycles its value is there: a 2020 x86-64's, to about a half. (Twice or
   // half of `per`, or other numbers for an exponential, move the time of a kernel by 2 %; no order at all, by 25 %.)
@@ -118,11 +125,19 @@ std::vector<NodeRef> StraightCode::schedule(std::span<const NodeRef> outputs) co
   using At = std::pair<double, uint32_t>;
   std::priority_queue<At, std::vector<At>, std::greater<>> later;              // by the time they are ready
   std::priority_queue<uint32_t, std::vector<uint32_t>, std::greater<>> ready;  // by their place
-  for (NodeRef r : order) {
+  for (NodeRef r : order)
     if (!g[r].uniform && g[r].leaf == Leaf::None)
       for (NodeRef o : {g[r].a, g[r].b, g[r].c})
         if (o != kNone32) ++waits[r], users[o].push_back(r);
-    if (waits[r] == 0) later.emplace(0.0, place[r]);
+  std::vector<double> way(g.size(), 0.0);  // to the last output that hangs on it, in cycles
+  for (size_t i = order.size(); i-- > 0;) {
+    for (NodeRef u : users[order[i]]) way[order[i]] = std::max(way[order[i]], way[u]);
+    way[order[i]] += cost(order[i]).second;
+  }
+  std::ranges::stable_sort(order, std::greater<>(), [&](NodeRef r) { return way[r]; });
+  for (uint32_t i = 0; i < order.size(); ++i) {
+    place[order[i]] = i;
+    if (waits[order[i]] == 0) later.emplace(0.0, i);
   }
   std::vector<NodeRef> out;
   double now = 0.0;
@@ -250,6 +265,8 @@ LLVMValueRef StraightCode::body(const std::string& name, Of of, std::span<const 
   const bool limits = of == Of::Limit;
   const auto [fn, table, in, out, at] = begin(name);
   // One element goes as two equal lanes: of a scalar choice x86-64 makes a branch, and a wrong guess costs more than all of it.
+  // (The fence holds both together up to the store. Without it LLVM takes the operations before it for one lane alone, and
+  // their choices are branches again.)
   const unsigned lanes = std::max(width, 2u);
   const LLVMTypeRef vector = x.vec(lanes);
   auto read = [&, in = in, at = at](uint32_t c) {
@@ -257,7 +274,7 @@ LLVMValueRef StraightCode::body(const std::string& name, Of of, std::span<const 
     return width == 1 ? x.splat(load(x.f64, from), lanes) : load(vector, from);
   };
   auto write = [&, out = out, at = at](uint32_t i, LLVMValueRef v) {
-    if (width == 1) v = LLVMBuildExtractElement(b, v, x.ci32(0), "");
+    if (width == 1) v = LLVMBuildExtractElement(b, x.intrinsic("llvm.arithmetic.fence", {v}), x.ci32(0), "");
     LLVMSetAlignment(LLVMBuildStore(b, v, element(out, i, at)), 8);
   };
   const auto n = static_cast<uint32_t>(k.unknowns.size()), first = limits ? n : 0;  // where the point's columns begin
@@ -485,13 +502,7 @@ LLVMValueRef StraightCode::admit(const std::string& name) {
   LLVMSetLinkage(fn, LLVMInternalLinkage);
   LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
   LLVMValueRef card = LLVMGetParam(fn, 0), table = LLVMGetParam(fn, 1);
-  std::vector<uint8_t> needed(g.size(), 0);
-  for (NodeRef n : table_) needed[n] = 1;
-  for (const Graph::Check& c : g.checks()) needed[c.node] = 1;
-  for (NodeRef n = g.size(); n-- > 0;)
-    if (needed[n] && g[n].leaf == Leaf::None)
-      for (NodeRef o : {g[n].a, g[n].b, g[n].c})
-        if (o != kNone32) needed[o] = 1;
+  x.attr(fn, 1, "readonly"), x.attr(fn, 2, "noalias");
   auto word = [&](uint32_t at) {
     LLVMValueRef i = x.ci64(at);
     return LLVMBuildLoad2(b, x.f64, LLVMBuildGEP2(b, x.f64, card, &i, 1, ""), "");
@@ -509,8 +520,8 @@ LLVMValueRef StraightCode::admit(const std::string& name) {
     return real(LLVMBuildTrunc(b, v, x.i32, ""));
   };
   std::vector<LLVMValueRef> made(g.size(), nullptr);
-  for (NodeRef r = 0; r < g.size(); ++r) {
-    if (!needed[r]) continue;
+  std::vector<uint8_t> seen(g.size(), 0);
+  auto make = [&](NodeRef r) {
     const GraphNode& d = g[r];
     auto number = [&](NodeRef o) {
       return g[o].boolean ? LLVMBuildUIToFP(b, made[o], x.f64, "") : made[o];
@@ -521,36 +532,36 @@ LLVMValueRef StraightCode::admit(const std::string& name) {
     LLVMValueRef& v = made[r];
     switch (d.leaf) {
       case Leaf::None: break;
-      case Leaf::Param: v = word(d.a); continue;
-      case Leaf::Temperature: v = word(card_.temperature); continue;
-      case Leaf::Simparam: v = word(card_.simparams + d.a); continue;
+      case Leaf::Param: v = word(d.a); return;
+      case Leaf::Temperature: v = word(card_.temperature); return;
+      case Leaf::Simparam: v = word(card_.simparams + d.a); return;
       case Leaf::Given: {
         LLVMValueRef i = x.ci64(uint64_t(card_.given) * 8 + d.a);
         LLVMValueRef flag = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, card, &i, 1, ""), "");
         v = LLVMBuildUIToFP(b, LLVMBuildICmp(b, LLVMIntNE, flag, LLVMConstInt(x.i8, 0, 0), ""), x.f64, "");
-        continue;
+        return;
       }
       default: throw Refused("a value of the card that depends on the bias (a compiler bug)", 0);
     }
     if (d.op == AOp::Const) {
       v = x.constF(d.value, 1);
-      continue;
+      return;
     }
     if (d.op == AOp::Call || d.op == AOp::CallN) {
       v = function(x, d.function, number(d.a), d.b == kNone32 ? nullptr : number(d.b), 1);
-      continue;
+      return;
     }
     const bool integer = d.type == Type::Integer;
     if (d.type != Type::Integer && d.type != Type::Real) throw Refused("a 64-bit integer", 0);
     if (d.op == AOp::Select) {
       v = LLVMBuildSelect(b, truth(d.a), number(d.b), number(d.c), "");
-      continue;
+      return;
     }
     if (d.op == AOp::LogNot || d.op == AOp::LogAnd || d.op == AOp::LogOr) {
       v = d.op == AOp::LogNot   ? LLVMBuildNot(b, truth(d.a), "")
           : d.op == AOp::LogAnd ? LLVMBuildAnd(b, truth(d.a), truth(d.b), "")
                                 : LLVMBuildOr(b, truth(d.a), truth(d.b), "");
-      continue;
+      return;
     }
     LLVMValueRef a = number(d.a), c = d.b == kNone32 ? nullptr : number(d.b);
     switch (d.op) {
@@ -584,7 +595,62 @@ LLVMValueRef StraightCode::admit(const std::string& name) {
       case AOp::BitXor: v = real(LLVMBuildXor(b, whole(a, x.i64), whole(c, x.i64), "")); break;
       default: throw Refused("`" + std::string(kAmirOps[idx(d.op)].mnemonic) + "` of the card", 0);
     }
+  };
+  // What `root` hangs on and is not there yet, operands first.
+  auto lacking = [&](NodeRef root) {
+    std::vector<NodeRef> list, work{root};
+    while (!work.empty()) {
+      const NodeRef n = work.back();
+      work.pop_back();
+      if (made[n] || seen[n]) continue;
+      seen[n] = 1, list.push_back(n);
+      if (g[n].leaf == Leaf::None)
+        for (NodeRef o : {g[n].a, g[n].b, g[n].c})
+          if (o != kNone32) work.push_back(o);
+    }
+    for (NodeRef n : list) seen[n] = 0;
+    std::ranges::sort(list);
+    return list;
+  };
+  // A layout has thousands of cards that are none of this shape: what is asked of the parameters as they are comes first, what
+  // takes the most work last, and the first few that do not hold end it.
+  auto effort = [&](std::span<const NodeRef> nodes) {
+    uint32_t sum = 0;
+    for (NodeRef n : nodes) sum += g[n].op == AOp::Call || g[n].op == AOp::CallN || g[n].op == AOp::Pow ? 40 : 1;
+    return sum;
+  };
+  std::vector<std::pair<uint32_t, uint32_t>> order;  // (effort, check)
+  for (uint32_t c = 0; c < g.checks().size(); ++c) order.emplace_back(effort(lacking(g.checks()[c].node)), c);
+  std::ranges::sort(order);
+  LLVMBasicBlockRef no = LLVMAppendBasicBlockInContext(x.c, fn, "no");
+  LLVMValueRef holds = nullptr;
+  uint32_t since = 0;
+  auto leave = [&] {
+    if (!holds) return;
+    LLVMBasicBlockRef next = LLVMAppendBasicBlockInContext(x.c, fn, "holds");
+    LLVMBuildCondBr(b, holds, next, no);
+    LLVMPositionBuilderAtEnd(b, next);
+    holds = nullptr, since = 0;
+  };
+  for (const auto& [_, number] : order) {
+    const Graph::Check& c = g.checks()[number];
+    const std::vector<NodeRef> nodes = lacking(c.node);
+    const uint32_t more = effort(nodes);
+    if (more >= 16) leave();
+    for (NodeRef n : nodes) make(n);
+    LLVMValueRef v = made[c.node], ok;
+    if (g[c.node].boolean)
+      ok = c.value != 0.0 ? v : LLVMBuildNot(b, v, "");
+    else if (c.truth)
+      ok = LLVMBuildFCmp(b, c.value != 0.0 ? LLVMRealONE : LLVMRealOEQ, v, zero, "");
+    else
+      ok = LLVMBuildFCmp(b, LLVMRealOEQ, v, x.constF(c.value, 1), "");
+    holds = holds ? LLVMBuildAnd(b, holds, ok, "") : ok;
+    if ((since += more + 1) >= 16) leave();
   }
+  leave();
+  for (NodeRef n : table_)
+    for (NodeRef o : lacking(n)) make(o);
   std::array<LLVMValueRef, 4> finite{zero, zero, zero,
                                      zero};  // (side by side: a chain of hundreds of sums waits for itself)
   for (uint32_t e = 0; e < table_.size(); ++e) {
@@ -593,22 +659,13 @@ LLVMValueRef StraightCode::admit(const std::string& name) {
     LLVMBuildStore(b, v, LLVMBuildGEP2(b, x.f64, table, &i, 1, ""));
     // The bodies take 0 times a number of the card for 0: an entry that is finite on the shape's cards has to be so here.
     if (!g[table_[e]].boolean && g.finite(table_[e]))
-      finite[e % 4] = LLVMBuildFAdd(b, finite[e % 4], LLVMBuildFSub(b, v, v, ""), "");
+      finite[e % 4] = x.intrinsic("llvm.fma", {v, zero, finite[e % 4]});  // (infinity times 0 is no number)
   }
   LLVMValueRef all =
       LLVMBuildFAdd(b, LLVMBuildFAdd(b, finite[0], finite[1], ""), LLVMBuildFAdd(b, finite[2], finite[3], ""), "");
-  LLVMValueRef holds = LLVMBuildFCmp(b, LLVMRealOEQ, all, zero, "");
-  for (const Graph::Check& c : g.checks()) {
-    LLVMValueRef v = made[c.node], ok;
-    if (g[c.node].boolean)
-      ok = c.value != 0.0 ? v : LLVMBuildNot(b, v, "");
-    else if (c.truth)
-      ok = LLVMBuildFCmp(b, c.value != 0.0 ? LLVMRealONE : LLVMRealOEQ, v, zero, "");
-    else
-      ok = LLVMBuildFCmp(b, LLVMRealOEQ, v, x.constF(c.value, 1), "");
-    holds = LLVMBuildAnd(b, holds, ok, "");
-  }
-  LLVMBuildRet(b, holds);
+  LLVMBuildRet(b, LLVMBuildFCmp(b, LLVMRealOEQ, all, zero, ""));
+  LLVMPositionBuilderAtEnd(b, no);
+  LLVMBuildRet(b, LLVMConstInt(x.i1, 0, 0));
   return fn;
 }
 

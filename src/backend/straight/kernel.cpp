@@ -42,6 +42,10 @@ class Maker {
     each(w, [&](NodeRef& n) { n = roots[at++]; });
     eachOfKernel([&](NodeRef& n) { n = roots[at++]; });
     k->limits = w.limits;
+    roots.clear(), at = 0;
+    eachOfKernel([&](NodeRef& n) { roots.push_back(n); });
+    roots = shared(k->g, roots);
+    eachOfKernel([&](NodeRef& n) { n = roots[at++]; });
     return std::move(k);
   }
 

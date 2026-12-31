@@ -11,6 +11,7 @@
 // What the graph takes from the cards is written down as a check: a decision they agree on, and with `units` a value that is
 // 0, 1 or -1 on all of them.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -78,6 +79,12 @@ class Graph {
   NodeRef add(NodeRef a, NodeRef b) { return make(AOp::Add, a, b); }
   NodeRef sub(NodeRef a, NodeRef b) { return make(AOp::Sub, a, b); }
   NodeRef mul(NodeRef a, NodeRef b) { return make(AOp::Mul, a, b); }
+  // A product as it stands: `mul` brings a chain of them into its own order.
+  NodeRef times(NodeRef a, NodeRef b) {
+    GraphNode n;
+    n.op = AOp::Mul, n.a = std::min(a, b), n.b = std::max(a, b);
+    return add_(n);
+  }
   NodeRef neg(NodeRef a) { return make(AOp::Neg, a); }
   NodeRef reciprocal(NodeRef a) { return make(AOp::Div, constant(1.0), a); }
   NodeRef select(NodeRef c, NodeRef a, NodeRef b) { return make(AOp::Select, c, a, b); }

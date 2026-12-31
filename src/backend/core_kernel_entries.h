@@ -161,8 +161,10 @@ done:
 }
 
 ; ---- evaluations -------------------------------------------------------------------------------
-; A body over the chunk's elements, `width` at a time; what is left over at the least width that holds it, beside copies of
-; the last element. With `mixed` the table has a card a lane, four of them. Whether a body limited an element.
+; A body over the chunk's elements, `width` at a time; what is left over at the least width that holds it: 3 or 5 to 7 elements,
+; more than half of the lanes, so that the first and the last half of them fill all, some twice. With `mixed` the table has a card
+; a lane, four of them: there an element keeps its lane, and copies of the last one fill the others. Whether a body limited an
+; element.
 define internal i1 @core.run(ptr %chunk, ptr %bodies, ptr %of.four, i32 %inputs, i32 %outputs, ptr %held, ptr %made, ptr %in, ptr %out) alwaysinline {
 entry:
   %outputs.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 1
@@ -202,14 +204,48 @@ choose:
   %body.own = load ptr, ptr %body.at
   %body = select i1 %is.mixed, ptr %of.four, ptr %body.own
   %fits = icmp uge i64 %left, %w
-  br i1 %fits, label %whole, label %pad
+  %half = lshr i64 %w, 1
+  %late = sub i64 %left, %half  ; the first element of the second half
+  %eight = icmp eq i64 %w, 8
+  br i1 %fits, label %whole, label %less.than.whole
+less.than.whole:
+  br i1 %is.mixed, label %pad, label %halves
+halves:
+  %hc = phi i32 [ 0, %less.than.whole ], [ %hc.next, %halves.done ]
+  %hc.more = icmp ult i32 %hc, %inputs
+  br i1 %hc.more, label %halves.column, label %evaluate
+halves.column:
+  %hc.from.at = getelementptr ptr, ptr %input, i32 %hc
+  %hc.from = load ptr, ptr %hc.from.at
+  %hc.first = getelementptr double, ptr %hc.from, i64 %at
+  %hc.last = getelementptr double, ptr %hc.first, i64 %late
+  %hc.copy = getelementptr [8 x double], ptr %held, i32 %hc
+  %hc.in.at = getelementptr ptr, ptr %in, i32 %hc
+  store ptr %hc.copy, ptr %hc.in.at
+  br i1 %eight, label %halves.of.eight, label %halves.of.four
+halves.of.eight:
+  %hc.first.4 = load <4 x double>, ptr %hc.first, align 8
+  %hc.last.4 = load <4 x double>, ptr %hc.last, align 8
+  %hc.copy.4 = getelementptr double, ptr %hc.copy, i64 4
+  store <4 x double> %hc.first.4, ptr %hc.copy, align 8
+  store <4 x double> %hc.last.4, ptr %hc.copy.4, align 8
+  br label %halves.done
+halves.of.four:
+  %hc.first.2 = load <2 x double>, ptr %hc.first, align 8
+  %hc.last.2 = load <2 x double>, ptr %hc.last, align 8
+  %hc.all = shufflevector <2 x double> %hc.first.2, <2 x double> %hc.last.2, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+  store <4 x double> %hc.all, ptr %hc.copy, align 8  ; (one store: the body reads the four at once)
+  br label %halves.done
+halves.done:
+  %hc.next = add i32 %hc, 1
+  br label %halves
 whole:
   %b.whole = call i1 %body(ptr %table, ptr %input, ptr %output, i64 %at)
   %bad.whole = or i1 %bad, %b.whole
   %at.whole = add i64 %at, %w
   br label %next
 pad:
-  %c = phi i32 [ 0, %choose ], [ %c.next, %pad.done ]
+  %c = phi i32 [ 0, %less.than.whole ], [ %c.next, %pad.done ]
   %c.more = icmp ult i32 %c, %inputs
   br i1 %c.more, label %pad.column, label %evaluate
 pad.column:
@@ -235,7 +271,7 @@ pad.done:
   %c.next = add i32 %c, 1
   br label %pad
 evaluate:
-  %o = phi i32 [ 0, %pad ], [ %o.next, %evaluate.one ]
+  %o = phi i32 [ 0, %pad ], [ 0, %halves ], [ %o.next, %evaluate.one ]
   %o.more = icmp ult i32 %o, %outputs
   br i1 %o.more, label %evaluate.one, label %run
 evaluate.one:
@@ -257,7 +293,23 @@ give.column:
   %into.at = getelementptr ptr, ptr %output, i32 %g
   %into = load ptr, ptr %into.at
   %into.first = getelementptr double, ptr %into, i64 %at
-  br label %give.one
+  %into.last = getelementptr double, ptr %into.first, i64 %late
+  %given.last = getelementptr double, ptr %given.column, i64 %half
+  br i1 %is.mixed, label %give.one, label %give.halves
+give.halves:
+  br i1 %eight, label %give.eight, label %give.four
+give.eight:
+  %given.first.4 = load <4 x double>, ptr %given.column, align 8
+  %given.last.4 = load <4 x double>, ptr %given.last, align 8
+  store <4 x double> %given.first.4, ptr %into.first, align 8
+  store <4 x double> %given.last.4, ptr %into.last, align 8
+  br label %give.done
+give.four:
+  %given.first.2 = load <2 x double>, ptr %given.column, align 8
+  %given.last.2 = load <2 x double>, ptr %given.last, align 8
+  store <2 x double> %given.first.2, ptr %into.first, align 8
+  store <2 x double> %given.last.2, ptr %into.last, align 8
+  br label %give.done
 give.one:
   %j = phi i64 [ 0, %give.column ], [ %j.next, %give.one ]
   %given.at = getelementptr double, ptr %given.column, i64 %j

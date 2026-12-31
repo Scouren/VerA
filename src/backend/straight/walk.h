@@ -45,6 +45,10 @@ Walked walk(Graph& g, const WalkInput& in);
 std::vector<NodeRef> rebuilt(const Graph& from, Graph& to, std::span<const NodeRef> roots,
                              std::span<const NodeRef> unknowns, bool thaw);
 
+// `roots` with their products taken apart and put together anew, so that products with common factors share them: a b c and a b d
+// have one a b. (rebuild.cpp)
+std::vector<NodeRef> shared(Graph& g, std::span<const NodeRef> roots);
+
 // Per output its partial by each of the inputs (leaves), as more nodes of the graph: vertices of the graph of local partials
 // eliminated one by one, the one with the fewest products first.
 std::vector<std::vector<NodeRef>> partials(Graph& g, std::span<const NodeRef> outputs, std::span<const NodeRef> inputs);

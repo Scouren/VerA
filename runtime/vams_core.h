@@ -101,7 +101,7 @@ typedef struct vams_core_window_args {
   uint32_t slots;
 } vams_core_window_args;
 #define VAMS_CORE_NO_SEED 0xffffffffu
-#define VAMS_CORE_WINDOW_GROUP 128u /* threads a group of the entry of a graphics card's image */
+#define VAMS_CORE_WINDOW_GROUP 128u /* threads a group of the entry of a graphics card's image, and never more */
 
 typedef void vams_core_initialize(double* card);
 typedef uint8_t vams_core_set(double* card, const char* name, size_t length,

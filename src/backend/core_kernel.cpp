@@ -44,6 +44,11 @@ class CoreKernel : CoreTables {
     std::string text = portableIr(textOf(unit.mod));
     for (size_t at = 0; (at = text.find("define internal ", at)) != std::string::npos; ++at)
       text.insert(text.find(" {\n", at), " alwaysinline");
+    // Launched in groups of so many (vams_core_window_args). Unsaid, LLVM allows for 1,024 and to fit those gives each thread 64 to
+    // 192 of the 256 vector registers: the rest of its values go through memory.
+    if (options.gpu[0].kind == GpuTarget::Amdgcn)
+      text.insert(text.find(" {\n", text.find("define amdgpu_kernel ")),
+                  std::format(" \"amdgpu-flat-work-group-size\"=\"1,{}\"", VAMS_CORE_WINDOW_GROUP));
     return out + text;
   }
 

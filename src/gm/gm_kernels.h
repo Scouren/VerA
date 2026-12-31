@@ -134,12 +134,14 @@ struct Kernels {
   static F expFull(F x) { return orNan(x, expCore(clampExp(x), F(0.0), false, true)); }
 
   // For many lanes in a long straight line (kernels by shape): no table, which a CPU without a permutation of 16 numbers reads
-  // lane by lane, and no special case. Below -708.39 it is e^-708.39, above 709.78 e^709.78; what a NaN gives is any number.
+  // lane by lane, and no special case. Below -600 it is e^-600, above 709.78 e^709.78; what a NaN gives is any number. (Down at
+  // e^-708 a saturation current of 1e-14 times it is a denormal number, which costs a CPU over a hundred cycles, in every lane
+  // of a diode that is off.)
   static F expStraight(F x) {
     using tab::kExpStraight;
     const auto& p = kExpStraight;
     x = O::sel(x > F(709.78), F(709.78), x);
-    x = O::sel(x < F(-708.39), F(-708.39), x);
+    x = O::sel(x < F(-600.0), F(-600.0), x);
     F kd = fma(x, F(tab::kInvLn2), F(kShift));
     I scale = O::bits(kd) << 52;
     kd = kd - kShift;

@@ -25,6 +25,27 @@ class CoreKernel {
     if (facts.limits) limitPoint(kernel, facts.limitPlan, place);
   }
 
+  // The image for a graphics card: one module, one entry, everything in it.
+  std::string image(const CodegenOptions& options, const TargetInfo& host) const {
+    TargetInfo card = host;
+    card.triple = "nvptx64-nvidia-cuda", card.cpu = options.gpu[0].cpu, card.features = "";
+    CoreUnit unit(options, card);
+    StraightCode code(unit, k, {facts.given, facts.temperature, facts.simparams}, facts.fields);
+    if (!code.hasWindow())
+      throw Refused("a window of steps is for a kernel without state whose unknowns are its terminals", 0);
+    code.window(shape.kernel + "_window", VAMS_CORE_WINDOW_GROUP);
+    if (std::string error = invalidity(unit.mod, "the LLVM IR of a kernel"); !error.empty()) throw Refused(error, 0);
+    std::string out = std::format(
+        "; the window of kernel {} of model {} for a graphics card, made by vamsc --emit=core\n"
+        "target triple = \"nvptx64-nvidia-cuda\"\n",
+        shape.kernel, shape.model);
+    // A call would hand its numbers over through memory.
+    std::string text = portableIr(textOf(unit.mod));
+    for (size_t at = 0; (at = text.find("define internal ", at)) != std::string::npos; ++at)
+      text.insert(text.find(" {\n", at), " alwaysinline");
+    return out + text;
+  }
+
   std::string make(const CodegenOptions& options, const TargetInfo& host) {
     CoreUnit unit(options, host);
     const auto n = static_cast<uint32_t>(k.unknowns.size()), all = static_cast<uint32_t>(facts.nodeOf.size()),
@@ -106,6 +127,9 @@ class CoreKernel {
     table("carries", arrayOf("ptr", widths));
     code.admit("kernel.admit");
     words = code.tableSize();
+    if (code.hasWindow()) code.window("kernel.window", 0);
+    values["window"] = code.hasWindow() ? "call void @kernel.window(ptr %args, i64 %element)\n  ret void"
+                                        : "call void @llvm.trap()\n  unreachable";
     if (std::string error = invalidity(x.mod, "the LLVM IR of a kernel"); !error.empty()) throw Refused(error, 0);
   }
 
@@ -238,7 +262,8 @@ std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const St
     return std::unexpected(GpuGap{"there is no terminal `" + shape.reference + "`", 0});
   try {
     const auto kernel = makeStraight(input);
-    std::string text = CoreKernel(shape, facts, *kernel).make(options, host);
+    CoreKernel out(shape, facts, *kernel);
+    std::string text = options.gpu.empty() ? out.make(options, host) : out.image(options, host);
     if (std::string error = mistakeInIr(text); !error.empty()) return std::unexpected(GpuGap{error, 0});
     return CoreText{std::move(text), {}};
   } catch (const Refused& r) {

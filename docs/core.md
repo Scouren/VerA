@@ -76,6 +76,10 @@ The kernel's text has `layout`, `dc_pattern`, `linearize`, `linearize_static`, `
 | `example` | writes a card of the shape, finished: the model's words |
 | `admit` | from a finished card the kernel's table, and whether the kernel is this card's |
 
+| `window` | on the host: one instance at one step of a window of time steps (`vams_core_window_args`), limited against the point it was last evaluated at, evaluated there, currents and charges carried back to the iterate. For kernels without state whose unknowns are their terminals; in the others it traps |
+
+* **For a graphics card**, `--gpu=nvptx64[:sm_75]` beside `--shape` gives the image as a text of its own: one entry `<kernel>_window`, `vams_core_window_args` by value with pointers into global
+  memory, element = `ctaid.x * 128 + tid.x`, everything inlined, no contraction that is not written. It has the bits of the host's `window`.
 * **`admit` takes every decision and every folded number anew.** One differs: false. So a kernel refuses cards that it could serve, and serves none that it was not made for.
 * **The table** stands one word behind the model's card (`card[words + 1 ..]`). With `mixed` it has four numbers an entry, a card a lane.
 * **It links with its model**: the noise, the cold start and the pattern at DC are the model's own at the merged unknowns' potentials. The symbol `vera_v14_<model>__made_<hash>` stands for the source
@@ -104,6 +108,8 @@ parsed again, verified, and searched for calls without a body.
 * `unittests/test_core.cpp`: limits beside SPICE's rules written out, charges along accepted points, a batch in parts; a kernel beside its model; the same kernel from a device with other names.
 * `tools/core_kernel.py LIBRARY.so MODEL KERNEL KERNEL.shape`: a kernel beside `linearize` of its model on 5,000 points, half of them with ties, and on random cards near the shape's that `admit` takes:
   within 1e-12 of the largest number of its plane, or within ten times what the model moves by with the last place of its inputs; each width, `mixed` and parts of a chunk by bits.
+* `tools/core_card.py LIBRARY.so MODEL KERNEL KERNEL.shape KERNEL.ptx`: the image on an NVIDIA card beside the host's `window`, bit for bit. On an RTX 3070, 17 of the simulator's shapes, 20 random windows
+  each, 1.9 million numbers: none differs.
 * `tools/core_compare.py MODEL.va OURS.so THEIRS.so`: a device beside another compiler's on random cards, points and iterates, along accepted points. Against VerA 0.23.0, 200 cards of 20 points:
   `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits. On 40 cards near the defaults of 8 points, the 50 of the simulator's models that
   come out and take their default card: currents within 2e-13 (most of them 1e-15), L-UTSOI's within 4e-10, charges and partials the same but for the rounding of what cancels; limited points and

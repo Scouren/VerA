@@ -359,11 +359,11 @@ const std::string kTransistor = R"(module mos(d, g, s, b); inout d, g, s, b; ele
     // One root in two places, of a negative number where neither is.
     if (vgs > 0.4 && vds > 0.4) I(di, s) <+ 1e-6 * sqrt(vds * vgs - 0.1);
     if (vgs > 1.0 && vds > 0.2) I(di, s) <+ 1e-6 * sqrt(vds * vgs - 0.1) * vgs;
-    vj = $limit(V(b, s), "pnjlim", ut, ut * ln(ut / (sqrt(2.0) * is)));
-    I(b, s) <+ is * (limexp(vj / ut) - 1.0) + 1e-12 * V(b, s);
+    vj = $limit(V(b, di), "pnjlim", ut, ut * ln(ut / (sqrt(2.0) * is)));
+    I(b, di) <+ is * (limexp(vj / ut) - 1.0) + 1e-12 * V(b, di);
     if (vj < 0.5 * pj) qj = cj * pj / (1.0 - mj) * (1.0 - pow(1.0 - vj / pj, 1.0 - mj));
     else qj = cj * pj / (1.0 - mj) * (1.0 - pow(0.5, 1.0 - mj)) + cj * pow(0.5, -mj) * (vj - 0.5 * pj);
-    I(b, s) <+ ddt(qj);
+    I(b, di) <+ ddt(qj);
     cgs = 1e-14 * (1.0 + ddx(id, V(g)));
     held = 0.5 * $prev(cgs) + 0.5 * cgs;
     I(g, s) <+ ddt(held * V(g, s));
@@ -479,11 +479,14 @@ TEST(a_kernel_by_shape_is_its_model) {
     // The state after a point, and the limited junction.
     const auto after = m.run("accept", {x[0], x[1], x[2], x[3], x[0], times, before}, 1, 0, n), own = k.run("accept", in, 1, 0, n);
     const auto limited = m.run("limit", {x[0], x[1], x[2], x[3], x[0], x[1], x[2], x[3], x[0], x[1], times}, 5, 0, n);
+    size_t moves = 0;
     const auto kept = k.run("limit", {x[0], x[1], x[2], x[3], x[1], x[2], x[3], x[0], times}, 4, 0, n);
     for (size_t e = 0; e < n; ++e) {
       CHECK(std::fabs(after[0][e] - own[0][e]) <= 1e-12 * std::fabs(after[0][e]));
-      for (int u = 0; u < 4; ++u) CHECK(near(limited[u][e], kept[u][e]));
+      for (int u = 0; u < 4; ++u) CHECK(near(u ? limited[u][e] : limited[4][e], kept[u][e]));  // di moves, and d is with it
+      moves += limited[4][e] != x[0][e];
     }
+    CHECK(moves > 10);
   };
   compare("the shape's card");
   auto card = [&](std::vector<std::pair<const char*, double>> settings) {
@@ -499,6 +502,80 @@ TEST(a_kernel_by_shape_is_its_model) {
   CHECK(card({{"parts", 4.0}}) == false);  // a turn of the loop more
   CHECK(card({{"type", -1.0}}));           // a number like others, without `units`
   compare("the other type");
+}
+
+// A window of steps, on the host: each instance and step limited from its last point, evaluated, carried back to the iterate.
+TEST(a_kernel_by_shape_does_a_window_of_steps) {
+  const std::string text = std::regex_replace(kTransistor, std::regex("held = [^;]*;"), "held = cgs;");
+  Core m("mos", text, kTransistorShape);
+  if (!m.at) return;
+  Core k = m;
+  k.name = "mos_n", k.at = k.entry<const vams_core_layout>("layout");
+  const vams_core_layout& at = *k.at;
+  CHECK_EQ(int(at.state_count), 0);
+  const size_t words = m.at->word_count;
+  CHECK_EQ(int(k.entry<vams_core_example>("example")(k.card.data())), 0);
+  k.card.resize(words + 1 + at.word_count);
+  CHECK(k.entry<vams_core_admit>("admit")(k.card.data(), k.card.data() + words + 1));
+
+  constexpr uint32_t kInstances = 5, kLanes = 3, kLive = 2, kSlots = 4, kNets = 6, kFirst = 2;
+  std::mt19937_64 rng(3);
+  auto volts = [&](size_t n) {
+    std::vector<double> v(n);
+    for (double& x : v) x = std::uniform_real_distribution(-2.0, 2.0)(rng);
+    return v;
+  };
+  std::vector<double> x = volts(size_t(kNets) * kSlots), last = volts(size_t(kFirst + 4 * kInstances) * kSlots), multiplier{1, 2, 3, 1, 2};
+  const std::vector<double> before = last;
+  const std::vector<uint32_t> slot{3, 0, 1}, seed{VAMS_CORE_NO_SEED, 2, VAMS_CORE_NO_SEED}, card(kInstances, 0);
+  std::vector<uint32_t> rows(kFirst + 4 * kInstances), limited(kLanes, 0);
+  for (uint32_t& r : rows) r = static_cast<uint32_t>(rng() % kNets);
+  const uint32_t outputs = at.linearize_count;
+  std::vector<double> cells(size_t(outputs) * kInstances * kLanes, -7.0);
+  std::vector<float> partials(size_t(outputs) * kInstances * kLanes, -7.0f);
+  const vams_core_window_args args{x.data(), last.data(), slot.data(), seed.data(), limited.data(), cells.data(), partials.data(),
+                                   rows.data(), multiplier.data(), card.data(), k.card.data() + words + 1, kFirst, 0, 0,
+                                   kInstances, kLanes, kLive, kSlots};
+  for (size_t e = 0; e < kInstances * kLanes + 2; ++e) k.entry<vams_core_window>("window")(&args, e);
+
+  std::vector<uint32_t> moved(kLanes, 0);
+  for (uint32_t i = 0; i < kInstances; ++i)
+    for (uint32_t lane = 0; lane < kLanes; ++lane) {
+      std::vector<double> now, was;
+      for (uint32_t u = 0; u < 4; ++u) {
+        const size_t own = kFirst + size_t(u) * kInstances + i, row = size_t(rows[own]) * kSlots;
+        now.push_back(x[row + slot[lane]]);
+        was.push_back(seed[lane] == VAMS_CORE_NO_SEED ? before[own * kSlots + slot[lane]] : x[row + seed[lane]]);
+      }
+      if (lane >= kLive) {
+        CHECK_EQ(cells[(i)*kLanes + lane], -7.0);
+        continue;
+      }
+      std::vector<double> in = now;
+      in.insert(in.end(), was.begin(), was.end()), in.push_back(multiplier[i]);
+      std::vector<double> point = k.one("limit", in, 4);
+      for (uint32_t u = 0; u < 4; ++u) {
+        moved[lane] |= std::fabs(point[u] - now[u]) > 1e-9;
+        CHECK_EQ(last[(kFirst + size_t(u) * kInstances + i) * kSlots + slot[lane]], point[u]);
+      }
+      std::vector<double> at_point = point;
+      at_point.push_back(multiplier[i]);
+      std::vector<double> out = k.one("linearize", at_point, outputs);
+      auto place = [&](uint8_t plane, uint8_t row) {
+        for (uint32_t o = 0;; ++o)
+          if (at.outputs[o].plane == plane && at.outputs[o].row == row) return o;
+      };
+      for (uint32_t o = 0; o < outputs; ++o)
+        if (const auto [plane, row, column] = at.outputs[o]; plane % 2)
+          out[place(plane - 1, row)] += out[o] * ((now[column] - point[column]) - (now[at.reference] - point[at.reference]));
+      for (uint32_t o = 0, cell = 0, partial = 0; o < outputs; ++o)
+        if (at.outputs[o].plane % 2)
+          CHECK_EQ(partials[(size_t(partial++) * kInstances + i) * kLanes + lane], static_cast<float>(out[o]));
+        else
+          CHECK_EQ(cells[(size_t(cell++) * kInstances + i) * kLanes + lane], out[o]);
+    }
+  for (uint32_t lane = 0; lane < kLanes; ++lane) CHECK_EQ(limited[lane], moved[lane]);
+  CHECK(moved[0] || moved[1]);
 }
 
 // Nothing in the compiler knows a name: a device with other names has the same kernel but for them.

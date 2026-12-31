@@ -1,5 +1,7 @@
 // The code of a straight-line kernel: its bodies as LLVM functions, one a width, and `admit`.
 #pragma once
+#include <functional>
+
 #include "../llvm_unit.h"
 #include "kernel.h"
 
@@ -22,11 +24,25 @@ class StraightCode {
   LLVMValueRef body(const std::string& name, Of of, std::span<const NodeRef> outputs, unsigned width, bool mixed);
   // The same with the columns of an iterate for the table: the currents among the outputs carried there along the conductances.
   LLVMValueRef carry(const std::string& name, unsigned width);
-  // i1(ptr card, ptr table): fills the table; whether every check holds. After all bodies: they say what the table has.
+  // i1(ptr card, ptr table): fills the table; whether every check holds.
   LLVMValueRef admit(const std::string& name);
   uint32_t tableSize() const { return static_cast<uint32_t>(table_.size()); }
 
+  // One instance at one step of a window of time steps (vams_core_window), whole: limited against the point it was last evaluated
+  // at, evaluated there, its currents and charges carried back to the iterate. For kernels without state whose unknowns are their
+  // terminals. On the host `void(ptr args, i64 element)`; `threads`: a CUDA kernel with so many threads a block, one an element.
+  LLVMValueRef window(const std::string& name, unsigned threads);
+  bool hasWindow() const { return k.states.empty() && k.unknowns.size() == k.terminals && fields_ == 1; }
+
  private:
+  // Where the values of a point and of a card come from.
+  struct Source {
+    std::function<LLVMValueRef(Leaf, uint32_t)> leaf;  // an unknown as it is, not against the reference
+    std::function<LLVMValueRef(uint32_t)> entry;       // of the table
+  };
+  void values(std::span<const NodeRef> outputs, unsigned lanes, const Source& from,
+              const std::function<void(uint32_t, LLVMValueRef)>& done);
+  LLVMValueRef taintOf(std::span<const LLVMValueRef> values, unsigned lanes);
   struct Columns {  // the parameters of a function being written
     LLVMValueRef fn, table, in, out, at;
   };
@@ -36,7 +52,6 @@ class StraightCode {
   LLVMValueRef any(LLVMValueRef mask, unsigned width);
   std::vector<NodeRef> schedule(std::span<const NodeRef> outputs) const;
   void planFusion();
-  uint32_t entryOf(NodeRef n);
 
   Unit& x;
   LLVMBuilderRef b;

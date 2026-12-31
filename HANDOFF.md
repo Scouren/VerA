@@ -62,7 +62,8 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass; OSDI stays. Done (branch `core`, `docs/core.md`): the output with
    limits, cold starts, noise and state; `$prev`; `$abstime`; 56 of 61 of the simulator's models come out, compared with VerA's by `tools/core_compare.py`; **kernels by shape** (`--shape`,
    `src/backend/straight/`), held to their models by `tools/core_kernel.py`. Whole models compute once in `finish` what the card decides, and take 1.19 times VerA's cycles in the
-   mean (1.94 before). Next: a kernel's `window` for GPUs (`nvptx64` first); `idt` (PSP's NQS), `@(initial_step)` (VBIC), `timer` (sources); shapes found from many cards; `names` and `values`; a file
+   mean (1.94 before). A kernel's `window` runs on the host and, as an image (`--gpu=nvptx64`), on an
+   NVIDIA card with the host's bits. Next: `idt` (PSP's NQS), `@(initial_step)` (VBIC), `timer` (sources); shapes found from many cards; `names` and `values`; a file
    of dependencies. L-UTSOI's currents are off by 4e-10, cause not looked for.
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
 4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of vamsc (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved

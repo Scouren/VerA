@@ -8,6 +8,7 @@ namespace vams::be {
 inline constexpr std::string_view kKernelIntrinsics[][2] = {
     {"llvm.ctlz.i64", "declare i64 @llvm.ctlz.i64(i64, i1)\n"},
     {"llvm.cttz.i64", "declare i64 @llvm.cttz.i64(i64, i1)\n"},
+    {"llvm.trap", "declare void @llvm.trap()\n"},
 };
 
 inline constexpr std::string_view kKernelEntries = R"(
@@ -309,6 +310,12 @@ run:
   br label %done
 done:
   ret i32 0
+}
+
+; ---- a window of steps ---------------------------------------------------------------------------
+; Instance %element / lanes at step %element % lanes (vams_core_window_args).
+define void @${symbol}window(ptr %args, i64 %element) {
+  ${window}
 }
 
 ; ---- what the model itself does, at the merged unknowns' potentials ------------------------------

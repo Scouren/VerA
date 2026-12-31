@@ -76,6 +76,28 @@ typedef struct vams_core_chunk {
   const double* mixed;
 } vams_core_chunk;
 
+/* Every instance of a kernel at the steps of a window, `lanes` steps side by side: what `window` limits, evaluates and carries to
+ * the iterate, whatever the instances' cards. Instance i's value v lies at row v * instances + i of the kernel's rows of an array.
+ * On a graphics card the pointers are into its global memory. */
+typedef struct vams_core_window_args {
+  double* x;              /* unknowns by row, `slots` planes of a row side by side; step `lane` stands in plane slot[lane] */
+  double* last;           /* the points last evaluated, by first_point's rows and planes as x: where a limit starts from, */
+  const uint32_t* slot;   /* but for a step whose seed names a plane of x */
+  const uint32_t* seed;   /* VAMS_CORE_NO_SEED: none */
+  uint32_t* limited;      /* 1 for a step with an instance evaluated elsewhere than at its iterate */
+  double* cells;          /* at the iterate, `lanes` side by side: by first_cell's rows the currents, then the charges; */
+  float* partials;        /* by first_partial's the conductances, then the capacitances, in the kernel's order each */
+  const uint32_t* rows;   /* the row of x of each terminal, by first_point's rows */
+  const double* multiplier;
+  const uint32_t* card;   /* per instance: which table */
+  const double* tables;   /* a kernel's table (`admit`) a card */
+  uint32_t first_point, first_cell, first_partial, instances, lanes;
+  uint32_t live;          /* the steps in the window now */
+  uint32_t slots;
+} vams_core_window_args;
+#define VAMS_CORE_NO_SEED 0xffffffffu
+#define VAMS_CORE_WINDOW_GROUP 128u /* threads a group of the entry of a graphics card's image */
+
 typedef void vams_core_initialize(double* card);
 typedef uint8_t vams_core_set(double* card, const char* name, size_t length,
                               double value); /* set, set_simparam, instance */
@@ -86,6 +108,8 @@ typedef uint64_t vams_core_collapse(const double* card, uint8_t* roots);
  * model's words. `admit`: whether it is the card's kernel, and its table; an evaluation finds the table one word behind the card. */
 typedef uint8_t vams_core_example(double* card);
 typedef bool vams_core_admit(const double* card, double* table);
+/* Instance element / lanes at step element % lanes. For a kernel without state and without an unknown of its own; else it traps. */
+typedef void vams_core_window(const vams_core_window_args* args, size_t element);
 typedef void vams_core_dc_pattern(const double* card, uint64_t* rows);
 typedef uint32_t vams_core_evaluate(
     const vams_core_chunk* chunk); /* linearize, linearize_static, seed, limit, accept, noise */

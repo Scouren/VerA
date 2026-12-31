@@ -99,7 +99,8 @@ std::string usageText() {
       "                         core    a device for a circuit simulator, as LLVM IR text (docs/core.md), on standard\n"
       "                                 output (or the file -o names)\n"
       "  --name=<name>          --emit=core: the model's name in the symbols (default: the module's)\n"
-      "  --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this file\n"
+      "  --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this file;\n"
+      "                         with --gpu=nvptx64 the kernel's image for a graphics card\n"
       "  -o <file>              output file\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
       "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
@@ -677,6 +678,10 @@ Problem combinationProblem(const Options& o) {
   if (!o.runTolerance.empty() && !o.run) return "--tolerance needs --run";
   if (o.codegen.gpu.empty()) return {};
 
+  if (o.emit == EmitKind::Core)
+    return !o.coreShape.empty() && o.codegen.gpu.size() == 1 && o.codegen.gpu[0].kind == GpuTarget::Nvptx64
+               ? ""
+               : "--emit=core has code for a graphics card of a kernel alone: --shape, and --gpu=nvptx64";
   const bool host = std::ranges::contains(o.codegen.gpu, GpuTarget::Host, &GpuTarget::kind);
   if (emits && !library)
     return "--gpu makes a GPU image, or with --emit=shared or --emit=lib a library that holds images; it has no "

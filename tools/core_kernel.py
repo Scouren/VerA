@@ -8,7 +8,7 @@ On the shape's first card, then on random ones that `admit` takes: every current
 with a minus. Half of the points have ties (0, 0.35, 0.7, 1.2 V). A difference over the tolerance counts when it is over ten
 times what the model itself moves by with one last place of the point and of the card (more than that the model does not say),
 or the kernel by its own: a wrong formula is off without being noisy. The largest of those is told as "noise". It counts over 1e-18 A or S (a fused product keeps the rounding that the model's a*b - c loses at 0). Then by bits: each width, `mixed`, any part of a chunk and
-`linearize_static` against width 1; `noise`, `limit`, `seed` and `accept` against the model's. The exit status is 1 when one
+`linearize_static` against width 1; `window` against limit, linearize and the way back to the iterate written out; `noise`, `limit`, `seed` and `accept` against the model's. The exit status is 1 when one
 fails."""
 import argparse
 import ctypes as C
@@ -25,6 +25,16 @@ def columns(values):
     """[[value per element] per column] as an array of columns, and what keeps it alive."""
     kept = [(F64 * len(v))(*v) for v in values]
     return (COLUMN * max(len(kept), 1))(*[C.cast(c, COLUMN) for c in kept]), kept
+
+
+class Window(C.Structure):
+    _fields_ = [("x", COLUMN), ("last", COLUMN), ("slot", C.POINTER(C.c_uint32)), ("seed", C.POINTER(C.c_uint32)), ("limited", C.POINTER(C.c_uint32)),
+                ("cells", COLUMN), ("partials", C.POINTER(C.c_float)), ("rows", C.POINTER(C.c_uint32)), ("multiplier", COLUMN),
+                ("card", C.POINTER(C.c_uint32)), ("tables", COLUMN)] + [(n, C.c_uint32) for n in (
+                    "first_point", "first_cell", "first_partial", "instances", "lanes", "live", "slots")]
+
+
+assert C.sizeof(Window) == 120
 
 
 class Pair:
@@ -246,6 +256,70 @@ class Pair:
                     self.fail("carried", f"row {row}: {alone[i][e]!r} for {math.fsum(f)!r}")
         self.the_models_own(given, place, count)
 
+    def window(self, instances=37, lanes=5, live=4, slots=7, expect=True):
+        """A window of steps with everything apart: what `window` reads (the arrays by name) and, if asked, what each has to hold
+        after it."""
+        k, rng, at = self.kernel, self.rng, self.kernel.at
+        n, words = at.unknowns, at.words
+        kinds = [o[0] for o in self.outputs]
+        cells, partials = [i for i, p in enumerate(kinds) if p in (0, 2)], [i for i, p in enumerate(kinds) if p in (1, 3)]
+        first_point, first_cell, first_partial, nets = 3, 2, 1, 29
+        value = lambda: rng.choice((0.0, 0.35, 0.7, 1.2, rng.uniform(-3, 3)))
+        a = {
+            "x": [value() for _ in range(nets * slots)],
+            "last": [value() for _ in range((first_point + n * instances) * slots)],
+            "slot": rng.sample(range(slots), lanes),
+            "seed": [rng.choice((0xffffffff, rng.randrange(slots))) for _ in range(lanes)],
+            "limited": [0] * lanes,
+            "cells": [7.0] * ((first_cell + len(cells) * instances) * lanes),
+            "partials": [7.0] * ((first_partial + len(partials) * instances) * lanes),
+            "rows": [rng.randrange(nets) for _ in range(first_point + n * instances)],
+            "multiplier": [rng.choice((1.0, 3.0)) for _ in range(instances)],
+            "card": [rng.randrange(2) for _ in range(instances)],
+            "tables": [self.table[w] for w in range(words)] * 2,
+        }
+        numbers = dict(first_point=first_point, first_cell=first_cell, first_partial=first_partial, instances=instances, lanes=lanes, live=live, slots=slots)
+        after = {name: list(v) for name, v in a.items()}
+        floats = lambda c: at.reference != 255 and at.floating >> c & 1
+        for i in range(instances if expect else 0):
+            for lane in range(live):
+                own = [first_point + u * instances + i for u in range(n)]
+                row = [a["rows"][p] * slots for p in own]
+                now = [a["x"][r + a["slot"][lane]] for r in row]
+                was = [a["last"][p * slots + a["slot"][lane]] if a["seed"][lane] == 0xffffffff else a["x"][r + a["seed"][lane]] for p, r in zip(own, row)]
+                m = [[a["multiplier"][i]]]
+                point = [c[0] for c in self.run(k, "limit", [[v] for v in now] + [[v] for v in was] + m, n)[0]] if at.limits else now
+                out = [c[0] for c in self.run(k, "linearize", [[v] for v in point] + m, at.outputs)[0]]
+                away = [p - q for p, q in zip(now, point)]
+                sites = [r for p, r, c in self.outputs if p == 2]
+                for j, (plane, r, c) in enumerate(self.outputs):
+                    if plane in (1, 3):
+                        to = [i_ for i_, o in enumerate(self.outputs) if o[0] == plane - 1 and o[1] == r][0]
+                        out[to] += out[j] * (away[c] - away[at.reference] if floats(c) else away[c])
+                if any(not (p == q or any(point[j] == now[j] and point[u] == now[j] + (now[u] - now[j]) for j in range(n))) for u, (p, q) in enumerate(zip(now, point))):
+                    after["limited"][lane] = 1
+                for p, v in zip(own, point):
+                    after["last"][p * slots + a["slot"][lane]] = v
+                for index, j in enumerate(cells):
+                    after["cells"][(first_cell + index * instances + i) * lanes + lane] = out[j]
+                for index, j in enumerate(partials):
+                    after["partials"][(first_partial + index * instances + i) * lanes + lane] = C.c_float(out[j]).value
+        return a, numbers, after
+
+    KINDS = {"slot": C.c_uint32, "seed": C.c_uint32, "limited": C.c_uint32, "rows": C.c_uint32, "card": C.c_uint32, "partials": C.c_float}
+
+    def by_window(self):
+        a, numbers, after = self.window()
+        arrays = {name: (self.KINDS.get(name, F64) * len(v))(*v) for name, v in a.items()}
+        args = Window(**{name: C.cast(v, dict(Window._fields_)[name]) for name, v in arrays.items()}, **numbers)
+        f = self.kernel.entry("window")
+        f.restype = None
+        for element in range(numbers["instances"] * numbers["lanes"] + 9):
+            f(C.byref(args), C.c_size_t(element))
+        for name, v in after.items():
+            if not all(p == q or (p != p and q != q) for p, q in zip(arrays[name], v)):
+                self.fail(f"window: `{name}`", next(f"{i}: {p!r} for {q!r}" for i, (p, q) in enumerate(zip(arrays[name], v)) if p != q))
+
     def the_models_own(self, given, place, count):
         k, whole, n, rng = self.kernel, self.model, self.kernel.at.unknowns, self.rng
         spread = lambda columns_: [[0.0] * count if p is None else columns_[p] for p in place]
@@ -314,6 +388,8 @@ def main():
     given, ours, _ = pair.compare(place, a.points, a.tolerance, worst, "the shape's card")
     pair.static, _ = pair.run(k, "linearize_static", given, k.at.outputs)
     pair.by_bits(given, ours, place)
+    if k.at.states == 0 and k.at.unknowns == k.at.terminals and k.at.fields == 1:
+        pair.by_window()
     said = f"{a.kernel}: {a.points} points: " + ", ".join(f"{d} {w[0]:.1e}" for d, w in sorted(worst.items()))
     # Cards near the shape's: a few parameters scaled, or 0 or 1, and another temperature.
     if a.cards:

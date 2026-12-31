@@ -1,6 +1,8 @@
 // Code for the bodies of a straight-line kernel and for `admit` (emit.h).
 #include "emit.h"
 
+#include "../../../runtime/vams_core.h"
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -45,6 +47,12 @@ LLVMValueRef function(Unit& x, Builtin f, LLVMValueRef a, LLVMValueRef c, unsign
 StraightCode::StraightCode(Unit& unit, const StraightKernel& kernel, const CardPlaces& card, uint32_t fields)
     : x(unit), b(unit.b), k(kernel), g(kernel.g), card_(card), fields_(fields) {
   planFusion();
+  // The table's entries are numbered before any code is made: the same in the host's text and in a graphics card's.
+  for (const auto& outputs : {k.outputs(true), k.accepted, k.limited})
+    for (NodeRef r : schedule(outputs))
+      if (g[r].uniform && !(g[r].op == AOp::Const && g[r].leaf == Leaf::None) &&
+          entry_.try_emplace(r, static_cast<uint32_t>(table_.size())).second)
+        table_.push_back(r);
 }
 
 // One plan for all bodies, so that they agree to the bit: a product with one reader in all of them together goes into the sum
@@ -73,12 +81,6 @@ void StraightCode::planFusion() {
         break;
       }
   }
-}
-
-uint32_t StraightCode::entryOf(NodeRef n) {
-  const auto [at, fresh] = entry_.try_emplace(n, static_cast<uint32_t>(table_.size()));
-  if (fresh) table_.push_back(n);
-  return at->second;
 }
 
 StraightCode::Columns StraightCode::begin(const std::string& name) {
@@ -122,7 +124,8 @@ std::vector<NodeRef> StraightCode::schedule(std::span<const NodeRef> outputs) co
         if (o != kNone32 && place[o] == kNone32) work.emplace_back(o, false);
     }
   }
-  constexpr double per = 4.0;  // operations that begin in a cycle
+  if (x.target.triple.starts_with("nvptx")) return order;  // a card has threads for that, and pays for every live value
+  constexpr double per = 4.0;                              // operations that begin in a cycle
   // How many operations a node is, and after how many cycles its value is there: a 2020 x86-64's, to about a half. (Twice or
   // half of `per`, or other numbers for an exponential, move the time of a kernel by 2 %; no order at all, by 25 %.)
   auto cost = [&](NodeRef r) -> std::pair<double, double> {
@@ -199,45 +202,21 @@ LLVMValueRef StraightCode::carry(const std::string& name, unsigned width) {
   return fn;
 }
 
-LLVMValueRef StraightCode::body(const std::string& name, Of of, std::span<const NodeRef> outputs, unsigned width,
-                                bool mixed) {
-  const bool limits = of == Of::Limit;
-  const auto [fn, table, in, out, at] = begin(name);
-  // One element goes as two equal lanes: of a scalar choice x86-64 makes a branch, and a wrong guess costs more than all of it.
-  const unsigned lanes = std::max(width, 2u);
-  const LLVMTypeRef vector = x.vec(lanes);
-  auto address = [&](LLVMValueRef base, LLVMTypeRef type, LLVMValueRef index) {
-    return LLVMBuildGEP2(b, type, base, &index, 1, "");
-  };
-  auto read = [&, in = in, at = at](uint32_t c) {
-    LLVMValueRef from = element(in, c, at);
-    return width == 1 ? x.splat(load(x.f64, from), lanes) : load(vector, from);
-  };
-  auto write = [&, out = out, at = at](uint32_t i, LLVMValueRef v) {
-    if (width == 1) v = LLVMBuildExtractElement(b, v, x.ci32(0), "");
-    LLVMSetAlignment(LLVMBuildStore(b, v, element(out, i, at)), 8);
-  };
-  const auto n = static_cast<uint32_t>(k.unknowns.size()), first = limits ? n : 0;  // where the point's columns begin
-
+// The nodes of `outputs` on `lanes` values, in the order of schedule(); `done` gets each output as soon as it is there.
+void StraightCode::values(std::span<const NodeRef> outputs, unsigned lanes, const Source& from,
+                          const std::function<void(uint32_t, LLVMValueRef)>& done) {
   std::vector<LLVMValueRef> made(g.size(), nullptr);
-  LLVMValueRef taint = nullptr;
-  auto leaf = [&, table = table](NodeRef r) -> LLVMValueRef {
+  auto leaf = [&](NodeRef r) -> LLVMValueRef {
     const GraphNode& d = g[r];
     if (d.uniform) {
       if (d.op == AOp::Const && d.leaf == Leaf::None) return x.constF(d.value, lanes);
-      const uint32_t e = entryOf(r);
-      LLVMValueRef v = mixed ? load(vector, address(table, x.f64, x.ci64(uint64_t(e) * lanes)))
-                             : x.splat(load(x.f64, address(table, x.f64, x.ci64(e))), lanes);
+      LLVMValueRef v = from.entry(entry_.at(r));
       return d.boolean ? LLVMBuildFCmp(b, LLVMRealUNE, v, x.constF(0.0, lanes), "") : v;
     }
-    if (d.leaf == Leaf::Field) return read(first + n + d.a);
-    if (d.leaf == Leaf::Taint) return taint;
-    if (d.leaf == Leaf::Iterate || d.leaf == Leaf::Before) return read(d.leaf == Leaf::Before ? n + d.a : d.a);
-    if (d.leaf == Leaf::State)
-      return read(first + n + fields_ + static_cast<uint32_t>(std::ranges::find(k.states, d.a) - k.states.begin()));
-    LLVMValueRef v = read(first + d.a);
+    if (d.leaf != Leaf::Unknown) return from.leaf(d.leaf, d.a);
+    LLVMValueRef v = from.leaf(Leaf::Unknown, d.a);
     if (k.reference == 255 || !(k.floating >> d.a & 1)) return v;
-    return LLVMBuildFSub(b, v, read(first + k.reference), "");
+    return LLVMBuildFSub(b, v, from.leaf(Leaf::Unknown, k.reference), "");
   };
   auto operation = [&](NodeRef r) -> LLVMValueRef {
     const GraphNode& d = g[r];
@@ -276,26 +255,68 @@ LLVMValueRef StraightCode::body(const std::string& name, Of of, std::span<const 
       default: throw Refused("`" + std::string(kAmirOps[idx(d.op)].mnemonic) + "` on what depends on the bias", 0);
     }
   };
-  auto make = [&](NodeRef r) {
-    if (!made[r] && !(g[r].op == AOp::Mul && fused_[r]))
-      made[r] = g[r].uniform || g[r].leaf != Leaf::None ? leaf(r) : operation(r);
+  std::multimap<NodeRef, uint32_t> outputsOf;
+  for (uint32_t i = 0; i < outputs.size(); ++i) outputsOf.emplace(outputs[i], i);
+  for (NodeRef r : schedule(outputs)) {
+    if (g[r].op == AOp::Mul && fused_[r]) continue;
+    made[r] = g[r].uniform || g[r].leaf != Leaf::None ? leaf(r) : operation(r);
+    // (a truth that is an output is 1 or 0)
+    for (auto [o, end] = outputsOf.equal_range(r); o != end; ++o)
+      done(o->second, g[r].boolean ? LLVMBuildUIToFP(b, made[r], x.vec(lanes), "") : made[r]);
+  }
+}
+
+// 0, or no number where one of `values` is none.
+LLVMValueRef StraightCode::taintOf(std::span<const LLVMValueRef> values, unsigned lanes) {
+  LLVMValueRef zero = x.constF(0.0, lanes), sum = zero;
+  for (LLVMValueRef v : values) sum = x.intrinsic("llvm.fma", {v, zero, sum});
+  return sum;
+}
+
+LLVMValueRef StraightCode::body(const std::string& name, Of of, std::span<const NodeRef> outputs, unsigned width,
+                                bool mixed) {
+  const bool limits = of == Of::Limit;
+  const auto [fn, table, in, out, at] = begin(name);
+  // One element goes as two equal lanes: of a scalar choice x86-64 makes a branch, and a wrong guess costs more than all of it.
+  const unsigned lanes = std::max(width, 2u);
+  const LLVMTypeRef vector = x.vec(lanes);
+  auto read = [&, in = in, at = at](uint32_t c) {
+    LLVMValueRef from = element(in, c, at);
+    return width == 1 ? x.splat(load(x.f64, from), lanes) : load(vector, from);
   };
-  // (a truth that is an output is 1 or 0)
-  auto output = [&](uint32_t i) {
-    return g[outputs[i]].boolean ? LLVMBuildUIToFP(b, made[outputs[i]], vector, "") : made[outputs[i]];
+  auto write = [&, out = out, at = at](uint32_t i, LLVMValueRef v) {
+    if (width == 1) v = LLVMBuildExtractElement(b, v, x.ci32(0), "");
+    LLVMSetAlignment(LLVMBuildStore(b, v, element(out, i, at)), 8);
+  };
+  const auto n = static_cast<uint32_t>(k.unknowns.size()), first = limits ? n : 0;  // where the point's columns begin
+  LLVMValueRef taint = nullptr;
+  Source from;
+  from.entry = [&, table = table](uint32_t e) {
+    LLVMValueRef i = x.ci64(mixed ? uint64_t(e) * lanes : e), p = LLVMBuildGEP2(b, x.f64, table, &i, 1, "");
+    return mixed ? load(vector, p) : x.splat(load(x.f64, p), lanes);
+  };
+  from.leaf = [&](Leaf kind, uint32_t number) {
+    switch (kind) {
+      case Leaf::Taint: return taint;
+      case Leaf::Field: return read(first + n + number);
+      case Leaf::Iterate: return read(number);
+      case Leaf::Before: return read(n + number);
+      case Leaf::State:
+        return read(first + n + fields_ +
+                    static_cast<uint32_t>(std::ranges::find(k.states, number) - k.states.begin()));
+      default: return read(first + number);
+    }
   };
   if (limits) {  // the point may be written where the iterate stands: after everything is read
+    std::vector<LLVMValueRef> made(outputs.size());
+    values(outputs, lanes, from, [&](uint32_t i, LLVMValueRef v) { made[i] = v; });
     LLVMValueRef moved = nullptr;
-    std::vector<LLVMValueRef> values;
-    for (NodeRef r : schedule(outputs)) make(r);
-    for (uint32_t i = 0; i < outputs.size(); ++i) values.push_back(output(i));
     for (uint32_t i = 0; i < outputs.size(); ++i) {
-      if (g[outputs[i]].leaf == Leaf::None) {
-        LLVMValueRef d = LLVMBuildFCmp(b, LLVMRealUNE, values[i], read(i), "");
-        moved = moved ? LLVMBuildOr(b, moved, d, "") : d;
-      }
+      if (g[outputs[i]].leaf != Leaf::None) continue;
+      LLVMValueRef d = LLVMBuildFCmp(b, LLVMRealUNE, made[i], read(i), "");
+      moved = moved ? LLVMBuildOr(b, moved, d, "") : d;
     }
-    for (uint32_t i = 0; i < outputs.size(); ++i) write(i, values[i]);
+    for (uint32_t i = 0; i < outputs.size(); ++i) write(i, made[i]);
     LLVMBuildRet(b, moved ? any(moved, lanes) : LLVMConstInt(x.i1, 0, 0));
     return fn;
   }
@@ -314,17 +335,181 @@ LLVMValueRef StraightCode::body(const std::string& name, Of of, std::span<const 
   };
   for (uint32_t u = 0; u < n; ++u) watch(read(u));
   taint = total();
-  std::multimap<NodeRef, uint32_t> outputsOf;
-  for (uint32_t i = 0; i < outputs.size(); ++i) outputsOf.emplace(outputs[i], i);
-  for (NodeRef r : schedule(outputs)) {
-    make(r);
-    for (auto [o, end] = outputsOf.equal_range(r); o != end; ++o) {
-      LLVMValueRef v = output(o->second);
-      write(o->second, v);
-      if (!g[r].uniform) watch(v);
-    }
-  }
+  values(outputs, lanes, from, [&](uint32_t i, LLVMValueRef v) {
+    write(i, v);
+    if (!g[outputs[i]].uniform) watch(v);
+  });
   LLVMBuildRet(b, any(LLVMBuildFCmp(b, LLVMRealUNO, total(), zero, ""), lanes));
+  return fn;
+}
+
+LLVMValueRef StraightCode::window(const std::string& name, unsigned threads) {
+  const LLVMTypeRef global = threads ? LLVMPointerTypeInContext(x.c, 1) : x.ptr, i32 = x.i32, i64 = x.i64, f64 = x.f64,
+                    f32 = LLVMFloatTypeInContext(x.c);
+  std::array<LLVMTypeRef, 18> fields;
+  std::fill_n(fields.begin(), 11, global), std::fill(fields.begin() + 11, fields.end(), i32);
+  const LLVMTypeRef args = LLVMStructTypeInContext(x.c, fields.data(), 18, 0);
+  std::array<LLVMTypeRef, 2> types{x.ptr, i64};
+  const LLVMValueRef fn =
+      LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, types.data(), threads ? 1 : 2, 0));
+  if (threads) {
+    constexpr unsigned kPtxKernel = 71;  // llvm::CallingConv::PTX_Kernel
+    LLVMSetFunctionCallConv(fn, kPtxKernel);
+    LLVMAddAttributeAtIndex(fn, 1, LLVMCreateTypeAttribute(x.c, LLVMGetEnumAttributeKindForName("byval", 5), args));
+    x.attr(fn, 1, "align", 8);
+  }
+  auto block = [&](const char* what) {
+    return LLVMAppendBasicBlockInContext(x.c, fn, what);
+  };
+  LLVMBasicBlockRef entry = block("entry"), run = block("run"), mark = block("mark"), marked = block("marked"),
+                    done = block("done");
+  LLVMPositionBuilderAtEnd(b, entry);
+  enum {
+    X,
+    Last,
+    Slot,
+    Seed,
+    Limited,
+    Cells,
+    Partials,
+    Rows,
+    Multiplier,
+    Card,
+    Tables,
+    FirstPoint,
+    FirstCell,
+    FirstPartial,
+    Instances,
+    Lanes,
+    Live,
+    Slots
+  };
+  auto arg = [&](unsigned f) {
+    LLVMValueRef v =
+        LLVMBuildLoad2(b, f < FirstPoint ? global : i32, LLVMBuildStructGEP2(b, args, LLVMGetParam(fn, 0), f, ""), "");
+    return f < FirstPoint ? v : LLVMBuildZExt(b, v, i64, "");
+  };
+  auto at = [&](LLVMTypeRef type, LLVMValueRef base, LLVMValueRef index) {
+    return LLVMBuildGEP2(b, type, base, &index, 1, "");
+  };
+  auto get = [&](LLVMTypeRef type, LLVMValueRef base, LLVMValueRef index) {
+    return LLVMBuildLoad2(b, type, at(type, base, index), "");
+  };
+  auto word = [&](LLVMValueRef base, LLVMValueRef index) {
+    return LLVMBuildZExt(b, get(i32, base, index), i64, "");
+  };
+  auto add = [&](LLVMValueRef p, LLVMValueRef q) {
+    return LLVMBuildAdd(b, p, q, "");
+  };
+  auto mul = [&](LLVMValueRef p, LLVMValueRef q) {
+    return LLVMBuildMul(b, p, q, "");
+  };
+  LLVMValueRef element = threads ? nullptr : LLVMGetParam(fn, 1);
+  if (threads) {  // the thread's number in the launch
+    auto special = [&](std::string_view what) {
+      LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(what.data(), what.size()), nullptr, 0);
+      return LLVMBuildZExt(b, LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, nullptr, 0, ""), i64, "");
+    };
+    element =
+        add(mul(special("llvm.nvvm.read.ptx.sreg.ctaid.x"), x.ci64(threads)), special("llvm.nvvm.read.ptx.sreg.tid.x"));
+  }
+  const LLVMValueRef lanes = arg(Lanes), instances = arg(Instances), instance = LLVMBuildUDiv(b, element, lanes, ""),
+                     lane = LLVMBuildURem(b, element, lanes, "");
+  LLVMBuildCondBr(b,
+                  LLVMBuildAnd(b, LLVMBuildICmp(b, LLVMIntULT, instance, instances, ""),
+                               LLVMBuildICmp(b, LLVMIntULT, lane, arg(Live), ""), ""),
+                  run, done);
+
+  // The iterate, and the point it was last evaluated at.
+  LLVMPositionBuilderAtEnd(b, run);
+  const LLVMValueRef plane = word(arg(Slot), lane), seed = word(arg(Seed), lane), slots = arg(Slots), unknowns = arg(X),
+                     last = arg(Last), none = LLVMBuildICmp(b, LLVMIntEQ, seed, x.ci64(VAMS_CORE_NO_SEED), "");
+  const auto n = static_cast<uint32_t>(k.unknowns.size());
+  std::vector<LLVMValueRef> iterate(n), before(n), point(n), kept(n);
+  for (uint32_t u = 0; u < n; ++u) {
+    LLVMValueRef own = add(add(arg(FirstPoint), mul(x.ci64(u), instances)), instance);
+    LLVMValueRef row = mul(word(arg(Rows), own), slots);
+    kept[u] = at(f64, last, add(mul(own, slots), plane));
+    iterate[u] = get(f64, unknowns, add(row, plane));
+    before[u] = LLVMBuildLoad2(b, f64, LLVMBuildSelect(b, none, kept[u], at(f64, unknowns, add(row, seed)), ""), "");
+  }
+  const LLVMValueRef m = get(f64, arg(Multiplier), instance),
+                     table = at(f64, arg(Tables), mul(word(arg(Card), instance), x.ci64(table_.size())));
+  Source from;
+  LLVMValueRef taint = nullptr;
+  std::vector<LLVMValueRef>* here = &before;  // the potentials that expressions read
+  from.entry = [&](uint32_t e) {
+    return get(f64, table, x.ci64(e));
+  };
+  from.leaf = [&](Leaf kind, uint32_t number) {
+    switch (kind) {
+      case Leaf::Taint: return taint;
+      case Leaf::Field: return m;
+      case Leaf::Iterate: return iterate[number];
+      case Leaf::Before: return before[number];
+      default: return (*here)[number];
+    }
+  };
+  point = iterate;
+  if (!k.limited.empty()) values(k.limited, 1, from, [&](uint32_t i, LLVMValueRef v) { point[i] = v; });
+  here = &point;
+  const std::vector<NodeRef> outputs = k.outputs(true);
+  std::vector<LLVMValueRef> out(outputs.size());
+  taint = taintOf(point, 1);
+  values(outputs, 1, from, [&](uint32_t i, LLVMValueRef v) { out[i] = v; });
+
+  // Back to the iterate along the partials; a floating column's way is taken against the reference's.
+  std::vector<LLVMValueRef> away(n);
+  for (uint32_t u = 0; u < n; ++u) away[u] = LLVMBuildFSub(b, iterate[u], point[u], "");
+  const auto currents = static_cast<uint32_t>(k.currents.size()), g0 = currents,
+             q0 = g0 + static_cast<uint32_t>(k.conductances.size()), c0 = q0 + static_cast<uint32_t>(k.charges.size());
+  auto carry = [&](const std::vector<StraightKernel::Entry>& partials, uint32_t first,
+                   const std::vector<StraightKernel::Entry>& rows, uint32_t to) {
+    for (uint32_t e = 0; e < partials.size(); ++e) {
+      LLVMValueRef step = away[partials[e].column];
+      if (k.reference != 255 && k.floating >> partials[e].column & 1)
+        step = LLVMBuildFSub(b, step, away[k.reference], "");
+      const auto row = std::ranges::find(rows, partials[e].row, &StraightKernel::Entry::row) - rows.begin();
+      LLVMValueRef& sum = out[to + static_cast<uint32_t>(row)];
+      sum = LLVMBuildFAdd(b, sum, LLVMBuildFMul(b, out[first + e], step, ""), "");
+    }
+  };
+  carry(k.conductances, g0, k.currents, 0);
+  carry(k.capacitances, c0, k.charges, q0);
+
+  for (uint32_t u = 0; u < n; ++u) LLVMBuildStore(b, point[u], kept[u]);
+  auto put = [&](LLVMValueRef base, unsigned first, LLVMTypeRef type, uint32_t index, LLVMValueRef v) {
+    LLVMValueRef row = add(add(arg(first), mul(x.ci64(index), instances)), instance);
+    LLVMBuildStore(b, v, at(type, base, add(mul(row, lanes), lane)));
+  };
+  const LLVMValueRef cells = arg(Cells), partials = arg(Partials);
+  for (uint32_t i = 0, cell = 0, partial = 0; i < out.size(); ++i)
+    if (i < g0 || (i >= q0 && i < c0))
+      put(cells, FirstCell, f64, cell++, out[i]);
+    else
+      put(partials, FirstPartial, f32, partial++, LLVMBuildFPTrunc(b, out[i], f32, ""));
+
+  // Evaluated elsewhere than at the iterate; where rounding alone moved an unknown it was not.
+  LLVMValueRef moved = LLVMConstInt(x.i1, 0, 0);
+  for (uint32_t u = 0; u < n; ++u) {
+    LLVMValueRef same = LLVMBuildFCmp(b, LLVMRealOEQ, iterate[u], point[u], "");
+    for (uint32_t j = 0; j < n; ++j) {
+      LLVMValueRef again = LLVMBuildFAdd(b, iterate[j], LLVMBuildFSub(b, iterate[u], iterate[j], ""), "");
+      same = LLVMBuildOr(b, same,
+                         LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, point[j], iterate[j], ""),
+                                      LLVMBuildFCmp(b, LLVMRealOEQ, point[u], again, ""), ""),
+                         "");
+    }
+    moved = LLVMBuildOr(b, moved, LLVMBuildNot(b, same, ""), "");
+  }
+  LLVMBuildCondBr(b, moved, mark, marked);
+  LLVMPositionBuilderAtEnd(b, mark);
+  LLVMBuildStore(b, x.ci32(1), at(i32, arg(Limited), lane));
+  LLVMBuildBr(b, marked);
+  LLVMPositionBuilderAtEnd(b, marked);
+  LLVMBuildBr(b, done);
+  LLVMPositionBuilderAtEnd(b, done);
+  LLVMBuildRetVoid(b);
   return fn;
 }
 

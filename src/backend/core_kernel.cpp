@@ -217,19 +217,20 @@ class CoreKernel {
     std::vector<double> first;
     for (uint32_t s : k.states) first.push_back(facts.state[s]);
     table("state", numbers("double", first));
-    // The point at which `admit` asks for numbers: the unknowns apart from each other, one device, the time 0.
+    // The point at which `admit` asks for numbers: the unknowns apart from each other, the fields and the state as they begin.
     std::vector<double> point;
     for (uint32_t u = 0; u < n; ++u) point.push_back(0.1 * (u + 1));
-    point.push_back(1.0);
-    if (facts.fields > 1) point.push_back(0.0);
+    point.insert(point.end(), facts.fieldValues.begin(), facts.fieldValues.end());
     point.insert(point.end(), first.begin(), first.end());
     table("point", numbers("double", point));
     std::vector<std::string> inputs;
     for (size_t i = 0; i < point.size(); ++i)
       inputs.push_back(std::format("ptr getelementptr (double, ptr @core.point, i64 {})", i));
     table("probe", arrayOf("ptr", inputs));
-    table("fieldValues", numbers("double", std::vector<double>{1.0, 0.0}));
-    table("fieldNames", arrayOf("ptr", {text("mfactor"), text("$abstime")}));
+    table("fieldValues", numbers("double", facts.fieldValues));
+    std::vector<std::string> names;
+    for (const std::string& f : facts.fieldNames) names.push_back(text(f));
+    table("fieldNames", arrayOf("ptr", names));
     uint64_t seeds = 0;
     for (uint32_t u = 0; u < place.size(); ++u)
       if (facts.seeds >> u & 1 && place[u] != 255) seeds |= uint64_t(1) << place[u];
@@ -279,7 +280,7 @@ std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const St
       ShapeCard& card = cards.emplace_back(ShapeCard{c.params, c.given, c.temperature, {}});
       for (const std::string& name : input.simparams) {
         const auto at = std::ranges::find(c.simulator, name, &std::pair<std::string, double>::first);
-        card.simparams.push_back(at == c.simulator.end() ? std::nan("") : at->second);
+        card.simparams.push_back(at == c.simulator.end() ? simparamStandard(name) : at->second);
       }
     }
   input.cards = cards, input.own = static_cast<uint32_t>(shape.cards.size());

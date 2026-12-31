@@ -103,7 +103,12 @@ class Walker {
         from = block, block = *decided ? last.b : last.c;
         continue;
       }
+      // A turn of a loop that the bias ends stands within the arm of the turn before.
+      if (std::ranges::count(open, block) >= kTurns)
+        throw Refused("a loop that the bias ends, and that may take more than 100 turns", originOf(i));
+      open.push_back(block);
       bothArms(condition, block, last.b, last.c, meet);
+      open.pop_back();
       if (meet >= m.body.blocks.size()) return block;
       from = kNone32, block = meet, behindPhis = true;
     }
@@ -410,6 +415,8 @@ class Walker {
   Walked out;
   uint32_t at = 0, depth = 0, steps = 0;
   std::vector<uint32_t> tried;  // the blocks whose two arms are being tried as numbers, one within the other
+  std::vector<uint32_t> open;   // ... and those that a decision of the bias ends, whose arms are being walked
+  static constexpr int kTurns = 100;
 };
 
 }  // namespace

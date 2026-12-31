@@ -51,6 +51,15 @@ struct Simparam {
 constexpr Simparam kSimparams[] = {{"gmin", 1e-12}, {"reltol", 1e-3}, {"abstol", 1e-12},
                                    {"vntol", 1e-6}, {"tnom", 27.0},   {"sourceScaleFactor", 1.0}};
 
+}  // namespace
+
+double be::simparamStandard(std::string_view name) {
+  const auto* known = std::ranges::find(kSimparams, name, &Simparam::name);
+  return known != std::end(kSimparams) ? known->value : std::nan("");
+}
+
+namespace {
+
 class CoreModel {
  public:
   CoreModel(Unit& unit, const ModelInput& input, const AmirModule& module, const StringInterner& interner,
@@ -363,8 +372,7 @@ void CoreModel::parameters() {
   // The index: the word, and in the upper half the parameter's number plus 1.
   std::map<std::string, uint32_t> told{{"$temperature", temperatureAt}};
   for (uint32_t k = 0; k < asked.size(); ++k) {
-    const auto* known = std::ranges::find(kSimparams, asked[k], &Simparam::name);
-    words[simparamAt + k] = known != std::end(kSimparams) ? known->value : std::nan("");
+    words[simparamAt + k] = simparamStandard(asked[k]);
     told[asked[k]] = simparamAt + k;
   }
   for (uint32_t i = 0; i < n; ++i)
@@ -385,12 +393,12 @@ void CoreModel::parameters() {
   set("cache", cacheAt + 1), set("preparedWords", cacheAt + 1 + lanes.cache);
   set("cacheRoom", std::max(lanes.cache, 1u)), set("cacheNumbers", lanes.cache);
   // The fields behind the multiplier: a column each, and where an evaluation has them.
-  std::vector<double> values_{1.0};
+  facts.fieldNames = {"mfactor"}, facts.fieldValues = {1.0};
   std::vector<std::string> titles{text("mfactor")};
   auto field = [&](std::string_view called, uint32_t place, double standard) {
-    const size_t column = values_.size();
+    const size_t column = facts.fieldNames.size();
     fields.push_back(entry(called, static_cast<uint32_t>(column)));
-    titles.push_back(text(called)), values_.push_back(standard);
+    titles.push_back(text(called)), facts.fieldNames.emplace_back(called), facts.fieldValues.push_back(standard);
     values["fieldSteps"] += std::format(
         "  %field.column.at{0} = getelementptr ptr, ptr %m.column.at, i32 {0}\n  %field.column{0} = load ptr, ptr "
         "%field.column.at{0}\n"
@@ -403,7 +411,7 @@ void CoreModel::parameters() {
   values["fieldSteps"];
   if (readsTime) field("$abstime", kCoreTime, 0.0);
   if (readsStatic) field(kStaticField, kCoreStatic, 1.0);
-  table("fieldValues", numbers("double", values_));
+  table("fieldValues", numbers("double", facts.fieldValues));
   table("fieldNames", arrayOf("ptr", titles));
   static_assert(kCoreTime == 1 && kCoreStatic == 2 && kCoreFields == 3);
   table("fieldsAtRest", numbers("double", std::vector<double>{1.0, 0.0, 1.0}));

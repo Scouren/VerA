@@ -688,6 +688,8 @@ Problem combinationProblem(const Options& o) {
   if (!o.depfile.empty() && o.output.empty()) return "--depfile is a rule for the output: name it with -o";
   if (o.codegen.coreValues && (o.emit != EmitKind::Core || !o.coreShape.empty()))
     return "--values belongs to --emit=core without --shape";
+  if (o.codegen.testbenchDevice && !o.coreShape.empty())
+    return "--shape makes a kernel of a device that has no --testbench-device";
   if (o.codegen.gpu.empty()) return {};
 
   if (o.emit == EmitKind::Core)

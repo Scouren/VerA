@@ -13,7 +13,9 @@ namespace vams::be {
 struct CoreFacts {
   std::string made;  // the symbol only a text of this source by this compiler defines
   uint32_t words = 0, given = 0, temperature = 0, simparams = 0;  // the card's size, and where it has what (core.cpp)
-  uint32_t fields = 1;
+  uint32_t fields = 1;                                            // of an instance, the multiplier first
+  std::vector<std::string> fieldNames;                            // ... by which they are set
+  std::vector<double> fieldValues;                                // ... before anybody does
   uint64_t seeds = 0;
   bool limits = false;
   std::vector<LimitStep> limitPlan;
@@ -53,6 +55,9 @@ struct CoreUnit : private CoreMachine, Unit {
 std::expected<CoreText, std::string> makeCore(const ModelInput& in, const StringInterner& strings,
                                               const CodegenOptions& options, const TargetInfo& host,
                                               const std::string& name, CoreFacts* facts);
+
+// What `$simparam(name)` reads in a card before the simulator says otherwise; NaN: it has to say.
+double simparamStandard(std::string_view name);
 
 // core_text.cpp. `number`: a double as LLVM IR writes it, with its type.
 std::string number(double v);

@@ -182,7 +182,7 @@ NodeRef Graph::make(AOp op, NodeRef a, NodeRef b, NodeRef c, Type type) {
     return withValues(add_(n), v);
   }
   if (op == AOp::Mod || op == AOp::BitAnd || op == AOp::BitOr || op == AOp::BitXor || op == AOp::BitNot ||
-      type == Type::Long)
+      type == Type::Long || (type == Type::Integer && (op == AOp::Div || op == AOp::Pow)))  // (they drop a fraction)
     throw Refused("integer arithmetic on what depends on the bias", 0);
   return simplified(op, a, b, c);
 }

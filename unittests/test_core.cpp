@@ -1321,16 +1321,65 @@ TEST(a_kernel_by_shape_does_not_know_the_names) {
   CHECK(!a.kernelText.empty() && plain(a.kernelText, "mos") == plain(b.kernelText, "abc"));
 }
 
+// What a shape does not say has the value every card begins with, and each field of an instance its place, also where no arm of the shape
+// asks for it: `admit` takes the shape's own card, and the kernel is the model.
+TEST(a_kernel_by_shape_reads_its_card_as_the_model_does) {
+  const std::string head =
+                        "(a, c); inout a, c; electrical a, c, y; parameter real g = 1e-3; parameter integer mode = 0; "
+                        "real x, h; integer mode_; analog begin ",
+                    shape = "kernel own_k\nreference c\nunits\ncard\ntemperature 300.15\n";
+  const std::pair<std::string, std::vector<double>> cases[] = {
+      {"if ($simparam(\"gmin\") > 0.0) x = $simparam(\"gmin\"); else x = 1.0; I(a, c) <+ (g + x) * V(a, c);", {}},
+      {"I(a, c) <+ (g + 1e9 * $simparam(\"gmin\", 0.0)) * V(a, c);", {}},
+      {"h = 0.5 * h + V(a, c); if (mode == 1) V(y, c) <+ idt(V(a, c), 0.0); else I(y, c) <+ V(y, c);"
+       " I(a, c) <+ g * V(a, c) * (1.0 + $abstime) + 1e-6 * h;",
+       {3.0, 1.0, 0.25}},
+      {"h = 0.5 * h + V(a, c); if (mode == 1) V(y, c) <+ idt(V(a, c), 0.0); else I(y, c) <+ V(y, c);"
+       " I(a, c) <+ g * V(a, c) + 1e-6 * h;",
+       {1.0, 0.25}},
+      {"x = V(a, c); mode_ = 0; while (mode_ < 20 && abs(x) > 1e-3) begin x = 0.5 * x; mode_ = mode_ + 1; end I(a, c) "
+       "<+ g * V(a, c) + x;",
+       {}},
+  };
+  for (size_t i = 0; i < std::size(cases); ++i) {
+    const std::string name = std::format("own{}", i);
+    Core m(name, "module " + name + head + cases[i].first + " end endmodule", "model " + name + "\n" + shape);
+    if (!m.at) return;
+    Core k = m;
+    k.name = "own_k", k.at = m.at, k.at = k.entry<const vams_core_layout>("layout");
+    k.card.resize(m.at->word_count + 1 + k.at->word_count);
+    CHECK_EQ(int(k.entry<vams_core_example>("example")(k.card.data())), 0);
+    CHECK(k.entry<vams_core_admit>("admit")(k.card.data(), k.card.data() + m.at->word_count + 1));
+    CHECK_EQ(int(k.at->field_count), int(m.at->field_count));
+    for (uint32_t f = 0; f < k.at->field_count; ++f) {
+      CHECK_EQ(std::string(k.at->field_names[f]), std::string(m.at->field_names[f]));
+      CHECK_EQ(k.at->field_defaults[f], m.at->field_defaults[f]);
+    }
+    m.finish();
+    std::vector<double> whole(m.at->unknown_count, 0.0), own(k.at->unknown_count, 0.0);
+    whole[0] = own[0] = 0.75, whole[1] = own[1] = 0.25;
+    for (std::vector<double>* x : {&whole, &own}) {
+      x->push_back(2.0);
+      x->insert(x->end(), cases[i].second.begin(), cases[i].second.end());
+    }
+    const std::vector<double> a = m.one("linearize", whole, m.at->linearize_count),
+                              b = k.one("linearize", own, k.at->linearize_count);
+    CHECK(a[0] != 0.0 && near(1e3 * a[0], 1e3 * b[0]));
+  }
+}
+
 // What has no straight line is refused by its name.
 TEST(a_shape_without_a_kernel_says_why) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-shape-" + std::to_string(getpid()));
   fs::create_directories(dir);
-  auto said = [&](const std::string& text, const std::string& shape) {
+  auto said = [&](const std::string& text, const std::string& shape, std::vector<std::string> more = {}) {
     std::ofstream(dir / "m.va") << kPrelude << text;
     std::ofstream(dir / "m.shape") << shape;
     std::string out, err;
-    const auto options = parseArgs(std::vector<std::string>{"--color=never", "--emit=core", "--shape=" + (dir / "m.shape").string(), "-o",
-                                                            (dir / "m.ll").string(), (dir / "m.va").string()});
+    more.insert(more.end(), {"--color=never", "--emit=core", "--shape=" + (dir / "m.shape").string(), "-o",
+                             (dir / "m.ll").string(), (dir / "m.va").string()});
+    const auto options = parseArgs(more);
+    if (!options) return options.error();
     CHECK(runCompiler(*options, out, err) != 0);
     return err;
   };
@@ -1339,6 +1388,21 @@ TEST(a_shape_without_a_kernel_says_why) {
   CHECK(said(head + "analog V(a, c) <+ 2.0; endmodule", shape).contains("a voltage source or an inductance"));
   CHECK(said(head + "analog if (r > 0.5) V(a, c) <+ 0.0; else I(a, c) <+ V(a, c); endmodule", shape).contains("between a potential and a flow"));
   CHECK(said(head + "integer k; analog for (k = 0; k < V(a, c); k = k + 1) I(a, c) <+ r; endmodule", shape).contains("loop"));
+  // Only the bias ends the first; the second needs more turns than anybody wants as straight code.
+  CHECK(said(head + "real x; analog begin x = V(a, c); while (x > 0.0) x = x - 0.1; I(a, c) <+ r * x; end endmodule",
+             shape)
+            .contains("a loop that the bias ends"));
+  CHECK(said(head +
+                 "real x; analog begin x = V(a, c); while (abs(x) > 1e-3) x = 0.5 * x; I(a, c) <+ r * x; end endmodule",
+             shape)
+            .contains("a loop that the bias ends"));
+  CHECK(
+      said(head + "integer k; analog begin k = (V(a, c) > 0.0) + (V(a, c) > r); I(a, c) <+ k / 2; end endmodule", shape)
+          .contains("integer arithmetic"));
+  CHECK(said(head + "integer k; analog begin k = 1 + (V(a, c) > r); I(a, c) <+ k ** (0 - 1); end endmodule", shape)
+            .contains("integer arithmetic"));
+  CHECK(said(head + "analog I(a, c) <+ r * V(a, c); endmodule", shape, {"--testbench-device"})
+            .contains("--testbench-device"));
   CHECK(said(head + "analog I(a, c) <+ r * V(a, c); endmodule", "model m\nkernel m_k\ncard\np q 1.0\n").contains("no parameter `q`"));
   CHECK(said(head + "analog I(a, c) <+ r * V(a, c); endmodule", "model m\nkernel m_k\ncard\np r one\n").contains("m.shape:4: `p` takes"));
   fs::remove_all(dir);

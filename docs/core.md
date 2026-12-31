@@ -112,7 +112,7 @@ The kernel's text has `layout`, `dc_pattern`, `linearize`, `linearize_static`, `
   and the compiler; a kernel asks for the one it was made with, so another model's text fails at the link.
 * **The numbers are the model's by a tolerance**, not to the bit: 0 times anything is 0, divisors share a reciprocal, products go into sums (`fma`), the exponential and the logarithm are ones
   without a table, within 1.1 ulp. The bits are the same at every width and in every lane. A voltage that is no number makes every current one that is none.
-* **Refused by name**: a loop or an index that depends on the bias, a voltage source, an inductance, a branch that the bias switches between a potential and a flow, a flow that is read before all
+* **Refused by name**: a loop that the bias ends unless 100 turns end it too, an index that depends on the bias, integers that do (a quotient, a remainder, a power, bits), a voltage source, an inductance, a branch that the bias switches between a potential and a flow, a flow that is read before all
   of it is contributed, `$fatal` where the shape reaches it.
 
 How (`src/backend/straight/`): the module's control flow is run on the cards with expressions for values (`walk.cpp`), decisions of the card taken and written down where the

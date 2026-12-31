@@ -234,6 +234,7 @@ class Device {
   virtual void eval(const DevicePoint& point, DeviceResult& result) = 0;
   // The elements of DeviceResult::jacobian that can differ from 0, ascending; empty: every one can.
   virtual std::span<const uint32_t> jacobianCells() const { return {}; }
+  virtual std::span<const uint32_t> smallSignalCells() const { return {}; }  // ... with DevicePoint::smallSignal
   // The last evaluated point is a solution: analog operators, variables that keep their
   // value and files commit what that evaluation did.
   virtual void accept() = 0;

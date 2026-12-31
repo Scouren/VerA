@@ -273,12 +273,16 @@ class PointWrapper {
     LLVMBuildRet(b, x.ci32(0));
     return fn;
   }
-  // <m>_point_cells (KernelEmitter::finishPointCells): vams_testbench.jacobian_cells.
+  // <m>_point_cells (KernelEmitter::finishPointCells): vams_testbench.jacobian_cells; <m>_small_cells: small_signal_cells.
   void listCells(const std::string& name) {
     if (target.size() < kPointCells) return;
-    std::vector<LLVMValueRef> list{x.ci32(static_cast<uint32_t>(target.place.size()))};
-    for (uint32_t cell : target.place) list.push_back(x.ci32(cell));
-    LLVMValueRef table = LLVMAddGlobal(x.mod, LLVMArrayType2(x.i32, list.size()), (name + "_point_cells").c_str());
+    std::vector<uint32_t> places = target.place;
+    std::ranges::sort(places);
+    places.erase(std::unique(places.begin(), places.end()), places.end());
+    std::vector<LLVMValueRef> list{x.ci32(static_cast<uint32_t>(places.size()))};
+    for (uint32_t cell : places) list.push_back(x.ci32(cell));
+    LLVMValueRef table = LLVMAddGlobal(x.mod, LLVMArrayType2(x.i32, list.size()),
+                                       (name + (point.small ? "_small_cells" : "_point_cells")).c_str());
     LLVMSetInitializer(table, LLVMConstArray2(x.i32, list.data(), list.size()));
     LLVMSetGlobalConstant(table, 1);
     LLVMSetVisibility(table, LLVMHiddenVisibility);
@@ -312,7 +316,7 @@ class PointWrapper {
     copy(before, prev, states);
     LLVMValueRef zero = LLVMConstReal(x.f64, 0.0), on = nullptr;
     if (point.small) {
-      on = LLVMBuildICmp(b, LLVMIntEQ, mode, x.ci32(1), "");
+      on = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, mode, x.ci32(3), ""), x.ci32(1), "");
       dt = LLVMBuildSelect(b, on, dt, zero, "");
     } else {
       on = LLVMBuildFCmp(b, LLVMRealOGT, dt, zero, "");
@@ -347,15 +351,12 @@ class PointWrapper {
     copy(cell(wide, target.nets), cell(V, point.nets), target.flows);
     return wide;
   }
-  // (VAMS_POINT_JACOBIAN_KEPT: every element that an evaluation can write is written)
+  // (VAMS_POINT_JACOBIAN_KEPT, VAMS_SMALL_JACOBIAN_KEPT: every element that an evaluation can write is written)
   void clear(LLVMValueRef flags, LLVMValueRef jacobian) {
     LLVMValueRef size = x.ci64(8ull * point.unknowns * point.columns());
-    if (point.small) {
-      LLVMBuildMemSet(b, jacobian, LLVMConstNull(x.i8), size, 8);
-      return;
-    }
     LLVMBasicBlockRef whole = w.block("clear"), go = w.block("evaluate");
-    LLVMValueRef kept = LLVMBuildAnd(b, flags, x.ci32(VAMS_POINT_JACOBIAN_KEPT), "");
+    LLVMValueRef kept =
+        LLVMBuildAnd(b, flags, x.ci32(point.small ? VAMS_SMALL_JACOBIAN_KEPT : VAMS_POINT_JACOBIAN_KEPT), "");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, kept, x.ci32(0), ""), go, whole);
     LLVMPositionBuilderAtEnd(b, whole);
     LLVMBuildMemSet(b, jacobian, LLVMConstNull(x.i8), size, 8);
@@ -398,7 +399,7 @@ std::optional<RolledPoint> rollPoint(Unit& x, const AmirModule& m, const StringI
   out.numCache = kernels->numCache;
   PointWrapper wrapper(x, m, point, target, kernels->resist, cacheFrom);
   out.eval = wrapper.emit(kernel);
-  if (!smallSignal) wrapper.listCells(name);
+  wrapper.listCells(name);
   return out;
 }
 

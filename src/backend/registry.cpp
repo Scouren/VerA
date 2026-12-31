@@ -133,6 +133,11 @@ LLVMValueRef Registry::testbench(const TestbenchEmbed& tb) {
     LLVMValueRef cells = LLVMAddGlobal(x.mod, x.i32, (top + tb.suffix + "_point_cells").c_str());
     LLVMSetVisibility(cells, LLVMHiddenVisibility);
     d.address(&vams_testbench::jacobian_cells, cells);
+    // (only a circuit of repeated components has the other one: rollPoint)
+    LLVMValueRef small = LLVMAddGlobal(x.mod, x.i32, (top + tb.suffix + "_small_cells").c_str());
+    LLVMSetVisibility(small, LLVMHiddenVisibility);
+    LLVMSetLinkage(small, LLVMExternalWeakLinkage);
+    d.address(&vams_testbench::small_signal_cells, small);
   }
   return d.value(x);
 }

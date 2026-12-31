@@ -20,8 +20,7 @@ int SmallSignal::usage(const std::string& what) {
 // ---- small signal -------------------------------------------------------------------------------
 // The device's small-signal admittance at the accepted point x (DevicePoint::smallSignal):
 // n rows of 2 (n + 1) columns, real parts then imaginary parts, column n the stimulus.
-bool SmallSignal::smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac,
-                                  AnalysisKind analysis) {
+bool SmallSignal::smallSignalEval(double time, double f, uint8_t mode, DeviceResult& r, AnalysisKind analysis) {
   DevicePoint p;
   p.x = x;
   p.temperature = tb.temperature;
@@ -32,8 +31,6 @@ bool SmallSignal::smallSignalEval(double time, double f, uint8_t mode, std::vect
   p.smallSignal = mode;
   p.freq = f;
   p.iteration = 1;
-  DeviceResult r;
-  r.jacobian = std::move(jac);  // for its memory
   device.eval(p, r);
   if (!r.failure.empty()) {
     out += "error: " + r.failure + "\n";
@@ -44,7 +41,6 @@ bool SmallSignal::smallSignalEval(double time, double f, uint8_t mode, std::vect
     status = runUnsupported(err, "a small-signal evaluation of module `" + module + "`");
     return false;
   }
-  jac = std::move(r.jacobian);
   return true;
 }
 
@@ -61,8 +57,28 @@ bool SmallSignal::index(const std::string& name, size_t& k) const {
   return false;
 }
 
-SmallSignal::RealSystem::RealSystem(size_t unknowns, const std::vector<size_t>& free, bool transposed)
-    : free_(free), columns_(unknowns + 1), n_(free.size()), transposed_(transposed), a_(4 * n_ * n_, 0.0) {
+SmallSignal::RealSystem::RealSystem(size_t unknowns, const std::vector<size_t>& free, bool transposed,
+                                    std::span<const uint32_t> cells)
+    : free_(free),
+      columns_(unknowns + 1),
+      n_(free.size()),
+      transposed_(transposed),
+      listed_(!cells.empty()),
+      a_(4 * n_ * n_, 0.0) {
+  std::vector<uint32_t> number(columns_, UINT32_MAX);  // of a free unknown among them
+  for (uint32_t k = 0; k < n_; ++k) number[free[k]] = k;
+  for (uint32_t cell : cells) {
+    const Element e{number[cell / (2 * columns_)], number[cell % columns_]};  // (a row is two parts of columns_)
+    if (e.row != UINT32_MAX && e.column != UINT32_MAX) elements_.push_back(e);
+  }
+  const auto place = [&](Element e) {
+    return size_t(e.row) * n_ + e.column;
+  };
+  std::ranges::sort(elements_, {}, place);
+  elements_.erase(
+      std::unique(elements_.begin(), elements_.end(), [&](Element a, Element b) { return place(a) == place(b); }),
+      elements_.end());
+  placeElements();
   std::vector<uint32_t> all(2 * n_);
   std::iota(all.begin(), all.end(), 0u);
   solver_.select(all, 2 * n_);
@@ -70,11 +86,13 @@ SmallSignal::RealSystem::RealSystem(size_t unknowns, const std::vector<size_t>& 
 
 void SmallSignal::RealSystem::assemble(const std::vector<double>& jac) {
   const size_t n = n_, width = 2 * columns_;
-  uint64_t set = 0, known = 0;  // as wide as the elements: the loop runs in vectors
-  for (size_t row : free_)
-    for (const double *p = jac.data() + row * width, *end = p + width; p != end; ++p) set += *p != 0.0 ? 1u : 0u;
-  for (uint32_t at : known_) known += jac[at] != 0.0 ? 1u : 0u;
-  if (set != known) findElements(jac);
+  if (!listed_) {
+    uint64_t set = 0, known = 0;  // as wide as the elements: the loop runs in vectors
+    for (size_t row : free_)
+      for (const double *p = jac.data() + row * width, *end = p + width; p != end; ++p) set += *p != 0.0 ? 1u : 0u;
+    for (uint32_t at : known_) known += jac[at] != 0.0 ? 1u : 0u;
+    if (set != known) findElements(jac);
+  }
   for (const Element e : elements_) {
     const double* row = jac.data() + free_[e.row] * width;
     const double re = row[free_[e.column]], im = row[columns_ + free_[e.column]];
@@ -92,18 +110,26 @@ void SmallSignal::RealSystem::findElements(const std::vector<double>& jac) {
   const size_t n = n_, width = 2 * columns_;
   std::vector<uint8_t> seen(jac.size(), 0);
   for (uint32_t at : known_) seen[at] = 1;
-  known_.clear(), elements_.clear(), cells_.clear();
+  known_.clear(), elements_.clear();
   for (uint32_t i = 0; i < n; ++i) {
     const size_t row = free_[i] * width;
     for (size_t at = row; at < row + width; ++at)
       if (seen[at] |= jac[at] != 0.0; seen[at]) known_.push_back(static_cast<uint32_t>(at));
     for (uint32_t j = 0; j < n; ++j) {
-      if (!seen[row + free_[j]] && !seen[row + columns_ + free_[j]]) continue;
-      elements_.push_back({i, j});
-      const size_t r = transposed_ ? j : i, c = transposed_ ? i : j;
-      for (const size_t at : {r * 2 * n + c, r * 2 * n + n + c, (n + r) * 2 * n + c, (n + r) * 2 * n + n + c})
-        cells_.push_back(static_cast<uint32_t>(at));
+      if (seen[row + free_[j]] || seen[row + columns_ + free_[j]]) elements_.push_back({i, j});
     }
+  }
+  placeElements();
+}
+
+// Where the elements are in a_.
+void SmallSignal::RealSystem::placeElements() {
+  const size_t n = n_;
+  cells_.clear();
+  for (const Element e : elements_) {
+    const size_t r = transposed_ ? e.column : e.row, c = transposed_ ? e.row : e.column;
+    for (const size_t at : {r * 2 * n + c, r * 2 * n + n + c, (n + r) * 2 * n + c, (n + r) * 2 * n + n + c})
+      cells_.push_back(static_cast<uint32_t>(at));
   }
   std::ranges::sort(cells_);
 }
@@ -114,10 +140,12 @@ bool SmallSignal::acSweep(double time) {
   const size_t N = x.size(), W = N + 1;
   const std::vector<size_t> freeIdx = freeUnknowns();
   const size_t n = freeIdx.size();
-  RealSystem system(N, freeIdx, false);
-  std::vector<double> jac, b(2 * n);
+  RealSystem system(N, freeIdx, false, device.smallSignalCells());
+  DeviceResult at;
+  const std::vector<double>& jac = at.jacobian;
+  std::vector<double> b(2 * n);
   for (double f : tb.frequencies) {
-    if (!smallSignalEval(time, f, 1, jac)) return false;
+    if (!smallSignalEval(time, f, 1, at)) return false;
     system.assemble(jac);
     for (size_t i = 0; i < n; ++i) {
       const double* row = jac.data() + freeIdx[i] * 2 * W;
@@ -196,8 +224,9 @@ bool SmallSignal::acChecks(double time) {
       return status = usage("line " + std::to_string(a.line) + ": `acdyn " + a.head + "`: module `" + module +
                             "` has no such unknown"),
              false;
-    std::vector<double> full, flat;
-    if (!smallSignalEval(time, a.f, 1, full) || !smallSignalEval(time, a.f, 2, flat)) return false;
+    DeviceResult whole, still;
+    if (!smallSignalEval(time, a.f, 1, whole) || !smallSignalEval(time, a.f, 2, still)) return false;
+    std::vector<double>&full = whole.jacobian, &flat = still.jacobian;
     withoutOwnNets(full);
     withoutOwnNets(flat);
     double got[2] = {full[row * 2 * W + col] - flat[row * 2 * W + col],
@@ -210,8 +239,9 @@ bool SmallSignal::acChecks(double time) {
     }
   }
   if (!tb.acstim.empty()) {
-    std::vector<double> jac;
-    if (!smallSignalEval(time, 0.0, 1, jac)) return false;
+    DeviceResult whole;
+    if (!smallSignalEval(time, 0.0, 1, whole)) return false;
+    std::vector<double>& jac = whole.jacobian;
     withoutOwnNets(jac);
     std::vector<double> wantRe(N, 0.0), wantIm(N, 0.0);
     std::vector<std::pair<size_t, size_t>> at;

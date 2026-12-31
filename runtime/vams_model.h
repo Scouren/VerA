@@ -87,6 +87,7 @@
  * ABI 20: vams_env has its fields in another order.
  * ABI 21: the noise of the node form is computed where a host asks for it (eval_nodes_noise), not at every evaluation;
  * the point form has a set-up cache (point_setup).
+ * ABI 22: vams_testbench.small_signal_cells: eval_small_signal clears only what it can write (VAMS_SMALL_JACOBIAN_KEPT).
  */
 #ifndef VAMS_MODEL_H
 #define VAMS_MODEL_H
@@ -96,10 +97,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 21u
+#define VAMS_ABI_VERSION 22u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.21.0" /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.22.0" /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u                    /* built with --freeze-params: P is ignored */
 /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_NEEDS_ENV 2u
@@ -127,6 +128,9 @@ typedef struct vams_contribution {
 #define VAMS_JAC_REACT_TIME(flags) (((flags) >> 6) & 3u)  /* VAMS_TIME_* of JQ[k] */
 
 #define VAMS_POINT_JACOBIAN_KEPT 1u /* eval_point, flags */
+/* eval_small_signal, with its mode, of a model with vams_testbench.small_signal_cells: jacobian[] is all zeros or as the
+ * last such call left it. */
+#define VAMS_SMALL_JACOBIAN_KEPT 4u
 
 #define VAMS_NODE_TERMINAL 1u  /* node_flags: a port of the module */
 #define VAMS_NODE_RESIST 2u    /* some contribution adds a current to this node's residual */
@@ -853,6 +857,8 @@ typedef struct vams_testbench {
   const double* charge_abstol;     /* [num_charges] ... its tolerance */
   /* Null, or the elements of eval_point's Jacobian that can differ from 0: their number, then each, ascending */
   const uint32_t* jacobian_cells;
+  /* ABI 22: the same for eval_small_signal, which then takes VAMS_SMALL_JACOBIAN_KEPT */
+  const uint32_t* small_signal_cells;
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

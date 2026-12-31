@@ -32,14 +32,15 @@ struct SmallSignal {
 
  private:
   int usage(const std::string& what);
-  bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac,
-                       AnalysisKind analysis = AnalysisKind::Ac);
+  // Into r.jacobian. The same `r` for every frequency: most of a large matrix stays 0 and is not touched.
+  bool smallSignalEval(double time, double f, uint8_t mode, DeviceResult& r, AnalysisKind analysis = AnalysisKind::Ac);
   std::vector<size_t> freeUnknowns() const;
   // The complex system Y (or its transpose) of the free unknowns as a real one of twice the size, kept from frequency
   // to frequency. Few of its elements are ever not 0; only they are written, scanned and solved.
   class RealSystem {
    public:
-    RealSystem(size_t unknowns, const std::vector<size_t>& free, bool transposed);
+    // `cells`: Device::smallSignalCells
+    RealSystem(size_t unknowns, const std::vector<size_t>& free, bool transposed, std::span<const uint32_t> cells);
     void assemble(const std::vector<double>& jac);  // of smallSignalEval
     void solve(std::span<double> b) { solver_.solve(a_, scan_, b, cells_); }
 
@@ -48,13 +49,14 @@ struct SmallSignal {
       uint32_t row, column;  // in `free_`
     };
     void findElements(const std::vector<double>& jac);
+    void placeElements();
     const std::vector<size_t>& free_;
-    const size_t columns_, n_;  // of `jac`, a part: the unknowns and the stimulus; the free unknowns
-    const bool transposed_;
-    std::vector<uint32_t> known_;    // of `jac`, in the rows of free unknowns: what was not 0 at some frequency
-    std::vector<Element> elements_;  // of Y: those of `known_`
-    std::vector<uint32_t> cells_;    // where they are in a_, ascending
-    std::vector<double> a_;          // 2 n x 2 n: [Re -Im; Im Re]
+    const size_t columns_, n_;        // of `jac`, a part: the unknowns and the stimulus; the free unknowns
+    const bool transposed_, listed_;  // listed_: elements_ is every one there can be
+    std::vector<uint32_t> known_;     // of `jac`, in the rows of free unknowns: what was not 0 at some frequency
+    std::vector<Element> elements_;   // of Y: those of `known_`
+    std::vector<uint32_t> cells_;     // where they are in a_, ascending
+    std::vector<double> a_;           // 2 n x 2 n: [Re -Im; Im Re]
     MatrixScan scan_;
     LinearSolver solver_;
   };

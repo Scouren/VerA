@@ -179,12 +179,13 @@ bool RunnerCore::card(const std::vector<std::pair<std::string, double>>& psweep)
 bool RunnerCore::satisfied(const DeviceResult& r) {
   const size_t nU = unknowns.size();
   const DeviceUnknown* const u = unknowns.data();
-  for (uint32_t i : freeIdx) {
+  for (size_t k = 0, n = freeIdx.size(); k < n; ++k) {
+    const uint32_t i = freeIdx[k];
     const double* row = r.jacobian.data() + i * nU;
     const double off = std::fabs(r.residual[i]);
-    if (off <= std::fabs(row[i]) * u[i].abstol) [[likely]]
+    if (off <= std::fabs(row[i]) * freeTol[k]) [[likely]]
       continue;  // its own unknown explains it
-    if (std::isinf(u[i].abstol)) continue;
+    if (std::isinf(freeTol[k])) continue;
     double sum = 0.0;
     for (size_t j = 0; j < nU; ++j)
       if (row[j] != 0.0 && !std::isinf(u[j].abstol)) sum += std::fabs(row[j]) * (u[j].abstol + 1e-6 * std::fabs(x[j]));
@@ -222,7 +223,7 @@ RunnerCore::Found RunnerCore::solve(PointInfo& pi, DeviceResult& r) {
 RunnerCore::Found RunnerCore::evaluate(PointInfo& pi, DeviceResult& r) {
   pi.iteration = ++iterations;
   evalAt(pi, r);
-  out += r.debugText;
+  if (!r.debugText.empty()) out += r.debugText;
   return checkEval(r) ? Found::Yes : Found::Failed;
 }
 
@@ -360,13 +361,15 @@ RunnerCore::Found RunnerCore::evaluateIterate(PointInfo& pi, DeviceResult& r, bo
   auto isFinite = [&] {
     return finite(r.residual) && scan.finite;
   };
+  double norm = 0.0;
   auto acceptable = [&] {
     scan = scanMatrix(r.jacobian, jacobianCells());
-    return isFinite() && (first || residualNorm(r) <= kGrowth * std::max(goodNorm, 1e-300));
+    norm = residualNorm(r);
+    return isFinite() && (first || norm <= kGrowth * std::max(goodNorm, 1e-300));
   };
   evalAt(pi, r);
   if (!fatalAtIteration(r)) return Found::Failed;  // the iterate's output goes with it, $debug's too
-  out += r.debugText;
+  if (!r.debugText.empty()) out += r.debugText;
   if (!usable(r)) return Found::Failed;
   bool ok = acceptable();
   for (int h = 0; !ok && h < kMaxHalvings; ++h) {
@@ -381,25 +384,39 @@ RunnerCore::Found RunnerCore::evaluateIterate(PointInfo& pi, DeviceResult& r, bo
     return Found::No;
   }
   good = x;
-  goodNorm = residualNorm(r);
+  goodNorm = norm;
   return Found::Yes;
 }
 
 // One Newton step. The update is always taken.
-RunnerCore::Update RunnerCore::update(const DeviceResult& r) {
+RunnerCore::Update RunnerCore::update(const DeviceResult& r, bool last) {
   Update u;
   const size_t n = freeIdx.size();
-  for (size_t k = 0; k < n; ++k) b[k] = std::isinf(unknowns[freeIdx[k]].abstol) ? 0.0 : -r.residual[freeIdx[k]];
+  const uint32_t* const at = freeIdx.data();
+  const double *const tol = freeTol.data(), *const residual = r.residual.data();
+  double *const step = b.data(), *const to = x.data(), relative = stepTol;
+  for (size_t k = 0; k < n; ++k) step[k] = tol[k] == INFINITY ? 0.0 : -residual[at[k]];
   u.left = solver.solve(r.jacobian, scan, b, jacobianCells());
-  double worstRatio = 0.0;
+  if (last) [[unlikely]]
+    findWorst();
+  bool small = true;
   for (size_t k = 0; k < n; ++k) {
-    const size_t i = freeIdx[k];
-    const double tol = unknowns[i].abstol + stepTol * std::fabs(x[i]), ratio = std::fabs(b[k]) / tol;
-    if (!(std::fabs(b[k]) <= tol)) u.small = false;
-    if (ratio > worstRatio || !std::isfinite(b[k])) worstRatio = ratio, u.worst = i;
+    const double from = to[at[k]], by = step[k];
+    small &= std::fabs(by) <= tol[k] + relative * std::fabs(from);
+    to[at[k]] = from + by;
   }
-  for (size_t k = 0; k < n; ++k) x[freeIdx[k]] += b[k];
+  u.small = small;
   return u;
+}
+
+void RunnerCore::findWorst() {
+  worst = 0;
+  double worstRatio = 0.0;
+  for (size_t k = 0; k < freeIdx.size(); ++k) {
+    const size_t i = freeIdx[k];
+    const double ratio = std::fabs(b[k]) / (freeTol[k] + stepTol * std::fabs(x[i]));
+    if (ratio > worstRatio || !std::isfinite(b[k])) worstRatio = ratio, worst = i;
+  }
 }
 
 RunnerCore::Found RunnerCore::iterate(PointInfo& pi, DeviceResult& r, int maxIterations) {
@@ -408,7 +425,7 @@ RunnerCore::Found RunnerCore::iterate(PointInfo& pi, DeviceResult& r, int maxIte
   for (int iteration = 0; iteration < maxIterations; ++iteration) {
     pi.iteration = ++iterations;
     if (const Found usableOne = evaluateIterate(pi, r, iteration == 0); usableOne != Found::Yes) return usableOne;
-    const Update last = update(r);
+    const Update last = update(r, iteration + 1 == maxIterations);
     bool moves = true;
     if (last.small && !r.limited && !r.vetoed) {
       double size = 0.0;
@@ -436,7 +453,7 @@ RunnerCore::Found RunnerCore::iterate(PointInfo& pi, DeviceResult& r, int maxIte
     }
     if (iteration + 1 == maxIterations)
       trouble = options.title + ": did not converge after " + std::to_string(maxIterations) + " Newton iterations: " +
-                (moves ? "x[" + unknowns[last.worst].name + "] still moving\n"
+                (moves ? "x[" + unknowns[worst].name + "] still moving\n"
                        : "the equation of `" + unknowns[unsatisfied].name + "` is off by " +
                              sci(r.residual[unsatisfied]) + "\n");
   }

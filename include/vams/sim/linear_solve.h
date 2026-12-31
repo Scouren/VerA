@@ -52,7 +52,7 @@ class LinearSolver {
   void findPattern(std::span<const double> matrix, std::span<const uint32_t> cells);
   bool scaleRows(std::span<const double> matrix);
   bool analyse();
-  bool refactor(std::span<double> b);
+  bool refactor(std::span<const double> matrix, std::span<double> b);
   Contradiction dense(std::span<const double> matrix, std::span<double> b);
 
   uint32_t n_ = 0;
@@ -67,14 +67,27 @@ class LinearSolver {
   // matrix outside the system (held unknowns), for the count that finds new entries.
   bool known_ = false, ordered_ = false;
   std::vector<uint32_t> rowStart_, col_;
-  std::vector<size_t> from_, other_;
-  std::vector<double> value_, scale_;  // the scaled entries; per row 1 / its largest entry
+  std::vector<uint32_t> from_, other_;  // (a matrix of 2^32 elements would take 32 GB)
+  std::vector<double> value_, scale_;   // the scaled entries; per row 1 / its largest entry
 
-  // The factors, in pivot order: row i of the factors is row rowOf_[i] of the system, and
-  // column i its unknown colOf_[i]. Rows of A, L (unit diagonal) and U (without its diagonal).
+  // The factors, in pivot order: row i of the factors is row rowOf_[i] of the system, and column i its unknown
+  // colOf_[i]. Every place in `factors_` that a step reads or writes is worked out once, by layOutFactors:
+  // a row is its entries of L (unit diagonal), its pivot, its entries of U.
   std::vector<uint32_t> rowOf_, colOf_;
-  std::vector<uint32_t> aStart_, aCol_, aFrom_, lStart_, lCol_, uStart_, uCol_;
-  std::vector<double> u_, inverse_, work_, y_;
+  struct Row {
+    uint32_t movesEnd;           // into moves_: its entries of the matrix, which start where the last row's end
+    uint32_t first, pivot, end;  // its entries in factors_
+    uint32_t equation, unknown;  // in the right-hand side, and in the solution
+  };
+  struct Move {
+    uint32_t from, to;  // from the matrix into factors_
+  };
+  std::vector<Row> steps_;
+  std::vector<Move> moves_;
+  std::vector<uint32_t> fill_;  // entries of factors_ that the matrix does not have
+  std::vector<uint32_t> column_,
+      target_;  // per entry its column; per product of L and U, in order, the entry it goes to
+  std::vector<double> factors_, inverse_, y_;
 
   // analyse(): the active submatrix, and its steps.
   static constexpr uint32_t kDone = UINT32_MAX;

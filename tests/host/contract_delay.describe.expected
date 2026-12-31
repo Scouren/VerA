@@ -1,4 +1,4 @@
-model delay  abi 21  version vamsc-contract-0.21.0  compatible 1
+model delay  abi 22  version vamsc-contract-0.22.0  compatible 1
 flags needs-env one-by-one
 unknowns 2 (ports 2)
   0 a potential port abstol 1e-06

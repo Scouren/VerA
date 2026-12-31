@@ -46,16 +46,19 @@ Contradiction LinearSolver::solve(std::span<const double> matrix, const MatrixSc
                                   std::span<const uint32_t> cells) {
   size_t seen = 0;
   if (known_) {
-    for (size_t at : from_) seen += matrix[at] != 0.0;
-    for (size_t at : other_) seen += matrix[at] != 0.0;
+    for (uint32_t at : from_) seen += matrix[at] != 0.0;
+    for (uint32_t at : other_) seen += matrix[at] != 0.0;
   }
   if (!known_ || seen != scan.nonZeros) findPattern(matrix, cells);
   bool regular = rowId_.size() == colId_.size();
   for (uint32_t r : emptyRow_) regular = regular && b[r] == 0.0;  // else 0 = b: a contradiction
-  if (!regular || !scaleRows(matrix)) return dense(matrix, b);
-  if (!(ordered_ && refactor(b)) && !(analyse() && refactor(b))) {
-    ordered_ = false;
-    return dense(matrix, b);
+  if (!regular) return dense(matrix, b);
+  if (!(ordered_ && refactor(matrix, b))) {
+    if (!scaleRows(matrix)) return dense(matrix, b);
+    if (!(analyse() && refactor(matrix, b))) {
+      ordered_ = false;
+      return dense(matrix, b);
+    }
   }
   ++counts_.sparse;
   return {};
@@ -77,8 +80,8 @@ Contradiction LinearSolver::dense(std::span<const double> matrix, std::span<doub
 // rest is numbered through.
 void LinearSolver::findPattern(std::span<const double> matrix, std::span<const uint32_t> cells) {
   std::vector<uint8_t> was(matrix.size(), 0), rowUsed(n_, 0), colUsed(n_, 0);
-  for (size_t at : from_) was[at] = 1;
-  for (size_t at : other_) was[at] = 1;
+  for (uint32_t at : from_) was[at] = 1;
+  for (uint32_t at : other_) was[at] = 1;
   std::vector<uint32_t> number(width_, UINT32_MAX);  // of the system's rows and columns
   for (uint32_t k = 0; k < n_; ++k) number[index_[k]] = k;
   std::vector<uint32_t> row;
@@ -88,10 +91,10 @@ void LinearSolver::findPattern(std::span<const double> matrix, std::span<const u
     const size_t r = at / width_;
     const uint32_t i = r < width_ ? number[r] : UINT32_MAX, j = number[at % width_];
     if (i == UINT32_MAX || j == UINT32_MAX) {
-      other_.push_back(at);
+      other_.push_back(static_cast<uint32_t>(at));
       return;
     }
-    row.push_back(i), col_.push_back(j), from_.push_back(at);
+    row.push_back(i), col_.push_back(j), from_.push_back(static_cast<uint32_t>(at));
     rowUsed[i] = colUsed[j] = 1;
   };
   // index_ ascends: the system's rows come in order
@@ -242,72 +245,86 @@ void LinearSolver::eliminate(uint32_t step, Pivot at) {
 // The flat arrays of refactor(), in pivot order.
 void LinearSolver::layOutFactors() {
   const uint32_t n = static_cast<uint32_t>(rowId_.size());
-  aStart_.assign(1, 0), lStart_.assign(1, 0), uStart_.assign(1, 0);
-  aCol_.clear(), aFrom_.clear(), lCol_.clear(), uCol_.clear();
+  steps_.clear(), moves_.clear(), fill_.clear(), column_.clear(), target_.clear();
+  std::vector<uint32_t> placeOf(n, kDone);  // of a column in the row at hand
   for (uint32_t i = 0; i < n; ++i) {
     const uint32_t r = rowOf_[i];
+    Row row{0, static_cast<uint32_t>(column_.size()), 0, 0, rowId_[r], colId_[colOf_[i]]};
+    column_.insert(column_.end(), lower_[r].begin(), lower_[r].end());
+    row.pivot = static_cast<uint32_t>(column_.size());
+    column_.push_back(i);
+    for (const Entry& e : upper_[i]) column_.push_back(stepOfCol_[e.col]);
+    std::sort(column_.begin() + row.pivot + 1, column_.end());
+    row.end = static_cast<uint32_t>(column_.size());
+    for (uint32_t at = row.first; at < row.end; ++at) placeOf[column_[at]] = at;
+    const size_t moves = moves_.size();
     for (uint32_t p = rowStart_[r]; p < rowStart_[r + 1]; ++p)
-      aCol_.push_back(stepOfCol_[col_[p]]), aFrom_.push_back(p);
-    lCol_.insert(lCol_.end(), lower_[r].begin(), lower_[r].end());
-    const auto first = static_cast<std::ptrdiff_t>(uCol_.size());
-    for (const Entry& e : upper_[i]) uCol_.push_back(stepOfCol_[e.col]);
-    std::sort(uCol_.begin() + first, uCol_.end());
-    aStart_.push_back(static_cast<uint32_t>(aCol_.size()));
-    lStart_.push_back(static_cast<uint32_t>(lCol_.size()));
-    uStart_.push_back(static_cast<uint32_t>(uCol_.size()));
+      moves_.push_back({from_[p], placeOf[stepOfCol_[col_[p]]]});
+    row.movesEnd = static_cast<uint32_t>(moves_.size());
+    for (uint32_t at = row.first; at < row.end; ++at)
+      if (std::none_of(moves_.begin() + static_cast<std::ptrdiff_t>(moves), moves_.end(),
+                       [&](Move m) { return m.to == at; }))
+        fill_.push_back(at);
+    for (uint32_t at = row.first; at < row.pivot; ++at)
+      for (uint32_t q = steps_[column_[at]].pivot + 1; q < steps_[column_[at]].end; ++q)
+        target_.push_back(placeOf[column_[q]]);
+    for (uint32_t at = row.first; at < row.end; ++at) placeOf[column_[at]] = kDone;
+    steps_.push_back(row);
   }
-  u_.resize(uCol_.size());
+  factors_.resize(column_.size());
   inverse_.resize(n), y_.resize(n);
-  work_.assign(n, 0.0);
 }
 
-// The factors of the scaled entries and the solution, row by row. `b` is written only if
-// the pivots were good.
-bool LinearSolver::refactor(std::span<double> b) {
-  const uint32_t n = static_cast<uint32_t>(rowId_.size());
-  double* const w = work_.data();  // the row at work; all zero between rows
-  double* const u = u_.data();
+// The factors of the entries, each row divided by its largest one, and the solution, row by row. `b` is written
+// only if the pivots were good.
+bool LinearSolver::refactor(std::span<const double> matrix, std::span<double> b) {
+  const double* const m = matrix.data();
+  double* const f = factors_.data();
   double* const inverse = inverse_.data();
   double* const y = y_.data();
-  const uint32_t* const uCol = uCol_.data();
-  const uint32_t* const uStart = uStart_.data();
-  double largest = 0.0, smallest = INFINITY, given = 0.0;
-  for (uint32_t i = 0; i < n; ++i) {
-    for (uint32_t p = aStart_[i]; p < aStart_[i + 1]; ++p) w[aCol_[p]] = value_[aFrom_[p]];
-    double rhs = b[rowId_[rowOf_[i]]] * scale_[rowOf_[i]];
+  const uint32_t* const column = column_.data();
+  const Row* const steps = steps_.data();
+  const size_t n = steps_.size();
+  const Move* move = moves_.data();
+  const uint32_t* target = target_.data();
+  for (uint32_t at : fill_) f[at] = 0.0;
+  double largest = 0.0, smallest = INFINITY, given = 0.0, steepest = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    const Row row = steps[i];
+    const Move* const end = moves_.data() + row.movesEnd;
+    double big = 0.0;
+    for (const Move* p = move; p != end; ++p) big = std::max(big, std::fabs(m[p->from]));
+    const double scale = 1.0 / big;
+    steepest = std::max(steepest, scale);  // infinite for an empty row
+    for (; move != end; ++move) f[move->to] = m[move->from] * scale;
+    double rhs = b[row.equation] * scale;
     given = std::max(given, std::fabs(rhs));
-    for (uint32_t p = lStart_[i]; p < lStart_[i + 1]; ++p) {
-      const uint32_t k = lCol_[p];
-      const double f = w[k] * inverse[k];
-      w[k] = 0.0;
-      largest = std::max(largest, std::fabs(f));
-      rhs -= f * y[k];
-      for (uint32_t q = uStart[k]; q < uStart[k + 1]; ++q) w[uCol[q]] -= f * u[q];
+    for (uint32_t at = row.first; at < row.pivot; ++at) {
+      const uint32_t k = column[at];
+      const double l = f[at] * inverse[k];
+      largest = std::max(largest, std::fabs(l));
+      rhs -= l * y[k];
+      for (uint32_t q = steps[k].pivot + 1, end = steps[k].end; q < end; ++q) f[*target++] -= l * f[q];
     }
-    const double pivot = w[i];
-    w[i] = 0.0;
+    const double pivot = f[row.pivot];
     smallest = std::min(smallest, std::fabs(pivot));
     inverse[i] = 1.0 / pivot;
     y[i] = rhs;
-    for (uint32_t q = uStart[i]; q < uStart[i + 1]; ++q) {
-      u[q] = w[uCol[q]];
-      w[uCol[q]] = 0.0;
-    }
   }
   // A pivot that is not a number makes a multiplier or a later pivot so; min and max keep
   // their first argument then, but the solution shows it.
-  if (!(largest <= kMultiplier) || !(smallest > kPivot)) return false;
-  for (uint32_t i = n; i-- > 0;) {
+  if (!(largest <= kMultiplier) || !(smallest > kPivot) || !(steepest <= 1e300)) return false;
+  double check = 0.0, size = 0.0;  // check: 0 if all are finite
+  for (size_t i = n; i-- > 0;) {
     double sum = y[i];
-    for (uint32_t q = uStart[i]; q < uStart[i + 1]; ++q) sum -= u[q] * y[uCol[q]];
-    y[i] = sum * inverse[i];
+    for (uint32_t q = steps[i].pivot + 1; q < steps[i].end; ++q) sum -= f[q] * y[column[q]];
+    const double v = sum * inverse[i];
+    y[i] = v;
+    check += v - v, size = std::max(size, std::fabs(v));
   }
-  double check = 0.0, size = 0.0;
-  // check: 0 if all are finite
-  for (uint32_t i = 0; i < n; ++i) check += y[i] - y[i], size = std::max(size, std::fabs(y[i]));
   if (!(check == 0.0) || size > kGain * given) return false;
-  std::ranges::fill(b, 0.0);
-  for (uint32_t i = 0; i < n; ++i) b[colId_[colOf_[i]]] = y[i];
+  if (n < b.size()) std::ranges::fill(b, 0.0);
+  for (size_t i = 0; i < n; ++i) b[steps[i].unknown] = y[i];
   return true;
 }
 

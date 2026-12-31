@@ -24,7 +24,6 @@ std::string exportedName(const std::string& name) {
   return s;
 }
 
-
 namespace {
 
 std::vector<std::string_view> splitList(std::string_view t) {
@@ -132,7 +131,8 @@ bool placesOf(const std::vector<NoiseGen>& gens, std::span<const DeviceUnknown> 
 struct SmallSignal::NoiseRun {
   const std::vector<NoiseGen>& gens;
   const std::vector<Place>& places;
-  std::vector<double> jac, re, im;  // the admittance; the transfers from every equation to the output
+  DeviceResult at;             // its Jacobian: the admittance
+  std::vector<double> re, im;  // the transfers from every equation to the output
   std::vector<double> total, before;
 };
 
@@ -171,7 +171,7 @@ double SmallSignal::noiseGain(const NoiseRun& run, const std::vector<size_t>& fr
   double re = run.re[u], im = run.im[u];
   if (held[u])
     for (size_t i : freeIdx) {
-      const double yr = run.jac[i * 2 * W + u], yi = run.jac[i * 2 * W + W + u];
+      const double yr = run.at.jacobian[i * 2 * W + u], yi = run.at.jacobian[i * 2 * W + W + u];
       re -= run.re[i] * yr - run.im[i] * yi, im -= run.re[i] * yi + run.im[i] * yr;
     }
   return re * re + im * im;
@@ -198,7 +198,7 @@ bool SmallSignal::noiseSweep(double time) {
   if (!placesOf(gens, unknowns, places, why))
     return status = runUnsupported(err, "the noise generator on `" + why + "` of module `" + module + "`"), false;
 
-  RealSystem system(N, freeIdx, true);
+  RealSystem system(N, freeIdx, true, device.smallSignalCells());
   const std::vector<double> zeros(tb.noiseSols.size(), 0.0);
   NoiseRun run{gens, places, {}, std::vector<double>(N), std::vector<double>(N), zeros, zeros};
   std::vector<double> z(2 * n);
@@ -218,8 +218,8 @@ bool SmallSignal::noiseSweep(double time) {
         status = kRunFailed;
         return false;
       }
-    if (!smallSignalEval(time, f, 1, run.jac, AnalysisKind::Noise)) return false;
-    system.assemble(run.jac);
+    if (!smallSignalEval(time, f, 1, run.at, AnalysisKind::Noise)) return false;
+    system.assemble(run.at.jacobian);
     if (tb.print == TbPrint::Residual) out += "--- noise f = " + formatShortest(f) + " ---\n";
     for (size_t k = 0; k < tb.noiseSols.size(); ++k) {
       const TbNoiseSol& s = tb.noiseSols[k];

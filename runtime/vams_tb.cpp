@@ -385,8 +385,9 @@ class CompiledDevice final : public Device {
     const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;
     r.residual.resize(U_);  // the kernel clears both
     const size_t elements = size_t(U_) * (ss ? 2 * (U_ + 1) : U_);
-    if ((!ss && r.jacobianOf != this) || r.jacobian.size() != elements) r.jacobian.assign(elements, 0.0);
-    r.jacobianOf = ss ? nullptr : this;
+    const bool keeps = !ss || tb_->small_signal_cells;  // the kernel clears what it wrote, no more
+    if ((keeps && r.jacobianOf != this) || r.jacobian.size() != elements) r.jacobian.assign(elements, 0.0);
+    r.jacobianOf = keeps ? this : nullptr;
     x_.assign(p.x.begin(), p.x.end());
     x_.resize(U_, 0.0);
     env_.index_name = nullptr;
@@ -398,8 +399,8 @@ class CompiledDevice final : public Device {
       for (size_t k = 0; k < keep.size(); ++k) vams_op_state_copy(&keep[k], &nextOps_[k]);
       std::vector<double> scratch(next_.size() + 1, 0.0);
       status = m_->eval_small_signal(x_.data(), P_.data(), pointCache(p.temperature), p.temperature, p.abstime,
-                                     2.0 * M_PI * p.freq, p.smallSignal, prev_.data(), scratch.data(),
-                                     r.residual.data(), r.jacobian.data(), &env_);
+                                     2.0 * M_PI * p.freq, p.smallSignal | (keeps ? VAMS_SMALL_JACOBIAN_KEPT : 0u),
+                                     prev_.data(), scratch.data(), r.residual.data(), r.jacobian.data(), &env_);
       for (size_t k = 0; k < keep.size(); ++k) {
         vams_op_state_copy(&nextOps_[k], &keep[k]);
         vams_op_state_free(&keep[k]);
@@ -430,6 +431,11 @@ class CompiledDevice final : public Device {
 
   std::span<const uint32_t> jacobianCells() const override {
     const uint32_t* cells = tb_->jacobian_cells;
+    return cells ? std::span<const uint32_t>(cells + 1, *cells) : std::span<const uint32_t>();
+  }
+
+  std::span<const uint32_t> smallSignalCells() const override {
+    const uint32_t* cells = tb_->small_signal_cells;
     return cells ? std::span<const uint32_t>(cells + 1, *cells) : std::span<const uint32_t>();
   }
 

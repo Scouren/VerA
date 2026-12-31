@@ -40,15 +40,34 @@ struct Runner : RunnerCore {
       return status = runUnsupported(err, why + " of module `" + module + "`"), false;
     return true;
   }
-  // `//! limit` (Testbench::Limit) at the last point, from its accepted unknowns. The runner
-  // takes a proposed iterate as it is (it limits no argument); the verdict on the iterate
-  // before it is the model's.
+  // `//! seed`: where a device that limits begins a cold start, and that it sets these unknowns for it.
+  bool seedChecks(const PointInfo& last) {
+    if (tb.seeds.empty()) return true;
+    const std::vector<double> was = std::exchange(x, std::vector<double>(x.size(), 0.0));
+    std::vector<double> to;
+    std::vector<uint8_t> set;
+    std::string why;
+    const bool known = device.seed(devicePoint(last), to, set, why);
+    x = was;
+    if (!known) return status = runUnsupported(err, why + " (`//! seed`)"), false;
+    char buf[96];
+    for (const TbBinding& b : tb.seeds) {
+      size_t index;
+      double sign;
+      if (!resolve(b.unknown, index, sign, why))
+        return status = usage("line " + std::to_string(b.line) + ": " + why), false;
+      const double got = sign * to[index], want = b.values[0];
+      const bool ok = std::fabs(got - want) <= 1e-9 * std::max(std::fabs(want), std::fabs(got));
+      std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", printable(got), want, ok ? 1 : 0);
+      out += "seed " + b.unknown.text + buf;
+      out += "seed " + b.unknown.text + " is set ok=" + (set[index] ? "1" : "0") + "\n";
+    }
+    return true;
+  }
+  // `//! limit` (Testbench::Limit) at the last point, from its accepted unknowns: they are the iterate, the line has the point before
+  // it. A model without $limit takes the iterate as it is, and the verdict on the point before is the model's.
   bool limitChecks(const PointInfo& last) {
     if (tb.limits.empty()) return true;
-    if (device.callsLimit())
-      return status = runUnsupported(
-                 err, "`//! limit` of a model that calls $limit (the runner applies no limiting algorithm)"),
-             false;
     const std::vector<double> proposed = x;
     char buf[96];
     for (size_t k = 0; k < tb.limits.size(); ++k) {
@@ -70,12 +89,20 @@ struct Runner : RunnerCore {
       PointInfo pi = last;
       pi.iteration = 1;
       DeviceResult r;
-      evalAt(pi, r);
+      std::vector<double> limited = proposed;
+      if (device.callsLimit()) {
+        std::string why;
+        if (!device.limit(devicePoint(pi), proposed, limited, why))
+          return status = runUnsupported(err, why + " (`//! limit`)"), false;
+        r.limited = limited != proposed;
+      } else {
+        evalAt(pi, r);
+      }
       x = proposed;
       if (!checkEval(r)) return false;
       for (const TbBinding& b : l.want) {
         if (!at(b, index, sign)) return false;
-        double got = sign * x[index], want = b.values[0];
+        double got = sign * limited[index], want = b.values[0];
         bool ok = std::fabs(got - want) <= 1e-9 * std::max(std::fabs(want), std::fabs(got));
         std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", printable(got), want, ok ? 1 : 0);
         out += tag + b.unknown.text + buf;
@@ -309,7 +336,8 @@ struct Runner : RunnerCore {
         swept = tb.nameOf(tb.sweepOrder.back()) + " = " + formatShortest(values.back());
       if (!analyse(analysis, point == 0, point + 1 == points)) return status;
     }
-    if (smallSignal().acChecks(lastTime) && smallSignal().noiseChecks(lastTime) && limitChecks(lastPoint))
+    if (smallSignal().acChecks(lastTime) && smallSignal().noiseChecks(lastTime) && seedChecks(lastPoint) &&
+        limitChecks(lastPoint))
       publishedChecks();
     return status;
   }

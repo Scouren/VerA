@@ -829,6 +829,26 @@ class CoreDevice final : public LibraryDevice {
            at_->chunk_bytes == sizeof(vams_core_chunk) && N_ >= U_;
   }
   bool callsLimit() const override { return at_->limits; }
+  // The entry `limit`: the columns of the iterate stand before what an evaluation of the point before takes.
+  bool limit(const DevicePoint& before, std::span<const double> now, std::vector<double>& to, std::string&) override {
+    x_.assign(before.x.begin(), before.x.begin() + U_), time_ = before.abstime;
+    to.assign(now.begin(), now.end());
+    std::vector<double*> outputs;
+    for (uint32_t u = 0; u < U_; ++u) outputs.push_back(&to[u]);
+    std::vector<const double*> first;
+    for (uint32_t u = 0; u < U_; ++u) first.push_back(&now[u]);
+    run(entry<vams_core_evaluate>("limit"), outputs, first);
+    return true;
+  }
+  bool seed(const DevicePoint& point, std::vector<double>& to, std::vector<uint8_t>& set, std::string&) override {
+    to.assign(point.x.size(), 0.0), set.assign(point.x.size(), 0);
+    std::vector<double*> outputs;
+    for (uint32_t u = 0; u < U_; ++u) outputs.push_back(&to[u]), set[u] = at_->seeds >> u & 1;
+    const double* m = &mf_;
+    const vams_core_chunk chunk{&m, outputs.data(), card_.data(), 0, 1, 1, nullptr, nullptr, nullptr};
+    entry<vams_core_evaluate>("seed")(&chunk);
+    return true;
+  }
   // From the densities: a generator of a coefficient 1 or, where several rows have one source, with its sign.
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string&) override {
     x_.assign(N_, 0.0), time_ = p.abstime;
@@ -951,8 +971,7 @@ class CoreDevice final : public LibraryDevice {
     entry<vams_core_set>("set_simparam")(card_.data(), name.data(), name.size(), value);
     return std::memcmp(before.data(), card_.data(), before.size() * sizeof(double)) != 0;
   }
-  uint32_t run(vams_core_evaluate* what, const std::vector<double*>& outputs) {
-    std::vector<const double*> inputs;
+  uint32_t run(vams_core_evaluate* what, const std::vector<double*>& outputs, std::vector<const double*> inputs = {}) {
     for (const double& v : x_) inputs.push_back(&v);
     inputs.push_back(&mf_);
     if (at_->field_count > 1) inputs.push_back(&time_);

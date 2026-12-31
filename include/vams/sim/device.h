@@ -271,9 +271,21 @@ class Device {
       if (u.name == name) return out = u.abstol, true;
     return false;
   }
-  // The model calls $limit (LRM 9.17.3). The runners apply no limiting: every such call
-  // returns its access function, so they can say nothing about a limiting algorithm.
+  // The model calls $limit (LRM 9.17.3). The runners apply no limiting: every such call returns its access function.
   virtual bool callsLimit() const { return false; }
+  // What a device that limits its unknowns (--emit=core, ir/limit_plan.h) makes of the iterate `now` after the point `before`; where it
+  // begins a cold start, and which unknowns it sets for that. False with `why` if the device cannot say.
+  virtual bool limit(const DevicePoint& before, std::span<const double> now, std::vector<double>& to,
+                     std::string& why) {
+    (void)before, (void)now, (void)to;
+    why = "the limits of this device";
+    return false;
+  }
+  virtual bool seed(const DevicePoint& point, std::vector<double>& to, std::vector<uint8_t>& set, std::string& why) {
+    (void)point, (void)to, (void)set;
+    why = "the cold start of this device";
+    return false;
+  }
   // The rows of declMeta, in publication order. False with `why` if the device cannot say.
   virtual bool declMeta(std::vector<DeclMeta>& out, std::string& why) const {
     (void)out;

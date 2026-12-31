@@ -149,7 +149,7 @@ bool harnessOnly(std::string_view kw) {
 // Directives of the vocabulary that assert something about the model and that the
 // runner cannot check yet.
 bool notImplemented(std::string_view kw) {
-  static constexpr std::string_view kLater[] = {"qsite", "seed"};
+  static constexpr std::string_view kLater[] = {"qsite"};
   for (std::string_view k : kLater)
     if (k == kw) return true;
   return false;
@@ -484,6 +484,21 @@ class DirectiveReader {
     return true;
   }
 
+  bool seed() {
+    for (std::string_view item : splitTopLevel(rest)) {
+      const size_t eq = item.find('=');
+      double v;
+      if (eq == std::string_view::npos || !parseTbNumber(item.substr(eq + 1), v))
+        return fail("`seed`: expected UNKNOWN = value, found `" + std::string(item) + "`");
+      TbBinding b;
+      b.line = lineNo;
+      if (!parseUnknown(item.substr(0, eq), b.unknown, why)) return fail("`seed`: " + why);
+      b.values.push_back(v);
+      tb.seeds.push_back(std::move(b));
+    }
+    return true;
+  }
+
   bool disciplineResolution() {
     // LRM 7.4.4's mode, read by connect-module insertion (src/mixed/connect.cpp). A design
     // the analog runner runs has no discrete half, and for continuous disciplines both
@@ -581,18 +596,31 @@ class DirectiveReader {
     bool (DirectiveReader::*read)();
   };
   static constexpr Directive kDirectives[] = {
-      {"param", &DirectiveReader::param},         {"psweep", &DirectiveReader::psweep},
-      {"bias", &DirectiveReader::bias},           {"sweep", &DirectiveReader::sweep},
-      {"wave", &DirectiveReader::sweep},          {"frequencies", &DirectiveReader::frequencies},
-      {"acsweep", &DirectiveReader::acSweep},     {"noisesol", &DirectiveReader::noiseSolution},
-      {"acdyn", &DirectiveReader::acRow},         {"acstim", &DirectiveReader::acRow},
-      {"acsol", &DirectiveReader::acRow},         {"abstol", &DirectiveReader::abstol},
-      {"limit", &DirectiveReader::limit},         {"discipline-resolution", &DirectiveReader::disciplineResolution},
-      {"display", &DirectiveReader::display},     {"meta", &DirectiveReader::meta},
-      {"noise", &DirectiveReader::noise},         {"breakpoints", &DirectiveReader::breakpoints},
-      {"tolerance", &DirectiveReader::tolerance}, {"solve", &DirectiveReader::solve},
-      {"time", &DirectiveReader::time},           {"temp", &DirectiveReader::temperature},
-      {"analysis", &DirectiveReader::analysis},   {"plusargs", &DirectiveReader::plusargs},
+      {"param", &DirectiveReader::param},
+      {"psweep", &DirectiveReader::psweep},
+      {"bias", &DirectiveReader::bias},
+      {"sweep", &DirectiveReader::sweep},
+      {"wave", &DirectiveReader::sweep},
+      {"frequencies", &DirectiveReader::frequencies},
+      {"acsweep", &DirectiveReader::acSweep},
+      {"noisesol", &DirectiveReader::noiseSolution},
+      {"acdyn", &DirectiveReader::acRow},
+      {"acstim", &DirectiveReader::acRow},
+      {"acsol", &DirectiveReader::acRow},
+      {"abstol", &DirectiveReader::abstol},
+      {"seed", &DirectiveReader::seed},
+      {"limit", &DirectiveReader::limit},
+      {"discipline-resolution", &DirectiveReader::disciplineResolution},
+      {"display", &DirectiveReader::display},
+      {"meta", &DirectiveReader::meta},
+      {"noise", &DirectiveReader::noise},
+      {"breakpoints", &DirectiveReader::breakpoints},
+      {"tolerance", &DirectiveReader::tolerance},
+      {"solve", &DirectiveReader::solve},
+      {"time", &DirectiveReader::time},
+      {"temp", &DirectiveReader::temperature},
+      {"analysis", &DirectiveReader::analysis},
+      {"plusargs", &DirectiveReader::plusargs},
       {"print", &DirectiveReader::print},
   };
 };

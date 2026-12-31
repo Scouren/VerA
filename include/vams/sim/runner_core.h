@@ -111,22 +111,25 @@ struct RunnerCore {
   };
   std::string swept;  // what a report names in a dc sweep: "drive = 1.375", else empty
 
+  [[gnu::always_inline]] DevicePoint devicePoint(const PointInfo& pi) const {
+    return {.x = x,
+            .temperature = tb.temperature,
+            .abstime = pi.time,
+            .dt = pi.step,
+            .analysis = pi.analysis,
+            .analysisName = tb.analysisName,
+            .initialStep = pi.initialStep,
+            .finalStep = pi.finalStep,
+            .tangents = true,
+            .iteration = pi.iteration,
+            .reportTime = pi.reportTime,
+            .reportAt = swept,
+            .dtInt = pi.integral,
+            .eventTol = pi.eventTol,
+            .afresh = pi.afresh};
+  }
   [[gnu::always_inline]] void evalAt(const PointInfo& pi, DeviceResult& r) {
-    const DevicePoint p{.x = x,
-                        .temperature = tb.temperature,
-                        .abstime = pi.time,
-                        .dt = pi.step,
-                        .analysis = pi.analysis,
-                        .analysisName = tb.analysisName,
-                        .initialStep = pi.initialStep,
-                        .finalStep = pi.finalStep,
-                        .tangents = true,
-                        .iteration = pi.iteration,
-                        .reportTime = pi.reportTime,
-                        .reportAt = swept,
-                        .dtInt = pi.integral,
-                        .eventTol = pi.eventTol,
-                        .afresh = pi.afresh};
+    const DevicePoint p = devicePoint(pi);
     if (shunt > 0.0) [[unlikely]]
       r.jacobian.clear();  // the shunts are in elements that the device may not know
     device.eval(p, r);

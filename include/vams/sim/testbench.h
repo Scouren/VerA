@@ -107,6 +107,7 @@ struct Testbench {
     int converged = -1;  // -1: not asked
   };
   std::vector<Limit> limits;
+  std::vector<TbBinding> seeds;  // `//! seed`: where a cold start begins
   double temperature = 300.15;
   bool analysisSet = false;
   AnalysisKind analysis = AnalysisKind::Dc;

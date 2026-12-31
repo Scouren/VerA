@@ -10,6 +10,7 @@
 
 #include "vams/driver/compilation.h"
 #include "vams/ir/amir_machine.h"
+#include "vams/ir/limit_plan.h"
 #include "vams/sim/device.h"
 
 namespace vams {
@@ -36,6 +37,9 @@ class AmirDevice final : public Device {
   void reset() override { machine_.reset(); }
   bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) override;
   bool callsLimit() const override;
+  bool limit(const DevicePoint& before, std::span<const double> now, std::vector<double>& to,
+             std::string& why) override;
+  bool seed(const DevicePoint& point, std::vector<double>& to, std::vector<uint8_t>& set, std::string& why) override;
   bool abstolOf(std::string_view name, double& out) const override;
   bool declMeta(std::vector<DeclMeta>& out, std::string& why) const override;
 
@@ -46,6 +50,7 @@ class AmirDevice final : public Device {
 
  private:
   void findChargeSites();
+  bool limitPlan(const DevicePoint& point, LimitPlan& plan, LimitArguments& args, std::string& why);
   const Compilation& c_;
   const HModule& hir_;
   const AmirModule& amir_;

@@ -22,3 +22,8 @@ osdi:tests/run/tol_absdelay.va  as lib:
 lib:tests/mixed/tol_pll.vams    idtmod inside the library: exit 77 with the reason
 plain:tests/mixed/tol_pll.vams  as lib:
 core:tests/run/ddt_tolerance.va a device of --emit=core has no texts: no descriptions, no tolerance of a ddt() output (exit 77)
+# `//! limit` and `//! seed` are about a device that is given a point of unknowns: --emit=core (docs/core.md). Its route has them.
+tests/run/limits_of_unknowns.va       a program limits each call for itself: exit 77 with the reason
+lib:tests/run/limits_of_unknowns.va   as the program
+osdi:tests/run/limits_of_unknowns.va  as the program: the simulator limits each call
+plain:tests/run/limits_of_unknowns.va as the program

@@ -50,6 +50,13 @@ class StructuredDevice final : public Device {
   }
   bool abstolOf(std::string_view name, double& out) const override { return now_->abstolOf(name, out); }
   bool callsLimit() const override { return now_->callsLimit(); }
+  bool limit(const DevicePoint& before, std::span<const double> now, std::vector<double>& to,
+             std::string& why) override {
+    return now_->limit(before, now, to, why);
+  }
+  bool seed(const DevicePoint& point, std::vector<double>& to, std::vector<uint8_t>& set, std::string& why) override {
+    return now_->seed(point, to, set, why);
+  }
   bool chargeSites(std::vector<ChargeSite>& out, std::string& why) const override {
     return now_->chargeSites(out, why);
   }

@@ -5,6 +5,8 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <numeric>
+#include <utility>
 #include <unordered_map>
 
 #include "vams/base/int_semantics.h"
@@ -425,6 +427,74 @@ bool AmirDevice::callsLimit() const {
   return std::ranges::any_of(amir_.body.insts, [](const ir::Inst& in) {
     return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit;
   });
+}
+
+// The arguments of every call of $limit at a point; a call on a way that the evaluation does not take has none.
+bool AmirDevice::limitPlan(const DevicePoint& point, LimitPlan& plan, LimitArguments& args, std::string& why) {
+  const auto& insts = amir_.body.insts;
+  const uint32_t nets = static_cast<uint32_t>(amir_.nets.size());
+  if (nets > 63) return why = "the limits of a model of more than 63 nets", false;
+  std::vector<uint8_t> unknownOf(nets);
+  std::iota(unknownOf.begin(), unknownOf.end(), uint8_t(0));
+  uint32_t ports = 0;
+  while (ports < nets && ports < hir_.nets.size() && hir_.nets[ports].isPort) ++ports;
+  plan = planLimits(amir_, unknownOf, nets, ports);
+
+  MachinePoint p;
+  static_cast<DevicePoint&>(p) = point;
+  MachineResult r;
+  const bool traced = std::exchange(machine_.trace, true);
+  machine_.eval(p, r);
+  machine_.trace = traced;
+  if (!r.failure.empty()) return why = "an evaluation for the arguments of $limit", false;
+  std::vector<uint8_t> comes(amir_.body.blocks.size(), 0);
+  std::vector<uint32_t> work{0};
+  while (!work.empty()) {
+    const ir::Block& block = amir_.body.blocks[work.back()];
+    if (std::exchange(comes[work.back()], 1)) {
+      work.pop_back();
+      continue;
+    }
+    work.pop_back();
+    const uint32_t last = block.first + block.count - 1;
+    const ir::Inst& in = insts[last];
+    if (static_cast<AOp>(in.op) == AOp::Br) work.push_back(in.a);
+    if (static_cast<AOp>(in.op) == AOp::CondBr) work.push_back(r.values[in.a] != 0.0 ? in.b : in.c);
+  }
+  args.clear();
+  for (size_t b = 0; b < amir_.body.blocks.size(); ++b)
+    for (uint32_t i = amir_.body.blocks[b].first; i < amir_.body.blocks[b].first + amir_.body.blocks[b].count; ++i) {
+      if (static_cast<AOp>(insts[i].op) != AOp::CallOp || static_cast<Builtin>(insts[i].a) != Builtin::Limit) continue;
+      std::array<double, 5> of{comes[b] ? 1.0 : 0.0};
+      const std::vector<uint32_t> cells = argCellsOf(amir_, insts[i]);
+      for (size_t k = 2; comes[b] && k < cells.size() && k < 6; ++k) of[k - 1] = r.values[cells[k]];
+      args.push_back(of);
+    }
+  return true;
+}
+bool AmirDevice::limit(const DevicePoint& before, std::span<const double> now, std::vector<double>& to,
+                       std::string& why) {
+  LimitPlan plan;
+  LimitArguments args;
+  if (!limitPlan(before, plan, args, why)) return false;
+  const size_t nets = amir_.nets.size();
+  std::vector<double> cur(now.begin(), now.begin() + static_cast<std::ptrdiff_t>(nets)),
+      old(before.x.begin(), before.x.begin() + static_cast<std::ptrdiff_t>(nets));
+  cur.push_back(0.0), old.push_back(0.0);  // ground
+  const std::vector<double> x = limitPoint(plan, args, cur, old);
+  to.assign(now.begin(), now.end());
+  std::copy_n(x.begin(), nets, to.begin());
+  return true;
+}
+bool AmirDevice::seed(const DevicePoint& point, std::vector<double>& to, std::vector<uint8_t>& set, std::string& why) {
+  LimitPlan plan;
+  LimitArguments args;
+  if (!limitPlan(point, plan, args, why)) return false;
+  const uint32_t nets = static_cast<uint32_t>(amir_.nets.size());
+  const std::vector<double> x = seedPoint(plan, args, nets);
+  to.assign(point.x.size(), 0.0), set.assign(point.x.size(), 0);
+  for (uint32_t u = 0; u < nets; ++u) to[u] = x[u], set[u] = plan.seeds >> u & 1;
+  return true;
 }
 
 bool AmirDevice::abstolOf(std::string_view name, double& out) const {

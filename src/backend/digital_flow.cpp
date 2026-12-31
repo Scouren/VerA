@@ -244,7 +244,7 @@ void Flow::joinBusy(std::vector<Part>& ps, bool must) {
   }
   const bool one = !must && saved < price;
   std::vector<Part> left;
-  const bool tell = testSwitch("VAMSC_DIG_STATS") == '4';
+  const bool tell = testSwitch("VERA_DIG_STATS") == '4';
   for (size_t i = 0; i < ps.size(); ++i) {
     Part& p = ps[i];
     const Load& l = loads[i];
@@ -455,15 +455,15 @@ void Flow::tellLayout() {
     return std::string(k.scopes[k.objects[o].scope].path) + "." + std::string(k.symText(k.objects[o].name));
   };
   for (const Reg& r : regs)
-    std::fprintf(stderr, "vamsc digital: %s[%u] %u bits at %u, unknown at %u\n", nameOf(c.refs[r.ref].obj).c_str(),
+    std::fprintf(stderr, "vera digital: %s[%u] %u bits at %u, unknown at %u\n", nameOf(c.refs[r.ref].obj).c_str(),
                  c.refs[r.ref].elem, r.w, r.at, r.plane);
   for (auto& [u, at] : wires)
     for (size_t i = 0; i < at.size(); ++i)
       if (const Driver r = given(u)[i]; true)
-        std::fprintf(stderr, "vamsc digital: logic %u: %s[%u] %u bits at %u, unknown at %u\n", u,
+        std::fprintf(stderr, "vera digital: logic %u: %s[%u] %u bits at %u, unknown at %u\n", u,
                      nameOf(k.rep(r.obj)).c_str(), r.elem, r.width, at[i], at[i] + wirePlanes);
   for (size_t i = 0; i < parts.size(); ++i) {
-    std::fprintf(stderr, "vamsc digital: part %zu, cost %u:", i, parts[i].cost);
+    std::fprintf(stderr, "vera digital: part %zu, cost %u:", i, parts[i].cost);
     for (uint32_t pi : parts[i].procs)
       std::fprintf(stderr, " process %u of %s", pi, std::string(k.scopes[k.processes[pi].second].path).c_str());
     for (uint32_t u : parts[i].units) std::fprintf(stderr, " %u", u);
@@ -487,7 +487,7 @@ FlowKernel Flow::make(const std::string& prefix) {
     }
     return f;
   };
-  if (testSwitch("VAMSC_DIG_STATS") == '4') tellLayout();
+  if (testSwitch("VERA_DIG_STATS") == '4') tellLayout();
   if (k.plan.wide()) out.wokenAt = more(8 * ((numBeyond() + 63) / 64), 8);
   if (split)
     pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64), dimAt = more(8 * actWords(), 64),

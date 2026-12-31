@@ -1,4 +1,4 @@
-/* The math functions of vamsc: one implementation for the constant folder, the reference
+/* The math functions of vera: one implementation for the constant folder, the reference
  * interpreter, the run-time libraries and compiled kernels (src/gm/gm_kernels.h), the same
  * bits everywhere. Special values as in C99 annex F; errors below 1 ulp
  * (docs/backend.md). */

@@ -17,7 +17,7 @@ namespace {
 namespace fs = std::filesystem;
 
 struct Bench {
-  fs::path dir = fs::temp_directory_path() / ("vamsc-vpi-program-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-vpi-program-" + std::to_string(getpid()));
   std::string said;  // by the last command: standard output, then standard error
   Bench() {
     fs::remove_all(dir);
@@ -38,7 +38,7 @@ struct Bench {
     }
     return WEXITSTATUS(status);
   }
-  int vamsc(const std::string& args) { return sh("src", VAMS_VAMSC " -w --no-cache " + args); }
+  int vera(const std::string& args) { return sh("src", VAMS_VERA " -w --no-cache " + args); }
   // $width gives as many ones as its sizetf says, $name prints `name`; registered in the order given.
   bool application(const std::string& name, int width, bool nameFirst) {
     const std::string
@@ -75,13 +75,13 @@ TEST(a_vpi_program_does_not_need_its_source_and_takes_other_applications) {
   b.write("src/part/sub.v", "module sub(output q); assign q = 1; endmodule\n");
   CHECK(b.application("one", 4, false) && b.application("order", 4, true) && b.application("wide", 8, false));
   const std::string args = "-I missing -I part -y part t.v";
-  CHECK_EQ(b.vamsc("--emit=exe -o ../run/t --vpi=one.so " + args), 0);
+  CHECK_EQ(b.vera("--emit=exe -o ../run/t --vpi=one.so " + args), 0);
   CHECK_EQ(b.said, "");
   b.write("src/tasks", "# as one.so\n$width sized 4\n$name task\n");
-  CHECK_EQ(b.vamsc("--emit=exe -o ../run/declared --vpi-systf=tasks " + args), 0);
-  CHECK_EQ(b.vamsc(args), 1);
-  CHECK_EQ(b.vamsc("--vpi=one.so " + args), 0);  // checked only
-  CHECK_EQ(b.vamsc("--run --vpi=wide.so " + args), 0);
+  CHECK_EQ(b.vera("--emit=exe -o ../run/declared --vpi-systf=tasks " + args), 0);
+  CHECK_EQ(b.vera(args), 1);
+  CHECK_EQ(b.vera("--vpi=one.so " + args), 0);  // checked only
+  CHECK_EQ(b.vera("--run --vpi=wide.so " + args), 0);
   CHECK_EQ(b.said, "wide\n001011111101 1\n");  // 3 * 255
   for (const char* name : {"t.v", "part/width.vh", "part/sub.v"}) fs::remove(b.dir / "src" / name);
   const std::string sum = "\n000000101101 1\n", lib = "--vpi=../src/";  // 3 * 15
@@ -103,13 +103,13 @@ TEST(a_vpi_program_does_not_need_its_source_and_takes_other_applications) {
 TEST(a_program_without_vpi_access_says_so) {
   Bench b;
   b.write("src/t.v", "module t; initial $display(\"%d\", 1); endmodule\n");
-  CHECK_EQ(b.vamsc("--emit=exe -o ../run/t t.v"), 0);
+  CHECK_EQ(b.vera("--emit=exe -o ../run/t t.v"), 0);
   CHECK_EQ(b.sh("run", "./t --vpi=app.so"), 2);
   CHECK(b.said.find("--vpi-access") != std::string::npos);
-  CHECK_EQ(b.vamsc("--emit=exe -o ../run/t --vpi-access=full t.v"), 0);
+  CHECK_EQ(b.vera("--emit=exe -o ../run/t --vpi-access=full t.v"), 0);
   CHECK_EQ(b.sh("run", "./t"), 0);
   CHECK_EQ(b.said, "          1\n");
-  CHECK_EQ(b.vamsc("--emit=shared --vpi=app.so t.v"), 2);
+  CHECK_EQ(b.vera("--emit=shared --vpi=app.so t.v"), 2);
 }
 
 // The table of the files a compilation read (vams/source/file_table.h).

@@ -1,11 +1,11 @@
-// vamsc-gm: the math library as compiled kernels call it (src/backend/gm_ir.cpp) against the
+// vera-gm: the math library as compiled kernels call it (src/backend/gm_ir.cpp) against the
 // library the interpreter calls (src/gm/gm.cpp).
 //
-//   vamsc-gm [--points=N]   every function at 1 (a GPU's form), 2, 4 and 8 lanes, for every level
+//   vera-gm [--points=N]   every function at 1 (a GPU's form), 2, 4 and 8 lanes, for every level
 //                           of x86-64 this machine runs: the same bits as the native library, with
 //                           and without the CPU's fused multiply-add?
-//   vamsc-gm --bench        ns per call, and the C library's; [--only=NAME]
-//   vamsc-gm --ir           the optimised LLVM IR (--cpu=NAME, --lanes=N)
+//   vera-gm --bench        ns per call, and the C library's; [--only=NAME]
+//   vera-gm --ir           the optimised LLVM IR (--cpu=NAME, --lanes=N)
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -38,10 +38,8 @@ struct Fn {
   double (*c2)(double, double);
   double lo, hi, lo2, hi2;  // --bench: the arguments' range
 };
-#define FN1(n, lo, hi) \
-  { #n, 1, vams_gm_##n, nullptr, ::n, nullptr, lo, hi, 0, 0 }
-#define FN2(n, lo, hi, lo2, hi2) \
-  { #n, 2, nullptr, vams_gm_##n, nullptr, ::n, lo, hi, lo2, hi2 }
+#define FN1(n, lo, hi) {#n, 1, vams_gm_##n, nullptr, ::n, nullptr, lo, hi, 0, 0}
+#define FN2(n, lo, hi, lo2, hi2) {#n, 2, nullptr, vams_gm_##n, nullptr, ::n, lo, hi, lo2, hi2}
 const Fn kFns[] = {FN1(exp, -20, 20),       FN1(expm1, -2, 2),        FN1(log, 1e-3, 100),       FN1(log10, 1e-3, 100),
                    FN1(log1p, -.5, 5),      FN2(pow, .1, 10, -3, 3),  FN2(fmod, -10, 10, .1, 3), FN1(sin, -10, 10),
                    FN1(cos, -10, 10),       FN1(tan, -10, 10),        FN1(asin, -1, 1),          FN1(acos, -1, 1),
@@ -177,7 +175,7 @@ Library build(const TargetInfo& t, const std::vector<unsigned>& lanes) {
   std::string object = compileMathTest(t, lanes, nullptr, l.error);
   if (!l.error.empty()) return l;
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / std::format("vamsc-gm-{}", getpid());
+  fs::path dir = fs::temp_directory_path() / std::format("vera-gm-{}", getpid());
   fs::create_directories(dir);
   std::string o = (dir / "m.o").string(), so = (dir / std::format("m{}.so", object.size())).string();
   std::ofstream(o, std::ios::binary) << object;
@@ -219,12 +217,12 @@ int main(int argc, char** argv) {
       lanes.push_back(unsigned(std::atoi(argv[i] + 8)));
     else
       return std::fprintf(stderr,
-                          "usage: vamsc-gm [--points=N] [--bench] [--ir] [--cpu=NAME] [--only=NAME] [--lanes=N]\n"),
+                          "usage: vera-gm [--points=N] [--bench] [--ir] [--cpu=NAME] [--only=NAME] [--lanes=N]\n"),
              2;
   }
   CodegenOptions options;
   auto native = resolveTarget(options);
-  if (!native) return std::fprintf(stderr, "vamsc-gm: %s\n", native.error().c_str()), 2;
+  if (!native) return std::fprintf(stderr, "vera-gm: %s\n", native.error().c_str()), 2;
   std::vector<std::string> cpus{"native"};
   if (!cpu.empty()) cpus = {cpu};
 #ifdef __x86_64__
@@ -240,7 +238,7 @@ int main(int argc, char** argv) {
   for (const std::string& name : cpus) {
     options.cpu = name;
     auto t = resolveTarget(options);
-    if (!t) return std::fprintf(stderr, "vamsc-gm: %s\n", t.error().c_str()), 2;
+    if (!t) return std::fprintf(stderr, "vera-gm: %s\n", t.error().c_str()), 2;
     std::vector<unsigned> widths = lanes;
     if (widths.empty()) {
       widths = {1, 2};
@@ -254,7 +252,7 @@ int main(int argc, char** argv) {
       return !error.empty();
     }
     Library lib = build(*t, widths);
-    if (!lib.error.empty()) return std::fprintf(stderr, "vamsc-gm: %s: %s\n", name.c_str(), lib.error.c_str()), 2;
+    if (!lib.error.empty()) return std::fprintf(stderr, "vera-gm: %s: %s\n", name.c_str(), lib.error.c_str()), 2;
     if (bench) {
       std::printf("ns per call (%s)\n%-6s %8s %8s", t->cpu.c_str(), "", "C lib", "native");
       for (unsigned w : widths) std::printf("  %4u ln", w);

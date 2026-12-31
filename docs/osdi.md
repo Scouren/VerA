@@ -1,11 +1,11 @@
 # OSDI libraries
 
-`vamsc model.va --emit=osdi` writes a shared library that ngspice, VACASK and other simulators load. This file: how it is made, what a
+`vera model.va --emit=osdi` writes a shared library that ngspice, VACASK and other simulators load. This file: how it is made, what a
 simulator sees, what the interface cannot say, and how it compares with OpenVAF-reloaded.
 
-    vamsc a.va b.va --emit=osdi -o lib.osdi             # one descriptor per analog module
-    vamsc-osdi-host lib.osdi --describe                 # a C host that uses the interface alone
-    vamsc-osdi-host model.osdi a=0.9 --limit 3 --noise 1000
+    vera a.va b.va --emit=osdi -o lib.osdi             # one descriptor per analog module
+    vera-osdi-host lib.osdi --describe                 # a C host that uses the interface alone
+    vera-osdi-host model.osdi a=0.9 --limit 3 --noise 1000
 
 ## Layers
 
@@ -40,10 +40,10 @@ since 0.2 take it). An OSDI callback is not told which descriptor it belongs to,
 | small signals | G + jωC only. `ddt`, `idt` and `laplace_*` with the card's coefficients are exact (nets of their own, `src/ir/osdi_nets.cpp`); `absdelay`, `zi_*`, `idtmod`, `ac_stim` are not and warn (`VA0907`). `--osdi-absdelay=pade[:n]` replaces the delay by an all-pass of order n |
 | digital nets | refused (`VA0902`): a device is analog only |
 
-`vamsc-test --exe-vs-run` runs every testbench of `tests/` through such a library; the ones that differ for these reasons are listed in
+`vera-test --exe-vs-run` runs every testbench of `tests/` through such a library; the ones that differ for these reasons are listed in
 `tests/exe_vs_run.known`. `tools/osdi_ac.py` compares ngspice's ac and transient answers with closed forms.
 
-## Published models: vamsc and openvaf-r 0.4
+## Published models: VerA and openvaf-r 0.4
 
 `tools/real_models.py` compiles the models with both compilers, compares currents, charges, admittances and noise at thousands of bias points
 (`tools/osdi_compare.c`), and runs op, dc, ac, noise and transient circuits in ngspice 47. The sources are not in this repository.
@@ -52,7 +52,7 @@ since 0.2 take it). An OSDI callback is not told which descriptor it belongs to,
 other uses `absdelta` in an analog block, which LRM 5.10.3.4 forbids. For most of them nothing differs beyond rounding. Where
 something does:
 
-| Model | openvaf-r | vamsc, and how it was decided |
+| Model | openvaf-r | VerA, and how it was decided |
 |---|---|---|
 | HiSIM2, HiSIM_HV | the simplifier loses a subtraction: drain current 3 to 27 times too large | by hand from openvaf-r's own op-variables |
 | HiSIM_HV | capacitances of the drift region 0 or wrong; transients stop | ours agree with differences of its charges to 3e-11 |

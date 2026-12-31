@@ -295,7 +295,7 @@ vams_sys_task_fn vams_sys_solver; /* what = vams_solver (LRM 9.17.1, 9.17.2) */
 /* Domain errors (LRM 4.2.4, 4.3.2): a math function outside its domain or a modulus by
  * zero. Returns 1 (and sets the context's failure, which ends the run) if (x, y) is outside
  * the domain of `fn`, else 0. Called before the operation by every evaluation a runner
- * makes (`vamsc --run`, an emitted testbench executable); not by OSDI or device-library
+ * makes (`vera --run`, an emitted testbench executable); not by OSDI or device-library
  * evaluations, which compute values there. */
 /* A system task of an analog initial block (LRM 5.2.1, 9.7.1, 9.7.3): calls fn with the
  * report naming "initialization" in place of the time; a $finish, $stop or $fatal, or an

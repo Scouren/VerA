@@ -1,10 +1,10 @@
-# Conformance: vamsc against the VAMS Conformance Suite
+# Conformance: VerA against the VAMS Conformance Suite
 
-Where vamsc stands on the [VAMS Conformance Suite](https://github.com/OpenFAT/VAMS-Conformance-Suite),
+Where VerA stands on the [VAMS Conformance Suite](https://github.com/OpenFAT/VAMS-Conformance-Suite),
 the yardstick for Verilog (IEEE 1364-2005), Verilog-A and Verilog-AMS (LRM 2023), and what to build next.
 
 **State (suite `c7be64c`): [the score](#baseline-score), generated from `baseline.tsv`.** Legal fixtures are executed:
-`vamsc --run` runs the testbench in a fixture's `//!` lines (or simulates the Verilog design) and its transcript is judged the
+`vera --run` runs the testbench in a fixture's `//!` lines (or simulates the Verilog design) and its transcript is judged the
 way the suite's harness judges it, so a `pass` means what it means in the suite's own report. `--via=exe|lib|osdi` judges the analog
 fixtures through compiled code instead.
 
@@ -28,25 +28,25 @@ here the legal twin that the fixture names must be accepted too, and the first d
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j2
     SUITE=/path/to/vams-conformance-suite
 
-    python3 tools/conformance/run.py --vamsc build/vamsc --suite $SUITE --tsv out.tsv      # everything, about a minute on 2 cores
-    python3 tools/conformance/run.py --vamsc build/vamsc --suite $SUITE --filter ch04_expressions
-    python3 tools/conformance/run.py --vamsc build/vamsc --suite $SUITE --tsv out.tsv \
+    python3 tools/conformance/run.py --vera build/vera --suite $SUITE --tsv out.tsv      # everything, about a minute on 2 cores
+    python3 tools/conformance/run.py --vera build/vera --suite $SUITE --filter ch04_expressions
+    python3 tools/conformance/run.py --vera build/vera --suite $SUITE --tsv out.tsv \
             --compare docs/conformance/baseline.tsv        # verdict changes by fixture name; exit 1 on a regression
 
     python3 tools/conformance/selftest.py                  # after any change to run.py or report.py
 
 To move the baseline after a compiler change, review the `--compare` output, then:
 
-    python3 tools/conformance/run.py --vamsc build/vamsc --suite $SUITE --tsv docs/conformance/baseline.tsv
+    python3 tools/conformance/run.py --vera build/vera --suite $SUITE --tsv docs/conformance/baseline.tsv
     python3 tools/conformance/report.py docs/conformance/baseline.tsv --update docs/conformance/README.md --gaps docs/conformance/gaps.tsv
 
-Options: `--jobs N` (default: all cores), `--timeout S` per vamsc invocation (default 60; the suite's own
+Options: `--jobs N` (default: all cores), `--timeout S` per VerA invocation (default 60; the suite's own
 harness uses 120), `--mem-mib N` address-space limit per invocation (default 4096), `--stdlib DIR` (default
-`<vamsc>/../stdlib`), `--no-emit` (skip the code-generation step), `--no-run` (compile only), `--via=run|exe|lib|osdi`
+`<vera>/../stdlib`), `--no-emit` (skip the code-generation step), `--no-run` (compile only), `--via=run|exe|lib|osdi`
 (how an analog run fixture is executed), `--compare-via` and `--known FILE` (every fixture through `--run`, then again
 through `--via`; the fixtures whose verdict differs), `--vpi-apps`, `--vpi-include`, `--vpi-log DIR` (build and run the
 suite's VPI applications: untrusted code, opt-in, each in a scratch directory without a network). Python 3 standard library only. The suite
-is only read; vamsc runs in a scratch directory. Two runs of the same compiler write the same bytes.
+is only read; VerA runs in a scratch directory. Two runs of the same compiler write the same bytes.
 
 Compare runs by fixture **name**, never by count: a count can stay put while one case is fixed and another
 breaks. That is what `--compare` does.
@@ -86,7 +86,7 @@ application, a `.sp` file a deck, wherever they are filed. `external/*.manifest`
 
 **Kinds of test.** A fixture with only citation lines is an *accept* test (compiling decides it). `reject`
 makes it a *reject* test. Anything else (a testbench directive, a `CHECK`, an expected transcript) makes it a
-*run* test. **This suite's `tests/` tree has no accept-only fixture**: all 2,580 legal fixtures vamsc can be
+*run* test. **This suite's `tests/` tree has no accept-only fixture**: all 2,580 legal fixtures VerA can be
 given are run tests (2,593 with the 13 `reject-run` ones). Accept-only tests exist only in the external
 manifests (`want` = `compile`: 609 rows).
 
@@ -95,8 +95,8 @@ directory. A config is lines `stage.language = shell command`, stages `compile` 
 `verilog`, `verilog-a`, `verilog-ams`, `spice`, `vpi`, `netlist`. The command gets `CONFORM_SRC`,
 `CONFORM_DIR`, `CONFORM_INCLUDE` (`$SUITE/tests/include`), `CONFORM_WORK`, `CONFORM_FILES`, `CONFORM_STD` and so on.
 Exit 77 means "cannot express this test" (SKIP). With a `compile` stage only, a run test that compiles is
-reported *compile-only*, not passed. An adapter for vamsc therefore needs: a compile command per language
-(`vamsc -x <lang> -I "$CONFORM_INCLUDE" -I "$CONFORM_DIR" -I stdlib "$CONFORM_SRC" $CONFORM_FILES`), and,
+reported *compile-only*, not passed. An adapter for VerA therefore needs: a compile command per language
+(`vera -x <lang> -I "$CONFORM_INCLUDE" -I "$CONFORM_DIR" -I stdlib "$CONFORM_SRC" $CONFORM_FILES`), and,
 to pass anything legal, a run command that executes the testbench directives and prints the `$strobe` lines.
 
 **Scores.** `$SUITE/tools/report.py`: per language, passed / every test of the language; a skip counts against the
@@ -109,13 +109,13 @@ Verilog-AMS 753; `tests/` alone, which is what is measured here, has 1,274, 2,06
 
 For every fixture, found and read exactly as `conform` does:
 
-    vamsc -x <verilog|verilog-a|verilog-ams> -I $SUITE/tests/include -I <fixture dir> -I stdlib \
+    vera -x <verilog|verilog-a|verilog-ams> -I $SUITE/tests/include -I <fixture dir> -I stdlib \
           --error-format=json --verify-each -j 1 <fixture> [<//@ files>...]
 
 When that exits 0 the fixture is compiled once more with `--emit=lib -O0 -o <scratch>/libfixture.a` (the first
 run stops before code generation), and it is **executed**:
 
-    vamsc -x <language> -I ... --run <fixture> [<//@ files>...]        (in a scratch directory, stderr merged
+    vera -x <language> -I ... --run <fixture> [<//@ files>...]        (in a scratch directory, stderr merged
                                                                        into stdout for the analog languages)
 
 The run is the tool adapter the suite's `$SUITE/tools/vera.conf` describes for VerA: one `run` stage per language.
@@ -129,17 +129,17 @@ to generate code for" (`VA0904`) is not held against a fixture.
 |---|---|
 | `pass` | a run fixture compiles and its run meets every expectation the fixture states, at least one of which is evidence (an `ok=` line, a transcript, a named text, a named non-zero exit status); or a `reject-run` fixture compiles and its run ends with a diagnosed failure; or an accept-only fixture compiles; or a reject fixture is refused with a diagnostic (exit 1..125) **and** a legal twin it names with `//! neighbour` compiles, so the refusal is caused by what differs between the two, **and** the first diagnostic is not "not implemented" (`VA0208`, `VA0902`) or a missing file; or a reject fixture that no such twin settles passes the check of `reasons.tsv` (below; counted apart) |
 | `accepted-unverified` | a run fixture compiles but nothing was judged: the runner ended with status 77 ("cannot express this testbench": a directive or a construct it lacks, named in `detail`), or the fixture gives nothing to judge but an exit status of 0. The suite counts the first as a skip; neither is a pass |
-| `rejected-unverified` | a reject fixture is refused, but nothing ties the refusal to the rule: no twin is named, the twin is refused too, or vamsc says "not implemented", and `reasons.tsv` has no row for it or the row's check fails (`detail` says how). The suite's own harness would count this a pass; it is not one. Also: a reject fixture the compiler accepts and only the run refuses, unless its twin passes its own run |
+| `rejected-unverified` | a reject fixture is refused, but nothing ties the refusal to the rule: no twin is named, the twin is refused too, or VerA says "not implemented", and `reasons.tsv` has no row for it or the row's check fails (`detail` says how). The suite's own harness would count this a pass; it is not one. Also: a reject fixture the compiler accepts and only the run refuses, unless its twin passes its own run |
 | `fail` | legal input refused; illegal input accepted; a `reject-run` fixture refused at compile time; a run that does not meet the fixture's expectation (`detail` says which: `run: 2 of 5 assertion(s) reported ok=0`) |
 | `crash` | a signal, `internal compiler error`, IR verification or code generation failure (`VA0901`, `VA0903`), in any of the three steps |
 | `timeout` | no result within `--timeout` |
-| `unsupported` | a VPI application (`.c`, and the design it names) or a SPICE deck (`.sp`): not an input vamsc takes. Counted against the score, as the suite counts a skip |
+| `unsupported` | a VPI application (`.c`, and the design it names) or a SPICE deck (`.sp`): not an input VerA takes. Counted against the score, as the suite counts a skip |
 
-A `pass` on a reject fixture shows that vamsc refuses what differs from the legal twin; it does not show
-that vamsc names the right rule. `tools/conformance/selftest.py` drives the runner with a fake compiler
+A `pass` on a reject fixture shows that VerA refuses what differs from the legal twin; it does not show
+that VerA names the right rule. `tools/conformance/selftest.py` drives the runner with a fake compiler
 through every row of this table.
 
-**What a pass does and does not cover.** With the default `--via=run` the transcript comes from `vamsc --run`, not
+**What a pass does and does not cover.** With the default `--via=run` the transcript comes from `vera --run`, not
 from generated machine code. Where the back end cannot compile a module, `detail` says so (`emit: back end gap
 (VA0902): ...`); the verdict is the reference run's either way. `--via=exe|lib|osdi` judges the compiled program, or
 the program running its testbench through a library, instead; `--compare-via` lists the fixtures whose verdict differs.
@@ -152,8 +152,8 @@ compiled program.
   `limit` of a model that calls `$limit` (below). A fixture that uses one ends with status 77 and is
   `accepted-unverified`, never a pass.
 * *The reason for a refusal the suite names a twin for.* `//! reject` notes are VerA's codes and message text; they
-  cannot be matched against vamsc's. The legal twin stands in for them. Where there is no twin, see the next section.
-* *`//@` lines.* `files`, `std`, `libmap`, `liblist`, `protect-keys` and `negative-timing` become vamsc options
+  cannot be matched against VerA's. The legal twin stands in for them. Where there is no twin, see the next section.
+* *`//@` lines.* `files`, `std`, `libmap`, `liblist`, `protect-keys` and `negative-timing` become VerA options
   (`at_options` in `run.py`); any other `//@` line is noted in `detail` and the fixture runs without it.
 
 ### The reason for a refusal: `reasons.tsv`
@@ -165,20 +165,20 @@ holds one row each:
 |---|---|
 | `path` | the fixture |
 | `clause`, `rule` | the rule its source breaks, in our words |
-| `expect` | `CODE@LINE`: the first error vamsc must report, and where; further ones are errors it must report too |
+| `expect` | `CODE@LINE`: the first error VerA must report, and where; further ones are errors it must report too |
 | `twin` | the smallest edit that makes the source legal, a JSON list of `[line, old text, new text]` (the old text occurs once in the line; `null` is the whole line) |
 
-`run.py` counts `pass` only when the first error is the expected one, every other listed error is reported, and vamsc
+`run.py` counts `pass` only when the first error is the expected one, every other listed error is reported, and VerA
 accepts the edited source (and it passes its run, where it has checks). The edit is applied in the scratch directory.
 **Such a pass is ours, not the suite's**: it is marked `reason checked by our table` in `detail`, counted in a column of
-its own below, and `--no-reasons` turns the table off. It says that one reading of the clause and vamsc agree; it
+its own below, and `--no-reasons` turns the table off. It says that one reading of the clause and VerA agree; it
 is weaker evidence than a twin the suite wrote, because the same project wrote the row and the compiler.
 
-How the rows were written: rule, code, line and edit were written down from the fixture and the clause before vamsc's
+How the rows were written: rule, code, line and edit were written down from the fixture and the clause before VerA's
 output for them was looked at. 200 of the 316 rows agreed at once. For the others each message was read against the rule.
 Where it gave another reason, or none a reader could use, the compiler was changed. Where it named the rule itself and only the number of the code differed (`VA0809` where `VA0201` was guessed), the
-row was given vamsc's code. In the end 216 rows stand as first written and **100 took a code (98) or a line (5) from
-vamsc's output**, so for those the code is not independent evidence: the rule, the fact that the message was read against
+row was given VerA's code. In the end 216 rows stand as first written and **100 took a code (98) or a line (5) from
+VerA's output**, so for those the code is not independent evidence: the rule, the fact that the message was read against
 it, and the twin are. The twins of 7 rows were corrected as well (they left a second error in the source, or named a file
 that is not there). A new row is written the same way: the rule first.
 
@@ -188,13 +188,13 @@ variable driven by `assign`) is compiled as Verilog-A, where any `assign` is ref
 envelope as their twin, because no license can be granted here.
 
 **No row, with the reason** (5 fixtures, all still `rejected-unverified`): nothing in the standards forbids the source,
-so there is no rule to check, and the refusal is a limit of vamsc.
+so there is no rule to check, and the refusal is a limit of VerA.
 
 | fixture | |
 |---|---|
 | `reject_clog2_wide_widening.va` | operations on analog integers of more than 64 bits are refused (`VA0902`); IEEE 1364 17.11.1 requires 63 |
 | `rng_fractional_count_rejected.va`, `rng_paramset_fractional_rejected.va`, `rng_count_range_rejected.va` | a degree of freedom or `k_stage` that is fractional or above 2^31-1: the reference algorithm (IEEE 1364 17.9.3) takes a 32-bit integer and the LRM does not say what a real one means |
-| `rng_paramset_nonfinite_integer_rejected.va` | vamsc refuses the call for its fourth argument; the fixture is about a result that is not finite |
+| `rng_paramset_nonfinite_integer_rejected.va` | VerA refuses the call for its fourth argument; the fixture is about a result that is not finite |
 
 **Not run.**
 
@@ -233,7 +233,7 @@ By the directory a fixture is filed under, with VPI applications (`.c`) and SPIC
 | verilog-ams | 570 | 568 | 47 | 0 | 0 | 2 | 0 | 0 | 0 |
 | vpi | 120 | 119 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 
-What the 3958 fixtures vamsc can be given expect, and what vamsc did:
+What the 3958 fixtures VerA can be given expect, and what VerA did:
 
 | expected | fixtures | accepted | refused | crashed | timed out |
 |---|---:|---:|---:|---:|---:|
@@ -306,11 +306,11 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 
 ## Bugs to fix first: crashes, hangs and internal errors
 
-None: vamsc neither crashed, hung nor reported an internal error on any fixture.
+None: VerA neither crashed, hung nor reported an internal error on any fixture.
 
 ## The gap list
 
-Legal fixtures vamsc refused, grouped by the feature its **first** diagnostic stands for, most fixtures first. `legal` counts the legal fixtures; `+reject` counts the `//! reject` fixtures refused at the same gap (they are `rejected-unverified`: refused, but for the gap, not for the rule they test). A fixture is counted once, under its first diagnostic, so a group's count is the number of fixtures that get *past this point* when the feature lands, not the number that then pass: most need more than one feature. Groups under 3 fixtures are in `gaps.tsv` only.
+Legal fixtures VerA refused, grouped by the feature its **first** diagnostic stands for, most fixtures first. `legal` counts the legal fixtures; `+reject` counts the `//! reject` fixtures refused at the same gap (they are `rejected-unverified`: refused, but for the gap, not for the rule they test). A fixture is counted once, under its first diagnostic, so a group's count is the number of fixtures that get *past this point* when the feature lands, not the number that then pass: most need more than one feature. Groups under 3 fixtures are in `gaps.tsv` only.
 
 ### All three languages: the largest groups
 
@@ -324,13 +324,13 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 1 legal fixtures refused, in 1 groups; 0 reject fixtures refused at one of the same gaps, 5 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
-| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
+| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | VerA says |
 |---:|---:|---:|---|---|---|---|
 
 1 more group(s) with fewer than 3 fixtures each (1 legal fixtures in all): see `gaps.tsv`.
 
 
-**Illegal input accepted (16 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (16 fixtures): checks VerA does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
@@ -344,10 +344,10 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 0 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
-| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
+| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | VerA says |
 |---:|---:|---:|---|---|---|---|
 
-**Illegal input accepted (1 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (1 fixtures): checks VerA does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
@@ -357,10 +357,10 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 0 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
-| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
+| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | VerA says |
 |---:|---:|---:|---|---|---|---|
 
-**Illegal input accepted (2 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (2 fixtures): checks VerA does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
@@ -371,18 +371,18 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 ## Fixtures that pin a VerA implementation limit (not mirrored)
 
 These fixtures expect a rejection that their own header calls a limit of VerA (the
-reference compiler), not a rule of the language. vamsc accepts the source and gives it
+reference compiler), not a rule of the language. VerA accepts the source and gives it
 its LRM meaning, so the suite counts them as failures; that is intended.
 
 | fixture | why it is not mirrored |
 |---|---|
-| `verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va` | its header names the refusal a limit of VerA: a primitive's terminal on an element of a vector net is legal, and vamsc compiles it |
+| `verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va` | its header names the refusal a limit of VerA: a primitive's terminal on an element of a vector net is legal, and VerA compiles it |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va` | LRM 5.10.3.3 allows a `timer` whose argument calls a function with an effect and reads a variable the event's statement changes: the call runs once per evaluation, and the period is computed again from the new value at the next one |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` | the same, with the input assigned a literal before the event |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va` | the same, with a function that writes a file |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_nested_function_input_rejected.va` | the same, with the effect (an output argument) in a nested function |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_random_function_input_rejected.va` | the same, with a function that draws `$random` |
-| `verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic.va` | `$clog2` of a 40-bit sum: vamsc computes integers wider than 32 bits (Type::Long), and gives 31 |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic.va` | `$clog2` of a 40-bit sum: VerA computes integers wider than 32 bits (Type::Long), and gives 31 |
 | `verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic_default.va` | the same in a localparam: the 33-bit sum wraps to 0, and `$clog2` gives 0 |
 | `verilog-a/ch09_system_tasks/numeric_string_arithmetic_width_rejected.va` | `%s` of a 64-bit sum: the width of the expression is known (IEEE 1364 5.4.1), so its eight bytes are displayed |
 | `verilog-a/ch09_system_tasks/numeric_string_mixed_width_rejected.va` | `%s` of a choice between an 8-bit and a 64-bit value: 64 bits (5.4.1) |
@@ -391,18 +391,18 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | `verilog-a/ch06_hierarchy/paramset_outer_defparam_shape.va` | the paramset is selected by its string range (`from '{"low"}`); the host's refusal to change the selection at run time is VerA's (this one is a legal fixture and passes) |
 | `verilog/05_expressions/native_wide_index_bound_limit.v` | a part-select bound of 2^64 is outside the declared range: the select reads x (IEEE 1364 5.2.1), not an error |
 | `verilog/pli/event_array.c` | VerA refuses automatic VPI event references (26.6.20 activation frames); not run here without `--vpi-apps`, and not changed by this audit |
-| `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so vamsc refuses it as out of range (VA0622) instead of drawing with another count |
-| `verilog-ams/ch11_vpi/vlog_info.c` | it checks that `vpi_get_vlog_info` names the product "VerA" (LRM 12.17: `product` is the tool's own name); vamsc says `vamsc`, and the application stops at its first failed check |
-| `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` | its header calls the refusal an engine limit of VerA, "not a rule of the LRM": vamsc evaluates `assign hi = V(a) > 0.5` again at every solution that moves `V(a)` (LRM 7.3.6.3, IEEE 1364 6.1) |
-| `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va` | the fixture asks for a refusal because its own compiler cannot hold 128'h8000000000000000; vamsc holds it and gives 63, the value the fixture says IEEE 1364 17.11.1 requires; its row in `baseline.tsv` is therefore `fail` |
-| `verilog-a/ch09_system_tasks/reject_clog2_wide_widening.va` | vamsc's own limit too: an operation on an integer of more than 64 bits (VA0902) |
+| `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so VerA refuses it as out of range (VA0622) instead of drawing with another count |
+| `verilog-ams/ch11_vpi/vlog_info.c` | it checks that `vpi_get_vlog_info` names the product "VerA" (LRM 12.17: `product` is the tool's own name); VerA says `vera`, and the application stops at its first failed check |
+| `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` | its header calls the refusal an engine limit of VerA, "not a rule of the LRM": VerA evaluates `assign hi = V(a) > 0.5` again at every solution that moves `V(a)` (LRM 7.3.6.3, IEEE 1364 6.1) |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va` | the fixture asks for a refusal because its own compiler cannot hold 128'h8000000000000000; VerA holds it and gives 63, the value the fixture says IEEE 1364 17.11.1 requires; its row in `baseline.tsv` is therefore `fail` |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_widening.va` | VerA's own limit too: an operation on an integer of more than 64 bits (VA0902) |
 
 ## Fixtures that contradict the LRM or another fixture (not mirrored)
 
-| fixture | why vamsc keeps its behaviour |
+| fixture | why VerA keeps its behaviour |
 |---|---|
 | `verilog-a/annex_d_standard_definitions/user_declared_electrical.va` | the source includes `check.vh`, which includes `disciplines.vams` (its `DISCIPLINES_VAMS` guard is not defined first), and then declares `discipline electrical` again. `` `include `` inserts the file's text (IEEE 1364 19.5, LRM 10.1), and discipline names share one scope and are unique (LRM 3.13.1): the second declaration is VA0301. The fixture assumes a per-file duplicate rule |
-| `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` | it tests VerA's tool macro `__VERA__`. LRM 10.5 asks each simulator for a predefined macro of its own; vamsc's is `__VAMSC__`, and it does not define another tool's |
+| `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` | it tests VerA's tool macro `__VERA__`. LRM 10.5 asks each simulator for a predefined macro of its own; VerA's is `__VERA__`, and it does not define another tool's |
 | `verilog-a/ch09_system_tasks/display_argument_runs.va` | `$sformat` takes only its second argument as a format (LRM 9.5.3); the fixture formats later string arguments as formats too |
 | `verilog-a/ch03_data_types/integer_conversion_saturates.va` (rows 2-3), `verilog-a/exhaustive/bit_conversions.va` ("round trip of a negative") | they need integer variables wider than 32 bits; an `integer` is 32 bits and wraps (LRM 3.2, `integer_overflow_wrap.va`) |
 
@@ -413,7 +413,7 @@ two hooks of VerA's compiled device (`limit(x, old)`, `seed()`): VerA's limiting
 (`"pnjlimds"`, `"fetlimds"`), one limited junction per channel, and a branch seed turned into node values along a
 spanning tree from the lowest seeded port. LRM 9.17.3 leaves all of it to the simulator ("the simulator is responsible
 for determining if limiting should be applied and what the return value is"), and names `"pnjlim"` and `"fetlim"` only.
-vamsc's runners apply no limiting (every `$limit` returns its access function, which 9.17.3 allows), so they have
+VerA's runners apply no limiting (every `$limit` returns its access function, which 9.17.3 allows), so they have
 nothing to compare with those numbers: status 77, `accepted-unverified`. To verify them the runner would have to
 contain a copy of VerA's design that no run uses. What of these fixtures is a rule of the language is checked: a
 `$limit` seed that reads the solution is VA0622.
@@ -423,9 +423,9 @@ the runner's own Newton iteration does, whether the model lets the previous iter
 (`$discontinuity(-1)`, LRM 9.17.1) and which iterate comes next. That is what
 `verilog-a/ch09_system_tasks/discontinuity_reject_is_limit_verdict.va` tests, and it passes.
 
-## Legal fixtures still open in vamsc
+## Legal fixtures still open in VerA
 
 None: every legal fixture that fails is in one of the two "not mirrored" lists above.
-One reject fixture stays `rejected-unverified` because the refusal is a limit of vamsc and no rule of the LRM
+One reject fixture stays `rejected-unverified` because the refusal is a limit of VerA and no rule of the LRM
 (`reject_clog2_wide_widening.va`, above): the source is legal, so VA0902 is the right name for the refusal until
 operations on values of more than 64 bits are held.

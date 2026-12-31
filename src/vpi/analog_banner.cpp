@@ -104,7 +104,7 @@ void runExternalPoints(std::span<const ExternalLibrary> libs, uint32_t instances
   }
   bool stop = false;
   for (const ExternalPoint& p : points) {
-    // Per point: each library in order, each of its instances in order (VerA's host).
+    // Per point: each library in order, each of its instances in order (VerA 0.23's host).
     for (const ExternalLibrary& lib : libs) {
       auto& h = dynamic_cast<AnalogHost&>(*lib.host);
       Vpi::get().attach(&h);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Random clocked designs: the compiled program must print what `vamsc --run` prints.
+"""Random clocked designs: the compiled program must print what `vera --run` prints.
 
-    tools/digital_fuzz.py --vamsc build/vamsc [--seeds 1..100] [--keep DIR] [-j N]
+    tools/digital_fuzz.py --vera build/vera [--seeds 1..100] [--keep DIR] [-j N]
 
 The program runs most of such a design through the kernels of src/backend/digital_cycle.cpp
 (two-state, instances as vector lanes, many cycles at a time); `--run` walks the same plan
@@ -10,7 +10,7 @@ x and z from memories, selects out of range and divisions; registers without a r
 parts of vectors written by several blocks; loops, `casez`, signed arithmetic; test benches
 that look every cycle, sometimes or only at the end, and that write into the design.
 The compiler checks its own tables on the way (--verify-each).
-Every design also runs without the static schedule (VAMSC_DIG_PLAN=0: the event queue alone).
+Every design also runs without the static schedule (VERA_DIG_PLAN=0: the event queue alone).
 
 --kind blocks takes them from tools/digital_rtl.py: different blocks side by side, memories, wide buses, clocks
 that the design divides itself.
@@ -32,7 +32,7 @@ and end anywhere, dumps compared too (tools/digital_constructs.py).
 --kind events: netlists that the event queue runs, printed in the order in which they wake who waits (tools/digital_events.py).
 --kind instances: instances that differ in one constant of a kind (tools/digital_instances.py).
 
-VAMSC_DIG_FLOW (when compiling) says which kernels are tried: 0 lanes alone, 2 none of them (every component
+VERA_DIG_FLOW (when compiling) says which kernels are tried: 0 lanes alone, 2 none of them (every component
 a program of its own, src/backend/digital_flow.cpp), 3 such programs with their four-state version alone,
 4 cut into parts however small.
 
@@ -365,7 +365,7 @@ def watched(dump, shared):
 
 
 def compare(job):
-    seed, vamsc, keep, programs = job[:4]
+    seed, vera, keep, programs = job[:4]
     if job[4:] == ("blocks",):   # half of them read the output every cycle
         import digital_rtl
         src = digital_rtl.source(f"{'obs-' if seed % 2 else ''}mix:{seed}:{2 + seed % 15}:{60 + seed % 7 * 20}")[0]
@@ -402,34 +402,34 @@ def compare(job):
             return f"line {at + 1}: {what[0]} `{la[at] if at < len(la) else ''}` {what[1]} `{lb[at] if at < len(lb) else ''}` (status {x[0]} {y[0]})"
         if APPLICATION:
             how = {"STEP": str(1 + seed % 13), "REASON": str(REASONS[seed % len(REASONS)]), "STATEMENTS": str(int(seed % 3 == 0))}
-            a = run([vamsc, "-w", "--run", "--vpi=" + APPLICATION, "d.v"], **how)
+            a = run([vera, "-w", "--run", "--vpi=" + APPLICATION, "d.v"], **how)
             if a[0] == 1:
                 return seed, "refused", a[2]
-            c = run([vamsc, "-w", "--verify-each", "--emit=exe", "--vpi=" + APPLICATION, "-o", exe, "d.v"])
+            c = run([vera, "-w", "--verify-each", "--emit=exe", "--vpi=" + APPLICATION, "-o", exe, "d.v"])
             if c[0]:
                 return seed, "build", c[2][-800:]
             os.remove(v)
             b = run([exe], **how)
             return (seed, "same", "") if a[:2] == b[:2] and "it is interpreted" not in b[2] else (seed, "DIFFERS", differs(("--run", f"program {how}"), a, b))
-        a = run([vamsc, "-w", "--verify-each", "--run", "d.v"])
+        a = run([vera, "-w", "--verify-each", "--run", "d.v"])
         if a[0] == 1:
             return seed, "refused", a[2]
 
-        plain = run([vamsc, "-w", "--run", "d.v"], VAMSC_DIG_PLAN="0")   # the event queue alone, without the static schedule
+        plain = run([vera, "-w", "--run", "d.v"], VERA_DIG_PLAN="0")   # the event queue alone, without the static schedule
         def alike(x, y):   # the lines of a time step in any order, where several blocks print
             return x[:2] == y[:2] or ("// prints" in src and x[0] == y[0] and sorted(x[1].splitlines()) == sorted(y[1].splitlines()))
         if not alike(plain, a) and "// race" not in src and job[4:] != ("benches",):   # 11.4.2 leaves the order of a race open
             return seed, "DIFFERS", differs(("event queue", "schedule"), plain, a)
         if not programs:
             return seed, "same", ""
-        c = run([vamsc, "-w", "--verify-each", "--emit=exe", "-o", exe, "d.v"])
+        c = run([vera, "-w", "--verify-each", "--emit=exe", "-o", exe, "d.v"])
         note = next((l.split(":", 1)[1] for l in c[2].splitlines() if "digital components" in l), "")
         if c[0]:
             return seed, "build", c[2][-800:]
         b = run([exe])
         if a[:2] != b[:2]:
             return seed, "DIFFERS", differs(("--run", "program"), a, b) + note
-        two = run([exe], VAMSC_DIG_THREADS="2")
+        two = run([exe], VERA_DIG_THREADS="2")
         if a[:2] != two[:2]:
             return seed, "DIFFERS", differs(("--run", "program with 2 threads"), a, two) + note
         ran = next((l for l in b[2].splitlines() if l.startswith("digital run:")), "")
@@ -450,7 +450,7 @@ def modelled(job):
     """One design of verilog_model.py through every route: `--run`, the event queue, the program."""
     import digital_formats
     import verilog_model as vm
-    seed, vamsc, keep, programs, kind = job
+    seed, vera, keep, programs, kind = job
     if kind == "exprs":
         src, want = vm.program(seed)
     elif kind == "clocks":
@@ -472,9 +472,9 @@ def modelled(job):
     with tempfile.TemporaryDirectory() as t:
         open(os.path.join(t, "d.v"), "w").write(src)
 
-        sides = [("--run", [vamsc, "-w", "--verify-each", "--run", "d.v"], {}), ("event queue", [vamsc, "-w", "--run", "d.v"], {"VAMSC_DIG_PLAN": "0"})]
+        sides = [("--run", [vera, "-w", "--verify-each", "--run", "d.v"], {}), ("event queue", [vera, "-w", "--run", "d.v"], {"VERA_DIG_PLAN": "0"})]
         if programs:
-            sides += [("build", [vamsc, "-w", "--verify-each", "--emit=exe", "-o", "d", "d.v"], None), ("program", ["./d"], {}), ("program with 2 threads", ["./d"], {"VAMSC_DIG_THREADS": "2"})]
+            sides += [("build", [vera, "-w", "--verify-each", "--emit=exe", "-o", "d", "d.v"], None), ("program", ["./d"], {}), ("program with 2 threads", ["./d"], {"VERA_DIG_THREADS": "2"})]
         for name, cmd, env in sides:
             status, out, err = run_in(t, 300, cmd, env or {})
             why = err[:400] if status else "" if env is None else judge(out)
@@ -488,7 +488,7 @@ def modelled(job):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vamsc", required=True)
+    ap.add_argument("--vera", required=True)
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
@@ -506,10 +506,10 @@ def main():
         APPLICATION = os.path.join(tempfile.mkdtemp(), "observe.so")
         subprocess.run(["cc", "-std=c99", "-O1", "-shared", "-fPIC", "-I", os.path.join(root, "include/vams/vpi"), os.path.join(root, "tests/vpi/inputs/observe.c"), "-o", APPLICATION], check=True)
     lo, hi = (a.seeds.split("..") + [a.seeds])[:2]
-    os.environ["VAMSC_DIG_STATS"] = "1"
+    os.environ["VERA_DIG_STATS"] = "1"
     count, bad, why = {}, [], {}
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
-        jobs = [(s, os.path.abspath(a.vamsc), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]
+        jobs = [(s, os.path.abspath(a.vera), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]
         if a.kind != "designs":
             jobs = [j + (a.kind,) for j in jobs]
         for seed, verdict, text in ex.map(one, jobs):

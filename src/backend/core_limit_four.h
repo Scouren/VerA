@@ -39,7 +39,7 @@ damp:
   %inside.forward = select <4 x i1> %up, <4 x double> %arg.up, <4 x double> %arg.down
   %inside = select <4 x i1> %forward, <4 x double> %inside.forward, <4 x double> %ratio
   %asked = select <4 x i1> %damps, <4 x double> %inside, <4 x double> ${four1}
-  %log = call <4 x double> @vamsc_gm_log_v4(<4 x double> %asked)
+  %log = call <4 x double> @vera_gm_log_v4(<4 x double> %asked)
   %junction = fmul <4 x double> %vt, %log
   %sum = fadd <4 x double> ${four2}, %log
   %change = fmul <4 x double> %vt, %sum

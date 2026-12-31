@@ -37,7 +37,7 @@ class CoreKernel : CoreTables {
     code.window(shape.kernel + "_window", VAMS_CORE_WINDOW_GROUP);
     if (std::string error = invalidity(unit.mod, "the LLVM IR of a kernel"); !error.empty()) throw Refused(error, 0);
     std::string out = std::format(
-        "; the window of kernel {} of model {} for a graphics card, made by vamsc --emit=core\n"
+        "; the window of kernel {} of model {} for a graphics card, made by vera --emit=core\n"
         "target triple = \"{}\"\n",
         shape.kernel, shape.model, card.triple);
     // A call would hand its numbers over through memory.
@@ -83,7 +83,7 @@ class CoreKernel : CoreTables {
       values[key] = std::to_string(v);
     layout(n);
     std::string out = std::format(
-        "; kernel {} of model {}, made by vamsc --emit=core, interface version {}\n; a point: {}\n; at rest: {}\n",
+        "; kernel {} of model {}, made by vera --emit=core, interface version {}\n; a point: {}\n; at rest: {}\n",
         shape.kernel, shape.model, VAMS_CORE_VERSION, k.count(true).text(), k.count(false).text());
     out += portableIr(textOf(unit.mod)) + std::string(kCoreTypes) + "%core.setting = type { ptr, i64, double, i8 }\n";
     for (const auto& [intrinsic, declaration] : kKernelIntrinsics)

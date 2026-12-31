@@ -3,7 +3,7 @@
 A model as LLVM IR text for a circuit simulator that has an LLVM of its own (for the first one: the LLVM 22 inside Zig 0.17.1). Numbers in, numbers out: no library to link but
 `fma` where the processor has none, no `malloc`, no thread, no file, no global that is written. It is to replace the contract library ([outputs.md](outputs.md)).
 
-    vamsc --emit=core --name=diode -o diode.ll diode.va
+    vera --emit=core --name=diode -o diode.ll diode.va
     zig cc -Wno-override-module -target x86_64-linux-gnu.2.17 -mcpu=x86_64_v3 -O3 -c diode.ll
 
 The object has the symbols `vera_v14_<name>__<entry>` and no other. `runtime/vams_core.h` is the interface in C. The text names no machine, no path and no date; the same source
@@ -24,7 +24,7 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 | `linearize`, `linearize_static` | currents, partials, charges and theirs, times `mfactor`; at an `iterate` the currents carried there. `_static`: the first two |
 | `accept` | the state after a point. Nothing else changes it |
 | `noise` | per generator its density at 1 Hz, then its exponent, in the order of the source |
-| `names`, `values` | the output variables of the source that state a unit (`(* desc = "...", units = "S" *) real gm;`) and an evaluation that writes them: currents, charges, powers and their slopes are those of all `mfactor` devices. With `--values` alone, an object of its own, so that no evaluation of a run carries them: `vamsc --emit=core --values -DINSIDE ...`. It links only with a device made of the same files, whatever macros either was made with (`<name>__card_<hash>`) |
+| `names`, `values` | the output variables of the source that state a unit (`(* desc = "...", units = "S" *) real gm;`) and an evaluation that writes them: currents, charges, powers and their slopes are those of all `mfactor` devices. With `--values` alone, an object of its own, so that no evaluation of a run carries them: `vera --emit=core --values -DINSIDE ...`. It links only with a device made of the same files, whatever macros either was made with (`<name>__card_<hash>`) |
 | `limit` | from an iterate and the point before, the point that the calls of `$limit` allow |
 | `seed` | where a cold start begins, for the unknowns of `seeds` |
 
@@ -75,7 +75,7 @@ A cold start: the branches with a value to begin at, and the junctions at their 
 
 ## Kernels by shape
 
-    vamsc --emit=core --shape=bsim4va_bench.shape -o bsim4va_bench.ll bsim4va.va
+    vera --emit=core --shape=bsim4va_bench.shape -o bsim4va_bench.ll bsim4va.va
 
 A model asks at every call what its card answered long ago. A *shape* is a few cards that answer alike; for it `--shape` makes a **kernel**: the model as one straight line, without a branch, a table
 or a loop, on 1, 2, 4 or 8 elements at a time. BSIM4 with its charges and all partials is 1,555 operations, PSP103 3,941, BSIM-CMG on ASAP7's cards 2,226.
@@ -135,7 +135,7 @@ parsed again, verified, and searched for calls without a body.
 
 ## Held to
 
-* `vamsc-test --exe-vs-run`: every testbench of `tests/` whose module this output takes, driven through it (`./model --device=core:...`), has the numbers of `--run`.
+* `vera-test --exe-vs-run`: every testbench of `tests/` whose module this output takes, driven through it (`./model --device=core:...`), has the numbers of `--run`.
 * `unittests/test_core.cpp`: limits beside SPICE's rules written out, charges along accepted points, a batch in parts; a kernel beside its model; the same kernel from a device with other names.
 * `tools/core_kernel.py LIBRARY.so MODEL KERNEL KERNEL.shape`: a kernel beside `linearize` of its model on 5,000 points, half of them with ties, and on random cards near the shape's that `admit` takes:
   within 1e-12 of the largest number of its plane, or within ten times what the model moves by with the last place of its inputs; each width, `mixed` and parts of a chunk by bits.

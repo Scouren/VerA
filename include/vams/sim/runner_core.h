@@ -45,7 +45,7 @@ struct RunnerCore {
     fixed.assign(unknowns.size(), 0);
   }
   int usage(const std::string& what) {
-    err += "vamsc: --run: " + what + "\n";
+    err += "vera: --run: " + what + "\n";
     return kRunUsage;
   }
 

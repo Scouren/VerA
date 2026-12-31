@@ -105,14 +105,14 @@ using namespace vams::dig;
 
 namespace {
 // `./design --device=lib:PATH`: the run through the digital model (vams_digital) of a
-// shared library built from the same source (`vamsc --emit=shared`), driven through the
+// shared library built from the same source (`vera --emit=shared`), driven through the
 // device contract only, as a host drives it: create, next_time / run_until until nothing
 // is pending or $finish, transcript, diagnostics. The program's own image gives what the
 // compiler printed (`prefix`). Only the digital half of a split Verilog-AMS design (a
 // Verilog design's library reports its run's diagnostics apart from the compiler's).
 int runThroughLibrary(const ProgramKernel& k, const std::string& spec) {
   auto fail = [&](const std::string& why) {
-    std::fprintf(stderr, "vamsc program: --device=%s: %s\n", spec.c_str(), why.c_str());
+    std::fprintf(stderr, "vera program: --device=%s: %s\n", spec.c_str(), why.c_str());
     return 70;
   };
   if (!k.info.mixed) return fail("a Verilog design through a library device (--device) is not supported");
@@ -123,7 +123,7 @@ int runThroughLibrary(const ProgramKernel& k, const std::string& spec) {
   if (!h) return fail(dlerror());
   auto* models = static_cast<const vams_model* const*>(dlsym(h, "vams_models"));
   auto* count = static_cast<const uint32_t*>(dlsym(h, "vams_model_count"));
-  if (!models || !count) return fail("no vams_models table (not a library built by vamsc --emit=shared)");
+  if (!models || !count) return fail("no vams_models table (not a library built by vera --emit=shared)");
   if (k.design.topScopes.empty()) return fail("the design has no top-level module");
   std::string top(k.symText(k.design.scopes[k.design.topScopes[0]].moduleName));
   for (uint32_t i = 0; i < *count; ++i) {
@@ -152,7 +152,7 @@ int runThroughLibrary(const ProgramKernel& k, const std::string& spec) {
 int runProgram(const vd_program* program, int argc, char** argv) {
   ProgramKernel* k = makeKernel(program);
   if (!k) {
-    std::fputs("vamsc program: the design image is damaged\n", stderr);
+    std::fputs("vera program: the design image is damaged\n", stderr);
     return 70;
   }
   std::string device;
@@ -212,7 +212,7 @@ int runProgram(const vd_program* program, int argc, char** argv) {
 extern "C" {
 
 // Recursive automatic functions and tasks recurse on the C stack (one kernel frame per
-// call), so the run gets a stack of its own, as `vamsc --run` does (src/run/digital_run.cpp).
+// call), so the run gets a stack of its own, as `vera --run` does (src/run/digital_run.cpp).
 int vams_dig_main(const vd_program* program, int argc, char** argv) {
   std::set_new_handler(vams::outOfMemory);
   int status = 1;

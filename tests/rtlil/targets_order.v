@@ -1,7 +1,7 @@
 //@ args: --emit=rtlil
 // yosys: it writes the parts of a target one after the other: a later index sees what an earlier part wrote
 // A target of several parts: every index is evaluated before any part is written, and where two
-// parts name one bit the left one stays, as in `vamsc --run`. An index that is unknown or outside
+// parts name one bit the left one stays, as in `vera --run`. An index that is unknown or outside
 // the range writes nothing (IEEE 1364-2005 5.2.2).
 module targets_order(input clk, input [1:0] s, input [2:0] v, input [3:0] d, output reg [3:0] a, b, output reg [2:0] c,
                      output [3:0] m0, m1);

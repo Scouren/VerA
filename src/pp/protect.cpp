@@ -430,12 +430,12 @@ struct Reader {
     if (v.access != "read" && v.access != "write" && v.access != "readwrite" && v.access != "none")
       return problem(ProblemKind::Viewport, e,
                      "the access `" + v.access +
-                         "` is not one vamsc relaxes: none, read, write or readwrite (IEEE 1364-2005 28.4.32)");
+                         "` is not one vera relaxes: none, read, write or readwrite (IEEE 1364-2005 28.4.32)");
     st.viewports.push_back(State::View{std::move(v), e.offset, e.length});
   }
 
   // 28.4.28.2, 28.4.29.2: the application loads the library the pragma names and calls its entry
-  // function; not licensed when it returns another value than `match` (absent: 0). vamsc loads
+  // function; not licensed when it returns another value than `match` (absent: 0). VerA loads
   // no library that only a source file names (--license-library), so without that option: "no
   // decryption shall be performed" / "execution shall not begin".
   void checkLicense(const PExpr& e, size_t off, size_t len) {
@@ -445,7 +445,7 @@ struct Reader {
     if (!license || !*license)
       return problem(ProblemKind::NotLicensed, off, len,
                      "`" + e.key +
-                         "`: vamsc loads no license library that --license-library does not name, so the model is not "
+                         "`: vera loads no license library that --license-library does not name, so the model is not "
                          "licensed to " +
                          licensedTo);
     bool ok = e.kind == PExpr::List;
@@ -543,9 +543,9 @@ struct Reader {
       const bool known = std::ranges::contains(kKnownMethods, std::string_view(method));
       problem(ProblemKind::Method, b,
               "the " + std::string(methodKw) + " `" + method + "` is " +
-                  (known ? "an optional method of IEEE 1364-2005 Table 28-3 that vamsc does not have"
+                  (known ? "an optional method of IEEE 1364-2005 Table 28-3 that vera does not have"
                          : "not a method of IEEE 1364-2005 Table 28-3") +
-                  "; vamsc decrypts des-cbc and 3des-cbc");
+                  "; vera decrypts des-cbc and 3des-cbc");
       return std::nullopt;
     }
     if (method == "des-cbc" ? key.size() != 8 : key.size() != 16 && key.size() != 24) {
@@ -647,7 +647,7 @@ struct Reader {
                      st.digestMethod.empty()
                          ? std::string("the digest_block has no `digest_method` in force (IEEE 1364-2005 28.4.21)")
                          : "the digest_method `" + st.digestMethod +
-                               "` is not one vamsc has (sha1, md5; IEEE 1364-2005 Table 28-4)");
+                               "` is not one vera has (sha1, md5; IEEE 1364-2005 Table 28-4)");
     // 28.4.16 to 28.4.20: what no digest_* keyword gives is what the data_* keywords give. A
     // digest without any key of its own may also stand unencrypted.
     const bool ownKey = st.digestDecryptKey || !st.digestKeyname.empty();
@@ -794,10 +794,10 @@ Protector::Action Protector::directive(std::string_view text, size_t args, std::
     }
     if (e->key == "begin" && e->kind == PExpr::Bare) {
       // 28.2.1: only a tool that provides encryption services acts on an encryption
-      // envelope. vamsc does not encrypt, and compiling the text in clear would drop the
+      // envelope. VerA does not encrypt, and compiling the text in clear would drop the
       // author's request that it be protected.
       outer.problem(ProblemKind::Encryption, *e,
-                    "an encryption envelope (`pragma protect begin`): vamsc provides no encryption service; encrypt "
+                    "an encryption envelope (`pragma protect begin`): vera provides no encryption service; encrypt "
                     "the file with one, then compile the decryption envelope it writes (IEEE 1364-2005 28.2.1)");
       act.resume = encryptionEnvelopeEnd(text, act.resume);
       return act;

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Two builds of vamsc on the designs of a fuzz kind: transcript, exit status and dump have to be the same.
+"""Two builds of vera on the designs of a fuzz kind: transcript, exit status and dump have to be the same.
 
-    tools/digital_against.py --ref OLD/vamsc --new NEW/vamsc KIND FROM TO [--exe] [--dump] [--keep DIR]
+    tools/digital_against.py --ref OLD/vera --new NEW/vera KIND FROM TO [--exe] [--dump] [--keep DIR]
 
 KIND is one of tools/digital_fuzz.py, `blocks` (tools/digital_rtl.py) or a tools/digital_KIND.py; FROM and TO are seeds.
-Each design runs with `--run`, with the static schedule and without (VAMSC_DIG_PLAN=0); with --exe also as a program, which
-gets the libraries beside its own vamsc: a build that was copied has to have them there. --dump adds a dump of everything.
+Each design runs with `--run`, with the static schedule and without (VERA_DIG_PLAN=0); with --exe also as a program, which
+gets the libraries beside its own vera: a build that was copied has to have them there. --dump adds a dump of everything.
 This finds a changed order of events, which the reference model of the fuzzer does not say anything about.
 """
 import argparse
@@ -49,13 +49,13 @@ def run(command, cwd, env):
     return p.returncode, p.stdout, dump, p.stderr
 
 
-def results(vamsc, cwd, exe):
+def results(vera, cwd, exe):
     found = {}
     for plan in ("plan", "queue"):
-        env = {} if plan == "plan" else {"VAMSC_DIG_PLAN": "0"}  # (when compiling, too: the image holds the plan)
-        found[plan, "run"] = run([vamsc, "-w", "--run", "d.v"], cwd, env)
+        env = {} if plan == "plan" else {"VERA_DIG_PLAN": "0"}  # (when compiling, too: the image holds the plan)
+        found[plan, "run"] = run([vera, "-w", "--run", "d.v"], cwd, env)
         if exe:
-            built = run([vamsc, "-w", "--runtime-dir=" + os.path.dirname(vamsc), "-O0", "--emit=exe", "-o", "d", "d.v"],
+            built = run([vera, "-w", "--runtime-dir=" + os.path.dirname(vera), "-O0", "--emit=exe", "-o", "d", "d.v"],
                         cwd, env)
             found[plan, "exe"] = run(["./d"], cwd, env) if built[0] == 0 else built
     return found

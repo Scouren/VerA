@@ -20,8 +20,8 @@ bool isPassName(std::string_view name) {
 
 std::string usageText() {
   std::string s =
-      "vamsc - a compiler for Verilog, Verilog-A and Verilog-AMS\n\n"
-      "usage: vamsc [options] file...\n\n"
+      "vera - a compiler for Verilog, Verilog-A and Verilog-AMS\n\n"
+      "usage: vera [options] file...\n\n"
       "language (one driver, three languages; default from the file extension):\n"
       "  -x <language>, --language=<language>   verilog (.v), verilog-a (.va) or verilog-ams (.vams)\n"
       "                         the aliases vlogc and vac default to verilog / verilog-a\n"
@@ -112,7 +112,7 @@ std::string usageText() {
       "  --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time\n"
       "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
       "                         set-up-time values through cached reciprocals (last-bit differences)\n"
-      "  --no-order             a compact model's kernel in the order LLVM leaves it, not in vamsc's own (same "
+      "  --no-order             a compact model's kernel in the order LLVM leaves it, not in vera's own (same "
       "results, slower)\n"
       "  --no-vector-math       call math functions once per lane in vector code (same results)\n"
       "  --point-kernel         also generate eval_point (one evaluation as the reference interpreter defines it:\n"
@@ -131,7 +131,7 @@ std::string usageText() {
       "  --osdi-calc=<mode>     what an OSDI eval computes: flags (default; the resistive part only when the\n"
       "                         simulator asks for nothing reactive) | all (everything, whatever it asks for)\n"
       "  --codegen-units=<n>    at most n codegen units (default: by the size of the models, never by -j)\n"
-      "  --lto=<mode>           inline the run-time library into the models at link time (needs lld and a vamsc\n"
+      "  --lto=<mode>           inline the run-time library into the models at link time (needs lld and a vera\n"
       "                         built with clang): auto (default; the modules that call it, at -O2 and above) | all | "
       "off\n"
       "  --linker=<cc>, --ar=<ar>, --runtime-dir=<dir>\n"
@@ -143,7 +143,7 @@ std::string usageText() {
       "                         warning (-Wno-gpu) for a module that cannot have one. Alone: the image is the output "
       "(-o)\n"
       "\nobject cache (what LLVM and the linker made of an input is kept and reused; docs/backend.md):\n"
-      "  --cache-dir=<dir>      where (default: $VAMSC_CACHE_DIR, else $XDG_CACHE_HOME/vamsc or ~/.cache/vamsc)\n"
+      "  --cache-dir=<dir>      where (default: $VERA_CACHE_DIR, else $XDG_CACHE_HOME/vera or ~/.cache/vera)\n"
       "  --no-cache             neither read nor write it\n"
       "  --cache-size=<MiB>     its size limit (default 1024); entries unused for two weeks go too\n"
       "  --cache-stats          hits and misses of this run, and what the directory holds\n"
@@ -152,7 +152,7 @@ std::string usageText() {
       "  --error-format=<f>     human | json | short\n"
       "  --color=<when>         auto | always | never\n"
       "  -Werror, -Werror=<g>   treat all warnings / one warning group as errors\n"
-      "  --strict-lrm           errors for what the standard forbids and vamsc accepts with a warning: the groups\n"
+      "  --strict-lrm           errors for what the standard forbids and vera accepts with a warning: the groups\n"
       "                         contribution-net, port-range, portability and lrm (a -W<g> after it undoes it for "
       "one)\n"
       "  -Wno-<g>, -w           disable a warning group / all warnings\n"
@@ -752,7 +752,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
   if (Problem p = combinationProblem(o); !p.empty()) return std::unexpected(std::move(p));
   if (!o.stopAfterSet) o.stopAfter = lastStage(o);
   if (o.cache.dir.empty())
-    if (const char* env = std::getenv("VAMSC_CACHE_DIR")) o.cache.dir = env;
+    if (const char* env = std::getenv("VERA_CACHE_DIR")) o.cache.dir = env;
   return o;
 }
 

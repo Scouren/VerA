@@ -1,6 +1,6 @@
 // $limit (LRM 9.17.3) of a device of --emit=core: one point of unknowns, not a value per call.
 //
-// The clamps are ngspice's (devsup.c); which arguments a call has, VerA's: those of the algorithm, a sign (the clamp runs in
+// The clamps are ngspice's (devsup.c); which arguments a call has, VerA 0.23's: those of the algorithm, a sign (the clamp runs in
 // its frame, as SPICE's `type`), the value a cold start begins at. In the order of the source each call moves what hangs on
 // one end of its branch: the second node's side, or the first one's where a port or ground hangs on the second. A side is
 // what the calls before have tied to that node, so that what they limited stays as it is. Dropped, and named: a call whose

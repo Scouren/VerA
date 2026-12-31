@@ -1,7 +1,7 @@
 #!/bin/sh
 # The full gate before a change goes to main: build, every check, conformance, published models, speed.
 #   VAMS_SUITE=~/src/vams-conformance-suite VAMS_MODELS=~/src/openvaf-reloaded/integration_tests JOBS=16 sh gate.sh
-# Run it in the vamsc checkout. VAMS_LLVM=/usr/lib/llvm-23/lib/libLLVM.so.1 chooses an LLVM.
+# Run it in the VerA checkout. VAMS_LLVM=/usr/lib/llvm-23/lib/libLLVM.so.1 chooses an LLVM.
 # The conformance suite's VPI applications (C code of the suite) are compiled and loaded only with VAMS_VPI_APPS=1.
 set -u
 JOBS=${JOBS:-$(nproc)}; B=${BUILD:-build}; LOG=${LOG:-$B/gate}
@@ -13,7 +13,7 @@ mkdir -p "$LOG"; rc=0
 VAMS_RESUME=1 VAMS_JOBS=$JOBS VAMS_BUILD_DIR=$B ./check.sh > "$LOG/check.log" 2>&1 || rc=1
 grep -E "^FAIL|failed|same,|worse|WORSE|REGRESSION|checks passed" "$LOG/check.log" | tail -12
 if [ -n "${VAMS_SUITE:-}" ]; then
-  python3 tools/conformance/run.py --vamsc "$B/vamsc" --suite "$VAMS_SUITE" ${VAMS_VPI_APPS:+--vpi-apps} --jobs "$JOBS" \
+  python3 tools/conformance/run.py --vera "$B/vera" --suite "$VAMS_SUITE" ${VAMS_VPI_APPS:+--vpi-apps} --jobs "$JOBS" \
     --tsv "$LOG/conformance.tsv" --compare docs/conformance/baseline.tsv > "$LOG/conformance.log" 2>&1
   grep -E "regressed|REGRESSED" "$LOG/conformance.log"; grep -q " 0 regressed" "$LOG/conformance.log" || rc=1
 fi
@@ -21,7 +21,7 @@ if [ -n "${VAMS_MODELS:-}" ]; then   # 45 compile; vams2023_event_funs.va is ref
   n=0; bad=""
   for f in $(find "$VAMS_MODELS" -name '*.va' | sort); do
     grep -q "^ *module\|^ *(\*.*module" "$f" || continue
-    "$B/vamsc" -w --no-cache --emit=osdi -o "$LOG/model.osdi" "$f" >/dev/null 2>&1 && n=$((n+1)) || bad="$bad $(basename "$f")"
+    "$B/vera" -w --no-cache --emit=osdi -o "$LOG/model.osdi" "$f" >/dev/null 2>&1 && n=$((n+1)) || bad="$bad $(basename "$f")"
   done
   echo "models: $n compile, refused:$bad"
 fi

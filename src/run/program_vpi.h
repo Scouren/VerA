@@ -1,7 +1,7 @@
-// A program that takes VPI applications: `vamsc --emit=exe --vpi=app.so design.v` (--vpi-access=full).
+// A program that takes VPI applications: `vera --emit=exe --vpi=app.so design.v` (--vpi-access=full).
 //
 // An application may ask for anything of the source, at any time, so the program carries the
-// source and the command line (VpiProgram) and does what `vamsc --run` does with them: it
+// source and the command line (VpiProgram) and does what `vera --run` does with them: it
 // elaborates the design again, with the application loaded, through the same dig::Sim and the
 // same VPI host. The compiled bodies of a digital design are then used in place of the
 // interpreter's, once a hash says that the tables are the ones they were made for. Its files:

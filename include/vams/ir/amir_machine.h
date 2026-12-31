@@ -1,7 +1,7 @@
 // AmirMachine: the reference interpreter of AMIR. It defines what a module *does*:
 // every op of defs/amir_ops.def, system tasks and their output included, with values and
 // their derivatives with respect to the module's unknowns computed together (forward
-// mode, one tangent per unknown). It is the oracle: `vamsc --run` solves a testbench on
+// mode, one tangent per unknown). It is the oracle: `vera --run` solves a testbench on
 // it, and compiled kernels are compared with it.
 //
 // The derivative does not come from the autodiff pass: the machine differentiates as it

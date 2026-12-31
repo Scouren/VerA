@@ -2,7 +2,7 @@
 
 A design with digital behaviour is split right after parsing into an analog and a digital program (`mixed::split`, `src/mixed`; `splitter.h`
 says which file has what). Each half goes the way of its language, and a runner lets them exchange values and events.
-`VAMS_MIXED_DUMP=1 vamsc x.vams` prints both programs.
+`VAMS_MIXED_DUMP=1 vera x.vams` prints both programs.
 
 ```
             connect modules inserted            ┌─ analog program ──> src/hier, src/sema, ... ──> vams::Device ──┐

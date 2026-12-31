@@ -47,7 +47,7 @@ namespace {
 
 // One builder call per statement throughout: C++ leaves the order of argument
 // evaluation open, and instruction numbering must not depend on which compiler built
-// vamsc.
+// VerA.
 struct Tangents {
   AmirBuilder& nb;
   // One Tangents per instruction. What does not depend on the unknown (the slope of a

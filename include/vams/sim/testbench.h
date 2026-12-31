@@ -1,5 +1,5 @@
 // The testbench a source file carries in its `//!` comment lines: the operating points
-// at which `vamsc --run` evaluates the model. The vocabulary is that of the VAMS
+// at which `vera --run` evaluates the model. The vocabulary is that of the VAMS
 // Conformance Suite (docs/conformance/README.md, "How the suite says what it expects").
 //
 // A directive is a line that, after trimming blanks, starts with `//!`. Lines are read
@@ -41,7 +41,7 @@ enum class TbPrint : uint8_t { Residual, None };
 // `acdyn (row,col) f= re= im= [tol=]`: the frequency-dependent part of the small-signal
 // admittance d residual[row] / d x[col] at f (what ddt, idt, absdelay, laplace and zi add to
 // the static linearization). `acsol (x[,y]) f= re= im= [tol=]`: the small-signal solution
-// x (or x - y) at f; it implies `frequencies f` (ours, not VerA's). `acstim (row,col) [name=] [mag=] [phase=]`: an
+// x (or x - y) at f; it implies `frequencies f` (ours, not VerA 0.23's). `acstim (row,col) [name=] [mag=] [phase=]`: an
 // ac_stim source on the branch (row, col): its phasor enters the residual of row, and leaves that of col.
 struct TbAcRow {
   std::string row, col, head, text, name = "ac", fText;
@@ -61,7 +61,7 @@ struct TbNoiseSol {
 };
 
 // `noise kind(row,col)#source [name=] [white=] [flicker=] [ef=] [corr=k:v]... [rtol=]`: one
-// noise generator the device exports at the operating point (VerA's form, in its order); `noise
+// noise generator the device exports at the operating point (VerA 0.23's form, in its order); `noise
 // none`: there is none. The runner checks each one against Device::noise.
 struct TbNoise {
   std::string text;

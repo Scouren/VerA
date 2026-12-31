@@ -7,7 +7,7 @@ they are medians or best values of runs taken in turns. The compiler was tuned o
 
 One thread, Verilator's fastest of g++ and clang++ builds at `-O3 -march=native`, equal checksums.
 
-| Million clock cycles per second, result read at the end | vamsc | Verilator |
+| Million clock cycles per second, result read at the end | VerA | Verilator |
 |---|---:|---:|
 | one small pipelined CPU | 131 | 9.6 |
 | 128 of them | 4.2 | 0.39 |
@@ -21,21 +21,21 @@ One thread, Verilator's fastest of g++ and clang++ builds at `-O3 -march=native`
 output every cycle the CPU is 7.6 times faster, the LFSRs 4.5, the gates 16, the RV32I system 3.0.
 
 A fairer figure: on 119 designs and sizes, most of them not tuned for (`tests/bench/blocks`, the generators in `tools/`, Verilator's own small tests), output
-read every cycle, vamsc is faster on 100 and slower on 19; the geometric mean of the ratios is 2.52 (December 25). On 17 designs written for this
+read every cycle, VerA is faster on 100 and slower on 19; the geometric mean of the ratios is 2.52 (December 25). On 17 designs written for this
 comparison that nobody had tuned for it was 1.15 at first sight, 1.51 after general fixes.
 
-**Where vamsc loses** (December 30, 42 of 123 designs run again at a load of 5 to 13, geometric mean 2.02, 9 lost): state that stays x for ever (0.47), a hand-written
+**Where VerA loses** (December 30, 42 of 123 designs run again at a load of 5 to 13, geometric mean 2.02, 9 lost): state that stays x for ever (0.47), a hand-written
 `clog2` (0.52), a ripple of clocks (0.65), value change dumps (0.70 to 0.90), a mesh of 16 routers (0.89), parity over wide words (0.90); a multiplier of full adders is even. Designs
 with delays that stay on the event queue are slow, too ([digital.md](digital.md), "Delays of the design").
 
-To build a program vamsc takes 0.1 to 33 s, mostly under 1 s; `verilator --binary` 7 to 27 s. Again: `tools/digital_race.py`.
+To build a program VerA takes 0.1 to 33 s, mostly under 1 s; `verilator --binary` 7 to 27 s. Again: `tools/digital_race.py`.
 
 ## Compact models against openvaf-r 0.4
 
 Processor seconds of `--emit=osdi` (before December 23): BSIM4 3.5 to 9.4, PSP103 3.5 to 8.5, BSIM-CMG 3.3 to 6.7, HICUM/L2 1.1 to 1.6, HiSIM2 7.9 to 7.6. Less on 17 of
-19 models. vamsc uses one core for one model where openvaf-r uses two, so by the clock it is first on 13.
+19 models. VerA uses one core for one model where openvaf-r uses two, so by the clock it is first on 13.
 
-Time of one evaluation of the finished library over openvaf-r's (below 1 vamsc is faster), dc / transient, an otherwise idle machine, medians of three processes in each
+Time of one evaluation of the finished library over openvaf-r's (below 1 VerA is faster), dc / transient, an otherwise idle machine, medians of three processes in each
 order, December 24 (the two diodes: December 28, load 5):
 
 | | one instance | 1,024, one card | 1,024, each its own width and length | 1,024, each its own card |
@@ -80,10 +80,10 @@ Instructions of whole programs (`-O3`, x86-64-v3): an RC circuit, 4,000 points, 
 
 | | |
 |---|---|
-| `vamsc-bench --check tests/bench` | instructions and allocations per stage on generated designs, LLVM instructions per kernel, instructions per OSDI iterate; four designs at two sizes, which must grow at most linearly |
+| `vera-bench --check tests/bench` | instructions and allocations per stage on generated designs, LLVM instructions per kernel, instructions per OSDI iterate; four designs at two sizes, which must grow at most linearly |
 | `tools/digital_speed.py --build build` | instructions of compiled Verilog and transient programs |
 
-After a change that is meant to cost something: `vamsc-bench --write-baseline tests/bench`, `digital_speed.py --write-baseline`, and say why in the commit. `vamsc-bench --source KIND:N`
+After a change that is meant to cost something: `vera-bench --write-baseline tests/bench`, `digital_speed.py --write-baseline`, and say why in the commit. `vera-bench --source KIND:N`
 prints a generated design; `./model --bench N` times the kernels of an analog program.
 
 ## Lessons

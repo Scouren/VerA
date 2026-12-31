@@ -188,10 +188,10 @@ std::expected<void, std::string> KeyRing::loadText(std::string_view text) {
       if (auto ok = setIv(iv->str); !ok) return ok;
     if (profile) {
       if (const Json* m = profile->get("data_method"); m && m->kind == Json::String && !symmetricMethod(lower(m->str)))
-        return std::unexpected("the profile's data_method `" + m->str + "` is not one vamsc has (des-cbc, 3des-cbc)");
+        return std::unexpected("the profile's data_method `" + m->str + "` is not one vera has (des-cbc, 3des-cbc)");
       if (const Json* pad = profile->get("padding");
           pad && pad->kind == Json::String && lower(pad->str).find("pkcs") == std::string::npos)
-        return std::unexpected("the profile's padding `" + pad->str + "` is not PKCS#7, the only padding vamsc has");
+        return std::unexpected("the profile's padding `" + pad->str + "` is not PKCS#7, the only padding vera has");
     }
     const Json* list = doc.get("keys");
     if (!list || list->kind != Json::Array) return std::unexpected("no \"keys\" array");

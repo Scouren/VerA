@@ -10,7 +10,7 @@
 //   <m>_gpu_eval_nodes, <m>_gpu_eval_nodes_resist, <m>_gpu_setup
 //                            the entries (runtime/vams_model.h, vams_gpu_image): thread i of the
 //                            launch, and nothing for i >= n
-//   vamsc_gm_*               the math library's one-lane form (gm_ir.cpp)
+//   vera_gm_*               the math library's one-lane form (gm_ir.cpp)
 //
 // Everything but the entries is internal, and nothing may be left without a body: a GPU has no C
 // library, and LLVM ends the process over a libm intrinsic. So a module that needs the run-time
@@ -32,7 +32,7 @@
 #include "vams/sema/systasks.h"
 
 extern "C" {
-// The GPU targets of the LLVM library vamsc runs with, if it was built with them. Weak: a library
+// The GPU targets of the LLVM library VerA runs with, if it was built with them. Weak: a library
 // without them still loads, and --gpu says so.
 #define VAMS_WEAK_TARGET(name)                                       \
   void LLVMInitialize##name##TargetInfo(void) __attribute__((weak)); \
@@ -71,10 +71,10 @@ void initGpuTargets() {
       // target's own; no other target reads it.
       unsigned major = 0, minor = 0, patch = 0;
       LLVMGetVersion(&major, &minor, &patch);
-      const char* own = std::getenv("VAMSC_LLVM_ARGS");
+      const char* own = std::getenv("VERA_LLVM_ARGS");
       if (major <= 23 &&
           !(own && std::strstr(own, "vgpr-regalloc"))) {  // a name LLVM does not know would end the process
-        const char* args[] = {"vamsc", "-vgpr-regalloc=basic"};
+        const char* args[] = {"vera", "-vgpr-regalloc=basic"};
         LLVMParseCommandLineOptions(2, args, nullptr);
       }
     }
@@ -320,11 +320,11 @@ std::string linkCodeObject(const std::string& object, std::string& error) {
   const std::string lld = findLld();
   if (lld.empty()) {
     error =
-        "an AMD GPU image needs the linker `ld.lld` (LLVM's lld), which is not on the PATH ($VAMSC_LD_LLD names "
+        "an AMD GPU image needs the linker `ld.lld` (LLVM's lld), which is not on the PATH ($VERA_LD_LLD names "
         "another place)";
     return {};
   }
-  std::string dir = (fs::temp_directory_path() / "vamsc-gpu-XXXXXX").string();
+  std::string dir = (fs::temp_directory_path() / "vera-gpu-XXXXXX").string();
   if (!mkdtemp(dir.data())) {
     error = "cannot make a temporary directory for the link of a GPU image";
     return {};
@@ -436,7 +436,7 @@ namespace {
 Hash256 imageKey(const Unit& x, const GpuTarget& gpu) {
   LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
   const Hash256 key = Hasher()
-                          .field("vamsc-gpu-2")
+                          .field("vera-gpu-2")
                           .field(llvmIdentity())
                           .field(x.target.triple)
                           .field(x.target.cpu)

@@ -1,5 +1,5 @@
 // What a run has shown when it ends early, and in which order (toTranscript, vams/sim/transcript.h):
-// through the vamsc binary and through a program it builds, as only a process has a standard output.
+// through the VerA binary and through a program it builds, as only a process has a standard output.
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -21,7 +21,7 @@ namespace {
 namespace fs = std::filesystem;
 
 struct Scratch {
-  fs::path path = fs::temp_directory_path() / ("vamsc-transcript-" + std::to_string(getpid()));
+  fs::path path = fs::temp_directory_path() / ("vera-transcript-" + std::to_string(getpid()));
   Scratch() { fs::create_directories(path); }
   ~Scratch() {
     std::error_code ignored;
@@ -49,16 +49,16 @@ pid_t start(std::vector<std::string> args, const fs::path& out, const fs::path& 
   posix_spawn_file_actions_destroy(&files);
   return pid;
 }
-// The two ways to run a design: `vamsc --run`, and the program `vamsc --emit=exe` makes.
+// The two ways to run a design: `vera --run`, and the program `vera --emit=exe` makes.
 std::vector<std::vector<std::string>> routes(const Scratch& d, const std::string& design, const char* name = "t.v") {
   const fs::path src = d.path / name, program = d.path / "t.exe";
   std::ofstream(src) << design;
-  const pid_t pid = start({VAMS_VAMSC, "-w", "--no-cache", "--emit=exe", "-o", program.string(), src.string()},
+  const pid_t pid = start({VAMS_VERA, "-w", "--no-cache", "--emit=exe", "-o", program.string(), src.string()},
                           d.path / "cc.out", d.path / "cc.err");
   int status = -1;
   if (pid > 0) waitpid(pid, &status, 0);
   if (status != 0) ut::fail(__FILE__, __LINE__, "the program was not built: " + slurp(d.path / "cc.err"));
-  return {{VAMS_VAMSC, "-w", "--run", src.string()}, {program.string()}};
+  return {{VAMS_VERA, "-w", "--run", src.string()}, {program.string()}};
 }
 }  // namespace
 
@@ -162,7 +162,7 @@ TEST(the_transcript_beside_an_application_keeps_the_order) {
                       .c_str()),
       0);
   const fs::path both = d.path / "both";
-  const pid_t pid = start({VAMS_VAMSC, "-w", "--run", "--vpi=" + app, src}, both, both);
+  const pid_t pid = start({VAMS_VERA, "-w", "--run", "--vpi=" + app, src}, both, both);
   int status = -1;
   if (pid > 0) waitpid(pid, &status, 0);
   CHECK_EQ(status, 0);

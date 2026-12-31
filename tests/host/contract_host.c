@@ -1,10 +1,10 @@
-/* vamsc-contract-host: a C host of the device contract (runtime/vams_model.h, ABI 6).
+/* vera-contract-host: a C host of the device contract (runtime/vams_model.h, ABI 6).
  *
- * It loads a library built by `vamsc --emit=shared` with dlopen, finds a model in
+ * It loads a library built by `vera --emit=shared` with dlopen, finds a model in
  * `vams_models`, and drives it through vams_model.contract as a simulator would. It uses
  * vams_model.h only: nothing of the compiler, nothing of the run-time libraries.
  *
- *   vamsc-contract-host LIB [--model NAME] [SETTING...] [ACTION...]
+ *   vera-contract-host LIB [--model NAME] [SETTING...] [ACTION...]
  *
  * Settings (before the first action):
  *   NAME=VALUE        a card parameter (a string parameter takes the text)
@@ -28,7 +28,7 @@
  *   acdyn W           the frequency-dependent terms (absdelay) at angular frequency W
  *   collapse          which node each node merges into
  *   static            an `analog initial` static point, committed
- * A model with an event-driven digital part (vams_digital: `vamsc --emit=shared design.v`)
+ * A model with an event-driven digital part (vams_digital: `vera --emit=shared design.v`)
  * takes these actions instead; of a model with both parts (Verilog-AMS), after the word `digital`:
  *   ports             the top module's ports
  *   set NAME BITS     the port takes BITS (MSB first, 0 1 x z) now; set NAME BITS@T: at time T
@@ -207,7 +207,7 @@ static void checks(void) {
   {
     vams_model copy = *M;
     if (!vams_contract_compatible(M)) fail("version: the model is not compatible with this header");
-    copy.version = "vamsc-contract-0.4.9";
+    copy.version = "vera-contract-0.4.9";
     if (vams_contract_compatible(&copy)) fail("version: another string was accepted");
     printf("check version: ok\n");
   }
@@ -566,7 +566,7 @@ static int digital_main(const vams_model* m, int argc, char** argv, int a) {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    fprintf(stderr, "usage: vamsc-contract-host LIB [--model NAME] [SETTING...] [ACTION...]\n");
+    fprintf(stderr, "usage: vera-contract-host LIB [--model NAME] [SETTING...] [ACTION...]\n");
     return 2;
   }
   void* handle = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);

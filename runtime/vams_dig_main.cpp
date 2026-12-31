@@ -10,7 +10,7 @@
 
 namespace vams::dig {
 
-// ---- diagnostics: as `vamsc --run` renders them (src/driver/compilation.cpp,
+// ---- diagnostics: as `vera --run` renders them (src/driver/compilation.cpp,
 // renderCompilationDiagnostics): sorted by place, then by the order they were reported.
 namespace {
 void substitute(std::string& text, char mark, const std::string& with) {
@@ -126,7 +126,7 @@ std::string renderAll(const ProgramKernel& k) {
       if (d->severity >= 2) {
         size_t a = d->text.find('['), b = d->text.find(']');
         if (a != std::string::npos && b != std::string::npos && b > a)
-          err += "note: run `vamsc --explain " + d->text.substr(a + 1, b - a - 1) +
+          err += "note: run `vera --explain " + d->text.substr(a + 1, b - a - 1) +
                  "` for a detailed explanation of the first error\n";
         break;
       }
@@ -138,7 +138,7 @@ std::string renderAll(const ProgramKernel& k) {
 ProgramKernel* makeKernel(const vd_program* program) {
   if (program->layout != programLayout()) {  // (linked statically it does not get here: ProgramAbi)
     std::fputs(
-        "vamsc program: compiled for another version of the run-time library (libvamsdig): build both with one vamsc\n",
+        "vera program: compiled for another version of the run-time library (libvamsdig): build both with one vera\n",
         stderr);
     return nullptr;
   }

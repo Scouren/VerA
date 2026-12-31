@@ -41,7 +41,7 @@ extern "C" {
 void* vd_lib_create(const vams_digital* d) {
   ProgramKernel* rt = makeKernel(static_cast<const vd_program*>(d->program));
   if (!rt) return nullptr;
-  // the digital half of a split design: as `vamsc --run` reports its run
+  // the digital half of a split design: as `vera --run` reports its run
   if (rt->info.elaborationDiags) rt->reportElaboration();
   return new Instance{rt, d, false, {}};
 }

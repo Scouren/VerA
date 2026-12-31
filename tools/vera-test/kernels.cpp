@@ -618,7 +618,7 @@ std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeForm
   return out;
 }
 
-// `vamsc-test --kernel-vs-machine [compiler options] file`: one line.
+// `vera-test --kernel-vs-machine [compiler options] file`: one line.
 //   same M module(s) (K with a node form): P points, V values      gap <module>: <what cannot be compiled yet>
 //   DIFF ...                                                        none: the file has no module with contributions
 // Exit status: 0 nothing differs, 1 a difference or an error, 3 nothing could be compared.
@@ -626,10 +626,10 @@ int kernelVsMachineMain(std::vector<std::string> args) {
   args.insert(args.begin(), {"--verify-each", "--color=never"});
   auto options = parseArgs(args);
   if (!options) {
-    std::cerr << "vamsc-test: " << options.error() << "\n";
+    std::cerr << "vera-test: " << options.error() << "\n";
     return 2;
   }
-  fs::path dir = fs::temp_directory_path() / std::format("vamsc-kvm-{}", getpid());
+  fs::path dir = fs::temp_directory_path() / std::format("vera-kvm-{}", getpid());
   fs::create_directories(dir);
   MachineComparison cmp = kernelVsMachine(*options, "", dir);
   fs::remove_all(dir);

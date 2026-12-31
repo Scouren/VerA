@@ -1,8 +1,8 @@
-/* How a vamsc model is presented through OSDI 0.4 (osdi_0_4.h).
+/* How a VerA model is presented through OSDI 0.4 (osdi_0_4.h).
  *
- * An OSDI library built by `vamsc --emit=osdi` has three layers:
+ * An OSDI library built by `vera --emit=osdi` has three layers:
  *   1. the generated kernels of each module (setup, eval_nodes, eval_nodes_resist) and
- *      its vams_model descriptor (vams_model.h), exactly as in any other vamsc library;
+ *      its vams_model descriptor (vams_model.h), exactly as in any other VerA library;
  *   2. libvamsosdi.a (vams_osdi.c): the OSDI callbacks, written once in C. They keep the
  *      model and instance blobs, the parameter slots and given flags, check ranges, call
  *      the kernels and do the load_* loops;
@@ -15,7 +15,7 @@
  * function, so the offsets in the descriptor and the ones the callbacks use cannot
  * disagree. EXTEND(osdi): to keep more per-instance data, add a field here.
  *
- * Parameter ids, as VerA numbers them (n = the module's parameter count):
+ * Parameter ids, as VerA 0.23 numbers them (n = the module's parameter count):
  *   0 .. n-1      every parameter, as an instance parameter
  *   n             $mfactor (instance)
  *   n+1 .. 2n     every parameter again, as a model parameter
@@ -77,7 +77,7 @@ typedef struct vams_osdi_layout {
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
 #define VAMS_OSDI_READY 1u
 #define VAMS_OSDI_EVALUATED 2u
-/* the host marks its accepted points with CALC_OP (simparam vamsc_calc_op_accepts): commit only there */
+/* the host marks its accepted points with CALC_OP (simparam vera_calc_op_accepts): commit only there */
 #define VAMS_OSDI_OP_COMMITS 4u
 #define VAMS_OSDI_ACCEPTS 8u   /* the host calls accept (0.5): commit only what it accepted */
 #define VAMS_OSDI_ACCEPTED 16u /* ... and it accepted the last evaluation: committed when the next one begins */
@@ -173,14 +173,14 @@ typedef struct vams_osdi_module {
    * cache says that the others are 0. No such bit: narrow_cell is 0xffffffff. */
   uint32_t dense, narrow_cell, narrow_bit;
 } vams_osdi_module;
-/* vamsc's extension of OSDI 0.4, which has no call that ends an instance: access(inst,
+/* VerA's extension of OSDI 0.4, which has no call that ends an instance: access(inst,
  * model, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE) frees what the instance's set-up
  * and evaluations allocated (the run-time library's context, operator histories) and
  * returns NULL; the instance must be set up again before it is evaluated. A host that does
  * not call it leaves the context to the library's unload and the histories to leak. */
 #define VAMS_OSDI_RELEASE_ID 0xFFFFFFFFu
 #define VAMS_OSDI_ACCESS_RELEASE 0x80000000u
-/* vamsc's extension of OSDI 0.4 for the noise generators (Device::noise; OSDI's load_noise
+/* VerA's extension of OSDI 0.4 for the noise generators (Device::noise; OSDI's load_noise
  * gives densities only): access(inst, model, VAMS_OSDI_NOISE_ID, VAMS_OSDI_ACCESS_NOISE)
  * returns a vams_osdi_noise (valid in the calling thread until its next such call): the
  * module's vams_model (its noise_gens, noise_sites) and the contract's noise_probe for the

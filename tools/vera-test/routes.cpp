@@ -1,4 +1,4 @@
-// Every source that runs, through `vamsc --run` and through the compiled routes.
+// Every source that runs, through `vera --run` and through the compiled routes.
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -68,7 +68,7 @@ struct Transcript {
 // What every source is compared under: the compiler, the project's root, the known differences
 // (source, or `lib:source`, `osdi:source` -> why).
 struct Setting {
-  std::string vamsc;
+  std::string vera;
   fs::path root;
   std::map<std::string, std::string> known;
 };
@@ -82,7 +82,7 @@ struct Source {
   std::string report{};
 
   std::string name = path.generic_string(), file = quote((setting.root / path).string());
-  std::string compiler{}, params{}, input{};  // `vamsc` with the source's options; the program's; its standard input
+  std::string compiler{}, params{}, input{};  // `vera` with the source's options; the program's; its standard input
   Transcript reference{};
 
   void check();
@@ -99,7 +99,7 @@ struct Source {
 
 // The compiler's and the program's part of `//@ args:`; false: they ask for an output, not a run.
 bool Source::readArguments(const TestSpec& t) {
-  compiler = quote(setting.vamsc) + " -I " + quote((setting.root / "stdlib").string()) + " --color=never";
+  compiler = quote(setting.vera) + " -I " + quote((setting.root / "stdlib").string()) + " --color=never";
   input = " < " + (t.input.empty() ? "/dev/null" : quote((setting.root / t.input).string()));
   for (size_t i = 0; i < t.args.size(); ++i) {
     const std::string& a = t.args[i];
@@ -143,7 +143,7 @@ void Source::judge(const std::string& via, const Transcript& got, const Transcri
     auto head = [](const std::string& s) {
       return s.size() > 1500 ? s.substr(0, 1500) + "...\n" : s;
     };
-    report += std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what,
+    report += std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vera --run (status {})\n{}{}", via, name, what,
                           got.status, head(got.out), head(got.err), want.status, head(want.out), head(want.err));
   }
 }
@@ -151,10 +151,10 @@ void Source::judge(const std::string& via, const Transcript& got, const Transcri
 // A Verilog program again with two threads; a large design (tests/bench/rtl) also compiled
 // without the static schedule, as the event queue alone runs it.
 void Source::digitalVariants() {
-  judge("threads:", program("VAMSC_DIG_THREADS=2 ", ""), reference, "the program with two threads");
+  judge("threads:", program("VERA_DIG_THREADS=2 ", ""), reference, "the program with two threads");
   if (!name.starts_with("tests/bench/")) return;
-  Transcript t = shell("exe", "VAMSC_DIG_PLAN=0 " + compiler + " --emit=exe -o model " + file);
-  if (t.status == 0) t = program("VAMSC_DIG_PLAN=0 ", "");
+  Transcript t = shell("exe", "VERA_DIG_PLAN=0 " + compiler + " --emit=exe -o model " + file);
+  if (t.status == 0) t = program("VERA_DIG_PLAN=0 ", "");
   judge("events:", t, reference, "the program without the static schedule");
 }
 
@@ -190,7 +190,7 @@ void Source::libraries() {
   }
 }
 
-// The device of --emit=core, compiled by vamsc's own LLVM. What it has no place for is refused by name (VA0908,
+// The device of --emit=core, compiled by VerA's own LLVM. What it has no place for is refused by name (VA0908,
 // VA0636).
 void Source::coreDevice() {
   Transcript t = shell("exe", std::format("{} --emit=core --testbench-device -o model.ll {}", compiler, file));
@@ -256,33 +256,33 @@ std::vector<fs::path> sourcesThatRun(const std::string& filter) {
 }
 }  // namespace
 
-// `vamsc-test --exe-vs-run`: the interpreter and the compiled program print the same.
+// `vera-test --exe-vs-run`: the interpreter and the compiled program print the same.
 // A source runs when it is Verilog or has a testbench (`//!` lines); other sources only
 // compile (an analog model without a testbench has nothing `--run` could run). The real
-// `vamsc` beside this program is spawned for both, each in a scratch directory of its own
+// `vera` beside this program is spawned for both, each in a scratch directory of its own
 // (a run may write files), with the source's `//@ args:` (without VPI applications: a
 // compiled program cannot load one; `--param` goes to the program). A source whose args
 // ask for an --emit only compiles. tests/exe_vs_run.known lists the sources known to
 // differ, one per line with the reason; a listed source that no longer differs fails too
 // (the list is kept exact).
 int exeVsRunMain(const std::string& self, const Config& cfg) {
-  const std::string vamsc = fs::absolute(fs::path(self).parent_path() / "vamsc").string();
+  const std::string vera = fs::absolute(fs::path(self).parent_path() / "vera").string();
   if (chdir(cfg.root.c_str()) != 0 || !fs::exists("tests")) {
-    std::cerr << "vamsc-test: `" << cfg.root << "` is not the project root (no tests/ directory)\n";
+    std::cerr << "vera-test: `" << cfg.root << "` is not the project root (no tests/ directory)\n";
     return 2;
   }
   const fs::path root = fs::absolute(".");
   const ScratchRoot scratch;
-  const Setting setting{vamsc, root, knownDifferences()};
+  const Setting setting{vera, root, knownDifferences()};
   const std::vector<fs::path> paths = sourcesThatRun(cfg.filter);
-  const fs::path base = fs::temp_directory_path() / std::format("vamsc-exe-vs-run-{}", getpid());
+  const fs::path base = fs::temp_directory_path() / std::format("vera-exe-vs-run-{}", getpid());
   std::vector<Source> sources;
   sources.reserve(paths.size());
   for (size_t i = 0; i < paths.size(); ++i) sources.push_back({setting, paths[i], base / std::to_string(i)});
 
   // In parallel; what they report is printed in the order of the sources.
   unsigned threads = std::max(1u, std::thread::hardware_concurrency());
-  if (const char* j = std::getenv("VAMSC_TEST_JOBS")) threads = std::max(1, std::atoi(j));
+  if (const char* j = std::getenv("VERA_TEST_JOBS")) threads = std::max(1, std::atoi(j));
   std::atomic<size_t> next{0};
   {
     std::vector<std::jthread> pool;

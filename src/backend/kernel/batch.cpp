@@ -287,7 +287,7 @@ std::vector<LLVMValueRef> laneArguments(Unit& x, LLVMValueRef fn, size_t params,
 }
 
 bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool skipSysTasks) {
-  if (testSwitch("VAMSC_CFG_LANES") == '0') return false;  // one instance after the other
+  if (testSwitch("VERA_CFG_LANES") == '0') return false;  // one instance after the other
   if (flattened(m) || cfgNeedsEnv(m, skipSysTasks) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
       !t.ac.empty())
     return false;
@@ -299,7 +299,7 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
 }
 
 bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks, bool core) {
-  if (testSwitch("VAMSC_CFG_LANES") == '0') return false;
+  if (testSwitch("VERA_CFG_LANES") == '0') return false;
   if ((flattened(m) && !core) || D.numDyn || (!core && !cfgGiven(m))) return false;
   bool needsEnv = false;
   for (const ir::Inst& in : m.body.insts) {

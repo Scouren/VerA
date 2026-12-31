@@ -3,7 +3,7 @@
 // `//! print none`, the unknowns, the residual and the Jacobian of every point.
 //
 // It is the oracle, not the product: one instance, and the declared time grid with backward
-// Euler unless `//! tolerance` asks for control of the error (step_control.h). `vamsc --run` drives the AMIR
+// Euler unless `//! tolerance` asks for control of the error (step_control.h). `vera --run` drives the AMIR
 // interpreter through it; an emitted executable can drive its compiled model through
 // the very same code, so the two transcripts are comparable byte for byte.
 //

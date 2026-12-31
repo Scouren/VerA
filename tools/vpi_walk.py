@@ -2,7 +2,7 @@
 """Walks over the sources of tests/run and tests/mixed with a VPI application that asks every object for everything
 (tools/vpi_walk.c). Bad: a crash, a finding of a sanitizer, a walk that does not end.
 
-  python3 tools/vpi_walk.py --vamsc build/vamsc [--filter part of a path] [--seconds 60] [--every 1]
+  python3 tools/vpi_walk.py --vera build/vera [--filter part of a path] [--seconds 60] [--every 1]
 """
 import argparse, os, re, subprocess, sys, tempfile
 
@@ -12,19 +12,19 @@ FINDING = re.compile(r"ERROR: AddressSanitizer|runtime error:|LeakSanitizer|inte
 
 def cli():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--vamsc", required=True)
+    a.add_argument("--vera", required=True)
     a.add_argument("--filter", default="")
     a.add_argument("--seconds", type=int, default=60, help="for one source")
     a.add_argument("--every", type=int, default=1, help="every n-th source only")
     a.add_argument("sources", nargs="*", help="instead of tests/run and tests/mixed")
     o = a.parse_args()
-    vamsc = os.path.abspath(o.vamsc)
+    vera = os.path.abspath(o.vera)
     sources = [os.path.abspath(s) for s in o.sources] or sorted(
         os.path.join(ROOT, "tests", part, f) for part in ("run", "mixed") for f in os.listdir(os.path.join(ROOT, "tests", part))
         if f.endswith((".v", ".va", ".vams")))
     sources = [s for s in sources if o.filter in s][::o.every]
     walked = objects = questions = bad = 0
-    with tempfile.TemporaryDirectory(prefix="vamsc-walk-") as where:
+    with tempfile.TemporaryDirectory(prefix="vera-walk-") as where:
         app = os.path.join(where, "walk.so")
         subprocess.run([os.environ.get("CC", "cc"), "-O1", "-shared", "-fPIC", "-I", os.path.join(ROOT, "include/vams/vpi"),
                         os.path.join(ROOT, "tools/vpi_walk.c"), "-o", app], check=True)
@@ -34,7 +34,7 @@ def cli():
             args = first.group(1).split() if first else []
             if any(x.startswith(("--vpi", "--emit", "--dump")) for x in args):
                 continue
-            command = [vamsc, "-w", "--color=never", *[x for x in args if x != "--run"], "--run", f"--vpi={app}", source]
+            command = [vera, "-w", "--color=never", *[x for x in args if x != "--run"], "--run", f"--vpi={app}", source]
             why = ""
             try:
                 r = subprocess.run(command, cwd=where, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=o.seconds)

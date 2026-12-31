@@ -30,4 +30,4 @@ error[VA0812]: parameter `b`: parameter `a` is overridden both directly and thro
    |           ^^^
 
 error: `tests/hier/override_twice.va`: 5 errors
-note: run `vamsc --explain VA0812` for a detailed explanation of the first error
+note: run `vera --explain VA0812` for a detailed explanation of the first error

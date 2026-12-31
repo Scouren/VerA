@@ -1,6 +1,6 @@
 // decrypt_license and runtime_license (IEEE 1364-2005 28.4.28, 28.4.29): a shared library
 // answers whether a model may be decrypted or run. A source file must not choose the code
-// vamsc loads, so only a library the command line names (--license-library) is loaded; the
+// VerA loads, so only a library the command line names (--license-library) is loaded; the
 // pragma's `library` selects among those by its name.
 #include <dlfcn.h>
 

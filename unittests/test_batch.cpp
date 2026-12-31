@@ -142,7 +142,7 @@ uint32_t oneByOne(Batch& b, bool envs) {
 }  // namespace
 
 TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-batch-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-batch-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::vector<std::pair<std::string, std::string>> models;
   for (auto [name, text] : kEnvModels) models.emplace_back(name, text);
@@ -170,13 +170,13 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
   for (const auto& [loop, cpu] : ways)
     for (const auto& [name, text] : models) {
       const std::string src = dir / (name + ".va"), lib = dir / (name + "-" + cpu + (loop ? "-loop.so" : ".so"));
-      if (loop) setenv("VAMSC_CFG_LANES", "0", 1);
+      if (loop) setenv("VERA_CFG_LANES", "0", 1);
       std::ofstream(src) << kPrelude << text;
       std::string out, err;
       const std::vector<std::string> args{"--emit=shared", "--target-cpu=" + cpu, "--no-cache", "-w", "-o", lib, src};
       auto options = parseArgs(args);
       const bool built = options && runCompiler(*options, out, err) == 0;
-      unsetenv("VAMSC_CFG_LANES");
+      unsetenv("VERA_CFG_LANES");
       if (!built) {
         ut::fail(__FILE__, __LINE__, name + ": " + (options ? err : options.error()));
         continue;
@@ -243,7 +243,7 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
 
 // The noise of an instance (vams_contract.noise_psd) is computed when a host asks, at the point that was evaluated last,
 // whatever has happened to the instance since: the numbers of kernels that compute it at every evaluation
-// (VAMSC_EAGER_NOISE=1). An evaluation alone does not contain it.
+// (VERA_EAGER_NOISE=1). An evaluation alone does not contain it.
 TEST(a_contract_computes_noise_when_it_is_asked_for) {
   const std::pair<std::string, std::string> models[] = {
       {"nplain",
@@ -270,7 +270,7 @@ TEST(a_contract_computes_noise_when_it_is_asked_for) {
        "module nnames(a, c); inout a, c; electrical a, c; analog begin I(a, c) <+ V(a, c) * $simparam(\"gmin\", "
        "1.0);\n    I(a, c) <+ white_noise($simparam(\"tnom\", 5.0) * exp(V(a, c)), \"n\"); end endmodule\n"},
   };
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-noise-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-noise-" + std::to_string(getpid()));
   fs::create_directories(dir);
   for (const auto& [name, text] : models) {
     const std::string src = dir / (name + ".va");
@@ -278,11 +278,11 @@ TEST(a_contract_computes_noise_when_it_is_asked_for) {
     std::vector<double> told[2];
     for (const bool eager : {false, true}) {
       const std::string lib = dir / (name + (eager ? "-eager.so" : ".so"));
-      if (eager) setenv("VAMSC_EAGER_NOISE", "1", 1);
+      if (eager) setenv("VERA_EAGER_NOISE", "1", 1);
       std::string out, err;
       const std::vector<std::string> args{"--emit=shared", "--small-signal", "--no-cache", "-w", "-o", lib, src};
       const bool built = runCompiler(parseArgs(args).value(), out, err) == 0;
-      unsetenv("VAMSC_EAGER_NOISE");
+      unsetenv("VERA_EAGER_NOISE");
       if (!built) ut::fail(__FILE__, __LINE__, err);
       void* handle = built ? dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL) : nullptr;
       const vams_model* m =

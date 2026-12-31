@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Laplace filters, delays and integrals of an OSDI library in ngspice against their closed forms.
 
-    python3 tools/osdi_ac.py --vamsc build/vamsc --ngspice DIR/bin/ngspice
+    python3 tools/osdi_ac.py --vera build/vera --ngspice DIR/bin/ngspice
 
 Compiles one model with a filter per `kind`, runs `ac` (1 kHz to 100 MHz) and, for the second-order low
 pass, a transient step, and compares with the transfer function. Exit status 1: something is off; 0 also
@@ -66,7 +66,7 @@ def transfer(kind, s, order):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vamsc", default="build/vamsc")
+    ap.add_argument("--vera", default="build/vera")
     ap.add_argument("--ngspice", default="ngspice")
     a = ap.parse_args()
     a.ngspice = shutil.which(a.ngspice)
@@ -92,7 +92,7 @@ def main():
 
         for order in (0, 4, 8):
             lib = os.path.join(dir, f"flt{order}.osdi")
-            subprocess.run([os.path.abspath(a.vamsc), "-w", "--emit=osdi", "-o", lib, source] + ([f"--osdi-absdelay=pade:{order}"] if order else []), check=True)
+            subprocess.run([os.path.abspath(a.vera), "-w", "--emit=osdi", "-o", lib, source] + ([f"--osdi-absdelay=pade:{order}"] if order else []), check=True)
             for kind in range(8) if order == 0 else [7]:
                 worst = 0.0
                 for f, re, _, im in curve(lib, kind, "dc 0 ac 1", "ac dec 5 1e3 1e8", "real(v(out)) imag(v(out))"):

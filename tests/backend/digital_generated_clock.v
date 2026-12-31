@@ -1,6 +1,6 @@
 //@ check: run
 // Compiled to a native program (`--emit=exe`, src/backend/digital_codegen.cpp): the program
-// prints what `vamsc --run` prints (four-state, event-driven; the golden is the run's).
+// prints what `vera --run` prints (four-state, event-driven; the golden is the run's).
 // A register that is itself a clock (`half` clocks `quarter`), an asynchronous active-low
 // reset (two events in one list) and a negedge process; uninitialised registers stay x.
 module divider(clk, rst_n, half, quarter, slow);

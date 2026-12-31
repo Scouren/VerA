@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Legal and illegal forms of the productions of Annex A (LRM VAMS-2023), each compiled with
-`vamsc --run --stop-after=elab`: a legal form (L) is accepted, an illegal one (X) is an error.
-Whether a form is legal comes from the grammar and the text of the clause, never from vamsc.
+`vera --run --stop-after=elab`: a legal form (L) is accepted, an illegal one (X) is an error.
+Whether a form is legal comes from the grammar and the text of the clause, never from vera.
 
-    python3 tests/lrm/inputs/grammar_forms.py <vamsc>
+    python3 tests/lrm/inputs/grammar_forms.py <vera>
 """
 import os, re, subprocess, sys, tempfile
 
@@ -106,14 +106,14 @@ E('A.8',['{i,j}','{2{i}}','x?1:2','-x','!x','~i','x**2','i%3','i<<2','i^~j','x==
   '{}','{i','{2{}}','x?1','x?:2','x y','*x','x**','x+*y','!','()','(x','x)','1.','.5','1.5.2','1e','1 k','2.5kk','2X','1k2','4b1','\'b','8\'q1','4\'b2','3\'o8','\'{1,2}','ar','m2[1]','ar[0:1]','V','V()','V(a','V(a,b,g)','V(ab,a)','V(x)','V(v)','V(a+b)','a','a.potential','a.potential.nope','a.V','sin()','sin(1,2)','pow(1)','nope(1)','ddt()','ddt(1,2,3)','ddx(I(ab))','ddx(I(ab),x)','idt()','transition()','slew()','laplace_nd(V(a))','laplace_nd(V(a),1,2)','laplace_xx(V(a),\'{1},\'{1})','zi_nd(V(a),\'{1},\'{1,2})','analysis()','analysis(ac)','limexp()','limexp(1,2)','white_noise()','flicker_noise(1)','noise_table()','absdelay(V(a))','last_crossing()','$','$nosuch(',"x=1",'x<=>y','x++','i<<<<1','ab','leaf','u','u.nope','x%','x~y','x!y','i&&&j','last_crossing(V(a),1,2)','m2[0][0][0]','x[1]','inf','ln(1,2)','V(<a>)','I(<b>)'])
 
 def main():
-    vamsc = os.path.abspath(sys.argv[1])
+    vera = os.path.abspath(sys.argv[1])
     bad = 0
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, "form.vams")
         for k, (production, legal, src) in enumerate(T):
             with open(f, "w") as o:
                 o.write('`include "disciplines.vams"\n' + src + "\n")
-            p = subprocess.run([vamsc, "-j1", "-w", f, "--run", "--stop-after=elab", "--color=never"], capture_output=True, text=True)
+            p = subprocess.run([vera, "-j1", "-w", f, "--run", "--stop-after=elab", "--color=never"], capture_output=True, text=True)
             if p.returncode not in (0, 1) or (p.returncode == 0) != legal:
                 bad += 1
                 error = re.search(r"^error.*", p.stderr, re.M)

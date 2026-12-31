@@ -557,7 +557,7 @@ void Lowering::whileLoop(HStmtId s, uint32_t origin) {
   SettlingLoop turns(arena, h, [this](HExprId e, double& v) { return known(e, v); });
   // the variables one turn reads from the one before; as this turn finds them
   ArenaVec<uint32_t> same(arena), found(arena);
-  const char* everyTurn = std::getenv("VAMSC_SETTLED_LOOPS");  // measurement switch: 0: all of them
+  const char* everyTurn = std::getenv("VERA_SETTLED_LOOPS");  // measurement switch: 0: all of them
   const bool settles =
       !(everyTurn && everyTurn[0] == '0') && carried && turns.of(HExprId(a), HStmtId(bb)) &&
       turns.compare([&](uint32_t v) { return carried->carried(s, v); },

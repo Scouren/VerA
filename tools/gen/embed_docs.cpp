@@ -1,6 +1,6 @@
 // Build-time generator: turns docs/diag/*.md into an include file of
 //   EXPLAIN("VA0201", R"vamsdoc(...)vamsdoc")
-// entries, which src/diag/diagnostic.cpp compiles in for `vamsc --explain`.
+// entries, which src/diag/diagnostic.cpp compiles in for `vera --explain`.
 // This is the one place the build needs more than an X-macro can express. It is plain
 // C++ so the project still needs nothing but a C++ compiler (C++26 `#embed` would
 // make this tool unnecessary).

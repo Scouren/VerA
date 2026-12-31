@@ -339,7 +339,7 @@ void AmirDevice::eval(const DevicePoint& point, DeviceResult& result) {
   result = std::move(static_cast<DeviceResult&>(scratch_));
 }
 
-// The noise generators at a point (VerA's export form; noise.h says what they are). Values:
+// The noise generators at a point (VerA 0.23's export form; noise.h says what they are). Values:
 // each call is given the value 1 while the others are 0, and what each branch's
 // contributions change by is its coefficient (exact: a contribution is linear in a
 // small-signal source); the call's own arguments are read from the same evaluation.

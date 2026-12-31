@@ -161,7 +161,7 @@ TEST(machine_files_are_written_when_the_step_is_accepted) {
   // (a Newton iteration) leaves no trace; the accepted one reaches the disk, and the
   // model can read back what it wrote.
   namespace fs = std::filesystem;
-  fs::path path = fs::temp_directory_path() / std::format("vamsc_ut_{}.txt", static_cast<long long>(::getpid()));
+  fs::path path = fs::temp_directory_path() / std::format("vera_ut_{}.txt", static_cast<long long>(::getpid()));
   fs::remove(path);
   std::string src =
       std::string(kPrelude) +

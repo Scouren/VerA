@@ -30,12 +30,12 @@
 namespace vams::dig::planning {
 
 bool Planner::possible() {
-  const char *e = std::getenv("VAMSC_DIG_PLAN"), *tell = std::getenv("VAMSC_DIG_STATS");
+  const char *e = std::getenv("VERA_DIG_PLAN"), *tell = std::getenv("VERA_DIG_STATS");
   if (e && e[0] == '0') return false;
   const bool is = mayPlan();
   if (!is && tell && tell[0] == '3')
     std::fprintf(stderr,
-                 "vamsc digital: no static schedule: a VPI application, driver access, SDF annotation or $dumpports\n");
+                 "vera digital: no static schedule: a VPI application, driver access, SDF annotation or $dumpports\n");
   return is;
 }
 
@@ -360,8 +360,8 @@ void Planner::build() {
     const Plan before = p;
     schedule();
     if (const char* why = takeDelays()) {
-      if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
-        std::fprintf(stderr, "vamsc digital: the design's delays are left to the event queue: %s\n", why);
+      if (const char* tell = std::getenv("VERA_DIG_STATS"); tell && tell[0] == '3')
+        std::fprintf(stderr, "vera digital: the design's delays are left to the event queue: %s\n", why);
       k.codes = text, p = before, delays = false;
     }
   }
@@ -515,7 +515,7 @@ void Kernel::buildPlan() {
   for (uint32_t i = plan.made; i < plan.mode.size(); ++i)
     if (plan.mode[i] == Plan::Mode::Thread) {
       std::fprintf(stderr,
-                   "vamsc: internal error: digital plan: an assignment's function is not evaluated with the logic\n");
+                   "vera: internal error: digital plan: an assignment's function is not evaluated with the logic\n");
       std::abort();
     }
   if (verifier) verifier(*this);

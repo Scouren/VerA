@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Compiled digital programs against Verilator, the same checksum required of both.
 
-    tools/digital_race.py --vamsc build/vamsc --verilator PATH [--set untuned|tuned|tests|blocks|benches] [--bench build/vamsc-bench]
+    tools/digital_race.py --vera build/vera --verilator PATH [--set untuned|tuned|tests|blocks|benches] [--bench build/vera-bench]
                           [--dir DIR] [--target SECONDS] [--json FILE [--before FILE]] [DESIGN...]
 
 DESIGN: what tools/digital_rtl.py takes, without the number of cycles (rv32, mix:1:250, obs-ooo:16, drv-, rnd-, dsp-, log-, vcd-, gate-,
-tb-rv32, ...); with --bench, what `vamsc-bench --source` takes (dig-cpu:128, dig-obs-cpu:1); file:PATH, a source with a module
+tb-rv32, ...); with --bench, what `vera-bench --source` takes (dig-cpu:128, dig-obs-cpu:1); file:PATH, a source with a module
 `bench`; test:NAME, one of Verilator's own regression tests, read where Verilator is (--verilator) and copied to --dir only. --set names many; blocks and benches are the sources of
 tests/bench/blocks: modules as engineers write them, and whole benches (they have a `module top`). Those, and a source with a delay in it, run
 against `verilator --binary --timing`. What Verilator does not take is listed without a ratio.
@@ -17,7 +17,7 @@ and 3000 cycles and at the length of the shorter long run; a digit that is x or 
 
 The table has the worst first. The exit status is 1 when a checksum differs, a program could not be made, a design never entered its
 kernels, or some of its `always` blocks and assignments run beside them, by events (`beside`), 5 to 500 times slower: the constructs that do
-that are the ones to lift (VAMSC_DIG_STATS=3 when compiling names them).
+that are the ones to lift (VERA_DIG_STATS=3 when compiling names them).
 """
 import argparse
 import hashlib
@@ -147,11 +147,11 @@ def same(ours, theirs, text):
 
 
 class Tool:
-    """One program for all lengths (`+n=`), but for the designs of vamsc-bench."""
+    """One program for all lengths (`+n=`), but for the designs of vera-bench."""
 
     def __init__(self, a, design, cxx=None):
         self.a, self.design, self.cxx, self.exes, self.build, self.size, self.notes = a, design, cxx, {}, 0.0, 0, ""
-        self.name = f"verilator, {cxx}" if cxx else "vamsc"
+        self.name = f"verilator, {cxx}" if cxx else "vera"
         self.style = "obs" if design.startswith(("dig-obs-", "file:", "test:")) else rtl.split_style(design)[0]
         if design.startswith("file:") and re.search(r"module top;|#\s*[\w(]", re.sub(r"//.*|#\s*\(\s*(?=\.|parameter)|\w+\s*#\s*\(", "", open(design[5:]).read())):
             self.style = "timed"
@@ -210,7 +210,7 @@ class Tool:
                 with open(d + "/seconds", "w") as f:
                     f.write(str(seconds))
             else:
-                p, _, self.build = run([self.a.vamsc, "-w", "-O3", "--no-cache", "--emit=exe", "-o", exe, d + "/d.v"], dict(env, VAMSC_DIG_STATS="1"))
+                p, _, self.build = run([self.a.vera, "-w", "-O3", "--no-cache", "--emit=exe", "-o", exe, d + "/d.v"], dict(env, VERA_DIG_STATS="1"))
                 self.notes = p.stderr
         if self.cxx:
             self.build = float(open(d + "/seconds").read())
@@ -221,9 +221,9 @@ class Tool:
     def run(self, cycles, quiet=False, stats=False):
         env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
         if self.a.threads > 1:
-            env["VAMSC_DIG_THREADS"] = str(self.a.threads)
+            env["VERA_DIG_THREADS"] = str(self.a.threads)
         if stats:
-            env["VAMSC_DIG_STATS"] = "1"
+            env["VERA_DIG_STATS"] = "1"
         exe = self.exe(cycles)
         arg = [] if self.design.startswith("dig-") and not self.cxx else [f"+n={cycles}"] if not self.cxx or self.style in ("vcd", "timed") else [str(cycles)]
         if quiet:
@@ -263,7 +263,7 @@ def race(a, design):
             r.setdefault("no_program", {})[cxx] = str(e)[-200:]
     text = ours.style in ("log", "dsp")
     ours.exe(200)
-    r["compile"], r["size"], r["kernel"] = round(ours.build, 2), ours.size, " ".join(x for x in ours.notes.splitlines() if x.startswith("vamsc digital components"))[25:]
+    r["compile"], r["size"], r["kernel"] = round(ours.build, 2), ours.size, " ".join(x for x in ours.notes.splitlines() if x.startswith("vera digital components"))[25:]
     m = re.search(r"entered (\d+) times, (\d+) cycles one by one \((\d+) stopped", ours.run(3000, stats=True)[0].stderr)
     r["entered"], r["stopped"] = (int(m.group(1)), int(m.group(3))) if m else (0, 0)
     b = re.search(r"beside: (\d+) of \d+ processes, (\d+) of", r["kernel"])
@@ -326,7 +326,7 @@ def show(rows, before):
 
 def main():
     ap = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__)
-    ap.add_argument("--vamsc", required=True)
+    ap.add_argument("--vera", required=True)
     ap.add_argument("--verilator")
     ap.add_argument("--cxx", default="g++,clang++", help="the compilers of Verilator's program")
     ap.add_argument("--bench")
@@ -341,7 +341,7 @@ def main():
     ap.add_argument("designs", nargs="*")
     a = ap.parse_args()
     a.cxx = [c for c in a.cxx.split(",") if shutil.which(c)]
-    a.vamsc = os.path.abspath(a.vamsc)
+    a.vera = os.path.abspath(a.vera)
     if a.verilator:
         a.verilator = os.path.abspath(a.verilator)
         a.root = os.path.dirname(os.path.dirname(a.verilator))

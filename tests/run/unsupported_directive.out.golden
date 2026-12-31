@@ -1,2 +1,2 @@
 --- diagnostics ---
-vamsc: --run: directive `//! qsite` is not supported by the reference runner yet
+vera: --run: directive `//! qsite` is not supported by the reference runner yet

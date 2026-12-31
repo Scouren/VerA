@@ -20,7 +20,7 @@ something the runner cannot express. Of a Verilog run: 0; 1 an error in the sour
 
 ## The program (`--emit=exe`)
 
-* **Of an analog or mixed source with a testbench**: `./model [--param NAME=VALUE]... [--tolerance=...]` runs the testbench and prints what `vamsc --run`
+* **Of an analog or mixed source with a testbench**: `./model [--param NAME=VALUE]... [--tolerance=...]` runs the testbench and prints what `vera --run`
   prints, standard error and exit status included. The point form does the interpreter's operations in the same order, so it gives the same doubles. A parameter the
   structure depends on is fixed when the program is built; the program holds one structure per value that a `//! psweep` asks for (at most 64).
 * **Over a library**: `./model --device=lib:./libmodel.so` or `--device=osdi:./model.osdi` drives the same testbench through a library built from the
@@ -60,7 +60,7 @@ What a circuit simulator stamps, per node instead of per contribution:
 * `eval_nodes_noise` fills `vams_env.noise` for the point just evaluated; `eval_nodes`, `_resist` and `_batch` leave it alone. Through the contract: `noise_psd`.
 * `$mfactor` multiplies every row.
 
-`vamsc --dump=kernel model.va` prints it for a model:
+`vera --dump=kernel model.va` prints it for a model:
 
     node form: 10 Jacobian entries (10 resistive, none depends on the bias, 2 reactive, none depends on the bias)
       current into: a b n1 n2
@@ -74,7 +74,7 @@ What a circuit simulator stamps, per node instead of per contribution:
 
 ## Which libraries a result needs
 
-The run-time archives stand next to the compiler (or in `$VAMSC_RUNTIME_DIR`, `--runtime-dir`):
+The run-time archives stand next to the compiler (or in `$VERA_RUNTIME_DIR`, `--runtime-dir`):
 
 | Archive | From | In |
 |---|---|---|

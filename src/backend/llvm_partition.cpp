@@ -9,8 +9,8 @@
 //   group    functions that call each other directly stay together (a batch kernel and the
 //            vector kernel it calls: the inliner sees what it always saw).
 //            Calls to the parts of a cut function (llvm_split.cpp: noinline) join nothing.
-//   helper   a small function several groups call (vamsc_pow_i64), or a function of the
-//            math library (vamsc_gm_*, gm_ir.cpp): each module that uses it gets a copy.
+//   helper   a small function several groups call (vera_pow_i64), or a function of the
+//            math library (vera_gm_*, gm_ir.cpp): each module that uses it gets a copy.
 //   module   consecutive groups of about `target` instructions; a larger group is a module.
 //            Where one ends depends on the group there (boundaryAfter), so an edit moves
 //            no boundary but its own.
@@ -89,7 +89,7 @@ class Constants {
 // The math library's functions (gm_ir.cpp): every module that calls one has its copy, whatever
 // its size, with what it calls itself.
 bool isMath(LLVMValueRef f) {
-  return nameOf(f).starts_with("vamsc_gm_");
+  return nameOf(f).starts_with("vera_gm_");
 }
 constexpr size_t kHelperSize = 64;    // instructions of the largest function that is copied
 constexpr uint64_t kCopySize = 4096;  // bytes of the largest constant that is copied
@@ -98,7 +98,7 @@ constexpr uint64_t kCopySize = 4096;  // bytes of the largest constant that is c
 class Side {
  public:
   Side(Unit& u, Constants& constants, const std::unordered_set<LLVMValueRef>& helpers, LLVMTargetDataRef td)
-      : x(u), constants_(constants), helpers_(helpers), td_(td), mod_(LLVMModuleCreateWithNameInContext("vamsc", u.c)) {
+      : x(u), constants_(constants), helpers_(helpers), td_(td), mod_(LLVMModuleCreateWithNameInContext("vera", u.c)) {
     LLVMSetTarget(mod_, u.target.triple.c_str());
     LLVMSetModuleDataLayout(mod_, td);
   }
@@ -473,7 +473,7 @@ class Partition {
     return false;
   }
   void share(LLVMValueRef g) {
-    std::string name = std::format("vamsc.{}.{}", x.tag, nameOf(g));
+    std::string name = std::format("vera.{}.{}", x.tag, nameOf(g));
     LLVMSetValueName2(g, name.c_str(), name.size());
     LLVMSetLinkage(g, LLVMExternalLinkage);
     LLVMSetVisibility(g, LLVMHiddenVisibility);

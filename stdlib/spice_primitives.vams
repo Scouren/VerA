@@ -1,6 +1,6 @@
 // SPICE primitives: Verilog-AMS LRM 2023 Annex E, Table E.1, as ordinary modules.
 //
-// vamsc reads a module of this file when an instance names a primitive that no module
+// VerA reads a module of this file when an instance names a primitive that no module
 // or paramset of the design defines (LRM E.2, E.3.3), so that a primitive is
 // instantiated, overridden, connected by order or name and reached hierarchically like
 // any module (src/hier/spice.cpp). Table E.1 fixes the names, the port and parameter
@@ -24,7 +24,7 @@ endmodule
 // capacitor | p, n | c, ic | V = (1/c)*integral(I) + ic
 // inductor | p, n | l, ic | I = (1/l)*integral(V) + ic (the printed row has l*: a defect)
 // The initial conditions of capacitors and inductors work as SPICE's UIC: when any of the
-// design is given, a transient starts from all of them (0 where not given), and vamsc takes
+// design is given, a transient starts from all of them (0 where not given), and VerA takes
 // the `$uic` modules below; else, and in any other analysis, the operating point decides (no
 // current into a capacitor, no voltage across an inductor). At the start a capacitor is a
 // source of `ic` behind 1e-18/c ohms, so that a loop of them shares its charges as they would.

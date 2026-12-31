@@ -326,9 +326,9 @@ struct Planner::Order {
                                           : Keep::Latch;
       if (byEvents[id]) leads(i);
     }
-    if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
+    if (const char* tell = std::getenv("VERA_DIG_STATS"); tell && tell[0] == '3')
       for (uint32_t i : todo)
-        std::fprintf(stderr, "vamsc digital: `%s` is evaluated by events: %s\n",
+        std::fprintf(stderr, "vera digital: `%s` is evaluated by events: %s\n",
                      nodes[i].out.empty() ? "" : std::string(k.symText(k.objects[nodes[i].out[0].obj].name)).c_str(),
                      nodes[i].unit.proc && byEvents[nodes[i].unit.id] ? "it holds a value" : "somebody waits for it");
   }

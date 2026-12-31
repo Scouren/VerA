@@ -415,7 +415,7 @@ LLVMValueRef BlockBits::lookUp(std::vector<LLVMValueRef>& rows, LLVMValueRef at)
   LLVMValueRef init = LLVMConstArray2(type_, rows.data(), rows.size()),
                &g = tables_[init];  // (equal constants are one)
   if (!g) {
-    g = LLVMAddGlobal(mod_, array, "vamsc.bits");
+    g = LLVMAddGlobal(mod_, array, "vera.bits");
     LLVMSetInitializer(g, init);
     LLVMSetGlobalConstant(g, 1);
     LLVMSetLinkage(g, LLVMPrivateLinkage);

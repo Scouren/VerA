@@ -63,9 +63,9 @@ void Kernel::startCycles() {
   cycle = CycleRun();
   runsHere();
   if (!plan.on || !program || !program->numComponents) return;
-  const char* e = std::getenv("VAMSC_DIG_CYCLES");
+  const char* e = std::getenv("VERA_DIG_CYCLES");
   if (e && e[0] == '0') return;
-  if (const char* t = std::getenv("VAMSC_DIG_THREADS"))
+  if (const char* t = std::getenv("VERA_DIG_THREADS"))
     cycle.threads = static_cast<uint32_t>(std::clamp(std::atoi(t), 1, 256));
   for (uint32_t i = 0; i < program->numComponents; ++i) {
     const vd_component& c = program->components[i];
@@ -634,7 +634,7 @@ uint64_t Kernel::cycleAllowed(uint32_t i, uint32_t fired) {
 }
 
 // `cycles` cycles of all the tiles of a component. The tiles know nothing of one another, so a
-// long run is shared out among VAMSC_DIG_THREADS threads (default: one, and no others are made).
+// long run is shared out among VERA_DIG_THREADS threads (default: one, and no others are made).
 uint64_t Kernel::runTiles(const vd_component& c, vd_cycle_fn run, uint8_t* tiles, uint64_t cycles, uint32_t fired) {
   const uint64_t count = tilesOf(c);
   if (cycle.threads < 2 || count < 2 || double(cycles) * double(count) * c.tileBytes < 4e6)

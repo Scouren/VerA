@@ -36,10 +36,10 @@ void initLlvm() {
 #else
 #error "EXTEND(target): initialise the LLVM target for this host architecture"
 #endif
-    // $VAMSC_LLVM_ARGS: LLVM's own options, for looking into the back end
-    // (VAMSC_LLVM_ARGS="-time-passes"). Not for normal use.
-    const char* extra = std::getenv("VAMSC_LLVM_ARGS");
-    static std::vector<std::string> words{"vamsc"};
+    // $VERA_LLVM_ARGS: LLVM's own options, for looking into the back end
+    // (VERA_LLVM_ARGS="-time-passes"). Not for normal use.
+    const char* extra = std::getenv("VERA_LLVM_ARGS");
+    static std::vector<std::string> words{"vera"};
 #if defined(__x86_64__) || defined(_M_X64)
     // A call within a module changes the registers that the callee uses, not all that a call may change (keptMath, gm_ir.cpp).
     if (!extra || !std::string_view(extra).contains("-enable-ipra")) words.push_back("-enable-ipra");

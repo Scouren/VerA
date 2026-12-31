@@ -187,7 +187,7 @@ struct DeviceResult {
   std::string failure;  // not empty: the evaluation could not be completed, and why
 };
 
-// One noise generator of the device at an operating point (VerA's export form): a source
+// One noise generator of the device at an operating point (VerA 0.23's export form): a source
 // (a noise call site, numbered in source order) feeding one branch with coefficient `coeff`.
 // A flow contribution's generator is on (pos, neg); a potential contribution's on the
 // branch's flow unknown ("flow(pos,neg)", row == col). Densities are coeff^2 times the
@@ -204,7 +204,7 @@ struct NoiseGen {
   std::vector<std::pair<double, double>> points;
   bool logTable = false;
 };
-// An unknown as VerA exports it with a generator (vams/ir/noise.h): Z and two hex digits for anything but [A-Za-z0-9_].
+// An unknown as VerA 0.23 exports it with a generator (vams/ir/noise.h): Z and two hex digits for anything but [A-Za-z0-9_].
 std::string exportedName(const std::string& name);
 
 // One declaration's `desc` / `units` as the device publishes them for a host's help and

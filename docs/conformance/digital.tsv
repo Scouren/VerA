@@ -1231,45 +1231,45 @@ verilog/A_formal_syntax/grammar_parameter_header.v	verilog	1364:A.1.3	run	accept
 verilog/B_keywords/b_B_keyword_as_identifier_rejected.v	verilog	1364:B	reject	rejected	pass	VA0201	parse	expected an identifier, found keyword `begin`	VA0201 expected an identifier, found keyword `begin`  [in a statement starting with `reg`]	VA0201 expected an identifier, found keyword `begin`  [in a statement starting with `reg`]	legal twin b_B_keywords.v compiles; unmapped //@ std
 verilog/B_keywords/b_B_keywords.v	verilog	1364:B	run	accepted	pass						run: transcript equals b_B_keywords.expected.txt; unmapped //@ std
 verilog/B_keywords/b_B_unsigned_reserved_rejected.v	verilog	1364:B	reject	rejected	pass	VA0201	parse	expected an identifier, found `;`	VA0201 expected an identifier, found `;`  [in a statement starting with `reg`]	VA0201 expected an identifier, found `;`  [in a statement starting with `reg`]	legal twin b_B_keywords.v compiles; unmapped //@ std
-verilog/pli/analog_attributes.c	vpi	lrm:2.9,1364:26.6.42	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/analog_attributes.va	vpi	lrm:2.9	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/argument_handle_delays_evaluation.c	vpi	lrm:11.6.16,lrm:12.16,lrm:12.19,lrm:12.23,lrm:12.31.4,lrm:12.33,lrm:12.35,1364:26.6.19	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/argument_handle_delays_evaluation.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/array_object_kinds.c	vpi	lrm:11.3.1,lrm:11.6.11,lrm:12.2,lrm:12.3,lrm:12.5,lrm:12.16,lrm:12.19,lrm:12.21,lrm:12.23,lrm:12.31.4,lrm:12.33.2,lrm:12.35	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/attributes.c	vpi	lrm:2.9,1364:3.8,1364:10.4.5,1364:26.6.42,1364:27.14,1364:27.16,1364:27.21,1364:27.32	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/b_G_vpi_user.c	vpi	1364:G,1364:20.8	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/behaviour.c	vpi	1364:26.2.5,1364:26.3.1,1364:26.3.4,1364:26.6.3,1364:26.6.4,1364:26.6.18,1364:26.6.19,1364:26.6.24,1364:26.6.25,1364:26.6.26,1364:26.6.27,1364:26.6.28,1364:26.6.29,1364:26.6.30,1364:26.6.32,1364:26.6.33,1364:26.6.34,1364:26.6.35,1364:26.6.36,1364:26.6.37,1364:26.6.38,1364:26.6.39,1364:26.6.40,1364:26.6.41	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/builtin_override.c	vpi	lrm:11.6.16,lrm:12.5,lrm:12.12,lrm:12.19,lrm:12.23,lrm:12.30,lrm:12.31.4,lrm:12.33,lrm:12.33.1,lrm:12.35,lrm:12.33.1:7,lrm:12.33.1:11	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/builtin_override.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/callback_object_relations.c	vpi	1364:26.6.39,1364:27.7,1364:27.21,1364:27.33.1,1364:27.33.2,1364:27.35	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/callback_registration_and_removal.c	vpi	lrm:12.31.1,lrm:12.31.1:5,lrm:12.31.2:1002,1364:26.2.1,1364:27.7,1364:27.33,1364:27.33.1,1364:27.33.1.1,1364:27.33.1.2,1364:27.33.1.3,1364:27.33.2,1364:27.33.3,1364:27.35	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/delays.c	vpi	lrm:12.11,lrm:12.11:3,1364:27.9,1364:27.30	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/end_compile_objects.c	vpi	lrm:11.6.1,lrm:12.2,lrm:12.5,lrm:12.12,lrm:12.21,lrm:12.31.4,lrm:12.31.4:1001,lrm:12.33.2	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/event_array.c	vpi	1364:9.7.3,1364:26.6.11,1364:27.17,1364:27.18,1364:27.32,lrm:5.10.4	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/frames.c	vpi	1364:26.6.20,1364:26.5.1	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/mcd.c	vpi	lrm:12.24:1001,lrm:12.24:1002,1364:27.22,1364:27.24,1364:27.25,1364:27.26,1364:27.28	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/module_array.c	vpi	lrm:11.3.1,lrm:12.2,lrm:12.3,lrm:12.5,lrm:12.16,lrm:12.19,lrm:12.20,lrm:12.21,lrm:12.23,lrm:12.31.4,lrm:12.33.2,lrm:12.35,lrm:12.20:1,lrm:12.20:1001,lrm:12.21:1001	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/objects.c	vpi	lrm:12.21,lrm:12.21:3,1364:27,1364:26.2.3,1364:27.1,1364:27.2,1364:27.5,1364:27.6,1364:27.10,1364:27.15,1364:27.16,1364:27.17,1364:27.19,1364:27.20,1364:27.21,1364:27.36	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/prim_review.c	vpi	lrm:12.16,lrm:12.16:14,lrm:12.16:15,lrm:12.16:16,lrm:12.16:17,1364:26.6.6,1364:26.6.14,1364:26.6.22,1364:26.6.23,1364:27.14	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/primitives.c	vpi	1364:26.6.13,1364:26.6.14,1364:26.6.22,1364:26.6.23	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/protected.c	vpi	1364:26.3.5	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/protected_envelope.c	vpi	1364:26.3.5	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/repeat_control.c	vpi	1364:26.6.31	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/retained_arguments_evaluate_on_each_read.c	vpi	1364:26.6.19,1364:27.14	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/specify.c	vpi	1364:26.6.15,1364:26.6.17	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/startup_phase.c	vpi	1364:26.2.4,lrm:12.33.2,lrm:12.33.2:1001,lrm:12.33.1:1001	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/stmt_registration_during_call.c	vpi	1364:27.33.1.1,1364:27.33.1.3,1364:26.6.39,1364:26.6.43	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/structure.c	vpi	lrm:12.5,lrm:12.5:5,lrm:12.23:1001,1364:26.2.2,1364:26.3,1364:26.3.1,1364:26.3.2,1364:26.3.3,1364:26.5.2,1364:26.5.3,1364:26.6.1,1364:26.6.2,1364:26.6.5,1364:26.6.6,1364:26.6.7,1364:26.6.8,1364:26.6.9,1364:26.6.10,1364:26.6.11,1364:26.6.12,1364:26.6.16,1364:26.6.43,1364:26.6.44	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/subroutines.c	vpi	1364:26.6.3,1364:26.6.4,1364:26.6.18,1364:26.6.19,1364:26.6.20,1364:26.6.26,1364:26.6.28	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/systf.c	vpi	lrm:12.33.1,lrm:12.33.1:9,1364:20.2,1364:20.3,1364:20.4,1364:20.7,1364:26.1,1364:26.1.1,1364:26.1.2,1364:26.1.3,1364:26.1.4,1364:26.2.4,1364:27.11,1364:27.13,1364:27.31,1364:27.34,1364:27.34.1,1364:27.34.2,1364:27.34.3	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/task_as_function.c	vpi	1364:20.3	reject-run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/timeformat.c	vpi	1364:26.6.41,1364:26.6.19	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/timing_checks.c	vpi	1364:20.4	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/utilities.c	vpi	1364:27.3,1364:27.4,1364:27.8,1364:27.18,1364:27.13,1364:27.23,1364:27.27,1364:27.29,1364:27.31,1364:27.37	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/values.c	vpi	lrm:12.16,lrm:12.16:5,lrm:12.30,lrm:12.30:19,1364:27.12,1364:27.14,1364:27.32	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/vpi_event_handles.c	vpi	lrm:12.2,lrm:12.4,lrm:12.5,lrm:12.16,lrm:12.21,lrm:12.30,lrm:12.31.2,lrm:12.31.4,lrm:12.33.2,lrm:12.30:14,lrm:12.30:15,lrm:12.30:1002,lrm:12.30:1003	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/vpi_event_handles.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/vpi_invalid_time_callback.c	vpi	lrm:11.2.3,lrm:12.2,lrm:12.31.2,lrm:12.31.4,lrm:12.33.2	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/vpi_invalid_time_callback.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/vpi_value_formats.c	vpi	lrm:11.3.2,lrm:12.2,lrm:12.12,lrm:12.16,lrm:12.21,lrm:12.30,lrm:12.31.4,lrm:12.33.2	run	not-run	unsupported						a VPI application (C): not an input vamsc takes
-verilog/pli/vpi_value_formats.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vamsc takes
+verilog/pli/analog_attributes.c	vpi	lrm:2.9,1364:26.6.42	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/analog_attributes.va	vpi	lrm:2.9	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/argument_handle_delays_evaluation.c	vpi	lrm:11.6.16,lrm:12.16,lrm:12.19,lrm:12.23,lrm:12.31.4,lrm:12.33,lrm:12.35,1364:26.6.19	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/argument_handle_delays_evaluation.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/array_object_kinds.c	vpi	lrm:11.3.1,lrm:11.6.11,lrm:12.2,lrm:12.3,lrm:12.5,lrm:12.16,lrm:12.19,lrm:12.21,lrm:12.23,lrm:12.31.4,lrm:12.33.2,lrm:12.35	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/attributes.c	vpi	lrm:2.9,1364:3.8,1364:10.4.5,1364:26.6.42,1364:27.14,1364:27.16,1364:27.21,1364:27.32	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/b_G_vpi_user.c	vpi	1364:G,1364:20.8	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/behaviour.c	vpi	1364:26.2.5,1364:26.3.1,1364:26.3.4,1364:26.6.3,1364:26.6.4,1364:26.6.18,1364:26.6.19,1364:26.6.24,1364:26.6.25,1364:26.6.26,1364:26.6.27,1364:26.6.28,1364:26.6.29,1364:26.6.30,1364:26.6.32,1364:26.6.33,1364:26.6.34,1364:26.6.35,1364:26.6.36,1364:26.6.37,1364:26.6.38,1364:26.6.39,1364:26.6.40,1364:26.6.41	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/builtin_override.c	vpi	lrm:11.6.16,lrm:12.5,lrm:12.12,lrm:12.19,lrm:12.23,lrm:12.30,lrm:12.31.4,lrm:12.33,lrm:12.33.1,lrm:12.35,lrm:12.33.1:7,lrm:12.33.1:11	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/builtin_override.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/callback_object_relations.c	vpi	1364:26.6.39,1364:27.7,1364:27.21,1364:27.33.1,1364:27.33.2,1364:27.35	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/callback_registration_and_removal.c	vpi	lrm:12.31.1,lrm:12.31.1:5,lrm:12.31.2:1002,1364:26.2.1,1364:27.7,1364:27.33,1364:27.33.1,1364:27.33.1.1,1364:27.33.1.2,1364:27.33.1.3,1364:27.33.2,1364:27.33.3,1364:27.35	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/delays.c	vpi	lrm:12.11,lrm:12.11:3,1364:27.9,1364:27.30	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/end_compile_objects.c	vpi	lrm:11.6.1,lrm:12.2,lrm:12.5,lrm:12.12,lrm:12.21,lrm:12.31.4,lrm:12.31.4:1001,lrm:12.33.2	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/event_array.c	vpi	1364:9.7.3,1364:26.6.11,1364:27.17,1364:27.18,1364:27.32,lrm:5.10.4	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/frames.c	vpi	1364:26.6.20,1364:26.5.1	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/mcd.c	vpi	lrm:12.24:1001,lrm:12.24:1002,1364:27.22,1364:27.24,1364:27.25,1364:27.26,1364:27.28	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/module_array.c	vpi	lrm:11.3.1,lrm:12.2,lrm:12.3,lrm:12.5,lrm:12.16,lrm:12.19,lrm:12.20,lrm:12.21,lrm:12.23,lrm:12.31.4,lrm:12.33.2,lrm:12.35,lrm:12.20:1,lrm:12.20:1001,lrm:12.21:1001	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/objects.c	vpi	lrm:12.21,lrm:12.21:3,1364:27,1364:26.2.3,1364:27.1,1364:27.2,1364:27.5,1364:27.6,1364:27.10,1364:27.15,1364:27.16,1364:27.17,1364:27.19,1364:27.20,1364:27.21,1364:27.36	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/prim_review.c	vpi	lrm:12.16,lrm:12.16:14,lrm:12.16:15,lrm:12.16:16,lrm:12.16:17,1364:26.6.6,1364:26.6.14,1364:26.6.22,1364:26.6.23,1364:27.14	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/primitives.c	vpi	1364:26.6.13,1364:26.6.14,1364:26.6.22,1364:26.6.23	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/protected.c	vpi	1364:26.3.5	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/protected_envelope.c	vpi	1364:26.3.5	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/repeat_control.c	vpi	1364:26.6.31	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/retained_arguments_evaluate_on_each_read.c	vpi	1364:26.6.19,1364:27.14	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/specify.c	vpi	1364:26.6.15,1364:26.6.17	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/startup_phase.c	vpi	1364:26.2.4,lrm:12.33.2,lrm:12.33.2:1001,lrm:12.33.1:1001	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/stmt_registration_during_call.c	vpi	1364:27.33.1.1,1364:27.33.1.3,1364:26.6.39,1364:26.6.43	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/structure.c	vpi	lrm:12.5,lrm:12.5:5,lrm:12.23:1001,1364:26.2.2,1364:26.3,1364:26.3.1,1364:26.3.2,1364:26.3.3,1364:26.5.2,1364:26.5.3,1364:26.6.1,1364:26.6.2,1364:26.6.5,1364:26.6.6,1364:26.6.7,1364:26.6.8,1364:26.6.9,1364:26.6.10,1364:26.6.11,1364:26.6.12,1364:26.6.16,1364:26.6.43,1364:26.6.44	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/subroutines.c	vpi	1364:26.6.3,1364:26.6.4,1364:26.6.18,1364:26.6.19,1364:26.6.20,1364:26.6.26,1364:26.6.28	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/systf.c	vpi	lrm:12.33.1,lrm:12.33.1:9,1364:20.2,1364:20.3,1364:20.4,1364:20.7,1364:26.1,1364:26.1.1,1364:26.1.2,1364:26.1.3,1364:26.1.4,1364:26.2.4,1364:27.11,1364:27.13,1364:27.31,1364:27.34,1364:27.34.1,1364:27.34.2,1364:27.34.3	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/task_as_function.c	vpi	1364:20.3	reject-run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/timeformat.c	vpi	1364:26.6.41,1364:26.6.19	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/timing_checks.c	vpi	1364:20.4	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/utilities.c	vpi	1364:27.3,1364:27.4,1364:27.8,1364:27.18,1364:27.13,1364:27.23,1364:27.27,1364:27.29,1364:27.31,1364:27.37	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/values.c	vpi	lrm:12.16,lrm:12.16:5,lrm:12.30,lrm:12.30:19,1364:27.12,1364:27.14,1364:27.32	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/vpi_event_handles.c	vpi	lrm:12.2,lrm:12.4,lrm:12.5,lrm:12.16,lrm:12.21,lrm:12.30,lrm:12.31.2,lrm:12.31.4,lrm:12.33.2,lrm:12.30:14,lrm:12.30:15,lrm:12.30:1002,lrm:12.30:1003	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/vpi_event_handles.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/vpi_invalid_time_callback.c	vpi	lrm:11.2.3,lrm:12.2,lrm:12.31.2,lrm:12.31.4,lrm:12.33.2	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/vpi_invalid_time_callback.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/vpi_value_formats.c	vpi	lrm:11.3.2,lrm:12.2,lrm:12.12,lrm:12.16,lrm:12.21,lrm:12.30,lrm:12.31.4,lrm:12.33.2	run	not-run	unsupported						a VPI application (C): not an input vera takes
+verilog/pli/vpi_value_formats.v	vpi		run	not-run	unsupported						a VPI application (C): not an input vera takes

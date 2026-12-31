@@ -1,7 +1,7 @@
 // The part of LLVM's C API (llvm-c/*.h) that the back end uses.
 //
 // The back end talks to LLVM through its C API on purpose: it is the one LLVM interface
-// with a stable ABI, so the same vamsc sources build against LLVM 18, 19, 20, ... without
+// with a stable ABI, so the same VerA sources build against LLVM 18, 19, 20, ... without
 // change (the C++ API changes every release). When the LLVM development headers are
 // installed they are used. When only the shared library is present (some distributions
 // ship libLLVM.so without headers) the declarations below stand in for them: they are

@@ -1,5 +1,5 @@
 // The Verilog designs the digital simulator is measured on (docs/digital.md),
-// printed by `vamsc-bench --source dig-<kind>:N:CYCLES`.
+// printed by `vera-bench --source dig-<kind>:N:CYCLES`.
 //
 //   dig-lfsr    N 32-bit LFSRs: one register and one output port each
 //   dig-cpu     N pipelined accumulator machines: program counter, decoding, a register file with

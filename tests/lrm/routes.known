@@ -1,5 +1,5 @@
-# Programs of tests/lrm/ that a compiled route (`vamsc-test --cases exe|lib|osdi`) is known not to
-# run as `vamsc --run` does: ROUTE:FILE/PROGRAM reason. Any other difference fails, and so does a
+# Programs of tests/lrm/ that a compiled route (`vera-test --cases exe|lib|osdi`) is known not to
+# run as `vera --run` does: ROUTE:FILE/PROGRAM reason. Any other difference fails, and so does a
 # line here whose program works. Mixed-signal designs are skipped for osdi (analog only).
 osdi:04_expressions/dom2 OSDI has no way to ask for domain errors (docs/osdi.md)
 osdi:04_expressions/dom3 OSDI has no way to ask for domain errors (docs/osdi.md)

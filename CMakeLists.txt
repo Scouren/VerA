@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(vamsc VERSION 0.1.0 LANGUAGES C CXX)
+project(vera VERSION 0.24.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,12 +39,12 @@ endif()
 find_package(Threads REQUIRED)
 
 # Where the compiler looks for what it needs at run time: here, or with VAMS_INSTALL where `cmake --install` puts it
-# (at the end of this file). An installed vamsc needs VAMS_INSTALL=ON; the tests need it off.
+# (at the end of this file). An installed vera needs VAMS_INSTALL=ON; the tests need it off.
 option(VAMS_INSTALL "Build a compiler that finds its libraries below CMAKE_INSTALL_PREFIX" OFF)
 include(GNUInstallDirs)
 if(VAMS_INSTALL)
-  set(VAMS_RUNTIME_DIR ${CMAKE_INSTALL_FULL_LIBDIR}/vamsc)
-  set(VAMS_STDLIB_DIR ${CMAKE_INSTALL_FULL_DATADIR}/vamsc/stdlib)
+  set(VAMS_RUNTIME_DIR ${CMAKE_INSTALL_FULL_LIBDIR}/vera)
+  set(VAMS_STDLIB_DIR ${CMAKE_INSTALL_FULL_DATADIR}/vera/stdlib)
 else()
   set(VAMS_RUNTIME_DIR ${CMAKE_BINARY_DIR})
   set(VAMS_STDLIB_DIR ${CMAKE_SOURCE_DIR}/stdlib)
@@ -61,7 +61,7 @@ if(VAMS_LLD AND NOT VAMS_FUZZ)
     add_link_options($<$<LINK_LANGUAGE:CXX>:-fuse-ld=lld>)
   endif()
 endif()
-# A development build looks at what vamsc's own passes over LLVM IR made (src/backend/order.cpp).
+# A development build looks at what vera's own passes over LLVM IR made (src/backend/order.cpp).
 add_compile_definitions($<$<CONFIG:Dev,Debug>:VAMS_CHECK_PASSES>)
 # Precompiled standard headers. Off by default: measured with GCC 13, the time of the large
 # files is spent optimising, not parsing headers (sema.cpp 17.4 s with, 17.5 s without;
@@ -101,7 +101,7 @@ add_custom_command(
   COMMENT "Embedding docs/diag/*.md")
 add_custom_target(vams_gen DEPENDS ${GEN_DIR}/vams_diag_explain.inc)
 
-# What `vamsc --version` says it was made of. Asked at every build, written only when it changes.
+# What `vera --version` says it was made of. Asked at every build, written only when it changes.
 set(VAMS_COMMIT "" CACHE STRING "The commit, where the sources are no git checkout")
 add_custom_target(vams_commit BYPRODUCTS ${GEN_DIR}/vams_commit.inc
   COMMAND sh ${CMAKE_SOURCE_DIR}/tools/gen/commit.sh ${CMAKE_SOURCE_DIR} ${GEN_DIR}/vams_commit.inc ${VAMS_COMMIT} VERBATIM)
@@ -152,7 +152,7 @@ list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/base/(logic|digits)\\.cpp$")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/dispatch\\.cpp$")
 
 # --- vamsdig: the digital simulator's run time, without the syntax tree ------------------
-# One kernel for `vamsc --run` (src/run binds a design into it) and for compiled digital
+# One kernel for `vera --run` (src/run binds a design into it) and for compiled digital
 # programs (runtime/vams_dig_*.cpp read the image the compiler writes into it): threads,
 # nets, primitives, system tasks, dumps, SDF (src/dig/*.cpp, include/vams/dig/kernel.h),
 # over the elaborated design and its expression evaluator (src/elab/{design,eval,systf}.cpp)
@@ -221,7 +221,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
   if(VAMS_SIMD_AVX512_COMPILES)
     vams_simd_variant(avx512 ${VAMS_AVX512_FLAGS})
   else()
-    message(STATUS "vamsc: this compiler cannot build the AVX-512 kernels; AVX2 is the widest variant")
+    message(STATUS "vera: this compiler cannot build the AVX-512 kernels; AVX2 is the widest variant")
   endif()
 else()
   vams_simd_variant(native)
@@ -232,7 +232,7 @@ endif()
 # llvm-dev installed, include/vams/backend/llvm_c.h declares what is used.
 set(VAMS_LLVM_LIBRARY "" CACHE FILEPATH "libLLVM shared library (found automatically when empty)")
 if(NOT VAMS_LLVM_LIBRARY)
-  # The newest one: 23 is what vamsc is developed with (LLVM 18 miscompiles a masked merge,
+  # The newest one: 23 is what vera is developed with (LLVM 18 miscompiles a masked merge,
   # src/backend/llvm_compile.cpp works around it).
   set(VAMS_LLVM_CONFIG_NAMES "")
   set(VAMS_LLVM_NAMES "")
@@ -255,15 +255,15 @@ if(NOT VAMS_LLVM_LIBRARY)
   endif()
   find_library(VAMS_LLVM_FOUND NAMES ${VAMS_LLVM_NAMES} HINTS ${VAMS_LLVM_HINTS})
   if(NOT VAMS_LLVM_FOUND)
-    message(FATAL_ERROR "vamsc needs the LLVM shared library (libLLVM, version 18 or newer). Install llvm, or pass -DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so")
+    message(FATAL_ERROR "vera needs the LLVM shared library (libLLVM, version 18 or newer). Install llvm, or pass -DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so")
   endif()
   set(VAMS_LLVM_LIBRARY ${VAMS_LLVM_FOUND})
 endif()
-message(STATUS "vamsc: LLVM library ${VAMS_LLVM_LIBRARY}")
+message(STATUS "vera: LLVM library ${VAMS_LLVM_LIBRARY}")
 target_link_libraries(vams PUBLIC ${VAMS_LLVM_LIBRARY})
 # The C API's headers, if they are of this library's version: an opcode or a name can differ (LLVM 23 renumbered the
 # branches). Looked for beside the library, where Debian (lib/llvm-N/include), an LLVM build and its own installer
-# (include) put them, and where llvm-config says. None, or only others: vamsc's own declarations.
+# (include) put them, and where llvm-config says. None, or only others: vera's own declarations.
 file(REAL_PATH ${VAMS_LLVM_LIBRARY} VAMS_LLVM_REAL)
 if(NOT "${VAMS_LLVM_ASKED}" STREQUAL "${VAMS_LLVM_REAL}")   # its version, from the library: a file can be called libLLVM.so.1
   file(WRITE ${CMAKE_BINARY_DIR}/llvm_version.c "#include <dlfcn.h>
@@ -293,7 +293,7 @@ int main(int c, char** v) {
   set(VAMS_LLVM_ASKED "${VAMS_LLVM_REAL}" CACHE INTERNAL "the library VAMS_LLVM_LIBRARY_MAJOR is the version of")
   set(VAMS_LLVM_LIBRARY_MAJOR "${VAMS_LLVM_SAYS}" CACHE INTERNAL "")
 endif()
-message(STATUS "vamsc: LLVM version ${VAMS_LLVM_LIBRARY_MAJOR}")
+message(STATUS "vera: LLVM version ${VAMS_LLVM_LIBRARY_MAJOR}")
 get_filename_component(VAMS_LLVM_DIR ${VAMS_LLVM_REAL} DIRECTORY)
 set(VAMS_LLVM_HEADERS "")
 foreach(dir ${VAMS_LLVM_INCLUDEDIR} ${VAMS_LLVM_DIR}/llvm-${VAMS_LLVM_LIBRARY_MAJOR}/include ${VAMS_LLVM_DIR}/../llvm-${VAMS_LLVM_LIBRARY_MAJOR}/include ${VAMS_LLVM_DIR}/../include
@@ -308,10 +308,10 @@ foreach(dir ${VAMS_LLVM_INCLUDEDIR} ${VAMS_LLVM_DIR}/llvm-${VAMS_LLVM_LIBRARY_MA
 endforeach()
 option(VAMS_LLVM_USE_HEADERS "Use the LLVM library's own headers when they are installed" ON)
 if(VAMS_LLVM_HEADERS AND VAMS_LLVM_USE_HEADERS)
-  message(STATUS "vamsc: LLVM headers ${VAMS_LLVM_HEADERS}")
+  message(STATUS "vera: LLVM headers ${VAMS_LLVM_HEADERS}")
   target_include_directories(vams SYSTEM PUBLIC ${VAMS_LLVM_HEADERS})
 else()
-  message(STATUS "vamsc: LLVM headers: none of version ${VAMS_LLVM_LIBRARY_MAJOR}, own declarations (include/vams/backend/llvm_c.h)")
+  message(STATUS "vera: LLVM headers: none of version ${VAMS_LLVM_LIBRARY_MAJOR}, own declarations (include/vams/backend/llvm_c.h)")
   target_compile_definitions(vams PUBLIC VAMS_LLVM_FORCE_DECLS)
 endif()
 
@@ -349,7 +349,7 @@ add_dependencies(vams vamsdev)
 # bitcode member is compiled in every link that takes it (measured in docs/backend.md).
 # lto/symbols: the functions a call of which makes LTO worth it (--lto=auto).
 # Needs clang (GCC writes no LLVM bitcode); without it, or with VAMS_RUNTIME_LTO=OFF, or in a
-# sanitizer build, there is no such directory and vamsc links without LTO. The numbers must
+# sanitizer build, there is no such directory and vera links without LTO. The numbers must
 # be GCC's to the last bit: no contraction (clang fuses a * b + c by default).
 option(VAMS_RUNTIME_LTO "Build the run-time libraries as LLVM bitcode too, when clang is installed" ON)
 set(VAMS_LTO_DIR ${CMAKE_BINARY_DIR}/lto)
@@ -419,76 +419,76 @@ if(VAMS_LTO_READY)
   get_property(VAMS_LTO_ALL GLOBAL PROPERTY VAMS_LTO_LIBRARIES)
   add_custom_target(vams_runtime_lto DEPENDS ${VAMS_LTO_ALL} ${VAMS_LTO_DIR}/symbols)
   add_dependencies(vams vams_runtime_lto)
-  message(STATUS "vamsc: run-time libraries for LTO with ${VAMS_LTO_CLANG} (LLVM ${VAMS_LTO_MAJOR})")
+  message(STATUS "vera: run-time libraries for LTO with ${VAMS_LTO_CLANG} (LLVM ${VAMS_LTO_MAJOR})")
 else()
   file(REMOVE_RECURSE ${VAMS_LTO_DIR})
-  message(STATUS "vamsc: no run-time libraries for LTO (needs clang, llvm-ar and llvm-nm)")
+  message(STATUS "vera: no run-time libraries for LTO (needs clang, llvm-ar and llvm-nm)")
 endif()
 
 # --- a C host of the device contract: loads a shared library and drives every concept (tests)
-add_executable(vamsc-contract-host tests/host/contract_host.c)
-set_target_properties(vamsc-contract-host PROPERTIES C_STANDARD 11)
-target_compile_definitions(vamsc-contract-host PRIVATE _POSIX_C_SOURCE=200809L)
-target_link_libraries(vamsc-contract-host PRIVATE ${CMAKE_DL_LIBS} m)
+add_executable(vera-contract-host tests/host/contract_host.c)
+set_target_properties(vera-contract-host PROPERTIES C_STANDARD 11)
+target_compile_definitions(vera-contract-host PRIVATE _POSIX_C_SOURCE=200809L)
+target_link_libraries(vera-contract-host PRIVATE ${CMAKE_DL_LIBS} m)
 
 # --- a minimal OSDI host: loads a .osdi and drives it the way a simulator does (tests) -------
-add_executable(vamsc-osdi-host tests/host/osdi_host.c)
-set_target_properties(vamsc-osdi-host PROPERTIES C_STANDARD 11)
-target_compile_definitions(vamsc-osdi-host PRIVATE _POSIX_C_SOURCE=200809L)
-target_link_libraries(vamsc-osdi-host PRIVATE ${CMAKE_DL_LIBS} m)
+add_executable(vera-osdi-host tests/host/osdi_host.c)
+set_target_properties(vera-osdi-host PROPERTIES C_STANDARD 11)
+target_compile_definitions(vera-osdi-host PRIVATE _POSIX_C_SOURCE=200809L)
+target_link_libraries(vera-osdi-host PRIVATE ${CMAKE_DL_LIBS} m)
 
-foreach(tool vamsc vamsc-test vamsc-bench vamsc-gm)
+foreach(tool vera vera-test vera-bench vera-gm)
   if(EXISTS ${CMAKE_SOURCE_DIR}/tools/${tool}/main.cpp)
     file(GLOB TOOL_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/${tool}/*.cpp)
     add_executable(${tool} ${TOOL_SOURCES})
     target_link_libraries(${tool} PRIVATE vams)
   endif()
 endforeach()
-target_link_libraries(vamsc-bench PRIVATE ${CMAKE_DL_LIBS})
-add_dependencies(vamsc-bench vamsosdi vamsdev vamssim vamsrt)   # it links OSDI libraries (the speed gate)
-target_include_directories(vamsc-gm PRIVATE runtime)
-target_link_libraries(vamsc-gm PRIVATE ${CMAKE_DL_LIBS})
-target_compile_definitions(vamsc-gm PRIVATE VAMS_RUNTIME_DIR="${CMAKE_BINARY_DIR}")
-add_dependencies(vamsc-gm vamsdev)
+target_link_libraries(vera-bench PRIVATE ${CMAKE_DL_LIBS})
+add_dependencies(vera-bench vamsosdi vamsdev vamssim vamsrt)   # it links OSDI libraries (the speed gate)
+target_include_directories(vera-gm PRIVATE runtime)
+target_link_libraries(vera-gm PRIVATE ${CMAKE_DL_LIBS})
+target_compile_definitions(vera-gm PRIVATE VAMS_RUNTIME_DIR="${CMAKE_BINARY_DIR}")
+add_dependencies(vera-gm vamsdev)
 # `check: osdi` tests run the host on the libraries they build.
-target_compile_definitions(vamsc-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc")
-add_dependencies(vamsc-test vamsc-osdi-host vamsc)
+target_compile_definitions(vera-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vera-osdi-host" VAMS_VERA="${CMAKE_BINARY_DIR}/vera")
+add_dependencies(vera-test vera-osdi-host vera)
 # The driver finds disciplines.vams / constants.vams without -I.
-target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${VAMS_STDLIB_DIR}" VAMS_VERSION="${PROJECT_VERSION}")
-target_include_directories(vamsc PRIVATE ${GEN_DIR})
-add_dependencies(vamsc vams_commit)
-# The speed gate (tools/vamsc-bench/gate.h) has a baseline per build type, compiler and LLVM.
-target_compile_definitions(vamsc-bench PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib" VAMS_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+target_compile_definitions(vera PRIVATE VAMS_STDLIB_DIR="${VAMS_STDLIB_DIR}" VAMS_VERSION="${PROJECT_VERSION}")
+target_include_directories(vera PRIVATE ${GEN_DIR})
+add_dependencies(vera vams_commit)
+# The speed gate (tools/vera-bench/gate.h) has a baseline per build type, compiler and LLVM.
+target_compile_definitions(vera-bench PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib" VAMS_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
   $<$<BOOL:${VAMS_SANITIZE}>:VAMS_SANITIZE>)
 
 file(GLOB UNITTEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/unittests/*.cpp)
 if(UNITTEST_SOURCES)
-  add_executable(vamsc-unittests ${UNITTEST_SOURCES})
-  vams_pch(vamsc-unittests)
-  target_link_libraries(vamsc-unittests PRIVATE vams)
+  add_executable(vera-unittests ${UNITTEST_SOURCES})
+  vams_pch(vera-unittests)
+  target_link_libraries(vera-unittests PRIVATE vams)
   # the device-contract tests build libraries and drive them with the C host
-  add_dependencies(vamsc-unittests vamsc vamsc-gm vamsc-contract-host vamsdev vamsosdi vamsrt vamssim vamstb)
-  target_compile_definitions(vamsc-unittests PRIVATE VAMS_CONTRACT_HOST="${CMAKE_BINARY_DIR}/vamsc-contract-host" VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc" VAMS_GM="${CMAKE_BINARY_DIR}/vamsc-gm")
-  target_include_directories(vamsc-unittests PRIVATE runtime)
+  add_dependencies(vera-unittests vera vera-gm vera-contract-host vamsdev vamsosdi vamsrt vamssim vamstb)
+  target_compile_definitions(vera-unittests PRIVATE VAMS_CONTRACT_HOST="${CMAKE_BINARY_DIR}/vera-contract-host" VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vera-osdi-host" VAMS_VERA="${CMAKE_BINARY_DIR}/vera" VAMS_GM="${CMAKE_BINARY_DIR}/vera-gm")
+  target_include_directories(vera-unittests PRIVATE runtime)
 endif()
 
-# Fuzzing: the same entry point is built twice. `vamsc-fuzz-smoke` drives it with a
+# Fuzzing: the same entry point is built twice. `vera-fuzz-smoke` drives it with a
 # deterministic built-in mutator (runs everywhere, part of check.sh); with -DVAMS_FUZZ=ON
 # and clang it is also built as a real coverage-guided libFuzzer target.
 if(EXISTS ${CMAKE_SOURCE_DIR}/tests/fuzz/fuzz_frontend.cpp)
-  add_executable(vamsc-fuzz-smoke tests/fuzz/fuzz_frontend.cpp)
-  target_compile_definitions(vamsc-fuzz-smoke PRIVATE VAMS_FUZZ_STANDALONE)
-  target_link_libraries(vamsc-fuzz-smoke PRIVATE vams)
+  add_executable(vera-fuzz-smoke tests/fuzz/fuzz_frontend.cpp)
+  target_compile_definitions(vera-fuzz-smoke PRIVATE VAMS_FUZZ_STANDALONE)
+  target_link_libraries(vera-fuzz-smoke PRIVATE vams)
   if(VAMS_FUZZ)
-    # vamsc-fuzz lets the input choose the stage; the others pin it (lexer, preprocessor,
+    # vera-fuzz lets the input choose the stage; the others pin it (lexer, preprocessor,
     # parser, full pipeline, `--run` and RTLIL) so each stage can be fuzzed on its own corpus.
     set(FUZZ_STAGES "" lex pp parse full run)
     set(stage_index -1)
     foreach(stage IN LISTS FUZZ_STAGES)
       if(stage STREQUAL "")
-        set(target vamsc-fuzz)
+        set(target vera-fuzz)
       else()
-        set(target vamsc-fuzz-${stage})
+        set(target vera-fuzz-${stage})
       endif()
       add_executable(${target} tests/fuzz/fuzz_frontend.cpp)
       if(stage_index GREATER -1)
@@ -503,8 +503,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tests/fuzz/fuzz_frontend.cpp)
 endif()
 
 # VPI applications (--vpi=<lib.so>, src/vpi) resolve the vpi_* routines from the program
-# that loads them: those are exported from vamsc and vamsc-test.
-foreach(tool vamsc vamsc-test)
+# that loads them: those are exported from vera and vera-test.
+foreach(tool vera vera-test)
   if(TARGET ${tool})
     target_link_options(${tool} PRIVATE "LINKER:--dynamic-list=${CMAKE_SOURCE_DIR}/src/vpi/vpi.dynlist")
     target_link_libraries(${tool} PRIVATE ${CMAKE_DL_LIBS})
@@ -512,23 +512,23 @@ foreach(tool vamsc vamsc-test)
 endforeach()
 
 # --- installation: `cmake --install`, `cpack -G DEB` (configured with -DVAMS_INSTALL=ON) ------
-install(TARGETS vamsc vamsc-osdi-host RUNTIME)
-install(TARGETS vamsrt vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/vamsc)
+install(TARGETS vera vera-osdi-host RUNTIME)
+install(TARGETS vamsrt vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/vera)
 if(VAMS_LTO_READY)
-  install(DIRECTORY ${VAMS_LTO_DIR} DESTINATION ${CMAKE_INSTALL_LIBDIR}/vamsc PATTERN "*.bc*" EXCLUDE PATTERN "*.tmp" EXCLUDE)
+  install(DIRECTORY ${VAMS_LTO_DIR} DESTINATION ${CMAKE_INSTALL_LIBDIR}/vera PATTERN "*.bc*" EXCLUDE PATTERN "*.tmp" EXCLUDE)
 endif()
-install(DIRECTORY stdlib DESTINATION ${CMAKE_INSTALL_DATADIR}/vamsc)
+install(DIRECTORY stdlib DESTINATION ${CMAKE_INSTALL_DATADIR}/vera)
 install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DOCDIR})
-install(FILES runtime/vams_model.h include/vams/vpi/vpi_user.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vamsc)
+install(FILES runtime/vams_model.h include/vams/vpi/vpi_user.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vera)
 
-set(CPACK_PACKAGE_NAME vamsc)
+set(CPACK_PACKAGE_NAME vera)
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Compiler for Verilog, Verilog-A and Verilog-AMS")
 set(CPACK_PACKAGING_INSTALL_PREFIX ${CMAKE_INSTALL_PREFIX})
 set(CPACK_STRIP_FILES ON)
-set(CPACK_DEBIAN_PACKAGE_MAINTAINER "vamsc")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "vera")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)   # libLLVM, libstdc++
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "g++")  # it links what vamsc makes
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "g++")  # it links what vera makes
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "lld")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 include(CPack)

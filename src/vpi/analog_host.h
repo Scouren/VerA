@@ -38,9 +38,9 @@ std::unique_ptr<RunObserver> makeAnalogHost(const Compilation& c, size_t top, Am
 // its construction to its destruction; the mixed runner feeds it as its RunObserver.
 std::unique_ptr<RunObserver> makeMixedHost(const Compilation& c, size_t top, AmirDevice* device);
 
-// The testbench a VPI application's banner gives an analog run (`vamsc --vpi-testbench`):
+// The testbench a VPI application's banner gives an analog run (`vera --vpi-testbench`):
 // its ` *! ` lines as `//!` directives. The banner forms of the suite's VPI applications
-// (VerA's) become the reference runner's: `*! analysis op` a solved operating point,
+// (VerA 0.23's) become the reference runner's: `*! analysis op` a solved operating point,
 // `*! analysis tran <start> <stop> [<max step>]` a solved transient on a grid of
 // <max step> (default (stop - start)/50), `*! analysis ac <fstart> <fstop> <points>`
 // an ac analysis. `design`, `expect`, `library`, `instances` and `external` are the
@@ -51,7 +51,7 @@ std::string bannerTestbench(const std::string& app, std::string& err);
 // lines): a run of several analyses, one after the other, with one VPI host.
 std::vector<std::string> bannerTestbenches(const std::string& app, std::string& err);
 
-// `*! external <tran|ac|op> <time> <step> <frequency>` (VerA's harness): a host that solves
+// `*! external <tran|ac|op> <time> <step> <frequency>` (VerA 0.23's harness): a host that solves
 // nothing and only calls every analog system task and function call once per point, at
 // that point's time, step and frequency; a quantity then reads as no solution (12.10,
 // code NOSOLUTION). The points of the banner, in order.

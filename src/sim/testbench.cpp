@@ -494,7 +494,7 @@ class DirectiveReader {
 
   bool display() {
     // `record`: the display tasks of the accepted point reach the transcript through the
-    // host (VerA's record channel). The reference runner's device already shows only the
+    // host (VerA 0.23's record channel). The reference runner's device already shows only the
     // accepted point's output, and $debug's per iteration (LRM 9.4.6): nothing changes.
     if (rest != "record") return fail("`display`: expected `record`");
     return true;
@@ -650,7 +650,7 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
 }
 
 // `//! abstol` (LRM 3.6.1.2, 4.5.3) and `//! meta` (2.9.2): what the device publishes, one
-// verdict line each (VerA's testbench form).
+// verdict line each (VerA 0.23's testbench form).
 bool publishedChecks(const Device& device, const Testbench& tb, std::string& out, std::string& why) {
   char buf[160];
   for (const auto& [name, want] : tb.abstols) {
@@ -683,7 +683,7 @@ bool publishedChecks(const Device& device, const Testbench& tb, std::string& out
   return true;
 }
 
-// `//! param NAME__ = v` (VerA's testbench form): the simulator option NAME of LRM 9.15's
+// `//! param NAME__ = v` (VerA 0.23's testbench form): the simulator option NAME of LRM 9.15's
 // table 9-27, as `$simparam("NAME")` reads it, not a parameter of the module.
 std::vector<SimParam> publishedSimParams(double timeUnit, double timePrecision, const std::string& module) {
   std::vector<SimParam> table;

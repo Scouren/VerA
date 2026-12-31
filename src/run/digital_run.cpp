@@ -1,4 +1,4 @@
-// `vamsc --run design.v`: the driver side of the digital reference simulator.
+// `vera --run design.v`: the driver side of the digital reference simulator.
 #include "vams/run/digital_run.h"
 
 #include <memory>

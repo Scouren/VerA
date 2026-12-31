@@ -1,6 +1,6 @@
 //@ check: run
 // Compiled to a native program (`--emit=exe`, src/backend/digital_codegen.cpp): the program
-// prints what `vamsc --run` prints (four-state, event-driven; the golden is the run's).
+// prints what `vera --run` prints (four-state, event-driven; the golden is the run's).
 // Continuous assignments written before what feeds them, and a process reading the chain.
 module chain(a, b, sel, y);
   input a, b, sel;

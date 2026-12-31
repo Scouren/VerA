@@ -1,4 +1,4 @@
-// `vamsc --run design.v`: the driver side of the digital reference simulator.
+// `vera --run design.v`: the driver side of the digital reference simulator.
 // Compiles the Verilog inputs up to the syntax tree, elaborates and simulates them
 // (include/vams/run/digital.h), renders the diagnostics and returns the exit status.
 #pragma once
@@ -22,13 +22,13 @@ int runDigital(const Options& options, std::string& out, std::string& err, bool 
 // names); an analog run does it before semantic analysis (src/vpi/analog_systf.h). False: `err` says why.
 bool loadVpiApplications(const Options& options, std::string& err);
 
-// The compile half alone, for tools that inspect the diagnostics (vamsc-test's ui mode):
+// The compile half alone, for tools that inspect the diagnostics (vera-test's ui mode):
 // `c` has been run up to Stage::Parse without errors; this elaborates the design and
 // leaves what it reports in c.diags. Nothing is simulated. Returns false on errors.
 struct Compilation;
 bool elaborateDigital(Compilation& c);
 
-// What `vamsc --run` and `vamsc --emit=exe` of Verilog share: the options the parse runs
+// What `vera --run` and `vera --emit=exe` of Verilog share: the options the parse runs
 // with (several files are one compilation unit, read in command-line order; the files of -y
 // and -v libraries after them), and the simulator's options from the command line's and those.
 Options digitalParseOptions(const Options& options);

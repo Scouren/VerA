@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """A small four-state evaluator of Verilog expressions and statements, and programs for it.
 
-The rules are written from IEEE 1364-2005 clause 5 (tables 5-6 to 5-22), 6 and 9, not from vamsc: a
+The rules are written from IEEE 1364-2005 clause 5 (tables 5-6 to 5-22), 6 and 9, not from vera: a
 value is a list of the characters 0 1 x z, least significant first, and every operator works on
-that list. tools/digital_fuzz.py --exprs compares `vamsc --run` and the compiled program with it.
+that list. tools/digital_fuzz.py --exprs compares `vera --run` and the compiled program with it.
 
 An expression is a tuple: ("lit", width, signed, bits, text) | ("var", name) | ("bit", name, e) |
 ("part", name, hi, lo) | ("ips", name, e, dir, width) | ("un", op, e) | ("bin", op, a, b) |

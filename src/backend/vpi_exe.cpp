@@ -1,4 +1,4 @@
-// `vamsc --emit=exe --vpi=app.so design`: a program that takes VPI applications (src/run/program_vpi.h):
+// `vera --emit=exe --vpi=app.so design`: a program that takes VPI applications (src/run/program_vpi.h):
 // the compiled bodies of a digital design, the source text, the command line, and libvamsvpi.a.
 #include <unistd.h>
 
@@ -78,7 +78,7 @@ int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, 
                            : compileAnalog(options, pool, out, err, stderrIsTerminal))
     return status;
   auto fail = [&](const std::string& why) {
-    err += "vamsc: " + why + "\n";
+    err += "vera: " + why + "\n";
     return 1;
   };
   auto target = resolveTarget(options.codegen);

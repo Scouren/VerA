@@ -6,4 +6,4 @@ error[VA0302]: cannot find name `absent` in this scope
    |           ^^^^^^ not declared
 
 error: `tests/driver/check_verilog.v`: 1 error
-note: run `vamsc --explain VA0302` for a detailed explanation of the first error
+note: run `vera --explain VA0302` for a detailed explanation of the first error

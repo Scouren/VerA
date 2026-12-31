@@ -4,7 +4,7 @@
 //
 // * The code is stable and user-visible. Never reuse or renumber one.
 // * Every code must have docs/diag/<code>.md; the build embeds those files for
-//   `vamsc --explain <code>` and a static_assert fails the build if one is missing.
+//   `vera --explain <code>` and a static_assert fails the build if one is missing.
 // * "warning-group" (warnings only) is what -W<group>, -Wno-<group> and
 //   -Werror=<group> refer to.
 // * Code ranges: 00xx lexer, 01xx preprocessor, 02xx parser, 03xx semantic analysis,
@@ -149,7 +149,7 @@ DIAG(CoreNoTimer,               "VA0910", Warning, "emit",  "timer", "the device
 
 DIAG(DriverCannotOpen,          "VA1001", Error,   "driver","", "cannot open `{0}`: {1}")
 
-// 12xx: what the digital reference simulator reports while a design runs (vamsc --run).
+// 12xx: what the digital reference simulator reports while a design runs (VerA --run).
 DIAG(PpDirectiveRule,           "VA1100", Error,   "pp",    "", "`{0}`: {1}")
 DIAG(PpNotPortable,             "VA1101", Warning, "pp",    "portability", "{0} is not part of {1}: the source is not portable to that standard")
 DIAG(RunError,                  "VA1200", Error,   "driver","", "run-time error: {0}")

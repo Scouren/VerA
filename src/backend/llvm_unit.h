@@ -54,7 +54,7 @@ inline std::string takeMessage(char* message) {
 }
 
 struct Unit;
-// The math functions of generated code (gm_ir.cpp): vamsc's own library as LLVM IR in the
+// The math functions of generated code (gm_ir.cpp): VerA's own library as LLVM IR in the
 // module that uses it, the same bits as src/gm gives the interpreter, at 1, 2, 4 or 8 lanes.
 // Names as in vams_gm.h without the prefix ("exp", "log", "fmod", ...).
 std::string_view mathName(Builtin b);  // empty: not a library function (a single instruction, or no function of reals)
@@ -82,10 +82,10 @@ const char* mathIntrinsic(Builtin b);
 
 // Metadata of an instruction that gives an address: nothing behind it is written from there to the end of the function. LLVM has no such
 // fact for an address that was loaded; order.cpp then moves and repeats the loads through it as those of a readonly argument.
-inline constexpr std::string_view kFixedArray = "vamsc.fixed";
+inline constexpr std::string_view kFixedArray = "vera.fixed";
 // ---- one LLVM module ------------------------------------------------------------------------
 struct Unit {
-  std::string tag = "unit";                // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
+  std::string tag = "unit";                // a name of this unit's own: symbols its modules share are `vera.<tag>.*`
   std::unordered_set<LLVMValueRef> parts;  // the functions cut out of large ones (llvm_split.cpp)
   uint32_t terminals = kNone32;  // of the module being emitted, for an OSDI library and --emit=core
                                  // (kernel/node_table.cpp directBranches); kNone32: not said
@@ -95,7 +95,7 @@ struct Unit {
   const CodegenOptions& opt;
   const TargetInfo& target;
   LLVMContextRef c = LLVMContextCreate();
-  LLVMModuleRef mod = LLVMModuleCreateWithNameInContext("vamsc", c);
+  LLVMModuleRef mod = LLVMModuleCreateWithNameInContext("vera", c);
   LLVMBuilderRef b = LLVMCreateBuilderInContext(c);
   LLVMTypeRef f64 = LLVMDoubleTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c),
               i32 = LLVMInt32TypeInContext(c), i64 = LLVMInt64TypeInContext(c), ptr = LLVMPointerTypeInContext(c, 0),
@@ -173,7 +173,7 @@ struct Unit {
     return g;
   }
   // A symbol that other objects of the output refer to. An OSDI library exports OSDI's
-  // own symbols and nothing else, so there everything vamsc adds is hidden.
+  // own symbols and nothing else, so there everything VerA adds is hidden.
   void exported(LLVMValueRef global) const {
     if (opt.emit == EmitKind::Osdi) LLVMSetVisibility(global, LLVMHiddenVisibility);
   }
@@ -262,25 +262,25 @@ std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& tar
 
 size_t instructionCount(LLVMValueRef function);
 // A function with this attribute is never cut into parts (splitLargeFunctions).
-inline constexpr std::string_view kWholeFunction = "vamsc-whole";
+inline constexpr std::string_view kWholeFunction = "vera-whole";
 bool wholeFunction(LLVMValueRef function);
 // No SLP vectoriser (it leaves functions with this attribute alone, in every LLVM); gone again before code generation
 // (llvm_compile.cpp).
 inline constexpr std::string_view kNoVectoriser = "noimplicitfloat";
 // A long function that runs a few times per analysis: a module of its own, optimised lightly and compiled to
 // machine code without a register allocator that takes seconds for it (llvm_partition.cpp, llvm_compile.cpp).
-inline constexpr std::string_view kColdFunction = "vamsc-cold";
+inline constexpr std::string_view kColdFunction = "vera-cold";
 bool coldFunction(LLVMValueRef function);
 // Straight code that runs once per instance and card (<m>_setup_env): cut from kSetupLimit instructions on, into
 // parts of about kSetupChunk. LLVM's time for one block of 19,000 (BSIM4) grows faster than its length, and the
 // parts are modules that compile next to each other; that their values go through memory costs nothing that counts.
-inline constexpr std::string_view kSetupFunction = "vamsc-setup";
+inline constexpr std::string_view kSetupFunction = "vera-setup";
 // A kernel of a digital design: cut from kCycleLimit instructions on, into parts of about kCycleChunk. The values it holds in registers are what makes it
 // fast, and it is many short blocks: up to there the cut saves no time (docs/digital.md).
-inline constexpr std::string_view kCycleFunction = "vamsc-cycle";
+inline constexpr std::string_view kCycleFunction = "vera-cycle";
 inline constexpr size_t kCycleLimit = 150000, kCycleChunk = 2000;
 // Its version for values that may be unknown is two to six times as long: some designs stay in it (a register never given a value).
-inline constexpr std::string_view kSlowCycleFunction = "vamsc-cycle-slow";
+inline constexpr std::string_view kSlowCycleFunction = "vera-cycle-slow";
 inline constexpr size_t kSlowCycleLimit = 40000;
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own: x.parts). Returns the

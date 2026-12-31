@@ -193,7 +193,7 @@ void Kernel::dumpStart() {
     vars[o.scope].push_back(i);
     for (uint32_t s = o.scope; s != kNone32 && !show[s]; s = scopes[s].parent) show[s] = 1;
   }
-  vcd.header("vamsc $dumpfile(" + (dump.fileText.empty() ? "\"" + dump.file + "\"" : dump.fileText) + ")",
+  vcd.header("vera $dumpfile(" + (dump.fileText.empty() ? "\"" + dump.file + "\"" : dump.fileText) + ")",
              unitText(precision));
   std::vector<uint32_t> codeOf(
       objects.size(), VcdWriter::kNew);  // per net or variable: a port collapsed onto it (12.3.10) has its code

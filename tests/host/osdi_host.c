@@ -1,5 +1,5 @@
-/* vamsc-osdi-host: a minimal OSDI 0.4 host. It loads a library built by
- * `vamsc --emit=osdi` with dlopen and drives one device the way a circuit simulator
+/* vera-osdi-host: a minimal OSDI 0.4 host. It loads a library built by
+ * `vera --emit=osdi` with dlopen and drives one device the way a circuit simulator
  * does, with nothing but the OSDI interface (runtime/osdi_0_4.h):
  *
  *   1. read the exported symbols and the descriptor; check the descriptor's own rules
@@ -18,7 +18,7 @@
  * sides, the given flags, parameter read-back, a resistive-only eval, and the Jacobian
  * against central differences of the residuals.
  *
- *   vamsc-osdi-host LIB [options] [name=value]...
+ *   vera-osdi-host LIB [options] [name=value]...
  *     name=value        a node voltage, or a model parameter (set on the model card)
  *     inst.name=value   an instance parameter (inst.$mfactor=2 for the multiplicity)
  *     --device NAME     which descriptor (default: the first)
@@ -41,7 +41,7 @@
  * Exit status: 0 fine, 1 a check failed, 2 usage or load error, 3 a setup call
  * reported an error (what it reported is printed), 4 eval reported a fatal error.
  *
- * This is test equipment for vamsc, not a simulator. It shows that a library is self-consistent
+ * This is test equipment for VerA, not a simulator. It shows that a library is self-consistent
  * and follows the interface as documented in runtime/osdi_0_4.h; that ngspice agrees is shown by
  * tools/osdi_ac.py and tools/real_models.py.
  */
@@ -73,7 +73,7 @@ static int close_to(double a, double b, double scale, double tolerance) {
 }
 
 /* Everything the host allocates is released when it exits, whichever way it exits (the
- * sanitizer builds of vamsc run this program under a leak checker). */
+ * sanitizer builds of VerA run this program under a leak checker). */
 static void* owned[256];
 static int num_owned = 0;
 static void release_all(void) {
@@ -138,7 +138,7 @@ static const char* type_name(uint32_t flags) {
   return "?";
 }
 
-/* The rules a descriptor must satisfy (the report on VerA, section 2.1). */
+/* The rules a descriptor must satisfy (the report on VerA 0.23, section 2.1). */
 static void check_descriptor(const OsdiDescriptor* d) {
   uint32_t size = d->instance_size, resist = 0, react = 0;
   check(d->num_terminals <= d->num_nodes, "num_terminals <= num_nodes");
@@ -201,7 +201,7 @@ static void check_descriptor(const OsdiDescriptor* d) {
         "every OSDI 0.3 callback is present");
   check(
       d->given_flag_model && d->given_flag_instance && d->write_jacobian_array_resist && d->write_jacobian_array_react,
-      "the OSDI 0.4 callbacks vamsc implements are present");
+      "the OSDI 0.4 callbacks vera implements are present");
 }
 
 static void describe(const OsdiDescriptor* d) {

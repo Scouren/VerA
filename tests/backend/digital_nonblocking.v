@@ -1,6 +1,6 @@
 //@ check: run
 // Compiled to a native program (`--emit=exe`, src/backend/digital_codegen.cpp): the program
-// prints what `vamsc --run` prints (four-state, event-driven; the golden is the run's).
+// prints what `vera --run` prints (four-state, event-driven; the golden is the run's).
 // `<=` reads the old values (two registers swap); `=` takes effect at once.
 module swap(clk, p, q, x, y);
   input clk;

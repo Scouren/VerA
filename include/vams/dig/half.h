@@ -1,5 +1,5 @@
 // The digital half of a split Verilog-AMS design (sim/mixed.h) over the digital kernel:
-// one implementation for `vamsc --run` (src/mixed/run.cpp, over dig::Sim) and for a
+// one implementation for `vera --run` (src/mixed/run.cpp, over dig::Sim) and for a
 // compiled mixed program (runtime/vams_dig_mixed.cpp, over the kernel its image fills).
 #pragma once
 #include <unordered_map>

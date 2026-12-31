@@ -1,9 +1,9 @@
-/* libvamsrt: the runtime linked into executables produced by `vamsc --emit=exe`.
+/* libvamsrt: the runtime linked into executables produced by `vera --emit=exe`.
  * It provides main(), which evaluates the top model (vams_top) at an operating point:
  *
  *   ./model [name=value]... [--batch N] [--bench N] [--raw] [--list]
  *   ./model [--param NAME=VALUE]...   a program built from a source with `//!` lines runs
- *                that testbench, as `vamsc --run` does (runtime/vams_tb.cpp); --tolerance=... as there
+ *                that testbench, as `vera --run` does (runtime/vams_tb.cpp); --tolerance=... as there
  *   ./model --device=lib:LIB.so | --device=osdi:LIB.osdi [--param ...]   the same testbench
  *                through a library built from the same source (runtime/vams_tb_lib.cpp)
  *
@@ -120,7 +120,7 @@ static vams_env* make_envs(const vams_model* m, size_t n) {
   return envs;
 }
 
-/* Shortest decimal text that reads back as the same double (what vamsc prints). */
+/* Shortest decimal text that reads back as the same double (what VerA prints). */
 static void print_real(double v) {
   char buf[40];
   if (v != v) {

@@ -116,13 +116,13 @@ struct Options {
   std::vector<std::string> args;
   unsigned jobs = 1;  // -j
   bool time = false, stats = false, watch = false, help = false, version = false;
-  std::string build = "(unknown build)";  // for --version: "0.1.0, commit 0123abcd" (tools/vamsc/main.cpp)
+  std::string build = "(unknown build)";  // for --version: "0.1.0, commit 0123abcd" (tools/vera/main.cpp)
 };
 
 // Parses arguments (without argv[0]). `argv0` selects a default language when the
 // binary is invoked through an alias: vlogc = Verilog, vac = Verilog-A. The error is a
 // message for the user.
-std::expected<Options, std::string> parseArgs(std::span<const std::string> args, std::string_view argv0 = "vamsc");
+std::expected<Options, std::string> parseArgs(std::span<const std::string> args, std::string_view argv0 = "vera");
 std::string usageText();
 std::vector<std::string_view> optionNames();  // every option parseArgs knows, for a test of usageText
 // The language an input is compiled as: -x, else the alias, else the extension.

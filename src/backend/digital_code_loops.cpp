@@ -261,7 +261,7 @@ std::vector<Gen::Express> Gen::findExpress(uint32_t code) {
         return c.edges && c.check;  // (Kernel::settles)
       }))
     return {};
-  const bool tell = std::getenv("VAMSC_DIG_STATS");
+  const bool tell = std::getenv("VERA_DIG_STATS");
   std::erase_if(all, [&](Express& e) {
     uint32_t waits = 0, others = 0;
     std::set<uint32_t> written;
@@ -269,7 +269,7 @@ std::vector<Gen::Express> Gen::findExpress(uint32_t code) {
       if (!canDo(code, pc)) {
         ++others;
         if (tell)
-          std::fprintf(stderr, "vamsc digital: loop %u..%u of body %u: statement %u (op %d) is left to the body\n",
+          std::fprintf(stderr, "vera digital: loop %u..%u of body %u: statement %u (op %d) is left to the body\n",
                        e.first, e.last, code, pc, static_cast<int>(ins[pc].op));
         continue;
       }
@@ -292,7 +292,7 @@ std::vector<Gen::Express> Gen::findExpress(uint32_t code) {
     if (tell)
       std::fprintf(
           stderr,
-          "vamsc digital: loop %u..%u of body %u: %u waits, %u statements left to the body, %u inputs, wakes %x\n",
+          "vera digital: loop %u..%u of body %u: %u waits, %u statements left to the body, %u inputs, wakes %x\n",
           e.first, e.last, code, waits, others, e.inputs, e.fires);
     bool way = false;  // a head where it can be entered
     for (auto [from, to] : loops) way = way || (from >= e.first && to <= e.last && !clockHead(code, from));

@@ -21,7 +21,7 @@ constexpr uint32_t kNone32 = 0xFFFFFFFFu;
 // Internal compiler error: a bug in the compiler, never the user's fault.
 [[noreturn]] inline void ice(const char* msg, std::source_location where = std::source_location::current()) {
   std::fprintf(stderr,
-               "vamsc: internal compiler error: %s\n  at %s:%u in %s\n"
+               "vera: internal compiler error: %s\n  at %s:%u in %s\n"
                "  this is a bug in the compiler, not an error in your source\n",
                msg, where.file_name(), static_cast<unsigned>(where.line()), where.function_name());
   std::abort();
@@ -30,7 +30,7 @@ constexpr uint32_t kNone32 = 0xFFFFFFFFu;
 // The std::new_handler of the compiler and of the programs it makes: no fault of the compiler.
 [[noreturn]] inline void outOfMemory() {
   std::fflush(stdout);
-  std::fputs("vamsc: out of memory\n", stderr);
+  std::fputs("vera: out of memory\n", stderr);
   std::_Exit(2);
 }
 

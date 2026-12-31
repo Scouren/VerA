@@ -1,1 +1,1 @@
-card refused (1): `ev`: parameter `cells` = 4: its value 3 was used at compile time (`vamsc --param cells=4` builds the model with this one)
+card refused (1): `ev`: parameter `cells` = 4: its value 3 was used at compile time (`vera --param cells=4` builds the model with this one)

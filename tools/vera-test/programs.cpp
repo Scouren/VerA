@@ -21,7 +21,7 @@ Outcome runProgram(const Config& cfg, const fs::path& path, const TestSpec& t, c
   if (!haveLinker()) return kNoLinker;
   auto options = optionsFor(path.string(), t);
   if (!options) return fail("    bad arguments: " + options.error() + "\n");
-  fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
+  fs::path dir = fs::temp_directory_path() / std::format("vera-test-{}", getpid());
   fs::create_directories(dir);
   options->stopAfter = Stage::Emit;
   options->emit = EmitKind::Executable;
@@ -62,7 +62,7 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     if (!m.flows.empty() || !amirKernelGap(m).empty()) continue;  // compared below only
     any = true;
     std::string name(c.strings.str(m.name));
-    fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
+    fs::path dir = fs::temp_directory_path() / std::format("vera-test-{}", getpid());
     fs::create_directories(dir);
     Options build = *options;
     build.stopAfter = Stage::Emit;
@@ -96,7 +96,7 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
   }
   // eval_point and eval_nodes of every module of the file against the reference interpreter.
   {
-    fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
+    fs::path dir = fs::temp_directory_path() / std::format("vera-test-{}", getpid());
     fs::create_directories(dir);
     MachineComparison cmp = kernelVsMachine(*options, t.eval, dir);
     fs::remove_all(dir);
@@ -106,14 +106,14 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     any = true;
   }
   // A source with a testbench (`//!` lines): the executable runs it and prints what
-  // `vamsc --run` prints, byte for byte, with the same exit status.
+  // `vera --run` prints, byte for byte, with the same exit status.
   if (readFile(path).find("//!") != std::string::npos) {
     std::vector<std::string> runArgs = {"-I", "stdlib", "--color=never", "--run", path.string()};
     auto run = parseArgs(runArgs);
     if (!run) return fail("    " + run.error() + "\n");
     std::string runOut, runErr;
     int runStatus = runCompiler(*run, runOut, runErr);
-    fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-tb-{}", getpid());
+    fs::path dir = fs::temp_directory_path() / std::format("vera-test-tb-{}", getpid());
     fs::create_directories(dir);
     std::vector<std::string> buildArgs = {
         "-I", "stdlib", "--color=never", "--emit=exe", "-o", (dir / "model").string(), path.string()};
@@ -125,7 +125,7 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     fs::remove_all(dir);
     if (status != runStatus || exeOut != runOut || exeErr != runErr)
       return fail(
-          std::format("    the testbench executable (status {}) differs from `vamsc --run` (status {}):\n--- "
+          std::format("    the testbench executable (status {}) differs from `vera --run` (status {}):\n--- "
                       "executable\n{}{}--- --run\n{}{}",
                       status, runStatus, exeOut, exeErr, runOut, runErr));
   }
@@ -202,16 +202,16 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
                 std::set<std::string>& used, int& blessed) {
   if (!haveLinker()) return kNoLinker;
   std::string host;
-  if (const char* env = std::getenv("VAMSC_OSDI_HOST")) host = env;
+  if (const char* env = std::getenv("VERA_OSDI_HOST")) host = env;
 #ifdef VAMS_OSDI_HOST
   if (host.empty()) host = VAMS_OSDI_HOST;
 #endif
   if (host.empty() || !fs::exists(host))
     return fail("    cannot find the OSDI host `" + host +
-                "` (built from tests/host/osdi_host.c; set $VAMSC_OSDI_HOST)\n");
+                "` (built from tests/host/osdi_host.c; set $VERA_OSDI_HOST)\n");
   auto options = optionsFor(path.string(), t);
   if (!options) return fail("    bad arguments: " + options.error() + "\n");
-  fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
+  fs::path dir = fs::temp_directory_path() / std::format("vera-test-{}", getpid());
   fs::create_directories(dir);
   struct Cleanup {
     fs::path dir;
@@ -311,8 +311,8 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
 // ---- VPI applications (tests/vpi/) ---------------------------------------------------------------
 //   //@ check: vpi
 //   //@ run: app.c [more.c]       the applications, beside the design, each built as a shared library
-//   //@ args: --top t            more arguments of `vamsc --run` (`{here}`: the test's directory)
-// The design runs in a scratch directory under the vamsc binary with --vpi=<each library>;
+//   //@ args: --top t            more arguments of `vera --run` (`{here}`: the test's directory)
+// The design runs in a scratch directory under the VerA binary with --vpi=<each library>;
 // its standard output, then its standard error after `--- stderr ---`, must equal
 // <name>.out.golden (paths below the project root are written relative to it). Then the same of
 // the program of `--emit=exe --vpi=<each library>`, run elsewhere.
@@ -322,15 +322,15 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
   if (compilerAvailable < 0) compilerAvailable = runInShell("cc --version > /dev/null 2>&1") == 0;
   if (!compilerAvailable)
     return {Outcome::Skip, "    no C compiler driver (`cc`) on PATH to build the VPI application\n"};
-  std::string vamsc;
-  if (const char* env = std::getenv("VAMSC")) vamsc = env;
-#ifdef VAMS_VAMSC
-  if (vamsc.empty()) vamsc = VAMS_VAMSC;
+  std::string vera;
+  if (const char* env = std::getenv("VERA")) vera = env;
+#ifdef VAMS_VERA
+  if (vera.empty()) vera = VAMS_VERA;
 #endif
-  if (vamsc.empty() || !fs::exists(vamsc)) return fail("    cannot find the vamsc binary (set $VAMSC)\n");
+  if (vera.empty() || !fs::exists(vera)) return fail("    cannot find the vera binary (set $VERA)\n");
   if (t.run.empty()) return fail("    a `check: vpi` test names its applications with `//@ run: app.c`\n");
   fs::path root = fs::current_path();
-  fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-vpi-{}", getpid());
+  fs::path dir = fs::temp_directory_path() / std::format("vera-test-vpi-{}", getpid());
   fs::remove_all(dir);
   fs::create_directories(dir);
   struct Cleanup {
@@ -361,7 +361,7 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
   }
   const fs::path away = dir / "away";
   fs::create_directories(away);
-  const std::string compiler = std::format("cd '{0}' && '{1}' --color=never{2}{3} '{4}'", dir.string(), vamsc, args,
+  const std::string compiler = std::format("cd '{0}' && '{1}' --color=never{2}{3} '{4}'", dir.string(), vera, args,
                                            libs, (root / path).string());
   for (const auto& [name, cmd] :
        {std::pair<std::string, std::string>{"", compiler + " --run"},

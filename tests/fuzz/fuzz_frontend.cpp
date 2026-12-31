@@ -6,7 +6,7 @@
 //     (byte >> 2) & 3 stop after: 0 lex, 1 preprocess, 2 parse, 3 everything (object code)
 //     byte & 0x33 == 0x30: Verilog as the driver runs it (runCompiler): --run, then --emit=rtlil
 // The rest is the source text. Building with -DVAMS_FUZZ_STAGE=<0..4> pins the stage
-// instead, which is how the per-stage targets (vamsc-fuzz-lex, -pp, -parse, -full, -run) are made.
+// instead, which is how the per-stage targets (vera-fuzz-lex, -pp, -parse, -full, -run) are made.
 //
 // What must hold for every input, however broken:
 //   * no crash, no hang, no sanitizer report;
@@ -17,9 +17,9 @@
 //
 // Two ways to run it:
 //   * coverage-guided, with clang:   cmake -DVAMS_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ ..
-//                                    ./vamsc-fuzz tests/fuzz/corpus        (all stages)
-//                                    ./vamsc-fuzz-parse tests/fuzz/corpus  (one stage)
-//   * everywhere, deterministic:     ./vamsc-fuzz-smoke --root . --iterations 2000
+//                                    ./vera-fuzz tests/fuzz/corpus        (all stages)
+//                                    ./vera-fuzz-parse tests/fuzz/corpus  (one stage)
+//   * everywhere, deterministic:     ./vera-fuzz-smoke --root . --iterations 2000
 //     (a built-in mutator over the test sources; part of check.sh)
 #include <unistd.h>
 
@@ -36,14 +36,14 @@
 using namespace vams;
 
 namespace {
-// A Verilog source the way `vamsc --run` and `vamsc --emit=rtlil` take it: elaborated, bound,
+// A Verilog source the way `vera --run` and `vera --emit=rtlil` take it: elaborated, bound,
 // planned, simulated for a while, written as a netlist. In a directory of its own: a design may
 // write files (one that names another directory is left out).
 void throughTheDriver(const std::string& text) {
   if (text.find("\"/") != std::string::npos || text.find("..") != std::string::npos) return;
   static const struct Scratch {
     std::filesystem::path home = std::filesystem::current_path(),
-                          path = std::filesystem::temp_directory_path() / ("vamsc-fuzz-" + std::to_string(getpid()));
+                          path = std::filesystem::temp_directory_path() / ("vera-fuzz-" + std::to_string(getpid()));
     Scratch() { std::filesystem::create_directories(path); }
     ~Scratch() {
       std::error_code ignored;
@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
   for (const std::string_view directive : kDirectives) dictionary.push_back("`" + std::string(directive));
   for (const BuiltinInfo& b : kBuiltins) dictionary.emplace_back(b.spelling);
   if (corpus.empty()) {
-    std::cerr << "vamsc-fuzz-smoke: no seed files under " << root << "/tests\n";
+    std::cerr << "vera-fuzz-smoke: no seed files under " << root << "/tests\n";
     return 2;
   }
 

@@ -3,7 +3,7 @@
 Reference: main c7f145a7, Release, LLVM 23, programs with `--target-cpu=x86-64-v3`. Counts: callgrind (D1 32 kB, 8 ways), the difference of a run of 30 steps and one
 of 10, divided by the steps or by the calls of `Kernel::execute` (an "event"). The designs: `tests/bench/events/*.v`, written for this. "Expected" = an estimate, not measured.
 
-## 1. What an event costs (programs, VAMSC_DIG_PLAN=0)
+## 1. What an event costs (programs, VERA_DIG_PLAN=0)
 
 | design | events a step | instr. an event | D1 misses | biggest tasks, instructions an event (only the 16 largest functions are assigned to tasks) |
 |---|---:|---:|---:|---|
@@ -81,7 +81,7 @@ Icarus's counts. Whether the outputs of Verilator agree. Times on a quiet machin
 
 **Done and on main** (539303bf + a guard in Kernel::notify): events of 32 bytes, a time wheel, the netlist of elements
 (include/vams/dig/netlist.h, src/dig/netlist.cpp, src/dig/elements.cpp), flat expressions, tests/bench/events, the fuzz
-kind `events`. Instructions a step on the queue alone (VAMSC_DIG_PLAN=0), before -> after: toggles 3,972 k -> 421 k,
+kind `events`. Instructions a step on the queue alone (VERA_DIG_PLAN=0), before -> after: toggles 3,972 k -> 421 k,
 bus_bits 27.5 M -> 280 k, gates_unit 6.31 M -> 0.94 M, gates_mixed 11.4 M -> 0.77 M, tristate 8.35 M -> 0.73 M, named
 32.1 M -> 1.29 M, nba_delay 9.06 M -> 2.03 M, threads 2.88 M -> 0.30 M, cells 10.1 M -> 3.65 M.
 
@@ -99,7 +99,7 @@ bus_bits 27.5 M -> 280 k, gates_unit 6.31 M -> 0.94 M, gates_mixed 11.4 M -> 0.7
   Worse: gates_unit 1,458 k -> 1,742 k (without the plan 962 k -> 987 k): see "next", 2.
 - **Verified**: programs with the new library against main's, plan on and off, dumps: events, delays, races, designs
   1..12, and eight designs of tests/bench/events: 0 differ. **Not verified**: the whole tree was never built at this
-  hash. `vamsc --run`, goldens, unit tests, --exe-vs-run, the other fuzz kinds, rtlil_check --fuzz 60, conformance.
+  hash. `vera --run`, goldens, unit tests, --exe-vs-run, the other fuzz kinds, rtlil_check --fuzz 60, conformance.
 
 **Next, in this order**
 1. Build and verify 39ab4bb8 (list above). Suspects if the order differs: Kernel::markReaders (units woken together),
@@ -126,7 +126,7 @@ bus_bits 27.5 M -> 280 k, gates_unit 6.31 M -> 0.94 M, gates_mixed 11.4 M -> 0.7
 - Scheduling for a time that has passed as if it were to come: a dump's time went back; it counts as now.
 
 **How it is checked**: tools/digital_kinds.sh OLD NEW FROM TO --dump [--exe] compares two builds on every kind, with the
-plan and without (tools/digital_against.py is one kind). The old build is a copy of main's vamsc with its libraries,
+plan and without (tools/digital_against.py is one kind). The old build is a copy of main's VerA with its libraries,
 `gen`, `lto` and `llvm_version*` beside it. tools/digital_count.py says where the instructions of a step go.
 
 ## 8. After the pass over the kernel on Dec 30 (44fa6f32 to cbe2e913)

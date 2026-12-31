@@ -70,7 +70,7 @@ class FileTable {
   // `vpiChannels` set, mcd 2 is the standard error and mcd 4 the log file, and $fopen
   // gives out neither.
   bool vpiChannels = false;
-  std::string logName = "vamsc.log";
+  std::string logName = "vera.log";
   // $log / $nolog (1364-2005 Annex C.6): a copy of the standard output in the log file.
   bool logging = false;
   bool startLog(const std::string* name);           // null: goes on in the current file; false: it cannot be opened

@@ -1,5 +1,5 @@
-# Sources whose compiled program (`vamsc --emit=exe`) does not print what `vamsc --run`
-# prints, with the reason. `vamsc-test --exe-vs-run` (check.sh) fails on any other
+# Sources whose compiled program (`vera --emit=exe`) does not print what `vera --run`
+# prints, with the reason. `vera-test --exe-vs-run` (check.sh) fails on any other
 # difference, and on a line here whose source no longer differs.
 # The library routes (`./model --device=lib:...` / `--device=osdi:...`, runtime/vams_tb_lib.cpp)
 # are listed with a `lib:` / `osdi:` prefix; the rules of OSDI are in docs/osdi.md.
@@ -13,7 +13,7 @@ osdi:tests/run/published.va      OSDI 0.4 publishes no tolerance of a ddt() outp
 osdi:tests/run/ac_decades.va    as ac_sweep.va: no ac_stim
 # Step control (`//! tolerance`) drives a library through what its interface gives: charges by equation.
 osdi:tests/run/tol_pulse.va     OSDI gives one bound for $bound_step and the next event, so an event is met but no restart is made there (error 6e-2 instead of 9e-4)
-lib:tests/run/tol_corner.va     the tolerance step control lends to a cross() without one has no place in vams_sim_state (VerA's layout)
+lib:tests/run/tol_corner.va     the tolerance step control lends to a cross() without one has no place in vams_sim_state (VerA 0.23's layout)
 osdi:tests/run/tol_corner.va    OSDI cannot locate an event inside a step
 lib:tests/run/tol_laplace.va    a library integrates laplace_* inside: no step control (exit 77 with the reason)
 osdi:tests/run/tol_laplace.va   as lib:

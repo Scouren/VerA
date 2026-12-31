@@ -1,5 +1,5 @@
 //@ args: --run
-// (* vera_scratch *), VerA's: a variable that every evaluation begins with its initial value, whatever the last one left.
+// (* vera_scratch *), VerA 0.23's: a variable that every evaluation begins with its initial value, whatever the last one left.
 //! time 0, 1, 2
 //! wave V(a) = 1, 2, 3
 `include "disciplines.vams"

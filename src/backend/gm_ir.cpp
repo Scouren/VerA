@@ -1,6 +1,6 @@
 // The math library (src/gm/gm_kernels.h) as LLVM IR: the same template as the constant folder's
 // and the interpreter's, over values of 1, 2, 4 or 8 lanes. A function is written into the module
-// that first calls it (mathFunction) as `vamsc_gm_<name>[_v<lanes>]`, internal, so LLVM inlines it
+// that first calls it (mathFunction) as `vera_gm_<name>[_v<lanes>]`, internal, so LLVM inlines it
 // or keeps one copy; llvm_partition.cpp copies it with its callers. One lane on a CPU is a call of
 // the native library instead (libvamsdev): the same bits, as fast, and nothing to compile; one
 // lane of IR is what a GPU's thread runs.
@@ -8,7 +8,7 @@
 // Only what a target does faster with the same bits depends on the target: a two-register
 // permutation for a table of 16, vscalef for a power of two. A target without a fused
 // multiply-add (x86-64 below v3) calls the native library instead, lane by lane: it uses the
-// instruction when the CPU it runs on has it. tools/vamsc-gm compares every function at every
+// instruction when the CPU it runs on has it. tools/vera-gm compares every function at every
 // width on every level of x86-64 with the native library, bit for bit.
 #include <span>
 
@@ -135,7 +135,7 @@ struct IrOps {
 
   // ---- tables ----
   static LLVMValueRef global(LLVMValueRef init, const void* id) {
-    std::string name = std::format("vamsc_gm_tab_{}", tableName(id));
+    std::string name = std::format("vera_gm_tab_{}", tableName(id));
     if (LLVMValueRef g = LLVMGetNamedGlobal(cur->x.mod, name.c_str())) return g;
     LLVMValueRef g = cur->x.privateConstant(init, name.c_str());
     LLVMSetAlignment(g, 64);
@@ -182,11 +182,11 @@ struct IrOps {
                                             gm::tab::kLogLo};
   static LLVMValueRef keptTables() {
     Unit& x = cur->x;
-    if (LLVMValueRef g = LLVMGetNamedGlobal(x.mod, "vamsc_gm_tab_kept")) return g;
+    if (LLVMValueRef g = LLVMGetNamedGlobal(x.mod, "vera_gm_tab_kept")) return g;
     std::vector<LLVMValueRef> e;
     for (const double* t : kKept)
       for (unsigned k = 0; k < 16; ++k) e.push_back(LLVMConstReal(x.f64, t[k]));
-    LLVMValueRef g = x.privateConstant(LLVMConstArray2(x.f64, e.data(), e.size()), "vamsc_gm_tab_kept");
+    LLVMValueRef g = x.privateConstant(LLVMConstArray2(x.f64, e.data(), e.size()), "vera_gm_tab_kept");
     LLVMSetAlignment(g, 64);
     return g;
   }
@@ -307,7 +307,7 @@ struct IrOps {
 };
 
 std::string laneName(std::string_view name, unsigned W) {
-  return W == 1 ? std::format("vamsc_gm_{}", name) : std::format("vamsc_gm_{}_v{}", name, W);
+  return W == 1 ? std::format("vera_gm_{}", name) : std::format("vera_gm_{}_v{}", name, W);
 }
 
 // The function `name` of type `ty`, its body written by body() on first use.
@@ -375,7 +375,7 @@ IrF IrOps::outOfLine(const char* name, F (*full)(A...), A... args) {
   types.fill(cur->f);
   LLVMTypeRef ty = LLVMFunctionType(cur->f, types.data(), sizeof...(A), 0);
   if (x.core) {  // there is no library behind a text of --emit=core
-    LLVMValueRef rare = define(x, std::format("vamsc_gm_{}", name), ty, 1, [&](LLVMValueRef fn) {
+    LLVMValueRef rare = define(x, std::format("vera_gm_{}", name), ty, 1, [&](LLVMValueRef fn) {
       for (const char* a : {"noinline", "cold"}) x.attr(fn, LLVMAttributeFunctionIndex, a);
       if constexpr (sizeof...(A) == 1)
         return full(F::of(LLVMGetParam(fn, 0))).v;
@@ -386,7 +386,7 @@ IrF IrOps::outOfLine(const char* name, F (*full)(A...), A... args) {
     return F::of(LLVMBuildCall2(cur->b, ty, rare, v.data(), sizeof...(A), ""));
   }
   // It keeps the registers that its caller promised to keep, and only it pays for that.
-  LLVMValueRef rare = define(x, std::format("vamsc_gm_{}_rare", base), ty, 1, [&](LLVMValueRef fn) {
+  LLVMValueRef rare = define(x, std::format("vera_gm_{}_rare", base), ty, 1, [&](LLVMValueRef fn) {
     x.attr(fn, LLVMAttributeFunctionIndex, "cold");
     keepRegisters(x, fn);
     LLVMValueRef library = mathFunction(x, base, 1);
@@ -527,8 +527,8 @@ LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueR
     if (e.name != name) continue;
     const bool keeps = x.target.avx512;
     std::array<LLVMTypeRef, 2> params{x.f64, x.f64};
-    LLVMValueRef fn = define(x, std::format("vamsc_gm_kept_{}", name),
-                             LLVMFunctionType(x.f64, params.data(), e.args, 0), 1, [&](LLVMValueRef f) {
+    LLVMValueRef fn = define(x, std::format("vera_gm_kept_{}", name), LLVMFunctionType(x.f64, params.data(), e.args, 0),
+                             1, [&](LLVMValueRef f) {
                                if (keeps)
                                  keepRegisters(x, f);
                                else
@@ -558,7 +558,7 @@ void limitMathInlining(Unit& x) {
         if (LLVMGetInstructionOpcode(i) != LLVMCall) continue;
         size_t len = 0;
         const char* name = LLVMGetValueName2(LLVMGetCalledValue(i), &len);
-        if (name && std::string_view(name, len).starts_with("vamsc_gm_")) calls.push_back(i);
+        if (name && std::string_view(name, len).starts_with("vera_gm_")) calls.push_back(i);
       }
     if (calls.size() <= kInlinedCalls) continue;
     LLVMAttributeRef noinline_ = LLVMCreateEnumAttribute(x.c, LLVMGetEnumAttributeKindForName("noinline", 8), 0);

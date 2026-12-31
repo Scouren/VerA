@@ -22,7 +22,7 @@
 // is in a group or in the sweep only if nobody can tell the difference: a variable whose
 // every change somebody waits for (`observed`) is never written twice in a row there.
 //
-// `vamsc --run` and a compiled program use the same plan (the program reads it from its
+// `vera --run` and a compiled program use the same plan (the program reads it from its
 // image), so both run a design in the same order; a program has kernels for groups and their
 // logic (src/backend/digital_cycle.cpp), run by src/dig/cycle.cpp in the same order.
 #pragma once

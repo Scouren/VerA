@@ -8,7 +8,7 @@
     tools/digital_rtl.py KIND[:SIZE...]:CYCLES  the designs of tools/digital_untuned.py (ooo, noc, xbar, fir, tri, latch, ...)
 
 Each has `module bench(clk, rst, sel, q)` and a bench `module top` that prints a checksum after CYCLES
-cycles, as the designs of `vamsc-bench --source` (which tools/digital_race.py compares with Verilator) do; with
+cycles, as the designs of `vera-bench --source` (which tools/digital_race.py compares with Verilator) do; with
 CYCLES = n the program takes their number as `+n=1000`. A prefix says how the bench uses the design:
 
     obs-   reads the output every cycle

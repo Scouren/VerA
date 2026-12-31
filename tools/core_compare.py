@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two device libraries of one model (--emit=core, or VerA's of interface version 13), compared on random cards and points.
+"""Two device libraries of one model (--emit=core, or VerA 0.23's of interface version 13), compared on random cards and points.
 
     tools/core_compare.py MODEL.va OURS.so THEIRS.so [--cards 200] [--points 20] [--seed 1] [--tolerance 1e-12]
 
@@ -59,7 +59,7 @@ class Library:
         self.generators = [Generator.from_address(self.at.generator + k * C.sizeof(Generator)) for k in range(self.at.generators)]
 
     def prepared(self):
-        """The words of a card after `prepare`: what a whole model of version 14 needs; VerA's cards have no such part."""
+        """The words of a card after `prepare`: what a whole model of version 14 needs; VerA 0.23's cards have no such part."""
         return self.at.prepared if self.version == 14 and hasattr(self.lib, self.symbol("prepare")) else self.at.words
 
     def finish(self, card=None):
@@ -230,7 +230,7 @@ def joined(first, second):
 
 
 def source(path):
-    """The text of a source, or of `vamsc --dump=pp` of one: a token a line, with the macros it comes from behind it."""
+    """The text of a source, or of `vera --dump=pp` of one: a token a line, with the macros it comes from behind it."""
     text = open(path, encoding="utf-8", errors="replace").read()
     tokens = re.findall(r"^\w+ `(.*?)`(?:  <- .*)?$", text, flags=re.M)
     if len(tokens) > text.count("\n") / 2:
@@ -261,7 +261,7 @@ def differs(a, b):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("source"), ap.add_argument("libraries", nargs=2)
-    ap.add_argument("--parameters", help="the preprocessed source (vamsc --dump=pp), where macros declare them")
+    ap.add_argument("--parameters", help="the preprocessed source (vera --dump=pp), where macros declare them")
     ap.add_argument("--model"), ap.add_argument("--cards", type=int, default=200), ap.add_argument("--points", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1), ap.add_argument("--idle", action="store_true", help="name the outputs that were 0 for all cards and points"), ap.add_argument("--tolerance", type=float, default=1e-12)
     ap.add_argument("--changed", type=float, help="parameters that a card sets, on average (default: half of them)")

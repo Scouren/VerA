@@ -32,7 +32,7 @@ for arg in "$@"; do
 done
 # The object cache of the compilers the checks run (docs/backend.md): in the build
 # directory, not the user's. A second run compiles only what changed.
-export VAMSC_CACHE_DIR="${VAMSC_CACHE_DIR:-$PWD/$dir/vamsc-cache}"
+export VERA_CACHE_DIR="${VERA_CACHE_DIR:-$PWD/$dir/vera-cache}"
 # With --sanitize: undefined behaviour ends the program, so that a check fails on it.
 export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}"
 export ASAN_OPTIONS="${ASAN_OPTIONS:-quarantine_size_mb=32:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1}"
@@ -69,7 +69,7 @@ finish() {
   sort -rn "$dir/check-times" 2>/dev/null | head -"$1" | cut -c1-110
   echo "== all checks passed"
 }
-key=$({ cksum "$dir"/vamsc* "$dir"/lib*.a 2>/dev/null; find tests tools unittests -type f ! -path "*/__pycache__/*" -exec cksum {} + | sort; } | cksum | tr ' ' -)
+key=$({ cksum "$dir"/vera* "$dir"/lib*.a 2>/dev/null; find tests tools unittests -type f ! -path "*/__pycache__/*" -exec cksum {} + | sort; } | cksum | tr ' ' -)
 if [ -z "$VAMS_RESUME" ]; then rm -f "$dir/check-passed" "$dir/check-times"; fi
 
 if [ -n "$quick" ]; then
@@ -77,16 +77,16 @@ if [ -n "$quick" ]; then
   # nobody writes. The seeds change with every commit.
   seed=$(git rev-list --count HEAD 2>/dev/null || echo 1)
   echo "== quick sanitizer run"
-  for part in pool_ arena_ grow_only; do t env VAMS_POOL_JOBS=1000000 "$dir/vamsc-unittests" "$part"; done
+  for part in pool_ arena_ grow_only; do t env VAMS_POOL_JOBS=1000000 "$dir/vera-unittests" "$part"; done
   for part in preproc parser hier incremental vpi/ lexer consteval driver mixed run/digital_ run/ieee1364_ run/force run/stdin; do
-    t "$dir/vamsc-test" --root . --filter "tests/$part"
+    t "$dir/vera-test" --root . --filter "tests/$part"
   done
   # (a minute each under the sanitizers: ./check.sh --sanitize has them)
-  py tools/hostile.py --vamsc "$dir/vamsc" --sanitized --skip "macro_doubles|generate_endless"
+  py tools/hostile.py --vera "$dir/vera" --sanitized --skip "macro_doubles|generate_endless"
   for kind in exprs clocks races formats benches functions instances designs blocks buses habits lists; do
-    py tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds "$seed..$seed" --no-programs
+    py tools/digital_fuzz.py --vera "$dir/vera" --kind "$kind" --seeds "$seed..$seed" --no-programs
   done
-  py tools/mutate.py --vamsc "$dir/vamsc" --seeds "$((seed * 40))..$((seed * 40 + 39))" -j "$jobs"
+  py tools/mutate.py --vera "$dir/vera" --seeds "$((seed * 40))..$((seed * 40 + 39))" -j "$jobs"
   finish 5
   exit 0
 fi
@@ -95,66 +95,66 @@ echo "== sources and documents (tools/llvm_decls.py, tools/check_docs.py)"
 # A build without LLVM's headers takes the declarations from our own (include/vams/backend/llvm_c.h).
 py tools/llvm_decls.py
 # Files, functions and options that README.md and docs/ name exist; the examples of the README run.
-py tools/check_docs.py --vamsc "$dir/vamsc"
+py tools/check_docs.py --vera "$dir/vera"
 
 echo "== unit tests (unittests/)"
-t "$dir/vamsc-unittests"
+t "$dir/vera-unittests"
 
 echo "== test suites (tests/)"
-t "$dir/vamsc-test" --root . $bless
+t "$dir/vera-test" --root . $bless
 
-echo "== compiled programs and libraries against the interpreter (vamsc-test --exe-vs-run)"
-# Every source that runs prints the same through `vamsc --emit=exe` as through `vamsc --run`; an
+echo "== compiled programs and libraries against the interpreter (vera-test --exe-vs-run)"
+# Every source that runs prints the same through `vera --emit=exe` as through `vera --run`; an
 # analog testbench also through the contract library and the OSDI library of the same source
 # (`./model --device=lib|osdi:...`).
-t "$dir/vamsc-test" --exe-vs-run --root .
+t "$dir/vera-test" --exe-vs-run --root .
 # The programs of tests/lrm/ (each checks itself) through the same routes.
-for route in exe lib osdi; do t "$dir/vamsc-test" --cases $route --root .; done
-t "$dir/vamsc-test" --cases static --filter lrm/03_strings --root .   # archives, of mixed designs too
+for route in exe lib osdi; do t "$dir/vera-test" --cases $route --root .; done
+t "$dir/vera-test" --cases static --filter lrm/03_strings --root .   # archives, of mixed designs too
 
 echo "== legal and illegal forms of the grammar (tests/lrm/inputs/grammar_forms.py)"
-py tests/lrm/inputs/grammar_forms.py "$dir/vamsc"
+py tests/lrm/inputs/grammar_forms.py "$dir/vera"
 
 echo "== sources made to break the compiler (tools/hostile.py)"
-py tools/hostile.py --vamsc "$dir/vamsc" --programs $sanitized
+py tools/hostile.py --vera "$dir/vera" --programs $sanitized
 
 # (ngspice does not load a sanitized library.)
 if [ -z "$sanitized" ] && command -v "${NGSPICE:-ngspice}" > /dev/null 2>&1; then
   echo "== OSDI filters and delays in ngspice against closed forms (tools/osdi_ac.py; NGSPICE=... names it)"
-  py tools/osdi_ac.py --vamsc "$dir/vamsc" --ngspice "${NGSPICE:-ngspice}"
+  py tools/osdi_ac.py --vera "$dir/vera" --ngspice "${NGSPICE:-ngspice}"
 fi
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # A second reader checks the structure of every golden output and simulates it, and 60 random
-# designs, beside `vamsc --run`. Where Yosys is installed (YOSYS=... names it) it has the
+# designs, beside `vera --run`. Where Yosys is installed (YOSYS=... names it) it has the
 # last word: synthesis, and a proof that our netlist is the one its own front end reads.
-py tools/rtlil_check.py --suite tests/rtlil --vamsc "$dir/vamsc" --fuzz 60
-py tools/rtlil_check.py --vamsc "$dir/vamsc" --cosim --steps 1500 tests/bench/rtl/rv32_soc.v
+py tools/rtlil_check.py --suite tests/rtlil --vera "$dir/vera" --fuzz 60
+py tools/rtlil_check.py --vera "$dir/vera" --cosim --steps 1500 tests/bench/rtl/rv32_soc.v
 if command -v "${YOSYS:-yosys}" > /dev/null 2>&1; then
-  py tools/rtlil_yosys.py --yosys "${YOSYS:-yosys}" --suite tests/rtlil --vamsc "$dir/vamsc"
+  py tools/rtlil_yosys.py --yosys "${YOSYS:-yosys}" --suite tests/rtlil --vera "$dir/vera"
 fi
 
 echo "== random designs (tools/*_fuzz.py)"
 # Digital designs against the standard's rules (tools/verilog_model.py); designs and blocks are large
 # clocked ones, which reach the kernels.
 for kind in exprs clocks races formats benches functions instances designs blocks buses lists; do
-  py tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
+  py tools/digital_fuzz.py --vera "$dir/vera" --kind "$kind" --seeds 1..12 -j "$jobs"
 done
-py tools/expression_fuzz.py --vamsc "$dir/vamsc" --seeds 1..40 -j "$jobs"   # analog against digital
-py tools/kernel_fuzz.py --vamsc-test "$dir/vamsc-test" --seeds 1..12     # kernels against the interpreter, at the edges
-py tools/analog_fuzz.py --vamsc "$dir/vamsc" --seeds 1..8                # compiled circuits against --run
+py tools/expression_fuzz.py --vera "$dir/vera" --seeds 1..40 -j "$jobs"   # analog against digital
+py tools/kernel_fuzz.py --vera-test "$dir/vera-test" --seeds 1..12     # kernels against the interpreter, at the edges
+py tools/analog_fuzz.py --vera "$dir/vera" --seeds 1..8                # compiled circuits against --run
 
 echo "== fuzz smoke (tests/fuzz/)"
-t "$dir/vamsc-fuzz-smoke" --root . --iterations 3000
+t "$dir/vera-fuzz-smoke" --root . --iterations 3000
 
 echo "== the judge of the conformance suite (tools/conformance/selftest.py)"
 py tools/conformance/selftest.py
 
-echo "== speed gate (tests/bench/, tools/vamsc-bench/gate.h)"
+echo "== speed gate (tests/bench/, tools/vera-bench/gate.h)"
 # Instructions and allocations per pipeline stage, LLVM instructions per kernel: counts, so
 # neither the machine nor its load matters. After a change that is meant to cost something:
-# "$dir/vamsc-bench" --write-baseline tests/bench
-t "$dir/vamsc-bench" --check tests/bench
+# "$dir/vera-bench" --write-baseline tests/bench
+t "$dir/vera-bench" --check tests/bench
 # Compiled digital programs: tools/digital_speed.py --build "$dir" --write-baseline
 py tools/digital_speed.py --build "$dir"
 

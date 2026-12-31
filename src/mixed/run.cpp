@@ -1,4 +1,4 @@
-// `vamsc --run` of a split mixed-signal design: the digital reference simulator on the
+// `vera --run` of a split mixed-signal design: the digital reference simulator on the
 // digital program, the AMIR interpreter on the analog program, the mixed-signal runner
 // (sim/mixed.h) between them.
 //
@@ -25,7 +25,7 @@ namespace vams::mixed {
 namespace {}  // namespace
 
 // The digital declaration of each link (`sigs`: scope path, name) and whether it is a
-// real-valued net: what `vamsc --run` and a compiled mixed program (src/backend) look up.
+// real-valued net: what `vera --run` and a compiled mixed program (src/backend) look up.
 void mixedLinks(const dig::Sim& sim, const MixedDesign& md,
                 const std::vector<std::pair<std::string, std::string>>& sigs, std::vector<uint32_t>& handles,
                 std::vector<uint8_t>& wreal, MixedLinks& links, DiagSink& diags) {
@@ -227,7 +227,7 @@ CellName cellName(const std::string& base) {
 
 // The links of a split design, by the names of the memory variables of the flat analog
 // module `top` (its memory cells), and the digital object each names (`sigs`: scope path,
-// name). One plan for `vamsc --run` and for compiled mixed programs (src/backend).
+// name). One plan for `vera --run` and for compiled mixed programs (src/backend).
 void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links,
                    std::vector<std::pair<std::string, std::string>>& sigs) {
   constexpr int kWholeArray = 3;  // the plane of an array read as a whole
@@ -373,7 +373,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     return d.status() == 0 ? 0 : d.status();
   }
   if (auto ok = verifyAmir(c.amir.modules[top]); !ok) {
-    err += "vamsc: internal compiler error: AMIR of module `" + std::string(c.strings.str(c.hir.modules[top].name)) +
+    err += "vera: internal compiler error: AMIR of module `" + std::string(c.strings.str(c.hir.modules[top].name)) +
            "` failed verification after `lower`: " + ok.error() + "\n";
     return 70;
   }

@@ -1,7 +1,7 @@
 /* A model's GPU kernels through the CUDA driver API, compared with the CPU's bit for bit.
  *
- *   vamsc model.va --emit=shared --gpu=nvptx64 -o libmodel.so
- *   cc launch_cuda.c -I <vamsc>/runtime -I $CUDA_HOME/include -L $CUDA_HOME/lib64 -lcuda -ldl -lm -o launch_cuda
+ *   VerA model.va --emit=shared --gpu=nvptx64 -o libmodel.so
+ *   cc launch_cuda.c -I <vera>/runtime -I $CUDA_HOME/include -L $CUDA_HOME/lib64 -lcuda -ldl -lm -o launch_cuda
  *   ./launch_cuda ./libmodel.so [instances]
  *
  * NOT RUN BY ITS AUTHORS: no NVIDIA GPU and no CUDA toolkit were available (docs/gpu/README.md). */

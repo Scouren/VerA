@@ -785,9 +785,9 @@ void Planner::rewrite() {
   if (routines) w.dropUnused();
   if (w.shows) keepShown(w);
   dropDead(w);
-  if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')  // what became of the processes
+  if (const char* tell = std::getenv("VERA_DIG_STATS"); tell && tell[0] == '3')  // what became of the processes
     for (uint32_t i = 0; i < k.processes.size(); ++i) {
-      std::fprintf(stderr, "vamsc digital: process %u%s:", i, i >= p.made ? " (made)" : "");
+      std::fprintf(stderr, "vera digital: process %u%s:", i, i >= p.made ? " (made)" : "");
       for (const Instr& in : k.codes[k.processes[i].first].ins)
         std::fprintf(stderr, " %d(%u,%u)", static_cast<int>(in.op), in.a, in.b);
       std::fputc('\n', stderr);

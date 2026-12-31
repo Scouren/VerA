@@ -1,5 +1,5 @@
 /* libvamsosdi: the OSDI 0.4 callbacks of every model in a library built by
- * `vamsc --emit=osdi` (see vams_osdi.h for the layering). Each function here is reached
+ * `vera --emit=osdi` (see vams_osdi.h for the layering). Each function here is reached
  * through a generated per-module function that passes `mod`.
  *
  * OSDI is a client of the device contract (vams_model.h, vams_device.c): the model blob
@@ -29,8 +29,8 @@
  *     when the simulator evaluates the solution for a small-signal analysis (derivatives and
  *     no residual: ngspice does so at the end of every .op, .ac and .noise);
  *   * a 0.5 host calls accept: then exactly the accepted evaluations are committed;
- *   * a host that sends the simparam `vamsc_calc_op_accepts` = 1 to setup_instance says that
- *     an evaluation with CALC_OP is an accepted point (vamsc's own testbench runner).
+ *   * a host that sends the simparam `vera_calc_op_accepts` = 1 to setup_instance says that
+ *     an evaluation with CALC_OP is an accepted point (VerA's own testbench runner).
  *     Without it CALC_OP means nothing here: ngspice sets it in every evaluation.
  * $debug output goes to osdi_log at LOG_LVL_DEBUG at every evaluation (LRM 9.4: every
  * iteration); the run-time warnings of a committed point at LOG_LVL_WARN.
@@ -83,7 +83,7 @@ static double slot_get(const vams_model* m, uint32_t i, const vams_slot* s) {
 }
 static void slot_put(const vams_model* m, uint32_t i, vams_slot* s, double v) {
   if (is_string(m, i))
-    s->str = NULL; /* a default string reads back as NULL (VerA) */
+    s->str = NULL; /* a default string reads back as NULL (VerA 0.23) */
   else if (!is_integer(m, i))
     s->real = v;
   else
@@ -112,7 +112,7 @@ static void log_text(void* handle, uint32_t level, const char* text, uint32_t le
 }
 
 /* A refusal of the contract: its report through osdi_log at LOG_LVL_FATAL and
- * EVAL_RET_FLAG_FATAL (as VerA); a parameter outside its range is also recorded as an
+ * EVAL_RET_FLAG_FATAL (as VerA 0.23); a parameter outside its range is also recorded as an
  * OsdiInitError {INIT_ERR_OUT_OF_BOUNDS, id} (as OpenVAF's libraries do). `errors` is
  * allocated with malloc; ngspice reads it and does not free it. */
 static void refused(void* handle, OsdiInitInfo* res, const char* where, const char* report) {
@@ -299,11 +299,11 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
   const vams_osdi_layout* l = &mod->layout;
   uint32_t n = m->num_params;
   int set = (flags & ACCESS_FLAG_SET) != 0;
-  if (id == VAMS_OSDI_RELEASE_ID && flags == VAMS_OSDI_ACCESS_RELEASE) { /* vamsc's extension (vams_osdi.h) */
+  if (id == VAMS_OSDI_RELEASE_ID && flags == VAMS_OSDI_ACCESS_RELEASE) { /* VerA's extension (vams_osdi.h) */
     if (inst) release(mod, inst);
     return NULL;
   }
-  if (id == VAMS_OSDI_NOISE_ID && flags == VAMS_OSDI_ACCESS_NOISE) { /* vamsc's extension (vams_osdi.h) */
+  if (id == VAMS_OSDI_NOISE_ID && flags == VAMS_OSDI_ACCESS_NOISE) { /* VerA's extension (vams_osdi.h) */
     static _Thread_local vams_osdi_noise ext;
     if (!inst) return NULL;
     vams_dev_instance* dev = dev_of(mod, inst);
@@ -613,7 +613,7 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   if (observed) (void)observed_of(mod, inst);
   /* a host that marks its accepted points with CALC_OP says so (committing state, at the top) */
   for (uint32_t k = 0; sim_params && sim_params->names && sim_params->names[k] && k < 256; ++k)
-    if (strcmp(sim_params->names[k], "vamsc_calc_op_accepts") == 0 && sim_params->vals[k] != 0.0)
+    if (strcmp(sim_params->names[k], "vera_calc_op_accepts") == 0 && sim_params->vals[k] != 0.0)
       *AT(uint32_t, inst, l->inst_status) |= VAMS_OSDI_OP_COMMITS | VAMS_OSDI_WATCHED;
 }
 
@@ -665,7 +665,7 @@ static uint32_t conclude(const vams_osdi_module* mod, void* handle, void* inst, 
     say(mod, inst, handle);
   }
   /* the step bound the simulator reads (bound_step_offset): $bound_step, and the next
-   * time an operator changes course (OSDI has no breakpoints; VerA does the same) */
+   * time an operator changes course (OSDI has no breakpoints; VerA 0.23 does the same) */
   double bound = C->bound_step(dev), next = C->next_breakpoint(dev, abstime);
   if (isfinite(next) && next - abstime < bound) bound = next - abstime;
   *AT(double, inst, mod->layout.inst_bound) = bound;
@@ -701,7 +701,7 @@ static uint32_t conclude(const vams_osdi_module* mod, void* handle, void* inst, 
 /* Which evaluation runs depends on the CALC_* flags: if nothing reactive is asked for,
  * the resistive one, and the stored charges and dQ/dV keep the values of the last
  * evaluation that computed them. A call with no CALC_* flag at all computes everything
- * (VerA's own hosts call eval with flags = 0 for a DC point); a library built with
+ * (VerA 0.23's own hosts call eval with flags = 0 for a DC point); a library built with
  * --osdi-calc=all does not look at the flags. */
 uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, void* model, OsdiSimInfo* info) {
   const vams_model* m = mod->model;
@@ -727,7 +727,7 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
    * effects, a $fopen, a $random, once more). */
   int again =
       op && (*status & VAMS_OSDI_EVALUATED) && *t_eval == info->abstime && *last_flags == (f & ~(uint32_t)CALC_OP);
-  /* the analysis, as VerA reads the flags */
+  /* the analysis, as VerA 0.23 reads the flags */
   vams_sim_state sim;
   memset(&sim, 0, sizeof sim);
   int tran = (f & ANALYSIS_TRAN) && (f & CALC_REACT_RESIDUAL);

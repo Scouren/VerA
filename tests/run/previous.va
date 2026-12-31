@@ -1,5 +1,5 @@
 //@ args: --run
-// $prev(e), VerA's: the value of e at the last accepted point, 0 before the first. A call that does not run at a point loses
+// $prev(e), VerA 0.23's: the value of e at the last accepted point, 0 before the first. A call that does not run at a point loses
 // nothing: the value is kept where it is computed. What the card gives is its own past.
 //! param r = 2.0
 //! time 0, 1, 2, 3

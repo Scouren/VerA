@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Random expressions at the edges of their operations: the compiled kernels must give the interpreter's bits.
 
-    tools/kernel_fuzz.py --vamsc-test build-dev/vamsc-test [--seeds 1..20] [--count N] [--keep DIR] [-- vamsc options]
+    tools/kernel_fuzz.py --vera-test build-dev/vera-test [--seeds 1..20] [--count N] [--keep DIR] [-- vera options]
 
 A seed is one Verilog-A module. Its reals and integers hold infinities, NaN, -0, huge and tiny numbers and the ends of
 the 32-bit range, each once decided by the card (a parameter) and once by the bias. Each expression is printed with
 %.17g, beside its derivatives by two potentials, and contributed to a node of its own, so that its value, sign of zero
-and tangents are compared by `vamsc-test --kernel-vs-machine` (eval_point bit for bit, eval_nodes within rounding).
+and tangents are compared by `vera-test --kernel-vs-machine` (eval_point bit for bit, eval_nodes within rounding).
 Exit status 1 and the report when something differs.
 """
 import os, random, subprocess, sys, tempfile
@@ -126,17 +126,17 @@ endmodule
 
 
 def main():
-    ap = fuzz_common.fuzz_options(__doc__, program="--vamsc-test")
+    ap = fuzz_common.fuzz_options(__doc__, program="--vera-test")
     ap.add_argument("--count", type=int, default=12, help="expressions of a seed")
     ap.add_argument("options", nargs="*", help="of the compiler, after --")
     args = ap.parse_args()
     differ = 0
     stdlib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stdlib")
-    with tempfile.TemporaryDirectory(prefix="vamsc-kernel-fuzz-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="vera-kernel-fuzz-") as scratch:
         for seed in args.seeds:
             path = os.path.join(args.keep or scratch, "k%d.va" % seed)
             with open(path, "w") as f: f.write(module(seed, args.count))
-            q = subprocess.run([args.vamsc_test, "--kernel-vs-machine", "-I", stdlib, "-w", *args.options, path], capture_output=True, text=True, timeout=600)
+            q = subprocess.run([args.vera_test, "--kernel-vs-machine", "-I", stdlib, "-w", *args.options, path], capture_output=True, text=True, timeout=600)
             if q.returncode == 0 or "error[VA0402]" in q.stdout + q.stderr:   # a constant division by zero is an error
                 os.remove(path)
                 continue

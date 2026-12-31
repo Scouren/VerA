@@ -1,6 +1,6 @@
-// Devices of --emit=core (src/backend/core*.cpp), compiled here by vamsc's own LLVM and called as a simulator does: the limited
+// Devices of --emit=core (src/backend/core*.cpp), compiled here by VerA's own LLVM and called as a simulator does: the limited
 // point and the cold start beside SPICE's rules written out as in its loads, charges kept from point to point, a batch in parts.
-// That the numbers are those of --run: vamsc-test --exe-vs-run, route core.
+// That the numbers are those of --run: vera-test --exe-vs-run, route core.
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -86,7 +86,7 @@ struct Core {
   Core(const std::string& module, const std::string& text, const std::string& shape = "",
        const std::vector<std::string>& values = {}, bool images = false)
       : name(module) {
-    const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-core-" + module + "-" + std::to_string(getpid()));
+    const fs::path dir = fs::temp_directory_path() / ("vera-ut-core-" + module + "-" + std::to_string(getpid()));
     fs::create_directories(dir);
     const std::string source = (dir / "m.va").string(), ir = (dir / "m.ll").string(), object = (dir / "m.o").string(),
                       shared = (dir / "m.so").string(), cards = (dir / "m.shape").string();
@@ -707,7 +707,7 @@ TEST(a_core_device_sets_itself_up_at_the_initial_step) {
   for (const char* other :
        {"@(initial_step) k = 1.0; k = k + V(a, c); I(a, c) <+ k;",
         "@(initial_step) k = V(a, c); I(a, c) <+ k * V(a, c);", "@(timer(1n)) k = 1.0; I(a, c) <+ k * V(a, c);"}) {
-    const fs::path source = fs::temp_directory_path() / ("vamsc-ut-event-" + std::to_string(getpid()) + ".va");
+    const fs::path source = fs::temp_directory_path() / ("vera-ut-event-" + std::to_string(getpid()) + ".va");
     std::ofstream(source) << kPrelude << "module other(a, c); inout a, c; electrical a, c; real k; analog begin "
                           << other << " end endmodule";
     std::string out, err;
@@ -1435,7 +1435,7 @@ TEST(a_kernel_by_shape_reads_its_card_as_the_model_does) {
 
 // What has no straight line is refused by its name.
 TEST(a_shape_without_a_kernel_says_why) {
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-shape-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-shape-" + std::to_string(getpid()));
   fs::create_directories(dir);
   auto said = [&](const std::string& text, const std::string& shape, std::vector<std::string> more = {}) {
     std::ofstream(dir / "m.va") << kPrelude << text;

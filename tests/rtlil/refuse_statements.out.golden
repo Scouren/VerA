@@ -147,4 +147,4 @@ error[VA1600]: the trireg net `t` cannot be written as RTLIL: it keeps a charge
    |   ^^^^^^^^
 
 error: `tests/rtlil/refuse_statements.v`: 23 errors, 1 warning
-note: run `vamsc --explain VA1600` for a detailed explanation of the first error
+note: run `vera --explain VA1600` for a detailed explanation of the first error

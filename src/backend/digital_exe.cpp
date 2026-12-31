@@ -1,10 +1,10 @@
-// `vamsc --emit=exe design.v`: a Verilog design compiled to a native program that prints
-// what `vamsc --run design.v` prints (docs/digital.md).
+// `vera --emit=exe design.v`: a Verilog design compiled to a native program that prints
+// what `vera --run design.v` prints (docs/digital.md).
 //
 //   source -> parse -> dig::Sim::elaborate (src/run: every compile-time check, the
-//   statements bound into the kernel's tables, as for `vamsc --run`) -> the image of the
+//   statements bound into the kernel's tables, as for `vera --run`) -> the image of the
 //   bound design (vams/dig/image.h) + machine code for every body (digital_codegen.cpp)
-//   -> linked with libvamsdig.a (the kernel `vamsc --run` runs) and libvamssim.a.
+//   -> linked with libvamsdig.a (the kernel `vera --run` runs) and libvamssim.a.
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -27,7 +27,7 @@ namespace {
 namespace fs = std::filesystem;
 using dig::Sim;
 
-// A diagnostic of kind `id` at `node`, rendered as `vamsc --run` renders it, with `args`
+// A diagnostic of kind `id` at `node`, rendered as `vera --run` renders it, with `args`
 // as its arguments (the run substitutes the marks \x01 and \x02).
 // Where diagnostics of the digital program are rendered: its own tokens, or (the digital
 // half of a split design) the source the split came from, as appendRebased does.
@@ -162,14 +162,14 @@ bool compileInto(Sim& sim, const dig::ProgramInfo& info, const CodegenOptions& c
                  const std::function<std::unique_ptr<dig::TrialRun>()>& look = nullptr) {
   const std::string bytes = imageOf(sim, info);
   std::unique_ptr<dig::TrialRun> seen;
-  const char* trial = std::getenv("VAMSC_DIG_TRIAL");  // 0: none, for tests
+  const char* trial = std::getenv("VERA_DIG_TRIAL");  // 0: none, for tests
   if (look && !sim.plan.groups.empty() && !(trial && trial[0] == '0')) seen = look();
   sim.seen = seen.get();
   ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, target, dump, programName, model);
   ir += obj.ir;
   sim.seen = nullptr;
   std::string error = compileDeferred(obj, codegen, objects);
-  if (!error.empty()) err += "vamsc: " + error + "\n";
+  if (!error.empty()) err += "vera: " + error + "\n";
   return error.empty();
 }
 bool targetOf(const CodegenOptions& codegen, TargetInfo& target, std::string& err) {
@@ -177,7 +177,7 @@ bool targetOf(const CodegenOptions& codegen, TargetInfo& target, std::string& er
   if (t)
     target = *t;
   else
-    err += "vamsc: " + t.error() + "\n";
+    err += "vera: " + t.error() + "\n";
   return t.has_value();
 }
 int linkProgram(const std::vector<std::string>& objects, const Options& options, const CodegenOptions& codegen,
@@ -185,7 +185,7 @@ int linkProgram(const std::vector<std::string>& objects, const Options& options,
   const std::string output =
       options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output;
   auto linked = be::linkDigitalProgram(objects, output, codegen, target);
-  if (!linked) err += "vamsc: " + linked.error() + "\n";
+  if (!linked) err += "vera: " + linked.error() + "\n";
   return linked ? 0 : 1;
 }
 
@@ -220,7 +220,7 @@ be::DigitalModelSpec modelOf(Sim& sim, const Compilation& c, const HModule* anal
   return spec;
 }
 
-// Verilog sources parsed and elaborated exactly as `vamsc --run` does it (src/run/digital_run.cpp); nothing runs here.
+// Verilog sources parsed and elaborated exactly as `vera --run` does it (src/run/digital_run.cpp); nothing runs here.
 struct Front {
   Compilation c;
   RenderOptions render;
@@ -276,7 +276,7 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
   if (!compileInto(sim, info, codegen, target, dump, nullptr, nullptr, objects, out, err, look)) return 70;
   if (int status = linkProgram(objects, options, codegen, target, err)) return status;
   // The compiler's own warnings are the program's to print (after its transcript, as
-  // `vamsc --run` prints them); nothing more is printed here.
+  // `vera --run` prints them); nothing more is printed here.
   return 0;
 }
 
@@ -297,7 +297,7 @@ int compileForVpi(const Options& options, uint64_t& hash, std::vector<std::strin
                                              "vd_vpi_program");
   out += obj.ir;
   std::string error = compileDeferred(obj, options.codegen, objects);
-  if (!error.empty()) err += "vamsc: " + error + "\n";
+  if (!error.empty()) err += "vera: " + error + "\n";
   return error.empty() ? 0 : 70;
 }
 
@@ -337,17 +337,17 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
     names.push_back(topName);
   }
   if (names.empty()) {
-    err += "vamsc: no top-level module to build a model from\n";
+    err += "vera: no top-level module to build a model from\n";
     return 1;
   }
   ObjectCode registry = compileRegistry(names, std::string(), codegen, target);
   if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {
-    err += "vamsc: " + error + "\n";
+    err += "vera: " + error + "\n";
     return 1;
   }
   std::string output = options.output.empty() ? defaultOutputName(options.emit, options.inputs[0]) : options.output;
   if (auto linked = linkOutput(options.emit, objects, output, codegen, target); !linked) {
-    err += "vamsc: " + linked.error() + "\n";
+    err += "vera: " + linked.error() + "\n";
     return 1;
   }
   return 0;
@@ -397,13 +397,13 @@ bool mixedWithDigital(const Compilation& c) {
 
 // The digital half of a split design with analog modules: its program (the object that
 // defines `vd_mixed_program`), with the links to the top model's memory cells planned
-// as `vamsc --run` plans them (mixed::mixedLinkPlan, mixedLinks, keepDigitalOutputs).
+// as `vera --run` plans them (mixed::mixedLinkPlan, mixedLinks, keepDigitalOutputs).
 bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed::Mixed& mixed,
                      std::vector<std::string>& objects, std::string& err) {
   DiagSink elaboration(&c.options.diag);
   std::unique_ptr<Half> half = elaborateHalf(c, c.mixed->top, elaboration);
   if (!half) {
-    err += "vamsc: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
+    err += "vera: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
     return false;
   }
   Sim& sim = *half->sim;
@@ -435,12 +435,12 @@ bool addMixedDigital(Compilation& c, const Options& options, const std::string& 
 }
 
 // A split design without analog modules: the digital half alone, as a program. `prefix`:
-// what `vamsc --run` prints about the compilation before the run's own diagnostics.
+// what `vera --run` prints about the compilation before the run's own diagnostics.
 int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::string& prefix, std::string& err) {
   DiagSink elaboration(&c.options.diag);
   std::unique_ptr<Half> half = elaborateHalf(c, c.mixed->top, elaboration);
   if (!half) {
-    err += "vamsc: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
+    err += "vera: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
     return 1;
   }
   Sim& sim = *half->sim;
@@ -460,13 +460,13 @@ int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::str
 // that has digital behaviour and no link to its analog part (mixed::ownDigitalModel); of a
 // design without analog modules, one per top-level module. A module that is an analog model too
 // has one descriptor with both parts, made with the analog one (compileModels). An instance starts
-// with its elaboration's diagnostics, as a run of `vamsc --run` reports them with its own.
+// with its elaboration's diagnostics, as a run of `vera --run` reports them with its own.
 bool addDigitalModels(Compilation& c, const Options& options, std::vector<std::string>& names,
                       std::vector<std::string>& objects, std::string& err) {
   DiagSink whole(&c.options.diag);
   std::unique_ptr<Half> all = elaborateHalf(c, c.mixed->top, whole);
   if (!all || all->sim->design.topScopes.empty()) {
-    err += "vamsc: the digital half of `" + c.options.inputs[0] + "` does not elaborate\n";
+    err += "vera: the digital half of `" + c.options.inputs[0] + "` does not elaborate\n";
     return false;
   }
   TargetInfo target;
@@ -492,7 +492,7 @@ bool addDigitalModels(Compilation& c, const Options& options, std::vector<std::s
     else
       half = elaborateHalf(c, top, elaboration);
     if (!half) {
-      err += "vamsc: the digital half of `" + top + "` does not elaborate on its own\n";
+      err += "vera: the digital half of `" + top + "` does not elaborate on its own\n";
       return false;
     }
     dig::ProgramInfo info = halfInfo(*half->sim, c, options, elaboration);

@@ -1,5 +1,5 @@
 // The digital half of a split Verilog-AMS design in a compiled program: dig::KernelHalf
-// (vams/dig/half.h, the one `vamsc --run` uses) over the kernel the program's image fills.
+// (vams/dig/half.h, the one `vera --run` uses) over the kernel the program's image fills.
 // The analog half is the compiled device of runtime/vams_tb.cpp; vamssim's runMixed runs
 // the two (`vams_mixed`, vams_model.h).
 #include <cstdlib>
@@ -63,7 +63,7 @@ void* vd_mixed_half_new(void* session, void* out) {
   }
   return static_cast<vams::DigitalHalf*>(h);
 }
-// The halves' diagnostics as `vamsc --run` prints them after the transcript (malloc'd).
+// The halves' diagnostics as `vera --run` prints them after the transcript (malloc'd).
 char* vd_mixed_session_end(void* session) {
   auto* s = static_cast<Session*>(session);
   std::string text = renderSorted(s->list.diags);

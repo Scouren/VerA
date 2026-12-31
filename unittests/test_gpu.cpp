@@ -27,7 +27,7 @@ namespace {
 struct Dir {
   fs::path path;
   explicit Dir(const char* what)
-      : path(fs::temp_directory_path() / (std::string("vamsc-ut-") + what + "-" + std::to_string(getpid()))) {
+      : path(fs::temp_directory_path() / (std::string("vera-ut-") + what + "-" + std::to_string(getpid()))) {
     fs::create_directories(path);
   }
   ~Dir() {

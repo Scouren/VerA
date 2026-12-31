@@ -4,7 +4,7 @@
  *   ./ab_library check A.so B.so [POINTS]                     every kernel, bit for bit; exit status 1 if one differs
  *   ./ab_library time  A.so B.so [SPAN ROUNDS INSTANCES]      ns per instance and kernel, in turns
  *
- * Made with `vamsc model.va --emit=shared -o A.so`. The libraries run in turns, in slices of some
+ * Made with `vera model.va --emit=shared -o A.so`. The libraries run in turns, in slices of some
  * microseconds: on a busy machine the figure to trust is the median of B / A over neighbouring slices.
  * The same for OSDI libraries: ab_osdi.c. */
 #include <dlfcn.h>

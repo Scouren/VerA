@@ -550,7 +550,7 @@ VPI_EXPORT PLI_INT32 vpi_get_vlog_info(p_vpi_vlog_info vlog_info_p) {
   ptrs.push_back(nullptr);
   vlog_info_p->argc = static_cast<PLI_INT32>(keep.size());
   vlog_info_p->argv = ptrs.data();
-  vlog_info_p->product = const_cast<PLI_BYTE8*>("vamsc");
+  vlog_info_p->product = const_cast<PLI_BYTE8*>("VerA");
   vlog_info_p->version = const_cast<PLI_BYTE8*>("0.1");
   return 1;
 }

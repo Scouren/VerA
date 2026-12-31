@@ -8,4 +8,4 @@ error[VA1200]: run-time error: function `f` recursed until its calls took all th
   |                                                                                                                     ^^^^^
 
 error: `tests/run/recursion_deep_expression.v`: 1 error
-note: run `vamsc --explain VA1200` for a detailed explanation of the first error
+note: run `vera --explain VA1200` for a detailed explanation of the first error

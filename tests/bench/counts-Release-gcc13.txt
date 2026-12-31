@@ -1,4 +1,4 @@
-# instructions and allocations per stage, written by `vamsc-bench --write-baseline tests/bench` (tools/vamsc-bench/gate.h)
+# instructions and allocations per stage, written by `vera-bench --write-baseline tests/bench` (tools/vera-bench/gate.h)
 allocations analog/run 549
 allocations generate/elab 21
 allocations generate/hier 14515

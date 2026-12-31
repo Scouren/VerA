@@ -318,7 +318,7 @@ struct Runner : RunnerCore {
 }  // namespace
 
 int runUnsupported(std::string& err, const std::string& what) {
-  err += "vamsc: --run: " + what + " is not supported by the reference runner yet\n";
+  err += "vera: --run: " + what + " is not supported by the reference runner yet\n";
   return kRunUnsupported;
 }
 

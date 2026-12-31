@@ -6,7 +6,7 @@
 //
 // Every kernel has a scalar reference (scalarKernels()) that defines its result. All
 // variants must agree with it bit for bit: unittests/test_simd.cpp checks that on random
-// inputs of every length and alignment, and vamsc-fuzz-smoke cross-checks the lexer.
+// inputs of every length and alignment, and vera-fuzz-smoke cross-checks the lexer.
 //
 // EXTEND(simd): a new kernel = a field here, the generic implementation in
 // src/simd/kernels.cpp, the scalar reference in src/simd/dispatch.cpp, and a comparison
@@ -83,7 +83,7 @@ struct Kernels {
   char* (*dumpLines)(char* to, DumpLine* lines, const DumpPlace* places, uint64_t which);
 };
 
-const Kernels& kernels();  // best for this CPU; $VAMSC_SIMD=scalar|sse2|avx2|avx512 overrides
+const Kernels& kernels();  // best for this CPU; $VERA_SIMD=scalar|sse2|avx2|avx512 overrides
 const Kernels& scalarKernels();
 std::span<const Kernels* const> usableKernels();  // every variant in this build that this CPU can run
 // Selects by name; returns false if that variant is not usable here. For tests and --simd.

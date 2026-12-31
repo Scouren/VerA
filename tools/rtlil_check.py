@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Checks the RTLIL that `vamsc --emit=rtlil` writes, without Yosys.
+"""Checks the RTLIL that `vera --emit=rtlil` writes, without Yosys.
 
     rtlil_check.py design.il...                         structure only (rtlil_model.check)
-    rtlil_check.py --vamsc build/vamsc --cosim a.v b.v  each source: emitted, checked, simulated beside `vamsc --run`
-    rtlil_check.py --vamsc build/vamsc --suite tests/rtlil --fuzz 60     what check.sh runs
+    rtlil_check.py --vera build/vera --cosim a.v b.v  each source: emitted, checked, simulated beside `vera --run`
+    rtlil_check.py --vera build/vera --suite tests/rtlil --fuzz 60     what check.sh runs
 
 Co-simulation: the netlist is evaluated by rtlil_model.Sim (its own reading of the cells),
-the source by `vamsc --run` with a testbench made here; both get the same random inputs and
+the source by `vera --run` with a testbench made here; both get the same random inputs and
 every signal of the design that has a name on both sides is compared after every step.
 
 What is compared: a bit that the simulation knows (0 or 1) has to be the same in the netlist
@@ -37,13 +37,13 @@ class Warned(Exception):
     pass
 
 
-def emit(vamsc, sources, flags=()):
+def emit(vera, sources, flags=()):
     """(RTLIL text or None, diagnostics)."""
-    p = subprocess.run([vamsc, "--emit=rtlil", "-Wno-synth-latch", *flags, *sources], capture_output=True, text=True, timeout=300)
+    p = subprocess.run([vera, "--emit=rtlil", "-Wno-synth-latch", *flags, *sources], capture_output=True, text=True, timeout=300)
     if p.returncode not in (0, 1):
-        raise Problem(f"vamsc ended with status {p.returncode}: {p.stderr[-300:]}")
+        raise Problem(f"vera ended with status {p.returncode}: {p.stderr[-300:]}")
     if p.returncode == 1 and p.stdout:
-        raise Problem("vamsc refused the design but wrote RTLIL")
+        raise Problem("vera refused the design but wrote RTLIL")
     return (p.stdout if p.returncode == 0 else None), p.stderr
 
 
@@ -193,10 +193,10 @@ def testbench(flat, top, steps, names):
     return "\n".join(out) + "\n"
 
 
-def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, verbose=False, warned_ok=True, exclusive=False):
+def cosim(vera, sources, seed=1, steps=200, clean=False, flags=(), text=None, verbose=False, warned_ok=True, exclusive=False):
     """Compares one design with its netlist; returns a short account."""
     if text is None:
-        text, diags = emit(vamsc, sources, flags)
+        text, diags = emit(vera, sources, flags)
         if text is None:
             raise Problem("refused: " + first_error(diags))
         if "VA1602" in diags and not warned_ok:
@@ -224,7 +224,7 @@ def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, v
         while True:
             with open(tb, "w") as f:
                 f.write(testbench(flat, source_top, given, names))
-            p = subprocess.run([vamsc, "--run", "-w", "--top=rtlil_tb", *run_flags, *sources, tb], capture_output=True, text=True, timeout=600)
+            p = subprocess.run([vera, "--run", "-w", "--top=rtlil_tb", *run_flags, *sources, tb], capture_output=True, text=True, timeout=600)
             # The name of a port may differ from its net's (`.sel(s)`): no signal by that name.
             missing = {m for m in re.findall(r"cannot resolve the hierarchical name `dut\.([^`]*)`", p.stderr) if m in names}
             if not missing:
@@ -276,7 +276,7 @@ def first_error(diags):
     return m.group() if m else diags[:200]
 
 
-def suite(root, vamsc):
+def suite(root, vera):
     """Goldens of tests/rtlil: read back; the accepted ones co-simulated."""
     failed = count = 0
     for name in sorted(os.listdir(root)):
@@ -306,9 +306,9 @@ def suite(root, vamsc):
                 raise Problem("; ".join(bad[:4]))
             how = re.search(r"^// cosim: (.*)$", head, re.M)
             how = how.group(1) if how else "clean"
-            if vamsc and not how.startswith("none"):
+            if vera and not how.startswith("none"):
                 for seed in (1, 2):
-                    cosim(vamsc, [source], seed, 300, clean="weak" not in how, exclusive="exclusive" in how, flags=[w for w in how.split() if w[0] == "-"])
+                    cosim(vera, [source], seed, 300, clean="weak" not in how, exclusive="exclusive" in how, flags=[w for w in how.split() if w[0] == "-"])
         except (Problem, M.Bad) as e:
             print(f"{base}: {e}")
             failed += 1
@@ -316,7 +316,7 @@ def suite(root, vamsc):
     return failed
 
 
-def fuzz(vamsc, first, count, steps, keep):
+def fuzz(vera, first, count, steps, keep):
     failed = refused = warned = 0
     for seed in range(first, first + count):
         text = rtlil_gen.design(seed)
@@ -325,7 +325,7 @@ def fuzz(vamsc, first, count, steps, keep):
             with open(path, "w") as f:
                 f.write(text)
             try:
-                cosim(vamsc, [path], seed, steps, True, ["--top=dut", "--std=1364-2005"], warned_ok=False)
+                cosim(vera, [path], seed, steps, True, ["--top=dut", "--std=1364-2005"], warned_ok=False)
             except Warned:
                 warned += 1
             except (Problem, M.Bad, subprocess.TimeoutExpired) as e:
@@ -342,7 +342,7 @@ def fuzz(vamsc, first, count, steps, keep):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*")
-    ap.add_argument("--vamsc")
+    ap.add_argument("--vera")
     ap.add_argument("--suite")
     ap.add_argument("--cosim", action="store_true")
     ap.add_argument("--clean", action="store_true", help="with --cosim: compare two-state evaluations too")
@@ -352,17 +352,17 @@ def main():
     ap.add_argument("--exclusive", action="store_true", help="with --cosim: asynchronous controls one at a time")
     ap.add_argument("--verbose", action="store_true", help="with --cosim: every signal at the first difference")
     ap.add_argument("--keep", help="directory for random designs that fail")
-    ap.add_argument("--flag", action="append", default=[], help="an option for vamsc")
+    ap.add_argument("--flag", action="append", default=[], help="an option for vera")
     a = ap.parse_args()
     failed = 0
     if a.suite:
-        failed += suite(a.suite, a.vamsc)
+        failed += suite(a.suite, a.vera)
     if a.fuzz:
-        failed += fuzz(a.vamsc, a.seed, a.fuzz, a.steps, a.keep)
+        failed += fuzz(a.vera, a.seed, a.fuzz, a.steps, a.keep)
     for f in a.files:
         try:
             if a.cosim:
-                print(f"{f}: {cosim(a.vamsc, [f], a.seed, a.steps, a.clean, a.flag, verbose=a.verbose, exclusive=a.exclusive)}")
+                print(f"{f}: {cosim(a.vera, [f], a.seed, a.steps, a.clean, a.flag, verbose=a.verbose, exclusive=a.exclusive)}")
             else:
                 with open(f) as h:
                     d = M.parse(h.read())

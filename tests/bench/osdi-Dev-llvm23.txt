@@ -1,4 +1,4 @@
-# instructions per OSDI iterate, written by `vamsc-bench --write-baseline tests/bench` (tools/vamsc-bench/gate.h)
+# instructions per OSDI iterate, written by `vera-bench --write-baseline tests/bench` (tools/vera-bench/gate.h)
 osdi/bjt/dc 1059
 osdi/bjt/tran 1154
 osdi/compact/dc 1750

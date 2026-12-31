@@ -1,4 +1,4 @@
-// The digital reference simulator: `vamsc --run design.v`.
+// The digital reference simulator: `vera --run design.v`.
 //
 // It takes the syntax tree of a Verilog compilation unit, elaborates it (hierarchy
 // flattened, parameters and generate constructs evaluated, every expression sized by

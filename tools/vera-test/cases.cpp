@@ -90,7 +90,7 @@ bool CaseRun::buildLibrary(const std::string& library) {
   code =
       runInShell(std::format("c++ -shared -o {0} -Wl,--whole-archive {0}.a -Wl,--no-whole-archive "
                              "{1}/libvamsdev.a {1}/libvamsdig.a {1}/libvamssim.a -lm > {2}/out.txt 2>&1",
-                             library, fs::path(VAMS_VAMSC).parent_path().string(), dir.string()));
+                             library, fs::path(VAMS_VERA).parent_path().string(), dir.string()));
   if (code) out += readFile(dir / "out.txt");
   return code == 0;
 }
@@ -162,7 +162,7 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
     return route == "osdi" && c.text.find("//! acsol") != std::string::npos;
   });
   std::map<std::string, bool> known = knownToDiffer(path, route);
-  const fs::path dir = fs::temp_directory_path() / std::format("vamsc-cases-{}", getpid());
+  const fs::path dir = fs::temp_directory_path() / std::format("vera-cases-{}", getpid());
   auto place = [&](size_t i) {
     return dir / std::to_string(i);
   };

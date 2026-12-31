@@ -1,4 +1,4 @@
-// The transcendental functions of vamsc, once: a template over the arithmetic.
+// The transcendental functions of VerA, once: a template over the arithmetic.
 //
 //   O = Native (gm.cpp)          double: the constant folder, the interpreter, the run-time libraries
 //   O = IrOps (src/backend/gm_ir.cpp)   LLVM values of 1, 2, 4 or 8 lanes: what compiled kernels call,

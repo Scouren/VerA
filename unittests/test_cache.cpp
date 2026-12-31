@@ -30,7 +30,7 @@ using Kind = ObjectCache::Kind;
 
 struct Dir {
   fs::path path = [] {
-    std::string p = (fs::temp_directory_path() / "vamsc-ut-cache-XXXXXX").string();
+    std::string p = (fs::temp_directory_path() / "vera-ut-cache-XXXXXX").string();
     return fs::path(mkdtemp(p.data()));
   }();
   ~Dir() {
@@ -322,7 +322,7 @@ TEST(compilers_share_a_cold_cache) {
   std::vector<pid_t> pids;
   for (int i = 0; i < 4; ++i) {
     std::vector<std::string> args{
-        VAMS_VAMSC, "-w", "--emit=shared", "-j2", "--cache-dir=" + (d / "c"), "-o", d / ("p" + std::to_string(i)), src};
+        VAMS_VERA, "-w", "--emit=shared", "-j2", "--cache-dir=" + (d / "c"), "-o", d / ("p" + std::to_string(i)), src};
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);

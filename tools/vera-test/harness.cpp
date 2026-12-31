@@ -227,7 +227,7 @@ bool isTestSource(const fs::path& p) {
 
 void inProcesses(size_t n, const std::function<void(size_t)>& fn) {
   static bool within = false;
-  const char* asked = std::getenv("VAMSC_TEST_JOBS");
+  const char* asked = std::getenv("VERA_TEST_JOBS");
   const size_t jobs =
       asked ? static_cast<size_t>(std::max(1, std::atoi(asked))) : std::max(1u, std::thread::hardware_concurrency());
   size_t running = 0;

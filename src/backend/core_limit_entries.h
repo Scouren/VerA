@@ -35,7 +35,7 @@ damp:
   br i1 %forward, label %from.forward, label %from.zero
 from.zero:
   %ratio = fdiv double %new, %vt
-  %log.ratio = call fastcc double @vamsc_gm_log(double %ratio)
+  %log.ratio = call fastcc double @vera_gm_log(double %ratio)
   %junction = fmul double %vt, %log.ratio
   ret double %junction
 from.forward:
@@ -44,7 +44,7 @@ from.forward:
   %arg.up = fsub double %arg, 2.0
   %arg.down = fsub double 2.0, %arg
   %inside = select i1 %up, double %arg.up, double %arg.down
-  %log = call fastcc double @vamsc_gm_log(double %inside)
+  %log = call fastcc double @vera_gm_log(double %inside)
   %sum = fadd double 2.0, %log
   %change = fmul double %vt, %sum
   %higher = fadd double %old, %change

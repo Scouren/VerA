@@ -1,5 +1,5 @@
 //@ args: --run
-// `//! noise` (VerA's export claims) checked against AmirDevice::noise: generators in
+// `//! noise` (VerA 0.23's export claims) checked against AmirDevice::noise: generators in
 // contribution order, sources by first appearance, densities coeff^2 times the source's,
 // correlation the sign of the product within one source; a table, linear and held at its ends.
 //! analysis noise

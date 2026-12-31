@@ -24,11 +24,11 @@
 
 namespace vams::be {
 
-// VAMSC_REROLL=0: the straight-line kernels, which the re-rolled ones are compared with; all:
+// VERA_REROLL=0: the straight-line kernels, which the re-rolled ones are compared with; all:
 // re-rolled whatever the size and the gain (tests).
 enum class Reroll : uint8_t { Off, WhereItPays, All };
 inline Reroll rerolling() {
-  const char v = testSwitch("VAMSC_REROLL");
+  const char v = testSwitch("VERA_REROLL");
   return v == '0' ? Reroll::Off : v == 'a' ? Reroll::All : Reroll::WhereItPays;
 }
 

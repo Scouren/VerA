@@ -95,7 +95,7 @@ struct Section {
 };
 
 bool failed(const std::string& workload, const std::string& why) {
-  std::cerr << "vamsc-bench: the source of `" << workload << "` does not compile:\n" << why.substr(0, 2000);
+  std::cerr << "vera-bench: the source of `" << workload << "` does not compile:\n" << why.substr(0, 2000);
   return false;
 }
 
@@ -160,7 +160,7 @@ bool linear(std::map<std::string, double>& counts) {
   return worse.empty();
 }
 
-// The whole of `vamsc --run`.
+// The whole of `vera --run`.
 bool countRun(const std::string& workload, const std::string& file, std::string source) {
   Options o = optionsFor(file, std::move(source));
   o.run = true;
@@ -182,7 +182,7 @@ constexpr int kIterates = 8;
 constexpr const char* kKinds[] = {"dc", "tran"};
 bool osdiCounts(const fs::path& from, Counts& counts, std::string& skipped) {
 #ifdef __linux__
-  const fs::path to = fs::temp_directory_path() / ("vamsc-gate-osdi-" + std::to_string(getpid()));
+  const fs::path to = fs::temp_directory_path() / ("vera-gate-osdi-" + std::to_string(getpid()));
   fs::create_directories(to);
   bool ok = true;
   for (const auto& entry : fs::directory_iterator(from)) {
@@ -209,7 +209,7 @@ bool osdiCounts(const fs::path& from, Counts& counts, std::string& skipped) {
             raise(SIGUSR1);
           },
           why);
-      if (!done) std::cerr << "vamsc-bench: osdi/" << stem << ": " << why << "\n";
+      if (!done) std::cerr << "vera-bench: osdi/" << stem << ": " << why << "\n";
       _exit(done ? 0 : 1);
     }
     int status = 0, marks = 0;
@@ -314,7 +314,7 @@ bool processCounts(const std::string& self, Counts& counts, std::string& skipped
     instructions = status == 0;
   }
   if (!instructions) skipped = "instructions (needs valgrind, and valgrind/callgrind.h when this program is built)";
-  fs::path dir = fs::temp_directory_path() / ("vamsc-gate-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-gate-" + std::to_string(getpid()));
   fs::remove_all(dir);
   fs::create_directories(dir);
   const std::string log = (dir / "log").string();
@@ -325,8 +325,7 @@ bool processCounts(const std::string& self, Counts& counts, std::string& skipped
   std::string name;
   for (double n; lines >> name >> n;) counts["allocations " + name] = n;
   bool ok = status == 0;
-  if (!ok)
-    std::cerr << "vamsc-bench: the counted run failed: " << command << "\n" << std::ifstream(log).rdbuf() << "\n";
+  if (!ok) std::cerr << "vera-bench: the counted run failed: " << command << "\n" << std::ifstream(log).rdbuf() << "\n";
   // One file per section: `desc: Trigger: Client Request: <name>` and `totals: <n>`.
   for (const auto& entry : fs::directory_iterator(dir)) {
     std::ifstream in(entry.path());
@@ -358,14 +357,14 @@ bool judge(const GateOptions& o, const std::string& file, const std::string& wha
   if (counts.empty()) return true;
   if (o.write) {
     std::ofstream out(file);
-    out << "# " << what << ", written by `vamsc-bench --write-baseline " << o.dir << "` (tools/vamsc-bench/gate.h)\n";
+    out << "# " << what << ", written by `vera-bench --write-baseline " << o.dir << "` (tools/vera-bench/gate.h)\n";
     for (const auto& [name, n] : counts) out << name << " " << std::format("{:.0f}", n) << "\n";
     std::cout << "wrote " << file << " (" << counts.size() << " counts)\n";
     return true;
   }
   std::ifstream in(file);
   if (!in) {
-    std::cout << "skipped: " << what << ": no " << file << " (vamsc-bench --write-baseline " << o.dir << ")\n";
+    std::cout << "skipped: " << what << ": no " << file << " (vera-bench --write-baseline " << o.dir << ")\n";
     return true;
   }
   Counts baseline;

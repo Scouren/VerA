@@ -32,7 +32,7 @@ namespace vams::be {
 namespace fs = std::filesystem;
 
 namespace {
-constexpr std::string_view kRecordMagic = "vamsc-record-2\n";
+constexpr std::string_view kRecordMagic = "vera-record-2\n";
 constexpr time_t kTouchAfter = 3600, kPruneEvery = 3600, kStaleTmp = 3600;
 constexpr time_t kMaxAge = 14 * 24 * 3600;
 
@@ -110,9 +110,9 @@ std::unique_ptr<ObjectCache> ObjectCache::open(const CacheOptions& options, std:
     const char* xdg = std::getenv("XDG_CACHE_HOME");
     const char* home = std::getenv("HOME");
     if (xdg && xdg[0] == '/')
-      dir = fs::path(xdg) / "vamsc";  // a relative path is invalid (XDG base directory specification)
+      dir = fs::path(xdg) / "vera";  // a relative path is invalid (XDG base directory specification)
     else if (home && home[0] == '/')
-      dir = fs::path(home) / ".cache" / "vamsc";
+      dir = fs::path(home) / ".cache" / "vera";
     else {
       why = "neither $XDG_CACHE_HOME nor $HOME is set";
       return nullptr;
@@ -121,7 +121,7 @@ std::unique_ptr<ObjectCache> ObjectCache::open(const CacheOptions& options, std:
   std::error_code ec;
   if (!fs::exists(dir, ec)) {
     fs::create_directories(dir.parent_path(), ec);
-    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {  // EEXIST: another vamsc was faster
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {  // EEXIST: another VerA was faster
       why = "cannot create " + dir.string();
       return nullptr;
     }
@@ -296,7 +296,7 @@ void ObjectCache::prune(bool force) {
     return;
   int fd = ::open(stamp.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0) return;
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {  // another vamsc is at it
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {  // another VerA is at it
     ::close(fd);
     return;
   }

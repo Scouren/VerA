@@ -189,7 +189,7 @@ std::span<const Kernels* const> usableKernels() {
 const Kernels& kernels() {
   const Kernels* k = gActive.load(std::memory_order_relaxed);
   if (k == nullptr) [[unlikely]] {
-    const char* env = std::getenv("VAMSC_SIMD");
+    const char* env = std::getenv("VERA_SIMD");
     k = env ? byName(env) : nullptr;
     if (k == nullptr) k = usable().back();
     gActive.store(k, std::memory_order_relaxed);

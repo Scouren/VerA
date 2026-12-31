@@ -1,12 +1,12 @@
-# vamsc: a compiler for Verilog, Verilog-A and Verilog-AMS
+# VerA: a compiler for Verilog, Verilog-A and Verilog-AMS
 
-`vamsc` reads Verilog (IEEE 1364-2005), Verilog-A and Verilog-AMS (LRM 2023), runs a design, or compiles it: into a native program, a library for a
+`vera` reads Verilog (IEEE 1364-2005), Verilog-A and Verilog-AMS (LRM 2023), runs a design, or compiles it: into a native program, a library for a
 circuit simulator, or a netlist for synthesis. One driver, one front end, one LLVM back end, written in C++23.
 
-**Which VerA is this?** This branch holds the compiler in C++ that is to take the name VerA (`vamsc` until then); the VerA on `main` of the same repository, versions up to 0.23, is another program, written in Zig,
-and the two share no code. Licence: Apache 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+**Which VerA is this?** The compiler in C++, version 0.24 and later, on the branch `vera-cpp` (called `vamsc` until 0.1). The VerA on `main` of the same repository, versions up to 0.23, is another program, written in Zig,
+and the two share no code; where these documents mean that one they say "VerA 0.23". Licence: Apache 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
 
-* **Run**: `vamsc --run` simulates Verilog on an event-driven four-state kernel, and analog or mixed testbenches with Newton's method, transients, ac and noise.
+* **Run**: `vera --run` simulates Verilog on an event-driven four-state kernel, and analog or mixed testbenches with Newton's method, transients, ac and noise.
 * **Compile**: `--emit=exe` makes a program that prints the same. Both are compared byte for byte on every testbench in `tests/`.
 * **Export**: `--emit=osdi` for ngspice and other OSDI simulators, `--emit=shared` for a C interface of our own, `--emit=rtlil` for Yosys.
 * **Conform**: of the VAMS Conformance Suite 1,273 of 1,274 Verilog, 2,043 of 2,065 Verilog-A and 729 of 739 Verilog-AMS sources pass, and each other one is
@@ -20,9 +20,9 @@ Contents: [Install](#install) · [Use](#use) · [How it works](#how-it-works) ·
 ## Install
 
 Needed: Linux on x86-64 (64-bit ARM is prepared for, and nobody has tried it), GCC 13 or Clang 19 (or later), CMake, and the LLVM shared library, version 18 to 23 (`libLLVM`; its headers are optional). Ninja and
-lld are used when they are there. At run time `cc` links what vamsc produces. Python 3 runs the checks.
+lld are used when they are there. At run time `cc` links what VerA produces. Python 3 runs the checks.
 
-    cmake -S . -B build -G Ninja && cmake --build build      # build/vamsc
+    cmake -S . -B build -G Ninja && cmake --build build      # build/vera
     ./check.sh                                               # the same build, then every check
     ./build.sh                                               # without CMake: the compiler and its libraries, in build-plain/
 
@@ -30,10 +30,10 @@ With Nix, `nix develop` has all of it (GCC 13, LLVM 23), and `nix build` or `nix
 installation elsewhere, configure with `-DVAMS_INSTALL=ON -DCMAKE_INSTALL_PREFIX=/usr`, then `cpack -G DEB` in the build directory or `cmake --install build`: only a
 compiler configured so finds its libraries where they are installed. A tag `vX.Y.Z` publishes that Debian package (`.github/workflows/package.yml`).
 
-The program can be copied elsewhere with the folder `stdlib` beside it: it looks there first for `disciplines.vams` and the others. `vamsc --version` says which commit it was made of and which
+The program can be copied elsewhere with the folder `stdlib` beside it: it looks there first for `disciplines.vams` and the others. `vera --version` says which commit it was made of and which
 version the interface of `--emit=core` has.
 
-`-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so` chooses one of several LLVMs. LLVM 23 gives the best code; versions below 23 miscompile a pattern that vamsc works around
+`-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so` chooses one of several LLVMs. LLVM 23 gives the best code; versions below 23 miscompile a pattern that VerA works around
 ([docs/backend.md](docs/backend.md)).
 
 ## Use
@@ -43,7 +43,7 @@ The language comes from the extension (`.v`, `.va`, `.vams`) or from `-x`. The s
 **Run an analog testbench.** The lines of [diode.va](docs/examples/diode.va) that start with `//!` say what to do:
 
 ```console
-$ vamsc --run docs/examples/diode.va
+$ vera --run docs/examples/diode.va
 V = 0.50 V: I = 2.4832e-06 A
 V = 0.60 V: I = 1.1362e-04 A
 V = 0.70 V: I = 2.3160e-03 A
@@ -52,28 +52,28 @@ V = 0.70 V: I = 2.3160e-03 A
 **Change a parameter, compile, run the program:**
 
 ```console
-$ vamsc --run --param rs=100 docs/examples/diode.va
+$ vera --run --param rs=100 docs/examples/diode.va
 V = 0.50 V: I = 2.4621e-06 A
-$ vamsc --emit=exe -O3 -o diode docs/examples/diode.va && ./diode --param rs=100
+$ vera --emit=exe -O3 -o diode docs/examples/diode.va && ./diode --param rs=100
 V = 0.50 V: I = 2.4621e-06 A
 ```
 
 **A library for ngspice** (`pre_osdi diode.osdi` in a `.control` block, or `osdi diode.osdi`), and a look at it without a simulator:
 
 ```console
-$ vamsc --emit=osdi -o diode.osdi docs/examples/diode.va
-$ vamsc-osdi-host diode.osdi a=0.6
+$ vera --emit=osdi -o diode.osdi docs/examples/diode.va
+$ vera-osdi-host diode.osdi a=0.6
 OSDI 0.4 library, 1 descriptor(s) of 352 bytes
 ```
 
 **Verilog**, run, compiled, and as a netlist:
 
 ```console
-$ vamsc --run docs/examples/counter.v
+$ vera --run docs/examples/counter.v
    0  q =  x
-$ vamsc --emit=exe -o counter docs/examples/counter.v && ./counter
+$ vera --emit=exe -o counter docs/examples/counter.v && ./counter
    0  q =  x
-$ vamsc --emit=rtlil -DSYNTHESIS -o counter.il docs/examples/counter.v
+$ vera --emit=rtlil -DSYNTHESIS -o counter.il docs/examples/counter.v
 ```
 
     yosys -p 'read_rtlil counter.il; synth; stat'
@@ -81,7 +81,7 @@ $ vamsc --emit=rtlil -DSYNTHESIS -o counter.il docs/examples/counter.v
 **Both languages in one module**: [sampler.vams](docs/examples/sampler.vams), an RC circuit that a clocked process samples:
 
 ```console
-$ vamsc --run docs/examples/sampler.vams
+$ vera --run docs/examples/sampler.vams
 t = 10 ns: out = 63 %
 t = 30 ns: out = 95 %
 t = 50 ns: out = 99 %
@@ -91,12 +91,12 @@ t = 50 ns: out = 99 %
 
 ```console
 $ cc -shared -fPIC -I include/vams/vpi docs/examples/hello_vpi.c -o hello.so
-$ vamsc --run --vpi=./hello.so docs/examples/hello.v
+$ vera --run --vpi=./hello.so docs/examples/hello.v
 hello, 42
 ```
 
-**When something is wrong**, a diagnostic has a code, and `vamsc --explain VA0310` says more, with the clause of the standard. `--dump=flat`, `hir`, `amir`, `kernel`, `llvm` print the stages.
-`vamsc --help` lists every option; the ones used most:
+**When something is wrong**, a diagnostic has a code, and `vera --explain VA0310` says more, with the clause of the standard. `--dump=flat`, `hir`, `amir`, `kernel`, `llvm` print the stages.
+`vera --help` lists every option; the ones used most:
 
 | | |
 |---|---|
@@ -107,7 +107,7 @@ hello, 42
 | `--tolerance=reltol=1e-4` | step control for a transient |
 | `+NAME=VALUE`, `-y DIR`, `-v FILE`, `--libmap=FILE` | for Verilog: plusargs and libraries |
 | `--protect-keys=FILE` | keys for encrypted sources ([docs/protected.md](docs/protected.md)) |
-| `-j N`, `--watch`, `--cache-dir=DIR`, `--no-cache` | threads, compile again after each edit, the object cache (`~/.cache/vamsc`) |
+| `-j N`, `--watch`, `--cache-dir=DIR`, `--no-cache` | threads, compile again after each edit, the object cache (`~/.cache/vera`) |
 | `-Wno-GROUP`, `-Werror=GROUP`, `--error-format=json` | warnings; diagnostics for other programs |
 
 Exit status: 0; 1 an error in the source or a failed run; 2 wrong options or files; 3 a run-time error of Verilog; 77 a testbench line that cannot be done.
@@ -139,7 +139,7 @@ Exit status: 0; 1 an error in the source or a failed run; 2 wrong options or fil
 
 Four ideas carry the design; the reasons and the rest are in [docs/architecture.md](docs/architecture.md):
 
-1. **There is a reference.** `vamsc --run` defines what a source means, and it is held to the standards by goldens checked by hand and the conformance suite. Everything compiled is compared with it.
+1. **There is a reference.** `vera --run` defines what a source means, and it is held to the standards by goldens checked by hand and the conformance suite. Everything compiled is compared with it.
 2. **A run-time rule is written once.** `$strobe`, `transition`, Newton's method, the event queue: libraries (`src/sim`, `src/dig`) that the interpreter, programs and libraries call. Generated code
    does arithmetic only.
 3. **Compiled numbers are the interpreter's numbers**, bit for bit: one math library for all, no silent rewriting. `--fast-math` gives that up.
@@ -219,7 +219,7 @@ Measured in December 2026 with LLVM 23 on two cores of a shared 2.1 GHz Xeon wit
   when a library is built.
 * **OSDI** has no event location, `$final_step`, domain errors or small-signal sources ([docs/osdi.md](docs/osdi.md)).
 * **A program with a VPI application** carries its source text and runs its analog half in the interpreter.
-* **Encrypted sources**: DES and triple DES; no asymmetric methods, no AES. vamsc does not encrypt.
+* **Encrypted sources**: DES and triple DES; no asymmetric methods, no AES. VerA does not encrypt.
 
 ## Documents
 

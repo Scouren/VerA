@@ -1,9 +1,9 @@
 # A model's kernels on a GPU
 
-    vamsc model.va --emit=shared --gpu=nvptx64 -o libmodel.so                 # PTX inside the library
-    vamsc model.va --emit=shared --gpu=nvptx64:sm_90,amdgcn:gfx90a -o libmodel.so
-    vamsc model.va --gpu=nvptx64 -o model.ptx                                 # the image alone
-    vamsc model.va --gpu=amdgcn:gfx1100 -o model.hsaco                        # needs `ld.lld`
+    vera model.va --emit=shared --gpu=nvptx64 -o libmodel.so                 # PTX inside the library
+    vera model.va --emit=shared --gpu=nvptx64:sm_90,amdgcn:gfx90a -o libmodel.so
+    vera model.va --gpu=nvptx64 -o model.ptx                                 # the image alone
+    vera model.va --gpu=amdgcn:gfx1100 -o model.hsaco                        # needs `ld.lld`
 
 **No GPU has run this yet.** What was and was not checked: `docs/gpu/README.md`.
 

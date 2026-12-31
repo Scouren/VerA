@@ -157,7 +157,7 @@ uint64_t bitsOf(double v) {
 
 TEST(a_new_order_computes_the_same) {
   constexpr uint32_t kPrograms = 120;
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-order-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-order-" + std::to_string(getpid()));
   fs::create_directories(dir);
   CodegenOptions options;
   auto target = resolveTarget(options);

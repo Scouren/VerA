@@ -253,7 +253,7 @@ void Vpi::error(int32_t level, const std::string& code, const std::string& messa
   err_.level = level;
   err_.message = errMessage_.data();
   err_.code = errCode_.data();
-  err_.product = const_cast<PLI_BYTE8*>("vamsc");
+  err_.product = const_cast<PLI_BYTE8*>("VerA");
   err_.file = nullptr;
   err_.line = 0;
   if (level >= vpiError) {
@@ -283,7 +283,7 @@ int Vpi::runError(int32_t level, const std::string& code, const std::string& mes
   err_.level = level;
   err_.message = errMessage_.data();
   err_.code = errCode_.data();
-  err_.product = const_cast<PLI_BYTE8*>("vamsc");
+  err_.product = const_cast<PLI_BYTE8*>("VerA");
   err_.file = errFile_.empty() ? nullptr : errFile_.data();
   err_.line = line;
   return level >= vpiError ? fireReason(cbError) : 0;
@@ -568,7 +568,7 @@ vpiHandle Vpi::registerSystf(const s_vpi_systf_data* d, const s_vpi_analog_systf
           std::string(routine) + ": `" + s.name + "` is registered already (IEEE 1364-2005 27.34)");
     return nullptr;
   }
-  // A registration after the design was compiled is kept (VerA keeps it; Verilog-AMS 12.33
+  // A registration after the design was compiled is kept (VerA 0.23 keeps it; Verilog-AMS 12.33
   // does not refuse it), but no call of the compiled design can name it.
   s.handle = make(vpiUserSystf, systfs_.size(), s.analog ? 1 : 0);
   // The name is kept by value: the application's string may not outlive the call.

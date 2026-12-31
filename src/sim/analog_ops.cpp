@@ -164,7 +164,7 @@ int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nna
 
 // With its own tolerances (time_tol, expr_tol: arguments `at` and `at` + 1), an event found
 // outside the box they draw is late: the simulator is asked for a point just after the
-// interpolated crossing first, where the event then fires (VerA's rule; LRM 5.10.3.1,
+// interpolated crossing first, where the event then fires (VerA 0.23's rule; LRM 5.10.3.1,
 // 5.10.3.2).
 static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
                            uint32_t nargs, uint32_t at) {

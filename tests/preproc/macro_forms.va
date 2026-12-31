@@ -14,4 +14,4 @@ f = `\MY-GAIN ;
 g = 8 `BASE `DIGITS;
 `PROBE
 `resetall h = 1;
-`ifdef __VAMSC__ i = 1; `endif
+`ifdef __VERA__ i = 1; `endif

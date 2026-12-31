@@ -115,7 +115,7 @@ struct Diagnostic {
   std::vector<FixIt> fixits;
 };
 
-// The warning groups about source that the standard forbids and vamsc accepts: errors with --strict-lrm.
+// The warning groups about source that the standard forbids and VerA accepts: errors with --strict-lrm.
 inline constexpr std::string_view kLrmRuleGroups[] = {"contribution-net", "port-range", "portability", "lrm"};
 
 // The warnings the standards suggest without demanding them ("may issue a warning"): given only when asked

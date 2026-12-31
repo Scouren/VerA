@@ -328,7 +328,7 @@ bool Tables::replace(const Cone& c) {
     room_ -= rows.size() * e / 8;
     std::vector<LLVMValueRef> init;
     for (const uint64_t r : rows) init.push_back(LLVMConstInt(element, r, 0));
-    g = LLVMAddGlobal(mod_, array, "vamsc.table");
+    g = LLVMAddGlobal(mod_, array, "vera.table");
     LLVMSetInitializer(g, LLVMConstArray2(element, init.data(), init.size()));
     LLVMSetGlobalConstant(g, 1);
     LLVMSetLinkage(g, LLVMPrivateLinkage);

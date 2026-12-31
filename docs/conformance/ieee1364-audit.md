@@ -2,7 +2,7 @@
 
 The suite of `README.md` passes, so its score finds no more bugs. This audit asks what it does not test. For
 each clause: the rules looked at, the tests that hold them now, the deviations found, and what is open.
-Expected values are worked out from the rules, never taken from vamsc's output.
+Expected values are worked out from the rules, never taken from VerA's output.
 
 ## The means
 
@@ -13,10 +13,10 @@ Expected values are worked out from the rules, never taken from vamsc's output.
 | expressions against an evaluator of its own | `tools/digital_fuzz.py --kind exprs` | clause 5, 6.1, 9.2 to 9.6, 10.4, the constant evaluator |
 | clocked designs against a simulator of its own | `--kind clocks` | clause 9 and 11 without races |
 | races against the set of legal orders | `--kind races` | 11.4.2 |
-| the static schedule against the event queue | every kind (`VAMSC_DIG_PLAN=0`) | `src/dig/plan.cpp`, the kernels |
+| the static schedule against the event queue | every kind (`VERA_DIG_PLAN=0`) | `src/dig/plan.cpp`, the kernels |
 
 `tools/verilog_model.py` is the evaluator: it is written from the tables of clause 5 and shares nothing with
-vamsc. A value is a list of the characters 0, 1, x and z; widths run to 200 bits, ranges go up and down and below
+VerA. A value is a list of the characters 0, 1, x and z; widths run to 200 bits, ranges go up and down and below
 zero, indexes are x, negative and out of range.
 
 ### Is the static schedule one the standard allows?
@@ -29,7 +29,7 @@ before by some interleaving, statement by statement, with every wire updated at 
 
 ## Clauses
 
-"Deviations" are what vamsc did against the standard before this audit; all in the table are fixed.
+"Deviations" are what VerA did against the standard before this audit; all in the table are fixed.
 
 | clause | rules checked | tests | deviations found and fixed |
 |---|---|---|---|
@@ -78,7 +78,7 @@ Before: IOPATH, PORT, INTERCONNECT, PATHPULSE, SETUP and the like, by port name 
 * `$save`, `$incsave`, `$restart` (Annex C, informative) have no effect, with a warning; the callbacks of save and restart
   never happen. `$input`, `$key`, `$nokey` have no effect: see C.
 
-Left to the simulator by the standard, and what vamsc does:
+Left to the simulator by the standard, and what VerA does:
 
 * A function that disables a block it was called from (10.3: undefined): the caller goes on, with a run-time error.
 * The order in which a module's processes meet a race is one 11.4.2 allows, not the one other simulators choose.

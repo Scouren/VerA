@@ -1,5 +1,5 @@
 // The event-driven digital model of the device contract (vams_digital, ABI 6): a Verilog
-// library model the host drives through its ports, four-state, as `vamsc --run` simulates.
+// library model the host drives through its ports, four-state, as `vera --run` simulates.
 // q starts x, an asynchronous reset clears it, clock edges count, and `wrapped` (a
 // continuous assignment) wakes a process that prints.
 //@ host[ports]: ports

@@ -377,7 +377,7 @@ bool Sim::VpiHost::iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& ou
   switch (type) {
     case vpiModule: {
       // The module instances of this scope, those of the generate blocks inside it included
-      // (a generate scope is no instance: VerA, Verilog-AMS 11.2.2).
+      // (a generate scope is no instance: VerA 0.23, Verilog-AMS 11.2.2).
       auto walk = [&](auto&& self, uint32_t from) -> void {
         for (uint32_t c : s.scopes[from].children) {
           if (s.scopes[c].kind == ScopeKind::Module)
@@ -484,7 +484,7 @@ bool Sim::VpiHost::iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& ou
       return true;
     }
     case vpiContAssign:
-      // The assign statements, then the net declaration assignments (26.6.24; VerA's order).
+      // The assign statements, then the net declaration assignments (26.6.24; VerA 0.23's order).
       for (NodeKind k : {NodeKind::ContinuousAssign, NodeKind::Declarator})
         for (uint32_t i : inScope(assignsIn_, s.assigns, sc))
           if (!s.assigns[i].isPort && s.assigns[i].srcObj == kNone32 && s.assigns[i].node &&

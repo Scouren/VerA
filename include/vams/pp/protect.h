@@ -43,7 +43,7 @@ class Des {
 std::optional<std::string> cbcDecrypt(std::string_view key, std::string_view iv, std::string_view cipher);
 
 // ---- the key provider -------------------------------------------------------------------------
-// Keys reach vamsc only through --protect-keys=<file> and --protect-key=[owner:]name=<hex>.
+// Keys reach VerA only through --protect-keys=<file> and --protect-key=[owner:]name=<hex>.
 // The file is the suite's JSON profile (keys[].owner/name/key_hex, profile.iv_hex) or plain
 // lines `key <owner> <name> <hex>` / `iv <hex>` (# starts a comment).
 struct Key {
@@ -62,7 +62,7 @@ struct KeyRing {
 
 // ---- shared by the interpreter and the key provider ---------------------------------------------
 std::string lower(std::string_view s);
-bool symmetricMethod(std::string_view method);  // one vamsc has: des-cbc, 3des-cbc
+bool symmetricMethod(std::string_view method);  // one VerA has: des-cbc, 3des-cbc
 
 // ---- the lexer's question ---------------------------------------------------------------------
 // `afterPragma` is the offset just past a `pragma token. If its line is a `pragma protect
@@ -102,7 +102,7 @@ struct License {
 using LicenseCheck = std::function<std::expected<long long, std::string>(const License&)>;
 // The check for the libraries the command line names (--license-library): only those are
 // loaded. Empty without any. `runs`: false when the output is a file, which carries no
-// runtime license. The exit functions run when vamsc exits.
+// runtime license. The exit functions run when VerA exits.
 LicenseCheck licenseLibraries(std::vector<std::string> libraries, bool runs);
 
 struct PExpr;  // a pragma expression (protect.cpp)

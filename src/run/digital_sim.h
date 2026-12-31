@@ -53,7 +53,7 @@ using TK = TokenKind;
 // The library map of --libmap (13.2) into elaboration options; false after an error.
 bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& diags);
 
-// The elaborator and binder of `vamsc --run` (and of `vamsc --emit=exe`, which writes what it
+// The elaborator and binder of `vera --run` (and of `vera --emit=exe`, which writes what it
 // bound as a program's image): an elab::Elaborator that binds the design's Items into the
 // tables of the Kernel it also is, and answers the Kernel's questions about the syntax.
 struct Sim : elab::ParamsetElab, Kernel {

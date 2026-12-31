@@ -37,7 +37,7 @@ bool RollTables::make() {
                std::ranges::any_of(kernels[c].entries, [](const NodeEntry& e) { return e.react; });
     outSlots[c] = (rows(c) + static_cast<uint32_t>(kernels[c].entries.size())) * (react[c] ? 2 : 1);
   }
-  const char* asked = std::getenv("VAMSC_ROLL_TILE");  // (a test varies it)
+  const char* asked = std::getenv("VERA_ROLL_TILE");  // (a test varies it)
   tileOf.resize(comps), lane.resize(comps);
   cut(asked ? std::max(static_cast<uint32_t>(std::strtoul(asked, nullptr, 10)), 1u) : kTile);
 

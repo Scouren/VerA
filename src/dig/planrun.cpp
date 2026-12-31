@@ -59,7 +59,7 @@ void Kernel::startMade() {
 }
 
 void Kernel::planMissed(uint32_t obj) {
-  std::fprintf(stderr, "vamsc: internal error: digital plan: `%s` is watched but not in Plan::observed\n",
+  std::fprintf(stderr, "vera: internal error: digital plan: `%s` is watched but not in Plan::observed\n",
                std::string(symText(objects[obj].name)).c_str());
   std::abort();
 }

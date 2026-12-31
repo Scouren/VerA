@@ -100,7 +100,7 @@ static_assert((JACOBIAN_ENTRY_RESIST & JACOBIAN_ENTRY_REACT) == 0 && (ACCESS_FLA
 static_assert((CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN |
                CALC_RESIST_LIM_RHS | CALC_REACT_LIM_RHS) == (1 | 2 | 4 | 8 | 64 | 128));
 static_assert((ANALYSIS_DC | ANALYSIS_STATIC) == (2048 | 32768) && ENABLE_LIM == 256 && INIT_LIM == 512);
-// vamsc's own layout struct is copied by the emitter as an array of uint32_t.
+// VerA's own layout struct is copied by the emitter as an array of uint32_t.
 static_assert(sizeof(vams_osdi_layout) == VAMS_OSDI_LAYOUT_WORDS * sizeof(uint32_t) &&
               offsetof(vams_osdi_module, layout) == sizeof(void*) &&
               offsetof(vams_osdi_module, options) == sizeof(void*) + sizeof(vams_osdi_layout));
@@ -210,7 +210,7 @@ TEST(an_executable_does_not_embed_the_timing_report) {
   // --time and --stats print to the standard error; the testbench embeds the compiler's
   // diagnostics only, so the executable is the same bytes with and without them.
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-time-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-ut-time-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::string src = (dir / "tb.va").string(), exe = (dir / "tb").string();
   {
@@ -235,9 +235,9 @@ TEST(an_executable_does_not_embed_the_timing_report) {
 }
 
 TEST(a_program_refuses_a_parameter_that_is_no_number) {
-  // As `vamsc --run --param`: `1k` is not 1 and `abc` is not 0.
+  // As `vera --run --param`: `1k` is not 1 and `abc` is not 0.
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-param-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-ut-param-" + std::to_string(getpid()));
   fs::create_directories(dir);
   const std::string bench = "//! bias V(a) = 1\n";
   for (const std::string& head :
@@ -263,7 +263,7 @@ TEST(a_program_refuses_a_parameter_that_is_no_number) {
 TEST(a_mixed_program_refuses_a_parameter_its_digital_half_has_read) {
   // The digital half was elaborated with W = 4 when the program was built: another W for the analog half alone is wrong.
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-mixed-param-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-ut-mixed-param-" + std::to_string(getpid()));
   fs::create_directories(dir);
   const std::string src = (dir / "p.vams").string(), exe = (dir / "p").string();
   std::ofstream(src) << "//! solve\n//! time 0\n"
@@ -286,7 +286,7 @@ TEST(a_mixed_program_refuses_a_parameter_its_digital_half_has_read) {
 
 TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-ut-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::string src = (dir / "dev.va").string(), lib = (dir / "libdev.so").string(),
               archive = (dir / "libdev.a").string();
@@ -399,7 +399,7 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
 
 TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) {
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::string src = (dir / "two.va").string(), lib = (dir / "two.osdi").string();
   {
@@ -431,7 +431,7 @@ TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) 
     const OsdiDescriptor* d = static_cast<const OsdiDescriptor*>(dlsym(handle, "OSDI_DESCRIPTORS"));
     osdi_log_ptr* log = static_cast<osdi_log_ptr*>(dlsym(handle, "osdi_log"));
     CHECK(d != nullptr && log != nullptr && *log == nullptr);
-    // Nothing of vamsc's own interface leaks out of an OSDI library.
+    // Nothing of VerA's own interface leaks out of an OSDI library.
     CHECK(dlsym(handle, "vams_model_vres") == nullptr && dlsym(handle, "vres_eval_nodes") == nullptr &&
           dlsym(handle, "vams_osdi_eval") == nullptr && dlsym(handle, "vres_osdi_eval") == nullptr &&
           dlsym(handle, "vams_models") == nullptr);
@@ -629,11 +629,11 @@ TEST(the_node_form_classifies_ddt_and_binding_times) {
 }
 
 // A Verilog-AMS library, as a user builds it (no --testbench-device): the digital behaviour of
-// each module is what `vamsc --run` simulates, x and z included, whether the module has an
+// each module is what `vera --run` simulates, x and z included, whether the module has an
 // analog part too or not. (Until ABI 17 it was a two-state model: `q <= ~q` counted from 0.)
 TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-ms-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-ms-" + std::to_string(getpid()));
   fs::create_directories(dir);
   const std::string modules =
       std::string(kPrelude) +
@@ -754,7 +754,7 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
 // go on.
 TEST(an_endless_loop_in_a_digital_library_ends_its_instance_only) {
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-spin-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-spin-" + std::to_string(getpid()));
   fs::create_directories(dir);
   const std::string lib = (dir / "spin.so").string(), path = (dir / "spin.v").string();
   std::ofstream(path) << "module spin(input clk, input go, output reg [7:0] q);\n  reg [7:0] n;\n  initial q = 0;\n"
@@ -789,7 +789,7 @@ TEST(an_endless_loop_in_a_digital_library_ends_its_instance_only) {
 // it is vams_library_mixed; everything else that is digital is a model, whichever input it comes from.
 TEST(a_mixed_signal_library_holds_one_module_that_shares_signals) {
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-shared-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-shared-" + std::to_string(getpid()));
   fs::create_directories(dir);
   auto source = [&](const char* name, const std::string& text) {
     std::ofstream(dir / name) << text;
@@ -837,25 +837,25 @@ TEST(a_mixed_signal_library_holds_one_module_that_shares_signals) {
 }
 
 // Every tests/host/*.cva (Verilog-A), *.cvams (Verilog-AMS) and *.cv (Verilog; extensions of their own so that
-// vamsc-test leaves them alone) is built with --emit=shared; each `//@ host[NAME]: ARGS` line runs the host with
+// vera-test leaves them alone) is built with --emit=shared; each `//@ host[NAME]: ARGS` line runs the host with
 // ARGS and compares its stdout with <stem>.NAME.expected (`//@ host: ARGS`:
 // <stem>.expected); `//@ host-exit[NAME]: N` is the expected exit status (default 0).
-// VAMSC_BLESS=1 rewrites the expectation files.
+// VERA_BLESS=1 rewrites the expectation files.
 TEST(the_device_contract_serves_a_c_host) {
   namespace fs = std::filesystem;
 #ifdef VAMS_CONTRACT_HOST
   std::string host = VAMS_CONTRACT_HOST;
 #else
-  std::string host = "build/vamsc-contract-host";
+  std::string host = "build/vera-contract-host";
 #endif
-  if (const char* env = std::getenv("VAMSC_CONTRACT_HOST")) host = env;
+  if (const char* env = std::getenv("VERA_CONTRACT_HOST")) host = env;
   fs::path suite = "tests/host";
   if (!fs::exists(suite) || !fs::exists(host)) {
     std::fprintf(stderr, "    skipped: no %s or no %s (run from the source tree)\n", suite.c_str(), host.c_str());
     return;
   }
-  const bool bless = std::getenv("VAMSC_BLESS") != nullptr;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-contract-" + std::to_string(getpid()));
+  const bool bless = std::getenv("VERA_BLESS") != nullptr;
+  fs::path dir = fs::temp_directory_path() / ("vera-ut-contract-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::vector<fs::path> sources;
   for (const auto& e : fs::directory_iterator(suite))

@@ -6,7 +6,7 @@
 // transient points: values, Jacobian (an operator's derivative is the sum of its
 // partials times its arguments' tangents), what $strobe prints, retry and breakpoint
 // times. The testbench below is also run by the executable `--emit=exe` builds, whose
-// transcript must be the one `vamsc --run` prints, byte for byte.
+// transcript must be the one `vera --run` prints, byte for byte.
 //! analysis tran
 //! time 0, 1e-9, 2e-9, 3e-9, 4e-9
 //! bias V(b) = 0.1

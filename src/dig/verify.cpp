@@ -632,7 +632,7 @@ void verifyOrEnd(const Kernel& k) {
   std::string why = verifyTables(k);
   if (why.empty()) why = verifyPlan(k);
   if (why.empty()) return;
-  std::fprintf(stderr, "vamsc: internal error: digital plan: %s\n", why.c_str());
+  std::fprintf(stderr, "vera: internal error: digital plan: %s\n", why.c_str());
   std::abort();
 }
 

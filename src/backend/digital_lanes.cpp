@@ -986,8 +986,8 @@ void Emitter::measure() {
       function("vd_measure", Run, true, kNone32);
     } catch (const PackFail& f) {
       noPack.insert(packs[f.pack].refs[0]);
-      if (std::getenv("VAMSC_DIG_STATS"))
-        std::fprintf(stderr, "vamsc digital: %zu one-bit registers not packed: %s\n", packs[f.pack].refs.size(), f.why);
+      if (std::getenv("VERA_DIG_STATS"))
+        std::fprintf(stderr, "vera digital: %zu one-bit registers not packed: %s\n", packs[f.pack].refs.size(), f.why);
       LLVMDeleteFunction(making);
       continue;
     }
@@ -1021,7 +1021,7 @@ void Emitter::measure() {
       wide = std::max(elem, sizeOf(widest));
       std::erase_if(outs, [](const Out& o) { return o.partly; });
     } catch (const Refuse& r) {
-      if (std::getenv("VAMSC_DIG_STATS")) std::fprintf(stderr, "vamsc digital: no views: %s\n", r.why.c_str());
+      if (std::getenv("VERA_DIG_STATS")) std::fprintf(stderr, "vera digital: no views: %s\n", r.why.c_str());
       outs.clear(), viewConstants.clear();
       parts = 0;
     }

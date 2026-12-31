@@ -1,4 +1,4 @@
-/* What a device of `vamsc --emit=core` exports, interface version 14; docs/core.md says what every entry promises. The
+/* What a device of `vera --emit=core` exports, interface version 14; docs/core.md says what every entry promises. The
  * circuit simulator that reads it has the same in Zig (its docs/model_abi.h is the C face of version 13). Numbers in,
  * numbers out: no entry allocates, prints, reads a file or writes a global; any number of threads may call each. */
 #ifndef VAMS_CORE_H
@@ -22,7 +22,7 @@ enum {
   VAMS_CORE_NOT_AN_INTEGER = 2, /* a fraction, or beyond 32 bits, for an integer */
   VAMS_CORE_OUT_OF_RANGE = 4,   /* outside a declared range, or a card the model stops at ($fatal, $error) */
   VAMS_CORE_NOT_REAL = 5,       /* an integer parameter, asked for as a real one */
-  VAMS_CORE_STRUCTURE = 6       /* a value the structure depends on: another library (vamsc --param) */
+  VAMS_CORE_STRUCTURE = 6       /* a value the structure depends on: another library (VerA --param) */
 };
 /* the flags an evaluation returns, of all its elements */
 /* (1 was: an output is not finite. No entry looks for that: it took small devices a fifth of their time) */

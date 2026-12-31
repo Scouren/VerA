@@ -8,7 +8,7 @@
 
 using namespace vams;
 
-static Options parse(std::vector<std::string> args, std::string_view argv0 = "vamsc") {
+static Options parse(std::vector<std::string> args, std::string_view argv0 = "vera") {
   auto o = parseArgs(args, argv0);
   CHECK(o.has_value());
   return o ? *o : Options{};
@@ -77,7 +77,7 @@ TEST(an_output_that_cannot_be_written_is_an_error) {
 // --depfile names every file that an output is made of, the shape of a kernel too, by a rule that make reads.
 TEST(a_depfile_names_what_an_output_is_made_of) {
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-dep-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-dep-" + std::to_string(getpid()));
   fs::create_directories(dir / "with space");
   const std::string source = dir / "m.va", inner = dir / "with space" / "inner.va", deep = dir / "deep.va",
                     shape = dir / "s.shape", out_ = dir / "m.ll", rule = dir / "m.d";
@@ -110,7 +110,7 @@ TEST(a_depfile_names_what_an_output_is_made_of) {
 
 TEST(an_input_is_never_overwritten) {
   const std::filesystem::path source =
-      std::filesystem::temp_directory_path() / ("vamsc_input_" + std::to_string(getpid()) + ".v");
+      std::filesystem::temp_directory_path() / ("vera_input_" + std::to_string(getpid()) + ".v");
   std::ofstream(source) << "module m; endmodule\n";
   std::string out, err;
   CHECK_EQ(runCompiler(parse({"--emit=rtlil", "-o", source.string(), source.string()}), out, err), 2);
@@ -322,7 +322,7 @@ TEST(session_agrees_with_the_batch_compiler_after_random_edits) {
 }
 
 struct WatchedDirectory {
-  std::string name = (std::filesystem::temp_directory_path() / "vamsc-ut-watch-XXXXXX").string();
+  std::string name = (std::filesystem::temp_directory_path() / "vera-ut-watch-XXXXXX").string();
   std::filesystem::path dir = mkdtemp(name.data());
   ~WatchedDirectory() {
     std::error_code ignored;

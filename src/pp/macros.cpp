@@ -160,11 +160,11 @@ uint32_t Preprocessor::undef(const Seq& s, uint32_t i) {
 // LRM 10.7: `__LINE__, `__FILE__. LRM 10.5, in Verilog-AMS and its analog subset: __VAMS_ENABLE__;
 // __VAMS_COMPACT_MODELING__, which says that every compact modeling extension is supported
 // (Annex G, Table G.3); and "a predefined macro so that the module can conditionally include
-// (or exclude) portions of the source text specific to a particular simulator": __VAMSC__.
+// (or exclude) portions of the source text specific to a particular simulator": __VERA__.
 bool Preprocessor::isPredefined(std::string_view name) const {
   if (name == "__LINE__" || name == "__FILE__") return true;
   return opts_.language != Language::Verilog &&
-         (name == "__VAMS_ENABLE__" || name == "__VAMS_COMPACT_MODELING__" || name == "__VAMSC__");
+         (name == "__VAMS_ENABLE__" || name == "__VAMS_COMPACT_MODELING__" || name == "__VERA__");
 }
 
 bool Preprocessor::isDefined(std::string_view name) const {

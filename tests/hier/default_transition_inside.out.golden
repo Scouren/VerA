@@ -6,4 +6,4 @@ error[VA0318]: the `default_transition directive is not allowed in a module
    |   ^^^^ the directive before this token is inside module `default_transition_inside`
 
 error: `tests/hier/default_transition_inside.va`: 1 error
-note: run `vamsc --explain VA0318` for a detailed explanation of the first error
+note: run `vera --explain VA0318` for a detailed explanation of the first error

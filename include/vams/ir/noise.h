@@ -22,7 +22,7 @@ struct NoiseStructure {
   std::vector<uint32_t> sources;  // the noise calls, by first appearance
   struct Gen {
     uint32_t key = 0, source = 0;
-    std::string row, col;  // VerA's names of unknowns: Z and two hex digits for anything but [A-Za-z0-9_]
+    std::string row, col;  // VerA 0.23's names of unknowns: Z and two hex digits for anything but [A-Za-z0-9_]
   };
   std::vector<Gen> gens;
 };

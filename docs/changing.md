@@ -122,7 +122,7 @@ A row in `passes.def` at its position; define `runNAME(AmirModule&, PassContext&
 ### The kernels
 
 `src/backend/kernel` ([backend.md](backend.md)): `kernels.cpp` lists the variants, `setup_plan.cpp` what is computed once, `flow.cpp` branches and equations, `outputs.cpp` what is written, `batch.cpp` with `wfv.cpp` the lanes. A new
-number for a host: a field of `vams_env` (null allowed) and its buffer. Every kernel is compared with the interpreter by `check: backend` and `vamsc-test --kernel-vs-machine FILE`.
+number for a host: a field of `vams_env` (null allowed) and its buffer. Every kernel is compared with the interpreter by `check: backend` and `vera-test --kernel-vs-machine FILE`.
 
 ### A field of the contract or of OSDI
 
@@ -149,5 +149,5 @@ number for a host: a field of `vams_env` (null allowed) and its buffer. Every ke
 * **A column of a table**: the `MultiArray` type and its enum; every `push` stops compiling until it has the column. Update the `static_assert` on bytes per row: a size change is a decision.
 * **A SIMD kernel**: a field of `simd::Kernels`, `src/simd/kernels.cpp`, the scalar reference in `dispatch.cpp`, and `unittests/test_simd.cpp`.
 * **A language or a standard**: `languages.def`, `base/language.h`, the masks in the tables; `Preprocessor::keywordSetRank`.
-* **A check mode**: a function declared in `tools/vamsc-test/harness.h`, its line in `main.cpp`, its paragraph in `tests/README.md`.
+* **A check mode**: a function declared in `tools/vera-test/harness.h`, its line in `main.cpp`, its paragraph in `tests/README.md`.
 * **A document**: `tools/check_docs.py` checks that what README.md and docs/ name exists.

@@ -96,7 +96,7 @@ struct TempDir {
   fs::path path;
   std::string error;
   TempDir() {
-    std::string pattern = (fs::temp_directory_path() / "vamsc-XXXXXX").string();
+    std::string pattern = (fs::temp_directory_path() / "vera-XXXXXX").string();
     if (mkdtemp(pattern.data()))
       path = pattern;
     else
@@ -115,7 +115,7 @@ bool isBitcode(std::string_view object) {
 
 fs::path runtimeDir(const CodegenOptions& options) {
   std::string runtime = options.runtimeDir;
-  if (const char* env = std::getenv("VAMSC_RUNTIME_DIR")) runtime = env;
+  if (const char* env = std::getenv("VERA_RUNTIME_DIR")) runtime = env;
 #ifdef VAMS_RUNTIME_DIR
   if (runtime.empty()) runtime = VAMS_RUNTIME_DIR;
 #endif
@@ -272,7 +272,7 @@ void programCxx(LinkPlan& plan, const CodegenOptions& options) {
   ObjectCache* cache = options.services ? options.services->cache : nullptr;
   const std::string at = findProgram(options.linker);
   const Hash256 key =
-      Hasher().field("vamsc-libstdc++-1").field(at.empty() ? options.linker : be::fileIdentity(at)).finish();
+      Hasher().field("vera-libstdc++-1").field(at.empty() ? options.linker : be::fileIdentity(at)).finish();
   std::vector<std::string> known;
   std::string archive;
   if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1) {
@@ -380,14 +380,14 @@ class Linker {
       if (fs::path thin = runtime / "lto" / name; lto && fs::exists(thin, ec)) lib = thin;
       if (!fs::exists(lib, ec))
         return std::unexpected("cannot find the runtime library `" + lib.string() +
-                               "` (set --runtime-dir or $VAMSC_RUNTIME_DIR)");
+                               "` (set --runtime-dir or $VERA_RUNTIME_DIR)");
       libraries.push_back(lib);
     }
     return {};
   }
   Hash256 resultKey() const {
     Hasher h;
-    h.field("vamsc-link-1")
+    h.field("vera-link-1")
         .field(toolIdentity(options, lld))
         .field(lto ? std::format("thinlto O{}", options.optLevel) : "objects");
     for (const auto* list : {&plan.before, &plan.after})
@@ -471,7 +471,7 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
   std::string real = fs::canonical(path, ec).string();
   if (size_t at = real.find("/llvm-"); at != std::string::npos)
     if (unsigned v = static_cast<unsigned>(std::strtoul(real.c_str() + at + 6, nullptr, 10))) return v;
-  Hash256 key = Hasher().field("vamsc-lld-version-1").field(be::fileIdentity(path)).finish();
+  Hash256 key = Hasher().field("vera-lld-version-1").field(be::fileIdentity(path)).finish();
   std::vector<std::string> known;
   if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1)
     return static_cast<unsigned>(std::strtoul(known[0].c_str(), nullptr, 10));
@@ -486,11 +486,11 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
 
 }  // namespace
 
-// lld, the one of our own LLVM first: older ones cannot read our bitcode. $VAMSC_LD_LLD, then
+// lld, the one of our own LLVM first: older ones cannot read our bitcode. $VERA_LD_LLD, then
 // ld.lld in the directories an installation of libLLVM has beside it, ld.lld-<major>, ld.lld.
 std::string findLld() {
   static const std::string found = [] {
-    if (const char* env = std::getenv("VAMSC_LD_LLD")) return findProgram(env);
+    if (const char* env = std::getenv("VERA_LD_LLD")) return findProgram(env);
     unsigned major = 0, minor = 0, patch = 0;
     LLVMGetVersion(&major, &minor, &patch);
     const std::string number = std::to_string(major);

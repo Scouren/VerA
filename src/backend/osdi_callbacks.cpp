@@ -763,7 +763,7 @@ void passOn(Unit& x, const OsdiParts& of, const OsdiCallback& callback) {
 }  // namespace
 
 void emitOsdiCallbacks(Unit& x, const OsdiParts& of) {
-  if (!testSwitch("VAMSC_OSDI_GENERAL")) directCallbacks(x, of);
+  if (!testSwitch("VERA_OSDI_GENERAL")) directCallbacks(x, of);
   for (const OsdiCallback& callback : kOsdiCallbacks)
     if (callback.since <= x.opt.osdiVersion &&
         !LLVMGetNamedFunction(x.mod, (of.name + "_osdi_" + callback.name).c_str()))

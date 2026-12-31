@@ -1,6 +1,6 @@
 //@ check: run
 // Compiled to a native program (`--emit=exe`, src/backend/digital_codegen.cpp): the program
-// prints what `vamsc --run` prints (four-state, event-driven; the golden is the run's).
+// prints what `vera --run` prints (four-state, event-driven; the golden is the run's).
 // A clocked process and a continuous assignment: q toggles while en is 1, rst clears it.
 module toggle(clk, rst, en, q, both);
   input clk, rst, en;

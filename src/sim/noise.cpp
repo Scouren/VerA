@@ -264,7 +264,7 @@ bool SmallSignal::noiseSweep(double time) {
   return true;
 }
 
-// ---- `//! noise`: VerA's export claims ------------------------------------------------------------------------------
+// ---- `//! noise`: VerA 0.23's export claims ------------------------------------------------------------------------------
 namespace {
 
 std::string_view trimmed(std::string_view t) {

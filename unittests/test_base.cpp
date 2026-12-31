@@ -77,7 +77,7 @@ static_assert(kHash.find("module") != kHash.find("analog"));
 static_assert(fnv1a("abc") == fnv1a("abc") && fnv1a("abc") != fnv1a("abd"));
 
 TEST(hashes_are_deterministic) {
-  CHECK_EQ(hashString("vamsc"), hashString("vamsc"));
+  CHECK_EQ(hashString("vera"), hashString("vera"));
   CHECK(hashString("a") != hashString("b"));
   // Every length below the bulk kernel: the definition, a word at a time with the last one zero-extended.
   unsigned char text[136];

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Every kind of design that tools/digital_against.py knows, by an old and a new build of vamsc:
-#   tools/digital_kinds.sh OLD/vamsc NEW/vamsc FROM TO [--exe] [--dump] [--keep DIR]
+# Every kind of design that tools/digital_against.py knows, by an old and a new build of VerA:
+#   tools/digital_kinds.sh OLD/vera NEW/vera FROM TO [--exe] [--dump] [--keep DIR]
 # FROM and TO are seeds. Fails when a design differs.
 old=$1 new=$2 from=$3 to=$4
 shift 4

@@ -1,6 +1,6 @@
 // The digital simulator as a VPI host (IEEE 1364-2005 clauses 26 and 27; the part without a simulator: src/vpi/vpi.h).
 //
-// One object, Sim::VpiHost, answers for a design that is interpreted (`vamsc --run`), compiled
+// One object, Sim::VpiHost, answers for a design that is interpreted (`vera --run`), compiled
 // (src/run/program_vpi.h) or the digital half of a mixed-signal one. Its functions are divided by subject:
 //
 //   digital_vpi.cpp              the host's life, system task and function calls, vpi_control, the hooks of Sim

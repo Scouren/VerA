@@ -304,8 +304,8 @@ void shareEqual(Unit& x, const std::vector<LLVMValueRef>& made) {
     const Family& f = byShape.at(*shape)[n];
     if (f.members.size() >= kFamily && s.share(f)) ++families, shared += f.members.size();
   }
-  if (families && std::getenv("VAMSC_DIG_STATS"))
-    std::fprintf(stderr, "vamsc digital: %zu functions have the bodies of %zu\n", shared, families);
+  if (families && std::getenv("VERA_DIG_STATS"))
+    std::fprintf(stderr, "vera digital: %zu functions have the bodies of %zu\n", shared, families);
 }
 
 }  // namespace vams::be::cyc

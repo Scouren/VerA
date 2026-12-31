@@ -4,7 +4,7 @@
     tools/digital_benches.py SEED
 
 The benches are full of races on purpose: a compiled program must take them in the order in which
-`vamsc --run` does. They aim at src/backend/digital_fuse.h (the threads of a bench as one function)
+`vera --run` does. They aim at src/backend/digital_fuse.h (the threads of a bench as one function)
 and at the loops with the kernels in them: clocks from `always`, `forever` and loops, two of them that
 meet; stimulus with = and <=, from $random with and without a seed, x now and then; checkers at either edge; event controls
 with several items; waits, for outputs of the design too; tasks with delays and events in them, from several threads at once;

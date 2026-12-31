@@ -283,10 +283,10 @@ void idle(const Design& d, const std::map<uint32_t, uint32_t>& captured, const s
 struct Components {
   Unit& x;
   const dig::Kernel& k;
-  // For tests, VAMSC_DIG_FLOW: 0 lanes alone, 2 no lanes; 3, 4: digital_flow.h.
-  const char test = testSwitch("VAMSC_DIG_FLOW");
+  // For tests, VERA_DIG_FLOW: 0 lanes alone, 2 no lanes; 3, 4: digital_flow.h.
+  const char test = testSwitch("VERA_DIG_FLOW");
   const bool mayFlow = test != '0', onlyFlow = test >= '2';
-  const bool tell = std::getenv("VAMSC_DIG_STATS");
+  const bool tell = std::getenv("VERA_DIG_STATS");
 
   std::map<uint32_t, std::string> refused;  // process -> why it is out
   std::string none;                         // why there are no kernels at all
@@ -461,7 +461,7 @@ struct Components {
           std::make_unique<FlowKernel>(emitFlow(x, *design, *s, uniforms, std::format("vd_flow_{}", flows.size()))));
       return true;
     } catch (const Refuse& r) {
-      if (tell) std::fprintf(stderr, "vamsc digital: no program of its own: %s\n", r.why.c_str());
+      if (tell) std::fprintf(stderr, "vera digital: no program of its own: %s\n", r.why.c_str());
       takeBack();
       if (r.loop && !loops && mayFlow) return loops = again = true;  // once more, with a component that can have loops
       if (last && r.process != kNone32) {
@@ -478,7 +478,7 @@ struct Components {
     if (lanes.size() != 1 || ownClocks || onlyFlow || lanes[0]->says() || lanes[0]->ordered()) return false;
     if (!k.seen) return lanes[0]->exprN.size() < kCompact;
     const auto [program, chosen] = flowCosts(x, *design, *lanes[0], uniforms);
-    if (tell) std::fprintf(stderr, "vamsc digital: a cycle costs about %.0f, %.0f as a lane\n", program, chosen);
+    if (tell) std::fprintf(stderr, "vera digital: a cycle costs about %.0f, %.0f as a lane\n", program, chosen);
     return chosen < program;
   }
   // After a trial run: whether as many programs cost less than the lanes that have just been added.
@@ -488,13 +488,13 @@ struct Components {
     double apart = 0;
     for (const Shape* s : lanes) apart += kFlowCall + flowCosts(x, *design, *s, uniforms).first;
     if (tell)
-      std::fprintf(stderr, "vamsc digital: %zu lanes cost about %.0f, %.0f as programs\n", lanes.size(), together,
+      std::fprintf(stderr, "vera digital: %zu lanes cost about %.0f, %.0f as programs\n", lanes.size(), together,
                    apart);
     return apart < together;
   }
   void form(std::vector<Shape*>& lanes) {
     if (tell && lanes.size() == 1)
-      std::fprintf(stderr, "vamsc digital: a component of %zu expressions\n", lanes[0]->exprN.size());
+      std::fprintf(stderr, "vera digital: a component of %zu expressions\n", lanes[0]->exprN.size());
     const bool compact = isCompact(lanes);
     if (mayFlow && lanes.size() == 1 && !compact && asFlow(lanes[0], ownClocks)) return;
     if (again && ownClocks) return;
@@ -515,7 +515,7 @@ struct Components {
     } catch (const Refuse& r) {
       if (LLVMValueRef f = emitters.back()->making) LLVMDeleteFunction(f);
       takeBack(), flows.pop_back();
-      if (tell) std::fprintf(stderr, "vamsc digital: no lanes for %zu components: %s\n", lanes.size(), r.why.c_str());
+      if (tell) std::fprintf(stderr, "vera digital: no lanes for %zu components: %s\n", lanes.size(), r.why.c_str());
       for (Shape* s : lanes) {
         if (mayFlow && (lanes.size() != 1 || compact))
           asFlow(s, true);
@@ -529,7 +529,7 @@ struct Components {
     for (const std::vector<Shape*>& lanes : kinds) all.push_back(&lanes);
     const std::string why = verifyComponents(*design, all);
     if (why.empty()) return;
-    std::fprintf(stderr, "vamsc: internal error: digital components: %s\n", why.c_str());
+    std::fprintf(stderr, "vera: internal error: digital components: %s\n", why.c_str());
     std::abort();
   }
 };

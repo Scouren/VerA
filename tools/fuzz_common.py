@@ -2,7 +2,7 @@
 import argparse
 
 
-def fuzz_options(doc, seeds="1..20", program="--vamsc"):
+def fuzz_options(doc, seeds="1..20", program="--vera"):
     """An argument parser with what every fuzzer takes; `doc` is the script's own documentation."""
     parser = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(program, required=True)

@@ -1,4 +1,4 @@
-// The image of a bound digital design: what `vamsc --emit=exe design.v` writes into the
+// The image of a bound digital design: what `vera --emit=exe design.v` writes into the
 // program beside the machine code, and what the program reads back into a Kernel.
 //
 // It is the elaborated design (elab::Design and the names of its interner), the tables
@@ -24,7 +24,7 @@ struct DiagSite {
   uint32_t file = 0, offset = 0;  // the sort key of src/diag/render.cpp (file 0: no location)
   std::string error, warning, noProgress;
 };
-struct CompiledDiag {  // a diagnostic of the compilation, as `vamsc --run` prints it
+struct CompiledDiag {  // a diagnostic of the compilation, as `vera --run` prints it
   uint32_t file = 0, offset = 0, seq = 0;
   uint8_t severity = 0;  // 0 note, 1 warning, 2 error
   std::string text;
@@ -43,7 +43,7 @@ struct ProgramInfo {
   uint32_t errorLimit = 0xFFFFFFFFu;
   std::string inputName;
   // The digital half of a split Verilog-AMS design (src/mixed): diagnostics are printed as
-  // `vamsc --run` prints the digital half's (src/mixed/run.cpp): `compiled` (its
+  // `vera --run` prints the digital half's (src/mixed/run.cpp): `compiled` (its
   // elaboration) again for every run of the half, then the run's, sorted, with no summary,
   // after `prefix` (what the compiler printed).
   bool mixed = false;

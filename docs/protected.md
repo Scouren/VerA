@@ -1,26 +1,26 @@
 # Protected envelopes (IEEE 1364-2005 clause 28, `` `pragma protect ``)
 
-vamsc reads decryption envelopes: it decodes and decrypts their blocks with keys given on
+VerA reads decryption envelopes: it decodes and decrypts their blocks with keys given on
 the command line, checks their digests, and compiles the cleartext as if it were written
 where the envelope is. The cleartext stays hidden: diagnostics, dumps and VPI do not show it.
-vamsc provides no encryption service: an encryption envelope (`` `pragma protect begin ``
+VerA provides no encryption service: an encryption envelope (`` `pragma protect begin ``
 ... `` end ``) is refused (VA1509).
 
 ## Usage
 
-    vamsc ip.v --protect-keys=keys.json                       # JSON key profile (below)
-    vamsc ip.v --protect-key=Vendor:k1=0123456789abcdef --protect-iv=1234567890abcdef
+    vera ip.v --protect-keys=keys.json                       # JSON key profile (below)
+    vera ip.v --protect-key=Vendor:k1=0123456789abcdef --protect-iv=1234567890abcdef
 
 * `--protect-keys=<file>` (repeatable): the suite's JSON profile
   `{"profile": {"iv_hex": ...}, "keys": [{"owner", "name", "key_hex"}]}`, or plain lines
   `key <owner> <name> <hex>`, `iv <hex>` (`#` comments).
 * `--protect-key=[<owner>:]<name>=<hex>`: one key, 8 bytes (des-cbc) or 16/24 (3des-cbc).
 * `--protect-iv=<hex>`: the CBC IV. Without one, the first ciphertext block is the IV.
-* Keys reach vamsc only through these options; nothing is built in.
+* Keys reach VerA only through these options; nothing is built in.
 
 ## What is implemented
 
-| Clause 28 item | vamsc |
+| Clause 28 item | VerA |
 |---|---|
 | encodings (28.4.9) | uuencode (historical lines + zero-length line, with or without the begin/end frame), base64 (RFC 4648), quoted-printable (RFC 2045), raw; `bytes=` checked |
 | data/key/digest methods (Table 28-3) | des-cbc, 3des-cbc (EDE), PKCS#7 padding. Others: VA1503 |
@@ -72,10 +72,10 @@ Diagnostics VA1500-VA1511 (`docs/diag/`).
 * Asymmetric methods (rsa, elgamal, pgp-rsa) and the optional ciphers (aes, blowfish,
   twofish, serpent, cast128), md2 and ripemd-160 are not implemented (VA1503).
 * `*_public_key` lines are decoded and ignored.
-* IEEE 1364 fixes neither IV transport nor padding; vamsc's profile is PKCS#7 and an IV
+* IEEE 1364 fixes neither IV transport nor padding; VerA's profile is PKCS#7 and an IV
   from the key provider, else prefixed to the ciphertext.
 * Message arguments of a diagnostic located in clear text can still name a protected
   object (e.g. an instance port); the location and source lines are hidden only when the
   diagnostic points into protected text. Programmatic consumers of `Diagnostic` (the test
   runner's annotation matcher) see unredacted messages; only rendering redacts.
-* vamsc does not encrypt (no encryption service, 28.2.1).
+* VerA does not encrypt (no encryption service, 28.2.1).

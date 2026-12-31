@@ -1,7 +1,7 @@
 /* A model's GPU kernels through HIP on an AMD GPU, compared with the CPU's bit for bit.
  *
- *   vamsc model.va --emit=shared --gpu=amdgcn:gfx90a -o libmodel.so      (the card's own processor: rocminfo)
- *   hipcc launch_hip.c -I <vamsc>/runtime -ldl -lm -o launch_hip
+ *   VerA model.va --emit=shared --gpu=amdgcn:gfx90a -o libmodel.so      (the card's own processor: rocminfo)
+ *   hipcc launch_hip.c -I <vera>/runtime -ldl -lm -o launch_hip
  *   ./launch_hip ./libmodel.so [instances]
  *
  * NOT RUN BY ITS AUTHORS: no AMD GPU and no ROCm were available (docs/gpu/README.md). */

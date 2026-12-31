@@ -67,7 +67,7 @@ struct Flow : FlowBody {
   using FlowBody::FlowBody;
   static constexpr uint32_t kWhole = 1200;  // a component that costs more is cut into parts
   std::string name;
-  const char test = testSwitch("VAMSC_DIG_FLOW");  // 3: the slow version alone; 4: everything in parts
+  const char test = testSwitch("VERA_DIG_FLOW");  // 3: the slow version alone; 4: everything in parts
   bool split = false;
   std::vector<Part> parts;  // the logic first, in the order of evaluation
   uint32_t numLogic = 0;
@@ -398,7 +398,7 @@ struct Flow : FlowBody {
   // Nets that others read (Shape::outs), when somebody looks.
   LLVMValueRef viewFunction(uint32_t part);
 
-  void tellLayout();  // VAMSC_DIG_STATS=4: where everything lies in the state
+  void tellLayout();  // VERA_DIG_STATS=4: where everything lies in the state
 
   FlowKernel make(const std::string& prefix);
   // The slow version of a component in one part says itself what it left unknown.

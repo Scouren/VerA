@@ -122,7 +122,7 @@ bool Sim::VpiHost::udpValue(Obj* o, p_vpi_value out) {
     if (out->format == vpiVectorVal) {
       // One 16-bit entry per symbol: its character in the high byte, or an edge's two
       // levels (`(01)` = '0' << 8 | '1'); entries 4k, 4k+1 in vector[k].aval (high half
-      // first), 4k+2, 4k+3 in its bval (the layout VerA gives).
+      // first), 4k+2, 4k+3 in its bval (the layout VerA 0.23 gives).
       std::vector<uint32_t> sym;
       for (size_t i = 0; i < row.size(); ++i) {
         char c = row[i];

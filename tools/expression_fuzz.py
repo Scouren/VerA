@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Random integer expressions: analog and digital code must give the same values.
 
-    tools/expression_fuzz.py --vamsc build/vamsc [--seeds 1..20] [--count N] [--keep DIR] [-j N]
+    tools/expression_fuzz.py --vera build/vera [--seeds 1..20] [--count N] [--keep DIR] [-j N]
 
 A seed is one Verilog design (`initial`) and one Verilog-A module with the same expressions over the same
 integers, up to 32 bits wide. Of each: its value assigned to an integer, its value as a real, whether it is true,
@@ -111,8 +111,8 @@ def sources(exprs):
     return verilog, analog
 
 
-def run(vamsc, path):
-    q = subprocess.run([vamsc, "-w", path, "--run"], capture_output=True, text=True, timeout=300)
+def run(vera, path):
+    q = subprocess.run([vera, "-w", path, "--run"], capture_output=True, text=True, timeout=300)
     rows = dict(l.split(" ", 1) for l in q.stdout.splitlines() if re.match(r"[ps]?\d+ ", l))
     return rows, q.stderr
 
@@ -121,12 +121,12 @@ def one(job):
     args, seed = job
     g = Gen(seed)
     exprs = [g.expr(g.r.choice([1, 2, 2, 3])) for _ in range(args.count)]
-    with tempfile.TemporaryDirectory(prefix="vamsc-expr-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="vera-expr-") as scratch:
         where = args.keep or scratch
         paths = [os.path.join(where, "e%d%s" % (seed, ext)) for ext in (".v", ".va")]
         for path, text in zip(paths, sources(exprs)):
             with open(path, "w") as f: f.write(text)
-        (digital, err_v), (analog, err_a) = [run(args.vamsc, path) for path in paths]
+        (digital, err_v), (analog, err_a) = [run(args.vera, path) for path in paths]
     out = []
     for what, rows, err in ("Verilog", digital, err_v), ("Verilog-A", analog, err_a):
         if len(rows) < len(exprs): out.append("seed %d: the %s source did not run: %s" % (seed, what, err[:400]))
@@ -144,7 +144,7 @@ def main():
     ap.add_argument("--count", type=int, default=40, help="expressions of a seed")
     ap.add_argument("-j", type=int, default=1)
     args = ap.parse_args()
-    args.vamsc = os.path.abspath(args.vamsc)
+    args.vera = os.path.abspath(args.vera)
     if args.keep: os.makedirs(args.keep, exist_ok=True)
     differ = 0
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:

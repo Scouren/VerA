@@ -4,9 +4,9 @@
     tools/digital_speed.py --build build                 # fails when a design needs over 4 % more
     tools/digital_speed.py --build build --write-baseline
 
-The program of 2010 cycles must also print, and dump, what `vamsc --run` does.
+The program of 2010 cycles must also print, and dump, what `vera --run` does.
 
-Two counts per design of `vamsc-bench --source dig-...`: `start`, a run of 10 cycles, and `cycles`,
+Two counts per design of `vera-bench --source dig-...`: `start`, a run of 10 cycles, and `cycles`,
 what 2000 more cost; `events`: 50 steps of the netlists and benches in tests/bench/events, on the event queue alone. For the transients below: points of the runner instead of cycles. A count is the same whatever the machine is doing; the target CPU is fixed.
 Another version of LLVM gives other counts, so the baseline is that of the build's type and version:
 tests/bench/digital-<type>-llvm<version>.txt.
@@ -91,17 +91,17 @@ def count_in(tmp, build, design, cycles, queue_alone):
         elif design in UNTUNED + OUTPUT or design.removeprefix("obs-").startswith(("rv32", "mix")):
             source = [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "digital_rtl.py"), f"{design}:{cycles}"]
         else:
-            source = [build + "/vamsc-bench", "--source", f"dig-{design}:{cycles}"]
+            source = [build + "/vera-bench", "--source", f"dig-{design}:{cycles}"]
         subprocess.run(source, check=True, stdout=f)
-    env = {k: x for k, x in os.environ.items() if not k.startswith("VAMSC_DIG_")}
+    env = {k: x for k, x in os.environ.items() if not k.startswith("VERA_DIG_")}
     if queue_alone:
-        env["VAMSC_DIG_PLAN"] = "0"
-    subprocess.run([build + "/vamsc", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True, env=env)
+        env["VERA_DIG_PLAN"] = "0"
+    subprocess.run([build + "/vera", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True, env=env)
     r = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", exe], check=True, capture_output=True, text=True, env=env, cwd=tmp)
     dump = os.path.join(tmp, "dump.vcd")
     shown = r.stdout + changes(dump)
     if cycles > 10:   # the large designs beside the reference, once
-        want = subprocess.run([build + "/vamsc", "-w", "--run", v], check=True, capture_output=True, text=True, env=env, cwd=tmp).stdout + changes(dump)
+        want = subprocess.run([build + "/vera", "-w", "--run", v], check=True, capture_output=True, text=True, env=env, cwd=tmp).stdout + changes(dump)
         if shown != want:
             print(f"  {design}: the program does not print what --run prints ({len(shown)} and {len(want)} characters)  WRONG")
             WRONG.append(design)

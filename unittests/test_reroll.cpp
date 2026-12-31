@@ -1,5 +1,5 @@
 // Repeated instances share one kernel (src/backend/reroll.h): the kernels over tables give the
-// bits of the straight-line ones (VAMSC_REROLL=0), at every vector width.
+// bits of the straight-line ones (VERA_REROLL=0), at every vector width.
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -128,10 +128,10 @@ struct Library {
     static int serial = 0;  // dlclose may keep a library that has C++ in it: every one gets a path of its own
     path = dir + "/" + name + std::to_string(serial++) + (rolled ? ".rolled" : ".plain") + ".so";
     args.insert(args.end(), {"--emit=shared", "-o", path, src});
-    setenv("VAMSC_REROLL", rolled ? "all" : "0", 1);
+    setenv("VERA_REROLL", rolled ? "all" : "0", 1);
     std::string out, err;
     if (runCompiler(parseArgs(args).value(), out, err) != 0) std::fprintf(stderr, "%s\n", err.c_str());
-    unsetenv("VAMSC_REROLL");
+    unsetenv("VERA_REROLL");
     handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) return;
     auto models = static_cast<const vams_model* const*>(dlsym(handle, "vams_models"));
@@ -208,7 +208,7 @@ void comparePoints(const vams_model& p, const vams_model& r, const Vec& V, const
 void compare(const std::string& name, const std::string& source, std::vector<std::string> args) {
   args.insert(args.end(), {"--point-kernel", "--small-signal"});
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-reroll-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-reroll-" + std::to_string(getpid()));
   fs::create_directories(dir);
   {
     Library plain(dir.string(), name, source, args, false), rolled(dir.string(), name, source, args, true);
@@ -447,10 +447,10 @@ TEST(rerolled_compact_models) {
 }
 TEST(rerolling_does_not_depend_on_where_a_tile_ends) {
   for (const char* tile : {"1", "40", "100000"}) {
-    setenv("VAMSC_ROLL_TILE", tile, 1);
+    setenv("VERA_ROLL_TILE", tile, 1);
     compare("chain", chain(24), {"-O1"});
     compare("sources", sources(20), {"-O1"});
     compare("counters", counters(24), {"-O1"});
-    unsetenv("VAMSC_ROLL_TILE");
+    unsetenv("VERA_ROLL_TILE");
   }
 }

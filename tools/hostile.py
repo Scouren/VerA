@@ -3,7 +3,7 @@
 end, sizes no machine has. Each one is refused with the message given here, or runs and prints what
 the standard says: never a crash, more than 1.2 GB of memory, or more time than --seconds.
 
-  python3 tools/hostile.py --vamsc build/vamsc [--filter part of a name] [--programs]
+  python3 tools/hostile.py --vera build/vera [--filter part of a name] [--programs]
 
 --programs: those that run also as compiled programs, with the same output.
 """
@@ -121,28 +121,28 @@ def run(command, where, seconds, megabytes):
 
 def cli():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--vamsc", required=True)
+    a.add_argument("--vera", required=True)
     a.add_argument("--filter", default="")
     a.add_argument("--skip", default="$.", help="a regular expression: these names are left out")
     a.add_argument("--programs", action="store_true")
     a.add_argument("--seconds", type=int, default=60, help="of processor time, for one source")
     a.add_argument("--megabytes", type=int, default=1200, help="of memory, for one source")
-    a.add_argument("--sanitized", action="store_true", help="vamsc is a sanitizer build")
+    a.add_argument("--sanitized", action="store_true", help="vera is a sanitizer build")
     o = a.parse_args()
     os.environ["ASAN_OPTIONS"] = os.environ.get("ASAN_OPTIONS", "") + f":hard_rss_limit_mb={2 * o.megabytes}"
     addresses = 0 if o.sanitized else o.megabytes + 1500   # 512 MB of stack, and the libraries
-    vamsc, bad, done = os.path.abspath(o.vamsc), 0, 0
+    vera, bad, done = os.path.abspath(o.vera), 0, 0
     for name, source, status, expected, *more in CASES:
         if o.filter not in name or re.search(o.skip, name):
             continue
         file = name if "." in name else name + ".v"
-        with tempfile.TemporaryDirectory(prefix="vamsc-hostile-") as where:
+        with tempfile.TemporaryDirectory(prefix="vera-hostile-") as where:
             with open(os.path.join(where, file), "w", newline="") as f:
                 f.write(source)
             for other, text in (more[0] if more else {}).items():
                 with open(os.path.join(where, other), "w") as f:
                     f.write(text)
-            base = [vamsc, "-w", "--no-cache", "--color=never"]
+            base = [vera, "-w", "--no-cache", "--color=never"]
             runs = [("--run", [base + ["--run", file]])]
             if o.programs and status in (0, 3) and file.endswith((".v", ".va")):
                 level = ["-O0"] if file.endswith(".v") else []

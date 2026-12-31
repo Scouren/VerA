@@ -43,7 +43,7 @@ struct ModuleConfig {
   bool bitcode = false;  // the result is ThinLTO bitcode (link.cpp), not machine code
   OrderOptions order;    // of compact kernels, after the passes (order.cpp)
   std::string text() const {
-    return std::format("vamsc-module-7|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
+    return std::format("vera-module-7|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
                        target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object", order.text());
   }
@@ -202,9 +202,9 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
 }
 
 // A bitcode image through LLVM, in a context of its own.
-// VAMSC_TIME_MODULES=1: what each module took, on stderr (measurements).
+// VERA_TIME_MODULES=1: what each module took, on stderr (measurements).
 struct ModuleTimer {
-  const bool on = std::getenv("VAMSC_TIME_MODULES") != nullptr;
+  const bool on = std::getenv("VERA_TIME_MODULES") != nullptr;
   const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   std::string names;
   double passes = 0, ordering = 0;
@@ -221,7 +221,7 @@ struct ModuleTimer {
   }
   ~ModuleTimer() {
     if (on)
-      std::fprintf(stderr, "vamsc module: %.3f s, passes %.3f, order %.4f (%zu in %zu blocks, %zu up, %zu down),%s\n",
+      std::fprintf(stderr, "vera module: %.3f s, passes %.3f, order %.4f (%zu in %zu blocks, %zu up, %zu down),%s\n",
                    seconds(), passes, ordering, order.items, order.blocks, order.up, order.down, names.c_str());
   }
 };
@@ -231,7 +231,7 @@ std::string compileFresh(const ModuleImage& image, const ModuleConfig& cfg, std:
   LLVMContextRef c = LLVMContextCreate();
   quietDiagnostics(c);
   LLVMMemoryBufferRef buffer =
-      LLVMCreateMemoryBufferWithMemoryRangeCopy(image.bitcode.data(), image.bitcode.size(), "vamsc");
+      LLVMCreateMemoryBufferWithMemoryRangeCopy(image.bitcode.data(), image.bitcode.size(), "vera");
   LLVMModuleRef mod = nullptr;
   std::string object;
   if (LLVMParseBitcodeInContext2(c, buffer, &mod)) {
@@ -317,7 +317,7 @@ void alignWideFrames(Unit& x) {
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
     size_t length = 0;
     const char* name = LLVMGetValueName2(f, &length);
-    if (std::string_view(name, length).starts_with("vamsc_"))
+    if (std::string_view(name, length).starts_with("vera_"))
       continue;  // the math library: small, called often, and spills around rare lanes only
     bool wide = false;
     for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb && !wide; bb = LLVMGetNextBasicBlock(bb))
@@ -395,11 +395,11 @@ class TablesApart {
 };
 
 // The unit as emitted, for the record of what became of it. The cut and the partition are
-// vamsc's own code, so the key holds vamsc's build.
+// VerA's own code, so the key holds VerA's build.
 Hash256 unitKey(const Unit& x, bool lto) {
   static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
   Hasher h;
-  h.field("vamsc-unit-3").field(self).field(configText(x, lto)).field(x.tag).field(x.largeBody ? "large" : "");
+  h.field("vera-unit-3").field(self).field(configText(x, lto)).field(x.tag).field(x.largeBody ? "large" : "");
   const TablesApart tables(x.mod);
   tables.hash(h);
   LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
@@ -507,7 +507,7 @@ std::string be::textOf(LLVMModuleRef mod) {
 
 const std::string& be::llvmIdentity() {
   static const std::string identity = [] {
-    const char* extra = std::getenv("VAMSC_LLVM_ARGS");
+    const char* extra = std::getenv("VERA_LLVM_ARGS");
     return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
   }();
   return identity;

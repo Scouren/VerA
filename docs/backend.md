@@ -65,7 +65,7 @@ columns (`AOp::Turn`, made there only). Checked operands leave marks, `ac_stim` 
 | 64, straight-line / rolled | 23.9 / 6.9 | 12.3 / 2.9 | 1,353 / 101 | 1,483 / 130 |
 | 1,024, straight-line / rolled | no end: 155 s, then out of memory at 5.8 GB / 33.8 | - / 25.0 | - / 1,430 (matrix kept, `VAMS_POINT_JACOBIAN_KEPT`) | - / 79,000, most of it to clear the dense matrix |
 
-Not rolled: a store under a condition, port branches; in small signal a `ddt` of a `ddt`. `VAMSC_REROLL=0` switches it off.
+Not rolled: a store under a condition, port branches; in small signal a `ddt` of a `ddt`. `VERA_REROLL=0` switches it off.
 
 ### An order of our own (`order.cpp`)
 
@@ -80,7 +80,7 @@ form for 2, 4 and 8 lanes and LLVM IR. The constant folder, the interpreter, eve
 CPU. `fma` is written in the algorithm; below x86-64-v3 it is emulated (ten times slower, same bits). A NaN result is always the same NaN.
 
 * Largest error seen (a million points in each of 40 ranges against 113 bits): 0.81 ulp; `exp` 0.54, `ln` 0.61, `pow` 0.55. glibc's vector library
-  allows itself 4. `vamsc-gm` compares every width of every instruction set with the native library, also a few units beside each threshold of the code (2,000,000
+  allows itself 4. `vera-gm` compares every width of every instruction set with the native library, also a few units beside each threshold of the code (2,000,000
   points a function: no bit differs). Check with it and `tools/measure/gm_ulp.c` after a change; the tables come from `tools/gen/gm_tables.py`.
 * Against glibc: scalar `exp` 0.67, `pow` 0.91, `ln` 1.11 of the time; 8 lanes `exp` 0.66 to 0.99, `pow` 0.76; slower in lanes: `tan` 1.6, `hypot` 2.2.
 
@@ -97,7 +97,7 @@ The back end uses LLVM's C API, versions 18 to 23, and asks the loaded library f
 * **What LLVM is not asked to do.** The image of a design stands beside the bitcode, not in it (`ModuleImage::Table`): a hundred instructions a byte saved.
   Set-up code is cold and gets three passes, not `default<O1>`. Models have a pass order of our own (`pipelineOf`). Together, instructions of a whole compilation:
   PSP103 and BSIM4 -42 %, BSIM3 -30 %, a small diode -10 %, designs -1 to -16 %; a model's run within 0.3 %, its results the same bits.
-* **`$VAMSC_LLVM_ARGS`** hands LLVM its own options (`-time-passes`).
+* **`$VERA_LLVM_ARGS`** hands LLVM its own options (`-time-passes`).
 
 ## What is compiled again (`object_cache.cpp`)
 
@@ -109,7 +109,7 @@ The back end uses LLVM's C API, versions 18 to 23, and asks the loaded library f
 
 Configuration is LLVM's version, the resolved CPU, the pipeline and the options. The front end and the emission of IR always run (0.1 s for 200 models),
 so no key can miss a language feature. A record's check covers its key, and a temporary file belongs to who made it: containers that share the directory have equal process numbers. A unit ends where a model's own name and size say so (`boundaryAfter`), so an edit stays local. `--cache-verify`
-compiles again and compares. The cache is `~/.cache/vamsc`, at most 1 GiB.
+compiles again and compares. The cache is `~/.cache/vera`, at most 1 GiB.
 
 `--lto=auto` inlines the run-time library into kernels that call it (ThinLTO through lld; the libraries exist as bitcode in `<build>/lto`).
 
@@ -135,13 +135,13 @@ of it LLVM's scheduler). What needs the run-time library is refused by name (`VA
 
 | | |
 |---|---|
-| `VAMSC_REROLL=0`, `=all` | no re-rolling; re-roll whatever the size |
-| `VAMSC_CFG_LANES=0` | batches one instance after the other |
-| `VAMSC_CARD_PATTERN=0`, `VAMSC_WARM=0`, `VAMSC_SETTLED_LOOPS=0`, `VAMSC_TOLD_LATER=0` | without the rule of that name |
-| `VAMSC_OSDI_GENERAL=1` | the OSDI callbacks of `runtime/vams_osdi.c` instead of the emitted ones |
-| `VAMSC_EAGER_NOISE=1` | the noise in every evaluation of a contract library |
-| `VAMSC_OSDI_EAGER=1` | op-variables, noise arguments and all state at every evaluation |
-| `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module |
+| `VERA_REROLL=0`, `=all` | no re-rolling; re-roll whatever the size |
+| `VERA_CFG_LANES=0` | batches one instance after the other |
+| `VERA_CARD_PATTERN=0`, `VERA_WARM=0`, `VERA_SETTLED_LOOPS=0`, `VERA_TOLD_LATER=0` | without the rule of that name |
+| `VERA_OSDI_GENERAL=1` | the OSDI callbacks of `runtime/vams_osdi.c` instead of the emitted ones |
+| `VERA_EAGER_NOISE=1` | the noise in every evaluation of a contract library |
+| `VERA_OSDI_EAGER=1` | op-variables, noise arguments and all state at every evaluation |
+| `VERA_TIME_MODULES=1` | seconds, passes and functions of each LLVM module |
 
 `tools/measure/ab_osdi.c` compares and times two OSDI libraries of one source, `ab_library.c` two contract libraries, `tools/osdi_compare.c` libraries of two
 compilers. Time in turns and take medians over processes: on a shared machine single runs are off by 20 %, and the circuit allocated first is up to

@@ -1,4 +1,4 @@
-// `vamsc --run` (see run/runner.h): from a compilation to a device, then the reference runner.
+// `vera --run` (see run/runner.h): from a compilation to a device, then the reference runner.
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -216,21 +216,21 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
     return kRunUsage;
   }
   if (c.language == Language::Verilog) {  // EXTEND: the digital simulator takes over here
-    err += "vamsc: --run: the reference runner executes analog modules; a Verilog design needs the digital simulator\n";
+    err += "vera: --run: the reference runner executes analog modules; a Verilog design needs the digital simulator\n";
     return kRunUnsupported;
   }
   if (!tb->unsupported.empty()) return runUnsupported(err, "directive `//! " + tb->unsupported[0] + "`");
 
   size_t top = testbenchModule(c, &*tb);
   if (top == SIZE_MAX) {
-    err += "vamsc: --run: the input has no module to run\n";
+    err += "vera: --run: the input has no module to run\n";
     return kRunUsage;
   }
   for (const HModule& m : c.hir.modules)
     if (!m.instances.empty())  // EXTEND(hierarchy): a device per instance, one system
       return runUnsupported(err, "a module hierarchy (instances)");
   if (auto ok = verifyAmir(c.amir.modules[top]); !ok) {
-    err += "vamsc: internal compiler error: AMIR of module `" + std::string(c.strings.str(c.hir.modules[top].name)) +
+    err += "vera: internal compiler error: AMIR of module `" + std::string(c.strings.str(c.hir.modules[top].name)) +
            "` failed verification after `lower`: " + ok.error() + "\n";
     return 70;
   }
@@ -299,7 +299,7 @@ int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::s
   for (auto& unit : units) {
     renderCompilationDiagnostics(*unit, render, true, err);
     if (!unit->usageError.empty()) {
-      err += "vamsc: --run: " + unit->usageError + "\n";
+      err += "vera: --run: " + unit->usageError + "\n";
       return 2;
     }
     failed = failed || unit->diags.hasErrors();

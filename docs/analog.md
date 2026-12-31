@@ -1,6 +1,6 @@
 # Verilog-A: hierarchy, the analog language, the runner
 
-What happens to an analog source between the parser and a printed transcript, and how vamsc reads the places where the LRM
+What happens to an analog source between the parser and a printed transcript, and how VerA reads the places where the LRM
 (Verilog-AMS 2023) leaves a choice. The rules clause by clause, with their tests: `conformance/vams-audit.md`.
 
 ```
@@ -66,7 +66,7 @@ Largest error against closed forms, over all points or ten declared times (relto
 with Q = 100 over 20 periods 0.18 / 0.036 in 797 / 1,763; a ring oscillator 0.059 / 0.010 in 854 / 1,868. ngspice 47 at the same settings: RLC 1.56 / 0.64 in
 187 / 427 points, ring 1.1 / 0.26 in 168 / 461.
 
-## Choices the LRM leaves, and what vamsc does
+## Choices the LRM leaves, and what VerA does
 
 | Subject | Here |
 |---|---|
@@ -75,8 +75,8 @@ with Q = 100 over 20 periods 0.18 / 0.036 in 797 / 1,763; a ring oscillator 0.05
 | `idt(x)` without an initial condition (4.5.4), `laplace_*` with a pole at s = 0, `zi_*` with one at z = 1 (4.5.11, 4.5.12) | an unknown of its own whose equation at DC is x = 0, solved for also without `//! solve`. Outside a feedback loop it is undetermined: a simulator finds the matrix singular. `--run` refuses an `idt` whose x is not 0 there (it can be given an initial condition) and starts a filter at 0 (`RunnerCore::holdOpenLevels`) |
 | a filter whose poles depend on a parameter | has such an unknown too: a card may move a pole to DC (`Analyzer::poleAtDc`) |
 | `$arandom`, `$rdist_*` with a constant seed (9.13.1) | the state belongs to the call as it is written, per module instance, also in the body of a function |
-| `$prev(e)`, VerA's, not in the LRM | the value of `e` at the last accepted point, 0 before the first, kept also where the call does not run; what follows from parameters and the temperature is itself (`src/ir/previous.cpp`) |
-| `(* vera_scratch *)` before a declaration, VerA's | the variables begin every evaluation with their initial value, 0 without one: nothing is kept from point to point |
+| `$prev(e)`, VerA 0.23's, not in the LRM | the value of `e` at the last accepted point, 0 before the first, kept also where the call does not run; what follows from parameters and the temperature is itself (`src/ir/previous.cpp`) |
+| `(* vera_scratch *)` before a declaration, VerA 0.23's | the variables begin every evaluation with their initial value, 0 without one: nothing is kept from point to point |
 | `limexp` (4.5.13) | the exponential, at every converged point |
 | an unknown `$name` (2.8.3) | legal; warning `VA0636`; a function is 0, a task does nothing |
 | `$fatal(n)` | exit status 2 for n = 2, else 1 |
@@ -90,7 +90,7 @@ with Q = 100 over 20 periods 0.18 / 0.036 in 797 / 1,763; a ring oscillator 0.05
 
 ## Testbench lines
 
-`vamsc --run` executes the lines of the root file that start with `//!`. They are the vocabulary of the VAMS Conformance Suite, read by
+`vera --run` executes the lines of the root file that start with `//!`. They are the vocabulary of the VAMS Conformance Suite, read by
 `src/sim/testbench.cpp`; the table with every directive is in `conformance/README.md`. The ones used daily:
 
 ```

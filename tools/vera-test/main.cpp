@@ -1,4 +1,4 @@
-// vamsc-test: the one runner for every data-driven suite under tests/.
+// vera-test: the one runner for every data-driven suite under tests/.
 //
 // A test is a source file whose `//@` header lines say how to run it and what to check:
 //
@@ -25,13 +25,13 @@
 //
 // Files ending in .inc are incremental-compilation scripts (see tests/incremental/).
 //
-//   vamsc-test [--root <project dir>] [--bless] [--filter <substring>] [--list]
-//   vamsc-test --kernel-vs-machine [compiler options] file
+//   vera-test [--root <project dir>] [--bless] [--filter <substring>] [--list]
+//   vera-test --kernel-vs-machine [compiler options] file
 //                          eval_point and eval_nodes of every analog module of the file against
 //                          the reference interpreter, in process (kernels.cpp)
-//   vamsc-test --exe-vs-run [--root <project dir>] [--filter <substring>]
+//   vera-test --exe-vs-run [--root <project dir>] [--filter <substring>]
 //                          every source of tests/{run,backend,mixed,vpi} that runs (Verilog, or
-//                          a `//!` testbench) through `vamsc --run` and through `vamsc --emit=exe`
+//                          a `//!` testbench) through `vera --run` and through `vera --emit=exe`
 //                          and its program: standard output, standard error and exit status must
 //                          be the same (routes.cpp)
 //
@@ -158,7 +158,7 @@ void runFile(const Command& cmd, const fs::path& path, Totals& totals) {
 }
 
 void runBesideEachOther(const Command& cmd, const std::vector<fs::path>& tests, Totals& totals) {
-  const fs::path results = fs::temp_directory_path() / std::format("vamsc-test-results-{}", getpid());
+  const fs::path results = fs::temp_directory_path() / std::format("vera-test-results-{}", getpid());
   fs::create_directories(results);
   inProcesses(tests.size(), [&](size_t i) {
     const std::string name = (results / std::to_string(i)).string();
@@ -177,10 +177,10 @@ void runBesideEachOther(const Command& cmd, const std::vector<fs::path>& tests, 
 }
 
 constexpr const char* kUsage =
-    "usage: vamsc-test [--root <project dir>] [--filter <substring>] [--bless] [--list]\n"
-    "       vamsc-test --cases run|exe|lib|static|osdi [--case <substring>] [--root ...] [--filter ...]\n"
-    "       vamsc-test --exe-vs-run [--root <project dir>] [--filter <substring>]\n"
-    "       vamsc-test --kernel-vs-machine [compiler options] file\n";
+    "usage: vera-test [--root <project dir>] [--filter <substring>] [--bless] [--list]\n"
+    "       vera-test --cases run|exe|lib|static|osdi [--case <substring>] [--root ...] [--filter ...]\n"
+    "       vera-test --exe-vs-run [--root <project dir>] [--filter <substring>]\n"
+    "       vera-test --kernel-vs-machine [compiler options] file\n";
 
 bool parseCommand(const std::vector<std::string>& args, Command& out) {
   for (size_t i = 0; i < args.size(); ++i) {
@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
   if (cmd.exeVsRun) return exeVsRunMain(argv[0], cmd.cfg);
   // Run from the project root so that every path in every expectation file is relative.
   if (chdir(cmd.cfg.root.c_str()) != 0 || !fs::exists("tests")) {
-    std::cerr << "vamsc-test: `" << cmd.cfg.root << "` is not the project root (no tests/ directory)\n";
+    std::cerr << "vera-test: `" << cmd.cfg.root << "` is not the project root (no tests/ directory)\n";
     return 2;
   }
   std::vector<fs::path> tests = findTests();

@@ -7,7 +7,7 @@
 namespace vams::sim {
 
 // The transcript of a run ($display and what else goes to the standard output) is kept in
-// a string of the caller's. A process that prints one as its standard output (vamsc, a
+// a string of the caller's. A process that prints one as its standard output (VerA, a
 // generated program) names it: what goes there is let out as it comes, through stdio, so
 // a run that is stopped has shown what it did, and a long one does not keep it all. Any
 // other string is kept.

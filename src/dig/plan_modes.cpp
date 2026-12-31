@@ -15,8 +15,8 @@ using Mode = Plan::Mode;
 using Keep = Plan::Keep;
 
 namespace {
-bool tells() {  // VAMSC_DIG_STATS=3: why something runs by events
-  const char* tell = std::getenv("VAMSC_DIG_STATS");
+bool tells() {  // VERA_DIG_STATS=3: why something runs by events
+  const char* tell = std::getenv("VERA_DIG_STATS");
   return tell && tell[0] == '3';
 }
 bool strobes(const Instr& in) {
@@ -83,12 +83,12 @@ void Planner::tellAssigns() {
   for (uint32_t i = 0; i < k.assigns.size(); ++i) {
     const ContAssign& a = k.assigns[i];
     if (p.swept[i] || a.collapsed || a.drivers.empty()) continue;
-    std::fprintf(stderr, "vamsc digital: an assignment to `%s` is one of the event queue%s%s\n",
+    std::fprintf(stderr, "vera digital: an assignment to `%s` is one of the event queue%s%s\n",
                  nameOf(a.drivers[0]).c_str(), a.isPort ? " (a port)" : "", fusable(a.expr) ? "" : ": an operator");
   }
   for (const Gate& g : k.gates)
     if (!g.outDrivers.empty())
-      std::fprintf(stderr, "vamsc digital: a gate that drives `%s` is one of the event queue\n",
+      std::fprintf(stderr, "vera digital: a gate that drives `%s` is one of the event queue\n",
                    nameOf(g.outDrivers[0]).c_str());
 }
 
@@ -394,7 +394,7 @@ void Planner::tellModes() const {
   for (uint32_t i = 0; i < p.mode.size(); ++i) {
     if (p.mode[i] != Mode::Exact && !(p.mode[i] == Mode::Thread && *why[i])) continue;
     const uint32_t at = k.codes[k.processes[i].first].ins[0].node;
-    std::fprintf(stderr, "vamsc digital: process %u%s in `%s` runs by events: %s (syntax node %u)\n", i,
+    std::fprintf(stderr, "vera digital: process %u%s in `%s` runs by events: %s (syntax node %u)\n", i,
                  i >= p.made ? " (made)" : "", k.scopes[k.processes[i].second].path.c_str(), why[i], at);
   }
 }

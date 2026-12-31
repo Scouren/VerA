@@ -338,7 +338,7 @@ struct Wfv {
         size_t len = 0;
         const char* nm = LLVMGetValueName2(callee, &len);
         const std::string_view name(nm, len);
-        if (!name.starts_with("vamsc_gm_") && !name.starts_with("llvm.f") && !name.starts_with("llvm.sqrt") &&
+        if (!name.starts_with("vera_gm_") && !name.starts_with("llvm.f") && !name.starts_with("llvm.sqrt") &&
             !name.starts_with("llvm.copysign"))
           return false;
         for (unsigned i = 0, n = LLVMGetNumArgOperands(in); i < n; ++i)
@@ -731,8 +731,8 @@ struct Wfv {
       return true;
     }
     // Pure functions, once per lane: the C library's math, the run-time library's integer
-    // power, vamsc's own helpers: every lane computes what the scalar kernel computes.
-    bool pure = name == "vams_dev_pow_int32" || name.starts_with("vamsc_") || !name.starts_with("vams");
+    // power, VerA's own helpers: every lane computes what the scalar kernel computes.
+    bool pure = name == "vams_dev_pow_int32" || name.starts_with("vera_") || !name.starts_with("vams");
     if (!pure || name.starts_with("llvm.")) return refuse("a call of `" + name + "`");
     if (LLVMGetTypeKind(ret) == LLVMVoidTypeKind) return refuse("a call of `" + name + "` without a result");
     for (unsigned i = 0; i < nargs; ++i) {

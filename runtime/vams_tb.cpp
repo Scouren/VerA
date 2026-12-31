@@ -1,7 +1,7 @@
-// libvamstb: the testbench of an executable built by `vamsc --emit=exe` from a source
+// libvamstb: the testbench of an executable built by `vera --emit=exe` from a source
 // with `//!` lines. The program runs that testbench on its compiled top model with the
 // reference runner of the run-time library (vams/sim/runner.h, part of vamssim), so it
-// prints what `vamsc --run` prints: the same runner, a compiled device instead of the
+// prints what `vera --run` prints: the same runner, a compiled device instead of the
 // interpreter.
 //
 // CompiledDevice is the device interface (vams/sim/device.h) over a vams_model's point
@@ -604,7 +604,7 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
   if (!mx->links(session, &links)) {
     char* diags = mx->session_end(session);
     std::free(diags);
-    err += "vamsc program: the design image is damaged\n";
+    err += "vera program: the design image is damaged\n";
     return 70;
   }
   MixedOptions mo;
@@ -663,7 +663,7 @@ bool readArguments(int argc, char** argv, RunOptions& ro, std::string& deviceSpe
     const char* text = eq == std::string::npos ? "" : setting.c_str() + eq + 1;
     char* end = nullptr;
     const double value = std::strtod(text, &end);
-    if (eq == 0 || end == text || *end != '\0') {  // in the words of vamsc
+    if (eq == 0 || end == text || *end != '\0') {  // in the words of VerA
       wrong = "--param expects <name>=<number>, got `" + setting + "`";
       return false;
     }
@@ -674,7 +674,7 @@ bool readArguments(int argc, char** argv, RunOptions& ro, std::string& deviceSpe
 
 }  // namespace
 
-// `./model [--param NAME=VALUE]...`: the run of `vamsc --run model.va [--param ...]`.
+// `./model [--param NAME=VALUE]...`: the run of `vera --run model.va [--param ...]`.
 // (`--param` of a parameter the structure depends on, to a value it was not built with: refused before the run.)
 extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
   std::string out, err;
@@ -706,7 +706,7 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
     if (m->param_info[i].flags & VAMS_PARAM_STRUCTURE) names.emplace_back(m->param_names[i]);
   StructuredDevice device(names, own, given(tb), [&](const ShapeValues&, std::string& why) -> Device* {
     return why =
-               "this program does not hold it: the structure is made when the program is built (`vamsc --emit=exe "
+               "this program does not hold it: the structure is made when the program is built (`vera --emit=exe "
                "--param NAME=VALUE`, or a `//! psweep` of the values)",
            nullptr;
   });
@@ -741,8 +741,8 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   } else {
     status = names.empty() ? runDevice(own, *parsed, ro, out, err) : runDevice(device, *parsed, ro, out, err);
   }
-  // As vamsc prints: the transcript to stdout, then (diagnostics + messages) to stderr, with
-  // stdio's buffering, so a merged stream interleaves the two as it does for `vamsc --run`.
+  // As VerA prints: the transcript to stdout, then (diagnostics + messages) to stderr, with
+  // stdio's buffering, so a merged stream interleaves the two as it does for `vera --run`.
   if (tb->diagnostics) err.insert(0, tb->diagnostics);
   sim::flushTranscript();  // the rest of `out`
   sim::printAll(err, stderr);

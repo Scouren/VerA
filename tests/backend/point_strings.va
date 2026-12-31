@@ -8,7 +8,7 @@
 // characters, a string from the run-time library ($sformat) held across points (string
 // parameters: tests/host/contract_strings.cva), integer arithmetic that wraps at
 // 32 bits; [index]: an index outside an array names the array as the interpreter does.
-// The executable's transcript must be `vamsc --run`'s, byte for byte.
+// The executable's transcript must be `vera --run`'s, byte for byte.
 //! analysis tran
 //! time 0, 1e-9, 2e-9, 3e-9
 //! wave V(a) = 0.1, 0.6, 0.2, 0.9

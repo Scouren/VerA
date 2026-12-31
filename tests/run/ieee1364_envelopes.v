@@ -1,5 +1,5 @@
 //@ args: --run --std=1364-2005 --protect-key=O:k=0123456789abcdef --protect-iv=1234567890abcdef
-// IEEE 1364-2005 clause 28. The envelopes were made with openssl (des-cbc, sha1), not with vamsc.
+// IEEE 1364-2005 clause 28. The envelopes were made with openssl (des-cbc, sha1), not with VerA.
 // One directive or several: no difference (28.1); the example of 28.2.1 has no comma after data_block.
 module m1;
 `pragma protect data_keyowner="O", data_keyname="k", data_method="des-cbc", begin_protected, data_block encoding=(enctype="base64", bytes=56)

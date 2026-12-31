@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Check the judge, not the compiler: feed run.py a scripted fake vamsc and a
+"""Check the judge, not the compiler: feed run.py a scripted fake vera and a
 tiny synthetic suite, and require the verdict each case must get.
 
     python3 tools/conformance/selftest.py
 
-The real vamsc cannot reach every verdict on demand, so without this some
+The real vera cannot reach every verdict on demand, so without this some
 rules of the judge would never run. A fixture's behaviour
 is chosen by a `// fake: <mode>` line that only the fake compiler reads.
 Exits 0 when every verdict is the expected one.
@@ -47,7 +47,7 @@ if run and mode == "need2" and len(inputs) != 2:
     sys.stderr.write("fake: --run was not given the `//@ files` sources\n")
     sys.exit(1)
 if run:
-    # `vamsc --run`: the transcript and the exit status are what run.py judges.
+    # `vera --run`: the transcript and the exit status are what run.py judges.
     how = (re.search(r"// fake-run: (\S+)", text) or [None, "silent"])[1]
     if how == "ok":
         print("a got=1 want=1 ok=1")
@@ -83,7 +83,7 @@ if mode == "notimpl":
 if mode == "crash":
     os.kill(os.getpid(), signal.SIGSEGV)
 if mode == "ice":
-    sys.stderr.write("vamsc: internal compiler error: fake\n")
+    sys.stderr.write("vera: internal compiler error: fake\n")
     os.abort()
 if mode == "hang":
     time.sleep(120)
@@ -191,7 +191,7 @@ OUTSIDE = "//! lrm 1.1\n//! bias V(a) = 1\n"       # a legal file outside tests/
 
 def main():
     bad = 0
-    with tempfile.TemporaryDirectory(prefix="vamsc-conformance-selftest.") as tmp:
+    with tempfile.TemporaryDirectory(prefix="vera-conformance-selftest.") as tmp:
         suite = os.path.join(tmp, "suite")
         for name, (content, _) in SUITE.items():
             path = os.path.join(suite, "tests", name)
@@ -200,7 +200,7 @@ def main():
                 f.write(content)
         with open(os.path.join(suite, "outside.va"), "w") as f:
             f.write(OUTSIDE)
-        fake = os.path.join(tmp, "bin", "vamsc")
+        fake = os.path.join(tmp, "bin", "vera")
         os.makedirs(os.path.dirname(fake))
         os.makedirs(os.path.join(tmp, "stdlib"))
         with open(fake, "w") as f:
@@ -212,7 +212,7 @@ def main():
             f.write("path\tclause\trule\texpect\ttwin\n")
             for k, v in REASONS.items():
                 f.write("verilog-a/ch01/%s.va\tLRM 1.2\ta rule\t%s\t%s\n" % (k, v[0], v[1]))
-        base = [sys.executable, os.path.join(HERE, "run.py"), "--vamsc", fake, "--suite", suite,
+        base = [sys.executable, os.path.join(HERE, "run.py"), "--vera", fake, "--suite", suite,
                 "--reasons", reasons, "--timeout", "3", "--jobs", "4", "--quiet"]
         p = subprocess.run(base + ["--tsv", tsv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if p.returncode != 0:

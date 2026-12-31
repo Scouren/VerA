@@ -2,7 +2,7 @@
 """Checks that README.md, tests/README.md and docs/ are true: the files, options, names and diagnostics they
 mention exist, links lead somewhere, and the console examples of the README print what they show.
 
-    tools/check_docs.py [--vamsc build/vamsc]     (without it the examples are not run)
+    tools/check_docs.py [--vera build/vera]     (without it the examples are not run)
 
 A console example is a block ```console: a line `$ command` is run in a scratch directory that sees docs/ and include/;
 the lines under it must be lines of what it prints, in their order (it may print more).
@@ -101,20 +101,20 @@ def problems_of(document, options):
     return found
 
 
-def known_options(vamsc):
-    """What vamsc's help and the sources of our programs and scripts spell as an option."""
+def known_options(vera):
+    """What vera's help and the sources of our programs and scripts spell as an option."""
     options = set(re.findall(r"--[a-z][a-z0-9-]*", tree()[1]))
-    if vamsc:
-        options |= set(re.findall(r"--[a-z][a-z0-9-]*", subprocess.run([vamsc, "--help"], capture_output=True, text=True).stdout))
+    if vera:
+        options |= set(re.findall(r"--[a-z][a-z0-9-]*", subprocess.run([vera, "--help"], capture_output=True, text=True).stdout))
     return options
 
 
-def run_examples(document, vamsc):
+def run_examples(document, vera):
     """The console blocks of a document in one scratch directory, in their order."""
     found = []
     text = open(os.path.join(ROOT, document)).read()
-    environment = dict(os.environ, PATH=os.path.dirname(os.path.abspath(vamsc)) + os.pathsep + os.environ["PATH"])
-    with tempfile.TemporaryDirectory(prefix="vamsc-docs-") as scratch:
+    environment = dict(os.environ, PATH=os.path.dirname(os.path.abspath(vera)) + os.pathsep + os.environ["PATH"])
+    with tempfile.TemporaryDirectory(prefix="vera-docs-") as scratch:
         for name in ("docs", "include"):
             os.symlink(os.path.join(ROOT, name), os.path.join(scratch, name))
         for block in re.findall(r"^```console\n(.*?)^```", text, re.S | re.M):
@@ -130,15 +130,15 @@ def run_examples(document, vamsc):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vamsc", help="the compiler: run the examples with it")
+    ap.add_argument("--vera", help="the compiler: run the examples with it")
     args = ap.parse_args()
-    options = known_options(args.vamsc)
+    options = known_options(args.vera)
     bad = 0
     checked = documents()
     for document in checked:
         problems = problems_of(document, options)
-        if args.vamsc:
-            problems += run_examples(document, args.vamsc)
+        if args.vera:
+            problems += run_examples(document, args.vera)
         for p in problems:
             print(f"{document}: {p}" + ("" if p.startswith("example") else " does not exist"))
         bad += len(problems)

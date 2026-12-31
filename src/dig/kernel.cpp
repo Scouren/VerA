@@ -1661,7 +1661,7 @@ int Kernel::run() {
   // $finish ends the time step: what $monitor and the dump would have seen at its end
   // is still shown (17.1.3, 18.1).
   if (cycle.stale && !cycle.hide) settleForReaders();
-  if (program && std::getenv("VAMSC_DIG_STATS"))
+  if (program && std::getenv("VERA_DIG_STATS"))
     std::fprintf(
         stderr,
         "digital run: components entered %llu times, %llu cycles one by one (%llu stopped at an x), %llu in windows\n",

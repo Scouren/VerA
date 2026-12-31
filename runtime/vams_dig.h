@@ -1,6 +1,6 @@
-// A compiled digital design (`vamsc --emit=exe design.v`) at run time: generated code
+// A compiled digital design (`vera --emit=exe design.v`) at run time: generated code
 // (src/backend/digital_codegen.cpp) plus libvamsdig.a, whose kernel (vams/dig/kernel.h)
-// is the one `vamsc --run` runs. The program reads the image the compiler wrote
+// is the one `vera --run` runs. The program reads the image the compiler wrote
 // (vams/dig/image.h) into a ProgramKernel, which answers the kernel's questions about the
 // syntax from what the compiler recorded, and runs it with the generated code.
 #pragma once

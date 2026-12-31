@@ -463,8 +463,8 @@ void Flow::findTasks(Part& p, uint32_t pi) {
     all.push_back(std::move(s)), pcs.push_back(pc);
   }
   if (all.empty()) return;
-  if (!each && std::getenv("VAMSC_DIG_STATS"))
-    std::fprintf(stderr, "vamsc digital: process %u: the interpreter finds the values of its system tasks\n", pi);
+  if (!each && std::getenv("VERA_DIG_STATS"))
+    std::fprintf(stderr, "vera digital: process %u: the interpreter finds the values of its system tasks\n", pi);
   p.says.push_back(pi);
   if (!each || all.size() > 256) all.assign(1, FlowKernel::Say{pi, 0, kNone32, 0, {}}), pcs.assign(1, 0);
   for (size_t i = 0; i < all.size(); ++i) {

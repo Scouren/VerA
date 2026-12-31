@@ -110,7 +110,7 @@ void Kernel::dumpPortsStart(DumpPorts& d) {
     return;
   }
   if (d.limit) d.w->limit(d.limit);
-  d.w->header("vamsc $dumpports", unitText(precision));
+  d.w->header("vera $dumpports", unitText(precision));
   for (uint32_t s : d.scopes) {
     d.w->scope(scopes[s].path);
     auto it = modulePorts.find(s);

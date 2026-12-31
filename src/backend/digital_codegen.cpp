@@ -7,7 +7,7 @@
 // storage and in the thread's own stacks, which the kernel keeps). Jumps, conditional
 // jumps and blocking assignments are compiled; the other instructions (timing controls,
 // task calls, system tasks, fork, disable, ...) call `vd_step`, the kernel's instruction
-// interpreter, which keeps them one implementation with `vamsc --run`.
+// interpreter, which keeps them one implementation with `vera --run`.
 //
 // Expressions of at most 64 bits are compiled on two 64-bit planes per value (base/logic.h:
 // a = value, b = unknown), every operator exactly as lv:: computes it: a value with no x or
@@ -49,11 +49,11 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   g.clocks = cycles.numComponents != 0;
   g.derived = &cycles.derived;
   g.cycles = cycles.numComponents ? &cycles : nullptr;
-  if (std::getenv("VAMSC_DIG_STATS") && !model && !programName)
-    std::fprintf(stderr, "vamsc digital components:%s\n", cycles.note.c_str());
+  if (std::getenv("VERA_DIG_STATS") && !model && !programName)
+    std::fprintf(stderr, "vera digital components:%s\n", cycles.note.c_str());
   // Bodies and expression functions grouped by Canon key: a group of several is one function
-  // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.
-  const bool share = testSwitch("VAMSC_DIG_SHARE") != '0';
+  // reading its ids from per-member tables. VERA_DIG_SHARE=0: one function each.
+  const bool share = testSwitch("VERA_DIG_SHARE") != '0';
   struct Member {
     uint32_t id;
     std::vector<uint32_t> table;  // its ids (Canon::table)
@@ -246,7 +246,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     // ABI 12: the two-state batch, when the design allows it (BatchGen).
     {
       BatchGen bg(x, image);
-      bool ok = testSwitch("VAMSC_DIG_BATCH") != '0' && bg.analyse(*model);
+      bool ok = testSwitch("VERA_DIG_BATCH") != '0' && bg.analyse(*model);
       if (!ok && bg.why.empty()) bg.why = "turned off";
       std::vector<LLVMValueRef> portWord;
       if (ok)
@@ -257,8 +257,8 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
       fields.push_back(ok ? bg.function("vd_batch_init_" + model->name, false) : null);
       fields.push_back(ok ? bg.function("vd_batch_eval_" + model->name, true) : null);
       fields.push_back(ok ? null : x.cstring(bg.why));
-      if (std::getenv("VAMSC_DIG_STATS"))
-        std::fprintf(stderr, "vamsc digital batch of `%s`: %s\n", model->name.c_str(),
+      if (std::getenv("VERA_DIG_STATS"))
+        std::fprintf(stderr, "vera digital batch of `%s`: %s\n", model->name.c_str(),
                      ok ? std::format("{} lanes, {} words", bg.W, bg.words).c_str() : bg.why.c_str());
     }
     LLVMValueRef digital = x.privateConstant(
@@ -306,15 +306,15 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, mainFn, "entry"));
   LLVMValueRef args[] = {prog, LLVMGetParam(mainFn, 0), LLVMGetParam(mainFn, 1)};
   LLVMBuildRet(x.b, LLVMBuildCall2(x.b, runTy, runFn, args, 3, ""));
-  if (std::getenv("VAMSC_DIG_STATS"))
+  if (std::getenv("VERA_DIG_STATS"))
     std::fprintf(stderr,
-                 "vamsc digital: %u bodies, %u instructions compiled, %u taken by the kernel; %u expression functions; "
+                 "vera digital: %u bodies, %u instructions compiled, %u taken by the kernel; %u expression functions; "
                  "%u expressions left to the kernel; %u bodies and %u expressions served by a shared function\n",
                  g.compiledCodes, g.compiledInstrs, g.steppedInstrs, g.compiledExprs, g.evaluatedExprs, sharedCodes,
                  sharedExprs);
-  if (std::getenv("VAMSC_DIG_STATS"))
+  if (std::getenv("VERA_DIG_STATS"))
     for (int op = 0; op < 32; ++op)
-      if (g.steppedOps[op]) std::fprintf(stderr, "vamsc digital op %d: %u\n", op, g.steppedOps[op]);
+      if (g.steppedOps[op]) std::fprintf(stderr, "vera digital op %d: %u\n", op, g.steppedOps[op]);
   return finish(x, dump, true);
 }
 

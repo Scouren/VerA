@@ -140,7 +140,7 @@ bool RunnerCore::card(const std::vector<std::pair<std::string, double>>& psweep)
         ps.value = v;
         for (const auto& [param, written] : setNames)
           if (param == ps.name && written != name) {
-            err += "vamsc: --run: parameter `" + ps.name + "` of module `" + module + "` is given twice, as `" +
+            err += "vera: --run: parameter `" + ps.name + "` of module `" + module + "` is given twice, as `" +
                    written + "` and as `" + name + "`\n";
             return false;
           }
@@ -149,7 +149,7 @@ bool RunnerCore::card(const std::vector<std::pair<std::string, double>>& psweep)
         return true;
       }
     if (isSimParamOverride(name)) return true;  // a simulator option (publishSimParams)
-    err += "vamsc: --run: module `" + module + "` has no parameter `" + name + "`\n";
+    err += "vera: --run: module `" + module + "` has no parameter `" + name + "`\n";
     return false;
   };
   for (const TbParam& p : tb.params)

@@ -6,4 +6,4 @@ error[VA1600]: the analog block of module `res` cannot be written as RTLIL
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `tests/rtlil/refuse_veriloga.va`: 1 error
-note: run `vamsc --explain VA1600` for a detailed explanation of the first error
+note: run `vera --explain VA1600` for a detailed explanation of the first error

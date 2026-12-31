@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Random ladders of resistors, capacitors, inductors and diodes behind a stepped, a sine or a pulsed source, with a
-timer, a crossing or branches on constants and on the bias in some: the compiled program prints what `vamsc --run`
+timer, a crossing or branches on constants and on the bias in some: the compiled program prints what `vera --run`
 prints, without step control and with it, and a run with reltol 1e-3 is within 100 reltol of one with 1e-6 at the declared times.
 
-    tools/analog_fuzz.py --vamsc build-dev/vamsc --seeds 1..20
+    tools/analog_fuzz.py --vera build-dev/vera --seeds 1..20
 """
 import math, os, random, subprocess, sys, tempfile
 
@@ -83,9 +83,9 @@ def main():
                 src, exe = os.path.join(d, name + ".va"), os.path.join(d, "prog")
                 with open(src, "w") as f:
                     f.write(text.replace("%s", directive, 1))
-                run = subprocess.run([a.vamsc, "-w", "--run", src], capture_output=True, text=True, timeout=300)
+                run = subprocess.run([a.vera, "-w", "--run", src], capture_output=True, text=True, timeout=300)
                 if name != "fine":
-                    subprocess.run([a.vamsc, "-w", "--no-cache", "--emit=exe", "-o", exe, src], check=True, timeout=300)
+                    subprocess.run([a.vera, "-w", "--no-cache", "--emit=exe", "-o", exe, src], check=True, timeout=300)
                     out = subprocess.run([exe], capture_output=True, text=True, timeout=300)
                     if out.stdout != run.stdout or out.returncode != run.returncode:
                         why.append("%s: the program differs from --run" % name)

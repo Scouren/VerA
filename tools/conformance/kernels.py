@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Compiled kernels against the reference interpreter, over the suite.
 
-    tools/conformance/kernels.py --vamsc-test build/vamsc-test --suite <suite checkout>
+    tools/conformance/kernels.py --vera-test build/vera-test --suite <suite checkout>
                                  --tsv <run.py --tsv output> [--filter SUBSTR] [--jobs N]
                                  [--out kernels.tsv] [--stdlib DIR] [--timeout S]
 
 For every fixture that run.py judged `pass` as a run fixture (the reference
 interpreter runs it and its transcript is right), this runs
 
-    vamsc-test --kernel-vs-machine --skip-systasks -x <lang> -I ... <fixture>
+    vera-test --kernel-vs-machine --skip-systasks -x <lang> -I ... <fixture>
 
 which builds every analog module of the fixture into a shared library and compares
 its compiled kernels with the interpreter at a sequence of static and transient
-points (tools/vamsc-test/main.cpp, kernelVsMachine): eval_point bit for bit,
+points (tools/vera-test/main.cpp, kernelVsMachine): eval_point bit for bit,
 eval_nodes through backward Euler and the elimination of its implicit unknowns.
 System tasks are left out of the compiled code (--skip-systasks) unless --systasks
 is given; with it, what every evaluation prints is compared too.
@@ -25,7 +25,7 @@ Each fixture ends up as one of
     error    the comparison could not be made (the library did not build, a crash)
 
 Only the Python standard library is used; the suite is read, never written, and
-nothing from it is executed except through vamsc.
+nothing from it is executed except through vera.
 """
 import argparse
 import collections
@@ -54,18 +54,18 @@ def classify(status, out, err):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--vamsc-test", required=True, help="build/vamsc-test")
+    ap.add_argument("--vera-test", required=True, help="build/vera-test")
     ap.add_argument("--suite", required=True, help="a checkout of the VAMS Conformance Suite")
     ap.add_argument("--tsv", required=True, help="run.py --tsv output: which fixtures the interpreter passes")
     ap.add_argument("--filter", default="", help="only fixtures whose path contains this")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--out", help="write one line per fixture here")
-    ap.add_argument("--stdlib", help="directory holding disciplines.vams (default: <vamsc-test>/../stdlib)")
+    ap.add_argument("--stdlib", help="directory holding disciplines.vams (default: <vera-test>/../stdlib)")
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--systasks", action="store_true", help="compile the system tasks too and compare what they print")
     args = ap.parse_args()
 
-    tool = os.path.abspath(args.vamsc_test)
+    tool = os.path.abspath(args.vera_test)
     stdlib = os.path.abspath(args.stdlib or os.path.join(os.path.dirname(tool), "..", "stdlib"))
     tests_root = os.path.join(os.path.abspath(args.suite), "tests")
     include = os.path.join(tests_root, "include")

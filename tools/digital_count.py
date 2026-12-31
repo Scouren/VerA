@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Instructions that a step of the designs in tests/bench/events takes (valgrind), and where they go.
 
-    tools/digital_count.py VAMSC [--run] [--queue] [--top N] [--short A --long B] [design...]
+    tools/digital_count.py VERA [--run] [--queue] [--top N] [--short A --long B] [design...]
 
-A design runs for A and for B steps; the difference, by step, leaves the start out. --run: by `vamsc --run`, else as a
-program with the libraries beside VAMSC; --queue: without the static schedule; --top: the N functions that take most.
+A design runs for A and for B steps; the difference, by step, leaves the start out. --run: by `vera --run`, else as a
+program with the libraries beside VERA; --queue: without the static schedule; --top: the N functions that take most.
 tools/digital_speed.py compares such counts with a baseline; this one is for looking.
 """
 import argparse
@@ -20,13 +20,13 @@ DESIGNS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 def functions(a, tmp, design, steps):
     """Instructions by function."""
-    env = {**os.environ, **({"VAMSC_DIG_PLAN": "0"} if a.queue else {})}
+    env = {**os.environ, **({"VERA_DIG_PLAN": "0"} if a.queue else {})}
     source, program, counts = (os.path.join(tmp, "d" + end) for end in (".v", "", ".cg"))
     with open(os.path.join(DESIGNS, design + ".v")) as f, open(source, "w") as g:
         g.write(f"`define N {steps}\n" + f.read())
-    command = [a.vamsc, "-w", "--run", source]
+    command = [a.vera, "-w", "--run", source]
     if not a.run:
-        subprocess.run([a.vamsc, "-w", "--runtime-dir=" + os.path.dirname(a.vamsc), "--emit=exe",
+        subprocess.run([a.vera, "-w", "--runtime-dir=" + os.path.dirname(a.vera), "--emit=exe",
                         "--target-cpu=x86-64-v3", "-o", program, source], check=True, env=env)
         command = [program]
     subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=" + counts] + command, check=True,
@@ -46,7 +46,7 @@ def functions(a, tmp, design, steps):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("vamsc", type=os.path.abspath)
+    ap.add_argument("vera", type=os.path.abspath)
     ap.add_argument("--run", action="store_true")
     ap.add_argument("--queue", action="store_true")
     ap.add_argument("--top", type=int, default=0)

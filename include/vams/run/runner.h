@@ -1,4 +1,4 @@
-// `vamsc --run model.va`: executes the testbench the source carries in its `//!` lines
+// `vera --run model.va`: executes the testbench the source carries in its `//!` lines
 // (sim/testbench.h) with the reference runner (sim/runner.h) on the AMIR interpreter
 // (run/amir_device.h), and prints the transcript.
 //
@@ -18,9 +18,9 @@ namespace vams {
 // the run itself to `err`. `options.title` is filled in from the input's name if empty.
 int runTestbench(const Compilation& c, const RunOptions& options, std::string& out, std::string& err);
 // The `timescale in force where module `module` is declared, into ro.timeUnit and
-// ro.timePrecision (for `vamsc --run` and for the testbench of an executable).
+// ro.timePrecision (for `vera --run` and for the testbench of an executable).
 void runTimescale(const Compilation& c, size_t module, RunOptions& ro);
-// The whole of `vamsc --run`: every input compiled up to the IR, the testbench of the first one run; or, of
+// The whole of `vera --run`: every input compiled up to the IR, the testbench of the first one run; or, of
 // Verilog sources, the digital simulator (digital_run.h). No back end. The exit status.
 int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal);
 // The module the testbench runs (an index into c.hir.modules, SIZE_MAX: none): a root of the

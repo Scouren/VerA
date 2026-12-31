@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Run vamsc over the VAMS Conformance Suite and judge every fixture.
+"""Run vera over the VAMS Conformance Suite and judge every fixture.
 
-    tools/conformance/run.py --vamsc build/vamsc --suite <suite checkout>
+    tools/conformance/run.py --vera build/vera --suite <suite checkout>
                              [--filter SUBSTR] [--jobs N] [--tsv out.tsv]
                              [--compare old.tsv] [--timeout S] [--no-emit]
 
 What a fixture expects is read exactly as the suite's own harness reads it
 (harness/conform.c): the `//!` and `//@` lines of the source and the
-`<stem>.expected.*` files beside it. vamsc is run as a compiler, and a legal
-fixture that compiles is then executed with `vamsc --run` (the reference
+`<stem>.expected.*` files beside it. vera is run as a compiler, and a legal
+fixture that compiles is then executed with `vera --run` (the reference
 runner) and its transcript judged as conform.c's judge_output judges it:
 
     pass                 the expectation is met AND that can be justified:
-                         * a run fixture compiled, `vamsc --run` exited with
+                         * a run fixture compiled, `vera --run` exited with
                            the status the fixture names (0 unless `//! exit`)
                            and its transcript holds what the fixture asks
                            for: no `ok=0`, at least one `ok=` where the
@@ -34,40 +34,40 @@ runner) and its transcript judged as conform.c's judge_output judges it:
                          fixture gives nothing to judge but the exit status.
     rejected-unverified  a `//! reject` fixture was refused, but nothing shows
                          it was refused for the stated reason: it names no
-                         legal twin, or vamsc refuses the twin too, or the
+                         legal twin, or vera refuses the twin too, or the
                          diagnostic says "not implemented".
                          docs/conformance/reasons.tsv (--reasons) settles most
                          of these: it says, for a fixture without a usable twin,
                          which rule the source breaks, with which code and on
-                         which line vamsc must report it, and the smallest edit
+                         which line vera must report it, and the smallest edit
                          that makes the source legal. The fixture counts as
-                         `pass` when the refusal is that one AND vamsc accepts
+                         `pass` when the refusal is that one AND vera accepts
                          the edited source (and it runs, where it has checks).
                          Such a pass is marked "reason checked by our table" and
                          counted apart: the twin is ours, not the suite's.
     fail                 legal input refused, illegal input accepted, or a
                          run that does not meet the fixture's expectation.
-    crash                vamsc died on a signal, reported an internal
+    crash                vera died on a signal, reported an internal
                          compiler error, or failed IR verification / code
                          generation (VA0901, VA0903).
-    timeout              vamsc did not finish in --timeout seconds.
-    unsupported          not an input vamsc takes: a VPI application (.c) or a
+    timeout              vera did not finish in --timeout seconds.
+    unsupported          not an input vera takes: a VPI application (.c) or a
                          SPICE deck (.sp). Counted against the score, as the
                          suite counts a skip. With --vpi-apps a VPI
                          application is built with the system C compiler and
-                         run in `vamsc --run --vpi=` (untrusted code: opt-in,
+                         run in `vera --run --vpi=` (untrusted code: opt-in,
                          in a scratch directory, without a network), and
                          judged as a run fixture; a failed build is a fail.
                          With --via=exe the design is compiled with the application
                          into a program (`--emit=exe --vpi=`), which is run.
 
-A Verilog fixture (tests/verilog) is not compiled through sema: `vamsc --run
---stop-after=elab` elaborates it (the compile step), and `vamsc --run` simulates
+A Verilog fixture (tests/verilog) is not compiled through sema: `vera --run
+--stop-after=elab` elaborates it (the compile step), and `vera --run` simulates
 it; stdout is its transcript, `//! expect vcd OUT == GOLD` compares the dump the
 run wrote after conform.c's normalisation (vcd_norm).
 
 Only the Python standard library is used. The suite is read, never written;
-vamsc runs in a scratch directory. Fixtures are never special-cased by name.
+vera runs in a scratch directory. Fixtures are never special-cased by name.
 """
 import argparse
 import collections
@@ -94,14 +94,14 @@ SOURCE_EXT = (".va", ".vams", ".v", ".c", ".sp")
 META = {"lrm", "inherited", "lrm-reject", "inherited-reject", "neighbour",
         "reject", "reject-only", "warn", "nowarn"}
 
-# The `//@` lines conform.c knows. Only `files` has a vamsc equivalent.
+# The `//@` lines conform.c knows. Only `files` has a VerA equivalent.
 AT_KNOWN = {"files", "libmap", "liblist", "std", "protect-keys", "negative-timing"}
-# `//@` keys that become vamsc options (at_options); the others are reported unmapped.
+# `//@` keys that become VerA options (at_options); the others are reported unmapped.
 AT_MAPPED = {"negative-timing", "libmap", "liblist", "std", "protect-keys"}
 
 
 def at_options(path, home=None):
-    """The vamsc options a fixture's `//@` lines ask for."""
+    """The vera options a fixture's `//@` lines ask for."""
     opts = []
     home = home or os.path.dirname(path)
     for line in (read_text(path) or "").split("\n"):
@@ -127,7 +127,7 @@ def std_options(path):
     """`//@ std`, for every language (the others are Verilog options)."""
     return [o for o in at_options(path) if o.startswith("--std=")]
 
-# Suite language (the directory under tests/) -> vamsc's -x.  Annex E
+# Suite language (the directory under tests/) -> VerA's -x.  Annex E
 # (tests/spice) is Verilog-AMS's SPICE compatibility and is judged in a
 # Verilog-AMS compiler (the suite's tools/report.py: "spice": "verilog-ams").
 XLANG = {"verilog": "verilog", "verilog-a": "verilog-a",
@@ -170,7 +170,7 @@ class Spec:
         self.neighbours = []       # paths relative to the fixture
         self.reject_notes = []
         self.files = []            # `//@ files`, relative to the fixture
-        self.unmapped = []         # `//@` keys vamsc has no option for
+        self.unmapped = []         # `//@` keys vera has no option for
         self.bad = ""              # a directive the harness itself would refuse
         # What the run must produce (conform.c: Spec, judge_output).
         self.self_checks = False   # the source has `CHECK macros or `ok=` text
@@ -351,7 +351,7 @@ def discover(tests_root):
 
 
 # --------------------------------------------------------------------------
-# Running vamsc
+# Running VerA
 # --------------------------------------------------------------------------
 
 # Diagnostics that say "the compiler lacks this", never "your source is wrong".
@@ -372,7 +372,7 @@ MERGED_STREAMS = {"verilog-a", "verilog-ams", "spice"}
 
 
 class RunOutcome:
-    """One `vamsc --run`."""
+    """One `vera --run`."""
     __slots__ = ("status", "out", "err", "sig", "argv", "vcd_text", "na")
 
     def __init__(self, status, out, err, argv):
@@ -596,9 +596,9 @@ class Outcome:
 
 
 class Runner:
-    def __init__(self, vamsc, stdlib, tests_root, timeout, mem_mib, emit, scratch, via="run"):
+    def __init__(self, vera, stdlib, tests_root, timeout, mem_mib, emit, scratch, via="run"):
         self.via = via
-        self.vamsc = vamsc
+        self.vera = vera
         self.stdlib = stdlib
         self.tests_root = tests_root
         self.include = os.path.join(tests_root, "include")
@@ -613,7 +613,7 @@ class Runner:
         self.counter = 0
         self.env = dict(os.environ, NO_COLOR="1", LC_ALL="C")
         self.cc = os.environ.get("CC", "cc")
-        self.vpi_include = os.path.join(os.path.dirname(os.path.abspath(vamsc)), "..", "include", "vams", "vpi")
+        self.vpi_include = os.path.join(os.path.dirname(os.path.abspath(vera)), "..", "include", "vams", "vpi")
         self.isolate = []          # --vpi-apps: ["unshare", "-n", "--"] (no network for the applications)
         self.vpi_log = None        # --vpi-log: a directory for each application's full output
 
@@ -623,16 +623,16 @@ class Runner:
         d = home or os.path.dirname(path)
         ats = at_options(path, d)
         if lang == "verilog":
-            # A Verilog design is elaborated by `vamsc --run` (src/run/digital_*), not by
+            # A Verilog design is elaborated by `vera --run` (src/run/digital_*), not by
             # sema: --stop-after=elab runs every compile-time check and simulates nothing.
-            return ([self.vamsc, "-Werror=lrm", "-x", "verilog", "-I", self.include, "-I", d,
+            return ([self.vera, "-Werror=lrm", "-x", "verilog", "-I", self.include, "-I", d,
                      "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + ats + [path]
                     + [os.path.join(d, f) for f in files])
         if std_options(path):   # an IEEE 1364 standard: the design is Verilog, run as one
-            return ([self.vamsc, "-Werror=lrm", "-x", XLANG[lang], "-I", self.include, "-I", d,
+            return ([self.vera, "-Werror=lrm", "-x", XLANG[lang], "-I", self.include, "-I", d,
                      "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + std_options(path) + [path]
                     + [os.path.join(d, f) for f in files])
-        return ([self.vamsc, "-Werror=lrm", "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
+        return ([self.vera, "-Werror=lrm", "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--error-format=json", "--color=never", "--verify-each", "-j", "1", path]
                 + [os.path.join(d, f) for f in files])
 
@@ -752,7 +752,7 @@ class Runner:
         return o
 
     def run(self, path, lang, files=(), vcd_out=None, home=None):
-        """`vamsc --run` on one source, in a scratch directory that holds
+        """`vera --run` on one source, in a scratch directory that holds
         links to the data files the source names (conform.c: link_inputs)."""
         key = (path, lang, tuple(files))
         with self.lock:
@@ -773,12 +773,12 @@ class Runner:
                         pass
         # --error-format=short where stderr joins the output: a warning quotes no source, whose
         # text (`ok=`) is not output of the run
-        argv = ([self.vamsc, "-Werror=lrm", "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
+        argv = ([self.vera, "-Werror=lrm", "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--color=never", "-j", "1", "--run"] + (["--error-format=short"] if lang in MERGED_STREAMS else []) + (at_options(path, d) if lang == "verilog" else std_options(path)) + [path]
                 + [os.path.join(d, f) for f in files])
         na = None
         if self.via in ("exe", "lib", "osdi"):
-            # --via=exe: the same testbench through machine code. `vamsc --emit=exe` of a
+            # --via=exe: the same testbench through machine code. `vera --emit=exe` of a
             # source with `//!` lines builds a program that runs it (runtime/vams_tb.cpp) and
             # prints what --run prints; a Verilog design becomes a program that runs it
             # (runtime/vams_dig.h). It is judged exactly as the --run transcript is. A
@@ -856,7 +856,7 @@ class Runner:
     def run_vpi(self, cpath):
         """A VPI application of the suite (opt-in: --vpi-apps). The `.c` is
         untrusted code: it is built with the system C compiler into a shared
-        object and loaded into `vamsc --run`, or with --via=exe into the
+        object and loaded into `vera --run`, or with --via=exe into the
         program compiled from the design (docs/vpi.md,
         "Running the suite's VPI applications"); both steps run in a scratch
         directory of their own, under the timeout and address-space limit of
@@ -895,14 +895,14 @@ class Runner:
         self.link_inputs(work, [cpath, design])
         ddir = os.path.dirname(design)
         if design.endswith(".v"):
-            argv = ([self.vamsc, "-Werror=lrm", "-x", "verilog", "-I", self.include, "-I", ddir, "-I", cdir, "--color=never", "-j", "1",
+            argv = ([self.vera, "-Werror=lrm", "-x", "verilog", "-I", self.include, "-I", ddir, "-I", cdir, "--color=never", "-j", "1",
                      "--run", "--vpi=" + so] + at_options(design) + at_options(cpath) + [design])
         else:
             # The language of the suite directory the design is in (tests/<language>/...), as
             # for any fixture; a `.va` outside tests/verilog-ams is Verilog-A.
             top = os.path.relpath(design, self.tests_root).split(os.sep, 1)[0]
             lang = "verilog-ams" if top == "verilog-ams" or design.endswith(".vams") else "verilog-a"
-            argv = ([self.vamsc, "-Werror=lrm", "-x", lang, "-I", self.include, "-I", ddir, "-I", cdir, "-I", self.stdlib,
+            argv = ([self.vera, "-Werror=lrm", "-x", lang, "-I", self.include, "-I", ddir, "-I", cdir, "-I", self.stdlib,
                      "--color=never", "-j", "1", "--run", "--vpi=" + so, "--vpi-testbench=" + cpath]
                     + std_options(design) + std_options(cpath) + [design])
         if self.via == "exe":   # a program that loads the application itself; keys are not in it
@@ -1277,10 +1277,10 @@ def run_suite(args, only=None):
     tests_root = os.path.join(os.path.abspath(args.suite), "tests")
     if not os.path.isdir(tests_root):
         sys.exit("run.py: %s has no tests/ directory" % args.suite)
-    vamsc = os.path.abspath(args.vamsc)
-    if not os.access(vamsc, os.X_OK):
-        sys.exit("run.py: %s is not an executable" % args.vamsc)
-    stdlib = os.path.abspath(args.stdlib or os.path.join(os.path.dirname(vamsc), "..", "stdlib"))
+    vera = os.path.abspath(args.vera)
+    if not os.access(vera, os.X_OK):
+        sys.exit("run.py: %s is not an executable" % args.vera)
+    stdlib = os.path.abspath(args.stdlib or os.path.join(os.path.dirname(vera), "..", "stdlib"))
     if not os.path.isdir(stdlib):
         sys.exit("run.py: no standard-definitions directory at %s (give --stdlib)" % stdlib)
 
@@ -1301,8 +1301,8 @@ def run_suite(args, only=None):
         for name in sorted(set(reasons) - known_names):
             print("run.py: %s: no such fixture in this suite: %s" % (args.reasons, name), file=sys.stderr)
 
-    scratch = tempfile.mkdtemp(prefix="vamsc-conformance.")
-    runner = Runner(vamsc, stdlib, tests_root, args.timeout, args.mem_mib, not args.no_emit, scratch, args.via)
+    scratch = tempfile.mkdtemp(prefix="vera-conformance.")
+    runner = Runner(vera, stdlib, tests_root, args.timeout, args.mem_mib, not args.no_emit, scratch, args.via)
     if args.vpi_apps:
         if args.vpi_include:
             runner.vpi_include = os.path.abspath(args.vpi_include)
@@ -1402,7 +1402,7 @@ def run_suite(args, only=None):
             what = "a VPI application (C)" if lang == "vpi" else "a SPICE deck"
             rows.append(dict(path=name, language=lang, clause=clause, expected=expected, got="not-run",
                              verdict="unsupported", code="", stage="", message="", feature="", blockers="",
-                             detail=what + ": not an input vamsc takes"))
+                             detail=what + ": not an input vera takes"))
             continue
         twins = [(rel,) + twin_results[(name, rel)] for rel in sp.neighbours if (name, rel) in twin_results]
         verdict, detail = reason_results.get(name) or judge(expected, o, twins, sp, runs.get(name))
@@ -1565,7 +1565,7 @@ def compare_via(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vamsc", required=True, help="the compiler to measure, e.g. build/vamsc")
+    ap.add_argument("--vera", required=True, help="the compiler to measure, e.g. build/vera")
     ap.add_argument("--suite", required=True, help="a checkout of the VAMS Conformance Suite")
     ap.add_argument("--filter", default="", help="only fixtures whose name (path under tests/) contains this")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="fixtures compiled in parallel")
@@ -1575,26 +1575,26 @@ def main():
                     help="the table of rules, expected diagnostics and twin edits for the reject fixtures without a usable "
                          "twin (default: docs/conformance/reasons.tsv)")
     ap.add_argument("--no-reasons", action="store_true", help="do not use that table: only the twins the suite names")
-    ap.add_argument("--timeout", type=float, default=60.0, help="seconds per vamsc invocation (default 60)")
-    ap.add_argument("--mem-mib", type=int, default=4096, help="address-space limit per vamsc invocation (default 4096)")
-    ap.add_argument("--stdlib", help="directory holding disciplines.vams and constants.vams (default: <vamsc>/../stdlib)")
+    ap.add_argument("--timeout", type=float, default=60.0, help="seconds per vera invocation (default 60)")
+    ap.add_argument("--mem-mib", type=int, default=4096, help="address-space limit per vera invocation (default 4096)")
+    ap.add_argument("--stdlib", help="directory holding disciplines.vams and constants.vams (default: <vera>/../stdlib)")
     ap.add_argument("--no-emit", action="store_true", help="skip the --emit=lib step on accepted input (check only)")
-    ap.add_argument("--no-run", action="store_true", help="do not execute fixtures with `vamsc --run` (compile only)")
+    ap.add_argument("--no-run", action="store_true", help="do not execute fixtures with `vera --run` (compile only)")
     ap.add_argument("--via", choices=("run", "exe", "lib", "osdi"), default="run",
-                    help="how an analog run fixture is executed: run = `vamsc --run` (the interpreter); "
-                         "exe = `vamsc --emit=exe` and the program it builds (the compiled code); "
+                    help="how an analog run fixture is executed: run = `vera --run` (the interpreter); "
+                         "exe = `vera --emit=exe` and the program it builds (the compiled code); "
                          "lib / osdi = that program running its testbench through a library of the same source "
                          "(`--emit=shared` / `--emit=osdi`, `./model --device=...`)")
     ap.add_argument("--known", help="with --compare-via: fixtures known to differ, one per line with the reason")
     ap.add_argument("--compare-via", action="store_true",
-                    help="run every fixture through `vamsc --run`, then every fixture that compiled through "
+                    help="run every fixture through `vera --run`, then every fixture that compiled through "
                          "--via (default exe), and list the fixtures whose verdict differs "
                          "(exit 1 if one does); --tsv names the --via=run table, <name>.<via>.tsv is the other")
     ap.add_argument("--vpi-apps", action="store_true",
                     help="build the suite's VPI applications (.c) with the system C compiler ($CC, default cc) and "
-                         "run them in `vamsc --run --vpi=`; untrusted code, so off by default: each one in a scratch "
+                         "run them in `vera --run --vpi=`; untrusted code, so off by default: each one in a scratch "
                          "directory, under --timeout and --mem-mib, without a network")
-    ap.add_argument("--vpi-include", help="directory holding vpi_user.h (default: <vamsc>/../include/vams/vpi)")
+    ap.add_argument("--vpi-include", help="directory holding vpi_user.h (default: <vera>/../include/vams/vpi)")
     ap.add_argument("--vpi-log", metavar="DIR",
                     help="with --vpi-apps: write each application's command, exit status, standard output and "
                          "standard error to DIR/<stem>.log")
@@ -1612,7 +1612,7 @@ def main():
         print("\nPARTIAL RUN: --filter %s selected %d of the suite's %d fixtures." % (shlex.quote(args.filter), len(rows), total_found))
     bugs = [r for r in rows if r["verdict"] in ("crash", "timeout")]
     if bugs:
-        print("\n%d fixture(s) crashed vamsc or timed out:" % len(bugs))
+        print("\n%d fixture(s) crashed vera or timed out:" % len(bugs))
         for r in bugs:
             print("  %s %s  %s" % (r["verdict"], r["path"], r["got"]))
     status = 0

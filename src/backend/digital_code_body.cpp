@@ -31,7 +31,7 @@ LLVMValueRef Gen::idOf(const Canon::Names& m, size_t base, uint32_t id) {
   if (!rel) return x.ci32(id);
   const uint32_t* n = m.find(id);
   if (!n) {
-    std::fprintf(stderr, "vamsc: internal error: digital codegen: an id outside the shared body's table\n");
+    std::fprintf(stderr, "vera: internal error: digital codegen: an id outside the shared body's table\n");
     std::abort();
   }
   return relLoad(static_cast<uint32_t>(base + *n));

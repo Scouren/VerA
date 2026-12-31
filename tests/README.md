@@ -24,7 +24,7 @@ not part of it: see [below](#conformance).
 | `amir/` | the analog IR: lowering and every pass | FileCheck on `--dump=amir` |
 | `autodiff/` | derivatives | finite differences; the back end |
 | `backend/` | the LLVM back end: kernels under every code-generation option (`point_*`, `cfg_*`, `simt_*`), LLVM IR (`llvm_*`), OSDI libraries (`osdi_*`), compiled Verilog (`digital_*`) | the interpreter; FileCheck; goldens |
-| `run/` | what a design prints: analog testbenches (`.va`), Verilog (`.v`), mixed ones | transcript of `vamsc --run`, compared again with every compiled route |
+| `run/` | what a design prints: analog testbenches (`.va`), Verilog (`.v`), mixed ones | transcript of `vera --run`, compared again with every compiled route |
 | `mixed/` | the split of a mixed design, connect modules, `wreal`, driver access | transcripts, diagnostics |
 | `lrm/` | the LRM and IEEE 1364 clause by clause: many small programs to a file, each checks itself | `cases` |
 | `vpi/` | VPI applications beside digital, analog and mixed designs | the application is built with `cc` and run |
@@ -33,27 +33,27 @@ not part of it: see [below](#conformance).
 | `incremental/` | which queries run again after an edit | scripts, `.inc` |
 | `driver/` | output formats, exit codes (the options themselves: `unittests/test_driver.cpp`) | goldens |
 | `fuzz/` | arbitrary bytes | must not crash |
-| `bench/` | the designs and counts of the speed gate | `vamsc-bench`, `tools/digital_speed.py`; its README |
+| `bench/` | the designs and counts of the speed gate | `vera-bench`, `tools/digital_speed.py`; its README |
 | `exe_vs_run.known`, `lrm/routes.known` | the sources whose compiled routes are known to differ from `--run`, with the reason | the check fails too when one agrees again |
 
 `unittests/` tests what a source file cannot reach: containers, SIMD kernels, query engine, IR verifier,
 linear solver, formats, option parsing, libraries through `dlopen`, the VPI of a compiled program. One
-`TEST` per behaviour, named as a sentence; `vamsc-unittests NAME` runs the ones that contain NAME.
+`TEST` per behaviour, named as a sentence; `vera-unittests NAME` runs the ones that contain NAME.
 
-All data-driven suites are run by one binary, `vamsc-test`, which links the compiler as a
+All data-driven suites are run by one binary, `vera-test`, which links the compiler as a
 library (no compiler process is spawned per test; the `backend`, `osdi`, `run` and `vpi`
-checks do run the program, library or application they built, and `vpi` runs the `vamsc`
+checks do run the program, library or application they built, and `vpi` runs the `vera`
 binary). It always passes `--verify-each`, so the IR verifier runs after every pass in
 every test.
 
-    build-dev/vamsc-test --root .                       # everything
-    build-dev/vamsc-test --root . --filter sema/        # one suite, or any substring of a path
-    build-dev/vamsc-test --root . --list
-    build-dev/vamsc-test --root . --bless               # rewrite .golden / .stderr files
-    build-dev/vamsc-test --cases exe --root .           # tests/lrm/ through run, exe, lib or osdi (steps of check.sh);
+    build-dev/vera-test --root .                       # everything
+    build-dev/vera-test --root . --filter sema/        # one suite, or any substring of a path
+    build-dev/vera-test --root . --list
+    build-dev/vera-test --root . --bless               # rewrite .golden / .stderr files
+    build-dev/vera-test --cases exe --root .           # tests/lrm/ through run, exe, lib or osdi (steps of check.sh);
                                                         # --case NAME: one program; known differences: tests/lrm/routes.known
-    build-dev/vamsc-test --exe-vs-run --root .          # compiled routes against --run (a step of check.sh)
-    build-dev/vamsc-test --kernel-vs-machine [vamsc options] file   # point and node form vs the interpreter
+    build-dev/vera-test --exe-vs-run --root .          # compiled routes against --run (a step of check.sh)
+    build-dev/vera-test --kernel-vs-machine [vera options] file   # point and node form vs the interpreter
 
 ## Writing a test
 
@@ -76,7 +76,7 @@ A test is one source file. Lines starting with `//@` say how to run it:
 A `cases` file holds many programs. The lines before the first `//=` line are put before
 each of them (not with `alone`):
 
-    //= NAME ok [vamsc options]        runs, prints `ok=1` and never `ok=0` (macros `C, `D)
+    //= NAME ok [vera options]        runs, prints `ok=1` and never `ok=0` (macros `C, `D)
     //= NAME run                       as ok, through --run only (a twin takes the compiled routes)
     //= NAME fail                      the run finds an error
     //= NAME compile                   no error
@@ -84,8 +84,8 @@ each of them (not with `alone`):
 
 `@lin(a,b,n)` stands for n + 1 evenly spaced numbers (`//! time @lin(0,10n,20)`).
 
-Do not confuse `//@` with `//!`. `//@` lines are for `vamsc-test`. `//!` lines are the
-testbench that `vamsc --run` executes (`bias`, `sweep`, `solve`, `time`, ...; README.md,
+Do not confuse `//@` with `//!`. `//@` lines are for `vera-test`. `//!` lines are the
+testbench that `vera --run` executes (`bias`, `sweep`, `solve`, `time`, ...; README.md,
 "A testbench directive"); a `tests/run/` file has both.
 
 **Golden** (`check: golden`). The output of `--dump=<what>` (plus rendered diagnostics,
@@ -136,7 +136,7 @@ finite difference, resistive and reactive parts separately.
    between. `eval_point` must give the same doubles, what it printed, its retry and
    breakpoint times; `eval_nodes` the same values (implicit unknowns solved and
    eliminated). A kernel that cannot compile the module fails the test.
-3. A source with `//!` lines: its testbench executable against `vamsc --run`, byte for
+3. A source with `//!` lines: its testbench executable against `vera --run`, byte for
    byte, with the same exit status.
 
 Values are compared with a tolerance of 1e-9 relative to the sum of the magnitudes of the
@@ -144,7 +144,7 @@ terms that make them up; NaN equals NaN and an infinity only itself. The LLVM IR
 `tests/backend/llvm_*.va` name x86-64 vector math symbols and expect an x86-64 glibc host.
 
 **OSDI** (`check: osdi`). The real driver builds `<name>.osdi`, and the OSDI host
-(`tests/host/osdi_host.c`, built as `vamsc-osdi-host`; `$VAMSC_OSDI_HOST` overrides the
+(`tests/host/osdi_host.c`, built as `vera-osdi-host`; `$VERA_OSDI_HOST` overrides the
 path) loads it with `dlopen` and drives it through the OSDI interface alone. Two checks,
 either or both:
 
@@ -169,13 +169,13 @@ reference's numbers; that a simulator loads it is checked by `tools/osdi_ac.py` 
 **Run** (`check: run`). The real driver builds an executable with the test's `//@ args:`,
 runs it with the `//@ run:` arguments, and compares its output with `<stem>.run.golden`;
 it is run a second time with `--batch 37`, which must not fail. A Verilog design
-(`backend/digital_*.v`) is a compiled program that prints what `vamsc --run` prints (the
+(`backend/digital_*.v`) is a compiled program that prints what `vera --run` prints (the
 golden is the run's transcript); an analog top module with point arguments
 (`backend/node_form_run.va`) prints the node form of a default build.
 
 **VPI** (`check: vpi`, `tests/vpi/`). `//@ run: app.c [more.c]` names the applications
-beside the design; `vamsc-test` builds each with `cc -shared` (`-I include/vams/vpi`),
-runs the `vamsc` binary in a scratch directory with `--run --vpi=<each library>` and the
+beside the design; `vera-test` builds each with `cc -shared` (`-I include/vams/vpi`),
+runs the `vera` binary in a scratch directory with `--run --vpi=<each library>` and the
 test's `//@ args:` (`{here}` is the test's directory, e.g.
 `--vpi-testbench={here}/banner.c`), and compares standard output, then `--- stderr ---`
 and standard error, with `<name>.out.golden`. `check.h` is the applications' self-check:
@@ -190,7 +190,7 @@ an application calls `exit(1)` on its first failed check.
     //! solve
     //! print none
 
-The `//!` lines are the testbench; `vamsc --run` executes it and its transcript is
+The `//!` lines are the testbench; `vera --run` executes it and its transcript is
 `<name>.out.golden`. With `//! print none` the transcript is only what the model prints, so
 write a `$strobe` per value you want pinned and say in the test's header comment what the
 values must be. A `.v` file is a Verilog design for the digital simulator (no `//!` lines;
@@ -200,10 +200,10 @@ tests and the conformance suite: work the expected numbers out by hand before yo
 Exit statuses: analog 1 a failed run, 2 an unknown directive or name, 77 a directive or
 construct the runner cannot express; digital 1 compile-time errors, 3 a run-time error.
 
-**Compiled routes against `--run`** (`vamsc-test --exe-vs-run`, a step of `check.sh`).
+**Compiled routes against `--run`** (`vera-test --exe-vs-run`, a step of `check.sh`).
 Every source of `tests/run`, `tests/backend`, `tests/mixed` and `tests/vpi` that runs (a
-Verilog design, or a `//!` testbench) goes through `vamsc --run` and through
-`vamsc --emit=exe` and its program; an analog testbench also through the contract library
+Verilog design, or a `//!` testbench) goes through `vera --run` and through
+`vera --emit=exe` and its program; an analog testbench also through the contract library
 and the OSDI library of the same source (`--emit=shared|osdi --testbench-device`,
 `./model --device=lib:|osdi:`). Standard output, standard error and the exit status must
 be equal. A known difference is a line of `tests/exe_vs_run.known` (`lib:` / `osdi:`
@@ -223,16 +223,16 @@ other checkers:
     // cosim: none                        structure only
     // yosys: <why>                       Yosys' own reading of the source is known to differ
 
-`vamsc-test` compares the text with `<name>.out.golden`. `check.sh` then runs
-`tools/rtlil_check.py --suite tests/rtlil --vamsc <build>/vamsc --fuzz 60`: it parses every
+`vera-test` compares the text with `<name>.out.golden`. `check.sh` then runs
+`tools/rtlil_check.py --suite tests/rtlil --vera <build>/vera --fuzz 60`: it parses every
 golden, checks the rules of each cell and one driver per bit, and evaluates the netlist beside
-`vamsc --run` on random inputs, every named signal after every step, then the same for 60
+`vera --run` on random inputs, every named signal after every step, then the same for 60
 random designs. Where Yosys is installed (or `YOSYS=<path>` names it), `tools/rtlil_yosys.py`
 synthesises each design and proves it equal to what `read_verilog` makes of the source.
 
-**Contract host** (`tests/host/*.cva`, `*.cv`). Not run by `vamsc-test` (the extensions
+**Contract host** (`tests/host/*.cva`, `*.cv`). Not run by `vera-test` (the extensions
 keep them out): the unit test `the_device_contract_serves_a_c_host` builds each file with
-`--emit=shared` and runs `vamsc-contract-host` once per `//@ host[NAME]: ARGS` line,
+`--emit=shared` and runs `vera-contract-host` once per `//@ host[NAME]: ARGS` line,
 comparing its output with `<stem>.<NAME>.expected` (`//@ host-exit[NAME]:` an exit
 status). The host's actions (`describe`, `checks`, `eval`, `newton`, `tran`, `noise`,
 `ac`, `collapse`, `batch`, `ports`, `set`, `run`, ...) are listed in
@@ -262,10 +262,10 @@ ones in `include/vams/defs/queries.def`.
 ## Conformance
 
 The VAMS Conformance Suite is the external yardstick for all three languages. It is not
-in this tree and not part of `check.sh`; `tools/conformance/` runs vamsc against a
+in this tree and not part of `check.sh`; `tools/conformance/` runs VerA against a
 checkout of it:
 
-    python3 tools/conformance/run.py --vamsc build-dev/vamsc --suite <checkout> \
+    python3 tools/conformance/run.py --vera build-dev/vera --suite <checkout> \
             --tsv me.tsv --compare docs/conformance/baseline.tsv   # exit 1 on a regression
     python3 tools/conformance/run.py ... --filter ch04_expressions      # one chapter
     python3 tools/conformance/run.py ... --compare-via --via=exe        # compiled programs against --run
@@ -273,8 +273,8 @@ checkout of it:
     python3 tools/conformance/selftest.py                               # after changing the runner
     python3 tools/conformance/kernels.py ...                            # point and node form vs the interpreter
 
-A legal fixture is compiled and, when it has a testbench, run with `vamsc --run`; its
-transcript is judged against what the fixture states. An illegal one passes only if vamsc
+A legal fixture is compiled and, when it has a testbench, run with `vera --run`; its
+transcript is judged against what the fixture states. An illegal one passes only if VerA
 refuses it and accepts the legal twin it names. `--via=exe|lib|osdi` judges the analog
 fixtures through a compiled route instead, and `--compare-via` lists the fixtures whose
 verdict differs from `--run`'s (`--known` takes the lists in
@@ -299,18 +299,18 @@ not by hand. The score, the verdicts and the gap list are explained in
    before a merge): an illegal fixture that becomes accepted is a regression.
 4. `./check.sh --sanitize` before merging anything that touches memory layout, the
    lexer, the parser or the run-time libraries.
-5. If the change can affect speed or memory, compare `vamsc-bench` before and after.
+5. If the change can affect speed or memory, compare `vera-bench` before and after.
 
 Hygiene the runner enforces: a test file without `//@` directives fails; an expectation
 file that no test produces is reported as stale (and removed by `--bless`).
 
 ## Fuzzing
 
-`tests/fuzz/fuzz_frontend.cpp` is one entry point built two ways. `vamsc-fuzz-smoke`
+`tests/fuzz/fuzz_frontend.cpp` is one entry point built two ways. `vera-fuzz-smoke`
 (always built, part of `check.sh`) mutates the test sources with a deterministic
 generator, so a failure is reproducible from `--seed` and the iteration count.
 With clang, `cmake -DVAMS_FUZZ=ON` also builds coverage-guided libFuzzer targets:
-`vamsc-fuzz-lex`, `vamsc-fuzz-pp`, `vamsc-fuzz-parse` and `vamsc-fuzz-full` (one stage
-each), and `vamsc-fuzz`, where the first input byte picks the language and the stage.
+`vera-fuzz-lex`, `vera-fuzz-pp`, `vera-fuzz-parse` and `vera-fuzz-full` (one stage
+each), and `vera-fuzz`, where the first input byte picks the language and the stage.
 `tests/fuzz/corpus/` holds seeds. To shrink a failing input, see
 `tools/reduce/interesting.sh`.

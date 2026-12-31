@@ -1,9 +1,9 @@
-# Audit of vamsc against the Verilog-AMS LRM (branch conf-ams)
+# Audit of VerA against the Verilog-AMS LRM (branch conf-ams)
 
 What the conformance suite does not test. The suite's score no longer finds bugs, so this
 audit went through its list of sentences (`$SUITE/spec/vams.tsv`) and through the clauses, and wrote
 programs of its own. They are in `tests/lrm/`, one file per clause. An expected value comes from
-the rule or from a closed form, never from a run of vamsc. Each program runs through `--run` and
+the rule or from a closed form, never from a run of VerA. Each program runs through `--run` and
 through the executable, the contract library and the OSDI library (`./check.sh`; differences
 that OSDI or speed impose are listed in `tests/lrm/routes.known`).
 
@@ -160,6 +160,6 @@ a pole at z = 1 starts from 0; a table with a single isoline is held constant; s
 parameters are ignored with a warning (VA0815); `$vt` uses the 2018 constants, `P_K` and `P_Q` the
 1998 ones of `constants.vams` by default.
 
-One suite fixture pins a limit of VerA that its own header names, and vamsc now accepts the
+One suite fixture pins a limit of VerA 0.23 that its own header names, and VerA now accepts the
 construct: `verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va`. It belongs in
 the list "not mirrored" of README.md.

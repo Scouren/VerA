@@ -1,4 +1,4 @@
-// $prev(e), a function of VerA's: the value of e at the last accepted point; 0 before the first. Not in the LRM.
+// $prev(e), a function of VerA 0.23's: the value of e at the last accepted point; 0 before the first. Not in the LRM.
 //
 // A variable of the module's memory for every value that is asked for: loaded at the start of an evaluation, stored where
 // the value is computed. Not where the call stands: `if (started == 0) q = c; else q = q + $prev(c) * ...` asks at the

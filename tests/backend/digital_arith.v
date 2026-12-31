@@ -1,6 +1,6 @@
 //@ check: run
 // Compiled to a native program (`--emit=exe`, src/backend/digital_codegen.cpp): the program
-// prints what `vamsc --run` prints (four-state, event-driven; the golden is the run's).
+// prints what `vera --run` prints (four-state, event-driven; the golden is the run's).
 // Full adder, comparisons, logical and conditional operators, division by a signal that
 // may be zero (x) on four-state values.
 module arith(a, b, c, sum, carry, eq, any, pick, quot);

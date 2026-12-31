@@ -41,7 +41,7 @@ enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rt
 // it on: a Compilation made by a tool or a test writes nothing to disk.
 struct CacheOptions {
   bool enabled = false;            // --no-cache
-  std::string dir;                 // --cache-dir, $VAMSC_CACHE_DIR; empty: $XDG_CACHE_HOME/vamsc or ~/.cache/vamsc
+  std::string dir;                 // --cache-dir, $VERA_CACHE_DIR; empty: $XDG_CACHE_HOME/vera or ~/.cache/vera
   uint64_t maxBytes = 1ull << 30;  // --cache-size
   bool verify = false;             // --cache-verify: compile on a hit too, and compare
   bool stats = false;              // --cache-stats
@@ -256,7 +256,7 @@ ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenO
 // static library, the C compiler driver for a shared library or an executable (which
 // also links libvamsrt.a, the small runtime that provides main).
 // `--emit=exe` of a Verilog design (src/backend/digital_exe.cpp): the design compiled to
-// a program that prints what `vamsc --run` prints. Returns the driver's exit status.
+// a program that prints what `vera --run` prints. Returns the driver's exit status.
 struct Options;
 int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
 // `--emit=shared|lib` of a Verilog design: one event-driven digital model per top module
@@ -264,7 +264,7 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
 int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
 // The digital half of a split Verilog-AMS design (src/mixed) in an executable: with analog
 // modules, its program object and the links the testbench embeds; without, a program of
-// its own (`prefix`: the compiler's diagnostics as `vamsc --run` prints them first).
+// its own (`prefix`: the compiler's diagnostics as `vera --run` prints them first).
 struct Compilation;
 // A shared library of a split design gets the same (`mixed`, exported as vams_library_mixed).
 bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed::Mixed& mixed,
@@ -298,13 +298,13 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks);
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks);
 bool amirDomainChecks(const AmirModule& m);  // compiled with --domain-errors, and it has operations to check
 // The math library's functions as object code for `target`, for tests and measurements
-// (tools/vamsc-gm): `gmt_<name>_<lanes>(const double* a, const double* b, double* out, size_t n)`
+// (tools/vera-gm): `gmt_<name>_<lanes>(const double* a, const double* b, double* out, size_t n)`
 // for each of `lanes` (n a multiple of it). `ir`: the module after LLVM's passes, if not null.
 std::string compileMathTest(const TargetInfo& target, std::span<const unsigned> lanes, std::string* ir,
                             std::string& error);
 
 // ---- GPU kernels (gpu_kernel.cpp) ----
-// Empty, or why this vamsc cannot make images for the target (LLVM built without it, a
+// Empty, or why this VerA cannot make images for the target (LLVM built without it, a
 // processor name that is none).
 std::string gpuTargetError(const GpuTarget& gpu);
 // What keeps the module off a GPU: every construct that needs the run-time library, with the
@@ -349,7 +349,7 @@ std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const St
                                                   const CodegenOptions& options, const TargetInfo& host, const CoreShape& shape);
 // What a module uses that this output has no place for.
 std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options, const StringInterner& strings);
-// The object of such a text, by the LLVM vamsc runs with: what the simulator does with its own (for tests).
+// The object of such a text, by the LLVM VerA runs with: what the simulator does with its own (for tests).
 std::string coreObject(const std::string& text, const TargetInfo& target, int optLevel, std::string& error);
 
 // The image of the modules' kernels: PTX text, an AMD code object, or for Host a relocatable

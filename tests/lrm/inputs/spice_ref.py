@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes tests/lrm/E_spice_devices.vams: the semiconductors of stdlib/spice_primitives.vams against a
 second statement of the textbook equations (this file, by region, in Python), solved here with
-its own Newton iteration and finite differences. Nothing here comes from a run of vamsc.
+its own Newton iteration and finite differences. Nothing here comes from a run of vera.
 
     python3 tests/lrm/inputs/spice_ref.py > tests/lrm/E_spice_devices.vams
 """

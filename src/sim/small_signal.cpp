@@ -13,7 +13,7 @@
 namespace vams {
 
 int SmallSignal::usage(const std::string& what) {
-  err += "vamsc: --run: " + what + "\n";
+  err += "vera: --run: " + what + "\n";
   return kRunUsage;
 }
 

@@ -35,7 +35,7 @@ int writeText(const Options& options, const std::string& text, std::string& out,
   file << text;
   file.close();  // a full disk shows here
   if (file) return 0;
-  err += "vamsc: cannot write `" + options.output + "`\n";
+  err += "vera: cannot write `" + options.output + "`\n";
   return 2;
 }
 
@@ -128,7 +128,7 @@ int checkVerilog(Options options, std::string& out, std::string& err, bool stder
                            : !options.evalPoint.empty() ? "--eval"
                                                         : "";
   if (!form.empty()) {
-    err += "vamsc: " + form + ": this form exists for analog modules, `" + options.inputs[0] + "` is Verilog" +
+    err += "vera: " + form + ": this form exists for analog modules, `" + options.inputs[0] + "` is Verilog" +
            (form.starts_with("--dump=llvm") ? " (its program's: add --emit=exe)\n" : "\n");
     return 2;
   }
@@ -165,7 +165,7 @@ std::vector<std::unique_ptr<Compilation>> compileUnits(const Options& options, T
 int writeDependencies(const Options& options, std::span<const std::unique_ptr<Compilation>> units, std::string& err) {
   std::vector<std::string> files;
   auto add = [&](const std::string& path) {
-    std::error_code ignored;  // (a text of vamsc's own, a standard file say, stands in no directory)
+    std::error_code ignored;  // (a text of VerA's own, a standard file say, stands in no directory)
     if (std::filesystem::exists(path, ignored) && !std::ranges::contains(files, path)) files.push_back(path);
   };
   for (const auto& unit : units)
@@ -183,7 +183,7 @@ int writeDependencies(const Options& options, std::span<const std::unique_ptr<Co
   file << "\n";
   file.close();
   if (file) return 0;
-  err += "vamsc: cannot write `" + options.depfile + "`\n";
+  err += "vera: cannot write `" + options.depfile + "`\n";
   return 2;
 }
 
@@ -199,7 +199,7 @@ int compileAnalog(const Options& options, ThreadPool* pool, std::string& out, st
     renderCompilationDiagnostics(c, renderOptions(options, stderrIsTerminal), true, err);
     diagnostics.append(err, before, std::string::npos);
     if (!c.usageError.empty()) {
-      err += "vamsc: " + c.usageError + "\n";
+      err += "vera: " + c.usageError + "\n";
       return 2;
     }
     failed = failed || c.diags.hasErrors();
@@ -256,14 +256,14 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   return compileAnalog(options, pool, out, err, stderrIsTerminal);
 }
 
-// Options that ask for text about vamsc: help, version, --explain, and --cache-stats without an input.
+// Options that ask for text about vera: help, version, --explain, and --cache-stats without an input.
 std::optional<int> answer(const Options& options, std::string& out, std::string& err) {
   if (options.help) {
     out += usageText();
     return 0;
   }
   if (options.version) {
-    out += std::format("vamsc {}\nVerilog, Verilog-A, Verilog-AMS; --emit=core has interface version {}\n",
+    out += std::format("vera {}\nVerilog, Verilog-A, Verilog-AMS; --emit=core has interface version {}\n",
                        options.build, VAMS_CORE_VERSION);
     return 0;
   }
@@ -271,7 +271,7 @@ std::optional<int> answer(const Options& options, std::string& out, std::string&
     const std::string_view text = explainDiagnostic(options.explain);
     out += text;
     if (!text.empty()) return 0;
-    err += "vamsc: `" + options.explain + "` is not a diagnostic code (codes look like VA0201)\n";
+    err += "vera: `" + options.explain + "` is not a diagnostic code (codes look like VA0201)\n";
     return 2;
   }
   if (!options.inputs.empty()) return std::nullopt;
@@ -281,7 +281,7 @@ std::optional<int> answer(const Options& options, std::string& out, std::string&
     out += cache ? cache->statsReport() : "object cache: none (" + why + ")\n";
     return 0;
   }
-  err += "vamsc: no input files (see --help)\n";
+  err += "vera: no input files (see --help)\n";
   return 2;
 }
 
@@ -299,7 +299,7 @@ int compileWithServices(const Options& options, ThreadPool* pool, std::string& o
   int status = compileInputs(with, pool, out, err, stderrIsTerminal);
   if (cache)
     for (const std::string& m : cache->mismatches()) {
-      err += "vamsc: --cache-verify: " + m +
+      err += "vera: --cache-verify: " + m +
              ": the cache held something else than LLVM and the linker make now (replaced)\n";
       status = std::max(status, 1);
     }
@@ -311,13 +311,13 @@ int compileWithServices(const Options& options, ThreadPool* pool, std::string& o
 int runCompiler(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
   if (const auto status = answer(options, out, err)) return *status;
   if (!options.simd.empty() && !simd::selectKernels(options.simd)) {
-    err += "vamsc: --simd=" + options.simd + ": this build or this CPU has no such kernel set (available:";
+    err += "vera: --simd=" + options.simd + ": this build or this CPU has no such kernel set (available:";
     for (const simd::Kernels* k : simd::usableKernels()) err += std::string(" ") + k->name;
     err += ")\n";
     return 2;
   }
   if (const std::string why = inputsError(options); !why.empty()) {
-    err += "vamsc: " + why + "\n";
+    err += "vera: " + why + "\n";
     return 2;
   }
   if (options.watch) return runWatch(options, renderOptions(options, stderrIsTerminal));

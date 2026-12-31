@@ -83,7 +83,7 @@ variable's first value; `q <= #d` that took newer data.
 
 ## 6. How to run the race
 
-    python3 tools/digital_race.py --vamsc BUILD/vamsc --verilator .../bin/verilator --set untuned --dir DIR --json FILE --lock LOCK --target 0.3 --rounds 2
+    python3 tools/digital_race.py --vera BUILD/vera --verilator .../bin/verilator --set untuned --dir DIR --json FILE --lock LOCK --target 0.3 --rounds 2
 
 Sets: blocks, benches, tuned, untuned, vcd, tests; one call for each. FILE keeps what has been run, so a broken run goes on where it was; `--before FILE` compares. DIR keeps
 Verilator's programs (17 to 25 s each, twice): **delete it on another computer**, they are built with -march=native. Nothing else may run meanwhile, else only ratios above 1.3 say something. Counts instead

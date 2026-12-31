@@ -177,8 +177,8 @@ LLVMTypeRef KernelEmitter::powInt64Type() {
 }
 
 LLVMValueRef KernelEmitter::powInt64() {
-  if (LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vamsc_pow_i64")) return f;
-  LLVMValueRef f = LLVMAddFunction(x.mod, "vamsc_pow_i64", powInt64Type());
+  if (LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vera_pow_i64")) return f;
+  LLVMValueRef f = LLVMAddFunction(x.mod, "vera_pow_i64", powInt64Type());
   LLVMSetLinkage(f, LLVMInternalLinkage);
   x.attr(f, LLVMAttributeFunctionIndex, "nounwind");
   LLVMBuilderRef fb = LLVMCreateBuilderInContext(x.c);

@@ -192,7 +192,7 @@ class Vpi {
   bool composite() const { return composite_ != nullptr; }
   bool inStartup() const { return startup_; }
   std::vector<std::string> argv{
-      "vamsc"};  // what vpi_get_vlog_info reports: the simulator (a program: itself), the sources, the plusargs
+      "vera"};  // what vpi_get_vlog_info reports: the simulator (a program: itself), the sources, the plusargs
   // The stdout channel: the transcript and vpi_printf, in the order they were written.
   void writeStdout(const std::string& text);
   bool endRequested = false;  // vpi_control(vpiFinish / vpiStop)

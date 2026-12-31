@@ -1,6 +1,6 @@
 # Verilog: elaboration, the event kernel, compiled programs
 
-`vamsc --run design.v` elaborates a design and simulates it in place. `vamsc --emit=exe design.v` makes a program that prints
+`vera --run design.v` elaborates a design and simulates it in place. `vera --emit=exe design.v` makes a program that prints
 the same. Both run one simulation kernel; the program has machine code for the statements and, for most clocked designs,
 component kernels that bypass the event queue. This file says which layer does what, the rules that keep them equal, and what
 was measured. The rules of the standard, clause by clause, are in `docs/conformance/ieee1364-audit.md`.
@@ -32,12 +32,12 @@ checks, system tasks, dumps and SDF. It is free of the syntax tree: CMake refuse
 know of the source goes through virtual functions (`report`, `nodeText`), which `dig::Sim` answers from the tree and
 `dig::ProgramKernel` from tables in the program. VPI works the same way (`vpiChanged` and its kin, under `Kernel::vpiOn`).
 
-The run gets a stack of 512 MB, because functions and tasks recurse on it. `VAMSC_DIG_STATS=1` prints how a run or a
+The run gets a stack of 512 MB, because functions and tasks recurse on it. `VERA_DIG_STATS=1` prints how a run or a
 compilation went; 3 says why something is done by events.
 
 ### The event queue
 
-What the static schedule does not take, and everything with `VAMSC_DIG_PLAN=0`, is run by events of 32 plain bytes (`dig/event.h`). `dig/event_queue.h` keeps a slot per time: a wheel of
+What the static schedule does not take, and everything with `VERA_DIG_PLAN=0`, is run by events of 32 plain bytes (`dig/event.h`). `dig/event_queue.h` keeps a slot per time: a wheel of
 4,096 ticks for what comes soon, a heap for the rest. A value of more than 64 bits waits in `Kernel::wideValues`.
 
 Before the run `src/dig/netlist.cpp` makes a table of *elements*, the assignments and gates (`dig/netlist.h` describes it), and `src/dig/elements.cpp` runs it:
@@ -56,7 +56,7 @@ An overtaken value (inertial delay, 6.1.3) stays in the queue and does nothing w
 
 ### The static schedule
 
-Before a run `Kernel::buildPlan` sorts the processes (`VAMSC_DIG_PLAN=0` switches it off):
+Before a run `Kernel::buildPlan` sorts the processes (`VERA_DIG_PLAN=0` switches it off):
 
 | | |
 |---|---|
@@ -72,7 +72,7 @@ holds, or leave it. The generators ask the same of `Design` (`src/backend/digita
 with `<=` and is read by something that keeps a value runs by events (`Planner::staysLate`), because a `<=` writes after all that is active (11.3).
 
 The plan is off for a whole design with a VPI application, driver access of Verilog-AMS, SDF annotation or `$dumpports`. While a `force`
-or a procedural `assign` holds something, the component kernels below are not entered. `VAMSC_DIG_STATS=3` says so.
+or a procedural `assign` holds something, the component kernels below are not entered. `VERA_DIG_STATS=3` says so.
 
 ## Programs (`src/backend/digital_*`, `runtime/vams_dig*`)
 
@@ -92,7 +92,7 @@ two-state batch for many copies (`digital_batch.h`).
 
 Clocked processes that share variables form a component. A kernel holds its state in a packed form and runs a cycle as a function call.
 It is exact: it starts only from a state it can represent, checks before a cycle that would leave it, and hands back to the
-ordinary code then (`Kernel::leaveCycles`), with a growing pause before the next try. `VAMSC_DIG_CYCLES=0` switches them off.
+ordinary code then (`Kernel::leaveCycles`), with a growing pause before the next try. `VERA_DIG_CYCLES=0` switches them off.
 
 | form | for | how |
 |---|---|---|
@@ -102,7 +102,7 @@ ordinary code then (`Kernel::leaveCycles`), with a growing pause before the next
 Which form is cheaper cannot be seen from sizes: `fir:64:4` and `idle:64` are equally large, but in one everything moves in every cycle
 and in the other a seventh. So `--emit=exe` runs the design for a moment while compiling (`src/run/digital_trial.cpp`: 1,024 time steps
 or 1.5 million statements; it prints nothing and writes nothing) and prices the forms with what it saw. The budget counts work, not
-time, so a source always gives the same code. `VAMSC_DIG_TRIAL=0` leaves it out.
+time, so a source always gives the same code. `VERA_DIG_TRIAL=0` leaves it out.
 
 A bench that reads the design in every cycle must not bring the whole state back. So cells are computed when they are read
 (`Kernel::touch`), nets that others read have a function of the kernel (views), a loop of a bench is compiled a second time with the kernels
@@ -142,7 +142,7 @@ clocked processes take what was there before the clock moved, then the logic get
   and resets and the edges of sequential primitives too, comes over one way of the logic, so no pulse can; what such a process reads changes later than its
   latest clock arrives; every timing check keeps its distance.
 
-Refused, with the reason under `VAMSC_DIG_STATS=3`: latches, waiting for a delayed net (event controls, `$monitor`, named events that such logic triggers), clocks out
+Refused, with the reason under `VERA_DIG_STATS=3`: latches, waiting for a delayed net (event controls, `$monitor`, named events that such logic triggers), clocks out
 of registers or of several ways, `$skew` and its kin, net delays, switches, loops through delays. Dumps, forces and VPI keep the events while they are there. Two inputs that both wake
 something and change at one time, or an input that may overtake the clock it changes with, send that one step to the events. While a design with delays runs by events, none of
 it is in a kernel.
@@ -177,7 +177,7 @@ go. In pieces, the state they share would have to be handed on and the order of 
 
 ## Checking
 
-`vamsc-test --exe-vs-run` runs every source through both ways. `tools/digital_fuzz.py` writes random designs of several kinds; for
+`vera-test --exe-vs-run` runs every source through both ways. `tools/digital_fuzz.py` writes random designs of several kinds; for
 `exprs`, `clocks` and `races` the judge is `tools/verilog_model.py`, which knows only the standard and accepts any order that 11.4.2 allows; for
 the others the event queue alone judges the schedule, and `--run` the program. `moments` puts all that ordinary Verilog has side by side and lets no
 process read what may change when it wakes, so that the standard leaves one result (`tools/digital_moments.py`). `delays` writes netlists of cells with

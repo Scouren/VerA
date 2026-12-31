@@ -190,7 +190,7 @@ size_t differing(const std::vector<double>& a, const std::vector<double>& b) {
 
 TEST(every_kernel_of_a_model_computes_the_same_bits) {
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-bits-" + std::to_string(getpid()));
+  fs::path dir = fs::temp_directory_path() / ("vera-ut-bits-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::vector<std::string> cpus{"native", "x86-64"};
 #ifdef __x86_64__

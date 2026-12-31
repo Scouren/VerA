@@ -316,9 +316,9 @@ std::vector<Fuse::Block> Fuse::blocksOf(uint32_t scope) const {
 bool Fuse::plan() {
   const CycleTables* c = g.cycles;
   if (!c || !c->nearly || img.plan.wide()) return false;
-  const bool tell = std::getenv("VAMSC_DIG_STATS");
+  const bool tell = std::getenv("VERA_DIG_STATS");
   auto no = [&](const char* why) {
-    if (tell) std::fprintf(stderr, "vamsc digital: the bench's threads are not one function: %s\n", why);
+    if (tell) std::fprintf(stderr, "vera digital: the bench's threads are not one function: %s\n", why);
     return false;
   };
   if (!delayed() && img.plan.reach(false)) return no("updates that wait (`<= #d`)");
@@ -366,7 +366,7 @@ bool Fuse::plan() {
       if (!can(t, pc)) {
         ++left;
         if (tell)
-          std::fprintf(stderr, "vamsc digital: process %u, statement %u (op %d) is left to the body\n", t.process, pc,
+          std::fprintf(stderr, "vera digital: process %u, statement %u (op %d) is left to the body\n", t.process, pc,
                        static_cast<int>(in.op));
         continue;
       }
@@ -408,7 +408,7 @@ bool Fuse::plan() {
   if (!(e.fires || e.clockInputs)) return no("they drive no clock");
   if (tell)
     std::fprintf(stderr,
-                 "vamsc digital: %zu threads and processes of the bench as one function: %u statements, %u left to "
+                 "vera digital: %zu threads and processes of the bench as one function: %u statements, %u left to "
                  "the bodies, %u inputs, wakes %x\n",
                  tasks.size(), done, left, e.inputs, e.fires);
   return true;

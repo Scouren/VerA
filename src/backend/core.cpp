@@ -379,7 +379,7 @@ void CoreModel::parameters() {
       const std::string written(strings.str(m.params[i])), plain = exportedName(written);
       names.push_back(entry(written, i));
       if (plain != written)
-        names.push_back(entry(plain, i));  // an element of an array, `c[3]`, as VerA names it: cZ5b3Z5d
+        names.push_back(entry(plain, i));  // an element of an array, `c[3]`, as VerA 0.23 names it: cZ5b3Z5d
     }
     info_.push_back(
         std::format("%core.parameter {{ {}, {}, i32 {} }}", number(about[i].lo), number(about[i].hi), about[i].flags));
@@ -677,7 +677,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
   // missed at every element.
   constexpr size_t kFewOutputs = 48;
   values["sharedLoop"] = std::stoull(values.at("outputs")) <= kFewOutputs ? ", !llvm.loop !900000" : "";
-  std::string out = std::format("; model {}, made by vamsc --emit=core, interface version {}\n", name, kVersion);
+  std::string out = std::format("; model {}, made by vera --emit=core, interface version {}\n", name, kVersion);
   out += portableIr(textOf(x.mod)) + std::string(kCoreTypes);
   for (const auto& [intrinsic, declaration] : kCoreIntrinsics)
     if (!LLVMGetNamedFunction(x.mod, intrinsic.data())) out += declaration;

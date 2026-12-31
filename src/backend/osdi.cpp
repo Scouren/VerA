@@ -1,6 +1,6 @@
 // --emit=osdi: the OSDI 0.4 interface of a library (runtime/osdi_0_4.h; 0.3 and 0.5 as well).
 //
-// Nothing here computes anything. The kernels are the ones every vamsc library has (kernel/); the OSDI callbacks are C
+// Nothing here computes anything. The kernels are the ones every VerA library has (kernel/); the OSDI callbacks are C
 // code linked into the library (runtime/vams_osdi.c, libvamsosdi.a). What connects the two (runtime/vams_osdi.h
 // describes the layering):
 //

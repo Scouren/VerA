@@ -202,7 +202,7 @@ struct Planner {
   std::vector<Body> bodies;       // per process that has one
   std::vector<Code> flat;         // ... its code with the loops written out
   Senses sense;                   // ... what it waits for: (object, edge)
-  std::vector<const char*> why;   // per process: it runs by events (VAMSC_DIG_STATS=3)
+  std::vector<const char*> why;   // per process: it runs by events (VERA_DIG_STATS=3)
   std::vector<Plan::Keep> keeps;  // per process of the sweep: what its text says that it may keep (Plan::keepOf: what
                                   // of that the kernels can hold)
   std::vector<uint8_t> late;      // ... that writes with `<=`

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Published compact models through vamsc, OpenVAF-reloaded and ngspice.
+"""Published compact models through vera, OpenVAF-reloaded and ngspice.
 
-    tools/real_models.py --vamsc build/vamsc --ext <programs> --openvaf-src <checkout>
+    tools/real_models.py --vera build/vera --ext <programs> --openvaf-src <checkout>
                          [--models psp103,bsim4] [--stages compile,devices,ngspice] [--tsv FILE] [--keep DIR]
 
 Three stages, each skipped where its programs are missing:
 
-  compile   every model with `vamsc --emit=osdi` and with openvaf-r, without extra flags
+  compile   every model with `vera --emit=osdi` and with openvaf-r, without extra flags
   devices   tools/osdi_compare.c on the two libraries: terminal currents, admittances, a
             time step, noise, op-vars and parameter defaults at random biases, temperatures,
             varied cards and every integer switch
   ngspice   both libraries in the same circuits: op, dc, ac, noise, transients; the largest
             deviation of the curves and the Newton iterations of each
 
-The models are not part of vamsc: they are read where they are (--openvaf-src, --ext), and
+The models are not part of vera: they are read where they are (--openvaf-src, --ext), and
 everything written goes to --keep (default: <ext>/rm). docs/osdi.md has the results.
 Only the Python standard library is used.
 """
@@ -111,7 +111,7 @@ MODELS = [
 # What openvaf-r 25.x does its own way, written so that it does what the model says; the copies go
 # below --keep. docs/osdi.md explains each.
 REWRITES = [
-    # $vt with the constants of 2010; vamsc and disciplines.vams have those of 2018
+    # $vt with the constants of 2010; VerA and disciplines.vams have those of 2018
     (r"\$vt\b(?:\s*\(\s*([^()]*)\))?", lambda m: "(1.380649e-23/1.602176634e-19*(%s))" % (m.group(1) or "$temperature")),
     # limexp is linearised above a limit; here it is the exponential of LRM 4.5.13
     (r"\blimexp(?=\s*\()", lambda m: "exp"),
@@ -266,10 +266,10 @@ def deviation(a, b):
 
 
 def ends(a, b):
-    """Which of two curves stopped early: "" (neither), "vamsc", "reference"."""
+    """Which of two curves stopped early: "" (neither), "vera", "reference"."""
     if not a or not b or abs(a[-1][0] - b[-1][0]) <= 1e-3 * abs(a[-1][0] - a[0][0]):
         return ""
-    return "vamsc" if a[-1][0] < b[-1][0] else "reference"
+    return "vera" if a[-1][0] < b[-1][0] else "reference"
 
 
 def spice(ngspice, lib, text, work):
@@ -322,7 +322,7 @@ def table(paths):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--vamsc", default=os.path.join(ROOT, "build", "vamsc"))
+    ap.add_argument("--vera", default=os.path.join(ROOT, "build", "vera"))
     ap.add_argument("--ext", help="a directory with openvaf04/, openvaf05/, ngspice/ and ngspice-47/")
     ap.add_argument("--openvaf-src", help="a checkout of OpenVAF-reloaded: its integration_tests/ has the models")
     ap.add_argument("--reference", default="05", choices=["04", "05"], help="which openvaf-r")
@@ -333,7 +333,7 @@ def main():
     ap.add_argument("--keep", default="")
     ap.add_argument("--tsv", default="")
     ap.add_argument("--from-tsv", default="", help="only print the table of docs/osdi.md from earlier --tsv files (a later one overrides columns)")
-    ap.add_argument("--flags", default="", help="more vamsc options")
+    ap.add_argument("--flags", default="", help="more vera options")
     a = ap.parse_args()
     if a.from_tsv:
         return table(a.from_tsv)
@@ -344,7 +344,7 @@ def main():
     theirs += "r"   # r: of the rewritten sources
     for d in (ours, theirs, work):
         os.makedirs(d, exist_ok=True)
-    vamsc, openvaf, ngspice = os.path.abspath(a.vamsc), os.path.join(a.ext, "openvaf" + a.reference, "openvaf-r"), os.path.join(a.ext, "ngspice", "bin", "ngspice")
+    vera, openvaf, ngspice = os.path.abspath(a.vera), os.path.join(a.ext, "openvaf" + a.reference, "openvaf-r"), os.path.join(a.ext, "ngspice", "bin", "ngspice")
     stages = a.stages.split(",")
     wanted = [n for n in a.models.split(",") if n]
     unknown = set(wanted) - {m.name for m in MODELS}
@@ -369,7 +369,7 @@ def main():
             if os.path.exists(mine):
                 os.remove(mine)
             start = time.time()
-            status, log = run([vamsc, "--emit=osdi", "--no-cache", "-o", mine, source] + a.flags.split())
+            status, log = run([vera, "--emit=osdi", "--no-cache", "-o", mine, source] + a.flags.split())
             row["compile"] = "ok" if status == 0 and os.path.exists(mine) else "FAIL"
             row["seconds"] = "%.1f" % (time.time() - start)
             row["warnings"] = str(len(re.findall(r"^warning\[", log, re.M)))
@@ -418,7 +418,7 @@ def main():
                     early = ends(*curves)
                     its = [g[2][i] if i < len(g[2]) else None for g in got]
                     if d is None:
-                        state = "-" if got[0][1][f] is None and got[1][1][f] is None else "only %s" % ("reference" if got[0][1][f] is None else "vamsc")
+                        state = "-" if got[0][1][f] is None and got[1][1][f] is None else "only %s" % ("reference" if got[0][1][f] is None else "vera")
                         failed += state != "-"
                     elif early:
                         state = "%s stops" % early

@@ -4,9 +4,9 @@ A VPI application (IEEE 1364-2005 clauses 26 and 27, Verilog-AMS clauses 11 and 
 loaded into a run or into a program:
 
     cc -shared -fPIC -I include/vams/vpi app.c -o app.so
-    vamsc design.v --run --vpi=./app.so                          # repeatable
-    vamsc design.va --run --vpi=./app.so --vpi-testbench=app.c   # the banner of the application (` *! ` lines) is the testbench
-    vamsc design.v --emit=exe -o t --vpi=./app.so && ./t         # the same from a program; ./t --vpi=./other.so loads another
+    vera design.v --run --vpi=./app.so                          # repeatable
+    vera design.va --run --vpi=./app.so --vpi-testbench=app.c   # the banner of the application (` *! ` lines) is the testbench
+    vera design.v --emit=exe -o t --vpi=./app.so && ./t         # the same from a program; ./t --vpi=./other.so loads another
 
 `vlog_startup_routines` run before elaboration (before semantic analysis of an analog design), so the system tasks and functions
 they register are known when calls are bound. The transcript is written as it happens, between the application's own output; an analog
@@ -45,12 +45,12 @@ A program made without these options contains none of this and refuses `--vpi`; 
 * `vpiReset` works in a digital `--run` only. Save and restart never happen, so `vpi_put_data` and `vpi_get_data` refuse.
 * `vpiInterModPath` keeps delays without effect on timing.
 * The startup routines of an application run in the compiler too; an application for which that is wrong is described by `--vpi-systf`.
-* `vpi_get_vlog_info` calls the product `vamsc`.
+* `vpi_get_vlog_info` calls the product `vera`.
 
 Tests: `tests/vpi` (`check: vpi`; `check.h` is the self-check of the applications), each as a run and as a program;
 `unittests/test_vpi_program.cpp`. The conformance suite's own applications: `run.py --vpi-apps`, which compiles and runs them without a
 network (`docs/conformance/README.md`).
 
-`python3 tools/vpi_walk.py --vamsc build/vamsc [--filter F] [--every N]` loads an application into the sources of `tests/run` and
+`python3 tools/vpi_walk.py --vera build/vera [--filter F] [--every N]` loads an application into the sources of `tests/run` and
 `tests/mixed` that asks every object for every property, relation, value and delay, and expects answers or errors, never a crash. It
 takes hours on a sanitizer build (`--every 3`).

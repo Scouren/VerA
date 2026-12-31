@@ -1,10 +1,10 @@
 # Yosys RTLIL output (`--emit=rtlil`)
 
-    vamsc design.v --emit=rtlil [--top=m] [-o design.il]
+    vera design.v --emit=rtlil [--top=m] [-o design.il]
     yosys -p "read_rtlil design.il; hierarchy -check; synth; stat"
 
 The digital output for synthesis: one RTLIL module per module and distinct parameter set, from the
-design as `vamsc --run` elaborates it (`src/elab`, `src/run`: every compile-time check of the simulator
+design as `vera --run` elaborates it (`src/elab`, `src/run`: every compile-time check of the simulator
 holds here too). Several source files, `-y`, `-v`, `--libmap`, `--std=1364-2005` work as for `--run`.
 All of it is written, or nothing is and the exit status is 1.
 
@@ -17,7 +17,7 @@ All of it is written, or nothing is and the exit status is 1.
 | `src/rtlil/net.cpp` | signals as chunks, hash-consed cells, folding, cofactors, values with holes |
 | `src/rtlil/write.cpp` | what is live, and the text |
 | `tools/rtlil_model.py` | a second reader: strict parser, rules of the cells, two- and four-state evaluator |
-| `tools/rtlil_check.py`, `tools/rtlil_gen.py` | simulation beside `vamsc --run`; random designs |
+| `tools/rtlil_check.py`, `tools/rtlil_gen.py` | simulation beside `vera --run`; random designs |
 | `tools/rtlil_yosys.py` | Yosys: synthesis, and a proof against `read_verilog` of the same source |
 
 ## Finished cells, not processes

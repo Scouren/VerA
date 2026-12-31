@@ -1,5 +1,5 @@
 // The mixed-signal runner: one analog device (sim/device.h) and one digital half on a
-// common global time (Verilog-AMS LRM 7.3.6, 8.4, 8.5). `vamsc --run` of a design with
+// common global time (Verilog-AMS LRM 7.3.6, 8.4, 8.5). `vera --run` of a design with
 // both halves drives the AMIR interpreter and the digital reference simulator through
 // it (src/mixed/run.cpp); a compiled testbench can drive its own two halves through the
 // same code.

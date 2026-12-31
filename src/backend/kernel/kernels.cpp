@@ -269,10 +269,10 @@ class NodeKernels {
     tellTimes(m, deps, out.table);
     if (osdi && !flattened(m) && out.table.entries.size() <= 128) placeReactive(out.table);
     // An OSDI library evaluates what only observers read when they do (runtime/vams_osdi.c): op-vars, noise.
-    const bool lazy = lone && testSwitch("VAMSC_OSDI_EAGER") != '1' && !flattened(m) && !deps.settles();
+    const bool lazy = lone && testSwitch("VERA_OSDI_EAGER") != '1' && !flattened(m) && !deps.settles();
     if (cacheSetup && !flattened(m)) planTheSetup(lazy);
     if (lazy) splitTheObservers();
-    if (!osdi && !unwieldy(m) && !deps.settles() && testSwitch("VAMSC_EAGER_NOISE") != '1') splitTheNoise();
+    if (!osdi && !unwieldy(m) && !deps.settles() && testSwitch("VERA_EAGER_NOISE") != '1') splitTheNoise();
     followTheDefaultCard();
     orderTheCache(ownParams);
     if (lone && plan.wantsNarrow) groupTheEntries();
@@ -293,7 +293,7 @@ class NodeKernels {
   static constexpr uint32_t kLine = 8;  // numbers in a cache line
 
   SetupPlan planFor(const std::vector<uint8_t>& settled) const {
-    const char test = testSwitch("VAMSC_WARM");  // '0': no values of a potential in the cache; '1': however few
+    const char test = testSwitch("VERA_WARM");  // '0': no values of a potential in the cache; '1': however few
     const uint32_t warmth = !lone || x.target.gpu || test == '0' ? 0 : test == '1' ? 1 : kWorthWarming;
     const bool packed = x.opt.gpu.empty();
     return planSetup(m, deps,
@@ -333,7 +333,7 @@ class NodeKernels {
   void splitTheObservers() {
     const std::vector<uint8_t> noisy = noisyContributions(), setupTime = atSetup();
     const std::vector<uint8_t> none(m.body.insts.size(), 0), first = storedFirst(m);
-    const bool inTheIterate = x.opt.skipSysTasks || testSwitch("VAMSC_TOLD_LATER") == '0';
+    const bool inTheIterate = x.opt.skipSysTasks || testSwitch("VERA_TOLD_LATER") == '0';
     const std::vector<uint8_t> later = inTheIterate ? none : tasksToldLater(m);
     split = splitObservers(m, setupTime, noisy, first, later);
     if (!split && std::ranges::contains(later, 1))
@@ -345,7 +345,7 @@ class NodeKernels {
   void followTheDefaultCard() {
     plan.likely.assign(m.body.insts.size(), 0);
     const char test =
-        testSwitch("VAMSC_CARD_PATTERN");  // '0': every entry at every evaluation; '1': also in small models
+        testSwitch("VERA_CARD_PATTERN");  // '0': every entry at every evaluation; '1': also in small models
     everyPattern = test == '1';
     if (plan.count == 0 || !(long_ || everyPattern || (lone && out.table.entries.size() > kLine))) return;
     defaultCard(m, plan);
@@ -552,7 +552,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
                                                               bool batch, const std::vector<std::string>& textDefaults,
                                                               bool cacheSetup, const std::vector<uint8_t>& ownParams) {
   std::unique_ptr<AmirModule> active;
-  if (x.opt.emit == EmitKind::Osdi && !batch && testSwitch("VAMSC_OSDI_EAGER") != '1' && !flattened(given))
+  if (x.opt.emit == EmitKind::Osdi && !batch && testSwitch("VERA_OSDI_EAGER") != '1' && !flattened(given))
     active = withoutIdleState(given);
   auto kernels =
       NodeKernels(x, active ? *active : given, name, batch, textDefaults).make(strings, cacheSetup, ownParams);

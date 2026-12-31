@@ -1,4 +1,4 @@
-// What every check of vamsc-test needs: the description of a test, the result of one, files, and the
+// What every check of vera-test needs: the description of a test, the result of one, files, and the
 // comparison with an expectation file. One file per kind of check: text.cpp, kernels.cpp, programs.cpp,
 // incremental.cpp, cases.cpp, routes.cpp; main.cpp finds the tests and calls them.
 #pragma once
@@ -71,7 +71,7 @@ bool isTestSource(const fs::path& path);  // by its extension
 // root (the current directory), so that paths relative to the root work and what a test writes
 // ($fopen, $dumpfile) does not land there.
 struct ScratchRoot {
-  fs::path root = fs::current_path(), dir = fs::temp_directory_path() / std::format("vamsc-test-cwd-{}", getpid());
+  fs::path root = fs::current_path(), dir = fs::temp_directory_path() / std::format("vera-test-cwd-{}", getpid());
   ScratchRoot() {
     fs::remove_all(dir);
     fs::create_directories(dir);
@@ -96,7 +96,7 @@ fs::path expectationPath(const fs::path& test, const std::string& revision, cons
 
 // ---- processes ----------------------------------------------------------------------------------
 // fn(0) to fn(n - 1), each in a process of its own (the compiler may crash, or change what belongs to the process), as
-// many at a time as there are processors, or $VAMSC_TEST_JOBS; within such a process, one after the other. What they
+// many at a time as there are processors, or $VERA_TEST_JOBS; within such a process, one after the other. What they
 // find they leave in files.
 void inProcesses(size_t n, const std::function<void(size_t)>& fn);
 

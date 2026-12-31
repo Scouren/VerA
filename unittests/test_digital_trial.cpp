@@ -58,7 +58,7 @@ TEST(digital_trial_ends) {
 }
 
 TEST(digital_trial_leaves_nothing) {
-  const std::filesystem::path made = std::filesystem::temp_directory_path() / "vamsc_trial_made.txt";
+  const std::filesystem::path made = std::filesystem::temp_directory_path() / "vera_trial_made.txt";
   std::filesystem::remove(made);
   Tried t("module t; " + kCounter + "integer f; initial begin f = $fopen(\"" + made.string() +
           "\", \"w\"); $fdisplay(f, \"x\"); $dumpfile(\"" + made.string() +

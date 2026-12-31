@@ -75,8 +75,8 @@ bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double
 // "error[VA0403]: value V of parameter `p` is outside its declared range [lo:hi]", as the compiler words it.
 std::string rangeError(const vams_model* m, std::span<const DeviceParam> params, uint32_t i, double v);
 
-// `--device=lib:PATH` (a shared library built by `vamsc --emit=shared`, driven through the
-// device contract) or `--device=osdi:PATH` (`vamsc --emit=osdi`, driven through OSDI 0.4):
+// `--device=lib:PATH` (a shared library built by `vera --emit=shared`, driven through the
+// device contract) or `--device=osdi:PATH` (`vera --emit=osdi`, driven through OSDI 0.4):
 // the model named as the program's own top model, with the program's unknowns and
 // parameters (`like`). Null with `err` set if it cannot be loaded or does not match.
 // `transcript`: where an OSDI library's log goes as it arrives (osdi_log: the text of an

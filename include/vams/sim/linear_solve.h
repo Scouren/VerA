@@ -3,7 +3,7 @@
 // systems without a clear solution. (Dense is not faster at any size.)
 //
 // The pattern of a system is the set of entries that were ever non-zero, so it depends on
-// values alone: `vamsc --run` and a compiled program, whose devices compute the same
+// values alone: `vera --run` and a compiled program, whose devices compute the same
 // Jacobians, choose the same order and get the same bits.
 //
 // analyse(), once per pattern: an order of rows and columns with little fill (Markowitz

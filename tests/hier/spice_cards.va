@@ -1,5 +1,5 @@
 //@ check: ui
-// What a netlist says and vamsc does not use is reported (LRM E.2: the flavour is the tool's).
+// What a netlist says and VerA does not use is reported (LRM E.2: the flavour is the tool's).
 //! spice .MODEL DM D IS=1E-15 LEVEL=1 ISR=1E-12
 //! spice .OPTIONS RELTOL=1E-4
 //! spice R9 A 0 1

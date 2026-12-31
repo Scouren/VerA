@@ -1,4 +1,4 @@
-// vamsc: the command-line driver. All behaviour lives in the library (runCompiler), so
+// vera: the command-line driver. All behaviour lives in the library (runCompiler), so
 // that tests, the fuzzer and the benchmark exercise exactly what this binary runs.
 #include <cstdio>
 #include <filesystem>
@@ -20,9 +20,9 @@ static std::string stdlibDir() {
 int main(int argc, char** argv) {
   std::set_new_handler(vams::outOfMemory);
   std::vector<std::string> args(argv + 1, argv + argc);
-  auto options = vams::parseArgs(args, argc > 0 ? argv[0] : "vamsc");
+  auto options = vams::parseArgs(args, argc > 0 ? argv[0] : "vera");
   if (!options) {
-    std::fprintf(stderr, "vamsc: %s\n", options.error().c_str());
+    std::fprintf(stderr, "vera: %s\n", options.error().c_str());
     return 2;
   }
   options->includeDirs.push_back(stdlibDir());  // searched last

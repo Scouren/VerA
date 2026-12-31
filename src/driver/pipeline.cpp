@@ -108,7 +108,7 @@ void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, b
           "note: only the first " + std::to_string(c.options.diag.errorLimit) + " errors are shown (--error-limit)\n";
     for (const Diagnostic& d : ds)
       if (d.severity == Severity::Error) {
-        err += "note: run `vamsc --explain " + std::string(info(d.id).code) +
+        err += "note: run `vera --explain " + std::string(info(d.id).code) +
                "` for a detailed explanation of the first error\n";
         break;
       }

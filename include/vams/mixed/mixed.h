@@ -15,7 +15,7 @@
 //                         The digital reference simulator elaborates it (and reports what
 //                         is wrong with it at compile time) and runs it.
 //
-// `vamsc --run` runs the two on the mixed-signal runner (sim/mixed.h).
+// `vera --run` runs the two on the mixed-signal runner (sim/mixed.h).
 #pragma once
 #include <memory>
 #include <string>
@@ -47,7 +47,7 @@ void split(Compilation& c);
 // --emit, the compiled-code refusal is reported here.
 bool digitalOnly(Compilation& c);
 
-// `vamsc --run` of a split design (c lowered without errors). Returns the exit status.
+// `vera --run` of a split design (c lowered without errors). Returns the exit status.
 // `testbench`: the testbench text when it is not the input's own (a VPI application's banner).
 int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err,
                    const std::string& testbench = {});

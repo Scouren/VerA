@@ -165,7 +165,7 @@ Obj* Sim::VpiHost::member(uint32_t sc, const std::string& name) {
     }
   }
   Symbol sym = s.strings.intern(base);
-  // A port of a module comes before the net of the same name (VerA: `top.u.a` is the port).
+  // A port of a module comes before the net of the same name (VerA 0.23: `top.u.a` is the port).
   if (index.empty() && s.scopes[sc].kind == ScopeKind::Module)
     if (auto pit = s.modulePorts.find(sc); pit != s.modulePorts.end())
       for (size_t i = 0; i < pit->second.size(); ++i)

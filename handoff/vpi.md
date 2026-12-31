@@ -6,7 +6,7 @@ Frozen compiler: main 7c1f484 (`swarm/bin2`). Everything marked **ran** was run 
 ## Result in one paragraph
 
 A program that takes VPI applications should **carry its own source text and command line and elaborate itself again at start, with the
-application loaded, through the same `Sim` and the same `VpiHost` as `vamsc --run`; the compiled bodies and kernels are then plugged into
+application loaded, through the same `Sim` and the same `VpiHost` as `vera --run`; the compiled bodies and kernels are then plugged into
 the tables that this gives**, after a hash says they are the tables that the code was made for. Nothing of the object model is written twice and
 nothing is described in an image. A prototype (`proto/vpicc.cpp`, `proto/rt.cpp`, 145 lines, linked with the frozen libraries) already gives the standard output of `--run` on all 18 digital programs of
 `tests/vpi` that build and run (16 with compiled bodies, the two with statement callbacks once bodies are interpreted; `protected.v` was not tried). With the kernels left on, an application that only reads costs nothing between its reads.
@@ -25,7 +25,7 @@ nothing is described in an image. A prototype (`proto/vpicc.cpp`, `proto/rt.cpp`
 | V7 | compiled analog models while an application is loaded | no call-out from a kernel to `calltf` | L | later |
 
 Acceptance over all: `run.py --vpi-apps --via=exe` gives 119 of 120, as `--run` does (**ran** `--run`: pli 42/42, ch12 49/49, ch11 28/29; the one
-is `vlog_info.c`, which wants the product name "VerA"). V2 gives the applications with a `.v` design (75 `.c` files), V3 the `.va` ones (39). `check.sh`'s speed gates must not move at all.
+is `vlog_info.c`, which wants the product name "VerA 0.23"). V2 gives the applications with a `.v` design (75 `.c` files), V3 the `.va` ones (39). `check.sh`'s speed gates must not move at all.
 
 ---
 
@@ -35,10 +35,10 @@ is `vlog_info.c`, which wants the product name "VerA"). V2 gives the application
 
 | command | today | must |
 |---|---|---|
-| `vamsc --emit=exe t.v --vpi=./app.so` | exit 2, "a compiled program cannot load one" | build; `./t` prints what `--run` prints |
-| `vamsc --emit=exe t.v` (calls `$hello`) | VA0800 "not supported by the digital simulator yet" | the same, plus a note: `--vpi=<lib.so>` or `--vpi-systf=` |
-| `vamsc --emit=shared t.v --vpi=./app.so` | **the option is dropped**, then VA0800 | V6; until then refuse as exe does |
-| `vamsc --emit=exe a.va --vpi=./app.so` | **exit 0, the application is never loaded** | V3; until then refuse |
+| `vera --emit=exe t.v --vpi=./app.so` | exit 2, "a compiled program cannot load one" | build; `./t` prints what `--run` prints |
+| `vera --emit=exe t.v` (calls `$hello`) | VA0800 "not supported by the digital simulator yet" | the same, plus a note: `--vpi=<lib.so>` or `--vpi-systf=` |
+| `vera --emit=shared t.v --vpi=./app.so` | **the option is dropped**, then VA0800 | V6; until then refuse as exe does |
+| `vera --emit=exe a.va --vpi=./app.so` | **exit 0, the application is never loaded** | V3; until then refuse |
 | `./o --vpi=/nonexistent.so` (a program) | **exit 0, ignored** | "built without `--vpi-access`", exit 2 |
 
 Cause: `src/run/digital_vpi.cpp` (5,431 lines) asks the syntax tree 166 times (`s.ast`), the tokens 36 times, the source manager 12 times, and binds
@@ -138,7 +138,7 @@ A body that is running when its own `calltf` registers one must come back to the
 
 **`tools/conformance/run.py`**: `_run_vpi` with `self.via == "exe"`: the same `argv` with `--emit=exe -o <work>/prog` for `--run`, then `[prog, "--vpi=" + so] +` the plusargs of `at_options`, both through
 `self.isolate` and `self.spawn`; compiling must end with 0 unless the fixture wants a refusal (then its text is judged). `--compare-via` includes language `vpi` when `--vpi-apps` is given.
-**`vamsc-test`**: `runVpi` runs every `check: vpi` test a second time as a program (`//@ no-exe: reason` to skip), same golden file.
+**`vera-test`**: `runVpi` runs every `check: vpi` test a second time as a program (`//@ no-exe: reason` to skip), same golden file.
 
 **Edge cases**
 
@@ -148,7 +148,7 @@ A body that is running when its own `calltf` registers one must come back to the
 | another application than the one compiled with, the same tasks | works, hash equal (the numbers of tasks are fixed, section 4) |
 | `sizetf` answers another width | hash differs: warning, interpreted, right |
 | the application registers another task that no call names | kept, as today |
-| application missing or without `vlog_startup_routines` | the words of `Vpi::load`, with the program's name for `vamsc`; exit 1 |
+| application missing or without `vlog_startup_routines` | the words of `Vpi::load`, with the program's name for `vera`; exit 1 |
 | `exit()` inside a callback | the process ends; files are flushed by the C library, as in `--run` |
 | automatic frames, `vpiFrame` | `f->caller` is kept under `vpiOn`; compiled bodies call through the kernel (**ran**: `frames`) |
 | `$finish` in the same slot as a read-only callback | as `--run` (one kernel) |
@@ -170,7 +170,7 @@ Risk to exactness: the hash carries it. Size M; shares `digital_exe.cpp`, `digit
 ## 5. V3: analog and mixed designs
 
 The analog host reads `Compilation` (`hir`, `sm`, `strings`, `flatInstances`, `sourceAst`, `sourceTokens`) and the traced interpreter (`AmirDevice::machine`, `lastResult`). The program does the same as in V2, with
-`runTestbench` (`src/run/run.cpp`) after `runPipeline` up to Lower: the interpreter solves. Its numbers are the compiled program's already (`vamsc-test --exe-vs-run` holds the two equal).
+`runTestbench` (`src/run/run.cpp`) after `runPipeline` up to Lower: the interpreter solves. Its numbers are the compiled program's already (`vera-test --exe-vs-run` holds the two equal).
 * `compilation.cpp`, the exe branch at line 885: with access and an analog or mixed design, `compileRegistry`'s `main` calls `vams_vpi_main` with a null `vd_program`; without an application it calls today's `main`.
   `loadVpiApplications` must run for `--emit=exe` too (line 770: only `options.run` today), so that sema knows `$name`; the compiled models skip a module with a `VpiSystf` call (`src/backend` does not know this built-in), and such a program always needs its application.
 * `--vpi-testbench=app.c` is recorded in the file table, with its `*! library` designs.
@@ -232,7 +232,7 @@ Equal to `full`: every net, variable and memory word (5,092 of rv32, 7,274 of so
 Edge cases: reading a net between a thread's write and the settling (a `calltf` in the middle of a statement list): as `$display` there, `CycleRun::before` · x and z in a kernel's state: `cellPlace` has the unknown plane · a put into a register that a kernel holds:
 `capturedWrite` takes the component out and back (**ran**, `puts.sh`: 93 of 96 cases as `full`; next paragraph) · a put to a memory word · a callback that registers another for the same slot · `vpi_control(vpiFinish)` in a read-only callback · time 0.
 
-**A known difference of `write`.** The other 3 cases (and period 7 in a run of 500 cycles): a put with a delay into the register `d_ir` that comes due at the time of a clock edge which also reads or writes it. The static schedule alone gives the same (`VAMSC_DIG_CYCLES=0`), so it is not the kernels: the
+**A known difference of `write`.** The other 3 cases (and period 7 in a run of 500 cycles): a put with a delay into the register `d_ir` that comes due at the time of a clock edge which also reads or writes it. The static schedule alone gives the same (`VERA_DIG_CYCLES=0`), so it is not the kernels: the
 plan runs the clocked processes at another place among the active events than the event queue. By reading, this is a race that 11.4.2 leaves open (not proven case by case). Accept and document it: `write` promises one of the orders the standard allows, `full` the order of `--run`; the fuzzer must not let delayed puts meet a clock edge.
 
 Tests: `tests/vpi/access_read`, `access_write`, `access_refused` (each refused call: code and that the run goes on); the V2 fuzz with `--vpi-access=read|write` against `full`, and with `specs/vpi/put.c`; the `lead` case above as `hold.v` (a clock of period 10, a read-only callback every 10 and every 1,000).
@@ -284,4 +284,4 @@ USER: nothing is open. Two defaults to know of: `full` (right, slow) unless `--v
 
 * The suite's applications in programs (approved through `run.py` only, which cannot do it before V2).
 * `protected.v` in a program; analog and mixed programs; libraries; GNU ld (lld was used); a design of 15,000 lines as a program (its tables only: the heavy lock was taken).
-* `hashTables`: the prototype compared the numbers of bodies and expressions only. That this is not enough was seen: code made with the plan on tables made without it (`VAMSC_DIG_PLAN=0` at start) ran to the end with wrong values and no message.
+* `hashTables`: the prototype compared the numbers of bodies and expressions only. That this is not enough was seen: code made with the plan on tables made without it (`VERA_DIG_PLAN=0` at start) ran to the end with wrong values and no message.

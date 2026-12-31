@@ -12,7 +12,7 @@
 //   <dir>/v1/lto/             lld's own ThinLTO cache (link.cpp)
 //   <dir>/v1/stamp            time of the last prune, and its lock
 //
-// Any number of vamsc processes may share a directory: there is no lock on the path of a
+// Any number of VerA processes may share a directory: there is no lock on the path of a
 // build; two of them may compile the same module twice, the second write replaces equal
 // bytes. An entry that is missing, short or does not have its hash is a miss (and removed).
 // No failure of the cache fails a build. See docs/backend.md.

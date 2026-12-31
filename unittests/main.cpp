@@ -1,5 +1,5 @@
 // Runs the tests whose names contain the argument: each in a process of its own (they set environment variables, name
-// their directories by the process, and may crash), as many at a time as there are processors, or $VAMSC_TEST_JOBS.
+// their directories by the process, and may crash), as many at a time as there are processors, or $VERA_TEST_JOBS.
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
   std::vector<ut::Test> tests;
   for (const ut::Test& t : ut::registry())
     if (std::strstr(t.name, filter)) tests.push_back(t);
-  const char* asked = std::getenv("VAMSC_TEST_JOBS");
+  const char* asked = std::getenv("VERA_TEST_JOBS");
   const size_t jobs =
       std::max(1u, asked ? static_cast<unsigned>(std::atoi(asked)) : std::thread::hardware_concurrency());
 
@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
       std::FILE* output = std::tmpfile();
       const pid_t pid = output ? start(tests[next], output) : -1;
       if (pid < 0) {
-        std::perror("vamsc-unittests");
+        std::perror("vera-unittests");
         return 2;
       }
       running[pid] = {tests[next++].name, output, Clock::now()};

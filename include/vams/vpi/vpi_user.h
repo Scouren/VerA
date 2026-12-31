@@ -1,18 +1,18 @@
-/* vpi_user.h: the Verilog Procedural Interface of vamsc.
+/* vpi_user.h: the Verilog Procedural Interface of VerA.
  *
  * IEEE 1364-2005 clauses 26 and 27 (the object model and the routines) with the
  * constants, structures and routine declarations of its Annex G, and the analog
  * extensions of the Verilog-AMS LRM 2023 clauses 11 and 12. A VPI application
  * includes this file, is built as a shared library and is loaded into a run:
  *
- *     cc -shared -fPIC -I <vamsc>/include/vams/vpi app.c -o app.so
- *     vamsc --run design.v --vpi=./app.so
+ *     cc -shared -fPIC -I <vera>/include/vams/vpi app.c -o app.so
+ *     VerA --run design.v --vpi=./app.so
  *
- * vamsc calls every routine of the application's vlog_startup_routines array
+ * VerA calls every routine of the application's vlog_startup_routines array
  * (26.2.4) before it elaborates the design. Implementation: src/vpi/.
  *
  * Verilog-AMS names a few constants it gives no number to; those numbers are
- * vamsc's and sit above every Annex G number (7xx).
+ * VerA's and sit above every Annex G number (7xx).
  */
 #ifndef VPI_USER_H
 #define VPI_USER_H
@@ -534,7 +534,7 @@ typedef PLI_UINT32 *vpiHandle;
 #define cbNBASynch                   30
 #define cbAtEndOfSimTime             31
 
-/* ---- Verilog-AMS (LRM 2023 clauses 11 and 12): numbers chosen by vamsc */
+/* ---- Verilog-AMS (LRM 2023 clauses 11 and 12): numbers chosen by VerA */
 #define vpiAnalogTime                4     /* s_vpi_time.type: the analog time in seconds, in `real` (12.15) */
 #define vpiExpStrVal                 710   /* s_vpi_analog_value.format (12.10) */
 #define vpiQuantity                  720   /* 11.6.7 */

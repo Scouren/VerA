@@ -36,7 +36,7 @@ void Kernel::initObject(uint32_t id) {
 // addresses them. Structure of arrays: the k-th declaration of every instance of a module
 // (same name, width and size) takes consecutive slots, so the instances' copies of one
 // variable are one array (the code shared by the instances reads its slots from a table
-// per instance, src/backend/digital_codegen.cpp). VAMSC_DIG_SOA=0: declaration order.
+// per instance, src/backend/digital_codegen.cpp). VERA_DIG_SOA=0: declaration order.
 void Kernel::allocateStorage() {
   auto give = [&](uint32_t id) {
     const Object& o = objects[id];
@@ -54,7 +54,7 @@ void Kernel::allocateStorage() {
   auto wanted = [&](uint32_t id) {
     return !objects[id].isAuto && ort(id).slot == kNone32;
   };
-  const char* soa = std::getenv("VAMSC_DIG_SOA");
+  const char* soa = std::getenv("VERA_DIG_SOA");
   if (soa && soa[0] == '0') {
     for (uint32_t id = 0; id < objects.size(); ++id)
       if (wanted(id)) give(id);

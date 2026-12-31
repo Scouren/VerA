@@ -1,7 +1,7 @@
 // libvamstb: the reference runner over a library (`./model --device=lib:PATH` or
-// `--device=osdi:PATH`). The program built by `vamsc --emit=exe` from a source with a
-// testbench runs that testbench as `vamsc --run` does; with --device it loads a library
-// built from the same source (`vamsc --emit=shared|osdi --testbench-device`) with dlopen
+// `--device=osdi:PATH`). The program built by `vera --emit=exe` from a source with a
+// testbench runs that testbench as `vera --run` does; with --device it loads a library
+// built from the same source (`vera --emit=shared|osdi --testbench-device`) with dlopen
 // and drives the library's model instead of its own point form: one runner, three device
 // back ends (the interpreter, the compiled point form, a library).
 //
@@ -530,7 +530,7 @@ void osdiLog(void* handle, const char* msg, uint32_t level);
 
 class OsdiDevice final : public LibraryDevice {
  public:
-  // The noise generators: OSDI's load_noise gives densities only, so through vamsc's access
+  // The noise generators: OSDI's load_noise gives densities only, so through VerA's access
   // extension (VAMS_OSDI_NOISE_ID, vams_osdi.h) to the contract instance inside.
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
     auto* ext =
@@ -589,7 +589,7 @@ class OsdiDevice final : public LibraryDevice {
   // when it is unloaded (vams_device.c), which this device does when it ends.
   void own(void* library) { library_ = library; }
   ~OsdiDevice() override {
-    d_->access(inst_.p, model_.p, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE);  // vamsc's extension (vams_osdi.h)
+    d_->access(inst_.p, model_.p, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE);  // VerA's extension (vams_osdi.h)
     if (library_) dlclose(library_);
   }
   OsdiDevice(const OsdiDescriptor* d, const vams_model* top, const Device& like, double temperature,
@@ -616,7 +616,7 @@ class OsdiDevice final : public LibraryDevice {
     for (uint32_t k = 0; k < d->num_states; ++k) idx[k] = k;
     prevState_.assign(d->num_states + 1, 0.0);
     nextState_.assign(d->num_states + 1, 0.0);
-    n_ = (d->num_params - 1) / 2;  // VerA's numbering: n instance parameters, $mfactor, n model parameters
+    n_ = (d->num_params - 1) / 2;  // VerA 0.23's numbering: n instance parameters, $mfactor, n model parameters
   }
 
   bool bind(std::span<const ParamSetting> settings, std::string& report) override {
@@ -778,7 +778,7 @@ class OsdiDevice final : public LibraryDevice {
       else
         names_.push_back(sp.name.data()), vals_.push_back(sp.value);
     static char iteration[] = "iteration";            // the Newton iteration of the evaluation ($simparam("iteration"))
-    static char accepts[] = "vamsc_calc_op_accepts";  // this host marks its accepted points with CALC_OP (vams_osdi.c)
+    static char accepts[] = "vera_calc_op_accepts";   // this host marks its accepted points with CALC_OP (vams_osdi.c)
     names_.push_back(iteration), vals_.push_back(iteration_);
     names_.push_back(accepts), vals_.push_back(1.0);
     names_.push_back(nullptr), namesStr_.push_back(nullptr);
@@ -1049,14 +1049,14 @@ std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_mo
   if (kind == "core") {
     auto device = std::make_unique<CoreDevice>(h, top, like, temperature);
     if (device->fits()) return device;
-    err = std::string("no device `") + top->name + "` of `vamsc --emit=core --testbench-device`, or of another version";
+    err = std::string("no device `") + top->name + "` of `vera --emit=core --testbench-device`, or of another version";
     return nullptr;
   }
   if (kind == "lib") {
     auto* models = static_cast<const vams_model* const*>(dlsym(h, "vams_models"));
     auto* count = static_cast<const uint32_t*>(dlsym(h, "vams_model_count"));
     if (!models || !count) {
-      err = "no vams_models table (not a library built by vamsc --emit=shared)";
+      err = "no vams_models table (not a library built by vera --emit=shared)";
       return nullptr;
     }
     for (uint32_t k = 0; k < *count; ++k) {

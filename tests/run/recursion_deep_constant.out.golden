@@ -6,4 +6,4 @@ error[VA0806]: invalid call of `f`: the constant function recursed until its cal
    |                                                                                                                                                               ^^^^^
 
 error: `tests/run/recursion_deep_constant.v`: 1 error
-note: run `vamsc --explain VA0806` for a detailed explanation of the first error
+note: run `vera --explain VA0806` for a detailed explanation of the first error

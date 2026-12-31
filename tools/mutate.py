@@ -2,7 +2,7 @@
 """Damaged copies of the sources of tests/ through the compiler: whatever it says, it must not crash
 or find an error of its own.
 
-  python3 tools/mutate.py --vamsc build-sanitize/vamsc --seeds 100..139 [--keep DIR]
+  python3 tools/mutate.py --vera build-sanitize/vera --seeds 100..139 [--keep DIR]
 
 One seed is one source, one way to damage it and one use of the compiler, always the same.
 """
@@ -50,7 +50,7 @@ def cli():
     a.add_argument("-j", type=int, default=1)
     a.add_argument("--seconds", type=int, default=120)
     o = a.parse_args()
-    vamsc = os.path.abspath(o.vamsc)
+    vera = os.path.abspath(o.vera)
     sources = sorted(os.path.join(at, f) for s in SUITES for at, _, files in os.walk(os.path.join(ROOT, "tests", s)) for f in files
                      if f.endswith((".v", ".va", ".vams")) and os.path.getsize(os.path.join(at, f)) < 20000)
     os.environ["ASAN_OPTIONS"] = os.environ.get("ASAN_OPTIONS", "") + ":hard_rss_limit_mb=2400"
@@ -65,11 +65,11 @@ def cli():
         if b'"/' in text or b".." in text:
             return None
         ext = os.path.splitext(path)[1]
-        with tempfile.TemporaryDirectory(prefix="vamsc-mutate-") as where:
+        with tempfile.TemporaryDirectory(prefix="vera-mutate-") as where:
             with open(os.path.join(where, "m" + ext), "wb") as f:
                 f.write(text)
             try:
-                p = subprocess.run([vamsc, "-w", "--no-cache", *use, "m" + ext], cwd=where, stdin=subprocess.DEVNULL, capture_output=True, timeout=o.seconds)
+                p = subprocess.run([vera, "-w", "--no-cache", *use, "m" + ext], cwd=where, stdin=subprocess.DEVNULL, capture_output=True, timeout=o.seconds)
                 said = p.stdout + p.stderr
                 hit = BAD.search(said)
                 if p.returncode >= 0 and p.returncode <= 3 and not hit:

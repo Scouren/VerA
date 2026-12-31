@@ -1,14 +1,14 @@
 /* OSDI: the simulator-independent device interface through which ngspice, VACASK and other
- * SPICE simulators load compiled Verilog-A models. `vamsc --emit=osdi` produces a shared
+ * SPICE simulators load compiled Verilog-A models. `vera --emit=osdi` produces a shared
  * library with this interface (src/backend/osdi.cpp, runtime/vams_osdi.c).
  *
  * Versions. 0.3 is the original interface (OpenVAF). 0.4 and 0.5 (OpenVAF-reloaded) append
  * members to the descriptor and export its size, so that a host steps through the table
  * by OSDI_DESCRIPTOR_SIZE and reads the prefix it knows. ngspice 44 to 47 load 0.3 and
  * every version from 0.4 on, and use the 0.3 members only; VACASK 0.2 needs 0.4.
- * vamsc writes 0.4 (`--osdi-version=0.3|0.4|0.5`).
+ * VerA writes 0.4 (`--osdi-version=0.3|0.4|0.5`).
  *
- * WHERE THIS FILE COMES FROM. Written for vamsc and compared, constant by constant and
+ * WHERE THIS FILE COMES FROM. Written for VerA and compared, constant by constant and
  * member by member, with the official headers: osdi_0_4.h of OpenVAF-reloaded's tag
  * osdi_0.4_final, osdi_0_5.h of its commit c73ac1e, and ngspice 47's src/osdi/osdi.h (0.3).
  *
@@ -228,7 +228,7 @@ typedef struct OsdiDescriptor {            /* byte offset on LP64 */
   void (*load_jacobian_resist)(void* inst, void* model);                                                 /* 216 */
   void (*load_jacobian_react)(void* inst, void* model, double alpha);                                    /* 224 */
   void (*load_jacobian_tran)(void* inst, void* model, double alpha);                                     /* 232 */
-  /* ---- OSDI 0.4 additions: a reader that knows only 0.3 (ngspice-45, per VerA) stops here ---- */
+  /* ---- OSDI 0.4 additions: a reader that knows only 0.3 (ngspice-45, per VerA 0.23) stops here ---- */
   uint32_t (*given_flag_model)(void* model, uint32_t id);                                                /* 240 */
   uint32_t (*given_flag_instance)(void* inst, uint32_t id);                                              /* 248 */
   uint32_t num_resistive_jacobian_entries;                                                               /* 256 */

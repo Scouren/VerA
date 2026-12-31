@@ -131,7 +131,7 @@ TokenStream withDefaults(Compilation& c, const Defaults& defaults) {
 }
 }  // namespace
 
-// `vamsc --run`: a value the testbench (`//! param`) or `--param` gives a parameter of the
+// `vera --run`: a value the testbench (`//! param`) or `--param` gives a parameter of the
 // top module is that parameter's value at elaboration, so a generate construct or an
 // instance that depends on it is the one the run sees (LRM 6.3.3: a top-level parameter
 // is set by the simulator). An executable built from a testbench (`--emit=exe`,

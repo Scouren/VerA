@@ -2,7 +2,7 @@
  * generated kernels and tables. See vams_device.h for the layering.
  *
  * Cards and instances are bytes the host allocates; vams_dev_layout_of places the arrays.
- * An instance keeps what VerA's contract keeps per instance: its parameter row and setup
+ * An instance keeps what VerA 0.23's contract keeps per instance: its parameter row and setup
  * cache, the state the last accepted point left (memory variables, operator sites, the
  * run-time library's context), the limited values of the last iterate, and what the last
  * evaluation produced for the host (limiting right-hand sides, noise and AC coefficients,
@@ -10,7 +10,7 @@
  *
  * $mfactor: every row (currents and charges, the Jacobian, the limiting right-hand sides),
  * AC stimuli and noise power are multiplied by it. A flow or implicit row is an equation
- * of the device, which the factor does not change (VerA leaves those rows unscaled; the
+ * of the device, which the factor does not change (VerA 0.23 leaves those rows unscaled; the
  * solution is the same). Op-vars are reported without it.
  */
 #include "vams_batch.h"
@@ -170,7 +170,7 @@ static uint32_t check_value(const vams_model* m, uint32_t i, double v, int given
   if (is_long(m, i) && !given) v = long_number(v); /* the default card's bits */
   if (given && m->param_info && (m->param_info[i].flags & VAMS_PARAM_SHAPE) && !(v == m->param_defaults[i])) {
     snprintf(text, sizeof text,
-             "`%s`: parameter `%s` = %.17g: its value %.17g was used at compile time (`vamsc --param %s=%.17g` builds "
+             "`%s`: parameter `%s` = %.17g: its value %.17g was used at compile time (`vera --param %s=%.17g` builds "
              "the model with this one)\n",
              m->name, m->param_names[i], v, m->param_defaults[i], m->param_names[i], v);
     say(report, size, text);

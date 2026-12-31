@@ -34,7 +34,7 @@ TEST(masked_merges_of_bits_are_compiled_right) {
         for (bool xorForm : {false, true})
           for (bool throughB : {false, true})
             for (unsigned arm : {1u, 2u}) cases.push_back({bits, lanes, c, xorForm, throughB, arm});
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-merge-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-merge-" + std::to_string(getpid()));
   fs::create_directories(dir);
   CodegenOptions options;
   auto target = resolveTarget(options);
@@ -113,7 +113,7 @@ TEST(masked_merges_of_bits_are_compiled_right) {
 // The merge in one module, the select in another: only the optimiser of an LTO link brings them
 // together, after both were rewritten (link.cpp maskedTernlog).
 TEST(a_masked_merge_made_by_the_link_is_right) {
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-lto-merge-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-lto-merge-" + std::to_string(getpid()));
   fs::create_directories(dir);
   CodegenOptions options;
   options.emit = EmitKind::SharedLib;

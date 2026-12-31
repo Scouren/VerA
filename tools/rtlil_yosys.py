@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Yosys as the judge of `vamsc --emit=rtlil`.
+"""Yosys as the judge of `vera --emit=rtlil`.
 
-    rtlil_yosys.py --vamsc build/vamsc [--yosys yosys] [--top m] a.v b.v ...    each file is a design
-    rtlil_yosys.py --vamsc build/vamsc --suite tests/rtlil                       the accepted designs of a directory
-    rtlil_yosys.py --vamsc build/vamsc --fuzz 50 --seed 1                        random designs (rtlil_gen.py)
+    rtlil_yosys.py --vera build/vera [--yosys yosys] [--top m] a.v b.v ...    each file is a design
+    rtlil_yosys.py --vera build/vera --suite tests/rtlil                       the accepted designs of a directory
+    rtlil_yosys.py --vera build/vera --fuzz 50 --seed 1                        random designs (rtlil_gen.py)
 
 For each design:
   synth   read_rtlil; hierarchy -check; proc; check -assert; synth; check -assert
@@ -100,8 +100,8 @@ def plain(text):
     return re.sub(r"\$pub@(\d+)", lambda k: "\\" + names[k.group(1)], text[:m.start()] + text[m.end():])
 
 
-def triage(vamsc, yosys, tmp, names, sources, top, flags):
-    """Which of two different netlists does what the simulation does (`vamsc --run`)?"""
+def triage(vera, yosys, tmp, names, sources, top, flags):
+    """Which of two different netlists does what the simulation does (`vera --run`)?"""
     status, log = yosys.run(tmp, f"read_verilog {' '.join(names)}\nhierarchy -check -top {top}\nproc\nsetattr -mod -unset keep_hierarchy\nflatten\n"
                                  f"memory_collect\nmemory_map\nopt_clean\nsetattr -mod -set top 1 {top}\nwrite_rtlil gold.il\n")
     if status:
@@ -112,13 +112,13 @@ def triage(vamsc, yosys, tmp, names, sources, top, flags):
     for who, text in (("our netlist", None), ("read_verilog's netlist", gold)):
         try:
             for seed in (1, 2, 3):
-                rtlil_check.cosim(vamsc, sources, seed, 300, clean=True, flags=flags + [f"--top={top}"], text=text)
+                rtlil_check.cosim(vera, sources, seed, 300, clean=True, flags=flags + [f"--top={top}"], text=text)
         except (rtlil_check.Problem, rtlil_model.Bad) as e:
             seen.append(f"{who} differs from the simulation: {str(e)[:160]}")
     return "; ".join(seen) or "both agree with the simulation on what was tried"
 
 
-def judge(vamsc, yosys, sources, top, flags, equivalence=True, keep=None):
+def judge(vera, yosys, sources, top, flags, equivalence=True, keep=None):
     """{step: 'ok' or what went wrong}."""
     out = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -126,7 +126,7 @@ def judge(vamsc, yosys, sources, top, flags, equivalence=True, keep=None):
         for i, s in enumerate(sources):
             names.append(f"s{i}.v")
             shutil.copy(s, os.path.join(tmp, names[-1]))
-        p = subprocess.run([vamsc, "--emit=rtlil", "-w", *flags, *([f"--top={top}"] if top else []), *sources, "-o", os.path.join(tmp, "ours.il")], capture_output=True, text=True, timeout=300)
+        p = subprocess.run([vera, "--emit=rtlil", "-w", *flags, *([f"--top={top}"] if top else []), *sources, "-o", os.path.join(tmp, "ours.il")], capture_output=True, text=True, timeout=300)
         if p.returncode:
             m = re.search(r"error(\[\w+\])?: .*", p.stderr)
             return {"emit": m.group() if m else p.stderr[-200:]}
@@ -160,7 +160,7 @@ def judge(vamsc, yosys, sources, top, flags, equivalence=True, keep=None):
             out["equal"] = "undecided: time is up"
         else:
             why = error(log)
-            out["equal"] = ("DIFFERENT: " if "proof did fail" in log else "undecided: ") + why + "\n    " + triage(vamsc, yosys, tmp, names, sources, top, flags)
+            out["equal"] = ("DIFFERENT: " if "proof did fail" in log else "undecided: ") + why + "\n    " + triage(vera, yosys, tmp, names, sources, top, flags)
         if keep and not out["equal"].startswith("ok"):
             shutil.copytree(tmp, os.path.join(keep, os.path.basename(sources[0]) + ".yosys"), dirs_exist_ok=True)
             with open(os.path.join(keep, os.path.basename(sources[0]) + ".yosys", "log"), "w") as f:
@@ -171,7 +171,7 @@ def judge(vamsc, yosys, sources, top, flags, equivalence=True, keep=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*")
-    ap.add_argument("--vamsc", required=True)
+    ap.add_argument("--vera", required=True)
     ap.add_argument("--yosys", default=os.environ.get("YOSYS", "yosys"))
     ap.add_argument("--top")
     ap.add_argument("--suite")
@@ -180,7 +180,7 @@ def main():
     ap.add_argument("--no-equivalence", action="store_true")
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--keep", help="directory for the files of designs not proven equal")
-    ap.add_argument("--flag", action="append", default=[], help="an option for vamsc")
+    ap.add_argument("--flag", action="append", default=[], help="an option for vera")
     a = ap.parse_args()
     if shutil.which(a.yosys) is None:
         print(f"skipped: no Yosys (`{a.yosys}`)")
@@ -205,7 +205,7 @@ def main():
                 f.write(rtlil_gen.design(seed, yosys=True))   # Yosys knows no `disable`
             designs.append(([path], "dut", a.flag + ["--std=1364-2005"]))
         for sources, top, flags in designs:
-            r = judge(a.vamsc, yosys, sources, top, flags, not a.no_equivalence, a.keep)
+            r = judge(a.vera, yosys, sources, top, flags, not a.no_equivalence, a.keep)
             with open(sources[0]) as f:   # where Yosys leaves the standard, a test says so
                 known = re.search(r"^// yosys: (.*)$", f.read(), re.M)
             if known and r.get("equal", "").startswith("DIFFERENT"):

@@ -30,4 +30,4 @@ error[VA1600]: `p`, a pulled net that an instance may let go, cannot be written 
    |         ^
 
 error: `tests/rtlil/refuse_pulls.v`: 5 errors
-note: run `vamsc --explain VA1600` for a detailed explanation of the first error
+note: run `vera --explain VA1600` for a detailed explanation of the first error

@@ -5,9 +5,9 @@
 //
 // It never sees the syntax tree, so one implementation serves both callers:
 //
-//   * `vamsc --run` (src/run/digital_*: `dig::Sim`, which elaborates the design, binds its
+//   * `vera --run` (src/run/digital_*: `dig::Sim`, which elaborates the design, binds its
 //     statements into this kernel's tables and runs it in place), and
-//   * a compiled program (`vamsc --emit=exe design.v`: src/backend/digital_*.cpp writes
+//   * a compiled program (`vera --emit=exe design.v`: src/backend/digital_*.cpp writes
 //     these tables as an image beside machine code for the bodies; runtime/vams_dig_main.cpp
 //     reads the image back into a Kernel and runs it with that code).
 //
@@ -826,7 +826,7 @@ struct Kernel : elab::ExprEval {
     bool afterSweep = false;           // one could not enter for the logic had not settled: when it has
     uint32_t blind = 0;                // ... and blind
     uint32_t dim = 0;                  // ... and with `unknownInputs`
-    uint32_t threads = 1;              // VAMSC_DIG_THREADS
+    uint32_t threads = 1;              // VERA_DIG_THREADS
     std::shared_ptr<Workers> workers;  // made when there is work for them
     bool stale = false;                // vals is behind
     bool hide = false;                 // all are in: vals has what somebody has looked at since the last cycle (touch)
@@ -902,7 +902,7 @@ struct Kernel : elab::ExprEval {
     bool touching = false;
     // The last window with unknown words: twice as long the next time, up to the longest there is; then they are looked for again.
     uint64_t span = 32;
-    uint64_t entered = 0, single = 0, windowed = 0, stopped = 0;  // VAMSC_DIG_STATS
+    uint64_t entered = 0, single = 0, windowed = 0, stopped = 0;  // VERA_DIG_STATS
     uint8_t* state = nullptr;                                     // the tiles of every component, 64-byte aligned
     size_t bytes = 0;
     std::vector<uint8_t> store, saved;

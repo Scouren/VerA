@@ -1,5 +1,5 @@
 {
-  description = "vamsc: a compiler for Verilog, Verilog-A and Verilog-AMS";
+  description = "vera: a compiler for Verilog, Verilog-A and Verilog-AMS";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -9,7 +9,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
       llvm = pkgs.llvmPackages_23;
       # GCC 13 and LLVM 23: what the baselines in tests/bench were counted with. Without the frame pointers
-      # that the wrappers of nixpkgs ask for: they cost instructions, in vamsc and in the programs it makes.
+      # that the wrappers of nixpkgs ask for: they cost instructions, in VerA and in the programs it makes.
       plain = cc: cc.override (old: {
         extraBuildCommands = (old.extraBuildCommands or "") + ''
           sed -i 's/-fno-omit-frame-pointer//g; s/-mno-omit-leaf-frame-pointer//g' $out/nix-support/cc-cflags-before
@@ -24,47 +24,67 @@
       lld = one "ld.lld" "${llvm.bintools}/bin/ld.lld";
       clang = one "clang-23" "${plain (llvm.clang.override { gccForLibs = pkgs.gcc13.cc; })}/bin/clang++";
 
-      vamsc = stdenv.mkDerivation {
-        pname = "vamsc";
-        version = "0.1.0";
+      # `project(vera VERSION X.Y.Z` in CMakeLists.txt.
+      version = builtins.head (builtins.match ".*project\\(vera VERSION ([0-9.]+).*" (builtins.replaceStrings [ "\n" ] [ " " ] (builtins.readFile ./CMakeLists.txt)));
+
+      vera = stdenv.mkDerivation {
+        pname = "vera";
+        inherit version;
         src = self;
         nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.makeBinaryWrapper llvm.libllvm llvm.libllvm.dev lld clang ];
         buildInputs = [ llvm.libllvm ];
         cmakeFlags = [ "-DVAMS_INSTALL=ON" "-DVAMS_COMMIT=${builtins.substring 0 8 (self.rev or self.dirtyRev or "unknown")}" ];
-        hardeningDisable = [ "all" ]; # the run-time libraries are linked into the programs vamsc makes
+        hardeningDisable = [ "all" ]; # the run-time libraries are linked into the programs vera makes
         dontStrip = true; # they are archives with bitcode members
 
-        # What vamsc runs to link: a compiler driver and an lld that reads LLVM 23's bitcode.
+        # What VerA runs to link: a compiler driver and an lld that reads LLVM 23's bitcode.
         postInstall = ''
-          wrapProgram $out/bin/vamsc --inherit-argv0 --prefix PATH : ${pkgs.lib.makeBinPath [ stdenv.cc lld ]}
+          wrapProgram $out/bin/vera --inherit-argv0 --prefix PATH : ${pkgs.lib.makeBinPath [ stdenv.cc lld ]}
         '';
 
         doInstallCheck = true;
         installCheckPhase = ''
           runHook preInstallCheck
-          export VAMSC_CACHE_DIR=$TMPDIR/cache
+          export VERA_CACHE_DIR=$TMPDIR/cache
           cp $src/docs/examples/{diode.va,counter.v,sampler.vams} $TMPDIR && cd $TMPDIR
           for f in diode.va counter.v sampler.vams; do
-            $out/bin/vamsc --run $f > run.txt
-            $out/bin/vamsc --emit=exe -o program $f
+            $out/bin/vera --run $f > run.txt
+            $out/bin/vera --emit=exe -o program $f
             ./program | diff run.txt -
           done
-          $out/bin/vamsc --emit=osdi -o diode.osdi diode.va
-          $out/bin/vamsc-osdi-host diode.osdi a=0.6
+          $out/bin/vera --emit=osdi -o diode.osdi diode.va
+          $out/bin/vera-osdi-host diode.osdi a=0.6
           runHook postInstallCheck
         '';
 
         meta = {
           description = "Compiler for Verilog, Verilog-A and Verilog-AMS";
-          mainProgram = "vamsc";
+          mainProgram = "vera";
           license = pkgs.lib.licenses.asl20;
           platforms = [ system ];
         };
       };
+
+      # For who only wants --emit=core (LLVM IR as text), --run and --emit=rtlil: the program and the standard's files beside it,
+      # without a C compiler, a linker and the run-time libraries that compiled programs need.
+      core = pkgs.runCommand "vera-core-${version}" {
+        nativeBuildInputs = [ pkgs.removeReferencesTo ];
+        disallowedReferences = [ vera ];
+        meta = vera.meta // { description = "The VerA compiler alone: --emit=core, --run, --emit=rtlil"; };
+      } ''
+        mkdir -p $out/bin
+        cp ${vera}/bin/.vera-wrapped $out/bin/vera
+        cp -r ${vera}/share/vera/stdlib $out/bin/stdlib
+        chmod -R u+w $out/bin
+        remove-references-to -t ${vera} $out/bin/vera
+        cd $TMPDIR
+        for f in ${./docs/examples}/{diode.va,counter.v}; do $out/bin/vera --run $f > /dev/null; done
+        $out/bin/vera --emit=core --name=diode -o diode.ll ${./docs/examples}/diode.va && grep -q vera_v14_diode__linearize diode.ll
+      '';
     in
     {
-      packages.${system} = { default = vamsc; inherit vamsc; };
-      checks.${system} = { inherit vamsc; };
+      packages.${system} = { default = vera; inherit vera core; };
+      checks.${system} = { inherit vera core; };
 
       # `nix develop`, then what HANDOFF.md says: cmake, ./check.sh, handoff/gate.sh.
       devShells.${system}.default = (pkgs.mkShell.override { inherit stdenv; }) {

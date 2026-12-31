@@ -1,6 +1,6 @@
 # Architecture and design rules
 
-For somebody who will change vamsc. The README has the picture; this file has the reasons.
+For somebody who will change VerA. The README has the picture; this file has the reasons.
 
 ## Three languages, one front end
 
@@ -21,8 +21,8 @@ parsed and reported as `VA0207`, not as a syntax error. After the parser the lan
 repeat a rule. So a fix there fixes `--run`, programs and both libraries at once. CMake refuses to configure if `vamssim` or `vamsdig` include a header of the
 compiler.
 
-**2. Compiled code prints what the reference prints.** `vamsc --run` defines the meaning; every testbench in `tests/` goes through the program and both libraries too
-and is compared byte for byte (`vamsc-test --exe-vs-run`). A difference is a bug, or a rule of an interface, and then it stands with its reason in
+**2. Compiled code prints what the reference prints.** `vera --run` defines the meaning; every testbench in `tests/` goes through the program and both libraries too
+and is compared byte for byte (`vera-test --exe-vs-run`). A difference is a bug, or a rule of an interface, and then it stands with its reason in
 `tests/exe_vs_run.known`; a listed source that agrees again fails the check, so the list cannot go stale.
 
 **3. The optimiser does not change what a model computes.** A rewrite in `AmirBuilder::simplified` (`src/ir/amir.cpp`) must give the interpreter's bits for every input, with
@@ -84,7 +84,7 @@ tasks write to their own slots, ids are assigned before the modules are analysed
 
 ## SIMD in the compiler
 
-Bulk loops over buffers are in `src/simd/kernels.cpp`, compiled once per instruction set and chosen at start-up (`--simd=`, `$VAMSC_SIMD`). That file may include only
+Bulk loops over buffers are in `src/simd/kernels.cpp`, compiled once per instruction set and chosen at start-up (`--simd=`, `$VERA_SIMD`). That file may include only
 `<experimental/simd>` and C headers: a shared inline function compiled for AVX-512 could otherwise be linked into code for another CPU. Used in place: `FlatIndex`
 (`base/flat_index.h`), the hash table behind interning and value numbering. The lexer turns text into bitmaps first and then walks the bits of token starts.
 

@@ -8,7 +8,7 @@ the top of the checkout to use it).
     sudo apt install g++-13 cmake ninja-build lld ccache python3 valgrind clang-format-18 llvm-18     # Ubuntu 24.04
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
     cmake --build build
-    build/vamsc --run docs/examples/diode.va
+    build/vera --run docs/examples/diode.va
 
 * **Nix**: `nix develop` instead of the first line; it has GCC 13 and LLVM 23, which the baselines in `tests/bench` are for.
 * **LLVM** 18 to 23; only the shared library is needed. 23 makes the fastest programs (packages: apt.llvm.org). Choose with `-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so`.
@@ -27,16 +27,16 @@ Each step only does what the change made necessary.
 
 | Step | Command | |
 |---|---|---|
-| build what changed | `cmake --build build --target vamsc vamsc-test` | Ninja; ccache makes other checkouts and branches cheap |
+| build what changed | `cmake --build build --target vera vera-test` | Ninja; ccache makes other checkouts and branches cheap |
 | faster to compile, checks its own tables | a second directory with `-DCMAKE_BUILD_TYPE=Dev`, or `./check.sh --dev` | `build-dev/`; use it for daily work |
-| one test | `build/vamsc-test --root . --filter digital_dump_delayed` | any part of a path; without `--filter` all suites |
+| one test | `build/vera-test --root . --filter digital_dump_delayed` | any part of a path; without `--filter` all suites |
 | accept a new output | the same with `--bless`, then read `git diff tests/` | |
-| one unit test | `build/vamsc-unittests an_endless_loop` | any part of a name |
-| compiled against `--run` | `build/vamsc-test --root . --exe-vs-run --filter digital_` | programs, libraries, OSDI, threads |
+| one unit test | `build/vera-unittests an_endless_loop` | any part of a name |
+| compiled against `--run` | `build/vera-test --root . --exe-vs-run --filter digital_` | programs, libraries, OSDI, threads |
 | random Verilog | `python3 -I tools/digital_fuzz.py --help` (kinds, seeds) | after a change to `src/dig`, `src/elab`, `src/backend/digital_*` |
 | random analog | `python3 -I tools/analog_fuzz.py --help`, `expression_fuzz.py`, `kernel_fuzz.py` | after a change to `src/sema`, `src/lower`, `src/ir`, `src/backend/kernel` |
-| one chapter of the suite | `python3 tools/conformance/run.py --vamsc build/vamsc --suite DIR --filter ch04 --compare docs/conformance/baseline.tsv` | |
-| counted instructions | `python3 -I tools/digital_speed.py --build build`; `build/vamsc-bench --check tests/bench` | needs valgrind; no quiet machine needed |
+| one chapter of the suite | `python3 tools/conformance/run.py --vera build/vera --suite DIR --filter ch04 --compare docs/conformance/baseline.tsv` | |
+| counted instructions | `python3 -I tools/digital_speed.py --build build`; `build/vera-bench --check tests/bench` | needs valgrind; no quiet machine needed |
 
 **Everything, once:** `VAMS_JOBS=$(nproc) ./check.sh`. **After an interruption or a small edit:** `VAMS_RESUME=1 ./check.sh` leaves out each check that has passed with the same
 binaries, tests and tools. **Before `main` moves:** `sh handoff/gate.sh` (build, check.sh, conformance, the published models; its head says which variables name the suites).
@@ -44,9 +44,9 @@ binaries, tests and tools. **Before `main` moves:** `sh handoff/gate.sh` (build,
 `tests/README.md` says how to write each kind of test, `docs/changing.md` where each kind of change is made. A test that fails before the change comes with it.
 
 Baselines in `tests/bench` are per build type, compiler and LLVM version. Where there is none for yours, write it from `main` before you change anything
-(`build/vamsc-bench --write-baseline tests/bench`, `tools/digital_speed.py --build build --write-baseline`).
+(`build/vera-bench --write-baseline tests/bench`, `tools/digital_speed.py --build build --write-baseline`).
 
-Two references judge a program: `build/vamsc --run`, and the event queue alone (`VAMSC_DIG_PLAN=0` in the environment when a program is *compiled*, or for `--run`).
+Two references judge a program: `build/vera --run`, and the event queue alone (`VERA_DIG_PLAN=0` in the environment when a program is *compiled*, or for `--run`).
 
 ## 3. What is left
 
@@ -84,7 +84,7 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    a bound on how far ahead `schedule` goes (bipolars 5 to 17 % faster, `diode_power`, `diode_zener` and three bipolars 15 to 23 % slower at a width of 4; a simulated window of
    48 to 224 operations does not tell which is which).
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
-4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of vamsc (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
+4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of VerA (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
    again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind;
    the small-signal kernel clears a dense matrix at every call (`reroll_point.cpp`).
 5. **Designs lost to Verilator** (`handoff/lost.md`). 42 of 123 designs were raced on December 30, all known losses among them: 9 lost. Ratios, above 1 we win: xr:128 0.47,
@@ -94,7 +94,7 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
 ### B. Not started
 5. **Build and check on 64-bit ARM** (section 1), if that is where it is to run.
 6. **Threads**: digital programs can use several (`src/dig/cycle.cpp`, `include/vams/dig/workers.h`), but only when
-   told: `VAMSC_DIG_THREADS=8 ./program`; batches of device models: `VAMS_THREADS`. Two cores were all there was to measure. Measure from 4 cores
+   told: `VERA_DIG_THREADS=8 ./program`; batches of device models: `VAMS_THREADS`. Two cores were all there was to measure. Measure from 4 cores
    up, then set the default by the size of the design.
 7. **Compiled Verilog beside a VPI application**: `--vpi` turns the schedule and the kernels off for the whole design. Steps V4 to V7 of `handoff/vpi.md`.
 8. **GPU kernels on a GPU**: their code is checked, none has ever run (`docs/gpu`).

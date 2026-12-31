@@ -43,7 +43,7 @@ inline bool isWiredLogic(NetType t) {
   return t == NetType::Wand || t == NetType::Triand || t == NetType::Wor || t == NetType::Trior;
 }
 
-// The simulator's elaborator (every compile-time check of `vamsc --run`), which accepts
+// The simulator's elaborator (every compile-time check of `vera --run`), which accepts
 // instances of modules nobody defines: they become black-box cells.
 struct SynthSim : dig::Sim {
   using dig::Sim::Sim;

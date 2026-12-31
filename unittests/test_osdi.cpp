@@ -1,5 +1,5 @@
 // The callbacks an OSDI library's modules are given (src/backend/osdi.cpp, Direct) against the general
-// ones of runtime/vams_osdi.c (VAMSC_OSDI_GENERAL): two libraries of one source live the same life, and
+// ones of runtime/vams_osdi.c (VERA_OSDI_GENERAL): two libraries of one source live the same life, and
 // everything a simulator can see of them is the same to the last bit: what the callbacks return and
 // add, the state vectors, the step bound, the op-vars, the noise, the text.
 #include <dlfcn.h>
@@ -412,7 +412,7 @@ void live(std::array<Host, 2>& h, Judge& j, int life, bool looks = true, bool or
 // lines. The number of bytes logged.
 size_t sameLives(const std::vector<std::pair<std::string, std::string>>& models, const char* without, const char* value,
                  bool looks = true) {
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-direct-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-direct-" + std::to_string(getpid()));
   fs::create_directories(dir);
   size_t lines = 0;
   for (const auto& [name, text] : models) {
@@ -463,7 +463,7 @@ TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
                                    {{"kind", 2}, {"m", 1e-3}},
                                    {{"m", 1e-3}},
                                    {}};
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-pattern-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-pattern-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::vector<std::pair<std::string, std::string>> models;
   for (const auto& [name, text] : kPatternModels) models.emplace_back(name, text);
@@ -473,11 +473,11 @@ TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
   size_t moved = 0;
   for (const auto& [name, text] : models) {
     std::array<Host, 2> h;
-    setenv("VAMSC_CARD_PATTERN", "1", 1);
+    setenv("VERA_CARD_PATTERN", "1", 1);
     bool ok = load(h[0], dir, name + "_split", text);
-    setenv("VAMSC_CARD_PATTERN", "0", 1);
+    setenv("VERA_CARD_PATTERN", "0", 1);
     ok = ok && load(h[1], dir, name + "_whole", text);
-    unsetenv("VAMSC_CARD_PATTERN");
+    unsetenv("VERA_CARD_PATTERN");
     CHECK(ok && h[0].d->num_jacobian_entries == h[1].d->num_jacobian_entries);
     if (ok) {
       for (uint32_t k = 0; k < h[0].d->num_jacobian_entries; ++k)
@@ -519,7 +519,7 @@ TEST(an_osdi_library_keeps_the_values_of_a_cold_node) {
                                    {{"sh", 0}, {"mode", 1}, {"ute", 0}},
                                    {{"heat", 1}, {"k", 1e-3}},
                                    {{"hot", 1}}};
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-warm-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-warm-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::vector<std::pair<std::string, std::string>> models;
   for (const auto& [name, text] : kWarmModels) models.emplace_back(name, text);
@@ -527,11 +527,11 @@ TEST(an_osdi_library_keeps_the_values_of_a_cold_node) {
   for (const auto& [name, text] : kOsdiModels) models.emplace_back(name, text);
   for (const auto& [name, text] : models) {
     std::array<Host, 2> h;
-    setenv("VAMSC_WARM", "1", 1);
+    setenv("VERA_WARM", "1", 1);
     bool ok = load(h[0], dir, name + "_warm", text);
-    setenv("VAMSC_WARM", "0", 1);
+    setenv("VERA_WARM", "0", 1);
     ok = ok && load(h[1], dir, name + "_plain", text);
-    unsetenv("VAMSC_WARM");
+    unsetenv("VERA_WARM");
     CHECK(ok);
     for (size_t c = 0; ok && c < cards.size(); ++c) {
       gCard = cards[c];
@@ -558,8 +558,8 @@ TEST(an_osdi_library_prints_what_its_evaluations_would) {
   std::vector<std::pair<std::string, std::string>> models;
   for (const auto& [name, text] : kTellingModels) models.emplace_back(name, text);
   for (const auto& [name, text] : kEnvModels) models.emplace_back(name, text);
-  CHECK(sameLives(models, "VAMSC_TOLD_LATER", "0", true) > 10000);
-  CHECK(sameLives(models, "VAMSC_TOLD_LATER", "0", false) > 10000);
+  CHECK(sameLives(models, "VERA_TOLD_LATER", "0", true) > 10000);
+  CHECK(sameLives(models, "VERA_TOLD_LATER", "0", false) > 10000);
 }
 
 // A loop that is left when it has settled (src/lower/settle.h) gives the bits of all its turns.
@@ -567,7 +567,7 @@ TEST(a_settled_loop_gives_what_all_its_turns_give) {
   std::vector<std::pair<std::string, std::string>> models;
   for (const auto& [name, text] : kOsdiModels)
     if (std::string_view(name) == "onewton" || std::string_view(name) == "oloops") models.emplace_back(name, text);
-  sameLives(models, "VAMSC_SETTLED_LOOPS", "0");
+  sameLives(models, "VERA_SETTLED_LOOPS", "0");
 }
 
 TEST(an_osdi_library_does_what_the_general_callbacks_do) {
@@ -587,7 +587,7 @@ TEST(an_osdi_library_does_what_the_general_callbacks_do) {
                             cells + "end endmodule\n");
   }
   for (const auto& [name, text] : kTellingModels) models.emplace_back(name, text);
-  CHECK(sameLives(models, "VAMSC_OSDI_GENERAL", "1") > 1000);  // the models that print did
+  CHECK(sameLives(models, "VERA_OSDI_GENERAL", "1") > 1000);  // the models that print did
 }
 
 // What the published compact models and ngspice 47 need of a library, on small models of ours.
@@ -595,7 +595,7 @@ TEST(an_osdi_library_does_what_the_general_callbacks_do) {
 // every other unknown solved for, against the closed form of the transfer function.
 TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
   using cplx = std::complex<double>;
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-ac-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-ac-" + std::to_string(getpid()));
   fs::create_directories(dir);
   constexpr double w0 = 6.283185307179586e6;
   const auto root = [](cplx s, cplx r) {
@@ -746,13 +746,13 @@ TEST(an_osdi_circuit_of_repeated_instances_has_its_noise) {
       "module ncircuit(p, n); inout p, n; electrical p, n; electrical [0:12] w; analog begin I(p, w[0]) <+ V(p, w[0]); "
       "I(w[12], n) <+ V(w[12], n); end\n";
   for (int k = 0; k < 12; ++k) text += std::format("  ncell #(.r({})) c{}(w[{}], w[{}], n);\n", 100 + k, k, k, k + 1);
-  setenv("VAMSC_REROLL", "all", 1);
-  sameLives({{"ncircuit", text + "endmodule\n"}}, "VAMSC_REROLL", "0");
+  setenv("VERA_REROLL", "all", 1);
+  sameLives({{"ncircuit", text + "endmodule\n"}}, "VERA_REROLL", "0");
 }
 
 // A simulator evaluates the instances of a model on several threads: each instance is its own.
 TEST(instances_of_one_model_are_evaluated_on_several_threads) {
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-threads-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-threads-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::vector<std::pair<std::string, std::string>> models;
   for (const auto& [name, text] : kKernelModels)
@@ -821,7 +821,7 @@ TEST(instances_of_one_model_are_evaluated_on_several_threads) {
 // more parameters than have slots inside; op-vars and noise read at some points, op-vars also through an address kept
 // from before. Against a library that computes everything at every evaluation, with an instance of its own for each.
 TEST(instances_come_and_go_and_share_their_set_up) {
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-share-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-share-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::string many =
       "module oshare(a, c); inout a, c; electrical a, c, i; parameter real w = 1.0 from (0:inf); parameter real twice "
@@ -839,9 +839,9 @@ TEST(instances_come_and_go_and_share_their_set_up) {
       "    I(i, c) <+ 1e-3 * V(i, c); end endmodule\n";
   Host lazy, eager;
   bool ok = load(lazy, dir, "oshare", many);
-  setenv("VAMSC_OSDI_EAGER", "1", 1);
+  setenv("VERA_OSDI_EAGER", "1", 1);
   ok = ok && load(eager, dir, "oshare_eager", many);
-  unsetenv("VAMSC_OSDI_EAGER");
+  unsetenv("VERA_OSDI_EAGER");
   if (!ok) return;
   logging = nullptr;
   const OsdiDescriptor* d[2] = {lazy.d, eager.d};
@@ -995,7 +995,7 @@ TEST(instances_come_and_go_and_share_their_set_up) {
 // heat themselves, too: the temperature of each device moves at every iterate, through 0 (either sign), where its
 // values are in the shared block.
 TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-again-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-again-" + std::to_string(getpid()));
   fs::create_directories(dir);
   // Few numbers from the set-up, one block; and many, where those of the card alone are a block of their own.
   for (const auto& [many, heats] : {std::pair(0, false), {48, false}, {0, true}, {48, true}}) {
@@ -1027,9 +1027,9 @@ TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
                           " end endmodule\n";
     const size_t nets = heats ? 3 : 2;
     Host h;
-    if (heats) setenv("VAMSC_WARM", "1", 1);
+    if (heats) setenv("VERA_WARM", "1", 1);
     const bool loaded = load(h, dir, name, text);
-    unsetenv("VAMSC_WARM");
+    unsetenv("VERA_WARM");
     if (!loaded) return;
     auto compiled = compileText(std::string(kPrelude) + text, {"--run"});
     CHECK(!compiled->diags.hasErrors());
@@ -1191,7 +1191,7 @@ TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
 }
 
 TEST(an_osdi_library_has_what_the_published_models_need) {
-  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-models-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-osdi-models-" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::vector<Host> hosts;
   hosts.reserve(16);

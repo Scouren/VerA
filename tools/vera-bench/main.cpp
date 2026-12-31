@@ -1,9 +1,9 @@
-// vamsc-bench: throughput and memory per pipeline stage on generated sources.
+// vera-bench: throughput and memory per pipeline stage on generated sources.
 //
-//   vamsc-bench [--lines N]... [--repeat R] [-j N] [--codegen-lines N]
-//   vamsc-bench --check DIR [--max-regression PERCENT]     the speed gate (gate.h)
-//   vamsc-bench --write-baseline DIR                       ... records what it compares with
-//   vamsc-bench --source ladder:N | lfsr:N:CYCLES | ...    print a generated source (sources.h)
+//   vera-bench [--lines N]... [--repeat R] [-j N] [--codegen-lines N]
+//   vera-bench --check DIR [--max-regression PERCENT]     the speed gate (gate.h)
+//   vera-bench --write-baseline DIR                       ... records what it compares with
+//   vera-bench --source ladder:N | lfsr:N:CYCLES | ...    print a generated source (sources.h)
 //
 // It generates synthetic Verilog-A of the requested sizes, runs the batch pipeline, and
 // reports the time of every stage, lines per second, bytes per token / node /
@@ -63,7 +63,7 @@ int printSource(const std::string& spec) {
   else if (kind.starts_with("scale-"))
     std::cout << scaleSource(kind.substr(6), n);
   else {
-    std::cerr << "vamsc-bench: --source models:LINES | ladder:N | generate:N | tree:FAN:DEPTH | spice:N | wide:N | "
+    std::cerr << "vera-bench: --source models:LINES | ladder:N | generate:N | tree:FAN:DEPTH | spice:N | wide:N | "
                  "mixed:N | run:POINTS | lfsr:N:CYCLES | stages:N | scale-SHAPE:N (sources.h)\n";
     return 2;
   }
@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
     else if (a == "--count")
       return countWorkloads();
     else {
-      std::cerr << "usage: vamsc-bench [--lines N]... [--repeat R] [-j N] [--codegen-lines N] [--check DIR | "
+      std::cerr << "usage: vera-bench [--lines N]... [--repeat R] [-j N] [--codegen-lines N] [--check DIR | "
                    "--write-baseline DIR] [--max-regression PERCENT]\n";
       return 2;
     }
@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
       if (c.diags.hasErrors()) {
         std::string err;
         renderCompilationDiagnostics(c, RenderOptions{}, true, err);
-        std::cerr << "vamsc-bench: the generated source does not compile:\n" << err.substr(0, 2000);
+        std::cerr << "vera-bench: the generated source does not compile:\n" << err.substr(0, 2000);
         return 1;
       }
       for (size_t s = 0; s < kNumStages; ++s) best[s] = std::min(best[s], c.stageMs[s]);
@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
         if (c.diags.hasErrors()) {
           std::string err;
           renderCompilationDiagnostics(c, RenderOptions{}, true, err);
-          std::cerr << "vamsc-bench: code generation failed:\n" << err.substr(0, 2000);
+          std::cerr << "vera-bench: code generation failed:\n" << err.substr(0, 2000);
           return 1;
         }
         size_t bytes = 0;

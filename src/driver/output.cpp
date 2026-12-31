@@ -67,7 +67,7 @@ std::optional<TestbenchEmbed::Card> bindCard(AmirDevice& device, const Settings&
 }
 
 // The testbench of the source, if it has one and the module it runs is `top` (runtime/vams_tb.cpp).
-// `vamsc --run` decides the same things in runTestbench (src/run/run.cpp).
+// `vera --run` decides the same things in runTestbench (src/run/run.cpp).
 std::optional<TestbenchEmbed> testbenchEmbed(const Compilation& c, const std::string& top, const Options& options,
                                              const std::string& diagnostics) {
   if (c.language == Language::Verilog || !hasTestbench(c)) return std::nullopt;
@@ -103,7 +103,7 @@ std::optional<TestbenchEmbed> testbenchEmbed(const Compilation& c, const std::st
 }
 
 // `//! psweep` of parameters the structure of the top module depends on: the module once more
-// for each combination of their values, as `vamsc --run` does it (src/run/run.cpp).
+// for each combination of their values, as `vera --run` does it (src/run/run.cpp).
 bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& top, const Options& options,
                    ThreadPool* pool, std::vector<std::string>& objects, std::string& err) {
   size_t module = 0;
@@ -131,7 +131,7 @@ bool addStructures(TestbenchEmbed& tb, const Compilation& c, const std::string& 
     const ShapeValues shape = shapeOf(card.settings);
     if (std::ranges::contains(made, shape)) continue;
     if (made.size() == StructuredDevice::kMost) {
-      err += std::format("vamsc: `//! psweep` asks for more than {} structures of module `{}`\n",
+      err += std::format("vera: `//! psweep` asks for more than {} structures of module `{}`\n",
                          StructuredDevice::kMost, top);
       return false;
     }
@@ -176,7 +176,7 @@ struct Linker {
   bool isModel(const std::string& name) const { return std::ranges::contains(models, name); }
 
   bool error(const std::string& what) {
-    err += "vamsc: " + what + "\n";
+    err += "vera: " + what + "\n";
     return false;
   }
   bool refuse(const Compilation& c, DiagId id, const std::string& what) {  // (what the units said is printed already)

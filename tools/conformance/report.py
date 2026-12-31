@@ -11,7 +11,7 @@ singletons included, as TSV.
 
 The report has three parts: the score tables, the gap list and the bug list.
 
-The gap list groups the legal fixtures vamsc refused by the language feature
+The gap list groups the legal fixtures vera refused by the language feature
 its FIRST diagnostic stands for. run.py has already reduced each diagnostic to
 a key that is the same for every fixture hitting the same gap (`feature`
 column). FEATURES below merges keys that are one feature seen through several
@@ -90,14 +90,14 @@ FEATURES = [(name, re.compile(rx)) for name, rx in [
     ("gate and switch primitives (`and`, `nand`, `pullup`, `tran`, ...)",
      r"^VA0204 .*found identifier `" + GATES + r"`|" + HEAD % GATES + r"|cannot find module `" + GATES + r"`"
      r"|^VA0208 keyword `(?:or|and|not)`"),
-    ("other declarations vamsc parses as a discipline net in Verilog", r"^VA0207 a net declaration with a discipline"),
+    ("other declarations vera parses as a discipline net in Verilog", r"^VA0207 a net declaration with a discipline"),
     # ---- reserved, not implemented (VA0208) -----------------------------------------
     ("user-defined functions (`function` ... `endfunction`, `analog function`)", r"^VA0208 keyword `(?:function|endfunction)`"),
     ("`generate` / `genvar`", r"^VA0208 keyword `(?:generate|endgenerate|genvar)`"),
     ("`case` statements", r"^VA0208 keyword `(?:case|casex|casez|endcase|default)`"),
     ("loops: `for`, `while`, `repeat`, `forever`", r"^VA0208 keyword `(?:for|while|repeat|forever)`|" + HEAD % "(?:repeat|forever|wait|disable)"),
     ("`string` variables and parameters", r"^VA0208 keyword `string`"),
-    ("`initial` where vamsc does not have it (analog `initial` blocks; `initial` in Verilog-A/AMS files)", r"^VA0208 keyword `initial`"),
+    ("`initial` where vera does not have it (analog `initial` blocks; `initial` in Verilog-A/AMS files)", r"^VA0208 keyword `initial`"),
     ("`defparam`", r"^VA0208 keyword `defparam`"),
     ("`ground` declarations", r"^VA0208 keyword `ground`"),
     ("declarations inside a named or unnamed block (`begin : b real x; ...`)", r"^VA0208 keyword `(?:real|integer|parameter|localparam|reg|time)`"),
@@ -120,7 +120,7 @@ FEATURES = [(name, re.compile(rx)) for name, rx in [
      r"^VA020[12] expected (?:an expression|`\)`|`;`|`\.`|an identifier), found (?:`\.`|number `<number>`)" + HEAD % "<id>"),
     ("instantiating a module from another source file (`//@ files`) or an unknown module", r"^VA0501 "),
     # ---- expressions ----------------------------------------------------------------
-    ("built-in functions, analog operators and system functions vamsc does not know (`$limit`, `absdelay`, `transition`, ...)",
+    ("built-in functions, analog operators and system functions vera does not know (`$limit`, `absdelay`, `transition`, ...)",
      r"^VA0316 unknown function"),
     ("standard disciplines or natures missing from disciplines.vams (`voltage`, `current`, `rotational`, ...)",
      r"^VA0302 cannot find (?:discipline|nature) `(?!<id>)"),
@@ -233,7 +233,7 @@ def message_of(group):
 def command(r, emit=False):
     lang = {"spice": "verilog-ams"}.get(r["language"], r["language"])
     d = os.path.dirname(r["path"])
-    cmd = ("build/vamsc -x %s -I $SUITE/tests/include -I $SUITE/tests/%s -I stdlib --verify-each $SUITE/tests/%s"
+    cmd = ("build/vera -x %s -I $SUITE/tests/include -I $SUITE/tests/%s -I stdlib --verify-each $SUITE/tests/%s"
            % (lang, d, r["path"]))
     if emit:
         cmd += " --emit=lib -O0 -o /tmp/fixture.a"
@@ -256,7 +256,7 @@ def report(rows, min_count):
     w("\nBy the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:\n")
     w(score_table(rows, lambda r: r["language"], "suite language"))
     tally = collections.Counter((r["expected"], r["got"].split(":")[0]) for r in judged)
-    w("\nWhat the %d fixtures vamsc can be given expect, and what vamsc did:\n" % len(judged))
+    w("\nWhat the %d fixtures vera can be given expect, and what vera did:\n" % len(judged))
     w("| expected | fixtures | accepted | refused | crashed | timed out |")
     w("|---|---:|---:|---:|---:|---:|")
     for e in ("accept", "run", "reject", "reject-run"):
@@ -269,9 +269,9 @@ def report(rows, min_count):
     w("\n## Bugs to fix first: crashes, hangs and internal errors\n")
     bugs = [r for r in rows if r["verdict"] in ("crash", "timeout")]
     if not bugs:
-        w("None: vamsc neither crashed, hung nor reported an internal error on any fixture.\n")
+        w("None: vera neither crashed, hung nor reported an internal error on any fixture.\n")
     else:
-        w("%d fixture(s). `SUITE` is the suite checkout; run from the vamsc tree.\n" % len(bugs))
+        w("%d fixture(s). `SUITE` is the suite checkout; run from the vera tree.\n" % len(bugs))
         for r in bugs:
             emit = "--emit=lib" in r["detail"]
             w("* `%s` (%s, expects %s): **%s**%s. %s" % (
@@ -281,7 +281,7 @@ def report(rows, min_count):
             w("\n      " + command(r, emit) + "\n")
 
     w("## The gap list\n")
-    w("Legal fixtures vamsc refused, grouped by the feature its **first** diagnostic stands for, most fixtures "
+    w("Legal fixtures vera refused, grouped by the feature its **first** diagnostic stands for, most fixtures "
       "first. `legal` counts the legal fixtures; `+reject` counts the `//! reject` fixtures refused at the same "
       "gap (they are `rejected-unverified`: refused, but for the gap, not for the rule they test). A fixture is "
       "counted once, under its first diagnostic, so a group's count is the number of fixtures that get *past this "
@@ -310,7 +310,7 @@ def report(rows, min_count):
         w("%d legal fixtures refused, in %d groups; %d reject fixtures refused at one of the same gaps, %d refused "
           "with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin "
           "compiles).\n" % (nlegal, len(ranked), sum(len(g["reject"]) for _, g in ranked), len(other)))
-        w("| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |")
+        w("| # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vera says |")
         w("|---:|---:|---:|---|---|---|---|")
         for i, (name, g) in enumerate(ranked, 1):
             ex = examples(g)
@@ -327,7 +327,7 @@ def report(rows, min_count):
             w("\n%d more group(s) with fewer than %d fixtures each (%d legal fixtures in all): see `gaps.tsv`.\n"
               % (len(tail), min_count, sum(len(g["legal"]) for _, g in tail)))
         accepted = [r for r in sect if r["verdict"] == "fail" and r["got"] == "accepted"]
-        w("\n**Illegal input accepted (%d fixtures): checks vamsc does not make.** Each is a rule of its own; by "
+        w("\n**Illegal input accepted (%d fixtures): checks vera does not make.** Each is a rule of its own; by "
           "chapter, with the clauses cited:\n" % len(accepted))
         if accepted:
             w("| chapter | fixtures | clauses cited (fixtures) | two examples |")

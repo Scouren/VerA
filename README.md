@@ -3,6 +3,9 @@
 `vamsc` reads Verilog (IEEE 1364-2005), Verilog-A and Verilog-AMS (LRM 2023), runs a design, or compiles it: into a native program, a library for a
 circuit simulator, or a netlist for synthesis. One driver, one front end, one LLVM back end, written in C++23.
 
+**Which VerA is this?** This branch holds the compiler in C++ that is to take the name VerA (`vamsc` until then); the VerA on `main` of the same repository, versions up to 0.23, is another program, written in Zig,
+and the two share no code. Licence: Apache 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+
 * **Run**: `vamsc --run` simulates Verilog on an event-driven four-state kernel, and analog or mixed testbenches with Newton's method, transients, ac and noise.
 * **Compile**: `--emit=exe` makes a program that prints the same. Both are compared byte for byte on every testbench in `tests/`.
 * **Export**: `--emit=osdi` for ngspice and other OSDI simulators, `--emit=shared` for a C interface of our own, `--emit=rtlil` for Yosys.

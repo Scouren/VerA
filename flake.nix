@@ -57,6 +57,7 @@
         meta = {
           description = "Compiler for Verilog, Verilog-A and Verilog-AMS";
           mainProgram = "vamsc";
+          license = pkgs.lib.licenses.asl20;
           platforms = [ system ];
         };
       };

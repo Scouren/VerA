@@ -61,12 +61,13 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    simulator's `docs/MODEL_COMPILER.md`. **It replaces the device output there is** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
    `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass, **and not before devices of the new one have `$strobe` text, `absdelay` and mixed-signal
    designs** (the owner, December 31; how is being settled with the simulator's session: messages by a table and records, delays as unknowns with `$static`, events by `accept`, then the digital half).
-   `--emit=osdi` stays (the owner). Done (on `main` since December 31, `docs/core.md`): the output with
+   `--emit=osdi` stays (the owner). **The name becomes VerA, the licence is Apache 2.0** (the owner, December 31). The history is public as a branch of VerA's repository, with the owner as the only author: the same commits under other hashes than
+   those of the checkout they were made in. Done (on `main` since December 31, `docs/core.md`): the output with
    limits, cold starts, noise and state; `$prev`; `$abstime`; 61 of 61 of the simulator's models come out, compared with VerA's by `tools/core_compare.py`; **kernels by shape** (`--shape`,
    `src/backend/straight/`), held to their models by `tools/core_kernel.py`. Whole models compute once in `prepare` what the card decides, and take 0.78 of VerA's cycles in the
    mean of 55 (`limit` and `linearize`; 1.94 at first). Over 1.02: vbic 1.08, r2_cmc 1.08, juncap200 1.04. A kernel's `window` runs on the host and, as an image, on an NVIDIA card
-   (`--gpu=nvptx64`) with the host's bits; the one for AMD (`--gpu=amdgcn`) no card has run. **The finished set for the simulator's switch is `build-core/8f555bef`** (made by
-   `build-ref/core-set`, ignored by git; gate passed; no line of code differs from `ea7309f3`, only the layout's `return_row`); until the switch is on the simulator's main no other follows, but for a fault. L-UTSOI's currents are off by 4e-10, cause not looked for.
+   (`--gpu=nvptx64`) with the host's bits; the one for AMD (`--gpu=amdgcn`) no card has run. **The finished set for the simulator's switch is `build-core/e6dfb895`** (made by
+   `build-ref/core-set`, ignored by git; gate passed; no line of code differs from `ea7309f3`, only the layouts: `return_row`, and `constant` of `isource` and `vsource`); until the switch is on the simulator's main no other follows, but for a fault. L-UTSOI's currents are off by 4e-10, cause not looked for.
    **After the switch**, in this order (agreed with the simulator's session):
    a) *Shapes found from many cards.* No kernel admits 744 of the corpus's 3,178 cards: mos1 470 (no junction capacitance), mos2 116 (`nfs=0`; 65 of them with `vmax`), diode 79 (`rs=0`, or no
    `cjo`), bsim4va 33 (no `ad`, `as` with resistances or a body network), mos3 28 (`xj=0`), gummel_poon 7, psp103 6 (without `lov`). It needs no change of the compiler: the first card that nobody

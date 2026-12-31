@@ -43,7 +43,7 @@ finite, for that took small devices a fifth of their time; in a kernel one poten
   the sum at a node would hide them. Where a model does not have exactly three such states: 255.
 * **`constant`**: 1 if one evaluation at 0 says it all while the card and the instance's fields (`mfactor`, `$abstime`, `$static`) stay: each output is that value and the partials times the unknowns, nothing is
   kept from point to point, and the flags are the same at every point. A current that jumps where a voltage passes a limit, or a `$fatal` there, makes it 0. The time and the other fields may enter anything:
-  the simulator writes them, and evaluates again. `$strobe` and `$error` do not count.
+  the simulator writes them, and evaluates again. `$strobe` and `$error` do not count. A sum that the source collects over a loop is not seen to be a straight line and gives 0: that costs time, never an answer.
 * **`return_row`**: the unknown that most of the source's contributions of a charge name second (`I(g, s) <+ ddt(q)` counts for `s`), whatever the card does with them; 255 where none does or two have the most. A MOS model's
   source: the node whose charge is what the others lack, by which SPICE bounds no step. A kernel says its own number of the unknown that the card joins it with.
 * **A slope at the end of a domain is 0**, `sqrt` at 0 V, a power below 1 there, `asin` at 1: a circuit starts at 0 V.

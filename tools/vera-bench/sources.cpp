@@ -165,7 +165,7 @@ std::string mixedSource(size_t pairs) {
                   "* v); end\nendmodule\n"
                   "connectmodule d2a(d, a);\n  input d; output a; logic d; electrical a;\n  analog V(a) <+ "
                   "transition(d ? 1.0 : 0.0, 0, 1n);\nendmodule\n"
-                  "connectrules r; connect d2a; endconnectrules\nmodule top;\n  reg clk; initial begin clk = 0; repeat "
+                  "connectrules r; connect d2a; endconnectrules\nmodule top;\n  reg clk = 0; initial begin repeat "
                   "(4) #5 clk = ~clk; end\n";
   for (size_t i = 0; i < pairs; ++i)
     s += "  inv i" + num(i) + "(.a(clk), .y(w" + num(i) + "));\n  load l" + num(i) + "(w" + num(i) + ");\n";

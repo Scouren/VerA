@@ -95,12 +95,12 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
 * `--fast-math` changes PSP103 by up to 2e-6 (relative): cause not looked for.
 * `--run` of analog testbenches takes about 5 % more instructions than its old baseline.
 * The small-signal kernel of a circuit without repeated parts clears a dense matrix at every frequency (`reroll_point.cpp` does not any more).
-* HiSIM2 as an OSDI library takes 48 % longer to compile for its kernel without charges, which saves it 1 % (`kernels.cpp` `kLongModel`): no rule was found that leaves such models out.
 * Batches of re-rolled circuits near the threshold are up to 1.7 times slower than straight-line code.
 * Long functions: `main` of `tests/host/contract_host.c`, `ModuleGen::ev`, `ModuleGen::compile`, `Kernel::fuse`, `clockWindow`; `tools/conformance/run.py` has 1,600 lines.
 * Conformance: `docs/conformance/suite.md` says of each test that fails who is right. Ours to mend is one: the name of a gate does not hide a module instance from `i.p`.
 
 ### D. Tried or weighed, and dropped
+* No kernel without charges for the OSDI libraries that hardly gain by it (HiSIM2: 48 % more compile time for 1 % fewer instructions). A library is compiled once and simulated often, and nothing at hand tells such models apart: the size of the two kernels does not (BSIM4 0.98, in truth 0.61), and neither does the share of the default card's way that only charges need: 0.90 for HiSIM2 (0.99), 0.91 for MEXTRAM (0.65), 0.95 for PSP103 (0.83).
 * One body of code for equal parts of a design: 26 % less compile time, 8 % slower programs. Words of a packed bus as variables: no gain. (`lost.md`)
 * Changing a pending event in place: an overtaken event still makes a time step that others can see. (`event-queue.md`)
 * SIMD across the functions of a single device instance: does not pay. C as an intermediate step, and a second code generator below LLVM: not wanted.

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../runtime/vams_core.h"
+#include "../runtime/vams_gm.h"
 #include "helpers.h"
 #include "kernel_models.h"
 #include "vams/backend/codegen.h"
@@ -652,6 +653,61 @@ TEST(a_core_device_stops_where_the_card_or_the_point_does) {
   CHECK_EQ(flags(0.5, 2.0) & 2u, 2u);
   d.set("x", 16.0);
   CHECK_EQ(int(d.entry<vams_core_finish>("finish")(d.card.data())), 4);
+}
+
+// The functions of a device on a processor branch where most arguments go one way: they have the library's bits at the ends as well.
+TEST(a_core_device_computes_as_the_library_does) {
+  const std::pair<const char*, double (*)(double, double)> functions[] = {{"exp(V(a))",
+                                                                           [](double x, double) {
+                                                                             return vams_gm_exp(x);
+                                                                           }},
+                                                                          {"ln(V(a))",
+                                                                           [](double x, double) {
+                                                                             return vams_gm_log(x);
+                                                                           }},
+                                                                          {"log(V(a))",
+                                                                           [](double x, double) {
+                                                                             return vams_gm_log10(x);
+                                                                           }},
+                                                                          {"pow(V(a), V(b))",
+                                                                           [](double x, double y) {
+                                                                             return vams_gm_pow(x, y);
+                                                                           }},
+                                                                          {"(V(a) % V(b))", [](double x, double y) {
+                                                                             return vams_gm_fmod(x, y);
+                                                                           }}};
+  std::string body;
+  for (const auto& [text, function] : functions) body += std::format("k = k + 1; if (which == k) y = {};\n", text);
+  Core d("works",
+         "module works(a, b, c); inout a, b, c; electrical a, b, c; parameter integer which = 1; real y; integer k;\n"
+         "analog begin k = 0; y = 0.0;\n" +
+             body + "I(c) <+ y; end endmodule");
+  if (!d.at) return;
+  std::vector<double> values{0.0,      -0.0,      1.0,         -1.0,   2.0,    -2.0,
+                             0.5,      3.0,       -3.0,        5e-324, 1e-310, 2.2250738585072014e-308,
+                             1e308,    -1e308,    0x1p52,      0x1p53, 0x1p65, 0x1p70,
+                             708.0,    709.78,    709.79,      -745.2, -708.5, 1e-9,
+                             HUGE_VAL, -HUGE_VAL, std::nan("")};
+  std::mt19937_64 rng(3);
+  for (int k = 0; k < 60; ++k)
+    values.push_back(std::exp(std::uniform_real_distribution(-20.0, 20.0)(rng)) * (k % 4 ? 1 : -1));
+  for (size_t which = 0; which < std::size(functions); ++which) {
+    d.set("which", static_cast<double>(which + 1)), d.finish();
+    std::vector<std::vector<double>> in(4);
+    for (double x : values)
+      for (double y : values) in[0].push_back(x), in[1].push_back(y), in[2].push_back(0.0), in[3].push_back(1.0);
+    size_t at = 0;
+    while (at < d.at->linearize_count && d.at->outputs[at].plane != VAMS_CORE_F) ++at;
+    const std::vector<double> out = d.run("linearize", in, d.at->linearize_count, 0, in[0].size())[at];
+    size_t wrong = 0;
+    for (size_t e = 0; e < out.size(); ++e) {
+      const double right = functions[which].second(in[0][e], in[1][e]);
+      if (std::isnan(right) ? std::isnan(out[e]) : out[e] == right) continue;
+      if (wrong++ < 3)
+        ut::fail(__FILE__, __LINE__,
+                 std::format("{} at {}, {}: {} for {}", functions[which].first, in[0][e], in[1][e], out[e], right));
+    }
+  }
 }
 
 // Integers that follow a voltage are kept as such: they wrap at 32 bits, and an index outside an array reads nothing.

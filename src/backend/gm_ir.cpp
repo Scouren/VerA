@@ -191,7 +191,7 @@ struct IrOps {
     return g;
   }
   static F table16(const double (&t)[16], I index) {
-    if (cur->branches)
+    if (cur->tables)
       for (size_t k = 0; k < std::size(kKept); ++k) {
         if (kKept[k] != t) continue;
         LLVMValueRef in = (index & I(15)).v, off = cur->x.ci64(16 * k);
@@ -367,13 +367,24 @@ void keepRegisters(Unit& x, LLVMValueRef fn) {
 }
 
 template <class... A>
-IrF IrOps::outOfLine(const char* name, F (*)(A...), A... args) {
+IrF IrOps::outOfLine(const char* name, F (*full)(A...), A... args) {
   Unit& x = cur->x;
   std::string_view base(name);
   base.remove_suffix(std::string_view("_full").size());
   std::array<LLVMTypeRef, sizeof...(A)> types;
   types.fill(cur->f);
   LLVMTypeRef ty = LLVMFunctionType(cur->f, types.data(), sizeof...(A), 0);
+  if (x.core) {  // there is no library behind a text of --emit=core
+    LLVMValueRef rare = define(x, std::format("vamsc_gm_{}", name), ty, 1, [&](LLVMValueRef fn) {
+      for (const char* a : {"noinline", "cold"}) x.attr(fn, LLVMAttributeFunctionIndex, a);
+      if constexpr (sizeof...(A) == 1)
+        return full(F::of(LLVMGetParam(fn, 0))).v;
+      else
+        return full(F::of(LLVMGetParam(fn, 0)), F::of(LLVMGetParam(fn, 1))).v;
+    });
+    std::array<LLVMValueRef, sizeof...(A)> v{args.v...};
+    return F::of(LLVMBuildCall2(cur->b, ty, rare, v.data(), sizeof...(A), ""));
+  }
   // It keeps the registers that its caller promised to keep, and only it pays for that.
   LLVMValueRef rare = define(x, std::format("vamsc_gm_{}_rare", base), ty, 1, [&](LLVMValueRef fn) {
     x.attr(fn, LLVMAttributeFunctionIndex, "cold");
@@ -493,6 +504,8 @@ LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes) {
                     // Two lanes (packs of the scalar kernels): a call costs what the inlined copy does, and the
                     // copies cost compile time. Wide vectors: see limitMathInlining.
                     if (lanes == 2 && !name.contains("straight")) x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
+                    // One lane on a processor branches where the library does; a card's threads run the special cases too.
+                    cur->branches = x.core && lanes == 1 && !x.target.triple.starts_with("nvptx");
                     IrF a = IrF::of(LLVMGetParam(fn, 0));
                     return (e.args == 1 ? e.one(a) : e.two(a, IrF::of(LLVMGetParam(fn, 1)))).v;
                   });

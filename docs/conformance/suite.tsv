@@ -25,12 +25,12 @@ ivtest/ivltests/br960a.v	stdout differs from br960a.gold
 ivtest/ivltests/br960b.v	stdout differs from br960b.gold
 ivtest/ivltests/br960c.v	stdout differs from br960c.gold
 ivtest/ivltests/br960d.v	stdout differs from br960d.gold
+ivtest/ivltests/br991a.v	no PASSED line
 ivtest/ivltests/br_gh127c.v	stdout differs from br_gh127c.gold
 ivtest/ivltests/br_gh127f.v	stdout differs from br_gh127f.gold
 ivtest/ivltests/br_gh1591a.v	run exited 1: warning[VA1101]: the macro text form `"`, `\`"` or ``` `` ``` (IEEE 1800-201
 ivtest/ivltests/br_gh1591b.v	no PASSED line
 ivtest/ivltests/br_gh1591c.v	no PASSED line
-ivtest/ivltests/br_ml20190806a.v	no PASSED line
 ivtest/ivltests/cast_int.v	no PASSED line
 ivtest/ivltests/decl_before_use1.v	ran cleanly; expected a rejection
 ivtest/ivltests/decl_before_use3.v	ran cleanly; expected a rejection
@@ -48,18 +48,14 @@ ivtest/ivltests/monitor4.v	stdout differs from monitor4-vvp-stdout.gold
 ivtest/ivltests/no_timescale_in_module.v	ran cleanly; expected a rejection
 ivtest/ivltests/parameter_type.v	stdout differs from parameter_type-vvp-stdout.gold
 ivtest/ivltests/pr1002a.v	stdout differs from pr1002a.gold
-ivtest/ivltests/pr1026.v	stdout differs from pr1026.gold
+ivtest/ivltests/pr1662508.v	no PASSED line
 ivtest/ivltests/pr1701890.v	stdout differs from pr1701890-vvp-stdout.gold
 ivtest/ivltests/pr1703120.v	stdout differs from pr1703120.gold
-ivtest/ivltests/pr1861212a.v	stdout differs from pr1861212.gold
 ivtest/ivltests/pr1985582.v	stdout differs from pr1985582.gold
-ivtest/ivltests/pr2043585.v	stdout differs from pr2043585.gold
 ivtest/ivltests/pr243.v	stdout differs from pr243.gold
-ivtest/ivltests/pr2728812a.v	no PASSED line
 ivtest/ivltests/pr2792897.v	no PASSED line
-ivtest/ivltests/pr2986528.v	no PASSED line
+ivtest/ivltests/pr3064375.v	stdout differs from pr3064375.gold
 ivtest/ivltests/pr584.v	stdout differs from pr584.gold
-ivtest/ivltests/pr596.v	stdout differs from pr596.gold
 ivtest/ivltests/pv_wr_fn_vec4.v	run exited 1: error[VA0201]: expected an identifier, found keyword `reg`
 ivtest/ivltests/queue_stat.v	stdout differs from queue_stat.gold
 ivtest/ivltests/readmem-error.v	run exited 3: warning[VA1201]: `$readmemb`: cannot open ``

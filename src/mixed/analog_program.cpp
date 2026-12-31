@@ -332,9 +332,11 @@ void Splitter::rewriteAnalogEvent(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, u
     int k = ++linkCounter;
     std::string flag = "mx$f" + std::to_string(k), count = "mx$n" + std::to_string(k);
     addDecl(rw, e.declsA, TK::KwInteger, flag);
-    // digital program: integer mx$n<k> = 0; always @(<item>) mx$n<k> = mx$n<k> + 1;
+    // digital program: integer mx$n<k> = 0; always begin @(<item>) mx$n<k> = mx$n<k> + 1; end
+    // (so written it begins to wait after the `initial` blocks: the first value of a variable is no event to the analog block)
     addDecl(rw, e.declsD, TK::KwInteger, count, "0");
     e.processesD.push_back(rw.kw(TK::KwAlways));
+    e.processesD.push_back(rw.kw(TK::KwBegin));
     e.processesD.push_back(rw.punct(TK::At));
     e.processesD.push_back(rw.punct(TK::LParen));
     copyRange(rw, e.processesD, eventStart(item), eventEnd(item));
@@ -345,6 +347,7 @@ void Splitter::rewriteAnalogEvent(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, u
     e.processesD.push_back(rw.punct(TK::Plus));
     e.processesD.push_back(rw.intLit(1));
     e.processesD.push_back(rw.punct(TK::Semi));
+    e.processesD.push_back(rw.kw(TK::KwEnd));
     if (!cond.empty()) cond.push_back(rw.punct(TK::OrOr));
     cond.push_back(rw.ident(flag));
   }

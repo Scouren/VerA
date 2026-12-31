@@ -1574,7 +1574,8 @@ void Kernel::execute(const Event& ev) {
     case Event::Cycle:
     case Event::RunMember:
     case Event::RunExact:
-    case Event::Arm: planEvent(ev); return;
+    case Event::Arm:
+    case Event::RunFirst: planEvent(ev); return;
   }
 }
 
@@ -1747,15 +1748,27 @@ void Kernel::start() {
     void endOfSlot() {}
   } settle{*this};
   if (settleFirst) sched.run(settle, 0);
+  // An `always @*` runs once, also if nothing that it reads changes any more: after the `initial` blocks, before the `always` blocks that start behind them
+  // (Sim::orderProcesses).
+  std::vector<Event> first;
+  auto runFirst = [&] {
+    for (const Event& ev : first) schedule(0, ev);
+    first.clear();
+  };
   for (uint32_t i = 0; i < processes.size() && i < plan.made; ++i) {
-    if (plan.on && plan.mode[i] != Plan::Mode::Thread) {
+    const bool planned = plan.on && plan.mode[i] != Plan::Mode::Thread;
+    if (processIsAlways[i] && i && !processIsAlways[i - 1]) runFirst();
+    uint32_t t = kNone32;
+    if (planned) {
       schedule(0, {.kind = Event::Arm, .a = i});
-      continue;
+    } else {
+      t = spawnThread(processes[i].first, 0);
+      ++threads[t].gen;
+      schedule(0, Event::resume(t, threads[t].gen));
     }
-    const uint32_t t = spawnThread(processes[i].first, 0);
-    ++threads[t].gen;
-    schedule(0, Event::resume(t, threads[t].gen));
+    if (processIsAlways[i] == kRunsAtStart) first.push_back({.kind = Event::RunFirst, .a = i, .b = t});
   }
+  runFirst();
 }
 
 }  // namespace vams::dig

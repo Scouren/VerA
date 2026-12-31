@@ -13,7 +13,7 @@ module dut(input clk, input rst, input en, input [31:0] a, input [7:0] b, output
   assign z = c == b[3:0];
 endmodule
 module top;
-  reg clk, clk2, rst, en, flag; reg [31:0] a, sum; reg [7:0] b; reg [15:0] t; integer n, seed, i, j;
+  reg clk = 0, clk2, rst, en, flag; reg [31:0] a, sum; reg [7:0] b; reg [15:0] t; integer n, seed, i, j;
   wire [31:0] q; wire [7:0] p; wire z;
   dut u(.clk(clk), .rst(rst), .en(en), .a(a), .b(b), .q(q), .p(p), .z(z));
   always #5 clk = ~clk;

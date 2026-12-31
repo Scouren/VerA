@@ -329,6 +329,7 @@ void Sim::bindBehaviour() {
         break;
     }
   }
+  orderProcesses();
   for (uint32_t r = 0; r < routines.size(); ++r)
     if (!routines[r].analog) compileRoutine(r);
   checkDrivenInputs();

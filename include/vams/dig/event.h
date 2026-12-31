@@ -35,6 +35,7 @@ struct Event {
     RunMember,  // a = index in Plan::members: one of them, while the others have not started yet; b = group
     RunExact,   // a = index in Plan::exact
     Arm,        // a = process: it starts, and waits for its event control
+    RunFirst,  // a = process, an `always @*` that waits since `Arm`, or b = its thread: it runs if what it names has a value
   };
   Kind kind = Resume;
   uint8_t width = 0;

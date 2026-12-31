@@ -1,0 +1,9 @@
+initial 1: a=x up=1
+initial 2: a=1
+always:    a=1
+star=0101 none=xxxx list=0101 part=0100 turn=x110 short=xxxx late_nb=xxxx count=0
+@(a): 1 1  @(posedge a): 1 1  begin @(a): 0  declared: 0  seen=1
+q=0000 c=1111 edges=1
+q=0001 c=1110 edges=2
+--- diagnostics ---
+$finish in top at time 12 (time unit 1s)

@@ -685,7 +685,8 @@ struct Kernel : elab::ExprEval {
   std::vector<Gate> gates;
   std::vector<std::string> messages;
   std::vector<std::pair<uint32_t, uint32_t>> processes;  // (code, scope) of initial/always, in order
-  std::vector<uint8_t> processIsAlways;
+  static constexpr uint8_t kRunsAtStart = 2;
+  std::vector<uint8_t> processIsAlways;           // kRunsAtStart: `always @*`, which runs once at time 0 (hasValue)
   std::vector<std::vector<Watch>> watchers;       // per object
   std::vector<std::vector<uint32_t>> objDrivers;  // per object: drivers
   // Per object with many drivers: its drivers by element (a net array driven element by
@@ -1078,6 +1079,7 @@ struct Kernel : elab::ExprEval {
   void evalUnit(uint32_t unit);
   void driveWide(const ContAssign& a, const LogicVec& v, uint32_t obj, uint32_t elem, bool tell);
   void planEvent(const Event& ev);
+  bool hasValue(const EventControl& ec);
   void initObject(uint32_t obj);
   void allocateStorage();  // a slot for every non-automatic declaration that has none (a compiled program's layout)
 

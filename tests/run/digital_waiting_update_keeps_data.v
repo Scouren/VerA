@@ -27,7 +27,7 @@ module chip(clk, unused, a, o);
   assign o = {q};
 endmodule
 module top;
-  reg clk, a;  wire [3:0] o;
+  reg clk = 0, a;  wire [3:0] o;
   chip dut(clk, , a, o);
   initial begin clk = 0; #78 $finish; end
   initial forever #1.3 clk = ~clk;

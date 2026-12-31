@@ -2,6 +2,7 @@
 // function) that the kernel interprets and can suspend at any timing control (IEEE 1364-2005 clauses 9 and 10). Start
 // at compileProcess; continuous assignments and ports: digital_ports.cpp, primitives: digital_gates.cpp.
 #include <algorithm>
+#include <numeric>
 
 #include "digital_sim.h"
 
@@ -79,36 +80,36 @@ void Sim::bindItem(uint32_t scope, uint32_t node) {
 // What the instructions from `from` on read: the operands of the statement they were made of (9.7.5).
 std::vector<uint32_t> Sim::readsOf(const Code& code, size_t from) const {
   std::vector<uint32_t> objs;
-  for (size_t i = from; i < code.ins.size(); ++i) {
-    const Instr& in = code.ins[i];
-    switch (in.op) {
-      case SOp::Assign:
-      case SOp::AssignNB:
-      case SOp::ProcAssign:
-      case SOp::Force:
-        collectReads(in.b, objs);
-        collectLvalReads(in.a, objs);
-        break;
-      case SOp::Eval:
-      case SOp::JumpIfNot:
-      case SOp::RepeatBegin:
-      case SOp::Delay:
-      case SOp::WaitCond: collectReads(in.b, objs); break;
-      case SOp::AssignTemp: collectLvalReads(in.a, objs); break;
-      case SOp::Case:  // the selector; [n, (expression, target) ...]
-        collectReads(in.a, objs);
-        for (uint32_t k = 0; k < extra[in.b]; k += 2) collectReads(extra[in.b + 1 + k], objs);
-        break;
-      case SOp::SysTask:
-        for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + k], objs);
-        break;
-      case SOp::CallTask:  // [n, (port, argument) ...]
-        for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + 2 * k + 1], objs);
-        break;
-      default: break;
-    }
-  }
+  for (size_t i = from; i < code.ins.size(); ++i) readsOf(code.ins[i], objs);
   return objs;
+}
+void Sim::readsOf(const Instr& in, std::vector<uint32_t>& objs) const {
+  switch (in.op) {
+    case SOp::Assign:
+    case SOp::AssignNB:
+    case SOp::ProcAssign:
+    case SOp::Force:
+      collectReads(in.b, objs);
+      collectLvalReads(in.a, objs);
+      break;
+    case SOp::Eval:
+    case SOp::JumpIfNot:
+    case SOp::RepeatBegin:
+    case SOp::Delay:
+    case SOp::WaitCond: collectReads(in.b, objs); break;
+    case SOp::AssignTemp: collectLvalReads(in.a, objs); break;
+    case SOp::Case:  // the selector; [n, (expression, target) ...]
+      collectReads(in.a, objs);
+      for (uint32_t k = 0; k < extra[in.b]; k += 2) collectReads(extra[in.b + 1 + k], objs);
+      break;
+    case SOp::SysTask:
+      for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + k], objs);
+      break;
+    case SOp::CallTask:  // [n, (port, argument) ...]
+      for (uint32_t k = 0; k < extra[in.b]; ++k) collectReads(extra[in.b + 1 + 2 * k + 1], objs);
+      break;
+    default: break;
+  }
 }
 
 // The event control of `@*`: a change of any of `objs` (9.7.5).
@@ -122,25 +123,66 @@ void Sim::implicitEvents(uint32_t control, std::vector<uint32_t> objs, uint32_t 
   }
 }
 
+// Whether `always @(list)` is `always @*` with the list written out: it names whatever the statement reads and no edge, and the
+// statement does nothing but compute with `=`. What it has written itself it may read. (A count of the changes, `n = n + 1`, reads
+// first, and is none.)
+bool Sim::isWrittenOutStar(uint32_t control, const Code& code, size_t from) const {
+  std::vector<uint32_t> known, reads;
+  for (const EventItem& it : eventControls[control].items)
+    if (it.edge != 0) return false;
+  for (const std::vector<uint32_t>& deps : eventControls[control].deps)
+    known.insert(known.end(), deps.begin(), deps.end());
+  if (std::ranges::any_of(known, [&](uint32_t o) { return objects[o].kind == ObjKind::Event; })) return false;
+  auto writes = [&](auto&& self, uint32_t lval) -> void {
+    const LVal& l = lvals[lval];
+    if (l.op != LOp::Concat) return known.push_back(l.obj);
+    for (uint32_t i = 0; i < extra[l.a]; ++i) self(self, extra[l.a + 1 + i]);
+  };
+  bool some = false;
+  for (size_t i = from; i < code.ins.size(); ++i) {
+    const Instr& in = code.ins[i];
+    switch (in.op) {
+      case SOp::Assign:
+      case SOp::Jump:
+      case SOp::JumpIfNot:
+      case SOp::Case:
+      case SOp::RepeatBegin:
+      case SOp::RepeatTest:
+      case SOp::ScopeEnter:
+      case SOp::ScopeLeave: break;
+      default: return false;
+    }
+    reads.clear();
+    readsOf(in, reads);
+    some = some || !reads.empty();
+    if (!std::ranges::all_of(reads, [&](uint32_t o) { return std::ranges::contains(known, o); })) return false;
+    if (in.op == SOp::Assign) writes(writes, in.a);
+  }
+  return some;
+}
+
 void Sim::compileProcess(uint32_t scope, uint32_t node) {
   Code code;
   currentRoutine = kNone32;
   inFunction = false;
-  bool always = false;
+  uint8_t always = 0;
   switch (kind(node)) {
     case NodeKind::InitialBlock:
       compileStmt(scope, ast.lhs(NodeId(node)), code);
       emit(code, SOp::EndThread, scope, node);
       break;
     case NodeKind::AlwaysBlock: {
-      always = true;
+      always = 1;
       uint32_t ec = ast.lhs(NodeId(node)), body = ast.rhs(NodeId(node));
       if (ec != 0) {
         uint32_t wait = emit(code, SOp::WaitEvent, scope, node);
         uint32_t from = static_cast<uint32_t>(code.ins.size());
         compileStmt(scope, body, code);
         code.ins[wait].a = compileEventControl(scope, ec);
-        if (ast.list(NodeId(ec)).empty()) implicitEvents(code.ins[wait].a, readsOf(code, from), node);
+        if (ast.list(NodeId(ec)).empty())
+          implicitEvents(code.ins[wait].a, readsOf(code, from), node), always = kRunsAtStart;
+        else if (isWrittenOutStar(code.ins[wait].a, code, from))
+          always = kRunsAtStart;
       } else {
         compileStmt(scope, body, code);
       }
@@ -153,9 +195,26 @@ void Sim::compileProcess(uint32_t scope, uint32_t node) {
       break;
     default: return;
   }
+  startsAs.push_back(kind(node) == NodeKind::Declarator ? Start::Value
+                     : !always                          ? Start::Initial
+                     : ast.lhs(NodeId(node)) != 0       ? Start::Waiting
+                                                        : Start::Running);
   codes.push_back(std::move(code));
   processes.emplace_back(static_cast<uint32_t>(codes.size() - 1), scope);
   processIsAlways.push_back(always);
+}
+
+// In what order the processes start at time 0. The standard leaves it open (11.4.2); this is Verilator's order: the values of
+// declarations, which are no edges; every `always @(...)`, which then sees what an `initial` changes, wherever the two stand; the
+// `initial` blocks; every other `always` (`always begin @(...) ... end` too). Within each of the four in the order of the source.
+void Sim::orderProcesses() {
+  std::vector<uint32_t> order(processes.size());
+  std::iota(order.begin(), order.end(), 0u);
+  std::ranges::stable_sort(order, {}, [&](uint32_t i) { return startsAs[i]; });
+  const auto was = processes;
+  const std::vector<uint8_t> wasAlways = processIsAlways;
+  for (size_t i = 0; i < order.size(); ++i) processes[i] = was[order[i]], processIsAlways[i] = wasAlways[order[i]];
+  startsAs.clear();
 }
 
 void Sim::compileInitialValue(uint32_t scope, uint32_t node, Code& code) {

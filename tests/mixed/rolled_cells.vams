@@ -16,7 +16,7 @@ module sense(a, b, clk, q);
   analog begin I(a, b) <+ V(a, b) / r + 1u * tanh(last); last = 0.5 * last + V(a, b); end
 endmodule
 module top(p);
-  inout p; electrical p; electrical [0:40] n; reg clk; wire [39:0] q; genvar i;
+  inout p; electrical p; electrical [0:40] n; reg clk = 0; wire [39:0] q; genvar i;
   initial begin clk = 0; repeat (12) #0.45 clk = ~clk; end
   analog V(p, n[0]) <+ 0;
   analog I(n[40]) <+ V(n[40]) * 1m;

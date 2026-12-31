@@ -1,13 +1,14 @@
 //@ args: --run
-// `always` blocks that never run, or run late: a module that nobody connects, an input tied to a constant, logic whose
-// input the bench writes in mid-run. What they write is x until then (IEEE 1364-2005 9.9.1), and the clocked logic beside them goes on.
+// `always` blocks that never run, or run once: a module that nobody connects, an input tied to a constant, logic whose
+// input the bench writes in mid-run. Logic whose input has a value runs once at time 0 (digital_start_order.v); what a block that never runs writes is x
+// (IEEE 1364-2005 9.9.1), and the clocked logic beside them goes on.
 module unused(input [7:0] a, input ck, output reg [7:0] y, output reg [3:0] z);
   always @* case (a[1:0]) 0: y = a + 1; default: y = 0; endcase
   always @(posedge ck) begin z <= z + 1; $display("never"); end
 endmodule
 module cell_t(input clk, input rst, input tie, input [7:0] cfg, output reg [15:0] n, output [7:0] m, output [7:0] late);
   reg [7:0] mode, now;
-  always @(tie) mode = tie ? 8'd3 : 8'd5;     // tie is 0 before the block begins to wait: mode stays x
+  always @(tie) mode = tie ? 8'd3 : 8'd5;     // once
   always @(cfg) now = cfg + 1;                // runs when the bench first writes cfg
   assign m = mode;
   assign late = now;

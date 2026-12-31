@@ -401,7 +401,7 @@ void Planner::never() {
   for (uint32_t o : objs) move(o);
   std::vector<uint8_t> quiet(p.mode.size(), 0);
   for (uint32_t i = 0; i < p.mode.size(); ++i) {
-    quiet[i] = p.mode[i] != Plan::Mode::Thread && !sense[i].empty() &&
+    quiet[i] = p.mode[i] != Plan::Mode::Thread && !sense[i].empty() && k.processIsAlways[i] != Kernel::kRunsAtStart &&
                (i < p.made ||
                 p.mode[i] == Plan::Mode::Sweep);  // (a clocked one of the plan's own runs at time 0: udp_plan.cpp)
     if (!quiet[i]) writes(k.codes[k.processes[i].first]);

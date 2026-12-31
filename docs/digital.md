@@ -54,6 +54,21 @@ and with driver access of Verilog-AMS, every element is evaluated the general wa
 
 An overtaken value (inertial delay, 6.1.3) stays in the queue and does nothing when its time comes: taking it out could take out a time step that `$monitor`, a dump or the VPI would have seen.
 
+### Time 0
+
+The standard leaves the order open in which processes start (11.4.2). Ours is Verilator's (`Sim::orderProcesses`, `Kernel::start`; `tests/run/digital_start_order.v`):
+
+1. nets, continuous assignments and primitives settle;
+2. the values of declarations (`reg a = 1;`), which nobody sees as a change or an edge;
+3. every `always @(...)` begins to wait, wherever it stands in the source, so that it sees what an `initial` sets;
+4. the `initial` blocks, in the order of the source;
+5. logic runs once, if something that it reads has a value by then: `always @*`, and an `always @(list)` without edges that names all that its statement reads and only computes with `=`. Without this a block on a
+   constant input would leave x for good. To the standard it is the change from x to that value, seen by a block that waited already;
+6. every other `always`: `always #5 clk = ~clk;`, `always begin @(posedge clk) ... end`.
+
+One thing is not Verilator's: a variable is x before `initial rst = 0;` and 0 after it, which is a `negedge` (Table 9-2), and an asynchronous reset that is over before the first clock depends on it. Verilator's variables are 0 from the
+start, so it needs no such edge, and counts it only when asked to (its option `x-initial-edge`). The event control of an analog block begins to wait after the `initial` blocks: the first value of a variable is no event to it.
+
 ### The static schedule
 
 Before a run `Kernel::buildPlan` sorts the processes (`VERA_DIG_PLAN=0` switches it off):

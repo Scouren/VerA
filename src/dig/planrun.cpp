@@ -324,6 +324,27 @@ void Kernel::sayOnly(uint32_t member) {
   curFrames = nullptr, curThread = savedThread, curScope = savedScope;
 }
 
+// Whether something that the event control names has a value: at time 0 it got that from its declaration, a constant or a net, and
+// whoever waited before that saw it change. (A memory gets its values from statements, which wake.)
+bool Kernel::hasValue(const EventControl& ec) {
+  for (const std::vector<uint32_t>& deps : ec.deps)
+    for (uint32_t o : deps) {
+      o = rep(o);
+      const Object& d = objects[o];
+      if (d.kind != ObjKind::Net && d.count > 1) continue;
+      for (uint32_t e = 0; e < d.count; ++e) {
+        if (d.kind == ObjKind::Real) {
+          if (objReal(o, e) != 0) return true;
+          continue;
+        }
+        const LogicVec& v = objVal(o, e);
+        for (uint32_t bit = 0; bit < v.width(); ++bit)
+          if (v.bit(bit) == Bit::Zero || v.bit(bit) == Bit::One) return true;
+      }
+    }
+  return false;
+}
+
 void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
@@ -363,6 +384,12 @@ void Kernel::planEvent(const Event& ev) {
         default: return;
       }
     }
+    case Event::RunFirst:
+      if (!hasValue(eventControls[codes[processes[ev.a].first].ins[0].a])) return;
+      if (ev.b != kNone32) return wake(ev.b);
+      if (plan.mode[ev.a] == Plan::Mode::Sweep) return mark(plan.placeOf[ev.a]);
+      if (plan.mode[ev.a] == Plan::Mode::Exact) fire(static_cast<uint32_t>(plan.groups.size()) + plan.placeOf[ev.a]);
+      return;
     default: return;
   }
 }

@@ -97,7 +97,6 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
 * The small-signal kernel of a circuit without repeated parts clears a dense matrix at every frequency (`reroll_point.cpp` does not any more).
 * HiSIM2 as an OSDI library takes 48 % longer to compile for its kernel without charges, which saves it 1 % (`kernels.cpp` `kLongModel`): no rule was found that leaves such models out.
 * `pnjlimds` and `fetlimds`, names of `$limit` that no OSDI simulator knows, limit nothing in OSDI libraries.
-* At time 0 `initial` can run before an `always @` of another module waits. The standard allows it (1364-2005 11.4.2); Icarus lets every `always` wait first, and nine of its tests count on that.
 * Batches of re-rolled circuits near the threshold are up to 1.7 times slower than straight-line code.
 * Long functions: `main` of `tests/host/contract_host.c`, `ModuleGen::ev`, `ModuleGen::compile`, `Kernel::fuse`, `clockWindow`; `tools/conformance/run.py` has 1,600 lines.
 * Conformance: `docs/conformance/suite.md` says of each test that fails who is right. Ours to mend is one: the name of a gate does not hide a module instance from `i.p`.

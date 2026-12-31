@@ -1,4 +1,5 @@
 t=0 clk=0 rst=0 en=0 q=x both=0
+t=0 clk=0 rst=0 en=0 q=x both=0
 t=1 clk=0 rst=0 en=1 q=x both=x
 t=2 clk=1 rst=0 en=1 q=x both=x
 t=3 clk=0 rst=0 en=1 q=x both=x

@@ -102,10 +102,16 @@ struct Sim : elab::ParamsetElab, Kernel {
   // ---- digital_stmt.cpp ----
   void bindItem(uint32_t scope, uint32_t node);
   void compileProcess(uint32_t scope, uint32_t node);
+  // How a process begins at time 0, in the order in which they do (orderProcesses).
+  enum class Start : uint8_t { Value, Waiting, Initial, Running };
+  std::vector<Start> startsAs;  // per process, while they are made
+  void orderProcesses();
   void compileStmt(uint32_t scope, uint32_t node, Code& code);
   uint32_t compileEventControl(uint32_t scope, uint32_t node);
   std::vector<uint32_t> readsOf(const Code& code, size_t from) const;
+  void readsOf(const Instr& in, std::vector<uint32_t>& objs) const;
   void implicitEvents(uint32_t control, std::vector<uint32_t> objs, uint32_t node);
+  bool isWrittenOutStar(uint32_t control, const Code& code, size_t from) const;
   void compileInitialValue(uint32_t scope, uint32_t node, Code& code);
   bool assignPattern(uint32_t scope, uint32_t node, uint32_t pattern, uint32_t obj, std::vector<uint32_t>& index,
                      size_t level, Code& code);

@@ -14,7 +14,8 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 | Entry | |
 |---|---|
 | `layout` | constant data: how many unknowns, rows, charge sites, state cells; the order of `linearize`'s outputs; the noise generators; which unknowns are flows |
-| `initialize`, `set`, `set_simparam`, `finish` | a card: doubles without a pointer, copied by `memcpy`. `finish` computes dependent defaults, checks ranges, and computes once everything of the model that the card and the temperature decide: `linearize` reads it from the card. Finished again it is the same |
+| `initialize`, `set`, `set_simparam`, `finish` | a card: doubles without a pointer, copied by `memcpy`. `finish` computes dependent defaults and checks ranges; finished again it is the same |
+| `prepare` | what the card and the temperature decide of the whole model's evaluations, computed once into words behind the card's own: `prepared_words` of the layout instead of `word_count`. Before `linearize`, `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words |
 | `value`, `same`, `instance` | a parameter as the model uses it; whether two cards are one; an instance's field by name: `mfactor` and, in a model that reads it, `$abstime` |
 | `collapse` | per unknown the lowest one that this card's shorts join it with; a bit for each at ground |
 | `dc_pattern` | per row the unknowns its current can depend on, and what the card joins them with |
@@ -32,11 +33,12 @@ The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an
 * **`c * ddt(v)` with a `c` that depends on the bias** has no charge that is a function of the potentials. The charge is kept in the state: `q = q_before + c (v - v_before)`, as SPICE integrates
   such a capacitance (`core_charges.cpp`). Where the derivative enters anything but contributions, it stays an unknown.
 * **`$mfactor` is no number of the card**: instances of one card may differ in it, and what depends on it is computed at every evaluation.
+* **A partial is declared where it can be something**: the equation of a branch that only potentials are contributed to, one of them always, has no place for its own flow.
 * **State** is what a variable keeps from one point to the next and somebody reads there, not each variable that is assigned.
 * **Set by name**, letters of any case: `set` parameters, their aliases and the elements of parameter arrays (`c[3]`, also as `cZ5b3Z5d`); `set_simparam` what `$simparam` reads, also in a parameter's default, and `$temperature` in kelvin. Status 1 there: the
   model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
 * **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. Every port counts as connected.
-* **Text is dropped**: `$strobe` and its kind say nothing. A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`.
+* **Text is dropped**: `$strobe` and its kind say nothing. A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`, which runs that part of the module and nothing else.
 * **Refused by name** (`VA0908`): what needs the run-time library, and `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters. An
   unknown `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0.
 
@@ -110,7 +112,7 @@ parsed again, verified, and searched for calls without a body.
   within 1e-12 of the largest number of its plane, or within ten times what the model moves by with the last place of its inputs; each width, `mixed` and parts of a chunk by bits.
 * `tools/core_card.py LIBRARY.so MODEL KERNEL KERNEL.shape KERNEL.ptx`: the image on an NVIDIA card beside the host's `window`, bit for bit. On an RTX 3070, 17 of the simulator's shapes, 20 random windows
   each, 1.9 million numbers: none differs.
-* `tools/core_compare.py MODEL.va OURS.so THEIRS.so`: a device beside another compiler's on random cards, points and iterates, along accepted points. Against VerA 0.23.0, 200 cards of 20 points:
+* `tools/core_compare.py MODEL.va OURS.so THEIRS.so [--idle]`: a device beside another compiler's on random cards, points and iterates, along accepted points. Against VerA 0.23.0, 200 cards of 20 points:
   `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits. On 40 cards near the defaults of 8 points, the 50 of the simulator's models that
   come out and take their default card: currents within 2e-13 (most of them 1e-15), L-UTSOI's within 4e-10, charges and partials the same but for the rounding of what cancels; limited points and
   cold starts the same bits, but for `vdmos`, whose third limit no point meets.

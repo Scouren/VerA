@@ -71,14 +71,17 @@ struct Core {
       ut::fail(__FILE__, __LINE__, "no layout");
       return;
     }
-    card.resize(at->word_count);
+    card.resize(at->prepared_words);
     state.assign(at->state_defaults, at->state_defaults + at->state_count);
     entry<vams_core_initialize>("initialize")(card.data());
   }
   void set(const std::string& parameter, double v) {
     CHECK_EQ(int(entry<vams_core_set>("set")(card.data(), parameter.data(), parameter.size(), v)), 0);
   }
-  void finish() { CHECK_EQ(int(entry<vams_core_finish>("finish")(card.data())), 0); }
+  void finish() {
+    CHECK_EQ(int(entry<vams_core_finish>("finish")(card.data())), 0);
+    entry<vams_core_prepare>("prepare")(card.data());
+  }
 
   // `inputs` of n elements, a column each, elements [first, end) of them.
   std::vector<std::vector<double>> run(const char* what, const std::vector<std::vector<double>>& inputs, size_t outputs,
@@ -314,6 +317,43 @@ TEST(a_core_device_keeps_the_multiplier_out_of_its_card) {
   }
 }
 
+// A place in the matrix is declared where some card and point can put a number: not for a voltage source's own current in its own
+// equation, but for a branch that the card switches.
+TEST(a_core_device_declares_no_partial_that_is_always_0) {
+  const std::string ports = "(p, n, c); inout p, n, c; electrical p, n, c; parameter integer open = 0; analog ";
+  for (const auto& [text, has] : {std::pair<std::string, bool>{"V(p, n) <+ 3.0 * V(c); endmodule", false},
+                                  {"if (open) I(p, n) <+ 1e-9 * V(p, n); else V(p, n) <+ 3.0 * V(c) + 2.0 * I(p, n); endmodule", true}}) {
+    const std::string name = has ? "switched" : "source";  // (a library of the same name would be the one loaded before)
+    Core d(name, "module " + name + ports + text);
+    if (!d.at) return;
+    CHECK_EQ(int(d.at->unknown_count), 4);
+    bool own = false;
+    for (uint32_t k = 0; k < d.at->linearize_count; ++k) {
+      const vams_core_output& o = d.at->outputs[k];
+      own |= o.plane == VAMS_CORE_G && o.row == 3 && o.column == 3;
+    }
+    CHECK_EQ(own, has);
+  }
+}
+
+// `finish` leaves the words behind the card alone: a card that kernels alone read does not have them.
+TEST(a_core_device_finishes_a_card_without_the_words_of_prepare) {
+  Core d("two", R"(module two(a, c); inout a, c; electrical a, c; parameter real r = 4.0 from (0:inf); parameter integer bad = 0;
+    analog begin
+      if (bad) $fatal(1, "no such card");
+      I(a, c) <+ exp(-r) * sqrt(r) * tanh(V(a, c) / r) + white_noise(exp(-r), "n");
+    end endmodule)");
+  if (!d.at) return;
+  CHECK(d.at->prepared_words > d.at->word_count);
+  std::fill(d.card.begin() + d.at->word_count, d.card.end(), -7.0);
+  CHECK_EQ(int(d.entry<vams_core_finish>("finish")(d.card.data())), 0);
+  const std::vector<double> noise = d.one("noise", {0.5, 0.0, 1.0}, 2);
+  CHECK(near(noise[0], std::exp(-4.0)));
+  for (size_t k = d.at->word_count; k < d.card.size(); ++k) CHECK_EQ(d.card[k], -7.0);
+  d.set("bad", 1);
+  CHECK(d.entry<vams_core_finish>("finish")(d.card.data()) != 0);
+}
+
 // The elements of a parameter array are set one by one, by either name; the time is a field of its own.
 TEST(a_core_device_takes_the_elements_of_an_array_and_the_time) {
   Core d("tape", R"(module tape(a, c); inout a, c; electrical a, c;
@@ -425,11 +465,12 @@ TEST(a_kernel_by_shape_is_its_model) {
   CHECK_EQ(int(k.at->state_count), 1);
   const size_t words = m.at->word_count;
   auto admit = [&] {
-    k.card = m.card;
+    k.card.assign(m.card.begin(), m.card.begin() + static_cast<std::ptrdiff_t>(words));
     k.card.resize(words + 1 + k.at->word_count);
     return k.entry<vams_core_admit>("admit")(k.card.data(), k.card.data() + words + 1);
   };
   CHECK_EQ(int(k.entry<vams_core_example>("example")(m.card.data())), 0);
+  m.entry<vams_core_prepare>("prepare")(m.card.data());
   CHECK(admit());
 
   std::mt19937_64 rng(7);

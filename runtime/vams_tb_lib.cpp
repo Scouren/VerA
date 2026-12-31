@@ -820,7 +820,7 @@ class CoreDevice final : public LibraryDevice {
         accept_(entry<vams_core_evaluate>("accept")) {
     if (!at_) return;
     size(at_->unknown_count);
-    card_.assign(at_->word_count, 0.0);
+    card_.assign(at_->prepared_words, 0.0);
     out_.assign(at_->linearize_count, 0.0);
     state_.assign(at_->state_defaults, at_->state_defaults + at_->state_count);
   }
@@ -881,6 +881,7 @@ class CoreDevice final : public LibraryDevice {
         report += "error: the device refuses the card, status " + std::to_string(status) + "\n";
       return false;
     }
+    entry<vams_core_prepare>("prepare")(card_.data());
     for (uint32_t i = 0; i < top_->num_params; ++i)
       entry<vams_core_value>("value")(card_.data(), params_[i].name.data(), params_[i].name.size(), &card.values[i]);
     mf_ = card.mfactor;
@@ -895,7 +896,7 @@ class CoreDevice final : public LibraryDevice {
     bool changed = false;
     for (const SimParam& sp : simParams_)
       if (!sp.isString) changed |= tell(sp.name, sp.value);
-    if (changed) entry<vams_core_finish>("finish")(card_.data());
+    if (changed) entry<vams_core_finish>("finish")(card_.data()), entry<vams_core_prepare>("prepare")(card_.data());
   }
   void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) override {
     x_ = x, time_ = p.abstime;

@@ -23,7 +23,7 @@ class Layout(C.Structure):
     _fields_ = [("version", U32), ("layout_bytes", U32), ("chunk_bytes", U32), ("name", C.c_char_p), ("unknowns", U8), ("terminals", U8),
                 ("rows", U8), ("sites", U8), ("fields", U8), ("generators", U8), ("omitted_count", U8), ("limits", C.c_bool),
                 ("limits_by_card", C.c_bool), ("constant", C.c_bool), ("reference", U8), ("floating", U64), ("coupling", U64 * 4),
-                ("flows", U64), ("seeds", U64), ("words", U32), ("states", U32), ("bounding", U8 * 3), ("outputs", U32), ("stamps", U32),
+                ("flows", U64), ("seeds", U64), ("words", U32), ("states", U32), ("bounding", U8 * 3), ("outputs", U32), ("stamps", U32), ("prepared", U32),
                 ("output", C.POINTER(U8 * 3)), ("stamp", C.POINTER(U8 * 3)), ("generator", P), ("omitted", P),
                 ("field_defaults", COLUMN), ("field_names", P), ("state_defaults", COLUMN)]
 
@@ -46,15 +46,28 @@ class Library:
         for self.version in (14, 13):
             if hasattr(lib, f"vera_v{self.version}_{model}__layout"):
                 break
-        self.entry = lambda name: getattr(lib, f"vera_v{self.version}_{model}__{name}")
+        self.lib, self.symbol = lib, lambda name: f"vera_v{self.version}_{model}__{name}"
+        self.entry = lambda name: getattr(lib, self.symbol(name))
         self.at = Layout.in_dll(lib, f"vera_v{self.version}_{model}__layout")
-        self.card = (F64 * max(self.at.words, 1))()
+        self.card = (F64 * max(self.at.words, self.prepared(), 1))()
+        self.seen = set()  # the outputs that were not 0 somewhere
         for name in ("set", "value", "finish", "instance", "set_simparam"):
             if hasattr(lib, f"vera_v{self.version}_{model}__{name}"):  # (a kernel has no cards of its own)
                 self.entry(name).restype = U8
         if hasattr(lib, f"vera_v{self.version}_{model}__collapse"):
             self.entry("collapse").restype = U64
         self.generators = [Generator.from_address(self.at.generator + k * C.sizeof(Generator)) for k in range(self.at.generators)]
+
+    def prepared(self):
+        """The words of a card after `prepare`: what a whole model of version 14 needs; VerA's cards have no such part."""
+        return self.at.prepared if self.version == 14 and hasattr(self.lib, self.symbol("prepare")) else self.at.words
+
+    def finish(self, card=None):
+        """`finish`, then `prepare` where there is one: the status."""
+        status = self.entry("finish")(card or self.card)
+        if status == 0 and self.prepared() > self.at.words:
+            self.entry("prepare")(card or self.card)
+        return status
 
     def set(self, name, value):
         return self.entry("set")(self.card, name.encode(), C.c_size_t(len(name)), F64(value))
@@ -133,6 +146,8 @@ class Library:
 
         for k in range(at.outputs):
             plane, row, column = at.output[k]
+            if out[k] != 0.0:
+                self.seen.add(k)
             if plane < 2:
                 assert static[k] == out[k] or out[k] != out[k], f"{self.path}: linearize_static differs at output {k}"
                 add("FG"[plane], row, column, out[k])
@@ -235,7 +250,7 @@ def main():
     ap.add_argument("source"), ap.add_argument("libraries", nargs=2)
     ap.add_argument("--parameters", help="the preprocessed source (vamsc --dump=pp), where macros declare them")
     ap.add_argument("--model"), ap.add_argument("--cards", type=int, default=200), ap.add_argument("--points", type=int, default=20)
-    ap.add_argument("--seed", type=int, default=1), ap.add_argument("--tolerance", type=float, default=1e-12)
+    ap.add_argument("--seed", type=int, default=1), ap.add_argument("--idle", action="store_true", help="name the outputs that were 0 for all cards and points"), ap.add_argument("--tolerance", type=float, default=1e-12)
     ap.add_argument("--changed", type=float, help="parameters that a card sets, on average (default: half of them)")
     ap.add_argument("--decades", type=float, default=1.0, help="how far a value goes from its default")
     ap.add_argument("--volts", type=float, default=2.0), ap.add_argument("--verbose", action="store_true")
@@ -268,10 +283,10 @@ def main():
             for name, value in simulator:
                 lib.simulator(name, value)
             said = [lib.set(name.upper() if card % 2 else name, value) for name, value in settings]
-            status = lib.entry("finish")(lib.card)
+            status = lib.finish()
             if status == 0:
                 before = bytes(lib.card)
-                assert lib.entry("finish")(lib.card) == 0 and bytes(lib.card) == before, f"{lib.path}: finished again, another card"
+                assert lib.finish() == 0 and bytes(lib.card) == before, f"{lib.path}: finished again, another card"
             answers.append((any(said) or status != 0, lib.collapse() if status == 0 else None))
         # (which net stands for a group is a matter of taste: the groups are the same)
         groups = [None if roots is None else [None if r is None else roots.index(r) for r in roots[:n]] for _, roots in answers]
@@ -324,6 +339,11 @@ def main():
                     print(f"  card {card} point {point} {key}: {ours!r} {theirs!r}")
     print(f"{model}: {a.cards} cards ({refused} refused by both, {merged} with merged unknowns, {others} merged otherwise by the other), {a.points} points each: " +
           ", ".join(f"{kind} {w[0]:.1e}" for kind, w in sorted(worst.items())))
+    # A partial that no card and no point makes other than 0 costs every circuit a place in its matrix.
+    for lib, whose in zip(pair, ("first", "second")) if a.idle else ():
+        idle = [tuple(lib.at.output[k]) for k in range(lib.at.outputs) if k not in lib.seen]
+        if idle:
+            print(f"  0 everywhere in the {whose}: " + " ".join(f"{'fgqc'[p]}({r},{c})" for p, r, c in idle))
     for kind, w in sorted(worst.items()):
         if w[0] > a.tolerance:
             print(f"  {kind}: card {w[1]}, point {w[2]}, {w[3][1:]}: {w[4]!r} and {w[5]!r}")

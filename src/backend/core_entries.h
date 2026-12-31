@@ -9,7 +9,7 @@ inline constexpr std::string_view kCoreTypes = R"(
 %core.name = type { ptr, i64, i32 }
 %core.parameter = type { double, double, i32 }
 %core.generator = type { ptr, i8, i8, i8, i8 }
-%core.layout = type { i32, i32, i32, ptr, [11 x i8], i64, [4 x i64], i64, i64, i32, i32, [3 x i8], i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr }
+%core.layout = type { i32, i32, i32, ptr, [11 x i8], i64, [4 x i64], i64, i64, i32, i32, [3 x i8], i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr }
 %core.chunk = type { ptr, ptr, ptr, i64, i64, i32, ptr, ptr, ptr }
 )";
 
@@ -152,9 +152,6 @@ entry:
   %refused = alloca [${parameters} x i8], align 8
   %texts = alloca [${parameters} x ptr], align 8
   %textsOut = alloca [${parameters} x ptr], align 8
-  %x = alloca [${nodes} x double], align 8
-  %out = alloca [${room} x double], align 8
-  %next = alloca [${cells} x double], align 8
   %given.at = getelementptr double, ptr %card, i32 ${given}
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %in, ptr align 8 %card, i64 ${parametersBytes}, i1 false)
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %given, ptr align 8 %given.at, i64 ${givenWordsBytes}, i1 false)
@@ -217,19 +214,42 @@ structure:
 range:
   ret i8 4
 setup:
-  %T.at = getelementptr double, ptr %card, i32 ${temperature}
-  %T = load double, ptr %T.at
-  %cache = getelementptr double, ptr %card, i32 ${cache}
-  ${setup}
   ; a model that stops at its first evaluation refuses its card, whatever the bias
-  call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
-  %env = alloca [${envSize} x i8], align 8
-  call void @core.prepare(ptr %env, ptr @core.fieldValues, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
-  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, ptr @core.fieldValues, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
+  %status = call i32 @core.check(ptr %card, ptr null)
   %stops = and i32 %status, ${refusing}
   %good.card = icmp eq i32 %stops, 0
   %answer = select i1 %good.card, i8 0, i8 4
   ret i8 %answer
+}
+
+; What the card and the temperature decide of an evaluation, computed once into the words behind the card: for the whole model's
+; linearize, accept and limit. A card that kernels alone read has no such words.
+define void @${symbol}prepare(ptr %card) {
+  %cache = getelementptr double, ptr %card, i32 ${cache}
+  call void @core.setup(ptr %card, ptr %cache)
+  ret void
+}
+define internal void @core.setup(ptr %card, ptr %cache) alwaysinline {
+  %T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %T = load double, ptr %T.at
+  ${setup}
+  ret void
+}
+
+; The part of an evaluation that a card alone is asked for, with every unknown at 0: what each branch with an unknown of its own is
+; (4: a short), and whether the model gives up. Its status.
+define internal i32 @core.check(ptr %card, ptr %modes) {
+  %env = alloca [${envSize} x i8], align 8
+  %x = alloca [${nodes} x double], align 8
+  %out = alloca [${checkRoom} x double], align 8
+  %next = alloca [${cells} x double], align 8
+  call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
+  call void @core.prepare(ptr %env, ptr @core.fieldValues, ptr %card, ptr null, ptr %modes, ptr null, i32 ${analysisDc})
+  %T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %T = load double, ptr %T.at
+  %conductance = getelementptr double, ptr %out, i32 ${checkNodes}
+  %status = ${check}
+  ret i32 %status
 }
 
 define zeroext i8 @${symbol}value(ptr %card, ptr %name, i64 %length, ptr %into) {
@@ -299,11 +319,7 @@ known:
 ; Per unknown the lowest one that shorts join it with, and a bit for each that they join with ground.
 define i64 @${symbol}collapse(ptr %card, ptr %roots) {
 entry:
-  %x = alloca [${nodes} x double], align 8
-  %out = alloca [${room} x double], align 8
-  %next = alloca [${cells} x double], align 8
   %modes = alloca [${branches} x i8], align 8
-  call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
   call void @llvm.memset.p0.i64(ptr align 8 %modes, i8 0, i64 ${branches}, i1 false)
   br label %each
 each:
@@ -322,9 +338,7 @@ evaluate:
 none:
   ret i64 0
 run:
-  %env = alloca [${envSize} x i8], align 8
-  call void @core.prepare(ptr %env, ptr @core.fieldValues, ptr %card, ptr null, ptr %modes, ptr null, i32 ${analysisDc})
-  %status = call i32 @core.evaluate(ptr %x, ptr @core.cells, ptr @core.fieldValues, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
+  %status = call i32 @core.check(ptr %card, ptr %modes)
   br label %short
 short:
   %s = phi i32 [ 0, %run ], [ %s.next, %joined ]
@@ -498,13 +512,12 @@ define internal void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr %noise,
 }
 
 ; One device at `x`, a value per node: RES, CHG, JR and JQ side by side in `out`. `static`: RES and JR alone.
-define internal i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 %static) alwaysinline {
+define internal i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 %static) alwaysinline {
 entry:
   %time.at = getelementptr double, ptr %fields, i32 1
   %time = load double, ptr %time.at
   %T.at = getelementptr double, ptr %card, i32 ${temperature}
   %T = load double, ptr %T.at
-  %cache = getelementptr double, ptr %card, i32 ${cache}
   %charge = getelementptr double, ptr %out, i32 ${nodes}
   %conductance = getelementptr double, ptr %charge, i32 ${nodes}
   %capacitance = getelementptr double, ptr %conductance, i32 ${entries}
@@ -647,6 +660,7 @@ entry:
   %iterate = load ptr, ptr %iterate.at
   %places = load ptr, ptr %places.at
   %own.columns = icmp eq ptr %places, null
+  %cache = getelementptr double, ptr %card, i32 ${cache}
   call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
   br i1 %own.columns, label %element, label %point.at
 point.at:
@@ -665,7 +679,7 @@ element:
   br i1 %more, label %evaluate, label %done
 evaluate:
   %m.given = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 %static)
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 %static)
   %ended = call i32 @core.flags(i32 %status)
   %flags.ended = or i32 %flags, %ended
   ; no solve may take what a failed evaluation left
@@ -718,6 +732,7 @@ entry:
   %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
+  %cache = getelementptr double, ptr %card, i32 ${cache}
   call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
   %remembers = icmp ne i32 ${state}, 0
   br i1 %remembers, label %element, label %nothing
@@ -730,7 +745,7 @@ element:
   br i1 %more, label %evaluate, label %done
 evaluate:
   %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 false)
   %ended = call i32 @core.flags(i32 %status)
   %flags.next = or i32 %flags, %ended
   br label %store
@@ -777,6 +792,8 @@ entry:
   %first = load i64, ptr %first.at
   %end = load i64, ptr %end.at
   call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
+  %cache = alloca [${cacheRoom} x double], align 8  ; the card may be a kernel's, which has none
+  call void @core.setup(ptr %card, ptr %cache)
   call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr %terms, ptr null, ptr null, i32 ${analysisNoise})
   %any = icmp ne i32 ${generators}, 0
   br i1 %any, label %element, label %nothing
@@ -790,7 +807,7 @@ element:
 evaluate:
   call void @llvm.memset.p0.i64(ptr align 8 %terms, i8 0, i64 ${generatorsBytes}, i1 false)
   %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %out, ptr %next, ptr %env, i1 false)
+  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 false)
   %ended = call i32 @core.flags(i32 %status)
   br label %store
 store:

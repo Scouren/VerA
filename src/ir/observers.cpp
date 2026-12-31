@@ -310,6 +310,41 @@ std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vect
   return ObserverSplitter(m, setup, noisy, storedFirst, later).make();
 }
 
+// With a load come the stores of the variable, in this evaluation or before it in a loop.
+static void closeWithStores(const AmirModule& m, Reach& r) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  for (bool changed = true; changed;) {
+    r.close();
+    changed = rootProbedFlows(m, r);
+    std::vector<uint8_t> loaded(m.memory.size(), 0);
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (r.live[i] && static_cast<AOp>(insts[i].op) == AOp::Load) loaded[insts[i].a] = 1;
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (static_cast<AOp>(insts[i].op) == AOp::Store && loaded[insts[i].a] && !r.live[i]) r.root(i), changed = true;
+  }
+}
+
+std::optional<AmirModule> onlyEffects(const AmirModule& m, const std::vector<uint8_t>& kept) {
+  if (!startsWithZero(m)) return std::nullopt;
+  AmirModule part = m;
+  // A flow says by being contributed what it says here: its value is not asked for.
+  for (uint32_t i = 0; i < part.body.insts.size(); ++i)
+    if (ir::Inst& in = part.body.insts[i]; kept[i] && (static_cast<AOp>(in.op) == AOp::ContribFlow ||
+                                                       (static_cast<AOp>(in.op) == AOp::ContribKeyed && in.b != 0)))
+      in.c = 0;
+  const std::vector<uint8_t> nothing(m.body.insts.size(), 0);
+  const AmirModule source = part;
+  Reach r(source, nothing, false);
+  for (uint32_t i = 0; i < source.body.insts.size(); ++i)
+    if (isTerminator(source.body.insts[i]) || kept[i]) r.root(i);
+  closeWithStores(source, r);
+  keepOnly(r, part);
+  DiagSink scratch(nullptr);
+  PassContext ctx{scratch};
+  runDce(part, ctx);
+  return part;
+}
+
 std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint8_t>& setup,
                                      const std::vector<uint8_t>& noisy, bool ac) {
   const std::vector<ir::Inst>& insts = m.body.insts;
@@ -321,16 +356,7 @@ std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint
   for (uint32_t i = 0; i < insts.size(); ++i)
     if (isTerminator(insts[i]) || isSource(insts[i]) || (isContribution(static_cast<AOp>(insts[i].op)) && noisy[i]))
       r.root(i);
-  // With a load come the stores of the variable, in this evaluation or before it in a loop.
-  for (bool changed = true; changed;) {
-    r.close();
-    changed = rootProbedFlows(m, r);
-    std::vector<uint8_t> loaded(m.memory.size(), 0);
-    for (uint32_t i = 0; i < insts.size(); ++i)
-      if (r.live[i] && static_cast<AOp>(insts[i].op) == AOp::Load) loaded[insts[i].a] = 1;
-    for (uint32_t i = 0; i < insts.size(); ++i)
-      if (static_cast<AOp>(insts[i].op) == AOp::Store && loaded[insts[i].a] && !r.live[i]) r.root(i), changed = true;
-  }
+  closeWithStores(m, r);
   NoiseSplit out;
   for (uint32_t i = 0; i < insts.size(); ++i) {
     if (!r.live[i] || setup[i]) continue;

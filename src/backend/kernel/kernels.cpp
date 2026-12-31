@@ -616,6 +616,68 @@ static void currentsAndTwins(const AmirModule& m, const CfgDeps& D, GpuLaneKerne
   }
 }
 
+// The entries that nothing can make other than 0. The equation of a branch with an unknown for its flow has a place for V(pos) and
+// V(neg), where a potential is contributed, and for the flow itself, where a flow is; which of them holds may change. It cannot
+// where every contribution is a potential and one of them always runs, nor where every one is a flow.
+static std::vector<uint8_t> idleEntries(const AmirModule& m, const CfgDeps& D, const NodeTable& table) {
+  std::vector<uint8_t> potential(D.flows, 0), other(D.flows, 0), always(D.flows, 0), idle;
+  ControlDeps on(m.body);
+  const std::vector<uint32_t> block = blocksOf(m.body);
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    if (!isContribution(static_cast<AOp>(in.op))) continue;
+    const uint32_t k = D.branchOf(in);
+    if (k == kNone32) continue;
+    const bool holds =
+        static_cast<AOp>(in.op) == AOp::ContribPotential || (static_cast<AOp>(in.op) == AOp::ContribKeyed && in.b == 0);
+    (holds ? potential : other)[k] = 1;
+    if (holds && on.of(block[i]).empty()) always[k] = 1;
+    if (static_cast<AOp>(in.op) == AOp::ContribIndirect) potential[k] = 1;  // (neither: every place stays)
+  }
+  for (const NodeEntry& e : table.entries) {
+    const uint32_t k = e.row - D.nets;
+    bool never = false;
+    if (e.row >= D.nets && k < D.flows && !m.flows[k].port && !m.flows[k].probeOnly && !D.isDirect(k) &&
+        !std::ranges::binary_search(D.branchDep[k], e.col))
+      never = e.col == e.row ? always[k] && !other[k]
+                             : (e.col == m.flows[k].pos || e.col == m.flows[k].neg) && other[k] && !potential[k];
+    idle.push_back(never);
+  }
+  return idle;
+}
+
+// GpuLaneKernels::check: the module without all that is neither a contribution to a branch with an unknown of its own nor a call
+// of $fatal or $error.
+static std::string emitCheck(Unit& x, const AmirModule& m, const CfgDeps& D, const StringInterner& strings,
+                             const std::string& name, GpuLaneKernels& out) {
+  std::vector<uint8_t> kept(m.body.insts.size(), 0);
+  bool any = false;
+  for (uint32_t i = 0; i < kept.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    kept[i] = (isContribution(op) && D.branchOf(in) != kNone32) ||
+              (op == AOp::SysTask && !x.opt.skipSysTasks &&
+               (static_cast<SysTask>(in.a) == SysTask::Fatal || static_cast<SysTask>(in.a) == SysTask::Error));
+    any |= kept[i] != 0;
+  }
+  if (!any) return "";
+  const std::optional<AmirModule> part = onlyEffects(m, kept);
+  if (!part) {
+    out.check = out.resist, out.checkNodes = out.table.size();
+    out.checkEntries = static_cast<uint32_t>(out.table.entries.size());
+    return "";
+  }
+  CfgDeps deps(*part, true);
+  deps.direct = directBranches(*part, deps, x.terminals);
+  const NodeTable table = cfgNodeTable(*part, deps, strings);
+  KernelEmitter lane(x, *part, deps, &table, Variant::NodesResist, name + "_check_lane", true, nullptr,
+                     KernelEmitter::Device::Gpu);
+  lane.textDefaults.resize(m.params.size());
+  lane.emit();
+  out.check = lane.fn, out.checkNodes = table.size(), out.checkEntries = static_cast<uint32_t>(table.entries.size());
+  return lane.error;
+}
+
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
                                                               const StringInterner& strings, const std::string& name) {
   CfgDeps deps(m, true);
@@ -645,7 +707,10 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     if (!lane.error.empty()) return std::unexpected(lane.error);
     (resist ? out.resist : out.nodes) = lane.fn;
   }
-  if (x.core) currentsAndTwins(m, deps, out);
+  if (x.core) {
+    currentsAndTwins(m, deps, out), out.idle = idleEntries(m, deps, out.table);
+    if (std::string error = emitCheck(x, m, deps, strings, name, out); !error.empty()) return std::unexpected(error);
+  }
   return out;
 }
 

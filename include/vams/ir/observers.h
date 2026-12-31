@@ -51,4 +51,8 @@ struct NoiseSplit {
 std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint8_t>& setup,
                                      const std::vector<uint8_t>& noisy, bool ac = false);
 
+// The module that does the effects `kept` (per instruction) and nothing else, with the module's instruction and variable numbers.
+// A flow that is contributed is 0 in it. Nothing: a module that does not begin with the constant 0.
+std::optional<AmirModule> onlyEffects(const AmirModule& m, const std::vector<uint8_t>& kept);
+
 }  // namespace vams

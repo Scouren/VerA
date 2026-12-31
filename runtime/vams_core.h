@@ -55,6 +55,7 @@ typedef struct vams_core_layout {
   uint32_t word_count, state_count;
   uint8_t bounding_states[3];
   uint32_t linearize_count, q_stamp_count;
+  uint32_t prepared_words; /* a card after `prepare`; word_count of them are what `finish` leaves */
   const vams_core_output* outputs;
   const vams_core_stamp* q_stamps;
   const vams_core_generator* generators;
@@ -102,6 +103,10 @@ typedef void vams_core_initialize(double* card);
 typedef uint8_t vams_core_set(double* card, const char* name, size_t length,
                               double value); /* set, set_simparam, instance */
 typedef uint8_t vams_core_finish(double* card);
+/* What the card decides of the whole model's evaluations, into the words behind the card's own: before `linearize`,
+ * `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words;
+ * nor do `finish`, `collapse`, `dc_pattern`, `seed` and `noise`. */
+typedef void vams_core_prepare(double* card);
 typedef uint8_t vams_core_value(const double* card, const char* name, size_t length, double* into);
 typedef uint64_t vams_core_collapse(const double* card, uint8_t* roots);
 /* A kernel's (--shape), beside its layout, its evaluations and dc_pattern. `example`: a finished card it was made for, the

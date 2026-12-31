@@ -175,7 +175,7 @@ void CoreModel::outputs() {
   for (uint32_t u : rows) add(0, u, 0, nodeOf[u]);
   for (uint32_t k = 0; k < entries; ++k) {
     const NodeEntry& e = t.entries[k];
-    if (!e.resist) continue;
+    if (!e.resist || lanes.idle[k]) continue;
     add(1, unknown(e.row), unknown(e.col), 2 * n + k);
     columns.push_back(unknown(e.col)), rowOf.push_back(place(rows, unknown(e.row)));
     pattern[unknown(e.row)] |= uint64_t(1) << unknown(e.col);
@@ -310,7 +310,7 @@ void CoreModel::parameters() {
   }
   const uint32_t givenAt = n, temperatureAt = n + (n + 7) / 8, simparamAt = temperatureAt + 1,
                  cacheAt = simparamAt + static_cast<uint32_t>(asked.size());
-  words.resize(cacheAt + lanes.cache, 0.0);
+  words.resize(cacheAt, 0.0);
   facts.words = static_cast<uint32_t>(words.size());
   facts.given = givenAt, facts.temperature = temperatureAt, facts.simparams = simparamAt, facts.fields = readsTime ? 2 : 1;
   words[temperatureAt] = 300.15;
@@ -336,6 +336,7 @@ void CoreModel::parameters() {
     std::ranges::fill(reads, uint8_t(255));
   set("parameters", n), set("given", givenAt), set("givenWords", temperatureAt - givenAt);
   set("temperature", temperatureAt), set("simparams", simparamAt), set("cache", cacheAt), set("words", words.size());
+  set("preparedWords", cacheAt + lanes.cache), set("cacheRoom", std::max(lanes.cache, 1u));
   if (readsTime) fields.push_back(entry("$abstime", 1));
   set("names", names.size()), set("fieldNames", fields.size()), set("fields", readsTime ? 2 : 1);
   values["reads.time"] = readsTime ? "true" : "false";
@@ -403,12 +404,12 @@ void CoreModel::layout() {
   tables += std::format(
       "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [11 x i8] [{}], i64 0, [4 x i64] "
       "zeroinitializer, "
-      "i64 {}, i64 {}, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, ptr @core.outputs, "
+      "i64 {}, i64 {}, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
       "ptr @core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
       "@core.state "
       "}}\n",
       v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(), v("outputs"),
-      v("stamps"));
+      v("stamps"), v("preparedWords"));
 }
 
 std::expected<CoreText, std::string> CoreModel::make() {
@@ -448,6 +449,13 @@ std::expected<CoreText, std::string> CoreModel::make() {
                                       "%textsOut, ptr %refused)"
                                     : "add i32 0, 0";
   values["hasParamSetup"] = paramSetup ? "true" : "false";
+  set("checkNodes", lanes.checkNodes), set("checkRoom", std::max(lanes.checkNodes + lanes.checkEntries, 1u));
+  size_t length = 0;
+  const char* check = lanes.check ? LLVMGetValueName2(lanes.check, &length) : "";
+  values["check"] = lanes.check ? std::format("call i32 @{}(ptr %x, ptr %card, ptr null, double %T, double 0.0, ptr %out, ptr "
+                                              "%conductance, ptr @core.cells, ptr %next, ptr %env, i64 0, i64 1, i64 0)",
+                                              std::string_view(check, length))
+                                : "add i32 0, 0";
   values["setup"] =
       lanes.setup ? "call void @model_setup_lane(ptr %card, double %T, ptr %cache, ptr null, i64 0, i64 1)" : "";
 

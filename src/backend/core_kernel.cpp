@@ -214,12 +214,12 @@ class CoreKernel {
     tables += std::format(
         "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [11 x i8] [{}], i64 {}, [4 x i64] [i64 {}, "
         "i64 {}, i64 {}, "
-        "i64 {}], i64 0, i64 {}, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, ptr @core.outputs, "
+        "i64 {}], i64 0, i64 {}, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
         "ptr "
         "@core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
         "@core.state }}\n",
         values.at("symbol"), VAMS_CORE_VERSION, text(shape.kernel), counts, k.floating, k.columnsOf[0], k.rowsOf[0],
-        k.columnsOf[1], k.rowsOf[1], seeds, words, k.states.size(), outputs.size(), stamps.size());
+        k.columnsOf[1], k.rowsOf[1], seeds, words, k.states.size(), outputs.size(), stamps.size(), words);
   }
 
   static constexpr std::string_view kCoreNoLimit = "\ndefine i32 @${symbol}limit(ptr %chunk) {\n  ret i32 0\n}\n";

@@ -451,6 +451,11 @@ struct GpuLaneKernels {
   NodeTable table;
   uint32_t cache = 0;  // numbers the set-up computes
   std::vector<uint32_t> twin;  // --emit=core, per net: an earlier one whose charge is this one's with the sign turned, or kNone32
+  // For --emit=core: like `resist`, for what a card alone is asked: which branches it shorts, whether the model refuses it. Null:
+  // nothing of the kind. What it writes: a number per node, then one per entry.
+  LLVMValueRef check = nullptr;
+  uint32_t checkNodes = 0, checkEntries = 0;
+  std::vector<uint8_t> idle;  // for --emit=core: per entry of the table, its resistive value is 0 for every card and point
 };
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
                                                               const StringInterner& strings, const std::string& name);

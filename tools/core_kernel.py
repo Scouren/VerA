@@ -47,6 +47,7 @@ class Pair:
         # A card with the kernel's table behind it, one word between them.
         self.card = (F64 * (self.model.at.words + 1 + k.at.words))()
         self.model.card = self.card
+        self.whole = (F64 * max(self.model.prepared(), self.model.at.words))()  # the same card as the model itself reads it
         self.table = C.cast(C.byref(self.card, 8 * (self.model.at.words + 1)), COLUMN)
         self.outputs = [tuple(k.at.output[i]) for i in range(k.at.outputs)]
         self.stamps = [tuple(k.at.stamp[i]) for i in range(k.at.stamps)]
@@ -73,7 +74,16 @@ class Pair:
             if nudge and v != int(v):
                 v *= 1 + self.rng.choice((-1, 0, 1)) * 2.0**-52
             self.model.set(name, v)
-        return self.model.entry("finish")(self.card)
+        status = self.model.entry("finish")(self.card)
+        if status == 0:
+            self.settle()
+        return status
+
+    def settle(self):
+        """The model's own copy of the card, prepared for its evaluations."""
+        C.memmove(self.whole, self.card, 8 * self.model.at.words)
+        if self.model.prepared() > self.model.at.words:
+            self.model.entry("prepare")(self.whole)
 
     def points(self, count):
         n, rng, ties = self.kernel.at.unknowns, self.rng, (0.0, 0.35, 0.7, 1.2)
@@ -97,7 +107,7 @@ class Pair:
         ins, a = columns(inputs)
         outs, made = columns([[7.0] * count for _ in range(outputs)])
         its, b = columns(iterate) if iterate else (None, None)
-        chunk = Chunk(ins, outs, C.cast(self.card, COLUMN), first, count if end is None else end, width, its and C.cast(its, C.c_void_p), None, mixed)
+        chunk = Chunk(ins, outs, C.cast(self.whole if library is self.model else self.card, COLUMN), first, count if end is None else end, width, its and C.cast(its, C.c_void_p), None, mixed)
         flags = library.entry(entry)(C.byref(chunk)) if library.version == 14 else library.entry(entry)(C.byref(chunk)) and 0
         return [list(c) for c in made], flags
 
@@ -171,6 +181,7 @@ class Pair:
                     if k.entry("admit")(self.card, self.table):
                         ours_nudged.append(self.run(k, "linearize", self.inputs(k, None, y, m, states), k.at.outputs)[0])
                 C.memmove(self.card, kept, len(kept))
+                self.settle()
             base = self.planes(whole, place, theirs, e).get(key, 0.0)
             own = self.with_reference(self.planes(k, None, ours, e)).get(key, 0.0)
             return (max(abs(self.planes(whole, place, near, e).get(key, 0.0) - base) for near in nudged),
@@ -377,6 +388,7 @@ def main():
     if k.entry("example")(pair.card) != 0 or bytes(pair.card) != own:
         print(f"{a.kernel}: `example` is not the shape's first card")
         return 1
+    pair.settle()
     if not k.entry("admit")(pair.card, pair.table):
         print(f"{a.kernel}: the shape's own card is refused")
         return 1

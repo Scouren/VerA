@@ -29,7 +29,7 @@ start mix:1:20 5635947
 cycles mix:1:20 2099295
 start obs-ooo:8 1522901
 cycles obs-ooo:8 2479955
-start obs-noc:2 7579167
+start obs-noc:2 8355790
 cycles obs-noc:2 5438513
 start obs-xbar:4:64 1184927
 cycles obs-xbar:4:64 1153092

@@ -77,7 +77,7 @@ easier for `bus_bits`-like nets without readers. No bound stands in the way, but
 
 Icarus's counts. Whether the outputs of Verilator agree. Times on a quiet machine (load was 8 to 12: only counts were taken).
 
-## 7. State on 2026-12-30 (branch `event-queue`, worktree /home/claude/wt/event-queue)
+## 7. State on 2026-12-30 (branch `event-queue`)
 
 **Done and on main** (539303bf + a guard in Kernel::notify): events of 32 bytes, a time wheel, the netlist of elements
 (include/vams/dig/netlist.h, src/dig/netlist.cpp, src/dig/elements.cpp), flat expressions, tests/bench/events, the fuzz

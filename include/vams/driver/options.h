@@ -116,6 +116,7 @@ struct Options {
   std::vector<std::string> args;
   unsigned jobs = 1;  // -j
   bool time = false, stats = false, watch = false, help = false, version = false;
+  std::string build = "(unknown build)";  // for --version: "0.1.0, commit 0123abcd" (tools/vamsc/main.cpp)
 };
 
 // Parses arguments (without argv[0]). `argv0` selects a default language when the

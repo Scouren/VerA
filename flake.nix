@@ -30,7 +30,7 @@
         src = self;
         nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.makeBinaryWrapper llvm.libllvm llvm.libllvm.dev lld clang ];
         buildInputs = [ llvm.libllvm ];
-        cmakeFlags = [ "-DVAMS_INSTALL=ON" ];
+        cmakeFlags = [ "-DVAMS_INSTALL=ON" "-DVAMS_COMMIT=${builtins.substring 0 8 (self.rev or self.dirtyRev or "unknown")}" ];
         hardeningDisable = [ "all" ]; # the run-time libraries are linked into the programs vamsc makes
         dontStrip = true; # they are archives with bitcode members
 

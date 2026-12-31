@@ -9,6 +9,7 @@
 #include <fstream>
 #include <thread>
 
+#include "../../runtime/vams_core.h"
 #include "../backend/digital_gen.h"
 #include "../backend/object_cache.h"
 #include "stage_timer.h"
@@ -262,7 +263,8 @@ std::optional<int> answer(const Options& options, std::string& out, std::string&
     return 0;
   }
   if (options.version) {
-    out += "vamsc 0.1: Verilog, Verilog-A, Verilog-AMS\n";
+    out += std::format("vamsc {}\nVerilog, Verilog-A, Verilog-AMS; --emit=core has interface version {}\n",
+                       options.build, VAMS_CORE_VERSION);
     return 0;
   }
   if (!options.explain.empty()) {

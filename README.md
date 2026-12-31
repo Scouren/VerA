@@ -30,6 +30,9 @@ With Nix, `nix develop` has all of it (GCC 13, LLVM 23), and `nix build` or `nix
 installation elsewhere, configure with `-DVAMS_INSTALL=ON -DCMAKE_INSTALL_PREFIX=/usr`, then `cpack -G DEB` in the build directory or `cmake --install build`: only a
 compiler configured so finds its libraries where they are installed. A tag `vX.Y.Z` publishes that Debian package (`.github/workflows/package.yml`).
 
+The program can be copied elsewhere with the folder `stdlib` beside it: it looks there first for `disciplines.vams` and the others. `vamsc --version` says which commit it was made of and which
+version the interface of `--emit=core` has.
+
 `-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so` chooses one of several LLVMs. LLVM 23 gives the best code; versions below 23 miscompile a pattern that vamsc works around
 ([docs/backend.md](docs/backend.md)).
 

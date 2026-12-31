@@ -101,6 +101,11 @@ add_custom_command(
   COMMENT "Embedding docs/diag/*.md")
 add_custom_target(vams_gen DEPENDS ${GEN_DIR}/vams_diag_explain.inc)
 
+# What `vamsc --version` says it was made of. Asked at every build, written only when it changes.
+set(VAMS_COMMIT "" CACHE STRING "The commit, where the sources are no git checkout")
+add_custom_target(vams_commit BYPRODUCTS ${GEN_DIR}/vams_commit.inc
+  COMMAND sh ${CMAKE_SOURCE_DIR}/tools/gen/commit.sh ${CMAKE_SOURCE_DIR} ${GEN_DIR}/vams_commit.inc ${VAMS_COMMIT} VERBATIM)
+
 # --- vamssim: what a model does at run time, without the compiler ------------------------
 # The reference runner, the testbench reader, the display formatter and the semantics of
 # the analog operators and system tasks (runtime/vams_sim.h, include/vams/sim/). Both the
@@ -449,7 +454,9 @@ add_dependencies(vamsc-gm vamsdev)
 target_compile_definitions(vamsc-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc")
 add_dependencies(vamsc-test vamsc-osdi-host vamsc)
 # The driver finds disciplines.vams / constants.vams without -I.
-target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${VAMS_STDLIB_DIR}")
+target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${VAMS_STDLIB_DIR}" VAMS_VERSION="${PROJECT_VERSION}")
+target_include_directories(vamsc PRIVATE ${GEN_DIR})
+add_dependencies(vamsc vams_commit)
 # The speed gate (tools/vamsc-bench/gate.h) has a baseline per build type, compiler and LLVM.
 target_compile_definitions(vamsc-bench PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib" VAMS_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
   $<$<BOOL:${VAMS_SANITIZE}>:VAMS_SANITIZE>)

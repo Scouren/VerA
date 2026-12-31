@@ -513,8 +513,17 @@ TEST(a_core_device_is_constant_only_if_one_evaluation_says_it_all) {
       {"if (V(p, n) > most) $fatal(0, \"point\");" + line, false},
       {"if (V(p, n) > most) $finish;" + line, false},
       {"if (V(p, n) > most) $stop;" + line, false},
-      {"if ($abstime > most) $fatal(0, \"time\");" + line, false},
-      {"if ($mfactor > 5.0) $fatal(0, \"instance\");" + line, false},
+      {"if ($abstime > most) $fatal(0, \"time\");" + line, true},
+      {"if ($mfactor > 5.0) $fatal(0, \"instance\");" + line, true},
+      {"I(p, n) <+ sin($abstime) + 1e-3 * V(p, n) * $abstime * ($mfactor > 5.0 ? 2.0 : 1.0);", true},
+      {"if ($abstime > 0.5) I(p, n) <+ 1e-3 * V(p, n); else I(p, n) <+ 1e-3;", true},
+      {"x = 0.0; while (x < $abstime) x = x + 0.25; I(p, n) <+ x * V(p, n);", true},
+      {"if (most > 3.0) x = 2.0 * V(p, n); else x = V(p, n) / most; I(p, n) <+ 1e-3 * x + white_noise(1e-20, \"t\");",
+       true},
+      {"if (V(p, n) > $abstime) I(p, n) <+ 1e-3;" + line, false},
+      {"x = V(p, n); while (x > $abstime) x = x - 0.25;" + line, false},
+      {"I(p, n) <+ 1e-3 * V(p, n) * V(p, n);", false},
+      {"x = x + 1.0; if (x > 5.0) $fatal(0, \"state\");" + line, false},
       {"I(p, n) <+ V(p, n) > most ? 1e-3 : 0.0;" + line, false},
       {"x = 0.0; if (V(p, n) > most) x = 1e-3; I(p, n) <+ x;" + line, false},
       {"if (V(p, n) > most) I(p, n) <+ 1e-3;" + line, false},
@@ -536,8 +545,8 @@ TEST(a_core_device_is_constant_only_if_one_evaluation_says_it_all) {
     d.finish();
     // By its word: the value at 0 and the partials, at any other point.
     const uint32_t n = d.at->unknown_count;
-    std::vector<double> x(n + 1, 0.0);
-    x[n] = 1.0;
+    std::vector<double> x(n + d.at->field_count, 0.0);
+    for (uint32_t f = n; f < x.size(); ++f) x[f] = 0.75;  // the multiplier, the time
     const std::vector<double> rest = d.one("linearize", x, d.at->linearize_count);
     for (uint32_t u = 0; u < n; ++u) x[u] = 3.0 + 7.0 * u;
     uint32_t flags = 1;

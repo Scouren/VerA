@@ -171,7 +171,7 @@ std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState, bool simp
   return is;
 }
 
-std::vector<uint8_t> reachedByThePoint(const AmirModule& m) {
+std::vector<uint8_t> reachedByThePoint(const AmirModule& m, Reach reach) {
   const std::vector<ir::Inst>& insts = m.body.insts;
   ControlDeps on(m.body);
   std::vector<uint8_t> is(insts.size(), 0), variable = storedFirst(m);
@@ -193,11 +193,13 @@ std::vector<uint8_t> reachedByThePoint(const AmirModule& m) {
       case AOp::CallOp:
       case AOp::Ddt: return true;
       case AOp::SysQuery:
-        return static_cast<Builtin>(in.a) != Builtin::Temperature && static_cast<Builtin>(in.a) != Builtin::Vt;
+        return reach == Reach::Point && static_cast<Builtin>(in.a) != Builtin::Temperature &&
+               static_cast<Builtin>(in.a) != Builtin::Vt;
       case AOp::CallN: {
         const Builtin b = static_cast<Builtin>(in.a);
         return by || !(isPureMath(b) || b == Builtin::ParamGiven || b == Builtin::PortConnected || b == Builtin::Vt ||
                        b == Builtin::Temperature ||
+                       (reach == Reach::Unknowns && (b == Builtin::Mfactor || b == Builtin::Analysis)) ||
                        (b == Builtin::Simparam && (numberWithDefault(m, in) || numberOrError(m, in))));
       }
       case AOp::Load: return by || variable[in.a];
@@ -227,8 +229,8 @@ std::vector<uint8_t> reachedByThePoint(const AmirModule& m) {
   return is;
 }
 
-std::vector<uint8_t> blocksOfTheCard(const AmirModule& m) {
-  const std::vector<uint8_t> reached = reachedByThePoint(m);
+std::vector<uint8_t> blocksOfTheCard(const AmirModule& m, Reach by) {
+  const std::vector<uint8_t> reached = reachedByThePoint(m, by);
   ControlDeps on(m.body);
   std::vector<uint8_t> is(m.body.blocks.size(), 0);
   for (uint32_t k = 0; k < is.size(); ++k)
@@ -239,9 +241,10 @@ std::vector<uint8_t> blocksOfTheCard(const AmirModule& m) {
   return is;
 }
 
-bool straightInThePoint(const AmirModule& m) {
+bool straightInTheUnknowns(const AmirModule& m) {
   const std::vector<ir::Inst>& insts = m.body.insts;
-  const std::vector<uint8_t> reached = reachedByThePoint(m), byTheCard = blocksOfTheCard(m);
+  const std::vector<uint8_t> reached = reachedByThePoint(m, Reach::Unknowns),
+                             fixed = blocksOfTheCard(m, Reach::Unknowns);
   std::vector<uint8_t> straight(insts.size(), 1);
   auto isStraight = [&](uint32_t block, const ir::Inst& in) {
     switch (static_cast<AOp>(in.op)) {
@@ -265,7 +268,7 @@ bool straightInThePoint(const AmirModule& m) {
         for (uint32_t from : m.body.blocks[block].pred) {
           if (from == kNone32) continue;
           const ir::Inst& last = insts[m.body.blocks[from].first + m.body.blocks[from].count - 1];
-          all = all && byTheCard[from] && !(static_cast<AOp>(last.op) == AOp::CondBr && reached[last.a]);
+          all = all && fixed[from] && !(static_cast<AOp>(last.op) == AOp::CondBr && reached[last.a]);
         }
         return all;
       }
@@ -284,11 +287,11 @@ bool straightInThePoint(const AmirModule& m) {
     const bool adds = isContribution(static_cast<AOp>(in.op)),
                stops = static_cast<AOp>(in.op) == AOp::SysTask &&
                        (task == SysTask::Fatal || task == SysTask::Finish || task == SysTask::Stop);
-    if ((adds || stops) && !byTheCard[blockOf[i]]) return false;
+    if ((adds || stops) && !fixed[blockOf[i]]) return false;
     if (adds && !straight[in.c]) return false;
   }
   for (uint32_t k = 0; k < m.body.blocks.size(); ++k)  // the head of a loop that too many rounds may end
-    if (m.body.blocks[k].pred[1] != kNone32 && m.body.blocks[k].pred[1] >= k && !byTheCard[k]) return false;
+    if (m.body.blocks[k].pred[1] != kNone32 && m.body.blocks[k].pred[1] >= k && !fixed[k]) return false;
   return true;
 }
 

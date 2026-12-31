@@ -809,7 +809,8 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
       CardPattern pattern(quiet, own, plan);
       out.restRows = pattern.atRest(), out.restOps = std::move(pattern.ops), out.restSets = std::move(pattern.sets);
     }
-    currentsAndTwins(m, deps, out), out.idle = idleEntries(m, deps, out.table), out.straight = straightInThePoint(body);
+    currentsAndTwins(m, deps, out), out.idle = idleEntries(m, deps, out.table),
+                                    out.straight = straightInTheUnknowns(body);
     if (std::string error = emitCheck(x, m, deps, strings, name, out); !error.empty()) return std::unexpected(error);
   }
   return out;

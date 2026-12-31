@@ -61,13 +61,14 @@ std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m);
 
 // Per instruction of a device of --emit=core whether a potential, a flow, the state, the time or the instance can reach it: by a
 // value, by what decides between values, round loops and through variables. CardOnly asks the opposite of what stands in the set-up and
-// says no to all that goes round a loop.
-std::vector<uint8_t> reachedByThePoint(const AmirModule& m);
+// says no to all that goes round a loop. `Unknowns`: what the time and the instance's fields reach does not count.
+enum class Reach : uint8_t { Point, Unknowns };
+std::vector<uint8_t> reachedByThePoint(const AmirModule& m, Reach by = Reach::Point);
 // Per block whether the card alone decides that it runs, by the same reading.
-std::vector<uint8_t> blocksOfTheCard(const AmirModule& m);
-// Whether one evaluation says all there is to say of such a device: every contribution is a straight line in the potentials and flows with
-// a card, and nothing of the point decides whether the model stops or how often a loop runs.
-bool straightInThePoint(const AmirModule& m);
+std::vector<uint8_t> blocksOfTheCard(const AmirModule& m, Reach by = Reach::Point);
+// Whether one evaluation says all there is to say of such a device while its card, its fields and the time stay: every contribution is a
+// straight line in the potentials and flows, and neither they nor the state decide whether the model stops or how often a loop runs.
+bool straightInTheUnknowns(const AmirModule& m);
 
 // Per memory variable: every evaluation stores it whole before it loads it (what a loop computes in): it carries nothing
 // from one evaluation to the next.

@@ -488,7 +488,7 @@ void CoreModel::layout() {
   table("cells", numbers("double", cells));
   table("cellOf", numbers("i32", cellOf));
   table("state", numbers("double", state));
-  const bool linear = lanes.straight && t.constResist && t.constReact && state.empty() && !readsTime && !readsStatic;
+  const bool linear = lanes.straight && state.empty();
   auto v = [&](const char* key) -> const std::string& {
     return values.at(key);
   };

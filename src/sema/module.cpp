@@ -217,10 +217,21 @@ bool Analyzer::declare(Symbol s, Entity e, const char* what) {
   return true;
 }
 
+// (* vera_scratch *) before a declaration: for the variables from index `vars` on.
+void Analyzer::scratchVariables(NodeId item, size_t vars) {
+  bool scratch = false;
+  for (NodeId n = item; ast_.kind(n) == NodeKind::Attributed; n = ast_.rhsNode(n))
+    for (uint32_t s : ast_.list(ast_.lhsNode(n)))
+      if (ast_.kind(NodeId(s)) == NodeKind::AttrSpec && text(ast_.mainToken(NodeId(s))) == "vera_scratch")
+        scratch = ast_.lhs(NodeId(s)) == 0 || text(ast_.mainToken(ast_.lhsNode(NodeId(s)))) != "0";
+  for (size_t i = vars; scratch && i < m_.vars.size(); ++i) m_.vars[i].scratch = true;
+}
+
 // The standard attributes of a declaration (LRM 3.2.1, 3.4.1): desc, units and
 // type = "instance" go to the parameters and variables the item declared (from index
 // `params` / `vars` on); a module-level variable with desc or units is an output variable.
 void Analyzer::keepAttributes(NodeId item, size_t params, size_t vars) {
+  scratchVariables(item, vars);
   Symbol desc, units;
   bool instance = false, any = false;
   for (NodeId n = item; ast_.kind(n) == NodeKind::Attributed; n = ast_.rhsNode(n))

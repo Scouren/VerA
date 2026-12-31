@@ -9,6 +9,7 @@
 #include "lowering.h"
 
 #include <algorithm>
+#include <ranges>
 #include <cmath>
 #include <cstdlib>
 
@@ -162,6 +163,31 @@ uint32_t Lowering::callExpr(HExprId e, uint32_t origin) {
   return b.zero();
 }
 
+// `i == 0 ? p0 : i == 1 ? p1 : ... : 0`, an element of a parameter array (Analyzer::paramElement): the index once, and no
+// control flow. Else kNone32.
+uint32_t Lowering::elementOfList(HExprId e) {
+  std::vector<std::pair<uint32_t, HExprId>> elements;  // (the number, the element)
+  uint32_t index = kNone32;
+  HExprId at = e;
+  auto leaf = [&](HExprId x) {
+    return nothingToEvaluate(x) || h.op(x) == HOp::IntImm;
+  };
+  for (; h.op(at) == HOp::Select; at = HExprId(h.extra[h.b(at) + 1])) {
+    const HExprId c(h.a(at)), element(h.extra[h.b(at)]);
+    if (h.op(c) != HOp::CmpEq || h.op(HExprId(h.b(c))) != HOp::IntImm || !leaf(element)) return kNone32;
+    if (index != kNone32 && h.a(c) != index) return kNone32;
+    index = h.a(c);
+    elements.emplace_back(h.b(c), element);
+  }
+  if (elements.size() < 2 || !leaf(at)) return kNone32;
+  const uint32_t origin = h.nodeOf(e).v, i = expr(HExprId(index));
+  uint32_t v = expr(at);
+  for (const auto& [number, element] : std::views::reverse(elements))
+    v = b.value(AOp::Select, h.type(e), b.value(AOp::CmpEq, Type::Integer, i, expr(HExprId(number)), kNone32, origin),
+                expr(element), v, origin);
+  return v;
+}
+
 uint32_t Lowering::expr(HExprId e) {
   HOp op = h.op(e);
   Type type = h.type(e);
@@ -211,6 +237,7 @@ uint32_t Lowering::expr(HExprId e) {
     case HOp::SignalRef:  // EXTEND: needs connect-module insertion
       return unimplemented(h.nodeOf(e), "reading a digital signal from analog code (connect modules)");
     case HOp::Select: {  // c ? x : y evaluates only x or only y
+      if (const uint32_t element = elementOfList(e); element != kNone32) return element;
       HExprId thenExpr(h.extra[h.b(e)]), elseExpr(h.extra[h.b(e) + 1]);
       uint32_t c = expr(HExprId(h.a(e)));
       if (nothingToEvaluate(thenExpr) && nothingToEvaluate(elseExpr)) {
@@ -657,6 +684,21 @@ void Lowering::stmt(HStmtId s) {
   }
 }
 
+// A variable that keeps nothing begins every evaluation with its initial value.
+void Lowering::startScratch(uint32_t v) {
+  const HVar& var = h.vars[v];
+  auto start = [&](uint32_t k) {
+    const ConstValue& c = k < var.inits.size() ? var.inits[k] : var.init;
+    return b.constant(c.isNumeric() ? c.asReal() : 0.0, var.type);
+  };
+  if (var.type == Type::String) return;
+  if (memoryOf[v] == kNone32 || !inMemory[v])
+    vars[v] = start(0);
+  else
+    for (uint32_t k = 0; k < var.count; ++k)
+      b.effect(AOp::Store, memoryOf[v], b.constant(k, Type::Integer), start(k), var.node.v);
+}
+
 namespace {
 // Returns whether the body calls ddx().
 bool lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags,
@@ -676,6 +718,8 @@ bool lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const S
   };
   for (uint32_t v = 0; v < h.vars.size(); ++v)
     if (kept(v)) l.vars[v] = l.b.value(AOp::Load, h.vars[v].type, l.memoryOf[v]);
+  for (uint32_t v = 0; v < h.vars.size(); ++v)
+    if (h.vars[v].scratch && h.vars[v].function == kNone32) l.startScratch(v);
   for (const HProcess& p : h.processes)
     if (p.kind == ProcessKind::Analog) l.stmt(p.body);
   for (uint32_t v = 0; v < h.vars.size(); ++v)

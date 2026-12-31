@@ -831,7 +831,7 @@ class CoreDevice final : public LibraryDevice {
   bool callsLimit() const override { return at_->limits; }
   // From the densities: a generator of a coefficient 1 or, where several rows have one source, with its sign.
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string&) override {
-    x_.assign(N_, 0.0);
+    x_.assign(N_, 0.0), time_ = p.abstime;
     std::copy_n(p.x.begin(), std::min<size_t>(p.x.size(), U_), x_.begin());
     const uint32_t n = at_->generator_count;
     std::vector<double> given(2 * size_t(n));
@@ -897,8 +897,8 @@ class CoreDevice final : public LibraryDevice {
       if (!sp.isString) changed |= tell(sp.name, sp.value);
     if (changed) entry<vams_core_finish>("finish")(card_.data());
   }
-  void evalNodes(const DevicePoint&, const std::vector<double>& x, DeviceResult& r) override {
-    x_ = x;
+  void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) override {
+    x_ = x, time_ = p.abstime;
     std::vector<double*> outputs;
     for (double& v : out_) outputs.push_back(&v);
     const uint32_t flags = run(linearize_, outputs);
@@ -954,6 +954,7 @@ class CoreDevice final : public LibraryDevice {
     std::vector<const double*> inputs;
     for (const double& v : x_) inputs.push_back(&v);
     inputs.push_back(&mf_);
+    if (at_->field_count > 1) inputs.push_back(&time_);
     for (const double& v : state_) inputs.push_back(&v);
     const vams_core_chunk chunk{inputs.data(), outputs.data(), card_.data(), 0, 1, 1, nullptr, nullptr, nullptr};
     return what(&chunk);
@@ -962,7 +963,7 @@ class CoreDevice final : public LibraryDevice {
   const vams_core_layout* at_;
   vams_core_evaluate *linearize_, *accept_;
   std::vector<double> card_, x_, out_, state_;
-  double mf_ = 1.0;
+  double mf_ = 1.0, time_ = 0.0;
   bool bound_ = false;
 };
 

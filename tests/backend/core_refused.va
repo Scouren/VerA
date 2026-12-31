@@ -9,7 +9,7 @@ module core_refused(a, c);
   analog initial x = 1.0;   //~ ERROR VA0908
   analog begin
     @(initial_step) x = g;   //~ ERROR VA0908
-    I(a, c) <+ x * V(a, c) * sin($abstime);   //~ ERROR VA0908
+    I(a, c) <+ x * V(a, c);
     I(a, c) <+ g * idt(V(a, c), 0.0);   //~ ERROR VA0908
     $bound_step(1e-6);   //~ ERROR VA0908
   end

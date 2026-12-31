@@ -108,6 +108,8 @@ struct Lowering {
   bool callsDdx = false;
   void contributedDdts(HExprId e, uint32_t first);
   uint32_t expr(HExprId e);
+  uint32_t elementOfList(HExprId e);
+  void startScratch(uint32_t v);
   // Was an operation on two numbers of the source lowered? Without one, and without a constant
   // that is not finite itself, no value is known to be infinite (refuseNonFiniteContributions).
   bool constantArithmetic = false;

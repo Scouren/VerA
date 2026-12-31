@@ -10,12 +10,6 @@ error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses 
 11 |     @(initial_step) x = g;   //~ ERROR VA0908
    |       ^^^^^^^^^^^^
 
-error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `$abstime`
-  --> tests/backend/core_refused.va:12:34
-   |
-12 |     I(a, c) <+ x * V(a, c) * sin($abstime);   //~ ERROR VA0908
-   |                                  ^^^^^^^^
-
 error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `idt`
   --> tests/backend/core_refused.va:13:20
    |

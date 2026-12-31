@@ -85,8 +85,9 @@ HStmtId Analyzer::blockStmt(NodeId n, Ctx& c) {
             .arg("a declaration")
             .arg("an unnamed block")
             .help("name the block: `begin : name`");
+      const size_t vars = m_.vars.size();
       if (kind == NodeKind::VarDecl)
-        blockVariables(item, mark, name, c, ids);
+        blockVariables(item, mark, name, c, ids), scratchVariables(NodeId(id), vars);
       else
         localParamGroup(item, mark, name);
     } else if (kind == NodeKind::Block && c_.ts.kind(ast_.mainToken(item)) == TK::Semi && c.mode == Ctx::Analog &&

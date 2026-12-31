@@ -76,6 +76,7 @@ with Q = 100 over 20 periods 0.18 / 0.036 in 797 / 1,763; a ring oscillator 0.05
 | a filter whose poles depend on a parameter | has such an unknown too: a card may move a pole to DC (`Analyzer::poleAtDc`) |
 | `$arandom`, `$rdist_*` with a constant seed (9.13.1) | the state belongs to the call as it is written, per module instance, also in the body of a function |
 | `$prev(e)`, VerA's, not in the LRM | the value of `e` at the last accepted point, 0 before the first, kept also where the call does not run; what follows from parameters and the temperature is itself (`src/ir/previous.cpp`) |
+| `(* vera_scratch *)` before a declaration, VerA's | the variables begin every evaluation with their initial value, 0 without one: nothing is kept from point to point |
 | `limexp` (4.5.13) | the exponential, at every converged point |
 | an unknown `$name` (2.8.3) | legal; warning `VA0636`; a function is 0, a task does nothing |
 | `$fatal(n)` | exit status 2 for n = 2, else 1 |

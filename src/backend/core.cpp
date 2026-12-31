@@ -123,6 +123,10 @@ class CoreModel {
 
   std::map<std::string, std::string> values;  // ${key} of the entries
   std::string tables;
+  // An instance field of its own then, behind the multiplier: elements side by side may be at different times.
+  const bool readsTime = std::ranges::any_of(m.body.insts, [](const ir::Inst& i) {
+    return static_cast<AOp>(i.op) == AOp::SysQuery && static_cast<Builtin>(i.a) == Builtin::Abstime;
+  });
   CoreLimits limited;
   uint32_t texts = 0;
 };
@@ -236,8 +240,13 @@ void CoreModel::parameters() {
     return strings.str(m.params[i]).starts_with(kSimParamPrefix);
   };
   for (uint32_t i = 0; i < n; ++i) {
-    const bool local = in.hir && i < in.hir->params.size() && in.hir->params[i].local;
-    if (!isHidden(i) && !local) names.push_back(entry(strings.str(m.params[i]), i));
+    const HParam* p = in.hir && i < in.hir->params.size() ? &in.hir->params[i] : nullptr;
+    if (!isHidden(i) && !(p && (p->local || p->isArray()))) {
+      const std::string written(strings.str(m.params[i])), plain = exportedName(written);
+      names.push_back(entry(written, i));
+      if (plain != written)
+        names.push_back(entry(plain, i));  // an element of an array, `c[3]`, as VerA names it: cZ5b3Z5d
+    }
     info_.push_back(
         std::format("%core.parameter {{ {}, {}, i32 {} }}", number(about[i].lo), number(about[i].hi), about[i].flags));
   }
@@ -272,7 +281,10 @@ void CoreModel::parameters() {
     std::ranges::fill(reads, uint8_t(255));
   set("parameters", n), set("given", givenAt), set("givenWords", temperatureAt - givenAt);
   set("temperature", temperatureAt), set("simparams", simparamAt), set("cache", cacheAt), set("words", words.size());
-  set("names", names.size()), set("fieldNames", fields.size()), set("simulator", simulator.size());
+  if (readsTime) fields.push_back(entry("$abstime", 1));
+  set("names", names.size()), set("fieldNames", fields.size()), set("fields", readsTime ? 2 : 1);
+  values["reads.time"] = readsTime ? "true" : "false";
+  set("simulator", simulator.size());
   table("defaults", numbers("double", words));
   table("names", arrayOf("%core.name", names));
   table("fields", arrayOf("%core.name", fields));
@@ -313,21 +325,21 @@ void CoreModel::layout() {
     const AmirModule::MemoryVar& v = m.memory[k];
     for (uint32_t j = 0; j < v.count && v.first + j < cells.size(); ++j) {
       if (j < v.init.size()) cells[v.first + j] = v.init[j];
-      if (!written[k]) cellOf.push_back(v.first + j), state.push_back(cells[v.first + j]);
+      if (v.retained && !written[k]) cellOf.push_back(v.first + j), state.push_back(cells[v.first + j]);
     }
   }
   set("state", state.size()), set("cells", cells.size());
   table("cells", numbers("double", cells));
   table("cellOf", numbers("i32", cellOf));
   table("state", numbers("double", state));
-  table("one", number(1.0));
-  table("fieldNames", arrayOf("ptr", {text("mfactor")}));
-  const bool linear = t.constResist && t.constReact && state.empty();
+  table("fieldValues", numbers("double", std::vector<double>{1.0, 0.0}));
+  table("fieldNames", arrayOf("ptr", {text("mfactor"), text("$abstime")}));
+  const bool linear = t.constResist && t.constReact && state.empty() && !readsTime;
   auto v = [&](const char* key) -> const std::string& {
     return values.at(key);
   };
   std::string counts;
-  for (const std::string& c : {v("unknowns"), v("terminals"), v("rows"), v("sites"), std::string("1"), v("generators"),
+  for (const std::string& c : {v("unknowns"), v("terminals"), v("rows"), v("sites"), v("fields"), v("generators"),
                                std::string("0"), std::string(limited.steps.empty() ? "0" : "1"), std::string("0"),
                                std::string(linear ? "1" : "0"), std::string("255")})
     counts += (counts.empty() ? "i8 " : ", i8 ") + c;
@@ -335,7 +347,8 @@ void CoreModel::layout() {
       "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [11 x i8] [{}], i64 0, [4 x i64] "
       "zeroinitializer, "
       "i64 {}, i64 {}, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, ptr @core.outputs, "
-      "ptr @core.stamps, ptr @core.generators, ptr @core.one, ptr @core.one, ptr @core.fieldNames, ptr @core.state "
+      "ptr @core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
+      "@core.state "
       "}}\n",
       v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(), v("outputs"),
       v("stamps"));
@@ -485,7 +498,6 @@ std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options
     if (op != AOp::CallN && op != AOp::CallOp && op != AOp::SysQuery) continue;
     switch (const Builtin b = static_cast<Builtin>(body.insts[i].a)) {
       case Builtin::AnalogInitial: add("`analog initial`", origin); break;
-      case Builtin::Abstime:
       case Builtin::AcStim:
       case Builtin::InitialStep:
       case Builtin::FinalStep: add("`" + std::string(info(b).spelling) + "`", origin); break;

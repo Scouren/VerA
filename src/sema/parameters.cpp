@@ -239,11 +239,33 @@ void Analyzer::declareParam(NodeId n, const ParamForm& form) {
   }
   paramValues_.push_back(p.value);
   if (ofModule) {
+    if (c_.elementParameters && !p.local && p.isArray() && p.type != Type::String) declareElements(index, elements);
     declare(name, entity, "parameter");
     return;
   }
   declareLocal(name, entity, form.mark);
   if (form.block.valid()) blockMembers_[{form.block.v, name.v}] = entity;
+}
+
+// The elements of parameter array `index` as parameters of their own.
+void Analyzer::declareElements(uint32_t index, std::span<const ConstValue> values) {
+  for (uint32_t k = 0; k < values.size(); ++k) {
+    const HParam of = m_.params[index];
+    std::string name = str(of.name);
+    for (uint32_t d = 0, rest = k, block = static_cast<uint32_t>(values.size()); d < of.dims.size(); ++d) {
+      block /= of.dims[d].count();
+      const int64_t at = rest / block, left = of.dims[d].left, right = of.dims[d].right;
+      name += "[" + std::to_string(left <= right ? left + at : left - at) + "]";
+      rest %= block;
+    }
+    const uint32_t own = static_cast<uint32_t>(m_.params.size());
+    HParam& p = m_.params.emplace_back();
+    p.name = c_.strings.intern(name);
+    p.type = of.type, p.init = of.elems[k], p.value = values[k];
+    p.range = of.range, p.ranges = of.ranges, p.node = of.node, p.rangeNode = of.rangeNode;
+    paramValues_.push_back(p.value);
+    m_.params[index].elems[k] = add(HOp::ParamRef, of.type, own, 0, m_.nodeOf(of.elems[k]));
+  }
 }
 
 // What follows the name of a parameter: dimensions and value-range clauses (a single `from`

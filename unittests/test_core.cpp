@@ -41,8 +41,7 @@ struct Core {
                       shared = (dir / "m.so").string();
     std::ofstream(source) << kPrelude << text;
     std::string out, error;
-    const auto options =
-        parseArgs(std::vector<std::string>{"--color=never", "--emit=core", "-o", ir, source});
+    const auto options = parseArgs(std::vector<std::string>{"--color=never", "--emit=core", "-o", ir, source});
     if (runCompiler(*options, out, messages) != 0) {
       ut::fail(__FILE__, __LINE__, messages);
       return;
@@ -283,4 +282,23 @@ TEST(a_core_device_gives_an_element_the_same_bits_wherever_a_batch_is_cut) {
           CHECK_EQ(std::bit_cast<uint64_t>(part[k][i]), std::bit_cast<uint64_t>(whole[k][i]));
     }
   }
+}
+
+// The elements of a parameter array are set one by one, by either name; the time is a field of its own.
+TEST(a_core_device_takes_the_elements_of_an_array_and_the_time) {
+  Core d("tape", R"(module tape(a, c); inout a, c; electrical a, c;
+    parameter integer n = 0 from [0:3]; parameter real c0[1:3] = '{1.0, 2.0, 3.0}; parameter integer pick[0:2] = '{0, 0, 0};
+    real sum; integer k;
+    analog begin
+      sum = 0.0;
+      for (k = 0; k < n; k = k + 1) sum = sum + c0[pick[k] + 1] * pow(10.0, k);
+      I(a, c) <+ sum * V(a, c) + $abstime;
+    end endmodule)");
+  if (!d.at) return;
+  CHECK_EQ(int(d.at->field_count), 2);
+  CHECK_EQ(std::string(d.at->field_names[1]), std::string("$abstime"));
+  d.set("n", 3), d.set("C0[2]", 5.0), d.set("pickZ5b1Z5d", 1), d.set("pick[2]", 2);
+  d.finish();
+  const std::vector<double> out = d.one("linearize", {2.0, 0.0, 1.0, 0.25}, d.at->linearize_count);
+  CHECK(near(out[0], 2.0 * (1.0 + 50.0 + 300.0) + 0.25));
 }

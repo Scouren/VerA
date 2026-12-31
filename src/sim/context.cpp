@@ -154,7 +154,8 @@ int vams_ctx_get_simparam(const vams_ctx* ctx, const char* name, double* value) 
 uint64_t vams_ctx_simparams_id(const vams_ctx* ctx) {
   return ctx->simparamsId;
 }
-static void identify(vams_ctx* ctx) {
+// What a name and its number add to simparamsId. A sum, so that setting one asks for no other.
+static uint64_t identity(std::string_view name, double value) {
   uint64_t h = 0x9e3779b97f4a7c15ull;
   auto mix = [&](uint64_t v) {  // the finaliser of splitmix64
     h = (h ^ v) + 0x9e3779b97f4a7c15ull;
@@ -162,12 +163,10 @@ static void identify(vams_ctx* ctx) {
     h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
     h ^= h >> 31;
   };
-  for (const auto& [key, v] : ctx->simparams) {
-    mix(key.size());
-    for (char c : key) mix(static_cast<unsigned char>(c));
-    mix(std::bit_cast<uint64_t>(v));
-  }
-  ctx->simparamsId = ctx->simparams.empty() ? 0 : h;
+  mix(name.size());
+  for (char c : name) mix(static_cast<unsigned char>(c));
+  mix(std::bit_cast<uint64_t>(value));
+  return h;
 }
 void vams_ctx_clear_simparams(vams_ctx* ctx) {
   ctx->simparams.clear();
@@ -177,11 +176,13 @@ void vams_ctx_clear_simparams(vams_ctx* ctx) {
 void vams_ctx_set_simparam(vams_ctx* ctx, vams_str name, double value) {
   for (auto& [key, v] : ctx->simparams)
     if (key == view(name)) {
+      if (std::bit_cast<uint64_t>(v) == std::bit_cast<uint64_t>(value)) return;
+      ctx->simparamsId += identity(key, value) - identity(key, v);
       v = value;
-      return identify(ctx);
+      return;
     }
   ctx->simparams.emplace_back(std::string(view(name)), value);
-  identify(ctx);
+  ctx->simparamsId += identity(view(name), value);
 }
 void vams_ctx_set_simparam_str(vams_ctx* ctx, vams_str name, vams_str value) {
   for (auto& [key, v] : ctx->simparamStrings)

@@ -74,6 +74,9 @@ KernelEmitter::KernelEmitter(Unit& unit, const AmirModule& module, const CfgDeps
   x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
   for (unsigned i = 0; i < params.size(); ++i)
     if (params[i] == x.ptr && !lanes_ && v_ != Variant::Warm) x.attr(fn, i + 1, "noalias");
+  // An evaluation only reads X, P and the cache. LLVM does not find that out where one of them is handed on (to `warm`).
+  if (!setup() && v_ != Variant::Cache && v_ != Variant::Warm && !lanes_)
+    for (unsigned i = 0; i < 3 && params[i] == x.ptr; ++i) x.attr(fn, i + 1, "readonly");
   nameParameters();
   zero = LLVMConstReal(x.f64, 0.0);
   std::array<LLVMTypeRef, 2> str{x.ptr, x.i64};
@@ -185,7 +188,7 @@ void KernelEmitter::emit() {
   allocateRows();
   localOutputs();
   if (needsEnv_) openEnvironment();
-  if (plan && plan->card) cardCache_ = loadField(cache, 0, x.ptr);
+  if (plan && plan->card) x.fixedArray(cardCache_ = loadField(cache, 0, x.ptr));
   if (plan) chooseWarm();
   if (device_) enterDevice();
   beginEvaluation();

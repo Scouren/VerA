@@ -12,6 +12,10 @@ char* vams_dev_block_bytes(vams_dev_shared* b); /* at a multiple of 64 from the 
 /* The block with these contents, held once more: `b` itself, cut to `size` bytes, or an equal one (then `b` is gone).
  * `card`: a block that this one points to; its hold goes with it. Null: no memory, and `b` is gone. */
 vams_dev_shared* vams_dev_block_share(vams_dev_shared* b, uint32_t size, vams_dev_shared* card);
+/* What a block was computed from, `size` bytes (a multiple of 8): the next instance made of the same takes the block, held once
+ * more, and computes nothing. Null: none is known. */
+vams_dev_shared* vams_dev_block_made_of(const void* recipe, uint32_t size);
+void vams_dev_block_remember(vams_dev_shared* b, const void* recipe, uint32_t size); /* b: the caller holds it */
 /* The block becomes the instance's, with its hold; the one it had is let go. */
 void vams_dev_own_block(vams_dev_owned* o, vams_dev_shared* b);
 #endif

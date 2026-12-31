@@ -359,13 +359,13 @@ AmirModule withoutEffects(const AmirModule& m, const std::vector<uint8_t>& gone)
   return part;
 }
 
-std::optional<AmirModule> withoutLimits(const AmirModule& m) {
+std::optional<AmirModule> withoutLimits(const AmirModule& m, const std::vector<uint8_t>* which) {
   std::vector<uint32_t> is(m.body.insts.size());
   bool any = false;
   for (uint32_t i = 0; i < is.size(); ++i) {
     const ir::Inst& in = m.body.insts[i];
-    const bool limits =
-        static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit && in.b != kNone32;
+    const bool limits = static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit &&
+                        in.b != kNone32 && (!which || (*which)[i]);
     is[i] = limits ? is[m.body.insts[in.b].a] : i;  // (an argument stands before the call)
     any = any || limits;
   }

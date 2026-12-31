@@ -13,6 +13,7 @@
 #include "../../runtime/vams_device.h"
 #include "vams/base/pair_table.h"
 #include "descriptor.h"
+#include "kernel/deps.h"
 #include "llvm_unit.h"
 #include "reroll.h"
 
@@ -37,8 +38,13 @@ void initLlvm() {
 #endif
     // $VAMSC_LLVM_ARGS: LLVM's own options, for looking into the back end
     // (VAMSC_LLVM_ARGS="-time-passes"). Not for normal use.
-    if (const char* extra = std::getenv("VAMSC_LLVM_ARGS")) {
-      static std::vector<std::string> words{"vamsc"};
+    const char* extra = std::getenv("VAMSC_LLVM_ARGS");
+    static std::vector<std::string> words{"vamsc"};
+#if defined(__x86_64__) || defined(_M_X64)
+    // A call within a module changes the registers that the callee uses, not all that a call may change (keptMath, gm_ir.cpp).
+    if (!extra || !std::string_view(extra).contains("-enable-ipra")) words.push_back("-enable-ipra");
+#endif
+    if (extra) {
       std::string w;
       for (const char* c = extra;; ++c) {
         if (*c == ' ' || *c == 0) {
@@ -48,10 +54,10 @@ void initLlvm() {
           w += *c;
         }
       }
-      static std::vector<const char*> argv;
-      for (const std::string& s : words) argv.push_back(s.c_str());
-      LLVMParseCommandLineOptions(static_cast<int>(argv.size()), argv.data(), nullptr);
     }
+    static std::vector<const char*> argv;
+    for (const std::string& s : words) argv.push_back(s.c_str());
+    if (argv.size() > 1) LLVMParseCommandLineOptions(static_cast<int>(argv.size()), argv.data(), nullptr);
   });
 }
 
@@ -195,6 +201,8 @@ class ModelEmitter {
     return std::unexpected(std::move(code));
   }
 
+  void dropUnknownLimits();
+
   Unit& x;
   const StringInterner& strings;
   ModelInput in;  // `analog`: the module as the kernels compile it (kernelModule)
@@ -215,6 +223,7 @@ std::expected<void, ObjectCode> ModelEmitter::emit(std::vector<OsdiModel>& osdiM
     if (osdi && !o.testbenchDevice && in.hir)
       x.terminals = portCount(in.hir, static_cast<uint32_t>(in.analog->nets.size()));
     if ((changed = kernelModule(*in.analog, o))) in.analog = changed.get();
+    if (osdi) dropUnknownLimits();
     if (const std::string gap = cfgKernelGap(*in.analog, o.skipSysTasks); !gap.empty())
       return unsupported("code generation for " + gap);
     if (auto ok = kernels(); !ok) {
@@ -236,6 +245,22 @@ std::expected<void, ObjectCode> ModelEmitter::emit(std::vector<OsdiModel>& osdiM
   if (!model) return unsupported(model.error());
   osdiModels.push_back(std::move(*model));
   return {};
+}
+
+// $limit with an analog function, or with a name that no simulator has a function for (vams_lim_kind): nobody limits, and the call is
+// its first argument. Kept, it cost every iterate a cell of the simulator's state, a call and a right-hand side of zeros.
+void ModelEmitter::dropUnknownLimits() {
+  const AmirModule& m = *in.analog;
+  std::vector<uint8_t> unknown(m.body.insts.size(), 0);
+  for (uint32_t i = 0; i < unknown.size(); ++i) {
+    const ir::Inst& call = m.body.insts[i];
+    if (static_cast<AOp>(call.op) != AOp::CallOp || static_cast<Builtin>(call.a) != Builtin::Limit) continue;
+    const std::vector<uint32_t> cells = argCellsOf(m, call);
+    const std::optional<std::string> function = cells.size() > 1 ? constantText(m, cells[1]) : std::nullopt;
+    unknown[i] = !function || limitKind(*function) == VAMS_LIM_NONE;
+  }
+  if (std::optional<AmirModule> plain = withoutLimits(m, &unknown))
+    changed = std::make_unique<AmirModule>(std::move(*plain)), in.analog = changed.get();
 }
 
 std::expected<void, std::string> ModelEmitter::kernels() {

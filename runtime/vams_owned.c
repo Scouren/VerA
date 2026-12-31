@@ -15,9 +15,12 @@ struct vams_dev_shared {
   const vams_model* m;
   uint64_t hash;
   uint32_t refs, size;
+  void* recipe; /* vams_dev_block_remember; or null */
+  uint64_t recipe_hash;
+  uint32_t recipe_size;
   /* the bytes follow, at SHARED_HEAD */
 };
-enum { SHARED_HEAD = 64, PLACE_SHIFT = 9 };
+enum { SHARED_HEAD = 64, PLACE_SHIFT = 9, RECIPES = 1024 };
 _Static_assert(sizeof(struct vams_dev_shared) <= SHARED_HEAD, "the bytes of a block begin behind its head");
 typedef struct vams_dev_part {
   struct vams_dev_part* next;
@@ -29,7 +32,9 @@ static struct {
   vams_dev_owned** places;
   size_t block_slots, num_blocks, place_slots, num_places;
   uint32_t longest; /* place, in bytes */
-} pooled = {ATOMIC_FLAG_INIT, NULL, NULL, 0, 0, 0, 0, 0};
+  /* by the hash of its recipe: the last block for each slot. One that another pushed out is still found by its contents. */
+  vams_dev_shared* made[RECIPES];
+} pooled = {.lock = ATOMIC_FLAG_INIT};
 static void pooled_lock(void) {
   while (atomic_flag_test_and_set_explicit(&pooled.lock, memory_order_acquire)) vams_pool_relax();
 }
@@ -55,12 +60,19 @@ static uint64_t contents_hash(const void* bytes, uint32_t size) { /* size: a mul
   return mix(a, b);
 }
 /* with the lock held */
+static void recipe_drop(vams_dev_shared* b) {
+  vams_dev_shared** at = &pooled.made[b->recipe_hash % RECIPES];
+  if (*at == b) *at = NULL;
+  free(b->recipe);
+  b->recipe = NULL;
+}
 static void block_drop(vams_dev_shared* b) {
   while (b && --b->refs == 0) {
     vams_dev_shared **at = &pooled.blocks[b->hash & (pooled.block_slots - 1)], *card = b->card;
     while (*at != b) at = &(*at)->next;
     *at = b->next;
     --pooled.num_blocks;
+    recipe_drop(b);
     free(b);
     b = card;
   }
@@ -207,6 +219,27 @@ vams_dev_shared* vams_dev_block_share(vams_dev_shared* b, uint32_t size, vams_de
   pooled_unlock();
   return b;
 }
+vams_dev_shared* vams_dev_block_made_of(const void* recipe, uint32_t size) {
+  const uint64_t hash = contents_hash(recipe, size);
+  pooled_lock();
+  vams_dev_shared* b = pooled.made[hash % RECIPES];
+  if (b && b->recipe_hash == hash && b->recipe_size == size && memcmp(b->recipe, recipe, size) == 0)
+    ++b->refs;
+  else
+    b = NULL;
+  pooled_unlock();
+  return b;
+}
+void vams_dev_block_remember(vams_dev_shared* b, const void* recipe, uint32_t size) {
+  void* copy = malloc(size);
+  if (!copy) return;
+  memcpy(copy, recipe, size);
+  pooled_lock();
+  recipe_drop(b);
+  b->recipe = copy, b->recipe_size = size, b->recipe_hash = contents_hash(recipe, size);
+  pooled.made[b->recipe_hash % RECIPES] = b;
+  pooled_unlock();
+}
 void vams_dev_own_block(vams_dev_owned* o, vams_dev_shared* b) {
   pooled_lock();
   block_drop(o->shared);
@@ -220,7 +253,8 @@ __attribute__((destructor)) static void free_pooled(void) {
   for (size_t k = 0; k < pooled.place_slots; ++k)
     for (vams_dev_owned *o = pooled.places[k], *next; o; o = next) next = o->next, record_free(o);
   for (size_t k = 0; k < pooled.block_slots; ++k)
-    for (vams_dev_shared *b = pooled.blocks[k], *next; b; b = next) next = b->next, free(b);
+    for (vams_dev_shared *b = pooled.blocks[k], *next; b; b = next) next = b->next, free(b->recipe), free(b);
+  memset(pooled.made, 0, sizeof pooled.made);
   free(pooled.places), free(pooled.blocks);
   pooled.places = NULL, pooled.blocks = NULL;
   pooled.place_slots = pooled.num_places = pooled.block_slots = pooled.num_blocks = 0;

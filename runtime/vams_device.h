@@ -155,7 +155,8 @@ void vams_dev_row(const vams_dev_instance* d, const vams_dev_override* over, uin
 
 typedef struct vams_dev_card {
   const vams_model* m;
-  uint32_t prepared, reserved;
+  uint32_t prepared;
+  uint32_t edition; /* no two calls of card_prepare in a process give the same number; 0: they are used up */
   double host[VAMS_HOST_FIELDS];
 } vams_dev_card;
 
@@ -251,6 +252,11 @@ extern const vams_contract vams_dev_contract;
  * `site` as env says (lim_flags, lim_prev, lim_fns), recorded in env->lim_next. `kind` is
  * vams_lim_kind; args are the arguments after the access. */
 double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs);
+/* ... where the kernel has an environment and knows the function, with the arguments that function takes. */
+double vams_dev_limit_pnjlim(vams_env* env, uint32_t site, double access, double vt, double vcrit);
+double vams_dev_limit_fetlim(vams_env* env, uint32_t site, double access, double vto);
+double vams_dev_limit_limvds(vams_env* env, uint32_t site, double access);
+double vams_dev_limit_limitlog(vams_env* env, uint32_t site, double access, double tol);
 /* ... in eval_nodes_noise: the value the evaluation had. */
 double vams_dev_limited(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs);
 

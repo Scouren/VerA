@@ -80,6 +80,9 @@ const std::string& llvmIdentity();  // of a cache key: LLVM's version, its build
 // sqrt and abs are single instructions at any width: LLVM's intrinsic, else null.
 const char* mathIntrinsic(Builtin b);
 
+// Metadata of an instruction that gives an address: nothing behind it is written from there to the end of the function. LLVM has no such
+// fact for an address that was loaded; order.cpp then moves and repeats the loads through it as those of a readonly argument.
+inline constexpr std::string_view kFixedArray = "vamsc.fixed";
 // ---- one LLVM module ------------------------------------------------------------------------
 struct Unit {
   std::string tag = "unit";                // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
@@ -181,6 +184,10 @@ struct Unit {
                                      LLVMValueAsMetadata(ci32(yes ? 1 : odds))};
     LLVMSetMetadata(br, LLVMGetMDKindIDInContext(c, "prof", 4),
                     LLVMMetadataAsValue(c, LLVMMDNodeInContext2(c, w.data(), w.size())));
+  }
+  void fixedArray(LLVMValueRef address) const {
+    LLVMSetMetadata(address, LLVMGetMDKindIDInContext(c, kFixedArray.data(), static_cast<unsigned>(kFixedArray.size())),
+                    LLVMMetadataAsValue(c, LLVMMDNodeInContext2(c, nullptr, 0)));
   }
   // The same address or integer, in a register, from where LLVM does not know it.
   LLVMValueRef opaque(LLVMBuilderRef at, LLVMValueRef value) const {

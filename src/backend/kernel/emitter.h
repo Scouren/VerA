@@ -488,6 +488,7 @@ class KernelEmitter {
   void takeRequests(LLVMValueRef state);
   void delaySite(uint32_t i, const std::vector<uint32_t>& cells, LLVMValueRef args, LLVMValueRef partials);
   void limit(uint32_t i, const std::vector<uint32_t>& cells);
+  void limitedTo(uint32_t i, const std::vector<uint32_t>& cells, LLVMValueRef access, LLVMValueRef lim);
   void tableModel(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells);
   void callImpure(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells);
   bool simparam(uint32_t i, const std::vector<uint32_t>& cells);

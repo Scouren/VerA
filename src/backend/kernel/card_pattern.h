@@ -45,12 +45,16 @@ class CardPattern {
   Id none_ = 0, all_ = 0;
   Id is(uint64_t set) {
     auto [at, fresh] = isKnown_.try_emplace(set, static_cast<Id>(ops.size()));
-    if (fresh) ops.push_back({VAMS_SET_IS, static_cast<uint32_t>(sets.size()), 0}), sets.push_back(set);
+    if (fresh)
+      ops.push_back({VAMS_SET_IS, static_cast<uint32_t>(sets.size()), 0}), sets.push_back(set), can_.push_back(set);
     return at->second;
   }
   Id op(uint32_t what, Id a, uint32_t b) {
     auto [at, fresh] = known_.try_emplace({what, a, b}, static_cast<Id>(ops.size()));
-    if (fresh) ops.push_back({what, a, b});
+    if (fresh) {
+      ops.push_back({what, a, b});
+      can_.push_back(what == VAMS_SET_OR ? can_[a] | can_[b] : what == VAMS_SET_AND ? can_[a] & can_[b] : can_[a]);
+    }
     return at->second;
   }
   const uint64_t* constant(Id a) const { return ops[a].what == VAMS_SET_IS ? &sets[ops[a].a] : nullptr; }
@@ -58,6 +62,11 @@ class CardPattern {
     if (a == b || b == none_ || a == all_) return a;
     if (a == none_ || b == all_) return b;
     if (constant(a) && constant(b)) return is(*constant(a) | *constant(b));
+    // both ways out of a branch
+    if (const auto &p = ops[a], &q = ops[b];
+        p.a == q.a && p.b == q.b &&
+        ((p.what == VAMS_SET_IF && q.what == VAMS_SET_UNLESS) || (p.what == VAMS_SET_UNLESS && q.what == VAMS_SET_IF)))
+      return p.a;
     return op(VAMS_SET_OR, std::min(a, b), std::max(a, b));
   }
   Id both(Id a, Id b) {
@@ -86,6 +95,8 @@ class CardPattern {
   // The sets for the default card; what is not known of it can be anything.
   std::vector<uint64_t> evaluate() const;
   void keepOnly(Id last);
+  // Per set: the unknowns that can be in it, whatever the card.
+  std::vector<uint64_t> can_;
 };
 
 }  // namespace vams::be

@@ -12,13 +12,10 @@ no OSDI_LIM_TABLE: every limiter is the library's own
 limit iterate 1 (INIT_LIM): returned 0, pnjlim called 0 time(s)
   node p: I = 6.3890561, -lim_rhs = 0, 0
   node n: I = -6.3890561, -lim_rhs = 0, 0
-  state 0 = 2
 limit iterate 2 (ENABLE_LIM): returned 0, pnjlim called 0 time(s)
   node p: I = 6.3890561, -lim_rhs = 0, 0
   node n: I = -6.3890561, -lim_rhs = 0, 0
-  state 0 = 2
 limit iterate 3 (ENABLE_LIM): returned 0, pnjlim called 0 time(s)
   node p: I = 6.3890561, -lim_rhs = 0, 0
   node n: I = -6.3890561, -lim_rhs = 0, 0
-  state 0 = 2
 checks: 71 passed, 0 failed

@@ -515,20 +515,24 @@ LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes) {
 }
 
 // exp, log and pow of one lane, called often by functions with many live values: the library's body in the
-// module, in a calling convention that keeps the vector registers. A library call has to be taken as one
-// that changes all of them, so everything alive across it would go through memory. Null: another function, or a target
-// without AVX-512: there the callee has no register that is free, and saving four costs what it saves (PSP103 for
-// x86-64-v3 ran 7 % more instructions).
+// module. A library call has to be taken as one that changes all vector registers, so everything alive across it would go
+// through memory. With AVX-512 a calling convention keeps them. With 16 registers saving the four that the callee uses costs
+// what it saves (PSP103 for x86-64-v3 ran 7 % more instructions): there the caller is told which it uses (-enable-ipra,
+// initLlvm), and keeps its numbers in the others. Null: another function, or a target without the instruction.
 LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c) {
-  if (!x.target.fma || !x.target.avx512 || x.target.gpu || !x.target.triple.starts_with("x86_64") ||
+  if (!x.target.fma || x.target.gpu || !x.target.triple.starts_with("x86_64") ||
       !(name == "exp" || name == "log" || name == "pow"))
     return nullptr;
   for (const Entry& e : kEntries) {
     if (e.name != name) continue;
+    const bool keeps = x.target.avx512;
     std::array<LLVMTypeRef, 2> params{x.f64, x.f64};
     LLVMValueRef fn = define(x, std::format("vamsc_gm_kept_{}", name),
                              LLVMFunctionType(x.f64, params.data(), e.args, 0), 1, [&](LLVMValueRef f) {
-                               keepRegisters(x, f);
+                               if (keeps)
+                                 keepRegisters(x, f);
+                               else
+                                 x.attr(f, LLVMAttributeFunctionIndex, "noinline");
                                cur->branches = true;
                                cur->tables = x.opaque(cur->b, IrOps::keptTables());
                                IrF p = IrF::of(LLVMGetParam(f, 0));
@@ -536,7 +540,7 @@ LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueR
                              });
     std::array<LLVMValueRef, 2> args{a, c};
     LLVMValueRef call = LLVMBuildCall2(x.b, LLVMGlobalGetValueType(fn), fn, args.data(), e.args, "");
-    LLVMSetInstructionCallConv(call, kPreserveAll);
+    if (keeps) LLVMSetInstructionCallConv(call, kPreserveAll);
     return call;
   }
   return nullptr;

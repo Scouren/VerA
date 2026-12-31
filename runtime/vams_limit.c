@@ -140,6 +140,30 @@ double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access
   return v;
 }
 
+/* vams_dev_limit for one function, its arguments in registers. */
+#define VAMS_LIMIT_WITH(name, kind, parameters, ...)                                                                   \
+  double vams_dev_limit_##name parameters {                                                                            \
+    const uint32_t how = env->lim_flags & (VAMS_LIM_INIT | VAMS_LIM_ENABLE);                                           \
+    double v = access;                                                                                                 \
+    if (how) {                                                                                                         \
+      vams_dev_##name##_fn* limit = vams_dev_##name;                                                                   \
+      void* given =                                                                                                    \
+          env->lim_fns ? env->lim_fns[kind] : NULL; /* the simulator's (an object pointer, as POSIX allows) */         \
+      bool check = false;                                                                                              \
+      if (given) memcpy(&limit, &given, sizeof given);                                                                 \
+      v = limit((how & VAMS_LIM_INIT) != 0, &check, access, env->lim_prev ? env->lim_prev[site] : 0.0, ##__VA_ARGS__); \
+      if (isnan(v)) v = access;                                                                                        \
+      if (check || v != access) env->limited = 1;                                                                      \
+    }                                                                                                                  \
+    if (env->lim_next) env->lim_next[site] = v;                                                                        \
+    return v;                                                                                                          \
+  }
+VAMS_LIMIT_WITH(pnjlim, VAMS_LIM_PNJLIM, (vams_env * env, uint32_t site, double access, double vt, double vcrit), vt,
+                vcrit)
+VAMS_LIMIT_WITH(fetlim, VAMS_LIM_FETLIM, (vams_env * env, uint32_t site, double access, double vto), vto)
+VAMS_LIMIT_WITH(limvds, VAMS_LIM_LIMVDS, (vams_env * env, uint32_t site, double access))
+VAMS_LIMIT_WITH(limitlog, VAMS_LIM_LIMITLOG, (vams_env * env, uint32_t site, double access, double tol), tol)
+
 double vams_dev_limited(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args,
                         uint32_t nargs) {
   return env->lim_next ? env->lim_next[site] : vams_dev_limit(env, site, kind, access, args, nargs);

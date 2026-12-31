@@ -391,6 +391,7 @@ void KernelEmitter::chooseWarm() {
   // more: a load can go to where it is used, however far, instead of holding a register from the top.
   warmCard_ = x.opaque(b, LLVMBuildSelect(b, cold, card, made, ""));
   warmOwn_ = x.opaque(b, LLVMBuildSelect(b, cold, own, at(made, plan->card ? plan->card - 1 : 0), ""));
+  x.fixedArray(warmCard_), x.fixedArray(warmOwn_);
 }
 
 LLVMValueRef KernelEmitter::warmCell(uint32_t cell) {

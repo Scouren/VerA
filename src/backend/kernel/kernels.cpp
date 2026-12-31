@@ -67,9 +67,9 @@
 
 namespace vams::be {
 
-// A compact model this long gets no second copy of its computation for the evaluations without charges
-// at the default level: 2 % less work for one iterate of a DC solution costs a quarter of the compile time.
-// Counted by bodySize.
+// A compact model this long gets no second copy of its computation for the evaluations without charges in a contract
+// library at the default level: it costs a quarter of the compile time. An OSDI library has it: without the charges an iterate of a DC
+// solution takes 0.61 (BSIM4), 0.65 (MEXTRAM), 0.80 (HICUM), 0.83 (PSP103), 0.95 (HiSIM2) of the instructions. Counted by bodySize.
 constexpr size_t kLongModel = 1250;
 
 constexpr uint32_t kSplitCache =
@@ -452,7 +452,7 @@ class NodeKernels {
     };
     if (!kernel(nodes, Variant::Nodes, "_eval_nodes")) return false;
     out.nodes = nodes->fn;
-    if (flattened(m) || (x.opt.optLevel < 3 && long_)) {
+    if (flattened(m) || (x.opt.optLevel < 3 && long_ && !osdi)) {
       finishKernel(x, m, out.nodes, true);
       out.resist = resistThroughNodes(x, out.table, out.nodes, name + "_eval_nodes_resist");
       return true;

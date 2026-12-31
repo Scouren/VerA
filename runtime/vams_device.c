@@ -19,6 +19,7 @@
 #include "vams_owned.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -281,6 +282,9 @@ static uint32_t card_prepare(void* card, char* report, uint32_t size) {
     result = compute_card(m, values, AT(const char*, card, l.card_text), given, AT(double, card, l.card_out),
                           AT(const char*, card, l.card_out_text), report, size);
   c->prepared = result == VAMS_CARD_OK;
+  static atomic_uint_least64_t editions;
+  const uint64_t edition = atomic_fetch_add_explicit(&editions, 1, memory_order_relaxed) + 1;
+  c->edition = edition <= UINT32_MAX ? (uint32_t)edition : 0;
   return result;
 }
 
@@ -417,12 +421,13 @@ typedef struct setup_work {
   double *row, *cache;
   const char** text;
   uint8_t *given, *ports;
+  void* recipe; /* what the block is computed from (recipe_of); or null */
+  uint32_t recipe_size;
 } setup_work;
 static void work_drop(setup_work* w) {
-  free(w->block), free(w->of_card), free(w->scratch);
+  free(w->block), free(w->of_card), free(w->scratch), free(w->recipe);
 }
 static int work_begin(setup_work* w, vams_dev_instance* d, const vams_model* m, const vams_dev_layout* l) {
-  memset(w, 0, sizeof *w);
   char* into = (char*)d;
   if (l->share & VAMS_DEV_SHARE) {
     const int keeps_row = (l->share & VAMS_DEV_SHARE_ROW) != 0;
@@ -438,6 +443,16 @@ static int work_begin(setup_work* w, vams_dev_instance* d, const vams_model* m, 
   w->ports = AT(uint8_t, into, l->inst_ports);
   w->cache = w->of_card ? (double*)vams_dev_block_bytes(w->of_card) : AT(double, into, l->inst_cache);
   return 0;
+}
+/* The instance reads this block from now on, and holds it. */
+static void take_block(vams_dev_instance* d, const vams_dev_layout* l, vams_dev_shared* block) {
+  vams_dev_own_block(d->owned, block);
+  char* into = vams_dev_block_bytes(block);
+  d->row = (l->share & VAMS_DEV_SHARE_ROW) ? AT(double, into, l->inst_row) : NULL;
+  d->cache = AT(double, into, l->inst_cache);
+  d->env.param_given = AT(uint8_t, into, l->inst_given);
+  d->env.port_connected = AT(uint8_t, into, l->inst_ports);
+  d->env.param_text = d->row ? AT(const char*, into, l->inst_text) : NULL;
 }
 /* The computed values become the instance's: equal blocks are one. */
 static int work_adopt(setup_work* w, vams_dev_instance* d, const vams_model* m, const vams_dev_layout* l) {
@@ -459,15 +474,34 @@ static int work_adopt(setup_work* w, vams_dev_instance* d, const vams_model* m, 
     w->block = vams_dev_block_share(w->block, l->shared_size, NULL);
   }
   if (!w->block) return -1;
-  vams_dev_own_block(d->owned, w->block);
-  into = vams_dev_block_bytes(w->block);
+  take_block(d, l, w->block);
+  if (w->recipe) vams_dev_block_remember(w->block, w->recipe, w->recipe_size);
   w->block = NULL;
-  d->row = (l->share & VAMS_DEV_SHARE_ROW) ? AT(double, into, l->inst_row) : NULL;
-  d->cache = AT(double, into, l->inst_cache);
-  d->env.param_given = AT(uint8_t, into, l->inst_given);
-  d->env.port_connected = AT(uint8_t, into, l->inst_ports);
-  d->env.param_text = d->row ? AT(const char*, into, l->inst_text) : NULL;
   return 0;
+}
+/* All that a shared block follows from: the card as card_prepare left it, and what is the instance's own. Not where a text is given
+ * per instance (null then, or without memory). */
+typedef struct vams_dev_recipe {
+  const vams_model* m;
+  uint64_t edition, ports;
+  uint32_t connected, num_over;
+  double temperature, mfactor;
+  struct {
+    uint64_t param;
+    double value;
+  } over[];
+} vams_dev_recipe;
+static vams_dev_recipe* recipe_of(const vams_dev_card* c, uint32_t connected, uint64_t ports, double temperature,
+                                  double mfactor, const vams_dev_override* over, uint32_t num_over, uint32_t* size) {
+  for (uint32_t k = 0; k < num_over; ++k)
+    if (is_string(c->m, over[k].param)) return NULL;
+  *size = (uint32_t)(sizeof(vams_dev_recipe) + num_over * sizeof(((vams_dev_recipe*)0)->over[0]));
+  vams_dev_recipe* r = c->edition ? (vams_dev_recipe*)malloc(*size) : NULL;
+  if (!r) return NULL;
+  r->m = c->m, r->edition = c->edition, r->ports = ports, r->connected = connected, r->num_over = num_over;
+  r->temperature = temperature, r->mfactor = mfactor;
+  for (uint32_t k = 0; k < num_over; ++k) r->over[k].param = over[k].param, r->over[k].value = over[k].value;
+  return r;
 }
 
 static void make_context(vams_dev_instance* d, const vams_model* m) {
@@ -587,10 +621,17 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
     say(report, size, text);
     return VAMS_CARD_PORTS;
   }
+  const double host_ports = c->host[VAMS_HOST_PORTS];
+  const uint64_t mask = host_ports < 0 ? ~(uint64_t)0 : (uint64_t)host_ports;
   setup_work w;
-  const int room = work_begin(&w, d, m, &l) == 0;
-  const uint32_t result =
-      room ? row_values(m, card, over, num_over, w.given, w.row, w.text, report, size) : VAMS_CARD_TYPE;
+  memset(&w, 0, sizeof w);
+  if ((l.share & VAMS_DEV_SHARE) && d->owned)
+    w.recipe = recipe_of(c, connected, mask, temperature, mfactor, over, num_over, &w.recipe_size);
+  vams_dev_shared* made = w.recipe ? vams_dev_block_made_of(w.recipe, w.recipe_size) : NULL;
+  const int room = made || work_begin(&w, d, m, &l) == 0;
+  const uint32_t result = made   ? VAMS_CARD_OK
+                          : room ? row_values(m, card, over, num_over, w.given, w.row, w.text, report, size)
+                                 : VAMS_CARD_TYPE;
   if (result) {
     work_drop(&w);
     if (!room) say(report, size, "out of memory\n");
@@ -599,18 +640,19 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   d->mfactor = mfactor;
   d->temperature = temperature;
   d->connected = connected;
-  const double host_ports = c->host[VAMS_HOST_PORTS];
-  const uint64_t mask = host_ports < 0 ? ~(uint64_t)0 : (uint64_t)host_ports;
-  for (uint32_t i = 0; i < m->num_terminals; ++i) w.ports[i] = i < connected && (i >= 64 || ((mask >> i) & 1u));
+  for (uint32_t i = 0; !made && i < m->num_terminals; ++i)
+    w.ports[i] = i < connected && (i >= 64 || ((mask >> i) & 1u));
   if ((m->flags & VAMS_FLAG_NEEDS_ENV) && !(l.share & VAMS_DEV_NO_CTX) && !d->ctx) make_context(d, m);
   make_env(d, c, &l, &w);
   if (d->ctx) vams_ctx_new_card(d->ctx);
   if (l.share & VAMS_DEV_SIMPARAM) simparams_of_host(d, c, &l);
-  if (m->setup_env)
+  if (made)
+    take_block(d, &l, made);
+  else if (m->setup_env)
     m->setup_env(w.row, d->temperature, w.cache, &d->env);
   else if (m->setup)
     m->setup(w.row, d->temperature, w.cache);
-  const int adopted = work_adopt(&w, d, m, &l) == 0;
+  const int adopted = made || work_adopt(&w, d, m, &l) == 0;
   work_drop(&w);
   if (adopted) {
     if (d->ctx) simparams_of_context(d, c, &l);

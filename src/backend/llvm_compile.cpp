@@ -43,7 +43,7 @@ struct ModuleConfig {
   bool bitcode = false;  // the result is ThinLTO bitcode (link.cpp), not machine code
   OrderOptions order;    // of compact kernels, after the passes (order.cpp)
   std::string text() const {
-    return std::format("vamsc-module-6|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
+    return std::format("vamsc-module-7|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
                        target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object", order.text());
   }

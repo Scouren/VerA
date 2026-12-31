@@ -194,30 +194,50 @@ std::vector<uint64_t> CardPattern::evaluate() const {
   return v;
 }
 
+// The program that makes set `last`, and of every set in it only the unknowns that `last` hangs on: with the others gone most
+// operations change nothing. Again until it gets no shorter.
 void CardPattern::keepOnly(Id last) {
-  std::vector<uint32_t> to(ops.size(), kNone32);
-  std::vector<uint8_t> live(ops.size(), 0);
-  live[last] = 1;
-  for (Id k = last + 1; k-- > 0;) {
-    if (!live[k] || ops[k].what == VAMS_SET_IS) continue;
-    live[ops[k].a] = 1;
-    if (ops[k].what == VAMS_SET_OR || ops[k].what == VAMS_SET_AND) live[ops[k].b] = 1;
-  }
-  std::vector<vams_dev_set_op> kept;
-  std::vector<uint64_t> named;
-  for (Id k = 0; k <= last; ++k) {
-    if (!live[k]) continue;
-    vams_dev_set_op o = ops[k];
-    if (o.what == VAMS_SET_IS)
-      named.push_back(sets[o.a]), o.a = static_cast<uint32_t>(named.size() - 1);
-    else {
-      o.a = to[o.a];
-      if (o.what == VAMS_SET_OR || o.what == VAMS_SET_AND) o.b = to[o.b];
+  for (size_t before = SIZE_MAX; ops.size() < before;) {
+    before = ops.size();
+    std::vector<uint64_t> wanted(ops.size(), 0);
+    wanted[last] = ~uint64_t(0);
+    for (Id k = last + 1; k-- > 0;) {
+      const vams_dev_set_op& o = ops[k];
+      if (wanted[k] == 0 || o.what == VAMS_SET_IS) continue;
+      const bool two = o.what == VAMS_SET_OR || o.what == VAMS_SET_AND, common = o.what == VAMS_SET_AND;
+      wanted[o.a] |= common ? wanted[k] & can_[o.b] : wanted[k];
+      if (two) wanted[o.b] |= common ? wanted[k] & can_[o.a] : wanted[k];
     }
-    to[k] = static_cast<uint32_t>(kept.size());
-    kept.push_back(o);
+    const std::vector<vams_dev_set_op> old = std::exchange(ops, {});
+    const std::vector<uint64_t> named = std::exchange(sets, {});
+    can_.clear(), known_.clear(), isKnown_.clear();
+    none_ = is(0), all_ = is(~uint64_t(0));
+    std::vector<Id> to(last + 1, none_);
+    // whether a constant has all of the wanted that can be in the other
+    auto covers = [&](Id c, Id other, uint64_t bits) {
+      return constant(c) && (can_[other] & bits & ~*constant(c)) == 0;
+    };
+    for (Id k = 0; k <= last; ++k) {
+      if (wanted[k] == 0) continue;
+      const vams_dev_set_op& o = old[k];
+      const uint64_t bits = wanted[k];
+      Id made = none_;
+      if (o.what == VAMS_SET_IS) {
+        made = is(named[o.a] & bits);
+      } else if (const Id a = to[o.a]; o.what == VAMS_SET_OR) {
+        const Id b = to[o.b];
+        made = covers(a, b, bits) ? a : covers(b, a, bits) ? b : either(a, b);
+      } else if (o.what == VAMS_SET_AND) {
+        const Id b = to[o.b];
+        made = covers(a, b, bits) ? b : covers(b, a, bits) ? a : both(a, b);
+      } else if (a != none_) {
+        made = op(o.what, a, o.b);
+      }
+      to[k] = (can_[made] & bits) == 0 ? none_ : made;
+    }
+    last = to[last];
+    ops.resize(last + 1);  // the answer is the last one's
   }
-  ops = std::move(kept), sets = std::move(named);
 }
 
 }  // namespace vams::be

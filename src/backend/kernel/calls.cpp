@@ -336,17 +336,37 @@ void KernelEmitter::limit(uint32_t i, const std::vector<uint32_t>& cells) {
   const NodeTable::Limit& site = T_->limits[a.index];
   LLVMValueRef access = cells.empty() ? zero : value(i, cells[0]);
   const uint32_t n = cells.size() > 2 ? static_cast<uint32_t>(cells.size() - 2) : 0;
-  LLVMValueRef args = buffer(BufArgs, x.f64, std::max(n, 1u), "limit_args");
-  for (uint32_t k = 0; k < n; ++k) {
+  // the function's own entry, its arguments in registers
+  static constexpr const char* kLimit[VAMS_LIM_KINDS] = {"vams_dev_limit_pnjlim", "vams_dev_limit_fetlim",
+                                                         "vams_dev_limit_limvds", "vams_dev_limit_limitlog"};
+  static constexpr uint32_t kTakes[VAMS_LIM_KINDS] = {2, 1, 0, 1};
+  auto argument = [&](uint32_t k) {
     const ir::Inst& c = body.insts[cells[k + 2]];
-    bool omitted = c.a == kNone32 || c.type == Type::String;
-    storeAt(omitted ? LLVMConstReal(x.f64, std::nan("")) : value(i, cells[k + 2]), args, k);
+    const bool omitted = c.a == kNone32 || c.type == Type::String;
+    return omitted ? LLVMConstReal(x.f64, std::nan("")) : value(i, cells[k + 2]);
+  };
+  if (needsEnv_ && !repeats() && site.kind < VAMS_LIM_KINDS && n >= kTakes[site.kind]) {
+    LLVMValueRef where = x.ci32(a.index);
+    const char* f = kLimit[site.kind];
+    switch (kTakes[site.kind]) {
+      case 0: return limitedTo(i, cells, access, runtime(f, x.f64, {env, where, access}));
+      case 1: return limitedTo(i, cells, access, runtime(f, x.f64, {env, where, access, argument(0)}));
+      default: return limitedTo(i, cells, access, runtime(f, x.f64, {env, where, access, argument(0), argument(1)}));
+    }
   }
+  LLVMValueRef args = buffer(BufArgs, x.f64, std::max(n, 1u), "limit_args");
+  for (uint32_t k = 0; k < n; ++k) storeAt(argument(k), args, k);
   LLVMValueRef lim = device_ ? deviceLimit(a.index, site.kind, access, args, n)
                              : runtime(repeats() ? "vams_dev_limited" : "vams_dev_limit", x.f64,
                                        {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});
+  limitedTo(i, cells, access, lim);
+}
+
+// The value of $limit call i, `lim`, and its derivatives.
+void KernelEmitter::limitedTo(uint32_t i, const std::vector<uint32_t>& cells, LLVMValueRef access, LLVMValueRef lim) {
+  const uint32_t col = D.auxOf[i];
   val_[i] = lim;
-  store(fsub(lim, access), delta_[a.index]);
+  store(fsub(lim, access), delta_[D.auxCol(col).index]);
   if (W_)
     return vectors(i, [&](uint32_t g) {
       LLVMValueRef t = cells.empty() ? nullptr : vectorOf(cells[0], g);

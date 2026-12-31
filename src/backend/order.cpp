@@ -21,7 +21,7 @@
 // Rules of what may move (classify):
 //   * Free: arithmetic, comparisons, shuffles, addresses; calls that touch no memory, return and do not
 //     throw; loads from memory that nothing in the function can write (an argument that is noalias and
-//     readonly, a constant). Not integer division (it traps).
+//     readonly, a constant, what stands behind a kFixedArray). Not integer division (it traps).
 //   * A free instruction never moves above its own block when that could be undefined there: a load whose
 //     place is not known to be readable whatever way is taken (readable), a load with metadata, a call with
 //     noundef arguments or result. The flags nsw, exact, inbounds and the fast-math flags give poison at
@@ -461,6 +461,10 @@ class Order {
         b.to = static_cast<int64_t>(LLVMGetEnumAttributeValue(a)), b.any = true;
     } else if (LLVMIsAAllocaInst(v)) {
       b.is = Array::Own;
+    } else if (LLVMIsAInstruction(v) &&
+               LLVMGetMetadata(v, LLVMGetMDKindIDInContext(LLVMGetTypeContext(LLVMTypeOf(v)), kFixedArray.data(),
+                                                           static_cast<unsigned>(kFixedArray.size())))) {
+      b.is = Array::Fixed;
     } else if (LLVMIsAGlobalVariable(v)) {
       b.is = LLVMIsGlobalConstant(v) ? Array::Fixed : Array::Own;
       if (LLVMGetInitializer(v))

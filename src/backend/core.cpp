@@ -22,6 +22,7 @@
 #include "../../runtime/vams_core.h"
 #include "../../runtime/vams_device.h"
 #include "../../runtime/vams_model.h"
+#include "kernel/card_pattern.h"
 #include "core_entries.h"
 #include "core_facts.h"
 #include "core_limit.h"
@@ -64,6 +65,7 @@ class CoreModel {
   std::expected<void, std::string> kernels();
   void unknowns();
   void outputs();
+  std::string restSteps(const std::vector<uint64_t>& pattern) const;
   std::string storeSteps(const std::vector<uint32_t>& from, const std::vector<uint32_t>& columns, const std::vector<uint32_t>& rowOf,
                          uint32_t rows) const;
   void sources();
@@ -179,6 +181,7 @@ void CoreModel::outputs() {
     add(1, unknown(e.row), unknown(e.col), 2 * n + k);
     columns.push_back(unknown(e.col)), rowOf.push_back(place(rows, unknown(e.row)));
     pattern[unknown(e.row)] |= uint64_t(1) << unknown(e.col);
+    facts.conductive.emplace_back(unknown(e.row), unknown(e.col));
   }
   set("static", list.size());
   for (uint32_t s = 0; s < sites.size(); ++s) {
@@ -188,15 +191,65 @@ void CoreModel::outputs() {
       if (twin(u) == sites[s]) stamps.push_back(std::format("[3 x i8] [i8 {}, i8 {}, i8 1]", s, u));
   }
   for (uint32_t k = 0; k < entries; ++k)
-    if (const NodeEntry& e = t.entries[k]; e.react && twin(unknown(e.row)) == kNone32)
-      add(3, place(sites, unknown(e.row)), unknown(e.col), 2 * n + entries + k);
+    if (const NodeEntry& e = t.entries[k]; e.react) {
+      facts.capacitive.emplace_back(unknown(e.row), unknown(e.col));
+      if (twin(unknown(e.row)) == kNone32) add(3, place(sites, unknown(e.row)), unknown(e.col), 2 * n + entries + k);
+    }
   set("rows", rows.size()), set("sites", sites.size()), set("stamps", stamps.size()), set("outputs", list.size()),
       set("entries", entries);
   set("partials", rowOf.size()), set("room", 2 * size_t(n) + 2 * size_t(entries));
   table("outputs", arrayOf("[3 x i8]", list));
   table("stamps", arrayOf("[3 x i8]", stamps));
-  table("pattern", numbers("i64", pattern));
+  values["restSteps"] = restSteps(pattern);
   values["storeSteps"] = storeSteps(from, columns, rowOf, static_cast<uint32_t>(rows.size()));
+}
+
+// Per unknown the set its current depends on at rest, of the declared one `pattern`, into %own: the program of
+// GpuLaneKernels::restOps, a line an operation.
+std::string CoreModel::restSteps(const std::vector<uint64_t>& pattern) const {
+  std::string text;
+  std::vector<std::string> sets;
+  auto byUnknown = [&](uint64_t nodes) {
+    uint64_t set = 0;
+    for (uint32_t u = 0; u < nodeOf.size(); ++u) set |= (nodes >> nodeOf[u] & 1) << u;
+    return set;
+  };
+  for (const vams_dev_set_op& o : lanes.restOps) {
+    const size_t k = sets.size();
+    if (o.what == VAMS_SET_IS) {
+      sets.push_back(std::to_string(byUnknown(lanes.restSets[o.a])));
+      continue;
+    }
+    sets.push_back(std::format("%set{}", k));
+    if (o.what == VAMS_SET_OR || o.what == VAMS_SET_AND) {
+      text += std::format("  %set{} = {} i64 {}, {}\n", k, o.what == VAMS_SET_OR ? "or" : "and", sets[o.a], sets[o.b]);
+      continue;
+    }
+    if (o.b & CardPattern::kParameter) {
+      text += std::format(
+          "  %cell.at{0} = getelementptr double, ptr %card, i32 {1}\n  %cell{0} = load double, ptr %cell.at{0}\n"
+          "  %holds{0} = fcmp {2} double %cell{0}, 0.0\n  %set{0} = select i1 %holds{0}, i64 {3}, i64 0\n",
+          k, o.b & ~CardPattern::kParameter, o.what == VAMS_SET_UNLESS_ZERO ? "une" : "oeq", sets[o.a]);
+      continue;
+    }
+    const bool number = o.what == VAMS_SET_UNLESS_ZERO;
+    text += std::format("  %cell.at{0} = getelementptr double, ptr %cache, i32 {1}\n", k, number ? o.b : o.b / 64);
+    text += number ? std::format(
+                         "  %cell{0} = load double, ptr %cell.at{0}\n  %holds{0} = fcmp une double %cell{0}, 0.0\n", k)
+                   : std::format(
+                         "  %cell{0} = load i64, ptr %cell.at{0}\n  %bit{0} = and i64 %cell{0}, {1}\n"
+                         "  %holds{0} = icmp {2} i64 %bit{0}, 0\n",
+                         k, uint64_t(1) << o.b % 64, o.what == VAMS_SET_IF ? "ne" : "eq");
+    text += std::format("  %set{0} = select i1 %holds{0}, i64 {1}, i64 0\n", k, sets[o.a]);
+  }
+  for (uint32_t u = 0; u < nodeOf.size(); ++u) {
+    const uint32_t row = nodeOf[u] < lanes.restRows.size() ? lanes.restRows[nodeOf[u]] : kNone32;
+    text += std::format(
+        "  %own{0} = and i64 {1}, {2}\n  %own.at{0} = getelementptr i64, ptr %own, i32 {0}\n  store i64 %own{0}, ptr "
+        "%own.at{0}\n",
+        u, row == kNone32 ? "-1" : sets[row], pattern[u]);
+  }
+  return text;
 }
 
 // core.store as straight code: `from` has the place of each output in %out, the conductances' columns and rows stand beside. Eight
@@ -372,6 +425,32 @@ void CoreModel::limits() {
   facts.seeds = limited.seeds, facts.limits = !limited.steps.empty(), facts.limitPlan = limited.plan;
 }
 
+// The states that a step is bounded by, as SPICE bounds it by each of the gate's three charges and not by their sum at a node: a
+// model that adds up Meyer's charges from point to point keeps them, and gives each to a `ddt` of its own, alone or beside other
+// terms. None unless there are three.
+static std::array<uint32_t, 3> boundingStates(const AmirModule& m, const std::vector<uint32_t>& cellOf) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  std::map<uint32_t, uint32_t> stateOf;  // per value that a point leaves in a state, the state
+  for (const ir::Inst& in : insts)
+    if (static_cast<AOp>(in.op) == AOp::Store && in.b == kNone32)
+      if (const auto at = std::ranges::find(cellOf, m.memory[in.a].first); at != cellOf.end())
+        stateOf[in.c] = static_cast<uint32_t>(at - cellOf.begin());
+  std::vector<uint32_t> found;
+  for (const ir::Inst& ddt : insts) {
+    if (static_cast<AOp>(ddt.op) != AOp::Ddt) continue;
+    std::vector<uint32_t> terms{ddt.a};
+    for (size_t k = 0; k < terms.size() && k < 64; ++k) {
+      const uint32_t term = terms[k];  // (the list grows)
+      if (const auto at = stateOf.find(term); at != stateOf.end())
+        found.push_back(at->second);
+      else if (const ir::Inst& in = insts[term]; static_cast<AOp>(in.op) == AOp::Add)
+        terms.push_back(in.a), terms.push_back(in.b);
+    }
+  }
+  if (found.size() != 3) return {kNone32, kNone32, kNone32};
+  return {found[0], found[1], found[2]};
+}
+
 void CoreModel::layout() {
   const NodeTable& t = lanes.table;
   // A variable that every evaluation writes before it reads it carries nothing from one point to the next.
@@ -385,7 +464,7 @@ void CoreModel::layout() {
       if (v.retained && !written[k]) cellOf.push_back(v.first + j), state.push_back(cells[v.first + j]);
     }
   }
-  facts.cellOf = cellOf, facts.state = state;
+  facts.cellOf = cellOf, facts.state = state, facts.bounding = boundingStates(m, cellOf);
   set("state", state.size()), set("cells", cells.size());
   table("cells", numbers("double", cells));
   table("cellOf", numbers("i32", cellOf));
@@ -404,12 +483,12 @@ void CoreModel::layout() {
   tables += std::format(
       "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [11 x i8] [{}], i64 0, [4 x i64] "
       "zeroinitializer, "
-      "i64 {}, i64 {}, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
+      "i64 {}, i64 {}, i32 {}, i32 {}, {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
       "ptr @core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
       "@core.state "
       "}}\n",
-      v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(), v("outputs"),
-      v("stamps"), v("preparedWords"));
+      v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
+      boundingText(facts.bounding), v("outputs"), v("stamps"), v("preparedWords"));
 }
 
 std::expected<CoreText, std::string> CoreModel::make() {
@@ -460,6 +539,20 @@ std::expected<CoreText, std::string> CoreModel::make() {
       lanes.noise ? "call i32 @model_noise_lane(ptr %x, ptr %card, ptr null, double %T, double %time, ptr %out, ptr "
                     "%conductance, ptr %state, ptr %next, ptr %env, i64 0, i64 1, i64 0)"
                   : "add i32 0, 0";
+  auto part = [&](LLVMValueRef fn, const char* called, const char* state) {
+    return fn ? std::format(
+                    "call i32 @{}(ptr {}, ptr %card, ptr %cache, double %part.T, double %part.time, ptr %out, ptr "
+                    "%part.conductance, ptr {}, ptr %next, ptr %env, i64 0, i64 1, i64 0) alwaysinline",
+                    called, called[6] == 'l' ? "%nodes" : "%x", state)
+              : std::format(
+                    "call i32 @core.evaluate(ptr {}, ptr {}, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, "
+                    "ptr "
+                    "%env, i1 false)",
+                    called[6] == 'l' ? "%nodes" : "%x", state);
+  };
+  values["evaluateLimits"] = part(lanes.limits, "model_limits_lane", "%state");
+  values["evaluateSeed"] = part(lanes.limits, "model_limits_lane", "@core.cells");
+  values["evaluateStates"] = part(lanes.states, "model_states_lane", "%state");
   values["setup"] =
       lanes.setup ? "call void @model_setup_lane(ptr %card, double %T, ptr %cache, ptr null, i64 0, i64 1)" : "";
 

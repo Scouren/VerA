@@ -174,6 +174,21 @@ class CoreKernel {
     auto add = [&](int plane, uint32_t row, uint32_t column) {
       outputs.push_back(std::format("[3 x i8] [i8 {}, i8 {}, i8 {}]", plane, row, column));
     };
+    // The entries that the model has by the reference: a sum that is 0 by its form is none of them.
+    uint64_t rows[2] = {0, 0}, columns[2] = {0, 0};
+    for (const bool react : {false, true})
+      for (const auto& [row, column] : react ? facts.capacitive : facts.conductive) {
+        const uint8_t r = place[row], c = place[column];
+        if (r == 255 || c == 255 || k.reference == 255) continue;
+        if (r == k.reference) columns[react] |= uint64_t(1) << c;
+        if (c == k.reference) rows[react] |= uint64_t(1) << r;
+      }
+    std::array<uint32_t, 3> bounding = facts.bounding;
+    for (uint32_t& s : bounding) {
+      const auto at = std::ranges::find(k.states, s);
+      s = at == k.states.end() ? kNone32 : static_cast<uint32_t>(at - k.states.begin());
+    }
+    if (std::ranges::contains(bounding, kNone32)) bounding.fill(kNone32);
     auto site = [&](uint8_t row) {
       return static_cast<uint32_t>(std::ranges::find(k.charges, row, &StraightKernel::Entry::row) - k.charges.begin());
     };
@@ -183,7 +198,7 @@ class CoreKernel {
     for (const auto& e : k.capacitances) add(3, site(e.row), e.column);
     for (uint32_t s = 0; s < k.charges.size(); ++s) {
       stamps.push_back(std::format("[3 x i8] [i8 {}, i8 {}, i8 0]", s, k.charges[s].row));
-      if (k.columnsOf[1] && k.floating >> k.charges[s].row & 1)
+      if (columns[1] && k.floating >> k.charges[s].row & 1)
         stamps.push_back(std::format("[3 x i8] [i8 {}, i8 {}, i8 1]", s, k.reference));
     }
     for (const CoreFacts::Generator& g : facts.generators) {
@@ -201,6 +216,17 @@ class CoreKernel {
     std::vector<double> first;
     for (uint32_t s : k.states) first.push_back(facts.state[s]);
     table("state", numbers("double", first));
+    // The point at which `admit` asks for numbers: the unknowns apart from each other, one device, the time 0.
+    std::vector<double> point;
+    for (uint32_t u = 0; u < n; ++u) point.push_back(0.1 * (u + 1));
+    point.push_back(1.0);
+    if (facts.fields > 1) point.push_back(0.0);
+    point.insert(point.end(), first.begin(), first.end());
+    table("point", numbers("double", point));
+    std::vector<std::string> inputs;
+    for (size_t i = 0; i < point.size(); ++i)
+      inputs.push_back(std::format("ptr getelementptr (double, ptr @core.point, i64 {})", i));
+    table("probe", arrayOf("ptr", inputs));
     table("fieldValues", numbers("double", std::vector<double>{1.0, 0.0}));
     table("fieldNames", arrayOf("ptr", {text("mfactor"), text("$abstime")}));
     uint64_t seeds = 0;
@@ -214,12 +240,12 @@ class CoreKernel {
     tables += std::format(
         "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [11 x i8] [{}], i64 {}, [4 x i64] [i64 {}, "
         "i64 {}, i64 {}, "
-        "i64 {}], i64 0, i64 {}, i32 {}, i32 {}, [3 x i8] [i8 255, i8 255, i8 255], i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
+        "i64 {}], i64 0, i64 {}, i32 {}, i32 {}, {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
         "ptr "
         "@core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
         "@core.state }}\n",
-        values.at("symbol"), VAMS_CORE_VERSION, text(shape.kernel), counts, k.floating, k.columnsOf[0], k.rowsOf[0],
-        k.columnsOf[1], k.rowsOf[1], seeds, words, k.states.size(), outputs.size(), stamps.size(), words);
+        values.at("symbol"), VAMS_CORE_VERSION, text(shape.kernel), counts, k.floating, columns[0], rows[0], columns[1],
+        rows[1], seeds, words, k.states.size(), boundingText(bounding), outputs.size(), stamps.size(), words);
   }
 
   static constexpr std::string_view kCoreNoLimit = "\ndefine i32 @${symbol}limit(ptr %chunk) {\n  ret i32 0\n}\n";

@@ -437,23 +437,26 @@ end:
   ret i64 %answer
 }
 
-; Per row the unknowns its current can depend on, and those that the card joins with one of them.
+; Per row the unknowns its current depends on with this card, and those that the card joins with one of them.
 define void @${symbol}dc_pattern(ptr %card, ptr %rows) {
 entry:
   %roots = alloca [${unknowns} x i8], align 8
+  %own = alloca [${unknowns} x i64], align 8
+  %cache = alloca [${cacheRoom} x double], align 8
   %held = call i64 @${symbol}collapse(ptr %card, ptr %roots)
-  br label %row
+  call void @core.setup(ptr %card, ptr %cache)
+${restSteps}  br label %row
 row:
   %u = phi i32 [ 0, %entry ], [ %u.next, %store ]
   %more = icmp ult i32 %u, ${unknowns}
   br i1 %more, label %start, label %done
 start:
-  %own.at = getelementptr i64, ptr @core.pattern, i32 %u
-  %own = load i64, ptr %own.at
+  %declared.at = getelementptr i64, ptr %own, i32 %u
+  %declared = load i64, ptr %declared.at
   br label %first
 first:
   %i = phi i32 [ 0, %start ], [ %i.next, %first.next ]
-  %mask.i = phi i64 [ %own, %start ], [ %mask.j, %first.next ]
+  %mask.i = phi i64 [ %declared, %start ], [ %mask.j, %first.next ]
   %i.more = icmp ult i32 %i, ${unknowns}
   br i1 %i.more, label %second, label %store
 second:
@@ -469,7 +472,7 @@ pair:
   %joined = icmp eq i8 %i.root, %j.root
   %i.wide = zext i32 %i to i64
   %j.wide = zext i32 %j to i64
-  %own.shifted = lshr i64 %own, %i.wide
+  %own.shifted = lshr i64 %declared, %i.wide
   %own.bit = and i64 %own.shifted, 1
   %j.bit = shl i64 %own.bit, %j.wide
   %added = select i1 %joined, i64 %j.bit, i64 0
@@ -745,7 +748,12 @@ element:
   br i1 %more, label %evaluate, label %done
 evaluate:
   %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
-  %status = call i32 @core.evaluate(ptr %x, ptr %state, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 false)
+  %part.time.at = getelementptr double, ptr %fields, i32 1
+  %part.time = load double, ptr %part.time.at
+  %part.T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %part.T = load double, ptr %part.T.at
+  %part.conductance = getelementptr double, ptr %out, i32 ${nodes}
+  %status = ${evaluateStates}
   %ended = call i32 @core.flags(i32 %status)
   %flags.next = or i32 %flags, %ended
   br label %store

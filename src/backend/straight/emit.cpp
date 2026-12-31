@@ -619,12 +619,19 @@ LLVMValueRef StraightCode::admit(const std::string& name) {
       default: throw Refused("`" + std::string(kAmirOps[idx(d.op)].mnemonic) + "` of the card", 0);
     }
   }
+  std::array<LLVMValueRef, 4> finite{zero, zero, zero,
+                                     zero};  // (side by side: a chain of hundreds of sums waits for itself)
   for (uint32_t e = 0; e < table_.size(); ++e) {
     LLVMValueRef i = x.ci64(e), v = made[table_[e]];
     if (g[table_[e]].boolean) v = LLVMBuildUIToFP(b, v, x.f64, "");
     LLVMBuildStore(b, v, LLVMBuildGEP2(b, x.f64, table, &i, 1, ""));
+    // The bodies take 0 times a number of the card for 0: an entry that is finite on the shape's cards has to be so here.
+    if (!g[table_[e]].boolean && std::ranges::all_of(g.values(table_[e]), [](double at) { return std::isfinite(at); }))
+      finite[e % 4] = LLVMBuildFAdd(b, finite[e % 4], LLVMBuildFSub(b, v, v, ""), "");
   }
-  LLVMValueRef holds = LLVMConstInt(x.i1, 1, 0);
+  LLVMValueRef all =
+      LLVMBuildFAdd(b, LLVMBuildFAdd(b, finite[0], finite[1], ""), LLVMBuildFAdd(b, finite[2], finite[3], ""), "");
+  LLVMValueRef holds = LLVMBuildFCmp(b, LLVMRealOEQ, all, zero, "");
   for (const Graph::Check& c : g.checks()) {
     LLVMValueRef v = made[c.node], ok;
     if (g[c.node].boolean)

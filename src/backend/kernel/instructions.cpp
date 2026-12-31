@@ -422,7 +422,7 @@ void KernelEmitter::arithmetic(uint32_t i, const ir::Inst& in) {
     case AOp::Div: quotient(i, in.a, in.b, v, y); break;
     case AOp::Mod: lin(i, in.a, one, true, in.b, fneg(intrinsic("llvm.trunc", fdiv(a, y))), true); break;
     default:
-      lin(i, in.a, powSlope(a, y, v), finiteSlope(Builtin::Pow, in.a, in.b), in.b,
+      lin(i, in.a, finiteOrZero(Builtin::Pow, powSlope(a, y, v)), finiteSlope(Builtin::Pow, in.a, in.b), in.b,
           deps(in.b).empty() ? zero : select(greater(a, zero), fmul(v, libm("log", a)), zero));
       break;
   }

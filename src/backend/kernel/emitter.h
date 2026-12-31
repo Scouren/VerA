@@ -373,10 +373,13 @@ class KernelEmitter {
   LLVMTypeRef powInt64Type();
   LLVMValueRef powInt64();
   LLVMValueRef powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRef v);
-  static bool finiteSlope(Builtin bi);
+  bool finiteSlope(Builtin bi) const;
+  bool endOfDomain(Builtin bi) const;
+  LLVMValueRef finiteOrZero(Builtin bi, LLVMValueRef slope);
   Range range(uint32_t id, int depth = 6) const;
   bool finiteSlope(Builtin bi, uint32_t a, uint32_t y = kNone32) const;
   Math math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second = true, bool positive = false);
+  Math slopes(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second = true, bool positive = false);
   Math math2(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second);
   LLVMValueRef clog2(LLVMValueRef low, LLVMValueRef high);
   LLVMValueRef flagNumber(uint32_t i, LLVMValueRef flag);

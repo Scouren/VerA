@@ -156,28 +156,11 @@ class Maker {
       const auto [react, row] = of[i];
       (react ? k->charges : k->currents)
           .push_back({row, 0, react ? g.mul(m, outputs[i]) : g.add(g.mul(m, outputs[i]), g.leaf(Leaf::Taint, 0))});
-      bool floats = false;
       for (uint32_t c = 0; c < columns.size(); ++c) {
         if (slopes[i][c] == 0) continue;
         (react ? k->capacitances : k->conductances).push_back({row, columns[c], g.mul(m, slopes[i][c])});
-        floats |= k->floating >> columns[c] & 1;
       }
-      if (k->reference != 255 && floats) k->rowsOf[react] |= uint64_t(1) << row;
     }
-    if (k->reference == 255) return;
-    // What the reference's own row depends on, by its form.
-    for (const bool react : {false, true}) {
-      const uint64_t on = unknownsOf(sums[react][k->reference]);
-      k->columnsOf[react] = on | (on & k->floating ? uint64_t(1) << k->reference : 0);
-      if (on & k->floating) k->rowsOf[react] |= uint64_t(1) << k->reference;
-    }
-  }
-  uint64_t unknownsOf(NodeRef from) const {
-    uint64_t on = 0;
-    below({from}, [&](NodeRef n) {
-      if ((*graph)[n].leaf == Leaf::Unknown) on |= uint64_t(1) << (*graph)[n].a;
-    });
-    return on;
   }
   template <class F>
   void below(std::vector<NodeRef> work, F&& f) const {

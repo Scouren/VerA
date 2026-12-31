@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <set>
 #include <regex>
 #include <string>
 #include <vector>
@@ -404,6 +405,52 @@ TEST(a_core_device_reads_an_array_by_a_computed_number) {
   }
 }
 
+// A circuit starts at 0 V, where a root, a power below 1 and an arc sine at 1 are numbers and their slopes are none: 0 there.
+TEST(a_core_device_has_a_slope_where_a_root_begins) {
+  for (const char* f : {"sqrt(V(a, c))", "pow(V(a, c), 0.5)", "V(a, c) ** p", "pow(V(a, c), p)", "asin(1.0 - V(a, c))",
+                        "acosh(1.0 + V(a, c))", "atan2(V(a, c), 2.0 * V(a, c))"}) {
+    Core d("root", std::string("module root(a, c); inout a, c; electrical a, c; parameter real p = 0.7; analog I(a, c) "
+                               "<+ 2.0 * V(a, c) + ") +
+                       f + "; endmodule");
+    if (!d.at) return;
+    d.finish();
+    uint32_t flags = 1;
+    std::vector<double> out = d.one("linearize", {0.0, 0.0, 1.0}, d.at->linearize_count, &flags);
+    CHECK_EQ(flags, 0u);
+    for (uint32_t k = 0; k < d.at->linearize_count; ++k)
+      if (d.at->outputs[k].plane == 1) CHECK_EQ(std::fabs(out[k]), 2.0);
+    out = d.one("linearize", {0.25, 0.0, 1.0}, d.at->linearize_count);
+    for (uint32_t k = 0; k < d.at->linearize_count; ++k)
+      if (d.at->outputs[k].plane == 1 && f[0] == 's') CHECK_EQ(std::fabs(out[k]), 3.0);
+  }
+}
+
+// A gate's three charges that are added up from point to point bound the step, by themselves or beside an overlap; two do not. The
+// row of a gate without leakage depends on nothing at rest.
+TEST(a_core_device_says_what_bounds_a_step_and_what_a_row_hangs_on) {
+  const std::string head =
+      "(d, g, s, b); inout d, g, s, b; electrical d, g, s, b; parameter integer leaks = 0; parameter real gox = 1e-9;"
+      " parameter real cov = 1e-15; real qs, qd, qb, other;\n analog begin other = V(d, s) + 0.5 * $prev(other);\n"
+      " qs = qs + 1e-15 * (V(g, s) - $prev(V(g, s))); qd = qd + 2e-15 * V(g, d); qb = qb + 3e-15 * V(g, b);\n"
+      " I(d, s) <+ 1e-3 * V(g, s) * other; I(g, s) <+ ddt(qs); I(g, d) <+ ddt(cov * V(g, d) + qd);\n"
+      " if (leaks) I(g, s) <+ gox * V(g, s); I(g, b) <+ 0.0 * V(d, s);\n";
+  for (const bool three : {true, false}) {
+    const std::string name = three ? "gate3" : "gate2";  // (a library of the same name would be the first again)
+    Core d(name, "module " + name + head + (three ? " I(g, b) <+ ddt(qb);" : "") + " end endmodule");
+    if (!d.at) return;
+    std::set<uint32_t> bounds(std::begin(d.at->bounding_states), std::end(d.at->bounding_states));
+    CHECK_EQ(bounds.size(), three ? size_t(3) : size_t(1));
+    CHECK(bounds.contains(255) != three);
+    for (const bool leaks : {false, true}) {
+      d.set("leaks", leaks), d.finish();
+      uint64_t rows[8] = {};
+      d.entry<vams_core_dc_pattern>("dc_pattern")(d.card.data(), rows);
+      CHECK_EQ(rows[1], leaks ? uint64_t(0b0110) : uint64_t(0));
+      CHECK_EQ(rows[0], uint64_t(0b0111));
+    }
+  }
+}
+
 // `finish` leaves the words behind the card alone: a card that kernels alone read does not have them.
 TEST(a_core_device_finishes_a_card_without_the_words_of_prepare) {
   Core d("two", R"(module two(a, c); inout a, c; electrical a, c; parameter real r = 4.0 from (0:inf); parameter integer bad = 0;
@@ -449,16 +496,31 @@ const std::string kTransistor = R"(module mos(d, g, s, b); inout d, g, s, b; ele
   parameter real vt0 = 0.4; parameter real kp = 1e-3; parameter real n = 1.4 from [1:inf); parameter real alpha = 1.7;
   parameter real mj = 0.4; parameter real pj = 0.8; parameter real cj = 1e-13; parameter real is = 1e-15; parameter real rd = 0.0;
   parameter real lam = 0.05; parameter integer parts = 3 from [1:8]; parameter integer type = 1 from [-1:1];
-  real vds, vgs, vgt, vsat, id, ut, turn, vj, qj, sum, cgs, held; integer k;
+  parameter real w = 1.0; parameter integer how = 0; parameter real len = 1.0; parameter real flat = 1.0;
+  real vds, vgs, vgt, vsat, id, ut, turn, vj, qj, sum, cgs, held, wide, scale, dull; integer k;
   analog begin
+    // Numbers of the card, chosen by the card: no decision of the shape.
+    if ($param_given(w)) wide = w; else wide = 1.0 + 0.1 * how;
+    case (how)
+      0: scale = 1.0;
+      1: scale = 1.0 / len;
+      default: begin
+        if (len > 2.0) scale = ln(len);
+        else begin scale = exp(-len); if (scale < 0.2) scale = 0.2; end
+        if (len > 100.0) $fatal(0, "too long");
+      end
+    endcase
+    wide = wide * scale;
+    dull = flat * (1.0 + V(g, s) * V(g, s));
+    I(g, s) <+ 1e-12 * wide * V(g, s) / (dull * dull);
     ut = $vt; turn = 1.0;
     vds = type * V(di, s); vgs = type * V(g, s);
     if (vds < 0.0) begin turn = -1.0; vgs = vgs - vds; vds = -vds; end
     vgt = vgs - vt0;
     if (vgt > 0.0 && vds > 0.0) begin
       vsat = sqrt(vgt) * pow(vgt, alpha - 1.0) / (1.0 + lam);
-      if (vds < vsat) id = kp * vgt * (2.0 - vds / vsat) * vds / vsat;
-      else id = kp * vgt * (1.0 + lam * ln(1.0 + (vds - vsat) / vsat));
+      if (vds < vsat) id = wide * kp * vgt * (2.0 - vds / vsat) * vds / vsat;
+      else id = wide * kp * vgt * (1.0 + lam * ln(1.0 + (vds - vsat) / vsat));
     end else id = kp * ut * exp(vgt / (n * ut)) * (1.0 - exp(-vds / ut));
     sum = 0.0;
     for (k = 1; k <= parts; k = k + 1) sum = sum + tanh(vgs * k) / k;
@@ -611,6 +673,16 @@ TEST(a_kernel_by_shape_is_its_model) {
   CHECK(card({{"parts", 4.0}}) == false);  // a turn of the loop more
   CHECK(card({{"type", -1.0}}));           // a number like others, without `units`
   compare("the other type");
+  CHECK(card({{"w", 3.0}}));
+  compare("a parameter that is given");
+  CHECK(card({{"how", 1.0}, {"len", 0.3}}));
+  compare("another case of the set-up");
+  for (const double len : {0.5, 1.9, 7.0}) {
+    CHECK(card({{"how", 2.0}, {"len", len}}));
+    compare("a case with choices in it");
+  }
+  CHECK(card({{"how", 1.0}, {"len", 0.0}}) == false);  // a number of the card that is none
+  CHECK(card({{"flat", 1e-200}}) == false);            // no number at any point
 }
 
 // A window of steps, on the host: each instance and step limited from its last point, evaluated, carried back to the iterate.

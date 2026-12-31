@@ -1,5 +1,7 @@
-// The evaluation of a module as a graph, on the cards of a shape: decisions of the card are taken now, those of the bias
-// become selects, loops whose count the card fixes are unrolled. A construct without a straight line throws Refused.
+// The evaluation of a module as a graph, on the cards of a shape. A decision of the card between two ways to meet the bias is
+// taken now and written down; one between numbers of the card (`if (x < 34) y = exp(x); else y = z;`) is none of the shape: the
+// table gets what each card chooses. Decisions of the bias become selects, loops whose count the card fixes are unrolled. A
+// construct without a straight line throws Refused.
 //
 // Every net has a potential of its own here (Leaf::Unknown, by the net), also those that the cards short: `ddx` asks for the
 // slope by one of them. `rebuilt` merges them afterwards.

@@ -25,9 +25,29 @@ declare i32 @${model}noise(ptr)
 ; ---- the card ----------------------------------------------------------------------------------
 ; Only the model it was made of has the symbol: another one does not link.
 define zeroext i1 @${symbol}admit(ptr %card, ptr %table) {
+entry:
+  %out = alloca [${outputs} x double], align 8
+  %columns = alloca [${outputs} x ptr], align 8
   %made = load volatile i8, ptr @${made}
   %is = call i1 @kernel.admit(ptr %card, ptr %table)
-  ret i1 %is
+  br i1 %is, label %next, label %no
+next:
+  %k = phi i32 [ 0, %entry ], [ %k.next, %column ]
+  %more = icmp ult i32 %k, ${outputs}
+  br i1 %more, label %column, label %probe
+column:
+  %out.at = getelementptr double, ptr %out, i32 %k
+  %column.at = getelementptr ptr, ptr %columns, i32 %k
+  store ptr %out.at, ptr %column.at
+  %k.next = add i32 %k, 1
+  br label %next
+probe:
+  ; numbers that make no sense (a junction of no depth) can pass every condition and leave the bodies no number at any point
+  %bad = call i1 @kernel.transient.1(ptr %table, ptr @core.probe, ptr %columns, i64 0) noinline
+  %good = xor i1 %bad, true
+  ret i1 %good
+no:
+  ret i1 false
 }
 
 ; The first card of the shape, finished.

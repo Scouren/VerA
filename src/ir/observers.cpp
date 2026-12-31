@@ -352,6 +352,18 @@ std::optional<AmirModule> onlyEffects(const AmirModule& m, const std::vector<uin
   return part;
 }
 
+std::optional<AmirModule> onlyWith(const AmirModule& m, const std::vector<uint8_t>& setup,
+                                   const std::vector<uint8_t>& kept) {
+  if (!startsWithZero(m)) return std::nullopt;
+  Reach r(m, setup, false);
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i)
+    if (isTerminator(m.body.insts[i]) || kept[i]) r.root(i);
+  closeWithStores(m, r);
+  AmirModule part = copyOf(m);
+  keepOnly(r, part);
+  return part;
+}
+
 std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint8_t>& setup,
                                      const std::vector<uint8_t>& noisy, bool ac) {
   const std::vector<ir::Inst>& insts = m.body.insts;

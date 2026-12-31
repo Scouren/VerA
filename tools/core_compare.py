@@ -225,13 +225,22 @@ def joined(first, second):
     return [None if root(k) == len(first) else root(k) for k in range(len(first))]
 
 
+def source(path):
+    """The text of a source, or of `vamsc --dump=pp` of one: a token a line, with the macros it comes from behind it."""
+    text = open(path, encoding="utf-8", errors="replace").read()
+    tokens = re.findall(r"^\w+ `(.*?)`(?:  <- .*)?$", text, flags=re.M)
+    if len(tokens) > text.count("\n") / 2:
+        return " ".join(tokens)
+    return re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+
+
 def parameters(path):
-    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", open(path, encoding="utf-8", errors="replace").read(), flags=re.S)
+    text = source(path)
     out = []
     for kind, name, rest in re.findall(r"\bparameter\s+(real|integer)\s+(\w+)\s*=\s*([^;]*);", text):
-        default = re.match(r"\s*([-+0-9.eE]+)", rest)
+        default = re.match(r"\s*([-+]?\s*[0-9.][-+0-9.eE]*)", rest)
         try:
-            out.append((name, kind, float(default.group(1)) if default else 0.0))
+            out.append((name, kind, float(default.group(1).replace(" ", "")) if default else 0.0))
         except ValueError:
             out.append((name, kind, 0.0))
     return out
@@ -258,14 +267,16 @@ def main():
     model = a.model or re.sub(r".*/|\.va$", "", a.source)
     pair = [Library(path, model) for path in a.libraries]
     rng, names = random.Random(a.seed), parameters(a.parameters or a.source)
+    if not names:
+        print(f"{model}: no parameter found in the source: its cards are all the default one")
     nets = [lib.at.unknowns - lib.at.flows.bit_count() for lib in pair]
     n = min(nets)  # (an unknown of an operator counts as a net's in one, as a flow in the other)
     wrong = 0
     for lib in pair:
         lib.nets = n
         lib.entry("initialize")(lib.card)
-    # What else the source asks the simulator, where both have it: a number each, to tell them apart. (`--dump=pp` has a token a line.)
-    text = open(a.parameters or a.source, encoding="utf-8", errors="replace").read()
+    # What else the source asks the simulator, where both have it: a number each, to tell them apart.
+    text = source(a.parameters or a.source)
     asked = sorted(set(re.findall(r'\$simparam\b[^"]{0,200}"(\w+)"', text)) - {"gmin", "tnom", "iteration"})
     asked = [name for name in asked if not any([lib.simulator(name, 1.0) for lib in pair])]
     for what in ("unknowns", "terminals", "flows", "constant", "states"):

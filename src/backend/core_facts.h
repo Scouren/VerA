@@ -1,5 +1,6 @@
 // What the two outputs of --emit=core share: the whole model (core.cpp) and a kernel of it by shape (core_kernel.cpp).
 #pragma once
+#include <array>
 #include <format>
 #include <map>
 
@@ -26,7 +27,16 @@ struct CoreFacts {
   std::vector<Generator> generators;
   std::vector<uint32_t> cellOf;  // per state: its cell of the memory
   std::vector<double> state;     // its first value
+  std::array<uint32_t, 3> bounding{kNone32, kNone32, kNone32};        // boundingStates: by the number of a state
+  std::vector<std::pair<uint32_t, uint32_t>> conductive, capacitive;  // the partials the model declares: row and column
 };
+// vams_core_layout.bounding_states.
+inline std::string boundingText(const std::array<uint32_t, 3>& states) {
+  auto field = [](uint32_t s) {
+    return s < 255 ? s : 255;
+  };
+  return std::format("[3 x i8] [i8 {}, i8 {}, i8 {}]", field(states[0]), field(states[1]), field(states[2]));
+}
 // A unit for a machine nobody has: what every one can compile. (A Unit refers to its options and its target.)
 struct CoreMachine {
   CodegenOptions options;

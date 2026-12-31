@@ -22,9 +22,8 @@ struct StraightKernel {
   std::vector<uint32_t> unknowns;  // the nets that are left, in order
   std::vector<uint8_t> place;      // per net: its unknown, 255: at ground
   uint32_t terminals = 0;
-  uint32_t reference = 255;                            // an unknown without a row or a column, or 255
-  uint64_t floating = 0;                               // the unknowns whose potentials enter as differences from its
-  uint64_t rowsOf[2] = {0, 0}, columnsOf[2] = {0, 0};  // [reactive]: which entries the reference has
+  uint32_t reference = 255;  // an unknown without a row or a column, or 255
+  uint64_t floating = 0;     // the unknowns whose potentials enter as differences from its
 
   struct Entry {
     uint8_t row, column;

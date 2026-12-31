@@ -359,7 +359,12 @@ evaluate:
   ; the arguments are those of the point before; its columns, then the fields, are what an evaluation takes
   %m = call double @core.gather(ptr %before, i64 %e, ptr %nodes, ptr %state, i32 0, ptr %fields)
   call void @llvm.memset.p0.i64(ptr align 8 %args, i8 0, i64 ${limitSitesBytes}, i1 false)
-  %status = call i32 @core.evaluate(ptr %nodes, ptr %state, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 false)
+  %part.time.at = getelementptr double, ptr %fields, i32 1
+  %part.time = load double, ptr %part.time.at
+  %part.T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %part.T = load double, ptr %part.T.at
+  %part.conductance = getelementptr double, ptr %out, i32 ${nodes}
+  %status = ${evaluateLimits}
   br label %copy
 copy:
   %u = phi i32 [ 0, %evaluate ], [ %u.next, %copy.one ]
@@ -445,7 +450,12 @@ evaluate:
   store double %m, ptr %fields
   call void @llvm.memset.p0.i64(ptr align 8 %args, i8 0, i64 ${limitSitesBytes}, i1 false)
   call void @llvm.memset.p0.i64(ptr align 8 %s, i8 0, i64 ${pointsBytes}, i1 false)
-  %status = call i32 @core.evaluate(ptr %nodes, ptr @core.cells, ptr %fields, ptr %card, ptr %cache, ptr %out, ptr %next, ptr %env, i1 false)
+  %part.time.at = getelementptr double, ptr %fields, i32 1
+  %part.time = load double, ptr %part.time.at
+  %part.T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %part.T = load double, ptr %part.T.at
+  %part.conductance = getelementptr double, ptr %out, i32 ${nodes}
+  %status = ${evaluateSeed}
 ${seedSteps}  br label %store
 store:
   %rest = phi i64 [ ${seeds}, %evaluate ], [ %rest.next, %store.one ]

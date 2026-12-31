@@ -55,4 +55,8 @@ std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint
 // A flow that is contributed is 0 in it. Nothing: a module that does not begin with the constant 0.
 std::optional<AmirModule> onlyEffects(const AmirModule& m, const std::vector<uint8_t>& kept);
 
+// The module with the instructions `kept` and what they read. `setup`: as for splitObservers. Nothing: as onlyEffects.
+std::optional<AmirModule> onlyWith(const AmirModule& m, const std::vector<uint8_t>& setup,
+                                   const std::vector<uint8_t>& kept);
+
 }  // namespace vams

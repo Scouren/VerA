@@ -13,6 +13,7 @@
 // must be a number there. It is where the source computes the vertex (Graph::places); where that does not follow, the sum keeps
 // "one or the other" too. Only at the end does a condition meet the value.
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <set>
@@ -191,7 +192,10 @@ class Elimination {
       case Builtin::Ln:
         // Where a power begins, x^p = exp(p ln x) at 0, it is multiplied by the power's 0: a finite number there.
         return g.reciprocal(g.positive(a) ? a : g.select(g.make(AOp::CmpEq, a, 0), one, a));
-      case Builtin::Sqrt: return g.mul(g.constant(0.5), g.reciprocal(v));
+      case Builtin::Sqrt: {  // at 0 the slope is 0, as in the model (KernelEmitter::endOfDomain): over infinity there
+        const NodeRef over = g.positive(a) ? v : g.select(g.make(AOp::CmpEq, v, 0), g.constant(INFINITY), v);
+        return g.mul(g.constant(0.5), g.reciprocal(over));
+      }
       case Builtin::Abs: return g.select(g.make(AOp::CmpLt, a, 0), g.constant(-1.0), one);
       case Builtin::Tanh: return g.sub(one, square);
       case Builtin::Tan: return g.add(one, square);

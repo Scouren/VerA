@@ -221,8 +221,16 @@ LLVMValueRef KernelEmitter::powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRe
   return select(LLVMBuildFCmp(b, LLVMRealOEQ, y, c(2.0), ""), fmul(y, a), slope);
 }
 
+// A function that is a number at an end of its domain where its slope is none. A circuit starts at 0 V, where `sqrt(V(a))` is: in a
+// device of --emit=core the slope is 0 there, as in ir/autodiff.cpp.
+bool KernelEmitter::endOfDomain(Builtin bi) const {
+  return x.core && (bi == Builtin::Sqrt || bi == Builtin::Pow || bi == Builtin::Asin || bi == Builtin::Acos ||
+                    bi == Builtin::Acosh || bi == Builtin::Atan2);
+}
+
 // The derivative is finite wherever the function is (not: ln, sqrt, pow, asin, ... at the end of their domain).
-bool KernelEmitter::finiteSlope(Builtin bi) {
+bool KernelEmitter::finiteSlope(Builtin bi) const {
+  if (endOfDomain(bi)) return true;
   switch (bi) {
     case Builtin::Sin:
     case Builtin::Cos:
@@ -309,6 +317,18 @@ bool KernelEmitter::finiteSlope(Builtin bi, uint32_t a, uint32_t y) const {
 // `positive`: the first is at least kLeast (range).
 KernelEmitter::Math KernelEmitter::math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second,
                                         bool positive) {
+  Math r = slopes(bi, a, y, derivatives, second, positive);
+  if (!positive) r.dx = finiteOrZero(bi, r.dx), r.dy = finiteOrZero(bi, r.dy);
+  return r;
+}
+
+LLVMValueRef KernelEmitter::finiteOrZero(Builtin bi, LLVMValueRef slope) {
+  if (!slope || LLVMIsConstant(slope) || !endOfDomain(bi)) return slope;
+  return select(less(intrinsic("llvm.fabs", slope), c(INFINITY)), slope, zero);
+}
+
+KernelEmitter::Math KernelEmitter::slopes(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second,
+                                          bool positive) {
   Math r;
   auto d = [&](auto&& make) {
     if (derivatives) make();

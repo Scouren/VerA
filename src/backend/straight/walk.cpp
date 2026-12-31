@@ -19,6 +19,9 @@ struct Value {
   bool operator==(const Value&) const = default;
 };
 
+// Thrown while two arms are tried as numbers of the card: the bias is met there, or the shape has to decide something.
+struct NotNumbers {};
+
 class Walker {
  public:
   Walker(Graph& graph, const WalkInput& input)
@@ -61,7 +64,8 @@ class Walker {
   // Runs from `block`, entered from `from`, until `stop`; the block that led there. `behindPhis`: those of `block` are done.
   uint32_t region(uint32_t block, uint32_t from, uint32_t stop, bool behindPhis = false) {
     while (block != stop) {
-      if (++steps > 200000) throw Refused("a loop that does not end on the cards of the shape", 0);
+      if (std::ranges::contains(tried, block)) throw NotNumbers{};  // round a loop
+      if (++steps > 5000000) throw Refused("a loop that does not end on the cards of the shape", 0);
       const ir::Block& b = m.body.blocks[block];
       const uint32_t end = b.first + b.count;
       uint32_t i = b.first;
@@ -74,6 +78,7 @@ class Walker {
         at = originOf(i);
         try {
           instruction(i, insts[i]);
+          if (!tried.empty() && !(isNumber(val[i]))) throw NotNumbers{};
         } catch (Refused& r) {
           if (r.origin == 0) r.origin = at;
           throw;
@@ -86,16 +91,51 @@ class Walker {
         default: break;
       }
       const NodeRef condition = g.truth(val[last.a].v);
+      const uint32_t meet = after.idom[block];
+      if (!g.known(condition)) {
+        if (g[condition].uniform && numbersAlone(condition, block, last.b, last.c, meet)) {
+          from = kNone32, block = meet, behindPhis = true;
+          continue;
+        }
+        if (!tried.empty()) throw NotNumbers{};
+      }
       if (const auto decided = g.decided(condition, originOf(i))) {
         from = block, block = *decided ? last.b : last.c;
         continue;
       }
-      const uint32_t meet = after.idom[block];
       bothArms(condition, block, last.b, last.c, meet);
       if (meet >= m.body.blocks.size()) return block;
       from = kNone32, block = meet, behindPhis = true;
     }
     return from;
+  }
+
+  bool isNumber(const Value& v) const { return g[v.v].uniform && v.q == 0; }
+
+  // Where a decision of the card has nothing but numbers of the card between it and the block where its arms meet, both arms are
+  // worked out and the card chooses. False: the bias is met there, and nothing has happened.
+  bool numbersAlone(NodeRef condition, uint32_t block, uint32_t yes, uint32_t no, uint32_t meet) {
+    if (meet >= m.body.blocks.size()) return false;
+    const State before = state;
+    const std::vector<Value> valuesBefore = looped[block] ? val : std::vector<Value>();
+    const std::set<Branch> readBefore = read;
+    const size_t probedBefore = out.probed.size();
+    const uint32_t depthBefore = depth, atBefore = at;
+    bool alone = true;
+    tried.push_back(block);
+    try {
+      bothArms(condition, block, yes, no, meet);
+    } catch (const NotNumbers&) {
+      alone = false;
+    } catch (const Refused&) {
+      alone = false;
+    }
+    tried.pop_back();
+    if (alone) return true;
+    state = before, read = readBefore, depth = depthBefore, at = atBefore;
+    out.probed.resize(probedBefore);
+    if (looped[block]) val = valuesBefore;
+    return false;
   }
 
   // A decision of the bias: both arms up to the block where they meet, and there a select of all that differs.
@@ -106,7 +146,7 @@ class Walker {
     std::vector<Value> valuesBefore;
     if (snapshot) valuesBefore = val;
     const Terms within = g.within;
-    g.assume(g.within, condition, true);
+    if (tried.empty()) g.assume(g.within, condition, true);
     const uint32_t fromYes = region(yes, block, meet);
     const std::vector<Value> phisYes = phisOf(meet, fromYes);
     State one = std::move(state);
@@ -114,12 +154,13 @@ class Walker {
     if (snapshot) valuesYes = val, val = valuesBefore;
     state = before;
     g.within = within;
-    g.assume(g.within, condition, false);
+    if (tried.empty()) g.assume(g.within, condition, false);
     const uint32_t fromNo = region(no, block, meet);
     g.within = within;
     const std::vector<Value> phisNo = phisOf(meet, fromNo);
     --depth;
     auto pick = [&](NodeRef a, NodeRef b) {
+      if (a != b && !tried.empty() && !(g[a].uniform && g[b].uniform)) throw NotNumbers{};
       return a == b ? a : g.select(condition, a, b);
     };
     if (snapshot)
@@ -251,6 +292,7 @@ class Walker {
     const AmirModule::MemoryVar& v = m.memory[x.a];
     if (v.type == Type::String) throw Refused("a string variable", at);
     if (x.b == kNone32) return v.first;
+    if (!tried.empty() && !g.known(val[x.b].v)) throw NotNumbers{};
     const int64_t k = g.wholeNumber(val[x.b].v, at, "an index of an array");
     if (k < 0 || k >= int64_t(v.count)) throw Refused("an index outside its array", at);
     return v.first + static_cast<uint32_t>(k);
@@ -348,6 +390,7 @@ class Walker {
       case SysTaskKind::Display: return;
       case SysTaskKind::Severity:
         if (t != SysTask::Fatal && t != SysTask::Error) return;
+        if (!tried.empty()) return;  // what the card alone decides `finish` has asked: such a card is none
         [[fallthrough]];
       default: throw Refused("`" + std::string(info(t).spelling) + "`", at);
     }
@@ -365,6 +408,7 @@ class Walker {
   std::set<Branch> read;  // whose flow has been asked for
   Walked out;
   uint32_t at = 0, depth = 0, steps = 0;
+  std::vector<uint32_t> tried;  // the blocks whose two arms are being tried as numbers, one within the other
 };
 
 }  // namespace

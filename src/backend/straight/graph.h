@@ -57,6 +57,7 @@ class Graph {
   uint32_t size() const { return static_cast<uint32_t>(nodes_.size()); }
   static constexpr NodeRef zero() { return 0; }
   bool isZero(NodeRef n) const { return n == 0; }
+  bool known(NodeRef n) const { return nodes_[n].op == AOp::Const && nodes_[n].leaf == Leaf::None; }  // a constant
   bool positive(NodeRef n, int deep = 6) const;  // over 0 for all points and cards, as far as its form tells
 
   NodeRef constant(double v);
@@ -121,7 +122,6 @@ class Graph {
   static void addPlace(std::vector<Terms>& to, Terms place);
   NodeRef withValues(NodeRef n, const std::vector<double>& values);
   bool isConst(NodeRef n, double v) const { return known(n) && nodes_[n].value == v; }
-  bool known(NodeRef n) const { return nodes_[n].op == AOp::Const && nodes_[n].leaf == Leaf::None; }
   bool isOnAll(NodeRef n, double v);  // it is v, by its form or on every card: then with a check
   bool isUnit(NodeRef n, double v) { return known(n) || units_ ? isOnAll(n, v) : false; }
   NodeRef simplified(AOp op, NodeRef a, NodeRef b, NodeRef c);

@@ -729,7 +729,38 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     if (!lane.error.empty()) return std::unexpected(lane.error);
     (resist ? out.resist : out.nodes) = lane.fn;
   }
+  // What is asked between the evaluations reads a part of the body.
+  auto partOf = [&](const char* suffix, LLVMValueRef& fn, auto&& isKept) -> std::string {
+    std::vector<uint8_t> kept(quiet.body.insts.size(), 0);
+    for (uint32_t i = 0; i < kept.size(); ++i) kept[i] = isKept(quiet.body.insts[i]);
+    if (std::ranges::none_of(kept, std::identity())) return "";
+    const std::optional<AmirModule> part =
+        onlyWith(quiet, plan.count ? plan.is : std::vector<uint8_t>(kept.size(), 0), kept);
+    if (!part) return "";
+    const CfgDeps seen(own, {}, *part, true);
+    KernelEmitter lane(x, *part, seen, &table, Variant::NodesResist, name + suffix, true, nullptr,
+                       KernelEmitter::Device::Gpu);
+    lane.plan = plan.count ? &plan : nullptr, lane.whole = &m;
+    lane.textDefaults.resize(m.params.size());
+    lane.emit();
+    fn = lane.fn;
+    return lane.error;
+  };
   if (x.core) {
+    auto isLimit = [](const ir::Inst& in) {
+      return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit;
+    };
+    auto isState = [](const ir::Inst& in) {
+      return static_cast<AOp>(in.op) == AOp::Store || static_cast<AOp>(in.op) == AOp::SysTask;
+    };
+    if (std::string error = partOf("_limits_lane", out.limits, isLimit); !error.empty()) return std::unexpected(error);
+    if (std::string error = partOf("_states_lane", out.states, isState); !error.empty()) return std::unexpected(error);
+  }
+  if (x.core) {
+    if (table.size() <= 64) {
+      CardPattern pattern(quiet, own, plan);
+      out.restRows = pattern.atRest(), out.restOps = std::move(pattern.ops), out.restSets = std::move(pattern.sets);
+    }
     currentsAndTwins(m, deps, out), out.idle = idleEntries(m, deps, out.table);
     if (std::string error = emitCheck(x, m, deps, strings, name, out); !error.empty()) return std::unexpected(error);
   }

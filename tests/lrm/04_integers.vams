@@ -72,7 +72,7 @@ parameter c7 = 3 > 2, c8 = -5 * c7;
 integer i; real x;
 analog begin
   `R("of constants", c1, -5.0) `R("of an integer parameter", c2, -5.0) `R("of a real parameter", c3, -5.0) `R("of an and", c4, -1.0)
-  `R("reduction or", c5, -5.0) `R("reduction and", c6, -5.0) `R("in an untyped parameter", -5 * c7, -5.0) `R("... and from it", c8, -5.0)
+  `R("reduction or: one bit, unsigned (LRM 4.2.10, 1364 5.1.11)", c5, 4294967291.0) `R("reduction and", c6, 4294967291.0) `R("in an untyped parameter", -5 * c7, -5.0) `R("... and from it", c8, -5.0)
   V(p) <+ 0.0;
 end endmodule
 

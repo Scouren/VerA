@@ -109,6 +109,11 @@ struct Lowering {
   void contributedDdts(HExprId e, uint32_t first);
   uint32_t expr(HExprId e);
   uint32_t elementOfList(HExprId e);
+  // Integers of more than 64 bits (wide.cpp).
+  std::unordered_map<uint32_t, std::pair<std::vector<uint32_t>, uint32_t>>
+      parts;  // of an expression, and for how many statements yet
+  uint32_t ofWide(HExprId e);
+  std::vector<uint32_t> words(HExprId e);
   void startScratch(uint32_t v);
   // Was an operation on two numbers of the source lowered? Without one, and without a constant
   // that is not finite itself, no value is known to be infinite (refuseNonFiniteContributions).
@@ -203,7 +208,9 @@ struct Lowering {
   struct ArgValue {
     uint32_t value;
     HExprId expr;
+    uint32_t cls = 0;  // argclass::kMore: a further word of the argument before
   };
+  void evaluated(HExprId e, ArenaVec<ArgValue>& values);
   uint32_t argList(const ArenaVec<ArgValue>& values, uint32_t origin);
   std::unordered_map<uint32_t, uint32_t> tableSlots;  // $table_model call (HIR) -> its state slot
   uint32_t tableSlot(HExprId call);

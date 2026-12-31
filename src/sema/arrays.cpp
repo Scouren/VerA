@@ -279,8 +279,11 @@ bool Analyzer::fitArray(ArrayVal& a, Type t, const ScratchVec<uint32_t>& shape, 
                "one value is needed for every element");
     return false;
   }
+  auto sort = [](Type type) {
+    return type == Type::Long ? Type::Integer : type;
+  };
   if (a.arrayType != Type::Error && t != Type::Error &&
-      a.arrayType != t) {  // LRM 5.7: array assignment needs equal element types
+      sort(a.arrayType) != sort(t)) {  // LRM 5.7: array assignment needs equal element types
     arrayError(where,
                what + " has " + std::string(typeName(t)) + " elements, but the array assigned to it has " +
                    std::string(typeName(a.arrayType)) + " elements",
@@ -413,7 +416,9 @@ HExprId Analyzer::paramElement(NodeId n, uint32_t pi, const ScratchVec<NodeId>& 
   if (p.elems.size() != shapeCount(p.dims)) return errorExpr(n);
   if (allConst) return p.elems[static_cast<size_t>(flat)];
   const HExprId at = flatIndex(p.dims, idx, n);
-  HExprId result = p.type == Type::String ? stringImm("", n) : toType(intImm(0, n), p.type);
+  HExprId result = p.type == Type::String ? stringImm("", n)
+                   : p.type == Type::Long ? longConst(0, p.longShape, n)
+                                          : toType(intImm(0, n), p.type);
   for (size_t k = p.elems.size(); k-- > 0;)
     result = select(add(HOp::CmpEq, Type::Integer, at.v, intImm(static_cast<int32_t>(k), n).v, n), p.elems[k], result,
                     p.type, n);

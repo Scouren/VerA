@@ -71,7 +71,8 @@ with Q = 100 over 20 periods 0.18 / 0.036 in 797 / 1,763; a ring oscillator 0.05
 | Subject | Here |
 |---|---|
 | a comparison as a number (4.2.1, 1364 5.5.1) | in analog arithmetic an integer 0 or 1 (`-5 * (a > b)` is -5); in digital code unsigned, as 1364 says |
-| integers | the width and sign rules of 1364 5.4 and 5.5 up to 64 bits (`src/sema/integers.cpp`); `tools/expression_fuzz.py` compares them with the digital evaluator, written apart |
+| integers | the width and sign rules of 1364 5.4 and 5.5 up to 65,535 bits (`src/sema/integers.cpp`); `tools/expression_fuzz.py` (`--wide`) compares them with the digital evaluator, written apart. Beyond 64 bits an expression is still one operation in the HIR; the arithmetic on pieces of 32 bits (`base/wide_ops.h`) is one text for constants and for generated code (`sema/wide_expr.h`, `lower/wide.cpp`) |
+| a parameter of more than 32 bits | a real to a card, an OSDI host and a caller of a library (their interfaces have nothing wider), and words of 32 bits to the module (`Analyzer::declareWords`): a default and a value of an instance keep every bit, a card's number has the 53 of a real |
 | `idt(x)` without an initial condition (4.5.4), `laplace_*` with a pole at s = 0, `zi_*` with one at z = 1 (4.5.11, 4.5.12) | an unknown of its own whose equation at DC is x = 0, solved for also without `//! solve`. Outside a feedback loop it is undetermined: a simulator finds the matrix singular. `--run` refuses an `idt` whose x is not 0 there (it can be given an initial condition) and starts a filter at 0 (`RunnerCore::holdOpenLevels`) |
 | a filter whose poles depend on a parameter | has such an unknown too: a card may move a pole to DC (`Analyzer::poleAtDc`) |
 | `$arandom`, `$rdist_*` with a constant seed (9.13.1) | the state belongs to the call as it is written, per module instance, also in the body of a function |
@@ -105,6 +106,6 @@ A directive the runner cannot express ends the run with status 77, an unknown on
 
 ## Known limits
 
-* Analog integers of more than 64 bits only as operands of comparisons, `&&`, `||` and with reals (`VA0902`).
+* An operation on wide integers that would take more than 16,777,216 instructions (a division of 3,000 bits by a value known only at run time) is refused (`VA0902`).
 * An improper `laplace_*` (more zeros than poles) answers a jump of its input with a finite spike over one step.
 * Noise and small signals are of one instance: `$mfactor` scales nothing in `//! noisesol`.

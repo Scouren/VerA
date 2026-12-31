@@ -39,7 +39,12 @@ FormatArg formatArg(const vams_arg& a) {
 
 std::vector<FormatArg> formatArgs(const vams_arg* args, uint32_t nargs, uint32_t from = 0) {
   std::vector<FormatArg> out;
-  for (uint32_t k = from; k < nargs; ++k) out.push_back(formatArg(args[k]));
+  for (uint32_t k = from; k < nargs; ++k) {
+    if (!(args[k].flags & VAMS_ARG_MORE))
+      out.push_back(formatArg(args[k]));
+    else if (!out.back().more)
+      out.back().more = &args[k];
+  }
   return out;
 }
 

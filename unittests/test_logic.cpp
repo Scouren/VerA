@@ -375,6 +375,10 @@ TEST(logic_conversions_4_8_2) {
   CHECK_EQ(lv::toReal(LogicVec(8, 200), true), -56.0);
   CHECK_EQ(lv::toReal(bits("1x1z"), false), 10.0);  // x and z count as 0
   CHECK_EQ(lv::toReal(lv::shl(LogicVec(100, 1), 80), false), 1208925819614629174706176.0);
+  // rounded once: 2^118 + 2^65 lies between two reals and takes the even one, with a 1 below it the upper one
+  const LogicVec half = lv::bitOr(lv::shl(LogicVec(130, 1), 118), lv::shl(LogicVec(130, 1), 65));
+  CHECK_EQ(lv::toReal(half, false), 0x1p118);
+  CHECK_EQ(lv::toReal(lv::bitOr(half, LogicVec(130, 1)), false), 0x1.0000000000001p118);
   // Real to integer rounds to nearest, ties away from zero.
   CHECK(lv::fromReal(1.5, 8) == LogicVec(8, 2));
   CHECK(lv::fromReal(2.5, 8) == LogicVec(8, 3));

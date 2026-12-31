@@ -1,9 +1,13 @@
 #include "vams/sema/const_eval.h"
 
 #include "vams/base/int_semantics.h"
+#include "vams/sema/wide_expr.h"
 #include "vams_gm.h"
 
+#include <algorithm>
 #include <cmath>
+#include <optional>
+#include <unordered_map>
 
 namespace vams {
 namespace {
@@ -19,12 +23,37 @@ int64_t normLong(int64_t v, uint32_t shape) {
   return static_cast<int64_t>(u);
 }
 
+struct Evaluator;
+struct WideNumbers : NumberOps {  // what an operand gives; the first failure ends the evaluation
+  Evaluator& in;
+  std::optional<ConstEvalError> failed;
+  explicit WideNumbers(Evaluator& e) : in(e) {}
+  V leaf(HExprId e);
+  R realLeaf(HExprId e);
+  void divisor(HExprId e, const std::vector<V>& p) {
+    if (!failed && std::ranges::all_of(p, [](V v) { return v == 0; }))
+      failed = ConstEvalError{ConstEvalError::DivByZero, e};
+  }
+  bool affords(HExprId e, uint64_t operations) {
+    if (!failed && operations > uint64_t(1) << 28) failed = ConstEvalError{ConstEvalError::StepLimit, e};
+    return !failed;
+  }
+  template <class Make>
+  std::vector<V> whole(HExprId e, Make&& make);
+  template <class Then, class Else>
+  std::vector<V> select(HExprId cond, Then&& x, Else&& y) {
+    return leaf(cond) != 0 ? x() : y();
+  }
+};
+
 struct Evaluator {
   const HModule& m;
   std::span<const ConstValue> params;
   const InternPool& pool;
   StringInterner& strings;
   uint32_t steps = 0;
+  std::unordered_map<uint32_t, std::pair<std::vector<uint64_t>, uint32_t>>
+      parts;  // HModule::partsTaken: made, and how often yet
 
   static std::unexpected<ConstEvalError> fail(ConstEvalError::Kind k, HExprId e) {
     return std::unexpected(ConstEvalError{k, e});
@@ -32,10 +61,44 @@ struct Evaluator {
   // "Already diagnosed": the operand is poisoned, nothing more to report.
   static std::unexpected<ConstEvalError> poisoned() { return std::unexpected(ConstEvalError{}); }
 
+  // Whether `e` or an operand of it has more than 64 bits; then its value.
+  std::optional<Result> wide(HExprId e) {
+    const HOp op = m.op(e);
+    const HExprId a(m.a(e));
+    const bool takes = isComparison(op) || op == HOp::Cvt || op == HOp::LongNorm;
+    const bool clog2 =
+        op == HOp::Call && static_cast<Builtin>(m.a(e)) == Builtin::Clog2 && m.isWide(HExprId(m.extra[m.b(e) + 1]));
+    if (!m.isWide(e) && !clog2 && !(takes && m.isWide(a))) return std::nullopt;
+    WideNumbers numbers(*this);
+    WideExpr<WideNumbers> of{m, numbers};
+    ConstValue v;
+    if (clog2) {
+      v = ConstValue::integer(static_cast<int64_t>(of.w.clog2(of(HExprId(m.extra[m.b(e) + 1])))));
+    } else if (isComparison(op)) {
+      v = ConstValue::wide(static_cast<int64_t>(of.compared(e)));
+    } else if (m.isWide(e)) {  // as a Long if it is one, else the nearest real
+      const auto p = of(e);
+      const uint32_t width = of.widthOf(e);
+      const bool sign = of.isSigned(e);
+      const auto held = of.w.resized(of.w.ofLong(of.w.toLong(p), 64), 64, sign, width);
+      const int64_t low = static_cast<int64_t>(of.w.toLong(p));
+      v = held == p && (sign || low >= 0) ? ConstValue::wide(low) : ConstValue::real(of.w.toReal(p, width, sign));
+    } else {
+      const int64_t low = static_cast<int64_t>(of.w.toLong(of(a)));
+      v = m.type(e) == Type::Real      ? ConstValue::real(of.real(a))
+          : m.type(e) == Type::Integer ? ConstValue::integer(wrapInt32(low))
+                                       : ConstValue::wide(op == HOp::LongNorm ? normLong(low, m.b(e)) : low);
+    }
+    if (numbers.failed) return std::unexpected(*numbers.failed);
+    return v;
+  }
+
   Result eval(HExprId e) {
     if (++steps > kConstEvalStepLimit) return fail(ConstEvalError::StepLimit, e);
     HOp op = m.op(e);
     Type type = m.type(e);
+    if (type == Type::Long || op == HOp::Cvt || op == HOp::Call)
+      if (std::optional<Result> v = wide(e)) return *v;
     // EXTEND(hir-op): compile-time meaning of a new HIR operation.
     switch (op) {
       case HOp::Error: return poisoned();
@@ -265,6 +328,32 @@ struct Evaluator {
   }
 };
 
+template <class Make>
+std::vector<uint64_t> WideNumbers::whole(HExprId e, Make&& make) {
+  const auto taken = in.m.partsTaken.find(e.v);
+  if (taken == in.m.partsTaken.end()) return make();
+  auto it = in.parts.find(e.v);
+  if (it == in.parts.end()) {
+    std::vector<V> made = make();
+    if (failed) return made;
+    it = in.parts.emplace(e.v, std::pair(std::move(made), taken->second)).first;
+  }
+  std::vector<V> have = it->second.first;
+  if (--it->second.second == 0) in.parts.erase(it);
+  return have;
+}
+uint64_t WideNumbers::leaf(HExprId e) {
+  if (in.m.op(e) == HOp::Const && in.m.isWide(e)) return static_cast<uint64_t>(in.pool.value(InternId(in.m.a(e))).i);
+  const Result v = failed ? Result(ConstValue::wide(0)) : in.eval(e);
+  if (!v) failed = v.error();
+  return !v ? 0 : v->type == Type::Real ? v->r != 0.0 : static_cast<uint64_t>(v->i);
+}
+double WideNumbers::realLeaf(HExprId e) {
+  const Result v = failed ? Result(ConstValue::real(0)) : in.eval(e);
+  if (!v) failed = v.error();
+  return v ? v->asReal() : 0.0;
+}
+
 }  // namespace
 
 ConstValue convertConst(const ConstValue& v, Type to) {
@@ -279,13 +368,22 @@ ConstValue convertConst(const ConstValue& v, Type to) {
 
 std::expected<ConstValue, ConstEvalError> evalConst(const HModule& m, HExprId e, std::span<const ConstValue> params,
                                                     const InternPool& pool, StringInterner& strings) {
-  return Evaluator{m, params, pool, strings}.eval(e);
+  return Evaluator{m, params, pool, strings, 0, {}}.eval(e);
+}
+
+std::vector<uint32_t> evalBits(const HModule& m, HExprId e, std::span<const ConstValue> params, const InternPool& pool,
+                               StringInterner& strings) {
+  Evaluator in{m, params, pool, strings, 0, {}};
+  WideNumbers numbers(in);
+  const std::vector<uint64_t> pieces = WideExpr<WideNumbers>{m, numbers}(e);
+  return numbers.failed ? std::vector<uint32_t>() : std::vector<uint32_t>(pieces.begin(), pieces.end());
 }
 
 void evalModuleParams(const HModule& m, const InternPool& pool, StringInterner& strings,
                       std::span<const ParamOverride> overrides, std::vector<ConstValue>& out,
                       std::vector<ParamIssue>& issues) {
   out.clear();
+  Evaluator evaluator{m, {}, pool, strings, 0, {}};
   for (uint32_t i = 0; i < m.params.size(); ++i) {
     const HParam& p = m.params[i];
     ConstValue v;
@@ -296,7 +394,8 @@ void evalModuleParams(const HModule& m, const InternPool& pool, StringInterner& 
         overridden = true;
       }
     if (!overridden && p.init.valid()) {
-      if (auto r = evalConst(m, p.init, out, pool, strings))
+      evaluator.params = out, evaluator.steps = 0;
+      if (auto r = evaluator.eval(p.init))
         v = convertConst(*r, p.type);
       else if (r.error().kind != ConstEvalError::None)
         issues.push_back(ParamIssue{ParamIssue::EvalFailed, ParamId(i), r.error()});

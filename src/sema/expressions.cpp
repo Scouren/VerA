@@ -111,9 +111,11 @@ bool Analyzer::numeric(HExprId e) {
 HExprId Analyzer::literalAsInt(HExprId e) {
   if (!isStringLiteral(e)) return e;
   std::string_view text = literalText(e);
-  uint32_t v = 0;
-  for (unsigned char ch : text) v = (v << 8) | ch;
-  return add(HOp::Const, Type::Integer, c_.pool.getInt(static_cast<int32_t>(v)).v, 0, m_.nodeOf(e));
+  text = text.substr(text.size() - std::min<size_t>(text.size(), kMostBits / 8));
+  std::vector<uint32_t> bits((text.size() + 3) / 4, 0);
+  for (size_t k = 0; k < text.size(); ++k)
+    bits[k / 4] |= static_cast<uint32_t>(static_cast<unsigned char>(text[text.size() - 1 - k])) << (8 * (k % 4));
+  return bitsConst(bits, static_cast<uint32_t>(8 * std::max<size_t>(text.size(), 1)), m_.nodeOf(e));
 }
 
 HExprId Analyzer::toReal(HExprId e) {
@@ -254,77 +256,13 @@ HExprId Analyzer::ternaryExpr(NodeId n, Ctx& c) {
   return select(cond, a, b, m_.type(a), n);
 }
 
-// ---- based numbers (IEEE 1364-2005 3.5.1) ---------------------------------------------------
-namespace {
-
-__extension__ typedef unsigned __int128 U128;
-
-struct BasedNumber {
-  U128 value = 0;
-  bool isSigned = false;
-  bool ok = false;    // false: x, z or `?` digits, which are the digital track's
-  bool wide = false;  // digits beyond 128 bits: only the low ones are kept
-};
-
-// 'hFF, 8'b1010_1010, 'sd5
-BasedNumber basedDigits(std::string_view literal) {
-  BasedNumber out;
-  size_t at = literal.find('\'') + 1;
-  out.isSigned = at < literal.size() && (literal[at] == 's' || literal[at] == 'S');
-  if (out.isSigned) ++at;
-  const char letter = at < literal.size() ? static_cast<char>(literal[at] | 0x20) : ' ';
-  const int base = letter == 'h' ? 16 : letter == 'd' ? 10 : letter == 'o' ? 8 : letter == 'b' ? 2 : 0;
-  out.ok = base != 0 && ++at < literal.size();
-  for (; out.ok && at < literal.size(); ++at) {
-    const char ch = literal[at], lower = static_cast<char>(ch | 0x20);
-    if (ch == '_' || ch == ' ' || ch == '\t') continue;
-    const int digit = ch >= '0' && ch <= '9' ? ch - '0' : lower >= 'a' && lower <= 'f' ? lower - 'a' + 10 : 99;
-    out.ok = digit < base;
-    if (!out.ok) break;
-    const U128 b = static_cast<unsigned>(base), d = static_cast<unsigned>(digit);
-    out.wide = out.wide || out.value > (~U128(0) - d) / b;
-    out.value = out.value * b + d;
-  }
-  return out;
-}
-
-U128 lowBits(U128 v, uint32_t bits) {
-  return bits < 128 ? v & ((U128(1) << bits) - 1) : v;
-}
-
-}  // namespace
-
 HExprId Analyzer::basedNumber(NodeId n, Ctx& c) {
-  const BasedNumber number = basedDigits(text(ast_.mainToken(n)));
-  uint32_t bits = 32;
-  if (ast_.kind(n) == NodeKind::SizedLit) {
-    bits = 0;
-    for (char ch : text(ast_.lhs(n)))
-      if (ch >= '0' && ch <= '9' && bits < 100000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
-  }
-  const U128 value = lowBits(number.value, bits);
-  const uint32_t shape = bits | (number.isSigned ? kSignedShape : 0);
-  if (!number.ok || bits == 0 || bits > 0xffff || c.mode == Ctx::Digital) {
+  LiteralBits number;
+  if (!literalBits(n, number) || number.xz || c.mode == Ctx::Digital) {
     unimplemented(n);
     return errorExpr(n);
   }
-  const bool negative = number.isSigned && bits <= 128 && (value >> (bits - 1) & 1) != 0;
-  const U128 extended = negative ? value | ~lowBits(~U128(0), bits) : value;
-  if (bits <= 32) return sizedLiteral(static_cast<uint32_t>(extended), shape, n);
-  // Wider: a Long of this width. A value of more than 64 bits is held as 64 bits, sign- or
-  // zero-extended, if it is that; else in pieces, where the operator takes them (wide_).
-  // EXTEND: integers of more than 64 bits.
-  const int64_t low = static_cast<int64_t>(static_cast<uint64_t>(extended));
-  const U128 held = number.isSigned ? static_cast<U128>(low) : static_cast<U128>(static_cast<uint64_t>(low));
-  if (bits <= 64 || (!number.wide && bits <= 128 && held == extended)) return longConst(low, shape, n);
-  if (!c.wide || number.wide || number.isSigned) {
-    unimplemented(n);
-    return errorExpr(n);
-  }
-  ScratchVec<HExprId> pieces;
-  for (uint32_t at = 0; at < std::min<uint32_t>(bits, 128); at += 32)
-    pieces.push_back(longConst(static_cast<int64_t>(static_cast<uint32_t>(value >> at)), kLongShape, n));
-  return wideValue(std::move(pieces), n);
+  return bitsConst(number.ones, number.shape(), n);
 }
 
 // ---- elements and bits ----------------------------------------------------------------------
@@ -380,14 +318,17 @@ HExprId Analyzer::partExpr(NodeId n, Ctx& c) {
   if (isError(a) || isError(b) || !constValue(b, second) || (how == TK::Colon && !constValue(a, first)))
     return errorExpr(n);
   const int64_t width = how == TK::Colon ? first.i - second.i + 1 : second.i;
-  if (width <= 0 || width > 32) {
-    arrayError(n, "a part-select of an integer names 1 to 32 bits, the most significant first",
+  const HExprId value = expr(unwrap(ast_.lhsNode(n)), c);
+  if (isError(value)) return value;
+  const uint32_t has = std::max(widthOf(operandShape(value)), 32u);
+  if (width <= 0 || width > has) {
+    arrayError(n, "a part-select of an integer names 1 to " + std::to_string(has) + " bits, the most significant first",
                ("this names " + std::to_string(width)).c_str());
     return errorExpr(n);
   }
   HExprId low = how == TK::Colon ? b : a;
   if (how == TK::MinusColon) low = add(HOp::Sub, Type::Integer, a.v, intImm(static_cast<int32_t>(width - 1), n).v, n);
-  return selectBits(n, expr(unwrap(ast_.lhsNode(n)), c), low, static_cast<uint32_t>(width));
+  return selectBits(n, value, low, static_cast<uint32_t>(width));
 }
 
 // A reduction operator in a constant expression (LRM 4.2.10, 1364 5.1.11): &, ~&, |, ~|,
@@ -403,12 +344,31 @@ HExprId Analyzer::reductionExpr(NodeId n, Ctx& c) {
         .label("a reduction operator takes the bits of an integer");
     return errorExpr(n);
   }
-  const uint32_t w = widthOf(shapeOf(x));
-  const HExprId bits = unsignedBits(x);
-  HExprId zero = longConst(0, 64, n);
   auto cmp = [&](HOp op, HExprId a, HExprId b) {
     return add(HOp::Cvt, Type::Integer, add(op, Type::Long, a.v, b.v, n).v, 0, n);
   };
+  auto oneBit = [&](HExprId e) {
+    const auto v = usesParam(e) ? std::nullopt : quietConst(e);
+    return v ? sizedLiteral(static_cast<uint32_t>(v->i), 1, n) : withShape(e, 1);
+  };
+  uint32_t w = widthOf(shapeOf(x));
+  HExprId bits = unsignedBits(x);
+  if (w > 64) {  // of its words of 64 bits: whether all are full, or their parity
+    const bool parity = tok != TK::Pipe && tok != TK::TildePipe && tok != TK::Amp && tok != TK::TildeAmp;
+    if (!parity) {
+      const bool every = tok == TK::Amp || tok == TK::TildeAmp;
+      const HExprId like = longConst(0, w, n),
+                    all = every ? withShape(add(HOp::BitNot, Type::Long, like.v, 0, n), w) : like;
+      return oneBit(cmp(tok == TK::Pipe || tok == TK::TildeAmp ? HOp::CmpNe : HOp::CmpEq, widened(bits, w), all));
+    }
+    HExprId folded;
+    for (uint32_t low = 0; low < w; low += 64) {
+      const HExprId word = widened(shifted(TK::Shr, bits, intImm(static_cast<int32_t>(low), n), w, n), 64);
+      folded = folded.valid() ? longOp(HOp::BitXor, folded, word, n) : word;
+    }
+    bits = folded, w = 64;
+  }
+  HExprId zero = longConst(0, 64, n);
   HExprId r;
   if (tok == TK::Pipe || tok == TK::TildePipe) {
     r = cmp(HOp::CmpNe, bits, zero);
@@ -423,14 +383,7 @@ HExprId Analyzer::reductionExpr(NodeId n, Ctx& c) {
   }
   if (tok == TK::TildeAmp || tok == TK::TildePipe || tok == TK::TildeCaret || tok == TK::CaretTilde)
     r = add(HOp::LogNot, Type::Integer, r.v, 0, n);
-  return fold(r);
-}
-
-// An operand of a binary operator: one of more than 64 bits is held in pieces.
-HExprId Analyzer::wideOperand(NodeId n, Ctx& c) {
-  Ctx wide = c;
-  wide.wide = c.mode != Ctx::Digital;
-  return expr(n, wide);
+  return oneBit(r);
 }
 
 HExprId Analyzer::requireInt(HExprId e) {
@@ -480,14 +433,12 @@ HExprId Analyzer::binaryExpr(NodeId n, Ctx& c) {
   const HOp op = kBinaryHops[idx(tok)];
   if (op == HOp::Error) return shiftOrCaseEquality(n, tok, c);
   const bool logical = op == HOp::LogAnd || op == HOp::LogOr;
-  HExprId l = operand(ast_.lhsNode(n), c);
+  HExprId l = expr(ast_.lhsNode(n), c);
   Ctx rc = c;  // `0 && x`, `1 || x`: x is never evaluated
   if (logical)
     if (const auto v = quietConst(l); v && v->isNumeric() && ((op == HOp::LogAnd) == (v->asReal() == 0.0)))
       rc.dead = true;
-  HExprId r = operand(ast_.rhsNode(n), rc);
-  if (!wide_.empty() && !isError(l) && !isError(r))
-    if (const HExprId e = wideBinary(op, l, r, n); e.valid()) return e;
+  HExprId r = expr(ast_.rhsNode(n), rc);
   if (op <= HOp::Div && m_.type(l) == Type::Real && m_.type(r) == Type::Real)
     return add(op, Type::Real, l.v, r.v, n);  // + - * / of two reals: most operations
   if (isError(l) || isError(r)) return errorExpr(n);
@@ -528,16 +479,7 @@ HExprId Analyzer::binaryExpr(NodeId n, Ctx& c) {
 // Strings compare for equality and in lexicographic order (LRM Table 3-3). Invalid: the operands are numbers, as a
 // string literal is next to a number or another literal.
 HExprId Analyzer::stringComparison(HOp op, HExprId l, HExprId r, NodeId n) {
-  if (isStringLiteral(l) && isStringLiteral(r)) {
-    if (op != HOp::CmpEq && op != HOp::CmpNe) return {};
-    // Two literals are numbers of 8 bits per character, of their full width (IEEE 1364
-    // 3.6): equal when the texts are, up to leading NUL characters.
-    auto digits = [&](HExprId e) {
-      const std::string_view t = literalText(e);
-      return t.substr(std::min(t.find_first_not_of('\0'), t.size()));
-    };
-    return intImm((digits(l) == digits(r)) == (op == HOp::CmpEq) ? 1 : 0, n);
-  }
+  if (isStringLiteral(l) && isStringLiteral(r)) return {};  // two numbers of 8 bits per character (IEEE 1364 3.6)
   if (m_.type(l) != Type::String || m_.type(r) != Type::String || !isComparison(op)) return {};
   return add(op, Type::Integer, l.v, r.v, n);
 }

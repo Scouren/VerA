@@ -160,7 +160,7 @@ void Analyzer::localParamGroup(NodeId n, size_t mark, Symbol block) {
         declareParam(pn, form);
       else
         localConstant(pn, form);
-    } else if (ast_.kind(pn) != NodeKind::Modifier || !paramQualifier(pn, form) || form.isSigned) {
+    } else if (!paramQualifier(pn, form)) {
       unimplemented(pn);
     }
   }
@@ -174,7 +174,7 @@ bool Analyzer::paramQualifier(NodeId n, ParamForm& form) {
     int64_t left = 0, right = 0;
     if (!genvarValue(ast_.lhsNode(n), left) || !genvarValue(ast_.rhsNode(n), right)) return true;  // reported
     const uint64_t width = HDim{left, right}.size();
-    if (width > 64) return false;  // EXTEND: integers of more than 64 bits
+    if (width > kMostBits) return tooManyBits(n, width), true;
     form.rangeWidth = static_cast<uint32_t>(width);
     form.type = TK::KwInteger;
     return true;
@@ -199,7 +199,10 @@ void Analyzer::localConstant(NodeId n, const ParamForm& form) {
   const ParamDeclView v{ast_, n};
   Ctx cc = constantCtx();
   HExprId init = expr(v.init(), cc);
-  if (!isError(init) && form.type != TK::Eof) init = toType(init, typeOf(form.type));
+  if (!isError(init) && form.rangeWidth != 0)
+    init = rangedValue(init, form.rangeWidth | (form.isSigned ? kSignedShape : 0));
+  else if (!isError(init) && form.type != TK::Eof)
+    init = toType(init, typeOf(form.type));
   const uint32_t tok = v.nameToken();
   const Entity constant{Entity::Const, static_cast<uint32_t>(localConsts_.size()), tok};
   localConsts_.push_back(init);
@@ -240,11 +243,50 @@ void Analyzer::declareParam(NodeId n, const ParamForm& form) {
   paramValues_.push_back(p.value);
   if (ofModule) {
     if (c_.elementParameters && !p.local && p.isArray() && p.type != Type::String) declareElements(index, elements);
+    if (wideDefault_.valid()) declareWords(index);
     declare(name, entity, "parameter");
     return;
   }
+  if (wideDefault_.valid()) declareWords(index);
   declareLocal(name, entity, form.mark);
   if (form.block.valid()) blockMembers_[{form.block.v, name.v}] = entity;
+}
+
+// A parameter of more than 32 bits is a real to a card, and integers of 32 bits after it to the module: those of its default where the
+// value is the default's, else those of the number that the card gives.
+void Analyzer::declareWords(uint32_t index) {
+  const HExprId value = std::exchange(wideDefault_, HExprId());
+  const HParam of = m_.params[index];
+  const NodeId n = m_.nodeOf(value);
+  const uint32_t shape = of.longShape, width = widthOf(shape);
+  m_.params[index].words = static_cast<uint32_t>(m_.params.size());
+  const HExprId real = add(HOp::ParamRef, Type::Real, index, 0, n);
+  const HExprId given = of.local ? real : rangedValue(real, shape);
+  const HExprId same = add(HOp::CmpEq, Type::Integer, real.v, of.init.v, n);
+  if (width > 64) m_.partsTaken[value.v] = m_.partsTaken[given.v] = (width + 31) / 32;
+  const std::vector<uint32_t> bits = evalBits(m_, value, paramValues_, c_.pool, c_.strings);
+  auto word = [&](HExprId x, uint32_t k) {
+    if (x == value && !usesParam(value) && !bits.empty())
+      return sizedLiteral(bits[k], std::min(width - 32 * k, 32u), n);
+    return toInt(shifted(TK::Shr, x, intImm(static_cast<int32_t>(32 * k), n), width, n));
+  };
+  for (uint32_t k = 0; 32 * k < width; ++k) {
+    HParam p;
+    p.name = c_.strings.intern(str(of.name) + "$" + std::to_string(k));
+    p.type = Type::Integer;
+    p.longShape = std::min(width - 32 * k, 32u);
+    p.local = true;
+    p.node = of.node;
+    p.init = word(value, k);
+    if (!of.local) {  // without a choice: no word is made in an arm, where the next ones could not take from it
+      const HExprId x = add(HOp::BitAnd, Type::Integer, p.init.v, add(HOp::Neg, Type::Integer, same.v, 0, n).v, n);
+      const HExprId other = add(HOp::Sub, Type::Integer, same.v, intImm(1, n).v, n);
+      p.init = add(HOp::BitOr, Type::Integer, x.v, add(HOp::BitAnd, Type::Integer, word(given, k).v, other.v, n).v, n);
+    }
+    p.value = ConstValue::integer(bits.empty() ? 0 : static_cast<int32_t>(bits[k]));
+    paramValues_.push_back(p.value);
+    m_.params.push_back(std::move(p));
+  }
 }
 
 // The elements of parameter array `index` as parameters of their own.
@@ -261,10 +303,14 @@ void Analyzer::declareElements(uint32_t index, std::span<const ConstValue> value
     const uint32_t own = static_cast<uint32_t>(m_.params.size());
     HParam& p = m_.params.emplace_back();
     p.name = c_.strings.intern(name);
-    p.type = of.type, p.init = of.elems[k], p.value = values[k];
+    p.type = of.type, p.init = of.elems[k], p.value = values[k], p.longShape = of.longShape;
+    const bool wide = of.type == Type::Long;
+    if (wide)
+      wideDefault_ = p.init, p.type = Type::Real, p.init = toReal(p.init), p.value = convertConst(p.value, Type::Real);
     p.range = of.range, p.ranges = of.ranges, p.node = of.node, p.rangeNode = of.rangeNode;
     paramValues_.push_back(p.value);
-    m_.params[index].elems[k] = add(HOp::ParamRef, of.type, own, 0, m_.nodeOf(of.elems[k]));
+    if (wide) declareWords(own);
+    m_.params[index].elems[k] = paramRef(own, m_.nodeOf(of.elems[k]));
   }
 }
 
@@ -295,8 +341,13 @@ void Analyzer::arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& 
     return;
   }
   Ctx c = constantCtx();
-  const Type type = typeOf(form.type);
+  const Type type = form.rangeWidth > 32 ? Type::Long : typeOf(form.type);
   ArrayVal a = arrayValue(v.init(), c);
+  if (form.rangeWidth != 0 && a.arrayType == Type::Error) {
+    p.longShape = form.rangeWidth | (form.isSigned ? kSignedShape : 0);
+    for (HExprId& e : a.elems)
+      if (!isError(e) && m_.type(e) != Type::String) e = rangedValue(e, p.longShape);
+  }
   if (!fitArray(a, type, shapeOf(p.dims), v.init(), "parameter array `" + str(p.name) + "`")) {
     p.dims.clear();
     return;
@@ -336,6 +387,7 @@ void Analyzer::scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm&
     init = errorExpr(v.init());
     p.type = Type::Error;
   }
+  if (p.type == Type::Integer && isStringLiteral(init)) init = literalAsInt(init);  // LRM 3.3: to an integral type
   if (p.type != Type::String && !isError(init) && m_.type(init) == Type::String) {  // LRM 3.4
     c_.diags.report(DiagId::SemaTypeMismatch, span(v.init()))
         .arg(aType(p.type))
@@ -343,13 +395,18 @@ void Analyzer::scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm&
         .label("the default of a numeric parameter");
     init = errorExpr(v.init());
   }
-  if (form.rangeWidth != 0 && p.type == Type::Integer && !isError(init) && m_.type(init) != Type::String)
-    init = rangedDefault(p, init, form);
+  if (form.rangeWidth != 0 && p.type == Type::Integer && !isError(init) && m_.type(init) != Type::String) {
+    p.longShape = form.rangeWidth | (form.isSigned ? kSignedShape : 0);
+    p.ranged = true;
+    init = rangedValue(init, p.longShape);
+    if (form.rangeWidth > 32) p.type = Type::Long;
+  }
   // A parameter without a type or a range takes the width of its value (IEEE 1364 12.2): `parameter p = 4'shf;` is
   // 4 bits, so a self-determined use ($clog2, `%s`) sees 4'hf, not a 32-bit -1.
   if (form.type == TK::Eof && p.type == Type::Integer && !isError(init) && isSized(init)) p.longShape = shapeOf(init);
-  p.init = toType(init, p.type);
   if (p.type == Type::Long && !p.longShape) p.longShape = shapeOf(init);
+  if (p.type == Type::Long) wideDefault_ = init, p.type = Type::Real;
+  p.init = toType(init, p.type);
 
   // A default that divides by zero only through a parameter: an error only if the default is ever used, which a card
   // or an override may prevent (LRM 4.2.4, 6.3.4); the set-up computes it then.
@@ -361,16 +418,18 @@ void Analyzer::scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm&
   if (!deferred && constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
 }
 
-// The value of a parameter with a range, at the range's width: an Integer or, beyond 32 bits, a Long.
-HExprId Analyzer::rangedDefault(HParam& p, HExprId init, const ParamForm& form) {
-  p.longShape = form.rangeWidth | (form.isSigned ? kSignedShape : 0);
-  p.ranged = true;
-  const HExprId x = m_.type(init) == Type::Real ? toInt(init) : init;
-  const uint32_t own = operandShape(x), context = std::max(widthOf(own), form.rangeWidth) | (own & kSignedShape);
-  const HExprId value = norm(longValue(inContext(x, context)), p.longShape);
-  if (form.rangeWidth <= 32) return fold(add(HOp::Cvt, Type::Integer, value.v, 0, m_.nodeOf(init)));
-  p.type = Type::Long;
-  return value;
+// The value of a parameter with a range (1364 12.2), at the range's width: an Integer or, beyond 32 bits, a Long.
+HExprId Analyzer::rangedValue(HExprId init, uint32_t shape) {
+  const NodeId n = m_.nodeOf(init);
+  const uint32_t width = widthOf(shape);
+  HExprId x = literalAsInt(init);
+  if (m_.type(x) == Type::Real) {
+    const HExprId whole = add(HOp::Cvt, Type::Long, x.v, 0, n);
+    x = width <= 32 ? toInt(x) : width <= 64 ? fold(whole) : withShape(whole, shape);
+  }
+  const uint32_t own = operandShape(x), context = std::max(widthOf(own), width) | (own & kSignedShape);
+  const HExprId value = widened(inContext(x, context), shape);
+  return width <= 32 ? fold(add(HOp::Cvt, Type::Integer, value.v, 0, n)) : value;
 }
 
 // The default satisfies the value ranges (LRM 3.4.2).

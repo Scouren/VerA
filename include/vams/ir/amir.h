@@ -130,11 +130,18 @@ void eachOperand(const ir::Inst& in, F&& each) {
 // The U operand of `arg`: how a display task formats the argument when no conversion
 // says otherwise (1364 17.1.1.3 sizes the field of an integer by the operand's width).
 namespace argclass {
-constexpr uint32_t kBitsMask = 0xff;  // integer operands: width in bits (1 for a comparison, 32 for an `integer`)
+// Integer operands: width in bits (1 for a comparison, 32 for an `integer`), the low 8 bits of it here, the others from bit 16 on.
+constexpr uint32_t ofBits(uint32_t width) {
+  return (width & 0xff) | (width & 0xff00) << 8;
+}
+constexpr uint32_t bitsOf(uint32_t cls) {
+  return (cls & 0xff) | (cls >> 8 & 0xff00);
+}
 constexpr uint32_t kSigned = 0x100;   // integer operands: signed
 constexpr uint32_t kLiteral = 0x200;  // a string literal: a format string for the arguments after it
 constexpr uint32_t kNull = 0x400;     // an omitted argument (`,,`)
 constexpr uint32_t kTime = 0x800;     // $abstime / $realtime (a $monitor ignores a change of it alone)
+constexpr uint32_t kMore = 0x1000;    // the next 64 bits of the integer operand before
 constexpr uint32_t kInteger = 32 | kSigned;
 }  // namespace argclass
 struct Amir {

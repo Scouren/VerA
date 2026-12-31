@@ -50,14 +50,15 @@ enum vams_arg_kind {
 enum {
   VAMS_ARG_SIGNED = 1,  /* integer: signed (an `integer` variable, 'sd5); unset for 8'hFF */
   VAMS_ARG_LITERAL = 2, /* string: written as a literal, so a display task reads it as a format */
-  VAMS_ARG_TIME = 4     /* $abstime / $realtime: a $monitor does not report a change of it alone (LRM 9.4.1) */
+  VAMS_ARG_TIME = 4,    /* $abstime / $realtime: a $monitor does not report a change of it alone (LRM 9.4.1) */
+  VAMS_ARG_MORE = 8     /* integer: the next 64 bits of the argument before it, whose `bits` are more than 64 */
 };
 
 /* One argument of a system task or function. */
 typedef struct vams_arg {
   uint8_t kind;  /* vams_arg_kind */
-  uint8_t flags; /* VAMS_ARG_SIGNED | VAMS_ARG_LITERAL */
-  uint16_t bits; /* integer: its width in bits, 1 to 64 (sizes the default field of %d, %h, %o, %b) */
+  uint8_t flags; /* VAMS_ARG_SIGNED | ... */
+  uint16_t bits; /* integer: its width in bits (sizes the default field of %d, %h, %o, %b) */
   uint32_t reserved;
   double real;     /* VAMS_ARG_REAL; for VAMS_ARG_INTEGER the same number as a double */
   int64_t integer; /* VAMS_ARG_INTEGER */

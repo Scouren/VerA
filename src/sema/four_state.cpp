@@ -10,73 +10,70 @@
 
 namespace vams::sema {
 
-// A literal (LRM 2.6.1, IEEE 1364 3.5.1) as its width and two planes (a: 1 or x; b: x or
-// z) of at most 64 bits; `xz`: it has x or z digits. A sized or based literal's x or z
-// digit is as many bits as the base's digit (one decimal digit: every bit); a leftmost
-// x or z digit pads the literal's width with x or z. False: not a literal of that kind.
-bool Analyzer::literalPlanes(NodeId n, uint32_t& width, bool& isSigned, uint64_t& a, uint64_t& b, bool& xz) {
+// A sized or based literal (LRM 2.6.1, IEEE 1364 3.5.1). Its x or z digit is as many bits as the base's digit (one decimal digit: every
+// bit); a leftmost x or z digit pads the literal's width with x or z. False: not a literal of that kind, or one of no or too many bits.
+bool Analyzer::literalBits(NodeId n, LiteralBits& out) {
   n = unwrap(n);
-  NodeKind k = ast_.kind(n);
+  const NodeKind k = ast_.kind(n);
   if (k != NodeKind::SizedLit && k != NodeKind::BasedLit) return false;
-  std::string_view lit = text(ast_.mainToken(n));
+  const std::string_view lit = text(ast_.mainToken(n));
   size_t at = lit.find('\'');
   if (at == std::string_view::npos) return false;
   ++at;
-  isSigned = at < lit.size() && (lit[at] == 's' || lit[at] == 'S');
-  if (isSigned) ++at;
+  out = LiteralBits{};
+  out.isSigned = at < lit.size() && (lit[at] == 's' || lit[at] == 'S');
+  if (out.isSigned) ++at;
   if (at >= lit.size()) return false;
-  char bc = static_cast<char>(lit[at] | 0x20);
-  int bits = bc == 'h' ? 4 : bc == 'o' ? 3 : bc == 'b' ? 1 : bc == 'd' ? 0 : -1;
-  if (bits < 0) return false;
-  ++at;
-  width = 32;
+  const char base = static_cast<char>(lit[at] | 0x20);
+  const uint32_t each = base == 'h' ? 4 : base == 'o' ? 3 : base == 'b' ? 1 : 0;
+  if (each == 0 && base != 'd') return false;
   if (k == NodeKind::SizedLit) {
-    width = 0;
+    out.width = 0;
     for (char ch : text(ast_.lhs(n)))
-      if (ch >= '0' && ch <= '9' && width < 100000) width = width * 10 + static_cast<uint32_t>(ch - '0');
+      if (ch >= '0' && ch <= '9' && out.width <= kMostBits)
+        out.width = out.width * 10 + static_cast<uint32_t>(ch - '0');
   }
-  if (width == 0 || width > 64) return false;
+  if (out.width == 0 || out.width > kMostBits) return false;
   std::string digits;
-  for (; at < lit.size(); ++at)
+  for (++at; at < lit.size(); ++at)
     if (lit[at] != '_' && lit[at] != ' ' && lit[at] != '\t') digits += static_cast<char>(lit[at] | 0x20);
   if (digits.empty()) return false;
-  uint64_t mask = width == 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1;
-  a = b = 0;
-  xz = false;
-  if (bits == 0) {  // decimal: one x or z digit, or a number
-    if (digits == "x") return a = b = mask, xz = true;
-    if (digits == "z" || digits == "?") return b = mask, xz = true, true;
+  out.ones.assign((out.width + 31) / 32, 0);
+  out.unknown = out.ones;
+  auto put = [&](uint32_t from, uint32_t count, bool one, bool unknown) {
+    for (uint32_t bit = from; bit < std::min(from + count, out.width); ++bit) {
+      out.ones[bit / 32] |= uint32_t(one) << (bit % 32);
+      out.unknown[bit / 32] |= uint32_t(unknown) << (bit % 32);
+    }
+  };
+  auto isZ = [](char ch) {
+    return ch == 'z' || ch == '?';
+  };
+  uint32_t used = 0;
+  for (size_t left = digits.size(); left-- > 0 && used < out.width; used += each) {
+    const char ch = digits[left];
+    if (ch == 'x' || isZ(ch)) {
+      out.xz = true;
+      put(used, each ? each : out.width, ch == 'x', true);
+      if (each == 0) return digits.size() == 1;
+      continue;
+    }
+    const uint32_t digit = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : 99;
+    if (digit >= (each ? 1u << each : 10u)) return false;
+    if (each == 0) break;
+    for (uint32_t bit = 0; bit < each; ++bit) put(used + bit, 1, digit >> bit & 1, false);
+  }
+  if (each == 0) {
     for (char ch : digits) {
       if (ch < '0' || ch > '9') return false;
-      a = a * 10 + static_cast<uint64_t>(ch - '0');
+      uint64_t carry = static_cast<uint64_t>(ch - '0');
+      for (uint32_t& piece : out.ones)
+        carry += uint64_t(piece) * 10, piece = static_cast<uint32_t>(carry), carry >>= 32;
     }
-    a &= mask;
-    return true;
+    if (out.width % 32) out.ones.back() &= lowMask(out.width % 32);
+  } else if (used < out.width && (digits[0] == 'x' || isZ(digits[0]))) {
+    put(used, out.width - used, digits[0] == 'x', true);
   }
-  uint32_t used = 0;
-  uint64_t all = (uint64_t(1) << bits) - 1;
-  for (char ch : digits) {
-    uint64_t da = 0, db = 0;
-    if (ch == 'x')
-      da = db = all, xz = true;
-    else if (ch == 'z' || ch == '?')
-      db = all, xz = true;
-    else {
-      int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : 99;
-      if (d > static_cast<int>(all)) return false;
-      da = static_cast<uint64_t>(d);
-    }
-    a = (a << bits) | da;
-    b = (b << bits) | db;
-    used += static_cast<uint32_t>(bits);
-  }
-  if (used < width && (digits[0] == 'x' || digits[0] == 'z' || digits[0] == '?')) {  // the leftmost digit pads
-    uint64_t pad = mask & ~((uint64_t(1) << used) - 1);
-    b |= pad;
-    if (digits[0] == 'x') a |= pad;
-  }
-  a &= mask;
-  b &= mask;
   return true;
 }
 
@@ -85,25 +82,20 @@ bool Analyzer::literalPlanes(NodeId n, uint32_t& width, bool& isSigned, uint64_t
 // width. Against anything but a literal (two-state in an analog block) it is never equal.
 // Invalid: no such literal.
 HExprId Analyzer::fourStateCaseEquality(TK tok, NodeId n, Ctx& c) {
-  uint32_t wl = 0, wr = 0;
-  bool sl = false, sr = false, xl = false, xr = false;
-  uint64_t al = 0, bl = 0, ar = 0, br = 0;
-  bool litL = literalPlanes(ast_.lhsNode(n), wl, sl, al, bl, xl),
-       litR = literalPlanes(ast_.rhsNode(n), wr, sr, ar, br, xr);
-  if (!(litL && xl) && !(litR && xr)) return HExprId();
+  LiteralBits l, r;
+  const bool litL = literalBits(ast_.lhsNode(n), l), litR = literalBits(ast_.rhsNode(n), r);
+  if (!(litL && l.xz) && !(litR && r.xz)) return HExprId();
   bool equal = false;
   if (litL && litR) {
-    uint32_t w = std::max(wl, wr);
-    auto extend = [&](uint64_t& a, uint64_t& b, uint32_t from, bool sgn) {
-      if (from >= w || !sgn || !(sl && sr)) return;
-      uint64_t top = uint64_t(1) << (from - 1),
-               fill = (w == 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1) & ~((uint64_t(1) << from) - 1);
-      if (a & top) a |= fill;
-      if (b & top) b |= fill;
+    const uint32_t width = std::max(l.width, r.width);
+    auto bit = [&](const LiteralBits& of, const ScratchVec<uint32_t>& plane, uint32_t k) {
+      if (k >= of.width && !(l.isSigned && r.isSigned)) return 0u;
+      k = std::min(k, of.width - 1);
+      return plane[k / 32] >> (k % 32) & 1;
     };
-    extend(al, bl, wl, sl);
-    extend(ar, br, wr, sr);
-    equal = al == ar && bl == br;
+    equal = true;
+    for (uint32_t k = 0; k < width; ++k)
+      equal = equal && bit(l, l.ones, k) == bit(r, r.ones, k) && bit(l, l.unknown, k) == bit(r, r.unknown, k);
   } else {
     HExprId other = expr(litL ? ast_.rhsNode(n) : ast_.lhsNode(n), c);  // checked, never equal
     if (isError(other)) return other;
@@ -123,10 +115,8 @@ bool Analyzer::fourStateOperand(NodeId n, bool literals) {
     case NodeKind::Call: return mixedRead(text(ast_.mainToken(n)));
     case NodeKind::SizedLit:
     case NodeKind::BasedLit: {
-      uint32_t w = 0;
-      bool sgn = false, xz = false;
-      uint64_t a = 0, b = 0;
-      return literals && literalPlanes(n, w, sgn, a, b, xz) && xz;
+      LiteralBits bits;
+      return literals && literalBits(n, bits) && bits.xz;
     }
     case NodeKind::Concat:
       return std::ranges::any_of(ast_.list(n), [&](uint32_t ch) { return fourStateOperand(NodeId(ch), literals); });
@@ -140,10 +130,9 @@ bool Analyzer::readsFourState(NodeId n) {
   return fourStateOperand(n, ast_.kind(n) == NodeKind::Concat || ast_.kind(n) == NodeKind::Replicate);
 }
 
-HExprId Analyzer::bitsConst(uint64_t v, uint32_t width, bool isSigned, NodeId n) {
-  if (width <= 32) return sizedLiteral(static_cast<uint32_t>(v), width, n);  // a bit pattern (see planeOp)
-  if (isSigned && width < 64 && (v >> (width - 1)) & 1) v |= ~uint64_t(0) << width;
-  return longConst(static_cast<int64_t>(v), width | (isSigned ? kSignedShape : 0), n);
+// A bit pattern (planeOp): up to 32 bits without a sign.
+HExprId Analyzer::patternConst(std::span<const uint32_t> bits, uint32_t shape, NodeId n) {
+  return bitsConst(bits, widthOf(shape) <= 32 ? widthOf(shape) : shape, n);
 }
 
 Analyzer::Planes Analyzer::planes(NodeId n, Ctx& c0) {
@@ -151,11 +140,11 @@ Analyzer::Planes Analyzer::planes(NodeId n, Ctx& c0) {
   Ctx c = c0;
   c.fourState = true;
   Planes p;
-  uint64_t a = 0, b = 0;
-  bool xz = false;
-  if (literalPlanes(n, p.width, p.isSigned, a, b, xz)) {
-    p.a = bitsConst(a, p.width, p.isSigned, n);
-    if (b) p.b = bitsConst(b, p.width, p.isSigned, n);
+  if (LiteralBits bits; literalBits(n, bits)) {
+    p.width = bits.width;
+    p.isSigned = bits.isSigned;
+    p.a = patternConst(bits.ones, bits.shape(), n);
+    if (bits.xz) p.b = patternConst(bits.unknown, bits.shape(), n);
     p.literal = p.ok = true;
     return p;
   }
@@ -205,10 +194,8 @@ void Analyzer::extendLiterals(Planes& x, Planes& y) {
     if (!p->literal || p->width >= w) continue;
     const NodeId n = m_.nodeOf(p->a);
     auto wide = [&](HExprId e) {
-      const auto v = quietConst(e);
-      uint64_t bits = v ? static_cast<uint64_t>(v->i) : 0;
-      if (bits >> (p->width - 1) & 1) bits |= ~uint64_t(0) << p->width;
-      return bitsConst(w < 64 ? bits & ((uint64_t(1) << w) - 1) : bits, w, true, n);
+      const HExprId x = widened(widened(e, p->width | kSignedShape), w | kSignedShape);
+      return w > 32 ? x : sizedLiteral(static_cast<uint32_t>(quietConst(x)->i) & lowMask(w), w, n);
     };
     p->a = wide(p->a);
     if (p->b.valid()) p->b = wide(p->b);
@@ -223,7 +210,11 @@ HExprId Analyzer::planeOp(TK op, HExprId x, HExprId y, NodeId n) {
   return add(kBinaryHops[idx(op)], Type::Integer, x.v, y.v, n);
 }
 
-HExprId Analyzer::planeNot(HExprId x, NodeId n) {
+// `~`, for operands of up to `width` bits.
+HExprId Analyzer::planeNot(HExprId x, uint32_t width, NodeId n) {
+  if (width > 64)
+    return withShape(add(HOp::BitNot, Type::Long, widened(norm(longValue(x), widthOf(shapeOf(x))), width).v, 0, n),
+                     width);
   return m_.type(x) == Type::Long ? norm(add(HOp::BitNot, Type::Long, x.v, 0, n), 64)
                                   : add(HOp::BitNot, Type::Integer, x.v, 0, n);
 }
@@ -248,10 +239,10 @@ bool Analyzer::fourStateCase(std::span<const uint32_t> parts, TK caseKind) {
     if (ast_.kind(item) != NodeKind::CaseItem) continue;
     std::span<const uint32_t> labels = ast_.list(item);
     for (size_t k = 0; k + 1 < labels.size(); ++k) {
-      uint64_t care = 0, want = 0;
+      LiteralBits label;
       if (readsFourState(NodeId(labels[k]))) return true;
       if (fourStateOperand(NodeId(labels[k])) &&
-          !(caseKind != TK::KwCase && wildcardLabel(NodeId(labels[k]), caseKind == TK::KwCasex, care, want)))
+          !(caseKind != TK::KwCase && wildcardLabel(NodeId(labels[k]), caseKind == TK::KwCasex, label)))
         return true;
     }
   }
@@ -265,19 +256,8 @@ HStmtId Analyzer::planesCase(NodeId n, TK caseKind, Ctx& c) {
   Planes sel = planes(NodeId(parts[0]), c);
   bool bad = !sel.ok;
   ScratchVec<uint32_t> before;  // the selector is evaluated once
-  auto keep = [&](HExprId& e) {
-    if (!e.valid() || bad) return;
-    const uint32_t temp = hiddenVar(m_.type(e), n, c.function);
-    before.push_back(addStmt(HStmtKind::Assign, temp, e.v, 0, n).v);
-    const uint32_t shape = shapeOf(e);
-    e = add(HOp::VarRef, m_.type(e), temp, 0, n);
-    if (m_.type(e) == Type::Long)
-      e = norm(e, shape);
-    else if (shape != kIntegerShape)
-      e = withShape(e, shape);
-  };
-  keep(sel.a);
-  keep(sel.b);
+  if (!bad) sel.a = kept(sel.a, before, n, c.function);
+  if (!bad && sel.b.valid()) sel.b = kept(sel.b, before, n, c.function);
   Ctx inner = c;
   ++inner.condDepth;
   inner.condTok = ast_.mainToken(n);
@@ -312,11 +292,13 @@ HStmtId Analyzer::planesCase(NodeId n, TK caseKind, Ctx& c) {
       const HExprId sb = s.b.valid() ? s.b : zero, lb = lab.b.valid() ? lab.b : zero;
       HExprId differ = planeOp(TK::Caret, s.a, lab.a, at);
       if (s.b.valid() || lab.b.valid()) differ = planeOp(TK::Pipe, differ, planeOp(TK::Caret, sb, lb, at), at);
+      const uint32_t bits = std::max(s.width, lab.width);
       for (int side = 0; caseKind != TK::KwCase && side < 2; ++side) {  // what is not compared
         const HExprId b = side ? lab.b : s.b, a = side ? lab.a : s.a;
         if (!b.valid()) continue;
-        differ = planeOp(TK::Amp, differ,
-                         planeNot(caseKind == TK::KwCasex ? b : planeOp(TK::Amp, b, planeNot(a, at), at), at), at);
+        differ = planeOp(
+            TK::Amp, differ,
+            planeNot(caseKind == TK::KwCasex ? b : planeOp(TK::Amp, b, planeNot(a, bits, at), at), bits, at), at);
       }
       const HExprId eq = planeOp(TK::EqEq, differ, zero, at);
       cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, eq.v, at) : eq;
@@ -524,22 +506,35 @@ std::pair<HExprId, HExprId> Analyzer::gatheredBits(const MixedCells& m, HExprId 
   return {plane[0], plane[1]};
 }
 
-// The digits of a `casez` (z, ?) or `casex` (also x) label that match anything: `care` has the
-// bits that are compared, `value` theirs. False if there are none, or if `casez` compares an x.
-bool Analyzer::wildcardLabel(NodeId n, bool casex, uint64_t& care, uint64_t& value) {
-  uint32_t width = 0;
-  bool isSigned = false, xz = false;
-  uint64_t a = 0, b = 0;  // planes: 1 or x; x or z
-  if (!literalPlanes(n, width, isSigned, a, b, xz) || !xz || (!casex && (a & b) != 0)) return false;
-  care = ~b;  // the bits beyond the width are 0 and compared
-  value = a & care;
+// A `casez` (z, ?) or `casex` (also x) label with digits that match anything. False if there are none, or if `casez` compares an x.
+bool Analyzer::wildcardLabel(NodeId n, bool casex, LiteralBits& label) {
+  if (!literalBits(n, label) || !label.xz) return false;
+  for (size_t k = 0; k < label.ones.size(); ++k)
+    if (!casex && (label.ones[k] & label.unknown[k]) != 0) return false;
   return true;
 }
 
-// A bit pattern as an operand of the type of `like`.
-HExprId Analyzer::maskConst(uint64_t bits, HExprId like, NodeId n) {
-  return m_.type(like) == Type::Long ? longConst(static_cast<int64_t>(bits), 64, n)
-                                     : intImm(static_cast<int32_t>(static_cast<uint32_t>(bits)), n);
+// The value of `e` in hidden variables that statements in `before` assign: evaluated once, however often it is read.
+HExprId Analyzer::kept(HExprId e, ScratchVec<uint32_t>& before, NodeId n, uint32_t function) {
+  auto keep = [&](HExprId x) {
+    const uint32_t temp = hiddenVar(m_.type(x), n, function);
+    before.push_back(addStmt(HStmtKind::Assign, temp, x.v, 0, n).v);
+    return add(HOp::VarRef, m_.type(x), temp, 0, n);
+  };
+  if (!integral(e)) return keep(e);
+  const uint32_t shape = shapeOf(e), width = widthOf(shape);
+  if (width > 64) {
+    const uint32_t words = (width + 63) / 64;
+    m_.partsTaken[e.v] = words;
+    ScratchVec<Bits> parts(words);
+    for (uint32_t k = 0; k < words; ++k) {
+      const HExprId from = withShape(add(HOp::Shr, Type::Long, e.v, longConst(64 * k, kLongShape, n).v, n), width);
+      parts[words - 1 - k] = {keep(norm(from, 64)), std::min(width - 64 * k, 64u)};
+    }
+    return widened(joined(parts, width, n), shape);
+  }
+  const HExprId x = keep(e);
+  return m_.type(e) == Type::Long ? norm(x, shape) : shape != kIntegerShape ? withShape(x, shape) : x;
 }
 
 }  // namespace vams::sema

@@ -15,6 +15,8 @@
 #include <string_view>
 #include <vector>
 
+struct vams_arg;
+
 namespace vams {
 
 struct FormatArg {
@@ -33,6 +35,8 @@ struct FormatArg {
   bool isSigned = true;
   uint16_t bits = 32;
   int64_t i = 0;
+  const vams_arg* more =
+      nullptr;  // of an integer of more than 64 bits: the arguments with its other words; null: `i` extended
   double r = 0.0;
   std::string_view s;
 

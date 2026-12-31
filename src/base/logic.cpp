@@ -3,6 +3,7 @@
 #include "vams/base/digits.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <vector>
 
@@ -556,8 +557,21 @@ double toReal(const LogicVec& v, bool sgn) {
   for (uint32_t i = 0; i < n; ++i) known.a()[i] = v.a()[i] & ~v.b()[i];
   bool negative = sgn && signBit(known);
   if (negative) known = neg(known);
-  double r = 0.0;
-  for (uint32_t i = n; i-- > 0;) r = std::ldexp(r, 64) + static_cast<double>(known.a()[i]);
+  // The 64 bits from the highest 1 on, the lowest of them also for all below: one rounding, to the nearest real.
+  uint32_t top = n - 1;
+  while (top > 0 && known.a()[top] == 0) --top;
+  u64 bits = known.a()[top];
+  int exponent = 0;
+  if (top > 0) {
+    const int up = std::countl_zero(bits);
+    const u64 next = known.a()[top - 1];
+    bool rest = next << up != 0;
+    if (up > 0) bits = bits << up | next >> (64 - up);
+    for (uint32_t i = 0; i + 1 < top; ++i) rest = rest || known.a()[i] != 0;
+    bits |= rest;
+    exponent = static_cast<int>(64 * top) - up;
+  }
+  const double r = std::ldexp(static_cast<double>(bits), exponent);
   return negative ? -r : r;
 }
 LogicVec fromReal(double r, uint32_t width) {

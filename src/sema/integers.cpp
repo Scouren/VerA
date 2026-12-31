@@ -2,7 +2,8 @@
 //
 // An integer expression has a shape: its width in bits | kSignedShape. Up to 32 bits its type is Integer (the
 // value held as 32 two's complement bits, extended from the width by the signedness), beyond that Type::Long
-// (the same with 64 bits).
+// (the same with 64 bits). One of more than 64 bits is a Long, too, whose operations are those of its whole width where it is
+// evaluated (HModule::isWide, sema/wide_expr.h).
 //
 // An operation is first computed at the shape of its own operands (`integerExpr`). Inside a wider or unsigned
 // expression, or assigned to an integer variable, it is made again from its operands in that context (5.4.1,
@@ -22,7 +23,8 @@ namespace vams::sema {
 bool Analyzer::integralObject(const Entity& e) const {
   if (e.kind == Entity::Var) return !m_.vars[e.index].isArray && m_.vars[e.index].type == Type::Integer;
   return e.kind == Entity::Param && !m_.params[e.index].isArray() &&
-         (m_.params[e.index].type == Type::Integer || m_.params[e.index].type == Type::Long);
+         (m_.params[e.index].type == Type::Integer || m_.params[e.index].type == Type::Long ||
+          m_.params[e.index].words != 0);
 }
 
 // The shape of `e` on its own.
@@ -52,6 +54,13 @@ HExprId Analyzer::sizedLiteral(uint32_t v, uint32_t shape, NodeId n) {
 
 HExprId Analyzer::paramRef(uint32_t index, NodeId n) {
   const HParam& p = m_.params[index];
+  if (const uint32_t words = p.words, shape = p.longShape; words != 0) {
+    ScratchVec<Bits> parts;
+    for (uint32_t k = (widthOf(shape) + 31) / 32; k-- > 0;)
+      parts.push_back({paramRef(words + k, n), std::min(widthOf(shape) - 32 * k, 32u)});
+    const HExprId bits = joined(parts, widthOf(shape), n);
+    return isSignedShape(shape) ? widened(bits, shape) : bits;
+  }
   const HExprId e = add(HOp::ParamRef, p.type, index, 0, n);
   if (p.longShape == 0 || p.longShape == kIntegerShape) return e;
   facts_[e.v] |= kSized;
@@ -62,10 +71,37 @@ HExprId Analyzer::longConst(int64_t v, uint32_t shape, NodeId n) {
   return add(HOp::Const, Type::Long, c_.pool.getLong(v).v, shape, n);
 }
 
+// The constant with these bits, 32 in a piece, the lowest first; 0 beyond them.
+HExprId Analyzer::bitsConst(std::span<const uint32_t> bits, uint32_t shape, NodeId n) {
+  const uint32_t width = widthOf(shape);
+  auto word = [&](uint32_t k) {
+    const uint64_t low = 2 * k < bits.size() ? bits[2 * k] : 0, high = 2 * k + 1 < bits.size() ? bits[2 * k + 1] : 0;
+    return high << 32 | low;
+  };
+  if (width <= 64) {
+    const uint64_t top = uint64_t(1) << (width - 1), v = isSignedShape(shape) ? (word(0) ^ top) - top : word(0);
+    return width <= 32 ? sizedLiteral(static_cast<uint32_t>(v), shape, n)
+                       : longConst(static_cast<int64_t>(v), shape, n);
+  }
+  ScratchVec<Bits> parts;
+  for (uint32_t k = (width + 63) / 64; k-- > 0;)
+    if (!parts.empty() || word(k) != 0 || k == 0)
+      parts.push_back({longConst(static_cast<int64_t>(word(k)), 64, n), std::min(width - 64 * k, 64u)});
+  if (parts.size() == 1 && (word(0) >> 63) == 0) return longConst(static_cast<int64_t>(word(0)), shape, n);
+  uint32_t total = 0;
+  for (const Bits& b : parts) total += b.width;
+  return widened(joined(parts, total, n), shape);
+}
+
+// The integer `e` with the bits of `shape`: more than it has, extended as its own shape says, or fewer.
+HExprId Analyzer::widened(HExprId e, uint32_t shape) {
+  return norm(longValue(e), shape);
+}
+
 // A Long expression of constants only (no parameter: a card may change those) becomes its value;
 // so does its conversion.
 HExprId Analyzer::fold(HExprId e) {
-  if (isError(e) || usesParam(e) || !isConstant(e)) return e;
+  if (isError(e) || usesParam(e) || !isConstant(e) || m_.isWide(e)) return e;
   auto r = evalConst(m_, e, paramValues_, c_.pool, c_.strings);
   if (!r) return e;
   if (m_.type(e) == Type::Long) return add(HOp::Const, Type::Long, c_.pool.getLong(r->i).v, shapeOf(e), m_.nodeOf(e));
@@ -155,10 +191,11 @@ HExprId Analyzer::inContext(HExprId e, uint32_t to) {
   if (isError(e)) return e;
   const uint32_t from = operandShape(e), width = widthOf(from);
   if (from == to) return e;
-  const bool widened = width < widthOf(to) && width != 32;
-  if (widened || (width == widthOf(to) && dependsOnSign(e, width)))
+  const bool wider = width < widthOf(to) && width != 32;
+  if (wider || (width == widthOf(to) && dependsOnSign(e, width)))
     if (const IntegerOperation o = operationOf(e); o.op != TK::Eof) return operation(o, to, m_.nodeOf(e));
   const bool zeroExtended = isSignedShape(from) && !isSignedShape(to);
+  if (widthOf(to) > 64) return widened(zeroExtended && !isUnsized(e) ? norm(longValue(e), width) : e, to);
   if (widthOf(to) <= 32) {
     if (!zeroExtended || width == 32) return e;
     return sizedResult(add(HOp::BitAnd, Type::Integer, e.v,
@@ -173,6 +210,7 @@ HExprId Analyzer::inContext(HExprId e, uint32_t to) {
 HExprId Analyzer::sizedResult(HExprId x, uint32_t shape, bool mayOverflow) {
   const NodeId n = m_.nodeOf(x);
   const uint32_t width = widthOf(shape);
+  if (width > 64) return withShape(x, shape);
   if (width > 32) return norm(x, shape);
   if (mayOverflow && width < 32) {
     x = add(HOp::BitAnd, Type::Integer, x.v, intImm(static_cast<int32_t>(lowMask(width)), n).v, n);
@@ -227,9 +265,16 @@ HExprId Analyzer::operation(const IntegerOperation& o, uint32_t shape, NodeId n)
 HExprId Analyzer::shifted(TK tok, HExprId a, HExprId count, uint32_t shape, NodeId n) {
   const bool left = tok == TK::Shl || tok == TK::AShl, arithmetic = tok == TK::AShr && isSignedShape(shape);
   const uint32_t width = widthOf(shape);
+  if (width <= 64 && widthOf(shapeOf(count)) > 64) {  // with as many bits as only such a count is good for
+    const HExprId x = widened(left || arithmetic ? a : norm(heldBits(a), width), 65 | (shape & kSignedShape));
+    const HExprId low = norm(shifted(tok, x, count, 65 | (shape & kSignedShape), n), shape);
+    return width > 32 ? low : sizedResult(fold(add(HOp::Cvt, Type::Integer, low.v, 0, n)), shape, true);
+  }
   const HExprId by = widthOf(shapeOf(count)) == 32
                          ? heldBits(count)
                          : unsignedBits(count);  // (of 32 bits, a negative one is as good as a huge one)
+  if (width > 64)
+    return withShape(add(left ? HOp::Shl : arithmetic ? HOp::AShr : HOp::Shr, Type::Long, a.v, by.v, n), shape);
   HExprId x = heldBits(a);
   if (!left && !arithmetic && width < 64 && !notNegative(a)) x = norm(x, width);
   x = longOp(left ? HOp::Shl : arithmetic ? HOp::AShr : HOp::Shr, x, by, n);
@@ -238,6 +283,12 @@ HExprId Analyzer::shifted(TK tok, HExprId a, HExprId count, uint32_t shape, Node
 }
 
 HExprId Analyzer::power(HExprId a, HExprId exponent, uint32_t shape, NodeId n) {
+  if (widthOf(shape) <= 64 && widthOf(operandShape(exponent)) > 64) {
+    const uint32_t wide = 65 | (shape & kSignedShape);
+    const HExprId low = norm(power(widened(a, wide), exponent, wide, n), shape);
+    return widthOf(shape) > 32 ? low : sizedResult(fold(add(HOp::Cvt, Type::Integer, low.v, 0, n)), shape, true);
+  }
+  if (widthOf(shape) > 64) return withShape(add(HOp::Pow, Type::Long, a.v, longValue(exponent).v, n), shape);
   if (widthOf(shape) > 32) return sizedResult(longOp(HOp::Pow, a, longValue(exponent), n), shape, true);
   if (m_.type(exponent) == Type::Integer && (isSignedShape(operandShape(exponent)) || notNegative(exponent)))
     return sizedResult(add(HOp::Pow, Type::Integer, a.v, exponent.v, n), shape, true);
@@ -275,7 +326,7 @@ HExprId Analyzer::compared(HOp op, HExprId l, HExprId r, NodeId n) {
     }
     return add(op, Type::Integer, x.v, y.v, n);
   }
-  if (byOrder && widthOf(shape) >= 64) {
+  if (byOrder && widthOf(shape) == 64) {
     const HExprId flip = longConst(INT64_MIN, kLongShape, n);
     x = longOp(HOp::BitXor, x, flip, n);
     y = longOp(HOp::BitXor, y, flip, n);
@@ -287,7 +338,8 @@ HExprId Analyzer::compared(HOp op, HExprId l, HExprId r, NodeId n) {
 HExprId Analyzer::truthOf(HExprId e) {
   if (m_.type(e) != Type::Long) return e;
   const NodeId n = m_.nodeOf(e);
-  return add(HOp::Cvt, Type::Integer, add(HOp::CmpNe, Type::Long, e.v, longConst(0, kLongShape, n).v, n).v, 0, n);
+  const uint32_t shape = m_.isWide(e) ? shapeOf(e) : kLongShape;
+  return add(HOp::Cvt, Type::Integer, add(HOp::CmpNe, Type::Long, e.v, longConst(0, shape, n).v, n).v, 0, n);
 }
 
 // An integer expression as a real: the number it stands for, rounded once.
@@ -299,7 +351,7 @@ HExprId Analyzer::integerToReal(HExprId e) {
   }
   const HExprId r = fold(add(HOp::Cvt, Type::Real, e.v, 0, n));
   const uint32_t shape = shapeOf(e);
-  if (isSignedShape(shape) || widthOf(shape) < 64) return r;
+  if (isSignedShape(shape) || widthOf(shape) != 64) return r;
   // Unsigned, its top bit set: twice its half, the bit shifted out kept in the lowest one.
   const HExprId one = longConst(1, kLongShape, n);
   const HExprId negative =
@@ -319,7 +371,9 @@ HExprId Analyzer::assignedInteger(HExprId e) {
 // `width` bits of `value` from bit `low` on, unsigned; bits it does not have are 0.
 HExprId Analyzer::selectBits(NodeId n, HExprId value, HExprId low, uint32_t width) {
   if (isError(value) || isError(low)) return errorExpr(n);
-  const HExprId x = toInt(shifted(TK::Shr, value, low, operandShape(value) & ~kSignedShape, n));
+  const HExprId bits = shifted(TK::Shr, value, low, operandShape(value) & ~kSignedShape, n);
+  if (width > 32) return widened(bits, width);
+  const HExprId x = toInt(bits);
   return width >= 32
              ? x
              : sizedResult(add(HOp::BitAnd, Type::Integer, x.v, intImm(static_cast<int32_t>(lowMask(width)), n).v, n),

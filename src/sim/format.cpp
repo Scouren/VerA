@@ -12,6 +12,8 @@
 #include "vams/sim/format.h"
 
 #include "vams/base/digits.h"
+#include "vams/base/wide_ops.h"
+#include "vams_sim.h"
 
 #include <algorithm>
 #include <cctype>
@@ -59,8 +61,39 @@ int64_t integerOf(const FormatArg& a) {
   }
   return 0;
 }
+bool isWide(const FormatArg& a) {
+  return a.kind == FormatArg::Integer && a.bits > 64;
+}
+// An integer of more than 64 bits as its words, the bits beyond its width 0.
+std::vector<uint64_t> wordsOf(const FormatArg& a) {
+  std::vector<uint64_t> words((a.bits + 63u) / 64, a.isSigned && a.i < 0 ? ~uint64_t(0) : 0);
+  words[0] = static_cast<uint64_t>(a.i);
+  for (size_t k = 1; a.more && k < words.size(); ++k) words[k] = static_cast<uint64_t>(a.more[k - 1].integer);
+  if (a.bits % 64) words.back() &= (uint64_t(1) << a.bits % 64) - 1;
+  return words;
+}
+
 double realOf(const FormatArg& a) {
-  return a.kind == FormatArg::Real ? a.r : static_cast<double>(integerOf(a));
+  if (!isWide(a)) return a.kind == FormatArg::Real ? a.r : static_cast<double>(integerOf(a));
+  NumberOps numbers;
+  WideOps<NumberOps> w(numbers);
+  std::vector<uint64_t> pieces;
+  for (uint64_t word : wordsOf(a)) pieces.push_back(static_cast<uint32_t>(word)), pieces.push_back(word >> 32);
+  return w.toReal(w.cut(pieces, a.bits), a.bits, a.isSigned);
+}
+
+// The decimal digits of the magnitude of such an integer; `negative`: whether it is.
+std::string wideDigits(const FormatArg& a, bool& negative) {
+  std::vector<uint64_t> words = wordsOf(a);
+  negative = a.isSigned && (words.back() >> (a.bits - 1) % 64 & 1) != 0;
+  if (negative) {
+    uint64_t carry = 1;
+    for (uint64_t& w : words) w = ~w + carry, carry = carry && w == 0;
+    if (a.bits % 64) words.back() &= (uint64_t(1) << a.bits % 64) - 1;
+  }
+  std::string room(digits::decimalRoom(a.bits), '0');
+  char* const end = room.data() + room.size();
+  return std::string(digits::decimal(end, words.data(), static_cast<uint32_t>(words.size())), end);
 }
 
 void decimal(const FormatArg& a, const FormatSpec& s, std::string& out) {
@@ -73,7 +106,7 @@ void decimal(const FormatArg& a, const FormatSpec& s, std::string& out) {
                                   : maskTo(v, bits);
   char text[digits::kDecimal];
   char* const end = text + sizeof text;
-  std::string digits(digits::decimal(end, magnitude), end);
+  std::string digits = isWide(a) ? wideDigits(a, negative) : std::string(digits::decimal(end, magnitude), end);
   std::string sign = negative ? "-" : s.plus ? "+" : s.space ? " " : "";
   if (s.hasPrecision && digits.size() < s.precision) digits.insert(0, s.precision - digits.size(), '0');
   if (s.plain()) {  // automatic field: the widest value of the type, sign column included
@@ -94,11 +127,15 @@ void radix(const FormatArg& a, const FormatSpec& s, unsigned bitsPerDigit, std::
                   : a.kind == FormatArg::String ? static_cast<unsigned>(std::min<size_t>(a.s.size() * 8, 64))
                                                 : 32;
   if (bits == 0) bits = 1;
-  uint64_t v = maskTo(integerOf(a), bits);
-  const uint64_t none = 0;
+  const uint64_t v = maskTo(integerOf(a), bits), none = 0;
   unsigned full = (bits + bitsPerDigit - 1) / bitsPerDigit;
   std::string digits(full + digits::kSlack, '0');
-  digits::power2(digits.data(), &v, &none, bits, bitsPerDigit, full);
+  if (isWide(a)) {
+    const std::vector<uint64_t> words = wordsOf(a), zeros(words.size(), 0);
+    digits::power2(digits.data(), words.data(), zeros.data(), bits, bitsPerDigit, full);
+  } else {
+    digits::power2(digits.data(), &v, &none, bits, bitsPerDigit, full);
+  }
   digits.resize(full);
   if (s.upper && bitsPerDigit == 4)
     for (char& c : digits) c = static_cast<char>(std::toupper(c));
@@ -165,10 +202,11 @@ void convert(const FormatSpec& s, const FormatArg& a, size_t argIndex, const For
         appendReal(out, realOf(a), g);
       } else {  // an integral value as a string: one character per byte, leading NULs dropped
         unsigned bytes = (a.kind == FormatArg::Integer ? a.bits + 7u : 32u) / 8;
-        uint64_t v = static_cast<uint64_t>(integerOf(a));
+        const std::vector<uint64_t> words = isWide(a) ? wordsOf(a) : std::vector<uint64_t>();
+        const uint64_t v = static_cast<uint64_t>(integerOf(a));
         std::string chars;
         for (unsigned b = bytes; b-- > 0;) {
-          char c = static_cast<char>((v >> (8 * b)) & 0xff);
+          char c = static_cast<char>((words.empty() ? v >> (8 * b) : words[b / 8] >> (8 * (b % 8))) & 0xff);
           if (c != 0 || !chars.empty()) chars += c;
         }
         text(chars, s, out);

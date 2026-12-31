@@ -194,17 +194,18 @@ struct AmirMachine::Impl {
         out.string = vams_str{text.data(), text.size()};
         break;
       }
-      case Type::Long: {  // the 64 bits; wider values are them sign-extended
-        uint32_t bits = cls & argclass::kBitsMask;
+      case Type::Long: {
+        uint32_t bits = argclass::bitsOf(cls);
         out.kind = VAMS_ARG_INTEGER;
-        out.flags = (bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0);
+        out.flags = (bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0) |
+                    ((cls & argclass::kMore) ? VAMS_ARG_MORE : 0);
         out.bits = static_cast<uint16_t>(bits ? bits : 64);
         out.integer = longOf(v);
         out.real = static_cast<double>(out.integer);
         break;
       }
       case Type::Integer: {
-        uint32_t bits = cls & argclass::kBitsMask;
+        uint32_t bits = argclass::bitsOf(cls);
         out.kind = VAMS_ARG_INTEGER;
         out.flags = (bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0) |
                     ((cls & argclass::kTime) ? VAMS_ARG_TIME : 0);

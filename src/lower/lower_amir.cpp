@@ -192,6 +192,8 @@ uint32_t Lowering::expr(HExprId e) {
   HOp op = h.op(e);
   Type type = h.type(e);
   uint32_t origin = h.nodeOf(e).v;
+  if (type == Type::Long || op == HOp::Cvt || op == HOp::Call)
+    if (const uint32_t v = ofWide(e); v != kNone32) return v;
   switch (op) {
     case HOp::Error: return b.zero();
     case HOp::Const: {
@@ -425,12 +427,19 @@ uint32_t Lowering::inlineCall(HExprId call) {
   return result;
 }
 
+// An argument of a task or a function; one of more than 64 bits is several.
+void Lowering::evaluated(HExprId e, ArenaVec<ArgValue>& values) {
+  if (!h.isWide(e)) return void(values.emplace_back(expr(e), e));
+  uint32_t cls = 0;
+  for (uint32_t word : words(e)) values.emplace_back(word, e, std::exchange(cls, argclass::kMore));
+}
+
 uint32_t Lowering::argList(const ArenaVec<ArgValue>& values, uint32_t origin) {
   uint32_t list = kNone32;
   for (size_t i = values.size(); i-- > 0;) {
     HExprId e = values[i].expr;
     list = b.value(AOp::Arg, e.valid() ? h.type(e) : Type::Void, values[i].value, list,
-                   e.valid() ? argClass(e) : argclass::kNull, origin);
+                   e.valid() ? argClass(e) | values[i].cls : argclass::kNull, origin);
   }
   return list;
 }
@@ -457,7 +466,7 @@ uint32_t Lowering::callArgs(HExprId call) {
       values.emplace_back(b.constant(static_cast<double>(h.a(a)), Type::Integer), HExprId());
       continue;
     }
-    values.emplace_back(expr(a), a);
+    evaluated(a, values);
   }
   uint32_t list = kNone32;
   for (size_t i = values.size(); i-- > 0;) {
@@ -467,7 +476,8 @@ uint32_t Lowering::callArgs(HExprId call) {
       continue;
     }
     Type t = e.valid() ? h.type(e) : Type::Integer;
-    list = b.value(AOp::Arg, t, values[i].value, list, e.valid() ? argClass(e) : argclass::kInteger, h.nodeOf(call).v);
+    list = b.value(AOp::Arg, t, values[i].value, list, e.valid() ? argClass(e) | values[i].cls : argclass::kInteger,
+                   h.nodeOf(call).v);
   }
   return list;
 }
@@ -509,8 +519,7 @@ uint32_t Lowering::argClass(HExprId e) const {
     case Type::
         Long: {  // a relational, equality or logical result is one bit (1364 5.1.7 to 5.1.9): `%d` of it is one column
       const uint32_t shape = h.shapeOf(e);
-      return std::min<uint32_t>(HModule::widthOf(shape), argclass::kBitsMask) |
-             ((shape & HModule::kSignedShape) ? argclass::kSigned : 0);
+      return argclass::ofBits(HModule::widthOf(shape)) | ((shape & HModule::kSignedShape) ? argclass::kSigned : 0);
     }
     default:
       if (h.op(e) == HOp::Call &&
@@ -664,7 +673,10 @@ void Lowering::stmt(HStmtId s) {
       ArenaVec<ArgValue> values(arena);
       for (uint32_t i = 0; i < h.extra[bb]; ++i) {
         HExprId e(h.extra[bb + 1 + i]);
-        values.emplace_back(e.valid() ? expr(e) : b.zero(), e);
+        if (e.valid())
+          evaluated(e, values);
+        else
+          values.emplace_back(b.zero(), e);
       }
       uint32_t task = b.effect(AOp::SysTask, a, argList(values, origin), kNone32, origin);
       if (c == 1) b.inst(task).flags |= ir::kInitialTask;

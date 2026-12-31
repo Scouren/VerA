@@ -280,7 +280,8 @@ HStmtId Analyzer::caseStmt(NodeId n, Ctx& c) {
   if (c_.language == Language::VerilogAMS && fourStateCase(parts, caseKind)) return planesCase(n, caseKind, c);
   CaseSelector selector{n, caseKind, expr(NodeId(parts[0]), c)};
   selector.bad = isError(selector.e);
-  selector.temp = hiddenVar(selector.bad ? Type::Real : m_.type(selector.e), n, c.function);
+  ScratchVec<uint32_t> all;
+  if (!selector.bad) selector.read = kept(selector.e, all, n, c.function);
   // The arms run if the selector and the labels before them say so (LRM 4.5.15).
   Ctx arms = c;
   conditionedBy(selector.e, caseTok, arms);
@@ -320,21 +321,17 @@ HStmtId Analyzer::caseStmt(NodeId n, Ctx& c) {
       chain = addStmt(HStmtKind::If, matches[i].cond.v, armWithoutNets(bodies[i].v, nets[i + 1], ownNets_.size(), n),
                       armWithoutNets(chain, nets[i], nets[i + 1], n), n)
                   .v;
-  const HStmtId assign = addStmt(HStmtKind::Assign, selector.temp, selector.e.v, 0, n);
-  return chain == kNone32 ? blockOf({assign.v}, n) : blockOf({assign.v, chain}, n);
+  if (chain != kNone32) all.push_back(chain);
+  return blockOf(all, n);
 }
 
 // Whether the selector matches one label; an error expression if either is wrong (`selector.bad` is set).
 HExprId Analyzer::caseLabel(NodeId label, CaseSelector& selector, Ctx& c, Ctx& arms) {
   const NodeId n = selector.node;
-  auto selected = [&] {  // the selector, as wide as it was written
-    const HExprId e = add(HOp::VarRef, m_.vars[selector.temp].type, selector.temp, 0, n);
-    return integral(selector.e) && isSized(selector.e) ? withShape(e, shapeOf(selector.e)) : e;
-  };
-  uint64_t care = 0, value = 0;
-  if (selector.keyword == TK::KwCase || !wildcardLabel(label, selector.keyword == TK::KwCasex, care, value)) {
+  LiteralBits bits;
+  if (selector.keyword == TK::KwCase || !wildcardLabel(label, selector.keyword == TK::KwCasex, bits)) {
     const HExprId e = expr(label, c);
-    const HExprId match = selector.bad ? errorExpr(n) : equal(selected(), e, label);
+    const HExprId match = selector.bad ? errorExpr(n) : equal(selector.read, e, label);
     selector.bad = selector.bad || isError(match);
     if (!isError(e) && !isConstant(e)) conditionedBy(e, ast_.mainToken(n), arms);
     return match;
@@ -347,9 +344,14 @@ HExprId Analyzer::caseLabel(NodeId label, CaseSelector& selector, Ctx& c, Ctx& a
     selector.bad = true;
   }
   if (selector.bad) return errorExpr(n);
-  if (m_.type(selector.e) == Type::Integer && value >> 32 != 0) return intImm(0, n);
-  return planeOp(TK::EqEq, planeOp(TK::Amp, selected(), maskConst(care, selector.e, n), label),
-                 maskConst(value, selector.e, n), label);
+  // The bits that are compared, those beyond the label's width too, and theirs.
+  const uint32_t own = widthOf(shapeOf(selector.e));
+  const uint32_t width = std::max(own, bits.width) <= 32 ? 32 : std::max({own, bits.width, 64u});
+  ScratchVec<uint32_t> care((width + 31) / 32, ~uint32_t(0));
+  if (width % 32) care.back() = lowMask(width % 32);
+  for (size_t k = 0; k < bits.ones.size(); ++k) care[k] &= ~bits.unknown[k], bits.ones[k] &= ~bits.unknown[k];
+  return planeOp(TK::EqEq, planeOp(TK::Amp, selector.read, bitsConst(care, width, n), label),
+                 bitsConst(bits.ones, width, n), label);
 }
 
 void Analyzer::genvarDecl(NodeId n) {

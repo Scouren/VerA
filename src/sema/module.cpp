@@ -518,6 +518,8 @@ void HModule::takeExact(HModule& from) {
   take(accessBranch, from.accessBranch);
   exprShape = std::move(from.exprShape);
   from.exprShape.clear();
+  partsTaken = std::move(from.partsTaken);
+  from.partsTaken.clear();
   take(extra, from.extra);
   exprs.assignExact(from.exprs);
   from.exprs.clear();

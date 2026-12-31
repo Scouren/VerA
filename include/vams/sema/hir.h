@@ -111,6 +111,8 @@ struct HParam {
   Symbol name;
   Type type = Type::Real;
   uint32_t longShape = 0;  // an integer parameter's shape (HModule::shapeOf); 0: that of its type, signed
+  uint32_t words =
+      0;  // more than 32 bits: the first of the hidden parameters that hold it, 32 bits each; this one is a real
   bool local = false;      // a localparam (no instance or card overrides it)
   bool ranged = false;     // `parameter [msb:lsb] p`: a value given to it is cut to that shape (IEEE 1364-2005 12.2)
   HExprId init;            // invalid for an array parameter (see elems)
@@ -251,6 +253,8 @@ struct HModule {
   // The shape (see shapeOf) of an Integer expression where its operation does not tell it: a
   // select, a concatenation, an operation on operands of fewer than 32 bits. By expression id.
   std::unordered_map<uint32_t, uint32_t> exprShape;
+  // An expression that so many statements in a row take a part of each: it is evaluated once, for the first of them.
+  std::unordered_map<uint32_t, uint32_t> partsTaken;
   uint32_t branchOf(HExprId e) const {
     for (const auto& [x, br] : accessBranch)
       if (x == e.v) return br;
@@ -286,6 +290,8 @@ struct HModule {
     return std::max(widthOf(x), widthOf(y)) | (x & y & kSignedShape);
   }
   uint32_t shapeOf(HExprId e) const;
+  // An integer of more than 64 bits: only its consumers know (sema/wide_expr.h); as a value of its type Long it is its low 64 bits.
+  bool isWide(HExprId e) const { return type(e) == Type::Long && widthOf(shapeOf(e)) > 64; }
   bool isTruth(HExprId e) const;  // the 0 or 1 of comparisons and logical operations, combined by & | ^ ?:
   NodeId nodeOf(HExprId e) const { return NodeId(exprs.at<ENode>(e.v)); }
   uint32_t portCount() const {

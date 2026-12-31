@@ -177,7 +177,7 @@ KernelEmitter::ArgList KernelEmitter::argCells(uint32_t i, const std::vector<uin
 KernelEmitter::ArgCell KernelEmitter::argCell(uint32_t id) const {
   ArgCell cell;
   const ir::Inst& a = body.insts[id];
-  const uint32_t cls = a.c == kNone32 ? 0 : a.c, bits = cls & argclass::kBitsMask;
+  const uint32_t cls = a.c == kNone32 ? 0 : a.c, bits = argclass::bitsOf(cls);
   if ((cls & argclass::kNull) || a.a == kNone32) {
     cell.kind = VAMS_ARG_NULL;
     return cell;
@@ -198,10 +198,11 @@ KernelEmitter::ArgCell KernelEmitter::argCell(uint32_t id) const {
     if (bits == 0 || (cls & argclass::kSigned)) cell.flags = VAMS_ARG_SIGNED;
     cell.width = static_cast<uint16_t>(bits ? bits : a.type == Type::Long ? 64 : 32);
   }
+  if (cls & argclass::kMore) cell.flags |= VAMS_ARG_MORE;
   if (cls & argclass::kTime) cell.flags |= VAMS_ARG_TIME;  // a $monitor ignores a change of it alone
   if (!constant) {
     cell.computed = a.type == Type::Long ? ArgCell::Bits : ArgCell::Number;
-  } else if (a.type == Type::Long) {  // the 64 bits as the integer; a wider value is them sign-extended
+  } else if (a.type == Type::Long) {  // the 64 bits as the integer
     cell.integer = std::bit_cast<int64_t>(m.consts[v.a]);
     cell.real = static_cast<double>(cell.integer);
   } else {

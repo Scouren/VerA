@@ -712,7 +712,7 @@ std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options
   };
   if (in.hir)
     for (const HParam& p : in.hir->params)
-      if (p.type == Type::Long || p.type == Type::String)
+      if (p.type == Type::String)
         add("the parameter `" + std::string(strings.str(p.name)) + "`, which is neither real nor a 32-bit integer",
             p.node.v);
   const ir::Body& body = in.analog->body;

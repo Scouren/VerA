@@ -451,10 +451,7 @@ HStmtId Analyzer::variableAssign(NodeId n, uint32_t var, NodeId base, const Scra
     }
     return indices.empty() ? wholeArrayAssign(n, var, c) : sliceAssign(n, var, indices, c);
   }
-  Ctx valueCtx = c;
-  if (const NodeKind k = ast_.kind(unwrap(source)); k == NodeKind::Concat || k == NodeKind::Replicate)
-    valueCtx.lowBits = type == Type::Integer;  // an integer variable takes the low 32 bits
-  const HExprId value = expr(source, valueCtx);
+  const HExprId value = expr(source, c);
   if (indices.empty()) {
     const HExprId e = toType(value, type);
     if (c.mode == Ctx::Analog) noteAssign(var, e);

@@ -23,6 +23,10 @@ constexpr uint32_t kConstEvalStepLimit = 100000;
 std::expected<ConstValue, ConstEvalError> evalConst(const HModule& m, HExprId e, std::span<const ConstValue> params,
                                                     const InternPool& pool, StringInterner& strings);
 
+// The same of an integer expression of any width: its bits, 32 in a piece, the lowest first. Empty: no constant, or an error.
+std::vector<uint32_t> evalBits(const HModule& m, HExprId e, std::span<const ConstValue> params, const InternPool& pool,
+                               StringInterner& strings);
+
 struct ParamOverride {
   Symbol name;
   ConstValue value;

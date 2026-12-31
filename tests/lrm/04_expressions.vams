@@ -441,8 +441,60 @@ module m(); electrical x; integer a,b,c; analog begin a=1;b=2;c=3; V(x)<+0; `C("
 //! solve
 module m(); electrical x; integer a,b,c; real r; analog begin V(x)<+0; a=1; b=-1; c=0; `C("ne",{a,b,c}!={a,b,32'd1},1,0) `C("eq",{a,b,c}=={a,b,c},1,0) `C("lt",{a,b,c}<{a,b,32'd1},1,0) `C("ge",{a,b,c}>={a,b,32'd1},0,0) `C("hi",{b,c,c}>{a,b,b},1,0) `C("small",a<{c,c,8'd2},1,0) `C("neg",b=={c,c,b},1,0) `C("lit",{a,c,c}==96'h1_0000_0000_0000_0000,1,0) `C("and",{c,c,c}&&1,0,0) `C("or",{c,c,c,a}||0,1,0) r=1.0*{8'hff,b,b}; `C("real",r/4722366482869645213695.0,1,1e-15) `C("rep",{3{a}}/18446744078004518913.0,1,1e-15) end endmodule
 
-//= rej_concat_over_64 reject VA0902 -x verilog-a
-module m(); electrical x; integer a,b,c; analog begin V(x)<+0; if ({a,b,c}+1 > 0) a=1; end endmodule
+//= wide_operations ok -x verilog-a
+// 1364 5.4.1: an expression is as wide as its widest operand, however wide. The values are Python's.
+//! solve
+module m(); electrical x; integer a, b, c, n; real r; analog begin V(x) <+ 0; a = 3; b = -2; c = 7; n = 68;
+  `C("add", {a, b, c} + 1 == 96'd73786976286248271880, 1, 0) `C("sub", {a, b, c} - {a, b, 32'd8}, 79228162514264337593543950335.0, 1e-15)
+  `C("neg", -{a, b, c} + {a, b, c}, 0, 0) `C("mul", {a, b, c} * {b, c} == 96'h26ffffffe400000031, 1, 0)
+  `C("div", {a, b, c} / 1000003 == 73786754925983, 1, 0) `C("mod", {a, b, c} % {a, c} == 7158278864, 1, 0) `C("by 0", {a, b, c} / {c - 7, c - 7, c - 7}, 0, 0)
+  `C("shr", {32'd1, 32'd2, 32'd3} >> 64, 1, 0) `C("shift", ({a, b, c} << n) >> n == 96'h7, 1, 0) `C("out", {a, b, c} >> 96'h1_0000_0000_0000_0000, 0, 0)
+  `C("not", ~{a, b, c} == 96'hfffffffc00000001fffffff8, 1, 0) `C("choice", (a > 2 ? {a, b, c} : 1) >> 64, 3, 0) `C("signed", 128'shffff_ffff_ffff_ffff_ffff_ffff_ffff_fffb * 3, -15, 0)
+  `C("widened", (8'hff + 8'h01) + 96'd0, 256, 0) `C("negative operand", (a - 5) + 100'd0 == 100'hfffffffe, 1, 0) `C("pow", (128'd3 ** 70) % 1000000007, 662963356, 0)
+  n = {a, b, c} >> 32; `C("assigned", n, -2, 0) r = {8'hff, b, b, b}; `C("real", r / 2.0282409603633224e+31, 1, 1e-15)
+end endmodule
+
+//= wide_string_operands ok -x verilog-a
+// LRM 2.6.3: a string literal is an unsigned number of 8 bits per character
+//! solve
+module m(); electrical x; integer i; analog begin V(x) <+ 0; i = "hello"; `C("low bits", i, 32'h656c6c6f, 0) `C("40 bits", "hello" == 40'h68656c6c6f, 1, 0)
+  `C("80 bits", "0123456789" == 80'h30313233343536373839, 1, 0) i = -1; `C("unsigned", "a" > i, 0, 0) `C("of two", "a" == "ab", 0, 0) end endmodule
+
+//= wide_parameters ok -x verilog-a
+// LRM 3.4, 1364 12.2: a range of any width; in blocks and functions too; its bits and parts
+//! solve
+module child(p); inout p; electrical p; parameter [127:0] w = 1; parameter signed [95:0] s = -5; parameter [95:0] of[0:1] = '{96'h1_0000_0000_0000_0000, {3{32'd7}}};
+  localparam [99:0] twice = w * 2; localparam odd = ^w; integer i;
+  analog begin i = 1; V(p) <+ 0;
+    `C("exact", w == 128'hFEDC_BA98_7654_3210_0123_4567_89AB_CDEF, 1, 0) `C("dependent", twice == 100'hECA8642002468ACF13579BDE, 1, 0)
+    `C("signed", s, -5, 0) `C("part", w[70 -: 40] == 40'h2002468acf, 1, 0) `C("bit", w[i + 3], 0, 0) `C("element", of[i] == 96'h7_0000_0007_0000_0007, 1, 0) `C("parity", odd, 0, 0)
+  end endmodule
+module m(p); inout p; electrical p; child #(.w(128'hFEDC_BA98_7654_3210_0123_4567_89AB_CDEF)) c(p); parameter [79:0] r = 1.0e20, text = "characters";
+  analog function integer f; input v; integer v; localparam signed [71:0] big = -72'sd1000000000000000000000; f = (big / 1000000000000000000) + v; endfunction
+  analog begin : named localparam [39:0] low = 40'hAB_CDEF_0123; `C("of a real", r == 80'd100000000000000000000, 1, 0) `C("text", text == "characters", 1, 0)
+    `C("function", f(1), -999, 0) `C("block", low >> 32, 171, 0) end endmodule
+
+//= wide_case ok -x verilog-ams
+// LRM 5.8.3, 1364 9.5.1: the selector once, at its width; digits that are not compared
+//! solve
+module m(); electrical x; integer a, n, hit; analog function integer f; inout k; integer k; begin k = k + 1; f = k; end endfunction
+  analog begin V(x) <+ 0; a = 3; n = 0; hit = 0;
+  case ({a, a, f(n)}) 96'd1: hit = 1; {32'd3, 32'd3, 32'd2}: hit = 2; {32'd3, 32'd3, 32'd1}: hit = 3; default: hit = 4; endcase `C("case", hit, 3, 0) `C("once", n, 1, 0)
+  casez ({a, a, a}) 96'h3_0000_0004_????????: hit = 1; 96'h3_????????_00000003: hit = 2; endcase `C("casez", hit, 2, 0)
+  casex ({a, a}) 96'hx_00000003: hit = 5; 96'h00000003_xxxxxxxx: hit = 6; endcase `C("casex", hit, 5, 0)
+  `C("x", {a, a, a} === 96'hx, 0, 0) `C("literals", 80'hx === 80'hxxxxx_xxxxx_xxxxx_xxxxx, 1, 0) `C("wide ===", {a, a, a} === 96'h3_00000003_00000003, 1, 0) end endmodule
+
+//= wide_shown ok -x verilog-a
+// 1364 17.1.1.3: the field is as wide as the largest value of the operand
+//! solve
+`define T(n,w) $strobe("%s ok=%0d [%s]", n, t == w, t);
+module m(); electrical x; integer a, b, c; parameter signed [89:0] s = -5; string t; analog begin V(x) <+ 0; a = 3; b = -2; c = 7;
+  $sformat(t, "%h %0h", {a, b, c}, {a, b, c}); `T("h", "00000003fffffffe00000007 3fffffffe00000007")
+  $sformat(t, "%d %0d", {a, b, c}, {a, b, c}); `T("d", "         73786976286248271879 73786976286248271879")
+  $sformat(t, "%d %0d %d", s, s, a); `T("signed", "                          -5 -5           3")
+  $sformat(t, "%s %h %o", 72'h6e696e656368617273, 100'h200000000, 66'o7); `T("s", "ninechars 0000000000000000200000000 0000000000000000000007")
+  $sformat(t, "%.1f %b %0d", {a, b, c}, c[1:0], $clog2({a, b, c})); `T("f", "73786976286248271872.0 11 66")
+end endmodule
 
 //= bit_target_forms ok -x verilog-a
 // A.6.2: the index is any expression, evaluated once; in a function and under an event

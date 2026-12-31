@@ -689,16 +689,12 @@ HExprId Analyzer::clog2Call(NodeId n, Ctx& c) {
     const bool narrow = isSignedShape(shape) && width < 32;
     return callOf(Builtin::Clog2, Type::Integer, {(narrow ? add(HOp::BitAnd, Type::Integer, e.v, mask.v, n) : e).v}, n);
   }
-  // A Long: its low and high halves, one call (Builtin::Clog2 of two integers); or the
-  // width for a signed value wider than 64 bits whose held bits are negative (its high bits are ones).
   const HExprId u = unsignedBits(e);
+  if (width > 64) return callOf(Builtin::Clog2, Type::Integer, {u.v}, n);
+  // A Long: its low and high halves, one call (Builtin::Clog2 of two integers).
   const HExprId low = fold(add(HOp::Cvt, Type::Integer, u.v, 0, n)),
                 high = fold(add(HOp::Cvt, Type::Integer, longOp(HOp::Shr, u, longConst(32, 64, n), n).v, 0, n));
-  const HExprId bits = callOf(Builtin::Clog2, Type::Integer, {low.v, high.v}, n);
-  if (width <= 64 || !isSignedShape(shape)) return bits;
-  const HExprId negative =
-      add(HOp::Cvt, Type::Integer, add(HOp::CmpLt, Type::Long, u.v, longConst(0, 64, n).v, n).v, 0, n);
-  return select(negative, intImm(static_cast<int32_t>(width), n), bits, Type::Integer, n);
+  return callOf(Builtin::Clog2, Type::Integer, {low.v, high.v}, n);
 }
 
 // LRM 4.5.4: `idt(x)` without an initial condition is, in DC, "contained within a negative feedback loop that forces

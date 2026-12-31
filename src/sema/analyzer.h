@@ -79,8 +79,6 @@ struct Ctx {
   bool inEvent = false;  // in the event expression of `@(...)`: event functions are legal
   bool dead = false;     // not evaluated with the values parameters have here (`0 && x`, `1 ? a : x`): no value checks
   bool never = false;    // an arm that is dead with any values of the parameters
-  bool lowBits = false;  // a value assigned to an integer variable: more than 64 bits may be cut
-  bool wide = false;     // an operand of an operator that takes more than 64 bits (Analyzer::wide_)
   bool fourState = false;  // an operand of `===`, `!==` or `case` with x or z in it (Analyzer::planes)
 };
 
@@ -366,7 +364,9 @@ class Analyzer {
   void paramSpec(NodeId spec, HParam& p, ScratchVec<NodeId>& clauses);
   void arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& form, ScratchVec<ConstValue>& elements);
   void scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm& form);
-  HExprId rangedDefault(HParam& p, HExprId init, const ParamForm& form);
+  HExprId rangedValue(HExprId init, uint32_t shape);
+  HExprId wideDefault_;  // of the parameter being declared, if it has more than 64 bits
+  void declareWords(uint32_t index);
   void checkDefault(const HParam& p, const ParamDeclView& v, std::span<const ConstValue> values);
   void valueRanges(HParam& p, const ScratchVec<NodeId>& clauses);
   void intervalClause(HParam& p, NodeId clause, bool exclude);
@@ -406,13 +406,6 @@ class Analyzer {
   HExprId elementExpr(NodeId n, Ctx& c);
   HExprId partExpr(NodeId n, Ctx& c);
   HExprId reductionExpr(NodeId n, Ctx& c);
-  HExprId operand(NodeId n, Ctx& c) {
-    n = unwrap(n);
-    const NodeKind k = ast_.kind(n);
-    const bool mayBeWide = k == NodeKind::Concat || k == NodeKind::Replicate || k == NodeKind::SizedLit;
-    return mayBeWide ? wideOperand(n, c) : expr(n, c);
-  }
-  HExprId wideOperand(NodeId n, Ctx& c);
   HExprId requireInt(HExprId e);
   HExprId select(HExprId cond, HExprId a, HExprId b, Type t, NodeId n);
   HExprId derivedBinary(TK tok, HExprId l, HExprId r, NodeId n);
@@ -430,6 +423,7 @@ class Analyzer {
   static constexpr uint32_t kSignedShape = HModule::kSignedShape;
   static constexpr uint32_t kIntegerShape = 32 | kSignedShape;  // of an `integer`
   static constexpr uint32_t kLongShape = 64 | kSignedShape;
+  static constexpr uint32_t kMostBits = 0xffff;  // of an integer
   static constexpr uint32_t widthOf(uint32_t shape) { return HModule::widthOf(shape); }
   static constexpr bool isSignedShape(uint32_t shape) { return (shape & kSignedShape) != 0; }
   static constexpr uint32_t commonShape(uint32_t x, uint32_t y) { return HModule::commonShape(x, y); }
@@ -459,6 +453,8 @@ class Analyzer {
   HExprId sizedLiteral(uint32_t v, uint32_t shape, NodeId n);
   HExprId paramRef(uint32_t index, NodeId n);
   HExprId longConst(int64_t v, uint32_t shape, NodeId n);
+  HExprId bitsConst(std::span<const uint32_t> bits, uint32_t shape, NodeId n);
+  HExprId widened(HExprId e, uint32_t shape);
   HExprId fold(HExprId e);
   HExprId heldBits(HExprId e);
   HExprId longValue(HExprId e);
@@ -491,9 +487,6 @@ class Analyzer {
     HExprId e;
     uint32_t width;
   };
-  // An unsigned value of more than 64 bits, where an operator takes one: its bits in pieces of 32, the
-  // lowest first, each a Long. The expression that stands for it is its real value.
-  std::unordered_map<uint32_t, ScratchVec<HExprId>> wide_;
   // An operand of a four-state comparison: a, the bits that are 1 or x; b, those that are x or z (invalid: none).
   struct Planes {
     HExprId a, b;
@@ -505,15 +498,12 @@ class Analyzer {
   bool catItems(NodeId n, Ctx& c, ScratchVec<CatItem>& out);
   bool replicated(NodeId n, Ctx& c, ScratchVec<CatItem>& out);
   bool repeatedString(const ScratchVec<CatItem>& items, HExprId count, NodeId n, ScratchVec<CatItem>& out);
-  bool copiedOnce(const ScratchVec<CatItem>& items, uint64_t k, NodeId n, const Ctx& c, ScratchVec<CatItem>& out);
+  bool copiedOnce(const ScratchVec<CatItem>& items, uint64_t k, NodeId n, ScratchVec<CatItem>& out);
   HExprId stringCat(const ScratchVec<CatItem>& items, NodeId n);
-  HExprId joinBits(const ScratchVec<Bits>& parts, uint64_t total, NodeId n);
+  HExprId joinBits(std::span<const Bits> parts, uint32_t total, NodeId n);
+  HExprId joined(std::span<const Bits> parts, uint32_t total, NodeId n);
   HExprId concatExpr(NodeId n, Ctx& c, Planes* four = nullptr);
-  HExprId joinItems(const ScratchVec<CatItem>& items, NodeId n, bool lowBits, Planes* four = nullptr,
-                    uint32_t* width = nullptr, bool wide = false);
-  HExprId wideValue(ScratchVec<HExprId> pieces, NodeId n);
-  HExprId wideJoin(const ScratchVec<Bits>& parts, uint64_t total, NodeId n);
-  HExprId wideBinary(HOp op, HExprId l, HExprId r, NodeId n);
+  HExprId joinItems(const ScratchVec<CatItem>& items, NodeId n, Planes* four = nullptr, uint32_t* width = nullptr);
   HExprId tooManyBits(NodeId n, uint64_t bits);
 
   // ---- four_state.cpp ----
@@ -521,16 +511,23 @@ class Analyzer {
   // declaration, though in an expression it is an integer (LRM 7.3.1). 0: not known.
   std::unordered_map<uint32_t, uint32_t> mixedWidth_;
   bool isPieces(uint32_t var) const { return str(m_.vars[var].name).find("$mxo") != std::string::npos; }
-  bool literalPlanes(NodeId n, uint32_t& width, bool& isSigned, uint64_t& a, uint64_t& b, bool& xz);
+  // A sized or based literal: its bits, 32 in a piece, the lowest first.
+  struct LiteralBits {
+    uint32_t width = 32;
+    bool isSigned = false, xz = false;   // xz: it has x or z digits
+    ScratchVec<uint32_t> ones, unknown;  // the bits that are 1 or x; those that are x or z
+    uint32_t shape() const { return width | (isSigned ? kSignedShape : 0); }
+  };
+  bool literalBits(NodeId n, LiteralBits& out);
   HExprId fourStateCaseEquality(TK tok, NodeId n, Ctx& c);
   static bool mixedRead(std::string_view name);
   bool fourStateOperand(NodeId n, bool literals = true);
   bool readsFourState(NodeId n);
-  HExprId bitsConst(uint64_t v, uint32_t width, bool isSigned, NodeId n);
+  HExprId patternConst(std::span<const uint32_t> bits, uint32_t shape, NodeId n);
   Planes planes(NodeId n, Ctx& c0);
   void extendLiterals(Planes& x, Planes& y);
   HExprId planeOp(TK op, HExprId x, HExprId y, NodeId n);
-  HExprId planeNot(HExprId x, NodeId n);
+  HExprId planeNot(HExprId x, uint32_t width, NodeId n);
   HExprId planesEqual(bool equalWanted, NodeId n, Ctx& c);
   bool fourStateCase(std::span<const uint32_t> parts, TK caseKind);
   HStmtId planesCase(NodeId n, TK caseKind, Ctx& c);
@@ -552,8 +549,8 @@ class Analyzer {
   HExprId mixedCell(const MixedCells& m, size_t k, HExprId piece);
   std::pair<HExprId, HExprId> cellBits(const MixedCells& m, HExprId low, uint32_t bits);
   std::pair<HExprId, HExprId> gatheredBits(const MixedCells& m, HExprId low, uint32_t bits);
-  bool wildcardLabel(NodeId n, bool casex, uint64_t& care, uint64_t& value);
-  HExprId maskConst(uint64_t bits, HExprId like, NodeId n);
+  bool wildcardLabel(NodeId n, bool casex, LiteralBits& label);
+  HExprId kept(HExprId e, ScratchVec<uint32_t>& before, NodeId n, uint32_t function);
 
   // ---- arrays.cpp ----
   static constexpr uint64_t kMaxArrayElements = uint64_t(1) << 24;  // the LRM sets no bound: 128 MiB of storage
@@ -815,7 +812,7 @@ class Analyzer {
     NodeId node;  // the case statement
     TK keyword;   // `case`, `casex`, `casez`
     HExprId e;
-    uint32_t temp = 0;  // the hidden variable that holds it
+    HExprId read = {};  // ... as the hidden variables have it
     bool bad = false;   // it or a label is wrong: reported
   };
   HStmtId caseStmt(NodeId n, Ctx& c);

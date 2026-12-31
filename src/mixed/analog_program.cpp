@@ -71,9 +71,7 @@ void Splitter::analogItem(Rewriter& rw, ModuleInfo& m, const Item& it, ScopeEdit
     case NodeKind::NetDecl:
       if (isWrealDecl(u)) rw.drop(it.a, it.b);  // the analog half reads it through its cell
       return;
-    case NodeKind::ParamGroup:
-      if (keyword == TK::KwSpecparam) rw.drop(it.a, it.b);
-      return;
+    case NodeKind::ParamGroup: return;  // (a specparam too: it "can appear in any expression", IEEE 1364-2005 4.10.3)
     case NodeKind::PortDecl: analogPort(rw, m, it); return;
     case NodeKind::WireDecl:
       if (keyword != TK::KwReg) return analogWire(rw, it, withDiscipline);

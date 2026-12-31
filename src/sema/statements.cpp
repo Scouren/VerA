@@ -367,9 +367,18 @@ HExprId Analyzer::eventTerm(NodeId n, const Ctx& c) {
       return errorExpr(whole);
     }
   }
-  if (const Entity* named = entityOf(n); named && named->kind == Entity::Event)
-    return add(HOp::VarRef, Type::Integer, namedEvents_[named->index], 0, n);
   Ctx inner = c;
+  ScratchVec<NodeId> indices;
+  if (const Entity* named = entityOf(indexChain(n, indices)); named && named->kind == Entity::Event) {
+    const uint32_t var = namedEvents_[named->index];
+    if (!m_.vars[var].isArray) {
+      if (indices.empty()) return add(HOp::VarRef, Type::Integer, var, 0, n);
+      arrayError(n, "event `" + std::string(text(named->tok)) + "` is not an array", "it has no elements");
+      return errorExpr(n);
+    }
+    const HExprId index = varElement(n, var, indices, inner);
+    return isError(index) ? index : add(HOp::VarIndex, Type::Integer, var, index.v, n);
+  }
   inner.inEvent = true;
   const HExprId e = expr(n, inner);
   if (isError(e) || (m_.op(e) == HOp::Call && info(static_cast<Builtin>(m_.a(e))).cls == BuiltinClass::Event)) return e;
@@ -561,7 +570,14 @@ void Analyzer::process(ProcessKind kind, NodeId n, NodeId body, NodeId events) {
   p.body = stmt(body, c);
   if (kind == ProcessKind::Analog && !newEvents_.empty()) {  // no named event has occurred when an evaluation begins
     ScratchVec<uint32_t> ids;
-    for (uint32_t var : newEvents_) ids.push_back(addStmt(HStmtKind::Assign, var, intImm(0, n).v, 0, n).v);
+    for (uint32_t var : newEvents_) {
+      const HVar v = m_.vars[var];
+      if (!v.isArray) ids.push_back(addStmt(HStmtKind::Assign, var, intImm(0, n).v, 0, n).v);
+      for (int32_t k = 0; v.isArray && k < static_cast<int32_t>(v.count); ++k)
+        ids.push_back(addStmt(HStmtKind::AssignIndex, var, intImm(0, n).v,
+                              intImm(static_cast<int32_t>(v.left) + (v.descending ? -k : k), n).v, n)
+                          .v);
+    }
     ids.push_back(p.body.v);
     p.body = blockOf(ids, n);
     newEvents_.clear();
@@ -581,12 +597,21 @@ HStmtId Analyzer::eventTrigger(NodeId n, Ctx& c) {
         .help("trigger it from an event control: `@(timer(1n)) -> ev;`");
     return errorStmt(n);
   }
-  const Entity* e = entityOf(target);
+  ScratchVec<NodeId> indices;
+  const NodeId base = indexChain(target, indices);
+  const Entity* e = entityOf(base);
   if (!e || e->kind != Entity::Event) {
-    unknownName("event", ast_.mainToken(target));
+    unknownName("event", ast_.mainToken(base));
     return errorStmt(n);
   }
-  return addStmt(HStmtKind::Assign, namedEvents_[e->index], intImm(1, n).v, 0, n);
+  const uint32_t var = namedEvents_[e->index];
+  if (!m_.vars[var].isArray) {
+    if (indices.empty()) return addStmt(HStmtKind::Assign, var, intImm(1, n).v, 0, n);
+    arrayError(target, "event `" + std::string(text(ast_.mainToken(base))) + "` is not an array", "it has no elements");
+    return errorStmt(n);
+  }
+  const HExprId index = varElement(target, var, indices, c);
+  return isError(index) ? errorStmt(n) : addStmt(HStmtKind::AssignIndex, var, intImm(1, n).v, index.v, n);
 }
 
 // `analog initial statement` (LRM 5.2.1, 8.2): runs before the analog blocks, once per analysis and again when a
@@ -609,20 +634,22 @@ void Analyzer::analogInitial(NodeId n) {
   ++initialBlocks_;
 }
 
-// Named events of Verilog-A (LRM 5.10.4): each is a hidden variable. A Verilog-AMS design's belong to its digital
+// Named events of Verilog-A (LRM 5.10.4): each is a hidden variable, an array of them an array. A Verilog-AMS design's belong to its digital
 // half (src/mixed/split.cpp).
 void Analyzer::eventDecl(NodeId n) {
   if (c_.language != Language::VerilogA) return unimplemented(n);
   for (uint32_t id : ast_.list(n)) {
     const NodeId child(id);
     if (ast_.kind(child) != NodeKind::Ident && ast_.kind(child) != NodeKind::Declarator) continue;
-    if (ast_.kind(child) == NodeKind::Declarator && !ast_.list(child).empty()) {  // EXTEND: arrays of events
-      unimplemented(child);
-      continue;
-    }
     const uint32_t tok = ast_.mainToken(child);
     if (!declare(sym(tok), Entity{Entity::Event, static_cast<uint32_t>(namedEvents_.size()), tok}, "event")) continue;
-    namedEvents_.push_back(hiddenVar(Type::Integer, child, kNone32));
+    const uint32_t var = hiddenVar(Type::Integer, child, kNone32);
+    HVar v = m_.vars[var];
+    v.name = sym(tok);
+    declarator(child, v);
+    if (!v.dims.empty()) setArrayShape(v, child);
+    if (v.isArray) m_.vars[var] = v;
+    namedEvents_.push_back(var);
     newEvents_.push_back(namedEvents_.back());
   }
 }

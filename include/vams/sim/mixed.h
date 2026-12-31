@@ -94,6 +94,7 @@ class DigitalHalf {
 };
 
 struct MixedLinks {
+  static constexpr uint8_t kLeftBound = 4, kRightBound = 5;  // Link::plane: a bound of the object's range, in `first`
   struct Link {
     uint32_t cell = 0;            // analog memory cell
     uint32_t sig = 0;             // digital handle

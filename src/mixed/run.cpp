@@ -32,8 +32,10 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md,
   std::unordered_map<std::string, uint32_t> scopeByPath;
   for (const elab::Scope& s : sim.design.scopes)
     scopeByPath[s.path] = static_cast<uint32_t>(&s - sim.design.scopes.data());
-  auto lookup = [&](const std::string& scopePath, const std::string& name) -> uint32_t {
+  auto lookup = [&](const std::string& scopePath, std::string name) -> uint32_t {
     auto it = scopeByPath.find(scopePath);
+    if (auto h = md.hierReads.find(name); h != md.hierReads.end() && h->second.starts_with('.'))
+      name = h->second.substr(1);  // an escaped name of the reading module that has a period
     if (auto h = md.hierReads.find(name);
         h != md.hierReads.end()) {  // from the reading scope, a scope around it, or the top
       const size_t dot = h->second.rfind('.');
@@ -83,7 +85,9 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md,
     if (h == kNone32) continue;
     const elab::Decl& o = sim.design.objects[h];
     const std::string name(sim.strings.str(o.name));
-    if (l.offsets) {
+    if (l.plane == MixedLinks::kLeftBound || l.plane == MixedLinks::kRightBound) {
+      l.first = l.plane == MixedLinks::kLeftBound ? o.range.left : o.range.right;
+    } else if (l.offsets) {
       const bool down = o.range.left >= o.range.right;
       if (down != (l.offsets > 0) && o.width > 1 && reported.insert(h).second)
         diags.report(DiagId::MixedUnsupported, DiagSpan::token(o.declTok))
@@ -91,6 +95,10 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md,
       const int64_t sign = down ? 1 : -1, pieces = std::max<int64_t>(1, l.last / std::max<uint32_t>(o.count, 1)),
                     low = 31 * (l.first % pieces);
       l.elem = static_cast<uint32_t>(l.first / pieces);
+      if (l.last == kPiecesOfOther && o.width > 31 * kPiecesOfOther && reported.insert(h).second)
+        diags.report(DiagId::MixedUnsupported, DiagSpan::token(o.declTok))
+            .arg("an analog block's select, by a hierarchical name, of `" + name + "`, a vector of more than " +
+                 std::to_string(31 * kPiecesOfOther) + " bits whose range depends on a parameter,");
       l.first = o.range.right + sign * (low + 30), l.last = o.range.right + sign * low;
       l.offsets = 0;
     } else if (!l.select && l.plane < 3 && o.width > 31 &&
@@ -211,6 +219,8 @@ CellName cellName(const std::string& base) {
     if (*end == '_') c.last = std::strtoll(end + 1, nullptr, 10);
     return c;
   }
+  if (suffix("$mxql")) return {.role = CellName::Input, .object = without(5), .plane = MixedLinks::kLeftBound};
+  if (suffix("$mxqr")) return {.role = CellName::Input, .object = without(5), .plane = MixedLinks::kRightBound};
   if (suffix("$mxd")) return {.role = CellName::Input, .object = without(4)};
   if (suffix("$mxe")) return {.role = CellName::Event, .object = without(4)};
   if (base.starts_with("mx$f")) return linked(CellName::Flag, "mx$n");

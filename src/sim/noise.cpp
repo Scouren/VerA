@@ -365,8 +365,12 @@ bool SmallSignal::noiseChecks(double time) {
     Claim claim;
     const std::string wrong = claim.parse(claims[i]->text);
     const NoiseGen* g = i < gens.size() ? &gens[i] : nullptr;
-    const std::string got = g ? g->kind + "(" + g->row + "," + g->col + ")#" + std::to_string(g->source) : "none";
-    line(tag, got, claim.head, got == claim.head);
+    auto topology = [&](const std::string& column) {
+      return g->kind + "(" + g->row + "," + column + ")#" + std::to_string(g->source);
+    };
+    const std::string got = g ? topology(g->col) : "none";
+    line(tag, got, claim.head,
+         got == claim.head || (g && g->col == "gnd" && topology(g->row) == claim.head));  // VerA 0.23: `(x,x)`
     if (!wrong.empty()) return status = usage("line " + std::to_string(claims[i]->line) + ": `noise`: " + wrong), false;
     for (const auto& [key, value] : claim.attributes) {
       if (key == "name") {

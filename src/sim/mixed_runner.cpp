@@ -71,6 +71,7 @@ struct Mixed : RunnerCore {
 
   // ---- the coupling ---------------------------------------------------------------------------
   double inputValue(const MixedLinks::Link& l) {
+    if (l.plane == MixedLinks::kLeftBound || l.plane == MixedLinks::kRightBound) return static_cast<double>(l.first);
     if (l.select) return dig->readSelect(l.sig, l.first, l.last, l.plane, l.elem);
     if (l.plane == 3) return dig->readElement(l.sig, l.elem);  // an element of an array (src/mixed/run.cpp)
     return l.plane ? dig->readPlane(l.sig, l.plane, l.elem) : dig->read(l.sig);

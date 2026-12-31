@@ -29,6 +29,9 @@ using TK = TokenKind;
 // What the names of the cells end in that the statement of an explicit D2A event reads (LRM 8.5.3.6).
 inline constexpr std::string_view kAtEvent = "$1b";
 
+// The 31-bit pieces of a vector of another module whose range depends on a parameter there.
+inline constexpr int64_t kPiecesOfOther = 32;
+
 struct MixedDesign {
   // The digital program (the source of the digital reference simulator).
   TokenStream tokens;
@@ -45,7 +48,7 @@ struct MixedDesign {
   std::unordered_set<std::string> latched;
   // The digital objects analog blocks read by a hierarchical name: the name their cells have
   // (`mx$h0`) and the path from the module that reads (`u1.q`, `g[2].n`).
-  std::unordered_map<std::string, std::string> hierReads;
+  std::unordered_map<std::string, std::string> hierReads;  // (`.name`: of the reading module itself)
   std::string top;  // --top
   // the other top-level modules the analog program holds under their own names (hier/flatten.cpp, joinDesign)
   std::unordered_set<std::string> joinedTops;

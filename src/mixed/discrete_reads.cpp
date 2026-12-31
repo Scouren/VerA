@@ -14,10 +14,14 @@ bool Splitter::readOf(ModuleInfo& m, uint32_t n, Read& r) {
     if (!r.d || !discreteRead(*r.d)) return false;
     r.of = &m;
     r.base = r.name = text(mainTok(x));
-    if (r.name.contains('.')) {  // the halves find each other's names by their paths (mixedLinkPlan)
-      report(DiagId::MixedUnsupported, x)
-          .arg("an analog block's read of the discrete object `\\" + r.name + " `, whose name has a period,");
-      return false;
+    if (r.name.contains(
+            '.')) {  // the halves find each other's names by their paths (mixedLinkPlan): one without periods
+      std::string& id = hierIds[m.name + ":." + r.name];
+      if (id.empty()) {
+        id = "mx$h" + std::to_string(md->hierReads.size());
+        md->hierReads[id] = "." + r.name;
+      }
+      r.base = id;
     }
   } else if (kind(x) == NodeKind::Member) {  // a digital object of another scope
     std::string path;
@@ -60,6 +64,15 @@ bool Splitter::boundTokens(Rewriter& rw, const Read& r, uint32_t bound, Toks& to
   return true;
 }
 
+// A bound that hangs on a parameter of another module: a cell that the link of the halves fills (`$mxql`, `$mxqr`; mixedLinks).
+bool Splitter::boundCell(Rewriter& rw, const Read& r, const std::string& side, Toks& to) {
+  if (!dimensionsOf(*r.d).empty()) return false;
+  const std::string name = r.base + "$mxq" + side;
+  if (cur->cells.insert(name).second) append(cur->declsA, {rw.kw(TK::KwInteger), rw.ident(name), rw.punct(TK::Semi)});
+  to = {rw.ident(name)};
+  return true;
+}
+
 // Whether a range that depends on parameters runs downward with their defaults (mixedLinks checks every instance).
 bool Splitter::declaredDown(const ModuleInfo& m, uint32_t range) const {
   int64_t left = 0, right = 0;
@@ -89,7 +102,10 @@ std::string Splitter::cell(Rewriter& rw, const Read& r, const std::string& suffi
     ok = boundTokens(rw, r, rhs(dim), decl) && ok;
     decl.push_back(rw.punct(TK::RBracket));
   }
-  if (chunks) {
+  if (chunks && !r.here) {  // (as many as mixedLinks takes)
+    append(decl, {rw.punct(TK::LBracket), rw.intLit(0), rw.punct(TK::Colon), rw.intLit(kPiecesOfOther - 1),
+                  rw.punct(TK::RBracket)});
+  } else if (chunks) {
     const uint32_t range = rangeOf(*r.d);
     decl.insert(decl.end(), {rw.punct(TK::LBracket), rw.intLit(0), rw.punct(TK::Colon), rw.punct(TK::LParen)});
     ok = boundTokens(rw, r, down ? lhs(range) : rhs(range), decl) && ok;
@@ -124,7 +140,7 @@ bool Splitter::readTokens(Rewriter& rw, ModuleInfo& m, uint32_t n, Toks& out) {
     if (shape.known && shape.vector && (array || !r.here) &&
         tooWide(n, std::abs(shape.leftBound - shape.rightBound) + 1))
       return true;
-    out = wholeCells(rw, m, r, "$mxa", "$mxb", shape.sized ? shape.width : Toks{rw.intLit(0)});
+    out = wholeCells(rw, m, r, "$mxa", "$mxb", shape.sized && shape.constant ? shape.width : Toks{rw.intLit(0)});
     return true;
   }
   if (!shape.vector && !shape.variable) {
@@ -174,7 +190,10 @@ Splitter::Shape Splitter::shapeOf(Rewriter& rw, const Read& r) {
   s.vector = rangeOf(d);
   s.variable = d.kind == DeclInfo::Var && (d.type == TK::KwInteger || d.type == TK::KwTime);
   if (s.vector) {
-    s.sized = boundTokens(rw, r, lhs(s.vector), s.left) && boundTokens(rw, r, rhs(s.vector), s.right);
+    // (of a word of an array the range must be known: its cells have the dimensions of the array, too)
+    const bool left = boundTokens(rw, r, lhs(s.vector), s.left), right = boundTokens(rw, r, rhs(s.vector), s.right);
+    s.constant = left && right;
+    s.sized = (left || boundCell(rw, r, "l", s.left)) && (right || boundCell(rw, r, "r", s.right));
     s.known = boundValue(nullptr, lhs(s.vector), s.leftBound) && boundValue(nullptr, rhs(s.vector), s.rightBound);
     s.down = s.known ? s.leftBound >= s.rightBound : declaredDown(*r.of, s.vector);
   } else {

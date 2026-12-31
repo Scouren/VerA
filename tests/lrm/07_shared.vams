@@ -194,3 +194,27 @@ module s(o); output [7:0] o; ddiscrete [7:0] o; parameter integer k=1, j=0; assi
 paramset q s; parameter integer z=7; aliasparam zz=z; localparam integer two=2; .k=z*two; endparamset
 paramset r q; parameter integer y=3; .z=y+1; endparamset
 module m(p); inout p; electrical p; wire [7:0] a,b,c,d; q u1(a); q #(.zz(5)) u2(b); q u3(c); defparam u3.z=9; r #(.y(2)) u4(d); initial begin #1 `D("def",a,8'd14) `D("alias",b,8'd10) `D("defparam",c,8'd18) `D("chain",d,8'd6) end analog V(p)<+0; endmodule
+
+//= escaped_names_with_a_period ok
+//! solve
+//! time @lin(0,20n,20)
+module m(p); inout p; electrical p; reg [3:0] \a.b ; reg [7:0] \m.x [0:3]; real \r.r ; integer j; initial begin #3 \a.b = 9; \m.x [2] = 77; \r.r = 2.5; j = 3; end
+analog begin V(p) <+ 0; if ($abstime > 19n) begin `C("vector", \a.b , 9, 0) `C("bit", \a.b [3], 1, 0) `C("computed", \a.b [j - 1], 0, 0) `C("word", \m.x [2], 77, 0) `C("real", \r.r , 2.5, 0) end end endmodule
+
+//= specparam_in_analog ok
+// 1364-2005 4.10.3: a specparam "can appear in any expression that is not assigned to a parameter"
+//! solve
+//! time @lin(0,20n,20)
+module m(p); inout p; electrical p; specparam s = 3; reg d; initial d = 1; analog begin V(p) <+ 0; if ($abstime > 19n) `C("s", s * 4 + d, 13, 0) end endmodule
+
+//= range_of_another_module ok
+// 7.3, 6.7: bits at a computed place of a vector whose range hangs on a parameter of its own module
+//! solve
+//! time @lin(0,20n,20)
+module down; parameter N = 4; reg [N-1:0] r; initial begin r = 0; #3 r[3] = 1; r[2:0] = 7; r[N-1] = 1; end endmodule
+module up; parameter N = 4; reg [0:N-1] r; initial #3 r = 8'h81; endmodule
+module off; parameter L = 3, R = 0; reg [L:R] r; initial #3 begin r = 0; r[5] = 1; end endmodule
+module m(p); inout p; electrical p; down #(8) a(); down #(70) w(); up #(8) u(); off #(12, 4) o(); integer j, i, n; initial j = 4;
+analog begin V(p) <+ 0; n = 0; for (i = 0; i < 8; i = i + 1) if ($abstime > 19n) n = n + u.r[i];
+if ($abstime > 19n) begin `C("bit", a.r[j - 1], 1, 0) `C("part", a.r[j+:4], 8, 0) `C("down", a.r[j-:3], 3, 0) `C("whole", a.r, 143, 0) `C("far", w.r[j + 65], 1, 0) `C("near", w.r[j + 64], 0, 0)
+`C("ascending", u.r[j - 4], 1, 0) `C("sum", n, 2, 0) `C("offset", o.r[j + 1], 1, 0) `C("beside", o.r[j + 2], 0, 0) end end endmodule

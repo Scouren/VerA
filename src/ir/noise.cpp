@@ -60,11 +60,24 @@ class NoiseWalk {
  private:
   static std::tuple<bool, uint32_t, uint32_t> named(const Key& k) { return {k.flow, k.pos, k.neg}; }
 
+  // Whether contribution `c` is part of the flow that probe `p` reads: what flows through a branch is what is contributed to it.
+  static bool feeds(const ir::Inst& c, const ir::Inst& p) {
+    if (static_cast<AOp>(p.op) == AOp::FlowProbeKeyed)
+      return static_cast<AOp>(c.op) == AOp::ContribKeyed && c.a == p.a && c.b != 0;
+    return static_cast<AOp>(c.op) == AOp::ContribFlow && ((c.a == p.a && c.b == p.b) || (c.a == p.b && c.b == p.a));
+  }
+
   void from(uint32_t v, uint32_t contribution, const Key& key) {
     if (v == kNone32 || v >= insts.size() || seen[v] == contribution) return;
     seen[v] = contribution;
     const ir::Inst& in = insts[v];
     if (isNoise(in)) return generator(v, key);
+    if (static_cast<AOp>(in.op) == AOp::FlowProbe || static_cast<AOp>(in.op) == AOp::FlowProbeKeyed) {
+      for (const ir::Inst& c : insts)
+        if (feeds(c, in))
+          from(c.c, contribution, key);  // `I(d) <+ 3 * I(nb)`: the generators of `nb`, correlated (LRM 4.6.4.6)
+      return;
+    }
     if (static_cast<AOp>(in.op) == AOp::Load) {
       for (uint32_t store : storesOf[in.a]) from(insts[store].c, contribution, key);
       return;

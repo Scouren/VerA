@@ -321,6 +321,7 @@ struct Splitter {
     uint32_t vector = 0;    // the Range of a vector, 0: none
     bool variable = false;  // an integer or a time
     bool known = true;      // the bounds are known here: leftBound, rightBound
+    bool constant = true;   // ... or are constants of the analog program, not cells (boundCell)
     bool sized = true;      // left and right are the bounds' tokens (false: a parameter of another module is in them)
     bool down = true;       // the range runs downward
     int64_t leftBound = 0, rightBound = 0;
@@ -341,6 +342,7 @@ struct Splitter {
   std::string cell(Rewriter& rw, const Read& r, const std::string& suffix, TK type, bool chunks = false,
                    bool down = true);
   bool boundTokens(Rewriter& rw, const Read& r, uint32_t bound, Toks& to);
+  bool boundCell(Rewriter& rw, const Read& r, const std::string& side, Toks& to);
   bool declaredDown(const ModuleInfo& m, uint32_t range) const;
   TK varTypeFor(const DeclInfo& d) const;
 

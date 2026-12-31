@@ -328,6 +328,7 @@ class Walker {
         bool is = false;
         for (uint32_t c : cells) {
           const std::string name = constantText(m, c).value_or("");
+          if (name == kStaticField) throw Refused("`idt` with an initial condition", at);
           const vams_str text{name.data(), name.size()};
           vams_step dc{};
           dc.analysis = VAMS_SIM_DC;

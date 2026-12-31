@@ -72,6 +72,10 @@ class Library:
     def set(self, name, value):
         return self.entry("set")(self.card, name.encode(), C.c_size_t(len(name)), F64(value))
 
+    def fields(self, m):
+        """The instance's fields: its multiplier, and what the others are before anybody says otherwise (the time 0, `$static` 1)."""
+        return [m] + [self.at.field_defaults[k] for k in range(1, self.at.fields)]
+
     def simulator(self, name, value):
         if self.version == 13:
             return self.set(name if name[0] == "$" else "$" + name, value)
@@ -105,13 +109,13 @@ class Library:
     def limited(self, x, before, m):
         """The nets of the point `limit` makes of x, and those where a cold start begins."""
         nets = self.nets
-        point = self.run("limit", x + before + [m, 0.0][:self.at.fields], self.at.unknowns)[0] if self.at.limits else x
-        start = self.run("seed", [m, 0.0][:self.at.fields], self.at.unknowns)[0] if self.at.seeds else []
+        point = self.run("limit", x + before + self.fields(m), self.at.unknowns)[0] if self.at.limits else x
+        start = self.run("seed", self.fields(m), self.at.unknowns)[0] if self.at.seeds else []
         return {**{("L", u, 0): v for u, v in enumerate(point[:nets])},
                 **{("S", u, 0): v for u, v in enumerate(start[:nets]) if self.at.seeds >> u & 1 and v}}
 
     def accept(self, x, m):
-        self.state, _ = self.run("accept", x + [m, 0.0][:self.at.fields] + self.state, self.at.states)
+        self.state, _ = self.run("accept", x + self.fields(m) + self.state, self.at.states)
 
     def check_places(self, values, out):
         """Outputs that share a column are added in it, and the first ones of the columns come in order."""
@@ -130,7 +134,7 @@ class Library:
     def device(self, x, m, roots, iterate):
         """F, Q by row; G, C by row and column, after the merges of the card. H: F carried to the iterate."""
         at = self.at
-        values = x + [m, 0.0][:at.fields] + self.state
+        values = x + self.fields(m) + self.state
         out, _ = self.run("linearize", values, at.outputs)
         static, _ = self.run("linearize_static", values, at.outputs)
         carried, _ = self.run("linearize", values, at.outputs, iterate=iterate)
@@ -194,7 +198,7 @@ class Library:
 
     def noise(self, x, m, roots, gone={}):
         at, n, total = self.at, self.at.generators, {}
-        out, _ = self.run("noise", x + [m, 0.0][:at.fields] + self.state, 2 * n)
+        out, _ = self.run("noise", x + self.fields(m) + self.state, 2 * n)
         for g, density, exponent in zip(self.generators, out, out[n:]):
             row, back = roots[g.row], None if g.back == 255 else roots[g.back]
             if row in gone:  # in the equation of a flow: a current between the branch's nodes

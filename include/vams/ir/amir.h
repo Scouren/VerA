@@ -232,6 +232,10 @@ void lowerPrevious(AmirModule& m, std::span<const Symbol> names);
 // branch, idt, the Laplace filters; with a `padeOrder`, absdelay as a filter of that order. Before the
 // passes; the number of nets added.
 uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, uint32_t padeOrder = 0);
+// The same for a device of --emit=core: idt and the Laplace filters. Where the initial condition of an idt holds is an input of its
+// own there, the instance field `$static`: analysis() of that name asks it.
+constexpr std::string_view kStaticField = "$static";
+uint32_t coreNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern);
 // After it: the operator calls whose small-signal answer OSDI's G + j w C cannot hold, as instructions.
 std::vector<uint32_t> osdiWithoutSmallSignal(const AmirModule& m);
 uint64_t fingerprint(const AmirModule& m);

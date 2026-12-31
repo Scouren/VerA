@@ -447,6 +447,8 @@ struct CfgNodeKernels {
 // The node form for the instance `lane` of a struct of arrays, for a GPU's thread (internal functions): nodes and resist
 // end with (env, lane, stride, the distance to the card's lane), env a vams_lane_env; setup is (P, temperature, cache, env,
 // lane, stride), or null: they read no cache.
+// The fields of an instance of --emit=core, where an evaluation has them: the multiplier, the time, whether time stands still.
+constexpr uint32_t kCoreTime = 1, kCoreStatic = 2, kCoreFields = 3;
 // Where a card of --emit=core has what stands behind its parameters.
 struct CoreCard {
   uint32_t given, temperature,

@@ -324,7 +324,7 @@ define internal void @core.start(ptr %s, ptr %args, i32 %node, i32 %from, i32 %s
 define i32 @${symbol}limit(ptr %chunk) {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [2 x double], align 8
+  %fields = alloca [3 x double], align 8
   %nodes = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
@@ -418,8 +418,8 @@ done:
 define i32 @${symbol}seed(ptr %chunk) {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [2 x double], align 8
-  store [2 x double] zeroinitializer, ptr %fields
+  %fields = alloca [3 x double], align 8
+  store [3 x double] [double 0.0, double 0.0, double 1.0], ptr %fields
   %nodes = alloca [${nodes} x double], align 8
   %next = alloca [${cells} x double], align 8
   %out = alloca [${room} x double], align 8

@@ -244,7 +244,7 @@ define internal i32 @core.check(ptr %card, ptr %modes) {
   %out = alloca [${checkRoom} x double], align 8
   %next = alloca [${cells} x double], align 8
   call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
-  call void @core.prepare(ptr %env, ptr @core.fieldValues, ptr %card, ptr null, ptr %modes, ptr null, i32 ${analysisDc})
+  call void @core.prepare(ptr %env, ptr @core.fieldsAtRest, ptr %card, ptr null, ptr %modes, ptr null, i32 ${analysisDc})
   %T.at = getelementptr double, ptr %card, i32 ${temperature}
   %T = load double, ptr %T.at
   %conductance = getelementptr double, ptr %out, i32 ${checkNodes}
@@ -524,7 +524,7 @@ done:
 }
 
 ; ---- evaluations -------------------------------------------------------------------------------
-; What an evaluation is told besides its point: the same for all elements of a chunk. `%fields`: the multiplier, then the time.
+; What an evaluation is told besides its point: the same for all elements of a chunk. `%fields`: the multiplier, the time, whether time stands still.
 define internal void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr %noise, ptr %modes, ptr %limits, i32 %analysis) alwaysinline {
   call void @llvm.memset.p0.i64(ptr align 8 %env, i8 0, i64 ${envSize}, i1 false)
   %analysis.at = getelementptr i8, ptr %env, i64 ${envAnalysis}
@@ -565,7 +565,7 @@ all:
   ret i32 %all.status
 }
 
-; Element `e` from the columns: the point, the fields (the time is 0 where the model does not read it) and the first `states`
+; Element `e` from the columns: the point, the fields (where the model does not read them the time is 0, and it stands still) and the first `states`
 ; cells of its state; the multiplier. Before the first element `%state` has every variable's first value (@core.cells).
 define internal double @core.gather(ptr %columns, i64 %e, ptr %x, ptr %state, i32 %states, ptr %fields) alwaysinline {
 entry:
@@ -577,14 +577,9 @@ ${gatherSteps}
   store double %m, ptr %fields
   %time.at = getelementptr double, ptr %fields, i32 1
   store double 0.0, ptr %time.at
-  br i1 ${reads.time}, label %time.read, label %states.start
-time.read:
-  %time.column.at = getelementptr ptr, ptr %m.column.at, i32 1
-  %time.column = load ptr, ptr %time.column.at
-  %time.value.at = getelementptr double, ptr %time.column, i64 %e
-  %time = load double, ptr %time.value.at
-  store double %time, ptr %time.at
-  br label %states.start
+  %static.at = getelementptr double, ptr %fields, i32 2
+  store double 1.0, ptr %static.at
+${fieldSteps}  br label %states.start
 states.start:
   %state.columns = getelementptr ptr, ptr %m.column.at, i32 ${fields}
   br label %cell
@@ -672,7 +667,7 @@ done:
 define internal i32 @core.linearize(ptr %chunk, i32 %count, i1 %static) alwaysinline {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [2 x double], align 8
+  %fields = alloca [3 x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
@@ -751,7 +746,7 @@ define i32 @${symbol}linearize_static(ptr %chunk) {
 define i32 @${symbol}accept(ptr %chunk) {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [2 x double], align 8
+  %fields = alloca [3 x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
@@ -815,7 +810,7 @@ done:
 define i32 @${symbol}noise(ptr %chunk) {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [2 x double], align 8
+  %fields = alloca [3 x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
@@ -913,7 +908,7 @@ inline constexpr std::string_view kCoreValues = R"(
 define i32 @${symbol}values(ptr %chunk) {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [2 x double], align 8
+  %fields = alloca [3 x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8

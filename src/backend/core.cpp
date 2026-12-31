@@ -113,6 +113,12 @@ class CoreModel {
   const bool readsTime = std::ranges::any_of(m.body.insts, [](const ir::Inst& i) {
     return static_cast<AOp>(i.op) == AOp::SysQuery && static_cast<Builtin>(i.a) == Builtin::Abstime;
   });
+  // Whether an initial condition holds (coreNets): the simulator says it, as it says the time.
+  const bool readsStatic = std::ranges::any_of(m.body.insts, [&](const ir::Inst& i) {
+    if (static_cast<AOp>(i.op) != AOp::CallN || static_cast<Builtin>(i.a) != Builtin::Analysis) return false;
+    const std::vector<uint32_t> cells = argCellsOf(m, i);
+    return std::ranges::any_of(cells, [&](uint32_t c) { return constantText(m, c) == kStaticField; });
+  });
   CoreLimits limited;
   uint32_t texts = 0;
 };
@@ -366,7 +372,8 @@ void CoreModel::parameters() {
   const uint32_t cacheAt = simparamAt + static_cast<uint32_t>(asked.size());
   words.resize(cacheAt, 0.0);
   facts.words = static_cast<uint32_t>(words.size());
-  facts.given = givenAt, facts.temperature = temperatureAt, facts.simparams = simparamAt, facts.fields = readsTime ? 2 : 1;
+  facts.given = givenAt, facts.temperature = temperatureAt, facts.simparams = simparamAt,
+  facts.fields = 1 + readsTime + readsStatic;
   words[temperatureAt] = 300.15;
   // What the simulator says: by the name, into the word that $simparam reads, the parameter that a default reads, or both.
   // The index: the word, and in the upper half the parameter's number plus 1.
@@ -393,9 +400,30 @@ void CoreModel::parameters() {
   // Between the card and what `prepare` writes a word is the simulator's, as before a kernel's table.
   set("cache", cacheAt + 1), set("preparedWords", cacheAt + 1 + lanes.cache);
   set("cacheRoom", std::max(lanes.cache, 1u)), set("cacheNumbers", lanes.cache);
-  if (readsTime) fields.push_back(entry("$abstime", 1));
-  set("names", names.size()), set("fieldNames", fields.size()), set("fields", readsTime ? 2 : 1);
-  values["reads.time"] = readsTime ? "true" : "false";
+  // The fields behind the multiplier: a column each, and where an evaluation has them.
+  std::vector<double> values_{1.0};
+  std::vector<std::string> titles{text("mfactor")};
+  auto field = [&](std::string_view called, uint32_t place, double standard) {
+    const size_t column = values_.size();
+    fields.push_back(entry(called, static_cast<uint32_t>(column)));
+    titles.push_back(text(called)), values_.push_back(standard);
+    values["fieldSteps"] += std::format(
+        "  %field.column.at{0} = getelementptr ptr, ptr %m.column.at, i32 {0}\n  %field.column{0} = load ptr, ptr "
+        "%field.column.at{0}\n"
+        "  %field.value.at{0} = getelementptr double, ptr %field.column{0}, i64 %e\n  %field.value{0} = load double, "
+        "ptr %field.value.at{0}\n"
+        "  %field.at{0} = getelementptr double, ptr %fields, i32 {1}\n  store double %field.value{0}, ptr "
+        "%field.at{0}\n",
+        column, place);
+  };
+  values["fieldSteps"];
+  if (readsTime) field("$abstime", kCoreTime, 0.0);
+  if (readsStatic) field(kStaticField, kCoreStatic, 1.0);
+  table("fieldValues", numbers("double", values_));
+  table("fieldNames", arrayOf("ptr", titles));
+  static_assert(kCoreTime == 1 && kCoreStatic == 2 && kCoreFields == 3);
+  table("fieldsAtRest", numbers("double", std::vector<double>{1.0, 0.0, 1.0}));
+  set("names", names.size()), set("fieldNames", fields.size()), set("fields", facts.fields);
   set("simulator", simulator.size());
   table("defaults", numbers("double", words));
   table("names", arrayOf("%core.name", names));
@@ -476,9 +504,7 @@ void CoreModel::layout() {
   table("cells", numbers("double", cells));
   table("cellOf", numbers("i32", cellOf));
   table("state", numbers("double", state));
-  table("fieldValues", numbers("double", std::vector<double>{1.0, 0.0}));
-  table("fieldNames", arrayOf("ptr", {text("mfactor"), text("$abstime")}));
-  const bool linear = t.constResist && t.constReact && state.empty() && !readsTime;
+  const bool linear = t.constResist && t.constReact && state.empty() && !readsTime && !readsStatic;
   auto v = [&](const char* key) -> const std::string& {
     return values.at(key);
   };

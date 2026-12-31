@@ -513,6 +513,61 @@ TEST(a_core_device_sets_itself_up_at_the_initial_step) {
   }
 }
 
+// idt is an unknown y: at rest y - ic in its row, else minus what is integrated; its charge is y in both, so that the first step of a
+// transient starts from it. Without an initial condition the simulator has nothing to say.
+TEST(a_core_device_integrates_by_an_unknown) {
+  for (const bool condition : {true, false}) {
+    const std::string name = condition ? "sum_ic" : "sum";
+    Core d(name, "module " + name +
+                     "(a, c); inout a, c; electrical a, c; parameter real start = 0.25; analog I(a, c) <+ 1e-3 * "
+                     "idt(4.0 * V(a, c)" +
+                     (condition ? ", start" : "") + "); endmodule");
+    if (!d.at) return;
+    d.finish();
+    CHECK_EQ(int(d.at->unknown_count), 3);
+    CHECK_EQ(int(d.at->field_count), condition ? 2 : 1);
+    if (condition) {
+      CHECK(std::string(d.at->field_names[1]) == "$static" && d.at->field_defaults[1] == 1.0);
+    }
+    for (const bool still : {true, false}) {
+      std::vector<double> in{0.5, 0.0, 0.7, 1.0};  // a, c, y, one device
+      if (condition) in.push_back(still);
+      const std::vector<double> out = d.one("linearize", in, d.at->linearize_count);
+      double row = NAN, flow = NAN, charge = NAN, by_y = 0.0, by_a = 0.0;
+      for (uint32_t k = 0; k < d.at->linearize_count; ++k) {
+        const auto [plane, r, column] = d.at->outputs[k];
+        if (plane == 0 && r == 2) row = out[k];
+        if (plane == 0 && r == 0) flow = out[k];
+        if (plane == 1 && r == 2 && column == 2) by_y = out[k];
+        if (plane == 1 && r == 2 && column == 0) by_a = out[k];
+        if (plane == 2) charge = out[k];
+      }
+      const bool held = condition && still;
+      CHECK(near(row, held ? 0.7 - 0.25 : -2.0));
+      CHECK(near(flow, 0.7e-3));
+      CHECK(near(charge, 0.7));
+      CHECK(near(by_y, held ? 1.0 : 0.0));
+      CHECK(near(by_a, held ? 0.0 : -4.0));
+    }
+  }
+}
+
+// A Laplace filter is nets of its own: at rest a low pass gives what it gets.
+TEST(a_core_device_filters_by_nets) {
+  Core d("low",
+         "module low(a, c); inout a, c; electrical a, c; analog I(a, c) <+ 1e-3 * laplace_nd(V(a, c), '{2.0}, '{1.0, "
+         "1e-9}); endmodule");
+  if (!d.at) return;
+  d.finish();
+  CHECK_EQ(int(d.at->unknown_count), 3);
+  const std::vector<double> out =
+      d.one("linearize", {0.5, 0.0, 0.5, 1.0}, d.at->linearize_count);  // the net at its input
+  for (uint32_t k = 0; k < d.at->linearize_count; ++k)
+    if (const auto [plane, r, column] = d.at->outputs[k]; plane == 0) {
+      CHECK(near(out[k], r == 0 ? 1e-3 : r == 1 ? -1e-3 : 0.0));
+    }
+}
+
 // Two cards are one by their values, whichever of them were given, and where the model asks that, by what it makes of it.
 TEST(two_core_cards_are_one_by_what_they_are) {
   for (const auto& [name, use, one] :

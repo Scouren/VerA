@@ -51,6 +51,11 @@ LLVMValueRef KernelEmitter::analysisIn(const std::vector<uint32_t>& cells) {
   uint32_t mask = 0;
   for (size_t k = 0; k < cells.size(); ++k) {
     const std::string name = constantText(m, cells[k]).value_or("");
+    if (x.core && name == kStaticField)  // a number of the instance, which stands behind its multiplier (CoreField)
+      return LLVMBuildFCmp(b, LLVMRealUNE,
+                           laneInput(offsetof(vams_lane_env, mfactor), one,
+                                     [&](LLVMValueRef a) { return load(laneAt(x.f64, a, x.ci64(kCoreStatic))); }),
+                           zero, "");
     const vams_str text{name.data(), name.size()};
     vams_step at{};
     for (uint32_t a = 0; a < 32; ++a) {

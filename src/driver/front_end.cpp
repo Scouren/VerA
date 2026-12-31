@@ -165,6 +165,8 @@ void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineC
       lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i], o.run || machineCode);
     });
     // In order: the names are interned. (A testbench knows the source's unknowns only.)
+    for (size_t i = 0; o.emit == EmitKind::Core && !o.codegen.testbenchDevice && i < n; ++i)
+      coreNets(c.amir.modules[i], [&](std::string_view s) { return c.strings.intern(s); });
     for (size_t i = 0; o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice && i < n; ++i) {
       AmirModule& m = c.amir.modules[i];
       osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); }, static_cast<uint32_t>(o.codegen.osdiPade));

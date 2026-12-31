@@ -10,11 +10,11 @@ error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses 
 11 |     @(initial_step) x = g;   //~ ERROR VA0908
    |       ^^^^^^^^^^^^
 
-error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `idt`
+error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `idtmod`
   --> tests/backend/core_refused.va:13:20
    |
-13 |     I(a, c) <+ g * idt(V(a, c), 0.0);   //~ ERROR VA0908
-   |                    ^^^^^^^^^^^^^^^^
+13 |     I(a, c) <+ g * idtmod(V(a, c), 0.0, 1.0);   //~ ERROR VA0908
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `$bound_step`
   --> tests/backend/core_refused.va:14:5

@@ -56,7 +56,8 @@ uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t b,
                   old.body.origin[i]);
 }
 
-uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern) {
+// `held`: what analysis() is asked where the initial condition holds.
+uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const std::string& held) {
   const std::vector<ir::Inst>& insts = m.body.insts;
   const uint32_t n = static_cast<uint32_t>(insts.size()), first = static_cast<uint32_t>(m.nets.size());
   std::vector<uint32_t> netOf(n, kNone32), state;
@@ -71,8 +72,8 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
   const uint32_t added = static_cast<uint32_t>(state.size());
   if (added == 0) return 0;
   if (m.strings.empty()) m.strings.emplace_back();  // (a rebuild keeps the table: the text must be in it already)
-  size_t text = std::ranges::find(m.strings, "static") - m.strings.begin();
-  if (text == m.strings.size()) m.strings.emplace_back("static");
+  const size_t text = std::ranges::find(m.strings, held) - m.strings.begin();
+  if (text == m.strings.size()) m.strings.push_back(held);
   const std::vector<uint8_t> unknownCell = unknownCells(m);
   auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, const uint32_t*) {
     if (i != 0) return;  // a call that is not reached: the row is V(N) = 0
@@ -98,12 +99,12 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
     if (arg[1] != kNone32) {
       const uint32_t name = nb.constant(static_cast<double>(text), Type::String),
                      list = value(AOp::Arg, name, kNone32, argclass::kLiteral, Type::String);
-      uint32_t held = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
-      nb.inst(held).type = Type::Integer;
+      uint32_t still = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
+      nb.inst(still).type = Type::Integer;
       if (arg[2] != kNone32)
-        held = value(AOp::LogOr, held, value(AOp::CmpNe, arg[2], nb.constant(0.0, types[2]), kNone32, Type::Integer),
-                     kNone32, Type::Integer);
-      rate = value(AOp::Select, held, value(AOp::Sub, v, arg[1]), rate);
+        still = value(AOp::LogOr, still, value(AOp::CmpNe, arg[2], nb.constant(0.0, types[2]), kNone32, Type::Integer),
+                      kNone32, Type::Integer);
+      rate = value(AOp::Select, still, value(AOp::Sub, v, arg[1]), rate);
     }
     nb.effect(AOp::ContribFlow, net, kNone32, value(AOp::Neg, v), origin);
     nb.effect(AOp::ContribFlow, net, kNone32, value(AOp::Ddt, v, state[net - first]), origin);
@@ -446,7 +447,14 @@ uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>&
 }  // namespace
 
 uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, uint32_t padeOrder) {
-  const uint32_t added = idtNets(m, intern) + filterNets(m, intern, padeOrder) + noiseNets(m, intern);
+  const uint32_t added = idtNets(m, intern, "static") + filterNets(m, intern, padeOrder) + noiseNets(m, intern);
+  if (added)
+    for (AmirModule& s : m.setup) s.nets = m.nets;
+  return added;
+}
+
+uint32_t coreNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern) {
+  const uint32_t added = idtNets(m, intern, std::string(kStaticField)) + filterNets(m, intern, 0);
   if (added)
     for (AmirModule& s : m.setup) s.nets = m.nets;
   return added;

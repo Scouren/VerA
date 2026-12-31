@@ -178,7 +178,7 @@ int compileAnalog(const Options& options, ThreadPool* pool, std::string& out, st
     if (options.time) err += timeReport(c);
     if (options.stats) err += statsReport(c);
   }
-  if (failed || options.emit == EmitKind::None) {
+  if (failed || options.emit == EmitKind::None || options.emit == EmitKind::Core) {
     if (failed) out += dumps;
     return failed ? 1 : writeText(options, dumps, out, err);
   }
@@ -205,6 +205,10 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       err += "error[VA0902]: an OSDI device from a Verilog design is not implemented yet: OSDI has no digital half\n";
       return 1;
     case EmitKind::Rtlil: return emitRtlil(options, out, err, stderrIsTerminal);
+    case EmitKind::Core:
+      if (!verilog) break;
+      err += "error[VA0902]: a device from a Verilog design is not implemented yet: it has no digital half\n";
+      return 1;
     case EmitKind::None: {
       // Verilog and analog inputs of one check are checked apart; --dump of tokens or trees knows all languages.
       if (!options.codegen.gpu.empty() || options.stopAfter <= Stage::Parse) break;
@@ -286,7 +290,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   if (options.watch) return runWatch(options, renderOptions(options, stderrIsTerminal));
   const unsigned jobs = options.jobs ? options.jobs : std::max(1u, std::thread::hardware_concurrency());
   const std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;
-  const bool machineCode = options.emit != EmitKind::None && options.emit != EmitKind::Rtlil;
+  const bool machineCode = options.emit != EmitKind::None && options.emit != EmitKind::Rtlil && options.emit != EmitKind::Core;
   return (machineCode ? compileWithServices : compileInputs)(options, pool.get(), out, err, stderrIsTerminal);
 }
 

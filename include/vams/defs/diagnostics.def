@@ -143,6 +143,7 @@ DIAG(EmitNothing,               "VA0904", Error,   "emit",  "", "nothing to gene
 DIAG(GpuRefused,                "VA0905", Error,   "emit",  "", "module `{0}` cannot be a GPU kernel: it uses {1}")
 DIAG(GpuMissing,                "VA0906", Warning, "emit",  "gpu", "the library has no GPU kernel for module `{0}`: it uses {1}")
 DIAG(OsdiSmallSignal,           "VA0907", Warning, "emit",  "osdi-ac", "an OSDI simulator gets no small signal of `{0}`: {1}")
+DIAG(CoreRefused,               "VA0908", Error,   "emit",  "", "module `{0}` cannot be a device of --emit=core: {1}")
 
 DIAG(DriverCannotOpen,          "VA1001", Error,   "driver","", "cannot open `{0}`: {1}")
 

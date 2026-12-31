@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-HEADERS = ["Analysis", "BitReader", "BitWriter", "Core", "DebugInfo", "Error", "Support", "Target", "TargetMachine", "Transforms/PassBuilder"]
+HEADERS = ["Analysis", "BitReader", "BitWriter", "Core", "DebugInfo", "Error", "IRReader", "Support", "Target", "TargetMachine", "Transforms/PassBuilder"]
 
 
 def main():

@@ -1,0 +1,92 @@
+/* What a device of `vamsc --emit=core` exports, interface version 14; docs/core.md says what every entry promises. The
+ * circuit simulator that reads it has the same in Zig (its docs/model_abi.h is the C face of version 13). Numbers in,
+ * numbers out: no entry allocates, prints, reads a file or writes a global; any number of threads may call each. */
+#ifndef VAMS_CORE_H
+#define VAMS_CORE_H
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VAMS_CORE_VERSION 14u
+/* vera_v14_<model>__<entry>, for instance vera_v14_diode__linearize */
+#define VAMS_CORE_SYMBOL(model, entry) vera_v14_##model##__##entry
+#define VAMS_CORE_NO_ROW 255u
+
+/* what the entries of a card answer */
+enum {
+  VAMS_CORE_OK = 0,
+  VAMS_CORE_UNKNOWN = 1,        /* no parameter of this name */
+  VAMS_CORE_NOT_AN_INTEGER = 2, /* a fraction, or beyond 32 bits, for an integer */
+  VAMS_CORE_OUT_OF_RANGE = 4,   /* outside a declared range, or a card the model stops at ($fatal, $error) */
+  VAMS_CORE_NOT_REAL = 5,       /* an integer parameter, asked for as a real one */
+  VAMS_CORE_STRUCTURE = 6       /* a value the structure depends on: another library (vamsc --param) */
+};
+/* the flags an evaluation returns, of all its elements */
+#define VAMS_CORE_NOT_FINITE 1u /* an output is NaN or infinite */
+#define VAMS_CORE_FATAL 2u      /* $fatal, or an evaluation that could not be completed: its outputs are NaN */
+#define VAMS_CORE_LIMITED 4u    /* a point was limited */
+#define VAMS_CORE_FINISH 8u     /* $finish or $stop */
+
+enum { VAMS_CORE_F = 0, VAMS_CORE_G = 1, VAMS_CORE_Q = 2, VAMS_CORE_C = 3 };
+/* f: current leaving `row`; g: its partial by `column`; q: the charge of site `row`; c: its partial */
+typedef struct vams_core_output {
+  uint8_t plane, row, column;
+} vams_core_output;
+typedef struct vams_core_stamp {
+  uint8_t site, row, minus; /* the charge of `site` enters `row`, negated with `minus` */
+} vams_core_stamp;
+typedef struct vams_core_generator {
+  const char* name;
+  uint8_t row, return_row, flicker, first; /* first: the first generator of the same source */
+} vams_core_generator;
+
+typedef struct vams_core_layout {
+  uint32_t version, layout_bytes, chunk_bytes;
+  const char* name;
+  uint8_t unknown_count, terminal_count, row_count, site_count, field_count, generator_count, omitted_count;
+  uint8_t limits, limits_by_card, constant;
+  uint8_t reference;
+  uint64_t floating;
+  uint64_t coupling[4];
+  uint64_t flows, seeds;
+  uint32_t word_count, state_count;
+  uint8_t bounding_states[3];
+  uint32_t linearize_count, q_stamp_count;
+  const vams_core_output* outputs;
+  const vams_core_stamp* q_stamps;
+  const vams_core_generator* generators;
+  const void* omitted;
+  const double* field_defaults;
+  const char* const* field_names;
+  const double* state_defaults;
+} vams_core_layout;
+
+/* Elements first up to end of a batch's columns. */
+typedef struct vams_core_chunk {
+  const double* const* inputs;
+  double* const* outputs;
+  const double* card;
+  size_t first, end;
+  uint32_t width;
+  const double* const* iterate; /* or null: the currents are carried to this point, f + g (iterate - x) */
+  const uint16_t* places;       /* or null: per output the column it is added into */
+  const double* mixed;
+} vams_core_chunk;
+
+typedef void vams_core_initialize(double* card);
+typedef uint8_t vams_core_set(double* card, const char* name, size_t length,
+                              double value); /* set, set_simparam, instance */
+typedef uint8_t vams_core_finish(double* card);
+typedef uint8_t vams_core_value(const double* card, const char* name, size_t length, double* into);
+typedef uint64_t vams_core_collapse(const double* card, uint8_t* roots);
+typedef void vams_core_dc_pattern(const double* card, uint64_t* rows);
+typedef uint32_t vams_core_evaluate(
+    const vams_core_chunk* chunk); /* linearize, linearize_static, seed, limit, accept, noise */
+
+#ifdef __cplusplus
+}
+#endif
+#endif

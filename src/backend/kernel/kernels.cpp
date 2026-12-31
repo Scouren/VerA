@@ -163,6 +163,13 @@ static LLVMValueRef observeThrough(Unit& x, const NodeTable& t, LLVMValueRef ker
   return fn;
 }
 
+// When the entries of the branch equations are known.
+static void equationTimes(const AmirModule& m, const EntryTimes& times, NodeTable& table) {
+  for (NodeEntry& e : table.entries)
+    if (const uint32_t k = e.row - table.nets; k < times.equation[0].size() && !m.flows[k].port)
+      e.resistTime = times.equation[0][k], e.reactTime = times.equation[1][k];
+}
+
 std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const StringInterner& strings,
                                              const std::string& name, bool matrix) {
   const CfgDeps deps(m, true);
@@ -170,9 +177,7 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const
   CardOnly cardOnly(m);
   const EntryTimes times(m, deps, looseValues(m, blocksOf(m.body), ir::Dominators(m.body, false)),
                          [&](uint32_t v) { return cardOnly(v); });
-  for (NodeEntry& e : table.entries)
-    if (const uint32_t k = e.row - deps.nets; k < times.equation[0].size())
-      e.resistTime = times.equation[0][k], e.reactTime = times.equation[1][k];
+  equationTimes(m, times, table);
   for (uint32_t row = 0; row < deps.nets; ++row) table.resist[row] = 0;
   bool reversed = false;
   for (const ir::Inst& in :
@@ -566,12 +571,66 @@ bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options) {
   return gpuPlan(m, CfgDeps(m, true), options).count != 0;
 }
 
+// What the rows of the nets are made of: `resist` only where something adds a current, not for a sum of `ddt`s alone; and
+// which charges are another's with the sign turned (the two ends of a capacitor).
+static void currentsAndTwins(const AmirModule& m, const CfgDeps& D, GpuLaneKernels& out) {
+  auto onlyCharge = [&](auto& self, uint32_t v) -> bool {
+    const ir::Inst& in = m.body.insts[v];
+    if (!D.lin[v]) return false;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Ddt: return true;
+      case AOp::Neg:
+      case AOp::Div: return self(self, in.a);
+      case AOp::Mul: return self(self, D.lin[in.a] ? in.a : in.b);
+      case AOp::Add:
+      case AOp::Sub: return self(self, in.a) && self(self, in.b);
+      default: return false;
+    }
+  };
+  std::vector<uint8_t> current(D.nets, 0);
+  std::vector<std::vector<std::pair<uint32_t, bool>>> charges(
+      D.nets);  // the contributions with one, and whether negated
+  for (uint32_t k = 0; k < D.flows; ++k)
+    for (uint32_t net : {m.flows[k].pos, m.flows[k].neg})
+      if (net < D.nets && !D.isDirect(k)) current[net] = 1;
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    if (!isContribution(static_cast<AOp>(in.op))) continue;
+    const auto [pos, neg] = sourceRows(m, D, in);
+    for (const auto& [net, minus] : {std::pair(pos, false), std::pair(neg, true)}) {
+      if (net >= D.nets) continue;
+      if (!onlyCharge(onlyCharge, in.c)) current[net] = 1;
+      if (D.lin[in.c]) charges[net].emplace_back(i, minus);
+    }
+  }
+  out.twin.assign(D.nets, kNone32);
+  for (uint32_t net = 0; net < D.nets; ++net) {
+    out.table.resist[net] = current[net];
+    for (auto& [contribution, minus] : charges[net]) minus = !minus;
+    for (uint32_t other = 0; other < net && !charges[net].empty(); ++other)
+      if (charges[other] == charges[net]) out.twin[net] = other;
+    for (auto& [contribution, minus] : charges[net]) minus = !minus;
+  }
+}
+
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
                                                               const StringInterner& strings, const std::string& name) {
-  const CfgDeps deps(m, true);
-  const NodeTable table = cfgNodeTable(m, deps, strings);
-  const SetupPlan plan = gpuPlan(m, deps, x.opt);
+  const bool core = x.terminals != kNone32;  // --emit=core
+  CfgDeps deps(m, true);
+  if (core) deps.direct = directBranches(m, deps, x.terminals);
   GpuLaneKernels out;
+  out.table = cfgNodeTable(m, deps, strings);
+  if (core) {
+    CardOnly cardOnly(m);
+    EntryTimes times(
+        m, deps, looseValues(m, blocksOf(m.body), ir::Dominators(m.body, false)),
+        [&](uint32_t v) { return cardOnly(v); }, true);
+    equationTimes(m, times, out.table);
+    times.tell(out.table);
+  }
+  const NodeTable& table = out.table;
+  const SetupPlan plan = gpuPlan(m, deps, x.opt);
+  out.cache = plan.count;
   if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup_lane")))
     return std::unexpected("the set-up of a GPU's kernels");
   for (const bool resist : {false, true}) {
@@ -584,6 +643,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     if (!lane.error.empty()) return std::unexpected(lane.error);
     (resist ? out.resist : out.nodes) = lane.fn;
   }
+  if (core) currentsAndTwins(m, deps, out);
   return out;
 }
 

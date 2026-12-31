@@ -95,9 +95,10 @@ struct EntryTimes {
   std::map<std::tuple<bool, uint32_t, uint32_t>, BindingTime> of;  // (react, row, column)
   std::vector<BindingTime>
       equation[2];  // [react], per branch flow that is an unknown: of its row (empty: with the bias)
-  // `loose`: per value: it is read where it may not have been computed (planSetup).
+  // `loose`: per value: it is read where it may not have been computed (planSetup). `flows`: a branch flow that is an
+  // unknown counts as a potential does; a set-up has no entries of such.
   template <class Is>
-  EntryTimes(const AmirModule& m, const CfgDeps& D, const std::vector<uint8_t>& loose, Is&& is) {
+  EntryTimes(const AmirModule& m, const CfgDeps& D, const std::vector<uint8_t>& loose, Is&& is, bool flows = false) {
     const ir::Body& body = m.body;
     const uint32_t n = static_cast<uint32_t>(body.insts.size());
     if (D.settles()) return;
@@ -123,6 +124,7 @@ struct EntryTimes {
         const bool left = op != AOp::Mul || D.dep[in.b].empty();
         switch (op) {
           case AOp::Potential: break;
+          case AOp::FlowUnknown: slope[i] = flows ? BindingTime::Const : BindingTime::Bias; break;
           case AOp::Neg: slope[i] = slope[in.a]; break;
           case AOp::Add:
           case AOp::Sub: slope[i] = std::max(slope[in.a], slope[in.b]); break;

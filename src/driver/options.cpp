@@ -96,6 +96,9 @@ std::string usageText() {
       "                         osdi    an OSDI library for ngspice and VACASK, <name>.osdi\n"
       "                         rtlil   a netlist for Yosys (RTLIL text) of a digital design, on standard output\n"
       "                                 (or the file -o names)\n"
+      "                         core    a device for a circuit simulator, as LLVM IR text (docs/core.md), on standard\n"
+      "                                 output (or the file -o names)\n"
+      "  --name=<name>          --emit=core: the model's name in the symbols (default: the module's)\n"
       "  -o <file>              output file\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
       "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
@@ -432,6 +435,7 @@ constexpr Valued kValued[] = {
        return readNumber("-j", v, 1024, o.jobs);
      }},
     {"", "--top", store<&Options::top>},
+    {"", "--name", store<&Options::coreName>},
     {"", "--eval", store<&Options::evalPoint>},
     {"", "--delay-mode",
      [](Options& o, const std::string& v) {
@@ -532,7 +536,7 @@ constexpr Valued kValued[] = {
     {"", "--emit",
      [](Options& o, const std::string& v) {
        size_t kind = 0;
-       const Problem p = readChoice("--emit kind", v, {"exe", "lib", "shared", "osdi", "rtlil"}, kind);
+       const Problem p = readChoice("--emit kind", v, {"exe", "lib", "shared", "osdi", "rtlil", "core"}, kind);
        o.emit = static_cast<EmitKind>(kind + 1);
        return p;
      }},
@@ -574,7 +578,7 @@ constexpr Valued kValued[] = {
        return p;
      }},
 };
-static_assert(static_cast<int>(EmitKind::Executable) == 1 && static_cast<int>(EmitKind::Rtlil) == 5);  // --emit
+static_assert(static_cast<int>(EmitKind::Executable) == 1 && static_cast<int>(EmitKind::Core) == 6);  // --emit
 
 // -W<group>, -Wno-<group>, -Werror=<group>
 Problem readWarningOption(std::string_view a, DiagOptions& diag) {

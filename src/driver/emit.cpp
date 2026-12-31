@@ -175,6 +175,27 @@ void emitGpuImage(Compilation& c, std::span<const ModelInput> models, std::span<
   c.output += irDump ? ir : image;
 }
 
+// --emit=core: the text of the one device.
+void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenOptions& codegen) {
+  const std::string module(c.strings.str(models[0].name())),
+      name = c.options.coreName.empty() ? module : c.options.coreName;
+  auto refuse = [&](DiagSpan at, const std::string& why) {
+    c.diags.report(DiagId::CoreRefused, at).arg(module).arg(why);
+  };
+  if (models.size() > 1) return refuse({}, "the source has more than one device (`--top` chooses one)");
+  if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
+    return refuse({}, "`" + name + "` is no name of a symbol (`--name` gives one)");
+  if (const std::vector<GpuGap> gaps = coreGaps(models[0], codegen, c.strings); !gaps.empty()) {
+    for (const GpuGap& g : gaps)
+      refuse(g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}, "it uses " + g.what);
+    return;
+  }
+  if (auto text = compileCore(models[0], c.strings, codegen, c.target, name))
+    c.output += *text;
+  else
+    refuse({}, text.error());
+}
+
 // ---- the tasks --------------------------------------------------------------------------------
 // One codegen unit is one task: it builds its LLVM IR and adds a task per LLVM module
 // (src/backend/llvm_compile.cpp) to the same queue. After the units: one object per GPU image.
@@ -248,6 +269,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     return;
   }
 
+  if (o.emit == EmitKind::Core) return emitCore(c, models, codegen);
   const IrDump dump = dumping(c, "llvm") ? IrDump::Emitted : dumping(c, "llvm-opt") ? IrDump::Optimized : IrDump::None;
   std::vector<size_t> onGpu;
   if (!codegen.gpu.empty()) {

@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Two device libraries of one model (--emit=core, or VerA's of interface version 13), compared on random cards and points.
+
+    tools/core_compare.py MODEL.va OURS.so THEIRS.so [--cards 200] [--points 20] [--seed 1] [--tolerance 1e-12]
+
+Both get the same parameters, temperature, multiplier and point. Compared: whether `set` or
+`finish` refuses a card, what it collapses, the current and charge of every row, every partial, the currents carried to another point, and the noise,
+along a line of accepted points. Unknowns are matched by their order, so the
+two must have the same. Rows and columns that a card merges are added up first. Prints the largest difference of each
+kind, relative to the larger of the two values; the exit status is 1 when one is over the tolerance."""
+import argparse
+import ctypes as C
+import math
+import random
+import re
+import sys
+
+U8, U16, U32, U64, F64, P = C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64, C.c_double, C.c_void_p
+COLUMN = C.POINTER(F64)
+
+
+class Layout(C.Structure):
+    _fields_ = [("version", U32), ("layout_bytes", U32), ("chunk_bytes", U32), ("name", C.c_char_p), ("unknowns", U8), ("terminals", U8),
+                ("rows", U8), ("sites", U8), ("fields", U8), ("generators", U8), ("omitted_count", U8), ("limits", C.c_bool),
+                ("limits_by_card", C.c_bool), ("constant", C.c_bool), ("reference", U8), ("floating", U64), ("coupling", U64 * 4),
+                ("flows", U64), ("seeds", U64), ("words", U32), ("states", U32), ("bounding", U8 * 3), ("outputs", U32), ("stamps", U32),
+                ("output", C.POINTER(U8 * 3)), ("stamp", C.POINTER(U8 * 3)), ("generator", P), ("omitted", P),
+                ("field_defaults", COLUMN), ("field_names", P), ("state_defaults", COLUMN)]
+
+
+class Generator(C.Structure):
+    _fields_ = [("name", C.c_char_p), ("row", U8), ("back", U8), ("kind", U8), ("first", U8)]
+
+
+class Chunk(C.Structure):
+    _fields_ = [("inputs", C.POINTER(COLUMN)), ("outputs", C.POINTER(COLUMN)), ("card", COLUMN), ("first", C.c_size_t),
+                ("end", C.c_size_t), ("width", U32), ("iterate", P), ("places", P), ("mixed", P)]
+
+
+assert C.sizeof(Layout) == 176 and C.sizeof(Chunk) == 72
+
+
+class Library:
+    def __init__(self, path, model):
+        self.path, lib = path, C.CDLL(path)
+        for self.version in (14, 13):
+            if hasattr(lib, f"vera_v{self.version}_{model}__finish"):
+                break
+        self.entry = lambda name: getattr(lib, f"vera_v{self.version}_{model}__{name}")
+        self.at = Layout.in_dll(lib, f"vera_v{self.version}_{model}__layout")
+        self.card = (F64 * max(self.at.words, 1))()
+        for name in ("set", "value", "finish", "instance", "set_simparam"):
+            if self.version == 14 or name != "set_simparam":
+                self.entry(name).restype = U8
+        self.entry("collapse").restype = U64
+        self.generators = [Generator.from_address(self.at.generator + k * C.sizeof(Generator)) for k in range(self.at.generators)]
+
+    def set(self, name, value):
+        return self.entry("set")(self.card, name.encode(), C.c_size_t(len(name)), F64(value))
+
+    def simulator(self, name, value):
+        if self.version == 13:
+            self.set(name if name[0] == "$" else "$" + name, value)
+        else:
+            self.entry("set_simparam")(self.card, name.encode(), C.c_size_t(len(name)), F64(value))
+
+    def collapse(self):
+        roots = (U8 * self.at.unknowns)()
+        ground = self.entry("collapse")(self.card, roots)
+        return [None if ground >> k & 1 else r for k, r in enumerate(roots)]
+
+    def run(self, entry, values, outputs, iterate=None, places=None):
+        """The outputs of one element, the second of three: the others must stay as they are."""
+        element = 1
+        inputs = [(F64 * 3)(math.nan, v, math.nan) for v in values]
+        columns = [(F64 * 3)(7.0, 7.0, 7.0) for _ in range(outputs)]
+        ins = (COLUMN * max(len(inputs), 1))(*[C.cast(c, COLUMN) for c in inputs])
+        outs = (COLUMN * max(outputs, 1))(*[C.cast(c, COLUMN) for c in columns])
+        there = [(F64 * 3)(math.nan, v, math.nan) for v in iterate or []]
+        theres = (COLUMN * max(len(there), 1))(*[C.cast(c, COLUMN) for c in there])
+        place = (U16 * max(len(places or []), 1))(*places or [])
+        chunk = Chunk(ins, outs, self.card, element, element + 1, 1, C.cast(theres, P) if iterate else None,
+                      C.cast(place, P) if places else None, None)
+        flags = self.entry(entry)(C.byref(chunk))
+        assert all(c[0] == 7.0 and c[2] == 7.0 for c in columns), f"{self.path}: {entry} wrote outside its range"
+        return [c[1] for c in columns], flags
+
+    def start(self):
+        self.state = [self.at.state_defaults[k] for k in range(self.at.states)]
+
+    def accept(self, x, m):
+        self.state, _ = self.run("accept", x + [m][:self.at.fields] + self.state, self.at.states)
+
+    def check_places(self, values, out):
+        """Outputs that share a column are added in it, and the first ones of the columns come in order."""
+        order, places = [], []
+        for k in range(self.at.outputs):
+            column = k // 2 if k % 3 else k
+            if column not in order:
+                order.append(column)
+            places.append(order.index(column))
+        sums, _ = self.run("linearize", values, len(order), places=places)
+        want = [None] * len(order)
+        for k, place in enumerate(places):
+            want[place] = out[k] if want[place] is None else want[place] + out[k]
+        assert all(a == b or a != a and b != b for a, b in zip(sums, want)), f"{self.path}: outputs in shared columns"
+
+    def device(self, x, m, roots, iterate):
+        """F, Q by row; G, C by row and column, after the merges of the card. H: F carried to the iterate."""
+        at = self.at
+        values = x + [m][:at.fields] + self.state
+        out, _ = self.run("linearize", values, at.outputs)
+        static, _ = self.run("linearize_static", values, at.outputs)
+        carried, _ = self.run("linearize", values, at.outputs, iterate=iterate)
+        self.check_places(values, out)
+        stamps = [tuple(at.stamp[k]) for k in range(at.stamps)]
+        parts = {}
+
+        def add(kind, row, column, v):
+            row = roots[row]
+            column = roots[column] if kind in "GC" else 0
+            if row is not None and column is not None:
+                parts[kind, row, column] = parts.get((kind, row, column), 0.0) + v
+
+        for k in range(at.outputs):
+            plane, row, column = at.output[k]
+            if plane < 2:
+                assert static[k] == out[k] or out[k] != out[k], f"{self.path}: linearize_static differs at output {k}"
+                add("FG"[plane], row, column, out[k])
+                if plane == 0:
+                    add("H", row, 0, carried[k])
+            else:
+                for site, into, minus in stamps:
+                    if site == row:
+                        add("QC"[plane - 2], into, column, -out[k] if minus else out[k])
+        return parts
+
+    def noise(self, x, m, roots):
+        at, n, total = self.at, self.at.generators, {}
+        out, _ = self.run("noise", x + [m][:at.fields] + self.state, 2 * n)
+        for g, density, exponent in zip(self.generators, out, out[n:]):
+            row, back = roots[g.row], None if g.back == 255 else roots[g.back]
+            if row == back:
+                continue
+            key = (g.kind, exponent if density else 0.0, *sorted((-1 if row is None else row, -1 if back is None else back)))
+            total[("N", *key)] = total.get(("N", *key), 0.0) + abs(density)
+        return {k: v for k, v in total.items() if v}
+
+
+def parameters(path):
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", open(path, encoding="utf-8", errors="replace").read(), flags=re.S)
+    out = []
+    for kind, name, rest in re.findall(r"\bparameter\s+(real|integer)\s+(\w+)\s*=\s*([^;]*);", text):
+        default = re.match(r"\s*([-+0-9.eE]+)", rest)
+        try:
+            out.append((name, kind, float(default.group(1)) if default else 0.0))
+        except ValueError:
+            out.append((name, kind, 0.0))
+    return out
+
+
+def differs(a, b):
+    if a == b or (a != a and b != b):
+        return 0.0
+    if a != a or b != b or math.isinf(a) or math.isinf(b):
+        return math.inf
+    return abs(a - b) / max(abs(a), abs(b))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("source"), ap.add_argument("libraries", nargs=2)
+    ap.add_argument("--model"), ap.add_argument("--cards", type=int, default=200), ap.add_argument("--points", type=int, default=20)
+    ap.add_argument("--seed", type=int, default=1), ap.add_argument("--tolerance", type=float, default=1e-12)
+    ap.add_argument("--volts", type=float, default=2.0), ap.add_argument("--verbose", action="store_true")
+    a = ap.parse_args()
+    model = a.model or re.sub(r".*/|\.va$", "", a.source)
+    pair = [Library(path, model) for path in a.libraries]
+    rng, names = random.Random(a.seed), parameters(a.source)
+    n = pair[0].at.unknowns
+    wrong = 0
+    for what in ("unknowns", "terminals", "flows", "constant", "states"):
+        ours, theirs = (getattr(lib.at, what) for lib in pair)
+        if ours != theirs:
+            print(f"{model}: {what}: {ours} and {theirs}")
+            wrong += what in ("unknowns", "terminals")
+    if wrong:
+        return 1
+    worst, refused, merged = {}, 0, 0
+    for card in range(a.cards):
+        settings = []
+        for name, kind, default in names:
+            if card and rng.random() < 0.5:
+                value = default * 10 ** rng.uniform(-1, 1) if default and rng.random() < 0.9 else rng.choice([0.0, 1.0, rng.uniform(-1, 1)])
+                settings.append((name, float(round(value)) if kind == "integer" else value))
+        simulator = [("$temperature", rng.uniform(250, 400)), ("tnom", rng.uniform(0, 50)), ("gmin", 10 ** rng.uniform(-15, -9))] if card else []
+        answers = []
+        for lib in pair:
+            lib.entry("initialize")(lib.card)
+            for name, value in simulator:
+                lib.simulator(name, value)
+            said = [lib.set(name.upper() if card % 2 else name, value) for name, value in settings]
+            status = lib.entry("finish")(lib.card)
+            if status == 0:
+                before = bytes(lib.card)
+                assert lib.entry("finish")(lib.card) == 0 and bytes(lib.card) == before, f"{lib.path}: finished again, another card"
+            answers.append((any(said) or status != 0, lib.collapse() if status == 0 else None))
+        if answers[0][0] != answers[1][0] or (not answers[0][0] and answers[0] != answers[1]):
+            print(f"{model}: card {card} {settings}: {answers[0]} and {answers[1]}")
+            wrong += 1
+            continue
+        if answers[0][0]:
+            refused += 1
+            continue
+        roots = answers[0][1]
+        merged += roots != list(range(n))
+        for lib in pair:
+            lib.start()
+        for point in range(a.points):
+            free = [0.0 if point == 0 else rng.uniform(-a.volts, a.volts) for _ in range(n)]
+            x = [0.0 if r is None else free[r] for r in roots]
+            m = rng.choice([1.0, 3.0, rng.uniform(0.1, 5)])
+            iterate = [v + rng.uniform(-0.1, 0.1) for v in x]
+            sides = [{**lib.device(x, m, roots, iterate), **lib.noise(x, m, roots)} for lib in pair]
+            for lib in pair:
+                lib.accept(x, m)
+            for key in {**sides[0], **sides[1]}:
+                ours, theirs = (side.get(key, 0.0) for side in sides)
+                d = differs(ours, theirs)
+                if d > worst.get(key[0], (-1.0,))[0]:
+                    worst[key[0]] = d, card, point, key, ours, theirs
+                if a.verbose and d > a.tolerance:
+                    print(f"  card {card} point {point} {key}: {ours!r} {theirs!r}")
+    print(f"{model}: {a.cards} cards ({refused} refused by both, {merged} with merged unknowns), {a.points} points each: " +
+          ", ".join(f"{kind} {w[0]:.1e}" for kind, w in sorted(worst.items())))
+    for kind, w in sorted(worst.items()):
+        if w[0] > a.tolerance:
+            print(f"  {kind}: card {w[1]}, point {w[2]}, {w[3][1:]}: {w[4]!r} and {w[5]!r}")
+            wrong += 1
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

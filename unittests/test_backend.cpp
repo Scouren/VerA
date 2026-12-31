@@ -572,7 +572,7 @@ TEST(emit_options_parse_and_reject_other_kinds) {
   CHECK(ok->emit == EmitKind::SharedLib && ok->codegen.optLevel == 3 && ok->codegen.vectorWidth == 4);
   CHECK(ok->codegen.freezeParams && ok->codegen.fastMath);
   auto c = parseArgs(std::vector<std::string>{"--emit=c", "x.va"});
-  CHECK(!c.has_value() && c.error().find("exe, lib, shared, osdi or rtlil") != std::string::npos);
+  CHECK(!c.has_value() && c.error().find("exe, lib, shared, osdi, rtlil or core") != std::string::npos);
   auto osdi = parseArgs(std::vector<std::string>{"--emit=osdi", "--osdi-calc=all", "x.va"});
   CHECK(osdi.has_value() && osdi->emit == EmitKind::Osdi && osdi->codegen.osdiCalcAll);
   CHECK(!parseArgs(std::vector<std::string>{"--osdi-calc=some", "x.va"}).has_value());

@@ -534,6 +534,7 @@ std::string defaultOutputName(EmitKind kind, const std::string& firstInput) {
     case EmitKind::SharedLib: return "lib" + stem + ".so";
     case EmitKind::Osdi: return stem + ".osdi";
     case EmitKind::Rtlil: return stem + ".il";
+    case EmitKind::Core: return stem + ".ll";
     case EmitKind::Executable:
     case EmitKind::None: break;
   }

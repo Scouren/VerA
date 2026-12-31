@@ -37,6 +37,16 @@ static std::string osdiOrder(const std::string& t) {
   return out;
 }
 
+// The numbers of a transcript: what a device of --emit=core has, without the text the model printed.
+static std::string numbersOf(const std::string& t) {
+  std::string out;
+  for (const std::string& line : splitLines(t))
+    if (line.starts_with("--- point") || line.starts_with("=== ") || line.starts_with("  x[") ||
+        line.starts_with("  t = ") || line.starts_with("  res[") || line.starts_with("    d res["))
+      out += line + "\n";
+  return out;
+}
+
 namespace {
 std::string quote(const std::string& w) {
   std::string q = "'";
@@ -84,6 +94,7 @@ struct Source {
   void judge(const std::string& via, const Transcript& got, const Transcript& want, const std::string& what);
   void digitalVariants();
   void libraries();
+  void coreDevice();
 };
 
 // The compiler's and the program's part of `//@ args:`; false: they ask for an output, not a run.
@@ -179,6 +190,24 @@ void Source::libraries() {
   }
 }
 
+// The device of --emit=core, compiled by vamsc's own LLVM. What it has no place for is refused by name (VA0908).
+void Source::coreDevice() {
+  Transcript t = shell("exe", std::format("{} --emit=core --testbench-device -o model.ll {}", compiler, file));
+  if (t.err.contains("error[VA0908]") || t.err.contains("error[VA0902]") || t.err.contains("error[VA0904]")) return;
+  std::string error;
+  if (t.status == 0) {
+    const std::string object =
+        coreObject(readFile(dir / "exe" / "model.ll"), *resolveTarget(CodegenOptions{}), 1, error);
+    writeFile(dir / "exe" / "core.o", object);
+    if (error.empty()) t = shell("exe", "c++ -shared -o core.so core.o -lm");
+  }
+  if (!error.empty()) t = {1, "", error};
+  if (t.status == 0) t = program("", " --device=core:./core.so");
+  Transcript want = reference;
+  if (t.status == want.status) t.out = numbersOf(t.out), want.out = numbersOf(want.out), t.err = want.err = "";
+  judge("core:", t, want, "the program through --device=core");
+}
+
 void Source::check() {
   const std::string source = readFile(path);
   const bool verilog = path.extension() == ".v";
@@ -195,7 +224,7 @@ void Source::check() {
   judge("", t, reference, "compiled program");
   if (t.status == 0 && verilog) digitalVariants();
   if (t.status == 0 && !verilog && t.err.find("not supported by the reference runner") == std::string::npos)
-    libraries();
+    libraries(), coreDevice();
   fs::remove_all(dir);
 }
 
@@ -266,7 +295,7 @@ int exeVsRunMain(const std::string& self, const Config& cfg) {
     all += s.count;
   }
   std::cout << std::format(
-      "exe, threads, events, lib, osdi, plain vs --run: {} same, {} differ, {} known to differ "
+      "exe, threads, events, lib, osdi, plain, core vs --run: {} same, {} differ, {} known to differ "
       "(tests/exe_vs_run.known), {} only compile\n",
       all.same, all.differ, all.expected, all.skipped);
   return all.differ || all.stale ? 1 : 0;

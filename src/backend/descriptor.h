@@ -1,5 +1,6 @@
 // vams_model_<name>, what a host reads of a model (runtime/vams_model.h).
 #pragma once
+#include "../../runtime/vams_model.h"
 #include "llvm_unit.h"
 
 namespace vams::be {
@@ -23,6 +24,10 @@ struct AnalogPart {
   uint32_t cache = 0;                 // numbers `setup` computes
   bool needsEnv = false;              // the kernels call the run-time library
 };
+
+// The types and ranges of the parameters, and which of them the structure depends on. `setUp`: the module's set-up code
+// computes the defaults.
+std::vector<vams_param_info> paramInfo(const AmirModule& m, const HModule* hir, bool setUp);
 
 // `analog` null: a digital model. `digital`: its vams_digital (ABI 6), or null. `layout`: of its cards and instances.
 LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart* analog,

@@ -80,8 +80,8 @@ const char* mathIntrinsic(Builtin b);
 struct Unit {
   std::string tag = "unit";                // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
   std::unordered_set<LLVMValueRef> parts;  // the functions cut out of large ones (llvm_split.cpp)
-  uint32_t terminals =
-      kNone32;  // of the module being emitted, for an OSDI library (kernel/node_table.cpp directBranches); kNone32: not said
+  uint32_t terminals = kNone32;  // of the module being emitted, for an OSDI library and --emit=core
+                                 // (kernel/node_table.cpp directBranches); kNone32: not said
   bool largeBody = false;  // a kernel is compiled `optnone` (kernel/): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
@@ -444,6 +444,9 @@ struct CfgNodeKernels {
 // lane, stride), or null: they read no cache.
 struct GpuLaneKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, setup = nullptr;
+  NodeTable table;
+  uint32_t cache = 0;  // numbers the set-up computes
+  std::vector<uint32_t> twin;  // --emit=core, per net: an earlier one whose charge is this one's with the sign turned, or kNone32
 };
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
                                                               const StringInterner& strings, const std::string& name);

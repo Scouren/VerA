@@ -34,8 +34,8 @@ class ObjectCache;
 }
 
 // Osdi: an OSDI 0.4 shared library (for ngspice). Rtlil: Yosys RTLIL text for a
-// digital-only design (written by src/rtlil/, not through LLVM).
-enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rtlil };
+// digital-only design (written by src/rtlil/, not through LLVM). Core: a device as LLVM IR text (src/backend/core.cpp).
+enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rtlil, Core };
 
 // The persistent object cache (src/backend/object_cache.h). Off unless the driver switches
 // it on: a Compilation made by a tool or a test writes nothing to disk.
@@ -310,6 +310,17 @@ struct GpuGap {
 };
 std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, const StringInterner& strings);
 std::string gpuGapText(std::span<const GpuGap> gaps);
+
+// --emit=core: the module as LLVM IR text that needs no library, its symbols `vera_v14_<name>__*` (docs/core.md). The
+// error: what it uses that this output has no place for.
+std::expected<std::string, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
+                                                    const CodegenOptions& options, const TargetInfo& host,
+                                                    const std::string& name);
+// What a module uses that this output has no place for.
+std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options, const StringInterner& strings);
+// The object of such a text, by the LLVM vamsc runs with: what the simulator does with its own (for tests).
+std::string coreObject(const std::string& text, const TargetInfo& target, int optLevel, std::string& error);
+
 // The image of the modules' kernels: PTX text, an AMD code object, or for Host a relocatable
 // object. `ir`: also append the optimised LLVM IR.
 std::string compileGpuImage(std::span<const ModelInput> models, const StringInterner& strings,

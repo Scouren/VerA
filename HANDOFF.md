@@ -69,7 +69,9 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    a) *Shapes found from many cards.* No kernel admits 744 of the corpus's 3,178 cards: mos1 470 (no junction capacitance), mos2 116 (`nfs=0`; 65 of them with `vmax`), diode 79 (`rs=0`, or no
    `cjo`), bsim4va 33 (no `ad`, `as` with resistances or a body network), mos3 28 (`xj=0`), gummel_poon 7, psp103 6 (without `lov`). It needs no change of the compiler: the first card that nobody
    takes, alone in a shape file, gives a kernel; what its `admit` takes is done; and so on. Tried on 900 made-up cards of mos1, mos2 and diode: 26 shapes (2, 8, 16), no card
-   left, 26 s on one thread, nearly all of it Zig. Six of the kernels compared with their models: within 1e-12 but for one card of mos2 with `vmax`. A tool in `tools/` is what is missing, and the cards.
+   left, 26 s on one thread, nearly all of it Zig. Six of the kernels compared with their models: within 1e-12 but for one card of mos2 with `vmax`, whose
+   oxide was 1 m thick (`tox=1`, by the check's random settings): there the closed form of the quartic has 1 to 6 % of error in doubles, in model and kernel alike, against 50 digits. A tool in
+   `tools/` is what is missing, and the cards. The simulator's session takes a shape for the devices it serves, and where its kernel needs at most two thirds of the whole model's cycles.
    b) *`admit`* is what reading a layout with thousands of unlike cards costs: 10,500 to 11,300 instructions for BSIM4 (VerA's 2,800), for it works the set-up out again before it looks. First
    what hangs on parameters alone, and out at the first no.
    c) *The order of a small kernel's operations* by a line in the shape file (see below), and `limit` of whole models, 1.18 to 1.32 of VerA's in mos1, 2, 3, 6 and 9.

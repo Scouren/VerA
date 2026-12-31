@@ -1,6 +1,6 @@
 # Handoff: what is left, and how to build and test step by step
 
-State of December 30, 2026. The zip is a git clone with its history. Branches: `main` (all checks passed) and `ideal` (section 3 A). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
+State of December 30, 2026. The zip is a git clone with its history. Branch: `main` (all checks passed). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
 the top of the checkout to use it).
 
 ## 1. First build on a new machine
@@ -53,13 +53,15 @@ Two references judge a program: `build/vamsc --run`, and the event queue alone (
 Each item says where it starts and when it is done.
 
 ### A. In progress
-Branch `ideal` has everything of December 30: the event queue (steps 1 and 2 of `handoff/event-queue.md`), faster builds and checks, the flake and packages, and a pass over
-the whole compiler for shorter paths. `main` has none of it yet. The compiler's stages take 15.9 % fewer instructions than main's (hierarchy -25.5 %), all else is unchanged.
-1. **The gate fails on one count**, `cycles obs-fir:8`: 569,090 -> 594,658, over the limit by 0.5 %. No program is slower a cycle: the count is a run of 2010 cycles less one of 10, and
-   the short run became cheaper. Record it (`tools/digital_speed.py --build build --write-baseline`) or count between two long runs.
-2. **A core library for a circuit simulator** (`--emit=core`, in place of VerA): LLVM IR as text, without a target, that Zig 0.17.1 compiles. The contract is the simulator's
-   `docs/MODEL_COMPILER.md`. Done: `$simparam` as a parameter's default, and no error for what an `if` keeps away from the defaults; its 59 models compile unchanged. Next: the output itself,
-   `layout`, the card entries and `linearize` for resistor and the controlled sources, against VerA's on 200 random cards. LLVM 22 reads constants as 0x<16 digits> only, not f0x or +inf.
+December 30 brought the event queue (steps 1 and 2 of `handoff/event-queue.md`), faster builds and checks, the flake and packages, and a pass over the whole compiler for shorter paths:
+its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
+1. **The speed baseline was written anew** (`digital-Release-llvm23.txt`; the owner's yes). One count rose by more than 1 %, `cycles obs-fir:8` +4.5 %: a run of 2010 cycles less one of 10,
+   and the short run became cheaper; no cycle costs more. 59 fell, and the 11 of the event queue are held for the first time.
+2. **The new device output, `--emit=core`**: LLVM IR as text, without a target, that Zig 0.17.1 compiles, for the owner's circuit simulator, in place of VerA. The contract is the
+   simulator's `docs/MODEL_COMPILER.md`. **It replaces the device output there is** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
+   `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass; OSDI stays. Done: `$simparam` as a parameter's default, and no error for what an `if`
+   keeps away from the defaults; the simulator's 59 models compile unchanged. Next: `layout`, the card entries and `linearize` for resistor and the controlled sources, against VerA's on 200
+   random cards; then `$limit`, `diode`, `mos1`. LLVM 22 reads constants as 0x<16 digits> only, not f0x or +inf.
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
 4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of vamsc (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
    again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind;

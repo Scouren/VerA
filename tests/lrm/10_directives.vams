@@ -151,6 +151,37 @@ module x(a); input a; wire branch, from, slew, ground, inf; wire timer = branch;
 `end_keywords
 module m(p); inout p; electrical p; branch (p) b; analog begin V(b) <+ 1; `C("a",1,1,0) end endmodule
 
+//= kwnames ok
+// 10.6: in an IEEE 1364 set every word that only Verilog-AMS reserves is a name, also those of natures, disciplines and analog blocks ...
+//! print none
+`begin_keywords "1364-2005"
+module flow(analog, domain); input analog; output domain; assign domain = ~analog; endmodule
+module x(a); input a; integer discipline, nature, endnature, enddiscipline, abstol, access, units, idt_nature, ddt_nature, discrete, continuous;
+  reg potential; reg [3:0] analog; wire w; flow u(.analog(a), .domain(w));
+  task flow; input v; potential = v; endtask
+  initial begin : analog_ analog = 4'd3; analog[0] <= potential; discipline = analog + 1; if (a) analog = 0; flow(1'b1); end
+  always @(analog or w) case (analog) 1: units = access; default: abstol = analog ? units : domain_(analog); endcase
+  function domain_; input analog; domain_ = analog; endfunction
+endmodule
+module y; reg r; initial begin : analog r = 1; end endmodule
+`end_keywords
+module m(p); inout p; electrical p; analog begin `C("a",1,1,0) end endmodule
+
+//= kwlanguage ok -x verilog-a
+// ... and language where nothing else can be meant: a nature and a discipline, `analog`, generic access functions, attributes of a net
+//! print none
+//! solve
+`begin_keywords "1364-2005"
+nature Height; units = "m"; access = Height_; abstol = 1u; endnature
+discipline mech; potential Height; domain continuous; enddiscipline
+module m(p, h); inout p; output h; electrical p; mech h; real units, got;
+  analog function real twice; input x; real x; twice = 2 * x; endfunction
+  analog initial units = 1.5;
+  analog begin : body potential(p) <+ 2.0; Height_(h) <+ units; got = twice(potential(p)) + flow(p) * 0;
+    `C("got",got,4,0) `C("tol",h.potential.abstol,1u,0) `C("h",Height_(h),1.5,0) end
+endmodule
+`end_keywords
+
 //= kw_sinfn ok -x verilog-a
 //! print none
 `begin_keywords "1364-2005"

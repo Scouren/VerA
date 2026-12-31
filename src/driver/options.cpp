@@ -56,6 +56,9 @@ std::string usageText() {
       "directives\n"
       "                         (IEEE 1364-2005 Annex D); zero drops the delays, paths and timing checks of a cell "
       "library\n"
+      "  --event-budget=<n>     with --run or --emit=exe of a Verilog design: a time step that runs more statements "
+      "than this ends\n"
+      "                         the run (VA1202; default 50000000)\n"
       "  --negative-timing      with --run of a Verilog design: negative $setuphold / $recrem limits (IEEE 1364-2005 "
       "15.5.4)\n"
       "  --protect-keys=<file>  keys for protected envelopes (IEEE 1364-2005 clause 28): JSON\n"
@@ -184,8 +187,9 @@ namespace {
 // Each reader returns what is wrong with a value, or nothing.
 using Problem = std::string;
 
-Problem readNumber(std::string_view flag, std::string_view text, unsigned most, unsigned& out) {
-  unsigned v = 0;
+template <class N>
+Problem readNumber(std::string_view flag, std::string_view text, std::type_identity_t<N> most, N& out) {
+  N v = 0;
   const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), v);
   if (text.empty() || error != std::errc() || end != text.data() + text.size() || v > most)
     return std::format("{} expects a number from 0 to {}, got `{}`", flag, most, text);
@@ -490,6 +494,10 @@ constexpr Valued kValued[] = {
     {"", "--error-limit",
      [](Options& o, const std::string& v) {
        return readNumber("--error-limit", v, UINT32_MAX, o.diag.errorLimit);
+     }},
+    {"", "--event-budget",
+     [](Options& o, const std::string& v) {
+       return readNumber("--event-budget", v, UINT64_MAX, o.eventBudget);
      }},
     {"", "--target-cpu", storeCodegen<&CodegenOptions::cpu>},
     {"", "--vector-width",

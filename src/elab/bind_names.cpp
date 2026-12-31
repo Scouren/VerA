@@ -154,6 +154,18 @@ Entity Elaborator::undeclaredName(uint32_t scope, NameUse& u) {
   return id == kNone32 ? Entity{} : Entity{Entity::Object, id};
 }
 
+// "An event name shall be declared explicitly before it is used" (9.7.3): one of the module's own, by its simple name.
+void Elaborator::eventDeclared(uint32_t scope, uint32_t node, const Decl& event) {
+  std::vector<PathComp> comps;
+  flattenPath(node, comps);
+  if (event.declTok <= ast.firstToken(NodeId(node)) || scopes[event.scope].module != scopes[scope].module ||
+      std::ranges::count(comps, false, &PathComp::isIndex) != 1)
+    return;
+  err(DiagId::DigDeclRule, node)
+      .arg(symText(event.name))
+      .arg("a named event is declared before it is used (IEEE 1364-2005 9.7.3)");
+}
+
 // A named event where a value is expected (9.7.3): only an event control and a system task take one.
 bool Elaborator::eventUsable(uint32_t scope, const NameUse& u, const Decl& o) {
   if (!eventContext && !sysTaskArgs) {
@@ -162,11 +174,7 @@ bool Elaborator::eventUsable(uint32_t scope, const NameUse& u, const Decl& o) {
         .arg("(IEEE 1364-2005 9.7.3: a named event holds no data; it can only be triggered and waited on)");
     return false;
   }
-  if (o.declTok > ast.firstToken(NodeId(u.node)) && u.found != kNone32 &&
-      scopes[u.found].module == scopes[scope].module && u.used == 1)
-    err(DiagId::DigDeclRule, u.node)
-        .arg(u.name)
-        .arg("a named event is declared before it is used (IEEE 1364-2005 9.7.3)");
+  eventDeclared(scope, u.node, o);
   for (size_t i = u.used; i < u.comps.size() && i < u.used + o.dims.size(); ++i)
     if (exprs[bindSelf(scope, u.comps[i].node, false)].isReal()) {
       err(DiagId::DigBadSelect, u.comps[i].node)

@@ -72,7 +72,7 @@ struct Options {
   std::string runTolerance;                               // --tolerance=OPERANDS
   // +name, +name=value: what $test$plusargs and $value$plusargs see (--run of a Verilog design)
   std::vector<std::string> plusargs;
-  // of --run of a Verilog design: DigitalRunOptions::eventBudget; 0: its default (fuzzing sets less)
+  // --event-budget: DigitalRunOptions::eventBudget; 0: its default
   uint64_t eventBudget = 0;
   uint8_t delayMode = 0;        // --delay-mode: elab::Scope::delayMode of every module; 0: as the source says
   bool negativeTiming = false;  // --negative-timing: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)

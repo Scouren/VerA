@@ -97,10 +97,10 @@ uint32_t Preprocessor::beginKeywords(const Seq& s, uint32_t i) {
   KeywordSet& set = keywords_.back();
   if (!(langBit(language) & lang::Analog) && opts_.language != Language::Verilog) {
     // In a Verilog-A/AMS file an IEEE 1364 set makes the words only Verilog-AMS reserves
-    // identifiers (LRM 10.6: `real sin;`, `wire branch;`), but for `analog` and the words of
-    // natures and disciplines: an analog block and an included disciplines.vams keep
+    // identifiers (LRM 10.6: `real sin;`, `wire branch;`). An analog block and an included disciplines.vams keep
     // their meaning ("the directives do not affect the semantics, tokens, and other
-    // aspects of the language"). The function names are known to sema by their
+    // aspects of the language"): `analog` and the words of natures and disciplines are names only where
+    // the language does not use them (releaseWords). The function names are known to sema by their
     // spelling, so a call of `sin` that nothing declares is still the function.
     static constexpr TokenSet kKept{TK::KwAnalog,        TK::KwNature,     TK::KwEndnature, TK::KwDiscipline,
                                     TK::KwEnddiscipline, TK::KwPotential,  TK::KwFlow,      TK::KwDomain,
@@ -122,6 +122,79 @@ uint32_t Preprocessor::endKeywords(const Seq& s, uint32_t i) {
   keywords_.pop_back();
   mark(Mark::KeywordSet, keywords_.back().number);
   return i;
+}
+
+// The words that an IEEE 1364 set leaves in a Verilog-AMS file (beginKeywords), when all tokens are there. Natures and disciplines are
+// written outside the design elements; inside one the words are names.
+void Preprocessor::releaseWords() {
+  if (opts_.language == Language::Verilog) return;
+  const TK* k = out_.toks.col<TokenStream::Kind>();
+  bool names = false;  // an IEEE 1364 set is in force
+  uint32_t t = 0, depth = 0, begin = 0;
+  auto scanTo = [&](uint32_t end) {
+    if (!names) {
+      t = end;
+      return;
+    }
+    for (; t < end; ++t) {
+      if (kElementOpen.has(k[t]) && !(k[t] == TK::KwConfig && t > 0 && k[t - 1] == TK::Colon)) {
+        if (depth++ == 0) begin = t;
+      } else if (kElementClose.has(k[t]) && depth > 0 && --depth == 0) {
+        releaseWords(begin, t);
+      }
+    }
+    if (depth > 0) releaseWords(begin, end);  // (never closed)
+    depth = 0;
+  };
+  for (const Mark& m : out_.marks)
+    if (m.kind == Mark::KeywordSet) scanTo(m.token), names = m.a == 0;
+  scanTo(out_.toks.size());
+}
+
+// Inside the design element [from, to) these are language: `analog` before a statement or a function, potential(...) and flow(...) where
+// the element declares no such name (LRM 5.4.1), and net.potential.abstol (3.6.1.3).
+void Preprocessor::releaseWords(uint32_t from, uint32_t to) {
+  static constexpr TokenSet kAttributes{TK::KwAbstol, TK::KwUnits, TK::KwAccess, TK::KwDdtNature, TK::KwIdtNature};
+  static constexpr TokenSet kOthers{TK::KwNature, TK::KwEndnature, TK::KwDiscipline, TK::KwEnddiscipline,
+                                    TK::KwDomain, TK::KwDiscrete,  TK::KwContinuous};
+  static constexpr TokenSet kAfterAnalog{TK::KwBegin,  TK::KwFunction,      TK::KwInitial,   TK::At,     TK::KwIf,
+                                         TK::KwCase,   TK::KwCasex,         TK::KwCasez,     TK::KwFor,  TK::KwWhile,
+                                         TK::KwRepeat, TK::Identifier,      TK::KwPotential, TK::KwFlow, TK::AttrOpen,
+                                         TK::Arrow,    TK::SystemIdentifier};
+  // What a declaration or an instance has before its name, and an ANSI list of ports behind it.
+  static constexpr TokenSet kBeforeName{TK::KwModule,  TK::KwMacromodule, TK::KwTask, TK::KwFunction, TK::KwAutomatic,
+                                        TK::KwInteger, TK::KwReal,        TK::Dot,    TK::RBracket,   TK::Identifier};
+  static constexpr TokenSet kPorts{TK::KwInput, TK::KwOutput, TK::KwInout};
+  TK* k = out_.toks.col<TokenStream::Kind>();
+  auto at = [&](uint32_t t) {
+    return t < to ? k[t] : TK::Eof;
+  };
+  auto isAccess = [&](uint32_t t) {
+    return k[t] == TK::KwPotential || k[t] == TK::KwFlow;
+  };
+  auto ofNet = [&](uint32_t t) {  // net.potential.abstol
+    return k[t - 1] == TK::Dot && at(t + 1) == TK::Dot && kAttributes.has(at(t + 2));
+  };
+  auto call = [&](uint32_t t) {
+    const bool label = k[t - 1] == TK::Identifier && k[t - 2] == TK::Colon;  // `begin : body potential(p) <+ ...`
+    return at(t + 1) == TK::LParen && (label || !kBeforeName.has(k[t - 1])) && !kPorts.has(at(t + 2));
+  };
+  bool potential = false, flow = false;  // the element declares it
+  for (uint32_t t = from + 1; t < to; ++t)
+    if (isAccess(t) && k[t - 1] != TK::Dot && !call(t)) (k[t] == TK::KwFlow ? flow : potential) = true;
+  for (uint32_t t = from + 1; t < to; ++t) {
+    bool language = true;
+    if (isAccess(t))
+      language = ofNet(t) || (call(t) && !(k[t] == TK::KwFlow ? flow : potential));
+    else if (kAttributes.has(k[t]))
+      language = k[t - 1] == TK::Dot && isAccess(t - 2);
+    else if (k[t] == TK::KwAnalog)
+      language = kAfterAnalog.has(at(t + 1)) &&
+                 !(k[t - 1] == TK::Colon && (k[t - 2] == TK::KwBegin || k[t - 2] == TK::KwFork));
+    else if (kOthers.has(k[t]))
+      language = false;
+    if (!language) k[t] = TK::Identifier;
+  }
 }
 
 // ---- time and nets -------------------------------------------------------------------------------------

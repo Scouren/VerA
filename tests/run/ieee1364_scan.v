@@ -24,7 +24,7 @@ module t;
     i = $sscanf("12x3", "%d%s", w, s); `E("x ends digits", i, 2) `E("before x", w, 12) `E("after digits", s, "x3")
     i = $sscanf("xz", "%d%d", w, q); `E("one x", i, 2) `E("x", w, 32'hxxxxxxxx) `E("z", q, 64'hzzzzzzzzzzzzzzzz)
     // the sign and `_` are characters of the field
-    i = $sscanf("1_2_3", "%3d%d", w, k); `E("width", i, 2) `E("three characters", w, 12) `E("the rest", k, 3)
+    i = $sscanf("1_23", "%3d%d", w, k); `E("width", i, 2) `E("three characters", w, 12) `E("the rest", k, 3)
     i = $sscanf("-12", "%2d%d", k, w); `E("sign in the width", k, -1) `E("after it", w, 2)
     i = $sscanf("e5", "%f%s", r, s); `E("no digits before the exponent", i, 0)
     // $feof: a read has met the end, not only the last character

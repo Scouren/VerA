@@ -17,4 +17,9 @@ initial begin good=0;bad=0;
  f=$fopen("b.bin","r"); i=$fread(m16,f); `E("fr16",i,8) `E("fr16v",m16[0],16'h0403) `E("f162",m16[2],16'h0aff) $fclose(f); f=$fopen("b.bin","r"); i=$fread(mr,f); `E("frr",mr[0],8'h04) $fclose(f);
  f=$fopen("mem.h","w"); $fdisplay(f,"// c\n01 0_2 /* x */ 3x\n@5 AA zz\n@7\nff"); $fclose(f); for(i=0;i<8;i=i+1) mem[i]=8'h77; $readmemh("mem.h",mem); `E("rm0",mem[0],8'h01) `E("rm1",mem[1],8'h02) `E("rm2",mem[2],8'h3x) `E("rm3",mem[3],8'h77) `E("rm5",mem[5],8'haa) `E("rm6",mem[6],8'hzz) `E("rm7",mem[7],8'hff)
  f=$fopen("mem.b","w"); $fdisplay(f,"1 10 11 100"); $fclose(f); $readmemb("mem.b",mem,4,1); `E("rb4",mem[4],8'd1) `E("rb1",mem[1],8'd4) $readmemb("mem.b",mr,2); `E("rmr2",mr[2],8'd1) `E("rmr5",mr[5],8'd4) $readmemb("mem.b",mr); `E("rmr0",mr[0],8'd1) $readmemh("mem.b",m16); `E("r16",m16[3],16'h100)
+ // a file that ends in the middle of a word: what came fills it from the top, the rest stays (17.2.4.4)
+ f=$fopen("s.bin","wb"); $fwrite(f,"abc"); $fclose(f); f=$fopen("s.bin","rb"); i=$fgetc(f); w=32'h12345678; i=$fread(w,f); `E("frs",i,2) `E("frsv",w,32'h62635678) i=$fread(w,f); `E("fre",i,0) `E("frev",w,32'h62635678) $fclose(f);
+ for(i=0;i<4;i=i+1) m16[i]=16'hffff; f=$fopen("s.bin","rb"); i=$fread(m16,f); `E("frms",i,3) `E("frm0",m16[0],16'h6162) `E("frm1",m16[1],16'h63ff) `E("frm2",m16[2],16'hffff) $fclose(f);
+ // numbers that are none: `_` first (3.5.1), an exponent without digits; %t in the smallest precision of all, 1 s here (Table 17-11)
+ a=7; i=$sscanf("_01","%b",a); `E("und",i,0) i=$sscanf("0_1","%b",a); `E("undi",a,8'd1) r=1.0; i=$sscanf("2.ea","%f",r); `E("exp",i,0) i=$sscanf("2.e1","%f",r); `E("exp1",$rtoi(r),20) i=$sscanf("42","%t",r); `E("time",$rtoi(r),42) i=$sscanf("?","%d",a); `E("qm",a,8'hz)
  $display("%0d good %0d bad",good,bad); end endmodule

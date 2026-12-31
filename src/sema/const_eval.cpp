@@ -272,8 +272,7 @@ ConstValue convertConst(const ConstValue& v, Type to) {
   if (!v.isNumeric()) return v;
   if (v.type == to) return ConstValue::integer(wrapInt32(v.i));  // 32'hFFFFFFFF is -1
   if (to == Type::Real) return ConstValue::real(v.asReal());
-  if (to == Type::Integer)
-    return ConstValue::integer(wrapInt32(v.type == Type::Real ? realToInt64(v.r) : v.i));
+  if (to == Type::Integer) return ConstValue::integer(v.type == Type::Real ? realToIntParam(v.r) : wrapInt32(v.i));
   if (to == Type::Long) return ConstValue::wide(v.type == Type::Real ? realToInt64(v.r) : v.i);
   return v;
 }

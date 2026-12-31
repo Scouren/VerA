@@ -126,10 +126,9 @@ HExprId Analyzer::toReal(HExprId e) {
 // An integer of 32 bits: a value on its own (an index, a count). See assignedInteger for one that is assigned.
 HExprId Analyzer::toInt(HExprId e) {
   e = literalAsInt(e);
-  if (paramInit_ && m_.type(e) == Type::Real && !usesParam(e) &&
-      isConstant(e))  // a parameter's value: rounded, its low 32 bits (the suite's model)
+  if (paramInit_ && m_.type(e) == Type::Real && !usesParam(e) && isConstant(e))  // a parameter's value
     if (auto v = quietConst(e); v && v->type == Type::Real)
-      return intImm(static_cast<int32_t>(wrapInt32(realToInt64(v->r))), m_.nodeOf(e));
+      return intImm(static_cast<int32_t>(realToIntParam(v->r)), m_.nodeOf(e));
   if (paramInit_ && m_.type(e) == Type::Real && usesParam(e))  // the same at set-up time: through 64 bits
     return add(HOp::Cvt, Type::Integer, add(HOp::Cvt, Type::Long, e.v, 0, m_.nodeOf(e)).v, 0, m_.nodeOf(e));
   if (m_.type(e) == Type::Long) return fold(add(HOp::Cvt, Type::Integer, e.v, 0, m_.nodeOf(e)));  // the low 32 bits

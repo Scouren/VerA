@@ -25,6 +25,12 @@ constexpr uint64_t kMaxMacroTokens =
 constexpr uint32_t kMaxIncludeDepth =
     1024;  // "finite" (IEEE 1364 19.5); bounded by the stack of the thread that preprocesses
 
+// Where a design element begins and ends. (`use lib.cell:config` begins none.)
+inline constexpr TokenSet kElementOpen{TokenKind::KwModule,    TokenKind::KwMacromodule, TokenKind::KwConnectmodule,
+                                       TokenKind::KwPrimitive, TokenKind::KwParamset,    TokenKind::KwConfig};
+inline constexpr TokenSet kElementClose{TokenKind::KwEndmodule, TokenKind::KwEndprimitive, TokenKind::KwEndparamset,
+                                        TokenKind::KwEndconfig};
+
 class Preprocessor {
  public:
   Preprocessor(SourceManager& sm, const PpOptions& options, const PpHost& host, DiagSink& diags, TokenStream& out)
@@ -106,6 +112,8 @@ class Preprocessor {
   // ---- directives.cpp --------------------------------------------------------------------
   uint32_t beginKeywords(const Seq& s, uint32_t i);
   uint32_t endKeywords(const Seq& s, uint32_t i);
+  void releaseWords();
+  void releaseWords(uint32_t from, uint32_t to);
   uint32_t timescale(const Seq& s, uint32_t i);
   uint32_t defaultTransition(const Seq& s, uint32_t i);
   uint32_t defaultDiscipline(const Seq& s, uint32_t i);

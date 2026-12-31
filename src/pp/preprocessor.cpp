@@ -51,6 +51,7 @@ void Preprocessor::run(FileId root) {
         .label("this one")
         .help("close it with `end_keywords: each pair must match (IEEE 1364-2005 19.11)");
   joinNumbers();
+  releaseWords();
   out_.toks.push(TK::Eof, sm_.loc(root, static_cast<uint32_t>(sm_.text(root).size())).raw);
 }
 
@@ -382,16 +383,13 @@ void Preprocessor::markReal(Mark::Kind kind, double value) {
 
 // Whether the tokens emitted so far leave us inside a module or another design element.
 bool Preprocessor::insideModule() {
-  static constexpr TokenSet kOpen{TK::KwModule,    TK::KwMacromodule, TK::KwConnectmodule,
-                                  TK::KwPrimitive, TK::KwParamset,    TK::KwConfig};
-  static constexpr TokenSet kClose{TK::KwEndmodule, TK::KwEndprimitive, TK::KwEndparamset, TK::KwEndconfig};
   const TK* k = out_.toks.col<TokenStream::Kind>();
   for (const uint32_t n = out_.toks.size(); scanned_ < n; ++scanned_) {
     const TK t = k[scanned_];
     const bool ofUse = t == TK::KwConfig && scanned_ > 0 && k[scanned_ - 1] == TK::Colon;  // `use lib.cell:config`
-    if (kOpen.has(t) && !ofUse)
+    if (kElementOpen.has(t) && !ofUse)
       ++moduleDepth_;
-    else if (kClose.has(t) && moduleDepth_ > 0)
+    else if (kElementClose.has(t) && moduleDepth_ > 0)
       --moduleDepth_;
   }
   return moduleDepth_ > 0;

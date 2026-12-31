@@ -496,6 +496,7 @@ struct Elaborator {
   uint32_t bindObject(uint32_t scope, const NameUse& use, uint32_t id);
   uint32_t bindParam(uint32_t scope, const NameUse& use, uint32_t id);
   bool eventUsable(uint32_t scope, const NameUse& use, const Decl& event);
+  void eventDeclared(uint32_t scope, uint32_t node, const Decl& event);
   uint32_t errorExpr(uint32_t node) { return addConst(LogicVec::filled(1, Bit::X), false, node); }
   // The type string (Verilog-AMS 3.3): a literal becomes one where an operand is one.
   bool isString(uint32_t expr) const { return (exprs[expr].flags & EF_StrId) != 0; }

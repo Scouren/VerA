@@ -78,17 +78,7 @@ Before: IOPATH, PORT, INTERCONNECT, PATHPULSE, SETUP and the like, by port name 
 * `$save`, `$incsave`, `$restart` (Annex C, informative) have no effect, with a warning; the callbacks of save and restart
   never happen. `$input`, `$key`, `$nokey` have no effect: see C.
 
-Left to the simulator by the standard, and what VerA does:
-
-* A function that disables a block it was called from (10.3: undefined): the caller goes on, with a run-time error.
-* The order in which a module's processes meet a race is one 11.4.2 allows, not the one other simulators choose.
-* A bit of a `vectored` net can be read (4.3.2: "may not be permitted").
-* `` `timescale `` may stand inside a module; it holds from the next module on (19.8 does not say where it may stand).
-* A vector on an input terminal of a primitive: its lowest bit, with a warning. `$finish(7)` counts as 1, with a warning.
-* An open `` `begin_keywords `` holds to the end of the compilation; 19.11 also says each "must be paired", but
-  gives the open one a meaning across files, and LRM 10.6 does too. A warning if asked for (below).
-* `$countdrivers` counts the drivers at 0, 1 or x; it answers 1 when there are two or more of them.
-* `$reset` with stop_value 0 would enter interactive mode: a batch run ends there and says so.
+What the standard leaves to the simulator, and what VerA does: [standard.md](../standard.md).
 
 Warnings a standard suggests without demanding them are groups that are off by default (`-W<group>`, or `-Wextra` for all):
 `keyword-region` (19.11), `truncation` (5.6), `undef` (19.3.2); for Verilog-AMS `predefined-macro` (10.4), `input-contribution`

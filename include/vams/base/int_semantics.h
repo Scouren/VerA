@@ -62,6 +62,12 @@ inline int64_t realToInt64(double v) {
   return static_cast<int64_t>(v);
 }
 
+// A real that becomes the value of an integer parameter: a whole number of at most 64 bits keeps its low 32 bits (4294967295 is the
+// pattern of -1), anything else is rounded and saturates.
+inline int64_t realToIntParam(double v) {
+  return v == std::trunc(v) && std::fabs(v) < 9.2e18 ? wrapInt32(static_cast<int64_t>(v)) : realToInt32(v);
+}
+
 // The 64-bit operations (wrapping; a division by 0 is 0, as for 32-bit integers).
 inline int64_t addInt64(int64_t x, int64_t y) {
   return static_cast<int64_t>(static_cast<uint64_t>(x) + static_cast<uint64_t>(y));

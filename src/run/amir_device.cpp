@@ -262,10 +262,8 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
         textIn[i] = setting.text;
       else if (hp.type == Type::Long)
         in[i] = longSlot(realToInt64(setting.value));  // a 64-bit parameter: its bits (Type::Long)
-      else if (hp.type == Type::Integer)  // a whole number keeps its low 32 bits; a fraction is rounded, saturating
-        in[i] = static_cast<double>(setting.value == std::trunc(setting.value) && std::fabs(setting.value) < 9.2e18
-                                        ? wrapInt32(static_cast<int64_t>(setting.value))
-                                        : realToInt32(setting.value));
+      else if (hp.type == Type::Integer)
+        in[i] = static_cast<double>(realToIntParam(setting.value));
       else
         in[i] = setting.value;
       break;

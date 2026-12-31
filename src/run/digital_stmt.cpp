@@ -383,6 +383,8 @@ void Sim::compileTrigger(uint32_t scope, uint32_t node, Code& code) {
     err(DiagId::DigNotAllowed, node)
         .arg("triggering `" + std::string(symText(objects[lvals[l].obj].name)) + "`")
         .arg("because it is not a named event (IEEE 1364-2005 9.7.3)");
+  else if (lvals[l].obj != kNone32)
+    eventDeclared(scope, ast.lhs(NodeId(node)), objects[lvals[l].obj]);
   emit(code, SOp::Trigger, scope, node, l);
 }
 

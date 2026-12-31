@@ -184,12 +184,13 @@ Value Kernel::fileFunction(const Expr& e) {
           v.v = LogicVec::fromString(scopes[curScope].path);
         else if (items[k].isReal && items[k].conv == 't') {
           // %t reads a time in the $timeformat units, rounded to its precision, and gives it in
-          // the time unit of the module (17.2.4.3, 17.3.2).
+          // the time unit of the module (17.2.4.3, 17.3.2). Without a $timeformat: Table 17-11.
+          const int32_t unit = timeFormatUnit != 127 ? timeFormatUnit : precision;
           double scale = std::pow(10.0, timeFormatPrecision);
           double r = std::round(items[k].real * scale) / scale;
           uint32_t m = curScope;
           while (scopes[m].kind != ScopeKind::Module && scopes[m].parent != kNone32) m = scopes[m].parent;
-          v.isReal = true, v.r = r * std::pow(10.0, timeFormatUnit - scopes[m].timeUnit);
+          v.isReal = true, v.r = r * std::pow(10.0, unit - scopes[m].timeUnit);
         } else if (items[k].isReal)
           v.isReal = true, v.r = items[k].real;
         else
@@ -206,19 +207,18 @@ Value Kernel::fileFunction(const Expr& e) {
       uint32_t fd = fdArg(arg(1));
       const Expr& dst = exprs[arg(0)];
       int64_t total = 0;
+      // The first byte fills the most significant bits; bits that the file does not reach stay as they are. False: nothing was left.
       auto readWord = [&](uint32_t width, LogicVec& out) -> bool {
         uint32_t bytes = (width + 7) / 8;
         std::vector<uint8_t> buf(bytes);
         size_t got = fio.read(fd, buf.data(), bytes);
         total += static_cast<int64_t>(got);
-        if (got < bytes) return false;
-        out = LogicVec(width);
-        for (uint32_t k = 0; k < bytes; ++k)
+        for (uint32_t k = 0; k < got; ++k)
           for (uint32_t b = 0; b < 8; ++b) {
             uint32_t bit = (bytes - 1 - k) * 8 + b;
             if (bit < width) out.setBit(bit, (buf[k] >> b & 1) ? Bit::One : Bit::Zero);
           }
-        return true;
+        return got != 0;
       };
       if (dst.op == EOp::Read && !objects[dst.a].dims.empty()) {
         uint32_t mem = rep(dst.a);
@@ -236,12 +236,13 @@ Value Kernel::fileFunction(const Expr& e) {
         for (int64_t a = start; a <= hi && count > 0; ++a, --count) {
           int64_t off = d.offset(a);
           if (off < 0) continue;
-          LogicVec w;
+          const uint32_t elem = d.size() - 1 - static_cast<uint32_t>(off);
+          LogicVec w = objVal(mem, elem);
           if (!readWord(o.width, w)) break;
-          writeBits(mem, d.size() - 1 - static_cast<uint32_t>(off), 0, w);
+          writeBits(mem, elem, 0, w);
         }
       } else {
-        LogicVec w;
+        LogicVec w = evalVec(arg(0));
         if (readWord(dst.width, w)) {
           Value v;
           v.v = w;

@@ -7,6 +7,14 @@
 `define T(n,g,w) $strobe("%s ok=%0d want=%0d", n, ((g) ? 1 : 0) == (w), w);
 `define S(n,f,g,w) begin $sformat(s, f, g); $strobe("%s ok=%0d got=[%s] want=[%s]", n, s == (w), s, w); end
 
+//= real_out_of_range ok -x verilog-a
+//! solve
+// The LRM says nothing about a real that no integer of 32 bits holds (docs/standard.md): the nearest one, whether the compiler or the device
+// converts it. A whole number of at most 64 bits as an integer parameter keeps its low 32 bits.
+module m(p); inout p; electrical p; integer i; real x; parameter integer big = 1e300, low = -1e300, pattern = 4294967295.0; localparam integer half = 5e9 + 0.5;
+analog begin V(p) <+ 1; `I("parameter", big, 2147483647) `I("negative", low, -2147483647 - 1) `I("pattern", pattern, -1) `I("fraction", half, 2147483647)
+  `I("constant", 1e300, 2147483647) `I("computed", 1e300 * V(p), 2147483647) `I("computed, negative", -1e300 * V(p), -2147483647 - 1) end endmodule
+
 //= comparison_is_an_integer ok -x verilog-a
 //! solve
 // LRM 4.2.1, 4.2.5: the result of a relational or logical operator is an integer value, 0 or 1 (`foo - (1 < a)`

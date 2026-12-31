@@ -93,6 +93,9 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
       if (s == e.id) return false;
     return true;
   };
+  auto hidesOuter = [&](Entity e, uint32_t tok) {  // (one that stands further down does not hide anything yet)
+    return e.kind == Entity::Primitive && ast.mainToken(NodeId(e.id)) < tok;
+  };
   Symbol first = tokSym(comps[0].tok);
   uint32_t fs = kNone32;
   Entity cur;
@@ -110,9 +113,10 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
     cur = lookupLexical(scope, first, &fs);
     if (hidden(cur) && comps.size() > 1) cur = Entity{};
     // 12.6: the first of several names is a scope's; an object of that name does not end the
-    // search. (`net.potential.abstol` stays the net's: only a scope that holds the next name counts.)
+    // search. (`net.potential.abstol` stays the net's: only a scope that holds the next name counts.) An instance of a primitive does end
+    // it: "until the name is found" (12.6 a), and the nearest instance is the one that is meant.
     if (comps.size() > 1 && !comps[1].isIndex && cur.kind != Entity::None && cur.kind != Entity::Scope &&
-        cur.kind != Entity::Task && cur.kind != Entity::Function) {
+        cur.kind != Entity::Task && cur.kind != Entity::Function && !hidesOuter(cur, comps[0].tok)) {
       auto holds = [&](Entity e) {
         if (e.kind == Entity::Task || e.kind == Entity::Function) e = Entity{Entity::Scope, routines[e.id].scope};
         Symbol withIndex;

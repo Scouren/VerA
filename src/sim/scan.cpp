@@ -81,7 +81,7 @@ struct Field {
     if (digits > 0 && used < limit && (c == 'e' || c == 'E')) {
       take();
       takeSign();
-      takeWhile(isDecimal);
+      if (takeWhile(isDecimal) == 0) digits = 0;  // `2.e` is the beginning of a number and none, as in C
     }
     done();
     it.isReal = true;
@@ -100,14 +100,15 @@ struct Field {
                                                   : Bit::X);
     return true;
   }
-  // A sign and `_` are characters of the field, too. In a decimal one: digits, or a single x or z.
+  // A sign and `_` are characters of the field, too, but no number begins with a `_` (3.5.1). In a decimal one: digits, or a single
+  // x or z.
   bool number(ScanItem& it, unsigned base, uint32_t width) {
     if (base == 10) takeSign();
     const bool negative = text == "-";
     text.clear();
     std::string digits;
     for (; c >= 0 && used < limit; c = src.get(), ++used) {
-      if (c == '_') continue;
+      if (c == '_' && !digits.empty()) continue;
       if (!isDigit(c, base) && !isUnknown(c)) break;
       if (base == 10 && !digits.empty() && (isUnknown(c) || isUnknown(digits[0]))) break;
       digits += static_cast<char>(c);

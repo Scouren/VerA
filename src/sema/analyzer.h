@@ -332,7 +332,7 @@ class Analyzer {
   const HGlobals::Decl* declaredDiscipline(uint32_t tok);
   void checkNodesetList(NodeId n, const HGlobals::Decl* d);
   void netDecl(NodeId n);
-  void disciplineNet(NodeId name, uint32_t net, const HGlobals::Decl* d, std::optional<HDim>& range);
+  void disciplineNet(NodeId name, uint32_t net, const HGlobals::Decl* d, std::optional<HDim> range);
   void wireDecl(NodeId n);
   bool analogOnly() const;
   void finishNets();

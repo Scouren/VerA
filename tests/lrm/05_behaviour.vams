@@ -500,3 +500,19 @@ module m(p); inout p; electrical p, gnd; ground gnd; analog begin V(gnd) : V(p) 
 // LRM 1.3.4.1: an input of a signal-flow discipline is only read.
 module m(a, o); input a; output o; voltage a, o; electrical n;
 analog begin V(a) : V(n) == 0; V(o) <+ V(a); I(n) <+ V(n); end endmodule
+
+//= range_of_a_port_is_its_own ok
+// 6.5.2.2: `electrical b, c;` gives b its port's range and c none, and the next port its own.
+//! solve
+module t(b, e); inout [3:0] b; inout [1:0] e; electrical b, c, e; analog begin V(b[1]) <+ 0.25; V(c) <+ 2.0 * V(b[1]); I(e[1], b[0]) <+ V(e[1], b[0]); I(e[0]) <+ V(e[0]); I(b[0]) <+ V(b[0]); I(b[2]) <+ V(b[2]); I(b[3]) <+ V(b[3]);
+  `C("c", V(c), 0.5, 1e-12) end endmodule
+
+//= rej_reserved_name_in_a_port_list reject VA0635 -x verilog-a
+module t(exp[0], b); inout exp, b; electrical b; analog I(b) <+ V(b); endmodule
+
+//= operator_in_more_than_32_bits_behind_and ok
+// 4.5.15 with 4.2.3: an analog operator is evaluated at every point, also where `&&` skips its operand and 40-bit arithmetic stands around it.
+//! solve
+//! time 0, 1u, 2u, 3u, 4u
+module t; electrical a, g; ground g; integer en, y, z; analog begin V(a, g) <+ 1.0; en = ($abstime > 1.5e-6 && $abstime < 2.5e-6) || $abstime > 3.5e-6;
+  y = en && ($rtoi(1000 * idt(1e6, 0)) + 40'd0 > 2500); z = en && $abstime > 2.5e-6; `C("y", y, z, 0) end endmodule

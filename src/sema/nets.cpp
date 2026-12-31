@@ -590,9 +590,9 @@ void Analyzer::netDecl(NodeId n) {
   }
 }
 
-// One name of a net declaration: net `net` gets the discipline `d` (null: reported), and `range`, which
-// also applies to the names after it.
-void Analyzer::disciplineNet(NodeId name, uint32_t net, const HGlobals::Decl* d, std::optional<HDim>& range) {
+// One name of a net declaration: net `net` gets the discipline `d` (null: reported), and the declaration's `range`, or that of
+// its own port declaration.
+void Analyzer::disciplineNet(NodeId name, uint32_t net, const HGlobals::Decl* d, std::optional<HDim> range) {
   const Symbol s = sym(ast_.mainToken(name));
   bool sameRange = true;
   for (PortRange& pr : portRanges_) {  // `inout [3:0] b; electrical b;`
@@ -908,7 +908,7 @@ void Analyzer::portExpr(NodeId p) {
           uint32_t net = static_cast<uint32_t>(m_.nets.size());
           if (bits.empty()) {
             net = declareNet(ast_.mainToken(base), base, true);
-            if (net == kNone32) return;
+            if (net == kNone32) return static_cast<void>(portBits_.erase(s.v));
           } else {
             m_.nets.push_back(m_.nets[bits[0].second]);
           }

@@ -101,6 +101,7 @@ struct Elaborator {
     bool fromSimulator = false;               // Param::fromSimulator
   };
   std::unordered_map<std::string, PresetDefparam> presetDefparams, lateDefparams;
+  bool lateAsPreset() const;  // none is new, and none has another value than it was preset to
   // False: elaborate() finds them itself, elaborating plain modules on the side. A client whose hierarchy
   // has more than modules (paramsets, SPICE models) sets it and does the rounds.
   bool collectLateDefparams = false;

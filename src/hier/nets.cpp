@@ -88,11 +88,11 @@ Flattener::Alias Flattener::elemTarget(uint32_t obj, int64_t index) const {
 // (LRM 6.2.2, IEEE 1364-2005 7.1.6) share a connection as wide as all their ports together, its left-most bits
 // for the left-most instance: the lists are made once and kept until the next array.
 bool Flattener::connectedBits(const elab::Scope& sc, uint32_t actual, size_t width, std::vector<Alias>& out,
-                              std::string& why) {
-  if (sc.arrayCount <= 1) return actualBits(sc.parent, actual, out, why);
+                              std::string& why, bool variable) {
+  if (sc.arrayCount <= 1) return actualBits(sc.parent, actual, out, why, variable);
   if (sharedBy_ != std::pair(sc.parent, sc.instNode)) sharedBy_ = {sc.parent, sc.instNode}, shared_.clear();
   std::vector<Alias>& all = shared_[actual];
-  if (all.empty() && !actualBits(sc.parent, actual, all, why)) return shared_.erase(actual), false;
+  if (all.empty() && !actualBits(sc.parent, actual, all, why, variable)) return shared_.erase(actual), false;
   if (all.size() == width || all.size() != width * sc.arrayCount) return out = all, true;
   const auto from = all.begin() + static_cast<std::ptrdiff_t>(width * sc.arrayPos);
   out.assign(from, from + static_cast<std::ptrdiff_t>(width));
@@ -101,20 +101,20 @@ bool Flattener::connectedBits(const elab::Scope& sc, uint32_t actual, size_t wid
 
 // The bits a port connection names, most significant first: a net (all its bits), a bit,
 // a part-select (`[a:b]`, `[b +: w]`, `[b -: w]`) or a concatenation of these (LRM 6.5.7).
-bool Flattener::actualBits(uint32_t scope, uint32_t node, std::vector<Alias>& out, std::string& why) {
+bool Flattener::actualBits(uint32_t scope, uint32_t node, std::vector<Alias>& out, std::string& why, bool variable) {
   node = el.unwrap(node);
   NodeId n(node);
   NodeKind k = ast.kind(n);
   if (k == NodeKind::Concat) {
     for (uint32_t ch : ast.list(n))
-      if (!actualBits(scope, ch, out, why)) return false;
+      if (!actualBits(scope, ch, out, why, variable)) return false;
     return true;
   }
   uint32_t base = k == NodeKind::RangeSelect ? ast.lhs(n) : node;
   NodeKind bk = ast.kind(NodeId(base));
   if (bk != NodeKind::Ident && bk != NodeKind::Member && bk != NodeKind::Index) return why = "an expression", false;
   const auto [e, found, comps, used] = resolveQuietly(base, scope);
-  if (e.kind != elab::Entity::Object || d.objects[e.id].kind != elab::ObjKind::Net)
+  if (e.kind != elab::Entity::Object || (d.objects[e.id].kind != elab::ObjKind::Net && !variable))
     return why = "it must be connected to a net", false;
   const elab::Decl& net = d.objects[e.id];
   auto inRange = [&](int64_t v) {
@@ -455,7 +455,7 @@ bool Flattener::bindNet(const elab::Scope& sc, const elab::PortInfo& pi, uint32_
   if (distributed || otherRange) {  // bit by bit, the most significant bits together (LRM 6.5.7)
     std::vector<Alias> bits;
     std::string why;
-    connectedBits(sc, actual, port.width, bits, why);
+    if (!connectedBits(sc, actual, port.width, bits, why, digitalInput)) return refuseActual(sc, pi, actual, why);
     takeBits(pi.obj, bits);
   } else if (auto own = portFlowIso_.find(pi.obj); own != portFlowIso_.end() && index == kWhole && !port.hasRange) {
     own->second = Alias{netId, kWhole};

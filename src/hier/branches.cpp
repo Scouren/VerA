@@ -138,7 +138,8 @@ void Flattener::recordPlain(uint32_t target, uint32_t scope, Source src) {
   }
   src.a = nets[0];
   src.b = nets[1];
-  src.branch = branchName("", src.a, src.b);
+  const auto [a, b] = pairOf(src.a, src.b);
+  src.branch = branchName("", a, b);
   src.named = false;
   src.hier = false;
   sources_.push_back(src);
@@ -285,18 +286,23 @@ const Flattener::TiedBranch& Flattener::tiedBranch(uint32_t owner, AccessNets n,
   return branch;
 }
 
-// The branch by name, for the rules across instances (crossInstanceRules).
+// The branch by name, without its direction, for the rules across instances (crossInstanceRules).
 std::string Flattener::spelledBranch(const AccessNets& n, uint32_t writer) const {
-  if (n.owner == top_ && !n.hier) return branchName("", n.flat[0], n.flat[1]);
+  if (n.owner == top_ && !n.hier) {
+    const auto [a, b] = pairOf(n.flat[0], n.flat[1]);
+    return branchName("", a, b);
+  }
   // (between nets it names hierarchically, the writer creates a branch of its own, LRM 5.6.8.1)
   const std::string_view path = relPath(n.hier && !n.instanceNamed ? writer : n.owner);
-  std::string nets;
+  std::vector<std::string> nets;
   for (uint32_t node : n.nodes) {
     const auto [first, last] = extents_.expression(node);
-    if (!nets.empty()) nets += ",";
-    for (uint32_t t = first; t <= last; ++t) nets += el.tokText(t);
+    std::string& net = nets.emplace_back();
+    for (uint32_t t = first; t <= last; ++t) net += el.tokText(t);
   }
-  return std::string(path) + (path.empty() ? "branch(" : ".branch(") + nets + ")";
+  std::ranges::sort(nets);
+  return std::string(path) + (path.empty() ? "branch(" : ".branch(") + nets[0] +
+         (nets.size() > 1 ? "," + nets[1] : "") + ")";
 }
 
 // The access function that the flat net has for what `callee` asks of net `obj`; invalid: `callee` itself.
@@ -335,10 +341,13 @@ bool Flattener::accessCall(uint32_t node, uint32_t scope, Source* src) {
   // branch of the instance the nets belong to; otherwise the writer's.
   uint32_t branchOwner = n.instanceNamed ? n.owner : writer;
   if (n.hier && !n.instanceNamed) {
-    const uint64_t pair =
-        tied ? keyOf({netSym(n.written[0].obj), n.two ? netSym(n.written[1].obj) : Symbol()}) : pairKey(fa, fb);
-    if (src) writerContributes_.insert({writer, pair});
-    if (!writerContributes_.contains({writer, pair})) branchOwner = n.hierTarget;
+    std::array<Alias, 2> ends = n.written;
+    if (n.two && ends[1] < ends[0]) std::swap(ends[0], ends[1]);  // (as tiedBranch has them)
+    const std::pair tie{writer, ends};
+    const std::pair pair{writer, pairKey(fa, fb)};
+    if (src && tied) writerTies_.insert(tie);
+    if (src && !tied) writerContributes_.insert(pair);
+    if (tied ? !writerTies_.contains(tie) : !writerContributes_.contains(pair)) branchOwner = n.hierTarget;
   }
   if (recordSources_ && !tied) {
     const auto disc = classDisc_.find(n.target[0].obj);

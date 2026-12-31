@@ -61,7 +61,8 @@ bool Flattener::fits() {
   constexpr uint64_t kMostTokens = uint64_t(1) << 24;
   uint64_t total = 0;
   for (const elab::Scope& sc : d.scopes)
-    if (sc.kind == elab::ScopeKind::Module && sc.defNode && ast.kind(NodeId(sc.defNode)) == NodeKind::Module)
+    if ((sc.kind == elab::ScopeKind::Module && sc.defNode && ast.kind(NodeId(sc.defNode)) == NodeKind::Module) ||
+        (sc.kind == elab::ScopeKind::GenBlock && sc.defNode))
       total += lastToken(NodeId(sc.defNode)) - firstToken(NodeId(sc.defNode)) + 1;
   if (total <= kMostTokens) return true;
   sink()
@@ -486,8 +487,8 @@ void flatten(Compilation& c) {
     eo.analogMath = c.language != Language::Verilog;
     eo.givenAtTop = &c.benchParams;
     // A defparam whose target was elaborated before it was reached (IEEE 1364 12.8.1 b):
-    // the hierarchy is elaborated again with its value known from the start, until no such
-    // defparam is new (a chain of them settles in a few rounds).
+    // the hierarchy is elaborated again with its value known from the start, until neither such a
+    // defparam nor its value is new (a chain of them settles in a few rounds).
     std::unique_ptr<HierElab> elOwner;
     std::unordered_map<std::string, elab::Elaborator::PresetDefparam> presets;
     for (int round = 0;; ++round) {
@@ -498,10 +499,8 @@ void flatten(Compilation& c) {
       elOwner->collectLateDefparams = round < 16;
       elOwner->collectParamsets();
       elOwner->elaborate();
-      bool again = false;
-      for (auto& [name, pd] : elOwner->lateDefparams)
-        if (!presets.count(name)) presets[name] = pd, again = true;
-      if (!again) break;
+      if (elOwner->lateAsPreset()) break;
+      presets = std::move(elOwner->lateDefparams);
     }
     DiagSink& sink = *sinkOwner;
     HierElab& el = *elOwner;

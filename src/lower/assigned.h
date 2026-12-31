@@ -133,6 +133,7 @@ class ReadBeforeAssigned {
         break;
       case HShape::Unary:
         if (!hash(HExprId(h_.a(e)), w[1])) return false;
+        if (op == HOp::LongNorm) w[2] = h_.b(e);  // the width
         break;
       case HShape::Binary:
         if (!hash(HExprId(h_.a(e)), w[1]) || !hash(HExprId(h_.b(e)), w[2])) return false;
@@ -297,8 +298,6 @@ class ReadBeforeAssigned {
           }
         } else if (op == HOp::VarIndex) {
           reads(HExprId(x), assigned, always);
-        } else if (op == HOp::LongNorm) {
-          reads(HExprId(h_.a(e)), assigned, always);
         }
         return;
       }

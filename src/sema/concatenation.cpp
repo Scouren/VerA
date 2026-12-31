@@ -31,7 +31,6 @@ bool Analyzer::actsWhenEvaluated(HExprId e) const {
   if (op == HOp::Select)
     return actsWhenEvaluated(HExprId(m_.a(e))) || actsWhenEvaluated(HExprId(m_.extra[m_.b(e)])) ||
            actsWhenEvaluated(HExprId(m_.extra[m_.b(e) + 1]));
-  if (op == HOp::LongNorm) return actsWhenEvaluated(HExprId(m_.a(e)));
   if (op == HOp::VarIndex) return actsWhenEvaluated(HExprId(m_.b(e)));
   if (info(op).shape == HShape::Unary) return actsWhenEvaluated(HExprId(m_.a(e)));
   return info(op).shape == HShape::Binary &&

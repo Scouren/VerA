@@ -123,8 +123,9 @@ class Flattener : FlatWriter {
   std::unordered_map<uint32_t, std::vector<Alias>> elems_;
   Alias netTarget(uint32_t obj) const { return elemTarget(obj, kWhole); }
   Alias elemTarget(uint32_t obj, int64_t index) const;
-  bool connectedBits(const elab::Scope& sc, uint32_t actual, size_t width, std::vector<Alias>& out, std::string& why);
-  bool actualBits(uint32_t scope, uint32_t node, std::vector<Alias>& out, std::string& why);
+  bool connectedBits(const elab::Scope& sc, uint32_t actual, size_t width, std::vector<Alias>& out, std::string& why,
+                     bool variable = false);  // `variable`: one will do for a net
+  bool actualBits(uint32_t scope, uint32_t node, std::vector<Alias>& out, std::string& why, bool variable = false);
   void joinBit(const Alias& in, const Alias& out);
   bool ownBits(uint32_t obj) const;
   std::pair<uint32_t, uint32_t> sharedBy_{kNone32, kNone32};  // connectedBits: the array: its parent, its syntax node
@@ -346,6 +347,7 @@ class Flattener : FlatWriter {
     uint32_t loc;
   };
   std::map<std::pair<uint32_t, std::array<Alias, 2>>, TiedBranch> tied_;  // by the instance and the terminals
+  std::set<std::pair<uint32_t, std::array<Alias, 2>>> writerTies_;        // as writerContributes_, to a tied branch
   std::pair<Symbol, Symbol> pairOf(Symbol a, Symbol b) const;
   static uint64_t keyOf(std::pair<Symbol, Symbol> p) { return (uint64_t(p.first.v) << 32) | p.second.v; }
   uint64_t pairKey(Symbol a, Symbol b) const { return keyOf(pairOf(a, b)); }

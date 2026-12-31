@@ -33,11 +33,9 @@ constexpr auto kOperandMask =
       std::array<std::array<uint8_t, 2>, idx(HOp::Count_)> t{};
       for (size_t i = 0; i < t.size(); ++i) {
         HShape shape = info(static_cast<HOp>(i)).shape;
-        t[i] = {static_cast<uint8_t>(shape == HShape::Unary || shape == HShape::Binary || i == idx(HOp::Select) ||
-                                             i == idx(HOp::LongNorm)
-                                         ? 0xFF
-                                         : 0),
-                static_cast<uint8_t>(shape == HShape::Binary || i == idx(HOp::VarIndex) ? 0xFF : 0)};
+        t[i] = {
+            static_cast<uint8_t>(shape == HShape::Unary || shape == HShape::Binary || i == idx(HOp::Select) ? 0xFF : 0),
+            static_cast<uint8_t>(shape == HShape::Binary || i == idx(HOp::VarIndex) ? 0xFF : 0)};
       }
       t[idx(HOp::VarIndex)][1] &= static_cast<uint8_t>(~kAsksAnalysis);
       t[idx(HOp::LongNorm)][0] &= static_cast<uint8_t>(~kAsksAnalysis);

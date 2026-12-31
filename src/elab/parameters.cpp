@@ -35,6 +35,14 @@ bool Elaborator::defparamsReachBack() const {
   return false;
 }
 
+bool Elaborator::lateAsPreset() const {
+  return std::ranges::all_of(lateDefparams, [&](const auto& late) {
+    const auto at = presetDefparams.find(late.first);
+    return at != presetDefparams.end() && at->second.assign == late.second.assign &&
+           at->second.value == late.second.value;
+  });
+}
+
 // The values of the defparams that are reached after their targets (12.8.1 b). The hierarchy is
 // elaborated on the side with those known so far, until neither one nor a value is new.
 std::unordered_map<std::string, Elaborator::PresetDefparam> Elaborator::settledDefparams() const {
@@ -46,11 +54,7 @@ std::unordered_map<std::string, Elaborator::PresetDefparam> Elaborator::settledD
     side.presetDefparams = known;
     side.collectLateDefparams = true;
     side.elaborate();
-    auto same = [&](const auto& late) {
-      auto at = known.find(late.first);
-      return at != known.end() && at->second.assign == late.second.assign && at->second.value == late.second.value;
-    };
-    const bool settled = std::ranges::all_of(side.lateDefparams, same);
+    const bool settled = side.lateAsPreset();
     known = std::move(side.lateDefparams);
     if (settled) break;
   }

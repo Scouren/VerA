@@ -66,8 +66,6 @@ class LiveInLoops {
     } else if (op == HOp::VarIndex) {
       live.insert(h_.a(e));
       reads(HExprId(x), live);
-    } else if (op == HOp::LongNorm) {
-      reads(HExprId(h_.a(e)), live);
     }
   }
 

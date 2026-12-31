@@ -54,5 +54,5 @@ HOP(Shr,       "lshr",      Binary,  LShr)     // Long >> Long count, zeros in
 HOP(AShr,      "ashr",      Binary,  AShr)     // Long >>> Long count, the sign in
 HOP(UDiv,      "udiv",      Binary,  UDiv)     // Long / Long, both unsigned
 HOP(UMod,      "umod",      Binary,  UMod)     // Long % Long, both unsigned
-HOP(LongNorm,  "norm",      Special, None_)     // a = Long operand, b = width | 0x10000 if signed: the low `width` bits, extended by the signedness (no-op from 64 bits on)
+HOP(LongNorm,  "norm",      Unary,   None_)     // a = Long operand, b = width | 0x10000 if signed: the low `width` bits, extended by the signedness (no-op from 64 bits on)
 #undef HOP

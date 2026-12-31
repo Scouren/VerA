@@ -1,0 +1,18 @@
+=== scratch_variables ===
+--- point 0 ---
+  x[a] = 1.000000e0
+sum=1 kept=1 held=1 count=6
+  res[a] = 1.000000e0
+    d res[a]/d x[a] = 1.000000e0
+--- point 1 ---
+  x[a] = 2.000000e0
+  t = 1.000000e0  dt = 1.000000e0
+sum=20 kept=2 held=3 count=6
+  res[a] = 2.000000e1
+    d res[a]/d x[a] = 1.000000e1
+--- point 2 ---
+  x[a] = 3.000000e0
+  t = 2.000000e0  dt = 1.000000e0
+sum=300 kept=3 held=6 count=6
+  res[a] = 3.000000e2
+    d res[a]/d x[a] = 1.000000e2

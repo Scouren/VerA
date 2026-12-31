@@ -34,8 +34,8 @@ class ObjectCache;
 }
 
 // Osdi: an OSDI 0.4 shared library (for ngspice). Rtlil: Yosys RTLIL text for a
-// digital-only design (written by src/rtlil/, not through LLVM).
-enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rtlil };
+// digital-only design (written by src/rtlil/, not through LLVM). Core: a device as LLVM IR text (src/backend/core.cpp).
+enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rtlil, Core };
 
 // The persistent object cache (src/backend/object_cache.h). Off unless the driver switches
 // it on: a Compilation made by a tool or a test writes nothing to disk.
@@ -77,6 +77,8 @@ struct CodegenOptions {
   unsigned vectorWidth = 0;    // --vector-width: doubles per vector; 0 = the widest the CPU has
   bool fastMath = false;       // --fast-math
   bool order = true;  // --no-order: a compact model's kernel keeps the order LLVM's passes left (src/backend/order.cpp)
+  bool coreValues = false;      // --values: of a device of --emit=core the operating-point values alone
+  uint64_t coreSource = 0;      // of the files it is made of, as they stand: the same for a device and its values
   bool vectorMath = true;       // --no-vector-math: math functions once per lane in vector code (the same results)
   bool freezeParams = false;    // --freeze-params
   unsigned units = 0;           // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)
@@ -112,6 +114,9 @@ struct TargetInfo {
   std::string triple, cpu, features, llvmVersion;
   unsigned vectorWidth = 2;  // doubles per vector for batch kernels
   bool avx2 = false, avx512 = false, fma = false, gpu = false;
+  bool isCard() const {
+    return triple.starts_with("nvptx") || triple.starts_with("amdgcn");
+  }  // (`gpu`: also the lanes of a host)
 };
 std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& options);
 // The node form of a module: what a circuit simulator stamps. A contribution
@@ -310,6 +315,43 @@ struct GpuGap {
 };
 std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, const StringInterner& strings);
 std::string gpuGapText(std::span<const GpuGap> gaps);
+
+struct CoreText {
+  std::string ir;
+  std::vector<GpuGap> unlimited;  // the calls of $limit that limit nothing, and why
+};
+// The module without the events that --emit=core has no place for and that nothing is lost with: an `@(initial_step)` that sets
+// variables from the card for good (every evaluation may), and a timer that does nothing but ask for a point at its times (`told`).
+// Null: it has none of them.
+std::unique_ptr<AmirModule> coreModule(const AmirModule& m, std::vector<GpuGap>& told);
+// --emit=core: the module as LLVM IR text that needs no library, its symbols `vera_v14_<name>__*` (docs/core.md). The
+// error: what it uses that this output has no place for.
+std::expected<CoreText, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
+                                                 const CodegenOptions& options, const TargetInfo& host,
+                                                 const std::string& name);
+// A straight-line kernel of the device for a few cards that decide alike (src/backend/straight).
+struct CoreShape {
+  std::string model, kernel;  // the names in the symbols
+  std::string reference;      // a terminal, or none
+  bool units = false;         // fold values of 0, 1 and -1 too, not decisions alone
+  struct Card {
+    std::vector<double> params;  // finished
+    std::vector<uint8_t> given;
+    double temperature = 300.15;
+    std::vector<std::pair<std::string, double>> simulator;  // what $simparam answers
+    std::vector<std::pair<std::string, double>> settings;   // as the file has them
+  };
+  std::vector<Card> cards;
+  std::vector<Card> near;  // the same with the given numbers a little aside: what is 1 on `cards` by chance is not here
+};
+// `origin` of an error: its place in the source, 0 for none.
+std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const StringInterner& strings,
+                                                  const CodegenOptions& options, const TargetInfo& host, const CoreShape& shape);
+// What a module uses that this output has no place for.
+std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options, const StringInterner& strings);
+// The object of such a text, by the LLVM vamsc runs with: what the simulator does with its own (for tests).
+std::string coreObject(const std::string& text, const TargetInfo& target, int optLevel, std::string& error);
+
 // The image of the modules' kernels: PTX text, an AMD code object, or for Host a relocatable
 // object. `ir`: also append the optimised LLVM IR.
 std::string compileGpuImage(std::span<const ModelInput> models, const StringInterner& strings,

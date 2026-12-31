@@ -21,3 +21,4 @@ lib:tests/run/tol_absdelay.va   absdelay inside the library: exit 77 with the re
 osdi:tests/run/tol_absdelay.va  as lib:
 lib:tests/mixed/tol_pll.vams    idtmod inside the library: exit 77 with the reason
 plain:tests/mixed/tol_pll.vams  as lib:
+core:tests/run/ddt_tolerance.va a device of --emit=core has no texts: no descriptions, no tolerance of a ddt() output (exit 77)

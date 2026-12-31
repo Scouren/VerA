@@ -52,6 +52,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -163,6 +164,13 @@ static LLVMValueRef observeThrough(Unit& x, const NodeTable& t, LLVMValueRef ker
   return fn;
 }
 
+// When the entries of the branch equations are known.
+static void equationTimes(const AmirModule& m, const EntryTimes& times, NodeTable& table) {
+  for (NodeEntry& e : table.entries)
+    if (const uint32_t k = e.row - table.nets; k < times.equation[0].size() && !m.flows[k].port)
+      e.resistTime = times.equation[0][k], e.reactTime = times.equation[1][k];
+}
+
 std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const StringInterner& strings,
                                              const std::string& name, bool matrix) {
   const CfgDeps deps(m, true);
@@ -170,9 +178,7 @@ std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& m, const
   CardOnly cardOnly(m);
   const EntryTimes times(m, deps, looseValues(m, blocksOf(m.body), ir::Dominators(m.body, false)),
                          [&](uint32_t v) { return cardOnly(v); });
-  for (NodeEntry& e : table.entries)
-    if (const uint32_t k = e.row - deps.nets; k < times.equation[0].size())
-      e.resistTime = times.equation[0][k], e.reactTime = times.equation[1][k];
+  equationTimes(m, times, table);
   for (uint32_t row = 0; row < deps.nets; ++row) table.resist[row] = 0;
   bool reversed = false;
   for (const ir::Inst& in :
@@ -554,35 +560,257 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
 }
 
 // What a GPU's kernels take from a set-up cache: that of the library's kernels (vams_model.num_cache), where it needs no
-// environment. Not in a long model: hundreds of numbers for every instance.
-static SetupPlan gpuPlan(const AmirModule& m, const CfgDeps& deps, const CodegenOptions& options) {
-  if (bodySize(m) > kLongModel || flattened(m)) return {};
-  SetupPlan plan =
-      planSetup(m, deps, {.domainChecks = cfgNeedsEnv(m, options.skipSysTasks), .skipSysTasks = options.skipSysTasks});
-  return plan.env ? SetupPlan() : plan;
+// environment. Not in a long model: hundreds of numbers for every instance. `core`: a device of --emit=core has them in its card,
+// one for all its instances, and `finish` gives the set-up the given flags.
+static SetupPlan gpuPlan(const AmirModule& m, const CfgDeps& deps, const CodegenOptions& options, bool core = false,
+                         std::vector<uint32_t> reads = {}) {
+  if (!core && (bodySize(m) > kLongModel || flattened(m))) return {};
+  SetupPlan plan = planSetup(m, deps,
+                             {.domainChecks = cfgNeedsEnv(m, options.skipSysTasks) && !core,
+                              .skipSysTasks = options.skipSysTasks,
+                              .shared = core,
+                              .reads = std::move(reads)});
+  return plan.env && !core ? SetupPlan() : plan;
 }
 
 bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options) {
   return gpuPlan(m, CfgDeps(m, true), options).count != 0;
 }
 
-std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
+// What the rows of the nets are made of: `resist` only where something adds a current, not for a sum of `ddt`s alone; and
+// which charges are another's with the sign turned (the two ends of a capacitor); and where most of them return to.
+static void currentsAndTwins(const AmirModule& m, const CfgDeps& D, GpuLaneKernels& out) {
+  auto onlyCharge = [&](auto& self, uint32_t v) -> bool {
+    const ir::Inst& in = m.body.insts[v];
+    if (!D.lin[v]) return false;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Ddt: return true;
+      case AOp::Neg:
+      case AOp::Div: return self(self, in.a);
+      case AOp::Mul: return self(self, D.lin[in.a] ? in.a : in.b);
+      case AOp::Add:
+      case AOp::Sub: return self(self, in.a) && self(self, in.b);
+      default: return false;
+    }
+  };
+  std::vector<uint8_t> current(D.nets, 0);
+  std::vector<std::vector<std::pair<uint32_t, bool>>> charges(
+      D.nets);  // the contributions with one, and whether negated
+  for (uint32_t k = 0; k < D.flows; ++k)
+    for (uint32_t net : {m.flows[k].pos, m.flows[k].neg})
+      if (net < D.nets && !D.isDirect(k)) current[net] = 1;
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    if (!isContribution(static_cast<AOp>(in.op))) continue;
+    const auto [pos, neg] = sourceRows(m, D, in);
+    for (const auto& [net, minus] : {std::pair(pos, false), std::pair(neg, true)}) {
+      if (net >= D.nets) continue;
+      if (!onlyCharge(onlyCharge, in.c)) current[net] = 1;
+      if (D.lin[in.c]) charges[net].emplace_back(i, minus);
+    }
+  }
+  out.twin.assign(D.nets, kNone32);
+  int64_t most = 0;
+  for (uint32_t net = 0; net < D.nets; ++net) {
+    const int64_t returns = std::ranges::count(charges[net], true, &std::pair<uint32_t, bool>::second);
+    if (returns >= most && returns) out.returnNet = returns > most ? net : kNone32, most = returns;
+    out.table.resist[net] = current[net];
+    for (auto& [contribution, minus] : charges[net]) minus = !minus;
+    for (uint32_t other = 0; other < net && !charges[net].empty(); ++other)
+      if (charges[other] == charges[net]) out.twin[net] = other;
+    for (auto& [contribution, minus] : charges[net]) minus = !minus;
+  }
+}
+
+// The entries that nothing can make other than 0. The equation of a branch with an unknown for its flow has a place for V(pos) and
+// V(neg), where a potential is contributed, and for the flow itself, where a flow is; which of them holds may change. It cannot
+// where every contribution is a potential and one of them always runs, nor where every one is a flow.
+static std::vector<uint8_t> idleEntries(const AmirModule& m, const CfgDeps& D, const NodeTable& table) {
+  std::vector<uint8_t> potential(D.flows, 0), other(D.flows, 0), always(D.flows, 0), idle;
+  ControlDeps on(m.body);
+  const std::vector<uint32_t> block = blocksOf(m.body);
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    if (!isContribution(static_cast<AOp>(in.op))) continue;
+    const uint32_t k = D.branchOf(in);
+    if (k == kNone32) continue;
+    const bool holds =
+        static_cast<AOp>(in.op) == AOp::ContribPotential || (static_cast<AOp>(in.op) == AOp::ContribKeyed && in.b == 0);
+    (holds ? potential : other)[k] = 1;
+    if (holds && on.of(block[i]).empty()) always[k] = 1;
+    if (static_cast<AOp>(in.op) == AOp::ContribIndirect) potential[k] = 1;  // (neither: every place stays)
+  }
+  for (const NodeEntry& e : table.entries) {
+    const uint32_t k = e.row - D.nets;
+    bool never = false;
+    if (e.row >= D.nets && k < D.flows && !m.flows[k].port && !m.flows[k].probeOnly && !D.isDirect(k) &&
+        !std::ranges::binary_search(D.branchDep[k], e.col))
+      never = e.col == e.row ? always[k] && !other[k]
+                             : (e.col == m.flows[k].pos || e.col == m.flows[k].neg) && other[k] && !potential[k];
+    idle.push_back(never);
+  }
+  return idle;
+}
+
+// GpuLaneKernels::check: the module without all that is neither a contribution to a branch with an unknown of its own nor a call
+// of $fatal or $error nor a $simparam that somebody has to answer.
+static std::string emitCheck(Unit& x, const AmirModule& m, const CfgDeps& D, const StringInterner& strings,
+                             const std::string& name, GpuLaneKernels& out) {
+  std::vector<uint8_t> kept(m.body.insts.size(), 0);
+  bool any = false;
+  for (uint32_t i = 0; i < kept.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    kept[i] = (isContribution(op) && D.branchOf(in) != kNone32) ||
+              (op == AOp::SysTask && !x.opt.skipSysTasks &&
+               (static_cast<SysTask>(in.a) == SysTask::Fatal || static_cast<SysTask>(in.a) == SysTask::Error)) ||
+              (op == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::Simparam && numberOrError(m, in));
+    any |= kept[i] != 0;
+  }
+  if (!any) return "";
+  const std::optional<AmirModule> part = onlyEffects(m, kept);
+  if (!part) {
+    out.check = out.resist, out.checkNodes = out.table.size();
+    out.checkEntries = static_cast<uint32_t>(out.table.entries.size());
+    return "";
+  }
+  CfgDeps deps(*part, true);
+  deps.direct = directBranches(*part, deps, x.terminals);
+  const NodeTable table = cfgNodeTable(*part, deps, strings);
+  KernelEmitter lane(x, *part, deps, &table, Variant::NodesResist, name + "_check_lane", true, nullptr,
+                     KernelEmitter::Device::Gpu);
+  lane.textDefaults.resize(m.params.size());
+  lane.emit();
+  out.check = lane.fn, out.checkNodes = table.size(), out.checkEntries = static_cast<uint32_t>(table.entries.size());
+  return lane.error;
+}
+
+std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& given,
                                                               const StringInterner& strings, const std::string& name) {
-  const CfgDeps deps(m, true);
-  const NodeTable table = cfgNodeTable(m, deps, strings);
-  const SetupPlan plan = gpuPlan(m, deps, x.opt);
+  // The entry `limit` of a device of --emit=core asks what the calls of $limit are given; the points it makes are what all others get,
+  // and there $limit is its argument. As a call it has a derivative of its own (CfgDeps::Aux::Limit), a lane more in every slope.
+  const std::optional<AmirModule> limited = x.core ? withoutLimits(given) : std::nullopt;
+  const AmirModule& m = limited ? *limited : given;
+  CfgDeps deps(m, true);
+  if (x.core) deps.direct = directBranches(m, deps, x.terminals);
   GpuLaneKernels out;
-  if (plan.count && !(out.setup = emitLaneSetup(x, m, deps, table, plan, name + "_setup_lane")))
+  out.table = cfgNodeTable(m, deps, strings);
+  if (x.core) {
+    CardOnly cardOnly(m);
+    EntryTimes times(
+        m, deps, looseValues(m, blocksOf(m.body), ir::Dominators(m.body, false)),
+        [&](uint32_t v) { return cardOnly(v); }, true);
+    equationTimes(m, times, out.table);
+    times.tell(out.table);
+  }
+  const NodeTable& table = out.table;
+  // A card at which the model calls $fatal or $error by itself is refused by `finish` (emitCheck): no evaluation has to ask again.
+  std::optional<AmirModule> asked;
+  if (x.core) {
+    const std::vector<uint32_t> blockOf = blocksOf(m.body);
+    const std::vector<uint8_t> byTheCard = blocksOfTheCard(m);
+    std::vector<uint8_t> gone(m.body.insts.size(), 0);
+    for (uint32_t i = 0; i < gone.size(); ++i)
+      if (const ir::Inst& in = m.body.insts[i]; static_cast<AOp>(in.op) == AOp::SysTask)
+        gone[i] = (static_cast<SysTask>(in.a) == SysTask::Fatal || static_cast<SysTask>(in.a) == SysTask::Error) &&
+                  byTheCard[blockOf[i]];
+    if (std::ranges::contains(gone, 1)) asked = withoutEffects(m, gone);
+  }
+  const AmirModule& body = asked ? *asked : m;
+  // The densities of the noise are for the few points where a simulator asks.
+  std::optional<NoiseSplit> split;
+  std::optional<CfgDeps> quietDeps;
+  if (x.core && !table.noise.empty()) {
+    std::vector<uint8_t> noisy(m.body.insts.size(), 0);
+    for (uint32_t i = 0; i < noisy.size(); ++i)
+      if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
+        noisy[i] = std::ranges::any_of(
+            deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
+    split = splitNoise(body, std::vector<uint8_t>(m.body.insts.size(), 0), noisy);
+    if (split) quietDeps.emplace(split->quiet, true), quietDeps->direct = deps.direct;
+    const CfgDeps seen = split ? CfgDeps(deps, {}, split->noise, !split->derivatives) : deps;
+    KernelEmitter noise(x, split ? split->noise : body, seen, &table, Variant::NodesResist, name + "_noise_lane", true,
+                        nullptr, KernelEmitter::Device::Gpu);
+    if (split) noise.part = KernelEmitter::Part::Noise, noise.whole = &m;
+    noise.textDefaults.resize(m.params.size());
+    noise.emit();
+    if (!noise.error.empty()) return std::unexpected(noise.error);
+    out.noise = noise.fn, out.noiseGiven = cfgGiven(split ? split->noise : body);
+  }
+  const AmirModule& quiet = split ? split->quiet : body;
+  const CfgDeps& own = split ? *quietDeps : deps;
+  std::vector<uint32_t> limitsRead;
+  auto isLimit = [](const ir::Inst& in) {
+    return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit;
+  };
+  if (limited)
+    for (const ir::Inst& in : given.body.insts)
+      if (isLimit(in)) eachOperand(in, [&](uint32_t v) { limitsRead.push_back(v); });
+  SetupPlan plan = gpuPlan(quiet, own, x.opt, x.core, std::move(limitsRead));
+  for (uint32_t i = 0; limited && i < plan.is.size(); ++i)
+    if (isLimit(given.body.insts[i])) plan.is[i] = 0;  // (a constant stands in its place)
+  out.cache = plan.count;
+  if (plan.count && !(out.setup = emitLaneSetup(x, quiet, own, table, plan, name + "_setup_lane")))
     return std::unexpected("the set-up of a GPU's kernels");
+  // What is asked between the evaluations reads a part of the body.
+  auto partOf = [&](const char* suffix, LLVMValueRef& fn, auto&& isKept, const AmirModule& of, const CfgDeps& itsDeps,
+                    const NodeTable& itsTable) -> std::string {
+    std::vector<uint8_t> kept(of.body.insts.size(), 0);
+    for (uint32_t i = 0; i < kept.size(); ++i) kept[i] = isKept(of.body.insts[i]);
+    if (std::ranges::none_of(kept, std::identity())) return "";
+    const std::optional<AmirModule> part =
+        onlyWith(of, plan.count ? plan.is : std::vector<uint8_t>(kept.size(), 0), kept);
+    if (!part) return "";
+    const bool slopes = std::ranges::any_of(part->body.insts, [](const ir::Inst& in) {
+      return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx;
+    });
+    const CfgDeps seen(itsDeps, {}, *part, !slopes);
+    KernelEmitter lane(x, *part, seen, &itsTable, Variant::NodesResist, name + suffix, true, nullptr,
+                       KernelEmitter::Device::Gpu);
+    lane.plan = plan.count ? &plan : nullptr, lane.whole = &m;
+    lane.textDefaults.resize(m.params.size());
+    lane.emit();
+    fn = lane.fn;
+    return lane.error;
+  };
+  if (x.core) {
+    if (limited) {
+      CfgDeps all(given, true);
+      all.direct = directBranches(given, all, x.terminals);
+      const NodeTable withLimits = cfgNodeTable(given, all, strings);
+      if (std::string error = partOf("_limits_lane", out.limits, isLimit, given, all, withLimits); !error.empty())
+        return std::unexpected(error);
+    }
+    auto isState = [](const ir::Inst& in) {
+      return static_cast<AOp>(in.op) == AOp::Store || static_cast<AOp>(in.op) == AOp::SysTask;
+    };
+    if (std::string error = partOf("_states_lane", out.states, isState, quiet, own, table); !error.empty())
+      return std::unexpected(error);
+    auto isValue = [&](const ir::Inst& in) {
+      return x.opt.coreValues && static_cast<AOp>(in.op) == AOp::Store &&
+             std::ranges::contains(quiet.outputs, in.a, &AmirModule::OutputVar::memory);
+    };
+    if (std::string error = partOf("_values_lane", out.values, isValue, quiet, own, table); !error.empty())
+      return std::unexpected(error);
+  }
   for (const bool resist : {false, true}) {
-    KernelEmitter lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes,
+    KernelEmitter lane(x, quiet, own, &table, resist ? Variant::NodesResist : Variant::Nodes,
                        name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), true, nullptr,
                        KernelEmitter::Device::Gpu);
     lane.plan = plan.count ? &plan : nullptr;
+    lane.leavesState = !out.states;
     lane.textDefaults.resize(m.params.size());
     lane.emit();
     if (!lane.error.empty()) return std::unexpected(lane.error);
     (resist ? out.resist : out.nodes) = lane.fn;
+  }
+  if (x.core) {
+    if (table.size() <= 64) {
+      CardPattern pattern(quiet, own, plan);
+      out.restRows = pattern.atRest(), out.restOps = std::move(pattern.ops), out.restSets = std::move(pattern.sets);
+    }
+    currentsAndTwins(m, deps, out), out.idle = idleEntries(m, deps, out.table);
+    if (std::string error = emitCheck(x, m, deps, strings, name, out); !error.empty()) return std::unexpected(error);
   }
   return out;
 }

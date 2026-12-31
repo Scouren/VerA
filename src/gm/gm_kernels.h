@@ -133,6 +133,23 @@ struct Kernels {
   }
   static F expFull(F x) { return orNan(x, expCore(clampExp(x), F(0.0), false, true)); }
 
+  // For many lanes in a long straight line (kernels by shape): no table, which a CPU without a permutation of 16 numbers reads
+  // lane by lane, and no special case. Below -708.39 it is e^-708.39, above 709.78 e^709.78; what a NaN gives is any number.
+  static F expStraight(F x) {
+    using tab::kExpStraight;
+    const auto& p = kExpStraight;
+    x = O::sel(x > F(709.78), F(709.78), x);
+    x = O::sel(x < F(-708.39), F(-708.39), x);
+    F kd = fma(x, F(tab::kInvLn2), F(kShift));
+    I scale = O::bits(kd) << 52;
+    kd = kd - kShift;
+    F r = fnma(kd, F(tab::kLn2Rest), fnma(kd, F(tab::kLn2), x)), r2 = r * r, r4 = r2 * r2;
+    F a = fma(r2, fma(r, F(p[3]), F(p[2])), fma(r, F(p[1]), F(p[0])));
+    F b = fma(r2, fma(r, F(p[7]), F(p[6])), fma(r, F(p[5]), F(p[4])));
+    F q = fma(r4, fma(r4, fma(r, F(p[9]), F(p[8])), b), a);
+    return O::dbl(O::bits(fma(r2, q, r) + 1.0) + scale);
+  }
+
   // ---- log ----
   struct LogParts {  // x = 2^k z, z c - 1 = r + rl exactly, -ln c = hi + lo, w = k ln2hi + hi exactly
     F w, lo, r, rl, c;
@@ -188,6 +205,21 @@ struct Kernels {
   static F logPositive(F x) {
     return O::sel(x < F(kInf), logCore(x, false), x);
   }  // x normal and positive, or infinite or a NaN
+  // The same for a logarithm; `any`: with -inf below 2^-1022 and NaN below 0, else for ordinary positive numbers alone.
+  VAMS_GM_INLINE static F logOf(F x, bool any) {
+    using tab::kLogStraight;
+    const auto& p = kLogStraight;
+    I ix = O::bits(x), t = ix - I(tab::kRootHalf);
+    F kd = O::exponent(t), f = O::dbl(ix - (t & I(kTopMask))) - 1.0;
+    F s = f / (f + 2.0), z = s * s, w = z * z;
+    F R = z * fma(w, fma(w, fma(w, F(p[6]), fma(z, F(p[5]), F(p[4]))), fma(z, F(p[3]), F(p[2]))), fma(z, F(p[1]), F(p[0])));
+    // f - s (f - R) + k ln 2, the large terms first and what their sum loses with the small ones
+    F high = kd * tab::kLn2Hi, sum = high + f, lost = (high - sum) + f;
+    F y = sum + (lost + fma(s, R - f, kd * tab::kLn2Lo));
+    return any ? O::sel(x >= F(0x1p-1022), y, O::sel(x >= F(0.0), F(-kInf), nan())) : y;
+  }
+  static F logStraight(F x) { return logOf(x, true); }
+  static F logStraightPositive(F x) { return logOf(x, false); }
   static F log10(F x) {
     return O::branches() ? O::choose(
                                ordinaryLog(x), [&] { return log10Core(x, false); },

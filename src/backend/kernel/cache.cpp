@@ -39,6 +39,7 @@ void KernelEmitter::startValues() {
   spilled_.assign(n, 0);
   valSlot_.assign(n, nullptr);
   tanSlot_.assign(n, {});
+  readIntegers();
 }
 
 // <m>_setup_env(P, temperature, cache, env): the plan's values, straight through.
@@ -48,7 +49,11 @@ void KernelEmitter::emitCache() {
   live_ = plan->needed;
   entry_ = LLVMAppendBasicBlockInContext(x.c, fn, "entry");
   LLVMPositionBuilderAtEnd(b, entry_);
-  if (plan->env) {  // no environment: no parameter given, every port connected, one device
+  if (plan->env && x.core) {  // a card of --emit=core has the flags behind its parameters; every port counts as connected
+    LLVMValueRef behind = x.ci64(m.params.size());
+    given = LLVMBuildGEP2(b, x.f64, P, &behind, 1, "");
+    ports = LLVMConstNull(x.ptr);
+  } else if (plan->env) {  // no environment: no parameter given, every port connected, one device
     LLVMValueRef none = x.privateConstant(LLVMConstNull(LLVMArrayType2(x.i64, (sizeof(vams_env) + 7) / 8)), ".no_env");
     LLVMSetAlignment(none, 8);
     env = select(LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), none, env);

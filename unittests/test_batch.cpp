@@ -265,6 +265,10 @@ TEST(a_contract_computes_noise_when_it_is_asked_for) {
        "module ntable(a, c); inout a, c; electrical a, c; real n; analog begin n = white_noise(1e-20 * exp(V(a, c)), "
        "\"common\");\n"
        "    V(a, c) <+ 10 * I(a, c) + n; I(c) <+ 0.1 * n + V(c) * 1u; end endmodule\n"},
+      // (the noise's own part of the module does not read gmin: tnom keeps its number there)
+      {"nnames",
+       "module nnames(a, c); inout a, c; electrical a, c; analog begin I(a, c) <+ V(a, c) * $simparam(\"gmin\", "
+       "1.0);\n    I(a, c) <+ white_noise($simparam(\"tnom\", 5.0) * exp(V(a, c)), \"n\"); end endmodule\n"},
   };
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-noise-" + std::to_string(getpid()));
   fs::create_directories(dir);
@@ -308,7 +312,8 @@ TEST(a_contract_computes_noise_when_it_is_asked_for) {
         sim.kind = VAMS_SIM_TRAN, sim.t = 1e-9 * step, sim.dt = 1e-9, sim.initial_step = step == 0, sim.iteration = 1;
         C.eval(inst.data(), x.data(), sim, VAMS_EVAL_LIMIT, res.data(), chg.data(), jr.data(), jq.data());
         if (step % 7 == 1) ask(), ask();
-        if (step % 7 == 2) C.set_simparam(inst.data(), "gmin", 1e-3 * step), ask();
+        if (step % 7 == 2)
+          C.set_simparam(inst.data(), "gmin", 1e-3 * step), C.set_simparam(inst.data(), "tnom", 20.0 + step), ask();
         if (step % 7 == 3) C.small_signal(inst.data(), x.data(), sim, 1e6, 1, res.data(), small.data()), ask();
         if (step % 7 == 6) C.advance_iteration(inst.data()), ask();
         C.state_ctl(inst.data(), VAMS_STATE_COMMIT);

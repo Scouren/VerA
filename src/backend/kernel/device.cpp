@@ -17,7 +17,6 @@ void KernelEmitter::enterDevice() {
   effects_ = LLVMBuildAlloca(b, x.i32, "effects");
   bound_ = slot();
   store(x.ci32(0), effects_);
-  simparams_ = cfgSimparams(m);
   given_ = cfgGiven(m).value_or(std::vector<uint32_t>());
   for (const ir::Inst& in : body.insts)
     usesBound_ = usesBound_ || (static_cast<AOp>(in.op) == AOp::SysTask && !x.opt.skipSysTasks &&
@@ -52,6 +51,11 @@ LLVMValueRef KernelEmitter::analysisIn(const std::vector<uint32_t>& cells) {
   uint32_t mask = 0;
   for (size_t k = 0; k < cells.size(); ++k) {
     const std::string name = constantText(m, cells[k]).value_or("");
+    if (x.core && name == kStaticField)  // a number of the instance, which stands behind its multiplier (CoreField)
+      return LLVMBuildFCmp(b, LLVMRealUNE,
+                           laneInput(offsetof(vams_lane_env, mfactor), one,
+                                     [&](LLVMValueRef a) { return load(laneAt(x.f64, a, x.ci64(kCoreStatic))); }),
+                           zero, "");
     const vams_str text{name.data(), name.size()};
     vams_step at{};
     for (uint32_t a = 0; a < 32; ++a) {
@@ -113,14 +117,17 @@ void KernelEmitter::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_
         val_[i] = LLVMBuildSIToFP(b, laneWord(offsetof(vams_lane_env, iteration)), x.f64, "");
         return;
       }
-      const uint64_t k = static_cast<uint64_t>(std::ranges::find(simparams_, name) - simparams_.begin());
-      LLVMValueRef v =
-          laneInput(offsetof(vams_lane_env, simparam), c(std::nan("")), [&](LLVMValueRef a) { return loadAt(a, k); });
+      const std::vector<std::string> names = cfgSimparams(m);
+      const uint64_t k = static_cast<uint64_t>(std::ranges::find(names, name) - names.begin());
+      LLVMValueRef v = x.core ? loadAt(P, CoreCard(m.params.size()).simparams + k)
+                              : laneInput(offsetof(vams_lane_env, simparam), c(std::nan("")),
+                                          [&](LLVMValueRef a) { return loadAt(a, k); });
       LLVMValueRef absent = LLVMBuildFCmp(b, LLVMRealUNO, v, v, "");
       if (cells.size() > 1)
         val_[i] = select(absent, omitted(1) ? zero : arg(1), v);
       else {  // no such parameter and no default: the evaluation cannot be used
-        effect(select(absent, x.ci32(VAMS_STATUS_FATAL), x.ci32(0)));
+        if (effects_)
+          effect(select(absent, x.ci32(VAMS_STATUS_FATAL), x.ci32(0)));  // (none: a set-up; `finish` has asked)
         val_[i] = select(absent, zero, v);
       }
       return;
@@ -176,6 +183,17 @@ void KernelEmitter::deviceTask(SysTask t, const std::vector<uint32_t>& cells) {
 // vams_dev_limit with the built-in limiting functions (runtime/vams_limit.c), without branches.
 LLVMValueRef KernelEmitter::deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args,
                                         uint32_t n) {
+  if (x.core) {  // the entries `limit` and `seed` read there: 1, then the first four arguments
+    LLVMValueRef next = loadField(env, offsetof(vams_lane_env, lim_next), x.ptr);
+    LLVMBasicBlockRef write = block("limit_args"), on = block("limit");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMConstNull(x.ptr), ""), on, write);
+    LLVMPositionBuilderAtEnd(b, write);
+    storeAt(one, next, 5 * site);
+    for (uint32_t k = 0; k < std::min(n, 4u); ++k) storeAt(loadAt(args, k), next, 5 * site + 1 + k);
+    LLVMBuildBr(b, on);
+    LLVMPositionBuilderAtEnd(b, on);
+    return access;
+  }
   static constexpr uint32_t kNeeds[VAMS_LIM_KINDS] = {2, 1, 0, 1};
   LLVMValueRef v = access;
   if (kind < VAMS_LIM_KINDS && n >= kNeeds[kind]) {

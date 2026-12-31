@@ -28,6 +28,10 @@ class CardPattern {
   }
   // The entries of `t` that are not 0 for the default card go to the front. Whether the rest, `worth` or more, is a group.
   bool split(NodeTable& t, uint32_t worth);
+  // In `atRest`, for the cell of a number: a parameter, which stands in the card and not in the cache.
+  static constexpr uint32_t kParameter = uint32_t(1) << 31;
+  // Per unknown the set that its row's current depends on where nothing changes; kNone32: all that the table declares.
+  std::vector<Id> atRest();
 
  private:
   const AmirModule& m;
@@ -36,6 +40,8 @@ class CardPattern {
   std::vector<Id> of_, charge_, runs_, rows_, branch_;
   std::map<std::array<uint32_t, 3>, Id> known_;
   std::unordered_map<uint64_t, Id> isKnown_;
+  std::vector<uint8_t> whole_;  // rows with entries that no value of the body decides
+  bool charges_ = true;
   Id none_ = 0, all_ = 0;
   Id is(uint64_t set) {
     auto [at, fresh] = isKnown_.try_emplace(set, static_cast<Id>(ops.size()));
@@ -72,6 +78,8 @@ class CardPattern {
     return v;
   }
   void walk();
+  void followRows();
+  bool isParameter(uint32_t k) const;
   Id of(uint32_t user, uint32_t v) const { return v < of_.size() ? v < user ? of_[v] : all_ : none_; }
   Id charge(uint32_t user, uint32_t v) const { return v < charge_.size() ? v < user ? charge_[v] : all_ : none_; }
   void contribution(const ir::Inst& in, Id v);

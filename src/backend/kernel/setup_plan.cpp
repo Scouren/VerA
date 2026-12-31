@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../../ir/domain.h"
+#include "card_only.h"
 #include "setup_plan.h"
 
 namespace vams::be {
@@ -323,6 +324,7 @@ class SetupPlanner {
   const std::vector<uint32_t> blockOf = blocksOf(body);
   const ir::Dominators dom{body, false};
   const std::vector<uint8_t> loose = looseValues(m, blockOf, dom);  // none of these
+  const std::vector<uint8_t> byTheCard = o.shared ? blocksOfTheCard(m) : std::vector<uint8_t>();
   const std::vector<uint8_t>* warming = nullptr;  // the values that follow from a potential besides (choosePivot)
   std::vector<uint8_t> seen = std::vector<uint8_t>(n, 0);                // a kernel reads it
   std::vector<uint32_t> blockDepth = std::vector<uint32_t>(n, kNone32);  // SetupPlan::depth
@@ -409,9 +411,15 @@ bool SetupPlanner::computable(uint32_t i, bool atStart) {
     }
     case AOp::CallN: {
       const Builtin f = static_cast<Builtin>(in.a);
-      bool ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor ||
+      bool ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected ||
+                (f == Builtin::Mfactor && !o.shared) ||
                 f == Builtin::Vt || f == Builtin::Temperature;
-      for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c, i, atStart);
+      uint32_t c = in.b;
+      if (f == Builtin::Simparam && o.shared && numberWithDefault(m, in))
+        ok = true, c = body.insts[c].b;  // a number of the card; behind the name, the one where the simulator says none
+      if (f == Builtin::Simparam && o.shared && byTheCard[blockOf[i]] && numberOrError(m, in))
+        return true;  // `finish` refuses a card without it (kernels.cpp emitCheck)
+      for (; c != kNone32 && ok; c = body.insts[c].b) ok = known(c, i, atStart);
       return ok;
     }
     case AOp::CallOp: return atStart && static_cast<Builtin>(in.a) == Builtin::InitialStep && in.b == kNone32;
@@ -475,6 +483,7 @@ void SetupPlanner::whatTheKernelsRead() {
       p.slot[v] = 0;
     }
   };
+  for (uint32_t v : o.reads) readAt(v, blockOf[v], false);
   for (uint32_t i = 0; i < n; ++i) {
     const ir::Inst& in = body.insts[i];
     const AOp op = opOf(i);

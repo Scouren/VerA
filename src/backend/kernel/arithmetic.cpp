@@ -59,13 +59,25 @@ LLVMValueRef KernelEmitter::wrap32(LLVMValueRef v) {
   return select(fits, w, zero);
 }
 
+// The i32 that v, a double, was made of, or is.
+LLVMValueRef KernelEmitter::int32(LLVMValueRef v) {
+  if (LLVMIsAInstruction(v) && LLVMGetInstructionOpcode(v) == LLVMSIToFP && LLVMTypeOf(LLVMGetOperand(v, 0)) == x.i32)
+    return LLVMGetOperand(v, 0);
+  return LLVMBuildFPToSI(b, v, x.i32, "");
+}
+
 // bitsOperand of evalArith: NaN gives 0, values beyond 64 bits saturate.
 LLVMValueRef KernelEmitter::bits(LLVMValueRef v) {
-  LLVMTypeRef types[2] = {x.i64, x.f64};
+  return saturated(v, x.i64);
+}
+
+// Rounded to 0; NaN gives 0, and what does not fit the end of the type.
+LLVMValueRef KernelEmitter::saturated(LLVMValueRef v, LLVMTypeRef to) {
+  LLVMTypeRef types[2] = {to, x.f64};
   const char* name = "llvm.fptosi.sat";
   LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), types, 2);
   LLVMTypeRef param = x.f64;
-  return LLVMBuildCall2(b, LLVMFunctionType(x.i64, &param, 1, 0), f, &v, 1, "");
+  return LLVMBuildCall2(b, LLVMFunctionType(to, &param, 1, 0), f, &v, 1, "");
 }
 
 // realToInt32: rounded half away from zero, saturating, NaN 0 (as a double). An integer has no -0, which -0.3 rounds to.
@@ -216,8 +228,16 @@ LLVMValueRef KernelEmitter::powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRe
   return select(LLVMBuildFCmp(b, LLVMRealOEQ, y, c(2.0), ""), fmul(y, a), slope);
 }
 
+// A function that is a number at an end of its domain where its slope is none. A circuit starts at 0 V, where `sqrt(V(a))` is: in a
+// device of --emit=core the slope is 0 there, as in ir/autodiff.cpp.
+bool KernelEmitter::endOfDomain(Builtin bi) const {
+  return x.core && (bi == Builtin::Sqrt || bi == Builtin::Pow || bi == Builtin::Asin || bi == Builtin::Acos ||
+                    bi == Builtin::Acosh || bi == Builtin::Atan2);
+}
+
 // The derivative is finite wherever the function is (not: ln, sqrt, pow, asin, ... at the end of their domain).
-bool KernelEmitter::finiteSlope(Builtin bi) {
+bool KernelEmitter::finiteSlope(Builtin bi) const {
+  if (endOfDomain(bi)) return true;
   switch (bi) {
     case Builtin::Sin:
     case Builtin::Cos:
@@ -304,6 +324,18 @@ bool KernelEmitter::finiteSlope(Builtin bi, uint32_t a, uint32_t y) const {
 // `positive`: the first is at least kLeast (range).
 KernelEmitter::Math KernelEmitter::math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second,
                                         bool positive) {
+  Math r = slopes(bi, a, y, derivatives, second, positive);
+  if (!positive) r.dx = finiteOrZero(bi, r.dx), r.dy = finiteOrZero(bi, r.dy);
+  return r;
+}
+
+LLVMValueRef KernelEmitter::finiteOrZero(Builtin bi, LLVMValueRef slope) {
+  if (!slope || LLVMIsConstant(slope) || !endOfDomain(bi)) return slope;
+  return select(less(intrinsic("llvm.fabs", slope), c(INFINITY)), slope, zero);
+}
+
+KernelEmitter::Math KernelEmitter::slopes(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second,
+                                          bool positive) {
   Math r;
   auto d = [&](auto&& make) {
     if (derivatives) make();

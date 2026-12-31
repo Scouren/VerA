@@ -96,7 +96,16 @@ std::string usageText() {
       "                         osdi    an OSDI library for ngspice and VACASK, <name>.osdi\n"
       "                         rtlil   a netlist for Yosys (RTLIL text) of a digital design, on standard output\n"
       "                                 (or the file -o names)\n"
+      "                         core    a device for a circuit simulator, as LLVM IR text (docs/core.md), on standard\n"
+      "                                 output (or the file -o names)\n"
+      "  --name=<name>          --emit=core: the model's name in the symbols (default: the module's)\n"
+      "  --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this "
+      "file;\n"
+      "                         with --gpu=nvptx64 or --gpu=amdgcn the kernel's image for a graphics card\n"
+      "  --values               --emit=core: the operating-point values alone (`names`, `values`), an object of their "
+      "own\n"
       "  -o <file>              output file\n"
+      "  --depfile=<file>       also a rule of make: the output and every file it was made of\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
       "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
       "  --vector-width=<n>     instances per SIMD vector in batch kernels: 2 | 4 | 8 (default: widest the CPU has)\n"
@@ -290,6 +299,10 @@ constexpr Flag kFlags[] = {
      [](Options& o) {
        o.version = true;
      }},
+    {"--values",
+     [](Options& o) {
+       o.codegen.coreValues = true;
+     }},
     {"--verify-each",
      [](Options& o) {
        o.passes.verifyEach = o.codegen.verify = true;
@@ -432,6 +445,9 @@ constexpr Valued kValued[] = {
        return readNumber("-j", v, 1024, o.jobs);
      }},
     {"", "--top", store<&Options::top>},
+    {"", "--name", store<&Options::coreName>},
+    {"", "--shape", store<&Options::coreShape>},
+    {"", "--depfile", store<&Options::depfile>},
     {"", "--eval", store<&Options::evalPoint>},
     {"", "--delay-mode",
      [](Options& o, const std::string& v) {
@@ -532,7 +548,7 @@ constexpr Valued kValued[] = {
     {"", "--emit",
      [](Options& o, const std::string& v) {
        size_t kind = 0;
-       const Problem p = readChoice("--emit kind", v, {"exe", "lib", "shared", "osdi", "rtlil"}, kind);
+       const Problem p = readChoice("--emit kind", v, {"exe", "lib", "shared", "osdi", "rtlil", "core"}, kind);
        o.emit = static_cast<EmitKind>(kind + 1);
        return p;
      }},
@@ -574,7 +590,7 @@ constexpr Valued kValued[] = {
        return p;
      }},
 };
-static_assert(static_cast<int>(EmitKind::Executable) == 1 && static_cast<int>(EmitKind::Rtlil) == 5);  // --emit
+static_assert(static_cast<int>(EmitKind::Executable) == 1 && static_cast<int>(EmitKind::Core) == 6);  // --emit
 
 // -W<group>, -Wno-<group>, -Werror=<group>
 Problem readWarningOption(std::string_view a, DiagOptions& diag) {
@@ -669,8 +685,16 @@ Problem combinationProblem(const Options& o) {
     return "-o names an output, and nothing asks for one (--emit, --dump, --eval or --gpu does)";
   if (!o.runParams.empty() && !o.run && !emits) return "--param needs --run or --emit";
   if (!o.runTolerance.empty() && !o.run) return "--tolerance needs --run";
+  if (!o.depfile.empty() && o.output.empty()) return "--depfile is a rule for the output: name it with -o";
+  if (o.codegen.coreValues && (o.emit != EmitKind::Core || !o.coreShape.empty()))
+    return "--values belongs to --emit=core without --shape";
   if (o.codegen.gpu.empty()) return {};
 
+  if (o.emit == EmitKind::Core)
+    return !o.coreShape.empty() && o.codegen.gpu.size() == 1 && o.codegen.gpu[0].kind != GpuTarget::Host
+               ? ""
+               : "--emit=core has code for a graphics card of a kernel alone: --shape, and --gpu=nvptx64 or "
+                 "--gpu=amdgcn";
   const bool host = std::ranges::contains(o.codegen.gpu, GpuTarget::Host, &GpuTarget::kind);
   if (emits && !library)
     return "--gpu makes a GPU image, or with --emit=shared or --emit=lib a library that holds images; it has no "
@@ -721,6 +745,8 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
   }
   o.vpiAccess = o.vpiAccess || !o.vpi.empty() || !o.vpiSystf.empty();
   if (o.vpiAccess) o.args.push_back("--vpi-access=full");
+  // A device reads no 0 for a function that nobody knows.
+  if (o.emit == EmitKind::Core) o.diag.errorGroups.push_back("unregistered-systf");
   if (Problem p = combinationProblem(o); !p.empty()) return std::unexpected(std::move(p));
   if (!o.stopAfterSet) o.stopAfter = lastStage(o);
   if (o.cache.dir.empty())

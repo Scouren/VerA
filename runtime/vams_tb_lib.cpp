@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "osdi_0_4.h"
+#include "vams_core.h"
 #include "vams_osdi.h"
 #include "vams/sim/context.h"
 #include "vams/sim/mixed.h"
@@ -807,6 +808,166 @@ void osdiLog(void* handle, const char* msg, uint32_t level) {
   if (handle && msg) static_cast<OsdiDevice*>(handle)->message(msg, level);
 }
 
+// ---- a device of --emit=core (vams_core.h) ---------------------------------------------------
+// It has numbers only: no text, no event inside a step, no name of the analysis.
+class CoreDevice final : public LibraryDevice {
+ public:
+  CoreDevice(void* library, const vams_model* top, const Device& like, double temperature)
+      : LibraryDevice(top, like, temperature),
+        library_(library),
+        at_(entry<const vams_core_layout>("layout")),
+        linearize_(entry<vams_core_evaluate>("linearize")),
+        accept_(entry<vams_core_evaluate>("accept")) {
+    if (!at_) return;
+    size(at_->unknown_count);
+    card_.assign(at_->prepared_words, 0.0);
+    out_.assign(at_->linearize_count, 0.0);
+    state_.assign(at_->state_defaults, at_->state_defaults + at_->state_count);
+  }
+  bool fits() const {
+    return at_ && at_->version == VAMS_CORE_VERSION && at_->layout_bytes == sizeof(vams_core_layout) &&
+           at_->chunk_bytes == sizeof(vams_core_chunk) && N_ >= U_;
+  }
+  bool callsLimit() const override { return at_->limits; }
+  // From the densities: a generator of a coefficient 1 or, where several rows have one source, with its sign.
+  bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string&) override {
+    x_.assign(N_, 0.0), time_ = p.abstime;
+    std::copy_n(p.x.begin(), std::min<size_t>(p.x.size(), U_), x_.begin());
+    const uint32_t n = at_->generator_count;
+    std::vector<double> given(2 * size_t(n));
+    std::vector<double*> outputs;
+    for (double& v : given) outputs.push_back(&v);
+    run(entry<vams_core_evaluate>("noise"), outputs);
+    out.clear();
+    for (uint32_t k = 0; k < n; ++k) {
+      const vams_core_generator& g = at_->generators[k];
+      NoiseGen& to = out.emplace_back();
+      to.kind = g.flicker ? "flicker" : "thermal", to.name = g.name, to.source = g.first;
+      to.row = place(g.row);
+      to.col = g.row < unknowns_.size() && unknowns_[g.row].kind == DeviceUnknown::Flow ? to.row : place(g.return_row);
+      to.coeff = std::signbit(given[k]) ? -1.0 : 1.0;
+      (g.flicker ? to.flicker : to.white) = std::fabs(given[k]) / (mf_ == 0.0 ? 1.0 : mf_);
+      to.ef = given[n + k];
+    }
+    return true;
+  }
+
+  bool bind(std::span<const ParamSetting> settings, std::string& report) override {
+    CardValues card;
+    if (!readSettings(top_, params_, settings, card, report)) return false;
+    entry<vams_core_initialize>("initialize")(card_.data());
+    tell("$temperature", T_);
+    for (const SimParam& sp : simParams_)
+      if (!sp.isString) tell(sp.name, sp.value);
+    for (uint32_t i = 0; i < top_->num_params; ++i) {
+      if (!card.given[i]) continue;
+      const std::string_view name = params_[i].name;
+      if (name.starts_with(kSimParamPrefix))
+        tell(name.substr(kSimParamPrefix.size()), card.values[i]);
+      else
+        entry<vams_core_set>("set")(card_.data(), name.data(), name.size(), card.values[i]);
+    }
+    if (const uint8_t status = entry<vams_core_finish>("finish")(card_.data()); status != VAMS_CORE_OK) {
+      const size_t before = report.size();
+      for (uint32_t i = 0; i < top_->num_params; ++i) {
+        const vams_param_info& p = top_->param_info[i];
+        const double v = card.values[i];
+        const bool above = p.flags & VAMS_PARAM_LO_INCLUSIVE ? v >= p.lo : v > p.lo,
+                   below = p.flags & VAMS_PARAM_HI_INCLUSIVE ? v <= p.hi : v < p.hi;
+        if (card.given[i] && (p.flags & VAMS_PARAM_RANGE) && !(above && below))
+          report += rangeError(top_, params_, i, v);
+      }
+      if (report.size() == before)
+        report += "error: the device refuses the card, status " + std::to_string(status) + "\n";
+      return false;
+    }
+    entry<vams_core_prepare>("prepare")(card_.data());
+    for (uint32_t i = 0; i < top_->num_params; ++i)
+      entry<vams_core_value>("value")(card_.data(), params_[i].name.data(), params_[i].name.size(), &card.values[i]);
+    mf_ = card.mfactor;
+    described(card);
+    bound_ = true;
+    return true;
+  }
+
+ protected:
+  void publish() override {
+    if (!bound_) return;
+    bool changed = false;
+    for (const SimParam& sp : simParams_)
+      if (!sp.isString) changed |= tell(sp.name, sp.value);
+    if (changed) entry<vams_core_finish>("finish")(card_.data()), entry<vams_core_prepare>("prepare")(card_.data());
+  }
+  void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) override {
+    x_ = x, time_ = p.abstime;
+    std::vector<double*> outputs;
+    for (double& v : out_) outputs.push_back(&v);
+    const uint32_t flags = run(linearize_, outputs);
+    for (std::vector<double>* v : {&res_, &chg_, &jr_, &jq_}) std::ranges::fill(*v, 0.0);
+    for (uint32_t k = 0; k < at_->linearize_count; ++k) {
+      const auto [plane, row, column] = at_->outputs[k];
+      if (plane == VAMS_CORE_F) res_[row] = out_[k];
+      if (plane == VAMS_CORE_G) jr_[size_t(row) * N_ + column] = out_[k];
+      for (uint32_t s = 0; plane >= VAMS_CORE_Q && s < at_->q_stamp_count; ++s) {
+        const vams_core_stamp& to = at_->q_stamps[s];
+        if (to.site == row)
+          (plane == VAMS_CORE_Q ? chg_[to.row] : jq_[size_t(to.row) * N_ + column]) += to.minus ? -out_[k] : out_[k];
+      }
+    }
+    unscale(mf_);
+    r.fatal = flags & VAMS_CORE_FATAL;
+    r.finish = flags & VAMS_CORE_FINISH;
+    r.stop = r.discontinuity = r.vetoed = r.limited = false;
+    r.errors = 0;
+    r.boundStep = r.breakpoint = INFINITY;
+    r.retryAt = NAN;
+    r.text.clear(), r.debugText.clear(), r.messages.clear(), r.failure.clear();
+  }
+  void commit() override {
+    std::vector<double> next = state_;
+    std::vector<double*> outputs;
+    for (double& v : next) outputs.push_back(&v);
+    run(accept_, outputs);
+    state_ = next;
+  }
+  void restart() override { std::copy_n(at_->state_defaults, at_->state_count, state_.begin()); }
+
+ private:
+  template <class T>
+  T* entry(const char* name) const {
+    return reinterpret_cast<T*>(
+        dlsym(library_, ("vera_v" + std::to_string(VAMS_CORE_VERSION) + "_" + top_->name + "__" + name).c_str()));
+  }
+  // An unknown by the name the runner has for the place of a generator (src/sim/noise.cpp).
+  std::string place(uint32_t unknown) const {
+    if (unknown >= unknowns_.size()) return "gnd";
+    const DeviceUnknown& u = unknowns_[unknown];
+    if (u.kind == DeviceUnknown::Potential) return exportedName(u.pos);
+    return exportedName("flow(" + u.pos + (u.neg.empty() ? "" : "," + u.neg) + ")");
+  }
+  // A value of the simulator's; whether the card changes by it.
+  bool tell(std::string_view name, double value) {
+    const std::vector<double> before = card_;
+    entry<vams_core_set>("set_simparam")(card_.data(), name.data(), name.size(), value);
+    return std::memcmp(before.data(), card_.data(), before.size() * sizeof(double)) != 0;
+  }
+  uint32_t run(vams_core_evaluate* what, const std::vector<double*>& outputs) {
+    std::vector<const double*> inputs;
+    for (const double& v : x_) inputs.push_back(&v);
+    inputs.push_back(&mf_);
+    if (at_->field_count > 1) inputs.push_back(&time_);
+    for (const double& v : state_) inputs.push_back(&v);
+    const vams_core_chunk chunk{inputs.data(), outputs.data(), card_.data(), 0, 1, 1, nullptr, nullptr, nullptr};
+    return what(&chunk);
+  }
+  void* library_;
+  const vams_core_layout* at_;
+  vams_core_evaluate *linearize_, *accept_;
+  std::vector<double> card_, x_, out_, state_;
+  double mf_ = 1.0, time_ = 0.0;
+  bool bound_ = false;
+};
+
 // The library stays loaded for the life of the program (its descriptors are referenced).
 void* load(const std::string& path, std::string& err) {
   void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -879,12 +1040,18 @@ std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_mo
   size_t colon = spec.find(':');
   std::string kind = colon == std::string::npos ? std::string() : spec.substr(0, colon),
               path = colon == std::string::npos ? spec : spec.substr(colon + 1);
-  if (kind != "lib" && kind != "osdi") {
-    err = "expected lib:PATH or osdi:PATH";
+  if (kind != "lib" && kind != "osdi" && kind != "core") {
+    err = "expected lib:PATH, osdi:PATH or core:PATH";
     return nullptr;
   }
   void* h = load(path, err);
   if (!h) return nullptr;
+  if (kind == "core") {
+    auto device = std::make_unique<CoreDevice>(h, top, like, temperature);
+    if (device->fits()) return device;
+    err = std::string("no device `") + top->name + "` of `vamsc --emit=core --testbench-device`, or of another version";
+    return nullptr;
+  }
   if (kind == "lib") {
     auto* models = static_cast<const vams_model* const*>(dlsym(h, "vams_models"));
     auto* count = static_cast<const uint32_t*>(dlsym(h, "vams_model_count"));

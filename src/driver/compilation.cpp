@@ -95,6 +95,8 @@ std::string inputsError(const Options& o) {
   if (!verilog && o.emit != EmitKind::None && !o.dump.empty())
     return "--emit writes an output; with --dump=" + o.dump + " it is for the program of a Verilog design (`" +
            o.inputs[0] + "` is not Verilog: leave --emit out)";
+  if (verilog && !o.depfile.empty())
+    return "--depfile lists the files of an analog or mixed output; `" + o.inputs[0] + "` is Verilog";
   if (verilog && !o.runTolerance.empty())
     return "--tolerance controls the analog time step; `" + o.inputs[0] + "` is Verilog";
   if (output)
@@ -158,6 +160,32 @@ std::vector<std::unique_ptr<Compilation>> compileUnits(const Options& options, T
   return units;
 }
 
+// --depfile: `output: input include ...`, as `gcc -MD` writes it, in the order in which they were read.
+int writeDependencies(const Options& options, std::span<const std::unique_ptr<Compilation>> units, std::string& err) {
+  std::vector<std::string> files;
+  auto add = [&](const std::string& path) {
+    std::error_code ignored;  // (a text of vamsc's own, a standard file say, stands in no directory)
+    if (std::filesystem::exists(path, ignored) && !std::ranges::contains(files, path)) files.push_back(path);
+  };
+  for (const auto& unit : units)
+    for (uint32_t f = 0; f < unit->sm.fileCount(); ++f) add(unit->sm.path(FileId{f}));
+  if (!options.coreShape.empty()) add(options.coreShape);
+  auto escaped = [](const std::string& path) {
+    std::string s;
+    for (const char ch : path)
+      s += ch == '$' ? "$$" : ch == ' ' || ch == '#' ? std::string("\\") + ch : std::string(1, ch);
+    return s;
+  };
+  std::ofstream file(options.depfile, std::ios::binary);
+  file << escaped(options.output) << ":";
+  for (const std::string& path : files) file << " \\\n  " << escaped(path);
+  file << "\n";
+  file.close();
+  if (file) return 0;
+  err += "vamsc: cannot write `" + options.depfile + "`\n";
+  return 2;
+}
+
 // Analog and mixed-signal inputs: checked, dumped, or compiled into the output.
 int compileAnalog(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal) {
   const std::vector<std::unique_ptr<Compilation>> units = compileUnits(options, pool);
@@ -178,11 +206,14 @@ int compileAnalog(const Options& options, ThreadPool* pool, std::string& out, st
     if (options.time) err += timeReport(c);
     if (options.stats) err += statsReport(c);
   }
-  if (failed || options.emit == EmitKind::None) {
+  if (failed || options.emit == EmitKind::None || options.emit == EmitKind::Core) {
     if (failed) out += dumps;
-    return failed ? 1 : writeText(options, dumps, out, err);
+    if (const int status = failed ? 1 : writeText(options, dumps, out, err); status != 0 || options.depfile.empty())
+      return status;
+    return writeDependencies(options, units, err);
   }
-  return linkUnits(units, options, diagnostics, stderrIsTerminal, pool, err);
+  const int status = linkUnits(units, options, diagnostics, stderrIsTerminal, pool, err);
+  return status != 0 || options.depfile.empty() ? status : writeDependencies(options, units, err);
 }
 
 int compileInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal) {
@@ -205,6 +236,10 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       err += "error[VA0902]: an OSDI device from a Verilog design is not implemented yet: OSDI has no digital half\n";
       return 1;
     case EmitKind::Rtlil: return emitRtlil(options, out, err, stderrIsTerminal);
+    case EmitKind::Core:
+      if (!verilog) break;
+      err += "error[VA0902]: a device from a Verilog design is not implemented yet: it has no digital half\n";
+      return 1;
     case EmitKind::None: {
       // Verilog and analog inputs of one check are checked apart; --dump of tokens or trees knows all languages.
       if (!options.codegen.gpu.empty() || options.stopAfter <= Stage::Parse) break;
@@ -286,7 +321,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   if (options.watch) return runWatch(options, renderOptions(options, stderrIsTerminal));
   const unsigned jobs = options.jobs ? options.jobs : std::max(1u, std::thread::hardware_concurrency());
   const std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;
-  const bool machineCode = options.emit != EmitKind::None && options.emit != EmitKind::Rtlil;
+  const bool machineCode = options.emit != EmitKind::None && options.emit != EmitKind::Rtlil && options.emit != EmitKind::Core;
   return (machineCode ? compileWithServices : compileInputs)(options, pool.get(), out, err, stderrIsTerminal);
 }
 

@@ -5,11 +5,12 @@
 | transcript | `--run` | the AMIR interpreter, the digital kernel | goldens checked by hand, both standards clause by clause, the conformance suite |
 | program | `--emit=exe` | the point form with the same runner; compiled processes with the same kernel | `--run`, byte for byte |
 | contract library | `--emit=shared`, `--emit=lib` | the node form, `runtime/vams_device.c` | the interpreter; a C host; `--run` |
+| device for a simulator | `--emit=core` | the node form as LLVM IR text, no library | `--run`; VerA 0.23.0 beside it |
 | OSDI library | `--emit=osdi` | the node form, `runtime/vams_osdi.c` | the same, and ngspice 47 beside openvaf-r |
 | RTLIL | `--emit=rtlil` | the elaborated design, no LLVM | `--run`, Yosys 0.72 |
 | GPU image | `--gpu=nvptx64`, `--gpu=amdgcn` | the node form | the CPU's bits, on a CPU; **no GPU has run one** |
 
-Their own documents: [osdi.md](osdi.md), [rtlil.md](rtlil.md), [gpu/README.md](gpu/README.md), Verilog programs in [digital.md](digital.md), programs with
+Their own documents: [core.md](core.md), [osdi.md](osdi.md), [rtlil.md](rtlil.md), [gpu/README.md](gpu/README.md), Verilog programs in [digital.md](digital.md), programs with
 VPI applications in [vpi.md](vpi.md).
 
 ## The transcript (`--run`)
@@ -29,6 +30,8 @@ something the runner cannot express. Of a Verilog run: 0; 1 an error in the sour
 * **Of Verilog**: takes `+plusargs`, prints what `--run` prints.
 
 ## The contract library (`--emit=shared`, `--emit=lib`)
+
+**To be replaced by [`--emit=core`](core.md)** for analog modules, once that passes what this passes.
 
 One C header, `runtime/vams_model.h`, is the whole interface: a table `vams_models` of descriptors (`vams_model_<module>`) with names, parameters, the pattern of the
 Jacobian, and a table of functions. A host must compare `VAMS_CONTRACT_VERSION` exactly: **the interface is versioned, not stable, and no program outside

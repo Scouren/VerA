@@ -402,6 +402,36 @@ uint64_t fingerprint(const AmirModule& m) {
   return hashCombine(h, (uint64_t(m.numStates) << 32) | m.nets.size());
 }
 
+std::vector<uint32_t> argCellsOf(const AmirModule& m, const ir::Inst& in) {
+  std::vector<uint32_t> cells;
+  for (uint32_t cell = in.b; cell != kNone32 && cell < m.body.insts.size(); cell = m.body.insts[cell].b)
+    cells.push_back(cell);
+  return cells;
+}
+
+std::optional<std::string> constantText(const AmirModule& m, uint32_t cell) {
+  const ir::Inst& a = m.body.insts[cell];
+  if (a.a == kNone32) return std::nullopt;
+  const ir::Inst& v = m.body.insts[a.a];
+  if (static_cast<AOp>(v.op) != AOp::Const || v.type != Type::String) return std::nullopt;
+  size_t k = static_cast<size_t>(m.consts[v.a]);
+  return k < m.strings.size() ? std::optional<std::string>(m.strings[k]) : std::nullopt;
+}
+
+std::vector<std::string> cfgSimparams(const AmirModule& m) {
+  if (!m.simparams.empty()) return m.simparams;
+  std::vector<std::string> names;
+  for (const ir::Inst& in : m.body.insts) {
+    if ((static_cast<AOp>(in.op) != AOp::CallN && static_cast<AOp>(in.op) != AOp::CallOp) ||
+        static_cast<Builtin>(in.a) != Builtin::Simparam)
+      continue;
+    const std::vector<uint32_t> cells = argCellsOf(m, in);
+    std::string name = cells.empty() ? std::string() : constantText(m, cells[0]).value_or("");
+    if (name != "iteration" && !std::ranges::contains(names, name)) names.push_back(std::move(name));
+  }
+  return names;
+}
+
 bool hasContributions(const AmirModule& m) {
   return std::ranges::any_of(m.body.insts, [](const ir::Inst& i) {
     const AOp op = static_cast<AOp>(i.op);

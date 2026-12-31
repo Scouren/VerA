@@ -240,6 +240,7 @@ class Analyzer {
   bool reservedName(Symbol s, uint32_t tok);
   bool declare(Symbol s, Entity e, const char* what);
   void keepAttributes(NodeId item, size_t params, size_t vars);
+  void scratchVariables(NodeId item, size_t vars);
   void instanceDecl(NodeId n);
   void moduleItem(NodeId n);
   void checkErrorStatements();
@@ -361,6 +362,7 @@ class Analyzer {
   bool paramQualifier(NodeId n, ParamForm& form);
   void localConstant(NodeId n, const ParamForm& form);
   void declareParam(NodeId n, const ParamForm& form);
+  void declareElements(uint32_t index, std::span<const ConstValue> values);
   void paramSpec(NodeId spec, HParam& p, ScratchVec<NodeId>& clauses);
   void arrayDefault(HParam& p, const ParamDeclView& v, const ParamForm& form, ScratchVec<ConstValue>& elements);
   void scalarDefault(HParam& p, const ParamDeclView& v, const ParamForm& form);

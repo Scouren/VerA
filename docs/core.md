@@ -1,0 +1,141 @@
+# The device output: `--emit=core`
+
+A model as LLVM IR text for a circuit simulator that has an LLVM of its own (for the first one: the LLVM 22 inside Zig 0.17.1). Numbers in, numbers out: no library to link but
+`fma` where the processor has none, no `malloc`, no thread, no file, no global that is written. It is to replace the contract library ([outputs.md](outputs.md)).
+
+    vamsc --emit=core --name=diode -o diode.ll diode.va
+    zig cc -Wno-override-module -target x86_64-linux-gnu.2.17 -mcpu=x86_64_v3 -O3 -c diode.ll
+
+The object has the symbols `vera_v14_<name>__<entry>` and no other. `runtime/vams_core.h` is the interface in C. The text names no machine, no path and no date; the same source
+gives the same bytes. Vectors are of 4 doubles at most, which every target splits as it must; `fma` is called by that name, so ask for a processor that has it.
+
+`--depfile=diode.d` beside `-o` writes a rule of make with every file the text was made of: the source, what it includes, and the shape of a kernel.
+
+## The entries
+
+| Entry | |
+|---|---|
+| `layout` | constant data: how many unknowns, rows, charge sites, state cells; the order of `linearize`'s outputs; the noise generators; which unknowns are flows |
+| `initialize`, `set`, `set_simparam`, `finish` | a card: doubles without a pointer, copied by `memcpy`. `finish` computes dependent defaults and checks ranges; finished again it is the same |
+| `prepare` | what the card, the temperature and what `$simparam` reads decide of the whole model's evaluations, computed once into `card[word_count + 1 ..]`, where a kernel has its table (the word between is the simulator's): `prepared_words` of the layout in all. Before `linearize`, `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words |
+| `value`, `same`, `instance` | a parameter as the model uses it; whether two cards are one, by their values, whichever of them were given (where a model asks that, by what it works out of it); an instance's field by name: `mfactor` and, in a model that reads them, `$abstime` and `$static` |
+| `collapse` | per unknown the lowest one that this card's shorts join it with; a bit for each at ground |
+| `dc_pattern` | per row the unknowns its current depends on with this card, and what the card joins them with: a gate without leakage has none |
+| `linearize`, `linearize_static` | currents, partials, charges and theirs, times `mfactor`; at an `iterate` the currents carried there. `_static`: the first two |
+| `accept` | the state after a point. Nothing else changes it |
+| `noise` | per generator its density at 1 Hz, then its exponent, in the order of the source |
+| `names`, `values` | the output variables of the source that state a unit (`(* desc = "...", units = "S" *) real gm;`) and an evaluation that writes them: currents, charges, powers and their slopes are those of all `mfactor` devices. With `--values` alone, an object of its own, so that no evaluation of a run carries them: `vamsc --emit=core --values -DINSIDE ...`. It links only with a device made of the same files, whatever macros either was made with (`<name>__card_<hash>`) |
+| `limit` | from an iterate and the point before, the point that the calls of `$limit` allow |
+| `seed` | where a cold start begins, for the unknowns of `seeds` |
+
+The evaluating entries return flags: 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, 8 `$finish` or `$stop`. No entry looks whether its outputs are
+finite, for that took small devices a fifth of their time; in a kernel one potential that is no number makes all currents no numbers.
+
+* **Unknowns**: the ports, the internal nets, one per branch flow that is an unknown, one per `ddt` that is no charge of a node. The flow of a branch that the card alone
+  switches between a short and a current is none (`directBranches`, as in OSDI libraries).
+* **A row has a current** only if something but a charge adds to it. **Charge sites** are the rows' charges; one whose charge is another's with the sign turned shares its site.
+* **`c * ddt(v)` with a `c` that depends on the bias** has no charge that is a function of the potentials. The charge is kept in the state: `q = q_before + c (v - v_before)`, as SPICE integrates
+  such a capacitance (`core_charges.cpp`). Where the derivative enters anything but contributions, it stays an unknown.
+* **What `$simparam` reads is a number of the card**, like a parameter: after `set_simparam` (another `gmin`) come `finish` and `prepare` again.
+* **`$mfactor` is no number of the card**: instances of one card may differ in it, and what depends on it is computed at every evaluation.
+* **A partial is declared where it can be something**: the equation of a branch that only potentials are contributed to, one of them always, has no place for its own flow.
+* **`bounding_states`**: the three states that a step is bounded by. A model that adds up a gate's charges from point to point keeps them in its state and gives each to a `ddt`, alone or beside other terms;
+  the sum at a node would hide them. Where a model does not have exactly three such states: 255.
+* **`return_row`**: the unknown that most of the source's contributions of a charge name second (`I(g, s) <+ ddt(q)` counts for `s`), whatever the card does with them; 255 where none does or two have the most. A MOS model's
+  source: the node whose charge is what the others lack, by which SPICE bounds no step. A kernel says its own number of the unknown that the card joins it with.
+* **A slope at the end of a domain is 0**, `sqrt` at 0 V, a power below 1 there, `asin` at 1: a circuit starts at 0 V.
+* **State** is what a variable keeps from one point to the next and somebody reads there, not each variable that is assigned.
+* **Set by name**, letters of any case: `set` parameters, their aliases and the elements of parameter arrays (`c[3]`, also as `cZ5b3Z5d`); `set_simparam` what `$simparam` reads, also in a parameter's default, and `$temperature` in kelvin. Status 1 there: the
+  model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
+* **Events**: an `@(initial_step)` that sets variables from the card, and nothing else sets them, runs at every evaluation. A `timer` that does nothing is left out with a warning (`VA0910`): the device cannot
+  ask for a point in time.
+* **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. So what a source has under `analysis("tran")` never runs. Every port counts as connected.
+* **`idt(x, ic)`** is an unknown y of its own with `y - ic` in its row where the instance field `$static` is not 0, else `-x`; its charge is y in both. The simulator sets the field to 1 where time stands still (an
+  operating point, a DC sweep, the start of a transient) and to 0 where it runs, which every small-signal analysis does too. Without an `ic` there is no such field: the row is `-x` with the charge y. The Laplace
+  filters are nets in the same way, `absdelay` and `idtmod` are refused.
+* **Text is dropped**: `$strobe` and its kind say nothing. A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`, which runs that part of the module and nothing else; what the card alone decides of them no evaluation asks again.
+* **Refused by name** (`VA0908`): what needs the run-time library, any other `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters. An
+  unknown `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0.
+
+## Limits
+
+The clamps are ngspice's: `pnjlim`, `fetlim`, `limvds`, `steplim`. A call has the algorithm's arguments, then a sign (the clamp runs in its frame, as SPICE's `type`), then the value a cold start
+begins at. The arguments are those the model computes at the point before. In the order of the source each call moves the second node of its branch with all that the calls before have tied to
+it, or the first one's side where a port hangs on the second. Ports stay, but for the bulk of a MOS transistor. `fetlimds` on both gate legs, `limvds` on the channel and `pnjlimds` on both bulk
+legs are one ladder, as in SPICE's loads: the leg that conducted is limited, then the channel, then the leg of the bulk that conducts now. A call that no point can meet beside the ones before it
+limits nothing, and is named (`VA0909`); solutions are the same. `linearize` takes `$limit` for its first argument: it is given the limited point.
+
+A cold start: the branches with a value to begin at, and the junctions at their critical voltage, from ground or the lowest port at 0 V.
+
+## Kernels by shape
+
+    vamsc --emit=core --shape=bsim4va_bench.shape -o bsim4va_bench.ll bsim4va.va
+
+A model asks at every call what its card answered long ago. A *shape* is a few cards that answer alike; for it `--shape` makes a **kernel**: the model as one straight line, without a branch, a table
+or a loop, on 1, 2, 4 or 8 elements at a time. BSIM4 with its charges and all partials is 1,555 operations, PSP103 3,941, BSIM-CMG on ASAP7's cards 2,226.
+
+    model bsim4va          the model, as --name gave it
+    kernel bsim4va_bench   the kernel's name in the symbols
+    reference s            the terminal without a row and a column: minus the others' sum
+    units                  numbers of the card that are 0, 1 or -1 on all cards and their neighbours are folded; `flags`: decisions alone,
+                           among them that an exponent is a small whole or half number
+    card                   then its lines, a card or more
+    temperature 300.15     kelvin
+    gmin 1e-12             what $simparam answers, by its name
+    p toxe 1.8e-9          a parameter
+
+A neighbour is the card with each given number that is not whole 2 to 6 % aside and the temperature by 3 K, two for a card: what is 1 by chance, `0.5 * (1 + (c / l)^e)` where both cards have l = c, stays a
+number. The cards are finished by the model's own set-up code. A shape made of one card serves almost nobody: take two that differ in all that varies in a circuit.
+
+The kernel's text has `layout`, `dc_pattern`, `linearize`, `linearize_static`, `accept`, `limit`, `seed` and `noise` under its own name, over the unknowns that the shape leaves, and
+
+| | |
+|---|---|
+| `example` | writes a card of the shape, finished: the model's words |
+| `admit` | from a finished card the kernel's table, and whether the kernel is this card's |
+
+| `window` | on the host: one instance at one step of a window of time steps (`vams_core_window_args`), limited against the point it was last evaluated at, evaluated there, currents and charges carried back to the iterate. For kernels without state whose unknowns are their terminals; in the others it traps |
+
+* **For a graphics card**, `--gpu=nvptx64[:sm_75]` beside `--shape` gives the image as a text of its own: one entry `<kernel>_window`, `vams_core_window_args` by value with pointers into global
+  memory, element = `ctaid.x * 128 + tid.x`, everything inlined, no contraction that is not written. It has the bits of the host's `window`.
+  `--gpu=amdgcn` gives the same for AMD's cards: an `amdgpu_kernel` with the arguments as its one parameter, a struct; element = `workgroup.id.x * 128 + workitem.id.x`, launched in groups of 128.
+  A test runs both images on a processor, with the bits of the host's; NVIDIA's has run on a card, **AMD's has not yet**. `zig cc -target amdgcn-amdhsa` of Zig 0.17.1 refuses every text
+  (it names both wave sizes); its Clang takes it: `zig clang --target=amdgcn-amd-amdhsa -mcpu=gfx1100 -nogpulib -O3 -c`.
+* **What `admit` asks**: a decision of the card between two ways to meet the bias, a number that was folded, a turn of a loop. One differs: false. A decision between two numbers (`if (x < 34) y = exp(x);`,
+  a clamp, whether a parameter was given) is none of the shape: `admit` works out both and the table gets what this card chooses. It refuses also a card with an entry that is no finite number where the
+  shape's cards have one, and one at which the kernel has no number at a fixed point.
+* **The table** stands one word behind the model's card (`card[words + 1 ..]`). With `mixed` it has four numbers an entry, a card a lane.
+* **It links with its model**: the noise, the cold start and the pattern at DC are the model's own at the merged unknowns' potentials. The symbol `vera_v14_<model>__made_<hash>` stands for the source
+  and the compiler; a kernel asks for the one it was made with, so another model's text fails at the link.
+* **The numbers are the model's by a tolerance**, not to the bit: 0 times anything is 0, divisors share a reciprocal, products go into sums (`fma`), the exponential and the logarithm are ones
+  without a table, within 1.1 ulp. The bits are the same at every width and in every lane. A voltage that is no number makes every current one that is none.
+* **Refused by name**: a loop or an index that depends on the bias, a voltage source, an inductance, a branch that the bias switches between a potential and a flow, a flow that is read before all
+  of it is contributed, `$fatal` where the shape reaches it.
+
+How (`src/backend/straight/`): the module's control flow is run on the cards with expressions for values (`walk.cpp`), decisions of the card taken and written down where the
+bias is met behind them and else worked out both ways, those of the bias as choices, loops unrolled. The expressions are a graph where equal ones are one (`graph.cpp`). Unknowns that the cards short become one, and potentials are taken against the reference (`kernel.cpp`). The partials come
+by eliminating the vertices with the fewest products first (`partials.cpp`); each partial carries the choices it has passed, so that what an arm not taken computes, infinity or no number, meets no
+zero. For that every value knows under which choices the source computes it. The clamps of `$limit` are choices too (`limit.cpp`). `emit.cpp` writes the nodes in the order in which a machine with an endless window would begin them: a processor looks some 200
+instructions ahead, less than one chain of roots, divisions and exponentials takes, and in the order of the outputs one chain stands behind the other. It is a fifth of the time for the same arithmetic. No name of a
+module, a parameter or a node stands in any of it.
+
+## How it is made
+
+`src/backend/core.cpp`. The kernels are those a GPU's thread has (`emitGpuLaneKernels`: no run-time library), made by LLVM's builder and printed, with
+derivatives four in a vector, the noise in a kernel of its own (`linearize` computes none), slices that only ask what a card shorts or refuses, what the `$limit` calls read, what state a point leaves, and one load for an element of a parameter array. The entries are written by hand as IR over
+tables (`core_entries.h`, `core_limit_entries.h`), once for every model; which nodes a limit moves is decided in `core_limit.cpp`. `portableIr` (`core_text.cpp`) takes out of the print what names a machine or what LLVM 22 does not read (`f0x...`, `+inf`). The whole is
+parsed again, verified, and searched for calls without a body.
+
+## Held to
+
+* `vamsc-test --exe-vs-run`: every testbench of `tests/` whose module this output takes, driven through it (`./model --device=core:...`), has the numbers of `--run`.
+* `unittests/test_core.cpp`: limits beside SPICE's rules written out, charges along accepted points, a batch in parts; a kernel beside its model; the same kernel from a device with other names.
+* `tools/core_kernel.py LIBRARY.so MODEL KERNEL KERNEL.shape`: a kernel beside `linearize` of its model on 5,000 points, half of them with ties, and on random cards near the shape's that `admit` takes:
+  within 1e-12 of the largest number of its plane, or within ten times what the model moves by with the last place of its inputs; each width, `mixed` and parts of a chunk by bits.
+* `tools/core_card.py LIBRARY.so MODEL KERNEL KERNEL.shape KERNEL.ptx`: the image on an NVIDIA card beside the host's `window`, bit for bit. On an RTX 3070, 17 of the simulator's shapes, 20 random windows
+  each, 1.9 million numbers: none differs.
+* `tools/core_compare.py MODEL.va OURS.so THEIRS.so [--idle]`: a device beside another compiler's on random cards, points and iterates, along accepted points. Against VerA 0.23.0, 200 cards of 20 points:
+  `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits. On 40 random cards near the defaults (four parameters or so
+  by up to a factor of 2) of 8 points, the 52 of the simulator's models that come out and take their default card: currents within 1e-12, but for `hisimsotb` (2e-9), one of 1e-27 A of `hfet1`, and cards of
+  `mesa` that move its threshold by tens of volts; charges and partials the same but for the rounding of what cancels; limited points and cold starts the same bits, but for `vdmos`, whose third limit no
+  point meets.

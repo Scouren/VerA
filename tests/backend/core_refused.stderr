@@ -1,0 +1,24 @@
+error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `analog initial`
+ --> tests/backend/core_refused.va:9:3
+  |
+9 |   analog initial x = 1.0;   //~ ERROR VA0908
+  |   ^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `initial_step`
+  --> tests/backend/core_refused.va:11:7
+   |
+11 |     @(initial_step) x = g;   //~ ERROR VA0908
+   |       ^^^^^^^^^^^^
+
+error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `idtmod`
+  --> tests/backend/core_refused.va:13:20
+   |
+13 |     I(a, c) <+ g * idtmod(V(a, c), 0.0, 1.0);   //~ ERROR VA0908
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `$bound_step`
+  --> tests/backend/core_refused.va:14:5
+   |
+14 |     $bound_step(1e-6);   //~ ERROR VA0908
+   |     ^^^^^^^^^^^^^^^^
+

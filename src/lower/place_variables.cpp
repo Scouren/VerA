@@ -147,10 +147,10 @@ void Lowering::placeVariables() {
     if (h.vars[v].function != kNone32) continue;  // placed per call, when the call is inlined
     if (h.vars[v].isArray || h.vars[v].seedInFunction) inMemory[v] = 1;
     // an output variable: observable after the evaluation
-    if (!persistent.has(v) && !inMemory[v] && !h.vars[v].output) continue;
+    if (!(persistent.has(v) && !h.vars[v].scratch) && !inMemory[v] && !h.vars[v].output) continue;
     memoryOf[v] = addMemory(v);
     inMemory[v] = h.vars[v].isArray || h.vars[v].seedInFunction;
-    out.memory.back().retained = persistent.has(v) || inMemory[v];
+    out.memory.back().retained = !h.vars[v].scratch && (persistent.has(v) || inMemory[v]);
     if (h.vars[v].output)
       out.outputs.push_back(AmirModule::OutputVar{h.vars[v].name, h.vars[v].desc, h.vars[v].units, memoryOf[v]});
   }

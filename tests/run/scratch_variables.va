@@ -1,0 +1,25 @@
+//@ args: --run
+// (* vera_scratch *), VerA's: a variable that every evaluation begins with its initial value, whatever the last one left.
+//! time 0, 1, 2
+//! wave V(a) = 1, 2, 3
+`include "disciplines.vams"
+module scratch_variables(a);
+  inout a;
+  electrical a;
+  real kept;
+  (* vera_scratch *) real sum;
+  (* vera_scratch *) integer count = 5;
+  analog begin : body
+    (* vera_scratch *) real bin[0:3];
+    (* vera_scratch = 0 *) real held[0:1];
+    integer at;
+    at = V(a) - 1.0;
+    bin[at] = bin[at] + V(a);   // never what the last point left
+    held[1] = held[1] + V(a);
+    sum = sum + bin[0] + 10.0 * bin[1] + 100.0 * bin[2];
+    kept = kept + 1.0;
+    count = count + 1;
+    I(a) <+ sum;
+    $strobe("sum=%g kept=%g held=%g count=%0d", sum, kept, held[1], count);
+  end
+endmodule

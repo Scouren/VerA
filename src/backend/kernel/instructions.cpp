@@ -142,7 +142,97 @@ void KernelEmitter::copyOf(uint32_t i, uint32_t a) {
   follow(i, a);
 }
 
+// Per instruction, whether it is an integer that may be NaN (a modulus by 0) or beyond 32 bits (`floor` of a real), so that
+// its conversion to an i32 is not defined. All other operations wrap or saturate, and `set` lets no such number into a card.
+std::vector<uint8_t> KernelEmitter::wildIntegers(const AmirModule& of, const std::vector<AmirModule>& setUp) {
+  const std::vector<ir::Inst>& insts = of.body.insts;
+  bool card = false;  // a default that the set-up computes is one
+  for (const AmirModule& setup : setUp) {
+    const std::vector<uint8_t> there = wildIntegers(setup, {});
+    for (const ir::Inst& in : setup.body.insts)
+      card |= static_cast<AOp>(in.op) == AOp::ParamSet && in.b != kNone32 && there[in.b];
+  }
+  std::vector<uint8_t> wild(insts.size(), 0), variable(of.memory.size(), 0);
+  auto from = [&](uint32_t v) {
+    return v != kNone32 && wild[v];
+  };
+  auto isWild = [&](const ir::Inst& in) -> bool {
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Mod: return static_cast<AOp>(insts[in.b].op) != AOp::Const || of.consts[insts[in.b].a] == 0.0;
+      case AOp::Call:
+      case AOp::CallN:
+      case AOp::CallOp:
+      case AOp::SysQuery:
+      case AOp::Cvt:
+      case AOp::Bitcast: return true;
+      case AOp::Param: return card;
+      case AOp::Phi: return from(in.a) || from(in.b);
+      case AOp::Select: return from(in.b) || from(in.c);
+      case AOp::Arg: return from(in.a);
+      case AOp::Load: return variable[in.a];
+      default: return false;
+    }
+  };
+  for (bool more = true; more;) {  // (a mark is never taken back: at most one round per value)
+    more = false;
+    for (uint32_t i = 0; i < insts.size(); ++i) {
+      const ir::Inst& in = insts[i];
+      uint8_t* mark = nullptr;
+      if (static_cast<AOp>(in.op) == AOp::Store) {
+        if (from(in.c)) mark = &variable[in.a];
+      } else if (in.type == Type::Integer && isWild(in)) {
+        mark = &wild[i];
+      }
+      if (mark && !*mark) *mark = 1, more = true;
+    }
+  }
+  return wild;
+}
+
+void KernelEmitter::readIntegers() {
+  if (!x.core) return;
+  wild_ = wildIntegers(m, whole ? whole->setup : m.setup);  // (a part of a module has no set-up)
+  findElementRuns();
+}
+
+void KernelEmitter::findElementRuns() {
+  const std::vector<ir::Inst>& insts = body.insts;
+  runs_.assign(insts.size(), {});
+  auto is = [&](uint32_t v, AOp op) {
+    return v < insts.size() && static_cast<AOp>(insts[v].op) == op;
+  };
+  for (uint32_t i = 0; i < insts.size(); ++i) {
+    const ir::Inst& in = insts[i];
+    if (static_cast<AOp>(in.op) != AOp::Select || in.type == Type::String || !is(in.b, AOp::Param)) continue;
+    ElementRun run{.param = insts[in.b].a, .count = 1, .rest = in.c};
+    if (is(in.a, AOp::LogNot)) {  // `i == 0`
+      run.index = insts[in.a].a;
+    } else if (is(in.a, AOp::CmpEq) && is(insts[in.a].b, AOp::Const)) {
+      const double number = m.consts[insts[insts[in.a].b].a];
+      if (!(number >= 0.0 && number < 65536.0) || number != std::floor(number)) continue;
+      run.index = insts[in.a].a, run.number = static_cast<uint32_t>(number);
+    } else {
+      continue;
+    }
+    if (insts[run.index].type != Type::Integer || wild_[run.index]) continue;
+    if (in.c < i)
+      if (const ElementRun& next = runs_[in.c];
+          next.count != 0 && next.index == run.index && next.number == run.number + 1 && next.param == run.param + 1)
+        run.count += next.count, run.rest = next.rest;
+    runs_[i] = run;
+  }
+}
+
 void KernelEmitter::choose(uint32_t i, const ir::Inst& in) {
+  if (isRun(i)) {  // side by side in the card: one load
+    const ElementRun& run = runs_[i];
+    LLVMValueRef index = LLVMBuildSExt(b, int32(value(i, run.index)), x.i64, ""),
+                 place = LLVMBuildSub(b, index, x.ci64(run.number), ""),
+                 inside = LLVMBuildICmp(b, LLVMIntULT, place, x.ci64(run.count), ""),
+                 at = LLVMBuildSelect(b, inside, place, x.ci64(0), "");
+    val_[i] = select(inside, load(element(P, run.param, at)), value(i, run.rest));
+    return;
+  }
   LLVMValueRef cond = truth(i, in.a);
   val_[i] = select(cond, value(i, in.b), value(i, in.c));
   if (!W_) return tangents(i, [&](uint32_t u) { return select(cond, tangent(in.b, u), tangent(in.c, u)); });
@@ -297,6 +387,13 @@ void KernelEmitter::arithmetic(uint32_t i, const ir::Inst& in) {
   if (op == AOp::Pow && !(in.flags & ir::kTangent)) domain(Builtin::Pow, a, y);  // the interpreter never runs that
 
   const bool integer = in.type == Type::Integer;  // 32-bit two's complement (evalArith, base/int_semantics.h)
+  if (integer && isInt32(in.a) && isInt32(in.b) && (op == AOp::Add || op == AOp::Sub || op == AOp::Mul)) {
+    LLVMValueRef p = int32(a), q = int32(y);
+    val_[i] = ofInt32(op == AOp::Add   ? LLVMBuildAdd(b, p, q, "")
+                      : op == AOp::Sub ? LLVMBuildSub(b, p, q, "")
+                                       : LLVMBuildMul(b, p, q, ""));
+    return;
+  }
   switch (op) {
     case AOp::Add: v = integer ? wrap32(fadd(a, y)) : fadd(a, y); break;
     case AOp::Sub: v = integer ? wrap32(fsub(a, y)) : fsub(a, y); break;
@@ -332,7 +429,7 @@ void KernelEmitter::arithmetic(uint32_t i, const ir::Inst& in) {
     case AOp::Div: quotient(i, in.a, in.b, v, y); break;
     case AOp::Mod: lin(i, in.a, one, true, in.b, fneg(intrinsic("llvm.trunc", fdiv(a, y))), true); break;
     default:
-      lin(i, in.a, powSlope(a, y, v), finiteSlope(Builtin::Pow, in.a, in.b), in.b,
+      lin(i, in.a, finiteOrZero(Builtin::Pow, powSlope(a, y, v)), finiteSlope(Builtin::Pow, in.a, in.b), in.b,
           deps(in.b).empty() ? zero : select(greater(a, zero), fmul(v, libm("log", a)), zero));
       break;
   }
@@ -376,6 +473,31 @@ void KernelEmitter::compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p)
                                             : LLVMIntSGE;
     val_[i] = number(LLVMBuildICmp(b, q, order, x.ci32(0), ""));
     return;
+  }
+  if (isInt32(in.a) && isInt32(in.b)) {
+    const LLVMIntPredicate q = p == LLVMRealOLT   ? LLVMIntSLT
+                               : p == LLVMRealOLE ? LLVMIntSLE
+                               : p == LLVMRealOGT ? LLVMIntSGT
+                               : p == LLVMRealOGE ? LLVMIntSGE
+                               : p == LLVMRealOEQ ? LLVMIntEQ
+                                                  : LLVMIntNE;
+    val_[i] = flagNumber(i, LLVMBuildICmp(b, q, int32(value(i, in.a)), int32(value(i, in.b)), ""));
+    return;
+  }
+  // An integer against a constant, as a `case` is made of: of such comparisons LLVM makes a table of jumps, of numbers not.
+  // Saturated, NaN is 0 and what is out of range an end: against those three the numbers are compared.
+  const ir::Inst &counted = body.insts[in.a], &other = body.insts[in.b];
+  if (x.core && (p == LLVMRealOEQ || p == LLVMRealUNE) && counted.type == Type::Integer &&
+      other.type == Type::Integer && static_cast<AOp>(other.op) == AOp::Const) {
+    const double k = m.consts[other.a];
+    const bool wild = wild_[in.a];
+    if (k == std::floor(k) && std::fabs(k) < 2147483647.0 && !(wild && k == 0.0)) {
+      LLVMValueRef whole = wild ? saturated(value(i, in.a), x.i32) : LLVMBuildFPToSI(b, value(i, in.a), x.i32, "");
+      val_[i] =
+          flagNumber(i, LLVMBuildICmp(b, p == LLVMRealOEQ ? LLVMIntEQ : LLVMIntNE, whole,
+                                      LLVMConstInt(x.i32, static_cast<uint64_t>(static_cast<int64_t>(k)), 1), ""));
+      return;
+    }
   }
   val_[i] = flagNumber(i, LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), ""));
 }

@@ -132,7 +132,8 @@ std::vector<std::vector<uint32_t>> KernelEmitter::laneGroups(const std::vector<u
 // Which unknowns share a vector: all of them if they fit, else those most values depend on together.
 void KernelEmitter::chooseTangentLanes() {
   W_ = 0;
-  if (point() || setup() || lanes_ || device_ || noise_ || unwieldy(m)) return;
+  // (a device of --emit=core is a GPU's kernel for one thread, but its arrays have a stride of 1 and a CPU's vectors)
+  if (point() || setup() || ((lanes_ || device_) && !x.core) || noise_ || unwieldy(m)) return;
   const uint32_t cols = D.unknowns + static_cast<uint32_t>(D.aux.size());
   std::vector<uint32_t> uses(cols, 0);
   uint64_t scalars = 0;
@@ -147,7 +148,7 @@ void KernelEmitter::chooseTangentLanes() {
   if (present.size() < 2 || present.size() > 256) return;
   // Four lanes also where eight would do: a compact model has 4 to 10 unknowns, so a 512-bit vector is half
   // empty and costs its two ports whole (PSP103 2.25 us an iterate against 3.0, HICUM 0.86 / 1.05).
-  unsigned w = std::min(4u, x.target.vectorWidth);
+  unsigned w = x.core ? 4u : std::min(4u, x.target.vectorWidth);
   while (w > 2 && w / 2 >= present.size()) w /= 2;
   if (w < 2) return;
   std::vector<std::vector<uint32_t>> members{present};

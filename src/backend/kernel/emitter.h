@@ -85,6 +85,8 @@ class KernelEmitter {
   const AmirModule* whole = nullptr;  // of a part of a module: it is checked if the whole is
   const CardPattern* pattern = nullptr;  // <m>_setup_env: decides SetupPlan::narrow
   Part part = Part::Whole;
+  bool leavesState =
+      true;  // false: nobody asks what the evaluation leaves in the variables (--emit=core has `states` for that)
   uint32_t carried = kNone32;
   bool classKernel = false;  // of repeated components (reroll.h): only the rows that something is added to are written
   bool matrix = true;        // ... and the entries of the matrix
@@ -366,16 +368,20 @@ class KernelEmitter {
   LLVMValueRef select(LLVMValueRef c, LLVMValueRef a, LLVMValueRef e);
   LLVMValueRef wrap32(LLVMValueRef v);
   LLVMValueRef bits(LLVMValueRef v);
+  LLVMValueRef saturated(LLVMValueRef v, LLVMTypeRef to);
   LLVMValueRef realToInt32(LLVMValueRef v);
   bool longArith(uint32_t i, const ir::Inst& in);
   LLVMValueRef powInt32(LLVMValueRef a, LLVMValueRef y);
   LLVMTypeRef powInt64Type();
   LLVMValueRef powInt64();
   LLVMValueRef powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRef v);
-  static bool finiteSlope(Builtin bi);
+  bool finiteSlope(Builtin bi) const;
+  bool endOfDomain(Builtin bi) const;
+  LLVMValueRef finiteOrZero(Builtin bi, LLVMValueRef slope);
   Range range(uint32_t id, int depth = 6) const;
   bool finiteSlope(Builtin bi, uint32_t a, uint32_t y = kNone32) const;
   Math math(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second = true, bool positive = false);
+  Math slopes(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second = true, bool positive = false);
   Math math2(Builtin bi, LLVMValueRef a, LLVMValueRef y, bool derivatives, bool second);
   LLVMValueRef clog2(LLVMValueRef low, LLVMValueRef high);
   LLVMValueRef flagNumber(uint32_t i, LLVMValueRef flag);
@@ -403,6 +409,34 @@ class KernelEmitter {
   LLVMValueRef sysQuery(Builtin what);
   void copyOf(uint32_t i, uint32_t a);
   void choose(uint32_t i, const ir::Inst& in);
+  // An element of a parameter array by a number that is computed: `i == k ? p : i == k + 1 ? p + 1 : ... : rest`, which
+  // Lowering::elementOfList makes of it (--emit=core alone has a parameter an element).
+  struct ElementRun {
+    uint32_t index = kNone32, number = 0, param = 0, count = 0, rest = kNone32;
+  };
+  std::vector<ElementRun> runs_;  // per instruction that is one, of two and more
+  std::vector<uint8_t> wild_;     // --emit=core: per instruction, an integer that may be NaN or beyond 32 bits
+  // --emit=core: whether v is an integer that is one of 32 bits. Such values are added, compared, carried round loops and used as
+  // indices as an i32 (int32); the double beside it (val_) is made of that and vanishes where nobody reads it.
+  bool isInt32(uint32_t v) const {
+    return x.core && !wild_.empty() && v < wild_.size() && body.insts[v].type == Type::Integer && !wild_[v];
+  }
+  LLVMValueRef int32(LLVMValueRef v);
+  LLVMValueRef ofInt32(LLVMValueRef v) { return LLVMBuildSIToFP(b, v, x.f64, ""); }
+  std::unordered_map<uint32_t, LLVMValueRef> wholePhi_;  // the phis of such values
+  static std::vector<uint8_t> wildIntegers(const AmirModule& of, const std::vector<AmirModule>& setUp);
+  void readIntegers();
+  void findElementRuns();
+  // Whether instruction i is read with one load.
+  bool isRun(uint32_t i) const { return i < runs_.size() && runs_[i].count >= 4 && D.dep[i].empty(); }
+  // The operands whose values instruction i reads.
+  template <class F>
+  void eachRead(uint32_t i, F&& f) const {
+    if (isRun(i))
+      f(runs_[i].index), f(runs_[i].rest);
+    else
+      eachOperand(body.insts[i], f);
+  }
   void call(uint32_t i, const ir::Inst& in);
   void negate(uint32_t i, const ir::Inst& in);
   LLVMValueRef converted(LLVMValueRef v, Type from, Type to);
@@ -566,7 +600,6 @@ class KernelEmitter {
   LLVMValueRef cardCache_ = nullptr;                     // the block of SetupPlan::card
   LLVMValueRef warmCard_ = nullptr, warmOwn_ = nullptr;  // where this evaluation reads the warm cells
   std::vector<uint32_t> given_;                          // device: the parameters param_given has a row for
-  std::vector<std::string> simparams_;
 
   LLVMValueRef zero = nullptr, one = nullptr;
   LLVMTypeRef strTy = nullptr;  // {pointer, length}, as vams_str

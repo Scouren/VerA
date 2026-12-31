@@ -175,6 +175,49 @@ void emitGpuImage(Compilation& c, std::span<const ModelInput> models, std::span<
   c.output += irDump ? ir : image;
 }
 
+// --emit=core: the text of the one device.
+void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenOptions& codegen) {
+  ModelInput device = models[0];
+  const std::string module(c.strings.str(device.name())),
+      name = c.options.coreName.empty() ? module : c.options.coreName;
+  auto refuse = [&](DiagSpan at, const std::string& why) {
+    c.diags.report(DiagId::CoreRefused, at).arg(module).arg(why);
+  };
+  if (models.size() > 1) return refuse({}, "the source has more than one device (`--top` chooses one)");
+  if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
+    return refuse({}, "`" + name + "` is no name of a symbol (`--name` gives one)");
+  std::vector<GpuGap> timers;
+  const std::unique_ptr<AmirModule> withoutEvents = coreModule(*device.analog, timers);
+  if (withoutEvents) device.analog = withoutEvents.get();
+  for (const GpuGap& g : timers)
+    c.diags.report(DiagId::CoreNoTimer, g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}).arg(g.what);
+  if (const std::vector<GpuGap> gaps = coreGaps(device, codegen, c.strings); !gaps.empty()) {
+    for (const GpuGap& g : gaps)
+      refuse(g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}, "it uses " + g.what);
+    return;
+  }
+  CodegenOptions options = codegen;
+  options.coreSource = kFnvOffset;
+  for (uint32_t f = 0; f < c.sm.fileCount(); ++f)
+    if (!c.sm.path(FileId{f}).starts_with('<'))  // (<command line>: -D)
+      options.coreSource = fnv1a(c.sm.text(FileId{f}), options.coreSource);
+  if (!c.options.coreShape.empty()) {
+    const size_t number = static_cast<size_t>(models[0].analog - c.amir.modules.data());
+    const auto shape = shapeOf(c, number, c.options.coreShape);
+    if (!shape) return refuse({}, shape.error());
+    if (const auto kernel = compileCoreKernel(device, c.strings, options, c.target, *shape))
+      c.output += kernel->ir;
+    else
+      refuse(kernel.error().origin ? tokenSpan(c.ast, NodeId(kernel.error().origin)) : DiagSpan{}, "no kernel for the shape: " + kernel.error().what);
+    return;
+  }
+  const auto text = compileCore(device, c.strings, options, c.target, name);
+  if (!text) return refuse({}, text.error());
+  c.output += text->ir;
+  for (const GpuGap& g : text->unlimited)
+    c.diags.report(DiagId::CoreUnlimited, g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}).arg(g.what);
+}
+
 // ---- the tasks --------------------------------------------------------------------------------
 // One codegen unit is one task: it builds its LLVM IR and adds a task per LLVM module
 // (src/backend/llvm_compile.cpp) to the same queue. After the units: one object per GPU image.
@@ -248,6 +291,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     return;
   }
 
+  if (o.emit == EmitKind::Core) return emitCore(c, models, codegen);
   const IrDump dump = dumping(c, "llvm") ? IrDump::Emitted : dumping(c, "llvm-opt") ? IrDump::Optimized : IrDump::None;
   std::vector<size_t> onGpu;
   if (!codegen.gpu.empty()) {

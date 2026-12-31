@@ -74,6 +74,40 @@ TEST(an_output_that_cannot_be_written_is_an_error) {
     CHECK_EQ(run({"--emit=rtlil", "-o", "/dev/full", "m.v"}, kWire), 2);
 }
 
+// --depfile names every file that an output is made of, the shape of a kernel too, by a rule that make reads.
+TEST(a_depfile_names_what_an_output_is_made_of) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-dep-" + std::to_string(getpid()));
+  fs::create_directories(dir / "with space");
+  const std::string source = dir / "m.va", inner = dir / "with space" / "inner.va", deep = dir / "deep.va",
+                    shape = dir / "s.shape", out_ = dir / "m.ll", rule = dir / "m.d";
+  std::ofstream(source) << "`include \"inner.va\"\nmodule m(a, c); inout a, c; electrical a, c; parameter real g = `G; "
+                           "analog I(a, c) <+ g * V(a, c); endmodule\n";
+  std::ofstream(inner) << "nature V access = V; units = \"V\"; abstol = 1e-6; endnature\nnature I access = I; units = "
+                          "\"A\"; abstol = 1e-12; endnature\n"
+                          "discipline electrical potential V; flow I; enddiscipline\n`include \"deep.va\"\n";
+  std::ofstream(deep) << "`define G 1e-3\n";
+  std::ofstream(shape) << "model m\nkernel k\nflags\ncard\ntemperature 300\n";
+  std::string out, err;
+  auto made = [&](std::vector<std::string> args) {
+    for (const std::string& more :
+         {std::string("--emit=core"), "--depfile=" + rule, "-I" + (dir / "with space").string(),
+          std::string("-I") + dir.string(), std::string("-o"), out_, source})
+      args.push_back(more);
+    CHECK_EQ(runCompiler(*parseArgs(args), out, err), 0);
+    std::ifstream file(rule);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+  const std::string plain = made({}), kernel = made({"--shape=" + shape});
+  CHECK(plain.starts_with(out_ + ": "));
+  for (const std::string& path : {source, (dir / "with\\ space").string() + "/inner.va", deep}) {
+    CHECK(plain.contains(path) && kernel.contains(path));
+  }
+  CHECK(!plain.contains(shape) && kernel.contains(shape));
+  CHECK(!parseArgs(std::vector<std::string>{"--emit=core", "--depfile=x.d", "m.va"}));
+  fs::remove_all(dir);
+}
+
 TEST(an_input_is_never_overwritten) {
   const std::filesystem::path source =
       std::filesystem::temp_directory_path() / ("vamsc_input_" + std::to_string(getpid()) + ".v");

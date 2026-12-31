@@ -51,4 +51,17 @@ struct NoiseSplit {
 std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint8_t>& setup,
                                      const std::vector<uint8_t>& noisy, bool ac = false);
 
+// The module that does the effects `kept` (per instruction) and nothing else, with the module's instruction and variable numbers.
+// A flow that is contributed is 0 in it. Nothing: a module that does not begin with the constant 0.
+std::optional<AmirModule> onlyEffects(const AmirModule& m, const std::vector<uint8_t>& kept);
+
+// The module without the effects `gone`, with its instruction and variable numbers. As it is, if it does not begin with the constant 0.
+AmirModule withoutEffects(const AmirModule& m, const std::vector<uint8_t>& gone);
+// m with the first argument in place of every $limit, as at a point that was limited before; nothing where m has none.
+std::optional<AmirModule> withoutLimits(const AmirModule& m);
+
+// The module with the instructions `kept` and what they read. `setup`: as for splitObservers. Nothing: as onlyEffects.
+std::optional<AmirModule> onlyWith(const AmirModule& m, const std::vector<uint8_t>& setup,
+                                   const std::vector<uint8_t>& kept);
+
 }  // namespace vams

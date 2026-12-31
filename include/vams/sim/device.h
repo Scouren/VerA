@@ -204,6 +204,8 @@ struct NoiseGen {
   std::vector<std::pair<double, double>> points;
   bool logTable = false;
 };
+// An unknown as VerA exports it with a generator (vams/ir/noise.h): Z and two hex digits for anything but [A-Za-z0-9_].
+std::string exportedName(const std::string& name);
 
 // One declaration's `desc` / `units` as the device publishes them for a host's help and
 // operating-point reports (LRM 2.9.2, 3.2.1, 3.4.3, 3.6.3.1): kind is parameter, variable

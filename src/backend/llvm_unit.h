@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../../runtime/vams_device.h"
 #include "vams/backend/codegen.h"
 #include "vams/backend/llvm_c.h"
 #include "vams/ir/noise.h"
@@ -60,6 +61,9 @@ std::string_view mathName(Builtin b);  // empty: not a library function (a singl
 LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes);
 // log of a number known to be positive and not subnormal, for lanes: without what the others need. Targets with fma only.
 inline constexpr std::string_view kLogPositive = "log_positive";
+// Without tables and without most special cases, within 1.1 ulp (gm_kernels.h): for kernels by shape.
+inline constexpr std::string_view kExpStraight = "exp_straight", kLogStraight = "log_straight",
+                                  kLogStraightPositive = "log_straight_positive";
 LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a,
                       LLVMValueRef c);                 // one lane, a call that keeps the vector registers, or null
 std::string_view mathCallee(std::string_view symbol);  // the function a one-lane callee is ("exp"), or empty
@@ -80,8 +84,9 @@ const char* mathIntrinsic(Builtin b);
 struct Unit {
   std::string tag = "unit";                // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
   std::unordered_set<LLVMValueRef> parts;  // the functions cut out of large ones (llvm_split.cpp)
-  uint32_t terminals =
-      kNone32;  // of the module being emitted, for an OSDI library (kernel/node_table.cpp directBranches); kNone32: not said
+  uint32_t terminals = kNone32;  // of the module being emitted, for an OSDI library and --emit=core
+                                 // (kernel/node_table.cpp directBranches); kNone32: not said
+  bool core = false;       // for --emit=core: $limit gives its arguments, not a limited value (KernelEmitter::deviceLimit)
   bool largeBody = false;  // a kernel is compiled `optnone` (kernel/): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
@@ -442,8 +447,40 @@ struct CfgNodeKernels {
 // The node form for the instance `lane` of a struct of arrays, for a GPU's thread (internal functions): nodes and resist
 // end with (env, lane, stride, the distance to the card's lane), env a vams_lane_env; setup is (P, temperature, cache, env,
 // lane, stride), or null: they read no cache.
+// The fields of an instance of --emit=core, where an evaluation has them: the multiplier, the time, whether time stands still.
+constexpr uint32_t kCoreTime = 1, kCoreStatic = 2, kCoreFields = 3;
+// Where a card of --emit=core has what stands behind its parameters.
+struct CoreCard {
+  uint32_t given, temperature,
+      simparams;  // a byte per parameter; kelvin; a number per name of cfgSimparams, NaN: not said
+  explicit CoreCard(size_t parameters)
+      : given(static_cast<uint32_t>(parameters)), temperature(given + (given + 7) / 8), simparams(temperature + 1) {}
+};
 struct GpuLaneKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, setup = nullptr;
+  NodeTable table;
+  uint32_t cache = 0;  // numbers the set-up computes
+  std::vector<uint32_t> twin;  // --emit=core, per net: an earlier one whose charge is this one's with the sign turned, or kNone32
+  uint32_t returnNet =
+      kNone32;  // --emit=core: the net that most contributions of a charge have second; kNone32: none, or two
+  // For --emit=core: like `resist`, for what a card alone is asked: which branches it shorts, whether the model refuses it. Null:
+  // nothing of the kind. What it writes: a number per node, then one per entry.
+  LLVMValueRef check = nullptr;
+  uint32_t checkNodes = 0, checkEntries = 0;
+  // For --emit=core: like `resist`, for the noise alone, which `nodes` and `resist` do not compute then. It reads no cache.
+  LLVMValueRef noise = nullptr;
+  // For --emit=core: like `resist`, for the arguments of the $limit calls, and for the state after a point (and the tasks that say
+  // something then), alone. Null: `nodes` does it.
+  LLVMValueRef limits = nullptr, states = nullptr;
+  LLVMValueRef values = nullptr;  // ... and for the output variables, with CodegenOptions::coreValues
+  std::optional<std::vector<uint32_t>>
+      noiseGiven;  // the parameters whose given flag `noise` reads; none: by a computed number
+  // For --emit=core: per unknown the unknowns that its current depends on at rest with a card, a program over sets of them
+  // (CardPattern) that reads what the set-up computed. kNone32: all that the table declares.
+  std::vector<vams_dev_set_op> restOps;
+  std::vector<uint64_t> restSets;
+  std::vector<uint32_t> restRows;
+  std::vector<uint8_t> idle;  // for --emit=core: per entry of the table, its resistive value is 0 for every card and point
 };
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m,
                                                               const StringInterner& strings, const std::string& name);
@@ -472,7 +509,6 @@ struct CfgEnvUse {
   bool ops = false;  // operators with a history: states to commit, breakpoints
 };
 CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks);
-std::vector<std::string> cfgSimparams(const AmirModule& m);  // the names $simparam reads, "iteration" aside
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m,

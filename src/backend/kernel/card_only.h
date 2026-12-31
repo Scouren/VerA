@@ -29,6 +29,7 @@ struct CardOnly {
   bool atInitialStep;                 // of an evaluation in which initial_step is true
   std::shared_ptr<CardOnly> initial;  // that view, for settled()
   std::vector<uint32_t> storedOnce;   // per memory variable: the value of its only store, or kNone32
+  bool simparams = false;             // the card has what $simparam reads (--emit=core)
   bool freshState = false;            // at the initial step the variables hold their initial values (an OSDI instance)
   explicit CardOnly(const AmirModule& module, bool initialStep = false)
       : m(module), memo(module.body.insts.size(), -1), atInitialStep(initialStep) {}
@@ -49,13 +50,21 @@ struct CardOnly {
 
 // The phis of variables that an `@(initial_step)` sets from the card for good (CardOnly::settled).
 // `freshState`: whenever that event is true, no point has been accepted since the state was set to its initial values.
-std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState);
+// `simparams`: CardOnly::simparams.
+std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState, bool simparams = false);
 
 // The module without the variables that only seem to keep a value: `if (flsh == 0) t = f(card); else t = g(V);`, or no
 // else at all. The card decides whether an evaluation assigns the variable. If it does, nothing reads what the last one
 // left; if not, that is the initial value for good. So the load is that constant. For an instance whose state starts
 // afresh with every card (OSDI). Null: there is none.
 std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m);
+
+// Per instruction of a device of --emit=core whether a potential, a flow, the state, the time or the instance can reach it: by a
+// value, by what decides between values, round loops and through variables. CardOnly asks the opposite of what stands in the set-up and
+// says no to all that goes round a loop.
+std::vector<uint8_t> reachedByThePoint(const AmirModule& m);
+// Per block whether the card alone decides that it runs, by the same reading.
+std::vector<uint8_t> blocksOfTheCard(const AmirModule& m);
 
 // Per memory variable: every evaluation stores it whole before it loads it (what a loop computes in): it carries nothing
 // from one evaluation to the next.

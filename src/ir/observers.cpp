@@ -66,6 +66,13 @@ void clear(const AmirModule& m, ir::Inst& in) {
   in = ir::Inst{static_cast<uint8_t>(AOp::Const), type, 0, m.body.insts[0].a, kNone32, kNone32};
 }
 
+// To be made a part of m.
+AmirModule copyOf(const AmirModule& m) {
+  AmirModule part = m;
+  part.simparams = cfgSimparams(m);
+  return part;
+}
+
 // 0 for the calls that `which` names, and for what was computed for them alone.
 template <class Which>
 void clearCalls(AmirModule& part, Which&& which) {
@@ -277,7 +284,7 @@ class ObserverSplitter {
     std::ranges::stable_sort(out.order, {}, group);
     std::vector<uint32_t> place(vars, 0);
     AmirModule& w = out.whole;
-    w = m;
+    w = copyOf(m);
     w.memory.clear();
     uint32_t cells = 0;
     for (uint32_t v : out.order) {
@@ -310,6 +317,85 @@ std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vect
   return ObserverSplitter(m, setup, noisy, storedFirst, later).make();
 }
 
+// With a load come the stores of the variable, in this evaluation or before it in a loop.
+static void closeWithStores(const AmirModule& m, Reach& r) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  for (bool changed = true; changed;) {
+    r.close();
+    changed = rootProbedFlows(m, r);
+    std::vector<uint8_t> loaded(m.memory.size(), 0);
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (r.live[i] && static_cast<AOp>(insts[i].op) == AOp::Load) loaded[insts[i].a] = 1;
+    for (uint32_t i = 0; i < insts.size(); ++i)
+      if (static_cast<AOp>(insts[i].op) == AOp::Store && loaded[insts[i].a] && !r.live[i]) r.root(i), changed = true;
+  }
+}
+
+std::optional<AmirModule> onlyEffects(const AmirModule& m, const std::vector<uint8_t>& kept) {
+  if (!startsWithZero(m)) return std::nullopt;
+  AmirModule part = copyOf(m);
+  // A flow says by being contributed what it says here: its value is not asked for.
+  for (uint32_t i = 0; i < part.body.insts.size(); ++i)
+    if (ir::Inst& in = part.body.insts[i]; kept[i] && (static_cast<AOp>(in.op) == AOp::ContribFlow ||
+                                                       (static_cast<AOp>(in.op) == AOp::ContribKeyed && in.b != 0)))
+      in.c = 0;
+  const std::vector<uint8_t> nothing(m.body.insts.size(), 0);
+  const AmirModule source = part;
+  Reach r(source, nothing, false);
+  for (uint32_t i = 0; i < source.body.insts.size(); ++i)
+    if (isTerminator(source.body.insts[i]) || kept[i]) r.root(i);
+  closeWithStores(source, r);
+  keepOnly(r, part);
+  DiagSink scratch(nullptr);
+  PassContext ctx{scratch};
+  runDce(part, ctx);
+  return part;
+}
+
+AmirModule withoutEffects(const AmirModule& m, const std::vector<uint8_t>& gone) {
+  AmirModule part = copyOf(m);
+  for (uint32_t i = 0; startsWithZero(m) && i < gone.size(); ++i)
+    if (gone[i]) clear(m, part.body.insts[i]);
+  return part;
+}
+
+std::optional<AmirModule> withoutLimits(const AmirModule& m) {
+  std::vector<uint32_t> is(m.body.insts.size());
+  bool any = false;
+  for (uint32_t i = 0; i < is.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    const bool limits =
+        static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit && in.b != kNone32;
+    is[i] = limits ? is[m.body.insts[in.b].a] : i;  // (an argument stands before the call)
+    any = any || limits;
+  }
+  if (!any || !startsWithZero(m)) return std::nullopt;
+  AmirModule plain = copyOf(m);
+  for (uint32_t i = 0; i < is.size(); ++i) {
+    ir::Inst& in = plain.body.insts[i];
+    if (is[i] != i) {
+      clear(m, in);
+      continue;
+    }
+    const ir::OpInfo& info = kAmirOps[in.op];
+    for (const auto& [kind, v] : {std::pair(info.a, &in.a), std::pair(info.b, &in.b), std::pair(info.c, &in.c)})
+      if ((kind == ir::Operand::V || kind == ir::Operand::O) && *v < is.size()) *v = is[*v];
+  }
+  return plain;
+}
+
+std::optional<AmirModule> onlyWith(const AmirModule& m, const std::vector<uint8_t>& setup,
+                                   const std::vector<uint8_t>& kept) {
+  if (!startsWithZero(m)) return std::nullopt;
+  Reach r(m, setup, false);
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i)
+    if (isTerminator(m.body.insts[i]) || kept[i]) r.root(i);
+  closeWithStores(m, r);
+  AmirModule part = copyOf(m);
+  keepOnly(r, part);
+  return part;
+}
+
 std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint8_t>& setup,
                                      const std::vector<uint8_t>& noisy, bool ac) {
   const std::vector<ir::Inst>& insts = m.body.insts;
@@ -321,16 +407,7 @@ std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint
   for (uint32_t i = 0; i < insts.size(); ++i)
     if (isTerminator(insts[i]) || isSource(insts[i]) || (isContribution(static_cast<AOp>(insts[i].op)) && noisy[i]))
       r.root(i);
-  // With a load come the stores of the variable, in this evaluation or before it in a loop.
-  for (bool changed = true; changed;) {
-    r.close();
-    changed = rootProbedFlows(m, r);
-    std::vector<uint8_t> loaded(m.memory.size(), 0);
-    for (uint32_t i = 0; i < insts.size(); ++i)
-      if (r.live[i] && static_cast<AOp>(insts[i].op) == AOp::Load) loaded[insts[i].a] = 1;
-    for (uint32_t i = 0; i < insts.size(); ++i)
-      if (static_cast<AOp>(insts[i].op) == AOp::Store && loaded[insts[i].a] && !r.live[i]) r.root(i), changed = true;
-  }
+  closeWithStores(m, r);
   NoiseSplit out;
   for (uint32_t i = 0; i < insts.size(); ++i) {
     if (!r.live[i] || setup[i]) continue;
@@ -344,9 +421,9 @@ std::optional<NoiseSplit> splitNoise(const AmirModule& m, const std::vector<uint
     else if (b != Builtin::InitialStep && b != Builtin::FinalStep && b != Builtin::Limit)
       return std::nullopt;
   }
-  out.quiet = m;
+  out.quiet = copyOf(m);
   clearCalls(out.quiet, isSource);
-  out.noise = m;
+  out.noise = copyOf(m);
   keepOnly(r, out.noise);
   for (uint32_t i = 0; i < insts.size(); ++i)  // the other part checks it
     if (!r.live[i] && domainChecked(insts[i])) clear(m, out.noise.body.insts[i]);

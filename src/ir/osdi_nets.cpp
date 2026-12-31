@@ -29,6 +29,7 @@
 #include <optional>
 
 #include "amir_rebuild.h"
+#include "from_card.h"
 
 namespace vams {
 
@@ -55,7 +56,8 @@ uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t b,
                   old.body.origin[i]);
 }
 
-uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern) {
+// `held`: what analysis() is asked where the initial condition holds.
+uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const std::string& held) {
   const std::vector<ir::Inst>& insts = m.body.insts;
   const uint32_t n = static_cast<uint32_t>(insts.size()), first = static_cast<uint32_t>(m.nets.size());
   std::vector<uint32_t> netOf(n, kNone32), state;
@@ -70,8 +72,8 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
   const uint32_t added = static_cast<uint32_t>(state.size());
   if (added == 0) return 0;
   if (m.strings.empty()) m.strings.emplace_back();  // (a rebuild keeps the table: the text must be in it already)
-  size_t text = std::ranges::find(m.strings, "static") - m.strings.begin();
-  if (text == m.strings.size()) m.strings.emplace_back("static");
+  const size_t text = std::ranges::find(m.strings, held) - m.strings.begin();
+  if (text == m.strings.size()) m.strings.push_back(held);
   const std::vector<uint8_t> unknownCell = unknownCells(m);
   auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, const uint32_t*) {
     if (i != 0) return;  // a call that is not reached: the row is V(N) = 0
@@ -97,12 +99,12 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
     if (arg[1] != kNone32) {
       const uint32_t name = nb.constant(static_cast<double>(text), Type::String),
                      list = value(AOp::Arg, name, kNone32, argclass::kLiteral, Type::String);
-      uint32_t held = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
-      nb.inst(held).type = Type::Integer;
+      uint32_t still = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
+      nb.inst(still).type = Type::Integer;
       if (arg[2] != kNone32)
-        held = value(AOp::LogOr, held, value(AOp::CmpNe, arg[2], nb.constant(0.0, types[2]), kNone32, Type::Integer),
-                     kNone32, Type::Integer);
-      rate = value(AOp::Select, held, value(AOp::Sub, v, arg[1]), rate);
+        still = value(AOp::LogOr, still, value(AOp::CmpNe, arg[2], nb.constant(0.0, types[2]), kNone32, Type::Integer),
+                      kNone32, Type::Integer);
+      rate = value(AOp::Select, still, value(AOp::Sub, v, arg[1]), rate);
     }
     nb.effect(AOp::ContribFlow, net, kNone32, value(AOp::Neg, v), origin);
     nb.effect(AOp::ContribFlow, net, kNone32, value(AOp::Ddt, v, state[net - first]), origin);
@@ -112,34 +114,6 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
   rebuildAmir(m, after, replace, FpModel::Exact, size_t(n) + 16 * added);
   return added;
 }
-
-// What the card alone decides, without a look at branches or variables in memory.
-struct FromCard {
-  const AmirModule& m;
-  std::vector<int8_t> memo = std::vector<int8_t>(m.body.insts.size(), -1);
-  bool operator()(uint32_t i) {
-    if (i >= memo.size()) return false;
-    if (memo[i] >= 0) return memo[i] != 0;
-    memo[i] = 0;
-    const ir::Inst& in = m.body.insts[i];
-    const uint32_t traits = kAmirTraits[in.op];
-    const AOp op = static_cast<AOp>(in.op);
-    bool ok = op == AOp::Const || op == AOp::Param;
-    if (op == AOp::SysQuery)
-      ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt;
-    else if (op == AOp::CallN) {
-      ok = isPureMath(static_cast<Builtin>(in.a)) || static_cast<Builtin>(in.a) == Builtin::ParamGiven;
-      for (uint32_t c = in.b; c != kNone32 && ok; c = m.body.insts[c].b)
-        ok = m.body.insts[c].a == kNone32 || (*this)(m.body.insts[c].a);
-    } else if (!ok && op != AOp::Phi && op != AOp::Potential && !(traits & (ir::kRoot | ir::kLeaf))) {
-      ok = (!(traits & ir::kRefA) || in.a == kNone32 || (*this)(in.a)) &&
-           (!(traits & ir::kRefB) || in.b == kNone32 || (*this)(in.b)) &&
-           (!(traits & ir::kRefC) || in.c == kNone32 || (*this)(in.c));
-    }
-    memo[i] = ok;
-    return ok;
-  }
-};
 
 // A filter call: which cells of its argument list hold the vectors, and how many nets it takes.
 struct Filter {
@@ -473,7 +447,14 @@ uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>&
 }  // namespace
 
 uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, uint32_t padeOrder) {
-  const uint32_t added = idtNets(m, intern) + filterNets(m, intern, padeOrder) + noiseNets(m, intern);
+  const uint32_t added = idtNets(m, intern, "static") + filterNets(m, intern, padeOrder) + noiseNets(m, intern);
+  if (added)
+    for (AmirModule& s : m.setup) s.nets = m.nets;
+  return added;
+}
+
+uint32_t coreNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern) {
+  const uint32_t added = idtNets(m, intern, std::string(kStaticField)) + filterNets(m, intern, 0);
   if (added)
     for (AmirModule& s : m.setup) s.nets = m.nets;
   return added;

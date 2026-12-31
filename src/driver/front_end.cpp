@@ -31,7 +31,7 @@ void analyzeUnit(Compilation& c, ThreadPool* threads) {
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues, threads);
   hier::applyTokenPatches(c.tokenPatches, c.tokenValues);
   SemaContext ctx{c.ast,   c.tokens,   c.sm,          c.strings,    c.pool,
-                  c.diags, c.language, c.tokenValues, &c.flatBuses, &c.benchParams};
+                  c.diags, c.language, c.tokenValues, &c.flatBuses, &c.benchParams, c.options.emit == EmitKind::Core};
   analyzeGlobals(ctx, c.hir.globals);
   // Parallel part: one task per module. A task reads the shared tables and writes
   // its own HModule and its own diagnostic sink, merged in module order below.
@@ -42,7 +42,7 @@ void analyzeUnit(Compilation& c, ThreadPool* threads) {
   std::vector<DiagSink> semaSinks(moduleItems.size(), DiagSink(&c.options.diag));
   auto analyze = [&](size_t k) {
     SemaContext mc{c.ast,        c.tokens,   c.sm,          c.strings,    c.pool,
-                   semaSinks[k], c.language, c.tokenValues, &c.flatBuses, &c.benchParams};
+                   semaSinks[k], c.language, c.tokenValues, &c.flatBuses, &c.benchParams, c.options.emit == EmitKind::Core};
     analyzeModule(mc, c.hir.globals, c.items.nodes[moduleItems[k]], c.items.items[moduleItems[k]].stableId,
                   c.hir.modules[k]);
   };
@@ -165,6 +165,8 @@ void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineC
       lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i], o.run || machineCode);
     });
     // In order: the names are interned. (A testbench knows the source's unknowns only.)
+    for (size_t i = 0; o.emit == EmitKind::Core && !o.codegen.testbenchDevice && i < n; ++i)
+      coreNets(c.amir.modules[i], [&](std::string_view s) { return c.strings.intern(s); });
     for (size_t i = 0; o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice && i < n; ++i) {
       AmirModule& m = c.amir.modules[i];
       osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); }, static_cast<uint32_t>(o.codegen.osdiPade));

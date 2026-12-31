@@ -10,17 +10,14 @@
 
 namespace vams::be {
 
-bool CardPattern::split(NodeTable& t, uint32_t worth) {
-  const uint32_t U = t.size();
-  if (U > 64) return false;
-  std::vector<uint8_t> whole(U, 0);  // rows with entries that no value of the body decides
-  rows_.assign(U, none_);
+void CardPattern::followRows() {
+  whole_.assign(D.unknowns, 0), rows_.assign(D.unknowns, none_);
   walk();
   for (uint32_t k = 0; k < D.flows; ++k) {
     const AmirModule::FlowBranch& f = m.flows[k];
     if (f.port) {
-      whole[D.nets + k] = 1;
-      if (f.pos < D.nets) whole[f.pos] = 1;
+      whole_[D.nets + k] = 1;
+      if (f.pos < D.nets) whole_[f.pos] = 1;
     } else if (D.isDirect(k)) {
       for (uint32_t node : {f.pos, f.neg})
         if (node < D.nets) rows_[node] = either(rows_[node], branch_[k]);
@@ -32,10 +29,25 @@ bool CardPattern::split(NodeTable& t, uint32_t worth) {
       rows_[row] = either(rows_[row], either(branch_[k], is(own)));
     }
   }
-  for (uint32_t s = 0; s < D.implicit; ++s) whole[D.nets + D.flows + s] = 1;
+  for (uint32_t s = 0; s < D.implicit; ++s) whole_[D.nets + D.flows + s] = 1;
+}
+
+std::vector<CardPattern::Id> CardPattern::atRest() {
+  charges_ = false;
+  followRows();
+  std::vector<Id> rows = rows_;
+  for (uint32_t row = 0; row < rows.size(); ++row)
+    if (whole_[row]) rows[row] = kNone32;
+  return rows;
+}
+
+bool CardPattern::split(NodeTable& t, uint32_t worth) {
+  const uint32_t U = t.size();
+  if (U > 64) return false;
+  followRows();
   const std::vector<uint64_t> usual = evaluate();
   auto first = [&](const NodeEntry& e) {
-    return whole[e.row] || (usual[rows_[e.row]] >> e.col & 1) != 0;
+    return whole_[e.row] || (usual[rows_[e.row]] >> e.col & 1) != 0;
   };
   const uint32_t dense = static_cast<uint32_t>(std::ranges::count_if(t.entries, first)),
                  rest = static_cast<uint32_t>(t.entries.size()) - dense;
@@ -51,11 +63,17 @@ bool CardPattern::split(NodeTable& t, uint32_t worth) {
   return true;
 }
 
+bool CardPattern::isParameter(uint32_t k) const {
+  const ir::Inst& in = m.body.insts[k];
+  return static_cast<AOp>(in.op) == AOp::Param && in.type != Type::String;
+}
+
 CardPattern::Id CardPattern::unlessZero(Id a, uint32_t k) {
   if (a == none_ || k >= p.slot.size() || p.isWarm(k)) return a;
   if (const ir::Inst& in = m.body.insts[k];
       static_cast<AOp>(in.op) == AOp::Const && in.type != Type::String && in.type != Type::Long)
     return m.consts[in.a] == 0.0 ? none_ : a;
+  if (!charges_ && isParameter(k)) return op(VAMS_SET_UNLESS_ZERO, a, m.body.insts[k].a | kParameter);
   return p.cached(k) && !p.bit[k] ? op(VAMS_SET_UNLESS_ZERO, a, p.slot[k]) : a;
 }
 
@@ -64,6 +82,8 @@ CardPattern::Id CardPattern::when(Id a, uint32_t condition, bool holds) {
   if (const ir::Inst& in = m.body.insts[condition];
       static_cast<AOp>(in.op) == AOp::Const && in.type != Type::String && in.type != Type::Long)
     return (m.consts[in.a] != 0.0) == holds ? a : none_;
+  if (!charges_ && !holds && isParameter(condition))
+    return op(VAMS_SET_UNLESS, a, m.body.insts[condition].a | kParameter);
   if (p.isBit(condition)) return op(holds ? VAMS_SET_IF : VAMS_SET_UNLESS, a, p.slot[condition]);
   return holds && m.body.insts[condition].type != Type::Long ? unlessZero(a, condition) : a;
 }
@@ -91,7 +111,7 @@ void CardPattern::walk() {
       const ir::Inst& in = m.body.insts[i];
       const AOp what = static_cast<AOp>(in.op);
       if (isContribution(what)) {
-        contribution(in, both(runs_[k], either(of(i, in.c), charge(i, in.c))));
+        contribution(in, both(runs_[k], either(of(i, in.c), charges_ ? charge(i, in.c) : none_)));
         continue;
       }
       if (p.is[i]) continue;  // what the card determines has no derivative

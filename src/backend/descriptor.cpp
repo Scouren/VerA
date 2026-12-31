@@ -34,11 +34,11 @@ class Descriptor {
 
   // An array for a member and its length for another.
   template <class T, class E>
-  void table(E* vams_model::*member, const std::vector<T>& e, const char* label, unsigned align) {
+  void table(E* vams_model::* member, const std::vector<T>& e, const char* label, unsigned align) {
     d.address(member, x.table(e, label, align));
   }
   template <class E>
-  void array(E* vams_model::*member, Values e, const char* label) {
+  void array(E* vams_model::* member, Values e, const char* label) {
     if (!e.empty()) d.address(member, x.privateConstant(LLVMConstArray2(LLVMTypeOf(e[0]), e.data(), e.size()), label));
   }
   LLVMValueRef record(std::initializer_list<LLVMValueRef> fields) const {
@@ -152,32 +152,7 @@ void Descriptor::nodes() {
 
 // The types and ranges of the parameters, and which of them the structure depends on.
 void Descriptor::parameters() {
-  // A parameter whose value was used at compile time and that the code does not read: a card may not change it.
-  std::vector<uint8_t> read(m->params.size(), 0);
-  auto reads = [&](const AmirModule& of) {
-    for (const ir::Inst& in : of.body.insts)
-      if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
-  };
-  reads(*m);
-  if (a->paramSetup) reads(m->setup[0]);  // another parameter's default reads it: the set-up code follows a change
-  std::vector<vams_param_info> e;
-  for (uint32_t i = 0; i < m->params.size(); ++i) {
-    const HParam* p = hir && i < hir->params.size() ? &hir->params[i] : nullptr;
-    vams_param_info info{};
-    if (p) {
-      info.flags = (p->type == Type::Integer ? VAMS_PARAM_INTEGER : 0u) |
-                   (p->type == Type::Long ? VAMS_PARAM_LONG : 0u) | (p->type == Type::String ? VAMS_PARAM_STRING : 0u) |
-                   (p->shape ? VAMS_PARAM_STRUCTURE : 0u);
-      if (const auto& r = p->range; r.present && !r.loExpr.valid() && !r.hiExpr.valid()) {  // else the set-up checks it
-        info.flags |= VAMS_PARAM_RANGE | (r.loInclusive ? VAMS_PARAM_LO_INCLUSIVE : 0u) |
-                      (r.hiInclusive ? VAMS_PARAM_HI_INCLUSIVE : 0u);
-        info.lo = r.lo, info.hi = r.hi;
-      }
-    }
-    if ((info.flags & VAMS_PARAM_STRUCTURE) || (!read[i] && (!p || p->compileTime))) info.flags |= VAMS_PARAM_SHAPE;
-    e.push_back(info);
-  }
-  table(&vams_model::param_info, e, ".param_info", 8);
+  table(&vams_model::param_info, paramInfo(*m, hir, a->paramSetup != nullptr), ".param_info", 8);
 
   Values defaults;
   bool any = false;
@@ -414,6 +389,35 @@ LLVMValueRef Descriptor::emit(LLVMValueRef digital, const vams_dev_layout& layou
 }
 
 }  // namespace
+
+std::vector<vams_param_info> paramInfo(const AmirModule& m, const HModule* hir, bool setUp) {
+  // A parameter whose value was used at compile time and that the code does not read: a card may not change it.
+  std::vector<uint8_t> read(m.params.size(), 0);
+  auto reads = [&](const AmirModule& of) {
+    for (const ir::Inst& in : of.body.insts)
+      if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
+  };
+  reads(m);
+  if (setUp) reads(m.setup[0]);  // another parameter's default reads it: the set-up code follows a change
+  std::vector<vams_param_info> e;
+  for (uint32_t i = 0; i < m.params.size(); ++i) {
+    const HParam* p = hir && i < hir->params.size() ? &hir->params[i] : nullptr;
+    vams_param_info info{};
+    if (p) {
+      info.flags = (p->type == Type::Integer ? VAMS_PARAM_INTEGER : 0u) |
+                   (p->type == Type::Long ? VAMS_PARAM_LONG : 0u) | (p->type == Type::String ? VAMS_PARAM_STRING : 0u) |
+                   (p->shape ? VAMS_PARAM_STRUCTURE : 0u);
+      if (const auto& r = p->range; r.present && !r.loExpr.valid() && !r.hiExpr.valid()) {  // else the set-up checks it
+        info.flags |= VAMS_PARAM_RANGE | (r.loInclusive ? VAMS_PARAM_LO_INCLUSIVE : 0u) |
+                      (r.hiInclusive ? VAMS_PARAM_HI_INCLUSIVE : 0u);
+        info.lo = r.lo, info.hi = r.hi;
+      }
+    }
+    if ((info.flags & VAMS_PARAM_STRUCTURE) || (!read[i] && (!p || p->compileTime))) info.flags |= VAMS_PARAM_SHAPE;
+    e.push_back(info);
+  }
+  return e;
+}
 
 LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart* analog,
                             LLVMValueRef digital, vams_dev_layout& layout) {

@@ -189,6 +189,7 @@ void KernelEmitter::addRow(std::vector<LLVMValueRef>& rows, uint32_t row, uint32
 void KernelEmitter::writeRows() {
   if (!W_) return;
   rowsWritten_ = true;
+  const uint32_t together = lanes_ ? 1 : W_;  // in a lane kernel every output has a place of its own
   auto write = [&](uint32_t from, uint32_t end, std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted,
                    auto&& place) {
     for (uint32_t e = from; e < end;) {
@@ -199,7 +200,7 @@ void KernelEmitter::writeRows() {
       }
       if (const SetupPlan::Entry* known = cardEntryOf(to == JQ, first)) {  // numbers of the set-up: neighbours together
         uint32_t n = 1;
-        for (; n < W_ && e + n < end && wanted(T_->entries[e + n]); ++n)
+        for (; n < together && e + n < end && wanted(T_->entries[e + n]); ++n)
           if (const SetupPlan::Entry* next = cardEntryOf(to == JQ, T_->entries[e + n]);
               !next || next->cell != known->cell + n)
             break;
@@ -217,7 +218,7 @@ void KernelEmitter::writeRows() {
       }
       const uint32_t g = place_[first.col] / W_;
       uint32_t n = 1;
-      while (n < W_ && e + n < end) {
+      while (n < together && e + n < end) {
         const NodeEntry& next = T_->entries[e + n];
         if (next.row != first.row || !wanted(next) || !usesPlace(next.col) || place_[next.col] / W_ != g) break;
         ++n;
@@ -278,7 +279,7 @@ void KernelEmitter::finish(LLVMBasicBlockRef pass) {
       storeAt(fneg(loadAt(X, row)), RES, row);
       addJacobian(row, row, c(-1.0), false);
     }
-  if (!repeats()) {
+  if (!repeats() && leavesState) {
     if (const uint32_t cells = part == Part::Lean ? carriedCells() : noise_ && carried != kNone32 ? 0 : M; cells != 0)
       copy(next, 0, memory, 0, cells);
     if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
@@ -488,7 +489,9 @@ void KernelEmitter::copyOut() {
     }
   }
   if (observes()) {  // the rest is the evaluation's
-    const size_t own = part == Part::Stimuli ? offsetof(vams_env, ac) : offsetof(vams_env, noise);
+    const size_t own = part == Part::Stimuli ? offsetof(vams_env, ac)
+                       : device_             ? offsetof(vams_lane_env, noise)
+                                             : offsetof(vams_env, noise);
     std::erase_if(outs, [&](const Out& o) { return o.field != own; });
   }
   if (outs.empty()) return;

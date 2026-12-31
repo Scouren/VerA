@@ -59,9 +59,27 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    and the short run became cheaper; no cycle costs more. 59 fell, and the 11 of the event queue are held for the first time.
 2. **The new device output, `--emit=core`**: LLVM IR as text, without a target, that Zig 0.17.1 compiles, for the owner's circuit simulator, in place of VerA. The contract is the
    simulator's `docs/MODEL_COMPILER.md`. **It replaces the device output there is** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
-   `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass; OSDI stays. Done: `$simparam` as a parameter's default, and no error for what an `if`
-   keeps away from the defaults; the simulator's 59 models compile unchanged. Next: `layout`, the card entries and `linearize` for resistor and the controlled sources, against VerA's on 200
-   random cards; then `$limit`, `diode`, `mos1`. LLVM 22 reads constants as 0x<16 digits> only, not f0x or +inf.
+   `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass; OSDI stays. Done (branch `core`, `docs/core.md`): the output with
+   limits, cold starts, noise and state; `$prev`; `$abstime`; 61 of 61 of the simulator's models come out, compared with VerA's by `tools/core_compare.py`; **kernels by shape** (`--shape`,
+   `src/backend/straight/`), held to their models by `tools/core_kernel.py`. Whole models compute once in `prepare` what the card decides, and take 0.78 of VerA's cycles in the
+   mean of 55 (`limit` and `linearize`; 1.94 at first). Over 1.02: vbic 1.08, r2_cmc 1.08, juncap200 1.04. A kernel's `window` runs on the host and, as an image, on an NVIDIA card
+   (`--gpu=nvptx64`) with the host's bits; the one for AMD (`--gpu=amdgcn`) no card has run. **The finished set for the simulator's switch is `build-core/8f555bef`** (made by
+   `build-ref/core-set`, ignored by git; gate passed; no line of code differs from `ea7309f3`, only the layout's `return_row`); until the switch is on the simulator's main no other follows, but for a fault. L-UTSOI's currents are off by 4e-10, cause not looked for.
+   **After the switch**, in this order (agreed with the simulator's session):
+   a) *Shapes found from many cards.* No kernel admits 744 of the corpus's 3,178 cards: mos1 470 (no junction capacitance), mos2 116 (`nfs=0`; 65 of them with `vmax`), diode 79 (`rs=0`, or no
+   `cjo`), bsim4va 33 (no `ad`, `as` with resistances or a body network), mos3 28 (`xj=0`), gummel_poon 7, psp103 6 (without `lov`). It needs no change of the compiler: the first card that nobody
+   takes, alone in a shape file, gives a kernel; what its `admit` takes is done; and so on. Tried on 900 made-up cards of mos1, mos2 and diode: 26 shapes (2, 8, 16), no card
+   left, 26 s on one thread, nearly all of it Zig. Six of the kernels compared with their models: within 1e-12 but for one card of mos2 with `vmax`, whose
+   oxide was 1 m thick (`tox=1`, by the check's random settings): there the closed form of the quartic has 1 to 6 % of error in doubles, in model and kernel alike, against 50 digits. A tool in
+   `tools/` is what is missing, and the cards. The simulator's session takes a shape for the devices it serves, and where its kernel needs at most two thirds of the whole model's cycles.
+   b) *`admit`* is what reading a layout with thousands of unlike cards costs: 10,500 to 11,300 instructions for BSIM4 (VerA's 2,800), for it works the set-up out again before it looks. First
+   what hangs on parameters alone, and out at the first no.
+   c) *The order of a small kernel's operations* by a line in the shape file (see below), and `limit` of whole models, 1.18 to 1.32 of VerA's in mos1, 2, 3, 6 and 9.
+   **What made whole models slow** and was found late, because default cards and a disturbed clock hid it: the derivatives of `$limit` calls in evaluations, a check of every output for
+   being finite, integers kept as doubles, `$simparam` without a default taken for no number of the card, and the branch-free `pow`. Count cycles, with cards like those in use.
+   **Small kernels**: `gummel_poon_npn_plain` stands at 1.16 of VerA's cycles at a width of 8, the others measured at 1.02 or less. What did not help: leaves read as late as possible;
+   a bound on how far ahead `schedule` goes (bipolars 5 to 17 % faster, `diode_power`, `diode_zener` and three bipolars 15 to 23 % slower at a width of 4; a simulated window of
+   48 to 224 operations does not tell which is which).
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
 4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of vamsc (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
    again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind;

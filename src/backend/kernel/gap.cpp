@@ -141,13 +141,17 @@ std::optional<std::vector<uint32_t>> cfgGiven(const AmirModule& m) {
   return given;
 }
 
-// $simparam("name", number): the simulator's table answers it, with the default where that has no such name.
-static bool numberWithDefault(const AmirModule& m, const ir::Inst& in) {
+bool numberWithDefault(const AmirModule& m, const ir::Inst& in) {
   const std::vector<uint32_t> cells = argCellsOf(m, in);
   if (cells.size() < 2 || constantText(m, cells[0]).value_or("iteration") == "iteration") return false;
   const ir::Inst& second = m.body.insts[cells[1]];
   return second.a != kNone32 && second.type != Type::Long && second.type != Type::String &&
          !(second.c != kNone32 && (second.c & argclass::kNull));
+}
+
+bool numberOrError(const AmirModule& m, const ir::Inst& in) {
+  const std::vector<uint32_t> cells = argCellsOf(m, in);
+  return cells.size() == 1 && constantText(m, cells[0]).value_or("iteration") != "iteration";
 }
 
 CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
@@ -174,19 +178,6 @@ CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
   }
   if (use.ctx || use.ops) use.step = true;
   return use;
-}
-
-std::vector<std::string> cfgSimparams(const AmirModule& m) {
-  std::vector<std::string> names;
-  for (const ir::Inst& in : m.body.insts) {
-    if ((static_cast<AOp>(in.op) != AOp::CallN && static_cast<AOp>(in.op) != AOp::CallOp) ||
-        static_cast<Builtin>(in.a) != Builtin::Simparam)
-      continue;
-    const std::vector<uint32_t> cells = argCellsOf(m, in);
-    std::string name = cells.empty() ? std::string() : constantText(m, cells[0]).value_or("");
-    if (name != "iteration" && !std::ranges::contains(names, name)) names.push_back(std::move(name));
-  }
-  return names;
 }
 
 // What a GPU's kernel cannot do of the run-time library's work: the construct as a diagnostic

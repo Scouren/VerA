@@ -102,7 +102,18 @@ struct AmirModule {
   // and then `ret`. It is run once per card; the main body's `param P` reads the values it
   // set. Strings are handles as in the main body. See docs/analog.md.
   std::vector<AmirModule> setup;
+  // Of a part of a module (ir/observers.h): cfgSimparams of the whole, whose numbers the simulator's table has.
+  std::vector<std::string> simparams;
 };
+
+// The cells of a call's argument chain, in source order.
+std::vector<uint32_t> argCellsOf(const AmirModule& m, const ir::Inst& in);
+
+// The text of an argument cell that is a string constant, or nullopt.
+std::optional<std::string> constantText(const AmirModule& m, uint32_t cell);
+
+// The names $simparam reads, "iteration" aside: the places of the simulator's table.
+std::vector<std::string> cfgSimparams(const AmirModule& m);
 
 // each(v) for every value an instruction reads, in the order of its operands (not what a `jac` entry refers to).
 template <class F>
@@ -215,10 +226,16 @@ std::expected<void, std::string> verifyAmir(const AmirModule& m);
 // `callop ddx` as the derivative's own instructions, where autodiff has a rule for every
 // operation in between (autodiff.cpp); part of lowering.
 void expandDdx(AmirModule& m);
+// `calln $prev` as variables that keep a value (previous.cpp), named by `names`, a name per call; part of lowering.
+void lowerPrevious(AmirModule& m, std::span<const Symbol> names);
 // Nets for what OSDI cannot express otherwise (osdi_nets.cpp): a noise call that reaches more than one
 // branch, idt, the Laplace filters; with a `padeOrder`, absdelay as a filter of that order. Before the
 // passes; the number of nets added.
 uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, uint32_t padeOrder = 0);
+// The same for a device of --emit=core: idt and the Laplace filters. Where the initial condition of an idt holds is an input of its
+// own there, the instance field `$static`: analysis() of that name asks it.
+constexpr std::string_view kStaticField = "$static";
+uint32_t coreNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern);
 // After it: the operator calls whose small-signal answer OSDI's G + j w C cannot hold, as instructions.
 std::vector<uint32_t> osdiWithoutSmallSignal(const AmirModule& m);
 uint64_t fingerprint(const AmirModule& m);

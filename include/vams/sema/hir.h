@@ -161,6 +161,8 @@ struct HVar {
   uint32_t function = kNone32;    // the analog function that owns it (formals, locals, the result), else kNone32
   // The seed of a call in an analog function's body (LRM 9.13.1): the module's, not a call's, so it stays in memory.
   bool seedInFunction = false;
+  // (* vera_scratch *), VerA's: every evaluation begins with its initial value, 0 without one; nothing is kept.
+  bool scratch = false;
 };
 // An analog function (LRM 4.7). Its variables are entries of HModule::vars; a call is
 // inlined by the lowering, with fresh storage for each call.
@@ -242,6 +244,7 @@ struct HModule {
   std::vector<HProcess> processes;
   std::vector<HFunction> functions;
   std::vector<HAlias> aliases;
+  std::vector<Symbol> previous;  // names for the variables of $prev, one a call
   // Potential and Flow expressions written on a named branch (`I(br)`): expression id ->
   // index into branches. An access on nets (`I(a, b)`) is the unnamed branch of the pair.
   std::vector<std::pair<uint32_t, uint32_t>> accessBranch;

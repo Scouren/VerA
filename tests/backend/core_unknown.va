@@ -1,0 +1,13 @@
+// A system function that nobody registered reads 0 elsewhere, with a warning; a device of --emit=core is not made, also
+// without warnings.
+//@ args: --emit=core -w
+`include "disciplines.vams"
+module core_unknown(a, c);
+  inout a, c;
+  electrical a, c;
+  real q;
+  analog begin
+    q = 1e-12 * (V(a, c) - $before(V(a, c)));   //~ ERROR VA0636
+    I(a, c) <+ ddt(q);
+  end
+endmodule

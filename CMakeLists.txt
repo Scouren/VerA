@@ -175,7 +175,7 @@ set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY
 # --- vamsvpi: everything before the back end, and `--run`: no LLVM ------------------------
 # The compiler has it, and so has a program that takes VPI applications: it elaborates its own source again (src/run/program_vpi.h).
 set(VAMSVPI_SOURCES ${VAMS_SOURCES})
-list(FILTER VAMSVPI_SOURCES EXCLUDE REGEX "/src/(backend|rtlil)/|/src/driver/(compilation|emit|output|session)\\.cpp$")
+list(FILTER VAMSVPI_SOURCES EXCLUDE REGEX "/src/(backend|rtlil)/|/src/driver/(compilation|emit|output|session|shape)\\.cpp$")
 list(REMOVE_ITEM VAMS_SOURCES ${VAMSVPI_SOURCES})
 add_library(vamsvpi STATIC ${VAMSVPI_SOURCES})
 vams_pch(vamsvpi)

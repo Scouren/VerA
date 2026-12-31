@@ -13,6 +13,17 @@
 #include "vams/sim/small_signal.h"
 
 namespace vams {
+std::string exportedName(const std::string& name) {
+  std::string s;
+  char hex[4];
+  for (char c : name)
+    if (std::isalnum(static_cast<unsigned char>(c)) || c == '_')
+      s += c;
+    else
+      std::snprintf(hex, sizeof hex, "Z%02x", static_cast<unsigned>(static_cast<unsigned char>(c))), s += hex;
+  return s;
+}
+
 
 namespace {
 
@@ -42,18 +53,6 @@ double density(const NoiseGen& g, double f) {
     return std::exp(std::log(p0) +
                     (std::log(p1) - std::log(p0)) * (std::log(f) - std::log(f0)) / (std::log(f1) - std::log(f0)));
   return p0 + (p1 - p0) * (f - f0) / (f1 - f0);
-}
-
-// A name as VerA exports it with a generator (vams/ir/noise.h).
-std::string exported(const std::string& name) {
-  std::string s;
-  char hex[4];
-  for (char c : name)
-    if (std::isalnum(static_cast<unsigned char>(c)) || c == '_')
-      s += c;
-    else
-      std::snprintf(hex, sizeof hex, "Z%02x", static_cast<unsigned>(static_cast<unsigned char>(c))), s += hex;
-  return s;
 }
 
 // Where a generator is: between two nodes, or (row == col) in the equation of a potential source's flow.
@@ -102,12 +101,12 @@ bool placesOf(const std::vector<NoiseGen>& gens, std::span<const DeviceUnknown> 
   };
   std::unordered_map<std::string, Unknown> byName;  // the first of a name counts
   auto flow = [](const std::string& from, const std::string& into) {
-    return exported("flow(" + (from.empty() ? "gnd" : from) + (into.empty() ? "" : "," + into) + ")");
+    return exportedName("flow(" + (from.empty() ? "gnd" : from) + (into.empty() ? "" : "," + into) + ")");
   };
   for (size_t k = 0; k < unknowns.size(); ++k) {
     const DeviceUnknown& u = unknowns[k];
     if (u.kind == DeviceUnknown::Potential) {
-      byName.try_emplace(exported(u.pos), Unknown{k, 1.0});
+      byName.try_emplace(exportedName(u.pos), Unknown{k, 1.0});
     } else {
       byName.try_emplace(flow(u.pos, u.neg), Unknown{k, 1.0});
       byName.try_emplace(flow(u.neg, u.pos), Unknown{k, -1.0});

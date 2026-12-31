@@ -5,6 +5,9 @@
 // node folds it: products with 0 and 1, one reciprocal a divisor, a chain of card values as one value. That is not IEEE
 // (0 times infinity is 0 here): a kernel is held to the model by a tolerance.
 //
+// The values stand for the shape's own cards and behind them for neighbours, cards with the same numbers a little aside: a value that
+// is 0 or 1 on the shape's cards alone is so by chance (0.5 * (1 + (c / l)^e) with l = c), and stays a number.
+//
 // What the graph takes from the cards is written down as a check: a decision they agree on, and with `units` a value that is
 // 0, 1 or -1 on all of them.
 #pragma once
@@ -51,7 +54,10 @@ using Terms = std::vector<std::pair<NodeRef, bool>>;
 
 class Graph {
  public:
-  Graph(uint32_t numCards, bool foldUnits) : cards_(numCards), units_(foldUnits) { constant(0.0); }
+  // `own`: how many of the cards are the shape's.
+  Graph(uint32_t numCards, uint32_t own, bool foldUnits) : cards_(numCards), own_(own), units_(foldUnits) {
+    constant(0.0);
+  }
 
   const GraphNode& operator[](NodeRef n) const { return nodes_[n]; }
   uint32_t size() const { return static_cast<uint32_t>(nodes_.size()); }
@@ -95,6 +101,7 @@ class Graph {
     for (uint32_t k = 0; k < cards_; ++k) v.push_back(on(n, k));
     return v;
   }
+  bool finite(NodeRef n) const;  // on the shape's cards
   double on(NodeRef n, uint32_t card) const {
     return nodes_[n].op == AOp::Const && nodes_[n].leaf == Leaf::None ? nodes_[n].value
                                                                       : values_[nodes_[n].cards + card];
@@ -122,18 +129,19 @@ class Graph {
   static void addPlace(std::vector<Terms>& to, Terms place);
   NodeRef withValues(NodeRef n, const std::vector<double>& values);
   bool isConst(NodeRef n, double v) const { return known(n) && nodes_[n].value == v; }
-  bool isOnAll(NodeRef n, double v);  // it is v, by its form or on every card: then with a check
-  bool isUnit(NodeRef n, double v) { return known(n) || units_ ? isOnAll(n, v) : false; }
+  bool isOnAll(NodeRef n, double v, uint32_t cards);  // it is v, by its form or on the first `cards`: then with a check
+  bool isUnit(NodeRef n, double v) { return known(n) || units_ ? isOnAll(n, v, cards_) : false; }
   NodeRef simplified(AOp op, NodeRef a, NodeRef b, NodeRef c);
   NodeRef sum(NodeRef a, NodeRef b);
   NodeRef product(NodeRef a, NodeRef b);
   NodeRef underMask(NodeRef a, NodeRef b);
   NodeRef choice(NodeRef c, NodeRef a, NodeRef b);
   NodeRef power(NodeRef a, NodeRef b);
-  bool masked(NodeRef n, NodeRef& c, NodeRef& value,
-              bool& whenTrue) const;  // select(c, value, 0) or select(c, 0, value)
+  // Whether n is select(c, value, 0) or select(c, 0, value). `ofCard`: one that the card chooses: beside the bias that is a number like
+  // another, and what chose it no decision.
+  bool masked(NodeRef n, NodeRef& c, NodeRef& value, bool& whenTrue, bool ofCard = false) const;
 
-  uint32_t cards_;
+  uint32_t cards_, own_;
   bool units_;
   std::vector<GraphNode> nodes_;
   std::vector<std::vector<Terms>> places_;  // per node

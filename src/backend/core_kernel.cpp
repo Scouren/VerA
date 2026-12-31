@@ -273,14 +273,15 @@ std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const St
   const AmirModule& m = charged ? *charged : module;
   StraightInput input{.m = m, .cards = {}, .units = shape.units, .simparams = cfgSimparams(m), .carried = facts.cellOf};
   std::vector<ShapeCard> cards;
-  for (const CoreShape::Card& c : shape.cards) {
-    ShapeCard& card = cards.emplace_back(ShapeCard{c.params, c.given, c.temperature, {}});
-    for (const std::string& name : input.simparams) {
-      const auto at = std::ranges::find(c.simulator, name, &std::pair<std::string, double>::first);
-      card.simparams.push_back(at == c.simulator.end() ? std::nan("") : at->second);
+  for (const std::vector<CoreShape::Card>* list : {&shape.cards, &shape.near})
+    for (const CoreShape::Card& c : *list) {
+      ShapeCard& card = cards.emplace_back(ShapeCard{c.params, c.given, c.temperature, {}});
+      for (const std::string& name : input.simparams) {
+        const auto at = std::ranges::find(c.simulator, name, &std::pair<std::string, double>::first);
+        card.simparams.push_back(at == c.simulator.end() ? std::nan("") : at->second);
+      }
     }
-  }
-  input.cards = cards;
+  input.cards = cards, input.own = static_cast<uint32_t>(shape.cards.size());
   input.terminals = portCount(in.hir, static_cast<uint32_t>(m.nets.size()));
   for (uint32_t n = 0; n < input.terminals; ++n)
     if (strings.str(m.nets[n]) == shape.reference) input.reference = n;

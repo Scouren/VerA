@@ -64,19 +64,20 @@ A cold start: the branches with a value to begin at, and the junctions at their 
     vamsc --emit=core --shape=bsim4va_bench.shape -o bsim4va_bench.ll bsim4va.va
 
 A model asks at every call what its card answered long ago. A *shape* is a few cards that answer alike; for it `--shape` makes a **kernel**: the model as one straight line, without a branch, a table
-or a loop, on 1, 2, 4 or 8 elements at a time. BSIM4 with its charges and all partials is 1,507 operations, PSP103 3,560, BSIM-CMG on ASAP7's cards 2,181.
+or a loop, on 1, 2, 4 or 8 elements at a time. BSIM4 with its charges and all partials is 1,555 operations, PSP103 3,941, BSIM-CMG on ASAP7's cards 2,226.
 
     model bsim4va          the model, as --name gave it
     kernel bsim4va_bench   the kernel's name in the symbols
     reference s            the terminal without a row and a column: minus the others' sum
-    units                  numbers of the card that are 0, 1 or -1 on all cards are folded; `flags`: decisions alone,
+    units                  numbers of the card that are 0, 1 or -1 on all cards and their neighbours are folded; `flags`: decisions alone,
                            among them that an exponent is a small whole or half number
     card                   then its lines, a card or more
     temperature 300.15     kelvin
     gmin 1e-12             what $simparam answers, by its name
     p toxe 1.8e-9          a parameter
 
-The cards are finished by the model's own set-up code. A shape made of one card serves almost nobody: take two that differ in all that varies in a circuit.
+A neighbour is the card with each given number that is not whole 2 to 6 % aside and the temperature by 3 K, two for a card: what is 1 by chance, `0.5 * (1 + (c / l)^e)` where both cards have l = c, stays a
+number. The cards are finished by the model's own set-up code. A shape made of one card serves almost nobody: take two that differ in all that varies in a circuit.
 
 The kernel's text has `layout`, `dc_pattern`, `linearize`, `linearize_static`, `accept`, `limit`, `seed` and `noise` under its own name, over the unknowns that the shape leaves, and
 

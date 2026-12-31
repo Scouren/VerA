@@ -104,10 +104,16 @@ void Graph::check(NodeRef node, bool truth, double value, uint32_t origin) {
     checks_.push_back({node, truth, value, origin});
 }
 
-bool Graph::isOnAll(NodeRef n, double v) {
+bool Graph::finite(NodeRef n) const {
+  for (uint32_t k = 0; k < own_; ++k)
+    if (!std::isfinite(on(n, k))) return false;
+  return true;
+}
+
+bool Graph::isOnAll(NodeRef n, double v, uint32_t cards) {
   if (known(n)) return nodes_[n].value == v;
   if (!nodes_[n].uniform) return false;
-  for (uint32_t k = 0; k < cards_; ++k)
+  for (uint32_t k = 0; k < cards; ++k)
     if (!(on(n, k) == v)) return false;
   check(n, nodes_[n].boolean, v, 0);
   return true;
@@ -117,7 +123,7 @@ std::optional<bool> Graph::decided(NodeRef condition, uint32_t origin) {
   const GraphNode& n = nodes_[condition];
   if (!n.uniform) return std::nullopt;
   const bool is = on(condition, 0) != 0.0;
-  for (uint32_t k = 1; k < cards_; ++k)
+  for (uint32_t k = 1; k < own_; ++k)
     if ((on(condition, k) != 0.0) != is) return std::nullopt;
   check(condition, true, is ? 1.0 : 0.0, origin);
   return is;
@@ -126,7 +132,7 @@ std::optional<bool> Graph::decided(NodeRef condition, uint32_t origin) {
 int64_t Graph::wholeNumber(NodeRef n, uint32_t origin, const char* what) {
   if (!nodes_[n].uniform) throw Refused(std::string(what) + " that depends on the bias", origin);
   const double v = on(n, 0);
-  for (uint32_t k = 1; k < cards_; ++k)
+  for (uint32_t k = 1; k < own_; ++k)
     if (on(n, k) != v) throw Refused(std::string(what) + " that differs between the cards of the shape", origin);
   check(n, false, v, origin);
   return static_cast<int64_t>(v);
@@ -241,9 +247,9 @@ NodeRef Graph::simplified(AOp op, NodeRef a, NodeRef b, NodeRef c) {
   }
 }
 
-bool Graph::masked(NodeRef n, NodeRef& c, NodeRef& value, bool& whenTrue) const {
+bool Graph::masked(NodeRef n, NodeRef& c, NodeRef& value, bool& whenTrue, bool ofCard) const {
   const GraphNode& s = nodes_[n];
-  if (s.op != AOp::Select || (s.b != 0 && s.c != 0)) return false;
+  if (s.op != AOp::Select || s.uniform != ofCard || (s.b != 0 && s.c != 0)) return false;
   whenTrue = s.c == 0;
   c = s.a, value = whenTrue ? s.b : s.c;
   return true;
@@ -277,7 +283,7 @@ NodeRef Graph::underMask(NodeRef a, NodeRef b) {
   NodeRef c, v;
   bool whenTrue;
   for (const auto& [x, y] : {std::pair(a, b), std::pair(b, a)})
-    if (masked(x, c, v, whenTrue)) {
+    if (masked(x, c, v, whenTrue, nodes_[a].uniform && nodes_[b].uniform)) {
       const NodeRef p = make(AOp::Mul, v, y);
       return whenTrue ? make(AOp::Select, c, p, zero()) : make(AOp::Select, c, zero(), p);
     }
@@ -336,7 +342,7 @@ NodeRef Graph::choice(NodeRef c, NodeRef a, NodeRef b) {
 // it decides what is computed: a grading of 0.5 is a root for an exponential and a logarithm.
 NodeRef Graph::power(NodeRef a, NodeRef b) {
   for (const double p : {0.0, 1.0, 2.0, 3.0, 4.0, 0.5, 1.5, -0.5, -1.0, -2.0}) {
-    if (!isOnAll(b, p)) continue;
+    if (!isOnAll(b, p, own_)) continue;
     const double size = std::fabs(p);
     NodeRef v = constant(1.0);
     for (int k = 0; k < static_cast<int>(size); ++k) v = make(AOp::Mul, v, a);

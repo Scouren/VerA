@@ -352,6 +352,7 @@ LLVMValueRef StraightCode::window(const std::string& name, unsigned threads) {
   std::array<LLVMTypeRef, 2> types{x.ptr, i64};
   const LLVMValueRef fn =
       LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, types.data(), threads ? 1 : 2, 0));
+  if (!threads) LLVMSetLinkage(fn, LLVMInternalLinkage);
   if (threads) {
     constexpr unsigned kPtxKernel = 71;  // llvm::CallingConv::PTX_Kernel
     LLVMSetFunctionCallConv(fn, kPtxKernel);
@@ -626,7 +627,7 @@ LLVMValueRef StraightCode::admit(const std::string& name) {
     if (g[table_[e]].boolean) v = LLVMBuildUIToFP(b, v, x.f64, "");
     LLVMBuildStore(b, v, LLVMBuildGEP2(b, x.f64, table, &i, 1, ""));
     // The bodies take 0 times a number of the card for 0: an entry that is finite on the shape's cards has to be so here.
-    if (!g[table_[e]].boolean && std::ranges::all_of(g.values(table_[e]), [](double at) { return std::isfinite(at); }))
+    if (!g[table_[e]].boolean && g.finite(table_[e]))
       finite[e % 4] = LLVMBuildFAdd(b, finite[e % 4], LLVMBuildFSub(b, v, v, ""), "");
   }
   LLVMValueRef all =

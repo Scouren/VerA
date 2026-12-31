@@ -9,9 +9,11 @@
 //
 // The cards are finished by the model's own set-up, run by the interpreter.
 #include <algorithm>
+#include <cmath>
 #include <charconv>
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 #include "steps.h"
 #include "vams/run/amir_device.h"
@@ -85,7 +87,7 @@ std::string lower(std::string_view s) {
 std::expected<CoreShape, std::string> shapeOf(const Compilation& c, size_t module, const std::string& path) {
   auto text = readShape(path);
   if (!text) return std::unexpected(text.error());
-  for (const ShapeText::Card& given : text->cards) {
+  auto finished = [&](const ShapeText::Card& given) -> std::expected<CoreShape::Card, std::string> {
     AmirDevice device(c, module);
     std::vector<SimParam> table;
     std::vector<ParamSetting> settings = given.settings;
@@ -106,13 +108,41 @@ std::expected<CoreShape, std::string> shapeOf(const Compilation& c, size_t modul
     }
     device.setSimParams(table);
     if (std::string report; !device.bind(settings, report)) return wrong(report);
-    CoreShape::Card& card = text->shape.cards.emplace_back();
+    CoreShape::Card card;
     const size_t params = c.amir.modules[module].params.size();
     for (size_t k = 0; k < params; ++k)
       card.params.push_back(device.params()[k].value), card.given.push_back(device.params()[k].given);
     card.temperature = given.temperature;
     card.simulator = given.simulator;
     for (const ParamSetting& s : given.settings) card.settings.emplace_back(s.name, s.value);
+    return card;
+  };
+  for (const ShapeText::Card& given : text->cards) {
+    auto card = finished(given);
+    if (!card) return std::unexpected(card.error());
+    text->shape.cards.push_back(std::move(*card));
+    // Two neighbours: each number that is not whole 2 to 6 % up or down, each by another part, and the temperature by 3 K. (A whole one is
+    // a switch or a count.) Where the model refuses that, a number at the end of its range say, each is moved that can be.
+    for (int side = 0; text->shape.units && side < 2; ++side) {
+      ShapeText::Card moved = given;
+      auto move = [&, k = side](double v) mutable {
+        const double part = 0.01 * (2 + 5 * k % 7 % 5);
+        return v == std::floor(v) ? v : v * (++k % 2 ? 1.0 + part : 1.0 - part);
+      };
+      for (ParamSetting& s : moved.settings) s.value = move(s.value);
+      moved.temperature += side ? 3.0 : -3.0;
+      auto near = finished(moved);
+      if (!near) {
+        std::vector<ParamSetting> wanted = given.settings;
+        std::swap(wanted, moved.settings);
+        for (size_t k = 0; k < wanted.size(); ++k) {
+          const double before = std::exchange(moved.settings[k].value, wanted[k].value);
+          if (before != wanted[k].value && !finished(moved)) moved.settings[k].value = before;
+        }
+        near = finished(moved);
+      }
+      if (near) text->shape.near.push_back(std::move(*near));
+    }
   }
   return std::move(text->shape);
 }

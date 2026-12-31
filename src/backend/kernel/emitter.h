@@ -85,6 +85,8 @@ class KernelEmitter {
   const AmirModule* whole = nullptr;  // of a part of a module: it is checked if the whole is
   const CardPattern* pattern = nullptr;  // <m>_setup_env: decides SetupPlan::narrow
   Part part = Part::Whole;
+  bool leavesState =
+      true;  // false: nobody asks what the evaluation leaves in the variables (--emit=core has `states` for that)
   uint32_t carried = kNone32;
   bool classKernel = false;  // of repeated components (reroll.h): only the rows that something is added to are written
   bool matrix = true;        // ... and the entries of the matrix

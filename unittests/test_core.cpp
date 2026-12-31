@@ -603,7 +603,8 @@ const std::string kTransistor = R"(module mos(d, g, s, b); inout d, g, s, b; ele
   parameter real mj = 0.4; parameter real pj = 0.8; parameter real cj = 1e-13; parameter real is = 1e-15; parameter real rd = 0.0;
   parameter real lam = 0.05; parameter integer parts = 3 from [1:8]; parameter integer type = 1 from [-1:1];
   parameter real w = 1.0; parameter integer how = 0; parameter real len = 1.0; parameter real flat = 1.0;
-  real vds, vgs, vgt, vsat, id, ut, turn, vj, qj, sum, cgs, held, wide, scale, dull; integer k;
+  parameter real early = 0.0; parameter real xa = 1.3; parameter real xb = 1.3;
+  real vds, vgs, vgt, vsat, id, ut, turn, vj, qj, sum, cgs, held, wide, scale, dull, back; integer k;
   analog begin
     // Numbers of the card, chosen by the card: no decision of the shape.
     if ($param_given(w)) wide = w; else wide = 1.0 + 0.1 * how;
@@ -619,6 +620,9 @@ const std::string kTransistor = R"(module mos(d, g, s, b); inout d, g, s, b; ele
     wide = wide * scale;
     dull = flat * (1.0 + V(g, s) * V(g, s));
     I(g, s) <+ 1e-12 * wide * V(g, s) / (dull * dull);
+    // A number that the card chooses, 0 on the shape's cards, times a voltage: another card has it.
+    if (early > 0.0) back = 1.0 / early; else back = 0.0;
+    I(d, g) <+ 1e-6 * back * V(d, g) + 1e-9 * 0.5 * (1.0 + xa / xb) * V(d, g);
     ut = $vt; turn = 1.0;
     vds = type * V(di, s); vgs = type * V(g, s);
     if (vds < 0.0) begin turn = -1.0; vgs = vgs - vds; vds = -vds; end
@@ -787,6 +791,8 @@ TEST(a_kernel_by_shape_is_its_model) {
     CHECK(card({{"how", 2.0}, {"len", len}}));
     compare("a case with choices in it");
   }
+  CHECK(card({{"early", 40.0}}));
+  compare("a number that the shape's cards have at 0");
   CHECK(card({{"how", 1.0}, {"len", 0.0}}) == false);  // a number of the card that is none
   CHECK(card({{"flat", 1e-200}}) == false);            // no number at any point
 }
@@ -863,6 +869,33 @@ TEST(a_kernel_by_shape_does_a_window_of_steps) {
     }
   for (uint32_t lane = 0; lane < kLanes; ++lane) CHECK_EQ(limited[lane], moved[lane]);
   CHECK(moved[0] || moved[1]);
+}
+
+// With `units` a number that is 1 on the shape's cards by chance is not folded: a neighbour of the card has another. One that a
+// switch makes 1 is. And two kernels link with each other: nothing of a text is seen but its entries.
+TEST(a_kernel_by_shape_folds_no_number_that_is_1_by_chance) {
+  std::string shape = kTransistorShape;
+  shape.replace(shape.find("flags"), 5, "units");
+  for (size_t at = 0; (at = shape.find("p kp", at)) != std::string::npos; at += 24)
+    shape.insert(at, "p xa 1.3\np xb 1.3\n");
+  Core m("mos_u", std::string(kTransistor).replace(kTransistor.find("module mos("), 11, "module mos_u("),
+         std::string(shape).replace(shape.find("model mos"), 9, "model mos_u"));
+  if (!m.at) return;
+  auto admit = [&](std::vector<std::pair<const char*, double>> settings) {
+    m.entry<vams_core_initialize>("initialize")(m.card.data());
+    for (const auto& [name, v] : settings) m.set(name, v);
+    m.finish();
+    std::vector<double> table(20000);
+    return reinterpret_cast<vams_core_admit*>(dlsym(m.library, "vera_v14_mos_n__admit"))(m.card.data(), table.data());
+  };
+  CHECK(admit({{"xa", 1.3}, {"xb", 1.3}}));
+  CHECK(admit({{"xa", 2.0}, {"xb", 1.3}}));
+  CHECK(!admit({{"type", -1.0}}));  // 1 on both cards, and whole
+  for (const std::string* text : {&m.modelText, &m.kernelText})
+    for (size_t at = 0; (at = text->find("\ndefine ", at)) != std::string::npos; ++at) {
+      const std::string line = text->substr(at + 1, text->find('\n', at + 1) - at - 1);
+      CHECK(line.contains("define internal ") || line.contains("@vera_v14_"));
+    }
 }
 
 // Nothing in the compiler knows a name: a device with other names has the same kernel but for them.

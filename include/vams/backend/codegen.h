@@ -338,6 +338,7 @@ struct CoreShape {
     std::vector<std::pair<std::string, double>> settings;   // as the file has them
   };
   std::vector<Card> cards;
+  std::vector<Card> near;  // the same with the given numbers a little aside: what is 1 on `cards` by chance is not here
 };
 // `origin` of an error: its place in the source, 0 for none.
 std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const StringInterner& strings,

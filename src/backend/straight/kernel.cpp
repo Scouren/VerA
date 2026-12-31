@@ -14,8 +14,8 @@ class Maker {
 
   std::unique_ptr<StraightKernel> make() {
     const auto cards = static_cast<uint32_t>(in.cards.size());
-    k = std::make_unique<StraightKernel>(cards, in.units);
-    Graph first(cards, false);
+    k = std::make_unique<StraightKernel>(cards, in.own, in.units);
+    Graph first(cards, in.own, false);
     Walked w = walk(first, {in.m, in.cards, in.simparams, in.carried});
     merge(w);
     place();
@@ -24,7 +24,7 @@ class Maker {
     std::vector<NodeRef> roots;
     each(w, [&](NodeRef& n) { roots.push_back(n); });
     std::vector<NodeRef> unknowns(nets, 0);
-    Graph merged(cards, in.units);
+    Graph merged(cards, in.own, in.units);
     for (uint32_t n = 0; n < nets; ++n)
       if (k->group[n] != kNone32 && k->place[n] != k->reference) unknowns[n] = merged.leaf(Leaf::Unknown, k->place[n]);
     roots = rebuilt(first, merged, roots, unknowns, false);

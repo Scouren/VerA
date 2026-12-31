@@ -8,6 +8,7 @@ namespace vams::be {
 struct StraightInput {
   const AmirModule& m;
   std::span<const ShapeCard> cards;
+  uint32_t own = 0;  // how many of them are the shape's; the others: Graph
   bool units = false;
   uint32_t reference = kNone32;  // a terminal, by its net
   uint32_t terminals = 0;
@@ -16,7 +17,7 @@ struct StraightInput {
 };
 
 struct StraightKernel {
-  StraightKernel(uint32_t cards, bool units) : g(cards, units) {}
+  StraightKernel(uint32_t cards, uint32_t own, bool units) : g(cards, own, units) {}
   Graph g;
   std::vector<uint32_t> group;     // per net: the net it is merged into, kNone32: at ground
   std::vector<uint32_t> unknowns;  // the nets that are left, in order

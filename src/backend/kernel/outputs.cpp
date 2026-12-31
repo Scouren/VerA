@@ -279,7 +279,7 @@ void KernelEmitter::finish(LLVMBasicBlockRef pass) {
       storeAt(fneg(loadAt(X, row)), RES, row);
       addJacobian(row, row, c(-1.0), false);
     }
-  if (!repeats()) {
+  if (!repeats() && leavesState) {
     if (const uint32_t cells = part == Part::Lean ? carriedCells() : noise_ && carried != kNone32 ? 0 : M; cells != 0)
       copy(next, 0, memory, 0, cells);
     if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);

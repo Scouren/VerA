@@ -720,16 +720,6 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
   out.cache = plan.count;
   if (plan.count && !(out.setup = emitLaneSetup(x, quiet, own, table, plan, name + "_setup_lane")))
     return std::unexpected("the set-up of a GPU's kernels");
-  for (const bool resist : {false, true}) {
-    KernelEmitter lane(x, quiet, own, &table, resist ? Variant::NodesResist : Variant::Nodes,
-                       name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), true, nullptr,
-                       KernelEmitter::Device::Gpu);
-    lane.plan = plan.count ? &plan : nullptr;
-    lane.textDefaults.resize(m.params.size());
-    lane.emit();
-    if (!lane.error.empty()) return std::unexpected(lane.error);
-    (resist ? out.resist : out.nodes) = lane.fn;
-  }
   // What is asked between the evaluations reads a part of the body.
   auto partOf = [&](const char* suffix, LLVMValueRef& fn, auto&& isKept) -> std::string {
     std::vector<uint8_t> kept(quiet.body.insts.size(), 0);
@@ -764,6 +754,17 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
              std::ranges::contains(quiet.outputs, in.a, &AmirModule::OutputVar::memory);
     };
     if (std::string error = partOf("_values_lane", out.values, isValue); !error.empty()) return std::unexpected(error);
+  }
+  for (const bool resist : {false, true}) {
+    KernelEmitter lane(x, quiet, own, &table, resist ? Variant::NodesResist : Variant::Nodes,
+                       name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), true, nullptr,
+                       KernelEmitter::Device::Gpu);
+    lane.plan = plan.count ? &plan : nullptr;
+    lane.leavesState = !out.states;
+    lane.textDefaults.resize(m.params.size());
+    lane.emit();
+    if (!lane.error.empty()) return std::unexpected(lane.error);
+    (resist ? out.resist : out.nodes) = lane.fn;
   }
   if (x.core) {
     if (table.size() <= 64) {

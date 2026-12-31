@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "vams/base/config.h"
@@ -68,6 +69,7 @@ enum class Op : uint8_t {
   // the rest drives signals of the module (`y`)
   Tribuf,  // in: A, EN
   Dff,     // in: CLK, D, EN (width 0: none)
+  Sdff,    // in: CLK, D, EN, SRST, SRST_VALUE (constant): SRST counts without EN, too
   Adff,    // in: CLK, D, EN, ARST, ARST_VALUE (constant)
   Aldff,   // in: CLK, D, EN, ALOAD, AD
   Dffsr,   // in: CLK, D, EN, SET, CLR
@@ -78,7 +80,7 @@ enum : uint8_t {
   F_Signed = 1,    // operand A
   F_BSigned = 2,   // operand B
   F_ClkLow = 4,    // the clock's negative edge
-  F_AsyncLow = 8,  // ARST or ALOAD active at 0
+  F_AsyncLow = 8,  // ARST, SRST or ALOAD active at 0
 };
 
 struct Cell {
@@ -141,6 +143,16 @@ class Net {
   char bitAt(Sig s, uint32_t i) const;   // '0' '1' 'x' 'z', or 0 for a wire's bit
   bool toInt(Sig s, bool sgn, int64_t& out) const { return isConst(s) && lv::toInt64(value(s), sgn, out); }
 
+  // An index as k * of + c, exactly: no step on the way overflows, so arithmetic on it can be undone.
+  struct Affine {
+    Sig of;
+    bool sgn = false;  // of `of`
+    int64_t k = 1, c = 0;
+    int64_t least() const { return sgn ? -(int64_t(1) << (of.width - 1)) : 0; }  // `of` has at most 40 bits
+    int64_t most() const { return least() + (int64_t(1) << of.width) - 1; }
+  };
+  Affine affine(Sig s, bool sgn);
+
   // ---- operators (both operands as wide as the result, unless said otherwise) ----
   Sig bitNot(Sig a);
   Sig bitwise(Op op, Sig a, Sig b);          // And, Or, Xor, Xnor
@@ -164,6 +176,10 @@ class Net {
   Sig andBit(Sig a, Sig b);
   Sig orBit(Sig a, Sig b);
   Sig muxBit(Sig s, Sig ifZero, Sig ifOne);
+
+  // `if (s == 1) ... else if (s == 2) ...`: at most one applies. Turns such a chain of multiplexers into one $pmux, where
+  // all are looked at together, not in turn. The last step: cells change in place.
+  void parallelChoices();
 
   uint32_t addCell(Cell c) {
     c.node = c.node ? c.node : node;
@@ -198,6 +214,20 @@ class Net {
     Sig en, d;  // en constant 0: nothing but holes
   };
   std::vector<Part> parts(Sig s, const Hole& h);
+  // True when a value is chosen from constants and holes alone, as the next state of a machine is: all of it at once, for bits
+  // that are set one by one are flags.
+  bool picksConstants(Sig s, const Hole& h) {
+    if (s.n != 1 || s.width < 2) return false;
+    std::unordered_set<uint64_t> seen;
+    return picksConstants(s, 0, h, seen);
+  }
+  // `s` without its outermost choices of a constant: bits [lo, lo + width) are `value` where `on` is 1.
+  struct Reset {
+    uint32_t lo = 0, width = 0;
+    Sig on, value;
+  };
+  Sig withoutResets(Sig s, const Hole& h, std::vector<Reset>& out);
+  bool isHole(const Chunk& c, uint32_t pos, const Hole& h) const;  // c at bit `pos` of the value
 
  private:
   Sig raw(Op op, uint8_t flags, uint32_t yWidth, std::initializer_list<Sig> in, uint32_t aux = 0);
@@ -205,8 +235,9 @@ class Net {
   uint64_t hash(Sig s, uint64_t h) const;
   void narrow(Sig& a, Sig& b, bool& sgn);
   Sig muxRun(Sig s, Sig a, Sig b);
-  bool isHole(const Chunk& c, uint32_t pos, const Hole& h) const;
+  bool isOneOf(Sig s, Sig& of, std::vector<std::string>& values) const;
   struct PartState;
+  bool picksConstants(Sig s, uint32_t pos, const Hole& h, std::unordered_set<uint64_t>& seen);
   void cuts(Sig s, uint32_t pos, PartState& st);
   std::pair<Sig, Sig> held(Sig s, uint32_t pos, PartState& st);
   bool dependsCell(uint32_t cell, uint32_t wire, uint32_t bit, std::unordered_map<uint32_t, bool>& memo) const;

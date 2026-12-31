@@ -164,11 +164,33 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
   if (changed.empty() && memWrites.empty()) return;
   Clocked p;
   p.node = node;
-  if (!splitEdges(p, body, std::move(edges), finals)) return;
+  std::vector<Sig> assigned;
+  for (size_t i = 0; i < changed.size(); ++i)
+    for (const Net::Part& run : assignedRuns(changed[i], finals[i])) assigned.push_back(run.d);
+  if (!splitEdges(p, body, std::move(edges), assigned)) return;
   for (size_t i = 0; i < changed.size(); ++i) registers(p, changed[i], finals[i]);
   if (!writePorts(p)) return;
   for (const auto* reads : {&outsideReads, &hiddenReads})
     for (uint32_t o : *reads) clockedReads.emplace_back(o, processId);
+}
+
+// The bits of a variable's new value that are not simply what it had there: another process may assign those,
+// or be clocked by them.
+std::vector<Net::Part> ModuleGen::assignedRuns(uint32_t obj, Sig value) {
+  const Net::Hole own = ownValue(obj);
+  std::vector<Net::Part> out;
+  uint32_t pos = 0;
+  for (const Chunk& c : std::vector<Chunk>(net.of(value).begin(), net.of(value).end())) {
+    if (!net.isHole(c, pos, own)) {
+      if (!out.empty() && out.back().lo + out.back().width == pos)
+        out.back().width += c.width;
+      else
+        out.push_back({pos, c.width, {}, {}});
+    }
+    pos += c.width;
+  }
+  for (Net::Part& run : out) run.d = net.slice(value, run.lo, run.width);
+  return out;
 }
 
 // The conditions of the first `if` of the process and of those directly in its `else`, on the
@@ -289,25 +311,37 @@ void ModuleGen::registers(Clocked& p, uint32_t obj, Sig value) {
   home(obj);
   if (net.mayZ(value))
     return refuse(p.node, "a register that holds z (`" + nameOf(obj) + "`)", "assign the z where the register is read");
+  std::vector<uint32_t> cuts;
+  const std::vector<Net::Part> assigned = assignedRuns(obj, value);
+  for (const Net::Part& run : assigned) cuts.push_back(run.lo), cuts.push_back(run.lo + run.width);
   std::vector<AsyncValue> controls;
   if (!asyncValues(p, obj, value, controls)) return;
-  value = atClockEdge(p, value);
-  const std::vector<Net::Part> sync = net.parts(value, ownValue(obj));
-  std::vector<uint32_t> cuts{totalWidth(obj)};
-  for (const Net::Part& s : sync) cuts.push_back(s.lo);
+  Next next{atClockEdge(p, value), {}, {}};
+  if (!net.picksConstants(next.value, ownValue(obj))) {
+    const Sig rest = controls.empty() ? net.withoutResets(next.value, ownValue(obj), next.resets) : next.value;
+    next.parts = net.parts(rest, ownValue(obj));
+    for (const Net::Part& s : next.parts) cuts.push_back(s.lo);
+    for (const Net::Reset& r : next.resets) cuts.push_back(r.lo), cuts.push_back(r.lo + r.width);
+  }
+  const auto cutAtChunks = [&](Sig s) {
+    uint32_t pos = 0;
+    for (const Chunk& x : net.of(s)) cuts.push_back(pos), pos += x.width;
+  };
   for (const AsyncValue& c : controls) {
     for (const Net::Part& a : c.parts) cuts.push_back(a.lo);
-    uint32_t pos = 0;
-    for (const Chunk& x : net.of(c.value)) cuts.push_back(pos), pos += x.width;  // constants apart from signals
+    cutAtChunks(c.value);  // constants apart from signals
   }
   std::ranges::sort(cuts);
   cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
 
   std::vector<Cell> cells;
   std::vector<uint32_t> los;
+  auto run = assigned.begin();
   for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+    while (run != assigned.end() && run->lo + run->width <= cuts[i]) ++run;
+    if (run == assigned.end() || cuts[i] < run->lo) continue;
     Cell c;
-    if (!registerRun(p, obj, partAt(sync, cuts[i]), controls, cuts[i], cuts[i + 1] - cuts[i], c)) continue;
+    if (!registerRun(p, obj, next, controls, cuts[i], cuts[i + 1] - cuts[i], c)) continue;
     if (!cells.empty() && los.back() + cells.back().y.width == cuts[i] && joinRegister(cells.back(), c)) {
       cells.back().y = net.slice(home(obj), los.back(), cells.back().y.width + c.y.width);
       continue;
@@ -336,19 +370,29 @@ void ModuleGen::registers(Clocked& p, uint32_t obj, Sig value) {
 }
 
 // The flip-flops of bits [lo, lo + width), on which nothing changes from bit to bit; false: they
-// are assigned nothing but themselves.
-bool ModuleGen::registerRun(const Clocked& p, uint32_t obj, const Net::Part& sync,
-                            const std::vector<AsyncValue>& controls, uint32_t lo, uint32_t width, Cell& c) {
+// are assigned nothing but themselves. A register that takes only constants may be the state of a machine: it
+// has neither enable nor synchronous reset, for Yosys looks for those in $dff and $adff alone (fsm_detect).
+bool ModuleGen::registerRun(const Clocked& p, uint32_t obj, const Next& next, const std::vector<AsyncValue>& controls,
+                            uint32_t lo, uint32_t width, Cell& c) {
   struct Load {  // what a control puts into these bits
     const AsyncValue* control;
     Sig value;
   };
   std::vector<Load> loads;
-  Sig en = sync.en;
+  const Sig q = net.slice(home(obj), lo, width);
+  Sig d = net.slice(next.value, lo, width), en = net.bit(true);
+  if (!next.parts.empty()) {
+    const Net::Part& s = partAt(next.parts, lo);
+    en = s.en;
+    if (!net.isFilled(en, '0')) d = net.slice(s.d, lo - s.lo, width);
+  }
   for (const AsyncValue& control : controls) {
     const Net::Part& a = partAt(control.parts, lo);
     if (net.isFilled(a.en, '0')) {  // not affected: they keep their value while the control is active
-      en = net.andBit(en, net.bitNot(control.on));
+      if (next.parts.empty())
+        d = net.mux(control.on, d, q);
+      else
+        en = net.andBit(en, net.bitNot(control.on));
       continue;
     }
     if (!net.isFilled(a.en, '1')) {
@@ -357,12 +401,21 @@ bool ModuleGen::registerRun(const Clocked& p, uint32_t obj, const Net::Part& syn
     }
     loads.push_back({&control, net.slice(a.d, lo - a.lo, width)});
   }
-  const Sig q = net.slice(home(obj), lo, width);
   c.flags = p.clock.negative ? F_ClkLow : 0;
   c.y = q;
   if (loads.empty()) {
-    if (net.isFilled(en, '0')) return false;
-    c.op = Op::Dff;
+    const auto reset =
+        std::ranges::find_if(next.resets, [&](const Net::Reset& r) { return r.lo <= lo && lo < r.lo + r.width; });
+    const bool resets = reset != next.resets.end();
+    if (net.same(d, q) || (net.isFilled(en, '0') && !resets)) return false;
+    c.op = resets && !net.isFilled(en, '0') ? Op::Sdff : Op::Dff;
+    if (c.op == Op::Sdff) {
+      c.in[3] = reset->on, c.in[4] = net.slice(reset->value, lo - reset->lo, width);
+      if (const Cell* n = net.driver(net.of(reset->on)[0].wire); n && n->op == Op::Not) {
+        c.in[3] = net.bitNot(reset->on);
+        c.flags |= F_AsyncLow;
+      }
+    }
   } else if (std::ranges::all_of(loads, [&](const Load& l) { return net.isConst(l.value); })) {
     const bool oneValue = std::ranges::all_of(loads, [&](const Load& l) { return net.same(l.value, loads[0].value); });
     c.op = oneValue ? Op::Adff : Op::Dffsr;
@@ -389,7 +442,7 @@ bool ModuleGen::registerRun(const Clocked& p, uint32_t obj, const Net::Part& syn
     for (const Load& l : loads) c.in[3] = net.orBit(c.in[3], l.control->on);
   }
   c.in[0] = p.clock.sig;
-  c.in[1] = net.isFilled(en, '0') ? q : net.slice(sync.d, lo - sync.lo, width);
+  c.in[1] = net.isFilled(en, '0') && !loads.empty() ? q : d;
   if (!net.isFilled(en, '1') && !net.isFilled(en, '0')) c.in[2] = en;
   return true;
 }

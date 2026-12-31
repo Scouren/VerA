@@ -1,5 +1,6 @@
 // Statements of processes, tasks and functions, executed on signals (gen.h).
 #include <algorithm>
+#include <bit>
 #include <fstream>
 #include <sstream>
 
@@ -15,6 +16,7 @@ constexpr uint32_t kMaxIterations = 1u << 22;  // of a loop whose condition is c
 constexpr uint32_t kMaxGuarded = 4096;         // ... of one whose condition is a signal
 constexpr uint32_t kMaxCallDepth = 2000;
 constexpr uint32_t kLoopScope = kNone32 - 1;  // a Target no `disable` names
+constexpr size_t kTableValues = 8;            // the fewest values of a `case` that is made a table
 }  // namespace
 
 // ---- compiling: names bound once, however often a loop runs -----------------------------------
@@ -693,12 +695,33 @@ bool covers(std::vector<const std::string*> ps, size_t bit, int& budget) {
 }
 }  // namespace
 
+// Which values of the selector's signals choose which item, where every item is a list of values.
+void ModuleGen::tableValues(CaseItems& out, Sig sel, std::span<const uint32_t> itemOf,
+                            std::span<const std::string> patterns) {
+  std::vector<Sig> bits;
+  std::vector<uint32_t> at;
+  for (uint32_t b = 0; b < sel.width; ++b)
+    if (net.bitAt(sel, b) == 0) bits.push_back(net.slice(sel, b, 1)), at.push_back(b);
+  std::vector<std::vector<uint32_t>> values(out.items.size());
+  for (size_t i = 0; i < patterns.size(); ++i) {
+    uint32_t v = 0;
+    for (size_t b = 0; b < at.size(); ++b) {
+      const char c = patterns[i][at[b]];
+      if (c == '-' || (c == '1' && b >= 20)) return;
+      if (c == '1') v |= 1u << b;
+    }
+    values[itemOf[i]].push_back(v);
+  }
+  out.address = net.concat(bits), out.values = std::move(values);
+}
+
 // The items that can match, with what is known of all of them.
 ModuleGen::CaseItems ModuleGen::caseItems(const Stmt& s) {
   const uint8_t kind = s.flags & 3;
   const Sig sel = ev(s.a);
   CaseItems out;
   std::vector<std::string> patterns;  // of the items, while they are all constant
+  std::vector<uint32_t> patternItem;  // whose they are
   std::unordered_set<std::string> seen;
   bool constant = !net.isConst(sel);
   uint32_t at = s.b + 1;
@@ -713,6 +736,7 @@ ModuleGen::CaseItems ModuleGen::caseItems(const Stmt& s) {
         if (!p.empty()) {
           if (!seen.insert(p).second) continue;  // an earlier item has it
           patterns.push_back(std::move(p));
+          patternItem.push_back(static_cast<uint32_t>(out.items.size()));
         }
       }
       match = net.orBit(match, matches(sel, item, kind, sim.exprs[list[at]].node));
@@ -723,6 +747,7 @@ ModuleGen::CaseItems ModuleGen::caseItems(const Stmt& s) {
     out.items.push_back({match, stmt});
   }
   out.exclusive = s.flags & 8;
+  if (constant && !out.always && patterns.size() >= kTableValues) tableValues(out, sel, patternItem, patterns);
   if (constant && !out.always) {
     std::vector<const std::string*> all;
     for (const std::string& p : patterns) all.push_back(&p);
@@ -788,11 +813,41 @@ void ModuleGen::execCase(const Stmt& s) {
     never = fullAttribute;
   }
   live = (rest.live && !never) || std::ranges::any_of(ways, &Way::live);
-  if (live) mergeWays(ways, rest, never || !rest.live, found.exclusive);
+  if (live) mergeWays(ways, rest, never || !rest.live, found);
+}
+
+// What a `case` chooses where every choice is a constant: a word of a memory that nothing writes, as Yosys'
+// proc_rom makes them. Width 0: not a table, or one too small or too empty to be worth it.
+Sig ModuleGen::table(const CaseItems& found, std::span<const Net::Arm> arms, Sig other) {
+  const auto word01x = [&](Sig v) {
+    return net.isConst(v) && !net.mayZ(v);
+  };
+  if (!found.address.width || !word01x(other) ||
+      !std::ranges::all_of(arms, [&](const Net::Arm& a) { return word01x(a.val); }))
+    return {};
+  uint32_t last = 0;
+  size_t count = 0;
+  for (const std::vector<uint32_t>& vs : found.values)
+    for (uint32_t v : vs) last = std::max(last, v), ++count;
+  const uint32_t digits = std::max(1u, static_cast<uint32_t>(std::bit_width(last)));
+  if ((size_t(1) << digits) > 4 * count) return {};
+  std::vector<Sig> words(size_t(1) << digits, other);
+  for (size_t i = 0; i < arms.size(); ++i)
+    for (uint32_t v : found.values[i]) words[v] = arms[i].val;
+  const LogicVec all = net.value(net.concat(words));
+  Rom rom{other.width, net.node, std::string(all.width(), '0')};
+  for (uint32_t b = 0; b < all.width(); ++b) rom.words[b] = bitChar(all.bit(b));
+  const auto [at, fresh] = romOf.emplace(std::to_string(rom.width) + ':' + rom.words, roms.size());
+  if (fresh) roms.push_back(std::move(rom));
+  const uint32_t more = found.address.width - digits;
+  const Sig word = net.memrd(kRom + at->second, net.slice(found.address, 0, digits), other.width);
+  if (!more) return word;
+  return net.mux(net.reduce(Op::ReduceOr, net.slice(found.address, digits, more)), word, other);
 }
 
 // One multiplexer per variable that some way assigns. `restNever`: no value comes from `rest`.
-void ModuleGen::mergeWays(const std::vector<Way>& ways, const Way& rest, bool restNever, bool exclusive) {
+void ModuleGen::mergeWays(const std::vector<Way>& ways, const Way& rest, bool restNever, const CaseItems& found) {
+  const bool exclusive = found.exclusive;
   std::vector<uint32_t> keys;
   std::vector<std::vector<std::pair<uint32_t, Sig>>> of;  // per key: (way, value)
   ++stamp;
@@ -842,7 +897,9 @@ void ModuleGen::mergeWays(const std::vector<Way>& ways, const Way& rest, bool re
       if (ways[w].live && (assigns || !exclusive || !keeps)) arms.push_back({ways[w].match, fit(v)});
     }
     Sig r = other;
-    if (exclusive)
+    if (const Sig word = arms.size() == restWay ? table(found, arms, other) : Sig{}; word.width)
+      r = word;
+    else if (exclusive)
       r = net.pmux(arms, other);
     else
       for (size_t a = arms.size(); a-- > 0;) r = net.mux(arms[a].sel, r, arms[a].val);

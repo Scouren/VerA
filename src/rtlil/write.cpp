@@ -27,8 +27,9 @@ constexpr CellText kCells[] = {
     {"$shl", CellText::Binary},      {"$shr", CellText::Binary},       {"$sshr", CellText::Binary},
     {"$shiftx", CellText::Binary},   {"$mux", CellText::Mux},          {"$pmux", CellText::Mux},
     {"$lut", CellText::Other},       {"$memrd", CellText::Memory},     {"$tribuf", CellText::Other},
-    {"$dff", CellText::Register},    {"$adff", CellText::Register},    {"$aldff", CellText::Register},
-    {"$dffsr", CellText::Register},  {"$dlatch", CellText::Register},  {"$memwr", CellText::Memory},
+    {"$dff", CellText::Register},    {"$sdff", CellText::Register},    {"$adff", CellText::Register},
+    {"$aldff", CellText::Register},  {"$dffsr", CellText::Register},   {"$dlatch", CellText::Register},
+    {"$memwr", CellText::Memory},
 };
 static_assert(sizeof kCells / sizeof *kCells == static_cast<size_t>(Op::Memwr) + 1);
 bool hasEnable(const Cell& c) {
@@ -123,6 +124,7 @@ void ModuleGen::markPending() {
 }
 
 void ModuleGen::markLive() {
+  net.parallelChoices();
   for (uint32_t i = 0; i < connects.size(); ++i)
     if (connects[i].obj != kNone32) connectsOf[connects[i].obj].push_back(i);
   for (const Connect& c : connects)
@@ -290,7 +292,7 @@ void ModuleGen::writeMemoryPort(std::string& out, const Cell& c) {
   const bool write = c.op == Op::Memwr;
   const Sig address = write ? c.in[2] : c.in[0], data = write ? c.in[3] : net.whole(c.out);
   out += "    parameter \\MEMID ";
-  quoted(out, "\\" + textName(c.aux));
+  quoted(out, memoryName(c.aux));
   out += '\n';
   parameter(out, "ABITS", address.width);
   parameter(out, "WIDTH", data.width);
@@ -319,15 +321,17 @@ void ModuleGen::writeRegister(std::string& out, const Cell& c) {
   if (hasEnable(c)) parameter(out, "EN_POLARITY", 1);
   if (c.op == Op::Aldff) parameter(out, "ALOAD_POLARITY", high);
   if (c.op == Op::Dffsr) parameter(out, "SET_POLARITY", 1), parameter(out, "CLR_POLARITY", 1);
-  if (c.op == Op::Adff) {
-    parameter(out, "ARST_POLARITY", high);
-    out += "    parameter \\ARST_VALUE ";
+  if (c.op == Op::Adff || c.op == Op::Sdff) {
+    const bool sync = c.op == Op::Sdff;
+    parameter(out, sync ? "SRST_POLARITY" : "ARST_POLARITY", high);
+    out += sync ? "    parameter \\SRST_VALUE " : "    parameter \\ARST_VALUE ";
     writeSig(out, net.constant(net.value(c.in[4])));  // one piece
     out += '\n';
   }
   writeConnect(out, "CLK", c.in[0]);
   if (hasEnable(c)) writeConnect(out, "EN", c.in[2]);
   if (c.op == Op::Adff) writeConnect(out, "ARST", c.in[3]);
+  if (c.op == Op::Sdff) writeConnect(out, "SRST", c.in[3]);
   if (c.op == Op::Aldff) writeConnect(out, "ALOAD", c.in[3]), writeConnect(out, "AD", c.in[4]);
   if (c.op == Op::Dffsr) writeConnect(out, "SET", c.in[3]), writeConnect(out, "CLR", c.in[4]);
   writeConnect(out, "D", c.in[1]);
@@ -538,7 +542,21 @@ void ModuleGen::writeInternalWires(std::string& out) {
   }
 }
 
+std::string ModuleGen::memoryName(uint32_t memory) const {
+  return memory < kRom ? "\\" + textName(memory) : "$rom$" + std::to_string(memory - kRom + 1);
+}
+
 void ModuleGen::writeMemories(std::string& out) {
+  for (uint32_t i = 0; i < roms.size(); ++i) {
+    if (!liveMemories.contains(kRom + i)) continue;
+    writeSource(out, roms[i].node, "  ");
+    out += "  memory width ";
+    number(out, roms[i].width);
+    out += " size ";
+    number(out, static_cast<int64_t>(roms[i].words.size() / roms[i].width));
+    out += ' ' + memoryName(kRom + i) + '\n';
+    writeMemoryContents(out, memoryName(kRom + i), roms[i].width, 0, roms[i].words);
+  }
   for (uint32_t i = D.objectsAt[M]; i < D.objectsAt[M + 1]; ++i) {
     const uint32_t obj = D.objects[i];
     if (!ob(obj).memory) continue;
@@ -551,14 +569,16 @@ void ModuleGen::writeMemories(std::string& out) {
     out += " size ";
     number(out, o.count);
     if (low) out += " offset ", number(out, low);
-    out += " \\" + textName(obj) + "\n";
-    if (const auto it = memInit.find(obj); it != memInit.end()) writeMemoryContents(out, obj, low, it->second);
+    out += ' ' + memoryName(obj) + '\n';
+    if (const auto it = memInit.find(obj); it != memInit.end())
+      writeMemoryContents(out, memoryName(obj), o.width, low, it->second);
   }
 }
 
 // One $meminit for each run of words of which something is known.
-void ModuleGen::writeMemoryContents(std::string& out, uint32_t obj, int64_t low, std::string_view words) {
-  const uint32_t width = decl(obj).width, count = decl(obj).count;
+void ModuleGen::writeMemoryContents(std::string& out, const std::string& name, uint32_t width, int64_t low,
+                                    std::string_view words) {
+  const uint32_t count = static_cast<uint32_t>(words.size() / width);
   auto known = [&](uint32_t e) {
     return words.substr(size_t(e) * width, width).find_first_not_of('x') != std::string_view::npos;
   };
@@ -570,7 +590,7 @@ void ModuleGen::writeMemoryContents(std::string& out, uint32_t obj, int64_t low,
     out += "  cell $meminit $meminit$";
     number(out, ++D.counter);
     out += "\n    parameter \\MEMID ";
-    quoted(out, "\\" + textName(obj));
+    quoted(out, name);
     out += '\n';
     parameter(out, "ABITS", 32);
     parameter(out, "WIDTH", width);

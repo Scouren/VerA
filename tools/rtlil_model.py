@@ -277,6 +277,8 @@ FIXED = {
     "$lut": ("WIDTH LUT", {"A": "WIDTH"}, {"Y": 1}),
     "$dff": ("WIDTH CLK_POLARITY", {"CLK": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
     "$dffe": ("WIDTH CLK_POLARITY EN_POLARITY", {"CLK": 1, "EN": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
+    "$sdff": ("WIDTH CLK_POLARITY SRST_POLARITY SRST_VALUE", {"CLK": 1, "SRST": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
+    "$sdffe": ("WIDTH CLK_POLARITY EN_POLARITY SRST_POLARITY SRST_VALUE", {"CLK": 1, "SRST": 1, "EN": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
     "$adff": ("WIDTH CLK_POLARITY ARST_POLARITY ARST_VALUE", {"CLK": 1, "ARST": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
     "$adffe": ("WIDTH CLK_POLARITY EN_POLARITY ARST_POLARITY ARST_VALUE", {"CLK": 1, "ARST": 1, "EN": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
     "$aldff": ("WIDTH CLK_POLARITY ALOAD_POLARITY", {"CLK": 1, "ALOAD": 1, "AD": "WIDTH", "D": "WIDTH"}, {"Q": "WIDTH"}),
@@ -290,7 +292,7 @@ FIXED = {
     "$meminit": ("MEMID ABITS WIDTH WORDS PRIORITY", {"ADDR": "ABITS", "DATA": "WIDTH*WORDS"}, {}),
 }
 SAME_SIGN = {"$and", "$or", "$xor", "$xnor", "$lt", "$le", "$eq", "$ne", "$eqx", "$nex", "$ge", "$gt", "$add", "$sub", "$mul", "$div", "$mod"}
-FFS = {"$dff", "$dffe", "$adff", "$adffe", "$aldff", "$aldffe", "$dffsr", "$dffsre"}
+FFS = {"$dff", "$dffe", "$sdff", "$sdffe", "$adff", "$adffe", "$aldff", "$aldffe", "$dffsr", "$dffsre"}
 BITWISE = {"$and", "$or", "$xor", "$xnor", "$not", "$mux", "$pmux", "$tribuf", "$dlatch", "$adlatch"}
 
 
@@ -314,7 +316,7 @@ def shape(cell):
             r *= p[f]
         return r
     for k, v in p.items():
-        if k in ("MEMID", "LUT", "ARST_VALUE"):
+        if k in ("MEMID", "LUT", "ARST_VALUE", "SRST_VALUE"):
             continue
         if not isinstance(v, int) or v < 0 or (k.endswith(("POLARITY", "SIGNED", "ENABLE")) and v > 1) or (k.endswith("WIDTH") and v < 1):
             return f"parameter {k} = {v!r}"
@@ -532,7 +534,7 @@ def order(flat):
     for kind, _, _, conns in comb:
         deps = set()
         for port, sig in conns.items():
-            if port == output_of(kind) or (kind in FFS and port in ("CLK", "D", "EN")):
+            if port == output_of(kind) or (kind in FFS and port in ("CLK", "D", "EN", "SRST")):
                 continue
             for c in sig:
                 if c[0] is not None:
@@ -1094,6 +1096,12 @@ class Sim:
                     continue
                 if kind == "$memwr":
                     todo.append((kind, p, conns, self.get(conns["EN"]), (self.get(conns["ADDR"]), self.get(conns["DATA"]))))
+                elif "SRST" in conns and self.get(conns["SRST"])[1]:
+                    todo.append((kind, p, conns, None, None))
+                elif "SRST" in conns and self.get(conns["SRST"])[0] == p["SRST_POLARITY"]:   # whatever EN is
+                    bits = p["SRST_VALUE"]
+                    bits = bits if isinstance(bits, str) else format(bits, "032b")[::-1]
+                    todo.append((kind, p, conns, 1, (sum(1 << i for i, b in enumerate(bits) if b == "1"), sum(1 << i for i, b in enumerate(bits) if b not in "01"))))
                 elif "EN" not in conns or self.get(conns["EN"]) == (p["EN_POLARITY"], 0):
                     todo.append((kind, p, conns, 1, self.get(conns["D"])))
                 elif self.get(conns["EN"])[1]:

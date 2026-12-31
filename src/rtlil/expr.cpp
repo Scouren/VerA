@@ -1,6 +1,7 @@
 // Bound expressions to signals, and assignment to variables (gen.h).
 #include <algorithm>
 #include <bit>
+#include <cstdlib>
 
 #include "gen.h"
 
@@ -416,6 +417,13 @@ Sig ModuleGen::systemCall(const Expr& e) {
 }
 
 // ---- assignment -------------------------------------------------------------------------------
+// 1 where the index is `at`: one comparison, or 0 where it never is.
+Sig ModuleGen::indexIs(const Net::Affine& i, int64_t at) {
+  const int64_t v = (at - i.c) / i.k;
+  if ((at - i.c) % i.k != 0 || (i.of.width <= 40 && (v < i.least() || v > i.most()))) return net.bit(false);
+  return net.compare(Op::Eq, i.of, net.constant(lv::resize(LogicVec::fromInt(64, v), i.of.width, true)), false);
+}
+
 // `old` with `val` at a position that is not constant; what falls outside is dropped.
 Sig ModuleGen::writeAt(Sig old, Offset lo, Sig val, bool bitByBit) {
   if (net.isConst(lo.sig)) {
@@ -426,23 +434,20 @@ Sig ModuleGen::writeAt(Sig old, Offset lo, Sig val, bool bitByBit) {
     return net.replace(old, to, net.slice(val, from, w));
   }
   const uint32_t n = old.width;
-  uint32_t zeros = 0;
-  while (zeros + 1 < lo.sig.width && zeros < 26 && net.bitAt(lo.sig, zeros) == '0') ++zeros;
-  const uint32_t stride = 1u << zeros;
-  if (stride >= val.width) {  // positions that do not overlap: one comparison each
-    const Sig index = net.slice(lo.sig, zeros, lo.sig.width - zeros);
-    const uint32_t bits = index.width - (lo.sgn ? 1 : 0);  // what a position can be
+  if (const Net::Affine p = net.affine(lo.sig, lo.sgn); std::abs(p.k) >= val.width) {
+    // Positions that do not overlap: one comparison each.
+    const int64_t step = std::abs(p.k), lowest = 1 - int64_t(val.width);
     std::vector<Sig> out;
-    for (uint32_t k = 0; uint64_t(k) * stride < n; ++k) {
-      const uint32_t at = k * stride, w = std::min(val.width, n - at), all = std::min(stride, n - at);
-      const Sig before = net.slice(old, at, w);
-      if (bits < 32 && (k >> bits) != 0)
-        out.push_back(before);
-      else
-        out.push_back(
-            net.mux(net.compare(Op::Eq, index, net.number(index.width, k), false), before, net.slice(val, 0, w)));
-      if (all > w) out.push_back(net.slice(old, at + w, all - w));
+    uint32_t done = 0;
+    for (int64_t at = lowest + ((p.c - lowest) % step + step) % step; at < n; at += step) {
+      const uint32_t from = static_cast<uint32_t>(std::max<int64_t>(at, 0)),
+                     to = static_cast<uint32_t>(std::min<int64_t>(at + val.width, n));
+      const Sig part = net.slice(val, static_cast<uint32_t>(from - at), to - from);
+      out.push_back(net.slice(old, done, from - done));
+      out.push_back(net.mux(indexIs(p, at), net.slice(old, from, to - from), part));
+      done = to;
     }
+    out.push_back(net.slice(old, done, n - done));
     return net.concat(out);
   }
   // Any position: the value and a mask, shifted. The amount is counted from `width` bits
@@ -579,21 +584,19 @@ void ModuleGen::storeVariable(const Place& p, Sig val, bool later) {
     set(key, p.part ? writeAt(old, p.bit, val, holes && !isLocal(obj)) : val);
     return;
   }
+  const auto stored = [&](uint32_t e) {  // element `e` as the assignment leaves it
+    return p.part ? writeAt(net.slice(old, e * width, width), p.bit, val, holes) : val;
+  };
   Sig now;
-  if (!p.part) {
-    now = writeAt(old, scale(p.element, width), val, true);
-  } else if (net.isConst(p.element.sig)) {
+  if (net.isConst(p.element.sig)) {
     int64_t e = 0;
     if (!net.toInt(p.element.sig, p.element.sgn, e) || e < 0 || e >= o.count) return;
-    const uint32_t at = static_cast<uint32_t>(e) * width;
-    now = net.replace(old, at, writeAt(net.slice(old, at, width), p.bit, val, holes));
+    now = net.replace(old, static_cast<uint32_t>(e) * width, stored(static_cast<uint32_t>(e)));
   } else {
+    const Net::Affine index = net.affine(p.element.sig, p.element.sgn);
     std::vector<Sig> out;
-    for (uint32_t e = 0; e < o.count; ++e) {
-      const Sig before = net.slice(old, e * width, width);
-      const Sig is = writeAt(net.bit(false), addTo(p.element, -int64_t(e), false), net.bit(true), true);
-      out.push_back(net.mux(is, before, writeAt(before, p.bit, val, holes)));
-    }
+    for (uint32_t e = 0; e < o.count; ++e)
+      out.push_back(net.mux(indexIs(index, e), net.slice(old, e * width, width), stored(e)));
     now = net.concat(out);
   }
   set(key, net.isFilled(p.valid, '1') ? now : net.mux(p.valid, old, now));

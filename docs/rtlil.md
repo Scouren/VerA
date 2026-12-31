@@ -36,7 +36,10 @@ place. At the end `Net::parts` looks for paths that end in the register itself:
 
 * without a clock: such bits are latches, the others wires;
 * with a clock: the condition of the other paths is the enable (`$dffe`), so one register splits where its bits have
-  different enables.
+  different enables. An outermost constant is a synchronous reset (`$sdff`, `$sdffe`), which counts without the enable.
+  A register that takes only constants may be the state of a machine: it stays a `$dff` or `$adff` whose D has its own
+  output where it keeps its value, for Yosys' `fsm_detect` looks at no others. Bits that a process only keeps are not its:
+  another one may assign them or be clocked by them (a ripple counter).
 
 The clock is the edge whose signal neither the first `if`s nor any value depends on (IEEE 1364.1). For every
 other edge the value is computed again with that signal active and not active (`Net::cofactor`): what remains
@@ -51,10 +54,10 @@ is the asynchronous value and the synchronous one, however the `if`s are written
 | net, variable | `wire` with `width`, `offset`, `upto`, `signed`, direction and port number; `\blk.x` in a named block, `\a[3]` per element of an array kept as registers |
 | attribute | on the module, wire, memory, instance, register it is attached to; `src` on everything |
 | operators | the cell of the same name, sized by 5.4 and 5.5; operands lose bits that only extend them; `===` is `$eqx`; multiplication, division, modulus by a power of two and constant shifts are wires; `**` with an exponent of at most 8 bits is multiplications (Yosys cannot map `$pow`) |
-| variable select | `$shiftx`: x, that is any value, outside the vector |
-| target with a variable index | one comparison per position, or a shifted mask where positions overlap |
-| `case` | `$eq` per item, `$pmux` where the items exclude each other or `parallel_case` says so, else `$mux` in order; a case that covers every value, or `full_case`, leaves no latch |
-| clocked process | `$dff`, `$dffe`; `$adff(e)` for a constant asynchronous value, `$aldff(e)` for a signal, `$dffsr(e)` for two controls with different values; polarities as written |
+| variable select | `$shiftx`: x, that is any value, outside the vector. Arithmetic on the position that cannot overflow (`i * 12 + 11 -: 12`, an array's stride) becomes the order of what is chosen from: words side by side, no adder and no multiplier |
+| target with a variable index | one comparison of the index itself per element or position, arithmetic undone in the same way; a shifted mask where positions overlap |
+| `case` | `$eq` per item, `$pmux` where the items exclude each other or `parallel_case` says so, else `$mux` in order; `$pmux`, too, for `if (s == 1) ... else if (s == 2) ...` with four or more values of one signal; a case that covers every value, or `full_case`, leaves no latch. From 8 values on, where all that a variable takes is constant: a word of a memory `$rom$1` that nothing writes (`$memrd`, `$meminit`), each table once |
+| clocked process | `$dff`, `$dffe`, `$sdff(e)`; `$adff(e)` for a constant asynchronous value, `$aldff(e)` for a signal, `$dffsr(e)` for two controls with different values; polarities as written |
 | no clock, incomplete | `$dlatch`, warning VA1603 |
 | array | `memory` with `$memrd` (asynchronous, `memory_dff` merges registers), `$memwr` with `PRIORITY` in the order of the statements, `$meminit` from initial blocks and `$readmem`. Registers instead: written without a clock or by an asynchronous reset, read after `=` in one process, only constant indices, attribute `mem2reg` |
 | initial value | attribute `init` on registers and latches; a variable nothing else assigns is a constant |

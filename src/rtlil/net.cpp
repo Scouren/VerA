@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstdlib>
 
 namespace vams::rtlil {
 
@@ -570,6 +571,44 @@ Sig Net::shift(Op op, Sig a, Sig amount) {
   return raw(op, op == Op::Sshr ? F_Signed : 0, w, {a, amount});
 }
 
+Net::Affine Net::affine(Sig s, bool sgn) {
+  constexpr int64_t kLarge = int64_t(1) << 20;
+  uint32_t lo = 0, hi = s.width;  // the bits between constant zeros
+  while (hi > 1 && bitAt(s, hi - 1) == '0') --hi, sgn = false;
+  while (lo + 1 < hi && lo < 20 && bitAt(s, lo) == '0') ++lo;
+  const Affine plain{slice(s, lo, hi - lo), sgn, int64_t(1) << lo, 0};
+  if (plain.of.n != 1) return plain;
+  const Chunk out = chunks[plain.of.at];
+  const Cell* d = driver(out.wire);
+  if (!d || out.lo != 0 || (d->op != Op::Add && d->op != Op::Sub && d->op != Op::Mul)) return plain;
+  const Cell cell = *d;
+  const bool first = isConst(cell.in[0]), cellSigned = cell.flags & F_Signed;
+  int64_t v = 0;
+  if (!toInt(cell.in[first ? 0 : 1], cellSigned, v) || std::abs(v) > kLarge) return plain;
+  Affine r = affine(cell.in[first ? 1 : 0], cellSigned);
+  if (cell.op == Op::Mul)
+    r.k *= v, r.c *= v;
+  else if (cell.op == Op::Add)
+    r.c += v;
+  else if (first)
+    r.k = -r.k, r.c = v - r.c;
+  else
+    r.c -= v;
+  const auto large = [&] {
+    return std::abs(r.k) > kLarge || std::abs(r.c) > (kLarge << 20);
+  };
+  if (r.of.width > 40 || r.k == 0 || large()) return plain;
+  r.k <<= lo, r.c <<= lo;
+  if (large()) return plain;
+  // The cell keeps the low bits: the value itself where all of its values fit.
+  const uint32_t w = std::min(plain.of.width + lo, 62u);
+  const int64_t one = r.k * r.least() + r.c, other = r.k * r.most() + r.c;
+  const int64_t least = sgn ? -(int64_t(1) << (w - 1)) : 0, most = (int64_t(1) << (sgn ? w - 1 : w)) - 1;
+  return std::min(one, other) < least || std::max(one, other) > most ? plain : r;
+}
+
+// Arithmetic on the position goes into the order of what is chosen from: the words side by side, the
+// first one first, each at a power of two. What is outside of `a` is x, so any word may be read there.
 Sig Net::shiftx(Sig a, Sig low, bool lowSigned, uint32_t width) {
   if (isConst(low)) {
     int64_t at = 0;
@@ -578,6 +617,39 @@ Sig Net::shiftx(Sig a, Sig low, bool lowSigned, uint32_t width) {
     return select(a, std::clamp<int64_t>(at, -(int64_t(1) << 40), int64_t(1) << 40), width);
   }
   if (hasUnknown(low)) return filled(width, 'x');
+  Affine p = affine(low, lowSigned);
+  const auto down = [](int64_t x, int64_t y) {  // x / y, rounded down; y > 0
+    return x / y - (x % y < 0);
+  };
+  if (p.of.width <= 40) {
+    // The values of `of` that read something of `a`.
+    const int64_t step = std::abs(p.k), lowest = 1 - int64_t(width), highest = int64_t(a.width) - 1;
+    int64_t first = p.k > 0 ? -down(p.c - lowest, step) : -down(highest - p.c, step);
+    int64_t last = p.k > 0 ? down(highest - p.c, step) : down(p.c - lowest, step);
+    first = std::max(first, p.least()), last = std::min(last, p.most());
+    if (first > last) return filled(width, 'x');
+    if (first >= 0) {
+      const uint32_t digits = std::max(1, 64 - std::countl_zero(static_cast<uint64_t>(last)));
+      p.of = slice(p.of, 0, std::min(digits, p.of.width));
+      if (p.k < 0) {  // ~of counts from the other end
+        const int64_t top = (int64_t(1) << p.of.width) - 1;
+        p.of = bitNot(p.of);
+        p.c += p.k * top, p.k = step;
+        last = top - first;
+      }
+      const uint32_t room = std::bit_ceil(width);
+      if (step >= width && (last + 1) * room <= 2 * int64_t(a.width)) {
+        std::vector<Sig> words;
+        for (int64_t v = 0; v <= last; ++v) {
+          words.push_back(select(a, p.k * v + p.c, width));
+          if (v < last) words.push_back(filled(room - width, 'x'));
+        }
+        const Sig table = concat(words);
+        return raw(Op::Shiftx, 0, width,
+                   {table, concat({filled(static_cast<uint32_t>(std::countr_zero(room)), '0'), p.of})});
+      }
+    }
+  }
   Sig unused = low;
   narrow(low, unused, lowSigned);
   return raw(Op::Shiftx, lowSigned ? F_BSigned : 0, width, {a, low});
@@ -798,6 +870,55 @@ Sig Net::memrd(uint32_t memory, Sig addr, uint32_t width) {
   return raw(Op::Memrd, 0, width, {addr}, memory);
 }
 
+// ---- choices by one signal --------------------------------------------------------------------
+// Whether `s` says that one signal, `of` where that is given, has one of some values, which are appended.
+bool Net::isOneOf(Sig s, Sig& of, std::vector<std::string>& values) const {
+  const Cell* d = s.n == 1 && s.width == 1 ? driver(chunks[s.at].wire) : nullptr;
+  if (!d || wires[d->out].width != 1) return false;
+  if (d->op == Op::Or) return isOneOf(d->in[0], of, values) && isOneOf(d->in[1], of, values);
+  if (d->op != Op::Eq || !isConst(d->in[1]) || (of.width && !same(of, d->in[0]))) return false;
+  of = d->in[0];
+  std::string& v = values.emplace_back();
+  for (const Chunk& c : this->of(d->in[1])) v.append(bits, c.lo, c.width);
+  return true;
+}
+
+void Net::parallelChoices() {
+  constexpr size_t kFewest = 4;  // below, two or three multiplexers in a row are smaller
+  std::vector<uint8_t> absorbed(cells.size(), 0);
+  for (size_t id = cells.size(); id-- > 0;) {
+    if (cells[id].op != Op::Mux || absorbed[id]) continue;
+    std::vector<Sig> sel, val;
+    std::vector<std::string> values;
+    std::unordered_set<std::string> taken;
+    std::vector<uint32_t> chain;
+    Sig by, rest = whole(cells[id].out);
+    const uint32_t width = rest.width;
+    while (rest.n == 1) {
+      const Chunk c = chunks[rest.at];
+      const Cell* d = driver(c.wire);
+      if (!d || d->op != Op::Mux) break;
+      const Cell cell = *d;
+      values.clear();
+      if (!isOneOf(cell.in[2], by, values) ||
+          !std::ranges::all_of(values, [&](const std::string& v) { return taken.insert(v).second; }))
+        break;
+      sel.push_back(cell.in[2]), val.push_back(slice(cell.in[1], c.lo, width));
+      if (c.lo == 0 && wires[c.wire].width == width) chain.push_back(wires[c.wire].cell);
+      rest = slice(cell.in[0], c.lo, width);
+    }
+    if (sel.size() < kFewest) continue;
+    for (uint32_t c : chain) absorbed[c] = 1;
+    size_t n = 0;
+    for (size_t i = 0; i < sel.size(); ++i)
+      if (!same(val[i], rest)) sel[n] = sel[i], val[n++] = val[i];
+    sel.resize(n), val.resize(n);
+    Cell& c = cells[id];
+    c.op = n > 1 ? Op::Pmux : Op::Mux;  // (n > 0: a choice between equals was never made a cell)
+    c.in[0] = rest, c.in[1] = concat(val), c.in[2] = concat(sel);
+  }
+}
+
 // ---- cofactors --------------------------------------------------------------------------------
 Sig Net::rebuild(const Cell& c, const Sig* in, uint32_t w) {
   const bool sgn = c.flags & F_Signed;
@@ -1012,6 +1133,66 @@ std::pair<Sig, Sig> Net::held(Sig s, uint32_t pos, PartState& st) {
     }
   }
   return {bit(true), s};
+}
+
+bool Net::picksConstants(Sig s, uint32_t pos, const Hole& h, std::unordered_set<uint64_t>& seen) {
+  for (uint32_t i = 0; i < s.n; ++i) {
+    const Chunk c = chunks[s.at + i];
+    if (c.wire != kConstWire && !isHole(c, pos, h)) {
+      const Cell* d = driver(c.wire);
+      if (!d || (d->op != Op::Mux && d->op != Op::Pmux)) return false;
+      if (seen.insert((uint64_t(c.wire) << 32) | pos).second) {
+        const Cell cell = *d;
+        const uint32_t w = wires[c.wire].width;
+        if (!picksConstants(slice(cell.in[0], c.lo, c.width), pos, h, seen)) return false;
+        for (uint32_t k = 0; k * w < cell.in[1].width; ++k)
+          if (!picksConstants(slice(cell.in[1], k * w + c.lo, c.width), pos, h, seen)) return false;
+      }
+    }
+    pos += c.width;
+  }
+  return true;
+}
+
+Sig Net::withoutResets(Sig s, const Hole& h, std::vector<Reset>& out) {
+  std::vector<Sig> rest;
+  // Appends bits [pos, pos + v.width); `given`: the reset they are under already.
+  auto peel = [&](auto&& self, Sig v, uint32_t pos, Reset given) -> void {
+    const Cell* d = v.n == 1 ? driver(chunks[v.at].wire) : nullptr;
+    if (v.n > 1) {
+      for (uint32_t i = 0, lo = 0; i < v.n; ++i) {
+        const uint32_t w = chunks[v.at + i].width;
+        self(self, slice(v, lo, w), pos + lo,
+             given.on.width ? Reset{0, 0, given.on, slice(given.value, lo, w)} : given);
+        lo += w;
+      }
+      return;
+    }
+    if (d && d->op == Op::Mux) {
+      const Cell cell = *d;
+      const uint32_t lo = chunks[v.at].lo;
+      const Sig a = slice(cell.in[0], lo, v.width), b = slice(cell.in[1], lo, v.width);
+      std::vector<std::pair<uint32_t, uint32_t>> runs;
+      walk(chunks, a, b, [&](uint32_t at, uint32_t w, const Chunk&, const Chunk&) { runs.emplace_back(at, w); });
+      if (runs.size() > 1) {
+        for (const auto& [at, w] : runs)
+          self(self, slice(v, at, w), pos + at,
+               given.on.width ? Reset{0, 0, given.on, slice(given.value, at, w)} : given);
+        return;
+      }
+      const bool first = isConst(a);
+      const Sig value = first ? a : b, other = first ? b : a;
+      if (first != isConst(b) && !hasUnknown(value) && !isHole(chunks[other.at], pos, h) &&
+          (!given.on.width || same(given.value, value))) {
+        const Sig on = first ? bitNot(cell.in[2]) : cell.in[2];
+        return self(self, other, pos, Reset{0, 0, given.on.width ? orBit(given.on, on) : on, value});
+      }
+    }
+    if (given.on.width) out.push_back({pos, v.width, given.on, given.value});
+    rest.push_back(v);
+  };
+  peel(peel, s, 0, Reset{});
+  return concat(rest);
 }
 
 std::vector<Net::Part> Net::parts(Sig s, const Hole& h) {

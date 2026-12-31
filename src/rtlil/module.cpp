@@ -164,7 +164,8 @@ void ModuleGen::build() {
   net.clear();
   objIndex.clear(), objs.clear(), drivers_.clear(), connects.clear(), instances.clear(), pulledInputs.clear();
   stmts.assign(1, Stmt{}), list.clear(), texts.clear(), routineBody.clear();
-  memInit.clear(), memPorts.clear(), memVariable.clear(), initVal.clear(), clockedReads.clear();
+  roms.clear(), romOf.clear(), memInit.clear(), memPorts.clear(), memVariable.clear(), initVal.clear(),
+      clockedReads.clear();
   restart = failed = false;
   processId = 0;
   if (cur.size() < sim.objects.size() * 2) {

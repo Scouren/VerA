@@ -264,12 +264,18 @@ class ModuleGen {
   Net::Hole ownValue(uint32_t obj);  // the bits of `obj` themselves: where a value keeps what is there
   void finishLevel(uint32_t node);
   void finishClocked(uint32_t node, uint32_t body, std::vector<Event> edges);
+  std::vector<Net::Part> assignedRuns(uint32_t obj, Sig value);
   std::vector<Sig> firstConditions(uint32_t body);
   bool splitEdges(Clocked& p, uint32_t body, std::vector<Event> edges, const std::vector<Sig>& finals);
   Sig atClockEdge(Clocked& p, Sig s);
   bool asyncValues(Clocked& p, uint32_t obj, Sig& value, std::vector<AsyncValue>& out);
   void registers(Clocked& p, uint32_t obj, Sig value);
-  bool registerRun(const Clocked& p, uint32_t obj, const Net::Part& sync, const std::vector<AsyncValue>& controls,
+  struct Next {                      // what a variable takes at the clock edge
+    Sig value;                       // what it had included
+    std::vector<Net::Part> parts;    // ... or without that, by enables, and
+    std::vector<Net::Reset> resets;  // without synchronous resets
+  };
+  bool registerRun(const Clocked& p, uint32_t obj, const Next& next, const std::vector<AsyncValue>& controls,
                    uint32_t lo, uint32_t width, Cell& c);
   bool joinRegister(Cell& a, const Cell& b);
   bool writePorts(Clocked& p);
@@ -325,7 +331,14 @@ class ModuleGen {
     uint32_t obj = 0, key = 0, node = 0;  // key: enable, + 1 address, + 2 data
     bool blocking = false;
   };
-  std::vector<MemWrite> memWrites;                    // of the process being executed
+  std::vector<MemWrite> memWrites;  // of the process being executed
+  struct Rom {
+    uint32_t width = 0, node = 0;
+    std::string words;  // its bits
+  };
+  static constexpr uint32_t kRom = 1u << 31;          // Cell::aux of a memory that is roms[aux - kRom]
+  std::vector<Rom> roms;                              // tables that a `case` spells out: ...
+  std::unordered_map<std::string, uint32_t> romOf;    // ... each once, by width and bits
   std::unordered_map<uint32_t, std::string> memInit;  // memory -> its initial bits
   std::unordered_map<uint32_t, uint32_t> memPorts;    // memory -> write ports so far
   std::unordered_map<uint32_t, bool> memVariable;     // memory -> accessed with an index that is not constant
@@ -377,8 +390,11 @@ class ModuleGen {
     bool always = false;      // the last one matches whatever comes
     bool exclusive = false;   // no value matches two
     bool full = false;        // every value matches one
+    Sig address;              // the selector without its constant bits, where each item is a few values of it ...
+    std::vector<std::vector<uint32_t>> values;  // ... those of item i
   };
   CaseItems caseItems(const Stmt& s);
+  void tableValues(CaseItems& out, Sig sel, std::span<const uint32_t> itemOf, std::span<const std::string> patterns);
   std::string casePattern(Sig sel, Sig item, uint8_t kind) const;
   struct Way {  // a branch of a `case` that was executed
     Sig match;
@@ -386,7 +402,8 @@ class ModuleGen {
     bool live = true;  // it reaches the statement after the `case`
   };
   Way execWay(const Stmt& s, uint32_t stmt, Sig match, Sig taken);
-  void mergeWays(const std::vector<Way>& ways, const Way& rest, bool restNever, bool exclusive);
+  void mergeWays(const std::vector<Way>& ways, const Way& rest, bool restNever, const CaseItems& found);
+  Sig table(const CaseItems& found, std::span<const Net::Arm> arms, Sig other);
   void execLoop(const Stmt& s);
   void readmem(const Stmt& s);
   uint32_t callDepth = 0;
@@ -427,6 +444,7 @@ class ModuleGen {
   void storeWord(const Place& p, Sig val, bool later, uint32_t node);
   void storeInitialWord(const Place& p, Sig val, uint32_t node);
   Sig writeAt(Sig old, Offset lo, Sig val, bool exactHoles);
+  Sig indexIs(const Net::Affine& index, int64_t at);
 
   // ---- ports ----
   std::unordered_map<uint32_t, uint32_t> directPort;  // declaration -> its number: a port that is a plain name
@@ -475,7 +493,9 @@ class ModuleGen {
   LogicVec initOf(uint32_t obj);
   void writeInternalWires(std::string& out);
   void writeMemories(std::string& out);
-  void writeMemoryContents(std::string& out, uint32_t obj, int64_t low, std::string_view words);
+  void writeMemoryContents(std::string& out, const std::string& name, uint32_t width, int64_t low,
+                           std::string_view words);
+  std::string memoryName(uint32_t memory) const;
   void writeInstance(std::string& out, const Instance& i);
   void writeConnect(std::string& out, const char* port, Sig s);
   void writeCell(std::string& out, const Cell& c, uint32_t number);

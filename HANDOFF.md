@@ -59,9 +59,11 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    and the short run became cheaper; no cycle costs more. 59 fell, and the 11 of the event queue are held for the first time.
 2. **The new device output, `--emit=core`**: LLVM IR as text, without a target, that Zig 0.17.1 compiles, for the owner's circuit simulator, in place of VerA. The contract is the
    simulator's `docs/MODEL_COMPILER.md`. **It replaces the device output there is** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
-   `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass; OSDI stays. Done: `$simparam` as a parameter's default, and no error for what an `if`
-   keeps away from the defaults; the simulator's 59 models compile unchanged. Next: `layout`, the card entries and `linearize` for resistor and the controlled sources, against VerA's on 200
-   random cards; then `$limit`, `diode`, `mos1`. LLVM 22 reads constants as 0x<16 digits> only, not f0x or +inf.
+   `runtime/vams_device.c`) and its GPU images (`--gpu`) go once the new one passes what they pass; OSDI stays. Done (branch `core`, `docs/core.md`): the output itself but for
+   `$limit`; 35 of the simulator's 59 models come out, compared with VerA's by `tools/core_compare.py`. Next, in this order: `$prev(x)`, VerA's own function (the value at the last accepted
+   point), which `mes`, `jfet2` and `mos1` to `mos9` need; `limit` and `seed` (11 models; ngspice's clamps, `pnjlimds` and `fetlimds` as one ladder by mode: VerA's `docs/using/limit.md`);
+   `idt` (PSP's NQS), `$abstime` and `timer` (sources); `names` and `values`; a file of dependencies; then kernels by card shape. Not compared yet, for the two have other unknowns:
+   `bjt505t`, `diode_cmc`, `hicumL0`, `hisim2`, `hisimsoi`, `bsimbulk`, `bsimsoi`, `hisimsotb`; L-UTSOI is off by 4e-10. No long model has a set-up cache here (`gpuPlan`).
 3. **Event queue**: steps 3 to 7 and section 8 of `handoff/event-queue.md`.
 4. **Found in the pass, not done**, best first: libLLVM is loaded at every start of vamsc (20 M instructions); `Flow::make` makes every function twice (`digital_flow.cpp`); names are resolved
    again for every instance (`src/hier` `collect`); the digital half of a mixed design is elaborated for its messages alone (`mixed/split.cpp`); a rejected paramset leaves its scope behind;

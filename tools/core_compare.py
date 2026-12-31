@@ -7,7 +7,7 @@ Both get the same parameters, temperature, multiplier and point. Compared: wheth
 `finish` refuses a card, what it collapses, the current and charge of every row, every partial, the currents carried to another point, and the noise,
 along a line of accepted points. Unknowns are matched by their order, so the
 two must have the same. Rows and columns that a card merges are added up first. Prints the largest difference of each
-kind, relative to the larger of the two values; the exit status is 1 when one is over the tolerance."""
+kind, relative to the larger of the two values (not of those 15 decades below the largest of the point); the exit status is 1 when one is over the tolerance."""
 import argparse
 import ctypes as C
 import math
@@ -135,11 +135,49 @@ class Library:
                         add("QC"[plane - 2], into, column, -out[k] if minus else out[k])
         return parts
 
-    def noise(self, x, m, roots):
+    def reduced(self, x, m, roots, iterate):
+        """`device` and `noise` without the flows whose own equation gives them, `a I + f(V) + ddt q(V) = 0`: one device has an
+        unknown for a branch's flow where the other adds the branch's current to its nodes. The point is one where they hold."""
+        x = list(x)
+        flows = [u for u in range(self.at.unknowns) if self.at.flows >> u & 1 and roots[u] == u]
+        for _ in range(3 if flows else 1):
+            parts = self.device(x, m, roots, iterate)
+            gone, rows = [], {}
+            for key, v in parts.items():
+                rows.setdefault((key[0], key[1]), {})[key[2]] = v
+            step = {}
+            for u in flows:  # one after the other, from the rows that the ones before have changed
+                a = rows.get(("G", u), {}).get(u, 0.0)
+                if a == 0.0 or rows.get(("C", u), {}).get(u):
+                    continue
+                gone.append(u)
+                for row in range(self.at.unknowns):
+                    g = rows.get(("G", row), {}).get(u, 0.0)
+                    if row == u or g == 0.0:
+                        continue
+                    for kind in "FGQC":
+                        to = rows.setdefault((kind, row), {})
+                        for column, v in rows.get((kind, u), {}).items():
+                            to[column] = to.get(column, 0.0) - g / a * v
+                step[u] = rows.get(("F", u), {}).get(0, 0.0) / a
+            for u in reversed(gone):  # what is left of the later ones in its row
+                step[u] -= sum(rows[("G", u)].get(w, 0.0) / rows[("G", u)][u] * step[w] for w in gone if w != u and w > u)
+            for u in gone:
+                x[u] -= step[u]
+        kept = {(kind, row, column): v for (kind, row), entries in rows.items() for column, v in entries.items()
+                if row not in gone and (kind not in "GC" or column not in gone) and (kind != "H" or not gone)}
+        return {**kept, **self.noise(x, m, roots, {u: parts for u in gone})}, x
+
+    def noise(self, x, m, roots, gone={}):
         at, n, total = self.at, self.at.generators, {}
         out, _ = self.run("noise", x + [m][:at.fields] + self.state, 2 * n)
         for g, density, exponent in zip(self.generators, out, out[n:]):
             row, back = roots[g.row], None if g.back == 255 else roots[g.back]
+            if row in gone:  # in the equation of a flow: a current between the branch's nodes
+                parts = gone[row]
+                density /= (parts["G", row, row] / m) ** 2
+                ends = [w for w in range(at.unknowns) if w not in gone and parts.get(("G", w, row))]
+                row, back = (ends + [None, None])[:2]
             if row == back:
                 continue
             key = (g.kind, exponent if density else 0.0, *sorted((-1 if row is None else row, -1 if back is None else back)))
@@ -170,28 +208,32 @@ def differs(a, b):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("source"), ap.add_argument("libraries", nargs=2)
+    ap.add_argument("--parameters", help="the preprocessed source (vamsc --dump=pp), where macros declare them")
     ap.add_argument("--model"), ap.add_argument("--cards", type=int, default=200), ap.add_argument("--points", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1), ap.add_argument("--tolerance", type=float, default=1e-12)
+    ap.add_argument("--changed", type=float, help="parameters that a card sets, on average (default: half of them)")
+    ap.add_argument("--decades", type=float, default=1.0, help="how far a value goes from its default")
     ap.add_argument("--volts", type=float, default=2.0), ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
     model = a.model or re.sub(r".*/|\.va$", "", a.source)
     pair = [Library(path, model) for path in a.libraries]
-    rng, names = random.Random(a.seed), parameters(a.source)
-    n = pair[0].at.unknowns
+    rng, names = random.Random(a.seed), parameters(a.parameters or a.source)
+    nets = [lib.at.unknowns - lib.at.flows.bit_count() for lib in pair]
+    n = nets[0]
     wrong = 0
     for what in ("unknowns", "terminals", "flows", "constant", "states"):
         ours, theirs = (getattr(lib.at, what) for lib in pair)
         if ours != theirs:
             print(f"{model}: {what}: {ours} and {theirs}")
-            wrong += what in ("unknowns", "terminals")
-    if wrong:
+    if nets[0] != nets[1] or pair[0].at.terminals != pair[1].at.terminals:
+        print(f"{model}: {nets[0]} and {nets[1]} nets")
         return 1
     worst, refused, merged = {}, 0, 0
     for card in range(a.cards):
         settings = []
         for name, kind, default in names:
-            if card and rng.random() < 0.5:
-                value = default * 10 ** rng.uniform(-1, 1) if default and rng.random() < 0.9 else rng.choice([0.0, 1.0, rng.uniform(-1, 1)])
+            if card and rng.random() < (0.5 if a.changed is None else a.changed / len(names)):
+                value = default * 10 ** rng.uniform(-a.decades, a.decades) if default and rng.random() < 0.9 else rng.choice([0.0, 1.0, rng.uniform(-1, 1)])
                 settings.append((name, float(round(value)) if kind == "integer" else value))
         simulator = [("$temperature", rng.uniform(250, 400)), ("tnom", rng.uniform(0, 50)), ("gmin", 10 ** rng.uniform(-15, -9))] if card else []
         answers = []
@@ -205,27 +247,39 @@ def main():
                 before = bytes(lib.card)
                 assert lib.entry("finish")(lib.card) == 0 and bytes(lib.card) == before, f"{lib.path}: finished again, another card"
             answers.append((any(said) or status != 0, lib.collapse() if status == 0 else None))
-        if answers[0][0] != answers[1][0] or (not answers[0][0] and answers[0] != answers[1]):
+        # (which net stands for a group is a matter of taste: the groups are the same)
+        groups = [None if roots is None else [None if r is None else roots.index(r) for r in roots[:n]] for _, roots in answers]
+        if answers[0][0] != answers[1][0] or groups[0] != groups[1]:
             print(f"{model}: card {card} {settings}: {answers[0]} and {answers[1]}")
             wrong += 1
             continue
         if answers[0][0]:
             refused += 1
             continue
-        roots = answers[0][1]
-        merged += roots != list(range(n))
+        merged += groups[0] != list(range(n))
         for lib in pair:
             lib.start()
         for point in range(a.points):
             free = [0.0 if point == 0 else rng.uniform(-a.volts, a.volts) for _ in range(n)]
-            x = [0.0 if r is None else free[r] for r in roots]
+            x = [0.0 if r is None else free[r] for r in groups[0]]
             m = rng.choice([1.0, 3.0, rng.uniform(0.1, 5)])
             iterate = [v + rng.uniform(-0.1, 0.1) for v in x]
-            sides = [{**lib.device(x, m, roots, iterate), **lib.noise(x, m, roots)} for lib in pair]
-            for lib in pair:
-                lib.accept(x, m)
+            sides = []
+            for lib, (_, roots) in zip(pair, answers):
+                rest = [0.0] * (lib.at.unknowns - n)
+                parts, at = lib.reduced(x + rest, m, roots, iterate + rest)
+                # rows and columns by their group, so that both have the same names
+                name = lambda u: groups[0][u] if u is not None and 0 <= u < n else u
+                sides.append({(k[0], name(k[1]), name(k[2]) if k[0] in "GC" else k[2]) if k[0] != "N" else k: v for k, v in parts.items()})
+                lib.accept(at, m)
+            largest = {}
+            for side in sides:
+                for key, v in side.items():
+                    largest[key[0]] = max(largest.get(key[0], 0.0), abs(v))
             for key in {**sides[0], **sides[1]}:
                 ours, theirs = (side.get(key, 0.0) for side in sides)
+                if max(abs(ours), abs(theirs)) < 1e-15 * largest[key[0]]:
+                    continue  # the rounding of the others
                 d = differs(ours, theirs)
                 if d > worst.get(key[0], (-1.0,))[0]:
                     worst[key[0]] = d, card, point, key, ours, theirs

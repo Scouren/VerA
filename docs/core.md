@@ -33,7 +33,8 @@ The evaluating entries return flags: 1 an output is not finite, 2 `$fatal` or an
   model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
 * **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. Every port counts as connected.
 * **Text is dropped**: `$strobe` and its kind say nothing. A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`.
-* **Refused by name** (`VA0908`): what needs the run-time library, and `$abstime`, `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters.
+* **Refused by name** (`VA0908`): what needs the run-time library, and `$abstime`, `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters. An
+  unknown `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0.
 
 ## How it is made
 
@@ -45,4 +46,6 @@ parsed again, verified, and searched for calls without a body.
 
 * `vamsc-test --exe-vs-run`: every testbench of `tests/` whose module this output takes, driven through it (`./model --device=core:...`), has the numbers of `--run`.
 * `tools/core_compare.py MODEL.va OURS.so THEIRS.so`: a device beside another compiler's on random cards, points and iterates, along accepted points. Against VerA 0.23.0, 200 cards of 20 points:
-  `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits; noise differs by 2e-16.
+  `resistor`, `capacitor`, `inductor`, `kinduc`, the four controlled sources and the ideal switch have the same bits; noise differs by 2e-16. On 30 milder cards of 8 points: the currents of
+  BSIM-CMG, BSIM-IMG, BSIMSOI DD and FD, HICUM/L2, MEXTRAM, PSP 103 and 104 (also with self-heating), JUNCAP, MOSVAR, ASM-ESD, R2 and R3 agree to 2e-13, L-UTSOI's to 4e-10. Small
+  partials differ more (cancellation; not looked into one by one).

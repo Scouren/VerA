@@ -190,10 +190,13 @@ void Source::libraries() {
   }
 }
 
-// The device of --emit=core, compiled by vamsc's own LLVM. What it has no place for is refused by name (VA0908).
+// The device of --emit=core, compiled by vamsc's own LLVM. What it has no place for is refused by name (VA0908,
+// VA0636).
 void Source::coreDevice() {
   Transcript t = shell("exe", std::format("{} --emit=core --testbench-device -o model.ll {}", compiler, file));
-  if (t.err.contains("error[VA0908]") || t.err.contains("error[VA0902]") || t.err.contains("error[VA0904]")) return;
+  if (t.err.contains("error[VA0908]") || t.err.contains("error[VA0902]") || t.err.contains("error[VA0904]") ||
+      t.err.contains("error[VA0636]"))
+    return;
   std::string error;
   if (t.status == 0) {
     const std::string object =

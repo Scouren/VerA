@@ -725,6 +725,8 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
   }
   o.vpiAccess = o.vpiAccess || !o.vpi.empty() || !o.vpiSystf.empty();
   if (o.vpiAccess) o.args.push_back("--vpi-access=full");
+  // A device reads no 0 for a function that nobody knows.
+  if (o.emit == EmitKind::Core) o.diag.errorGroups.push_back("unregistered-systf");
   if (Problem p = combinationProblem(o); !p.empty()) return std::unexpected(std::move(p));
   if (!o.stopAfterSet) o.stopAfter = lastStage(o);
   if (o.cache.dir.empty())

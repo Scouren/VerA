@@ -63,8 +63,8 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    limits, cold starts, noise and state; `$prev`; `$abstime`; 61 of 61 of the simulator's models come out, compared with VerA's by `tools/core_compare.py`; **kernels by shape** (`--shape`,
    `src/backend/straight/`), held to their models by `tools/core_kernel.py`. Whole models compute once in `prepare` what the card decides, and take 0.78 of VerA's cycles in the
    mean of 55 (`limit` and `linearize`; 1.94 at first). Over 1.02: vbic 1.08, r2_cmc 1.08, juncap200 1.04. A kernel's `window` runs on the host and, as an image, on an NVIDIA card
-   (`--gpu=nvptx64`) with the host's bits; the one for AMD (`--gpu=amdgcn`) no card has run. **The finished set for the simulator's switch is `build-core/ea7309f3`** (made by
-   `build-ref/core-set`, ignored by git; gate passed); until the switch is on the simulator's main no other follows, but for a fault. L-UTSOI's currents are off by 4e-10, cause not looked for.
+   (`--gpu=nvptx64`) with the host's bits; the one for AMD (`--gpu=amdgcn`) no card has run. **The finished set for the simulator's switch is `build-core/8f555bef`** (made by
+   `build-ref/core-set`, ignored by git; gate passed; no line of code differs from `ea7309f3`, only the layout's `return_row`); until the switch is on the simulator's main no other follows, but for a fault. L-UTSOI's currents are off by 4e-10, cause not looked for.
    **After the switch**, in this order (agreed with the simulator's session):
    a) *Shapes found from many cards.* No kernel admits 744 of the corpus's 3,178 cards: mos1 470 (no junction capacitance), mos2 116 (`nfs=0`; 65 of them with `vmax`), diode 79 (`rs=0`, or no
    `cjo`), bsim4va 33 (no `ad`, `as` with resistances or a body network), mos3 28 (`xj=0`), gummel_poon 7, psp103 6 (without `lov`). It needs no change of the compiler: the first card that nobody

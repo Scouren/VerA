@@ -9,6 +9,8 @@ A model as LLVM IR text for a circuit simulator that has an LLVM of its own (for
 The object has the symbols `vera_v14_<name>__<entry>` and no other. `runtime/vams_core.h` is the interface in C. The text names no machine, no path and no date; the same source
 gives the same bytes. Vectors are of 4 doubles at most, which every target splits as it must; `fma` is called by that name, so ask for a processor that has it.
 
+`--depfile=diode.d` beside `-o` writes a rule of make with every file the text was made of: the source, what it includes, and the shape of a kernel.
+
 ## The entries
 
 | Entry | |

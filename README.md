@@ -97,6 +97,7 @@ hello, 42
 | `-I DIR`, `-D NAME[=TEXT]`, `-x LANG`, `--std=1364-2005` | include directories, macros, language, the keywords and rules of one Verilog standard |
 | `--param NAME=VALUE`, `--top=MODULE` | a parameter of the top module (with `--emit` its default in the output), the top module |
 | `-O0` to `-O3`, `--target-cpu=CPU`, `--fast-math`, `--freeze-params` | code generation; the default is `-O2` for this machine |
+| `--depfile=FILE` | beside `-o`: a rule of make or Ninja with every file that the output was made of |
 | `--tolerance=reltol=1e-4` | step control for a transient |
 | `+NAME=VALUE`, `-y DIR`, `-v FILE`, `--libmap=FILE` | for Verilog: plusargs and libraries |
 | `--protect-keys=FILE` | keys for encrypted sources ([docs/protected.md](docs/protected.md)) |

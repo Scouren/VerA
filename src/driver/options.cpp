@@ -105,6 +105,7 @@ std::string usageText() {
       "  --values               --emit=core: the operating-point values alone (`names`, `values`), an object of their "
       "own\n"
       "  -o <file>              output file\n"
+      "  --depfile=<file>       also a rule of make: the output and every file it was made of\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
       "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
       "  --vector-width=<n>     instances per SIMD vector in batch kernels: 2 | 4 | 8 (default: widest the CPU has)\n"
@@ -446,6 +447,7 @@ constexpr Valued kValued[] = {
     {"", "--top", store<&Options::top>},
     {"", "--name", store<&Options::coreName>},
     {"", "--shape", store<&Options::coreShape>},
+    {"", "--depfile", store<&Options::depfile>},
     {"", "--eval", store<&Options::evalPoint>},
     {"", "--delay-mode",
      [](Options& o, const std::string& v) {
@@ -683,6 +685,7 @@ Problem combinationProblem(const Options& o) {
     return "-o names an output, and nothing asks for one (--emit, --dump, --eval or --gpu does)";
   if (!o.runParams.empty() && !o.run && !emits) return "--param needs --run or --emit";
   if (!o.runTolerance.empty() && !o.run) return "--tolerance needs --run";
+  if (!o.depfile.empty() && o.output.empty()) return "--depfile is a rule for the output: name it with -o";
   if (o.codegen.coreValues && (o.emit != EmitKind::Core || !o.coreShape.empty()))
     return "--values belongs to --emit=core without --shape";
   if (o.codegen.gpu.empty()) return {};

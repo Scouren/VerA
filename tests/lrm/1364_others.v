@@ -90,6 +90,32 @@ module t;
   endgenerate
 endmodule
 
+//= switches_that_turn_each_other ok
+// 7.6, 11.6.4: a pass gate whose control is a net of the same switches, all of them unknown at first
+module buffer
+    (input a,
+     inout y);
+  supply1 vdd;
+  supply0 vss;
+  wire w;
+  tranif0(w, vdd, a);
+  tranif1(w, vss, a);
+  tranif0(y, vdd, w);
+  tranif1(y, vss, w);
+endmodule
+module t;
+  reg a;
+  wire y;
+  buffer u(a,
+           y);
+  initial begin
+    #1 `C("x", y, 1'bx) a = 0;
+    #1 `C("0", y, 1'b0) a = 1;
+    #1 `C("1", y, 1'b1) a = 0;
+    #1 `C("0", y, 1'b0)
+  end
+endmodule
+
 //= rej_gate_instance_as_a_value reject VA0311
 module t;
   integer g1;

@@ -1520,6 +1520,7 @@ struct Kernel : elab::ExprEval {
   void switchControl(uint32_t id);
   void applySwitchState(uint32_t id, uint8_t state);
   void solveSwitchGroup(uint32_t obj, uint32_t elem);
+  uint64_t switchSolves_ = 0;
   std::vector<sim::SRange> ownRanges(uint32_t obj, uint32_t elem);  // a net's bits from its own drivers and type
 
   // ---- specify.cpp, sdf.cpp ----

@@ -143,7 +143,10 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
     }
   }
   if (anyCharge) relax(true);
+  const uint64_t mine = ++switchSolves_;
   for (Vec& v : vecs) {
+    // A net that has changed may have turned a switch, and that has solved a group itself, this one perhaps: what is left here is old.
+    if (switchSolves_ != mine) return solveSwitchGroup(obj0, elem0);
     const Object& o = objects[v.obj];
     LogicVec nv = LogicVec::filled(o.width, Bit::Z);
     std::vector<uint8_t> packed(o.width);

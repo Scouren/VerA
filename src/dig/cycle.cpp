@@ -15,8 +15,10 @@
 // The clock's own thread can do without events: `clockWindow` runs as many cycles as nobody
 // can observe in one call.
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <utility>
 
 #include "vams/dig/kernel.h"
@@ -822,9 +824,8 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
         for (uint32_t f : fired)
           if (uint32_t mine = f & program->components[i].groups) runCycles(i, 1, mine);
   }
-  for (uint32_t i = 0; i < c.comps.size(); ++i) {
+  auto runFlow = [&](uint32_t i) {
     const vd_component& f = program->components[i];
-    if (!f.flow) continue;
     vd_steps w{n, fired.size(), fired.data(), values.data(), program->numUniforms, program->numUniforms};
     for (uint32_t j = 0; j < f.numUniforms; ++j)
       if (const vd_uniform& u = program->uniforms[f.uniforms[j]]; u.obj == clock->obj)
@@ -833,19 +834,40 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
       std::vector<uint32_t> some;
       for (uint32_t m : fired)
         if (m & f.groups) some.push_back(m & f.groups);
-      if (some.empty()) continue;
-      if (some.size() == 1) {
-        f.run(cycle.state + c.comps[i].at, cycle.uniforms, 1, n, some[0]);
-        continue;
-      }
+      if (some.empty()) return;
+      if (some.size() == 1) return void(f.run(cycle.state + c.comps[i].at, cycle.uniforms, 1, n, some[0]));
       w.steps = some.size(), w.fired = some.data();
-      f.window(cycle.state + c.comps[i].at, cycle.uniforms, &w);
-      continue;
+      return f.window(cycle.state + c.comps[i].at, cycle.uniforms, &w);
     }
     std::vector<uint32_t> mine(fired);
     for (uint32_t& m : mine) m &= f.groups;
     w.fired = mine.data();
     f.window(cycle.state + c.comps[i].at, cycle.uniforms, &w);
+  };
+  // Components know nothing of one another: threads share them out. Not those that read the clock, whose value their
+  // windows write among the inputs of all.
+  std::vector<uint32_t> apart;
+  double bytes = 0;
+  for (uint32_t i = 0; i < c.comps.size(); ++i) {
+    const vd_component& f = program->components[i];
+    if (!f.flow) continue;
+    const bool clocked = std::any_of(f.uniforms, f.uniforms + f.numUniforms,
+                                     [&](uint32_t u) { return program->uniforms[u].obj == clock->obj; });
+    if (clocked || cycle.threads < 2)
+      runFlow(i);
+    else
+      apart.push_back(i), bytes += double(f.tileBytes);
+  }
+  if (apart.size() < 2 || double(n) * bytes < 4e6) {
+    for (uint32_t i : apart) runFlow(i);
+  } else {
+    if (!cycle.workers) cycle.workers = std::make_shared<Workers>(cycle.threads);
+    std::atomic<size_t> next = 0;
+    cycle.workers->run([&](unsigned) {
+      Kernel* const was = std::exchange(running, this);  // (vd_stuck)
+      for (size_t at; (at = next++) < apart.size();) runFlow(apart[at]);
+      running = was;
+    });
   }
   cycle.windowed += n;
   cycle.stale = true;
@@ -862,6 +884,8 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
 // what it still computes is not looked at, and the host learns it from vd_lib_finished.
 extern "C" void vd_stuck(uint32_t node) {
   using namespace vams::dig;
+  static std::mutex one;  // (components on several threads)
+  const std::lock_guard<std::mutex> hold(one);
   Kernel& k = *running;
   if (k.finished) return;
   k.reportNoProgress(node);

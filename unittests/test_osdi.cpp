@@ -1221,8 +1221,10 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
   auto mapped = [&](Host& h, std::string_view name) {
     return reinterpret_cast<uint32_t*>(at(h.inst, h.d->node_mapping_offset))[node(h, name)];
   };
+  double time = 0.0;
   auto evaluate = [&](Host& h, uint32_t flags) {
     OsdiSimInfo info{};
+    info.abstime = time;
     info.paras = paras(), info.flags = flags | CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_RESIDUAL |
                                        CALC_REACT_JACOBIAN | CALC_NOISE | CALC_OP;
     info.prev_solve = h.solution.data(), info.prev_state = info.next_state = h.next.data();
@@ -1263,6 +1265,39 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
     CHECK_EQ(element(*h, h->G, "idt0", "idt0"), 0.0);
     CHECK_EQ(element(*h, h->C, "idt0", "idt0"), 1.0);
   }
+  // With a reset (LRM 4.5.4) nothing jumps in the charge, and the integral counts from the last accepted point at which the
+  // reset held. In steps of 10 ms, as a simulator takes them by backward Euler.
+  for (const double early : {0.0, 1.0})  // (a reset that holds from the start)
+    if (Host* h = device(early ? "restarted_held" : "restarted",
+                         std::string("module restarted") + (early ? "_held" : "") +
+                             "(i, r, o); inout i, r, o; electrical i, r, o; analog I(o) <+ V(o) - idt(V(i), 0.25, "
+                             "V(r) > 0.5); endmodule\n");
+        h && setUp(*h, 1.0, 300.15, true)) {
+      double& z = h->solution[mapped(*h, "idt0")];
+      const auto integral = [&](double t, uint32_t flags) {
+        time = t;
+        evaluate(*h, flags);
+        return -h->rhs[mapped(*h, "o")];
+      };
+      h->solution[mapped(*h, "i")] = 1.0, h->solution[mapped(*h, "r")] = early;
+      integral(0.0, ANALYSIS_DC | ANALYSIS_STATIC);
+      z -= h->rhs[mapped(*h, "idt0")];
+      CHECK_EQ(integral(0.0, ANALYSIS_DC | ANALYSIS_STATIC), 0.25);
+      integral(0.0, ANALYSIS_TRAN);
+      for (int k = 1; k <= 95; ++k) {
+        h->solution[mapped(*h, "r")] = k > 50 && k <= 70 ? 1.0 : k <= 10 ? early : 0.0;
+        const double before = z;
+        integral(0.01 * k, ANALYSIS_TRAN);
+        CHECK(element(*h, h->G, "idt0", "idt0") == 0.0 && element(*h, h->C, "idt0", "idt0") == 1.0 &&
+              h->rhs[mapped(*h, "idt0")] == -1.0);
+        z = before - 0.01 * h->rhs[mapped(*h, "idt0")];
+        const double y = integral(0.01 * k, ANALYSIS_TRAN), since = k > 70   ? 70
+                                                                    : k > 50 ? k
+                                                                    : early  ? std::min(k, 10)
+                                                                             : 0;
+        CHECK(std::abs(y - (0.25 + 0.01 * (k - since))) < 1e-12);
+      }
+    }
   // Shorts the card decides: a chain is one node; one between a terminal and ground stays an equation,
   // which is regular when the circuit ties that terminal to ground.
   if (Host* h = device("chain", kOsdiModels[11][1]); h && setUp(*h, 1.0, 300.15, true)) {

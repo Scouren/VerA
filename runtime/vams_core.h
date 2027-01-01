@@ -106,6 +106,9 @@ typedef struct vams_core_layout {
   uint8_t watch_count, delay_count;
   uint8_t
       no_small_signal; /* 1: a filter in z (zi_*), whose answer by frequency nothing here says: no .ac, .noise or the like with it */
+  uint8_t
+      rejects; /* 1: an evaluation can return VAMS_CORE_LIMITED, since the source calls $discontinuity(-1). Who does not look takes an
+                      iterate for a solution that is none. The word is one for the chunk */
 } vams_core_layout;
 #define VAMS_CORE_NO_STATE 0xffffffffu
 

@@ -550,6 +550,17 @@ static std::array<uint32_t, 3> boundingStates(const AmirModule& m, const std::ve
   return {found[0], found[1], found[2]};
 }
 
+// vams_core_layout.rejects: whether the model can call `$discontinuity(-1)` (LRM 9.17.1), whatever the card decides.
+static bool rejects(const AmirModule& m) {
+  return std::ranges::any_of(m.body.insts, [&](const ir::Inst& in) {
+    if (static_cast<AOp>(in.op) != AOp::SysTask || static_cast<SysTask>(in.a) != SysTask::Discontinuity) return false;
+    const std::vector<uint32_t> cells = argCellsOf(m, in);
+    if (cells.empty() || m.body.insts[cells[0]].a == kNone32) return false;
+    const ir::Inst& degree = m.body.insts[m.body.insts[cells[0]].a];
+    return static_cast<AOp>(degree.op) != AOp::Const || m.consts[degree.a] <= -0.5;  // (a real one is rounded)
+  });
+}
+
 // Whether the model asks how many devices stand side by side: then that many are not one with that multiplier.
 static bool readsMultiplier(const AmirModule& m) {
   return std::ranges::any_of(m.body.insts, [](const ir::Inst& in) {
@@ -687,11 +698,11 @@ void CoreModel::layout() {
       "zeroinitializer, "
       "i64 {}, i64 {}, i32 {}, i32 {}, {}, i8 {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
       "ptr @core.stamps, ptr @core.generators, ptr {}, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
-      "@core.state, ptr @core.unknownNames, ptr {}, ptr {}, i32 {}, i8 {}, i8 {}, i8 {} }}\n",
+      "@core.state, ptr @core.unknownNames, ptr {}, ptr {}, i32 {}, i8 {}, i8 {}, i8 {}, i8 {} }}\n",
       v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
       boundingText(facts.bounding), facts.remembers, v("outputs"), v("stamps"), v("preparedWords"), v("omittedAt"),
       watches.empty() ? "@core.unknownNames" : "@core.watches", delays.empty() ? "@core.unknownNames" : "@core.delays",
-      static_cast<uint32_t>(jumped), watches.size(), delays.size(), m.core.sampled ? 1 : 0);
+      static_cast<uint32_t>(jumped), watches.size(), delays.size(), m.core.sampled ? 1 : 0, rejects(m) ? 1 : 0);
 }
 
 // What a statement prints, as one format for its numbers: the strings are constants (gpuGaps) and stand in it.
@@ -851,20 +862,12 @@ std::expected<CoreText, std::string> CoreModel::make() {
   set("generatorsBytes", 24 * lanes.table.noise.size());
   set("analysisDc", VAMS_SIM_DC), set("analysisNoise", VAMS_SIM_NOISE);
   constexpr uint32_t kFailed = VAMS_STATUS_FATAL | VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY | VAMS_STATUS_UNSETTLED;
-  // `$discontinuity(-1)`: the iterate is no solution (LRM 9.17.1). Only a module that has one asks.
-  const bool vetoes = std::ranges::any_of(m.body.insts, [&](const ir::Inst& in) {
-    if (static_cast<AOp>(in.op) != AOp::SysTask || static_cast<SysTask>(in.a) != SysTask::Discontinuity) return false;
-    const std::vector<uint32_t> cells = argCellsOf(m, in);
-    if (cells.empty() || m.body.insts[cells[0]].a == kNone32) return false;
-    const ir::Inst& degree = m.body.insts[m.body.insts[cells[0]].a];
-    return static_cast<AOp>(degree.op) != AOp::Const || m.consts[degree.a] < 0.0;
-  });
-  values["flags"] = vetoes ? std::format(
-                                 "  %vetoes = and i32 %status, {}\n  %does.veto = icmp ne i32 %vetoes, 0\n"
-                                 "  %again = select i1 %does.veto, i32 {}, i32 0\n"
-                                 "  %stops = or i32 %fatal, %finish\n  %flags = or i32 %stops, %again",
-                                 VAMS_STATUS_VETO, VAMS_CORE_LIMITED)
-                           : "  %flags = or i32 %fatal, %finish";
+  values["flags"] = rejects(m) ? std::format(
+                                     "  %vetoes = and i32 %status, {}\n  %does.veto = icmp ne i32 %vetoes, 0\n"
+                                     "  %again = select i1 %does.veto, i32 {}, i32 0\n"
+                                     "  %stops = or i32 %fatal, %finish\n  %flags = or i32 %stops, %again",
+                                     VAMS_STATUS_VETO, VAMS_CORE_LIMITED)
+                               : "  %flags = or i32 %fatal, %finish";
   set("failed", kFailed), set("ended", VAMS_STATUS_FINISH | VAMS_STATUS_STOP);
   set("refusing", VAMS_STATUS_FATAL | VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY | VAMS_STATUS_ERROR);
   set("flagLow", VAMS_PARAM_LO_INCLUSIVE), set("flagHigh", VAMS_PARAM_HI_INCLUSIVE), set("flagRange", VAMS_PARAM_RANGE);

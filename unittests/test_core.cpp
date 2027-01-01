@@ -1112,6 +1112,42 @@ TEST(a_core_device_says_what_its_source_prints) {
           "1<2>          1|1|00000000000000000000000000000001|37777777777|   -6|-0006|0000001F\n1<8>too much: 4\n"));
 }
 
+// An iterate that the model takes for no solution: the layout says that there can be one, `linearize` says where.
+TEST(a_core_device_rejects_an_iterate) {
+  struct Case {
+    const char *name, *body;
+    int rejects;
+  };
+  for (const Case& c :
+       {Case{"refuses", "if (V(a, c) > 1.0) $discontinuity(-1); I(a, c) <+ V(a, c);", 1},
+        {"by_card", "if (n > 0) $discontinuity(-1); I(a, c) <+ V(a, c);", 1},
+        {"limits", "I(a, c) <+ 1e-14 * limexp($limit(V(a, c), \"pnjlim\", 0.026, 0.6) / 0.026);", 0},
+        {"announces", "if (V(a, c) > 1.0) $discontinuity(0); $discontinuity(1); $discontinuity; I(a, c) <+ V(a, c);",
+         0},
+        {"never", "if (0) $discontinuity(-1); I(a, c) <+ V(a, c);", 0}}) {
+    Core d(c.name, std::string("module ") + c.name +
+                       "(a, c); inout a, c; electrical a, c; parameter integer n = 0; analog begin " + c.body +
+                       " end endmodule");
+    if (!d.at) return;
+    d.finish();
+    CHECK_EQ(int(d.at->rejects), c.rejects);
+    if (std::string_view(c.name) != "refuses") continue;
+    std::vector<std::vector<double>> in{
+        {0.5, 2.0, 0.5, 0.5, 0.5, 0.5, 0.5}, std::vector<double>(7, 0.0), std::vector<double>(7, 1.0)};
+    for (const char* entry : {"linearize", "linearize_static"}) {
+      for (size_t e = 0; e < 7; ++e) {  // each alone
+        uint32_t flags = 99;
+        d.run(entry, in, d.at->linearize_count, e, e + 1, &flags);
+        CHECK_EQ(flags, e == 1 ? VAMS_CORE_LIMITED : 0u);
+      }
+      uint32_t first = 99, rest = 99;  // and in fours
+      d.run(entry, in, d.at->linearize_count, 0, 4, &first), d.run(entry, in, d.at->linearize_count, 2, 7, &rest);
+      CHECK_EQ(first, VAMS_CORE_LIMITED);
+      CHECK_EQ(rest, 0u);
+    }
+  }
+}
+
 TEST(a_core_device_gives_a_table_of_noise) {
   for (const bool log : {false, true}) {
     const std::string name = log ? "tabled_log" : "tabled_lin";

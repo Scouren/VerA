@@ -58,6 +58,9 @@ finite, for that took small devices a fifth of their time; in a kernel one poten
   model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
 * **`unknown_names`**: a net's name, `flow(a,b)` of a branch whose flow is an unknown, `ddt0` of a derivative that is no charge of a node, `absdelay0` of a delay line.
 * **`copies`**: 1 where one device with an `mfactor` of m is m devices side by side, its inner unknowns too; 0 where the model reads `$mfactor`.
+* **`rejects`**: 1 where the source can call `$discontinuity(-1)` (LRM 9.17.1) with some card, by which a model says that this iterate is no solution: `linearize` and `linearize_static` then return the flag 4. A model that
+  limits by itself does it, with currents that are not those of the given potentials but, say, of the tangent at a limited one. A simulator that does not look accepts such a point as soon as its steps are small, and nothing
+  tells of the wrong answer. The flags are one word for the chunk: evaluate an element alone to know whose it is. With 0 nobody has to read them for that; what `$limit` does is the business of `limit`, not of this byte.
 * **`remembers`** says who reads the state: 0 the model has none, 1 no output of `linearize`, 2 charges and their partials alone, 3 a current or a conductance. 3 is also the answer where the compiler cannot follow it:
   a state that the module reads back through a flow it has contributed itself, or that enters a loop.
 * **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. So what a source has under `analysis("tran")` never runs. Only a module whose `@(initial_step)` or `@(final_step)`

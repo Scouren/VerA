@@ -26,6 +26,24 @@ jobs:
       - if: failure()
         run: tail -50 build/check-build.log
 
+  # The tests on 64-bit ARM (the counted baselines are x86-64's).
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop -c sh -c 'cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build'
+      - run: nix develop -c build/vera-unittests
+      - if: ${{ !cancelled() }}
+        run: nix develop -c build/vera-test --root .
+      - if: ${{ !cancelled() }}
+        run: nix develop -c build/vera-test --exe-vs-run --root .
+      - if: ${{ !cancelled() }}
+        run: nix develop -c sh -c 'for route in run exe lib osdi; do build/vera-test --cases $route --root . || exit 1; done'
+      - if: ${{ !cancelled() }}
+        run: nix develop -c python3 tools/expression_fuzz.py --wide --vera build/vera --seeds 1..40 -j 4
+
   # The package of the flake; its install check runs and compiles docs/examples.
   nix:
     strategy:
@@ -132,6 +150,7 @@ jobs:
       - run: |
           SUITE=$PWD/suite JOBS=4 sh tools/conformance/suite.sh /usr/bin/vera result.tsv tests/verilog tests/verilog-a tests/verilog-ams tests/spice || true
           cut -f1,2 result.tsv | awk '{n[$1]++} END {for (k in n) print k, n[k]}'
+          [ "$(grep -c '^PASS\|^FAIL\|^SKIP' result.tsv)" = 4091 ]
           awk -F'\t' '$1 == "FAIL" {print $2}' result.tsv | sort > failed
           cut -f1 docs/conformance/suite.tsv | grep -v '^ivtest/\|^ispras-1364/' | sort > known
           diff known failed

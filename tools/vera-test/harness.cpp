@@ -178,10 +178,13 @@ std::string evalPoint(const TestSpec& t) {
     if (a.substr(0, digit) != b.substr(0, digit)) return false;
     if (digit == std::string_view::npos) return a == b;
     a.remove_prefix(digit), b.remove_prefix(digit);
+    if (b.empty() || b[0] < '0' || b[0] > '9') return false;  // 0 and -0
     double x = 0.0, y = 0.0;
-    const auto endA = std::from_chars(a.data(), a.data() + a.size(), x), endB = std::from_chars(b.data(), b.data() + b.size(), y);
+    const auto endA = std::from_chars(a.data(), a.data() + a.size(), x),
+               endB = std::from_chars(b.data(), b.data() + b.size(), y);
     if (endB.ec != endA.ec || std::fabs(x - y) > 1e-15 * std::fabs(x)) return false;
-    a.remove_prefix(static_cast<size_t>(endA.ptr - a.data())), b.remove_prefix(static_cast<size_t>(endB.ptr - b.data()));
+    a.remove_prefix(static_cast<size_t>(endA.ptr - a.data())),
+        b.remove_prefix(static_cast<size_t>(endB.ptr - b.data()));
   }
   return a == b;
 }

@@ -51,3 +51,7 @@ std::string renderAll(const ProgramKernel& k);
 std::string renderSorted(std::vector<CompiledDiag> ds);
 
 }  // namespace vams::dig
+
+// A program that takes VPI applications (src/run/program_vpi.cpp) and has none that is called: the channels 2 and 4 of its files are the
+// standard error and the log file, as beside one that is (IEEE 1364-2005 27.22). Set before the run.
+extern "C" bool vams_dig_vpi_channels;

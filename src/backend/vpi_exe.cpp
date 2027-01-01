@@ -16,22 +16,23 @@
 namespace vams {
 namespace {
 
-// `main`: calls `entry` with the code (null of an interpreted design), `blob` and its own arguments.
-ObjectCode compileMain(const char* entry, bool code, const std::string& blob, const CodegenOptions& options,
-                       const TargetInfo& target) {
+// `main`: calls `entry` with the code (null of an interpreted design), the ordinary program (or null), `blob` and its own arguments.
+ObjectCode compileMain(const char* entry, bool code, bool ordinary, const std::string& blob,
+                       const CodegenOptions& options, const TargetInfo& target) {
   be::initLlvm();
   be::Unit x(options, target);
   x.tag = "vpi_main";
-  LLVMTypeRef mainParams[] = {x.i32, x.ptr}, params[] = {x.ptr, x.ptr, x.i32, x.ptr};
-  LLVMTypeRef entryTy = LLVMFunctionType(x.i32, params, 4, 0);
+  LLVMTypeRef mainParams[] = {x.i32, x.ptr}, params[] = {x.ptr, x.ptr, x.ptr, x.i32, x.ptr};
+  LLVMTypeRef entryTy = LLVMFunctionType(x.i32, params, 5, 0);
   LLVMValueRef mainFn = LLVMAddFunction(x.mod, "main", LLVMFunctionType(x.i32, mainParams, 2, 0));
   LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, mainFn, "entry"));
   LLVMValueRef args[] = {
       code ? LLVMAddGlobal(x.mod, x.i8, "vd_vpi_program") : LLVMConstNull(x.ptr),
+      ordinary ? LLVMAddGlobal(x.mod, x.i8, be::kOrdinaryProgram) : LLVMConstNull(x.ptr),
       x.privateConstant(LLVMConstStringInContext(x.c, blob.data(), static_cast<unsigned>(blob.size()), 1),
                         "vpi_source"),
       LLVMGetParam(mainFn, 0), LLVMGetParam(mainFn, 1)};
-  LLVMBuildRet(x.b, LLVMBuildCall2(x.b, entryTy, LLVMAddFunction(x.mod, entry, entryTy), args, 4, ""));
+  LLVMBuildRet(x.b, LLVMBuildCall2(x.b, entryTy, LLVMAddFunction(x.mod, entry, entryTy), args, 5, ""));
   return be::finish(x, IrDump::None, true);
 }
 
@@ -71,10 +72,10 @@ int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, 
     }
   } recording;
   const bool digital = languageFor(options, options.inputs[0]) == Language::Verilog;
-  VpiProgram program{options.args, {}, 0};
+  VpiProgram program{.args = options.args, .applications = {}, .tasks = {}};
   for (const std::string& lib : options.vpi) program.applications.push_back(absolutePath(lib).string());
   std::vector<std::string> objects;
-  if (int status = digital ? compileForVpi(options, program.hash, objects, out, err, stderrIsTerminal)
+  if (int status = digital ? compileForVpi(options, program, objects, out, err, stderrIsTerminal)
                            : compileAnalog(options, pool, out, err, stderrIsTerminal))
     return status;
   auto fail = [&](const std::string& why) {
@@ -83,7 +84,7 @@ int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, 
   };
   auto target = resolveTarget(options.codegen);
   if (!target) return fail(target.error());
-  ObjectCode entry = compileMain(digital ? "vams_vpi_main" : "vams_vpi_analog_main", digital,
+  ObjectCode entry = compileMain(digital ? "vams_vpi_main" : "vams_vpi_analog_main", digital, program.ordinary,
                                  program.write(recording.files), options.codegen, *target);
   if (std::string error = compileDeferred(entry, options.codegen, objects); !error.empty()) return fail(error);
   auto linked = be::linkDigitalProgram(

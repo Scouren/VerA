@@ -235,6 +235,9 @@ class Vpi {
     for (size_t i = 0; i < cbs_.size(); ++i)
       if (!cbs_[i]->removed) f(*cbs_[i]);
   }
+  // Whether the applications are not called any more, unless by a system task of theirs: no callback is left, but for those of an
+  // elaboration (`elaborated`: it is over).
+  bool silent(bool elaborated) const;
   void retire(Callback& cb);  // it is over, and no host holds its number: a later one may take it
   std::vector<Systf>& systfs() { return systfs_; }
   const Systf* findSystf(const std::string& name, bool analog) const;

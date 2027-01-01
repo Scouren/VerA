@@ -15,7 +15,9 @@
 namespace vams {
 int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
 int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
-int compileForVpi(const Options& options, uint64_t& hash, std::vector<std::string>& objects, std::string& out,
+// `program`: its hash, and, if no application is called in it, the ordinary program of the design beside it (kOrdinaryProgram).
+struct VpiProgram;
+int compileForVpi(const Options& options, VpiProgram& program, std::vector<std::string>& objects, std::string& out,
                   std::string& err, bool stderrIsTerminal);
 // A program that takes VPI applications, of a design in any of the languages (vpi_exe.cpp).
 int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, std::string& err,
@@ -23,6 +25,8 @@ int buildVpiProgram(const Options& options, ThreadPool* pool, std::string& out, 
 }  // namespace vams
 
 namespace vams::be {
+// compileDigitalProgram: this name of a program is that of a whole design, with its kernels, without a `main`.
+inline constexpr const char* kOrdinaryProgram = "vd_ordinary_program";
 // One object file: a state machine per body of the bound design `kernel`, a function per
 // compiled continuous assignment and event expression, its image `bytes` (vams/dig/image.h),
 // `vd_program` and `main`.

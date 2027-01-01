@@ -23,6 +23,8 @@ struct VpiProgram {
   std::vector<std::string> args;          // Options::args
   std::vector<std::string> applications;  // the ones it was compiled with, unless it is given others
   uint64_t hash = 0;                      // dig::hashTables of a digital design
+  bool ordinary = false;                  // it has the ordinary program of the design, too: none of `tasks`, which the
+  std::vector<std::string> tasks;         // applications had registered when it was compiled, is called in it
   std::string write(const FileTable& files) const;
   void read(const char* blob, FileTable& files);
 };
@@ -38,5 +40,7 @@ int runVpiProgram(const char* blob, int argc, char** argv,
 namespace vams::dig {
 extern "C" struct vd_program;
 }
-extern "C" int vams_vpi_main(const vams::dig::vd_program* program, const char* blob, int argc, char** argv);
-extern "C" int vams_vpi_analog_main(const vams::dig::vd_program* none, const char* blob, int argc, char** argv);
+extern "C" int vams_vpi_main(const vams::dig::vd_program* program, const vams::dig::vd_program* ordinary,
+                             const char* blob, int argc, char** argv);
+extern "C" int vams_vpi_analog_main(const vams::dig::vd_program* none, const vams::dig::vd_program* noOther,
+                                    const char* blob, int argc, char** argv);

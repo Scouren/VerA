@@ -20,6 +20,9 @@
 - `$save`, `$incsave` and `$restart` (IEEE 1364-2005 Annex C.8), for `vera --run` and for compiled programs, which read each other's files. A state is the way to it: a restart runs the
   design again without output up to the `$save`, and takes as long as that took. Before, they were accepted with a warning and did nothing.
 
+- A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
+  the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
+
 ## v0.30.1 — 2027-01-01
 
 **Wrong results, mended**

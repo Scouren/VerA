@@ -16,8 +16,8 @@
 //                             run (r <= 0; r <= 1 is two changes to `@(r)`)
 //   exact                     any other `always @(...)` on whole variables that cannot suspend
 //
-// Designs with SDF annotation, $dumpports, driver access functions or a VPI application (they look
-// at drivers and threads) have no plan.
+// Designs with SDF annotation, $dumpports, driver access functions or a VPI application that can be
+// called in the run (Sim::vpiCalls; they look at drivers and threads) have no plan.
 #include <algorithm>
 #include <bit>
 #include <cstdlib>

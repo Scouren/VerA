@@ -22,7 +22,8 @@ import tempfile
 
 DESIGNS = ["lfsr:512", "cpu:1", "cpu:16", "fifo:16", "gates:16", "small:16", "soc:1",
            "obs-lfsr:512", "obs-cpu:1", "obs-gates:16", "drv-cpu:16",
-           "rv32:1", "obs-rv32:1", "mix:1:20"]   # tools/digital_rtl.py
+           "rv32:1", "obs-rv32:1", "mix:1:20",   # tools/digital_rtl.py
+           "pli-rv32:1"]   # with --vpi-access=full, and no application that is called: the run of an ordinary program
 # Designs nobody tuned the compiler for (tools/digital_untuned.py): one of each cause that kept them out of the kernels.
 UNTUNED = ["obs-ooo:8", "obs-noc:2", "obs-xbar:4:64", "obs-func:4", "obs-fir:8", "obs-rom:64", "obs-idle:8", "obs-chk:4", "log-chk:4:1", "obs-tri:8", "obs-latch:8", "obs-cells:24",
            "obs-noc:6"]   # (more than 100,000 instructions in one part: it has to be cut finer)
@@ -89,15 +90,16 @@ def count_in(tmp, build, design, cycles, queue_alone):
         elif queue_alone:
             f.write(events(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), design, cycles))
             source = ["true"]
-        elif design in UNTUNED + OUTPUT or design.removeprefix("obs-").startswith(("rv32", "mix")):
-            source = [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "digital_rtl.py"), f"{design}:{cycles}"]
+        elif design in UNTUNED + OUTPUT or design.removeprefix("obs-").startswith(("rv32", "mix", "pli-")):
+            source = [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "digital_rtl.py"), f"{design.removeprefix('pli-')}:{cycles}"]
         else:
             source = [build + "/vera-bench", "--source", f"dig-{design}:{cycles}"]
         subprocess.run(source, check=True, stdout=f)
     env = {k: x for k, x in os.environ.items() if not k.startswith("VERA_DIG_")}
     if queue_alone:
         env["VERA_DIG_PLAN"] = "0"
-    subprocess.run([build + "/vera", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True, env=env)
+    access = ["--vpi-access=full"] if design.startswith("pli-") else []
+    subprocess.run([build + "/vera", "-w", "--emit=exe", *access, "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True, env=env)
     r = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", exe], check=True, capture_output=True, text=True, env=env, cwd=tmp)
     dump = os.path.join(tmp, "dump.vcd")
     shown = r.stdout + changes(dump)

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <concepts>
 
+#include "from_card.h"
 #include "vams/ir/amir.h"
 
 namespace vams {
@@ -80,7 +81,51 @@ void rebuildAmir(AmirModule& m, After&& after, Replace&& replace, FpModel fp = F
 inline constexpr auto kNothingAfter = [](AmirBuilder&, const AmirModule&, uint32_t, uint32_t, const uint32_t*) {
 };
 
+// A call of ddx left in the module names its unknown by number: a branch flow's follows the nets. The
+// cells that hold such a number, and the cell with `added` nets more.
+inline std::vector<uint8_t> unknownCells(const AmirModule& m) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  const uint32_t n = static_cast<uint32_t>(insts.size());
+  std::vector<uint8_t> is(n, 0);
+  for (const ir::Inst& in : insts)
+    if (static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx && in.b < n &&
+        insts[in.b].b < n)
+      is[insts[in.b].b] = 1;
+  return is;
+}
+inline uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t b, uint32_t c, uint32_t first,
+                        uint32_t added) {
+  const ir::Inst& cell = old.body.insts[i];
+  if (cell.a >= old.body.insts.size()) return kNone32;
+  const ir::Inst& number = old.body.insts[cell.a];
+  if (static_cast<AOp>(number.op) != AOp::Const || old.consts[number.a] < first) return kNone32;
+  return nb.value(AOp::Arg, cell.type, nb.constant(old.consts[number.a] + added, number.type), b, c,
+                  old.body.origin[i]);
+}
+
 // autodiff.cpp: `old` with its Jacobian into the body and constant table of `out`.
 void differentiate(const AmirModule& old, AmirModule& out, FpModel fp);
+
+// The two vectors in the arguments of a laplace_* or zi_* call (x, a length, its elements, a length, its elements, ...): instructions that the
+// card decides. The place of the argument behind them; 0: one is not the card's.
+inline size_t filterVectors(const AmirModule& m, const std::vector<uint32_t>& args, FromCard& fromCard,
+                            std::vector<uint32_t>& first, std::vector<uint32_t>& second) {
+  size_t at = 1;
+  for (std::vector<uint32_t>* v : {&first, &second}) {
+    if (at >= args.size() || args[at] >= m.body.insts.size()) return 0;
+    uint32_t counted = args[at++];
+    if (static_cast<AOp>(m.body.insts[counted].op) == AOp::IntToReal)
+      counted = m.body.insts[counted].a;  // (before the passes)
+    const ir::Inst& length = m.body.insts[counted];
+    if (static_cast<AOp>(length.op) != AOp::Const) return 0;
+    const size_t n = static_cast<size_t>(m.consts[length.a]);
+    if (at + n > args.size()) return 0;
+    for (size_t k = 0; k < n; ++k, ++at) {
+      if (!fromCard(args[at])) return 0;
+      v->push_back(args[at]);
+    }
+  }
+  return at;
+}
 
 }  // namespace vams

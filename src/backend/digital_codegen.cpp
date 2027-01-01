@@ -46,12 +46,12 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   Gen g(x, image);
   g.findDraws();
   CycleTables cycles;
-  if (!model && !programName) cycles = emitCycles(x, image);
+  const bool whole = !model && (!programName || programName == std::string_view(kOrdinaryProgram));
+  if (whole) cycles = emitCycles(x, image);
   g.clocks = cycles.numComponents != 0;
   g.derived = &cycles.derived;
   g.cycles = cycles.numComponents ? &cycles : nullptr;
-  if (std::getenv("VERA_DIG_STATS") && !model && !programName)
-    std::fprintf(stderr, "vera digital components:%s\n", cycles.note.c_str());
+  if (std::getenv("VERA_DIG_STATS") && whole) std::fprintf(stderr, "vera digital components:%s\n", cycles.note.c_str());
   // Bodies and expression functions grouped by Canon key: a group of several is one function
   // reading its ids from per-member tables. VERA_DIG_SHARE=0: one function each.
   const bool share = testSwitch("VERA_DIG_SHARE") != '0';
@@ -276,7 +276,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     }
     return finish(x, dump, true);
   }
-  if (programName) {  // the digital half of a mixed design: the testbench's vams_mixed refers to it
+  if (programName) {  // the digital half of a mixed design: the testbench's vams_mixed refers to it; or vams_vpi_main's
     LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(progInit), programName);
     LLVMSetInitializer(g, progInit);
     LLVMSetGlobalConstant(g, 1);

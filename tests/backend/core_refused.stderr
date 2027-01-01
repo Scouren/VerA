@@ -1,24 +1,18 @@
-error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `analog initial`
- --> tests/backend/core_refused.va:9:3
-  |
-9 |   analog initial x = 1.0;   //~ ERROR VA0908
-  |   ^^^^^^^^^^^^^^^^^^^^^^
-
-error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `initial_step`
-  --> tests/backend/core_refused.va:11:7
-   |
-11 |     @(initial_step) x = g;   //~ ERROR VA0908
-   |       ^^^^^^^^^^^^
-
 error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `idtmod`
-  --> tests/backend/core_refused.va:13:20
-   |
-13 |     I(a, c) <+ g * idtmod(V(a, c), 0.0, 1.0);   //~ ERROR VA0908
-   |                    ^^^^^^^^^^^^^^^^^^^^^^^^
+ --> tests/backend/core_refused.va:9:20
+  |
+9 |     I(a, c) <+ g * idtmod(V(a, c), 0.0, 1.0);   //~ ERROR VA0908
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^
 
-error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `$bound_step`
-  --> tests/backend/core_refused.va:14:5
+error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `$table_model`
+  --> tests/backend/core_refused.va:10:16
    |
-14 |     $bound_step(1e-6);   //~ ERROR VA0908
-   |     ^^^^^^^^^^^^^^^^
+10 |     I(a, c) <+ $table_model(V(a, c), "iv.tbl", "1L");   //~ ERROR VA0908
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA0908]: module `core_refused` cannot be a device of --emit=core: it uses `ac_stim`
+  --> tests/backend/core_refused.va:11:16
+   |
+11 |     I(a, c) <+ ac_stim("ac", g);   //~ ERROR VA0908
+   |                ^^^^^^^^^^^^^^^
 

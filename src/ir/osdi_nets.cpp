@@ -34,28 +34,6 @@
 namespace vams {
 
 namespace {
-// A call of ddx left in the module names its unknown by number: a branch flow's follows the nets. The
-// cells that hold such a number, and the cell with `added` nets more.
-std::vector<uint8_t> unknownCells(const AmirModule& m) {
-  const std::vector<ir::Inst>& insts = m.body.insts;
-  const uint32_t n = static_cast<uint32_t>(insts.size());
-  std::vector<uint8_t> is(n, 0);
-  for (const ir::Inst& in : insts)
-    if (static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx && in.b < n &&
-        insts[in.b].b < n)
-      is[insts[in.b].b] = 1;
-  return is;
-}
-uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t b, uint32_t c, uint32_t first,
-                 uint32_t added) {
-  const ir::Inst& cell = old.body.insts[i];
-  if (cell.a >= old.body.insts.size()) return kNone32;
-  const ir::Inst& number = old.body.insts[cell.a];
-  if (static_cast<AOp>(number.op) != AOp::Const || old.consts[number.a] < first) return kNone32;
-  return nb.value(AOp::Arg, cell.type, nb.constant(old.consts[number.a] + added, number.type), b, c,
-                  old.body.origin[i]);
-}
-
 // `held`: what analysis() is asked where the initial condition holds.
 uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const std::string& held) {
   const std::vector<ir::Inst>& insts = m.body.insts;
@@ -150,21 +128,7 @@ std::optional<Filter> filterOf(const AmirModule& m, const ir::Inst& call, FromCa
   const Builtin b = static_cast<Builtin>(call.a);
   f.firstRoots = b == Builtin::LaplaceZp || b == Builtin::LaplaceZd;
   f.secondRoots = b == Builtin::LaplaceZp || b == Builtin::LaplaceNp;
-  size_t at = 1;
-  for (std::vector<uint32_t>* v : {&f.first, &f.second}) {
-    if (at >= args.size() || args[at] >= m.body.insts.size()) return std::nullopt;
-    uint32_t counted = args[at++];
-    if (static_cast<AOp>(m.body.insts[counted].op) == AOp::IntToReal)
-      counted = m.body.insts[counted].a;  // (before the passes)
-    const ir::Inst& length = m.body.insts[counted];
-    if (static_cast<AOp>(length.op) != AOp::Const) return std::nullopt;
-    const size_t n = static_cast<size_t>(m.consts[length.a]);
-    if (at + n > args.size()) return std::nullopt;
-    for (size_t k = 0; k < n; ++k, ++at) {
-      if (!fromCard(args[at])) return std::nullopt;
-      v->push_back(args[at]);
-    }
-  }
+  if (!filterVectors(m, args, fromCard, f.first, f.second)) return std::nullopt;
   if ((f.firstRoots && f.first.size() % 2) || (f.secondRoots && f.second.size() % 2) ||
       (!f.secondRoots && f.second.empty()))
     return std::nullopt;

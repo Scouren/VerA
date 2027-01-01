@@ -166,7 +166,9 @@ void reportLostNoise(Compilation& c, DiagSink& sink, const AmirModule& m) {
     if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog)
       sink.report(DiagId::NoiseTableLost, tokenSpan(c.ast, NodeId(m.body.origin[i])))
           .arg(info(b).spelling)
-          .arg(c.options.emit == EmitKind::Osdi ? "OSDI" : "--emit=core");
+          .arg(c.options.emit == EmitKind::Osdi ? "OSDI gives a simulator white and 1/f noise only"
+               : argCellsOf(m, in).size() == 2  ? "its file cannot be read"
+                                                : "the numbers of its table are not the card's alone");
   }
 }
 
@@ -187,11 +189,17 @@ void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineC
     forEachModule([&](size_t i) {
       lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i], o.run || machineCode);
     });
-    for (size_t i = 0; (o.emit == EmitKind::Core || o.emit == EmitKind::Osdi) && i < n; ++i)
-      reportLostNoise(c, sinks[i], c.amir.modules[i]);
     // In order: the names are interned. (A testbench knows the source's unknowns only.)
     for (size_t i = 0; o.emit == EmitKind::Core && !o.codegen.testbenchDevice && i < n; ++i)
       coreNets(c.amir.modules[i], [&](std::string_view s) { return c.strings.intern(s); });
+    for (size_t i = 0; o.emit == EmitKind::Core && i < n; ++i)
+      coreOperators(
+          c.amir.modules[i], [&](std::string_view s) { return c.strings.intern(s); },
+          {.initial = false, .others = true, .nets = !o.codegen.testbenchDevice, .read = [&](const std::string& file) {
+             c.alsoRead.push_back(file);
+           }});
+    for (size_t i = 0; (o.emit == EmitKind::Core || o.emit == EmitKind::Osdi) && i < n; ++i)
+      reportLostNoise(c, sinks[i], c.amir.modules[i]);
     for (size_t i = 0; o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice && i < n; ++i) {
       AmirModule& m = c.amir.modules[i];
       osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); }, static_cast<uint32_t>(o.codegen.osdiPade));

@@ -37,16 +37,6 @@ static std::string osdiOrder(const std::string& t) {
   return out;
 }
 
-// The numbers of a transcript: what a device of --emit=core has, without the text the model printed.
-static std::string numbersOf(const std::string& t) {
-  std::string out;
-  for (const std::string& line : splitLines(t))
-    if (line.starts_with("--- point") || line.starts_with("=== ") || line.starts_with("  x[") ||
-        line.starts_with("  t = ") || line.starts_with("  res[") || line.starts_with("    d res["))
-      out += line + "\n";
-  return out;
-}
-
 namespace {
 std::string quote(const std::string& w) {
   std::string q = "'";
@@ -197,17 +187,19 @@ void Source::coreDevice() {
   if (t.err.contains("error[VA0908]") || t.err.contains("error[VA0902]") || t.err.contains("error[VA0904]") ||
       t.err.contains("error[VA0636]"))
     return;
+  if (t.status == 0)
+    t = shell("exe", std::format("{} --emit=core --testbench-device --messages -o texts.ll {}", compiler, file));
   std::string error;
-  if (t.status == 0) {
-    const std::string object =
-        coreObject(readFile(dir / "exe" / "model.ll"), *resolveTarget(CodegenOptions{}), 1, error);
-    writeFile(dir / "exe" / "core.o", object);
-    if (error.empty()) t = shell("exe", "c++ -shared -o core.so core.o -lm");
-  }
+  for (const char* part : {"model", "texts"})
+    if (t.status == 0 && error.empty())
+      writeFile(
+          dir / "exe" / (std::string(part) + ".o"),
+          coreObject(readFile(dir / "exe" / (std::string(part) + ".ll")), *resolveTarget(CodegenOptions{}), 1, error));
+  if (t.status == 0 && error.empty()) t = shell("exe", "c++ -shared -o core.so model.o texts.o -lm");
   if (!error.empty()) t = {1, "", error};
   if (t.status == 0) t = program("", " --device=core:./core.so");
   Transcript want = reference;
-  if (t.status == want.status) t.out = numbersOf(t.out), want.out = numbersOf(want.out), t.err = want.err = "";
+  if (t.status == want.status) t.err = want.err = "";
   judge("core:", t, want, "the program through --device=core");
 }
 

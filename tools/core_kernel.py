@@ -108,7 +108,7 @@ class Pair:
         outs, made = columns([[7.0] * count for _ in range(outputs)])
         its, b = columns(iterate) if iterate else (None, None)
         chunk = Chunk(ins, outs, C.cast(self.whole if library is self.model else self.card, COLUMN), first, count if end is None else end, width, its and C.cast(its, C.c_void_p), None, mixed)
-        flags = library.entry(entry)(C.byref(chunk)) if library.version == 14 else library.entry(entry)(C.byref(chunk)) and 0
+        flags = library.entry(entry)(C.byref(chunk)) if library.version >= 14 else library.entry(entry)(C.byref(chunk)) and 0
         return [list(c) for c in made], flags
 
     def planes(self, library, place, out, e):

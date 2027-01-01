@@ -66,6 +66,15 @@ class FileTable {
   size_t read(uint32_t fd, uint8_t* dst, size_t n);
   virtual std::string resolve(const std::string& name, bool forRead) const;
 
+  // For a run that is saved and comes to the same state again (IEEE 1364-2005 Annex C.8): what it read and wrote.
+  bool quiet = false;                       // nothing goes to the standard output or the standard error
+  mutable std::vector<std::string> inputs;  // the paths that were asked for to read
+  std::vector<std::string> outputs;         // ... and opened to write
+  std::vector<std::pair<std::string, uint64_t>> appended,
+      cutTo;  // opened to append to, with the size before; to be that again
+  bool readsStdin() const { return usedStdin_; }
+  void takeRun(FileTable& other);  // takeLog, and these
+
   // The VPI view of the mcds (IEEE 1364-2005 27.22-27.26, Verilog-AMS 12.24): with
   // `vpiChannels` set, mcd 2 is the standard error and mcd 4 the log file, and $fopen
   // gives out neither.
@@ -92,10 +101,13 @@ class FileTable {
   bool opened(File& f);  // opens it if it is reserved
   File* find(uint32_t fd);
   const File* find(uint32_t fd) const;                                    // open, or reserved
-  File* input(uint32_t fd) { return fd == kFdBit ? &stdin_ : find(fd); }  // to read and to position
+  File* input(uint32_t fd) {
+    return fd == kFdBit ? (usedStdin_ = true, &stdin_) : find(fd);
+  }  // to read and to position
   std::vector<File> files_;
   File stdin_{kFdBit, stdin, "stdin"};  // pre-opened (17.2.1); $fclose leaves it open
   uint32_t nextFd_ = 3;
+  bool usedStdin_ = false;
   std::FILE* log_ = nullptr;
 };
 

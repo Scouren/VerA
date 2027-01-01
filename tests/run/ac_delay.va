@@ -1,0 +1,19 @@
+//@ args: --run
+// A delay in an ac analysis: the input comes with exp(-j w td), also where the output goes on through something that is not a straight
+// line.
+//! analysis ac
+//! frequencies 0, 1M
+//! bias V(a) = 2
+//! acdyn (b,a) f=1M re=-0.7071067811865476 im=0.7071067811865475 tol=1e-12
+//! acdyn (c,a) f=1M re=-2.8284271247461903 im=2.8284271247461900 tol=1e-12
+`include "disciplines.vams"
+module ac_delay(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  real late;
+  analog begin
+    late = absdelay(V(a), 0.125u);
+    I(b) <+ V(b) - late;
+    I(c) <+ V(c) - late * late;
+  end
+endmodule

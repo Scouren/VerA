@@ -1,0 +1,42 @@
+0 count 0 slow x late x memory x
+3 count 0 slow 0 late x memory x
+5 count 1 slow 0 late x memory x
+8 count 1 slow 1 late x memory x
+15 count 2 slow 1 late x memory c
+17 count 2 slow 1 late 0 memory c
+18 count 2 slow 2 late 0 memory c
+25 count 3 slow 2 late 0 memory c
+27 behind the $save
+27 count 3 slow 2 late 1 memory c
+28 count 3 slow 3 late 1 memory c
+33 behind the $incsave
+35 count 4 slow 3 late 1 memory c
+37 count 4 slow 3 late 2 memory c
+38 count 4 slow 4 late 2 memory c
+45 again from the $save
+27 behind the $save
+27 count 3 slow 2 late 1 memory c
+28 count 3 slow 3 late 1 memory c
+33 behind the $incsave
+35 count 4 slow 3 late 1 memory c
+37 count 4 slow 3 late 2 memory c
+38 count 4 slow 4 late 2 memory c
+45 again from the $incsave
+33 behind the $incsave
+35 count 4 slow 3 late 1 memory c
+37 count 4 slow 3 late 2 memory c
+38 count 4 slow 4 late 2 memory c
+45 count 5 slow 4 late 2 memory c
+47 count 5 slow 4 late 3 memory c
+48 count 5 slow 5 late 3 memory c
+w: count 1 random 48
+w: count 2 random -99
+w: count 3 random -39
+w: count 4 random -9
+w: count 5 random 57
+a: before the run
+a: added 1
+a: added 2
+a: added 3
+a: added 4
+a: added 5

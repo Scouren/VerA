@@ -253,6 +253,9 @@ static bool takesString(Sys s, size_t argument) {
     case Sys::Fgets:
     case Sys::Readmemb:
     case Sys::Readmemh:
+    case Sys::Save:
+    case Sys::Incsave:
+    case Sys::Restart:
     case Sys::Dumpfile: return argument == 0;
     case Sys::Timeformat: return argument == 2;
     case Sys::Sreadmemb:
@@ -518,14 +521,6 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
     case Sys::Key:
     case Sys::Nokey:
       noEffect("a batch run reads no commands, so there is no key file (IEEE 1364-2005 Annex C.4)");
-      return;
-    case Sys::Save:
-    case Sys::Incsave: noEffect("this simulator does not save the state of a run (IEEE 1364-2005 Annex C.8)"); return;
-    case Sys::Restart:
-      err(DiagId::DigWarning, node)
-          .arg(
-              "`$restart` is not supported: there is no saved state to load; the run ends with an error if it gets "
-              "here (IEEE 1364-2005 Annex C.8)");
       return;
     case Sys::Dumpvars:
       if (!args.empty() &&

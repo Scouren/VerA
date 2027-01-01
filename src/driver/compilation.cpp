@@ -168,8 +168,10 @@ int writeDependencies(const Options& options, std::span<const std::unique_ptr<Co
     std::error_code ignored;  // (a text of VerA's own, a standard file say, stands in no directory)
     if (std::filesystem::exists(path, ignored) && !std::ranges::contains(files, path)) files.push_back(path);
   };
-  for (const auto& unit : units)
+  for (const auto& unit : units) {
     for (uint32_t f = 0; f < unit->sm.fileCount(); ++f) add(unit->sm.path(FileId{f}));
+    for (const std::string& path : unit->alsoRead) add(path);
+  }
   if (!options.coreShape.empty()) add(options.coreShape);
   auto escaped = [](const std::string& path) {
     std::string s;

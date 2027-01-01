@@ -35,15 +35,18 @@
 #include "kernel/deps.h"
 #include "llvm_unit.h"
 #include "vams/base/hash.h"
+#include "vams/ir/runtime_calls.h"
 #include "vams/sim/device.h"
+#include "vams/sim/format.h"
 
 namespace vams {
 using namespace be;
 namespace {
 
 constexpr uint32_t kVersion = VAMS_CORE_VERSION;  // of the interface: part of every symbol
-static_assert(sizeof(vams_core_layout) == 176 && sizeof(vams_core_chunk) == 72 &&
-              offsetof(vams_core_layout, outputs) == 120);
+static_assert(sizeof(vams_core_layout) == 208 && sizeof(vams_core_chunk) == 72 &&
+              offsetof(vams_core_layout, outputs) == 120 && offsetof(vams_core_layout, jumped) == 200);
+static_assert(kCoreLevel == VAMS_CORE_LEVEL && kCoreUntil == VAMS_CORE_UNTIL && kCoreDelay == VAMS_CORE_DELAY);
 constexpr uint32_t kMost = 63;  // unknowns and charge sites: a bit each in 64, and one for ground
 
 struct Simparam {
@@ -83,7 +86,15 @@ class CoreModel : CoreTables {
   std::expected<void, std::string> kernels();
   void unknowns();
   void outputs();
-  std::string valuesAlone(std::string text_);
+  std::string valuesText();
+  std::string messagesText();
+  std::string hidden(const std::string& text_) const;
+  struct Message {  // vams_core_message
+    std::string format;
+    std::vector<std::string> kinds;
+    uint32_t task;
+  };
+  Message messageOf(const ir::Inst& in) const;
   std::string restSteps(const std::vector<uint64_t>& pattern) const;
   std::string storeSteps(const std::vector<uint32_t>& from, const std::vector<uint32_t>& columns,
                          const std::vector<uint32_t>& rowOf, uint32_t rows, bool four, bool row) const;
@@ -92,6 +103,7 @@ class CoreModel : CoreTables {
   void shorts();
   void limits();
   void layout();
+  std::string unknownName(uint32_t node) const;
   std::string filled(std::string_view text) const { return coreFilled(text, values); }
 
   void set(const std::string& key, uint64_t v) { values[key] = std::to_string(v); }
@@ -138,6 +150,7 @@ class CoreModel : CoreTables {
     const std::vector<uint32_t> cells = argCellsOf(m, i);
     return std::ranges::any_of(cells, [&](uint32_t c) { return constantText(m, c) == kStaticField; });
   });
+  std::vector<uint32_t> fieldColumn;  // per AmirModule::Core::fields: its column
   CoreLimits limited;
 };
 
@@ -346,17 +359,38 @@ std::string CoreModel::storeSteps(const std::vector<uint32_t>& from, const std::
 // The noise generators: one per call and branch. The rows of one call are one source.
 void CoreModel::sources() {
   const std::vector<NodeTable::Source>& noise = lanes.table.noise;
-  std::vector<std::string> list, kinds;
+  std::vector<std::string> list, kinds, tableOf;
   for (const NodeTable::Source& s : noise) {
     const auto first = std::ranges::find(noise, s.site, &NodeTable::Source::site) - noise.begin();
     const bool flicker = s.kind == VAMS_NOISE_FLICKER,
                shared = std::ranges::count(noise, s.site, &NodeTable::Source::site) > 1;
     const uint32_t row = s.pos == kNone32 ? s.neg : s.pos, back = s.pos == kNone32 ? kNone32 : s.neg;
-    facts.generators.push_back({s.name, unknown(row), unknown(back), flicker, static_cast<uint8_t>(first)});
+    const auto knots = std::ranges::find(m.core.tables, s.site, &AmirModule::Core::Table::source);
+    const bool tabled = knots != m.core.tables.end();
+    const auto kind = static_cast<uint8_t>(tabled    ? knots->log ? VAMS_CORE_TABLE_LOG : VAMS_CORE_TABLE
+                                           : flicker ? VAMS_CORE_FLICKER
+                                                     : VAMS_CORE_WHITE);
+    tableOf.push_back(std::format("[2 x i32] [i32 {}, i32 {}]", tabled ? m.memory[knots->first].first : 0,
+                                  tabled ? knots->count / 2 : 0));
+    facts.generators.push_back({s.name, unknown(row), unknown(back), kind, static_cast<uint8_t>(first)});
     list.push_back(std::format("%core.generator {{ {}, i8 {}, i8 {}, i8 {}, i8 {} }}", text(s.name), unknown(row),
-                               unknown(back), flicker ? 1 : 0, first));
+                               unknown(back), kind, first));
     kinds.push_back(std::format("i8 {}", (flicker ? 1 : 0) | (shared ? 2 : 0)));
   }
+  if (!m.core.tables.empty()) table("tableOf", arrayOf("[2 x i32]", tableOf));
+  // Of a table that hangs on more than the card no entry says anything: its name, for who wants to tell.
+  std::vector<std::string> omitted;
+  for (const ir::Inst& in : m.body.insts) {
+    if (static_cast<AOp>(in.op) != AOp::CallN) continue;
+    const Builtin b = static_cast<Builtin>(in.a);
+    if (b != Builtin::NoiseTable && b != Builtin::NoiseTableLog) continue;
+    const std::vector<uint32_t> cells = argCellsOf(m, in);
+    const std::string label = cells.empty() ? std::string() : constantText(m, cells[0]).value_or("");
+    omitted.push_back(text(label.empty() ? std::string(info(b).spelling) : label));
+  }
+  set("omitted", omitted.size());
+  values["omittedAt"] = omitted.empty() ? "@core.fieldValues" : "@core.omitted";  // (nobody reads an empty list)
+  if (!omitted.empty()) table("omitted", arrayOf("ptr", omitted));
   set("generators", noise.size());
   table("generators", arrayOf("%core.generator", list));
   table("noiseKinds", arrayOf("i8", kinds));
@@ -394,7 +428,7 @@ void CoreModel::parameters() {
   words.resize(cacheAt, 0.0);
   facts.words = static_cast<uint32_t>(words.size());
   facts.given = givenAt, facts.temperature = temperatureAt, facts.simparams = simparamAt,
-  facts.fields = 1 + readsTime + readsStatic;
+  facts.fields = 1 + readsTime + readsStatic + static_cast<uint32_t>(m.core.fields.size());
   words[temperatureAt] = 300.15;
   // What the simulator says: by the name, into the word that $simparam reads, the parameter that a default reads, or both.
   // The index: the word, and in the upper half the parameter's number plus 1.
@@ -440,10 +474,19 @@ void CoreModel::parameters() {
   values["fieldSteps"], values["fourFieldSteps"];
   if (readsTime) field("$abstime", kCoreTime, 0.0);
   if (readsStatic) field(kStaticField, kCoreStatic, 1.0);
+  for (uint32_t k = 0; k < m.core.fields.size(); ++k) {
+    fieldColumn.push_back(static_cast<uint32_t>(facts.fieldNames.size()));
+    field(m.core.fields[k].name, kCoreFields + k, m.core.fields[k].standard);
+  }
   table("fieldValues", numbers("double", facts.fieldValues));
   table("fieldNames", arrayOf("ptr", titles));
   static_assert(kCoreTime == 1 && kCoreStatic == 2 && kCoreFields == 3);
-  table("fieldsAtRest", numbers("double", std::vector<double>{1.0, 0.0, 1.0}));
+  std::vector<double> atRest{1.0, 0.0, 1.0};
+  for (const AmirModule::Core::Field& f : m.core.fields) atRest.push_back(f.standard);
+  table("fieldsAtRest", numbers("double", atRest));
+  set("fieldRoom", atRest.size());
+  values["fieldsRest"] = "double 0.0, double 0.0, double 1.0";  // (the multiplier is written behind it)
+  for (const AmirModule::Core::Field& f : m.core.fields) values["fieldsRest"] += ", " + number(f.standard);
   set("names", names.size()), set("fieldNames", fields.size()), set("fields", facts.fields);
   set("simulator", simulator.size());
   table("defaults", numbers("double", words));
@@ -507,17 +550,108 @@ static std::array<uint32_t, 3> boundingStates(const AmirModule& m, const std::ve
   return {found[0], found[1], found[2]};
 }
 
+// vams_core_layout.rejects: whether the model can call `$discontinuity(-1)` (LRM 9.17.1), whatever the card decides.
+static bool rejects(const AmirModule& m) {
+  return std::ranges::any_of(m.body.insts, [&](const ir::Inst& in) {
+    if (static_cast<AOp>(in.op) != AOp::SysTask || static_cast<SysTask>(in.a) != SysTask::Discontinuity) return false;
+    const std::vector<uint32_t> cells = argCellsOf(m, in);
+    if (cells.empty() || m.body.insts[cells[0]].a == kNone32) return false;
+    const ir::Inst& degree = m.body.insts[m.body.insts[cells[0]].a];
+    return static_cast<AOp>(degree.op) != AOp::Const || m.consts[degree.a] <= -0.5;  // (a real one is rounded)
+  });
+}
+
+// Whether the model asks how many devices stand side by side: then that many are not one with that multiplier.
+static bool readsMultiplier(const AmirModule& m) {
+  return std::ranges::any_of(m.body.insts, [](const ir::Inst& in) {
+    return (static_cast<AOp>(in.op) == AOp::CallN || static_cast<AOp>(in.op) == AOp::SysQuery) &&
+           static_cast<Builtin>(in.a) == Builtin::Mfactor && in.b == kNone32;
+  });
+}
+
+// vams_core_layout.remembers, by what the variables that carry something from one point to the next can reach: a value, or what
+// decides between values. Who goes by a flow that the module has contributed itself, or a loop, is not followed any further: 3.
+static int remembers(const AmirModule& m, size_t states) {
+  if (!states) return 0;
+  constexpr uint8_t kNow = 1, kCharge = 2;  // it reads one as it is; a charge that is made of it does
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  const std::vector<uint8_t> written = storedFirst(m);
+  std::vector<uint8_t> on(insts.size(), 0), memory(m.memory.size(), 0);
+  for (uint32_t k = 0; k < m.memory.size(); ++k) memory[k] = m.memory[k].retained && !written[k] ? kNow : 0;
+  uint8_t all = 0;
+  ControlDeps control(m.body);
+  for (bool more = true; more;) {
+    more = false;
+    auto grow = [&](uint8_t& to, uint8_t bits) {
+      if ((to | bits) != to) to |= bits, more = true;
+    };
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
+      uint8_t decided = 0;
+      for (uint32_t from : control.of(k))
+        decided |= on[insts[m.body.blocks[from].first + m.body.blocks[from].count - 1].a];
+      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) {
+        const ir::Inst& in = insts[i];
+        uint8_t bits = 0;
+        eachOperand(in, [&](uint32_t v) { bits |= on[v]; });
+        switch (static_cast<AOp>(in.op)) {
+          case AOp::Load: bits |= memory[in.a]; break;
+          case AOp::Store: grow(memory[in.a], bits | decided); break;
+          case AOp::Ddt: bits = bits ? kCharge : 0; break;
+          case AOp::Phi:  // (what chose between its inputs)
+            for (uint32_t from : m.body.blocks[k].pred)
+              if (from != kNone32) {
+                for (uint32_t by : control.of(from))
+                  bits |= on[insts[m.body.blocks[by].first + m.body.blocks[by].count - 1].a];
+                const ir::Inst& end = insts[m.body.blocks[from].first + m.body.blocks[from].count - 1];
+                if (static_cast<AOp>(end.op) == AOp::CondBr) bits |= on[end.a];
+              }
+            break;
+          case AOp::FlowProbe:
+          case AOp::FlowProbeKeyed: bits |= all; break;
+          case AOp::ContribFlow:
+          case AOp::ContribPotential:
+          case AOp::ContribKeyed:
+          case AOp::ContribIndirect: grow(all, static_cast<uint8_t>(bits | (decided ? kNow : 0))); break;
+          case AOp::JacResist: grow(all, bits ? kNow : 0); break;
+          case AOp::JacReact: grow(all, bits ? kCharge : 0); break;
+          default: break;
+        }
+        grow(on[i], bits);
+      }
+    }
+  }
+  return all & kNow ? 3 : all & kCharge ? 2 : 1;
+}
+
+// The name of an unknown: its net's, or of the flow that it is.
+std::string CoreModel::unknownName(uint32_t node) const {
+  auto netName = [&](uint32_t net) {
+    return std::string(strings.str(m.nets[net]));
+  };
+  const uint32_t nets = lanes.table.nets;
+  if (node < nets) return node < m.nets.size() ? netName(node) : "";
+  if (node - nets >= m.flows.size()) return std::format("ddt{}", node - nets - m.flows.size());
+  const AmirModule::FlowBranch& f = m.flows[node - nets];
+  if (f.port) return "flow(<" + netName(f.pos) + ">)";
+  return std::format("flow({}{})", f.pos == kNone32 ? "0" : netName(f.pos),
+                     f.neg == kNone32 ? "" : "," + netName(f.neg));
+}
+
 void CoreModel::layout() {
   const NodeTable& t = lanes.table;
   // A variable that every evaluation writes before it reads it carries nothing from one point to the next.
   std::vector<double> cells(t.state, 0.0), state;
   std::vector<uint32_t> cellOf;
+  size_t jumped = VAMS_CORE_NO_STATE;
   const std::vector<uint8_t> written = storedFirst(m);
   for (uint32_t k = 0; k < m.memory.size(); ++k) {
     const AmirModule::MemoryVar& v = m.memory[k];
     for (uint32_t j = 0; j < v.count && v.first + j < cells.size(); ++j) {
       if (j < v.init.size()) cells[v.first + j] = v.init[j];
-      if (v.retained && !written[k]) cellOf.push_back(v.first + j), state.push_back(cells[v.first + j]);
+      if (v.retained && (!written[k] || k == m.core.jumped)) {
+        if (k == m.core.jumped) jumped = state.size();
+        cellOf.push_back(v.first + j), state.push_back(cells[v.first + j]);
+      }
     }
   }
   facts.cellOf = cellOf, facts.state = state, facts.bounding = boundingStates(m, cellOf);
@@ -526,29 +660,129 @@ void CoreModel::layout() {
   table("cellOf", numbers("i32", cellOf));
   table("state", numbers("double", state));
   const bool linear = lanes.straight && state.empty();
+  facts.copies = !readsMultiplier(m), facts.remembers = remembers(m, state.size());
   auto v = [&](const char* key) -> const std::string& {
     return values.at(key);
   };
   if (lanes.returnNet != kNone32) facts.returnRow = unknown(lanes.returnNet);
   std::string counts;
-  for (const std::string& c : {v("unknowns"), v("terminals"), v("rows"), v("sites"), v("fields"), v("generators"),
-                               std::string("0"), std::string(limited.steps.empty() ? "0" : "1"), std::string("0"),
-                               std::string(linear ? "1" : "0"), std::string("255"), std::to_string(facts.returnRow)})
+  for (const std::string& c :
+       {v("unknowns"), v("terminals"), v("rows"), v("sites"), v("fields"), v("generators"), v("omitted"),
+        std::string(limited.steps.empty() ? "0" : "1"), std::string(facts.copies ? "1" : "0"),
+        std::string(linear ? "1" : "0"), std::string("255"), std::to_string(facts.returnRow)})
     counts += (counts.empty() ? "i8 " : ", i8 ") + c;
+  std::vector<std::string> unknownNames, watches, delays;
+  std::vector<uint32_t> watchCells;
+  for (uint32_t node : nodeOf)
+    facts.unknownNames.push_back(unknownName(node)), unknownNames.push_back(text(facts.unknownNames.back()));
+  table("unknownNames", arrayOf("ptr", unknownNames));
+  auto watchOf = [&](uint8_t kind, size_t site) {
+    return std::ranges::find_if(m.core.watches, [&](const auto& w) { return w.kind == kind && w.site == site; }) -
+           m.core.watches.begin();
+  };
+  for (const AmirModule::Core::Watch& w : m.core.watches)
+    watches.push_back(std::format("[2 x i8] [i8 {}, i8 {}]", w.kind, w.site)),
+        watchCells.push_back(m.memory[w.memory].first);
+  for (size_t k = 0; k < m.core.delays.size(); ++k) {
+    const AmirModule::Core::Delay& d = m.core.delays[k];
+    delays.push_back(std::format("[5 x i8] [i8 {}, i8 {}, i8 {}, i8 {}, i8 {}]",
+                                 d.net == kNone32 ? 255 : unknown(d.net), fieldColumn[d.then - kCoreFields],
+                                 fieldColumn[d.share - kCoreFields], watchOf(kCoreDelayed, k), watchOf(kCoreDelay, k)));
+  }
+  set("watchCount", watches.size());
+  // (nobody reads an empty list)
+  if (!watches.empty()) table("watches", arrayOf("[2 x i8]", watches)), table("watchCells", numbers("i32", watchCells));
+  if (!delays.empty()) table("delays", arrayOf("[5 x i8]", delays));
   tables += std::format(
-      "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [12 x i8] [{}], i64 0, [4 x i64] "
+      "@{}layout = constant %core.layout {{ i32 {}, i32 208, i32 72, {}, [12 x i8] [{}], i64 0, [4 x i64] "
       "zeroinitializer, "
-      "i64 {}, i64 {}, i32 {}, i32 {}, {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
-      "ptr @core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
-      "@core.state "
-      "}}\n",
+      "i64 {}, i64 {}, i32 {}, i32 {}, {}, i8 {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
+      "ptr @core.stamps, ptr @core.generators, ptr {}, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
+      "@core.state, ptr @core.unknownNames, ptr {}, ptr {}, i32 {}, i8 {}, i8 {}, i8 {}, i8 {} }}\n",
       v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
-      boundingText(facts.bounding), v("outputs"), v("stamps"), v("preparedWords"));
+      boundingText(facts.bounding), facts.remembers, v("outputs"), v("stamps"), v("preparedWords"), v("omittedAt"),
+      watches.empty() ? "@core.unknownNames" : "@core.watches", delays.empty() ? "@core.unknownNames" : "@core.delays",
+      static_cast<uint32_t>(jumped), watches.size(), delays.size(), m.core.sampled ? 1 : 0, rejects(m) ? 1 : 0);
 }
 
-// --values: `names` and `values`, and of the device in `text` only what they call: nothing else can be seen from outside.
-std::string CoreModel::valuesAlone(std::string text_) {
-  tables.clear();  // (they stand in `text_`)
+// What a statement prints, as one format for its numbers: the strings are constants (gpuGaps) and stand in it.
+CoreModel::Message CoreModel::messageOf(const ir::Inst& in) const {
+  const SysTask task = static_cast<SysTask>(in.a);
+  const uint32_t what = runtimeTask(task).what;
+  const char radix = static_cast<char>(what >> 8 & 0xff);
+  const SysTaskKind kind = info(task).kind;
+  const uint32_t behind = kind == SysTaskKind::Severity  ? uint32_t(VAMS_CORE_INFO)
+                          : kind == SysTaskKind::Control ? uint32_t(VAMS_CORE_FINISH_TEXT)
+                                                         : 0u;
+  Message out{{}, {}, (what & 0xff) + behind};
+  const std::vector<uint32_t> cells = argCellsOf(m, in);
+  auto classOf = [&](uint32_t cell) {
+    const uint32_t c = m.body.insts[cell].c;
+    return c == kNone32 ? 0 : c;
+  };
+  auto plain = [&](std::string_view s) {
+    for (const char ch : s) out.format += ch == '%' ? "%%" : std::string(1, ch);
+  };
+  auto put = [&](uint32_t cell, std::string_view spec) {
+    const ir::Inst& a = m.body.insts[cell];
+    const bool none = a.a == kNone32 || (classOf(cell) & argclass::kNull) != 0;
+    if (none || a.type == Type::String) {
+      const std::string words = none ? std::string() : constantText(m, cell).value_or("");
+      const FormatArg arg = none ? FormatArg::null() : FormatArg::string(words);
+      std::string made;
+      spec.empty() ? formatDisplay({&arg, 1}, {}, made) : formatString(spec, {&arg, 1}, {}, made);
+      return plain(made);
+    }
+    std::string how = !spec.empty()          ? std::string(spec)
+                      : a.type == Type::Real ? "%g"
+                                             : std::string("%") + (radix ? radix : 'd');
+    uint32_t bits = 0;
+    if (a.type != Type::Real) {
+      bits = argclass::bitsOf(classOf(cell));
+      const bool isSigned = bits == 0 || (classOf(cell) & argclass::kSigned) != 0;
+      if (bits == 0) bits = a.type == Type::Long ? 64 : 32;
+      // The field that the type of an integer asks for where the source names none (1364 17.1.1.3).
+      if (const FormatSpec s = readSpec(how, 0); !s.hasWidth && !s.zero) {
+        const uint32_t each = s.conversion == 'b'                          ? 1
+                              : s.conversion == 'o'                        ? 3
+                              : s.conversion == 'h' || s.conversion == 'x' ? 4
+                                                                           : 0;
+        if (each != 0)
+          how = std::format("%0{}{}", (bits + each - 1) / each, how.back());
+        else if (s.conversion == 'd' && s.plain())
+          how = std::format("%{}d", decimalFieldWidth(bits, isSigned));
+      }
+    }
+    out.format += how;
+    out.kinds.push_back(std::format("i8 {}", bits | (classOf(cell) & argclass::kTime ? uint32_t(VAMS_CORE_TIME) : 0u)));
+  };
+  for (size_t k = task == SysTask::Fatal ? 1 : 0; k < cells.size();) {
+    const uint32_t cell = cells[k++];
+    if (!(classOf(cell) & argclass::kLiteral)) {
+      put(cell, {});
+      continue;
+    }
+    const std::string format = constantText(m, cell).value_or("");
+    size_t at = 0;
+    for (const FormatSpec& s : parseFormat(format)) {
+      const std::string_view spec = std::string_view(format).substr(s.begin, s.end - s.begin);
+      out.format.append(format, at, s.begin - at), at = s.end;
+      if (s.conversion == 0)
+        plain(spec);
+      else if (s.conversion == '%')
+        out.format += "%%";
+      else if (s.conversion == 'm' || s.conversion == 'l')
+        out.format += spec;  // (the simulator has the names)
+      else if (k < cells.size())
+        put(cells[k++], spec);
+    }
+    out.format.append(format, at);
+  }
+  return out;
+}
+
+// --values: `names` and `values`.
+std::string CoreModel::valuesText() {
   std::vector<std::string> names, cells, adds;
   for (const AmirModule::OutputVar& o : m.outputs) {
     const AmirModule::MemoryVar& v = m.memory[o.memory];
@@ -560,6 +794,32 @@ std::string CoreModel::valuesAlone(std::string text_) {
     adds.push_back(std::format("i8 {}", std::ranges::contains(kAddsUp, units) ? 1 : 0));
   }
   set("valueCount", names.size());
+  table("valueCells", arrayOf("i32", cells)), table("valueAdds", arrayOf("i8", adds)),
+      table("valueNames", arrayOf("ptr", names));
+  return tables + filled(kCoreValues) +
+         std::format("\n@{}names = constant {{ i32, ptr }} {{ i32 {}, ptr @core.valueNames }}\n", values.at("symbol"),
+                     names.size());
+}
+
+// --messages: `messages` and `say`.
+std::string CoreModel::messagesText() {
+  std::vector<std::string> messages;
+  for (const uint32_t i : lanes.messages) {
+    const Message said = messageOf(m.body.insts[i]);
+    table(std::format("kinds{}", messages.size()), arrayOf("i8", said.kinds));
+    messages.push_back(std::format("%core.message {{ {}, ptr @core.kinds{}, i8 {}, i8 {}, i8 {} }}", text(said.format),
+                                   messages.size(), said.task, said.kinds.size(),
+                                   (m.body.insts[i].flags & ir::kFirstPointTask ? VAMS_CORE_ONCE : 0) |
+                                       (m.body.insts[i].flags & ir::kInitialTask ? VAMS_CORE_INITIAL : 0)));
+  }
+  table("messages", arrayOf("%core.message", messages));
+  return "%core.message = type { ptr, ptr, i8, i8, i8 }\n" + tables + filled(kCoreSay) +
+         std::format("\n@{}messages = constant {{ i32, ptr }} {{ i32 {}, ptr @core.messages }}\n", values.at("symbol"),
+                     messages.size());
+}
+
+// Of the device in `text` only what an object beside it calls: nothing else can be seen from outside.
+std::string CoreModel::hidden(const std::string& text_) const {
   std::string out;
   for (size_t at = 0; at < text_.size();) {
     const size_t end = std::min(text_.find('\n', at), text_.size() - 1) + 1;
@@ -568,13 +828,10 @@ std::string CoreModel::valuesAlone(std::string text_) {
       for (const std::string_view seen : {"define ", " = constant "})
         if (const size_t k = line.find(seen); k != std::string::npos && (k == 0 || seen[0] == ' '))
           line.insert(k + seen.size() - (seen[0] == ' ' ? 9 : 0), "internal ");
-    out += line, at = end;
+    if (!line.starts_with("declare void @core.say(")) out += line;  // (kCoreSay has it)
+    at = end;
   }
-  table("valueCells", arrayOf("i32", cells)), table("valueAdds", arrayOf("i8", adds)),
-      table("valueNames", arrayOf("ptr", names));
-  return out + tables + filled(kCoreValues) +
-         std::format("\n@{}names = constant {{ i32, ptr }} {{ i32 {}, ptr @core.valueNames }}\n", values.at("symbol"),
-                     names.size());
+  return out;
 }
 
 std::expected<CoreText, std::string> CoreModel::make() {
@@ -605,6 +862,12 @@ std::expected<CoreText, std::string> CoreModel::make() {
   set("generatorsBytes", 24 * lanes.table.noise.size());
   set("analysisDc", VAMS_SIM_DC), set("analysisNoise", VAMS_SIM_NOISE);
   constexpr uint32_t kFailed = VAMS_STATUS_FATAL | VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY | VAMS_STATUS_UNSETTLED;
+  values["flags"] = rejects(m) ? std::format(
+                                     "  %vetoes = and i32 %status, {}\n  %does.veto = icmp ne i32 %vetoes, 0\n"
+                                     "  %again = select i1 %does.veto, i32 {}, i32 0\n"
+                                     "  %stops = or i32 %fatal, %finish\n  %flags = or i32 %stops, %again",
+                                     VAMS_STATUS_VETO, VAMS_CORE_LIMITED)
+                               : "  %flags = or i32 %fatal, %finish";
   set("failed", kFailed), set("ended", VAMS_STATUS_FINISH | VAMS_STATUS_STOP);
   set("refusing", VAMS_STATUS_FATAL | VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY | VAMS_STATUS_ERROR);
   set("flagLow", VAMS_PARAM_LO_INCLUSIVE), set("flagHigh", VAMS_PARAM_HI_INCLUSIVE), set("flagRange", VAMS_PARAM_RANGE);
@@ -639,7 +902,13 @@ std::expected<CoreText, std::string> CoreModel::make() {
   values["evaluateLimits"] = part(lanes.limits, "model_limits_lane", "%state");
   values["evaluateSeed"] = part(lanes.limits, "model_limits_lane", "@core.cells");
   values["evaluateValues"] = part(lanes.values, "model_values_lane", "%state");
+  values["evaluateSay"] = part(lanes.say, "model_say_lane", "%state");
+  for (const auto& [key, at] :
+       {std::pair{"sayRecords", 0}, {"sayRoom", 8}, {"sayAt", 16}, {"sayBase", 24}, {"sayElement", 32}, {"sayEnv", 40}})
+    set(key, sizeof(vams_lane_env) + static_cast<size_t>(at));
   values["evaluateStates"] = part(lanes.states, "model_states_lane", "%state");
+  values["evaluateWatch"] = part(lanes.watch, "model_watch_lane", "%state");
+  values["evaluateKnots"] = part(lanes.knots, "model_knots_lane", "@core.cells");
   values["setup"] =
       lanes.setup ? "call void @model_setup_lane(ptr %card, double %T, ptr %cache, ptr null, i64 0, i64 1)" : "";
 
@@ -685,7 +954,9 @@ std::expected<CoreText, std::string> CoreModel::make() {
     out += "declare <4 x double> @llvm.fabs.v4f64(<4 x double>)\n";
   out += tables + filled(kCoreEntries) + filled(fours ? kCoreFour : kCoreOne) +
          filled(lanes.fourStates && !facts.state.empty() ? kCoreAcceptFour : kCoreAcceptOne) +
-         filled(limited.steps.empty() ? kCoreNoLimits : kCoreLimitEntries);
+         filled(limited.steps.empty() ? kCoreNoLimits : kCoreLimitEntries) +
+         (m.core.watches.empty() ? std::string() : filled(kCoreWatch)) +
+         (m.core.tables.empty() ? std::string() : filled(kCoreKnots));
   if (!limited.steps.empty()) out += filled(limitsInFours ? kCoreLimitFour : kCoreLimitOne);
   // The values of a device are made of the same files with other macros, and read its card and its state: a symbol of both holds them
   // together.
@@ -693,7 +964,10 @@ std::expected<CoreText, std::string> CoreModel::make() {
       fnv1a(std::format("{} {} {}", values.at("words"), values.at("state"), values.at("nodes")), x.opt.coreSource);
   values["cardSymbol"] = std::format("{}card_{:016x}", values.at("symbol"), card);
   out += "\n!900000 = distinct !{!900000, !900001}\n!900001 = !{!\"llvm.loop.unroll.full\"}\n";
-  if (x.opt.coreValues) return CoreText{valuesAlone(std::move(out)), {}};
+  if (x.opt.coreValues || x.opt.coreMessages) {
+    tables.clear();  // (they stand in `out`)
+    return CoreText{hidden(out) + (x.opt.coreValues ? valuesText() : messagesText()), {}};
+  }
   out += std::format("\n@{} = constant i8 0\n", values.at("cardSymbol"));
   // The kernels of the model refer to a symbol that tells this source and this compiler from all others.
   facts.made = std::format("{}made_{:016x}", values.at("symbol"), fnv1a(out));
@@ -715,6 +989,9 @@ std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options
       if (p.type == Type::String)
         add("the parameter `" + std::string(strings.str(p.name)) + "`, which is neither real nor a 32-bit integer",
             p.node.v);
+  // Their numbers are bytes of the layout, and 255 is none of them.
+  if (const AmirModule::Core& c = in.analog->core; c.watches.size() > 255 || c.fields.size() > 250)
+    add("more than 255 events, delays and the like", 0);
   const ir::Body& body = in.analog->body;
   for (size_t i = 0; i < body.insts.size(); ++i) {
     const AOp op = static_cast<AOp>(body.insts[i].op);
@@ -722,9 +999,7 @@ std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options
     if (op == AOp::SysTask && static_cast<SysTask>(body.insts[i].a) == SysTask::BoundStep) add("`$bound_step`", origin);
     if (op != AOp::CallN && op != AOp::CallOp && op != AOp::SysQuery) continue;
     switch (const Builtin b = static_cast<Builtin>(body.insts[i].a)) {
-      case Builtin::AnalogInitial: add("`analog initial`", origin); break;
       case Builtin::AcStim:
-      case Builtin::InitialStep:
       case Builtin::FinalStep: add("`" + std::string(info(b).spelling) + "`", origin); break;
       default: break;
     }

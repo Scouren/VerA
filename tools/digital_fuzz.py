@@ -496,7 +496,7 @@ def main():
     ap.add_argument("-j", type=int, default=2)
     ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "meshes", "constructs", "exprs", "clocks", "races", "formats", "lists", "moments", "delays", "events"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
-    ap.add_argument("--vpi", action="store_true", help="with a VPI application that looks at everything (needs cc): the program against --run")
+    ap.add_argument("--vpi", nargs="?", const="inputs/observe.c", help="with a VPI application of tests/vpi (needs cc): one that looks at everything, or uncalled.c, which nobody calls: the program against --run")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--dump", action="store_true", help="every bench writes a value change dump, which is compared too")
     a = ap.parse_args()
@@ -506,7 +506,7 @@ def main():
         global APPLICATION
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
         APPLICATION = os.path.join(tempfile.mkdtemp(), "observe.so")
-        subprocess.run(["cc", "-std=c99", "-O1", "-shared", "-fPIC", "-I", os.path.join(root, "include/vams/vpi"), os.path.join(root, "tests/vpi/inputs/observe.c"), "-o", APPLICATION], check=True)
+        subprocess.run(["cc", "-std=c99", "-O1", "-shared", "-fPIC", "-I", os.path.join(root, "include/vams/vpi"), os.path.join(root, "tests/vpi", a.vpi), "-o", APPLICATION], check=True)
     lo, hi = (a.seeds.split("..") + [a.seeds])[:2]
     os.environ["VERA_DIG_STATS"] = "1"
     count, bad, why = {}, [], {}

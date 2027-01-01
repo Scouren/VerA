@@ -146,10 +146,8 @@ DIAG(GpuRefused,                "VA0905", Error,   "emit",  "", "module `{0}` ca
 DIAG(GpuMissing,                "VA0906", Warning, "emit",  "gpu", "the library has no GPU kernel for module `{0}`: it uses {1}")
 DIAG(OsdiSmallSignal,           "VA0907", Warning, "emit",  "osdi-ac", "an OSDI simulator gets no small signal of `{0}`: {1}")
 DIAG(CoreRefused,               "VA0908", Error,   "emit",  "", "module `{0}` cannot be a device of --emit=core: {1}")
-DIAG(CoreUnlimited,             "VA0909", Warning, "emit",  "limit", "this `$limit` limits nothing in the device: {0}")
-DIAG(CoreNoTimer,               "VA0910", Warning, "emit",  "timer", "the device does not ask for a point at the times of this `timer`{0}: a circuit simulator with --emit=core has to know them itself")
-DIAG(NoiseTableLost, "VA0911", Warning, "emit", "noise-table",
-     "the device has no noise of this `{0}`: {1} gives a simulator white and 1/f noise only")
+DIAG(CoreUnlimited, "VA0909", Warning, "emit", "limit", "this `$limit` limits nothing in the device: {0}")
+DIAG(NoiseTableLost, "VA0911", Warning, "emit", "noise-table", "the device has no noise of this `{0}`: {1}")
 
 DIAG(DriverCannotOpen,          "VA1001", Error,   "driver","", "cannot open `{0}`: {1}")
 

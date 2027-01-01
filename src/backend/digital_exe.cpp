@@ -13,6 +13,8 @@
 #include "../run/digital_sim.h"
 #include "../run/digital_trial.h"
 #include "digital_gen.h"
+#include "../run/program_vpi.h"
+#include "../vpi/vpi.h"
 #include "vams/backend/codegen.h"
 #include "vams/diag/render.h"
 #include "vams/dig/image.h"
@@ -291,12 +293,12 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
 
 // The code of a program that takes VPI applications (vpi_exe.cpp): the object that defines `vd_vpi_program`,
 // without an image: the program makes the tables again (src/run/program_vpi.h), and `hash` says whether they are these.
-int compileForVpi(const Options& options, uint64_t& hash, std::vector<std::string>& objects, std::string& out,
+int compileForVpi(const Options& options, VpiProgram& program, std::vector<std::string>& objects, std::string& out,
                   std::string& err, bool stderrIsTerminal) {
   Front f(options, err, stderrIsTerminal);
   if (f.status) return f.status;
   f.sim->allocateStorage();
-  hash = dig::hashTables(*f.sim);
+  program.hash = dig::hashTables(*f.sim);
   TargetInfo target;
   if (!targetOf(options.codegen, target, err)) return 2;
   ObjectCode obj = be::compileDigitalProgram(*f.sim, {}, options.codegen, target,
@@ -307,7 +309,25 @@ int compileForVpi(const Options& options, uint64_t& hash, std::vector<std::strin
   out += obj.ir;
   std::string error = compileDeferred(obj, options.codegen, objects);
   if (!error.empty()) err += "vera: " + error + "\n";
-  return error.empty() ? 0 : 70;
+  if (!error.empty()) return 70;
+  if (f.sim->vpiCalls(false)) return 0;
+  // The applications have registered nothing that is called here. So it may be when it runs: then it is the ordinary program.
+  f.ro.vpi = false;
+  DiagSink quiet(&f.c.options.diag);  // (the elaboration above has said it)
+  Sim plain(f.c.ast, f.c.tokens, f.c.sm, f.c.strings, f.c.tokenValues, f.ro, quiet, f.transcript, f.eo);
+  if (!plain.elaborate() || quiet.hasErrors()) return 0;
+  plain.closed = true;
+  CodegenOptions codegen = options.codegen;
+  codegen.emit = EmitKind::Executable;
+  const dig::ProgramInfo info = programInfo(plain, f.c, options, Render{DiagContext{f.c.sm, &f.c.tokens}}, f.c.diags);
+  auto look = [&] {
+    return dig::tryDesign(f.c.ast, f.c.tokens, f.c.sm, f.c.strings, f.c.tokenValues, f.ro, f.eo);
+  };
+  if (!compileInto(plain, info, codegen, target, IrDump::None, be::kOrdinaryProgram, nullptr, objects, out, err, look))
+    return 70;
+  program.ordinary = true;
+  for (const vpi::Systf& s : vpi::Vpi::get().systfs()) program.tasks.push_back(s.name);
+  return 0;
 }
 
 // ---- the device contract library (`--emit=shared|lib design.v`, vams_digital, ABI 6) ----------------

@@ -78,9 +78,10 @@ its arguments begin.
 The spectrum of a `noise_table` or `noise_table_log` (LRM §4.6.4.3 and
 §4.6.4.4) is not a row of `noise`, and `noise_psd` does not know it. It is in
 `noise_gens` and `noise_sites`, with its pairs of frequency and power among
-the arguments. **A device of `--emit=osdi` or `--emit=core` has no such
-source**, and `vera` warns about it (VA0911). Use `white_noise` and
-`flicker_noise` in a model for those.
+the arguments. **A device of `--emit=osdi` has no such source**, and `vera`
+warns about it (VA0911). Use `white_noise` and `flicker_noise` in a model for
+those. A device of `--emit=core` has the knots in an entry of its own
+([below](#the-cores-noise)).
 
 ## AC stimuli
 
@@ -139,10 +140,13 @@ before `card_prepare`:
 
 ## The core's noise
 
-A device of `--emit=core` lists `generators`: a name, the two rows and whether
-it is a flicker source. Its entry `noise` writes for each the density at 1 Hz
-and then the exponent, and the simulator computes the spectrum. `first` is the
-number of the first generator of the same source, which tells correlated ones
+A device of `--emit=core` lists `generators`: a name, the two rows and its
+kind, white, flicker or a table. Its entry `noise` writes for each the density
+at 1 Hz and then the exponent, and the simulator computes the spectrum. For a
+table the density is a factor, and `noise_knots(card, generator, pairs)` gives
+the frequencies and densities that it multiplies, in ascending order. Between
+two knots the spectrum is a straight line, of a `noise_table_log` one between
+the logarithms; beyond the ends it stays as it is there. `first` is the number of the first generator of the same source, which tells correlated ones
 from independent ones. Output variables come from a second text, made with
 `vera --emit=core --values`, so that the evaluations of a run do not carry
 them.

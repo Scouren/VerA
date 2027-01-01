@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+**`--emit=core` has interface version 15**
+
+- Events: `cross`, `above`, `timer`, `last_crossing`, `@(initial_step)`, `@(final_step)`, `analog initial` and `$bound_step`. An entry `watch` says what the model waits for, the simulator
+  finds the time, and `accept` lets it happen ([docs/core.md](docs/core.md#events)). `jumped` is the state that says whether something did.
+- `transition`, `slew`, `absdelay` and the `zi_*` filters. The waveform that a delay needs is the simulator's: the layout lists the lines (`delays`). A device with a `zi_*` says that it has no
+  small signal (`no_small_signal`).
+- `noise_table` and `noise_table_log`: generators of a kind of their own, and the entry `noise_knots`. A table that is not known while the model is compiled is named (`omitted`, VA0911).
+- `--messages` writes what the source prints, as an object of its own: a format for each `$strobe` and its kind, and an entry that gives the numbers. Before, text was dropped.
+- The layout says what each unknown is called, whether one device with a multiplier is many side by side (`copies`, in place of `limits_by_card`), and who reads the state (`remembers`).
+- Mended: `$discontinuity(-1)`, by which a model says that an iterate is no solution (LRM 9.17.1), was dropped without a word. The evaluation returns the flag 4 now, as where a
+  point was limited, and the layout says which devices can (`rejects`).
+- A task that nobody registered (`$name;`) is a warning, as elsewhere. A function still is an error.
+
+**Verilog**
+
+- `$save`, `$incsave` and `$restart` (IEEE 1364-2005 Annex C.8), for `vera --run` and for compiled programs, which read each other's files. A state is the way to it: a restart runs the
+  design again without output up to the `$save`, and takes as long as that took. Before, they were accepted with a warning and did nothing.
+
+- A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
+  the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
+
 ## v0.30.1 — 2027-01-01
 
 **Wrong results, mended**

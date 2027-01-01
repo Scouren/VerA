@@ -58,12 +58,6 @@ bool Kernel::resetRun(int32_t stop, int32_t value, int32_t diagnostics, uint32_t
   return true;
 }
 
-void Kernel::continueFrom(Kernel& old) {
-  reset.count = old.reset.count + 1;
-  reset.value = old.reset.next;
-  fio.takeLog(old.fio);
-}
-
 void Kernel::showVariable(uint32_t obj, std::string& text) {
   const Object& o = objects[obj];
   std::string line = "  " + std::string(symText(o.name));
@@ -153,15 +147,18 @@ bool Kernel::annexTask(const Instr& in) {
       if (!resetRun(intArg(0), intArg(1), intArg(2), in.scope))
         runTimeError(in.node, "`$reset` restarts only a digital design run on its own (IEEE 1364-2005 Annex C.7)");
       return true;
-    case Sys::Restart:
-      runTimeError(in.node, "`$restart`: there is no saved state to load (IEEE 1364-2005 Annex C.8)");
-      finished = true;
+    case Sys::Restart: restartFrom(in.node, stringArg(arg(0))); return true;
+    case Sys::Save:
+    case Sys::Incsave:
+      ++saves;
+      if (replay)
+        replaySave(in.node, stringArg(arg(0)), static_cast<Sys>(in.a) == Sys::Incsave);
+      else
+        saveState(in.node, stringArg(arg(0)), static_cast<Sys>(in.a) == Sys::Incsave);
       return true;
     case Sys::Input:
     case Sys::Key:
-    case Sys::Nokey:
-    case Sys::Save:
-    case Sys::Incsave:  // warned about when the design was checked
+    case Sys::Nokey:  // warned about when the design was checked
       return true;
     case Sys::Log: {
       std::string name = present(0) ? stringArg(arg(0)) : std::string();

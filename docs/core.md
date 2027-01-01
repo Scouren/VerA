@@ -6,7 +6,7 @@ A model as LLVM IR text for a circuit simulator that has an LLVM of its own (for
     vera --emit=core --name=diode -o diode.ll diode.va
     zig cc -Wno-override-module -target x86_64-linux-gnu.2.17 -mcpu=x86_64_v3 -O3 -c diode.ll
 
-The object has the symbols `vera_v14_<name>__<entry>` and no other. `runtime/vams_core.h` is the interface in C. The text names no machine, no path and no date; the same source
+The object has the symbols `vera_v15_<name>__<entry>` and no other. `runtime/vams_core.h` is the interface in C. The text names no machine, no path and no date; the same source
 gives the same bytes. Vectors are of 4 doubles at most, which every target splits as it must; `fma` is called by that name, so ask for a processor that has it.
 
 `--depfile=diode.d` beside `-o` writes a rule of make with every file the text was made of: the source, what it includes, and the shape of a kernel.
@@ -18,20 +18,23 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 | `layout` | constant data: how many unknowns, rows, charge sites, state cells; the order of `linearize`'s outputs; the noise generators; which unknowns are flows |
 | `initialize`, `set`, `set_simparam`, `finish` | a card: doubles without a pointer, copied by `memcpy`. `finish` computes dependent defaults and checks ranges; finished again it is the same |
 | `prepare` | what the card, the temperature and what `$simparam` reads decide of the whole model's evaluations, computed once into `card[word_count + 1 ..]`, where a kernel has its table (the word between is the simulator's): `prepared_words` of the layout in all. Before `linearize`, `linearize_static`, `accept` and `limit` of the model. A card that kernels alone read needs neither the call nor the words |
-| `value`, `same`, `instance` | a parameter as the model uses it; whether two cards are one, by their values, whichever of them were given (where a model asks that, by what it works out of it); an instance's field by name: `mfactor` and, in a model that reads them, `$abstime` and `$static` |
+| `value`, `same`, `instance` | a parameter as the model uses it; whether two cards are one, by their values, whichever of them were given (where a model asks that, by what it works out of it); an instance's field by name: `mfactor` and, in a model that reads them, `$abstime`, `$static` and those of [Events](#events) |
 | `collapse` | per unknown the lowest one that this card's shorts join it with; a bit for each at ground |
 | `dc_pattern` | per row the unknowns its current depends on with this card, and what the card joins them with: a gate without leakage has none |
 | `linearize`, `linearize_static` | currents, partials, charges and theirs, times `mfactor`; at an `iterate` the currents carried there. `_static`: the first two |
 | `accept` | the state after a point. Nothing else changes it |
-| `noise` | per generator its density at 1 Hz, then its exponent, in the order of the source |
+| `watch` | of a model that waits for something (`watch_count`): what, as numbers ([Events](#events)) |
+| `noise` | per generator its density at 1 Hz, then its exponent, in the order of the source. Of a table over frequency (`noise_table`, `noise_table_log`) the first is the factor of its knots |
+| `noise_knots` | of a model with such a table: how many knots it has with this card, and the frequency and the density of each, ascending. A table of a file that cannot be read has no generator: `omitted` names it |
 | `names`, `values` | the output variables of the source that state a unit (`(* desc = "...", units = "S" *) real gm;`) and an evaluation that writes them: currents, charges, powers and their slopes are those of all `mfactor` devices. With `--values` alone, an object of its own, so that no evaluation of a run carries them: `vera --emit=core --values -DINSIDE ...`. It links only with a device made of the same files, whatever macros either was made with (`<name>__card_<hash>`) |
+| `messages`, `say` | with `--messages` alone, an object like that of `--values`: the text of each `$strobe`, `$display`, `$write`, `$monitor`, `$debug`, `$info`, `$warning`, `$error` and `$fatal` as one format, and, from the inputs of `accept`, the numbers in those that the point reaches, in their order. The simulator prints them. So what a source prints costs an evaluation nothing. `when` has `VAMS_CORE_ONCE`: it stands under an `@(initial_step)` or in an `analog initial` that the device runs at every evaluation, and is to be printed at the first point alone |
 | `limit` | from an iterate and the point before, the point that the calls of `$limit` allow |
 | `seed` | where a cold start begins, for the unknowns of `seeds` |
 
 `linearize`, `linearize_static`, `limit` and `accept` take the elements of a chunk four at a time and three as four, whatever its `width`, and one or two alone, with the same bits (but where an
 evaluation is lost: beside a current that is no number a partial may be 0 in one and no number in the other). An element of many of one card costs about half of one alone.
 
-The evaluating entries return flags: 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, 8 `$finish` or `$stop`. No entry looks whether its outputs are
+The evaluating entries return flags: 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, or an iterate that the model takes for no solution (`$discontinuity(-1)`, LRM 9.17.1), 8 `$finish` or `$stop`. No entry looks whether its outputs are
 finite, for that took small devices a fifth of their time; in a kernel one potential that is no number makes all currents no numbers.
 
 * **Unknowns**: the ports, the internal nets, one per branch flow that is an unknown, one per `ddt` that is no charge of a node. The flow of a branch that the card alone
@@ -53,15 +56,59 @@ finite, for that took small devices a fifth of their time; in a kernel one poten
 * **State** is what a variable keeps from one point to the next and somebody reads there, not each variable that is assigned.
 * **Set by name**, letters of any case: `set` parameters, their aliases and the elements of parameter arrays (`c[3]`, also as `cZ5b3Z5d`); `set_simparam` what `$simparam` reads, also in a parameter's default, and `$temperature` in kelvin. Status 1 there: the
   model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
-* **Events**: an `@(initial_step)` that sets variables from the card, and nothing else sets them, runs at every evaluation. A `timer` that does nothing is left out with a warning (`VA0910`): the device cannot
-  ask for a point in time.
-* **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. So what a source has under `analysis("tran")` never runs. Every port counts as connected.
+* **`unknown_names`**: a net's name, `flow(a,b)` of a branch whose flow is an unknown, `ddt0` of a derivative that is no charge of a node, `absdelay0` of a delay line.
+* **`copies`**: 1 where one device with an `mfactor` of m is m devices side by side, its inner unknowns too; 0 where the model reads `$mfactor`.
+* **`rejects`**: 1 where the source can call `$discontinuity(-1)` (LRM 9.17.1) with some card, by which a model says that this iterate is no solution: `linearize` and `linearize_static` then return the flag 4. A model that
+  limits by itself does it, with currents that are not those of the given potentials but, say, of the tangent at a limited one. A simulator that does not look accepts such a point as soon as its steps are small, and nothing
+  tells of the wrong answer. The flags are one word for the chunk: evaluate an element alone to know whose it is. With 0 nobody has to read them for that; what `$limit` does is the business of `limit`, not of this byte.
+* **`remembers`** says who reads the state: 0 the model has none, 1 no output of `linearize`, 2 charges and their partials alone, 3 a current or a conductance. 3 is also the answer where the compiler cannot follow it:
+  a state that the module reads back through a flow it has contributed itself, or that enters a loop.
+* **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. So what a source has under `analysis("tran")` never runs. Only a module whose `@(initial_step)` or `@(final_step)`
+  names analyses has to know: it has the field `$analysis`, by which its `analysis()` goes too (3 `dc`, 4 `tran`, 5 `ac`, 6 `noise`, as `enum vams_analysis` in `vams_sim.h`; 3 before anybody says). Every port counts as connected.
 * **`idt(x, ic)`** is an unknown y of its own with `y - ic` in its row where the instance field `$static` is not 0, else `-x`; its charge is y in both. The simulator sets the field to 1 where time stands still (an
   operating point, a DC sweep, the start of a transient) and to 0 where it runs, which every small-signal analysis does too. Without an `ic` there is no such field: the row is `-x` with the charge y. The Laplace
-  filters are nets in the same way, `absdelay` and `idtmod` are refused.
-* **Text is dropped**: `$strobe` and its kind say nothing. A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`, which runs that part of the module and nothing else; what the card alone decides of them no evaluation asks again.
-* **Refused by name** (`VA0908`): what needs the run-time library, any other `@(initial_step)`, `@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, string parameters. An
-  unknown `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0.
+  filters are nets in the same way, `idtmod` is refused.
+* **Text is the simulator's** (`say`). A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`, which runs that part of the module and nothing else; what the card alone decides of them no evaluation asks again.
+* **Refused by name** (`VA0908`): what needs the run-time library, `ac_stim`, string parameters, a string that is computed. An unknown function `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0. An
+  unknown task does nothing, with the warning that it has everywhere.
+
+## Events
+
+The simulator has the time and the steps; the device never rejects one. It says what it waits for, and its state changes in `accept` alone: every iterate of a point sees what the last accepted point left. So an event happens at the
+accepted point, and what the source does there is seen from the next evaluation on.
+
+**`watch`** has the inputs of `accept` and writes `watch_count` columns, listed in `watches` by kind and site. None is times `mfactor`.
+
+| Kind | |
+|---|---|
+| `VAMS_CORE_LEVEL` | of a `cross` or `above`: below 0 what is missing, at 0 and above the event is there. The step has to end where it comes to 0 from below. Minus infinity: nothing to come |
+| `VAMS_CORE_TIME_TOLERANCE`, `VAMS_CORE_VALUE_TOLERANCE` | how far behind it the step may end, where the source says so; 0 or no column: the simulator's choice |
+| `VAMS_CORE_UNTIL` | the next time after `$abstime` at which the model wants a point: a `timer`, a corner of a `transition`. Infinity: none. One column for all |
+| `VAMS_CORE_LONGEST` | the longest next step (`$bound_step`), or infinity |
+| `VAMS_CORE_DELAYED`, `VAMS_CORE_DELAY` | of an `absdelay`: its input, and by how much it is delayed |
+
+**Fields** that a simulator writes, for the models that have them:
+
+| Field | |
+|---|---|
+| `$abstime`, `$static` | the time of this point; 1 where time stands still |
+| `$landed`, `$landed1` ... | bit k: this point was put where level k is reached, so count it, though the solution may lie a hair short of it. 52 levels a field. The device then stands on no side of the level until a point is accepted away from it |
+| `$final` | 1 in the `accept` of the last point of an analysis (`@(final_step)`) |
+| `$delayed0`, `$ahead0` ... | of a delay line, below |
+
+**A point, then**: solve; ask `watch`; where a level has come to 0 by more than its tolerance, or `VAMS_CORE_UNTIL` of the point before was passed, take the step back and solve at that time; else `accept`. The state number `jumped` is 1
+after an `accept` in which something happened, else 0: the solution goes on from another place, so integrate the next step as the first one, and start it small. A model that only asks for points (a `timer` with nothing to do)
+has neither a state nor `jumped`.
+
+* **The first point** has nothing before it: `@(initial_step)` and `analog initial` run, and `above` is there or not, at each of its iterates.
+* **`zi_*`** samples its input at the accepted points that end at `t0 + k T`: `VAMS_CORE_UNTIL` asks for them, and for the end of the ramp that `tau` gives. An accepted step over more than one of them is a fault. The coefficients
+  have to follow from the card. What such a filter does by frequency is no conductance and no capacitance: `no_small_signal` is 1, and a simulator refuses `.ac`, `.noise` and the periodic analyses of that
+  device (`vera --run` has H(z) there).
+* **`transition`** keeps up to eight ramps, under way and to come; with a delay that is always 0, one. A ninth is a fault.
+* **A fault in an event** (`$fatal`, an index out of range, a ninth ramp) stays in the state: each evaluation from then on gives no numbers and the flag 2.
+* **`absdelay`** is an unknown y with the row `y - $delayed - $ahead * input`, one of `delays`. The simulator keeps the input's waveform (`VAMS_CORE_DELAYED` at each accepted point) and says what it was `VAMS_CORE_DELAY` ago, as far as accepted points
+  tell, and the share that the present one has where the delay is shorter than the step. At an operating point `$ahead` is 1. In a small-signal analysis the line's gain is `exp(-j omega delay)` in place of `$ahead`.
+* **`cross` and `last_crossing` at a point where nothing moves** (two accepted points at one time) see no crossing.
 
 ## Limits
 
@@ -112,7 +159,7 @@ The kernel's text has `layout`, `dc_pattern`, `linearize`, `linearize_static`, `
   a clamp, whether a parameter was given) is none of the shape: `admit` works out both and the table gets what this card chooses. It refuses also a card with an entry that is no finite number where the
   shape's cards have one, and one at which the kernel has no number at a fixed point.
 * **The table** stands one word behind the model's card (`card[words + 1 ..]`). With `mixed` it has four numbers an entry, a card a lane.
-* **It links with its model**: the noise, the cold start and the pattern at DC are the model's own at the merged unknowns' potentials. The symbol `vera_v14_<model>__made_<hash>` stands for the source
+* **It links with its model**: the noise, the cold start and the pattern at DC are the model's own at the merged unknowns' potentials. The symbol `vera_v15_<model>__made_<hash>` stands for the source
   and the compiler; a kernel asks for the one it was made with, so another model's text fails at the link.
 * **The numbers are the model's by a tolerance**, not to the bit: 0 times anything is 0, divisors share a reciprocal, products go into sums (`fma`), the exponential and the logarithm are ones
   without a table, within 1.1 ulp. The bits are the same at every width and in every lane. A voltage that is no number makes every current one that is none.

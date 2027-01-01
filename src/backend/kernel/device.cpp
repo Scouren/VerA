@@ -58,6 +58,7 @@ LLVMValueRef KernelEmitter::analysisIn(const std::vector<uint32_t>& cells) {
                            laneInput(offsetof(vams_lane_env, mfactor), one,
                                      [&](LLVMValueRef a) { return load(laneAt(x.f64, a, x.ci64(kCoreStatic))); }),
                            zero, "");
+    if (x.core && name == kFiresField) return LLVMConstInt(x.i1, fires, 0);
     const vams_str text{name.data(), name.size()};
     vams_step at{};
     for (uint32_t a = 0; a < 32; ++a) {
@@ -89,6 +90,12 @@ void KernelEmitter::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_
     }
     case Builtin::AnalogInitial: val_[i] = number(flagWord(offsetof(vams_lane_env, analog_initial))); return;
     case Builtin::Mfactor:
+      if (x.core && !cells.empty()) {  // another number of the instance: AmirModule::Core::fields, by its place
+        const auto place = static_cast<uint64_t>(m.consts[body.insts[body.insts[cells[0]].a].a]);
+        val_[i] = laneInput(offsetof(vams_lane_env, mfactor), zero,
+                            [&](LLVMValueRef a) { return load(laneAt(x.f64, a, x.ci64(place))); });
+        return;
+      }
       val_[i] = laneInput(offsetof(vams_lane_env, mfactor), one, [&](LLVMValueRef a) {
         LLVMValueRef mf = load(laneAt(x.f64, a, x.ci64(0)));
         return select(LLVMBuildFCmp(b, LLVMRealOEQ, mf, zero, ""), one, mf);
@@ -149,6 +156,28 @@ void KernelEmitter::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_
       val_[i] = zero;
       return;
   }
+}
+
+bool printsText(const ir::Inst& in) {
+  if (static_cast<AOp>(in.op) != AOp::SysTask) return false;
+  const SysTaskKind kind = info(static_cast<SysTask>(in.a)).kind;
+  return kind == SysTaskKind::Display || kind == SysTaskKind::Severity || kind == SysTaskKind::Control;
+}
+
+// core.say(env, which, its numbers, how many): core_entries.h.
+void KernelEmitter::say(const ir::Inst& in, const std::vector<uint32_t>& cells) {
+  const auto at = std::ranges::lower_bound(*says, static_cast<uint32_t>(&in - body.insts.data()));
+  if (at == says->end() || *at != static_cast<uint32_t>(&in - body.insts.data())) return;
+  LLVMValueRef to = buffer(BufNums, x.f64, std::max<size_t>(cells.size(), 1), "numbers");
+  uint32_t n = 0;
+  for (size_t k = static_cast<SysTask>(in.a) == SysTask::Fatal ? 1 : 0; k < cells.size(); ++k) {
+    const ir::Inst& a = body.insts[cells[k]];
+    if (a.a == kNone32 || (a.c != kNone32 && (a.c & argclass::kNull)) || a.type == Type::String) continue;
+    LLVMValueRef v = value(kNone32, cells[k]);
+    if (a.type == Type::Long) v = LLVMBuildSIToFP(b, LLVMBuildBitCast(b, v, x.i64, ""), x.f64, "");
+    storeAt(v, to, n++);
+  }
+  runtime("core.say", x.voidTy, {env, x.ci32(static_cast<uint32_t>(at - says->begin())), to, x.ci32(n)});
 }
 
 // The system tasks by their effect (vams_sys_severity, _control, _solver, _display); text is the CPU's (VAMS_STATUS_TEXT).

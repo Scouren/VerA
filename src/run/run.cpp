@@ -317,7 +317,8 @@ int runInputs(const Options& options, ThreadPool* pool, std::string& out, std::s
 
 }  // namespace vams
 
-extern "C" int vams_vpi_analog_main(const vams::dig::vd_program*, const char* blob, int argc, char** argv) {
+extern "C" int vams_vpi_analog_main(const vams::dig::vd_program*, const vams::dig::vd_program*, const char* blob,
+                                    int argc, char** argv) {
   return vams::runVpiProgram(blob, argc, argv,
                              [](const vams::Options& o, const vams::VpiProgram&, std::string& out, std::string& err,
                                 bool terminal) { return vams::runInputs(o, nullptr, out, err, terminal); });

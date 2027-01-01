@@ -47,7 +47,7 @@ integrated or remembered inside the library, by the steps that you accept.
 They have no charge site, so your truncation-error check does not see them.
 Keep the steps short enough for them by a limit of your own. (In a device of
 `--emit=core`, an `idt` and the nets of a `laplace_*` filter are ordinary
-unknowns with charges.)
+unknowns with charges, and the history of an `absdelay` is yours to keep.)
 
 ## A transient
 

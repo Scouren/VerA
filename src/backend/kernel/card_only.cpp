@@ -10,35 +10,6 @@
 
 namespace vams::be {
 
-ControlDeps::ControlDeps(const ir::Body& b) : body(b), pdom(b, true) {
-  const uint32_t nb = static_cast<uint32_t>(b.blocks.size());
-  direct.assign(nb, {});
-  memo.assign(nb, {});
-  done.assign(nb, 0);
-  for (uint32_t s = 0; s < nb; ++s)
-    for (uint32_t a : b.blocks[s].pred) {  // edge a -> s
-      if (a == kNone32 || a >= nb) continue;
-      uint32_t stop = pdom.idom[a];
-      for (uint32_t v = s; v != kNone32 && v != stop && v < nb && pdom.reached(v); v = pdom.idom[v])
-        if (!std::ranges::contains(direct[v], a)) direct[v].push_back(a);
-    }
-}
-
-const std::vector<uint32_t>& ControlDeps::of(uint32_t blk) {
-  if (done[blk]) return memo[blk];
-  done[blk] = 1;
-  std::vector<uint32_t> out, todo = direct[blk];
-  while (!todo.empty()) {
-    uint32_t a = todo.back();
-    todo.pop_back();
-    if (std::ranges::contains(out, a)) continue;
-    out.push_back(a);
-    for (uint32_t c : direct[a]) todo.push_back(c);
-  }
-  memo[blk] = std::move(out);
-  return memo[blk];
-}
-
 bool CardOnly::operator()(uint32_t i) {
   if (i == kNone32 || i >= memo.size()) return false;
   if (memo[i] >= 0) return memo[i] != 0;
@@ -285,8 +256,9 @@ bool straightInTheUnknowns(const AmirModule& m) {
     const ir::Inst& in = insts[i];
     const auto task = static_cast<SysTask>(in.a);
     const bool adds = isContribution(static_cast<AOp>(in.op)),
-               stops = static_cast<AOp>(in.op) == AOp::SysTask &&
-                       (task == SysTask::Fatal || task == SysTask::Finish || task == SysTask::Stop);
+               stops =
+                   static_cast<AOp>(in.op) == AOp::SysTask && (task == SysTask::Fatal || task == SysTask::Finish ||
+                                                               task == SysTask::Stop || task == SysTask::Discontinuity);
     if ((adds || stops) && !fixed[blockOf[i]]) return false;
     if (adds && !straight[in.c]) return false;
   }

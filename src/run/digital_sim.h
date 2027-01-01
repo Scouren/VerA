@@ -289,6 +289,7 @@ struct Sim : elab::ParamsetElab, Kernel {
   void userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t expr) override;
   uint32_t vpiTaskSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t args);
   void vpiEndOfCompile();                                    // compiletf of every call, cbEndOfCompile
+  bool vpiCalls(bool elaborated) const;                      // whether an application can be called from here on
   void vpiRunError(uint32_t node, const std::string& what);  // a run-time error: vpi_chk_error's status, cbError
   void vpiStartOfSimulation() override;
   void vpiEndOfSimulation() override;

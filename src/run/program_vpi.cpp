@@ -1,5 +1,6 @@
 #include "program_vpi.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -33,7 +34,7 @@ std::string text(const char*& at) {
 
 std::string VpiProgram::write(const FileTable& files) const {
   std::string blob;
-  for (const auto* list : {&args, &applications}) {
+  for (const auto* list : {&args, &applications, &tasks}) {
     put(blob, list->size());
     for (const std::string& a : *list) put(blob, a);
   }
@@ -49,7 +50,7 @@ std::string VpiProgram::write(const FileTable& files) const {
 }
 
 void VpiProgram::read(const char* at, FileTable& files) {
-  for (auto* list : {&args, &applications}) {
+  for (auto* list : {&args, &applications, &tasks}) {
     list->resize(number(at));
     for (std::string& a : *list) a = text(at);
   }
@@ -94,8 +95,31 @@ int runVpiProgram(const char* blob, int argc, char** argv,
 
 }  // namespace vams
 
-extern "C" int vams_vpi_main(const vams::dig::vd_program* code, const char* blob, int argc, char** argv) {
-  return vams::runVpiProgram(blob, argc, argv,
-                             [&](const vams::Options& o, const vams::VpiProgram& p, std::string& out, std::string& err,
-                                 bool terminal) { return vams::runDigital(o, out, err, terminal, code, p.hash); });
+// runtime/vams_dig_program.cpp, vams_dig_main.cpp
+extern "C" int vams_dig_main(const vams::dig::vd_program* program, int argc, char** argv);
+extern "C" bool vams_dig_vpi_channels;
+
+// Whether the applications, loaded, leave the run alone: then the ordinary program does it.
+static bool leftAlone(const vams::VpiProgram& p, const std::vector<std::string>& args) {
+  vams::vpi::Vpi& v = vams::vpi::Vpi::get();
+  return v.silent(false) && std::ranges::all_of(args, [](const std::string& a) { return a.starts_with("+"); }) &&
+         std::ranges::all_of(v.systfs(),
+                             [&](const vams::vpi::Systf& s) { return std::ranges::contains(p.tasks, s.name); });
+}
+
+extern "C" int vams_vpi_main(const vams::dig::vd_program* code, const vams::dig::vd_program* ordinary, const char* blob,
+                             int argc, char** argv) {
+  std::vector<std::string> own;  // but for the applications
+  for (int i = 1; i < argc; ++i)
+    if (!std::string_view(argv[i]).starts_with("--vpi=")) own.emplace_back(argv[i]);
+  return vams::runVpiProgram(
+      blob, argc, argv,
+      [&](const vams::Options& o, const vams::VpiProgram& p, std::string& out, std::string& err, bool terminal) {
+        if (!vams::loadVpiApplications(o, err)) return 1;
+        if (!ordinary || !leftAlone(p, own)) return vams::runDigital(o, out, err, terminal, code, p.hash);
+        std::vector<char*> args{argv[0]};
+        for (std::string& a : own) args.push_back(a.data());
+        vams_dig_vpi_channels = true;
+        return vams_dig_main(ordinary, static_cast<int>(args.size()), args.data());
+      });
 }

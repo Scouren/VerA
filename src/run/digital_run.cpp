@@ -31,9 +31,12 @@ DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const So
   eo.analogMath = options.analogMath;
   if (!dig::loadLibraryMap(options, eo, diags)) return r;
   std::unique_ptr<dig::Sim> last;  // the run a reset ended
+  DigitalRunOptions without = options;
+  without.vpi = false;
+  bool alone = false;  // there are applications, and none is called
   for (;;) {
     size_t reported = diags.all().size();
-    auto run = std::make_unique<dig::Sim>(ast, ts, sm, strings, tokenValues, options, diags, out, eo);
+    auto run = std::make_unique<dig::Sim>(ast, ts, sm, strings, tokenValues, alone ? without : options, diags, out, eo);
     dig::Sim& sim = *run;
     if (!sim.elaborate()) return r;
     if (options.program) {
@@ -49,6 +52,14 @@ DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const So
             stderr);
     }
     if (sim.vpi && !options.elaborateOnly) sim.vpiEndOfCompile();
+    // Nobody will look: the run is one without an application, elaborated as such. (If somebody is to be called later, there is no going
+    // over then: what it may ask for is there only in a run that has kept it all from the start.)
+    if (sim.vpi && !options.elaborateOnly && !options.program && !sim.vpiCalls(true)) {
+      diags.truncate(reported);
+      alone = true;
+      continue;
+    }
+    if (alone) sim.fio.vpiChannels = true;
     if (!last && diags.hasErrors()) return r;
     r.elaborated = true;
     if (last) {  // what the first elaboration found is reported once

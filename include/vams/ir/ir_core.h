@@ -110,6 +110,8 @@ constexpr uint16_t kDdxKept = 16;
 // kToldLater (AMIR `systask`): an iterate only notes that the statement was reached; the observer of the accepted
 // point makes the text (splitObservers).
 constexpr uint16_t kToldLater = 32;
+// kFirstPointTask (AMIR `systask`, --emit=core): it prints at the first accepted point alone, which the device cannot know (coreModule).
+constexpr uint16_t kFirstPointTask = 64;
 
 // The control-flow core: the first four ops of every dialect, in this order.
 constexpr uint8_t kOpPhi = 0, kOpBr = 1, kOpCondBr = 2, kOpRet = 3;

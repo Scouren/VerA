@@ -1,12 +1,12 @@
-$ vera --emit=shared rcwatch.va
-$ vera --emit=osdi rcwatch.va
-$ vera --emit=core -o rcwatch.ll rcwatch.va
-error[VA0908]: module `rcwatch` cannot be a device of --emit=core: it uses `cross`
-  --> rcwatch.va:14:7
-   |
-14 |     @(cross(V(p, n) - vth, +1, 1n)) begin
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+$ vera --emit=shared measured.va
+$ vera --emit=osdi measured.va
+$ vera --emit=core -o measured.ll measured.va
+error[VA0908]: module `measured` cannot be a device of --emit=core: it uses `$table_model`
+ --> measured.va:7:21
+  |
+7 |   analog I(p, n) <+ $table_model(V(p, n), "iv.tbl", "1L");
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: `rcwatch.va`: 1 error
+error: `measured.va`: 1 error
 note: run `vera --explain VA0908` for a detailed explanation of the first error
 (exit 1)

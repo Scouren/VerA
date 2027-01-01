@@ -460,8 +460,6 @@ struct CfgNodeKernels {
 // The node form for the instance `lane` of a struct of arrays, for a GPU's thread (internal functions): nodes and resist
 // end with (env, lane, stride, the distance to the card's lane), env a vams_lane_env; setup is (P, temperature, cache, env,
 // lane, stride), or null: they read no cache.
-// The fields of an instance of --emit=core, where an evaluation has them: the multiplier, the time, whether time stands still.
-constexpr uint32_t kCoreTime = 1, kCoreStatic = 2, kCoreFields = 3;
 // Where a card of --emit=core has what stands behind its parameters.
 struct CoreCard {
   uint32_t given, temperature,
@@ -491,6 +489,10 @@ struct GpuLaneKernels {
   // `fourLimits`, `fourStates`: so for `limits`, with where the arguments go behind the statuses, and `states`.
   LLVMValueRef four = nullptr, fourResist = nullptr, fourLimits = nullptr, fourStates = nullptr;
   LLVMValueRef values = nullptr;  // ... and for the output variables, with CodegenOptions::coreValues
+  LLVMValueRef say = nullptr;     // ... and for the numbers in what it prints, with the same (printsText),
+  std::vector<uint32_t> messages;  // ... by which statements (instructions)
+  LLVMValueRef watch = nullptr;    // ... and for what the module waits for (AmirModule::Core::watches)
+  LLVMValueRef knots = nullptr;    // ... and for the knots of its tables of noise (AmirModule::Core::tables)
   std::optional<std::vector<uint32_t>>
       noiseGiven;  // the parameters whose given flag `noise` reads; none: by a computed number
   // For --emit=core: per unknown the unknowns that its current depends on at rest with a card, a program over sets of them
@@ -506,6 +508,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
 bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options);
 // The instructions of a body without the derivatives of the autodiff pass, which no kernel reads.
 size_t bodySize(const AmirModule& m);
+bool printsText(const ir::Inst& in);  // $display and its kind, $info to $fatal, $finish and $stop
 bool flattened(const AmirModule& m);  // a circuit of hundreds of instances, not a compact model
 // The module as the kernels compile it: with its parameters as constants (--freeze-params) or the simplifier's inexact
 // folds (--fast-math). Null: as it is.

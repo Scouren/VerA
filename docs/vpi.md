@@ -40,9 +40,18 @@ An application may ask for anything of the source at any time. So a program made
 
 A program made without these options contains none of this and refuses `--vpi`; so does every library.
 
+## What an application costs
+
+A run beside an application keeps every value, thread and driver where a routine can find it: no static schedule and no kernels ([digital.md](digital.md)), which can take a hundred times as long. An application that
+nothing calls costs nothing: once the design is elaborated no callback of it is left (but `cbEndOfCompile`), and no call of its system tasks stands in the design. Then `vera --run` elaborates again without it, and a
+program compiled with `--vpi` or `--vpi-access=full` runs the ordinary program, which it has beside the other one. Only the channels of `$fopen` stay those of a run beside an application (1364 27.22). Which of the
+two it is, is decided when the applications have been loaded, by what they have registered.
+
+There is no going over later. At the moment an application asks for something, it wants what a run with kernels has not kept, and to have it the run would have to begin again, without them.
+
 ## Limits
 
-* `vpiReset` works in a digital `--run` only. Save and restart never happen, so `vpi_put_data` and `vpi_get_data` refuse.
+* `vpiReset` works in a digital `--run` only. Beside an application `$save` saves nothing and `$restart` is an error, so `vpi_put_data` and `vpi_get_data` refuse.
 * `vpiInterModPath` keeps delays without effect on timing.
 * The startup routines of an application run in the compiler too; an application for which that is wrong is described by `--vpi-systf`.
 * `vpi_get_vlog_info` calls the product `vera`.

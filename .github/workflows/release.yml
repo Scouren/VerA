@@ -12,7 +12,7 @@ jobs:
   version:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag is the version of CMakeLists.txt and has a section in CHANGELOG.md
         run: |
           grep -qF "project(vera VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
@@ -28,8 +28,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: package-*
           merge-multiple: true
@@ -50,7 +50,7 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           sh tools/install.sh "${GITHUB_REF_NAME#v}"
           ~/.local/bin/vera --version | grep -F "vera ${GITHUB_REF_NAME#v},"

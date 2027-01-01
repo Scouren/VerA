@@ -101,6 +101,10 @@ DiagSink::Builder& DiagSink::Builder::arg(double v) {
   args_.push_back(formatReal(v));
   return *this;
 }
+DiagSink::Builder& DiagSink::Builder::error() {
+  d_.severity = Severity::Error;
+  return *this;
+}
 DiagSink::Builder& DiagSink::Builder::label(std::string text) {
   d_.primary.text = std::move(text);
   return *this;

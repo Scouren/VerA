@@ -14,7 +14,7 @@ into your program, and what the two can say to each other.
 | The interface | `vams_model.h`, installed in `<prefix>/include/vera` | `vams_core.h`, installed in the same folder | OSDI 0.3, 0.4 or 0.5 |
 | Your side | any language that calls C | any language that calls C, and a compiler that reads LLVM IR (clang, `zig cc`) | a simulator that loads OSDI libraries |
 | Run-time library | inside the shared library; linked beside the static one | none: numbers in, numbers out | inside the library |
-| The analog language | all that VerA compiles | no events, no operators with a history, no strings, no files | all, with the limits listed below |
+| The analog language | all that VerA compiles | no tables, no random numbers, no strings, no files | all, with the limits listed below |
 | Verilog and mixed designs | yes | no | no |
 | Several instances in one call | yes, one per SIMD lane | yes, four at a time | no |
 | Graphics cards | kernels inside the library, or alone | a kernel per shape of cards | no |
@@ -65,20 +65,22 @@ four find 0.632872 V at its anode.
 ## What the core leaves out
 
 What needs a run-time library is refused by name, before you link anything.
-This model has a capacitor, a resistor and a `cross` event ([its
-source](state.md#a-transient)):
+This resistor takes its current from a table in a file:
+
+```verilog
+{{#include ../examples/host/measured.va}}
+```
 
 ```console
 {{#include ../examples/host/refuses.out}}
 ```
 
-The same holds for `absdelay`, `transition`, `slew`, `idtmod`, the `zi_*`
-filters, `$table_model`, files, random numbers, string parameters,
-`@(final_step)`, `analog initial`, `$bound_step`, `ac_stim`, and an
-`@(initial_step)` that does more than set variables from the card. `$strobe`
-and the other display tasks are dropped without a message. Every evaluation is
-one of a DC analysis, and that of the noise one of a noise analysis, so what a
-source does under `analysis("tran")` alone never runs.
+The same holds for files, random numbers, string parameters, `ac_stim` and
+`idtmod`. Events, `transition`, `slew`, `absdelay`, the `zi_*` filters and
+`$bound_step` are there, but the work is divided differently: the device says
+what it waits for, and you find the time. Every evaluation is one of a DC
+analysis, and that of the noise one of a noise analysis, so what a source does
+under `analysis("tran")` alone never runs.
 [`docs/core.md`](https://github.com/Scouren/VerA/blob/main/docs/core.md) has
 the complete rules.
 
@@ -89,7 +91,7 @@ the complete rules.
   the one it was compiled with ([the version](device.md#the-version)). Build
   the models with the `vera` whose header you compiled against.
 - **The core's interface has a number**, and the number is in every symbol
-  (`vera_v14_diode__linearize`), so a text of another version fails at the
+  (`vera_v15_diode__linearize`), so a text of another version fails at the
   link. Your build needs a compiler for LLVM IR. It is planned that the core
   replaces the library for analog models, once it passes every test that the
   library passes.

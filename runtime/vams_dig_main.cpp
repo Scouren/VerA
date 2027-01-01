@@ -8,6 +8,8 @@
 
 #include "vams_dig.h"
 
+bool vams_dig_vpi_channels = false;
+
 namespace vams::dig {
 
 // ---- diagnostics: as `vera --run` renders them (src/driver/compilation.cpp,
@@ -148,6 +150,7 @@ ProgramKernel* makeKernel(const vd_program* program) {
     return nullptr;
   }
   k->program = program;
+  k->fio.vpiChannels = vams_dig_vpi_channels;
   for (PathRt& p : k->paths) p.srcLast.resize(p.srcExprs.size());
   return k;
 }

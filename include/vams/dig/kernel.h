@@ -1359,6 +1359,29 @@ struct Kernel : elab::ExprEval {
   bool restartable = false;
   bool resetRun(int32_t stop, int32_t value, int32_t diagnostics, uint32_t scope);  // false: cannot
   void continueFrom(Kernel& old);  // the run after a reset: what outlives it
+  // $save, $incsave, $restart (save.cpp): a state is the way to it.
+  struct SavedState {
+    struct Part {
+      uint32_t upTo = 0;  // the number of the $save at which it ends
+      std::vector<std::string> plusargs;
+    };
+    std::vector<Part> history;
+    uint64_t design = 0, time = 0;
+    std::vector<std::pair<std::string, uint64_t>> inputs,
+        appended;                           // files: their contents, their sizes when they were opened
+    std::pair<std::string, uint64_t> base;  // of an $incsave: the file of the $save before, and its contents
+  };
+  uint32_t saves = 0;                           // the calls of $save and $incsave so far
+  std::vector<SavedState::Part> history;        // of a run that was restarted: until then
+  std::pair<std::string, uint64_t> lastSave;    // as SavedState::base
+  std::unique_ptr<SavedState> restart, replay;  // asked for by $restart; on the way to it
+  size_t replayPart = 0;
+  std::vector<std::string> ownPlusargs;  // while `plusargs` are those of `replay`
+  uint64_t designDigest() const;
+  void saveState(uint32_t node, const std::string& name, bool incremental);
+  void restartFrom(uint32_t node, const std::string& name);
+  void replaySave(uint32_t node, const std::string& name, bool incremental);
+  void endReplay();
   uint32_t interactiveScope =
       kNone32;  // $scope, vpi_control(vpiSetInteractiveScope); none: the first top-level module (C.10)
   uint32_t currentScope() const {

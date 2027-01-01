@@ -87,6 +87,9 @@ class KernelEmitter {
   Part part = Part::Whole;
   bool leavesState =
       true;  // false: nobody asks what the evaluation leaves in the variables (--emit=core has `states` for that)
+  bool fires = false;  // --emit=core: the evaluation moves the state, events happen in it (kFiresField)
+  const std::vector<uint32_t>* says =
+      nullptr;  // --emit=core: the statements whose numbers go to core.say, by instruction
   uint32_t carried = kNone32;
   bool classKernel = false;  // of repeated components (reroll.h): only the rows that something is added to are written
   bool matrix = true;        // ... and the entries of the matrix
@@ -528,6 +531,7 @@ class KernelEmitter {
   LLVMValueRef analysisIn(const std::vector<uint32_t>& cells);
   void deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells);
   void deviceTask(SysTask t, const std::vector<uint32_t>& cells);
+  void say(const ir::Inst& in, const std::vector<uint32_t>& cells);
   LLVMValueRef deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args, uint32_t n);
   Limited limitFunction(uint32_t kind, LLVMValueRef vnew, LLVMValueRef vold, LLVMValueRef args);
   void effect(LLVMValueRef bits) { store(LLVMBuildOr(b, LLVMBuildLoad2(b, x.i32, effects_, ""), bits, ""), effects_); }

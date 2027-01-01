@@ -180,6 +180,10 @@ void Sim::vpiEndOfCompile() {
   v.fireReason(cbEndOfCompile);
 }
 
+bool Sim::vpiCalls(bool elaborated) const {
+  return vpi && !(vpi->sites.empty() && Vpi::get().silent(elaborated));
+}
+
 void Sim::vpiRunError(uint32_t node, const std::string& what) {
   std::string file;
   int32_t line = 0;

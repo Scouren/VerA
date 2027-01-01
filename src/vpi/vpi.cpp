@@ -345,6 +345,12 @@ PLI_INT32 Vpi::fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_
   return r;
 }
 
+bool Vpi::silent(bool elaborated) const {
+  return !endRequested && std::ranges::all_of(cbs_, [&](const std::unique_ptr<Callback>& cb) {
+    return cb->removed || (elaborated && (cb->data.reason == cbEndOfCompile || cb->data.reason == cbUnresolvedSystf));
+  });
+}
+
 const Systf* Vpi::findSystf(const std::string& name, bool analog) const {
   for (const Systf& s : systfs_)
     if (s.analog == analog && s.name == name) return &s;

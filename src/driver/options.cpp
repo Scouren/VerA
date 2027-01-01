@@ -107,6 +107,7 @@ std::string usageText() {
       "                         with --gpu=nvptx64 or --gpu=amdgcn the kernel's image for a graphics card\n"
       "  --values               --emit=core: the operating-point values alone (`names`, `values`), an object of their "
       "own\n"
+      "  --messages             --emit=core: what the source prints alone (`messages`, `say`), an object of its own\n"
       "  -o <file>              output file\n"
       "  --depfile=<file>       also a rule of make: the output and every file it was made of\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
@@ -306,6 +307,10 @@ constexpr Flag kFlags[] = {
     {"--values",
      [](Options& o) {
        o.codegen.coreValues = true;
+     }},
+    {"--messages",
+     [](Options& o) {
+       o.codegen.coreMessages = true;
      }},
     {"--verify-each",
      [](Options& o) {
@@ -695,8 +700,11 @@ Problem combinationProblem(const Options& o) {
   if (!o.runParams.empty() && !o.run && !emits) return "--param needs --run or --emit";
   if (!o.runTolerance.empty() && !o.run) return "--tolerance needs --run";
   if (!o.depfile.empty() && o.output.empty()) return "--depfile is a rule for the output: name it with -o";
-  if (o.codegen.coreValues && (o.emit != EmitKind::Core || !o.coreShape.empty()))
-    return "--values belongs to --emit=core without --shape";
+  if (o.codegen.coreValues || o.codegen.coreMessages) {
+    if (o.emit != EmitKind::Core || !o.coreShape.empty())
+      return "--values and --messages belong to --emit=core without --shape";
+    if (o.codegen.coreValues && o.codegen.coreMessages) return "--values and --messages make an object each";
+  }
   if (o.codegen.testbenchDevice && !o.coreShape.empty())
     return "--shape makes a kernel of a device that has no --testbench-device";
   if (o.codegen.gpu.empty()) return {};
@@ -756,8 +764,6 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
   }
   o.vpiAccess = o.vpiAccess || !o.vpi.empty() || !o.vpiSystf.empty();
   if (o.vpiAccess) o.args.push_back("--vpi-access=full");
-  // A device reads no 0 for a function that nobody knows.
-  if (o.emit == EmitKind::Core) o.diag.errorGroups.push_back("unregistered-systf");
   if (Problem p = combinationProblem(o); !p.empty()) return std::unexpected(std::move(p));
   if (!o.stopAfterSet) o.stopAfter = lastStage(o);
   if (o.cache.dir.empty())

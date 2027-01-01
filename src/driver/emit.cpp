@@ -191,11 +191,9 @@ void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenO
   if (models.size() > 1) return refuse({}, "the source has more than one device (`--top` chooses one)");
   if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
     return refuse({}, "`" + name + "` is no name of a symbol (`--name` gives one)");
-  std::vector<GpuGap> timers;
-  const std::unique_ptr<AmirModule> withoutEvents = coreModule(*device.analog, timers);
+  const std::unique_ptr<AmirModule> withoutEvents =
+      coreModule(*device.analog, [&](std::string_view s) { return c.strings.intern(s); });
   if (withoutEvents) device.analog = withoutEvents.get();
-  for (const GpuGap& g : timers)
-    c.diags.report(DiagId::CoreNoTimer, g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}).arg(g.what);
   if (const std::vector<GpuGap> gaps = coreGaps(device, codegen, c.strings); !gaps.empty()) {
     for (const GpuGap& g : gaps)
       refuse(g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}, "it uses " + g.what);

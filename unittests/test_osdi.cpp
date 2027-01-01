@@ -1258,7 +1258,7 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
     evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
     CHECK_EQ(h->rhs[mapped(*h, "idt0")], -0.25);
     CHECK_EQ(element(*h, h->G, "idt0", "a"), 0.0);
-    evaluate(*h, ANALYSIS_AC);
+    evaluate(*h, ANALYSIS_AC | ANALYSIS_STATIC);  // (ngspice's small signal: both)
     CHECK_EQ(element(*h, h->G, "idt0", "a"), -1e6);
     CHECK_EQ(element(*h, h->G, "idt0", "idt0"), 0.0);
     CHECK_EQ(element(*h, h->C, "idt0", "idt0"), 1.0);

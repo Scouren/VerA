@@ -10,6 +10,7 @@ osdi:tests/run/ac_sweep.va       OSDI has no small-signal sources and no frequen
 osdi:tests/run/ac_closed_forms.va as ac_sweep.va: no ac_stim, and a library for a testbench keeps the source's unknowns, so no equations for the filters; what a simulator gets is tested in unittests/test_osdi.cpp
 osdi:tests/run/branch_arrays.va OSDI does not say which point is the last: @(final_step) never happens
 osdi:tests/run/published.va      OSDI 0.4 publishes no tolerance of a ddt() output and no descriptions of nets or variables (its descriptor has parameter units and descriptions only): `//! abstol ddt$k` and `//! meta` cannot be answered (exit 77)
+osdi:tests/run/analysis_noise.va OSDI does not tell the operating point of a noise analysis from its small signal (ngspice sets ANALYSIS_STATIC in both): "static" is 0 in it
 osdi:tests/run/ac_decades.va    as ac_sweep.va: no ac_stim
 osdi:tests/run/ac_delay.va      as ac_sweep.va: the static gain of an absdelay
 # Step control (`//! tolerance`) drives a library through what its interface gives: charges by equation.

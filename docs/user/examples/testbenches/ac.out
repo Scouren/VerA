@@ -1,0 +1,5 @@
+$ vera --run ac.va
+acsol (out) f=1591.549430918953 re got=0.5000000000000001 want=0.5 ok=1
+acsol (out) f=1591.549430918953 im got=-0.5 want=-0.5 ok=1
+acsol (out,gnd) f=15915.49430918953 re got=0.009900990099009906 want=0.009900990099 ok=1
+acsol (out,gnd) f=15915.49430918953 im got=-0.09900990099009904 want=-0.09900990099 ok=1

@@ -1,0 +1,2 @@
+$ vera --run resistor_tc.va
+T = 350.15 K: rt = 1050 Ohm, I = 0.000952381 A

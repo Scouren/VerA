@@ -238,6 +238,7 @@ Measured in December 2026 with LLVM 23 on two cores of a shared 2.1 GHz Xeon wit
 
 | | |
 |---|---|
+| [docs/user](docs/user/README.md) | the user documentation, which the website shows: a course in Verilog-AMS, the reference, VerA in a simulator of your own |
 | [architecture.md](docs/architecture.md) | the rules of the design and their reasons; sessions, threads, SIMD |
 | [changing.md](docs/changing.md) | the order of work for each kind of change |
 | [outputs.md](docs/outputs.md) | transcript, program, contract library and node form |

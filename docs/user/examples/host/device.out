@@ -1,0 +1,21 @@
+$ vera --emit=shared diode.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera describe.c -o describe -lm
+$ ./describe ./libdiode.so vams_model_diode
+diode: vera-contract-0.22.0
+unknowns (the first 2 are ports)
+  a        potential, abstol 1e-06
+  k        potential, abstol 1e-06
+  ai       potential, abstol 1e-06
+parameters
+  is       1e-14 from (0:1]
+  n        1 from [0.5:4]
+  rs       10 from (0:inf)
+Jacobian
+  (a, a) G by card
+  (a, ai) G by card
+  (k, k) G by bias
+  (k, ai) G by bias
+  (ai, a) G by card
+  (ai, k) G by bias
+  (ai, ai) G by bias
+charges 0, limits 0, collapsible 0, noise 0, ac sources 0, state cells 0, output variables 0

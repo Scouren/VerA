@@ -1,0 +1,2 @@
+$ vera --run divider.va
+V(mid) = 3 V, I(top) = 0.001 A, I(bottom) = 0.001 A

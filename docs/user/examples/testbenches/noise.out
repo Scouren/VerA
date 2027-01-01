@@ -1,0 +1,4 @@
+$ vera --run noise.va
+noisesol V(out) f=1m psd got=1.6576087501793455e-17 want=1.657609e-17 ok=1
+noisesol V(out) f=1591.549430918953 psd got=8.288043750900002e-18 want=8.288044e-18 ok=1
+noisesol V(out) total got=2.0355461669985526e-07 want=2.035687e-07 ok=1

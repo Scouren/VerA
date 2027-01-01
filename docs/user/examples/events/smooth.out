@@ -1,0 +1,7 @@
+$ vera --run smooth.va
+t = 0  level = 0  transition = 0
+t = 1e-09  level = 1  transition = 0
+t = 2e-09  level = 1  transition = 0.5
+t = 3e-09  level = 1  transition = 1
+t = 4e-09  level = 1  transition = 1
+t = 5e-09  level = 1  transition = 1

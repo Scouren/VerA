@@ -1,0 +1,5 @@
+$ vera --run cap_step.va
+t = 0 s: V = 0 V, I = 0 A
+t = 1e-06 s: V = 1 V, I = 0.001 A
+t = 2e-06 s: V = 1 V, I = 0 A
+t = 3e-06 s: V = 1 V, I = 0 A

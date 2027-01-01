@@ -1,0 +1,8 @@
+// `rseries` is a local parameter of `params`: an instance cannot set it.
+`include "params.va"
+
+module local(p, n);
+  inout p, n;
+  electrical p, n;
+  params #(.rseries(1)) u(p, n);
+endmodule

@@ -1,0 +1,5 @@
+$ vera --run first_sample.va
+t = 0  held = 0.05
+t = 1e-06  held = 0.05
+t = 2e-06  held = 0.2
+t = 3e-06  held = 0.2

@@ -1,0 +1,12 @@
+$ vera --run both.va
+=== both ===
+--- point 0 ---
+  x[p] = 5.000000e0
+  x[n] = 0.000000e0
+  x[I(p,n)] = 1.000000e-3
+  res[p] = 1.000000e-3
+    d res[p]/d x[I(p,n)] = 1.000000e0
+  res[n] = -1.000000e-3
+    d res[n]/d x[I(p,n)] = -1.000000e0
+  res[I(p,n)] = 0.000000e0
+    d res[I(p,n)]/d x[I(p,n)] = 1.000000e0

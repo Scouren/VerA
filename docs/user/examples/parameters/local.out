@@ -1,0 +1,10 @@
+$ vera local.va
+error[VA0812]: parameter `rseries`: a localparam cannot be overridden (IEEE 1364-2005 4.10.2)
+ --> local.va:7:13
+  |
+7 |   params #(.rseries(1)) u(p, n);
+  |             ^^^^^^^^^
+
+error: `local.va`: 1 error
+note: run `vera --explain VA0812` for a detailed explanation of the first error
+(exit 1)

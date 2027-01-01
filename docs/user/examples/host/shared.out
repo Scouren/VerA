@@ -1,0 +1,5 @@
+$ vera --emit=shared diode.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera point.c ./libdiode.so -o point
+$ ./point
+f = { 3.6720e-04, -3.6712e-04, -7.6340e-08 }
+d f[ai] / d x[ai] = 1.1419e-01 S

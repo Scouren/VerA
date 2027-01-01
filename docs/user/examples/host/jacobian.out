@@ -1,0 +1,11 @@
+$ vera --emit=shared cdiode.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera jacobian.c -o jacobian -lm
+$ ./jacobian
+entry          G from eval  by difference  known by   C from eval  by difference
+(a , a )    1.000000e-01   1.000000e-01  card    
+(a , ai)   -1.000000e-01  -1.000000e-01  card    
+(k , k )    9.945467e-03   9.945467e-03  bias        1.0000e-12     1.0000e-12
+(k , ai)   -9.945467e-03  -9.945467e-03  bias       -1.0000e-12    -1.0000e-12
+(ai, a )   -1.000000e-01  -1.000000e-01  card    
+(ai, k )   -9.945467e-03  -9.945467e-03  bias       -1.0000e-12    -1.0000e-12
+(ai, ai)    1.099455e-01   1.099455e-01  bias        1.0000e-12     1.0000e-12

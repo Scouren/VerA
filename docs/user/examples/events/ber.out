@@ -1,0 +1,2 @@
+$ vera --run ber.va
+bit error rate = 20.000000% (1 of 5 bits)

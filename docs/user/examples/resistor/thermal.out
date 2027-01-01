@@ -1,0 +1,2 @@
+$ vera --run thermal.va
+dT = 10 K, P = 0.2 W

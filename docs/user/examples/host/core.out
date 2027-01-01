@@ -1,0 +1,5 @@
+$ vera --emit=core --name=diode -o diode.ll diode.va
+$ clang -w -O3 -c diode.ll
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera core.c diode.o -o core -lm
+$ ./core
+7 iterations: V(a) = 0.632872 V, V(ai) = 0.629200 V, I = 367.128 uA

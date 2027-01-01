@@ -1,0 +1,11 @@
+$ vera --emit=shared diode.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera host.c -o host -lm
+$ ./host
+iteration 1: |f| = 5.187e-04 A
+iteration 2: |f| = 4.641e-04 A
+iteration 3: |f| = 1.046e-04 A
+iteration 4: |f| = 9.845e-06 A
+iteration 5: |f| = 1.120e-07 A
+iteration 6: |f| = 1.492e-11 A
+iteration 7: |f| = 7.047e-19 A
+V(a) = 0.632872 V, V(ai) = 0.629200 V, I = 367.128 uA

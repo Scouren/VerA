@@ -1,0 +1,2 @@
+$ vera --run ladder_while.va
+count 3, mode 0: g = 0.00183333 S, I = 0.000916667 A

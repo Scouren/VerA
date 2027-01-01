@@ -1,0 +1,2 @@
+$ vera --run alias.va
+r = 4000: I(p,n) = 0.00025 A

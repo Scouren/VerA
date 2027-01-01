@@ -1,0 +1,4 @@
+$ vera --run psweep.va
+r = 1000: I(p,n) = 0.001 A
+r = 2000: I(p,n) = 0.0005 A
+r = 4000: I(p,n) = 0.00025 A

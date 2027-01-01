@@ -1,0 +1,2 @@
+$ vera --run --param g=0.001 hello_g.va
+V(p,n) = 2 V, I(p,n) = 0.004 A

@@ -1,0 +1,6 @@
+$ vera --run sample_hold.va
+t = 0  V(clk) = 0  V(in) = 0  held = 0
+t = 1e-06  V(clk) = 0  V(in) = 0.1  held = 0
+t = 2e-06  V(clk) = 1  V(in) = 0.2  held = 0.2
+t = 3e-06  V(clk) = 1  V(in) = 0.3  held = 0.2
+t = 4e-06  V(clk) = 0  V(in) = 0.4  held = 0.2

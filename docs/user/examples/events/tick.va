@@ -1,0 +1,19 @@
+// A timer is known in advance, so under `//! solve` the testbench places a
+// point at each tick. The grid has only 0 and 4 s; the ticks are at 0.5, 1.5,
+// 2.5 and 3.5 s (start 0.5, period 1).
+//! time 0, 4
+//! solve
+//! print none
+`include "disciplines.vams"
+
+module tick(p);
+  inout p;
+  electrical p;
+  integer n;
+  analog begin
+    I(p) <+ V(p) / 1k;
+    @(timer(0.5, 1))
+      n = n + 1;
+    $strobe("t = %g  ticks = %0d", $abstime, n);
+  end
+endmodule

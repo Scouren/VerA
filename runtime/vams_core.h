@@ -3,6 +3,7 @@
  * numbers out: no entry allocates, prints, reads a file or writes a global; any number of threads may call each. */
 #ifndef VAMS_CORE_H
 #define VAMS_CORE_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 

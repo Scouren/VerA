@@ -1,0 +1,2 @@
+$ vera --run ground.va
+V(a) = 1.5 V, I(a) = 0.0015 A

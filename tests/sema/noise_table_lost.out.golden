@@ -1,0 +1,8 @@
+--- diagnostics ---
+warning[VA0911]: the device has no noise of this `noise_table`: OSDI gives a simulator white and 1/f noise only
+ --> tests/sema/noise_table_lost.va:7:60
+  |
+7 |   analog I(a) <+ V(a) * 1m + white_noise(1e-20, "there") + noise_table('{1, 1e-20, 100, 3e-20}, "lost");
+  |                                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `tests/sema/noise_table_lost.va`: 1 warning

@@ -1,0 +1,14 @@
+$ vera -Wextra nmos1.va
+$ vera --emit=osdi -o nmos1.osdi nmos1.va
+$ vera-osdi-host nmos1.osdi --describe | sed -n '2,10p; /collapsible/p; /^checks/p'
+device nmos1
+  nodes: 7, of which terminals: 3
+    0 d  units V  residual A  terminal
+    1 g  units V  residual A  terminal  charge
+    2 s  units V  residual A  terminal
+    3 di  units V  residual A  internal  charge
+    4 si  units V  residual A  internal  charge
+    5 I(d,di)  units A  residual V  internal  flow
+    6 I(s,si)  units A  residual V  internal  flow
+  collapsible pairs: 4, noise sources: 0, states: 1, step bound: yes
+checks: 268 passed, 0 failed

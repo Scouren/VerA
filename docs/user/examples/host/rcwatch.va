@@ -1,0 +1,19 @@
+// A parallel RC that watches its own voltage: charges, an event and text.
+`include "disciplines.vams"
+
+module rcwatch(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1k from (0:inf);
+  parameter real c = 1n from (0:inf);
+  parameter real vth = 0.5;
+  (* desc = "time of the last crossing", units = "s" *) real tx = -1;
+  analog begin
+    I(p, n) <+ V(p, n) / r;
+    I(p, n) <+ ddt(c * V(p, n));
+    @(cross(V(p, n) - vth, +1, 1n)) begin
+      tx = $abstime;
+      $strobe("  %g V crossed at %.2f ns", vth, $abstime * 1e9);
+    end
+  end
+endmodule

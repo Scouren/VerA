@@ -1,0 +1,9 @@
+$ vera --emit=rtlil -o select.il select.v
+warning[VA1603]: `y` is not assigned on every path through this process: it is a latch
+ --> select.v:3:3
+  |
+3 |   always @* case (s)
+  |   ^
+
+warning: `select.v`: 1 warning
+$ vera --emit=rtlil -o select_full.il select_full.v

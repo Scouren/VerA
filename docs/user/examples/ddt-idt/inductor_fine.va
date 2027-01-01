@@ -1,0 +1,24 @@
+// inductor.va with steps that follow the error (`//! tolerance`). The source
+// rises from 0 to 1 V in the first nanosecond, a step for a circuit with
+// tau = l/r = 100 us, and the exact current is 1 mA * (1 - exp(-t/tau)):
+//   0.632121 mA, 0.864665 mA, 0.950213 mA at 1, 2 and 3 tau
+// `text=grid` prints the points of `//! time` only, not those in between.
+//! time 0, 1n, 100u, 200u, 300u
+//! wave V(in) = 0, 1
+//! bias V(n) = 0
+//! solve
+//! tolerance reltol=1e-4 text=grid
+//! print none
+`include "disciplines.vams"
+
+module inductor_fine(in, n);
+  inout in, n;
+  electrical in, n, mid;
+  parameter real r = 1k from (0:inf);
+  parameter real l = 100m from [0:inf);
+  analog begin
+    I(in, mid) <+ V(in, mid) / r;
+    V(mid, n) <+ l * ddt(I(mid, n));
+    $strobe("t = %g s: I = %g A, V(mid) = %g V", $abstime, I(mid, n), V(mid));
+  end
+endmodule

@@ -1,0 +1,9 @@
+$ cp dac.vams dac.va
+$ vera dac.va 2>&1 | head -7
+error[VA0207]: a `wire`/`reg` declaration is not part of Verilog-A
+  --> dac.va:14:3
+   |
+14 |   reg q;
+   |   ^^^ this file is being compiled as Verilog-A
+   |
+   = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)

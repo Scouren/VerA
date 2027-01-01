@@ -1,0 +1,12 @@
+$ vera wrong_access.va
+error[VA0303]: `V` is not an access function of discipline `thermal`
+ --> wrong_access.va:9:23
+  |
+9 |   analog Pwr(a, b) <+ V(a, b) / rth;
+  |                       ^ not defined by this discipline
+  |
+  = help: discipline `thermal` provides `Temp` (potential) and `Pwr` (flow)
+
+error: `wrong_access.va`: 1 error
+note: run `vera --explain VA0303` for a detailed explanation of the first error
+(exit 1)

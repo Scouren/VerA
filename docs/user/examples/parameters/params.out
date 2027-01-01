@@ -1,0 +1,3 @@
+$ vera --run params.va
+r = 2000 (given: 1), stages = 2, g = 0.0005 S, topology = series
+I(p,n) = 0.00025 A

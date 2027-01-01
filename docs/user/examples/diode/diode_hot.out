@@ -1,0 +1,4 @@
+$ vera --run diode_hot.va
+$vt = 0.030174 V  V(a,k) = 0.50 V  I = 1.5725e-07 A
+$vt = 0.030174 V  V(a,k) = 0.56 V  I = 1.1487e-06 A
+$vt = 0.030174 V  V(a,k) = 0.62 V  I = 8.3904e-06 A

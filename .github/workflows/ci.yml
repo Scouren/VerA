@@ -121,9 +121,9 @@ jobs:
         with:
           name: package-x86_64
           path: out
-      - run: sudo apt-get install -y ./out/vera_*.deb
-      - run: python3 tools/doctest.py --vera /usr/bin/vera
+      - run: sudo apt-get install -y ./out/vera_*.deb clang
       - uses: cachix/install-nix-action@v31
+      - run: nix shell nixpkgs#ngspice -c python3 tools/doctest.py --vera /usr/bin/vera   # (Ubuntu's ngspice is too old for OSDI 0.4)
       - run: nix shell nixpkgs#mdbook -c mdbook build docs/user
       - uses: actions/upload-artifact@v4
         with:

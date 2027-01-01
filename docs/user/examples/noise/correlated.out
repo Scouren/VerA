@@ -1,0 +1,10 @@
+$ vera --run correlated.va
+noise generators got=2 want=2 ok=1
+noise [0] got=thermal(a,b)#0 want=thermal(a,b)#0 ok=1
+noise [0] name got=shared want=shared ok=1
+noise [0] white got=1e-18 want=1e-18 ok=1
+noise [0] corr 1 got=1 want=1 ok=1
+noise [1] got=thermal(b,c)#0 want=thermal(b,c)#0 ok=1
+noise [1] name got=shared want=shared ok=1
+noise [1] white got=4e-18 want=4e-18 ok=1
+noise [1] corr 0 got=1 want=1 ok=1

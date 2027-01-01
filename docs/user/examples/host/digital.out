@@ -1,0 +1,8 @@
+$ vera --emit=shared count4.v
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera digital.c -o digital
+$ ./digital
+t = 0: q = x
+t = 2: q = 0
+t = 4: q = 1
+t = 6: q = 2
+t = 8: q = 3

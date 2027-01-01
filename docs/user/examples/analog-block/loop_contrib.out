@@ -1,0 +1,14 @@
+$ vera loop_contrib.va
+error[VA0625]: a contribution statement cannot be inside a loop whose trip count is only known during simulation
+  --> loop_contrib.va:11:15
+   |
+10 |     for (k = 0; k < 2; k = k + 1)
+   |     --- the loop
+11 |       I(p, n) <+ V(p, n) / 1k;
+   |               ^^
+   |
+   = help: contribute unconditionally; set a variable in the loop and contribute that
+
+error: `loop_contrib.va`: 1 error
+note: run `vera --explain VA0625` for a detailed explanation of the first error
+(exit 1)

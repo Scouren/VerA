@@ -1,0 +1,13 @@
+`include "disciplines.vams"
+
+module unused(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1k from (0:inf);
+  real g, power;
+  analog begin
+    g = 1 / r;
+    power = g * V(p, n) * V(p, n);
+    I(p, n) <+ g * V(p, n);
+  end
+endmodule

@@ -1,0 +1,3 @@
+$ vera --emit=exe -o xstate xstate.v
+$ ./xstate
+r = xxxx, w = zzzz, r + 1 = xxxx, r == 0 is x

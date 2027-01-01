@@ -1,0 +1,7 @@
+$ vera --emit=shared rcwatch.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera tran.c -o tran -lm
+$ ./tran
+  0.5 V crossed at 692.94 ns
+15 points; steps taken back: 2 for an event, 3 for the error
+V(3.0 us) = 0.951174 V, largest error 1.1e-03 V
+tx = 692.94 ns (time of the last crossing)

@@ -1,0 +1,27 @@
+// The thermal noise of a 1 kohm resistor on a 100 nF capacitor, at 300.15 K.
+// By hand, with `P_K of constants.vams, 1.3806503e-23 J/K:
+//
+//   density at low frequency   4 k T R  = 1.657609e-17 V^2/Hz
+//   at fc = 1 / (2 pi R C)     half     = 8.288044e-18 V^2/Hz
+//   over all frequencies       sqrt(k T / C) = 2.035687e-7 V, whatever R is
+//! analysis noise
+//! solve
+//! bias V(gnd) = 0
+//! print none
+//! acsweep dec 40 1m 1G
+//! noisesol V(out) f=1m psd=1.657609e-17
+//! noisesol V(out) f=1591.549430918953 psd=8.288044e-18
+//! noisesol V(out) total=2.035687e-7 rtol=1e-3
+`include "constants.vams"
+`include "disciplines.vams"
+
+module noise(out, gnd);
+  inout out, gnd;
+  electrical out, gnd;
+  parameter real r = 1k from (0:inf);
+  parameter real c = 100n from (0:inf);
+  analog begin
+    I(out, gnd) <+ V(out, gnd) / r + white_noise(4 * `P_K * $temperature / r, "thermal");
+    I(out, gnd) <+ c * ddt(V(out, gnd));
+  end
+endmodule

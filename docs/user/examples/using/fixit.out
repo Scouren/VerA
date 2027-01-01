@@ -1,0 +1,12 @@
+$ vera semicolon.va
+error[VA0201]: expected `;`, found keyword `end`
+ --> semicolon.va:8:27
+  |
+8 |     I(p, n) <+ V(p, n) / r
+  |                           ^ expected `;` here
+  |
+  = help: fix-it: insert `;` at 8:27
+
+error: `semicolon.va`: 1 error
+note: run `vera --explain VA0201` for a detailed explanation of the first error
+(exit 1)

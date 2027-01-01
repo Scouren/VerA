@@ -1,0 +1,11 @@
+$ vera --emit=shared twonoise.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera noise.c -o noise -lm
+$ ./noise
+call 0 "common" at a: 1e-20 A^2/Hz
+call 1 "a alone" at a: 3e-20 A^2/Hz
+call 0 "common" at b: 4e-20 A^2/Hz
+call 2 "b alone" at b: 1e-20 A^2/Hz
+call 0 into (a, gnd): +1
+call 1 into (a, gnd): +1
+call 0 into (b, gnd): -2
+call 2 into (b, gnd): +1

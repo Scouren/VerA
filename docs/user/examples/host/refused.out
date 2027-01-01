@@ -1,0 +1,5 @@
+$ vera --emit=shared diode.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera host.c -o host -lm
+$ ./host -5
+card refused: `diode`: parameter `rs` = -5 is outside its range (0:inf)
+(exit 1)

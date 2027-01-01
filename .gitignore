@@ -8,3 +8,4 @@ __pycache__/
 /v.1
 /callgrind.out.*
 /result
+docs/user/book/

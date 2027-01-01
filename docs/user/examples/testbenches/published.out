@@ -1,0 +1,13 @@
+$ vera --run published.va
+acdyn (p,p) f=1k re got=0 want=0 ok=1
+acdyn (p,p) f=1k im got=6.283185307179586e-06 want=6.283185307179586e-06 ok=1
+acdyn (p,n) f=1k re got=0 want=0 ok=1
+acdyn (p,n) f=1k im got=-6.283185307179586e-06 want=-6.283185307179586e-06 ok=1
+noise generators got=1 want=1 ok=1
+noise [0] got=thermal(p,n)#0 want=thermal(p,n)#0 ok=1
+noise [0] name got=thermal want=thermal ok=1
+noise [0] white got=1.65760875018e-23 want=1.6576087502e-23 ok=1
+abstol[p] got=1e-06 want=1e-06 ok=1
+meta count got=2 want=2 ok=1
+meta[0] got=parameter r desc="resistance" units="Ohm" want=parameter r desc="resistance" units="Ohm" ok=1
+meta[1] got=variable i units="A" want=variable i units="A" ok=1

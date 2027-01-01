@@ -1,0 +1,7 @@
+$ vera --run tick.va
+t = 0  ticks = 0
+t = 0.5  ticks = 1
+t = 1.5  ticks = 2
+t = 2.5  ticks = 3
+t = 3.5  ticks = 4
+t = 4  ticks = 4

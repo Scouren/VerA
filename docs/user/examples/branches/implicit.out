@@ -1,0 +1,2 @@
+$ vera --run implicit.va
+I(b) = 0.125 A, V(m) = 0.5 V

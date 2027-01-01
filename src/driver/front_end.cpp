@@ -157,6 +157,19 @@ void markStructuralParams(Compilation& c) {
     }
 }
 
+// VA0911: noise that the interface has no form for.
+void reportLostNoise(Compilation& c, DiagSink& sink, const AmirModule& m) {
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    if (static_cast<AOp>(in.op) != AOp::CallN) continue;
+    const Builtin b = static_cast<Builtin>(in.a);
+    if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog)
+      sink.report(DiagId::NoiseTableLost, tokenSpan(c.ast, NodeId(m.body.origin[i])))
+          .arg(info(b).spelling)
+          .arg(c.options.emit == EmitKind::Osdi ? "OSDI" : "--emit=core");
+  }
+}
+
 // HIR -> AMIR -> optimised AMIR, one independent task per module: each reads its HModule and writes its
 // own slot and its own diagnostics, merged in module order, so the result is the same for any -j.
 void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineCode) {
@@ -174,6 +187,8 @@ void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineC
     forEachModule([&](size_t i) {
       lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i], o.run || machineCode);
     });
+    for (size_t i = 0; (o.emit == EmitKind::Core || o.emit == EmitKind::Osdi) && i < n; ++i)
+      reportLostNoise(c, sinks[i], c.amir.modules[i]);
     // In order: the names are interned. (A testbench knows the source's unknowns only.)
     for (size_t i = 0; o.emit == EmitKind::Core && !o.codegen.testbenchDevice && i < n; ++i)
       coreNets(c.amir.modules[i], [&](std::string_view s) { return c.strings.intern(s); });

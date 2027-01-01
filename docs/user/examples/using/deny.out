@@ -1,0 +1,13 @@
+$ vera -Werror=unused unused.va
+error[VA0315]: variable `power` is never read
+ --> unused.va:7:11
+  |
+7 |   real g, power;
+  |           ^^^^^ declared here
+  |
+  = help: remove it, or check for a misspelled use
+
+error: `unused.va`: 1 error
+note: run `vera --explain VA0315` for a detailed explanation of the first error
+(exit 1)
+$ vera -Wno-unused unused.va

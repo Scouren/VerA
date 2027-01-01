@@ -1,0 +1,23 @@
+// A SPICE primitive between two physical domains (LRM E.3.2.1): a controlled
+// source whose input is a voltage and whose output is an angular velocity. At
+// 0.5 rad/s per volt, 12 V turn the shaft at 6 rad/s, and a friction of 0.01
+// N m s/rad takes 0.06 N m from it.
+//! bias V(a) = 12, V(b) = 0
+//! solve
+//! print none
+`include "disciplines.vams"
+
+module motor(a, b);
+  inout a, b;
+  electrical a, b;
+  rotational_omega shaft, frame;
+  ground frame;
+  (* port_discipline = "electrical" *) vcvs #(.gain(0.5)) m(
+      (* port_discipline = "rotational_omega" *) shaft,
+      (* port_discipline = "rotational_omega" *) frame,
+      a, b);
+  analog begin
+    Tau(shaft, frame) <+ 0.01 * Omega(shaft, frame);
+    $strobe("%g rad/s, %g N m", Omega(shaft, frame), Tau(shaft, frame));
+  end
+endmodule

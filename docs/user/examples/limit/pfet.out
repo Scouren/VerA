@@ -1,0 +1,17 @@
+$ vera --run pfet.va
+seed V(g) got=0 want=0 ok=1
+seed V(g) is set ok=1
+seed V(si) got=0.8 want=0.8 ok=1
+seed V(si) is set ok=1
+seed V(di) got=0.7 want=0.7 ok=1
+seed V(di) is set ok=1
+seed V(b) got=1.8 want=1.8 ok=1
+seed V(b) is set ok=1
+limit[0] V(si) got=-3.8 want=-3.8 ok=1
+limit[0] V(di) got=-5 want=-5 ok=1
+limit[0] V(b) got=-3.8 want=-3.8 ok=1
+limit[0] converged got=0 want=0 ok=1
+limit[1] V(si) got=0 want=0 ok=1
+limit[1] V(di) got=-5 want=-5 ok=1
+limit[1] V(b) got=0 want=0 ok=1
+limit[1] converged got=1 want=1 ok=1

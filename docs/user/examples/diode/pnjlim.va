@@ -1,0 +1,34 @@
+// $limit with "pnjlim" (LRM 9.17.3). A simulator applies the clamp between
+// Newton iterations; `//! limit` asks for the point the clamp allows. The
+// clamp is ngspice's DEVpnjlim (src/spicelib/devices/devsup.c). With
+// vte = 25 mV and vcrit = 0.6 V, Newton proposes V(ai) = 0.9 V:
+//
+//  from 0.7 V: 0.9 > vcrit and |0.9 - 0.7| > 2 * vte, the old value is
+//    positive, so the step is compressed:
+//      arg  = (0.9 - 0.7) / 0.025         = 8
+//      vnew = 0.7 + 0.025 * (2 + ln(8 - 2)) = 0.7947939867307013
+//    (python3: 0.7 + 0.025 * (2 + math.log(6)); the testbench compares to a
+//    relative 1e-9), and the iteration may not stop (converged = 0).
+//  from 0.88 V: the step is 20 mV, under 2 * vte, so 0.9 V passes unchanged.
+//
+// `ai` is internal: the clamp moves a node of the device's own, never a port.
+//! bias V(a) = 0.9, V(ai) = 0.9
+//! print none
+//! limit V(ai) = 0.7 -> V(ai) = 0.7947939867307013, converged = 0
+//! limit V(ai) = 0.88 -> V(ai) = 0.9, converged = 1
+`include "disciplines.vams"
+
+module pnjlim_diode(a, k);
+  inout a, k;
+  electrical a, k, ai;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real rs = 10 from (0:inf);
+  parameter real vte = 0.025 from (0:inf);
+  parameter real vcrit = 0.6 from (0:inf);
+  real vd;
+  analog begin
+    I(a, ai) <+ V(a, ai) / rs;
+    vd = $limit(V(ai, k), "pnjlim", vte, vcrit);
+    I(ai, k) <+ is * (exp(vd / vte) - 1);
+  end
+endmodule

@@ -1,0 +1,7 @@
+$ vera --run --tolerance="reltol=1e-4 text=grid" rc.va
+t = 0.0e+00  V(out) = 0.000000
+t = 1.0e-04  V(out) = 0.367812
+t = 2.0e-04  V(out) = 0.767561
+t = 3.0e-04  V(out) = 0.914562
+t = 4.0e-04  V(out) = 0.968595
+t = 5.0e-04  V(out) = 0.988456

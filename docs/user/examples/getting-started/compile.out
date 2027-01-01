@@ -1,0 +1,5 @@
+$ vera --emit=exe -o hello hello.va
+$ ./hello | grep '^V'
+V(p,n) = 2 V, I(p,n) = 0.002 A
+$ ./hello --param r=500 | grep '^V'
+V(p,n) = 2 V, I(p,n) = 0.004 A

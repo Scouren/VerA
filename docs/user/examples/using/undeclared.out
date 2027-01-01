@@ -1,0 +1,12 @@
+$ vera undeclared.va
+error[VA0302]: cannot find name `rr` in this scope
+ --> undeclared.va:7:31
+  |
+7 |   analog I(p, n) <+ V(p, n) / rr;
+  |                               ^^ not declared
+  |
+  = help: a similar name exists: `r`
+
+error: `undeclared.va`: 1 error
+note: run `vera --explain VA0302` for a detailed explanation of the first error
+(exit 1)

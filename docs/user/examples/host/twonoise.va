@@ -1,0 +1,13 @@
+// One noise source that reaches two nodes with opposite signs (LRM §4.6.4.6), and one of its own at each.
+`include "disciplines.vams"
+
+module twonoise(a, b);
+  inout a, b;
+  electrical a, b;
+  real common;
+  analog begin
+    common = white_noise(1e-20, "common");
+    I(a) <+ V(a) / 1k + common + white_noise(3e-20, "a alone");
+    I(b) <+ V(b) / 1k - 2 * common + flicker_noise(1e-18, 1, "b alone");
+  end
+endmodule

@@ -1,0 +1,4 @@
+$ vera --run scratch.va
+V = 1  kept = 1  fresh = 1
+V = 2  kept = 3  fresh = 2
+V = 3  kept = 6  fresh = 3

@@ -32,7 +32,7 @@ namespace vams {
 
 // AcOp: the operating point of an ac analysis (analysis("ac") and analysis("static") are
 // true, ac_stim is 0); the order is vams_analysis's (runtime/vams_sim.h).
-enum class AnalysisKind : uint8_t { Static, Ic, Nodeset, Dc, Tran, Ac, Noise, AcOp };
+enum class AnalysisKind : uint8_t { Static, Ic, Nodeset, Dc, Tran, Ac, Noise, AcOp, NoiseOp };
 
 // One unknown of the instance's system of equations, and the equation with the same index.
 struct DeviceUnknown {

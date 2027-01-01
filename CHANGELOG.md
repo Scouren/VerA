@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Wrong results, mended**
+
+- A compiled Verilog program could leave out the first run of an `always @*` block whose inputs had been x since the beginning. Its variables then stayed x until an input changed again. It
+  took two clocks, a block that no kernel evaluates (because of a `force`, a `$monitor`, a `$strobe` or a thread that waits for what it reads; a value change dump beside them), and its first
+  known input in the same cycle as the kernel's first. `vera --run` was right.
+- A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state or a text hangs on the answer it now has the fields `$analysis` and
+  `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
+- `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`), and in a library of `--emit=osdi` where the host sets
+  `ANALYSIS_STATIC` beside `ANALYSIS_AC` or `ANALYSIS_NOISE`.
+
 **`--emit=core` has interface version 15**
 
 - Events: `cross`, `above`, `timer`, `last_crossing`, `@(initial_step)`, `@(final_step)`, `analog initial` and `$bound_step`. An entry `watch` says what the model waits for, the simulator
@@ -14,6 +24,9 @@
 - Mended: `$discontinuity(-1)`, by which a model says that an iterate is no solution (LRM 9.17.1), was dropped without a word. The evaluation returns the flag 4 now, as where a
   point was limited, and the layout says which devices can (`rejects`).
 - A task that nobody registered (`$name;`) is a warning, as elsewhere. A function still is an error.
+- What a device answers by itself has a warning (VA0912): `$port_connected`, `$xposition` and its like, `$simprobe`, a `$simparam` in the default of a parameter. `$simparam("iteration")`
+  is refused.
+- `transition` and `slew` let a small signal pass as it is (LRM 4.5.8, 4.5.9). Such a device has the field `$analysis`.
 
 **Verilog**
 

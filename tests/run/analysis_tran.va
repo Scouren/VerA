@@ -1,0 +1,22 @@
+//@ args: --run
+// LRM 4.6.1, table 4-22, of a transient: its operating point is "static", "ic" and "tran" at once, each point after it "tran" alone. And
+// what a variable keeps from one into the other: a value taken where time stands still stays (the trap model of HiSIM does that).
+//! analysis tran
+//! bias V(n) = 0
+//! wave V(p) = 1, 1.5, 2, 1
+//! time 0, 1n, 2n, 3n
+`include "disciplines.vams"
+module analysis_tran(p, n);
+  inout p, n;
+  electrical p, n;
+  real first, before, latest, gain;
+  analog begin
+    if (analysis("ic")) first = V(p, n);
+    if (analysis("tran") == 0) before = V(p, n);
+    if (analysis("static", "ac")) latest = V(p, n);
+    gain = analysis("tran") ? 2.0 : 1.0;
+    I(p, n) <+ gain * V(p, n) + 10.0 * first + 100.0 * before + 1000.0 * latest;
+    $strobe("static %0d ic %0d tran %0d dc %0d ac %0d noise %0d nodeset %0d other %0d", analysis("static"), analysis("ic"),
+            analysis("tran"), analysis("dc"), analysis("ac"), analysis("noise"), analysis("nodeset"), analysis("pss"));
+  end
+endmodule

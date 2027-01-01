@@ -199,6 +199,15 @@ void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenO
       refuse(g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}, "it uses " + g.what);
     return;
   }
+  const ir::Body& body = device.analog->body;
+  for (size_t i = 0; i < body.insts.size(); ++i)
+    if (static_cast<AOp>(body.insts[i].op) == AOp::CallN &&
+        static_cast<Builtin>(body.insts[i].a) == Builtin::PortConnected) {
+      c.diags.report(DiagId::CoreFixed, body.origin[i] ? tokenSpan(c.ast, NodeId(body.origin[i])) : DiagSpan{})
+          .arg("$port_connected")
+          .arg("every port counts as connected");
+      break;
+    }
   CodegenOptions options = codegen;
   options.coreSource = kFnvOffset;
   for (uint32_t f = 0; f < c.sm.fileCount(); ++f)

@@ -1,0 +1,44 @@
+=== analysis_tran ===
+--- point 0 ---
+  x[p] = 1.000000e0
+  x[n] = 0.000000e0
+static 1 ic 1 tran 1 dc 0 ac 0 noise 0 nodeset 0 other 0
+  res[p] = 1.012000e3
+    d res[p]/d x[p] = 1.012000e3
+    d res[p]/d x[n] = -1.012000e3
+  res[n] = -1.012000e3
+    d res[n]/d x[p] = -1.012000e3
+    d res[n]/d x[n] = 1.012000e3
+--- point 1 ---
+  x[p] = 1.500000e0
+  x[n] = 0.000000e0
+  t = 1.000000e-9  dt = 1.000000e-9
+static 0 ic 0 tran 1 dc 0 ac 0 noise 0 nodeset 0 other 0
+  res[p] = 1.013000e3
+    d res[p]/d x[p] = 2.000000e0
+    d res[p]/d x[n] = -2.000000e0
+  res[n] = -1.013000e3
+    d res[n]/d x[p] = -2.000000e0
+    d res[n]/d x[n] = 2.000000e0
+--- point 2 ---
+  x[p] = 2.000000e0
+  x[n] = 0.000000e0
+  t = 2.000000e-9  dt = 1.000000e-9
+static 0 ic 0 tran 1 dc 0 ac 0 noise 0 nodeset 0 other 0
+  res[p] = 1.014000e3
+    d res[p]/d x[p] = 2.000000e0
+    d res[p]/d x[n] = -2.000000e0
+  res[n] = -1.014000e3
+    d res[n]/d x[p] = -2.000000e0
+    d res[n]/d x[n] = 2.000000e0
+--- point 3 ---
+  x[p] = 1.000000e0
+  x[n] = 0.000000e0
+  t = 3.000000e-9  dt = 1.000000e-9
+static 0 ic 0 tran 1 dc 0 ac 0 noise 0 nodeset 0 other 0
+  res[p] = 1.012000e3
+    d res[p]/d x[p] = 2.000000e0
+    d res[p]/d x[n] = -2.000000e0
+  res[n] = -1.012000e3
+    d res[n]/d x[p] = -2.000000e0
+    d res[n]/d x[n] = 2.000000e0

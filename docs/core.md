@@ -63,14 +63,38 @@ finite, for that took small devices a fifth of their time; in a kernel one poten
   tells of the wrong answer. The flags are one word for the chunk: evaluate an element alone to know whose it is. With 0 nobody has to read them for that; what `$limit` does is the business of `limit`, not of this byte.
 * **`remembers`** says who reads the state: 0 the model has none, 1 no output of `linearize`, 2 charges and their partials alone, 3 a current or a conductance. 3 is also the answer where the compiler cannot follow it:
   a state that the module reads back through a flow it has contributed itself, or that enters a loop.
-* **Every evaluation is a DC analysis's** (`analysis("dc")`), that of `noise` a noise analysis's. So what a source has under `analysis("tran")` never runs. Only a module whose `@(initial_step)` or `@(final_step)`
-  names analyses has to know: it has the field `$analysis`, by which its `analysis()` goes too (3 `dc`, 4 `tran`, 5 `ac`, 6 `noise`, as `enum vams_analysis` in `vams_sim.h`; 3 before anybody says). Every port counts as connected.
 * **`idt(x, ic)`** is an unknown y of its own with `y - ic` in its row where the instance field `$static` is not 0, else `-x`; its charge is y in both. The simulator sets the field to 1 where time stands still (an
   operating point, a DC sweep, the start of a transient) and to 0 where it runs, which every small-signal analysis does too. Without an `ic` there is no such field: the row is `-x` with the charge y. The Laplace
   filters are nets in the same way, `idtmod` is refused.
 * **Text is the simulator's** (`say`). A card at which the model calls `$fatal` or `$error` with every unknown at 0 is refused by `finish`, which runs that part of the module and nothing else; what the card alone decides of them no evaluation asks again.
 * **Refused by name** (`VA0908`): what needs the run-time library, `ac_stim`, string parameters, a string that is computed. An unknown function `$name` is an error here (`VA0636`), also with `-w`: elsewhere it reads 0. An
   unknown task does nothing, with the warning that it has everywhere.
+
+## What a model asks the simulator
+
+Every function whose answer hangs on the analysis or on the simulator. What the device answers by itself it says in a warning.
+
+| In the source | In the device |
+|---|---|
+| `analysis("noise")` and no other name | needs nobody: 1 in the entry `noise`, 0 in every other, so 0 at the operating point of a noise analysis too. In a model with the field `$analysis` it goes by that, and is 1 there |
+| `analysis()` of other names | by two fields of the instance. `$static`: 1 where time stands still. `$analysis`: 3 `dc`, 4 `tran`, 5 `ac`, 6 `noise`, 2 `nodeset` (`enum vams_analysis` in `vams_sim.h`; 3 before anybody says), for the operating point of that analysis as for the analysis itself. So the answers are those of LRM table 4-22: at the first point of a transient `static`, `ic` and `tran`, at each later one `tran` alone. `nodeset` is 1 where the simulator writes 2, and then none but it and, by `$static`, `static`. A name that the table does not have is 0 |
+| the same where only output variables hang on it | no field. Such a variable holds what it would hold in an operating point at these potentials, whatever the analysis is: HiCUM has its values to be shown under `analysis("static")` |
+| `@(initial_step)`, `@(final_step)` | the first `accept`, and the one with the field `$final`; with names, `$analysis` too ([Events](#events)) |
+| `$abstime` | the field `$abstime` |
+| `$temperature`, `$vt` | `set_simparam`, 300.15 K before |
+| `$simparam("name")`, `$simparam("name", x)` | `set_simparam`, any name that the source has. Before the simulator says it: the values above; x; without an x a fault: the card is refused, or, where only an evaluation comes to it, that gives no numbers. In the default of a parameter a name that `vera --run` does not know either (it knows `gmin`, `tnom`, `reltol` ...) is its x for good, with the warning `VA0912` |
+| `$simparam("iteration")` | refused (`VA0908`): nothing says which iterate an evaluation is |
+| `$param_given` | whether the card has the parameter |
+| `$mfactor` | the field `mfactor` |
+| `$port_connected` | 1, with the warning `VA0912` |
+| `$xposition`, `$yposition`, `$angle`, `$hflip`, `$vflip` | 0, 0, 0, 1, 1, with the warning `VA0912`; a parameter of the card after an `aliasparam` |
+| `$simprobe` of another instance | its third argument, with the warning `VA0912` |
+| `$limit`, `$discontinuity`, `$bound_step` | [Limits](#limits), `rejects`, [Events](#events) |
+| `ac_stim`, `$random` and the distributions, `$test$plusargs`, `$value$plusargs`, `$table_model`, files, `$simparam$str` | refused (`VA0908`) |
+| `$realtime` | an error in analog code everywhere (`VA0318`) |
+
+A waveform that the operator keeps, `transition` and `slew`, follows its input in a small signal around a point (LRM 4.5.8, 4.5.9). So a model with one of them has the field `$analysis` too: where it says 5 or 6 and `$static` is 0 the
+output is the input and its slope 1.
 
 ## Events
 

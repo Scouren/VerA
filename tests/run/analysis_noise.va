@@ -1,0 +1,27 @@
+//@ args: --run
+// LRM 4.6.1, table 4-22, of a noise analysis: its operating point is "noise" and "static", the small signal "noise" alone. Around that
+// point a transition and a slew pass a small signal as it is (4.5.8, 4.5.9).
+//! analysis noise
+//! solve
+//! print none
+//! frequencies 1k
+//! noisesol V(p) f=1k psd=4e-12 rtol=1e-9
+//! noisesol V(a) f=1k psd=3.6e-11 rtol=1e-9
+//! noisesol V(b) f=1k psd=4e-12 rtol=1e-9
+//! noisesol V(c) f=1k psd=4e-12 rtol=1e-9
+`include "disciplines.vams"
+module analysis_noise();
+  electrical p, a, b, c;
+  ground g;
+  electrical g;
+  analog begin
+    I(p, g) <+ V(p, g) / 1e3 - 2e-3;
+    if (analysis("noise")) I(p, g) <+ white_noise(4e-18, "n");
+    if (analysis("dc", "ac")) I(p, g) <+ white_noise(1.0, "never");
+    I(a, g) <+ V(a, g) - (analysis("noise") ? (analysis("static") ? 5.0 : 3.0) : 1.0) * V(p, g);
+    I(b, g) <+ V(b, g) - transition(V(p, g), 0, 1n);
+    I(c, g) <+ V(c, g) - slew(V(p, g), 1e9, -1e9);
+    $strobe("static %0d ic %0d tran %0d dc %0d ac %0d noise %0d, V(a) %g", analysis("static"), analysis("ic"), analysis("tran"),
+            analysis("dc"), analysis("ac"), analysis("noise"), V(a, g));
+  end
+endmodule

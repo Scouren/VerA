@@ -1,0 +1,18 @@
+//@ args: --run
+// LRM 4.6.1, table 4-22, of a dc sweep: "static" and "dc" at every point.
+//! analysis dc
+//! bias V(n) = 0
+//! sweep V(p) = 1, 2, 3
+`include "disciplines.vams"
+module analysis_dc(p, n);
+  inout p, n;
+  electrical p, n;
+  real before;
+  analog begin
+    if (analysis("tran") == 0) before = V(p, n);
+    I(p, n) <+ (analysis("dc") ? 2.0 : 1.0) * V(p, n) + 100.0 * before;
+    if (analysis("ic")) V(p, n) <+ 7.0;
+    $strobe("static %0d ic %0d tran %0d dc %0d ac %0d noise %0d", analysis("static"), analysis("ic"), analysis("tran"), analysis("dc"),
+            analysis("ac"), analysis("noise"));
+  end
+endmodule

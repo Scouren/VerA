@@ -3,6 +3,8 @@
 #include "flattener.h"
 
 #include <functional>
+#include <map>
+#include <utility>
 
 namespace vams::hier {
 
@@ -178,10 +180,65 @@ void Flattener::joinBit(const Alias& in, const Alias& out) {
   }
   const elab::Dim& range = d.objects[in.obj].range;
   std::vector<Alias>& bits = elems_[in.obj];
-  if (bits.empty())
-    for (int64_t k = 0; k < static_cast<int64_t>(range.size()); ++k)
-      bits.push_back(Alias{in.obj, range.left >= range.right ? range.right + k : range.right - k});
+  if (bits.empty()) {
+    std::vector<Alias> now;
+    for (int64_t k = 0; k < static_cast<int64_t>(range.size()); ++k) {
+      const Alias bit{in.obj, range.left >= range.right ? range.right + k : range.right - k};
+      const Alias& whole = alias_[in.obj];  // (the vector has been on a port already)
+      now.push_back(whole.obj == kNone32 ? bit : Alias{whole.obj, whole.index == kWhole ? bit.index : whole.index});
+    }
+    bits = std::move(now);
+  }
   bits[static_cast<size_t>(range.offset(in.index))] = out;
+}
+
+Flattener::Alias Flattener::outside(const Alias& in) const {
+  if (auto it = elems_.find(in.obj); it != elems_.end() && in.index != kWhole)
+    return it->second[static_cast<size_t>(d.objects[in.obj].range.offset(in.index))];
+  const Alias& a = alias_[in.obj];
+  return a.obj == kNone32 ? in : Alias{a.obj, a.index == kWhole ? in.index : a.index};
+}
+
+void Flattener::noteSameNets(uint32_t scope, const elab::PortInfo& port, std::map<Alias, Alias>& seen) {
+  std::vector<Alias> bits;
+  std::string why;
+  if (port.obj == kNone32) {
+    if (port.exprNode == 0 || !actualBits(scope, port.exprNode, bits, why)) return;
+  } else if (const elab::Decl& o = d.objects[port.obj]; !o.hasRange) {
+    bits.push_back(Alias{port.obj, kWhole});
+  } else {
+    for (int64_t k = o.range.left;; k += o.range.left >= o.range.right ? -1 : 1) {
+      bits.push_back(Alias{port.obj, k});
+      if (k == o.range.right) break;
+    }
+  }
+  for (const Alias& in : bits) {
+    const Alias out = outside(in);
+    if (out == in) continue;
+    const auto [it, fresh] = seen.emplace(in, out);
+    if (!fresh && it->second != out) sameNet_.emplace_back(it->second, out);
+  }
+}
+
+void Flattener::joinSameNets() {
+  auto fixed = [&](const Alias& a) {
+    return d.scopes[d.objects[a.obj].scope].instNode == 0;
+  };
+  std::map<Alias, Alias> tied;  // a net of the flat module -> one that it is tied to, in a tree
+  auto root = [&](Alias a) {
+    for (auto it = tied.find(a); it != tied.end(); it = tied.find(a)) a = it->second;
+    return a;
+  };
+  for (const auto& [x, y] : sameNet_) {
+    Alias keep = elemTarget(x.obj, x.index), gone = elemTarget(y.obj, y.index);
+    if (fixed(gone)) std::swap(keep, gone);
+    if (!fixed(gone)) {
+      if (keep != gone) joinBit(gone, keep);
+    } else if (root(keep) != root(gone)) {
+      netTies_.emplace_back(keep, gone);
+      tied.emplace(root(gone), root(keep));
+    }
+  }
 }
 
 bool Flattener::ownBits(uint32_t obj) const {  // a vector some of whose bits are nets of their own
@@ -320,10 +377,15 @@ bool Flattener::bindPorts() {
   findPortFlowReads();
   readOutOfContext();
   bool ok = true;
+  std::vector<uint32_t> portOf(d.objects.size(), kNone32);  // the instance that has had it on a port
   for (uint32_t s = 0; s < d.scopes.size(); ++s) {
     const elab::Scope& sc = d.scopes[s];
     if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0) continue;
     const std::vector<elab::PortInfo>& ports = d.modulePorts[s];
+    bool sharesNets = false;  // whether two of the ports may name one net
+    for (const elab::PortInfo& port : ports)
+      sharesNets |= port.obj == kNone32 ? port.exprNode != 0 : std::exchange(portOf[port.obj], s) == s;
+    std::map<Alias, Alias> seen;
     for (const elab::PortBinding& pb : sc.bindings) {
       if (pb.port >= ports.size() || pb.actual == 0) continue;
       const elab::PortInfo& port = ports[pb.port];
@@ -335,9 +397,11 @@ bool Flattener::bindPorts() {
         ok = bindBits(sc, port, actual) && ok;
       else
         ok = bindNet(sc, port, actual) && ok;
+      if (ok && sharesNets) noteSameNets(s, port, seen);
     }
   }
   if (!ok) return false;
+  joinSameNets();
   resolveAliases();
   classDisciplines();
   segmentDisciplines();
@@ -460,6 +524,7 @@ bool Flattener::bindNet(const elab::Scope& sc, const elab::PortInfo& pi, uint32_
   } else if (auto own = portFlowIso_.find(pi.obj); own != portFlowIso_.end() && index == kWhole && !port.hasRange) {
     own->second = Alias{netId, kWhole};
   } else {
+    elems_.erase(pi.obj);
     alias_[pi.obj] = Alias{netId, index};
   }
   return true;

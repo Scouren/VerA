@@ -361,10 +361,10 @@ void Analyzer::busify(uint32_t net, HDim dim) {
   bus.dim = dim;
   for (const auto& [port, bits] : portBits_) {
     if (std::ranges::none_of(bits, [&](const auto& b) { return b.second == net; })) continue;
-    // The port list has made some of the bits; the others are internal.
+    // The port list has made some of the bits; the others are internal, unless it has the whole vector besides.
     name = Symbol(port);
     HNet inner = m_.nets[net];
-    inner.isPort = false;
+    inner.isPort = wholePorts_.contains(port);
     size_t found = 0;
     for (uint32_t k = 0; k < dim.count(); ++k) {
       const int64_t index = dim.descending() ? dim.left - k : dim.left + k;
@@ -453,7 +453,6 @@ void Analyzer::directPort(NodeId name, const PortForm& form) {
   const Symbol s = sym(tok);
   const Entity* e = scope_.find(s);
   if (!e || e->kind != Entity::Net || !m_.nets[e->index].isPort) {
-    if (form.discipline) unimplemented(name);
     c_.diags.report(DiagId::SemaNotAPort, DiagSpan::token(tok))
         .arg(text(tok))
         .arg(str(m_.name))
@@ -877,7 +876,7 @@ void Analyzer::portExpr(NodeId p) {
     case NodeKind::Ident: {
       Symbol s = sym(ast_.mainToken(p));
       if (portBits_.count(s.v))
-        return unimplemented(p);  // `(p[0], p)`: some of its bits are ports of their own already
+        return static_cast<void>(wholePorts_.insert(s.v));  // `(p[0], p)`: its other bits, too (busify)
       if (scope_.find(s) || refusedPorts_.count(s.v)) return;
       if (declareNet(ast_.mainToken(p), p, true) == kNone32) refusedPorts_.insert(s.v);  // reported once
       return;

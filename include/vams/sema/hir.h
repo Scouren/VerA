@@ -291,7 +291,8 @@ struct HModule {
   }
   uint32_t shapeOf(HExprId e) const;
   // An integer of more than 64 bits: only its consumers know (sema/wide_expr.h); as a value of its type Long it is its low 64 bits.
-  bool isWide(HExprId e) const { return type(e) == Type::Long && widthOf(shapeOf(e)) > 64; }
+  bool isWide(HExprId e) const { return anyWide && type(e) == Type::Long && widthOf(shapeOf(e)) > 64; }
+  bool anyWide = false;
   bool isTruth(HExprId e) const;  // the 0 or 1 of comparisons and logical operations, combined by & | ^ ?:
   NodeId nodeOf(HExprId e) const { return NodeId(exprs.at<ENode>(e.v)); }
   uint32_t portCount() const {

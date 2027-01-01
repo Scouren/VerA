@@ -142,6 +142,8 @@ HExprId Analyzer::toInt(HExprId e) {
 HExprId Analyzer::toType(HExprId e, Type t) {
   if (t == Type::Real) return toReal(e);
   if (t == Type::Integer) return integral(e) ? assignedInteger(e) : toInt(e);
+  if (t == Type::Long && m_.type(e) != Type::Long && (numeric(e) || isStringLiteral(e)))
+    return rangedValue(e, 64);  // a `time`
   if (m_.type(e) == t || isError(e)) return e;
   c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg(aType(t)).arg(aType(m_.type(e)));
   return errorExpr(m_.nodeOf(e));
@@ -293,7 +295,8 @@ HExprId Analyzer::elementExpr(NodeId n, Ctx& c) {
     const HExprId index = varElement(n, at, indices, c);
     if (isError(index)) return errorExpr(n);
     m_.vars[at].read = true;
-    return add(HOp::VarIndex, m_.vars[at].type, at, index.v, n);
+    const HExprId value = add(HOp::VarIndex, m_.vars[at].type, at, index.v, n);
+    return m_.vars[at].type == Type::Long ? norm(value, 64) : value;
   }
   if (integralObject(*e) && indices.size() == 1) return selectBits(n, expr(base, c), toInt(expr(indices[0], c)), 1);
   const Type type = isParam ? m_.params[at].type : m_.vars[at].type;
@@ -594,7 +597,8 @@ HExprId Analyzer::identExpr(NodeId n, Ctx& c, const Entity* named) {
                          "write `" + std::string(text(tok)) + "[i]`");
       if (outsideFunction(e->index, tok, c)) return errorExpr(n);
       v.read = true;
-      return add(HOp::VarRef, v.type, e->index, 0, n);
+      const HExprId value = add(HOp::VarRef, v.type, e->index, 0, n);
+      return v.type == Type::Long ? norm(value, 64) : value;
     }
     case Entity::Net:
       if (digitalNet(m_.nets[e->index])) return add(HOp::SignalRef, Type::Integer, e->index, 0, n);

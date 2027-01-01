@@ -271,6 +271,7 @@ class Analyzer {
   ScratchVec<PortRange> portRanges_;
   // A vector whose bits the port list names: (index, net) by Symbol.
   std::unordered_map<uint32_t, std::vector<std::pair<int64_t, uint32_t>>> portBits_;
+  std::unordered_set<uint32_t> wholePorts_;  // of these: named as a whole, too
   IdSet refusedPorts_;
   // Name -> the net type keyword (`tri q;`) of its last declaration; made when first asked for.
   std::optional<std::unordered_map<uint32_t, uint32_t>> netTypes_;

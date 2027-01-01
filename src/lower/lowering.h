@@ -13,6 +13,7 @@
 #include "assigned.h"
 #include "live.h"
 #include "settle.h"
+#include "vams/base/int_semantics.h"
 #include "vams/base/arena.h"
 #include "vams/base/pair_table.h"
 #include "vams/lower/lower.h"
@@ -94,6 +95,10 @@ struct Lowering {
     return out;
   }
 
+  // A number as a cell of its type holds it: 64-bit integers by their bits.
+  static double slotOf(const ConstValue& c) {
+    return c.type == Type::Long ? longSlot(c.i) : c.isNumeric() ? c.asReal() : 0.0;
+  }
   bool nothingToEvaluate(HExprId e) const {
     HOp op = h.op(e);
     return op == HOp::Const || op == HOp::ParamRef || op == HOp::VarRef || op == HOp::Error;

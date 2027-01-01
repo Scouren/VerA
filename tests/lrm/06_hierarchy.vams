@@ -855,3 +855,27 @@ module t; electrical a, g; ground g; c x(.p(a), .q(g)); analog I(x.branch(p, q))
 //= rej_switch_branch_across_instances_turned reject VA1303
 module c(p, q); inout p, q; electrical p, q; analog V(q, p) <+ 0.5; endmodule
 module t; electrical a, g; ground g; c x(.p(a), .q(g)); analog I(x.branch(p, q)) <+ 1m; endmodule
+
+//= ports_of_one_net ok -x verilog-a
+// 1364-2005 12.3.3, `module same_port (.a(i), .b(i))`: the nets outside that two ports join to one net inside are one
+//! solve
+`define P(n,g,w) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= 1e-9) ? 1 : 0, (g), (w));
+module same(.a(n), .b(n)); inout n; electrical n; endmodule
+module source(.a(n), .b(n)); inout n; electrical n; analog V(n) <+ 2; endmodule
+module bits(.a(n[1]), .b(n)); inout [1:0] n; electrical [1:0] n; analog begin V(n[0]) <+ 1; V(n[1]) <+ 2; end endmodule
+module vector(p, p[0]); inout [1:0] p; electrical [1:0] p; analog begin V(p[0]) <+ 1; V(p[1]) <+ 2; end endmodule
+module list(.a({n, m}), .b(n)); inout n, m; electrical n, m; analog begin V(n) <+ 1; V(m) <+ 2; end endmodule
+module middle(x, y); inout x, y; electrical x, y, q; same s1(x, q), s2(q, y); endmodule
+module m(x, y); inout x, y; electrical x, y, a, b, c, d, e, f, g, h, i, j; electrical [1:0] v;
+  source s(x, y); bits k1(.a(a), .b({b, c})); vector k2(v, d); list k3(.a({e, f}), .b(g)); middle k4(h, i); same again(h, i);
+  analog begin V(h) <+ 5; V(j) <+ 0;
+    `P("ports of the module", V(x), 2) `P("the other", V(y), 2) `P("a bit and all", V(a), 2) `P("all", V(b), 2) `P("its other bit", V(c), 1)
+    `P("all and a bit", V(d), 1) `P("the vector", V(v[1]), 2) `P("in a list", V(e), 1) `P("beside it", V(f), 2) `P("alone", V(g), 1)
+    `P("through a level", V(i), 5) end endmodule
+
+//= port_list_with_a_bit_and_all ok -x verilog-a
+//! solve
+module m(p[0], p, q); inout [1:0] p; inout q; electrical [1:0] p; electrical q; analog begin V(p[0]) <+ 1; V(p[1]) <+ 2; V(q) <+ V(p[0]) + 3; $strobe("sum ok=%0d", V(q) == 4); end endmodule
+
+//= no_port reject VA0314 -x verilog-a
+module m(p); output electrical [2:0] p, q; endmodule

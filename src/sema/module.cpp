@@ -128,7 +128,7 @@ void Analyzer::varDecl(NodeId n, size_t mark, uint32_t function) {
   TK k = c_.ts.kind(mainTok);
   if (c_.language != Language::Verilog) {  // (a Verilog design's are the digital lowering's: 64 bits)
     if (k == TK::KwTime)
-      k = TK::KwInteger;  // 1364 4.9: `time` holds integers (EXTEND: 64 bits, unsigned)
+      k = TK::KwInteger;  // 1364 4.9: `time` holds integers of 64 bits, unsigned
     else if (k == TK::KwRealtime)
       k = TK::KwReal;  // 1364 4.9: `realtime` is `real`
   }
@@ -146,6 +146,7 @@ void Analyzer::varDecl(NodeId n, size_t mark, uint32_t function) {
     HVar v;
     v.name = sym(tok);
     v.type = k == TK::KwInteger ? Type::Integer : k == TK::KwString ? Type::String : Type::Real;
+    if (c_.ts.kind(mainTok) == TK::KwTime && c_.language == Language::VerilogA) v.type = Type::Long;
     v.node = d;
     v.function = function;
     // A formal of the function being declared gets its type here (`input x; real x;`).
@@ -518,6 +519,7 @@ void HModule::takeExact(HModule& from) {
   take(accessBranch, from.accessBranch);
   exprShape = std::move(from.exprShape);
   from.exprShape.clear();
+  anyWide = std::exchange(from.anyWide, false);
   partsTaken = std::move(from.partsTaken);
   from.partsTaken.clear();
   take(extra, from.extra);

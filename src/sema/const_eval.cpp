@@ -97,7 +97,7 @@ struct Evaluator {
     if (++steps > kConstEvalStepLimit) return fail(ConstEvalError::StepLimit, e);
     HOp op = m.op(e);
     Type type = m.type(e);
-    if (type == Type::Long || op == HOp::Cvt || op == HOp::Call)
+    if (m.anyWide && (type == Type::Long || op == HOp::Cvt || op == HOp::Call))
       if (std::optional<Result> v = wide(e)) return *v;
     // EXTEND(hir-op): compile-time meaning of a new HIR operation.
     switch (op) {

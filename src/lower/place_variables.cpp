@@ -63,9 +63,7 @@ uint32_t Lowering::addMemory(uint32_t v) {
   AmirModule::MemoryVar mv{h.vars[v].name, h.vars[v].type, out.memoryCells(), h.vars[v].count, {}};
   const ConstValue& init = h.vars[v].init;
   auto cellValue = [&](const ConstValue& cv) {
-    return cv.type == Type::String ? static_cast<double>(internString(withoutNul(strings.str(cv.s))))
-           : cv.isNumeric()        ? cv.asReal()
-                                   : 0.0;
+    return cv.type == Type::String ? static_cast<double>(internString(withoutNul(strings.str(cv.s)))) : slotOf(cv);
   };
   if (!h.vars[v].inits.empty()) {  // real x[0:1] = '{1, 2}: per cell
     for (uint32_t k = 0; k < mv.count; ++k)
@@ -74,7 +72,7 @@ uint32_t Lowering::addMemory(uint32_t v) {
   } else if (init.type == Type::String) {
     mv.init.assign(mv.count, cellValue(init));
   } else if (init.isNumeric()) {
-    mv.init.assign(mv.count, init.asReal());
+    mv.init.assign(mv.count, slotOf(init));
   }
   out.memory.push_back(std::move(mv));
   return static_cast<uint32_t>(out.memory.size() - 1);

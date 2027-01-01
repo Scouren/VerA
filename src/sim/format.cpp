@@ -74,7 +74,12 @@ std::vector<uint64_t> wordsOf(const FormatArg& a) {
 }
 
 double realOf(const FormatArg& a) {
-  if (!isWide(a)) return a.kind == FormatArg::Real ? a.r : static_cast<double>(integerOf(a));
+  if (!isWide(a)) {
+    const bool huge = a.kind == FormatArg::Integer && a.bits == 64 && !a.isSigned;
+    return a.kind == FormatArg::Real ? a.r
+           : huge                    ? static_cast<double>(static_cast<uint64_t>(a.i))
+                                     : static_cast<double>(integerOf(a));
+  }
   NumberOps numbers;
   WideOps<NumberOps> w(numbers);
   std::vector<uint64_t> pieces;

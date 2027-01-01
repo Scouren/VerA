@@ -21,7 +21,8 @@ namespace vams::sema {
 
 // An integer variable or parameter that is no array: what a bit or part select names.
 bool Analyzer::integralObject(const Entity& e) const {
-  if (e.kind == Entity::Var) return !m_.vars[e.index].isArray && m_.vars[e.index].type == Type::Integer;
+  if (e.kind == Entity::Var)
+    return !m_.vars[e.index].isArray && (m_.vars[e.index].type == Type::Integer || m_.vars[e.index].type == Type::Long);
   return e.kind == Entity::Param && !m_.params[e.index].isArray() &&
          (m_.params[e.index].type == Type::Integer || m_.params[e.index].type == Type::Long ||
           m_.params[e.index].words != 0);
@@ -35,6 +36,7 @@ uint32_t Analyzer::shapeOf(HExprId e) const {
 
 HExprId Analyzer::withShape(HExprId e, uint32_t shape) {
   m_.exprShape[e.v] = shape;
+  m_.anyWide |= widthOf(shape) > 64;
   facts_[e.v] |= kSized | kNumber;
   return e;
 }
@@ -68,6 +70,7 @@ HExprId Analyzer::paramRef(uint32_t index, NodeId n) {
 }
 
 HExprId Analyzer::longConst(int64_t v, uint32_t shape, NodeId n) {
+  m_.anyWide |= widthOf(shape) > 64;
   return add(HOp::Const, Type::Long, c_.pool.getLong(v).v, shape, n);
 }
 
@@ -95,6 +98,7 @@ HExprId Analyzer::bitsConst(std::span<const uint32_t> bits, uint32_t shape, Node
 
 // The integer `e` with the bits of `shape`: more than it has, extended as its own shape says, or fewer.
 HExprId Analyzer::widened(HExprId e, uint32_t shape) {
+  m_.anyWide |= widthOf(shape) > 64;
   return norm(longValue(e), shape);
 }
 

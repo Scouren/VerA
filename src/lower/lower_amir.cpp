@@ -192,7 +192,7 @@ uint32_t Lowering::expr(HExprId e) {
   HOp op = h.op(e);
   Type type = h.type(e);
   uint32_t origin = h.nodeOf(e).v;
-  if (type == Type::Long || op == HOp::Cvt || op == HOp::Call)
+  if (h.anyWide && (type == Type::Long || op == HOp::Cvt || op == HOp::Call))
     if (const uint32_t v = ofWide(e); v != kNone32) return v;
   switch (op) {
     case HOp::Error: return b.zero();
@@ -331,7 +331,7 @@ void Lowering::startVariable(uint32_t v, uint32_t origin) {
     const ConstValue& init = h.vars[v].init;
     assign(v, type == Type::String
                   ? b.stringConstant(init.type == Type::String ? withoutNul(strings.str(init.s)) : std::string())
-                  : b.constant(init.isNumeric() ? init.asReal() : 0.0, type));
+                  : b.constant(slotOf(init), type));
     return;
   }
   const AmirModule::MemoryVar& mv = out.memory[memoryOf[v]];
@@ -701,7 +701,7 @@ void Lowering::startScratch(uint32_t v) {
   const HVar& var = h.vars[v];
   auto start = [&](uint32_t k) {
     const ConstValue& c = k < var.inits.size() ? var.inits[k] : var.init;
-    return b.constant(c.isNumeric() ? c.asReal() : 0.0, var.type);
+    return b.constant(slotOf(c), var.type);
   };
   if (var.type == Type::String) return;
   if (memoryOf[v] == kNone32 || !inMemory[v])

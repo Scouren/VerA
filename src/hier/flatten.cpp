@@ -281,6 +281,10 @@ void Flattener::tieAddedNets() {
     }
     potentialSource(di ? di->potentialAccess : Symbol(), NetRef{iso->net}, replaced, 0.0, iso->loc);
   }
+  for (const auto& [a, b] : netTies_)  // nets of this module that an instance joins (the digital half has its own)
+    if (mine(d.objects[a.obj].scope) && disciplines_.bindsNature(netClassDisc(a.obj)))
+      potentialSource(potentialAccessOf(a.obj), NetRef{netSym(a.obj), a.index}, NetRef{netSym(b.obj), b.index}, 0.0,
+                      ast.mainToken(NodeId(d.scopes[d.objects[a.obj].scope].defNode)));
   for (uint32_t k : ofFlat(ties_.byTop)) {  // `$analog_node_alias` under a parameter's condition (LRM 9.20:10)
     const CondTie& t = *ties_.row[k];
     const uint32_t loc = ast.mainToken(NodeId(t.conds[0].cond));

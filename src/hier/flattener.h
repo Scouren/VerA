@@ -127,6 +127,12 @@ class Flattener : FlatWriter {
                      bool variable = false);  // `variable`: one will do for a net
   bool actualBits(uint32_t scope, uint32_t node, std::vector<Alias>& out, std::string& why, bool variable = false);
   void joinBit(const Alias& in, const Alias& out);
+  Alias outside(const Alias& in) const;  // the net that a port has given it; itself: none
+  // Nets outside that several ports join to one net inside (IEEE 1364-2005 12.3.3: `module same_port (.a(i), .b(i))`) are one net; two
+  // of the flat module's own, whose declarations it has as they are written, a 0 V source makes one.
+  std::vector<std::pair<Alias, Alias>> sameNet_, netTies_;
+  void noteSameNets(uint32_t scope, const elab::PortInfo& port, std::map<Alias, Alias>& seen);
+  void joinSameNets();
   bool ownBits(uint32_t obj) const;
   std::pair<uint32_t, uint32_t> sharedBy_{kNone32, kNone32};  // connectedBits: the array: its parent, its syntax node
   std::unordered_map<uint32_t, std::vector<Alias>> shared_;   // ... connection -> its bits

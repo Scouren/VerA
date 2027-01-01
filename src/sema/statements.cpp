@@ -462,7 +462,8 @@ HStmtId Analyzer::variableAssign(NodeId n, uint32_t var, NodeId base, const Scra
     const HExprId e = toType(value, type);
     return isError(e) || isError(index) ? errorStmt(n) : addStmt(HStmtKind::AssignIndex, var, e.v, index.v, n);
   }
-  if (type == Type::Integer && indices.size() == 1) return bitAssign(n, var, expr(indices[0], c), value, c);
+  if ((type == Type::Integer || type == Type::Long) && indices.size() == 1)
+    return bitAssign(n, var, expr(indices[0], c), value, c);
   arrayError(target, "`" + str(m_.vars[var].name) + "` is not an array", "a scalar variable has no elements");
   return errorStmt(n);
 }
@@ -503,14 +504,19 @@ HStmtId Analyzer::bitAssign(NodeId n, uint32_t var, HExprId index, HExprId value
   const HExprId at = requireInt(index);
   value = toInt(value);
   if (isError(at) || isError(value)) return errorStmt(n);
+  const Type type = m_.vars[var].type;  // an `integer` or a `time`
   auto op = [&](HOp o, HExprId a, HExprId b) {
-    return add(o, Type::Integer, a.v, b.v, n);
+    return add(o, type, a.v, b.v, n);
+  };
+  auto number = [&](int32_t v) {
+    return type == Type::Long ? longConst(v, 64, n) : intImm(v, n);
   };
   const uint32_t kept = hiddenVar(Type::Integer, n, c.function);  // the index is evaluated once
-  const HExprId mask = derivedBinary(TK::Shl, intImm(1, n), add(HOp::VarRef, Type::Integer, kept, 0, n), n);
-  const HExprId old = add(HOp::VarRef, Type::Integer, var, 0, n);
-  const HExprId others = op(HOp::BitAnd, old, add(HOp::BitNot, Type::Integer, mask.v, 0, n));
-  const HExprId bit = select(op(HOp::BitAnd, value, intImm(1, n)), mask, intImm(0, n), Type::Integer, n);
+  const HExprId mask = derivedBinary(TK::Shl, number(1), add(HOp::VarRef, Type::Integer, kept, 0, n), n);
+  const HExprId old = add(HOp::VarRef, type, var, 0, n);
+  const HExprId others = op(HOp::BitAnd, old, add(HOp::BitNot, type, mask.v, 0, n));
+  const HExprId on = add(HOp::BitAnd, Type::Integer, value.v, intImm(1, n).v, n);
+  const HExprId bit = select(on, mask, number(0), type, n);
   value = op(HOp::BitOr, others, bit);
   if (c.mode == Ctx::Analog) {
     noteAssign(kept, at);

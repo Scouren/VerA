@@ -164,7 +164,8 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
   DigitalRunResult r = simulateDigital(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, out);
   std::fflush(stdout);
   renderCompilationDiagnostics(c, render, true, err);
-  if (!r.elaborated) return 1;
+  // To check a source without a top-level module, a library file, is no failure; to run one is.
+  if (!r.elaborated) return !options.run && !c.diags.hasErrors() ? 0 : 1;
   if (options.errorFormat != ErrorFormat::Json) err += r.endText;
   return r.exitCode;
 }

@@ -130,13 +130,15 @@ uint32_t Lowering::callExpr(HExprId e, uint32_t origin) {
       // ddt(x [, abstol]): the tolerance is advice to the simulator, not part of the value.
       // (what a runner that controls its steps reads: AmirModule::ddts)
       if (bi == Builtin::Ddt) {
-        ConstValue abstol;
-        if (const HExprId t = n > 1 ? HExprId(h.extra[x + 2]) : HExprId(); t.valid())
-          abstol = h.op(t) == HOp::Const                                  ? pool.value(InternId(h.a(t)))
-                   : h.op(t) == HOp::ParamRef && h.a(t) < h.params.size() ? h.params[h.a(t)].value
-                                                                          : ConstValue();
+        double abstol = NAN;
+        HExprId t = n > 1 ? HExprId(h.extra[x + 2]) : HExprId();
+        while (t.valid() && (h.op(t) == HOp::IntToReal || h.op(t) == HOp::Cvt)) t = HExprId(h.a(t));  // `ddt(q, 1)`
+        if (t.valid() && h.op(t) == HOp::ParamRef && h.a(t) < h.params.size() && h.params[h.a(t)].value.isNumeric())
+          abstol = h.params[h.a(t)].value.asReal();
+        else if (double v = 0.0; known(t, v))
+          abstol = v;
         const uint32_t state = out.numStates++;
-        ddts.push_back(Ddt{{state, origin, abstol.isNumeric() ? abstol.asReal() : NAN, true}, e});
+        ddts.push_back(Ddt{{state, origin, abstol, true}, e});
         return b.value(AOp::Ddt, Type::Real, expr(HExprId(h.extra[x + 1])), state, kNone32, origin);
       }
       if (bi == Builtin::Ddx) return ddx(e);

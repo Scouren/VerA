@@ -1,0 +1,12 @@
+--- diagnostics ---
+error[VA0403]: value 0 of parameter `r` is outside its declared range exclude 0
+ --> tests/run/default_outside_range.va:6:76
+  |
+6 | module default_outside_range(p); inout p; electrical p; parameter real r = 0 exclude 0; analog V(p) <+ r; endmodule
+  |                                                                            ^ this default is outside the range
+  |                                                                              --------- range declared here
+  |
+  = note: `(` and `)` exclude the bound, `[` and `]` include it
+
+error: `tests/run/default_outside_range.va`: 1 error
+note: run `vera --explain VA0403` for a detailed explanation of the first error

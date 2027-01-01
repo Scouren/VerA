@@ -1,0 +1,6 @@
+//@ args: --run
+//@ exit: 77
+// A line that the mixed-signal runner has not ends the run with status 77: it is not passed over in silence.
+//! seed V(a) = 1
+`include "disciplines.vams"
+module mixed_seed_refused(a); inout a; electrical a; reg q; initial q = 1; analog V(a) <+ q; endmodule

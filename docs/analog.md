@@ -99,7 +99,7 @@ with Q = 100 over 20 periods 0.18 / 0.036 in 797 / 1,763; a ring oscillator 0.05
 //! bias V(p) = 0.7            an unknown held at a value          //! sweep V(p) = 0, 0.5, 1
 //! solve                      find the others by Newton's method   //! psweep NAME = 1, 2, 3
 //! time 0, 1n, 2n             a transient                          //! wave V(p) = 0, 1, 1
-//! temp 398.15                kelvin                               //! print none | residual | all
+//! temp 398.15                kelvin                               //! print none | residual
 ```
 
 A directive the runner cannot express ends the run with status 77, an unknown one with status 2.

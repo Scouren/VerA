@@ -9,7 +9,7 @@ module arrays(a);
   parameter real s = '{1};                      //~ ERROR VA0628
   parameter real k = 1 from '{1.0, 2.0};        //~ ERROR VA0629
   parameter string n = "a" from [0:1];          //~ ERROR VA0629
-  parameter real e = 2 from [0:4] exclude 2;    //~ ERROR VA0403
+  parameter real e = 2 from [0:4] exclude 2;    //~ WARN VA0406
   real x[0:1], y, z[0:1][0:1];                  //~ WARN VA0315
   analog begin
     x = '{1, 2, 3};                             //~ ERROR VA0628

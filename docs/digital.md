@@ -66,7 +66,7 @@ The standard leaves the order open in which processes start (11.4.2). Ours is Ve
    constant input would leave x for good. To the standard it is the change from x to that value, seen by a block that waited already;
 6. every other `always`: `always #5 clk = ~clk;`, `always begin @(posedge clk) ... end`.
 
-One thing is not Verilator's: a variable is x before `initial rst = 0;` and 0 after it, which is a `negedge` (Table 9-2), and an asynchronous reset that is over before the first clock depends on it. Verilator's variables are 0 from the
+One thing is not Verilator's: a variable is x before `initial rst = 0;` and 0 after it, which is a `negedge` (Table 9-1), and an asynchronous reset that is over before the first clock depends on it. Verilator's variables are 0 from the
 start, so it needs no such edge, and counts it only when asked to (its option `x-initial-edge`). The event control of an analog block begins to wait after the `initial` blocks: the first value of a variable is no event to it.
 
 ### The static schedule

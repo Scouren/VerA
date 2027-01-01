@@ -613,6 +613,7 @@ Problem readWarningOption(std::string_view a, DiagOptions& diag) {
     return "unknown warning group `" + group + "` (known groups: " + all + ")";
   }
   if (isError) {
+    std::erase(diag.disabledGroups, group);  // the last option about a group counts
     diag.errorGroups.push_back(group);
     return {};
   }

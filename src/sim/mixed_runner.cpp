@@ -694,6 +694,7 @@ struct Mixed : RunnerCore {
   int run() {
     if (!tb.unsupported.empty()) return runUnsupported(err, "directive `//! " + tb.unsupported[0] + "`");
     if (!tb.limits.empty()) return runUnsupported(err, "directive `//! limit` of a mixed-signal design");
+    if (!tb.seeds.empty()) return runUnsupported(err, "directive `//! seed` of a mixed-signal design");
     start();
     if (int s = hold(tb.biases, biases, false); s != kRunOk) return s;
     if (int s = hold(tb.waves, waves, false); s != kRunOk) return s;

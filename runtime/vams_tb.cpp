@@ -73,9 +73,11 @@ std::string rangeError(const vams_model* m, std::span<const DeviceParam> params,
   const vams_param_info& r = m->param_info[i];
   std::string shown =
       params[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : formatShortest(v);
-  return "error[VA0403]: value " + shown + " of parameter `" + params[i].name + "` is outside its declared range " +
-         ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") + formatShortest(r.lo) + ":" + formatShortest(r.hi) +
-         ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
+  const std::string what =
+      "error[VA0403]: value " + shown + " of parameter `" + params[i].name + "` is outside its declared range";
+  if (!(r.flags & VAMS_PARAM_RANGE)) return what + "\n";  // `exclude` alone, or a bound that the card decides
+  return what + " " + ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") + formatShortest(r.lo) + ":" +
+         formatShortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
 }
 
 // As AmirDevice::noise (src/run/amir_device.cpp) computes the values: the coefficient of a
@@ -206,6 +208,7 @@ class CompiledDevice final : public Device {
       p.type = (f & VAMS_PARAM_STRING)                        ? DeviceParam::String
                : (f & (VAMS_PARAM_INTEGER | VAMS_PARAM_LONG)) ? DeviceParam::Integer
                                                               : DeviceParam::Real;
+      p.local = (f & VAMS_PARAM_LOCAL) != 0;
       p.defaultValue = p.value = (f & VAMS_PARAM_LONG) ? tb::longNumber(m->param_defaults[i]) : m->param_defaults[i];
       if (m->param_text_defaults && m->param_text_defaults[i]) p.defaultText = p.text = m->param_text_defaults[i];
       params_.push_back(std::move(p));

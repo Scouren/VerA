@@ -12,7 +12,7 @@ program that counts on one of these points may give another result with another 
 | Point | The standard | VerA |
 |---|---|---|
 | processes at time 0 | any order (1364 11.4.2) | Verilator's: declarations, `always @(...)` begins to wait, `initial`, logic once, the other `always`. [digital.md](digital.md), "Time 0" |
-| the first 0 of a variable | x to 0 is a `negedge` (Table 9-2); whether somebody waits already is open | it is seen by every `always @(negedge ...)` |
+| the first 0 of a variable | x to 0 is a `negedge` (Table 9-1); whether somebody waits already is open | it is seen by every `always @(negedge ...)` |
 | processes that wake at one moment | any order (11.4.2) | the order in which their events were scheduled |
 | continuous assignments at time 0 | any order | settled before the first process runs |
 | an `always` that never lets time go on | "a simulation deadlock condition" (9.9.2) | the run ends with an error (`VA1202`) and exit status 3 |

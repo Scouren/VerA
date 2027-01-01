@@ -203,7 +203,8 @@ static void realValuedParams(Compilation& c, std::unordered_set<std::string>& ou
 void applyTestbenchOverrides(Compilation& c) {
   if (c.language == Language::Verilog || !c.root.valid()) return;
   if (!c.options.run && c.options.emit != EmitKind::None && !c.options.runParams.empty()) {
-    addTestbenchOverrides(c);
+    if (const std::string unknown = addTestbenchOverrides(c); !unknown.empty())
+      c.usageError = "the design has no parameter `" + unknown + "` at its top that takes a value";
     return;
   }
   if (!c.benchParams.empty()) {

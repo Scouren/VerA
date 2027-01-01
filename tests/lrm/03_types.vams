@@ -318,3 +318,13 @@ module m(p); inout p; electrical p; integer a[-2147483648:2147483647]; analog V(
 module m(p); inout p; electrical p; string s;
 analog function real f; input a; output b; real a, b; begin b = a; f = a; end endfunction
 analog V(p) <+ f(1.0, s); endmodule
+
+//= default_outside_its_range ok -x verilog-a
+// 3.4.2: "Range checking applies to the value of the parameter for the instance and not against the default values"
+//! solve
+//! param r = 2
+module m(p); inout p; electrical p; parameter real r = 0 exclude 0; parameter integer n = 9 from [1:10) exclude 3; analog begin V(p) <+ r; $strobe("of the card ok=%0d", V(p) == 2.0 && n == 9); end endmodule
+
+//= default_outside_its_range_in_an_instance reject VA0403 -x verilog-a
+module child(p); inout p; electrical p; parameter real r = 0 exclude 0; analog V(p) <+ r; endmodule
+module m(p); inout p; electrical p; child c(p); endmodule

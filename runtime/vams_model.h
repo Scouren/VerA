@@ -156,6 +156,7 @@ typedef struct vams_contribution {
 /* a 64-bit integer (Type::Long): P[i] and param_defaults[i] hold the bits of its two's complement value (memcpy of
  * an int64_t); a card is given, and card_get reports, the number. */
 #define VAMS_PARAM_LONG 64u
+#define VAMS_PARAM_LOCAL 256u /* a localparam: no card gives it a value */
 
 typedef struct vams_jacobian_entry {
   uint32_t row, col; /* net indices: d(residual of row) / d(potential of col) */

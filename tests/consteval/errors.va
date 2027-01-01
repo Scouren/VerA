@@ -7,8 +7,8 @@ module m(a);
   parameter real zero = 0;
   parameter real inverse = 1 / zero;          // through a parameter: an error only where the default is used (a card may set either)
   parameter integer rem = 5 % 0;              //~ ERROR VA0402
-  parameter real r = 0 from (0:inf);          //~ ERROR VA0403
-  parameter real k = 9 from [1:8];            //~ ERROR VA0403
+  parameter real r = 0 from (0:inf);          //~ WARN VA0406
+  parameter real k = 9 from [1:8];            //~ WARN VA0406
   parameter real edge_len = 8 from [1:8];
   parameter real from_var = v * 2;            //~ ERROR VA0401
   parameter real from_net = V(a);             //~ ERROR VA0401

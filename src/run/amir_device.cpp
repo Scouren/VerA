@@ -115,6 +115,7 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     p.type = hp.type == Type::Integer || hp.type == Type::Long ? DeviceParam::Integer
              : hp.type == Type::String                         ? DeviceParam::String
                                                                : DeviceParam::Real;
+    p.local = hp.local;
     if (hp.value.type == Type::String)
       p.defaultText = p.text = str(hp.value.s);
     else if (hp.value.isNumeric())

@@ -135,6 +135,11 @@ bool RunnerCore::card(const std::vector<std::pair<std::string, double>>& psweep)
   auto set = [&](const std::string& name, double v) -> bool {
     for (const DeviceParam& dp : device.params())
       if (dp.name == name) {
+        if (dp.local) {
+          err += "vera: --run: `" + name + "` of module `" + module +
+                 "` is a localparam: nothing outside gives it a value (LRM 3.4.5)\n";
+          return false;
+        }
         ParamSetting ps;
         ps.name = dp.aliasOf.empty() ? name : dp.aliasOf;  // an alias sets its parameter (LRM 3.4.7)
         ps.value = v;

@@ -440,7 +440,10 @@ void Analyzer::checkDefault(const HParam& p, const ParamDeclView& v, std::span<c
     if (value.type == Type::Error || p.allows(value)) continue;
     if (c_.benchParams && c_.benchParams->contains(str(p.name))) return;  // the run gives another, which it checks
     const NodeId where = p.isArray() ? m_.nodeOf(p.elems[k]) : v.init();
-    c_.diags.report(DiagId::ConstOutOfRange, span(where))
+    // LRM 3.4.2: the range is for the value of an instance; a model whose card has to give one may say so by its default.
+    const bool used =
+        p.local || c_.runs || str(p.name).contains('.');  // `instance.parameter` of a flat module has its value
+    c_.diags.report(used ? DiagId::ConstOutOfRange : DiagId::ConstDefaultRange, span(where))
         .arg(formatConst(value, c_.strings))
         .arg(str(p.name))
         .arg(formatRanges(p, c_.strings))

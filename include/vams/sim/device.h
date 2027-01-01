@@ -58,6 +58,7 @@ struct DeviceParam {
   double value = 0.0;
   std::string text;
   bool given = false;   // set by the card ($param_given)
+  bool local = false;   // a localparam: nothing outside gives it a value (LRM 3.4.5)
   std::string aliasOf;  // `aliasparam`: this name sets that parameter (or `$mfactor`); not a parameter itself
 };
 

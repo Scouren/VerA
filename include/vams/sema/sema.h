@@ -58,6 +58,7 @@ struct SemaContext {
   // are different nets, and the parameters the testbench of this run sets.
   const std::vector<hier::FlatBus>* flatBuses = nullptr;
   const std::unordered_set<std::string>* benchParams = nullptr;
+  bool runs = false;  // this compilation runs the design: the default of a parameter that nothing sets is its value
   bool elementParameters = false;  // --emit=core: each element of a parameter array is a parameter that a card sets, `c[3]`
 };
 

@@ -406,7 +406,7 @@ std::vector<vams_param_info> paramInfo(const AmirModule& m, const HModule* hir, 
     if (p) {
       info.flags = (p->type == Type::Integer ? VAMS_PARAM_INTEGER : 0u) |
                    (p->type == Type::Long ? VAMS_PARAM_LONG : 0u) | (p->type == Type::String ? VAMS_PARAM_STRING : 0u) |
-                   (p->shape ? VAMS_PARAM_STRUCTURE : 0u);
+                   (p->shape ? VAMS_PARAM_STRUCTURE : 0u) | (p->local ? VAMS_PARAM_LOCAL : 0u);
       if (const auto& r = p->range; r.present && !r.loExpr.valid() && !r.hiExpr.valid()) {  // else the set-up checks it
         info.flags |= VAMS_PARAM_RANGE | (r.loInclusive ? VAMS_PARAM_LO_INCLUSIVE : 0u) |
                       (r.hiInclusive ? VAMS_PARAM_HI_INCLUSIVE : 0u);

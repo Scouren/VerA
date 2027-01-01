@@ -34,10 +34,10 @@ error[VA0629]: invalid value range of parameter `n`: an interval does not apply 
    |
    = help: restrict a string with a set: `from '{"a", "b"}`
 
-error[VA0403]: value 2 of parameter `e` is outside its declared range from [0:4] exclude 2
+warning[VA0406]: the default 2 of parameter `e` is outside its declared range from [0:4] exclude 2: every card has to give another value
   --> tests/sema/arrays.va:12:22
    |
-12 |   parameter real e = 2 from [0:4] exclude 2;    //~ ERROR VA0403
+12 |   parameter real e = 2 from [0:4] exclude 2;    //~ WARN VA0406
    |                      ^ this default is outside the range
    |                        --------- range declared here
    |

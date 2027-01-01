@@ -6,19 +6,19 @@ error[VA0402]: division by zero in a constant expression
   |
   = help: if the divisor is a parameter, exclude zero from its range: `from (0:inf)`
 
-error[VA0403]: value 0 of parameter `r` is outside its declared range (0:inf)
+warning[VA0406]: the default 0 of parameter `r` is outside its declared range (0:inf): every card has to give another value
   --> tests/consteval/errors.va:10:22
    |
-10 |   parameter real r = 0 from (0:inf);          //~ ERROR VA0403
+10 |   parameter real r = 0 from (0:inf);          //~ WARN VA0406
    |                      ^ this default is outside the range
    |                        ----------- range declared here
    |
    = note: `(` and `)` exclude the bound, `[` and `]` include it
 
-error[VA0403]: value 9 of parameter `k` is outside its declared range [1:8]
+warning[VA0406]: the default 9 of parameter `k` is outside its declared range [1:8]: every card has to give another value
   --> tests/consteval/errors.va:11:22
    |
-11 |   parameter real k = 9 from [1:8];            //~ ERROR VA0403
+11 |   parameter real k = 9 from [1:8];            //~ WARN VA0406
    |                      ^ this default is outside the range
    |                        --------- range declared here
    |

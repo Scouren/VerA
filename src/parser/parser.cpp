@@ -95,6 +95,14 @@ bool Parser::otherLanguageKeyword(uint32_t tok) {
   if (k_[tok] != TK::Identifier) return false;
   TK kw = keywordOrIdentifier(text(tok));
   if (kw == TK::Identifier) return false;
+  if (info(kw).langs & langBit(lang_)) {  // of this language, but not of the version in force
+    error(DiagId::ParseNotInLanguage, tok)
+        .arg("`" + std::string(info(kw).spelling) + "`")
+        .arg("the keyword set in force")
+        .label("a keyword of a later version of the standard")
+        .help("read the source as that version: `--std=1364-2005`, or `begin_keywords \"1364-2005\" before it");
+    return true;
+  }
   error(DiagId::ParseNotInLanguage, tok)
       .arg("`" + std::string(info(kw).spelling) + "`")
       .arg(displayName(lang_))

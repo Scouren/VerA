@@ -1250,6 +1250,32 @@ TEST(a_core_device_integrates_by_an_unknown) {
   }
 }
 
+// With a reset the unknown goes on all the same, and the integral counts from the last accepted point at which the reset held.
+TEST(a_core_device_integrates_from_its_reset_on) {
+  Run d("restarted",
+        "module restarted(i, r, o); inout i, r, o; electrical i, r, o; analog I(o) <+ V(o) - idt(V(i), 0.25, V(r) > "
+        "0.5); endmodule");
+  if (!d.at) return;
+  d.begin();
+  CHECK_EQ(int(d.at->unknown_count), 4);
+  CHECK_EQ(int(d.at->remembers), 3);
+  uint32_t row = 0, flow = 0;
+  for (uint32_t k = 0; k < d.at->linearize_count; ++k)
+    if (d.at->outputs[k].plane == VAMS_CORE_F) (d.at->outputs[k].row == 3 ? row : flow) = k;
+  double z = 0.25;
+  CHECK(near(-d.current(0.0, {1.0, 0.0, 0.0, z}, flow), 0.25));
+  CHECK_EQ(d.current(0.0, {1.0, 0.0, 0.0, z}, row), 0.0);
+  d.accept(0.0, {1.0, 0.0, 0.0, z});
+  d.fields["$static"] = 0.0;
+  for (int k = 1; k <= 95; ++k) {
+    const double t = 0.01 * k, reset = k > 50 && k <= 70;
+    CHECK_EQ(d.current(t, {1.0, reset, 0.0, z}, row), -1.0);
+    const std::vector<double> x{1.0, reset, 0.0, z += 0.01};
+    CHECK(near(-d.current(t, x, flow), 0.25 + 0.01 * (k - (k > 70 ? 70 : k > 50 ? k : 0))));
+    d.accept(t, x);
+  }
+}
+
 // A Laplace filter is nets of its own: at rest a low pass gives what it gets.
 TEST(a_core_device_filters_by_nets) {
   Core d("low",

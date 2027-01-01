@@ -7,6 +7,8 @@
 - A compiled Verilog program could leave out the first run of an `always @*` block whose inputs had been x since the beginning. Its variables then stayed x until an input changed again. It
   took two clocks, a block that no kernel evaluates (because of a `force`, a `$monitor`, a `$strobe` or a thread that waits for what it reads; a value change dump beside them), and its first
   known input in the same cycle as the kernel's first. `vera --run` was right.
+- `idt(x, ic, reset)` in a device of `--emit=osdi` or `--emit=core`: while the reset held, the integral went to `ic` with a time constant of 1 s, not at once, and went on from where it
+  had come to. Now it is `ic` while the reset holds and counts from there on. `vera --run` and the programs were right.
 - A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state or a text hangs on the answer it now has the fields `$analysis` and
   `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
 - `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`).

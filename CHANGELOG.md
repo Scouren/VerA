@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `--emit=core`: the layout names the noise sources that no entry gives (`omitted`).
+
 ## v0.30.1 — 2027-01-01
 
 **Wrong results, mended**

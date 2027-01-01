@@ -64,7 +64,7 @@ typedef struct vams_core_layout {
   const vams_core_output* outputs;
   const vams_core_stamp* q_stamps;
   const vams_core_generator* generators;
-  const void* omitted;
+  const char* const* omitted; /* the names of the noise sources that no entry gives: tables over frequency */
   const double* field_defaults;
   const char* const* field_names;
   const double* state_defaults;

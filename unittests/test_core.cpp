@@ -302,6 +302,22 @@ TEST(core_takes_the_device_that_top_names) {
   CHECK(err.contains("--top"));
   fs::remove(source);
 }
+TEST(a_core_device_names_the_noise_that_it_leaves_out) {
+  const Core d("tabled", R"(
+module tabled(p, n); inout p, n; electrical p, n;
+  analog begin
+    I(p, n) <+ V(p, n) + white_noise(1e-20, "thermal");
+    I(p, n) <+ noise_table('{1, 1e-20, 1e3, 1e-22}, "trap");
+    I(p, n) <+ noise_table('{1, 1e-20, 1e3, 1e-22});
+  end
+endmodule)");
+  if (!d.at) return;
+  CHECK_EQ(int(d.at->generator_count), 1);
+  CHECK_EQ(int(d.at->omitted_count), 2);
+  CHECK_EQ(std::string(d.at->omitted[0]), std::string("trap"));
+  CHECK_EQ(std::string(d.at->omitted[1]), std::string("noise_table"));
+  CHECK(d.messages.contains("VA0911"));
+}
 TEST(a_core_device_names_the_limit_that_no_point_meets) {
   Core d("three", R"(module three(d, g, s); inout d, g, s; electrical d, g, s, di, si;
     real vgs, vgd, vds;

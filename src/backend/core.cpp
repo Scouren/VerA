@@ -357,6 +357,19 @@ void CoreModel::sources() {
                                unknown(back), flicker ? 1 : 0, first));
     kinds.push_back(std::format("i8 {}", (flicker ? 1 : 0) | (shared ? 2 : 0)));
   }
+  // Of a table over frequency no entry says anything: its name, for who wants to tell.
+  std::vector<std::string> omitted;
+  for (const ir::Inst& in : m.body.insts) {
+    if (static_cast<AOp>(in.op) != AOp::CallN) continue;
+    const Builtin b = static_cast<Builtin>(in.a);
+    if (b != Builtin::NoiseTable && b != Builtin::NoiseTableLog) continue;
+    const std::vector<uint32_t> cells = argCellsOf(m, in);
+    const std::string label = cells.empty() ? std::string() : constantText(m, cells[0]).value_or("");
+    omitted.push_back(text(label.empty() ? std::string(info(b).spelling) : label));
+  }
+  set("omitted", omitted.size());
+  values["omittedAt"] = omitted.empty() ? "@core.fieldValues" : "@core.omitted";  // (nobody reads an empty list)
+  if (!omitted.empty()) table("omitted", arrayOf("ptr", omitted));
   set("generators", noise.size());
   table("generators", arrayOf("%core.generator", list));
   table("noiseKinds", arrayOf("i8", kinds));
@@ -532,18 +545,18 @@ void CoreModel::layout() {
   if (lanes.returnNet != kNone32) facts.returnRow = unknown(lanes.returnNet);
   std::string counts;
   for (const std::string& c : {v("unknowns"), v("terminals"), v("rows"), v("sites"), v("fields"), v("generators"),
-                               std::string("0"), std::string(limited.steps.empty() ? "0" : "1"), std::string("0"),
+                               v("omitted"), std::string(limited.steps.empty() ? "0" : "1"), std::string("0"),
                                std::string(linear ? "1" : "0"), std::string("255"), std::to_string(facts.returnRow)})
     counts += (counts.empty() ? "i8 " : ", i8 ") + c;
   tables += std::format(
       "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [12 x i8] [{}], i64 0, [4 x i64] "
       "zeroinitializer, "
       "i64 {}, i64 {}, i32 {}, i32 {}, {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
-      "ptr @core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
+      "ptr @core.stamps, ptr @core.generators, ptr {}, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
       "@core.state "
       "}}\n",
       v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
-      boundingText(facts.bounding), v("outputs"), v("stamps"), v("preparedWords"));
+      boundingText(facts.bounding), v("outputs"), v("stamps"), v("preparedWords"), v("omittedAt"));
 }
 
 // --values: `names` and `values`, and of the device in `text` only what they call: nothing else can be seen from outside.

@@ -942,8 +942,7 @@ struct Kernel : elab::ExprEval {
   void leaveAll();  // ... every component, because something begins that needs `vals` after every change (a dump, a
                     // force): they come back when it ends (mayReturn)
   void mayReturn();
-  [[nodiscard]] std::vector<CycleRun::Before>
-  unhide();  // leaveCycles alone calls it: what was written is its to pass on
+  void unhide();
   // The delays of the design (Plan::delays, settled.cpp). While `settled_` everything has its value after the last
   // change, whatever time it takes to get there, and nobody asks when: neither module paths nor timing checks are told.
   bool settled_ = false;

@@ -466,11 +466,10 @@ void Kernel::sweepAnew(Fn&& load) {
   r.armed = armed, r.sweepQueued = queued;
 }
 
-// A component is about to leave: vals and the whole sweep as if none had been in. What was written since the logic settled has the value
-// that the logic goes by; the written ones are the result, and are still to come.
-std::vector<Kernel::CycleRun::Before> Kernel::unhide() {
+// A component is about to leave: vals and the whole sweep as if none had been in.
+void Kernel::unhide() {
   cycle.fresh = 0;
-  if (!cycle.hide) return {};
+  if (!cycle.hide) return;
   endQuiet();
   cycle.hide = false;
   hot.lazy = 0;
@@ -483,7 +482,10 @@ std::vector<Kernel::CycleRun::Before> Kernel::unhide() {
     cycle.stale = false;
   });
   if (settled_) unsettle();
-  return before;
+  for (CycleRun::Before& b : before) {  // ... and what was written since is still to come
+    std::swap(vals[b.slot], b.value);
+    markReaders(b.obj, {b.elem});
+  }
 }
 
 // ... and the logic that reads them, at once. (While something else waits for a sweep vals is
@@ -500,7 +502,7 @@ void Kernel::settleForReaders() {
 // Component i goes back to vals, for `wait` runs of its groups and twice as long the next time.
 // Those that lead to watched variables go together: the order of their events is one. So do all of a design with delays.
 void Kernel::leaveCycles(uint32_t i) {
-  std::vector<CycleRun::Before> written = unhide();
+  unhide();
   settleForReaders();
   for (uint32_t j = 0; j < cycle.comps.size(); ++j) {
     CycleRun::Component& x = cycle.comps[j];
@@ -510,12 +512,6 @@ void Kernel::leaveCycles(uint32_t i) {
     if (x.pending) runPendingInCells(j);
     x.pending = false;
     x.pause();
-  }
-  // Not before the cycles that were pending: they bring the logic up to date without an event, and a block that has never run would not
-  // hear of this change.
-  for (CycleRun::Before& b : written) {
-    std::swap(vals[b.slot], b.value);
-    markReaders(b.obj, {b.elem});
   }
 }
 
@@ -563,6 +559,21 @@ void Kernel::runPendingInCells(uint32_t i) {
     sweepAnew([] {});
     cycle.still = still;
   };
+  // The sweeps here are silent, and some blocks are not evaluated in them (whenWanted): one that has never run, or that keeps its value
+  // until something it names changes. What such a one waits for, as it is now: if it is another value at the end, the block has to hear.
+  std::vector<std::pair<uint32_t, std::vector<LogicVec>>> deaf;
+  auto awaited = [&](uint32_t u) {
+    std::vector<LogicVec> v;
+    for (const std::vector<uint32_t>& ds : eventControls[codes[processes[plan.units[u].id].first].ins[0].a].deps)
+      for (uint32_t o : ds)
+        if (o = rep(o); staticSlot_[o] != kNone32)
+          for (uint32_t e = 0; e < objects[o].count; ++e) v.push_back(vals[staticSlot_[o] + e]);
+    return v;
+  };
+  if (cycle.netLater)
+    for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+      if (plan.units[u].id != kNone32 && plan.units[u].proc && whenWanted(u) != Wanted::Evaluate)
+        deaf.emplace_back(u, awaited(u));
   std::vector<std::pair<uint32_t, LogicVec>> later;  // (what does not follow from the inputs alone: Plan::Keep)
   // What waits for the sweep does so still when both are over: a block may wait for a change that they undo and make.
   std::vector<uint64_t> dirty;
@@ -611,6 +622,8 @@ void Kernel::runPendingInCells(uint32_t i) {
     if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 &&
         planRun.last[o] != static_cast<uint8_t>(vals[staticSlot_[o]].bit(0)))
       notify(o, {}, false);
+  for (const auto& [unit, was] : deaf)
+    if (awaited(unit) != was) mark(unit);
 }
 
 // Whether a memory still has a word with x or z bits: the kernel then looks at two planes.

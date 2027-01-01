@@ -20,6 +20,7 @@
 
 #include "digital_design.h"
 #include "digital_lanes.h"
+#include "vams/base/stages.h"
 
 namespace vams::be {
 namespace {
@@ -350,13 +351,16 @@ struct Components {
     for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size(); ++u)
       design->settles = design->settles || (k.plan.units[u].id != kNone32 && design->latch(u));
     unitProcesses();
+    endStage("processes to components");
     refuseLeads();
     if (again) return;
     findOwnClocks();
     if (!none.empty()) return;
     std::vector<std::vector<Shape*>> alike = shapesOf();
     findOuts(*design, alike);
+    endStage("shapes");
     for (std::vector<Shape*>& lanes : alike) form(lanes);
+    endStage("the components' code");
   }
   // Processes that share a variable are one component.
   void unitProcesses() {
@@ -856,6 +860,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
   if (components.none.empty()) {
     try {
       Tables(components, out).make();
+      endStage("tables");
     } catch (const Refuse& r) {  // the trial runs found nothing wrong: the design runs without kernels
       out = CycleTables();
       components.none = r.why;

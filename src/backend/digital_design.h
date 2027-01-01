@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -116,14 +117,28 @@ struct Design {
   bool latch(uint32_t u) const { return p.keep(u) == Plan::Keep::Latch || listed(u); }
   bool listed(uint32_t u) const { return p.keep(u) == Plan::Keep::Listed; }
   bool sticks(uint32_t u) const { return latch(u) || (settles && u < p.loops.size() && p.loops[u]); }
-  // What wakes a unit of the logic.
+  // What wakes a unit of the logic: each object once. Found at the first call: every part asks for all of the logic below it.
+  const std::vector<uint32_t>& inputsOf(uint32_t u) const {
+    if (inputs_.empty()) inputs_.resize(p.units.size());
+    std::optional<std::vector<uint32_t>>& is = inputs_[u];
+    if (is) return *is;
+    is.emplace();
+    std::set<uint32_t> had;
+    auto add = [&](uint32_t o) {
+      if (had.insert(k.rep(o)).second) is->push_back(k.rep(o));
+    };
+    const Plan::Unit& un = p.units[u];
+    if (!un.proc) {
+      eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { add(o); }, [](const Expr&) {});
+    } else {
+      for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+        for (uint32_t o : ds) add(o);
+    }
+    return *is;
+  }
   template <class Fn>
   void eachInput(uint32_t u, Fn&& fn) const {
-    const Plan::Unit& un = p.units[u];
-    if (!un.proc)
-      return eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { fn(k.rep(o)); }, [](const Expr&) {});
-    for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
-      for (uint32_t o : ds) fn(k.rep(o));
+    for (uint32_t o : inputsOf(u)) fn(o);
   }
   // ... and what it reads without waiting for it (Keep::Listed; of any such unit: a few too many).
   template <class Fn>
@@ -426,6 +441,7 @@ struct Design {
  private:
   enum class Reads : uint8_t { NotAsked, Nothing, Something };
   mutable std::vector<Reads> reads_;          // per expression
+  mutable std::vector<std::optional<std::vector<uint32_t>>> inputs_;  // per unit: inputsOf
   std::vector<std::vector<uint64_t>> woken_;  // per group: wokenIn, all of them made at the first call
   std::map<uint32_t, std::vector<std::vector<uint32_t>>> driversAt_;  // driversOf; empty: a process drives it
 };

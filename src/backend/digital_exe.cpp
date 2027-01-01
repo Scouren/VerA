@@ -19,6 +19,7 @@
 #include "vams/driver/compilation.h"
 #include "vams/run/digital_run.h"
 #include "vams/sema/sema.h"
+#include "vams/base/stages.h"
 #include "../mixed/mixed_impl.h"
 
 namespace vams {
@@ -150,7 +151,9 @@ dig::ProgramInfo programInfo(Sim& sim, Compilation& c, const Options& options, c
 // The bound design as a program's image: its storage laid out first (the code addresses it).
 std::string imageOf(Sim& sim, const dig::ProgramInfo& info) {
   sim.allocateStorage();
+  endStage("elaborate");
   sim.buildPlan();
+  endStage("plan");
   sim.allocateStorage();  // (of what the plan has made)
   return dig::writeImage(sim, info);
 }
@@ -161,11 +164,14 @@ bool compileInto(Sim& sim, const dig::ProgramInfo& info, const CodegenOptions& c
                  std::vector<std::string>& objects, std::string& ir, std::string& err,
                  const std::function<std::unique_ptr<dig::TrialRun>()>& look = nullptr) {
   const std::string bytes = imageOf(sim, info);
+  endStage("image");
   std::unique_ptr<dig::TrialRun> seen;
   const char* trial = std::getenv("VERA_DIG_TRIAL");  // 0: none, for tests
   if (look && !sim.plan.groups.empty() && !(trial && trial[0] == '0')) seen = look();
+  endStage("trial run");
   sim.seen = seen.get();
   ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, target, dump, programName, model);
+  endStage("finish the code");
   ir += obj.ir;
   sim.seen = nullptr;
   std::string error = compileDeferred(obj, codegen, objects);
@@ -234,6 +240,7 @@ struct Front {
   }
   int start(const Options& options, std::string& err, bool stderrIsTerminal) {
     runPipeline(c, nullptr);
+    endStage("parse");
     render.format = options.errorFormat;
     render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
     auto failed = [&] {
@@ -274,7 +281,9 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
     return dig::tryDesign(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, f.ro, f.eo);
   };
   if (!compileInto(sim, info, codegen, target, dump, nullptr, nullptr, objects, out, err, look)) return 70;
+  endStage("LLVM (this thread)");
   if (int status = linkProgram(objects, options, codegen, target, err)) return status;
+  endStage("link (this process)");
   // The compiler's own warnings are the program's to print (after its transcript, as
   // `vera --run` prints them); nothing more is printed here.
   return 0;

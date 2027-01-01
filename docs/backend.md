@@ -141,7 +141,7 @@ of it LLVM's scheduler). What needs the run-time library is refused by name (`VA
 | `VERA_OSDI_GENERAL=1` | the OSDI callbacks of `runtime/vams_osdi.c` instead of the emitted ones |
 | `VERA_EAGER_NOISE=1` | the noise in every evaluation of a contract library |
 | `VERA_OSDI_EAGER=1` | op-variables, noise arguments and all state at every evaluation |
-| `VERA_TIME_MODULES=1` | seconds, passes and functions of each LLVM module |
+| `VERA_TIME_MODULES=1` | seconds, passes and functions of each LLVM module; the processor time of each stage of a digital design |
 
 `tools/measure/ab_osdi.c` compares and times two OSDI libraries of one source, `ab_library.c` two contract libraries, `tools/osdi_compare.c` libraries of two
 compilers. Time in turns and take medians over processes: on a shared machine single runs are off by 20 %, and the circuit allocated first is up to

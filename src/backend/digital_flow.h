@@ -178,8 +178,10 @@ struct Flow : FlowBody {
   // if what they save does not pay for the turns of a component in parts (kSplit) and for the logic between them (kWire
   // a unit).
   static constexpr size_t kMostCode = 100000;  // instructions of one part: LLVM's time grows faster than that
-  static constexpr uint32_t kMostJoined =
-      12000;  // the text of the busy processes that are one part: some 50,000 instructions
+  // The text of the busy processes that are one part: some 50,000 instructions with the logic that they read, where that is as much
+  // again. Where it is more, emitFlow comes again with less.
+  static constexpr uint32_t kMostJoined = 12000, kLeastJoined = 20;
+  uint32_t mostJoined = kMostJoined;
   static constexpr double kPart = 50, kWire = 6, kMissed = 80, kChosen = 1.5, kSplit = 200, kMemory = 160;
   void joinBusy(std::vector<Part>& ps, bool must);
   // What a cycle costs: this program, and the same with every statement carried out and the values chosen afterwards

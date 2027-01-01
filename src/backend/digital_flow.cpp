@@ -32,6 +32,7 @@
 #include <numeric>
 
 #include "digital_flow.h"
+#include "vams/base/stages.h"
 
 namespace vams::be::cyc {
 
@@ -257,7 +258,7 @@ void Flow::joinBusy(std::vector<Part>& ps, bool must) {
       continue;
     }
     auto [it, isNew] = into.try_emplace(p.group, static_cast<uint32_t>(left.size()));
-    if (isNew || left[it->second].cost + p.cost > kMostJoined) {
+    if (isNew || left[it->second].cost + p.cost > mostJoined) {
       it->second = static_cast<uint32_t>(left.size());
       left.push_back(std::move(p));
       continue;
@@ -473,9 +474,12 @@ void Flow::tellLayout() {
 
 FlowKernel Flow::make(const std::string& prefix) {
   name = prefix;
+  endStage("before the program");
   findClocks();
   cut();
+  endStage("cut");
   layout();
+  endStage("layout");
   auto version = [&](Part& p, uint32_t i, bool isSlow, bool isTrial) {
     late.assign(regs.size(), 0);
     if (!isTrial && i >= numLogic) late = p.again[isSlow];
@@ -495,7 +499,9 @@ FlowKernel Flow::make(const std::string& prefix) {
   for (bool isTrial : {true, false}) {
     for (uint32_t i = 0; i < parts.size(); ++i) parts[i].fast = version(parts[i], i, false, isTrial);
     for (uint32_t i = 0; i < parts.size(); ++i) parts[i].slow = version(parts[i], i, true, isTrial);
+    endStage(isTrial ? "parts, tried" : "parts");
     if (isTrial && split) arrange(), findReaders();
+    endStage("arrange");
   }
   fastStops = parts.back().stops[0];
   LLVMValueRef fast = parts.back().fast, other = parts.back().slow, undo = nullptr, step = nullptr;
@@ -559,13 +565,16 @@ std::pair<double, double> flowCosts(Unit& x, Design& d, const Shape& c, Uniforms
 }
 
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name) {
-  Flow f(x, d, c, uniforms);
-  try {
-    return f.make(name);
-  } catch (const Refuse&) {
-    if (f.fn) deleteFunction(f.fn);
-    for (size_t i = f.out.made.size(); i-- > 0;) deleteFunction(f.out.made[i]);
-    throw;
+  for (uint32_t joined = Flow::kMostJoined;; joined /= 4) {
+    Flow f(x, d, c, uniforms);
+    f.mostJoined = joined;
+    try {
+      return f.make(name);
+    } catch (const Refuse& r) {
+      if (f.fn) deleteFunction(f.fn);
+      for (size_t i = f.out.made.size(); i-- > 0;) deleteFunction(f.out.made[i]);
+      if (!r.large || joined < Flow::kLeastJoined) throw;  // (else its parts smaller)
+    }
   }
 }
 

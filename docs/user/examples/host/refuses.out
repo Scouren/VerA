@@ -1,11 +1,11 @@
 $ vera --emit=shared measured.va
 $ vera --emit=osdi measured.va
 $ vera --emit=core -o measured.ll measured.va
-error[VA0908]: module `measured` cannot be a device of --emit=core: it uses `cross`
-  --> measured.va:14:7
-   |
-14 |     @(cross(V(p, n) - vth, +1, 1n)) begin
-   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error[VA0908]: module `measured` cannot be a device of --emit=core: it uses `$table_model`
+ --> measured.va:7:21
+  |
+7 |   analog I(p, n) <+ $table_model(V(p, n), "iv.tbl", "1L");
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `measured.va`: 1 error
 note: run `vera --explain VA0908` for a detailed explanation of the first error

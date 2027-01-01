@@ -466,10 +466,11 @@ void Kernel::sweepAnew(Fn&& load) {
   r.armed = armed, r.sweepQueued = queued;
 }
 
-// A component is about to leave: vals and the whole sweep as if none had been in.
-void Kernel::unhide() {
+// A component is about to leave: vals and the whole sweep as if none had been in. What was written since the logic settled has the value
+// that the logic goes by; the written ones are the result, and are still to come.
+std::vector<Kernel::CycleRun::Before> Kernel::unhide() {
   cycle.fresh = 0;
-  if (!cycle.hide) return;
+  if (!cycle.hide) return {};
   endQuiet();
   cycle.hide = false;
   hot.lazy = 0;
@@ -482,10 +483,7 @@ void Kernel::unhide() {
     cycle.stale = false;
   });
   if (settled_) unsettle();
-  for (CycleRun::Before& b : before) {  // ... and what was written since is still to come
-    std::swap(vals[b.slot], b.value);
-    markReaders(b.obj, {b.elem});
-  }
+  return before;
 }
 
 // ... and the logic that reads them, at once. (While something else waits for a sweep vals is
@@ -502,7 +500,7 @@ void Kernel::settleForReaders() {
 // Component i goes back to vals, for `wait` runs of its groups and twice as long the next time.
 // Those that lead to watched variables go together: the order of their events is one. So do all of a design with delays.
 void Kernel::leaveCycles(uint32_t i) {
-  unhide();
+  std::vector<CycleRun::Before> written = unhide();
   settleForReaders();
   for (uint32_t j = 0; j < cycle.comps.size(); ++j) {
     CycleRun::Component& x = cycle.comps[j];
@@ -512,6 +510,12 @@ void Kernel::leaveCycles(uint32_t i) {
     if (x.pending) runPendingInCells(j);
     x.pending = false;
     x.pause();
+  }
+  // Not before the cycles that were pending: they bring the logic up to date without an event, and a block that has never run would not
+  // hear of this change.
+  for (CycleRun::Before& b : written) {
+    std::swap(vals[b.slot], b.value);
+    markReaders(b.obj, {b.elem});
   }
 }
 

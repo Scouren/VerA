@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Wrong results, mended**
+
+- A compiled Verilog program could leave out the first run of an `always @*` block whose inputs had been x since the beginning. Its variables then stayed x until an input changed again. It
+  took two clocks, a block that no kernel evaluates (because of a `force`, a `$monitor`, a `$strobe` or a thread that waits for what it reads; a value change dump beside them), and its first
+  known input in the same cycle as the kernel's first. `vera --run` was right.
+
 **`--emit=core` has interface version 15**
 
 - Events: `cross`, `above`, `timer`, `last_crossing`, `@(initial_step)`, `@(final_step)`, `analog initial` and `$bound_step`. An entry `watch` says what the model waits for, the simulator

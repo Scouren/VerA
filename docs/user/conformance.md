@@ -92,7 +92,8 @@ nothing changed and in 0.31 s after an edit of one: the
 
 ## What nobody has checked
 
-- No graphics card has run the images that `--gpu` puts into a library.
+- No AMD card has run an image of `--gpu`. NVIDIA's have run on one card, an RTX
+  3070, with the processor's numbers to the last bit.
 - No simulator but ngspice has loaded an OSDI library of VerA's.
 - The releases are for Linux on x86-64 and on 64-bit ARM. Every number on this
   page is from x86-64 machines.

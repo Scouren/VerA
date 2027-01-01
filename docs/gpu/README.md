@@ -5,7 +5,9 @@
     vera model.va --gpu=nvptx64 -o model.ptx                                 # the image alone
     vera model.va --gpu=amdgcn:gfx1100 -o model.hsaco                        # needs `ld.lld`
 
-**No GPU has run this yet.** What was and was not checked: `docs/gpu/README.md`.
+**Run on an NVIDIA RTX 3070** (driver 620.73, January 1, 2027) by `launch_cuda.c`: 17 device models, BSIM3, BSIM1, BSIM2, two SOI models, HFETs and a JFET among them, 4,000 instances
+each, 3.3 million numbers, and none differs from the processor's. That program takes models that keep nothing between evaluations; the kernels of those with `$limit` or a memory have run on
+a processor only (`unittests/test_gpu.cpp`). **No AMD card has run its image yet.**
 
 | Target | Image | Processor after the colon |
 |---|---|---|

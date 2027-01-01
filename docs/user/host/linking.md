@@ -139,8 +139,10 @@ history, tables, files or strings has no image: as the only output that is an
 error (VA0905), in a library a warning (VA0906), and the library keeps the
 kernels for the processor.
 
-**No GPU has run these images yet.** VerA's tests compile the same device code
-for a processor and compare it there, bit for bit. Two programs to begin with,
+On an NVIDIA RTX 3070, 17 device models, BSIM3 among them, gave the
+processor's numbers to the last bit. **No AMD card has run an image yet.**
+VerA's tests compile the same device code for a processor and compare it
+there. Two programs to begin with,
 [`launch_cuda.c` and
 `launch_hip.c`](https://github.com/Scouren/VerA/tree/main/docs/gpu), load a
 library, evaluate a batch on the card, and compare every double with the

@@ -8,7 +8,7 @@
 | device for a simulator | `--emit=core` | the node form as LLVM IR text, no library | `--run`; VerA 0.23.0 beside it |
 | OSDI library | `--emit=osdi` | the node form, `runtime/vams_osdi.c` | the same, and ngspice 47 beside openvaf-r |
 | RTLIL | `--emit=rtlil` | the elaborated design, no LLVM | `--run`, Yosys 0.72 |
-| GPU image | `--gpu=nvptx64`, `--gpu=amdgcn` | the node form | the CPU's bits, on a CPU; **no GPU has run one** |
+| GPU image | `--gpu=nvptx64`, `--gpu=amdgcn` | the node form | the CPU's bits, on a CPU and on an NVIDIA card; **no AMD card has run one** |
 
 Their own documents: [core.md](core.md), [osdi.md](osdi.md), [rtlil.md](rtlil.md), [gpu/README.md](gpu/README.md), Verilog programs in [digital.md](digital.md), programs with
 VPI applications in [vpi.md](vpi.md).

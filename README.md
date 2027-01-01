@@ -222,7 +222,7 @@ Measured in December 2026 with LLVM 23 on two cores of a shared 2.1 GHz Xeon wit
 
 ## Limits
 
-* **What nobody has checked**: no GPU has run a GPU image; no simulator but ngspice has loaded an OSDI library; no program outside this repository uses the contract library, whose
+* **What nobody has checked**: no AMD card has run a GPU image (an NVIDIA one has: [docs/gpu](docs/gpu/README.md)); no simulator but ngspice has loaded an OSDI library; no program outside this repository uses the contract library, whose
   interface is versioned, not stable. On 64-bit ARM the tests run; speed was measured on x86-64 alone.
 * **Verilog** is complete for IEEE 1364-2005 as far as the suite and our own audit reach ([docs/conformance/ieee1364-audit.md](docs/conformance/ieee1364-audit.md)). SystemVerilog is not read.
   RTLIL takes the synthesisable part and refuses the rest by name.

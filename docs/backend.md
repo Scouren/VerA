@@ -116,8 +116,8 @@ compiles again and compares. The cache is `~/.cache/vera`, at most 1 GiB.
 ## GPU kernels (`gpu_kernel.cpp`)
 
 `--gpu=nvptx64|amdgcn[:cpu]` embeds the node form and set-up as PTX or an AMD code object; [gpu/README.md](gpu/README.md) is the user's side. A GPU thread is the lane
-kernel at instance i. The device code compiled for the CPU (`--gpu=host`) gives `eval_nodes`' bits (`unittests/test_gpu.cpp`). **No GPU has run it**: that a driver
-takes the images, the launch interface, and any speed are unverified. Very large kernels compile slowly for AMD (28 s for 19,000 instructions, most
+kernel at instance i. The device code compiled for the CPU (`--gpu=host`) gives `eval_nodes`' bits (`unittests/test_gpu.cpp`). An NVIDIA
+card has run 17 models with the processor's bits ([gpu/README.md](gpu/README.md)); no AMD card has run any, and no speed is measured. Very large kernels compile slowly for AMD (28 s for 19,000 instructions, most
 of it LLVM's scheduler). What needs the run-time library is refused by name (`VA0905`, `VA0906`).
 
 ## Tried, and not kept

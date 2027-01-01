@@ -1,6 +1,6 @@
 #!/bin/sh
 # The full gate before a change goes to main: build, every check, conformance, published models, speed.
-#   VAMS_SUITE=~/src/vams-conformance-suite VAMS_MODELS=~/src/openvaf-reloaded/integration_tests JOBS=16 sh gate.sh
+#   VAMS_SUITE=~/src/vams-conformance-suite VAMS_MODELS=~/src/openvaf-reloaded/integration_tests JOBS=16 sh tools/gate.sh
 # Run it in the VerA checkout. VAMS_LLVM=/usr/lib/llvm-23/lib/libLLVM.so.1 chooses an LLVM.
 # The conformance suite's VPI applications (C code of the suite) are compiled and loaded only with VAMS_VPI_APPS=1.
 set -u

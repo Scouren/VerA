@@ -13,8 +13,6 @@ Licence: Apache 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). "VerA 0.23" in these
   of a refusal ([docs/conformance](docs/conformance/README.md)). By the suite's own, with the tests of Icarus Verilog and five other projects, 6,700 of 6,733 do; each other one is explained in
   [suite.md](docs/conformance/suite.md).
 
-What is left to do, and how to build and test step by step: [HANDOFF.md](HANDOFF.md).
-
 Contents: [Install](#install) · [Use](#use) · [How it works](#how-it-works) · [Where to change what](#where-to-change-what) · [Speed](#speed) · [Limits](#limits) ·
 [Documents](#documents)
 

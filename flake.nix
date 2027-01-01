@@ -124,7 +124,7 @@
           };
           checks = { inherit vera core; };
 
-          # `nix develop`, then what HANDOFF.md says: cmake, ./check.sh, handoff/gate.sh.
+          # `nix develop`, then cmake, ./check.sh.
           devShells.default = (pkgs.mkShell.override { inherit stdenv; }) {
             packages = [
               pkgs.cmake
